@@ -239,6 +239,8 @@ for index in "${!commands[@]}"; do
   fi
 done
 wait; report
+# A job that died before recording its exit code fails the gate too.
+[ "$next" = "${#commands[@]}" ] || { echo "no exit code recorded from: ${commands[$next]}" >&2; failed=$((failed + 1)); }
 echo "logs: $log"
 
 if [ "$status" = 1 ]; then
