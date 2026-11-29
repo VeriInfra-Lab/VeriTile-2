@@ -41,7 +41,7 @@ python3 scripts/check_frozen_base.py                         # no row recorded o
 python3 scripts/test_fork_targets.py                         # the gates reject deliberate violations
 ```
 
-`--replay` builds all wrapper modules in one Lake run and then runs the comparators in parallel: 8 at a time by default, set `VERITILE_REPLAY_JOBS` to change it. It reports every failing file. `scripts/local_gate.sh` takes one judge snapshot per gate and shares it across the four `--replay` commands through `VERITILE_REPLAY_WORKSPACE`. The snapshot is a copy of the project including `.lake` (about 18 GB) in the temporary directory, so point `TMPDIR` at a disk with room.
+`--replay` builds all wrapper modules in one Lake run and then runs the comparators in parallel: 8 at a time by default, set `VERITILE_REPLAY_JOBS` to change it. It reports every failing file. `scripts/local_gate.sh` takes one judge snapshot per gate and shares it across the four `--replay` commands through `VERITILE_REPLAY_WORKSPACE`. The snapshot is a copy of the project including `.lake` (about 18 GB) in the temporary directory, so point `TMPDIR` at a disk with room. The gate runs the four replays at the same time, and later `check_frozen_statements.py` beside `test_fork_targets.py`: at most `VERITILE_GATE_JOBS` commands at once (3 by default; 1 runs every command in order). It still prints the exit lines in command order.
 
 ## Signing a statement
 

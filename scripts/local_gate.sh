@@ -189,10 +189,20 @@ fi
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
-trap 'rm -rf "$replay"' EXIT
+# Stop the concurrent jobs (each in its own process group) before removing the snapshot.
+trap 'for job in $(jobs -p); do kill -TERM -- "-$job" 2>/dev/null; done; wait; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
-failed=0
-for index in "${!commands[@]}"; do
+# Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
+jobs=${VERITILE_GATE_JOBS:-3}
+# A concurrent run starts after the command before it and ends before the command after it:
+# the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
+# lies between). test_fork_targets.py writes probe modules into the checkout, so it never
+# overlaps a replay.
+concurrent() {
+  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ]]
+}
+run() {
+  local index=$1 code test_args=()
   # Unquoted on purpose: each entry is a plain command line without shell syntax.
   if [[ ${commands[$index]} == *--replay ]]; then
     VERITILE_REPLAY_WORKSPACE=$replay ${commands[$index]} >"$log/$index.log" 2>&1
@@ -201,17 +211,39 @@ for index in "${!commands[@]}"; do
   fi
   code=$?
   # Direct runs such as InterpSymbolic and InterpBridgeCensus need a file for bare #print axioms.
-  test_args=()
   if [[ ${commands[$index]} == "lake env lean tests/lean/"*.lean ]]; then
     test_args=(--test-file "${commands[$index]#lake env lean }")
   fi
   python3 scripts/check_test_sorry.py ${test_args[@]+"${test_args[@]}"} "$log/$index.log" >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
-  echo "exit $code  ${commands[$index]}"
-  if [ "$code" != 0 ]; then
-    failed=$((failed + 1))
-    tail -n 20 "$log/$index.log" | sed 's/^/    /'
+  echo "$code" >"$log/$index.exit"
+}
+# Print the finished commands in command order.
+report() {
+  local code
+  while [ -f "$log/$next.exit" ]; do
+    code=$(<"$log/$next.exit")
+    echo "exit $code  ${commands[$next]}"
+    if [ "$code" != 0 ]; then
+      failed=$((failed + 1))
+      tail -n 20 "$log/$next.log" | sed 's/^/    /'
+    fi
+    next=$((next + 1))
+  done
+}
+failed=0 next=0 active=0
+for index in "${!commands[@]}"; do
+  if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
+    if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
+    set -m; run "$index" </dev/null & set +m
+    active=$((active + 1))
+  else
+    wait; active=0; report
+    run "$index"; report
   fi
 done
+wait; report
+# A job that died before recording its exit code fails the gate too.
+[ "$next" = "${#commands[@]}" ] || { echo "no exit code recorded from: ${commands[$next]}" >&2; failed=$((failed + 1)); }
 echo "logs: $log"
 
 if [ "$status" = 1 ]; then
