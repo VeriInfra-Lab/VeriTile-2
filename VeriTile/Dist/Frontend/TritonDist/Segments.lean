@@ -36,12 +36,101 @@ inductive LoopBounds where
   | counted (stop : RegName)
   | natRange (start stop step : RegName)
   | intRange (start stop step : RegName)
+  /-- The bounds of a base loop lifted around an atomic, evaluated on entry as
+  upstream `stepStmt` does. -/
+  | natOps (start stop step : Op .nat [])
+  | intOps (start stop : Op .int []) (step : Op .nat [])
 
 inductive Node where
   | code (stmts : List Stmt)
   | site (call : CallSite)
   | loop (index : RegName) (bounds : LoopBounds) (body : List Node)
   | branch (condition : RegName) (thenBody elseBody : List Node)
+  /-- A base `Stmt.atomicAdd`, cut out of its segment (Q3 (a) of #696). -/
+  | atomic (id : Nat) {dtype : TileDType} (numeric : NumericDType dtype) (shape : TileShape)
+      (mem : MemAccess dtype shape) (value : Op dtype shape) (mask : MaskOpt dtype shape)
+  /-- A base branch lifted around an atomic; the condition is evaluated on entry. -/
+  | test (condition : Op .bool []) (thenBody elseBody : List Node)
+
+mutual
+private def noAtomicStmt : Stmt → Bool
+  | .atomicAdd .. | .atomicRMW .. => Bool.false
+  | .forLoop _ _ body | .forRange _ _ _ _ body | .forRangeDyn _ _ _ _ body
+  | .forRangeInt _ _ _ _ body | .ifThen _ body => noAtomicStmts body
+  | .ifThenElse _ yes no => noAtomicStmts yes && noAtomicStmts no
+  | .assign .. | .store .. => Bool.true
+
+def noAtomicStmts : List Stmt → Bool
+  | [] => Bool.true
+  | stmt :: rest => noAtomicStmt stmt && noAtomicStmts rest
+end
+
+private def joinCode : List Node → List Node → List Node
+  | [.code a], .code b :: rest => .code (a ++ b) :: rest
+  | head, tail => head ++ tail
+
+mutual
+/-- Cut every base `Stmt.atomicAdd`, at any depth, out of upstream code (Q3 (a)
+of #696). A loop or branch that holds one becomes a front-end node; other
+statements stay code. Atomics are numbered from `id` for the order parameter.
+`Stmt.atomicRMW` stays code, where the projection rejects it. -/
+def cutStmt : Nat → Stmt → List Node × Nat
+  | id, .atomicAdd numeric shape mem value mask => ([.atomic id numeric shape mem value mask], id + 1)
+  | id, stmt@(.forLoop index n body) =>
+    let (nodes, next) := cutStmts id body
+    if next = id then ([.code [stmt]], id)
+    else ([.loop index (.natOps (.constNat 0) (.constNat n) (.constNat 1)) nodes], next)
+  | id, stmt@(.forRange index start stop step body) =>
+    let (nodes, next) := cutStmts id body
+    if next = id then ([.code [stmt]], id)
+    else ([.loop index (.natOps (.constNat start) (.constNat stop) (.constNat step)) nodes], next)
+  | id, stmt@(.forRangeDyn index start stop step body) =>
+    let (nodes, next) := cutStmts id body
+    if next = id then ([.code [stmt]], id) else ([.loop index (.natOps start stop step) nodes], next)
+  | id, stmt@(.forRangeInt index start stop step body) =>
+    let (nodes, next) := cutStmts id body
+    if next = id then ([.code [stmt]], id) else ([.loop index (.intOps start stop step) nodes], next)
+  | id, stmt@(.ifThen condition body) =>
+    let (nodes, next) := cutStmts id body
+    if next = id then ([.code [stmt]], id) else ([.test condition nodes []], next)
+  | id, stmt@(.ifThenElse condition yes no) =>
+    let (thenNodes, mid) := cutStmts id yes
+    let (elseNodes, next) := cutStmts mid no
+    if next = id then ([.code [stmt]], id) else ([.test condition thenNodes elseNodes], next)
+  | id, stmt => ([.code [stmt]], id)
+
+def cutStmts : Nat → List Stmt → List Node × Nat
+  | id, [] => ([], id)
+  | id, stmt :: rest =>
+    let (head, mid) := cutStmt id stmt
+    let (tail, next) := cutStmts mid rest
+    (joinCode head tail, next)
+end
+
+mutual
+/-- Apply `cutStmts` to every code node, keeping atomic-free code unchanged. -/
+def cutNode : Nat → Node → List Node × Nat
+  | id, .code stmts => if noAtomicStmts stmts then ([.code stmts], id) else cutStmts id stmts
+  | id, .loop index bounds body =>
+    let (nodes, next) := cutNodes id body
+    ([.loop index bounds nodes], next)
+  | id, .branch condition yes no =>
+    let (thenNodes, mid) := cutNodes id yes
+    let (elseNodes, next) := cutNodes mid no
+    ([.branch condition thenNodes elseNodes], next)
+  | id, .test condition yes no =>
+    let (thenNodes, mid) := cutNodes id yes
+    let (elseNodes, next) := cutNodes mid no
+    ([.test condition thenNodes elseNodes], next)
+  | id, node => ([node], id)
+
+def cutNodes : Nat → List Node → List Node × Nat
+  | id, [] => ([], id)
+  | id, node :: rest =>
+    let (head, mid) := cutNode id node
+    let (tail, next) := cutNodes mid rest
+    (head ++ tail, next)
+end
 
 /-- The ports are base Triton's metadata for the rewritten quotation. They
 include loads inserted for result type inference, and exclude distributed
@@ -51,6 +140,9 @@ structure Body where
   inputs : List RegionName
   outputs : List RegionName
   nodes : List Node
+
+/-- A kernel without distributed calls; its base atomics are cut (Q3 (a) of #696). -/
+def Body.ofKernel (k : Kernel) : Body := ⟨k.inputs, k.outputs, (cutStmts 0 k.body).1⟩
 
 private abbrev TritonStmt := TSyntax `tritonStmt
 private abbrev TritonExpr := TSyntax `tritonExpr
@@ -198,6 +290,11 @@ private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
   if raw.isOfKind ``pendingShmemStmt then
     let call ← Shmem.quoteCall operand ⟨raw[0]⟩
     return ← `(Call.shmem $call)
+  if raw.isOfKind ``pendingExtraExpr then
+    if let `(extraCallExpr| atomic_cas($_:tritonExpr, $_:tritonExpr, $_:tritonExpr, $_:tritonExpr, $_:tritonExpr)) :=
+        (⟨raw[0]⟩ : TSyntax `extraCallExpr) then
+      -- Q5 (a) of #696: the accepted set at S3 is {add}; only the A3 spin form remains.
+      throwErrorAt raw "TritonDist: non-spin atomic_cas is not yet supported by S3 (#696)"
   let call ←
     if raw.isOfKind ``pendingExtraExpr then LanguageExtra.quoteExpr operand ⟨raw[0]⟩
     else if raw.isOfKind ``pendingExtraStmt then LanguageExtra.quoteStmt operand ⟨raw[0]⟩
@@ -371,6 +468,13 @@ private partial def splitList (nameRoot : String) (cuts : Std.HashMap RegName Cu
     let place := index :: path
     index := index + 1
     let bound := assignmentName stmt
+    if stmt.isAppOf ``Stmt.atomicRMW then
+      -- Q4 (a) of #696: only `tl.atomic_add` reaches the distributed composition.
+      let name := match (← whnf stmt.getAppArgs[0]!).constName? with
+        | some ``RMWOp.xchg => "tl.atomic_xchg"
+        | some ``RMWOp.cas => "tl.atomic_cas"
+        | _ => "this read-modify-write atomic"
+      throwError "TritonDist: {name} is not supported on the distributed path; only tl.atomic_add is (#696)"
     if let some cut := bound.bind cuts.get? then
       split.modify fun s => { s with seen := cut.id :: s.seen }
       let (dest, rest) ← splitDest cut stmts
@@ -483,7 +587,9 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()
   | .error msg => throwErrorAt stx "{msg}"
-  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← nodeList nodes)
+  -- Base atomics are numbered after the distributed sites.
+  let cut := mkApp2 (mkConst ``cutNodes) (mkNatLit state.nextId) (← nodeList nodes)
+  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
   ensureHasType expected result
 
 @[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
@@ -509,19 +615,50 @@ structure LaunchArgs where
   collectiveReady : Shmem.Call → Bool := fun _ => Bool.false
   teamKey : Nat := 0
 
+/-- The documented atomics admitted at S3 (#696): the add of
+`language_extra.atomic_add` and of scoped and base `tl.atomic_add`. Base
+`tl.atomic_xchg` and `tl.atomic_cas` (Q4 (a)) and the non-spin `atomic_cas`
+(Q5 (a)) are rejected by the composed elaborator. -/
+inductive AtomicOp where
+  | add {dtype : TileDType} (numeric : NumericDType dtype) (value : TileCarrier dtype)
+
+/-- One lane of upstream `stepStmt (.atomicAdd …)` on the old cell (Q11 (a)):
+read it as `readMemValue`, so a cell of another dtype reads as that function
+does, add, and write as `writeMemTyped`. -/
+def AtomicOp.apply : AtomicOp → MemCell → MemCell
+  | .add (dtype := dtype) numeric value, old =>
+    let cell : BlockState := { (default : BlockState) with mem := fun _ _ => old }
+    (cell.writeMemTyped dtype ⟨""⟩ 0 (numeric.add (cell.readMemValue dtype ⟨""⟩ 0) value)).mem ⟨""⟩ 0
+
+/-- The add of an evaluated `language_extra` operand, at its own dtype. -/
+def AtomicOp.ofCell : MemCell → Option AtomicOp
+  | ⟨.real, v⟩ => some (.add .real v)
+  | ⟨.fp32, v⟩ => some (.add .fp32 v)
+  | ⟨.fp16, v⟩ => some (.add .fp16 v)
+  | ⟨.bf16, v⟩ => some (.add .bf16 v)
+  | ⟨.f8e4, v⟩ => some (.add .f8e4 v)
+  | ⟨.f8e5, v⟩ => some (.add .f8e5 v)
+  | ⟨.int, v⟩ => some (.add .int v)
+  | ⟨.nat, v⟩ => some (.add .nat v)
+  | _ => none
+
 /-- One event with its write payload. The `ldAcquire` case preserves the
-source operation across the cursor before conversion to an `Event`. -/
+source operation across the cursor before conversion to an `Event`. The
+`atomic` case is the only source of an update payload; its event is the
+update access of its address. -/
 inductive SiteEvent where
   | mk (event : Event) (store : Option MemCell)
   | ldAcquire (wait : LanguageExtra.LdAcquireWait)
+  | atomic (addr : Addr) (mode : Mode) (op : AtomicOp)
 
 def SiteEvent.event : SiteEvent → Event
   | .mk event _ => event
   | .ldAcquire wait => wait.event
+  | .atomic addr mode _ => .access .update addr mode
 
 def SiteEvent.store : SiteEvent → Option MemCell
   | .mk _ store => store
-  | .ldAcquire _ => none
+  | .ldAcquire _ | .atomic .. => none
 
 /-- A load reads one lane. The last lane commits the typed tile to the
 continuation before the subsequent segment runs. -/
@@ -697,8 +834,13 @@ private def projectAccess (site : CallSite) (last : Bool)
                    readLane := some ⟨dest, access.lane, last⟩ }
   | .store value =>
     some (.emit { head := .mk (.access .store access.addr access.mode) (some value) })
-  -- Value-form atomic promotion belongs to the S3 bridge (#696).
-  | .add _ | .compareExchange .. => none
+  -- The binding form returns the old value of each lane to the continuation.
+  | .add value => do
+    let op ← AtomicOp.ofCell value
+    return .emit { head := .atomic access.addr access.mode op
+                   readLane := site.dest.map fun dest => ⟨dest, access.lane, last⟩ }
+  -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.
+  | .compareExchange .. => none
 
 private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : LanguageExtra.Call) : Option (Cursor × List Work) := do
@@ -735,25 +877,109 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         projectAccess site (pos + 1 == array.size) array[i]
       return (pc, work)
 
+/-- Base `tl.atomic_add` has no `sem` or `scope` (M5). Its documented
+defaults are `acq_rel` and `gpu` (E-TR1, `PrimitiveSources.md` §4.5), read
+through A1(d) (decision Q10 (a) of #82). -/
+def baseAtomicMode : Mode := .atomic .gpu .acqRel
+
+/-- One update per active lane of a base `Stmt.atomicAdd`, in the order of
+the order parameter. Operands, addresses and the mask are evaluated once on
+the view after the preceding code, as upstream `stepStmt` does. Block-pointer
+atomics have no projection. -/
+noncomputable def atomicActive (state : BlockState) {dtype : TileDType} {shape : TileShape} :
+    MaskOpt dtype shape → Option (TileIndex shape → Bool)
+  | .none => some fun _ => Bool.true
+  | .mask m | .maskOther m _ => (evalOp m state).map fun masks => masks.data
+
+noncomputable def atomicCell (state : BlockState) {dtype : TileDType} {shape : TileShape} :
+    MemAccess dtype shape → Option (TileIndex shape → RegionName × Nat)
+  | .region region offset => (evalOp offset state).map fun offsets i =>
+    (Region.cast region, offsets.data i)
+  | .ptr ptr => (evalOp ptr state).map fun ptrs => ptrs.data
+  | .blockPtr .. => none
+
+noncomputable def atomicLanes (args : LaunchArgs) (site : Nat) {dtype : TileDType} (numeric : NumericDType dtype)
+    (shape : TileShape) (mem : MemAccess dtype shape) (value : Op dtype shape)
+    (mask : MaskOpt dtype shape) (state : BlockState) : Option (List SiteEvent) := do
+  let values ← evalOp value state
+  let active ← atomicActive state mask
+  let cell ← atomicCell state mem
+  let lanes := (TileShape.allIndices shape).filter active
+  (reordered args site lanes.length).mapM fun i => do
+    let lane := lanes[i]
+    let addr := ViewName.address args.agent (cell lane).1 (cell lane).2
+    guard (AccessibleAt args.symmetric args.agent addr)
+    return SiteEvent.atomic addr baseAtomicMode (.add numeric (values.data lane))
+
+/-- `AtomicOp.apply` on a cell of a block state is one lane of upstream
+`stepStmt (.atomicAdd …)` at that cell (Q11 (a)). -/
+theorem AtomicOp.apply_add {dtype : TileDType} (numeric : NumericDType dtype)
+    (value : TileCarrier dtype) (s : BlockState) (region : RegionName) (offset : Nat) :
+    (AtomicOp.add numeric value).apply (s.mem region offset) =
+      (s.writeMemTyped dtype region offset
+        (numeric.add (s.readMemValue dtype region offset) value)).mem region offset := by
+  cases numeric <;> simp [AtomicOp.apply, BlockState.writeMemTyped, BlockState.writeMemAs,
+    BlockState.readMemValue, BlockState.readMemAs, BlockState.readMemTyped]
+
+/-- A scalar base atomic with no mask has one lane. Its single update targets
+the cell that upstream `stepStmt` writes, with the evaluated operand. -/
+theorem atomicLanes_scalar {args : LaunchArgs} {site : Nat} {dtype : TileDType}
+    {numeric : NumericDType dtype} {mem : MemAccess dtype []} {value : Op dtype []}
+    {state : BlockState} {lanes : List SiteEvent}
+    (h : atomicLanes args site numeric [] mem value .none state = some lanes) :
+    ∃ region offset v, evalOp value state = some v ∧
+      lanes = [.atomic (ViewName.address args.agent region offset) baseAtomicMode
+        (.add numeric (v.data PUnit.unit))] ∧
+      stepStmt (.atomicAdd numeric [] mem value .none) state =
+        some (state.writeMemTyped dtype region offset
+          (numeric.add (state.readMemValue dtype region offset) (v.data PUnit.unit))) := by
+  have hone : ∀ i : Fin 1, i = 0 := fun i => Subsingleton.elim _ _
+  cases mem with
+  | blockPtr ptr check => simp [atomicLanes, atomicCell] at h
+  | region region offset =>
+    cases hv : evalOp value state with
+    | none => simp [atomicLanes, hv] at h
+    | some v =>
+      cases ho : evalOp offset state with
+      | none => simp [atomicLanes, atomicActive, atomicCell, hv, ho] at h
+      | some o =>
+        by_cases hacc : AccessibleAt args.symmetric args.agent
+            (ViewName.address args.agent (Region.cast region) (o.data PUnit.unit))
+        · simp [atomicLanes, atomicActive, atomicCell, hv, ho, reordered, hone, hacc, List.filter, List.finRange_succ,
+            List.finRange_zero] at h
+          subst h
+          refine ⟨Region.cast region, o.data PUnit.unit, v, rfl, rfl, ?_⟩
+          rw [stepStmt]
+          simp [hv, ho]
+        · simp [atomicLanes, atomicActive, atomicCell, hv, ho, reordered, hone, hacc, List.filter, List.finRange_succ,
+            List.finRange_zero] at h
+  | ptr ptr =>
+    cases hv : evalOp value state with
+    | none => simp [atomicLanes, hv] at h
+    | some v =>
+      cases hp : evalOp ptr state with
+      | none => simp [atomicLanes, atomicActive, atomicCell, hv, hp] at h
+      | some q =>
+        by_cases hacc : AccessibleAt args.symmetric args.agent
+            (ViewName.address args.agent (q.data PUnit.unit).1 (q.data PUnit.unit).2)
+        · simp [atomicLanes, atomicActive, atomicCell, hv, hp, reordered, hone, hacc, List.filter, List.finRange_succ,
+            List.finRange_zero] at h
+          subst h
+          refine ⟨(q.data PUnit.unit).1, (q.data PUnit.unit).2, v, rfl, rfl, ?_⟩
+          rw [stepStmt]
+          simp [hv, hp]
+        · simp [atomicLanes, atomicActive, atomicCell, hv, hp, reordered, hone, hacc, List.filter, List.finRange_succ,
+            List.finRange_zero] at h
+
+#print axioms AtomicOp.apply_add
+#print axioms atomicLanes_scalar
+
 private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) : Option (Cursor × List Work) :=
   match site.call with
   | .dl call => lowerDL args pc state site call
   | .shmem call => lowerShmem args pc state site call
   | .extra call => lowerExtra args pc state site call
-
-mutual
-private def noAtomicStmt : Stmt → Bool
-  | .atomicAdd .. | .atomicRMW .. => Bool.false
-  | .forLoop _ _ body | .forRange _ _ _ _ body | .forRangeDyn _ _ _ _ body
-  | .forRangeInt _ _ _ _ body | .ifThen _ body => noAtomicStmts body
-  | .ifThenElse _ yes no => noAtomicStmts yes && noAtomicStmts no
-  | .assign .. | .store .. => Bool.true
-
-def noAtomicStmts : List Stmt → Bool
-  | [] => Bool.true
-  | stmt :: rest => noAtomicStmt stmt && noAtomicStmts rest
-end
 
 -- Expose the common nonrecursive cases to kernel reduction without
 -- unfolding the upstream well-founded fixed point at each assignment.
@@ -799,22 +1025,28 @@ private noncomputable def Prefix.run (evaluated : Prefix) (code : List Stmt) : O
   guard (noAtomicStmts code)
   return ⟨← stepPrefixCode code evaluated.state, evaluated.code ++ code⟩
 
-private def iterationBindings (state : BlockState) (index : RegName) :
+private def natBindings (index : RegName) (first last step : Nat) : List Stmt :=
+  let count := if step = 0 then 0 else (last - first + step - 1) / step
+  (List.range count).map fun i => .assign .nat [] index (.constNat (first + i * step))
+
+private def intBindings (index : RegName) (first last : Int) (step : Nat) : List Stmt :=
+  let count := if step = 0 then 0 else ((last - first).toNat + step - 1) / step
+  (List.range count).map fun i => .assign .int [] index (.constInt (first + i * step))
+
+private noncomputable def iterationBindings (state : BlockState) (index : RegName) :
     LoopBounds → Option (List Stmt)
   | .counted stop => do
     return (List.range (← natReg state stop)).map fun i => .assign .nat [] index (.constNat i)
   | .natRange start stop stride => do
-    let first ← natReg state start
-    let last ← natReg state stop
-    let step ← natReg state stride
-    let count := if step = 0 then 0 else (last - first + step - 1) / step
-    return (List.range count).map fun i => .assign .nat [] index (.constNat (first + i * step))
+    return natBindings index (← natReg state start) (← natReg state stop) (← natReg state stride)
   | .intRange start stop stride => do
-    let first ← intReg state start
-    let last ← intReg state stop
-    let step ← natReg state stride
-    let count := if step = 0 then 0 else ((last - first).toNat + step - 1) / step
-    return (List.range count).map fun i => .assign .int [] index (.constInt (first + i * step))
+    return intBindings index (← intReg state start) (← intReg state stop) (← natReg state stride)
+  | .natOps start stop stride => do
+    return natBindings index ((← evalOp start state).data PUnit.unit)
+      ((← evalOp stop state).data PUnit.unit) ((← evalOp stride state).data PUnit.unit)
+  | .intOps start stop stride => do
+    return intBindings index ((← evalOp start state).data PUnit.unit)
+      ((← evalOp stop state).data PUnit.unit) ((← evalOp stride state).data PUnit.unit)
 
 private inductive Advance where
   | more (evaluated : Prefix) (pc : Cursor)
@@ -856,6 +1088,12 @@ private noncomputable def visitNode (args : LaunchArgs) :
     visitSite evaluated next work
   | .branch condition yes no, evaluated, pc => do
     let v ← evaluated.state.regs .bool [] condition
+    if v.data PUnit.unit then visitNodes args yes evaluated pc else visitNodes args no evaluated pc
+  | .atomic id numeric shape mem value mask, evaluated, pc => do
+    let lanes ← atomicLanes args id numeric shape mem value mask evaluated.state
+    visitSite evaluated pc (lanes.map fun lane => .emit { head := lane })
+  | .test condition yes no, evaluated, pc => do
+    let v ← evalOp condition evaluated.state
     if v.data PUnit.unit then visitNodes args yes evaluated pc else visitNodes args no evaluated pc
   | .loop idx bounds body, evaluated, pc => do
     let indices ← iterationBindings evaluated.state idx bounds
