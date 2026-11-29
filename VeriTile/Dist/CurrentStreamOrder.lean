@@ -16,11 +16,61 @@ structure Action where
   issuer : Agent
   site : String
   occurrence : Nat
+  deriving DecidableEq
+
+/-- A host synchronization names an actual device (modeled by its issuing
+rank), or one particular stream of a device. Neither an ordinary return nor
+a queued device-to-device wait is a blocking host synchronization. -/
+inductive HostSyncTarget where
+  | device (rank : Rank)
+  | stream (stream : StreamId)
+  deriving DecidableEq
+
+def HostSyncTarget.covers (target : HostSyncTarget) (s : StreamId) : Prop :=
+  match target with
+  | .device r => s.rank = r
+  | .stream t => s = t
+
+/-- Host occurrences from the selected source invocation. A synchronization
+return refers to its actual host call position; an ordinary return or stream
+join is deliberately a different constructor. -/
+inductive HostOccurrence where
+  | submit (stream : StreamId) (action : Action)
+  | syncCall (target : HostSyncTarget) (site : String)
+  | syncReturn (callAt : Nat) (success : Bool)
+  | ordinaryReturn (site : String)
+  | streamJoin (waiting source : StreamId) (site : String)
+  | consumer (action : Action)
+  deriving DecidableEq
+
+/-- The source interpreter supplies the invocation's ordered host occurrences,
+the actual synchronization target and its call, successful return and consumer
+cuts. These are source facts, not an asserted completion of GPU work. -/
+structure HostWait where
+  history : List HostOccurrence
+  target : HostSyncTarget
+  site : String
+  callAt : Nat
+  returnAt : Nat
+  consumerAt : Nat
+
+/-- A successful blocking synchronization covers a submitted prefix only if
+the identified submission preceded the call, the target contains its stream,
+and the matching successful return preceded the actual local consumer.
+All cuts refer to the same source history. Submissions during or after the
+call are not credited to this synchronization. -/
+def HostWait.Covers (w : HostWait) (s : StreamId) (first second : Action)
+    (submission : Nat) : Prop :=
+  w.target.covers s ∧ submission < w.callAt ∧ w.callAt < w.returnAt ∧
+  w.returnAt < w.consumerAt ∧
+  w.history[submission]? = some (.submit s first) ∧
+  w.history[w.callAt]? = some (.syncCall w.target w.site) ∧
+  w.history[w.returnAt]? = some (.syncReturn w.callAt true) ∧
+  w.history[w.consumerAt]? = some (.consumer second)
 
 inductive Later where
   | queued (stream : StreamId) (submission : Nat)
-  | hostConsumer (coveredStream : StreamId) (coveredThrough : Nat)
-      (successfulWaitBeforeConsumer : Prop)
+  | hostConsumer (wait : HostWait)
 
 structure Use where
   stream : StreamId
@@ -37,18 +87,17 @@ def Use.Admitted (u : Use) : Prop :=
   (u.first.site, u.first.occurrence) ≠ (u.second.site, u.second.occurrence) ∧
   match u.later with
   | .queued s n => s = u.stream ∧ u.submission < n
-  | .hostConsumer s n waited => s = u.stream ∧ u.submission ≤ n ∧ waited
+  | .hostConsumer wait => wait.Covers u.stream u.first u.second u.submission
 
 theorem Use.sameRank {u : Use} (h : u.Admitted) :
     u.first.issuer.rankOf = u.second.issuer.rankOf :=
   h.1.trans h.2.1.symm
 
-/-- The source premise, not a theorem of GPU scopes: if the second action
-starts, the first action's stream-ordered local work has completed. The
-completion/start predicates describe boundaries of this particular invocation.
-Ineligible actions cannot be supplied as an instance of the premise. -/
-def Use.CompletedBeforeStart (u : Use) (completed started : Nat → Prop) : Prop :=
-  u.Admitted ∧ ∀ j, started j → ∃ i < j, completed i
+/-- B3(b): the semantic-source interpretation of the particular pair of
+actions in a use. As with A12, this is opaque and is used only as an
+explicit guard on a source lowering, never as a theorem about arbitrary
+completion or start predicates. Eligibility alone cannot establish it. -/
+opaque ordered : Use → Prop
 
 /-- The caller supplies the complete reserved footprint (source input, output,
 payload, synchronization and other live private cells) and the actual roster of

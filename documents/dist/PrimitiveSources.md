@@ -1437,8 +1437,8 @@ two uses of this generalization.
 | --- | --- |
 | Source or rationale | B3(b), [#729 draft](https://github.com/VeriInfra-Lab/VeriTile-2/issues/729#issuecomment-7249066274); [CUDA stream ordering](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html#cuda-stream-ordering). |
 | Affected kernels | K1, K10, K11, K12; Triton-distributed tutorials 01, 05, 06, 07, 08; D1 `all_to_all_single_2d_kernel`, D1 `cp_from_recv_buf`, D6 `kernel_consumer_m_parallel_scatter_group_gemm`. |
-| Event interface | [CurrentStreamOrder](../../VeriTile/Dist/CurrentStreamOrder.lean): explicit actual stream identity, distinct dynamic actions and issued order or successful covering host wait; private per-handoff word, disjoint footprint and checked distinct local participant roster; one GPU release add per required participant, GPU acquire ge wait for the roster length. |
-| Beyond documentation | A named conditional semantic-source premise, not a new Lean axiom, an independent collective/remote-memory rule or a source-to-event translation theorem. The holder of the source invocation establishes the stream and submission facts and the actual completion/start and bookkeeping cutpoints. |
+| Event interface | [CurrentStreamOrder](../../VeriTile/Dist/CurrentStreamOrder.lean): actual stream identity, distinct dynamic actions and submission order or a covering successful host-synchronization witness with a named device/stream, submission, call, matching return and consumer positions. One private per-handoff word and a distinct same-rank completion roster; one GPU release add per required participant, GPU acquire ge wait for the roster length. |
+| Beyond documentation | A named conditional semantic-source premise, `u.Admitted ∧ ordered u`, with opaque `ordered : Use → Prop`. As for A12, it guards [the source marker insertion plan](../../VeriTile/Dist/CurrentStreamOrder/Source.lean), not arbitrary completion/start predicates. The source interpreter establishes the actual host history, completion/start cuts, complete disjoint footprint and roster; this is not an independent collective/remote-memory rule or a full translation-correctness theorem. |
 
 #### Uses of the general entry
 
@@ -1466,8 +1466,8 @@ actual required local agent roster.
 | T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
 | T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
 | T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
-| T08 | [T08:422–424](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L424) → [514–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L514-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` covered by explicit synchronization | Requires independently established successful prefix coverage at 516 | `t08ReduceToHostConsumer_checked` |
-| T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); host signal reset → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
+| T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r’s synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
+| T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
 | D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
 | D6 | [AG:123 → 124](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L123-L124); full-mesh pull copy → signal | `r` (issuer) | `stream` | Selected full-mesh pull helper; host writer | `d6FullMeshPull_checked` |
@@ -1488,22 +1488,53 @@ a matching atomic peer signal. D6's selected helpers are reached by
 Triton setup at 428 and is not counted as an active row. D6 host-writer
 admission also requires the actual enqueue condition. Incoming cross-stream
 waits, inter-rank visibility, signal modes, and collective completion remain
-independent. T08's return at 426 is not host synchronization, and the GEMM
-and reduce-scatter streams are not identified by this entry.
+independent. T08's return at 426 and queued `current_stream.wait_stream(rs_stream)`
+at 424 are not blocking host synchronizations, and the GEMM and reduce-scatter
+streams are not identified by this entry.
+
+**T08 host-wait coverage.** In the pinned ordinary invocation,
+[`initialize_distributed`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L469-L473) sets the current CUDA device to
+[`LOCAL_RANK`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L339-L346).
+[`rs_stream = torch.cuda.Stream(priority=-1)`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L493-L497)
+uses that device (the default device argument selects the current device,
+per [PyTorch 2.9 `Stream`](https://docs.pytorch.org/docs/2.9/generated/torch.cuda.Stream.html)).
+The stream is stored in the context and [retrieved for the producer](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L367-L371).
+The selected reduce-scatter submission at 422–423 precedes the host
+synchronization at 515; the actual consumer is the assertion at 519–522.
+With the rank's device still selected at that call,
+[`torch.cuda.synchronize(device=None)`, PyTorch 2.9](https://docs.pytorch.org/docs/2.9/generated/torch.cuda.synchronize.html)
+blocks until work in all streams on the current device completes.
+Thus on successful return it covers the earlier submitted prefix of
+`rs_stream` on that same device. The Lean T08 witness fixes the
+device target and site 515: it checks the identified stream/action
+submission **before** the call, the matching successful return **before**
+the identified consumer, and the target rank. The concrete source
+interpreter must establish that the recorded host occurrences are those
+of the actual invocation; a device change, an unrelated host return or
+merely enqueueing the join at 424 cannot be used as that witness.
+The preceding collective has its own independent contract.
 
 All named row checks instantiate the same `checked` theorem: it proves
 positive eligibility, matching local `SyncEdge` and the actual
 `CountingEdge.hb` at supplied history positions, plus the impossibility of
-a cross-rank bookkeeping pair. History witnesses give every required
-participant's release following its completion, the exact roster and the
-matching acquire cut; they are not a proof that a source invocation finishes
-or that a fabricated history is executable. The local wait uses the
-checked roster length, not an arbitrary count. Independent negative
-checks reject different ranks, distinct actual streams, reversed
-submission, identical action identity, missing or insufficient host waits,
-aliased words and duplicate participants; they also show that a shared
-word does not enable cross-rank synchronization. No whole-kernel
-translation, DRF or termination result is claimed for the new rows.
+a cross-rank bookkeeping pair. A separate guarded `SourceHandoff`
+selects the actual release/wait plan (one release per required participant
+and a wait for their roster length); `sourceCompletion` consumes this
+guard and the supplied history cuts to prove modeled completion-to-start
+HB. The guard does not establish eligibility by itself and cannot be
+instantiated with unrelated True/False predicates. The model-level
+HB proof uses the actual release/acquire cuts and add-only history;
+it does not derive the initial zero, complete roster, exact count or
+full footprint from the pinned source. Those are source-translation
+obligations, which the witness records but these checks do not verify
+against the source. Negative tests reject different ranks, distinct actual
+streams, reversed submissions, identical action identity, non-synchronizing
+host returns/queued stream joins, post-call submissions, incorrect
+synchronization target, failed or mismatched returns, consumers before
+return, unrelated actions, aliased words and invalid participants.
+Separate positive controls exercise both actual-device and actual-stream
+host synchronization. No whole-kernel translation, DRF, remote completion
+or termination result is claimed for the new rows.
 
 ### Atomic updates (N5′)
 

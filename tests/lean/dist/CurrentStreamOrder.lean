@@ -1,4 +1,5 @@
 import tests.lean.dist.Tutorial05Stream
+import VeriTile.Dist.CurrentStreamOrder.Source
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
 
@@ -63,6 +64,8 @@ endpoint ranks); the negative scope guarantee does not make a bad row vacuous. -
 structure Checked (u : Use) : Prop where
   admitted : u.Admitted
   sameRank : u.first.issuer.rankOf = u.second.issuer.rankOf
+  sourcePlan : ∀ b : Bookkeeping, Assumption.same_rank_current_stream_order u →
+    b.Valid u → SourceHandoff u b (b.plan u)
   localPair : ∀ b : Bookkeeping, b.Valid u → ∀ a ∈ b.participants, ∀ reach p,
     SyncEdge reach p (a, b.release) (u.second.issuer, b.acquire)
   noRemote : ∀ b : Bookkeeping, ∀ a dst : Agent, a.rankOf ≠ dst.rankOf → ∀ reach p,
@@ -74,15 +77,41 @@ structure Checked (u : Use) : Prop where
 theorem checked (u : Use) (h : u.Admitted) : Checked u where
   admitted := h
   sameRank := Use.sameRank h
+  sourcePlan _ order valid := .pinned order valid
   localPair b hb a ha reach p := b.localPair u h hb (a := a) ha reach p
   noRemote b _ _ diff reach p := b.noRemotePair reach p diff
   handoff _ _ _ b hb cuts p a ha := completionToStart u h b hb cuts p a ha
 
-/-- Keep the semantic-source premise visible to the trust reporter. It is
-conditional and supplies no source progress or remote-completion theorem. -/
-theorem sourceCompletion (u : Use) (completed started : Nat → Prop)
-    (h : Assumption.same_rank_current_stream_order u completed started)
-    (hs : started j) : ∃ i < j, completed i := h.2 j hs
+/-- The source interpretation selects the bookkeeping plan, then the signed
+counting rule proves the completion-to-start connection at actual trace
+cuts. It supplies no arbitrary completion predicates or progress result. -/
+theorem sourceCompletion {l : Launch P} {h : History} {j : Nat}
+    (u : Use) (b : Bookkeeping) (plan : MarkerPlan) (source : SourceHandoff u b plan)
+    (cuts : Cuts u b h j) (p : Addr) (a : Agent) (ha : a ∈ b.participants) :
+    plan = b.plan u ∧ ∃ k < j, cuts.completed a k ∧ HB l h p k j := by
+  cases source with
+  | pinned order valid =>
+    exact ⟨rfl, completionToStart u order.1 b valid cuts p a ha⟩
+
+/-- Regression for the review's contradiction probe: neither choosing
+completion=False/start=True nor applying the opaque guard as a function
+is a well-typed operation. Eligibility cannot prove the guard for free. -/
+theorem opaqueOrderRegression (u : Use) (_h : Assumption.same_rank_current_stream_order u)
+    (_eligible : u.Admitted) : True := by
+  fail_if_success
+    have bad : Prop := Assumption.same_rank_current_stream_order u
+      (fun _ : Nat => False) (fun _ : Nat => True)
+  fail_if_success
+    have bad : False := _h.2 0 trivial
+  fail_if_success
+    have bad : False := _h.2
+  fail_if_success
+    have free : Assumption.same_rank_current_stream_order u := ⟨_eligible, trivial⟩
+  trivial
+
+theorem noHandoffWithoutOrder (u : Use) (b : Bookkeeping) (plan : MarkerPlan)
+    (missing : ¬ Assumption.same_rank_current_stream_order u) :
+    ¬ SourceHandoff u b plan := fun h => missing h.requiresOrder
 
 /--
 info: Trust assumptions used by sourceCompletion:
@@ -96,9 +125,9 @@ from Python variable names. The site strings identify distinct source actions. -
 def queuedUse (a b : Agent) (first second : String) (s t : StreamId) (i j : Nat) : Use :=
   ⟨s, ⟨a, first, 0⟩, ⟨b, second, 0⟩, i, .queued t j⟩
 
-def hostUse (a b : Agent) (first second : String) (s t : StreamId) (i j : Nat)
-    (waited : Prop) : Use :=
-  ⟨s, ⟨a, first, 0⟩, ⟨b, second, 0⟩, i, .hostConsumer t j waited⟩
+def hostUse (a b : Agent) (first second : String) (s : StreamId) (i : Nat)
+    (wait : HostWait) : Use :=
+  ⟨s, ⟨a, first, 0⟩, ⟨b, second, 0⟩, i, .hostConsumer wait⟩
 
 def t05CopyToK11 (r : Rank) (lane : Nat) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Stream.host r) (Stream.lane r lane) "T05:180-205" "T05:216" s t i j
@@ -181,14 +210,27 @@ theorem t07LocalCopyToSignal_checked (r : Rank) (s t : StreamId) (i j : Nat)
   apply checked
   simp [t07LocalCopyToSignal, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
-def t08ReduceToHostConsumer (r : Rank) (s t : StreamId) (i j : Nat) (waited : Prop) : Use :=
-  hostUse (Agent.rank r) (Agent.rank r) "T08:422-424" "T08:514-522" s t i j waited
+/-- T08 uses the successful device-wide host synchronization at 515, not
+the queued cross-stream wait at 424 or the return at 426. The recorded host
+history must establish the actual submission, call, return and consumer. -/
+def t08HostWait (r : Rank) (history : List HostOccurrence)
+    (callAt returnAt consumerAt : Nat) : HostWait :=
+  ⟨history, .device r, "T08:515", callAt, returnAt, consumerAt⟩
 
-theorem t08ReduceToHostConsumer_checked (r : Rank) (s t : StreamId) (i j : Nat) (waited : Prop)
-    (hr : s.rank = r) (hs : t = s) (ho : i ≤ j) (hw : waited) :
-    Checked (t08ReduceToHostConsumer r s t i j waited) := by
+def t08ReduceToHostConsumer (r : Rank) (s : StreamId) (i : Nat)
+    (history : List HostOccurrence) (callAt returnAt consumerAt : Nat) : Use :=
+  hostUse (Agent.rank r) (Agent.rank r) "T08:422-423" "T08:519-522" s i
+    (t08HostWait r history callAt returnAt consumerAt)
+
+theorem t08ReduceToHostConsumer_checked (r : Rank) (s : StreamId) (i : Nat)
+    (history : List HostOccurrence) (callAt returnAt consumerAt : Nat)
+    (hr : s.rank = r)
+    (coverage : (t08HostWait r history callAt returnAt consumerAt).Covers s
+      ⟨.rank r, "T08:422-423", 0⟩ ⟨.rank r, "T08:519-522", 0⟩ i) :
+    Checked (t08ReduceToHostConsumer r s i history callAt returnAt consumerAt) := by
   apply checked
-  simp [t08ReduceToHostConsumer, hostUse, Use.Admitted, Agent.rankOf, hr, hs, ho, hw]
+  have distinct : ("T08:422-423", (0 : Nat)) ≠ ("T08:519-522", 0) := by decide
+  exact ⟨hr.symm, hr.symm, distinct, coverage⟩
 
 def t01ResetToK1 (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.rank r) (Agent.rank r) "T01:188" "T01:191-204" s t i j
@@ -294,17 +336,131 @@ theorem sameAction (r : Rank) :
       (testStream r 0) 0 1).Admitted := by
   simp [queuedUse, Use.Admitted]
 
+/-! Concrete host-history controls. The generalized use accepts either a
+blocking device synchronization or a blocking synchronization of the actual
+stream. The T08 row selects the former at its pinned site. -/
+
+def t08Producer (r : Rank) : Action := ⟨.rank r, "T08:422-423", 0⟩
+def t08Consumer (r : Rank) : Action := ⟨.rank r, "T08:519-522", 0⟩
+
+def hostHistory (r : Rank) (s : StreamId) (target : HostSyncTarget)
+    (site : String) (success : Bool) : List HostOccurrence :=
+  [.submit s (t08Producer r), .syncCall target site, .syncReturn 1 success,
+    .consumer (t08Consumer r)]
+
+def genericHostUse (r : Rank) (s : StreamId) (w : HostWait) : Use :=
+  hostUse (.rank r) (.rank r) "T08:422-423" "T08:519-522" s 0 w
+
+theorem t08DeviceWaitPositive (r id : Nat) :
+    Checked (t08ReduceToHostConsumer r (testStream r id) 0
+      (hostHistory r (testStream r id) (.device r) "T08:515" true) 1 2 3) := by
+  apply t08ReduceToHostConsumer_checked
+  · rfl
+  · simp [HostWait.Covers, HostSyncTarget.covers, t08HostWait, hostHistory,
+      testStream, t08Producer, t08Consumer]
+
+theorem actualStreamWaitPositive (r id : Nat) :
+    Checked (genericHostUse r (testStream r id)
+      ⟨hostHistory r (testStream r id) (.stream (testStream r id)) "sync" true,
+        .stream (testStream r id), "sync", 1, 2, 3⟩) := by
+  apply checked
+  simp [genericHostUse, hostUse, Use.Admitted, HostWait.Covers, HostSyncTarget.covers,
+    hostHistory, t08Producer, t08Consumer, testStream, Agent.rankOf]
+
+/-- The original exploit cannot supply True in place of an identified
+host history and covering host-synchronization witness. -/
+theorem hostTrueNotCoverage (_r : Rank) : True := by
+  fail_if_success
+    have bad : Use := hostUse (.rank _r) (.rank _r) "A" "B" (testStream _r 0) 0 True
+  fail_if_success
+    have bad : Checked (t08ReduceToHostConsumer _r (testStream _r 0) 0 [] 1 2 3) :=
+      t08ReduceToHostConsumer_checked _r (testStream _r 0) 0 [] 1 2 3 rfl trivial
+  trivial
+
 theorem hostReturnIsNotWait (r : Rank) :
-    ¬ (t08ReduceToHostConsumer r (testStream r 0) (testStream r 0) 0 1 False).Admitted := by
-  simp [t08ReduceToHostConsumer, hostUse, Use.Admitted]
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) (t08Producer r), .ordinaryReturn "T08:426",
+        .syncReturn 1 true, .consumer (t08Consumer r)] 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
+
+theorem streamJoinIsNotHostWait (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) (t08Producer r),
+        .streamJoin (testStream r 1) (testStream r 0) "T08:424",
+        .syncReturn 1 true, .consumer (t08Consumer r)] 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
 
 theorem hostWrongPrefix (r : Rank) :
-    ¬ (t08ReduceToHostConsumer r (testStream r 0) (testStream r 0) 2 1 True).Admitted := by
-  simp [t08ReduceToHostConsumer, hostUse, Use.Admitted]
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 2
+      [.ordinaryReturn "earlier", .syncCall (.device r) "T08:515",
+        .submit (testStream r 0) (t08Producer r), .syncReturn 1 true,
+        .consumer (t08Consumer r)] 1 3 4).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
 
 theorem hostWrongStream (r : Rank) :
-    ¬ (t08ReduceToHostConsumer r (testStream r 0) (testStream r 1) 0 1 True).Admitted := by
-  simp [t08ReduceToHostConsumer, hostUse, Use.Admitted, testStream]
+    ¬ (genericHostUse r (testStream r 0)
+      ⟨hostHistory r (testStream r 0) (.stream (testStream r 1)) "sync" true,
+        .stream (testStream r 1), "sync", 1, 2, 3⟩).Admitted := by
+  simp [genericHostUse, hostUse, Use.Admitted, HostWait.Covers, HostSyncTarget.covers,
+    testStream]
+
+theorem hostWrongDevice (r : Rank) :
+    ¬ (genericHostUse r (testStream r 0)
+      ⟨hostHistory r (testStream r 0) (.device (r+1)) "sync" true,
+        .device (r+1), "sync", 1, 2, 3⟩).Admitted := by
+  simp [genericHostUse, hostUse, Use.Admitted, HostWait.Covers, HostSyncTarget.covers,
+    testStream]
+
+theorem hostFailedSync (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      (hostHistory r (testStream r 0) (.device r) "T08:515" false) 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers, hostHistory]
+
+theorem hostWrongReturn (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) (t08Producer r), .syncCall (.device r) "T08:515",
+        .syncReturn 0 true, .consumer (t08Consumer r)] 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
+
+theorem hostReturnBeforeCall (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) (t08Producer r), .syncReturn 2 true,
+        .syncCall (.device r) "T08:515", .consumer (t08Consumer r)] 2 1 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
+
+theorem hostWrongSite (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      (hostHistory r (testStream r 0) (.device r) "other-call" true) 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers, hostHistory]
+
+theorem hostConsumerBeforeReturn (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) (t08Producer r), .syncCall (.device r) "T08:515",
+        .consumer (t08Consumer r), .syncReturn 1 true] 1 3 2).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
+
+theorem hostWrongSubmission (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) ⟨.rank r, "unrelated", 0⟩,
+        .syncCall (.device r) "T08:515", .syncReturn 1 true,
+        .consumer (t08Consumer r)] 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
+
+theorem hostWrongConsumer (r : Rank) :
+    ¬ (t08ReduceToHostConsumer r (testStream r 0) 0
+      [.submit (testStream r 0) (t08Producer r), .syncCall (.device r) "T08:515",
+        .syncReturn 1 true, .consumer ⟨.rank r, "other-consumer", 0⟩] 1 2 3).Admitted := by
+  simp [t08ReduceToHostConsumer, t08HostWait, hostUse, Use.Admitted,
+    HostWait.Covers]
 
 theorem markersCannotCrossRanks (b : Bookkeeping) (r : Rank) (reach : ShmemReach) (p : Addr) :
     ¬ SyncEdge reach p (Agent.rank r, b.release) (Agent.rank (r+1), b.acquire) :=
@@ -346,14 +502,12 @@ theorem twoLaneJoin_count (r : Rank) (reserved : Set Addr) :
     (twoLaneJoin r reserved).acquire =
       .wait (Stream.streamCounter r true) .ge 2 (.atomic .gpu .acquire) := rfl
 
-theorem hostWaitDoesNotImplyProgress (u : Use) (h : u.Admitted) :
-    Assumption.same_rank_current_stream_order u (fun _ => False) (fun _ => False) :=
-  ⟨h, by simp⟩
-
 #axiomsClean countedLocalHandoff
 #axiomsClean completionToStart
 #axiomsClean checked
 #axiomsClean sourceCompletion
+#axiomsClean opaqueOrderRegression
+#axiomsClean noHandoffWithoutOrder
 #axiomsClean t05CopyToK11_checked
 #axiomsClean t05K11ToK10_checked
 #axiomsClean t06ScatterToBarrier_checked
@@ -377,9 +531,21 @@ theorem hostWaitDoesNotImplyProgress (u : Use) (h : u.Admitted) :
 #axiomsClean differentStream
 #axiomsClean notSubmittedInOrder
 #axiomsClean sameAction
+#axiomsClean t08DeviceWaitPositive
+#axiomsClean actualStreamWaitPositive
+#axiomsClean hostTrueNotCoverage
 #axiomsClean hostReturnIsNotWait
+#axiomsClean streamJoinIsNotHostWait
 #axiomsClean hostWrongPrefix
 #axiomsClean hostWrongStream
+#axiomsClean hostWrongDevice
+#axiomsClean hostFailedSync
+#axiomsClean hostWrongReturn
+#axiomsClean hostReturnBeforeCall
+#axiomsClean hostWrongSite
+#axiomsClean hostConsumerBeforeReturn
+#axiomsClean hostWrongSubmission
+#axiomsClean hostWrongConsumer
 #axiomsClean markersCannotCrossRanks
 #axiomsClean aliasRejected
 #axiomsClean duplicateParticipantRejected
@@ -388,6 +554,5 @@ theorem hostWaitDoesNotImplyProgress (u : Use) (h : u.Admitted) :
 #axiomsClean foreignWordRejected
 #axiomsClean twoLaneJoin_valid
 #axiomsClean twoLaneJoin_count
-#axiomsClean hostWaitDoesNotImplyProgress
 
 end VeriTile.Tests.CurrentStreamOrder
