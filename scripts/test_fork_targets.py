@@ -225,23 +225,25 @@ class ForkTargetGates(unittest.TestCase):
         self.assertIn('tests.lean.TileLangLower', direct)
         self.assertEqual([module for module in direct if module not in audited], [])
 
-    def stub_gate(self, kill=None):
+    def stub_gate(self, kill=None, jobs='8'):
         """Run the gate's own scheduling with every command replaced by a stub that traces it.
-        The command that ends in `kill` SIGKILLs its job shell before it records an exit code."""
+        The command that ends in `kill` SIGKILLs its job shell before it records an exit code,
+        traces its own PID as `orphan PID`, and keeps running for 2 s unless the gate stops it."""
         with tempfile.TemporaryDirectory() as temp:
             stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
             stubs.mkdir()
-            killer = f'case "$*" in *"{kill}") kill -KILL $PPID ;; esac\n' if kill else ''
+            killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep 2 ;; esac\n'
+                      if kill else '')
             for name in ['python3', 'lake', 'bash', 'uv']:
                 (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
                                           'case "$*" in *--replay) sleep 0.3 ;; esac\n'
                                           f'echo "end {name} $*" >>"{trace}"\n')
                 (stubs / name).chmod(0o755)
             env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp,
-                       VERITILE_GATE_JOBS='8')
+                       VERITILE_GATE_JOBS=jobs)
             gate = subprocess.run([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')],
                                   cwd=ROOT, env=env, text=True, capture_output=True)
-            return gate, trace.read_text().splitlines()
+            return gate, trace.read_text().splitlines() if trace.exists() else []
 
     def test_gate_never_runs_this_test_beside_a_replay(self):
         gate, events = self.stub_gate()
@@ -257,10 +259,20 @@ class ForkTargetGates(unittest.TestCase):
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
 
     def test_gate_fails_a_job_that_records_no_exit_code(self):
-        gate, _ = self.stub_gate(kill='VeriTileInterp --replay')
+        gate, events = self.stub_gate(kill='VeriTileInterp --replay')
         self.assertNotEqual(gate.returncode, 0)
         self.assertIn('exit ?  python3 scripts/check_fork_target.py VeriTileInterp --replay\n', gate.stdout)
         self.assertIn('exit 0  python3 scripts/check_fork_target.py VeriTileStaging\n', gate.stdout)
+        # The gate stops the orphaned command instead of leaving it running.
+        orphan = int(next(line for line in events if line.startswith('orphan ')).split()[1])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(orphan, 0)
+
+    def test_gate_rejects_a_job_count_outside_1_to_64(self):
+        for jobs in ['0', '65', '99999999999999999999', '03', '+3', 'abc']:
+            gate, _ = self.stub_gate(jobs=jobs)
+            self.assertEqual(gate.returncode, 2, jobs)
+            self.assertEqual(gate.stdout, '', jobs)
 
     def test_test_axiom_output(self):
         relative = 'tests/lean/GateAxiomPrint.lean'
