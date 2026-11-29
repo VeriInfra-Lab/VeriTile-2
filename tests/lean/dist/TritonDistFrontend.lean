@@ -323,6 +323,21 @@ private def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArg
   { agent := a, numRanks := 2, symmetric := fun _ => Bool.true
     waitReading := reading, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
+-- Keep the two polling sites of `spins`; the CAS emits a group and uses the cursor.
+private def pollingPrefix (p : RegionName) : Body :=
+  let body := spins p
+  { body with nodes := body.nodes.takeWhile fun
+      | .site site => site.id < 2
+      | _ => Bool.true }
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 10000 in
+theorem gpuSpinWaitTag :
+    let cfg := launchArgs (.cta ⟨0, [0]⟩)
+    let cursor := (pollingPrefix "gpu_flag").start
+    (projectFlatSites cfg 2 cursor default).bind (·[5]?) =
+      some (.inr (.ldAcquire ⟨⟨.global 0, "gpu_flag", 0⟩, .eq, 2⟩)) := by rfl'
+
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
 
@@ -545,6 +560,7 @@ theorem plainProjectionRejectsAtomic : (projectPlain atomicKernel).isNone = Bool
 #print axioms operandEvaluationOrder
 #print axioms waitLink
 #print axioms a3Spins
+#print axioms gpuSpinWaitTag
 #print axioms enclosingWaitLink
 #print axioms basePortMetadata
 
