@@ -204,7 +204,8 @@ stop() {
   fi
   wait
 }
-trap 'stop; rm -rf "$replay"' EXIT
+# A second interrupt during the stop must not skip removing the snapshot.
+trap 'trap "" INT TERM; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
 # A concurrent run starts after the command before it and ends before the command after it:
 # the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
