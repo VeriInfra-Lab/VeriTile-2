@@ -314,7 +314,7 @@ theorem projectPlain_step (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Boo
 statements and no distributed call, running `agentProgram` from
 `(Body.ofKernel k).start` sequentially as its one CTA agent, firing each
 update by `Fire.update`, gives the result of upstream `exec k`, apart from the
-registers that hold lifted operands (#755). Only the one-lane step is proved
+lifted registers, which are fresh for `k` (#755, #758). Only the one-lane step is proved
 here (`baseAtomic_fire_agrees`). Proposed owner: #46 (S3.4, the
 no-synchronization bridge); the coordinator confirms the owner. -/
 

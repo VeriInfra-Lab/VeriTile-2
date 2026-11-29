@@ -138,6 +138,98 @@ example : updates (signedLoop ⟨"counter"⟩) 0 =
     some [(word "counter" 0, nat 8), (word "counter" 0, nat 8)] := by
   rfl'
 
+/-! ### A kernel register named like a lifted register (#758)
+
+The kernel assigns `__triton_dist_lift_value` and reads it in the address.
+Upstream updates `counter[1]`. With the fixed root `__triton_dist_` the hoisted
+value overwrote it first, and the projection updated `counter[3]`. -/
+
+private def collision (counter : Region .nat) : ComputeKernel := triton {
+  __triton_dist_lift_value = $((1 : Nat))
+  v = $((3 : Nat))
+  tl.atomic_add(counter + __triton_dist_lift_value, v)
+}
+
+private noncomputable def collisionBody : Body :=
+  (plainBody (collision ⟨"counter"⟩)).getD ⟨[], [], []⟩
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : updates collisionBody 0 = some [(word "counter" 1, nat 8)] := by rfl'
+
+/-! ### Nested lifted nodes rewrite the same registers (#758)
+
+Each lifted node reads its registers once, on entry, so an inner node may
+overwrite them. The cells are those of upstream `stepStmt`. -/
+
+/-- The inner loop rewrites the lifted bounds in each outer iteration:
+for `q = 2`, `1 + 2` updates. -/
+private def nestedRanges (counter q : Region .nat) : ComputeKernel := triton {
+  v = $((3 : Nat))
+  for i in range(tl.load(q)) {
+    for j in range(i + $((1 : Nat))) {
+      tl.atomic_add(counter + i, v)
+    }
+  }
+}
+
+private noncomputable def nestedRangesBody : Body :=
+  (plainBody (nestedRanges ⟨"counter"⟩ ⟨"q"⟩)).getD ⟨[], [], []⟩
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : updates nestedRangesBody 2 =
+    some [(word "counter" 0, nat 8), (word "counter" 1, nat 8), (word "counter" 1, nat 8)] := by
+  rfl'
+
+/-- A constant loop (`counted`) around a range loop (`natRange`), which sets
+the stop register to 4 inside: 2 × 2 updates, not 2 × 4. -/
+private def constAroundRange (counter : Region .nat) : Kernel :=
+  ⟨[], [], [.assign .nat [] "v" (.constNat 3),
+    .forLoop "i" 2 [.forRange "j" 1 4 2
+      [.atomicAdd .nat [] (.region counter (.ref .nat [] "i")) (.ref .nat [] "v") .none]]]⟩
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : updates (Body.ofKernel (constAroundRange ⟨"counter"⟩)) 0 =
+    some [(word "counter" 0, nat 8), (word "counter" 0, nat 8),
+      (word "counter" 1, nat 8), (word "counter" 1, nat 8)] := by
+  rfl'
+
+/-- The inner branch rewrites the condition register before the last atomic
+of the outer then-branch. -/
+private def nestedBranches (counter q : Region .nat) : ComputeKernel := triton {
+  v = $((3 : Nat))
+  f = tl.load(q)
+  if f < $((4 : Nat)) {
+    if f < $((3 : Nat)) {
+      tl.atomic_add(counter, v)
+    } else {
+      tl.atomic_add(counter + $((1 : Nat)), v)
+    }
+    tl.atomic_add(counter + $((2 : Nat)), v)
+  } else {
+    tl.atomic_add(counter + $((3 : Nat)), v)
+  }
+}
+
+private noncomputable def nestedBranchesBody : Body :=
+  (plainBody (nestedBranches ⟨"counter"⟩ ⟨"q"⟩)).getD ⟨[], [], []⟩
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : updates nestedBranchesBody 2 = some [(word "counter" 0, nat 8), (word "counter" 2, nat 8)] := by
+  rfl'
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : updates nestedBranchesBody 3 = some [(word "counter" 1, nat 8), (word "counter" 2, nat 8)] := by
+  rfl'
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : updates nestedBranchesBody 5 = some [(word "counter" 3, nat 8)] := by rfl'
+
 #print axioms loadInReads
 
 end VeriTile.Tests.TritonDistLiftedNodes
