@@ -190,19 +190,26 @@ fi
 
 # Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
 jobs=${VERITILE_GATE_JOBS:-3}
-[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "VERITILE_GATE_JOBS must be a positive integer, not '$jobs'" >&2; exit 2; }
+[[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
-# Stop the concurrent jobs (each in its own process group) before removing the snapshot: INT first,
-# so Python unwinds its with-blocks and test cleanups, then TERM what is left after 5 s.
+# The PID of each concurrent job, which is also its process group, by command index until reported.
+pids=()
+# Send signal $1 to the process groups that follow, then give them up to 5 s to end.
+halt() {
+  local signal=$1; shift
+  kill -"$signal" -- "$@" 2>/dev/null
+  for _ in {1..50}; do kill -0 -- "$@" 2>/dev/null || break; sleep 0.1; done
+}
+# Stop the concurrent jobs still running (no exit code recorded) before removing the snapshot:
+# INT first, so Python unwinds its with-blocks and test cleanups, then TERM what is left after 5 s.
 stop() {
-  local groups
-  groups=$(jobs -p | sed 's/^/-/')
-  if [ -n "$groups" ]; then
-    kill -INT -- $groups 2>/dev/null
-    for _ in {1..50}; do kill -0 -- $groups 2>/dev/null || break; sleep 0.1; done
-    kill -TERM -- $groups 2>/dev/null
+  local index groups=()
+  for index in "${!pids[@]}"; do [ -e "$log/$index.exit" ] || groups+=("-${pids[$index]}"); done
+  if [ ${#groups[@]} -gt 0 ]; then
+    halt INT "${groups[@]}"
+    kill -TERM -- "${groups[@]}" 2>/dev/null
   fi
   wait
 }
@@ -233,17 +240,22 @@ run() {
   echo "$code" >"$log/$index.exit"
 }
 # SIGKILL of the gate skips its traps; each job group then stops itself within a second.
+# kill -0 also succeeds on a zombie, a killed gate that its parent has not reaped yet.
+alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]; }
 guard() {
   trap "" INT  # the stop's INT must not end the loop through its sleep
-  while kill -0 $$ && kill -0 "$1"; do sleep 1; done 2>/dev/null
-  kill -0 $$ 2>/dev/null || kill -TERM 0
+  while alive && kill -0 "$1" 2>/dev/null; do sleep 1; done
+  alive || kill -TERM 0
 }
 # Print the commands before index $1 in command order; all of them have finished. A job that
-# died before recording its exit code prints `exit ?` and fails the gate too.
+# died before recording its exit code prints `exit ?` and fails the gate too, and its command,
+# which may still run in the job's group, is stopped before the next command starts.
 report() {
   local code
   while [ "$next" -lt "$1" ]; do
     code=$(cat "$log/$next.exit" 2>/dev/null)
+    [ -n "$code" ] || [ -z "${pids[$next]:-}" ] || halt TERM "-${pids[$next]}"
+    unset "pids[$next]"
     echo "exit ${code:-?}  ${commands[$next]}"
     if [ "$code" != 0 ]; then
       failed=$((failed + 1))
@@ -256,7 +268,7 @@ failed=0 next=0 active=0
 for index in "${!commands[@]}"; do
   if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
     if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
-    set -m; { job=$BASHPID; guard "$job" >/dev/null 2>&1 & run "$index"; } </dev/null & set +m
+    set -m; { job=$BASHPID; guard "$job" >/dev/null 2>&1 & run "$index"; } </dev/null & pids[index]=$!; set +m
     active=$((active + 1))
   else
     wait; active=0; report "$index"
