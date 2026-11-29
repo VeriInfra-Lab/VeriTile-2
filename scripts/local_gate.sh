@@ -205,7 +205,7 @@ stop() {
   wait
 }
 # A second interrupt during the stop must not skip removing the snapshot.
-trap 'trap "" INT TERM; stop; rm -rf "$replay"' EXIT
+trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
 # A concurrent run starts after the command before it and ends before the command after it:
 # the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
@@ -232,6 +232,7 @@ run() {
 }
 # SIGKILL of the gate skips its traps; each job group then stops itself within a second.
 guard() {
+  trap "" INT  # the stop's INT must not end the loop through its sleep
   while kill -0 $$ && kill -0 "$1"; do sleep 1; done 2>/dev/null
   kill -0 $$ 2>/dev/null || kill -TERM 0
 }
