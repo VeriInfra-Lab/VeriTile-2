@@ -181,10 +181,182 @@ structure Body where
   outputs : List RegionName
   nodes : List Node
 
+set_option maxHeartbeats 1600000 in
+/-- The registers an expression reads. Every constructor is listed, so a new
+one with operands cannot be skipped silently. -/
+private def opRegs : Op d sh → List RegName
+  | .const _ => []
+  | .constFloat _ _ => []
+  | .constNat _ => []
+  | .constInt _ => []
+  | .constBool _ => []
+  | .negInf => []
+  | .programId _ => []
+  | .numPrograms _ => []
+  | .ref _ _ name => [name]
+  | .arange _ => []
+  | .philox4x32 _ _ _ seed c0 c1 c2 c3 => opRegs seed ++ (opRegs c0 ++ (opRegs c1 ++ (opRegs c2 ++ opRegs c3)))
+  | .uniform32 word => opRegs word
+  | .rand _ seed offsets => opRegs seed ++ opRegs offsets
+  | .randTensor _ seed offsets => opRegs seed ++ opRegs offsets
+  | .broadcast e _ => opRegs e
+  | .full _ e => opRegs e
+  | .withPrecision _ _ e => opRegs e
+  | .castFloat _ _ e => opRegs e
+  | .castNatToInt e => opRegs e
+  | .negFloat _ e => opRegs e
+  | .absFloat _ e => opRegs e
+  | .floatToInt _ _ _ e => opRegs e
+  | .floatToNat _ _ _ e => opRegs e
+  | .castIntToNat e => opRegs e
+  | .castRealToInt8 e => opRegs e
+  | .decodeFloat8E5 _ e => opRegs e
+  | .add _ _ a b => opRegs a ++ opRegs b
+  | .sub _ _ a b => opRegs a ++ opRegs b
+  | .mul _ _ a b => opRegs a ++ opRegs b
+  | .div _ _ a b => opRegs a ++ opRegs b
+  | .divRN _ a b => opRegs a ++ opRegs b
+  | .floorDiv _ _ a b => opRegs a ++ opRegs b
+  | .mod _ _ a b => opRegs a ++ opRegs b
+  | .bitAnd _ a b => opRegs a ++ opRegs b
+  | .bitOr _ a b => opRegs a ++ opRegs b
+  | .bitXor _ a b => opRegs a ++ opRegs b
+  | .shiftLeft _ a b => opRegs a ++ opRegs b
+  | .shiftRight _ a b => opRegs a ++ opRegs b
+  | .exp a => opRegs a
+  | .libdeviceExp a => opRegs a
+  | .libdeviceLog a => opRegs a
+  | .libdeviceExpm1 a => opRegs a
+  | .libdeviceTanh a => opRegs a
+  | .libdeviceLog1p a => opRegs a
+  | .exp2 a => opRegs a
+  | .log a => opRegs a
+  | .log2 a => opRegs a
+  | .sigmoid a => opRegs a
+  | .sqrt a => opRegs a
+  | .rsqrt a => opRegs a
+  | .libdeviceRsqrt a => opRegs a
+  | .tanh a => opRegs a
+  | .sin a => opRegs a
+  | .cos a => opRegs a
+  | .tan a => opRegs a
+  | .atan a => opRegs a
+  | .cosh a => opRegs a
+  | .sinh a => opRegs a
+  | .erf a => opRegs a
+  | .minPosInf a => opRegs a
+  | .lt _ _ a b => opRegs a ++ opRegs b
+  | .le _ _ a b => opRegs a ++ opRegs b
+  | .eq _ _ a b => opRegs a ++ opRegs b
+  | .gt _ _ a b => opRegs a ++ opRegs b
+  | .ge _ _ a b => opRegs a ++ opRegs b
+  | .ne _ _ a b => opRegs a ++ opRegs b
+  | .boolAnd _ a b => opRegs a ++ opRegs b
+  | .boolOr _ a b => opRegs a ++ opRegs b
+  | .boolNot a => opRegs a
+  | .max2 _ a b => opRegs a ++ opRegs b
+  | .maximumFloat _ _ a b => opRegs a ++ opRegs b
+  | .minimumFloat _ _ a b => opRegs a ++ opRegs b
+  | .pow _ a b => opRegs a ++ opRegs b
+  | .libdevicePowi _ a b => opRegs a ++ opRegs b
+  | .where c a b => opRegs c ++ (opRegs a ++ opRegs b)
+  | .ite c a b => opRegs c ++ (opRegs a ++ opRegs b)
+  | .reduceMin _ _ a => opRegs a
+  | .reduceMax _ _ a => opRegs a
+  | .reduceMaxNat _ _ a => opRegs a
+  | .reduceMaxInt _ _ a => opRegs a
+  | .reduceSum _ _ a => opRegs a
+  | .reduceSumBool _ _ a => opRegs a
+  | .reduceSumTyped _ _ _ a => opRegs a
+  | .reduceMaxTyped _ _ _ a => opRegs a
+  | .scan _ _ _ a => opRegs a
+  | .argMax _ a => opRegs a
+  | .argMaxInt _ a => opRegs a
+  | .argMaxTyped _ _ a _ => opRegs a
+  | .indexedMaxValue _ _ a => opRegs a
+  | .argMin _ a => opRegs a
+  | .sort _ a => opRegs a
+  | .dot a b _ => opRegs a ++ opRegs b
+  | .dotAcc _ _ _ a b acc _ => opRegs a ++ (opRegs b ++ opRegs acc)
+  | .dotTyped _ _ _ a b _ => opRegs a ++ opRegs b
+  | .dotInt a b _ => opRegs a ++ opRegs b
+  | .transpose a => opRegs a
+  | .reshape _ a => opRegs a
+  | .remap _ _ a => opRegs a
+  | .join a b => opRegs a ++ opRegs b
+  | .split _ a => opRegs a
+  | .expandDim _ a => opRegs a
+  | .ptrBase _ => []
+  | .ptrAdd _ ptr off => opRegs ptr ++ opRegs off
+  | .ptrSub _ ptr off => opRegs ptr ++ opRegs off
+  | .makeBlockPtr _ _ _ _ _ _ => []
+  | .makeBlockPtrDyn _ base _ _ _ _ => opRegs base
+  | .makeBlockPtrDynOffsets _ base _ _ _ offsets => opRegs base ++ offsets.flatMap opRegs
+  | .makeBlockPtrDynMetadata _ base _ _ strides offsets =>
+      opRegs base ++ strides.flatMap opRegs ++ offsets.flatMap opRegs
+  | .advanceBlockPtr ptr _ => opRegs ptr
+  | .advanceBlockPtrDyn ptr deltas => opRegs ptr ++ deltas.flatMap opRegs
+  | .load _ mem mask _ =>
+      (match mem with
+        | .region _ off => opRegs off
+        | .ptr ptr => opRegs ptr
+        | .blockPtr ptr _ => opRegs ptr) ++
+      (match mask with
+        | .none => []
+        | .mask m => opRegs m
+        | .maskOther m other => opRegs m ++ opRegs other)
+  | .natToReal a => opRegs a
+  | .intToReal a => opRegs a
+
+private def accessRegs : MemAccess d sh → List RegName
+  | .region _ off => opRegs off
+  | .ptr ptr | .blockPtr ptr _ => opRegs ptr
+
+private def maskRegs : MaskOpt d sh → List RegName
+  | .none => []
+  | .mask m => opRegs m
+  | .maskOther m other => opRegs m ++ opRegs other
+
+mutual
+/-- The registers a statement assigns or reads, loop indices included. -/
+private def stmtRegs : Stmt → List RegName
+  | .assign _ _ name e => name :: opRegs e
+  | .store _ _ mem value mask | .atomicAdd _ _ mem value mask =>
+    accessRegs mem ++ opRegs value ++ maskRegs mask
+  | .atomicRMW _ _ _ mem input extra mask dest =>
+    accessRegs mem ++ opRegs input ++ (extra.map opRegs).getD [] ++ maskRegs mask ++ dest.toList
+  | .forLoop index _ body | .forRange index _ _ _ body => index :: stmtsRegs body
+  | .forRangeDyn index start stop step body =>
+    index :: opRegs start ++ opRegs stop ++ opRegs step ++ stmtsRegs body
+  | .forRangeInt index start stop step body =>
+    index :: opRegs start ++ opRegs stop ++ opRegs step ++ stmtsRegs body
+  | .ifThen condition body => opRegs condition ++ stmtsRegs body
+  | .ifThenElse condition yes no => opRegs condition ++ stmtsRegs yes ++ stmtsRegs no
+
+private def stmtsRegs : List Stmt → List RegName
+  | [] => []
+  | stmt :: rest => stmtRegs stmt ++ stmtsRegs rest
+end
+
+/-- The first root `__triton_dist_`, `__triton_dist__`, ... such that no name
+in `names` starts with its `lift_` prefix. A name starts with the prefix of at
+most one root, so one of the first `names.length + 1` roots is free. -/
+private def liftRoot (names : List RegName) : String :=
+  let roots := (List.range (names.length + 1)).map fun k => Nat.repeat (· ++ "_") k "__triton_dist_"
+  (roots.find? fun root => !names.any (·.startsWith (liftReg root ""))).getD ""
+
+-- Names come from every operand, nested block-pointer lists and masks included.
+example : stmtsRegs [.assign .nat [] "a" (.ref .nat [] "b"), .store .nat [] (.blockPtr (.advanceBlockPtrDyn
+    (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"]) [.ref .int [] "e"]) [])
+    (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h"))] = ["a", "b", "c", "d", "e", "f", "g", "h"] := by rfl'
+example : liftRoot ["x", "__triton_dist_lift_mask", "__triton_dist__lift_step"] = "__triton_dist___" := by rfl'
+example : liftRoot ["x", "__triton_dist_lift"] = "__triton_dist_" := by rfl'
+
 /-- A kernel without distributed calls; its base atomics are cut (Q3 (a) of #696).
-shortcut: the lifted registers are assumed absent from `k`, as `freshPrefix`
-checks for quotations; check `k`'s register names if other kernels reach here. -/
-def Body.ofKernel (k : Kernel) : Body := ⟨k.inputs, k.outputs, (cutStmts "__triton_dist_" 0 k.body).1⟩
+The lifted registers are fresh for `k`'s registers (#758), as `freshPrefix`
+makes them for quotations. -/
+def Body.ofKernel (k : Kernel) : Body :=
+  ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1⟩
 
 private abbrev TritonStmt := TSyntax `tritonStmt
 private abbrev TritonExpr := TSyntax `tritonExpr
