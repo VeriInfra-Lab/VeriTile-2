@@ -252,9 +252,10 @@ alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]
 # Runs in job $2's group beside its shell $1. When the gate dies, or the shell dies without
 # recording an exit code, the guard TERMs its own group, and so the command left in it.
 guard() {
-  trap "" INT  # the stop's INT must not end the loop through its sleep
+  # Neither the stop's INT nor a TERM by name (pkill -f local_gate.sh), which also hits the job shell, ends the guard.
+  trap "" INT TERM
   while alive && kill -0 "$1" 2>/dev/null; do sleep 1; done
-  alive && [ -e "$log/$2.exit" ] || kill -TERM 0
+  alive && [ -s "$log/$2.exit" ] || kill -TERM 0
 }
 # Print the commands before index $1 in command order; all of them have finished. A job that
 # died before recording its exit code prints `exit ?` and fails the gate too, and the gate waits

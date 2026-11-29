@@ -226,8 +226,9 @@ class ForkTargetGates(unittest.TestCase):
         self.assertIn('tests.lean.TileLangLower', direct)
         self.assertEqual([module for module in direct if module not in audited], [])
 
-    def stubs(self, kill=None, jobs='8', replay='0.3'):
-        """Return the environment and the trace file of a gate whose every command is a stub that traces it.
+    def stubs(self, kill=None, jobs='8', replay='0.3', edit=None):
+        """Return the environment, the trace file and the script of a gate whose every command is a stub that traces it.
+        `edit`, a pair of strings, makes the script a copy of the gate with the first replaced by the second.
         A --replay stub traces its PID as `replay PID` and sleeps for `replay` seconds.
         The command that ends in `kill` SIGKILLs its job shell before it records an exit code,
         traces its own PID as `orphan PID`, and keeps running for 30 s unless the gate stops it."""
@@ -243,20 +244,29 @@ class ForkTargetGates(unittest.TestCase):
                                       f'echo "end {name} $*" >>"{trace}"\n')
             (stubs / name).chmod(0o755)
         env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp, VERITILE_GATE_JOBS=jobs)
-        return env, trace
+        gate = ROOT / 'scripts/local_gate.sh'
+        if edit:
+            text = gate.read_text()
+            self.assertIn(edit[0], text)
+            gate = Path(temp, 'scripts/local_gate.sh')
+            gate.parent.mkdir()
+            gate.write_text(text.replace(edit[0], edit[1], 1))
+        return env, trace, gate
 
-    def stub_gate(self, **stubs):
+    def stub_gate(self, timeout=60, **stubs):
         """Run the gate's own scheduling on stubs (see `stubs`) and return it with the trace lines."""
-        env, trace = self.stubs(**stubs)
-        gate = subprocess.run([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')],
-                              cwd=ROOT, env=env, text=True, capture_output=True)
+        env, trace, script = self.stubs(**stubs)
+        gate = subprocess.run([shutil.which('bash'), str(script)],
+                              cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
         return gate, trace.read_text().splitlines() if trace.exists() else []
 
-    def replaying_stub_gate(self):
-        """Start the stub gate and return it with its trace file once its four 60 s replays run."""
-        env, trace = self.stubs(replay='60')
-        gate = subprocess.Popen([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')], cwd=ROOT, env=env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def replaying_stub_gate(self, ignore_int=False):
+        """Start the stub gate in its own session and return it with its trace file once its four 60 s replays run.
+        With `ignore_int` it starts with INT ignored, as a background launch starts it."""
+        env, trace, script = self.stubs(replay='60')
+        gate = subprocess.Popen([shutil.which('bash'), str(script)], cwd=ROOT, env=env, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_IGN)) if ignore_int else None)
         self.addCleanup(gate.wait)
         self.addCleanup(gate.kill)
         deadline = time.monotonic() + 30
@@ -324,6 +334,29 @@ class ForkTargetGates(unittest.TestCase):
         self.assert_replays_end_within(trace, 5)
         state = subprocess.run(['ps', '-o', 'stat=', '-p', str(gate.pid)], text=True, capture_output=True).stdout
         self.assertTrue(state.startswith('Z'), state)
+
+    def test_gate_stops_its_replays_when_terminated_by_name(self):
+        # pkill -f local_gate.sh also TERMs the job shells and guards, which carry the gate's command line.
+        gate, trace = self.replaying_stub_gate(ignore_int=True)
+        subprocess.run(['pkill', '-TERM', '-s', str(gate.pid), '-f', 'scripts/local_gate.sh'], check=True)
+        self.assertEqual(gate.wait(timeout=15), 130)
+        self.assert_replays_end_within(trace, 3)
+
+    def test_gate_stops_a_job_interrupted_before_its_pid_is_recorded(self):
+        # This copy of the gate gets TERM between starting the Equiv replay and recording its PID.
+        gate, events = self.stub_gate(timeout=15, replay='60', edit=(
+            '& pids[index]=$!;', '& { [[ ${commands[index]} != *Equiv* ]] || kill -TERM $$; }; pids[index]=$!;'))
+        self.assertEqual(gate.returncode, 130, gate.stdout + gate.stderr)
+
+    def test_gate_never_signals_a_recorded_process_group(self):
+        # This copy of the gate records a live unrelated group for the orphaned Interp job, as if its ID were reused.
+        decoy = subprocess.Popen(['sleep', '60'], start_new_session=True)
+        self.addCleanup(decoy.wait)
+        self.addCleanup(decoy.kill)
+        gate, _ = self.stub_gate(kill='VeriTileInterp --replay', edit=(
+            '& pids[index]=$!;', f'& pids[index]=$!; [[ ${{commands[index]}} != *Interp* ]] || pids[index]={decoy.pid};'))
+        self.assertIn('exit ?  python3 scripts/check_fork_target.py VeriTileInterp --replay\n', gate.stdout)
+        self.assertIsNone(decoy.poll())
 
     def test_test_axiom_output(self):
         relative = 'tests/lean/GateAxiomPrint.lean'
