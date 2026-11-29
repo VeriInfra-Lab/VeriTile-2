@@ -1,4 +1,5 @@
 import VeriTile.Staging.Dist.SegmentSpec
+import VeriTile.Dist.Event.Access
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
 /-! Bridge from composed Triton-distributed bodies to the signed S3 program.
@@ -51,7 +52,7 @@ noncomputable def agentProgram (args : LaunchArgs) : AgentProgram Cursor where
 ordinary statements. Paths that need a runtime event return or an indivisible
 multi-event group use the cursor program. -/
 private noncomputable def projectFlatGo (args : LaunchArgs) :
-    Nat → Cursor → BlockState → Option (List (Stmt ⊕ Emission))
+    Nat → Cursor → BlockState → Option (List (Stmt ⊕ SiteEvent))
   | 0, pc, state => do
     let prepared ← pc.prepare args state
     guard prepared.next.isNone
@@ -64,12 +65,72 @@ private noncomputable def projectFlatGo (args : LaunchArgs) :
     | some (group, rest) =>
       guard (group.tail.isEmpty && group.readLane.isNone)
       let suffix ← projectFlatGo args remaining rest prepared.evaluated.state
-      return code ++ [.inr (group.head.emission args.agent)] ++ suffix
+      return code ++ [.inr group.head] ++ suffix
 
-noncomputable def projectFlat (args : LaunchArgs)
-    (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ Emission)) := do
+/-- Project the same path as `projectFlat`, keeping source tags at their
+original statement or emission index. -/
+noncomputable def projectFlatSites (args : LaunchArgs)
+    (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ SiteEvent)) := do
   let c ← args.agent.cta?
   projectFlatGo args cuts pc { state with pids := DistState.programIds c.pid }
+
+noncomputable def projectFlat (args : LaunchArgs)
+    (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ Emission)) :=
+  (projectFlatSites args cuts pc state).map (List.map (Sum.map id (SiteEvent.emission args.agent)))
+
+/-- A source-tagged spin and its emitted wait occupy the same flat index.
+The word is the evaluated spin operand, including any view and offset. -/
+def FlatLdAcquireWaitsPlain : Prop :=
+  ∀ {args : LaunchArgs} {cuts : Nat} {pc : Cursor} {state : BlockState}
+    {sites : List (Stmt ⊕ SiteEvent)} {flat : List (Stmt ⊕ Emission)}
+    {i : Nat} {wait : LanguageExtra.LdAcquireWait},
+    projectFlatSites args cuts pc state = some sites →
+    projectFlat args cuts pc state = some flat →
+    sites[i]? = some (.inr (.ldAcquire wait)) →
+    ∃ emission : Emission, flat[i]? = some (.inr emission) ∧
+      emission.event.acquireOf? = some (.word wait.addr, .plain) ∧
+      (.load, wait.addr, .plain) ∈ emission.event.accesses
+
+theorem projectFlat_ldAcquire_plain : FlatLdAcquireWaitsPlain := by
+  unfold FlatLdAcquireWaitsPlain
+  intro args cuts pc state sites flat i wait hs hf hi
+  have heq : sites.map (Sum.map id (SiteEvent.emission args.agent)) = flat := by
+    simpa [projectFlat, hs] using hf
+  refine ⟨(SiteEvent.ldAcquire wait).emission args.agent, ?_, rfl, List.Mem.head []⟩
+  simp [← heq, List.getElem?_map, hi]
+
+theorem projectFlat_ldAcquire_noSync {args : LaunchArgs} {cuts : Nat} {pc : Cursor} {state : BlockState}
+    {sites : List (Stmt ⊕ SiteEvent)} {flat : List (Stmt ⊕ Emission)}
+    {i : Nat} {wait : LanguageExtra.LdAcquireWait}
+    (hs : projectFlatSites args cuts pc state = some sites)
+    (hf : projectFlat args cuts pc state = some flat)
+    (hi : sites[i]? = some (.inr (.ldAcquire wait)))
+    (reach : ShmemReach) (addr : Addr) (writer : Agent × Event) :
+    ∃ emission : Emission, flat[i]? = some (.inr emission) ∧
+      emission.event.acquireOf? = some (.word wait.addr, .plain) ∧
+      ¬ SyncEdge reach addr writer (emission.actor, emission.event) := by
+  obtain ⟨emission, hat, hmode, _⟩ := projectFlat_ldAcquire_plain hs hf hi
+  exact ⟨emission, hat, hmode, not_syncEdge_of_plain (Or.inr hmode)⟩
+
+/-- The plain read conflicts with a write to the same word, in particular
+with an NVSHMEM signal. The conclusion exposes the plain load. -/
+theorem projectFlat_ldAcquire_conflict {args : LaunchArgs} {cuts : Nat} {pc : Cursor} {state : BlockState}
+    {sites : List (Stmt ⊕ SiteEvent)} {flat : List (Stmt ⊕ Emission)}
+    {i : Nat} {wait : LanguageExtra.LdAcquireWait}
+    (hs : projectFlatSites args cuts pc state = some sites)
+    (hf : projectFlat args cuts pc state = some flat)
+    (hi : sites[i]? = some (.inr (.ldAcquire wait)))
+    {writer : Agent × Event} {kind : AccessKind} {mode : Mode}
+    (hwrite : (kind, wait.addr, mode) ∈ writer.2.accesses) (hw : kind.writes = Bool.true) :
+    ∃ emission : Emission, flat[i]? = some (.inr emission) ∧
+      (.load, wait.addr, .plain) ∈ emission.event.accesses ∧
+      Conflict (emission.actor, emission.event) writer := by
+  obtain ⟨emission, hat, _, hread⟩ := projectFlat_ldAcquire_plain hs hf hi
+  exact ⟨emission, hat, hread, conflict_of_plain hread hwrite (Or.inr hw)⟩
+
+#print axioms projectFlat_ldAcquire_plain
+#print axioms projectFlat_ldAcquire_noSync
+#print axioms projectFlat_ldAcquire_conflict
 
 /-- A successful flat projection supplies the body run by `AgentProgram.ofBody`.
 Its traces are the slices of that body, using the signed S3.3 statement (#45).

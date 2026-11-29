@@ -1,4 +1,5 @@
 import VeriTile.Staging.Dist.TritonDistProgram
+import VeriTile.Dist.Exec
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.TritonDistLanguageExtra
@@ -159,7 +160,7 @@ section InterNodePolling
 open VeriTile.Triton
 
 set_option maxRecDepth 8192
-set_option maxHeartbeats 6000000
+set_option maxHeartbeats 6000
 
 -- Reduced polling and writer shapes from Triton-distributed 7908e4ea,
 -- all_to_all_vdev_2d_offset_inter_node.py:183–202,203–231,235–237,288–292.
@@ -174,11 +175,12 @@ private def dataPoll (flags : RegionName) (relay node pushPids : Nat) : Body := 
   while ld_acquire(remote + $(node), "sys") < $(pushPids) { pass }
 }
 
+private def pollArgs (reader : Agent) : LaunchArgs := {
+  agent := reader, numRanks := 4, symmetric := fun _ => Bool.true
+  waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.false }
+
 private noncomputable def projectPoll (reader : Agent) (body : Body) : Option (Agent × Event) := do
-  let args : LaunchArgs := {
-    agent := reader, numRanks := 4, symmetric := fun _ => Bool.true
-    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.false }
-  let flat ← projectFlat args 1 body.start default
+  let flat ← projectFlat (pollArgs reader) 1 body.start default
   let [emission] := flat.filterMap Sum.getRight? | none
   return (emission.actor, emission.event)
 
@@ -188,8 +190,32 @@ private def dataFlag : Addr := ⟨.global 1, "data", 1⟩
 private noncomputable def exchangeReader : Agent × Event :=
   (projectPoll (.cta ⟨1, [0]⟩) (exchangePoll exchangeFlag.region 4)).get (by rfl')
 
+private def dataArgs : LaunchArgs := pollArgs (.thread ⟨0, [2]⟩ 0 0)
+private def dataBody : Body := dataPoll dataFlag.region 1 1 8
+
+-- K-M.6 can use the same arguments and source index on its projected path.
+private noncomputable def dataSites : List (Stmt ⊕ SiteEvent) :=
+  (projectFlatSites dataArgs 1 dataBody.start default).get (by rfl')
+
+private noncomputable def dataFlat : List (Stmt ⊕ Emission) :=
+  (projectFlat dataArgs 1 dataBody.start default).get (by rfl')
+
+private noncomputable def dataEmission : Emission :=
+  (dataFlat[6]?.bind Sum.getRight?).get (by rfl')
+
 private noncomputable def dataReader : Agent × Event :=
-  (projectPoll (.thread ⟨0, [2]⟩ 0 0) (dataPoll dataFlag.region 1 1 8)).get (by rfl')
+  (dataEmission.actor, dataEmission.event)
+
+private theorem dataProjection :
+    projectFlatSites dataArgs 1 dataBody.start default = some dataSites ∧
+    projectFlat dataArgs 1 dataBody.start default = some dataFlat := by
+  constructor <;> rfl'
+
+private theorem dataWaitAt :
+    dataSites[6]? = some (.inr (.ldAcquire ⟨dataFlag, .ge, 8⟩)) := by rfl'
+
+private theorem dataReaderAt :
+    dataFlat[6]? = some (.inr dataEmission) := by rfl'
 
 private def writerContext (issuer : Agent) (flag : Addr) : Shmem.Context where
   issuer := issuer
@@ -216,7 +242,7 @@ private def lowerSignalWriter (ctx : Shmem.Context) (source : Shmem.Source) :
   match ← site.call.lower ctx with
   | .event event => return (ctx.issuer, event)
   -- The asynchronous transfer writes the signal when it completes.
-  | .transfer plan => return (plan.issuer, .complete plan.transfer)
+  | .transfer plan => (Occurrence.delivered plan.issuer plan.transfer 0).event?
   | .barrier _ => none
 
 private def exchangeWriter : Agent × Event :=
@@ -230,12 +256,16 @@ private def dataWriter : Agent × Event :=
     libshmem_device.signal_op(flag, 1, libshmem_device.NVSHMEM_SIGNAL_ADD, 1)
   })).get (by rfl)
 
-theorem ldAcquireNoSync (reach : ShmemReach) :
-    (¬ SyncEdge reach exchangeFlag exchangeWriter exchangeReader) ∧
-    (¬ SyncEdge reach dataFlag dataWriter dataReader) := by
+theorem ldAcquireNoSync (reach : ShmemReach) (writer : Agent × Event) :
+    (¬ SyncEdge reach exchangeFlag writer exchangeReader) ∧
+    (¬ SyncEdge reach dataFlag writer dataReader) := by
   constructor
   · exact not_syncEdge_of_plain (c := .word exchangeFlag) (Or.inr (by rfl'))
-  · exact not_syncEdge_of_plain (c := .word dataFlag) (Or.inr (by rfl'))
+  · obtain ⟨emission, atIndex, _, noSync⟩ :=
+      projectFlat_ldAcquire_noSync dataProjection.1 dataProjection.2 dataWaitAt reach dataFlag writer
+    rw [dataReaderAt] at atIndex
+    cases atIndex
+    exact noSync
 
 theorem ldAcquireConflictsWithSignal :
     Conflict exchangeReader exchangeWriter ∧ Conflict dataReader dataWriter := by
@@ -244,10 +274,12 @@ theorem ldAcquireConflictsWithSignal :
       (mode := .shmem .release)
       (by rw [show exchangeReader.2.accesses = [(.load, exchangeFlag, .plain)] by rfl']; simp)
       (by decide) (Or.inr rfl)
-  · exact conflict_of_plain (kind := .load) (kind' := .update) (p := dataFlag)
-      (mode := .shmem .release)
-      (by rw [show dataReader.2.accesses = [(.load, dataFlag, .plain)] by rfl']; simp)
-      (by decide) (Or.inr rfl)
+  · have write : (.update, dataFlag, .shmem .release) ∈ dataWriter.2.accesses := by decide
+    obtain ⟨emission, atIndex, _, conflict⟩ :=
+      projectFlat_ldAcquire_conflict dataProjection.1 dataProjection.2 dataWaitAt write rfl
+    rw [dataReaderAt] at atIndex
+    cases atIndex
+    exact conflict
 
 end InterNodePolling
 

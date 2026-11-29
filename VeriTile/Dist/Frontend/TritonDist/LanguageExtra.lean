@@ -51,6 +51,7 @@ inductive Call where
   | membar
   | memory (ptr : Syntax) (mask : Option Syntax) (mode : Mode) (op : MemoryOp Syntax)
   | wait (ptr threshold : Syntax) (cmp : Cmp) (mode : Mode)
+  | ldAcquireSpin (ptr threshold : Syntax) (cmp : Cmp)
   | compareExchangeSpin (ptr expected replacement : Syntax) (mode : Mode)
 
 /-- For a single CTA barrier invocation, the caller supplies the M2 phase and
@@ -125,9 +126,23 @@ private def evalOp (ctx : Context α) (lane : Nat) : MemoryOp Syntax → Option 
   | .compareExchange expected replacement => do
     return .compareExchange (← ctx.evalValue expected lane) (← ctx.evalValue replacement lane)
 
-private def scalarWord (ctx : Context α) (ptr : Syntax) : Option Counter := do
+private def scalarAddr (ctx : Context α) (ptr : Syntax) : Option Addr := do
   guard ((← ctx.laneCount ptr) = 1)
-  return .word (← evalAddr ctx ptr 0)
+  evalAddr ctx ptr 0
+
+/-- The operands of a lowered `ld_acquire` spin. The source form is
+retained independently of the mode of the resulting wait. -/
+structure LdAcquireWait where
+  addr : Addr
+  cmp : Cmp
+  threshold : Nat
+
+def LdAcquireWait.event (wait : LdAcquireWait) : Event :=
+  .wait (.word wait.addr) wait.cmp wait.threshold .plain
+
+def lowerLdAcquireSpin (ctx : Context α) (ptr threshold : Syntax) (cmp : Cmp) :
+    Option LdAcquireWait := do
+  return ⟨← scalarAddr ctx ptr, cmp, ← ctx.evalWordValue threshold⟩
 
 /-- Lower an evaluated source call. The two events of an A3 CAS spin
 belong to one step; a CTA barrier's arrival and wait remain separate. -/
@@ -158,11 +173,14 @@ def Call.lower (ctx : Context α) : Call → Option (Result α)
       return ⟨lane, ← evalAddr ctx ptr lane, mode, ← evalOp ctx lane op⟩
     return .accesses plans
   | .wait ptr threshold cmp mode => do
-    let word ← scalarWord ctx ptr
+    let addr ← scalarAddr ctx ptr
     let n ← ctx.evalWordValue threshold
-    return .step [.wait word cmp n mode]
+    return .step [.wait (.word addr) cmp n mode]
+  | .ldAcquireSpin ptr threshold cmp => do
+    let wait ← lowerLdAcquireSpin ctx ptr threshold cmp
+    return .step [wait.event]
   | .compareExchangeSpin ptr expected replacement mode => do
-    let word ← scalarWord ctx ptr
+    let word := Counter.word (← scalarAddr ctx ptr)
     let expected ← ctx.evalWordValue expected
     let replacement ← ctx.evalWordValue replacement
     return .step [.wait word .eq expected mode, .bump ⟨word, .set, replacement, mode⟩]
@@ -341,7 +359,9 @@ def quoteSpin (operand : QuoteOperand) (cond : TSyntax `tritonExpr) : TermElabM 
     wait p (← atomicMode .load s o)
   | `(extraCallExpr| ld_acquire($p:tritonExpr, $s:tritonExpr)) =>
     discard (scopeTerm .plainLoad s)
-    wait p (← `(Mode.plain))
+    let ptr ← operand .address p
+    let bound ← operand .nat threshold
+    `(Call.ldAcquireSpin $ptr $bound $cmp)
   | `(extraCallExpr| atomic_cas($p:tritonExpr, $old:tritonExpr, $new:tritonExpr,
       $s:tritonExpr, $o:tritonExpr)) =>
     let `(tritonExpr| $_:tritonExpr != $_:tritonExpr) := unparen cond
