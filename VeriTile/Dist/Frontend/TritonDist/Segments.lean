@@ -447,7 +447,8 @@ private partial def hasCtaBarrier (raw : Syntax) : Bool :=
   else raw.getArgs.any hasCtaBarrier
 
 /-- Run composed elaboration with a test transform on the expanded base
-statement list. Ordinary elaboration uses the list unchanged. -/
+statement list. The duplicate-marker regression uses this hook to exercise
+the splitter and coverage check. Ordinary elaboration uses the list unchanged. -/
 def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab := fun stx expected => do
   let `(triton { $stmts:tritonStmt* }) := stx | throwUnsupportedSyntax
   unless hasDistributedSyntax stx do throwUnsupportedSyntax

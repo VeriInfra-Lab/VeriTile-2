@@ -188,10 +188,10 @@ private theorem flatPrefix (code : List Stmt) (tail : List (Stmt ⊕ Emission)) 
   | nil => simp
   | cons s code ih => simp [ih.2]
 
-/-- On the start state of a successful flat projection, a cursor with no
-pending load result agrees with the flat program on the segment's run and
-footprints, and on the issue at that cut. `Body.start` has no pending result.
-A fresh projection is needed at a later state if events changed its view. -/
+/-- The first step at the state of a successful flat projection agrees on the
+segment's run, reads, writes and issued events when the cursor has no pending
+load result, as with `Body.start`. The continuations are unrelated, even when
+the event preserves the view. The continuation agreement is tracked by #752. -/
 theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
     {σ : DistState} {flat : List (Stmt ⊕ Emission)}
     (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
@@ -247,8 +247,8 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
           simp [hf, agentProgram, hprepare, henter, hn, htail, AgentProgram.ofBody,
             sameIssue, hpre.2, tail]
 
-/-- A successful cursor step at the projected state has a flat step with
-the same result state and issue. -/
+/-- The first successful cursor step at the projection state has a flat step
+with the same result state and issue. This relates the two step outcomes. -/
 theorem agentProgram_projectFlat_step {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
     {σ σ' : DistState} {flat : List (Stmt ⊕ Emission)} {next : Next Cursor}
     (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
@@ -263,7 +263,12 @@ theorem agentProgram_projectFlat_step {args : LaunchArgs} {cuts : Nat} {pc : Cur
 
 /-- A successful flat projection supplies the body run by `AgentProgram.ofBody`.
 Its traces are the slices of that body, using the signed S3.3 statement (#45).
-Use `agentProgram_projectFlat_step` to compare a cursor step at the projected state. -/
+The cursor agreement in `agentProgram_projectFlat_step` covers the first step
+at the projection state only. It leaves the cursor continuation unrelated to
+the flat remainder. The continuation lemma in #752 must show
+`rest.resume group vs = rest` for a flat cut and that projecting `rest`
+with the remaining budget yields the flat remainder when the post-event
+view, with CTA program IDs restored, equals the evaluated prefix state. -/
 theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts : Nat)
     (trace : List (Segment ⊕ Event)) :
     (projectFlat args cuts pc state).map
