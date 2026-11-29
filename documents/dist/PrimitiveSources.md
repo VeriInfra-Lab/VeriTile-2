@@ -1420,6 +1420,91 @@ and read the stale peer shard. Rank one's first copy then conflicts with the
 read. `Whole.copy_wait_matters` checks all 32 steps and the original launch's
 race freedom on the same inputs. [Copy-wait schedule](../../tests/lean/dist/Tutorial05NoAcquire.lean)
 
+### B3(b) `same_rank_current_stream_order`
+
+Semantic-source entry #729, approved verbatim in the
+[decision on the draft](https://github.com/VeriInfra-Lab/VeriTile-2/issues/729#issuecomment-7249096504).
+A12 above remains unchanged; its two existing T05 handoffs are the first
+two uses of this generalization.
+
+> For any rank r, any actual CUDA stream s of that rank, and any two distinct actions A and B issued by that rank in a source invocation, same-rank current-stream order means that if B starts, A's stream-ordered local work has already completed; the event model may enforce this order in the following cases only: A and B are submitted in that order to the same actual stream s; or A is submitted to s and B is a local host consumer executing after a successful explicit host synchronization independently established to cover the submitted prefix of s containing A. The use must identify the source site, both actions, the issuing rank and the stream, and establish the corresponding ordering condition. Mere host submission or return, equal rank alone, or two calls to a current-stream accessor without establishing the same actual stream do not suffice.
+>
+> Represent the admitted local completion-to-start handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells, with matching GPU-scope release increments and acquire waits at the specified completion and start boundaries. When completion requires several local participants, the release increments follow the required participants' completion and the wait uses their checked count. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The source operation's own contract determines what its completion means; the premise does not assert eventual completion, progress, a stronger memory-operation contract, or remote transfer completion by itself.
+>
+> It orders nothing between ranks. The two endpoints and their private bookkeeping belong to the same issuing rank r, including when an action accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) are excluded. No cross-stream edge, including the incoming edge of an explicit wait on another stream, is supplied by this assumption; any such edge requires its own independently justified semantics.
+
+| Field | Value |
+| --- | --- |
+| Source or rationale | B3(b), [#729 draft](https://github.com/VeriInfra-Lab/VeriTile-2/issues/729#issuecomment-7249066274); [CUDA stream ordering](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html#cuda-stream-ordering). |
+| Affected kernels | K1, K10, K11, K12; Triton-distributed tutorials 01, 05, 06, 07, 08; D1 `all_to_all_single_2d_kernel`, D1 `cp_from_recv_buf`, D6 `kernel_consumer_m_parallel_scatter_group_gemm`. |
+| Event interface | [CurrentStreamOrder](../../VeriTile/Dist/CurrentStreamOrder.lean): explicit actual stream identity, distinct dynamic actions and issued order or successful covering host wait; private per-handoff word, disjoint footprint and checked distinct local participant roster; one GPU release add per required participant, GPU acquire ge wait for the roster length. |
+| Beyond documentation | A named conditional semantic-source premise, not a new Lean axiom, an independent collective/remote-memory rule or a source-to-event translation theorem. The holder of the source invocation establishes the stream and submission facts and the actual completion/start and bookkeeping cutpoints. |
+
+#### Uses of the general entry
+
+Source links are to the pinned Triton-distributed revision
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`. Each row is one
+handoff site in the indicated selected source path. Rank `r` is the
+rank executing/submitting both actions, **not** the owner of a peer pointer.
+The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)
+are parametric in this rank, actual stream tokens and submission positions
+(and in the host case, the independently established synchronization
+coverage). For T05 the endpoint agents are the existing copy-engine, K11
+lane and K10 tile agents; for the other sites the rank-level endpoints
+identify the source issuers, not a claim that each whole launch is one
+physical completion participant. A concrete translation supplies the
+actual required local agent roster.
+
+| Source | Ordered actions and site | Issuing rank | Actual stream | Qualification | Lean check |
+| --- | --- | --- | --- | --- | --- |
+| T05 | [T05:180–205 → 216](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L180-L216); local copy loop → K11 entry | `r` (issuer) | `stream` (207) | A12; copy-engine proxy → K11 lane | `t05CopyToK11_checked` |
+| T05 | [K11 final CTA wait](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L168); [T05:216 → 219](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L216-L219); K11 completion → K10 tile entry | `r` (issuer) | `stream`; [K10 context](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L136-L141) | A12; every required K11 lane contributes to the checked count | `t05K11ToK10_checked` |
+| T06 | [T06:333–338 → 344](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L333-L344); intra-node scatter → barrier | `r` (issuer) | `stream` | Selected scatter path; barrier semantics independent | `t06ScatterToBarrier_checked` |
+| T06 | [T06:349–354 → 366–374](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L347-L374); ring reduction → K12 put | `r` (issuer) | `reduction_stream` | Nonlocal-slice branch; not remote delivery | `t06ReduceToPut_checked` |
+| T06 | [T06:349–354 → 359–363](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L347-L363); ring reduction → local copy | `r` (issuer) | `reduction_stream` | Local-slice alternative; no peer handoff | `t06ReduceToLocalCopy_checked` |
+| T06 | [T06:398 → 405–406](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L398-L406); local world-barrier completion → final ring reduction | `r` (issuer) | `stream` | World barrier has independent semantics | `t06BarrierToFinalReduce_checked` |
+| T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
+| T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
+| T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
+| T08 | [T08:422–424](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L424) → [514–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L514-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` covered by explicit synchronization | Requires independently established successful prefix coverage at 516 | `t08ReduceToHostConsumer_checked` |
+| T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); host signal reset → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
+| D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
+| D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
+| D6 | [AG:123 → 124](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L123-L124); full-mesh pull copy → signal | `r` (issuer) | `stream` | Selected full-mesh pull helper; host writer | `d6FullMeshPull_checked` |
+| D6 | [AG:155 → 156](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L155-L156); 1D ring copy → signal | `r` (issuer) | `stream` | Selected ring-push helper; host writer | `d6RingPush1D_checked` |
+| D6 | [AG:198 → 199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L198-L199); NUMA ring copy → signal | `r` (issuer) | `stream` | Selected NUMA ring helper; host writer | `d6RingPushNUMA_checked` |
+| D6 | [AG:290 → 291](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L290-L291); intra-node forwarding copy → signal | `r` (issuer) | `intranode_stream` | Selected inter-node ring helper; host writer | `d6RingPushInterNode_checked` |
+| D6 | [AG:423–430 → 431](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L423-L431); full-mesh local segment copy → signal | `r` (issuer) | `intranode_ag_stream` | Selected inter-node full-mesh helper; host writer | `d6FullMeshInterNodeLocal_checked` |
+| D6 | [AG:441–448 → 449](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L441-L449); full-mesh received segment forwarding copy → signal | `r` (issuer) | `intranode_ag_stream` | Selected inter-node full-mesh helper; host writer | `d6FullMeshInterNodeForward_checked` |
+
+T06's incoming joins at lines 346, 376, 390 and 424 are cross-stream;
+B3(b) supplies none of them. See [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)
+for the context-construction failure and separate open translation obligations.
+The T07 host writers require the independently reviewed repaired signal path
+(W2/I6, §10 item 2); the original host call/import does not itself establish
+a matching atomic peer signal. D6's selected helpers are reached by
+[the actual dispatcher](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L424-L448); the separate
+[host setup helper at 320–327](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L320-L327) is not the active
+Triton setup at 428 and is not counted as an active row. D6 host-writer
+admission also requires the actual enqueue condition. Incoming cross-stream
+waits, inter-rank visibility, signal modes, and collective completion remain
+independent. T08's return at 426 is not host synchronization, and the GEMM
+and reduce-scatter streams are not identified by this entry.
+
+All named row checks instantiate the same `checked` theorem: it proves
+positive eligibility, matching local `SyncEdge` and the actual
+`CountingEdge.hb` at supplied history positions, plus the impossibility of
+a cross-rank bookkeeping pair. History witnesses give every required
+participant's release following its completion, the exact roster and the
+matching acquire cut; they are not a proof that a source invocation finishes
+or that a fabricated history is executable. The local wait uses the
+checked roster length, not an arbitrary count. Independent negative
+checks reject different ranks, distinct actual streams, reversed
+submission, identical action identity, missing or insufficient host waits,
+aliased words and duplicate participants; they also show that a shared
+word does not enable cross-rank synchronization. No whole-kernel
+translation, DRF or termination result is claimed for the new rows.
+
 ### Atomic updates (N5′)
 
 The translation-correctness entry `documented_atomic_update_lowering` (#43,
