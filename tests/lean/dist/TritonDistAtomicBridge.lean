@@ -127,6 +127,22 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : returned (scopedBinding ⟨"counter"⟩) (nat 5) "old" = some 5 := by rfl'
 
+/-- Open decision, reported on #696: a literal operand elaborates at the base
+default dtype `real`, and the add uses the operand's dtype, as upstream
+`Stmt.atomicAdd` does. On a `nat` counter the literal spelling of T08:274 and
+`allgather_group_gemm.py:124,160` therefore writes a `real` cell. Pinned here
+until the coordinator decides. -/
+private def literalBinding (counter : Region .nat) : Body := triton {
+  r = dl.rank()
+  old = tl.atomic_add(counter + 0, 1, sem="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : (firstGroup (literalBinding ⟨"counter"⟩) (nat 5)).map (·.2.1.map Sigma.fst) =
+    some (some .real) := by
+  rfl'
+
 private def scopedStatement (counter : Region .nat) : Body := triton {
   r = dl.rank()
   tl.atomic_add(counter + 0, $((3 : Nat)), sem="acquire", scope="cta")
@@ -328,6 +344,18 @@ example (p : Region .nat) : ComputeKernel := triton {
   tl.atomic_cas(p, $((0 : Nat)), $((3 : Nat)))
 }
 
+-- A plain exchange kernel keeps its statement as code, where the projection fails.
+private def plainExchange (p : Region .nat) : ComputeKernel := triton {
+  v = $((3 : Nat))
+  tl.atomic_xchg(p, v)
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : ((plainBody (plainExchange ⟨"counter"⟩)).map fun body =>
+    (projectFlat args 4 body.start (memory (nat 5))).isNone) = some Bool.true := by
+  rfl'
+
 -- Q5 (a): the non-spin `atomic_cas` is not yet supported by S3.
 /-- error: TritonDist: non-spin atomic_cas is not yet supported by S3 (#696) -/
 #guard_msgs in
@@ -417,6 +445,26 @@ theorem casSpinGroup : ∃ head tail, firstIssue (casSpin ⟨"flag"⟩) = some (
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
   rcases hx with rfl | rfl <;> rfl
 
+/-- Reported on #696: the lowering gives both events of the spin the source
+order. For the K11 spellings (`"sys", "release"` and `"sys", "acquire"`) the
+pair is then not a `CASGroup`, which needs a non-releasing read and a
+non-acquiring write. Only the relaxed spin is shown above. -/
+private def releaseSpin (flag : Region .nat) : Body := triton {
+  r = dl.rank()
+  while atomic_cas(flag + 0, $((0 : Nat)), $((1 : Nat)), "sys", "release") != $((0 : Nat)) { }
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+private theorem releaseSpinIssue : firstIssue (releaseSpin ⟨"flag"⟩) = some
+    (⟨cta, .wait (.word (word "flag" 0)) .eq 0 (.atomic .sys .release), .noValue⟩,
+     [⟨cta, .bump ⟨.word (word "flag" 0), .set, 1, .atomic .sys .release⟩, .noValue⟩]) := by rfl'
+
+theorem releaseSpinNotCASGroup : ∃ head tail, firstIssue (releaseSpin ⟨"flag"⟩) = some (head, tail) ∧
+    ¬ CASGroup head tail := by
+  refine ⟨_, _, releaseSpinIssue, ?_⟩
+  simp [CASGroup, MemOrder.releases]
+
 /-! ### K6 shape: an event argument loaded in the preceding segment -/
 
 private def k6Shape (sizes dst src : Region .nat) : Body := triton {
@@ -445,7 +493,7 @@ theorem k6SizeFromLoad : k6Sizes 2 = some [2] ∧ k6Sizes 3 = some [3] := by
 /-! ### K19 shape: the continuation branches on the returned value -/
 
 private def k19Shape (counter barrier : Region .nat) : Body := triton {
-  val = tl.atomic_add(counter + 0, $((1 : Nat)), sem="release", scope="gpu")
+  val = tl.atomic_add(counter + 0, 1, sem="release", scope="gpu")
   if val == $((1 : Nat)) {
     dl.notify(barrier + 0, 0, signal=1, comm_scope="gpu")
   }
@@ -467,6 +515,7 @@ theorem k19BranchesOnReturn : k19Notifies 1 = some Bool.true ∧ k19Notifies 0 =
   constructor <;> rfl'
 
 #print axioms casSpinGroup
+#print axioms releaseSpinNotCASGroup
 #print axioms k6SizeFromLoad
 #print axioms k19BranchesOnReturn
 

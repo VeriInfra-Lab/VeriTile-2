@@ -5,7 +5,9 @@ import VeriTile.Dist.State
 
 /-! Compose the signed call frontends with the base Triton algorithm IR.
 The resulting body retains control flow and the inputs and continuations of
-distributed calls. Instantiation and event projection consume this IR. -/
+distributed calls. Base `Stmt.atomicAdd` statements, at any depth, are cut
+out of the code as atomic nodes (#696). Instantiation and event projection
+consume this IR. -/
 
 namespace VeriTile.Dist.Frontend.TritonDist
 
@@ -135,7 +137,8 @@ end
 /-- The ports are base Triton's metadata for the rewritten quotation. They
 include loads inserted for result type inference, and exclude distributed
 accesses that have no base load or store. Use the statements and events to
-compute footprints. -/
+compute footprints. The nodes hold no base `Stmt.atomicAdd`; `cutNodes`
+moves each into an atomic node. -/
 structure Body where
   inputs : List RegionName
   outputs : List RegionName

@@ -283,8 +283,9 @@ theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts 
   | none => rfl
   | some flat => exact congrArg some (propext (AgentProgram.ofBody_steps args.agent flat trace))
 
-/-- The plain-kernel entry point uses the existing algorithm body directly.
-Atomics are left to the S3 bridge in #696. -/
+/-- The plain-kernel entry point for a kernel without atomics uses the
+existing algorithm body directly. `Body.ofKernel` cuts the atomics of any
+other kernel (#696). -/
 def projectPlain (k : Kernel) : Option (List (Stmt ⊕ Emission)) :=
   if noAtomicStmts k.body then some (k.body.map Sum.inl) else none
 
