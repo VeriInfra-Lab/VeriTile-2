@@ -160,7 +160,7 @@ section InterNodePolling
 open VeriTile.Triton
 
 set_option maxRecDepth 8192
-set_option maxHeartbeats 6000
+set_option maxHeartbeats 10000
 
 -- Reduced polling and writer shapes from Triton-distributed 7908e4ea,
 -- all_to_all_vdev_2d_offset_inter_node.py:183–202,203–231,235–237,288–292.
@@ -179,43 +179,57 @@ private def pollArgs (reader : Agent) : LaunchArgs := {
   agent := reader, numRanks := 4, symmetric := fun _ => Bool.true
   waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.false }
 
-private noncomputable def projectPoll (reader : Agent) (body : Body) : Option (Agent × Event) := do
-  let flat ← projectFlat (pollArgs reader) 1 body.start default
-  let [emission] := flat.filterMap Sum.getRight? | none
-  return (emission.actor, emission.event)
-
 private def exchangeFlag : Addr := ⟨.global 1, "metadata", 0⟩
 private def dataFlag : Addr := ⟨.global 1, "data", 1⟩
 
-private noncomputable def exchangeReader : Agent × Event :=
-  (projectPoll (.cta ⟨1, [0]⟩) (exchangePoll exchangeFlag.region 4)).get (by rfl')
-
+private def exchangeArgs : LaunchArgs := pollArgs (.cta ⟨1, [0]⟩)
+private def exchangeBody : Body := exchangePoll exchangeFlag.region 4
 private def dataArgs : LaunchArgs := pollArgs (.thread ⟨0, [2]⟩ 0 0)
 private def dataBody : Body := dataPoll dataFlag.region 1 1 8
 
--- K-M.6 can use the same arguments and source index on its projected path.
+private noncomputable def exchangeSites : List (Stmt ⊕ SiteEvent) :=
+  (projectFlatSites exchangeArgs 1 exchangeBody.start default).get (by rfl')
+
 private noncomputable def dataSites : List (Stmt ⊕ SiteEvent) :=
   (projectFlatSites dataArgs 1 dataBody.start default).get (by rfl')
 
-private noncomputable def dataFlat : List (Stmt ⊕ Emission) :=
-  (projectFlat dataArgs 1 dataBody.start default).get (by rfl')
+private theorem exchangeProjection :
+    projectFlatSites exchangeArgs 1 exchangeBody.start default = some exchangeSites := by rfl'
+
+private theorem dataProjection :
+    projectFlatSites dataArgs 1 dataBody.start default = some dataSites := by rfl'
+
+private theorem exchangeWaitTag :
+    exchangeSites[2]? = some (.inr (.ldAcquire ⟨exchangeFlag, .eq, 8⟩)) := by rfl'
+
+-- The relay and offset path needs more reduction to report a failed equality.
+set_option maxHeartbeats 16000 in
+private theorem dataWaitTag :
+    dataSites[6]? = some (.inr (.ldAcquire ⟨dataFlag, .ge, 8⟩)) := by rfl'
+
+private noncomputable def pollEntry (args : LaunchArgs) (body : Body) (index : Nat) :
+    Option (Stmt ⊕ Emission) :=
+  (projectFlat args 1 body.start default).bind (·[index]?)
+
+private noncomputable def exchangeEmission : Emission :=
+  ((pollEntry exchangeArgs exchangeBody 2).bind Sum.getRight?).get (by rfl')
 
 private noncomputable def dataEmission : Emission :=
-  (dataFlat[6]?.bind Sum.getRight?).get (by rfl')
+  ((pollEntry dataArgs dataBody 6).bind Sum.getRight?).get (by rfl')
+
+private noncomputable def exchangeReader : Agent × Event :=
+  (exchangeEmission.actor, exchangeEmission.event)
 
 private noncomputable def dataReader : Agent × Event :=
   (dataEmission.actor, dataEmission.event)
 
-private theorem dataProjection :
-    projectFlatSites dataArgs 1 dataBody.start default = some dataSites ∧
-    projectFlat dataArgs 1 dataBody.start default = some dataFlat := by
-  constructor <;> rfl'
-
-private theorem dataWaitAt :
-    dataSites[6]? = some (.inr (.ldAcquire ⟨dataFlag, .ge, 8⟩)) := by rfl'
+private theorem exchangeReaderAt :
+    (projectFlat exchangeArgs 1 exchangeBody.start default).bind (·[2]?) =
+      some (.inr exchangeEmission) := by rfl'
 
 private theorem dataReaderAt :
-    dataFlat[6]? = some (.inr dataEmission) := by rfl'
+    (projectFlat dataArgs 1 dataBody.start default).bind (·[6]?) =
+      some (.inr dataEmission) := by rfl'
 
 private def writerContext (issuer : Agent) (flag : Addr) : Shmem.Context where
   issuer := issuer
@@ -260,9 +274,13 @@ theorem ldAcquireNoSync (reach : ShmemReach) (writer : Agent × Event) :
     (¬ SyncEdge reach exchangeFlag writer exchangeReader) ∧
     (¬ SyncEdge reach dataFlag writer dataReader) := by
   constructor
-  · exact not_syncEdge_of_plain (c := .word exchangeFlag) (Or.inr (by rfl'))
   · obtain ⟨emission, atIndex, _, noSync⟩ :=
-      projectFlat_ldAcquire_noSync dataProjection.1 dataProjection.2 dataWaitAt reach dataFlag writer
+      projectFlat_ldAcquire_noSync exchangeProjection exchangeWaitTag reach exchangeFlag writer
+    rw [exchangeReaderAt] at atIndex
+    cases atIndex
+    exact noSync
+  · obtain ⟨emission, atIndex, _, noSync⟩ :=
+      projectFlat_ldAcquire_noSync dataProjection dataWaitTag reach dataFlag writer
     rw [dataReaderAt] at atIndex
     cases atIndex
     exact noSync
@@ -270,16 +288,21 @@ theorem ldAcquireNoSync (reach : ShmemReach) (writer : Agent × Event) :
 theorem ldAcquireConflictsWithSignal :
     Conflict exchangeReader exchangeWriter ∧ Conflict dataReader dataWriter := by
   constructor
-  · exact conflict_of_plain (kind := .load) (kind' := .update) (p := exchangeFlag)
-      (mode := .shmem .release)
-      (by rw [show exchangeReader.2.accesses = [(.load, exchangeFlag, .plain)] by rfl']; simp)
-      (by decide) (Or.inr rfl)
+  · have write : (.update, exchangeFlag, .shmem .release) ∈ exchangeWriter.2.accesses := by decide
+    obtain ⟨emission, atIndex, _, conflict⟩ :=
+      projectFlat_ldAcquire_conflict exchangeProjection exchangeWaitTag write rfl
+    rw [exchangeReaderAt] at atIndex
+    cases atIndex
+    exact conflict
   · have write : (.update, dataFlag, .shmem .release) ∈ dataWriter.2.accesses := by decide
     obtain ⟨emission, atIndex, _, conflict⟩ :=
-      projectFlat_ldAcquire_conflict dataProjection.1 dataProjection.2 dataWaitAt write rfl
+      projectFlat_ldAcquire_conflict dataProjection dataWaitTag write rfl
     rw [dataReaderAt] at atIndex
     cases atIndex
     exact conflict
+
+#axiomsClean exchangeWaitTag
+#axiomsClean dataWaitTag
 
 end InterNodePolling
 
