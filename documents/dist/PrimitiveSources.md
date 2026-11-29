@@ -1566,18 +1566,31 @@ N5′ remains an open translation-correctness assumption.
 Discharged only by #82, the source-to-S3 bridge. No S3 payload is
 constructed by these tests.
 
-### Q8(a) `triton_cta_single_barrier_participant`
+### A13 `triton_cta_single_barrier_participant`
 
 | Field | Value |
 | --- | --- |
 | Name | `triton_cta_single_barrier_participant` |
 | Class | semantic source |
 | Status | Registered under [the user's list-t decision Q8(a) on #695](https://github.com/VeriInfra-Lab/VeriTile-2/issues/695). |
-| Statement | When the whole CTA is one agent, that CTA is the single participant of `Counter.phase c 0` for `__syncthreads`. Races between threads inside the CTA are outside this projection. A CTA with thread programs cannot also use this CTA-level barrier. |
+| Statement | When the whole CTA is one agent, the CTA is the single participant of `Counter.phase c 0` for `__syncthreads`. Races between threads inside the CTA are not visible at this granularity. A CTA with thread programs cannot also use this CTA-level barrier. |
 | Source or rationale | [TritonDistSubset.md](TritonDistSubset.md), M2, interpreted at whole-CTA granularity by Q8(a). |
 | Affected kernels | K1, Triton-distributed Tutorial 01. |
 | Beyond documentation | The single participant represents the CTA as a whole. The projection carries no information about races between its threads. |
 | Event interface | The CTA emits a phase-counter increment of one at CTA release, then waits with CTA acquire for the current phase on `Counter.phase c 0`. |
+
+The Tutorial 01 producer and consumer source-to-event correspondence theorem
+required by [K-T01.1 (#148)](https://github.com/VeriInfra-Lab/VeriTile-2/issues/148)
+must take A13 when it identifies their CTA barriers with the K1 events. The
+fixed-variant correctness proof in [K-T01.2 (#149)](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149)
+can then use that correspondence. The K1 event model starts at whole-CTA
+granularity.
+
+The barrier at [`allgather_group_gemm.py:126`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L119-L128)
+separates per-lane atomic adds from a subsequent load. Its source
+correspondence in [#189](https://github.com/VeriInfra-Lab/VeriTile-2/issues/189)
+must establish that the whole-CTA view is appropriate for that proof before
+the kernel is listed here.
 
 ## 8. Counts
 
@@ -1596,7 +1609,7 @@ constructed by these tests.
 By pattern: a 52, b 47, c 60, none 51.
 
 Of the 14 rows under a named assumption, 12 are under A1, one (`dl.notify`)
-is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row.
+is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row.
 
 Before the decisions of 2026-11-12 the table had 202 rows: 79 documented, 19
 under a named assumption, 79 weakest and 25 out of scope. Seven rows moved

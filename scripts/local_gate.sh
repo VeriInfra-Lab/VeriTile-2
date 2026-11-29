@@ -187,14 +187,27 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
+# Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
+jobs=${VERITILE_GATE_JOBS:-3}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "VERITILE_GATE_JOBS must be a positive integer, not '$jobs'" >&2; exit 2; }
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
-# Stop the concurrent jobs (each in its own process group) before removing the snapshot.
-trap 'for job in $(jobs -p); do kill -TERM -- "-$job" 2>/dev/null; done; wait; rm -rf "$replay"' EXIT
+# Stop the concurrent jobs (each in its own process group) before removing the snapshot: INT first,
+# so Python unwinds its with-blocks and test cleanups, then TERM what is left after 5 s.
+stop() {
+  local groups
+  groups=$(jobs -p | sed 's/^/-/')
+  if [ -n "$groups" ]; then
+    kill -INT -- $groups 2>/dev/null
+    for _ in {1..50}; do kill -0 -- $groups 2>/dev/null || break; sleep 0.1; done
+    kill -TERM -- $groups 2>/dev/null
+  fi
+  wait
+}
+# A second interrupt during the stop must not skip removing the snapshot.
+trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
-# Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
-jobs=${VERITILE_GATE_JOBS:-3}
 # A concurrent run starts after the command before it and ends before the command after it:
 # the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
 # lies between). test_fork_targets.py writes probe modules into the checkout, so it never
@@ -218,12 +231,19 @@ run() {
   python3 scripts/check_test_sorry.py ${test_args[@]+"${test_args[@]}"} "$log/$index.log" >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
   echo "$code" >"$log/$index.exit"
 }
-# Print the finished commands in command order.
+# SIGKILL of the gate skips its traps; each job group then stops itself within a second.
+guard() {
+  trap "" INT  # the stop's INT must not end the loop through its sleep
+  while kill -0 $$ && kill -0 "$1"; do sleep 1; done 2>/dev/null
+  kill -0 $$ 2>/dev/null || kill -TERM 0
+}
+# Print the commands before index $1 in command order; all of them have finished. A job that
+# died before recording its exit code prints `exit ?` and fails the gate too.
 report() {
   local code
-  while [ -f "$log/$next.exit" ]; do
-    code=$(<"$log/$next.exit")
-    echo "exit $code  ${commands[$next]}"
+  while [ "$next" -lt "$1" ]; do
+    code=$(cat "$log/$next.exit" 2>/dev/null)
+    echo "exit ${code:-?}  ${commands[$next]}"
     if [ "$code" != 0 ]; then
       failed=$((failed + 1))
       tail -n 20 "$log/$next.log" | sed 's/^/    /'
@@ -235,16 +255,14 @@ failed=0 next=0 active=0
 for index in "${!commands[@]}"; do
   if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
     if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
-    set -m; run "$index" </dev/null & set +m
+    set -m; { job=$BASHPID; guard "$job" >/dev/null 2>&1 & run "$index"; } </dev/null & set +m
     active=$((active + 1))
   else
-    wait; active=0; report
-    run "$index"; report
+    wait; active=0; report "$index"
+    run "$index"; report $((index + 1))
   fi
 done
-wait; report
-# A job that died before recording its exit code fails the gate too.
-[ "$next" = "${#commands[@]}" ] || { echo "no exit code recorded from: ${commands[$next]}" >&2; failed=$((failed + 1)); }
+wait; report ${#commands[@]}
 echo "logs: $log"
 
 if [ "$status" = 1 ]; then

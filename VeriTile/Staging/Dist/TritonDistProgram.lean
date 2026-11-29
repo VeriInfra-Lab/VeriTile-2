@@ -1,4 +1,5 @@
 import VeriTile.Staging.Dist.SegmentSpec
+import VeriTile.Dist.Event.Access
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
 /-! Bridge from composed Triton-distributed bodies to the signed S3 program.
@@ -51,7 +52,7 @@ noncomputable def agentProgram (args : LaunchArgs) : AgentProgram Cursor where
 ordinary statements. Paths that need a runtime event return or an indivisible
 multi-event group use the cursor program. -/
 private noncomputable def projectFlatGo (args : LaunchArgs) :
-    Nat → Cursor → BlockState → Option (List (Stmt ⊕ Emission))
+    Nat → Cursor → BlockState → Option (List (Stmt ⊕ SiteEvent))
   | 0, pc, state => do
     let prepared ← pc.prepare args state
     guard prepared.next.isNone
@@ -64,16 +65,209 @@ private noncomputable def projectFlatGo (args : LaunchArgs) :
     | some (group, rest) =>
       guard (group.tail.isEmpty && group.readLane.isNone)
       let suffix ← projectFlatGo args remaining rest prepared.evaluated.state
-      return code ++ [.inr (group.head.emission args.agent)] ++ suffix
+      return code ++ [.inr group.head] ++ suffix
 
-noncomputable def projectFlat (args : LaunchArgs)
-    (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ Emission)) := do
+/-- Project the same path as `projectFlat`, keeping source tags at their
+original statement or emission index. -/
+noncomputable def projectFlatSites (args : LaunchArgs)
+    (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ SiteEvent)) := do
   let c ← args.agent.cta?
   projectFlatGo args cuts pc { state with pids := DistState.programIds c.pid }
 
+noncomputable def projectFlat (args : LaunchArgs)
+    (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ Emission)) :=
+  (projectFlatSites args cuts pc state).map (List.map (Sum.map id (SiteEvent.emission args.agent)))
+
+/-- A source-tagged spin and its emitted wait occupy the same flat index.
+The tagged result determines the flat entry. Its word is the evaluated
+spin operand, including any view and offset. -/
+def FlatLdAcquireWaitsPlain : Prop :=
+  ∀ {args : LaunchArgs} {cuts : Nat} {pc : Cursor} {state : BlockState}
+    {sites : List (Stmt ⊕ SiteEvent)}
+    {i : Nat} {wait : LanguageExtra.LdAcquireWait},
+    projectFlatSites args cuts pc state = some sites →
+    sites[i]? = some (.inr (.ldAcquire wait)) →
+    ∃ emission : Emission,
+      (projectFlat args cuts pc state).bind (·[i]?) = some (.inr emission) ∧
+      emission.event.acquireOf? = some (.word wait.addr, .plain) ∧
+      (.load, wait.addr, .plain) ∈ emission.event.accesses
+
+theorem projectFlat_ldAcquire_plain : FlatLdAcquireWaitsPlain := by
+  unfold FlatLdAcquireWaitsPlain
+  intro args cuts pc state sites i wait hs hi
+  refine ⟨(SiteEvent.ldAcquire wait).emission args.agent, ?_, rfl, List.Mem.head []⟩
+  simp [projectFlat, hs, List.getElem?_map, hi]
+
+theorem projectFlat_ldAcquire_noSync {args : LaunchArgs} {cuts : Nat} {pc : Cursor} {state : BlockState}
+    {sites : List (Stmt ⊕ SiteEvent)}
+    {i : Nat} {wait : LanguageExtra.LdAcquireWait}
+    (hs : projectFlatSites args cuts pc state = some sites)
+    (hi : sites[i]? = some (.inr (.ldAcquire wait)))
+    (reach : ShmemReach) (addr : Addr) (writer : Agent × Event) :
+    ∃ emission : Emission,
+      (projectFlat args cuts pc state).bind (·[i]?) = some (.inr emission) ∧
+      emission.event.acquireOf? = some (.word wait.addr, .plain) ∧
+      ¬ SyncEdge reach addr writer (emission.actor, emission.event) := by
+  obtain ⟨emission, hat, hmode, _⟩ := projectFlat_ldAcquire_plain hs hi
+  exact ⟨emission, hat, hmode, not_syncEdge_of_plain (Or.inr hmode)⟩
+
+/-- The plain read conflicts with a write to the same word, in particular
+with an NVSHMEM signal. The conclusion exposes the plain load. -/
+theorem projectFlat_ldAcquire_conflict {args : LaunchArgs} {cuts : Nat} {pc : Cursor} {state : BlockState}
+    {sites : List (Stmt ⊕ SiteEvent)}
+    {i : Nat} {wait : LanguageExtra.LdAcquireWait}
+    (hs : projectFlatSites args cuts pc state = some sites)
+    (hi : sites[i]? = some (.inr (.ldAcquire wait)))
+    {writer : Agent × Event} {kind : AccessKind} {mode : Mode}
+    (hwrite : (kind, wait.addr, mode) ∈ writer.2.accesses) (hw : kind.writes = Bool.true) :
+    ∃ emission : Emission,
+      (projectFlat args cuts pc state).bind (·[i]?) = some (.inr emission) ∧
+      (.load, wait.addr, .plain) ∈ emission.event.accesses ∧
+      Conflict (emission.actor, emission.event) writer := by
+  obtain ⟨emission, hat, _, hread⟩ := projectFlat_ldAcquire_plain hs hi
+  exact ⟨emission, hat, hread, conflict_of_plain hread hwrite (Or.inr hw)⟩
+
+#print axioms projectFlat_ldAcquire_plain
+#print axioms projectFlat_ldAcquire_noSync
+#print axioms projectFlat_ldAcquire_conflict
+
+/-- Compare the termination or the complete group issued by two steps with
+different continuation representations. -/
+def sameIssue {P Q : Type} : Next P → Next Q → Prop
+  | .finish, .finish => True
+  | .emitGroup e es _, .emitGroup f fs _ => e = f ∧ es = fs
+  | _, _ => False
+
+private theorem view_pids {a : Agent} {c : Cta} (σ : DistState)
+    (h : a.cta? = some c) : (σ.view a).pids = DistState.programIds c.pid := by
+  cases a with
+  | rank r => simp [Agent.cta?] at h
+  | cta c' =>
+    cases h
+    rfl
+  | group c' g => exact DistState.subView_pids σ h
+  | thread c' g t => exact DistState.subView_pids σ h
+
+private theorem projectFlatGo_head {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
+    {state : BlockState} {sites : List (Stmt ⊕ SiteEvent)} {prepared : CutResult}
+    (hp : pc.prepare args state = some prepared)
+    (hf : projectFlatGo args cuts pc state = some sites) :
+    match prepared.next with
+    | none => sites = prepared.evaluated.code.map Sum.inl
+    | some (group, _) => group.tail = [] ∧ ∃ suffix,
+        sites = prepared.evaluated.code.map Sum.inl ++ .inr group.head :: suffix := by
+  cases hn : prepared.next with
+  | none =>
+    change sites = prepared.evaluated.code.map Sum.inl
+    symm
+    cases cuts <;> simpa [projectFlatGo, hp, hn] using hf
+  | some pair =>
+    obtain ⟨group, rest⟩ := pair
+    cases cuts with
+    | zero => simp [projectFlatGo, hp, hn] at hf
+    | succ n =>
+      cases ht : group.tail with
+      | cons e es => simp [projectFlatGo, hp, hn, ht] at hf
+      | nil =>
+        cases hr : group.readLane with
+        | some lane => simp [projectFlatGo, hp, hn, ht, hr] at hf
+        | none =>
+          cases hs : projectFlatGo args n rest prepared.evaluated.state with
+          | none => simp [projectFlatGo, hp, hn, ht, hr, hs] at hf
+          | some suffix =>
+            refine ⟨ht, suffix, ?_⟩
+            symm
+            simpa [projectFlatGo, hp, hn, ht, hr, hs] using hf
+
+private theorem flatPrefix (code : List Stmt) (tail : List (Stmt ⊕ Emission)) :
+    ((code.map Sum.inl ++ tail).takeWhile Sum.isLeft).filterMap Sum.getLeft? =
+        code ++ (tail.takeWhile Sum.isLeft).filterMap Sum.getLeft? ∧
+      (code.map Sum.inl ++ tail).dropWhile Sum.isLeft = tail.dropWhile Sum.isLeft := by
+  induction code with
+  | nil => simp
+  | cons s code ih => simp [ih.2]
+
+/-- The first step at the state of a successful flat projection agrees on the
+segment's run, reads, writes and issued events when the cursor has no pending
+load result, as with `Body.start`. The continuations are unrelated, even when
+the event preserves the view. The continuation agreement is tracked by #752. -/
+theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
+    {σ : DistState} {flat : List (Stmt ⊕ Emission)}
+    (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
+    (hflat : projectFlat args cuts pc (σ.view args.agent) = some flat) :
+    let dyn := agentProgram args
+    let projected := AgentProgram.ofBody args.agent
+    (dyn.segment pc).run σ = (projected.segment flat).run σ ∧
+    (dyn.segment pc).reads σ = (projected.segment flat).reads σ ∧
+    (dyn.segment pc).writes σ = (projected.segment flat).writes σ ∧
+    sameIssue (dyn.next pc σ) (projected.next flat σ) := by
+  cases hc : args.agent.cta? with
+  | none => simp [projectFlat, projectFlatSites, hc] at hflat
+  | some c =>
+    have hpid : { σ.view args.agent with pids := DistState.programIds c.pid } =
+        σ.view args.agent := by
+      rw [← view_pids σ hc]
+    have hprojection : (projectFlatGo args cuts pc (σ.view args.agent)).map
+        (List.map (Sum.map id (SiteEvent.emission args.agent))) = some flat := by
+      simpa [projectFlat, projectFlatSites, hc, hpid] using hflat
+    cases hs : projectFlatGo args cuts pc (σ.view args.agent) with
+    | none => simp [hs] at hprojection
+    | some sites =>
+      have hitems : sites.map (Sum.map id (SiteEvent.emission args.agent)) = flat := by
+        simpa [hs] using hprojection
+      cases hp : pc.prepare args (σ.view args.agent) with
+      | none => cases cuts <;> simp [projectFlatGo, hp] at hs
+      | some ready =>
+        have hprepare : prepareIn args pc σ = some ready := by
+          simp [prepareIn, hc, hranks, hp]
+        have henter : enterDist args pc σ = some σ := by
+          simp [enterDist, hreturned]
+        have hhead := projectFlatGo_head hp hs
+        cases hn : ready.next with
+        | none =>
+          have hf : flat = ready.evaluated.code.map Sum.inl := by
+            simp [hn] at hhead
+            simpa [hhead, List.map_map, Function.comp_def] using hitems.symm
+          have hpre := flatPrefix ready.evaluated.code []
+          simp only [List.append_nil, List.takeWhile_nil, List.filterMap_nil,
+            List.dropWhile_nil] at hpre
+          simp [hf, agentProgram, hprepare, henter, hn, AgentProgram.ofBody,
+            sameIssue, hpre.1, hpre.2]
+        | some pair =>
+          obtain ⟨group, rest⟩ := pair
+          simp [hn] at hhead
+          obtain ⟨htail, suffix, hsites⟩ := hhead
+          let tail : List (Stmt ⊕ Emission) :=
+            .inr (group.head.emission args.agent) ::
+              suffix.map (Sum.map id (SiteEvent.emission args.agent))
+          have hf : flat = ready.evaluated.code.map Sum.inl ++ tail := by
+            simpa [hsites, tail, List.map_map, Function.comp_def] using hitems.symm
+          have hpre := flatPrefix ready.evaluated.code tail
+          simp [hf, agentProgram, hprepare, henter, hn, htail, AgentProgram.ofBody,
+            sameIssue, hpre.2, tail]
+
+/-- The first successful cursor step at the projection state has a flat step
+with the same result state and issue. This relates the two step outcomes. -/
+theorem agentProgram_projectFlat_step {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
+    {σ σ' : DistState} {flat : List (Stmt ⊕ Emission)} {next : Next Cursor}
+    (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
+    (hflat : projectFlat args cuts pc (σ.view args.agent) = some flat)
+    (hstep : (agentProgram args).Step pc σ σ' next) :
+    ∃ other, (AgentProgram.ofBody args.agent).Step flat σ σ' other ∧ sameIssue next other := by
+  obtain ⟨hrun, _, _, hissue⟩ := agentProgram_projectFlat_agrees hranks hreturned hflat
+  exact ⟨_, ⟨hrun.symm.trans hstep.1, rfl⟩, hstep.2 ▸ hissue⟩
+
+#print axioms agentProgram_projectFlat_agrees
+#print axioms agentProgram_projectFlat_step
+
 /-- A successful flat projection supplies the body run by `AgentProgram.ofBody`.
 Its traces are the slices of that body, using the signed S3.3 statement (#45).
-Agreement with the cursor program is tracked by #724. -/
+The cursor agreement in `agentProgram_projectFlat_step` covers the first step
+at the projection state only. It leaves the cursor continuation unrelated to
+the flat remainder. The continuation lemma in #752 must show
+`rest.resume group vs = rest` for a flat cut and that projecting `rest`
+with the remaining budget yields the flat remainder when the post-event
+view, with CTA program IDs restored, equals the evaluated prefix state. -/
 theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts : Nat)
     (trace : List (Segment ⊕ Event)) :
     (projectFlat args cuts pc state).map

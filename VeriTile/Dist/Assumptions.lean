@@ -71,7 +71,7 @@ def same_rank_current_stream_order (u : CurrentStreamOrder.Use)
     (completed started : Nat → Prop) : Prop :=
   u.CompletedBeforeStart completed started
 
-/-- Q8(a), a named reading of M2 for launches with one agent per CTA. -/
+/-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
 
 end Assumption

@@ -446,8 +446,10 @@ private partial def hasCtaBarrier (raw : Syntax) : Bool :=
     | _ => Bool.false
   else raw.getArgs.any hasCtaBarrier
 
-@[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
-def elaborateBody : TermElab := fun stx expected => do
+/-- Run composed elaboration with a test transform on the expanded base
+statement list. The duplicate-marker regression uses this hook to exercise
+the splitter and coverage check. Ordinary elaboration uses the list unchanged. -/
+def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab := fun stx expected => do
   let `(triton { $stmts:tritonStmt* }) := stx | throwUnsupportedSyntax
   unless hasDistributedSyntax stx do throwUnsupportedSyntax
   if let some type := expected then
@@ -476,13 +478,16 @@ def elaborateBody : TermElab := fun stx expected => do
     throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
   let args := alg.getAppArgs
   let split ← IO.mkRef ({} : SplitState)
-  let (_, nodes) ← splitList nameRoot state.cuts split [] args[2]!
+  let (_, nodes) ← splitList nameRoot state.cuts split [] (← transform args[2]!)
   let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()
   | .error msg => throwErrorAt stx "{msg}"
   let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← nodeList nodes)
   ensureHasType expected result
+
+@[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
+def elaborateBody : TermElab := elaborateBodyWithStatements pure
 
 end VeriTile.Dist.Frontend.TritonDist
 
@@ -504,10 +509,19 @@ structure LaunchArgs where
   collectiveReady : Shmem.Call → Bool := fun _ => Bool.false
   teamKey : Nat := 0
 
-/-- One event and its write payload, if the event writes a typed cell. -/
-structure SiteEvent where
-  event : Event
-  store : Option MemCell := none
+/-- One event with its write payload. The `ldAcquire` case preserves the
+source operation across the cursor before conversion to an `Event`. -/
+inductive SiteEvent where
+  | mk (event : Event) (store : Option MemCell)
+  | ldAcquire (wait : LanguageExtra.LdAcquireWait)
+
+def SiteEvent.event : SiteEvent → Event
+  | .mk event _ => event
+  | .ldAcquire wait => wait.event
+
+def SiteEvent.store : SiteEvent → Option MemCell
+  | .mk _ store => store
+  | .ldAcquire _ => none
 
 /-- A load reads one lane. The last lane commits the typed tile to the
 continuation before the subsequent segment runs. -/
@@ -613,7 +627,7 @@ private def bytesAt (state : BlockState) (site : CallSite) (args : LaunchArgs)
     | _ => none
   else args.byteRange state (← scalarAddress state site args src) none count
 
-private def singleton (e : Event) : Work := .emit { head := ⟨e, none⟩ }
+private def singleton (e : Event) : Work := .emit { head := .mk e none }
 
 private def scalarResult (site : CallSite) (n : Nat) : Option Stmt := do
   let dest ← site.dest
@@ -679,10 +693,10 @@ private def projectAccess (site : CallSite) (last : Bool)
   match access.op with
   | .load => do
     let dest ← site.dest
-    return .emit { head := ⟨.access .load access.addr access.mode, none⟩
+    return .emit { head := .mk (.access .load access.addr access.mode) none
                    readLane := some ⟨dest, access.lane, last⟩ }
   | .store value =>
-    some (.emit { head := ⟨.access .store access.addr access.mode, some value⟩ })
+    some (.emit { head := .mk (.access .store access.addr access.mode) (some value) })
   -- Value-form atomic promotion belongs to the S3 bridge (#696).
   | .add _ | .compareExchange .. => none
 
@@ -705,12 +719,15 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         let t ← state.regs .bool r.shape r.name
         return r.shape.allIndices.map t.data
       evalWordValue := operandNat state site, threadCoord := fun _ => none }
+    if let .ldAcquireSpin ptr threshold cmp := call then
+      let wait ← LanguageExtra.lowerLdAcquireSpin ctx ptr threshold cmp
+      return (pc, [.emit { head := .ldAcquire wait }])
     match ← call.lower ctx with
     | .scalar n => return (pc, [writeCode (← scalarResult site n)])
     | .unspecified | .barrier _ => none
     | .step [] => return (pc, [])
     | .step (e :: es) =>
-      return (pc, [.emit { head := ⟨e, none⟩, tail := es.map (⟨·, none⟩) }])
+      return (pc, [.emit { head := .mk e none, tail := es.map (fun event => .mk event none) }])
     | .accesses accesses =>
       let array := accesses.toArray
       let order := reordered args site.id array.size

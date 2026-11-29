@@ -265,6 +265,17 @@ example : Body := triton {
   x = dl.extract()
 }
 
+/-- error: TritonDist: duplicate cut marker for site 0 -/
+#guard_msgs in
+run_cmd liftTermElabM do
+  let source ← `(triton { libshmem_device.fence() })
+  let duplicate : Expr → TermElabM Expr := fun expanded => do
+    let list ← Lean.Meta.whnf expanded
+    unless list.getAppFn.isConstOf ``List.cons do
+      throwError "expected the expanded fence marker"
+    Lean.Meta.mkAppM ``List.cons #[list.getAppArgs[1]!, expanded]
+  discard (elaborateBodyWithStatements duplicate source (some (mkConst ``Body)))
+
 /-- error: TritonDist: duplicate cut marker for site 1 -/
 #guard_msgs in
 run_cmd do
@@ -311,6 +322,21 @@ example : Body := triton {
 private def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
   { agent := a, numRanks := 2, symmetric := fun _ => Bool.true
     waitReading := reading, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+
+-- Keep the two polling sites of `spins`; the CAS emits a group and uses the cursor.
+private def pollingPrefix (p : RegionName) : Body :=
+  let body := spins p
+  { body with nodes := body.nodes.takeWhile fun
+      | .site site => site.id < 2
+      | _ => Bool.true }
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 10000 in
+theorem gpuSpinWaitTag :
+    let cfg := launchArgs (.cta ⟨0, [0]⟩)
+    let cursor := (pollingPrefix "gpu_flag").start
+    (projectFlatSites cfg 2 cursor default).bind (·[5]?) =
+      some (.inr (.ldAcquire ⟨⟨.global 0, "gpu_flag", 0⟩, .eq, 2⟩)) := by rfl'
 
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
@@ -404,9 +430,8 @@ private def producerRound (iteration phase threshold notification : Nat) : List 
   let number := fun name (value : Op .nat []) => Sum.inl (Stmt.assign .nat [] name value)
   let pointer := fun name (value : Op .ptr []) => Sum.inl (Stmt.assign .ptr [] name value)
   let base := fun (region : RegionName) => Op.ptrAdd .nil (.ptrBase region) (.constNat 0)
-  -- A CTA's first peer is view tag 5, packed with the original prefix length zero.
   let peer := fun (region : RegionName) =>
-    base ⟨String.ofList (List.replicate 30 '@' ++ region.name.toList)⟩
+    base (ViewName.ofSpace Tutorial01.producer (.global 1) region)
   let cta : Cta := ⟨0, [0]⟩
   let emit := fun event => Sum.inr (⟨.cta cta, event, .noValue⟩ : Emission)
   let flag : Counter := .word ⟨.global 1, "signal", 0⟩
@@ -486,13 +511,30 @@ theorem tutorial01Consumer :
     (consumerFlat .ge).map flatEvents = some (t01Events .ge Tutorial01.consumer) :=
   by constructor <;> rfl'
 
-private def plainKernel : Kernel :=
-  ⟨[], [], [.assign .nat [] "x" (.constNat 3)]⟩
+private def plainBlock : ComputeKernel := triton { x = $((3 : Nat)) }
 
 theorem singlePlainSegment :
-    (projectPlain plainKernel).map (slice Tutorial01.producer) =
-      some [.inl (Segment.ofStmts Tutorial01.producer plainKernel.body)] :=
-  projectPlain_noSync Tutorial01.prodCta plainKernel rfl
+    (plainBlock.toAlgorithm?.toOption.bind projectPlain).map (slice Tutorial01.producer) =
+      some [.inl (Segment.ofStmts Tutorial01.producer [.assign .nat [] "x" (.constNat 3)])] := by
+  rfl'
+
+private def vectorRead (p : RegionName) : Body := triton {
+  value = ld(p + tl.arange(0, 2), scope="gpu", semantic="relaxed")
+}
+
+private noncomputable def returnedLanes : Option (List (TileCarrier .real)) := do
+  let args := launchArgs Tutorial01.producer
+  let first ← (vectorRead "lane_input").start.prepare args default
+  let (firstLoad, afterFirst) ← first.next
+  let second ← (afterFirst.resume firstLoad [some (.of .real 19)]).prepare args first.evaluated.state
+  let (secondLoad, afterSecond) ← second.next
+  let finished ← (afterSecond.resume secondLoad [some (.of .real 27)]).prepare args second.evaluated.state
+  let tile ← finished.evaluated.state.regs .real [2] "value"
+  return (TileShape.allIndices [2]).map tile.data
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+theorem cursorReadsReturnedLanes : returnedLanes = some [19, 27] := by rfl'
 
 private def atomicKernel : Kernel :=
   ⟨[], [], [.forLoop "i" 1 [.atomicAdd .nat [] (.region "counter" (.constNat 0))
@@ -501,6 +543,7 @@ private def atomicKernel : Kernel :=
 theorem plainProjectionRejectsAtomic : (projectPlain atomicKernel).isNone = Bool.true := rfl
 
 #print axioms singlePlainSegment
+#print axioms cursorReadsReturnedLanes
 #print axioms plainProjectionRejectsAtomic
 
 #print axioms waitBothOrders
@@ -517,6 +560,7 @@ theorem plainProjectionRejectsAtomic : (projectPlain atomicKernel).isNone = Bool
 #print axioms operandEvaluationOrder
 #print axioms waitLink
 #print axioms a3Spins
+#print axioms gpuSpinWaitTag
 #print axioms enclosingWaitLink
 #print axioms basePortMetadata
 

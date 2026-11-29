@@ -7,6 +7,7 @@ removes them again; do not run it while another build uses this checkout.
 import hashlib
 import os
 import shutil
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -28,6 +29,13 @@ def run(script, *args, env=None):
 
 
 class ForkTargetGates(unittest.TestCase):
+    def run(self, result=None):
+        # unittest skips the cleanups on KeyboardInterrupt; the probes must not outlive an interrupted gate.
+        try:
+            return super().run(result)
+        finally:
+            self.doCleanups()
+
     def probe(self, relative, text):
         path = ROOT / relative
         self.assertFalse(path.exists(), f'{relative} already exists')
@@ -216,6 +224,43 @@ class ForkTargetGates(unittest.TestCase):
                   if command.startswith('lake env lean tests/lean/')]
         self.assertIn('tests.lean.TileLangLower', direct)
         self.assertEqual([module for module in direct if module not in audited], [])
+
+    def stub_gate(self, kill=None):
+        """Run the gate's own scheduling with every command replaced by a stub that traces it.
+        The command that ends in `kill` SIGKILLs its job shell before it records an exit code."""
+        with tempfile.TemporaryDirectory() as temp:
+            stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
+            stubs.mkdir()
+            killer = f'case "$*" in *"{kill}") kill -KILL $PPID ;; esac\n' if kill else ''
+            for name in ['python3', 'lake', 'bash', 'uv']:
+                (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
+                                          'case "$*" in *--replay) sleep 0.3 ;; esac\n'
+                                          f'echo "end {name} $*" >>"{trace}"\n')
+                (stubs / name).chmod(0o755)
+            env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp,
+                       VERITILE_GATE_JOBS='8')
+            gate = subprocess.run([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')],
+                                  cwd=ROOT, env=env, text=True, capture_output=True)
+            return gate, trace.read_text().splitlines()
+
+    def test_gate_never_runs_this_test_beside_a_replay(self):
+        gate, events = self.stub_gate()
+        def at(event, command):
+            return events.index(f'{event} {command}')
+        replays = [line[len('end '):] for line in events
+                   if line.startswith('end ') and line.endswith(' --replay')]
+        self.assertEqual(len(replays), 4, replays)
+        # The barrier: VeriTileStaging, and so this test with its probes, waits for every replay.
+        last = max(at('end', replay) for replay in replays)
+        self.assertGreater(at('start', 'python3 scripts/check_fork_target.py VeriTileStaging'), last)
+        self.assertGreater(at('start', 'python3 scripts/test_fork_targets.py'), last)
+        self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+
+    def test_gate_fails_a_job_that_records_no_exit_code(self):
+        gate, _ = self.stub_gate(kill='VeriTileInterp --replay')
+        self.assertNotEqual(gate.returncode, 0)
+        self.assertIn('exit ?  python3 scripts/check_fork_target.py VeriTileInterp --replay\n', gate.stdout)
+        self.assertIn('exit 0  python3 scripts/check_fork_target.py VeriTileStaging\n', gate.stdout)
 
     def test_test_axiom_output(self):
         relative = 'tests/lean/GateAxiomPrint.lean'
@@ -833,4 +878,6 @@ class FrozenTablesAgainstBase(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    # The gate stops its jobs with INT even when it was started with INT ignored.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     unittest.main()
