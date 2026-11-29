@@ -65,7 +65,7 @@ opaque deepep_v1_cta_scope_is_block : Prop
 /-- A12. T05's ordinary current stream orders the local copy engine, K11 and K10. -/
 opaque t05_current_stream_order : Prop
 
-/-- Q8(a), a named reading of M2 for launches with one agent per CTA. -/
+/-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
 
 end Assumption

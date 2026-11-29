@@ -107,6 +107,16 @@ info: Trust assumptions used by usingT05CurrentStream:
 #guard_msgs in
 #print_trust_assumptions usingT05CurrentStream
 
+theorem usingA13 (h : Assumption.triton_cta_single_barrier_participant) :
+    Assumption.triton_cta_single_barrier_participant := h
+
+/--
+info: Trust assumptions used by usingA13:
+  triton_cta_single_barrier_participant (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA13
+
 theorem usingA2 (h : Assumption.notify_atomic_release) :
     Assumption.notify_atomic_release := h
 

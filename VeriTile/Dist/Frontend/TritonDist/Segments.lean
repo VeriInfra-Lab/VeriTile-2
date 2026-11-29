@@ -446,8 +446,9 @@ private partial def hasCtaBarrier (raw : Syntax) : Bool :=
     | _ => Bool.false
   else raw.getArgs.any hasCtaBarrier
 
-@[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
-def elaborateBody : TermElab := fun stx expected => do
+/-- Run composed elaboration with a test transform on the expanded base
+statement list. Ordinary elaboration uses the list unchanged. -/
+def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab := fun stx expected => do
   let `(triton { $stmts:tritonStmt* }) := stx | throwUnsupportedSyntax
   unless hasDistributedSyntax stx do throwUnsupportedSyntax
   if let some type := expected then
@@ -476,13 +477,16 @@ def elaborateBody : TermElab := fun stx expected => do
     throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
   let args := alg.getAppArgs
   let split ← IO.mkRef ({} : SplitState)
-  let (_, nodes) ← splitList nameRoot state.cuts split [] args[2]!
+  let (_, nodes) ← splitList nameRoot state.cuts split [] (← transform args[2]!)
   let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()
   | .error msg => throwErrorAt stx "{msg}"
   let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← nodeList nodes)
   ensureHasType expected result
+
+@[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
+def elaborateBody : TermElab := elaborateBodyWithStatements pure
 
 end VeriTile.Dist.Frontend.TritonDist
 
