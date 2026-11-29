@@ -195,6 +195,7 @@ log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
 # The PID of each concurrent job, which is also its process group, by command index until reported.
+# The gate only probes these with signal 0: an ended group's ID may belong to someone else by now.
 pids=()
 # Send signal $1 to the process groups that follow, then give them up to 5 s to end.
 halt() {
@@ -202,16 +203,22 @@ halt() {
   kill -"$signal" -- "$@" 2>/dev/null
   for _ in {1..50}; do kill -0 -- "$@" 2>/dev/null || break; sleep 0.1; done
 }
-# Stop the concurrent jobs still running (no exit code recorded) before removing the snapshot:
-# INT first, so Python unwinds its with-blocks and test cleanups, then TERM what is left after 5 s.
+# The groups of the running job shells, also one not yet in pids. Each is an unreaped child of
+# the gate, so no other process can hold its group ID.
+running() { jobs -rp | sed 's/^/-/'; }
+# Stop the concurrent jobs still running before removing the snapshot: INT first, so Python
+# unwinds its with-blocks and test cleanups, then TERM what is left after 5 s. Then wait for the
+# jobs that recorded no exit code, which their guards stop.
 stop() {
-  local index groups=()
-  for index in "${!pids[@]}"; do [ -e "$log/$index.exit" ] || groups+=("-${pids[$index]}"); done
+  local index groups=($(running)) orphans=()
   if [ ${#groups[@]} -gt 0 ]; then
     halt INT "${groups[@]}"
-    kill -TERM -- "${groups[@]}" 2>/dev/null
+    groups=($(running))
+    [ ${#groups[@]} = 0 ] || kill -TERM -- "${groups[@]}" 2>/dev/null
   fi
   wait
+  for index in "${!pids[@]}"; do [ -e "$log/$index.exit" ] || orphans+=("-${pids[$index]}"); done
+  [ ${#orphans[@]} = 0 ] || halt 0 "${orphans[@]}"
 }
 # A second interrupt during the stop must not skip removing the snapshot.
 trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
@@ -242,19 +249,21 @@ run() {
 # SIGKILL of the gate skips its traps; each job group then stops itself within a second.
 # kill -0 also succeeds on a zombie, a killed gate that its parent has not reaped yet.
 alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]; }
+# Runs in job $2's group beside its shell $1. When the gate dies, or the shell dies without
+# recording an exit code, the guard TERMs its own group, and so the command left in it.
 guard() {
   trap "" INT  # the stop's INT must not end the loop through its sleep
   while alive && kill -0 "$1" 2>/dev/null; do sleep 1; done
-  alive || kill -TERM 0
+  alive && [ -e "$log/$2.exit" ] || kill -TERM 0
 }
 # Print the commands before index $1 in command order; all of them have finished. A job that
-# died before recording its exit code prints `exit ?` and fails the gate too, and its command,
-# which may still run in the job's group, is stopped before the next command starts.
+# died before recording its exit code prints `exit ?` and fails the gate too, and the gate waits
+# up to 5 s for its guard to stop its command, which may still run, before the next command starts.
 report() {
   local code
   while [ "$next" -lt "$1" ]; do
     code=$(cat "$log/$next.exit" 2>/dev/null)
-    [ -n "$code" ] || [ -z "${pids[$next]:-}" ] || halt TERM "-${pids[$next]}"
+    [ -n "$code" ] || [ -z "${pids[$next]:-}" ] || halt 0 "-${pids[$next]}"
     unset "pids[$next]"
     echo "exit ${code:-?}  ${commands[$next]}"
     if [ "$code" != 0 ]; then
@@ -268,7 +277,7 @@ failed=0 next=0 active=0
 for index in "${!commands[@]}"; do
   if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
     if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
-    set -m; { job=$BASHPID; guard "$job" >/dev/null 2>&1 & run "$index"; } </dev/null & pids[index]=$!; set +m
+    set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 & run "$index"; } </dev/null & pids[index]=$!; set +m
     active=$((active + 1))
   else
     wait; active=0; report "$index"

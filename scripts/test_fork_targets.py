@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 if __package__:
@@ -225,25 +226,58 @@ class ForkTargetGates(unittest.TestCase):
         self.assertIn('tests.lean.TileLangLower', direct)
         self.assertEqual([module for module in direct if module not in audited], [])
 
-    def stub_gate(self, kill=None, jobs='8'):
-        """Run the gate's own scheduling with every command replaced by a stub that traces it.
+    def stubs(self, kill=None, jobs='8', replay='0.3'):
+        """Return the environment and the trace file of a gate whose every command is a stub that traces it.
+        A --replay stub traces its PID as `replay PID` and sleeps for `replay` seconds.
         The command that ends in `kill` SIGKILLs its job shell before it records an exit code,
-        traces its own PID as `orphan PID`, and keeps running for 2 s unless the gate stops it."""
-        with tempfile.TemporaryDirectory() as temp:
-            stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
-            stubs.mkdir()
-            killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep 2 ;; esac\n'
-                      if kill else '')
-            for name in ['python3', 'lake', 'bash', 'uv']:
-                (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
-                                          'case "$*" in *--replay) sleep 0.3 ;; esac\n'
-                                          f'echo "end {name} $*" >>"{trace}"\n')
-                (stubs / name).chmod(0o755)
-            env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp,
-                       VERITILE_GATE_JOBS=jobs)
-            gate = subprocess.run([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')],
-                                  cwd=ROOT, env=env, text=True, capture_output=True)
-            return gate, trace.read_text().splitlines() if trace.exists() else []
+        traces its own PID as `orphan PID`, and keeps running for 30 s unless the gate stops it."""
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, True)
+        stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
+        stubs.mkdir()
+        killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep 30 ;; esac\n'
+                  if kill else '')
+        for name in ['python3', 'lake', 'bash', 'uv']:
+            (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
+                                      f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
+                                      f'echo "end {name} $*" >>"{trace}"\n')
+            (stubs / name).chmod(0o755)
+        env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp, VERITILE_GATE_JOBS=jobs)
+        return env, trace
+
+    def stub_gate(self, **stubs):
+        """Run the gate's own scheduling on stubs (see `stubs`) and return it with the trace lines."""
+        env, trace = self.stubs(**stubs)
+        gate = subprocess.run([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')],
+                              cwd=ROOT, env=env, text=True, capture_output=True)
+        return gate, trace.read_text().splitlines() if trace.exists() else []
+
+    def replaying_stub_gate(self):
+        """Start the stub gate and return it with its trace file once its four 60 s replays run."""
+        env, trace = self.stubs(replay='60')
+        gate = subprocess.Popen([shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')], cwd=ROOT, env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(gate.wait)
+        self.addCleanup(gate.kill)
+        deadline = time.monotonic() + 30
+        while (trace.read_text().count('\nreplay ') if trace.exists() else 0) < 4:
+            if time.monotonic() > deadline:
+                self.fail('the four replays did not start')
+            time.sleep(0.1)
+        return gate, trace
+
+    def assert_replays_end_within(self, trace, seconds):
+        deadline = time.monotonic() + seconds
+        for line in trace.read_text().splitlines():
+            if line.startswith('replay '):
+                while True:
+                    try:
+                        os.kill(int(line.split()[1]), 0)
+                    except ProcessLookupError:
+                        break
+                    if time.monotonic() > deadline:
+                        self.fail(f'{line} still runs {seconds} s later')
+                    time.sleep(0.1)
 
     def test_gate_never_runs_this_test_beside_a_replay(self):
         gate, events = self.stub_gate()
@@ -268,11 +302,28 @@ class ForkTargetGates(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(orphan, 0)
 
-    def test_gate_rejects_a_job_count_outside_1_to_64(self):
+    def test_gate_takes_only_a_job_count_from_1_to_64(self):
         for jobs in ['0', '65', '99999999999999999999', '03', '+3', 'abc']:
             gate, _ = self.stub_gate(jobs=jobs)
             self.assertEqual(gate.returncode, 2, jobs)
             self.assertEqual(gate.stdout, '', jobs)
+        for jobs in ['10', '64']:
+            gate, _ = self.stub_gate(jobs=jobs)
+            self.assertEqual(gate.returncode, 0, jobs + gate.stdout + gate.stderr)
+
+    def test_terminated_gate_stops_its_replays(self):
+        gate, trace = self.replaying_stub_gate()
+        gate.terminate()
+        # INT, then TERM 5 s later if the stubs inherited an ignored INT.
+        self.assertEqual(gate.wait(timeout=15), 130)
+        self.assert_replays_end_within(trace, 2)
+
+    def test_killed_gate_stops_its_replays_before_it_is_reaped(self):
+        gate, trace = self.replaying_stub_gate()
+        gate.kill()
+        self.assert_replays_end_within(trace, 5)
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(gate.pid)], text=True, capture_output=True).stdout
+        self.assertTrue(state.startswith('Z'), state)
 
     def test_test_axiom_output(self):
         relative = 'tests/lean/GateAxiomPrint.lean'
