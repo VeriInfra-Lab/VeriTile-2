@@ -11,8 +11,14 @@ namespace VeriTile.Dist.Frontend.TritonDist
 
 open VeriTile.Triton
 
-def SiteEvent.emission (a : Agent) (e : SiteEvent) : Emission :=
-  ⟨a, e.event, e.store.map AccessValue.store |>.getD .noValue⟩
+/-- The one construction of an `AccessValue.update` payload under the front
+end (#696). Mutation tests of the S3 bridge target this definition. -/
+def AtomicOp.toValue (op : AtomicOp) : AccessValue := .update op.apply
+
+def SiteEvent.emission (a : Agent) : SiteEvent → Emission
+  | .mk event store => ⟨a, event, store.map AccessValue.store |>.getD .noValue⟩
+  | .ldAcquire wait => ⟨a, wait.event, .noValue⟩
+  | .atomic addr mode op => ⟨a, .access .update addr mode, op.toValue⟩
 
 private noncomputable def enterDist (args : LaunchArgs) (pc : Cursor) (σ : DistState) :
     Option DistState := do
@@ -277,8 +283,9 @@ theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts 
   | none => rfl
   | some flat => exact congrArg some (propext (AgentProgram.ofBody_steps args.agent flat trace))
 
-/-- The plain-kernel entry point uses the existing algorithm body directly.
-Atomics are left to the S3 bridge in #696. -/
+/-- The plain-kernel entry point for a kernel without atomics uses the
+existing algorithm body directly. `Body.ofKernel` cuts the atomics of any
+other kernel (#696). -/
 def projectPlain (k : Kernel) : Option (List (Stmt ⊕ Emission)) :=
   if noAtomicStmts k.body then some (k.body.map Sum.inl) else none
 
@@ -303,9 +310,108 @@ theorem projectPlain_step (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Boo
   apply propext
   exact exec_noSync_eq_exec c k _ (by simp) (inr_not_mem_stmts k.body) σ σ' next
 
+/-! Open obligation, Q3 (a) condition 1 of #696. For a kernel with atomic
+statements and no distributed call, running `agentProgram` from
+`(Body.ofKernel k).start` sequentially as its one CTA agent, firing each
+update by `Fire.update`, gives the result of upstream `exec k`. Only the
+one-lane step is proved here (`baseAtomic_fire_agrees`). Proposed owner: #46
+(S3.4, the no-synchronization bridge); the coordinator confirms the owner. -/
+
 #print axioms flat_steps
 #print axioms projectPlain_noSync
 #print axioms inr_not_mem_stmts
 #print axioms projectPlain_step
+
+/-! ### The S3 bridge for atomics (#696)
+
+`SiteEvent.atomic` is the source tag of a documented atomic. The composed
+lowering builds it in two places only: `projectAccess` for the add plan of
+`language_extra.atomic_add` and scoped `tl.atomic_add`, and `atomicLanes` for
+a base `Stmt.atomicAdd`. Every other site event carries no update payload. -/
+
+/-- Only the atomic tag carries an update payload, and it is `toValue` of its operation. -/
+theorem SiteEvent.emission_update {a : Agent} {e : SiteEvent} {f : MemCell → MemCell}
+    (h : (e.emission a).data = .update f) :
+    ∃ addr mode op, e = .atomic addr mode op ∧ (e.emission a).data = op.toValue ∧ f = op.apply := by
+  cases e with
+  | mk event store => cases store <;> simp [SiteEvent.emission] at h
+  | ldAcquire wait => simp [SiteEvent.emission] at h
+  | atomic addr mode op =>
+    refine ⟨addr, mode, op, rfl, rfl, ?_⟩
+    simp only [SiteEvent.emission, AtomicOp.toValue, AccessValue.update.injEq] at h
+    exact h.symm
+
+/-- The projection theorem of the S3 bridge. Every emission with an update
+payload `f`, in the head or the tail of a group issued by the projected program
+from any cursor and state, is the update access of an atomic site event whose
+payload is `toValue op`, so `f = op.apply` for an `AtomicOp` `op`. -/
+theorem agentProgram_update_documented {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {head : Emission} {tail : List Emission} {k : List (Option MemCell) → Cursor}
+    (hnext : (agentProgram args).next pc σ = .emitGroup head tail k)
+    {x : Emission} (hx : x ∈ head :: tail) {f : MemCell → MemCell} (hf : x.data = .update f) :
+    ∃ addr mode op, x = (SiteEvent.atomic addr mode op).emission args.agent ∧
+      x.event = .access .update addr mode ∧ x.data = op.toValue ∧ f = op.apply := by
+  simp only [agentProgram] at hnext
+  split at hnext
+  · cases hnext
+  · rename_i group rest _
+    cases hnext
+    obtain ⟨e, rfl⟩ : ∃ e : SiteEvent, x = e.emission args.agent := by
+      simp only [List.mem_cons, List.mem_map] at hx
+      rcases hx with rfl | ⟨e, -, rfl⟩
+      exacts [⟨_, rfl⟩, ⟨_, rfl⟩]
+    obtain ⟨addr, mode, op, rfl, hv, hfa⟩ := SiteEvent.emission_update hf
+    exact ⟨addr, mode, op, rfl, rfl, hv, hfa⟩
+
+/-- The same law for a flat projection. -/
+theorem projectFlat_update_documented {args : LaunchArgs} {cuts : Nat} {pc : Cursor}
+    {state : BlockState} {flat : List (Stmt ⊕ Emission)}
+    (hflat : projectFlat args cuts pc state = some flat)
+    {x : Emission} (hx : .inr x ∈ flat) {f : MemCell → MemCell} (hf : x.data = .update f) :
+    ∃ addr mode op, x = (SiteEvent.atomic addr mode op).emission args.agent ∧
+      x.data = op.toValue ∧ f = op.apply := by
+  simp only [projectFlat, Option.map_eq_some_iff] at hflat
+  obtain ⟨sites, -, rfl⟩ := hflat
+  simp only [List.mem_map] at hx
+  obtain ⟨item, -, hitem⟩ := hx
+  cases item with
+  | inl _ => cases hitem
+  | inr e =>
+    cases hitem
+    obtain ⟨addr, mode, op, rfl, hv, hfa⟩ := SiteEvent.emission_update hf
+    exact ⟨addr, mode, op, rfl, hv, hfa⟩
+
+/-- Upstream agreement (#696). A scalar base `Stmt.atomicAdd` with no mask,
+issued by a CTA, has one update. When it fires, it writes the cell that
+upstream `stepStmt` writes on the block state of that CTA, and it returns the
+old cell. -/
+theorem baseAtomic_fire_agrees {P : Type} {l : Launch P} {s : Machine} {args : LaunchArgs}
+    {c : Cta} (hagent : args.agent = .cta c) {site : Nat} {dtype : TileDType}
+    {numeric : NumericDType dtype} {mem : MemAccess dtype []} {value : Op dtype []}
+    {lanes : List SiteEvent}
+    (hlanes : atomicLanes args site numeric [] mem value .none (s.mem.block c.rank c.pid) =
+      some lanes) :
+    ∃ e after region offset, lanes = [e] ∧
+      stepStmt (.atomicAdd numeric [] mem value .none) (s.mem.block c.rank c.pid) = some after ∧
+      e.event = .access .update (ViewName.address args.agent region offset) baseAtomicMode ∧
+      ∀ {mem' : DistState} {pending : List Outstanding} {old : Option MemCell},
+        Fire l s (e.emission args.agent) mem' pending old →
+          mem'.cell (ViewName.address args.agent region offset) = after.mem region offset ∧
+          old = some ((s.mem.block c.rank c.pid).mem region offset) := by
+  obtain ⟨region, offset, v, -, rfl, hstep⟩ := atomicLanes_scalar hlanes
+  refine ⟨_, _, region, offset, rfl, hstep, rfl, ?_⟩
+  intro mem' pending old hfire
+  simp only [SiteEvent.emission, AtomicOp.toValue] at hfire
+  cases hfire
+  have hcell : s.mem.cell (ViewName.address args.agent region offset) =
+      (s.mem.block c.rank c.pid).mem region offset := by
+    rw [hagent]; rfl
+  rw [l.cells.read_same, hcell, AtomicOp.apply_add]
+  exact ⟨rfl, rfl⟩
+
+#print axioms baseAtomic_fire_agrees
+#print axioms SiteEvent.emission_update
+#print axioms agentProgram_update_documented
+#print axioms projectFlat_update_documented
 
 end VeriTile.Dist.Frontend.TritonDist
