@@ -158,6 +158,10 @@ theorem nativeThreadRead :
 theorem publicSlice :
     slice lane [.inl (loadAt operand)] = [.inl sliced] := by rfl
 
+theorem threadFootprintSound : sliced.FootprintSound :=
+  AgentProgram.ofBody_segment_footprintSound (a := lane) (c := c) rfl _
+
+#print axioms threadFootprintSound
 #print axioms peerReadback
 #print axioms rawReadsLocal
 #print axioms peerInReads
