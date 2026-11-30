@@ -345,10 +345,17 @@ private def liftRoot (names : List RegName) : String :=
   let roots := (List.range (names.length + 1)).map fun k => Nat.repeat (· ++ "_") k "__triton_dist_"
   (roots.find? fun root => !names.any (·.startsWith (liftReg root ""))).getD ""
 
--- Names come from every operand, nested block-pointer lists and masks included.
-example : stmtsRegs [.assign .nat [] "a" (.ref .nat [] "b"), .store .nat [] (.blockPtr (.advanceBlockPtrDyn
-    (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"]) [.ref .int [] "e"]) [])
-    (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h"))] = ["a", "b", "c", "d", "e", "f", "g", "h"] := by rfl'
+-- Each name occurs only at the collector branch it exercises.
+example : stmtsRegs [
+    .assign .nat [] "a" (.ref .nat [] "b"),
+    .store .nat [] (.blockPtr (.advanceBlockPtrDyn
+      (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"])
+      [.ref .int [] "e"]) []) (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h")),
+    .forLoop "i" 1 [.forRange "j" 0 1 1 []],
+    .assign .nat [] "loaded" (.load .nat (.region ⟨"r"⟩ (.constNat 0))
+      (.maskOther (.constBool Bool.true) (.ref .nat [] "x"))),
+    .atomicRMW .add .nat [] (.region ⟨"r"⟩ (.constNat 0)) (.constNat 1) none .none (some "y")] =
+    ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "loaded", "x", "y"] := by rfl'
 example : liftRoot ["x", "__triton_dist_lift_mask", "__triton_dist__lift_step"] = "__triton_dist___" := by rfl'
 example : liftRoot ["x", "__triton_dist_lift"] = "__triton_dist_" := by rfl'
 
