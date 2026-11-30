@@ -237,6 +237,60 @@ private def gemmArgs : Bindings := [(`num_stages, i 2), (`block_M, i 64), (`bloc
     M = T.const("M"); width = M; X: T.Tensor([M], T.float32);
     with T.Kernel(1) as b: {for M in T.Parallel(4): {X[M] = width}}; return X }
 }) [(`w, i 4)] == some "consumed value width refers to M, which the launch, a macro or the prim_func binds or writes"
+-- Only the name's own earlier declaration is exempt (re-review of #787, item 2 (a)).
+private def captured (k r : String) (by_ : String := "the launch, a macro or the prim_func binds or writes") :
+    Option String := some s!"consumed value {k} refers to {r}, which {by_}"
+private def again := "the prelude assigns again or later"
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    X: T.Tensor([4], T.float32);
+    C = T.empty((4,), T.float32); D = C; C = T.empty((4,), T.float32);
+    with T.Kernel(1) as b: {T.copy(X, D)}; return C }
+}) [] == captured "D" "C" again
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    M = T.const("M"); width = M; M = T.const("K"); X: T.Tensor([width], T.float32);
+    with T.Kernel(1) as b: {T.clear(X)}; return X }
+}) [] == captured "width" "M" again
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    M = T.const("M"); width = M; M, N = T.const("K N"); X: T.Tensor([width], T.float32);
+    with T.Kernel(1) as b: {T.clear(X)}; return X }
+}) [] == captured "width" "M" again
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    width = M; M = T.const("M"); X: T.Tensor([width], T.float32);
+    with T.Kernel(1) as b: {T.clear(X)}; return X }
+}) [] == captured "width" "M" again
+
+-- Layout-lambda coordinates are binders (item 2 (b)).
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    i = T.const("i"); w = i; X: T.Tensor([i], T.float32);
+    with T.Kernel(1) as b: {T.annotate_layout({X: T.Layout(X.shape, lambda i: [w])})}; return X }
+}) [] == captured "w" "i"
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, k): {
+    X: T.Tensor([4], T.float32);
+    with T.Kernel(1) as b: {T.annotate_layout({X: T.Layout(X.shape, lambda i: [k])})}; return X }
+}) [(`k, v `i)] == captured "k" "i"
+
+-- The factory check covers macro bindings and the prim_func prelude (item 2 (c)).
+#guard bindError? (tilelang {
+  def factory(n): {
+    @T.macro def touch(X): {t = 1; X[0] = t};
+    @T.prim_func def run(X: T.Tensor([4], T.float32)): {with T.Kernel(1) as b: {touch(X)}};
+    return run }
+}) [(`n, v `t)] == captured "n" "t"
+#guard bindError? (tilelang {
+  def factory(n): {
+    M = T.const("M"); width = M;
+    @T.prim_func def run(X: T.Tensor([4], T.float32)): {
+      M: T.Tensor([4], T.float32);
+      with T.Kernel(width) as b: {T.clear(X)}};
+    return run }
+}) [(`n, i 1)] == captured "width" "M"
+
 -- The name's own kept declaration is not a capture.
 #guard ((tilelang {
   @tilelang.jit def f(X, w): {

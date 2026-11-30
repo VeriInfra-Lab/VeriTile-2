@@ -13,10 +13,13 @@ a bound name that the body rebinds, writes, or uses as a buffer, callee or
 attribute base is an error; a consumed value (an argument, a default or a
 substituted prelude value) that contains `T.const`, `T.dynamic` or `T.empty`
 is an error, because each use would create a fresh dimension or tensor; and a
-consumed value that refers to a name the launch, a macro or the `prim_func`
-binds or writes is an error, except for the name's own kept declaration in
-the same prelude. For example `M = T.const("M"); width = M` followed by a
-launch `for M in T.Parallel(4)` is rejected.
+consumed value that refers to a name that the launch, a macro or the
+`prim_func` binds or writes, layout-lambda coordinates included, is an error.
+Within a prelude only the name's own earlier declaration is exempt: an
+assignment to a name that an earlier binding refers to is an error, which
+covers a re-declaration and a reference before the declaration. For example
+`M = T.const("M"); width = M` binds, but a later `M = T.const("K")`, or a
+launch `for M in T.Parallel(4)`, is rejected.
 
 `Program.signature` reads the tensor parameters of the bound `prim_func` or
 direct JIT kernel, the symbolic dimensions declared by `T.const` or `T.dynamic`,
@@ -187,15 +190,48 @@ def placeTargets : Place → List Name
   | .unpack ns => ns
 
 mutual
+/-- The coordinates bound by layout lambdas anywhere in a value. -/
+def valueCoords : Value → List Name
+  | .layout s cs m => cs ++ valueCoords s ++ valueCoords m
+  | .tuple xs | .list xs => valuesCoords xs
+  | .index _ is => indicesCoords is
+  | .neg x | .not x => valueCoords x
+  | .binary _ x y => valueCoords x ++ valueCoords y
+  | .conditional a b c => valueCoords a ++ valueCoords b ++ valueCoords c
+  | .call _ args => argumentsCoords args
+  | .layoutMap _ l => valueCoords l
+  | .ident _ | .integer _ | .decimal _ | .string _ | .boolean _ => []
+def valuesCoords : List Value → List Name
+  | [] => []
+  | x :: xs => valueCoords x ++ valuesCoords xs
+def argumentsCoords : List Argument → List Name
+  | [] => []
+  | .pos v :: as | .keyword _ v :: as => valueCoords v ++ argumentsCoords as
+def indicesCoords : List Index → List Name
+  | [] => []
+  | .atIndex v :: is => valueCoords v ++ indicesCoords is
+  | .slice a b :: is => optionalCoords a ++ optionalCoords b ++ indicesCoords is
+def optionalCoords : Option Value → List Name
+  | none => []
+  | some v => valueCoords v
+end
+
+def placeCoords : Place → List Name
+  | .index _ is => indicesCoords is
+  | _ => []
+
+mutual
 /-- Names a statement binds or writes: assignment and update targets (including
-written buffers), annotations, and loop and launch binders. -/
+written buffers), annotations, loop and launch binders, and layout-lambda coordinates. -/
 def writtenNames : Statement → List Name
-  | .assign p _ | .update p _ _ => placeTargets p
-  | .annotate n .. => [n]
-  | .branch _ a b => writtenList a ++ writtenList b
-  | .loop bs _ _ body | .kernel _ bs body => bs ++ writtenList body
-  | .role _ body | .whileLoop _ body => writtenList body
-  | .invoke .. | .ret _ | .assertStatic .. | .breakLoop | .continueLoop => []
+  | .assign p v | .update p _ v => placeTargets p ++ placeCoords p ++ valueCoords v
+  | .annotate n s d => n :: valueCoords s ++ valueCoords d
+  | .branch c a b => valueCoords c ++ writtenList a ++ writtenList b
+  | .loop bs _ args body | .kernel args bs body => bs ++ argumentsCoords args ++ writtenList body
+  | .role n body | .whileLoop n body => valueCoords n ++ writtenList body
+  | .invoke _ args => argumentsCoords args
+  | .ret v | .assertStatic v _ => valueCoords v
+  | .breakLoop | .continueLoop => []
 def writtenList : List Statement → List Name
   | [] => []
   | s :: ss => writtenNames s ++ writtenList ss
@@ -213,16 +249,31 @@ def creates : Value → Bool
   | .call `T.empty _ | .call `T.const _ | .call `T.dynamic _ => true
   | _ => false
 
+/-- A binding whose value refers to one of these names. -/
+def referringTo (σ : Bindings) (names : List Name) : Option (Name × Name) :=
+  σ.findSome? fun (k, v) => ((valueRefs v).find? names.contains).map (k, ·)
+
+private def reassigned (k r : Name) : Except String α :=
+  .error s!"consumed value {k} refers to {r}, which the prelude assigns again or later"
+
 /-- Consume straight-line prelude assignments into the bindings and keep the
-statements that declare tensors, dimensions or assertions, substituted. -/
+statements that declare tensors, dimensions or assertions, substituted. An
+assignment to a name that an earlier binding refers to is an error: the binding
+would be redirected to the new value, or refers to the name before Python defines it. -/
 def prelude (σ : Bindings) : List Statement → Except String (Bindings × List Statement)
   | [] => .ok (σ, [])
   | .assign (.variable n) v :: rest =>
-    if creates v then do
+    if let some (k, r) := referringTo σ [n] then reassigned k r
+    else if creates v then do
       let (σ', kept) ← prelude σ rest
       return (σ', .assign (.variable n) (value σ v) :: kept)
     else prelude ((n, value σ v) :: σ) rest
   | .branch .. :: _ => .error "static branches are specialized by #90"
+  | s@(.assign p _) :: rest =>
+    if let some (k, r) := referringTo σ (placeTargets p) then reassigned k r
+    else do
+      let (σ', kept) ← prelude σ rest
+      return (σ', statement σ s :: kept)
   | s :: rest => do
     let (σ', kept) ← prelude σ rest
     return (σ', statement σ s :: kept)
