@@ -80,10 +80,48 @@ theorem needs_noSync :
     ∃ e, waits = some [e] ∧ ¬ BridgeAt cta e :=
   ⟨_, rfl, refuted cta _⟩
 
+/-! ### Q3 (a) condition 1, the atomic-free case
+
+The front end's cursor program for VectorAdd, which has no atomic, takes one
+step from the start of `Body.ofKernel` and that step is upstream `exec`. A
+kernel with one base atomic is cut, so the atomic-free lemma cannot apply. -/
+
+private def launch : LaunchArgs :=
+  { agent := .cta cta, numRanks := 1, symmetric := fun _ => Bool.true
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+
+theorem vectorAdd_noAtomic : noAtomicStmts vectorAdd.body = Bool.true := rfl
+
+theorem vectorAdd_cursor (σ σ' : DistState) (hranks : σ.numRanks = 1) (n : Next Cursor) :
+    (agentProgram launch).Step (Body.ofKernel vectorAdd).start σ σ' n ↔
+      (exec vectorAdd (σ.block cta.rank cta.pid)).map (σ.setBlock cta.rank cta.pid) = some σ' ∧
+        n = .finish :=
+  agentProgram_ofKernel_noAtomic rfl (by decide) vectorAdd vectorAdd_noAtomic hranks n
+
+/-- The cursor and flat programs agree on VectorAdd: both are `exec`. -/
+theorem vectorAdd_cursor_flat (σ σ' : DistState) (hranks : σ.numRanks = 1) :
+    (agentProgram launch).Step (Body.ofKernel vectorAdd).start σ σ' .finish ↔
+      (AgentProgram.ofBody (.cta cta)).Step (vectorAdd.body.map Sum.inl) σ σ' .finish := by
+  simp [vectorAdd_cursor σ σ' hranks, vectorAdd_bridge]
+
+/-- One unmasked scalar base atomic. -/
+private def atomicKernel : Kernel :=
+  ⟨[], [], [.atomicAdd .nat [] (.region ⟨"c"⟩ (.constNat 0)) (.constNat 1) .none]⟩
+
+/-- The atomic-free hypothesis is needed: this kernel is cut into code and an
+atomic node, not kept as one code node. -/
+theorem atomic_is_cut :
+    noAtomicStmts atomicKernel.body = Bool.false ∧
+      (Body.ofKernel atomicKernel).nodes.length = 2 := ⟨rfl, rfl⟩
+
 #print axioms exec_noSync_eq_exec
 #print axioms vectorAdd_lowers
 #print axioms vectorAdd_length
 #print axioms vectorAdd_bridge
 #print axioms oneWait
 #print axioms needs_noSync
+#print axioms vectorAdd_noAtomic
+#print axioms vectorAdd_cursor
+#print axioms vectorAdd_cursor_flat
+#print axioms atomic_is_cut
 end VeriTile.Tests.SegmentBridge

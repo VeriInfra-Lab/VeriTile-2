@@ -310,18 +310,45 @@ theorem projectPlain_step (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Boo
   apply propext
   exact exec_noSync_eq_exec c k _ (by simp) (inr_not_mem_stmts k.body) σ σ' next
 
-/-! Open obligation, Q3 (a) condition 1 of #696. For a kernel with atomic
-statements and no distributed call, running `agentProgram` from
+/-! Open obligation, Q3 (a) condition 1 of #696, owned by #46. For a kernel
+with atomic statements and no distributed call, running `agentProgram` from
 `(Body.ofKernel k).start` sequentially as its one CTA agent, firing each
 update by `Fire.update`, gives the result of upstream `exec k`, apart from the
-lifted registers, which are fresh for `k` (#755, #758). Only the one-lane step is proved
-here (`baseAtomic_fire_agrees`). Proposed owner: #46 (S3.4, the
-no-synchronization bridge); the coordinator confirms the owner. -/
+lifted registers, which are fresh for `k` (#755, #758). Proved so far: the
+one-lane step (`baseAtomic_fire_agrees`) and the atomic-free case
+(`agentProgram_ofKernel_noAtomic`). The case with atomics chains steps beyond
+the first and needs the cursor continuation of #752. -/
+
+/-- The atomic-free case of Q3 (a) condition 1 (#46). From the start of an
+atomic-free kernel, the one CTA agent takes one step: upstream `exec k` on the
+block state of the CTA, written back, then it finishes. Nothing is lifted, so
+the result is exact. -/
+theorem agentProgram_ofKernel_noAtomic {args : LaunchArgs} {c : Cta}
+    (hagent : args.agent = .cta c) (hrank : c.rank < args.numRanks)
+    (k : Kernel) (h : noAtomicStmts k.body = Bool.true)
+    {σ σ' : DistState} (hranks : σ.numRanks = args.numRanks) (n : Next Cursor) :
+    (agentProgram args).Step (Body.ofKernel k).start σ σ' n ↔
+      (exec k (σ.block c.rank c.pid)).map (σ.setBlock c.rank c.pid) = some σ' ∧
+        n = .finish := by
+  have hargs : (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks) = Bool.true := by
+    simp [hagent, Agent.cta?, Agent.rankOf, hrank]
+  have hprep : prepareIn args (Body.ofKernel k).start σ =
+      (stepStmts k.body (σ.view args.agent)).map fun after => ⟨⟨after, k.body⟩, none⟩ := by
+    simp [prepareIn, hagent, Agent.cta?, hranks, Cursor.prepare_ofKernel_noAtomic k h args _ hargs]
+  have henter : enterDist args (Body.ofKernel k).start σ = some σ := by
+    simp [enterDist, Body.start]
+  have hview : σ.view args.agent = σ.block c.rank c.pid := by rw [hagent]; rfl
+  have hset : ∀ b, σ.setView args.agent b = σ.setBlock c.rank c.pid b := by
+    rw [hagent]; exact fun _ => rfl
+  rw [hview] at hprep
+  simp only [AgentProgram.Step, agentProgram, hprep, henter, exec, Segment.ofStmts_run_view]
+  cases hrun : stepStmts k.body (σ.block c.rank c.pid) <;> simp [eq_comm (a := n), hrun, hview, hset]
 
 #print axioms flat_steps
 #print axioms projectPlain_noSync
 #print axioms inr_not_mem_stmts
 #print axioms projectPlain_step
+#print axioms agentProgram_ofKernel_noAtomic
 
 /-! ### The S3 bridge for atomics (#696)
 
