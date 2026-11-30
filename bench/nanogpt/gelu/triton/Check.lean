@@ -4,23 +4,21 @@ namespace VeriTile.Bench.NanoGPT.GELU.Tests
 open VeriTile.Triton
 open VeriTile.Bench.NanoGPT.GELU.Triton
 
-private def x : Region .real := ⟨"x"⟩
-private def dy : Region .real := ⟨"dy"⟩
-private def out : Region .real := ⟨"out"⟩
 private noncomputable def input : BlockState :=
   ((default : BlockState).writeMem "x" 0 0).writeMem "dy" 0 6
 
-example : exec (forwardKernel x out) input =
-    some (input.writeMemTyped .real "out" 0 (some 0)) := by
-  have h := forward_exec x out input 0 (by rfl)
-  simpa [forward_eq, out, Region.cast] using h
+example : ∃ t, exec (Source.gelu_forward "x" "out").toAlgKernel input = some t ∧
+    t.mem = (input.writeMemTyped .real "out" 0 (some 0)).mem := by
+  simpa [forward_eq] using forward_exec "x" "out" input 0 (by rfl)
 
-example : exec (backwardKernel x dy out) input =
-    some (input.writeMemTyped .real "out" 0 (some 3)) := by
-  have h := backward_exec x dy out input 0 6 (by rfl) (by rfl)
-  norm_num [backward, normalCdf, VeriTile.Math.realErf_zero, out, Region.cast] at h ⊢
+example : ∃ t, exec (Source.gelu_backward "x" "dy" "out").toAlgKernel input = some t ∧
+    t.mem = (input.writeMemTyped .real "out" 0 (some 3)).mem := by
+  have h := backward_exec "x" "dy" "out" input 0 6 (by rfl) (by rfl)
+  norm_num [backward, normalCdf] at h ⊢
   exact h
 
+#print axioms forward_projects
+#print axioms backward_projects
 #print axioms forward_hasDerivAt
 #print axioms backward_eq_deriv
 #print axioms tanh_not_exact
