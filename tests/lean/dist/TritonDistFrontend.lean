@@ -341,6 +341,118 @@ theorem gpuSpinWaitTag :
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
 
+private def k11Body (flags : RegionName) : Body := triton {
+  barrier_all_intra_node_atomic_cas_block($((0 : Nat)), $((0 : Nat)), $((2 : Nat)), flags)
+}
+
+private def k11Cta : Cta := ⟨0, [0]⟩
+
+-- A3 cuts contain two events. Compare their shape separately from the
+-- non-relaxed order decision on #696, preserving scope and the CTA phase.
+private def k11ShapeEvent : Event → Event
+  | .wait (.word p) cmp n (.atomic scope _) => .wait (.word p) cmp n (.atomic scope .relaxed)
+  | .bump ⟨.word p, .set, n, .atomic scope _⟩ =>
+    .bump ⟨.word p, .set, n, .atomic scope .relaxed⟩
+  | event => event
+
+private abbrev GroupShape := List (Agent × Event)
+
+private noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : BlockState) :
+    Nat → Option (List GroupShape)
+  | 0 => do
+    guard (← pc.prepare args state).next.isNone
+    return []
+  | fuel + 1 => do
+    let prepared ← pc.prepare args state
+    let (group, rest) ← prepared.next
+    guard group.readLane.isNone
+    let current := (group.head :: group.tail).map fun e =>
+      let emission := e.emission args.agent
+      (emission.actor, k11ShapeEvent emission.event)
+    return current :: (← k11Cuts args rest prepared.evaluated.state fuel)
+
+private def k11Expected (lane : Nat) : List GroupShape :=
+  let actor := Agent.thread k11Cta 0 lane
+  let send := Counter.word ⟨.global lane, "flag", 0⟩
+  let receive := Counter.word ⟨.global 0, "flag", lane⟩
+  let phase := Counter.phase k11Cta 0
+  let cas : Mode := .atomic .sys .relaxed
+  [[(actor, .wait send .eq 0 cas), (actor, .bump ⟨send, .set, 1, cas⟩)],
+   [(actor, .wait receive .eq 1 cas), (actor, .bump ⟨receive, .set, 0, cas⟩)],
+   [(actor, .bump ⟨phase, .add, 1, .atomic .cta .release⟩)],
+   [(actor, .wait phase .ge 2 (.atomic .cta .acquire))]]
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+theorem k11TwoThreads :
+    (do
+      let body := k11Body "flag"
+      let roster ← body.threadArgs (launchArgs (.cta k11Cta)) 2
+      roster.mapM fun args => k11Cuts args body.start default 4) =
+        some [k11Expected 0, k11Expected 1] := by rfl'
+
+private def k6SignalBranch (p : RegionName) (signal : Nat) : Body := triton {
+  threadIdx = tid(axis=0)
+  libshmem_device.fence()
+  if threadIdx == 0 {
+    if $(signal) == $((1 : Nat)) {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 100000 in
+theorem k6SignalActor :
+    let args := launchArgs (.cta k11Cta)
+    let lane := Agent.thread k11Cta 0 0
+    (projectFlat args 3 (k6SignalBranch "flag" 1).start default).map (List.filterMap Sum.getRight?) =
+      some [⟨args.agent, .fence (.shmem .release), .noValue⟩,
+        ⟨lane, .bump ⟨.word ⟨.global 1, "flag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
+        ⟨lane, .wait (.word ⟨.global 0, "flag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
+  rfl'
+
+#print axioms k11TwoThreads
+#print axioms k6SignalActor
+
+private def cooperativeBarrier (p : RegionName) : Body := triton {
+  barrier_on_this_grid(p, use_cooperative=true)
+  barrier_on_this_grid(p, true)
+}
+
+private def nonCooperativeBarrier (p : RegionName) : Body := triton {
+  barrier_on_this_grid(p, use_cooperative=false)
+}
+
+private def gridCta : Agent := .cta ⟨0, [1]⟩
+private def cooperativeArgs : LaunchArgs :=
+  { launchArgs gridCta with cooperativeGrid := some (7, 3) }
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 100000 in
+theorem gridBarrierRounds :
+    (projectFlat cooperativeArgs 4 (cooperativeBarrier "grid").start default).map
+        (List.filterMap Sum.getRight?) =
+      some [⟨gridCta, .bump ⟨.rendezvous 14, .add, 1, .atomic .gpu .release⟩, .noValue⟩,
+        ⟨gridCta, .wait (.rendezvous 14) .ge 3 (.atomic .gpu .acquire), .noValue⟩,
+        ⟨gridCta, .bump ⟨.rendezvous 14, .add, 1, .atomic .gpu .release⟩, .noValue⟩,
+        ⟨gridCta, .wait (.rendezvous 14) .ge 6 (.atomic .gpu .acquire), .noValue⟩] := by rfl'
+
+set_option maxRecDepth 8192 in
+theorem gridBarrierRequiresLaunch :
+    projectFlat (launchArgs gridCta) 4 (cooperativeBarrier "grid").start default = none := by rfl'
+
+-- The non-cooperative helper gets no A9 projection, even when the launch
+-- itself is cooperative. Its W4 fallback body has a runtime polling loop.
+set_option maxRecDepth 8192 in
+theorem gridBarrierNonCooperative :
+    projectFlat cooperativeArgs 2 (nonCooperativeBarrier "grid").start default = none := by rfl'
+
+#print axioms gridBarrierRounds
+#print axioms gridBarrierRequiresLaunch
+#print axioms gridBarrierNonCooperative
+
 private def twoWords (p : RegionName) : Body := triton {
   token = dl.wait(p, 2, "gpu", "acquire", waitValue=3)
 }

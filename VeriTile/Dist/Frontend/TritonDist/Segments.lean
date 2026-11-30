@@ -1,3 +1,6 @@
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
+-- Licence: MIT
+-- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
@@ -20,7 +23,10 @@ open scoped VeriTile.Dist.Frontend.TritonDist
 inductive Call where
   | dl (call : DL.Call)
   | shmem (call : Shmem.Call)
+  | shmemThreadZero (call : Shmem.Call)
   | extra (call : LanguageExtra.Call)
+  | simtParam (width : Bool)
+  | gridBarrier (cooperative : Syntax)
 
 structure ResultRegister where
   name : RegName
@@ -180,6 +186,7 @@ structure Body where
   inputs : List RegionName
   outputs : List RegionName
   nodes : List Node
+  wholeSimt : Bool := Bool.false
 
 set_option maxHeartbeats 1600000 in
 /-- The registers an expression reads. Every constructor is listed, so a new
@@ -356,7 +363,7 @@ example : liftRoot ["x", "__triton_dist_lift"] = "__triton_dist_" := by rfl'
 The lifted registers are fresh for `k`'s registers (#758), as `freshPrefix`
 makes them for quotations. -/
 def Body.ofKernel (k : Kernel) : Body :=
-  ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1⟩
+  ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1, Bool.false⟩
 
 private abbrev TritonStmt := TSyntax `tritonStmt
 private abbrev TritonExpr := TSyntax `tritonExpr
@@ -402,8 +409,16 @@ private def isWaitAssignment (stx : Syntax) : Bool :=
     | _ => Bool.false
   | _ => Bool.false
 
+-- The whole-region elaborator injects these two scalar inputs after parsing.
+private def simtParamKind : Name := `VeriTile.Dist.Frontend.TritonDist.simtParam
+
+private def threadZeroSignalKind : Name := `VeriTile.Dist.Frontend.TritonDist.threadZeroSignal
+
+private def isComposedCall (raw : Syntax) : Bool :=
+  (family? raw.getKind).isSome || raw.isOfKind simtParamKind || raw.isOfKind threadZeroSignalKind
+
 private def hasDistributedSyntax (stx : Syntax) : Bool :=
-  (stx.find? (fun s => (family? s.getKind).isSome)).isSome
+  (stx.find? isComposedCall).isSome
 
 private def startsWithName (nameRoot : String) (stx : Syntax) : Bool :=
   (stx.find? fun s => s.isIdent && s.getId.toString.startsWith nameRoot).isSome
@@ -496,11 +511,25 @@ private def placeholder (raw : Syntax) (operands : Array CapturedOperand) :
 
 private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
     TermElabM (TSyntax `term) := do
+  if raw.isOfKind simtParamKind then
+    if raw[0].getAtomVal == "width" then return ← `(Call.simtParam Bool.true)
+    return ← `(Call.simtParam Bool.false)
   if let some call ← DL.quoteCall raw operand then
     if let `(distributedCallStmt| with dl.simt_exec_region() as ($_:ident, $_:ident) { $_:tritonStmt* }) :=
         (⟨raw[0]⟩ : TSyntax `distributedCallStmt) then
       throwErrorAt raw "dl.simt_exec_region: composed elaboration requires thread-program support"
     return ← `(Call.dl $call)
+  if raw.isOfKind ``commonStmt then
+    match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
+    | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, $flag:tritonExpr))
+    | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, use_cooperative=$flag:tritonExpr)) =>
+      discard (operand .address p)
+      let flag ← operand .value flag
+      return ← `(Call.gridBarrier $flag)
+    | _ => throwErrorAt raw "TritonDist: the intra-node CAS helper requires a whole-kernel SIMT region"
+  if raw.isOfKind threadZeroSignalKind then
+    let call ← Shmem.quoteCall operand ⟨raw[0]⟩
+    return ← `(Call.shmemThreadZero $call)
   if raw.isOfKind ``pendingShmemStmt then
     let call ← Shmem.quoteCall operand ⟨raw[0]⟩
     return ← `(Call.shmem $call)
@@ -522,7 +551,7 @@ mutual
 
 private partial def rewriteTree (nameRoot : String) (waits : WaitBindings) (raw : Syntax) :
     RewriteM (Array TritonStmt × Syntax) := do
-  if (family? raw.getKind).isSome then
+  if isComposedCall raw then
     return ← rewriteCall nameRoot waits raw
   let mut prefixStmts := #[]
   let mut args := raw.getArgs
@@ -582,7 +611,7 @@ private partial def rewriteCall (nameRoot : String) (waits : WaitBindings) (raw 
   stmts := stmts.push cut
   let mut replacement := Syntax.missing
   let mut dest := none
-  if raw.isOfKind ``dlExpr || raw.isOfKind ``pendingExtraExpr then
+  if raw.isOfKind ``dlExpr || raw.isOfKind ``pendingExtraExpr || raw.isOfKind simtParamKind then
     let reg := mkIdentFrom raw (Name.mkSimple (stem ++ "result"))
     let value ← liftM <| placeholder raw operands
     let assign ← liftMacroM <| `(tritonStmt| $reg:ident = $value:tritonExpr)
@@ -749,6 +778,38 @@ private partial def splitControl (nameRoot : String) (cuts : Std.HashMap RegName
 
 end
 
+private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM TritonStmt := do
+  unless stmt.raw.isOfKind ``commonStmt do return stmt
+  let `(commonCallStmt| barrier_all_intra_node_atomic_cas_block(
+      $localRank:tritonExpr, $rank:tritonExpr, $localSize:tritonExpr, $flags:tritonExpr)) :=
+    (⟨stmt.raw[0]⟩ : TSyntax `commonCallStmt) | return stmt
+  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (root ++ "k11_" ++ suffix))
+  let lr := ident "local_rank"
+  let r := ident "rank"
+  let n := ident "size"
+  let p := ident "flags"
+  let i := ident "thread"
+  let size := ident "block_size"
+  let off := ident "offset"
+  let remote := ident "remote"
+  let zero ← natLiteral ⟨Syntax.mkNumLit "0"⟩
+  `(tritonStmt|
+    with dl.simt_exec_region() as ($i:ident, $size:ident) {
+      $lr:ident = $localRank
+      $r:ident = $rank
+      $n:ident = $localSize
+      $p:ident = $flags + $zero:tritonExpr
+      $off:ident = $r:ident - $lr:ident
+      if $i:ident < $n:ident {
+        $remote:ident = dl.symm_at($p:ident + $lr:ident, $i:ident + $off:ident)
+        while atomic_cas($remote:ident, 0, 1, "sys", "release") != 0 { pass }
+      }
+      if $i:ident < $n:ident {
+        while atomic_cas($p:ident + $i:ident, 1, 0, "sys", "acquire") != 1 { pass }
+      }
+      __syncthreads()
+    })
+
 private def isSimtSyntax (raw : Syntax) : Bool :=
   if !raw.isOfKind ``dlStmt then Bool.false else
   match (⟨raw[0]⟩ : TSyntax `distributedCallStmt) with
@@ -764,6 +825,61 @@ private partial def hasCtaBarrier (raw : Syntax) : Bool :=
     | _ => Bool.false
   else raw.getArgs.any hasCtaBarrier
 
+private def threadIndexBinding (stmt : TritonStmt) : Option Name := do
+  let `(tritonStmt| $name:ident = $rhs:tritonExpr) := stmt | none
+  let raw := (unparen rhs).raw
+  guard (raw.isOfKind ``pendingExtraExpr)
+  let axisSyntax ← match (⟨raw[0]⟩ : TSyntax `extraCallExpr) with
+    | `(extraCallExpr| tid($n:tritonExpr))
+    | `(extraCallExpr| tid(axis=$n:tritonExpr)) => some n
+    | _ => none
+  let `(tritonExpr| $n:num) := unparen axisSyntax | none
+  guard (n.getNat = 0)
+  return name.getId
+
+private def threadZeroBranch (index : Name) (stmt : TritonStmt) : Option (Array TritonStmt) := do
+  let `(tritonStmt| if $cond:tritonExpr { $body:tritonStmt* }) := stmt | none
+  let `(tritonExpr| $lane:ident == $n:num) := unparen cond | none
+  guard (lane.getId = index ∧ n.getNat = 0)
+  return body
+
+private partial def threadSignalTree (stmt : TritonStmt) : Bool :=
+  if stmt.raw.isOfKind ``pendingShmemStmt then Bool.true else
+  match stmt with
+  | `(tritonStmt| if $cond:tritonExpr { $yes:tritonStmt* })
+  | `(tritonStmt| tl.if $cond:tritonExpr { $yes:tritonStmt* }) =>
+    !hasDistributedSyntax cond.raw && yes.all threadSignalTree
+  | `(tritonStmt| if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* })
+  | `(tritonStmt| tl.if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* }) =>
+    !hasDistributedSyntax cond.raw && yes.all threadSignalTree && no.all threadSignalTree
+  | _ => Bool.false
+
+private partial def markThreadSignals (raw : Syntax) : Syntax :=
+  if raw.isOfKind ``pendingShmemStmt then mkNode threadZeroSignalKind raw.getArgs else
+    raw.setArgs (raw.getArgs.map markThreadSignals)
+
+/-- K6: one top-level `tid(0)` binding selects a single thread-0
+signal path. A selector used elsewhere retains the ordinary frontend path. -/
+private def threadZeroStatements (stmts : Array TritonStmt) : Array (TritonStmt × Bool) := Id.run do
+  let ordinary := stmts.map fun stmt => (stmt, Bool.false)
+  let indexed := stmts.toList.zipIdx
+  let [(index, binding)] := indexed.filterMap (fun (stmt, pos) =>
+      (threadIndexBinding stmt).map fun name => (name, pos)) | return ordinary
+  let [(body, branch)] := indexed.filterMap (fun (stmt, pos) =>
+      (threadZeroBranch index stmt).map fun body => (body, pos)) | return ordinary
+  let usesIndex := fun (stmt : TritonStmt) =>
+    (stmt.raw.find? fun n => n.isIdent && n.getId == index).isSome
+  if binding >= branch || body.any usesIndex || !body.all threadSignalTree ||
+      indexed.any (fun (stmt, pos) => pos != binding && pos != branch && usesIndex stmt) then
+    return ordinary
+  let mut result := #[]
+  for (stmt, pos) in indexed do
+    if pos == branch then
+      result := result ++ body.map (·, Bool.true)
+    else if pos != binding then
+      result := result.push (stmt, Bool.false)
+  return result
+
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
 the splitter and coverage check. Ordinary elaboration uses the list unchanged. -/
@@ -778,7 +894,28 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
     throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
   let nameRoot := freshPrefix stx
-  let normalized ← liftMacroM <| stmts.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
+  let stmts ← if stmts.size == 1 then pure #[← inlineCasHelper nameRoot stmts[0]!] else pure stmts
+  let region := if stmts.size == 1 && stmts[0]!.raw.isOfKind ``dlStmt then
+    match (⟨stmts[0]!.raw[0]⟩ : TSyntax `distributedCallStmt) with
+    | `(distributedCallStmt| with dl.simt_exec_region() as ($index:ident, $size:ident) {
+        $inner:tritonStmt* }) => some (index, size, inner)
+    | _ => none
+    else none
+  let (wholeSimt, normalized) ← liftMacroM do
+    match region with
+    | none =>
+      let normalized ← (threadZeroStatements stmts).mapM fun (stmt, threadZero) => do
+        let raw ← Inference.normalizeControlFlow stmt.raw
+        return if threadZero then markThreadSignals raw else raw
+      return (Bool.false, normalized)
+    | some (index, size, inner) =>
+      let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
+      let laneValue := scalar "lane"
+      let countValue := scalar "width"
+      let lane ← `(tritonStmt| $index:ident = $laneValue:tritonExpr)
+      let count ← `(tritonStmt| $size:ident = $countValue:tritonExpr)
+      let inner ← inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
+      return (Bool.true, #[lane.raw, count.raw] ++ inner)
   let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
   let base ← try
     withoutErrToSorry <| elabTermAndSynthesize
@@ -803,7 +940,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   | .error msg => throwErrorAt stx "{msg}"
   -- Base atomics are numbered after the distributed sites.
   let cut := mkApp3 (mkConst ``cutNodes) (mkStrLit nameRoot) (mkNatLit state.nextId) (← nodeList nodes)
-  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
+  let simt := Lean.mkConst (if wholeSimt then ``Bool.true else ``Bool.false)
+  let result := mkApp4 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut]) simt
   ensureHasType expected result
 
 @[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
@@ -828,6 +966,17 @@ structure LaunchArgs where
   byteRange : BlockState → Addr → Option Nat → Nat → Option (List Addr) := fun _ _ _ _ => none
   collectiveReady : Shmem.Call → Bool := fun _ => Bool.false
   teamKey : Nat := 0
+  threadCount : Nat := 0
+  /-- Injective launch/rank key and CTA count for a cooperative grid (A9). -/
+  cooperativeGrid : Option (Nat × Nat) := none
+
+/-- The caller supplies the number of launched threads, including any
+participants which skip the helper's rank-indexed work. -/
+def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) := do
+  guard (body.wholeSimt && 0 < count)
+  let .cta c := args.agent | none
+  return (List.range count).map fun t =>
+    { args with agent := .thread c 0 t, wholeCta := Bool.false, threadCount := count }
 
 /-- The documented atomics admitted at S3 (#696): the add of
 `language_extra.atomic_add` and of scoped and base `tl.atomic_add`. Base
@@ -863,16 +1012,17 @@ update access of its address. -/
 inductive SiteEvent where
   | mk (event : Event) (store : Option MemCell)
   | ldAcquire (wait : LanguageExtra.LdAcquireWait)
+  | threadZero (cta : Cta) (event : Event)
   | atomic (addr : Addr) (mode : Mode) (op : AtomicOp)
 
 def SiteEvent.event : SiteEvent → Event
-  | .mk event _ => event
+  | .mk event _ | .threadZero _ event => event
   | .ldAcquire wait => wait.event
   | .atomic addr mode _ => .access .update addr mode
 
 def SiteEvent.store : SiteEvent → Option MemCell
   | .mk _ store => store
-  | .ldAcquire _ | .atomic .. => none
+  | .ldAcquire _ | .atomic .. | .threadZero .. => none
 
 /-- A load reads one lane. The last lane commits the typed tile to the
 continuation before the subsequent segment runs. -/
@@ -895,13 +1045,16 @@ inductive Work where
 structure Cursor where
   work : List Work
   ctaPhase : Nat := 0
+  gridPhase : Nat := 0
   teamPhase : Nat := 0
   waits : List Nat := []
   readLanes : List (Nat × MemCell) := []
   returned : Option (ResultRegister × List (Nat × MemCell)) := none
   invalid : Bool := Bool.false
+  wholeSimt : Bool := Bool.false
 
-def Body.start (body : Body) : Cursor := { work := [.code body.nodes] }
+def Body.start (body : Body) : Cursor :=
+  { work := [.code body.nodes], wholeSimt := body.wholeSimt }
 
 /-- Execute the source program with explicit scalar and constexpr bindings.
 The typed register file supplies scalar inputs, and Lean parameters of the
@@ -1058,14 +1211,13 @@ private def projectAccess (site : CallSite) (last : Bool)
 
 private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : LanguageExtra.Call) : Option (Cursor × List Work) := do
-  match call with
-  | .barrier =>
-    let .cta c := args.agent | none
+  if let (.barrier, .cta c) := (call, args.agent) then
     guard args.wholeCta
     let phase := pc.ctaPhase + 1
     let plan : LanguageExtra.Barrier := ⟨c, ⟨phase, 1⟩⟩
     return ({ pc with ctaPhase := phase }, plan.events.map singleton)
-  | _ =>
+  else
+    let phase := pc.ctaPhase + 1
     let ctx : LanguageExtra.Context MemCell := {
       agent := args.agent, symmetric := args.symmetric
       laneCount := fun src => (site.operandType src).map (·.shape.allIndices.length)
@@ -1074,13 +1226,15 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         let r ← site.operandType src
         let t ← state.regs .bool r.shape r.name
         return r.shape.allIndices.map t.data
-      evalWordValue := operandNat state site, threadCoord := fun _ => none }
+      evalWordValue := operandNat state site, threadCoord := fun _ => none
+      round := if pc.wholeSimt then some ⟨phase, args.threadCount⟩ else none }
     if let .ldAcquireSpin ptr threshold cmp := call then
       let wait ← LanguageExtra.lowerLdAcquireSpin ctx ptr threshold cmp
       return (pc, [.emit { head := .ldAcquire wait }])
     match ← call.lower ctx with
     | .scalar n => return (pc, [writeCode (← scalarResult site n)])
-    | .unspecified | .barrier _ => none
+    | .unspecified => none
+    | .barrier plan => return ({ pc with ctaPhase := phase }, plan.events.map singleton)
     | .step [] => return (pc, [])
     | .step (e :: es) =>
       return (pc, [.emit { head := .mk e none, tail := es.map (fun event => .mk event none) }])
@@ -1220,7 +1374,36 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
   match site.call with
   | .dl call => lowerDL args pc state site call
   | .shmem call => lowerShmem args pc state site call
+  | .shmemThreadZero call => do
+    let .cta c := args.agent | none
+    guard args.wholeCta
+    match call with
+    | .signalOp .. | .signalWait .. =>
+      let (next, [.emit ⟨.mk event none, [], none⟩]) ←
+        lowerShmem { args with agent := .thread c 0 0 } pc state site call | none
+      return (next, [.emit { head := .threadZero c event }])
+    | _ => none
   | .extra call => lowerExtra args pc state site call
+  | .simtParam width => do
+    guard pc.wholeSimt
+    let .thread _ 0 t := args.agent | none
+    let n := if width then args.threadCount else t
+    return (pc, [writeCode (← scalarResult site n)])
+  | .gridBarrier flag => do
+    let reg ← site.operandType flag
+    let value ← state.regs .bool [] reg.name
+    -- W4 supplies no grid rendezvous. The fallback helper's runtime polling
+    -- loop has no projection through the current frontend.
+    guard (value.data PUnit.unit)
+    let .cta _ := args.agent | none
+    guard args.wholeCta
+    let (key, participants) ← args.cooperativeGrid
+    guard (0 < participants)
+    let phase := pc.gridPhase + 1
+    let counter := Counter.rendezvous (2 * key)
+    return ({ pc with gridPhase := phase },
+      [singleton (.bump ⟨counter, .add, 1, .atomic .gpu .release⟩),
+       singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))])
 
 -- Expose the common nonrecursive cases to kernel reduction without
 -- unfolding the upstream well-founded fixed point at each assignment.
@@ -1381,6 +1564,9 @@ Failure means the input, control path or source operation has no projection. -/
 noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
     (state : BlockState) : Option CutResult := do
   guard (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks)
+  if pc.wholeSimt then
+    let .thread _ 0 t := args.agent | none
+    guard (t < args.threadCount)
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
 

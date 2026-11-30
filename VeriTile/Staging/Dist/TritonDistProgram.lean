@@ -18,6 +18,7 @@ def AtomicOp.toValue (op : AtomicOp) : AccessValue := .update op.apply
 def SiteEvent.emission (a : Agent) : SiteEvent → Emission
   | .mk event store => ⟨a, event, store.map AccessValue.store |>.getD .noValue⟩
   | .ldAcquire wait => ⟨a, wait.event, .noValue⟩
+  | .threadZero c event => ⟨.thread c 0 0, event, .noValue⟩
   | .atomic addr mode op => ⟨a, .access .update addr mode, op.toValue⟩
 
 private noncomputable def enterDist (args : LaunchArgs) (pc : Cursor) (σ : DistState) :
@@ -337,6 +338,7 @@ theorem SiteEvent.emission_update {a : Agent} {e : SiteEvent} {f : MemCell → M
   cases e with
   | mk event store => cases store <;> simp [SiteEvent.emission] at h
   | ldAcquire wait => simp [SiteEvent.emission] at h
+  | threadZero c event => simp [SiteEvent.emission] at h
   | atomic addr mode op =>
     refine ⟨addr, mode, op, rfl, rfl, ?_⟩
     simp only [SiteEvent.emission, AtomicOp.toValue, AccessValue.update.injEq] at h
