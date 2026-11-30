@@ -217,6 +217,41 @@ private def gemmArgs : Bindings := [(`num_stages, i 2), (`block_M, i 64), (`bloc
   }
 }).bind [(`w, i 4)]) == some "bound name M is rebound, written or used as a buffer, callee or attribute base"
 
+-- A consumed value may not contain a creating call: each use would make a fresh
+-- dimension or tensor (review of #787, blocking 1).
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, Y, n=T.dynamic("n")): {
+    X: T.Tensor([n], T.float32); Y: T.Tensor([n], T.float32);
+    with T.Kernel(1) as b: {T.copy(X, Y)}; return X }
+}) [] == some "consumed value n contains T.const, T.dynamic or T.empty"
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, Y): {
+    n = T.max(T.dynamic("n"), 1);
+    X: T.Tensor([n], T.float32); Y: T.Tensor([n], T.float32);
+    with T.Kernel(1) as b: {T.copy(X, Y)}; return X }
+}) [] == some "consumed value n contains T.const, T.dynamic or T.empty"
+
+-- A consumed value may not refer to a name the launch binds or writes (blocking 2).
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, w): {
+    M = T.const("M"); width = M; X: T.Tensor([M], T.float32);
+    with T.Kernel(1) as b: {for M in T.Parallel(4): {X[M] = width}}; return X }
+}) [(`w, i 4)] == some "consumed value width refers to M, which the launch, a macro or the prim_func binds or writes"
+-- The name's own kept declaration is not a capture.
+#guard ((tilelang {
+  @tilelang.jit def f(X, w): {
+    M = T.const("M"); width = M; X: T.Tensor([width, w], T.float32);
+    with T.Kernel(1) as b: {for i in T.Parallel(4): {X[i, 0] = width}}; return X }
+}).bind [(`w, i 4)] |>.bind Program.signature) ==
+  .ok ⟨`f, [(`M, .int32)], [⟨`X, [.dynamic `M, .static 4], .float32⟩], []⟩
+
+-- As the pinned Python, a declaration string without a comma or a space is one name.
+#guard ((tilelang {
+  @tilelang.jit def f(X): {
+    M = T.dynamic("m\tn"); X: T.Tensor([M], T.float32);
+    with T.Kernel(1) as b: {T.clear(X)}; return X }
+}).bind [] |>.bind Program.signature) == .ok ⟨`f, [(`M, .int32)], [⟨`X, [.dynamic `M], .float32⟩], []⟩
+
 -- T.dynamic admission (coordinator decision Q1 (a) on #84): prelude only, one name
 -- string, optionally `dtype`.
 private def dynamicIn (prelude launch : List Statement) : Program :=

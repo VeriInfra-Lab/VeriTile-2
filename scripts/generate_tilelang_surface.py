@@ -319,7 +319,9 @@ def render(rows, admissions):
         elif name in ("prim_func", "macro"):
             reason = "Decorator on its declaration form only."
         elif name == "dynamic":
-            reason = ("1 positional operand, optionally + `dtype`, in the static prelude only. "
+            reason = ("1 positional operand of any admitted value, optionally + `dtype`, in prelude context only: "
+                      "static preludes, parameter defaults, tensor-annotation operands including `prim_func` tensor "
+                      "parameters, static assert and branch conditions, and operands nested in prelude calls. "
                       "Coordinator decision Q1 (a) on #84; tested by `tests/lean/TileLangParams.lean`.")
         elif name == "GemmWarpPolicy":
             reason = "Only the policy value `T.GemmWarpPolicy.FullRow`."

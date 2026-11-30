@@ -8,6 +8,16 @@ argument list may contain Lean variables, so `fun num_stages => p.bind
 Binding also substitutes the straight-line static assignments of the prelude.
 Static branches and macro expansion belong to #90 (coordinator decision Q3).
 
+Binding fails closed rather than change meaning (coordinator decisions on #787):
+a bound name that the body rebinds, writes, or uses as a buffer, callee or
+attribute base is an error; a consumed value (an argument, a default or a
+substituted prelude value) that contains `T.const`, `T.dynamic` or `T.empty`
+is an error, because each use would create a fresh dimension or tensor; and a
+consumed value that refers to a name the launch, a macro or the `prim_func`
+binds or writes is an error, except for the name's own kept declaration in
+the same prelude. For example `M = T.const("M"); width = M` followed by a
+launch `for M in T.Parallel(4)` is rejected.
+
 `Program.signature` reads the tensor parameters of the bound `prim_func` or
 direct JIT kernel, the symbolic dimensions declared by `T.const` or `T.dynamic`,
 and the tensors created by `T.empty`.
@@ -141,15 +151,62 @@ def statementsNames : List Statement → List Name
   | s :: ss => statementNames s ++ statementsNames ss
 end
 
+private def parameterName : Parameter → Name
+  | .required n | .optional n _ | .tensor n .. => n
+
+mutual
+/-- Every name a value refers to: plain names, attribute bases, buffers and callees. -/
+def valueRefs : Value → List Name
+  | .ident n => n :: attributeBase n
+  | .tuple xs | .list xs => valuesRefs xs
+  | .index b cs => b :: indicesRefs cs
+  | .neg x | .not x => valueRefs x
+  | .binary _ x y => valueRefs x ++ valueRefs y
+  | .conditional a b c => valueRefs a ++ valueRefs b ++ valueRefs c
+  | .call c args => c :: argumentsRefs args
+  | .layout s cs m => valueRefs s ++ (valueRefs m).filter (!cs.contains ·)
+  | .layoutMap b l => b :: valueRefs l
+  | .integer _ | .decimal _ | .string _ | .boolean _ => []
+def valuesRefs : List Value → List Name
+  | [] => []
+  | x :: xs => valueRefs x ++ valuesRefs xs
+def argumentsRefs : List Argument → List Name
+  | [] => []
+  | .pos v :: as | .keyword _ v :: as => valueRefs v ++ argumentsRefs as
+def indicesRefs : List Index → List Name
+  | [] => []
+  | .atIndex v :: is => valueRefs v ++ indicesRefs is
+  | .slice a b :: is => optionalRefs a ++ optionalRefs b ++ indicesRefs is
+def optionalRefs : Option Value → List Name
+  | none => []
+  | some v => valueRefs v
+end
+
+def placeTargets : Place → List Name
+  | .variable n | .index n _ => [n]
+  | .unpack ns => ns
+
+mutual
+/-- Names a statement binds or writes: assignment and update targets (including
+written buffers), annotations, and loop and launch binders. -/
+def writtenNames : Statement → List Name
+  | .assign p _ | .update p _ _ => placeTargets p
+  | .annotate n .. => [n]
+  | .branch _ a b => writtenList a ++ writtenList b
+  | .loop bs _ _ body | .kernel _ bs body => bs ++ writtenList body
+  | .role _ body | .whileLoop _ body => writtenList body
+  | .invoke .. | .ret _ | .assertStatic .. | .breakLoop | .continueLoop => []
+def writtenList : List Statement → List Name
+  | [] => []
+  | s :: ss => writtenNames s ++ writtenList ss
+end
+
 def parameterNames : Parameter → List Name
   | .required n | .optional n _ => [n]
   | .tensor n s d => n :: valueNames s ++ valueNames d
 
 def procedureNames (f : Procedure) : List Name :=
   f.name :: (f.params.flatMap parameterNames ++ statementsNames f.body)
-
-private def parameterName : Parameter → Name
-  | .required n | .optional n _ | .tensor n .. => n
 
 /-- `T.empty`, `T.const` and `T.dynamic` create a tensor or symbolic dimensions; their names stay. -/
 def creates : Value → Bool
@@ -185,6 +242,23 @@ private def checkArguments (declared : List Name) (args : Bindings) : Except Str
   if let some (n, _) := args.find? (!declared.contains ·.1) then
     throw s!"unknown outer parameter {n}"
 
+/-- Names a procedure binds: its name, its parameters and what its body binds or writes. -/
+def procedureBinds (f : Procedure) : List Name :=
+  f.name :: (f.params.map parameterName ++ writtenList f.body)
+
+/-- A consumed value is substituted at every use, so it must not create a
+fresh dimension or tensor at each one. -/
+private def checkCreating (σ : Bindings) : Except String Unit := do
+  if let some (n, _) := σ.find? fun (_, v) => (valueNames v).any [`T.const, `T.dynamic, `T.empty].contains then
+    throw s!"consumed value {n} contains T.const, T.dynamic or T.empty"
+
+/-- A consumed value must mean the same at every use: no name it refers to may be
+bound or written where it is substituted. -/
+private def checkReferences (σ : Bindings) (binds : List Name) : Except String Unit := do
+  if let some (n, v) := σ.find? fun (_, v) => (valueRefs v).any binds.contains then
+    let r := ((valueRefs v).find? binds.contains).getD n
+    throw s!"consumed value {n} refers to {r}, which the launch, a macro or the prim_func binds or writes"
+
 private def checkCapture (σ : Bindings) (used : List Name) : Except String Unit := do
   if let some (n, _) := σ.find? (used.contains ·.1) then
     throw s!"bound name {n} is rebound, written or used as a buffer, callee or attribute base"
@@ -214,6 +288,10 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     checkCapture σ (statementsNames kept ++ macros.flatMap procedureNames ++
       procedureNames { prim with body := [] })
     checkCapture σ' (statementsNames primKept ++ statementsNames launch)
+    checkCreating σ'
+    -- Kept declarations of the same prelude are the names' own declarations, not captures.
+    checkReferences σ (macros.flatMap procedureBinds ++ procedureBinds { prim with body := primKept })
+    checkReferences σ' (writtenList launch)
     let substMacro (m : Procedure) : Procedure := { m with body := statements σ m.body }
     let prim' := { prim with params := prim.params.map (parameter σ), body := primKept ++ statements σ' launch }
     return { p with definition := .factory { f with params := [], body := kept } (macros.map substMacro) prim' ret }
@@ -229,6 +307,8 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     let rest := f.body.drop start.length
     let tensors := f.params.filter isTensor
     checkCapture σ (statementsNames kept ++ procedureNames { f with params := tensors, body := rest })
+    checkCreating σ
+    checkReferences σ (writtenList rest)
     let f' := { f with params := tensors.map (parameter σ), body := kept ++ statements σ rest }
     return { p with definition := .direct f' }
 
@@ -284,9 +364,11 @@ def shape (dims : List (Name × DType)) : Value → Except String (List Dim)
   | .list vs | .tuple vs => shapeDims dims vs
   | _ => .error "a tensor shape must be a list or tuple"
 
-/-- Python splits the declaration string at commas, or else at whitespace runs. -/
+/-- As the pinned Python: split at commas if there is one, else at whitespace
+runs if there is a space, else one name. -/
 def declaredCount (spec : List Char) : Nat :=
-  if spec.contains ',' then spec.count ',' + 1 else runs spec false + 1
+  if spec.contains ',' then spec.count ',' + 1
+  else if spec.contains ' ' then runs spec false + 1 else 1
 where
   runs : List Char → Bool → Nat
     | [], _ => 0
