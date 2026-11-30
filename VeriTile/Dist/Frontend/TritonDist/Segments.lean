@@ -1384,4 +1384,145 @@ noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
 
+private def Advance.cursor : Advance → Cursor
+  | .more _ k | .cut _ _ k => k
+
+private def PreservesReturned (visit : Prefix → Cursor → Option Advance) : Prop :=
+  ∀ {p pc a}, visit p pc = some a → a.cursor.returned = pc.returned
+
+private theorem lowerSite_returned {args pc state site k work}
+    (h : lowerSite args pc state site = some (k, work)) : k.returned = pc.returned := by
+  unfold lowerSite at h
+  split at h
+  · unfold lowerDL at h
+    obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
+  · unfold lowerShmem at h
+    obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
+  · unfold lowerExtra at h
+    split at h
+    · split at h
+      · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; rfl
+      · cases h
+    · dsimp only at h
+      split at h
+      · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; rfl
+      · simp only [pure_bind] at h
+        obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
+        cases plan with
+        | scalar | accesses =>
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; rfl
+        | unspecified | barrier => cases h
+        | step events => cases events <;> cases h <;> rfl
+
+private theorem visitSite_returned (work : List Work) {p pc a}
+    (h : visitSite p pc work = some a) : a.cursor.returned = pc.returned := by
+  induction work generalizing p pc a with
+  | nil => cases h; rfl
+  | cons task work ih =>
+    cases task with
+    | code nodes =>
+      cases nodes with
+      | nil => cases h
+      | cons node tail =>
+        cases node <;> cases tail <;> first
+          | solve | cases h
+          | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h; exact ih h)
+    | iterations => cases h
+    | emit => cases h; rfl
+    | finishWait id => exact ih (pc := {pc with waits := id :: pc.waits}) h
+
+private theorem visitIterations_returned {visit} (preserve : PreservesReturned visit)
+    (body : List Node) (bindings : List Stmt) : PreservesReturned (visitIterations visit body bindings) := by
+  intro p pc a h
+  induction bindings generalizing p pc a with
+  | nil => cases h; rfl
+  | cons binding rest ih =>
+    rw [visitIterations] at h
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+    have keep := preserve hadv
+    cases adv with
+    | more => exact (ih h).trans keep
+    | cut => cases h; exact keep
+
+mutual
+private theorem visitNodes_returned (args : LaunchArgs) (body : List Node) :
+    PreservesReturned (visitNodes args body) := by
+  intro p pc a h
+  cases body with
+  | nil => cases h; rfl
+  | cons node rest =>
+    rw [visitNodes] at h
+    obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+    have keep := visitNode_returned args node hadv
+    cases adv with
+    | more => exact (visitNodes_returned args rest h).trans keep
+    | cut => cases h; exact keep
+termination_by structural body
+
+private theorem visitNode_returned (args : LaunchArgs) (node : Node) :
+    PreservesReturned (visitNode args node) := by
+  intro p pc a h
+  cases node <;> rw [visitNode] at h
+  case code =>
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases h; rfl
+  case site =>
+    obtain ⟨⟨k,work⟩,hk,h⟩ := Option.bind_eq_some_iff.mp h
+    exact (visitSite_returned work h).trans (lowerSite_returned hk)
+  case branch condition yes no =>
+    obtain ⟨v,_,h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · exact visitNodes_returned args yes h
+    · exact visitNodes_returned args no h
+  case atomic =>
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitSite_returned _ h
+  case loop idx bounds body =>
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitIterations_returned (visitNodes_returned args body) _ _ h
+termination_by structural node
+end
+
+private theorem visitWork_returned (args : LaunchArgs) (todo : List Work)
+    {p pc prepared group rest} (h : visitWork args todo p pc = some prepared)
+    (hn : prepared.next = some (group, rest)) : rest.returned = pc.returned := by
+  induction todo generalizing p pc prepared group rest with
+  | nil => cases h; cases hn
+  | cons task todo ih =>
+    cases task <;> rw [visitWork] at h
+    case code body =>
+      obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+      have keep := visitNodes_returned args body hadv
+      cases adv with
+      | more => exact (ih h hn).trans keep
+      | cut => cases h; cases hn; exact keep
+    case iterations bindings body =>
+      obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+      have keep := visitIterations_returned (visitNodes_returned args body) body bindings hadv
+      cases adv with
+      | more => exact (ih h hn).trans keep
+      | cut => cases h; cases hn; exact keep
+    case emit => cases h; cases hn; rfl
+    case finishWait site =>
+      exact ih (pc := { pc with waits := site :: pc.waits }) (by simpa only [bind_pure] using h) hn
+
+/-- A successful preparation consumes any previously returned register before
+visiting the work list, and every event continuation preserves that cleared field. -/
+theorem Cursor.prepare_rest_returned_none {pc : Cursor} {args : LaunchArgs} {state : BlockState}
+    {prepared : CutResult} {group : SiteGroup} {rest : Cursor}
+    (hp : pc.prepare args state = some prepared) (hn : prepared.next = some (group, rest)) :
+    rest.returned = none := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_,_,hp⟩ := Option.bind_eq_some_iff.mp hp
+  obtain ⟨_,_,hp⟩ := Option.bind_eq_some_iff.mp hp
+  exact visitWork_returned args _ hp hn
+
+#print axioms Cursor.prepare_rest_returned_none
+
 end VeriTile.Dist.Frontend.TritonDist
