@@ -1,4 +1,9 @@
 import Lean
+import VeriTile.Dist.CurrentStreamOrder
+
+/-! The B3(b) entry uses the actual distributed stream-use and event types,
+so the registry imports the event model rather than encoding them as free
+propositions. -/
 
 namespace VeriTile.Dist
 
@@ -58,6 +63,20 @@ opaque deepep_v1_calls_read_by_main_rows : Prop
 /-- S3.1 N5′. Opaque until a front end produces a documented atomic update
 with an operand function and return value. -/
 opaque documented_atomic_update_lowering : Prop
+
+/-- A11. The `cta` scope of DeepEP v1's intranode TileScale port denotes one CUDA thread block. -/
+opaque deepep_v1_cta_scope_is_block : Prop
+
+/-- A12. T05's ordinary current stream orders the local copy engine, K11 and K10. -/
+opaque t05_current_stream_order : Prop
+
+/-- B3(b), #729. Eligibility and the opaque source interpretation; the
+latter guards insertion of the private completion/start markers. -/
+def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : Prop :=
+  u.Admitted ∧ CurrentStreamOrder.ordered u
+
+/-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
+opaque triton_cta_single_barrier_participant : Prop
 
 end Assumption
 
@@ -129,6 +148,26 @@ def deepep_v1_calls_read_by_main_rows : TrustAssumption :=
     "PrimitiveSources.md §7 A10"
     ["K23", "K24", "K25", "K26", "K27", "K28"]
 
+def deepep_v1_cta_scope_is_block : TrustAssumption :=
+  semantic `deepep_v1_cta_scope_is_block Assumption.deepep_v1_cta_scope_is_block
+    "PrimitiveSources.md §7 A11; TileScale 9ba8a605, examples/distributed/deepseek_deepep/intranode only."
+    ["K28"]
+
+def t05_current_stream_order : TrustAssumption :=
+  semantic `t05_current_stream_order Assumption.t05_current_stream_order
+    "PrimitiveSources.md §7 A12; Triton-distributed 7908e4ea, ordinary current stream."
+    ["K10", "K11"]
+
+def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : TrustAssumption :=
+  semantic `same_rank_current_stream_order
+    (Assumption.same_rank_current_stream_order u)
+    "For any rank r, any actual CUDA stream s of that rank, and any two distinct actions A and B issued by that rank in a source invocation, same-rank current-stream order means that if B starts, A's stream-ordered local work has already completed; the event model may enforce this order in the following cases only: A and B are submitted in that order to the same actual stream s; or A is submitted to s and B is a local host consumer executing after a successful explicit host synchronization independently established to cover the submitted prefix of s containing A. The use must identify the source site, both actions, the issuing rank and the stream, and establish the corresponding ordering condition. Mere host submission or return, equal rank alone, or two calls to a current-stream accessor without establishing the same actual stream do not suffice.\n\nRepresent the admitted local completion-to-start handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells, with matching GPU-scope release increments and acquire waits at the specified completion and start boundaries. When completion requires several local participants, the release increments follow the required participants' completion and the wait uses their checked count. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The source operation's own contract determines what its completion means; the premise does not assert eventual completion, progress, a stronger memory-operation contract, or remote transfer completion by itself.\n\nIt orders nothing between ranks. The two endpoints and their private bookkeeping belong to the same issuing rank r, including when an action accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) are excluded. No cross-stream edge, including the incoming edge of an explicit wait on another stream, is supplied by this assumption; any such edge requires its own independently justified semantics."
+    ["K10", "K11", "K1", "K12", "Triton-distributed tutorial 01",
+      "Triton-distributed tutorial 05", "Triton-distributed tutorial 06",
+      "Triton-distributed tutorial 07", "Triton-distributed tutorial 08",
+      "D1 all_to_all_single_2d_kernel", "D1 cp_from_recv_buf",
+      "D6 kernel_consumer_m_parallel_scatter_group_gemm"]
+
 def documented_atomic_update_lowering : TrustAssumption where
   name := `documented_atomic_update_lowering
   statement := Assumption.documented_atomic_update_lowering
@@ -137,10 +176,19 @@ def documented_atomic_update_lowering : TrustAssumption where
     "only at the boundary that lowers " ++
     "a documented source-level atomic to a distributed emission. A producer identifies its " ++
     "primitive, pinned contract, operand function and return behaviour; a plain load, " ++
-    "computation and store never becomes one atomic event. At main `90f8e34ed` no front end " ++
-    "produces this payload."
+    "computation and store never becomes one atomic event. Source-to-S2 producers exist " ++
+    "(#608), but no front end produces an `AccessValue.update` payload. " ++
+    "Discharged only by #82, the source-to-S3 bridge."
   affectedKernels := []
   assumptionClass := .translationCorrectness
+
+def triton_cta_single_barrier_participant : TrustAssumption :=
+  semantic `triton_cta_single_barrier_participant Assumption.triton_cta_single_barrier_participant
+    ("TritonDistSubset.md M2, reading Q8(a) of #82. When the whole CTA is one agent, " ++
+      "the CTA is the single participant of Counter.phase c 0 for __syncthreads. " ++
+      "Races between threads inside the CTA are not visible at this granularity. " ++
+      "A CTA with thread programs cannot also use this CTA-level barrier.")
+    ["K1", "Triton-distributed tutorial 01"]
 
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
@@ -154,7 +202,11 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.p2p_native_atomic_supported, ``p2p_native_atomic_supported),
       (``Assumption.grid_barrier_cooperative_sync, ``grid_barrier_cooperative_sync),
       (``Assumption.deepep_v1_calls_read_by_main_rows, ``deepep_v1_calls_read_by_main_rows),
-      (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering)]
+      (``Assumption.deepep_v1_cta_scope_is_block, ``deepep_v1_cta_scope_is_block),
+      (``Assumption.t05_current_stream_order, ``t05_current_stream_order),
+      (``Assumption.same_rank_current_stream_order, ``same_rank_current_stream_order),
+      (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering),
+      (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
 
 end TrustAssumptions
 end VeriTile.Dist

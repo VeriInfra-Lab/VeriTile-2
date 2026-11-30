@@ -30,20 +30,29 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 -B -m unittest discover -s site/scripts -p test_record_home_demo.py"
           "python3 scripts/transcribe_tilelang_roots.py --check"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
           "python3 scripts/generate_tilelang_surface.py --check"
           "python3 -B -m unittest scripts.test_generate_tilelang_surface"
           "python3 scripts/generate_tilelang_precedence.py --check"
+          "python3 scripts/scan_tilelang_instructions.py --check"
+          "python3 -B -m unittest scripts.test_scan_tilelang_instructions"
+          "python3 -B -m unittest scripts.test_scan_tilelang_emitters"
           "python3 -B -m unittest discover -s scripts -p test_check_docs.py"
           "$profile_python -B -m unittest scripts.test_library_dependency_profile"
           "python3 -B -m unittest scripts.test_fork_replay"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 scripts/check_frozen_base.py"
+          "python3 -B -m unittest scripts.test_exec_private_move"
           "python3 scripts/check_test_sorry.py --sources"
           "python3 scripts/test_trust_kernel_labels.py DocumentedLabels"
           "python3 scripts/check_forbidden_references.py"
-          "python3 -B -m unittest discover -s scripts -p test_check_forbidden_references.py")
+          "python3 -B -m unittest discover -s scripts -p test_check_forbidden_references.py"
+          "python3 scripts/check_bench_staging_imports.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_bench_staging_imports.py"
+          "python3 scripts/check_import_paths.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py")
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
   commands+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
@@ -72,6 +81,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpSymbolic"
              "lake env lean tests/lean/InterpSymbolic.lean"
              "lake build tests.lean.InterpArraySmoke"
+             "lake build tests.lean.dist.P2PPutViews"
+             "lake env lean tests/lean/dist/P2PPutViews.lean"
              "lake build tests.lean.dist.TritonExtParsing"
              "lake build tests.lean.dist.IndexQueueCells"
              "lake build tests.lean.dist.IndexQueueCellValues"
@@ -104,12 +115,20 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.Location"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
+             "lake build tests.lean.dist.AtomicUpdateBoundary"
+             "lake build tests.lean.dist.TritonDistFrontend"
+             "lake build tests.lean.dist.TritonDistAtomicBridge"
+             "lake build tests.lean.dist.TritonDistLiftedNodes"
+             "lake build tests.lean.dist.SegmentSlicing"
+             "lake build tests.lean.dist.Exec"
              "lake build tests.lean.dist.SegmentFootprint"
+             "lake build tests.lean.dist.OfStmtsIndependent"
              "python3 scripts/check_trust_kernel_labels.py"
              "python3 scripts/test_trust_kernel_labels.py ElaboratedLabels"
              "lake build tests.lean.dist.TrustAssumptions"
              "lake build tests.lean.dist.TrustAssumptionDuplicateImports"
              "lake build tests.lean.dist.TrustAssumptionImports"
+             "lake build tests.lean.dist.ScopeCheck"
              "lake build tests.lean.TileLangSyntax"
              "lake env lean tests/lean/TileLangSyntax.lean"
              "lake build tests.lean.TileLangManualAcceptance"
@@ -126,7 +145,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/TileLangTransfer.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
-             "lake build tests.lean.dist.FetchAddObservation"
+             "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs"
+             "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
@@ -136,8 +156,22 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.IndexQueueSingleSlotNegative"
              "lake build tests.lean.dist.IndexQueueSingleSlotWitness"
              "lake build tests.lean.dist.IndexQueueSingleSlot"
+             "lake build tests.lean.dist.IndexQueueTwoCellRuns"
+             "lake build tests.lean.dist.IndexQueueTwoCellRefines"
+             "lake build tests.lean.dist.IndexQueueCellLink"
+             "lake build tests.lean.dist.IndexQueueHandoff"
+             "lake build tests.lean.dist.IndexQueueRoomWait"
+             "lake build tests.lean.dist.IndexQueueGeneral"
+             "lake build tests.lean.dist.IndexQueueCapacityTwoModel"
+             "lake build tests.lean.dist.IndexQueueCapacityTwoRuns"
+             "lake build tests.lean.dist.IndexQueueCapacityTwoShape"
+             "lake build tests.lean.dist.IndexQueueCapacityTwoWitness"
+             "lake build tests.lean.dist.IndexQueueCapacityTwoClient"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.E2ReadsFromDetermined"
+             "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
+             "lake env lean tests/lean/dist/Tutorial05.lean"
+             "lake build tests.lean.dist.CurrentStreamOrder"
              "lake build tests.lean.dist.StorePublication")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
@@ -155,13 +189,50 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
+# Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
+jobs=${VERITILE_GATE_JOBS:-3}
+[[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
-trap 'rm -rf "$replay"' EXIT
+# The PID of each concurrent job, which is also its process group, by command index until reported.
+# The gate only probes these with signal 0: an ended group's ID may belong to someone else by now.
+pids=()
+# Send signal $1 to the process groups that follow, then give them up to 5 s to end.
+halt() {
+  local signal=$1; shift
+  kill -"$signal" -- "$@" 2>/dev/null
+  for _ in {1..50}; do kill -0 -- "$@" 2>/dev/null || break; sleep 0.1; done
+}
+# The groups of the running job shells, also one not yet in pids. Each is an unreaped child of
+# the gate, so no other process can hold its group ID.
+running() { jobs -rp | sed 's/^/-/'; }
+# Stop the concurrent jobs still running before removing the snapshot: INT first, so Python
+# unwinds its with-blocks and test cleanups, then TERM what is left after 5 s. Then wait for the
+# jobs that recorded no exit code, which their guards stop.
+stop() {
+  local index groups=($(running)) orphans=()
+  if [ ${#groups[@]} -gt 0 ]; then
+    halt INT "${groups[@]}"
+    groups=($(running))
+    [ ${#groups[@]} = 0 ] || kill -TERM -- "${groups[@]}" 2>/dev/null
+  fi
+  wait
+  for index in "${!pids[@]}"; do [ -e "$log/$index.exit" ] || orphans+=("-${pids[$index]}"); done
+  [ ${#orphans[@]} = 0 ] || halt 0 "${orphans[@]}"
+}
+# A second interrupt during the stop must not skip removing the snapshot.
+trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
-failed=0
-for index in "${!commands[@]}"; do
+# A concurrent run starts after the command before it and ends before the command after it:
+# the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
+# lies between). test_fork_targets.py writes probe modules into the checkout, so it never
+# overlaps a replay.
+concurrent() {
+  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ]]
+}
+run() {
+  local index=$1 code test_args=()
   # Unquoted on purpose: each entry is a plain command line without shell syntax.
   if [[ ${commands[$index]} == *--replay ]]; then
     VERITILE_REPLAY_WORKSPACE=$replay ${commands[$index]} >"$log/$index.log" 2>&1
@@ -170,17 +241,52 @@ for index in "${!commands[@]}"; do
   fi
   code=$?
   # Direct runs such as InterpSymbolic and InterpBridgeCensus need a file for bare #print axioms.
-  test_args=()
   if [[ ${commands[$index]} == "lake env lean tests/lean/"*.lean ]]; then
     test_args=(--test-file "${commands[$index]#lake env lean }")
   fi
   python3 scripts/check_test_sorry.py ${test_args[@]+"${test_args[@]}"} "$log/$index.log" >>"$log/$index.log" 2>&1 || [ "$code" != 0 ] || code=1
-  echo "exit $code  ${commands[$index]}"
-  if [ "$code" != 0 ]; then
-    failed=$((failed + 1))
-    tail -n 20 "$log/$index.log" | sed 's/^/    /'
+  echo "$code" >"$log/$index.exit"
+}
+# SIGKILL of the gate skips its traps; each job group then stops itself within a second.
+# kill -0 also succeeds on a zombie, a killed gate that its parent has not reaped yet.
+alive() { kill -0 $$ 2>/dev/null && [[ $(ps -o stat= -p $$ 2>/dev/null) != Z* ]]; }
+# Runs in job $2's group beside its shell $1. When the gate dies, or the shell dies without
+# recording an exit code, the guard TERMs its own group, and so the command left in it.
+guard() {
+  # Neither the stop's INT nor a TERM by name (pkill -f local_gate.sh), which also hits the job shell, ends the guard.
+  trap "" INT TERM
+  while alive && kill -0 "$1" 2>/dev/null; do sleep 1; done
+  alive && [ -s "$log/$2.exit" ] || kill -TERM 0
+}
+# Print the commands before index $1 in command order; all of them have finished. A job that
+# died before recording its exit code prints `exit ?` and fails the gate too, and the gate waits
+# up to 5 s for its guard to stop its command, which may still run, before the next command starts.
+report() {
+  local code
+  while [ "$next" -lt "$1" ]; do
+    code=$(cat "$log/$next.exit" 2>/dev/null)
+    [ -n "$code" ] || [ -z "${pids[$next]:-}" ] || halt 0 "-${pids[$next]}"
+    unset "pids[$next]"
+    echo "exit ${code:-?}  ${commands[$next]}"
+    if [ "$code" != 0 ]; then
+      failed=$((failed + 1))
+      tail -n 20 "$log/$next.log" | sed 's/^/    /'
+    fi
+    next=$((next + 1))
+  done
+}
+failed=0 next=0 active=0
+for index in "${!commands[@]}"; do
+  if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
+    if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
+    set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 & run "$index"; } </dev/null & pids[index]=$!; set +m
+    active=$((active + 1))
+  else
+    wait; active=0; report "$index"
+    run "$index"; report $((index + 1))
   fi
 done
+wait; report ${#commands[@]}
 echo "logs: $log"
 
 if [ "$status" = 1 ]; then

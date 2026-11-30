@@ -50,6 +50,7 @@ The map gives short hashes; the manifest holds the full ones, resolved on
 | TileScale, branch `deepep-v2-intranode` | `c0f80cc5` | `c0f80cc5a5e386ae77075af9574701d3e0a99b00` |
 | TileScale, branch `wt/deepep-internode` | `9ba8a605` | `9ba8a605d347f600a95d0275e2639cb00122c084` |
 | nanoGPT | `3adf61e` | `3adf61e154c3fe3fca428ad6bc3818b27a3b8291` |
+| VeriTileBench | `39f6669` | `39f6669cd2d714c31940256a326b8b0373f5bb7f` |
 | VeriTile upstream | `3a0d0761` | `3a0d07615a31b28e46ceff9660ce44351c425a73` |
 
 On 2026-11-11 both TileScale branches still pointed at their pins.
@@ -58,8 +59,7 @@ No target file comes from the Triton repository itself: its pin fixes the
 language version. The rows of the Triton front end are the example sources of
 this repository under `bench/examples/`, read at the upstream pin.
 
-The benchmark repository `VeriInfra-Lab/VeriTileBench` has no pin in the map,
-so the four K-N rows that would reuse its tasks have no path.
+The four K-N benchmark rows have no native Triton source to scan. The kernel map audited the Lean task drafts at fork `84e769e` against VeriTileBench’s pinned validation record at `39f6669`. [K-N.1 kernel map](../nanogpt/KernelMap.md)
 
 ## Targets without a file
 
@@ -72,7 +72,7 @@ their reasons. By reason:
 | --- | --- | --- |
 | No kernel exists | 7 | nanoGPT parts that the plan says are to be written in Triton and TileLang: embedding, GELU, residual add and dropout, generation, and the TileLang side of cross-entropy, AdamW and gradient clipping |
 | No file at the pin | 8 | the six TileScale ports of the K-M kernels; Triton causal attention for nanoGPT (the FA-1 material is Lean only); inter-node dispatch and combine on `wt/deepep-internode` |
-| Source undecided | 4 | four nanoGPT parts whose Triton candidates live in the unpinned benchmark repository |
+| Pinned arithmetic drafts | 4 | Linear, cross-entropy, AdamW and gradient clipping have Lean drafts without a native Triton kernel |
 | Source selected | 1 | records the selected DeepEP variant and its three intranode kernel files (next paragraph) |
 | Not selected | 5 | TileLang counterparts (K-L.1 and K-L.6 have not chosen them); TileLang LayerNorm for nanoGPT; the TileLang softmax of V3.6; V3.1 to V3.4 and V3.9, which name no source |
 
@@ -244,6 +244,7 @@ of DeepEP are proof targets.
 | --- | --- | --- |
 | https://github.com/ByteDance-Seed/Triton-distributed | `7908e4ea9010bb2238f9f05b28c904fd4b71c60a` | 18 |
 | https://github.com/VeriInfra-Lab/VeriTile | `3a0d07615a31b28e46ceff9660ce44351c425a73` | 10 |
+| https://github.com/VeriInfra-Lab/VeriTileBench | `39f6669cd2d714c31940256a326b8b0373f5bb7f` | 0 |
 | https://github.com/karpathy/nanoGPT | `3adf61e154c3fe3fca428ad6bc3818b27a3b8291` | 2 |
 | https://github.com/tile-ai/tilelang | `35850c06875bcc84751417982bf7b4d662bafdbc` | 5 |
 | https://github.com/tile-ai/tilescale | `71e71457d40ed6e6a2dad297936bfdbff21d104b` | 6 |
@@ -269,10 +270,10 @@ of DeepEP are proof targets.
 | K-N | TileLang | none | no kernel exists: cross-entropy; to be written (K-N.18 #215) |
 | K-N | TileLang | none | no kernel exists: gradient clipping; to be written (K-N.22 #219) |
 | K-N | Triton | `VeriTile@3a0d07615a31` | no file at the pin: causal attention has no Python source; the FA-1 material under `VeriTile/Examples/FlashAttention1/` is Lean only (K-N.9 #206, K-N.10 #207) |
-| K-N | Triton | https://github.com/VeriInfra-Lab/VeriTileBench | source undecided: the map (#1) gives no commit for this repository; K-N.1 (#198) audits the reuse of `bench/pretrain_kernels/tasks/local_adamw_*` for AdamW |
-| K-N | Triton | https://github.com/VeriInfra-Lab/VeriTileBench | source undecided: the map (#1) gives no commit for this repository; K-N.1 (#198) audits the reuse of `bench/pretrain_kernels/tasks/local_cross_entropy_*` for cross-entropy |
-| K-N | Triton | https://github.com/VeriInfra-Lab/VeriTileBench | source undecided: the map (#1) gives no commit for this repository; K-N.1 (#198) audits the reuse of `bench/pretrain_kernels/tasks/local_grad_norm_*` for gradient clipping |
-| K-N | Triton | https://github.com/VeriInfra-Lab/VeriTileBench | source undecided: the map (#1) gives no commit for this repository; K-N.1 (#198) audits the reuse of `bench/pretrain_kernels/tasks/local_triton_matmul` and `local_deepgemm_linear_*` for Linear |
+| K-N | Triton | `VeriTileBench@39f6669cd2d7` | Pinned arithmetic drafts: `bench/pretrain_kernels/tasks/local_adamw_*` for AdamW; fork 84e769e matched validation.json at 39f6669 (#198). No native Triton kernel source. |
+| K-N | Triton | `VeriTileBench@39f6669cd2d7` | Pinned arithmetic drafts: `bench/pretrain_kernels/tasks/local_cross_entropy_*` for cross-entropy; fork 84e769e matched validation.json at 39f6669 (#198). No native Triton kernel source. |
+| K-N | Triton | `VeriTileBench@39f6669cd2d7` | Pinned arithmetic drafts: `bench/pretrain_kernels/tasks/local_grad_norm_*` for gradient clipping; fork 84e769e matched validation.json at 39f6669 (#198). No native Triton kernel source. |
+| K-N | Triton | `VeriTileBench@39f6669cd2d7` | Pinned arithmetic drafts: `bench/pretrain_kernels/tasks/local_triton_matmul` and `local_deepgemm_linear_*` for Linear; fork 84e769e matched validation.json at 39f6669 (#198). No native Triton kernel source. |
 | K-N | Triton and TileLang | none | no kernel exists: GELU (the repository holds a certificate, `GeluTaylor20Cert`, not a kernel); to be written (K-N.13 #210, K-N.14 #211) |
 | K-N | Triton and TileLang | none | no kernel exists: embedding (`wte`, `wpe`, add; backward scatter-add); to be written (K-N.2 #199, K-N.3 #200) |
 | K-N | Triton and TileLang | none | no kernel exists: generation (temperature, top-k, multinomial; optional); to be written (K-N.27 #224, K-N.29 #226) |
