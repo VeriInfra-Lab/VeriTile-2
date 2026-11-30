@@ -318,6 +318,9 @@ def render(rows, admissions):
             reason = f"{shape}. Census client {root}."
         elif name in ("prim_func", "macro"):
             reason = "Decorator on its declaration form only."
+        elif name == "dynamic":
+            reason = ("1 positional operand, optionally + `dtype`, in the static prelude only. "
+                      "Coordinator decision Q1 (a) on #84; tested by `tests/lean/TileLangParams.lean`.")
         elif name == "GemmWarpPolicy":
             reason = "Only the policy value `T.GemmWarpPolicy.FullRow`."
         elif kind == "dtype" or name in ("float16", "float32", "bfloat16", "int32", "int64", "bool"):

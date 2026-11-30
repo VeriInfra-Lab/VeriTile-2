@@ -143,6 +143,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/TileLangLower.lean"
              "lake build tests.lean.TileLangTransfer"
              "lake env lean tests/lean/TileLangTransfer.lean"
+             "lake build tests.lean.TileLangParams"
+             "lake env lean tests/lean/TileLangParams.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs"
