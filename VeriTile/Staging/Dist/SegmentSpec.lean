@@ -405,9 +405,12 @@ by
 state is what is left of a flat body: upstream statements and, at each
 synchronization or communication point, the event performed there. A step
 runs the statements before the first event, emits that event and continues
-with the body after it, whatever the event read. -/
-noncomputable def AgentProgram.ofBody (a : Agent) : AgentProgram (List (Stmt ⊕ Emission)) where
-  segment body := Segment.ofStmts a ((body.takeWhile Sum.isLeft).filterMap Sum.getLeft?)
+with the body after it, whatever the event read. CTA operands are respelled
+for threads; an explicitly agent-encoded projection keeps its own spelling. -/
+noncomputable def AgentProgram.ofBody (a : Agent) (spelling : BodySpelling := .enclosingCTA) :
+    AgentProgram (List (Stmt ⊕ Emission)) where
+  segment body :=
+    Segment.ofStmts a (spelling.statements a ((body.takeWhile Sum.isLeft).filterMap Sum.getLeft?))
   next body _ :=
     match body.dropWhile Sum.isLeft with
     | Sum.inr e :: rest => .emitGroup e [] fun _ => rest
@@ -425,9 +428,9 @@ private theorem body_prefix (code : List Stmt) (tail : List (Stmt ⊕ Emission))
 upstream execution of the rest on the projection of the agent, written back;
 then the agent has finished. -/
 theorem AgentProgram.ofBody_step_noSync (a : Agent) (code : List Stmt) (σ σ' : DistState)
-    (n : Next (List (Stmt ⊕ Emission))) :
-    (AgentProgram.ofBody a).Step (code.map Sum.inl) σ σ' n ↔
-      (stepStmts code (σ.view a)).map (σ.setView a) = some σ' ∧ n = .finish := by
+    (n : Next (List (Stmt ⊕ Emission))) (spelling : BodySpelling := .enclosingCTA) :
+    (AgentProgram.ofBody a spelling).Step (code.map Sum.inl) σ σ' n ↔
+      (stepStmts (spelling.statements a code) (σ.view a)).map (σ.setView a) = some σ' ∧ n = .finish := by
   obtain ⟨head,tail⟩ := body_prefix code []
   simp at head tail
   simp [Step,ofBody,head,tail,Segment.ofStmts_run_view,eq_comm (a := n)]
@@ -436,32 +439,35 @@ theorem AgentProgram.ofBody_step_noSync (a : Agent) (code : List Stmt) (σ σ' :
 result lists, in program order, the segments between the events and the
 events. It is fixed before execution. `go code` slices a body after the
 statements `code`, which have not yet been closed into a segment. -/
-noncomputable def slice (a : Agent) (body : List (Stmt ⊕ Emission)) : List (Segment ⊕ Event) :=
+noncomputable def slice (a : Agent) (body : List (Stmt ⊕ Emission))
+    (spelling : BodySpelling := .enclosingCTA) : List (Segment ⊕ Event) :=
   go [] body
 where
   go (code : List Stmt) : List (Stmt ⊕ Emission) → List (Segment ⊕ Event)
-    | [] => [.inl (Segment.ofStmts a code)]
+    | [] => [.inl (Segment.ofStmts a (spelling.statements a code))]
     | .inl stmt :: rest => go (code ++ [stmt]) rest
-    | .inr e :: rest => .inl (Segment.ofStmts a code) :: .inr e.event :: go [] rest
+    | .inr e :: rest => .inl (Segment.ofStmts a (spelling.statements a code)) :: .inr e.event :: go [] rest
 
-private theorem slice.go_stmts (a : Agent) (code more : List Stmt) (rest : List (Stmt ⊕ Emission)) :
-    slice.go a code (more.map Sum.inl ++ rest) = slice.go a (code ++ more) rest := by
+private theorem slice.go_stmts (a : Agent) (spelling : BodySpelling) (code more : List Stmt)
+    (rest : List (Stmt ⊕ Emission)) :
+    slice.go a spelling code (more.map Sum.inl ++ rest) = slice.go a spelling (code ++ more) rest := by
   induction more generalizing code with
   | nil => simp
   | cons stmt more ih => simp [slice.go, ih]
 
 /-- Signed (#43, part 2). A body with no event is one segment. -/
-theorem slice_noSync (a : Agent) (code : List Stmt) :
-    slice a (code.map Sum.inl) = [Sum.inl (Segment.ofStmts a code)] := by
-  simpa [slice.go] using slice.go_stmts a [] code []
+theorem slice_noSync (a : Agent) (code : List Stmt) (spelling : BodySpelling := .enclosingCTA) :
+    slice a (code.map Sum.inl) spelling = [Sum.inl (Segment.ofStmts a (spelling.statements a code))] := by
+  simpa [slice.go] using slice.go_stmts a spelling [] code []
 
 /-- Signed (#43, part 2). Slicing cuts at the first event: the
 statements before it are one segment, and the rest of the body is sliced in
 the same way. -/
-theorem slice_sync (a : Agent) (code : List Stmt) (e : Emission) (rest : List (Stmt ⊕ Emission)) :
-    slice a (code.map Sum.inl ++ Sum.inr e :: rest) =
-      Sum.inl (Segment.ofStmts a code) :: Sum.inr e.event :: slice a rest := by
-  simpa [slice.go] using slice.go_stmts a [] code (Sum.inr e :: rest)
+theorem slice_sync (a : Agent) (code : List Stmt) (e : Emission) (rest : List (Stmt ⊕ Emission))
+    (spelling : BodySpelling := .enclosingCTA) :
+    slice a (code.map Sum.inl ++ Sum.inr e :: rest) spelling =
+      Sum.inl (Segment.ofStmts a (spelling.statements a code)) :: Sum.inr e.event :: slice a rest spelling := by
+  simpa [slice.go] using slice.go_stmts a spelling [] code (Sum.inr e :: rest)
 
 private theorem first_event (body : List (Stmt ⊕ Emission)) :
     (∃ code : List Stmt, body = code.map Sum.inl) ∨
@@ -482,24 +488,24 @@ program with no loop around an event, the steps the agent takes are exactly
 the segments and events of the flat list, whatever the states are. The proof
 needs one state to exist; `DistState` (S1.5) has one. -/
 theorem AgentProgram.ofBody_steps (a : Agent) (body : List (Stmt ⊕ Emission))
-    (l : List (Segment ⊕ Event)) :
-    (AgentProgram.ofBody a).Steps body l ↔ l = slice a body := by
+    (l : List (Segment ⊕ Event)) (spelling : BodySpelling := .enclosingCTA) :
+    (AgentProgram.ofBody a spelling).Steps body l ↔ l = slice a body spelling := by
   obtain ⟨code,rfl⟩|⟨code,e,rest,rfl⟩ := first_event body
   · obtain ⟨head,tail⟩ := body_prefix code []
     simp at head tail
-    rw [slice_noSync]
+    rw [slice_noSync a code spelling]
     constructor
     · intro steps
       cases steps with
       | finish => simp [ofBody,head]
       | emitGroup h _ _ => simp [ofBody,tail] at h
     · rintro rfl
-      have done_ := Steps.finish (prog := ofBody a) (p := code.map Sum.inl)
+      have done_ := Steps.finish (prog := ofBody a spelling) (p := code.map Sum.inl)
         (σ := DistState.single default) (by simp [ofBody,tail])
       simpa [ofBody,head] using done_
   · obtain ⟨head,tail⟩ := body_prefix code (.inr e :: rest)
     simp at head tail
-    rw [slice_sync]
+    rw [slice_sync a code e rest spelling]
     constructor
     · intro steps
       cases steps with
@@ -507,10 +513,10 @@ theorem AgentProgram.ofBody_steps (a : Agent) (body : List (Stmt ⊕ Emission))
       | emitGroup h _ next =>
         simp [ofBody] at h
         obtain ⟨rfl,rfl,rfl⟩ := h
-        simp [ofBody,(ofBody_steps a rest _).mp next]
+        simp [ofBody,(ofBody_steps a rest _ spelling).mp next]
     · rintro rfl
-      have next := (ofBody_steps a rest _).mpr rfl
-      have more := Steps.emitGroup (prog := ofBody a) (p := code.map Sum.inl ++ .inr e :: rest)
+      have next := (ofBody_steps a rest _ spelling).mpr rfl
+      have more := Steps.emitGroup (prog := ofBody a spelling) (p := code.map Sum.inl ++ .inr e :: rest)
         (σ := DistState.single default) (e := e) (es := []) (k := fun _ => rest) (vs := [none])
         (by simp [ofBody]) rfl next
       simpa [ofBody,head] using more

@@ -202,7 +202,7 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
     (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
     (hflat : projectFlat args cuts pc (σ.view args.agent) = some flat) :
     let dyn := agentProgram args
-    let projected := AgentProgram.ofBody args.agent
+    let projected := AgentProgram.ofBody args.agent .executingAgent
     (dyn.segment pc).run σ = (projected.segment flat).run σ ∧
     (dyn.segment pc).reads σ = (projected.segment flat).reads σ ∧
     (dyn.segment pc).writes σ = (projected.segment flat).writes σ ∧
@@ -238,7 +238,7 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
           simp only [List.append_nil, List.takeWhile_nil, List.filterMap_nil,
             List.dropWhile_nil] at hpre
           simp [hf, agentProgram, hprepare, henter, hn, AgentProgram.ofBody,
-            sameIssue, hpre.1, hpre.2]
+            BodySpelling.statements, sameIssue, hpre.1, hpre.2]
         | some pair =>
           obtain ⟨group, rest⟩ := pair
           simp [hn] at hhead
@@ -250,7 +250,7 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
             simpa [hsites, tail, List.map_map, Function.comp_def] using hitems.symm
           have hpre := flatPrefix ready.evaluated.code tail
           simp [hf, agentProgram, hprepare, henter, hn, htail, AgentProgram.ofBody,
-            sameIssue, hpre.2, tail]
+            BodySpelling.statements, sameIssue, hpre.2, tail]
 
 /-- The first successful cursor step at the projection state has a flat step
 with the same result state and issue. This relates the two step outcomes. -/
@@ -259,7 +259,7 @@ theorem agentProgram_projectFlat_step {args : LaunchArgs} {cuts : Nat} {pc : Cur
     (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
     (hflat : projectFlat args cuts pc (σ.view args.agent) = some flat)
     (hstep : (agentProgram args).Step pc σ σ' next) :
-    ∃ other, (AgentProgram.ofBody args.agent).Step flat σ σ' other ∧ sameIssue next other := by
+    ∃ other, (AgentProgram.ofBody args.agent .executingAgent).Step flat σ σ' other ∧ sameIssue next other := by
   obtain ⟨hrun, _, _, hissue⟩ := agentProgram_projectFlat_agrees hranks hreturned hflat
   exact ⟨_, ⟨hrun.symm.trans hstep.1, rfl⟩, hstep.2 ▸ hissue⟩
 
@@ -277,11 +277,11 @@ view, with CTA program IDs restored, equals the evaluated prefix state. -/
 theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts : Nat)
     (trace : List (Segment ⊕ Event)) :
     (projectFlat args cuts pc state).map
-      (fun flat => (AgentProgram.ofBody args.agent).Steps flat trace) =
-    (projectFlat args cuts pc state).map (fun flat => trace = slice args.agent flat) := by
+      (fun flat => (AgentProgram.ofBody args.agent .executingAgent).Steps flat trace) =
+    (projectFlat args cuts pc state).map (fun flat => trace = slice args.agent flat .executingAgent) := by
   cases projectFlat args cuts pc state with
   | none => rfl
-  | some flat => exact congrArg some (propext (AgentProgram.ofBody_steps args.agent flat trace))
+  | some flat => exact congrArg some (propext (AgentProgram.ofBody_steps args.agent flat trace .executingAgent))
 
 /-- The plain-kernel entry point for a kernel without atomics uses the
 existing algorithm body directly. `Body.ofKernel` cuts the atomics of any
@@ -291,7 +291,7 @@ def projectPlain (k : Kernel) : Option (List (Stmt ⊕ Emission)) :=
 
 theorem projectPlain_noSync (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Bool.true) :
     (projectPlain k).map (slice (.cta c)) = some [.inl (Segment.ofStmts (.cta c) k.body)] := by
-  simp [projectPlain, h, slice_noSync]
+  simp [projectPlain, h, slice_noSync, BodySpelling.statements]
 
 private theorem inr_not_mem_stmts (body : List Stmt) (e : Emission) :
     Sum.inr e ∉ body.map Sum.inl := by
