@@ -174,7 +174,9 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.CurrentStreamOrder"
-             "lake build tests.lean.dist.StorePublication")
+             "lake build tests.lean.dist.StorePublication"
+             # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199).
+             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
