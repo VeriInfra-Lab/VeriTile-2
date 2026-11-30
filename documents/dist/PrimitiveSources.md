@@ -1466,7 +1466,7 @@ actual required local agent roster.
 | T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
 | T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
 | T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
-| T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r’s synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
+| T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r's synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
 | T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
 | D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
@@ -1519,15 +1519,33 @@ positive eligibility, matching local `SyncEdge` and the actual
 `CountingEdge.hb` at supplied history positions, plus the impossibility of
 a cross-rank bookkeeping pair. A separate guarded `SourceHandoff`
 selects the actual release/wait plan (one release per required participant
-and a wait for their roster length); `sourceCompletion` consumes this
-guard and the supplied history cuts to prove modeled completion-to-start
-HB. The guard does not establish eligibility by itself and cannot be
-instantiated with unrelated True/False predicates. The model-level
-HB proof uses the actual release/acquire cuts and add-only history;
-it does not derive the initial zero, complete roster, exact count or
-full footprint from the pinned source. Those are source-translation
-obligations, which the witness records but these checks do not verify
-against the source. Negative tests reject different ranks, distinct actual
+and a wait for their roster length). For #756, `GuardedHistory` is indexed
+by this plan, the launch, the final configuration of a signed finite run
+and its acquire position. Its cuts identify each plan entry's actual
+release occurrence and preceding program completion, and the plan's
+actual acquire occurrence, in that run's history. `sourceCompletion`
+proves HB in precisely this final history, using the selected plan's
+cuts and the existing signed counting rule on an add-only prefix.
+The guard cannot be bypassed to construct that source artifact, and
+`#print_trust_assumptions` reports the named premise both through it and
+through a bare or wrapped use of its opaque `ordered` component (once,
+not a second registration). A bare component does not prove eligibility.
+The unguarded `completionToStart` remains a machine-level theorem, not a
+source interpretation.
+
+The T05 copy-to-K11 boundary projection `t05GuardedEdge` constructs a
+real four-step run whose issued events are generated from the selected
+one-participant plan, then proves the HB edge in that run's final history.
+The two-agent mutation `t05BypassLosesEdge` deletes both markers, executes
+the same empty boundary segments and proves there is neither the HB edge
+nor any realization of the guarded plan in the resulting history.
+This is a boundary projection, not a translation of the copy payload or
+the whole kernel. The guard does not establish eligibility by itself
+and cannot be instantiated with unrelated True/False predicates.
+The model-level HB proof uses the actual release/acquire cuts and add-only
+history; it does not derive the initial zero, complete roster, exact count
+or full footprint from the pinned source. Those and the truth of the
+identified source completion cuts are source-translation obligations. Negative tests reject different ranks, distinct actual
 streams, reversed submissions, identical action identity, non-synchronizing
 host returns/queued stream joins, post-call submissions, incorrect
 synchronization target, failed or mismatched returns, consumers before
