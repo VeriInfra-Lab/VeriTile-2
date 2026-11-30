@@ -46,11 +46,11 @@ declaration of part 2 or an `Event`.
 
 Every theorem of part 1 is proved. Part 2 proves the flat slice equations,
 step determinism, the no-sync step equation and the sequence of segments and
-events; only `exec_noSync_eq_exec` (S3.4, #46) is still a statement with
-`sorry`. The ticket named in a docstring moves that declaration to
-`VeriTile/Dist/` under the same name and type, proves it there and deletes it
-here in the same change; #48 owns the later move of the signed program
-declarations. `EventControlFlow.md` below is
+events, and S3.4 (#46) proves `exec_noSync_eq_exec` here, from the no-sync
+step equation. No statement of this file is `sorry`. The proved statements
+stay here until the signed program declarations they mention move to a main
+target, since a `VeriTile/Dist` module may not import staging; each then moves
+under the same name and type. `EventControlFlow.md` below is
 `documents/dist/EventControlFlow.md`; K1 to K28 are its kernel rows.
 
 Decisions (user decision, 2026-11-13, recorded on #43):
@@ -529,6 +529,17 @@ theorem exec_noSync_eq_exec (c : Cta) (k : Kernel) (body : List (Stmt ⊕ Emissi
     (σ σ' : DistState) (n : Next (List (Stmt ⊕ Emission))) :
     (AgentProgram.ofBody (.cta c)).Step body σ σ' n ↔
       (exec k (σ.block c.rank c.pid)).map (σ.setBlock c.rank c.pid) = some σ' ∧
-        n = .finish := sorry
+        n = .finish := by
+  have flat : body = k.body.map Sum.inl := by
+    rw [← hbody]
+    clear hbody
+    induction body with
+    | nil => rfl
+    | cons x xs ih =>
+      cases x with
+      | inl s => exact congrArg (Sum.inl s :: ·) (ih fun e h => hsync e (.tail _ h))
+      | inr e => exact absurd (.head _) (hsync e)
+  subst flat
+  exact AgentProgram.ofBody_step_noSync (.cta c) k.body σ σ' n
 
 end VeriTile.Dist
