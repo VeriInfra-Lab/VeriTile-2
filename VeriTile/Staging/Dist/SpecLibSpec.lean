@@ -199,8 +199,8 @@ theorem moeCombine_of_moeDispatch {numRanks numTokens : Nat} {ι : Type}
   obtain ⟨p, row, _⟩ := hdispatch.1.existsUnique_row s t d (horder s t d hd)
   rw [hback d p s t row j, hexpert d p s t row j, hdispatch.2 d p s t row j]
 
-/-- With full coverage of the routed ranks and normalized gates, identity
-experts reconstruct the original token, including all of its features. -/
+/-- UNSIGNED. Owner: S7.5. With full coverage of the routed ranks and normalized
+gates, identity experts reconstruct the original token, including all of its features. -/
 theorem moeCombine_identity_of_normalized {n t : Nat} {ι : Type} (R : MoERouting n t)
     (rows : MoERows n t) (order : Fin n → Fin t → ReduceOrder (Fin n))
     (tokens : RankTensor n (Fin t × ι)) (recv results : RankTensor n (Nat × ι))
