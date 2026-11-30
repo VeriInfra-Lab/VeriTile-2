@@ -25,6 +25,7 @@ import VeriTile.Dist.Spec.AllToAll
 import VeriTile.Dist.Segment
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Dist.Exec
+import VeriTile.Dist.WaitMonotone
 import VeriTile.Dist.HB
 import VeriTile.Dist.Slice
 import VeriTile.Dist.Frontend.TritonDist.Segments
