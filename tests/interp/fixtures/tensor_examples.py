@@ -34,17 +34,21 @@ def data(name, dtype, shape, values):
     raw = (struct.pack(f"<{len(values)}H", *(bf16(x) for x in values)) if dtype == "bf16"
            else struct.pack(f"<{len(values)}{'f' if dtype == 'fp32' else 'd'}", *values))
     path = DATA / (name + ".tensor")
-    artifact(path, Tensor(dtype, tuple(shape), raw).to_bytes())
+    encoded = Tensor(dtype, tuple(shape), raw).to_bytes()
+    if ARTIFACTS.get(path) != encoded:
+        artifact(path, encoded)
     return {"dtype": dtype, "shape": shape, "file": str(path.relative_to(ROOT))}
 
 
 def example(name, family, lean, python, grid, constants, arguments, inputs, outputs,
-            *, carrier="binary64", namespace=None, case_class="normal"):
+            *, carrier="binary64", namespace=None, case_class="normal", spec_name=None):
     launch = {"carrier": carrier}
+    path = f"bench/examples/{family}/{family}.py::"
+    source = path + python if isinstance(python, str) else [path + stage for stage in python]
     spec = {
         "version": 1,
         "kernel": {"name": name, "lean": f"VeriTile.Bench.Examples.{namespace or family + '.Kernels'}.{lean}",
-                   "source": f"bench/examples/{family}/{family}.py::{python}"},
+                   "source": source},
         "grid": [grid], "launch": launch, "constexpr": constants,
         "arguments": [{"parameter": a, "buffer": a} if isinstance(a, str)
                       else {"parameter": a[0], "value": a[1]} for a in arguments],
@@ -53,7 +57,7 @@ def example(name, family, lean, python, grid, constants, arguments, inputs, outp
         "output_buffers": [{"name": k, "dtype": t["dtype"], "shape": t["shape"]}
                            for k, t in outputs.items()],
     }
-    artifact(SPECS / (name + ".json"), (json.dumps(spec, ensure_ascii=False, indent=2) + "\n").encode())
+    artifact(SPECS / ((spec_name or name) + ".json"), (json.dumps(spec, ensure_ascii=False, indent=2) + "\n").encode())
 
 
 def build_adam():
@@ -116,6 +120,11 @@ def build_silu():
     ]:
         example(name, "FusedSiLU", lean, source, 2, {"blockSize": 2}, [*ins,out],
                 {key: tensors[key] for key in ins}, {out: tensors[out]})
+    example("FusedSiLUUnfused", "FusedSiLU", "unfusedSiLUKernel",
+            ["silu_gate", "silu_activation", "silu_residual"], 2, {"blockSize": 2},
+            ["xReg", "gateReg", "zReg", "siluReg", "residualReg", "outReg"],
+            {k: tensors[k] for k in ("xReg", "gateReg", "residualReg")},
+            {k: tensors[k] for k in ("zReg", "siluReg", "outReg")})
 
 
 def normalized_weights(logits, rows, cols, tau, iters):
@@ -139,7 +148,9 @@ def build_hyper():
     post_w = normalized_weights(post,T,S,tau,iters)
     depth = [res[(b*S+s)*D+d] + sum(post_w[t][s]*branch[(b*T+t)*D+d] for t in range(T))
              for b in range(B) for s in range(S) for d in range(D)]
-    example("HyperConnectionsDepth", "HyperConnectionsDepth", "matrixKernel","matrixKernel",B,dims,
+    for name, lean in [("HyperConnectionsDepth", "matrixKernel"),
+                       ("HyperConnectionsDepthDispatch", "mhcDepthConnectionKernel")]:
+        example(name, "HyperConnectionsDepth", lean,"matrixKernel",B,dims,
             ["resMixReg","branchOutReg","hPostReg","outReg",("tau",tau)],
             {"resMixReg": res_input,"branchOutReg": data("hyper-branch","fp32",[B,T,D],branch),
              "hPostReg": data("hyper-post","fp32",[T,S],post)},
@@ -147,7 +158,9 @@ def build_hyper():
     res_w, pre_w = normalized_weights(hres,S,S,tau,iters), normalized_weights(hpre,S,T,tau,iters)
     mix = [sum(res_w[s][k]*res[(b*S+k)*D+d] for k in range(S)) for b in range(B) for s in range(S) for d in range(D)]
     branch_in = [sum(pre_w[k][t]*res[(b*S+k)*D+d] for k in range(S)) for b in range(B) for t in range(T) for d in range(D)]
-    example("HyperConnectionsWidth","HyperConnectionsWidth","matrixKernel","matrixKernel",B,dims,
+    for name, lean in [("HyperConnectionsWidth", "matrixKernel"),
+                       ("HyperConnectionsWidthDispatch", "mhcWidthConnectionKernel")]:
+        example(name, "HyperConnectionsWidth", lean,"matrixKernel",B,dims,
             ["resReg","hResReg","hPreReg","resMixReg","branchInReg",("tau",tau)],
             {"resReg":res_input,"hResReg":data("hyper-res-logits","fp32",[S,S],hres),
              "hPreReg":data("hyper-pre","fp32",[S,T],hpre)},
@@ -158,6 +171,21 @@ def build_hyper():
             {"resMixReg":data("hyper-scalar-res","fp32",[B],a),"branchOutReg":data("hyper-scalar-branch","fp32",[B],b),
              "hPostReg":data("hyper-scalar-post","fp32",[1],[h])},
             {"outReg":data("hyper-scalar","fp32",[B],[v+math.exp(h/tau)*w for v,w in zip(a,b)])})
+    # Dispatcher bindings use the same ranked tensor layout on either specialization.
+    scalar_dims = {"S": 1, "T": 1, "D": 1, "numIters": 0}
+    residual = data("dispatch-scalar-res", "fp32", [B,1,1], a)
+    logits = data("dispatch-scalar-logits", "fp32", [1,1], [h])
+    example("HyperConnectionsDepthDispatch", "HyperConnectionsDepth", "mhcDepthConnectionKernel",
+            "scalarKernel", B, scalar_dims, ["resMixReg","branchOutReg","hPostReg","outReg",("tau",tau)],
+            {"resMixReg": residual, "branchOutReg": data("dispatch-scalar-branch","fp32",[B,1,1],b), "hPostReg": logits},
+            {"outReg": data("dispatch-scalar-depth","fp32",[B,1,1],[v+math.exp(h/tau)*w for v,w in zip(a,b)])},
+            spec_name="HyperConnectionsDepthDispatchScalar")
+    example("HyperConnectionsWidthDispatch", "HyperConnectionsWidth", "mhcWidthConnectionKernel",
+            "scalarKernel", B, scalar_dims, ["resReg","hResReg","hPreReg","resMixReg","branchInReg",("tau",tau)],
+            {"resReg": residual, "hResReg": logits, "hPreReg": data("dispatch-scalar-pre","fp32",[1,1],[-1.25])},
+            {"resMixReg": data("dispatch-scalar-mix","fp32",[B,1,1],[math.exp(h/tau)*v for v in a]),
+             "branchInReg": data("dispatch-scalar-in","fp32",[B,1,1],[math.exp(-1.25/tau)*v for v in a])},
+            spec_name="HyperConnectionsWidthDispatchScalar")
 
 
 def fp32(x):
@@ -216,6 +244,12 @@ def build_softmaxes():
     rounded_row_example("SoftmaxReciprocal", "softmaxRecipKernel", "reciprocal_softmax",
                         rows, result, "bf16")
 
+    example("SoftmaxReciprocalOriginal", "SoftmaxReciprocal", "stableSoftmaxKernel", "stable_softmax",
+            2, {"blockSize": 4}, ["xReg", "yReg"],
+            {"xReg": data("SoftmaxReciprocal-input", "fp32", [2,4], [x for row in rows for x in row])},
+            {"yReg": data("SoftmaxReciprocal-original", "bf16", [2,4], [x for row in rows for x in softmax(row, fp32)])},
+            carrier="source-rounded", case_class="boundary")
+
     # Positive large logits overflow exp in FP32 without the maximum subtraction.
     rows = [[100., 99., 98., 97.], [-100., -101., -102., -103.],
             [10.36328125, -1.9765625, -2.6796875, 10.3203125]]
@@ -242,6 +276,11 @@ def build_swiglu():
             {"ncols": 5, "BLOCK_N": 4}, ["X", "Y", "OUT"],
             {"X": data("swiglu-x", "fp32", [5], x), "Y": data("swiglu-y", "fp32", [5], y)},
             {"OUT": data("swiglu-out", "bf16", [5], result)}, carrier="source-rounded", case_class="boundary")
+    example("FusedSwigluUnfused", "FusedSwiglu", "swiglu_unfused", ["silu_step", "mul_step"], 2,
+            {"ncols": 5, "BLOCK_N": 4}, ["X", "S", "Y", "OUT"],
+            {"X": data("swiglu-x", "fp32", [5], x), "Y": data("swiglu-y", "fp32", [5], y)},
+            {"S": data("swiglu-intermediate", "bf16", [5], silu), "OUT": data("swiglu-out", "bf16", [5], result)},
+            carrier="source-rounded", case_class="boundary")
 
 
 def log_exp(x):
