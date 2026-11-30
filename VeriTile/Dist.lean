@@ -29,5 +29,6 @@ import VeriTile.Dist.WaitMonotone
 import VeriTile.Dist.Slice
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Assumptions
+import VeriTile.Dist.CurrentStreamOrder.Source
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Dist.ScopeCheck
