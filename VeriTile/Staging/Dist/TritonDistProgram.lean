@@ -297,7 +297,7 @@ private theorem inr_not_mem_stmts (body : List Stmt) (e : Emission) :
     Sum.inr e ∉ body.map Sum.inl := by
   simp
 
-/-- The S3.4 semantic corollary keeps the signed #46 dependency. -/
+/-- The S3.4 semantic corollary, from the signed `exec_noSync_eq_exec` (#46). -/
 theorem projectPlain_step (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Bool.true)
     (σ σ' : DistState) (next : Next (List (Stmt ⊕ Emission))) :
     ((projectPlain k).map fun flat => (AgentProgram.ofBody (.cta c)).Step flat σ σ' next) =
