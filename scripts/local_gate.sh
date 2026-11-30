@@ -121,6 +121,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.SegmentSlicing"
              "lake build tests.lean.dist.Exec"
+             "lake build tests.lean.Dist.EventInstances"
+             "lake env lean tests/lean/Dist/EventInstances.lean"
              "lake build tests.lean.dist.SegmentFootprint"
              "lake build tests.lean.dist.OfStmtsIndependent"
              "python3 scripts/check_trust_kernel_labels.py"
