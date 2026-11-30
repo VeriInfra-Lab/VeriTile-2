@@ -12,6 +12,13 @@ def depthScalar (tau : ℝ) :=
 def widthMatrix (s t d iters : Nat) (tau : ℝ) :=
   HyperConnectionsWidth.Kernels.matrixKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" s t d iters tau
 
+def depthDispatch (s t d iters : Nat) (tau : ℝ) :=
+  HyperConnectionsDepth.Kernels.mhcDepthConnectionKernel "resMixReg" "branchOutReg" "hPostReg" "outReg" s t d iters tau
+def widthDispatch (s t d iters : Nat) (tau : ℝ) :=
+  HyperConnectionsWidth.Kernels.mhcWidthConnectionKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" s t d iters tau
+
+reflect_kernel depthDispatch
+reflect_kernel widthDispatch
 reflect_kernel depthMatrix
 reflect_kernel depthScalar
 reflect_kernel widthMatrix
@@ -72,6 +79,8 @@ private def widthEntry (kernel : Nat → Nat → Nat → Nat → ℚ → QKernel
       [⟨"resMixReg",.fp32,[batches,s,d],none⟩,⟨"branchInReg",.fp32,[batches,t,d],none⟩]
 
 def hyperExamples : List (String × ExampleBinding FileEntry) := [
+  ("HyperConnectionsDepthDispatch", bind_example% depthDispatch => depthEntry),
+  ("HyperConnectionsWidthDispatch", bind_example% widthDispatch => widthEntry),
   ("HyperConnectionsDepth", bind_example% depthMatrix => depthEntry),
   ("HyperConnectionsDepthScalar", bind_example% depthScalar => depthScalarEntry),
   ("HyperConnectionsWidth", bind_example% widthMatrix => widthEntry)]
