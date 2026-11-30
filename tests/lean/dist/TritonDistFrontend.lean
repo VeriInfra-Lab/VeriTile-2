@@ -341,6 +341,97 @@ theorem gpuSpinWaitTag :
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
 
+private def twoFences : Body := triton {
+  libshmem_device.fence()
+  membar(scope="cta")
+}
+
+private def fenceArgs : LaunchArgs := { launchArgs (.cta ⟨0, [5]⟩) with numRanks := 1 }
+
+private noncomputable def fenceState : DistState := DistState.single default
+
+theorem defaultAtFenceView :
+    projectFlat fenceArgs 2 twoFences.start default =
+      projectFlat fenceArgs 2 twoFences.start (fenceState.view fenceArgs.agent) :=
+  projectFlat_of_normalized_view (c := ⟨0, [5]⟩) rfl (by rfl') _ _
+
+#print axioms defaultAtFenceView
+
+private def fenceEmission (m : Mode) : Emission := ⟨fenceArgs.agent, .fence m, .noValue⟩
+
+private noncomputable def afterFence (pc : Cursor) (v : Option MemCell) : Cursor :=
+  match (agentProgram fenceArgs).next pc fenceState with
+  | .emitGroup _ _ k => k [v]
+  | .finish => pc
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1000000 in
+theorem twoFenceSteps :
+    let cfg := fenceArgs
+    let pc := twoFences.start
+    let flat := [.inr (fenceEmission (.shmem .release)), .inr (fenceEmission .plain)]
+    ∃ observed trace, (agentProgram cfg).Steps pc (observed.map Prod.snd) ∧
+      (AgentProgram.ofBody cfg.agent).Steps flat trace ∧ List.Forall₂ AgreesAt observed trace ∧
+      (observed.map Prod.snd).filterMap Sum.getRight? = [.fence (.shmem .release), .fence .plain] := by
+  dsimp only
+  let pc₀ := twoFences.start
+  let pc₁ := afterFence pc₀ (some (.of .nat 17))
+  let pc₂ := afterFence pc₁ none
+  let prog := agentProgram fenceArgs
+  let obs : List (DistState × (Segment ⊕ Event)) :=
+    [(fenceState, .inl (prog.segment pc₀)), (fenceState, .inr (.fence (.shmem .release))),
+    (fenceState, .inl (prog.segment pc₁)), (fenceState, .inr (.fence .plain)),
+    (fenceState, .inl (prog.segment pc₂))]
+  have path : ViewStableSteps fenceArgs pc₀ fenceState obs := by
+    apply ViewStableSteps.emit (e := fenceEmission (.shmem .release)) (es := [])
+      (vs := [some (.of .nat 17)]) (τ := fenceState) (observed := obs.drop 2) rfl
+    · rfl'
+    · rfl
+    · intro ready h
+      injection h with h
+      subst ready
+      rfl'
+    apply ViewStableSteps.emit (e := fenceEmission .plain) (es := [])
+      (vs := [none]) (τ := fenceState) (observed := obs.drop 4) rfl
+    · rfl'
+    · rfl
+    · intro ready h
+      injection h with h
+      subst ready
+      rfl'
+    apply ViewStableSteps.finish rfl
+    rfl'
+  obtain ⟨dyn, trace, flatSteps, same⟩ := agentProgram_projectFlat_steps path
+    (cuts := 2) (flat := [.inr (fenceEmission (.shmem .release)), .inr (fenceEmission .plain)])
+    rfl (by rfl')
+  exact ⟨obs, trace, dyn, flatSteps, same, rfl⟩
+
+#print axioms twoFenceSteps
+
+private def flagFences (p : RegionName) : Body := triton {
+  libshmem_device.fence()
+  flag = tl.load(p, dtype=tl.uint64)
+  if flag == 1 {
+    membar(scope="cta")
+  } else {
+    libshmem_device.fence()
+  }
+}
+
+private noncomputable def flagState (word : Nat) : DistState :=
+  DistState.single ((default : BlockState).writeCell "flag" 0 (.of .nat word))
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1000000 in
+/-- Changing the loaded word after the first cut changes the event at the next cut. -/
+theorem changedViewChangesTail :
+    let rest := afterFence (flagFences "flag").start none
+    let events := fun n => (projectFlat fenceArgs 1 rest ((flagState n).view fenceArgs.agent)).map flatEvents
+    events 0 = some [.fence (.shmem .release)] ∧ events 1 = some [.fence .plain] := by
+  constructor <;> rfl'
+
+#print axioms changedViewChangesTail
+
 private def twoWords (p : RegionName) : Body := triton {
   token = dl.wait(p, 2, "gpu", "acquire", waitValue=3)
 }
