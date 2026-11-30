@@ -19,7 +19,8 @@ Part 2 is signed on 2026-11-27 (user decision 三 of 2026-11-25, recorded on
 under them (`AgentProgram.Step`, `AgentProgram.Steps`, `AgentProgram.ofBody`,
 `slice`). The same decision ratifies N1, N5, N5' and N6 as already frozen:
 `AccessValue`, `Emission`, `Next`, `AgentProgram` and `AgentProgram.NextLocal`
-lie under the signed `step_comm` (#47) and are frozen with it. It takes N7
+lie under the signed `step_comm` (#47) and are frozen with it;
+`AgentProgram.NextLocal` now lives in VeriTile.Dist.Judgment (#50). It takes N7
 (both `ofBody` and `ofCuts`) and N9 (`ofBody` a definition) as written, and
 makes `slice` a definition. `EventCut` and `AgentProgram.ofCuts` are decided
 by N7 but not frozen: no signed statement mentions them. The notes on N1 to
@@ -351,12 +352,6 @@ inductive AgentProgram.Steps {P : Type} (prog : AgentProgram P) :
       (h : prog.next p σ = .emitGroup e es k) (arity : vs.length = es.length + 1)
       (rest : prog.Steps (k vs) l) :
       prog.Steps p (.inl (prog.segment p) :: ((e :: es).map (fun x => .inr x.event) ++ l))
-
-/-- Signed (#47, via step_comm). Part 2. N6. The event, actor, payload and continuation are determined by the
-segment's declared reads and its local state. Required of launch programs. -/
-def AgentProgram.NextLocal {P : Type} (p : AgentProgram P) : Prop :=
-  ∀ pc σ τ, DistState.AgreesOn ((p.segment pc).reads σ) σ τ →
-    DistState.SameLocal (p.segment pc).agent σ τ → p.next pc σ = p.next pc τ
 
 /-- UNSIGNED. Part 2. N7, decided as written (2026-11-25); not frozen. A cut
 can compute its events from the state in which the preceding
