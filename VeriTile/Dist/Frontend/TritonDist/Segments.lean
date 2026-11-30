@@ -186,7 +186,15 @@ structure Body where
   inputs : List RegionName
   outputs : List RegionName
   nodes : List Node
-  wholeSimt : Bool := Bool.false
+
+/-- Whole-kernel SIMT elaboration starts with the internal lane-parameter cut. -/
+def Body.wholeSimt (body : Body) : Bool :=
+  match body.nodes with
+  | .site site :: _ =>
+    match site.call with
+    | .simtParam width => !width
+    | _ => Bool.false
+  | _ => Bool.false
 
 set_option maxHeartbeats 1600000 in
 /-- The registers an expression reads. Every constructor is listed, so a new
@@ -363,7 +371,7 @@ example : liftRoot ["x", "__triton_dist_lift"] = "__triton_dist_" := by rfl'
 The lifted registers are fresh for `k`'s registers (#758), as `freshPrefix`
 makes them for quotations. -/
 def Body.ofKernel (k : Kernel) : Body :=
-  ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1, Bool.false⟩
+  ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1⟩
 
 private abbrev TritonStmt := TSyntax `tritonStmt
 private abbrev TritonExpr := TSyntax `tritonExpr
@@ -901,13 +909,12 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
         $inner:tritonStmt* }) => some (index, size, inner)
     | _ => none
     else none
-  let (wholeSimt, normalized) ← liftMacroM do
+  let normalized ← liftMacroM do
     match region with
     | none =>
-      let normalized ← (threadZeroStatements stmts).mapM fun (stmt, threadZero) => do
+      (threadZeroStatements stmts).mapM fun (stmt, threadZero) => do
         let raw ← Inference.normalizeControlFlow stmt.raw
         return if threadZero then markThreadSignals raw else raw
-      return (Bool.false, normalized)
     | some (index, size, inner) =>
       let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
       let laneValue := scalar "lane"
@@ -915,7 +922,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       let lane ← `(tritonStmt| $index:ident = $laneValue:tritonExpr)
       let count ← `(tritonStmt| $size:ident = $countValue:tritonExpr)
       let inner ← inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
-      return (Bool.true, #[lane.raw, count.raw] ++ inner)
+      return #[lane.raw, count.raw] ++ inner
   let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
   let base ← try
     withoutErrToSorry <| elabTermAndSynthesize
@@ -940,8 +947,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   | .error msg => throwErrorAt stx "{msg}"
   -- Base atomics are numbered after the distributed sites.
   let cut := mkApp3 (mkConst ``cutNodes) (mkStrLit nameRoot) (mkNatLit state.nextId) (← nodeList nodes)
-  let simt := Lean.mkConst (if wholeSimt then ``Bool.true else ``Bool.false)
-  let result := mkApp4 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut]) simt
+  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
   ensureHasType expected result
 
 @[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
