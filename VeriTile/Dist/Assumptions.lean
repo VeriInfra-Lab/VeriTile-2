@@ -55,8 +55,8 @@ opaque grid_barrier_cooperative_sync : Prop
 /-- A10. Opaque pending the call-to-event interpretation of the v1 port. -/
 opaque deepep_v1_calls_read_by_main_rows : Prop
 
-/-- S3.1 N5′. Opaque until a front end produces a documented atomic update
-with an operand function and return value. -/
+/-- S3.1 N5′, narrowed by #82 (S3). Opaque: the reading of the pinned sources
+that its registry entry states remains trusted. -/
 opaque documented_atomic_update_lowering : Prop
 
 /-- A11. The `cta` scope of DeepEP v1's intranode TileScale port denotes one CUDA thread block. -/
@@ -152,13 +152,18 @@ def documented_atomic_update_lowering : TrustAssumption where
   name := `documented_atomic_update_lowering
   statement := Assumption.documented_atomic_update_lowering
   sourceOrRationale :=
-    "S3.1 N5′ (#43, #608). The function carried by `AccessValue.update` is trusted " ++
-    "only at the boundary that lowers " ++
-    "a documented source-level atomic to a distributed emission. A producer identifies its " ++
-    "primitive, pinned contract, operand function and return behaviour; a plain load, " ++
-    "computation and store never becomes one atomic event. Source-to-S2 producers exist " ++
-    "(#608), but no front end produces an `AccessValue.update` payload. " ++
-    "Discharged only by #82, the source-to-S3 bridge."
+    "S3.1 N5′, narrowed by #82 (S3: #696, PR #754). The front end proves that every " ++
+    "`AccessValue.update` payload is `AtomicOp.toValue op` with `op` in the closed " ++
+    "`AtomicOp` table, and that `AtomicOp.apply` agrees with the upstream `stepStmt` " ++
+    "atomic add on one lane. What remains trusted is a reading of the pinned sources: " ++
+    "(1) the `AtomicOp` table and `AtomicOp.apply` match the pinned documentation of each " ++
+    "source atomic they model (TR-CORE `v3.5.1` E-TR1 for `tl.atomic_add`, whose operand " ++
+    "is first cast to the pointer's element type as `semantic.py` line 1329 casts it, " ++
+    "E-TR2; TD-API/TD-LEC at `7908e4e` for `language_extra` `atomic_add`, with the " ++
+    "old-value return under A1(b)); and (2) the front end attaches the `SiteEvent.atomic` " ++
+    "tag only to those documented atomic forms, which holds by construction and per-form " ++
+    "regression tests, not by a theorem. A plain load, computation and store never " ++
+    "becomes one atomic event."
   affectedKernels := []
   assumptionClass := .translationCorrectness
 
