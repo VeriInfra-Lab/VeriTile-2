@@ -198,6 +198,18 @@ set_option maxHeartbeats 6000000 in
 example : firstGroup (realOperand ⟨"counter"⟩) (nat 5) = none := by
   rfl'
 
+-- A negative `int` operand of a `nat` element has no projection: clamping it
+-- to 0 would turn the decrement into an add of 0 (#791).
+private def negativeOperand (counter : Region .nat) : Body := triton {
+  r = dl.rank()
+  old = tl.atomic_add(counter + 0, $((-1 : Int)), sem="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (negativeOperand ⟨"counter"⟩) (nat 5) = none := by
+  rfl'
+
 -- Where the element-dtype add and upstream `Stmt.atomicAdd` agree: no cast at the element dtype.
 example (v : Nat) : AtomicOp.atElement .nat (nat v) = some (.add .nat v) :=
   (AtomicOp.atElement_self (nat v)).trans rfl

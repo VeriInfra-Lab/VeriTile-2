@@ -173,7 +173,7 @@ read on 2026-11-30 from the raw file at the `v3.5.1` commit.
 | TD-LEC | `TD:python/triton_dist/language/extra/cuda/language_extra.py` (names; two docstrings) |
 | TD-KCO | `TD:python/triton_dist/kernels/common_ops.py`, `TD:python/triton_dist/kernels/nvidia/common_ops.py` (names, bound routines and the atomic-support docstring at lines 155–157) |
 | TR-CORE | `TR:python/triton/language/core.py` (atomic docstrings, including `atomic_add`) |
-| TR-SEM | `TR:python/triton/language/semantic.py` (implementation, not documentation: `to_tensor` at lines 117–132, `atom_red_typechecking_impl` at lines 1311–1337, `atomic_add` at lines 1422–1429). Admitted for the element dtype of atomic adds only, by the user's decision of 2026-11-30 (#766); see E-TR2 |
+| TR-SEM | `TR:python/triton/language/semantic.py` (implementation, not documentation: `to_tensor` at lines 117–132, `atom_red_typechecking_impl` at lines 1311–1337, `atomic_add` at lines 1422–1429). Lines 1311–1337 and 1422–1429 are admitted for the element dtype of atomic adds only, by the user's decision of 2026-11-30 (#766); see E-TR2. Lines 117–132 (E-TR3) are pending user decision (decision file af) |
 | TR-API | `TR:docs/python-api/triton.language.rst`, which lists `atomic_add`; its page is generated from the docstring. Rendered for `main`: <https://triton-lang.org/main/python-api/generated/triton.language.atomic_add.html> |
 | TS-API | `TS:docs/distributed_api_reference.md` |
 | TS-COMM | `TS:tilelang/language/distributed/comm.py` (docstrings) |
@@ -694,13 +694,16 @@ are explicitly release-note evidence, not version-tagged API pages.
   to the pointer's element type:
   `val = self.cast(val, ptr.type.scalar.element_ty)`
   ([line 1329](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L1329)). The add and its returned value then have the
-  element type. Section 1 does not admit implementation code; this row is the
-  one exception, and only for the operand dtype of atomic adds (#766).
-- **E-TR3** (TR-SEM, implementation). `to_tensor` types a Python `int` in
+  element type. Section 1 does not admit implementation code; the user
+  admitted this row as an exception, only for the operand dtype of atomic adds
+  (#766). E-TR3 is a further exception that is pending user decision.
+- **E-TR3** (TR-SEM, implementation; **pending user decision**, decision
+  file af). `to_tensor` types a Python `int` in
   `[-2**31, 2**31)` as `tl.int32` ([lines 117–132](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L117-L132)). The
   front end reads a bare integer literal operand of an atomic add this way
-  (#766). The decision of 2026-11-30 names E-TR2 only; whether the admission
-  also covers this row is open.
+  (#766). The decision of 2026-11-30 admits E-TR2 only. Until the user
+  decides, this row is not admitted under section 1; if the user rejects it,
+  the row and the literal typing that rests on it are removed.
 
 ## 5. Tables
 
@@ -1606,9 +1609,11 @@ scoped `tl.atomic_add`, the S3 add is at the pointer's element dtype: the
 composed elaborator records that dtype at each atomic add site, and
 `castAddend` casts the operand to it before `AtomicOp.ofCell` builds the
 operation (E-TR2). A bare integer literal operand is `int` first, as
-`to_tensor` types it (E-TR3). The casts are those of `evalOp`; a float operand
+`to_tensor` types it (E-TR3, pending user decision). The casts are those of `evalOp`; a float operand
 of an integer element has no cast and the atomic has no projection, as
-`evalOp` has none for `floatToInt`/`floatToNat`. This **deviates** from
+`evalOp` has none for `floatToInt`/`floatToNat`. A negative `int` operand of a
+`nat` element has no projection either, rather than `castIntToNat`'s clamp to
+0 (#791). This **deviates** from
 upstream `Stmt.atomicAdd`, which adds at the operand's dtype. The two agree
 when the operand already has the element dtype:
 `AtomicOp.atElement_self` proves that the operation is then `AtomicOp.ofCell`

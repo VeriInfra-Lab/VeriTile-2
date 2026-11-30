@@ -906,12 +906,14 @@ private def floatDType? : TileDType → Option FloatDType
 as pinned Triton `v3.5.1` casts it (`semantic.py` line 1329). The casts are
 those `evalOp` gives (`castNatToInt`, `castIntToNat`, `natToReal`/`intToReal`
 and `castFloat`). A float operand of an integer element has no cast, as
-`evalOp` has none for `floatToInt`/`floatToNat`. -/
+`evalOp` has none for `floatToInt`/`floatToNat`. A negative `int` operand of a
+`nat` element has none either: `castIntToNat` would clamp it to 0, where Triton
+adds it (#791). -/
 def castAddend (element : TileDType) (operand : MemCell) : Option MemCell :=
   if operand.1 = element then some operand else
   match operand, element, floatDType? element with
   | ⟨.nat, n⟩, .int, _ => some (.of .int (Int.ofNat n))
-  | ⟨.int, i⟩, .nat, _ => some (.of .nat i.toNat)
+  | ⟨.int, i⟩, .nat, _ => if i < 0 then none else some (.of .nat i.toNat)
   | ⟨.nat, n⟩, _, some dst => some ⟨_, dst.ofWithBot (some (n : ℝ))⟩
   | ⟨.int, i⟩, _, some dst => some ⟨_, dst.ofWithBot (some (i : ℝ))⟩
   | ⟨.real, v⟩, _, some dst => some ⟨_, FloatDType.cast .real dst v⟩
@@ -1510,7 +1512,7 @@ private theorem lowerSite_returned {args pc state site k work}
         cases plan with
         | scalar | accesses =>
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
-          cases h; rfl
+          cases h <;> first | rfl | (unfold seedInactive; split <;> rfl)
         | unspecified | barrier => cases h
         | step events => cases events <;> cases h <;> rfl
 
