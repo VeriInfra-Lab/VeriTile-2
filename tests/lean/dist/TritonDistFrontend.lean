@@ -401,7 +401,8 @@ theorem twoFenceSteps :
       rfl'
     apply ViewStableSteps.finish rfl
     rfl'
-  obtain ⟨dyn, trace, flatSteps, same⟩ := agentProgram_projectFlat_steps path
+  have dyn := path.framed.steps
+  obtain ⟨trace, flatSteps, same⟩ := agentProgram_projectFlat_steps path.framed
     (cuts := 2) (flat := [.inr (fenceEmission (.shmem .release)), .inr (fenceEmission .plain)])
     rfl (by rfl')
   exact ⟨obs, trace, dyn, flatSteps, same, rfl⟩
@@ -430,7 +431,107 @@ theorem changedViewChangesTail :
     events 0 = some [.fence (.shmem .release)] ∧ events 1 = some [.fence .plain] := by
   constructor <;> rfl'
 
+/-- The old flat tail cannot be reused when another write changes the actual
+flag from 0 to 1. A fresh projection selects the other fence. -/
+theorem changedViewHasNoFrame :
+    let pc := afterFence (flagFences "flag").start none
+    ¬ SuffixFrame fenceArgs pc ((flagState 0).view fenceArgs.agent) ((flagState 1).view fenceArgs.agent) := by
+  dsimp only
+  intro frame
+  obtain ⟨old,fresh⟩ := changedViewChangesTail
+  dsimp only at old fresh
+  obtain ⟨flat,run,events⟩ := Option.map_eq_some_iff.mp old
+  have replay := projectFlat_frame frame run
+  rw [replay] at fresh
+  simp only [Option.map_some,Option.some.injEq] at fresh
+  rw [events] at fresh
+  cases fresh
+
+#print axioms changedViewHasNoFrame
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 3000000 in
+/-- A write to the flag changes the second fence, but the first SHMEM fence and
+the preceding segment remain a common prefix of the two signed traces. -/
+theorem firstFenceBeforeChangedFlag :
+    let pc := (flagFences "flag").start
+    let σ := flagState 0
+    let seen : List (DistState × (Segment ⊕ Event)) :=
+      [(σ, .inl ((agentProgram fenceArgs).segment pc)), (σ, .inr (.fence (.shmem .release)))]
+    ∃ flat later before after, projectFlat fenceArgs 2 pc (σ.view fenceArgs.agent) = some flat ∧
+      (agentProgram fenceArgs).Steps pc (seen.map Prod.snd ++ later) ∧
+      (AgentProgram.ofBody fenceArgs.agent).Steps flat (before ++ after) ∧
+      List.Forall₂ AgreesAt seen before := by
+  dsimp only
+  let pc := (flagFences "flag").start
+  let σ := flagState 0
+  let τ := flagState 1
+  let seen : List (DistState × (Segment ⊕ Event)) :=
+    [(σ, .inl ((agentProgram fenceArgs).segment pc)), (σ, .inr (.fence (.shmem .release)))]
+  have h : ∃ later, UntilUnstable fenceArgs pc σ seen later := by
+    eapply Exists.intro
+    eapply UntilUnstable.stop (τ := τ) (e := fenceEmission (.shmem .release)) (es := [])
+      (vs := [none]) (ranks := rfl) (arity := rfl)
+    · rfl'
+    · rfl'
+    · rfl'
+    · exact changedViewHasNoFrame
+    · eapply CursorStepsAt.emit (e := fenceEmission .plain) (es := []) (vs := [none]) (arity := rfl)
+      · rfl'
+      · apply AgentProgram.Steps.finish (σ := τ)
+        rfl'
+  obtain ⟨later, boundary⟩ := h
+  have existsFlat : (projectFlat fenceArgs 2 pc (σ.view fenceArgs.agent)).isSome := by rfl'
+  obtain ⟨flat,projection⟩ := Option.isSome_iff_exists.mp existsFlat
+  obtain ⟨before,after,issues,same⟩ := agentProgram_projectFlat_untilUnstable boundary rfl projection
+  exact ⟨flat,later,before,after,projection,boundary.steps,issues,same⟩
+#print axioms firstFenceBeforeChangedFlag
+
 #print axioms changedViewChangesTail
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1200000 in
+/-- The next real step after a flag update is recovered by re-projecting at
+the new state. The old view selected a release fence, while this actual
+flat step issues the plain fence. -/
+theorem reprojectChangedFlagStep :
+    let pc := afterFence (flagFences "flag").start none
+    let σ := flagState 1
+    ∃ flat final next, projectFlat fenceArgs 1 pc (σ.view fenceArgs.agent) = some flat ∧
+      flatEvents flat = [.fence .plain] ∧
+      (AgentProgram.ofBody fenceArgs.agent).Step flat σ final next ∧
+      sameIssue ((agentProgram fenceArgs).next pc σ) next := by
+  dsimp only
+  let first := (flagFences "flag").start
+  let s := (flagState 0).view fenceArgs.agent
+  let ready := (first.prepare fenceArgs s).get (by rfl')
+  let pair := ready.next.get (by rfl')
+  have hp : first.prepare fenceArgs s = some ready := by rfl'
+  have hn : ready.next = some pair := by rfl'
+  let pc := afterFence first none
+  let σ := flagState 1
+  obtain ⟨_,fresh⟩ := changedViewChangesTail
+  obtain ⟨flat,projection,events⟩ := Option.map_eq_some_iff.mp fresh
+  have cutPC : pair.2.resume pair.1 [none] = pc := by rfl'
+  have projected : projectFlat fenceArgs 1 (pair.2.resume pair.1 [none]) (σ.view fenceArgs.agent) =
+      some flat := by rw [cutPC]; exact projection
+  have runs : (((agentProgram fenceArgs).segment pc).run σ).isSome := by
+    let view := σ.block 0 [5]
+    have has : (pc.prepare fenceArgs view).isSome := by rfl'
+    obtain ⟨cut, ok⟩ := Option.isSome_iff_exists.mp has
+    have exec := pc.prepare_code_runs ok (show pc.enter view = some view by rfl')
+    change ((pc.prepare fenceArgs view).bind (fun r =>
+      (stepStmts r.evaluated.code view).map (σ.setBlock 0 [5]))).isSome
+    rw [ok]
+    simp only [Option.bind_some,exec,Option.map_some,Option.isSome_some]
+  obtain ⟨final,run⟩ := Option.isSome_iff_exists.mp runs
+  have dynamic : (agentProgram fenceArgs).Step (pair.2.resume pair.1 [none]) σ final
+      ((agentProgram fenceArgs).next pc σ) := by rw [cutPC]; exact ⟨run,rfl⟩
+  obtain ⟨next,step,same⟩ := projectFlat_reproject_step hp hn (by rfl') (by rfl) projected dynamic
+  exact ⟨flat,final,next,projection,events,step,same⟩
+
+#print axioms reprojectChangedFlagStep
+
 
 private def twoWords (p : RegionName) : Body := triton {
   token = dl.wait(p, 2, "gpu", "acquire", waitValue=3)
@@ -655,5 +756,272 @@ theorem plainProjectionRejectsAtomic : (projectPlain atomicKernel).isNone = Bool
 #print axioms enclosingWaitLink
 #print axioms basePortMetadata
 
+namespace ByteResolverWitness
+def body (dst src : Region .nat) : Body := triton {
+  libshmem_device.putmem_nbi_block(dst, src, 1, 1)
+}
+private noncomputable def cfg : LaunchArgs :=
+  { agent := .cta ⟨0, [0]⟩, numRanks := 2, symmetric := fun _ => Bool.true
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true
+    collectiveReady := fun _ => Bool.true
+    byteRange := fun s addr _ count =>
+      let d := s.readMemValue .nat "sentinel" 0
+      some ((List.range count).map fun i => { addr with offset := addr.offset + i + d }) }
+private def mem (n : Nat) : BlockState := (default : BlockState).writeCell "sentinel" 0 (.of .nat n)
+private def pc := (body ⟨"dst"⟩ ⟨"src"⟩).start
+private noncomputable def srcOffsets (n : Nat) : Option (List (List Nat)) :=
+  (projectFlat cfg 1 pc (mem n)).map fun code =>
+    code.filterMap fun x => match x with
+      | .inr ⟨_, .initiate t, _⟩ => some (t.src.map (·.offset))
+      | _ => none
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+theorem witness : srcOffsets 0 = some [[0]] ∧ srcOffsets 1 = some [[1]] := by
+  constructor <;> rfl'
+private noncomputable def prefixFoot (n : Nat) : Set BlockCell :=
+  match pc.prepare cfg (mem n) with
+  | none => Set.univ
+  | some cut => (stmtsFoot cut.evaluated.code (mem n)).1
+private def code : List Stmt :=
+  [.assign .ptr [] "__triton_dist_site0_arg0" (.ptrAdd .nil (.ptrBase (⟨"dst"⟩ : Region .nat)) (.constNat 0)),
+   .assign .ptr [] "__triton_dist_site0_arg1" (.ptrAdd .nil (.ptrBase (⟨"src"⟩ : Region .nat)) (.constNat 0)),
+   .assign .nat [] "__triton_dist_site0_arg2" (.constNat 1),
+   .assign .nat [] "__triton_dist_site0_arg3" (.constNat 1)]
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 8000000 in
+theorem emptyReads : prefixFoot 0 = ∅ := by
+  have h : prefixFoot 0 = (stmtsFoot code (mem 0)).1 := by rfl'
+  rw [h]
+  simp [code, stmtsFoot, stmtFoot, opReads, Foot.seq, stepStmt, evalOp]
+theorem agrees : BlockAgree (prefixFoot 0) (mem 0) (mem 1) := by
+  rw [emptyReads]
+  exact ⟨fun _ _ h => False.elim h, rfl, rfl, rfl, rfl⟩
+/-- The resolver consults the sentinel, which no ordinary statement reads. -/
+theorem noEmptyResolver : ¬ cfg.ByteRangeRespects (prefixFoot 0) := by
+  intro invariant
+  let addr : Addr := ⟨.global 0,"src",0⟩
+  have bad := invariant agrees addr none 1
+  have bad' := congrArg (fun result => result.map (List.map (·.offset))) bad
+  change some [0] = some [1] at bad'
+  cases bad'
+
+#print axioms noEmptyResolver
+#print axioms agrees
+#print axioms emptyReads
+#print axioms witness
+end ByteResolverWitness
+
 end
 end VeriTile.Tests.TritonDistFrontend
+
+open VeriTile.Triton VeriTile.Triton.DSL VeriTile.Dist
+open VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+namespace VeriTile.Tests.IrrelevantWrite
+
+private def launch (pid : Nat) : LaunchArgs :=
+  { agent := .cta ⟨0,[pid]⟩, numRanks := 1, symmetric := fun _ => Bool.true,
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+private def reader (flag : RegionName) : Body := triton {
+  libshmem_device.fence()
+  flagValue = tl.load(flag, dtype=tl.uint64)
+  if flagValue == 1 {
+    membar(scope="cta")
+  } else {
+    libshmem_device.fence()
+  }
+}
+private def store : Stmt := .store .nat [] (.region ⟨"spare"⟩ (.constNat 0)) (.constNat 7) .none
+private def writer : Body := ⟨[], ["spare"], [.code [store]]⟩
+private def block (word : Nat) : BlockState :=
+  ((default : BlockState).writeCell "flag" 0 (.of .nat word)).writeCell "spare" 0 (.of .nat 0)
+private noncomputable def before (word : Nat) : DistState := DistState.single (block word)
+private noncomputable def otherSegment := (agentProgram (launch 1)).segment writer.start
+private noncomputable def after (word : Nat) : DistState :=
+  let σ := before word
+  σ.setBlock 0 [1] ((σ.block 0 [1]).writeMemTyped .nat "spare" 0 7)
+private noncomputable def afterFirst (word : Nat) : Cursor :=
+  let pc := (reader "flag").start
+  match (agentProgram (launch 0)).next pc (before word) with
+  | .emitGroup _ _ k => k [none]
+  | .finish => pc
+private noncomputable def nextEvents (word : Nat) (s : DistState) : Option (List Event) :=
+  (projectFlat (launch 0) 1 (afterFirst word) (s.view (launch 0).agent)).map
+    (·.filterMap fun x => x.getRight?.map (·.event))
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 3000000
+private theorem scalarStore (s : BlockState) :
+    stepStmts [store] s = some (s.writeMemTyped .nat "spare" 0 7) := by
+  simp [store, stepStmts, stepStmt]
+  rfl
+
+theorem interleavedWrite (word : Nat) :
+    otherSegment.run (before word) = some (after word) ∧
+    ((before word).view (launch 0).agent).mem "spare" 0 = .of .nat 0 ∧
+    ((after word).view (launch 0).agent).mem "spare" 0 = .of .nat 7 ∧
+    ((after word).view (launch 0).agent).mem "flag" 0 = .of .nat word := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · let s := (before word).block 0 [1]
+    have summary : (writer.start.prepare (launch 1) s).map (·.evaluated.code) = some [store] := by rfl'
+    change ((writer.start.prepare (launch 1) s).bind fun cut =>
+      (stepStmts cut.evaluated.code s).map ((before word).setBlock 0 [1])) = _
+    cases h : writer.start.prepare (launch 1) s with
+    | none => simp [h] at summary
+    | some cut =>
+      have code : cut.evaluated.code = [store] := by simpa [h] using summary
+      simp [code, scalarStore, after, s]
+  all_goals rfl'
+
+private def watched : Set BlockCell := {((⟨"flag"⟩ : RegionName), 0)}
+
+private theorem changedButAgrees (word : Nat) :
+    (before word).view (launch 0).agent ≠ (after word).view (launch 0).agent ∧
+    BlockAgree watched ((before word).view (launch 0).agent) ((after word).view (launch 0).agent) := by
+  constructor
+  · intro h
+    have bad := congrArg (fun s : BlockState => s.mem "spare" 0) h
+    change MemCell.of .nat 0 = MemCell.of .nat 7 at bad
+    cases bad
+  · refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · intro r o h
+      change (r,o) = ((⟨"flag"⟩ : RegionName), 0) at h
+      cases h
+      rfl'
+    all_goals rfl'
+
+theorem differentViewSameSuffix :
+    nextEvents 1 (before 1) = some [.fence .plain] ∧
+    nextEvents 1 (after 1) = some [.fence .plain] ∧
+    nextEvents 0 (after 0) = some [.fence (.shmem .release)] := by
+  refine ⟨?_, ?_, ?_⟩ <;> rfl'
+
+private def cfg := launch 0
+private noncomputable def originalView := (before 1).view cfg.agent
+private noncomputable def readCursor := afterFirst 1
+private noncomputable def selectedCut :=
+  (readCursor.prepare cfg originalView).get (by rfl')
+private noncomputable def lastCursor :=
+  (selectedCut.next.get (by rfl')).2
+private noncomputable def lastCut :=
+  (lastCursor.prepare cfg selectedCut.evaluated.state).get (by rfl')
+private def loadCode : List Stmt :=
+  [.assign .nat [] "flagValue" (.load .nat (.region ⟨"flag"⟩ (.constNat 0)) .none),
+   .assign .bool [] "__triton_dist_control_2_condition" (.eq .nat .nil (.ref .nat [] "flagValue") (.constNat 1))]
+
+private theorem onlyFlag : (stmtsFoot loadCode originalView).1 ⊆ watched := by
+  simp [loadCode, stmtsFoot, stmtFoot, Foot.seq, opReads, accessCells, watched, stepStmt]
+  rintro r off _ _ hr ho
+  exact ⟨hr, ho⟩
+
+set_option maxHeartbeats 220000 in
+private theorem suffixReads (n : Nat) : ProjectionReads cfg watched n readCursor originalView := by
+  have hp : readCursor.prepare cfg originalView = some selectedCut := by
+    unfold selectedCut
+    exact (Option.some_get (x := readCursor.prepare cfg originalView) (by rfl')).symm
+  have code : selectedCut.evaluated.code = loadCode := by rfl'
+  have read : CutReads watched readCursor originalView selectedCut := by
+    intro entered eh
+    have he : readCursor.enter originalView = some originalView := by rfl'
+    rw [he] at eh
+    rw [← Option.some.inj eh, code]
+    exact onlyFlag
+  cases n with
+  | zero =>
+    intro cut eqCut
+    rw [hp] at eqCut
+    rw [← Option.some.inj eqCut]
+    exact read
+  | succ n =>
+    intro cut eqCut
+    rw [hp] at eqCut
+    rw [← Option.some.inj eqCut]
+    refine ⟨read, ?_⟩
+    intro g rest hn _ _
+    have endpos : rest = lastCursor := by
+      have pick : selectedCut.next.map Prod.snd = some lastCursor := by rfl'
+      rw [hn] at pick
+      exact Option.some.inj pick
+    subst rest
+    have pend : lastCursor.prepare cfg selectedCut.evaluated.state = some lastCut := by
+      unfold lastCut
+      exact (Option.some_get (x := lastCursor.prepare cfg selectedCut.evaluated.state) (by rfl')).symm
+    have terminal : CutReads watched lastCursor selectedCut.evaluated.state lastCut := by
+      intro entered _
+      have empty : lastCut.evaluated.code = [] := by rfl'
+      simp [empty, stmtsFoot]
+    cases n with
+    | zero =>
+      intro c h; rw [pend] at h; rw [← Option.some.inj h]; exact terminal
+    | succ n =>
+      intro c h; rw [pend] at h; rw [← Option.some.inj h]
+      refine ⟨terminal, ?_⟩
+      intro g t nxt
+      have doneCut : lastCut.next = none := by rfl'
+      rw [doneCut] at nxt
+      cases nxt
+
+private def srcEmit (m : Mode) : Emission := ⟨cfg.agent, .fence m, .noValue⟩
+private noncomputable def frameCut := (readCursor.prepare cfg ((after 1).view cfg.agent)).get (by rfl')
+private noncomputable def finalState :=
+  (after 1).setBlock 0 [0] frameCut.evaluated.state
+
+private noncomputable def secondK : List (Option MemCell) → Cursor :=
+  match (agentProgram cfg).next readCursor (after 1) with
+  | .emitGroup _ _ k => k
+  | .finish => fun _ => readCursor
+
+set_option maxHeartbeats 400000 in
+/-- The writer segment actually changes the reader's view across the first fence.
+The reader finishes, and the old projection supplies its flat trace on the new view. -/
+theorem irrelevantWriteSteps :
+    otherSegment.run (before 1) = some (after 1) ∧
+    (before 1).view cfg.agent ≠ (after 1).view cfg.agent ∧
+    ∃ observed trace, FramedSteps cfg (reader "flag").start (before 1) observed ∧
+      (AgentProgram.ofBody cfg.agent).Steps
+        ([Sum.inr (srcEmit (.shmem .release))] ++ loadCode.map Sum.inl ++ [.inr (srcEmit .plain)]) trace ∧
+      List.Forall₂ AgreesAt observed trace := by
+  refine ⟨(interleavedWrite 1).1, (changedButAgrees 1).1, ?_⟩
+  have run : ∃ obs, FramedSteps cfg (reader "flag").start (before 1) obs := by
+    let finalPc := secondK [none]
+    let prog := agentProgram cfg
+    let obs : List (DistState × (Segment ⊕ Event)) :=
+      [(before 1, .inl (prog.segment (reader "flag").start)), (before 1, .inr (.fence (.shmem .release))),
+       (after 1, .inl (prog.segment readCursor)), (after 1, .inr (.fence .plain)),
+       (finalState, .inl (prog.segment finalPc))]
+    refine ⟨obs, ?_⟩
+    apply FramedSteps.emit (e := srcEmit (.shmem .release)) (es := []) (vs := [none]) (τ := after 1) (observed := obs.drop 2) rfl
+    · rfl'
+    · rfl
+    · intro ready group rest obtained nxt
+      injection obtained with obtained
+      subst ready
+      injection nxt with pairEq
+      cases pairEq
+      exact ⟨watched, cfg.byteRangeRespects_of_static _ (fun _ => rfl) watched,
+        (changedButAgrees 1).2, suffixReads⟩
+    apply FramedSteps.emit (k := secondK) (e := srcEmit .plain) (es := []) (vs := [none]) (τ := finalState) (observed := obs.drop 4) rfl
+    · rfl'
+    · rfl
+    · intro ready group rest obtained _
+      change readCursor.prepare cfg ((after 1).view cfg.agent) = some ready at obtained
+      have selected : readCursor.prepare cfg ((after 1).view cfg.agent) = some frameCut := by
+        unfold frameCut
+        exact (Option.some_get (x := readCursor.prepare cfg ((after 1).view cfg.agent)) (by rfl')).symm
+      rw [selected] at obtained
+      cases obtained
+      have eqv : finalState.view cfg.agent = frameCut.evaluated.state := by
+        change ((after 1).setBlock 0 [0] frameCut.evaluated.state).block 0 [0] = _
+        rw [DistState.block_setBlock]
+        rfl'
+      rw [eqv]
+      exact SuffixFrame.refl _ _ _
+    exact FramedSteps.finish (args := cfg) (pc := finalPc) (σ := finalState) rfl (by rfl')
+  obtain ⟨obs,path⟩ := run
+  obtain ⟨trace, flat, same⟩ := agentProgram_projectFlat_steps path (cuts := 2)
+    (flat := [Sum.inr (srcEmit (.shmem .release))] ++ loadCode.map Sum.inl ++ [.inr (srcEmit .plain)])
+    rfl (by rfl')
+  exact ⟨obs,trace,path,flat,same⟩
+
+#print axioms irrelevantWriteSteps
+end VeriTile.Tests.IrrelevantWrite

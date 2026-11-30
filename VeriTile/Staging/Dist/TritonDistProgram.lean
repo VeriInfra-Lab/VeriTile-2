@@ -288,6 +288,133 @@ theorem projectFlat_of_normalized_view {args : LaunchArgs} {c : Cta} {state : Bl
   rw [projectFlat_view hc]
   simp [projectFlat, projectFlatSites, hc, hv]
 
+/-- A cut starts reading its statement footprint after installing the returned register. -/
+def CutReads (Q : Set BlockCell) (pc : Cursor) (s : BlockState) (cut : CutResult) : Prop :=
+  ∀ entered, pc.enter s = some entered → (stmtsFoot cut.evaluated.code entered).1 ⊆ Q
+
+/-- Read support of the actual remaining path. Failing, terminal and
+non-flat cuts have no further flat suffix. -/
+def ProjectionReads (args : LaunchArgs) (Q : Set BlockCell) : Nat → Cursor → BlockState → Prop
+  | 0, pc, s => ∀ cut, pc.prepare args s = some cut → CutReads Q pc s cut
+  | n+1, pc, s => ∀ cut, pc.prepare args s = some cut → CutReads Q pc s cut ∧
+      ∀ g rest, cut.next = some (g,rest) → g.tail = [] → g.readLane = none →
+        ProjectionReads args Q n rest cut.evaluated.state
+
+theorem ProjectionReads.univ (args : LaunchArgs) (n : Nat) (pc : Cursor) (s : BlockState) :
+    ProjectionReads args Set.univ n pc s := by
+  induction n generalizing pc s with
+  | zero => exact fun _ _ _ _ => Set.subset_univ _
+  | succ n ih => exact fun _ _ => ⟨fun _ _ => Set.subset_univ _, fun _ _ _ _ _ => ih _ _⟩
+
+private theorem projectFlatGo_frame {args : LaunchArgs} {Q : Set BlockCell}
+    (resolver : args.ByteRangeRespects Q) (n : Nat) (pc : Cursor) (s t : BlockState)
+    (agree : BlockAgree Q s t) (read : ProjectionReads args Q n pc s)
+    {flat} (run : projectFlatGo args n pc s = some flat) :
+    projectFlatGo args n pc t = some flat := by
+  cases hp : pc.prepare args s with
+  | none => cases n <;> simp [projectFlatGo,hp] at run
+  | some cut =>
+    have entered : ∃ v, pc.enter s = some v := by
+      unfold Cursor.prepare at hp
+      obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp hp
+      obtain ⟨v,hv,_⟩ := Option.bind_eq_some_iff.mp h
+      exact ⟨v,hv⟩
+    obtain ⟨v,hv⟩ := entered
+    cases n with
+    | zero =>
+      obtain ⟨other,otherRun,nextEq,codeEq,_⟩ :=
+        pc.prepare_frame resolver hp hv agree (read _ hp v hv)
+      simpa [projectFlatGo,otherRun,nextEq,codeEq] using
+        (show (do guard cut.next.isNone; pure (cut.evaluated.code.map Sum.inl)) = some flat from
+          by simpa [projectFlatGo,hp] using run)
+    | succ n =>
+      obtain ⟨covers,nextReads⟩ := read _ hp
+      obtain ⟨other,otherRun,nextEq,codeEq,after⟩ :=
+        pc.prepare_frame resolver hp hv agree (covers v hv)
+      cases hn : cut.next with
+      | none => simpa [projectFlatGo,otherRun,nextEq,hn,codeEq] using
+          (show cut.evaluated.code.map Sum.inl = flat from by simpa [projectFlatGo,hp,hn] using run)
+      | some pair =>
+        rcases pair with ⟨g,rest⟩
+        cases ht : g.tail with
+        | cons => simp [projectFlatGo,hp,hn,ht] at run
+        | nil =>
+          cases hr : g.readLane with
+          | some => simp [projectFlatGo,hp,hn,ht,hr] at run
+          | none =>
+            cases hs : projectFlatGo args n rest cut.evaluated.state with
+            | none => simp [projectFlatGo,hp,hn,ht,hr,hs] at run
+            | some suffix =>
+              have more := nextReads g rest hn ht hr
+              have replay := projectFlatGo_frame resolver n rest _ _ after more hs
+              simpa [projectFlatGo,otherRun,nextEq,hn,ht,hr,codeEq,replay] using
+                (show cut.evaluated.code.map Sum.inl ++ Sum.inr g.head :: suffix = flat from
+                  by simpa [projectFlatGo,hp,hn,ht,hr,hs] using run)
+termination_by n
+
+/-- Every statement read on the remaining path and every layout callback
+read is in a common frame. The observed block states can differ elsewhere. -/
+def SuffixFrame (args : LaunchArgs) (pc : Cursor) (s t : BlockState) : Prop :=
+  ∃ Q, args.ByteRangeRespects Q ∧ BlockAgree Q s t ∧ ∀ n, ProjectionReads args Q n pc s
+
+theorem SuffixFrame.refl (args : LaunchArgs) (pc : Cursor) (s : BlockState) :
+    SuffixFrame args pc s s :=
+  ⟨Set.univ, args.byteRangeRespects_univ, ⟨fun _ _ _ => rfl,rfl,rfl,rfl,rfl⟩,
+    fun n => ProjectionReads.univ args n pc s⟩
+
+/-- Reusing an actually successful projection at another CTA view requires
+only its finite read support, including the resolver. -/
+theorem projectFlat_frame {args : LaunchArgs} {pc : Cursor} {σ τ : DistState}
+    {n : Nat} {flat : List (Stmt ⊕ Emission)}
+    (frame : SuffixFrame args pc (σ.view args.agent) (τ.view args.agent))
+    (projected : projectFlat args n pc (σ.view args.agent) = some flat) :
+    projectFlat args n pc (τ.view args.agent) = some flat := by
+  cases hc : args.agent.cta? with
+  | none => simp [projectFlat, projectFlatSites, hc] at projected
+  | some c =>
+    rw [projectFlat_view hc] at projected ⊢
+    obtain ⟨Q,resolver,agree,reads⟩ := frame
+    cases run : projectFlatGo args n pc (σ.view args.agent) with
+    | none => simp [run] at projected
+    | some result =>
+      have next := projectFlatGo_frame resolver n pc _ _ agree (reads n) run
+      simpa only [next] using (show (some result).map _ = some flat from
+        by simpa only [run] using projected)
+
+/-- With support for each starting view, projections agree as Options, even
+when neither view admits a complete flat projection. The one-way successful
+form above suffices at an already projected continuation. -/
+theorem projectFlat_eq_of_frames {args : LaunchArgs} {pc : Cursor} {σ τ : DistState}
+    (n : Nat) (forward : SuffixFrame args pc (σ.view args.agent) (τ.view args.agent))
+    (backward : SuffixFrame args pc (τ.view args.agent) (σ.view args.agent)) :
+    projectFlat args n pc (σ.view args.agent) = projectFlat args n pc (τ.view args.agent) := by
+  cases left : projectFlat args n pc (σ.view args.agent) with
+  | some flat => exact (projectFlat_frame forward left).symm
+  | none =>
+    cases right : projectFlat args n pc (τ.view args.agent) with
+    | none => rfl
+    | some flat =>
+      have contradiction := projectFlat_frame backward right
+      rw [left] at contradiction
+      cases contradiction
+
+/-- After an event or another agent's write changes a word read by the
+continuation, re-project at that actual next view. Even without a frame
+from the previous view, one real resumed cursor step is then reproduced by
+the fresh flat body with exactly the same issue. -/
+theorem projectFlat_reproject_step {args : LaunchArgs} {pc rest : Cursor}
+    {original : BlockState} {ready : CutResult} {g : SiteGroup} {vs : List (Option MemCell)}
+    {τ τ' : DistState} {flat : List (Stmt ⊕ Emission)} {next : Next Cursor}
+    {n : Nat} (first : pc.prepare args original = some ready)
+    (cut : ready.next = some (g,rest)) (noRead : g.readLane = none)
+    (ranks : τ.numRanks = args.numRanks)
+    (fresh : projectFlat args n (rest.resume g vs) (τ.view args.agent) = some flat)
+    (step : (agentProgram args).Step (rest.resume g vs) τ τ' next) :
+    ∃ other, (AgentProgram.ofBody args.agent).Step flat τ τ' other ∧ sameIssue next other := by
+  apply agentProgram_projectFlat_step ranks _ fresh step
+  rw [Cursor.resume_flat noRead]
+  exact Cursor.prepare_rest_returned_none first cut
+
 /-- Relate the actual flat tail and the actual resumed cursor at the next cut.
 The input views of both states already carry the CTA's program IDs. -/
 theorem projectFlat_continuation {args : LaunchArgs} {cuts : Nat} {pc rest : Cursor}
@@ -295,7 +422,7 @@ theorem projectFlat_continuation {args : LaunchArgs} {cuts : Nat} {pc rest : Cur
     (hf : projectFlat args cuts pc (σ.view args.agent) = some flat)
     (hp : pc.prepare args (σ.view args.agent) = some ready)
     (hn : ready.next = some (group, rest))
-    (hv : τ.view args.agent = ready.evaluated.state) :
+    (frame : SuffixFrame args rest ready.evaluated.state (τ.view args.agent)) :
     ∃ n suffix, cuts = n + 1 ∧ group.tail = [] ∧ group.readLane = none ∧
       flat = ready.evaluated.code.map Sum.inl ++ .inr (group.head.emission args.agent) :: suffix ∧
       rest.returned = none ∧ ∀ vs, rest.resume group vs = rest ∧
@@ -319,7 +446,9 @@ theorem projectFlat_continuation {args : LaunchArgs} {cuts : Nat} {pc rest : Cur
             refine ⟨n, suffix.map (Sum.map id (SiteEvent.emission args.agent)), rfl, rfl, rfl, ?_,
               Cursor.prepare_rest_returned_none hp hn, fun vs => ⟨Cursor.resume_flat hr vs, ?_⟩⟩
             · simpa [projectFlatGo, hp, hn, ht, hr, hs, List.map_map, Function.comp_def] using hf.symm
-            · rw [Cursor.resume_flat hr, projectFlat_view hc, hv, hs]; rfl
+            · obtain ⟨Q,resolver,agrees,reads⟩ := frame
+              have replay := projectFlatGo_frame resolver n rest _ _ agrees (reads n) hs
+              rw [Cursor.resume_flat hr, projectFlat_view hc, replay]; rfl
 
 /-- Witness the states chosen by the signed Steps constructors. After an
 issue the next chosen state must agree with the evaluated prefix on the issuing
@@ -338,6 +467,39 @@ inductive ViewStableSteps (args : LaunchArgs) :
       ViewStableSteps args pc σ ((σ, .inl ((agentProgram args).segment pc)) ::
         ((e :: es).map (fun x => (σ, .inr x.event)) ++ observed))
 
+/-- Each interleaving can modify cells outside the actual suffix frame.
+State-independent resolvers contribute no additional memory reads. -/
+inductive FramedSteps (args : LaunchArgs) :
+    Cursor → DistState → List (DistState × (Segment ⊕ Event)) → Prop where
+  | finish {pc σ} (ranks : σ.numRanks = args.numRanks)
+      (issue : (agentProgram args).next pc σ = .finish) :
+      FramedSteps args pc σ [(σ, .inl ((agentProgram args).segment pc))]
+  | emit {pc σ τ e es k vs observed} (ranks : σ.numRanks = args.numRanks)
+      (issue : (agentProgram args).next pc σ = .emitGroup e es k)
+      (arity : vs.length = es.length + 1)
+      (frame : ∀ ready group rest, pc.prepare args (σ.view args.agent) = some ready →
+        ready.next = some (group,rest) → SuffixFrame args rest ready.evaluated.state (τ.view args.agent))
+      (more : FramedSteps args (k vs) τ observed) :
+      FramedSteps args pc σ ((σ, .inl ((agentProgram args).segment pc)) ::
+        ((e :: es).map (fun x => (σ, .inr x.event)) ++ observed))
+
+/-- Whole-view stability is a special case, including an arbitrary resolver. -/
+theorem ViewStableSteps.framed {args pc σ observed} (p : ViewStableSteps args pc σ observed) :
+    FramedSteps args pc σ observed := by
+  induction p with
+  | finish ranks issue => exact .finish ranks issue
+  | emit ranks issue arity same _ ih =>
+    refine .emit ranks issue arity (fun ready _ _ ok _ => ?_) ih
+    rw [same ready ok]
+    exact SuffixFrame.refl _ _ _
+
+/-- The dynamic cursor path is independent of any flat projection. -/
+theorem FramedSteps.steps {args pc σ observed} (path : FramedSteps args pc σ observed) :
+    (agentProgram args).Steps pc (observed.map Prod.snd) := by
+  induction path with
+  | finish _ issue => exact .finish issue
+  | emit _ issue arity _ _ ih => simpa using AgentProgram.Steps.emitGroup issue arity ih
+
 /-- Segments are observed at the states of the cursor derivation. Their other
 state inputs may select different paths. Events retain signed Steps ordering. -/
 def AgreesAt : DistState × (Segment ⊕ Event) → Segment ⊕ Event → Prop
@@ -346,16 +508,16 @@ def AgreesAt : DistState × (Segment ⊕ Event) → Segment ⊕ Event → Prop
   | (_, .inr a), .inr b => a = b
   | _, _ => False
 
-/-- A state-witnessed cursor execution gives two actual signed Steps derivations.
-They have equal events and equal segment results and footprints at every chosen state.
+/-- A framed cursor execution has a flat execution with equal events and
+equal segment results and footprints at every chosen state. Its own signed
+Steps derivation is available separately from `FramedSteps.steps`.
 The initial projection is for the actual initial view; each later projection
 follows from `projectFlat_continuation`, including for arbitrary event results. -/
 theorem agentProgram_projectFlat_steps {args : LaunchArgs} {pc : Cursor} {σ : DistState}
-    {observed : List (DistState × (Segment ⊕ Event))} (path : ViewStableSteps args pc σ observed)
+    {observed : List (DistState × (Segment ⊕ Event))} (path : FramedSteps args pc σ observed)
     {cuts : Nat} {flat : List (Stmt ⊕ Emission)} (clear : pc.returned = none)
     (projection : projectFlat args cuts pc (σ.view args.agent) = some flat) :
-    (agentProgram args).Steps pc (observed.map Prod.snd) ∧
-      ∃ trace, (AgentProgram.ofBody args.agent).Steps flat trace ∧
+    ∃ trace, (AgentProgram.ofBody args.agent).Steps flat trace ∧
         List.Forall₂ AgreesAt observed trace := by
   induction path generalizing cuts flat with
   | @finish pc σ ranks issue =>
@@ -363,7 +525,7 @@ theorem agentProgram_projectFlat_steps {args : LaunchArgs} {pc : Cursor} {σ : D
     rw [issue] at same
     cases hf : (AgentProgram.ofBody args.agent).next flat σ with
     | finish =>
-      exact ⟨.finish issue, _, .finish hf, .cons ⟨rfl, run, reads, writes⟩ .nil⟩
+      exact ⟨_, .finish hf, .cons ⟨rfl, run, reads, writes⟩ .nil⟩
     | emitGroup => simp [hf, sameIssue] at same
   | @emit pc σ τ e es k vs observed ranks issue arity view more ih =>
     obtain ⟨run, reads, writes, _⟩ := agentProgram_projectFlat_agrees ranks clear projection
@@ -378,23 +540,141 @@ theorem agentProgram_projectFlat_steps {args : LaunchArgs} {pc : Cursor} {σ : D
         | some pair =>
           obtain ⟨group, rest⟩ := pair
           obtain ⟨n, tail, _, empty, _, head, returned, nextTail⟩ :=
-            projectFlat_continuation projection hp hn (view ready hp)
+            projectFlat_continuation projection hp hn (view ready group rest hp hn)
           have pre : prepareIn args pc σ = some ready := by simp [prepareIn, hc, ranks, hp]
           have dyn : (agentProgram args).next pc σ =
               .emitGroup (group.head.emission args.agent) [] (rest.resume group) := by
             simp [agentProgram, pre, hn, empty]
           cases dyn.symm.trans issue
           obtain ⟨resume, projected⟩ := nextTail vs
-          obtain ⟨cursorSteps, flatTrace, flatSteps, agree⟩ := ih (by rw [resume]; exact returned) projected
+          obtain ⟨flatTrace, flatSteps, agree⟩ := ih (by rw [resume]; exact returned) projected
           let event := group.head.emission args.agent
           have advance : (AgentProgram.ofBody args.agent).next flat σ =
               .emitGroup event [] (fun _ => tail) := by
             rw [head]
             simp [AgentProgram.ofBody, (flatPrefix ready.evaluated.code (.inr event :: tail)).2, event]
-          refine ⟨?_, _, AgentProgram.Steps.emitGroup advance arity flatSteps, ?_⟩
-          · simpa using AgentProgram.Steps.emitGroup issue arity cursorSteps
-          · exact .cons ⟨rfl, run, reads, writes⟩ (.cons rfl agree)
+          exact ⟨_, AgentProgram.Steps.emitGroup advance arity flatSteps,
+            .cons ⟨rfl, run, reads, writes⟩ (.cons rfl agree)⟩
 
+/-- Record the first chosen state of a signed cursor trace. Later choices
+remain those of the signed Steps relation. -/
+inductive CursorStepsAt (args : LaunchArgs) (pc : Cursor) (σ : DistState) :
+    List (Segment ⊕ Event) → Prop where
+  | finish (h : (agentProgram args).next pc σ = .finish) :
+      CursorStepsAt args pc σ [.inl ((agentProgram args).segment pc)]
+  | emit {e es k vs tail} (h : (agentProgram args).next pc σ = .emitGroup e es k)
+      (arity : vs.length = es.length + 1) (more : (agentProgram args).Steps (k vs) tail) :
+      CursorStepsAt args pc σ (.inl ((agentProgram args).segment pc) ::
+        ((e :: es).map (fun x => .inr x.event) ++ tail))
+
+theorem CursorStepsAt.steps {args pc σ trace} (atState : CursorStepsAt args pc σ trace) :
+    (agentProgram args).Steps pc trace := by
+  cases atState with
+  | finish h => exact .finish h
+  | emit h arity more => exact .emitGroup h arity more
+
+/-- A cursor path through its first failed suffix frame. The last observed
+group has already issued. The updated view selected for its continuation is
+the first one for which the original flat suffix is no longer justified. -/
+inductive UntilUnstable (args : LaunchArgs) :
+    Cursor → DistState → List (DistState × (Segment ⊕ Event)) → List (Segment ⊕ Event) → Prop where
+  | stop {pc} {σ τ : DistState} {e es k vs ready group rest later}
+      (ranks : σ.numRanks = args.numRanks)
+      (issue : (agentProgram args).next pc σ = .emitGroup e es k)
+      (arity : vs.length = es.length + 1)
+      (prepared : pc.prepare args (σ.view args.agent) = some ready)
+      (next : ready.next = some (group,rest))
+      (unstable : ¬ SuffixFrame args rest ready.evaluated.state (τ.view args.agent))
+      (suffix : CursorStepsAt args (k vs) τ later) :
+      UntilUnstable args pc σ ((σ, .inl ((agentProgram args).segment pc)) ::
+        (e :: es).map (fun x => (σ, .inr x.event))) later
+  | emit {pc σ τ e es k vs earlier later}
+      (ranks : σ.numRanks = args.numRanks)
+      (issue : (agentProgram args).next pc σ = .emitGroup e es k)
+      (arity : vs.length = es.length + 1)
+      (frame : ∀ ready group rest, pc.prepare args (σ.view args.agent) = some ready →
+        ready.next = some (group,rest) → SuffixFrame args rest ready.evaluated.state (τ.view args.agent))
+      (more : UntilUnstable args (k vs) τ earlier later) :
+      UntilUnstable args pc σ ((σ, .inl ((agentProgram args).segment pc)) ::
+        ((e :: es).map (fun x => (σ, .inr x.event)) ++ earlier)) later
+
+theorem UntilUnstable.steps {args pc σ observed later}
+    (p : UntilUnstable args pc σ observed later) :
+    (agentProgram args).Steps pc (observed.map Prod.snd ++ later) := by
+  induction p with
+  | stop _ issue arity _ _ _ suffix =>
+    simpa using AgentProgram.Steps.emitGroup issue arity suffix.steps
+  | emit _ issue arity _ _ ih =>
+    simpa [List.append_assoc] using AgentProgram.Steps.emitGroup issue arity ih
+
+private theorem issuedEvents_agree (σ : DistState) (events : List Emission) :
+    List.Forall₂ AgreesAt (events.map (fun x => (σ, .inr x.event)))
+      (events.map (fun x => .inr x.event)) := by
+  induction events with
+  | nil => exact .nil
+  | cons _ _ ih => exact .cons rfl ih
+
+/-- Until an interleaving first violates a suffix frame, the two signed
+executions agree on every observed segment and event, including the group
+immediately before the change. Their subsequent traces are unconstrained. -/
+theorem agentProgram_projectFlat_untilUnstable {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {observed : List (DistState × (Segment ⊕ Event))} {later : List (Segment ⊕ Event)}
+    (path : UntilUnstable args pc σ observed later) {cuts : Nat} {flat : List (Stmt ⊕ Emission)}
+    (clear : pc.returned = none)
+    (projection : projectFlat args cuts pc (σ.view args.agent) = some flat) :
+    ∃ before after, (AgentProgram.ofBody args.agent).Steps flat (before ++ after) ∧
+      List.Forall₂ AgreesAt observed before := by
+  induction path generalizing cuts flat with
+  | @stop pc σ τ e es k vs ready group rest later ranks issue arity _ _ _ _ =>
+    obtain ⟨run, reads, writes, same⟩ := agentProgram_projectFlat_agrees ranks clear projection
+    rw [issue] at same
+    cases hf : (AgentProgram.ofBody args.agent).next flat σ with
+    | finish => simp [hf, sameIssue] at same
+    | emitGroup f fs next =>
+      rw [hf] at same
+      obtain ⟨rfl,rfl⟩ := same
+      let future := slice args.agent (next vs)
+      have suffix : (AgentProgram.ofBody args.agent).Steps (next vs) future :=
+        (AgentProgram.ofBody_steps _ _ _).mpr rfl
+      exact ⟨(.inl ((AgentProgram.ofBody args.agent).segment flat) :: (e :: es).map (fun (x : Emission) => (Sum.inr (Emission.event x) : Segment ⊕ Event))),
+        future, AgentProgram.Steps.emitGroup hf arity suffix,
+        .cons ⟨rfl,run,reads,writes⟩ (issuedEvents_agree _ _)⟩
+  | @emit pc σ τ e es k vs earlier later ranks issue arity frame _ ih =>
+    obtain ⟨run, reads, writes, _⟩ := agentProgram_projectFlat_agrees ranks clear projection
+    cases hc : args.agent.cta? with
+    | none => simp [projectFlat, projectFlatSites, hc] at projection
+    | some c =>
+      cases hp : pc.prepare args (σ.view args.agent) with
+      | none => simp [agentProgram, prepareIn, hc, ranks, hp] at issue
+      | some ready =>
+        cases hn : ready.next with
+        | none => simp [agentProgram, prepareIn, hc, ranks, hp, hn] at issue
+        | some pair =>
+          obtain ⟨group, rest⟩ := pair
+          obtain ⟨n, tail, _, empty, _, head, returned, nextTail⟩ :=
+            projectFlat_continuation projection hp hn (frame ready group rest hp hn)
+          have pre : prepareIn args pc σ = some ready := by simp [prepareIn, hc, ranks, hp]
+          have dyn : (agentProgram args).next pc σ =
+              .emitGroup (group.head.emission args.agent) [] (rest.resume group) := by
+            simp [agentProgram, pre, hn, empty]
+          cases dyn.symm.trans issue
+          obtain ⟨resume, projected⟩ := nextTail vs
+          obtain ⟨before,after,flatSteps,agree⟩ := ih (by rw [resume]; exact returned) projected
+          let event := group.head.emission args.agent
+          have advance : (AgentProgram.ofBody args.agent).next flat σ =
+              .emitGroup event [] (fun _ => tail) := by
+            rw [head]
+            simp [AgentProgram.ofBody, (flatPrefix ready.evaluated.code (.inr event :: tail)).2, event]
+          exact ⟨.inl ((AgentProgram.ofBody args.agent).segment flat) :: .inr event.event :: before,
+            after, AgentProgram.Steps.emitGroup advance arity flatSteps,
+            .cons ⟨rfl,run,reads,writes⟩ (.cons rfl agree)⟩
+
+#print axioms agentProgram_projectFlat_untilUnstable
+
+#print axioms projectFlat_eq_of_frames
+#print axioms projectFlat_frame
+#print axioms projectFlat_reproject_step
+#print axioms FramedSteps.steps
 #print axioms projectFlat_of_normalized_view
 #print axioms projectFlat_continuation
 #print axioms agentProgram_projectFlat_steps
@@ -406,8 +686,8 @@ theorem agentProgram_projectFlat_steps {args : LaunchArgs} {pc : Cursor} {σ : D
 Its traces are the slices of that body, using the signed S3.3 statement (#45).
 For the cursor's complete annotated trace, use `agentProgram_projectFlat_steps`.
 Its first projection uses the initial agent view. It reprojects the resumed
-cursor after every event when that agent's view equals the evaluated prefix
-state. An event or concurrent write can change this view. A flat body
+cursor after every event when its callback support and all remaining reads
+are preserved. Outside that frame, the tail must be projected anew. A flat body
 prepared from `default` instead needs equality after CTA program IDs have
 been installed, or a separate proof that both views select the same trace. -/
 theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts : Nat)
