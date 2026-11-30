@@ -56,12 +56,12 @@ theorem row_store_hit (C BLOCK : Nat) (hC : C ≤ BLOCK) (r : RegionName) (row :
 
 theorem row_store_preserve (C BLOCK : Nat) (r : RegionName) (row : Nat)
     (v : TileIndex [BLOCK] → ℝ) (r' : RegionName) (o : Nat)
-    (h : r' ≠ r ∨ ∀ j : Fin C, o ≠ row * C + j) (s : BlockState) :
+    (h : r' ≠ r ∨ ∀ j, j < C → j < BLOCK → o ≠ row * C + j) (s : BlockState) :
     ((TileShape.allIndices [BLOCK]).foldl
         (fun acc i => if (i.1 : Nat) < C then acc.writeMem r (row * C + i.1) (v i) else acc) s).mem
         r' o = s.mem r' o :=
   foldl_store_preserve _ _ r _ v r' o (fun i _ hP ⟨hr, ho⟩ =>
-    h.elim (· hr) (fun hj => hj ⟨i.1, hP⟩ ho)) s
+    h.elim (· hr) (fun hj => hj i.1 hP i.1.isLt ho)) s
 
 /-! ### One program -/
 
@@ -77,17 +77,18 @@ noncomputable def fwdValue (idx wte wpe : RegionName) (T C BLOCK : Nat) (s : Blo
     (if (i.1 : Nat) < C then some (s.readMem wpe (n % T * C + i.1))
      else some (s.undef wpe (n % T * C + i.1))))
 
-theorem fwd_exec (idx wte wpe out : RegionName) (T C BLOCK : Nat) (hC : C ≤ BLOCK) (s : BlockState) :
+theorem fwd_exec (idx wte wpe out : RegionName) (T C BLOCK : Nat) (s : BlockState) :
     ∃ F, exec (fwd idx wte wpe out T C BLOCK) s = some F ∧
-      (∀ j : Fin C, F.mem out (s.pids 0 * C + j) =
+      (∀ (hC : C ≤ BLOCK) (j : Fin C), F.mem out (s.pids 0 * C + j) =
         MemCell.real (fwdValue idx wte wpe T C BLOCK s (s.pids 0) (lane hC j))) ∧
-      (∀ r' o, (r' ≠ out ∨ ∀ j : Fin C, o ≠ s.pids 0 * C + j) → F.mem r' o = s.mem r' o) := by
+      (∀ r' o, (r' ≠ out ∨ ∀ j, j < C → j < BLOCK → o ≠ s.pids 0 * C + j) →
+        F.mem r' o = s.mem r' o) := by
   simp only [fwd, forwardKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
     ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
     Except.bind, bind]
   simp (config := {maxSteps := 20000000}) [exec, stepStmts, stepStmt, evalOp,
     Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt]
-  refine ⟨fun j => ?_, fun r' o h => ?_⟩
+  refine ⟨fun hC j => ?_, fun r' o h => ?_⟩
   · exact row_store_hit C BLOCK hC out (s.pids 0) _ j _
   · rw [row_store_preserve C BLOCK out (s.pids 0) _ r' o h]
     rfl
@@ -110,18 +111,19 @@ theorem tokenOf_inj {N : Nat} {i₁ i₂ : GridIndex (tokenGrid N)} (h : tokenOf
 
 /-- The frames of the forward launch: program `n` stores row `n`. -/
 noncomputable def fwdFrames {N : Nat} (idx wte wpe out : RegionName) (T C BLOCK : Nat)
-    (hC : C ≤ BLOCK) (s : BlockState) : Kernel.GridFrames (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s :=
+    (s : BlockState) : Kernel.GridFrames (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s :=
   fun i =>
-    let h := fwd_exec idx wte wpe out T C BLOCK hC (s.withGridIndex i)
+    let h := fwd_exec idx wte wpe out T C BLOCK (s.withGridIndex i)
     { final := h.choose
       writes := rowFootprint out C (tokenOf i)
       h_exec := h.choose_spec.1
       h_writeWithin := fun r o hn =>
-        (h.choose_spec.2.2 r o (by simpa using not_rowFootprint hn)).symm }
+        (h.choose_spec.2.2 r o (by
+          simpa using (not_rowFootprint hn).imp id fun hj j hjC _ => hj ⟨j, hjC⟩)).symm }
 
 theorem fwdFrames_disjoint {N : Nat} (idx wte wpe out : RegionName) (T C BLOCK : Nat)
-    (hC : C ≤ BLOCK) (s : BlockState) :
-    Kernel.GridWritesDisjoint (fwdFrames (N := N) idx wte wpe out T C BLOCK hC s) := by
+    (s : BlockState) :
+    Kernel.GridWritesDisjoint (fwdFrames (N := N) idx wte wpe out T C BLOCK s) := by
   intro i₁ i₂ hne ⟨r, o⟩ ⟨_, j₁, h₁⟩ ⟨_, j₂, h₂⟩
   exact hne (tokenOf_inj (Fin.ext (row_eq j₁.isLt j₂.isLt (h₁.symm.trans h₂)).1))
 
@@ -146,9 +148,11 @@ theorem fwdValue_eq {N T V C BLOCK : Nat} (hT : 0 < T) (idx wte wpe : RegionName
 /-- UNSIGNED (#199). The forward kernel, one program per token, over the whole grid.
 An ordinary launch exists (the programs store disjoint rows), and every ordinary
 launch ends with `out[n, c] = Spec.forward …`. The ids satisfy the precondition
-`Spec.IdsInRange`; nothing is claimed for other ids. No floating-point claim is made. -/
+`Spec.IdsInRange`; nothing is claimed for other ids. No floating-point claim is made.
+`_hOut` is not used by the proof: ordinary launches do not track read footprints,
+so the statement excludes an `out` that aliases an input. -/
 specification forward_correct {N T V C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLOCK)
-    (idx wte wpe out : RegionName) (s : BlockState)
+    (idx wte wpe out : RegionName) (_hOut : out ∉ [idx, wte, wpe]) (s : BlockState)
     (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
     (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
     (wteV : Fin V → Fin C → ℝ) (hWte : ∀ (v : Fin V) (c : Fin C), s.readMem wte (v * C + c) = wteV v c)
@@ -157,7 +161,7 @@ specification forward_correct {N T V C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLO
     ∀ sFinal, Kernel.GridLaunchedOrdinary (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s sFinal →
       ∀ (n : Fin N) (c : Fin C),
         sFinal.readMem out (n * C + c) = Spec.forward hT (Spec.ids raw hRange) wteV wpeV n c := by
-  refine ⟨⟨_, ⟨⟨fwdFrames idx wte wpe out T C BLOCK hC s, fwdFrames_disjoint idx wte wpe out T C BLOCK hC s,
+  refine ⟨⟨_, ⟨⟨fwdFrames idx wte wpe out T C BLOCK s, fwdFrames_disjoint idx wte wpe out T C BLOCK s,
     rfl⟩⟩⟩, fun sFinal hLaunch n c => ?_⟩
   let i := (gridEquiv N).symm n
   have hti : tokenOf i = n := (gridEquiv N).apply_symm_apply n
@@ -165,14 +169,15 @@ specification forward_correct {N T V C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLO
   have hFinal : ∀ m, ∃ F, (hLaunch.frames m).final = F ∧
       (∀ j : Fin C, F.mem out ((tokenOf m) * C + j) =
         MemCell.real (fwdValue idx wte wpe T C BLOCK s (tokenOf m) (lane hC j))) ∧
-      (∀ r' o, (r' ≠ out ∨ ∀ j : Fin C, o ≠ (tokenOf m) * C + j) → F.mem r' o = s.mem r' o) := by
+      (∀ r' o, (r' ≠ out ∨ ∀ j, j < C → j < BLOCK → o ≠ (tokenOf m) * C + j) →
+        F.mem r' o = s.mem r' o) := by
     intro m
-    obtain ⟨F, hEx, hHit, hPres⟩ := fwd_exec idx wte wpe out T C BLOCK hC (s.withGridIndex m)
+    obtain ⟨F, hEx, hHit, hPres⟩ := fwd_exec idx wte wpe out T C BLOCK (s.withGridIndex m)
     have h := (hLaunch.frames m).h_exec
     rw [hEx, Option.some.injEq] at h
     simp only [withGridIndex_pids_zero] at hHit hPres
     refine ⟨F, h.symm, ?_, ?_⟩
-    · intro j; rw [hHit j]; simp [fwdValue]
+    · intro j; rw [hHit hC j]; simp [fwdValue]
     · intro r' o hro; rw [hPres r' o (by simpa using hro)]; rfl
   obtain ⟨F, hF, hHit, -⟩ := hFinal i
   have hval := hHit c
@@ -187,10 +192,29 @@ specification forward_correct {N T V C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLO
     · obtain ⟨m, hm⟩ := hfp
       have hmi : m ≠ i := fun h => hw (h ▸ hm)
       obtain ⟨Fm, hFm, -, hPresm⟩ := hFinal m
-      rw [hLaunch.observeOrdinaryCell m _ _ hm, hFm, hPresm _ _ (Or.inr fun j hj => hmi ?_), hs]
-      exact tokenOf_inj ((Fin.ext (row_eq c.isLt j.isLt hj).1).symm.trans hti.symm)
+      rw [hLaunch.observeOrdinaryCell m _ _ hm, hFm, hPresm _ _ (Or.inr fun j hjC _ hj => hmi ?_), hs]
+      exact tokenOf_inj ((Fin.ext (row_eq c.isLt hjC hj).1).symm.trans hti.symm)
     · rw [hLaunch.observeUnwrittenCell _ _ hfp, hs]
 
+/-- UNSIGNED (#199). Negative example for `forward_correct`: without `C ≤ BLOCK`,
+a lane `c ≥ BLOCK` is never stored, so under every ordinary launch `out[n, c]`
+keeps its initial value instead of `Spec.forward …`. -/
+specification forward_fails_without_block {N T C BLOCK : Nat} (idx wte wpe out : RegionName)
+    (s sFinal : BlockState)
+    (hL : Kernel.GridLaunchedOrdinary (fwd idx wte wpe out T C BLOCK) (tokenGrid N) s sFinal)
+    (n : Fin N) (c : Fin C) (hc : BLOCK ≤ c) :
+    sFinal.mem out (n * C + c) = s.mem out (n * C + c) := by
+  by_cases hfp : Kernel.GridWriteFootprint hL.frames (out, n * C + c)
+  · obtain ⟨m, hm⟩ := hfp
+    obtain ⟨F, hEx, -, hPres⟩ := fwd_exec idx wte wpe out T C BLOCK (s.withGridIndex m)
+    have h := (hL.frames m).h_exec
+    rw [hEx, Option.some.injEq] at h
+    rw [hL.observeOrdinaryCell m _ _ hm, ← h, hPres _ _ (Or.inr fun j hjC hjB hj => ?_)]
+    · rfl
+    · have := (row_eq c.isLt hjC hj).2; omega
+  · exact hL.observeUnwrittenCell _ _ hfp
+
 #axiomsClean forward_correct
+#axiomsClean forward_fails_without_block
 
 end VeriTile.Bench.NanoGPT.Embedding

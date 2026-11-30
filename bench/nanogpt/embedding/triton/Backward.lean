@@ -269,8 +269,10 @@ schedule of its atomic adds.
   on entry, so it ends at `Spec.wteGradTied`; `dwpe` gains `Spec.wpeGrad`.
 
 The ids satisfy the precondition `Spec.IdsInRange`; nothing is claimed for other
-ids. No floating-point claim is made. -/
-specification backward_correct (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (raw : Fin N → ℤ)
+ids. The four regions are distinct (`hRegs`), so no program writes what another
+reads. No floating-point claim is made. -/
+specification backward_correct (hRegs : [idx, doutR, dwte, dwpe].Nodup) (hC : C ≤ BLOCK)
+    (raw : Fin N → ℤ)
     (hRange : Spec.IdsInRange V raw) (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
     (dout : Fin N → Fin C → ℝ) (hDout : ∀ (n : Fin N) (c : Fin C), s.readMem doutR (n * C + c) = dout n c)
     (dLmHead : Fin V → Fin C → ℝ)
@@ -286,6 +288,7 @@ specification backward_correct (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (raw : 
           Spec.wteGradTied dLmHead (Spec.ids raw hRange) dout v c) ∧
       (∀ (t : Fin T) (c : Fin C),
         Trace.atomicAddRealSum sched (dwpe, t * C + c) = Spec.wpeGrad dout t c) := by
+  have hReg : dwte ≠ dwpe := by simp_all
   refine ⟨fun i => ?_, fun runs sched hPerm => ⟨fun v c => ?_, fun t c => ?_⟩⟩
   · obtain ⟨F, hF⟩ := backward_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
     exact ⟨_, F, hF⟩

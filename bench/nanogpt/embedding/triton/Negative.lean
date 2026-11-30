@@ -3,15 +3,18 @@ import bench.nanogpt.embedding.triton.Forward
 /-! Negative examples (#199).
 
 * A plain-store scatter: `storeScatterKernel` is `backwardKernel` with `tl.store`
-  in place of `tl.atomic_add`. When two tokens share an id and their stored
-  values differ from the cell's initial value, no ordinary launch of it exists:
-  both programs must claim the cell, and an ordinary launch needs disjoint
-  writes. So no plain-store launch produces the gradient sum.
+  in place of `tl.atomic_add`. It emits no atomic events, so over every schedule
+  of events no cell gains anything (`backward_correct`'s semantics). Its writes are
+  ordinary, and when two tokens share an id and their stored values differ from
+  the cell's initial value, no ordinary launch of it exists: both programs must
+  claim the cell, and an ordinary launch needs disjoint writes. So no plain-store
+  launch produces the gradient sum. (The no-launch half alone would also hold for
+  the atomic kernel, whose run changes the cell too; the event half separates them.)
 * Out-of-range ids fall outside the precondition `Spec.IdsInRange` under which
   `forward_correct` and `backward_correct` are stated. -/
 
 namespace VeriTile.Bench.NanoGPT.Embedding
-open VeriTile.Triton Kernels
+open VeriTile.Triton Kernels SumLemmas
 
 attribute [local simp] VeriTile.Triton.ComputeExpr.toAlgorithm?
   VeriTile.Triton.ComputeOp.toAlgorithm? VeriTile.Triton.ComputeDType.eraseDType
@@ -39,9 +42,18 @@ theorem sto_exec (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (hReg : dwt
   rw [row_store_hit C BLOCK hC dwte _ _ j]
   simp [lane]
 
-/-- UNSIGNED (#199). The plain-store scatter has no ordinary launch when two
-tokens share an id and both stored values differ from the cell's initial value. -/
-specification storeScatter_no_launch {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
+/-- Every program of the plain-store scatter runs and emits no atomic event. -/
+theorem sto_trace (idx dout dwte dwpe : RegionName) (T C BLOCK : Nat) (tid : ThreadId) (s : BlockState) :
+    ∃ F, Kernel.AtomicTraceStatefulList tid (sto idx dout dwte dwpe T C BLOCK).body s = some ([], F) := by
+  simp only [sto, storeScatterKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    Except.bind, bind]
+  simp (config := {maxSteps := 20000000}) [Kernel.AtomicTraceStatefulList, Stmt.atomicTraceEvents, stepStmt,
+    evalOp, Tile.bop, Tile.cop, NumericDType.add, NumericDType.mul, ComparableDType.lt]
+
+/-- The plain-store scatter has no ordinary launch when two tokens share an id
+and both stored values differ from the cell's initial value. -/
+theorem storeScatter_no_launch {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
     (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (s : BlockState)
     (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
     (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
@@ -83,6 +95,36 @@ example : ¬ Spec.IdsInRange 4 ![(1 : ℤ), 4] := by decide
 example : ¬ Spec.IdsInRange 4 ![(-1 : ℤ), 2] := by decide
 example : Spec.IdsInRange 4 ![(0 : ℤ), 3] := by decide
 
-#axiomsClean storeScatter_no_launch
+/-- UNSIGNED (#199). Negative example for `backward_correct`: the plain-store
+scatter. Every program runs and emits no atomic event, so for every order of all
+events no cell gains anything; and with a repeated id whose stored values differ
+from the cell's initial value, no ordinary launch exists. -/
+specification storeScatter_fails {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
+    (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK) (s : BlockState)
+    (raw : Fin N → ℤ) (hRange : Spec.IdsInRange V raw)
+    (hIdx : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
+    (n₁ n₂ : Fin N) (hne : n₁ ≠ n₂) (hSame : raw n₁ = raw n₂) (c : Fin C)
+    (h₁ : s.readMem doutR (n₁ * C + c) ≠ s.readMem dwte ((raw n₁).toNat * C + c))
+    (h₂ : s.readMem doutR (n₂ * C + c) ≠ s.readMem dwte ((raw n₁).toNat * C + c)) :
+    (∀ i : GridIndex (tokenGrid N), ∃ final,
+        Kernel.AtomicTraceStateful (sto idx doutR dwte dwpe T C BLOCK) (Kernel.threadIdOf i)
+          (s.withGridIndex i) [] final) ∧
+    (∀ (runs : (i : GridIndex (tokenGrid N)) →
+          Kernel.ProgramRun (sto idx doutR dwte dwpe T C BLOCK) (tokenGrid N) s i)
+      (sched : Trace), sched.Perm (allEvents runs) → ∀ cell, Trace.atomicAddRealSum sched cell = 0) ∧
+    ∀ sFinal, IsEmpty
+      (Kernel.GridLaunchedOrdinary (sto idx doutR dwte dwpe T C BLOCK) (tokenGrid N) s sFinal) := by
+  refine ⟨fun i => sto_trace idx doutR dwte dwpe T C BLOCK _ _, fun runs sched hPerm cell => ?_,
+    storeScatter_no_launch idx doutR dwte dwpe hReg hC s raw hRange hIdx n₁ n₂ hne hSame c h₁ h₂⟩
+  rw [atomicAddRealSum_perm hPerm, allEvents_sum]
+  refine Finset.sum_eq_zero fun i _ => ?_
+  have h := (runs i).h_trace
+  obtain ⟨F, hF⟩ := sto_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
+  unfold Kernel.AtomicTraceStateful at h
+  rw [hF, Option.some.injEq, Prod.mk.injEq] at h
+  rw [← h.1]
+  rfl
+
+#axiomsClean storeScatter_fails
 
 end VeriTile.Bench.NanoGPT.Embedding
