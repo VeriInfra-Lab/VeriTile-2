@@ -1917,14 +1917,55 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
    waits on the signal and loads the first put's data races with its delivery.
    `LitC03.c03_reachable_race` shows the history is reachable and a
    `DataRace`. A kernel that relies on this order is rejected by DRF although
-   the documented value is the payload. Reason for accepting it now: the target
-   census (`documents/census/MinimalSyntax.md`) lists four callers of
-   `libshmem_device.fence` (Triton-distributed kernels 9, 21, 65 and 70), and
-   none of them calls a blocking put (`putmem_block`, `putmem_signal_block`);
-   kernel 9 calls `getmem_block`, a blocking get, which LIT-c03 does not
-   concern. A delivery-order edge for fenced blocking puts (F1) is the route if
-   a target needs it; it would revise the `shmem.fence` row of
-   `TritonDistSubset.md` and M1.
+   the documented value is the payload.
+   - **General fact.** In this model the upstream idiom "transfer, `fence`,
+     signal, read" is always a data race, whether the transfer is blocking or
+     not and whether the signal is a put-with-signal, a `signal_op` or a
+     release store. The completion of a put only adds to its issuer's private
+     delivery count (M1); when nothing acquires that count (no `quiet`), the
+     delivery starts no `HB` edge at all (`LitC03.delivery_no_edge`,
+     `LitC03.delivery_unordered`), so every later access to the destination
+     by another agent races with it. LIT-c03 is one instance. With a
+     non-blocking put the idiom is moreover undefined behaviour under D1
+     (LIT-c05); Tutorial 04's K6 and the MoE cross-node all-to-all have that
+     form, recorded in the target-conclusion ledger.
+   - **Fence callers.** The target census (`documents/census/MinimalSyntax.md`)
+     lists four callers of `libshmem_device.fence` (Triton-distributed kernels
+     9, 21, 65 and 70); none calls a blocking put (`putmem_block`,
+     `putmem_signal_block`), and kernel 9's `getmem_block` is a get. The census
+     scans the target files only and does not follow imports. In the files the
+     DeepEP inventory reaches (`DeepEPInventory.md` section 5), the pinned
+     Triton-distributed tree `7908e4ea` has nine more kernel functions that
+     call it, all under `python/triton_dist/kernels/nvidia/`:
+
+     | Function | Fence | What precedes and follows it |
+     | --- | --- | --- |
+     | `ep_a2a.py:79` `kernel_dispatch_token` | 138 | non-blocking puts (124, 129); `signal_op` (141) |
+     | `ep_a2a.py:382` `kernel_get_ag_splits_and_recv_offset` | 446 | `putmem_nbi_block` (445); `putmem_signal_nbi_block` (447) |
+     | `ep_all2all_fused.py:73` `tile_kernel_dispatch_token_intra_node` | 142 | blocking `putmem_warp` (129, 135); `signal_op` (143) |
+     | `ep_all2all_fused.py:168` `tile_kernel_dispatch_token_intra_node_two_stage` | 254 | blocking `putmem_warp` (240, 250); a `sys` release store of the index (255) |
+     | `ep_all2all_fused.py:406` `tile_kernel_scatter_token_intra_node` | 476 | stores through `dl.symm_at`, no transfer; a `sys` release store (477) |
+     | `ep_all2all_fused.py:1641` `kernel_get_ag_splits_and_recv_offset` | 1714 | `putmem_nbi_block` (1705, 1708); `putmem_signal_nbi_block` (1715) |
+     | `low_latency_all_to_all.py:36` `all_to_all_kernel` | 105 | non-blocking puts (81, 87, 95); `signal_op` (108) |
+     | `low_latency_all_to_all_v2.py:156` `dispatch_kernel_v2` | 290 | `putmem_nbi_warp` (273); `putmem_signal_nbi_block` (308) |
+     | `low_latency_all_to_all_v2.py:360` `combine_kernel_v2` | 452 | `putmem_nbi_warp` (439); `signal_op` (455) |
+
+     A text search of the pinned trees also finds `libshmem_device.fence` in
+     `ulysses_sp_dispatch.py:39` `kernel_pre_attn_qkv_pack_a2a` (non-blocking
+     puts, then `signal_op`) and in the AMD copies under
+     `python/triton_dist/kernels/amd/`, and the TileScale binding `T.fence()`
+     at `9ba8a605` in `examples/distributed/example_all_to_all.py`,
+     `example_pre_attn_all2all.py`, `example_pre_attn_all2all_transpose.py` and
+     `example_post_attn_all2all_transpose.py`. None of these is a target; they
+     were not classified further.
+   - **Finding, not a target.** `ep_all2all_fused.py` lines 129–143 have the
+     LIT-c03 shape with a blocking put (`putmem_warp`, `fence`, `signal_op`
+     set); the two-stage variant (lines 240–255) has it with a release store as
+     the signal. This code is retired (user, 2026-12-01), so it is recorded as
+     a finding for upstream and not proved.
+   - **Route.** A delivery-order edge for fenced blocking puts (F1) is the
+     route if a target needs it; it would revise the `shmem.fence` row of
+     `TritonDistSubset.md` and M1.
 
 ## 10. Still open
 

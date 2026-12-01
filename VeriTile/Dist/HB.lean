@@ -10,6 +10,23 @@ namespace VeriTile.Dist
 
 abbrev History := List Occurrence
 
+/-- D8/A5/A9. The kth arrival of a participant is paired with a wait for
+k times the roster size. Faster participants cannot substitute for a missing
+participant merely by incrementing the shared counter again. -/
+def RoundEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
+  ∃ c a b m m' members k,
+    (match c with | .phase .. | .rendezvous .. => True | _ => False) ∧
+    l.roster c = some members ∧ members.Nodup ∧ a ∈ members ∧ b ∈ members ∧
+    l.initialCount c = 0 ∧ 0 < k ∧ i < j ∧
+    (h[i]? >>= Occurrence.event?) = some (a,.bump ⟨c,.add,1,m⟩) ∧
+    (h[j]? >>= Occurrence.event?) = some (b,.wait c .ge (k * members.length) m') ∧
+    (∀ x ∈ h.take j, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?, bump.counter = c →
+      ae.1 ∈ members ∧ ae.2 = .bump ⟨c,.add,1,m⟩) ∧
+    (let arrivals := fun (n : Nat) (who : Agent) => ((h.take n).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧ ae.2.bump? = some ⟨c,.add,1,m⟩))
+     arrivals (i+1) a = k ∧ ∀ who ∈ members, k ≤ arrivals j who) ∧
+    Mode.Pairs l.reach p a b m m'
+
 /-- #55 R1 (user, 2026-12-01). A phase or rendezvous counter is a barrier object
 (M2); only `RoundEdge` orders its arrivals before its waits. `ReadsFrom` and
 `CountingEdge` exclude it by kind, so a phase or rendezvous counter without a
@@ -34,23 +51,6 @@ value read was written by the head or by a member of its sequence. With the
 each side. Barrier counters are excluded (R1). -/
 def ReadsFrom (h : History) (i j : Nat) (c : Counter) : Prop :=
   i < j ∧ (∀ k x, i < k → k < j → h[k]? = some x → x.extendsRelease c) ∧ ¬ c.IsBarrier
-
-/-- D8/A5/A9. The kth arrival of a participant is paired with a wait for
-k times the roster size. Faster participants cannot substitute for a missing
-participant merely by incrementing the shared counter again. -/
-def RoundEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
-  ∃ c a b m m' members k,
-    (match c with | .phase .. | .rendezvous .. => True | _ => False) ∧
-    l.roster c = some members ∧ members.Nodup ∧ a ∈ members ∧ b ∈ members ∧
-    l.initialCount c = 0 ∧ 0 < k ∧ i < j ∧
-    (h[i]? >>= Occurrence.event?) = some (a,.bump ⟨c,.add,1,m⟩) ∧
-    (h[j]? >>= Occurrence.event?) = some (b,.wait c .ge (k * members.length) m') ∧
-    (∀ x ∈ h.take j, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?, bump.counter = c →
-      ae.1 ∈ members ∧ ae.2 = .bump ⟨c,.add,1,m⟩) ∧
-    (let arrivals := fun (n : Nat) (who : Agent) => ((h.take n).filterMap Occurrence.event?).countP
-      (fun ae => decide (ae.1 = who ∧ ae.2.bump? = some ⟨c,.add,1,m⟩))
-     arrivals (i+1) a = k ∧ ∀ who ∈ members, k ≤ arrivals j who) ∧
-    Mode.Pairs l.reach p a b m m'
 
 /-- Ordinary stores and updates (including transfer payload stores) break an
 add-only prefix even when the same occurrence also adds to its signal. -/

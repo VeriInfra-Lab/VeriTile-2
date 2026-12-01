@@ -881,9 +881,13 @@ event of the whole block (decision D4, E-NV16).
   plain`.
 - **DRF.** Outside DRF's accepted scope (decision F2 of 2026-12-01,
   `PrimitiveSources.md` section 9): the step relation delivers the first put
-  first, but no happens-before edge links the two deliveries, so the load
-  races with the first delivery (`LitC03.c03_reachable_race`). DRF is stricter
-  than the documentation here.
+  first, but no happens-before edge leaves a delivery whose completion only
+  adds to the issuer's delivery count, so the load races with the first
+  delivery (`LitC03.c03_reachable_race`, `LitC03.delivery_unordered`). DRF is
+  stricter than the documentation here. The same holds for every "transfer,
+  `fence`, signal, read" idiom; F2 lists the fence callers of the pinned
+  sources and records `ep_all2all_fused.py` lines 129–143 (retired) as a
+  finding.
 
 #### LIT-c04. Non-blocking put and signal without `quiet`
 
