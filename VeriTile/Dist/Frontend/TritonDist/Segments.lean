@@ -5,6 +5,8 @@ import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 import VeriTile.Dist.State
+import VeriTile.Dist.Footprint.Stmt
+import VeriTile.Triton.KernelLemmas.EvalHelpers
 
 /-! Compose the signed call frontends with the base Triton algorithm IR.
 The resulting body retains control flow and the inputs and continuations of
@@ -606,6 +608,9 @@ private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
   if raw.isOfKind threadZeroSignalKind then
     let call ← Shmem.quoteCall operand ⟨raw[0]⟩
     return ← `(Call.shmemThreadZero $call)
+  if raw.isOfKind ``shmemWaitExpr then
+    let call ← Shmem.quoteWaitExpr operand raw
+    return ← `(Call.shmem $call)
   if raw.isOfKind ``pendingShmemStmt then
     let call ← Shmem.quoteCall operand ⟨raw[0]⟩
     return ← `(Call.shmem $call)
@@ -687,7 +692,8 @@ private partial def rewriteCall (nameRoot : String) (waits : WaitBindings) (raw 
   stmts := stmts.push cut
   let mut replacement := Syntax.missing
   let mut dest := none
-  if raw.isOfKind ``dlExpr || raw.isOfKind ``pendingExtraExpr || raw.isOfKind simtParamKind then
+  if raw.isOfKind ``dlExpr || raw.isOfKind ``pendingExtraExpr ||
+      raw.isOfKind ``shmemWaitExpr || raw.isOfKind simtParamKind then
     let reg := mkIdentFrom raw (Name.mkSimple (stem ++ "result"))
     let value ← liftM <| placeholder raw operands
     let assign ← liftMacroM <| `(tritonStmt| $reg:ident = $value:tritonExpr)
@@ -969,20 +975,43 @@ private def branchCondition? (raw : Syntax) : Option TritonExpr :=
   | `(tritonStmt| if $cond:tritonExpr { $_:tritonStmt* } else { $_:tritonStmt* }) => some cond
   | _ => none
 
+/-- Wait forms that require a CTA rendezvous when issued by thread zero (#860).
+Extend this predicate when another SHMEM wait form is admitted. -/
+private def isThreadWait (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.signal_wait_until($_:tritonExpr, $_:tritonExpr, $_:tritonExpr)) =>
+    Bool.true
+  | _ => Bool.false
+
+/-- A pending wait can cross another thread-zero branch. Only a direct CTA
+barrier discharges it; finding a barrier inside a conditional is insufficient. -/
+private def afterThreadWait (pending threadBranch hasWait : Bool) (raw : Syntax) :
+    Except String Bool := do
+  if threadBranch then return pending || hasWait
+  if !pending then return Bool.false
+  if raw.isOfKind ``pendingExtraStmt then
+    if let `(extraCallStmt| __syncthreads()) := (⟨raw[0]⟩ : TSyntax `extraCallStmt) then
+      return Bool.false
+  throw "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement"
+
 /-- Issue each `if index == 0` branch of signal calls from the CTA program with
 a thread-0 actor, also under branches whose condition does not read the index
 (K4). Before every other statement that reads the index, re-bind it, so that
 only a path reaching such a statement evaluates `tid(0)`. -/
 private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : Array Syntax) :
-    Array Syntax × Bool := Id.run do
+    Except String (Array Syntax × Bool × Bool) := do
   let mut out := #[]
   let mut found := Bool.false
+  let mut pending := Bool.false
   for raw in stmts do
     if let some body := threadZeroBranch index ⟨raw⟩ then
       if !body.any (usesName index ·.raw) && body.all threadSignalTree then
+        pending ← afterThreadWait pending Bool.true (body.any fun stmt => (stmt.raw.find? isThreadWait).isSome) raw
         out := out ++ body.map (markThreadSignals ·.raw)
         found := Bool.true
         continue
+    pending ← afterThreadWait pending Bool.false Bool.false raw
     match branchCondition? raw with
     | some cond =>
       if usesName index cond.raw || hasDistributedSyntax cond.raw then
@@ -991,24 +1020,24 @@ private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : A
         let mut args := raw.getArgs
         for i in [1:args.size] do
           if args[i]!.isOfKind nullKind && args[i - 1]!.getAtomVal == "{" then
-            let (block, inner) := threadZeroBlock index binding args[i]!.getArgs
+            let (block, inner, pendingArm) ← threadZeroBlock index binding args[i]!.getArgs
             args := args.set! i (args[i]!.setArgs block)
             found := found || inner
+            pending := pending || pendingArm
         out := out.push (raw.setArgs args)
     | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
-  return (out, found)
+  return (out, found, pending)
 
 /-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches
 `threadZeroBlock` issues. None if there is no such branch; the binding then
 stays an ordinary `tid` call. A CTA program cannot evaluate `tid(0)`, so every
 path that reaches a statement naming the index, including one assigning it,
 has no projection either way; moving the binding changes no projected path. -/
-private def threadZeroStatements (stmts : Array Syntax) : Option (Array Syntax) := do
+private def threadZeroStatements (stmts : Array Syntax) : Except String (Option (Array Syntax)) := do
   let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
-      (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | none
-  let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
-  guard found
-  return stmts.extract 0 pos ++ rest
+      (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | return none
+  let (rest, found, _) ← threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
+  return if found then some (stmts.extract 0 pos ++ rest) else none
 
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
@@ -1032,7 +1061,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     | _ => none
   -- A whole kernel of consecutive regions (K15, #699): each thread program runs them all.
   let regions := stmts.filterMap regionOf
-  let normalized : Array Syntax ⊕ Array Syntax ← liftMacroM do
+  let normalized : Array Syntax ⊕ Array Syntax ← do
     if regions.size == stmts.size then
       let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
       let laneValue := scalar "lane"
@@ -1041,14 +1070,18 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       for (index, size, inner) in regions do
         let lane ← `(tritonStmt| $index:ident = $laneValue:tritonExpr)
         let count ← `(tritonStmt| $size:ident = $countValue:tritonExpr)
-        let inner ← inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
+        let inner ← liftMacroM <| inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
         result := result ++ #[lane.raw, count.raw] ++ inner
-      return Sum.inr result
+      pure (Sum.inr result)
     else
-      let raw ← stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
-      return match threadZeroStatements raw with
-        | some marked => Sum.inl marked
-        | none => Sum.inr raw
+      let raw ← liftMacroM <| stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
+      match threadZeroStatements raw with
+      | .ok (some marked) => pure (Sum.inl marked)
+      | .ok none => pure (Sum.inr raw)
+      | .error msg =>
+        if (stx.find? isSimtSyntax).isSome then
+          throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"
+        throwErrorAt stx "{msg}"
   let normalized ← match normalized with
     | .inr raw => pure raw
     | .inl marked =>
@@ -1114,13 +1147,40 @@ structure LaunchArgs where
   inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
     fun _ _ dtype => BlockState.defaultCarrier dtype
 
-/-- The caller supplies the number of launched threads, including any
-participants which skip the helper's rank-indexed work. -/
-def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) := do
-  guard (body.wholeSimt && 0 < count)
-  let .cta c := args.agent | none
+/-- The source forms whose participants are a warp. Scalar lane IDs do not
+communicate between lanes. The remaining admitted event scopes are CTA/GPU/system. -/
+private def Call.usesWarp : Call → Bool
+  | .shmem (.copy (.signalWarp ..) ..) | .shmemThreadZero (.copy (.signalWarp ..) ..)
+  | .extra (.shuffle ..) => Bool.true
+  | _ => Bool.false
+
+mutual
+private def nodeUsesWarp : Node → Bool
+  | .site s => s.call.usesWarp
+  | .loop _ _ body => nodesUseWarp body
+  | .branch _ yes no => nodesUseWarp yes || nodesUseWarp no
+  | _ => Bool.false
+
+private def nodesUseWarp : List Node → Bool
+  | [] => Bool.false
+  | node :: rest => nodeUsesWarp node || nodesUseWarp rest
+end
+
+/-- Check the source body before constructing its group-zero lane roster.
+The caller supplies every launched lane, including nonparticipating lanes. -/
+def Body.checkedThreadArgs (body : Body) (args : LaunchArgs) (count : Nat) :
+    Except String (List LaunchArgs) := do
+  unless body.wholeSimt && 0 < count do
+    throw "TritonDist: thread projection requires a nonempty whole-kernel SIMT launch"
+  let .cta c := args.agent | throw "TritonDist: thread projection requires a CTA issuer"
+  if 32 ≤ count && nodesUseWarp body.nodes then
+    throw "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
   return (List.range count).map fun t =>
     { args with agent := .thread c 0 t, wholeCta := Bool.false, threadCount := count }
+
+/-- Existing projection clients use the optional form of the checked roster. -/
+def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) :=
+  (body.checkedThreadArgs args count).toOption
 
 /-- The documented atomics admitted at S3 (#696): the add of
 `language_extra.atomic_add` and of scoped and base `tl.atomic_add`. Base
@@ -1365,6 +1425,15 @@ private def lowerDL (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     return (pc, [writeCode (← copyResult site src)])
   | .simt .. => none
 
+private def shmemEventWork (resolveBytes : Syntax → Nat → Option (List Addr))
+    (site : CallSite) (call : Shmem.Call) (e : Event) : Option Work := do
+  let some dest := site.dest | return singleton e
+  let .wait (.word p) _ n _ := e | none
+  guard (dest.dtype = .nat ∧ dest.shape = [] ∧ n < 2^64)
+  let .signalWait source _ _ := call | none
+  guard (resolveBytes source 8 == some [p])
+  return .emit { head := .mk e none, readLane := some ⟨dest, 0, Bool.true⟩ }
+
 private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : Shmem.Call) : Option (Cursor × List Work) := do
   let phase := pc.teamPhase + 1
@@ -1374,7 +1443,7 @@ private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     evalSignalWord := scalarAddress state site args, collectiveReady := args.collectiveReady
     teamRound := some ⟨args.teamKey, phase⟩ }
   match ← call.lower ctx with
-  | .event e => return (pc, [singleton e])
+  | .event e => return (pc, [← shmemEventWork (bytesAt state site args) site call e])
   | .transfer t =>
     -- Blocking-get completion is a scheduler delivery, not an agent emission
     -- in the current S4 interface. Keep that path unprojected.
@@ -1407,10 +1476,143 @@ private def projectAccess (site : CallSite) (last : Bool)
   -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.
   | .compareExchange .. => none
 
-/-- #766: a mask-inactive lane of a binding access returns
+/-- Explicit side condition for a masked binding atomic (#792, option (b)):
+at least one lane of the mask is active. With no active lane no event is
+emitted to commit the result tile, so the projection fails closed (`none`). -/
+def HasActiveLane (mask : List Bool) : Prop :=
+  ∃ i : Nat, mask[i]? = some Bool.true
+
+/-- A binding memory access (`site.dest.isSome`) requires at least one active
+access lane (#792). Non-binding accesses may have zero active lanes. -/
+def bindingHasActiveLane {α : Type} (dest : Option ResultRegister) (accesses : List α) : Bool :=
+  dest.isNone || !accesses.isEmpty
+
+/-- Natural-number model of the lane mask at `allgather_group_gemm.py:150–152, 160–161`:
+`for n in range(pid, num_blocks, 1):` with `num_blocks = tl.cdiv(M, BLOCK_SIZE)` (line 106),
+`off = n * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)`, `mask = off < M`.
+Here `blockSize` is `BLOCK_SIZE` and `n` is the loop index. Because the model is over `Nat`,
+it leaves out int32 wraparound of `n * BLOCK_SIZE + lane`. -/
+def blockRangeMask (M blockSize n : Nat) : List Bool :=
+  (List.range blockSize).map fun lane => decide (n * blockSize + lane < M)
+
+/-- Pinned use (`allgather_group_gemm.py:106, 150–152, 160–161`, #792): whenever
+`blockSize > 0` and `n < cdiv M blockSize` (discharged by `for n in range(pid, num_blocks, 1)`
+with `num_blocks = tl.cdiv(M, BLOCK_SIZE)`, which also forces `M > 0`), lane 0 of
+`blockRangeMask M blockSize n` is active (over `Nat`, leaving out int32 wraparound). -/
+theorem blockRangeMask_lane0_active {M blockSize n : Nat}
+    (hB : 0 < blockSize) (hn : n < VeriTile.Triton.cdiv M blockSize) :
+    (blockRangeMask M blockSize n)[0]? = some Bool.true := by
+  have hdiv : (n + 1) * blockSize ≤ M + blockSize - 1 := by
+    have hle : n + 1 ≤ (M + blockSize - 1) / blockSize := hn
+    exact (Nat.le_div_iff_mul_le hB).mp hle
+  have hlt : n * blockSize < M := by
+    have : n * blockSize + blockSize = (n + 1) * blockSize := by
+      rw [Nat.add_mul, Nat.one_mul]
+    omega
+  simp [blockRangeMask, hB, hlt]
+
+/-- Pinned use (`allgather_group_gemm.py:106, 150–152, 160–161`, #792) satisfies `HasActiveLane`. -/
+theorem blockRangeMask_hasActiveLane {M blockSize n : Nat}
+    (hB : 0 < blockSize) (hn : n < VeriTile.Triton.cdiv M blockSize) :
+    HasActiveLane (blockRangeMask M blockSize n) :=
+  ⟨0, blockRangeMask_lane0_active hB hn⟩
+
+/-- `HasActiveLane` holds iff filtering the mask's active lane indices is non-empty. -/
+theorem hasActiveLane_iff_activeLanes_nonempty (mask : List Bool) :
+    HasActiveLane mask ↔
+      !(mask.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none).isEmpty := by
+  rw [Bool.not_eq_true', List.isEmpty_eq_false_iff]
+  constructor
+  · rintro ⟨i, hi⟩
+    have hlt : i < mask.length := by
+      by_contra h
+      simp [List.getElem?_eq_none (Nat.le_of_not_lt h)] at hi
+    have hmem : (Bool.true, i) ∈ mask.zipIdx := by
+      rw [List.mem_iff_getElem?]
+      refine ⟨i, ?_⟩
+      simp [List.getElem?_zipIdx, hi]
+    intro hempty
+    have hne : i ∈ mask.zipIdx.filterMap (fun (enabled, i) => if enabled then some i else none) := by
+      rw [List.mem_filterMap]
+      exact ⟨(Bool.true, i), hmem, rfl⟩
+    simp [hempty] at hne
+  · intro hne
+    obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil _ hne
+    rw [List.mem_filterMap] at hx
+    obtain ⟨⟨enabled, i⟩, hmem, hsome⟩ := hx
+    cases enabled
+    · simp at hsome
+    · rw [List.mem_iff_getElem?] at hmem
+      obtain ⟨j, hj⟩ := hmem
+      simp only [List.getElem?_zipIdx] at hj
+      cases hget : mask[j]? with
+      | none => simp [hget] at hj
+      | some b =>
+        simp [hget] at hj
+        exact ⟨j, by simpa [hj.1] using hget⟩
+
+private theorem mapM_option_length {α β : Type} {f : α → Option β} {xs : List α} {ys : List β}
+    (h : xs.mapM f = some ys) : ys.length = xs.length := by
+  induction xs generalizing ys with
+  | nil => simp at h; subst h; rfl
+  | cons x xs ih =>
+    rw [List.mapM_cons] at h
+    obtain ⟨y, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨ys', hys', h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    simp [ih hys']
+
+/-- Link between `LanguageExtra.Call.lower` and `HasActiveLane` (#792, C2(a)):
+for a masked memory call lowered to `.accesses plans`, `plans` is non-empty
+iff the evaluated mask has an active lane. -/
+theorem lower_memory_nonempty_iff_hasActiveLane
+    {ctx : LanguageExtra.Context MemCell} {ptr maskSrc : Syntax} {mode : Mode}
+    {op : LanguageExtra.MemoryOp Syntax} {mask : List Bool}
+    {plans : List (LanguageExtra.AccessPlan MemCell)}
+    (hmask : ctx.evalMask maskSrc = some mask)
+    (hlower : (LanguageExtra.Call.memory ptr (some maskSrc) mode op).lower ctx =
+      some (.accesses plans)) :
+    plans ≠ [] ↔ HasActiveLane mask := by
+  unfold LanguageExtra.Call.lower at hlower
+  dsimp only at hlower
+  obtain ⟨count, _, hlower⟩ := Option.bind_eq_some_iff.mp hlower
+  rw [hmask] at hlower
+  obtain ⟨active, hactive, hlower⟩ := Option.bind_eq_some_iff.mp hlower
+  cases hactive
+  obtain ⟨_, _, hlower⟩ := Option.bind_eq_some_iff.mp hlower
+  obtain ⟨plans', hmap, hret⟩ := Option.bind_eq_some_iff.mp hlower
+  cases hret
+  have hlen : plans.length =
+      (mask.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none).length :=
+    mapM_option_length hmap
+  rw [hasActiveLane_iff_activeLanes_nonempty, Bool.not_eq_true', List.isEmpty_eq_false_iff,
+      ne_eq, ← List.length_eq_zero_iff, hlen, List.length_eq_zero_iff]
+
+/-- The `bindingHasActiveLane` guard checked by `lowerExtra` on a masked binding
+access holds iff the evaluated mask satisfies `HasActiveLane` (#792, C2(a)). -/
+theorem lower_memory_bindingHasActiveLane_iff
+    {ctx : LanguageExtra.Context MemCell} {ptr maskSrc : Syntax} {mode : Mode}
+    {op : LanguageExtra.MemoryOp Syntax} {mask : List Bool}
+    {plans : List (LanguageExtra.AccessPlan MemCell)} (dest : ResultRegister)
+    (hmask : ctx.evalMask maskSrc = some mask)
+    (hlower : (LanguageExtra.Call.memory ptr (some maskSrc) mode op).lower ctx =
+      some (.accesses plans)) :
+    bindingHasActiveLane (some dest) plans = Bool.true ↔ HasActiveLane mask := by
+  simp only [bindingHasActiveLane, Option.isNone_some, Bool.false_or, Bool.not_eq_true',
+    List.isEmpty_eq_false_iff]
+  exact lower_memory_nonempty_iff_hasActiveLane hmask hlower
+
+#print axioms blockRangeMask_lane0_active
+#print axioms blockRangeMask_hasActiveLane
+#print axioms hasActiveLane_iff_activeLanes_nonempty
+#print axioms lower_memory_nonempty_iff_hasActiveLane
+#print axioms lower_memory_bindingHasActiveLane_iff
+
+/-- #766, #792: a mask-inactive lane of a binding access returns
 `args.inactive` at its site and lane, so the last active lane commits the
-whole tile. With no active lane nothing is emitted, so nothing commits the
-result and the projection fails; that case is still open. -/
+whole tile. With no active lane no event is emitted, and `lowerExtra` fails
+closed (`none`) under the explicit `HasActiveLane` / `bindingHasActiveLane`
+side condition (#792, option (b)). -/
 private def seedInactive (args : LaunchArgs) (site : CallSite)
     (accesses : List (LanguageExtra.AccessPlan MemCell)) (pc : Cursor) : Cursor :=
   match site.dest, accesses with
@@ -1459,6 +1661,8 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     | .step (e :: es) =>
       return (pc, [.emit { head := .mk e none, tail := es.map (fun event => .mk event none) }])
     | .accesses accesses =>
+      -- #792 (option (b)): a binding masked access requires at least one active lane.
+      guard (bindingHasActiveLane site.dest accesses)
       let array := accesses.toArray
       let order := reordered args site.id array.size
       let work ← order.zipIdx.mapM fun (i, pos) =>
@@ -1629,6 +1833,59 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))]).map
       fun work => ({ pc with gridPhase := phase }, work)
 
+/-- The layout resolver may consult the block's memory when lowering byte ranges.
+This footprint records which cells determine its answer, including failure. -/
+def LaunchArgs.ByteRangeRespects (args : LaunchArgs) (Q : Set BlockCell) : Prop :=
+  ∀ ⦃s t : BlockState⦄, BlockAgree Q s t → ∀ addr off count,
+    args.byteRange s addr off count = args.byteRange t addr off count
+
+/-- Every resolver respects the full memory window. -/
+theorem LaunchArgs.byteRangeRespects_univ (args : LaunchArgs) : args.ByteRangeRespects Set.univ := by
+  intro s t agree addr off count
+  have mem : s.mem = t.mem := funext fun r => funext fun o => agree.mem (r := r) (o := o) trivial
+  obtain ⟨_, regs, pids, undef, numPids⟩ := agree
+  cases s; cases t; simp_all
+
+/-- A layout that depends only on the physical byte operands needs no memory cells. -/
+theorem LaunchArgs.byteRangeRespects_of_static (args : LaunchArgs)
+    (resolve : Addr → Option Nat → Nat → Option (List Addr))
+    (layout : ∀ state, args.byteRange state = resolve) (Q : Set BlockCell) :
+    args.ByteRangeRespects Q := by
+  intro s t _ addr off count
+  rw [layout s, layout t]
+
+private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSite}
+    {Q : Set BlockCell} {s t : BlockState} (resolves : args.ByteRangeRespects Q)
+    (agree : BlockAgree Q s t) : lowerSite args pc s site = lowerSite args pc t site := by
+  have regs := agree.regs
+  have resolver : args.byteRange s = args.byteRange t :=
+    funext fun a => funext fun off => funext fun len => resolves agree a off len
+  have bytes (agent : Agent) :
+      bytesAt s site { args with agent := agent } = bytesAt t site { args with agent := agent } := by
+    funext src count
+    simp only [bytesAt, scalarAddress, operandAddress, operandValue, operandNat, readOperand, regs, resolver]
+  have bytesHere : bytesAt s site args = bytesAt t site args := bytes args.agent
+  have natOperand : operandNat s site = operandNat t site := by
+    funext src
+    simp only [operandNat, readOperand, regs]
+  have value : operandValue s site = operandValue t site := by
+    funext src lane
+    simp only [operandValue, readOperand, regs]
+  have address : operandAddress s site args = operandAddress t site args := by
+    funext src lane
+    simp only [operandAddress, value]
+  have scalar : scalarAddress s site args = scalarAddress t site args := by
+    funext src
+    simp only [scalarAddress, address]
+  have scalarAt (agent : Agent) :
+      scalarAddress s site { args with agent := agent } = scalarAddress t site { args with agent := agent } := by
+    funext src
+    simp only [scalarAddress, operandAddress, value]
+  cases h : site.call <;> simp only [lowerSite, h, lowerDL, lowerShmem, lowerExtra,
+    bytesHere, bytes, natOperand, value, address, scalar, scalarAt, regs]
+
+#print axioms lowerSite_congr
+
 -- Expose the common nonrecursive cases to kernel reduction without
 -- unfolding the upstream well-founded fixed point at each assignment.
 private noncomputable def stepPrefixStmt : Stmt → BlockState → Option BlockState
@@ -1772,15 +2029,22 @@ noncomputable def Cursor.enter (pc : Cursor) (state : BlockState) : Option Block
     values[reg.shape.linearIndex index]?.getD (BlockState.defaultCarrier reg.dtype)⟩
   return state.setReg reg.name reg.dtype reg.shape tile
 
+private def validResultWord (event : SiteEvent) (value : MemCell) : Bool :=
+  match event with
+  | .mk (.wait (.word _) ..) _ => (value.readAs .nat).any (· < 2^64)
+  | _ => Bool.true
+
 def Cursor.resume (pc : Cursor) (event : SiteGroup) (results : List (Option MemCell)) : Cursor :=
   match event.readLane with
   | none => pc
   | some r =>
     match results with
     | [some value] =>
-      let lanes := (r.lane, value) :: pc.readLanes
-      if r.last then { pc with readLanes := [], returned := some (r.dest, lanes) }
-      else { pc with readLanes := lanes }
+      if validResultWord event.head value then
+        let lanes := (r.lane, value) :: pc.readLanes
+        if r.last then { pc with readLanes := [], returned := some (r.dest, lanes) }
+        else { pc with readLanes := lanes }
+      else { pc with invalid := Bool.true }
     | _ => { pc with invalid := Bool.true }
 
 /-- Evaluate the maximal sequential prefix, stopping before the next event.
@@ -1850,9 +2114,13 @@ private theorem lowerSite_returned {args pc state site k work}
       · simp only [pure_bind] at h
         obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
         cases plan with
-        | scalar | accesses =>
+        | scalar =>
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
-          cases h <;> first | rfl | (unfold seedInactive; split <;> rfl)
+          cases h; rfl
+        | accesses =>
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; unfold seedInactive; split <;> rfl
         | unspecified => cases h
         | barrier => cases h; rfl
         | step events => cases events <;> cases h <;> rfl
@@ -1968,5 +2236,265 @@ theorem Cursor.prepare_rest_returned_none {pc : Cursor} {args : LaunchArgs} {sta
   exact visitWork_returned args _ hp hn
 
 #print axioms Cursor.prepare_rest_returned_none
+
+
+/-! A prepared cut evaluates only its executed statement prefix, scalar controls
+in its register file and the byte-layout resolver. Track all three while
+replaying the ordinary state transitions from an agreeing view. -/
+private theorem read_append (a b : List Stmt) {s t : BlockState} (run : stepStmts a s = some t) :
+    (stmtsFoot (a ++ b) s).1 = (stmtsFoot a s).1 ∪ (stmtsFoot b t).1 := by
+  induction a generalizing s with
+  | nil =>
+    simp only [stepStmts.nil, Option.some.injEq] at run
+    subst s
+    simp [stmtsFoot]
+  | cons h tail ih =>
+    cases hh : stepStmt h s with
+    | none => simp [stepStmts,hh] at run
+    | some mid =>
+      rw [stepStmts.cons_some hh] at run
+      simp [stmtsFoot, Foot.seq, hh, ih run, Set.union_assoc]
+
+/-- A visitor follows the same statements to the same control result. The
+resulting block states can still disagree on memory outside the frame. -/
+private class FramedResult (α : Type) where
+  atPrefix : α → Prefix
+  replace : α → Prefix → α
+  eta : ∀ x, replace x (atPrefix x) = x
+
+private instance : FramedResult Prefix := ⟨id, fun _ x => x, fun _ => rfl⟩
+private instance : FramedResult Advance where
+  atPrefix | .more p _ | .cut p .. => p
+  replace | .more _ k, p => .more p k | .cut _ e k, p => .cut p e k
+  eta x := by cases x <;> rfl
+private instance : FramedResult CutResult where
+  atPrefix x := x.evaluated
+  replace x p := {x with evaluated := p}
+  eta _ := rfl
+
+private def Transports (Q : Set BlockCell) {α : Type} [FramedResult α]
+    (f : Prefix → Option α) : Prop :=
+  ∀ p x, f p = some x →
+    ∃ code, (FramedResult.atPrefix x).code = p.code ++ code ∧
+      stepStmts code p.state = some (FramedResult.atPrefix x).state ∧
+      ∀ t, t.code = p.code → BlockAgree Q p.state t.state → (stmtsFoot code p.state).1 ⊆ Q →
+        ∃ u, u.code = (FramedResult.atPrefix x).code ∧
+          BlockAgree Q (FramedResult.atPrefix x).state u.state ∧
+          f t = some (FramedResult.replace x u)
+
+private theorem transports_pure [FramedResult α] (mk : Prefix → α)
+    (front : ∀ p, FramedResult.atPrefix (mk p) = p)
+    (same : ∀ p u, FramedResult.replace (mk p) u = mk u) :
+    Transports Q (fun p => some (mk p)) := by
+  intro p x hx
+  cases hx
+  refine ⟨[], by simp [front], by simp [front], fun t eq agree _ => ?_⟩
+  exact ⟨t, by simpa [front] using eq, by simpa [front] using agree, by rw [same]⟩
+
+private theorem transports_bind [FramedResult α] [FramedResult β]
+    {f : Prefix → Option α} {g : α → Option β} (first : Transports Q f)
+    (second : ∀ v, Transports Q (fun p => g (FramedResult.replace v p))) :
+    Transports Q (fun p => (f p).bind g) := by
+  intro p x hx
+  obtain ⟨v,hf,hg⟩ := Option.bind_eq_some_iff.mp hx
+  obtain ⟨l,hl,runl,siml⟩ := first _ _ hf
+  have hv : g (FramedResult.replace v (FramedResult.atPrefix v)) = some x := by
+    simpa only [FramedResult.eta] using hg
+  obtain ⟨r,hr,runr,simr⟩ := second v _ _ hv
+  refine ⟨l ++ r, by rw [hr,hl,List.append_assoc], (stepStmts.append_some runl).trans runr, ?_⟩
+  intro t eq agree covers
+  rw [read_append _ _ runl, Set.union_subset_iff] at covers
+  obtain ⟨v',ve,va,hv'⟩ := siml t eq agree covers.1
+  obtain ⟨u,ue,ua,hu⟩ := simr v' ve va covers.2
+  exact ⟨u,ue,ua,by simp only [hv',Option.bind_some]; exact hu⟩
+
+private theorem transports_select [FramedResult β] {k : Prefix → Option α}
+    (locality : ∀ p t, BlockAgree Q p.state t.state → k p = k t)
+    {g : α → Prefix → Option β} (branch : ∀ a, Transports Q (g a)) :
+    Transports Q (fun p => (k p).bind (fun a => g a p)) := by
+  intro p x hx
+  obtain ⟨v,hk,hg⟩ := Option.bind_eq_some_iff.mp hx
+  obtain ⟨l,eq,run,sim⟩ := branch v _ _ hg
+  refine ⟨l,eq,run,?_⟩
+  intro t he ha read
+  obtain ⟨u,ue,ua,hu⟩ := sim t he ha read
+  exact ⟨u,ue,ua,by simpa only [← locality p t ha,hk,Option.bind_some] using hu⟩
+
+private theorem transports_run (code : List Stmt) : Transports Q (fun p => p.run code) := by
+  intro p x hx
+  by_cases h : noAtomicStmts code = Bool.true
+  · cases hr : stepStmts code p.state with
+    | none => simp [Prefix.run,h,stepPrefixCode_eq,hr] at hx
+    | some z =>
+      simp [Prefix.run,h,stepPrefixCode_eq,hr] at hx
+      subst x
+      refine ⟨code,rfl,hr,?_⟩
+      intro t eq agree reads
+      have sim := (stmtsFoot_congr code Q p.state t.state agree reads).2
+      rw [hr] at sim
+      cases ht : stepStmts code t.state with
+      | none => rw [ht] at sim; cases sim
+      | some z' =>
+        rw [ht] at sim
+        cases sim with
+        | some rel =>
+          refine ⟨⟨z',t.code ++ code⟩,by change t.code ++ code = p.code ++ code; rw [eq],BlockAgree.mono Set.subset_union_left rel.1,?_⟩
+          simp [Prefix.run,h,stepPrefixCode_eq,ht,FramedResult.replace]
+  · simp [Prefix.run,h] at hx
+
+
+private theorem transports_none [FramedResult α] : Transports Q (fun _ => (none : Option α)) :=
+  fun _ _ h => by cases h
+
+private theorem transports_site (work : List Work) (pc : Cursor) :
+    Transports Q (fun p => visitSite p pc work) := by
+  induction work generalizing pc with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons w more ih =>
+    cases w with
+    | emit e => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+    | iterations => exact transports_none
+    | finishWait => exact ih _
+    | code ns =>
+      cases ns with
+      | nil => exact transports_none
+      | cons head ns =>
+        cases head <;> try exact transports_none
+        rename_i code
+        cases ns with
+        | cons => exact transports_none
+        | nil => exact transports_bind (transports_run code) (fun _ => ih _)
+
+/-- Continue a completed node or retain an event cut and its suspended work. -/
+private theorem transports_advance {visit : Prefix → Option Advance} {tail : Prefix → Cursor → Option Advance}
+    (update : Cursor → Cursor) (first : Transports Q visit) (later : ∀ pc, Transports Q (tail · pc)) :
+    Transports Q (fun p => (visit p).bind fun
+      | .more q k => tail q k
+      | .cut q e k => some (.cut q e (update k))) := by
+  apply transports_bind first
+  intro v
+  cases v with
+  | more _ k => exact later k
+  | cut => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+
+private theorem transports_iterations (visit : Prefix → Cursor → Option Advance)
+    (acts : ∀ pc, Transports Q (visit · pc)) (body : List Node) (bindings : List Stmt) (pc : Cursor) :
+    Transports Q (fun p => visitIterations visit body bindings p pc) := by
+  induction bindings generalizing pc with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons b bs ih =>
+    simp only [visitIterations, bind]
+    apply transports_bind (transports_run [b])
+    intro v
+    exact transports_advance _ (acts pc) ih
+
+mutual
+private theorem transports_nodes (resolver : args.ByteRangeRespects Q) (ns : List Node) (pc : Cursor) :
+    Transports Q (fun p => visitNodes args ns p pc) := by
+  cases ns with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons n ns => exact transports_advance _ (transports_node resolver n pc) (transports_nodes resolver ns)
+termination_by structural ns
+private theorem transports_node (resolver : args.ByteRangeRespects Q) (n : Node) (pc : Cursor) :
+    Transports Q (fun p => visitNode args n p pc) := by
+  cases n with
+  | code code =>
+    exact transports_bind (transports_run code) (fun _ => transports_pure _ (fun _ => rfl) (fun _ _ => rfl))
+  | site site =>
+    apply transports_select (k := fun p => lowerSite args pc p.state site)
+      (fun _ _ agree => lowerSite_congr resolver agree)
+    intro v
+    exact transports_site v.2 v.1
+  | branch cond yes no =>
+    apply transports_select (k := fun p => p.state.regs .bool [] cond)
+      (fun p t agree => congrFun (congrFun (congrFun agree.2.1 .bool) []) cond)
+    intro v
+    by_cases h : v.data PUnit.unit
+    · simpa [h] using transports_nodes resolver yes pc
+    · simpa [h] using transports_nodes resolver no pc
+  | atomic site num shape address value mask =>
+    apply transports_select (k := fun p => liftedLanes args site num shape address value mask p.state)
+      (fun _ _ agree => liftedLanes_regs address value mask agree.2.1)
+    intro lanes
+    exact transports_site _ _
+  | loop i bounds body =>
+    apply transports_select (k := fun p => iterationBindings p.state i bounds)
+      (fun _ _ agree => iterationBindings_regs agree.2.1 i bounds)
+    intro bindings
+    exact transports_iterations _ (transports_nodes resolver body) body bindings pc
+termination_by structural n
+end
+
+private theorem transports_work (resolver : args.ByteRangeRespects Q) (ws : List Work) (pc : Cursor) :
+    Transports Q (fun p => visitWork args ws p pc) := by
+  induction ws generalizing pc with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons w tail ih =>
+    have more (f : Prefix → Option Advance) (base : Transports Q f) :
+        Transports Q (fun p => (f p).bind fun
+          | .more q k => visitWork args tail q k
+          | .cut q e k => some (⟨q, some (e, {k with work := k.work ++ tail})⟩ : CutResult)) := by
+      apply transports_bind base
+      intro v
+      cases v with
+      | more _ k => exact ih k
+      | cut => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+    cases w with
+    | code body => exact more _ (transports_nodes resolver body pc)
+    | iterations it body => exact more _ (transports_iterations _ (transports_nodes resolver body) body it pc)
+    | emit e => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+    | finishWait site => simpa only [visitWork, bind_pure] using ih {pc with waits := site :: pc.waits}
+
+/-- The extracted ordinary statements execute from the entered register file
+to the evaluated cut state, before the next synchronization event. -/
+theorem Cursor.prepare_code_runs {args : LaunchArgs} {pc : Cursor} {s entered : BlockState}
+    {cut : CutResult} (prepared : pc.prepare args s = some cut)
+    (enter : pc.enter s = some entered) :
+    stepStmts cut.evaluated.code entered = some cut.evaluated.state := by
+  unfold Cursor.prepare at prepared
+  obtain ⟨_,_,work⟩ := Option.bind_eq_some_iff.mp prepared
+  simp only [enter] at work
+  obtain ⟨code, heq, run, _⟩ := transports_work args.byteRangeRespects_univ pc.work _ _ _ work
+  change cut.evaluated.code = [] ++ code at heq
+  simpa only [heq,List.nil_append] using run
+
+/-- Replaying an actual cut in an agreeing block view preserves its emitted
+group, continuation and exact sequence of evaluated statements. The read
+footprint is measured after installing the returned register, if present. -/
+theorem Cursor.prepare_frame {args : LaunchArgs} {Q : Set BlockCell} {pc : Cursor}
+    {s t entered : BlockState} {cut : CutResult} (resolver : args.ByteRangeRespects Q)
+    (run : pc.prepare args s = some cut) (hs : pc.enter s = some entered)
+    (agree : BlockAgree Q s t) (covers : (stmtsFoot cut.evaluated.code entered).1 ⊆ Q) :
+    ∃ cut', pc.prepare args t = some cut' ∧ cut'.next = cut.next ∧
+      cut'.evaluated.code = cut.evaluated.code ∧ BlockAgree Q cut.evaluated.state cut'.evaluated.state := by
+  have enter : ∃ v, pc.enter t = some v ∧ BlockAgree Q entered v := by
+    unfold Cursor.enter at hs ⊢
+    by_cases inv : pc.invalid = Bool.true <;> simp [inv] at hs ⊢
+    cases h : pc.returned with
+    | none => simp [h] at hs ⊢; subst entered; exact agree
+    | some pair =>
+      obtain ⟨reg,lanes⟩ := pair
+      simp only [h] at hs ⊢
+      obtain ⟨values,vals,put⟩ := Option.bind_eq_some_iff.mp hs
+      cases put
+      rw [vals]
+      exact ⟨_,rfl,BlockAgree.setReg agree _ _ _ _⟩
+  obtain ⟨v, hv, both⟩ := enter
+  unfold Cursor.prepare at run ⊢
+  dsimp only at run ⊢
+  obtain ⟨_, hg, run⟩ := Option.bind_eq_some_iff.mp run
+  simp only [hs] at run
+  obtain ⟨code,eq,_,replay⟩ := transports_work resolver pc.work _ _ _ run
+  change cut.evaluated.code = [] ++ code at eq
+  simp only [List.nil_append] at eq
+  obtain ⟨u,uCode,uState,hu⟩ := replay ⟨v,[]⟩ rfl both (eq ▸ covers)
+  refine ⟨{cut with evaluated := u}, ?_, rfl, uCode, uState⟩
+  rw [hg]
+  simpa only [hv,Option.bind_some] using hu
+
+#print axioms LaunchArgs.byteRangeRespects_univ
+#print axioms LaunchArgs.byteRangeRespects_of_static
+#print axioms Cursor.prepare_code_runs
+#print axioms Cursor.prepare_frame
 
 end VeriTile.Dist.Frontend.TritonDist

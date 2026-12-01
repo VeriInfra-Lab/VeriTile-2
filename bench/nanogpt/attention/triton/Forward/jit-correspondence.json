@@ -1,0 +1,71 @@
+[
+  {
+    "python": "bench/nanogpt/attention/triton/Forward/kernels.py",
+    "lean": "bench/nanogpt/attention/triton/Forward/Kernels.lean",
+    "python_function": "causal_forward",
+    "lean_definition": "causal_forward",
+    "signature_definition": "signature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "qReg",
+          "fp32"
+        ],
+        [
+          "kReg",
+          "fp32"
+        ],
+        [
+          "vReg",
+          "fp32"
+        ],
+        [
+          "outReg",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "scale",
+          "fp32"
+        ]
+      ],
+      "constexpr": [
+        "M",
+        "Bd",
+        "Bk",
+        "numKVBlocks",
+        "S_q",
+        "S_k",
+        "D",
+        "stride_qb",
+        "stride_qh",
+        "stride_qs",
+        "stride_qd",
+        "stride_kb",
+        "stride_kh",
+        "stride_kn",
+        "stride_kd",
+        "stride_vb",
+        "stride_vh",
+        "stride_vn",
+        "stride_vd",
+        "stride_ob",
+        "stride_oh",
+        "stride_om",
+        "stride_od"
+      ],
+      "readPorts": [
+        "qReg",
+        "kReg",
+        "vReg"
+      ],
+      "writePorts": [
+        "outReg"
+      ]
+    },
+    "expected_call_bindings": {
+      "scale": "scale"
+    }
+  }
+]
