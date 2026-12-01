@@ -245,11 +245,21 @@ def quoteCall (operand : QuoteOperand) (st : TSyntax `shmemCallStmt) : TermElabM
     `(Call.signalWait $word $value $cmp)
   | _ => throwErrorAt st "unsupported NVSHMEM call"
 
+/-- Reuse the statement comparison mapping for the result-bearing source form. -/
+def quoteWaitExpr (operand : QuoteOperand) (raw : Syntax) : TermElabM (TSyntax `term) := do
+  let `(tritonExpr| libshmem_device.signal_wait_until($p:tritonExpr, $cmp:tritonExpr, $v:tritonExpr)) := raw
+    | throwErrorAt raw "expected a signal wait"
+  quoteCall operand (← `(shmemCallStmt| libshmem_device.signal_wait_until($p, $cmp, $v)))
+
 private partial def quoteSites (stx : Syntax) (path : List Nat)
     (sites : Array (TSyntax `term)) : TermElabM (Array (TSyntax `term)) := do
   let mut sites := sites
   if stx.isOfKind ``pendingShmemStmt then
     let call ← quoteCall quoteSourceOperand ⟨stx[0]⟩
+    let path := quote path.reverse
+    sites := sites.push (← `(Site.mk $path $call))
+  if stx.isOfKind ``shmemWaitExpr then
+    let call ← quoteWaitExpr quoteSourceOperand stx
     let path := quote path.reverse
     sites := sites.push (← `(Site.mk $path $call))
   for i in [:stx.getNumArgs] do
