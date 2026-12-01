@@ -39,7 +39,7 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 
 | Group | Rows | `provable as written` | `proved on an abstract model` | `repaired variant proved` | `findings only` | `event level only` | `not started` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Tutorials 01–08 | 21 | 0 | 2 (K10, K11; one T05 launch) | 0 | 4 (K1, K6, K17, K19) | 0 | 15 |
+| Tutorials 01–08 | 21 | 0 | 2 (K10, K11; one T05 launch) | 0 | 3 (K1, K6, K17) | 0 | 16 |
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
 | MoE | 8 | 0 | 0 | 0 | 1 (D3) | 0 | 7 |
 | nanoGPT | 20 | 2 (embedding forward, grid level; LayerNorm Triton, per program) | 0 | 0 | 0 | 1 (embedding backward) | 17 |
@@ -68,7 +68,7 @@ Pin: Triton-distributed `7908e4e`. Epics [#328](https://github.com/VeriInfra-Lab
 | K16 `_barrier_all_intra_node_non_atomic_once_block` | `CO:172` | `not started` | none | #160 open | Helper of K15. |
 | K17 `kernel_consumer_gemm_persistent` | `T07:78` | `findings only` | none | LIT-b07 and LIT-b08 of [LitmusTable.md](dist/LitmusTable.md); K17 in [EventControlFlow.md](dist/EventControlFlow.md) | As written, `dl.wait`, read as a CUDA atomic (D5), waits on a word that an NVSHMEM signal writes (LIT-b07): undefined behaviour. The host `set_signal` hazard is LIT-b08. **Proof target:** the repaired single-family variant (decision of 2026-11-23). It is not proved: [#162](https://github.com/VeriInfra-Lab/VeriTile-2/issues/162) and [#163](https://github.com/VeriInfra-Lab/VeriTile-2/issues/163) are open. |
 | K18 `nvshmem_device_producer_p2p_put_block_kernel` | `T07:270` | `not started` | none | [#161](https://github.com/VeriInfra-Lab/VeriTile-2/issues/161) open | Its NVSHMEM completion writes the signal of the K17 finding. |
-| K19 `kernel_gemm_rs_producer_persistent` | `T08:134` | `findings only` | partial | [Typed last-tile loop](../bench/dist/tutorials/T08/Kernels.lean) and [both reader paths and source checks](../bench/dist/tutorials/T08/REPORT.md); LIT-a05 | Counter and notification use the producing GPU; both host topologies poll that GPU. The complete descriptor GEMM is outside current correspondence. The last-arriver race assessment and [#165](https://github.com/VeriInfra-Lab/VeriTile-2/issues/165) remain unproved. |
+| K19 `kernel_gemm_rs_producer_persistent` | `T08:134` | `not started` | partial | [Typed last-tile loop](../bench/dist/tutorials/T08/Kernels.lean) and [both reader paths and source checks](../bench/dist/tutorials/T08/REPORT.md); LIT-a05 | Counter and notification use the producing GPU; both host topologies poll that GPU. The checked excerpt covers T08:263–284. The full descriptor GEMM is outside current correspondence. The last-arriver race assessment and [#165](https://github.com/VeriInfra-Lab/VeriTile-2/issues/165) remain unproved. |
 | K20 `kernel_inter_node_p2p_for_same_local_rank` | `RS:472` | `not started` | none | #165 open | Reached by T08. |
 | K21 `add_continuous_kernel` | `RS:182` | `not started` | none | #165 open | No event. Reached by T08. |
 

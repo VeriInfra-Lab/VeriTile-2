@@ -3,6 +3,7 @@
 -- Changes: transcribed to Lean; the source counter increment and conditional publication, isolated at the final tile.
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.DSL.CallSignature
+import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Bench.T08
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
@@ -52,5 +53,7 @@ private def gpuPublication : List Node → Bool
 
 theorem gpuLastTile (counter barrier : RegionName) (m n : Nat) :
     gpuPublication (publishLastTile counter barrier m n).nodes = Bool.true := rfl
+
+#axiomsClean VeriTile.Bench.T08.gpuLastTile
 
 end VeriTile.Bench.T08
