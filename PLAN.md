@@ -283,7 +283,7 @@ atomic grid results have a separate semantic follow-up:
 
 - The concrete `fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct`
   and its concrete boundary and FA-2 counterparts are vacuous for nonzero atomic contributions.
-  The generic score-variant launchers have no instance for kernels whose atomics change the cell.
+  The generic score-variant theorems have no instance for kernels whose atomics change the cell.
   The agreed follow-up uses per-program events to restate the results needed by
   #207 ([#790]).
 - A user-facing `Realizes`-style surface for backward outputs, gated on the
@@ -377,7 +377,7 @@ have **moved out** of the original PLAN's P3+ list and into the roadmap
 
 | Risk | Trigger signal | Mitigation |
 |---|---|---|
-| FA-2 backward generalization stalls | proof split stalls ≥ 2 weeks | reuse the per-program FA-1 contribution lemmas; the concrete atomic-`dQ` grid results are vacuous for nonzero atomic contributions ([#790]) |
+| FA-2 backward generalization stalls | proof split stalls ≥ 2 weeks | split into smaller sublemmas if the FA-1 backward machinery is insufficient; the concrete atomic-`dQ` grid results are vacuous for nonzero atomic contributions ([#790]) |
 | `multiBlockExec` formal model more complex than expected | drafting the disjoint-writes invariant | restrict to "per program_id row-major contiguous"; no general layout system |
 | FA-2 multi-block abstraction more complex than expected | drafting `multiBlockExec` reveals hidden complexity | start with stripped FA-2 (single-program, no mask-skip); full version later |
 | `tl.dot` over `Value.tile2D` simp behaves badly | FA proof stuck on simp | custom simp lemmas; or switch to `unfold + induction` style |
