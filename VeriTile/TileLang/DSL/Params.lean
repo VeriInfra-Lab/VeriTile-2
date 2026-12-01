@@ -19,7 +19,10 @@ Within a prelude only the name's own earlier declaration is exempt: an
 assignment to a name that an earlier binding refers to is an error, which
 covers a re-declaration and a reference before the declaration. For example
 `M = T.const("M"); width = M` binds, but a later `M = T.const("K")`, or a
-launch `for M in T.Parallel(4)`, is rejected.
+launch `for M in T.Parallel(4)`, is rejected. A prelude assignment whose
+right-hand side reads an undefined local name (such as `n = n + 1` with `n`
+undefined) is also an error (#823); device-body identifier scoping stays
+outside `Program.bind` and `Program.accepted`, and belongs to lowering.
 
 `Program.signature` reads the tensor parameters of the bound `prim_func` or
 direct JIT kernel, the symbolic dimensions declared by `T.const` or `T.dynamic`,
@@ -314,6 +317,20 @@ private def checkCapture (σ : Bindings) (used : List Name) : Except String Unit
   if let some (n, _) := σ.find? (used.contains ·.1) then
     throw s!"bound name {n} is rebound, written or used as a buffer, callee or attribute base"
 
+/-- Every prelude assignment must read only names already in scope: parameters,
+layout helpers, enclosing macros (in a `prim_func` prelude), and earlier prelude
+declarations or assignments (#823). Run after `prelude` so `reassigned` keeps
+its diagnostic for forward references to later prelude declarations. -/
+def checkPreludeDefined (defined : List Name) : List Statement → Except String (List Name)
+  | [] => .ok defined
+  | .assign p v :: rest =>
+    if let some r := (valueRefs v).find? fun n => sourceIdentifier n && !defined.contains n then
+      let target := (placeTargets p).headD .anonymous
+      .error s!"prelude assignment to {target} reads undefined name {r}"
+    else
+      checkPreludeDefined (placeTargets p ++ defined) rest
+  | _ :: rest => checkPreludeDefined defined rest
+
 /-- The statements before the first launch. -/
 def preludeOf : List Statement → List Statement
   | [] => []
@@ -343,6 +360,8 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     -- Kept declarations of the same prelude are the names' own declarations, not captures.
     checkReferences σ (macros.flatMap procedureBinds ++ procedureBinds { prim with body := primKept })
     checkReferences σ' (writtenList launch)
+    let factoryDefined ← checkPreludeDefined (f.params.map parameterName ++ p.layouts.map (·.name)) f.body
+    let _ ← checkPreludeDefined (factoryDefined ++ macros.map (·.name) ++ prim.params.map parameterName) start
     let substMacro (m : Procedure) : Procedure := { m with body := statements σ m.body }
     let prim' := { prim with params := prim.params.map (parameter σ), body := primKept ++ statements σ' launch }
     return { p with definition := .factory { f with params := [], body := kept } (macros.map substMacro) prim' ret }
@@ -360,6 +379,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     checkCapture σ (statementsNames kept ++ procedureNames { f with params := tensors, body := rest })
     checkCreating σ
     checkReferences σ (writtenList rest)
+    let _ ← checkPreludeDefined (f.params.map parameterName ++ p.layouts.map (·.name)) start
     let f' := { f with params := tensors.map (parameter σ), body := kept ++ statements σ rest }
     return { p with definition := .direct f' }
 
