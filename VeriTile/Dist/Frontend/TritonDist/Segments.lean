@@ -37,6 +37,8 @@ structure CallSite where
   operandTypes : List ResultRegister
   /-- The pointer's element dtype at an atomic add site (#766). -/
   element : Option TileDType := none
+  /-- `language_extra.atomic_add` requires an integer pointer element (E-TD19, #793). -/
+  intElementOnly : Bool := Bool.false
 
 inductive LoopBounds where
   | counted (stop : RegName)
@@ -411,6 +413,7 @@ private structure Cut where
   dest : Option RegName
   waitSource : Option Nat
   element : Option RegName
+  intElementOnly : Bool
 
 private structure RewriteState where
   cuts : Std.HashMap RegName Cut := {}
@@ -444,6 +447,21 @@ private def isWaitAssignment (stx : Syntax) : Bool :=
     | `(distributedCallExpr| dl.wait($_:tritonExpr, $_:tritonExpr, scope=$_:tritonExpr, semantic=$_:tritonExpr, waitValue=$_:tritonExpr)) => Bool.true
     | _ => Bool.false
   | _ => Bool.false
+
+private def isExtraAtomicAdd (raw : Syntax) : Bool :=
+  if raw.isOfKind ``pendingExtraExpr then
+    match (⟨raw[0]⟩ : TSyntax `extraCallExpr) with
+    | `(extraCallExpr| atomic_add($_:tritonExpr, $_:tritonExpr, semantic=$_:tritonExpr, scope=$_:tritonExpr))
+    | `(extraCallExpr| atomic_add($_:tritonExpr, $_:tritonExpr, scope=$_:tritonExpr, semantic=$_:tritonExpr)) =>
+      Bool.true
+    | _ => Bool.false
+  else if raw.isOfKind ``pendingExtraStmt then
+    match (⟨raw[0]⟩ : TSyntax `extraCallStmt) with
+    | `(extraCallStmt| atomic_add($_:tritonExpr, $_:tritonExpr, semantic=$_:tritonExpr, scope=$_:tritonExpr))
+    | `(extraCallStmt| atomic_add($_:tritonExpr, $_:tritonExpr, scope=$_:tritonExpr, semantic=$_:tritonExpr)) =>
+      Bool.true
+    | _ => Bool.false
+  else Bool.false
 
 private def hasDistributedSyntax (stx : Syntax) : Bool :=
   (stx.find? (fun s => (family? s.getKind).isSome)).isSome
@@ -646,7 +664,8 @@ private partial def rewriteCall (nameRoot : String) (waits : WaitBindings) (raw 
       let assign ← liftMacroM <| `(tritonStmt| $reg:ident = tl.load($ptr.name:ident))
       stmts := stmts.push assign
       element := some reg.getId.toString
-  let entry := ⟨id, call, operands.map (·.name.getId.toString), dest, ← waitSource.get, element⟩
+  let entry := ⟨id, call, operands.map (·.name.getId.toString), dest, ← waitSource.get, element,
+    isExtraAtomicAdd raw⟩
   modify fun s => { s with cuts := s.cuts.insert marker.getId.toString entry }
   return (stmts, replacement)
 
@@ -677,7 +696,8 @@ private def makeSite (cut : Cut) (dest element : Expr)
   let wait ← match cut.waitSource with
     | none => mkAppOptM ``Option.none #[some (mkConst ``Nat)]
     | some id => mkAppM ``Option.some #[mkNatLit id]
-  return mkApp7 (mkConst ``CallSite.mk) (mkNatLit cut.id) call operands dest wait types element
+  let intOnly : Expr := Lean.mkConst (if cut.intElementOnly then ``Bool.true else ``Bool.false)
+  return mkApp8 (Lean.mkConst ``CallSite.mk) (mkNatLit cut.id) call operands dest wait types element intOnly
 
 private def splitDest (cut : Cut) (stmts : Expr) : TermElabM (Expr × Expr) := do
   let some name := cut.dest
@@ -1161,6 +1181,10 @@ private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     return (pc, [singleton (.initiate t.transfer)])
   | .barrier b => return ({ pc with teamPhase := phase }, b.events.map singleton)
 
+private def isIntElement : TileDType → Bool
+  | .nat | .int => Bool.true
+  | _ => Bool.false
+
 private def projectAccess (site : CallSite) (last : Bool)
     (access : LanguageExtra.AccessPlan MemCell) : Option Work :=
   match access.op with
@@ -1172,7 +1196,11 @@ private def projectAccess (site : CallSite) (last : Bool)
     some (.emit { head := .mk (.access .store access.addr access.mode) (some value) })
   -- The binding form returns the old value of each lane to the continuation.
   | .add value => do
-    let op ← AtomicOp.atElement (← site.element) value
+    let element ← site.element
+    -- E-TD19 (#793): pinned Triton-distributed `language_extra.atomic_add` asserts an integer element.
+    if site.intElementOnly then
+      guard (isIntElement element)
+    let op ← AtomicOp.atElement element value
     return .emit { head := .atomic access.addr access.mode op
                    readLane := site.dest.map fun dest => ⟨dest, access.lane, last⟩ }
   -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.

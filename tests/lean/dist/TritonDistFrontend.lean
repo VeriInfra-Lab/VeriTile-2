@@ -95,7 +95,7 @@ private def nestedShape (nodes : List Node) : Bool :=
   | [.code [.assign .nat [] "__triton_dist_control_0_stop" _],
      .loop "i" (.counted "__triton_dist_control_0_stop") [
        .code [.assign .bool [] "__triton_dist_control_0_0_0_condition" _],
-       .branch "__triton_dist_control_0_0_0_condition" [.site ⟨0, .shmem .fence, [], none, none, [], none⟩] _],
+       .branch "__triton_dist_control_0_0_0_condition" [.site ⟨0, .shmem .fence, [], none, none, [], none, Bool.false⟩] _],
      .code [.forLoop "j" 1 _]] => Bool.true
   | _ => Bool.false
 
