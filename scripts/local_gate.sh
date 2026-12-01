@@ -146,6 +146,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/TileLangTransfer.lean"
              "lake build tests.lean.TileLangParams"
              "lake env lean tests/lean/TileLangParams.lean"
+             "lake build tests.lean.GridAtomicVacuity"
+             "lake env lean tests/lean/GridAtomicVacuity.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients"
@@ -182,8 +184,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.CurrentStreamOrder"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment"
-             # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199).
-             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative")
+             # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
+             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
