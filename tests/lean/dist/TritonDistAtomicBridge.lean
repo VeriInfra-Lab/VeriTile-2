@@ -1,6 +1,6 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py:274-284
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py:274-284; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:160-161
 -- Licence: MIT
--- Changes: rewritten as a minimal example; the K19 counter atomic and the notify under its returned value, with Lean names and constants
+-- Changes: rewritten as a minimal example; the K19 counter atomic and the notify under its returned value, and the masked binding atomic, with Lean names and constants
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Staging.Dist.JudgmentSpec
@@ -127,11 +127,12 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : returned (scopedBinding ⟨"counter"⟩) (nat 5) "old" = some 5 := by rfl'
 
-/-- Open decision, reported on #696: a literal operand elaborates at the base
-default dtype `real`, and the add uses the operand's dtype, as upstream
-`Stmt.atomicAdd` does. On a `nat` counter the literal spelling of T08:274 and
-`allgather_group_gemm.py:124,160` therefore writes a `real` cell. Pinned here
-until the coordinator decides. -/
+/-! ### #766: the add is at the pointer's element dtype
+
+The literal spelling of T08:274 and `allgather_group_gemm.py:124,160` types
+`1` as `int` (Triton's `to_tensor`), and the add casts it to the `nat`
+element of the counter (`semantic.py` line 1329). Before #766 the literal was
+`real` and the add wrote a `real` cell. -/
 private def literalBinding (counter : Region .nat) : Body := triton {
   r = dl.rank()
   old = tl.atomic_add(counter + 0, 1, sem="release", scope="gpu")
@@ -139,9 +140,79 @@ private def literalBinding (counter : Region .nat) : Body := triton {
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
-example : (firstGroup (literalBinding ⟨"counter"⟩) (nat 5)).map (·.2.1.map Sigma.fst) =
+example : firstGroup (literalBinding ⟨"counter"⟩) (nat 5) =
+    some ([.access .update (word "counter" 0) (.atomic .gpu .release)], some (nat 6), Bool.true) := by
+  rfl'
+
+private def literalStatement (counter : Region .nat) : Body := triton {
+  r = dl.rank()
+  atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : flatIssues (literalStatement ⟨"counter"⟩) (nat 5) =
+    some [(.access .update (word "counter" 0) (.atomic .gpu .relaxed), some (nat 6))] := by
+  rfl'
+
+private def loads : Stmt → Bool
+  | .assign _ _ _ (.load ..) => Bool.true
+  | _ => Bool.false
+
+/-- The element placeholder is removed: no segment, before or after the
+atomic, loads anything. -/
+private noncomputable def codeLoads (body : Body) : Option (Bool × Bool) := do
+  let first ← body.start.prepare args (memory (nat 5))
+  let (atomic, rest) ← first.next
+  let after ← (rest.resume atomic [some (nat 5)]).prepare args first.evaluated.state
+  return (first.evaluated.code.any loads, after.evaluated.code.any loads)
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : codeLoads (literalStatement ⟨"counter"⟩) = some (Bool.false, Bool.false) ∧
+    codeLoads (literalBinding ⟨"counter"⟩) = some (Bool.false, Bool.false) := by
+  constructor <;> rfl'
+
+-- An `int` literal on a `real` element is cast to `real`.
+private def realCounter (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : (firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5))).map (·.2.1.map Sigma.fst) =
     some (some .real) := by
   rfl'
+
+-- A `real` operand of a `nat` element has no cast, as `evalOp` has no
+-- `floatToNat`: the atomic has no projection.
+private def realOperand (counter : Region .nat) : Body := triton {
+  r = dl.rank()
+  v = 1
+  old = tl.atomic_add(counter + 0, v, sem="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realOperand ⟨"counter"⟩) (nat 5) = none := by
+  rfl'
+
+-- A negative `int` operand of a `nat` element has no projection: clamping it
+-- to 0 would turn the decrement into an add of 0 (#791).
+private def negativeOperand (counter : Region .nat) : Body := triton {
+  r = dl.rank()
+  old = tl.atomic_add(counter + 0, $((-1 : Int)), sem="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (negativeOperand ⟨"counter"⟩) (nat 5) = none := by
+  rfl'
+
+-- Where the element-dtype add and upstream `Stmt.atomicAdd` agree: no cast at the element dtype.
+example (v : Nat) : AtomicOp.atElement .nat (nat v) = some (.add .nat v) :=
+  (AtomicOp.atElement_self (nat v)).trans rfl
 
 private def scopedStatement (counter : Region .nat) : Body := triton {
   r = dl.rank()
@@ -194,18 +265,46 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : maskedLanes 2 = some [5, 9] := by rfl'
 
-/-- With an inactive lane the binding has no projection. No pinned document
-gives a value for an inactive lane, so none is invented. -/
-private noncomputable def inactiveLaneBinding : Option Bool := do
-  let body := scopedMaskedBinding ⟨"counter"⟩ 1
-  let first ← body.start.prepare args (memory (nat 5))
+/-! ### #766: an inactive lane returns the launch parameter
+
+The shape of `allgather_group_gemm.py:160`: a masked binding with the literal
+`1` at relaxed/gpu. Before #766 the continuation had no projection when a lane
+was inactive. -/
+
+private def allgatherShape (counter : Region .nat) (active : Nat) : Body := triton {
+  r = dl.rank()
+  token = tl.atomic_add(counter + tl.arange(0, 2), 1, mask=tl.arange(0, 2) < $(active),
+    sem="relaxed", scope="gpu")
+}
+
+private abbrev Inactive := (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype
+
+/-- With only lane 0 active: its update and the tile the continuation receives. -/
+private noncomputable def oneActive (inactive : Inactive) :
+    Option (List (Event × Option MemCell) × List Nat) := do
+  let launch := { args with inactive }
+  let first ← (allgatherShape ⟨"counter"⟩ 1).start.prepare launch (memory (nat 5))
   let (lane0, rest) ← first.next
-  let after ← (rest.resume lane0 [some (nat 5)]).prepare args first.evaluated.state
-  return after.next.isNone
+  let after ← (rest.resume lane0 [some (nat 5)]).prepare launch first.evaluated.state
+  let tile ← after.evaluated.state.regs .nat [2] "token"
+  let issue := lane0.head.emission cta
+  let applied := match issue.data with | .update f => some (f (nat 5)) | _ => none
+  return ([(issue.event, applied)], (TileShape.allIndices [2]).map tile.data)
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
-example : inactiveLaneBinding = none := by rfl'
+/-- The masked binding projects for every value of the parameter; the active
+lane's update is the one of the unmasked binding, and lane 1 holds the parameter. -/
+theorem maskedBindingProjects (inactive : Inactive) : oneActive inactive =
+    some ([(.access .update (word "counter" 0) (.atomic .gpu .relaxed), some (nat 6))],
+      [5, inactive 1 1 .nat]) := by
+  rfl'
+
+-- Still open: with no lane active nothing is emitted, so no lane commits the
+-- result and the copy into `token` has no projection.
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : (allgatherShape ⟨"counter"⟩ 0).start.prepare args (memory (nat 5)) = none := by rfl'
 
 /-! ### Base `tl.atomic_add`: `.update (.add v)` at acq_rel/gpu (Q3 (a), Q10 (a)) -/
 
@@ -514,10 +613,34 @@ set_option maxHeartbeats 6000000 in
 theorem k19BranchesOnReturn : k19Notifies 1 = some Bool.true ∧ k19Notifies 0 = some Bool.false := by
   constructor <;> rfl'
 
+private def otherCta : LaunchArgs := { args with agent := .cta ⟨1, [0]⟩ }
+
+/-- K19 on two CTAs (#164): CTA 0's literal update leaves a `nat` cell; CTA 1's
+binding returns it and branches on it. Before #766 the cell was `real` and
+CTA 1 had no projection. -/
+private noncomputable def k19TwoCtas (old : Nat) : Option (MemCell × Bool) := do
+  let body := k19Shape ⟨"counter"⟩ ⟨"barrier"⟩
+  let first ← body.start.prepare args (memory (nat old))
+  let (atomic, _) ← first.next
+  let .update f := (atomic.head.emission cta).data | none
+  let cell := f (nat old)
+  let second ← body.start.prepare otherCta (memory cell)
+  let (atomic, rest) ← second.next
+  let after ← (rest.resume atomic [some cell]).prepare otherCta second.evaluated.state
+  return (cell, match after.next with
+    | some (group, _) => match group.head.event with | .bump _ => Bool.true | _ => Bool.false
+    | none => Bool.false)
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+theorem k19SecondCta : k19TwoCtas 0 = some (nat 1, Bool.true) := by rfl'
+
 #print axioms casSpinGroup
 #print axioms releaseSpinNotCASGroup
 #print axioms k6SizeFromLoad
 #print axioms k19BranchesOnReturn
+#print axioms k19SecondCta
+#print axioms maskedBindingProjects
 
 end
 end VeriTile.Tests.TritonDistAtomicBridge
