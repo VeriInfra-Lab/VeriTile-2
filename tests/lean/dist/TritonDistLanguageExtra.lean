@@ -138,8 +138,23 @@ example : observe (triton { previous = atomic_cas(p, 0, 1, "sys", "acquire") }) 
 /-- A3: the CAS spin's wait and successful set are one step. -/
 theorem groupedCasSpin :
     lower (triton { while (atomic_cas(p, 0, 1, "sys", "release") != 0) { pass } }) =
-    [some (.step [.wait (.word word) .eq 0 (.atomic .sys .release),
+    [some (.step [.wait (.word word) .eq 0 (.atomic .sys .relaxed),
       .bump ⟨.word word, .set, 1, .atomic .sys .release⟩])] := rfl
+
+example :
+    lower (triton { while atomic_cas(p, 0, 1, "gpu", "relaxed") != 0 { pass } }) =
+    [some (.step [.wait (.word word) .eq 0 (.atomic .gpu .relaxed),
+      .bump ⟨.word word, .set, 1, .atomic .gpu .relaxed⟩])] := rfl
+
+example :
+    lower (triton { while atomic_cas(p, 0, 1, "sys", "acquire") != 0 { pass } }) =
+    [some (.step [.wait (.word word) .eq 0 (.atomic .sys .acquire),
+      .bump ⟨.word word, .set, 1, .atomic .sys .relaxed⟩])] := rfl
+
+example :
+    lower (triton { while atomic_cas(p, 0, 1, "gpu", "acq_rel") != 0 { pass } }) =
+    [some (.step [.wait (.word word) .eq 0 (.atomic .gpu .acquire),
+      .bump ⟨.word word, .set, 1, .atomic .gpu .release⟩])] := rfl
 
 private theorem explicitPollingMode :
     lower (triton { while ld(p, scope="sys", semantic="acquire") != 1 {} }) =
