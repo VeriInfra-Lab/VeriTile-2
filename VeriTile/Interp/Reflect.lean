@@ -15,8 +15,8 @@ mirror (`VeriTile.Interp.Mirror`), and the argument of `Op.const` and
 `Op.constFloat` is rewritten over `ℚ`. A literal may be built from numerals,
 scientific literals, a cast of a rational, `-`, `+`, `*` and `/`.
 
-A match selecting a kernel from symbolic dimensions keeps the source alternatives.
-Its conversion proof splits the same match in the kernel.
+When a match returning a kernel cannot reduce, reflection preserves its alternatives.
+The conversion proof splits on the same match as the source kernel.
 
 The command fails with
 

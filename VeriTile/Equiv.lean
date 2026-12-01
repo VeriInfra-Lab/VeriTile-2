@@ -1,3 +1,5 @@
+import VeriTile.Equiv.SegmentCongruence
+
 /-
 VeriTile.Equiv
 

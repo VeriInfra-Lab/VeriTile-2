@@ -133,7 +133,83 @@ The two branches of `CommOp.read` select different kernels. The `fused=True` bra
 
 A minimal witness uses one BF16 and two CTAs. They copy bytes [0,1) and [1,2) from the same peer to the corresponding offsets in local storage. After just one get the local BF16 may contain one byte from each rank. Modelling each individual transfer against populated BF16 storage needs a relation for a partial-cell update. An int8-unit control accepts both footprints and leaves this relation open. Unlike root 57, the kernel itself only issues a blocking get. For a whole-launch specification the two byte ranges cover the original word, independently of byte order; grouping the gets would require its own contract and proof of when the partially updated word is observable. This inventory establishes the source path and exact D diagnostics using Lean; it did not run a GPU transfer. [Public adapter controls](../../tests/lean/dist/P2PTransferViews.lean) · [Runtime validation in the pinned client](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/layers/nvidia/p2p.py#L101-L116)
 
-For root 55, #296 covers launches whose per-CTA byte count is a multiple of the element size. Split BF16 cells, as with `--num_sms 7`, are a diagnosed gap owned by #596. [Root-55 launch decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/296#issuecomment-7197417954) Of the 14 current roots, these two P2P reads have the kernel-site dispositions above. The one allreduce, five common_ops, one P2P put, two T03 and three T04 roots still await the complete remaining-target reconciliation (the step-1 tutorial evidence below remains available). The 18 retired roots comprise four ep_all2all_fused, two low_latency_all_to_all_v2 and twelve low_latency_allgather roots. They are retired, not classified; retired root 80 → helper 75 is separately owned by #596. The 14-root scanner count, the reached `getmem_block` → `_getmem_impl` wrapper sites and the 18 retired roots as individual source-path/kernel-name rows remain open. [Continuation decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7169031258)
+For root 55, #296 covers launches whose per-CTA byte count is a multiple of the element size. Split BF16 cells, as with `--num_sms 7`, are a diagnosed gap owned by #596. [Root-55 launch decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/296#issuecomment-7197417954) The root-56 receipt is in [P2P put inventory](P2PPutInventory.md). The census and additional get-wrapper sites follow below.
+
+### Remaining root identities and the root-22 boundary
+
+The historical census counted 32 roots at `b85adf202`. Comparing file and function names with the current census gives 14 active roots and 18 retired ones. Each retired entry is unclassified. Historical root 80 reaches `_pack_ll_block`, tracked in #596. The table records identities independently of whether all sites in a root have semantic coverage. [Historical census](https://github.com/VeriInfra-Lab/VeriTile-2/blob/b85adf20262eeb76370311dfb425a5657d17fa96/documents/census/MinimalSyntax.md) · [Current census](../census/MinimalSyntax.md)
+
+| Historical | Current | Pinned source path | Function |
+| --- | --- | --- | --- |
+| 22 | 22 | `python/triton_dist/kernels/nvidia/allreduce.py` | `allreduce_two_shot_multimem_st_intra_node_kernel` |
+| 27 | 27 | `python/triton_dist/kernels/nvidia/common_ops.py` | `unsafe_barrier_on_this_grid` |
+| 29 | 29 | `python/triton_dist/kernels/nvidia/common_ops.py` | `load_grid_ws_abi_address` |
+| 30 | 30 | `python/triton_dist/kernels/nvidia/common_ops.py` | `cooperative_barrier_on_this_grid` |
+| 31 | 31 | `python/triton_dist/kernels/nvidia/common_ops.py` | `barrier_on_this_grid` |
+| 35 | 35 | `python/triton_dist/kernels/nvidia/common_ops.py` | `barrier_all_intra_node_non_atomic` |
+| 53 | retired | `python/triton_dist/kernels/nvidia/ep_all2all_fused.py` | `tile_kernel_gather_combine_token_intra_node` |
+| 54 | retired | `python/triton_dist/kernels/nvidia/ep_all2all_fused.py` | `tile_kernel_scatter_token_intra_node` |
+| 61 | retired | `python/triton_dist/kernels/nvidia/ep_all2all_fused.py` | `mega_kernel_moe_grouped_gemm_combine_token` |
+| 62 | retired | `python/triton_dist/kernels/nvidia/ep_all2all_fused.py` | `mega_kernel_moe_grouped_gemm_combine_token_transposed_grouped_gemm` |
+| 65 | retired | `python/triton_dist/kernels/nvidia/low_latency_all_to_all_v2.py` | `dispatch_postprocess_kernel_v2_for_expert` |
+| 66 | retired | `python/triton_dist/kernels/nvidia/low_latency_all_to_all_v2.py` | `dispatch_kernel_v2` |
+| 68 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_pull_kernel` |
+| 69 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_numa_2d_kernel` |
+| 70 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_numa_2d_ll_kernel` |
+| 71 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_numa_2d_ll_multinode_kernel` |
+| 72 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_2d_kernel` |
+| 73 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_3d_kernel` |
+| 74 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_recv_ll_block` |
+| 76 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_recv_ll_and_multimem_st_block` |
+| 77 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_recv_ll_and_multimem_st_ll_block` |
+| 78 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `broadcast_naive_block` |
+| 79 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_2d_ll_multimem_kernel` |
+| 80 | retired | `python/triton_dist/kernels/nvidia/low_latency_allgather.py` | `_forward_push_2d_ll_kernel` |
+| 96 | 55 | `python/triton_dist/kernels/nvidia/p2p.py` | `p2p_copy_kernel` |
+| 97 | 56 | `python/triton_dist/kernels/nvidia/p2p.py` | `p2p_put_kernel` |
+| 98 | 57 | `python/triton_dist/kernels/nvidia/p2p.py` | `p2p_copy_remote_to_local_kernel` |
+| 108 | 67 | `tutorials/03-inter-node-allgather.py` | `all_gather_push_1d_kernel` |
+| 109 | 68 | `tutorials/03-inter-node-allgather.py` | `all_gather_push_2d_kernel` |
+| 111 | 70 | `tutorials/04-deepseek-infer-all2all.py` | `all_to_all_kernel` |
+| 113 | 72 | `tutorials/04-deepseek-infer-all2all.py` | `_quant_kernel` |
+| 114 | 73 | `tutorials/04-deepseek-infer-all2all.py` | `_dequant_kernel` |
+
+Roots 55 and 57 call `getmem_block` at P2P:80 and P2P:137. NV:399 forwards both to `_getmem_impl`; the argument list at NV:372 uses the same four conversions for both callers. The public P2P client covers whole-cell ranges for the non-fused transfer. The void pointers in the wrapper preserve the endpoint addresses; the scalar casts express byte length and PE in the external call. Those conversions supply no relation between payloads of different widths. [Pinned CUDA wrapper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/libnvshmem_device.py#L369-L399)
+
+| Wrapper site | Pinned expression | Role |
+| --- | --- | --- |
+| NV get:376 | `tl.cast(dest, tl.pointer_type(tl.void), _semantic=_semantic)` | destination address |
+| NV get:377 | `tl.cast(source, tl.pointer_type(tl.void), _semantic=_semantic)` | source address |
+| NV get:378 | `tl.cast(nbytes, tl.uint64, _semantic=_semantic)` | byte count |
+| NV get:379 | `tl.cast(pe, tl.int32, _semantic=_semantic)` | source rank |
+
+**Current root 22.** The deprecated method remains in the dispatch table. It allocates its symmetric scratch buffer as `torch.int8` at line 126 and passes it at 1084. Line 548 spells the cast exactly as `tl.pointer_type(input_ptr.dtype)`; the source does not say `input_ptr.dtype.element_ty`. A proof that treats this as a pointer to scalar inputs would require separate evidence. Line 586 stores the reduced value, then 589–590 take a byte view and obtain the multicast pointer. The following operations request a pair of 64-bit values at a 16-byte stride and pass the two values to separate stores eight bytes apart. For a 16-bit contribution, relating either 64-bit value to four scalar lanes needs a payload relation beyond the per-launch typed view. Alignment alone does not supply it. This is a source-level boundary for a conditional interpretation of the kernel. No compilation, hardware behavior or end-to-end result of this method is claimed. [Pinned kernel](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L548-L594) · [Host launch](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L1031-L1097)
+
+| Kernel site | Pinned expression | Observation |
+| --- | --- | --- |
+| AR:586 | `tl.store(symm_out_ptr + offsets, acc, mask=mask)` | publishes reduced lanes into the same scratch allocation |
+| AR:592 | `load_v2_b64(ptr + n * 16)` | requests two words from the byte view |
+| AR:593 | `multimem_st_b64(mc_ptr + n * 16, val0)` | first word |
+| AR:594 | `multimem_st_b64(mc_ptr + n * 16 + 8, val1)` | second word |
+
+The following public adapter probe isolates one aligned word. It checks the typed view independently of the multicast helper and GPU execution.
+
+```lean
+import VeriTile.Dist.Frontend.TritonExt.PointerCasts
+open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonExt.PointerCasts
+
+private def wordView (unit : SourceDType) : Launch := { pointers := [
+  ⟨"ptr", ⟨.global 0, "scratch", 4096, 16, unit, Bool.true⟩, .i8⟩] }
+private def readWord (unit : SourceDType) := with_pointer_views (wordView unit) in triton {
+  word = ptr.to(tl.pointer_type(tl.uint64))
+  value = tl.load(word)
+}
+example : readWord .bf16 = .error "pointer view: mixed access widths or incorrect launch unit for this buffer" := rfl
+example : readWord .u64 = .ok [.read .u64 ⟨⟨.global 0, "scratch", 0⟩, 1⟩] := rfl
+```
+
+Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper and root-22 operation tables against the pinned source AST. The 57-site check below keeps its original scope. The complete allreduce and common_ops site classifications remain open at the current-root decision boundary in [#593](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593).
+
 
 ## Coverage and totals
 

@@ -1,5 +1,6 @@
 import Lean
 import VeriTile.Dist.CurrentStreamOrder
+import VeriTile.Dist.StreamJoinOrder
 
 /-! The B3(b) entry uses the actual distributed stream-use and event types,
 so the registry imports the event model rather than encoding them as free
@@ -60,8 +61,8 @@ opaque grid_barrier_cooperative_sync : Prop
 /-- A10. Opaque pending the call-to-event interpretation of the v1 port. -/
 opaque deepep_v1_calls_read_by_main_rows : Prop
 
-/-- S3.1 N5′. Opaque until a front end produces a documented atomic update
-with an operand function and return value. -/
+/-- S3.1 N5′, narrowed by #82 (S3). Opaque: the reading of the pinned sources
+that its registry entry states remains trusted. -/
 opaque documented_atomic_update_lowering : Prop
 
 /-- A11. The `cta` scope of DeepEP v1's intranode TileScale port denotes one CUDA thread block. -/
@@ -74,6 +75,10 @@ opaque t05_current_stream_order : Prop
 latter guards insertion of the private completion/start markers. -/
 def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : Prop :=
   u.Admitted ∧ CurrentStreamOrder.ordered u
+
+/-- B3(b), #768. The opaque source interpretation guards the join markers. -/
+def same_rank_stream_join_order (u : StreamJoinOrder.Use) : Prop :=
+  u.Admitted ∧ StreamJoinOrder.ordered u
 
 /-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
@@ -168,17 +173,27 @@ def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : TrustAssumptio
       "D1 all_to_all_single_2d_kernel", "D1 cp_from_recv_buf",
       "D6 kernel_consumer_m_parallel_scatter_group_gemm"]
 
+def same_rank_stream_join_order (u : StreamJoinOrder.Use) : TrustAssumption :=
+  semantic `same_rank_stream_join_order (Assumption.same_rank_stream_join_order u)
+    "For any rank r, any two distinct actual CUDA streams s and t of that rank, and a call `t.wait_stream(s)` issued by rank r in a source invocation, same-rank stream-join order means that every operation submitted to s by rank r before the call completes before any operation submitted to t by rank r after the call starts. Operations submitted to s after the call, and operations on t submitted before the call, are not ordered by it. This is the documented behaviour of PyTorch's `torch.cuda.Stream.wait_stream` (\"All future work submitted to this stream will wait until all kernels submitted to a given stream at the time of call complete\"). A use must identify the source line of the call, the two streams, the issuing rank and the submitted prefix of s that the call covers.\n\nRepresent the admitted handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells: GPU-scope release increments after the completion of each covered operation of s, and an acquire wait for their checked count before the start of the first later operation of t. Operations submitted to t after that first operation are ordered after it by `same_rank_current_stream_order`; this assumption does not separately provide that order. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The premise does not assert that any covered operation completes, and it does not order operations that the call does not cover.\n\nIt orders nothing between ranks. Both streams, every ordered operation and the private bookkeeping belong to the same issuing rank r, including when an ordered operation accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) remain excluded, and the premise gives no ordering through any operation of another rank."
+    ["Triton-distributed tutorial 06"]
+
 def documented_atomic_update_lowering : TrustAssumption where
   name := `documented_atomic_update_lowering
   statement := Assumption.documented_atomic_update_lowering
   sourceOrRationale :=
-    "S3.1 N5′ (#43, #608). The function carried by `AccessValue.update` is trusted " ++
-    "only at the boundary that lowers " ++
-    "a documented source-level atomic to a distributed emission. A producer identifies its " ++
-    "primitive, pinned contract, operand function and return behaviour; a plain load, " ++
-    "computation and store never becomes one atomic event. Source-to-S2 producers exist " ++
-    "(#608), but no front end produces an `AccessValue.update` payload. " ++
-    "Discharged only by #82, the source-to-S3 bridge."
+    "S3.1 N5′, narrowed by #82 (S3: #696, PR #754). The front end proves that every " ++
+    "`AccessValue.update` payload is `AtomicOp.toValue op` with `op` in the closed " ++
+    "`AtomicOp` table, and that `AtomicOp.apply` agrees with the upstream `stepStmt` " ++
+    "atomic add on one lane. What remains trusted is a reading of the pinned sources: " ++
+    "(1) the `AtomicOp` table and `AtomicOp.apply` match the pinned documentation of each " ++
+    "source atomic they model (TR-CORE `v3.5.1` E-TR1 for `tl.atomic_add`, whose operand " ++
+    "is first cast to the pointer's element type as `semantic.py` line 1329 casts it, " ++
+    "E-TR2; TD-API/TD-LEC at `7908e4e` for `language_extra` `atomic_add`, with the " ++
+    "old-value return under A1(b)); and (2) the front end attaches the `SiteEvent.atomic` " ++
+    "tag only to those documented atomic forms, which holds by construction and per-form " ++
+    "regression tests, not by a theorem. A plain load, computation and store never " ++
+    "becomes one atomic event."
   affectedKernels := []
   assumptionClass := .translationCorrectness
 
@@ -205,6 +220,7 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.deepep_v1_cta_scope_is_block, ``deepep_v1_cta_scope_is_block),
       (``Assumption.t05_current_stream_order, ``t05_current_stream_order),
       (``Assumption.same_rank_current_stream_order, ``same_rank_current_stream_order),
+      (``Assumption.same_rank_stream_join_order, ``same_rank_stream_join_order),
       (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
 
