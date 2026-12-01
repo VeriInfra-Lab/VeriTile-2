@@ -62,6 +62,13 @@ scoped syntax (name := tritonPass) "pass" : tritonStmt
 private partial def lowerRange (raw : Syntax) : MacroM Syntax := do
   let raw := raw.setArgs (← (raw.getArgs.filter (! ·.isOfKind ``tritonPass)).mapM lowerRange)
   match raw with
+  -- K17/K19 supply a runtime product as the upper bound. The one-argument
+  -- Python spelling selects the base expander's signed-or-natural range
+  -- without introducing a cast or changing the loop counter's values.
+  | `(tritonStmt| for $i:ident in range(0, $bound:tritonExpr) { $body:tritonStmt* }) =>
+    if let `(tritonExpr| $_:tritonExpr * $_:tritonExpr) := bound then
+      return (← `(tritonStmt| for $i in range($bound) { $body* })).raw
+    return raw
   | `(tritonStmt| for $i:ident in tl.range($args:tritonRangeArg,*) { $body:tritonStmt* }) =>
     let mut bounds : List (TSyntax `tritonExpr) := []
     let mut step : Option (TSyntax `tritonExpr) := none

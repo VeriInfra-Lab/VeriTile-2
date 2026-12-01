@@ -1,4 +1,6 @@
 import VeriTile.Dist.Frontend.TritonExt.Range
+import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+import VeriTile.Dist.Frontend.TritonDist.Segments
 
 namespace VeriTile.Tests.Dist.TritonExtParsing
 open VeriTile Triton
@@ -318,5 +320,98 @@ example : SourceProcedure :=
     for i in tl.range(N):
       N = i
   }
+
+section ProductLoop
+open VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+
+private def runtimeDims : CallSignature := {
+  scalars := [("K", .integer), ("M", .integer)]
+  constexpr := ["BLOCK_SIZE_K", "BLOCK_SIZE_M", "NUM_SMS"] }
+
+/-- The K19 trip count is computed from the runtime shape before entering the loop. -/
+private def sourceLoop (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body :=
+  with_triton_signature runtimeDims in triton {
+    k_tiles = tl.cdiv(K, BLOCK_SIZE_K)
+    tiles_per_SM = tl.cdiv(M, BLOCK_SIZE_M) // NUM_SMS
+    for i in range(0, k_tiles * tiles_per_SM):
+      rank = dl.rank()
+  }
+
+private def oneArgument (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body :=
+  with_triton_signature runtimeDims in triton {
+    k_tiles = tl.cdiv(K, BLOCK_SIZE_K)
+    tiles_per_SM = tl.cdiv(M, BLOCK_SIZE_M) // NUM_SMS
+    for i in range(k_tiles * tiles_per_SM):
+      rank = dl.rank()
+  }
+
+example (bk bm sms : Nat) : sourceLoop bk bm sms = oneArgument bk bm sms := rfl
+
+example (bk bm sms : Nat) : (sourceLoop bk bm sms).nodes.any (fun
+    | .loop _ (.intRange ..) _ => Bool.true
+    | _ => Bool.false) = Bool.true := rfl
+
+/-- error: tl.permute: permutation length 2 does not match rank 3 -/
+#guard_msgs in
+example : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
+  acc = tl.zeros([2,2,3], dtype=tl.float32)
+  acc = tl.permute(acc, (0,2))
+}
+private def fp16Port : CallSignature := {pointers := [("c_ptr", .fp16)]}
+private def bf16Port : CallSignature := {pointers := [("c_ptr", .bf16)]}
+
+private def storedType (c_ptr : RegionName) : Body := with_triton_signature fp16Port in triton {
+  dtype = c_ptr.dtype.element_ty
+  a = tl.zeros([2], dtype=tl.float32)
+  c = a.to(dtype)
+  who = dl.rank()
+}
+
+private def fp16Cast (c_ptr : RegionName) : Body := with_triton_signature fp16Port in triton {
+  a = tl.zeros([2], dtype=tl.float32)
+  c = tl.cast(a, tl.float16)
+  who = dl.rank()
+}
+
+example (c_ptr : RegionName) : storedType c_ptr = fp16Cast c_ptr := rfl
+
+private def calledType (c_ptr : RegionName) : ComputeKernel :=
+  with_triton_call bf16Port call_args [] in triton {
+    dtype = c_ptr.dtype.element_ty
+    a = tl.zeros([2], dtype=tl.float32)
+    c = a.to(dtype)
+  }
+private def bf16Cast (c_ptr : RegionName) : ComputeKernel :=
+  with_triton_call bf16Port call_args [] in triton {
+    a = tl.zeros([2], dtype=tl.float32)
+    c = tl.cast(a, tl.bfloat16)
+  }
+example (c_ptr : RegionName) : calledType c_ptr = bf16Cast c_ptr := rfl
+
+/-- error: element dtype requires a pointer from the call signature -/
+#guard_msgs in
+example (c_ptr : RegionName) : Body := with_triton_signature fp16Port in triton {
+  dtype = absent.dtype.element_ty
+  who = dl.rank()
+}
+
+/-- error: pointer element dtype alias may only be used as a tensor cast target -/
+#guard_msgs in
+example (c_ptr : RegionName) : Body := with_triton_signature fp16Port in triton {
+  dtype = c_ptr.dtype.element_ty
+  number = dtype + 1
+  who = dl.rank()
+}
+
+/-- error: pointer element dtype alias cannot be rebound -/
+#guard_msgs in
+example (c_ptr : RegionName) : Body := with_triton_signature fp16Port in triton {
+  dtype = c_ptr.dtype.element_ty
+  dtype = 2
+  who = dl.rank()
+}
+
+end ProductLoop
 
 end VeriTile.Tests.Dist.TritonExtParsing
