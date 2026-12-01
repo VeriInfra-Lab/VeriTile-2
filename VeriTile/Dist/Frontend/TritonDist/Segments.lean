@@ -5,6 +5,7 @@ import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 import VeriTile.Dist.State
+import VeriTile.Triton.KernelLemmas.EvalHelpers
 
 /-! Compose the signed call frontends with the base Triton algorithm IR.
 The resulting body retains control flow and the inputs and continuations of
@@ -1407,10 +1408,143 @@ private def projectAccess (site : CallSite) (last : Bool)
   -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.
   | .compareExchange .. => none
 
-/-- #766: a mask-inactive lane of a binding access returns
+/-- Explicit side condition for a masked binding atomic (#792, option (b)):
+at least one lane of the mask is active. With no active lane no event is
+emitted to commit the result tile, so the projection fails closed (`none`). -/
+def HasActiveLane (mask : List Bool) : Prop :=
+  ∃ i : Nat, mask[i]? = some Bool.true
+
+/-- A binding memory access (`site.dest.isSome`) requires at least one active
+access lane (#792). Non-binding accesses may have zero active lanes. -/
+def bindingHasActiveLane {α : Type} (dest : Option ResultRegister) (accesses : List α) : Bool :=
+  dest.isNone || !accesses.isEmpty
+
+/-- Natural-number model of the lane mask at `allgather_group_gemm.py:150–152, 160–161`:
+`for n in range(pid, num_blocks, 1):` with `num_blocks = tl.cdiv(M, BLOCK_SIZE)` (line 106),
+`off = n * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)`, `mask = off < M`.
+Here `blockSize` is `BLOCK_SIZE` and `n` is the loop index. Because the model is over `Nat`,
+it leaves out int32 wraparound of `n * BLOCK_SIZE + lane`. -/
+def blockRangeMask (M blockSize n : Nat) : List Bool :=
+  (List.range blockSize).map fun lane => decide (n * blockSize + lane < M)
+
+/-- Pinned use (`allgather_group_gemm.py:106, 150–152, 160–161`, #792): whenever
+`blockSize > 0` and `n < cdiv M blockSize` (discharged by `for n in range(pid, num_blocks, 1)`
+with `num_blocks = tl.cdiv(M, BLOCK_SIZE)`, which also forces `M > 0`), lane 0 of
+`blockRangeMask M blockSize n` is active (over `Nat`, leaving out int32 wraparound). -/
+theorem blockRangeMask_lane0_active {M blockSize n : Nat}
+    (hB : 0 < blockSize) (hn : n < VeriTile.Triton.cdiv M blockSize) :
+    (blockRangeMask M blockSize n)[0]? = some Bool.true := by
+  have hdiv : (n + 1) * blockSize ≤ M + blockSize - 1 := by
+    have hle : n + 1 ≤ (M + blockSize - 1) / blockSize := hn
+    exact (Nat.le_div_iff_mul_le hB).mp hle
+  have hlt : n * blockSize < M := by
+    have : n * blockSize + blockSize = (n + 1) * blockSize := by
+      rw [Nat.add_mul, Nat.one_mul]
+    omega
+  simp [blockRangeMask, hB, hlt]
+
+/-- Pinned use (`allgather_group_gemm.py:106, 150–152, 160–161`, #792) satisfies `HasActiveLane`. -/
+theorem blockRangeMask_hasActiveLane {M blockSize n : Nat}
+    (hB : 0 < blockSize) (hn : n < VeriTile.Triton.cdiv M blockSize) :
+    HasActiveLane (blockRangeMask M blockSize n) :=
+  ⟨0, blockRangeMask_lane0_active hB hn⟩
+
+/-- `HasActiveLane` holds iff filtering the mask's active lane indices is non-empty. -/
+theorem hasActiveLane_iff_activeLanes_nonempty (mask : List Bool) :
+    HasActiveLane mask ↔
+      !(mask.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none).isEmpty := by
+  rw [Bool.not_eq_true', List.isEmpty_eq_false_iff]
+  constructor
+  · rintro ⟨i, hi⟩
+    have hlt : i < mask.length := by
+      by_contra h
+      simp [List.getElem?_eq_none (Nat.le_of_not_lt h)] at hi
+    have hmem : (Bool.true, i) ∈ mask.zipIdx := by
+      rw [List.mem_iff_getElem?]
+      refine ⟨i, ?_⟩
+      simp [List.getElem?_zipIdx, hi]
+    intro hempty
+    have hne : i ∈ mask.zipIdx.filterMap (fun (enabled, i) => if enabled then some i else none) := by
+      rw [List.mem_filterMap]
+      exact ⟨(Bool.true, i), hmem, rfl⟩
+    simp [hempty] at hne
+  · intro hne
+    obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil _ hne
+    rw [List.mem_filterMap] at hx
+    obtain ⟨⟨enabled, i⟩, hmem, hsome⟩ := hx
+    cases enabled
+    · simp at hsome
+    · rw [List.mem_iff_getElem?] at hmem
+      obtain ⟨j, hj⟩ := hmem
+      simp only [List.getElem?_zipIdx] at hj
+      cases hget : mask[j]? with
+      | none => simp [hget] at hj
+      | some b =>
+        simp [hget] at hj
+        exact ⟨j, by simpa [hj.1] using hget⟩
+
+private theorem mapM_option_length {α β : Type} {f : α → Option β} {xs : List α} {ys : List β}
+    (h : xs.mapM f = some ys) : ys.length = xs.length := by
+  induction xs generalizing ys with
+  | nil => simp at h; subst h; rfl
+  | cons x xs ih =>
+    rw [List.mapM_cons] at h
+    obtain ⟨y, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨ys', hys', h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    simp [ih hys']
+
+/-- Link between `LanguageExtra.Call.lower` and `HasActiveLane` (#792, C2(a)):
+for a masked memory call lowered to `.accesses plans`, `plans` is non-empty
+iff the evaluated mask has an active lane. -/
+theorem lower_memory_nonempty_iff_hasActiveLane
+    {ctx : LanguageExtra.Context MemCell} {ptr maskSrc : Syntax} {mode : Mode}
+    {op : LanguageExtra.MemoryOp Syntax} {mask : List Bool}
+    {plans : List (LanguageExtra.AccessPlan MemCell)}
+    (hmask : ctx.evalMask maskSrc = some mask)
+    (hlower : (LanguageExtra.Call.memory ptr (some maskSrc) mode op).lower ctx =
+      some (.accesses plans)) :
+    plans ≠ [] ↔ HasActiveLane mask := by
+  unfold LanguageExtra.Call.lower at hlower
+  dsimp only at hlower
+  obtain ⟨count, _, hlower⟩ := Option.bind_eq_some_iff.mp hlower
+  rw [hmask] at hlower
+  obtain ⟨active, hactive, hlower⟩ := Option.bind_eq_some_iff.mp hlower
+  cases hactive
+  obtain ⟨_, _, hlower⟩ := Option.bind_eq_some_iff.mp hlower
+  obtain ⟨plans', hmap, hret⟩ := Option.bind_eq_some_iff.mp hlower
+  cases hret
+  have hlen : plans.length =
+      (mask.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none).length :=
+    mapM_option_length hmap
+  rw [hasActiveLane_iff_activeLanes_nonempty, Bool.not_eq_true', List.isEmpty_eq_false_iff,
+      ne_eq, ← List.length_eq_zero_iff, hlen, List.length_eq_zero_iff]
+
+/-- The `bindingHasActiveLane` guard checked by `lowerExtra` on a masked binding
+access holds iff the evaluated mask satisfies `HasActiveLane` (#792, C2(a)). -/
+theorem lower_memory_bindingHasActiveLane_iff
+    {ctx : LanguageExtra.Context MemCell} {ptr maskSrc : Syntax} {mode : Mode}
+    {op : LanguageExtra.MemoryOp Syntax} {mask : List Bool}
+    {plans : List (LanguageExtra.AccessPlan MemCell)} (dest : ResultRegister)
+    (hmask : ctx.evalMask maskSrc = some mask)
+    (hlower : (LanguageExtra.Call.memory ptr (some maskSrc) mode op).lower ctx =
+      some (.accesses plans)) :
+    bindingHasActiveLane (some dest) plans = Bool.true ↔ HasActiveLane mask := by
+  simp only [bindingHasActiveLane, Option.isNone_some, Bool.false_or, Bool.not_eq_true',
+    List.isEmpty_eq_false_iff]
+  exact lower_memory_nonempty_iff_hasActiveLane hmask hlower
+
+#print axioms blockRangeMask_lane0_active
+#print axioms blockRangeMask_hasActiveLane
+#print axioms hasActiveLane_iff_activeLanes_nonempty
+#print axioms lower_memory_nonempty_iff_hasActiveLane
+#print axioms lower_memory_bindingHasActiveLane_iff
+
+/-- #766, #792: a mask-inactive lane of a binding access returns
 `args.inactive` at its site and lane, so the last active lane commits the
-whole tile. With no active lane nothing is emitted, so nothing commits the
-result and the projection fails; that case is still open. -/
+whole tile. With no active lane no event is emitted, and `lowerExtra` fails
+closed (`none`) under the explicit `HasActiveLane` / `bindingHasActiveLane`
+side condition (#792, option (b)). -/
 private def seedInactive (args : LaunchArgs) (site : CallSite)
     (accesses : List (LanguageExtra.AccessPlan MemCell)) (pc : Cursor) : Cursor :=
   match site.dest, accesses with
@@ -1459,6 +1593,8 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     | .step (e :: es) =>
       return (pc, [.emit { head := .mk e none, tail := es.map (fun event => .mk event none) }])
     | .accesses accesses =>
+      -- #792 (option (b)): a binding masked access requires at least one active lane.
+      guard (bindingHasActiveLane site.dest accesses)
       let array := accesses.toArray
       let order := reordered args site.id array.size
       let work ← order.zipIdx.mapM fun (i, pos) =>
@@ -1850,9 +1986,13 @@ private theorem lowerSite_returned {args pc state site k work}
       · simp only [pure_bind] at h
         obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
         cases plan with
-        | scalar | accesses =>
+        | scalar =>
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
-          cases h <;> first | rfl | (unfold seedInactive; split <;> rfl)
+          cases h; rfl
+        | accesses =>
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; unfold seedInactive; split <;> rfl
         | unspecified => cases h
         | barrier => cases h; rfl
         | step events => cases events <;> cases h <;> rfl
