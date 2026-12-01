@@ -1178,10 +1178,89 @@ private def projectAccess (site : CallSite) (last : Bool)
   -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.
   | .compareExchange .. => none
 
-/-- #766: a mask-inactive lane of a binding access returns
+/-- Explicit side condition for a masked binding atomic (#792, option (b)):
+at least one lane of the mask is active. With no active lane no event is
+emitted to commit the result tile, so the projection fails closed (`none`). -/
+def HasActiveLane (mask : List Bool) : Prop :=
+  ∃ i : Nat, mask[i]? = some Bool.true
+
+/-- A binding memory access (`site.dest.isSome`) requires at least one active
+access lane (#792). Non-binding accesses may have zero active lanes. -/
+def bindingHasActiveLane {α : Type} (dest : Option ResultRegister) (accesses : List α) : Bool :=
+  dest.isNone || !accesses.isEmpty
+
+/-- Ceiling division `tl.cdiv(a, b)` for natural numbers. -/
+def cdiv (a b : Nat) : Nat := (a + b - 1) / b
+
+/-- The lane mask of the masked binding atomic at `allgather_group_gemm.py:160`:
+`tl.arange(0, blockM) < M - pidM * blockM` (equivalently `pidM * blockM + lane < M`). -/
+def blockRangeMask (M blockM pidM : Nat) : List Bool :=
+  (List.range blockM).map fun lane => decide (pidM * blockM + lane < M)
+
+/-- Pinned use (`allgather_group_gemm.py:160`, #792): whenever `blockM > 0` and
+`pidM < cdiv M blockM` (which also forces `M > 0`), lane 0 of
+`blockRangeMask M blockM pidM` is active. -/
+theorem blockRangeMask_lane0_active {M blockM pidM : Nat}
+    (hB : 0 < blockM) (hpid : pidM < cdiv M blockM) :
+    (blockRangeMask M blockM pidM)[0]? = some Bool.true := by
+  have hdiv : (pidM + 1) * blockM ≤ M + blockM - 1 := by
+    have hle : pidM + 1 ≤ (M + blockM - 1) / blockM := hpid
+    exact (Nat.le_div_iff_mul_le hB).mp hle
+  have hlt : pidM * blockM < M := by
+    have : pidM * blockM + blockM = (pidM + 1) * blockM := by
+      rw [Nat.add_mul, Nat.one_mul]
+    omega
+  simp [blockRangeMask, hB, hlt]
+
+/-- Pinned use (`allgather_group_gemm.py:160`, #792) satisfies `HasActiveLane`. -/
+theorem blockRangeMask_hasActiveLane {M blockM pidM : Nat}
+    (hB : 0 < blockM) (hpid : pidM < cdiv M blockM) :
+    HasActiveLane (blockRangeMask M blockM pidM) :=
+  ⟨0, blockRangeMask_lane0_active hB hpid⟩
+
+/-- `HasActiveLane` holds iff filtering the mask's active lane indices is non-empty. -/
+theorem hasActiveLane_iff_activeLanes_nonempty (mask : List Bool) :
+    HasActiveLane mask ↔
+      !(mask.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none).isEmpty := by
+  rw [Bool.not_eq_true', List.isEmpty_eq_false_iff]
+  constructor
+  · rintro ⟨i, hi⟩
+    have hlt : i < mask.length := by
+      by_contra h
+      simp [List.getElem?_eq_none (Nat.le_of_not_lt h)] at hi
+    have hmem : (Bool.true, i) ∈ mask.zipIdx := by
+      rw [List.mem_iff_getElem?]
+      refine ⟨i, ?_⟩
+      simp [List.getElem?_zipIdx, hi]
+    intro hempty
+    have hne : i ∈ mask.zipIdx.filterMap (fun (enabled, i) => if enabled then some i else none) := by
+      rw [List.mem_filterMap]
+      exact ⟨(Bool.true, i), hmem, rfl⟩
+    simp [hempty] at hne
+  · intro hne
+    obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil _ hne
+    rw [List.mem_filterMap] at hx
+    obtain ⟨⟨enabled, i⟩, hmem, hsome⟩ := hx
+    cases enabled
+    · simp at hsome
+    · rw [List.mem_iff_getElem?] at hmem
+      obtain ⟨j, hj⟩ := hmem
+      simp only [List.getElem?_zipIdx] at hj
+      cases hget : mask[j]? with
+      | none => simp [hget] at hj
+      | some b =>
+        simp [hget] at hj
+        exact ⟨j, by simpa [hj.1] using hget⟩
+
+#print axioms blockRangeMask_lane0_active
+#print axioms blockRangeMask_hasActiveLane
+#print axioms hasActiveLane_iff_activeLanes_nonempty
+
+/-- #766, #792: a mask-inactive lane of a binding access returns
 `args.inactive` at its site and lane, so the last active lane commits the
-whole tile. With no active lane nothing is emitted, so nothing commits the
-result and the projection fails; that case is still open. -/
+whole tile. With no active lane no event is emitted, and `lowerExtra` fails
+closed (`none`) under the explicit `HasActiveLane` / `bindingHasActiveLane`
+side condition (#792, option (b)). -/
 private def seedInactive (args : LaunchArgs) (site : CallSite)
     (accesses : List (LanguageExtra.AccessPlan MemCell)) (pc : Cursor) : Cursor :=
   match site.dest, accesses with
@@ -1221,6 +1300,8 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     | .step (e :: es) =>
       return (pc, [.emit { head := .mk e none, tail := es.map (fun event => .mk event none) }])
     | .accesses accesses =>
+      -- #792 (option (b)): a binding masked access requires at least one active lane.
+      guard (bindingHasActiveLane site.dest accesses)
       let array := accesses.toArray
       let order := reordered args site.id array.size
       let work ← order.zipIdx.mapM fun (i, pos) =>
@@ -1570,9 +1651,13 @@ private theorem lowerSite_returned {args pc state site k work}
       · simp only [pure_bind] at h
         obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
         cases plan with
-        | scalar | accesses =>
+        | scalar =>
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
-          cases h <;> first | rfl | (unfold seedInactive; split <;> rfl)
+          cases h; rfl
+        | accesses =>
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; unfold seedInactive; split <;> rfl
         | unspecified | barrier => cases h
         | step events => cases events <;> cases h <;> rfl
 
