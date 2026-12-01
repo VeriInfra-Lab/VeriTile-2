@@ -196,6 +196,8 @@ if [ "$lean" = 1 ]; then
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
+  commands+=("lake build NanoGPTAdamW"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
