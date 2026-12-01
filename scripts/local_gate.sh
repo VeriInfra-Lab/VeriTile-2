@@ -120,6 +120,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.SegmentSlicing"
+             "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
              "lake build tests.lean.dist.SegmentFootprint"
              "lake build tests.lean.dist.OfStmtsIndependent"
@@ -143,6 +144,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/TileLangLower.lean"
              "lake build tests.lean.TileLangTransfer"
              "lake env lean tests/lean/TileLangTransfer.lean"
+             "lake build tests.lean.TileLangParams"
+             "lake env lean tests/lean/TileLangParams.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs"
@@ -167,12 +170,16 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.IndexQueueCapacityTwoShape"
              "lake build tests.lean.dist.IndexQueueCapacityTwoWitness"
              "lake build tests.lean.dist.IndexQueueCapacityTwoClient"
+             "lake build tests.lean.dist.HB"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.E2ReadsFromDetermined"
              "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.CurrentStreamOrder"
-             "lake build tests.lean.dist.StorePublication")
+             "lake build tests.lean.dist.StorePublication"
+             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment"
+             # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199).
+             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do

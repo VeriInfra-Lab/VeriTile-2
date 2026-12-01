@@ -262,4 +262,8 @@ def BodySpelling.statements (spelling : BodySpelling) (a : Agent) (code : List V
     | .thread c g t => code.map (ViewName.mapStmt (ViewName.respellRegion (.cta c) (.thread c g t)))
     | _ => code
 
+/-- A CTA's own flat body already uses its canonical region names. -/
+@[simp] theorem BodySpelling.statements_cta (c : Cta) (code : List VeriTile.Triton.Stmt) :
+    BodySpelling.enclosingCTA.statements (.cta c) code = code := rfl
+
 end VeriTile.Dist
