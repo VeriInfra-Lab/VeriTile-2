@@ -522,9 +522,9 @@ end StepComm
 
 open StepComm in
 /-- UNSIGNED candidate replacing C1 (#51), proved. The signed `step_comm` is false
-(tests/lean/dist/StepCommCounterexamples.lean); this version adds two premises and keeps
-its conclusion: the launch writes cells with the canonical `putCell`, and the start
-configuration is reachable from an initial one. -/
+(tests/lean/dist/StepCommAbstractWriter.lean and StepCommUnreachableStart.lean); this
+version adds two premises and keeps its conclusion: the launch writes cells with the
+canonical `putCell`, and the start configuration is reachable from an initial one. -/
 theorem step_comm_canonical_reachable {l : Launch P} (sound : SoundLaunch l)
     (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
     {σ₀ : DistState} {pre : Schedule} {s final : Config P} {a b : Choice}
