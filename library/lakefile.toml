@@ -640,3 +640,7 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
+
+[[lean_lib]]
+name = "Tutorial08"
+globs = ["bench.dist.tutorials.T08.+"]
