@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "HyperConnectionsWidthDispatch",
+    "lean": "VeriTile.Bench.Examples.HyperConnectionsWidth.Kernels.mhcWidthConnectionKernel",
+    "source": "bench/examples/HyperConnectionsWidth/HyperConnectionsWidth.py::scalarKernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "S": 1,
+    "T": 1,
+    "D": 1,
+    "numIters": 0
+  },
+  "arguments": [
+    {
+      "parameter": "resReg",
+      "buffer": "resReg"
+    },
+    {
+      "parameter": "hResReg",
+      "buffer": "hResReg"
+    },
+    {
+      "parameter": "hPreReg",
+      "buffer": "hPreReg"
+    },
+    {
+      "parameter": "resMixReg",
+      "buffer": "resMixReg"
+    },
+    {
+      "parameter": "branchInReg",
+      "buffer": "branchInReg"
+    },
+    {
+      "parameter": "tau",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "resReg": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            1,
+            1
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/dispatch-scalar-res.tensor"
+        },
+        "hResReg": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/dispatch-scalar-logits.tensor"
+        },
+        "hPreReg": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            1
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/dispatch-scalar-pre.tensor"
+        }
+      },
+      "expected": {
+        "resMixReg": "tests/interp/fixtures/tensor_examples/dispatch-scalar-mix.tensor",
+        "branchInReg": "tests/interp/fixtures/tensor_examples/dispatch-scalar-in.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "resMixReg",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "branchInReg",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        1,
+        1
+      ]
+    }
+  ]
+}
