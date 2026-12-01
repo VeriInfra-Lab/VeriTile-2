@@ -221,6 +221,43 @@ example : allocs (direct [.assign (.variable `b) (.call `T.alloc_var [.pos one])
 example : allocs (direct [alloc `T.alloc_reducer [.pos one, .pos one]]) = false := by decide +kernel
 example : allocs (direct [alloc `T.alloc_tmem [.pos one, .pos one]]) = false := by decide +kernel
 example : allocs (direct [alloc `T.alloc_var [.pos one, .pos (.string "local.var")]]) = false := by decide +kernel
+-- Each form keeps its exact operand shape after admission.
+example : allocs (direct [alloc `T.alloc_barrier [.pos one]]) = true := by decide +kernel
+example : allocs (direct [alloc `T.alloc_barrier [.pos one, .pos one]]) = false := by decide +kernel
+example : allocs (direct [alloc `T.alloc_barrier [.pos one, .keyword `dtype one]]) = false := by decide +kernel
+example : allocs (direct [alloc `T.alloc_fragment [.pos one, .pos one]]) = true := by decide +kernel
+example : allocs (direct [alloc `T.alloc_fragment [.pos one]]) = false := by decide +kernel
+example : allocs (direct [alloc `T.alloc_fragment [.pos one, .pos one, .keyword `scope (.string "local.fragment")]]) = false := by
+  decide +kernel
+example : allocs (direct [alloc `T.alloc_local [.pos one]]) = false := by decide +kernel
+-- Rebinding by update or annotation.
+example : allocs (direct [alloc `T.alloc_var [.pos one], .update (.variable `x) .add one]) = false := by decide +kernel
+example : allocs (direct [alloc `T.alloc_var [.pos one], .update (.index `x [.atIndex (.integer 0)]) .add one]) = true := by
+  decide +kernel
+example : allocs (direct [alloc `T.alloc_var [.pos one], .annotate `x (.list [one]) (.ident `T.int32)]) = false := by
+  decide +kernel
+-- An allocated name that is a parameter or a prelude name of the kernel.
+private def hosted (params : List Parameter) (pre : List Statement) : Program :=
+  ⟨.tileLang, [], some [], .direct ⟨`outer, params, pre ++ [launch [alloc `T.alloc_var [.pos one], use], .ret one]⟩⟩
+example : allocs (hosted [.required `y] [.assign (.variable `z) one]) = true := by decide +kernel
+example : allocs (hosted [.required `x] []) = false := by decide +kernel
+example : allocs (hosted [] [.assign (.variable `x) one]) = false := by decide +kernel
+-- A prelude name bound to a string: admitted, because admission sees only the name, and
+-- rejected by `Program.allocations` after binding, where the operand is a scope string.
+private def preludeString : Program := tilelang {
+  @tilelang.jit def k(A): {
+    A: T.Tensor([4], T.float32);
+    s = "local.var";
+    with T.Kernel(1) as b: {
+      v = T.alloc_var(T.int32, s);
+      T.clear(A)
+    };
+    return A
+  }
+}
+example : preludeString.accepted = true := by decide +kernel
+example : ((preludeString.bind []).bind Program.allocations).isOk = false := by decide +kernel
+example : ((preludeString.bind []).bind Program.kernelContext).isOk = true := by decide +kernel
 private def scopedShared (m : Mode) (sc : String) : Program :=
   { direct [alloc `T.alloc_shared [.pos one, .pos one, .keyword `scope (.string sc)]] with mode := m }
 example : allocs (scopedShared .tileScale "shared") = true := by decide +kernel
