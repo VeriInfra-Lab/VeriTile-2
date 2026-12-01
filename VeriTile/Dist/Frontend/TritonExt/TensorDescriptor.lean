@@ -14,7 +14,7 @@ source input preconditions are documented above and are not encoded in the term:
 
 Activate this adapter with `open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor`.
 The unused free descriptor functions and `tl.tensor_descriptor` remain unsupported.
-A wait token can guard the same descriptor. The distributed frontend checks the wait binding.
+In straight-line code a wait token can guard the same descriptor. Rebinding a descriptor under runtime control flow still fails the distributed alias check.
 Source procedures inherit their prohibition on Lean expressions, so conditional block dimensions are
 accepted through the ordinary/signature entrypoints, not stored procedures (#449).
 -/
@@ -25,6 +25,14 @@ import VeriTile.Dist.Frontend.TritonDist.Syntax
 namespace VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 open Lean Elab Term
 open VeriTile.Triton.DSL
+
+syntax "tl.permute(" tritonExpr ", " "(" num,+ ")" ")" : tritonExpr
+
+/-- Python tuples use the same rank and axis checks as the base list spelling. -/
+private def permutation? (raw : Syntax) : MacroM (Option Syntax) := do
+  if let `(tritonExpr| tl.permute($value:tritonExpr, ($axes:num,*))) := raw then
+    return some (← `(tritonExpr| tl.permute($value:tritonExpr, [$axes,*]))).raw
+  return none
 
 declare_syntax_cat descriptorBlockDim
 scoped syntax tritonExpr : descriptorBlockDim
@@ -91,7 +99,7 @@ private def blockDim (raw : TSyntax `descriptorBlockDim) : MacroM (TSyntax `trit
 
 private partial def rewrite (known : List (Name × Nat)) (raw : Syntax) : MacroM Syntax := do
   let raw := raw.setArgs (← raw.getArgs.mapM (rewrite known))
-  if let some permuted ← PythonTensorTuples.permutation? raw then return permuted
+  if let some permuted ← permutation? raw then return permuted
   match (⟨raw⟩ : TSyntax `tritonExpr) with
   | `(tritonExpr| tl.make_tensor_descriptor($base:tritonExpr,
       $shapeKw:ident=[$shape:tritonExpr,*], $stridesKw:ident=[$strides:tritonExpr,*], $blockKw:ident=[$block:descriptorBlockDim,*])) =>
