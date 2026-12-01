@@ -43,6 +43,7 @@ commands=("python3 scripts/check_docs.py"
           "$profile_python -B -m unittest scripts.test_library_dependency_profile"
           "python3 -B -m unittest scripts.test_fork_replay"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
+          "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
@@ -122,6 +123,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
+             "lake build tests.lean.dist.TritonDistRegions"
              "lake build tests.lean.dist.SegmentSlicing"
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
@@ -155,6 +157,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.equiv.SegmentCongruence"
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
@@ -197,6 +200,10 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T07/check_sources.py")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
+  commands+=("lake build NanoGPTAdamW"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
+  commands+=("lake build NanoGPTGELU"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
