@@ -249,7 +249,7 @@ private def quoteAdd (operand : QuoteOperand) (op : ScopedOp) (ptr value scope s
     (mask : Option (TSyntax `tritonExpr) := none) : TermElabM (TSyntax `term) := do
   let mode ← atomicMode op scope semantic
   quoteMemory operand ptr mode (do
-    let value ← operand .value value
+    let value ← operand .addend value
     `(MemoryOp.add $value)) mask
 
 private def quoteStore (operand : QuoteOperand) (ptr value : TSyntax `tritonExpr) (mode : TSyntax `term) :

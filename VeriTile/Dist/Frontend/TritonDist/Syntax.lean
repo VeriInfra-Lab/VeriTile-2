@@ -156,8 +156,10 @@ partial def quoteDistSyntax (stx : Syntax) : TermElabM (TSyntax `term) := do
     let kind := quote kind
     `(Syntax.node SourceInfo.none $kind #[$args,*])
 
+/-- `addend` is the operand of an atomic add. Its bare integer literal is
+typed as Triton's `to_tensor` types a Python `int` (#766). -/
 inductive OperandKind where
-  | value | nat | address | token
+  | value | nat | address | token | addend
   deriving DecidableEq
 
 /-- The composed frontend can bind operands to registers at the same points
