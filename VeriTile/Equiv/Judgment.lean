@@ -1,6 +1,6 @@
 import VeriTile.Equiv.KernelSite
 import VeriTile.Dist.Exec
-import VeriTile.Dist.Footprint.Stmt
+import VeriTile.Equiv.RoundedFootprint
 import VeriTile.Triton.Float.StructuralIO
 import VeriTile.Triton.Launch.Grid
 
@@ -288,14 +288,11 @@ structure GridAccessFrame (R : RoundingModel) (k : AlgKernel) (g : Grid)
     (s : BlockState) where
   reads : GridIndex g → Set (RegionName × Nat)
   writes : GridIndex g → Set (RegionName × Nat)
-  /-- The base footprint evaluator sees the same operations and control flow
-  for this kernel, including subexpressions and statements in nested bodies.
-  Rounding at operations absent from the kernel is unrestricted. -/
-  evalAgrees : ∀ {ty sh} (e : Op ty sh), KernelSite.InBody k.body (.expr e) →
+  /-- At each address, mask or control input the signed leaf collector agrees
+  with the rounded interpreter. Computed/store values may round freely. -/
+  evalAgrees : ∀ {ty sh} (e : Op ty sh), KernelSite.FootprintInput k.body (.expr e) →
     ∀ t, evalOpR R e t = evalOp e t
-  stepAgrees : ∀ stmt, KernelSite.InBody k.body (.stmt stmt) →
-    ∀ t, stepStmtR R stmt t = stepStmt stmt t
-  covers : ∀ i m, let accessed := stmtsFoot k.body ({ s with mem := m }.withGridIndex i)
+  covers : ∀ i m, let accessed := RoundedFootprint.stmtsFoot R k.body ({ s with mem := m }.withGridIndex i)
     accessed.1 ⊆ reads i ∧ accessed.2 ⊆ writes i
   frame : ∀ i m f, execR R k ({ s with mem := m }.withGridIndex i) = some f →
     ∀ r n, (r,n) ∉ writes i → f.mem r n = m r n
