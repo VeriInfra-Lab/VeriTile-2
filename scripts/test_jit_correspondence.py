@@ -72,5 +72,40 @@ class TritonDistJitTests(unittest.TestCase):
             self.assertEqual(jit_functions(path), [])
 
 
+class HelperDecoratorTests(unittest.TestCase):
+    def check_decorators(self, checker, parameters, body, lean, *extra):
+        def run(decorator):
+            python = f"@{decorator}\ndef helper({parameters}):\n{body}\n"
+            return checker(python, lean, 'helper', 'helper', *extra)
+
+        for decorator in ('triton.jit', 'triton_dist.jit'):
+            with self.subTest(decorator=decorator):
+                self.assertEqual(run(decorator)['status'], 'PASS')
+        with self.assertRaisesRegex(ValueError, 'JIT helper|explicitly selected|control-source'):
+            run('torch.compile')
+
+    def test_pure_helper_decorators(self):
+        self.check_decorators(jit_correspondence.check_pure_function, 'x', '    return x + 1',
+                              'def helper := triton_function (x) {\n    return x + 1\n}')
+
+    def test_statement_helper_decorators(self):
+        self.check_decorators(jit_correspondence.check_statement_function, 'p, x', '    tl.store(p, x)',
+                              'def helper := triton_function (p, x) constexpr_args [] {\n    tl.store(p, x)\n}')
+
+    def test_uniform_decoder_decorators(self):
+        self.check_decorators(jit_correspondence.check_uniform_function, 'x', '    return x.to(tl.float32)',
+                              'def helper := triton_function (x) {\n    return x.to(tl.float32)\n}')
+
+    def test_control_source_decorators(self):
+        expected = {'pointers': [['p', 'fp32']], 'scalars': [], 'constexpr': ['WRITE']}
+        body = '    if WRITE:\n        tl.store(p, 1.0)'
+        lean = ('def signature : CallSignature where\n  pointers := [("p", .fp32)]\n'
+                '  scalars := []\n  constexpr := ["WRITE"]\n\n'
+                'def helper := with_control_call signature constexpr_bools [WRITE := true] in triton {\n'
+                + body + '\n}')
+        self.check_decorators(jit_correspondence.check_control_source, 'p, WRITE: tl.constexpr = True',
+                              body, lean, 'signature', expected, {'WRITE': True})
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -489,6 +489,7 @@ globs = [
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
+  "tests.lean.equiv.SegmentCongruence",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.dist.AtomicSetRuns",
@@ -526,6 +527,7 @@ globs = [
   "tests.lean.dist.TritonDistFrontend",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
+  "tests.lean.dist.TritonDistRegions",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
@@ -592,6 +594,8 @@ globs = [
   "tests.lean.dist.Tutorial05Flags",
   "tests.lean.dist.Tutorial05Race",
   "tests.lean.dist.Tutorial05",
+  "tests.lean.dist.Tutorial06Put",
+  "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
@@ -642,5 +646,21 @@ name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
 
 [[lean_lib]]
+name = "Tutorial07"
+globs = ["bench.dist.tutorials.T07.+"]
+
+[[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
+
+[[lean_lib]]
+name = "NanoGPTAdamW"
+globs = ["bench.nanogpt.adamw.+"]
+
+[[lean_lib]]
+name = "NanoGPTGELU"
+globs = ["bench.nanogpt.gelu.+"]
+
+[[lean_lib]]
+name = "NanoGPTLinear"
+globs = ["bench.nanogpt.linear.+"]

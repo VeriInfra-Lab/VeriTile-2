@@ -123,6 +123,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
+             "lake build tests.lean.dist.TritonDistRegions"
              "lake build tests.lean.dist.SegmentSlicing"
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
@@ -141,6 +142,9 @@ if [ "$lean" = 1 ]; then
              "python3 scripts/generate_tilelang_surface.py --check --check-accepted"
              "lake build tests.lean.TileLangPinnedRoots"
              "lake env lean tests/lean/TileLangPinnedRoots.lean"
+             "lake build VeriTile.TileLang.DSL.Params"
+             "python3 -B scripts/tilelang/tir_correspondence.py --check"
+             "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
              "python3 scripts/transcribe_tilelang_roots.py --check-typed"
              "lake build tests.lean.TileLangPrecedence"
              "lake env lean tests/lean/TileLangPrecedence.lean"
@@ -156,6 +160,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.equiv.SegmentCongruence"
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
@@ -188,6 +193,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.E2ReadsFromDetermined"
              "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
              "lake env lean tests/lean/dist/Tutorial05.lean"
+             "lake build tests.lean.dist.Tutorial06Put"
+             "lake build tests.lean.dist.Tutorial06Order"
              "lake build tests.lean.dist.CurrentStreamOrder"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
@@ -196,8 +203,16 @@ if [ "$lean" = 1 ]; then
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
   commands+=("lake build bench.dist.tutorials.T02.Kernels"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T07.Kernels"
+             "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
+  commands+=("lake build NanoGPTAdamW"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
+  commands+=("lake build NanoGPTGELU"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
+  commands+=("lake build NanoGPTLinear"
+             "python3 -B bench/nanogpt/linear/triton/test_source.py")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
