@@ -641,3 +641,7 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
+
+[[lean_lib]]
+name = "MoEReduceRS"
+globs = ["bench.dist.moe.moe_reduce_rs.+"]

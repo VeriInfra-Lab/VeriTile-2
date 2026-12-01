@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Filled on 2026-12-01 against fork `main` at `b2348ed33`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Filled on 2026-12-01 against fork `main` at `92ba5b6b2`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -41,7 +41,7 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Tutorials 01–08 | 21 | 0 | 2 (K10, K11; one T05 launch) | 0 | 3 (K1, K6, K17) | 0 | 16 |
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
-| MoE | 8 | 0 | 0 | 0 | 1 (D3) | 0 | 7 |
+| MoE | 8 | 0 | 0 | 0 | 2 (D3, D4) | 0 | 6 |
 | nanoGPT | 20 | 2 (embedding forward, grid level; LayerNorm Triton, per program) | 0 | 0 | 0 | 1 (embedding backward) | 17 |
 
 ## 1. Triton-distributed tutorials 01–08
@@ -99,7 +99,7 @@ The S7.5 work ([#70](https://github.com/VeriInfra-Lab/VeriTile-2/issues/70), PR 
 | D1 `all_to_all_single_2d_kernel`, `cp_from_recv_buf` | `python/triton_dist/kernels/nvidia/all_to_all_single_2d.py` | `not started` | none | [#181](https://github.com/VeriInfra-Lab/VeriTile-2/issues/181), [#182](https://github.com/VeriInfra-Lab/VeriTile-2/issues/182) open | (I) #664 risk R4: the non-blocking puts of the first launch have no completion, so a premise or a variant may be needed; unverified. |
 | D2 `all_to_all_v_2d_kernel`, `_v2` and helpers | `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py` | `not started` | none | [#183](https://github.com/VeriInfra-Lab/VeriTile-2/issues/183), [#184](https://github.com/VeriInfra-Lab/VeriTile-2/issues/184) open | (I) #664: the second CAS round on the same words is relaxed, so a variant may be needed; unverified. |
 | D3 `all_to_all_v_2d_inter_node_kernel` (MoE cross-node all-to-all) | `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py` | `findings only` | none | Lines 215–231 and 272–304, read at the pin for this ledger; LIT-c05 | **Not provable as written.** Each CTA issues `putmem_nbi_block` to the relay rank (215–221), then `membar`, `__syncthreads` and `fence` (222–224). Thread 0 then adds to the relay's signal with `signal_op` (225–231). The reader, usually a third rank on the relay's node, polls the relay's signal through `dl.symm_at` with `ld_acquire` (289–292) and then pulls the relay's transfer buffer with `getmem_block` from `tgt_transfer_rank` (299–304), at the offset the putting rank wrote. This is the non-blocking put, fence, signal, read pattern of LIT-c05: undefined behaviour under decision D1. (I) LIT-c05's reader is the destination itself, so the reader side here differs as well, as in LIT-c08 under decision D2; the result under D1 does not change, because the writer side is already undefined. (I) No litmus row or Lean model is specific to D3, and the wait is a CUDA `ld_acquire` on a word an NVSHMEM signal writes, the shape of LIT-b07; not analysed. [#185](https://github.com/VeriInfra-Lab/VeriTile-2/issues/185) open. |
-| D4 `moe_reduce_rs` kernels | `python/triton_dist/kernels/nvidia/moe_reduce_rs.py` | `not started` | none | [#186](https://github.com/VeriInfra-Lab/VeriTile-2/issues/186), [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187) open | Two concurrent launches linked by flags, which is not same-stream order (#664). |
+| D4 `moe_reduce_rs` kernels | `python/triton_dist/kernels/nvidia/moe_reduce_rs.py` | `findings only` | partial | [Typed excerpts](../bench/dist/moe/moe_reduce_rs/Kernels.lean) and [source and scope inventory](../bench/dist/moe/moe_reduce_rs/REPORT.md) | On reuse, the original consumer can observe a stale 1. Moving the reset before stream capture addresses this edge. Six complete kernels and the distributed publication proof are outstanding. [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187) remains open. |
 | D5 `moe_reduce_ar` kernels | `python/triton_dist/kernels/nvidia/moe_reduce_ar.py` | `not started` | none | [#188](https://github.com/VeriInfra-Lab/VeriTile-2/issues/188) open | (I) #664 lists it as outside race freedom as written; unverified. |
 | D6 `allgather_group_gemm` kernels | `python/triton_dist/kernels/nvidia/allgather_group_gemm.py` | `not started` | none | [#189](https://github.com/VeriInfra-Lab/VeriTile-2/issues/189), [#190](https://github.com/VeriInfra-Lab/VeriTile-2/issues/190) open | |
 | L1 `moe_forward_tilelang_shared`, `_routed` | TileLang `examples/fusedmoe/example_fusedmoe_tilelang.py` | `not started` | none | [#191](https://github.com/VeriInfra-Lab/VeriTile-2/issues/191), [#192](https://github.com/VeriInfra-Lab/VeriTile-2/issues/192) open | |
