@@ -5,6 +5,7 @@ import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.Tutorial01
+import tests.lean.dist.Tutorial05Whole
 
 namespace VeriTile.Tests.TritonDistFrontend
 
@@ -296,8 +297,8 @@ theorem a3Spins (p : RegionName) :
     (flatSites (spins p)).map spinEvents =
       [some [.wait (.word addr) .ge 1 (.atomic .gpu .relaxed)],
        some [.wait (.word addr) .eq 2 .plain],
-       some [.wait (.word addr) .eq 3 (.atomic .gpu .acqRel),
-         .bump ⟨.word addr, .set, 4, .atomic .gpu .acqRel⟩]] := rfl
+       some [.wait (.word addr) .eq 3 (.atomic .gpu .acquire),
+         .bump ⟨.word addr, .set, 4, .atomic .gpu .release⟩]] := rfl
 
 /--
 error: TritonDist: base kernel cannot project to algorithm statements
@@ -341,24 +342,16 @@ theorem gpuSpinWaitTag :
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
 
-private def k11Body (flags : RegionName) : Body := triton {
-  barrier_all_intra_node_atomic_cas_block($((0 : Nat)), $((0 : Nat)), $((2 : Nat)), flags)
+private def k11Body (flags : RegionName) (rank : Nat := 0) : Body := triton {
+  barrier_all_intra_node_atomic_cas_block($(rank), $(rank), $((2 : Nat)), flags)
 }
 
 private def k11Cta : Cta := ⟨0, [0]⟩
 
--- A3 cuts contain two events. Compare their shape separately from the
--- non-relaxed order decision on #696, preserving scope and the CTA phase.
-private def k11ShapeEvent : Event → Event
-  | .wait (.word p) cmp n (.atomic scope _) => .wait (.word p) cmp n (.atomic scope .relaxed)
-  | .bump ⟨.word p, .set, n, .atomic scope _⟩ =>
-    .bump ⟨.word p, .set, n, .atomic scope .relaxed⟩
-  | event => event
-
-private abbrev GroupShape := List (Agent × Event)
+private abbrev K11Group := Emission × List Emission
 
 private noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : BlockState) :
-    Nat → Option (List GroupShape)
+    Nat → Option (List K11Group)
   | 0 => do
     guard (← pc.prepare args state).next.isNone
     return []
@@ -366,21 +359,20 @@ private noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : Blo
     let prepared ← pc.prepare args state
     let (group, rest) ← prepared.next
     guard group.readLane.isNone
-    let current := (group.head :: group.tail).map fun e =>
-      let emission := e.emission args.agent
-      (emission.actor, k11ShapeEvent emission.event)
-    return current :: (← k11Cuts args rest prepared.evaluated.state fuel)
+    return (group.head.emission args.agent, group.tail.map (·.emission args.agent)) ::
+      (← k11Cuts args rest prepared.evaluated.state fuel)
 
-private def k11Expected (lane : Nat) : List GroupShape :=
+private def k11Expected (lane : Nat) : List K11Group :=
   let actor := Agent.thread k11Cta 0 lane
   let send := Counter.word ⟨.global lane, "flag", 0⟩
   let receive := Counter.word ⟨.global 0, "flag", lane⟩
   let phase := Counter.phase k11Cta 0
-  let cas : Mode := .atomic .sys .relaxed
-  [[(actor, .wait send .eq 0 cas), (actor, .bump ⟨send, .set, 1, cas⟩)],
-   [(actor, .wait receive .eq 1 cas), (actor, .bump ⟨receive, .set, 0, cas⟩)],
-   [(actor, .bump ⟨phase, .add, 1, .atomic .cta .release⟩)],
-   [(actor, .wait phase .ge 2 (.atomic .cta .acquire))]]
+  [(⟨actor, .wait send .eq 0 (.atomic .sys .relaxed), .noValue⟩,
+      [⟨actor, .bump ⟨send, .set, 1, .atomic .sys .release⟩, .noValue⟩]),
+   (⟨actor, .wait receive .eq 1 (.atomic .sys .acquire), .noValue⟩,
+      [⟨actor, .bump ⟨receive, .set, 0, .atomic .sys .relaxed⟩, .noValue⟩]),
+   (⟨actor, .bump ⟨phase, .add, 1, .atomic .cta .release⟩, .noValue⟩, []),
+   (⟨actor, .wait phase .ge 2 (.atomic .cta .acquire), .noValue⟩, [])]
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 1500000 in
@@ -390,6 +382,143 @@ theorem k11TwoThreads :
       let roster ← body.threadArgs (launchArgs (.cta k11Cta)) 2
       roster.mapM fun args => k11Cuts args body.start default 4) =
         some [k11Expected 0, k11Expected 1] := by rfl'
+
+private noncomputable def k11Programs (rank : Nat) : Option (List (Agent × List K11Group)) := do
+  let body := k11Body "flag" rank
+  let roster ← body.threadArgs (launchArgs (.cta ⟨rank, [0]⟩)) 2
+  roster.mapM fun args => return (args.agent, ← k11Cuts args body.start default 4)
+
+-- The source kernel lies between the pilot's host-stream markers.
+private def k11PilotGroups (rank lane : Fin 2) : List K11Group :=
+  let role : VeriTile.Tests.T05Pilot.Whole.Role 2 2 256 64 := .lane rank lane
+  ((role.groups Bool.true).drop 1).take 4
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+theorem k11MatchesPilot :
+    ∀ rank : Fin 2, k11Programs rank =
+      some [(.thread ⟨rank, [0]⟩ 0 0, k11PilotGroups rank 0),
+            (.thread ⟨rank, [0]⟩ 0 1, k11PilotGroups rank 1)] := by
+  intro rank
+  fin_cases rank <;> rfl'
+
+section K11
+open VeriTile.Tests.E2ReadsFromDetermined
+
+private noncomputable def k11Script (a : Agent) : Option (List Group) := do
+  let programs ← k11Programs 0
+  programs.findSome? fun (actor, groups) => if a = actor then some groups else none
+
+private theorem k11Script_cases {a : Agent} {gs : List Group} (h : k11Script a = some gs) :
+    (a = .thread k11Cta 0 0 ∧ gs = k11Expected 0) ∨
+    (a = .thread k11Cta 0 1 ∧ gs = k11Expected 1) := by
+  unfold k11Script at h
+  change ((k11Programs (0 : Fin 2)).bind _) = some gs at h
+  rw [k11MatchesPilot 0] at h
+  change ([(Agent.thread k11Cta 0 0, k11Expected 0),
+    (Agent.thread k11Cta 0 1, k11Expected 1)].findSome?
+      fun (actor, groups) => if a = actor then some groups else none) = some gs at h
+  by_cases first : a = .thread k11Cta 0 0
+  · exact .inl ⟨first, by simpa [List.findSome?, first] using h.symm⟩
+  · by_cases second : a = .thread k11Cta 0 1
+    · exact .inr ⟨second, by simpa [List.findSome?, first, second] using h.symm⟩
+    · simp [List.findSome?, first, second] at h
+
+private theorem k11Actor {lane : Nat} {g : Group} (hg : g ∈ k11Expected lane)
+    {e : Emission} (he : e ∈ g.1 :: g.2) : e.actor = .thread k11Cta 0 lane := by
+  simp [k11Expected] at hg
+  rcases hg with rfl | rfl | rfl | rfl <;>
+    simp at he <;> rcases he with rfl | rfl <;> rfl
+
+private theorem k11NoInit {lane : Nat} {g : Group} (hg : g ∈ k11Expected lane)
+    {e : Emission} (he : e ∈ g.1 :: g.2) (t : Transfer) : e.event ≠ .initiate t := by
+  simp [k11Expected] at hg
+  rcases hg with rfl | rfl | rfl | rfl <;>
+    simp at he <;> rcases he with rfl | rfl <;> simp
+
+private theorem k11Group {lane : Nat} {g : Group} (hg : g ∈ k11Expected lane) :
+    CASGroup g.1 g.2 := by
+  simp [k11Expected] at hg
+  rcases hg with rfl | rfl | rfl | rfl
+  · exact .inr ⟨_, _, 0, 1, .sys, .relaxed, .release, rfl, rfl, rfl, rfl⟩
+  · exact .inr ⟨_, _, 1, 0, .sys, .acquire, .relaxed, rfl, rfl, rfl, rfl⟩
+  · exact .inl rfl
+  · exact .inl rfl
+
+private theorem k11LineSound (w : CellWrites) : SoundLaunch (lineLaunch k11Script w) := by
+  apply line_sound
+  · intro a gs hs g hg e he transfer
+    rcases k11Script_cases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact k11NoInit hg he transfer
+  · intro a gs hs g hg
+    rcases k11Script_cases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact k11Group hg
+  · intro a gs hs g hg e he
+    rcases k11Script_cases hs with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact k11Actor hg he
+  · intro a gs c hs hc
+    rcases k11Script_cases hs with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hc <;> rfl
+
+-- The roster determines the barrier's happens-before edges. It does not
+-- change which machine steps run or which program owns an occurrence.
+private theorem k11FireWithoutRoster {l : Launch Nat}
+    {members : Counter → Option (List Agent)} {a : Agent} {s f : Machine}
+    {es : List Emission} {results : List (Option MemCell)}
+    (group : FireGroup { l with roster := members } a s es f results) :
+    FireGroup l a s es f results := by
+  induction group with
+  | nil s => exact .nil s
+  | cons access available ordered fire _ tail =>
+    refine .cons access available ordered ?_ tail
+    cases fire with
+    | load a p mode => exact .load a p mode
+    | store a p mode v => exact .store a p mode v
+    | update a p mode f => exact .update a p mode f
+    | fence a mode => exact .fence a mode
+    | wait a c cmp n mode old read enabled => exact .wait a c cmp n mode old read enabled
+    | bump a b old read => exact .bump a b old read
+    | discardAdd a p n mode old read => exact .discardAdd a p n mode old read
+    | initiate a transfer sizes => exact .initiate a transfer sizes
+
+private theorem k11RunWithoutRoster {l : Launch Nat} {members : Counter → Option (List Agent)}
+    {s f : Config Nat} {sched : Schedule}
+    (run : Run { l with roster := members } s sched f) : Run l s sched f := by
+  induction run with
+  | nil _ => exact .nil _
+  | cons step _ rest =>
+    refine .cons ?_ rest
+    cases step with
+    | segment pc code owner access done => exact .segment pc code owner access done
+    | fire pc owners group => exact .fire pc owners (k11FireWithoutRoster group)
+    | deliver out bound count ordered disjoint access free =>
+      exact .deliver out bound count ordered disjoint access free
+
+private noncomputable def k11EventLaunch (w : CellWrites) : Launch Nat :=
+  { lineLaunch k11Script w with
+    roster := fun counter => if counter = .phase k11Cta 0 then
+      (k11Programs 0).map (List.map Prod.fst) else none }
+
+theorem k11LaunchRoster (w : CellWrites) :
+    (k11EventLaunch w).roster (.phase k11Cta 0) =
+      some [.thread k11Cta 0 0, .thread k11Cta 0 1] := by
+  change (if Counter.phase k11Cta 0 = .phase k11Cta 0 then
+    (k11Programs (0 : Fin 2)).map (List.map Prod.fst) else none) = _
+  rw [if_pos rfl, k11MatchesPilot 0]
+  rfl
+
+/-- The fixed-event K11 launch uses the groups projected from the source,
+including the two local participants for its CTA phase. -/
+theorem k11LaunchSound (w : CellWrites) : SoundLaunch (k11EventLaunch w) where
+  localNext := (k11LineSound w).localNext
+  footprints := (k11LineSound w).footprints
+  pidLength := (k11LineSound w).pidLength
+  groups := (k11LineSound w).groups
+  nestedPath := fun _ _ _ run => (k11LineSound w).nestedPath _ _ _ (k11RunWithoutRoster run)
+  uniqueThreadPath := fun _ _ _ run =>
+    (k11LineSound w).uniqueThreadPath _ _ _ (k11RunWithoutRoster run)
+
+#print axioms k11MatchesPilot
+#print axioms k11LaunchRoster
+#print axioms k11LaunchSound
+
+end K11
 
 private def k6SignalBranch (p : RegionName) (signal : Nat) : Body := triton {
   threadIdx = tid(axis=0)
@@ -421,8 +550,21 @@ private def cooperativeBarrier (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, true)
 }
 
-private def nonCooperativeBarrier (p : RegionName) : Body := triton {
+/-- error: barrier_on_this_grid: non-cooperative W4 body is not supported (#800) -/
+#guard_msgs in
+private def nonCooperativeKeyword (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, use_cooperative=false)
+}
+
+/-- error: barrier_on_this_grid: non-cooperative W4 body is not supported (#800) -/
+#guard_msgs in
+private def nonCooperativePositional (p : RegionName) : Body := triton {
+  barrier_on_this_grid(p, false)
+}
+
+private def nonCooperativeBarrier (p : RegionName) : Body := triton {
+  cooperative = false
+  barrier_on_this_grid(p, use_cooperative=cooperative)
 }
 
 private def gridCta : Agent := .cta ⟨0, [1]⟩
@@ -443,8 +585,8 @@ set_option maxRecDepth 8192 in
 theorem gridBarrierRequiresLaunch :
     projectFlat (launchArgs gridCta) 4 (cooperativeBarrier "grid").start default = none := by rfl'
 
--- The non-cooperative helper gets no A9 projection, even when the launch
--- itself is cooperative. Its W4 fallback body has a runtime polling loop.
+-- A false flag still forbids A9 when it is discovered only at projection
+-- and the launch supplies cooperative metadata.
 set_option maxRecDepth 8192 in
 theorem gridBarrierNonCooperative :
     projectFlat cooperativeArgs 2 (nonCooperativeBarrier "grid").start default = none := by rfl'

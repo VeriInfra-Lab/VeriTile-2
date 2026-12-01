@@ -1269,6 +1269,15 @@ and was not traced again. Lines are cited as `ID:line`:
 | Beyond documentation | That replacing the schedule-dependent rounds of such a loop by one blocking event loses no behaviour: the documentation describes each call and never the loop |
 | Event interface | (a) `Event.wait (.word p) cmp n mode`, with `cmp` the comparison under which the loop leaves. (b) No single constructor: the signed interface has no event that blocks and writes. Decision of 2026-11-21: the form is mapped to `Event.wait (.word p) .eq c mode` and a `set` write of `d` to the same word (`Event.bump` with `set`), and the map of S2.6 and the step relation of S4.1 fire the two as one step. No constructor is added |
 
+**row 29, reading CAS-split (user decision aa A2, 2026-11-30).**
+The wait uses `acquire` for a source order of `acquire` or `acq_rel`,
+and `relaxed` otherwise. The successful set uses `release` for a
+source order of `release` or `acq_rel`, and `relaxed` otherwise.
+Both halves retain the source scope and the pair fires in one step.
+The K11 send uses a system-scope relaxed wait and release set.
+The receive uses a system-scope acquire wait and relaxed set.
+See [the decision on #698](https://github.com/VeriInfra-Lab/VeriTile-2/issues/698#issuecomment-7284605695).
+
 ### A4 `sync_threads_group_barrier`
 
 | Field | Value |

@@ -571,6 +571,8 @@ private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
     match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
     | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, $flag:tritonExpr))
     | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, use_cooperative=$flag:tritonExpr)) =>
+      if let `(tritonExpr| false) := flag then
+        throwErrorAt flag "barrier_on_this_grid: non-cooperative W4 body is not supported (#800)"
       discard (operand .address p)
       let flag ← operand .value flag
       return ← `(Call.gridBarrier $flag)
@@ -1420,36 +1422,39 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
   match site.call with
   | .dl call => lowerDL args pc state site call
   | .shmem call => lowerShmem args pc state site call
-  | .shmemThreadZero call => do
-    let .cta c := args.agent | none
-    guard args.wholeCta
-    match call with
-    | .signalOp .. | .signalWait .. =>
-      let (next, [.emit ⟨.mk event none, [], none⟩]) ←
-        lowerShmem { args with agent := .thread c 0 0 } pc state site call | none
-      return (next, [.emit { head := .threadZero c event }])
-    | _ => none
+  | .shmemThreadZero call =>
+    (do
+      let .cta c := args.agent | none
+      guard args.wholeCta
+      match call with
+      | .signalOp .. | .signalWait .. =>
+        let (_, [.emit ⟨.mk event none, [], none⟩]) ←
+          lowerShmem { args with agent := .thread c 0 0 } pc state site call | none
+        return [Work.emit { head := .threadZero c event }]
+      | _ => none).map fun work => (pc, work)
   | .extra call => lowerExtra args pc state site call
-  | .simtParam width => do
-    guard pc.wholeSimt
-    let .thread _ 0 t := args.agent | none
-    let n := if width then args.threadCount else t
-    return (pc, [writeCode (← scalarResult site n)])
-  | .gridBarrier flag => do
-    let reg ← site.operandType flag
-    let value ← state.regs .bool [] reg.name
-    -- W4 supplies no grid rendezvous. The fallback helper's runtime polling
-    -- loop has no projection through the current frontend.
-    guard (value.data PUnit.unit)
-    let .cta _ := args.agent | none
-    guard args.wholeCta
-    let (key, participants) ← args.cooperativeGrid
-    guard (0 < participants)
+  | .simtParam width =>
+    (do
+      guard pc.wholeSimt
+      let .thread _ 0 t := args.agent | none
+      let n := if width then args.threadCount else t
+      return [writeCode (← scalarResult site n)]).map fun work => (pc, work)
+  | .gridBarrier flag =>
     let phase := pc.gridPhase + 1
-    let counter := Counter.rendezvous (2 * key)
-    return ({ pc with gridPhase := phase },
-      [singleton (.bump ⟨counter, .add, 1, .atomic .gpu .release⟩),
-       singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))])
+    (do
+      let reg ← site.operandType flag
+      let value ← state.regs .bool [] reg.name
+      -- W4 supplies no grid rendezvous. The fallback helper's runtime polling
+      -- loop has no projection through the current frontend.
+      guard (value.data PUnit.unit)
+      let .cta _ := args.agent | none
+      guard args.wholeCta
+      let (key, participants) ← args.cooperativeGrid
+      guard (0 < participants)
+      let counter := Counter.rendezvous (2 * key)
+      return [singleton (.bump ⟨counter, .add, 1, .atomic .gpu .release⟩),
+        singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))]).map
+      fun work => ({ pc with gridPhase := phase }, work)
 
 -- Expose the common nonrecursive cases to kernel reduction without
 -- unfolding the upstream well-founded fixed point at each assignment.
@@ -1609,10 +1614,11 @@ def Cursor.resume (pc : Cursor) (event : SiteGroup) (results : List (Option MemC
 Failure means the input, control path or source operation has no projection. -/
 noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
     (state : BlockState) : Option CutResult := do
-  guard (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks)
-  if pc.wholeSimt then
-    let .thread _ 0 t := args.agent | none
-    guard (t < args.threadCount)
+  let validThread := match args.agent with
+    | .thread _ 0 t => decide (t < args.threadCount)
+    | _ => Bool.false
+  guard ((args.agent.cta?.isSome && args.agent.rankOf < args.numRanks) &&
+    (!pc.wholeSimt || validThread))
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
 
@@ -1624,7 +1630,11 @@ theorem Cursor.prepare_ofKernel_noAtomic (k : Kernel) (h : noAtomicStmts k.body 
     (hargs : (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks) = Bool.true) :
     (Body.ofKernel k).start.prepare args state =
       (stepStmts k.body state).map fun after => ⟨⟨after, k.body⟩, none⟩ := by
-  simp only [Cursor.prepare, Body.start, Body.ofKernel_noAtomic k h, hargs, Cursor.enter]
+  have noSimt : (Body.ofKernel k).wholeSimt = Bool.false := by
+    by_cases empty : k.body = [] <;>
+      simp [Body.wholeSimt, Body.ofKernel_noAtomic k h, codeNodes, empty]
+  simp only [Cursor.prepare, Body.start, noSimt, Body.ofKernel_noAtomic k h, hargs,
+    Bool.not_false, Bool.true_or, Bool.and_true, Cursor.enter]
   unfold codeNodes
   split
   · rename_i hk
@@ -1652,12 +1662,14 @@ private theorem lowerSite_returned {args pc state site k work}
   · unfold lowerShmem at h
     obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
     cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result
+    rfl
   · unfold lowerExtra at h
     split at h
-    · split at h
-      · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
-        cases h; rfl
-      · cases h
+    · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      rfl
     · dsimp only at h
       split at h
       · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
@@ -1668,8 +1680,15 @@ private theorem lowerSite_returned {args pc state site k work}
         | scalar | accesses =>
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
           cases h; rfl
-        | unspecified | barrier => cases h
+        | unspecified => cases h
+        | barrier => cases h; rfl
         | step events => cases events <;> cases h <;> rfl
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result
+    rfl
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result
+    rfl
 
 private theorem visitSite_returned (work : List Work) {p pc a}
     (h : visitSite p pc work = some a) : a.cursor.returned = pc.returned := by
