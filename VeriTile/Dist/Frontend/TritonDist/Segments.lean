@@ -978,15 +978,14 @@ private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : A
     | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
   return (out, found)
 
-/-- K6 and K4: one top-level `tid(0)` binding, not otherwise assigned, whose
-thread-0 branches `threadZeroBlock` issues. None if there is no such branch;
-the binding then stays an ordinary `tid` call. -/
+/-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches
+`threadZeroBlock` issues. None if there is no such branch; the binding then
+stays an ordinary `tid` call. A CTA program cannot evaluate `tid(0)`, so every
+path that reaches a statement naming the index, including one assigning it,
+has no projection either way; moving the binding changes no projected path. -/
 private def threadZeroStatements (stmts : Array Syntax) : Option (Array Syntax) := do
   let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
       (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | none
-  let others := stmts.eraseIdx! pos
-  guard (!others.any fun raw => (writes raw).contains index)
-  guard (!(stmts.extract 0 pos).any (usesName index))
   let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
   guard found
   return stmts.extract 0 pos ++ rest

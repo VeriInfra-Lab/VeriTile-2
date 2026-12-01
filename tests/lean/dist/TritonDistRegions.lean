@@ -350,14 +350,14 @@ example (p : RegionName) : Body := triton {
   }
 }
 
-#print axioms laneNames
-#print axioms tidIsLane
-#print axioms tidYUnprojected
-#print axioms tidCtaUnprojected
-#print axioms k15TwoRegions
-#print axioms k15LaunchRoster
-#print axioms k4IntraNode
-#print axioms k4WaitingUnprojected
+#axiomsClean laneNames
+#axiomsClean tidIsLane
+#axiomsClean tidYUnprojected
+#axiomsClean tidCtaUnprojected
+#axiomsClean k15TwoRegions
+#axiomsClean k15LaunchRoster
+#axiomsClean k4IntraNode
+#axiomsClean k4WaitingUnprojected
 #axiomsClean k15LaunchSound
 
 end VeriTile.Tests.TritonDistRegions
