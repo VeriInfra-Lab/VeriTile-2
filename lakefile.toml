@@ -681,3 +681,7 @@ globs = ["bench.nanogpt.adamw.+"]
 [[lean_lib]]
 name = "NanoGPTGELU"
 globs = ["bench.nanogpt.gelu.+"]
+
+[[lean_lib]]
+name = "NanoGPTCausalForward"
+globs = ["bench.nanogpt.attention.+"]

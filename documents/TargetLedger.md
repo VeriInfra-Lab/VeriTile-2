@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Filled on 2026-12-01 against fork `main` at `b2348ed33`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Filled on 2026-12-01 against fork `main` at `d211322c0`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -42,7 +42,7 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 | Tutorials 01–08 | 21 | 0 | 2 (K10, K11; one T05 launch) | 0 | 3 (K1, K6, K17) | 0 | 16 |
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
 | MoE | 8 | 0 | 0 | 0 | 1 (D3) | 0 | 7 |
-| nanoGPT | 20 | 2 (embedding forward, grid level; LayerNorm Triton, per program) | 0 | 0 | 0 | 1 (embedding backward) | 17 |
+| nanoGPT | 20 | 3 (embedding forward, grid level; LayerNorm and causal attention forward, per program) | 0 | 0 | 0 | 1 (embedding backward) | 16 |
 
 ## 1. Triton-distributed tutorials 01–08
 
@@ -120,7 +120,7 @@ KernelMap still marks the FA-1 stack "proven (E)", and since #816 it adds that t
 | LayerNorm, TileLang | — | `not started` | none | [#202](https://github.com/VeriInfra-Lab/VeriTile-2/issues/202) open | |
 | Linear, Triton | — | `not started` | none | [#203](https://github.com/VeriInfra-Lab/VeriTile-2/issues/203) open; PR [#788](https://github.com/VeriInfra-Lab/VeriTile-2/pull/788) open, unmerged | |
 | Linear, TileLang (GEMM) | TileLang `examples/gemm/example_gemm.py` | `not started` | none | [#204](https://github.com/VeriInfra-Lab/VeriTile-2/issues/204), [#205](https://github.com/VeriInfra-Lab/VeriTile-2/issues/205) open | |
-| Causal attention forward, Triton | — | `not started` | none | [#206](https://github.com/VeriInfra-Lab/VeriTile-2/issues/206) open | Reuse: the FA-1 forward is proved per program instance; it is a Lean-only kernel with no Python source. |
+| Causal attention forward, Triton | [causal_forward](../bench/nanogpt/attention/triton/Forward/kernels.py) | `provable as written` (per program) | project kernel | [forward_correct and exec_eq](../bench/nanogpt/attention/triton/Forward/RealCorrect.lean); [one-key lookahead counterexample](../bench/nanogpt/attention/triton/Forward/Check.lean); [body correspondence](../bench/nanogpt/attention/triton/Forward/jit-correspondence.json); [#206](https://github.com/VeriInfra-Lab/VeriTile-2/issues/206) | The full typed Python JIT real projection succeeds. Each valid output of each in-bounds batch/head program equals square causal SDPA at the default scale, for loaded views, zero dropout, covered key tiles and head width. Query, key and feature tails are included. No grid composition or floating-point claim. UNSIGNED. |
 | Causal attention backward, Triton | — | `not started` | none | [#207](https://github.com/VeriInfra-Lab/VeriTile-2/issues/207) open | The FA-1 grid backward rows it would reuse are vacuous for nonzero atomic contributions (section 5). The event-level restatement F1 of #790 comes first. |
 | Causal attention, TileLang | TileLang `example_mha_fwd_bhsd.py`, `example_mha_bwd_bhsd.py` | `not started` | none | [#208](https://github.com/VeriInfra-Lab/VeriTile-2/issues/208), [#209](https://github.com/VeriInfra-Lab/VeriTile-2/issues/209) open | |
 | GELU (exact erf), Triton | — | `not started` | none | [#210](https://github.com/VeriInfra-Lab/VeriTile-2/issues/210) open; PR [#785](https://github.com/VeriInfra-Lab/VeriTile-2/pull/785) open, unmerged | `GeluTaylor20Cert` bounds tanh against erf and is not a GELU kernel proof. |
