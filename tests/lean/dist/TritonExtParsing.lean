@@ -352,6 +352,15 @@ example (bk bm sms : Nat) : (sourceLoop bk bm sms).nodes.any (fun
     | .loop _ (.intRange ..) _ => Bool.true
     | _ => Bool.false) = Bool.true := rfl
 
+/-- error: nat expression identifier `left`: dtype mismatch -/
+#guard_msgs in
+example (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body := with_triton_signature runtimeDims in triton {
+  left = tl.cast(K, tl.float32)
+  right = tl.cast(M, tl.float32)
+  for i in range(0, left * right):
+    rank = dl.rank()
+}
+
 /-- error: tl.permute: permutation length 2 does not match rank 3 -/
 #guard_msgs in
 example : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
