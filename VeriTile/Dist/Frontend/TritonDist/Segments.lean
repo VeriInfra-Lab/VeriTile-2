@@ -608,6 +608,9 @@ private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
   if raw.isOfKind threadZeroSignalKind then
     let call ← Shmem.quoteCall operand ⟨raw[0]⟩
     return ← `(Call.shmemThreadZero $call)
+  if raw.isOfKind ``shmemWaitExpr then
+    let call ← Shmem.quoteWaitExpr operand raw
+    return ← `(Call.shmem $call)
   if raw.isOfKind ``pendingShmemStmt then
     let call ← Shmem.quoteCall operand ⟨raw[0]⟩
     return ← `(Call.shmem $call)
@@ -689,7 +692,8 @@ private partial def rewriteCall (nameRoot : String) (waits : WaitBindings) (raw 
   stmts := stmts.push cut
   let mut replacement := Syntax.missing
   let mut dest := none
-  if raw.isOfKind ``dlExpr || raw.isOfKind ``pendingExtraExpr || raw.isOfKind simtParamKind then
+  if raw.isOfKind ``dlExpr || raw.isOfKind ``pendingExtraExpr ||
+      raw.isOfKind ``shmemWaitExpr || raw.isOfKind simtParamKind then
     let reg := mkIdentFrom raw (Name.mkSimple (stem ++ "result"))
     let value ← liftM <| placeholder raw operands
     let assign ← liftMacroM <| `(tritonStmt| $reg:ident = $value:tritonExpr)
@@ -1421,6 +1425,15 @@ private def lowerDL (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     return (pc, [writeCode (← copyResult site src)])
   | .simt .. => none
 
+private def shmemEventWork (resolveBytes : Syntax → Nat → Option (List Addr))
+    (site : CallSite) (call : Shmem.Call) (e : Event) : Option Work := do
+  let some dest := site.dest | return singleton e
+  let .wait (.word p) _ n _ := e | none
+  guard (dest.dtype = .nat ∧ dest.shape = [] ∧ n < 2^64)
+  let .signalWait source _ _ := call | none
+  guard (resolveBytes source 8 == some [p])
+  return .emit { head := .mk e none, readLane := some ⟨dest, 0, Bool.true⟩ }
+
 private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : Shmem.Call) : Option (Cursor × List Work) := do
   let phase := pc.teamPhase + 1
@@ -1430,7 +1443,7 @@ private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     evalSignalWord := scalarAddress state site args, collectiveReady := args.collectiveReady
     teamRound := some ⟨args.teamKey, phase⟩ }
   match ← call.lower ctx with
-  | .event e => return (pc, [singleton e])
+  | .event e => return (pc, [← shmemEventWork (bytesAt state site args) site call e])
   | .transfer t =>
     -- Blocking-get completion is a scheduler delivery, not an agent emission
     -- in the current S4 interface. Keep that path unprojected.
@@ -2016,15 +2029,22 @@ noncomputable def Cursor.enter (pc : Cursor) (state : BlockState) : Option Block
     values[reg.shape.linearIndex index]?.getD (BlockState.defaultCarrier reg.dtype)⟩
   return state.setReg reg.name reg.dtype reg.shape tile
 
+private def validResultWord (event : SiteEvent) (value : MemCell) : Bool :=
+  match event with
+  | .mk (.wait (.word _) ..) _ => (value.readAs .nat).any (· < 2^64)
+  | _ => Bool.true
+
 def Cursor.resume (pc : Cursor) (event : SiteGroup) (results : List (Option MemCell)) : Cursor :=
   match event.readLane with
   | none => pc
   | some r =>
     match results with
     | [some value] =>
-      let lanes := (r.lane, value) :: pc.readLanes
-      if r.last then { pc with readLanes := [], returned := some (r.dest, lanes) }
-      else { pc with readLanes := lanes }
+      if validResultWord event.head value then
+        let lanes := (r.lane, value) :: pc.readLanes
+        if r.last then { pc with readLanes := [], returned := some (r.dest, lanes) }
+        else { pc with readLanes := lanes }
+      else { pc with invalid := Bool.true }
     | _ => { pc with invalid := Bool.true }
 
 /-- Evaluate the maximal sequential prefix, stopping before the next event.
