@@ -39,6 +39,7 @@ rejected, not erased. This safe syntax slice does not complete #77.
 - https://github.com/VeriInfra-Lab/VeriTile-2/pull/495 (draft head d7800b1a3,
   `documents/dist/TritonDistSubset.md:22`, checked 2026-11-23)
 -/
+import VeriTile.Triton.DSL.PythonTensorTuples
 import VeriTile.Dist.Frontend.TritonExt.SourceHelperSyntax
 import VeriTile.Triton.DSL.PythonFullConstructors
 
@@ -159,7 +160,20 @@ def elaborateRangeSource : TermElab := fun stx expected => do
   let .ok source := RawSourceText.normalize raw.getAtomVal | throwUnsupportedSyntax
   let .ok parsed := Parser.runParserCategory (← getEnv) `term ("triton {\n" ++ source ++ "\n}")
     | throwUnsupportedSyntax
-  let lowered ← liftMacroM (lowerRange parsed)
+  -- The upstream tuple preparer descends into the source's two-argument
+  -- range. Run it before converting that range to its one-argument spelling.
+  let hasTuples := (parsed.find? fun n => n.isOfKind ``PythonTensorTuples.splitTuple ||
+    match (⟨n⟩ : TSyntax `tritonExpr) with
+    | `(tritonExpr| tl.reshape($_:tritonExpr, ($_:tritonExpr,*))) => Bool.true
+    | _ => Bool.false).isSome
+  let input ← if hasTuples then do
+    let prepared ← PythonTensorTuples.prepare stx
+    let .ok text := RawSourceText.normalize prepared.getArgs.back!.getAtomVal | throwUnsupportedSyntax
+    let .ok block := Parser.runParserCategory (← getEnv) `term ("triton {\n" ++ text ++ "\n}")
+      | throwUnsupportedSyntax
+    pure block
+  else pure parsed
+  let lowered ← liftMacroM (lowerRange input)
   if lowered == parsed then throwUnsupportedSyntax
   let `(triton { $body:tritonStmt* }) := lowered | throwUnsupportedSyntax
   let source := String.intercalate "\n" (body.toList.map (PythonFullConstructors.render ·.raw))

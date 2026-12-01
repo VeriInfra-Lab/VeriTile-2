@@ -477,3 +477,41 @@ example (c_ptr : RegionName) : Body := with_triton_signature fp16Port in triton 
 end ProductLoop
 
 end VeriTile.Tests.Dist.TritonExtParsing
+
+namespace VeriTile.Tests.Dist.K19Tuple
+open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+private def sig : CallSignature where
+  scalars := [("count", .integer)]
+private def epilogue : Body := with_triton_signature sig in triton {
+  who = dl.rank()
+  a = tl.zeros((2, 4), dtype=tl.float32)
+  for _ in range(0, count * count):
+      if count == 1:
+          acc = tl.reshape(a, (2, 2, 2))
+          pair = tl.permute(acc, (0, 2, 1))
+          lo, hi = tl.split(pair)
+}
+private def sides : Body := with_triton_signature sig in triton {
+  who = dl.rank()
+  a = tl.zeros((2, 4), dtype=tl.float32)
+  for _ in range(count * count):
+      if count == 1:
+          acc = tl.reshape(a, [2, 2, 2])
+          pair = tl.permute(acc, [0, 2, 1])
+          __veritile_split_operand_0 = pair
+          lo = tl.split(__veritile_split_operand_0, 0)
+          hi = tl.split(__veritile_split_operand_0, 1)
+}
+theorem equalEpilogue : epilogue = sides := rfl
+#axiomsClean equalEpilogue
+
+/-- error: tl.reshape: literal element-count mismatch (8 input elements vs 12 output elements) -/
+#guard_msgs in
+example : Body := with_triton_signature sig in triton {
+  who = dl.rank()
+  a = tl.zeros((2, 4), dtype=tl.float32)
+  for _ in range(0, count * count):
+      acc = tl.reshape(a, (2, 2, 3))
+}
+end VeriTile.Tests.Dist.K19Tuple
