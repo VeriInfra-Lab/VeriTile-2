@@ -1,6 +1,9 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:57-82,534-541,600-601
 -- Licence: MIT
 -- Changes: transcribed to Lean; complete swizzle and two-rank bootstrap, with the original GEMM wait
+/- The offline source check compares the quotations and the specialized call signatures.
+It also checks the fixed Python collective's synchronous mode and rank/size guard.
+The writer-path check needs a pinned checkout. These declarations do not prove the repair. -/
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
@@ -16,6 +19,7 @@ abbrev swizzle_2d := VeriTile.Dist.Frontend.TritonExt.SourceHelpers.swizzleM
 def waitSig : CallSignature where
   pointers := [("block_barrier_ptr", .i64)]
   scalars := [("segment_start", .integer), ("segment_end", .integer)]
+  constexpr := []
 
 def awaitSegments (block_barrier_ptr : RegionName) : Body :=
   with_triton_signature waitSig in triton {

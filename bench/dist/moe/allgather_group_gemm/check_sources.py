@@ -56,7 +56,20 @@ def check(source, fixed):
     assert quote(lean, "awaitSegments") == nodes("\n".join(source.splitlines()[599:601]))
     helpers = (ROOT / "VeriTile/Dist/Frontend/TritonExt/SourceHelpers.lean").read_text()
     sys.path.insert(0, str(ROOT))
-    from scripts.bench.jit_correspondence import check_statement_function
+    from scripts.bench.jit_correspondence import call_signature, check_statement_function
+    assert call_signature(lean, "fullBootstrapSig") == {
+        "pointers": [["local_data_ptr", "fp16"], ["out_data_ptr", "fp16"], ["barrier_ptr", "i64"],
+                     ["grid_barrier_ptr", "i32"]],
+        "scalars": [["N", "integer"], ["rank", "integer"]],
+        "constexpr": ["NUM_RANKS", "BLOCK_SIZE", "use_cooperative"],
+    }, "bootstrap call signature changed"
+    assert call_signature(lean, "waitSig") == {
+        "pointers": [["block_barrier_ptr", "i64"]],
+        "scalars": [["segment_start", "integer"], ["segment_end", "integer"]], "constexpr": [],
+    }, "consumer wait signature changed"
+    for name, signature in [("bootstrapTwoRanks", "fullBootstrapSig"), ("awaitSegments", "waitSig")]:
+        declaration = lean.split(f"def {name} ", 1)[1].split("in triton {", 1)[0]
+        assert declaration.rstrip().endswith(f"with_triton_signature {signature}"), f"{name} signature binding changed"
     # The shared checker consumes one complete declaration at a time.
     start = helpers.index("def swizzleM :")
     declaration = helpers[start:helpers.index("\n}", start) + 2]
@@ -74,6 +87,18 @@ def check(source, fixed):
     gather, = [n for n in dispatcher.body if isinstance(n, ast.Assign) and any(
         ast.unparse(t) == "local_ag_buffer" for t in n.targets)]
     assert ast.unparse(gather.value) == "gather_input(a, ctx)"
+    helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "gather_input"]
+    operations = [stmt for stmt in helper.body if not (isinstance(stmt, ast.Expr)
+                  and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))]
+    assert len(operations) == 4, "expected guard, allocation, collective and return"
+    guard, _, collective, result = operations
+    assert isinstance(guard, ast.If) and ast.unparse(guard.test) == (
+        "torch.distributed.get_rank() != ctx.rank or torch.distributed.get_world_size() != ctx.num_ranks"
+    ), "collective rank/size guard changed"
+    assert not guard.orelse and len(guard.body) == 1 and isinstance(guard.body[0], ast.Raise), "invalid rank/size must raise"
+    assert ast.unparse(collective) == (
+        "torch.distributed.all_gather_into_tensor(gathered, a.contiguous(), async_op=False)"
+    ) and ast.unparse(result) == "return gathered", "synchronous gather or returned buffer changed"
     return jit_roots(source)
 
 
@@ -116,13 +141,14 @@ def collective_worker():
         both = namespace["gather_input"](shard,ctx)
         expected = torch.cat([torch.arange(6).reshape(3,2).T,(torch.arange(6)+16).reshape(3,2).T])
         torch.testing.assert_close(both, expected)
-        try:
-            namespace["gather_input"](shard,SimpleNamespace(rank=1-rank,num_ranks=2))
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("mismatched PE order accepted")
-        print(f"PE {rank}: two rank-ordered non-contiguous shards collected; wrong PE mapping rejected")
+        for bad in (SimpleNamespace(rank=1-rank, num_ranks=2), SimpleNamespace(rank=rank, num_ranks=3)):
+            try:
+                namespace["gather_input"](shard, bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"mismatched process-group context accepted: {bad}")
+        print(f"PE {rank}: two rank-ordered non-contiguous shards collected; wrong rank and size rejected")
     finally:
         dist.destroy_process_group()
 
