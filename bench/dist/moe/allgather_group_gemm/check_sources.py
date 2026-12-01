@@ -1,0 +1,199 @@
+"""Check D6 source, executed writer paths and the separate same-stream collective."""
+import argparse
+import ast
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+PIN = "7908e4ea9010bb2238f9f05b28c904fd4b71c60a"
+FILE = "allgather_group_gemm.py"
+KERNEL = "kernel_consumer_m_parallel_scatter_group_gemm"
+SYNC = {"dl.wait", "dl.consume_token", "__syncthreads", "tl.atomic_add", "libshmem_device.barrier_all_block",
+        "barrier_on_this_grid"}
+SITE_LINES = {"_copy_and_reset_and_barrier_all_kernel": (61,62,81,82),
+              "calc_sorted_gather_index_kernel": (118,124,126,129,138,142,148,160), "swizzle_2d": (),
+              KERNEL: (596,600,601,602), "moe_grouped_gemm_kernel": (),
+              "moe_grouped_gemm_persistent_kernel_slow": (), "moe_grouped_gemm_persistent_kernel": (),
+              "moe_grouped_gemm_persistent_tma_kernel": ()}
+
+
+def src(file):
+    return (HERE / file).read_text().split("\n", 3)[3]
+
+
+def jit_roots(source):
+    return {f.name:f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and any(
+        ast.unparse(d.func if isinstance(d, ast.Call) else d) in {"triton.jit","triton_dist.jit"} for d in f.decorator_list)}
+
+
+def nodes(code):
+    return [ast.dump(s) for s in ast.parse(textwrap.dedent(code)).body]
+
+
+def quote(lean, label):
+    return nodes(lean.split(f"def {label} ", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0])
+
+
+def calls(fn):
+    return sorted((n for n in ast.walk(fn) if isinstance(n, ast.Call)), key=lambda n: n.lineno)
+
+
+def check(source, fixed):
+    orig, new = jit_roots(source), jit_roots(fixed)
+    assert orig.keys() == new.keys() == SITE_LINES.keys()
+    for name, fn in orig.items():
+        assert tuple(c.lineno for c in calls(fn) if ast.unparse(c.func) in SYNC) == SITE_LINES[name]
+        if name != KERNEL:
+            assert ast.dump(fn) == ast.dump(new[name])
+    lean = (HERE / "Kernels.lean").read_text()
+    assert quote(lean, "bootstrapTwoRanks") == [ast.dump(x) for x in orig["_copy_and_reset_and_barrier_all_kernel"].body]
+    assert quote(lean, "awaitSegments") == nodes("\n".join(source.splitlines()[599:601]))
+    helpers = (ROOT / "VeriTile/Dist/Frontend/TritonExt/SourceHelpers.lean").read_text()
+    sys.path.insert(0, str(ROOT))
+    from scripts.bench.jit_correspondence import check_statement_function
+    # The shared checker consumes one complete declaration at a time.
+    start = helpers.index("def swizzleM :")
+    declaration = helpers[start:helpers.index("\n}", start) + 2]
+    comparison = check_statement_function(source, declaration, "swizzle_2d", "swizzleM")
+    assert comparison["status"] == "PASS" and comparison["statements"] == 7
+    # Remove only rank-range loads, the wait/barrier, and its consumed token from the copy.
+    orig[KERNEL].body = [n for n in orig[KERNEL].body if n.lineno not in (594,595,600,601,602)]
+    assert ast.dump(orig[KERNEL]) == ast.dump(new[KERNEL]), "fixed GEMM changed a retained operation"
+    dispatcher, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "rowise_ag_scatter_group_gemm_dispatcher"]
+    used = [ast.unparse(c.func) for c in calls(dispatcher)]
+    assert used.index("gather_input") < used.index(KERNEL+"[grid]")
+    assert not any("producer_all_gather" in name or "wait_stream" in name or "copy_and_reset" in name for name in used)
+    launch, = [c for c in calls(dispatcher) if ast.unparse(c.func) == KERNEL+"[grid]"]
+    assert ast.unparse(launch.args[0]) == "local_ag_buffer"
+    gather, = [n for n in dispatcher.body if isinstance(n, ast.Assign) and any(
+        ast.unparse(t) == "local_ag_buffer" for t in n.targets)]
+    assert ast.unparse(gather.value) == "gather_input(a, ctx)"
+    return jit_roots(source)
+
+
+def check_writers(checkout):
+    path = "python/triton_dist/kernels/nvidia/allgather.py"
+    upstream = subprocess.check_output(["git", "-C", checkout, "show", f"{PIN}:{path}"], text=True)
+    functions = {f.name:f for f in ast.parse(upstream).body if isinstance(f, ast.FunctionDef)}
+    dispatchers = ["cp_engine_producer_all_gather_intra_node","cp_engine_producer_all_gather_inter_node"]
+    cases = [ast.unparse(n.comparators[0]) for name in dispatchers for n in ast.walk(functions[name])
+             if isinstance(n, ast.Compare) and ast.unparse(n.left) == "all_gather_method"]
+    assert sorted(cases) == sorted("AllGatherMethod."+m for m in (
+        "All2All_IntraNode","Ring1D_IntraNode","Ring2D_IntraNode","All2All_InterNode","Ring2D_InterNode"))
+    sites = [(124,"barrier_buffers[rank][src_rank]"),(156,"barrier_buffers[to_rank][send_segment]"),
+             (199,"barrier_buffers[to_rank][send_segment]"),(291,"barrier_buffers[to_rank][segment]"),
+             (431,"signal_buffer[local_dst_rank][rank]"),(449,"signal_buffer[local_dst_rank][recv_rank]")]
+    paths = ["cp_engine_producer_all_gather_"+n for n in ("full_mesh_pull","ring_push_1d","ring_push_numa_2d",
+             "ring_push_2d_inter_node","full_mesh_pull_inter_node")]
+    active = [c for name in paths for c in calls(functions[name])]
+    assert [(c.lineno,ast.unparse(c.args[0])) for c in active if ast.unparse(c.func)=="_set_signal_cuda"] == sites
+    assert [c.lineno for c in active if ast.unparse(c.func)=="_wait_eq_cuda"] == [152,195,287,436]
+    assert [c.lineno for c in active if ast.unparse(c.func)=="pynvshmem.putmem_signal_on_stream"] == [269]
+    device, = [c for c in calls(functions["nvshmem_device_producer_p2p_put_block_kernel"])
+               if ast.unparse(c.func)=="libshmem_device.putmem_signal_block"]
+    assert device.lineno == 376
+
+
+def collective_worker():
+    # Import the unchanged AST of the committed fixed callable without importing CUDA-only Triton extensions.
+    import torch
+    import torch.distributed as dist
+    helper, = [n for n in ast.parse(src("allgather_group_gemm_fixed.py")).body if getattr(n,"name","")=="gather_input"]
+    namespace = {"torch":torch}
+    exec(compile(ast.Module([helper], type_ignores=[]), FILE, "exec"), namespace)
+    dist.init_process_group("gloo")
+    try:
+        rank = dist.get_rank()
+        ctx = SimpleNamespace(rank=rank,num_ranks=2)
+        shard = (torch.arange(6).reshape(3,2) + rank*16).T
+        assert not shard.is_contiguous()
+        both = namespace["gather_input"](shard,ctx)
+        expected = torch.cat([torch.arange(6).reshape(3,2).T,(torch.arange(6)+16).reshape(3,2).T])
+        torch.testing.assert_close(both, expected)
+        try:
+            namespace["gather_input"](shard,SimpleNamespace(rank=1-rank,num_ranks=2))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("mismatched PE order accepted")
+        print(f"PE {rank}: two rank-ordered non-contiguous shards collected; wrong PE mapping rejected")
+    finally:
+        dist.destroy_process_group()
+
+def probe_whole(kernel, source):
+    """Compile the actual computational body, including helper calls and early returns."""
+    original = source.splitlines()
+    for node in ast.walk(kernel):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            original[node.lineno-1:node.end_lineno] = [""] * (node.end_lineno-node.lineno+1)
+    body = textwrap.dedent("\n".join(original[kernel.body[0].lineno-1:kernel.end_lineno]))
+    consts = [a.arg for a in kernel.args.args if a.annotation]
+    pointers = [a.arg for a in kernel.args.args if a.arg.endswith("_ptr")]
+    scalars = [a.arg for a in kernel.args.args if a.arg not in consts + pointers]
+    floating = {"a_ptr", "b_ptr", "c_ptr", "out_data_ptr", "local_data_ptr"}
+    def dtype(p):
+        return "fp16" if p in floating else "i64" if p in {"barrier_ptr", "block_barrier_ptr"} else "i32"
+    def pairs(names, get_type):
+        return "[" + ", ".join(f'("{n}", .{get_type(n)})' for n in names) + "]"
+    nat = [c for c in consts if c != "use_cooperative"]
+    groups = [(pointers, "RegionName"), (nat, "Nat")] + [([c], "Bool") for c in consts if c == "use_cooperative"]
+    bindings = " ".join(f"({' '.join(names)} : {kind})" for names, kind in groups if names)
+    header = """import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonExt.Constexpr
+import VeriTile.Dist.Frontend.TritonExt.Range
+import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Triton.DSL.PythonTensorTuples
+import VeriTile.Triton.DSL.CallSignature
+open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.Constexpr VeriTile.Dist.Frontend.TritonExt.Range
+open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+open scoped VeriTile.Dist.Frontend.TritonDist
+def sig : CallSignature where
+"""
+    header += f"  pointers := {pairs(pointers, dtype)}\n  scalars := {pairs(scalars, lambda _: 'integer')}\n"
+    header += "  constexpr := [" + ", ".join(f'"{c}"' for c in consts) + "]\n"
+    target = "Body" if any(ast.unparse(c.func) in SYNC for c in ast.walk(kernel) if isinstance(c, ast.Call)) else "ComputeKernel"
+    header += f"def kernel {bindings} : {target} := with_local_jit_helpers in with_triton_signature sig in triton {{\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        trial = Path(tmp) / "Complete.lean"
+        trial.write_text(header + textwrap.indent(body, "  ") + "\n}\n")
+        run = subprocess.run(["lake", "env", "lean", str(trial)], text=True, capture_output=True)
+    if run.returncode == 0:
+        return "accepted"
+    out = run.stdout + run.stderr
+    if "error:" not in out:
+        raise RuntimeError(out)
+    return out.split("error: ", 1)[1].splitlines()[0]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkout", type=Path)
+    parser.add_argument("--whole", action="store_true")
+    parser.add_argument("--collective-worker", action="store_true")
+    args = parser.parse_args()
+    if args.collective_worker:
+        collective_worker()
+        return
+    source, fixed = src(FILE), src("allgather_group_gemm_fixed.py")
+    assert hashlib.sha256(source.encode()).hexdigest() == "b8e743943486dd1b73f5eeec599d1242510ec29ea95e9ace13233cf9af963b3a"
+    kernels = check(source, fixed)
+    if args.checkout:
+        check_writers(args.checkout)
+    if args.whole:
+        for name, fn in kernels.items():
+            if name != "swizzle_2d":
+                print(name, probe_whole(fn, source), flush=True)
+        print("fixed consumer", probe_whole(jit_roots(fixed)[KERNEL], fixed), flush=True)
+    print("8 original JITs, complete two-rank bootstrap, complete swizzle and original GEMM wait checked.")
+
+
+if __name__ == "__main__":
+    main()

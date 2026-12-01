@@ -641,3 +641,7 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
+
+[[lean_lib]]
+name = "MoEAGGroupGemm"
+globs = ["bench.dist.moe.allgather_group_gemm.+"]
