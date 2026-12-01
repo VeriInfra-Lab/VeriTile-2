@@ -1,4 +1,5 @@
 import VeriTile.TileLang
+import tests.lean.TileLangPinnedRoots
 
 /-! A3.2 (#84) public clients: outer parameters become Lean variables, and the
 kernel signature records tensor parameters, symbolic dimensions and dtypes.
@@ -291,6 +292,33 @@ private def again := "the prelude assigns again or later"
     return run }
 }) [(`n, i 1)] == captured "width" "M"
 
+-- A scalar bound to a tensor parameter's name is rejected in both forms (#806).
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, Y, w): {
+    X: T.Tensor([4], T.float32); Y: T.Tensor([4], T.float32);
+    with T.Kernel(1) as b: {T.copy(X, Y)}; return Y }
+}) [(`w, v `X)] == captured "w" "X"
+#guard bindError? (tilelang {
+  def factory(w): {
+    @T.prim_func def run(X: T.Tensor([4], T.float32), Y: T.Tensor([4], T.float32)): {
+      with T.Kernel(1) as b: {T.copy(X, Y)}};
+    return run }
+}) [(`w, v `X)] == captured "w" "X"
+-- The direct kernel's own name counts as bound, as a factory's prim_func name does
+-- (coordinator decision on #809); a factory's outer name is not bound.
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, Y, w): {
+    X: T.Tensor([4], T.float32); Y: T.Tensor([4], T.float32);
+    with T.Kernel(1) as b: {T.copy(X, Y)}; return Y }
+}) [(`w, v `f)] == captured "w" "f"
+-- A prelude alias of a tensor parameter keeps its meaning and binds (review of #809).
+#guard ((tilelang {
+  @tilelang.jit def f(X, Y, w): {
+    X: T.Tensor([4], T.float32); Y: T.Tensor([4], T.float32);
+    k = X;
+    with T.Kernel(1) as b: {T.copy(k, Y)}; return Y }
+}).bind [(`w, i 1)]).toBool
+
 -- The name's own kept declaration is not a capture.
 #guard ((tilelang {
   @tilelang.jit def f(X, w): {
@@ -316,5 +344,19 @@ private def use : Statement := .invoke `T.clear [.pos (v `X)]
 #guard !(dynamicIn [.assign (.variable `M) (call `T.dynamic [.string "m", v `T.int64])] [use]).accepted
 #guard !(dynamicIn [.assign (.variable `M) (.call `T.dynamic [.pos (.string "m"), .keyword `kind (v `T.int64)])] [use]).accepted
 #guard !(dynamicIn [] [.assign (.variable `M) (call `T.dynamic [.string "m"])]).accepted
+
+-- All seven admitted pinned roots (1–5, 8, 9) bind and produce a signature (#806).
+-- Factories bind every outer parameter; the direct GEMMs bind their block sizes.
+private def rootArgs (p : Program) : Bindings :=
+  let ps := match p.definition with
+    | .factory f .. => f.params
+    | .direct f => f.params.filter fun | .required n => [`block_M, `block_N, `block_K].contains n | _ => false
+  ps.filterMap fun
+    | .required n => some (n, if n == `is_causal then .boolean true else i 4)
+    | _ => none
+private def rootSigns (p : Program) : Bool :=
+  match p.bind (rootArgs p) >>= Program.signature with | .ok _ => true | .error _ => false
+#guard ((PinnedRoots.programs.zip (List.range 9)).filter (·.1.accepted)).map (·.2 + 1) == [1, 2, 3, 4, 5, 8, 9]
+#guard (PinnedRoots.programs.filter (·.accepted)).map rootSigns == List.replicate 7 true
 
 end TileLangParamsTests
