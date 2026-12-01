@@ -1,4 +1,4 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/06-inter-node-reduce-scatter.py:349-354,405-406; python/triton_dist/kernels/nvidia/reduce_scatter.py:639-662,666-706
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/06-inter-node-reduce-scatter.py:349-354,405-406; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py:639-662,666-706
 -- Licence: MIT
 -- Changes: transcribed to Lean; express the local-then-inter-node cyclic reductions over real values
 import tests.lean.dist.Tutorial05K10

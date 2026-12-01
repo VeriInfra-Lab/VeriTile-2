@@ -1,4 +1,4 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/06-inter-node-reduce-scatter.py:246-261,340-374
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/06-inter-node-reduce-scatter.py:211,246-261,340-374
 -- Licence: MIT
 -- Changes: transcribed to Lean; specialize one physical K12 transfer after successful context construction
 import VeriTile.Dist.Exec
@@ -25,15 +25,22 @@ theorem twoCellRoute :
     (k12 1 4 2 0 2).dst = [⟨.global 3,"p2p",0⟩, ⟨.global 3,"p2p",1⟩] :=
   ⟨rfl,rfl⟩
 
+/-- At nonzero offset a three-node route skips node 1 and reaches PE 5. -/
+example : (k12 1 6 2 1 1).src = [⟨.global 1,"rs_per_node",2⟩] ∧
+    (k12 1 6 2 1 1).dst = [⟨.global 5,"p2p",0⟩] := ⟨rfl, rfl⟩
+
 def actor : Agent := .cta ⟨1,[0]⟩
 def src : Addr := ⟨.global 1,"rs_per_node",1⟩
 def dst : Addr := ⟨.global 3,"p2p",0⟩
 private def x : Emission := ⟨actor,.initiate (k12 1 4 2 0 1),.noValue⟩
 private def idle (a : Agent) : Segment := ⟨a,some,fun _ => ∅,fun _ => ∅⟩
 
-/-- A reduced scheduler client starts after the context and symmetric buffers
-exist. Only its rank-1 issuing CTA runs code; the transfer engine delivers to
-rank 3. This does not assume the pinned rank-3 constructor succeeds. -/
+/-- This client starts from the context and symmetric buffers the constructor
+would return on success. In the modeled two-node, two-local-rank geometry, the
+pinned constructor raises on ranks 2 and 3 (T06:202), so no run of the unmodified
+entry satisfies this precondition. The one CTA at rank 1 (num_p2p_sms = 1,
+T06:211) issues the put and the engine delivers to rank 3. The executor uses
+those ranks as address labels; the example's single-state seed is sufficient. -/
 def launch (w : CellWrites) : Launch Bool where
   program a := ⟨fun _ => idle a, fun done _ => if done then .finish else .emitGroup x [] (fun _ => true)⟩
   start a := if a = actor then some false else none

@@ -54,7 +54,7 @@ DERIVED_SOURCES = {
     'tests/dist_litmus': ('**/*.py',),
     'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
-    'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'P2PTransferViews.lean', 'TritonDistFrontend.lean', 'TritonDistAtomicBridge.lean'),
+    'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'P2PTransferViews.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistAtomicBridge.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
     'experiments/interp_gpu/smoke': ('kernels.py',),
