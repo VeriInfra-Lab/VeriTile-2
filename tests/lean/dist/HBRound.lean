@@ -1,5 +1,6 @@
 /- #55 HB round (user decisions of 2026-12-01): one regression and one negative
-per change, on histories written by hand (not derived from a launch).
+per change. Every history here is hand-built, not a reachable run: it lists
+only the events that matter and omits each agent's leading segments.
 
 - R1: a phase or rendezvous counter is ordered by `RoundEdge` alone. A waiter
   whose threshold is round 1 gets no edge from a round-3 arrival, but still from
@@ -71,6 +72,49 @@ theorem stale_phase (l : Launch P) (cta : Cta) (p : Addr) :
     ¬ HB l (stale (.thread cta 0 0) (.thread cta 0 1) (.phase cta 0)
       (.atomic .cta .release) (.atomic .cta .acquire)) p 4 5 :=
   stale_no_edge l _ _ (by simp) (.phase cta 0) trivial _ _ p
+
+/-- One round behind (reachable under the lowered barrier, by reading): `a` has
+passed its round-1 wait and arrived for round 2 before `b` runs its round-1
+wait. Hand-built: `a`'s round-1 wait is omitted. `b` gets no edge from `a`'s
+round-2 arrival, by any clause. -/
+def behind (a b : Agent) (c : Counter) (rel acq : Mode) : History :=
+  [arrive a c rel, arrive b c rel, arrive a c rel, waitFor b c 2 acq]
+
+theorem behind_no_edge (l : Launch P) (a b : Agent) (apart : a ≠ b) (c : Counter)
+    (barrier : c.IsBarrier) (rel acq : Mode) (p : Addr) :
+    ¬ HB l (behind a b c rel acq) p 2 3 := by
+  apply adjacent
+  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count⟩
+  all_goals simp [behind] at hx hy; subst x; subst y
+  · obtain ⟨_, h1, h2⟩ := po
+    simp [arrive, waitFor, Occurrence.program?] at h1 h2
+    exact apart (h1.trans h2.symm)
+  · obtain ⟨c', a', b', m, m', members, k, _, _, nodup, ina, inb, _, _, _, src, dst, _, count, _⟩ := round
+    simp [behind, arrive, Occurrence.event?] at src
+    obtain ⟨rfl, rfl, rfl⟩ := src
+    simp [behind, waitFor, Occurrence.event?] at dst
+    obtain ⟨rfl, threshold, -⟩ := dst
+    have two := count.1
+    simp [behind, arrive, Occurrence.event?, Event.bump?, Ne.symm apart] at two
+    subst two
+    have pair : ({a, b} : Finset Agent) ⊆ members.toFinset := by
+      intro z hz
+      rcases Finset.mem_insert.mp hz with rfl | hz
+      · exact List.mem_toFinset.mpr ina
+      · rw [Finset.mem_singleton.mp hz]; exact List.mem_toFinset.mpr inb
+    have := Finset.card_le_card pair
+    rw [Finset.card_pair apart, List.toFinset_card_of_nodup nodup] at this
+    omega
+  · obtain ⟨_, _, bad, _⟩ := del
+    simp [arrive, Occurrence.event?] at bad
+  · obtain ⟨_, _, c', _, ha, _, rel', rf, _⟩ := sync
+    simp [arrive, Occurrence.event?] at ha; subst ha
+    simp [Event.releaseOf?] at rel'; obtain ⟨rfl, -⟩ := rel'
+    exact rf.2.2 barrier
+  · obtain ⟨_, _, _, c', _, _, _, _, _, _, src, bump, _, _, ordinary, _⟩ := count
+    simp [behind, arrive, Occurrence.event?] at src; obtain ⟨-, rfl⟩ := src
+    simp [Event.bump?] at bump; obtain ⟨rfl, -⟩ := bump
+    exact ordinary barrier
 
 /-- A launch whose only roster is `[a, b]` on `c`, every counter starting at zero. -/
 def withRoster (base : Launch P) (c : Counter) (members : List Agent) : Launch P :=
@@ -210,8 +254,9 @@ theorem plain_rmw_ends (a b reader : Agent) (q : Addr) :
     .update .plain (by simp [update, Occurrence.access, Event.accesses]) rfl
   exact bad.2 rfl
 
-/-- The head keeps its `SyncEdge` scope: a GPU-scope release reaches no acquire
-on another rank, even through a read-modify-write. -/
+/-- Control, not a test of a change: D5 does not bypass `SyncEdge`. `DirectHB`
+still needs a `SyncEdge` between the head and the acquire, and a GPU-scope
+release has none with an acquire on another rank. -/
 theorem scope_kept (reach : ShmemReach) (p q : Addr) (a reader : Agent) (far : a.rankOf ≠ reader.rankOf) :
     ¬ SyncEdge reach p (a, .bump ⟨.word q, .set, 1, .atomic .gpu .release⟩)
       (reader, .wait (.word q) .eq 1 (.atomic .gpu .acquire)) := by
@@ -223,6 +268,7 @@ theorem scope_kept (reach : ShmemReach) (p q : Addr) (a reader : Agent) (far : a
 #axiomsClean stale_no_edge
 #axiomsClean stale_rendezvous
 #axiomsClean stale_phase
+#axiomsClean behind_no_edge
 #axiomsClean stale_round_one
 #axiomsClean counting_after_set
 #axiomsClean counting_eq_gt

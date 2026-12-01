@@ -33,8 +33,8 @@ Contents, in file order:
   (vacuously), yet two complete runs end with different memory
   (`phaseLock_hole`, the reviewer's). Before #55 it was also `DetRaceFree`
   (`phaseLock_detRaceFree`, `phaseLock_c3_fails`). Under #55 R1 a phase counter
-  gives no reads-from edge, so `phaseLock_not_drf` shows it is not `DRF`; B1 no
-  longer refutes C3.
+  gives no reads-from edge, so `phaseLock_not_drf` shows it is not `DRF`; this
+  witness no longer refutes C3.
 - `SoundLaunch` is proved for every launch here: (1) by FetchAddObservation,
   the others by the generic `line_sound` (`k11_sound`, `barrier_sound`,
   `lock_sound`, `t01_sound`, `phaseLock_sound`). `DetRaceFree` is proved only
@@ -3896,9 +3896,10 @@ theorem ph_hb_program (w : CellWrites) (σ₀ : DistState) {sched : Schedule} {f
     obtain ⟨z, _, hz, _⟩ := id e
     exact (ih hz).trans (ph_edge_program w σ₀ run e hz hy)
 
-/-- #55 R1 closes hole B1: the two critical sections of the phase lock are no
-longer ordered, so the launch is not `DRF`, hence not `DetRaceFree`, and no
-longer refutes the C3 candidate with premise (a). Before #55 a reads-from edge
+/-- #55 R1 removes the edge B1's witness relied on: the two critical sections of
+the phase lock are no longer ordered, so this launch is not `DRF`, hence not
+`DetRaceFree`, and no longer refutes the C3 candidate with premise (a). Whether
+another witness does is not decided here. Before #55 a reads-from edge
 on the phase counter ordered them (`phaseLock_detRaceFree`, removed). -/
 theorem phaseLock_not_drf (w : CellWrites) (σ₀ : DistState) :
     ¬ DRF (lineLaunch phScript w) σ₀ := by
