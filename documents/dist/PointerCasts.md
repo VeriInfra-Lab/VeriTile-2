@@ -1,8 +1,8 @@
-# Pointer casts in the distributed tutorials, DeepEP v1 and P2P reads
+# Pointer casts in the distributed tutorials, DeepEP v1 and the active library roots
 
 ## Scope and counting
 
-This inventory covers the 44 sites from step 1 of #448 and 13 additional P2P kernel sites from the partial #593 inventory. Step 1 examined the eight Triton-distributed tutorial files in the map and their reached device kernels, including the seven library kernels/helpers in the tutorial call graph (21 kernel definitions in all). It also examined the five Python files in the pinned TileScale DeepEP v1 intranode directory. The #593 addition covers the fused and non-fused read kernels in the pinned P2P implementation. The original #448 target list also includes other families, including K-M. They count roots, whereas this inventory counts source expressions once across all callers. The source pins are Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a` and TileScale `9ba8a605d347f600a95d0275e2639cb00122c084`. Step-1 sources were inspected on 2026-11-23 and the P2P read sites on 2026-11-25. [Tutorial call graph](EventControlFlow.md#2-sources) · [DeepEP v1 intranode directory](https://github.com/tile-ai/tilescale/tree/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode)
+The 14 active Triton-distributed roots reach 84 distinct pointer and keyword-cast sites. The source-level census was completed on 2026-12-01. The first two inventories identified 44 sites in step 1 of #448 and 13 further P2P read-kernel sites in #593; the remaining 27 appear in the root-56, multicast, grid-barrier and external-wrapper tables. Step 1 examined the eight Triton-distributed tutorial files in the map and their reached device kernels, including the seven library kernels/helpers in the tutorial call graph (21 kernel definitions in all). It also examined the five Python files in the pinned TileScale DeepEP v1 intranode directory. The P2P read table covers both fused and non-fused source paths. The original #448 target list also includes other families, including K-M. They count roots, whereas this inventory counts source expressions once across all callers. The source pins are Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a` and TileScale `9ba8a605d347f600a95d0275e2639cb00122c084`. Step-1 sources were inspected on 2026-11-23 and the P2P read sites on 2026-11-25. [Tutorial call graph](EventControlFlow.md#2-sources) · [DeepEP v1 intranode directory](https://github.com/tile-ai/tilescale/tree/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode)
 
 The map excludes tutorial 03a, including its two casts of `symm_ptr` to an int8 pointer. [Map scope](EventControlFlow.md#2-sources) · [T03a:89–91](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/03a-inter-node-allgather.py#L89-L91)
 
@@ -105,9 +105,9 @@ The single-lane view of `putmem_signal_block` and `putmem_signal_nbi_block` carr
 
 The physical storage and the extern pointer type are separate inputs. T03 allocates its flags with `NVSHMEM_SIGNAL_DTYPE`, defined as `torch.int64`, while the CUDA put wrapper asserts a uint64 pointer and casts the operand to uint64. The adapter accepts an int64 word view or a uint64 ABI view of that same aligned physical allocation. Its round-trip tests model the stored bits at a supplied in-bounds segment. [T03 allocation](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/03-inter-node-allgather.py#L274-L279) · [Storage dtype](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L572) · [CUDA put wrapper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/libnvshmem_device.py#L476-L494)
 
-The five inline-assembly sites and eleven scalar keyword sites remain outside the site total. An unsupported source expression, unknown pointer provenance, mismatched cell dtypes, overlapping allocations or failed divisibility check yields a diagnostic.
+The original step-2 value-level coverage excludes five inline-assembly and eleven scalar-keyword sites from its accepted-pointer subtotal. They remain in the source inventory. An unsupported source expression, unknown pointer provenance, mismatched cell dtypes, overlapping allocations or failed divisibility check yields a diagnostic.
 
-## Remaining-target inventory: P2P reads (#593, partial)
+## P2P read inventory (#593)
 
 The two branches of `CommOp.read` select different kernels. The `fused=True` branch dispatches current root 57, `p2p_copy_remote_to_local_kernel` (historical 98). Its status is **rejected with diagnostic, owned by #596, out of scope of #296**. The `fused=False` branch dispatches current root 55, `p2p_copy_kernel` (historical 96), then copies the synchronized communication buffer into the typed output. The table records all three root-55 and ten root-57 kernel-level source sites using the counting rule above. `begin = pid × ceil(nbytes / NUM_SMS)`. [Dispatch and typed copy](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/layers/nvidia/p2p.py#L97-L116) · [Public target numbers](../census/MinimalSyntax.md#triton-distributed) · [Coordinator’s root-57 decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7174675011)
 
@@ -135,7 +135,7 @@ A minimal witness uses one BF16 and two CTAs. They copy bytes [0,1) and [1,2) fr
 
 For root 55, #296 covers launches whose per-CTA byte count is a multiple of the element size. Split BF16 cells, as with `--num_sms 7`, are a diagnosed gap owned by #596. [Root-55 launch decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/296#issuecomment-7197417954) The root-56 receipt is in [P2P put inventory](P2PPutInventory.md). The census and additional get-wrapper sites follow below.
 
-### Remaining root identities and the root-22 boundary
+### Historical and current root identities
 
 The historical census counted 32 roots at `b85adf202`. Comparing file and function names with the current census gives 14 active roots and 18 retired ones. Each retired entry is unclassified. Historical root 80 reaches `_pack_ll_block`, tracked in #596. The table records identities independently of whether all sites in a root have semantic coverage. [Historical census](https://github.com/VeriInfra-Lab/VeriTile-2/blob/b85adf20262eeb76370311dfb425a5657d17fa96/documents/census/MinimalSyntax.md) · [Current census](../census/MinimalSyntax.md)
 
@@ -183,7 +183,7 @@ Roots 55 and 57 call `getmem_block` at P2P:80 and P2P:137. NV:399 forwards both 
 | NV get:378 | `tl.cast(nbytes, tl.uint64, _semantic=_semantic)` | byte count |
 | NV get:379 | `tl.cast(pe, tl.int32, _semantic=_semantic)` | source rank |
 
-**Current root 22.** The deprecated method remains in the dispatch table. It allocates its symmetric scratch buffer as `torch.int8` at line 126 and passes it at 1084. Line 548 spells the cast exactly as `tl.pointer_type(input_ptr.dtype)`; the source does not say `input_ptr.dtype.element_ty`. A proof that treats this as a pointer to scalar inputs would require separate evidence. Line 586 stores the reduced value, then 589–590 take a byte view and obtain the multicast pointer. The following operations request a pair of 64-bit values at a 16-byte stride and pass the two values to separate stores eight bytes apart. For a 16-bit contribution, relating either 64-bit value to four scalar lanes needs a payload relation beyond the per-launch typed view. Alignment alone does not supply it. This is a source-level boundary for a conditional interpretation of the kernel. No compilation, hardware behavior or end-to-end result of this method is claimed. [Pinned kernel](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L548-L594) · [Host launch](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L1031-L1097)
+**Current root 22.** The deprecated method remains in the dispatch table at line 1177. It allocates its symmetric scratch buffer as `torch.int8` at line 126 and passes it at 1084. Line 548 spells the cast exactly as `tl.pointer_type(input_ptr.dtype)`; the source does not say `input_ptr.dtype.element_ty`. A proof that treats this as a pointer to scalar inputs would require separate evidence. Line 586 stores the reduced value, then 589–590 take a byte view and obtain the multicast pointer. The following operations request a pair of 64-bit values at a 16-byte stride and pass the two values to separate stores eight bytes apart. For a 16-bit contribution, relating either 64-bit value to four scalar lanes needs a payload relation beyond the per-launch typed view. Alignment alone does not supply it. This is a source-level boundary for a conditional interpretation of the kernel. No compilation, hardware behavior or end-to-end result of this method is claimed. [Pinned kernel](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L548-L594) · [Host launch](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L1031-L1097)
 
 | Kernel site | Pinned expression | Observation |
 | --- | --- | --- |
@@ -192,23 +192,49 @@ Roots 55 and 57 call `getmem_block` at P2P:80 and P2P:137. NV:399 forwards both 
 | AR:593 | `multimem_st_b64(mc_ptr + n * 16, val0)` | first word |
 | AR:594 | `multimem_st_b64(mc_ptr + n * 16 + 8, val1)` | second word |
 
-The following public adapter probe isolates one aligned word. It checks the typed view independently of the multicast helper and GPU execution.
+The [registered adapter client](../../tests/lean/dist/MulticastWordView.lean) checks one aligned address. Reading a uint64 word from a BF16 allocation gives the mixed-width diagnostic, and the same typed access on a uint64 allocation returns one word. The multicast implementation and payload relation remain outside this check.
 
-```lean
-import VeriTile.Dist.Frontend.TritonExt.PointerCasts
-open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonExt.PointerCasts
+For the following source selectors, let `W` denote the element stride of the pointer produced at AR:548 *if* the literal operation is valid. The spelling targets a pointer to the input pointer dtype. Consequently, the inventory leaves `W` symbolic and records these uses as source-only. The int8 view from line 589 has stride 1. The external helper returns a multicast address with that same pointer type. [Pinned kernel](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allreduce.py#L548-L594) · [External return type](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/libnvshmem_device.py#L201-L213)
 
-private def wordView (unit : SourceDType) : Launch := { pointers := [
-  ⟨"ptr", ⟨.global 0, "scratch", 4096, 16, unit, Bool.true⟩, .i8⟩] }
-private def readWord (unit : SourceDType) := with_pointer_views (wordView unit) in triton {
-  word = ptr.to(tl.pointer_type(tl.uint64))
-  value = tl.load(word)
-}
-example : readWord .bf16 = .error "pointer view: mixed access widths or incorrect launch unit for this buffer" := rfl
-example : readWord .u64 = .ok [.read .u64 ⟨⟨.global 0, "scratch", 0⟩, 1⟩] := rfl
-```
+| Pin selector | Pinned expression | View / added byte displacement | Disposition |
+| --- | --- | --- | --- |
+| AR cast:548 | `tl.cast(symm_out_ptr, tl.pointer_type(input_ptr.dtype))` | int8 scratch → literal pointer-to-pointer, 0 | Source-only, uncompiled under the root-22 ruling. |
+| AR add:549 | `symm_out_ptr + n_elements` | new view, `W * n_elements` | Source-only receive base. |
+| AR add:562 | `symm_recv_ptr + rank * elem_per_rank` | new view, `W * rank * elem_per_rank` | Source-only signalling put destination. |
+| AR add:584 | `symm_recv_ptr + buffer_offsets` | new view, `W * buffer_offsets` | Source-only masked reduction load. |
+| AR add:586 | `symm_out_ptr + offsets` | new view, `W * offsets` | Source-only masked producer store. |
+| AR add:589 | `symm_out_ptr + tile_id * BLOCK_SIZE` | new view, `W * tile_id * BLOCK_SIZE` | Source-only base prior to the cast. |
+| AR cast:589 | `tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))` | prior result → int8, 0 at cast | Source-only byte view. |
+| AR add:592 | `ptr + n * 16` | int8, `16*n` | Source-only two-word read. The 16-bit-lane payload relation is [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890). |
+| AR add:593 | `mc_ptr + n * 16` | remote int8, `16*n` | Source-only first word write, #890. |
+| AR add:594 | `mc_ptr + n * 16` | remote int8, `16*n` | Source-only base for the second word write, #890. |
+| AR add:594 | `mc_ptr + n * 16 + 8` | remote int8, 8 more | Source-only second word write, #890. |
+| NV remote:206 | `tl.cast(team, tl.int32, _semantic=_semantic)` | team scalar → int32, no address | External-call scalar ABI. |
+| NV remote:207 | `tl.cast(ptr, void_ptr, _semantic=_semantic)` | int8 view → void *, 0 | External-call address conversion. The extern returns `ptr.type`; multicast addressing is outside the per-launch adapter. |
 
-Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper and root-22 operation tables against the pinned source AST. The 57-site check below keeps its original scope. The complete allreduce and common_ops site classifications remain open at the current-root decision boundary in [#593](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593).
+The four AR operation rows above give the memory context for these source selectors; they are not four additional casts. The two 64-bit inline-assembly wrappers forward their pointers directly. The signalling put and wait reuse NV:483–489 and NV:579–581 in the original wrapper inventory. The barrier with no pointer operand adds no new conversion.
+
+### Five common_ops roots
+
+The root IDs in the following table trace calls within `common_ops.py` across both possible `use_cooperative` branches. CO:73 and CO:122 count as scalar keyword casts. CO:113 adds to the cast-derived workspace pointer. The last five rows add to the original launch pointer; they show the address supplied to a later call and are counted separately from the six cast selectors. For root 35 the pinned test allocates int32 flags and selects the cooperative branch. In the two-rank example the last five offsets, in cells, are 1, 0, 4, 2 and 4. CO:196 belongs to a different entry and these five roots do not reach it. [Pinned helpers](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L61-L224) · [Pinned caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_common_ops.py#L86-L90) · [Typed public probes](../../tests/lean/dist/MulticastWordView.lean)
+
+| Pin selector | Pinned expression (AST spelling) | Common roots | Launch view / displacement / disposition |
+| --- | --- | --- | --- |
+| CO scalar-keyword:73 | `tl.cast(2147483648, tl.uint32, bitcast=True)` | 27, 31, 35 | Scalar IV. Reinterprets the high-bit literal as uint32 before the arithmetic. No allocation is accessed. |
+| CO cast:76 | `ptr.to(tl.pointer_type(tl.uint32))` | 27, 31, 35 | A constructed uint32 view keeps the base address; a plain uint32 read of signed int32 storage rejects the mismatched tag. The GPU release atomic is external. |
+| CO cast:105 | `tl.cast(grid_ws_abi_address, tl.pointer_type(tl.uint32), bitcast=True)` | 29, 30, 31, 35 | Raw envreg bits → uint32 pointer, 0. Source-only. The original spelling reports `unexpected token 'bitcast=True'; expected '_semantic'`. A separate public probe with explicit unique aligned provenance accepts the address-only cast without that keyword. |
+| CO cast-derived-add:113 | `load_grid_ws_abi_address() + 1` | 30, 31, 35 | uint32 pointer +1, four bytes. The public checked projection reads the second uint32 word on that allocation; the grid-workspace envreg provenance remains external. |
+| CO scalar-keyword:122 | `tl.cast(2147483648, tl.uint32, bitcast=True)` | 30, 31, 35 | Scalar IV. Same high-bit reinterpretation in the cooperative branch; a different source site. |
+| CO cast:125 | `ptr.to(tl.pointer_type(tl.uint32))` | 30, 31, 35 | uint32 view, unchanged address. The release atomic uses the cooperative workspace pointer; its envreg provenance and inline assembly are external. |
+| CO uncast-offset:176 | `symm_flags + local_rank` | 35 | Related typed store to the rank-indexed flag, displacement 4 × local_rank under the signed int32 launch. |
+| CO uncast-offset:178 | `symm_flags + thread_idx` | 35 | Related acquire read from the thread-indexed flag, displacement 4 × thread_idx under the signed int32 launch. |
+| CO uncast-offset:217 | `symm_flags + 2 * num_ranks` | 35 | First grid barrier, displacement 4 × 2 × num_ranks. The callee then chooses its cooperative or software implementation. |
+| CO uncast-offset:221 | `symm_flags + num_ranks` | 35 | Second flag phase, displacement 4 × num_ranks before the called helper applies its own index. |
+| CO uncast-offset:224 | `symm_flags + 2 * num_ranks` | 35 | Second grid barrier, displacement 4 × 2 × num_ranks. This repeats the earlier address at a separate source location. |
+
+The scalar store wrapper keeps its existing LE:700/702/703/711/713 source rows: its address cast and scalar/assembly operands are counted once. The public adapter clients reject an integer address with missing allocation provenance or incorrect alignment; they do not reconstruct the device envregs.
+
+Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper, root-22 allocation, dispatch and source operations, and compares every selector digest and root set against the pinned AST. The 57-site check below keeps its original scope. The coordinator recorded root 22 as source-only, assigned its payload relation to [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890), and released the remaining active roots for classification. The literal line-548 spelling remains uncompiled. A separate compile check is unnecessary for T04, which does not reach this root. [Decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7315864373)
 
 
 ## Coverage and totals
@@ -230,7 +256,40 @@ The interpretation categories below apply to the original step-1 sites.
 
 II takes precedence when an expression serves both paths. Four of the thirteen kernel I sites belong to the packed FP8 reference output and nine to int8 byte copies. In particular, simply equating “allocated as BF16” with “payload produced as BF16” would change the count. Five III rows identify source locations only. The eleven additional scalar casts are counted for their keyword, separately from pointer operations. The reached sites contain no `dtype=` keyword of `tl.cast`; passing a dtype positionally and using `dtype=` on a different API are distinct. No `.to(tl.pointer_type(...))` occurs in the step-1 kernel set. All three P2P read casts use this spelling.
 
-The eight tutorial files contain qualifying kernel expressions only in T03 and T04. Following the seven library kernels in the call graph adds no direct kernel sites. CO:73,76,105,122,125 occur in other grid-barrier helpers; those helpers and the separate low-latency/EP K-M sources belong to the wider parent census. On the reached K16 scalar `st` path, the vector overload at LE:695–696 is not selected. The DeepEP directory contains `get_dispatch_layout.py`, `dispatch.py`, `combine.py`, `example_intranode.py`, and `test_intranode.py`. Its seven kernels use TileScale. None of the five files contains the requested Triton pointer or keyword forms; `T.cast(idx_value, "int32")` in dispatch is a scalar TileScale expression. [Reachable versus unused kernels](EventControlFlow.md#2-sources) · [Wider grid helper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L61-L142) · [Scalar source call](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L172-L179) · [DeepEP scalar cast](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py#L385)
+The eight tutorial files contain qualifying kernel expressions only in T03 and T04. Following the seven library kernels in the call graph adds no direct kernel sites. CO:73,76,105,122,125 occur in other grid-barrier helpers; the five active grid-barrier roots are covered in the common_ops table above. The separate low-latency/EP K-M sources belonged to the wider historical census. On the reached K16 scalar `st` path, the vector overload at LE:695–696 is not selected. The DeepEP directory contains `get_dispatch_layout.py`, `dispatch.py`, `combine.py`, `example_intranode.py`, and `test_intranode.py`. Its seven kernels use TileScale. None of the five files contains the requested Triton pointer or keyword forms; `T.cast(idx_value, "int32")` in dispatch is a scalar TileScale expression. [Reachable versus unused kernels](EventControlFlow.md#2-sources) · [Wider grid helper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L61-L142) · [Scalar source call](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L172-L179) · [DeepEP scalar cast](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py#L385)
+
+### Complete current-root count and open obligations
+
+The 14 current roots reach **84 distinct source selectors** on the pinned CUDA call graph. A selector counts once even if several roots call its helper or two mutually exclusive branches each reach the same wrapper. This is a source inventory. A root's count is the number of those selectors in its potential call closure. The sum of the per-root counts therefore repeats shared selectors. The [machine-readable fixture](../../scripts/census/fixtures/pointer_root_sites.tsv) records each expression digest and all its root IDs. `python3 scripts/census/check_pointer_roots.py --tables` checks the published counts offline; passing the pinned checkout instead recomputes them from syntax, function calls and CUDA dispatch.
+
+| Source group | Strict sites | Accounting |
+| --- | ---: | --- |
+| Earlier tutorial, P2P-read and scalar/ABI tables | 57 | 44 step-1 sites plus 13 P2P read-kernel sites, all reached by at least one current root |
+| Root 56, P2P signalling put | 4 | Two casts and two derived additions in the [separate put inventory](P2PPutInventory.md) |
+| NV get wrapper | 4 | Four shared arguments, counted once for roots 55 and 57 |
+| Root 22, multicast allreduce | 11 | Two casts and nine cast-derived additions. The four memory-operation rows describe the same address path |
+| NV multicast wrapper | 2 | Team scalar and address conversion |
+| Five common_ops launch roots | 6 | Three pointer casts, two scalar keyword casts and one cast-derived addition. Five original-pointer offsets are documented separately |
+| **Distinct total** | **84** | **55 kernel/helper selectors and 29 external-wrapper selectors** |
+
+| Current root | Reachable sites | Disposition and remaining work |
+| --- | ---: | --- |
+| Root 22 | 29 | Source-only for the literal pointer-to-pointer cast and multicast path. The source is uncompiled. [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890) owns the relation for a 64-bit word over four 16-bit lanes. |
+| Root 27 | 2 | Software grid barrier. The uint32 view and typed-read diagnostic are checked. The release atomic and acquire loads have an external implementation. |
+| Root 29 | 1 | The envreg provenance and exact keyword cast are source-only. The public adapter can check a supplied unique aligned address. |
+| Root 30 | 4 | Cooperative grid barrier. Includes the envreg cast and pointer increment; memory ordering and device provenance remain external. |
+| Root 31 | 6 | Calls the cooperative or software barrier according to the launch flag. Its count is the union of those source branches. |
+| Root 35 | 11 | The scalar non-atomic flag protocol calls the grid helper. See the five associated original-pointer offsets and the scalar assembly boundary above. |
+| Root 55 | 7 | Non-fused BF16 get. Whole-cell ranges are accepted; split cells reject. Aligned launches fall under #296 and split-cell payloads under #596. |
+| Root 56 | 11 | Signalling BF16 put. The public client checks aligned ranges and the split-cell rejection. See the separate root-56 inventory and #596. |
+| Root 57 | 14 | Non-fused whole-cell get and fused byte access. The fused BF16/byte case rejects and is assigned to #596, outside #296. |
+| Root 67 | 14 | T03 one-dimensional byte-copy kernel and its signalling wrappers. Covered under the existing per-launch alignment and allocation conditions. |
+| Root 68 | 15 | T03 two-dimensional byte-copy kernel and its signalling wrappers. The same physical allocation conditions apply. |
+| Root 70 | 22 | T04 dispatch and CUDA wrappers. The typed adapter covers the documented launch view preconditions; the FP8/BF16 payload interpretation is separate. |
+| Root 72 | 4 | T04 FP8 reference packing, subject to the typed allocation and displacement conditions in the original table. |
+| Root 73 | 4 | T04 reference unpacking, subject to the same typed allocation and displacement conditions. |
+
+All 14 active identities have a disposition here. The historical 18 retired roots remain listed by path and function, without classification. Historical root 80 and the recorded current-root BF16/byte cases retain [#596](https://github.com/VeriInfra-Lab/VeriTile-2/issues/596). The separate root-22 payload relation belongs to #890. Closing [#448](https://github.com/VeriInfra-Lab/VeriTile-2/issues/448) remains with the coordinator following central acceptance.
 
 ### Reproducing the source counts
 
