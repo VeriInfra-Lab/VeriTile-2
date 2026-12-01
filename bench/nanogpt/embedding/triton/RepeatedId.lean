@@ -5,9 +5,11 @@ import bench.nanogpt.embedding.triton.Negative
 
 `N = 2`, `T = 1`, `V = 2`, `C = BLOCK = 1`, `idx = [1, 1]`, `dout = [3, 5]`, and every
 `dwte` cell is initially `7`. Both tokens hit cell `dwte[1]`. The spec value there is
-`7 + 3 + 5 = 15`; the atomic kernel's adds sum to `8` under every schedule, so the cell
-ends at `15`. The plain-store scatter's atomic adds sum to `0`, so the cell stays at
-`7`. Program runs exist for both kernels, so neither claim holds vacuously. -/
+`7 + 3 + 5 = 15`. Under every schedule the atomic kernel's adds there sum to `8`, so the
+event-level value (initial value plus atomic-add sum) is `15`. The plain-store scatter's
+atomic adds sum to `0`, so its event-level value is `7 + 0 = 7`, not `15`; its ordinary
+stores are not counted. Program runs exist for both kernels, so neither claim holds
+vacuously. -/
 
 namespace VeriTile.Bench.NanoGPT.Embedding.RepeatedId
 open VeriTile.Triton VeriTile.Bench.NanoGPT.Embedding
@@ -47,7 +49,7 @@ theorem spec_value : Spec.wteGradTied dLmHead (Spec.ids raw hRange) dout 1 0 = 1
   norm_num
 
 /-- The atomic kernel: runs exist, and under every schedule the adds at `dwte[1]`
-sum to `8` and the cell ends at the spec value `15`. -/
+sum to `8`, so the event-level value is the spec value `15`. -/
 theorem atomic_instance :
     Nonempty ((i : GridIndex (tokenGrid 2)) →
       Kernel.ProgramRun (bwd idxR doutR dwteR dwpeR 1 1 1) (tokenGrid 2) s0 i) ∧
@@ -68,7 +70,7 @@ theorem atomic_instance :
     linarith
 
 /-- The plain-store scatter: runs exist, and under every schedule its atomic adds at
-`dwte[1]` sum to `0`, so the cell stays at `7`, not `15`. -/
+`dwte[1]` sum to `0`, so the event-level value is `7 + 0 = 7`, not `15`. -/
 theorem store_instance :
     Nonempty ((i : GridIndex (tokenGrid 2)) →
       Kernel.ProgramRun (sto idxR doutR dwteR dwpeR 1 1 1) (tokenGrid 2) s0 i) ∧
