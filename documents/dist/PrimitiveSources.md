@@ -1876,6 +1876,56 @@ item 11 answers an older open item.
 4. **Grid-barrier coverage.** A9 covers the wrapper only. When writing the K-M launch contract, trace the direct calls at `moe_utils.py:258,291`. Extend A9 only if a K-M target reaches one.
 5. **Cooperative launch.** “Launched as a cooperative grid” becomes a launch precondition of the K-M launch contract, not a hypothesis repeated per theorem. [Four decisions on #467](https://github.com/VeriInfra-Lab/VeriTile-2/issues/467)
 
+### Decisions of 2026-12-01 (#55, happens-before round)
+
+The user decided these on #55. They change the definitions under the signed
+`SyncEdge.hb_of_readsFrom` and `CountingEdge.hb`, which are re-signed before the
+frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/LitC03.lean`.
+
+1. **R1. Barrier counters are ordered by `RoundEdge` alone.** A phase or
+   rendezvous counter (M2) is a barrier object. `ReadsFrom` and `CountingEdge`
+   exclude it by its kind (`Counter.IsBarrier`), so a waiter whose threshold is
+   an earlier round gets no edge from a later round's arrivals, and a phase or
+   rendezvous counter without a roster has no edge at all. D8 and M2 promise
+   the order of one round only.
+2. **D4. Widened counting edge.** A satisfied `ge`, `eq` or `gt` wait counts
+   every release add after the counter's last non-add write: only the
+   occurrences between the release and the wait must be add-only. `ne`, `le`
+   and `lt` waits are not counted.
+3. **D5. Release sequences.** The reading of the CUDA C++ memory model (CU-MM),
+   whose atomics have the semantics of `cuda::std::atomic` (E-CU4), includes the
+   C++20 release sequence as defined after P0982R1: the release sequence headed
+   by a release operation A on an atomic object M is the longest contiguous
+   part of the modification order of M that begins with A and continues only
+   with atomic read-modify-write operations; an acquire that reads a value
+   written in it synchronizes with A. In the model the modification order of a
+   counter is the order of its writes in the history (`ReadsFrom`):
+   - an atomic read-modify-write is an `update` access of a word in a non-plain
+     mode, or a non-plain `add` to a counter (a bump or the completion signal
+     of a transfer, including the shmem-mode signal adds of NVSHMEM);
+   - a store, a `set`, a plain access or a plain `add` ends the sequence;
+   - the head and the acquire keep the scope condition of `SyncEdge`; the
+     read-modify-writes inside the sequence carry no scope condition.
+
+   Consequence: an acquire wait synchronizes with the head whatever it
+   compares. The former `nonGe_no_hb` (no `HB` from the earlier of two release
+   adds to a `ne`, `le` or `lt` wait) is false under D5; it is replaced by
+   `nonGe_no_counting` (no counting edge) and `releaseSequence_hb`.
+4. **F2. LIT-c03 is outside DRF's accepted scope.** A blocking put, `fence`,
+   then a put-with-signal: the step relation delivers the first put before the
+   second (D1, D7), but no `HB` edge links the two deliveries, so a reader that
+   waits on the signal and loads the first put's data races with its delivery.
+   `LitC03.c03_reachable_race` shows the history is reachable and a
+   `DataRace`. A kernel that relies on this order is rejected by DRF although
+   the documented value is the payload. Reason for accepting it now: the target
+   census (`documents/census/MinimalSyntax.md`) lists four callers of
+   `libshmem_device.fence` (Triton-distributed kernels 9, 21, 65 and 70), and
+   none of them calls a blocking put (`putmem_block`, `putmem_signal_block`);
+   kernel 9 calls `getmem_block`, a blocking get, which LIT-c03 does not
+   concern. A delivery-order edge for fenced blocking puts (F1) is the route if
+   a target needs it; it would revise the `shmem.fence` row of
+   `TritonDistSubset.md` and M1.
+
 ## 10. Still open
 
 These points came up while the decisions were applied. No decision covers

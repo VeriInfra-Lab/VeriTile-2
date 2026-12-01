@@ -260,9 +260,9 @@ theorem WordRound.direct {P : Type} (l : Launch P) {h : History} {word : Addr} {
   obtain ⟨x,hx,ex⟩ := Option.bind_eq_some_iff.mp round.releaseAt
   obtain ⟨y,hy,ey⟩ := Option.bind_eq_some_iff.mp round.acquireAt
   have rf : ReadsFrom h rel acq (.word word) := by
-    refine ⟨round.releaseBefore,fun k z left right atZ kind mode ax => ?_⟩
-    by_contra wr
-    rcases round.writers k z atZ kind mode ax (by simpa using wr) with rfl | rfl <;> have := round.resetAfter <;> omega
+    refine ⟨round.releaseBefore,fun k z left right atZ kind mode ax wr => ?_,by simp [Counter.IsBarrier]⟩
+    exfalso
+    rcases round.writers k z atZ kind mode ax wr with rfl | rfl <;> have := round.resetAfter <;> omega
   exact ⟨x,y,hx,hy,round.releaseBefore, .inr (.inr (.inr (.inl
     ⟨_,_,.word word,.atomic .sys .release,ex,ey,rfl,rf,_,.atomic .sys .release,.atomic .sys .acquire,
     rfl,rfl,by simp [Mode.Pairs,MemOrder.releases,MemOrder.acquires,Scope.covers]⟩)))⟩

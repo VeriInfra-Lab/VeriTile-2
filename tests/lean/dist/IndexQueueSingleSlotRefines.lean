@@ -90,7 +90,8 @@ private theorem synchronize {h w a b i j} (first : At h a i) (last : At h b j) (
     simp [Mode.Pairs, rel, acq, Scope.covers, MemOrder.releases, MemOrder.acquires]
   exact SyncEdge.hb_of_readsFrom ⟨_, _, _, src, dst, pair⟩
     (by simpa [first.occurrence] using r) (by simpa [last.occurrence] using q)
-    src ⟨lt, noWrite⟩
+    src ⟨lt, fun k x lo hi hx kd m acc wr => by
+      simp [noWrite k x lo hi hx kd m acc] at wr, by simp [Counter.IsBarrier]⟩
 
 
 private theorem quietPut (x) (q : Noise x) : (Q1 rel).isPut x = false := by

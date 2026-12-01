@@ -1,4 +1,5 @@
 import VeriTile.Staging.Dist.JudgmentSpec
+import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.CountingNegatives
 open VeriTile.Dist
@@ -41,7 +42,7 @@ private theorem noProducerEdgeAt {l : Launch P} {a b : Agent} (apart : a ≠ b)
     simp [signal, Occurrence.event?] at hx hy
     subst x; subst y
     cases op <;> simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.acquires] at s
-  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
     simp [second, signal, Occurrence.event?] at dst
 
 /-- Independent producers stay unordered, even when a subsequent wait succeeds. -/
@@ -65,12 +66,12 @@ theorem relaxed_no_hb (l : Launch P) (a b : Agent) (apart : a ≠ b) (flag p : A
     simp [signal, observe, Occurrence.event?] at hx hy
     subst x; subst y
     simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.releases] at s
-  · obtain ⟨x,e,y,c,n,m,k,m',_,src,bump,dst,_,pairs⟩ := count
+  · obtain ⟨x,e,y,c,n,m,cmp,k,m',_,src,bump,dst,_,_,_,pairs⟩ := count
     simp [signal, observe, Occurrence.event?] at src dst
     obtain ⟨rfl,rfl⟩ := src
     simp [Event.bump?] at bump
     obtain ⟨rfl,rfl,rfl⟩ := bump
-    obtain ⟨rfl,_,_,rfl⟩ := dst
+    obtain ⟨rfl,_,_,_,rfl⟩ := dst
     simp [Mode.Pairs, MemOrder.releases] at pairs
 
 /-- An intervening set makes the counter mixed before the second release add.
@@ -115,15 +116,15 @@ theorem intervening_set_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b)
       subst x; subst y
       simp [Event.releaseOf?] at rel
       obtain ⟨rfl,rfl⟩ := rel
-      have bad := rf.2 2 (signal b flag .add .release) (by decide) (by decide) rfl
-        .update (.atomic .sys .release) (by simp [signal, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind])
-      cases bad
-    · obtain ⟨_,e,_,_,_,_,_,_,_,src,bump,_,only,_⟩ := count
+      have bad := rf.2.1 1 (signal b flag .set .release) (by decide) (by decide) rfl
+        .store (.atomic .sys .release) (by simp [signal, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
+      cases bad.1
+    · obtain ⟨_,e,_,_,_,_,_,_,_,_,src,bump,_,_,_,only,_⟩ := count
       simp [h, signal, Occurrence.event?] at src
       obtain ⟨rfl,rfl⟩ := src
       simp [Event.bump?] at bump
       obtain ⟨rfl,rfl,rfl⟩ := bump
-      have bad := only (signal b flag .set .release) (by simp [h])
+      have bad := only 1 (signal b flag .set .release) (by decide) (by decide) rfl
       simp [signal, Occurrence.onlyAddsTo, Event.onlyAddsTo] at bad
 
 private def signalAdd (a : Agent) (p : Addr) (order : MemOrder) : Occurrence :=
@@ -132,53 +133,38 @@ private def signalAdd (a : Agent) (p : Addr) (order : MemOrder) : Occurrence :=
 private def observeCmp (a : Agent) (p : Addr) (cmp : Cmp) : Occurrence :=
   .issued a ⟨a, .wait (.word p) cmp 2 (.atomic .sys .acquire), .noValue⟩
 
-/-- Only a ge wait counts: after two release adds, a non-ge acquire wait has
-no HB edge from the earlier add. -/
-theorem nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a ≠ reader)
-    (flag p : Addr) (cmp : Cmp) (notGe : cmp ≠ .ge) :
-    ¬ HB l [signalAdd a flag .release, signalAdd b flag .release, observeCmp reader flag cmp] p 0 2 := by
-  have no01 : ¬ HB l [signalAdd a flag .release, signalAdd b flag .release, observeCmp reader flag cmp] p 0 1 := by
-    intro path
-    cases path with
-    | tail prev last => have := hb_lt prev; have := direct_lt last; omega
-    | single edge =>
-      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | count⟩ := edge
-      all_goals simp at hx hy; subst x; subst y
-      · simp [signalAdd, Occurrence.program?, Ne.symm ab] at po
-      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
-        simp [signalAdd, Occurrence.event?] at dst
-      · obtain ⟨_,_,_,bad⟩ := delivery; cases bad
-      · obtain ⟨x,y,_,_,hx,hy,_,_,s⟩ := sync
-        simp [signalAdd, Occurrence.event?] at hx hy
-        subst x; subst y
-        simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.acquires] at s
-      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
-        simp [signalAdd, Occurrence.event?] at dst
-  intro path
-  cases path with
-  | tail prev last =>
-    rename_i k
-    have := hb_lt prev; have := direct_lt last
-    have : k = 1 := by omega
-    subst this; exact no01 prev
-  | single edge =>
-    obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | count⟩ := edge
-    all_goals simp at hx hy; subst x; subst y
-    · simp [signalAdd, observeCmp, Occurrence.program?] at po
-      exact ar po.symm
-    · obtain ⟨c,_,_,_,_,_,_,kind,_,_,_,_,_,_,_,src,_⟩ := round
-      cases c <;> simp_all [signalAdd, Occurrence.event?]
-    · obtain ⟨_,_,_,bad⟩ := delivery; cases bad
-    · obtain ⟨x,y,c,m,hx,hy,rel,rf,_⟩ := sync
-      simp [signalAdd, observeCmp, Occurrence.event?] at hx hy
-      subst x; subst y
-      simp [Event.releaseOf?] at rel
-      obtain ⟨rfl,rfl⟩ := rel
-      have bad := rf.2 1 (signalAdd b flag .release) (by decide) (by decide) rfl
-        .update (.atomic .sys .release) (by simp [signalAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind])
-      cases bad
-    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
-      simp [observeCmp, Occurrence.event?] at dst
-      obtain ⟨_,_,hcmp,_⟩ := dst
-      exact notGe hcmp
+/-- #55 D4 (ii): only `ge`, `eq` and `gt` waits count. After two release adds, a
+`ne`, `le` or `lt` wait has no counting edge from the earlier add. -/
+theorem nonGe_no_counting (l : Launch P) (a b reader : Agent) (flag p : Addr) (cmp : Cmp)
+    (notCounted : cmp ≠ .ge ∧ cmp ≠ .eq ∧ cmp ≠ .gt) :
+    ¬ CountingEdge l [signalAdd a flag .release, signalAdd b flag .release, observeCmp reader flag cmp] p 0 2 := by
+  rintro ⟨_,_,_,_,_,_,c,_,_,_,_,_,dst,counted,_⟩
+  simp [observeCmp, Occurrence.event?] at dst
+  obtain ⟨_,_,rfl,_⟩ := dst
+  rcases counted with rfl | rfl | rfl
+  exacts [notCounted.1 rfl, notCounted.2.1 rfl, notCounted.2.2 rfl]
+
+/-- #55 D5: the HB form of the former `nonGe_no_hb` no longer holds for any
+comparison. The second add is an atomic read-modify-write, so it continues the
+release sequence headed by the first, and the acquire wait synchronizes with
+that head whatever it compares (C++20 release sequence, E-CU4). -/
+theorem releaseSequence_hb (l : Launch P) (a b reader : Agent) (flag p : Addr) (cmp : Cmp) :
+    HB l [signalAdd a flag .release, signalAdd b flag .release, observeCmp reader flag cmp] p 0 2 :=
+  SyncEdge.hb_of_readsFrom (rel := (a, .bump ⟨.word flag, .add, 1, .atomic .sys .release⟩))
+    (acq := (reader, .wait (.word flag) cmp 2 (.atomic .sys .acquire))) (c := .word flag)
+    (m := .atomic .sys .release)
+    ⟨.word flag, .atomic .sys .release, .atomic .sys .acquire, by simp [Event.releaseOf?], rfl,
+      by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires]⟩
+    rfl rfl (by simp [Event.releaseOf?])
+    ⟨by decide, fun k x lo hi hk => by
+      obtain rfl : k = 1 := by omega
+      simp at hk; subst hk
+      intro kind m access _
+      simp [signalAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind] at access
+      obtain ⟨rfl, -, rfl⟩ := access
+      exact ⟨rfl, by simp⟩, by simp [Counter.IsBarrier]⟩
+
+#axiomsClean nonGe_no_counting
+#axiomsClean releaseSequence_hb
+
 end VeriTile.Tests.CountingNegatives

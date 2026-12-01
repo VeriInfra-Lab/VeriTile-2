@@ -1,21 +1,39 @@
 /- Happens-before and race freedom for distributed execution (#49). The original
 Tutorial 01 GPU wait does not order the producer's queue store before the peer's
 load: see `Tutorial01.crossFree` and `Tutorial01.queue_unordered` in
-`tests/lean/dist/Tutorial01.lean`. -/
+`tests/lean/dist/Tutorial01.lean`. #55 (user decisions of 2026-12-01): release
+sequences (D5), the widened counting edge (D4) and barrier counters ordered by
+`RoundEdge` alone (R1); see `tests/lean/dist/HBRound.lean`. -/
 import VeriTile.Dist.Exec
 
 namespace VeriTile.Dist
 
 abbrev History := List Occurrence
 
-/-- Read-from on a synchronization counter. Require matching positions and
-exclude an intervening write of that counter. Add-only thresholds use CountingEdge.
-General release sequences across mixed writes and fence-mediated edges belong to #55. -/
+/-- #55 R1 (user, 2026-12-01). A phase or rendezvous counter is a barrier object
+(M2); only `RoundEdge` orders its arrivals before its waits. `ReadsFrom` and
+`CountingEdge` exclude it by kind, so a phase or rendezvous counter without a
+roster has no edge at all. -/
+def Counter.IsBarrier : Counter → Prop
+  | .phase .. | .rendezvous .. => True
+  | _ => False
+
+/-- #55 D5. An occurrence that writes `c` only by an atomic read-modify-write
+continues a release sequence on `c` (C++20 after P0982R1, the CUDA C++ model by
+E-CU4): a word cell is updated with an atomic mode, another counter is added to
+with a non-plain bump. Plain stores, sets and plain bumps end the sequence. -/
+def Occurrence.extendsRelease (c : Counter) (x : Occurrence) : Prop :=
+  match c with
+  | .word q => ∀ k m, x.access q k m → k.writes = true → k = .update ∧ m ≠ .plain
+  | _ => ∀ e, x.event? = some e → ∀ b ∈ e.2.bump?, b.counter = c → b.op = .add ∧ b.mode ≠ .plain
+
+/-- #55 D5. The acquire at `j` reads from the release sequence headed at `i`:
+every write of `c` strictly between them is an atomic read-modify-write, so the
+value read was written by the head or by a member of its sequence. With the
+`SyncEdge` of `DirectHB` the head synchronizes with the acquire at the scope of
+each side. Barrier counters are excluded (R1). -/
 def ReadsFrom (h : History) (i j : Nat) (c : Counter) : Prop :=
-  i < j ∧ ∀ k x, i < k → k < j → h[k]? = some x →
-    match c with
-    | .word q => ∀ k m, x.access q k m → k.writes = false
-    | _ => ∀ e, x.event? = some e → ∀ m, e.2.releaseOf? ≠ some (c,m)
+  i < j ∧ (∀ k x, i < k → k < j → h[k]? = some x → x.extendsRelease c) ∧ ¬ c.IsBarrier
 
 /-- D8/A5/A9. The kth arrival of a participant is paired with a wait for
 k times the roster size. Faster participants cannot substitute for a missing
@@ -48,17 +66,20 @@ def Occurrence.onlyAddsTo (c : Counter) : Occurrence → Prop
   | .issued _ e => e.event.onlyAddsTo c
   | .delivered _ t _ => (Event.complete t).onlyAddsTo c
 
-/-- UNSIGNED. S4.1 counting edge (#47). An executed ge wait observes every
-earlier release add to its add-only counter that pairs at the observed cell.
-Fire.wait records the wait only after its threshold holds. Event.bump? also
-covers delivered completion signals. The entire prefix before the observation,
-including writes preceding the release, must be add-only. -/
+/-- S4.1 counting edge (#47), widened by #55 D4. A satisfied `ge`, `eq` or `gt`
+wait observes every release add to its counter after the counter's last
+non-add write, when it pairs at the observed cell. Fire.wait records the wait
+only after its comparison holds. Event.bump? also covers delivered completion
+signals. Every occurrence between the release and the observation must be
+add-only; writes before the release may be sets (D4 i). Barrier counters are
+excluded (R1). -/
 def CountingEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
-  ∃ a event b c amount m n m', i < j ∧
+  ∃ a event b c amount m cmp n m', i < j ∧
     (h[i]? >>= Occurrence.event?) = some (a,event) ∧
     event.bump? = some ⟨c,.add,amount,m⟩ ∧
-    (h[j]? >>= Occurrence.event?) = some (b,.wait c .ge n m') ∧
-    (∀ x ∈ h.take j, x.onlyAddsTo c) ∧ Mode.Pairs l.reach p a b m m'
+    (h[j]? >>= Occurrence.event?) = some (b,.wait c cmp n m') ∧
+    (cmp = .ge ∨ cmp = .eq ∨ cmp = .gt) ∧ ¬ c.IsBarrier ∧
+    (∀ k x, i < k → k < j → h[k]? = some x → x.onlyAddsTo c) ∧ Mode.Pairs l.reach p a b m m'
 
 def DirectHB (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
   ∃ x y, h[i]? = some x ∧ h[j]? = some y ∧ i < j ∧
@@ -86,11 +107,12 @@ theorem SyncEdge.hb_of_readsFrom {l : Launch P} {h : History} {p : Addr} {i j : 
   exact .single ⟨x, y, hx, hy, source.1,
     Or.inr (Or.inr (Or.inr (Or.inl ⟨rel, acq, c, m, ex, ey, released, source, edge⟩)))⟩
 
-/-- Signed (#47). S4.1. The add-only counting edge is a direct HB edge. Its scope
-(a satisfied `ge` wait on an add-only counter) is widened only by #55. -/
+/-- Signed (#47). S4.1. The add-only counting edge is a direct HB edge. #55 widened
+its scope (D4: sets before the release; `eq` and `gt` waits) and removed barrier
+counters (R1). -/
 theorem CountingEdge.hb {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (edge : CountingEdge l h p i j) : HB l h p i j := by
-  obtain ⟨_, _, _, _, _, _, _, _, lt, src, _, dst, _⟩ := id edge
+  obtain ⟨_, _, _, _, _, _, _, _, _, lt, src, _, dst, _⟩ := id edge
   obtain ⟨x, hx, _⟩ := Option.bind_eq_some_iff.mp src
   obtain ⟨y, hy, _⟩ := Option.bind_eq_some_iff.mp dst
   exact .single ⟨x,y,hx,hy,lt, Or.inr (Or.inr (Or.inr (Or.inr edge)))⟩

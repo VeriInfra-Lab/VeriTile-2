@@ -559,6 +559,8 @@ globs = [
   "tests.lean.dist.IndexQueueCapacityTwoClient",
   "tests.lean.dist.HB",
   "tests.lean.dist.HBAsyncRegression",
+  "tests.lean.dist.HBRound",
+  "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
   "tests.lean.dist.StorePublication",
   "tests.lean.dist.WaitMonotone",

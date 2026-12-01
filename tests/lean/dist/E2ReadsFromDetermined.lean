@@ -3,8 +3,8 @@
 By the user decision of 2026-11-27 (E2 route B), C3 is not finalized and the
 premise "reads-from determined" is not adopted: `ReadsFromDetermined` does not
 move into `JudgmentSpec.lean`. The definition below exists only for these
-checks. Kernel proofs must not use it. `phaseLock_c3_fails` refutes C3 with
-this premise under G4(a). Every theorem depends only on the axioms
+checks. Kernel proofs must not use it. Until #55 `phaseLock_c3_fails` refuted C3
+with this premise under G4(a); #55 R1 removed the edge it relied on (see Hole B1). Every theorem depends only on the axioms
 propext, Classical.choice and Quot.sound.
 
 Contents, in file order:
@@ -29,15 +29,19 @@ Contents, in file order:
   `lock_violates`; (5) `t01_readsFromDetermined`, `t01_witness`, and the
   bridge `t01_same_launch`/`t01_detRaceFree_transcription` (the advisor's
   `t01_detRaceFree` applies to this launch).
-- Hole B1: `phaseLock_c3_fails`. A lock on a phase counter is `SoundLaunch`,
-  `DetRaceFree` and satisfies the premise (vacuously), yet two complete runs
-  end with different memory. The run half (`phaseLock_hole`) is the
-  reviewer's; `phaseLock_sound` and `phaseLock_detRaceFree` are new.
+- Hole B1: a lock on a phase counter is `SoundLaunch` and satisfies the premise
+  (vacuously), yet two complete runs end with different memory
+  (`phaseLock_hole`, the reviewer's). Before #55 it was also `DetRaceFree`
+  (`phaseLock_detRaceFree`, `phaseLock_c3_fails`). Under #55 R1 a phase counter
+  gives no reads-from edge, so `phaseLock_not_drf` shows it is not `DRF`; B1 no
+  longer refutes C3.
 - `SoundLaunch` is proved for every launch here: (1) by FetchAddObservation,
   the others by the generic `line_sound` (`k11_sound`, `barrier_sound`,
   `lock_sound`, `t01_sound`, `phaseLock_sound`). `DetRaceFree` is proved only
-  for (1), (5) (via the bridge) and the phase lock; not for (2), (3), (4). -/
+  for (1) and (5) (via the bridge); not for (2), (3), (4); the phase lock is not
+  `DRF` since #55. -/
 import VeriTile.Staging.Dist.JudgmentSpec
+import VeriTile.Meta.StatementAudit
 import tests.lean.dist.FetchAddObservation
 
 /-! # Inlined: the advisor's tutorial 01 `sys` model, Parts 1-4
@@ -83,7 +87,7 @@ theorem Link.append (e : Link l h p i j) : Link l (h ++ t) p i j := by
     by rw [List.getElem?_append_left hj]; exact hy, lt, ?_⟩
   rcases d with po | ⟨a, b, c, m, ea, eb, rel, rf, se⟩
   · exact Or.inl po
-  · refine Or.inr ⟨a, b, c, m, ea, eb, rel, ⟨rf.1, fun k x ik kj hk => rf.2 k x ik kj ?_⟩, se⟩
+  · refine Or.inr ⟨a, b, c, m, ea, eb, rel, ⟨rf.1, fun k x ik kj hk => rf.2.1 k x ik kj ?_, rf.2.2⟩, se⟩
     rwa [List.getElem?_append_left (by omega)] at hk
 
 theorem Chain.append (e : Chain l h p i j) : Chain l (h ++ t) p i j :=
@@ -112,9 +116,9 @@ theorem sync_link {k m : Nat} {a b : Agent} {ea eb : Event} {da db : AccessValue
     (quiet : ∀ k' x, k < k' → k' < m → h[k']? = some x → ∀ kd md, ¬ x.access q kd md) :
     Link l h p k m := by
   refine ⟨_, _, hk, hm, lt, Or.inr ⟨(a, ea), (b, eb), .word q, .atomic s .release, rfl, rfl, relOf,
-    ⟨lt, fun k' x lo hi hx => ?_⟩, ⟨.word q, .atomic s .release, .atomic s' .acquire, relOf, acqOf,
+    ⟨lt, fun k' x lo hi hx => ?_, by simp [Counter.IsBarrier]⟩, ⟨.word q, .atomic s .release, .atomic s' .acquire, relOf, acqOf,
       rfl, rfl, cov, cov'⟩⟩⟩
-  show ∀ kd md, x.access q kd md → kd.writes = false
+  show ∀ kd md, x.access q kd md → kd.writes = true → kd = .update ∧ md ≠ .plain
   exact fun kd md acc => absurd acc (quiet k' x lo hi hx kd md)
 
 theorem seg_no_access (a : Agent) (p : Addr) (k : AccessKind) (m : Mode) :
@@ -3386,8 +3390,8 @@ end Bridge
 
 From the independent review `review-E2-20261127.md`, appendix, unchanged except
 for this comment. The premise holds vacuously (no occurrence reads a cell), yet
-the two entry orders end with `x = 2` and `x = 1`. `phaseLock_sound` and
-`phaseLock_detRaceFree` below add the other half. -/
+the two entry orders end with `x = 2` and `x = 1`. `phaseLock_sound` below
+adds `SoundLaunch`; since #55 `phaseLock_not_drf` shows the launch races. -/
 section PhaseLock
 
 def pc0 : Counter := .phase cta0 0
@@ -3835,135 +3839,99 @@ theorem ph_enabled {s : Config Nat} {w : CellWrites} {σ₀ : DistState} (inv : 
   rw [pc0, countAt_phase] at cnt
   exact Option.some.inj cnt
 
-/-- Two stores of the two threads are ordered by `HB`: the first thread's
-release set of the phase counter is read by the second thread's add. -/
-theorem ph_ordered (w : CellWrites) (σ₀ : DistState) {sched : Schedule} {f : Config Nat}
+/-- #55 R1 (user, 2026-12-01). The phase counter is a barrier object: neither
+`ReadsFrom` nor `CountingEdge` applies to it, and the launch has no roster, so
+`RoundEdge` does not either. Every direct `HB` edge of a reachable history of the
+phase lock therefore stays within one program. -/
+theorem ph_edge_program (w : CellWrites) (σ₀ : DistState) {sched : Schedule} {f : Config Nat}
     (run : Run (lineLaunch phScript w) ((lineLaunch phScript w).initial σ₀) sched f)
-    {i j : Nat} {x y : Occurrence} {p : Addr} {k k' : AccessKind} {m m' : Mode}
-    (lt : i < j) (hx : f.history[i]? = some x) (hy : f.history[j]? = some y)
-    (ax : x.access p k m) (ay : y.access p k' m') : HB (lineLaunch phScript w) f.history p i j := by
+    {p : Addr} {i j : Nat} (edge : DirectHB (lineLaunch phScript w) f.history p i j)
+    {x y : Occurrence} (hx : f.history[i]? = some x) (hy : f.history[j]? = some y) :
+    x.program? = y.program? := by
   have inv := lineRun ph_noInit run (lineInitial phScript w σ₀)
-  obtain ⟨P, u, pP, rfl⟩ := ph_accessor inv hx ax
-  obtain ⟨Q, v, pQ, rfl⟩ := ph_accessor inv hy ay
-  by_cases same : P = Q
-  · subst same; exact .single ⟨_, _, hx, hy, lt, Or.inl ⟨P, rfl, rfl⟩⟩
-  have lP := ph_log inv pP
-  have lQ := ph_log inv pQ
-  have posI : progIndex f.history i P = 5 := ph_pos inv pP (m := 2) rfl hx
-  have posJ : progIndex f.history j Q = 5 := ph_pos inv pQ (m := 2) rfl hy
-  obtain ⟨a1, ha1, pa1⟩ := present_before lP hx rfl (m := 0) (e := phAdd P) rfl (by omega)
-  obtain ⟨w1, hw1, pw1⟩ := present_before lP hx rfl (m := 1) (e := phWait P) rfl (by omega)
-  obtain ⟨a2, ha2, pa2⟩ := present_before lQ hy rfl (m := 0) (e := phAdd Q) rfl (by omega)
-  obtain ⟨w2, hw2, pw2⟩ := present_before lQ hy rfl (m := 1) (e := phWait Q) rfl (by omega)
-  have o1 : a1 < w1 := before_of_index ha1 rfl (by omega)
-  have o2 : w1 < i := before_of_index hw1 rfl (by omega)
-  have o3 : a2 < w2 := before_of_index ha2 rfl (by omega)
-  have o4 : w2 < j := before_of_index hw2 rfl (by omega)
-  have c1 := ph_enabled inv hw1
-  have c2 := ph_enabled inv hw2
-  have add1 : IsAddC f.history a1 := ⟨P, ha1⟩
-  have add2 : IsAddC f.history a2 := ⟨Q, ha2⟩
-  have ne12 : a1 ≠ a2 := by
-    rintro rfl; rw [ha1] at ha2; simp [phAdd] at ha2; exact same ha2
-  -- every set is one of the two threads' sets, after its own store
-  have setPos : ∀ r, IsSetC f.history r → (f.history[r]? = some (.issued P (phRel P)) ∧ i < r) ∨
-      (f.history[r]? = some (.issued Q (phRel Q)) ∧ j < r) := by
-    rintro r ⟨c, hc⟩
-    obtain ⟨c', v', pc', e, he, eq⟩ := (ph_shape inv (List.mem_of_getElem? hc)).resolve_left
-      (by rintro ⟨_, h'⟩; simp [segOf] at h')
-    simp only [Occurrence.issued.injEq] at eq
-    obtain ⟨rfl, -⟩ := eq
-    rcases pv_two pP pQ pc' same with rfl | rfl
-    · exact .inl ⟨hc, before_of_index hx rfl (by rw [posI, ph_pos inv pP (m := 3) rfl hc]; omega)⟩
-    · exact .inr ⟨hc, before_of_index hy rfl (by rw [posJ, ph_pos inv pQ (m := 3) rfl hc]; omega)⟩
-  have addPos : ∀ r, IsAddC f.history r → r = a1 ∨ r = a2 := by
-    rintro r ⟨c, hc⟩
-    obtain ⟨c', v', pc', e, he, eq⟩ := (ph_shape inv (List.mem_of_getElem? hc)).resolve_left
-      (by rintro ⟨_, h'⟩; simp [segOf] at h')
-    simp only [Occurrence.issued.injEq] at eq
-    obtain ⟨rfl, -⟩ := eq
-    rcases pv_two pP pQ pc' same with rfl | rfl
-    · exact .inl (same_pos hc ha1 rfl (by rw [ph_pos inv pc' (m := 0) rfl hc, pa1]))
-    · exact .inr (same_pos hc ha2 rfl (by rw [ph_pos inv pc' (m := 0) rfl hc, pa2]))
-  -- step 1: the first thread added first
-  have s1 : a1 < a2 := by
-    rcases Nat.lt_or_gt_of_ne ne12 with l | l
-    · exact l
-    · have := cntv_ge (w := w) inv ne12 add1 add2 w1 (fun r lt' hr => by
-        rcases setPos r hr with ⟨-, l'⟩ | ⟨-, l'⟩ <;> omega)
-      rw [c1] at this; split_ifs at this <;> omega
-  -- step 2: its release set comes before the second thread's add
-  obtain ⟨r1, hr1, lr⟩ : ∃ r1, f.history[r1]? = some (.issued P (phRel P)) ∧ r1 < a2 := by
-    by_contra none
-    push Not at none
-    by_cases ex : ∃ r, r < w2 ∧ IsSetC f.history r
-    · obtain ⟨r, lt', hr⟩ := ex
-      rcases setPos r hr with ⟨hr', -⟩ | ⟨-, l'⟩
-      · have ge := none r hr'
-        have ne : r ≠ a2 := by rintro rfl; rw [hr'] at ha2; simp [phRel, phAdd] at ha2
-        have ar : a1 < r := before_of_index ha1 rfl (by rw [pa1, ph_pos inv pP (m := 3) rfl hr']; omega)
-        have := cntv_zero (w := w) inv hr w2 lt' (fun k lo hi hk => by
-          rcases addPos k hk with rfl | rfl <;> omega)
-        omega
-      · omega
-    · push Not at ex
-      have := cntv_ge (w := w) inv ne12 add1 add2 w2 (fun r lt' hr => ex r lt' hr)
-      rw [c2] at this; split_ifs at this <;> omega
-  have ir : i < r1 := before_of_index hx rfl (by rw [posI, ph_pos inv pP (m := 3) rfl hr1]; omega)
-  have aj : a2 < j := by omega
-  have rf : ReadsFrom f.history r1 a2 pc0 := by
-    refine ⟨lr, fun k z lo hi hz => ?_⟩
-    show ∀ e, z.event? = some e → ∀ md, e.2.releaseOf? ≠ some (pc0, md)
-    intro e he md hrel
-    rcases ph_shape inv (List.mem_of_getElem? hz) with ⟨_, rfl⟩ | ⟨c, v', pc', e', he', rfl⟩
-    · simp [segOf, Occurrence.event?] at he
-    · simp [Occurrence.event?] at he; subst he
-      simp only [phEs, List.mem_cons, List.not_mem_nil, or_false] at he'
-      rcases he' with rfl | rfl | rfl | rfl
-      · rcases addPos k ⟨c, hz⟩ with rfl | rfl <;> omega
-      · simp [phWait, Event.releaseOf?] at hrel
-      · simp [phStore, Event.releaseOf?, AccessKind.writes, pc0] at hrel
-      · rcases setPos k ⟨c, hz⟩ with ⟨h', -⟩ | ⟨-, l'⟩
-        · have := same_pos h' hr1 rfl (by rw [ph_pos inv pP (m := 3) rfl h', ph_pos inv pP (m := 3) rfl hr1])
-          omega
-        · omega
-  have se : SyncEdge (lineLaunch phScript w).reach p (P, (phRel P).event) (Q, (phAdd Q).event) :=
-    ⟨pc0, ctaM .release, ctaM .acqRel, rfl, rfl, by
-      simp [Mode.Pairs, ctaM, MemOrder.releases, MemOrder.acquires, Scope.covers, pv_cta pP, pv_cta pQ]⟩
-  have e1 : DirectHB (lineLaunch phScript w) f.history p i r1 := ⟨_, _, hx, hr1, ir, Or.inl ⟨P, rfl, rfl⟩⟩
-  have e2 : DirectHB (lineLaunch phScript w) f.history p r1 a2 :=
-    ⟨_, _, hr1, ha2, lr, Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, pc0, ctaM .release, rfl, rfl, rfl, rf, se⟩)))⟩
-  have e3 : DirectHB (lineLaunch phScript w) f.history p a2 j := ⟨_, _, ha2, hy, aj, Or.inl ⟨Q, rfl, rfl⟩⟩
-  exact .tail (.tail (.single e1) e2) e3
+  obtain ⟨x', y', hx', hy', _, po | round | del | sync | count⟩ := edge
+  all_goals
+    rw [hx] at hx'; rw [hy] at hy'
+    cases hx'; cases hy'
+  · obtain ⟨a, h1, h2⟩ := po; rw [h1, h2]
+  · obtain ⟨_, _, _, _, _, _, _, _, roster, _⟩ := round
+    simp [lineLaunch] at roster
+  · obtain ⟨a, t, _, rfl⟩ := del
+    obtain ⟨_, pa⟩ := inv.progs _ (List.mem_of_getElem? hy)
+    simp [Occurrence.program?] at pa
+  · obtain ⟨ea, eb, c, m, ha, _, rel, rf, se⟩ := sync
+    rcases ph_shape inv (List.mem_of_getElem? hx) with ⟨_, rfl⟩ | ⟨a, v, _, e, he, rfl⟩
+    · simp [segOf, Occurrence.event?] at ha
+    · simp [Occurrence.event?] at ha; subst ha
+      simp only [phEs, List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl | rfl | rfl
+      · simp [phAdd, Event.releaseOf?] at rel; obtain ⟨rfl, -⟩ := rel
+        exact absurd rf.2.2 (by simp [pc0, Counter.IsBarrier])
+      · simp [phWait, Event.releaseOf?] at rel
+      · obtain ⟨c', m1, m2, r1, _, pairs⟩ := se
+        simp [phStore, Event.releaseOf?, AccessKind.writes] at r1
+        obtain ⟨-, rfl⟩ := r1
+        simp [Mode.Pairs] at pairs
+      · simp [phRel, Event.releaseOf?] at rel; obtain ⟨rfl, -⟩ := rel
+        exact absurd rf.2.2 (by simp [pc0, Counter.IsBarrier])
+  · obtain ⟨a, ev, b, c, amt, m, cmp, n, m', _, src, bump, _, _, nb, _⟩ := count
+    rcases ph_shape inv (List.mem_of_getElem? hx) with ⟨_, rfl⟩ | ⟨a', v, _, e, he, rfl⟩
+    · simp [hx, segOf, Occurrence.event?] at src
+    · simp [hx, Occurrence.event?] at src; obtain ⟨rfl, rfl⟩ := src
+      simp only [phEs, List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl | rfl | rfl <;> simp [phAdd, phWait, phStore, phRel, Event.bump?] at bump
+      · obtain ⟨rfl, -⟩ := bump
+        exact (nb (by simp [pc0, Counter.IsBarrier])).elim
 
-/-- The phase lock is `DetRaceFree`. With `phaseLock_sound` and `phaseLock_hole`
-it is a counterexample to C3 with premise (a) when G4 reads non-word counters
-as not reads. -/
-theorem phaseLock_detRaceFree (w : CellWrites) (σ₀ : DistState) :
-    DetRaceFree (lineLaunch phScript w) σ₀ := by
-  refine ⟨fun sched final run race => ?_, fun sched final run race => ?_⟩
-  · obtain ⟨i, j, x, y, p, k, k', m, m', lt, hx, hy, ax, ay, _, _, nhb⟩ := race
-    exact nhb (ph_ordered w σ₀ run lt hx hy ax ay)
-  · obtain ⟨i, j, x, y, p, k, k', m, m', lt, hx, hy, ax, ay, _, _, nhb, _⟩ := race
-    exact nhb (ph_ordered w σ₀ run lt hx hy ax ay)
+/-- `HB` between two occurrences of a reachable history of the phase lock
+implies that both belong to one program. -/
+theorem ph_hb_program (w : CellWrites) (σ₀ : DistState) {sched : Schedule} {f : Config Nat}
+    (run : Run (lineLaunch phScript w) ((lineLaunch phScript w).initial σ₀) sched f)
+    {p : Addr} {i j : Nat} (hb : HB (lineLaunch phScript w) f.history p i j)
+    {x y : Occurrence} (hx : f.history[i]? = some x) (hy : f.history[j]? = some y) :
+    x.program? = y.program? := by
+  induction hb generalizing y with
+  | single e => exact ph_edge_program w σ₀ run e hx hy
+  | tail _ e ih =>
+    obtain ⟨z, _, hz, _⟩ := id e
+    exact (ih hz).trans (ph_edge_program w σ₀ run e hz hy)
 
-/-- B1 in one statement: `SoundLaunch`, `DetRaceFree` and the premise hold, and
-two complete runs end with different memory. So the C3 candidate with premise
-(a) and G4(a) is false. -/
-theorem phaseLock_c3_fails (w : CellWrites) (σ₀ : DistState) :
-    SoundLaunch (lineLaunch phScript w) ∧ DetRaceFree (lineLaunch phScript w) σ₀ ∧
-      ReadsFromDetermined (lineLaunch phScript w) σ₀ ∧
-      ∃ s₁ f₁ s₂ f₂, Run (lineLaunch phScript w) ((lineLaunch phScript w).initial σ₀) s₁ f₁ ∧ Complete f₁ ∧
-        Run (lineLaunch phScript w) ((lineLaunch phScript w).initial σ₀) s₂ f₂ ∧ Complete f₂ ∧
-        f₁.mem ≠ f₂.mem := by
-  obtain ⟨rfd, s₁, f₁, s₂, f₂, r₁, c₁, r₂, c₂, x₁, x₂⟩ := phaseLock_hole w σ₀
-  refine ⟨phaseLock_sound w, phaseLock_detRaceFree w σ₀, rfd, s₁, f₁, s₂, f₂, r₁, c₁, r₂, c₂, fun e => ?_⟩
-  have := congrArg (fun m : DistState => (m.cell xCell).readAs .nat) e
-  simp only [x₁, x₂] at this
-  simp at this
+/-- #55 R1 closes hole B1: the two critical sections of the phase lock are no
+longer ordered, so the launch is not `DRF`, hence not `DetRaceFree`, and no
+longer refutes the C3 candidate with premise (a). Before #55 a reads-from edge
+on the phase counter ordered them (`phaseLock_detRaceFree`, removed). -/
+theorem phaseLock_not_drf (w : CellWrites) (σ₀ : DistState) :
+    ¬ DRF (lineLaunch phScript w) σ₀ := by
+  intro drf
+  obtain ⟨_, t, r, hh, hp, hq, hc, _, ha, hb⟩ := phTurn (s := (lineLaunch phScript w).initial σ₀) w
+    (thr_within 0 0) (by simp [Launch.initial, lineLaunch]; exact ⟨_, ph_A⟩) ph_A rfl
+    (by intro e he; simp [Launch.initial] at he) (by simp [Launch.initial, Counter.value]; rfl)
+  obtain ⟨_, u, r', hh', _, _, _, _, _, _⟩ := phTurn w (thr_within 0 1)
+    (by rw [show thr 0 1 = tB from rfl, hb _ tA_ne_tB.symm]; simp [Launch.initial, lineLaunch]; exact ⟨_, ph_B⟩)
+    ph_B hp hq hc
+  have run := appendRuns' r r'
+  have hist : u.history = [segOf tA, .issued tA (phAdd tA), segOf tA, .issued tA (phWait tA),
+      segOf tA, .issued tA (phStore tA 1), segOf tA, .issued tA (phRel tA), segOf tA,
+      segOf tB, .issued tB (phAdd tB), segOf tB, .issued tB (phWait tB),
+      segOf tB, .issued tB (phStore tB 2), segOf tB, .issued tB (phRel tB), segOf tB] := by
+    rw [hh', hh]; rfl
+  have h5 : u.history[5]? = some (.issued tA (phStore tA 1)) := by rw [hist]; rfl
+  have h14 : u.history[14]? = some (.issued tB (phStore tB 2)) := by rw [hist]; rfl
+  refine drf _ _ run ⟨5, 14, _, _, xCell, .store, .store, .plain, .plain, by decide, h5, h14,
+    by simp [Occurrence.access, phStore, Event.accesses], by simp [Occurrence.access, phStore, Event.accesses],
+    Or.inl rfl, by simp [Mode.AtomicFor], fun hb' => ?_⟩
+  have := ph_hb_program w σ₀ run hb' h5 h14
+  simp [Occurrence.program?] at this
+  exact tA_ne_tB this
 
-#print axioms phaseLock_detRaceFree
-#print axioms phaseLock_c3_fails
+theorem phaseLock_not_detRaceFree (w : CellWrites) (σ₀ : DistState) :
+    ¬ DetRaceFree (lineLaunch phScript w) σ₀ :=
+  fun d => phaseLock_not_drf w σ₀ d.1
+
+#axiomsClean ph_edge_program
+#axiomsClean ph_hb_program
+#axiomsClean phaseLock_not_drf
+#axiomsClean phaseLock_not_detRaceFree
 
 end PhaseLock
 

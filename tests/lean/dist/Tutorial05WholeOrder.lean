@@ -126,7 +126,7 @@ private theorem controlEdges {x : RankTensor n (Fin (n*rows) × Fin cols)} (init
     exact ⟨i,atI,.single (round.direct _ p)⟩
   · intro r t b i j p lt atI atJ
     exact Stream.streamEdge (a := Stream.lane r t) (b := Stream.tile r b)
-      (c := Stream.streamCounter r true) lt rfl atI atJ (streamOnlyAdds run r true j)
+      (q := Stream.mark r true) lt rfl atI atJ (streamOnlyAdds run r true j)
 
 /-- Every sender physically copied before the tile's data-consuming step can run. -/
 theorem copyBeforeTile {x : RankTensor n (Fin (n*rows) × Fin cols)} (init : Initial x s)

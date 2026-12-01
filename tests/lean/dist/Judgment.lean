@@ -269,7 +269,7 @@ theorem noEdge (w : CellWrites) (add) : ¬ DirectHB (launch w add) [occ 0, occ 1
     cases h
   · obtain ⟨_, _, _, _, h, _⟩ := sync
     cases h
-  · obtain ⟨_, _, _, _, _, _, _, _, _, src, _⟩ := count
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
     cases src
 
 /-- The schedule CTA 0, CTA 1 runs both segments; their accesses to `C[0]` race. -/

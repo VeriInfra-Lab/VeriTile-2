@@ -328,7 +328,7 @@ private theorem publishedBeforeRead (w : CellWrites) (p : Addr) :
   · rfl
   · rfl
   · rfl
-  · refine ⟨by decide, ?_⟩
+  · refine ⟨by decide, ?_, by simp [Counter.IsBarrier]⟩
     intro k x lo hi lookup
     have : k = 6 := by omega
     subst k

@@ -304,7 +304,7 @@ Triton-distributed, "TS" is TileScale. "UB" is undefined behaviour.
 | LIT-b13 | Store before `barrier_all_block`, loads by two other ranks | TD | 42 on the target; third rank by reading | D2 |
 | LIT-c01 | Put-with-signal, wait, read | TD | payload | Q |
 | LIT-c02 | Put, then put-with-signal; the first put is read | TD | UB | Q |
-| LIT-c03 | Put, `fence`, put-with-signal; the first put is read | TD | payload | Q |
+| LIT-c03 | Put, `fence`, put-with-signal; the first put is read | TD | payload; outside DRF (F2) | Q |
 | LIT-c04 | Non-blocking put and signal without `quiet` | TD | UB | Q |
 | LIT-c05 | Non-blocking put, `fence`, signal | TD | UB | R(D1) |
 | LIT-c06 | Non-blocking put, `quiet`, signal | TD | payload | Q |
@@ -879,6 +879,11 @@ event of the whole block (decision D4, E-NV16).
 - **Mark.** Q. D2: the same under both readings.
 - **Events.** Two transfers; `fence` in mode `shmem`; `wait`; `access load
   plain`.
+- **DRF.** Outside DRF's accepted scope (decision F2 of 2026-12-01,
+  `PrimitiveSources.md` section 9): the step relation delivers the first put
+  first, but no happens-before edge links the two deliveries, so the load
+  races with the first delivery (`LitC03.c03_reachable_race`). DRF is stricter
+  than the documentation here.
 
 #### LIT-c04. Non-blocking put and signal without `quiet`
 

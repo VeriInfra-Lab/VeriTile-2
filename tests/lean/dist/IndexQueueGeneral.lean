@@ -147,14 +147,12 @@ private theorem latestControl {Q : IndexQueue} (sh : Q.Shaped l s) (run : Run l 
     rw [List.length_take] at len
     have before : i < j := by omega
     rw [List.getElem?_take_of_lt before] at hx
-    refine ⟨i,x,v,hx,stored,obs,before,?_⟩
-    intro u y iu uj hy kd m access
-    cases eq : kd.writes with
-    | false => rfl
-    | true =>
-      obtain ⟨v,real⟩ := recorded_of_write sh run hy hp access eq
-      have missing := last u y iu (by rwa [List.getElem?_take_of_lt uj])
-      simp [real] at missing
+    refine ⟨i,x,v,hx,stored,obs,before,?_,by simp [Counter.IsBarrier]⟩
+    intro u y iu uj hy kd m access eq
+    exfalso
+    obtain ⟨v,real⟩ := recorded_of_write sh run hy hp access eq
+    have missing := last u y iu (by rwa [List.getElem?_take_of_lt uj])
+    simp [real] at missing
 
 private theorem po {l : Launch P} {h : History} {i j : Nat} {x y a}
     (hx : h[i]? = some x) (hy : h[j]? = some y) (before : i < j)

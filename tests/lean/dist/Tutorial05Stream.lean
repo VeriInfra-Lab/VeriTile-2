@@ -33,7 +33,7 @@ theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     simp [target,Occurrence.event?] at atEnd
   · obtain ⟨_,_,_,bad⟩ := transfer; cases bad
   · obtain ⟨_,_,_,_,_,bad,_⟩ := rel; cases bad
-  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
 
 theorem firstTileNoHB {l : Launch P} {h : History} {p : Addr} {i j : Nat}
@@ -55,14 +55,18 @@ def acq (a : Agent) (c : Counter) (n : Nat) : Occurrence :=
   .issued a ⟨a,.wait c .ge n (.atomic .gpu .acquire),.noValue⟩
 
 /-- Reuse the fingerprinted add-only counting edge with its actual scope, counter and cutpoints.
-Require the real successful wait and the checked add-only history, never an HB premise. -/
-theorem streamEdge {l : Launch P} {h : History} {p : Addr} {i j n : Nat}
+Require the real successful wait and the checked add-only history, never an HB premise.
+Word counters only: since #55 (R1) a phase or rendezvous counter has no counting edge. -/
+theorem streamEdge {l : Launch P} {h : History} {p : Addr} {i j n : Nat} {q : Addr}
     (order : i < j) (same : a.rankOf = b.rankOf)
-    (src : h[i]? = some (rel a c)) (dst : h[j]? = some (acq b c n))
-    (onlyAdds : ∀ x ∈ h.take j, x.onlyAddsTo c) : HB l h p i j := by
+    (src : h[i]? = some (rel a (.word q))) (dst : h[j]? = some (acq b (.word q) n))
+    (onlyAdds : ∀ x ∈ h.take j, x.onlyAddsTo (.word q)) : HB l h p i j := by
   apply CountingEdge.hb
-  exact ⟨a,.bump ⟨c,.add,1,.atomic .gpu .release⟩,b,c,1,.atomic .gpu .release,n,.atomic .gpu .acquire,order,by simp [src,rel,Occurrence.event?],rfl,
-    by simp [dst,acq,Occurrence.event?],onlyAdds,by simp [Mode.Pairs,Scope.covers,MemOrder.releases,MemOrder.acquires,same]⟩
+  exact ⟨a,.bump ⟨.word q,.add,1,.atomic .gpu .release⟩,b,.word q,1,.atomic .gpu .release,.ge,n,.atomic .gpu .acquire,
+    order,by simp [src,rel,Occurrence.event?],rfl,by simp [dst,acq,Occurrence.event?],Or.inl rfl,
+    by simp [Counter.IsBarrier],
+    fun k x _ hi hx => onlyAdds x (List.mem_of_getElem? (by rwa [List.getElem?_take_of_lt hi])),
+    by simp [Mode.Pairs,Scope.covers,MemOrder.releases,MemOrder.acquires,same]⟩
 
 theorem noRemoteStreamPair (l : Launch P) (p : Addr) (diff : a.rankOf ≠ b.rankOf) :
     ¬ Mode.Pairs l.reach p a b (.atomic .gpu .release) (.atomic .gpu .acquire) := by
@@ -79,7 +83,7 @@ theorem copiedBeforeCASStart (l : Launch P) (r : Nat) :
     HB l (cuts r) payload 0 2 := by
   have first : DirectHB l (cuts r) payload 0 1 := ⟨_,_,rfl,rfl,by decide,Or.inl ⟨_,rfl,rfl⟩⟩
   apply (Relation.TransGen.single first).trans
-  apply streamEdge (c := streamCounter r false) (a := host r) (b := lane r 0) (n := 1) (by decide) rfl rfl rfl
+  apply streamEdge (q := mark r false) (a := host r) (b := lane r 0) (n := 1) (by decide) rfl rfl rfl
   intro x hx; simp [cuts] at hx
   rcases hx with rfl|rfl <;> simp [Occurrence.onlyAddsTo,copied,rel,streamCounter,mark,payload,Event.onlyAddsTo]
 
@@ -145,14 +149,14 @@ theorem composed (base : Launch P) : HB (phaseLaunch base) endpoints payload 0 1
   let l := phaseLaunch base
   have H01 : HB l endpoints payload 0 1 := po l (a := host 1) (by decide) rfl rfl rfl rfl
   have H12 : HB l endpoints payload 1 2 := by
-    apply streamEdge (c := streamCounter 1 false) (a := host 1) (b := lane 1 0) (n := 1) (by decide) rfl rfl rfl
+    apply streamEdge (q := mark 1 false) (a := host 1) (b := lane 1 0) (n := 1) (by decide) rfl rfl rfl
     intro x hx; simp [endpoints] at hx
     rcases hx with rfl|rfl <;> simp [Occurrence.onlyAddsTo,copied,rel,streamCounter,mark,payload,Event.onlyAddsTo]
   have H23 : HB l endpoints payload 2 3 := po l (a := lane 1 0) (by decide) rfl rfl rfl rfl
   have H46 : HB l endpoints payload 4 6 := po l (a := lane 0 1) (by decide) rfl rfl rfl rfl
   have H8a : HB l endpoints payload 8 10 := po l (a := lane 0 0) (by decide) rfl rfl rfl rfl
   have Hab : HB l endpoints payload 10 12 := by
-    apply streamEdge (c := streamCounter 0 true) (a := lane 0 0) (b := tile 0 3) (n := 2) (by decide) rfl rfl rfl
+    apply streamEdge (q := mark 0 true) (a := lane 0 0) (b := tile 0 3) (n := 2) (by decide) rfl rfl rfl
     intro x hx
     simp [endpoints] at hx
     rcases hx with h|h|h|h|h|h|h|h|h|h|h|h
@@ -211,7 +215,7 @@ theorem relaxedCASNoDirect (base : Launch P) :
     cases rfl'; cases rfl''
     obtain ⟨_,_,_,a,b,h⟩ := mode
     cases a; cases b; rcases h with ⟨_,impossible,_⟩; cases impossible
-  · obtain ⟨_,_,_,_,_,_,_,_,_,atR,group,_⟩ := count
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,atR,group,_⟩ := count
     change some _ = some _ at atR; cases atR; cases group
 #print axioms relaxedCASNoDirect
 
@@ -251,7 +255,7 @@ theorem scheduledMilestone (w : CellWrites) (s : DistState)
     (Fire.wait _ _ _ _ _ 1 hs (Nat.le_refl 1))
   refine ⟨f,appendRuns' r1 r2,?_,?_⟩
   · rw [h2.history,h1.history]
-    apply streamEdge (a := host 1) (b := lane 1 0) (c := streamCounter 1 false) (n := 1)
+    apply streamEdge (a := host 1) (b := lane 1 0) (q := mark 1 false) (n := 1)
       (by decide) rfl rfl rfl
     intro x hx
     change x ∈ [segOf (host 1),.issued (host 1) give,segOf (lane 1 0)] at hx

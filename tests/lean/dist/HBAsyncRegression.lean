@@ -45,7 +45,7 @@ theorem early_read_races (l : Launch P) (a b : Agent) (src dst sig : Addr) :
         simp [Occurrence.event?] at bad
       · obtain ⟨_,_,_,_,_,bad,_⟩ := sync
         simp [Occurrence.event?] at bad
-      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
+      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
         simp [early, Occurrence.event?] at dst
     | tail first last =>
       have := HB.lt first; have := HB.lt (Relation.TransGen.single last)
@@ -66,7 +66,7 @@ theorem waited_read_ordered (l : Launch P) (a b : Agent) (src dst sig : Addr) :
         by simp [Event.releaseOf?, put], rfl,
         by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires]⟩
     · simp [Event.releaseOf?, put]
-    · refine ⟨by decide, fun k x lo hi hk => ?_⟩
+    · refine ⟨by decide, fun k x lo hi hk => ?_, by simp [Counter.IsBarrier]⟩
       obtain rfl : k = 3 := by omega
       simp [waited] at hk; subst hk
       intro kind m access

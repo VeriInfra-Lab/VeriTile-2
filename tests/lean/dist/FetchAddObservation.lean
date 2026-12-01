@@ -170,7 +170,7 @@ theorem addsOrdered (w : CellWrites) (h : History) (shape : ∀ x ∈ h, Shape x
         (ih (j - k) (by omega) k j c b rfl kj hk hj)
     · refine .single ⟨_, _, hi, hj, lt, Or.inr (Or.inr (Or.inr (Or.inl ?_)))⟩
       refine ⟨(a, (addEvent a).event), (b, (addEvent b).event), .word counter, mode, rfl, rfl, rfl,
-        ⟨lt, fun k x ik kj hx kd m acc => ?_⟩, .word counter, mode, mode, rfl, rfl, ?_⟩
+        ⟨lt, fun k x ik kj hx kd m acc _ => ?_, by simp [Counter.IsBarrier]⟩, .word counter, mode, mode, rfl, rfl, ?_⟩
       · rcases shape x (List.mem_of_getElem? hx) with ⟨c, rfl⟩ | ⟨c, _, rfl | ⟨v, rfl⟩⟩
         · cases kd <;> cases m <;> simp [segOcc, Occurrence.access] at acc
         · exact absurd hx (none k c ik kj)

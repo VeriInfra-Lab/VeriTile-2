@@ -42,9 +42,11 @@ theorem countedLocalHandoff {l : Launch P} {h : History} {j : Nat}
   have same : a.rankOf = u.second.issuer.rankOf :=
     (hb.2.2.2.2 a ha).trans hu.2.1.symm
   apply CountingEdge.hb
-  exact ⟨a, b.release, u.second.issuer, .word b.word, 1, .atomic .gpu .release,
+  exact ⟨a, b.release, u.second.issuer, .word b.word, 1, .atomic .gpu .release, .ge,
     b.participants.length, .atomic .gpu .acquire, cuts.beforeWait a ha,
-    by simp [cuts.atRelease a ha, Occurrence.event?], rfl, cuts.atWait, cuts.onlyAdds,
+    by simp [cuts.atRelease a ha, Occurrence.event?], rfl, cuts.atWait, Or.inl rfl,
+    by simp [Counter.IsBarrier],
+    fun k x _ hi hx => cuts.onlyAdds x (List.mem_of_getElem? (by rwa [List.getElem?_take_of_lt hi])),
     by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, same]⟩
 
 /-- The specified source completion precedes the successor's acquire/start
