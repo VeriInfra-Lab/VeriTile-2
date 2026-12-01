@@ -42,6 +42,7 @@ class PointerRootsTest(unittest.TestCase):
                              ('| AR add:592 | `ptr + n * 16`', '| AR add:592 | `ptr + n * 8`'),
                              ('| NV remote:206 | `tl.cast(team,', '| NV remote:206 | `tl.cast(ptr,'),
                              ('| 27, 31, 35 | Scalar IV.', '| 31, 35 | Scalar IV.'),
+                             ("| CO rule:76 | `atomic_add(", "| CO rule:76 | `atomic_xor("),
                              ('| CO rule:81 |', '| CO rule:80 |'),
                              ('`ld_acquire(ptr)` | 27, 31, 35 |', '`ld_acquire(ptr)` | 27, 35 |'),
                              ('| `gpu-release-rmw` |', '| `gpu-acquire-load` |')]:

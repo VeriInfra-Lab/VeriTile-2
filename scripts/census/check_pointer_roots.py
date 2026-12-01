@@ -234,7 +234,14 @@ def verify_offline_expressions(doc, rows):
     # Each rule belongs to one of the five already inventoried helper paths.
     owner_sites = {76: 76, 81: 76, 83: 76, 125: 125, 130: 125, 132: 125,
                    91: 105, 102: 105, 103: 105, 104: 105, 105: 105, 177: 176, 178: 178}
-    for line, (_, ids, _) in barrier_rows(doc).items():
+    expressions = barrier_rows(doc)
+    with SITE_FIXTURE.with_name("pointer_barrier_expressions.tsv").open() as fixture:
+        recorded = [(int(row["line"]), row["expression_sha256"]) for row in csv.DictReader(fixture, delimiter="\t")]
+    digests = sorted((line, hashlib.sha256(expr.encode()).hexdigest())
+                     for line, (expr, _, _) in expressions.items())
+    if digests != sorted(recorded):
+        raise ValueError("barrier rule expression differs from the pinned digest")
+    for line, (_, ids, _) in expressions.items():
         if ids != common_roots.get(owner_sites[line]):
             raise ValueError(f'barrier rule CO:{line} lists the wrong roots')
 
