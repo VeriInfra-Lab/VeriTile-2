@@ -158,6 +158,15 @@ theorem source_trace (n r p w b : Nat) (hr : r<n) :
   · simp [visitWork,visitNodes,visitNode,preRuns,conditionValue,active]
 #axiomsClean source_trace
 
+/-- With the repaired host argument `num_ranks - 1`, an S4 launch job exists
+exactly when execution of the pinned quotation issues a transfer. -/
+theorem active_job_iff_source_issues (n r p width : Nat) (hr : r < n) :
+    (jobAt n (.cta ⟨r,[p]⟩)).isSome ↔
+      sourceTrace n r p width (n-1) ≠ some [] := by
+  rw [source_trace n r p width (n-1) hr]
+  by_cases active : p < n-1 <;> simp [jobAt, hr, active]
+#axiomsClean active_job_iff_source_issues
+
 /-- Register-only code contributes no physical accesses, whether or not its
 execution continues. This uses the signed statement footprint. -/
 private theorem emptyFootOf (code : List Stmt)
