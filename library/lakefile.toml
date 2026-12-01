@@ -640,6 +640,10 @@ name = "veritile-run"
 root = "tests.interp.Main"
 
 [[lean_lib]]
+name = "Tutorial08"
+globs = ["bench.dist.tutorials.T08.+"]
+
+[[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
 
@@ -652,5 +656,5 @@ name = "NanoGPTGELU"
 globs = ["bench.nanogpt.gelu.+"]
 
 [[lean_lib]]
-name = "Tutorial08"
-globs = ["bench.dist.tutorials.T08.+"]
+name = "NanoGPTLinear"
+globs = ["bench.nanogpt.linear.+"]
