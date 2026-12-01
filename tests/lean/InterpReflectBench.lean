@@ -37,8 +37,6 @@ reflect_kernel FloatDTypeAdd.Kernels.originalKernel
 reflect_kernel FloatDTypeAdd.Kernels.optimizedKernel
 reflect_kernel FloatDTypeSoftmax.Kernels.floatStableSoftmaxKernel
 reflect_kernel FloatDTypeSoftmax.Kernels.floatSoftmaxRecipKernel
-/-- error: reflect_kernel: unsupported constructor VeriTile.Triton.ComputeKernel.rec -/
-#guard_msgs (error, substring := true) in
 reflect_kernel FloatDTypeSoftmax.Kernels.commonPrefix
 reflect_kernel FloatDTypeSoftmax.Kernels.originalKernel
 reflect_kernel FloatDTypeSoftmax.Kernels.reciprocalKernel
@@ -48,21 +46,15 @@ reflect_kernel FusedSiLU.Kernels.fusedSiLUKernel
 reflect_kernel FusedSiLU.Kernels.siluStepGateKernel
 reflect_kernel FusedSiLU.Kernels.siluStepSiluKernel
 reflect_kernel FusedSiLU.Kernels.siluStepResidualKernel
-/-- error: reflect_kernel: unsupported constructor VeriTile.Triton.ComputeKernel.rec -/
-#guard_msgs (error, substring := true) in
 reflect_kernel FusedSiLU.Kernels.unfusedSiLUKernel
 reflect_kernel FusedSwiglu.Kernels.swiglu_fused_kernel
 reflect_kernel FusedSwiglu.Kernels.silu_step_kernel
 reflect_kernel FusedSwiglu.Kernels.mul_step_kernel
-/-- error: reflect_kernel: unsupported constructor VeriTile.Triton.ComputeKernel.rec -/
-#guard_msgs (error, substring := true) in
 reflect_kernel FusedSwiglu.Kernels.swiglu_unfused
 reflect_kernel HyperConnectionsDepth.Kernels.matrixKernel
 reflect_kernel HyperConnectionsDepth.Kernels.scalarKernel
 reflect_kernel HyperConnectionsDepth.Kernels.optimizedKernel
 reflect_kernel HyperConnectionsDepth.Kernels.matrixOptimizedKernel
-/-- error: reflect_kernel: symbolic dimension dispatch at bench.examples.HyperConnectionsDepth.Kernels:123: match S,T,D,numIters with -/
-#guard_msgs in
 reflect_kernel HyperConnectionsDepth.Kernels.mhcDepthConnectionKernel
 reflect_kernel HyperConnectionsDepth.Kernels.originalKernel
 reflect_kernel HyperConnectionsDepth.Kernels.matrixOriginal
@@ -72,8 +64,6 @@ reflect_kernel HyperConnectionsWidth.Kernels.middleKernel
 reflect_kernel HyperConnectionsWidth.Kernels.optimizedKernel
 reflect_kernel HyperConnectionsWidth.Kernels.matrixMiddleKernel
 reflect_kernel HyperConnectionsWidth.Kernels.matrixOptimizedKernel
-/-- error: reflect_kernel: symbolic dimension dispatch at bench.examples.HyperConnectionsWidth.Kernels:218: match S,T,D,numIters with -/
-#guard_msgs in
 reflect_kernel HyperConnectionsWidth.Kernels.mhcWidthConnectionKernel
 reflect_kernel HyperConnectionsWidth.Kernels.originalKernel
 reflect_kernel HyperConnectionsWidth.Kernels.matrixOriginal
@@ -87,8 +77,6 @@ reflect_kernel RowWiseMax.Kernels.inlinedKernel
 reflect_kernel RowWiseSum.Kernels.reversedKernel
 reflect_kernel SoftmaxReciprocal.Kernels.stableSoftmaxKernel
 reflect_kernel SoftmaxReciprocal.Kernels.softmaxRecipKernel
-/-- error: reflect_kernel: unsupported constructor VeriTile.Triton.ComputeKernel.rec -/
-#guard_msgs (error, substring := true) in
 reflect_kernel SoftmaxReciprocal.Kernels.commonPrefix
 reflect_kernel SoftmaxReciprocal.Kernels.originalKernel
 reflect_kernel SoftmaxReciprocal.Kernels.reciprocalKernel
@@ -109,9 +97,22 @@ open VeriTile.Triton.FP
 private def partialDepth (S : Nat) (tau : ℝ) : ComputeKernel :=
   HyperConnectionsDepth.Kernels.mhcDepthConnectionKernel "res_mix" "branch_out" "h_post" "out" S 1 1 0 tau
 
-/-- error: reflect_kernel: symbolic dimension dispatch at bench.examples.HyperConnectionsDepth.Kernels:122: match S, 1, 1, 0 with -/
-#guard_msgs in
 reflect_kernel partialDepth
+
+-- A scalar and a one-cell matrix can compute the same number. Check which
+-- source body the mirror selects, in addition to testing its output files.
+open HyperConnectionsDepth.Kernels in
+example (a b c d : RegionName) (tau : ℚ) :
+    mhcDepthConnectionKernel.mirror a b c d 1 1 1 0 tau = scalarKernel.mirror a b c d tau := rfl
+open HyperConnectionsDepth.Kernels in
+example (a b c d : RegionName) (tau : ℚ) :
+    mhcDepthConnectionKernel.mirror a b c d 2 4 2 2 tau = matrixKernel.mirror a b c d 2 4 2 2 tau := rfl
+open HyperConnectionsWidth.Kernels in
+example (a b c d e : RegionName) (tau : ℚ) :
+    mhcWidthConnectionKernel.mirror a b c d e 1 1 1 0 tau = scalarKernel.mirror a b c d e tau := rfl
+open HyperConnectionsWidth.Kernels in
+example (a b c d e : RegionName) (tau : ℚ) :
+    mhcWidthConnectionKernel.mirror a b c d e 2 4 2 2 tau = matrixKernel.mirror a b c d e 2 4 2 2 tau := rfl
 
 -- Binary64 arithmetic for these small fixtures. An unused mandatory operation
 -- produces NaN so an unexpected dependency fails the output checks.

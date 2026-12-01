@@ -17,6 +17,7 @@
     "clear",
     "const",
     "copy",
+    "dynamic",
     "empty",
     "exp2",
     "fill",

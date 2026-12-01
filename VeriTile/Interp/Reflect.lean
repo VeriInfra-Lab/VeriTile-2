@@ -15,7 +15,8 @@ mirror (`VeriTile.Interp.Mirror`), and the argument of `Op.const` and
 `Op.constFloat` is rewritten over `ℚ`. A literal may be built from numerals,
 scientific literals, a cast of a rational, `-`, `+`, `*` and `/`.
 
-A match that selects the kernel from symbolic dimensions reports its blocking dispatch.
+When a match returning a kernel cannot reduce, reflection preserves its alternatives.
+The conversion proof splits on the same match as the source kernel.
 
 The command fails with
 
@@ -87,25 +88,6 @@ private partial def withMirrorParams (type : Expr) (xs args : Array Expr)
       withMirrorParams (body.instantiate1 arg) (xs.push x) (args.push arg) k
   | _ => k xs args type
 
-/-- Matchers in imported definitions have no declaration range of their own.
-Prefer a unique dispatch line and fall back to the enclosing declaration. -/
-private def dispatchLocation (matcher : Meta.MatcherApp) : MetaM String := do
-  let owner := matcher.matcherName.getPrefix
-  let names ← matcher.discrs.mapM fun d => return toString (← ppExpr d)
-  let head := "match " ++ String.intercalate ", " names.toList ++ " with"
-  let some ranges ← findDeclarationRanges? owner | return head
-  let some mod ← findModuleOf? owner | return head
-  let fallback := s!"{mod}:{ranges.range.pos.line}: {head}"
-  let roots := System.FilePath.mk "." :: (← getSrcSearchPath)
-  let some path ← Lean.SearchPath.findModuleWithExt roots "lean" mod | return fallback
-  let lines := (← IO.FS.readFile path).splitOn "\n" |>.toArray
-  let compact (s : String) := s.toList.filter (!·.isWhitespace)
-  let start := ranges.range.pos.line - 1
-  let hits := (lines.extract start ranges.range.endPos.line).toList.zipIdx.filter fun (s, _) =>
-    compact s == compact head
-  if let [(s, i)] := hits then return s!"{mod}:{start + i + 1}: {s.trimAscii}"
-  return fallback
-
 /-- `reflect_kernel k` adds the rational mirror `k.mirror` of the kernel `k` and the theorem
 `k.toReal_mirror : ∀ …, (k.mirror …).toReal = k …`. -/
 elab "reflect_kernel " k:ident : command => liftTermElabM do
@@ -126,17 +108,25 @@ elab "reflect_kernel " k:ident : command => liftTermElabM do
     let x := mkFVar (← mkFreshFVarId)
     literals.modify (·.push (x, ← toRat r r, r))
     return .done (mkApp e.appFn! x)
+  let dimensionDispatch ← IO.mkRef false
   -- The kernel as a term of AST constructors, with a variable in place of each literal.
   let body ← Core.transform (mkAppN (mkConst kName) args) (pre := fun e => do
     if let .letE _ _ v b _ := e then return .visit (b.instantiate1 v)
     let .const c _ := e.getAppFn | return .continue
     if let some m ← matchMatcherApp? e then
-      if (m.motive.beta m.discrs).isConstOf ``ComputeKernel &&
-          (← m.discrs.anyM fun d => do
-            unless d.hasFVar && !d.hasLooseBVars do return false
-            return (← inferType d).isConstOf ``Nat) then
+      if (m.motive.beta m.discrs).isConstOf ``ComputeKernel then
         if let .stuck _ ← reduceMatcher? e then
-          throwError "reflect_kernel: symbolic dimension dispatch at {← dispatchLocation m}"
+          dimensionDispatch.set true
+          return .continue
+    -- Expose the spine before descending into projection functions. Their argument
+    -- becomes a concrete source stage only after flatMap or prefix selection reduces.
+    if e.isApp && !e.hasLooseBVars && c != ``List.cons && c != ``List.nil &&
+        (c == ``List.flatMap || c == ``HAppend.hAppend || c == ``List.append ||
+          isAst (← getConstInfo c).type) then
+      let ty ← inferType e
+      if ty.isAppOfArity ``List 1 && ty.appArg!.isConstOf ``ComputeStmt then
+        let spine ← whnf e
+        if spine.isAppOf ``List.cons || spine.isAppOf ``List.nil then return .visit spine
     if e.isAppOfArity ``Op.const 1 || e.isAppOfArity ``Op.constFloat 2 then return ← literal e
     if (mirrorName? env c).isSome && c != ``Op.const && c != ``Op.constFloat then
       return .continue
@@ -165,6 +155,13 @@ elab "reflect_kernel " k:ident : command => liftTermElabM do
     proof ← mkCongr proof (← instantiateMVars h)
   let statement ← mkEq (← mkAppM ``QKernel.toReal #[mkAppN (mkConst mirrorName) xs])
     (mkAppN (mkConst kName) args)
+  if ← dimensionDispatch.get then
+    let some (_, reflected, _) := (← inferType proof).eq? | throwError "expected literal congruence"
+    let conversion ← mkEq (← mkAppM ``QKernel.toReal #[mkAppN (mkConst mirrorName) xs]) reflected
+    let splitProof ← Term.elabTermEnsuringType
+      (← `(by unfold $(mkIdent mirrorName):ident <;> split <;> rfl)) conversion
+    Term.synthesizeSyntheticMVarsNoPostponing
+    proof ← mkEqTrans (← instantiateMVars splitProof) proof
   addDecl <| .thmDecl {
     name := kName ++ `toReal_mirror, levelParams := [], type := ← mkForallFVars xs statement,
     value := ← mkLambdaFVars xs proof }

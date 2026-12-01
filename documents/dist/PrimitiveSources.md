@@ -154,7 +154,10 @@ archive/latest comparison, CU-MM atomicity condition and pinned S6.8 additions
 were read on 2026-11-13. Paths with prefix `TS9:` are in TileScale at
 `9ba8a605`; they, TS-INSTR, E-NV28 and E-CU6 were read on 2026-11-17. CU-PG,
 E-TS18 and E-TS19 were read on 2026-11-21, from the page as served that day
-and from new clones at the two TileScale commits.
+and from new clones at the two TileScale commits. TR-SEM, E-TR2 and E-TR3 were
+read on 2026-11-30 from the raw file at the `v3.5.1` commit; the `core.py`
+lines of E-TR3 and the TD-LEC lines of E-TD19 were read on 2026-12-01, the
+latter from a clone at `7908e4e`.
 
 | ID | Source |
 | --- | --- |
@@ -169,9 +172,10 @@ and from new clones at the two TileScale commits.
 | TD-TMA | `TD:python/triton_dist/language/tma/pipeline.py`, `TD:python/triton_dist/language/tma/tensormap.py` (docstrings) |
 | TD-SH | `TD:python/triton_dist/language/extra/libshmem_device.py` (names; seven docstrings) |
 | TD-SHC | `TD:python/triton_dist/language/extra/cuda/libnvshmem_device.py` (names and bound routine names only) |
-| TD-LEC | `TD:python/triton_dist/language/extra/cuda/language_extra.py` (names; two docstrings) |
+| TD-LEC | `TD:python/triton_dist/language/extra/cuda/language_extra.py` (names; two docstrings; and, admitted by the user's decision af of 2026-12-01 (Q2), the element assertion and return type of `atomic_add` at lines 768–772 and 797, E-TD19) |
 | TD-KCO | `TD:python/triton_dist/kernels/common_ops.py`, `TD:python/triton_dist/kernels/nvidia/common_ops.py` (names, bound routines and the atomic-support docstring at lines 155–157) |
-| TR-CORE | `TR:python/triton/language/core.py` (atomic docstrings, including `atomic_add`) |
+| TR-CORE | `TR:python/triton/language/core.py` (atomic docstrings, including `atomic_add`; and, admitted by the user's decision af of 2026-12-01 (Q1), the body of `atomic_add` at lines 2347–2352, E-TR3) |
+| TR-SEM | `TR:python/triton/language/semantic.py` (implementation, not documentation: `to_tensor` at lines 117–132, `atom_red_typechecking_impl` at lines 1311–1337, `atomic_add` at lines 1422–1429). Admitted for atomic add operands only: lines 1311–1337 and 1422–1429 by the user's decision of 2026-11-30 (#766), see E-TR2; lines 117–132 by the user's decision af of 2026-12-01 (Q1), see E-TR3 |
 | TR-API | `TR:docs/python-api/triton.language.rst`, which lists `atomic_add`; its page is generated from the docstring. Rendered for `main`: <https://triton-lang.org/main/python-api/generated/triton.language.atomic_add.html> |
 | TS-API | `TS:docs/distributed_api_reference.md` |
 | TS-COMM | `TS:tilelang/language/distributed/comm.py` (docstrings) |
@@ -316,6 +320,12 @@ The libcu++ pages are served under `unstable`; the unversioned path returned
   rank, signal=1, comm_scope="gpu")` if `val` equals the number of tiles of
   the rank minus one. Comment: "it means the current tile is the last one to
   be completed for this rank".
+- **E-TD19** (TD-LEC, implementation; admitted by the user (decision af, Q2),
+  2026-12-01, for these two facts only). `atomic_add` asserts
+  `ptr.dtype.is_ptr() and ptr.dtype.element_ty.is_int()`, "ptr must be a
+  pointer of int" ([lines 768–772](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L768-L772)), and its result has
+  `dtype=ptr.dtype.element_ty` ([line 797](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L797)). The rest of lines
+  754–799, including the instruction it emits, is not admitted.
 
 ### 4.2 NVSHMEM
 
@@ -685,6 +695,23 @@ are explicitly release-note evidence, not version-tagged API pages.
   text is the same at `v3.5.1`, at the commit `f797708` that
   Triton-distributed bundles, and on the rendered page for `main` (compared on
   2026-11-11).
+- **E-TR2** (TR-SEM, implementation; admitted by the user's decision of
+  2026-11-30, #766). `atomic_add` begins with
+  `ptr, val, mask = self.atom_red_typechecking_impl(ptr, val, mask, 'add')`
+  ([lines 1422–1423](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L1422-L1423)), and that function casts the operand
+  to the pointer's element type:
+  `val = self.cast(val, ptr.type.scalar.element_ty)`
+  ([line 1329](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L1329)). The add and its returned value then have the
+  element type. Section 1 does not admit implementation code; the user named
+  two exceptions, both only for the operand of atomic adds: this row, for its
+  line 1329 cast (#766), and E-TR3.
+- **E-TR3** (TR-CORE and TR-SEM, implementation; admitted by the user
+  (decision af, Q1), 2026-12-01). `atomic_add` first calls
+  `val = _semantic.to_tensor(val)` on its operand
+  (`core.py` [lines 2347–2352](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2347-L2352)), and `to_tensor` types a
+  Python `int` in `[-2**31, 2**31)` as `tl.int32` ([lines 117–132](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L117-L132)). The
+  front end reads a bare integer literal operand of an atomic add this way
+  (#766).
 
 ## 5. Tables
 
@@ -1182,8 +1209,8 @@ were open in the first form of this block; the user decided each on
 
 These entries and the separate translation-correctness entry N5′
 (`documented_atomic_update_lowering`, #43 and #608) are registered in
-`VeriTile/Dist/Assumptions.lean`. N5′ remains open.
-Discharged only by #82, the source-to-S3 bridge. Import
+`VeriTile/Dist/Assumptions.lean`. N5′ is narrowed by #82 (S3); see
+"Atomic updates (N5′)" below. Import
 `VeriTile.Dist.Meta.PrintTrustAssumptions` and run `#print_trust_assumptions T`
 to see the names and classes of the registered assumptions reached from
 the type and proof of theorem `T` through their Lean dependencies. An
@@ -1268,6 +1295,15 @@ and was not traced again. Lines are cited as `ID:line`:
 | Affected kernels | Triton-distributed, in the target sets: K11 `barrier_all_intra_node_atomic_cas_block`, `CO:162–163` (0 to 1 with `sys`, `release`, on a word of rank `thread_idx`) and `CO:166–167` (1 to 0 with `sys`, `acquire`, on a local word); K16 `_barrier_all_intra_node_non_atomic_once_block`, `CO:178–179` (`ld` with `sys`, `acquire`), which K15 runs twice (`CO:194`, `CO:196`). Tutorial 05 launches K11 (`T05:216`); tutorial 06 launches K11 or K15 through `barrier_all_on_stream` (`T06:344`, `CO:257–261`). Covered by the form but reached by no tutorial of the set: `RS:313–314`, `RS:322–323`, `RS:421–422`, `RS:428–429` (`ld` with `acquire`, empty body). Not covered, because the body repeats the load: the two grid-barrier callees, `CO:82–83` and `CO:131–132`. The eight tutorial files contain no `while` (text search). DeepEP version 1 port: none. Its three spin forms have a body: in `DD:452–458` and `DD:694–700` the `T.ld` is a statement of the body and the leaving branch stores to CTA-shared memory before `break`; in `DC:285–287` the body repeats the `T.ld` and the condition is the warp vote `T.warp_any`. Decision of 2026-11-21: these forms are not covered by A3 and are left to the per-agent continuation of the segment interface |
 | Beyond documentation | That replacing the schedule-dependent rounds of such a loop by one blocking event loses no behaviour: the documentation describes each call and never the loop |
 | Event interface | (a) `Event.wait (.word p) cmp n mode`, with `cmp` the comparison under which the loop leaves. (b) No single constructor: the signed interface has no event that blocks and writes. Decision of 2026-11-21: the form is mapped to `Event.wait (.word p) .eq c mode` and a `set` write of `d` to the same word (`Event.bump` with `set`), and the map of S2.6 and the step relation of S4.1 fire the two as one step. No constructor is added |
+
+**row 29, reading CAS-split (user decision aa A2, 2026-11-30).**
+The wait uses `acquire` for a source order of `acquire` or `acq_rel`,
+and `relaxed` otherwise. The successful set uses `release` for a
+source order of `release` or `acq_rel`, and `relaxed` otherwise.
+Both halves retain the source scope and the pair fires in one step.
+The K11 send uses a system-scope relaxed wait and release set.
+The receive uses a system-scope acquire wait and relaxed set.
+See [the decision on #698](https://github.com/VeriInfra-Lab/VeriTile-2/issues/698#issuecomment-7284605695).
 
 ### A4 `sync_threads_group_barrier`
 
@@ -1420,6 +1456,122 @@ and read the stale peer shard. Rank one's first copy then conflicts with the
 read. `Whole.copy_wait_matters` checks all 32 steps and the original launch's
 race freedom on the same inputs. [Copy-wait schedule](../../tests/lean/dist/Tutorial05NoAcquire.lean)
 
+### B3(b) `same_rank_current_stream_order`
+
+Semantic-source entry #729, approved verbatim in the
+[decision on the draft](https://github.com/VeriInfra-Lab/VeriTile-2/issues/729#issuecomment-7249096504).
+A12 above remains unchanged; its two existing T05 handoffs are the first
+two uses of this generalization.
+
+> For any rank r, any actual CUDA stream s of that rank, and any two distinct actions A and B issued by that rank in a source invocation, same-rank current-stream order means that if B starts, A's stream-ordered local work has already completed; the event model may enforce this order in the following cases only: A and B are submitted in that order to the same actual stream s; or A is submitted to s and B is a local host consumer executing after a successful explicit host synchronization independently established to cover the submitted prefix of s containing A. The use must identify the source site, both actions, the issuing rank and the stream, and establish the corresponding ordering condition. Mere host submission or return, equal rank alone, or two calls to a current-stream accessor without establishing the same actual stream do not suffice.
+>
+> Represent the admitted local completion-to-start handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells, with matching GPU-scope release increments and acquire waits at the specified completion and start boundaries. When completion requires several local participants, the release increments follow the required participants' completion and the wait uses their checked count. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The source operation's own contract determines what its completion means; the premise does not assert eventual completion, progress, a stronger memory-operation contract, or remote transfer completion by itself.
+>
+> It orders nothing between ranks. The two endpoints and their private bookkeeping belong to the same issuing rank r, including when an action accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) are excluded. No cross-stream edge, including the incoming edge of an explicit wait on another stream, is supplied by this assumption; any such edge requires its own independently justified semantics.
+
+| Field | Value |
+| --- | --- |
+| Source or rationale | B3(b), [#729 draft](https://github.com/VeriInfra-Lab/VeriTile-2/issues/729#issuecomment-7249066274); [CUDA stream ordering](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html#cuda-stream-ordering). |
+| Affected kernels | K1, K10, K11, K12; Triton-distributed tutorials 01, 05, 06, 07, 08; D1 `all_to_all_single_2d_kernel`, D1 `cp_from_recv_buf`, D6 `kernel_consumer_m_parallel_scatter_group_gemm`. |
+| Event interface | [CurrentStreamOrder](../../VeriTile/Dist/CurrentStreamOrder.lean): actual stream identity, distinct dynamic actions and submission order or a covering successful host-synchronization witness with a named device/stream, submission, call, matching return and consumer positions. One private per-handoff word and a distinct same-rank completion roster; one GPU release add per required participant, GPU acquire ge wait for the roster length. |
+| Beyond documentation | A named conditional semantic-source premise, `u.Admitted ∧ ordered u`, with opaque `ordered : Use → Prop`. As for A12, it guards [the source marker insertion plan](../../VeriTile/Dist/CurrentStreamOrder/Source.lean), not arbitrary completion/start predicates. The source interpreter establishes the actual host history, completion/start cuts, complete disjoint footprint and roster; this is not an independent collective/remote-memory rule or a full translation-correctness theorem. |
+
+#### Uses of the general entry
+
+Source links are to the pinned Triton-distributed revision
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`. Each row is one
+handoff site in the indicated selected source path. Rank `r` is the
+rank executing/submitting both actions, **not** the owner of a peer pointer.
+The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)
+are parametric in this rank, actual stream tokens and submission positions
+(and in the host case, the independently established synchronization
+coverage). For T05 the endpoint agents are the existing copy-engine, K11
+lane and K10 tile agents; for the other sites the rank-level endpoints
+identify the source issuers, not a claim that each whole launch is one
+physical completion participant. A concrete translation supplies the
+actual required local agent roster.
+
+| Source | Ordered actions and site | Issuing rank | Actual stream | Qualification | Lean check |
+| --- | --- | --- | --- | --- | --- |
+| T05 | [T05:180–205 → 216](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L180-L216); local copy loop → K11 entry | `r` (issuer) | `stream` (207) | A12; copy-engine proxy → K11 lane | `t05CopyToK11_checked` |
+| T05 | [K11 final CTA wait](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L168); [T05:216 → 219](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L216-L219); K11 completion → K10 tile entry | `r` (issuer) | `stream`; [K10 context](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L136-L141) | A12; every required K11 lane contributes to the checked count | `t05K11ToK10_checked` |
+| T06 | [T06:333–338 → 344](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L333-L344); intra-node scatter → barrier | `r` (issuer) | `stream` | Selected scatter path; barrier semantics independent | `t06ScatterToBarrier_checked` |
+| T06 | [T06:349–354 → 366–374](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L347-L374); ring reduction → K12 put | `r` (issuer) | `reduction_stream` | Nonlocal-slice branch; not remote delivery | `t06ReduceToPut_checked` |
+| T06 | [T06:349–354 → 359–363](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L347-L363); ring reduction → local copy | `r` (issuer) | `reduction_stream` | Local-slice alternative; no peer handoff | `t06ReduceToLocalCopy_checked` |
+| T06 | [T06:398 → 405–406](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L398-L406); local world-barrier completion → final ring reduction | `r` (issuer) | `stream` | World barrier has independent semantics | `t06BarrierToFinalReduce_checked` |
+| T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
+| T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
+| T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
+| T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r’s synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
+| T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
+| D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
+| D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
+| D6 | [AG:123 → 124](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L123-L124); full-mesh pull copy → signal | `r` (issuer) | `stream` | Selected full-mesh pull helper; host writer | `d6FullMeshPull_checked` |
+| D6 | [AG:155 → 156](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L155-L156); 1D ring copy → signal | `r` (issuer) | `stream` | Selected ring-push helper; host writer | `d6RingPush1D_checked` |
+| D6 | [AG:198 → 199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L198-L199); NUMA ring copy → signal | `r` (issuer) | `stream` | Selected NUMA ring helper; host writer | `d6RingPushNUMA_checked` |
+| D6 | [AG:290 → 291](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L290-L291); intra-node forwarding copy → signal | `r` (issuer) | `intranode_stream` | Selected inter-node ring helper; host writer | `d6RingPushInterNode_checked` |
+| D6 | [AG:423–430 → 431](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L423-L431); full-mesh local segment copy → signal | `r` (issuer) | `intranode_ag_stream` | Selected inter-node full-mesh helper; host writer | `d6FullMeshInterNodeLocal_checked` |
+| D6 | [AG:441–448 → 449](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L441-L449); full-mesh received segment forwarding copy → signal | `r` (issuer) | `intranode_ag_stream` | Selected inter-node full-mesh helper; host writer | `d6FullMeshInterNodeForward_checked` |
+
+T06's incoming joins at lines 346, 376, 390 and 424 are cross-stream;
+B3(b) supplies none of them. See [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)
+for the context-construction failure and separate open translation obligations.
+The T07 host writers require the independently reviewed repaired signal path
+(W2/I6, §10 item 2); the original host call/import does not itself establish
+a matching atomic peer signal. D6's selected helpers are reached by
+[the actual dispatcher](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L424-L448); the separate
+[host setup helper at 320–327](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L320-L327) is not the active
+Triton setup at 428 and is not counted as an active row. D6 host-writer
+admission also requires the actual enqueue condition. Incoming cross-stream
+waits, inter-rank visibility, signal modes, and collective completion remain
+independent. T08's return at 426 and queued `current_stream.wait_stream(rs_stream)`
+at 424 are not blocking host synchronizations, and the GEMM and reduce-scatter
+streams are not identified by this entry.
+
+**T08 host-wait coverage.** In the pinned ordinary invocation,
+[`initialize_distributed`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L469-L473) sets the current CUDA device to
+[`LOCAL_RANK`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L339-L346).
+[`rs_stream = torch.cuda.Stream(priority=-1)`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L493-L497)
+uses that device (the default device argument selects the current device,
+per [PyTorch 2.9 `Stream`](https://docs.pytorch.org/docs/2.9/generated/torch.cuda.Stream.html)).
+The stream is stored in the context and [retrieved for the producer](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L367-L371).
+The selected reduce-scatter submission at 422–423 precedes the host
+synchronization at 515; the actual consumer is the assertion at 519–522.
+With the rank's device still selected at that call,
+[`torch.cuda.synchronize(device=None)`, PyTorch 2.9](https://docs.pytorch.org/docs/2.9/generated/torch.cuda.synchronize.html)
+blocks until work in all streams on the current device completes.
+Thus on successful return it covers the earlier submitted prefix of
+`rs_stream` on that same device. The Lean T08 witness fixes the
+device target and site 515: it checks the identified stream/action
+submission **before** the call, the matching successful return **before**
+the identified consumer, and the target rank. The concrete source
+interpreter must establish that the recorded host occurrences are those
+of the actual invocation; a device change, an unrelated host return or
+merely enqueueing the join at 424 cannot be used as that witness.
+The preceding collective has its own independent contract.
+
+All named row checks instantiate the same `checked` theorem: it proves
+positive eligibility, matching local `SyncEdge` and the actual
+`CountingEdge.hb` at supplied history positions, plus the impossibility of
+a cross-rank bookkeeping pair. A separate guarded `SourceHandoff`
+selects the actual release/wait plan (one release per required participant
+and a wait for their roster length); `sourceCompletion` consumes this
+guard and the supplied history cuts to prove modeled completion-to-start
+HB. The guard does not establish eligibility by itself and cannot be
+instantiated with unrelated True/False predicates. The model-level
+HB proof uses the actual release/acquire cuts and add-only history;
+it does not derive the initial zero, complete roster, exact count or
+full footprint from the pinned source. Those are source-translation
+obligations, which the witness records but these checks do not verify
+against the source. Negative tests reject different ranks, distinct actual
+streams, reversed submissions, identical action identity, non-synchronizing
+host returns/queued stream joins, post-call submissions, incorrect
+synchronization target, failed or mismatched returns, consumers before
+return, unrelated actions, aliased words and invalid participants.
+Separate positive controls exercise both actual-device and actual-stream
+host synchronization. No whole-kernel translation, DRF, remote completion
+or termination result is claimed for the new rows.
+
 ### Atomic updates (N5′)
 
 The translation-correctness entry `documented_atomic_update_lowering` (#43,
@@ -1427,18 +1579,20 @@ The translation-correctness entry `documented_atomic_update_lowering` (#43,
 S3 emission. The inventory below is of the actual front ends at main
 `c2c38502e` (after the merge of #81). `LanguageExtra.Call.lower` retains the
 evaluated operands in an `AccessPlan`; `AccessPlan.observe` projects the
-access kind, the optional new value and the optional observed return. The
-only direct constructors of `Event.access .update` under
-`VeriTile/Dist/Frontend/` are the add branch and the successful
-compare-exchange branch in `LanguageExtra.lean:89–98`.
+access kind, the optional new value and the optional observed return. Under
+`VeriTile/Dist/Frontend/`, `Event.access .update` is built by the add branch
+and the successful compare-exchange branch in `LanguageExtra.lean:89–98` (S2)
+and by `SiteEvent.event` of `.atomic` in `Segments.lean` (S3, #696). The only
+constructor of an `AccessValue.update` payload is `AtomicOp.toValue` in
+`VeriTile/Staging/Dist/TritonDistProgram.lean`.
 
 | Source operation | Current lowering and value/return behaviour | Pinned source and admitted reading |
 | --- | --- | --- |
-| Base `tl.atomic_add` | [`expandAtomicAdd`](../../VeriTile/Triton/DSL/Expansion/Memory.lean#L495) lowers a statement to `Stmt.atomicAdd` (via `ComputeStmt.atomicAdd` in typed source). No base-frontend distributed `AccessPlan` producer; projection to S3 is #82. | TR-CORE, Triton `v3.5.1`, [atomic_add, lines 2344–2352](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2344-L2352) and the [shared docstring](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2292-L2318) (E-TR1); atomic add returning the old value is documented. |
-| Base `tl.atomic_xchg` | [`expandAtomicRMWCore`](../../VeriTile/Triton/DSL/Expansion/Main.lean#L2771) with `RMWOp.xchg`: lowered to `Stmt.atomicRMW`, in the discarded-return statement and `old := ...` / `old = ...` binding forms. No base-frontend distributed `AccessPlan` producer; projection to S3 is #82. | TR-CORE, Triton `v3.5.1`, [atomic_xchg, lines 2333–2341](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2333-L2341) and the shared docstring above: atomic exchange returning the old value. |
-| Base `tl.atomic_cas` | `expandAtomicRMWCore` with `RMWOp.cas`: lowered to `Stmt.atomicRMW` with expected and replacement operands, in the discarded-return statement and `old := ...` / `old = ...` binding forms. No base-frontend distributed `AccessPlan` producer; projection to S3 is #82. | TR-CORE, Triton `v3.5.1`, [atomic_cas, lines 2322–2330](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2322-L2330) and the shared docstring above: atomic compare-and-swap returning the old value. |
-| `atomic_add` (`language_extra`) | [`LanguageExtra.quoteAdd` (225–230) and `AccessPlan.observe` (89–98)](../../VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean): per evaluated lane, RMW of the old cell with the evaluated operand using addition at the source dtype; return the observed old value, whether bound or discarded. | TD-API, TD-LEC at `7908e4e` (E-TD8, E-TD14); D5 and A1(a,b). The documentation does not state the returned value; that reading is A1(b). |
-| Scoped `tl.atomic_add`, with or without mask | The same add-plan constructor, with the accepted source scope/order and only mask-true lanes. The return for each active lane is its own old value. Inactive lanes evaluate neither address nor operand. | TR-CORE at Triton `v3.5.1` (E-TR1), TD-T08 (E-TD18); A1(d) for the scope/order vocabulary. |
+| Base `tl.atomic_add` | [`expandAtomicAdd`](../../VeriTile/Triton/DSL/Expansion/Memory.lean#L495) lowers a statement to `Stmt.atomicAdd` (via `ComputeStmt.atomicAdd` in typed source). On the composed path and through `Body.ofKernel`, `cutStmts` cuts it out of its segment and `atomicLanes` emits one `SiteEvent.atomic` per active lane at acq_rel/gpu (#696). The add is at the statement's one dtype, as in upstream `stepStmt` (Q11 (a)); the element cast of #766 is not applied here. | TR-CORE, Triton `v3.5.1`, [atomic_add, lines 2344–2352](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2344-L2352) and the [shared docstring](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2292-L2318) (E-TR1); atomic add returning the old value is documented. |
+| Base `tl.atomic_xchg` | [`expandAtomicRMWCore`](../../VeriTile/Triton/DSL/Expansion/Main.lean#L2771) with `RMWOp.xchg`: lowered to `Stmt.atomicRMW`, in the discarded-return statement and `old := ...` / `old = ...` binding forms. The composed elaborator rejects it on the distributed path (Q4 (a) of #696); `Body.ofKernel` keeps it as code, where the projection fails. | TR-CORE, Triton `v3.5.1`, [atomic_xchg, lines 2333–2341](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2333-L2341) and the shared docstring above: atomic exchange returning the old value. |
+| Base `tl.atomic_cas` | `expandAtomicRMWCore` with `RMWOp.cas`: lowered to `Stmt.atomicRMW` with expected and replacement operands, in the discarded-return statement and `old := ...` / `old = ...` binding forms. The composed elaborator rejects it on the distributed path at any depth (Q4 (a) of #696). | TR-CORE, Triton `v3.5.1`, [atomic_cas, lines 2322–2330](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2322-L2330) and the shared docstring above: atomic compare-and-swap returning the old value. |
+| `atomic_add` (`language_extra`) | [`LanguageExtra.quoteAdd` (225–230) and `AccessPlan.observe` (89–98)](../../VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean): per evaluated lane, RMW of the old cell with the evaluated operand; return the observed old value, whether bound or discarded. At S3 the add is at the pointer's element dtype, with the operand cast to it (`AtomicOp.atElement`, #766), and requires an integer pointer element (`nat` or `int`); non-integer elements such as `real` have no projection (#793). | TD-API, TD-LEC at `7908e4e` (E-TD8, E-TD14); D5 and A1(a,b). The documentation does not state the returned value; that reading is A1(b). E-TD19: the pointer's element is an integer and the result has the element type. That the operand is added at the element type is an inference from E-TD19 and from E-TR2 for `tl.atomic_add`; no admitted line states it for `atomic_add`. |
+| Scoped `tl.atomic_add`, with or without mask | The same add-plan constructor, with the accepted source scope/order and only mask-true lanes. The return for each active lane is its own old value. Inactive lanes evaluate neither address nor operand. In a binding, an inactive lane returns `LaunchArgs.inactive` at its site and lane, a launch parameter like the order parameter (#766); with no lane active the binding has no projection yet. At S3 the add is at the pointer's element dtype (#766). | TR-CORE at Triton `v3.5.1` (E-TR1, E-TR2), TD-T08 (E-TD18); A1(d) for the scope/order vocabulary. |
 | `atomic_cas` (`language_extra`) | [`LanguageExtra.quoteExpr` (253–284), `Call.lower` (134–168), `AccessPlan.observe` (89–98)](../../VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean): if old equals expected, one update writes the replacement and returns old; otherwise one load returns old and does not write. The empty CAS spin is separately a grouped wait and successful set, not a function-valued RMW plan. | TD-API at `7908e4e` (E-TD8), D5 and A1(b); A3 for the accepted empty spin. The strong compare-exchange and return interpretation is an admitted reading, not a documented return guarantee. |
 | `dl.notify`, `sig_op="add"` or `"set"` | [`DL.notify` (59–64), `DL.Call.lower` (106–126)](../../VeriTile/Dist/Frontend/TritonDist/DL.lean): pattern-b `Event.bump` on the remote word, with `SignalOp.add` or `SignalOp.set` and the release mode selected by the accepted scope. ADD computes `old + amount`; SET writes `amount`. Neither is an `AccessPlan` nor a function-valued S3 payload. | TD-PRIM and TD-API at `7908e4e` (E-TD2, E-TD3); A2 is the named atomicity, scope, ordering and value assumption, not a documented guarantee. |
 | `libshmem_device.signal_op`, `NVSHMEM_SIGNAL_ADD` or `NVSHMEM_SIGNAL_SET` | [`Shmem.signalOpTerm` (167–172), `Shmem.Call.lower` (134–154)](../../VeriTile/Dist/Frontend/TritonDist/Shmem.lean): pattern-b signal bump with shmem release mode. ADD computes `old + amount`; SET replaces the word. | NVSHMEM 3.6.5 NV-SIG (E-NV10, E-NV12), TD-SH and TD-SHC at `7908e4e`. |
@@ -1467,19 +1621,53 @@ The TileLang DSL's
 S2 atomic event or S3 memory payload; its current core lowerer does not
 provide an atomic event bridge.
 
+**Element dtype (#766).** For `language_extra` `atomic_add` and
+scoped `tl.atomic_add`, the S3 add is at the pointer's element dtype: the
+composed elaborator records that dtype at each atomic add site, and
+`castAddend` casts the operand to it before `AtomicOp.ofCell` builds the
+operation (E-TR2). A bare integer literal operand is `int` first, as
+`to_tensor` types it (E-TR3). The casts are those of `evalOp`; a float operand
+of an integer element has no cast and the atomic has no projection, as
+`evalOp` has none for `floatToInt`/`floatToNat`. A negative `int` operand of a
+`nat` element has no projection either, rather than `castIntToNat`'s clamp to
+0 (#791). For `language_extra` `atomic_add`, non-integer pointer elements (such as `real` and float dtypes) have no projection, matching E-TD19's integer-element assertion (#793); scoped `tl.atomic_add` still casts to float and `real` elements. This **deviates** from
+upstream `Stmt.atomicAdd`, which adds at the operand's dtype. The two agree
+when the operand already has the element dtype:
+`AtomicOp.atElement_self` proves that the operation is then `AtomicOp.ofCell`
+of the operand, the add at the operand's dtype whose `apply` is one lane of
+upstream `stepStmt` (`AtomicOp.apply_add`). Base `tl.atomic_add` is
+unchanged. In [`TritonDistAtomicBridge.lean`](../../tests/lean/dist/TritonDistAtomicBridge.lean)
+the literal spelling of T08 writes a `nat` cell, and K19's second CTA
+projects on it (`k19SecondCta`).
+
 The [source-to-S2 regressions](../../tests/lean/dist/AtomicUpdateBoundary.lean)
 quantify over the evaluator-supplied old values, operands and addition;
 they check active and inactive lanes, both CAS outcomes, the separate
 load/store path and the counter mappings. They validate the executable
 translation under the readings above, not the arithmetic implementation or
-hardware behaviour of the pinned primitives. As the coordinator clarified
-on #608 (2026-11-27), there are still **zero** producers of
-`AccessValue.update` or `Emission` in the public front ends. The signed type
-remains in [`SegmentSpec.lean`](../../VeriTile/Staging/Dist/SegmentSpec.lean);
-the source-to-S3 bridge and its corresponding regression belong to #82.
-N5′ remains an open translation-correctness assumption.
-Discharged only by #82, the source-to-S3 bridge. No S3 payload is
-constructed by these tests.
+hardware behaviour of the pinned primitives, and they construct no S3
+payload. The signed type remains in
+[`SegmentSpec.lean`](../../VeriTile/Staging/Dist/SegmentSpec.lean). Since
+#696 (PR #754) the S3 bridge
+[`TritonDistProgram.lean`](../../VeriTile/Staging/Dist/TritonDistProgram.lean)
+produces `AccessValue.update` payloads, only through `AtomicOp.toValue`;
+`agentProgram_update_documented` and `projectFlat_update_documented` prove
+this for every emission, and `TritonDistAtomicBridge.lean` holds the per-form
+regressions. N5′ is narrowed by #82 (S3) to its registry sentence:
+
+> S3.1 N5′, narrowed by #82 (S3: #696, PR #754). The front end proves that
+> every `AccessValue.update` payload is `AtomicOp.toValue op` with `op` in the
+> closed `AtomicOp` table, and that `AtomicOp.apply` agrees with the upstream
+> `stepStmt` atomic add on one lane. What remains trusted is a reading of the
+> pinned sources: (1) the `AtomicOp` table and `AtomicOp.apply` match the
+> pinned documentation of each source atomic they model (TR-CORE `v3.5.1`
+> E-TR1 for `tl.atomic_add`, whose operand is first cast to the pointer's
+> element type as `semantic.py` line 1329 casts it, E-TR2; TD-API/TD-LEC at
+> `7908e4e` for `language_extra` `atomic_add`, with the old-value return under
+> A1(b)); and (2) the front end attaches the `SiteEvent.atomic` tag only to
+> those documented atomic forms, which holds by construction and per-form
+> regression tests, not by a theorem. A plain load, computation and store
+> never becomes one atomic event.
 
 ### A13 `triton_cta_single_barrier_participant`
 

@@ -41,12 +41,22 @@ filled in after the freeze.
 Re-signing a statement whose definitions changed with it needs both flags in
 one run: each alone refuses while the other table still differs.
 
+The fingerprints are read from the .olean files that `lake build` leaves.
+Lake trusts its .trace record, so an interrupted or concurrent build can
+leave an .olean of other source text that Lake still takes as current (#798).
+The check therefore fails unless the .olean of every imported project module
+(the statement modules and everything they import from this repository) is
+the output its trace records and did not change while it was read, and the
+statement modules are still up to date, which Lake decides over all their
+imports.
+
 Neither flag can change a row recorded on the main branch unnoticed:
 check_frozen_base.py rejects a deleted or changed row unless the coordinator's
 sign-off names it in VERITILE_FROZEN_OVERRIDE.
 """
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -194,6 +204,16 @@ elab "#frozenStatements " "[" names:str,* "]" : command => do
   for constant in all.toList do
     let some info := env.find? constant | continue
     liftIO <| IO.println s!"D\t{constant}\t{(frozenEntry info).1}"
+
+/-- The .olean of every imported project module with Lake's hash of it, to compare with the output
+its trace records. The hash restates `Lake.Hash.ofByteArray` of the v4.29.0 toolchain:
+`mix nil (hash bytes)` with `Hash.nil = 1723`; recheck it when the toolchain changes. -/
+elab "#frozenOutputHashes" : command => do
+  for m in (← getEnv).header.moduleNames do
+    if #[`VeriTile, `bench, `tests].contains m.getRoot then
+      let path ← liftIO <| findOLean m
+      let bytes ← liftIO <| IO.FS.readBinFile path
+      liftIO <| IO.println s!"H\t{m}\t{path}\t{mixHash 1723 (hash bytes)}"
 '''
 
 
@@ -222,15 +242,17 @@ def elaborate(rows):
     modules = sorted({row[1] for row in rows})
     if subprocess.run(['lake', 'build', *modules], cwd=ROOT).returncode:
         raise ValueError('modules holding frozen statements do not build')
+    before = {olean.resolve(): identity(olean) for olean in (ROOT / '.lake/build/lib/lean').rglob('*.olean')}
     program = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
     program += '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
+    program += '#frozenOutputHashes\n'
     with tempfile.TemporaryDirectory(prefix='veritile-frozen-') as temp:
         path = Path(temp) / 'Frozen.lean'
         path.write_text(program)
         checked = subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
     if checked.returncode:
         raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
-    statements, definitions, users = {}, {}, {}
+    statements, definitions, users, hashes = {}, {}, {}, {}
     for line in checked.stdout.splitlines():
         tag, name, text = line.split('\t', 2)
         if tag == 'S':
@@ -238,9 +260,31 @@ def elaborate(rows):
             statements[name] = owner, hashlib.sha256(serialized.encode()).hexdigest()
         elif tag == 'D':
             definitions[name] = hashlib.sha256(text.encode()).hexdigest()
+        elif tag == 'H':
+            olean, digest = text.split('\t')
+            hashes[name] = Path(olean).resolve(), f'{int(digest):016x}.olean'
         else:
             users.setdefault(text, []).append(name)
+    # The fingerprints are only as good as the .olean files they were read from (#798).
+    if not set(modules) <= set(hashes):
+        raise ValueError('the fingerprint program did not hash ' + ', '.join(sorted(set(modules) - set(hashes))))
+    for module, (olean, digest) in sorted(hashes.items()):
+        trace = olean.with_suffix('.trace')
+        if digest not in (json.loads(trace.read_text()).get('outputs', {}).get('o') or []):
+            raise ValueError(f'{module}: its .olean is not the build output that Lake recorded for it; '
+                             f'delete {trace} and run again')
+        if identity(olean) != before.get(olean):
+            raise ValueError(f'{module}: its .olean changed while the check read it; run it again')
+    # Lake checks the imports of the statement modules too, so this covers every module hashed above.
+    if subprocess.run(['lake', 'build', '--no-build', *modules], cwd=ROOT, capture_output=True).returncode:
+        raise ValueError('modules holding frozen statements changed during the check; run it again')
     return statements, definitions, users
+
+
+def identity(olean):
+    """The file behind an .olean path: replacing or rewriting it changes this."""
+    status = olean.stat()
+    return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_size
 
 
 def main():
