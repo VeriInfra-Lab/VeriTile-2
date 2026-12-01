@@ -12,7 +12,7 @@ The [pinned nanoGPT call](https://github.com/karpathy/nanoGPT/blob/3adf61e154c3f
 uses population variance and ε = 1/100000. [Kernels.lean](Kernels.lean) contains
 the three native Triton bodies. The source checker compares them to the actual
 Python functions, including the bias branches, the masks, the 64-bit indices
-and the parameter-gradient loop. The LayerNorm real-semantics results refer
+and the parameter-gradient loop. The runtime row count uses the integer ABI selected by Triton for the host value. The LayerNorm real-semantics results refer
 to the dtype-erased projections of those bodies.
 
 [RowKernels.lean](RowKernels.lean) proves the forward output, both saved
@@ -20,7 +20,9 @@ statistics and the input gradient. The forward pads to a power-of-two block
 and masks values again after centering. The proof covers all logical widths
 that fit in the block, including 768 features in 1024 lanes, and both choices
 of bias. The dx proof consumes the two saved statistics from its input memory.
-The mathematical derivative and parameter sums are in
+[AffineKernel.lean](AffineKernel.lean) proves execution of the quoted parameter-gradient
+kernel, including masked rows in the last chunk, both output stores, and preservation of
+the old bias buffer when bias is disabled. The mathematical derivative and parameter sums are in
 [Backward.lean](Backward.lean) and [Reductions.lean](Reductions.lean).
 
 [Spec.lean](../Spec.lean) also exposes the imported regional FusedLayerNorm

@@ -138,7 +138,7 @@
       "scalars": [
         [
           "rows",
-          "i32"
+          "integer"
         ]
       ],
       "constexpr": [

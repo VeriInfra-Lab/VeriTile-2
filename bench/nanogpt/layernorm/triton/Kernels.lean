@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.DSL.CallSignature
 
 /-! Exact source quotations for the three active FP32 LayerNorm entry points.
@@ -58,7 +59,7 @@ def _backward_x (DY X W Mean Rstd DX : RegionName) (N BLOCK : Nat) : ComputeKern
 
 def _backward_affineSignature : CallSignature where
   pointers := [("DY", .fp32), ("X", .fp32), ("Mean", .fp32), ("Rstd", .fp32), ("DW", .fp32), ("DB", .fp32)]
-  scalars := [("rows", .i32)]
+  scalars := [("rows", .integer)]
   constexpr := ["N", "TILE", "CHUNKS", "HAS_BIAS"]
   readPorts := ["DY", "X", "Mean", "Rstd"]
   writePorts := ["DW", "DB"]
