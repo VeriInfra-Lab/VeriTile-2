@@ -155,7 +155,9 @@ were read on 2026-11-13. Paths with prefix `TS9:` are in TileScale at
 `9ba8a605`; they, TS-INSTR, E-NV28 and E-CU6 were read on 2026-11-17. CU-PG,
 E-TS18 and E-TS19 were read on 2026-11-21, from the page as served that day
 and from new clones at the two TileScale commits. TR-SEM, E-TR2 and E-TR3 were
-read on 2026-11-30 from the raw file at the `v3.5.1` commit.
+read on 2026-11-30 from the raw file at the `v3.5.1` commit; the `core.py`
+lines of E-TR3 and the TD-LEC lines of E-TD19 were read on 2026-12-01, the
+latter from a clone at `7908e4e`.
 
 | ID | Source |
 | --- | --- |
@@ -170,10 +172,10 @@ read on 2026-11-30 from the raw file at the `v3.5.1` commit.
 | TD-TMA | `TD:python/triton_dist/language/tma/pipeline.py`, `TD:python/triton_dist/language/tma/tensormap.py` (docstrings) |
 | TD-SH | `TD:python/triton_dist/language/extra/libshmem_device.py` (names; seven docstrings) |
 | TD-SHC | `TD:python/triton_dist/language/extra/cuda/libnvshmem_device.py` (names and bound routine names only) |
-| TD-LEC | `TD:python/triton_dist/language/extra/cuda/language_extra.py` (names; two docstrings) |
+| TD-LEC | `TD:python/triton_dist/language/extra/cuda/language_extra.py` (names; two docstrings; and, admitted by the user's decision af of 2026-12-01 (Q2), the element assertion and return type of `atomic_add` at lines 768–772 and 797, E-TD19) |
 | TD-KCO | `TD:python/triton_dist/kernels/common_ops.py`, `TD:python/triton_dist/kernels/nvidia/common_ops.py` (names, bound routines and the atomic-support docstring at lines 155–157) |
-| TR-CORE | `TR:python/triton/language/core.py` (atomic docstrings, including `atomic_add`) |
-| TR-SEM | `TR:python/triton/language/semantic.py` (implementation, not documentation: `to_tensor` at lines 117–132, `atom_red_typechecking_impl` at lines 1311–1337, `atomic_add` at lines 1422–1429). Lines 1311–1337 and 1422–1429 are admitted for the element dtype of atomic adds only, by the user's decision of 2026-11-30 (#766); see E-TR2. Lines 117–132 (E-TR3) are pending user decision (decision file af) |
+| TR-CORE | `TR:python/triton/language/core.py` (atomic docstrings, including `atomic_add`; and, admitted by the user's decision af of 2026-12-01 (Q1), the body of `atomic_add` at lines 2347–2352, E-TR3) |
+| TR-SEM | `TR:python/triton/language/semantic.py` (implementation, not documentation: `to_tensor` at lines 117–132, `atom_red_typechecking_impl` at lines 1311–1337, `atomic_add` at lines 1422–1429). Admitted for atomic add operands only: lines 1311–1337 and 1422–1429 by the user's decision of 2026-11-30 (#766), see E-TR2; lines 117–132 by the user's decision af of 2026-12-01 (Q1), see E-TR3 |
 | TR-API | `TR:docs/python-api/triton.language.rst`, which lists `atomic_add`; its page is generated from the docstring. Rendered for `main`: <https://triton-lang.org/main/python-api/generated/triton.language.atomic_add.html> |
 | TS-API | `TS:docs/distributed_api_reference.md` |
 | TS-COMM | `TS:tilelang/language/distributed/comm.py` (docstrings) |
@@ -318,6 +320,12 @@ The libcu++ pages are served under `unstable`; the unversioned path returned
   rank, signal=1, comm_scope="gpu")` if `val` equals the number of tiles of
   the rank minus one. Comment: "it means the current tile is the last one to
   be completed for this rank".
+- **E-TD19** (TD-LEC, implementation; admitted by the user (decision af, Q2),
+  2026-12-01, for these two facts only). `atomic_add` asserts
+  `ptr.dtype.is_ptr() and ptr.dtype.element_ty.is_int()`, "ptr must be a
+  pointer of int" ([lines 768–772](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L768-L772)), and its result has
+  `dtype=ptr.dtype.element_ty` ([line 797](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L797)). The rest of lines
+  754–799, including the instruction it emits, is not admitted.
 
 ### 4.2 NVSHMEM
 
@@ -694,16 +702,16 @@ are explicitly release-note evidence, not version-tagged API pages.
   to the pointer's element type:
   `val = self.cast(val, ptr.type.scalar.element_ty)`
   ([line 1329](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L1329)). The add and its returned value then have the
-  element type. Section 1 does not admit implementation code; the user
-  admitted this row as an exception, only for the operand dtype of atomic adds
-  (#766). E-TR3 is a further exception that is pending user decision.
-- **E-TR3** (TR-SEM, implementation; **pending user decision**, decision
-  file af). `to_tensor` types a Python `int` in
-  `[-2**31, 2**31)` as `tl.int32` ([lines 117–132](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L117-L132)). The
+  element type. Section 1 does not admit implementation code; the user named
+  two exceptions, both only for the operand of atomic adds: this row, for its
+  line 1329 cast (#766), and E-TR3.
+- **E-TR3** (TR-CORE and TR-SEM, implementation; admitted by the user
+  (decision af, Q1), 2026-12-01). `atomic_add` first calls
+  `val = _semantic.to_tensor(val)` on its operand
+  (`core.py` [lines 2347–2352](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2347-L2352)), and `to_tensor` types a
+  Python `int` in `[-2**31, 2**31)` as `tl.int32` ([lines 117–132](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L117-L132)). The
   front end reads a bare integer literal operand of an atomic add this way
-  (#766). The decision of 2026-11-30 admits E-TR2 only. Until the user
-  decides, this row is not admitted under section 1; if the user rejects it,
-  the row and the literal typing that rests on it are removed.
+  (#766).
 
 ## 5. Tables
 
@@ -1574,7 +1582,7 @@ constructor of an `AccessValue.update` payload is `AtomicOp.toValue` in
 | Base `tl.atomic_add` | [`expandAtomicAdd`](../../VeriTile/Triton/DSL/Expansion/Memory.lean#L495) lowers a statement to `Stmt.atomicAdd` (via `ComputeStmt.atomicAdd` in typed source). On the composed path and through `Body.ofKernel`, `cutStmts` cuts it out of its segment and `atomicLanes` emits one `SiteEvent.atomic` per active lane at acq_rel/gpu (#696). The add is at the statement's one dtype, as in upstream `stepStmt` (Q11 (a)); the element cast of #766 is not applied here. | TR-CORE, Triton `v3.5.1`, [atomic_add, lines 2344–2352](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2344-L2352) and the [shared docstring](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2292-L2318) (E-TR1); atomic add returning the old value is documented. |
 | Base `tl.atomic_xchg` | [`expandAtomicRMWCore`](../../VeriTile/Triton/DSL/Expansion/Main.lean#L2771) with `RMWOp.xchg`: lowered to `Stmt.atomicRMW`, in the discarded-return statement and `old := ...` / `old = ...` binding forms. The composed elaborator rejects it on the distributed path (Q4 (a) of #696); `Body.ofKernel` keeps it as code, where the projection fails. | TR-CORE, Triton `v3.5.1`, [atomic_xchg, lines 2333–2341](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2333-L2341) and the shared docstring above: atomic exchange returning the old value. |
 | Base `tl.atomic_cas` | `expandAtomicRMWCore` with `RMWOp.cas`: lowered to `Stmt.atomicRMW` with expected and replacement operands, in the discarded-return statement and `old := ...` / `old = ...` binding forms. The composed elaborator rejects it on the distributed path at any depth (Q4 (a) of #696). | TR-CORE, Triton `v3.5.1`, [atomic_cas, lines 2322–2330](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/core.py#L2322-L2330) and the shared docstring above: atomic compare-and-swap returning the old value. |
-| `atomic_add` (`language_extra`) | [`LanguageExtra.quoteAdd` (225–230) and `AccessPlan.observe` (89–98)](../../VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean): per evaluated lane, RMW of the old cell with the evaluated operand; return the observed old value, whether bound or discarded. At S3 the add is at the pointer's element dtype, with the operand cast to it (`AtomicOp.atElement`, #766). | TD-API, TD-LEC at `7908e4e` (E-TD8, E-TD14); D5 and A1(a,b). The documentation does not state the returned value; that reading is A1(b). No documentation of `atomic_add` states its operand dtype; the element cast is read from E-TR2. |
+| `atomic_add` (`language_extra`) | [`LanguageExtra.quoteAdd` (225–230) and `AccessPlan.observe` (89–98)](../../VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean): per evaluated lane, RMW of the old cell with the evaluated operand; return the observed old value, whether bound or discarded. At S3 the add is at the pointer's element dtype, with the operand cast to it (`AtomicOp.atElement`, #766). | TD-API, TD-LEC at `7908e4e` (E-TD8, E-TD14); D5 and A1(a,b). The documentation does not state the returned value; that reading is A1(b). E-TD19: the pointer's element is an integer and the result has the element type. That the operand is added at the element type is an inference from E-TD19 and from E-TR2 for `tl.atomic_add`; no admitted line states it for `atomic_add`. |
 | Scoped `tl.atomic_add`, with or without mask | The same add-plan constructor, with the accepted source scope/order and only mask-true lanes. The return for each active lane is its own old value. Inactive lanes evaluate neither address nor operand. In a binding, an inactive lane returns `LaunchArgs.inactive` at its site and lane, a launch parameter like the order parameter (#766); with no lane active the binding has no projection yet. At S3 the add is at the pointer's element dtype (#766). | TR-CORE at Triton `v3.5.1` (E-TR1, E-TR2), TD-T08 (E-TD18); A1(d) for the scope/order vocabulary. |
 | `atomic_cas` (`language_extra`) | [`LanguageExtra.quoteExpr` (253–284), `Call.lower` (134–168), `AccessPlan.observe` (89–98)](../../VeriTile/Dist/Frontend/TritonDist/LanguageExtra.lean): if old equals expected, one update writes the replacement and returns old; otherwise one load returns old and does not write. The empty CAS spin is separately a grouped wait and successful set, not a function-valued RMW plan. | TD-API at `7908e4e` (E-TD8), D5 and A1(b); A3 for the accepted empty spin. The strong compare-exchange and return interpretation is an admitted reading, not a documented return guarantee. |
 | `dl.notify`, `sig_op="add"` or `"set"` | [`DL.notify` (59–64), `DL.Call.lower` (106–126)](../../VeriTile/Dist/Frontend/TritonDist/DL.lean): pattern-b `Event.bump` on the remote word, with `SignalOp.add` or `SignalOp.set` and the release mode selected by the accepted scope. ADD computes `old + amount`; SET writes `amount`. Neither is an `AccessPlan` nor a function-valued S3 payload. | TD-PRIM and TD-API at `7908e4e` (E-TD2, E-TD3); A2 is the named atomicity, scope, ordering and value assumption, not a documented guarantee. |
@@ -1609,7 +1617,7 @@ scoped `tl.atomic_add`, the S3 add is at the pointer's element dtype: the
 composed elaborator records that dtype at each atomic add site, and
 `castAddend` casts the operand to it before `AtomicOp.ofCell` builds the
 operation (E-TR2). A bare integer literal operand is `int` first, as
-`to_tensor` types it (E-TR3, pending user decision). The casts are those of `evalOp`; a float operand
+`to_tensor` types it (E-TR3). The casts are those of `evalOp`; a float operand
 of an integer element has no cast and the atomic has no projection, as
 `evalOp` has none for `floatToInt`/`floatToNat`. A negative `int` operand of a
 `nat` element has no projection either, rather than `castIntToNat`'s clamp to
