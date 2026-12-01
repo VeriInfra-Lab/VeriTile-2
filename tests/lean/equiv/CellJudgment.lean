@@ -372,6 +372,41 @@ theorem window_is_7 (R : RoundingModel) :
     simp [cellWindow, BlockState.writeMem, FlatAlloc.addr, mk, c,
       JudgmentBlindNat.c0, JudgmentBlindNat.A0, JudgmentBlindNat.p0]
 
+/-- Exercise the proposed flat-memory introduction API on the one-cell dead-store
+elimination pair. Both sides are trace-safe for every fitting allocation. -/
+theorem oneCellIntro (R : RoundingModel) :
+    CellEquiv (mk [saveR 7]) (mk [saveR 0, saveR 7]) R := by
+  apply KernelIO₁.cellEquiv_intro
+  · simp [mk, saveR, ComputeKernel.toAlgKernel, Kernel.FlattenOk, StmtList.FlattenOk,
+      Stmt.FlattenOk, Op.FlattenOk.eq_def]
+  · simp [mk, saveR, ComputeKernel.toAlgKernel, Kernel.FlattenOk, StmtList.FlattenOk,
+      Stmt.FlattenOk, Op.FlattenOk.eq_def]
+  all_goals try
+    intro bounds s _ fits _
+    simp [mk, BlockState.pid_eq] at fits
+    simp [mk, saveR, ComputeKernel.toAlgKernel, Kernel.TraceSafeR, Stmt.TraceSafeListR,
+      Stmt.TraceSafeR, Op.SafeAtR.eq_def, MemAccess.SafeAtR, MemAccess.ActiveAddressSafeR,
+      memAccessActiveAddressSafeR, MaskOpt.SafeAtR, MaskOpt.ActiveR, evalOpR, stepStmtR,
+      BlockState.writeMemTypedR, BlockState.writeMem, fits]
+  · intro s
+    let left := s.writeMem "y" (s.pids 0) 7
+    let right := (s.writeMem "y" (s.pids 0) 0).writeMem "y" (s.pids 0) 7
+    refine ⟨left, right, ?_, ?_, ?_, ?_, ?_⟩
+    · simp [left, mk, saveR, ComputeKernel.toAlgKernel, execR, stepStmtsR, stepStmtR, evalOpR,
+        BlockState.writeMemTypedR]
+    · simp [right, mk, saveR, ComputeKernel.toAlgKernel, execR, stepStmtsR, stepStmtR, evalOpR,
+        BlockState.writeMemTypedR]
+    · intro j
+      simp [left, right, BlockState.writeMem, mk]
+    all_goals
+      intro r o outside _
+      have h : ¬(r = "y" ∧ o = s.pids 0) := by
+        rintro ⟨rfl,rfl⟩
+        rcases outside with h | h
+        · exact h rfl
+        · exact h ⟨0, Nat.one_pos⟩ (by simp [mk, BlockState.pid_eq])
+      simp [left, right, BlockState.writeMem, h]
+
 end VeriTile.Tests.Equiv.CellExamples
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.cell_real
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.grid_cell_real
@@ -396,3 +431,4 @@ end VeriTile.Tests.Equiv.CellExamples
 
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.instance_distinct
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.window_is_7
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.oneCellIntro
