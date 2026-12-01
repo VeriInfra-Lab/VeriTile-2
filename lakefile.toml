@@ -520,6 +520,8 @@ globs = [
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
+  "tests.lean.equiv.JudgmentBlindNat",
+  "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
