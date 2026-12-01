@@ -156,6 +156,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
+             "lake build tests.lean.equiv.SegmentCongruence"
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
@@ -198,6 +199,10 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T08/check_sources.py")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
+  commands+=("lake build NanoGPTAdamW"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
+  commands+=("lake build NanoGPTGELU"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
