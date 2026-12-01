@@ -1,4 +1,5 @@
 """Run the shared correspondence gate on both T01 files and their reviewed launch ABI."""
+from hashlib import sha256
 from pathlib import Path
 import sys
 
@@ -19,8 +20,14 @@ def main():
                       "NUM_PRODUCER_SMS", "NUM_CONSUMER_SMS"],
     }
     lean = (HERE / "Kernels.lean").read_text()
-    for suffix, definition in (("", kernel), ("-fixed", kernel + "_fixed")):
+    sources = (
+        ("", kernel, "e14944ca567312c74923e3fd5750301c3a6914a034f8c3c37d7c742dd384c913"),
+        ("-fixed", kernel + "_fixed", "70bcc8e9831a1334685df455c598722065c9a67539bf5c8b1a69b1fa809875d2"),
+    )
+    for suffix, definition, expected_digest in sources:
         path = HERE / f"01-distributed-notify-wait{suffix}.py"
+        if sha256(path.read_bytes()).hexdigest() != expected_digest:
+            raise ValueError(f"{path.name}: source SHA-256 differs from the pinned file")
         if [x["function"] for x in jit_functions(path)] != [kernel]:
             raise ValueError(f"{path.name}: expected one distributed JIT named {kernel}")
         result = check(path.read_text(), lean, kernel, definition, "callSignature", abi)
