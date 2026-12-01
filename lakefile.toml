@@ -523,6 +523,7 @@ globs = [
   "tests.lean.equiv.SegmentCongruence",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.JudgmentBlindFp32",
+  "tests.lean.equiv.CellJudgment",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -671,6 +672,18 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_lib]]
+name = "Tutorial02"
+globs = ["bench.dist.tutorials.T02.+"]
+
+[[lean_lib]]
+name = "Tutorial07"
+globs = ["bench.dist.tutorials.T07.+"]
+
+[[lean_lib]]
+name = "Tutorial08"
+globs = ["bench.dist.tutorials.T08.+"]
 
 [[lean_lib]]
 name = "NanoGPTLayerNorm"
