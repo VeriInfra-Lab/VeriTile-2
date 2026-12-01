@@ -60,6 +60,7 @@ DERIVED_SOURCES = {
     'experiments/interp_gpu/smoke': ('kernels.py',),
     'experiments/floating_point/value_validation/fp4_unscaled/reference': ('original.py', 'original_jit.py'),
     'scripts/census/fixtures': ('04-deepseek-infer-all2all.py.txt',),
+    'scripts/fixtures/triton_dist_jit': ('02-intra-node-allgather.py.txt', '02-intra-node-allgather-fixed.py.txt', 'Kernels.lean.txt'),
     'scripts/fixtures/source_materializations': ('seeded_dropout.py.txt', 'Kernels.lean.txt'),
     'scripts/fixtures/source_control_materializations': ('layer_norm_fwd.py.txt', 'Kernels.lean.txt'),
     'scripts/fixtures/source_uniform_materializations': ('uniform_sampling.py.txt', 'Kernels.lean.txt'),
