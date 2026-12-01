@@ -1,5 +1,7 @@
 """Regression cases for the pinned pointer census and its offline tables."""
 from collections import Counter
+import os
+from pathlib import Path
 import unittest
 
 from scripts.census import check_pointer_roots as census
@@ -36,11 +38,38 @@ class PointerRootsTest(unittest.TestCase):
         rows = census.fixture_rows(census.SITE_FIXTURE)
         census.check_tables(doc, current, rows)
         for old, changed in [('| AR add:594 |', '| AR add:595 |'),
-                             ('| Root 22 | 29 |', '| Root 22 | 28 |')]:
+                             ('| Root 22 | 29 |', '| Root 22 | 28 |'),
+                             ('| AR add:592 | `ptr + n * 16`', '| AR add:592 | `ptr + n * 8`'),
+                             ('| NV remote:206 | `tl.cast(team,', '| NV remote:206 | `tl.cast(ptr,'),
+                             ('| 27, 31, 35 | Scalar IV.', '| 31, 35 | Scalar IV.'),
+                             ('| CO rule:81 |', '| CO rule:80 |'),
+                             ('`ld_acquire(ptr)` | 27, 31, 35 |', '`ld_acquire(ptr)` | 27, 35 |'),
+                             ('| `gpu-release-rmw` |', '| `gpu-acquire-load` |')]:
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 census.check_tables(doc.replace(old, changed, 1), current, rows)
         with self.assertRaises(ValueError):
             census.check_tables(doc, current, rows[:-1] + rows[:1])
+
+    @unittest.skipUnless(os.environ.get('TRITON_DIST_CHECKOUT'), 'requires the pinned source checkout')
+    def test_barrier_rule_source_mutations(self):
+        checkout = Path(os.environ['TRITON_DIST_CHECKOUT'])
+        source = census.pinned(checkout, census.PATHS['CO'])
+        doc = (census.ROOT / 'documents/dist/PointerCasts.md').read_text()
+        census.verify_barrier_rules(doc, source)
+        for old, changed in [
+            ('tl.pointer_type(tl.uint32), bitcast=True', 'tl.pointer_type(tl.uint32), bitcast=False'),
+            ('load_envreg(tl.constexpr(1))', 'load_envreg(tl.constexpr(2))'),
+            ('<< 32', '<< 16'),
+            ('scope="gpu", semantic="release"', 'scope="gpu", semantic="relaxed"'),
+            ('ld_acquire(ptr, scope=tl.constexpr("gpu"))', 'ld_acquire(ptr, scope=tl.constexpr("sys"))'),
+            ('st(remote_ptr, target_value, scope="sys"', 'st(remote_ptr, target_value, scope="gpu"'),
+            ('ld(symm_flags + thread_idx', 'ld(symm_flags + local_rank'),
+            ('        cooperative_barrier_on_this_grid()', '        unsafe_barrier_on_this_grid(ptr)'),
+        ]:
+            with self.subTest(changed=changed):
+                self.assertIn(old, source)
+                with self.assertRaisesRegex(ValueError, 'barrier sources'):
+                    census.verify_barrier_rules(doc, source.replace(old, changed, 1))
 
 
 if __name__ == '__main__':
