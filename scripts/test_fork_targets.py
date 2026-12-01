@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 if __package__:
     from .check_frozen_statements import elaborate
@@ -25,7 +26,7 @@ SORRY = 'theorem veritileGateProbe (n : Nat) : n + 0 = n := sorry\n'
 # How long the termination tests wait for a process to end: a loaded or IO-stalled host needs a generous bound (#783).
 TERM_BOUND = float(os.environ.get('VERITILE_TEST_TERM_BOUND', '60'))
 # Stub replays and orphans run this long unless stopped: past the start wait, the gate's own run and the bound.
-LINGER = f'{2 * TERM_BOUND + 60:g}'
+LINGER = f'{3 * TERM_BOUND + 60:g}'
 
 
 def state(pid):
@@ -295,18 +296,23 @@ class ForkTargetGates(unittest.TestCase):
             time.sleep(0.1)
         return gate, trace
 
-    def assert_ends(self, pid, what):
-        """Poll until `pid` is gone or a zombie, and fail if it still runs TERM_BOUND s later."""
-        deadline = time.monotonic() + TERM_BOUND
+    def assert_ends(self, pid, what, deadline=None):
+        """Poll until `pid` is gone or a zombie, and fail if it still runs past `deadline` (default TERM_BOUND s)."""
+        if deadline is None:
+            deadline = time.monotonic() + TERM_BOUND
         while not ended(pid):
             if time.monotonic() > deadline:
                 self.fail(f'{what} still runs {TERM_BOUND:g} s later, in state {state(pid)}')
             time.sleep(0.1)
 
     def assert_replays_end(self, trace):
+        deadline = time.monotonic() + TERM_BOUND
         for line in trace.read_text().splitlines():
             if line.startswith('replay '):
-                self.assert_ends(int(line.split()[1]), line)
+                self.assert_ends(int(line.split()[1]), line, deadline=deadline)
+        ended_on_own = [line for line in trace.read_text().splitlines()
+                        if line.startswith('end ') and line.endswith(' --replay')]
+        self.assertEqual(ended_on_own, [], f'stub replay ended on its own: {ended_on_own}')
 
     def test_a_zombie_has_ended(self):
         child = os.fork()
@@ -317,6 +323,33 @@ class ForkTargetGates(unittest.TestCase):
         self.assert_ends(child, 'the forked child')
         self.assertEqual(state(child), 'Z')
         os.kill(child, 0)  # an unreaped child still answers kill(pid, 0)
+
+    def test_assert_replays_end_uses_one_shared_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            trace = Path(temp, 'trace')
+            trace.write_text('replay 101\nreplay 102\n')
+            now = [0.0]
+            module = sys.modules[__name__]
+            with mock.patch.object(time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.object(time, 'sleep', side_effect=lambda dt: now.__setitem__(0, now[0] + dt)), \
+                 mock.patch.object(module, 'ended', side_effect=lambda pid: now[0] >= (0.6 if pid == 101 else 1.2) * TERM_BOUND), \
+                 mock.patch.object(module, 'state', return_value='S'):
+                with self.assertRaisesRegex(AssertionError, 'replay 102 still runs'):
+                    self.assert_replays_end(trace)
+
+    def test_a_replay_that_ends_on_its_own_fails(self):
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        self.addCleanup(os.waitpid, child, 0)
+        self.assert_ends(child, 'the forked child')
+        with tempfile.TemporaryDirectory() as temp:
+            trace = Path(temp, 'trace')
+            trace.write_text(f'replay {child}\n')
+            self.assert_replays_end(trace)
+            trace.write_text(f'replay {child}\nend python3 scripts/check_fork_target.py VeriTileDist --replay\n')
+            with self.assertRaisesRegex(AssertionError, 'ended on its own'):
+                self.assert_replays_end(trace)
 
     def test_gate_never_runs_this_test_beside_a_replay(self):
         gate, events = self.stub_gate()
