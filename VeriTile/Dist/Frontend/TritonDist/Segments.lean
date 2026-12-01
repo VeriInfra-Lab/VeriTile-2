@@ -35,6 +35,8 @@ structure CallSite where
   /-- The earlier wait site whose token this call consumes. -/
   waitSource : Option Nat
   operandTypes : List ResultRegister
+  /-- The pointer's element dtype at an atomic add site (#766). -/
+  element : Option TileDType := none
 
 inductive LoopBounds where
   | counted (stop : RegName)
@@ -408,6 +410,7 @@ private structure Cut where
   operands : Array RegName
   dest : Option RegName
   waitSource : Option Nat
+  element : Option RegName
 
 private structure RewriteState where
   cuts : Std.HashMap RegName Cut := {}
@@ -505,7 +508,12 @@ private def operandExpr (kind : OperandKind) (input : TritonExpr) : TermElabM Tr
       `(tritonExpr| $input + $zero:tritonExpr)
     else pure input
   | `(tritonExpr| $n:num) =>
-    if kind == .nat then natLiteral n else pure input
+    if kind == .nat then natLiteral n
+    -- `to_tensor` types a Python `int` below 2^31 as `int32` (#766).
+    else if kind == .addend && n.getNat < 2 ^ 31 then do
+      let term ← `(($n : Int))
+      `(tritonExpr| $($term))
+    else pure input
   | _ => pure input
 
 /-- The placeholder establishes the result's register type through base
@@ -629,7 +637,16 @@ private partial def rewriteCall (nameRoot : String) (waits : WaitBindings) (raw 
     stmts := stmts.push assign
     replacement := (← liftMacroM <| `(tritonExpr| $reg:ident)).raw
     dest := some reg.getId.toString
-  let entry := ⟨id, call, operands.map (·.name.getId.toString), dest, ← waitSource.get⟩
+  -- #766: a load placeholder gives an atomic add the pointer's element dtype.
+  -- The split removes it, as it removes the result placeholder.
+  let mut element := none
+  if operands.any (·.kind == .addend) then
+    if let some ptr := operands.find? (·.kind == .address) then
+      let reg := mkIdentFrom raw (Name.mkSimple (stem ++ "element"))
+      let assign ← liftMacroM <| `(tritonStmt| $reg:ident = tl.load($ptr.name:ident))
+      stmts := stmts.push assign
+      element := some reg.getId.toString
+  let entry := ⟨id, call, operands.map (·.name.getId.toString), dest, ← waitSource.get, element⟩
   modify fun s => { s with cuts := s.cuts.insert marker.getId.toString entry }
   return (stmts, replacement)
 
@@ -648,7 +665,7 @@ private structure SplitState where
   seen : List Nat := []
   registers : Std.HashMap RegName Expr := {}
 
-private def makeSite (cut : Cut) (dest : Expr)
+private def makeSite (cut : Cut) (dest element : Expr)
     (registers : Std.HashMap RegName Expr) : TermElabM Expr := do
   let call ← elabTerm cut.call (some (mkConst ``Call))
   let operands ← mkListLit (mkConst ``String) (cut.operands.toList.map mkStrLit)
@@ -660,7 +677,7 @@ private def makeSite (cut : Cut) (dest : Expr)
   let wait ← match cut.waitSource with
     | none => mkAppOptM ``Option.none #[some (mkConst ``Nat)]
     | some id => mkAppM ``Option.some #[mkNatLit id]
-  return mkApp6 (mkConst ``CallSite.mk) (mkNatLit cut.id) call operands dest wait types
+  return mkApp7 (mkConst ``CallSite.mk) (mkNatLit cut.id) call operands dest wait types element
 
 private def splitDest (cut : Cut) (stmts : Expr) : TermElabM (Expr × Expr) := do
   let some name := cut.dest
@@ -674,6 +691,19 @@ private def splitDest (cut : Cut) (stmts : Expr) : TermElabM (Expr × Expr) := d
     throwError "TritonDist: misplaced result register for site {cut.id}"
   let dest := registerDescriptor name stmt
   return (← mkAppM ``Option.some #[dest], args[2]!)
+
+/-- Remove the element placeholder of an atomic add and return its dtype. -/
+private def splitElement (cut : Cut) (stmts : Expr) : TermElabM (Expr × Expr) := do
+  let some name := cut.element
+    | return (← mkAppOptM ``Option.none #[some (mkConst ``TileDType)], stmts)
+  let list ← whnf stmts
+  unless list.getAppFn.isConstOf ``List.cons do
+    throwError "TritonDist: missing element placeholder for site {cut.id}"
+  let args := list.getAppArgs
+  let stmt ← whnf args[1]!
+  unless assignmentName stmt == some name do
+    throwError "TritonDist: misplaced element placeholder for site {cut.id}"
+  return (← mkAppM ``Option.some #[stmt.getAppArgs[0]!], args[2]!)
 
 private def mkAssign (dtype : Name) (name : Expr) (value : Expr) : Expr :=
   mkApp4 (mkConst ``Stmt.assign) (mkConst dtype)
@@ -732,8 +762,9 @@ private partial def splitList (nameRoot : String) (cuts : Std.HashMap RegName Cu
     if let some cut := bound.bind cuts.get? then
       split.modify fun s => { s with seen := cut.id :: s.seen }
       let (dest, rest) ← splitDest cut stmts
+      let (element, rest) ← splitElement cut rest
       stmts := rest
-      let site ← makeSite cut dest (← split.get).registers
+      let site ← makeSite cut dest element (← split.get).registers
       nodes := (← pushCode nodes code).push (mkApp (mkConst ``Node.site) site)
       code := #[]
       hasSite := Bool.true
@@ -868,6 +899,11 @@ structure LaunchArgs where
   byteRange : BlockState → Addr → Option Nat → Nat → Option (List Addr) := fun _ _ _ _ => none
   collectiveReady : Shmem.Call → Bool := fun _ => Bool.false
   teamKey : Nat := 0
+  /-- The value an inactive lane of a binding atomic returns (#766).
+  Like `order`, it is a parameter of the launch, and the theorems quantify
+  over it; the default only keeps existing launches unchanged. -/
+  inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
+    fun _ _ dtype => BlockState.defaultCarrier dtype
 
 /-- The documented atomics admitted at S3 (#696): the add of
 `language_extra.atomic_add` and of scoped and base `tl.atomic_add`. Base
@@ -884,7 +920,8 @@ def AtomicOp.apply : AtomicOp → MemCell → MemCell
     let cell : BlockState := { (default : BlockState) with mem := fun _ _ => old }
     (cell.writeMemTyped dtype ⟨""⟩ 0 (numeric.add (cell.readMemValue dtype ⟨""⟩ 0) value)).mem ⟨""⟩ 0
 
-/-- The add of an evaluated `language_extra` operand, at its own dtype. -/
+/-- The add of an operand cell at the cell's dtype. The composed front end
+reaches it only through `AtomicOp.atElement`. -/
 def AtomicOp.ofCell : MemCell → Option AtomicOp
   | ⟨.real, v⟩ => some (.add .real v)
   | ⟨.fp32, v⟩ => some (.add .fp32 v)
@@ -895,6 +932,51 @@ def AtomicOp.ofCell : MemCell → Option AtomicOp
   | ⟨.int, v⟩ => some (.add .int v)
   | ⟨.nat, v⟩ => some (.add .nat v)
   | _ => none
+
+private def floatDType? : TileDType → Option FloatDType
+  | .real => some .real
+  | .fp32 => some .fp32
+  | .fp16 => some .fp16
+  | .bf16 => some .bf16
+  | .f8e4 => some .f8e4
+  | .f8e5 => some .f8e5
+  | _ => none
+
+/-- An atomic add operand cast to the pointer's element dtype (#766),
+as pinned Triton `v3.5.1` casts it (`semantic.py` line 1329). The casts are
+those `evalOp` gives (`castNatToInt`, `castIntToNat`, `natToReal`/`intToReal`
+and `castFloat`). A float operand of an integer element has no cast, as
+`evalOp` has none for `floatToInt`/`floatToNat`. A negative `int` operand of a
+`nat` element has none either: `castIntToNat` would clamp it to 0, where Triton
+adds it (#791). -/
+def castAddend (element : TileDType) (operand : MemCell) : Option MemCell :=
+  if operand.1 = element then some operand else
+  match operand, element, floatDType? element with
+  | ⟨.nat, n⟩, .int, _ => some (.of .int (Int.ofNat n))
+  | ⟨.int, i⟩, .nat, _ => if i < 0 then none else some (.of .nat i.toNat)
+  | ⟨.nat, n⟩, _, some dst => some ⟨_, dst.ofWithBot (some (n : ℝ))⟩
+  | ⟨.int, i⟩, _, some dst => some ⟨_, dst.ofWithBot (some (i : ℝ))⟩
+  | ⟨.real, v⟩, _, some dst => some ⟨_, FloatDType.cast .real dst v⟩
+  | ⟨.fp32, v⟩, _, some dst => some ⟨_, FloatDType.cast .fp32 dst v⟩
+  | ⟨.fp16, v⟩, _, some dst => some ⟨_, FloatDType.cast .fp16 dst v⟩
+  | ⟨.bf16, v⟩, _, some dst => some ⟨_, FloatDType.cast .bf16 dst v⟩
+  | ⟨.f8e4, v⟩, _, some dst => some ⟨_, FloatDType.cast .f8e4 dst v⟩
+  | ⟨.f8e5, v⟩, _, some dst => some ⟨_, FloatDType.cast .f8e5 dst v⟩
+  | _, _, _ => none
+
+/-- The add of a `language_extra` or scoped `tl.atomic_add` at the pointer's
+element dtype (#766). This **deviates** from upstream
+`Stmt.atomicAdd`, which adds at the operand's dtype. The two agree when the
+operand already has the element dtype (`AtomicOp.atElement_self`); base
+`tl.atomic_add` keeps the upstream reading (Q11 (a)). -/
+def AtomicOp.atElement (element : TileDType) (operand : MemCell) : Option AtomicOp :=
+  (castAddend element operand).bind AtomicOp.ofCell
+
+/-- Where the element-dtype add and upstream `Stmt.atomicAdd` agree: an operand at the
+element dtype is not cast, so the add is at the operand's dtype. -/
+theorem AtomicOp.atElement_self (operand : MemCell) :
+    AtomicOp.atElement operand.1 operand = AtomicOp.ofCell operand := by
+  simp [AtomicOp.atElement, castAddend]
 
 /-- One event with its write payload. The `ldAcquire` case preserves the
 source operation across the cursor before conversion to an `Event`. The
@@ -1090,11 +1172,25 @@ private def projectAccess (site : CallSite) (last : Bool)
     some (.emit { head := .mk (.access .store access.addr access.mode) (some value) })
   -- The binding form returns the old value of each lane to the continuation.
   | .add value => do
-    let op ← AtomicOp.ofCell value
+    let op ← AtomicOp.atElement (← site.element) value
     return .emit { head := .atomic access.addr access.mode op
                    readLane := site.dest.map fun dest => ⟨dest, access.lane, last⟩ }
   -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.
   | .compareExchange .. => none
+
+/-- #766: a mask-inactive lane of a binding access returns
+`args.inactive` at its site and lane, so the last active lane commits the
+whole tile. With no active lane nothing is emitted, so nothing commits the
+result and the projection fails; that case is still open. -/
+private def seedInactive (args : LaunchArgs) (site : CallSite)
+    (accesses : List (LanguageExtra.AccessPlan MemCell)) (pc : Cursor) : Cursor :=
+  match site.dest, accesses with
+  | some dest, _ :: _ =>
+    let active := accesses.map (·.lane)
+    let inactive := (List.range dest.shape.product).filter (!active.contains ·)
+    { pc with readLanes := inactive.map (fun lane =>
+        (lane, ⟨dest.dtype, args.inactive site.id lane dest.dtype⟩)) ++ pc.readLanes }
+  | _, _ => pc
 
 private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : LanguageExtra.Call) : Option (Cursor × List Work) := do
@@ -1129,7 +1225,7 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
       let order := reordered args site.id array.size
       let work ← order.zipIdx.mapM fun (i, pos) =>
         projectAccess site (pos + 1 == array.size) array[i]
-      return (pc, work)
+      return (seedInactive args site accesses pc, work)
 
 /-- Base `tl.atomic_add` has no `sem` or `scope` (M5). Its documented
 defaults are `acq_rel` and `gpu` (E-TR1, `PrimitiveSources.md` §4.5), read
@@ -1252,6 +1348,7 @@ theorem liftedLanes_regs {args : LaunchArgs} {site : Nat} {dtype : TileDType}
     simp only [liftedLanes, atomicLanes, atomicActive, atomicCell, AtomicAddress.access, liftedMask, evalOp_ref, h]
 
 #print axioms AtomicOp.apply_add
+#print axioms AtomicOp.atElement_self
 #print axioms atomicLanes_scalar
 #print axioms liftedLanes_regs
 
@@ -1475,7 +1572,7 @@ private theorem lowerSite_returned {args pc state site k work}
         cases plan with
         | scalar | accesses =>
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
-          cases h; rfl
+          cases h <;> first | rfl | (unfold seedInactive; split <;> rfl)
         | unspecified | barrier => cases h
         | step events => cases events <;> cases h <;> rfl
 
