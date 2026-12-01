@@ -1,0 +1,204 @@
+import VeriTile.Triton.DSL.Expansion
+
+/-! The pinned Triton language semantics at 0add6826 materializes a Python negative integer in int32 or int64 and
+returns int32 from program_id/num_programs (semantic.py:38–47,117–131,184–205).
+The distributed body builder normally uses natural numbers for launch indices.
+A subtraction needs the signed source value before the operation. -/
+namespace VeriTile.Dist.Frontend.TritonDist.SignedIntegers
+open Lean Elab Term Meta
+open VeriTile.Triton.DSL
+
+private abbrev Operand := TSyntax `tritonExpr
+
+private partial def programIndex (e : Syntax) : Bool :=
+  match (⟨e⟩ : Operand) with
+  | `(tritonExpr| ($inner:tritonExpr)) => programIndex inner.raw
+  | `(tritonExpr| tl.program_id($_:tritonExpr))
+  | `(tritonExpr| tl.program_id(axis=$_:tritonExpr))
+  | `(tritonExpr| tl.num_programs($_:tritonExpr))
+  | `(tritonExpr| tl.num_programs(axis=$_:tritonExpr)) => Bool.true
+  | _ => Bool.false
+
+private partial def nameOf? (s : Operand) : Option Name :=
+  match s with
+  | `(tritonExpr| $id:ident) => some id.getId.eraseMacroScopes
+  | `(tritonExpr| ($inner:tritonExpr)) => nameOf? inner
+  | _ => none
+
+private structure Facts where
+  indices : List Name := []
+  uncertain : List Name := []
+  written : List Name := []
+  deriving Inhabited
+
+/-- Only a representable integer scalar is implicitly converted to the dtype
+of the int32 tensor. A symbolic size has no checked range at this interface. -/
+private def checkedOffset (rhs : Operand) (facts : Facts) : TermElabM Operand := do
+  let constant ← match rhs with
+    | `(tritonExpr| $n:num) => pure (some n.getNat)
+    | `(tritonExpr| $id:ident) => do
+      if facts.written.contains id.getId.eraseMacroScopes then pure none
+      else
+        let value? ← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))
+        match value? with
+        | none => pure none
+        | some value =>
+          let value ← if value.isFVar then pure (((← value.fvarId!.getDecl).value? Bool.true).getD value)
+            else pure value
+          getNatValue? (← whnf value)
+    | `(tritonExpr| $($value:term)) => do
+      let term? ← observing? (withoutErrToSorry <| elabTermEnsuringType value (mkConst ``Nat))
+      match term? with
+      | none => pure none
+      | some t => getNatValue? (← whnf t)
+    | _ => pure none
+  let some value := constant.filter (· < 2^31) |
+    throwErrorAt rhs "TritonDist: program-index arithmetic requires a known nonnegative int32 offset"
+
+  let n : TSyntax `num := ⟨Syntax.mkNumLit (toString value)⟩
+  let literal ← `(($n:num : Int))
+  `(tritonExpr| $($literal:term))
+
+private def knownIndex (facts : Facts) (operand : Operand) : Bool :=
+  programIndex operand.raw || (nameOf? operand).any facts.indices.contains
+
+/-- Arithmetic on a program index can still carry its dtype. Compound
+expressions without a supported width rule must not revert to Nat subtraction. -/
+private partial def hasIndexOperand (facts : Facts) (e : Operand) : Bool :=
+  match e with
+  | `(tritonExpr| ($x:tritonExpr)) => hasIndexOperand facts x
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) =>
+    hasIndexOperand facts a || hasIndexOperand facts b
+  | _ => knownIndex facts e || (nameOf? e).any facts.uncertain.contains
+
+private def weakOffset (rhs : Operand) : Bool :=
+  match rhs with
+  | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term)) => Bool.true
+  | _ => Bool.false
+
+/-- Rebuild only subtraction nodes that would otherwise saturate as Nat. -/
+private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax := do
+  if s.getKind == choiceKind then return s.setArgs (← s.getArgs.mapM (expression facts))
+  if let `(tritonExpr| $lhs:tritonExpr - $rhs:tritonExpr) := s then
+    let name := nameOf? lhs
+    if name.any facts.uncertain.contains then
+      throwErrorAt lhs "TritonDist: signed program-index type is undetermined after arithmetic or rebinding"
+    if knownIndex facts lhs && weakOffset rhs then
+      let offset ← checkedOffset rhs facts
+      return (← `(tritonExpr| tl.cast(tl.cast($lhs:tritonExpr, tl.int32) - $offset:tritonExpr, tl.int32))).raw
+    -- A compound RHS may already be a signed runtime expression (the pinned
+    -- swizzle helper has pid - group_id * nblocks_per_group). Preserve base
+    -- promotion here and inspect the resulting Op before the body is emitted.
+    if !knownIndex facts lhs && hasIndexOperand facts lhs then
+      throwErrorAt lhs "TritonDist: compound program-index subtraction requires an explicit signed cast"
+  return s.setArgs (← s.getArgs.mapM (expression facts))
+
+/-- Visit only containers that carry algorithm syntax. In particular, a Nat
+literal or a shape in the same statement need not be reduced or inspected. -/
+private partial def syntaxType (ty : Expr) : MetaM Bool := do
+  let ty ← whnf ty
+  if [``VeriTile.Triton.Stmt, ``VeriTile.Triton.Op, ``VeriTile.Triton.MemAccess,
+      ``VeriTile.Triton.MaskOpt].any ty.isAppOf then return Bool.true
+  if ty.isAppOf ``List || ty.isAppOf ``Option then return ← syntaxType ty.getAppArgs[0]!
+  return Bool.false
+
+/-- Inspect the projected algorithm statements, including masks, offsets and
+control bodies, after inference has chosen the actual subtraction dtype. -/
+partial def rejectNaturalSub (e : Expr) : TermElabM Unit := do
+  unless ← syntaxType (← inferType e) do return
+  let term ← whnf e
+  if term.isAppOf ``VeriTile.Triton.Op.sub &&
+      (← whnf term.getAppArgs[0]!).isConstOf ``VeriTile.Triton.TileDType.nat then
+    throwError "TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands"
+  for arg in term.getAppArgs do rejectNaturalSub arg
+
+private def negative (dst : Ident) (magnitude : Nat) : TermElabM Syntax := do
+  let n : TSyntax `num := ⟨Syntax.mkNumLit (toString magnitude)⟩
+  -- Algorithm integers share the signed Int carrier; this constant fits its source width.
+  if magnitude ≤ 2^63 then
+    let value ← `((Int.negOfNat $n:num : Int))
+    return (← `(tritonStmt| $dst:ident = $($value:term))).raw
+  throwErrorAt dst "TritonDist: negative Python integer is outside signed int64"
+
+private partial def destinationNames (s : Syntax) : List Name := Id.run do
+  if s.isIdent then return [s.getId.eraseMacroScopes]
+  return s.getArgs.toList.flatMap destinationNames
+
+private def writesHere (s : Syntax) : List Name := Id.run do
+  let args := s.getArgs.toList
+  let dest := args.takeWhile fun a => !["=", ":=", "+=", "-=", "*=", "/=", "%="].contains a.getAtomVal
+  if dest.length < args.length then return dest.flatMap destinationNames
+  if ["for", "tl.for", "tl.static_range"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent then
+    return [s[1].getId.eraseMacroScopes]
+  return []
+
+private def invalidate (facts : Facts) (names : List Name) : Facts :=
+  { indices := facts.indices.filter (!names.contains ·)
+    uncertain := (facts.indices.filter names.contains) ++ facts.uncertain
+    written := names ++ facts.written }
+
+/-- A checked += keeps the register signed in every iteration. Other writes,
+including loop induction variables and tuple destinations, require a fresh type. -/
+private partial def clobbers (s : Syntax) : List Name := Id.run do
+  if let `(tritonStmt| $_:ident += $_:tritonExpr) := s then return []
+  return writesHere s ++ s.getArgs.toList.flatMap clobbers
+
+private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Facts) := do
+  if s.getKind == choiceKind then
+    let alts ← s.getArgs.mapM (lower facts)
+    return (s.setArgs (alts.map Prod.fst), alts[0]!.2)
+  if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
+    let name := dst.getId.eraseMacroScopes
+    let index := knownIndex facts rhs || (match rhs with
+      | `(tritonExpr| $lhs:tritonExpr - $offset:tritonExpr) => knownIndex facts lhs && weakOffset offset
+      | _ => Bool.false)
+    let uncertain := !index && hasIndexOperand facts rhs
+    let next : Facts := ⟨(if index then [name] else []) ++ facts.indices.erase name,
+      (if uncertain then [name] else []) ++ facts.uncertain.erase name, name :: facts.written⟩
+    if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
+    let rewritten ← expression facts rhs.raw
+    return (s.setArg 2 rewritten, next)
+  if let `(tritonStmt| $dst:ident -= $_:tritonExpr) := s then
+    if (facts.indices ++ facts.uncertain).contains dst.getId.eraseMacroScopes then
+      throwErrorAt dst "TritonDist: program-index -= requires an explicit signed subtraction"
+  if let `(tritonStmt| $dst:ident += $rhs:tritonExpr) := s then
+    let name := dst.getId.eraseMacroScopes
+    if facts.uncertain.contains name then
+      throwErrorAt dst "TritonDist: signed program-index type is undetermined after arithmetic or rebinding"
+    if facts.indices.contains name then
+      let offset ← checkedOffset rhs facts
+      let changed ← `(tritonStmt| $dst:ident = tl.cast(tl.cast($dst:ident, tl.int32) + $offset:tritonExpr, tl.int32))
+      return (changed.raw, facts)
+  let mut args := s.getArgs
+  let loop := ["for", "while", "tl.for", "tl.static_range", "tl.while"].contains s[0].getAtomVal.trimAscii.toString
+  let inner := if loop then invalidate facts (clobbers s) else facts
+  let mut next := invalidate facts (writesHere s)
+  for i in [:args.size] do
+    let arg := args[i]!
+    if i > 0 && args[i-1]!.getAtomVal == "{" && arg.isOfKind nullKind then
+      let mut current := inner
+      let mut out := #[]
+      for stmt in arg.getArgs do
+        let (changed, after) ← lower current stmt
+        current := after
+        out := out.push changed
+      let touched := clobbers arg
+      next := invalidate next touched
+      next := { next with uncertain := ((current.indices ++ current.uncertain).filter touched.contains) ++ next.uncertain }
+      args := args.set! i (arg.setArgs out)
+    else
+      args := args.set! i (← expression inner arg)
+  return (s.setArgs args, next)
+
+def prepare (stmts : Array (TSyntax `tritonStmt)) : TermElabM (Array (TSyntax `tritonStmt)) := do
+  let mut facts := {}
+  let mut out := #[]
+  for stmt in stmts do
+    let (changed, after) ← lower facts stmt.raw
+    facts := after
+    out := out.push ⟨changed⟩
+  return out
+
+end VeriTile.Dist.Frontend.TritonDist.SignedIntegers
