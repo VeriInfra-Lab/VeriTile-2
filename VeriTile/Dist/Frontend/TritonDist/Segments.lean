@@ -360,10 +360,17 @@ private def liftRoot (names : List RegName) : String :=
   let roots := (List.range (names.length + 1)).map fun k => Nat.repeat (· ++ "_") k "__triton_dist_"
   (roots.find? fun root => !names.any (·.startsWith (liftReg root ""))).getD ""
 
--- Names come from every operand, nested block-pointer lists and masks included.
-example : stmtsRegs [.assign .nat [] "a" (.ref .nat [] "b"), .store .nat [] (.blockPtr (.advanceBlockPtrDyn
-    (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"]) [.ref .int [] "e"]) [])
-    (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h"))] = ["a", "b", "c", "d", "e", "f", "g", "h"] := by rfl'
+-- Each name occurs only at the collector branch it exercises.
+example : stmtsRegs [
+    .assign .nat [] "a" (.ref .nat [] "b"),
+    .store .nat [] (.blockPtr (.advanceBlockPtrDyn
+      (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"])
+      [.ref .int [] "e"]) []) (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h")),
+    .forLoop "i" 1 [.forRange "j" 0 1 1 []],
+    .assign .nat [] "loaded" (.load .nat (.region ⟨"r"⟩ (.constNat 0))
+      (.maskOther (.constBool Bool.true) (.ref .nat [] "x"))),
+    .atomicRMW .add .nat [] (.region ⟨"r"⟩ (.constNat 0)) (.constNat 1) none .none (some "y")] =
+    ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "loaded", "x", "y"] := by rfl'
 example : liftRoot ["x", "__triton_dist_lift_mask", "__triton_dist__lift_step"] = "__triton_dist___" := by rfl'
 example : liftRoot ["x", "__triton_dist_lift"] = "__triton_dist_" := by rfl'
 
@@ -372,6 +379,39 @@ The lifted registers are fresh for `k`'s registers (#758), as `freshPrefix`
 makes them for quotations. -/
 def Body.ofKernel (k : Kernel) : Body :=
   ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1⟩
+
+/-- The atomic-free code of a cut statement list: one code node, none if empty. -/
+def codeNodes (body : List Stmt) : List Node := if body = [] then [] else [.code body]
+
+mutual
+/-- Cutting leaves an atomic-free statement as code and takes no atomic number. -/
+private theorem cutStmt_noAtomic (root : String) (id : Nat) :
+    (stmt : Stmt) → noAtomicStmt stmt = Bool.true → cutStmt root id stmt = ([.code [stmt]], id)
+  | .assign .., _ | .store .., _ => by simp [cutStmt]
+  | .atomicAdd .., h | .atomicRMW .., h => by simp [noAtomicStmt] at h
+  | .forLoop _ _ body, h | .forRange _ _ _ _ body, h | .forRangeDyn _ _ _ _ body, h
+  | .forRangeInt _ _ _ _ body, h | .ifThen _ body, h => by
+    rw [noAtomicStmt] at h
+    simp [cutStmt, cutStmts_noAtomic root id body h]
+  | .ifThenElse _ yes no, h => by
+    rw [noAtomicStmt, Bool.and_eq_true] at h
+    simp [cutStmt, cutStmts_noAtomic root id yes h.1, cutStmts_noAtomic root id no h.2]
+
+/-- Cutting atomic-free code (Q3 (a) of #696, the atomic-free case of #46)
+gives the code as one node and takes no atomic number. -/
+theorem cutStmts_noAtomic (root : String) (id : Nat) :
+    (body : List Stmt) → noAtomicStmts body = Bool.true → cutStmts root id body = (codeNodes body, id)
+  | [], _ => by simp [cutStmts, codeNodes]
+  | stmt :: rest, h => by
+    rw [noAtomicStmts, Bool.and_eq_true] at h
+    simp only [cutStmts, cutStmt_noAtomic root id stmt h.1, cutStmts_noAtomic root id rest h.2]
+    cases rest <;> simp [codeNodes, joinCode]
+end
+
+/-- An atomic-free kernel is one code node: nothing is cut and no register is lifted. -/
+theorem Body.ofKernel_noAtomic (k : Kernel) (h : noAtomicStmts k.body = Bool.true) :
+    (Body.ofKernel k).nodes = codeNodes k.body := by
+  simp [Body.ofKernel, cutStmts_noAtomic _ _ _ h]
 
 private abbrev TritonStmt := TSyntax `tritonStmt
 private abbrev TritonExpr := TSyntax `tritonExpr
@@ -1575,5 +1615,166 @@ noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
     guard (t < args.threadCount)
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
+
+/-- The atomic-free case of Q3 (a) condition 1 (#46): from the start of an
+atomic-free kernel, preparation runs upstream `stepStmts` on the whole body
+and reaches no event. -/
+theorem Cursor.prepare_ofKernel_noAtomic (k : Kernel) (h : noAtomicStmts k.body = Bool.true)
+    (args : LaunchArgs) (state : BlockState)
+    (hargs : (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks) = Bool.true) :
+    (Body.ofKernel k).start.prepare args state =
+      (stepStmts k.body state).map fun after => ⟨⟨after, k.body⟩, none⟩ := by
+  simp only [Cursor.prepare, Body.start, Body.ofKernel_noAtomic k h, hargs, Cursor.enter]
+  unfold codeNodes
+  split
+  · rename_i hk
+    simp [hk, visitWork, visitNodes]
+  · simp [visitWork, visitNodes, visitNode, Prefix.run, h, stepPrefixCode_eq]
+    cases stepStmts k.body state <;> rfl
+
+#print axioms cutStmts_noAtomic
+#print axioms Body.ofKernel_noAtomic
+#print axioms Cursor.prepare_ofKernel_noAtomic
+
+private def Advance.cursor : Advance → Cursor
+  | .more _ k | .cut _ _ k => k
+
+private def PreservesReturned (visit : Prefix → Cursor → Option Advance) : Prop :=
+  ∀ {p pc a}, visit p pc = some a → a.cursor.returned = pc.returned
+
+private theorem lowerSite_returned {args pc state site k work}
+    (h : lowerSite args pc state site = some (k, work)) : k.returned = pc.returned := by
+  unfold lowerSite at h
+  split at h
+  · unfold lowerDL at h
+    obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
+  · unfold lowerShmem at h
+    obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
+  · unfold lowerExtra at h
+    split at h
+    · split at h
+      · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; rfl
+      · cases h
+    · dsimp only at h
+      split at h
+      · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; rfl
+      · simp only [pure_bind] at h
+        obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
+        cases plan with
+        | scalar | accesses =>
+          obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; rfl
+        | unspecified | barrier => cases h
+        | step events => cases events <;> cases h <;> rfl
+
+private theorem visitSite_returned (work : List Work) {p pc a}
+    (h : visitSite p pc work = some a) : a.cursor.returned = pc.returned := by
+  induction work generalizing p pc a with
+  | nil => cases h; rfl
+  | cons task work ih =>
+    cases task with
+    | code nodes =>
+      cases nodes with
+      | nil => cases h
+      | cons node tail =>
+        cases node <;> cases tail <;> first
+          | solve | cases h
+          | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h; exact ih h)
+    | iterations => cases h
+    | emit => cases h; rfl
+    | finishWait id => exact ih (pc := {pc with waits := id :: pc.waits}) h
+
+private theorem visitIterations_returned {visit} (preserve : PreservesReturned visit)
+    (body : List Node) (bindings : List Stmt) : PreservesReturned (visitIterations visit body bindings) := by
+  intro p pc a h
+  induction bindings generalizing p pc a with
+  | nil => cases h; rfl
+  | cons binding rest ih =>
+    rw [visitIterations] at h
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+    have keep := preserve hadv
+    cases adv with
+    | more => exact (ih h).trans keep
+    | cut => cases h; exact keep
+
+mutual
+private theorem visitNodes_returned (args : LaunchArgs) (body : List Node) :
+    PreservesReturned (visitNodes args body) := by
+  intro p pc a h
+  cases body with
+  | nil => cases h; rfl
+  | cons node rest =>
+    rw [visitNodes] at h
+    obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+    have keep := visitNode_returned args node hadv
+    cases adv with
+    | more => exact (visitNodes_returned args rest h).trans keep
+    | cut => cases h; exact keep
+termination_by structural body
+
+private theorem visitNode_returned (args : LaunchArgs) (node : Node) :
+    PreservesReturned (visitNode args node) := by
+  intro p pc a h
+  cases node <;> rw [visitNode] at h
+  case code =>
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases h; rfl
+  case site =>
+    obtain ⟨⟨k,work⟩,hk,h⟩ := Option.bind_eq_some_iff.mp h
+    exact (visitSite_returned work h).trans (lowerSite_returned hk)
+  case branch condition yes no =>
+    obtain ⟨v,_,h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · exact visitNodes_returned args yes h
+    · exact visitNodes_returned args no h
+  case atomic =>
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitSite_returned _ h
+  case loop idx bounds body =>
+    obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitIterations_returned (visitNodes_returned args body) _ _ h
+termination_by structural node
+end
+
+private theorem visitWork_returned (args : LaunchArgs) (todo : List Work)
+    {p pc prepared group rest} (h : visitWork args todo p pc = some prepared)
+    (hn : prepared.next = some (group, rest)) : rest.returned = pc.returned := by
+  induction todo generalizing p pc prepared group rest with
+  | nil => cases h; cases hn
+  | cons task todo ih =>
+    cases task <;> rw [visitWork] at h
+    case code body =>
+      obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+      have keep := visitNodes_returned args body hadv
+      cases adv with
+      | more => exact (ih h hn).trans keep
+      | cut => cases h; cases hn; exact keep
+    case iterations bindings body =>
+      obtain ⟨adv,hadv,h⟩ := Option.bind_eq_some_iff.mp h
+      have keep := visitIterations_returned (visitNodes_returned args body) body bindings hadv
+      cases adv with
+      | more => exact (ih h hn).trans keep
+      | cut => cases h; cases hn; exact keep
+    case emit => cases h; cases hn; rfl
+    case finishWait site =>
+      exact ih (pc := { pc with waits := site :: pc.waits }) (by simpa only [bind_pure] using h) hn
+
+/-- A successful preparation consumes any previously returned register before
+visiting the work list, and every event continuation preserves that cleared field. -/
+theorem Cursor.prepare_rest_returned_none {pc : Cursor} {args : LaunchArgs} {state : BlockState}
+    {prepared : CutResult} {group : SiteGroup} {rest : Cursor}
+    (hp : pc.prepare args state = some prepared) (hn : prepared.next = some (group, rest)) :
+    rest.returned = none := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_,_,hp⟩ := Option.bind_eq_some_iff.mp hp
+  obtain ⟨_,_,hp⟩ := Option.bind_eq_some_iff.mp hp
+  exact visitWork_returned args _ hp hn
+
+#print axioms Cursor.prepare_rest_returned_none
 
 end VeriTile.Dist.Frontend.TritonDist

@@ -12,7 +12,13 @@
       "properties": {
         "name": {"$ref": "#/definitions/name", "description": "Registry name passed to veritile-run."},
         "lean": {"type": "string", "minLength": 1, "description": "Qualified Lean source definition."},
-        "source": {"type": "string", "pattern": "^[^:]+\\.py::[^:]+$", "description": "Repository-relative Python path::function."}
+        "source": {
+          "description": "Repository-relative Python function, or the ordered source stages of a composition.",
+          "oneOf": [
+            {"$ref": "#/definitions/sourceFunction"},
+            {"type": "array", "minItems": 2, "items": {"$ref": "#/definitions/sourceFunction"}}
+          ]
+        }
       }
     },
     "grid": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer", "minimum": 0}},
@@ -59,6 +65,7 @@
     }
   },
   "definitions": {
+    "sourceFunction": {"type": "string", "pattern": "^[^:]+\\.py::[^:]+$"},
     "name": {"type": "string", "minLength": 1},
     "scalar": {"type": ["number", "boolean", "string"]},
     "dtype": {"enum": ["fp32", "fp16", "bf16", "fp64", "f8e4", "f8e5", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "bool"]},
