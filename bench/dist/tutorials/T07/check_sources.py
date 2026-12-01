@@ -136,16 +136,18 @@ def probe():
         source = path.read_text()
         fn = jits(ast.parse(source))[CONSUMER]
         body = "\n".join(source.splitlines()[fn.body[0].lineno - 1:fn.end_lineno])
-        header = """import VeriTile.Dist.Frontend.TritonDist.Segments
+        header = """import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.DSL.CallSignature
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 def signature : CallSignature where
   pointers := [("a_ptr", .fp16), ("b_ptr", .fp16), ("c_ptr", .fp16), ("ready_ptr", .i64), ("comm_buf_ptr", .i32)]
   scalars := [("M", .integer), ("N", .integer), ("K", .integer)]
   constexpr := ["rank", "num_ranks", "BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "NUM_SMS", "ready_value", "local_world_size", "EPILOGUE_SUBTILE"]
 def probe (a_ptr b_ptr c_ptr ready_ptr comm_buf_ptr : RegionName)
-    (rank num_ranks BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS ready_value local_world_size : Nat)
+    (M N K rank num_ranks BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS ready_value local_world_size : Nat)
     (EPILOGUE_SUBTILE : Bool) : Body := with_triton_signature signature in triton {
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -156,8 +158,9 @@ def probe (a_ptr b_ptr c_ptr ready_ptr comm_buf_ptr : RegionName)
             print(f"{path.name}: full K17 body now elaborates")
         else:
             diagnostic = run.stdout + run.stderr
-            assert "<input>:10:47: expected ')'" in diagnostic, diagnostic
-            print(f"{path.name}: full K17 source currently rejects at <input>:10:47: expected ')'")
+            expected = "nat expression: dtype mismatch"
+            assert expected in diagnostic, diagnostic
+            print(f"{path.name}: full shape-indexed K17 source currently rejects: {expected}")
 
 
 if __name__ == "__main__":
