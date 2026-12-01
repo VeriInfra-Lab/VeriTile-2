@@ -183,7 +183,12 @@ def Call.lower (ctx : Context α) : Call → Option (Result α)
     let word := Counter.word (← scalarAddr ctx ptr)
     let expected ← ctx.evalWordValue expected
     let replacement ← ctx.evalWordValue replacement
-    return .step [.wait word .eq expected mode, .bump ⟨word, .set, replacement, mode⟩]
+    let (readMode, writeMode) := match mode with
+      | .atomic scope order =>
+        (.atomic scope (if order.acquires then .acquire else .relaxed),
+         .atomic scope (if order.releases then .release else .relaxed))
+      | _ => (mode, mode)
+    return .step [.wait word .eq expected readMode, .bump ⟨word, .set, replacement, writeMode⟩]
 
 structure Site where
   path : List Nat
@@ -244,7 +249,7 @@ private def quoteAdd (operand : QuoteOperand) (op : ScopedOp) (ptr value scope s
     (mask : Option (TSyntax `tritonExpr) := none) : TermElabM (TSyntax `term) := do
   let mode ← atomicMode op scope semantic
   quoteMemory operand ptr mode (do
-    let value ← operand .value value
+    let value ← operand .addend value
     `(MemoryOp.add $value)) mask
 
 private def quoteStore (operand : QuoteOperand) (ptr value : TSyntax `tritonExpr) (mode : TSyntax `term) :

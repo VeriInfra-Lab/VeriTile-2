@@ -1,3 +1,5 @@
+import VeriTile.Equiv.Judgment
+
 /-
 VeriTile.Equiv
 

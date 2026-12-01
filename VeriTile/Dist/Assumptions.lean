@@ -1,4 +1,9 @@
 import Lean
+import VeriTile.Dist.CurrentStreamOrder
+
+/-! The B3(b) entry uses the actual distributed stream-use and event types,
+so the registry imports the event model rather than encoding them as free
+propositions. -/
 
 namespace VeriTile.Dist
 
@@ -55,8 +60,8 @@ opaque grid_barrier_cooperative_sync : Prop
 /-- A10. Opaque pending the call-to-event interpretation of the v1 port. -/
 opaque deepep_v1_calls_read_by_main_rows : Prop
 
-/-- S3.1 N5′. Opaque until a front end produces a documented atomic update
-with an operand function and return value. -/
+/-- S3.1 N5′, narrowed by #82 (S3). Opaque: the reading of the pinned sources
+that its registry entry states remains trusted. -/
 opaque documented_atomic_update_lowering : Prop
 
 /-- A11. The `cta` scope of DeepEP v1's intranode TileScale port denotes one CUDA thread block. -/
@@ -64,6 +69,11 @@ opaque deepep_v1_cta_scope_is_block : Prop
 
 /-- A12. T05's ordinary current stream orders the local copy engine, K11 and K10. -/
 opaque t05_current_stream_order : Prop
+
+/-- B3(b), #729. Eligibility and the opaque source interpretation; the
+latter guards insertion of the private completion/start markers. -/
+def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : Prop :=
+  u.Admitted ∧ CurrentStreamOrder.ordered u
 
 /-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
@@ -148,17 +158,32 @@ def t05_current_stream_order : TrustAssumption :=
     "PrimitiveSources.md §7 A12; Triton-distributed 7908e4ea, ordinary current stream."
     ["K10", "K11"]
 
+def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : TrustAssumption :=
+  semantic `same_rank_current_stream_order
+    (Assumption.same_rank_current_stream_order u)
+    "For any rank r, any actual CUDA stream s of that rank, and any two distinct actions A and B issued by that rank in a source invocation, same-rank current-stream order means that if B starts, A's stream-ordered local work has already completed; the event model may enforce this order in the following cases only: A and B are submitted in that order to the same actual stream s; or A is submitted to s and B is a local host consumer executing after a successful explicit host synchronization independently established to cover the submitted prefix of s containing A. The use must identify the source site, both actions, the issuing rank and the stream, and establish the corresponding ordering condition. Mere host submission or return, equal rank alone, or two calls to a current-stream accessor without establishing the same actual stream do not suffice.\n\nRepresent the admitted local completion-to-start handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells, with matching GPU-scope release increments and acquire waits at the specified completion and start boundaries. When completion requires several local participants, the release increments follow the required participants' completion and the wait uses their checked count. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The source operation's own contract determines what its completion means; the premise does not assert eventual completion, progress, a stronger memory-operation contract, or remote transfer completion by itself.\n\nIt orders nothing between ranks. The two endpoints and their private bookkeeping belong to the same issuing rank r, including when an action accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) are excluded. No cross-stream edge, including the incoming edge of an explicit wait on another stream, is supplied by this assumption; any such edge requires its own independently justified semantics."
+    ["K10", "K11", "K1", "K12", "Triton-distributed tutorial 01",
+      "Triton-distributed tutorial 05", "Triton-distributed tutorial 06",
+      "Triton-distributed tutorial 07", "Triton-distributed tutorial 08",
+      "D1 all_to_all_single_2d_kernel", "D1 cp_from_recv_buf",
+      "D6 kernel_consumer_m_parallel_scatter_group_gemm"]
+
 def documented_atomic_update_lowering : TrustAssumption where
   name := `documented_atomic_update_lowering
   statement := Assumption.documented_atomic_update_lowering
   sourceOrRationale :=
-    "S3.1 N5′ (#43, #608). The function carried by `AccessValue.update` is trusted " ++
-    "only at the boundary that lowers " ++
-    "a documented source-level atomic to a distributed emission. A producer identifies its " ++
-    "primitive, pinned contract, operand function and return behaviour; a plain load, " ++
-    "computation and store never becomes one atomic event. Source-to-S2 producers exist " ++
-    "(#608), but no front end produces an `AccessValue.update` payload. " ++
-    "Discharged only by #82, the source-to-S3 bridge."
+    "S3.1 N5′, narrowed by #82 (S3: #696, PR #754). The front end proves that every " ++
+    "`AccessValue.update` payload is `AtomicOp.toValue op` with `op` in the closed " ++
+    "`AtomicOp` table, and that `AtomicOp.apply` agrees with the upstream `stepStmt` " ++
+    "atomic add on one lane. What remains trusted is a reading of the pinned sources: " ++
+    "(1) the `AtomicOp` table and `AtomicOp.apply` match the pinned documentation of each " ++
+    "source atomic they model (TR-CORE `v3.5.1` E-TR1 for `tl.atomic_add`, whose operand " ++
+    "is first cast to the pointer's element type as `semantic.py` line 1329 casts it, " ++
+    "E-TR2; TD-API/TD-LEC at `7908e4e` for `language_extra` `atomic_add`, with the " ++
+    "old-value return under A1(b)); and (2) the front end attaches the `SiteEvent.atomic` " ++
+    "tag only to those documented atomic forms, which holds by construction and per-form " ++
+    "regression tests, not by a theorem. A plain load, computation and store never " ++
+    "becomes one atomic event."
   affectedKernels := []
   assumptionClass := .translationCorrectness
 
@@ -184,6 +209,7 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.deepep_v1_calls_read_by_main_rows, ``deepep_v1_calls_read_by_main_rows),
       (``Assumption.deepep_v1_cta_scope_is_block, ``deepep_v1_cta_scope_is_block),
       (``Assumption.t05_current_stream_order, ``t05_current_stream_order),
+      (``Assumption.same_rank_current_stream_order, ``same_rank_current_stream_order),
       (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
 
