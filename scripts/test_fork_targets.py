@@ -708,6 +708,57 @@ class ForkTargetGates(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
         self.assertIn('modules holding frozen statements changed during the check', rejected.stderr)
 
+    def test_frozen_statement_rejects_a_torn_import(self):
+        # The definitions under a statement are read from the .olean files of the modules it imports (#798).
+        module, dependency = 'VeriTile.Staging.FrozenTornUserProbe', 'VeriTile.Staging.FrozenTornLimitProbe'
+        signed, mutated = 'def frozenTornLimit : Nat := 4\n', 'def frozenTornLimit : Nat := 7\n'
+        limit = self.probe('VeriTile/Staging/FrozenTornLimitProbe.lean', signed)
+        self.probe('VeriTile/Staging/FrozenTornUserProbe.lean',
+                   f'import {dependency}\ntheorem frozenTornUser : frozenTornLimit < 10 := by decide\n')
+        trace = ROOT / '.lake/build/lib/lean/VeriTile/Staging/FrozenTornLimitProbe.trace'
+        statements, definitions, _ = elaborate([('frozenTornUser', module, '-', 'test')])
+        self.assertIn('frozenTornLimit', definitions)
+
+        def build():
+            return subprocess.run(['lake', 'build', module], cwd=ROOT, text=True, capture_output=True)
+        limit.write_text(mutated)
+        built = build()
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        limit.write_text(signed)
+        trace.chmod(0o444)
+        torn = build()
+        trace.chmod(0o644)
+        self.assertNotEqual(torn.returncode, 0, 'Lake recorded the build it was meant to fail to record')
+        # Lake's trace of the import now matches the mutated source, and its .olean holds the signed one.
+        limit.write_text(mutated)
+        with tempfile.TemporaryDirectory() as temp:
+            tsv, defs = Path(temp) / 'Statements.tsv', Path(temp) / 'Definitions.tsv'
+            tsv.write_text(f'statement\tmodule\tsha256\tsigned\n'
+                           f'frozenTornUser\t{module}\t{statements["frozenTornUser"][1]}\ttest\n')
+            defs.write_text('definition\tsha256\n' + ''.join(f'{n}\t{d}\n' for n, d in sorted(definitions.items())))
+            rejected = run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(defs))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn(f'{dependency}: its .olean is not the build output that Lake recorded', rejected.stderr)
+
+    def test_frozen_statement_rejects_an_olean_changed_while_read(self):
+        module = 'VeriTile.Staging.FrozenTouchedProbe'
+        self.probe('VeriTile/Staging/FrozenTouchedProbe.lean', 'theorem frozenTouchedProbe : True := True.intro\n')
+        digest = elaborate([('frozenTouchedProbe', module, '-', 'test')])[0]['frozenTouchedProbe'][1]
+        olean = ROOT / '.lake/build/lib/lean/VeriTile/Staging/FrozenTouchedProbe.olean'
+        with tempfile.TemporaryDirectory() as temp:
+            # A stub rewrites the .olean in place, same bytes, as the fingerprint program starts.
+            lake = Path(temp, 'lake')
+            lake.write_text(f'#!/bin/sh\ncase "$1 $2" in "env lean") cp {olean} {temp}/o; cat {temp}/o >{olean} ;; esac\n'
+                            f'exec {shutil.which("lake")} "$@"\n')
+            lake.chmod(0o755)
+            tsv, definitions = Path(temp) / 'Statements.tsv', Path(temp) / 'Definitions.tsv'
+            tsv.write_text(f'statement\tmodule\tsha256\tsigned\nfrozenTouchedProbe\t{module}\t{digest}\ttest\n')
+            definitions.write_text('definition\tsha256\n')
+            rejected = run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(definitions),
+                           env=dict(os.environ, PATH=f'{temp}:{os.environ["PATH"]}'))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn(f'{module}: its .olean changed while the check read it', rejected.stderr)
+
 
     def signed_declaration_probe(self, suffix, name, source):
         """Record a scratch declaration using the elaborator, never a sign-off flag."""
