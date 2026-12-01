@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:195-197,279-281,356-358,428-430
 -- Licence: MIT
--- Changes: one scalar read and its quotient through the public frontend and interpreter
+-- Changes: transcribed to Lean, one scalar read and its quotient through the public frontend and interpreter
 import VeriTile.Dist.Frontend.TritonExt.MoeControls
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Exec
