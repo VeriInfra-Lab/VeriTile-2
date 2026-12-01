@@ -593,10 +593,12 @@ globs = [
   "tests.lean.dist.HBAsyncRegression",
   "tests.lean.dist.Tutorial01",
   "tests.lean.dist.StorePublication",
+  "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
+  "tests.lean.dist.ScopeCheckTutorial01",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
   "tests.lean.dist.Tutorial05Stream",
@@ -630,6 +632,7 @@ globs = [
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
+  "tests.lean.GridAtomicVacuity",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -660,3 +663,7 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_lib]]
+name = "NanoGPTLayerNorm"
+globs = ["bench.nanogpt.layernorm.+"]
