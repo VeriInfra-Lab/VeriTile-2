@@ -148,6 +148,7 @@ globs = [
   "bench.examples.StableLogSumExp.+",
   "bench.examples.VectorAdd.+",
   "bench.examples.Welford.+",
+  "bench.nanogpt.+",
   "tests.interp.TensorExamples",
   "tests.interp.HyperConnections",
 ]
@@ -554,6 +555,7 @@ globs = [
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.SegmentSlicing",
+  "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
@@ -589,6 +591,8 @@ globs = [
   "tests.lean.dist.HB",
   "tests.lean.dist.Tutorial01",
   "tests.lean.dist.StorePublication",
+  "tests.lean.dist.WaitMonotone",
+  "tests.lean.dist.Judgment",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.Tutorial05CAS",
@@ -623,6 +627,7 @@ globs = [
   "tests.lean.TileLangPrecedence",
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
+  "tests.lean.TileLangParams",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own

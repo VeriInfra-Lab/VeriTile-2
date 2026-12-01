@@ -230,6 +230,7 @@ private def opOK (p : Option ComputeDType) : {d : TileDType} → {sh : TileShape
   | _, _, .broadcast a _ | _, _, .full _ a | _, _, .boolNot a => opOK p a
   | _, _, .withPrecision d .fp32 a => storageOK d && opOK (some .fp32) a
   | _, _, .withPrecision d .fp64 a => storageOK d && opOK (some .fp64) a
+  | _, _, .castFloat .real .bf16 (.const q) => hasPrecision p || exactGuardLiteral q
   | _, _, .castFloat src dst a => storageOK src &&
       (arithmeticOK p dst || dst == .bf16) && opOK p a
   | _, _, .negFloat d a | _, _, .absFloat d a => arithmeticOK p d && opOK p a
@@ -259,7 +260,7 @@ private def opOK (p : Option ComputeDType) : {d : TileDType} → {sh : TileShape
   | _, _, .reduceSum _ _ a | _, _, .reduceMax _ _ a => hasPrecision p && opOK p a
   | _, _, .reduceSumTyped d _ _ a | _, _, .reduceMaxTyped d _ _ a => arithmeticOK p d && opOK p a
   | d, _, .load _ (.region _ off) m _ =>
-      arithmeticTileOK p d && opOK p off && maskOK p m
+      (arithmeticTileOK p d || d == .bf16) && opOK p off && maskOK p m
   | _, _, _ => false
 
 private def exactGuardOK : {d : TileDType} → {sh : TileShape} → QOp d sh → Bool
@@ -372,6 +373,11 @@ private def unsupportedFloats : List FloatDType := [.fp16, .f8e4, .f8e5]
 #guard unsupportedFloats.all fun d => !opOK (some .fp32) (.constFloat d 1)
 #guard unsupportedFloats.all fun d =>
   !opOK none (.load d.toTileDType (.region "x" (.constNat 0)) .none)
+-- Reloading a stored BF16 word transports the rounded value across a pipeline seam.
+#guard opOK none (.load .bf16 (.region "scratch" (.constNat 0)) .none)
+#guard opOK none (.castFloat .real .bf16 (.const 0))
+#guard !opOK none (.castFloat .real .bf16 (.const (1 / 3)))
+#guard !opOK none (.mul .bf16 .nil (.ref .bf16 [] "x") (.ref .bf16 [] "y"))
 -- An FP16/F8 cast source is itself inadmissible, so test storageOK directly.
 #guard unsupportedFloats.all fun d => !storageOK d
 #guard unsupportedFloats.all fun d => !opOK none (.ref d.toTileDType [] "x")

@@ -347,10 +347,17 @@ private def liftRoot (names : List RegName) : String :=
   let roots := (List.range (names.length + 1)).map fun k => Nat.repeat (· ++ "_") k "__triton_dist_"
   (roots.find? fun root => !names.any (·.startsWith (liftReg root ""))).getD ""
 
--- Names come from every operand, nested block-pointer lists and masks included.
-example : stmtsRegs [.assign .nat [] "a" (.ref .nat [] "b"), .store .nat [] (.blockPtr (.advanceBlockPtrDyn
-    (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"]) [.ref .int [] "e"]) [])
-    (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h"))] = ["a", "b", "c", "d", "e", "f", "g", "h"] := by rfl'
+-- Each name occurs only at the collector branch it exercises.
+example : stmtsRegs [
+    .assign .nat [] "a" (.ref .nat [] "b"),
+    .store .nat [] (.blockPtr (.advanceBlockPtrDyn
+      (.makeBlockPtrDynOffsets ⟨"r"⟩ (.ref .nat [] "c") [] [] [] [.ref .nat [] "d"])
+      [.ref .int [] "e"]) []) (.ref .nat [] "f") (.maskOther (.ref .bool [] "g") (.ref .nat [] "h")),
+    .forLoop "i" 1 [.forRange "j" 0 1 1 []],
+    .assign .nat [] "loaded" (.load .nat (.region ⟨"r"⟩ (.constNat 0))
+      (.maskOther (.constBool Bool.true) (.ref .nat [] "x"))),
+    .atomicRMW .add .nat [] (.region ⟨"r"⟩ (.constNat 0)) (.constNat 1) none .none (some "y")] =
+    ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "loaded", "x", "y"] := by rfl'
 example : liftRoot ["x", "__triton_dist_lift_mask", "__triton_dist__lift_step"] = "__triton_dist___" := by rfl'
 example : liftRoot ["x", "__triton_dist_lift"] = "__triton_dist_" := by rfl'
 
@@ -359,6 +366,39 @@ The lifted registers are fresh for `k`'s registers (#758), as `freshPrefix`
 makes them for quotations. -/
 def Body.ofKernel (k : Kernel) : Body :=
   ⟨k.inputs, k.outputs, (cutStmts (liftRoot (stmtsRegs k.body)) 0 k.body).1⟩
+
+/-- The atomic-free code of a cut statement list: one code node, none if empty. -/
+def codeNodes (body : List Stmt) : List Node := if body = [] then [] else [.code body]
+
+mutual
+/-- Cutting leaves an atomic-free statement as code and takes no atomic number. -/
+private theorem cutStmt_noAtomic (root : String) (id : Nat) :
+    (stmt : Stmt) → noAtomicStmt stmt = Bool.true → cutStmt root id stmt = ([.code [stmt]], id)
+  | .assign .., _ | .store .., _ => by simp [cutStmt]
+  | .atomicAdd .., h | .atomicRMW .., h => by simp [noAtomicStmt] at h
+  | .forLoop _ _ body, h | .forRange _ _ _ _ body, h | .forRangeDyn _ _ _ _ body, h
+  | .forRangeInt _ _ _ _ body, h | .ifThen _ body, h => by
+    rw [noAtomicStmt] at h
+    simp [cutStmt, cutStmts_noAtomic root id body h]
+  | .ifThenElse _ yes no, h => by
+    rw [noAtomicStmt, Bool.and_eq_true] at h
+    simp [cutStmt, cutStmts_noAtomic root id yes h.1, cutStmts_noAtomic root id no h.2]
+
+/-- Cutting atomic-free code (Q3 (a) of #696, the atomic-free case of #46)
+gives the code as one node and takes no atomic number. -/
+theorem cutStmts_noAtomic (root : String) (id : Nat) :
+    (body : List Stmt) → noAtomicStmts body = Bool.true → cutStmts root id body = (codeNodes body, id)
+  | [], _ => by simp [cutStmts, codeNodes]
+  | stmt :: rest, h => by
+    rw [noAtomicStmts, Bool.and_eq_true] at h
+    simp only [cutStmts, cutStmt_noAtomic root id stmt h.1, cutStmts_noAtomic root id rest h.2]
+    cases rest <;> simp [codeNodes, joinCode]
+end
+
+/-- An atomic-free kernel is one code node: nothing is cut and no register is lifted. -/
+theorem Body.ofKernel_noAtomic (k : Kernel) (h : noAtomicStmts k.body = Bool.true) :
+    (Body.ofKernel k).nodes = codeNodes k.body := by
+  simp [Body.ofKernel, cutStmts_noAtomic _ _ _ h]
 
 private abbrev TritonStmt := TSyntax `tritonStmt
 private abbrev TritonExpr := TSyntax `tritonExpr
@@ -1480,6 +1520,26 @@ noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
   guard (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks)
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
+
+/-- The atomic-free case of Q3 (a) condition 1 (#46): from the start of an
+atomic-free kernel, preparation runs upstream `stepStmts` on the whole body
+and reaches no event. -/
+theorem Cursor.prepare_ofKernel_noAtomic (k : Kernel) (h : noAtomicStmts k.body = Bool.true)
+    (args : LaunchArgs) (state : BlockState)
+    (hargs : (args.agent.cta?.isSome && args.agent.rankOf < args.numRanks) = Bool.true) :
+    (Body.ofKernel k).start.prepare args state =
+      (stepStmts k.body state).map fun after => ⟨⟨after, k.body⟩, none⟩ := by
+  simp only [Cursor.prepare, Body.start, Body.ofKernel_noAtomic k h, hargs, Cursor.enter]
+  unfold codeNodes
+  split
+  · rename_i hk
+    simp [hk, visitWork, visitNodes]
+  · simp [visitWork, visitNodes, visitNode, Prefix.run, h, stepPrefixCode_eq]
+    cases stepStmts k.body state <;> rfl
+
+#print axioms cutStmts_noAtomic
+#print axioms Body.ofKernel_noAtomic
+#print axioms Cursor.prepare_ofKernel_noAtomic
 
 private def Advance.cursor : Advance → Cursor
   | .more _ k | .cut _ _ k => k
