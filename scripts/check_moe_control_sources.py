@@ -1,4 +1,4 @@
-"""Verify the six complete MoE quotations, optionally against the pinned checkout."""
+"""Verify the complete MoE quotations, optionally against the pinned checkout."""
 import argparse
 import ast
 import hashlib
@@ -17,6 +17,7 @@ SOURCES = {
     "D6": ("allgather_group_gemm", "b8e743943486dd1b73f5eeec599d1242510ec29ea95e9ace13233cf9af963b3a", {
         "kernel_consumer_m_parallel_scatter_group_gemm": "16983ae9e1e9a5c406fe7ffc2512f26b43631c8b1d84a1c0b6a8d67e6d280b61",
         "moe_grouped_gemm_kernel": "87e3d41f820bba4f3417e0223fe41a01c87892ef10512b6e698653c701d8790b",
+        "moe_grouped_gemm_persistent_kernel": "a6de6d064a29f06474b29970b44107e1e122790021e8242f69cfd6f0ebdab692",
     }),
 }
 
@@ -42,7 +43,8 @@ def check(lean, checkout):
             if checkout:
                 fn = functions[name]
                 assert body == "\n".join(lines[fn.body[0].lineno - 1:fn.end_lineno]), name
-    print("6 complete MoE source bodies match " + PIN)
+    count = sum(len(roots) for _, _, roots in SOURCES.values())
+    print(f"{count} complete MoE source bodies match {PIN}")
 
 
 if __name__ == "__main__":

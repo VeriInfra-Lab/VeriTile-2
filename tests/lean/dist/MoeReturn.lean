@@ -17,6 +17,24 @@ private def compute : ComputeKernel :=
     after = tl.program_id(axis=0)
   }
 
+/-- Both observable assignments following the source return are guarded. -/
+theorem guardsEntireSuffix :
+    (with_moe_controls in with_local_jit_helpers in with_triton_signature sig in triton {
+      pid = tl.program_id(axis=0)
+      if pid >= 1:
+        return
+      first = tl.program_id(axis=0)
+      second = first + 1
+    } : ComputeKernel) =
+    (with_local_jit_helpers in with_triton_signature sig in triton {
+      pid = tl.program_id(axis=0)
+      if tl.logical_not(pid >= 1):
+        first = tl.program_id(axis=0)
+        second = first + 1
+    } : ComputeKernel) := rfl
+
+#axiomsClean guardsEntireSuffix
+
 private def signalSig : CallSignature where
   pointers := [("p", .i32)]
 private def distributed (p : RegionName) : Body :=

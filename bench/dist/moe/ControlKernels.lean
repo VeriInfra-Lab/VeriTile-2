@@ -1,4 +1,4 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:168-246,250-327,331-397,401-468; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:545-618,622-682
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:168-246,250-327,331-397,401-468; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allgather_group_gemm.py:545-618,622-682,775-841
 -- Licence: MIT
 -- Changes: transcribed to Lean, full function bodies inside Lean quotations, with explicit invocation profiles.
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -7,7 +7,7 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Triton.DSL.PythonTensorTuples
 
-/-! Complete FP16 specializations of the four D4 and two D6 source kernels using
+/-! Complete FP16 specializations of the four D4 and three D6 source kernels using
 a loaded tile count, an int8 dtype guard or a top-level early return. D4 takes
 the caller's address map so its optional scaling load tests the actual word
 for the same region received by the load. -/
@@ -509,6 +509,83 @@ def kernel
 }
 
 end moe_grouped_gemm_kernel
+
+namespace moe_grouped_gemm_persistent_kernel
+
+private def profile : CallSignature where
+  pointers := [
+    ("a_ptr", payloadType), ("b_ptr", payloadType), ("c_ptr", payloadType),
+    ("sorted_token_ids_ptr", .i32), ("expert_ids_ptr", .i32), ("tiled_m_ptr", .i32),
+    ("ntiles_pad_ptr", .i32)]
+  scalars := [
+    ("M", .i32), ("N", .i32), ("K", .i32),
+    ("stride_am", .i32), ("stride_ak", .i32), ("stride_be", .i32),
+    ("stride_bk", .i32), ("stride_bn", .i32), ("stride_cm", .i32),
+    ("stride_cn", .i32)]
+  constexpr := ["BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "TOP_K", "NUM_SMS"]
+
+private def BLOCK_SIZE_M : Nat := 128
+private def BLOCK_SIZE_N : Nat := 256
+private def BLOCK_SIZE_K : Nat := 64
+private def GROUP_SIZE_M : Nat := 8
+private def TOP_K : Nat := 2
+private def NUM_SMS : Nat := 64
+
+def kernel
+    (a_ptr b_ptr c_ptr sorted_token_ids_ptr expert_ids_ptr
+     tiled_m_ptr ntiles_pad_ptr : RegionName)
+    (M N K stride_am stride_ak stride_be stride_bk stride_bn stride_cm stride_cn : Int)
+    : ComputeKernel :=
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call profile call_args [
+    M := M, N := N, K := K, stride_am := stride_am,
+    stride_ak := stride_ak, stride_be := stride_be, stride_bk := stride_bk, stride_bn := stride_bn,
+    stride_cm := stride_cm, stride_cn := stride_cn] in triton {
+    sm_id = tl.program_id(axis=0)
+    num_pid_m = tl.load(ntiles_pad_ptr)
+    num_pid_n = tl.cdiv(N, BLOCK_SIZE_N)
+    tiles_m_per_sm = tl.cdiv(num_pid_m, NUM_SMS)
+    m_start = sm_id * tiles_m_per_sm
+    m_end = tl.minimum((sm_id + 1) * tiles_m_per_sm, num_pid_m)
+
+    for pid_m in range(m_start, m_end):
+        offs_be = tl.load(expert_ids_ptr + pid_m)
+
+        b_ptrs_expert_base = b_ptr + offs_be * stride_be
+
+        tiled_m = tl.load(tiled_m_ptr + pid_m)
+        offs_token_id = tiled_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+        offs_token = tl.load(sorted_token_ids_ptr + offs_token_id)
+        token_mask = (offs_token < M) & (offs_token >= 0)
+
+        a_ptrs_base = a_ptr + (offs_token[:, None] // TOP_K * stride_am)
+
+        for pid_n in range(0, num_pid_n):
+            accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+
+            offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)) % N
+
+            b_ptrs_base_with_n = b_ptrs_expert_base + offs_bn[None, :] * stride_bn
+
+            for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+                offs_k = k * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
+                k_mask = offs_k < K
+
+                a_ptrs = a_ptrs_base + offs_k[None, :] * stride_ak
+                b_ptrs = b_ptrs_base_with_n + offs_k[:, None] * stride_bk
+
+                a = tl.load(a_ptrs, mask=token_mask[:, None] & k_mask[None, :], other=0.0)
+                b = tl.load(b_ptrs, mask=k_mask[:, None], other=0.0)
+
+                accumulator = tl.dot(a, b, accumulator)
+
+            offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+            c_ptrs = c_ptr + offs_token[:, None] * stride_cm + offs_cn[None, :] * stride_cn
+            c_mask = token_mask[:, None] & (offs_cn[None, :] < N)
+            tl.store(c_ptrs, accumulator.to(c_ptr.dtype.element_ty), mask=c_mask)
+}
+
+end moe_grouped_gemm_persistent_kernel
 
 end D6
 

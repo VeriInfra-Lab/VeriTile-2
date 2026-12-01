@@ -70,6 +70,15 @@ example : ComputeKernel := with_moe_controls in with_local_jit_helpers in with_t
         x = 2
 }
 
+/-- error: MoE control requires exactly one pointer named 'missing' -/
+#guard_msgs in
+example : ComputeKernel := with_moe_controls in with_local_jit_helpers in with_triton_signature fp in triton {
+    if missing.dtype.element_ty == tl.int8:
+        x = 1
+    else:
+        x = 2
+}
+
 open VeriTile.Interp
 
 private def sig : CallSignature where pointers := [("A_scale_ptr", .i32), ("out", .i32)]
@@ -79,6 +88,25 @@ private noncomputable def maskedScale (A_scale_ptr out : RegionName) (addressOf 
     if A_scale_ptr:
         x = tl.load(A_scale_ptr)
         tl.store(out, x)
+  }
+
+/-- error: duplicate pointer word -/
+#guard_msgs in
+example (A_scale_ptr : RegionName) (addressOf : RegionName → UInt64) : ComputeKernel :=
+  with_moe_controls pointer_words [A_scale_ptr, A_scale_ptr] from addressOf in
+  with_local_jit_helpers in with_triton_signature sig in triton {
+    if A_scale_ptr:
+        x = tl.load(A_scale_ptr)
+  }
+
+/-- error: cannot test a rebound pointer word -/
+#guard_msgs in
+example (A_scale_ptr : RegionName) (addressOf : RegionName → UInt64) : ComputeKernel :=
+  with_moe_controls pointer_words [A_scale_ptr] from addressOf in
+  with_local_jit_helpers in with_triton_signature sig in triton {
+    A_scale_ptr = 0
+    if A_scale_ptr:
+        x = tl.load(A_scale_ptr)
   }
 
 reflect_kernel maskedScale
