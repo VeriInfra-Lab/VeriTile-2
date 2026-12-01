@@ -1657,9 +1657,11 @@ private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSi
   have regs := agree.regs
   have resolver : args.byteRange s = args.byteRange t :=
     funext fun a => funext fun off => funext fun len => resolves agree a off len
-  have bytes : bytesAt s site args = bytesAt t site args := by
+  have bytes (agent : Agent) :
+      bytesAt s site { args with agent := agent } = bytesAt t site { args with agent := agent } := by
     funext src count
     simp only [bytesAt, scalarAddress, operandAddress, operandValue, operandNat, readOperand, regs, resolver]
+  have bytesHere : bytesAt s site args = bytesAt t site args := bytes args.agent
   have natOperand : operandNat s site = operandNat t site := by
     funext src
     simp only [operandNat, readOperand, regs]
@@ -1672,8 +1674,12 @@ private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSi
   have scalar : scalarAddress s site args = scalarAddress t site args := by
     funext src
     simp only [scalarAddress, address]
+  have scalarAt (agent : Agent) :
+      scalarAddress s site { args with agent := agent } = scalarAddress t site { args with agent := agent } := by
+    funext src
+    simp only [scalarAddress, operandAddress, value]
   cases h : site.call <;> simp only [lowerSite, h, lowerDL, lowerShmem, lowerExtra,
-    bytes, natOperand, value, address, scalar, regs]
+    bytesHere, bytes, natOperand, value, address, scalar, scalarAt, regs]
 
 #print axioms lowerSite_congr
 
@@ -2261,6 +2267,7 @@ theorem Cursor.prepare_frame {args : LaunchArgs} {Q : Set BlockCell} {pc : Curso
       exact ⟨_,rfl,BlockAgree.setReg agree _ _ _ _⟩
   obtain ⟨v, hv, both⟩ := enter
   unfold Cursor.prepare at run ⊢
+  dsimp only at run ⊢
   obtain ⟨_, hg, run⟩ := Option.bind_eq_some_iff.mp run
   simp only [hs] at run
   obtain ⟨code,eq,_,replay⟩ := transports_work resolver pc.work _ _ _ run
