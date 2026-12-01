@@ -55,6 +55,7 @@ DERIVED_SOURCES = {
     'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
     'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'P2PTransferViews.lean', 'TritonDistFrontend.lean', 'TritonDistAtomicBridge.lean'),
+    'bench/dist/tutorials/T02': ('02-intra-node-allgather.py', '02-intra-node-allgather-fixed.py', 'Kernels.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
     'experiments/interp_gpu/smoke': ('kernels.py',),

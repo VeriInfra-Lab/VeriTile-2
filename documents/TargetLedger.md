@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Filled on 2026-12-01 against fork `main` at `b2348ed33`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Filled on 2026-12-01 against fork `main` at `cb65f46ed`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -39,7 +39,7 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 
 | Group | Rows | `provable as written` | `proved on an abstract model` | `repaired variant proved` | `findings only` | `event level only` | `not started` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Tutorials 01–08 | 21 | 0 | 2 (K10, K11; one T05 launch) | 0 | 3 (K1, K6, K17) | 0 | 16 |
+| Tutorials 01–08 | 21 | 0 | 2 (K10, K11; one T05 launch) | 0 | 4 (K1, K2, K6, K17) | 0 | 15 |
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
 | MoE | 8 | 0 | 0 | 0 | 1 (D3) | 0 | 7 |
 | nanoGPT | 20 | 2 (embedding forward, grid level; LayerNorm Triton, per program) | 0 | 0 | 0 | 1 (embedding backward) | 17 |
@@ -51,7 +51,7 @@ Pin: Triton-distributed `7908e4e`. Epics [#328](https://github.com/VeriInfra-Lab
 | Kernel | Source | Result | Connected | Evidence | Notes |
 | --- | --- | --- | --- | --- | --- |
 | K1 `producer_consumer_kernel` | `T01:64` | `findings only` | no, hand transcription | `sound`, `not_detRaceFree`, `queue_unordered` in [Tutorial01.lean](../tests/lean/dist/Tutorial01.lean) (#47); `tutorial01ProducerFull`, `tutorial01Producer`, `tutorial01Consumer` in [TritonDistFrontend.lean](../tests/lean/dist/TritonDistFrontend.lean) ([#695](https://github.com/VeriInfra-Lab/VeriTile-2/issues/695)); LIT-b02, LIT-b03 | As written, the waits are `gpu`-scoped while the notify runs on the other rank. No happens-before edge goes from producer to consumer, and the queue store and load race. **Connection:** the front-end check transcribes excerpts of one channel by hand (`T01:83-116`, `T01:123-146`, two inputs, one slot), and only their projection to events is machine-checked against the transcription. **`sys`-scope variant:** `Tutorial01Sys.t01_detRaceFree` in [E2ReadsFromDetermined.lean](../tests/lean/dist/E2ReadsFromDetermined.lean) proves race freedom of one channel instance only, with no final memory and no `Completes`. **Scope finding** (PR [#801](https://github.com/VeriInfra-Lab/VeriTile-2/pull/801)): [ScopeReport.md](dist/ScopeReport.md) and [ScopeCheckTutorial01.lean](../tests/lean/dist/ScopeCheckTutorial01.lean) derive from the transcribed events that both `gpu` waits fail the scope check for the queue cell, and that the Appendix A `sys` waits pass it for the three observed handoffs. Proof ticket [#149](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149) open. |
-| K2 `nvshmem_device_producer_all_gather_2d_put_block_kernel` | `T02:108` | `not started` | none | [#151](https://github.com/VeriInfra-Lab/VeriTile-2/issues/151), [#152](https://github.com/VeriInfra-Lab/VeriTile-2/issues/152) open | (I) the K-line re-plan on [#664](https://github.com/VeriInfra-Lab/VeriTile-2/issues/664) lists T02 as failing race freedom as written through the self-put; unverified. |
+| K2 `nvshmem_device_producer_all_gather_2d_put_block_kernel` | `T02:108` | `findings only` | partial | [Typed body and peer arithmetic](../bench/dist/tutorials/T02/Kernels.lean); [pinned body comparison, host delta and scope](../bench/dist/tutorials/T02/REPORT.md) | The last active CTA targets itself. For two ranks a self-write and an outgoing read name the same local slice. The fix excludes self and initializes its ready flag. The tutorial-local check covers the complete JIT body; the shared distributed correspondence gate and [#152](https://github.com/VeriInfra-Lab/VeriTile-2/issues/152) race/correctness proof remain open. |
 | K3 `all_gather_push_1d_kernel` | `T03:62` | `not started` | none | [#153](https://github.com/VeriInfra-Lab/VeriTile-2/issues/153), [#154](https://github.com/VeriInfra-Lab/VeriTile-2/issues/154) open | Per-thread waits need the S5b stage ([#699](https://github.com/VeriInfra-Lab/VeriTile-2/issues/699)). |
 | K4 `all_gather_push_2d_kernel` | `T03:112` | `not started` | none | as K3 | As K3. |
 | K5 `ceil_div` | `T04:78` | `not started` | none | [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) open | Helper; no event. |
