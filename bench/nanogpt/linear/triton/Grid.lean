@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import bench.nanogpt.linear.triton.Correct
 import VeriTile.Triton.Launch.Composition
 import VeriTile.Triton.Memory.Locality
@@ -92,8 +93,8 @@ theorem gradB_grid (s : BlockState) (dy : Matrix rows outputs) (cover : rows ≤
   · intro p
     exact gradB_correct _ dy (p (0 : Fin 1)) _ cover rfl hd
 
-#print axioms forward_grid
-#print axioms gradX_grid
-#print axioms gradW_grid
-#print axioms gradB_grid
+#axiomsClean forward_grid
+#axiomsClean gradX_grid
+#axiomsClean gradW_grid
+#axiomsClean gradB_grid
 end VeriTile.NanoGPT.Linear.Triton

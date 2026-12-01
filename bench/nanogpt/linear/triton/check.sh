@@ -8,6 +8,7 @@ trap 'rm -rf "$out"' EXIT
 mkdir -p "$out/$folder/triton"
 export PYTHONDONTWRITEBYTECODE=1
 python3 "$folder/triton/test_source.py"
+lake build VeriTile.Meta.StatementAudit
 lake env bash -euc '
   out=$1
   folder=$2

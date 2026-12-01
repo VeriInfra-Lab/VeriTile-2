@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import bench.nanogpt.linear.Spec
 import bench.nanogpt.linear.triton.Kernels
 import VeriTile.Triton.Semantics
@@ -191,13 +192,13 @@ theorem gradB_correct (s : BlockState) (dy : Matrix rows outputs)
   rw [sum, pc] at run
   exact run
 
-#print axioms sourceDot_projects
-#print axioms sourceDb_projects
-#print axioms sourceDot_math
-#print axioms sourceDb_math
-#print axioms forward_correct
-#print axioms gradX_correct
-#print axioms gradW_correct
-#print axioms gradB_correct
+#axiomsClean sourceDot_projects
+#axiomsClean sourceDb_projects
+#axiomsClean sourceDot_math
+#axiomsClean sourceDb_math
+#axiomsClean forward_correct
+#axiomsClean gradX_correct
+#axiomsClean gradW_correct
+#axiomsClean gradB_correct
 
 end VeriTile.NanoGPT.Linear.Triton

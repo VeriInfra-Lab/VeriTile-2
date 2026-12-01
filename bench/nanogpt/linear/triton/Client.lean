@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import bench.nanogpt.linear.triton.Grid
 
 /-! Concrete rectangular tensors detect a lost bias term, the wrong weight
@@ -81,9 +82,9 @@ theorem vocabulary_offset_over_int32 :
   · exact unit_width_run (⟨65535, by norm_num⟩ : Fin 65536)
       (⟨50303, by norm_num⟩ : Fin 50304) rfl rfl
 
-#print axioms vocabulary_offset_over_int32
-#print axioms forward_keeps_bias
-#print axioms gradX_uses_weight_columns
-#print axioms gradW_uses_second_token
-#print axioms gradB_uses_second_token
+#axiomsClean vocabulary_offset_over_int32
+#axiomsClean forward_keeps_bias
+#axiomsClean gradX_uses_weight_columns
+#axiomsClean gradW_uses_second_token
+#axiomsClean gradB_uses_second_token
 end VeriTile.NanoGPT.Linear.Triton.Client
