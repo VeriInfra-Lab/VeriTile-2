@@ -679,7 +679,7 @@ private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     simp [target,Occurrence.event?] at atEnd
   · obtain ⟨_,_,_,bad⟩ := transfer; cases bad
   · obtain ⟨_,_,_,_,_,bad,_⟩ := rel; cases bad
-  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
 
 private theorem firstTileNoHB {l : Launch P} {h : History} {p : Addr} {i j : Nat}
