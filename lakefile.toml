@@ -669,5 +669,9 @@ name = "veritile-run"
 root = "tests.interp.Main"
 
 [[lean_lib]]
+name = "Tutorial02"
+globs = ["bench.dist.tutorials.T02.+"]
+
+[[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
