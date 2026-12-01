@@ -682,6 +682,10 @@ name = "Tutorial07"
 globs = ["bench.dist.tutorials.T07.+"]
 
 [[lean_lib]]
+name = "Tutorial08"
+globs = ["bench.dist.tutorials.T08.+"]
+
+[[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
 
