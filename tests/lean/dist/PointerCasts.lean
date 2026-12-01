@@ -137,6 +137,20 @@ private def waitEQ (launch : Launch) := with_pointer_views launch in triton {
   )
 }
 
+/-- Repaired K17 binds the unsigned word returned by the signal wait. A GE
+comparison distinguishes the observed value from its threshold. -/
+private def waitValue (declared : SourceDType) (stored : MemCell) := do
+  let [op] ← with_pointer_views (signalArgs declared declared 7) in triton {
+    observed = libshmem_device.signal_wait_until(
+      symm_flag + peer, libshmem_device.NVSHMEM_CMP_GE, signal_value)
+  } | throw "expected one wait"
+  op.waitResult (signalState stored)
+
+example : waitValue .i64 (.of .int (-1)) = .ok (some ("observed", 18446744073709551615)) := rfl
+example : waitValue .u64 (.of .nat 8) = .ok (some ("observed", 8)) := rfl
+example : waitValue .u64 (.of .nat 6) = .ok none := rfl
+example : waitValue .u64 (.of .nat (2^64)) = .error "signal wait: stored value outside uint64 range" := rfl
+
 example : observeOne (waitEQ (signalArgs .i64 .i64 7)) (.of .int 7) = .ok (some 7) := rfl
 example : observeOne (waitEQ (signalArgs .i64 .i64 7)) (.of .int 6) = .ok none := rfl
 example : observeOne (waitEQ (signalArgs .i64 .i64 (2^64 - 1))) (.of .int (-1)) =
