@@ -124,7 +124,7 @@ structure Args where
   epoch : Nat := 1
   count : Nat := 1
   /-- For quiet, the delivered counter target derived from earlier calls whose
-  completion actually bumps that counter. Signal-bound completions are covered
+  completion actually bumps that counter, including local-wait TMA copies. Signal-bound completions are covered
   separately by the occurrence condition. -/
   deliveredTarget : Nat := 0
   /-- Present only for the strong CAS polling-loop form under A3. -/
@@ -169,6 +169,7 @@ private def instantiateRound (kind : Rendezvous) (x : Args) : Option Instance :=
     let b : Shmem.Barrier := ⟨x.issuer, ⟨x.key, x.epoch⟩, x.count⟩
     return mk b.counter (.shmem .release) (.shmem .acquire)
   | .grid =>
+    -- The W4 noncooperative fallback needs its source body and has no standalone instance.
     guard x.cooperative
     -- An A9 grid never joins the same launch ordinal on another rank.
     return mk (.rendezvous (4 * Nat.pair x.issuer.rankOf x.key)) (.atomic .gpu .release) (.atomic .gpu .acquire)
@@ -201,8 +202,11 @@ private def instantiateResolved (r : Row) (x : Args) : Option Instance :=
     let mode := Mode.atomic scope order
     match x.casReplacement with
     | none => some (.lanes (x.cells.map (fun p => [.access .update p mode])))
-    | some v => some (.group (.wait (.word x.word) .eq x.value mode)
-        [.bump ⟨.word x.word, .set, v, mode⟩])
+    | some v =>
+      let readMode := Mode.atomic scope (if order.acquires then .acquire else .relaxed)
+      let writeMode := Mode.atomic scope (if order.releases then .release else .relaxed)
+      some (.group (.wait (.word x.word) .eq x.value readMode)
+        [.bump ⟨.word x.word, .set, v, writeMode⟩])
   | .rendezvous kind => instantiateRound kind x
   | .transfer kind => instantiateCopy kind x
   | .body callees => some (.sourceBody r.sectionId r.sourceName callees)

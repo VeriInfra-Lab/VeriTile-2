@@ -1,4 +1,6 @@
 import VeriTile.Dist.Event.Instances
+import VeriTile.Dist.Judgment
+import VeriTile.Meta.StatementAudit
 
 /-! Section-qualified coverage and operational clients for the primitive table. -/
 namespace VeriTile.Tests.PrimitiveInstances
@@ -63,6 +65,38 @@ private def checkEveryRow : IO Unit := do
       throw <| IO.userError s!"unresolved instance: {r.sectionId}.{r.sourceName}"
   unless (lookup 5 "not-a-primitive").isNone do throw <| IO.userError "unknown name resolved"
 
+private def plainEvent : Event → Bool
+  | .access _ _ .plain | .bump ⟨_, _, _, .plain⟩ | .fence .plain | .wait _ _ _ .plain => Bool.true
+  | _ => Bool.false
+
+/-- Read the treatment column, independently of which recipe was assigned to a row. -/
+private def checkWeakRows : IO Unit := do
+  let text ← IO.FS.readFile "documents/dist/PrimitiveSources.md"
+  let mut sectionId := 0
+  for line in text.splitOn "\n" do
+    if line.startsWith "## " then sectionId := 0
+    if line.startsWith "### 5." then
+      sectionId := ((line.drop 6).takeWhile Char.isDigit).toString.toNat?.getD 0
+    unless sectionId > 0 && line.startsWith "| `" do continue
+    let cols := (line.splitOn "|").map (fun t => t.trimAscii.toString)
+    let name := ((cols[1]!).drop 1 |>.dropEnd 1).toString
+    let some row := lookup sectionId name | throw <| IO.userError s!"missing {name}"
+    let args := { x with issuer := if row.participants == .warp then .group ⟨0,[0]⟩ 0 else x.issuer }
+    let instance? := row.instantiate args
+    if cols.contains "weakest (W1)" || cols.contains "weakest (W2)" then
+      let plain := match instance? with
+        | some (.events es) => es.all plainEvent
+        | some (.lanes lanes) => lanes.all (List.all · plainEvent)
+        | some (.unspecified ..) => Bool.true
+        | _ => Bool.false
+      unless plain do throw <| IO.userError s!"W1/W2 supplied nonplain modes: {name}"
+    if cols.contains "weakest (W5)" then
+      let some (.transfer plan) := instance? | throw <| IO.userError s!"missing W5 transfer: {name}"
+      unless plan.transfer.completion.isNone do throw <| IO.userError s!"W5 has completion: {name}"
+    if sectionId == 3 && name.startsWith "sync" then
+      let some (.barrier _ _ Bool.false) := instance? | throw <| IO.userError s!"sync covers transfers: {name}"
+
+#eval checkWeakRows
 #eval checkEveryRow
 
 -- The two fences have different semantics even when the source names coincide.
@@ -102,9 +136,25 @@ example : Rows.Shmem.quiet.instantiate x = some (.quiet x.issuer (.wait (.delive
 
 -- Ordinary CAS is one RMW per active lane; its source polling-loop form has
 -- one indivisible wait/SET group on one word.
-example : Rows.LanguageExtra.atomic_cas.instantiate {x with casReplacement := some 2} =
-    some (.group (.wait (.word q) .eq 7 (.atomic .sys .acqRel))
-      [.bump ⟨.word q, .set, 2, .atomic .sys .acqRel⟩]) := rfl
+private def cas (order : MemOrder) :=
+  Rows.LanguageExtra.atomic_cas.instantiate {x with cuda := .atomic .sys order, casReplacement := some 2}
+
+private def casResult (readOrder writeOrder : MemOrder) : Option Instance :=
+  some (.group (.wait (.word q) .eq 7 (.atomic .sys readOrder))
+    [.bump ⟨.word q, .set, 2, .atomic .sys writeOrder⟩])
+
+example : cas .relaxed = casResult .relaxed .relaxed := rfl
+example : cas .acquire = casResult .acquire .relaxed := rfl
+example : cas .release = casResult .relaxed .release := rfl
+example : cas .acqRel = casResult .acquire .release := rfl
+
+theorem pollingCASGroup (args : Args) (scope : Scope) (order : MemOrder) (next : Nat) :
+    ∃ head tail, Rows.LanguageExtra.atomic_cas.instantiate
+      {args with cuda := .atomic scope order, casReplacement := some next} = some (.group head tail) ∧
+      CASGroup ⟨args.issuer, head, .noValue⟩ (tail.map fun e => ⟨args.issuer, e, .noValue⟩) := by
+  cases order <;> exact ⟨_, _, rfl, Or.inr ⟨_, _, _, _, _, _, _, rfl, rfl, rfl, rfl⟩⟩
+
+#axiomsClean pollingCASGroup
 
 example : Rows.LanguageExtra.atomic_cas.instantiate {x with cuda := .plain} = none := rfl
 example : Rows.Tutorial.«tl.atomic_add».instantiate {x with cuda := .plain} = none := rfl
@@ -151,8 +201,8 @@ example : tileWarpBarrier [7,3] t none 2 32 = some
       (.wait (.phase cta 9) .ge 64 (.atomic .cta .acquire)) Bool.false) := rfl
 example : tileWarpBarrier [7] t (some 1) 2 32 = none := rfl
 
-#print axioms warpPhaseId_ne_named
-#print axioms warpPhaseId_ne_cta
-#print axioms warpPhaseId_injective
+#axiomsClean warpPhaseId_ne_named
+#axiomsClean warpPhaseId_ne_cta
+#axiomsClean warpPhaseId_injective
 
 end VeriTile.Tests.PrimitiveInstances
