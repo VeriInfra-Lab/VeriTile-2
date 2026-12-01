@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import bench.nanogpt.gelu.triton.Kernels
 
 namespace VeriTile.Bench.NanoGPT.GELU.Tests
@@ -17,12 +18,12 @@ example : ∃ t, exec (Source.gelu_backward "x" "dy" "out").toAlgKernel input = 
   norm_num [backward, normalCdf] at h ⊢
   exact h
 
-#print axioms forward_projects
-#print axioms backward_projects
-#print axioms forward_hasDerivAt
-#print axioms backward_eq_deriv
-#print axioms tanh_not_exact
-#print axioms forward_exec
-#print axioms backward_exec
+#axiomsClean forward_projects
+#axiomsClean backward_projects
+#axiomsClean forward_hasDerivAt
+#axiomsClean backward_eq_deriv
+#axiomsClean tanh_not_exact
+#axiomsClean forward_exec
+#axiomsClean backward_exec
 
 end VeriTile.Bench.NanoGPT.GELU.Tests

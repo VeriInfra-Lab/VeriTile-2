@@ -2,7 +2,7 @@
 # TRITON_PYTHON must provide Triton and a CPU installation of PyTorch.
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-lake build VeriTile.Triton.DSL.ModuleMathConstants Mathlib.Analysis.Real.Pi.Irrational VeriTile.Examples.ApproxGeLU.Kernel
+lake build VeriTile.Meta.StatementAudit VeriTile.Triton.DSL.ModuleMathConstants Mathlib.Analysis.Real.Pi.Irrational VeriTile.Examples.ApproxGeLU.Kernel
 objects=$(mktemp -d)
 trap 'rm -rf -- "$objects"' EXIT
 gelu=bench/nanogpt/gelu
