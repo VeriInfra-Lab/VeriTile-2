@@ -612,6 +612,7 @@ globs = [
   "tests.lean.InterpBridgeCensus",
   "tests.lean.dist.P2PTransferViews",
   "tests.lean.dist.P2PPutViews",
+  "tests.lean.dist.P2PBytes",
   "tests.lean.dist.MulticastWordView",
   "tests.lean.TileLangSyntax",
   "tests.lean.TileLangManualAcceptance",
