@@ -66,6 +66,35 @@ theorem tidYUnprojected :
 set_option maxRecDepth 8192 in
 theorem tidCtaUnprojected : emissions (launchArgs (.cta cta)) 1 (ctaStore "p") = none := by rfl'
 
+/-- A warp operation remains visible under both a loop and a conditional. -/
+private def warpCopy (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (lane, size) {
+    for j in range(2) {
+      if lane == j {
+        libshmem_device.putmem_signal_nbi_warp(p, p, 8, p, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+      }
+    }
+  }
+}
+
+private def warpShuffle (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (lane, size) {
+    x = __shfl_sync_i32(0xffffffff, lane, 1)
+    st(p + lane, x)
+  }
+}
+
+private def roster (body : Body) (count : Nat) : Except String Nat :=
+  (body.checkedThreadArgs (launchArgs (.cta cta)) count).map List.length
+
+private def warpMessage := "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
+
+example : roster (warpCopy "p") 32 = .error warpMessage := by rfl'
+example : roster (warpShuffle "p") 33 = .error warpMessage := by rfl'
+example : roster (warpCopy "p") 31 = .ok 31 := by rfl'
+example : roster (laneStore "p") 32 = .ok 32 := by rfl'
+example : (lane (warpCopy "p") 32 0).isNone = Bool.true := by rfl'
+
 /-! ## Step 2: K15, a whole kernel of two SIMT regions -/
 
 /-- K15 with K16 inlined twice (Q13 (a)); the second call passes

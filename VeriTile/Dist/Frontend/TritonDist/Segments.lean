@@ -1114,13 +1114,40 @@ structure LaunchArgs where
   inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
     fun _ _ dtype => BlockState.defaultCarrier dtype
 
-/-- The caller supplies the number of launched threads, including any
-participants which skip the helper's rank-indexed work. -/
-def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) := do
-  guard (body.wholeSimt && 0 < count)
-  let .cta c := args.agent | none
+/-- The source forms whose participants are a warp. Scalar lane IDs do not
+communicate between lanes. The remaining admitted event scopes are CTA/GPU/system. -/
+private def Call.usesWarp : Call → Bool
+  | .shmem (.copy (.signalWarp ..) ..) | .shmemThreadZero (.copy (.signalWarp ..) ..)
+  | .extra (.shuffle ..) => Bool.true
+  | _ => Bool.false
+
+mutual
+private def nodeUsesWarp : Node → Bool
+  | .site s => s.call.usesWarp
+  | .loop _ _ body => nodesUseWarp body
+  | .branch _ yes no => nodesUseWarp yes || nodesUseWarp no
+  | _ => Bool.false
+
+private def nodesUseWarp : List Node → Bool
+  | [] => Bool.false
+  | node :: rest => nodeUsesWarp node || nodesUseWarp rest
+end
+
+/-- Check the source body before constructing its group-zero lane roster.
+The caller supplies every launched lane, including nonparticipating lanes. -/
+def Body.checkedThreadArgs (body : Body) (args : LaunchArgs) (count : Nat) :
+    Except String (List LaunchArgs) := do
+  unless body.wholeSimt && 0 < count do
+    throw "TritonDist: thread projection requires a nonempty whole-kernel SIMT launch"
+  let .cta c := args.agent | throw "TritonDist: thread projection requires a CTA issuer"
+  if 32 ≤ count && nodesUseWarp body.nodes then
+    throw "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
   return (List.range count).map fun t =>
     { args with agent := .thread c 0 t, wholeCta := Bool.false, threadCount := count }
+
+/-- Existing projection clients use the optional form of the checked roster. -/
+def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) :=
+  (body.checkedThreadArgs args count).toOption
 
 /-- The documented atomics admitted at S3 (#696): the add of
 `language_extra.atomic_add` and of scoped and base `tl.atomic_add`. Base
