@@ -1,9 +1,10 @@
 import VeriTile.TileLang
+import tests.lean.TileLangPinnedRoots
 
 /-! A3.3 (#85) public clients: the kernel context and the allocation forms, each
 mapped to its S1 space, and a read outside an allocation's lifetime failing in
-the S1 state. Roots 2 and 9 are copies of the transcribed quotations in
-`tests/lean/TileLangPinnedRoots.lean`, which stays the proof source. -/
+the S1 state. Roots 2 and 9 are the transcribed programs of
+`tests/lean/TileLangPinnedRoots.lean`. -/
 open Lean VeriTile.TileLang VeriTile.Dist
 open VeriTile.Triton (MemCell)
 namespace TileLangAllocTests
@@ -101,33 +102,7 @@ theorem read_var_other_thread (σ : DistState) :
 
 /-! ## Pinned roots 2 (no `threads=`) and 9 (barrier) -/
 
-private def root2 : Program := tilelang {
-  @tilelang.jit(out_idx=[2], pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True}) def flashattn_bwd_preprocess(batch, heads, seq_len, dim): {
-    dtype = T.float16;
-    accum_dtype = T.float32;
-    shape = [batch, heads, seq_len, dim];
-    blk = 32;
-    @T.prim_func def flash_bwd_prep(O: T.Tensor(shape, dtype), dO: T.Tensor(shape, dtype), Delta: T.Tensor([batch, heads, seq_len], accum_dtype)): {
-      with T.Kernel(heads, T.ceildiv(seq_len, blk), batch) as (bx, by, bz): {
-        o = T.alloc_fragment([blk, blk], dtype);
-        do = T.alloc_fragment([blk, blk], dtype);
-        acc = T.alloc_fragment([blk, blk], accum_dtype);
-        delta = T.alloc_fragment([blk], accum_dtype);
-        T.clear(acc);
-        for k in range(T.ceildiv(dim, blk)): {
-          T.copy(O[bz, bx, by * blk:(by + 1) * blk, k * blk:(k + 1) * blk], o);
-          T.copy(dO[bz, bx, by * blk:(by + 1) * blk, k * blk:(k + 1) * blk], do);
-          for i, j in T.Parallel(blk, blk): {
-            acc[i, j] += o[i, j] * do[i, j]
-          }
-        };
-        T.reduce_sum(acc, delta, 1);
-        T.copy(delta, Delta[bz, bx, by * blk:(by + 1) * blk])
-      }
-    };
-    return flash_bwd_prep
-  }
-}
+private def root2 : Program := PinnedRoots.programs.getD 1 default
 
 private def root2At (b h s d : Nat) := root2.bind
   [(`batch, .integer b), (`heads, .integer h), (`seq_len, .integer s), (`dim, .integer d)]
@@ -143,42 +118,7 @@ theorem root2_allocations (b h s d : Nat) : ((root2At b h s d).bind Program.allo
     ⟨`delta, .fragment (.list [i 32]) (v `T.float32)⟩] := by
   rfl
 
-private def root9 : Program := tilelang {
-  @tilelang.jit def matmul(A, B, block_M, block_N, block_K, dtype=T.float16, accum_dtype=T.float32): {
-    M, N, K = T.const("M, N, K");
-    A: T.Tensor((M, K), dtype);
-    B: T.Tensor((K, N), dtype);
-    C = T.empty((M, N), dtype);
-    num_stages = 2;
-    mbarrier_list = [128, 128] * num_stages;
-    with T.Kernel(T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=256) as (bx, by): {
-      A_shared = T.alloc_shared((num_stages, block_M, block_K), dtype);
-      B_shared = T.alloc_shared((num_stages, block_K, block_N), dtype);
-      C_local = T.alloc_fragment((block_M, block_N), accum_dtype);
-      mbars = T.alloc_barrier(mbarrier_list);
-      with T.ws(0): {
-        T.clear(C_local)
-      };
-      for ko in range(T.ceildiv(K, block_K)): {
-        with T.ws(1): {
-          T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages + num_stages], parity=ko // num_stages % num_stages ^ 1);
-          T.tma_copy(A[by * block_M:(by + 1) * block_M, ko * block_K:(ko + 1) * block_K], A_shared[ko % num_stages, :, :], barrier=mbars[ko % num_stages]);
-          T.tma_copy(B[ko * block_K:(ko + 1) * block_K, bx * block_N:(bx + 1) * block_N], B_shared[ko % num_stages, :, :], barrier=mbars[ko % num_stages]);
-          T.mbarrier_arrive(mbarrier=mbars[ko % num_stages])
-        };
-        with T.ws(0): {
-          T.mbarrier_wait_parity(mbarrier=mbars[ko % num_stages], parity=ko // num_stages % num_stages);
-          T.gemm(A_shared[ko % num_stages, :, :], B_shared[ko % num_stages, :, :], C_local);
-          T.mbarrier_arrive(mbarrier=mbars[ko % num_stages + num_stages])
-        }
-      };
-      with T.ws(0): {
-        T.copy(C_local, C[by * block_M, bx * block_N])
-      }
-    };
-    return C
-  }
-}
+private def root9 : Program := PinnedRoots.programs.getD 8 default
 
 private def root9At (bM bN bK : Nat) := root9.bind
   [(`block_M, .integer bM), (`block_N, .integer bN), (`block_K, .integer bK)]
@@ -211,6 +151,11 @@ example : (direct [alloc `T.alloc_local [.pos one, .keyword `dtype one]]).accept
 example : (direct [alloc `T.alloc_var [.pos one]]).accepted = true := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos one, .pos one]]).accepted = true := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos one, .keyword `init one]]).accepted = true := by decide +kernel
+-- Both modes admit the same forms.
+example : ({ direct [alloc `T.alloc_var [.pos one]] with mode := .tileScale } : Program).accepted = true := by
+  decide +kernel
+example : ({ direct [alloc `T.alloc_local [.pos one, .pos one]] with mode := .tileScale } : Program).accepted = true := by
+  decide +kernel
 -- Single-change negatives: nesting, arity, keywords, a string scope or init, the deferred reducer.
 example : (direct [.loop [`i] `range [.pos one] [alloc `T.alloc_local [.pos one, .pos one]]]).accepted = false := by decide +kernel
 example : (direct [.branch (.ident `c) [alloc `T.alloc_var [.pos one]] []]).accepted = false := by decide +kernel
@@ -225,6 +170,16 @@ example : (direct [alloc `T.alloc_var [.pos one, .pos (.string "local.var")]]).a
 example : (direct [alloc `T.alloc_var [.pos one, .keyword `init (.string "local.var")]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos one, .keyword `scope (.string "local.var")]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_reducer [.pos one, .pos one]]).accepted = false := by decide +kernel
+-- In a macro body or the static prelude, with an unadmitted operand, or with a keyword as target.
+example : (⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [], [alloc `T.alloc_var [.pos one]]⟩]
+    ⟨`inner, [], [launch [.invoke `work []]]⟩ `inner⟩ : Program).accepted = false := by decide +kernel
+example : (⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [], [.assign (.variable `y) one]⟩]
+    ⟨`inner, [], [launch [.invoke `work []]]⟩ `inner⟩ : Program).accepted = true := by decide +kernel
+example : (⟨.tileLang, [], some [], .direct ⟨`outer, [],
+    [alloc `T.alloc_var [.pos one], launch [use], .ret one]⟩⟩ : Program).accepted = false := by decide +kernel
+example : (direct [alloc `T.alloc_var [.pos (.call `T.sqrt [.pos one])]]).accepted = false := by decide +kernel
+example : (direct [alloc `T.alloc_var [.pos (.call `T.exp2 [.pos one])]]).accepted = true := by decide +kernel
+example : (direct [.assign (.variable `if) (.call `T.alloc_var [.pos one])]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_reducer [.pos one, .pos one, .keyword `op (.string "sum")]]).accepted = false := by decide +kernel
 
 /-! ## Fail-closed allocation reading -/
