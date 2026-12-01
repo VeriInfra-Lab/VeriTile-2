@@ -1,0 +1,133 @@
+/- Happens-before and race freedom for distributed execution (#49). The original
+Tutorial 01 GPU wait does not order the producer's queue store before the peer's
+load: see `Tutorial01.crossFree` and `Tutorial01.queue_unordered` in
+`tests/lean/dist/Tutorial01.lean`. -/
+import VeriTile.Dist.Exec
+
+namespace VeriTile.Dist
+
+abbrev History := List Occurrence
+
+/-- Read-from on a synchronization counter. Require matching positions and
+exclude an intervening write of that counter. Add-only thresholds use CountingEdge.
+General release sequences across mixed writes and fence-mediated edges belong to #55. -/
+def ReadsFrom (h : History) (i j : Nat) (c : Counter) : Prop :=
+  i < j ∧ ∀ k x, i < k → k < j → h[k]? = some x →
+    match c with
+    | .word q => ∀ k m, x.access q k m → k.writes = false
+    | _ => ∀ e, x.event? = some e → ∀ m, e.2.releaseOf? ≠ some (c,m)
+
+/-- D8/A5/A9. The kth arrival of a participant is paired with a wait for
+k times the roster size. Faster participants cannot substitute for a missing
+participant merely by incrementing the shared counter again. -/
+def RoundEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
+  ∃ c a b m m' members k,
+    (match c with | .phase .. | .rendezvous .. => True | _ => False) ∧
+    l.roster c = some members ∧ members.Nodup ∧ a ∈ members ∧ b ∈ members ∧
+    l.initialCount c = 0 ∧ 0 < k ∧ i < j ∧
+    (h[i]? >>= Occurrence.event?) = some (a,.bump ⟨c,.add,1,m⟩) ∧
+    (h[j]? >>= Occurrence.event?) = some (b,.wait c .ge (k * members.length) m') ∧
+    (∀ x ∈ h.take j, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?, bump.counter = c →
+      ae.1 ∈ members ∧ ae.2 = .bump ⟨c,.add,1,m⟩) ∧
+    (let arrivals := fun (n : Nat) (who : Agent) => ((h.take n).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧ ae.2.bump? = some ⟨c,.add,1,m⟩))
+     arrivals (i+1) a = k ∧ ∀ who ∈ members, k ≤ arrivals j who) ∧
+    Mode.Pairs l.reach p a b m m'
+
+/-- Ordinary stores and updates (including transfer payload stores) break an
+add-only prefix even when the same occurrence also adds to its signal. -/
+def Event.onlyAddsTo (c : Counter) : Event → Prop
+  | .access k q _ => c = .word q → k.writes = false
+  | .bump b => b.counter = c → b.op = .add ∧ b.mode ≠ .plain
+  | .complete t => (∀ b ∈ t.completion, b.counter = c → b.op = .add ∧ b.mode ≠ .plain) ∧
+      ∀ q ∈ t.dst, c ≠ .word q
+  | _ => True
+
+def Occurrence.onlyAddsTo (c : Counter) : Occurrence → Prop
+  | .segment _ _ writes => ∀ q, c = .word q → q ∉ writes
+  | .issued _ e => e.event.onlyAddsTo c
+  | .delivered _ t _ => (Event.complete t).onlyAddsTo c
+
+/-- UNSIGNED. S4.1 counting edge (#47). An executed ge wait observes every
+earlier release add to its add-only counter that pairs at the observed cell.
+Fire.wait records the wait only after its threshold holds. Event.bump? also
+covers delivered completion signals. The entire prefix before the observation,
+including writes preceding the release, must be add-only. -/
+def CountingEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
+  ∃ a event b c amount m n m', i < j ∧
+    (h[i]? >>= Occurrence.event?) = some (a,event) ∧
+    event.bump? = some ⟨c,.add,amount,m⟩ ∧
+    (h[j]? >>= Occurrence.event?) = some (b,.wait c .ge n m') ∧
+    (∀ x ∈ h.take j, x.onlyAddsTo c) ∧ Mode.Pairs l.reach p a b m m'
+
+def DirectHB (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
+  ∃ x y, h[i]? = some x ∧ h[j]? = some y ∧ i < j ∧
+    ((∃ a, x.program? = some a ∧ y.program? = some a) ∨
+      RoundEdge l h p i j ∨
+      (∃ a t, x.event? = some (a,.initiate t) ∧ y = .delivered a t i) ∨
+      (∃ a b c m, x.event? = some a ∧ y.event? = some b ∧ a.2.releaseOf? = some (c,m) ∧
+        ReadsFrom h i j c ∧ SyncEdge l.reach p a b) ∨ CountingEdge l h p i j)
+
+/-- S4.3/#49. Scope visibility is indexed by the cell throughout the chain. -/
+def HB (l : Launch P) (h : History) (p : Addr) := Relation.TransGen (DirectHB l h p)
+
+/-- Signed (#47). S5.1/S1: the scope checker supplies a synchronization pair for the
+observed cell `p`. At its two history positions, the acquire must read from
+this release on the same synchronization counter. -/
+theorem SyncEdge.hb_of_readsFrom {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    {rel acq : Agent × Event} {c : Counter} {m : Mode}
+    (edge : SyncEdge l.reach p rel acq)
+    (atRel : (h[i]? >>= Occurrence.event?) = some rel)
+    (atAcq : (h[j]? >>= Occurrence.event?) = some acq)
+    (released : rel.2.releaseOf? = some (c,m)) (source : ReadsFrom h i j c) :
+    HB l h p i j := by
+  obtain ⟨x, hx, ex⟩ := Option.bind_eq_some_iff.mp atRel
+  obtain ⟨y, hy, ey⟩ := Option.bind_eq_some_iff.mp atAcq
+  exact .single ⟨x, y, hx, hy, source.1,
+    Or.inr (Or.inr (Or.inr (Or.inl ⟨rel, acq, c, m, ex, ey, released, source, edge⟩)))⟩
+
+/-- Signed (#47). S4.1. The add-only counting edge is a direct HB edge. Its scope
+(a satisfied `ge` wait on an add-only counter) is widened only by #55. -/
+theorem CountingEdge.hb {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : CountingEdge l h p i j) : HB l h p i j := by
+  obtain ⟨_, _, _, _, _, _, _, _, lt, src, _, dst, _⟩ := id edge
+  obtain ⟨x, hx, _⟩ := Option.bind_eq_some_iff.mp src
+  obtain ⟨y, hy, _⟩ := Option.bind_eq_some_iff.mp dst
+  exact .single ⟨x,y,hx,hy,lt, Or.inr (Or.inr (Or.inr (Or.inr edge)))⟩
+
+def DataRace (l : Launch P) (h : History) : Prop :=
+  ∃ i j x y p k k' m m', i < j ∧ h[i]? = some x ∧ h[j]? = some y ∧
+    x.access p k m ∧ y.access p k' m' ∧ (k.writes = true ∨ k'.writes = true) ∧
+    ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB l h p i j
+
+/-- S4.3/#49. Race safety includes unfinished paths. -/
+def DRF (l : Launch P) (s : DistState) : Prop :=
+  ∀ sched final, Run l (l.initial s) sched final → ¬ DataRace l final.history
+
+namespace HB
+
+variable {l : Launch P} {h : History} {p : Addr} {i j k : Nat}
+
+/-- All direct edges advance to a later position, hence so does their transitive closure. -/
+theorem lt (edge : HB l h p i j) : i < j := by
+  induction edge with
+  | single e => exact e.choose_spec.choose_spec.2.2.1
+  | tail _ e ih => exact lt_trans ih e.choose_spec.choose_spec.2.2.1
+
+theorem irrefl : ¬ HB l h p i i := fun edge => (Nat.lt_irrefl i) edge.lt
+
+theorem trans (first : HB l h p i j) (second : HB l h p j k) : HB l h p i k :=
+  Relation.TransGen.trans first second
+
+/-- The target, and therefore also its earlier source, occurs in the history. -/
+theorem lt_length (edge : HB l h p i j) : j < h.length := by
+  cases edge with
+  | single e | tail _ e => exact (List.getElem?_eq_some_iff.mp e.choose_spec.choose_spec.2.1).1
+
+instance (l : Launch P) (h : History) (p : Addr) : IsStrictOrder Nat (HB l h p) where
+  irrefl _ := HB.irrefl
+  trans _ _ _ := HB.trans
+
+end HB
+
+end VeriTile.Dist

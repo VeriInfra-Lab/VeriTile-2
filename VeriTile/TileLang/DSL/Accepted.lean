@@ -144,6 +144,8 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
   else if ctx == .prelude then match n with
     | `T.ceildiv | `T.min | `T.max | `T.empty => fits args 2
     | `math.ceil | `T.const => fits args 1
+    -- Coordinator decision Q1 (a) on #84 (tier A): symbolic dimensions, prelude only.
+    | `T.dynamic => fits args 1 || fits args 1 [`dtype]
     | _ => false
   else match n with
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||

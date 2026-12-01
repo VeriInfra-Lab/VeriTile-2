@@ -81,7 +81,7 @@ declare_syntax_cat commonCallStmt
 scoped syntax lookahead(ident) &"barrier_all_intra_node_atomic_cas_block" "(" tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : commonCallStmt
 scoped syntax lookahead(ident) &"barrier_on_this_grid" "(" tritonExpr "," tritonExpr ")" : commonCallStmt
 scoped syntax lookahead(ident) &"barrier_on_this_grid" "(" tritonExpr "," &"use_cooperative" "=" tritonExpr ")" : commonCallStmt
-scoped syntax (name := pendingCommonStmt) (priority := high) commonCallStmt : tritonStmt
+scoped syntax (name := commonStmt) (priority := high) commonCallStmt : tritonStmt
 
 declare_syntax_cat profilerCallExpr
 scoped syntax lookahead(ident) &"Profiler.create" "(" &"profiler_buffer" "=" tritonExpr "," &"group_id" "=" tritonExpr "," &"num_groups" "=" tritonExpr "," &"is_leader" "=" tritonExpr "," &"ENABLE_PROFILING" "=" tritonExpr ")" : profilerCallExpr
@@ -94,21 +94,21 @@ scoped syntax (name := pendingProfilerStmt) (priority := high) profilerCallStmt 
 -- `lookahead(ident)` dispatches non-reserved primitive names in a Pratt category
 -- without registering them as global tokens. The existing `tl.atomic_add(` token is reused.
 inductive Family where
-  | dl | shmem | extra
+  | dl | shmem | extra | common
   deriving DecidableEq
 
 def family? (kind : Name) : Option Family :=
   match kind with
   | ``dlExpr | ``dlStmt => some .dl
   | ``pendingShmemStmt => some .shmem
+  | ``commonStmt => some .common
   | ``pendingExtraExpr | ``pendingExtraStmt | ``extraSpinStmt => some .extra
   | _ => none
 
 def checkPendingCalls (stx : Syntax) : TermElabM Unit := do
   if let some call := stx.find? (fun s =>
-      [``pendingCommonStmt, ``pendingProfilerExpr, ``pendingProfilerStmt].contains s.getKind) then
-    let ticket := if call.isOfKind ``pendingCommonStmt then "#82" else "#452"
-    throwErrorAt call "not implemented: {ticket}"
+      [``pendingProfilerExpr, ``pendingProfilerStmt].contains s.getKind) then
+    throwErrorAt call "not implemented: #452"
 
 /-- An explicit family-specific result still requests that family's source view.
 An inferred result uses that view when only the family module is imported. -/
@@ -134,6 +134,7 @@ def pending : TermElab := fun stx _ => do
   let env ← getEnv
   if let some call := stx.find? (fun s =>
       match family? s.getKind with
+      | some .common => Bool.true
       | some .shmem => !env.contains `VeriTile.Dist.Frontend.TritonDist.Shmem.Source
       | some .extra => !env.contains `VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Source
       | _ => Bool.false) then
@@ -155,8 +156,10 @@ partial def quoteDistSyntax (stx : Syntax) : TermElabM (TSyntax `term) := do
     let kind := quote kind
     `(Syntax.node SourceInfo.none $kind #[$args,*])
 
+/-- `addend` is the operand of an atomic add. Its bare integer literal is
+typed as Triton's `to_tensor` types a Python `int` (#766). -/
 inductive OperandKind where
-  | value | nat | address | token
+  | value | nat | address | token | addend
   deriving DecidableEq
 
 /-- The composed frontend can bind operands to registers at the same points
