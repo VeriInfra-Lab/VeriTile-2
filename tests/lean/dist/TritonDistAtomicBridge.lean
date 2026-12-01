@@ -173,7 +173,8 @@ example : codeLoads (literalStatement ⟨"counter"⟩) = some (Bool.false, Bool.
     codeLoads (literalBinding ⟨"counter"⟩) = some (Bool.false, Bool.false) := by
   constructor <;> rfl'
 
--- An `int` literal on a `real` element is cast to `real`.
+-- #793 (E-TD19): `language_extra` `atomic_add` requires an integer element, so
+-- a `real` or float counter has no projection (statement and binding forms).
 private def realCounter (counter : Region .real) : Body := triton {
   r = dl.rank()
   atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
@@ -181,7 +182,50 @@ private def realCounter (counter : Region .real) : Body := triton {
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
-example : (firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5))).map (·.2.1.map Sigma.fst) =
+example : firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def realCounterBinding (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  old = atomic_add(counter + 0, 1, scope="gpu", semantic="release")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realCounterBinding ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def fp32ExtraCounter (counter : Region .fp32) : Body := triton {
+  r = dl.rank()
+  atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (fp32ExtraCounter ⟨"counter"⟩) (.of .fp32 (some 5)) = none := by
+  rfl'
+
+-- Integer counters (`nat` and `int`) remain unchanged on `language_extra` `atomic_add`.
+private def intExtraCounter (counter : Region .int) : Body := triton {
+  r = dl.rank()
+  old = atomic_add(counter + 0, 1, semantic="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (intExtraCounter ⟨"counter"⟩) (.of .int 5) =
+    some ([.access .update (word "counter" 0) (.atomic .gpu .release)], some (.of .int 6), Bool.true) := by
+  rfl'
+
+-- Scoped `tl.atomic_add` on a `real` element still casts an `int` literal to `real`.
+private def scopedRealCounter (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  tl.atomic_add(counter + 0, 1, sem="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : (firstGroup (scopedRealCounter ⟨"counter"⟩) (.of .real (some 5))).map (·.2.1.map Sigma.fst) =
     some (some .real) := by
   rfl'
 
