@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
+import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
@@ -1021,6 +1022,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then
       throwUnsupportedSyntax
+  let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
     throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
