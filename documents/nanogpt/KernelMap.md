@@ -245,6 +245,8 @@ The consistency tickets K-N.25 [#222](https://github.com/VeriInfra-Lab/VeriTile-
 
 ## Reuse audit
 
+The repository’s [stable softmax](../../bench/examples/SoftmaxStable/Proofs/LegacyRealEquiv.lean) and [reciprocal softmax](../../bench/examples/SoftmaxReciprocal/Proofs/LegacyRealEquiv.lean) prove equality of the tagged bf16 output cells of their two implementations for positive tile sizes and every rounding model. Each theorem compares two implementations. Establishing that either implements mathematical softmax requires a separate specification proof. The attention mask, score computation and end-to-end nanoGPT attention remain separate obligations.
+
 ### Lean items in this repository (proven; build evidence above)
 
 | Item | Headline at `84e769e` | Kernel-manifest row at the pin | `#print axioms` on `main` (E) | Fit to nanoGPT (I) |

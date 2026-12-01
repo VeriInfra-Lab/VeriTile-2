@@ -70,7 +70,7 @@ inductive Instruction where
   | assign (name : String) (value : AddressExpr)
   | load (name : String) (pointer : AddressExpr)
   | store (pointer value : AddressExpr)
-  | wait (signal : AddressExpr) (cmp : Cmp) (target : AddressExpr)
+  | wait (signal : AddressExpr) (cmp : Cmp) (target : AddressExpr) (dest : Option String := none)
   | transfer (put : Bool) (destination source count peer : AddressExpr)
   | putSignal (nbi : Bool) (destination source count address value : AddressExpr) (op : SignalOp) (peer : AddressExpr)
 
@@ -128,12 +128,20 @@ def SignalWrite.commit (w : SignalWrite) (state : DistState) : Except String Dis
 
 inductive Access where
   | wait (signal : SignalWait)
+  | bindWait (name : String) (signal : SignalWait)
   | read (dtype : SourceDType) (range : CellRange)
   | write (dtype : SourceDType) (range : CellRange)
   | put (destination source : CellRange)
   | putSignal (nbi : Bool) (destination source : CellRange) (signal : SignalWrite)
   | get (destination source : CellRange)
   deriving DecidableEq
+
+/-- Resume a result-bearing wait with the actual word observed in physical
+memory, including its unsigned reinterpretation for an int64 allocation. -/
+def Access.waitResult : Access → DistState → Except String (Option (String × BitVec 64))
+  | .bindWait key signal, state => do
+    return (← signal.observe state.cell).map fun word => (key, word)
+  | _, _ => .error "expected a result-bearing signal wait"
 
 private def natIndex (n : Int) : Except String Nat :=
   if n < 0 then .error "pointer view: negative address, count or peer" else .ok n.toNat
@@ -269,11 +277,15 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
       | _ => pure ()
       let (dtype, range) ← (← ptr e).dereference
       accesses := accesses.push (.write dtype range)
-    | .wait signal cmp target =>
+    | .wait signal cmp target dest =>
       let p ← ptr signal
       let word ← p.signalRange "signal wait"
       let rhs ← signalValue (← indexValue (← value target)) "signal wait: target"
-      accesses := accesses.push (.wait ⟨word.first, p.allocation.unit == .i64, cmp, rhs⟩)
+      let w : SignalWait := ⟨word.first, p.allocation.unit == .i64, cmp, rhs⟩
+      if let some name := dest then
+        accesses := accesses.push (.bindWait name w)
+        env := (name, .payload) :: env
+      else accesses := accesses.push (.wait w)
     | .transfer put d s n rank =>
       let (dst, src, _) ← transfer put d s n rank
       accesses := accesses.push (if put then .put dst src else .get dst src)
@@ -306,6 +318,7 @@ scoped syntax ident "+=" viewExpr : viewStmt
 scoped syntax ident "=" "tl.load(" viewExpr ")" : viewStmt
 scoped syntax "tl.store(" viewExpr "," viewExpr ")" : viewStmt
 scoped syntax ident "(" viewExpr "," viewExpr "," viewExpr "," viewExpr ")" : viewStmt
+scoped syntax (name := bindSignalWaitCall) ident "=" ident "(" viewExpr "," ident "," viewExpr ","? ")" : viewStmt
 scoped syntax (name := signalWaitCall) ident "(" viewExpr "," ident "," viewExpr ","? ")" : viewStmt
 
 scoped syntax ident "(" viewExpr "," viewExpr "," viewExpr "," viewExpr "," viewExpr "," ident "," viewExpr ","? ")" : viewStmt
@@ -364,11 +377,13 @@ private partial def exprTerm (e : TSyntax `viewExpr) : MacroM Term := do
     else Macro.throwErrorAt e "pointer view: unsupported address expression"
 
 private def stmtTerm (s : TSyntax `viewStmt) : MacroM Term := do
-  if s.raw.isOfKind ``signalWaitCall then
-    let fn := s.raw[0]
+  if s.raw.isOfKind ``signalWaitCall || s.raw.isOfKind ``bindSignalWaitCall then
+    let binding := s.raw.isOfKind ``bindSignalWaitCall
+    let start := if binding then 2 else 0
+    let fn := s.raw[start]
     unless fn.getId == `libshmem_device.signal_wait_until do
       Macro.throwErrorAt fn "pointer view: unsupported three-argument call"
-    let op := s.raw[4]
+    let op := s.raw[start + 4]
     let name ← match op.getId with
       | `libshmem_device.NVSHMEM_CMP_EQ => pure ``Cmp.eq
       | `libshmem_device.NVSHMEM_CMP_NE => pure ``Cmp.ne
@@ -377,10 +392,12 @@ private def stmtTerm (s : TSyntax `viewStmt) : MacroM Term := do
       | `libshmem_device.NVSHMEM_CMP_LT => pure ``Cmp.lt
       | `libshmem_device.NVSHMEM_CMP_GE => pure ``Cmp.ge
       | _ => Macro.throwErrorAt op "signal wait: unsupported comparison"
-    let p ← exprTerm ⟨s.raw[2]⟩
-    let target ← exprTerm ⟨s.raw[6]⟩
+    let p ← exprTerm ⟨s.raw[start + 2]⟩
+    let target ← exprTerm ⟨s.raw[start + 6]⟩
     let op := mkIdent name
-    return ← `(Instruction.wait $p $op $target)
+    let dest := if binding then some s.raw[0].getId.toString else none
+    let dest := quote dest
+    return ← `(Instruction.wait $p $op $target $dest)
   match s with
   | `(viewStmt| $n:ident = tl.load($e:viewExpr)) =>
     let key := quote n.getId.toString
