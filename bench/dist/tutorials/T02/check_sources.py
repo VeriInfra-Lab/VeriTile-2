@@ -1,6 +1,7 @@
 """Check the full T02 quotations and the two host changes without importing Triton."""
 import ast
 import hashlib
+import sys
 import textwrap
 from pathlib import Path
 
@@ -17,6 +18,21 @@ def body(tree):
     return kernels[0]
 
 
+def verify_signatures(lean):
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import check
+
+    contract = {
+        "pointers": [["remote_tensor_ptr", "fp16"], ["signal_buffer_ptr", "i64"]],
+        "scalars": [[name, "integer"] for name in
+                    ("elem_per_rank", "size_per_elem", "signal_target", "local_rank", "world_size")],
+        "constexpr": ["DISPATCH_BLOCK_NUM"],
+    }
+    for filename in ("02-intra-node-allgather.py", "02-intra-node-allgather-fixed.py"):
+        result = check((HERE / filename).read_text(), lean, NAME, NAME, "signature", contract)
+        print(f"{filename}: {result['status']}, {result['statements']} statements")
+
+
 def compare():
     original = (HERE / "02-intra-node-allgather.py").read_bytes()
     assert hashlib.sha256(original.split(b"\n", 3)[3]).hexdigest() == PIN, "original pin"
@@ -24,6 +40,7 @@ def compare():
     fixed = ast.parse((HERE / "02-intra-node-allgather-fixed.py").read_text())
     lean = (HERE / "Kernels.lean").read_text()
     assert lean.count(f"def {NAME}") == 1 and lean.count("in triton {") == 1
+    verify_signatures(lean)
     quotation = lean.split("in triton {", 1)[1].split("\n}", 1)[0]
     parsed = ast.parse(textwrap.dedent(quotation))
     for tree in [original, fixed]:
