@@ -142,7 +142,7 @@ These are rows of [the kernel manifest](../scripts/kernel-manifest.tsv), not tar
 - The 13 kernel-generic rows 31, 122–126, 145, 147, 148, 150, 152, 154 and 156 get "no instance for kernels whose atomics change the cell".
 - The other rows get "vacuous for nonzero atomic contributions, see #790".
 
-**State.** PR [#816](https://github.com/VeriInfra-Lab/VeriTile-2/pull/816) is merged. The manifest carries the annotation on exactly these 32 rows: 13 say "no instance for kernels whose atomics change the cell" and 19 say "vacuous for nonzero atomic contributions". KernelMap part 4 and its reuse table carry the #790 caveat. PR [#825](https://github.com/VeriInfra-Lab/VeriTile-2/pull/825) (citation wording) is open, unmerged. None of these rows is evidence of correctness.
+**State.** PR [#816](https://github.com/VeriInfra-Lab/VeriTile-2/pull/816) is merged. The manifest carries the annotation on exactly these 32 rows: 13 say "no instance for kernels whose atomics change the cell" and 19 say "vacuous for nonzero atomic contributions". KernelMap part 4 and its reuse table carry the #790 caveat. PR [#825](https://github.com/VeriInfra-Lab/VeriTile-2/pull/825) merged the citation corrections. None of these rows is evidence of correctness.
 
 **Restatement (Q1 (b)):** at the event level, as for the embedding backward, on demand, starting with the FA-1 causal family that #207 needs.
 
