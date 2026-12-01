@@ -16,6 +16,7 @@ A10 specifies exactly how its rows apply to compatible calls in D and C.
 The evidence keys, named assumptions and weakest treatments are defined in
 [PrimitiveSources §5.5 and §7](PrimitiveSources.md). The event names below
 are in [Rows.TileScale](../../VeriTile/Dist/Event/Instances.lean).
+A8 (`p2p_native_atomic_supported`) is the platform condition for system-scope atomics on memory accessed by multiple GPUs, including the A6 waits. It is not inferred from the scope spelling.
 The pin and port selection are recorded in the [target manifest](../../scripts/census/targets.tsv).
 
 | TileScale call and source sites | S2 instance, scope and semantics | Triton-distributed comparison | Evidence |
@@ -23,14 +24,14 @@ The pin and port selection are recorded in the [target manifest](../../scripts/c
 | `put_warp` D 363, 471, 632, 712; C 189 | `put_warp`, plain per-cell accesses after address remapping. D 471 and 712 pass local PE −1. No atomic scope or completion edge. | `dl.symm_at` plus ordinary loads/stores can express the access pattern. SHMEM warp puts have a different transfer/completion row. | E-TS1, E-TS3, A10, W1 |
 | `ld` D 383, 395, 485, 726; C 56, 201, 207, 281, 312, 333 | `ld`, plain access for these weak or non-caching loads. | Plain load of the addressed cell. | E-TS5, E-TS13, A10, W1 |
 | `ld` D 432, 434, 674, 676 | `ld`, volatile at this pin becomes a relaxed GPU-scope atomic load. | Scoped relaxed atomic observation only under the port assumption. | E-TS16, A7 |
-| `ld` D 453, 695; C 253 | `ld`, system-scope acquire load. | CUDA-style scoped acquire load. | E-TS5, A1(c), A10 |
+| `ld` D 453, 695; C 253 | `ld`, system-scope acquire load. | CUDA-style scoped acquire load. | E-TS5, A1(c), A8, A10 |
 | `ld` C 284, 286 | `ld`, CTA-scope acquire on shared memory in this port. | No general GPU- or system-scope equivalent. | E-TS13, A11 |
 | `st` D 66, 68, 374, 387, 397, 643; C 202, 208 | `st`, plain store to the remapped destination, default weak mode. | Ordinary store after peer address selection. | E-TS5, E-TS13, W1, A10 |
-| `st` D 314, 316, 511, 584, 586, 740; C 265 | `st`, system-scope relaxed store. | CUDA-style scoped relaxed store. | E-TS5, A1(c), A10 |
-| `st` D 412, 654; C 218 | `st`, system-scope release store. | CUDA-style scoped release store. | E-TS5, A1(c), A10 |
+| `st` D 314, 316, 511, 584, 586, 740; C 265 | `st`, system-scope relaxed store. | CUDA-style scoped relaxed store. | E-TS5, A1(c), A8, A10 |
+| `st` D 412, 654; C 218 | `st`, system-scope release store. | CUDA-style scoped release store. | E-TS5, A1(c), A8, A10 |
 | `st` C 255 | `st`, CTA-scope release on shared memory in this port. | No general GPU- or system-scope equivalent. | E-TS13, A11 |
-| `wait_ge` D 334, 603; C 175 | `wait_ge`, system acquire, wait for the GE comparison; nonnegative PE remaps the word. | `dl.wait` covers a word observation, but its documented comparison choice and returned token differ. | E-TS6, A1(c), A6, A10 |
-| `wait_ne` D 431, 433, 673, 675 | `wait_ne`, system acquire, wait for inequality on the local word. | No fixed inequality counterpart in `dl.wait`. | E-TS6, A1(c), A6, A10 |
+| `wait_ge` D 334, 603; C 175 | `wait_ge`, system acquire, wait for the GE comparison; nonnegative PE remaps the word. | `dl.wait` covers a word observation, but its documented comparison choice and returned token differ. | E-TS6, A1(c), A6, A8, A10 |
+| `wait_ne` D 431, 433, 673, 675 | `wait_ne`, system acquire, wait for inequality on the local word. | No fixed inequality counterpart in `dl.wait`. | E-TS6, A1(c), A6, A8, A10 |
 | `sync_blocks` D 61, 201; C 36 | `sync_blocks`, participating blocks rendezvous with no memory order. | No identical SHMEM barrier. | E-TS7, E-TS8, A10 |
 | `barrier_blocks` D 70, 99, 208; C 39 | `barrier_blocks`, participating blocks rendezvous, system release on entry and no acquire on exit. | No identical SHMEM barrier. | E-TS7, E-TS8, E-TS19, A10 |
 
@@ -38,12 +39,21 @@ The pin and port selection are recorded in the [target manifest](../../scripts/c
 
 | TileScale call and source sites | Scope, treatment and evidence |
 | --- | --- |
-| `sync_threads` D 87, 114; C 237 | Whole-block rendezvous and participant memory ordering under A5(a), E-TS15. There is no §5.5 row. |
-| `sync_threads(id,count)` D 410, 461, 509, 652, 703, 738; C 216 | Group rendezvous under A4. A5(b) orders participant accesses within that group. |
-| `sync_warp` D 317, 339, 587, 608; C 180, 289, 348 | Participant ordering within a warp under A5(c). Other warps get no edge. |
+| `sync_threads` D 87, 114; C 237 | Whole-block rendezvous and participant ordering under A5(a), E-TS15. No S2 instance yet. [#89 decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/89#issuecomment-7318906196) requires a phase object disjoint from every named-barrier ID and from phase 0, which D8 uses for its CTA rendezvous. |
+| `sync_threads(id,count)` D 410, 461, 509, 652, 703, 738; C 216 | `tileNamedBarrier` uses `Counter.phase cta id` with CTA release on arrival and acquire on resume, under A4 and A5(b). |
+| `sync_warp` D 317, 339, 587, 608; C 180, 289, 348 | `tileWarpBarrier` uses `warpPhaseId named warp` and a CTA release/acquire round among this warp’s participants (A5(c)). |
 | `shuffle_elect` D 112, 311, 333, 346, 373, 411, 430, 510, 581, 602, 615, 642, 653, 672, 739; C 174, 200, 217, 349 | Election selects the participating lane. No §5.5 communication instance or implied memory ordering. |
 | `tvm_warp_shuffle` D 440, 442, 682, 684; C 62, 297; `warp_reduce_sum` D 111; `warp_any` C 285; `thread_return` C 45 | Warp value/control operations and thread exit. No §5.5 distributed event. See [DeepEP inventory §4](DeepEPInventory.md) for the API differences. |
 | `copy` D 91 | Local copy with neither PE argument. The distributed `copy` row requires a PE argument (E-TS3). |
+| `address_of` D 364, 365, 472, 473, 633, 634, 713, 714; C 190, 191 | Each pair constructs the first two address operands of its enclosing `put_warp`. It adds no event. |
+
+Reproduce the 103 call sites and the 10 address operands from a TileScale Git checkout containing the port pin:
+
+```sh
+python3 scripts/census/check_tilescale_sites.py /path/to/tilescale
+```
+
+The checker reads the three committed blobs, compares each call and its source line with the table, and checks the load/store modes and barrier forms. To replay the review mutation, point `--table` to a copy with D 453 changed to D 454 or system-scope acquire changed to GPU-scope acquire. Both edits must fail.
 
 ## Additional calls in the A4 interface
 
