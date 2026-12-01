@@ -1,5 +1,7 @@
+import VeriTile.Meta.StatementAudit
 import bench.nanogpt.layernorm.Spec
 import bench.nanogpt.layernorm.triton.RowKernels
+import bench.nanogpt.layernorm.triton.AffineKernel
 
 open VeriTile.Bench.NanoGPT.LayerNorm
 
@@ -30,20 +32,20 @@ example (x dy : Fin 35 → Row 7) (i : Fin 7) :
     affineGradients 2 32 8 x dy Bool.true i = (weightGrad x dy i, some (biasGrad dy i)) :=
   affineGradients_correct (by decide) (by decide) x dy Bool.true i
 
-#print axioms fusedForward_correct
-#print axioms forwardGrid_correct
-#print axioms optionalForward_run
-#print axioms inputGrad_correct
-#print axioms weightGrad_correct
-#print axioms biasGrad_correct
-#print axioms dropping_mean_fails
-#print axioms maskedSum_eq
-#print axioms saved_statistics
-#print axioms maskedForward_correct
-#print axioms maskedDX_correct
-#print axioms chunkedSum_eq
-#print axioms affineGradients_correct
-#print axioms maskedInputDerivative
+#axiomsClean fusedForward_correct
+#axiomsClean forwardGrid_correct
+#axiomsClean optionalForward_run
+#axiomsClean inputGrad_correct
+#axiomsClean weightGrad_correct
+#axiomsClean biasGrad_correct
+#axiomsClean dropping_mean_fails
+#axiomsClean maskedSum_eq
+#axiomsClean saved_statistics
+#axiomsClean maskedForward_correct
+#axiomsClean maskedDX_correct
+#axiomsClean chunkedSum_eq
+#axiomsClean affineGradients_correct
+#axiomsClean maskedInputDerivative
 
 open VeriTile.Triton in
 private def lastFeature : BlockState :=
@@ -65,7 +67,41 @@ example : (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.fal
   simpa only [affine, show lastFeature.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
     show lastFeature.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
 
-#print axioms forward_exec
-#print axioms forward768_exec
-#print axioms forwardStats_exec
-#print axioms backwardX_exec
+#axiomsClean forward_exec
+#axiomsClean forward768_exec
+#axiomsClean forwardStats_exec
+#axiomsClean backwardX_exec
+
+#axiomsClean AffineExec.backward_affine_exec
+
+namespace VeriTile.Bench.NanoGPT.LayerNorm.Tests
+open VeriTile.Triton
+noncomputable section
+
+private def xRow (j : Fin 2) : ℝ := if j.val = 0 then -1 else 1
+private def demoState : BlockState := { (default : BlockState) with
+  pids := fun _ => 0
+  mem := fun p offset => .real (if p = ("x" : RegionName) then xRow ⟨offset % 2, by omega⟩
+    else if p = ("dy" : RegionName) then ((offset / 2 + 1 : Nat) : ℝ)
+    else if p = ("mean" : RegionName) then mean xRow
+    else if p = ("rstd" : RegionName) then invStd xRow else 7) }
+
+-- Three rows occupy two chunks of two lanes. The last lane is masked.
+example (bias : Bool) : ∃ u, exec
+      (Source._backward_affine "dy" "x" "mean" "rstd" "dwOut" "dbOut" 3 2 2 2 bias).eraseDType.toAlgKernel demoState = some u ∧
+    u.readMem "dwOut" 0 = weightGrad (m := 3) (fun _ => xRow) (fun r _ => (r.val + 1 : Nat)) 0 ∧
+    u.readMem "dbOut" 0 = (if bias then 6 else 7) := by
+  obtain ⟨u, h, w, b⟩ := AffineExec.backward_affine_exec (m := 3) (n := 2) (tile := 2) (chunks := 2)
+    (by decide) bias demoState (fun _ => xRow) (fun r _ => (r.val + 1 : Nat)) 0 rfl
+    (by intro r j; fin_cases r <;> fin_cases j <;> rfl) (by intro r j; fin_cases r <;> fin_cases j <;> rfl)
+    (by intro r; rfl) (by intro r; rfl)
+  refine ⟨u,h,w,?_⟩
+  change u.readMem "dbOut" 0 =
+    (if bias then biasGrad (m := 3) (n := 2) (fun r _ => (r.val + 1 : Nat)) 0 else demoState.readMem "dbOut" 0) at b
+  rw [b]
+  cases bias
+  · rfl
+  · norm_num [biasGrad, Fin.sum_univ_three]
+
+end
+end VeriTile.Bench.NanoGPT.LayerNorm.Tests
