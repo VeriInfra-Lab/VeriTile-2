@@ -52,14 +52,16 @@ def check_links(root, documents):
 # Mixed directories select only the files actually derived from outside code.
 DERIVED_SOURCES = {
     'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
     'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
-    'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'MoeCdiv.lean', 'P2PTransferViews.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistSignedIntegers.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
+    'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'MoeCdiv.lean', 'P2PTransferViews.lean', 'MulticastWordView.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistSignedIntegers.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
     'bench/dist/moe': ('ControlKernels.lean',),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T06': ('06-inter-node-reduce-scatter.py', '06-inter-node-reduce-scatter-fixed.py', 'Kernels.lean'),
     'bench/dist/tutorials/T02': ('02-intra-node-allgather.py', '02-intra-node-allgather-fixed.py', 'Kernels.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
@@ -125,7 +127,9 @@ def attribution_records(notices, errors):
 
 def check_source_header(source, path, record):
     section, licence, sites = record
-    if path.parent == FROZEN_FP4 or path.suffix in {'.txt', '.json', '.cu'}:
+    if (path.parent == FROZEN_FP4
+            or (path.parent == Path('bench/dist/tutorials/T01') and path.suffix == '.py')
+            or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
         if not source.is_file():
             return [f'{path}: missing attribution sidecar']
