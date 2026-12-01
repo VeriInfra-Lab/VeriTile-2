@@ -43,6 +43,7 @@ commands=("python3 scripts/check_docs.py"
           "$profile_python -B -m unittest scripts.test_library_dependency_profile"
           "python3 -B -m unittest scripts.test_fork_replay"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
+          "python3 -B -m unittest scripts.test_jit_correspondence"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
@@ -141,6 +142,9 @@ if [ "$lean" = 1 ]; then
              "python3 scripts/generate_tilelang_surface.py --check --check-accepted"
              "lake build tests.lean.TileLangPinnedRoots"
              "lake env lean tests/lean/TileLangPinnedRoots.lean"
+             "lake build VeriTile.TileLang.DSL.Params"
+             "python3 -B scripts/tilelang/tir_correspondence.py --check"
+             "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
              "python3 scripts/transcribe_tilelang_roots.py --check-typed"
              "lake build tests.lean.TileLangPrecedence"
              "lake env lean tests/lean/TileLangPrecedence.lean"
@@ -203,6 +207,8 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check")
   commands+=("lake build NanoGPTGELU"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
+  commands+=("lake build NanoGPTLinear"
+             "python3 -B bench/nanogpt/linear/triton/test_source.py")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
