@@ -1,7 +1,7 @@
 import VeriTile.Triton.Core
 
 /-! Typed occurrences in an algorithm kernel. The frame certificate checks
-rounding only at expressions and statements that belong to its kernel. -/
+rounding at the address, mask and control inputs used by its kernel. -/
 namespace VeriTile.Equiv
 open Triton
 
@@ -20,6 +20,10 @@ private def maskOperands {d sh} : MaskOpt d sh → List KernelSite
   | .none => []
   | .mask m => [.expr m]
   | .maskOther m other => [.expr m, .expr other]
+
+private def activeMask {d sh} : MaskOpt d sh → List KernelSite
+  | .none => []
+  | .mask m | .maskOther m _ => [.expr m]
 
 /-- Immediate expression operands, including nested load addresses, masks,
 padding values, block-pointer offsets, strides and deltas. -/
@@ -138,15 +142,16 @@ private def operands {d sh} : Op d sh → List KernelSite
   | .natToReal a => [.expr a]
   | .intToReal a => [.expr a]
 
-/-- Immediate syntax children. All branches are inspected independently of
-whether a particular input takes the branch. -/
+/-- Immediate children for collecting accesses. All branches are visited. A
+load's fallback operand can read memory. Stores and atomics use only the
+active-lane mask and never evaluate its fallback. -/
 def children : KernelSite → List KernelSite
   | .expr e => operands e
   | .stmt (.assign _ _ _ e) => [.expr e]
   | .stmt (.store _ _ mem val mask) | .stmt (.atomicAdd _ _ mem val mask) =>
-      address mem :: .expr val :: maskOperands mask
+      address mem :: .expr val :: activeMask mask
   | .stmt (.atomicRMW _ _ _ mem val extra mask _) =>
-      [address mem, .expr val] ++ extra.toList.map expr ++ maskOperands mask
+      [address mem, .expr val] ++ extra.toList.map expr ++ activeMask mask
   | .stmt (.forLoop _ _ body) | .stmt (.forRange _ _ _ _ body) => body.map stmt
   | .stmt (.forRangeDyn _ a b step body) | .stmt (.forRangeInt _ a b step body) =>
       [.expr a, .expr b, .expr step] ++ body.map stmt
@@ -157,6 +162,23 @@ inductive InBody (body : List Stmt) : KernelSite → Prop where
   | root {st} (member : st ∈ body) : InBody body (.stmt st)
   | child {parent child} (above : InBody body parent) (direct : child ∈ parent.children) :
       InBody body child
+
+/-- The operand values used to choose accessed cells, lanes, or control flow.
+A load nested in a value contributes its own address and mask by `InBody`.
+Expression-level `ite` reads its condition and both arms in `opReads`, so its
+condition value does not choose a footprint. -/
+def footprintInputs : KernelSite → List KernelSite
+  | .expr (.load _ mem mask _) => address mem :: activeMask mask
+  | .stmt (.store _ _ mem _ mask) | .stmt (.atomicAdd _ _ mem _ mask) =>
+      address mem :: activeMask mask
+  | .stmt (.atomicRMW _ _ _ mem _ _ mask _) => address mem :: activeMask mask
+  | .stmt (.forRangeDyn _ a b step _) | .stmt (.forRangeInt _ a b step _) =>
+      [.expr a, .expr b, .expr step]
+  | .stmt (.ifThen c _) | .stmt (.ifThenElse c _ _) => [.expr c]
+  | _ => []
+
+def FootprintInput (body : List Stmt) (input : KernelSite) : Prop :=
+  ∃ parent, InBody body parent ∧ input ∈ parent.footprintInputs
 
 end KernelSite
 end VeriTile.Equiv
