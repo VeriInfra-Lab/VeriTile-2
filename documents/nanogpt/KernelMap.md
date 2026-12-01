@@ -110,7 +110,7 @@ Configuration that the specs must cover **(E)**:
     - `fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct` still takes the summed dQ contribution as the hypothesis `hAtomicContrib`.
     - The `…_of_owner_tail` theorems take each owner's trace contribution as the hypothesis `hTraceBlock`.
   - All of these theorems rest on `GridLaunchedAtomic` with no ordinary write to the dQ cells. Once a program's atomic changes a dQ cell, those two hypotheses contradict each other ([#790](https://github.com/VeriInfra-Lab/VeriTile-2/issues/790)).
-    - The concrete-kernel theorems (`fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct` and the `…_of_owner_tail` theorems) are therefore vacuous for nonzero atomic contributions. Evidence: (E) for row 30 and for row 159 at M ≤ 2 with D = Bk = 1; (I) in general.
+    - The concrete-kernel theorems (`fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct` and the `…_of_owner_tail` theorems) are therefore vacuous for nonzero atomic contributions. Evidence: (E) for row 30 and for row 159 at any size, in [`GridAtomicVacuity.lean`](../../tests/lean/GridAtomicVacuity.lean); (I) for the other concrete rows.
     - The generic theorems (`gridLaunchedAtomic_*`, generic in the kernel) have no instance for kernels whose atomics change the cell, which covers every FA-1 kernel. They are not vacuous in general: a kernel that stores the old value back after its atomic satisfies their hypotheses with a nonzero sum.
     - Until the event-level restatement of #790, none of these theorems is evidence of correctness.
   - `dropout_p > 0` is outside every FA-1 theorem; this is the same gap as part 6.
