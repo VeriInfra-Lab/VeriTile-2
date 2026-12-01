@@ -1,4 +1,4 @@
-import VeriTile.Equiv.Judgment
+import VeriTile.Equiv.SegmentCongruence
 
 /-
 VeriTile.Equiv
