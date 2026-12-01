@@ -165,6 +165,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
+             "lake build tests.lean.equiv.CellJudgment"
+             "lake env lean tests/lean/equiv/CellJudgment.lean"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
@@ -203,6 +205,12 @@ if [ "$lean" = 1 ]; then
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T02.Kernels"
+             "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T07.Kernels"
+             "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
+  commands+=("lake build bench.dist.tutorials.T08.Kernels"
+             "python3 bench/dist/tutorials/T08/check_sources.py")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
   commands+=("lake build NanoGPTAdamW"
