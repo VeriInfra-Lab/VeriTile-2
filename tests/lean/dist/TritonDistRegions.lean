@@ -350,6 +350,104 @@ example (p : RegionName) : Body := triton {
   }
 }
 
+-- K4 wait-to-put path with its barrier removed.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A store before the CTA barrier.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  tl.store(p, 1)
+  __syncthreads()
+}
+
+-- The enclosing CTA resumes after an inner wait.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) (k : Nat) : Body := triton {
+  lane = tid(0)
+  if $(k) == 1 {
+    if lane == 0 {
+      libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- The barrier appears in only one arm.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) (k : Nat) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  if $(k) == 1 {
+    __syncthreads()
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- Scalar-only CTA statements are also refused.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  v = tl.program_id(0)
+  __syncthreads()
+}
+
+-- W4 permits two consecutive thread-zero waits before the barrier.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  __syncthreads()
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A thread-zero signal alone requires no barrier.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A second thread-zero signal does not discharge the first wait.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
 #axiomsClean laneNames
 #axiomsClean tidIsLane
 #axiomsClean tidYUnprojected
