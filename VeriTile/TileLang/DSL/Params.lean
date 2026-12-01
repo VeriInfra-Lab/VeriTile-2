@@ -359,7 +359,8 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     let tensors := f.params.filter isTensor
     checkCapture σ (statementsNames kept ++ procedureNames { f with params := tensors, body := rest })
     checkCreating σ
-    checkReferences σ (writtenList rest)
+    -- As the factory's prim_func: the kernel's name and tensor parameters count as bound (#806).
+    checkReferences σ (procedureBinds { f with params := tensors, body := rest })
     let f' := { f with params := tensors.map (parameter σ), body := kept ++ statements σ rest }
     return { p with definition := .direct f' }
 
