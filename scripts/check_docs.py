@@ -55,6 +55,7 @@ DERIVED_SOURCES = {
     'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
     'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'P2PTransferViews.lean', 'TritonDistFrontend.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
+    'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
     'experiments/interp_gpu/smoke': ('kernels.py',),
@@ -117,7 +118,9 @@ def attribution_records(notices, errors):
 
 def check_source_header(source, path, record):
     section, licence, sites = record
-    if path.parent == FROZEN_FP4 or path.suffix in {'.txt', '.json', '.cu'}:
+    if (path.parent == FROZEN_FP4
+            or (path.parent == Path('bench/dist/tutorials/T01') and path.suffix == '.py')
+            or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
         if not source.is_file():
             return [f'{path}: missing attribution sidecar']

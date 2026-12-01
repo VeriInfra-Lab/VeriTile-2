@@ -1,10 +1,11 @@
-import VeriTile.Triton.DSL.CallSignature
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/01-distributed-notify-wait.py:64-148
+-- Licence: MIT
+-- Changes: transcribed to Lean; both original and Appendix A source bodies
+import VeriTile.Dist.Frontend.TritonDist.TypedPointers
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
 
-/-! Complete source quotations for the two K-T01.1 programs. Both contain a
-pointer reassignment inside a dynamic loop. The public typed frontend currently
-rejects these attempts; retain the diagnostic until it can elaborate the bodies. -/
+/-! Complete typed quotations of the pinned T01 kernel and Appendix A variant. -/
 namespace VeriTile.Bench.T01
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist VeriTile.Dist.Frontend.TritonExt.Range
@@ -14,11 +15,7 @@ def callSignature : CallSignature where
   scalars := [("num_inputs", .integer)]
   constexpr := ["rank", "num_ranks", "queue_size", "BLOCK_SIZE", "NUM_PRODUCER_SMS", "NUM_CONSUMER_SMS"]
 
-section original
-
-/-- error: pointer alias is rebound under runtime control flow -/
-#guard_msgs in
-example (rank num_ranks num_inputs queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
+def producer_consumer_kernel (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
     (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature callSignature in triton {
   pid = tl.program_id(0)
   if pid < NUM_PRODUCER_SMS:
@@ -51,13 +48,7 @@ example (rank num_ranks num_inputs queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CO
       pass
 }
 
-end original
-
-section appendixA
-
-/-- error: pointer alias is rebound under runtime control flow -/
-#guard_msgs in
-example (rank num_ranks num_inputs queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
+def producer_consumer_kernel_fixed (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
     (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature callSignature in triton {
   pid = tl.program_id(0)
   if pid < NUM_PRODUCER_SMS:
@@ -92,7 +83,5 @@ example (rank num_ranks num_inputs queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CO
   else:
       pass
 }
-
-end appendixA
 
 end VeriTile.Bench.T01

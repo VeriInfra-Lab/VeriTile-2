@@ -39,6 +39,13 @@ cmp "$fixed" "$scratch/$fixed"
 
 Both Python files contain one top-level `@triton_dist.jit` function named `producer_consumer_kernel`. The complete quotations retain respectively 28 and 31 Python statements, including the final `else: pass`. Parsing the two quoted bodies as Python yields the identical statement AST in each case. [Kernels.lean](Kernels.lean)
 
-The shared corpus inventory currently returns zero entries for each source. Explicitly selecting either function in the pair checker reports `expected one explicitly selected @triton.jit function`. With the public distributed and range/pass scopes open, both complete typed quotations report `pointer alias is rebound under runtime control flow`. Each body assigns the token-consuming result back to the incoming pointer inside a dynamic loop. A diagnostic-only copy using fresh alias names instead reaches `cannot determine tl.store destination dtype from the call signature` for a peer address. The two anonymous compile checks preserve the original bodies and their rejection without exporting placeholder kernels. Both typed bodies and both passing shared-gate records remain pending. [Correspondence handback](https://github.com/VeriInfra-Lab/VeriTile-2/issues/148#issuecomment-7285671865) · [Typed frontend handback](https://github.com/VeriInfra-Lab/VeriTile-2/issues/148#issuecomment-7286051127)
+The shared checker discovers one actual kernel in each listing. It compares the complete body against its named typed definition, using the reviewed FP32 payload, 64-bit signal and integer runtime ABI. Both checks pass with #852's checker. The public `with_triton_signature` frontend from #853 elaborates both functions. Pointer aliases retain their element dtype, their wait-token dependency and the destination PE. The two extra calls in the patched listing lower only to the documented W2 plain fences. Run from the repository root:
+
+```bash
+python3 bench/dist/tutorials/T01/check_sources.py
+lake build bench.dist.tutorials.T01.Kernels
+```
+
+The integration evidence uses the implementations in [#852](https://github.com/VeriInfra-Lab/VeriTile-2/issues/852) and [#853](https://github.com/VeriInfra-Lab/VeriTile-2/issues/853). Both are required in the base for the standard gate. A changed peer scope and a changed signal-pointer dtype independently fail the shared checker.
 
 The existing two-round producer and consumer excerpts verify selected distributed events. Full fixed-variant correctness and liveness across schedules belong to the subsequent proof. [Excerpt client](../../../../tests/lean/dist/TritonDistFrontend.lean#L378) · [K-T01.2](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149)
