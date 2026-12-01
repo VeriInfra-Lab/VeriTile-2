@@ -1,3 +1,4 @@
+import VeriTile.Equiv.KernelSite
 import VeriTile.Dist.Exec
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Triton.Float.StructuralIO
@@ -138,7 +139,8 @@ private theorem reduceIO {a b : KernelIO₁} {R : RoundingModel} {test : IOCase 
       c.outputFits c.leftFits c.rightFits c.initial c.atPid c.clean
     exact ⟨⟨l,hl,fl⟩,⟨r,hr,fr⟩,(agrees c l r hl hr).mpr (funext obs)⟩
 
-private theorem ambientOutput (R : RoundingModel) (k : AlgKernel) (s : BlockState)
+/-- A single ambient block has exactly the outputs of its successful execution. -/
+theorem ambientOutput (R : RoundingModel) (k : AlgKernel) (s : BlockState)
     (read : (RegionName → Nat → MemCell) → O) {out : O} :
     GridOutput R k .single s read out ↔ ∃ f, execR R k s = some f ∧ read f.mem = out := by
   constructor
@@ -257,7 +259,8 @@ private theorem reachesStopped (w) (hr : execR R k s = some f)
       split at atPC <;> simp at atPC
     | deliver outstanding _ _ _ _ _ _ => simp [Launch.initial] at outstanding
 
-private theorem oneActorOutputs (w) (hr : execR R k s = some f) (read : (RegionName → Nat → MemCell) → O) :
+/-- Observe the successful kernel result at completion of its canonical one-actor launch. -/
+theorem oneActorOutputs (w) (hr : execR R k s = some f) (read : (RegionName → Nat → MemCell) → O) :
     CompleteOutput (singleLaunch w R k s) (singleInitial s) (fun cells => read (rankZeroMemory cells)) out ↔
       read f.mem = out := by
   constructor
@@ -285,14 +288,13 @@ structure GridAccessFrame (R : RoundingModel) (k : AlgKernel) (g : Grid)
     (s : BlockState) where
   reads : GridIndex g → Set (RegionName × Nat)
   writes : GridIndex g → Set (RegionName × Nat)
-  /-- Include accessed cells even when the value read is discarded or the
-  stored value is unchanged. The signed statement-footprint evaluator uses
-  the base semantics. For a multi-block grid this certificate requires the
-  supplied rounding model to coincide with it when evaluating expressions
-  and advancing statements. The trivial rounding model satisfies both by
-  the public evaluator degeneration theorems. -/
-  evalAgrees : ∀ {ty sh} (e : Op ty sh) t, evalOpR R e t = evalOp e t
-  stepAgrees : ∀ stmt t, stepStmtR R stmt t = stepStmt stmt t
+  /-- The base footprint evaluator sees the same operations and control flow
+  for this kernel, including subexpressions and statements in nested bodies.
+  Rounding at operations absent from the kernel is unrestricted. -/
+  evalAgrees : ∀ {ty sh} (e : Op ty sh), KernelSite.InBody k.body (.expr e) →
+    ∀ t, evalOpR R e t = evalOp e t
+  stepAgrees : ∀ stmt, KernelSite.InBody k.body (.stmt stmt) →
+    ∀ t, stepStmtR R stmt t = stepStmt stmt t
   covers : ∀ i m, let accessed := stmtsFoot k.body ({ s with mem := m }.withGridIndex i)
     accessed.1 ⊆ reads i ∧ accessed.2 ⊆ writes i
   frame : ∀ i m f, execR R k ({ s with mem := m }.withGridIndex i) = some f →
@@ -332,28 +334,6 @@ theorem grid_correct_of_order_results {read : (RegionName → Nat → MemCell) �
   · rintro ⟨o,f,h,obs⟩
     obtain ⟨v,hv⟩ := leftSucceeds leftOrder
     exact ⟨leftOrder,v,hv,(leftValue _ _ hv).trans ((rightValue _ _ h).symm.trans obs)⟩
-
-/-- Replace an implementation of every sequential segment while retaining
-the public agent, execution (including failure), physical footprints, and
-continuation. The surrounding launch and observation are arbitrary. -/
-theorem launch_eq_of_segment_congr (l : Launch P) (prog : Agent → AgentProgram P)
-    (owner : ∀ a p, ((l.program a).segment p).agent = ((prog a).segment p).agent)
-    (run : ∀ a p d, ((l.program a).segment p).run d = ((prog a).segment p).run d)
-    (reads : ∀ a p d, ((l.program a).segment p).reads d = ((prog a).segment p).reads d)
-    (writes : ∀ a p d, ((l.program a).segment p).writes d = ((prog a).segment p).writes d)
-    (next : ∀ a p d, (l.program a).next p d = (prog a).next p d) :
-    l = {l with program := prog} := by
-  have programs : l.program = prog := by
-    funext a
-    have seg : (l.program a).segment = (prog a).segment := by
-      funext p
-      exact Segment.mk.injEq _ _ _ _ _ _ _ _ |>.mpr
-        ⟨owner a p,funext (run a p),funext (reads a p),funext (writes a p)⟩
-    exact AgentProgram.mk.injEq _ _ _ _ |>.mpr ⟨seg,funext (fun p => funext (next a p))⟩
-  cases l
-  cases programs
-  rfl
-
 
 /- Both observations distinguish actual successful kernels that differ only in
 the value stored at output offset zero. The distributed test runs the public

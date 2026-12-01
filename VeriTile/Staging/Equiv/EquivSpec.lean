@@ -47,24 +47,5 @@ theorem grid_single_rules (sound : RulesSound F rules R) (ha : F a) (hb : F b)
 theorem dist_single_rules (sound : RulesSound F rules R) (ha : F a) (hb : F b)
     (w : CellWrites) (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (DistSingle a b R w) := sorry
 
-/-- Carry safety and an actual completing execution on each side through a
-segment replacement. Equality needs to hold only of owners, observed runs,
-read/write footprints and continuations; source syntax may differ. -/
-theorem DistEquiv.segment_congr (l : Launch P) (prog : Agent → AgentProgram P)
-    (owner : ∀ a p, ((l.program a).segment p).agent = ((prog a).segment p).agent)
-    (run : ∀ a p d, ((l.program a).segment p).run d = ((prog a).segment p).run d)
-    (reads : ∀ a p d, ((l.program a).segment p).reads d = ((prog a).segment p).reads d)
-    (writes : ∀ a p d, ((l.program a).segment p).writes d = ((prog a).segment p).writes d)
-    (next : ∀ a p d, (l.program a).next p d = (prog a).next p d)
-    (s : DistState) (observe : (Addr → MemCell) → O)
-    (safe : Dist.Safe l s) (completes : Dist.Completes l s) :
-    let other : Launch P := {l with program := prog}
-    Dist.Safe l s ∧ Dist.Completes l s ∧ Dist.Safe other s ∧ Dist.Completes other s ∧
-      DistEquiv l other s observe := by
-  dsimp only
-  rw [← launch_eq_of_segment_congr l prog owner run reads writes next]
-  exact ⟨safe, completes, safe, completes, DistEquiv.refl l s observe⟩
-
-
 end
 end VeriTile.Equiv
