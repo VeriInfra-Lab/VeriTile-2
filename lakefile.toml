@@ -148,6 +148,7 @@ globs = [
   "bench.examples.StableLogSumExp.+",
   "bench.examples.VectorAdd.+",
   "bench.examples.Welford.+",
+  "bench.nanogpt.+",
   "tests.interp.TensorExamples",
   "tests.interp.HyperConnections",
 ]
