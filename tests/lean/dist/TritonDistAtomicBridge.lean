@@ -173,8 +173,9 @@ example : codeLoads (literalStatement ⟨"counter"⟩) = some (Bool.false, Bool.
     codeLoads (literalBinding ⟨"counter"⟩) = some (Bool.false, Bool.false) := by
   constructor <;> rfl'
 
--- #793 (E-TD19): `language_extra` `atomic_add` requires an integer element, so
--- a `real` or float counter has no projection (statement and binding forms).
+-- #793, #841 (E-TD19): `language_extra` `atomic_add` requires an integer element,
+-- so a `real` or float counter has no projection in all four keyword-order forms
+-- (statement and binding, `semantic=` first and `scope=` first).
 private def realCounter (counter : Region .real) : Body := triton {
   r = dl.rank()
   atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
@@ -183,6 +184,26 @@ private def realCounter (counter : Region .real) : Body := triton {
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def realCounterScopeFirst (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  atomic_add(counter + 0, 1, scope="gpu", semantic="relaxed")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realCounterScopeFirst ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def realCounterBindingSemanticFirst (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  old = atomic_add(counter + 0, 1, semantic="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realCounterBindingSemanticFirst ⟨"counter"⟩) (.of .real (some 5)) = none := by
   rfl'
 
 private def realCounterBinding (counter : Region .real) : Body := triton {

@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py:263-284
 -- Licence: MIT
--- Changes: the source counter increment and conditional publication, isolated at the final tile.
+-- Changes: transcribed to Lean; the source counter increment and conditional publication, isolated at the final tile.
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.DSL.CallSignature
 
