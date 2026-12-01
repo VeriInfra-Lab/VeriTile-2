@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import bench.nanogpt.adamw.triton.Kernels
 import VeriTile.Triton
 import VeriTile.Examples.Common
@@ -109,5 +110,12 @@ theorem tensor_launch (o : Options) (step rank n : Nat) (s : BlockState) :
   unfold readCell
   rw [read "theta" (Or.inl rfl), read "first" (Or.inr (Or.inl rfl)), read "second" (Or.inr (Or.inr rfl))]
   exact Option.some.inj actual
+
+#axiomsClean no_decay
+#axiomsClean matrix_vs_vector
+#axiomsClean launch_correct
+#axiomsClean launch_frame
+#axiomsClean vector_launch
+#axiomsClean tensor_launch
 
 end VeriTile.NanoGPT.AdamW
