@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "FusedSwigluUnfused",
+    "lean": "VeriTile.Bench.Examples.FusedSwiglu.Kernels.swiglu_unfused",
+    "source": [
+      "bench/examples/FusedSwiglu/FusedSwiglu.py::silu_step",
+      "bench/examples/FusedSwiglu/FusedSwiglu.py::mul_step"
+    ]
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "ncols": 5,
+    "BLOCK_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "S",
+      "buffer": "S"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "OUT",
+      "buffer": "OUT"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/swiglu-x.tensor"
+        },
+        "Y": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/swiglu-y.tensor"
+        }
+      },
+      "expected": {
+        "S": "tests/interp/fixtures/tensor_examples/swiglu-intermediate.tensor",
+        "OUT": "tests/interp/fixtures/tensor_examples/swiglu-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "S",
+      "dtype": "bf16",
+      "shape": [
+        5
+      ]
+    },
+    {
+      "name": "OUT",
+      "dtype": "bf16",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}
