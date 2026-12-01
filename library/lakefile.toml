@@ -622,3 +622,7 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_lib]]
+name = "NanoGPTAdamW"
+globs = ["bench.nanogpt.adamw.+"]
