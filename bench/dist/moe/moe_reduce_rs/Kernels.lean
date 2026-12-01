@@ -1,6 +1,10 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134,240-246,322-327,583-586,617,664-667,685-688,721-727
 -- Licence: MIT
 -- Changes: transcribed to Lean; complete swizzle helper and source synchronization slices
+-- The excerpt signatures expose enclosing locals as scalar inputs. The offline audit traces
+-- the two producer pointers to their int32 host allocations. The other pointer types,
+-- scalar types and values, and host constexpr specialization are hand-supplied for elaboration.
+-- The swizzle binding omits Python's leading docstring and retains its computational statements.
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Triton.DSL.CallSignature

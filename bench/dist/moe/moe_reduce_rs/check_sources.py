@@ -1,7 +1,10 @@
 """Check all D4 JIT sources, synchronization slices and the stale-flag repair."""
 import argparse
 import ast
+import copy
 import hashlib
+import re
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,6 +12,9 @@ import textwrap
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+sys.path.insert(0, str(ROOT))
+from scripts.bench.jit_correspondence import check_statement_function
+
 FILE = "moe_reduce_rs.py"
 SLICES = {"nonPersistentPublish": (240, 246), "persistentPublish": (322, 327),
           "a2aReady": (583, 586), "a2aGridBarrier": (617, 617), "ringReady": (664, 667),
@@ -54,6 +60,42 @@ def check_host(original, fixed):
     assert position("ctx.gemm_done_flag.zero_") < position("ctx.reduce_stream.wait_stream")
 
 
+def check_producer_pointers(source, lean):
+    """Follow actual host arguments through both launches to the producer signature."""
+    functions = {f.name: f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef)}
+    wrapper = functions["moe_gather_rs_grouped_gemm"]
+
+    def arguments(caller, callee, kernel=False):
+        def matches(call):
+            name = call.func
+            if kernel:
+                if not isinstance(name, ast.Subscript):
+                    return False
+                name = name.value
+            return isinstance(name, ast.Name) and name.id == callee.name
+        call, = [x for x in ast.walk(caller) if isinstance(x, ast.Call) and matches(x)]
+        return {formal.arg: ast.unparse(actual) for formal, actual in zip(callee.args.args, call.args)}
+
+    context = functions["create_moe_rs_context"]
+    dtype_of = {target.id: ast.unparse(kw.value)
+                for stmt in context.body if isinstance(stmt, ast.Assign)
+                for target in stmt.targets if isinstance(target, ast.Name)
+                if isinstance(stmt.value, ast.Call) and ast.unparse(stmt.value.func) == "torch.zeros"
+                for kw in stmt.value.keywords if kw.arg == "dtype"}
+    returned, = [x.value for x in context.body if isinstance(x, ast.Return)]
+    fields = {"ctx." + kw.arg: ast.unparse(kw.value) for kw in returned.keywords}
+    host = arguments(functions["run_moe_reduce_rs"], wrapper)
+    signature = lean.split("def producerSig : CallSignature where", 1)[1].split("scalars :=", 1)[0]
+    declared = re.findall(r'\("([^"]+)", \.(\w+)\)', signature)
+    assert [name for name, _ in declared] == ["counter_ptr", "barrier_ptr"], "producer pointer names"
+    for kernel_name in ("moe_gather_rs_grouped_gemm_kernel", "moe_gather_rs_grouped_gemm_persistent_kernel"):
+        actual = arguments(wrapper, functions[kernel_name], kernel=True)
+        for name, dtype in declared:
+            allocation = fields[host[actual[name]]]
+            host_dtype = dtype_of[allocation]
+            assert host_dtype == "torch.int32" and dtype == "i32", (kernel_name, name, dtype, allocation, host_dtype)
+
+
 def check(source, fixed, lean):
     kernels = parse_roots(source)
     assert kernels.keys() == EXPECTED.keys()
@@ -65,8 +107,13 @@ def check(source, fixed, lean):
         body = lean.split(f"def {name} ", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
         assert nodes(body) == nodes("\n".join(lines[start-1:stop])), name
     helper = (ROOT / "VeriTile/Dist/Frontend/TritonExt/SourceHelpers.lean").read_text()
-    body = helper.split("def swizzleN :",1)[1].split("constexpr_args [GROUP_SIZE_N] {",1)[1].split("\n}",1)[0]
-    assert nodes(body) == [ast.dump(x) for x in kernels["swizzle_2d_by_group_n"].body[1:]]
+    fn = copy.deepcopy(kernels["swizzle_2d_by_group_n"])
+    assert ast.get_docstring(fn, clean=False) is not None, "expected leading swizzle docstring"
+    del fn.body[0]
+    decl, = re.findall(r"^def swizzleN\b.*?^\}", helper, re.MULTILINE | re.DOTALL)
+    match = check_statement_function(ast.unparse(fn), decl, fn.name, "swizzleN")
+    assert match["statements"] == 6
+    check_producer_pointers(source, lean)
     check_host(source, fixed)
     return kernels
 
@@ -125,7 +172,7 @@ def main():
     source = raw.decode()
     fixed = (HERE / "moe_reduce_rs_fixed.py").read_text().split("\n", 3)[3]
     kernels = check(source, fixed, (HERE / "Kernels.lean").read_text())
-    print("7 roots, 20 synchronization/token sites, 7 publication/consumer quotations and the complete helper match.")
+    print("7 roots, 20 synchronization/token sites, 7 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
     if args.whole:
         for name, fn in kernels.items():
             if name != "swizzle_2d_by_group_n":
