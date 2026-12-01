@@ -167,29 +167,31 @@ The trusted bridge from Real-algorithm correctness to floating computation
   `attentionReal4D` equals delayed-rescale two-fragment FA-2 output for a
   two-block KV domain
 
-### Tier 3-C — FA-1 backward + FA-2 backward full coverage ✅
+### Tier 3-C — FA-1 and FA-2 backward
 
-*FA-1 backward concrete kernels:*
+*FA-1 backward kernels and generic launch theorems:*
 
 - Stripped main theorem: `fa1BackwardStrippedKernel_correct` (no mask, no
   multi-block, single program-id)
 - Multi-block atomic `dQ` composition — non-causal:
   `fa1BackwardAtomicDQKernel_gridLaunched_dQ_correct` and full three-output
-  `fa1BackwardAtomicDQKernel_gridLaunched_backward_correct`
+  `fa1BackwardAtomicDQKernel_gridLaunched_backward_correct`. Both are vacuous for nonzero atomic contributions ([#790]).
 - Multi-block atomic `dQ` composition — causal:
   `fa1BackwardAtomicDQCausalKernel_gridLaunched_dQ_correct` and
-  `fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct`
-- Boundary backward variants (parity with Tier 3-A boundary forwards):
-  `fa1BackwardAtomicDQBoundaryKernel_gridLaunched_backward_correct`,
-  `fa1BackwardAtomicDQCausalBoundaryKernel_gridLaunched_backward_correct`,
-  `fa1BackwardAtomicDQBoundaryDKernel_gridLaunched_backward_correct`,
-  `fa1BackwardAtomicDQCausalBoundaryDKernel_gridLaunched_backward_correct`
+  `fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct`. Both are vacuous for nonzero atomic contributions ([#790]).
+- Boundary backward variants (owner/tail hypotheses):
+  `fa1BackwardAtomicDQBoundaryKernel_gridLaunched_backward_correct_of_owner_tail`,
+  `fa1BackwardAtomicDQCausalBoundaryKernel_gridLaunched_backward_correct_of_owner_tail`,
+  `fa1BackwardAtomicDQBoundaryDKernel_gridLaunched_backward_correct_of_owner_tail`,
+  `fa1BackwardAtomicDQCausalBoundaryDKernel_gridLaunched_backward_correct_of_owner_tail`.
+  All four are vacuous for nonzero atomic contributions ([#790]).
 - Score-variants backward (parity with `ScoreVariants.lean` forwards):
   `gridLaunchedAtomic_alibi_backward_correct`,
   `gridLaunchedAtomic_softcap_backward_correct`,
   `gridLaunchedAtomic_slidingWindow_backward_correct`,
   `gridLaunchedAtomic_scoreVariant_backward_correct` (generic),
-  `gridLaunchedAtomic_alibiSlidingSoftcap_backward_correct` (3-way composition)
+  `gridLaunchedAtomic_alibiSlidingSoftcap_backward_correct` (3-way composition).
+  These five kernel-generic results have no instance for kernels whose atomics change the cell ([#790]).
 - Strided backward surface:
   `fa1BackwardStrippedKernelStrided_realizes`, deriving stride-aware input
   loads, math suffix, and final `dQ` / `dK` / `dV` writes directly from
@@ -204,18 +206,15 @@ The trusted bridge from Real-algorithm correctness to floating computation
   `gridLaunchedAtomic_masked_dQ_correct`,
   `gridLaunchedAtomic_causal_dQ_correct`,
   `gridLaunchedAtomic_masked_backward_correct` (full arbitrary-mask
-  `dQ`/`dK`/`dV` composition)
+  `dQ`/`dK`/`dV` composition). These three theorems have no instance for kernels whose atomics change the cell ([#790]).
 
 *FA-2 backward concrete kernels:*
 
-- `fa2BackwardAtomicDQKernel_gridLaunched_backward_correct` (single-block,
-  non-causal)
-- `fa2BackwardAtomicDQTwoBlockKernel_gridLaunched_backward_correct`
-  (two-block partition, non-causal)
-- `fa2BackwardAtomicDQCausalKernel_gridLaunched_backward_correct`
-  (causal single-block)
-- `fa2BackwardAtomicDQCausalTwoBlockKernel_gridLaunched_backward_correct`
-  (causal two-block)
+- The four concrete grid theorems below are vacuous for nonzero atomic contributions ([#790]):
+  `fa2BackwardAtomicDQKernel_gridLaunched_backward_correct` (single-block, non-causal),
+  `fa2BackwardAtomicDQTwoBlockKernel_gridLaunched_backward_correct` (two-block partition, non-causal),
+  `fa2BackwardAtomicDQCausalKernel_gridLaunched_backward_correct` (causal single-block), and
+  `fa2BackwardAtomicDQCausalTwoBlockKernel_gridLaunched_backward_correct` (causal two-block).
 
 *Headline backward corollary:*
 
@@ -277,17 +276,16 @@ bundled as `strippedBackward_tile_bridges_complete`,
 
 ## In progress
 
-### Tier 3 ergonomic follow-ups
+### Tier 3 follow-ups
 
-All FA-1 / FA-2 forward and backward main theorems (concrete kernels +
-headline corollaries) are closed (see §Status). The remaining work is
-ergonomic, not functional:
+The forward and backward Real corollaries are proved (see §Status). The
+atomic grid results have a separate semantic follow-up:
 
-- More ergonomic construction of causal `GridLaunchedAtomic` witnesses from
-  raw DSL inputs, so end users can reach
-  `fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct` (and the
-  boundary / score-variant / FA-2 dual launchers) without threading the
-  trace-extraction lemmas by hand.
+- The concrete `fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct`
+  and its concrete boundary and FA-2 counterparts are vacuous for nonzero atomic contributions.
+  The generic score-variant theorems have no instance for kernels whose atomics change the cell.
+  The agreed follow-up uses per-program events to restate the results needed by
+  #207 ([#790]).
 - A user-facing `Realizes`-style surface for backward outputs, gated on the
   whole-grid `launchExec` landing (see §Roadmap mid-term).
 - Two-block FA-2 forward / backward bridges generalize to arbitrary block
@@ -301,13 +299,14 @@ ergonomic, not functional:
   `fa1_eq_fa2_two_block_forward4D` headline corollary (3-B), and FA-1/FA-2
   backward + `fa1_backward_eq_fa2_backward(_4D)` headline corollary (3-C)
 - Pre-Tier-4 cleanup checklist (completed)
-- Causal launcher-witness ergonomics (§In progress)
+- Event-level restatement of causal backward for #207 ([#790], §In progress)
 - Streaming reduction helper extraction — Tier 4 prerequisite, follow-up to the completed cleanup
 
 ### Mid-term — Whole-grid `multiBlockExec` and arbitrary-block lift
 
-Tier 3-B/C are closed at the two-block level (see §Status). The remaining
-work generalizes the producer-consumer chain to arbitrary block counts and
+The Tier 3-B/C Real equivalences cover two blocks (see §Status). The
+concrete backward atomic grid theorems are vacuous for nonzero atomic contributions ([#790]).
+This roadmap generalizes the producer-consumer chain to arbitrary block counts and
 unifies grid execution under a single launch primitive:
 
 - `multiBlockExec : Kernel → InitMem → Grid → FinalMem` model — runs every
@@ -378,7 +377,7 @@ have **moved out** of the original PLAN's P3+ list and into the roadmap
 
 | Risk | Trigger signal | Mitigation |
 |---|---|---|
-| FA-2 backward generalization stalls | proof split stalls ≥ 2 weeks | reuse the FA-1 backward atomic-`dQ` machinery already closed; if that fails, split into smaller stripped sublemmas |
+| FA-2 backward generalization stalls | proof split stalls ≥ 2 weeks | split into smaller sublemmas if the FA-1 backward machinery is insufficient; the concrete atomic-`dQ` grid results are vacuous for nonzero atomic contributions ([#790]) |
 | `multiBlockExec` formal model more complex than expected | drafting the disjoint-writes invariant | restrict to "per program_id row-major contiguous"; no general layout system |
 | FA-2 multi-block abstraction more complex than expected | drafting `multiBlockExec` reveals hidden complexity | start with stripped FA-2 (single-program, no mask-skip); full version later |
 | `tl.dot` over `Value.tile2D` simp behaves badly | FA proof stuck on simp | custom simp lemmas; or switch to `unfold + induction` style |
@@ -537,10 +536,10 @@ To make the close-rate metric reproducible:
    primitive proofs moved out of P3+ and into in-scope.**
 
    - **FA-1 backward** entered the near-term roadmap; as of 2026-05-09 the
-     full FA-1 backward(stripped + non-causal/causal multi-block atomic-dQ
-     + boundary × 4 + score-variants × 5)and FA-2 backward(× 4 concrete
-     kernels)plus the headline corollary `fa1_backward_eq_fa2_backward(_4D)`
-     are all closed (§Status Tier 3-C)
+     stripped FA-1 backward proof and the Real corollary
+     `fa1_backward_eq_fa2_backward(_4D)` were closed (§Status Tier 3-C).
+     The concrete FA-1 and FA-2 atomic grid results are vacuous for nonzero atomic contributions;
+     the generic score variants have no instance for kernels whose atomics change the cell ([#790]).
    - **Python lifter** moved from P3+ to mid/long-term — Triton-user
      friendliness requires a paste-in surface, not just documentation
      correspondence
@@ -559,3 +558,5 @@ Active execution is tracked in pinned roadmap issue #1 (layered) and the
 linked per-task issues. Long-form design documents that survive an
 implementation phase are filed under [`documents/`](documents); closed-phase
 design notes live in [`documents/archive/`](documents/archive).
+
+[#790]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/790
