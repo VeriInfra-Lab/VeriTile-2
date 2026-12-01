@@ -126,9 +126,9 @@ theorem casSpinUsesWaitAndSet (expected replacement : Nat) :
     spinAccesses (triton {
       while (atomic_cas(p, expected, replacement, "sys", "release") != expected) { pass }
     }) expected replacement =
-    [some ([.wait (.word word0) .eq expected (.atomic .sys .release),
+    [some ([.wait (.word word0) .eq expected (.atomic .sys .relaxed),
       .bump ⟨.word word0, .set, replacement, .atomic .sys .release⟩],
-      [(.load, word0, .atomic .sys .release), (.store, word0, .atomic .sys .release)])] := rfl
+      [(.load, word0, .atomic .sys .relaxed), (.store, word0, .atomic .sys .release)])] := rfl
 
 -- The independent compute is evaluated by the enclosing source evaluator.
 -- Even with a release store, following a plain load by arithmetic and a store

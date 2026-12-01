@@ -173,7 +173,8 @@ example : codeLoads (literalStatement ⟨"counter"⟩) = some (Bool.false, Bool.
     codeLoads (literalBinding ⟨"counter"⟩) = some (Bool.false, Bool.false) := by
   constructor <;> rfl'
 
--- An `int` literal on a `real` element is cast to `real`.
+-- #793 (E-TD19): `language_extra` `atomic_add` requires an integer element, so
+-- a `real` or float counter has no projection (statement and binding forms).
 private def realCounter (counter : Region .real) : Body := triton {
   r = dl.rank()
   atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
@@ -181,7 +182,50 @@ private def realCounter (counter : Region .real) : Body := triton {
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
-example : (firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5))).map (·.2.1.map Sigma.fst) =
+example : firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def realCounterBinding (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  old = atomic_add(counter + 0, 1, scope="gpu", semantic="release")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realCounterBinding ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def fp32ExtraCounter (counter : Region .fp32) : Body := triton {
+  r = dl.rank()
+  atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (fp32ExtraCounter ⟨"counter"⟩) (.of .fp32 (some 5)) = none := by
+  rfl'
+
+-- Integer counters (`nat` and `int`) remain unchanged on `language_extra` `atomic_add`.
+private def intExtraCounter (counter : Region .int) : Body := triton {
+  r = dl.rank()
+  old = atomic_add(counter + 0, 1, semantic="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (intExtraCounter ⟨"counter"⟩) (.of .int 5) =
+    some ([.access .update (word "counter" 0) (.atomic .gpu .release)], some (.of .int 6), Bool.true) := by
+  rfl'
+
+-- Scoped `tl.atomic_add` on a `real` element still casts an `int` literal to `real`.
+private def scopedRealCounter (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  tl.atomic_add(counter + 0, 1, sem="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : (firstGroup (scopedRealCounter ⟨"counter"⟩) (.of .real (some 5))).map (·.2.1.map Sigma.fst) =
     some (some .real) := by
   rfl'
 
@@ -330,23 +374,26 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : flatIssues (scopedMaskedEmptyStatement ⟨"counter"⟩) (nat 5) = some [] := by rfl'
 
-/-- Pinned use (`allgather_group_gemm.py:160`, #792): every block `pidM < cdiv M blockM`
-with `blockM > 0` (which also forces `M > 0`) has lane 0 active, satisfying `HasActiveLane`. -/
-theorem allgatherPinnedActive {M blockM pidM : Nat}
-    (hB : 0 < blockM) (hpid : pidM < cdiv M blockM) :
-    (blockRangeMask M blockM pidM)[0]? = some Bool.true ∧
-      HasActiveLane (blockRangeMask M blockM pidM) :=
-  ⟨blockRangeMask_lane0_active hB hpid, blockRangeMask_hasActiveLane hB hpid⟩
+/-- Pinned use (`allgather_group_gemm.py:106, 150–152, 160–161`, #792): for
+`num_blocks = tl.cdiv(M, BLOCK_SIZE)`, `for n in range(pid, num_blocks, 1):`,
+`off = n * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)`, `mask = off < M`, every
+iteration `n < cdiv M blockSize` with `blockSize > 0` (which also forces `M > 0`)
+has lane 0 active over `Nat` (leaving out int32 wraparound), satisfying `HasActiveLane`. -/
+theorem allgatherPinnedActive {M blockSize n : Nat}
+    (hB : 0 < blockSize) (hn : n < VeriTile.Triton.cdiv M blockSize) :
+    (blockRangeMask M blockSize n)[0]? = some Bool.true ∧
+      HasActiveLane (blockRangeMask M blockSize n) :=
+  ⟨blockRangeMask_lane0_active hB hn, blockRangeMask_hasActiveLane hB hn⟩
 
--- Concrete partial final block (`M = 5, blockM = 2, pidM = 2`): lane 0 active, lane 1 inactive.
+-- Concrete partial final block (`M = 5, BLOCK_SIZE = 2, n = 2`): lane 0 active, lane 1 inactive.
 example : blockRangeMask 5 2 2 = [Bool.true, Bool.false] := rfl
 
--- Negative counterexamples showing `0 < M` and `pidM < cdiv M blockM` are necessary.
+-- Negative counterexamples showing `0 < M` and `n < cdiv M BLOCK_SIZE` are necessary.
 theorem blockRangeMask_zeroM_inactive : ¬ HasActiveLane (blockRangeMask 0 2 0) := by
   rintro ⟨i, hi⟩
   rcases i with _ | _ | i <;> simp [blockRangeMask] at hi
 
-theorem blockRangeMask_outOfGrid_inactive : ¬ HasActiveLane (blockRangeMask 5 2 3) := by
+theorem blockRangeMask_outOfRange_inactive : ¬ HasActiveLane (blockRangeMask 5 2 3) := by
   rintro ⟨i, hi⟩
   rcases i with _ | _ | i <;> simp [blockRangeMask] at hi
 
@@ -588,10 +635,7 @@ theorem casSpinGroup : ∃ head tail, firstIssue (casSpin ⟨"flag"⟩) = some (
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
   rcases hx with rfl | rfl <;> rfl
 
-/-- Reported on #696: the lowering gives both events of the spin the source
-order. For the K11 spellings (`"sys", "release"` and `"sys", "acquire"`) the
-pair is then not a `CASGroup`, which needs a non-releasing read and a
-non-acquiring write. Only the relaxed spin is shown above. -/
+-- The CAS-split reading of row 29 keeps release on the successful set.
 private def releaseSpin (flag : Region .nat) : Body := triton {
   r = dl.rank()
   while atomic_cas(flag + 0, $((0 : Nat)), $((1 : Nat)), "sys", "release") != $((0 : Nat)) { }
@@ -600,13 +644,12 @@ private def releaseSpin (flag : Region .nat) : Body := triton {
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 private theorem releaseSpinIssue : firstIssue (releaseSpin ⟨"flag"⟩) = some
-    (⟨cta, .wait (.word (word "flag" 0)) .eq 0 (.atomic .sys .release), .noValue⟩,
+    (⟨cta, .wait (.word (word "flag" 0)) .eq 0 (.atomic .sys .relaxed), .noValue⟩,
      [⟨cta, .bump ⟨.word (word "flag" 0), .set, 1, .atomic .sys .release⟩, .noValue⟩]) := by rfl'
 
-theorem releaseSpinNotCASGroup : ∃ head tail, firstIssue (releaseSpin ⟨"flag"⟩) = some (head, tail) ∧
-    ¬ CASGroup head tail := by
-  refine ⟨_, _, releaseSpinIssue, ?_⟩
-  simp [CASGroup, MemOrder.releases]
+theorem releaseSpinCASGroup : ∃ head tail, firstIssue (releaseSpin ⟨"flag"⟩) = some (head, tail) ∧
+    CASGroup head tail :=
+  ⟨_, _, releaseSpinIssue, .inr ⟨_, _, 0, 1, .sys, .relaxed, .release, rfl, rfl, rfl, rfl⟩⟩
 
 /-! ### K6 shape: an event argument loaded in the preceding segment -/
 
@@ -680,14 +723,16 @@ set_option maxHeartbeats 6000000 in
 theorem k19SecondCta : k19TwoCtas 0 = some (nat 1, Bool.true) := by rfl'
 
 #print axioms casSpinGroup
-#print axioms releaseSpinNotCASGroup
+#print axioms releaseSpinCASGroup
 #print axioms k6SizeFromLoad
 #print axioms k19BranchesOnReturn
 #print axioms k19SecondCta
 #print axioms maskedBindingProjects
 #print axioms allgatherPinnedActive
 #print axioms blockRangeMask_zeroM_inactive
-#print axioms blockRangeMask_outOfGrid_inactive
+#print axioms blockRangeMask_outOfRange_inactive
+#print axioms lower_memory_nonempty_iff_hasActiveLane
+#print axioms lower_memory_bindingHasActiveLane_iff
 
 end
 end VeriTile.Tests.TritonDistAtomicBridge
