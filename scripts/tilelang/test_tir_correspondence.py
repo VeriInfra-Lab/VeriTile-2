@@ -1,4 +1,4 @@
-"""Live acceptance test. Run with the pinned TileLang Python environment:
+"""Offline fixture regressions, plus live tests when a pinned checkout is provided:
 
   python scripts/tilelang/test_tir_correspondence.py --checkout /path/to/tilelang
 """
@@ -11,8 +11,14 @@ import sys
 import tempfile
 import unittest
 
-from export_tir import EXCLUSIONS, PIN
-from tir_correspondence import ROOT
+if __package__:
+    from .export_tir import EXCLUSIONS, PIN, TVM_PIN
+    from .tir_correspondence import FIXTURE, ROOT
+else:
+    from export_tir import EXCLUSIONS, PIN, TVM_PIN
+    from tir_correspondence import FIXTURE, ROOT
+
+CHECKOUT = None
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -54,8 +60,7 @@ class Correspondence(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         cls.out = Path(cls.temp.name)
-        cls.artifact = cls.out / "gemm.json"
-        cls.export(cls.artifact)
+        cls.artifact = FIXTURE
         client = cls.out / "AlteredGemm.lean"
         client.write_text(ALTERED)
         # The alternate module has its own .olean at the root of LEAN_PATH.
@@ -73,15 +78,16 @@ class Correspondence(unittest.TestCase):
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
 
-    def check(self, artifact, *options):
-        return run(sys.executable, SCRIPTS / "tir_correspondence.py", "--checkout", CHECKOUT,
+    def check(self, artifact, *options, live=False):
+        mode = ["--checkout", CHECKOUT] if live else ["--check"]
+        return run(sys.executable, SCRIPTS / "tir_correspondence.py", *mode,
                    artifact, *options, env=self.client_env)
 
     def test_public_gemm(self):
         serialized = json.loads(self.artifact.read_text())
         self.assertEqual(serialized["pin"], PIN)
         self.assertEqual(serialized["excluded"], EXCLUSIONS)
-        self.assertIn("tirx.PrimFunc", self.artifact.read_text())
+        self.assertEqual(serialized["tvm"], TVM_PIN)
         result = self.check(self.artifact)
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = json.loads(result.stdout)["structure"]
@@ -91,10 +97,14 @@ class Correspondence(unittest.TestCase):
         self.assertEqual([e[0] for e in actual["body"][1][4]], ["copy", "copy", "gemm"])
 
     def test_second_instantiation(self):
+        if CHECKOUT is None:
+            self.skipTest("requires the pinned live source build")
+        replay = self.check(self.artifact, live=True)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
         other = self.out / "other.json"
         self.export(other, "--dimensions", '{"M":81,"N":65,"K":47}',
                     "--bindings", '{"block_M":16,"block_N":32,"block_K":16}')
-        result = self.check(other)
+        result = self.check(other, live=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = json.loads(result.stdout)["structure"]
         self.assertEqual(actual["buffers"]["A"], ["global", [81, 47]])
@@ -111,14 +121,60 @@ class Correspondence(unittest.TestCase):
                 self.assertIn("structural mismatch", result.stderr)
                 self.assertIn(marker, result.stderr)
 
+    def test_fixture_mutations(self):
+        for mutation in ("launch", "loop", "transpose_B", "clear_accum", "policy", "C_col"):
+            with self.subTest(mutation=mutation):
+                obj = json.loads(self.artifact.read_text())
+                structure = obj["structure"]
+                loop = structure["body"][1]
+                if mutation == "launch":
+                    axes = structure["launch"]
+                    axes["blockIdx.x"], axes["blockIdx.y"] = axes["blockIdx.y"], axes["blockIdx.x"]
+                elif mutation == "loop":
+                    loop[3] += 1
+                else:
+                    loop[4][-1][-1][mutation] = 1
+                altered = self.out / "altered.json"
+                altered.write_text(json.dumps(obj))
+                result = self.check(altered)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("structural mismatch", result.stderr)
+                changed = [line for line in result.stderr.splitlines()
+                           if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+                self.assertFalse(any("fill" in line or "0.0" in line for line in changed))
+
+    def test_live_transpose_slot(self):
+        if CHECKOUT is None:
+            self.skipTest("requires the pinned live source build")
+        raw = self.out / "transposed.json"
+        self.export(raw)
+        obj = json.loads(raw.read_text())
+        nodes = obj["tir"]["nodes"]
+        call, = [n["data"] for n in nodes if n["type"] == "tirx.Call"
+                 and nodes[n["data"]["op"]]["data"] == "tl.tileop.gemm"]
+        argv = nodes[call["args"]]["data"]
+        original = nodes[argv[4]]
+        self.assertEqual(original["data"]["value"], 0)
+        # Add a fresh node so other uses of the zero literal are untouched.
+        nodes.append({**original, "data": {**original["data"], "value": 1}})
+        argv[4] = len(nodes) - 1
+        raw.write_text(json.dumps(obj))
+        result = self.check(raw, live=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("structural mismatch", result.stderr)
+        self.assertIn("transpose_B", result.stderr)
+
     def test_wrong_pin(self):
-        obj = json.loads(self.artifact.read_text())
-        obj["pin"] = "unverified"
-        altered = self.out / "wrong-pin.json"
-        altered.write_text(json.dumps(obj))
-        result = self.check(altered)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("unexpected pin", result.stderr)
+        for field, diagnostic in (("pin", "unexpected pin"), ("tvm", "unexpected TVM gitlink"),
+                                  ("sha256", "fixture source identity")):
+            with self.subTest(field=field):
+                obj = json.loads(self.artifact.read_text())
+                obj[field] = "unverified"
+                altered = self.out / "wrong-pin.json"
+                altered.write_text(json.dumps(obj))
+                result = self.check(altered)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
 
 
 if __name__ == "__main__":

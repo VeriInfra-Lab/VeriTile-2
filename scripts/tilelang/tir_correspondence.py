@@ -5,10 +5,13 @@
 The default public Lean entry selects sequential GEMM (root 8). Build
 tests.lean.TileLangPinnedRoots and VeriTile.TileLang.DSL.Params in the active checkout.
 The comparison covers the launch domain, buffer names/scopes/shapes, ordered tile
-operations and their buffer operands, and nested serial loop bounds. Address-index
-expressions and numerical kernel results are outside this structural observation.
+operations and their buffer operands, and nested serial loop bounds. GEMM transpose flags, tile dimensions, warp policy, accumulator mode, barrier and output
+coordinates are compared. Region access modes and index expressions, and numerical results are outside this structural observation.
 Random-number semantics, dtype-only differences and scheduling annotations are excluded.
-Unknown statements fail closed.
+Unknown statement forms are rejected. Program.signature supplies the symbolic dimensions
+and tensor shapes; Python instantiates the symbolic extents with the artifact's M/N/K.
+Use --check for standard-library replay of the checked-in fixture. The --checkout
+mode independently re-exports a normalized fixture or reads a raw TVM artifact.
 """
 import argparse
 import difflib
@@ -18,10 +21,14 @@ import re
 import subprocess
 import tempfile
 
-from export_tir import EXCLUSIONS, PIN, pinned_source, runtime
+if __package__:
+    from . import export_tir as exporter
+else:
+    import export_tir as exporter
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "tests.lean.TileLangPinnedRoots"
+FIXTURE = Path(__file__).with_name("fixtures") / "sequential_gemm.json"
 PROGRAM = "VeriTile.TileLang.PinnedRoots.programs"
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9']*(\.[A-Za-z_][A-Za-z_0-9']*)*")
 
@@ -44,11 +51,15 @@ deriving instance ToJson for Value, Argument, Index
 deriving instance ToJson for Place, Parameter, Statement
 deriving instance ToJson for Procedure
 deriving instance ToJson for Definition
+deriving instance ToJson for DType, Dim
+deriving instance ToJson for TensorSig, Signature
 def main : IO Unit := do
   let src : Program := {term}
   match src.bind [{args}] with
   | .error message => throw (IO.userError message)
-  | .ok p => IO.println (toJson p.definition).compress
+  | .ok p => match p.signature with
+    | .error message => throw (IO.userError message)
+    | .ok sig => IO.println (Json.mkObj [("definition", toJson p.definition), ("signature", toJson sig)]).compress
 """
     with tempfile.TemporaryDirectory() as directory:
         file = Path(directory) / "ReadBoundProgram.lean"
@@ -100,8 +111,11 @@ def lean_buffer(node):
     raise ValueError(f"expected a buffer operand: {node}")
 
 
-def lean_structure(definition, dims):
-    kind, proc = tag(definition)
+def lean_structure(bound, dims):
+    signature = bound["signature"]
+    if set(dims) != {name for name, _dtype in signature["dims"]}:
+        raise ValueError("artifact dimensions differ from Program.signature")
+    kind, proc = tag(bound["definition"])
     if kind != "direct":
         raise ValueError("supported Lean entry is a direct JIT kernel")
     buffers, axes = {}, {}
@@ -162,7 +176,18 @@ def lean_structure(definition, dims):
                 if len(args) != count:
                     raise ValueError(f"unexpected {callee} arity")
                 operands = [lean_buffer(x) for x in args]
-                events.append([op, *operands, *([0] if op == "fill" else [])])
+                if op == "fill":
+                    operands.append(0.0)
+                elif op == "gemm":
+                    a, b, result = (buffers[name][1] for name in operands)
+                    m, k = a
+                    inner, n = b
+                    if inner != k or result != [m, n]:
+                        raise ValueError("incompatible GEMM operand shapes")
+                    operands.append({"transpose_A": 0, "transpose_B": 0, "M": m, "N": n,
+                                     "K": k, "policy": 0, "clear_accum": 0, "mbar": 0,
+                                     "C_row": 0, "C_col": 0})
+                events.append([op, *operands])
             elif kind == "ret":
                 if lean_buffer(s["value"]) not in buffers:
                     raise ValueError("return names an unknown buffer")
@@ -171,91 +196,45 @@ def lean_structure(definition, dims):
         return events
 
     events = body(proc["function"]["body"])
+    for tensor in signature["params"] + signature["created"]:
+        shape = []
+        for dim in tensor["shape"]:
+            kind, value = tag(dim)
+            shape.append(value["n"] if kind == "static" else dims[value["name"]])
+        if buffers.get(tensor["name"]) != ["global", shape]:
+            raise ValueError("global buffer differs from Program.signature: " + tensor["name"])
     return {"buffers": buffers, "launch": axes, "body": events}
 
 
-def tir_structure(prim, tir):
-    buffers, axes = {}, {}
 
-    def buffer(b):
-        info = [str(b.scope()), [int(x) for x in b.shape]]
-        if b.name in buffers and buffers[b.name] != info:
-            raise ValueError(f"conflicting declarations for {b.name}")
-        buffers[b.name] = info
-
-    def operand(arg):
-        if isinstance(arg, (tir.BufferRegion, tir.BufferLoad)):
-            return arg.buffer.name
-        if isinstance(arg, tir.Call) and arg.op.name == "tl.region":
-            return operand(arg.args[0])
-        raise ValueError(f"unrecognized tile region operand: {arg}")
-
-    def axis(name, extent):
-        if name in axes:
-            raise ValueError(f"repeated launch axis {name}")
-        axes[name] = int(extent)
-
-    def walk(stmt):
-        if isinstance(stmt, tir.SeqStmt):
-            return [event for child in stmt.seq for event in walk(child)]
-        if isinstance(stmt, tir.SBlockRealize):
-            if not isinstance(stmt.predicate, tir.IntImm) or not int(stmt.predicate):
-                raise ValueError("predicated blocks outside the structural subset")
-            return walk(stmt.block)
-        if isinstance(stmt, tir.SBlock):
-            if stmt.init is not None or stmt.match_buffers:
-                raise ValueError("unsupported block initialization or buffer alias")
-            # This pin stores launch dimensions in the root block attribute;
-            # unlike scheduling hints, these determine the physical launch.
-            if "tl.launch_threads" in stmt.annotations:
-                for dim, val in zip("xyz", stmt.annotations["tl.launch_threads"], strict=True):
-                    axis("threadIdx." + dim, val)
-            for b in stmt.alloc_buffers:
-                buffer(b)
-            return walk(stmt.body)
-        if isinstance(stmt, tir.AttrStmt) and stmt.attr_key == "thread_extent":
-            axis(stmt.node.thread_tag, stmt.value)
-            return walk(stmt.body)
-        if (isinstance(stmt, tir.Bind) and isinstance(stmt.value, tir.Call)
-                and str(stmt.value.op.name) == "tl.launch_thread_idx"
-                and len(stmt.value.args) == 1 and int(stmt.value.args[0]) in range(3)):
-            return []
-        if isinstance(stmt, tir.For):
-            if stmt.thread_binding is not None:
-                axis(stmt.thread_binding.thread_tag, stmt.extent)
-                return walk(stmt.body)
-            return [["loop", tir.ForKind(stmt.kind).name.lower(), int(stmt.min), int(stmt.extent),
-                     walk(stmt.body)]]
-        if isinstance(stmt, tir.Evaluate) and isinstance(stmt.value, tir.Call):
-            call = stmt.value
-            op = str(call.op.name)
-            n = {"tl.tileop.fill": 1, "tl.tileop.copy": 2, "tl.tileop.gemm": 3}.get(op)
-            if n is None:
-                raise ValueError(f"unsupported TIR intrinsic {op}")
-            args = [operand(call.args[i]) for i in range(n)]
-            if op == "tl.tileop.fill":
-                args.append(float(call.args[1].value))
-            return [[op.split(".")[-1], *args]]
-        raise ValueError(f"unsupported TIR statement {type(stmt).__name__}: {stmt}")
-
-    for b in prim.buffer_map.values():
-        buffer(b)
-    events = walk(prim.body)
-    return {"buffers": buffers, "launch": axes, "body": events}
-
-
-def compare(artifact, checkout, **lean_args):
-    if artifact["pin"] != PIN or artifact["phase"] != "frontend.get_tir/pre-LowerTileOp":
+def compare(artifact, checkout=None, **lean_args):
+    if artifact["pin"] != exporter.PIN or artifact["phase"] != "frontend.get_tir/pre-LowerTileOp":
         raise ValueError("unexpected pin or TIR phase")
-    if artifact["excluded"] != EXCLUSIONS:
+    if artifact["tvm"] != exporter.TVM_PIN:
+        raise ValueError("unexpected TVM gitlink")
+    if artifact["excluded"] != exporter.EXCLUSIONS:
         raise ValueError("unexpected exclusion list")
-    root, tvm = runtime(checkout)
-    if artifact["sha256"] != pinned_source(root, artifact["source"])[1]:
-        raise ValueError("artifact source digest differs from the pinned blob")
-    prim = tvm.ir.load_json(json.dumps(artifact["tir"]))
-    actual = tir_structure(prim, tvm.tirx)
-    term = bound_term(artifact["bindings"], **lean_args)
-    expected = lean_structure(term, artifact["dimensions"])
+    if "structure" in artifact:
+        if "tir" in artifact:
+            raise ValueError("ambiguous normalized and raw TIR inputs")
+        if (artifact["source"], artifact["function"], artifact["sha256"]) != (
+                exporter.GEMM, "matmul", exporter.GEMM_SHA256):
+            raise ValueError("fixture source identity differs from the pinned GEMM")
+        if checkout is not None:
+            live = exporter.export(checkout, artifact["source"], artifact["function"],
+                                   artifact["dimensions"], artifact["bindings"], fixture=True)
+            if live != artifact:
+                raise ValueError("fixture differs from live pinned export")
+        actual = artifact["structure"]
+    else:
+        if checkout is None:
+            raise ValueError("a raw TVM artifact requires --checkout")
+        root, tvm = exporter.runtime(checkout)
+        if artifact["sha256"] != exporter.pinned_source(root, artifact["source"])[1]:
+            raise ValueError("artifact source digest differs from the pinned blob")
+        prim = tvm.ir.load_json(json.dumps(artifact["tir"]))
+        actual = exporter.tir_structure(prim, tvm.tirx)
+    expected = lean_structure(bound_term(artifact["bindings"], **lean_args), artifact["dimensions"])
     if actual != expected:
         def lines(obj):
             return json.dumps(obj, indent=2, sort_keys=True).splitlines()
@@ -267,8 +246,10 @@ def compare(artifact, checkout, **lean_args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("artifact", type=Path)
-    parser.add_argument("--checkout", required=True, type=Path)
+    parser.add_argument("artifact", type=Path, nargs="?", default=FIXTURE)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="offline replay of the normalized fixture")
+    mode.add_argument("--checkout", type=Path, help="compare using the pinned live source build")
     parser.add_argument("--lean-module", default=MODULE)
     parser.add_argument("--lean-program", default=PROGRAM)
     parser.add_argument("--index", type=int, help="list index (default 7 for the default program)")
@@ -279,7 +260,7 @@ def main():
                          module=args.lean_module, program=args.lean_program, index=index)
     except (ValueError, KeyError, TypeError, IndexError) as error:
         parser.exit(1, f"{error}\n")
-    print(json.dumps({"pin": PIN, "structure": report, "excluded": EXCLUSIONS}, indent=2))
+    print(json.dumps({"pin": exporter.PIN, "tvm": exporter.TVM_PIN, "structure": report, "excluded": exporter.EXCLUSIONS}, indent=2))
 
 
 if __name__ == "__main__":
