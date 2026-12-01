@@ -29,3 +29,12 @@ D2 (E-NV2, E-NV13, E-NV15) distinguishes an NVLink-only system, where visibility
 Run `python3 bench/dist/tutorials/T06/check_sources.py` and `lake build bench.dist.tutorials.T06.Kernels`. The checker pins the original file by digest, checks the exact one-expression repair, finds every distributed JIT and compares both complete bodies and their pointer/scalar ABI through the shared correspondence entry. The input and output pointers use the BF16 dtype selected by the tutorial main.
 
 K11 comes from the imported barrier helper. K13 and K14 are imported ring-reduction kernels. Their implementations are outside the tutorial-local JIT set. The [existing delivery client](../../../../tests/lean/dist/Tutorial06Put.lean) assumes a constructed context. The [order client](../../../../tests/lean/dist/Tutorial06Order.lean) checks the cyclic real fold. General source-to-launch correspondence for those helpers, BF16 arithmetic, and the multi-stream complete-schedule theorem remain with [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721).
+
+[StreamJoins.lean](StreamJoins.lean) keys each private word by rank, invocation
+and host submission position. Distinct dynamic calls have distinct words even
+at the same source line. Initializing the selected words preserves every source
+cell under the stated separation premise. The registered source assumption
+yields the release/acquire plan for that call. The two-node client checks two
+different executions of line 346, the empty successor at line 390 and the
+actual first successor at line 376. This is a component of #721; the composed
+K11/K12/K13 schedule and final reduce-scatter result remain open.

@@ -1,4 +1,5 @@
 """Verify the pinned T06 body, launch ABI, and the single host-side repair."""
+import ast
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -15,6 +16,29 @@ ABI = {'pointers': [['input', 'bf16'], ['output', 'bf16']],
        'constexpr': []}
 
 
+def join_sites(source):
+    """Host joins in source order, including the loop around the repeated cut."""
+    join_rows = []
+    for function in ast.parse(source).body:
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        loops = [n for n in ast.walk(function) if isinstance(n, ast.For)]
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'wait_stream':
+                containers = tuple((ast.unparse(loop.target), ast.unparse(loop.iter)) for loop in loops
+                                   if any(child is node for child in ast.walk(loop)))
+                join_rows.append((node.lineno, function.name, ast.unparse(node), containers))
+    return sorted(join_rows)
+
+
+JOIN_SITES = [
+    (346, 'reduce_scatter_for_each_node', 'reduction_stream.wait_stream(stream)', (('n', 'range(0, nnodes)'),)),
+    (376, 'reduce_scatter_for_each_node', 'stream.wait_stream(reduction_stream)', ()),
+    (390, 'reduce_scatter_multi_node', 'ctx.p2p_stream.wait_stream(stream)', ()),
+    (424, 'reduce_scatter_2d_op', 'reduction_stream.wait_stream(current_stream)', ()),
+]
+
+
 def main():
     paths = [HERE / f'06-inter-node-reduce-scatter{suffix}.py' for suffix in ('', '-fixed')]
     original, fixed = [p.read_bytes().split(b'\n', 3)[3] for p in paths]
@@ -23,6 +47,9 @@ def main():
     old = b'signal_buf = signal_bufs[rank]'
     if original.count(old) != 1 or original.replace(old, b'signal_buf = signal_bufs[rank % local_world_size]') != fixed:
         raise ValueError('unexpected change outside the local signal selector')
+    for source in (original, fixed):
+        if join_sites(source) != JOIN_SITES:
+            raise ValueError('T06 dynamic stream join sites changed')
     lean = (HERE / 'Kernels.lean').read_text()
     for path in paths:
         if [f['function'] for f in jit_functions(path)] != [NAME]:
