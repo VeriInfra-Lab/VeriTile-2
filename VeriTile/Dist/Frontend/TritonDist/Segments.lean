@@ -970,20 +970,43 @@ private def branchCondition? (raw : Syntax) : Option TritonExpr :=
   | `(tritonStmt| if $cond:tritonExpr { $_:tritonStmt* } else { $_:tritonStmt* }) => some cond
   | _ => none
 
+/-- Wait forms that require a CTA rendezvous when issued by thread zero (#860).
+Extend this predicate when another SHMEM wait form is admitted. -/
+private def isThreadWait (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.signal_wait_until($_:tritonExpr, $_:tritonExpr, $_:tritonExpr)) =>
+    Bool.true
+  | _ => Bool.false
+
+/-- A pending wait can cross another thread-zero branch. Only a direct CTA
+barrier discharges it; finding a barrier inside a conditional is insufficient. -/
+private def afterThreadWait (pending threadBranch hasWait : Bool) (raw : Syntax) :
+    Except String Bool := do
+  if threadBranch then return pending || hasWait
+  if !pending then return Bool.false
+  if raw.isOfKind ``pendingExtraStmt then
+    if let `(extraCallStmt| __syncthreads()) := (⟨raw[0]⟩ : TSyntax `extraCallStmt) then
+      return Bool.false
+  throw "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement"
+
 /-- Issue each `if index == 0` branch of signal calls from the CTA program with
 a thread-0 actor, also under branches whose condition does not read the index
 (K4). Before every other statement that reads the index, re-bind it, so that
 only a path reaching such a statement evaluates `tid(0)`. -/
 private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : Array Syntax) :
-    Array Syntax × Bool := Id.run do
+    Except String (Array Syntax × Bool × Bool) := do
   let mut out := #[]
   let mut found := Bool.false
+  let mut pending := Bool.false
   for raw in stmts do
     if let some body := threadZeroBranch index ⟨raw⟩ then
       if !body.any (usesName index ·.raw) && body.all threadSignalTree then
+        pending ← afterThreadWait pending Bool.true (body.any fun stmt => (stmt.raw.find? isThreadWait).isSome) raw
         out := out ++ body.map (markThreadSignals ·.raw)
         found := Bool.true
         continue
+    pending ← afterThreadWait pending Bool.false Bool.false raw
     match branchCondition? raw with
     | some cond =>
       if usesName index cond.raw || hasDistributedSyntax cond.raw then
@@ -992,24 +1015,24 @@ private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : A
         let mut args := raw.getArgs
         for i in [1:args.size] do
           if args[i]!.isOfKind nullKind && args[i - 1]!.getAtomVal == "{" then
-            let (block, inner) := threadZeroBlock index binding args[i]!.getArgs
+            let (block, inner, pendingArm) ← threadZeroBlock index binding args[i]!.getArgs
             args := args.set! i (args[i]!.setArgs block)
             found := found || inner
+            pending := pending || pendingArm
         out := out.push (raw.setArgs args)
     | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
-  return (out, found)
+  return (out, found, pending)
 
 /-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches
 `threadZeroBlock` issues. None if there is no such branch; the binding then
 stays an ordinary `tid` call. A CTA program cannot evaluate `tid(0)`, so every
 path that reaches a statement naming the index, including one assigning it,
 has no projection either way; moving the binding changes no projected path. -/
-private def threadZeroStatements (stmts : Array Syntax) : Option (Array Syntax) := do
+private def threadZeroStatements (stmts : Array Syntax) : Except String (Option (Array Syntax)) := do
   let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
-      (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | none
-  let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
-  guard found
-  return stmts.extract 0 pos ++ rest
+      (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | return none
+  let (rest, found, _) ← threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
+  return if found then some (stmts.extract 0 pos ++ rest) else none
 
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
@@ -1033,7 +1056,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     | _ => none
   -- A whole kernel of consecutive regions (K15, #699): each thread program runs them all.
   let regions := stmts.filterMap regionOf
-  let normalized : Array Syntax ⊕ Array Syntax ← liftMacroM do
+  let normalized : Array Syntax ⊕ Array Syntax ← do
     if regions.size == stmts.size then
       let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
       let laneValue := scalar "lane"
@@ -1042,14 +1065,18 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       for (index, size, inner) in regions do
         let lane ← `(tritonStmt| $index:ident = $laneValue:tritonExpr)
         let count ← `(tritonStmt| $size:ident = $countValue:tritonExpr)
-        let inner ← inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
+        let inner ← liftMacroM <| inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
         result := result ++ #[lane.raw, count.raw] ++ inner
-      return Sum.inr result
+      pure (Sum.inr result)
     else
-      let raw ← stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
-      return match threadZeroStatements raw with
-        | some marked => Sum.inl marked
-        | none => Sum.inr raw
+      let raw ← liftMacroM <| stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
+      match threadZeroStatements raw with
+      | .ok (some marked) => pure (Sum.inl marked)
+      | .ok none => pure (Sum.inr raw)
+      | .error msg =>
+        if (stx.find? isSimtSyntax).isSome then
+          throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"
+        throwErrorAt stx "{msg}"
   let normalized ← match normalized with
     | .inr raw => pure raw
     | .inl marked =>
