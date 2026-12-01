@@ -8,8 +8,8 @@ import bench.nanogpt.embedding.triton.Negative
 `7 + 3 + 5 = 15`. Under every schedule the atomic kernel's adds there sum to `8`, so the
 event-level value (initial value plus atomic-add sum) is `15`. The plain-store scatter's
 atomic adds sum to `0`, so its event-level value is `7 + 0 = 7`, not `15`; its ordinary
-stores are not counted. Program runs exist for both kernels, so neither claim holds
-vacuously. -/
+stores are not counted. It also has no ordinary launch: both programs write `dwte[1]`.
+Program runs exist for both kernels, so neither claim holds vacuously. -/
 
 namespace VeriTile.Bench.NanoGPT.Embedding.RepeatedId
 open VeriTile.Triton VeriTile.Bench.NanoGPT.Embedding
@@ -91,8 +91,18 @@ theorem store_instance :
     rw [h0, h7]
     norm_num
 
+/-- The plain-store scatter has no ordinary launch from `s0`: both programs must write
+`dwte[1]`, and an ordinary launch needs disjoint writes. -/
+theorem store_no_launch (sFinal : BlockState) :
+    IsEmpty (Kernel.GridLaunchedOrdinary (sto idxR doutR dwteR dwpeR 1 1 1) (tokenGrid 2) s0 sFinal) :=
+  (storeScatter_fails (N := 2) (V := 2) (C := 1) (BLOCK := 1) (T := 1) idxR doutR dwteR dwpeR
+    (by decide) le_rfl s0 raw hRange hIdx 0 1 (by decide) rfl 0
+    (by simp [s0, raw, BlockState.readMem, idxR, doutR, dwteR])
+    (by simp [s0, raw, BlockState.readMem, idxR, doutR, dwteR])).2.2 sFinal
+
 #axiomsClean spec_value
 #axiomsClean atomic_instance
 #axiomsClean store_instance
+#axiomsClean store_no_launch
 
 end VeriTile.Bench.NanoGPT.Embedding.RepeatedId
