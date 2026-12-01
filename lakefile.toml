@@ -629,6 +629,7 @@ globs = [
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
+  "tests.lean.dist.RosterPhaseLag",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
