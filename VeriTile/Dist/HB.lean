@@ -72,7 +72,10 @@ non-add write, when it pairs at the observed cell. Fire.wait records the wait
 only after its comparison holds. Event.bump? also covers delivered completion
 signals. Every occurrence between the release and the observation must be
 add-only; writes before the release may be sets (D4 i). Barrier counters are
-excluded (R1). -/
+excluded (R1). Under D5 every counting edge is also a reads-from edge with
+`SyncEdge` at the same positions (`counting_sub_readsFrom` in
+`tests/lean/dist/HBRound.lean`): this disjunct of `DirectHB` adds no `HB` fact
+and is kept so that `DirectHB` and the signed `CountingEdge.hb` keep their form. -/
 def CountingEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
   ∃ a event b c amount m cmp n m', i < j ∧
     (h[i]? >>= Occurrence.event?) = some (a,event) ∧

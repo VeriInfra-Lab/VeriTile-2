@@ -1900,7 +1900,12 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
 2. **D4. Widened counting edge.** A satisfied `ge`, `eq` or `gt` wait counts
    every release add after the counter's last non-add write: only the
    occurrences between the release and the wait must be add-only. `ne`, `le`
-   and `lt` waits are not counted.
+   and `lt` waits are not counted. Under D5 (item 3) this changes no `HB`,
+   `DataRace` or `DRF` fact: every counting edge is also a reads-from edge with
+   `SyncEdge` at the same positions (`HBRound.onlyAdds_extends`,
+   `HBRound.counting_sub_readsFrom`), so the `CountingEdge` disjunct of
+   `DirectHB` adds nothing. It stays, so that `DirectHB` and the signed
+   `CountingEdge.hb` keep their form.
 3. **D5. Release sequences.** The reading of the CUDA C++ memory model (CU-MM),
    whose atomics have the semantics of `cuda::std::atomic` (E-CU4), includes the
    C++20 release sequence as defined after P0982R1. Paraphrase (no evidence
@@ -1913,14 +1918,20 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
    - an atomic read-modify-write is an `update` access of a word in a non-plain
      mode, or a non-plain `add` to a counter (a bump or the completion signal
      of a transfer, including the shmem-mode signal adds of NVSHMEM);
-   - a store, a `set`, a plain access or a plain `add` ends the sequence;
+   - a store, a `set`, a plain access or a plain `add` ends the sequence, on a
+     word and on a delivery counter alike (`HBRound.store_ends`,
+     `plain_rmw_ends`, `delivered_set_ends`);
    - the head and the acquire keep the scope condition of `SyncEdge`; the
      read-modify-writes inside the sequence carry no scope condition.
 
-   Consequence: an acquire wait synchronizes with the head whatever it
+   Consequences: an acquire wait synchronizes with the head whatever it
    compares. The former `nonGe_no_hb` (no `HB` from the earlier of two release
    adds to a `ne`, `le` or `lt` wait) is false under D5; it is replaced by
-   `nonGe_no_counting` (no counting edge) and `releaseSequence_hb`.
+   `nonGe_no_counting` (no counting edge) and `releaseSequence_hb`. The
+   counting edge is entirely subsumed (item 2). Counting the shmem-mode NVSHMEM
+   adds as read-modify-writes goes beyond CU-MM and E-CU4, which concern
+   `cuda::std::atomic`; it follows the signed #47 counting edge, which already
+   counts them (to be confirmed by the user).
 4. **F2. LIT-c03 is outside DRF's accepted scope.** A blocking put, `fence`,
    then a put-with-signal: the step relation delivers the first put before the
    second (D1, D7), but no `HB` edge links the two deliveries, so a reader that
@@ -1932,56 +1943,85 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      signal, read" is always a data race, whether the transfer is blocking or
      not and whether the signal is a put-with-signal, a `signal_op` or a
      release store. The completion of a put only adds to its issuer's private
-     delivery count (M1); when nothing acquires that count (no `quiet`), the
-     delivery starts no `HB` edge at all (`LitC03.delivery_no_edge`,
-     `LitC03.delivery_unordered`), so every later access to the destination
-     by another agent races with it. LIT-c03 is one instance. With a
-     non-blocking put the idiom is moreover undefined behaviour under D1
-     (LIT-c05); Tutorial 04's K6 and the MoE cross-node all-to-all have that
-     form, to be recorded in the target-conclusion ledger.
-   - **Fence callers.** The target census (`documents/census/MinimalSyntax.md`)
-     lists four callers of `libshmem_device.fence` (Triton-distributed kernels
-     9, 21, 65 and 70); none calls a blocking put (`putmem_block`,
-     `putmem_signal_block`), and kernel 9's `getmem_block` is a get. That
-     report does not list the K-D files of `scripts/census/targets.tsv`
-     (lines 29 to 33) and does not follow imports. A text search of the pinned
-     Triton-distributed tree `7908e4ea` for `libshmem_device.fence` finds nine
-     more kernel functions that call it directly, all in those K-D files under
-     `python/triton_dist/kernels/nvidia/` (method: search for the call, then the
-     enclosing `triton_dist.jit` function; this is how the nine were counted,
-     and it may differ from a count that follows imports):
+     delivery count (M1). `LitC03.delivery_no_edge` and
+     `LitC03.delivery_unordered` prove that the delivery then starts no `HB`
+     edge at all, for every history in which no occurrence after the delivery
+     acquires that count (no later `quiet`, which the idiom does not contain),
+     so every later access to the destination by another agent races with it. LIT-c03 is one instance. With a non-blocking
+     put the idiom is moreover undefined behaviour under D1 (LIT-c05);
+     Tutorial 04's K6 and the MoE cross-node all-to-all have that form, to be
+     recorded in the target-conclusion ledger.
+   - **Fence callers in the census.** `documents/census/MinimalSyntax.md` lists
+     four callers of `libshmem_device.fence` (Triton-distributed kernels 9, 21,
+     65 and 70); none calls a blocking put (`putmem_block`,
+     `putmem_signal_block`), and kernel 9's `getmem_block` is a get. The census
+     scans the target files and does not follow imports.
+   - **"The nine": two sets, each with its method; which set the user meant
+     is to be confirmed by the user.**
+   - **Set A, by following imports** (independent sign-off review of #838;
+     method: every `import` of every Triton-distributed target file at
+     `7908e4ea`, transitively, including the parent-package `__init__.py` that
+     Python runs on import). Explicit imports reach no other caller; the
+     package `__init__`s reach nine, counting a function that reaches a fence
+     through a callee in the same file (seven calling it directly).
 
-     | Function | Fence | What precedes and follows it |
-     | --- | --- | --- |
-     | `ep_a2a.py:79` `kernel_dispatch_token` | 138 | non-blocking puts (124, 129); `signal_op` (141) |
-     | `ep_a2a.py:382` `kernel_get_ag_splits_and_recv_offset` | 446 | `putmem_nbi_block` (445); `putmem_signal_nbi_block` (447) |
-     | `ep_all2all_fused.py:73` `tile_kernel_dispatch_token_intra_node` | 142 | blocking `putmem_warp` (129, 135); `signal_op` (143) |
-     | `ep_all2all_fused.py:168` `tile_kernel_dispatch_token_intra_node_two_stage` | 254 | blocking `putmem_warp` (240, 250); a `sys` release store of the index (255) |
-     | `ep_all2all_fused.py:406` `tile_kernel_scatter_token_intra_node` | 476 | stores through `dl.symm_at`, no transfer; a `sys` release store (477) |
-     | `ep_all2all_fused.py:1641` `kernel_get_ag_splits_and_recv_offset` | 1714 | `putmem_nbi_block` (1705, 1708); `putmem_signal_nbi_block` (1715) |
-     | `low_latency_all_to_all.py:36` `all_to_all_kernel` | 105 | non-blocking puts (81, 87, 95); `signal_op` (108) |
-     | `low_latency_all_to_all_v2.py:156` `dispatch_kernel_v2` | 290 | `putmem_nbi_warp` (273); `putmem_signal_nbi_block` (308) |
-     | `low_latency_all_to_all_v2.py:360` `combine_kernel_v2` | 452 | `putmem_nbi_warp` (439); `signal_op` (455) |
+     | # | Function (under `python/triton_dist/kernels/`) | Fence | Reached through |
+     | --- | --- | --- | --- |
+     | 1 | `nvidia/low_latency_all_to_all.py` `all_to_all_kernel` | 105 | `nvidia/__init__.py:37` |
+     | 2 | `nvidia/low_latency_all_to_all_v2.py` `dispatch_kernel_v2` | 290 | `nvidia/__init__.py:45` |
+     | 3 | same file, `combine_kernel_v2` | 452 | same |
+     | 4 | `nvidia/ulysses_sp_dispatch.py` `kernel_pre_attn_qkv_pack_a2a` | 143 | `nvidia/__init__.py:46` |
+     | 5 | `amd/ep_all2all_fused.py` `tile_kernel_dispatch_token_intra_node` | 221 | `common_ops.py:140` (`is_hip()`) → `amd/__init__.py:64` (a `try` import) |
+     | 6 | same file, `tile_kernel_moe_grouped_gemm_nk_const` | 321 | same |
+     | 7 | same file, `mega_kernel_dispatch_token_moe_grouped_gemm` | through a callee (402, 421) | same |
+     | 8 | same file, `mega_kernel_moe_grouped_gemm_combine_token` | through a callee (1130) | same |
+     | 9 | `amd/low_latency_all_to_all.py` `all_to_all_kernel` | 122 | `amd/__init__.py:34` |
 
-     Three more kernel functions of `ep_all2all_fused.py` reach a fence through
-     a callee: `mega_kernel_dispatch_token_moe_grouped_gemm` (line 839; calls
-     at 918 and 955), `mega_kernel_moe_grouped_gemm_combine_token` (1020; call
-     at 1219) and `mega_kernel_moe_grouped_gemm_combine_token_transposed_grouped_gemm`
-     (1288; call at 1545). The same search finds the call in
-     `ulysses_sp_dispatch.py:39` `kernel_pre_attn_qkv_pack_a2a` (non-blocking
-     puts, then `signal_op`; not a target) and in the AMD copies under
-     `python/triton_dist/kernels/amd/`, and the TileScale binding `T.fence()`
-     at `9ba8a605` in `examples/distributed/example_all_to_all.py`,
+     On a CUDA host only rows 1 to 4 are imported; they call the fence after
+     non-blocking puts (D1). Rows 5 to 9 were not classified.
+   - **Set B, by direct text search** (the nine counted in the first version
+     of #838; method: search the pinned tree for `libshmem_device.fence`, then
+     take the enclosing `triton_dist.jit` function under
+     `python/triton_dist/kernels/nvidia/`). Six of them are reached by no
+     target's imports: `ep_a2a.py` is imported by the layer modules
+     `python/triton_dist/layers/nvidia/ep_a2a_layer.py:32` and
+     `ep_a2a_fused_layer.py:34`, and `ep_all2all_fused.py` by
+     `ep_a2a_fused_layer.py:42`. The other three are rows 1 to 3 of set A. The
+     user's 129–143 finding below is in `kernels/nvidia/ep_all2all_fused.py`,
+     which only set B contains.
+
+     | Function (under `python/triton_dist/kernels/nvidia/`) | Fence | What precedes and follows it | In set A |
+     | --- | --- | --- | --- |
+     | `ep_a2a.py:79` `kernel_dispatch_token` | 138 | non-blocking puts (124, 129); `signal_op` (141) | no |
+     | `ep_a2a.py:382` `kernel_get_ag_splits_and_recv_offset` | 446 | `putmem_nbi_block` (445); `putmem_signal_nbi_block` (447) | no |
+     | `ep_all2all_fused.py:73` `tile_kernel_dispatch_token_intra_node` | 142 | blocking `putmem_warp` (129, 135); `signal_op` (143) | no |
+     | `ep_all2all_fused.py:168` `tile_kernel_dispatch_token_intra_node_two_stage` | 254 | blocking `putmem_warp` (240, 250); a `sys` release store of the index (255) | no |
+     | `ep_all2all_fused.py:406` `tile_kernel_scatter_token_intra_node` | 476 | stores through `dl.symm_at`, no transfer; a `sys` release store (477) | no |
+     | `ep_all2all_fused.py:1641` `kernel_get_ag_splits_and_recv_offset` | 1714 | `putmem_nbi_block` (1705, 1708); `putmem_signal_nbi_block` (1715) | no |
+     | `low_latency_all_to_all.py:36` `all_to_all_kernel` | 105 | non-blocking puts (81, 87, 95); `signal_op` (108) | row 1 |
+     | `low_latency_all_to_all_v2.py:156` `dispatch_kernel_v2` | 290 | `putmem_nbi_warp` (273); `putmem_signal_nbi_block` (308) | row 2 |
+     | `low_latency_all_to_all_v2.py:360` `combine_kernel_v2` | 452 | `putmem_nbi_warp` (439); `signal_op` (455) | row 3 |
+
+     The same search finds `ulysses_sp_dispatch.py` (set A row 4) and the AMD
+     copies (set A rows 5 to 9). The CUDA `ep_all2all_fused.py` mega kernels
+     reach set B's fused functions through callees (lines 918, 955, 1219,
+     1545). TileScale `9ba8a605` binds an NVSHMEM fence
+     as `T.fence()` in `examples/distributed/example_all_to_all.py`,
      `example_pre_attn_all2all.py`, `example_pre_attn_all2all_transpose.py` and
      `example_post_attn_all2all_transpose.py`, which are not targets. These were
      not classified further.
-   - **Finding, not a target.** `ep_all2all_fused.py` lines 129–143 have the
-     LIT-c03 shape with a blocking put (`putmem_warp`, `fence`, `signal_op`
-     set); the two-stage variant (lines 240–255) has it with a release store as
-     the signal. The user reports this code as retired (2026-12-01), so it is
-     recorded as a finding for upstream and not proved. At the pin it is still
-     called by `mega_kernel_dispatch_token_moe_grouped_gemm` (line 955), and the
-     module is imported by `python/triton_dist/layers/nvidia/ep_a2a_fused_layer.py`.
+   - **Finding, not a target.** In `ep_all2all_fused.py` lines 129–143 every
+     warp issues blocking `putmem_warp`s (129, 135); then lane 0 of the warp
+     that is last by a relaxed GPU-scope `atomic_add` counter
+     (`sent_tokens == tokens_this_expert - 1`) issues the `fence` (142) and a
+     `signal_op` set (143). The fence and the signal are that lane's; the other
+     warps' puts are not its operations, so a delivery-order edge for fenced
+     puts (F1) would not order them either. The two-stage variant (240–255)
+     fences per warp and signals with a release store. The user reports this
+     code as retired (2026-12-01), so it is recorded as a finding for upstream
+     and not proved; at the pin it is still called at lines 918 and 955 of
+     `mega_kernel_dispatch_token_moe_grouped_gemm`, and
+     `layers/nvidia/ep_a2a_fused_layer.py` imports the module.
    - **Route.** A delivery-order edge for fenced blocking puts (F1) is the
      route if a target needs it; it would revise the `shmem.fence` row of
      `TritonDistSubset.md` and M1.

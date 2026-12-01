@@ -208,16 +208,16 @@ theorem c03_reachable_race (w : CellWrites) (σ : DistState) :
 
 /-- The general fact behind F2. A delivery whose completion only adds to its
 issuer's private delivery count (M1) starts no direct `HB` edge when no
-occurrence of the history acquires that count (no `quiet`). So the idiom
-"blocking or non-blocking put, `fence`, signal, read" leaves every later access
-to the put's destination by another agent unordered after the delivery: the
+occurrence after it acquires that count (no later `quiet`). In every such
+history the idiom "blocking or non-blocking put, `fence`, signal, read" leaves
+every later access to the put's destination unordered after the delivery: the
 fence orders deliveries (D1, D7) but gives no edge. -/
 theorem delivery_no_edge (l : Launch P) (h : History) (p : Addr) {i k : Nat} {a : Agent}
     {t : Transfer} {s : Nat} (hi : h[i]? = some (.delivered a t s))
     (private_count : ∀ b ∈ t.completion, b.counter = .delivered a)
-    (no_quiet : ∀ y ∈ h, ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m)) :
+    (no_quiet : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m)) :
     ¬ DirectHB l h p i k := by
-  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count⟩
+  rintro ⟨x, y, hx, hy, lt, po | round | del | sync | count⟩
   all_goals rw [hi] at hx; cases hx
   · simp [Occurrence.program?] at po
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,src,_⟩ := round
@@ -230,19 +230,20 @@ theorem delivery_no_edge (l : Launch P) (h : History) (p : Addr) {i k : Nat} {a 
     simp [Event.releaseOf?] at r'
     obtain ⟨b, hb, rfl, rfl⟩ := r'
     rw [private_count b hb] at acq
-    exact no_quiet y (List.mem_of_getElem? hy) f hf ma acq
+    exact no_quiet k y lt hy f hf ma acq
   · obtain ⟨_, ev, _, c, _, _, _, _, m', _, src, bump, dst, _⟩ := count
     simp [hi, Occurrence.event?] at src; obtain ⟨rfl, rfl⟩ := src
     simp [Event.bump?] at bump
     have hc := private_count _ bump; simp at hc; subst hc
     obtain ⟨z, hz, ez⟩ := Option.bind_eq_some_iff.mp dst
-    exact no_quiet z (List.mem_of_getElem? hz) _ ez m' (by simp [Event.acquireOf?])
+    rw [hy] at hz; cases hz
+    exact no_quiet k y lt hy _ ez m' (by simp [Event.acquireOf?])
 
 /-- Hence no `HB` path leaves such a delivery at all. -/
 theorem delivery_unordered (l : Launch P) (h : History) (p : Addr) {i j : Nat} {a : Agent}
     {t : Transfer} {s : Nat} (hi : h[i]? = some (.delivered a t s))
     (private_count : ∀ b ∈ t.completion, b.counter = .delivered a)
-    (no_quiet : ∀ y ∈ h, ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m)) :
+    (no_quiet : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m)) :
     ¬ HB l h p i j := fun hb =>
   let ⟨_, edge, _⟩ := Relation.TransGen.head'_iff.mp hb
   delivery_no_edge l h p hi private_count no_quiet edge

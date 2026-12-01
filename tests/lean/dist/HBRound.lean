@@ -277,4 +277,129 @@ theorem scope_kept (reach : ShmemReach) (p q : Addr) (a reader : Agent) (far : a
 #axiomsClean plain_rmw_ends
 #axiomsClean scope_kept
 
+/-! ## D4 under D5: the counting edge is subsumed by reads-from -/
+
+private theorem bump_word {b : Bump} {q : Addr} {k : AccessKind} {m : Mode}
+    (only : b.counter = .word q → b.op = .add ∧ b.mode ≠ .plain)
+    (acc : (k, q, m) ∈ b.accesses) : k = .update ∧ m ≠ .plain := by
+  rcases b with ⟨c, op, n, md⟩
+  cases c with
+  | word p =>
+    simp [Bump.accesses] at acc
+    obtain ⟨rfl, rfl, rfl⟩ := acc
+    obtain ⟨rfl, ne⟩ := only rfl
+    exact ⟨rfl, ne⟩
+  | _ => simp [Bump.accesses] at acc
+
+private theorem event_word {e : Event} {q : Addr} {k : AccessKind} {m : Mode}
+    (only : e.onlyAddsTo (.word q)) (acc : (k, q, m) ∈ e.accesses) (wr : k.writes = true) :
+    k = .update ∧ m ≠ .plain := by
+  cases e with
+  | access k' q' m' =>
+    simp [Event.accesses] at acc; obtain ⟨rfl, rfl, rfl⟩ := acc
+    simp [Event.onlyAddsTo, wr] at only
+  | fence => simp [Event.accesses] at acc
+  | bump b => exact bump_word only acc
+  | wait c cmp n md =>
+    cases c <;> simp [Event.accesses] at acc
+    obtain ⟨rfl, -⟩ := acc; simp [AccessKind.writes] at wr
+  | initiate t =>
+    simp only [Event.accesses] at acc
+    split at acc
+    · simp at acc
+    · simp at acc; cases k <;> simp_all [AccessKind.writes]
+  | complete t =>
+    simp only [Event.accesses, List.mem_append] at acc
+    rcases acc with (dst | src) | sig
+    · simp at dst; obtain ⟨hq, rfl, -⟩ := dst
+      exact absurd rfl (only.2 q hq)
+    · split at src
+      · simp at src; obtain ⟨_, rfl, -⟩ := src; simp [AccessKind.writes] at wr
+      · simp at src
+    · cases hc : t.completion with
+      | none => simp [hc] at sig
+      | some b =>
+        simp [hc] at sig
+        exact bump_word (only.1 b (by simp [hc])) sig
+
+/-- An add-only occurrence continues every release sequence on the counter. -/
+theorem onlyAdds_extends {c : Counter} {x : Occurrence} (only : x.onlyAddsTo c) :
+    x.extendsRelease c := by
+  cases c with
+  | word q =>
+    intro k m acc wr
+    cases x with
+    | segment a r w =>
+      cases k <;> cases m <;> simp [Occurrence.access, AccessKind.writes] at acc wr
+      exact absurd acc (only q rfl)
+    | issued a e => exact event_word only acc wr
+    | delivered a t s => exact event_word (e := .complete t) only acc wr
+  | _ =>
+    intro e he b hb hc
+    cases x with
+    | segment => simp [Occurrence.event?] at he
+    | issued a em =>
+      simp [Occurrence.event?] at he; subst he
+      cases hev : em.event <;> simp [hev, Event.bump?] at hb <;>
+        simp [Occurrence.onlyAddsTo, hev, Event.onlyAddsTo] at only
+      · subst hb; exact only hc
+      · exact only b hb hc
+    | delivered a t s =>
+      simp [Occurrence.event?] at he; subst he
+      simp [Event.bump?] at hb
+      simp [Occurrence.onlyAddsTo, Event.onlyAddsTo] at only
+      exact only b hb hc
+
+/-- Under D5 every counting edge is a reads-from edge with `SyncEdge` at the same
+positions: the `CountingEdge` disjunct of `DirectHB` adds nothing, and the D4
+widening and narrowing change no `HB`, `DataRace` or `DRF` fact. -/
+theorem counting_sub_readsFrom {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : CountingEdge l h p i j) :
+    ∃ a b c m, (h[i]? >>= Occurrence.event?) = some a ∧ (h[j]? >>= Occurrence.event?) = some b ∧
+      a.2.releaseOf? = some (c, m) ∧ ReadsFrom h i j c ∧ SyncEdge l.reach p a b := by
+  obtain ⟨a, ev, b, c, amount, m, cmp, n, m', lt, src, bump, dst, _, ordinary, only, pairs⟩ := edge
+  have rel : ev.releaseOf? = some (c, m) := by
+    cases ev <;> simp [Event.bump?] at bump
+    · subst bump; rfl
+    · simp [Event.releaseOf?, bump]
+  exact ⟨(a, ev), (b, .wait c cmp n m'), c, m, src, dst, rel,
+    ⟨lt, fun k x lo hi hx => onlyAdds_extends (only k x lo hi hx), ordinary⟩,
+    ⟨c, m, m', rel, rfl, pairs⟩⟩
+
+/-! ## D5 on a counter that is not a memory word -/
+
+def deliveredSignal (x : Agent) (c : Counter) (op : SignalOp) (md : Mode) : Occurrence :=
+  .issued x ⟨x, .bump ⟨c, op, 1, md⟩, .noValue⟩
+
+/-- On a delivery counter, a `set` or a plain `add` between the head and the
+acquire ends the release sequence. -/
+theorem delivered_set_ends (a b : Agent) (op : SignalOp) (md : Mode)
+    (breaks : op = .set ∨ md = .plain) :
+    ¬ ReadsFrom [deliveredSignal a (.delivered a) .add (.atomic .sys .release),
+      deliveredSignal b (.delivered a) op md,
+      .issued a ⟨a, .wait (.delivered a) .ge 2 (.atomic .sys .acquire), .noValue⟩] 0 2 (.delivered a) := by
+  intro rf
+  have bad := rf.2.1 1 _ (by decide) (by decide) rfl _ rfl ⟨.delivered a, op, 1, md⟩ rfl rfl
+  rcases breaks with rfl | rfl
+  · cases bad.1
+  · exact bad.2 rfl
+
+/-- The same history with an atomic `add` in between keeps the sequence. -/
+theorem delivered_add_continues (a b : Agent) :
+    ReadsFrom [deliveredSignal a (.delivered a) .add (.atomic .sys .release),
+      deliveredSignal b (.delivered a) .add (.atomic .sys .relaxed),
+      .issued a ⟨a, .wait (.delivered a) .ge 2 (.atomic .sys .acquire), .noValue⟩] 0 2 (.delivered a) := by
+  refine ⟨by decide, fun k x lo hi hx => ?_, by simp [Counter.IsBarrier]⟩
+  obtain rfl : k = 1 := by omega
+  simp at hx; subst hx
+  intro e he bm hb hc
+  simp [deliveredSignal, Occurrence.event?] at he; subst he
+  simp [Event.bump?] at hb; subst hb
+  exact ⟨rfl, by simp⟩
+
+#axiomsClean onlyAdds_extends
+#axiomsClean counting_sub_readsFrom
+#axiomsClean delivered_set_ends
+#axiomsClean delivered_add_continues
+
 end VeriTile.Tests.HBRound
