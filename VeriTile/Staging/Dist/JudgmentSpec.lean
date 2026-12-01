@@ -3,7 +3,9 @@ of SegmentSpec are signed. VeriTile.Dist.Exec now contains the signed execution
 layer, schedule fold and blocking predicates (#48). VeriTile.Dist.HB contains
 happens-before, its signed synchronization lemmas and race freedom (#49). VeriTile.Dist.WaitMonotone
 now contains C2 `wait_enabled_mono`, `CountMonotone` and `threshold_stays_enabled`
-with their proofs (#52).
+with their proofs (#52). VeriTile.Dist.Judgment now contains `Fault`, `Completes`,
+`CASGroup`, `SoundLaunch`, `Safe`, `ImplementsAll` and the bridge
+`implementsAll_completes_implementsOn` (#50).
 
 Signed on 2026-11-25 (user decisions of 2026-11-24 and 2026-11-25, recorded on
 #47; the agent recorded the signature on the user's delegation): C1
@@ -26,8 +28,7 @@ statement to review, not a certificate. The five source/control comparisons are 
 tests/lean/dist/JudgmentVariants.lean. -/
 import VeriTile.Staging.Dist.SegmentSpec
 import VeriTile.Dist.WaitMonotone
-import VeriTile.Dist.HB
-import VeriTile.Triton.Concurrent.EventProgramIO
+import VeriTile.Dist.Judgment
 
 namespace VeriTile.Dist
 open VeriTile.Triton (MemCell)
@@ -51,15 +52,6 @@ def UnorderedAtomicRace (l : Launch P) (h : History) : Prop :=
 /-- UNSIGNED. Signed with #54. Ordinary and deterministic atomic race freedom on all prefixes. -/
 def DetRaceFree (l : Launch P) (s : DistState) : Prop :=
   DRF l s ∧ ∀ sched final, Run l (l.initial s) sched final → ¬ UnorderedAtomicRace l final.history
-
-def Fault (l : Launch P) (s : Config P) : Prop :=
-  ∃ a cursor, s.pc a = some cursor ∧ (¬ ∃ next, step l s (.agent a) next) ∧
-    match cursor with
-    | .ready _ => True
-    | .waiting h t _ => ¬ ((∀ x ∈ h :: t, x.actor.within a) ∧ BlockedGroup l a s.toMachine (h :: t))
-
-def Completes (l : Launch P) (s : DistState) : Prop :=
-  ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ ¬ DataRace l final.history
 
 /-- S4.5/#51. Reservation sets conservatively include reads/writes, accessed
 counter objects and transfers. Events inside a group are never swapped. -/
@@ -90,40 +82,6 @@ def Reserves (l : Launch P) (s : Config P) (c : Choice) (r : Resources) : Prop :
       (∀ q cmp v m, x.event = .wait q cmp v m → q ∈ r.counters) ∧
       (∀ tr, x.event = .initiate tr → tr ∈ r.transfers ∧ ∀ p ∈ tr.dst, p ∈ r.writes)
   | .delivery _ => False -- S4.9 must also account for the identity of an outstanding delivery.
-
-/-- A multi-event group is exactly one CAS observation and write to the
-same word by the same actor. Singleton emissions are ordinary source cuts. -/
-def CASGroup (h : Emission) (tail : List Emission) : Prop :=
-  tail = [] ∨ ∃ a p expected next scope readOrder writeOrder,
-    h = ⟨a,.wait (.word p) .eq expected (.atomic scope readOrder),.noValue⟩ ∧
-    tail = [⟨a,.bump ⟨.word p,.set,next,.atomic scope writeOrder⟩,.noValue⟩] ∧
-    readOrder.releases = false ∧ writeOrder.acquires = false
-
-structure SoundLaunch (l : Launch P) : Prop where
-  localNext : ∀ a, (l.program a).NextLocal
-  footprints : ∀ a pc, ((l.program a).segment pc).FootprintSound
-  pidLength : ∀ a c, (l.start a).isSome → a.cta? = some c → c.pid.length = l.gridRank c.rank
-  groups : ∀ a pc s h t k, (l.program a).next pc s = .emitGroup h t k →
-    CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a
-  /-- A source path can switch between a collective and a participant. It
-  cannot manufacture program order between two different sibling lanes. -/
-  nestedPath : ∀ s sched f, Run l (l.initial s) sched f →
-    ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
-      x.owner.within y.owner ∨ y.owner.within x.owner
-
-  /-- One thread's explicit instructions belong to one source path. CTA
-  collective instructions can still be shared by its participants. -/
-  uniqueThreadPath : ∀ s sched f, Run l (l.initial s) sched f →
-    ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
-      y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b
-
-def Safe (l : Launch P) (s : DistState) : Prop :=
-  SoundLaunch l ∧ DRF l s ∧ ∀ sched final, Run l (l.initial s) sched final → ¬ Fault l final
-
-/-- S4.4/#50. A race is a failure even if another schedule completes. Deadlock
-alone leaves the universal postcondition vacuous; Completes is separate. -/
-def ImplementsAll (l : Launch P) (s : DistState) (spec : Config P → Prop) : Prop :=
-  Safe l s ∧ ∀ sched final, Run l (l.initial s) sched final → Complete final → spec final
 
 /-- Signed (#47), statement only; the proof is owed by #51. C1, S4.5/#51. Histories record the swapped order, so the
 equality asserted is on memory and continuations. -/
@@ -225,31 +183,5 @@ theorem implementsAll_of_canonical {l : Launch P} {s : DistState} {canonical : S
   change spec final.mem
   rw [detRaceFree_complete_eq_canonical sound det refRun done_ actual complete]
   exact ok
-
-open VeriTile.Triton.Concurrent (EventProgramIO Backend)
-
-/-- S4.4/#50. The adapter proves source decoding, execution/trace refinement,
-and observation/frame correspondence. Safety belongs to the same run that
-supplies the outputs, as required by upstream ImplementsOn. -/
-theorem implementsAll_completes_implementsOn
-    {S I O V P : Type} (io : EventProgramIO S I O V) (backend : Backend V)
-    (domain : io.Inputs → Prop) (formula : io.Inputs → io.Outputs)
-    (launch : io.Inputs → Launch P)
-    (embed : VeriTile.Triton.Concurrent.State V → DistState)
-    (project : Config P → VeriTile.Triton.Concurrent.State V)
-    (events : Config P → List VeriTile.Triton.Concurrent.Event)
-    (implements : ∀ v, domain v → ∀ initial, io.InputBinding v initial →
-      ImplementsAll (launch v) (embed initial) (fun f =>
-        (∀ bounds, io.InBounds bounds → VeriTile.Triton.Concurrent.TapeSafe bounds (events f)) ∧
-        io.OutputBinding (formula v) (project f) ∧ io.Frame initial (project f)))
-    (live : ∀ v, domain v → ∀ initial, io.InputBinding v initial → Completes (launch v) (embed initial))
-    (refines : ∀ v, domain v → ∀ initial, io.InputBinding v initial →
-      ∀ sched f, Run (launch v) ((launch v).initial (embed initial)) sched f → Complete f →
-        ∃ pg, io.decoded = some pg ∧ pg.Runs backend initial (events f) (project f)) :
-    io.ImplementsOn backend domain formula := by
-  intro v hv initial binding
-  obtain ⟨sched, f, run, done_, _⟩ := live v hv initial binding
-  obtain ⟨pg, decoded, simulation⟩ := refines v hv initial binding sched f run done_
-  exact ⟨pg, decoded, events f, project f, simulation, (implements v hv initial binding).2 sched f run done_⟩
 
 end VeriTile.Dist
