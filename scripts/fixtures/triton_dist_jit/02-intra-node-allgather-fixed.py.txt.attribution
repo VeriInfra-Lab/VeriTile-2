@@ -1,0 +1,3 @@
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/02-intra-node-allgather.py:1-224
+# Licence: MIT
+# Changes: patched against the pinned source; exclude self-transfer and initialize the self flag
