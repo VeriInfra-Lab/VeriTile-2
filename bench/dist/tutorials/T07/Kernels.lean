@@ -12,6 +12,7 @@ def producerSignature : CallSignature where
   pointers := [("ag_buffer_ptr", .fp16), ("signal_buffer_ptr", .i64)]
   scalars := [("elem_per_rank", .integer), ("size_per_elem", .integer), ("signal_target", .integer),
     ("rank", .integer), ("local_world_size", .integer), ("world_size", .integer)]
+  constexpr := []
 
 def nvshmem_device_producer_p2p_put_block_kernel (ag_buffer_ptr signal_buffer_ptr : RegionName) :
     Body := with_triton_signature producerSignature in triton {
@@ -28,6 +29,16 @@ def nvshmem_device_producer_p2p_put_block_kernel (ag_buffer_ptr signal_buffer_pt
           elem_per_rank * size_per_elem,
           signal_buffer_ptr + rank,
           signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer)
+}
+
+def awaitSignature : CallSignature where
+  pointers := [("word", .i64)]
+  scalars := [("value", .integer)]
+  constexpr := []
+
+def await_forward (word : RegionName) : Body :=
+    with_triton_signature awaitSignature in triton {
+  libshmem_device.signal_wait_until(word, libshmem_device.NVSHMEM_CMP_EQ, value)
 }
 
 /-- K17 computes the rank interval at runtime, before issuing this source wait. -/

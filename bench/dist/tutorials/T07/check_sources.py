@@ -4,6 +4,7 @@ import ast
 import hashlib
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 
@@ -43,6 +44,7 @@ def check():
     orig, fixed = jits(old), jits(new)
     assert set(orig) == {CONSUMER, PRODUCER}
     assert set(fixed) == {CONSUMER, PRODUCER, "publish_ready", "await_forward"}
+    assert quoted("await_forward") == [ast.dump(x) for x in fixed["await_forward"].body]
     for fn in (orig[PRODUCER], fixed[PRODUCER]):
         assert quoted(PRODUCER) == [ast.dump(x) for x in fn.body], "K18 quotation differs"
     token, = [x for x in ast.walk(orig[CONSUMER]) if isinstance(x, ast.Assign)
@@ -110,6 +112,25 @@ def check():
           "4 writer paths, 2 wait sites, guarded descriptor load and pinned host bindings")
 
 
+def correspondence():
+    """Check the complete typed K18 roots and the repaired receive helper (#852)."""
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import check as check_jit
+    lean = (HERE / "Kernels.lean").read_text()
+    producer = {"pointers": [["ag_buffer_ptr", "fp16"], ["signal_buffer_ptr", "i64"]],
+                "scalars": [[s, "integer"] for s in
+                            ("elem_per_rank", "size_per_elem", "signal_target", "rank",
+                             "local_world_size", "world_size")], "constexpr": []}
+    receiver = {"pointers": [["word", "i64"]], "scalars": [["value", "integer"]], "constexpr": []}
+    for path, name, signature, expected in (
+        (ORIGINAL, PRODUCER, "producerSignature", producer),
+        (FIXED, PRODUCER, "producerSignature", producer),
+        (FIXED, "await_forward", "awaitSignature", receiver),
+    ):
+        result = check_jit(path.read_text(), lean, name, name, signature, expected)
+        print(f"{path.name}: {name}: {result['status']}, {result['statements']} statements")
+
+
 def probe():
     for path in (ORIGINAL, FIXED):
         source = path.read_text()
@@ -142,7 +163,10 @@ def probe (a_ptr b_ptr c_ptr ready_ptr comm_buf_ptr : RegionName)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--frontend", action="store_true", help="also probe both full K17 bodies with Lake")
+    parser.add_argument("--correspondence", action="store_true", help="check the three complete typed entries using the shared checker")
     args = parser.parse_args()
     check()
+    if args.correspondence:
+        correspondence()
     if args.frontend:
         probe()
