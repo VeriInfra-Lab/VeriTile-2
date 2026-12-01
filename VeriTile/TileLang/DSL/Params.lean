@@ -361,7 +361,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     checkReferences σ (macros.flatMap procedureBinds ++ procedureBinds { prim with body := primKept })
     checkReferences σ' (writtenList launch)
     let factoryDefined ← checkPreludeDefined (f.params.map parameterName ++ p.layouts.map (·.name)) f.body
-    let _ ← checkPreludeDefined (factoryDefined ++ macros.map (·.name) ++ prim.params.map parameterName) start
+    let _ ← checkPreludeDefined (factoryDefined ++ prim.params.map parameterName) start
     let substMacro (m : Procedure) : Procedure := { m with body := statements σ m.body }
     let prim' := { prim with params := prim.params.map (parameter σ), body := primKept ++ statements σ' launch }
     return { p with definition := .factory { f with params := [], body := kept } (macros.map substMacro) prim' ret }
@@ -373,11 +373,15 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     let scalars := f.params.filter (!isTensor ·)
     checkArguments (scalars.map parameterName) args
     let start := preludeOf f.body
-    let (σ, kept) ← prelude (← outer args scalars) start
+    let σ₀ ← outer args scalars
+    let (σ, kept) ← prelude σ₀ start
     let rest := f.body.drop start.length
     let tensors := f.params.filter isTensor
     checkCapture σ (statementsNames kept ++ procedureNames { f with params := tensors, body := rest })
     checkCreating σ
+    -- Arguments and defaults may not name the kernel or a tensor parameter (#806); a prelude
+    -- alias such as `k = X` keeps its meaning, as in a factory's prim_func prelude.
+    checkReferences σ₀ (f.name :: tensors.map parameterName)
     checkReferences σ (writtenList rest)
     let _ ← checkPreludeDefined (f.params.map parameterName ++ p.layouts.map (·.name)) start
     let f' := { f with params := tensors.map (parameter σ), body := kept ++ statements σ rest }
