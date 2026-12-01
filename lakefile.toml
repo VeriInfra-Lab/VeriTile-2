@@ -689,6 +689,10 @@ name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
 
 [[lean_lib]]
+name = "Tutorial06"
+globs = ["bench.dist.tutorials.T06.+"]
+
+[[lean_lib]]
 name = "Tutorial07"
 globs = ["bench.dist.tutorials.T07.+"]
 
