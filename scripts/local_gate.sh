@@ -177,6 +177,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.CurrentStreamOrder"
              "lake build tests.lean.dist.StorePublication"
+             "lake build tests.lean.dist.Commute"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199).
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative")
