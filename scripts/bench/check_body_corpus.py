@@ -25,7 +25,7 @@ import re
 import sys
 
 from scripts.bench.audit_source import lean_code_mask
-from scripts.bench.jit_correspondence import check_manifest
+from scripts.bench.jit_correspondence import JIT_DECORATORS, check_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORT = Path("validation/source-correspondence.json")
@@ -51,7 +51,7 @@ def jit_functions(path: Path) -> list[dict]:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         decorators = [d.func if isinstance(d, ast.Call) else d for d in node.decorator_list]
-        if not any(ast.unparse(d) == "triton.jit" for d in decorators):
+        if not any(ast.unparse(d) in JIT_DECORATORS for d in decorators):
             continue
         casts = []
         for call in ast.walk(node):
