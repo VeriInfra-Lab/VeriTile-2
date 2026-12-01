@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:1-530
 # Licence: MIT
-# Changes: patched against the pinned source; use one NVSHMEM signal family and bind the multinode launch to the pinned API
+# Changes: patched against the pinned source; use NVSHMEM signals and the pinned multinode API; select triton_dist.jit for K17, initialize tile_ready to False and load zeros on its fallback path
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
