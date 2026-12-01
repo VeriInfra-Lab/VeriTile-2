@@ -907,7 +907,7 @@ private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM Trit
       $r:ident = $rank
       $n:ident = $localSize
       $p:ident = $flags + $zero:tritonExpr
-      $off:ident = $r:ident - $lr:ident
+      $off:ident = tl.cast($r:ident, tl.int64) - tl.cast($lr:ident, tl.int64)
       if $i:ident < $n:ident {
         $remote:ident = dl.symm_at($p:ident + $lr:ident, $i:ident + $off:ident)
         while atomic_cas($remote:ident, 0, 1, "sys", "release") != 0 { pass }
