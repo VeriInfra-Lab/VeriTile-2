@@ -1,0 +1,78 @@
+import bench.dist.tutorials.T02.Proofs.Race
+import bench.dist.tutorials.T02.Proofs.SourceTrace
+
+namespace VeriTile.Bench.T02.RouteB
+open VeriTile.Dist
+
+/-- S4 completion and the S7 result for every completed device schedule of the
+repaired dispatch. Initial local slices contain the input; signals and remote
+slices need no assumed result value. The source-to-launch equality is proved in `SourceTrace`. -/
+theorem correct (w : CellWrites) (s : DistState) (x : RankTensor n (Fin width × Unit))
+    (inputs : Inputs x s) : Completes (sourceLaunch n width w) s ∧
+    ∀ cs final, Run (sourceLaunch n width w) ((sourceLaunch n width w).initial s) cs final →
+      Complete final → Result x final.mem := by
+  rw [sourceLaunch_eq]
+  classical
+  obtain ⟨cs, f, run, done_, history⟩ := completed_run w s n width
+  refine ⟨⟨cs, f, run, done_, ?_⟩, fun _ _ run done_ => all_complete_schedules w inputs run done_⟩
+  rw [history]
+  exact canonical_no_race _ _ (Finset.nodup_toList _)
+
+#axiomsClean correct
+
+namespace Example
+open VeriTile.Triton
+
+/-- Four distinct FP16 inputs. -/
+def values : RankTensor 2 (Fin 2 × Unit) := fun r ci => (2*r.val + ci.1.val + 1 : Nat)
+
+/-- Each remote payload cell begins at zero. The fixed host initializes its own ready word. -/
+noncomputable def initial : DistState where
+  numRanks := 2
+  context := (DistState.single default).context
+  cell p := match p.space with
+    | .global r => if p.region = "payload" then
+        if p.offset/2 = r then .of .fp16 ((p.offset+1 : Nat) : WithBot ℝ) else .of .fp16 ((0 : ℝ) : WithBot ℝ)
+      else .of .nat (if p.region = "ready" ∧ p.offset = r then 1 else 0)
+    | _ => .of .nat 0
+
+def writer : CellWrites where
+  put := DistState.putCell
+  read_same := DistState.cell_putCell
+  read_other s _ _ v h := DistState.cell_putCell_ne s h v
+  local_frame _ _ _ a := by unfold DistState.SameLocal DistState.view; cases a <;> rfl
+  commute s _ _ u v h := DistState.putCell_commute s h u v
+
+theorem initialized : Inputs values initial := by
+  intro r i
+  fin_cases r <;> fin_cases i <;> norm_num [initial,payload,values]
+
+/-- Actual returned-sender prefix with the stale sentinel on PE 1. -/
+theorem missingWait :
+    ∃ cs mid, Run (sourceLaunch 2 2 writer) ((sourceLaunch 2 2 writer).initial initial) cs mid ∧
+      ¬ Complete mid ∧ mid.mem.cell (payload 1 0) ≠ .of .fp16 (values 0 (0,())) ∧
+      ∀ reader final vals, ¬ FireGroup (sourceLaunch 2 2 writer) reader mid.toMachine
+        [⟨reader,.access .load (payload 1 0) .plain,.noValue⟩] final vals := by
+  rw [sourceLaunch_eq]
+  let j : Job 2 := ⟨0,1,by decide⟩
+  have differ : initial.cell (payload j.dst (j.src.val*2+0)) ≠ initial.cell (payload j.src (j.src.val*2+0)) := by
+    norm_num [initial, payload, j, MemCell.of]
+  obtain ⟨cs, f, run, _, pending, stale, blocked⟩ :=
+    without_completion_before_read (width := 2) writer initial j 0 differ
+  rw [initialized j.src (0 : Fin 2)] at stale
+  exact ⟨cs,f,run,pending,stale,blocked⟩
+
+/-- A signed, race-free complete run on the four actual input cells returns
+the concatenation on both ranks. -/
+theorem twoRanks : ∃ cs f, Run (sourceLaunch 2 2 writer) ((sourceLaunch 2 2 writer).initial initial) cs f ∧
+    Complete f ∧ ¬ DataRace (sourceLaunch 2 2 writer) f.history ∧ Result values f.mem := by
+  obtain ⟨completes, post⟩ := correct writer initial values initialized
+  obtain ⟨cs, f, run, done_, safe⟩ := completes
+  exact ⟨cs, f, run, done_, safe, post cs f run done_⟩
+
+#axiomsClean twoRanks
+#axiomsClean initialized
+#axiomsClean missingWait
+end Example
+
+end VeriTile.Bench.T02.RouteB
