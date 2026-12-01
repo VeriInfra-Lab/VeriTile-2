@@ -52,6 +52,7 @@ def check_links(root, documents):
 # Mixed directories select only the files actually derived from outside code.
 DERIVED_SOURCES = {
     'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', 'Kernels.lean'),
+    'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
     'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),

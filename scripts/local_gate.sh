@@ -223,6 +223,8 @@ if [ "$lean" = 1 ]; then
              "bash bench/nanogpt/layernorm/triton/check.sh")
   commands+=("lake build NanoGPTAdamW"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
+  commands+=("lake build NanoGPTCausalForward"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check")
   commands+=("lake build NanoGPTGELU"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"

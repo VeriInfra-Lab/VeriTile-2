@@ -663,6 +663,10 @@ name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
 
 [[lean_lib]]
+name = "NanoGPTCausalForward"
+globs = ["bench.nanogpt.attention.+"]
+
+[[lean_lib]]
 name = "NanoGPTAdamW"
 globs = ["bench.nanogpt.adamw.+"]
 

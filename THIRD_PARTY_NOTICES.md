@@ -263,6 +263,16 @@ The redistributed FP4 snapshot comes from the [Apache-2.0 TritonBench corpus](ht
 | --- | --- |
 | `experiments/floating_point/value_validation/fp4_unscaled/reference/original.py`, `experiments/floating_point/value_validation/fp4_unscaled/reference/original_jit.py` | [fp4_to_bf16.py](https://github.com/thunlp/TritonBench/blob/603e28a5050e8c268f6883a69709d477a272d49a/data/TritonBench_G_v1/fp4_to_bf16.py) · [custom_cast.py](https://github.com/pytorch/ao/blob/52b6f4d9f9e8dbd5c2e96582f0b39354bfc823b6/torchao/prototype/mx_formats/custom_cast.py) |
 
+## VeriTile FA-1 forward
+
+The project-authored FP32 Triton port and its Lean quotation derive from the existing FA-1 forward. Its source is distributed under the [project MIT license](LICENSE), Copyright (c) 2026 Zenan Li.
+
+### Sources under `MIT`
+
+| File identifiers | Pinned source files |
+| --- | --- |
+| `bench/nanogpt/attention/triton/Forward/kernels.py`, `bench/nanogpt/attention/triton/Forward/Kernels.lean` | [FA-1 strided causal boundary kernel](https://github.com/VeriInfra-Lab/VeriTile-2/blob/d211322c0963df6b23bf000550fb2447aedacf65/VeriTile/Examples/FlashAttention1/Common/Kernels.lean#L433-L498) |
+
 ## Historical kernel fixtures and derived code
 
 The three intact Python test fixtures match TritonBench Git blobs at its pinned revision. The [corpus metadata](https://github.com/thunlp/TritonBench/blob/603e28a5050e8c268f6883a69709d477a272d49a/data/TritonBench_G_v1.json) attributes them to Triton, ThunderKittens and FlagGems. The original repositories below establish the underlying sources. The historical revisions are comparable sources. The corpus did not identify the exact revisions it imported.
