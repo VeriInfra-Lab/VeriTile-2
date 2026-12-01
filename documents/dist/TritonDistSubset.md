@@ -43,7 +43,7 @@ Each registry key uses its section of [PrimitiveSources](PrimitiveSources.md#5-t
 | `shmem.putmem_signal_nbi_block` | `libshmem_device.putmem_signal_nbi_block(dest, src, bytes, sig, value, op, pe)` | Initiate put (local source, remote destination), `nbi = true`; complete with target signal word set/add. Asynchronous delivery. | E-NV9, E-NV12, E-NV16, D4 | 2 | #80 |
 | `shmem.putmem_signal_nbi_warp` | `libshmem_device.putmem_signal_nbi_warp(dest, src, bytes, sig, value, op, pe)` | Initiate put (local source, remote destination), `nbi = true`; complete with target signal word set/add. Asynchronous delivery. | E-NV9, E-NV12, E-NV16, D4 | 1 | #80 |
 | `shmem.signal_op` | `libshmem_device.signal_op(p, value, op, pe)` | Bump the destination word, specified set/add and value, shmem release. | E-NV10, E-NV12 | 3 | #80 |
-| `shmem.signal_wait_until` | `libshmem_device.signal_wait_until(p, cmp, value)` | Wait on word with supplied comparison/value, shmem acquire. Signal writers only. | E-NV11, E-NV12, E-NV21 | 4 | #80 |
+| `shmem.signal_wait_until` | `libshmem_device.signal_wait_until(p, cmp, value)` | Wait on the signal word with shmem acquire. Signal writers only. An assignment binds the observed uint64 word. The cursor requires an eight-byte cell and a natural-tagged result from the scheduler. The typed pointer view also reads signed int64 storage bit-for-bit. | E-NV11, E-NV12, E-NV21 | 4 | #80 |
 | `tl.atomic_add` | `tl.atomic_add(p, value, mask=…, sem=…, scope=…)`<br>`tl.atomic_add(p, value, sem=…, scope=…)` | Masked, per-element access update in atomic scope/order; return old value for the binding form. | E-TR1; A1(d) | 2 | #81 |
 
 ## Event parameters and recorded decisions
