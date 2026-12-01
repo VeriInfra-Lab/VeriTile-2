@@ -59,6 +59,26 @@ example (src dst : RegionName) : Body := with_triton_signature abi in triton {
   tl.store(src, 2.0)
 }
 
+/-- error: unsupported control flow rebinds a typed distributed pointer -/
+#guard_msgs in
+example (src dst flag : RegionName) : Body := with_triton_signature abi in triton {
+  t = dl.wait(flag, 1, "gpu", "acquire")
+  for i in tl.static_range(2):
+      src = dl.consume_token(dst, t)
+  tl.store(src, 2.0)
+}
+
+/-- error: unsupported control flow rebinds a typed distributed pointer -/
+#guard_msgs in
+example (src dst flag : RegionName) : Body := with_triton_signature abi in triton {
+  t = dl.wait(flag, 1, "gpu", "acquire")
+  src := dl.consume_token(dst, t)
+  tl.store(src, 2.0)
+}
+
+-- The Annex spelling belongs only to the typed source entrypoint.
+#check_failure (triton { __fence("acq_rel", "sys") } : Body)
+
 /-- The Annex A spelling retains W2's plain fence at both program points. -/
 private def fences : Body := with_triton_signature ({} : CallSignature) in triton {
   __fence("acq_rel", "sys")

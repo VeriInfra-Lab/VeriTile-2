@@ -4,7 +4,8 @@ import VeriTile.Triton.DSL.CallSignature
 
 /-! Fixed-storage call signatures for distributed pointer expressions. The type of a
 peer address or a wait-dependent address comes from its first operand. The original
-distributed call remains in the body that is elaborated into event sites. -/
+distributed call remains in the body that is elaborated into event sites. This adapter
+uses private call-signature helpers; renaming one upstream requires rebuilding this module. -/
 namespace VeriTile.Dist.Frontend.TritonDist.TypedPointers
 
 open Lean Elab Term Meta VeriTile.Triton VeriTile.Triton.DSL
@@ -65,7 +66,8 @@ private partial def typeOperands (env : Aliases) (s : Syntax) : MacroM Syntax :=
 
 private def assigns (name : Name) (raw : Syntax) : Bool :=
   (raw.find? (fun st => match (⟨st⟩ : Statement) with
-    | `(tritonStmt| $x:ident = $_:tritonExpr) => x.getId.eraseMacroScopes == name
+    | `(tritonStmt| $x:ident = $_:tritonExpr)
+    | `(tritonStmt| $x:ident := $_:tritonExpr) => x.getId.eraseMacroScopes == name
     | _ => Bool.false)).isSome
 
 private def storeValue (env : Aliases) (p value : Value) : MacroM Value := do
@@ -116,6 +118,8 @@ private partial def lower (env : Aliases) (stmts : List Statement) : MacroM (Lis
         let a := (← lower env a.toList).toArray
         `(tritonStmt| for $i in range($start, $stop, $step) { $a* })
     | _ => do
+        if env.any (fun entry => assigns entry.1 s.raw) then
+          Macro.throwErrorAt s "unsupported control flow rebinds a typed distributed pointer"
         unless (storeValues s.raw).isEmpty do Macro.throwErrorAt s "unsupported store control flow"
         pure ⟨← typeOperands env s.raw⟩
   return s :: (← lower next rest)
