@@ -4,7 +4,13 @@ import VeriTile.Staging.Equiv.EquivSpec
 execution semantics before a partial projection is chosen. A successful
 projection must preserve execution (including failure) for every initial
 state and rounding model. This is the interface for comparing one block;
-the adapters for concrete frontend programs are obligations of #247. -/
+the adapters for concrete frontend programs are obligations of #247.
+
+Two vacuous instances are possible. With no declared outputs the observation
+has an empty index type, so every pair of successful executions agrees on it.
+A source interpreter can also ignore its program, in which case a constant
+lowering can satisfy adequacy. Port lists are metadata: their agreement alone
+does not establish that an interpreter reads its inputs or writes its outputs. -/
 namespace VeriTile.Equiv
 open Triton
 noncomputable section
