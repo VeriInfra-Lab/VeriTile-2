@@ -1974,11 +1974,17 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      scans the target files and does not follow imports.
    - **Fence callers outside the census: two sets, each with its method.**
      The user's count is "the NVIDIA side, by text search: ten callers in
-     total" (set B). None of the ten is called by a current target: the only
-     calls of these functions at the pin are inside their own modules
-     (`ep_a2a.py`, `ep_all2all_fused.py`, `low_latency_all_to_all.py`), which
-     the current `scripts/census/targets.tsv` does not list since commit
-     `4d8ac92ea`.
+     total" (set B). None of the ten is called by a current target. At the
+     pin, `dispatch_kernel_v2` and `combine_kernel_v2` are launched from
+     `python/triton_dist/layers/nvidia/ep_ll_a2a_layer.py:129` and `:221`; the
+     other eight are launched only inside their own modules (`ep_a2a.py`,
+     `ep_all2all_fused.py`, `low_latency_all_to_all.py`,
+     `ulysses_sp_dispatch.py`). Tutorial 04's `all_to_all_kernel` is a
+     different function of the same name. The current
+     `scripts/census/targets.tsv` lists none of these files: commit
+     `4d8ac92ea` removed `ep_a2a.py`, `ep_all2all_fused.py`,
+     `low_latency_all_to_all.py` and `low_latency_all_to_all_v2.py`, and
+     `ulysses_sp_dispatch.py` and the layer modules were never listed.
    - **Set A, by following imports** (independent sign-off review of #838;
      method: every `import` of every Triton-distributed target file at
      `7908e4ea`, transitively, including the parent-package `__init__.py` that
@@ -2002,8 +2008,11 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      non-blocking puts (D1). Rows 5 to 9 were not classified.
    - **Set B, the NVIDIA side, by text search: ten callers in total** (method:
      search the pinned tree for `libshmem_device.fence` under
-     `python/triton_dist/kernels/nvidia/`, then take the enclosing
-     `triton_dist.jit` function). Six of them are reached by no target's
+     `python/triton_dist/kernels/nvidia/`, take the enclosing
+     `triton_dist.jit` function, and leave out the two census callers in that
+     directory, `all_to_all_vdev_2d_offset_inter_node.py` (kernel 9) and
+     `allreduce.py` (kernel 21); without that exclusion the search gives 12).
+     Six of them are reached by no target's
      imports: `ep_a2a.py` is imported by the layer modules
      `python/triton_dist/layers/nvidia/ep_a2a_layer.py:32` and
      `ep_a2a_fused_layer.py:34`, and `ep_all2all_fused.py` by
