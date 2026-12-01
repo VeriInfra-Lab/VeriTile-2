@@ -177,3 +177,19 @@ this residual is included in the artifact. A theorem that depends on this
 assumption must disclose it and cannot pass the standard-base `#axiomsClean`
 gate. The [research note](/VeriTile/proofs/approx-gelu-phi-strategy/) describes possible ways
 to remove the assumption.
+
+### Scope of three signed claims
+
+- The canonical distributed single-program judgment has the same condition as
+  the grid judgment for every writer. Each reduces to the same single-block
+  output relation. The launch finishes without a writer event, so the choice
+  of writer cannot distinguish any two programs. See
+  [the two reductions](https://github.com/VeriInfra-Lab/VeriTile/blob/main/VeriTile/Equiv/Judgment.lean).
+- `moeCombine_of_moeDispatch` requires every listed reduction leaf to be a
+  routed destination. A tree may still omit routed ranks or repeat a leaf.
+  The unsigned `moeCombine_identity_of_normalized` separately requires the
+  actual destinations to be covered exactly once and the weights to sum to
+  one. See [the MoE contracts](https://github.com/VeriInfra-Lab/VeriTile/blob/main/VeriTile/Staging/Dist/SpecLibSpec.lean).
+- `wait_enabled_mono` and `Counter.ge_stable` express the same monotone
+  threshold fact on an extending trace. The former invokes the latter with
+  its hypotheses reordered. See [the public wrapper](https://github.com/VeriInfra-Lab/VeriTile/blob/main/VeriTile/Dist/WaitMonotone.lean).

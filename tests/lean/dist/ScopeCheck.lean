@@ -166,7 +166,7 @@ def history : History :=
 
 /-- Non-vacuity: the checker's `true` on the signed positive example yields an
 `HB` edge on a concrete two-event history. -/
-example (w : CellWrites) : HB (launch w) history flag 0 1 :=
+theorem twoRankReleaseAcquire (w : CellWrites) : HB (launch w) history flag 0 1 :=
   scopeConsistent_hb (rs := [sysPair]) (r := sysPair) scopeConsistent_crossRankSys
     (List.mem_singleton_self _) rfl rfl rfl ⟨by omega, fun _ _ _ _ _ => by omega⟩
 
