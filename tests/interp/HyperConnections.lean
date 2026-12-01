@@ -17,11 +17,24 @@ def depthDispatch (s t d iters : Nat) (tau : ℝ) :=
 def widthDispatch (s t d iters : Nat) (tau : ℝ) :=
   HyperConnectionsWidth.Kernels.mhcWidthConnectionKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" s t d iters tau
 
+private def widthScalar (tau : ℝ) :=
+  HyperConnectionsWidth.Kernels.scalarKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" tau
+
+reflect_kernel widthScalar
 reflect_kernel depthDispatch
 reflect_kernel widthDispatch
 reflect_kernel depthMatrix
 reflect_kernel depthScalar
 reflect_kernel widthMatrix
+
+-- Pin the same region bindings and both sets of dimensions the public fixtures execute.
+example (tau : ℚ) :
+    (depthDispatch.mirror 1 1 1 0 tau, depthDispatch.mirror 2 4 2 2 tau) =
+    (depthScalar.mirror tau, depthMatrix.mirror 2 4 2 2 tau) := rfl
+
+example (tau : ℚ) :
+    (widthDispatch.mirror 1 1 1 0 tau, widthDispatch.mirror 2 4 2 2 tau) =
+    (widthScalar.mirror tau, widthMatrix.mirror 2 4 2 2 tau) := rfl
 
 private def dimensions (cfg : Settings) : Except String (Nat × Nat × Nat × Nat × ℚ) := do
   cfg.check ["S","T","D","numIters"] ["tau"]
