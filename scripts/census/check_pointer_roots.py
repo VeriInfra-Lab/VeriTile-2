@@ -118,7 +118,7 @@ CO_ROOTS = {
     35: "barrier_all_intra_node_non_atomic",
 }
 
-def common_ops(source):
+def common_ops(source, classify):
     functions = {f.name: f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef)}
     detected = {}
     for root, entry in CO_ROOTS.items():
@@ -129,31 +129,114 @@ def common_ops(source):
             if name in seen:
                 continue
             seen.add(name)
-            for n in ast.walk(functions[name]):
-                kind = None
-                if isinstance(n, ast.Call):
-                    callee = ast.unparse(n.func)
-                    if callee in functions:
-                        pending.append(callee)
-                    if (callee == 'tl.cast' or callee.endswith('.to')) and any(
-                        isinstance(arg, ast.Call) and ast.unparse(arg.func) == 'tl.pointer_type' for arg in n.args
-                    ):
-                        kind = 'cast'
-                    elif callee == 'tl.cast' and any(k.arg in {'dtype', 'bitcast', '_semantic'} for k in n.keywords):
-                        kind = 'scalar-keyword'
-                elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
-                    if ast.unparse(n.left) in {'symm_flags', 'ptr', 'load_grid_ws_abi_address()'}:
-                        kind = 'cast-derived-add' if ast.unparse(n.left) == 'load_grid_ws_abi_address()' else 'uncast-offset'
+            for node in ast.walk(functions[name]):
+                callee = ast.unparse(node.func) if isinstance(node, ast.Call) else None
+                if callee in functions:
+                    pending.append(callee)
+                kind = classify(name, node, callee)
                 if kind:
-                    key = (n.lineno, kind, ast.unparse(n))
+                    key = (node.lineno, kind, ast.unparse(node))
                     detected.setdefault(key, set()).add(root)
-    return {key: tuple(sorted(roots)) for key, roots in detected.items()}
+    return {key: tuple(sorted(owners)) for key, owners in detected.items()}
+
+
+def pointer_selector(_function_name, node, callee):
+    if callee == 'tl.cast' or (callee and callee.endswith('.to')):
+        if any(isinstance(arg, ast.Call) and ast.unparse(arg.func) == 'tl.pointer_type' for arg in node.args):
+            return 'cast'
+        if callee == 'tl.cast' and any(k.arg in {'dtype', 'bitcast', '_semantic'} for k in node.keywords):
+            return 'scalar-keyword'
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = ast.unparse(node.left)
+        if left == 'load_grid_ws_abi_address()':
+            return 'cast-derived-add'
+        if left in {'symm_flags', 'ptr'}:
+            return 'uncast-offset'
+
+
+def barrier_selector(function_name, node, callee):
+    if callee in {'atomic_add', 'ld_acquire', 'load_envreg', 'st', 'ld'}:
+        return 'call'
+    if function_name == 'load_envreg' and isinstance(node, ast.JoinedStr):
+        return 'envreg'
+    if function_name == 'load_grid_ws_abi_address':
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return 'address'
+        if pointer_selector(function_name, node, callee) == 'cast':
+            return 'bitcast'
+
 
 def verify_common(doc, actual):
-    matches = re.findall(r'^\| CO ([a-z-]+):(\d+) \| `([^`]+)` \| ([0-9, ]+) \|', doc, re.M)
+    matches = re.findall(r'^\| CO (cast|scalar-keyword|cast-derived-add|uncast-offset):(\d+) \| `([^`]+)` \| ([0-9, ]+) \|', doc, re.M)
     declared = {(int(line), kind, expr): tuple(map(int, roots.split(', '))) for kind, line, expr, roots in matches}
     if len(matches) != 11 or len(declared) != 11 or declared != actual:
         raise ValueError('common_ops pointer expressions or reaching roots differ')
+
+
+# Rules are specific to the pointer-view entry point. Other front ends can lower
+# an operation after their own address/operand obligations have been discharged.
+BARRIER_RULES = {
+    'gpu-release-rmw': (76, 125), 'gpu-acquire-load': (81, 83, 130, 132),
+    'cuda-envreg': (91, 102, 103, 104), 'raw-pointer-bitcast': (105,),
+    'sys-release-store': (177,), 'sys-acquire-load': (178,),
+}
+
+
+def barrier_rows(doc):
+    found = {}
+    for num, expr, ids, rule in re.findall(
+        r'^\| CO rule:(\d+) \| `([^`]+)` \| ([0-9, ]+) \| `([a-z-]+)` \|', doc, re.M
+    ):
+        n = int(num)
+        if n in found:
+            raise ValueError(f'duplicate barrier rule at CO:{n}')
+        found[n] = (expr.replace(r'\|', '|'), tuple(map(int, ids.split(', '))), rule)
+    expected = {line: rule for rule, lines in BARRIER_RULES.items() for line in lines}
+    if {line: row[2] for line, row in found.items()} != expected:
+        raise ValueError('missing or incorrect barrier site disposition')
+    return found
+
+
+def verify_barrier_rules(doc, source):
+    listed = {line: (expr, ids) for line, (expr, ids, _) in barrier_rows(doc).items()}
+    sites = common_ops(source, barrier_selector)
+    actual = {line: (expr, ids) for (line, _, expr), ids in sites.items()}
+    if len(sites) != len(listed) or listed != actual:
+        raise ValueError('barrier sources, expressions or reaching common roots differ')
+
+
+def verify_offline_expressions(doc, rows):
+    # Stored digests are of normalized AST expressions; retain their multiplicity
+    # when one source line contains two casts/offsets.
+    expected = Counter((a, line, digest, tuple(i for i in ids if i in CO_ROOTS) if a == 'CO' else ())
+                       for a, line, _, digest, ids in rows
+                       if a in {'CO', 'AR'} or (a == 'NV' and line in {206, 207, 376, 377, 378, 379}))
+    published = Counter()
+    offsets = []
+    for a, kind, line, expr, ids in re.findall(
+        r'^\| (AR|NV|CO) ([a-z-]+):(\d+) \| `([^`]+)` \|(?: ([0-9, ]+) \|)?', doc, re.M
+    ):
+        if kind == 'uncast-offset':
+            offsets.append(int(line))
+            if ids != '35':
+                raise ValueError(f'incorrect common roots for original-pointer offset CO:{line}')
+            continue
+        if kind == 'rule':
+            continue
+        roots = tuple(map(int, ids.split(', '))) if ids else ()
+        published[a, int(line), hashlib.sha256(expr.encode()).hexdigest(), roots] += 1
+    if sorted(offsets) != [176, 178, 217, 221, 224]:
+        raise ValueError('original-pointer offset rows differ')
+    if published != expected:
+        raise ValueError('AR/NV/CO table expression or common-root column differs from fixture')
+    common_roots = {int(line): tuple(map(int, ids.split(', '))) for line, ids in re.findall(
+        r'^\| CO (?:cast|uncast-offset):(\d+) \| `[^`]+` \| ([0-9, ]+) \|', doc, re.M)}
+    # Each rule belongs to one of the five already inventoried helper paths.
+    owner_sites = {76: 76, 81: 76, 83: 76, 125: 125, 130: 125, 132: 125,
+                   91: 105, 102: 105, 103: 105, 104: 105, 105: 105, 177: 176, 178: 178}
+    for line, (_, ids, _) in barrier_rows(doc).items():
+        if ids != common_roots.get(owner_sites[line]):
+            raise ValueError(f'barrier rule CO:{line} lists the wrong roots')
 
 
 SITE_FIXTURE = ROOT / 'scripts/census/fixtures/pointer_root_sites.tsv'
@@ -179,7 +262,7 @@ def source_selectors(checkout, current):
         alias = aliases[path]
         if alias != 'CO':
             add(alias, name)
-    for (line, kind, expr), _ in common_ops(texts['CO']).items():
+    for (line, kind, expr), _ in common_ops(texts['CO'], pointer_selector).items():
         if kind != 'uncast-offset':
             selected.append(('CO', line, 'add' if kind == 'cast-derived-add' else kind, expr))
     for name in ('_putmem_impl', '_putmem_signal_impl', 'signal_op', 'signal_wait_until',
@@ -212,6 +295,7 @@ def fixture_rows(path):
 
 def check_tables(doc, current, rows):
     records(doc, current)
+    verify_offline_expressions(doc, rows)
     # Every published source selector identifies one site. The separate five
     # uncast offsets and the four AR operations describe context, not more sites.
     counts = Counter((a, line) for a, line, *_ in rows)
@@ -303,8 +387,9 @@ def check(checkout):
     listed = [(int(line), expr) for line, expr in re.findall(r'^\| NV remote:(\d+) \| `([^`]+)` \|', doc, re.M)]
     if sorted(exprs) != listed or len(listed) != 2:
         raise ValueError('multicast pointer ABI differs from the pinned wrapper')
-    co_sites = common_ops(pinned(checkout, 'python/triton_dist/kernels/nvidia/common_ops.py'))
-    verify_common(doc, co_sites)
+    co_source = pinned(checkout, PATHS['CO'])
+    verify_common(doc, common_ops(co_source, pointer_selector))
+    verify_barrier_rules(doc, co_source)
     actual_rows = site_rows(checkout, current, pointer_reachability.site_owners)
     expected_rows = fixture_rows(SITE_FIXTURE)
     if actual_rows != expected_rows:
@@ -312,7 +397,7 @@ def check(checkout):
     check_tables(doc, current, actual_rows)
     print('32 historical roots, 14 active, 18 retired; 11 root-22 selectors and 2 multicast ABI casts; '
           '6 common_ops selectors and 5 related uncast offsets; 2 getmem callers and 4 shared ABI casts; '
-          '84 distinct sites in the 14-root CUDA call graph')
+          '13 barrier dispositions; 84 distinct sites in the 14-root CUDA call graph')
 
 
 if __name__ == '__main__':
@@ -324,6 +409,6 @@ if __name__ == '__main__':
     if args.tables:
         check_tables((ROOT / 'documents/dist/PointerCasts.md').read_text(),
                      roots((ROOT / CENSUS).read_text()), fixture_rows(SITE_FIXTURE))
-        print('84 distinct site rows, covering all 14 current roots; 18 retired identities listed separately')
+        print('84 distinct site rows, covering all 14 current roots; 13 barrier dispositions; 18 retired identities listed separately')
     else:
         check(args.checkout.resolve())
