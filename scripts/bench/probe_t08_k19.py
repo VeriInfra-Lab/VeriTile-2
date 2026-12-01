@@ -1,6 +1,7 @@
 """Elaborate the complete K19 computational body at its pinned T08 ABI.
 
 Pass the upstream tutorial at 7908e4ea or the attributed copy from #164.
+The parent extents are Lean family indices; cdiv and strides read the runtime ABI.
 The exit status is Lean's: a remaining unsupported operation fails this probe.
 """
 import argparse
@@ -27,7 +28,7 @@ def signature : CallSignature where
   scalars := [("M", .integer), ("N", .integer), ("K", .integer), ("local_world_size", .integer)]
   constexpr := ["BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "EPILOGUE_SUBTILE", "NUM_SMS"]
 def k19 (a_ptr b_ptr c_ptr barrier_ptr counter_ptr : RegionName)
-    (BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS : Nat)
+    (M N K BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS : Nat)
     (EPILOGUE_SUBTILE : Bool) : Body := with_triton_signature signature in triton {
 """
 

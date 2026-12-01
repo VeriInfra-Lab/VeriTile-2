@@ -33,6 +33,12 @@ syntax "tl.permute(" tritonExpr ", " "(" num,+ ")" ")" : tritonExpr
 private def permutation? (raw : Syntax) : MacroM (Option Syntax) := do
   if let `(tritonExpr| tl.permute($value:tritonExpr, ($axes:num,*))) := raw then
     return some (← `(tritonExpr| tl.permute($value:tritonExpr, [$axes,*]))).raw
+  -- Triton 3.5.1's AST visitor lowers a tensor's .T to precisely axes (1,0).
+  -- Using permute preserves its rejection of ranks other than two.
+  if let `(tritonExpr| $attrName:ident) := raw then
+    if let .str receiver@(.str .anonymous _) "T" := attrName.getId.eraseMacroScopes then
+      let tensor := mkIdentFrom attrName receiver
+      return some (← `(tritonExpr| tl.permute($tensor:ident, [1, 0]))).raw
   return none
 
 declare_syntax_cat descriptorBlockDim

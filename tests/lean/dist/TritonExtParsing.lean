@@ -2,6 +2,8 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
+import VeriTile.Meta.StatementAudit
+
 namespace VeriTile.Tests.Dist.TritonExtParsing
 open VeriTile Triton
 
@@ -352,6 +354,38 @@ example (bk bm sms : Nat) : (sourceLoop bk bm sms).nodes.any (fun
     | .loop _ (.intRange ..) _ => Bool.true
     | _ => Bool.false) = Bool.true := rfl
 
+private def conditionalCount (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body :=
+  with_triton_signature runtimeDims in triton {
+    rank = dl.rank()
+    start_pid = tl.program_id(axis=0)
+    k_tiles = tl.cdiv(K, BLOCK_SIZE_K)
+    num_tiles = tl.cdiv(M, BLOCK_SIZE_M) * k_tiles
+    tiles_per_SM = num_tiles // NUM_SMS
+    if start_pid < num_tiles % NUM_SMS:
+      tiles_per_SM += 1
+    for i in range(0, k_tiles * tiles_per_SM):
+      r = dl.rank()
+  }
+
+private def explicitCount (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body :=
+  with_triton_signature runtimeDims in triton {
+    rank = dl.rank()
+    start_pid = tl.program_id(axis=0)
+    k_tiles = tl.cdiv(K, BLOCK_SIZE_K)
+    num_tiles = tl.cdiv(M, BLOCK_SIZE_M) * k_tiles
+    tiles_per_SM = num_tiles // NUM_SMS
+    if start_pid < num_tiles % NUM_SMS:
+      tiles_per_SM = tiles_per_SM + $((1 : Int))
+    for i in range(0, k_tiles * tiles_per_SM):
+      r = dl.rank()
+  }
+
+/-- The conditional source update preserves the signed quotient used by range. -/
+theorem conditionalCount_signed (bk bm sms : Nat) :
+    conditionalCount bk bm sms = explicitCount bk bm sms := rfl
+
+#axiomsClean conditionalCount_signed
+
 /-- error: nat expression identifier `left`: dtype mismatch -/
 #guard_msgs in
 example (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body := with_triton_signature runtimeDims in triton {
@@ -359,6 +393,25 @@ example (BLOCK_SIZE_K BLOCK_SIZE_M NUM_SMS : Nat) : Body := with_triton_signatur
   right = tl.cast(M, tl.float32)
   for i in range(0, left * right):
     rank = dl.rank()
+}
+
+example : (with_triton_signature ({} : CallSignature) in triton {
+  a = tl.zeros([2, 3], dtype=tl.float32)
+  b = tl.zeros([4, 3], dtype=tl.float32)
+  acc = tl.zeros([2, 4], dtype=tl.float32)
+  product = tl.dot(a, b.T, acc)
+} : ComputeKernel) = with_triton_signature ({} : CallSignature) in triton {
+  a = tl.zeros([2, 3], dtype=tl.float32)
+  b = tl.zeros([4, 3], dtype=tl.float32)
+  acc = tl.zeros([2, 4], dtype=tl.float32)
+  product = tl.dot(a, tl.permute(b, [1, 0]), acc)
+} := rfl
+
+/-- error: tl.permute: permutation length 2 does not match rank 3 -/
+#guard_msgs in
+example : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
+  b = tl.zeros([2, 2, 3], dtype=tl.float32)
+  t = b.T
 }
 
 /-- error: tl.permute: permutation length 2 does not match rank 3 -/
