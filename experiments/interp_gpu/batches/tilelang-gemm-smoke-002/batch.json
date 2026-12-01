@@ -637,6 +637,66 @@
         "entry": "experiments/interp_gpu/smoke/tilelang_gemm.py::fragment_copy_reference"
       },
       "repeats": 1
+    },
+    {
+      "id": "ss-m-tail-fp16-fp16",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/smoke/tilelang_gemm.py::tail_gemm",
+      "launch": {
+        "placement": "ss",
+        "transpose_a": false,
+        "dtype": "float16",
+        "accum": "float16",
+        "block_m": 64
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "fp16",
+          "shape": [
+            63,
+            32
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 41
+          },
+          "sha256": "e840e09d6465ee81883e2141822e9e8a60f5919a70ba6faf1eb882604570265f"
+        },
+        {
+          "name": "b",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 43
+          },
+          "sha256": "3d2bdbc12340df46aa1f147cacfa276b06b6a8b09eeff45fbeb1548f594bf722"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp16",
+          "shape": [
+            63,
+            128
+          ],
+          "sentinel": "0x7e01"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/smoke/tilelang_gemm.py::gemm_reference"
+      },
+      "repeats": 1
     }
+  ],
+  "notes": [
+    "ss-m-tail-fp16-fp16: M=63 runs in a block_M=64 tile (N=128, K=32). The inactive row is zero-filled before GEMM and predicated off when storing the output.",
+    "Both fragment copies use 64 x 32 buffers, 128 threads and 16 registers per thread. For element (i,j), both thread maps are 8*(i%16)+j%8. The source register is 4*(i//16)+j//8; the destination register is 4*(j//8)+i//16."
   ]
 }
