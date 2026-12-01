@@ -1,4 +1,5 @@
 import bench.nanogpt.layernorm.Spec
+import bench.nanogpt.layernorm.triton.RowKernels
 
 open VeriTile.Bench.NanoGPT.LayerNorm
 
@@ -43,3 +44,28 @@ example (x dy : Fin 35 → Row 7) (i : Fin 7) :
 #print axioms chunkedSum_eq
 #print axioms affineGradients_correct
 #print axioms maskedInputDerivative
+
+open VeriTile.Triton in
+private def lastFeature : BlockState :=
+  { (default : BlockState) with
+    mem := fun r k => .real (if r = "b" ∧ k = 767 then 11 else if r = "y" then 99 else 0) }
+
+-- The last live lane changes its old output (99) to the actual bias (11).
+open VeriTile.Triton in
+example : (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.true).eraseDType.toAlgKernel
+    lastFeature).map (fun t => t.readMem "y" 767) = some 11 := by
+  have h := forward768_exec lastFeature Bool.true ⟨767, by decide⟩
+  simpa only [affine, show lastFeature.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
+    show lastFeature.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
+
+open VeriTile.Triton in
+example : (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.false).eraseDType.toAlgKernel
+    lastFeature).map (fun t => t.readMem "y" 767) = some 0 := by
+  have h := forward768_exec lastFeature Bool.false ⟨767, by decide⟩
+  simpa only [affine, show lastFeature.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
+    show lastFeature.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
+
+#print axioms forward_exec
+#print axioms forward768_exec
+#print axioms forwardStats_exec
+#print axioms backwardX_exec

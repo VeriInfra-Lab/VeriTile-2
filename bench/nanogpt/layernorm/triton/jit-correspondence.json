@@ -1,0 +1,165 @@
+[
+  {
+    "python": "bench/nanogpt/layernorm/triton/layernorm.py",
+    "lean": "bench/nanogpt/layernorm/triton/Kernels.lean",
+    "python_function": "_forward",
+    "lean_definition": "_forward",
+    "signature_definition": "_forwardSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "X",
+          "fp32"
+        ],
+        [
+          "W",
+          "fp32"
+        ],
+        [
+          "B",
+          "fp32"
+        ],
+        [
+          "Y",
+          "fp32"
+        ],
+        [
+          "Mean",
+          "fp32"
+        ],
+        [
+          "Rstd",
+          "fp32"
+        ]
+      ],
+      "scalars": [],
+      "constexpr": [
+        "N",
+        "BLOCK",
+        "HAS_BIAS"
+      ],
+      "readPorts": [
+        "X",
+        "W",
+        "B"
+      ],
+      "writePorts": [
+        "Y",
+        "Mean",
+        "Rstd"
+      ]
+    },
+    "expected_call_bindings": {}
+  },
+  {
+    "python": "bench/nanogpt/layernorm/triton/layernorm.py",
+    "lean": "bench/nanogpt/layernorm/triton/Kernels.lean",
+    "python_function": "_backward_x",
+    "lean_definition": "_backward_x",
+    "signature_definition": "_backward_xSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "DY",
+          "fp32"
+        ],
+        [
+          "X",
+          "fp32"
+        ],
+        [
+          "W",
+          "fp32"
+        ],
+        [
+          "Mean",
+          "fp32"
+        ],
+        [
+          "Rstd",
+          "fp32"
+        ],
+        [
+          "DX",
+          "fp32"
+        ]
+      ],
+      "scalars": [],
+      "constexpr": [
+        "N",
+        "BLOCK"
+      ],
+      "readPorts": [
+        "DY",
+        "X",
+        "W",
+        "Mean",
+        "Rstd"
+      ],
+      "writePorts": [
+        "DX"
+      ]
+    },
+    "expected_call_bindings": {}
+  },
+  {
+    "python": "bench/nanogpt/layernorm/triton/layernorm.py",
+    "lean": "bench/nanogpt/layernorm/triton/Kernels.lean",
+    "python_function": "_backward_affine",
+    "lean_definition": "_backward_affine",
+    "signature_definition": "_backward_affineSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "DY",
+          "fp32"
+        ],
+        [
+          "X",
+          "fp32"
+        ],
+        [
+          "Mean",
+          "fp32"
+        ],
+        [
+          "Rstd",
+          "fp32"
+        ],
+        [
+          "DW",
+          "fp32"
+        ],
+        [
+          "DB",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "rows",
+          "i32"
+        ]
+      ],
+      "constexpr": [
+        "N",
+        "TILE",
+        "CHUNKS",
+        "HAS_BIAS"
+      ],
+      "readPorts": [
+        "DY",
+        "X",
+        "Mean",
+        "Rstd"
+      ],
+      "writePorts": [
+        "DW",
+        "DB"
+      ]
+    },
+    "expected_call_bindings": {
+      "rows": "rows"
+    }
+  }
+]

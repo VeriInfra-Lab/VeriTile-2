@@ -48,8 +48,8 @@ def _backward_affine(DY, X, Mean, Rstd, DW, DB, rows, N: tl.constexpr,
     # Each program owns one parameter. Fixed-height chunks bound private memory.
     col = tl.program_id(0)
     lanes = tl.arange(0, TILE)
-    dw = tl.full((TILE,), 0, tl.float32)
-    db = tl.full((TILE,), 0, tl.float32)
+    dw = tl.full([TILE], 0., dtype=tl.float32)
+    db = tl.full([TILE], 0., dtype=tl.float32)
     for chunk in range(CHUNKS):
         rr = lanes.to(tl.int64) + chunk * TILE
         live = rr < rows

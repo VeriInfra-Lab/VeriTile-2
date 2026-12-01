@@ -9,33 +9,31 @@ has 1–65536 features. Leading dimensions are flattened into rows; empty batche
 return empty outputs and zero parameter gradients.
 
 The [pinned nanoGPT call](https://github.com/karpathy/nanoGPT/blob/3adf61e154c3fe3fca428ad6bc3818b27a3b8291/model.py#L18-L27)
-uses population variance and ε = 1/100000. The imported FusedLayerNorm forward
-specializes to those real values; its physical β port receives zero in the
-no-bias case. The new FP32 source uses the same two-pass population statistics,
-saves them for backward, skips the optional bias load, and excludes padded lanes
-after centering. Thus the 768 logical features of GPT-2 small fit a 1024-lane
-Triton block. One backward program owns each row of dx. A separate program owns
-each weight/bias column and visits batches in 32-row chunks.
+uses population variance and ε = 1/100000. [Kernels.lean](Kernels.lean) contains
+the three native Triton bodies. The source checker compares them to the actual
+Python functions, including the bias branches, the masks, the 64-bit indices
+and the parameter-gradient loop. The LayerNorm real-semantics results refer
+to the dtype-erased projections of those bodies.
 
-[Spec.lean](../Spec.lean) proves the original regional kernel's output on every
-covering row order and imports the real masked-reduction and gradient proofs.
-The latter take the derivative of the forward function in an arbitrary real
-direction. The affine reductions include the last partial batch and the optional
-bias result. The Python/Lean correspondence of the new kernel bodies is manual.
-Numerical tests execute the Python sources in Triton's CPU interpreter against
-PyTorch autograd. GPU execution and an FP32 error bound are separate checks.
+[RowKernels.lean](RowKernels.lean) proves the forward output, both saved
+statistics and the input gradient. The forward pads to a power-of-two block
+and masks values again after centering. The proof covers all logical widths
+that fit in the block, including 768 features in 1024 lanes, and both choices
+of bias. The dx proof consumes the two saved statistics from its input memory.
+The mathematical derivative and parameter sums are in
+[Backward.lean](Backward.lean) and [Reductions.lean](Reductions.lean).
 
-From the repository root, build the proof dependencies and the public client:
+[Spec.lean](../Spec.lean) also exposes the imported regional FusedLayerNorm
+reference. Its sequential grid theorem covers row orders that visit every row.
+The source-level statements in RowKernels use the actual masked implementation
+that nanoGPT launches. The numerical test compares all outputs to PyTorch
+autograd on the Triton CPU interpreter.
+
+From the repository root, run the two commands registered in the central gate:
 
 ```bash
-lake build bench.examples.FusedLayerNorm.RealCorrect
-base=bench/nanogpt/layernorm
-out=.lake/build/lib/lean
-mkdir -p "$out/$base/triton"
-for module in triton/Backward triton/Reductions Spec; do
-  lake env lean -o "$out/$base/$module.olean" "$base/$module.lean" || exit 1
-done
-lake env lean "$base/triton/Check.lean"
+lake build NanoGPTLayerNorm
+bash bench/nanogpt/layernorm/triton/check.sh
 ```
 
 With Python 3.11, Triton 3.5.1, NumPy 2.4.6 and CPU PyTorch 2.9.1, run:
