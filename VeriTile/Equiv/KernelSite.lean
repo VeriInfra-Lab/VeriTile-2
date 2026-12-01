@@ -164,10 +164,11 @@ inductive InBody (body : List Stmt) : KernelSite → Prop where
       InBody body child
 
 /-- The operand values used to choose accessed cells, lanes, or control flow.
-A load nested in a value contributes its own address and mask by `InBody`. -/
+A load nested in a value contributes its own address and mask by `InBody`.
+Expression-level `ite` reads its condition and both arms in `opReads`, so its
+condition value does not choose a footprint. -/
 def footprintInputs : KernelSite → List KernelSite
   | .expr (.load _ mem mask _) => address mem :: activeMask mask
-  | .expr (.ite c _ _) => [.expr c]
   | .stmt (.store _ _ mem _ mask) | .stmt (.atomicAdd _ _ mem _ mask) =>
       address mem :: activeMask mask
   | .stmt (.atomicRMW _ _ _ mem _ _ mask _) => address mem :: activeMask mask

@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import VeriTile.Equiv
 open VeriTile.Equiv VeriTile.Triton VeriTile.Dist
 noncomputable section
@@ -274,6 +275,52 @@ theorem roundedBranchWrites (s : BlockState) :
 
 
 #print axioms roundedBranchWrites
+
+-- Rounding the operand here changes the branch decision on the very same state.
+private def roundedGuard : Op .bool [] := .eq .fp32 .nil payload (.constFloat .fp32 0)
+
+private theorem guardDiffers (s : BlockState) :
+    evalOpR zeroFloat roundedGuard s ≠ evalOp roundedGuard s := by
+  have zR : evalOpR zeroFloat (.constFloat .fp32 0) s =
+      some (Tile.scalar (FloatDType.fp32.ofReal 0)) := by rw [evalOpR.eq_def]
+  have zE : evalOp (.constFloat .fp32 0) s =
+      some (Tile.scalar (FloatDType.fp32.ofReal 0)) := by rw [evalOp.eq_def]
+  unfold roundedGuard
+  rw [evalOpR.eq_def, evalOp.eq_def]
+  change (evalOpR zeroFloat payload s).bind (fun a =>
+      (evalOpR zeroFloat (.constFloat .fp32 0) s).bind fun b =>
+        some (Tile.cop ComparableDType.fp32.eq .nil a b)) ≠
+    (evalOp payload s).bind (fun a =>
+      (evalOp (.constFloat .fp32 0) s).bind fun b =>
+        some (Tile.cop ComparableDType.fp32.eq .nil a b))
+  rw [castR, castExact, zR, zE]
+  intro eq
+  have lane := congrArg (fun t : Tile .bool [] => t.data PUnit.unit) (Option.some.inj eq)
+  change decide ((0 : WithBot ℝ) = 0) = decide ((1 : WithBot ℝ) = 0) at lane
+  norm_num at lane
+
+private theorem guardPrecludesIndependence (k : AlgKernel) (s : BlockState) (grid : Grid)
+    (input : KernelSite.FootprintInput k.body (.expr roundedGuard)) :
+    ¬ BlocksIndependent zeroFloat k s (.grid grid) := by
+  rintro ⟨frame, _⟩
+  exact guardDiffers s (frame.evalAgrees _ input s)
+
+/-- Testing the cast directly in a statement guard must reject the grid frame,
+for either form of conditional and for every grid. -/
+theorem roundedGuardNotIndependent (s : BlockState) (grid : Grid) :
+    let yes := [storePid]
+    let one : AlgKernel := ⟨[], ["out"], [.ifThen roundedGuard yes]⟩
+    let two : AlgKernel := ⟨[], ["out"], [.ifThenElse roundedGuard yes []]⟩
+    ¬ BlocksIndependent zeroFloat one s (.grid grid) ∧
+    ¬ BlocksIndependent zeroFloat two s (.grid grid) := by
+  intro yes one two
+  constructor
+  · apply guardPrecludesIndependence
+    exact ⟨_, .root (List.mem_singleton_self _), .head _⟩
+  · apply guardPrecludesIndependence
+    exact ⟨_, .root (List.mem_singleton_self _), .head _⟩
+
+#axiomsClean roundedGuardNotIndependent
 
 private def save (n : Nat) : Stmt := .store .nat [] (.region "out" (.constNat 0)) (.constNat n) .none
 private def once : AlgKernel := ⟨[],["out"],[save 1]⟩
