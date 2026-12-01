@@ -391,6 +391,8 @@ end Laws
 #print axioms distDistinct
 #print axioms distNegative
 #print axioms pairwise_iff_distEquiv_unique
+#print axioms grid_single_rules
+#print axioms dist_single_rules
 #print axioms FetchWitness.safe_complete_not_pairwise
 #print axioms FetchWitness.safe_distinct_outputs
 end

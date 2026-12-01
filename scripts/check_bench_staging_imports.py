@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fail on a staging import in bench/ other than the TritonDistProgram bridge.
+"""Check direct bench/ staging imports against the coordinator's two exceptions.
 
-Decision Q1 (a) on #82 lets the bench/ K transcriptions import exactly one
-staging module, ALLOWED below, until #48 moves it to a main target (#704).
+#82 Q1(a) permits the TritonDistProgram bridge until #48 moves it to a main
+target. The #857 review permits the unsigned full-cell introduction module.
 Main targets stay barred from every staging import by check_fork_target.py.
 
 The check scans every tracked .lean file under bench/ (`git ls-files`) and
@@ -11,7 +11,7 @@ fails if it finds none. Comments and string contents are blanked first
 into name components with check_test_sorry.LEX_PART, each a plain identifier
 or one `«…»` atom, and `«»` is removed per component. The module is staging if
 its first two components are `VeriTile`, `Staging`; it must then have exactly
-the components of ALLOWED. So `VeriTile.Staging.«Dist.TritonDistProgram»` and
+the components of an allowed module. So `VeriTile.Staging.«Dist.TritonDistProgram»` and
 `VeriTile.Staging.Dist.«TritonDistProgram X»` fail: they are other files.
 Path-like components (`VeriTile.«Staging/X»`, `bench.«..».VeriTile.Staging.X`)
 are rejected in every tracked Lean file by check_import_paths.py, whose import
@@ -28,16 +28,18 @@ import sys
 from check_import_paths import imports, lean_files
 
 ROOT = Path(__file__).resolve().parents[1]
-# The only staging module bench/ may import; remove this check once #48 moves it to a main target (#704).
-ALLOWED = 'VeriTile.Staging.Dist.TritonDistProgram'
-ALLOWED_PARTS = tuple(ALLOWED.split('.'))
+# #82 Q1(a) expires when #48 moves this bridge to a main target.
+BRIDGE = 'VeriTile.Staging.Dist.TritonDistProgram'
+# Expires when #237 signs the full-cell interface and moves CellEquiv into a main target.
+CELL_INTRO = 'VeriTile.Staging.Equiv.CellIntro'
+ALLOWED_PARTS = {tuple(module.split('.')) for module in (BRIDGE, CELL_INTRO)}
 
 
 def check(root):
     """Return (number of bench/ Lean files scanned, violations as `path:line: module`)."""
     files = lean_files(root, 'bench')
     hits = [f'{path}:{line}: {module}' for path, line, module, name in imports(root, files)
-            if name[:2] == ALLOWED_PARTS[:2] and name != ALLOWED_PARTS]
+            if name[:2] == ('VeriTile', 'Staging') and name not in ALLOWED_PARTS]
     return len(files), hits
 
 
@@ -50,10 +52,9 @@ def main(root=ROOT):
               file=sys.stderr)
         return 1
     if hits:
-        print(f'{len(hits)} staging import(s) under bench/ other than {ALLOWED} '
-              '(decision Q1 (a) on #82, until #48).', file=sys.stderr)
+        print(f'{len(hits)} staging import(s) under bench/ outside {BRIDGE} and {CELL_INTRO}.', file=sys.stderr)
         return 1
-    print(f'{scanned} bench/ Lean file(s) import no staging module other than {ALLOWED}.')
+    print(f'{scanned} bench/ Lean file(s) import only allowed staging modules.')
     return 0
 
 
