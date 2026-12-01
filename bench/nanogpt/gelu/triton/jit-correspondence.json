@@ -1,0 +1,69 @@
+[
+  {
+    "python": "bench/nanogpt/gelu/triton/kernels.py",
+    "lean": "bench/nanogpt/gelu/triton/SourceKernels.lean",
+    "python_function": "gelu_forward",
+    "lean_definition": "gelu_forward",
+    "signature_definition": "forwardSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "X",
+          "fp32"
+        ],
+        [
+          "OUT",
+          "fp32"
+        ]
+      ],
+      "scalars": [],
+      "constexpr": [],
+      "readPorts": [
+        "X"
+      ],
+      "writePorts": [
+        "OUT"
+      ]
+    },
+    "expected_call_bindings": {}
+  },
+  {
+    "python": "bench/nanogpt/gelu/triton/kernels.py",
+    "lean": "bench/nanogpt/gelu/triton/SourceKernels.lean",
+    "python_function": "gelu_backward",
+    "lean_definition": "gelu_backward",
+    "signature_definition": "backwardSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "X",
+          "fp32"
+        ],
+        [
+          "DY",
+          "fp32"
+        ],
+        [
+          "DX",
+          "fp32"
+        ]
+      ],
+      "scalars": [],
+      "constexpr": [],
+      "readPorts": [
+        "X",
+        "DY"
+      ],
+      "writePorts": [
+        "DX"
+      ],
+      "sourceConstants": [
+        [
+          "PI",
+          "math.pi"
+        ]
+      ]
+    },
+    "expected_call_bindings": {}
+  }
+]

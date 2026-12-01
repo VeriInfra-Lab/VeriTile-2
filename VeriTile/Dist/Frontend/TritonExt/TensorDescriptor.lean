@@ -20,7 +20,8 @@ accepted through the ordinary/signature entrypoints, not stored procedures (#449
 -/
 import VeriTile.Dist.Frontend.TritonExt.SourceHelperSyntax
 import VeriTile.Triton.DSL.PythonTensorTuples
-import VeriTile.Dist.Frontend.TritonDist.Syntax
+-- Normalize descriptors before the typed signature splits wait/consume into sites.
+import VeriTile.Dist.Frontend.TritonDist.TypedPointers
 
 namespace VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 open Lean Elab Term

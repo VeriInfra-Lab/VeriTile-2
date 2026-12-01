@@ -10,6 +10,8 @@ and synthetic c loads supply intermediate values outside the distributed kernel.
 -/
 import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Triton.Float.ProgramIO
+import VeriTile.Meta.StatementAudit
 
 -- Importing the adapter must not activate its descriptor or identifier-led rules.
 open Lean Elab Command in
@@ -247,7 +249,7 @@ example (x y : Region .fp32) : rebound x y = reboundPointer x y := rfl
 -- Existing list-argument builtins and the admitted scalar source helper still parse.
 example (word : Nat) : ComputeKernel := triton {
   zeros = tl.zeros([4])
-  full = tl.full([4], 1)
+  filled = tl.full([4], 1)
   tl.source_helper uint_to_uniform_float = tl.uint_to_uniform_float
   word_arg = $((word : Nat))
   tl.source_integer word_arg = tl.uint32
@@ -362,6 +364,28 @@ example (x ready : RegionName) :
        | .site s => some s.waitSource
        | _ => none) = [none, some 0] := rfl
 
+private def loopPorts : CallSignature := {ports with scalars := [("count", .integer)]}
+
+/-- The guarded source rebind keeps the block pointer and its wait dependency. -/
+private def nested (x ready : RegionName) : Body := with_triton_signature loopPorts in triton {
+  d = tl.make_tensor_descriptor(x, shape=[8,8], strides=[8,1], block_shape=[2,4])
+  for i in range(0, count, 1):
+      token = dl.wait(ready, 1, "gpu", "acquire", waitValue=1)
+      if i == 0:
+          d = dl.consume_token(d, token)
+      v = d.load([0,0])
+}
+private def summarize (ns : List Node) :=
+  ns.filterMap fun | .site s => some (s.id, s.waitSource, s.dest.map (·.dtype)) | _ => none
+private def loopBody (ns : List Node) := ns.flatMap fun | .loop _ _ body => body | _ => []
+private def thenBody (ns : List Node) := ns.flatMap fun | .branch _ yes _ => yes | _ => []
+theorem guardedDescriptorWait (x ready : RegionName) :
+    let ns := loopBody (nested x ready).nodes
+    summarize ns = [(0, none, some .nat)] ∧
+      summarize (thenBody ns) = [(1, some 0, some .blockPtr)] := ⟨rfl, rfl⟩
+
+#axiomsClean guardedDescriptorWait
+
 /-- error: dl.consume_token: expected a token bound by an earlier dl.wait in this agent -/
 #guard_msgs in
 example (x ready : RegionName) : Body := with_triton_signature ports in triton {
@@ -403,5 +427,61 @@ example : ComputeKernel := with_triton_signature ({} : CallSignature) in triton 
   acc = tl.permute(acc, (0,2,2))
 }
 end Distributed
+
+namespace ShapeIndexed
+private def signature : CallSignature where
+  pointers := [("x", .fp32)]
+  scalars := [("M", .integer), ("N", .integer), ("K", .integer)]
+
+def kernel (x : RegionName) (M N K : Nat) : ComputeKernel :=
+  with_triton_signature signature in triton {
+    a = tl.make_tensor_descriptor(x, shape=[M, K], strides=[K, 1], block_shape=[2, 4])
+    b = tl.make_tensor_descriptor(x, shape=[N, K], strides=[K, 1], block_shape=[2, 4])
+    c = tl.make_tensor_descriptor(x, shape=[M, N], strides=[N, 1], block_shape=[2, 4])
+    mt = tl.cdiv(M, 2)
+    nt = tl.cdiv(N, 2)
+    kt = tl.cdiv(K, 4)
+  }
+
+private def descriptor (r : RegionName) (d : RegName) (shape : TileShape) (stride : RegName) :
+    ComputeStmt :=
+  .assign .blockPtr [2, 4] d (.alg (.makeBlockPtrDynMetadata r (.constNat 0)
+    shape [2, 4] [(Op.ref .int [] stride).castIntToNat, .constNat 1] [.constNat 0, .constNat 0]))
+private def cdiv (dst src : RegName) (b : Int) : ComputeStmt :=
+  .assign .int [] dst (.alg (.tritonDiv .int .nil
+    (.add .int .nil (.ref .int [] src) (.sub .int .nil (.constInt b) (.constInt 1))) (.constInt b)))
+theorem quotation (x : RegionName) (M N K : Nat) : (kernel x M N K).surfaceBody =
+    [descriptor x "a" [M, K] "K", descriptor x "b" [N, K] "K", descriptor x "c" [M, N] "N",
+     cdiv "mt" "M" 2, cdiv "nt" "N" 2, cdiv "kt" "K" 4] := rfl
+
+open FP.Structural
+/-- Launch-side signed values are supplied separately from the static shape indices. -/
+private def invocation {α : Type} (backend : Algebra α) (x : RegionName)
+    (M N K : Nat) (m n k : Int) : Invocation α where
+  kernel := kernel x M N K
+  backend := backend
+  arguments := [⟨"M", .int, [], fun _ => m⟩, ⟨"N", .int, [], fun _ => n⟩,
+                ⟨"K", .int, [], fun _ => k⟩]
+  pids := fun _ => 0
+private def agrees {α : Type} (s : State α) (M N K : Nat) : Prop :=
+  s.regs .int [] "M" = some (fun _ => (M : Int)) ∧
+  s.regs .int [] "N" = some (fun _ => (N : Int)) ∧
+  s.regs .int [] "K" = some (fun _ => (K : Int))
+theorem launchAgrees {α : Type} (backend : Algebra α) (s : State α) (x : RegionName)
+    (M N K : Nat) (m n k : Int) (hm : m = M) (hn : n = N) (hk : k = K) :
+    agrees ((invocation backend x M N K m n k).initial s) M N K := by
+  subst m
+  subst n
+  subst k
+  simp [agrees, invocation, Invocation.initial, bindRegisters, State.setReg]
+example {α : Type} (backend : Algebra α) (s : State α) (x : RegionName) :
+    ¬ agrees ((invocation backend x 3 4 5 2 4 5).initial s) 3 4 5 := by
+  simp [agrees, invocation, Invocation.initial, bindRegisters, State.setReg]
+  intro eq
+  have h := congrFun eq (PUnit.unit)
+  exact (by decide : (2 : Int) ≠ 3) h
+#axiomsClean quotation
+#axiomsClean launchAgrees
+end ShapeIndexed
 
 end VeriTile.Tests.Dist.TensorDescriptorSource

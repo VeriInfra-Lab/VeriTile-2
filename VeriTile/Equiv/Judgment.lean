@@ -1,6 +1,6 @@
 import VeriTile.Equiv.KernelSite
 import VeriTile.Dist.Exec
-import VeriTile.Dist.Footprint.Stmt
+import VeriTile.Equiv.RoundedFootprint
 import VeriTile.Triton.Float.StructuralIO
 import VeriTile.Triton.Launch.Grid
 
@@ -99,7 +99,7 @@ structure IOCase (a b : KernelIO₁) where
 
 namespace IOCase
 variable {a b : KernelIO₁}
-/-- Signed (#236, V0.1). Used by: #238. The exact logical output window read by upstream. -/
+/-- Signed (#236, V0.1). Used by: #238. The exact logical output window read by upstream. The output window observes only `.real` cells. -/
 def window (c : IOCase a b) (mem : RegionName → Nat → MemCell) (j : Fin a.Bout) : ℝ :=
   ({c.initial with mem := mem} : BlockState).readMem c.alloc.flat (c.alloc.addr a.out (a.write c.pid + j.val))
 
@@ -120,7 +120,7 @@ def AtSingleIO (a b : KernelIO₁) (R : RoundingModel) (test : IOCase a b → Pr
   ∀ c, (∃ l, c.run R a = some l ∧ c.frame a l) ∧
        (∃ r, c.run R b = some r ∧ c.frame b r) ∧ test c
 
-/-- Signed (#236, V0.1). Used by: #238, #239. U1(b), one ambient block per side. -/
+/-- Signed (#236, V0.1). Used by: #238, #239. U1(b), one ambient block per side. The output window observes only `.real` cells. -/
 def GridSingle (a b : KernelIO₁) (R : RoundingModel) (c : IOCase a b) : Prop :=
   GridEquiv R (c.alloc.flattenKernel a.kernel.toAlgKernel) (c.alloc.flattenKernel b.kernel.toAlgKernel)
     .single .single (c.alloc.flattenState c.initial) c.window
@@ -147,7 +147,7 @@ theorem ambientOutput (R : RoundingModel) (k : AlgKernel) (s : BlockState)
   · rintro ⟨order,f,exec,obs⟩; cases order; exact ⟨f,exec,obs⟩
   · rintro ⟨f,exec,obs⟩; exact ⟨.single,f,exec,obs⟩
 
-/-- Signed (#236, V0.1). Proof: #238. The one-block semantic reduction uses the ambient PID. -/
+/-- Signed (#236, V0.1). Proof: #238. The one-block semantic reduction uses the ambient PID. The output window observes only `.real` cells. -/
 theorem grid_single_io (a b : KernelIO₁) (R : RoundingModel) :
     AtSingleIO a b R (GridSingle a b R) ↔ KernelIO₁.Equiv a b R := by
   apply reduceIO
@@ -184,7 +184,7 @@ def singleLaunch (w : CellWrites) (R : RoundingModel) (k : AlgKernel) (s : Block
   cells := w
 
 /-- Signed (#236, V0.1). Used by: #238, #244. Two real one-actor launches, initialized from the
-same flattened memory and observed through the same upstream output window. -/
+same flattened memory and observed through the same upstream output window. The output window observes only `.real` cells. -/
 def DistSingle (a b : KernelIO₁) (R : RoundingModel) (w : CellWrites) (c : IOCase a b) : Prop :=
   let s := c.alloc.flattenState c.initial
   DistEquiv (singleLaunch w R (c.alloc.flattenKernel a.kernel.toAlgKernel) s)
@@ -272,7 +272,7 @@ theorem oneActorOutputs (w) (hr : execR R k s = some f) (read : (RegionName → 
     simpa [stopped,rankZeroMemory] using eq
 
 /-- Signed (#236, V0.1). Proof: #238. U1(b) for the canonical one-actor launch.
-The reduction uses the actual Run, Complete and execR definitions. -/
+The reduction uses the actual Run, Complete and execR definitions. The output window observes only `.real` cells. -/
 theorem dist_single_io (a b : KernelIO₁) (R : RoundingModel) (w : CellWrites) :
     AtSingleIO a b R (DistSingle a b R w) ↔ KernelIO₁.Equiv a b R := by
   apply reduceIO
@@ -288,14 +288,11 @@ structure GridAccessFrame (R : RoundingModel) (k : AlgKernel) (g : Grid)
     (s : BlockState) where
   reads : GridIndex g → Set (RegionName × Nat)
   writes : GridIndex g → Set (RegionName × Nat)
-  /-- The base footprint evaluator sees the same operations and control flow
-  for this kernel, including subexpressions and statements in nested bodies.
-  Rounding at operations absent from the kernel is unrestricted. -/
-  evalAgrees : ∀ {ty sh} (e : Op ty sh), KernelSite.InBody k.body (.expr e) →
+  /-- At each address, mask or control input the signed leaf collector agrees
+  with the rounded interpreter. Computed/store values may round freely. -/
+  evalAgrees : ∀ {ty sh} (e : Op ty sh), KernelSite.FootprintInput k.body (.expr e) →
     ∀ t, evalOpR R e t = evalOp e t
-  stepAgrees : ∀ stmt, KernelSite.InBody k.body (.stmt stmt) →
-    ∀ t, stepStmtR R stmt t = stepStmt stmt t
-  covers : ∀ i m, let accessed := stmtsFoot k.body ({ s with mem := m }.withGridIndex i)
+  covers : ∀ i m, let accessed := RoundedFootprint.stmtsFoot R k.body ({ s with mem := m }.withGridIndex i)
     accessed.1 ⊆ reads i ∧ accessed.2 ⊆ writes i
   frame : ∀ i m f, execR R k ({ s with mem := m }.withGridIndex i) = some f →
     ∀ r n, (r,n) ∉ writes i → f.mem r n = m r n
