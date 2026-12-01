@@ -1,4 +1,6 @@
 import VeriTile.Staging.Equiv.CellIntro
+import tests.lean.equiv.JudgmentBlindNat
+import VeriTile.Meta.StatementAudit
 /-! Public clients for the full-cell single-program judgments. One-cell kernels as in the PR #837 regressions. -/
 open VeriTile VeriTile.Equiv VeriTile.Triton VeriTile.Dist
 noncomputable section
@@ -352,24 +354,45 @@ theorem realOut1 (R) (x : ℝ) : RealOut (mk [saveR x]) (mk [saveR x]) R := by
   have hp : (A.flattenState s₀).pids 0 = s₀.pids 0 := rfl
   exact ⟨x, by simp [BlockState.writeMem, FlatAlloc.addr, mk, BlockState.pid_eq, hp]⟩
 
+/-- The programs in the positive full-cell instance have different surface bodies. -/
+theorem instance_distinct : mk [saveR 7] ≠ mk [saveR 0, saveR 7] := by
+  intro h
+  have lens := congrArg (fun k : KernelIO₁ => k.kernel.surfaceBody.length) h
+  simp [mk, ComputeKernel.fromKernelBody, ComputeKernel.surfaceBody] at lens
+
+/-- Both programs complete on an admissible one-cell allocation and expose a raw real 7. -/
+theorem window_is_7 (R : RoundingModel) :
+    ∃ (c : IOCase (mk [saveR 7]) (mk [saveR 0, saveR 7])) (l r : BlockState),
+      c.run R (mk [saveR 7]) = some l ∧ c.run R (mk [saveR 0, saveR 7]) = some r ∧
+      cellWindow c l.mem ⟨0, Nat.one_pos⟩ = MemCell.real 7 ∧
+      cellWindow c r.mem ⟨0, Nat.one_pos⟩ = MemCell.real 7 := by
+  let c : IOCase (mk [saveR 7]) (mk [saveR 0, saveR 7]) :=
+    JudgmentBlindNat.c0 [saveR 7] [saveR 0, saveR 7]
+  refine ⟨c, _, _, runR1 R c.alloc _ 7, runR2 R c.alloc _ 0 7, ?_, ?_⟩ <;>
+    simp [cellWindow, BlockState.writeMem, FlatAlloc.addr, mk, c,
+      JudgmentBlindNat.c0, JudgmentBlindNat.A0, JudgmentBlindNat.p0]
+
 end VeriTile.Tests.Equiv.CellExamples
-#print axioms VeriTile.Tests.Equiv.CellExamples.cell_real
-#print axioms VeriTile.Tests.Equiv.CellExamples.grid_cell_real
-#print axioms VeriTile.Tests.Equiv.CellExamples.dist_cell_real
-#print axioms VeriTile.Tests.Equiv.CellExamples.nat_blind
-#print axioms VeriTile.Tests.Equiv.CellExamples.nat_not_cell
-#print axioms VeriTile.Tests.Equiv.CellExamples.grid_nat_rejected
-#print axioms VeriTile.Tests.Equiv.CellExamples.dist_nat_rejected
-#print axioms VeriTile.Tests.Equiv.CellExamples.fp32_not_cell
-#print axioms VeriTile.Tests.Equiv.CellExamples.noop_rw_blind
-#print axioms VeriTile.Tests.Equiv.CellExamples.noop_rw_not_cell
-#print axioms VeriTile.Tests.Equiv.CellExamples.wrong_rule_sound_blind
-#print axioms VeriTile.Tests.Equiv.CellExamples.wrong_rule_unsound_cell
-#print axioms VeriTile.Tests.Equiv.CellExamples.good_rule_sound_cell
-#print axioms VeriTile.Tests.Equiv.CellExamples.good_rule_signed
-#print axioms VeriTile.Tests.Equiv.CellExamples.realOut1
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.cell_real
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.grid_cell_real
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.dist_cell_real
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.nat_blind
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.nat_not_cell
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.grid_nat_rejected
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.dist_nat_rejected
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.fp32_not_cell
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.noop_rw_blind
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.noop_rw_not_cell
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.wrong_rule_sound_blind
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.wrong_rule_unsound_cell
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.good_rule_sound_cell
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.good_rule_signed
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.realOut1
 
-#print axioms VeriTile.Tests.Equiv.CellExamples.good_rule_clients
-#print axioms VeriTile.Tests.Equiv.CellExamples.zero_tags
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.good_rule_clients
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.zero_tags
 
-#print axioms VeriTile.Tests.Equiv.CellExamples.writer_independent
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.writer_independent
+
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.instance_distinct
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.window_is_7
