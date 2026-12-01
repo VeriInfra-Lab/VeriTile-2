@@ -41,12 +41,19 @@ filled in after the freeze.
 Re-signing a statement whose definitions changed with it needs both flags in
 one run: each alone refuses while the other table still differs.
 
+The fingerprints are read from the .olean files that `lake build` leaves.
+Lake trusts its .trace record, so an interrupted or concurrent build can
+leave an .olean of other source text that Lake still takes as current (#798).
+The check therefore fails unless each statement module's .olean is the output
+its trace records, did not change while it was read, and is still up to date.
+
 Neither flag can change a row recorded on the main branch unnoticed:
 check_frozen_base.py rejects a deleted or changed row unless the coordinator's
 sign-off names it in VERITILE_FROZEN_OVERRIDE.
 """
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -194,6 +201,12 @@ elab "#frozenStatements " "[" names:str,* "]" : command => do
   for constant in all.toList do
     let some info := env.find? constant | continue
     liftIO <| IO.println s!"D\t{constant}\t{(frozenEntry info).1}"
+
+/-- Lake's hash of each file (`Hash.ofByteArray`), to compare with the output its trace records. -/
+elab "#frozenOutputHashes " "[" paths:str,* "]" : command => do
+  for path in paths.getElems do
+    let bytes ← liftIO <| IO.FS.readBinFile path.getString
+    liftIO <| IO.println s!"H\t{path.getString}\t{mixHash 1723 (hash bytes)}"
 '''
 
 
@@ -222,15 +235,18 @@ def elaborate(rows):
     modules = sorted({row[1] for row in rows})
     if subprocess.run(['lake', 'build', *modules], cwd=ROOT).returncode:
         raise ValueError('modules holding frozen statements do not build')
+    oleans = {m: Path('.lake/build/lib/lean', *m.split('.')).with_suffix('.olean').as_posix() for m in modules}
+    before = {m: identity(o) for m, o in oleans.items()}
     program = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
     program += '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
+    program += '#frozenOutputHashes [' + ', '.join(f'"{o}"' for o in oleans.values()) + ']\n'
     with tempfile.TemporaryDirectory(prefix='veritile-frozen-') as temp:
         path = Path(temp) / 'Frozen.lean'
         path.write_text(program)
         checked = subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
     if checked.returncode:
         raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
-    statements, definitions, users = {}, {}, {}
+    statements, definitions, users, hashes = {}, {}, {}, {}
     for line in checked.stdout.splitlines():
         tag, name, text = line.split('\t', 2)
         if tag == 'S':
@@ -238,9 +254,26 @@ def elaborate(rows):
             statements[name] = owner, hashlib.sha256(serialized.encode()).hexdigest()
         elif tag == 'D':
             definitions[name] = hashlib.sha256(text.encode()).hexdigest()
+        elif tag == 'H':
+            hashes[name] = f'{int(text):016x}.olean'
         else:
             users.setdefault(text, []).append(name)
+    # The fingerprints are only as good as the .olean files they were read from (#798).
+    for module, olean in oleans.items():
+        trace = (ROOT / olean).with_suffix('.trace')
+        recorded = json.loads(trace.read_text()).get('outputs', {}).get('o')
+        if identity(olean) != before[module] or hashes.get(olean) not in (recorded or []):
+            raise ValueError(f'{module}: its .olean is not the build output that Lake recorded for it, '
+                             f'or it changed during the check; delete {trace.relative_to(ROOT)} and run again')
+    if subprocess.run(['lake', 'build', '--no-build', *modules], cwd=ROOT, capture_output=True).returncode:
+        raise ValueError('modules holding frozen statements changed during the check; run it again')
     return statements, definitions, users
+
+
+def identity(olean):
+    """The file behind a relative .olean path: replacing or rewriting it changes this."""
+    status = (ROOT / olean).stat()
+    return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_size
 
 
 def main():
