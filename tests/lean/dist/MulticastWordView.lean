@@ -72,11 +72,11 @@ example : (with_pointer_views (commonLaunch .i32) in triton {
 run_cmd
   let refusals := [
     ("p = tl.cast(grid_ws_abi_address, tl.pointer_type(tl.uint32), bitcast=True)", "expected '_semantic'"),
-    ("envreg1 = load_envreg(tl.constexpr(1))", "expected viewTarget"),
+    ("envreg1 = load_envreg(tl.constexpr(1))", "expected viewExpr or viewTarget"),
     ("old_arrive = atomic_add(ptr.to(tl.pointer_type(tl.uint32)), nb, scope=\"gpu\", semantic=\"release\")", "expected ')'"),
-    ("current_arrive = ld_acquire(ptr, scope=tl.constexpr(\"gpu\"))", "expected ')'"),
+    ("current_arrive = ld_acquire(ptr, scope=tl.constexpr(\"gpu\"))", "expected ','"),
     ("st(remote_ptr, target_value, scope=\"sys\", semantic=\"release\")", "expected ')' or ','"),
-    ("current_arrive = ld(symm_flags + thread_idx, scope=\"sys\", semantic=\"acquire\")", "expected ')'")]
+    ("current_arrive = ld(symm_flags + thread_idx, scope=\"sys\", semantic=\"acquire\")", "expected ','")]
   for (body, diagnostic) in refusals do
     let source := "with_pointer_views (commonLaunch .u32) in triton { " ++ body ++ " }"
     match Lean.Parser.runParserCategory (← Lean.getEnv) `term source with
