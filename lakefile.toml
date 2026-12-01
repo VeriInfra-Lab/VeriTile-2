@@ -677,3 +677,7 @@ globs = ["bench.nanogpt.layernorm.+"]
 [[lean_lib]]
 name = "NanoGPTAdamW"
 globs = ["bench.nanogpt.adamw.+"]
+
+[[lean_lib]]
+name = "NanoGPTGELU"
+globs = ["bench.nanogpt.gelu.+"]
