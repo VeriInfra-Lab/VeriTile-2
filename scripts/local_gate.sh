@@ -173,6 +173,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.CurrentStreamOrder"
              "lake build tests.lean.dist.StorePublication")
+  commands+=("lake build NanoGPTGELU"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
