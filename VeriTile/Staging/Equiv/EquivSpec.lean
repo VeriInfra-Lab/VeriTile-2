@@ -41,11 +41,13 @@ def RulesSound (fragment : KernelIO₁ → Prop) (rules : Spec.Assumptions Compu
 
 /-- Signed (#236, V0.1). Proof: #242. Rule derivation implies the grid single-program contract. -/
 theorem grid_single_rules (sound : RulesSound F rules R) (ha : F a) (hb : F b)
-    (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (GridSingle a b R) := sorry
+    (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (GridSingle a b R) :=
+  (grid_single_io a b R).mpr (sound ha hb derivation)
 
 /-- Signed (#236, V0.1). Proof: #242. Rule derivation implies the distributed single-program contract. -/
 theorem dist_single_rules (sound : RulesSound F rules R) (ha : F a) (hb : F b)
-    (w : CellWrites) (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (DistSingle a b R w) := sorry
+    (w : CellWrites) (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (DistSingle a b R w) :=
+  (dist_single_io a b R w).mpr (sound ha hb derivation)
 
 end
 end VeriTile.Equiv
