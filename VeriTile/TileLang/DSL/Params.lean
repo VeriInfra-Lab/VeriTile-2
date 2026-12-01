@@ -354,13 +354,16 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     let scalars := f.params.filter (!isTensor ·)
     checkArguments (scalars.map parameterName) args
     let start := preludeOf f.body
-    let (σ, kept) ← prelude (← outer args scalars) start
+    let σ₀ ← outer args scalars
+    let (σ, kept) ← prelude σ₀ start
     let rest := f.body.drop start.length
     let tensors := f.params.filter isTensor
     checkCapture σ (statementsNames kept ++ procedureNames { f with params := tensors, body := rest })
     checkCreating σ
-    -- As the factory's prim_func: the kernel's name and tensor parameters count as bound (#806).
-    checkReferences σ (procedureBinds { f with params := tensors, body := rest })
+    -- Arguments and defaults may not name the kernel or a tensor parameter (#806); a prelude
+    -- alias such as `k = X` keeps its meaning, as in a factory's prim_func prelude.
+    checkReferences σ₀ (f.name :: tensors.map parameterName)
+    checkReferences σ (writtenList rest)
     let f' := { f with params := tensors.map (parameter σ), body := kept ++ statements σ rest }
     return { p with definition := .direct f' }
 

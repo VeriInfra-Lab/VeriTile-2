@@ -304,6 +304,20 @@ private def again := "the prelude assigns again or later"
       with T.Kernel(1) as b: {T.copy(X, Y)}};
     return run }
 }) [(`w, v `X)] == captured "w" "X"
+-- The direct kernel's own name counts as bound, as a factory's prim_func name does
+-- (coordinator decision on #809); a factory's outer name is not bound.
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X, Y, w): {
+    X: T.Tensor([4], T.float32); Y: T.Tensor([4], T.float32);
+    with T.Kernel(1) as b: {T.copy(X, Y)}; return Y }
+}) [(`w, v `f)] == captured "w" "f"
+-- A prelude alias of a tensor parameter keeps its meaning and binds (review of #809).
+#guard ((tilelang {
+  @tilelang.jit def f(X, Y, w): {
+    X: T.Tensor([4], T.float32); Y: T.Tensor([4], T.float32);
+    k = X;
+    with T.Kernel(1) as b: {T.copy(k, Y)}; return Y }
+}).bind [(`w, i 1)]).toBool
 
 -- The name's own kept declaration is not a capture.
 #guard ((tilelang {
