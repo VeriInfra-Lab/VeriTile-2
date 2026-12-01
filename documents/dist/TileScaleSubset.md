@@ -1,0 +1,69 @@
+# TileScale communication in the selected kernels
+
+The selected DeepEP version 1 intranode port uses remote copies, loads, stores,
+waits and two distinct block rendezvous. The six distributed MoE ports have
+no source file at the selected revision. The table records the S2 interpretation
+for each call. Front-end elaboration and allreduce parsing belong to #94.
+
+## Source and evidence
+
+D, C and L denote [dispatch.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py),
+[combine.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py)
+and [get_dispatch_layout.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/get_dispatch_layout.py).
+Line numbers below are the first lines of call expressions. L has no distributed
+call. The API documentation is from a different commit, `71e71457`.
+A10 specifies exactly how its rows apply to compatible calls in D and C.
+The evidence keys, named assumptions and weakest treatments are defined in
+[PrimitiveSources §5.5 and §7](PrimitiveSources.md). The event names below
+are in [Rows.TileScale](../../VeriTile/Dist/Event/Instances.lean).
+The pin and port selection are recorded in the [target manifest](../../scripts/census/targets.tsv).
+
+| TileScale call and source sites | S2 instance, scope and semantics | Triton-distributed comparison | Evidence |
+| --- | --- | --- | --- |
+| `put_warp` D 363, 471, 632, 712; C 189 | `put_warp`, plain per-cell accesses after address remapping. D 471 and 712 pass local PE −1. No atomic scope or completion edge. | `dl.symm_at` plus ordinary loads/stores can express the access pattern. SHMEM warp puts have a different transfer/completion row. | E-TS1, E-TS3, A10, W1 |
+| `ld` D 383, 395, 485, 726; C 56, 201, 207, 281, 312, 333 | `ld`, plain access for these weak or non-caching loads. | Plain load of the addressed cell. | E-TS5, E-TS13, A10, W1 |
+| `ld` D 432, 434, 674, 676 | `ld`, volatile at this pin becomes a relaxed GPU-scope atomic load. | Scoped relaxed atomic observation only under the port assumption. | E-TS16, A7 |
+| `ld` D 453, 695; C 253 | `ld`, system-scope acquire load. | CUDA-style scoped acquire load. | E-TS5, A1(c), A10 |
+| `ld` C 284, 286 | `ld`, CTA-scope acquire on shared memory in this port. | No general GPU- or system-scope equivalent. | E-TS13, A11 |
+| `st` D 66, 68, 374, 387, 397, 643; C 202, 208 | `st`, plain store to the remapped destination, default weak mode. | Ordinary store after peer address selection. | E-TS5, E-TS13, W1, A10 |
+| `st` D 314, 316, 511, 584, 586, 740; C 265 | `st`, system-scope relaxed store. | CUDA-style scoped relaxed store. | E-TS5, A1(c), A10 |
+| `st` D 412, 654; C 218 | `st`, system-scope release store. | CUDA-style scoped release store. | E-TS5, A1(c), A10 |
+| `st` C 255 | `st`, CTA-scope release on shared memory in this port. | No general GPU- or system-scope equivalent. | E-TS13, A11 |
+| `wait_ge` D 334, 603; C 175 | `wait_ge`, system acquire, wait for the GE comparison; nonnegative PE remaps the word. | `dl.wait` covers a word observation, but its documented comparison choice and returned token differ. | E-TS6, A1(c), A6, A10 |
+| `wait_ne` D 431, 433, 673, 675 | `wait_ne`, system acquire, wait for inequality on the local word. | No fixed inequality counterpart in `dl.wait`. | E-TS6, A1(c), A6, A10 |
+| `sync_blocks` D 61, 201; C 36 | `sync_blocks`, participating blocks rendezvous with no memory order. | No identical SHMEM barrier. | E-TS7, E-TS8, A10 |
+| `barrier_blocks` D 70, 99, 208; C 39 | `barrier_blocks`, participating blocks rendezvous, system release on entry and no acquire on exit. | No identical SHMEM barrier. | E-TS7, E-TS8, E-TS19, A10 |
+
+## Other synchronization and local operations
+
+| TileScale call and source sites | Scope, treatment and evidence |
+| --- | --- |
+| `sync_threads` D 87, 114; C 237 | Whole-block rendezvous and participant memory ordering under A5(a), E-TS15. There is no §5.5 row. |
+| `sync_threads(id,count)` D 410, 461, 509, 652, 703, 738; C 216 | Group rendezvous under A4. A5(b) orders participant accesses within that group. |
+| `sync_warp` D 317, 339, 587, 608; C 180, 289, 348 | Participant ordering within a warp under A5(c). Other warps get no edge. |
+| `shuffle_elect` D 112, 311, 333, 346, 373, 411, 430, 510, 581, 602, 615, 642, 653, 672, 739; C 174, 200, 217, 349 | Election selects the participating lane. No §5.5 communication instance or implied memory ordering. |
+| `tvm_warp_shuffle` D 440, 442, 682, 684; C 62, 297; `warp_reduce_sum` D 111; `warp_any` C 285; `thread_return` C 45 | Warp value/control operations and thread exit. No §5.5 distributed event. See [DeepEP inventory §4](DeepEPInventory.md) for the API differences. |
+| `copy` D 91 | Local copy with neither PE argument. The distributed `copy` row requires a PE argument (E-TS3). |
+
+## Additional calls in the A4 interface
+
+| TileScale spelling | S2 instance and mode | Triton-distributed counterpart and coverage |
+| --- | --- | --- |
+| `put_block`, `get_block`, `get_warp` | Same-named `copyCells` row, plain reads and writes, W1. E-TS1, E-TS3. | Peer address plus ordinary accesses. No SHMEM completion may be inferred. None occurs in D, C or L. |
+| `wait_eq`, `wait_gt`, `wait_le`, `wait_lt` | Same-named comparison row. The documented GPU/system acquire interpretation needs the supported mode under A1(c); E-TS6, E-TS13. None occurs in D, C or L. A6 at the port pin covers only NE and GE. | A Triton-distributed word wait can observe equality under its equality reading. GT, LE and LT have no direct counterpart in the documented `dl.wait` row. |
+| `get_rank`, `get_num_ranks` | Same-named `pureValue` rows. No event, scope or order. E-TS2. | `dl.rank`, `dl.num_ranks`. Neither appears in D, C or L. The [allreduce example at the API pin](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/allreduce/example_multimem_allreduce.py#L81) uses `get_rank` at lines 81 and 109. |
+
+## Distributed MoE ports
+
+The [manifest](../../scripts/census/targets.tsv) lists six empty TileScale
+paths at `71e71457d40ed6e6a2dad297936bfdbff21d104b`. Each is a source-evidence
+gap. The Triton implementations have separate manifest entries.
+
+| Missing TileScale source | Port issue |
+| --- | --- |
+| `all_to_all_single_2d` | #193 |
+| `moe_reduce_rs` | #195 |
+| `all_to_all_vdev_2d_offset` | #284 |
+| `all_to_all_vdev_2d_offset_inter_node` | #286 |
+| `moe_reduce_ar` | #287 |
+| `allgather_group_gemm` | #288 |
