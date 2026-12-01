@@ -588,10 +588,7 @@ theorem casSpinGroup : ∃ head tail, firstIssue (casSpin ⟨"flag"⟩) = some (
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
   rcases hx with rfl | rfl <;> rfl
 
-/-- Reported on #696: the lowering gives both events of the spin the source
-order. For the K11 spellings (`"sys", "release"` and `"sys", "acquire"`) the
-pair is then not a `CASGroup`, which needs a non-releasing read and a
-non-acquiring write. Only the relaxed spin is shown above. -/
+-- The CAS-split reading of row 29 keeps release on the successful set.
 private def releaseSpin (flag : Region .nat) : Body := triton {
   r = dl.rank()
   while atomic_cas(flag + 0, $((0 : Nat)), $((1 : Nat)), "sys", "release") != $((0 : Nat)) { }
@@ -600,13 +597,12 @@ private def releaseSpin (flag : Region .nat) : Body := triton {
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 private theorem releaseSpinIssue : firstIssue (releaseSpin ⟨"flag"⟩) = some
-    (⟨cta, .wait (.word (word "flag" 0)) .eq 0 (.atomic .sys .release), .noValue⟩,
+    (⟨cta, .wait (.word (word "flag" 0)) .eq 0 (.atomic .sys .relaxed), .noValue⟩,
      [⟨cta, .bump ⟨.word (word "flag" 0), .set, 1, .atomic .sys .release⟩, .noValue⟩]) := by rfl'
 
-theorem releaseSpinNotCASGroup : ∃ head tail, firstIssue (releaseSpin ⟨"flag"⟩) = some (head, tail) ∧
-    ¬ CASGroup head tail := by
-  refine ⟨_, _, releaseSpinIssue, ?_⟩
-  simp [CASGroup, MemOrder.releases]
+theorem releaseSpinCASGroup : ∃ head tail, firstIssue (releaseSpin ⟨"flag"⟩) = some (head, tail) ∧
+    CASGroup head tail :=
+  ⟨_, _, releaseSpinIssue, .inr ⟨_, _, 0, 1, .sys, .relaxed, .release, rfl, rfl, rfl, rfl⟩⟩
 
 /-! ### K6 shape: an event argument loaded in the preceding segment -/
 
@@ -680,7 +676,7 @@ set_option maxHeartbeats 6000000 in
 theorem k19SecondCta : k19TwoCtas 0 = some (nat 1, Bool.true) := by rfl'
 
 #print axioms casSpinGroup
-#print axioms releaseSpinNotCASGroup
+#print axioms releaseSpinCASGroup
 #print axioms k6SizeFromLoad
 #print axioms k19BranchesOnReturn
 #print axioms k19SecondCta
