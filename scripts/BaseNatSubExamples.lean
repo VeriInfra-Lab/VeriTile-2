@@ -45,6 +45,16 @@ theorem reversedLane (B : Nat) (lane : Fin B) :
 example : IsEmpty (Fin 0) := by infer_instance
 #print axioms reversedLane
 
+-- A non-index augmented assignment preserves this value but changes its dtype.
+def augmented : ComputeKernel := triton {
+  for i in range(4) { t = i  t -= 5 }
+}
+reflect_kernel augmented
+#guard (do
+  let f ← run augmented.mirror
+  return (← f.getReg .real [] "t") ()) == some (-2 : Float)
+#guard ((run augmented.mirror).map fun f => (f.getReg .int [] "t").isNone) == some Bool.true
+
 def signed : ComputeKernel := triton { x = $((2 : Int)) - $((5 : Int)) }
 reflect_kernel signed
 #guard (do
