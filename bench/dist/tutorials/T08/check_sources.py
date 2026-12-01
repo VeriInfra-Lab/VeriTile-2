@@ -84,9 +84,12 @@ def whole_probe(source, kernel):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             lines[node.lineno-1:node.end_lineno] = [""] * (node.end_lineno-node.lineno+1)
     body = textwrap.dedent("\n".join(lines[kernel.body[0].lineno-1:kernel.end_lineno]))
-    header = """import VeriTile.Dist.Frontend.TritonDist.Segments
+    header = """import VeriTile.Triton.DSL.PythonTensorTuples
+import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.DSL.CallSignature
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 open scoped VeriTile.Dist.Frontend.TritonDist
 def sig : CallSignature where
   pointers := [("a_ptr", .fp16), ("b_ptr", .fp16), ("c_ptr", .fp16), ("barrier_ptr", .i64), ("counter_ptr", .i32)]
@@ -102,8 +105,8 @@ def probe (a_ptr b_ptr c_ptr barrier_ptr counter_ptr : RegionName)
         run = subprocess.run(["lake", "env", "lean", str(trial)], text=True, capture_output=True)
     if run.returncode:
         diagnostic = run.stdout + run.stderr
-        assert "<input>:12:47: expected ')'" in diagnostic, diagnostic
-        print("Full K19 body rejected at the first multi-line descriptor construction (<input>:12:47).")
+        assert "<input>:56:22: expected '['" in diagnostic, diagnostic
+        print("Full K19 body rejected at the tuple in tl.permute (<input>:56:22).")
     else:
         print("Full K19 body elaborates; update the correspondence report.")
 
