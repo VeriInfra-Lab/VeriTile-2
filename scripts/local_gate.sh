@@ -201,6 +201,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
+  commands+=("lake build bench.dist.tutorials.T07.Kernels"
+             "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
   commands+=("lake build NanoGPTAdamW"

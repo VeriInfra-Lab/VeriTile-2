@@ -57,6 +57,7 @@ DERIVED_SOURCES = {
     'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'P2PTransferViews.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
+    'bench/dist/tutorials/T07': ('07-overlapping-allgather-gemm.py', '07-overlapping-allgather-gemm-fixed.py', 'Kernels.lean'),
     'experiments/interp_gpu/smoke': ('kernels.py',),
     'experiments/floating_point/value_validation/fp4_unscaled/reference': ('original.py', 'original_jit.py'),
     'scripts/census/fixtures': ('04-deepseek-infer-all2all.py.txt',),
