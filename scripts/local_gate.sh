@@ -165,6 +165,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
+             "lake build tests.lean.equiv.CellJudgment"
+             "lake env lean tests/lean/equiv/CellJudgment.lean"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
