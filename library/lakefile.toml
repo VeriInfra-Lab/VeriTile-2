@@ -564,10 +564,12 @@ globs = [
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
   "tests.lean.dist.StorePublication",
+  "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
+  "tests.lean.dist.ScopeCheckTutorial01",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
   "tests.lean.dist.Tutorial05Stream",
@@ -632,3 +634,7 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_lib]]
+name = "NanoGPTLayerNorm"
+globs = ["bench.nanogpt.layernorm.+"]
