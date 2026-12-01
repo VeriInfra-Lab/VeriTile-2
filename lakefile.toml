@@ -651,6 +651,7 @@ globs = [
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
+  "tests.lean.TileLangAlloc",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
 ]

@@ -164,6 +164,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/TileLangTransfer.lean"
              "lake build tests.lean.TileLangParams"
              "lake env lean tests/lean/TileLangParams.lean"
+             "lake build tests.lean.TileLangAlloc"
+             "lake env lean tests/lean/TileLangAlloc.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"
