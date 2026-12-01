@@ -1,4 +1,4 @@
-import VeriTile.Dist.State
+import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.Dist.Event
 import VeriTile.Triton.Semantics.State
 import VeriTile.Triton.DSL.PythonFullConstructors
@@ -45,6 +45,8 @@ structure Argument where
 structure Launch where
   pointers : List Argument := []
   integers : List (String × Int) := []
+  /-- NVSHMEM signal allocations shared with other source fragments. -/
+  signalRegions : List RegionName := []
 
 structure Pointer where
   allocation : Allocation
@@ -88,24 +90,16 @@ structure SignalWait where
   target : BitVec 64
   deriving DecidableEq
 
-private def readWord (context : String) (signedStorage : Bool) (stored : MemCell) :
-    Except String (BitVec 64) := do
-  if signedStorage then
-    let some i := stored.readAs .int | throw (context ++ ": expected an int64 cell")
-    let bits := BitVec.ofInt 64 i
-    unless bits.toInt == i do throw (context ++ ": stored value outside int64 range")
-    return bits
-  let some n := stored.readAs .nat | throw (context ++ ": expected a uint64 cell")
-  let bits := BitVec.ofNat 64 n
-  unless bits.toNat == n do throw (context ++ ": stored value outside uint64 range")
-  return bits
+/-- Import the signed or unsigned backing allocation once at the launch boundary. -/
+def SignalWait.install (w : SignalWait) (s : DistState) : Except String DistState :=
+  (SignalRegion.Reading.nvshmem w.signedStorage).install "signal wait" s w.address
 
 /-- One observation of the pinned extern: return its uint64 result when ready,
 or `none` while blocked. Supply the launch's authoritative cell map
 (`DistState.cell`). An unrepresentable mathematical integer is not a word. -/
 def SignalWait.observe (w : SignalWait) (cell : Addr → MemCell) :
     Except String (Option (BitVec 64)) := do
-  let bits ← readWord "signal wait" w.signedStorage (cell w.address)
+  let bits := BitVec.ofNat 64 (← (SignalRegion.Reading.nvshmem w.signedStorage).readCount "signal wait" (cell w.address))
   letI : Decidable (w.cmp.holds bits.toNat w.target.toNat) := by
     cases w.cmp <;> unfold Cmp.holds <;> infer_instance
   return if w.cmp.holds bits.toNat w.target.toNat then some bits else none
@@ -117,14 +111,17 @@ structure SignalWrite where
   value : BitVec 64
   deriving DecidableEq
 
-/-- Publish this signal at transfer completion. SET replaces the old cell.
-ADD reads its physical type and wraps the sum to 64 bits before storage. -/
+def SignalWrite.install (w : SignalWrite) (s : DistState) : Except String DistState :=
+  (SignalRegion.Reading.nvshmem w.signedStorage).install "signal write" s w.address
+
+/-- Publish at actual transfer completion. Both ADD and SET use S4's sole count
+cell. NVSHMEM ADD wraps before the new uint64 count is published. -/
 def SignalWrite.commit (w : SignalWrite) (state : DistState) : Except String DistState := do
-  let bits ← match w.op with
-    | .set => pure w.value
-    | .add => do pure ((← readWord "signal write" w.signedStorage (state.cell w.address)) + w.value)
-  let stored := if w.signedStorage then MemCell.of .int bits.toInt else MemCell.of .nat bits.toNat
-  return state.putCell w.address stored
+  let n ← (SignalRegion.Reading.nvshmem w.signedStorage).readCount "signal write" (state.cell w.address)
+  let bits := match w.op with
+    | .set => w.value
+    | .add => BitVec.ofNat 64 n + w.value
+  return state.putCell w.address (.of .nat bits.toNat)
 
 inductive Access where
   | wait (signal : SignalWait)
@@ -174,8 +171,8 @@ private def Pointer.signalRange (p : Pointer) (context : String) : Except String
   return ← p.range 8
 
 private def signalValue (n : Int) (context : String) : Except String (BitVec 64) := do
-  unless -(2^63) ≤ n && n < 2^64 do throw (context ++ " outside int64 and uint64 ranges")
-  return BitVec.ofInt 64 n
+  let some bits := SignalRegion.nvOperand n | throw (context ++ " outside int64 and uint64 ranges")
+  return bits
 
 private def Pointer.dereference (p : Pointer) : Except String (SourceDType × CellRange) := do
   let some dtype := p.pointee | throw "pointer view: cannot dereference a void pointer"
@@ -238,6 +235,8 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
   unless ((env.map Prod.fst ++ launch.pointers.map (·.name)).Nodup) do
     throw "pointer view: duplicate argument"
   for a in allocations do
+    if launch.signalRegions.contains a.region && !(a.unit == .i64 || a.unit == .u64) then
+      throw "signal region: expected int64 or uint64 storage"
     let w ← byteWidth a.unit
     unless a.baseByte % w == 0 && a.extentBytes % w == 0 do
       throw "pointer view: allocation is not aligned to its cell unit"
@@ -295,6 +294,19 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
       let word ← remote p (← p.signalRange "signal write") peer
       let bits ← signalValue (← indexValue (← value operand)) "signal write: value"
       accesses := accesses.push (.putSignal nbi dst src ⟨word.first, p.allocation.unit == .i64, op, bits⟩)
+  -- An extern signal may be identified after the source's first data write.
+  -- Check the whole projection so that an earlier alias cannot evade the rule.
+  let signals := accesses.toList.filterMap fun
+    | .wait w | .bindWait _ w => some w.address.region
+    | .putSignal _ _ _ w => some w.address.region
+    | _ => none
+  for a in accesses do
+    let dst := match a with
+      | .write _ d | .put d _ | .putSignal _ d _ _ | .get d _ => some d
+      | _ => none
+    if let some d := dst then
+      if d.cells > 0 && (signals.contains d.first.region || launch.signalRegions.contains d.first.region) then
+        throw "signal region: ordinary writes to an NVSHMEM signal are unsupported"
   return accesses.toList
 
 declare_syntax_cat viewExpr

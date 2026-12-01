@@ -1141,6 +1141,8 @@ structure LaunchArgs where
   threadCount : Nat := 0
   /-- Injective launch/rank key and CTA count for a cooperative grid (A9). -/
   cooperativeGrid : Option (Nat × Nat) := none
+  /-- Physical ABI of declared signal addresses (#897). -/
+  signalRegion : Addr → Option SignalRegion.Reading := fun _ => none
   /-- The value an inactive lane of a binding atomic returns (#766).
   Like `order`, it is a parameter of the launch, and the theorems quantify
   over it; the default only keeps existing launches unchanged. -/
@@ -1280,6 +1282,7 @@ structure ReadLane where
   dest : ResultRegister
   lane : Nat
   last : Bool
+  counting : Option SignalRegion.Reading := none
 
 structure SiteGroup where
   head : SiteEvent
@@ -1358,6 +1361,16 @@ private def operandNat (state : BlockState) (site : CallSite) (src : Syntax) : O
   guard reg.shape.isEmpty
   scalarNat (← readOperand state reg 0)
 
+private def nvSignalOperand (state : BlockState) (site : CallSite) (src : Syntax) : Option Nat := do
+  let reg ← site.operandType src
+  guard reg.shape.isEmpty
+  let v ← readOperand state reg 0
+  let i : Int ← match v with
+    | ⟨.int, i⟩ => some i
+    | ⟨.nat, n⟩ => some (Int.ofNat n)
+    | _ => none
+  return (← SignalRegion.nvOperand i).toNat
+
 private def operandAddress (state : BlockState) (site : CallSite) (args : LaunchArgs)
     (src : Syntax) (lane : Nat) : Option Addr := do
   let addr ← pointerAddr args.agent (← operandValue state site src lane)
@@ -1410,7 +1423,7 @@ private def lowerDL (args : LaunchArgs) (pc : Cursor) (state : BlockState)
   let ctx : DL.CallContext := {
     agent := args.agent, numRanks := args.numRanks, blockSize := 0
     symmetric := args.symmetric, evalAddr := scalarAddress state site args
-    evalNat := operandNat state site }
+    evalNat := operandNat state site, signalRegion := args.signalRegion }
   match ← call.lower ctx with
   | .scalar n => return (pc, [writeCode (← scalarResult site n)])
   | .address p => return (pc, [writeCode (← pointerResult args site p)])
@@ -1432,14 +1445,15 @@ private def shmemEventWork (resolveBytes : Syntax → Nat → Option (List Addr)
   guard (dest.dtype = .nat ∧ dest.shape = [] ∧ n < 2^64)
   let .signalWait source _ _ := call | none
   guard (resolveBytes source 8 == some [p])
-  return .emit { head := .mk e none, readLane := some ⟨dest, 0, Bool.true⟩ }
+  return .emit { head := .mk e none, readLane := some ⟨dest, 0, Bool.true, none⟩ }
 
 private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : Shmem.Call) : Option (Cursor × List Work) := do
   let phase := pc.teamPhase + 1
   let ctx : Shmem.Context := {
     issuer := args.agent, peCount := args.numRanks, symmetric := args.symmetric
-    evalNat := operandNat state site, evalByteRange := bytesAt state site args
+    evalNat := operandNat state site, evalSignalValue := some (nvSignalOperand state site), signalRegion := args.signalRegion
+    evalByteRange := bytesAt state site args
     evalSignalWord := scalarAddress state site args, collectiveReady := args.collectiveReady
     teamRound := some ⟨args.teamKey, phase⟩ }
   match ← call.lower ctx with
@@ -1455,14 +1469,23 @@ private def isIntElement : TileDType → Bool
   | .nat | .int => Bool.true
   | _ => Bool.false
 
-private def projectAccess (site : CallSite) (last : Bool)
+private def projectAccess (args : LaunchArgs) (site : CallSite) (last : Bool)
     (access : LanguageExtra.AccessPlan MemCell) : Option Work :=
+  let reading := args.signalRegion access.addr
   match access.op with
   | .load => do
     let dest ← site.dest
+    if let some r := reading then
+      match r with
+      | .nvshmem _ => none
+      | .int32 | .int64 => guard (dest.dtype = .int)
     return .emit { head := .mk (.access .load access.addr access.mode) none
-                   readLane := some ⟨dest, access.lane, last⟩ }
-  | .store value =>
+                   readLane := some ⟨dest, access.lane, last, reading⟩ }
+  | .store value => do
+    let value : MemCell ← match reading with
+      | none => pure value
+      | some (.nvshmem _) => none
+      | some r => (r.fromStorage "typed flag store" value).toOption.map (MemCell.of .nat)
     some (.emit { head := .mk (.access .store access.addr access.mode) (some value) })
   -- The binding form returns the old value of each lane to the continuation.
   | .add value => do
@@ -1470,9 +1493,15 @@ private def projectAccess (site : CallSite) (last : Bool)
     -- E-TD19 (#793): pinned Triton-distributed `language_extra.atomic_add` asserts an integer element.
     if site.intElementOnly then
       guard (isIntElement element)
-    let op ← AtomicOp.atElement element value
+    let op : AtomicOp ← match reading with
+      | none => AtomicOp.atElement element value
+      | some (.nvshmem _) => none
+      | some r => do
+        guard (element = .int)
+        let n ← (r.fromStorage "typed flag add" value).toOption
+        pure (.add .nat n)
     return .emit { head := .atomic access.addr access.mode op
-                   readLane := site.dest.map fun dest => ⟨dest, access.lane, last⟩ }
+                   readLane := site.dest.map fun dest => ⟨dest, access.lane, last, reading⟩ }
   -- Q5 (a) of #696: the composed elaborator rejects the non-spin form.
   | .compareExchange .. => none
 
@@ -1649,6 +1678,7 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         let t ← state.regs .bool r.shape r.name
         return r.shape.allIndices.map t.data
       evalWordValue := operandNat state site, threadCoord := threadCoord args.agent
+      signalRegion := args.signalRegion
       round := if pc.wholeSimt then some ⟨phase, args.threadCount⟩ else none }
     if let .ldAcquireSpin ptr threshold cmp := call then
       let wait ← LanguageExtra.lowerLdAcquireSpin ctx ptr threshold cmp
@@ -1666,7 +1696,7 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
       let array := accesses.toArray
       let order := reordered args site.id array.size
       let work ← order.zipIdx.mapM fun (i, pos) =>
-        projectAccess site (pos + 1 == array.size) array[i]
+        projectAccess args site (pos + 1 == array.size) array[i]
       return (seedInactive args site accesses pc, work)
 
 /-- Base `tl.atomic_add` has no `sem` or `scope` (M5). Its documented
@@ -1868,6 +1898,9 @@ private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSi
   have natOperand : operandNat s site = operandNat t site := by
     funext src
     simp only [operandNat, readOperand, regs]
+  have nv : nvSignalOperand s site = nvSignalOperand t site := by
+    funext src
+    simp only [nvSignalOperand, readOperand, regs]
   have value : operandValue s site = operandValue t site := by
     funext src lane
     simp only [operandValue, readOperand, regs]
@@ -1882,7 +1915,7 @@ private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSi
     funext src
     simp only [scalarAddress, operandAddress, value]
   cases h : site.call <;> simp only [lowerSite, h, lowerDL, lowerShmem, lowerExtra,
-    bytesHere, bytes, natOperand, value, address, scalar, scalarAt, regs]
+    bytesHere, bytes, natOperand, nv, value, address, scalar, scalarAt, regs]
 
 #print axioms lowerSite_congr
 
@@ -2040,8 +2073,11 @@ def Cursor.resume (pc : Cursor) (event : SiteGroup) (results : List (Option MemC
   | some r =>
     match results with
     | [some value] =>
-      if validResultWord event.head value then
-        let lanes := (r.lane, value) :: pc.readLanes
+      let source := match r.counting with
+        | some reading => (reading.toStorage "typed flag load" value).toOption
+        | none => some value
+      if let some stored := source.filter (fun _ => validResultWord event.head value) then
+        let lanes := (r.lane, stored) :: pc.readLanes
         if r.last then { pc with readLanes := [], returned := some (r.dest, lanes) }
         else { pc with readLanes := lanes }
       else { pc with invalid := Bool.true }

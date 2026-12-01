@@ -1,3 +1,4 @@
+import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Dist.Event
 
@@ -91,6 +92,7 @@ structure CallContext where
   symmetric : VeriTile.Triton.RegionName → Bool
   evalAddr : Syntax → Option Addr
   evalNat : Syntax → Option Nat
+  signalRegion : Addr → Option SignalRegion.Reading := fun _ => none
 
 /-- A pure result, an S2 event, or an operation with a local continuation. -/
 inductive Result where
@@ -115,6 +117,8 @@ def Call.lower (ctx : CallContext) : Call → Option Result
     let ptr ← ctx.evalAddr ptr
     let count ← ctx.evalNat count
     let threshold ← ctx.evalNat threshold
+    guard ((List.range count).all fun i =>
+      (SignalRegion.typedOperand ctx.signalRegion { ptr with offset := ptr.offset + i } threshold).isSome)
     return .wait ⟨ptr, count, threshold, scope, order⟩
   | .consumeToken value token => some (.afterWait value token)
   | .notify ptr targetRank signal scope op => do
@@ -122,6 +126,8 @@ def Call.lower (ctx : CallContext) : Call → Option Result
     let rank ← ctx.evalNat targetRank
     let signal ← ctx.evalNat signal
     guard (rank < ctx.numRanks)
+    let dest ← VeriTile.Dist.symmAt ctx.symmetric ptr rank
+    discard (SignalRegion.typedOperand ctx.signalRegion dest signal)
     return .event (← DL.notify ctx.symmetric ptr rank signal scope op)
   | .simtRegion index size => do
     let (thread, blockSize) ← simtBindings ctx.agent ctx.blockSize

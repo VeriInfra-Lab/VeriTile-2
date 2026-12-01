@@ -2,6 +2,9 @@ import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Exec
+import VeriTile.Dist.Frontend.SignalExecution
+import VeriTile.Staging.Dist.TritonDistProgram
+import tests.lean.dist.Tutorial01
 
 namespace VeriTile.Tests.TritonDistShmem
 
@@ -289,3 +292,261 @@ theorem bindingReturnsObservation :
 end WaitResult
 
 end VeriTile.Tests.TritonDistShmem
+
+namespace VeriTile.Tests.TritonDistShmem.Operands
+open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+private def actor := Agent.cta ⟨0, [0]⟩
+private def flag : Addr := ⟨.global 0, "count", 0⟩
+private def args (kind : SignalRegion.Reading := .int32) : LaunchArgs where
+  agent := actor
+  numRanks := 1
+  symmetric := fun _ => Bool.true
+  waitReading := .ge
+  order := fun _ _ => Equiv.refl _
+  wholeCta := Bool.true
+  signalRegion := fun p => if p.region = flag.region then some kind else none
+
+private def store (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int32
+  st(p, $((n : Int)))
+}
+private def foreignStore (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  st(p, 1.0)
+}
+private def load (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  old = ld(p)
+  st(p, old)
+}
+private def wait (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int32
+  token = dl.wait(p, 1, "gpu", "acquire", waitValue=$((n : Int)))
+}
+private def spin (p : RegionName) (replacement : Int) : Body := triton {
+  tl.region p = tl.int32
+  while atomic_cas(p, 0, $((replacement : Int)), "sys", "acq_rel") != 0 { }
+}
+private def nvWait (p : RegionName) (n : Int) : Body := triton {
+  observed = libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, $((n : Int)))
+}
+private noncomputable def nvTarget (n : Int) (r : SignalRegion.Reading) : Option Nat := do
+  let cfg := { args r with byteRange := fun _ p _ n => if n = 8 then some [p] else none }
+  let cut ← (nvWait "count" n).start.prepare cfg default
+  let (g,_) ← cut.next
+  let .wait _ _ target _ := g.head.event | none
+  return target
+set_option maxRecDepth 16000 in
+theorem unsignedSourceTarget :
+    nvTarget (-1) (.nvshmem Bool.true) = some (2^64-1) ∧
+    nvTarget (2^64) (.nvshmem Bool.true) = none ∧
+    nvTarget 1 .int32 = none := by
+  exact ⟨by rfl', by rfl', by rfl'⟩
+#axiomsClean unsignedSourceTarget
+private noncomputable def issued (body : Body) (r : SignalRegion.Reading := .int32) :
+    Option (Event × Option Nat) := do
+  let cut ← body.start.prepare (args r) default
+  let (g,_) ← cut.next
+  return (g.head.event, g.head.store.bind (·.readAs .nat))
+set_option maxRecDepth 16000 in
+theorem typedStore :
+    issued (store "count" 8) = some (.access .store flag (.atomic .gpu .relaxed),some 8) ∧
+    issued (store "count" (-1)) = none ∧
+    issued (store "count" (2^31)) = none ∧
+    issued (foreignStore "count") = none := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+set_option maxRecDepth 16000 in
+theorem checkedWaitAndCas :
+    issued (wait "count" 8) = some (.wait (.word flag) .ge 8 (.atomic .gpu .acquire),none) ∧
+    issued (wait "count" (-1)) = none ∧ issued (wait "count" (2^31)) = none ∧
+    issued (spin "count" 1) = some (.wait (.word flag) .eq 0 (.atomic .sys .acquire),none) ∧
+    issued (spin "count" (-1)) = none ∧ issued (spin "count" (2^31)) = none := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+private noncomputable def returnedStore (cell : MemCell) : Option Nat := do
+  let cfg := args .int32
+  let cut ← (load "count").start.prepare cfg default
+  let (g,k) ← cut.next
+  let next ← (k.resume g [some cell]).prepare cfg cut.evaluated.state
+  let (w,_) ← next.next
+  let value ← w.head.store
+  value.readAs .nat
+set_option maxRecDepth 16000 in
+theorem signedContinuation :
+    returnedStore (.of .nat 8) = some 8 ∧ returnedStore (.of .bool Bool.true) = none ∧
+    returnedStore (.of .nat (2^31)) = none := by
+  exact ⟨by rfl', by rfl', by rfl'⟩
+
+#axiomsClean typedStore
+#axiomsClean checkedWaitAndCas
+#axiomsClean signedContinuation
+end VeriTile.Tests.TritonDistShmem.Operands
+
+namespace VeriTile.Tests.TritonDistShmem.Counting
+open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+abbrev C := VeriTile.Dist.Frontend.TritonDist.Cursor
+
+private def actor := Agent.cta ⟨0, [0]⟩
+private def flag : Addr := ⟨.global 0, "counted", 0⟩
+private def layout (p : Addr) : Option SignalRegion.Reading :=
+  if p = flag then some .int32 else none
+private def args : LaunchArgs where
+  agent := actor
+  numRanks := 1
+  symmetric := fun _ => Bool.true
+  waitReading := .ge
+  order := fun _ _ => Equiv.refl _
+  wholeCta := Bool.true
+  signalRegion := layout
+private def waiting (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  token = dl.wait(p, 1, "gpu", "acquire", waitValue=7)
+}
+private def start := (waiting "counted").start
+private noncomputable def raw := (DistState.single default).putCell flag (.of .int 8)
+private noncomputable def first := raw.putCell flag (.of .nat 8)
+private noncomputable def model : VeriTile.Dist.Launch C where
+  program := fun _ => agentProgram args
+  start := fun a => if a = actor then some start else none
+  symm := fun _ => Bool.true
+  reach := .global
+  gridRank := fun _ => 1
+  abstractInitial := fun _ => 0
+  roster := fun _ => none
+  cells := Tutorial01.putCellWrites
+private def event : Emission :=
+  ⟨actor, .wait (.word flag) .ge 7 (.atomic .gpu .acquire), .noValue⟩
+private noncomputable def segment := (model.program actor).segment start
+private def code : List Stmt := [
+  .assign .ptr [] "__triton_dist_site0_arg0" (.ptrAdd .nil (.ptrBase (⟨"counted"⟩ : Region .real)) (.constNat 0)),
+  .assign .nat [] "__triton_dist_site0_arg1" (.constNat 1),
+  .assign .nat [] "__triton_dist_site0_arg2" (.constNat 7)]
+private noncomputable def after := (segment.run first).getD first
+private noncomputable def continuation : List (Option MemCell) → C :=
+  match (model.program actor).next start first with
+  | .emitGroup _ _ k => k
+  | .finish => fun _ => start
+
+private theorem valid {s : DistState} (cell : s.cell flag = .of .nat 8) :
+    SignalRegion.CountsValid layout s := by
+  intro p r h
+  by_cases same : p = flag
+  · subst p
+    simp [layout] at h
+    subst r
+    rw [cell]
+    exact ⟨8,rfl⟩
+  · simp [layout,same] at h
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 2000000 in
+theorem signedAllocationFires :
+    SignalRegion.Reading.int32.install "flag" raw flag = .ok first ∧
+    ∃ f, SignalRegion.CheckedRun args.signalRegion model (model.initial first)
+      [.agent actor,.agent actor] f ∧
+      f.history = [.segment actor ∅ ∅, .issued actor event] ∧
+      f.pc actor = some (.ready (continuation [some (.of .nat 8)])) := by
+  refine ⟨by rfl', ?_⟩
+  let s := model.initial first
+  have rawRun : (segment.run first).isSome := by
+    let view := first.view actor
+    have has : (start.prepare args view).isSome := by rfl'
+    obtain ⟨cut, ok⟩ := Option.isSome_iff_exists.mp has
+    have exec := start.prepare_code_runs ok (show start.enter view = some view by rfl')
+    change ((start.prepare args view).bind (fun r =>
+      (stepStmts r.evaluated.code view).map (first.setView actor))).isSome
+    rw [ok]; simp only [Option.bind_some,exec,Option.map_some,Option.isSome_some]
+  have ran : segment.run first = some after := by
+    obtain ⟨m,hm⟩ := Option.isSome_iff_exists.mp rawRun
+    simp [after,hm]
+  have foot : stmtsFoot code (first.view actor) = (∅,∅) := by
+    simp [code, stmtsFoot, stmtFoot, opReads, Foot.seq, stepStmt, evalOp]
+  have point : (model.program actor).next start first = .emitGroup event [] continuation := by rfl'
+  have sameR : segment.reads first = (Segment.ofStmts actor code).reads first := by rfl'
+  have sameW : segment.writes first = (Segment.ofStmts actor code).writes first := by rfl'
+  have sameRun : segment.run first = (Segment.ofStmts actor code).run first := by rfl'
+  have rd : segment.reads first = ∅ := by
+    rw [sameR]; simp [Segment.ofStmts,foot]
+  have wr : segment.writes first = ∅ := by
+    rw [sameW]; simp [Segment.ofStmts,foot]
+  have before : first.cell flag = .of .nat 8 := by simp [first]
+  have written : after.cell flag = .of .nat 8 := by
+    rw [sameRun] at ran
+    apply Eq.trans ((Segment.ofStmts_footprintSound ⟨0,[0]⟩ code).frame first after ran flag _) before
+    change flag ∉ (Segment.ofStmts actor code).writes first
+    rw [← sameW,wr]
+    simp
+  let mid : Config C := {s with
+    mem := after
+    history := [.segment actor ∅ ∅]
+    pc := Function.update s.pc actor (some (.waiting event [] continuation))}
+  have firstStep : step model s (.agent actor) mid := by
+    have t := @step.segment C model s actor start segment after (by rfl') rfl rfl (by
+      intro p hp
+      change p ∈ segment.reads first ∪ segment.writes first at hp
+      simp [rd,wr] at hp) ran
+    simpa only [s, Launch.initial, rd, wr, point, Next.cursor, List.nil_append] using t
+  have midPC : mid.pc actor = some (.waiting event [] continuation) := by simp [mid]
+  have checkedFirst : SignalRegion.CheckedStep layout model s (.agent actor) mid := by
+    refine ⟨firstStep, valid before, valid written, ?_⟩
+    change ∀ p, p ∈ segment.writes first → layout p = none
+    simp [wr]
+  let m : Machine := {mid.toMachine with history := mid.history ++ [.issued actor event]}
+  let vals : List (Option MemCell) := [some (.of .nat 8)]
+  let f : Config C := {m with pc := Function.update mid.pc actor (some (.ready (continuation vals)))}
+  have fire : Fire model mid.toMachine event mid.mem mid.pending (some (.of .nat 8)) := by
+    apply Fire.wait _ _ _ _ _ 8
+    · change (after.cell flag).readAs .nat = some 8
+      rw [written]; rfl
+    · exact (by decide : 7 ≤ 8)
+  have group : FireGroup model actor mid.toMachine [event] m vals := by
+    apply FireGroup.cons (mem := mid.mem) (pending := mid.pending)
+    · intro k p mode h
+      change (k,p,mode) ∈ [(.load,flag,.atomic .gpu .acquire)] at h
+      simp only [List.mem_singleton,Prod.mk.injEq] at h
+      obtain ⟨_,rfl,_⟩ := h
+      exact (by decide : AccessibleAt model.symm actor flag)
+    · intro _ _ _ _ inflight
+      obtain ⟨tr,nonempty,_⟩ := inflight
+      change 0 < tr.pending [] at nonempty
+      simp [Transfer.pending] at nonempty
+    · rintro ⟨_,h,_⟩; exact List.not_mem_nil h
+    · exact fire
+    · exact .nil _
+  have checked : SignalRegion.checkEmission layout mid.mem event = .ok () := by
+    simp only [SignalRegion.checkEmission,event,layout,mid]
+    rw [written]; rfl
+  have ordinary : step model mid (.agent actor) f :=
+    .fire midPC (by intro x h; simp at h; subst x; decide) group
+  have checkedSecond : SignalRegion.CheckedStep layout model mid (.agent actor) f := by
+    refine ⟨ordinary,valid written,valid written,?_⟩
+    dsimp only
+    rw [midPC]
+    exact ⟨vals,.cons checked fire (.nil _),by simp [f]⟩
+  exact ⟨f,.cons checkedFirst (.cons checkedSecond (.nil _ (valid written))),rfl,by simp [f, vals]⟩
+
+/-- The same backing value has distinct approved readings. The NVSHMEM bit
+pattern can satisfy an S4 wait, whereas the typed signed count rejects it. -/
+theorem signedBitsWait (s : DistState) (p : Addr) (a : Agent) :
+    let raw := s.putCell p (.of .int (-1))
+    let projected := raw.putCell p (.of .nat (2^64-1))
+    (SignalRegion.Reading.nvshmem Bool.true).install "flag" raw p = .ok projected ∧
+    SignalRegion.Reading.int64.install "flag" raw p =
+      .error "flag: signed flag outside counting range" ∧
+    Fire model ⟨projected,[],[]⟩ ⟨a,.wait (.word p) .ge 7 (.shmem .acquire),.noValue⟩
+      projected [] (some (.of .nat (2^64-1))) := by
+  dsimp only
+  constructor
+  · simp only [SignalRegion.Reading.install,DistState.cell_putCell]
+    rfl
+  constructor
+  · simp only [SignalRegion.Reading.install,DistState.cell_putCell]
+    rfl
+  · apply Fire.wait _ _ _ _ _ (2^64-1)
+    · simp [Machine.count?]
+    · exact (by decide : 7 ≤ 2^64-1)
+
+#axiomsClean signedBitsWait
+#axiomsClean signedAllocationFires
+end VeriTile.Tests.TritonDistShmem.Counting
