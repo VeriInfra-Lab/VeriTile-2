@@ -173,8 +173,9 @@ example : codeLoads (literalStatement ⟨"counter"⟩) = some (Bool.false, Bool.
     codeLoads (literalBinding ⟨"counter"⟩) = some (Bool.false, Bool.false) := by
   constructor <;> rfl'
 
--- #793 (E-TD19): `language_extra` `atomic_add` requires an integer element, so
--- a `real` or float counter has no projection (statement and binding forms).
+-- #793, #841 (E-TD19): `language_extra` `atomic_add` requires an integer element,
+-- so a `real` or float counter has no projection in all four keyword-order forms
+-- (statement and binding, `semantic=` first and `scope=` first).
 private def realCounter (counter : Region .real) : Body := triton {
   r = dl.rank()
   atomic_add(counter + 0, 1, semantic="relaxed", scope="gpu")
@@ -183,6 +184,26 @@ private def realCounter (counter : Region .real) : Body := triton {
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : firstGroup (realCounter ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def realCounterScopeFirst (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  atomic_add(counter + 0, 1, scope="gpu", semantic="relaxed")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realCounterScopeFirst ⟨"counter"⟩) (.of .real (some 5)) = none := by
+  rfl'
+
+private def realCounterBindingSemanticFirst (counter : Region .real) : Body := triton {
+  r = dl.rank()
+  old = atomic_add(counter + 0, 1, semantic="release", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : firstGroup (realCounterBindingSemanticFirst ⟨"counter"⟩) (.of .real (some 5)) = none := by
   rfl'
 
 private def realCounterBinding (counter : Region .real) : Body := triton {
@@ -344,11 +365,58 @@ theorem maskedBindingProjects (inactive : Inactive) : oneActive inactive =
       [5, inactive 1 1 .nat]) := by
   rfl'
 
--- Still open: with no lane active nothing is emitted, so no lane commits the
--- result and the copy into `token` has no projection.
+-- #792 (option (b)): a masked binding atomic requires `HasActiveLane` / `bindingHasActiveLane`.
+-- With no lane active the projection fails closed (`none`) at the atomic site itself
+-- (even if we drop the trailing copy statement that reads the temporary result register).
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 6000000 in
 example : (allgatherShape ⟨"counter"⟩ 0).start.prepare args (memory (nat 5)) = none := by rfl'
+
+private def allgatherAtAtomicOnly (counter : Region .nat) (active : Nat) : Body :=
+  let b := allgatherShape counter active
+  { b with nodes := b.nodes.take 3 }
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : (allgatherAtAtomicOnly ⟨"counter"⟩ 0).start.prepare args (memory (nat 5)) = none := by
+  rfl'
+
+example (dest : ResultRegister) :
+    bindingHasActiveLane (some dest) ([] : List Unit) = Bool.false := rfl
+
+-- A non-binding masked atomic with no active lane still projects with zero events.
+private def scopedMaskedEmptyStatement (counter : Region .nat) : Body := triton {
+  r = dl.rank()
+  tl.atomic_add(counter + tl.arange(0, 2), 1, mask=tl.arange(0, 2) < $((0 : Nat)),
+    sem="relaxed", scope="gpu")
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+example : flatIssues (scopedMaskedEmptyStatement ⟨"counter"⟩) (nat 5) = some [] := by rfl'
+
+/-- Pinned use (`allgather_group_gemm.py:106, 150–152, 160–161`, #792): for
+`num_blocks = tl.cdiv(M, BLOCK_SIZE)`, `for n in range(pid, num_blocks, 1):`,
+`off = n * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)`, `mask = off < M`, every
+iteration `n < cdiv M blockSize` with `blockSize > 0` (which also forces `M > 0`)
+has lane 0 active over `Nat` (leaving out int32 wraparound), satisfying `HasActiveLane`. -/
+theorem allgatherPinnedActive {M blockSize n : Nat}
+    (hB : 0 < blockSize) (hn : n < VeriTile.Triton.cdiv M blockSize) :
+    (blockRangeMask M blockSize n)[0]? = some Bool.true ∧
+      HasActiveLane (blockRangeMask M blockSize n) :=
+  ⟨blockRangeMask_lane0_active hB hn, blockRangeMask_hasActiveLane hB hn⟩
+
+-- Concrete partial final block (`M = 5, BLOCK_SIZE = 2, n = 2`): lane 0 active, lane 1 inactive.
+example : blockRangeMask 5 2 2 = [Bool.true, Bool.false] := rfl
+
+-- Negative counterexamples showing `0 < M` and `n < cdiv M BLOCK_SIZE` are necessary.
+theorem blockRangeMask_zeroM_inactive : ¬ HasActiveLane (blockRangeMask 0 2 0) := by
+  rintro ⟨i, hi⟩
+  rcases i with _ | _ | i <;> simp [blockRangeMask] at hi
+
+theorem blockRangeMask_outOfRange_inactive : ¬ HasActiveLane (blockRangeMask 5 2 3) := by
+  rintro ⟨i, hi⟩
+  rcases i with _ | _ | i <;> simp [blockRangeMask] at hi
 
 /-! ### Base `tl.atomic_add`: `.update (.add v)` at acq_rel/gpu (Q3 (a), Q10 (a)) -/
 
@@ -681,6 +749,11 @@ theorem k19SecondCta : k19TwoCtas 0 = some (nat 1, Bool.true) := by rfl'
 #print axioms k19BranchesOnReturn
 #print axioms k19SecondCta
 #print axioms maskedBindingProjects
+#print axioms allgatherPinnedActive
+#print axioms blockRangeMask_zeroM_inactive
+#print axioms blockRangeMask_outOfRange_inactive
+#print axioms lower_memory_nonempty_iff_hasActiveLane
+#print axioms lower_memory_bindingHasActiveLane_iff
 
 end
 end VeriTile.Tests.TritonDistAtomicBridge
