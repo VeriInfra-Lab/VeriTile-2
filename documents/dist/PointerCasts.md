@@ -311,9 +311,9 @@ The 14 current roots reach **84 distinct source selectors** on the pinned CUDA c
 | Root 57 | 14 | Non-fused whole-cell get and fused byte access. The fused BF16/byte case rejects and is assigned to #596, outside #296. |
 | Root 67 | 14 | T03 one-dimensional byte-copy kernel and its signalling wrappers. Covered under the existing per-launch alignment and allocation conditions. |
 | Root 68 | 15 | T03 two-dimensional byte-copy kernel and its signalling wrappers. The same physical allocation conditions apply. |
-| Root 70 | 22 | T04 dispatch and CUDA wrappers. The typed adapter covers the documented launch view preconditions; the FP8/BF16 payload interpretation is separate. |
-| Root 72 | 4 | T04 FP8 reference packing, subject to the typed allocation and displacement conditions in the original table. |
-| Root 73 | 4 | T04 reference unpacking, subject to the same typed allocation and displacement conditions. |
+| Root 70 | 22 | T04 dispatch and CUDA wrappers. The typed adapter covers the documented launch view preconditions; the FP8/BF16 payload interpretation is separate. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
+| Root 72 | 4 | T04 FP8 reference packing, subject to the typed allocation and displacement conditions in the original table. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
+| Root 73 | 4 | T04 reference unpacking, subject to the same typed allocation and displacement conditions. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
 
 All 14 active identities have a disposition here. The historical 18 retired roots remain listed by path and function, without classification. Historical root 80 and the recorded current-root BF16/byte cases retain [#596](https://github.com/VeriInfra-Lab/VeriTile-2/issues/596). The separate root-22 payload relation belongs to #890. Closing [#448](https://github.com/VeriInfra-Lab/VeriTile-2/issues/448) remains with the coordinator following central acceptance.
 
