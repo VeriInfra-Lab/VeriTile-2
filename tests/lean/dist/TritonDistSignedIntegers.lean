@@ -89,7 +89,7 @@ example (NUM_SMS : Nat) : Body :=
 #guard_msgs in
 example : Body := triton { tile_id = tl.program_id(0) - 2147483648 r = dl.rank() }
 
-/-- error: TritonDist: control flow leaves the signed program-index type undetermined -/
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
 #guard_msgs in
 example : Body := triton {
   p = tl.program_id(0)
@@ -105,5 +105,149 @@ example : Body := triton {
   tile_id = (p + 1) - 4
   r = dl.rank()
 }
+
+-- Index on right.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  t = 4 - p
+  r = dl.rank()
+}
+
+-- Division.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  t = (p // 2) - 4
+  r = dl.rank()
+}
+
+-- Division through alias.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  a = p // 2
+  t = a - 4
+  r = dl.rank()
+}
+
+-- Remainder through alias.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  a = p % 4
+  t = a - 4
+  r = dl.rank()
+}
+
+-- Minimum.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  t = min(p, 4) - 5
+  r = dl.rank()
+}
+
+-- Index-dependent range.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  for i in range(p, 8, 4) { t = i - 5 }
+  r = dl.rank()
+}
+
+-- Index-independent range.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body := triton {
+  for i in range(4) { t = i - 5 }
+  r = dl.rank()
+}
+
+-- Constexpr subtraction.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example : Body :=
+  let NUM_SMS : Nat := 4
+  with_triton_signature sig in triton {
+    t = NUM_SMS - 8
+    r = dl.rank()
+  }
+
+-- Augmented constexpr.
+/-- error: TritonDist: program-index -= requires an explicit signed subtraction -/
+#guard_msgs in
+example : Body :=
+  let NUM_SMS : Nat := 4
+  with_triton_signature sig in triton {
+    p = tl.program_id(0)
+    t = p
+    t -= NUM_SMS
+    r = dl.rank()
+  }
+
+-- Augmented literal.
+/-- error: TritonDist: program-index -= requires an explicit signed subtraction -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  t = p
+  t -= 4
+  r = dl.rank()
+}
+
+-- The same diagnostic applies to a straight-line arithmetic alias.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  a = p * 2
+  t = a - 4
+  r = dl.rank()
+}
+
+-- An address offset can contain the same truncating operation.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (ptr : RegionName) : Body := triton {
+  p = tl.program_id(0)
+  x = tl.load(ptr + (4 - p))
+  r = dl.rank()
+}
+
+-- A signed runtime product as in the MoE swizzle helper retains its inferred dtype.
+private def swizzleProfile : CallSignature where
+  scalars := [("groups", .integer), ("stride", .integer)]
+private def swizzleRemainder : Body := with_triton_signature swizzleProfile in triton {
+  p = tl.program_id(0)
+  rem = p - groups * stride
+  r = dl.rank()
+}
+example : ((swizzleRemainder.nodes.head?.bind fun
+  | .code ss => ss.filterMap (fun s => match s with
+      | .assign d _ n _ => some (n,d)
+      | _ => none) |> some
+  | _ => none)).getD [] = [("p", .nat), ("rem", .int)] := rfl
+
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example : Body := triton {
+  p = tl.program_id(0)
+  a = p - tl.cast(p, tl.float32) * 2
+  t = a - 4
+  r = dl.rank()
+}
+
+-- The signed int64 limit is inclusive.
+private def minInt : Body := triton { ki = -9223372036854775808 r = dl.rank() }
+example : (minInt.nodes.head?.bind fun
+    | .code ss => some ss
+    | _ => none) = some [.assign .int [] "ki" (.constInt (-9223372036854775808))] := rfl
 
 end VeriTile.Tests.TritonDistSignedIntegers

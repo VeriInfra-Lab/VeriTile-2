@@ -73,19 +73,46 @@ private partial def hasIndexOperand (facts : Facts) (e : Operand) : Bool :=
     hasIndexOperand facts a || hasIndexOperand facts b
   | _ => knownIndex facts e || (nameOf? e).any facts.uncertain.contains
 
+private def weakOffset (rhs : Operand) : Bool :=
+  match rhs with
+  | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term)) => Bool.true
+  | _ => Bool.false
+
 /-- Rebuild only subtraction nodes that would otherwise saturate as Nat. -/
 private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax := do
   if s.getKind == choiceKind then return s.setArgs (← s.getArgs.mapM (expression facts))
   if let `(tritonExpr| $lhs:tritonExpr - $rhs:tritonExpr) := s then
     let name := nameOf? lhs
     if name.any facts.uncertain.contains then
-      throwErrorAt lhs "TritonDist: control flow leaves the signed program-index type undetermined"
-    if knownIndex facts lhs then
+      throwErrorAt lhs "TritonDist: signed program-index type is undetermined after arithmetic or rebinding"
+    if knownIndex facts lhs && weakOffset rhs then
       let offset ← checkedOffset rhs facts
       return (← `(tritonExpr| tl.cast(tl.cast($lhs:tritonExpr, tl.int32) - $offset:tritonExpr, tl.int32))).raw
-    if hasIndexOperand facts lhs then
+    -- A compound RHS may already be a signed runtime expression (the pinned
+    -- swizzle helper has pid - group_id * nblocks_per_group). Preserve base
+    -- promotion here and inspect the resulting Op before the body is emitted.
+    if !knownIndex facts lhs && hasIndexOperand facts lhs then
       throwErrorAt lhs "TritonDist: compound program-index subtraction requires an explicit signed cast"
   return s.setArgs (← s.getArgs.mapM (expression facts))
+
+/-- Visit only containers that carry algorithm syntax. In particular, a Nat
+literal or a shape in the same statement need not be reduced or inspected. -/
+private partial def syntaxType (ty : Expr) : MetaM Bool := do
+  let ty ← whnf ty
+  if [``VeriTile.Triton.Stmt, ``VeriTile.Triton.Op, ``VeriTile.Triton.MemAccess,
+      ``VeriTile.Triton.MaskOpt].any ty.isAppOf then return Bool.true
+  if ty.isAppOf ``List || ty.isAppOf ``Option then return ← syntaxType ty.getAppArgs[0]!
+  return Bool.false
+
+/-- Inspect the projected algorithm statements, including masks, offsets and
+control bodies, after inference has chosen the actual subtraction dtype. -/
+partial def rejectNaturalSub (e : Expr) : TermElabM Unit := do
+  unless ← syntaxType (← inferType e) do return
+  let term ← whnf e
+  if term.isAppOf ``VeriTile.Triton.Op.sub &&
+      (← whnf term.getAppArgs[0]!).isConstOf ``VeriTile.Triton.TileDType.nat then
+    throwError "TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands"
+  for arg in term.getAppArgs do rejectNaturalSub arg
 
 private def negative (dst : Ident) (magnitude : Nat) : TermElabM Syntax := do
   let n : TSyntax `num := ⟨Syntax.mkNumLit (toString magnitude)⟩
@@ -125,7 +152,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
   if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
     let name := dst.getId.eraseMacroScopes
     let index := knownIndex facts rhs || (match rhs with
-      | `(tritonExpr| $lhs:tritonExpr - $_:tritonExpr) => knownIndex facts lhs
+      | `(tritonExpr| $lhs:tritonExpr - $offset:tritonExpr) => knownIndex facts lhs && weakOffset offset
       | _ => Bool.false)
     let uncertain := !index && hasIndexOperand facts rhs
     let next : Facts := ⟨(if index then [name] else []) ++ facts.indices.erase name,
@@ -133,10 +160,13 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
     return (s.setArg 2 rewritten, next)
+  if let `(tritonStmt| $dst:ident -= $_:tritonExpr) := s then
+    if (facts.indices ++ facts.uncertain).contains dst.getId.eraseMacroScopes then
+      throwErrorAt dst "TritonDist: program-index -= requires an explicit signed subtraction"
   if let `(tritonStmt| $dst:ident += $rhs:tritonExpr) := s then
     let name := dst.getId.eraseMacroScopes
     if facts.uncertain.contains name then
-      throwErrorAt dst "TritonDist: control flow leaves the signed program-index type undetermined"
+      throwErrorAt dst "TritonDist: signed program-index type is undetermined after arithmetic or rebinding"
     if facts.indices.contains name then
       let offset ← checkedOffset rhs facts
       let changed ← `(tritonStmt| $dst:ident = tl.cast(tl.cast($dst:ident, tl.int32) + $offset:tritonExpr, tl.int32))

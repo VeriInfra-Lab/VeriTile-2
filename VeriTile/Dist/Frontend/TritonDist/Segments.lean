@@ -1108,7 +1108,9 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
   let args := alg.getAppArgs
   let split ← IO.mkRef ({} : SplitState)
-  let (_, nodes) ← splitList nameRoot state.cuts split [] (← transform args[2]!)
+  let body ← transform args[2]!
+  SignedIntegers.rejectNaturalSub body
+  let (_, nodes) ← splitList nameRoot state.cuts split [] body
   let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()
