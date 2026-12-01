@@ -1,0 +1,107 @@
+import VeriTile.Dist.Frontend.TritonDist.TypedPointers
+import VeriTile.Meta.StatementAudit
+
+namespace VeriTile.Tests.TypedDistributedPointers
+open VeriTile VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def abi : CallSignature where
+  pointers := [("src", .fp32), ("dst", .fp16), ("flag", .i64)]
+  scalars := [("count", .integer)]
+
+private def loop (src dst flag : RegionName) : Body := with_triton_signature abi in triton {
+  for i in range(0, count, 1):
+      tok = dl.wait(flag, 1, "gpu", "acquire")
+      src = dl.consume_token(src, tok)
+      peer = dl.consume_token(dl.symm_at(dst, 1), tok)
+      x = tl.load(src + i)
+      tl.store(peer + i, x)
+}
+
+private def inside (b : Body) : List Node := b.nodes.flatMap fun n =>
+  match n with | .loop _ _ body => body | _ => []
+
+private def sites (nodes : List Node) := nodes.filterMap fun n =>
+  match n with | .site site => some site | _ => none
+
+private def storeDTypes (nodes : List Node) := nodes.flatMap fun n =>
+  match n with
+  | .code stmts => stmts.filterMap fun st =>
+      match st with | .store dt _ _ _ _ => some dt | _ => none
+  | _ => []
+
+/-- Both token links point to the actual wait and the peer lookup is still a distinct site. -/
+theorem tokenAndPeer : (sites (inside (loop "source" "dest" "signal"))).map
+    (fun s => (s.waitSource, s.dest.map (·.dtype))) =
+    [(none, some .nat), (some 0, some .ptr), (none, some .ptr), (some 0, some .ptr)] := by rfl
+
+/-- FP32 source data is stored through the FP16 destination, including the peer+token alias. -/
+theorem peerStoreDType : storeDTypes (inside (loop "source" "dest" "signal")) = [.fp16] := by rfl
+
+private def direct (dst : RegionName) : Body := with_triton_signature abi in triton {
+  tl.store(dl.symm_at(dst, 1), 1.25)
+}
+
+theorem directStoreDType : storeDTypes (direct "dest").nodes = [.fp16] := by rfl
+
+/-- error: distributed pointer alias changes its storage dtype -/
+#guard_msgs in
+example (src dst flag : RegionName) : Body := with_triton_signature abi in triton {
+  for i in range(0, count, 1):
+      t = dl.wait(flag, 1, "gpu", "acquire")
+      src = dl.consume_token(dst, t)
+}
+
+/-- error: distributed pointer alias changes its storage dtype -/
+#guard_msgs in
+example (src dst : RegionName) : Body := with_triton_signature abi in triton {
+  src = dl.symm_at(dst, 1)
+  tl.store(src, 2.0)
+}
+
+/-- The Annex A spelling retains W2's plain fence at both program points. -/
+private def fences : Body := with_triton_signature ({} : CallSignature) in triton {
+  __fence("acq_rel", "sys")
+  __fence("acq_rel", "sys")
+}
+
+theorem weakFence : (sites fences.nodes).map (fun s => match s.call with
+    | .extra .membar => Bool.true | _ => Bool.false) = [Bool.true, Bool.true] := by rfl
+
+theorem fenceProjectsPlain {α : Type} (ctx : LanguageExtra.Context α) :
+    LanguageExtra.Call.lower ctx .membar = some (.step [.fence .plain]) := rfl
+
+/-- error: __fence: expected the reviewed acq_rel, sys source spelling -/
+#guard_msgs in
+example : Body := with_triton_signature ({} : CallSignature) in triton { __fence("acquire", "sys") }
+
+private def stepTwice (src : RegionName) : Body :=
+    with_triton_signature ({pointers := [("src", .u64)]} : CallSignature) in triton {
+  for i in range(2):
+      src = dl.symm_at(src + 1, 1)
+  result = tl.load(src)
+}
+
+private def config : LaunchArgs :=
+  {agent := .cta ⟨0, [0]⟩, numRanks := 2, symmetric := fun _ => Bool.true,
+   waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true}
+
+private def distinctCells : BlockState :=
+  { (default : BlockState) with mem := fun region offset =>
+    ⟨TileDType.nat, if (ViewName.address config.agent region offset).space == .global 1
+      then 100 + offset else offset⟩ }
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+/-- A second loop iteration uses the peer pointer produced by the first. -/
+theorem peerOffsetReadback :
+    (((stepTwice "src").start.prepare config distinctCells).bind fun cut =>
+      (cut.evaluated.state.regs .nat [] "result").map (·.data PUnit.unit)) = some 102 := by rfl'
+
+#axiomsClean peerOffsetReadback
+#axiomsClean tokenAndPeer
+#axiomsClean peerStoreDType
+#axiomsClean directStoreDType
+#axiomsClean weakFence
+#axiomsClean fenceProjectsPlain
+end VeriTile.Tests.TypedDistributedPointers

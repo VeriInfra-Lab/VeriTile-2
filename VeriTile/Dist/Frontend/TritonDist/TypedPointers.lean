@@ -1,0 +1,200 @@
+import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonExt.Range
+import VeriTile.Triton.DSL.CallSignature
+
+/-! Fixed-storage call signatures for distributed pointer expressions. The type of a
+peer address or a wait-dependent address comes from its first operand. The original
+distributed call remains in the body that is elaborated into event sites. -/
+namespace VeriTile.Dist.Frontend.TritonDist.TypedPointers
+
+open Lean Elab Term Meta VeriTile.Triton VeriTile.Triton.DSL
+open scoped VeriTile.Dist.Frontend.TritonDist
+open private bindings dtypeValue scalarTypeValue listValues stringValue normalizeRawBody
+  withoutTerminalReturn rejectBodyMetadata rejectArgumentMutation staticNatBound specializeRanges checkTupleReads storeValues
+  from VeriTile.Triton.DSL.CallSignature
+open private lowerRange from VeriTile.Dist.Frontend.TritonExt.Range
+
+-- Only the typed Python-source parser activates this spelling. The closed
+-- low-level language_extra grammar retains its original set of primitives.
+scoped syntax (name := annexFence) (priority := high) lookahead(ident) &"__fence" "(" str "," str ")" : tritonStmt
+open scoped VeriTile.Dist.Frontend.TritonDist.TypedPointers
+
+private abbrev Aliases := List (Name × VeriTile.Triton.SourceDType)
+private abbrev Value := TSyntax `tritonExpr
+private abbrev Statement := TSyntax `tritonStmt
+
+private def operand? (raw : Syntax) : Option Value := do
+  guard (raw.isOfKind ``dlExpr)
+  match (⟨raw[0]⟩ : TSyntax `distributedCallExpr) with
+  | `(distributedCallExpr| dl.symm_at($p:tritonExpr, $_:tritonExpr))
+  | `(distributedCallExpr| dl.consume_token($p:tritonExpr, $_:tritonExpr)) => some p
+  | _ => none
+
+private partial def storage? (env : Aliases) (value : Value) : Option VeriTile.Triton.SourceDType :=
+  match value with
+  | `(tritonExpr| $x:ident) => env.lookup x.getId.eraseMacroScopes
+  | `(tritonExpr| ($p:tritonExpr)) | `(tritonExpr| $p:tritonExpr + $_:tritonExpr)
+  | `(tritonExpr| tl.advance($p:tritonExpr, ($_:tritonExpr,*))) => storage? env p
+  | `(tritonExpr| tl.make_block_ptr($_:ident=$p:tritonExpr,
+      $_:ident=($_:tritonExpr,*), $_:ident=($_:tritonExpr,*), $_:ident=($_:tritonExpr,*),
+      $_:ident=($_:tritonExpr,*), $_:ident=($_:num,*)))
+  | `(tritonExpr| tl.make_block_ptr($_:ident=$p:tritonExpr,
+      $_:ident=($_:tritonExpr,*), $_:ident=($_:tritonExpr,*), $_:ident=($_:tritonExpr,*),
+      $_:ident=($_:tritonExpr,*))) => storage? env p
+  | _ => (operand? value.raw).bind (storage? env)
+
+/-- A bare external region in value position otherwise defaults to a scalar.
+Give the first operand an explicit pointer form, preserving both the offset
+and the token operand. Arithmetic and previously computed peer views are kept. -/
+private partial def typeOperands (env : Aliases) (s : Syntax) : MacroM Syntax := do
+  let s := s.setArgs (← s.getArgs.mapM (typeOperands env))
+  if let `(tritonExpr| $p:tritonExpr + $n:num) := s then
+    if (storage? env p).isSome then
+      return (← `(tritonExpr| $p:tritonExpr + $(($n : Nat)))).raw
+  if s.isOfKind ``dlExpr then
+    if let `(distributedCallExpr| dl.symm_at($p:tritonExpr, $_:tritonExpr)) :=
+        (⟨s[0]⟩ : TSyntax `distributedCallExpr) then
+      unless (storage? env p).isSome do
+        Macro.throwErrorAt p "dl.symm_at: expected a pointer of known storage dtype"
+    if let `(distributedCallExpr| dl.consume_token($p:tritonExpr, $tok:tritonExpr)) :=
+        (⟨s[0]⟩ : TSyntax `distributedCallExpr) then
+      if let `(tritonExpr| $x:ident) := p then
+        if (storage? env p).isSome then
+          return (← `(tritonExpr| dl.consume_token($x:ident + $((0 : Nat)), $tok:tritonExpr))).raw
+  return s
+
+private def assigns (name : Name) (raw : Syntax) : Bool :=
+  (raw.find? (fun st => match (⟨st⟩ : Statement) with
+    | `(tritonStmt| $x:ident = $_:tritonExpr) => x.getId.eraseMacroScopes == name
+    | _ => Bool.false)).isSome
+
+private def storeValue (env : Aliases) (p value : Value) : MacroM Value := do
+  let some kind := storage? env p
+    | Macro.throwErrorAt p "cannot determine tl.store destination dtype from the call signature"
+  if kind == .boolean then return ← DSL.SourceDType.storeValue kind value
+  let some dt ← dtypeSyntaxOfName? (DSL.SourceDType.dtypeName kind)
+    | Macro.throwErrorAt p "unsupported implicit store dtype"
+  `(tritonExpr| tl.implicit_store_cast($value:tritonExpr, $dt:tritonDType))
+
+private partial def lower (env : Aliases) (stmts : List Statement) : MacroM (List Statement) := do
+  let s :: rest := stmts | return []
+  let mut next := env
+  let s ← match s with
+    | `(tritonStmt| __fence($order:str, $scope:str)) => do
+        unless order.getString == "acq_rel" && scope.getString == "sys" do
+          Macro.throwErrorAt s "__fence: expected the reviewed acq_rel, sys source spelling"
+        `(tritonStmt| membar(scope="sys"))
+    | `(tritonStmt| $x:ident = $rhs:tritonExpr) => do
+        let name := x.getId.eraseMacroScopes
+        let ty := storage? env rhs
+        if let some old := env.lookup name then
+          unless ty == some old do
+            Macro.throwErrorAt x "distributed pointer alias changes its storage dtype"
+        next := env.filter (fun entry => entry.1 != name)
+        if let some dt := ty then next := (name, dt) :: next
+        pure (⟨← typeOperands env s.raw⟩ : Statement)
+    | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr)) => do
+        let v ← storeValue env p v
+        pure ⟨← typeOperands env (← `(tritonStmt| tl.store($p, $v))).raw⟩
+    | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr, $k:tritonMemKwarg $[, $ks:tritonMemKwarg]*)) => do
+        let v ← storeValue env p v
+        pure ⟨← typeOperands env (← `(tritonStmt| tl.store($p, $v:tritonExpr, $k:tritonMemKwarg $[, $ks:tritonMemKwarg]*))).raw⟩
+    | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr, $mask:tritonExpr $[, $ks:tritonMemKwarg]*)) => do
+        let v ← storeValue env p v
+        pure ⟨← typeOperands env (← `(tritonStmt| tl.store($p, $v:tritonExpr, $mask:tritonExpr $[, $ks:tritonMemKwarg]*))).raw⟩
+    | `(tritonStmt| if $c:tritonExpr { $a:tritonStmt* } else { $b:tritonStmt* }) => do
+        let a := (← lower env a.toList).toArray
+        let b := (← lower env b.toList).toArray
+        `(tritonStmt| if $c { $a* } else { $b* })
+    | `(tritonStmt| if $c:tritonExpr { $a:tritonStmt* }) => do
+        let a := (← lower env a.toList).toArray
+        `(tritonStmt| if $c { $a* })
+    | `(tritonStmt| for $i:ident in range($stop:tritonExpr) { $a:tritonStmt* }) => do
+        let a := (← lower env a.toList).toArray
+        `(tritonStmt| for $i in range($stop) { $a* })
+    | `(tritonStmt| for $i:ident in range($start:tritonExpr, $stop:tritonExpr, $step:tritonExpr) { $a:tritonStmt* }) => do
+        let a := (← lower env a.toList).toArray
+        `(tritonStmt| for $i in range($start, $stop, $step) { $a* })
+    | _ => do
+        unless (storeValues s.raw).isEmpty do Macro.throwErrorAt s "unsupported store control flow"
+        pure ⟨← typeOperands env s.raw⟩
+  return s :: (← lower next rest)
+
+/-- The Python compiler evaluates a sum of immutable Nat constexprs (or a
+constexpr and an integer literal) before the enclosing runtime operation. -/
+private partial def foldNatSums (ids : List Name) (raw : Syntax) : TermElabM Syntax := do
+  let next := raw.setArgs (← raw.getArgs.mapM (foldNatSums ids))
+  if let `(tritonExpr| $a:tritonExpr + $b:tritonExpr) := next then
+    if (raw.find? (fun s => s.isIdent && ids.contains s.getId.eraseMacroScopes)).isSome then
+      if let some x ← staticNatBound ids [] a then
+        if let some y ← staticNatBound ids [] b then
+          return (← `(tritonExpr| $(($x:term + $y:term : Nat)))).raw
+  return next
+
+@[term_elab VeriTile.Triton.DSL.CallSignature.withSignature]
+def elaborate : TermElab := fun stx expected => do
+  let some goal := expected | throwUnsupportedSyntax
+  unless (← whnf goal).isConstOf ``Body do throwUnsupportedSyntax
+  let raw := stx.getArgs.back!
+  let .ok source := RawSourceText.normalize raw.getAtomVal | throwUnsupportedSyntax
+  let parserEnv := Parser.parserExtension.activateScoped (← getEnv) `VeriTile.Dist.Frontend.TritonDist.TypedPointers
+  let .ok parsed := Parser.runParserCategory parserEnv `term ("triton {\n" ++ source ++ "\n}")
+    | throwUnsupportedSyntax
+  unless (parsed.find? (fun s => (operand? s).isSome || s.isOfKind ``annexFence)).isSome do throwUnsupportedSyntax
+  let parsed ← liftMacroM (lowerRange parsed)
+  let `(triton { $stmts:tritonStmt* }) := parsed | throwUnsupportedSyntax
+  let sig ← instantiateMVars (← elabTermEnsuringType stx[1] (mkConst ``Triton.CallSignature))
+  for fld in [``Triton.CallSignature.floatingPointers, ``Triton.CallSignature.sourceConstants,
+      ``Triton.CallSignature.unaryImports, ``Triton.CallSignature.readPorts, ``Triton.CallSignature.writePorts] do
+    unless (← listValues (← mkAppM fld #[sig])).isEmpty do throwUnsupportedSyntax
+  let ptrs ← bindings dtypeValue (← mkAppM ``Triton.CallSignature.pointers #[sig])
+  let scalars ← bindings scalarTypeValue (← mkAppM ``Triton.CallSignature.scalars #[sig])
+  let constants ← (← listValues (← mkAppM ``Triton.CallSignature.constexpr #[sig])).mapM stringValue
+  let names := ptrs.map Prod.fst ++ scalars.map Prod.fst ++ constants
+  unless names.eraseDups.length == names.length do throwError "duplicate name in call signature"
+  let stmts := withoutTerminalReturn stmts
+  for stmt in stmts do rejectBodyMetadata stmt.raw
+  let env ← getEnv
+  let ids := constants.map Name.mkSimple
+  for stmt in stmts do rejectArgumentMutation ids stmt.raw
+  let stmts ← stmts.mapM fun s => do return (⟨← foldNatSums ids s.raw⟩ : Statement)
+  let (consts, stmts) ← liftMacroM <| RawBodyConstants.prepare ids [] stmts.toList
+  let stmts ← liftMacroM <| stmts.mapM fun s => do
+    let raw ← normalizeRawBody env (← PositionalBlockPointer.normalize (← RawBodyControl.normalize s.raw))
+    checkTupleReads raw
+    return (⟨← PythonConstants.lower raw⟩ : Statement)
+  let (reads, writes) := Metadata.blockRegions stmts
+  for region in reads ++ writes do
+    let `(term| $id:ident) := region | throwErrorAt region "call signature requires named pointer parameters"
+    unless (ptrs.map Prod.fst).contains id.getId.eraseMacroScopes.toString do
+      throwErrorAt region "pointer parameter {id} is missing from the call signature"
+  let term ← liftMacroM do
+    let mut declarations := #[← `(tritonStmt| tl.call_signature)]
+    for (name, kind) in ptrs do
+      let id := mkIdent (Name.mkSimple name)
+      let some dtype ← dtypeSyntaxOfName? (DSL.SourceDType.dtypeName kind)
+        | Macro.throwError "unsupported pointer dtype"
+      declarations := declarations.push (← `(tritonStmt| tl.region $id = $dtype:tritonDType))
+    for (name, kind) in scalars do
+      let id := mkIdent (Name.mkSimple name)
+      let dtName ← match kind with
+        | .fp32 => pure `tl.float32 | .fp64 => pure `tl.float64
+        | .integer | .i64 => pure `tl.int64
+        | .i32 => Macro.throwError "int32 runtime arguments require an explicit call_args binding"
+      let some dtype ← dtypeSyntaxOfName? dtName | Macro.throwError "unsupported scalar dtype"
+      declarations := declarations.push (← `(tritonStmt| tl.param $id : $dtype:tritonDType))
+    -- An incoming pointer that is also a loop-carried local needs its original
+    -- value even on the first iteration or on a path that skips the assignment.
+    for (name, _) in ptrs do
+      let id := mkIdent (Name.mkSimple name)
+      if stmts.any (fun s => assigns id.getId s.raw) then
+        declarations := declarations.push (← `(tritonStmt| $id:ident = $id:ident + $((0 : Nat))))
+    let body ← lower (ptrs.map fun (n,k) => (Name.mkSimple n,k)) stmts
+    let body ← RawBodyNestedLoads.lower body
+    let all := declarations ++ body.toArray
+    `(triton { $all* })
+  let term ← liftMacroM <| consts.reverse.foldlM (init:=term) fun body (name, value) =>
+    `(let $name:ident : Nat := $value:term; $body:term)
+  elabTerm (← specializeRanges ids [] term.raw) expected
+
+end VeriTile.Dist.Frontend.TritonDist.TypedPointers
