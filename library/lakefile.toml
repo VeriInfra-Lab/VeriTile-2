@@ -493,6 +493,7 @@ globs = [
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
+  "tests.lean.equiv.WrongSoftmax",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -519,6 +520,10 @@ globs = [
   "tests.lean.dist.SourceHelpers",
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
+  "tests.lean.dist.MoeCdiv",
+  "tests.lean.dist.MoeDType",
+  "tests.lean.dist.MoeReturn",
+  "bench.dist.moe.ControlKernels",
   "tests.lean.dist.PointerCasts",
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
@@ -526,6 +531,7 @@ globs = [
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
+  "tests.lean.dist.TypedDistributedPointers",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
@@ -605,6 +611,7 @@ globs = [
   "tests.lean.InterpBridgeCensus",
   "tests.lean.dist.P2PTransferViews",
   "tests.lean.dist.P2PPutViews",
+  "tests.lean.dist.MulticastWordView",
   "tests.lean.TileLangSyntax",
   "tests.lean.TileLangManualAcceptance",
   "tests.lean.TileLangPinnedRoots",
@@ -660,6 +667,10 @@ globs = ["bench.dist.tutorials.T08.+"]
 [[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
+
+[[lean_lib]]
+name = "NanoGPTCausalForward"
+globs = ["bench.nanogpt.attention.+"]
 
 [[lean_lib]]
 name = "NanoGPTAdamW"

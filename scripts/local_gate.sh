@@ -30,6 +30,7 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 scripts/census/check_pointer_roots.py --tables"
           "python3 -B -m unittest discover -s site/scripts -p test_record_home_demo.py"
           "python3 scripts/transcribe_tilelang_roots.py --check"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
@@ -85,6 +86,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpSymbolic"
              "lake env lean tests/lean/InterpSymbolic.lean"
              "lake build tests.lean.InterpArraySmoke"
+             "lake build tests.lean.dist.MulticastWordView"
              "lake build tests.lean.dist.P2PPutViews"
              "lake env lean tests/lean/dist/P2PPutViews.lean"
              "lake build tests.lean.dist.TritonExtParsing"
@@ -112,6 +114,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.SourceHelpers"
              "lake build tests.lean.dist.ProcedureHelpers"
              "lake build tests.lean.dist.ElementHelper"
+             "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
+             "python3 scripts/check_moe_control_sources.py"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.P2PTransferViews"
              "lake env lean tests/lean/dist/P2PTransferViews.lean"
@@ -121,6 +125,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistLanguageExtra"
              "lake build tests.lean.dist.AtomicUpdateBoundary"
              "lake build tests.lean.dist.TritonDistFrontend"
+             "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.TritonDistRegions"
@@ -172,6 +177,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
+             "lake build tests.lean.equiv.WrongSoftmax"
+             "lake env lean tests/lean/equiv/WrongSoftmax.lean"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
@@ -222,6 +229,8 @@ if [ "$lean" = 1 ]; then
              "bash bench/nanogpt/layernorm/triton/check.sh")
   commands+=("lake build NanoGPTAdamW"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
+  commands+=("lake build NanoGPTCausalForward"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check")
   commands+=("lake build NanoGPTGELU"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"

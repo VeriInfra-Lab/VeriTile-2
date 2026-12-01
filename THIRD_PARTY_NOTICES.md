@@ -38,6 +38,8 @@ The holder-neutral [MIT text](licenses/MIT.txt) follows [SPDX v3.26.0](https://g
 | File identifiers | Pinned source files |
 | --- | --- |
 | `bench/dist/tutorials/T02/02-intra-node-allgather.py`, `bench/dist/tutorials/T02/02-intra-node-allgather-fixed.py`, `bench/dist/tutorials/T02/Kernels.lean` | [02-intra-node-allgather.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/02-intra-node-allgather.py) |
+| `bench/dist/moe/ControlKernels.lean` | [moe_reduce_rs.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_rs.py) · [allgather_group_gemm.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py) |
+| `tests/lean/dist/MoeCdiv.lean` | [moe_reduce_rs.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_rs.py) |
 | `VeriTile/Dist/Frontend/TritonExt/SourceHelpers.lean` | [allgather_group_gemm.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py) · [moe_reduce_ar.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_ar.py) · [moe_reduce_rs.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_rs.py) · [04-deepseek-infer-all2all.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/04-deepseek-infer-all2all.py) · [common_ops.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py) · [all_to_all_single_2d.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py) |
 | `VeriTile/Dist/Frontend/TritonExt/SignedSum.lean` | [all_to_all_single_2d.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py) |
 | `tests/lean/dist/SourceHelpers.lean` | [allgather_group_gemm.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py) · [moe_reduce_ar.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_ar.py) · [moe_reduce_rs.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/moe_reduce_rs.py) · [04-deepseek-infer-all2all.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/04-deepseek-infer-all2all.py) · [common_ops.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py) · [ep_all2all_fused.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/ep_all2all_fused.py) · [low_latency_all_to_all_v2.py](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/low_latency_all_to_all_v2.py) |
@@ -262,6 +264,16 @@ The redistributed FP4 snapshot comes from the [Apache-2.0 TritonBench corpus](ht
 | File identifiers | Pinned source files |
 | --- | --- |
 | `experiments/floating_point/value_validation/fp4_unscaled/reference/original.py`, `experiments/floating_point/value_validation/fp4_unscaled/reference/original_jit.py` | [fp4_to_bf16.py](https://github.com/thunlp/TritonBench/blob/603e28a5050e8c268f6883a69709d477a272d49a/data/TritonBench_G_v1/fp4_to_bf16.py) · [custom_cast.py](https://github.com/pytorch/ao/blob/52b6f4d9f9e8dbd5c2e96582f0b39354bfc823b6/torchao/prototype/mx_formats/custom_cast.py) |
+
+## VeriTile FA-1 forward
+
+The project-authored FP32 Triton port and its Lean quotation derive from the existing FA-1 forward. Its source is distributed under the [project MIT license](LICENSE), Copyright (c) 2026 Zenan Li.
+
+### Sources under `MIT`
+
+| File identifiers | Pinned source files |
+| --- | --- |
+| `bench/nanogpt/attention/triton/Forward/kernels.py`, `bench/nanogpt/attention/triton/Forward/Kernels.lean` | [FA-1 strided causal boundary kernel](https://github.com/VeriInfra-Lab/VeriTile-2/blob/d211322c0963df6b23bf000550fb2447aedacf65/VeriTile/Examples/FlashAttention1/Common/Kernels.lean#L433-L498) |
 
 ## Historical kernel fixtures and derived code
 
