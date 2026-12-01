@@ -121,6 +121,8 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/dist/P2PTransferViews.lean"
              "lake build tests.lean.dist.UnguardedShared"
              "lake build tests.lean.dist.Location"
+             "lake build bench.dist.tutorials.T01.Kernels"
+             "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
              "lake build tests.lean.dist.AtomicUpdateBoundary"

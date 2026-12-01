@@ -52,6 +52,7 @@ def check_links(root, documents):
 # Mixed directories select only the files actually derived from outside code.
 DERIVED_SOURCES = {
     'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
     'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
@@ -125,7 +126,9 @@ def attribution_records(notices, errors):
 
 def check_source_header(source, path, record):
     section, licence, sites = record
-    if path.parent == FROZEN_FP4 or path.suffix in {'.txt', '.json', '.cu'}:
+    if (path.parent == FROZEN_FP4
+            or (path.parent == Path('bench/dist/tutorials/T01') and path.suffix == '.py')
+            or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
         if not source.is_file():
             return [f'{path}: missing attribution sidecar']
