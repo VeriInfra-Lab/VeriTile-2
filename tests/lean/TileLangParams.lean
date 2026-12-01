@@ -359,4 +359,60 @@ private def rootSigns (p : Program) : Bool :=
 #guard ((PinnedRoots.programs.zip (List.range 9)).filter (·.1.accepted)).map (·.2 + 1) == [1, 2, 3, 4, 5, 8, 9]
 #guard (PinnedRoots.programs.filter (·.accepted)).map rootSigns == List.replicate 7 true
 
+-- Prelude assignments reading an undefined local name fail closed (#823).
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    X: T.Tensor([4], T.float32);
+    n = n + 1;
+    with T.Kernel(1) as b: {X[b] = n}; return X }
+}) [] == some "prelude assignment to n reads undefined name n"
+#guard bindError? (tilelang {
+  def factory(w): {
+    n = n + 1;
+    @T.prim_func def run(X: T.Tensor([4], T.float32)): {with T.Kernel(1) as b: {X[b] = n}};
+    return run }
+}) [(`w, i 4)] == some "prelude assignment to n reads undefined name n"
+#guard bindError? (tilelang {
+  def factory(w): {
+    @T.prim_func def run(X: T.Tensor([4], T.float32)): {
+      n = n + 1;
+      with T.Kernel(1) as b: {X[b] = n}};
+    return run }
+}) [(`w, i 4)] == some "prelude assignment to n reads undefined name n"
+#guard bindError? (tilelang {
+  @tilelang.jit def f(X): {
+    X: T.Tensor([4], T.float32);
+    k = u + 1;
+    with T.Kernel(1) as b: {X[b] = k}; return X }
+}) [] == some "prelude assignment to k reads undefined name u"
+-- A `@T.macro` name is not in the static `prim_func` prelude scope (#823 review).
+#guard bindError? (tilelang {
+  def factory(w): {
+    @T.macro def helper(A): {T.clear(A)};
+    @T.prim_func def run(X: T.Tensor([4], T.float32)): {
+      n = helper + 1;
+      with T.Kernel(1) as b: {helper(X)}};
+    return run }
+}) [(`w, i 4)] == some "prelude assignment to n reads undefined name helper"
+-- Sequential update of a defined prelude variable, an outer parameter, a tensor
+-- parameter alias, or a parameter bound to a symbolic name still binds (#823).
+#guard ((tilelang {
+  @tilelang.jit def f(X): {
+    X: T.Tensor([4], T.float32);
+    n = 1; n = n + 1;
+    with T.Kernel(1) as b: {X[b] = n}; return X }
+}).bind []).toBool
+#guard ((tilelang {
+  @tilelang.jit def f(X, n): {
+    X: T.Tensor([4], T.float32);
+    n = n + 1;
+    with T.Kernel(1) as b: {X[b] = n}; return X }
+}).bind [(`n, i 4)]).toBool
+#guard ((tilelang {
+  @tilelang.jit def f(X, Y, w): {
+    X: T.Tensor([4], T.float32); Y: T.Tensor([4], T.float32);
+    k = X; m = w + 1;
+    with T.Kernel(m) as b: {T.copy(k, Y)}; return Y }
+}).bind [(`w, v `free_sym)]).toBool
+
 end TileLangParamsTests

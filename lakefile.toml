@@ -520,6 +520,7 @@ globs = [
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
+  "tests.lean.equiv.SegmentCongruence",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.dist.AtomicSetRuns",
@@ -557,6 +558,7 @@ globs = [
   "tests.lean.dist.TritonDistFrontend",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
+  "tests.lean.dist.TritonDistRegions",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
@@ -671,6 +673,10 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "NanoGPTLayerNorm"
 globs = ["bench.nanogpt.layernorm.+"]
+
+[[lean_lib]]
+name = "NanoGPTAdamW"
+globs = ["bench.nanogpt.adamw.+"]
 
 [[lean_lib]]
 name = "NanoGPTGELU"
