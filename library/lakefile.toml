@@ -564,6 +564,7 @@ globs = [
   "tests.lean.dist.Judgment",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
+  "tests.lean.dist.ScopeCheckTutorial01",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
   "tests.lean.dist.Tutorial05Stream",
