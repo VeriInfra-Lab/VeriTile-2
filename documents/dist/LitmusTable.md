@@ -888,8 +888,8 @@ event of the whole block (decision D4, E-NV16).
   than the documentation here. The same holds for every "transfer, `fence`,
   signal, read" idiom under that premise; F2 lists the fence callers of the
   pinned sources and records `ep_all2all_fused.py` lines 129–143 as a finding
-  (reported retired by the user; still called at lines 918 and 955 at the
-  pin).
+  (reported retired by the user; at the pin 955 calls the 129–143 function;
+  918 calls the two-stage variant (240–255)).
 
 #### LIT-c04. Non-blocking put and signal without `quiet`
 

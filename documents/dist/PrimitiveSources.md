@@ -2019,8 +2019,9 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      puts (F1) would not order them either. The two-stage variant (240–255)
      fences per warp and signals with a release store. The user reports this
      code as retired (2026-12-01), so it is recorded as a finding for upstream
-     and not proved; at the pin it is still called at lines 918 and 955 of
-     `mega_kernel_dispatch_token_moe_grouped_gemm`, and
+     and not proved; at the pin, in `mega_kernel_dispatch_token_moe_grouped_gemm`,
+     955 calls the 129–143 function; 918 calls the two-stage variant
+     (240–255); and
      `layers/nvidia/ep_a2a_fused_layer.py` imports the module.
    - **Route.** A delivery-order edge for fenced blocking puts (F1) is the
      route if a target needs it; it would revise the `shmem.fence` row of
