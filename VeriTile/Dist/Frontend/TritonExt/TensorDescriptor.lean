@@ -14,13 +14,13 @@ source input preconditions are documented above and are not encoded in the term:
 
 Activate this adapter with `open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor`.
 The unused free descriptor functions and `tl.tensor_descriptor` remain unsupported.
-Issue #79 owns `dl.consume_token`. Descriptor rebinding through this primitive remains
-rejected, so this adapter alone does not elaborate the complete tutorial-07 kernel.
+A wait token can guard the same descriptor. The distributed frontend checks the wait binding.
 Source procedures inherit their prohibition on Lean expressions, so conditional block dimensions are
 accepted through the ordinary/signature entrypoints, not stored procedures (#449).
 -/
 import VeriTile.Dist.Frontend.TritonExt.SourceHelperSyntax
-import VeriTile.Triton.DSL.PythonFullConstructors
+import VeriTile.Triton.DSL.PythonTensorTuples
+import VeriTile.Dist.Frontend.TritonDist.Syntax
 
 namespace VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 open Lean Elab Term
@@ -47,12 +47,20 @@ private partial def ranks (raw : Syntax) : MacroM (List (Name × Nat)) := do
   for child in raw.getArgs do found := found ++ (← ranks child)
   return found
 
+open VeriTile.Dist.Frontend.TritonDist in
+private def consumesSame (name : Ident) (value : TSyntax `tritonExpr) : Bool := Id.run do
+  if value.raw.isOfKind ``dlExpr then
+    if let `(distributedCallExpr| dl.consume_token($input:tritonExpr, $_:tritonExpr)) := value.raw[0] then
+      if let `(tritonExpr| $source:ident) := input then
+        return source.getId.eraseMacroScopes == name.getId.eraseMacroScopes
+  return Bool.false
+
 private partial def checkBindings (known : List (Name × Nat)) (raw : Syntax) : MacroM Unit := do
   let isDescriptor (name : Ident) := known.any (·.1 == name.getId.eraseMacroScopes)
   match (⟨raw⟩ : TSyntax `tritonStmt) with
   | `(tritonStmt| $name:ident = $value:tritonExpr)
   | `(tritonStmt| $name:ident := $value:tritonExpr) =>
-    if isDescriptor name && !value.raw.isOfKind ``makeDescriptor then
+    if isDescriptor name && !value.raw.isOfKind ``makeDescriptor && !consumesSame name value then
       Macro.throwErrorAt name "tensor descriptor: descriptor names cannot be rebound to other values"
   | _ => pure ()
   let args := raw.getArgs
@@ -83,6 +91,7 @@ private def blockDim (raw : TSyntax `descriptorBlockDim) : MacroM (TSyntax `trit
 
 private partial def rewrite (known : List (Name × Nat)) (raw : Syntax) : MacroM Syntax := do
   let raw := raw.setArgs (← raw.getArgs.mapM (rewrite known))
+  if let some permuted ← PythonTensorTuples.permutation? raw then return permuted
   match (⟨raw⟩ : TSyntax `tritonExpr) with
   | `(tritonExpr| tl.make_tensor_descriptor($base:tritonExpr,
       $shapeKw:ident=[$shape:tritonExpr,*], $stridesKw:ident=[$strides:tritonExpr,*], $blockKw:ident=[$block:descriptorBlockDim,*])) =>

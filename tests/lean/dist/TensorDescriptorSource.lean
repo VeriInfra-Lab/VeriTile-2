@@ -9,6 +9,7 @@ Read 2026-11-13. Constructors, a/b loads and c stores are verbatim; host dimensi
 and synthetic c loads supply intermediate values outside the distributed kernel.
 -/
 import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+import VeriTile.Dist.Frontend.TritonDist.Segments
 
 -- Importing the adapter must not activate its descriptor or identifier-led rules.
 open Lean Elab Command in
@@ -342,5 +343,65 @@ example (x : RegionName) : ComputeKernel := with_triton_signature ({} : CallSign
   a_desc = tl.make_tensor_descriptor(x, shape=[8,8], strides=[8,1], block_shape=[2,4])
   a_desc = dl.consume_token(a_desc, token)
 }
+
+section Distributed
+open VeriTile.Dist.Frontend.TritonDist
+
+private def ports : CallSignature := {pointers := [("x", .fp16), ("ready", .i64)]}
+
+/-- K17's original token guards the descriptor subsequently used for the load. -/
+def tokenDescriptor (x ready : RegionName) : Body := with_triton_signature ports in triton {
+  d = tl.make_tensor_descriptor(x, shape=[8,8], strides=[8,1], block_shape=[2,4])
+  token = dl.wait(ready, 1, "gpu", "acquire", waitValue=1)
+  d = dl.consume_token(d, token)
+  v = d.load([0,0])
+}
+
+example (x ready : RegionName) :
+    ((tokenDescriptor x ready).nodes.filterMap fun
+       | .site s => some s.waitSource
+       | _ => none) = [none, some 0] := rfl
+
+/-- error: dl.consume_token: expected a token bound by an earlier dl.wait in this agent -/
+#guard_msgs in
+example (x ready : RegionName) : Body := with_triton_signature ports in triton {
+  d = tl.make_tensor_descriptor(x, shape=[8,8], strides=[8,1], block_shape=[2,4])
+  d = dl.consume_token(d, missing)
+}
+
+/-- error: tensor descriptor: descriptor names cannot be rebound to other values -/
+#guard_msgs in
+example (x ready : RegionName) : Body := with_triton_signature ports in triton {
+  d = tl.make_tensor_descriptor(x, shape=[8,8], strides=[8,1], block_shape=[2,4])
+  token = dl.wait(ready, 1, "gpu", "acquire", waitValue=1)
+  d = dl.consume_token(x, token)
+}
+
+/-- error: tensor descriptor: shape, strides and block_shape must have the same rank (2–5) -/
+#guard_msgs in
+example (x ready : RegionName) : Body := with_triton_signature ports in triton {
+  d = tl.make_tensor_descriptor(x, shape=[8,8], strides=[1], block_shape=[2,4])
+  token = dl.wait(ready, 1, "gpu", "acquire", waitValue=1)
+}
+
+private def epilogueTuple : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
+  acc = tl.zeros([2,2,3], dtype=tl.float32)
+  acc = tl.permute(acc, (0,2,1))
+}
+
+private def epilogueList : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
+  acc = tl.zeros([2,2,3], dtype=tl.float32)
+  acc = tl.permute(acc, [0,2,1])
+}
+
+example : epilogueTuple = epilogueList := rfl
+
+/-- error: tl.permute: axes must be a permutation of 0..2 -/
+#guard_msgs in
+example : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
+  acc = tl.zeros([2,2,3], dtype=tl.float32)
+  acc = tl.permute(acc, (0,2,2))
+}
+end Distributed
 
 end VeriTile.Tests.Dist.TensorDescriptorSource

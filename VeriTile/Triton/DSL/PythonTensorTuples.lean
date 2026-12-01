@@ -3,13 +3,14 @@ import VeriTile.Triton.DSL.IntegralBooleanOperands
 import VeriTile.Triton.DSL.IntegralAssignments
 import VeriTile.Triton.DSL.WeakIntegerConstants
 
-/-! Python reshape shape tuples and the two-result `tl.split` statement.
+/-! Python reshape and permutation tuples and the two-result `tl.split` statement.
 The operand is evaluated once before either tuple destination is overwritten.
 Only the existing reshape/split operations are emitted. -/
 namespace VeriTile.Triton.DSL.PythonTensorTuples
 open Lean Elab Term Meta
 
 syntax "tl.reshape(" tritonExpr ", " "(" tritonExpr,* ")" ")" : tritonExpr
+syntax "tl.permute(" tritonExpr ", " "(" num,+ ")" ")" : tritonExpr
 syntax (name := splitTuple) ident ", " ident " = " "tl.split(" tritonExpr ")" : tritonStmt
 
 private partial def first (raw : Syntax) : Syntax :=
@@ -17,8 +18,15 @@ private partial def first (raw : Syntax) : Syntax :=
 private partial def ids (raw : Syntax) : List Name :=
   if raw.isIdent then [raw.getId.eraseMacroScopes] else raw.getArgs.toList.flatMap ids
 
+/-- Python tuples use the same rank and axis checks as the base list spelling. -/
+def permutation? (raw : Syntax) : MacroM (Option Syntax) := do
+  if let `(tritonExpr| tl.permute($value:tritonExpr, ($axes:num,*))) := raw then
+    return some (← `(tritonExpr| tl.permute($value:tritonExpr, [$axes,*]))).raw
+  return none
+
 private partial def shapes (raw : Syntax) : MacroM Syntax := do
   let raw:=raw.setArgs (← raw.getArgs.mapM shapes)
+  if let some permuted ← permutation? raw then return permuted
   if let `(tritonExpr| tl.reshape($value:tritonExpr, ($dims:tritonExpr,*))):=raw then
     return (← `(tritonExpr| tl.reshape($value:tritonExpr, [$dims,*]))).raw
   return raw
