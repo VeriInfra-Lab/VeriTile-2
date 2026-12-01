@@ -34,7 +34,10 @@ Contents, in file order:
   (`phaseLock_hole`, the reviewer's). Before #55 it was also `DetRaceFree`
   (`phaseLock_detRaceFree`, `phaseLock_c3_fails`). Under #55 R1 a phase counter
   gives no reads-from edge, so `phaseLock_not_drf` shows it is not `DRF`; this
-  witness no longer refutes C3.
+  witness no longer refutes the C3 variant with the `ReadsFromDetermined`
+  premise. The C3 candidate itself stays refuted by
+  `FetchAddObservation.fetchAdd_c3_fails`, `not_c3_candidate` and
+  `fetchAdd_c3_fails_concrete`, which still hold.
 - `SoundLaunch` is proved for every launch here: (1) by FetchAddObservation,
   the others by the generic `line_sound` (`k11_sound`, `barrier_sound`,
   `lock_sound`, `t01_sound`, `phaseLock_sound`). `DetRaceFree` is proved only
@@ -118,7 +121,7 @@ theorem sync_link {k m : Nat} {a b : Agent} {ea eb : Event} {da db : AccessValue
   refine ⟨_, _, hk, hm, lt, Or.inr ⟨(a, ea), (b, eb), .word q, .atomic s .release, rfl, rfl, relOf,
     ⟨lt, fun k' x lo hi hx => ?_, by simp [Counter.IsBarrier]⟩, ⟨.word q, .atomic s .release, .atomic s' .acquire, relOf, acqOf,
       rfl, rfl, cov, cov'⟩⟩⟩
-  show ∀ kd md, x.access q kd md → kd.writes = true → kd = .update ∧ md ≠ .plain
+  show ∀ kd md, x.access q kd md → kd.writes = true → kd = .update ∧ ∃ s o, md = .atomic s o
   exact fun kd md acc => absurd acc (quiet k' x lo hi hx kd md)
 
 theorem seg_no_access (a : Agent) (p : Addr) (k : AccessKind) (m : Mode) :
@@ -3898,8 +3901,10 @@ theorem ph_hb_program (w : CellWrites) (σ₀ : DistState) {sched : Schedule} {f
 
 /-- #55 R1 removes the edge B1's witness relied on: the two critical sections of
 the phase lock are no longer ordered, so this launch is not `DRF`, hence not
-`DetRaceFree`, and no longer refutes the C3 candidate with premise (a). Whether
-another witness does is not decided here. Before #55 a reads-from edge
+`DetRaceFree`, and no longer refutes the C3 variant with the
+`ReadsFromDetermined` premise (premise (a)). Whether another witness does is not
+decided here. The C3 candidate without that premise stays refuted by
+`FetchAddObservation.fetchAdd_c3_fails`. Before #55 a reads-from edge
 on the phase counter ordered them (`phaseLock_detRaceFree`, removed). -/
 theorem phaseLock_not_drf (w : CellWrites) (σ₀ : DistState) :
     ¬ DRF (lineLaunch phScript w) σ₀ := by

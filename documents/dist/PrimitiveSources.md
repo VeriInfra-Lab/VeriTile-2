@@ -1896,16 +1896,28 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
    exclude it by its kind (`Counter.IsBarrier`), so a waiter whose threshold is
    an earlier round gets no edge from a later round's arrivals, and a phase or
    rendezvous counter without a roster has no edge at all. D8 and M2 promise
-   the order of one round only.
+   the order of one round only. `JudgmentVariants` states its completion
+   example for every non-barrier counter (`¬ c.IsBarrier`) rather than for word
+   counters only (user decision Q3 (a), 2026-12-01).
 2. **D4. Widened counting edge.** A satisfied `ge`, `eq` or `gt` wait counts
    every release add after the counter's last non-add write: only the
    occurrences between the release and the wait must be add-only. `ne`, `le`
-   and `lt` waits are not counted. Under D5 (item 3) this changes no `HB`,
-   `DataRace` or `DRF` fact: every counting edge is also a reads-from edge with
-   `SyncEdge` at the same positions (`HBRound.onlyAdds_extends`,
-   `HBRound.counting_sub_readsFrom`), so the `CountingEdge` disjunct of
-   `DirectHB` adds nothing. It stays, so that `DirectHB` and the signed
-   `CountingEdge.hb` keep their form.
+   and `lt` waits are not counted.
+   - **On counters written only by CUDA atomics** this changes no `HB`,
+     `DataRace` or `DRF` fact: every counting edge is also a reads-from edge
+     with `SyncEdge` at the same positions (`HBRound.onlyAdds_extends`,
+     `HBRound.counting_sub_readsFrom`, both stated for histories without
+     shmem-mode counter writes). There the narrowing to `ge`, `eq` and `gt` at
+     the `HB` level is withdrawn (user decision Q2 (a), 2026-12-01): any
+     acquire wait synchronizes with the head of the release sequence
+     (`CountingNegatives.releaseSequence_hb`).
+   - **On counters with shmem-mode adds** (NVSHMEM signals, delivery counts)
+     the release sequence ends at the first shmem add (item 3), so the counting
+     edge is the only multi-producer edge and its restriction to `ge`, `eq` and
+     `gt` acts at the `HB` level (`HBRound.shmem_outside_readsFrom`,
+     `HBRound.shmem_nonGe_no_hb`).
+   - The `CountingEdge` disjunct stays, so that `DirectHB` and the signed
+     `CountingEdge.hb` keep their form.
 3. **D5. Release sequences.** The reading of the CUDA C++ memory model (CU-MM),
    whose atomics have the semantics of `cuda::std::atomic` (E-CU4), includes the
    C++20 release sequence as defined after P0982R1. Paraphrase (no evidence
@@ -1915,23 +1927,27 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
    atomic read-modify-write operations; an acquire that reads a value written
    in it synchronizes with A. In the model the modification order of a
    counter is the order of its writes in the history (`ReadsFrom`):
-   - an atomic read-modify-write is an `update` access of a word in a non-plain
-     mode, or a non-plain `add` to a counter (a bump or the completion signal
-     of a transfer, including the shmem-mode signal adds of NVSHMEM);
-   - a store, a `set`, a plain access or a plain `add` ends the sequence, on a
-     word and on a delivery counter alike (`HBRound.store_ends`,
-     `plain_rmw_ends`, `delivered_set_ends`);
+   - a member is a CUDA atomic read-modify-write: an `update` access of a word
+     in a CUDA atomic mode (`.atomic`), or a CUDA atomic `add` to a counter (a
+     bump or the completion signal of a transfer);
+   - a store, a `set`, a plain access, a plain `add` and every shmem-mode
+     write end the sequence, on a word and on a delivery counter alike
+     (`HBRound.store_ends`, `plain_rmw_ends`, `delivered_set_ends`,
+     `shmem_outside_readsFrom`). User decision Q1 (b), 2026-12-01: release
+     sequences contain CUDA atomics only, because the NVSHMEM documentation
+     gives no basis for them, and the #47 precedent is a counting argument, not
+     a release-sequence argument;
    - the head and the acquire keep the scope condition of `SyncEdge`; the
      read-modify-writes inside the sequence carry no scope condition.
 
    Consequences: an acquire wait synchronizes with the head whatever it
    compares. The former `nonGe_no_hb` (no `HB` from the earlier of two release
    adds to a `ne`, `le` or `lt` wait) is false under D5; it is replaced by
-   `nonGe_no_counting` (no counting edge) and `releaseSequence_hb`. The
-   counting edge is entirely subsumed (item 2). Counting the shmem-mode NVSHMEM
-   adds as read-modify-writes goes beyond CU-MM and E-CU4, which concern
-   `cuda::std::atomic`; it follows the signed #47 counting edge, which already
-   counts them (to be confirmed by the user).
+   `nonGe_no_counting` (no counting edge) and `releaseSequence_hb`. On
+   CUDA-atomic counters the counting edge is subsumed (item 2). A reachable
+   instance: `FetchAddObservation.three_adds_release_sequence` (three CTAs
+   fetch-add one word; the third add reads from the sequence headed by the
+   first, through the second).
 4. **F2. LIT-c03 is outside DRF's accepted scope.** A blocking put, `fence`,
    then a put-with-signal: the step relation delivers the first put before the
    second (D1, D7), but no `HB` edge links the two deliveries, so a reader that
@@ -1956,8 +1972,13 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      65 and 70); none calls a blocking put (`putmem_block`,
      `putmem_signal_block`), and kernel 9's `getmem_block` is a get. The census
      scans the target files and does not follow imports.
-   - **"The nine": two sets, each with its method; which set the user meant
-     is to be confirmed by the user.**
+   - **Fence callers outside the census: two sets, each with its method.**
+     The user's count is "the NVIDIA side, by text search: ten callers in
+     total" (set B). None of the ten is called by a current target: the only
+     calls of these functions at the pin are inside their own modules
+     (`ep_a2a.py`, `ep_all2all_fused.py`, `low_latency_all_to_all.py`), which
+     the current `scripts/census/targets.tsv` does not list since commit
+     `4d8ac92ea`.
    - **Set A, by following imports** (independent sign-off review of #838;
      method: every `import` of every Triton-distributed target file at
      `7908e4ea`, transitively, including the parent-package `__init__.py` that
@@ -1979,16 +2000,16 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
 
      On a CUDA host only rows 1 to 4 are imported; they call the fence after
      non-blocking puts (D1). Rows 5 to 9 were not classified.
-   - **Set B, by direct text search** (the nine counted in the first version
-     of #838; method: search the pinned tree for `libshmem_device.fence`, then
-     take the enclosing `triton_dist.jit` function under
-     `python/triton_dist/kernels/nvidia/`). Six of them are reached by no
-     target's imports: `ep_a2a.py` is imported by the layer modules
+   - **Set B, the NVIDIA side, by text search: ten callers in total** (method:
+     search the pinned tree for `libshmem_device.fence` under
+     `python/triton_dist/kernels/nvidia/`, then take the enclosing
+     `triton_dist.jit` function). Six of them are reached by no target's
+     imports: `ep_a2a.py` is imported by the layer modules
      `python/triton_dist/layers/nvidia/ep_a2a_layer.py:32` and
      `ep_a2a_fused_layer.py:34`, and `ep_all2all_fused.py` by
-     `ep_a2a_fused_layer.py:42`. The other three are rows 1 to 3 of set A. The
-     user's 129–143 finding below is in `kernels/nvidia/ep_all2all_fused.py`,
-     which only set B contains.
+     `ep_a2a_fused_layer.py:42`. The other four are rows 1 to 4 of set A. The
+     129–143 finding below is in `kernels/nvidia/ep_all2all_fused.py`, which
+     only set B contains.
 
      | Function (under `python/triton_dist/kernels/nvidia/`) | Fence | What precedes and follows it | In set A |
      | --- | --- | --- | --- |
@@ -2001,28 +2022,26 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      | `low_latency_all_to_all.py:36` `all_to_all_kernel` | 105 | non-blocking puts (81, 87, 95); `signal_op` (108) | row 1 |
      | `low_latency_all_to_all_v2.py:156` `dispatch_kernel_v2` | 290 | `putmem_nbi_warp` (273); `putmem_signal_nbi_block` (308) | row 2 |
      | `low_latency_all_to_all_v2.py:360` `combine_kernel_v2` | 452 | `putmem_nbi_warp` (439); `signal_op` (455) | row 3 |
+     | `ulysses_sp_dispatch.py:39` `kernel_pre_attn_qkv_pack_a2a` | 143 | `putmem_nbi_block` (119, 128, 136); `signal_op` (145) | row 4 |
 
-     The same search finds `ulysses_sp_dispatch.py` (set A row 4) and the AMD
-     copies (set A rows 5 to 9). The CUDA `ep_all2all_fused.py` mega kernels
+     The same search on the AMD side finds the AMD copies (set A rows 5 to 9).
+     The CUDA `ep_all2all_fused.py` mega kernels
      reach set B's fused functions through callees (lines 918, 955, 1219,
      1545). TileScale `9ba8a605` binds an NVSHMEM fence
      as `T.fence()` in `examples/distributed/example_all_to_all.py`,
      `example_pre_attn_all2all.py`, `example_pre_attn_all2all_transpose.py` and
      `example_post_attn_all2all_transpose.py`, which are not targets. These were
      not classified further.
-   - **Finding, not a target.** In `ep_all2all_fused.py` lines 129–143 every
-     warp issues blocking `putmem_warp`s (129, 135); then lane 0 of the warp
-     that is last by a relaxed GPU-scope `atomic_add` counter
-     (`sent_tokens == tokens_this_expert - 1`) issues the `fence` (142) and a
-     `signal_op` set (143). The fence and the signal are that lane's; the other
-     warps' puts are not its operations, so a delivery-order edge for fenced
-     puts (F1) would not order them either. The two-stage variant (240–255)
-     fences per warp and signals with a release store. The user reports this
-     code as retired (2026-12-01), so it is recorded as a finding for upstream
-     and not proved; at the pin, in `mega_kernel_dispatch_token_moe_grouped_gemm`,
-     955 calls the 129–143 function; 918 calls the two-stage variant
-     (240–255); and
-     `layers/nvidia/ep_a2a_fused_layer.py` imports the module.
+   - **Finding, not a target.** `ep_all2all_fused.py` lines 129–143: every
+     warp does a blocking put; only the last-arriving warp issues fence and
+     signal_op; the reader waits with CUDA `ld_acquire(gpu)` on a word written
+     by NVSHMEM (LIT-b07). The other warps' puts are not the fencing lane's
+     operations, so a delivery-order edge for fenced puts (F1) would not order
+     them either. The code is no longer a proof target of this project (commit
+     4d8ac92ea); still used in the pinned upstream code, where it is the
+     default path (line 955; `num_tail_sms` defaults to 0). Line 918 calls the
+     two-stage variant (240–255), which fences per warp and signals with a
+     release store. It is recorded as a finding for upstream and not proved.
    - **Route.** A delivery-order edge for fenced blocking puts (F1) is the
      route if a target needs it; it would revise the `shmem.fence` row of
      `TritonDistSubset.md` and M1.

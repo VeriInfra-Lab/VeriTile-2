@@ -887,9 +887,12 @@ event of the whole block (decision D4, E-NV16).
   (`LitC03.c03_reachable_race`, `LitC03.delivery_unordered`). DRF is stricter
   than the documentation here. The same holds for every "transfer, `fence`,
   signal, read" idiom under that premise; F2 lists the fence callers of the
-  pinned sources and records `ep_all2all_fused.py` lines 129–143 as a finding
-  (reported retired by the user; at the pin 955 calls the 129–143 function;
-  918 calls the two-stage variant (240–255)).
+  pinned sources and records `ep_all2all_fused.py` lines 129–143 as a finding:
+  every warp does a blocking put; only the last-arriving warp issues fence and
+  signal_op; the reader waits with CUDA `ld_acquire(gpu)` on a word written by
+  NVSHMEM (LIT-b07). The code is no longer a proof target of this project
+  (commit 4d8ac92ea); still used in the pinned upstream code, where it is the
+  default path (line 955; `num_tail_sms` defaults to 0).
 
 #### LIT-c04. Non-blocking put and signal without `quiet`
 

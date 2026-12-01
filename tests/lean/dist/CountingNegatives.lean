@@ -162,7 +162,7 @@ theorem releaseSequence_hb (l : Launch P) (a b reader : Agent) (flag p : Addr) (
       intro kind m access _
       simp [signalAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind] at access
       obtain ⟨rfl, -, rfl⟩ := access
-      exact ⟨rfl, by simp⟩, by simp [Counter.IsBarrier]⟩
+      exact ⟨rfl, _, _, rfl⟩, by simp [Counter.IsBarrier]⟩
 
 #axiomsClean nonGe_no_counting
 #axiomsClean releaseSequence_hb

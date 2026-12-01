@@ -15,6 +15,7 @@ The proofs follow the advisor's rendezvous counterexample of 2026-11-25.
 `fetchAdd_c3_fails_concrete` instantiates it with the store's own `putCell`.
 This file does not use the staged, unproved theorem. -/
 import VeriTile.Staging.Dist.JudgmentSpec
+import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.FetchAddObservation
 open VeriTile.Dist
@@ -460,5 +461,113 @@ theorem fetchAdd_c3_fails_concrete :
 #print axioms fetchAdd_c3_fails
 #print axioms not_c3_candidate
 #print axioms fetchAdd_c3_fails_concrete
+
+/-! ## #55 D5: a reachable release sequence through an intervening read-modify-write
+
+The same programs started for three CTAs. In the run `first`, `second`, `third`
+the acquire-release add of `third` reads from the release sequence headed by
+`first`'s add, through `second`'s add between them. Before #55 `ReadsFrom`
+excluded every intervening write, so this pair had no direct edge. -/
+
+def third : Agent := .cta ⟨0, [2]⟩
+
+def launch3 (w : CellWrites) : Launch PC :=
+  { launch w with start := fun a => if a = first ∨ a = second ∨ a = third then some .start else none }
+
+theorem turnRun3 (w : CellWrites) (s : Config PC) (a : Agent) (old : Nat)
+    (ready : s.pc a = some (.ready .start)) (clear : s.pending = [])
+    (seen : (s.mem.cell counter).readAs .nat = some old)
+    (free₁ : ¬ InFlight (opened s a .start).trace counter)
+    (free₂ : ¬ InFlight (opened (added w s a old) a (.got (.of .nat old))).trace (slotOf a)) :
+    Run (launch3 w) s (turn a) (afterTurn w s a old) := by
+  refine .cons (t := opened s a .start) (.segment ready rfl rfl (by simp [launch3, launch, emptySegment]) rfl) ?_
+  refine .cons (t := added w s a old)
+    (.fire (s := opened s a .start) (a := a) (h := addEvent a) (t := []) (k := afterAdd)
+      (values := [some (.of .nat old)]) (by simp [opened, nextOf, Next.cursor]) ?_ ?_) ?_
+  · simpa [addEvent] using own a
+  · refine .cons ?_ ?_ ?_ (.bump _ _ old (fun _ => seen)) (.nil _)
+    · intro k p m access
+      simp [addEvent, Event.accesses, Bump.accesses] at access
+      rcases access with ⟨_, rfl, _⟩
+      exact ⟨trivial, Or.inr rfl⟩
+    · intro k p m access
+      simp [addEvent, Event.accesses, Bump.accesses] at access
+      rcases access with ⟨_, rfl, _⟩
+      exact free₁
+    · simp [PendingFence, opened, clear]
+  refine .cons (t := opened (added w s a old) a (.got (.of .nat old)))
+    (.segment (pc := PC.got (.of .nat old)) (by simp [added, fired, opened]) rfl rfl
+      (by simp [launch3, launch, emptySegment]) rfl) ?_
+  refine .cons (t := stored w (added w s a old) a old)
+    (.fire (s := opened (added w s a old) a (.got (.of .nat old))) (a := a)
+      (h := storeEvent a (.of .nat old)) (t := []) (k := fun _ => .done)
+      (values := [none]) (by simp [opened, nextOf, Next.cursor]) ?_ ?_) ?_
+  · simpa [storeEvent] using own a
+  · refine .cons ?_ (fun _ p _ access => ?_) ?_ (.store _ _ _ _) (.nil _)
+    · intro k p m access
+      simp [storeEvent, Event.accesses] at access
+      rcases access with ⟨_, rfl, _⟩
+      exact ⟨trivial, Or.inr rfl⟩
+    · simp [storeEvent, Event.accesses] at access
+      rcases access with ⟨_, rfl, _⟩
+      exact free₂
+    · simp [PendingFence, opened, added, fired, clear]
+  · exact .cons (.segment (pc := .done) (by simp [stored, fired]) rfl rfl
+      (by simp [launch3, launch, emptySegment]) rfl) (.nil _)
+
+/-- `first`, `second` and `third` add in that order. -/
+abbrev end3 (w : CellWrites) (s : DistState) : Config PC :=
+  afterTurn w (afterTurn w (afterTurn w ((launch3 w).initial s) first 0) second 1) third 2
+
+theorem run3 (w : CellWrites) (s : DistState) (zero : (s.cell counter).readAs .nat = some 0) :
+    Run (launch3 w) ((launch3 w).initial s) (turn first ++ turn second ++ turn third) (end3 w s) := by
+  have nt : ∀ tr p, (∀ x ∈ tr, ∀ t, x.2 ≠ .initiate t) → ¬ InFlight tr p := notInFlight
+  refine appendRuns (appendRuns (turnRun3 w _ first 0 ?_ rfl ?_ ?_ ?_) (turnRun3 w _ second 1 ?_ rfl ?_ ?_ ?_))
+    (turnRun3 w _ third 2 ?_ rfl ?_ ?_ ?_)
+  all_goals first
+    | simp [closed, stored, added, fired, opened, Launch.initial, launch3, launch, Function.update,
+        first, second, third]; done
+    | simp [closed, stored, added, fired, opened, Launch.initial, w.read_same,
+        w.read_other _ _ _ _ (counter_ne_slot _), zero]; done
+    | exact nt _ _ (by simp [Machine.trace, opened, fired, added, stored, closed, Launch.initial,
+        segOcc, Occurrence.event?, addEvent, storeEvent])
+
+theorem end3_history (w : CellWrites) (s : DistState) :
+    (end3 w s).history =
+      [segOcc first, .issued first (addEvent first), segOcc first, .issued first (storeEvent first (.of .nat 0)), segOcc first,
+       segOcc second, .issued second (addEvent second), segOcc second, .issued second (storeEvent second (.of .nat 1)), segOcc second,
+       segOcc third, .issued third (addEvent third), segOcc third, .issued third (storeEvent third (.of .nat 2)), segOcc third] := by
+  simp [closed, stored, added, fired, opened, Launch.initial]
+
+/-- A reachable, non-degenerate instance of D5: `third`'s add (position 11)
+reads from the release sequence headed by `first`'s add (position 1), with
+`second`'s add (position 6), a CUDA atomic read-modify-write, in between; so the
+signed bridge gives the `HB` edge. -/
+theorem three_adds_release_sequence (w : CellWrites) (s : DistState)
+    (zero : (s.cell counter).readAs .nat = some 0) (p : Addr) :
+    Run (launch3 w) ((launch3 w).initial s) (turn first ++ turn second ++ turn third) (end3 w s) ∧
+      (end3 w s).history[6]? = some (.issued second (addEvent second)) ∧
+      ReadsFrom (end3 w s).history 1 11 (.word counter) ∧ HB (launch3 w) (end3 w s).history p 1 11 := by
+  have rf : ReadsFrom (end3 w s).history 1 11 (.word counter) := by
+    refine ⟨by decide, fun k x lo hi hx => ?_, by simp [Counter.IsBarrier]⟩
+    rw [end3_history] at hx
+    intro kind m acc wr
+    interval_cases k <;> simp at hx <;> subst hx
+    all_goals first
+      | (simp [Occurrence.access, storeEvent, Event.accesses] at acc
+         exact absurd acc.2.1.symm (slot_ne_counter _))
+      | (simp [Occurrence.access, addEvent, Event.accesses, Bump.accesses, SignalOp.kind] at acc
+         obtain ⟨rfl, rfl⟩ := acc
+         exact ⟨rfl, _, _, rfl⟩)
+      | (cases kind <;> cases m <;> simp [segOcc, Occurrence.access] at acc <;> done)
+  refine ⟨run3 w s zero, by rw [end3_history]; rfl, rf, ?_⟩
+  refine SyncEdge.hb_of_readsFrom (rel := (first, (addEvent first).event)) (acq := (third, (addEvent third).event))
+    (c := .word counter) (m := mode) ?_ ?_ ?_ (by simp [addEvent, Event.releaseOf?]) rf
+  · exact ⟨.word counter, mode, mode, by simp [addEvent, Event.releaseOf?], by simp [addEvent, Event.acquireOf?],
+      by simp [Mode.Pairs, mode, MemOrder.releases, MemOrder.acquires, Scope.covers]⟩
+  · rw [end3_history]; rfl
+  · rw [end3_history]; rfl
+
+#axiomsClean three_adds_release_sequence
 
 end VeriTile.Tests.FetchAddObservation

@@ -35,14 +35,18 @@ def Counter.IsBarrier : Counter → Prop
   | .phase .. | .rendezvous .. => True
   | _ => False
 
-/-- #55 D5. An occurrence that writes `c` only by an atomic read-modify-write
+/-- #55 D5. An occurrence that writes `c` only by a CUDA atomic read-modify-write
 continues a release sequence on `c` (C++20 after P0982R1, the CUDA C++ model by
-E-CU4): a word cell is updated with an atomic mode, another counter is added to
-with a non-plain bump. Plain stores, sets and plain bumps end the sequence. -/
+E-CU4): a word cell is updated with a CUDA atomic mode, another counter is added
+to with a CUDA atomic bump. Plain stores, sets, plain bumps and every shmem-mode
+write end the sequence (user decision Q1 (b), 2026-12-01: the NVSHMEM
+documentation gives no basis for NVSHMEM release sequences, and the #47
+counting edge is a counting argument, not a release-sequence argument). -/
 def Occurrence.extendsRelease (c : Counter) (x : Occurrence) : Prop :=
   match c with
-  | .word q => ∀ k m, x.access q k m → k.writes = true → k = .update ∧ m ≠ .plain
-  | _ => ∀ e, x.event? = some e → ∀ b ∈ e.2.bump?, b.counter = c → b.op = .add ∧ b.mode ≠ .plain
+  | .word q => ∀ k m, x.access q k m → k.writes = true → k = .update ∧ ∃ s o, m = .atomic s o
+  | _ => ∀ e, x.event? = some e → ∀ b ∈ e.2.bump?, b.counter = c →
+      b.op = .add ∧ ∃ s o, b.mode = .atomic s o
 
 /-- #55 D5. The acquire at `j` reads from the release sequence headed at `i`:
 every write of `c` strictly between them is an atomic read-modify-write, so the
@@ -72,10 +76,15 @@ non-add write, when it pairs at the observed cell. Fire.wait records the wait
 only after its comparison holds. Event.bump? also covers delivered completion
 signals. Every occurrence between the release and the observation must be
 add-only; writes before the release may be sets (D4 i). Barrier counters are
-excluded (R1). Under D5 every counting edge is also a reads-from edge with
-`SyncEdge` at the same positions (`counting_sub_readsFrom` in
-`tests/lean/dist/HBRound.lean`): this disjunct of `DirectHB` adds no `HB` fact
-and is kept so that `DirectHB` and the signed `CountingEdge.hb` keep their form. -/
+excluded (R1). On counters written only by CUDA atomics, every counting edge
+is also a reads-from edge with `SyncEdge` at the same positions
+(`counting_sub_readsFrom` in `tests/lean/dist/HBRound.lean`): there the
+disjunct adds no `HB` fact, and the narrowing of D4 to `ge`, `eq` and `gt` is
+withdrawn at the `HB` level (user decision Q2 (a), 2026-12-01): any acquire
+wait synchronizes. On a counter with shmem-mode adds (NVSHMEM signals and
+delivery counts) the release sequence ends at the first shmem add (Q1 (b)), so
+there the counting edge is the only multi-producer edge and its `ge`/`eq`/`gt`
+restriction applies (`shmem_outside_readsFrom`). -/
 def CountingEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
   ∃ a event b c amount m cmp n m', i < j ∧
     (h[i]? >>= Occurrence.event?) = some (a,event) ∧

@@ -197,7 +197,7 @@ theorem rmw_continues (l : Launch P) (a b reader : Agent) (q p : Addr) :
       intro kind m access _
       simp [update, Occurrence.access, Event.accesses] at access
       obtain ⟨rfl, -, rfl⟩ := access
-      exact ⟨rfl, by simp⟩, by simp [Counter.IsBarrier]⟩
+      exact ⟨rfl, _, _, rfl⟩, by simp [Counter.IsBarrier]⟩
 
 /-- An atomic store (not a read-modify-write) ends the sequence: the acquire gets
 no edge from the earlier head. -/
@@ -252,7 +252,7 @@ theorem plain_rmw_ends (a b reader : Agent) (q : Addr) :
   intro rf
   have bad := rf.2.1 1 (update b q .plain) (by decide) (by decide) rfl
     .update .plain (by simp [update, Occurrence.access, Event.accesses]) rfl
-  exact bad.2 rfl
+  obtain ⟨_, _, eq⟩ := bad.2; cases eq
 
 /-- Control, not a test of a change: D5 does not bypass `SyncEdge`. `DirectHB`
 still needs a `SyncEdge` between the head and the acquire, and a GPU-scope
@@ -277,29 +277,42 @@ theorem scope_kept (reach : ShmemReach) (p q : Addr) (a reader : Agent) (far : a
 #axiomsClean plain_rmw_ends
 #axiomsClean scope_kept
 
-/-! ## D4 under D5: the counting edge is subsumed by reads-from -/
+/-! ## D4 under D5: on CUDA-atomic counters the counting edge is subsumed
+
+Since Q1 (b) only CUDA atomics continue a release sequence. On a counter that
+no occurrence writes in shmem mode, every counting edge is a reads-from edge;
+on a counter with shmem-mode adds it is not (`shmem_outside_readsFrom`). -/
+
+private theorem cudaOf {m : Mode} (np : m ≠ .plain) (ns : ∀ o, m ≠ .shmem o) :
+    ∃ s o, m = .atomic s o := by
+  cases m with
+  | plain => exact absurd rfl np
+  | atomic s o => exact ⟨s, o, rfl⟩
+  | shmem o => exact absurd rfl (ns o)
 
 private theorem bump_word {b : Bump} {q : Addr} {k : AccessKind} {m : Mode}
     (only : b.counter = .word q → b.op = .add ∧ b.mode ≠ .plain)
-    (acc : (k, q, m) ∈ b.accesses) : k = .update ∧ m ≠ .plain := by
+    (cuda : b.counter = .word q → ∀ o, b.mode ≠ .shmem o)
+    (acc : (k, q, m) ∈ b.accesses) : k = .update ∧ ∃ s o, m = .atomic s o := by
   rcases b with ⟨c, op, n, md⟩
   cases c with
   | word p =>
     simp [Bump.accesses] at acc
     obtain ⟨rfl, rfl, rfl⟩ := acc
     obtain ⟨rfl, ne⟩ := only rfl
-    exact ⟨rfl, ne⟩
+    exact ⟨rfl, cudaOf ne (cuda rfl)⟩
   | _ => simp [Bump.accesses] at acc
 
 private theorem event_word {e : Event} {q : Addr} {k : AccessKind} {m : Mode}
-    (only : e.onlyAddsTo (.word q)) (acc : (k, q, m) ∈ e.accesses) (wr : k.writes = true) :
-    k = .update ∧ m ≠ .plain := by
+    (only : e.onlyAddsTo (.word q)) (cuda : ∀ b ∈ e.bump?, b.counter = .word q → ∀ o, b.mode ≠ .shmem o)
+    (acc : (k, q, m) ∈ e.accesses) (wr : k.writes = true) :
+    k = .update ∧ ∃ s o, m = .atomic s o := by
   cases e with
   | access k' q' m' =>
     simp [Event.accesses] at acc; obtain ⟨rfl, rfl, rfl⟩ := acc
     simp [Event.onlyAddsTo, wr] at only
   | fence => simp [Event.accesses] at acc
-  | bump b => exact bump_word only acc
+  | bump b => exact bump_word only (cuda b (by simp [Event.bump?])) acc
   | wait c cmp n md =>
     cases c <;> simp [Event.accesses] at acc
     obtain ⟨rfl, -⟩ := acc; simp [AccessKind.writes] at wr
@@ -320,10 +333,12 @@ private theorem event_word {e : Event} {q : Addr} {k : AccessKind} {m : Mode}
       | none => simp [hc] at sig
       | some b =>
         simp [hc] at sig
-        exact bump_word (only.1 b (by simp [hc])) sig
+        exact bump_word (only.1 b (by simp [hc])) (cuda b (by simp [Event.bump?, hc])) sig
 
-/-- An add-only occurrence continues every release sequence on the counter. -/
-theorem onlyAdds_extends {c : Counter} {x : Occurrence} (only : x.onlyAddsTo c) :
+/-- An add-only occurrence whose writes of `c` are CUDA atomics continues every
+release sequence on `c`. -/
+theorem onlyAdds_extends {c : Counter} {x : Occurrence} (only : x.onlyAddsTo c)
+    (cuda : ∀ e, x.event? = some e → ∀ b ∈ e.2.bump?, b.counter = c → ∀ o, b.mode ≠ .shmem o) :
     x.extendsRelease c := by
   cases c with
   | word q =>
@@ -332,29 +347,32 @@ theorem onlyAdds_extends {c : Counter} {x : Occurrence} (only : x.onlyAddsTo c) 
     | segment a r w =>
       cases k <;> cases m <;> simp [Occurrence.access, AccessKind.writes] at acc wr
       exact absurd acc (only q rfl)
-    | issued a e => exact event_word only acc wr
-    | delivered a t s => exact event_word (e := .complete t) only acc wr
+    | issued a e => exact event_word only (cuda _ rfl) acc wr
+    | delivered a t s => exact event_word (e := .complete t) only (cuda _ rfl) acc wr
   | _ =>
     intro e he b hb hc
+    have ns := cuda e he b hb hc
     cases x with
     | segment => simp [Occurrence.event?] at he
     | issued a em =>
       simp [Occurrence.event?] at he; subst he
       cases hev : em.event <;> simp [hev, Event.bump?] at hb <;>
         simp [Occurrence.onlyAddsTo, hev, Event.onlyAddsTo] at only
-      · subst hb; exact only hc
-      · exact only b hb hc
+      · subst hb; exact ⟨(only hc).1, cudaOf (only hc).2 ns⟩
+      · exact ⟨(only b hb hc).1, cudaOf (only b hb hc).2 ns⟩
     | delivered a t s =>
       simp [Occurrence.event?] at he; subst he
       simp [Event.bump?] at hb
       simp [Occurrence.onlyAddsTo, Event.onlyAddsTo] at only
-      exact only b hb hc
+      exact ⟨(only b hb hc).1, cudaOf (only b hb hc).2 ns⟩
 
-/-- Under D5 every counting edge is a reads-from edge with `SyncEdge` at the same
-positions: the `CountingEdge` disjunct of `DirectHB` adds nothing, and the D4
-widening and narrowing change no `HB`, `DataRace` or `DRF` fact. -/
+/-- On a history that writes no counter in shmem mode, every counting edge is a
+reads-from edge with `SyncEdge` at the same positions: the `CountingEdge`
+disjunct of `DirectHB` adds nothing there, and the D4 widening and narrowing
+change no `HB`, `DataRace` or `DRF` fact on CUDA-atomic counters (Q2 (a)). -/
 theorem counting_sub_readsFrom {l : Launch P} {h : History} {p : Addr} {i j : Nat}
-    (edge : CountingEdge l h p i j) :
+    (edge : CountingEdge l h p i j)
+    (cuda : ∀ x ∈ h, ∀ e, x.event? = some e → ∀ b ∈ e.2.bump?, ∀ o, b.mode ≠ .shmem o) :
     ∃ a b c m, (h[i]? >>= Occurrence.event?) = some a ∧ (h[j]? >>= Occurrence.event?) = some b ∧
       a.2.releaseOf? = some (c, m) ∧ ReadsFrom h i j c ∧ SyncEdge l.reach p a b := by
   obtain ⟨a, ev, b, c, amount, m, cmp, n, m', lt, src, bump, dst, _, ordinary, only, pairs⟩ := edge
@@ -363,8 +381,86 @@ theorem counting_sub_readsFrom {l : Launch P} {h : History} {p : Addr} {i j : Na
     · subst bump; rfl
     · simp [Event.releaseOf?, bump]
   exact ⟨(a, ev), (b, .wait c cmp n m'), c, m, src, dst, rel,
-    ⟨lt, fun k x lo hi hx => onlyAdds_extends (only k x lo hi hx), ordinary⟩,
+    ⟨lt, fun k x lo hi hx => onlyAdds_extends (only k x lo hi hx)
+      (fun e he bm hbm _ => cuda x (List.mem_of_getElem? hx) e he bm hbm), ordinary⟩,
     ⟨c, m, m', rel, rfl, pairs⟩⟩
+
+def shmemAdd (x : Agent) (q : Addr) : Occurrence :=
+  .issued x ⟨x, .bump ⟨.word q, .add, 1, .shmem .release⟩, .noValue⟩
+def shmemObserve (x : Agent) (q : Addr) (cmp : Cmp) : Occurrence :=
+  .issued x ⟨x, .wait (.word q) cmp 2 (.shmem .acquire), .noValue⟩
+
+/-- Q1 (b): on a counter with shmem-mode adds (two NVSHMEM signal adds, then a
+wait) the counting edge holds but reads-from does not, so
+`counting_sub_readsFrom` does not extend to shmem counters. -/
+theorem shmem_outside_readsFrom (l : Launch P) (a b reader : Agent) (q p : Addr)
+    (near : l.reach = .global) :
+    let h := [shmemAdd a q, shmemAdd b q, shmemObserve reader q .ge]
+    CountingEdge l h p 0 2 ∧ ¬ ReadsFrom h 0 2 (.word q) := by
+  intro h
+  refine ⟨⟨a, _, reader, .word q, 1, _, .ge, 2, _, by decide, rfl, rfl, rfl, Or.inl rfl,
+    by simp [Counter.IsBarrier], ?_, by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, near]⟩, ?_⟩
+  · intro k x lo hi hx
+    obtain rfl : k = 1 := by omega
+    simp [h] at hx; subst hx
+    simp [shmemAdd, Occurrence.onlyAddsTo, Event.onlyAddsTo]
+  · intro rf
+    have bad := rf.2.1 1 (shmemAdd b q) (by decide) (by decide) rfl .update (.shmem .release)
+      (by simp [shmemAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
+    obtain ⟨_, _, _, eq⟩ := bad
+    cases eq
+
+/-- So on a shmem counter the D4 narrowing still acts at the `HB` level: a `ne`,
+`le` or `lt` wait after two NVSHMEM signal adds gets no edge from the earlier one. -/
+theorem shmem_nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a ≠ reader)
+    (q p : Addr) (cmp : Cmp) (notCounted : cmp ≠ .ge ∧ cmp ≠ .eq ∧ cmp ≠ .gt) :
+    ¬ HB l [shmemAdd a q, shmemAdd b q, shmemObserve reader q cmp] p 0 2 := by
+  have no01 : ¬ HB l [shmemAdd a q, shmemAdd b q, shmemObserve reader q cmp] p 0 1 := by
+    apply adjacent
+    rintro ⟨x, y, hx, hy, _, po | round | del | sync | count⟩
+    all_goals simp at hx hy; subst x; subst y
+    · obtain ⟨_, h1, h2⟩ := po
+      simp [shmemAdd, Occurrence.program?] at h1 h2
+      exact ab (h1.trans h2.symm)
+    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
+      simp [shmemAdd, Occurrence.event?] at dst
+    · obtain ⟨_, _, bad, _⟩ := del
+      simp [shmemAdd, Occurrence.event?] at bad
+    · obtain ⟨x, y, _, _, hx, hy, _, _, s⟩ := sync
+      simp [shmemAdd, Occurrence.event?] at hx hy
+      subst x; subst y
+      simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.acquires] at s
+    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
+      simp [shmemAdd, Occurrence.event?] at dst
+  intro hb
+  cases hb with
+  | tail prev last =>
+    rename_i k
+    have := HB.lt prev; have := HB.lt (Relation.TransGen.single last)
+    obtain rfl : k = 1 := by omega
+    exact no01 prev
+  | single e =>
+    obtain ⟨x, y, hx, hy, _, po | round | del | sync | count⟩ := e
+    all_goals simp at hx hy; subst x; subst y
+    · obtain ⟨_, h1, h2⟩ := po
+      simp [shmemAdd, shmemObserve, Occurrence.program?] at h1 h2
+      exact ar (h1.trans h2.symm)
+    · obtain ⟨c,_,_,_,_,_,_,kind,_,_,_,_,_,_,_,src,_⟩ := round
+      cases c <;> simp_all [shmemAdd, Occurrence.event?]
+    · obtain ⟨_, _, bad, _⟩ := del
+      simp [shmemAdd, Occurrence.event?] at bad
+    · obtain ⟨_, _, c, _, ha, _, rel, rf, _⟩ := sync
+      simp [shmemAdd, Occurrence.event?] at ha; subst ha
+      simp [Event.releaseOf?] at rel; obtain ⟨rfl, -⟩ := rel
+      have bad := rf.2.1 1 (shmemAdd b q) (by decide) (by decide) rfl .update (.shmem .release)
+        (by simp [shmemAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
+      obtain ⟨_, _, _, eq⟩ := bad
+      cases eq
+    · obtain ⟨_,_,_,_,_,_,c,_,_,_,_,_,dst,counted,_⟩ := count
+      simp [shmemObserve, Occurrence.event?] at dst
+      obtain ⟨_, _, rfl, _⟩ := dst
+      rcases counted with rfl | rfl | rfl
+      exacts [notCounted.1 rfl, notCounted.2.1 rfl, notCounted.2.2 rfl]
 
 /-! ## D5 on a counter that is not a memory word -/
 
@@ -382,7 +478,7 @@ theorem delivered_set_ends (a b : Agent) (op : SignalOp) (md : Mode)
   have bad := rf.2.1 1 _ (by decide) (by decide) rfl _ rfl ⟨.delivered a, op, 1, md⟩ rfl rfl
   rcases breaks with rfl | rfl
   · cases bad.1
-  · exact bad.2 rfl
+  · obtain ⟨_, _, _, eq⟩ := bad; cases eq
 
 /-- The same history with an atomic `add` in between keeps the sequence. -/
 theorem delivered_add_continues (a b : Agent) :
@@ -395,10 +491,12 @@ theorem delivered_add_continues (a b : Agent) :
   intro e he bm hb hc
   simp [deliveredSignal, Occurrence.event?] at he; subst he
   simp [Event.bump?] at hb; subst hb
-  exact ⟨rfl, by simp⟩
+  exact ⟨rfl, _, _, rfl⟩
 
 #axiomsClean onlyAdds_extends
 #axiomsClean counting_sub_readsFrom
+#axiomsClean shmem_outside_readsFrom
+#axiomsClean shmem_nonGe_no_hb
 #axiomsClean delivered_set_ends
 #axiomsClean delivered_add_continues
 
