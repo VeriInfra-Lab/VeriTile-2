@@ -62,6 +62,14 @@ def reciprocalSoftmax (b : Nat) := SoftmaxReciprocal.Kernels.softmaxRecipKernel 
 def stableSoftmax (b : Nat) := SoftmaxStable.Kernels.stableSoftmaxKernel "xReg" "yReg" b
 def stableLSE (b : Nat) := StableLogSumExp.Kernels.optimizedLSEKernel "xReg" "yReg" b
 
+def unfusedSiLU (b : Nat) :=
+  FusedSiLU.Kernels.unfusedSiLUKernel "xReg" "gateReg" "residualReg" "zReg" "siluReg" "outReg" b
+def unfusedSwiglu (n b : Nat) := FusedSwiglu.Kernels.swiglu_unfused "X" "Y" "S" "OUT" n b
+def originalReciprocalSoftmax (b : Nat) := SoftmaxReciprocal.Kernels.stableSoftmaxKernel "xReg" "yReg" b
+
+reflect_kernel unfusedSiLU
+reflect_kernel unfusedSwiglu
+reflect_kernel originalReciprocalSoftmax
 reflect_kernel adam
 reflect_kernel norm
 reflect_kernel maximum
@@ -146,10 +154,10 @@ private def welfordEntry (kernel : Nat → Nat → QKernel) : FileEntry where
     checkInput x .fp32 [1,stride]
     runBinary64Files dims (kernel n stride) [("xReg",x)] [⟨"meanReg",.bf16,[1],none⟩,⟨"varReg",.bf16,[1],none⟩]
 
-private def siluEntry (inputs : List RegionName) (out : RegionName) (dtype : DType)
+private def siluEntry (inputs : List RegionName) (ports : List (RegionName × DType))
     (kernel : Nat → QKernel) : FileEntry where
   inputs := inputs
-  outputs := [out]
+  outputs := ports.map Prod.fst
   carrier := "binary64"
   run cfg dims ts := do
     cfg.check ["blockSize"] []
@@ -157,7 +165,7 @@ private def siluEntry (inputs : List RegionName) (out : RegionName) (dtype : DTy
     unless b > 0 do throw "blockSize must be positive"
     let shape := [(← gridX dims) * b]
     for t in ts do checkInput t .fp64 shape
-    runBinary64Files dims (kernel b) (inputs.zip ts) [⟨out,dtype,shape,none⟩]
+    runBinary64Files dims (kernel b) (inputs.zip ts) (ports.map fun (out,dtype) => ⟨out,dtype,shape,none⟩)
 
 private def roundedRowEntry (widthKey : String) (dtype : DType) (scalarPerRow : Bool)
     (kernel : Nat → QKernel) : FileEntry where
@@ -191,9 +199,9 @@ private def logExpEntry (kernel : Nat → QKernel) : FileEntry where
     runSourceRoundedFiles dims (kernel b) [("xReg",t)]
       [⟨"yReg",.fp32,shape,none⟩]
 
-private def swigluEntry (kernel : Nat → Nat → QKernel) : FileEntry where
+private def swigluEntry (outputs : List RegionName) (kernel : Nat → Nat → QKernel) : FileEntry where
   inputs := ["X","Y"]
-  outputs := ["OUT"]
+  outputs := outputs
   carrier := "source-rounded"
   -- Nontrivial block with an inactive tail lane.
   sourceRoundedProbe := some (kernel 5 4)
@@ -206,7 +214,7 @@ private def swigluEntry (kernel : Nat → Nat → QKernel) : FileEntry where
       throw "SwiGLU expects ceil(ncols/BLOCK_N) programs over nonempty vectors"
     for t in ts do checkInput t .fp32 [n]
     runSourceRoundedFiles dims (kernel n b)
-      ((["X","Y"] : List RegionName).zip ts) [⟨"OUT",.bf16,[n],none⟩]
+      ((["X","Y"] : List RegionName).zip ts) (outputs.map fun p => ⟨p,.bf16,[n],none⟩)
 
 def tensorExamples : List (String × ExampleBinding FileEntry) := [
   ("AdamUpdateGridLaunch", bind_example% adam => adamEntry),
@@ -214,12 +222,16 @@ def tensorExamples : List (String × ExampleBinding FileEntry) := [
   ("RowWiseMax", bind_example% maximum => rowEntry),
   ("RowWiseSum", bind_example% sumRows => rowEntry),
   ("Welford", bind_example% welford => welfordEntry),
-  ("FusedSiLU", bind_example% fused => siluEntry ["xReg","gateReg","residualReg"] "outReg" .bf16),
-  ("FusedSiLUGate", bind_example% gate => siluEntry ["xReg","gateReg"] "zReg" .fp64),
-  ("FusedSiLUActivation", bind_example% activation => siluEntry ["zReg"] "siluReg" .fp64),
-  ("FusedSiLUResidual", bind_example% residual => siluEntry ["siluReg","residualReg"] "outReg" .bf16),
+  ("FusedSiLU", bind_example% fused => siluEntry ["xReg","gateReg","residualReg"] [("outReg",.bf16)]),
+  ("FusedSiLUUnfused", bind_example% unfusedSiLU =>
+    siluEntry ["xReg","gateReg","residualReg"] [("zReg",.fp64),("siluReg",.fp64),("outReg",.bf16)]),
+  ("FusedSwigluUnfused", bind_example% unfusedSwiglu => swigluEntry ["S","OUT"]),
+  ("SoftmaxReciprocalOriginal", bind_example% originalReciprocalSoftmax => roundedRowEntry "blockSize" .bf16 Bool.false),
+  ("FusedSiLUGate", bind_example% gate => siluEntry ["xReg","gateReg"] [("zReg",.fp64)]),
+  ("FusedSiLUActivation", bind_example% activation => siluEntry ["zReg"] [("siluReg",.fp64)]),
+  ("FusedSiLUResidual", bind_example% residual => siluEntry ["siluReg","residualReg"] [("outReg",.bf16)]),
   ("FloatDTypeSoftmax", bind_example% fp64Softmax => roundedRowEntry "blockSize" .fp32 Bool.false),
-  ("FusedSwiglu", bind_example% swiglu => swigluEntry),
+  ("FusedSwiglu", bind_example% swiglu => swigluEntry ["OUT"]),
   ("LogExp", bind_example% logExp => logExpEntry),
   ("LogExpOptimized", bind_example% logExpGuarded => logExpEntry),
   ("SoftmaxReciprocal", bind_example% reciprocalSoftmax => roundedRowEntry "blockSize" .bf16 Bool.false),

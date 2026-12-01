@@ -20,22 +20,32 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from interp import tensorfile
 
 
-def check_kernel(kernel, arguments, registered_sources):
-    source, function = kernel["source"].rsplit("::", 1)
+def source_arguments(name, location):
+    source, function = location.rsplit("::", 1)
     path = Path(source)
     if path.is_absolute() or not (ROOT / path).resolve().is_relative_to(ROOT):
-        raise ValueError(f"{kernel['name']}: kernel.source must be repository-relative: {source}")
+        raise ValueError(f"{name}: kernel.source must be repository-relative: {source}")
     if not (ROOT / path).is_file():
-        raise ValueError(f"{kernel['name']}: kernel.source file does not exist: {source}")
+        raise ValueError(f"{name}: kernel.source file does not exist: {source}")
     module = ast.parse((ROOT / path).read_text(), filename=source)
     functions = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == function]
     decorators = [dec.func if isinstance(dec, ast.Call) else dec
                   for node in functions for dec in node.decorator_list]
     if not any(ast.unparse(dec) == "triton.jit" for dec in decorators):
-        raise ValueError(f"{kernel['name']}: kernel.source is not a top-level @triton.jit function: {kernel['source']}")
+        raise ValueError(f"{name}: kernel.source is not a top-level @triton.jit function: {location}")
 
     runtime = [arg.arg for arg in functions[0].args.args
                if not arg.annotation or ast.unparse(arg.annotation) != "tl.constexpr"]
+    return path, runtime
+
+
+def check_kernel(kernel, arguments, registered_sources):
+    sources = kernel["source"]
+    if isinstance(sources, str):
+        sources = [sources]
+    stages = [source_arguments(kernel["name"], source) for source in sources]
+    # Concatenated stages name shared arguments once, in first-use source order.
+    runtime = list(dict.fromkeys(name for _, names in stages for name in names))
     if runtime != [arg["parameter"] for arg in arguments]:
         raise ValueError(f"{kernel['name']}: runtime arguments must follow the source order {runtime}")
 
@@ -60,7 +70,7 @@ def check_kernel(kernel, arguments, registered_sources):
         "bench", "examples", parts[0], "Kernels")
     if not (ROOT / module_path.with_suffix(".lean")).is_file():
         raise ValueError(f"{kernel['name']}: kernel.lean file does not exist: {module_path}.lean")
-    if path.parent != module_path.parent:
+    if any(path.parent != module_path.parent for path, _ in stages):
         raise ValueError(f"{kernel['name']}: kernel.lean and kernel.source name different example directories")
     lookup = f"import {'.'.join(module_path.parts)}\n#check @{name}\n"
     checked = subprocess.run(["lake", "env", "lean", "--stdin"], cwd=ROOT, input=lookup,
