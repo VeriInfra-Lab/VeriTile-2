@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Filled on 2026-12-01 against fork `main` at `cff7c0532`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Filled on 2026-12-01 against fork `main` at `b0e032536`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -123,7 +123,7 @@ KernelMap still marks the FA-1 stack "proven (E)", and since #816 it adds that t
 | Linear, Triton | — | `not started` | none | [#203](https://github.com/VeriInfra-Lab/VeriTile-2/issues/203) open; PR [#788](https://github.com/VeriInfra-Lab/VeriTile-2/pull/788) open, unmerged | |
 | Linear, TileLang (GEMM) | TileLang `examples/gemm/example_gemm.py` | `not started` | none | [#204](https://github.com/VeriInfra-Lab/VeriTile-2/issues/204), [#205](https://github.com/VeriInfra-Lab/VeriTile-2/issues/205) open | |
 | Causal attention forward, Triton | [causal_forward](../bench/nanogpt/attention/triton/Forward/kernels.py) | `provable as written` (per program) | project kernel | [forward_correct and exec_eq](../bench/nanogpt/attention/triton/Forward/RealCorrect.lean); [one-key lookahead counterexample](../bench/nanogpt/attention/triton/Forward/Check.lean); [body correspondence](../bench/nanogpt/attention/triton/Forward/jit-correspondence.json); [#206](https://github.com/VeriInfra-Lab/VeriTile-2/issues/206) | The gate checks complete Python JIT body and launch-argument type correspondence. The typed real projection succeeds. Each valid output of each in-bounds batch/head program equals square causal SDPA at the default scale, for loaded views, zero dropout, covered key tiles and head width. The observation uses `readMem`, which also returns zero for undefined or differently tagged cells on zero-valued lanes. A nonzero lane pins the complete real cell. Query, key and feature tails are included. No grid composition or floating-point claim. UNSIGNED. |
-| Causal attention backward, Triton | — | `not started` | none | [#207](https://github.com/VeriInfra-Lab/VeriTile-2/issues/207) open | The FA-1 grid backward rows it would reuse are vacuous for nonzero atomic contributions (section 5). The event-level restatement F1 of #790 comes first. |
+| Causal attention backward, Triton | — | `not started` | none | [#207](https://github.com/VeriInfra-Lab/VeriTile-2/issues/207) open | The [FA-1 causal event theorem](../bench/nanogpt/attention/triton/Backward/Events.lean) and [two-block nonzero client](../bench/nanogpt/attention/triton/Backward/CausalNonzero.lean) supply the mathematical prerequisite for #207. The nanoGPT backward source and its connection to this kernel remain outstanding. The old grid rows retain their section 5 caveats. |
 | Causal attention, TileLang | TileLang `example_mha_fwd_bhsd.py`, `example_mha_bwd_bhsd.py` | `not started` | none | [#208](https://github.com/VeriInfra-Lab/VeriTile-2/issues/208), [#209](https://github.com/VeriInfra-Lab/VeriTile-2/issues/209) open | |
 | GELU (exact erf), Triton | — | `not started` | none | [#210](https://github.com/VeriInfra-Lab/VeriTile-2/issues/210) open; PR [#785](https://github.com/VeriInfra-Lab/VeriTile-2/pull/785) open, unmerged | `GeluTaylor20Cert` bounds tanh against erf and is not a GELU kernel proof. |
 | GELU, TileLang | — | `not started` | none | [#211](https://github.com/VeriInfra-Lab/VeriTile-2/issues/211) open | |
@@ -146,7 +146,7 @@ These are rows of [the kernel manifest](../scripts/kernel-manifest.tsv), not tar
 
 **State.** PR [#816](https://github.com/VeriInfra-Lab/VeriTile-2/pull/816) is merged. The manifest carries the annotation on exactly these 32 rows: 13 say "no instance for kernels whose atomics change the cell" and 19 say "vacuous for nonzero atomic contributions". KernelMap part 4 and its reuse table carry the #790 caveat. PR [#825](https://github.com/VeriInfra-Lab/VeriTile-2/pull/825) merged the citation corrections. None of these rows is evidence of correctness.
 
-**Restatement (Q1 (b)):** at the event level, as for the embedding backward, on demand, starting with the FA-1 causal family that #207 needs.
+**Restatement (Q1 (b)).** For the distinct causal kernel of rows 157 and 159, `CausalEvents.causal_correct` constructs a successful execution for each key/value block and observes dQ across every permutation of their computed atomic events. Its dK/dV result reads each ordinary cell in its owning program and proves that every other program preserves its typed memory cell. It assumes eight distinct regions, supplied inputs, positive block width and feature dimension, and zero initial dQ at the observed cells. This is the mathematical Real event model. Concurrent final dQ memory, floating-point rounding and the nanoGPT source connection remain open. The other families remain on demand.
 
 ## 6. Not checked
 
