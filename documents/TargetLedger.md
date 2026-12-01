@@ -107,6 +107,8 @@ The S7.5 work ([#70](https://github.com/VeriInfra-Lab/VeriTile-2/issues/70), PR 
 
 ## 4. nanoGPT
 
+The [stable](../bench/examples/SoftmaxStable/Proofs/LegacyRealEquiv.lean) and [reciprocal](../bench/examples/SoftmaxReciprocal/Proofs/LegacyRealEquiv.lean) standalone softmax comparisons establish whole-cell equality, including the bf16 output values. They cover two repository kernel pairs. The nanoGPT target rows below retain their own source and coverage requirements.
+
 nanoGPT has no kernel of its own: its pin fixes the meaning of each operator, and the kernels are written for this project or taken from TileLang and Triton-distributed. Parts and tickets: [KernelMap.md](nanogpt/KernelMap.md).
 
 KernelMap still marks the FA-1 stack "proven (E)", and since #816 it adds that the concrete grid backward theorems are vacuous for nonzero atomic contributions ([#790](https://github.com/VeriInfra-Lab/VeriTile-2/issues/790), section 5). A reusable proved item named in KernelMap, such as VectorAdd, FusedLayerNorm or FA-1, does not make the nanoGPT kernel proved.
