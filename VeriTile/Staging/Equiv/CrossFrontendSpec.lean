@@ -1,6 +1,8 @@
 import VeriTile.Staging.Equiv.EquivSpec
 
-/-! #246 (V2.1). Unsigned draft for #247. A source supplies its own ports and
+/-! #246 (V2.1), the interface for #247 (user decision lists ae and ak of
+2026-11-30 and 2026-12-01). The four declarations below marked "Signed (#246,
+V2.1)" are recorded in the frozen tables. A source supplies its own ports and
 execution semantics before a partial projection is chosen. A successful
 projection must preserve success and the entire final memory for every initial
 state and rounding model. This is the interface for comparing one block;
@@ -18,14 +20,16 @@ namespace VeriTile.Equiv
 open Triton
 noncomputable section
 
-/-- Observable interface of a source language, fixed independently of its lowering. -/
+/-- Signed (#246, V2.1). Used by: #247. Observable interface of a source language,
+fixed independently of its lowering. -/
 structure FrontendSemantics (S : Type) where
   inputs : S → List RegionName
   outputs : S → List RegionName
   run : S → RoundingModel → BlockState → Option BlockState
 
-/-- A partial lowering preserves ports and agrees on failure or the entire memory
-of successful executions. Source and target may use different local registers. -/
+/-- Signed (#246, V2.1). Used by: #247. A partial lowering preserves ports and agrees
+on failure or the entire memory of successful executions. Source and target may use
+different local registers. -/
 structure Projection {S : Type} (source : FrontendSemantics S) where
   lower : S → Option AlgKernel
   ports : ∀ p k, lower p = some k →
@@ -33,9 +37,10 @@ structure Projection {S : Type} (source : FrontendSemantics S) where
   adequate : ∀ p k, lower p = some k → ∀ R s,
     (execR R k s).map BlockState.mem = (source.run p R s).map BlockState.mem
 
-/-- Both sources lower, expose the same ordered ports, and succeed on the
-specified input. Compare every cell of every source-declared output through
-single-block GridEquiv. One ambient block has no other block to interfere with. -/
+/-- Signed (#246, V2.1). Used by: #247. Both sources lower, expose the same ordered
+ports, and succeed on the specified input. Compare every cell of every source-declared
+output through single-block GridEquiv. One ambient block has no other block to
+interfere with. -/
 def CrossFrontendEquiv {A B : Type} {a : FrontendSemantics A} {b : FrontendSemantics B}
     (left : Projection a) (right : Projection b) (p : A) (q : B)
     (R : RoundingModel) (s : BlockState) : Prop :=
@@ -54,9 +59,9 @@ private theorem sourceSucceeds {source : FrontendSemantics S} (proj : Projection
     simp [run, h] at same
   | some u => exact ⟨u, rfl⟩
 
-/-- If both lowerings produce the same algorithm and it succeeds on this
-input, all its source-declared output cells agree. Failed common reductions
-do not witness cross-frontend equivalence. -/
+/-- Signed (#246, V2.1). Used by: #247. If both lowerings produce the same algorithm
+and it succeeds on this input, all its source-declared output cells agree. Failed
+common reductions do not witness cross-frontend equivalence. -/
 theorem crossFrontend_of_sameAlg {a : FrontendSemantics A} {b : FrontendSemantics B}
     (left : Projection a) (right : Projection b) (lp : left.lower p = some k)
     (rq : right.lower q = some k) (run : execR R k s = some f) :
