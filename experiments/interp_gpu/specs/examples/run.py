@@ -16,8 +16,9 @@ from jsonschema import Draft7Validator, ValidationError
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-sys.path.insert(0, str(ROOT / "scripts"))
-from interp import tensorfile
+sys.path.insert(0, str(ROOT))
+from scripts.interp import tensorfile
+from scripts.bench.generate_jit_correspondence import generate
 
 
 def source_arguments(name, location):
@@ -72,12 +73,29 @@ def check_kernel(kernel, arguments, registered_sources):
         raise ValueError(f"{kernel['name']}: kernel.lean file does not exist: {module_path}.lean")
     if any(path.parent != module_path.parent for path, _ in stages):
         raise ValueError(f"{kernel['name']}: kernel.lean and kernel.source name different example directories")
-    lookup = f"import {'.'.join(module_path.parts)}\n#check @{name}\n"
-    checked = subprocess.run(["lake", "env", "lean", "--stdin"], cwd=ROOT, input=lookup,
-                             capture_output=True, text=True)
+    checked = subprocess.run(["lake", "env", "lean", "--run", "scripts/ExampleSourceStages.lean",
+                              ".".join(module_path.parts), name], cwd=ROOT, capture_output=True, text=True)
     if checked.returncode:
         raise ValueError(f"{kernel['name']}: kernel.lean lookup failed for {name}: "
                          + (checked.stdout + checked.stderr).strip())
+    composition = json.loads(checked.stdout)
+    if composition is None:
+        if len(sources) != 1:
+            raise ValueError(f"{name}: multiple kernel.source stages require a ComputeKernel.seq")
+        return
+
+    pairs = generate(ROOT, module_path.parent)
+    namespace = name.rsplit(".", 1)[0]
+    expected = []
+    for source in sources:
+        file, function = source.rsplit("::", 1)
+        matches = [row["lean_definition"] for row in pairs if row["python"] == file
+                   and row["python_function"] == function and row["lean"] == str(module_path.with_suffix(".lean"))]
+        if len(matches) != 1:
+            raise ValueError(f"{name}: expected one checked Lean source stage for {source}, got {matches}")
+        expected.append(f"{namespace}.{matches[0]}")
+    if composition != expected:
+        raise ValueError(f"{name}: kernel.source stages {expected} differ from ComputeKernel.seq {composition}")
 
 
 def check_layout(path, descriptor):
