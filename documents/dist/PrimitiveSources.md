@@ -1974,12 +1974,19 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      scans the target files and does not follow imports.
    - **Fence callers outside the census: two sets, each with its method.**
      The user's count is "the NVIDIA side, by text search: ten callers in
-     total" (set B). None of the ten is called by a current target. At the
-     pin, `dispatch_kernel_v2` and `combine_kernel_v2` are launched from
-     `python/triton_dist/layers/nvidia/ep_ll_a2a_layer.py:129` and `:221`; the
-     other eight are launched only inside their own modules (`ep_a2a.py`,
-     `ep_all2all_fused.py`, `low_latency_all_to_all.py`,
-     `ulysses_sp_dispatch.py`). Tutorial 04's `all_to_all_kernel` is a
+     total" (set B). None of the ten is called by a current target: no
+     target file calls them. At the pin, `dispatch_kernel_v2` and
+     `combine_kernel_v2` are launched from
+     `python/triton_dist/layers/nvidia/ep_ll_a2a_layer.py:129` and `:221`.
+     Five are launched only inside their own modules: both `ep_a2a.py`
+     functions (lines 847 and 936), `ep_all2all_fused.py`'s
+     `kernel_get_ag_splits_and_recv_offset` (2023), `all_to_all_kernel` in
+     `low_latency_all_to_all.py` (227) and `kernel_pre_attn_qkv_pack_a2a`
+     (654). The three fused `tile_kernel_*` functions are not launched
+     themselves: the mega kernels of `ep_all2all_fused.py` call them (lines
+     918, 955, 1219 and 1545), and those mega kernels are launched from
+     `python/triton_dist/layers/nvidia/ep_a2a_fused_layer.py:682`, `:909` and
+     `:971`. Tutorial 04's `all_to_all_kernel` is a
      different function of the same name. The current
      `scripts/census/targets.tsv` lists none of these files: commit
      `4d8ac92ea` removed `ep_a2a.py`, `ep_all2all_fused.py`,
