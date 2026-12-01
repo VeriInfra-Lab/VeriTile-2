@@ -2,7 +2,7 @@
 # A reviewer checks the concrete inputs, execution and observations described by the note.
 # EXEMPT with module - records a reasoned gap for a statement in the 1b27e5c27 census.
 statement	witness theorem	module	note
-VeriTile.Dist.moeCombine_of_moeDispatch	EXEMPT	-	No committed two-rank both-destinations combine instance in the census.
+VeriTile.Dist.moeCombine_of_moeDispatch	VeriTile.Tests.FrozenMoE.twoDestinations	tests.lean.dist.FrozenMoE	Both ranks send to both destinations; combining weighted returns gives 15 and 20.
 VeriTile.Interp.interp_eq_structural_exec	EXEMPT	-	Only an anonymous example in tests/lean/InterpAdequacyNeg.lean at the census.
 VeriTile.Dist.SyncEdge.shmem_ownRank	EXEMPT	-	Only the anonymous P5 example in ScopeCheck.lean at the census.
 VeriTile.Interp.bridge_exec	EXEMPT	-	The census found no named instance establishing BridgePre, a successful run and a changed output cell.
@@ -10,3 +10,21 @@ VeriTile.Equiv.FrontendSemantics	VeriTile.Equiv.crossFrontend_storeSeven	VeriTil
 VeriTile.Equiv.Projection	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
 VeriTile.Equiv.CrossFrontendEquiv	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
 VeriTile.Equiv.crossFrontend_of_sameAlg	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
+VeriTile.Equiv.grid_single_io	VeriTile.Tests.FrozenSingle.gridVisible	tests.lean.equiv.FrozenSingle	Two different programs terminate and store the tagged real 7 in the same physical output cell.
+VeriTile.Equiv.dist_single_io	VeriTile.Tests.FrozenSingle.distVisible	tests.lean.equiv.FrozenSingle	Two different programs terminate and store the tagged real 7 in the same physical output cell.
+VeriTile.Equiv.GridEquiv	VeriTile.Tests.FrozenSingle.gridVisible	tests.lean.equiv.FrozenSingle	A fitting one-block case terminates in both programs and stores real 7 in the same physical output cell.
+VeriTile.Equiv.DistEquiv	VeriTile.Tests.FrozenSingle.distVisible	tests.lean.equiv.FrozenSingle	A fitting one-block case terminates in both programs and stores real 7 in the same physical output cell.
+VeriTile.Equiv.IOCase	VeriTile.Tests.FrozenSingle.gridVisible	tests.lean.equiv.FrozenSingle	A fitting one-block case terminates in both programs and stores real 7 in the same physical output cell.
+VeriTile.Equiv.Partition	VeriTile.Tests.FrozenSingle.gridVisible	tests.lean.equiv.FrozenSingle	A fitting one-block case terminates in both programs and stores real 7 in the same physical output cell.
+VeriTile.Equiv.BlockOrder	VeriTile.Tests.FrozenSingle.gridVisible	tests.lean.equiv.FrozenSingle	A fitting one-block case terminates in both programs and stores real 7 in the same physical output cell.
+VeriTile.Dist.scopeConsistent_sound	VeriTile.Tests.ScopeCheck.twoRankReleaseAcquire	tests.lean.dist.ScopeCheck	A system release on rank 0 and a system acquire on rank 1 establish a concrete history edge from index 0 to index 1.
+VeriTile.Dist.SyncEdge.hb_of_readsFrom	VeriTile.Tests.ScopeCheck.twoRankReleaseAcquire	tests.lean.dist.ScopeCheck	A system release on rank 0 and a system acquire on rank 1 establish a concrete history edge from index 0 to index 1.
+VeriTile.Dist.scopeConsistent_crossRankSys	VeriTile.Tests.ScopeCheck.twoRankReleaseAcquire	tests.lean.dist.ScopeCheck	A system release on rank 0 and a system acquire on rank 1 establish a concrete history edge from index 0 to index 1.
+VeriTile.Dist.Scope.covers_ne_rank_eq_sys	VeriTile.Tests.T05Pilot.Whole.Shadow.remote_pair	tests.lean.dist.Tutorial05Shadow	Every cross-rank synchronizing pair on an actual tutorial-05 run is a system send release and its peer receive acquire.
+VeriTile.Dist.Segment.frame	VeriTile.Tests.T05Pilot.hostCopy_frame	tests.lean.dist.Tutorial05HostCopy	A physical host-copy run preserves every address outside its actual write set.
+VeriTile.Dist.Segment.ofStmts_footprintSound	CommuteCounter.sound	tests.lean.dist.StepCommAbstractWriter	The concrete two-agent abstract-writer counterexample launch satisfies SoundLaunch.
+VeriTile.Dist.threshold_stays_enabled	VeriTile.Tests.StorePublication.first_publish_stays_enabled	tests.lean.dist.StorePublication	A published store keeps its positive threshold enabled.
+VeriTile.Dist.CountingEdge.hb	VeriTile.Tests.Counting.counted	tests.lean.dist.CountingPattern	A contributing producer is ordered before the reader of a threshold in the concrete three-role counting pattern.
+VeriTile.Dist.slice_noSync	VeriTile.Tests.SegmentSlicing.noSyncKernel	tests.lean.dist.SegmentSlicing	The plain kernel with a computation and store slices without a communication cut.
+VeriTile.Dist.AgentProgram.ofBody_steps	VeriTile.Tests.SegmentSlicing.cannotSkipCut	tests.lean.dist.SegmentSlicing	The adjacent-cut program cannot skip its event-producing cut.
+VeriTile.Dist.exec_noSync_eq_exec	VeriTile.Tests.SegmentBridge.vectorAdd_bridge	tests.lean.dist.SegmentBridge	A real vector-add statement list transports its execution through the no-sync segment bridge.

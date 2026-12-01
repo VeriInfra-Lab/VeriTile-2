@@ -69,6 +69,8 @@ class WitnessGate(unittest.TestCase):
         original = self.source.read_text()
         self.source.write_text(original.replace(':= appendLength _ _', ':= by exact False.elim True.intro'))
         self.cli(False, 'error')
+        self.source.write_text(original.replace(':= appendLength _ _', ':= rfl'))
+        self.cli(False, 'compiled witness does not use')
         self.source.write_text(original.replace(':= appendLength _ _', ':= by sorry'))
         self.cli(False, 'witness depends on sorryAx')
         self.source.write_text(original)
