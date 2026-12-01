@@ -93,7 +93,7 @@ private theorem write_runs (s : BlockState) (n : Nat) :
 
 /-- Two accepted calls and a nonempty observable output; each single block
 stores 7. The witness exercises the projection and its comparison theorem. -/
-example (s : BlockState) : CrossFrontendEquiv lowering lowering 7 7 .triv s := by
+theorem crossFrontend_storeSeven (s : BlockState) : CrossFrontendEquiv lowering lowering 7 7 .triv s := by
   exact crossFrontend_of_sameAlg lowering lowering (p := 7) (q := 7) rfl rfl
     (write_runs s 7)
 

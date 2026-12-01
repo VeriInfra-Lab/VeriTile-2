@@ -67,6 +67,8 @@ if [ "$lean" = 1 ]; then
   done
   commands+=("python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_statements.py"
+             "python3 scripts/check_frozen_witnesses.py"
+             "python3 -B -m unittest scripts.test_frozen_witnesses"
              "python3 scripts/test_fork_targets.py"
              # Fork-owned regression modules that no target gate builds.
              "bash tests/interp/run_regression.sh"

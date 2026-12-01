@@ -1,0 +1,12 @@
+# Signed-statement instances, checked by scripts/check_frozen_witnesses.py (#834).
+# A reviewer checks the concrete inputs, execution and observations described by the note.
+# EXEMPT with module - records a reasoned gap for a statement in the 1b27e5c27 census.
+statement	witness theorem	module	note
+VeriTile.Dist.moeCombine_of_moeDispatch	EXEMPT	-	No committed two-rank both-destinations combine instance in the census.
+VeriTile.Interp.interp_eq_structural_exec	EXEMPT	-	Only an anonymous example in tests/lean/InterpAdequacyNeg.lean at the census.
+VeriTile.Dist.SyncEdge.shmem_ownRank	EXEMPT	-	Only the anonymous P5 example in ScopeCheck.lean at the census.
+VeriTile.Interp.bridge_exec	EXEMPT	-	The census found no named instance establishing BridgePre, a successful run and a changed output cell.
+VeriTile.Equiv.FrontendSemantics	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
+VeriTile.Equiv.Projection	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
+VeriTile.Equiv.CrossFrontendEquiv	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
+VeriTile.Equiv.crossFrontend_of_sameAlg	VeriTile.Equiv.crossFrontend_storeSeven	VeriTile.Staging.Equiv.CrossFrontendSpec	Two accepted single-block programs with nonempty output both store 7 at out[0].
