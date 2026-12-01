@@ -524,6 +524,7 @@ globs = [
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
+  "tests.lean.equiv.WrongSoftmax",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -557,12 +558,14 @@ globs = [
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
+  "tests.lean.dist.TypedDistributedPointers",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
+  "tests.lean.Dist.EventInstances",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
   "tests.lean.dist.TrustAssumptions",
@@ -610,6 +613,7 @@ globs = [
   "tests.lean.dist.Tutorial05K10",
   "tests.lean.dist.Tutorial05Stream",
   "tests.lean.dist.CurrentStreamOrder",
+  "tests.lean.dist.StreamJoinOrder",
   "tests.lean.dist.Tutorial05HostCopy",
   "tests.lean.dist.Tutorial05Whole",
   "tests.lean.dist.Tutorial05WholeValues",
@@ -704,3 +708,11 @@ globs = ["bench.nanogpt.gelu.+"]
 [[lean_lib]]
 name = "NanoGPTLinear"
 globs = ["bench.nanogpt.linear.+"]
+
+[[lean_lib]]
+name = "MoEReduceRS"
+globs = ["bench.dist.moe.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "MoEAGGroupGemm"
+globs = ["bench.dist.moe.allgather_group_gemm.+"]

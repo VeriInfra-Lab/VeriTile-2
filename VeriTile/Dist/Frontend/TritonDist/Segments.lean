@@ -5,6 +5,7 @@ import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 import VeriTile.Dist.State
+import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Triton.KernelLemmas.EvalHelpers
 
 /-! Compose the signed call frontends with the base Triton algorithm IR.
@@ -1142,13 +1143,40 @@ structure LaunchArgs where
   inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
     fun _ _ dtype => BlockState.defaultCarrier dtype
 
-/-- The caller supplies the number of launched threads, including any
-participants which skip the helper's rank-indexed work. -/
-def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) := do
-  guard (body.wholeSimt && 0 < count)
-  let .cta c := args.agent | none
+/-- The source forms whose participants are a warp. Scalar lane IDs do not
+communicate between lanes. The remaining admitted event scopes are CTA/GPU/system. -/
+private def Call.usesWarp : Call → Bool
+  | .shmem (.copy (.signalWarp ..) ..) | .shmemThreadZero (.copy (.signalWarp ..) ..)
+  | .extra (.shuffle ..) => Bool.true
+  | _ => Bool.false
+
+mutual
+private def nodeUsesWarp : Node → Bool
+  | .site s => s.call.usesWarp
+  | .loop _ _ body => nodesUseWarp body
+  | .branch _ yes no => nodesUseWarp yes || nodesUseWarp no
+  | _ => Bool.false
+
+private def nodesUseWarp : List Node → Bool
+  | [] => Bool.false
+  | node :: rest => nodeUsesWarp node || nodesUseWarp rest
+end
+
+/-- Check the source body before constructing its group-zero lane roster.
+The caller supplies every launched lane, including nonparticipating lanes. -/
+def Body.checkedThreadArgs (body : Body) (args : LaunchArgs) (count : Nat) :
+    Except String (List LaunchArgs) := do
+  unless body.wholeSimt && 0 < count do
+    throw "TritonDist: thread projection requires a nonempty whole-kernel SIMT launch"
+  let .cta c := args.agent | throw "TritonDist: thread projection requires a CTA issuer"
+  if 32 ≤ count && nodesUseWarp body.nodes then
+    throw "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
   return (List.range count).map fun t =>
     { args with agent := .thread c 0 t, wholeCta := Bool.false, threadCount := count }
+
+/-- Existing projection clients use the optional form of the checked roster. -/
+def Body.threadArgs (body : Body) (args : LaunchArgs) (count : Nat) : Option (List LaunchArgs) :=
+  (body.checkedThreadArgs args count).toOption
 
 /-- The documented atomics admitted at S3 (#696): the add of
 `language_extra.atomic_add` and of scoped and base `tl.atomic_add`. Base
@@ -1792,6 +1820,59 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))]).map
       fun work => ({ pc with gridPhase := phase }, work)
 
+/-- The layout resolver may consult the block's memory when lowering byte ranges.
+This footprint records which cells determine its answer, including failure. -/
+def LaunchArgs.ByteRangeRespects (args : LaunchArgs) (Q : Set BlockCell) : Prop :=
+  ∀ ⦃s t : BlockState⦄, BlockAgree Q s t → ∀ addr off count,
+    args.byteRange s addr off count = args.byteRange t addr off count
+
+/-- Every resolver respects the full memory window. -/
+theorem LaunchArgs.byteRangeRespects_univ (args : LaunchArgs) : args.ByteRangeRespects Set.univ := by
+  intro s t agree addr off count
+  have mem : s.mem = t.mem := funext fun r => funext fun o => agree.mem (r := r) (o := o) trivial
+  obtain ⟨_, regs, pids, undef, numPids⟩ := agree
+  cases s; cases t; simp_all
+
+/-- A layout that depends only on the physical byte operands needs no memory cells. -/
+theorem LaunchArgs.byteRangeRespects_of_static (args : LaunchArgs)
+    (resolve : Addr → Option Nat → Nat → Option (List Addr))
+    (layout : ∀ state, args.byteRange state = resolve) (Q : Set BlockCell) :
+    args.ByteRangeRespects Q := by
+  intro s t _ addr off count
+  rw [layout s, layout t]
+
+private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSite}
+    {Q : Set BlockCell} {s t : BlockState} (resolves : args.ByteRangeRespects Q)
+    (agree : BlockAgree Q s t) : lowerSite args pc s site = lowerSite args pc t site := by
+  have regs := agree.regs
+  have resolver : args.byteRange s = args.byteRange t :=
+    funext fun a => funext fun off => funext fun len => resolves agree a off len
+  have bytes (agent : Agent) :
+      bytesAt s site { args with agent := agent } = bytesAt t site { args with agent := agent } := by
+    funext src count
+    simp only [bytesAt, scalarAddress, operandAddress, operandValue, operandNat, readOperand, regs, resolver]
+  have bytesHere : bytesAt s site args = bytesAt t site args := bytes args.agent
+  have natOperand : operandNat s site = operandNat t site := by
+    funext src
+    simp only [operandNat, readOperand, regs]
+  have value : operandValue s site = operandValue t site := by
+    funext src lane
+    simp only [operandValue, readOperand, regs]
+  have address : operandAddress s site args = operandAddress t site args := by
+    funext src lane
+    simp only [operandAddress, value]
+  have scalar : scalarAddress s site args = scalarAddress t site args := by
+    funext src
+    simp only [scalarAddress, address]
+  have scalarAt (agent : Agent) :
+      scalarAddress s site { args with agent := agent } = scalarAddress t site { args with agent := agent } := by
+    funext src
+    simp only [scalarAddress, operandAddress, value]
+  cases h : site.call <;> simp only [lowerSite, h, lowerDL, lowerShmem, lowerExtra,
+    bytesHere, bytes, natOperand, value, address, scalar, scalarAt, regs]
+
+#print axioms lowerSite_congr
+
 -- Expose the common nonrecursive cases to kernel reduction without
 -- unfolding the upstream well-founded fixed point at each assignment.
 private noncomputable def stepPrefixStmt : Stmt → BlockState → Option BlockState
@@ -2135,5 +2216,265 @@ theorem Cursor.prepare_rest_returned_none {pc : Cursor} {args : LaunchArgs} {sta
   exact visitWork_returned args _ hp hn
 
 #print axioms Cursor.prepare_rest_returned_none
+
+
+/-! A prepared cut evaluates only its executed statement prefix, scalar controls
+in its register file and the byte-layout resolver. Track all three while
+replaying the ordinary state transitions from an agreeing view. -/
+private theorem read_append (a b : List Stmt) {s t : BlockState} (run : stepStmts a s = some t) :
+    (stmtsFoot (a ++ b) s).1 = (stmtsFoot a s).1 ∪ (stmtsFoot b t).1 := by
+  induction a generalizing s with
+  | nil =>
+    simp only [stepStmts.nil, Option.some.injEq] at run
+    subst s
+    simp [stmtsFoot]
+  | cons h tail ih =>
+    cases hh : stepStmt h s with
+    | none => simp [stepStmts,hh] at run
+    | some mid =>
+      rw [stepStmts.cons_some hh] at run
+      simp [stmtsFoot, Foot.seq, hh, ih run, Set.union_assoc]
+
+/-- A visitor follows the same statements to the same control result. The
+resulting block states can still disagree on memory outside the frame. -/
+private class FramedResult (α : Type) where
+  atPrefix : α → Prefix
+  replace : α → Prefix → α
+  eta : ∀ x, replace x (atPrefix x) = x
+
+private instance : FramedResult Prefix := ⟨id, fun _ x => x, fun _ => rfl⟩
+private instance : FramedResult Advance where
+  atPrefix | .more p _ | .cut p .. => p
+  replace | .more _ k, p => .more p k | .cut _ e k, p => .cut p e k
+  eta x := by cases x <;> rfl
+private instance : FramedResult CutResult where
+  atPrefix x := x.evaluated
+  replace x p := {x with evaluated := p}
+  eta _ := rfl
+
+private def Transports (Q : Set BlockCell) {α : Type} [FramedResult α]
+    (f : Prefix → Option α) : Prop :=
+  ∀ p x, f p = some x →
+    ∃ code, (FramedResult.atPrefix x).code = p.code ++ code ∧
+      stepStmts code p.state = some (FramedResult.atPrefix x).state ∧
+      ∀ t, t.code = p.code → BlockAgree Q p.state t.state → (stmtsFoot code p.state).1 ⊆ Q →
+        ∃ u, u.code = (FramedResult.atPrefix x).code ∧
+          BlockAgree Q (FramedResult.atPrefix x).state u.state ∧
+          f t = some (FramedResult.replace x u)
+
+private theorem transports_pure [FramedResult α] (mk : Prefix → α)
+    (front : ∀ p, FramedResult.atPrefix (mk p) = p)
+    (same : ∀ p u, FramedResult.replace (mk p) u = mk u) :
+    Transports Q (fun p => some (mk p)) := by
+  intro p x hx
+  cases hx
+  refine ⟨[], by simp [front], by simp [front], fun t eq agree _ => ?_⟩
+  exact ⟨t, by simpa [front] using eq, by simpa [front] using agree, by rw [same]⟩
+
+private theorem transports_bind [FramedResult α] [FramedResult β]
+    {f : Prefix → Option α} {g : α → Option β} (first : Transports Q f)
+    (second : ∀ v, Transports Q (fun p => g (FramedResult.replace v p))) :
+    Transports Q (fun p => (f p).bind g) := by
+  intro p x hx
+  obtain ⟨v,hf,hg⟩ := Option.bind_eq_some_iff.mp hx
+  obtain ⟨l,hl,runl,siml⟩ := first _ _ hf
+  have hv : g (FramedResult.replace v (FramedResult.atPrefix v)) = some x := by
+    simpa only [FramedResult.eta] using hg
+  obtain ⟨r,hr,runr,simr⟩ := second v _ _ hv
+  refine ⟨l ++ r, by rw [hr,hl,List.append_assoc], (stepStmts.append_some runl).trans runr, ?_⟩
+  intro t eq agree covers
+  rw [read_append _ _ runl, Set.union_subset_iff] at covers
+  obtain ⟨v',ve,va,hv'⟩ := siml t eq agree covers.1
+  obtain ⟨u,ue,ua,hu⟩ := simr v' ve va covers.2
+  exact ⟨u,ue,ua,by simp only [hv',Option.bind_some]; exact hu⟩
+
+private theorem transports_select [FramedResult β] {k : Prefix → Option α}
+    (locality : ∀ p t, BlockAgree Q p.state t.state → k p = k t)
+    {g : α → Prefix → Option β} (branch : ∀ a, Transports Q (g a)) :
+    Transports Q (fun p => (k p).bind (fun a => g a p)) := by
+  intro p x hx
+  obtain ⟨v,hk,hg⟩ := Option.bind_eq_some_iff.mp hx
+  obtain ⟨l,eq,run,sim⟩ := branch v _ _ hg
+  refine ⟨l,eq,run,?_⟩
+  intro t he ha read
+  obtain ⟨u,ue,ua,hu⟩ := sim t he ha read
+  exact ⟨u,ue,ua,by simpa only [← locality p t ha,hk,Option.bind_some] using hu⟩
+
+private theorem transports_run (code : List Stmt) : Transports Q (fun p => p.run code) := by
+  intro p x hx
+  by_cases h : noAtomicStmts code = Bool.true
+  · cases hr : stepStmts code p.state with
+    | none => simp [Prefix.run,h,stepPrefixCode_eq,hr] at hx
+    | some z =>
+      simp [Prefix.run,h,stepPrefixCode_eq,hr] at hx
+      subst x
+      refine ⟨code,rfl,hr,?_⟩
+      intro t eq agree reads
+      have sim := (stmtsFoot_congr code Q p.state t.state agree reads).2
+      rw [hr] at sim
+      cases ht : stepStmts code t.state with
+      | none => rw [ht] at sim; cases sim
+      | some z' =>
+        rw [ht] at sim
+        cases sim with
+        | some rel =>
+          refine ⟨⟨z',t.code ++ code⟩,by change t.code ++ code = p.code ++ code; rw [eq],BlockAgree.mono Set.subset_union_left rel.1,?_⟩
+          simp [Prefix.run,h,stepPrefixCode_eq,ht,FramedResult.replace]
+  · simp [Prefix.run,h] at hx
+
+
+private theorem transports_none [FramedResult α] : Transports Q (fun _ => (none : Option α)) :=
+  fun _ _ h => by cases h
+
+private theorem transports_site (work : List Work) (pc : Cursor) :
+    Transports Q (fun p => visitSite p pc work) := by
+  induction work generalizing pc with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons w more ih =>
+    cases w with
+    | emit e => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+    | iterations => exact transports_none
+    | finishWait => exact ih _
+    | code ns =>
+      cases ns with
+      | nil => exact transports_none
+      | cons head ns =>
+        cases head <;> try exact transports_none
+        rename_i code
+        cases ns with
+        | cons => exact transports_none
+        | nil => exact transports_bind (transports_run code) (fun _ => ih _)
+
+/-- Continue a completed node or retain an event cut and its suspended work. -/
+private theorem transports_advance {visit : Prefix → Option Advance} {tail : Prefix → Cursor → Option Advance}
+    (update : Cursor → Cursor) (first : Transports Q visit) (later : ∀ pc, Transports Q (tail · pc)) :
+    Transports Q (fun p => (visit p).bind fun
+      | .more q k => tail q k
+      | .cut q e k => some (.cut q e (update k))) := by
+  apply transports_bind first
+  intro v
+  cases v with
+  | more _ k => exact later k
+  | cut => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+
+private theorem transports_iterations (visit : Prefix → Cursor → Option Advance)
+    (acts : ∀ pc, Transports Q (visit · pc)) (body : List Node) (bindings : List Stmt) (pc : Cursor) :
+    Transports Q (fun p => visitIterations visit body bindings p pc) := by
+  induction bindings generalizing pc with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons b bs ih =>
+    simp only [visitIterations, bind]
+    apply transports_bind (transports_run [b])
+    intro v
+    exact transports_advance _ (acts pc) ih
+
+mutual
+private theorem transports_nodes (resolver : args.ByteRangeRespects Q) (ns : List Node) (pc : Cursor) :
+    Transports Q (fun p => visitNodes args ns p pc) := by
+  cases ns with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons n ns => exact transports_advance _ (transports_node resolver n pc) (transports_nodes resolver ns)
+termination_by structural ns
+private theorem transports_node (resolver : args.ByteRangeRespects Q) (n : Node) (pc : Cursor) :
+    Transports Q (fun p => visitNode args n p pc) := by
+  cases n with
+  | code code =>
+    exact transports_bind (transports_run code) (fun _ => transports_pure _ (fun _ => rfl) (fun _ _ => rfl))
+  | site site =>
+    apply transports_select (k := fun p => lowerSite args pc p.state site)
+      (fun _ _ agree => lowerSite_congr resolver agree)
+    intro v
+    exact transports_site v.2 v.1
+  | branch cond yes no =>
+    apply transports_select (k := fun p => p.state.regs .bool [] cond)
+      (fun p t agree => congrFun (congrFun (congrFun agree.2.1 .bool) []) cond)
+    intro v
+    by_cases h : v.data PUnit.unit
+    · simpa [h] using transports_nodes resolver yes pc
+    · simpa [h] using transports_nodes resolver no pc
+  | atomic site num shape address value mask =>
+    apply transports_select (k := fun p => liftedLanes args site num shape address value mask p.state)
+      (fun _ _ agree => liftedLanes_regs address value mask agree.2.1)
+    intro lanes
+    exact transports_site _ _
+  | loop i bounds body =>
+    apply transports_select (k := fun p => iterationBindings p.state i bounds)
+      (fun _ _ agree => iterationBindings_regs agree.2.1 i bounds)
+    intro bindings
+    exact transports_iterations _ (transports_nodes resolver body) body bindings pc
+termination_by structural n
+end
+
+private theorem transports_work (resolver : args.ByteRangeRespects Q) (ws : List Work) (pc : Cursor) :
+    Transports Q (fun p => visitWork args ws p pc) := by
+  induction ws generalizing pc with
+  | nil => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+  | cons w tail ih =>
+    have more (f : Prefix → Option Advance) (base : Transports Q f) :
+        Transports Q (fun p => (f p).bind fun
+          | .more q k => visitWork args tail q k
+          | .cut q e k => some (⟨q, some (e, {k with work := k.work ++ tail})⟩ : CutResult)) := by
+      apply transports_bind base
+      intro v
+      cases v with
+      | more _ k => exact ih k
+      | cut => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+    cases w with
+    | code body => exact more _ (transports_nodes resolver body pc)
+    | iterations it body => exact more _ (transports_iterations _ (transports_nodes resolver body) body it pc)
+    | emit e => exact transports_pure _ (fun _ => rfl) (fun _ _ => rfl)
+    | finishWait site => simpa only [visitWork, bind_pure] using ih {pc with waits := site :: pc.waits}
+
+/-- The extracted ordinary statements execute from the entered register file
+to the evaluated cut state, before the next synchronization event. -/
+theorem Cursor.prepare_code_runs {args : LaunchArgs} {pc : Cursor} {s entered : BlockState}
+    {cut : CutResult} (prepared : pc.prepare args s = some cut)
+    (enter : pc.enter s = some entered) :
+    stepStmts cut.evaluated.code entered = some cut.evaluated.state := by
+  unfold Cursor.prepare at prepared
+  obtain ⟨_,_,work⟩ := Option.bind_eq_some_iff.mp prepared
+  simp only [enter] at work
+  obtain ⟨code, heq, run, _⟩ := transports_work args.byteRangeRespects_univ pc.work _ _ _ work
+  change cut.evaluated.code = [] ++ code at heq
+  simpa only [heq,List.nil_append] using run
+
+/-- Replaying an actual cut in an agreeing block view preserves its emitted
+group, continuation and exact sequence of evaluated statements. The read
+footprint is measured after installing the returned register, if present. -/
+theorem Cursor.prepare_frame {args : LaunchArgs} {Q : Set BlockCell} {pc : Cursor}
+    {s t entered : BlockState} {cut : CutResult} (resolver : args.ByteRangeRespects Q)
+    (run : pc.prepare args s = some cut) (hs : pc.enter s = some entered)
+    (agree : BlockAgree Q s t) (covers : (stmtsFoot cut.evaluated.code entered).1 ⊆ Q) :
+    ∃ cut', pc.prepare args t = some cut' ∧ cut'.next = cut.next ∧
+      cut'.evaluated.code = cut.evaluated.code ∧ BlockAgree Q cut.evaluated.state cut'.evaluated.state := by
+  have enter : ∃ v, pc.enter t = some v ∧ BlockAgree Q entered v := by
+    unfold Cursor.enter at hs ⊢
+    by_cases inv : pc.invalid = Bool.true <;> simp [inv] at hs ⊢
+    cases h : pc.returned with
+    | none => simp [h] at hs ⊢; subst entered; exact agree
+    | some pair =>
+      obtain ⟨reg,lanes⟩ := pair
+      simp only [h] at hs ⊢
+      obtain ⟨values,vals,put⟩ := Option.bind_eq_some_iff.mp hs
+      cases put
+      rw [vals]
+      exact ⟨_,rfl,BlockAgree.setReg agree _ _ _ _⟩
+  obtain ⟨v, hv, both⟩ := enter
+  unfold Cursor.prepare at run ⊢
+  dsimp only at run ⊢
+  obtain ⟨_, hg, run⟩ := Option.bind_eq_some_iff.mp run
+  simp only [hs] at run
+  obtain ⟨code,eq,_,replay⟩ := transports_work resolver pc.work _ _ _ run
+  change cut.evaluated.code = [] ++ code at eq
+  simp only [List.nil_append] at eq
+  obtain ⟨u,uCode,uState,hu⟩ := replay ⟨v,[]⟩ rfl both (eq ▸ covers)
+  refine ⟨{cut with evaluated := u}, ?_, rfl, uCode, uState⟩
+  rw [hg]
+  simpa only [hv,Option.bind_some] using hu
+
+#print axioms LaunchArgs.byteRangeRespects_univ
+#print axioms LaunchArgs.byteRangeRespects_of_static
+#print axioms Cursor.prepare_code_runs
+#print axioms Cursor.prepare_frame
 
 end VeriTile.Dist.Frontend.TritonDist

@@ -1514,7 +1514,8 @@ actual required local agent roster.
 | D6 | [AG:441–448 → 449](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L441-L449); full-mesh received segment forwarding copy → signal | `r` (issuer) | `intranode_ag_stream` | Selected inter-node full-mesh helper; host writer | `d6FullMeshInterNodeForward_checked` |
 
 T06's incoming joins at lines 346, 376, 390 and 424 are cross-stream;
-B3(b) supplies none of them. See [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)
+the current-stream entry supplies none of them. They use the separate
+`same_rank_stream_join_order` entry below. See [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)
 for the context-construction failure and separate open translation obligations.
 The T07 host writers require the independently reviewed repaired signal path
 (W2/I6, §10 item 2); the original host call/import does not itself establish
@@ -1571,6 +1572,36 @@ return, unrelated actions, aliased words and invalid participants.
 Separate positive controls exercise both actual-device and actual-stream
 host synchronization. No whole-kernel translation, DRF, remote completion
 or termination result is claimed for the new rows.
+
+### B3(b) `same_rank_stream_join_order`
+
+Semantic source. The user approved the following text in [#768](https://github.com/VeriInfra-Lab/VeriTile-2/issues/768).
+
+> For any rank r, any two distinct actual CUDA streams s and t of that rank, and a call `t.wait_stream(s)` issued by rank r in a source invocation, same-rank stream-join order means that every operation submitted to s by rank r before the call completes before any operation submitted to t by rank r after the call starts. Operations submitted to s after the call, and operations on t submitted before the call, are not ordered by it. This is the documented behaviour of PyTorch's `torch.cuda.Stream.wait_stream` ("All future work submitted to this stream will wait until all kernels submitted to a given stream at the time of call complete"). A use must identify the source line of the call, the two streams, the issuing rank and the submitted prefix of s that the call covers.
+>
+> Represent the admitted handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells: GPU-scope release increments after the completion of each covered operation of s, and an acquire wait for their checked count before the start of the first later operation of t. Operations submitted to t after that first operation are ordered after it by `same_rank_current_stream_order`; this assumption does not separately provide that order. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The premise does not assert that any covered operation completes, and it does not order operations that the call does not cover.
+>
+> It orders nothing between ranks. Both streams, every ordered operation and the private bookkeeping belong to the same issuing rank r, including when an ordered operation accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) remain excluded, and the premise gives no ordering through any operation of another rank.
+
+| Field | Value |
+| --- | --- |
+| Affected kernels | Triton-distributed tutorial 06 |
+| Environment | The [pinned environment](https://github.com/VeriInfra-Lab/VeriTile-2/blob/gpu-results/results/dist-env-check-003/env.json) reports PyTorch `2.8.0+cu126`. |
+| Source | [PyTorch 2.8 stream documentation](https://docs.pytorch.org/docs/2.8/generated/torch.cuda.Stream.html), read 2026-11-30. The call returns without waiting on the host. PyTorch [records an event on the source and waits on it on the receiving stream](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/cuda/streams.py#L59-L71). The [native binding for Event.wait](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/csrc/cuda/Event.cpp#L138-L146) invokes [CUDAEvent::block, which calls cudaStreamWaitEvent](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/cuda/CUDAEvent.h#L152-L160). |
+| Event interface | The [public model](../../VeriTile/Dist/StreamJoinOrder.lean) selects every source submission strictly before the matching call and the first waiting-stream submission strictly afterwards. Both streams and the caller identify the issuing rank. The model uses one fresh, initially zero word per handoff, one GPU release increment per covered dynamic completion and one GPU acquire wait for the exact count, conditional on a later submission. The enclosing translation supplies the actual trace and complete reserved footprint and places the markers at those execution boundaries. |
+| Beyond documentation | The opaque source interpretation guards the [marker plan](../../VeriTile/Dist/StreamJoinOrder/Source.lean). The guard neither supplies completions nor justifies orders to later waiting-stream operations. Those orders require `same_rank_current_stream_order`. |
+| Text identity | SHA-256 `8dacefd287195d7a5c21e6790fad5ca3bbb40bcb0663b5755825fe505a1b408c`, computed on the three UTF-8 paragraphs separated by two LF bytes with no trailing LF. |
+
+The [T06 clients](../../tests/lean/dist/StreamJoinOrder.lean) use the actual stream tokens in one invocation. In every row, `r` is the rank issuing the call and both streams belong to `r`. All earlier submissions to the source are covered, including any caller prefix. A join's own CUDA event record and wait share its call position. They are excluded from the call's own prefix and successor. The implementation records distinct dynamic occurrences of repeated source lines.
+
+| Pinned call | Source → waiting stream | Issuer | Covered prefix and first later work on the waiting stream | Lean check |
+| --- | --- | --- | --- | --- |
+| [346](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L331-L354), each node iteration | `stream` → `ctx.reduction_stream` | `r` | Through this iteration's local scatter (333→282, if overlap is enabled, and 294) and barrier enqueue (344), including previous submissions. The next reduction-stream work is the ring reduction at 349. Completion of the local barrier operation carries only its independently established contract. | `t06_346` |
+| [376](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L346-L398), after the loop | `ctx.reduction_stream` → `stream` | `r` | All earlier reduction-stream submissions, including the 346 waits and 349 reductions. If there are multiple nodes this also includes the non-final 366 launches and the final 360 copy. The first subsequent explicit submission on `stream` in the caller is 398; 378–379 return a view. | `t06_376` |
+| [390](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L382-L406), on entry to the multi-node helper | `stream` → `ctx.p2p_stream` | `r` | All work already submitted on `stream`, including 426 when called via 424–429. The shown invocation submits no later payload work to `ctx.p2p_stream`. The P2P kernel at 366 runs on the reduction stream. There is no receiving start marker for a history without a later submission. | `t06_390` |
+| [424](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L410-L432), at the outer wrapper | `current_stream` from 423 → `ctx.reduction_stream` | `r` | The caller's current-stream prefix before 424. Barrier 426 falls after the call. On the shown nested path the first later reduction-stream submission is the wait at 346 in the first iteration, then the payload launch at 349. | `t06_424` |
+
+These source paths assume a supplied valid context; [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721) records the independent pinned context-construction fault. D4 and Q7 are excluded at all four sites. The examples prove local eligibility and guard the plan for these calls. Each collective, inter-rank transfer, signal or payload memory effect requires its own rule.
 
 ### Atomic updates (N5′)
 
