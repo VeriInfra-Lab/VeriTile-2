@@ -381,6 +381,18 @@ set_option maxHeartbeats 6000000 in
 example : (allgatherAtAtomicOnly ⟨"counter"⟩ 0).start.prepare args (memory (nat 5)) = none := by
   rfl'
 
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+/-- Reproject the real binding masked atomic across a memory change. A fully
+inactive mask fails before returning a group in either state. With one active
+lane, both states return the same group and cursor. -/
+theorem maskedBindingAcrossViews :
+    let pc := fun n => (allgatherAtAtomicOnly ⟨"counter"⟩ n).start
+    let boundary := fun n old => ((pc n).prepare args (memory (nat old))).map CutResult.next
+    boundary 0 5 = none ∧ boundary 0 9 = none ∧
+      (boundary 1 5).join.isSome = Bool.true ∧ boundary 1 5 = boundary 1 9 := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
 example (dest : ResultRegister) :
     bindingHasActiveLane (some dest) ([] : List Unit) = Bool.false := rfl
 
