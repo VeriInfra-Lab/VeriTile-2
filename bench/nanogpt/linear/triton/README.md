@@ -6,14 +6,14 @@ The four whole-grid theorems in `Grid.lean` use `Kernel.LaunchCorrect` and the i
 
 The pretraining task statements at the two pins have no correctness proofs to import. The fixed sizes and embedded scales in those mathematical drafts differ from nanoGPT. These kernels and proofs are original. See [KernelMap, Linear and reuse audit](../../../../documents/nanogpt/KernelMap.md#3-linear), including the PyTorch contract and nanoGPT source lines pinned there.
 
-From the repository root with its normal toolchain and Mathlib cache, build the proof dependencies and run the targeted check:
+From the repository root with its normal toolchain and Mathlib cache, run the same source and proof checks as the project gate:
 
 ```sh
-lake build Mathlib.Tactic VeriTile.Triton.DSL.CallSignature VeriTile.Triton.Float.Erasure VeriTile.Triton.Math.Reduction VeriTile.Triton.Semantics.MaskedReduction VeriTile.Triton.Launch.Composition VeriTile.Triton.Memory.Locality VeriTile.Triton.KernelLemmas.OffsetInjective
-bash bench/nanogpt/linear/triton/check.sh
+lake build NanoGPTLinear
+python3 -B bench/nanogpt/linear/triton/test_source.py
 ```
 
-The check compares Python ASTs with all three quoted device paths and compiles the spec, source, four per-program and four whole-grid theorems, four executable-program negative witnesses, and a vocabulary output offset beyond signed int32. `Client.lean` checks a wrong bias, wrong W stride and independently missing contributions to dW and db.
+The check compares Python ASTs with all three quoted device paths. The build includes the spec, source, four per-program and four whole-grid theorems, and four executable-program negative witnesses. `Client.lean` checks a wrong bias, wrong W stride and independently missing contributions to dW and db. Its large-offset example reaches a vocabulary output beyond signed int32 using unbounded integer arithmetic. The example still passes if widening is removed from both sources; detecting physical 32-bit overflow requires a width-aware index model.
 
 Run the actual public Python launchers with Triton 3.5.1 and PyTorch installed:
 

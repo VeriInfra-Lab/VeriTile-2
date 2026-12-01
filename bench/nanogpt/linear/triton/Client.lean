@@ -71,8 +71,8 @@ private theorem unit_width_run (row : Fin rows) (col : Fin outputs)
   simpa [forward] using run
 
 /-- The last vocabulary cell of the 64 × 1024 token launch with 50,304
-outputs lies beyond signed int32. This exercises the actual widened store
-with a fixed one-term dot, without allocating the giant tensor. -/
+outputs lies beyond signed int32. The one-term dot reaches this address in the unbounded
+integer model. Removing the source widening also satisfies this theorem. -/
 theorem vocabulary_offset_over_int32 :
     let last := 65535 * 50304 + 50303
     2^31 ≤ last ∧ Writes (Kernel.forward 1 50304 1 Bool.false) vocabState ⟨"y"⟩ last 1 := by
