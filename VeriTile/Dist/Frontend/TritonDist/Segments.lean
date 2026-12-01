@@ -939,27 +939,57 @@ private partial def markThreadSignals (raw : Syntax) : Syntax :=
   if raw.isOfKind ``pendingShmemStmt then mkNode threadZeroSignalKind raw.getArgs else
     raw.setArgs (raw.getArgs.map markThreadSignals)
 
-/-- K6: one top-level `tid(0)` binding selects a single thread-0
-signal path. A selector used elsewhere retains the ordinary frontend path. -/
-private def threadZeroStatements (stmts : Array TritonStmt) : Array (TritonStmt × Bool) := Id.run do
-  let ordinary := stmts.map fun stmt => (stmt, Bool.false)
-  let indexed := stmts.toList.zipIdx
-  let [(index, binding)] := indexed.filterMap (fun (stmt, pos) =>
-      (threadIndexBinding stmt).map fun name => (name, pos)) | return ordinary
-  let [(body, branch)] := indexed.filterMap (fun (stmt, pos) =>
-      (threadZeroBranch index stmt).map fun body => (body, pos)) | return ordinary
-  let usesIndex := fun (stmt : TritonStmt) =>
-    (stmt.raw.find? fun n => n.isIdent && n.getId == index).isSome
-  if binding >= branch || body.any usesIndex || !body.all threadSignalTree ||
-      indexed.any (fun (stmt, pos) => pos != binding && pos != branch && usesIndex stmt) then
-    return ordinary
-  let mut result := #[]
-  for (stmt, pos) in indexed do
-    if pos == branch then
-      result := result ++ body.map (·, Bool.true)
-    else if pos != binding then
-      result := result.push (stmt, Bool.false)
-  return result
+private def usesName (index : Name) (raw : Syntax) : Bool :=
+  (raw.find? fun n => n.isIdent && n.getId == index).isSome
+
+/-- The condition of an `if` statement, with or without `else`. -/
+private def branchCondition? (raw : Syntax) : Option TritonExpr :=
+  match (⟨raw⟩ : TritonStmt) with
+  | `(tritonStmt| if $cond:tritonExpr { $_:tritonStmt* })
+  | `(tritonStmt| if $cond:tritonExpr { $_:tritonStmt* } else { $_:tritonStmt* }) => some cond
+  | _ => none
+
+/-- Issue each `if index == 0` branch of signal calls from the CTA program with
+a thread-0 actor, also under branches whose condition does not read the index
+(K4). Before every other statement that reads the index, re-bind it, so that
+only a path reaching such a statement evaluates `tid(0)`. -/
+private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : Array Syntax) :
+    Array Syntax × Bool := Id.run do
+  let mut out := #[]
+  let mut found := Bool.false
+  for raw in stmts do
+    if let some body := threadZeroBranch index ⟨raw⟩ then
+      if !body.any (usesName index ·.raw) && body.all threadSignalTree then
+        out := out ++ body.map (markThreadSignals ·.raw)
+        found := Bool.true
+        continue
+    match branchCondition? raw with
+    | some cond =>
+      if usesName index cond.raw || hasDistributedSyntax cond.raw then
+        out := out.push binding |>.push raw
+      else
+        let mut args := raw.getArgs
+        for i in [1:args.size] do
+          if args[i]!.isOfKind nullKind && args[i - 1]!.getAtomVal == "{" then
+            let (block, inner) := threadZeroBlock index binding args[i]!.getArgs
+            args := args.set! i (args[i]!.setArgs block)
+            found := found || inner
+        out := out.push (raw.setArgs args)
+    | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
+  return (out, found)
+
+/-- K6 and K4: one top-level `tid(0)` binding, not otherwise assigned, whose
+thread-0 branches `threadZeroBlock` issues. None if there is no such branch;
+the binding then stays an ordinary `tid` call. -/
+private def threadZeroStatements (stmts : Array Syntax) : Option (Array Syntax) := do
+  let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
+      (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | none
+  let others := stmts.eraseIdx! pos
+  guard (!others.any fun raw => (writes raw).contains index)
+  guard (!(stmts.extract 0 pos).any (usesName index))
+  let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
+  guard found
+  return stmts.extract 0 pos ++ rest
 
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
@@ -976,26 +1006,37 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
   let nameRoot := freshPrefix stx
   let stmts ← if stmts.size == 1 then pure #[← inlineCasHelper nameRoot stmts[0]!] else pure stmts
-  let region := if stmts.size == 1 && stmts[0]!.raw.isOfKind ``dlStmt then
-    match (⟨stmts[0]!.raw[0]⟩ : TSyntax `distributedCallStmt) with
+  let regionOf (stmt : TritonStmt) := if !stmt.raw.isOfKind ``dlStmt then none else
+    match (⟨stmt.raw[0]⟩ : TSyntax `distributedCallStmt) with
     | `(distributedCallStmt| with dl.simt_exec_region() as ($index:ident, $size:ident) {
         $inner:tritonStmt* }) => some (index, size, inner)
     | _ => none
-    else none
-  let normalized ← liftMacroM do
-    match region with
-    | none =>
-      (threadZeroStatements stmts).mapM fun (stmt, threadZero) => do
-        let raw ← Inference.normalizeControlFlow stmt.raw
-        return if threadZero then markThreadSignals raw else raw
-    | some (index, size, inner) =>
+  -- A whole kernel of consecutive regions (K15, #699): each thread program runs them all.
+  let regions := stmts.filterMap regionOf
+  let normalized : Array Syntax ⊕ Array Syntax ← liftMacroM do
+    if regions.size == stmts.size then
       let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
       let laneValue := scalar "lane"
       let countValue := scalar "width"
-      let lane ← `(tritonStmt| $index:ident = $laneValue:tritonExpr)
-      let count ← `(tritonStmt| $size:ident = $countValue:tritonExpr)
-      let inner ← inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
-      return #[lane.raw, count.raw] ++ inner
+      let mut result := #[]
+      for (index, size, inner) in regions do
+        let lane ← `(tritonStmt| $index:ident = $laneValue:tritonExpr)
+        let count ← `(tritonStmt| $size:ident = $countValue:tritonExpr)
+        let inner ← inner.mapM (fun stmt => Inference.normalizeControlFlow stmt.raw)
+        result := result ++ #[lane.raw, count.raw] ++ inner
+      return Sum.inr result
+    else
+      let raw ← stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
+      return match threadZeroStatements raw with
+        | some marked => Sum.inl marked
+        | none => Sum.inr raw
+  let normalized ← match normalized with
+    | .inr raw => pure raw
+    | .inl marked =>
+      -- Decision 5 of #699: a CTA with thread programs takes the fork (#840).
+      if (stx.find? isSimtSyntax).isSome then
+        throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"
+      pure marked
   let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
   let base ← try
     withoutErrToSorry <| elabTermAndSynthesize
@@ -1353,6 +1394,14 @@ private def seedInactive (args : LaunchArgs) (site : CallSite)
         (lane, ⟨dest.dtype, args.inactive site.id lane dest.dtype⟩)) ++ pc.readLanes }
   | _, _ => pc
 
+/-- `tid(0)` of a thread agent is its lane `t`: every lane is named
+`.thread c 0 t` (#699, tier-A decision 6). `tid(1)` and `tid(2)` stay unprojected. -/
+private def threadCoord (agent : Agent) : LanguageExtra.Axis → Option Nat
+  | .x => match agent with
+    | .thread _ _ t => some t
+    | _ => none
+  | _ => none
+
 private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : LanguageExtra.Call) : Option (Cursor × List Work) := do
   if let (.barrier, .cta c) := (call, args.agent) then
@@ -1370,7 +1419,7 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         let r ← site.operandType src
         let t ← state.regs .bool r.shape r.name
         return r.shape.allIndices.map t.data
-      evalWordValue := operandNat state site, threadCoord := fun _ => none
+      evalWordValue := operandNat state site, threadCoord := threadCoord args.agent
       round := if pc.wholeSimt then some ⟨phase, args.threadCount⟩ else none }
     if let .ldAcquireSpin ptr threshold cmp := call then
       let wait ← LanguageExtra.lowerLdAcquireSpin ctx ptr threshold cmp
