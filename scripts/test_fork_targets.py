@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 if __package__:
     from .check_frozen_statements import elaborate
@@ -22,6 +23,32 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 SORRY = 'theorem veritileGateProbe (n : Nat) : n + 0 = n := sorry\n'
+# How long the termination tests wait for a process to end: a loaded or IO-stalled host needs a generous bound (#783).
+TERM_BOUND = float(os.environ.get('VERITILE_TEST_TERM_BOUND', '60'))
+# Stub replays and orphans run this long unless stopped: past the start wait, the gate's own run and the bound.
+LINGER = f'{3 * TERM_BOUND + 60:g}'
+
+
+def state(pid):
+    """The /proc state letter of `pid`, or None once it is gone."""
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return stat[stat.rindex(')') + 2]
+
+
+def ended(pid):
+    """Whether `pid` is gone or a zombie. kill(pid, 0) succeeds on a zombie, which an IO-stalled init leaves unreaped."""
+    return state(pid) in (None, 'Z')
+
+
+def clear_outputs(relative):
+    """Remove what Lake built from the probe module at `relative`: an earlier run may have left it torn (#798)."""
+    stem = Path(relative).with_suffix('')
+    for directory in ('lib/lean', 'ir'):
+        for output in (ROOT / '.lake/build' / directory / stem.parent).glob(stem.name + '.*'):
+            output.unlink()
 
 
 def run(script, *args, env=None):
@@ -40,6 +67,8 @@ class ForkTargetGates(unittest.TestCase):
     def probe(self, relative, text):
         path = ROOT / relative
         self.assertFalse(path.exists(), f'{relative} already exists')
+        clear_outputs(relative)
+        self.addCleanup(clear_outputs, relative)
         self.addCleanup(path.unlink)
         path.write_text(text)
         return path
@@ -231,12 +260,12 @@ class ForkTargetGates(unittest.TestCase):
         `edit`, a pair of strings, makes the script a copy of the gate with the first replaced by the second.
         A --replay stub traces its PID as `replay PID` and sleeps for `replay` seconds.
         The command that ends in `kill` SIGKILLs its job shell before it records an exit code,
-        traces its own PID as `orphan PID`, and keeps running for 30 s unless the gate stops it."""
+        traces its own PID as `orphan PID`, and keeps running for LINGER s unless the gate stops it."""
         temp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, temp, True)
         stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
         stubs.mkdir()
-        killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep 30 ;; esac\n'
+        killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep {LINGER} ;; esac\n'
                   if kill else '')
         for name in ['python3', 'lake', 'bash', 'uv']:
             (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
@@ -261,33 +290,76 @@ class ForkTargetGates(unittest.TestCase):
         return gate, trace.read_text().splitlines() if trace.exists() else []
 
     def replaying_stub_gate(self, ignore_int=False):
-        """Start the stub gate in its own session and return it with its trace file once its four 60 s replays run.
+        """Start the stub gate in its own session and return it with its trace file once its four replays run;
+        each runs for LINGER s unless the gate stops it.
         With `ignore_int` it starts with INT ignored, as a background launch starts it."""
-        env, trace, script = self.stubs(replay='60')
+        env, trace, script = self.stubs(replay=LINGER)
         gate = subprocess.Popen([shutil.which('bash'), str(script)], cwd=ROOT, env=env, start_new_session=True,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_IGN)) if ignore_int else None)
         self.addCleanup(gate.wait)
         self.addCleanup(gate.kill)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + TERM_BOUND
         while (trace.read_text().count('\nreplay ') if trace.exists() else 0) < 4:
             if time.monotonic() > deadline:
                 self.fail('the four replays did not start')
             time.sleep(0.1)
         return gate, trace
 
-    def assert_replays_end_within(self, trace, seconds):
-        deadline = time.monotonic() + seconds
+    def assert_ends(self, pid, what, deadline=None):
+        """Poll until `pid` is gone or a zombie, and fail if it still runs past `deadline` (default TERM_BOUND s)."""
+        if deadline is None:
+            deadline = time.monotonic() + TERM_BOUND
+        while not ended(pid):
+            if time.monotonic() > deadline:
+                self.fail(f'{what} still runs {TERM_BOUND:g} s later, in state {state(pid)}')
+            time.sleep(0.1)
+
+    def assert_replays_end(self, trace):
+        deadline = time.monotonic() + TERM_BOUND
         for line in trace.read_text().splitlines():
             if line.startswith('replay '):
-                while True:
-                    try:
-                        os.kill(int(line.split()[1]), 0)
-                    except ProcessLookupError:
-                        break
-                    if time.monotonic() > deadline:
-                        self.fail(f'{line} still runs {seconds} s later')
-                    time.sleep(0.1)
+                self.assert_ends(int(line.split()[1]), line, deadline=deadline)
+        ended_on_own = [line for line in trace.read_text().splitlines()
+                        if line.startswith('end ') and line.endswith(' --replay')]
+        self.assertEqual(ended_on_own, [], f'stub replay ended on its own: {ended_on_own}')
+
+    def test_a_zombie_has_ended(self):
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        self.addCleanup(os.waitpid, child, 0)
+        self.assertFalse(ended(os.getpid()))
+        self.assert_ends(child, 'the forked child')
+        self.assertEqual(state(child), 'Z')
+        os.kill(child, 0)  # an unreaped child still answers kill(pid, 0)
+
+    def test_assert_replays_end_uses_one_shared_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            trace = Path(temp, 'trace')
+            trace.write_text('replay 101\nreplay 102\n')
+            now = [0.0]
+            module = sys.modules[__name__]
+            with mock.patch.object(time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.object(time, 'sleep', side_effect=lambda dt: now.__setitem__(0, now[0] + dt)), \
+                 mock.patch.object(module, 'ended', side_effect=lambda pid: now[0] >= (0.6 if pid == 101 else 1.2) * TERM_BOUND), \
+                 mock.patch.object(module, 'state', return_value='S'):
+                with self.assertRaisesRegex(AssertionError, 'replay 102 still runs'):
+                    self.assert_replays_end(trace)
+
+    def test_a_replay_that_ends_on_its_own_fails(self):
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        self.addCleanup(os.waitpid, child, 0)
+        self.assert_ends(child, 'the forked child')
+        with tempfile.TemporaryDirectory() as temp:
+            trace = Path(temp, 'trace')
+            trace.write_text(f'replay {child}\n')
+            self.assert_replays_end(trace)
+            trace.write_text(f'replay {child}\nend python3 scripts/check_fork_target.py VeriTileDist --replay\n')
+            with self.assertRaisesRegex(AssertionError, 'ended on its own'):
+                self.assert_replays_end(trace)
 
     def test_gate_never_runs_this_test_beside_a_replay(self):
         gate, events = self.stub_gate()
@@ -307,10 +379,9 @@ class ForkTargetGates(unittest.TestCase):
         self.assertNotEqual(gate.returncode, 0)
         self.assertIn('exit ?  python3 scripts/check_fork_target.py VeriTileInterp --replay\n', gate.stdout)
         self.assertIn('exit 0  python3 scripts/check_fork_target.py VeriTileStaging\n', gate.stdout)
-        # The gate stops the orphaned command instead of leaving it running.
-        orphan = int(next(line for line in events if line.startswith('orphan ')).split()[1])
-        with self.assertRaises(ProcessLookupError):
-            os.kill(orphan, 0)
+        # The gate stops the orphaned command instead of leaving it running; a slow init may leave it a zombie.
+        orphan = next(line for line in events if line.startswith('orphan '))
+        self.assert_ends(int(orphan.split()[1]), orphan)
 
     def test_gate_takes_only_a_job_count_from_1_to_64(self):
         for jobs in ['0', '65', '99999999999999999999', '03', '+3', 'abc']:
@@ -325,22 +396,21 @@ class ForkTargetGates(unittest.TestCase):
         gate, trace = self.replaying_stub_gate()
         gate.terminate()
         # INT, then TERM 5 s later if the stubs inherited an ignored INT.
-        self.assertEqual(gate.wait(timeout=15), 130)
-        self.assert_replays_end_within(trace, 2)
+        self.assertEqual(gate.wait(timeout=TERM_BOUND), 130)
+        self.assert_replays_end(trace)
 
     def test_killed_gate_stops_its_replays_before_it_is_reaped(self):
         gate, trace = self.replaying_stub_gate()
         gate.kill()
-        self.assert_replays_end_within(trace, 5)
-        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(gate.pid)], text=True, capture_output=True).stdout
-        self.assertTrue(state.startswith('Z'), state)
+        self.assert_replays_end(trace)
+        self.assertEqual(state(gate.pid), 'Z')
 
     def test_gate_stops_its_replays_when_terminated_by_name(self):
         # pkill -f local_gate.sh also TERMs the job shells and guards, which carry the gate's command line.
         gate, trace = self.replaying_stub_gate(ignore_int=True)
         subprocess.run(['pkill', '-TERM', '-s', str(gate.pid), '-f', 'scripts/local_gate.sh'], check=True)
-        self.assertEqual(gate.wait(timeout=15), 130)
-        self.assert_replays_end_within(trace, 3)
+        self.assertEqual(gate.wait(timeout=TERM_BOUND), 130)
+        self.assert_replays_end(trace)
 
     def test_gate_stops_a_job_interrupted_before_its_pid_is_recorded(self):
         # This copy of the gate gets TERM between starting the Equiv replay and recording its PID.
@@ -581,8 +651,12 @@ class ForkTargetGates(unittest.TestCase):
 
             def check(*flags):
                 return run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(definitions), *flags)
-            self.assertNotEqual(check().returncode, 0)  # nothing recorded yet
-            self.assertEqual(check('--fill').returncode, 0)
+
+            def passes(*flags):
+                result = check(*flags)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('VeriTileGateProbe.bound: no fingerprint recorded', check().stderr)
+            passes('--fill')
             self.assertEqual(sorted(line.split('\t')[0] for line in definitions.read_text().splitlines()[1:]),
                              ['VeriTileGateProbe.Small', 'VeriTileGateProbe.limit', 'VeriTileGateProbe.stub'])
             # Moving a stub to another line changes the position tag of its `sorry`, not its fingerprint.
@@ -607,17 +681,116 @@ class ForkTargetGates(unittest.TestCase):
             self.assertNotIn('statement changed', redefined.stderr)
             self.assertNotEqual(check('--fill').returncode, 0)  # --fill never replaces a fingerprint
             before = definitions.read_text().splitlines()
-            self.assertEqual(check('--accept-definitions').returncode, 0)
+            passes('--accept-definitions')
             after = definitions.read_text().splitlines()
             self.assertEqual([a == b for a, b in zip(before, after)], [True, True, False, True])
-            self.assertEqual(check().returncode, 0)
+            passes()
             # A statement re-signed together with a definition it rests on: neither flag alone can do it.
             probe.write_text(source.replace('limit : Nat := 4', 'limit : Nat := 5').replace('n < 10', 'n < 12'))
             tsv.write_text(tsv.read_text().replace(tsv.read_text().splitlines()[1].split('\t')[2], '-'))
             self.assertNotEqual(check('--fill').returncode, 0)
             self.assertNotEqual(check('--accept-definitions').returncode, 0)
-            self.assertEqual(check('--fill', '--accept-definitions').returncode, 0)
-            self.assertEqual(check().returncode, 0)
+            passes('--fill', '--accept-definitions')
+            passes()
+
+    def test_frozen_statement_rejects_a_torn_build(self):
+        # A build that fails after lean wrote the .olean keeps Lake's trace of the source before it (#798).
+        module = 'VeriTile.Staging.FrozenTornProbe'
+        signed, mutated = 'theorem frozenTornProbe : True := True.intro\n', 'theorem frozenTornProbe : 1 = 1 := rfl\n'
+        probe = self.probe('VeriTile/Staging/FrozenTornProbe.lean', signed)
+        trace = ROOT / '.lake/build/lib/lean/VeriTile/Staging/FrozenTornProbe.trace'
+        digest = elaborate([('frozenTornProbe', module, '-', 'test')])[0]['frozenTornProbe'][1]
+
+        def build():
+            return subprocess.run(['lake', 'build', module], cwd=ROOT, text=True, capture_output=True)
+        probe.write_text(mutated)
+        built = build()
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        probe.write_text(signed)
+        trace.chmod(0o444)
+        torn = build()
+        trace.chmod(0o644)
+        self.assertNotEqual(torn.returncode, 0, 'Lake recorded the build it was meant to fail to record')
+        # Lake's trace now matches the mutated source, and the .olean holds the signed one.
+        probe.write_text(mutated)
+        with tempfile.TemporaryDirectory() as temp:
+            tsv, definitions = Path(temp) / 'Statements.tsv', Path(temp) / 'Definitions.tsv'
+            tsv.write_text(f'statement\tmodule\tsha256\tsigned\nfrozenTornProbe\t{module}\t{digest}\ttest\n')
+            definitions.write_text('definition\tsha256\n')
+            rejected = run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(definitions))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn(f'{module}: its .olean is not the build output that Lake recorded', rejected.stderr)
+
+    def test_frozen_statement_rejects_a_source_newer_than_its_build(self):
+        # A concurrent build can leave a consistent .olean and trace of a source that changed since (#798).
+        module = 'VeriTile.Staging.FrozenStaleProbe'
+        probe = self.probe('VeriTile/Staging/FrozenStaleProbe.lean', 'theorem frozenStaleProbe : True := True.intro\n')
+        digest = elaborate([('frozenStaleProbe', module, '-', 'test')])[0]['frozenStaleProbe'][1]
+        probe.write_text('theorem frozenStaleProbe : 1 = 1 := rfl\n')
+        with tempfile.TemporaryDirectory() as temp:
+            # The checker's own build is overtaken: a stub skips it and leaves the build of the signed source.
+            lake = Path(temp, 'lake')
+            lake.write_text(f'#!/bin/sh\ncase "$1 $2" in "build --no-build") ;; build\\ *) exit 0 ;; esac\n'
+                            f'exec {shutil.which("lake")} "$@"\n')
+            lake.chmod(0o755)
+            tsv, definitions = Path(temp) / 'Statements.tsv', Path(temp) / 'Definitions.tsv'
+            tsv.write_text(f'statement\tmodule\tsha256\tsigned\nfrozenStaleProbe\t{module}\t{digest}\ttest\n')
+            definitions.write_text('definition\tsha256\n')
+            rejected = run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(definitions),
+                           env=dict(os.environ, PATH=f'{temp}:{os.environ["PATH"]}'))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn('modules holding frozen statements changed during the check', rejected.stderr)
+
+    def test_frozen_statement_rejects_a_torn_import(self):
+        # The definitions under a statement are read from the .olean files of the modules it imports (#798).
+        module, dependency = 'VeriTile.Staging.FrozenTornUserProbe', 'VeriTile.Staging.FrozenTornLimitProbe'
+        signed, mutated = 'def frozenTornLimit : Nat := 4\n', 'def frozenTornLimit : Nat := 7\n'
+        limit = self.probe('VeriTile/Staging/FrozenTornLimitProbe.lean', signed)
+        self.probe('VeriTile/Staging/FrozenTornUserProbe.lean',
+                   f'import {dependency}\ntheorem frozenTornUser : frozenTornLimit < 10 := by decide\n')
+        trace = ROOT / '.lake/build/lib/lean/VeriTile/Staging/FrozenTornLimitProbe.trace'
+        statements, definitions, _ = elaborate([('frozenTornUser', module, '-', 'test')])
+        self.assertIn('frozenTornLimit', definitions)
+
+        def build():
+            return subprocess.run(['lake', 'build', module], cwd=ROOT, text=True, capture_output=True)
+        limit.write_text(mutated)
+        built = build()
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        limit.write_text(signed)
+        trace.chmod(0o444)
+        torn = build()
+        trace.chmod(0o644)
+        self.assertNotEqual(torn.returncode, 0, 'Lake recorded the build it was meant to fail to record')
+        # Lake's trace of the import now matches the mutated source, and its .olean holds the signed one.
+        limit.write_text(mutated)
+        with tempfile.TemporaryDirectory() as temp:
+            tsv, defs = Path(temp) / 'Statements.tsv', Path(temp) / 'Definitions.tsv'
+            tsv.write_text(f'statement\tmodule\tsha256\tsigned\n'
+                           f'frozenTornUser\t{module}\t{statements["frozenTornUser"][1]}\ttest\n')
+            defs.write_text('definition\tsha256\n' + ''.join(f'{n}\t{d}\n' for n, d in sorted(definitions.items())))
+            rejected = run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(defs))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn(f'{dependency}: its .olean is not the build output that Lake recorded', rejected.stderr)
+
+    def test_frozen_statement_rejects_an_olean_changed_while_read(self):
+        module = 'VeriTile.Staging.FrozenTouchedProbe'
+        self.probe('VeriTile/Staging/FrozenTouchedProbe.lean', 'theorem frozenTouchedProbe : True := True.intro\n')
+        digest = elaborate([('frozenTouchedProbe', module, '-', 'test')])[0]['frozenTouchedProbe'][1]
+        olean = ROOT / '.lake/build/lib/lean/VeriTile/Staging/FrozenTouchedProbe.olean'
+        with tempfile.TemporaryDirectory() as temp:
+            # A stub rewrites the .olean in place, same bytes, as the fingerprint program starts.
+            lake = Path(temp, 'lake')
+            lake.write_text(f'#!/bin/sh\ncase "$1 $2" in "env lean") cp {olean} {temp}/o; cat {temp}/o >{olean} ;; esac\n'
+                            f'exec {shutil.which("lake")} "$@"\n')
+            lake.chmod(0o755)
+            tsv, definitions = Path(temp) / 'Statements.tsv', Path(temp) / 'Definitions.tsv'
+            tsv.write_text(f'statement\tmodule\tsha256\tsigned\nfrozenTouchedProbe\t{module}\t{digest}\ttest\n')
+            definitions.write_text('definition\tsha256\n')
+            rejected = run('check_frozen_statements.py', '--tsv', str(tsv), '--definitions', str(definitions),
+                           env=dict(os.environ, PATH=f'{temp}:{os.environ["PATH"]}'))
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn(f'{module}: its .olean changed while the check read it', rejected.stderr)
 
 
     def signed_declaration_probe(self, suffix, name, source):

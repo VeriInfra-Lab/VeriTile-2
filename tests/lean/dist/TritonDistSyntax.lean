@@ -48,9 +48,9 @@ private def forms : List (String × String) := [
   ("st(p, v, semantic=\"release\", scope=\"gpu\")", "#81"),
   ("tl.atomic_add(p, v, mask=v, sem=\"release\", scope=\"gpu\")", "#81"),
   ("tl.atomic_add(p, v, sem=\"release\", scope=\"gpu\")", "#81"),
-  ("barrier_all_intra_node_atomic_cas_block(p, v, n, q)", "#82"),
-  ("barrier_on_this_grid(p, v)", "#82"),
-  ("barrier_on_this_grid(p, use_cooperative=v)", "#82"),
+  ("barrier_all_intra_node_atomic_cas_block(p, v, n, q)", "#698"),
+  ("barrier_on_this_grid(p, v)", "#698"),
+  ("barrier_on_this_grid(p, use_cooperative=v)", "#698"),
   ("x = Profiler.create(profiler_buffer=v, group_id=v, num_groups=v, is_leader=v, ENABLE_PROFILING=v)", "#452"),
   ("profiler.record(is_start=v, task_type=v)", "#452")]
 
@@ -100,7 +100,7 @@ run_cmd for (body, ticket) in forms do
   let diagnostic ← diagnosticOf stx
   let expected :=
     if ticket == "#79" then ""
-    else if ["#80", "#81"].contains ticket then
+    else if ["#80", "#81", "#698"].contains ticket then
       "import TritonDist.Segments or the corresponding family frontend"
     else "not implemented: " ++ ticket
   unless diagnostic == expected do
@@ -311,7 +311,7 @@ example : match lower (triton { ready = dl.consume_token(value, token) }) with
   __syncthreads()
 } : DL.Source)
 
-/-- error: not implemented: #82 -/
+/-- error: use TritonDist.Body for a block with several distributed call families -/
 #guard_msgs in
 #check (triton {
   rank = dl.rank()

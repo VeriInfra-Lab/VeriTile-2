@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "FusedSiLUUnfused",
+    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.unfusedSiLUKernel",
+    "source": [
+      "bench/examples/FusedSiLU/FusedSiLU.py::silu_gate",
+      "bench/examples/FusedSiLU/FusedSiLU.py::silu_activation",
+      "bench/examples/FusedSiLU/FusedSiLU.py::silu_residual"
+    ]
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "blockSize": 2
+  },
+  "arguments": [
+    {
+      "parameter": "xReg",
+      "buffer": "xReg"
+    },
+    {
+      "parameter": "gateReg",
+      "buffer": "gateReg"
+    },
+    {
+      "parameter": "zReg",
+      "buffer": "zReg"
+    },
+    {
+      "parameter": "siluReg",
+      "buffer": "siluReg"
+    },
+    {
+      "parameter": "residualReg",
+      "buffer": "residualReg"
+    },
+    {
+      "parameter": "outReg",
+      "buffer": "outReg"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "xReg": {
+          "dtype": "fp64",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/silu-xReg.tensor"
+        },
+        "gateReg": {
+          "dtype": "fp64",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/silu-gateReg.tensor"
+        },
+        "residualReg": {
+          "dtype": "fp64",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/tensor_examples/silu-residualReg.tensor"
+        }
+      },
+      "expected": {
+        "zReg": "tests/interp/fixtures/tensor_examples/silu-zReg.tensor",
+        "siluReg": "tests/interp/fixtures/tensor_examples/silu-siluReg.tensor",
+        "outReg": "tests/interp/fixtures/tensor_examples/silu-outReg.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "zReg",
+      "dtype": "fp64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "name": "siluReg",
+      "dtype": "fp64",
+      "shape": [
+        4
+      ]
+    },
+    {
+      "name": "outReg",
+      "dtype": "bf16",
+      "shape": [
+        4
+      ]
+    }
+  ]
+}
