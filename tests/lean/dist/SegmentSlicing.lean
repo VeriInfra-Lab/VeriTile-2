@@ -1,3 +1,4 @@
+import VeriTile.Meta.StatementAudit
 import VeriTile.Staging.Dist.SegmentSpec
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 
@@ -160,6 +161,99 @@ theorem publicSlice :
 
 theorem threadFootprintSound : sliced.FootprintSound :=
   AgentProgram.ofBody_segment_footprintSound (a := lane) (c := c) rfl _
+
+/-- A finishing Step of the default thread program reads the peer's 29. -/
+theorem step_reads_peer :
+    ∃ done, (AgentProgram.ofBody lane).Step ([loadAt operand].map Sum.inl) initial done .finish ∧
+      ((done.view lane).regs .nat [] "readback").map (·.data PUnit.unit) = some 29 := by
+  have value := peerReadback
+  cases run : sliced.run initial with
+  | none => simp [readback, run] at value
+  | some done =>
+    refine ⟨done, (AgentProgram.ofBody_step_noSync _ _ _ _ _).mpr ⟨?_, rfl⟩,
+      by simpa [readback, run] using value⟩
+    change (Segment.ofStmts lane (BodySpelling.enclosingCTA.statements lane [loadAt operand])).run initial = _ at run
+    simpa only [Segment.ofStmts_run_view] using run
+
+private def aroundCut (e : Emission) : List (Stmt ⊕ Emission) :=
+  [loadAt operand].map Sum.inl ++ Sum.inr e :: [Sum.inl (loadAt operand)]
+
+private def peerSegment := Segment.ofStmts lane [loadAt encoded]
+
+/-- Both segments bordering the emission contain the thread's encoding of the peer. -/
+theorem sync_both_respelled (e : Emission) :
+    slice lane (aroundCut e) = [.inl peerSegment, .inr e.event, .inl peerSegment] := by
+  unfold aroundCut
+  rw [slice_sync, show [Sum.inl (loadAt operand)] = [loadAt operand].map Sum.inl from rfl,
+    slice_noSync]
+  change [Sum.inl sliced, Sum.inr e.event, Sum.inl sliced] = _
+  rw [sliced_eq]
+  rfl
+
+theorem steps_thread (e : Emission) :
+    (AgentProgram.ofBody lane).Steps (aroundCut e)
+      [.inl peerSegment, .inr e.event, .inl peerSegment] :=
+  (AgentProgram.ofBody_steps _ _ _).mpr (sync_both_respelled e).symm
+
+private def ctaKernel : Kernel := ⟨[], [], [loadAt operand]⟩
+
+set_option maxRecDepth 8192 in
+theorem cta_bridge_instance :
+    ∃ done, (AgentProgram.ofBody (.cta c)).Step (ctaKernel.body.map Sum.inl) initial done .finish ∧
+      ((done.block c.rank c.pid).regs .nat [] "readback").map (·.data PUnit.unit) = some 29 := by
+  have cell : (initial.block c.rank c.pid).mem operand 7 = MemCell.of .nat 29 := by
+    change initial.cell (ViewName.address (.cta c) operand 7) = _
+    have addr : ViewName.address (.cta c) operand 7 = peer :=
+      ViewName.address_name (.cta c) peer (ViewName.visible_global _ _ _ _)
+    rw [addr]
+    simp [initial]
+  obtain ⟨b, run, value⟩ : ∃ b, exec ctaKernel (initial.block c.rank c.pid) = some b ∧
+      (b.regs .nat [] "readback").map (·.data PUnit.unit) = some 29 := by
+    simp [exec, ctaKernel, loadAt, stepStmts, stepStmt, BlockState.setReg, BlockState.readMemValue,
+      BlockState.readMemTyped, cell]
+  refine ⟨initial.setBlock c.rank c.pid b, ?_, ?_⟩
+  · rw [exec_noSync_eq_exec c ctaKernel _ (by simp [ctaKernel]) (by simp [ctaKernel])]
+    simp [run]
+  · rw [DistState.block_setBlock]
+    exact value
+
+private def ptrLoad (r : RegionName) : Stmt :=
+  .assign .nat [] "readback" (.load .nat (.ptr (.ptrAdd .nil (.ptrBase (d := .nat) r) (.constNat 7))) .none)
+
+set_option maxRecDepth 8192 in
+/-- Dereference the pointer base plus seven at the same physical peer address. -/
+theorem ptr_reads_peer :
+    ∃ done, (AgentProgram.ofBody lane).Step ([ptrLoad operand].map Sum.inl) initial done .finish ∧
+      ((done.view lane).regs .nat [] "readback").map (·.data PUnit.unit) = some 29 := by
+  have spelled : BodySpelling.enclosingCTA.statements lane [ptrLoad operand] = [ptrLoad encoded] := by
+    simp only [BodySpelling.statements, lane, List.map, ptrLoad, ViewName.mapStmt, ViewName.mapOp,
+      ViewName.mapAccess, ViewName.mapMask]
+    change [ptrLoad (ViewName.respellRegion (.cta c) lane operand)] = _
+    have addr : ViewName.address (.cta c) operand 0 = ⟨peer.space, peer.region, 0⟩ :=
+      ViewName.address_name (.cta c) ⟨peer.space, peer.region, 0⟩ (ViewName.visible_global _ _ _ _)
+    simp only [ViewName.respellRegion, addr]
+    rfl
+  have cell : (initial.view lane).mem encoded 7 = MemCell.of .nat 29 := by
+    change initial.cell (ViewName.address lane encoded 7) = _
+    have addr : ViewName.address lane encoded 7 = peer :=
+      ViewName.address_name lane peer (ViewName.visible_global _ _ _ _)
+    rw [addr]
+    simp [initial]
+  obtain ⟨b, run, value⟩ : ∃ b, stepStmts [ptrLoad encoded] (initial.view lane) = some b ∧
+      (b.regs .nat [] "readback").map (·.data PUnit.unit) = some 29 := by
+    simp [ptrLoad, stepStmts, stepStmt, BlockState.setReg, BlockState.readMemValue,
+      BlockState.readMemTyped, evalOp, Region.cast, cell]
+  refine ⟨initial.setView lane b, ?_, ?_⟩
+  · rw [AgentProgram.ofBody_step_noSync, spelled, run]
+    simp
+  · rw [DistState.view_setView_after_stepStmts (c := c) rfl initial _ run]
+    exact value
+
+#axiomsClean step_reads_peer
+#axiomsClean sync_both_respelled
+#axiomsClean steps_thread
+#axiomsClean cta_bridge_instance
+#axiomsClean ptr_reads_peer
 
 #print axioms threadFootprintSound
 #print axioms peerReadback
