@@ -663,3 +663,7 @@ globs = ["VeriTile.Staging.+"]
 [[lean_exe]]
 name = "veritile-run"
 root = "tests.interp.Main"
+
+[[lean_lib]]
+name = "NanoGPTLayerNorm"
+globs = ["bench.nanogpt.layernorm.+"]
