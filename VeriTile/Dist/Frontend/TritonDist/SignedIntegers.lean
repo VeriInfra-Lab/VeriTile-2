@@ -244,4 +244,41 @@ def prepare (stmts : Array (TSyntax `tritonStmt)) : TermElabM (Array (TSyntax `t
     out := out.push ⟨changed⟩
   return out
 
+/-- Recognize the signed scalar quotient in K17/K19 by asking the normal
+typed expander about its source prefix. A floating or unknown value keeps
+the ordinary quotation rules. -/
+private def signedQuotient (before : Array (TSyntax `tritonStmt)) (name : Name) : MacroM Bool := do
+  try
+    let mut reversed := []
+    for stmt in before do
+      if let `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*]) := stmt then continue
+      reversed := (⟨← Inference.normalizeControlFlow stmt.raw⟩ : TSyntax `tritonStmt) :: reversed
+    let statements := reversed.reverse
+    unless statements.any (·.raw.isOfKind ``tritonCallSignature) do return Bool.false
+    let regions := Inference.collectRegionDTypes statements
+    let pointers := Inference.collectPtrElems regions statements
+    let ctx : FPSourceContext := { regions, callSignature := Bool.true, legacyPointerCasts := Bool.false }
+    let (_, _, env, _) ← expandStmts [] (Inference.collectNatPinned statements)
+      (Inference.collectIntPinned statements) regions pointers ctx [] [] statements
+    let (.int, .dims []) ← lookupEnv env name.toString | return Bool.false
+    return Bool.true
+  catch _ => return Bool.false
+
+/-- Preserve the integer carrier of a freshly assigned quotient when the
+source conditionally adds one. The source register and the quotient must
+be the same and no intervening statement can rebind it. -/
+def prepareQuotientUpdates (stmts : Array (TSyntax `tritonStmt)) :
+    MacroM (Array (TSyntax `tritonStmt)) := do
+  let mut out : Array (TSyntax `tritonStmt) := #[]
+  for stmt in stmts do
+    let mut current := stmt
+    if let some previous := out.back? then
+      if let `(tritonStmt| $q:ident = $_:tritonExpr // $_:tritonExpr) := previous then
+        if let `(tritonStmt| if $condition:tritonExpr { $dst:ident += 1 }) := stmt then
+          if dst.getId.eraseMacroScopes == q.getId.eraseMacroScopes &&
+              (← signedQuotient out q.getId.eraseMacroScopes) then
+            current ← `(tritonStmt| if $condition { $dst:ident = $dst:ident + $((1 : Int)) })
+    out := out.push current
+  return out
+
 end VeriTile.Dist.Frontend.TritonDist.SignedIntegers
