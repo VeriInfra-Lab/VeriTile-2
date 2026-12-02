@@ -114,6 +114,9 @@ theorem raw_fp32_and_projected (v : ℝ) (s : BlockState) (p : RegionName) (off 
 
 private def lanes : Tile .nat [128] := ⟨fun k => k.1.val⟩
 
+/-- Hand-bound slice state: the item and slot, all 128 offsets and the three
+pointers are supplied by the caller. For rank 0/item 0 the source binding
+under equality waits is checked independently in FirstHandoff. -/
 def registers (s : BlockState) (i : Nat) (input queue : RegionName) : BlockState :=
   let s := s.setReg "i" .int [] (Tile.scalar i)
   let s := s.setReg "queue_offset" .int [] (Tile.scalar (i%32))
@@ -194,9 +197,9 @@ private def remoteQueue (rank peer i : Nat) := ViewName.ofSpace (.cta (sender ra
 private def copyState (s : DistState) (c : Cta) (i : Nat) (queue : RegionName) :=
   registers (s.block c.rank c.pid) i "input" queue
 
-/-- Execute the two actual source payload statements on the owning CTA and
-write back its physical view. At this slice the wait has already passed and
-the induction/offset registers and consumed pointers are bound. -/
+/-- Run the quoted producer payload with hand-bound item/slot/lane registers
+and a caller-supplied physical destination. The source wait and its
+pointer-binding instructions precede this slice. -/
 noncomputable def sendPhysical (rank peer : Nat) (s : DistState) (i : Nat) : Option DistState :=
   (stepStmts send (copyState s (sender rank i) i (remoteQueue rank peer i))).map (s.setView (.cta (sender rank i)))
 noncomputable def receivePhysical (peer : Nat) (s : DistState) (i : Nat) : Option DistState :=
@@ -232,19 +235,24 @@ theorem receiveCell (peer : Nat) (s : DistState) (i : Nat) (k : Fin 128) :
     rw [←address,readback]
     exact (copied_lane _ _ _ _ _ (k,PUnit.unit)).trans (by simp [before,copyState,registers,receiver])
 
-/-- For every physical producer rank, tile/lane and finite FP32 input, the
-source producer and consumer transfer that value through the next rank's
-physical queue to its output after erasure. The same two statements fed raw
-FP32 storage instead write algorithm-real zero. The source chooses `(rank+1)%numRanks`. This proves the two
-payload segments; composing all scheduler steps still requires the
-queue-generation and cursor invariants. -/
+/-- Run the two quoted payload slices using the supplied ring convention.
+The peer is chosen by this helper. The general evaluator does not derive
+it from the fixed kernel. -/
+noncomputable def ringCopy (ranks rank : Nat) (s : DistState) (i : Nat) : Option DistState :=
+  let peer := (rank + 1) % ranks
+  (sendPhysical rank peer s i).bind (fun sent => receivePhysical peer sent i)
+
+/-- For any valid source rank, item and lane, the two payload slices on
+the hand-bound ring deliver the typed input at the host's successor rank.
+The readback names that physical rank independently of the routing helper.
+The actual source establishes the bindings at rank 0/item 0 under EQ;
+arbitrary-item cursor reachability and all-schedule output remain open. -/
 theorem physical_payload (ranks : Nat) (rank : Fin ranks) (typed : DistState) (i : Fin inputItems) (k : Fin 128) (v : ℝ)
     (cell : typed.cell ⟨.global rank,"input",i.val*128+k.val⟩ = .of .fp32 (some v)) :
     let peer := (rank.val + 1) % ranks
-    let move := fun s => (sendPhysical rank peer s i.val).bind (fun f => receivePhysical peer f i.val)
     let out : Addr := ⟨.global peer,"output",i.val*128+k.val⟩
-    (move typed).map (fun f => f.cell out) = some (.real 0) ∧
-      ((move (algorithmState typed)).bind (fun f => fp32At? f out)) = some (.of .fp32 (some v)) := by
+    (ringCopy ranks rank typed i.val).map (fun f => f.cell out) = some (.real 0) ∧
+      ((ringCopy ranks rank (algorithmState typed) i.val).bind (fun f => fp32At? f out)) = some (.of .fp32 (some v)) := by
   dsimp only
   let peer := (rank.val + 1) % ranks
   have go (s : DistState) (z : ℝ)
@@ -266,6 +274,7 @@ theorem physical_payload (ranks : Nat) (rank : Fin ranks) (typed : DistState) (i
     change (match ((algorithmState typed).cell ⟨.global rank,"input",i.val*128+k.val⟩).readAs .real with
       | some (some n) => n | _ => 0) = _
     rw [(checked_round_trip typed _ rfl v cell).1]; rfl)
+  unfold ringCopy
   rw [rr,gr]
   constructor
   · exact congrArg some zero
@@ -292,11 +301,94 @@ theorem final_scalar_readback :
       ((move (algorithmState marker)).bind (fun f => fp32At? f out)) = some (.of .fp32 (some (11 : ℝ))) := by
   dsimp only
   have payload := physical_payload 2 (0 : Fin 2) marker (⟨2024,by decide⟩ : Fin inputItems) (127 : Fin 128) 11 rfl
-  refine ⟨?_,payload⟩
+  refine ⟨?_,by simpa [ringCopy] using payload⟩
   obtain ⟨f,push,word⟩ := sendCell 0 1 (algorithmState marker) 2024 (127 : Fin 128)
   rw [push]; change fp32At? f ⟨.global 1,"queue",1151⟩ = _
   have value : f.cell ⟨.global 1,"queue",1151⟩ = .real 11 := word
   unfold fp32At?; rw [value]; rfl
+
+/-- Read the final scalar from two independent public slice executions.
+The physically named destinations stay fixed when the ring helper is mutated.
+PE0 supplies eleven, while PE1 supplies twenty-nine at the same item/lane. -/
+theorem distinct_peer_readbacks :
+    let read := fun rank dst => (ringCopy 2 rank (algorithmState marker) 2024).bind
+      (fun s => fp32At? s ⟨.global dst,"output",259199⟩)
+    read 0 1 = some (.of .fp32 (some (11 : ℝ))) ∧
+    read 1 0 = some (.of .fp32 (some (29 : ℝ))) := by
+  exact ⟨(physical_payload 2 (0 : Fin 2) marker ⟨2024,by decide⟩ 127 11 rfl).2,
+    (physical_payload 2 (1 : Fin 2) marker ⟨2024,by decide⟩ 127 29 rfl).2⟩
+
+/-- On the same PE1 output cell the intended PE0 sender delivers eleven.
+A self-copy from the wrong sender instead delivers PE1's distinct value 29.
+Both observations execute the quoted payload instructions and use FP32 readback. -/
+theorem wrong_sender_readback :
+    let p : Addr := ⟨.global 1,"output",259199⟩
+    let read := fun rank => ((sendPhysical rank 1 (algorithmState marker) 2024).bind
+      (fun buffered => receivePhysical 1 buffered 2024)).bind (fun final => fp32At? final p)
+    read 0 = some (.of .fp32 (some (11 : ℝ))) ∧
+      read 1 = some (.of .fp32 (some (29 : ℝ))) := by
+  dsimp only
+  refine ⟨final_scalar_readback.2.2,?_⟩
+  obtain ⟨q,push,word⟩ := sendCell 1 1 (algorithmState marker) 2024 (127 : Fin 128)
+  obtain ⟨f,pull,outputCell⟩ := receiveCell 1 q 2024 (127 : Fin 128)
+  have queued : q.cell ⟨.global 1,"queue",1151⟩ = .real 29 := word
+  have finalCell : f.cell ⟨.global 1,"output",259199⟩ = .real 29 := by
+    calc f.cell ⟨.global 1,"output",259199⟩ = _ := outputCell
+         _ = _ := by
+           change MemCell.real (match (q.cell ⟨.global 1,"queue",1151⟩).readAs .real with
+             | some (some n) => n | _ => 0) = _
+           rw [queued]; rfl
+  rw [push]; simp only [Option.bind_some,pull]; unfold fp32At?; rw [finalCell]; rfl
+
+private def rotatedMarker : DistState :=
+  {marker with cell := fun p => match p.space with
+    | .global r => if p.region = "output" then marker.cell ⟨.global ((r+2-1)%2),"input",p.offset⟩ else marker.cell p
+    | _ => marker.cell p}
+
+private def selfMarker : DistState :=
+  {marker with cell := fun p => match p.space with
+    | .global r => if p.region = "output" then marker.cell ⟨.global r,"input",p.offset⟩ else marker.cell p
+    | _ => marker.cell p}
+
+private theorem typedMarker (r offset : Nat) : ∃ v : ℝ,
+    marker.cell ⟨.global r,"input",offset⟩ = .of .fp32 (some v) := by
+  rcases r with _ | _ | n <;> exact ⟨_,rfl⟩
+
+/-- An independent model result rotates the two differing typed inputs.
+Projection in both directions, checked readback of the last scalar and
+its neighbour, and a mismatched self-copy all exercise the public contracts.
+The constructed result is an instance of the relation, not a scheduler
+reachability claim. -/
+theorem projection_and_recovery_example :
+    OutputMatches 2 (algorithmState marker) (algorithmState rotatedMarker) ∧
+    OutputMatches 2 marker rotatedMarker ∧
+    ¬ OutputMatches 2 (algorithmState marker) (algorithmState selfMarker) ∧
+    fp32At? (algorithmState rotatedMarker) ⟨.global 1,"output",259199⟩ = some (.of .fp32 (some (11 : ℝ))) ∧
+    fp32At? (algorithmState rotatedMarker) ⟨.global 1,"output",259198⟩ = some (.of .fp32 (some (17 : ℝ))) ∧
+    fp32At? (algorithmState rotatedMarker) ⟨.global 0,"output",259199⟩ = some (.of .fp32 (some (29 : ℝ))) := by
+  have inputs (r : Fin 2) (i : Fin inputItems) (k : Fin tileWidth) :=
+    typedMarker ((r.val+2-1)%2) (i.val*tileWidth+k.val)
+  have outputs (r : Fin 2) (i : Fin inputItems) (k : Fin tileWidth) : ∃ v : ℝ,
+      rotatedMarker.cell ⟨.global r.val,"output",i.val*tileWidth+k.val⟩ = .of .fp32 (some v) :=
+    inputs r i k
+  have spec : OutputMatches 2 marker rotatedMarker := by intro r i k; rfl
+  have project := output_projection_iff 2 marker rotatedMarker inputs outputs
+  have erased := project.mpr spec
+  refine ⟨erased,project.mp erased,?_,?_,?_,?_⟩
+  · intro same
+    have wrong := same (1 : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩
+    have vals := congrArg (fun v : MemCell => v.readAs .real) wrong
+    change (some (some (29 : ℝ)) : Option (WithBot ℝ)) = some (some 11) at vals
+    have impossible := Option.some.inj (Option.some.inj vals)
+    norm_num at impossible
+  · exact recover_output erased (1 : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩ 11 rfl
+  · exact recover_output erased (1 : Fin 2) ⟨2024,by decide⟩ ⟨126,by decide⟩ 17 rfl
+  · exact recover_output erased (0 : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩ 29 rfl
+
+#axiomsClean wrong_sender_readback
+#axiomsClean distinct_peer_readbacks
+#axiomsClean projection_and_recovery_example
+#print_trust_assumptions projection_and_recovery_example
 
 #axiomsClean final_scalar_readback
 #print_trust_assumptions final_scalar_readback
