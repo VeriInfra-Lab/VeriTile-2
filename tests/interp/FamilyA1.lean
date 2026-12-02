@@ -130,6 +130,19 @@ def w_vector_addition (n b : Nat) :=
 def w_vector_addition_custom (n b : Nat) :=
   VectorAdditionCustom.Contiguous.add_kernel "A" "B" "C" n b
 
+def w_fifth_order_sph_harmonics_bwd (b cN oN colOff oStride uRS uCS : Nat) :=
+  FifthOrderSphHarmonics.backwardPastedKernel "coord_ptr" "coord_grad_ptr" "sph_grad_ptr"
+    b cN oN colOff oStride uRS uCS
+
+def w_geglu_tanh_triton_bwd (n b : Nat) :=
+  GegluTanhTriton.backwardKernel "dc" "a" "b" n b
+
+def w_swiglu_triton_bwd (stride cols b : Nat) :=
+  SwigluTriton.backwardKernel "dc_ptr" "a_ptr" "b_ptr" stride cols b
+
+def w_triton_mul2_inplace (n b : Nat) :=
+  TritonMul2.inplaceSourceKernel "ptr" n b
+
 reflect_kernel w_add_example
 reflect_kernel w_add_value
 reflect_kernel w_apply_penalty
@@ -154,6 +167,10 @@ reflect_kernel w_triton_mul2
 reflect_kernel w_uniform_sampling
 reflect_kernel w_vector_addition
 reflect_kernel w_vector_addition_custom
+reflect_kernel w_fifth_order_sph_harmonics_bwd
+reflect_kernel w_geglu_tanh_triton_bwd
+reflect_kernel w_swiglu_triton_bwd
+reflect_kernel w_triton_mul2_inplace
 
 /-! ### Local typed-file execution helpers (FP32/FP64/int32/int64/bool, in-place readback) -/
 
@@ -646,7 +663,86 @@ private def uniformSamplingEntry
     runA1 Bool.false dims (kernel n seed off lo hi b hb) []
       [⟨"out_ptr", .fp32, [n], none, Bool.false⟩]
 
-/-! ### Complete Family A1 registry (24 runnable tasks; 2 unsupported recorded in UNSUPPORTED.md) -/
+private def fifthOrderBwdEntry
+    (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry where
+  inputs := ["coord_ptr", "coord_grad_ptr", "sph_grad_ptr"]
+  outputs := ["coord_grad_ptr"]
+  carrier := "binary64"
+  run cfg dims ts := do
+    cfg.check ["block_size", "coord_numel", "output_numel", "col_offset", "output_stride"]
+      ["upstream_row_stride", "upstream_col_stride"]
+    let b ← naturalSetting cfg.constants "block_size"
+    let cN ← naturalSetting cfg.constants "coord_numel"
+    let oN ← naturalSetting cfg.constants "output_numel"
+    let colOff ← naturalSetting cfg.constants "col_offset"
+    let oStride ← naturalSetting cfg.constants "output_stride"
+    let uRS ← naturalSetting cfg.scalars "upstream_row_stride"
+    let uCS ← naturalSetting cfg.scalars "upstream_col_stride"
+    let g ← gridX dims
+    unless b > 0 && cN > 0 && cN % 3 == 0 && colOff == 0 && oStride == 11 && uRS == 11 && uCS == 1 do
+      throw "fifth_order_sph_harmonics_bwd expects contiguous 3-coord / 11-sph layout"
+    let rows := cN / 3
+    unless oN == rows * 11 && g == (rows + b - 1) / b do
+      throw "fifth_order_sph_harmonics_bwd expects output_numel = 11*N and grid X = ceil(N/block_size)"
+    let [coord, cgrad, sgrad] := ts | throw "expected coord_ptr, coord_grad_ptr, sph_grad_ptr"
+    checkInput coord .fp32 [rows, 3]
+    checkInput cgrad .fp32 [rows, 3]
+    checkInput sgrad .fp32 [rows, 11]
+    runA1 Bool.false dims (kernel b cN oN colOff oStride uRS uCS)
+      [("coord_ptr", coord), ("coord_grad_ptr", cgrad), ("sph_grad_ptr", sgrad)]
+      [⟨"coord_grad_ptr", .fp32, [rows, 3], none, Bool.true⟩]
+
+private def gegluBwdEntry (kernel : Nat → Nat → QKernel) : FileEntry where
+  inputs := ["dc", "a", "b"]
+  outputs := ["a", "b"]
+  carrier := "binary64"
+  run cfg dims ts := do
+    cfg.check ["n_elements", "BLOCK_SIZE"] []
+    let n ← naturalSetting cfg.constants "n_elements"
+    let b ← naturalSetting cfg.constants "BLOCK_SIZE"
+    let g ← gridX dims
+    unless n > 0 && b > 0 && g == (n + b - 1) / b do
+      throw "geglu_tanh_triton_bwd expects nonempty vectors and grid X = ceil(n_elements/BLOCK_SIZE)"
+    let [dcT, aT, bT] := ts | throw "expected dc, a, b"
+    for t in [dcT, aT, bT] do checkInput t .fp32 [n]
+    runA1 Bool.false dims (kernel n b) [("dc", dcT), ("a", aT), ("b", bT)]
+      [⟨"a", .fp32, [n], none, Bool.true⟩, ⟨"b", .fp32, [n], none, Bool.true⟩]
+
+private def swigluTritonBwdEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry where
+  inputs := ["dc_ptr", "a_ptr", "b_ptr"]
+  outputs := ["a_ptr", "b_ptr"]
+  carrier := "binary64"
+  run cfg dims ts := do
+    cfg.check ["n_cols", "BLOCK_SIZE"] ["stride"]
+    let stride ← naturalSetting cfg.scalars "stride"
+    let cols ← naturalSetting cfg.constants "n_cols"
+    let b ← naturalSetting cfg.constants "BLOCK_SIZE"
+    let rows ← gridX dims
+    unless cols > 0 && b ≥ cols && stride ≥ cols do
+      throw "swiglu_triton_bwd expects BLOCK_SIZE >= n_cols and stride >= n_cols"
+    let [dcT, aT, bT] := ts | throw "expected dc_ptr, a_ptr, b_ptr"
+    for t in [dcT, aT, bT] do checkInput t .fp32 [rows, stride]
+    runA1 Bool.false dims (kernel stride cols b) [("dc_ptr", dcT), ("a_ptr", aT), ("b_ptr", bT)]
+      [⟨"a_ptr", .fp32, [rows, cols], some stride, Bool.true⟩,
+       ⟨"b_ptr", .fp32, [rows, cols], some stride, Bool.true⟩]
+
+private def tritonMul2InplaceEntry (kernel : Nat → Nat → QKernel) : FileEntry where
+  inputs := ["ptr"]
+  outputs := ["ptr"]
+  carrier := "source-rounded"
+  sourceRoundedProbe := some (kernel 5 4)
+  run cfg dims ts := do
+    cfg.check [] ["n_elements", "BLOCK_SIZE"]
+    let n ← naturalSetting cfg.scalars "n_elements"
+    let b ← naturalSetting cfg.scalars "BLOCK_SIZE"
+    let g ← gridX dims
+    unless n > 0 && b > 0 && g == (n + b - 1) / b do
+      throw "triton_mul2_inplace expects nonempty vector and grid X = ceil(n_elements/BLOCK_SIZE)"
+    let [x] := ts | throw "expected ptr"
+    checkInput x .fp32 [n]
+    runA1 Bool.true dims (kernel n b) [("ptr", x)] [⟨"ptr", .fp32, [n], none, Bool.true⟩]
+
+/-! ### Complete Family A1 registry (24 primary + 4 secondary entrypoints; 2 unsupported in UNSUPPORTED.md) -/
 
 def familyA1 : List (String × ExampleBinding FileEntry) := [
   ("add_example", bind_bench% w_add_example =>
@@ -682,7 +778,11 @@ def familyA1 : List (String × ExampleBinding FileEntry) := [
   ("vector_addition", bind_bench% w_vector_addition =>
     binaryVecEntry "x_ptr" "y_ptr" "output_ptr" "n_elements" "BLOCK_SIZE" Bool.true),
   ("vector_addition_custom", bind_bench% w_vector_addition_custom =>
-    binaryVecEntry "A" "B" "C" "size" "BLOCK" Bool.true)]
+    binaryVecEntry "A" "B" "C" "size" "BLOCK" Bool.true),
+  ("fifth_order_sph_harmonics_bwd", bind_bench% w_fifth_order_sph_harmonics_bwd => fifthOrderBwdEntry),
+  ("geglu_tanh_triton_bwd", bind_bench% w_geglu_tanh_triton_bwd => gegluBwdEntry),
+  ("swiglu_triton_bwd", bind_bench% w_swiglu_triton_bwd => swigluTritonBwdEntry),
+  ("triton_mul2_inplace", bind_bench% w_triton_mul2_inplace => tritonMul2InplaceEntry)]
 
 #guard validateFileRegistry (familyA1.map fun (name, binding) => (name, binding.entry)) == .ok ()
 
