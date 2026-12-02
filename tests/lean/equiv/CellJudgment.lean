@@ -162,9 +162,9 @@ theorem cell_real (R) : CellEquiv (mk [saveR 7]) (mk [saveR 0, saveR 7]) R :=
 theorem grid_cell_real (R) :
     AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (GridSingleC _ _ R) :=
   (grid_single_io_cell _ _ R).mpr (cell_real R)
-theorem dist_cell_real (R) (w : CellWrites) :
-    AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (DistSingleC _ _ R w) :=
-  (dist_single_io_cell _ _ R w).mpr (cell_real R)
+theorem dist_cell_real (R) :
+    AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (DistSingleC _ _ R) :=
+  (dist_single_io_cell _ _ R).mpr (cell_real R)
 
 /-- The nat pair of `JudgmentBlindNat`: accepted by the signed relation ... -/
 theorem nat_blind (R) : KernelIO₁.Equiv (mk [saveN 0]) (mk [saveN 1]) R :=
@@ -178,9 +178,16 @@ theorem nat_not_cell (R) : ¬ CellEquiv (mk [saveN 0]) (mk [saveN 1]) R :=
     (by simp [BlockState.writeMemTyped, A0, FlatAlloc.addr, MemCell.of, dp])
 theorem grid_nat_rejected (R) : ¬ AtSingleIO (mk [saveN 0]) (mk [saveN 1]) R (GridSingleC _ _ R) :=
   fun h => nat_not_cell R ((grid_single_io_cell _ _ R).mp h)
-theorem dist_nat_rejected (R) (w : CellWrites) :
-    ¬ AtSingleIO (mk [saveN 0]) (mk [saveN 1]) R (DistSingleC _ _ R w) :=
-  fun h => nat_not_cell R ((dist_single_io_cell _ _ R w).mp h)
+theorem dist_nat_rejected (R) :
+    ¬ AtSingleIO (mk [saveN 0]) (mk [saveN 1]) R (DistSingleC _ _ R) :=
+  fun h => nat_not_cell R ((dist_single_io_cell _ _ R).mp h)
+
+/-- A counterexample to reversing the signed real projection. Every writer
+permits this blind comparison; the writer-free whole-cell root rejects it. -/
+theorem signed_not_converse (R : RoundingModel) (w : CellWrites) :
+    AtSingleIO (mk [saveN 0]) (mk [saveN 1]) R (DistSingle _ _ R w) ∧
+    ¬ AtSingleIO (mk [saveN 0]) (mk [saveN 1]) R (DistSingleC _ _ R) :=
+  ⟨(dist_single_io _ _ R w).mpr (nat_blind R), dist_nat_rejected R⟩
 
 theorem fp32_cells_differ (s : BlockState) (r o) :
     (BlockState.writeMemAsR .triv s .fp32 r o (FloatDType.fp32.ofReal 1)).mem r o ≠
@@ -317,11 +324,11 @@ private theorem storeStructural (rules : Spec.Assumptions ComputeStmt) :
 
 /-- The public rule judgments accept two different kernels in a nonempty rule set.
 The unconditional structural derivation uses the last real store for every algebra. -/
-theorem good_rule_clients (R : RoundingModel) (w : CellWrites) :
+theorem good_rule_clients (R : RoundingModel) :
     AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (GridSingleC _ _ R) ∧
-    AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (DistSingleC _ _ R w) :=
+    AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (DistSingleC _ _ R) :=
   ⟨grid_single_rules_cell (good_rule_sound_cell R) (Or.inl rfl) (Or.inr rfl) (storeStructural _),
-   dist_single_rules_cell (good_rule_sound_cell R) (Or.inl rfl) (Or.inr rfl) w (storeStructural _)⟩
+   dist_single_rules_cell (good_rule_sound_cell R) (Or.inl rfl) (Or.inr rfl) (storeStructural _)⟩
 
 /-- Matching numerical zero still leaves the output tags distinguishable. -/
 theorem zero_tags (R : RoundingModel) :
@@ -337,13 +344,23 @@ theorem zero_tags (R : RoundingModel) :
   · apply not_cell _ _ (fun A s => runR1 R A s 0) (fun A s => runN1 R A s 0) default dpid rfl
     simp [BlockState.writeMem, BlockState.writeMemTyped, A0, FlatAlloc.addr, MemCell.real, MemCell.of, dp]
 
-/-- The canonical single launch finishes without a writer event. Its observation is
-equivalent for every pair of writers and to the grid observation. -/
-theorem writer_independent (a b : KernelIO₁) (R : RoundingModel) (w v : CellWrites) :
-    (AtSingleIO a b R (DistSingleC a b R w) ↔ AtSingleIO a b R (DistSingleC a b R v)) ∧
-    (AtSingleIO a b R (DistSingleC a b R w) ↔ AtSingleIO a b R (GridSingleC a b R)) :=
-  ⟨(dist_single_io_cell a b R w).trans (dist_single_io_cell a b R v).symm,
-   (dist_single_io_cell a b R w).trans (grid_single_io_cell a b R).symm⟩
+/-- Two arbitrary writers give the same complete physical observation for a
+successful single program, including its cell tags. -/
+theorem writer_independent (w v : CellWrites) (hr : execR R k s = some f)
+    (read : (RegionName → Nat → MemCell) → O) (out : O) :
+    CompleteOutput (singleLaunch w R k s) (singleInitial s) (fun cells => read (rankZeroMemory cells)) out ↔
+    CompleteOutput (singleLaunch v R k s) (singleInitial s) (fun cells => read (rankZeroMemory cells)) out :=
+  (oneActorOutputs w hr read).trans (oneActorOutputs v hr read).symm
+
+/-- The signed IO projection accepts an arbitrary caller-supplied writer. -/
+theorem signed_io_client (R : RoundingModel) (w : CellWrites) :
+    AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (DistSingle _ _ R w) :=
+  dist_blind_of_cell (dist_cell_real R)
+
+/-- The signed rules projection uses a derivation of the actual kernel pair. -/
+theorem signed_rules_client (R : RoundingModel) (w : CellWrites) :
+    AtSingleIO (mk [saveR 7]) (mk [saveR 0, saveR 7]) R (DistSingle _ _ R w) :=
+  signed_dist_rules_of_cell (good_rule_sound_cell R) (Or.inl rfl) (Or.inr rfl) w (storeStructural _)
 
 /-- On the real fragment the two readings coincide: the real pair lies in `RealOut`. -/
 theorem realOut1 (R) (x : ℝ) : RealOut (mk [saveR x]) (mk [saveR x]) R := by
@@ -428,6 +445,9 @@ end VeriTile.Tests.Equiv.CellExamples
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.zero_tags
 
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.writer_independent
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.signed_io_client
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.signed_rules_client
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.signed_not_converse
 
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.instance_distinct
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.window_is_7
