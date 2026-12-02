@@ -72,6 +72,7 @@ if [ "$lean" = 1 ]; then
              "python3 scripts/test_fork_targets.py"
              # Fork-owned regression modules that no target gate builds.
              "bash tests/interp/run_regression.sh"
+             "bash tests/interp/run_family_a1.sh"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
