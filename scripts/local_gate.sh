@@ -129,6 +129,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T01.Proofs.Output"
              "lake build bench.dist.tutorials.T01.Proofs.Execution"
              "lake build bench.dist.tutorials.T01.Proofs.FirstHandoff"
+             "lake build bench.dist.tutorials.T01.Proofs.HandoffExecution"
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerPrefix"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
              "python3 bench/dist/tutorials/T01/check_sources.py"
