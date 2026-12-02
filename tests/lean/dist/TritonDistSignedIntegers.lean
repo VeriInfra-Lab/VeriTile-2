@@ -365,6 +365,75 @@ example : reboundSwizzle 3 ≠ reboundExpected 3 := by
     | _ => none) h
   cases bad
 
+-- An augmented assignment invalidates an earlier zero.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    alpha += 1
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+
+-- A zero assigned by one branch need not hold after that branch.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    x = tl.program_id(axis=0)
+    if x == 0 { alpha = 0 }
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+
+-- A later loop assignment can reach the next iteration.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    for k in range(0, 4) {
+      target = rank ^ alpha
+      alpha = 1
+    }
+    r = dl.rank()
+  }
+
+-- An augmented loop assignment also reaches the next iteration.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    for k in range(0, 4) {
+      target = rank ^ alpha
+      alpha += 1
+    }
+    r = dl.rank()
+  }
+
+-- Rebinding the left operand hides the host rank.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  triton {
+    alpha = 0
+    rank = tl.program_id(axis=0)
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+
+-- M6: the normal expansion retains the natural quotient's augmented update.
+open Lean Elab Command Term VeriTile.Triton.DSL in
+run_cmd liftTermElabM <| liftMacroM do
+  let sig ← `(tritonStmt| tl.call_signature)
+  let quotient ← `(tritonStmt| q = $((8 : Nat)) // $((3 : Nat)))
+  let update ← `(tritonStmt| if q == 2 { q += 1 })
+  let input := #[sig, quotient, update]
+  unless (← SignedIntegers.prepareQuotientUpdates input) == input do
+    Macro.throwError "a natural quotient must retain the ordinary update rule"
+
 #print axioms zeroRankSwizzle
 
 -- The source uses NUM_SMS, so a proof about a different budget is insufficient.

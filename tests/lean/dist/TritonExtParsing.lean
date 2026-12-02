@@ -41,6 +41,14 @@ example : pass = 1 := rfl
 
 open VeriTile.Dist.Frontend.TritonExt.Range
 
+-- M7: the K17 product adapter leaves an ordinary two-bound range intact.
+open private lowerRange from VeriTile.Dist.Frontend.TritonExt.Range in
+open Lean Elab Command Term VeriTile.Triton.DSL in
+run_cmd liftTermElabM <| liftMacroM do
+  let ordinary ← `(tritonStmt| for k in range(0, limit) { x = k })
+  unless (← lowerRange ordinary.raw) == ordinary.raw do
+    Macro.throwError "a non-product upper bound must retain the two-argument range"
+
 def rangeTest : ComputeKernel := triton {
   for i in tl.range(1, 4, 1) {
     x = i + 1
