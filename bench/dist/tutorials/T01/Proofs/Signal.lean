@@ -30,6 +30,7 @@ def firstWait (reading : DL.WaitReading) (rank offset value : Nat) : Event :=
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in
+/-- Both source cuts issue the specified waits. No scheduler step is assumed. -/
 theorem same_word_at_source (reading : DL.WaitReading) :
     firstEvent reading 2 0 0 = some (firstWait reading 1 0 0) ∧
     firstEvent reading 2 1 16 = some (firstWait reading 1 0 1) := by
@@ -45,6 +46,8 @@ theorem raw_signed_zero_cannot_fire {P} (l : Launch P) (s : Machine) (p : Addr)
   cases h with
   | wait _ _ _ _ _ old hw _ => simp [Machine.count?, initial, MemCell.readAs, MemCell.of] at hw
 
+/-- One S4 firing with a projected natural zero as a premise. This statement
+does not build the kernel's initialization or reach the source cursor in a run. -/
 theorem projected_zero_fires {P} (l : Launch P) (s : Machine) (p : Addr)
     (initial : s.mem.cell p = .of .nat 0) (a : Agent) :
     Fire l s ⟨a, .wait (.word p) .eq 0 (.atomic .sys .acquire), .noValue⟩
@@ -82,8 +85,8 @@ theorem scalar_address_injective {a b : Fin inputItems} {u v : Fin tileWidth}
   simp only [tileWidth] at eqn hu hv
   exact ⟨Fin.ext (by omega),Fin.ext (by omega)⟩
 
-/-- In the last iteration both CTAs reuse slot 8 in generation 63. A schedule
-that floors the number of producer waves actually misses item 2024. -/
+/-- Evaluating the physical-index formulas at 2024 gives slot 8 and generation
+63. A truncated bound on producer iterations excludes that index arithmetically. -/
 theorem final_item :
     2024 < inputItems ∧ 2024 = 8 + 126 * producers ∧
     2024 = 0 + 506 * consumers ∧ slot 2024 = 8 ∧ emptyWord 2024 = 126 ∧
