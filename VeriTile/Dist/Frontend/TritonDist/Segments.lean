@@ -1151,19 +1151,59 @@ structure LaunchArgs where
   inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
     fun _ _ dtype => BlockState.defaultCarrier dtype
 
-/-- The source forms whose participants are a warp. Scalar lane IDs do not
-communicate between lanes. The remaining admitted event scopes are CTA/GPU/system. -/
+private def copyKindUsesWarp : Shmem.CopyKind → Bool
+  | .get _ => Bool.false
+  | .put _ => Bool.false
+  | .signalBlock .. => Bool.false
+  | .signalWarp .. => Bool.true
+
+private def shmemCallUsesWarp : Shmem.Call → Bool
+  | .barrier => Bool.false
+  | .fence => Bool.false
+  | .copy kind .. => copyKindUsesWarp kind
+  | .signalOp .. => Bool.false
+  | .signalWait .. => Bool.false
+
+private def extraCallUsesWarp : LanguageExtra.Call → Bool
+  | .tid _ => Bool.false
+  | .laneid => Bool.false
+  | .shuffle .. => Bool.true
+  | .barrier => Bool.false
+  | .membar => Bool.false
+  | .memory .. => Bool.false
+  | .wait .. => Bool.false
+  | .ldAcquireSpin .. => Bool.false
+  | .compareExchangeSpin .. => Bool.false
+
+private def dlCallUsesWarp : DL.Call → Bool
+  | .rank => Bool.false
+  | .numRanks => Bool.false
+  | .symmAt .. => Bool.false
+  | .wait .. => Bool.false
+  | .consumeToken .. => Bool.false
+  | .notify .. => Bool.false
+  | .simtRegion .. => Bool.false
+
+/-- The source forms whose participants are a warp. Every constructor of `Call`,
+`DL.Call`, `Shmem.Call`, `Shmem.CopyKind`, `LanguageExtra.Call` and `Node` is
+matched explicitly so adding a new constructor requires classifying it (#889).
+Scalar lane IDs do not communicate between lanes. The remaining admitted event
+scopes are CTA/GPU/system. -/
 private def Call.usesWarp : Call → Bool
-  | .shmem (.copy (.signalWarp ..) ..) | .shmemThreadZero (.copy (.signalWarp ..) ..)
-  | .extra (.shuffle ..) => Bool.true
-  | _ => Bool.false
+  | .dl c => dlCallUsesWarp c
+  | .shmem c => shmemCallUsesWarp c
+  | .shmemThreadZero c => shmemCallUsesWarp c
+  | .extra c => extraCallUsesWarp c
+  | .simtParam _ => Bool.false
+  | .gridBarrier _ => Bool.false
 
 mutual
 private def nodeUsesWarp : Node → Bool
+  | .code _ => Bool.false
   | .site s => s.call.usesWarp
   | .loop _ _ body => nodesUseWarp body
   | .branch _ yes no => nodesUseWarp yes || nodesUseWarp no
-  | _ => Bool.false
+  | .atomic .. => Bool.false
 
 private def nodesUseWarp : List Node → Bool
   | [] => Bool.false

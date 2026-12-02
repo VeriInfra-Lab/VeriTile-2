@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "swiglu_triton",
+    "lean": "VeriTile.Bench.Repairs.SwigluTriton.forwardKernel",
+    "source": "bench/tritonbench_g/swiglu_triton/swiglu_triton.py::_swiglu_forward_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "n_cols": 3,
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "a_ptr",
+      "buffer": "a_ptr"
+    },
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "c_ptr",
+      "buffer": "c_ptr"
+    },
+    {
+      "parameter": "stride",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "a_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/swiglu_triton-a.tensor"
+        },
+        "b_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/swiglu_triton-b.tensor"
+        }
+      },
+      "expected": {
+        "c_ptr": "tests/interp/fixtures/family_a1/swiglu_triton-c.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "c_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}
