@@ -585,6 +585,8 @@ globs = [
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
   "tests.lean.dist.JudgmentBridge",
+  "tests.lean.dist.CountingSafety",
+  "tests.lean.dist.JudgmentBridgeConcurrent",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
