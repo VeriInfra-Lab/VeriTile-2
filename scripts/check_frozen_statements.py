@@ -14,7 +14,10 @@ and the effective field-default auxiliary names. This digest survives a move
 from staging to the main target under the same declaration name. The module
 column must name the new owner.
 
-FrozenDefinitions.tsv has one row per project constant that a signed statement
+Generated theorem auxiliaries, matchers and sparse eliminators are fingerprinted
+by content inside the rows that reference them. Ordered universe parameters
+participate in those content hashes. Other private names retain their suffix
+with a fixed module marker. FrozenDefinitions.tsv has one row per remaining project constant that a signed statement
 depends on: every constant the statement mentions, and every constant those
 mention in their types, definition bodies and constructors, as far as they are
 declared in this repository (Lean core and Mathlib are pinned by the
@@ -56,6 +59,8 @@ sign-off names it in VERITILE_FROZEN_OVERRIDE.
 """
 import argparse
 import hashlib
+import re
+from functools import lru_cache
 import json
 from pathlib import Path
 import subprocess
@@ -71,21 +76,33 @@ DEFINITION_HEADER = ['definition', 'sha256']
 LEAN = r'''
 open Lean Elab Command
 
-private partial def frozenSer : Expr → String
+-- An eligible reference travels through String.quote inside interface metadata.
+-- This character survives quoting. Escape it in literal text before inserting
+-- numbered references. The legacy capture used for the #48 replay stays raw.
+private abbrev FrozenRefs := Option (NameMap Nat)
+
+private def frozenLiteral (refs : FrozenRefs) (s : String) : String :=
+  if refs.isSome then s.replace "\uE000" "\uE000;" else s
+
+private def frozenName (refs : FrozenRefs) (n : Name) : String :=
+  match refs.bind (·.find? n) with
+  | some i => "\uE000" ++ toString i ++ ";"
+  | none => frozenLiteral refs n.toString
+
+private partial def frozenSer (refs : FrozenRefs) : Expr → String
   | .bvar i => s!"#{i}"
-  | .sort l => s!"(S {l})"
-  | .const n ls => s!"(C {n} {ls})"
-  -- A `sorry` carries a tag made from its source position; the tag is not part of the meaning.
+  | .sort l => s!"(S {frozenLiteral refs (toString l)})"
+  | .const n ls => s!"(C {frozenName refs n} {frozenLiteral refs (toString ls)})"
   | e@(.app f a) =>
-    if e.getAppFn.isConstOf ``sorryAx then "(sorry)" else s!"(A {frozenSer f} {frozenSer a})"
-  | .lam _ t b _ => s!"(L {frozenSer t} {frozenSer b})"
-  | .forallE _ t b _ => s!"(P {frozenSer t} {frozenSer b})"
-  | .letE _ t v b _ => s!"(Z {frozenSer t} {frozenSer v} {frozenSer b})"
+    if e.getAppFn.isConstOf ``sorryAx then "(sorry)" else s!"(A {frozenSer refs f} {frozenSer refs a})"
+  | .lam _ t b _ => s!"(L {frozenSer refs t} {frozenSer refs b})"
+  | .forallE _ t b _ => s!"(P {frozenSer refs t} {frozenSer refs b})"
+  | .letE _ t v b _ => s!"(Z {frozenSer refs t} {frozenSer refs v} {frozenSer refs b})"
   | .lit (.natVal n) => s!"(N {n})"
-  | .lit (.strVal s) => s!"(T {s.quote})"
-  | .mdata _ e => frozenSer e
-  | .proj s i e => s!"(J {s} {i} {frozenSer e})"
-  | e => s!"(? {e})"
+  | .lit (.strVal s) => s!"(T {frozenLiteral refs s.quote})"
+  | .mdata _ e => frozenSer refs e
+  | .proj s i e => s!"(J {frozenName refs s} {i} {frozenSer refs e})"
+  | e => s!"(? {frozenLiteral refs (toString e)})"
 
 /-- Declared in this repository, not in the toolchain or a dependency. -/
 private def frozenProject (env : Environment) (n : Name) : Bool :=
@@ -94,7 +111,7 @@ private def frozenProject (env : Environment) (n : Name) : Bool :=
   | none => Bool.true  -- the Triton DSL makes `true` a keyword
 
 /-- The text that fixes a constant's meaning, and the constants that text mentions. -/
-private def frozenEntry (info : ConstantInfo) : String × Array Name :=
+private def frozenEntry (refs : FrozenRefs) (info : ConstantInfo) : String × Array Name :=
   let (kind, value, more) : String × Option Expr × Array Name := match info with
     | .defnInfo d => ("def", some d.value, #[])
     | .inductInfo i => ("inductive", none, i.ctors.toArray)
@@ -103,7 +120,7 @@ private def frozenEntry (info : ConstantInfo) : String × Array Name :=
     | .axiomInfo _ => ("axiom", none, #[])
     | .thmInfo _ => ("theorem", none, #[])
     | _ => ("other", none, #[])
-  (s!"{kind} : {frozenSer info.type}" ++ (match value with | some v => s!" := {frozenSer v}" | none => ""),
+  (s!"{kind} : {frozenSer refs info.type}" ++ (match value with | some v => s!" := {frozenSer refs v}" | none => ""),
    info.type.getUsedConstants ++ (match value with | some v => v.getUsedConstants | none => #[]) ++ more)
 
 /-- Binder annotations are recorded only for directly signed inductive
@@ -119,55 +136,55 @@ private partial def frozenBinderInfos : Expr → List BinderInfo
 private def frozenList (xs : List String) : String :=
   "[" ++ String.intercalate "," (xs.map String.quote) ++ "]"
 
-private def frozenNames (xs : List Name) : String := frozenList (xs.map toString)
+private def frozenNames (refs : FrozenRefs) (xs : List Name) : String := frozenList (xs.map (frozenName refs))
 
 private def frozenBinderText (e : Expr) : String :=
   "[" ++ String.intercalate "," ((frozenBinderInfos e).map (fun bi => toString bi.toUInt64)) ++ "]"
 
-private def frozenInductiveShape (env : Environment) (i : InductiveVal) : String :=
+private def frozenInductiveShape (refs : FrozenRefs) (env : Environment) (i : InductiveVal) : String :=
   let binders := i.ctors.map fun c =>
-    s!"{c} {((env.find? c).map (fun info => frozenBinderText info.type)).getD "missing"}"
-  s!"params {i.numParams} indices {i.numIndices} type binders {frozenBinderText i.type} constructors {frozenNames i.ctors} constructor binders {frozenList binders}"
+    s!"{frozenName refs c} {((env.find? c).map (fun info => frozenBinderText info.type)).getD "missing"}"
+  s!"params {i.numParams} indices {i.numIndices} type binders {frozenBinderText i.type} constructors {frozenNames refs i.ctors} constructor binders {frozenList binders}"
 
 /-- Traverse the registered parent DAG, including implicit parents of a
 multiple-inheritance structure. Defaults can be overridden by a child, so
 look up effective default functions on each structure's flattened fields. -/
-private partial def frozenStructureShape (env : Environment) (root : Name) (work : List Name)
+private partial def frozenStructureShape (refs : FrozenRefs) (env : Environment) (root : Name) (work : List Name)
     (seen : NameSet) : List String × List Name :=
   match work with
   | [] => ([], [])
   | n :: rest =>
-    if seen.contains n then frozenStructureShape env root rest seen else
+    if seen.contains n then frozenStructureShape refs env root rest seen else
     match getStructureInfo? env n with
-    | none => frozenStructureShape env root rest (seen.insert n)
+    | none => frozenStructureShape refs env root rest (seen.insert n)
     | some s =>
       let fields := s.fieldNames.filterMap (getProjFnForField? env n)
       let projections := fields ++ s.parentInfo.map (·.projFn)
       let parents := s.parentInfo.map (·.structName)
       let defaults := (getStructureFieldsFlattened env n).filterMap (getEffectiveDefaultFnForField? env n)
       let inductiveShape := match env.find? n with
-        | some (.inductInfo i) => frozenInductiveShape env i
+        | some (.inductInfo i) => frozenInductiveShape refs env i
         | _ => ""
       let marker := if n != root && isClass env n then " (class)" else ""
-      let shape := s!"{n} {inductiveShape} fields {frozenNames s.fieldNames.toList} parents {frozenNames parents.toList} projections {frozenNames projections.toList} defaults {frozenNames defaults.toList}{marker}"
-      let (shapes, roots) := frozenStructureShape env root (parents.toList ++ rest) (seen.insert n)
+      let shape := s!"{frozenName refs n} {inductiveShape} fields {frozenNames refs s.fieldNames.toList} parents {frozenNames refs parents.toList} projections {frozenNames refs projections.toList} defaults {frozenNames refs defaults.toList}{marker}"
+      let (shapes, roots) := frozenStructureShape refs env root (parents.toList ++ rest) (seen.insert n)
       (shape :: shapes, n :: (projections.toList ++ defaults.toList ++ roots))
 
 /-- An explicitly signed type or definition is itself a dependency. Keep the
 existing per-constant fingerprint unchanged, including for types already
 under theorem rows. The signed type's own fingerprint records ordered
 member names and interface metadata in addition to the dependency closure. -/
-private def frozenSignedRoot (env : Environment) (info : ConstantInfo) : String × List Name :=
-  let ty := frozenSer info.type
+private def frozenSignedRoot (refs : FrozenRefs) (env : Environment) (info : ConstantInfo) : String × List Name :=
+  let ty := frozenSer refs info.type
   match info with
   | .defnInfo _ => (ty, [info.name])
   | .inductInfo i =>
     -- Keep the existing outer marker for the directly signed type.
     let marker := if isClass env i.name then " (class)" else ""
     match getStructureInfo? env i.name with
-    | none => (s!"{ty} (inductive {frozenInductiveShape env i}){marker}", [info.name])
+    | none => (s!"{ty} (inductive {frozenInductiveShape refs env i}){marker}", [info.name])
     | some _ =>
-      let (shape, roots) := frozenStructureShape env i.name [i.name] {}
+      let (shape, roots) := frozenStructureShape refs env i.name [i.name] {}
       (s!"{ty} (structure {frozenList shape}){marker}", roots)
   | _ => (ty, [])
 
@@ -178,11 +195,22 @@ private partial def frozenClosure (env : Environment) (work : List Name) (seen :
     if seen.contains n || !frozenProject env n then frozenClosure env rest seen else
     match env.find? n with
     | none => frozenClosure env rest seen
-    | some info => frozenClosure env ((frozenEntry info).2.toList ++ rest) (seen.insert n)
+    | some info => frozenClosure env ((frozenEntry none info).2.toList ++ rest) (seen.insert n)
 
-elab "#frozenStatements " "[" names:str,* "]" : command => do
+private def frozenAux (env : Environment) (info : ConstantInfo) : Option String := do
+  let .str _ last := info.name | none
+  let numbered (family : String) := (last.dropPrefix? family).any fun s =>
+    !s.isEmpty && s.toString.toList.all Char.isDigit
+  if Meta.isMatcherCore env info.name || (Meta.getSparseCasesOnInfoCore env info.name).isSome then
+    return "matcher"
+  if numbered "_proof_" || numbered "_aux_" then
+    if let .thmInfo _ := info then return "theorem"
+  none
+
+elab "#frozenStatements " content:("content")? "[" names:str,* "]" : command => do
   let env ← getEnv
   let mut all : NameSet := {}
+  let mut signed : Array (String × Name × ConstantInfo) := #[]
   for name in names.getElems do
     let some info := env.find? name.getString.toName | continue
     match info with
@@ -195,15 +223,30 @@ elab "#frozenStatements " "[" names:str,* "]" : command => do
     let owner := match env.getModuleIdxFor? info.name with
       | some idx => env.header.moduleNames[idx.toNat]!
       | none => env.mainModule
-    let (fingerprint, roots) := frozenSignedRoot env info
-    liftIO <| IO.println s!"S\t{name.getString}\t{owner}\t{fingerprint}"
+    signed := signed.push (name.getString, owner, info)
+    let (_, roots) := frozenSignedRoot none env info
     let closure := frozenClosure env (roots ++ info.type.getUsedConstants.toList) {}
     for constant in closure.toList do
       liftIO <| IO.println s!"M\t{name.getString}\t{constant}"
       all := all.insert constant
+  let mut refs : NameMap Nat := {}
+  if content.isSome then
+    for constant in all.toList do
+      let some info := env.find? constant | continue
+      let kind := frozenAux env info
+      let privateName := (privateToUserName? constant).map toString
+      if kind.isSome || privateName.isSome then
+        let idx := refs.size
+        refs := refs.insert constant idx
+        let record := (Json.arr #[toJson kind, toJson privateName, toJson (info.levelParams.map toString)]).compress
+        liftIO <| IO.println s!"K\t{constant}\t{idx}\t{record}"
+  let format := if content.isSome then some refs else none
+  for (name, owner, info) in signed do
+    let (fp, _) := frozenSignedRoot format env info
+    liftIO <| IO.println s!"S\t{name}\t{owner}\t{fp}"
   for constant in all.toList do
     let some info := env.find? constant | continue
-    liftIO <| IO.println s!"D\t{constant}\t{(frozenEntry info).1}"
+    liftIO <| IO.println s!"D\t{constant}\t{(frozenEntry format info).1}"
 
 /-- The .olean of every imported project module with Lake's hash of it, to compare with the output
 its trace records. The hash restates `Lake.Hash.ofByteArray` of the v4.29.0 toolchain:
@@ -237,6 +280,65 @@ def read(path, header, text=None):
     return lines, rows
 
 
+def content_fingerprints(statements, definitions, users, metadata):
+    """Fold auxiliary constants into the exact name references emitted by Lean."""
+    by_name = {name: (kind, suffix, levels) for name, kind, suffix, levels in metadata.values()}
+    marker = re.compile(r'\ue000([0-9]*);')
+    canonical = {}
+    owners = {}
+
+    def digest(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def encode(value):
+        return json.dumps(value, separators=(',', ':'), ensure_ascii=False)
+
+    def render(text):
+        # Keep distinct fields for raw bytes and resolved references. A literal
+        # that spells a digest or marker cannot masquerade as a reference.
+        parts, previous, end = [], '', 0
+        for match in marker.finditer(text):
+            previous += text[end:match.start()]
+            end = match.end()
+            if not match[1]:
+                previous += '\ue000'
+                continue
+            parts.extend((previous, reference(metadata[int(match[1])][0])))
+            previous = ''
+        remaining = previous + text[end:]
+        return encode(['references', *parts, remaining]) if parts else remaining
+
+    @lru_cache(maxsize=None)
+    def reference(name):
+        kind, suffix, levels = by_name[name]
+        if kind is None:
+            return ['private', suffix]
+        # The kernel checks theorem types. Their proof terms are immaterial.
+        # Matcher types and bodies are both present in the definition record.
+        text = encode([kind, levels, render(definitions[name])])
+        key = (kind, digest(text))
+        if key in canonical and canonical[key] != text:
+            raise ValueError(f'auxiliary content hash collision at {name}')
+        canonical[key] = text
+        return key
+
+    result, affected, private_aux = {}, {}, {}
+    for name, text in definitions.items():
+        kind, suffix, _ = by_name.get(name, (None, None, ()))
+        if kind is not None:
+            key = reference(name)
+            if suffix is not None and private_aux.setdefault(suffix, key) != key:
+                raise ValueError(f'conflicting private auxiliary content for {suffix}: {name}')
+            continue
+        key = '_private._.0.' + suffix if suffix is not None else name
+        if key in owners:
+            raise ValueError(f'conflicting private names for {key}: {owners[key]} and {name}')
+        owners[key] = name
+        result[key] = digest(render(text))
+        affected[key] = users.get(name, [])
+    return ({n: (m, digest(render(t))) for n, (m, t) in statements.items()}, result, affected)
+
+
 def elaborate(rows):
     """Hash each listed statement and every project constant under it."""
     modules = sorted({row[1] for row in rows})
@@ -244,7 +346,7 @@ def elaborate(rows):
         raise ValueError('modules holding frozen statements do not build')
     before = {olean.resolve(): identity(olean) for olean in (ROOT / '.lake/build/lib/lean').rglob('*.olean')}
     program = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
-    program += '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
+    program += '#frozenStatements content [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
     program += '#frozenOutputHashes\n'
     with tempfile.TemporaryDirectory(prefix='veritile-frozen-') as temp:
         path = Path(temp) / 'Frozen.lean'
@@ -252,14 +354,17 @@ def elaborate(rows):
         checked = subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
     if checked.returncode:
         raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
-    statements, definitions, users, hashes = {}, {}, {}, {}
+    statements, definitions, users, hashes, metadata = {}, {}, {}, {}, {}
     for line in checked.stdout.splitlines():
         tag, name, text = line.split('\t', 2)
         if tag == 'S':
             owner, serialized = text.split('\t', 1)
-            statements[name] = owner, hashlib.sha256(serialized.encode()).hexdigest()
+            statements[name] = owner, serialized
         elif tag == 'D':
-            definitions[name] = hashlib.sha256(text.encode()).hexdigest()
+            definitions[name] = text
+        elif tag == 'K':
+            index, record = text.split('\t', 1)
+            metadata[int(index)] = (name, *json.loads(record))
         elif tag == 'H':
             olean, digest = text.split('\t')
             hashes[name] = Path(olean).resolve(), f'{int(digest):016x}.olean'
@@ -278,7 +383,7 @@ def elaborate(rows):
     # Lake checks the imports of the statement modules too, so this covers every module hashed above.
     if subprocess.run(['lake', 'build', '--no-build', *modules], cwd=ROOT, capture_output=True).returncode:
         raise ValueError('modules holding frozen statements changed during the check; run it again')
-    return statements, definitions, users
+    return content_fingerprints(statements, definitions, users, metadata)
 
 
 def identity(olean):
