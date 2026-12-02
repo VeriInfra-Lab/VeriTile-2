@@ -121,11 +121,14 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/dist/P2PTransferViews.lean"
              "lake build tests.lean.dist.UnguardedShared"
              "lake build tests.lean.dist.Location"
+             "lake build bench.dist.tutorials.T01.Kernels"
+             "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
              "lake build tests.lean.dist.AtomicUpdateBoundary"
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.TypedDistributedPointers"
+             "lake build tests.lean.dist.TritonDistSignedIntegers"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.TritonDistRegions"
@@ -162,6 +165,9 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/TileLangTransfer.lean"
              "lake build tests.lean.TileLangParams"
              "lake env lean tests/lean/TileLangParams.lean"
+             "lake build tests.lean.TileLangAlloc"
+             "lake env lean tests/lean/TileLangAlloc.lean"
+             "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
@@ -219,6 +225,8 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T06.Kernels"
+             "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels"
