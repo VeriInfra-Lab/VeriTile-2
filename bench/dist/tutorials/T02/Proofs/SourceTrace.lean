@@ -249,7 +249,8 @@ noncomputable def sourceLaunch (n width : Nat) (w : CellWrites) : Launch (Option
   { launch n width w with
     program a := ⟨fun _ => idle a, fun pc _ => match pc with
       | none => .finish
-      | some j => .emitGroup ⟨j.owner, jobEvent j width, .noValue⟩ [] (fun _ => none)⟩ }
+      | some j => if j.owner = a then
+          .emitGroup ⟨j.owner, jobEvent j width, .noValue⟩ [] (fun _ => none) else .finish⟩ }
 
 theorem sourceLaunch_eq (n width : Nat) (w : CellWrites) :
     sourceLaunch n width w = launch n width w := by
