@@ -32,6 +32,7 @@ private def cta : Agent := .cta ⟨0, [0]⟩
 
 private def args : LaunchArgs :=
   { agent := cta, numRanks := 2, symmetric := fun _ => Bool.true
+    signalRegion := fun p => if p.region = "flag" || p.region = "barrier" then some .int32 else none
     waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
 /-- Every memory cell holds `old`. -/

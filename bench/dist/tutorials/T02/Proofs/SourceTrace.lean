@@ -30,7 +30,7 @@ private theorem conditionValue (n r p w b : Nat) :
   (after n r p w b).regs .bool [] condition = some (Tile.scalar (decide (p<b))) := by rfl
 private def bodyCode : List Stmt := match yes 0 with | [.code c, .site _] => c | _ => []
 private def site : CallSite := match yes 0 with
-  | [.code _, .site s] => s | _ => ⟨0,.shmem .fence,[],none,none,[],none,Bool.false⟩
+  | [.code _, .site s] => s | _ => { id := 0, call := .shmem .fence, operands := [], dest := none, waitSource := none, operandTypes := [] }
 private theorem yesNodes (b : Nat) : yes b = [.code bodyCode, .site site] := by rfl
 private def lhs : Op .int [] := .add .int .nil
   (.add .int .nil (.ref .int [] "local_rank") (.castNatToInt (.ref .nat [] "pid"))) (.constInt 1)
@@ -74,8 +74,6 @@ private theorem bytesOperand (n r p w b : Nat) :
     operandNat (argsState n r p w b) site (operand 2) = some (w*2) := by rfl'
 private theorem peerOperand (n r p w b : Nat) :
     operandNat (argsState n r p w b) site (operand 5) = some ((r+p+1)%n) := by rfl'
-private theorem signalVal (n r p w b : Nat) :
-    operandNat (argsState n r p w b) site (operand 4) = some 1 := by rfl'
 private theorem addressArg (n r p w b : Nat) :
     scalarAddress (argsState n r p w b) site (sourceArgs n r p w) (operand 0) = some (payload r (r*w)) := by
   have val : operandValue (argsState n r p w b) site (operand 0) 0 =
@@ -126,7 +124,7 @@ private theorem lower (n r p w b : Nat) (hr : r<n) (pc : VeriTile.Dist.Frontend.
     show (sourceArgs n r p w).agent = .cta ⟨r,[p]⟩ from rfl,
     show (sourceArgs n r p w).collectiveReady = (fun _ => Bool.true) from rfl,
     show (sourceArgs n r p w).numRanks = n from rfl, peerOperand, bytesOperand,dstBytes n r p w b hr,
-    srcBytes n r p w b hr,peerLt,chunkLocal,Shmem.remoteWord,wordArg,signalVal,chunkRemote,
+    srcBytes n r p w b hr,peerLt,chunkLocal,Shmem.remoteWord,wordArg,chunkRemote,
     Bool.true_and,guard,ite_true,bind,Option.bind_some,pure,Pure.pure]
   simp [flag,symmAt,Agent.rankOf,sourceArgs,transfer]
   rfl
