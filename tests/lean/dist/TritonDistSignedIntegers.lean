@@ -291,6 +291,49 @@ private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NU
 example (a b c d e f : Nat) (w x y z : RegionName) :
     VeriTile.Bench.T01.producer_consumer_kernel a b c d e f w x y z = t01Lowered a b c d e f w x y z := rfl
 
+/-- The host checks the unchanged SM budget before admitting the persistent
+kernel. The same symbolic operand drives the signed subtraction and increment. -/
+private def budgetCursor (NUM_SMS : Nat) (_fits : NUM_SMS < 2^31) : Body :=
+  with_triton_signature sig in triton {
+    start_pid = tl.program_id(axis=0)
+    tile_id = start_pid - NUM_SMS
+    tile_id += NUM_SMS
+    r = dl.rank()
+  }
+
+private def signedCursor (sms : Nat) : ComputeKernel := triton {
+  start_pid = tl.program_id(axis=0)
+  tile_id = tl.cast(tl.cast(start_pid, tl.int32) - $((sms : Int)), tl.int32)
+  tile_id = tl.cast(tl.cast(tile_id, tl.int32) + $((sms : Int)), tl.int32)
+}
+
+theorem budgetCursorCode (sms : Nat) (fits : sms < 2^31) :
+    ((budgetCursor sms fits).nodes.head?.bind fun
+      | .code ss => some ss
+      | _ => none) = some (signedCursor sms).toAlgKernel.body := rfl
+
+#print axioms budgetCursorCode
+
+-- The source uses NUM_SMS, so a proof about a different budget is insufficient.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS other : Nat) (_fits : other < 2^31) : Body :=
+  with_triton_signature sig in triton {
+    p = tl.program_id(axis=0)
+    t = p - NUM_SMS
+    r = dl.rank()
+  }
+
+-- A signed runtime register shadows a same-named, bounded host parameter.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS : Nat) (_fits : NUM_SMS < 2^31) : Body :=
+  with_triton_signature ({ scalars := [("NUM_SMS", .integer)] } : CallSignature) in triton {
+    p = tl.program_id(axis=0)
+    t = p - NUM_SMS
+    r = dl.rank()
+  }
+
 -- The then-branch has pid < NUM_SMS, so the difference can be negative.
 /-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
 #guard_msgs in
