@@ -144,6 +144,19 @@ example :
       libshmem_device.signal_wait_until(signal, libshmem_device.NVSHMEM_CMP_EQ, 7)
     }) = some (.event (.wait (.word (flag 0)) .eq 7 (.shmem .acquire))) := rfl
 
+/-- The physical signal word resolves on both PEs. Removing only its layout
+entry rejects both the remote write and the local observed wait. -/
+private def noSignals : Shmem.Context := {ctx with signalRegion := fun _ => none}
+
+theorem undeclaredNvshmemWord :
+    lower noSignals (triton {
+      libshmem_device.signal_op(signal, 7, libshmem_device.NVSHMEM_SIGNAL_ADD, 2)
+    }) = none ∧ lower noSignals (triton {
+      libshmem_device.signal_wait_until(signal, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }) = none := ⟨rfl,rfl⟩
+
+#axiomsClean undeclaredNvshmemWord
+
 example :
     lower ctx (triton { libshmem_device.fence() }) =
       some (.event (.fence (.shmem .release))) ∧

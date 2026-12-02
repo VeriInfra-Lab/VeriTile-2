@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings and signed rank subtraction inside each region, without its `tl.static_assert` on the flag dtype; K4 with the `symm_ptr` int8 cast written at each put as the NVSHMEM byte view
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Meta.StatementAudit
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.E2ReadsFromDetermined
 
@@ -85,6 +86,18 @@ private def warpShuffle (p : RegionName) : Body := triton {
   }
 }
 
+/-- Same nested loop/branch kernel shape as `warpCopy`, with the warp put
+replaced by a lane store (#889). -/
+private def warpCopyWithoutWarpEvent (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (lane, size) {
+    for j in range(2) {
+      if lane == j {
+        st(p + lane, $((1 : Nat)))
+      }
+    }
+  }
+}
+
 private def roster (body : Body) (count : Nat) : Except String Nat :=
   (body.checkedThreadArgs (launchArgs (.cta cta)) count).map List.length
 
@@ -95,6 +108,23 @@ example : roster (warpShuffle "p") 33 = .error warpMessage := by rfl'
 example : roster (warpCopy "p") 31 = .ok 31 := by rfl'
 example : roster (laneStore "p") 32 = .ok 32 := by rfl'
 example : (lane (warpCopy "p") 32 0).isNone = Bool.true := by rfl'
+
+/-- #889: replacing `warpCopy`'s warp-scoped put with a lane store restores the
+32-lane roster. -/
+theorem warpCopyWithoutWarpEventRoster :
+    roster (warpCopyWithoutWarpEvent "p") 32 = .ok 32 := by rfl'
+
+set_option maxRecDepth 8192 in
+/-- #889: in the same nested loop/branch kernel without the warp event, lane 0
+projects its lane store emission at 32 lanes. -/
+theorem warpCopyWithoutWarpEventProjects :
+    ((lane (warpCopyWithoutWarpEvent "p") 32 0).bind fun args =>
+      emissions args 1 (warpCopyWithoutWarpEvent "p")) =
+      some [⟨.thread cta 0 0, .access .store ⟨.global 0, "p", 0⟩ (.atomic .gpu .relaxed),
+        .store ⟨.nat, 1⟩⟩] := by rfl'
+
+#axiomsClean warpCopyWithoutWarpEventRoster
+#axiomsClean warpCopyWithoutWarpEventProjects
 
 /-! ## Step 2: K15, a whole kernel of two SIMT regions -/
 
