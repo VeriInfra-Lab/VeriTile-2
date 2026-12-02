@@ -4,7 +4,7 @@ import ast
 import hashlib
 from pathlib import Path
 import subprocess
-import tempfile
+import sys
 import textwrap
 
 HERE = Path(__file__).resolve().parent
@@ -77,40 +77,6 @@ def check_readers(checkout):
     assert ast.unparse(wait.args[1]) == "signal_tensor.data_ptr()"
 
 
-def whole_probe(source, kernel):
-    # Python string statements in this JIT are only prose. Keep every computational statement.
-    lines = source.splitlines()
-    for node in ast.walk(kernel):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            lines[node.lineno-1:node.end_lineno] = [""] * (node.end_lineno-node.lineno+1)
-    body = textwrap.dedent("\n".join(lines[kernel.body[0].lineno-1:kernel.end_lineno]))
-    header = """import VeriTile.Triton.DSL.PythonTensorTuples
-import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
-import VeriTile.Dist.Frontend.TritonDist.Segments
-import VeriTile.Triton.DSL.CallSignature
-open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
-open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
-open scoped VeriTile.Dist.Frontend.TritonDist
-def sig : CallSignature where
-  pointers := [("a_ptr", .fp16), ("b_ptr", .fp16), ("c_ptr", .fp16), ("barrier_ptr", .i64), ("counter_ptr", .i32)]
-  scalars := [("M", .integer), ("N", .integer), ("K", .integer), ("local_world_size", .integer)]
-  constexpr := ["BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "EPILOGUE_SUBTILE", "NUM_SMS"]
-def probe (a_ptr b_ptr c_ptr barrier_ptr counter_ptr : RegionName)
-    (BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS : Nat) (EPILOGUE_SUBTILE : Bool) : Body :=
-  with_triton_signature sig in triton {
-"""
-    with tempfile.TemporaryDirectory() as tmp:
-        trial = Path(tmp) / "Whole.lean"
-        trial.write_text(header + textwrap.indent(body, "  ") + "\n}\n")
-        run = subprocess.run(["lake", "env", "lean", str(trial)], text=True, capture_output=True)
-    if run.returncode:
-        diagnostic = run.stdout + run.stderr
-        assert "<input>:56:22: expected '['" in diagnostic, diagnostic
-        print("Full K19 body rejected at the tuple in tl.permute (<input>:56:22).")
-    else:
-        print("Full K19 body elaborates; update the correspondence report.")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, help="inspect the pinned imported RS and host helpers")
@@ -119,11 +85,12 @@ def main():
     raw = (HERE / TUTORIAL).read_bytes().split(b"\n", 3)[3]
     assert hashlib.sha256(raw).hexdigest() == "a15ec72d117d409cbd7f08c00604eecac8e17e047e80949eb0b48121d53334cb"
     source = raw.decode()
-    kernel = check_sources(source, (HERE / "Kernels.lean").read_text())
+    check_sources(source, (HERE / "Kernels.lean").read_text())
     if args.checkout:
         check_readers(args.checkout)
     if args.whole:
-        whole_probe(source, kernel)
+        subprocess.run([sys.executable, str(HERE.parents[3] / "scripts/bench/probe_t08_k19.py"),
+                        str(HERE / TUTORIAL)], check=True)
     print("Pinned T08 producer, rank bindings and source-to-Lean publication loop match.")
 
 

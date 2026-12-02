@@ -1,4 +1,4 @@
-import VeriTile.Triton.DSL.Expansion
+import VeriTile.Dist.Frontend.TritonDist.Syntax
 
 /-! The pinned Triton language semantics at 0add6826 materializes a Python negative integer in int32 or int64 and
 returns int32 from program_id/num_programs (semantic.py:38–47,117–131,184–205).
@@ -10,6 +10,7 @@ open VeriTile.Triton.DSL
 
 private abbrev Operand := TSyntax `tritonExpr
 
+open scoped VeriTile.Dist.Frontend.TritonDist in
 private partial def programIndex (e : Syntax) : Bool :=
   match (⟨e⟩ : Operand) with
   | `(tritonExpr| ($inner:tritonExpr)) => programIndex inner.raw
@@ -17,7 +18,11 @@ private partial def programIndex (e : Syntax) : Bool :=
   | `(tritonExpr| tl.program_id(axis=$_:tritonExpr))
   | `(tritonExpr| tl.num_programs($_:tritonExpr))
   | `(tritonExpr| tl.num_programs(axis=$_:tritonExpr)) => Bool.true
-  | _ => Bool.false
+  | _ =>
+    -- TD distributed_ops.py:133–135 returns an int32 tensor for the rank count.
+    e.isOfKind ``dlExpr && (match (⟨e[0]⟩ : TSyntax `distributedCallExpr) with
+      | `(distributedCallExpr| dl.num_ranks()) => Bool.true
+      | _ => Bool.false)
 
 private partial def nameOf? (s : Operand) : Option Name :=
   match s with

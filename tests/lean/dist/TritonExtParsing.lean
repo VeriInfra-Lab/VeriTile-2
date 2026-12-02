@@ -515,3 +515,87 @@ example : Body := with_triton_signature sig in triton {
       acc = tl.reshape(a, (2, 2, 3))
 }
 end VeriTile.Tests.Dist.K19Tuple
+
+namespace VeriTile.Tests.Dist.K19EpilogueWidth
+open VeriTile VeriTile.Triton
+open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+
+private def sig : CallSignature where
+  pointers := [("dst", .fp32)]
+  constexpr := ["SUB"]
+private def ep (dst : RegionName) (SUB : Bool) : ComputeKernel :=
+  with_triton_signature sig in triton {
+    d = tl.make_tensor_descriptor(dst, shape=[8, 8], strides=[8, 1], block_shape=[2, 4 if not SUB else 2])
+    if SUB:
+        v = tl.zeros((2, 2), dtype=tl.float32)
+        d.store([0, 0], v)
+        d.store([0, 2], v)
+    else:
+        v = tl.zeros((2, 4), dtype=tl.float32)
+        d.store([0, 0], v)
+  }
+private def halves (dst : RegionName) : ComputeKernel :=
+  with_triton_signature ({pointers := [("dst", .fp32)]} : CallSignature) in triton {
+    d = tl.make_tensor_descriptor(dst, shape=[8, 8], strides=[8, 1], block_shape=[2, 2])
+    v = tl.zeros((2, 2), dtype=tl.float32)
+    d.store([0, 0], v)
+    d.store([0, 2], v)
+  }
+private def wholeStore (dst : RegionName) : ComputeKernel :=
+  with_triton_signature ({pointers := [("dst", .fp32)]} : CallSignature) in triton {
+    d = tl.make_tensor_descriptor(dst, shape=[8, 8], strides=[8, 1], block_shape=[2, 4])
+    v = tl.zeros((2, 4), dtype=tl.float32)
+    d.store([0, 0], v)
+  }
+/-- Half width selects two stores on adjacent tiles. -/
+theorem halfWidth (dst : RegionName) : ep dst Bool.true = halves dst := rfl
+/-- Full width selects the single store issued by the pinned caller. -/
+theorem fullWidth (dst : RegionName) : ep dst Bool.false = wholeStore dst := rfl
+
+#axiomsClean halfWidth
+#axiomsClean fullWidth
+
+/-- error: tl.store value: incompatible shapes -/
+#guard_msgs in
+example (dst : RegionName) (SUB : Bool) : ComputeKernel := with_triton_signature sig in triton {
+  d = tl.make_tensor_descriptor(dst, shape=[8, 8], strides=[8, 1], block_shape=[2, 4 if not SUB else 2])
+  if SUB:
+      v = tl.zeros((2, 4), dtype=tl.float32)
+      d.store([0, 0], v)
+  else:
+      v = tl.zeros((2, 4), dtype=tl.float32)
+      d.store([0, 0], v)
+}
+end VeriTile.Tests.Dist.K19EpilogueWidth
+
+namespace VeriTile.Tests.Dist.K19RankLimit
+open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+private def source : Body := triton {
+    worlds = dl.num_ranks()
+    last = worlds - 1
+}
+private def reference : Body := triton {
+    worlds = dl.num_ranks()
+    last = tl.cast(tl.cast(worlds, tl.int32) - $((1 : Int)), tl.int32)
+}
+theorem signedLimit : source = reference := rfl
+private def args (world : Nat) : LaunchArgs where
+  agent := .cta ⟨0,[0]⟩
+  numRanks := world
+  symmetric _ := Bool.true
+  wholeCta := Bool.true
+  waitReading := .eq
+  order _ _ := Equiv.refl _
+private noncomputable def count (world : Nat) : Option Int := do
+  let prepared ← source.start.prepare (args world) default
+  let value ← prepared.evaluated.state.regs .int [] "last"
+  return value.data ()
+set_option maxRecDepth 8000 in
+theorem three : count 3 = some 2 := by rfl'
+set_option maxRecDepth 8000 in
+theorem emptyWorld : count 0 = none := by rfl'
+#axiomsClean signedLimit
+#axiomsClean three
+#axiomsClean emptyWorld
+end VeriTile.Tests.Dist.K19RankLimit

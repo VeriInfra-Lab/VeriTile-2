@@ -2,7 +2,8 @@
 
 Pass the upstream tutorial at 7908e4ea or the attributed copy from #164.
 The parent extents are Lean family indices; cdiv and strides read the runtime ABI.
-The exit status is Lean's: a remaining unsupported operation fails this probe.
+NUM_SMS carries the explicit signed-int32 cursor-offset limit checked by the frontend.
+The exit status is Lean's.
 """
 import argparse
 import ast
@@ -29,7 +30,35 @@ def signature : CallSignature where
   constexpr := ["BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "EPILOGUE_SUBTILE", "NUM_SMS"]
 def k19 (a_ptr b_ptr c_ptr barrier_ptr counter_ptr : RegionName)
     (M N K BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS : Nat)
-    (EPILOGUE_SUBTILE : Bool) : Body := with_triton_signature signature in triton {
+    (_fits : NUM_SMS < 2^31) (EPILOGUE_SUBTILE : Bool) : Body := with_triton_signature signature in triton {
+"""
+
+READBACK = """
+-- Read back four distributed operations from the complete body, including the
+-- last-arriver's GPU release ADD and its conditional SET. Two nodes of two
+-- ranks can each own a nonempty 128-row slice at these descriptor dimensions.
+private inductive SiteKind | rank | world | counter | publish | other deriving DecidableEq
+private def sites : Nat → List Node → List SiteKind
+  | 0, _ => [.other]
+  | depth + 1, nodes => nodes.flatMap fun
+    | .code _ => []
+    | .loop _ _ body => sites depth body
+    | .branch _ yes no => sites depth yes ++ sites depth no
+    | .site site => [match site.call with
+        | .dl .rank => .rank
+        | .dl .numRanks => .world
+        | .extra (.memory _ none (.atomic .gpu .release) (.add _)) =>
+            if site.dest.isSome then .counter else .other
+        | .dl (.notify _ _ _ .gpu .set) => .publish
+        | _ => .other]
+    | .atomic .. => [.other]
+
+private def sample (split : Bool) :=
+  k19 "lhs" "rhs" "output" "barrier" "counter" 512 256 64 128 256 64 8 4 (by decide) split
+
+set_option maxRecDepth 16000 in
+example (split : Bool) : sites 8 (sample split).nodes = [.rank, .world, .counter, .publish] := by
+  cases split <;> rfl
 """
 
 
@@ -48,7 +77,7 @@ def quotation(path: Path) -> str:
             # Standalone prose strings have no computational effect.
             lines[node.lineno - 1:node.end_lineno] = [""] * (node.end_lineno - node.lineno + 1)
     body = textwrap.dedent("\n".join(lines[kernel.body[0].lineno - 1:kernel.end_lineno]))
-    return HEADER + textwrap.indent(body, "  ") + "\n}\n"
+    return HEADER + textwrap.indent(body, "  ") + "\n}\n" + READBACK
 
 
 def main() -> int:
