@@ -68,6 +68,9 @@ def check():
     exact(new, "await_forward[1,]", ["await_forward[(1,)](signal_buffer[local_rank][recv_rank:], signal_target)"])
     exact(fixed[CONSUMER], "libshmem_device.signal_wait_until", [
         "libshmem_device.signal_wait_until(ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)"])
+    observed, = [node for node in ast.walk(fixed[CONSUMER]) if isinstance(node, ast.Assign)
+                 and [ast.unparse(target) for target in node.targets] == ["observed"]]
+    assert quoted("repairedReady") == [ast.dump(observed)], "K17 observed wait quotation differs"
     host = next(n for n in new.body if isinstance(n, ast.FunctionDef) and n.name == "cp_engine_producer_all_gather_put")
     assignments = [ast.unparse(n) for n in ast.walk(host) if isinstance(n, ast.Assign)]
     assert assignments.count("peer = node_rank * local_world_size + local_dst_rank") == 2, "remote PE"
@@ -107,7 +110,7 @@ def check():
                     incoming = lane + ((node - i) % nodes) * local
                     writers.append((destination, incoming))  # forwarded slice
         assert sorted(writers) == [(dst, src) for dst in range(world) for src in range(world)]
-    print("T07: pin, 2 original / 4 repaired JITs, 2 complete K18 bodies and K17 wait slice; "
+    print("T07: pin, 2 original / 4 repaired JITs, 2 complete K18 bodies and both K17 wait slices; "
           "4 writer paths, 2 wait sites, guarded descriptor load and pinned host bindings")
 
 
