@@ -278,6 +278,7 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
       accesses := accesses.push (.write dtype range)
     | .wait signal cmp target dest =>
       let p ← ptr signal
+      unless launch.signalRegions.contains p.allocation.region do throw "signal wait: undeclared signal region"
       let word ← p.signalRange "signal wait"
       let rhs ← signalValue (← indexValue (← value target)) "signal wait: target"
       let w : SignalWait := ⟨word.first, p.allocation.unit == .i64, cmp, rhs⟩
@@ -291,21 +292,16 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
     | .putSignal nbi d s n signal operand op rank =>
       let (dst, src, peer) ← transfer Bool.true d s n rank
       let p ← ptr signal
+      unless launch.signalRegions.contains p.allocation.region do throw "signal write: undeclared signal region"
       let word ← remote p (← p.signalRange "signal write") peer
       let bits ← signalValue (← indexValue (← value operand)) "signal write: value"
       accesses := accesses.push (.putSignal nbi dst src ⟨word.first, p.allocation.unit == .i64, op, bits⟩)
-  -- An extern signal may be identified after the source's first data write.
-  -- Check the whole projection so that an earlier alias cannot evade the rule.
-  let signals := accesses.toList.filterMap fun
-    | .wait w | .bindWait _ w => some w.address.region
-    | .putSignal _ _ _ w => some w.address.region
-    | _ => none
   for a in accesses do
     let dst := match a with
       | .write _ d | .put d _ | .putSignal _ d _ _ | .get d _ => some d
       | _ => none
     if let some d := dst then
-      if d.cells > 0 && (signals.contains d.first.region || launch.signalRegions.contains d.first.region) then
+      if d.cells > 0 && launch.signalRegions.contains d.first.region then
         throw "signal region: ordinary writes to an NVSHMEM signal are unsupported"
   return accesses.toList
 
