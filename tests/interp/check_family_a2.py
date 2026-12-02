@@ -18,7 +18,8 @@ def main():
     if not specs:
         raise SystemExit("Family A2 has no launch specs")
     subprocess.run([sys.executable, GENERATOR, "--check"], cwd=ROOT, check=True)
-    subprocess.run([sys.executable, SPECS / "examples/run.py", *specs], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, SPECS / "examples/run.py", "--jobs", "2", *specs],
+                   cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":

@@ -377,9 +377,21 @@ The TritonBench-G corpus identifies the matrix reduction source as
 [Apache-2.0](licenses/Apache-2.0.txt). The corpus does not pin the exact
 Triton-AOT source revision.
 
+The corpus attributes the softmax fixture to pytorch-labs/triton-cpu, now
+[meta-pytorch/triton-cpu](https://github.com/meta-pytorch/triton-cpu/blob/845bd196c47b04c149e82afecc6f01a1735693fa/LICENSE)
+(MIT). Its historical revision is unspecified. The table pins the actual copied files.
+
+The corpus attributes `softmax_triton2` to
+[microsoft/triton-shared](https://github.com/microsoft/triton-shared/blob/050b93ae9c737111f1ca425d793419b32427a971/LICENSE)
+(MIT). The table pins the redistributed Python and Lean files.
+
 ### Sources under `MIT`
 
 | File identifiers | Pinned source files |
 | --- | --- |
 | `bench/tritonbench_g/matrix_reduction/Kernels.lean` | [Lean mirror](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_reduction/Kernels.lean) |
 | `bench/tritonbench_g/matrix_reduction/matrix_reduction.py` | [Python source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_reduction/matrix_reduction.py) |
+| `bench/tritonbench_g/softmax_triton1/Kernels.lean` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton1/Kernels.lean) |
+| `bench/tritonbench_g/softmax_triton1/softmax_triton1.py` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton1/softmax_triton1.py) |
+| `bench/tritonbench_g/softmax_triton2/Kernels.lean` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton2/Kernels.lean) |
+| `bench/tritonbench_g/softmax_triton2/softmax_triton2.py` | [Pinned source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/softmax_triton2/softmax_triton2.py) |

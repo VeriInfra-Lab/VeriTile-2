@@ -5,6 +5,7 @@
 """Run a file-backed example through the normal veritile-run entry point."""
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -155,11 +156,24 @@ def run_case(spec, case, runner, work):
         print(f"{kernel} {case['class']} {name} {tensorfile.read(actual).sha256()}")
 
 
+def check_spec(path, spec, registered_sources, runner):
+    try:
+        check_kernel(spec["kernel"], spec["arguments"], registered_sources)
+        for case in spec["input_classes"]:
+            with tempfile.TemporaryDirectory(prefix="veritile-spec-") as work:
+                run_case(spec, case, runner, Path(work))
+    except (ValueError, OSError, SyntaxError, ValidationError, subprocess.CalledProcessError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path, nargs="*", help="defaults to all example JSON files")
     parser.add_argument("--runner", type=Path, default=ROOT / ".lake/build/bin/veritile-run")
+    parser.add_argument("--jobs", type=int, default=1, help="maximum independent specs checked at once")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     validator = Draft7Validator(json.loads((HERE.parent / "schema.json").read_text()))
     runner = args.runner.resolve()
     try:
@@ -183,14 +197,17 @@ def main():
         missing = sorted(examples - {spec["kernel"]["name"] for _, spec in specs})
         if missing:
             parser.exit(1, "file-runner bindings without an example spec: " + ", ".join(missing) + "\n")
-    for path, spec in specs:
-        try:
-            check_kernel(spec["kernel"], spec["arguments"], registered_sources)
-            for case in spec["input_classes"]:
-                with tempfile.TemporaryDirectory(prefix="veritile-spec-") as work:
-                    run_case(spec, case, runner, Path(work))
-        except (ValueError, OSError, SyntaxError, ValidationError, subprocess.CalledProcessError) as exc:
-            parser.exit(1, f"{path}: {exc}\n")
+    try:
+        if args.jobs == 1:
+            for path, spec in specs:
+                check_spec(path, spec, registered_sources, runner)
+        else:
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                for _ in pool.map(
+                        lambda item: check_spec(*item, registered_sources, runner), specs):
+                    pass
+    except ValueError as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

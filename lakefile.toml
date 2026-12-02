@@ -735,4 +735,6 @@ name = "InterpFamilyA2"
 globs = [
   "tests.interp.FamilyA2",
   "bench.tritonbench_g.matrix_reduction.Kernels",
+  "bench.tritonbench_g.softmax_triton1.Kernels",
+  "bench.tritonbench_g.softmax_triton2.Kernels",
 ]
