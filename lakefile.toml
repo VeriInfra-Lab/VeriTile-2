@@ -612,6 +612,7 @@ globs = [
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
+  "tests.lean.dist.JudgmentBridge",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
