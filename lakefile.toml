@@ -516,6 +516,7 @@ globs = [
   "tests.lean.InterpArraySmoke",
   "tests.lean.InterpBridgeInvariant",
   "tests.lean.InterpAdequacyNeg",
+  "tests.lean.InterpBaseNatSub",
   "tests.lean.InterpFPValue",
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
@@ -656,6 +657,7 @@ globs = [
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
   "tests.lean.TileLangAlloc",
+  "tests.lean.TileLangExpr",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
 ]
