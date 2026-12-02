@@ -1,3 +1,4 @@
+import tests.lean.dist.Tutorial01AppendixScope
 import bench.dist.tutorials.T01.Proofs.ConsumerHandoff
 import tests.lean.dist.StepCommAbstractWriter
 import tests.lean.dist.Tutorial01
@@ -58,3 +59,24 @@ theorem host_writer_acquires : ConsumerHandoff.FirstAcquire VeriTile.Tests.Tutor
 #axiomsClean physical_writer_retains_geometry
 #axiomsClean prior_writer_rejects_t01_consumer
 end VeriTile.Bench.T01.Fixed.WriterRankBoundary
+
+namespace VeriTile.Bench.T01.Fixed.AppendixHandoffClient
+open VeriTile.Dist VeriTile.Triton Execution HandoffExecution ConsumerHandoff AppendixScope
+open VeriTile.Tests
+private def stopsBeforeConsumerCopy : VeriTile.Dist.Trace :=
+  (appendixSync .eq Tutorial01.producer).take 6 ++ (appendixSync .eq Tutorial01.consumer).take 1
+
+/-- The seven first source synchronization occurrences are exactly the same
+actors, physical counters, modes, thresholds and order as the first hand
+round up through the peer consumer's acquire. Source payload accesses are
+S4 segments and do not appear as separate events in this trace. -/
+theorem at_first_consumer_word :
+    ∃ f, Run (hostLaunch .eq VeriTile.Tests.Tutorial01.putCellWrites) ((hostLaunch .eq VeriTile.Tests.Tutorial01.putCellWrites).initial hostState)
+        (List.replicate 12 (.agent producer0) ++ [.agent consumer0,.agent consumer0]) f ∧
+      f.trace = stopsBeforeConsumerCopy := by
+  obtain ⟨_,f,_,_,_,_,_,_,_,ran,_,hist,_,_⟩ := physical_acquire VeriTile.Tests.Tutorial01.putCellWrites rfl
+  refine ⟨f,ran,?_⟩
+  change f.history.filterMap Occurrence.event? = _
+  rw [hist]; rfl'
+#axiomsClean at_first_consumer_word
+end VeriTile.Bench.T01.Fixed.AppendixHandoffClient
