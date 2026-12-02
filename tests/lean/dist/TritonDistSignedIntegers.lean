@@ -1,11 +1,12 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:133-149; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py:193-212
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/01-distributed-notify-wait.py:64-148; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:133-149; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py:193-212
 -- Licence: MIT
--- Changes: transcribed to Lean, extracting the signed sentinel and tile cursor with a four-program stride
+-- Changes: transcribed to Lean, extracting the signed sentinel and tile cursor with a four-program stride; T01 kernel copied with its guarded subtraction written as signed int32
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Exec
 import VeriTile.Interp.Carrier.Float
+import bench.dist.tutorials.T01.Kernels
 namespace VeriTile.Tests.TritonDistSignedIntegers
 open VeriTile.Triton VeriTile.Dist.Frontend.TritonDist VeriTile.Interp
 open scoped VeriTile.Dist.Frontend.TritonDist
@@ -249,5 +250,102 @@ private def minInt : Body := triton { ki = -9223372036854775808 r = dl.rank() }
 example : (minInt.nodes.head?.bind fun
     | .code ss => some ss
     | _ => none) = some [.assign .int [] "ki" (.constInt (-9223372036854775808))] := rfl
+
+-- T01 lines 79-121: the consumer branch subtracts a symbolic constexpr on the
+-- false side of `pid < NUM_PRODUCER_SMS`, so NUM_PRODUCER_SMS ≤ pid < 2^31.
+-- The pinned kernel equals this copy with that one subtraction written as signed int32.
+open scoped VeriTile.Dist.Frontend.TritonExt.Range in
+private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NUM_CONSUMER_SMS : Nat)
+    (input_ptr output_ptr queue_ptr signal_ptr : RegionName) : Body := with_triton_signature VeriTile.Bench.T01.callSignature in triton {
+  pid = tl.program_id(0)
+  if pid < NUM_PRODUCER_SMS:
+      peer_rank = (rank + 1) % num_ranks
+      offs = tl.arange(0, BLOCK_SIZE)
+      for i in range(pid, num_inputs, NUM_PRODUCER_SMS):
+          queue_offset = i % queue_size
+          queue_repeat = i // queue_size
+          token = dl.wait(dl.symm_at(signal_ptr, peer_rank) + queue_offset, 1, "gpu", "acquire", waitValue=queue_repeat * 2)
+          input_ptr = dl.consume_token(input_ptr, token)
+          data = tl.load(input_ptr + i * BLOCK_SIZE + offs)
+          tl.store(dl.symm_at(queue_ptr, peer_rank) + queue_offset * BLOCK_SIZE + offs, data)
+          __syncthreads()
+          libshmem_device.fence()
+          dl.notify(signal_ptr + queue_offset, peer_rank, signal=queue_repeat * 2 + 1, sig_op="set", comm_scope="intra_node")
+  elif pid < NUM_PRODUCER_SMS + NUM_CONSUMER_SMS:
+      pid = tl.cast(tl.cast(pid, tl.int32) - $((NUM_PRODUCER_SMS : Int)), tl.int32)
+      offs = tl.arange(0, BLOCK_SIZE)
+      for i in range(pid, num_inputs, NUM_CONSUMER_SMS):
+          queue_offset = i % queue_size
+          queue_repeat = i // queue_size
+          token = dl.wait(signal_ptr + queue_offset, 1, "gpu", "acquire", waitValue=queue_repeat * 2 + 1)
+          queue_ptr = dl.consume_token(queue_ptr, token)
+          data = tl.load(queue_ptr + queue_offset * BLOCK_SIZE + offs)
+          tl.store(output_ptr + i * BLOCK_SIZE + offs, data)
+          __syncthreads()
+          libshmem_device.fence()
+          dl.notify(signal_ptr + queue_offset, rank, signal=queue_repeat * 2 + 2, sig_op="set", comm_scope="intra_node")
+  else:
+      pass
+}
+
+example (a b c d e f : Nat) (w x y z : RegionName) :
+    VeriTile.Bench.T01.producer_consumer_kernel a b c d e f w x y z = t01Lowered a b c d e f w x y z := rfl
+
+-- The then-branch has pid < NUM_SMS, so the difference can be negative.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS : Nat) : Body :=
+  with_triton_signature sig in triton {
+    p = tl.program_id(axis=0)
+    if p < NUM_SMS { t = p - NUM_SMS }
+    r = dl.rank()
+  }
+
+-- A guard on another constexpr bounds nothing here.
+private def twoSig : CallSignature where
+  constexpr := ["A", "B"]
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (A B : Nat) : Body :=
+  with_triton_signature twoSig in triton {
+    p = tl.program_id(axis=0)
+    if p < A { r0 = dl.rank() } else { t = p - B }
+    r = dl.rank()
+  }
+
+-- Rebinding the index after the guard drops the bound.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS : Nat) : Body :=
+  with_triton_signature sig in triton {
+    p = tl.program_id(axis=0)
+    if p < NUM_SMS { r0 = dl.rank() } else {
+      p = tl.program_id(axis=1)
+      t = p - NUM_SMS
+    }
+    r = dl.rank()
+  }
+
+-- A loop that rewrites the index drops the bound inside its body.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (NUM_SMS : Nat) : Body :=
+  with_triton_signature sig in triton {
+    p = tl.program_id(axis=0)
+    if p < NUM_SMS { r0 = dl.rank() } else {
+      for i in range(0, 4) { p = p - NUM_SMS }
+    }
+    r = dl.rank()
+  }
+
+-- An unguarded symbolic range start can be negative.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS : Nat) : Body :=
+  with_triton_signature sig in triton {
+    p = tl.program_id(axis=0)
+    for i in range(p - NUM_SMS, 8, NUM_SMS) { t = i }
+    r = dl.rank()
+  }
 
 end VeriTile.Tests.TritonDistSignedIntegers
