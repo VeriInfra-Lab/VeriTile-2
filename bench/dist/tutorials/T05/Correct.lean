@@ -17,8 +17,9 @@ def WordOutput {n rows cols : Nat} (word : Fin n → Fin (n*rows) × Fin cols �
 /-- Every complete execution of the source-interpreted rank-local stream/CAS pilot
 launch returns the decoded BF16 words of the source reduction. At least one
 complete execution exists. Inputs must decode, every source prefix must be
-representable, and each rank needs an active lane. The gate from the real CUDA
-launch to this scheduler remains the three premises of `OrdinaryInvocation`. -/
+representable, and each rank needs an active lane. `OrdinaryInvocation` selects
+the hand-transcribed scheduler using three named source assumptions. Equivalence
+of every full descriptor execution with its single tile step remains open. -/
 theorem ordered_launch {n lanes rows cols : Nat} {program : Launch Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
     (invocation : OrdinaryInvocation n lanes rows cols w program)
@@ -107,4 +108,29 @@ theorem accumulatorReadEarly :
 
 #axiomsClean ordered_launch
 #axiomsClean accumulatorReadEarly
+open VeriTile.Tests.E2ReadsFromDetermined (filterA fullLog AgentLog)
+/-- A completed run's per-role issue history equals its entire source-role log.
+`erase` forgets compute-segment footprints and preserves every issued event.
+Thus each CAS wait, CTA join and stream wait in the witnessed run actually fired. -/
+theorem completedRoleLog {n lanes rows cols : Nat} {w : CellWrites} {initial : DistState} {cs f}
+    (run : Run (launch Bool.true n lanes rows cols w) ((launch Bool.true n lanes rows cols w).initial initial) cs f)
+    (done : Complete f) (role : Role n lanes rows cols) :
+    filterA role.owner (f.history.map erase) = fullLog role.owner (role.groups Bool.true) := by
+  have h := (reachableShape run).log role.owner
+  simpa only [done.1 role.owner,script,decode_owner,Option.map_some,AgentLog] using h
+
+/-- All 256 K11 lanes in the concrete nonzero witness fire their full groups
+in the same completed run that yields the word-level result. `K11.laneEvents`
+independently identifies each lane's internal source cursor groups. -/
+theorem witnessedWaits : ∃ cs f,
+    Run (launch Bool.true 2 128 1 1 putCellWrites)
+      ((launch Bool.true 2 128 1 1 putCellWrites).initial TwoRank128.initial) cs f ∧
+    Complete f ∧ WordOutput sourceWord f.mem ∧
+    ∀ r : Fin 2, ∀ t : Fin 128, let lane : Role 2 128 1 1 := .lane r t
+      filterA lane.owner (f.history.map erase) = fullLog lane.owner (lane.groups Bool.true) := by
+  obtain ⟨_,_,cs,f,run,done,_,out,_,_⟩ := twoRank128Witness
+  exact ⟨cs,f,run,done,out,fun r t => completedRoleLog run done (.lane r t)⟩
+#axiomsClean completedRoleLog
+#axiomsClean witnessedWaits
+
 end VeriTile.Bench.T05.BF16

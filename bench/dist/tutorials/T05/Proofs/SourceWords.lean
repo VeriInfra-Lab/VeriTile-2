@@ -29,17 +29,22 @@ theorem sourceExact (r : Fin 2) (u : Coordinate 1 1) :
   fin_cases r <;> fin_cases i <;> fin_cases j <;> constructor
   all_goals first | trivial | (intro z; cases z <;> decide +kernel)
 
-/-- One CTA reducing one output element, with a second cell left as sentinel.
-The source body is reflected for symbolic launch arguments. The software
-partial BF16 carrier returns no word for unavailable arithmetic. -/
-def sourceObservation (n rank : Nat) (input : Nat → Word) : Option (Option Rat × Option Rat) := do
+/-- Execute the reflected source on one CTA. Every unsupported arithmetic operation
+in the partial BF16 carrier yields no word. The caller supplies the physical
+scatter array; all initial output cells hold the same exterior sentinel. -/
+private def sourceTile (rows cols n rank blockRows blockCols : Nat) (input : Nat → Word) :
+    Option (State (Option Word)) :=
   let sentinel := FP.round .bf16 .ieeeValue 19
   let state : State (Option Word) := {
     init := fun r i => .mk .bf16 (some (if r == "scatter" then input i else sentinel))
     pids := fun _ => 0
     numPids := fun _ => 1
     undef := fun d _ _ => FP.Structural.defaultValue d }
-  let s ← interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "out" 1 1 rank n 1 1) state
+  interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "out" rows cols rank n blockRows blockCols) state
+
+/-- For a one-element output, inspect the physical result and its neighbor. -/
+def sourceObservation (n rank : Nat) (input : Nat → Word) : Option (Option Rat × Option Rat) := do
+  let s ← sourceTile 1 1 n rank 1 1 input
   return (((s.read "out" 0).read .bf16).bind FP.Value.toRat?, ((s.read "out" 1).read .bf16).bind FP.Value.toRat?)
 
 private def placed (r : Fin 2) (i : Nat) := sourceWord (if i = 0 then 0 else 1) (finProdFinEquiv (r,0),0)
@@ -52,6 +57,23 @@ private def cancellation (i : Nat) := FP.round .bf16 .ieeeValue (if i == 0 then 
 #guard sourceObservation 3 0 cancellation == some (some 1, some 19)
 #guard sourceObservation 3 1 cancellation == some (some 1, some 19)
 #guard sourceObservation 3 2 cancellation == some (some 0, some 19)
+
+/-- Exercise the tutorial's full 256×64 tile. The two nonzero sender arrays
+vary independently with row and column parity. Check every output bit pattern
+against the exact sum, as well as the physical word just outside the tile. -/
+private def defaultTile (rank : Fin 2) : Bool := Id.run do
+  let size := 256 * 64
+  let first (i : Nat) : Rat := if (i / 64) % 2 = 0 then 1/2 else 1/4
+  let second (i : Nat) : Rat := if i % 2 = 0 then (if rank = 0 then 1/4 else 1/8) else
+    (if rank = 0 then 1/8 else 1/16)
+  let input i := FP.round .bf16 .ieeeValue (if i < size then first i else second (i-size))
+  let some final := sourceTile 256 64 2 rank 256 64 input | return Bool.false
+  let raw (i : Nat) := ((final.read "out" i).read .bf16).map FP.Value.raw
+  return (List.range size).all (fun i => raw i == some (FP.round .bf16 .ieeeValue (first i + second i)).raw) &&
+    raw size == some (FP.round .bf16 .ieeeValue 19).raw
+
+#guard defaultTile 0
+#guard defaultTile 1
 
 /-- The 256 + 1 prefix rounds to 256, so the non-associative control is outside the domain. -/
 theorem cancellationNotExact : ¬ ExactOrder [256,1,-256] := by
