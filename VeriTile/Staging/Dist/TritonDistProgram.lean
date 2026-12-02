@@ -674,8 +674,9 @@ theorem agentProgram_projectFlat_untilUnstable {args : LaunchArgs} {pc : Cursor}
             after, AgentProgram.Steps.emitGroup advance arity flatSteps,
             .cons ⟨rfl,run,reads,writes⟩ (.cons rfl agree)⟩
 
-/-- Extract the `stop` cut witnessed by an `UntilUnstable` path: a prepared cut
-whose continuation state fails `SuffixFrame` against the stopped view. -/
+/-- An `UntilUnstable` path yields a cut where `prepare` succeeds with a next
+group, and `SuffixFrame` fails between its continuation state and some view
+`τ'`. The statement does not relate these witnesses to the path. -/
 theorem UntilUnstable.stop_no_suffixFrame {args : LaunchArgs} {pc : Cursor} {σ : DistState}
     {observed : List (DistState × (Segment ⊕ Event))} {later : List (Segment ⊕ Event)}
     (path : UntilUnstable args pc σ observed later) :

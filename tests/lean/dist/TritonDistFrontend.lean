@@ -744,9 +744,10 @@ theorem firstFenceBeforeChangedFlag :
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 1200000 in
-/-- #884: `agentProgram_projectFlat_untilUnstable_boundary` consumes `prepared`,
-`next` and `unstable` from `UntilUnstable.stop` to expose the failed `SuffixFrame`
-at the stopping cut of the `flagFences` projection. -/
+/-- #884: On the `flagFences` path, `agentProgram_projectFlat_untilUnstable_boundary`
+yields existential witnesses at which `projectFlat` succeeds and `SuffixFrame`
+fails. The statement does not relate those witnesses to this path's stopping cut
+or to `flat`. -/
 theorem firstFenceStopBoundary :
     ∃ (flat : List (Stmt ⊕ Emission))
       (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
