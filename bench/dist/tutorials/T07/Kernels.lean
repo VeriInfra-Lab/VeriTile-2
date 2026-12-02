@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:178-186,269-301
 -- Licence: MIT
 -- Changes: transcribed to Lean; the shared inter-node producer and the original GEMM wait slice.
+import bench.dist.tutorials.T07.K17
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 

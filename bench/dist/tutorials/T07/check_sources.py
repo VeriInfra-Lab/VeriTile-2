@@ -5,7 +5,6 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import textwrap
 
 HERE = Path(__file__).resolve().parent
@@ -113,7 +112,7 @@ def check():
 
 
 def correspondence():
-    """Check the complete typed K18 roots and the repaired receive helper (#852)."""
+    """Check the complete typed K17 and K18 quotations and the repaired receive helper."""
     sys.path.insert(0, str(HERE.parents[3]))
     from scripts.bench.jit_correspondence import check as check_jit
     lean = (HERE / "Kernels.lean").read_text()
@@ -130,37 +129,29 @@ def correspondence():
         result = check_jit(path.read_text(), lean, name, name, signature, expected)
         print(f"{path.name}: {name}: {result['status']}, {result['statements']} statements")
 
+    consumer = {
+        "pointers": [["a_ptr", "fp16"], ["b_ptr", "fp16"], ["c_ptr", "fp16"],
+                     ["ready_ptr", "i64"], ["comm_buf_ptr", "i32"]],
+        "scalars": [[name, "integer"] for name in ("M", "N", "K")],
+        "constexpr": ["rank", "num_ranks", "BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K",
+                      "GROUP_SIZE_M", "NUM_SMS", "ready_value", "local_world_size", "EPILOGUE_SUBTILE"],
+    }
+    quotations = (HERE / "K17.lean").read_text()
+    for path, definition in ((ORIGINAL, "originalConsumer"), (FIXED, "repairedConsumer")):
+        source = path.read_text()
+        result = check_jit(source, quotations, CONSUMER, definition, "consumerSignature", consumer)
+        tree = ast.parse(source)
+        flag = [arg.arg for arg in jits(tree)[CONSUMER].args.args].index("EPILOGUE_SUBTILE")
+        host_calls = [call for call in ast.walk(tree) if isinstance(call, ast.Call)
+                      and isinstance(call.func, ast.Subscript) and ast.unparse(call.func.value) == CONSUMER]
+        assert len(host_calls) == 1 and ast.literal_eval(host_calls[0].args[flag]) is False
+        print(f"{path.name}: {definition}: {result['status']}, {result['statements']} statements; host sub-tile=False")
+
 
 def probe():
-    for path in (ORIGINAL, FIXED):
-        source = path.read_text()
-        fn = jits(ast.parse(source))[CONSUMER]
-        body = "\n".join(source.splitlines()[fn.body[0].lineno - 1:fn.end_lineno])
-        header = """import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
-import VeriTile.Dist.Frontend.TritonDist.Segments
-import VeriTile.Triton.DSL.CallSignature
-open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
-open scoped VeriTile.Dist.Frontend.TritonDist
-open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
-def signature : CallSignature where
-  pointers := [("a_ptr", .fp16), ("b_ptr", .fp16), ("c_ptr", .fp16), ("ready_ptr", .i64), ("comm_buf_ptr", .i32)]
-  scalars := [("M", .integer), ("N", .integer), ("K", .integer)]
-  constexpr := ["rank", "num_ranks", "BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "NUM_SMS", "ready_value", "local_world_size", "EPILOGUE_SUBTILE"]
-def probe (a_ptr b_ptr c_ptr ready_ptr comm_buf_ptr : RegionName)
-    (M N K rank num_ranks BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS ready_value local_world_size : Nat)
-    (EPILOGUE_SUBTILE : Bool) : Body := with_triton_signature signature in triton {
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            trial = Path(tmp) / "Whole.lean"
-            trial.write_text(header + textwrap.indent(textwrap.dedent(body), "  ") + "\n}\n")
-            run = subprocess.run(["lake", "env", "lean", str(trial)], text=True, capture_output=True)
-        if run.returncode == 0:
-            print(f"{path.name}: full K17 body now elaborates")
-        else:
-            diagnostic = run.stdout + run.stderr
-            expected = "TritonDist: program-index arithmetic requires a known nonnegative int32 offset"
-            assert expected in diagnostic, diagnostic
-            print(f"{path.name}: full shape-indexed K17 source currently rejects: {expected}")
+    """Elaborate both importable bodies at the actual host epilogue and checked budget."""
+    subprocess.run(["lake", "env", "lean", str(HERE / "K17.lean")], check=True)
+    print("T07: originalConsumer and repairedConsumer both elaborate")
 
 
 if __name__ == "__main__":
