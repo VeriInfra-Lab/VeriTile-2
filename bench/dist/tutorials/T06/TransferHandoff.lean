@@ -315,8 +315,7 @@ theorem threeNodeSource :
     (k12 1 6 2 0 1).completion = (k12 1 6 2 1 1).completion := by
   exact ⟨by rfl',by rfl',rfl,rfl,rfl⟩
 
-private def host (rank : Nat) : Agent := .cta ⟨rank,[1]⟩
-private def barrier (rank : Nat) : Shmem.Barrier := ⟨host rank,⟨0,1⟩,4⟩
+private def barrier (rank : Nat) : Shmem.Barrier := ⟨.rank rank,⟨0,1⟩,4⟩
 
 /-- At host rank 1 a direct call to the SHMEM barrier's same-issuer
 predicate can be satisfied without accounting for its distinct kernel CTA.
@@ -327,7 +326,7 @@ theorem bareWorldBarrier :
       .wait (.rendezvous 1) .ge 4 (.shmem .acquire)] := by
   refine ⟨?_,rfl⟩
   intro op mem
-  simp [barrier,host,writer] at mem
+  simp [barrier,writer] at mem
 
 /-- Different source agents on one PE. The host operation has really completed.
 The D2 premise for this barrier can hold although the CTA's put has not completed. -/

@@ -78,8 +78,10 @@ private def firstToken (s : DistState) : Outstanding :=
 private def secondToken (s : DistState) : Outstanding :=
   ⟨writer,k12 1 6 2 1 1,3,some [s.cell ⟨.global 1,"rs_per_node",2⟩]⟩
 
-/-- Delivering just PE 5's transfer satisfies a wait for one delivery while
-PE 3's older transfer is still outstanding and its payload is unchanged. -/
+/-- Delivering just PE 5's transfer would enable a wait for one delivery while
+PE 3's older transfer is still outstanding and its payload is unchanged. The
+reader has no program in this launch; the final Fire is a predicate on the
+reachable machine, not a scheduled reader step. -/
 theorem oneCountIsNotCoverage (w : CellWrites) (s : DistState) :
     ∃ f, Run (launch w) ((launch w).initial s) [.agent writer,.agent writer,.agent writer,
       .agent writer,.delivery 3] f ∧ f.pending = [firstToken s] ∧

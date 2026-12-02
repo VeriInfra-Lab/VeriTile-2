@@ -45,45 +45,52 @@ At rank 3, row 0 in a four-rank, two-node world, the complete
 [K12 quotation](Kernels.lean) with one BF16 element per chunk issues a
 blocking put from rank 1’s `rs_per_node[1]` to rank 3’s `p2p[0]`.
 [TransferHandoff.lean](TransferHandoff.lean) checks this emission through
-the public cursor, including the two-byte range. Its signed-device client
-takes seven actual scheduling steps. Delivery of the snapshot, a counted
-acquire and the final reader yield an HB edge at that physical address.
-The reader takes rank 3’s other partial from `p2p[1]` and writes
-`output[0]`. The state is complete. Given the two already-computed
-per-node sums, the output equals the signed S7 four-rank reduction in its
-specified two-level order. Removing the acquire admits a four-step run
-with a data race between the delivered store and that same read. The
-typed two-cell calculation covers one output coordinate in the real-valued
-model. S7 over all schedules, the complete K13/K14 source loops and BF16
-rounding remain open.
+the public cursor, including the two-byte range. After that cut, the
+client supplies a counted wait for one delivery and a two-cell reduction
+tile by hand. The source operations at these points are the world barrier
+on line 398 and K13/K14 on line 405. Seven scheduler steps in this
+residual launch deliver the snapshot, fire the wait and read both partials.
+HB orders the delivery before the read at the shared address. Given the
+already-computed partials, the complete state contains the signed S7
+value at rank 3's output row 0. With partials 3 and 7 the client reads
+back 10. Removing the handwritten wait admits a four-step race in this
+launch. Removing the synchronization from the same T06 transcription,
+as required by #721 step 4(b), remains open.
 
-[K11Offset.lean](K11Offset.lean) applies the native K11 lowering at PEs 2
-and 3. A source-derived release from PE 2 lane 1 and acquire/reset by PE
-3 lane 0 access PE 3’s physical `flag[0]`. The 128-lane CTA phase
-includes lane 127. On the same zero-initialized word, both residual runs
-reach completion. The final word is zero with the matching acquire/reset
-and one after deleting that group. The T05 word-round HB lemma applies at
-these physical coordinates. This client tests the native path; the
-non-atomic K15/K16 path is outside this result.
+[K11Offset.lean](K11Offset.lean) interprets the native K11 source under
+the same premises as T05. A3 (`spin_wait_one_blocking_event`) abstracts the
+spin loop to a single blocking wait. A8 (`p2p_native_atomic_supported`)
+requires native system-scope peer atomics on the platform. Lean's residual
+execution takes lowered groups as input, so its trust query does not list
+these source premises. The matching groups are PE 2 lane 1's release and
+PE 3 lane 0's acquire/reset on PE 3's physical `flag[0]`. Lane 127 projects
+to the full CTA phase groups. Only the matching lanes execute in the
+residual launch; the phase waits have no execution here. Both K11 variants
+finish from the same initial zero. Keeping the group clears the flag to
+zero; deleting the entire group leaves one because the deleted reset
+would have written zero. Step 4(a), isolating the effect of deleting the
+acquire, remains open. `actual_round_orders` would derive a direct HB edge
+given a `WordRound` on this history. Neither run constructs that premise
+for `word 1 0`; no K11 HB edge is established on those runs. K15/K16's
+non-atomic fallback is outside this client.
 
 [CompletionIdentity.lean](CompletionIdentity.lean) gives the outstanding
-source-to-launch obligation at the world barrier on line 398. In a
-three-node case one K12 CTA submits two distinct transfers. Five real
-scheduler steps can deliver the second to PE 5 while the first remains
-pending and the original PE 3 payload is unchanged. A wait for one
-completion by this issuer is already enabled. There is a second
-distinction: the existing SHMEM return predicate can hold for a completed
-host-issued operation even with a pending operation issued by a CTA on
-the same PE. The two ordinary team-rendezvous events represent arrival
-and return. The existing B3(b) stream join orders the submitted prefix
-but supplies no remote delivery coverage by itself.
+source-to-launch obligation at line 398. In a three-node case one K12 CTA
+submits two distinct transfers. Five scheduler steps deliver the second
+to PE 5 while the first remains pending and the original PE 3 payload is
+unchanged. A one-delivery wait would be enabled in that state. The
+counterexample has no reader program and schedules no wait. Both host
+barrier clients use `Agent.rank`. The SHMEM return predicate can hold for
+a completed host-issued operation even with a pending operation issued by
+a CTA on the same PE. The two ordinary team-rendezvous events represent
+arrival and return. The existing B3(b) stream join orders the submitted
+prefix but supplies no remote delivery coverage by itself.
 
 The remaining whole-launch proof must associate **each covered K12
 submission** in the earlier joined stream with its actual destination
 delivery before the reader on line 405. That proof also needs the K11 and
 K13/K14 source-to-launch links, matching collective participation, and
-all-schedule soundness, race freedom, fault freedom and completion.
-The source D2 destination-owner guarantee and its topology conditions are
-unchanged. This component introduces no new trust assumption. The checks
-can be rerun with `lake build bench.dist.tutorials.T06.TransferHandoff
-bench.dist.tutorials.T06.CompletionIdentity bench.dist.tutorials.T06.K11Offset`.
+all-schedule soundness, race freedom, fault freedom, completion and S7.
+BF16 refinement remains open. D2's destination-owner guarantee retains
+its topology conditions. The public client and its prerequisites build
+with `lake build tests.lean.dist.Tutorial06Handoff`.
