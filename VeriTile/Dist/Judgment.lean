@@ -26,6 +26,12 @@ race-free schedule and does not exclude deadlock on other schedules. -/
 def Completes (l : Launch P) (s : DistState) : Prop :=
   ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ ¬ DataRace l final.history
 
+/-- UNSIGNED. Signed with #50. Each reachable finite prefix admits a finite
+continuation to completion, including the empty prefix. -/
+def CanCompleteFromEveryPrefix (l : Launch P) (s : DistState) : Prop :=
+  ∀ sched f, Run l (l.initial s) sched f →
+    ∃ rest g, Run l f rest g ∧ Complete g
+
 /-- A multi-event group is exactly one CAS observation and write to the
 same word by the same actor. Singleton emissions are ordinary source cuts. -/
 def CASGroup (h : Emission) (tail : List Emission) : Prop :=
