@@ -20,6 +20,13 @@ ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT))
 from scripts.interp import tensorfile
 
+SECONDARY_TASKS = {
+    "fifth_order_sph_harmonics_bwd": "fifth_order_sph_harmonics",
+    "geglu_tanh_triton_bwd": "geglu_tanh_triton",
+    "swiglu_triton_bwd": "swiglu_triton",
+    "triton_mul2_inplace": "triton_mul2",
+}
+
 
 def parse_unsupported(path):
     """Extract backtick-quoted task names from the UNSUPPORTED.md table."""
@@ -61,37 +68,38 @@ def source_arguments(name, location):
     return path, runtime, constexpr
 
 
-def check_kernel(task_name, kernel, arguments, constexpr_map, registered_sources, expected_source_file):
-    if kernel["name"] != task_name:
-        raise ValueError(f"{task_name}: kernel.name must match spec filename, got {kernel['name']}")
+def check_kernel(spec_name, kernel, arguments, constexpr_map, registered_sources, expected_source_file):
+    if kernel["name"] != spec_name:
+        raise ValueError(f"{spec_name}: kernel.name must match spec filename, got {kernel['name']}")
     source = kernel["source"]
     if not isinstance(source, str):
-        raise ValueError(f"{task_name}: Family A1 specs must name a single kernel.source")
-    path, runtime, constexpr = source_arguments(task_name, source)
+        raise ValueError(f"{spec_name}: Family A1 specs must name a single kernel.source")
+    path, runtime, constexpr = source_arguments(spec_name, source)
     if expected_source_file is not None and str(path) != expected_source_file:
-        raise ValueError(f"{task_name}: kernel.source path {path} differs from ASSIGNMENT.tsv {expected_source_file}")
+        raise ValueError(f"{spec_name}: kernel.source path {path} differs from ASSIGNMENT.tsv {expected_source_file}")
     if runtime != [arg["parameter"] for arg in arguments]:
-        raise ValueError(f"{task_name}: runtime arguments must follow source order {runtime}")
+        raise ValueError(f"{spec_name}: runtime arguments must follow source order {runtime}")
     if set(constexpr) != set(constexpr_map.keys()):
-        raise ValueError(f"{task_name}: constexpr keys {sorted(constexpr_map)} differ from source {sorted(constexpr)}")
+        raise ValueError(f"{spec_name}: constexpr keys {sorted(constexpr_map)} differ from source {sorted(constexpr)}")
 
     lean_name = kernel["lean"]
-    registered = registered_sources.get(task_name)
+    registered = registered_sources.get(spec_name)
     if registered is None:
-        raise ValueError(f"{task_name}: no such Family A1 registration in veritile-run --family-sources")
+        raise ValueError(f"{spec_name}: no such Family A1 registration in veritile-run --family-sources")
     if lean_name != registered:
-        raise ValueError(f"{task_name}: kernel.lean must name registered mirror source "
+        raise ValueError(f"{spec_name}: kernel.lean must name registered mirror source "
                          f"{registered}, got {lean_name}")
     prefix = "VeriTile.Bench.Repairs."
     if not lean_name.startswith(prefix):
-        raise ValueError(f"{task_name}: invalid VeriTile.Bench.Repairs lean name: {lean_name}")
-    kernels_lean = ROOT / "bench" / "tritonbench_g" / task_name / "Kernels.lean"
+        raise ValueError(f"{spec_name}: invalid VeriTile.Bench.Repairs lean name: {lean_name}")
+    base_task = SECONDARY_TASKS.get(spec_name, spec_name)
+    kernels_lean = ROOT / "bench" / "tritonbench_g" / base_task / "Kernels.lean"
     if not kernels_lean.is_file():
-        raise ValueError(f"{task_name}: vendored Kernels.lean missing: {kernels_lean}")
+        raise ValueError(f"{spec_name}: vendored Kernels.lean missing: {kernels_lean}")
     decl_short = lean_name.rsplit(".", 1)[1]
     lean_text = kernels_lean.read_text(encoding="utf-8")
     if not re.search(rf"^\s*(?:noncomputable\s+)?def\s+{re.escape(decl_short)}\b", lean_text, re.MULTILINE):
-        raise ValueError(f"{task_name}: declaration {decl_short} not found in {kernels_lean}")
+        raise ValueError(f"{spec_name}: declaration {decl_short} not found in {kernels_lean}")
 
 
 def encode_cli_setting(task_name, key, value):
@@ -184,13 +192,17 @@ def main():
 
     if not args.spec:
         spec_names = {path.stem for path, _ in specs}
+        primary_specs = spec_names - set(SECONDARY_TASKS.keys())
+        missing_secondary = sorted(set(SECONDARY_TASKS.keys()) - spec_names)
+        if missing_secondary:
+            parser.exit(1, f"Missing secondary A1 specs: {', '.join(missing_secondary)}\n")
         unsup_set = set(unsupported)
         if len(unsup_set) != len(unsupported):
             parser.exit(1, "duplicate entries in UNSUPPORTED.md\n")
-        overlap = sorted(spec_names & unsup_set)
+        overlap = sorted(primary_specs & unsup_set)
         if overlap:
             parser.exit(1, f"tasks listed in both specs and UNSUPPORTED.md: {', '.join(overlap)}\n")
-        covered = spec_names | unsup_set
+        covered = primary_specs | unsup_set
         missing = sorted(set(assigned.keys()) - covered)
         extra = sorted(covered - set(assigned.keys()))
         if missing:
@@ -206,10 +218,11 @@ def main():
             parser.exit(1, f"unsupported tasks must not remain vendored: {', '.join(unwanted_vendored)}\n")
 
     for path, spec in specs:
-        task_name = path.stem
+        spec_name = path.stem
+        base_task = SECONDARY_TASKS.get(spec_name, spec_name)
         try:
-            check_kernel(task_name, spec["kernel"], spec["arguments"], spec["constexpr"],
-                         registered_sources, assigned.get(task_name))
+            check_kernel(spec_name, spec["kernel"], spec["arguments"], spec["constexpr"],
+                         registered_sources, assigned.get(base_task))
             for case in spec["input_classes"]:
                 with tempfile.TemporaryDirectory(prefix="veritile-a1-") as work:
                     run_case(spec, case, runner, Path(work))

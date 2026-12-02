@@ -29,7 +29,7 @@ class FPStructuralTests(unittest.TestCase):
         source = (ROOT / "bench/examples/FusedSiLU/FPEquiv.lean").read_text() + '''
 open Lean Elab Command in
 run_cmd do
-  if (← getEnv).contains `VeriTile.Bench.Examples.FusedSiLUCorrect.fusedIO then
+  if (← getEnv).contains `VeriTile.Bench.Examples.FusedSiLUCorrect.fused_silu_correct then
     throwError "FP proof imported its real correctness counterpart"
 '''
         result = self.lean(source)
@@ -66,7 +66,9 @@ example (B : Nat) :
         source = (ROOT / "bench/examples/FusedSwiglu/FPEquiv.lean").read_text() + '''
 open Lean Elab Command in
 run_cmd do
-  if (← getEnv).contains `VeriTile.Bench.Examples.FusedSwigluCorrect.fusedIO then
+  let env ← getEnv
+  if env.contains `VeriTile.Bench.Examples.FusedSwigluCorrect.fused_swiglu_correct ||
+      env.contains `VeriTile.Bench.Examples.FusedSwigluEquiv.swiglu_equiv then
     throwError "FP proof imported its real correctness counterpart"
 '''
         result = self.lean(source)
@@ -82,7 +84,7 @@ open VeriTile.Bench.Examples
 open scoped VeriTile.Spec
 example (n B : Nat) :
     (FusedSwigluFPEquiv.fusedIO n B).kernel =
-      FusedSwiglu.Kernels.swiglu_fused "X" "Y" "OUT" n B := rfl
+      FusedSwiglu.Kernels.swiglu_fused_kernel "X" "Y" "OUT" n B := rfl
 example (n B : Nat) :
     (FusedSwigluFPEquiv.unfusedIO n B).kernel =
       FusedSwiglu.Kernels.swiglu_unfused "X" "Y" "S" "OUT" n B := rfl
@@ -96,7 +98,7 @@ example (n B : Nat) :
         source = (ROOT / "bench/examples/RowWiseMax/FPEquiv.lean").read_text() + '''
 open Lean Elab Command in
 run_cmd do
-  if (← getEnv).contains `VeriTile.Bench.Examples.RowWiseMax.rowWiseMaxIO then
+  if (← getEnv).contains `VeriTile.Bench.Examples.RowWiseMax.rowWiseMax_correctness then
     throwError "FP proof imported its real correctness counterpart"
 '''
         result = self.lean(source)
