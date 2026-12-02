@@ -2,7 +2,7 @@ import bench.dist.tutorials.T01.Contract
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Bench.T01.Fixed
-open VeriTile.Triton VeriTile.Dist
+open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 
 /-- S6 full and empty phase bits represented by one monotone tutorial word.
 At zero both bits are the opposite of the first full bit. -/
@@ -23,15 +23,17 @@ theorem reuse_same_slot (i : Nat) :
   simp only [slot, generation, emptyWord, fullWord, slots]
   omega
 
-private def firstWait (rank offset value : Nat) : Event :=
-  .wait (.word ⟨.global rank, "signal", offset⟩) .eq value (.atomic .sys .acquire)
+/-- The source cuts issue a system-scope acquire wait on the physical signal word. -/
+def firstWait (reading : DL.WaitReading) (rank offset value : Nat) : Event :=
+  let cmp := match reading with | .eq => Cmp.eq | .ge => Cmp.ge
+  .wait (.word ⟨.global rank, "signal", offset⟩) cmp value (.atomic .sys .acquire)
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in
-theorem same_word_at_source :
-    firstEvent 2 0 0 = some (firstWait 1 0 0) ∧
-    firstEvent 2 1 16 = some (firstWait 1 0 1) := by
-  exact ⟨by rfl', by rfl'⟩
+theorem same_word_at_source (reading : DL.WaitReading) :
+    firstEvent reading 2 0 0 = some (firstWait reading 1 0 0) ∧
+    firstEvent reading 2 1 16 = some (firstWait reading 1 0 1) := by
+  cases reading <;> exact ⟨by rfl', by rfl'⟩
 
 /-- The pinned host fills a signed int64 allocation. Passing that storage cell
 straight to S4 cannot satisfy even a zero threshold. -/
@@ -55,8 +57,8 @@ theorem projected_zero_fires {P} (l : Launch P) (s : Machine) (p : Addr)
 #axiomsClean raw_signed_zero_cannot_fire
 #axiomsClean projected_zero_fires
 
-/-- The output item determines its unique producer and consumer loop iterations
-for the original fixed 16/4 CTA allocation, including the short final wave. -/
+/-- Quotient/remainder decomposition of an item index by the producer and
+consumer strides. The arithmetic proof applies independently of the loop bound. -/
 theorem item_owners (i : Fin inputItems) :
     (∃! pair : Fin producers × Nat, i.val = pair.1.val + pair.2 * producers) ∧
     (∃! pair : Fin consumers × Nat, i.val = pair.1.val + pair.2 * consumers) := by
@@ -137,10 +139,10 @@ theorem wrong_self_copy (before after : DistState)
 nonzero offsets. The producer's signal is remote on PE 0; the consumer's is local. -/
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in
-theorem source_wrap_waits :
-    firstEvent 3 2 15 = some (.wait (.word ⟨.global 0,"signal",15⟩) .eq 0 (.atomic .sys .acquire)) ∧
-    firstEvent 3 0 19 = some (.wait (.word ⟨.global 0,"signal",3⟩) .eq 1 (.atomic .sys .acquire)) := by
-  exact ⟨by rfl',by rfl'⟩
+theorem source_wrap_waits (reading : DL.WaitReading) :
+    firstEvent reading 3 2 15 = some (firstWait reading 0 15 0) ∧
+    firstEvent reading 3 0 19 = some (firstWait reading 0 3 1) := by
+  cases reading <;> exact ⟨by rfl', by rfl'⟩
 
 private noncomputable def splitValues : DistState :=
   { (DistState.single default) with numRanks := 2, cell := fun p =>
@@ -158,6 +160,35 @@ theorem unchanged_rank_fails : ¬ OutputMatches 2 splitValues splitValues := by
   have impossible : (11 : ℝ) = 29 := Option.some.inj (Option.some.inj eqn)
   norm_num at impossible
 
+/-- At destination PE 0 the golden takes PE 2, so rotating the other way
+and reading PE 1 is observable when the two inputs have distinct values. -/
+theorem opposite_rotation_fails (before after : DistState)
+    (distinctInputs : before.cell ⟨.global 2,"input",259199⟩ ≠
+      before.cell ⟨.global 1,"input",259199⟩)
+    (reversed : after.cell ⟨.global 0,"output",259199⟩ =
+      before.cell ⟨.global 1,"input",259199⟩) : ¬ OutputMatches 3 before after := by
+  intro h
+  have forward := h ⟨0, by decide⟩ ⟨2024, by decide⟩ ⟨127, by decide⟩
+  exact distinctInputs (forward.symm.trans reversed)
+
+private noncomputable def threeValues : DistState :=
+  { splitValues with numRanks := 3, cell := fun p =>
+      match p.space with
+      | .global 2 => .of .fp32 (some (29 : ℝ))
+      | _ => .of .fp32 (some (11 : ℝ)) }
+
+/-- PE 0 reads eleven from PE 1 under reverse rotation. The golden reads
+twenty-nine from PE 2 at the same final scalar. -/
+theorem wrong_three_rank_rotation : ¬ OutputMatches 3 threeValues threeValues := by
+  apply opposite_rotation_fails _ _ _ rfl
+  intro cells
+  have values := congrArg (fun x : MemCell => x.readAs .fp32) cells
+  change (some (some (29 : ℝ)) : Option (WithBot ℝ)) = some (some (11 : ℝ)) at values
+  have impossible : (29 : ℝ) = 11 := Option.some.inj (Option.some.inj values)
+  norm_num at impossible
+
+#axiomsClean opposite_rotation_fails
+#axiomsClean wrong_three_rank_rotation
 #axiomsClean source_wrap_waits
 #axiomsClean unchanged_rank_fails
 #axiomsClean item_owners

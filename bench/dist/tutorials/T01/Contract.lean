@@ -17,11 +17,11 @@ def generation (i : Nat) := i / slots
 def emptyWord (i : Nat) := 2 * generation i
 def fullWord (i : Nat) := emptyWord i + 1
 
-def launchArgs (ranks rank pid : Nat) : LaunchArgs where
+def launchArgs (reading : DL.WaitReading) (ranks rank pid : Nat) : LaunchArgs where
   agent := .cta ⟨rank, [pid]⟩
   numRanks := ranks
   symmetric := fun region => region = "signal" || region = "queue"
-  waitReading := .eq
+  waitReading := reading
   order := fun _ _ => Equiv.refl _
   wholeCta := Bool.true
 
@@ -32,8 +32,8 @@ def entryState (pid : Nat) : BlockState :=
   { (default : BlockState) with pids := fun _ => pid }.setReg
     "num_inputs" .int [] ⟨fun _ => Int.ofNat inputItems⟩
 
-noncomputable def firstEvent (ranks rank pid : Nat) : Option Event := do
-  let cut ← (body ranks rank).start.prepare (launchArgs ranks rank pid) (entryState pid)
+noncomputable def firstEvent (reading : DL.WaitReading) (ranks rank pid : Nat) : Option Event := do
+  let cut ← (body ranks rank).start.prepare (launchArgs reading ranks rank pid) (entryState pid)
   return (← cut.next).1.head.event
 
 /-- The previous rank is the source of the physical output on this rank, as in
