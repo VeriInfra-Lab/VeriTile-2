@@ -352,6 +352,18 @@ example (C : Nat) : Body := triton {
     r = dl.rank()
   }
 
+-- A write in a nested branch drops the bound after that branch.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else {
+      if p == 0 { C = 8 }
+      t = p - C
+    }
+    r = dl.rank()
+  }
+
 -- A loop that increments the bound drops it in every iteration.
 /-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
 #guard_msgs in
