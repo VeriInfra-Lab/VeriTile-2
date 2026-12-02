@@ -107,8 +107,10 @@ private def tokenOrder (order : Fin n → Fin t → ReduceOrder (Fin n)) (s : Fi
 private theorem tokenOrder_self (order : Fin n → Fin t → ReduceOrder (Fin n)) (s : Fin n) (tok : Fin t) :
     tokenOrder order s tok s tok = order s tok := by simp [tokenOrder]
 
-/-- The selected token returns its value scaled by the sum of its route weights.
-Only its own reduction tree must cover its destinations exactly once. -/
+/-- UNSIGNED. Owner: S7.5. The selected token returns its value scaled by the sum of its route weights.
+Its tree's `CoversOn` premise excludes double counting by requiring every destination exactly once.
+The signed `moeCombine_of_moeDispatch` checks membership and permits repeated leaves: each
+occurrence contributes again, as `dup_leaf_double_counts` in `tests/lean/dist/MoEToken.lean` shows. -/
 theorem moeCombine_token_scaled (R : MoERouting n t)
     (rows : MoERows n t) (order : Fin n → Fin t → ReduceOrder (Fin n))
     (tokens : RankTensor n (Fin t × ι)) (recv results : RankTensor n (Nat × ι))
@@ -136,7 +138,7 @@ theorem moeCombine_token_scaled (R : MoERouting n t)
   dsimp only
   rw [tokenOrder_self, ReduceOrder.eval_eq_sum_of_coversOn _ cover, Finset.sum_mul]
 
-/-- An unrouted token has an empty weight sum. -/
+/-- UNSIGNED. Owner: S7.5. An unrouted token has an empty weight sum. -/
 theorem moeCombine_token_unrouted (R : MoERouting n t)
     (rows : MoERows n t) (order : Fin n → Fin t → ReduceOrder (Fin n))
     (tokens : RankTensor n (Fin t × ι)) (recv results : RankTensor n (Nat × ι))
@@ -151,7 +153,7 @@ theorem moeCombine_token_unrouted (R : MoERouting n t)
     cover j, unrouted]
   simp
 
-/-- Normalized weights on the selected token recover its input value. -/
+/-- UNSIGNED. Owner: S7.5. Normalized weights on the selected token recover its input value. -/
 theorem moeCombine_token_identity (R : MoERouting n t)
     (rows : MoERows n t) (order : Fin n → Fin t → ReduceOrder (Fin n))
     (tokens : RankTensor n (Fin t × ι)) (recv results : RankTensor n (Nat × ι))
