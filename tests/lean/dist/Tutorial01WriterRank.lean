@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T01.Proofs.FirstHandoff
+import bench.dist.tutorials.T01.Proofs.ConsumerHandoff
 import tests.lean.dist.StepCommAbstractWriter
 import tests.lean.dist.Tutorial01
 
@@ -49,6 +49,12 @@ theorem physical_writer_retains_geometry :
     f.numRanks = 2 ∧ f.cell peerSignal = .of .nat 1 := by
   exact ⟨by rfl',VeriTile.Tests.Tutorial01.putCellWrites.read_same _ _ _⟩
 
+/-- The same physical writer steps the initialized two-rank source launch
+through the producer's publication and the consumer's successful acquire. -/
+theorem host_writer_acquires : ConsumerHandoff.FirstAcquire VeriTile.Tests.Tutorial01.putCellWrites :=
+  ConsumerHandoff.physical_acquire _ rfl
+
+#axiomsClean host_writer_acquires
 #axiomsClean physical_writer_retains_geometry
 #axiomsClean prior_writer_rejects_t01_consumer
 end VeriTile.Bench.T01.Fixed.WriterRankBoundary
