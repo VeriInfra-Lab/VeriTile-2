@@ -1,4 +1,5 @@
 import bench.dist.tutorials.T05.Proofs.SourceWords
+import bench.dist.tutorials.T05.Proofs.Lanes
 import tests.lean.dist.Tutorial05NoStreamWait
 
 namespace VeriTile.Bench.T05.BF16
@@ -13,7 +14,7 @@ def WordOutput {n rows cols : Nat} (word : Fin n → Fin (n*rows) × Fin cols �
     (((addWords ((senders r).map (fun src => word src (finProdFinEquiv (r,u.1),u.2)))).toRat?).map
       (fun (v : Rat) => finiteCell (v : ℝ))) = some (s.cell (outputSlot r u.1 u.2))
 
-/-- Every complete execution of the source-interpreted two-stream/CAS pilot
+/-- Every complete execution of the source-interpreted rank-local stream/CAS pilot
 launch returns the decoded BF16 words of the source reduction. At least one
 complete execution exists. Inputs must decode, every source prefix must be
 representable, and each rank needs an active lane. The gate from the real CUDA
@@ -68,7 +69,7 @@ open VeriTile.Tests.E2ReadsFromDetermined
 
 /-- Removing only K10's stream wait lets the rank-zero CTA finish its physical
 output store from stale zero slots before any peer copy. That output is zero;
-the same launch with both streams ordered returns three quarters at this cell. -/
+the same launch with its stream handoff intact returns three quarters at this cell. -/
 theorem accumulatorReadEarly :
     let altered := NoStreamWait.withoutTileWait 2 128 1 1 putCellWrites
     let init := altered.initial TwoRank128.initial
