@@ -7,11 +7,13 @@ namespace VeriTile.Bench.T01.Fixed
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 namespace Execution
 /-- Host FP32 data and natural signal counts projected from zeroed int64
-storage, at the pinned two-rank, twenty-CTA launch geometry. -/
+storage. The queue uses the pinned host’s minus-one fill and the empty_like
+output uses one admissible initial value. -/
 noncomputable def typedFixture : DistState :=
   { DistState.single { entryState 0 with numPids := fun ax => if ax = 0 then 20 else 1 } with numRanks := 2, cell := fun p =>
       match p.region.name, p.space with
       | "signal", _ => .of .nat 0
+      | "queue", _ => .of .fp32 (some (-1 : ℝ))
       | "input", .global 0 => .of .fp32 (some (11 : ℝ))
       | "input", _ => .of .fp32 (some (29 : ℝ))
       | _, _ => .of .fp32 (some (0 : ℝ)) }
