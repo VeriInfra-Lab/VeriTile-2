@@ -1,0 +1,16 @@
+{
+  "batch_id": "signal-pointer-compile-001",
+  "env_mismatch": [],
+  "finished": "2026-12-02T17:11:35Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "cc6e3e3a3876b3495a95222303e1642ecaa91c0f",
+  "started": "2026-12-02T17:10:59Z",
+  "tests": {
+    "t03/int32": "ok",
+    "t03/int64": "ok",
+    "t07/int32": "ok",
+    "t07/int64": "ok"
+  }
+}
