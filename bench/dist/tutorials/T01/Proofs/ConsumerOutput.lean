@@ -1,5 +1,4 @@
 import bench.dist.tutorials.T01.Proofs.ConsumerHandoff
-import VeriTile.Staging.Dist.ProtocolSpec
 /-! Actual fixed T01 consumer payload after its first released word under EQ.
 The host fixture launches two ranks and twenty CTAs on each rank. Twelve
 producer choices publish the first tile and its word. In three consumer
@@ -17,7 +16,12 @@ set_option maxRecDepth 75000
 set_option maxHeartbeats 1500000
 
 /-- The implemented physical single-cell writer preserves rank geometry. -/
-abbrev physicalWriter := Protocol.Examples.writes
+def physicalWriter : CellWrites where
+  put := DistState.putCell
+  read_same := DistState.cell_putCell
+  read_other s _ _ v h := s.cell_putCell_ne h v
+  local_frame _ _ _ a := by cases a <;> rfl
+  commute s _ _ u v h := s.putCell_commute h u v
 private abbrev args := launchArgs .eq 2 1 16
 private noncomputable def cursor := (emitted .eq).2.resume (emitted .eq).1 [some (.of .nat 1)]
 private noncomputable def entryCut := (((body 2 1).start).prepare args ((afterRelease physicalWriter).mem.view consumer0)).get (by rfl')
