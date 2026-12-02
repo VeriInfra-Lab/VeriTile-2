@@ -125,6 +125,8 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T01.Kernels"
              "lake build bench.dist.tutorials.T01.Proofs.Signal"
              "lake build bench.dist.tutorials.T01.Proofs.Progress"
+             "lake build bench.dist.tutorials.T01.Proofs.Output"
+             "lake build bench.dist.tutorials.T01.Proofs.Execution"
              "lake build bench.dist.tutorials.T01.Proofs.AppendixScope"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
