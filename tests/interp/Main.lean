@@ -5,6 +5,7 @@ import VeriTile.Interp.Reflect
 import VeriTile.Interp.Run.Main
 import VeriTile.Interp.Run.GridOrder
 import tests.interp.HyperConnections
+import tests.interp.FamilyA1
 import tests.interp.FamilyA2
 import bench.examples.FlatVectorAdd.Kernels
 import bench.examples.FloatDTypeAdd.Kernels
@@ -181,11 +182,12 @@ private def basicExamples : List (String × ExampleBinding KernelEntry) := [
   ("FloatDTypeAdd", bind_example% floatAddProgram => floatDTypeAdd)]
 
 private def exampleCliWithFiles (files : List (String × ExampleBinding FileEntry))
-    (args : List String) : IO UInt32 := do
+    (args : List String) (families : List (String × ExampleBinding FileEntry) := []) : IO UInt32 := do
   let runners {α : Type} (entries : List (String × ExampleBinding α)) : List (String × α) :=
     entries.map fun (key, entry) => (key, entry.entry)
+  let allFiles := files ++ families
   if args == ["--example-sources"] then
-    match validateFileRegistry (runners files) with
+    match validateFileRegistry (runners allFiles) with
     | .error message =>
       IO.eprintln message
       return 1
@@ -194,11 +196,22 @@ private def exampleCliWithFiles (files : List (String × ExampleBinding FileEntr
       entries.map fun (key, entry) => (key, Lean.Json.str entry.source)
     IO.println (Lean.Json.mkObj (sources basicExamples ++ sources files)).compress
     return 0
-  runCli (runners basicExamples) [("fp32-basic", runFP32)] args (runners files)
+  if args == ["--family-sources"] then
+    match validateFileRegistry (runners allFiles) with
+    | .error message =>
+      IO.eprintln message
+      return 1
+    | .ok () => pure ()
+    let sources {α : Type} (entries : List (String × ExampleBinding α)) : List (String × Lean.Json) :=
+      entries.map fun (key, entry) => (key, Lean.Json.str entry.source)
+    IO.println (Lean.Json.mkObj (sources families)).compress
+    return 0
+  runCli (runners basicExamples) [("fp32-basic", runFP32)] args (runners allFiles)
 
 def exampleCli (args : List String) : IO UInt32 :=
   let a2 := FamilyA2.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
-  exampleCliWithFiles (Examples.tensorExamples ++ Examples.hyperExamples ++ a2) args
+  exampleCliWithFiles (Examples.tensorExamples ++ Examples.hyperExamples) args
+    (Examples.FamilyA1.familyA1 ++ a2)
 
 -- Pin both actual CLI startup paths with a registry that must never execute.
 private def invalidFileBinding : ExampleBinding FileEntry where
