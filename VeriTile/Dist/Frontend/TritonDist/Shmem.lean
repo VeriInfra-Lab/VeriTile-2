@@ -102,7 +102,9 @@ private def delivered (issuer : Agent) : Bump :=
 
 private def lowerCopy (ctx : Context) (kind : CopyKind) (dst src bytes pe : Syntax) :
     Option TransferPlan := do
-  let usesWarp := match kind with | .signalWarp .. => Bool.true | _ => Bool.false
+  let usesWarp := match kind with
+    | .get _ | .put _ | .signalBlock .. => Bool.false
+    | .signalWarp .. => Bool.true
   guard ((if usesWarp then isWarp ctx.issuer else isBlock ctx.issuer) &&
     ctx.collectiveReady (.copy kind dst src bytes pe))
   let pe ← ctx.evalNat pe
