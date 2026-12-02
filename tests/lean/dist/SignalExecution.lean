@@ -49,4 +49,28 @@ example (s : DistState) :
       .error "signal execution: mode and registered reading disagree" := by
   constructor <;> rfl
 
+-- Both source cells carry the same counting payload. Only the declared
+-- source width changes between the two deliveries.
+private def differentSource : Layout := fun p => if p = peer then some .int64 else some .int32
+
+example (s : DistState) :
+    let valid := s.putCell peer (.of .nat 7)
+    checkDelivery all32 valid (packet none) ack = .ok () ∧
+    checkDelivery differentSource valid (packet none) ack =
+      .error "signal execution: incompatible transfer to flag" := by
+  simp [checkDelivery, packet, ack, all32, differentSource, flag, peer, checkBump,
+    checkCell, Reading.readCount, Reading.limit, VeriTile.Triton.MemCell.readAs] <;>
+    constructor <;> rfl
+
+-- The existing destination value is valid in both calls. The second payload
+-- has an integer tag where the execution view requires a projected natural.
+example (s : DistState) :
+    let valid := put s 0
+    checkEmission all32 valid ⟨producer, .access .store flag .plain, .store (.of .nat 7)⟩ =
+      .ok () ∧
+    checkEmission all32 valid ⟨producer, .access .store flag .plain, .store (.of .int 7)⟩ =
+      .error "signal execution: expected a projected counting word" := by
+  simp [checkEmission, all32, put, checkCell, Reading.readCount, Reading.limit,
+    VeriTile.Triton.MemCell.readAs] <;> constructor <;> rfl
+
 end VeriTile.Tests.SignalExecution

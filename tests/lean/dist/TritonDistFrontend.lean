@@ -96,7 +96,7 @@ private def nestedShape (nodes : List Node) : Bool :=
   | [.code [.assign .nat [] "__triton_dist_control_0_stop" _],
      .loop "i" (.counted "__triton_dist_control_0_stop") [
        .code [.assign .bool [] "__triton_dist_control_0_0_0_condition" _],
-       .branch "__triton_dist_control_0_0_0_condition" [.site ⟨0, .shmem .fence, [], none, none, [], none, Bool.false⟩] _],
+       .branch "__triton_dist_control_0_0_0_condition" [.site ⟨0, .shmem .fence, [], none, none, [], none, Bool.false, []⟩] _],
      .code [.forLoop "j" 1 _]] => Bool.true
   | _ => Bool.false
 
@@ -200,6 +200,7 @@ private def spins (p : RegionName) : Body := triton {
 private def addr : Addr := ⟨.global 0, ⟨"test"⟩, 1⟩
 
 private def spinContext : LanguageExtra.Context Nat where
+  signalRegion := fun p => if p = addr then some .int32 else none
   agent := .cta ⟨0, [0]⟩
   symmetric := fun _ => Bool.true
   evalValue := fun _ _ => some 0
@@ -322,6 +323,9 @@ example : Body := triton {
 
 private def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
   { agent := a, numRanks := 2, symmetric := fun _ => Bool.true
+    signalRegion := fun p => if p.region = "nvflag" then some (.nvshmem Bool.true) else
+      if p.region = "signal" then some .int64 else
+      if p.region = "gpu_flag" || p.region = "flag" then some .int32 else none
     waitReading := reading, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
 -- Keep the two polling sites of `spins`; the CAS emits a group and uses the cursor.
@@ -536,10 +540,10 @@ set_option maxHeartbeats 100000 in
 theorem k6SignalActor :
     let args := launchArgs (.cta k11Cta)
     let lane := Agent.thread k11Cta 0 0
-    (projectFlat args 3 (k6SignalBranch "flag" 1).start default).map (List.filterMap Sum.getRight?) =
+    (projectFlat args 3 (k6SignalBranch "nvflag" 1).start default).map (List.filterMap Sum.getRight?) =
       some [⟨args.agent, .fence (.shmem .release), .noValue⟩,
-        ⟨lane, .bump ⟨.word ⟨.global 1, "flag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
-        ⟨lane, .wait (.word ⟨.global 0, "flag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
+        ⟨lane, .bump ⟨.word ⟨.global 1, "nvflag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
+        ⟨lane, .wait (.word ⟨.global 0, "nvflag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
   rfl'
 
 #print axioms k11TwoThreads
@@ -625,7 +629,7 @@ theorem twoFenceSteps :
     let pc := twoFences.start
     let flat := [.inr (fenceEmission (.shmem .release)), .inr (fenceEmission .plain)]
     ∃ observed trace, (agentProgram cfg).Steps pc (observed.map Prod.snd) ∧
-      (AgentProgram.ofBody cfg.agent).Steps flat trace ∧ List.Forall₂ AgreesAt observed trace ∧
+      (AgentProgram.ofBody cfg.agent .executingAgent).Steps flat trace ∧ List.Forall₂ AgreesAt observed trace ∧
       (observed.map Prod.snd).filterMap Sum.getRight? = [.fence (.shmem .release), .fence .plain] := by
   dsimp only
   let pc₀ := twoFences.start

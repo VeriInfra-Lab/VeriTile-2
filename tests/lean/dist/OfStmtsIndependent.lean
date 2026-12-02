@@ -44,7 +44,7 @@ def cellWrites : CellWrites where
 
 /-- The launch in which CTAs `c0` and `c1` run the flat body `code`. -/
 noncomputable def launch (code : List Stmt) : Launch (List (Stmt ⊕ Emission)) where
-  program a := AgentProgram.ofBody a
+  program a := AgentProgram.ofBody a .executingAgent
   start a := if a = .cta c0 ∨ a = .cta c1 then some (code.map Sum.inl) else none
   symm _ := false
   reach := .global
@@ -68,7 +68,7 @@ theorem segment_start (code : List Stmt) (a : Agent) :
     ((launch code).program a).segment (code.map Sum.inl) = Segment.ofStmts a code := by
   have h : ∀ l : List Stmt, List.takeWhile (Sum.isLeft ∘ (Sum.inl : Stmt → Stmt ⊕ Emission)) l = l := by
     intro l; induction l <;> simp_all [List.takeWhile]
-  simp [launch, AgentProgram.ofBody, List.takeWhile_map, List.filterMap_map, h]
+  simp [launch, AgentProgram.ofBody, BodySpelling.statements, List.takeWhile_map, List.filterMap_map, h]
 
 /-- The footprints of a one-store segment of CTA `c` of rank 0 in `σ₀`, whose
 offset reads no cell and evaluates to `k` of the block state. -/

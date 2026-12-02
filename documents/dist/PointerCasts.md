@@ -216,7 +216,7 @@ The four AR operation rows above give the memory context for these source select
 
 ### Five common_ops roots
 
-The root IDs in the following table trace calls within `common_ops.py` across both possible `use_cooperative` branches. CO:73 and CO:122 count as scalar keyword casts. CO:113 adds to the cast-derived workspace pointer. The last five rows add to the original launch pointer; they show the address supplied to a later call and are counted separately from the six cast selectors. For root 35 the pinned test allocates int32 flags and selects the cooperative branch. In the two-rank example the last five offsets, in cells, are 1, 0, 4, 2 and 4. CO:196 belongs to a different entry and these five roots do not reach it. [Pinned helpers](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L61-L224) · [Pinned caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_common_ops.py#L86-L90) · [Typed public probes](../../tests/lean/dist/MulticastWordView.lean)
+The root IDs in the following table trace calls within `common_ops.py` across both possible `use_cooperative` branches. The Common roots column lists only those five entries. Root 22 also calls `barrier_on_this_grid` at AR:556 and AR:596, so the full-graph fixture includes 22 on all six strict CO selectors and its root total includes them. CO:73 and CO:122 count as scalar keyword casts. CO:113 adds to the cast-derived workspace pointer. The last five rows add to the original launch pointer; they show the address supplied to a later call and are counted separately from the six cast selectors. For root 35 the pinned test allocates int32 flags and selects the cooperative branch. In the two-rank example the last five offsets, in cells, are 1, 0, 4, 2 and 4. CO:196 belongs to a different entry and these five roots do not reach it. [Pinned helpers](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L61-L224) · [Pinned caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_common_ops.py#L86-L90) · [Typed public probes](../../tests/lean/dist/MulticastWordView.lean)
 
 | Pin selector | Pinned expression (AST spelling) | Common roots | Launch view / displacement / disposition |
 | --- | --- | --- | --- |
@@ -232,9 +232,35 @@ The root IDs in the following table trace calls within `common_ops.py` across bo
 | CO uncast-offset:221 | `symm_flags + num_ranks` | 35 | Second flag phase, displacement 4 × num_ranks before the called helper applies its own index. |
 | CO uncast-offset:224 | `symm_flags + 2 * num_ranks` | 35 | Second grid barrier, displacement 4 × 2 × num_ranks. This repeats the earlier address at a separate source location. |
 
-The scalar store wrapper keeps its existing LE:700/702/703/711/713 source rows: its address cast and scalar/assembly operands are counted once. The public adapter clients reject an integer address with missing allocation provenance or incorrect alignment; they do not reconstruct the device envregs.
+### CUDA grid-barrier site dispositions
 
-Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper, root-22 allocation, dispatch and source operations, and compares every selector digest and root set against the pinned AST. The 57-site check below keeps its original scope. The coordinator recorded root 22 as source-only, assigned its payload relation to [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890), and released the remaining active roots for classification. The literal line-548 spelling remains uncompiled. A separate compile check is unnecessary for T04, which does not reach this root. [Decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7315864373)
+Each row records a source operation reached by the indicated common roots. These operations explain the six CO pointer selectors above without adding to the 84-selector inventory. The rule applies to the public `with_pointer_views` address adapter. Its load/store results carry a typed range. They do not implement CUDA ordering, return the old value of a read-modify-write, or read special registers.
+
+| Source site | Pinned operand or operation (AST spelling) | Common roots | Rule |
+| --- | --- | --- | --- |
+| CO rule:76 | `atomic_add(ptr.to(tl.pointer_type(tl.uint32)), nb, scope='gpu', semantic='release')` | 27, 31, 35 | `gpu-release-rmw` |
+| CO rule:81 | `ld_acquire(ptr)` | 27, 31, 35 | `gpu-acquire-load` |
+| CO rule:83 | `ld_acquire(ptr, scope=tl.constexpr('gpu'))` | 27, 31, 35 | `gpu-acquire-load` |
+| CO rule:91 | `f'mov.u32 $0, %envreg{val};'` | 29, 30, 31, 35 | `cuda-envreg` |
+| CO rule:102 | `load_envreg(tl.constexpr(1))` | 29, 30, 31, 35 | `cuda-envreg` |
+| CO rule:103 | `load_envreg(tl.constexpr(2))` | 29, 30, 31, 35 | `cuda-envreg` |
+| CO rule:104 | `tl.cast(envreg1, tl.uint64) << 32 \| tl.cast(envreg2, tl.uint64)` | 29, 30, 31, 35 | `cuda-envreg` |
+| CO rule:105 | `tl.cast(grid_ws_abi_address, tl.pointer_type(tl.uint32), bitcast=True)` | 29, 30, 31, 35 | `raw-pointer-bitcast` |
+| CO rule:125 | `atomic_add(ptr.to(tl.pointer_type(tl.uint32)), nb, scope='gpu', semantic='release')` | 30, 31, 35 | `gpu-release-rmw` |
+| CO rule:130 | `ld_acquire(ptr)` | 30, 31, 35 | `gpu-acquire-load` |
+| CO rule:132 | `ld_acquire(ptr, scope=tl.constexpr('gpu'))` | 30, 31, 35 | `gpu-acquire-load` |
+| CO rule:177 | `st(remote_ptr, target_value, scope='sys', semantic='release')` | 35 | `sys-release-store` |
+| CO rule:178 | `ld(symm_flags + thread_idx, scope='sys', semantic='acquire')` | 35 | `sys-acquire-load` |
+
+* `raw-pointer-bitcast` — refuse the exact CO:105 pointer keyword form at parse time, including when a valid allocation is supplied. Omitting the keyword is a separate checked projection that requires unique aligned allocation provenance. It covers CO:113's four-byte displacement when the allocation has uint32 units.
+* `cuda-envreg` — source-only. The helper reads two 32-bit CUDA special registers; register 1 supplies bits 63–32 and register 2 supplies bits 31–0. That calculation supplies neither a launch allocation identity nor its extent, unit or alignment. The adapter requires these from the launch and cannot derive them from the registers.
+* `gpu-release-rmw` — refuse the full call in the address adapter. The software path casts its caller's pointer to uint32; the cooperative path uses the second workspace word. Both call the same GPU-scope release fetch-add and use its **old** value. A plain read/write omits the atomic update and its ordering. The separate distributed atomic front end can describe an update on an evaluated address and operand; the CUDA wrapper selects inline assembly at LE:787–798. [Distributed atomic client](../../tests/lean/dist/AtomicUpdateBoundary.lean)
+* `gpu-acquire-load` — source-only for the full spin. LE:683–684 defaults the first call's scope to GPU and forwards acquire to `ld`; the subsequent poll passes GPU explicitly. LE:607–614 selects the scoped assembly load. A typed address read cannot witness acquire or termination of the high-bit loop.
+* `sys-release-store` and `sys-acquire-load` — refuse the full operations in the address adapter. Root 35 gets the remote address for its rank slot at CO:176, publishes a **scalar** int32 flag with system release, then polls its local thread-indexed slot with system acquire. LE:734–744 and LE:607–614 implement the selected operations. These are ordinary scoped store/load operations; root 35 reaches the GPU fetch-add only through its grid barriers. [CUDA wrappers](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L583-L798)
+
+The cast inventory takes the union of possible launch branches, including root 31's two grid barriers. It prunes the vector overload only where the actual operand establishes the scalar path: CO:211 requires int32 flags and the caller supplies a scalar target. CO:177 therefore takes LE:697 onward, with LE:700/702/703/711/713 retained. LE:695–696's `st_vector` dispatch, its LE:661–662 conversions and the vector helper's LE:250 cast are excluded. [Scalar caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_common_ops.py#L86-L90)
+
+Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper, root-22 allocation, dispatch and source operations, and compares every selector digest and root set against the pinned AST. To run the eight source mutation controls against the same pin, use `TRITON_DIST_CHECKOUT="$TD" python3 -m unittest scripts.census.test_pointer_roots`. The 57-site check below keeps its original scope. The coordinator recorded root 22 as source-only, assigned its payload relation to [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890), and released the remaining active roots for classification. The literal line-548 spelling remains uncompiled. A separate compile check is unnecessary for T04, which does not reach this root. [Decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7315864373)
 
 
 ## Coverage and totals
@@ -264,7 +290,7 @@ The 14 current roots reach **84 distinct source selectors** on the pinned CUDA c
 
 | Source group | Strict sites | Accounting |
 | --- | ---: | --- |
-| Earlier tutorial, P2P-read and scalar/ABI tables | 57 | 44 step-1 sites plus 13 P2P read-kernel sites, all reached by at least one current root |
+| Earlier tutorial, P2P-read and scalar/ABI tables | 57 | 44 step-1 sites plus 13 P2P read-kernel sites. The scalar store excludes the vector-only LE:250 and LE:661–662 conversions. |
 | Root 56, P2P signalling put | 4 | Two casts and two derived additions in the [separate put inventory](P2PPutInventory.md) |
 | NV get wrapper | 4 | Four shared arguments, counted once for roots 55 and 57 |
 | Root 22, multicast allreduce | 11 | Two casts and nine cast-derived additions. The four memory-operation rows describe the same address path |
@@ -278,16 +304,16 @@ The 14 current roots reach **84 distinct source selectors** on the pinned CUDA c
 | Root 27 | 2 | Software grid barrier. The uint32 view and typed-read diagnostic are checked. The release atomic and acquire loads have an external implementation. |
 | Root 29 | 1 | The envreg provenance and exact keyword cast are source-only. The public adapter can check a supplied unique aligned address. |
 | Root 30 | 4 | Cooperative grid barrier. Includes the envreg cast and pointer increment; memory ordering and device provenance remain external. |
-| Root 31 | 6 | Calls the cooperative or software barrier according to the launch flag. Its count is the union of those source branches. |
+| Root 31 | 6 | Calls the cooperative or software barrier according to the launch flag. Its count is the union of those source branches. Both share the GPU release/add and acquire/load rules above; the cooperative branch also needs the CUDA envreg and pointer-bitcast rules. |
 | Root 35 | 11 | The scalar non-atomic flag protocol calls the grid helper. See the five associated original-pointer offsets and the scalar assembly boundary above. |
 | Root 55 | 7 | Non-fused BF16 get. Whole-cell ranges are accepted; split cells reject. Aligned launches fall under #296 and split-cell payloads under #596. |
 | Root 56 | 11 | Signalling BF16 put. The typed adapter checks aligned ranges and rejects split cells. The [root-56 byte completion relation](P2PPutInventory.md#completed-bf16-bytes-at-the-receiver) reconstructs BF16 payload bits after both bytes arrive. |
 | Root 57 | 14 | Non-fused whole-cell get and fused byte access. The fused BF16/byte case rejects and is assigned to #596, outside #296. |
 | Root 67 | 14 | T03 one-dimensional byte-copy kernel and its signalling wrappers. Covered under the existing per-launch alignment and allocation conditions. |
 | Root 68 | 15 | T03 two-dimensional byte-copy kernel and its signalling wrappers. The same physical allocation conditions apply. |
-| Root 70 | 22 | T04 dispatch and CUDA wrappers. The typed adapter covers the documented launch view preconditions; the FP8/BF16 payload interpretation is separate. |
-| Root 72 | 4 | T04 FP8 reference packing, subject to the typed allocation and displacement conditions in the original table. |
-| Root 73 | 4 | T04 reference unpacking, subject to the same typed allocation and displacement conditions. |
+| Root 70 | 22 | T04 dispatch and CUDA wrappers. The typed adapter covers the documented launch view preconditions; the FP8/BF16 payload interpretation is separate. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
+| Root 72 | 4 | T04 FP8 reference packing, subject to the typed allocation and displacement conditions in the original table. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
+| Root 73 | 4 | T04 reference unpacking, subject to the same typed allocation and displacement conditions. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
 
 All 14 active identities have a disposition here. The historical 18 retired roots remain listed by path and function, without classification. Historical root 80 and the recorded current-root BF16/byte cases retain [#596](https://github.com/VeriInfra-Lab/VeriTile-2/issues/596). The separate root-22 payload relation belongs to #890. Closing [#448](https://github.com/VeriInfra-Lab/VeriTile-2/issues/448) remains with the coordinator following central acceptance.
 
