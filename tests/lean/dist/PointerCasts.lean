@@ -1,5 +1,6 @@
 import VeriTile.Dist.Frontend.TritonExt.PointerCasts
 import VeriTile.Dist.State
+import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.Dist.PointerCasts
 open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonExt.PointerCasts
@@ -265,6 +266,16 @@ private def addNbi (args : Launch) := with_pointer_views args in triton {
   libshmem_device.putmem_signal_nbi_block(symm_ptr + 8, symm_ptr + 8, 8, symm_flag + 1,
     signal_value, libshmem_device.NVSHMEM_SIGNAL_ADD, peer)
 }
+
+/-- A valid peer transfer and int64 pointer still require a declared signal
+region for their completion write, for both blocking and nonblocking puts. -/
+theorem undeclaredSignalWrite :
+    setBlock {putArgs 1 .i64 .i64 7 with signalRegions := []} =
+      .error "signal write: undeclared signal region" ∧
+    setNbi {putArgs 1 .i64 .i64 7 with signalRegions := []} =
+      .error "signal write: undeclared signal region" := ⟨rfl,rfl⟩
+
+#axiomsClean undeclaredSignalWrite
 
 private def publishAndWait (entry : Launch → Except String (List Access)) (nbi : Bool)
     (declared stored : SourceDType) (operand target : Int) (old : MemCell) :
