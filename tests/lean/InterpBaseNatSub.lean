@@ -39,6 +39,25 @@ example (a b : Nat) (_unrelated : a ≤ b) : ComputeKernel :=
 #guard_msgs in
 example : ComputeKernel := checked_base_triton triton { x = $((2 : Nat)) - $((5 : Nat)) }
 
+section
+variable (a b c : Nat) (hab : b ≤ a) (hbc : c ≤ b)
+
+def sectionChecked : ComputeKernel := checked_base_triton triton {
+  x = $(a) - $(b)
+  y = $(b) - $(c)
+}
+end
+
+-- Both local proofs used by the elaborator survive section generalization.
+example (a b c : Nat) (hab : b ≤ a) (hbc : c ≤ b) :
+    (sectionChecked a b c hab hbc).toAlgKernel.body =
+      [.assign .nat [] "x" (.sub .nat .nil (.constNat a) (.constNat b)),
+       .assign .nat [] "y" (.sub .nat .nil (.constNat b) (.constNat c))] := rfl
+
+/-- error: Type mismatch -/
+#guard_msgs (error, substring := true) in
+example : ComputeKernel := sectionChecked 2 5 1
+
 def reversed (B : Nat) : ComputeKernel := reversedKernel "x" "y" 16 B
 reflect_kernel reversed
 example (B : Nat) : (reversed.mirror B).toReal = reversedKernel "x" "y" 16 B := reversed.toReal_mirror B

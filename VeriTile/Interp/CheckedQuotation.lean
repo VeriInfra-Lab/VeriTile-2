@@ -29,11 +29,14 @@ theorem scalarSub_exact (a b : Nat) (ordered : b ≤ a) (s : BlockState) :
   · change ((a - b : Nat) : Int) = _
     omega
 
+/-- Keep each scalar ordering proof in the elaborated declaration, including section variables. -/
+def checkedWith {p : Prop} (_ : p) (k : ComputeKernel) : ComputeKernel := k
+
 open Lean Meta Elab Term
 
 /-- Return true only when the complete subtree matches the proved active-lane rule.
 All other subtractions must have a known non-natural dtype. -/
-private def checkSub (node : Expr) : TermElabM Bool := do
+private def checkSub (node : Expr) (evidence : IO.Ref (Array Expr)) : TermElabM Bool := do
   unless node.isAppOfArity ``Op.sub 8 do return false
   let args := node.getAppArgs
   let dtype ← whnf args[0]!
@@ -51,7 +54,9 @@ private def checkSub (node : Expr) : TermElabM Bool := do
     let order ← mkAppM ``LE.le #[right.getAppArgs.back!, left.getAppArgs.back!]
     -- Require a kernel-checked proof in the actual caller's context.
     for decl in ← getLCtx do
-      if !decl.isImplementationDetail && (← isDefEq decl.type order) then return true
+      if !decl.isImplementationDetail && (← isDefEq decl.type order) then
+        evidence.modify (·.push decl.toExpr)
+        return true
   throwError "checked_base_triton: natural subtraction can truncate a negative result; use signed operands or an exact active-lane rule"
 
 private def carriesAst (type : Expr) : Bool :=
@@ -60,15 +65,15 @@ private def carriesAst (type : Expr) : Bool :=
 
 /-- Inspect the typed surface tree, including computations that have no algorithm projection.
 An opaque AST or unresolved control flow cannot hide an unchecked operand. -/
-private partial def check (e : Expr) : TermElabM Unit := do
+private partial def check (e : Expr) (evidence : IO.Ref (Array Expr)) : TermElabM Unit := do
   unless carriesAst (← whnf (← inferType e)) do return
   let node ← whnf e
   let some head := node.getAppFn.constName? |
     throwError "checked_base_triton: cannot inspect an open kernel or operand"
   unless (← getConstInfo head).isCtor do
     throwError "checked_base_triton: cannot inspect the kernel constructor {head}"
-  unless ← checkSub node do
-    for arg in node.getAppArgs do check arg
+  unless ← checkSub node evidence do
+    for arg in node.getAppArgs do check arg evidence
 
 /-- Elaborate a base quotation or an existing kernel through its original frontend, check the
 resulting typed AST, and return the original kernel definitionally unchanged. -/
@@ -76,7 +81,8 @@ elab "checked_base_triton " k:term : term => do
   let value ← elabTermEnsuringType k (mkConst ``ComputeKernel)
   synthesizeSyntheticMVarsNoPostponing
   let value ← instantiateMVars value
-  withRef k <| check value
-  return value
+  let evidence ← IO.mkRef #[]
+  withRef k <| check value evidence
+  (← evidence.get).foldlM (fun result proof => mkAppM ``checkedWith #[proof, result]) value
 
 end VeriTile.Interp.CheckedQuotation
