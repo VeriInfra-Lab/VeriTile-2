@@ -1,6 +1,6 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py (kernel_consumer_gemm_persistent); T07's attributed repaired version
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:81-212
 -- Licence: MIT
--- Changes: quote the two complete bodies using the persistent caller's false sub-tile flag.
+-- Changes: transcribed to Lean; quote both complete consumer variants with the two pinned host calls’ unsplit epilogue.
 import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 import VeriTile.Dist.Frontend.TritonExt.Range
 
