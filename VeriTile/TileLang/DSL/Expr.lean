@@ -2,8 +2,9 @@ import VeriTile.TileLang.DSL.Alloc
 import VeriTile.TileLang.DSL.Accepted
 
 /-! A3.4. Checked scalar operations use the same signed int32 carrier as the
-TileLang core lowerer. A source slice retains its backing allocation and row
-strides. Every element access checks the current view before touching S1 memory. -/
+TileLang core lowerer. Direct element accesses check physical buffer bounds.
+Range descriptors are available to region operations. Scalar statements reject
+vector-valued loads until their by-value representation is modeled. -/
 namespace VeriTile.TileLang
 open Lean VeriTile.Dist VeriTile.Triton
 
@@ -70,8 +71,6 @@ private def binary (op : Binary) (x y : Scalar) : Except String Scalar := do
     match op with
     | .eq => return .boolean (a == b)
     | .ne => return .boolean (a != b)
-    | .and => return .boolean (a && b)
-    | .or => return .boolean (a || b)
     | _ => throw "unsupported operator on booleans"
   | _, _ => throw "incompatible scalar operands"
 
@@ -104,7 +103,7 @@ private def lookupView (f : Frame) (n : Name) : Except String Region :=
   | _ => .error s!"unknown buffer {n}"
 
 private def read (f : Frame) (r : Region) : Except String Scalar := do
-  if !r.axes.isEmpty then return .region r
+  unless r.axes.isEmpty do throw "vector-valued slice load is unsupported"
   let cell := f.memory.cell r.base
   match r.dtype with
   | .int =>
@@ -126,6 +125,10 @@ def eval (f : Frame) : Value → Except String Scalar
     return v
   | .neg x => do return .integer (narrow (-(← integer (← eval f x))))
   | .not x => do return .boolean (!(← boolean (← eval f x)))
+  | .binary .and x y => do
+    if ← boolean (← eval f x) then return .boolean (← boolean (← eval f y)) else return .boolean false
+  | .binary .or x y => do
+    if ← boolean (← eval f x) then return .boolean true else return .boolean (← boolean (← eval f y))
   | .binary op x y => do binary op (← eval f x) (← eval f y)
   | .conditional yes cond no | .call `T.if_then_else [.pos cond, .pos yes, .pos no] => do
     if ← boolean (← eval f cond) then eval f yes else eval f no
@@ -151,9 +154,10 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
   match dst with
   | .variable id =>
     if id ∈ f.fixed then throw s!"assignment shadows buffer or launch binder {id}"
+    if let .region _ := v then throw "buffer binding is not a scalar assignment"
     if let some old := f.names.lookup id then
       match old, v with
-      | .integer _, .integer _ | .boolean _, .boolean _ | .region _, .region _ => pure ()
+      | .integer _, .integer _ | .boolean _, .boolean _ => pure ()
       | _, _ => throw "scalar assignment changes its dtype"
     return {f with names := (id,v) :: f.names}
   | .index id coords =>
@@ -189,6 +193,10 @@ private def dtypeOf : Value → Except String TileDType
   | .ident `T.bool => pure .bool
   | _ => throw "expected an int32 or bool tensor"
 
+private def globalTensor (rank : Nat) (decl : Name × Value × Value) : Except String (Name × Scalar) := do
+  let (n, shape, ty) := decl
+  return (n, .region ⟨⟨.global rank, ⟨n.toString⟩, 0⟩, denseAxes (← dims shape), ← dtypeOf ty⟩)
+
 private def parameter (rank : Nat) (declarations : List (Name × (Value × Value)))
     (param : Parameter) : Except String (Name × Scalar) := do
   let (n, shape, ty) ← match param with
@@ -197,7 +205,7 @@ private def parameter (rank : Nat) (declarations : List (Name × (Value × Value
       let some (sh,ty) := declarations.lookup n | throw s!"missing tensor declaration {n}"
       pure (n,sh,ty)
     | _ => throw "specialize the kernel parameters first"
-  return (n, .region ⟨⟨.global rank, ⟨n.toString⟩, 0⟩, denseAxes (← dims shape), ← dtypeOf ty⟩)
+  globalTensor rank (n, shape, ty)
 
 private def deviceStep (allocs : List Allocation) (cta : Cta) (thread : Nat)
     (f : Frame) (stmt : Statement) : Except String Frame := do
@@ -223,9 +231,14 @@ def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
   let pre := Params.preludeOf proc.body
   let [.kernel _ _ body, .ret (.ident result)] := proc.body.drop pre.length
     | throw "expected a direct expression kernel"
-  let decls ← pre.mapM fun
-    | .annotate n shape ty => pure (n,(shape,ty))
-    | _ => throw "specialize the expression kernel prelude first"
+  unless pre.all (fun
+    | .annotate .. | .assign (.variable _) (.call `T.empty _) => true
+    | _ => false) do
+    throw "specialize the expression kernel prelude first"
+  let declarations ← Params.readPrelude {} pre
+  let decls := declarations.annotations
+  unless (declarations.created.lookup result).isSome do
+    throw "return requires a tensor created by T.empty"
   let inferred := proc.params.filterMap fun | .required n => some n | _ => none
   unless decls.length == inferred.length && inferred.all (fun n => (decls.lookup n).isSome) do
     throw "tensor declarations do not match kernel parameters"
@@ -236,8 +249,9 @@ def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
     | _ => throw "thread extents need specialization"
   unless thread < extents.prod do throw "thread outside block"
   unless cta.pid.length == ctx.grid.length && cta.rank < s.numRanks do throw "CTA outside launch"
-  let mut names ← proc.params.mapM (Expr.parameter cta.rank decls)
-  unless (names.lookup result).isSome do throw "result buffer is undeclared"
+  let params ← proc.params.mapM (Expr.parameter cta.rank decls)
+  let outputs ← declarations.created.mapM (Expr.globalTensor cta.rank)
+  let mut names := params ++ outputs
   let fixed := names.map Prod.fst ++ ctx.binders
   unless fixed.Nodup do throw "duplicate buffer or grid binder"
   for ((b,e),i) in (ctx.binders.zip ctx.grid).zip cta.pid do
