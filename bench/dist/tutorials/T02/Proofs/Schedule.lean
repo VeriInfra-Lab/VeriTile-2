@@ -93,7 +93,7 @@ theorem run_job (w : CellWrites) (f : Config (Option (Job n))) (j : Job n)
   obtain ⟨endState, second, h⟩ := finish_job (width := width) w f j
   exact ⟨_,endState,runs_append (start_job w f j cursor empty bal) second,h⟩
 
-private theorem jobAt_sound {a : Agent} {j : Job n} (h : jobAt n a = some j) : j.owner = a := by
+theorem jobAt_sound {a : Agent} {j : Job n} (h : jobAt n a = some j) : j.owner = a := by
   cases a with
   | cta c =>
     obtain ⟨r, list⟩ := c
@@ -192,6 +192,7 @@ theorem completed_run (w : CellWrites) (s : DistState) (n width : Nat) :
     rw [if_pos hit]
 
 #axiomsClean run_job
+#axiomsClean jobAt_sound
 #axiomsClean completed_run
 
 /-- Remove the requirement that the receiving host observe after communication

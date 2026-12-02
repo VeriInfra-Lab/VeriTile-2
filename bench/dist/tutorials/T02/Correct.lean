@@ -20,6 +20,14 @@ theorem correct (w : CellWrites) (s : DistState) (x : RankTensor n (Fin width ×
 
 #axiomsClean correct
 
+/-- Every reachable schedule prefix of the repaired source launch is race-free. -/
+theorem source_drf (w : CellWrites) (s : DistState) (n width : Nat) :
+    DRF (sourceLaunch n width w) s := by
+  rw [sourceLaunch_eq]
+  exact launch_drf w s n width
+
+#axiomsClean source_drf
+
 namespace Example
 open VeriTile.Triton
 
@@ -35,6 +43,15 @@ noncomputable def initial : DistState where
         if p.offset/2 = r then .of .fp16 ((p.offset+1 : Nat) : WithBot ℝ) else .of .fp16 ((0 : ℝ) : WithBot ℝ)
       else .of .nat (if p.region = "ready" ∧ p.offset = r then 1 else 0)
     | _ => .of .nat 0
+
+/-- Before delivery, the remote slice differs from the required allgather result. -/
+theorem initial_not_result : ¬ Result values initial := by
+  intro h
+  have z := h (1 : Fin 2) (0 : Fin 2) (0 : Fin 2)
+  rw [allGather_apply] at z
+  revert z
+  norm_num [initial, payload, values, MemCell.of]
+#axiomsClean initial_not_result
 
 def writer : CellWrites where
   put := DistState.putCell
