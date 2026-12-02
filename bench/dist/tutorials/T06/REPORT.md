@@ -68,8 +68,7 @@ to the full CTA phase groups. Only the matching lanes execute in the
 residual launch; the phase waits have no execution here. Both K11 variants
 finish from the same initial zero. Keeping the group clears the flag to
 zero; deleting the entire group leaves one because the deleted reset
-would have written zero. Step 4(a), isolating the effect of deleting the
-acquire, remains open. `actual_round_orders` would derive a direct HB edge
+would have written zero. The single-deletion control below retains that reset. `actual_round_orders` would derive a direct HB edge
 given a `WordRound` on this history. Neither run constructs that premise
 for `word 1 0`; no K11 HB edge is established on those runs. K15/K16's
 non-atomic fallback is outside this client.
@@ -94,3 +93,68 @@ all-schedule soundness, race freedom, fault freedom, completion and S7.
 BF16 refinement remains open. D2's destination-owner guarantee retains
 its topology conditions. The public client and its prerequisites build
 with `lake build tests.lean.dist.Tutorial06Handoff`.
+
+## Counter-runs for the physical handoff
+
+**K11 single deletion.** Both runs in `erase_acquire_keep_reset` start with
+zero on PE 3's `flag[0]` and execute the same source-derived PE 2 send.
+With the acquire present, the sender's wait for zero and receiver's wait
+for one both fire and the receiver resets the word to zero. In the mutant,
+only the head compare/wait-for-one emission of the receiving group is
+removed. The receiver executes the original reset first, the sender's wait
+for zero fires, and the sender sets the word to one. Both lanes terminate.
+`kept_acquire_blocks_early_reset` rules out this receiving group at the same
+initial zero. This tests deleting the waiting operation; the separate
+question of weakening only its memory-order argument is outside step 4(a).
+The projected word does not execute the 128-thread CTA phase or the full
+T06 host. A3/A8 govern the source interpretation. [K11 control](K11Offset.lean)
+
+**K12 issuer and counter.** The checked constructor sets one P2P CTA.
+Each host rank `s` calls K12 once on the reduction stream in every
+nonlocal iteration, with physical issuer `cta ⟨s,[0]⟩`. The final iteration
+copies locally. With a valid initialized context, positive node count and
+only these completions contributing to the issuer counter, its target
+after all this invocation's puts is its previous value plus `nnodes - 1`.
+After any `k` of the actual delivery events the increment is `k`,
+independently of their offsets or order. On six PEs, PE 5's payload changes
+from 23 to 19. A wait for count one would already be enabled while PE 3's
+older transfer is still pending. That wait is not scheduled in this
+five-step prefix. [Source check](check_sources.py) · [Lean proof](CounterRuns.lean)
+
+**Line 398 and availability.** For every prefix reachable from a signed
+launch's initial state and every exact transfer descriptor, the number of
+initiations equals completed events plus still-outstanding tokens. Thus a
+K12 token in the pending list blocks both a segment and an emitted load
+from reading any of its destination cells. This holds even after unrelated
+deliveries, intervening host barriers or earlier transfers with the same
+descriptor. In the four-PE witness the uncovered reader is ready, PE 1
+has actually issued K12, and PE 3's next step cannot run. The proposed
+order *issue → physical read → matching delivery* is excluded in this
+executor, with or without the world barrier.
+
+Availability does not give a happens-before edge. If the actual delivery
+occurs before a conflicting physical read and the intervening history
+contains no event acquiring K12's issuer counter, `race_after_unobserved_delivery`
+proves a data race. The public client instantiates this condition on the
+four-step residual execution. Ordinary team rendezvous and private stream
+milestones use other counters. The full-launch history, its physical reader
+footprint and the interpretation of the host barrier remain separate
+obligations. This result supplies no new line-398 premise. [Counter-runs](CounterRuns.lean) · [Client](../../../../tests/lean/dist/Tutorial06Handoff.lean)
+
+**Final read on both source branches.** The pinned host passes its P2P
+result, node ID and node count to the final ring reduction. The complete
+non-TMA K14 runs through the public quotation and interpreter with the
+original ABI, block width 32,768 and 16 CTAs (only CTA zero has a tile).
+K13's original runtime-shaped descriptor is rejected at RS:678. Binding
+its dimensions and initial node lets the public descriptor frontend run
+the same source loop. The source check verifies every statement against the
+pinned K13 AST after those bindings. The default K13 block is 256 by 64.
+With two nodes and three elements per chunk, both readers produce
+`[9,11,13]`. Raising the first or second chunk independently by 10 or 20
+changes the whole result to `[19,21,23]` or `[29,31,33]`; the next output
+cell stays 19. These are exact-value binary64 checks of the programs'
+addresses, control and output. The checked BF16 carrier declines both.
+For both branches, `final_cursor` proves that the public distributed agent
+executes the lowered algorithm on PE 3 and finishes. These executions do
+not yet instantiate the distributed
+physical-footprint premise in a composed `Launch`. [Public kernels and controls](FinalRead.lean) · [Pinned RS excerpt](reduce_scatter_final.py)

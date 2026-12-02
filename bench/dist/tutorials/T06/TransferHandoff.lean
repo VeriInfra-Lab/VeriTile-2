@@ -103,6 +103,15 @@ private theorem issue (b : Bool) (w : CellWrites) (s : DistState) :
   · exact Fire.initiate _ _ rfl
   · exact .nil _
 
+/-- In the uncovered residual launch the reader is already ready at the
+actual K12 issue cut. Its next tile reads the precise outstanding destination. -/
+theorem pending_reader (w : CellWrites) (s : DistState) :
+    ∃ f, Run (launch Bool.false w) ((launch Bool.false w).initial s)
+      [.agent writer,.agent writer] f ∧ f.pc reader = some (.ready Bool.true) ∧
+      (⟨writer,packet,1,some [s.cell src]⟩ : Outstanding) ∈ f.pending ∧
+      remote ∈ (((launch Bool.false w).program reader).segment Bool.true).reads f.mem :=
+  ⟨issued Bool.false w s,issue Bool.false w s,by rfl',by simp [issued],by simp [launch,tile]⟩
+
 private def deliveredHistory : History :=
   [.segment writer ∅ ∅,.issued writer put,.delivered writer packet 1]
 
@@ -179,6 +188,23 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
   exact ⟨2,3,.delivered writer packet 1,readOcc,remote,.store,.load,.plain,.plain,
     by decide,rfl,rfl,by change (AccessKind.store,remote,Mode.plain) ∈ [(.store,remote,.plain)]; simp,by simp [readOcc,Occurrence.access],Or.inl rfl,id,unord⟩
 
+/-- Reachable four-step trace of the covered source put followed by the
+uncovered handwritten reduction. The two physical accesses stay observable
+at their actual history positions. -/
+theorem uncovered_trace (w : CellWrites) (s : DistState) (a b : ℝ)
+    (source : s.cell src = .of .real a) (localValue : s.cell own = .of .real b) :
+    ∃ f, Run (launch Bool.false w) ((launch Bool.false w).initial s)
+      [.agent writer,.agent writer,.delivery 1,.agent reader] f ∧
+      f.history = [.segment writer ∅ ∅,.issued writer ⟨writer,.initiate packet,.noValue⟩,
+        .delivered writer packet 1,.segment reader {remote,own} {out}] := by
+  obtain ⟨mid,stepD,word,frame,hist,_,pc⟩ := deliver Bool.false w s
+  have ready : mid.pc reader = some (.ready Bool.true) := by rw [pc]; rfl'
+  obtain ⟨f,stepR,_,last,_,_⟩ := reduceStep Bool.false w mid ready (freeAfter mid hist)
+    a b (word.trans source) ((frame own (by decide)).trans localValue)
+  refine ⟨f,appendRun (issue Bool.false w s) (.cons stepD (.cons stepR (.nil _))),?_⟩
+  rw [last,hist]
+  rfl
+
 /-- Deleting the dependency lets the physical transfer land and the final
 handwritten two-node tile immediately read the same word without an HB edge.
 The removed wait stands in for the barrier at T06:398. Both events
@@ -187,12 +213,9 @@ theorem withoutCoverage (w : CellWrites) (s : DistState) (a b : ℝ)
     (source : s.cell src = .of .real a) (localValue : s.cell own = .of .real b) :
     ∃ f, Run (launch Bool.false w) ((launch Bool.false w).initial s)
       [.agent writer,.agent writer,.delivery 1,.agent reader] f ∧ DataRace (launch Bool.false w) f.history := by
-  obtain ⟨mid,stepD,word,frame,hist,_,pc⟩ := deliver Bool.false w s
-  have ready : mid.pc reader = some (.ready Bool.true) := by rw [pc]; rfl'
-  obtain ⟨f,stepR,_,last,_,_⟩ := reduceStep Bool.false w mid ready (freeAfter mid hist)
-    a b (word.trans source) ((frame own (by decide)).trans localValue)
-  refine ⟨f,appendRun (issue Bool.false w s) (.cons stepD (.cons stepR (.nil _))),?_⟩
-  rw [last,hist]
+  obtain ⟨f,run,hist⟩ := uncovered_trace w s a b source localValue
+  refine ⟨f,run,?_⟩
+  rw [hist]
   exact noCoverageRace _
 
 #axiomsClean withoutCoverage
