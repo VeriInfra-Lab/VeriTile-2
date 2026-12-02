@@ -314,6 +314,59 @@ theorem budgetCursorCode (sms : Nat) (fits : sms < 2^31) :
 
 #print axioms budgetCursorCode
 
+private def zeroSwizzleProfile : CallSignature where
+  constexpr := ["rank"]
+
+private def swizzleZero (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    x = tl.program_id(axis=0)
+    if x == 0 {
+      alpha = 0
+      beta = 0
+      target = (rank ^ alpha) + beta
+    }
+    r = dl.rank()
+  }
+
+private def swizzleIdentity (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    x = tl.program_id(axis=0)
+    if x == 0 {
+      alpha = 0
+      beta = 0
+      target = rank
+    }
+    r = dl.rank()
+  }
+
+/-- K17's immutable host rank and both dominated zero assignments resolve
+to the same integer. This concerns the quoted expression on the taken branch. -/
+theorem zeroRankSwizzle (rank : Nat) : swizzleZero rank = swizzleIdentity rank := rfl
+
+-- A nonzero reassignment must still take part in the XOR.
+private def reboundSwizzle (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    alpha = $((1 : Nat))
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+private def reboundExpected (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    alpha = $((1 : Nat))
+    target = rank
+    r = dl.rank()
+  }
+example : reboundSwizzle 3 ≠ reboundExpected 3 := by
+  intro h
+  have bad := congrArg (fun (b : Body) => b.nodes.head?.bind fun
+    | .code xs => xs.getLast?
+    | _ => none) h
+  cases bad
+
+#print axioms zeroRankSwizzle
+
 -- The source uses NUM_SMS, so a proof about a different budget is insufficient.
 /-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
 #guard_msgs in

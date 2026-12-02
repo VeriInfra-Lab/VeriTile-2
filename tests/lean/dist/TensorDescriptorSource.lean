@@ -8,7 +8,7 @@ https://github.com/ByteDance-Seed/Triton-distributed/tree/7908e4ea9010bb2238f9f0
 Read 2026-11-13. Constructors, a/b loads and c stores are verbatim; host dimensions
 and synthetic c loads supply intermediate values outside the distributed kernel.
 -/
-import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Triton.Float.ProgramIO
 import VeriTile.Meta.StatementAudit
@@ -407,6 +407,34 @@ example (x ready : RegionName) : Body := with_triton_signature ports in triton {
   d = tl.make_tensor_descriptor(x, shape=[8,8], strides=[1], block_shape=[2,4])
   token = dl.wait(ready, 1, "gpu", "acquire", waitValue=1)
 }
+
+section K17ZeroFill
+open VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+private def typedSource : CallSignature := { pointers := [("p", .bf16)] }
+
+/-- The repaired K17 fallback follows pointer storage at the zeros constructor,
+including a non-FP16 specialization. -/
+private def viaPointer (p : RegionName) : Body :=
+  with_triton_signature typedSource in triton {
+    v = tl.zeros((2,4), dtype=p.dtype.element_ty)
+    r = dl.rank()
+  }
+private def explicitBf16 (p : RegionName) : Body :=
+  with_triton_signature typedSource in triton {
+    v = tl.zeros((2,4), dtype=tl.bfloat16)
+    r = dl.rank()
+  }
+theorem zerosFromStorage (p : RegionName) : viaPointer p = explicitBf16 p := rfl
+#axiomsClean zerosFromStorage
+
+/-- error: element dtype requires a pointer from the call signature -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_triton_signature typedSource in triton {
+    v = tl.zeros((2,4), dtype=unlisted.dtype.element_ty)
+    r = dl.rank()
+  }
+end K17ZeroFill
 
 private def epilogueTuple : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
   acc = tl.zeros([2,2,3], dtype=tl.float32)

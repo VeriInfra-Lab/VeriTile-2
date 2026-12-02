@@ -33,6 +33,12 @@ syntax "tl.permute(" tritonExpr ", " "(" num,+ ")" ")" : tritonExpr
 private def permutation? (raw : Syntax) : MacroM (Option Syntax) := do
   if let `(tritonExpr| tl.permute($value:tritonExpr, ($axes:num,*))) := raw then
     return some (← `(tritonExpr| tl.permute($value:tritonExpr, [$axes,*]))).raw
+  -- Triton 3.5.1's AST visitor lowers a tensor's .T to precisely axes (1,0).
+  -- Using permute preserves its rejection of ranks other than two.
+  if let `(tritonExpr| $attrName:ident) := raw then
+    if let .str receiver@(.str .anonymous _) "T" := attrName.getId.eraseMacroScopes then
+      let tensor := mkIdentFrom attrName receiver
+      return some (← `(tritonExpr| tl.permute($tensor:ident, [1, 0]))).raw
   return none
 
 declare_syntax_cat descriptorBlockDim
@@ -134,7 +140,7 @@ private partial def rewrite (known : List (Name × Nat)) (raw : Syntax) : MacroM
       boundary_check=$checks:term))).raw
   | _ => return raw
 
-private def lower (raw : Syntax) : MacroM Syntax := do
+private def lowerDescriptors (raw : Syntax) : MacroM Syntax := do
   let known ← ranks raw
   -- shortcut: direct descriptor bindings retain one rank; add lexical alias/rank tracking when a target requires it.
   for (name, rank) in known do
@@ -145,9 +151,55 @@ private def lower (raw : Syntax) : MacroM Syntax := do
 
 @[term_elab VeriTile.Triton.DSL.tritonBlock]
 def elaborate : TermElab := fun stx expected => do
-  let rewritten ← liftMacroM (lower stx)
+  let rewritten ← liftMacroM (lowerDescriptors stx)
   if rewritten == stx then throwUnsupportedSyntax
   elabTerm rewritten expected
+
+private partial def guardsSuite (name : Name) (raw : Syntax) : Bool :=
+  match (⟨raw⟩ : TSyntax `tritonStmt) with
+  | `(tritonStmt| if $flag:ident { $_:tritonStmt* } else { $_:tritonStmt* }) =>
+      flag.getId.eraseMacroScopes == name || raw.getArgs.any (guardsSuite name)
+  | _ => raw.getArgs.any (guardsSuite name)
+
+private partial def guardedDimension? (root raw : Syntax) : Option Ident := do
+  if let `(descriptorBlockDim| $_:tritonExpr if not $flag:ident else $_:tritonExpr) := raw then
+    if guardsSuite flag.getId.eraseMacroScopes root then return flag
+  raw.getArgs.findSome? (guardedDimension? root)
+
+private partial def selectDimensions (name : Name) (enabled : Bool) (raw : Syntax) : MacroM Syntax := do
+  if let `(descriptorBlockDim| $no:tritonExpr if not $flag:ident else $yes:tritonExpr) := raw then
+    if flag.getId.eraseMacroScopes == name then
+      let selected := if enabled then yes else no
+      return (← `(descriptorBlockDim| $selected:tritonExpr)).raw
+  return raw.setArgs (← raw.getArgs.mapM (selectDimensions name enabled))
+
+open private listValues stringValue from VeriTile.Triton.DSL.CallSignature
+open private rejectWrites lower from VeriTile.Triton.DSL.ClosedBooleanCalls in
+/-- Select descriptor dimensions and their consuming source branches with the same
+immutable Boolean constexpr. A symbolic argument elaborates both complete cases. -/
+private def elaborateChoice (stx parsed : Syntax) (flag : Ident) (expected : Option Expr) : TermElabM Expr := do
+  let profile ← elabTermEnsuringType stx[1] (mkConst ``VeriTile.Triton.CallSignature)
+  let names ← (← listValues (← Meta.mkAppM ``VeriTile.Triton.CallSignature.constexpr #[profile])).mapM stringValue
+  let name := flag.getId.eraseMacroScopes
+  unless names.contains name.toString do throwErrorAt flag "conditional descriptor width requires a declared Boolean constexpr"
+  let value ← elabTermEnsuringType flag (mkConst ``Bool)
+  rejectWrites [name] parsed
+  let reduced ← Meta.mkAppM ``ClosedBooleanCalls.withoutBooleans
+    #[profile, ← Meta.mkListLit (mkConst ``String) [mkStrLit name.toString]]
+  let emit (enabled : Bool) : TermElabM (TSyntax `term) := do
+    let branch ← liftMacroM (selectDimensions name enabled parsed)
+    let `(triton { $stmts:tritonStmt* }) := branch | throwUnsupportedSyntax
+    let truth ← if enabled then `(tritonExpr| true) else `(tritonExpr| false)
+    let stmts ← liftMacroM (lower [(name, truth)] [] Bool.false stmts.toList)
+    let source := "{\n" ++ String.intercalate "\n" (stmts.map (PythonFullConstructors.render ·.raw)) ++ "\n}"
+    let next := stx.setArg 1 (← exprToSyntax reduced).raw
+    return ⟨next.setArg (next.getNumArgs - 1) (Syntax.atom stx.getArgs.back!.getHeadInfo source)⟩
+  let closed ← Meta.whnf value
+  if closed.isConstOf ``Bool.true then return ← elabTerm (← emit Bool.true) expected
+  if closed.isConstOf ``Bool.false then return ← elabTerm (← emit Bool.false) expected
+  let yes ← emit Bool.true
+  let no ← emit Bool.false
+  elabTerm (← `(if $flag then $yes else $no)) expected
 
 -- Signature checks must see descriptor reads/writes before validating pointer
 -- ports, inferring storage types and inserting the source's store conversion.
@@ -161,7 +213,10 @@ def elaborateSource : TermElab := fun stx expected => do
   let source := PythonCallSyntax.normalize source
   let .ok parsed := Parser.runParserCategory (← getEnv) `term ("triton {\n" ++ source ++ "\n}")
     | throwUnsupportedSyntax
-  let rewritten ← liftMacroM (lower parsed)
+  if stx.isOfKind ``CallSignature.withSignature || stx.isOfKind ``CallSignature.withCall then
+    if let some flag := guardedDimension? parsed parsed then
+      return ← elaborateChoice stx parsed flag expected
+  let rewritten ← liftMacroM (lowerDescriptors parsed)
   if rewritten == parsed then throwUnsupportedSyntax
   let `(triton { $body:tritonStmt* }) := rewritten | throwUnsupportedSyntax
   let source := String.intercalate "\n" (body.toList.map (PythonFullConstructors.render ·.raw))

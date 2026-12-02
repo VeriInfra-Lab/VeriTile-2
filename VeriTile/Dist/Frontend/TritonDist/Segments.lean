@@ -1092,6 +1092,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
         throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"
       pure marked
   let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
+  let rewritten ← liftMacroM <| SignedIntegers.prepareQuotientUpdates rewritten
   let base ← try
     withoutErrToSorry <| elabTermAndSynthesize
       (← `(triton { $rewritten:tritonStmt* })) (some (mkConst ``ComputeKernel))
