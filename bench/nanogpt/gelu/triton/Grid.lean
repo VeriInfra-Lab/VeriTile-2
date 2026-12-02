@@ -4,9 +4,9 @@ import VeriTile.Triton.Launch.Composition
 
 /-! Grid-level real-semantics correctness for exact-erf GELU forward and
 backward (#901). Each 1D program `j : Fin n` owns output cell `(OUT, j)` or
-`(DX, j)` and writes no other cell, so `Kernel.GridLaunchedOrdinary` merges all
-`n` programs into one final physical memory with full framing outside the
-written slice. -/
+`(DX, j)` and writes no other cell. An ordinary launch exists, and every
+ordinary grid launch (`Kernel.GridLaunchedOrdinary`) ends with the exact
+real-semantics outputs on `0..n-1` and preserves every cell outside that slice. -/
 namespace VeriTile.Bench.NanoGPT.GELU.Triton
 open VeriTile.Triton
 
@@ -38,10 +38,11 @@ private theorem grid_of_pointwise_write (k : ComputeKernel) (out : RegionName) (
     (hstep : ∀ j : Fin n,
       ∃ t, exec k.toAlgKernel (s.withGridIndex (gridIdx n j)) = some t ∧
         t.mem = ((s.withGridIndex (gridIdx n j)).writeMemTyped .real out j.val (some (vals j))).mem) :
-    ∃ final, Nonempty (Kernel.GridLaunchedOrdinary k.toAlgKernel ⟨[n]⟩ s final) ∧
-      (∀ j : Fin n, final.mem out j.val = MemCell.of .real (some (vals j))) ∧
-      (∀ j : Fin n, final.readMemValue .real out j.val = some (vals j)) ∧
-      (∀ r i, (r ≠ out ∨ n ≤ i) → final.mem r i = s.mem r i) := by
+    (∃ final, Nonempty (Kernel.GridLaunchedOrdinary k.toAlgKernel ⟨[n]⟩ s final)) ∧
+    ∀ sFinal, Kernel.GridLaunchedOrdinary k.toAlgKernel ⟨[n]⟩ s sFinal →
+      (∀ j : Fin n, sFinal.mem out j.val = MemCell.of .real (some (vals j))) ∧
+      (∀ j : Fin n, sFinal.readMemValue .real out j.val = some (vals j)) ∧
+      (∀ r i, (r ≠ out ∨ n ≤ i) → sFinal.mem r i = s.mem r i) := by
   classical
   let grid : Grid := ⟨[n]⟩
   have hrun : ∀ idx : GridIndex grid,
@@ -69,20 +70,43 @@ private theorem grid_of_pointwise_write (k : ComputeKernel) (out : RegionName) (
   have disjoint : Kernel.GridWritesDisjoint frames := by
     intro p q hne addr hp hq
     exact hne (gridIndex_eq_of_firstAxis (congrArg Prod.snd (hp.symm.trans hq)))
-  let final := Kernel.mergeFrames grid s frames
-  have launched : Kernel.GridLaunchedOrdinary k.toAlgKernel grid s final :=
-    ⟨frames, disjoint, rfl⟩
-  have hcell_eq : ∀ j : Fin n, final.mem out j.val = MemCell.of .real (some (vals j)) := by
+  refine ⟨⟨Kernel.mergeFrames grid s frames, ⟨⟨frames, disjoint, rfl⟩⟩⟩, ?_⟩
+  intro sFinal hLaunch
+  have hFinal_mem : ∀ m : GridIndex grid,
+      (hLaunch.frames m).final.mem = ((s.withGridIndex m).writeMemTyped .real out
+        (m (firstAxis n)).val (some (vals (m (firstAxis n))))).mem := by
+    intro m
+    obtain ⟨t, hEx, hMem⟩ := hrun m
+    have h := (hLaunch.frames m).h_exec
+    rw [hEx, Option.some.injEq] at h
+    rw [← h, hMem]
+  have hFinal_other : ∀ (m : GridIndex grid) (r : RegionName) (i : Nat),
+      (r ≠ out ∨ i ≠ (m (firstAxis n)).val) → (hLaunch.frames m).final.mem r i = s.mem r i := by
+    intro m r i hne
+    rw [hFinal_mem m]
+    rcases hne with hr | hi
+    · simp [BlockState.writeMemTyped, BlockState.writeMemAs, hr]
+    · simp [BlockState.writeMemTyped, BlockState.writeMemAs, hi]
+  have hcell_eq : ∀ j : Fin n, sFinal.mem out j.val = MemCell.of .real (some (vals j)) := by
     intro j
     let idx := gridIdx n j
-    have hmem : final.mem out j.val = (frames idx).final.mem out j.val :=
-      Kernel.mergeFrames_mem_written disjoint idx out j.val rfl
-    have hcell : (frames idx).final.mem out j.val =
-        ((s.withGridIndex idx).writeMemTyped .real out j.val (some (vals j))).mem out j.val :=
-      congrFun (congrFun (hrun idx).choose_spec.2 out) j.val
-    rw [hmem, hcell]
-    simp [BlockState.writeMemTyped, BlockState.writeMemAs, BlockState.writeMem]
-  refine ⟨final, ⟨launched⟩, hcell_eq, ?_, ?_⟩
+    have hidx_val : (hLaunch.frames idx).final.mem out j.val = MemCell.of .real (some (vals j)) := by
+      rw [hFinal_mem idx]
+      simp [idx, gridIdx_firstAxis, BlockState.writeMemTyped, BlockState.writeMemAs]
+    by_cases hw : (hLaunch.frames idx).writes (out, j.val)
+    · rw [hLaunch.observeOrdinaryCell idx out j.val hw, hidx_val]
+    · have hs : s.mem out j.val = MemCell.of .real (some (vals j)) := by
+        rw [← hidx_val]
+        exact (Kernel.execFrame_mem_eq_initial_of_not_writes idx (hLaunch.frames idx) out j.val hw).symm
+      by_cases hfp : Kernel.GridWriteFootprint hLaunch.frames (out, j.val)
+      · obtain ⟨m, hm⟩ := hfp
+        have hmi : m ≠ idx := fun h => hw (h ▸ hm)
+        have hne : j.val ≠ (m (firstAxis n)).val := fun h =>
+          hmi (gridIndex_eq_of_firstAxis h.symm)
+        rw [hLaunch.observeOrdinaryCell m out j.val hm,
+          hFinal_other m out j.val (Or.inr hne), hs]
+      · rw [hLaunch.observeUnwrittenCell out j.val hfp, hs]
+  refine ⟨hcell_eq, ?_, ?_⟩
   · intro j
     rw [BlockState.readMemValue_real]
     congr 1
@@ -90,23 +114,29 @@ private theorem grid_of_pointwise_write (k : ComputeKernel) (out : RegionName) (
     rw [hcell_eq j]
     simp [MemCell.readAs, MemCell.of]
   · intro r i hout
-    apply Kernel.mergeFrames_mem_unwritten
-    rintro ⟨idx, hwrite⟩
-    cases hwrite
-    rcases hout with hr | hi
-    · exact hr rfl
-    · exact Nat.not_lt.mpr hi (idx (firstAxis n)).isLt
+    by_cases hfp : Kernel.GridWriteFootprint hLaunch.frames (r, i)
+    · obtain ⟨m, hm⟩ := hfp
+      rw [hLaunch.observeOrdinaryCell m r i hm]
+      apply hFinal_other m r i
+      rcases hout with hr | hi
+      · exact Or.inl hr
+      · exact Or.inr (Nat.ne_of_gt (lt_of_lt_of_le (m (firstAxis n)).isLt hi))
+    · exact hLaunch.observeUnwrittenCell r i hfp
 
 /-- Whole-grid real-semantics correctness for exact-erf GELU forward over a 1D
-launch of `n` programs: every index `j < n` writes the typed real cell
-`forward (xs j)` to `(out, j)` and every cell outside `out[0..n-1]` is unchanged. -/
+launch of `n` programs. An ordinary launch exists, and every ordinary grid
+launch (`Kernel.GridLaunchedOrdinary`) ends with `out[j] = forward (xs j)` (as
+a tagged real cell and via `readMemValue .real`) for every `j < n`, and leaves
+every cell outside `out[0..n-1]` unchanged. -/
 theorem forward_grid (x out : RegionName) (n : Nat) (s : BlockState) (xs : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.readMemValue .real x j.val = some (xs j)) :
-    ∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_forward x out).toAlgKernel
-        ⟨[n]⟩ s final) ∧
-      (∀ j : Fin n, final.mem out j.val = MemCell.of .real (some (forward (xs j)))) ∧
-      (∀ j : Fin n, final.readMemValue .real out j.val = some (forward (xs j))) ∧
-      (∀ r i, (r ≠ out ∨ n ≤ i) → final.mem r i = s.mem r i) := by
+    (∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_forward x out).toAlgKernel
+        ⟨[n]⟩ s final)) ∧
+    ∀ sFinal, Kernel.GridLaunchedOrdinary (Source.gelu_forward x out).toAlgKernel
+        ⟨[n]⟩ s sFinal →
+      (∀ j : Fin n, sFinal.mem out j.val = MemCell.of .real (some (forward (xs j)))) ∧
+      (∀ j : Fin n, sFinal.readMemValue .real out j.val = some (forward (xs j))) ∧
+      (∀ r i, (r ≠ out ∨ n ≤ i) → sFinal.mem r i = s.mem r i) := by
   apply grid_of_pointwise_write (Source.gelu_forward x out) out n s (fun j => forward (xs j))
   intro j
   have hpid : (s.withGridIndex (gridIdx n j)).pids 0 = j.val :=
@@ -118,16 +148,20 @@ theorem forward_grid (x out : RegionName) (n : Nat) (s : BlockState) (xs : Fin n
   simpa only [hpid] using forward_exec x out (s.withGridIndex (gridIdx n j)) (xs j) hxj
 
 /-- Whole-grid real-semantics correctness for exact-erf GELU backward over a 1D
-launch of `n` programs: every index `j < n` writes the typed real cell
-`backward (xs j) (dys j)` to `(dx, j)` and every cell outside `dx[0..n-1]` is unchanged. -/
+launch of `n` programs. An ordinary launch exists, and every ordinary grid
+launch (`Kernel.GridLaunchedOrdinary`) ends with `dx[j] = backward (xs j) (dys j)`
+(as a tagged real cell and via `readMemValue .real`) for every `j < n`, and
+leaves every cell outside `dx[0..n-1]` unchanged. -/
 theorem backward_grid (x dy dx : RegionName) (n : Nat) (s : BlockState) (xs dys : Fin n → ℝ)
     (hx : ∀ j : Fin n, s.readMemValue .real x j.val = some (xs j))
     (hdy : ∀ j : Fin n, s.readMemValue .real dy j.val = some (dys j)) :
-    ∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_backward x dy dx).toAlgKernel
-        ⟨[n]⟩ s final) ∧
-      (∀ j : Fin n, final.mem dx j.val = MemCell.of .real (some (backward (xs j) (dys j)))) ∧
-      (∀ j : Fin n, final.readMemValue .real dx j.val = some (backward (xs j) (dys j))) ∧
-      (∀ r i, (r ≠ dx ∨ n ≤ i) → final.mem r i = s.mem r i) := by
+    (∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_backward x dy dx).toAlgKernel
+        ⟨[n]⟩ s final)) ∧
+    ∀ sFinal, Kernel.GridLaunchedOrdinary (Source.gelu_backward x dy dx).toAlgKernel
+        ⟨[n]⟩ s sFinal →
+      (∀ j : Fin n, sFinal.mem dx j.val = MemCell.of .real (some (backward (xs j) (dys j)))) ∧
+      (∀ j : Fin n, sFinal.readMemValue .real dx j.val = some (backward (xs j) (dys j))) ∧
+      (∀ r i, (r ≠ dx ∨ n ≤ i) → sFinal.mem r i = s.mem r i) := by
   apply grid_of_pointwise_write (Source.gelu_backward x dy dx) dx n s
     (fun j => backward (xs j) (dys j))
   intro j

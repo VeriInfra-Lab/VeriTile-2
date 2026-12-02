@@ -41,28 +41,38 @@ private theorem gridInput_x (j : Fin 2) : gridInput.readMemValue .real "x" j.val
 private theorem gridInput_dy (j : Fin 2) : gridInput.readMemValue .real "dy" j.val = some (dys2 j) := by
   fin_cases j <;> rfl
 
-example : ∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_forward "x" "out").toAlgKernel
-      ⟨[2]⟩ gridInput final) ∧
-    final.mem "out" 0 = MemCell.of .real (some 0) ∧
-    final.readMemValue .real "out" 1 = some (forward 1) ∧
-    final.mem "out" 2 = gridInput.mem "out" 2 ∧
-    final.mem "other" 0 = gridInput.mem "other" 0 := by
-  obtain ⟨final, hlaunch, hmem, hout, hframe⟩ := forward_grid "x" "out" 2 gridInput xs2 gridInput_x
-  refine ⟨final, hlaunch, ?_, ?_, hframe "out" 2 (Or.inr (by decide)),
+example :
+    (∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_forward "x" "out").toAlgKernel
+      ⟨[2]⟩ gridInput final)) ∧
+    ∀ sFinal, Kernel.GridLaunchedOrdinary (Source.gelu_forward "x" "out").toAlgKernel
+      ⟨[2]⟩ gridInput sFinal →
+    sFinal.mem "out" 0 = MemCell.of .real (some 0) ∧
+    sFinal.readMemValue .real "out" 1 = some (forward 1) ∧
+    sFinal.mem "out" 2 = gridInput.mem "out" 2 ∧
+    sFinal.mem "other" 0 = gridInput.mem "other" 0 := by
+  obtain ⟨hex, hall⟩ := forward_grid "x" "out" 2 gridInput xs2 gridInput_x
+  refine ⟨hex, fun sFinal hLaunch => ?_⟩
+  obtain ⟨hmem, hout, hframe⟩ := hall sFinal hLaunch
+  refine ⟨?_, ?_, hframe "out" 2 (Or.inr (by decide)),
     hframe "other" 0 (Or.inl (by decide))⟩
   · have h0 := hmem ⟨0, by decide⟩
     simpa [xs2, forward_eq] using h0
   · simpa [xs2] using hout ⟨1, by decide⟩
 
-example : ∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_backward "x" "dy" "dx").toAlgKernel
-      ⟨[2]⟩ gridInput final) ∧
-    final.mem "dx" 0 = MemCell.of .real (some 3) ∧
-    final.readMemValue .real "dx" 1 = some (backward 1 2) ∧
-    final.mem "out" 2 = gridInput.mem "out" 2 ∧
-    final.mem "other" 0 = gridInput.mem "other" 0 := by
-  obtain ⟨final, hlaunch, hmem, hdx, hframe⟩ :=
+example :
+    (∃ final, Nonempty (Kernel.GridLaunchedOrdinary (Source.gelu_backward "x" "dy" "dx").toAlgKernel
+      ⟨[2]⟩ gridInput final)) ∧
+    ∀ sFinal, Kernel.GridLaunchedOrdinary (Source.gelu_backward "x" "dy" "dx").toAlgKernel
+      ⟨[2]⟩ gridInput sFinal →
+    sFinal.mem "dx" 0 = MemCell.of .real (some 3) ∧
+    sFinal.readMemValue .real "dx" 1 = some (backward 1 2) ∧
+    sFinal.mem "out" 2 = gridInput.mem "out" 2 ∧
+    sFinal.mem "other" 0 = gridInput.mem "other" 0 := by
+  obtain ⟨hex, hall⟩ :=
     backward_grid "x" "dy" "dx" 2 gridInput xs2 dys2 gridInput_x gridInput_dy
-  refine ⟨final, hlaunch, ?_, ?_, hframe "out" 2 (Or.inl (by decide)),
+  refine ⟨hex, fun sFinal hLaunch => ?_⟩
+  obtain ⟨hmem, hdx, hframe⟩ := hall sFinal hLaunch
+  refine ⟨?_, ?_, hframe "out" 2 (Or.inl (by decide)),
     hframe "other" 0 (Or.inl (by decide))⟩
   · have h0 := hmem ⟨0, by decide⟩
     norm_num [xs2, dys2, backward, normalCdf] at h0
