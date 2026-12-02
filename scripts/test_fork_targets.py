@@ -374,6 +374,44 @@ class ForkTargetGates(unittest.TestCase):
         self.assertGreater(at('start', 'python3 scripts/test_fork_targets.py'), last)
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
 
+    def test_registered_proof_error_fails_gate(self):
+        # Exercise the real registry, Lake and gate exit status without replaying unrelated targets.
+        env, trace, gate = self.stubs(jobs='1', replay='0')
+        project = trace.parent / 'fixture'
+        scripts = project / 'scripts'
+        scripts.mkdir(parents=True)
+        for name in ('local_gate.sh', 'registered_lean_modules.py'):
+            shutil.copy(ROOT / 'scripts' / name, scripts / name)
+        (project / 'lean-toolchain').write_text((ROOT / 'lean-toolchain').read_text())
+        modules = ['bench.examples.Registration.Witness', 'tests.lean.Registration.Witness']
+        (project / 'lakefile.toml').write_text(
+            'name = "Fixture"\n[[lean_lib]]\nname = "Checks"\nglobs = ["tests.lean.Registration.+"]\n'
+            '[[lean_lib]]\nname = "Bench"\nroots = ["bench.examples.Registration.Witness"]\n')
+        sources = [project.joinpath(*module.split('.')).with_suffix('.lean') for module in modules]
+        for path in sources:
+            path.parent.mkdir(parents=True)
+        # Forward the real package interpreter and the exact new Lake batch through the stubs.
+        batch = 'build ' + ' '.join(modules)
+        for name, pattern in [('python3', '-c*|*registered_lean_modules.py*'),
+                              ('uv', '*registered_lean_modules.py*'), ('lake', f'"{batch}"')]:
+            tool = trace.parent / 'bin' / name
+            actual = shutil.which(name)
+            if actual:
+                tool.write_text(tool.read_text().replace(
+                    '#!/bin/sh\n', f'#!/bin/sh\ncase "$*" in {pattern}) exec "{actual}" "$@" ;; esac\n', 1))
+        for broken in [*sources, None]:
+            with self.subTest(broken=broken):
+                for source in sources:
+                    proposition = 'False' if source == broken else 'True'
+                    source.write_text(f'example : {proposition} := by decide\n')
+                result = subprocess.run([shutil.which('bash'), str(scripts / gate.name)], cwd=project,
+                                        env=env, text=True, capture_output=True, timeout=60)
+                expected = 1 if broken else 0
+                self.assertEqual(result.returncode != 0, bool(expected), result.stdout + result.stderr)
+                self.assertIn(f'exit {expected}  lake {batch}\n', result.stdout)
+                if broken:
+                    self.assertIn('False', result.stdout)
+
     def test_gate_fails_a_job_that_records_no_exit_code(self):
         gate, events = self.stub_gate(kill='VeriTileInterp --replay')
         self.assertNotEqual(gate.returncode, 0)
