@@ -634,9 +634,11 @@ private theorem issuedEvents_agree (σ : DistState) (events : List Emission) :
 
 /-- Along the supplied path, the two signed executions agree on each observed
 segment and event, including the group issued at the chosen stopping point.
-The constructor records the failed frame there. Prefix agreement uses the
-issued group and its continuation and does not establish minimality of the
-stopping point. -/
+Prefix agreement uses only `ranks`, `issue` and `arity` from `UntilUnstable.stop`
+and ignores its `prepared`, `next`, `unstable` and `suffix` fields; it does not
+establish minimality of the stopping point. See `UntilUnstable.stop_no_suffixFrame`
+and `agentProgram_projectFlat_untilUnstable_boundary` for conclusions that
+consume `prepared`, `next` and `unstable`. -/
 theorem agentProgram_projectFlat_untilUnstable {args : LaunchArgs} {pc : Cursor} {σ : DistState}
     {observed : List (DistState × (Segment ⊕ Event))} {later : List (Segment ⊕ Event)}
     (path : UntilUnstable args pc σ observed later) {cuts : Nat} {flat : List (Stmt ⊕ Emission)}
@@ -689,7 +691,73 @@ theorem agentProgram_projectFlat_untilUnstable {args : LaunchArgs} {pc : Cursor}
             after, AgentProgram.Steps.emitGroup advance arity flatSteps,
             .cons ⟨rfl,run,reads,writes⟩ (.cons rfl agree)⟩
 
+/-- An `UntilUnstable` path yields a cut where `prepare` succeeds with a next
+group, and `SuffixFrame` fails between its continuation state and some view
+`τ'`. The statement does not relate these witnesses to the path. -/
+theorem UntilUnstable.stop_no_suffixFrame {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {observed : List (DistState × (Segment ⊕ Event))} {later : List (Segment ⊕ Event)}
+    (path : UntilUnstable args pc σ observed later) :
+    ∃ (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor),
+      pc'.prepare args (σ'.view args.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame args rest ready.evaluated.state (τ'.view args.agent) := by
+  induction path with
+  | @stop pc σ τ _ _ _ _ ready group rest _ _ _ _ prepared next unstable _ =>
+    exact ⟨pc, σ, τ, ready, group, rest, prepared, next, unstable⟩
+  | emit _ _ _ _ _ ih => exact ih
+
+/-- Along an `UntilUnstable` path from a flat projection, there exists a cut
+at which `projectFlat` succeeds and the `SuffixFrame` hypothesis of
+`projectFlat_continuation` fails. The statement exposes existential witnesses
+and rules out `projectFlat_continuation`'s frame hypothesis at that cut; it
+does not relate those witnesses to the path or to the original `flat` (#884). -/
+theorem agentProgram_projectFlat_untilUnstable_boundary {args : LaunchArgs} {pc : Cursor}
+    {σ : DistState} {observed : List (DistState × (Segment ⊕ Event))}
+    {later : List (Segment ⊕ Event)}
+    (path : UntilUnstable args pc σ observed later) {cuts : Nat} {flat : List (Stmt ⊕ Emission)}
+    (clear : pc.returned = none)
+    (projection : projectFlat args cuts pc (σ.view args.agent) = some flat) :
+    ∃ (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
+      (n : Nat) (flat' : List (Stmt ⊕ Emission)),
+      projectFlat args (n + 1) pc' (σ'.view args.agent) = some flat' ∧
+      pc'.prepare args (σ'.view args.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame args rest ready.evaluated.state (τ'.view args.agent) := by
+  induction path generalizing cuts flat with
+  | @stop pc σ τ _ _ _ _ ready group rest _ _ _ _ prepared next unstable _ =>
+    cases hc : args.agent.cta? with
+    | none => simp [projectFlat, projectFlatSites, hc] at projection
+    | some c =>
+      cases cuts with
+      | zero =>
+        rw [projectFlat_view hc] at projection
+        simp [projectFlatGo, prepared, next] at projection
+      | succ n =>
+        exact ⟨pc, σ, τ, ready, group, rest, n, flat, projection, prepared, next, unstable⟩
+  | @emit pc σ τ e es k vs earlier later ranks issue arity frame _ ih =>
+    cases hc : args.agent.cta? with
+    | none => simp [projectFlat, projectFlatSites, hc] at projection
+    | some c =>
+      cases hp : pc.prepare args (σ.view args.agent) with
+      | none => simp [agentProgram, prepareIn, hc, ranks, hp] at issue
+      | some ready =>
+        cases hn : ready.next with
+        | none => simp [agentProgram, prepareIn, hc, ranks, hp, hn] at issue
+        | some pair =>
+          obtain ⟨group, rest⟩ := pair
+          obtain ⟨n, tail, _, empty, _, _, returned, nextTail⟩ :=
+            projectFlat_continuation projection hp hn (frame ready group rest hp hn)
+          have pre : prepareIn args pc σ = some ready := by simp [prepareIn, hc, ranks, hp]
+          have dyn : (agentProgram args).next pc σ =
+              .emitGroup (group.head.emission args.agent) [] (rest.resume group) := by
+            simp [agentProgram, pre, hn, empty]
+          cases dyn.symm.trans issue
+          obtain ⟨resume, projected⟩ := nextTail vs
+          exact ih (by rw [resume]; exact returned) projected
+
 #print axioms agentProgram_projectFlat_untilUnstable
+#print axioms UntilUnstable.stop_no_suffixFrame
+#print axioms agentProgram_projectFlat_untilUnstable_boundary
 
 #print axioms projectFlat_eq_of_frames
 #print axioms projectFlat_frame

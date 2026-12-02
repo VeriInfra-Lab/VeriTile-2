@@ -3,7 +3,10 @@ import VeriTile.Triton.DSL.Expansion
 /-! The pinned Triton language semantics at 0add6826 materializes a Python negative integer in int32 or int64 and
 returns int32 from program_id/num_programs (semantic.py:38–47,117–131,184–205).
 The distributed body builder normally uses natural numbers for launch indices.
-A subtraction needs the signed source value before the operation. -/
+A subtraction needs the signed source value before the operation.
+Model assumption: `tl.cast(pid, tl.int32)` reduces a raw `Nat` launch program id modulo `2^32`,
+so both constant-offset and guarded symbolic-offset program-index lowerings are exact only for
+program ids below `2^31` (matching every real Triton launch). -/
 namespace VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 open Lean Elab Term Meta
 open VeriTile.Triton.DSL
@@ -31,7 +34,9 @@ private structure Facts where
   written : List Name := []
   /-- An unreassigned Python literal zero on this path. -/
   zero : List Name := []
-  /-- `(x, c)` holds on the false side of `if x < c` while neither name is rewritten. -/
+  /-- Names written anywhere in an enclosing loop, including `+=` targets skipped by `clobbers`. -/
+  loopWritten : List Name := []
+  /-- `(x, c)` records that `x ≥ c` held at an enclosing `if x < c` guard while `c` is unchanged and `x` is not rebound (`x += k` keeps `x` signed int32). -/
   atLeast : List (Name × Name) := []
   deriving Inhabited
 
@@ -42,7 +47,8 @@ private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Boo
   let constant ← match rhs with
     | `(tritonExpr| $n:num) => pure (some n.getNat)
     | `(tritonExpr| $id:ident) => do
-      if facts.written.contains id.getId.eraseMacroScopes then pure none
+      let name := id.getId.eraseMacroScopes
+      if facts.written.contains name || facts.loopWritten.contains name then pure none
       else
         let value? ← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))
         match value? with
@@ -59,13 +65,15 @@ private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Boo
     | _ => pure none
   let some value := constant.filter (· < 2^31) | do
     if let `(tritonExpr| $id:ident) := rhs then
-      unless facts.written.contains id.getId.eraseMacroScopes do
+      let name := id.getId.eraseMacroScopes
+      unless facts.written.contains name || facts.loopWritten.contains name do
         if let some value ← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat)) then
           let bound := mkApp2 (mkConst ``Nat.lt) value (mkNatLit (2^31))
           if (← findLocalDeclWithType? bound).isSome then
             let signed ← `(($id : Int))
             return ← `(tritonExpr| $($signed:term))
-    -- Under `x ≥ c` with an int32 program index x, a symbolic constexpr c lies in [0, x], so x - c is exact.
+    -- Under `x ≥ c` at the guard with an int32 program index `x` (`< 2^31`) and unchanged `c`,
+    -- `c` fits in signed int32; later `x += k` may wrap `x - c` negative as Triton's int32 does.
     if guarded then
       if let `(tritonExpr| $id:ident) := rhs then
         if (← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))).isSome then
@@ -171,7 +179,8 @@ private def writesHere (s : Syntax) : List Name := Id.run do
   return []
 
 private def invalidate (facts : Facts) (names : List Name) : Facts :=
-  { indices := facts.indices.filter (!names.contains ·)
+  { facts with
+    indices := facts.indices.filter (!names.contains ·)
     uncertain := (facts.indices.filter names.contains) ++ facts.uncertain
     written := names ++ facts.written
     zero := facts.zero.filter (!names.contains ·)
@@ -200,10 +209,12 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     let isZero := match rhs with
       | `(tritonExpr| $n:num) => n.getNat == 0
       | _ => Bool.false
-    let next : Facts := ⟨(if index then [name] else []) ++ facts.indices.erase name,
-      (if uncertain then [name] else []) ++ facts.uncertain.erase name, name :: facts.written,
-      (if isZero then [name] else []) ++ facts.zero.erase name,
-      facts.atLeast.filter fun (x, c) => x != name && c != name⟩
+    let next : Facts := { facts with
+      indices := (if index then [name] else []) ++ facts.indices.erase name
+      uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
+      written := name :: facts.written
+      zero := (if isZero then [name] else []) ++ facts.zero.erase name
+      atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name }
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
     return (s.setArg 2 rewritten, next)
@@ -222,13 +233,19 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
   let loop := ["for", "while", "tl.for", "tl.static_range", "tl.while"].contains s[0].getAtomVal.trimAscii.toString
   let inner := if !loop then facts else
     let w := allWrites s
-    let i := { invalidate facts (clobbers s) with zero := facts.zero.filter (!w.contains ·) }
-    { i with atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c }
-  -- Every suite after the first of `if x < c` (else and elif) runs only when x ≥ c.
+    let i := invalidate facts (clobbers s)
+    { i with
+      zero := facts.zero.filter (!w.contains ·)
+      loopWritten := w ++ i.loopWritten
+      atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c }
+  -- Every suite after the first of `if x < c` (else and elif) runs only when x ≥ c at the guard.
   let guard := if !["if", "tl.if"].contains s[0].getAtomVal.trimAscii.toString then none else
     match (⟨s[1]⟩ : Operand) with
     | `(tritonExpr| $x:tritonExpr < $c:tritonExpr) => match nameOf? x, nameOf? c with
-      | some x, some c => if facts.indices.contains x && !facts.written.contains c then some (x, c) else none
+      | some x, some c =>
+        if facts.indices.contains x && !facts.written.contains c && !facts.loopWritten.contains c then
+          some (x, c)
+        else none
       | _, _ => none
     | _ => none
   let mut next := invalidate facts (writesHere s)

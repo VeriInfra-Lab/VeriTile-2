@@ -527,4 +527,51 @@ example (NUM_SMS : Nat) : Body :=
     r = dl.rank()
   }
 
+-- A guard opened inside a loop that later increments the bound is not recorded.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    for i in range(0, 4) {
+      if p < C { r0 = dl.rank() } else { t = p - C }
+      C += 1
+    }
+    r = dl.rank()
+  }
+
+-- The caller proof refers to the initial host value, including below an outer guard.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) (_fits : C < 2^31) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else {
+      for i in range(0, 4) {
+        t = p - C
+        C += 1
+      }
+    }
+    r = dl.rank()
+  }
+
+-- Even a matching host proof cannot justify a register written later in this loop.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) (_fits : C < 2^31) : Body := triton {
+    p = tl.program_id(axis=0)
+    for i in range(0, 4) {
+      if p < C { r0 = dl.rank() } else { t = p - C }
+      C += 1
+    }
+    r = dl.rank()
+  }
+
+-- A Lean Int binder is rejected by the guarded Nat check, not spliced as a signed offset.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Int) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else { t = p - C }
+    r = dl.rank()
+  }
+
 end VeriTile.Tests.TritonDistSignedIntegers
