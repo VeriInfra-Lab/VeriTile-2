@@ -500,5 +500,29 @@ theorem k10_completes {n rows cols : Nat} (x : RankTensor n (Fin (n*rows) × Fin
 #print axioms k10_completes
 
 #print axioms shapeOrder_leaves
+/-- The single-coordinate K10 client has exactly one physical segment. Its
+read of the scatter slot is retained even though no later event writes it. -/
+theorem k10_single_history (w : CellWrites) (s : DistState) {cs f}
+    (run : Run (k10Launch 1 1 1 w) ((k10Launch 1 1 1 w).initial s) cs f) (done_ : Complete f) :
+    f.history = [.segment (.cta ⟨0,[0]⟩) (@readsOf 1 1 1 0 0) (@writesOf 1 1 1 0 0)] ∧
+    f.mem.cell (@scatterSlot 1 1 1 0 0 0 0) = s.cell (@scatterSlot 1 1 1 0 0 0 0) := by
+  let job : Job 1 1 1 := (0,⟨0,by decide⟩)
+  have one (u : Job 1 1 1) : u = job := @Subsingleton.elim (Fin 1 × Fin 1) inferInstance u job
+  have starts : (k10Launch 1 1 1 w).start (ctaOf job) = some () := by simp [k10Launch,job_cta]
+  have alone (b : Agent) (ne : b ≠ ctaOf job) : (k10Launch 1 1 1 w).start b = none := by
+    cases h : jobOf 1 1 1 b with
+    | none => simp [k10Launch,h]
+    | some u => exact (ne ((one u) ▸ (cta_job h).symm)).elim
+  obtain ⟨rfl,_⟩ := (run_single_segment _ _ _ s starts alone (fun _ => rfl)).1 run done_
+  cases run with | cons step tail =>
+    cases tail with | nil =>
+      obtain ⟨u,mem,_,_,exec,rfl⟩ := shape_step (shape_initial _ _ _ _ _) step
+      rw [one u] at exec ⊢
+      refine ⟨rfl, Segment.frame (tileSeg_sound 1 1 (0 : Fin 1) 0) exec ?_⟩
+      rintro ⟨coord,_,eq⟩
+      exact (by decide : ("scatter" : VeriTile.Triton.RegionName) ≠ "output") (congrArg Addr.region eq)
+
+#axiomsClean k10_single_history
+
 end K10
 end VeriTile.Tests.T05Pilot
