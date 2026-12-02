@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "sin_kernel",
+    "lean": "VeriTile.Bench.Repairs.SinKernel.sourceKernel",
+    "source": "bench/tritonbench_g/sin_kernel/sin_kernel.py::kernel_function"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/sin_kernel-x.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a1/sin_kernel-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

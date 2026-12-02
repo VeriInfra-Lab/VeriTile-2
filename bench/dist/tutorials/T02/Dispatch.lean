@@ -32,18 +32,20 @@ def start (n bound : Nat) (e : Encoding n P) : Agent → Option (Option P)
 
 /-- Execute the original guarded quotation and use its event, with its
 actual source and destination. Returning from the guard emits nothing. -/
-noncomputable def next (n width bound : Nat) (e : Encoding n P) : Option P → Next (Option P)
+noncomputable def next (n width bound : Nat) (e : Encoding n P) (a : Agent) : Option P → Next (Option P)
   | none => .finish
   | some id =>
     let (r,p) := e.coords id
-    match sourceTrace n r p width bound with
-    | some [.mk event none] => .emitGroup ⟨.cta ⟨r,[p]⟩,event,.noValue⟩ [] (fun _ => none)
-    | _ => .finish
+    if (.cta ⟨r,[p]⟩ : Agent) = a then
+      match sourceTrace n r p width bound with
+      | some [.mk event none] => .emitGroup ⟨.cta ⟨r,[p]⟩,event,.noValue⟩ [] (fun _ => none)
+      | _ => .finish
+    else .finish
 
 noncomputable def program (n width bound : Nat) (w : CellWrites) (e : Encoding n P) :
     Launch (Option P) where
   start := start n bound e
-  program a := ⟨fun _ => idle a, fun pc _ => next n width bound e pc⟩
+  program a := ⟨fun _ => idle a, fun pc _ => next n width bound e a pc⟩
   symm := (RouteB.launch n width w).symm
   reach := .global
   gridRank := fun _ => 1
@@ -105,9 +107,9 @@ private theorem start_repaired : start n (n-1) (remote n) a = (jobAt n a).map so
         · simp [start, jobAt, hr]
         · simp [start, jobAt, hr]
 
-private theorem next_repaired (j : Job n) :
-    next n width (n-1) (remote n) (some j) =
-      .emitGroup (j.emission width) [] (fun _ => none) := by
+private theorem next_repaired (j : Job n) (a : Agent) :
+    next n width (n-1) (remote n) a (some j) =
+      (if j.owner = a then .emitGroup (j.emission width) [] (fun _ => none) else .finish) := by
   obtain ⟨active, routed⟩ := routes_to_each_peer j.src j.dst j.remote
   simp [next, remote, source_trace _ _ _ _ _ j.src.isLt, active, routed, Job.owner, Job.emission]
 
@@ -120,7 +122,7 @@ private theorem program_repaired (w : CellWrites) :
     funext pc s
     cases pc with
     | none => rfl
-    | some j => exact next_repaired j
+    | some j => exact next_repaired j a
   · funext a
     exact start_repaired
 
@@ -129,9 +131,9 @@ theorem original_start (w : CellWrites) (r p : Fin 2) :
     (launch 2 width 2 w).start (.cta ⟨r,[p]⟩) = some (some (r,p)) := by
   simp [launch, encoding, program, start, raw, r.isLt, p.isLt]
 
-/-- Reading the union of original CTA labels from the same pinned quotation. -/
-theorem original_next (w : CellWrites) (a : Agent) (s : DistState) (r p : Fin 2) :
-    ((launch 2 width 2 w).program a).next (some (r,p)) s =
+/-- Each original CTA reads its own label from the same pinned quotation. -/
+theorem original_next (w : CellWrites) (s : DistState) (r p : Fin 2) :
+    ((launch 2 width 2 w).program (.cta ⟨r,[p]⟩)).next (some (r,p)) s =
       .emitGroup ⟨.cta ⟨r,[p]⟩,.initiate (transfer r ((r.val+p.val+1)%2) width),.noValue⟩ []
         (fun _ => none) := by
   simp [launch, encoding, program, next, raw, source_trace 2 r p width 2 r.isLt, p.isLt]
@@ -151,6 +153,18 @@ theorem of_repaired_source (w : CellWrites) (n width : Nat)
   rw [layout]
   dsimp only [claim]
   rwa [program_repaired, ← sourceLaunch_eq]
+
+/-- The strongest signed-machine correctness statement applies directly
+to the fixed host argument of the original source. -/
+theorem repaired_implementsAll_completes (w : CellWrites) (s : DistState)
+    (x : RankTensor n (Fin width × Unit)) (inputs : Inputs x s) :
+    ImplementsAll (launch n width (n-1) w) s (fun f => Result x f.mem) ∧
+      Completes (launch n width (n-1) w) s :=
+  of_repaired_source w n width
+    (fun _ l => ImplementsAll l s (fun f => Result x f.mem) ∧ Completes l s)
+    (implementsAll_completes w s x inputs)
+
+#axiomsClean repaired_implementsAll_completes
 
 theorem repaired_drf (w : CellWrites) (s : DistState) (n width : Nat) :
     DRF (launch n width (n-1) w) s :=

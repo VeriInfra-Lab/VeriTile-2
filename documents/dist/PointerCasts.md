@@ -205,10 +205,10 @@ For the following source selectors, let `W` denote the element stride of the poi
 | AR add:586 | `symm_out_ptr + offsets` | new view, `W * offsets` | Source-only masked producer store. |
 | AR add:589 | `symm_out_ptr + tile_id * BLOCK_SIZE` | new view, `W * tile_id * BLOCK_SIZE` | Source-only base prior to the cast. |
 | AR cast:589 | `tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))` | prior result → int8, 0 at cast | Source-only byte view. |
-| AR add:592 | `ptr + n * 16` | int8, `16*n` | Source-only two-word read. The 16-bit-lane payload relation is [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890). |
-| AR add:593 | `mc_ptr + n * 16` | remote int8, `16*n` | Source-only first word write, #890. |
-| AR add:594 | `mc_ptr + n * 16` | remote int8, `16*n` | Source-only base for the second word write, #890. |
-| AR add:594 | `mc_ptr + n * 16 + 8` | remote int8, 8 more | Source-only second word write, #890. |
+| AR add:592 | `ptr + n * 16` | int8, `16*n` | Source-only two-word read. The 16-bit-lane payload relation is `WordPayload.WordOverLanes16` ([WordPayload.lean](../../VeriTile/Dist/Frontend/TritonExt/WordPayload.lean)); the multicast path remains source-only and unconnected ([#934](https://github.com/VeriInfra-Lab/VeriTile-2/issues/934)). |
+| AR add:593 | `mc_ptr + n * 16` | remote int8, `16*n` | Source-only first word write; payload relation in `WordPayload.WordOverLanes16`, multicast path unconnected (#934). |
+| AR add:594 | `mc_ptr + n * 16` | remote int8, `16*n` | Source-only base for the second word write; payload relation in `WordPayload.WordOverLanes16`, multicast path unconnected (#934). |
+| AR add:594 | `mc_ptr + n * 16 + 8` | remote int8, 8 more | Source-only second word write; payload relation in `WordPayload.WordOverLanes16`, multicast path unconnected (#934). |
 | NV remote:206 | `tl.cast(team, tl.int32, _semantic=_semantic)` | team scalar → int32, no address | External-call scalar ABI. |
 | NV remote:207 | `tl.cast(ptr, void_ptr, _semantic=_semantic)` | int8 view → void *, 0 | External-call address conversion. The extern returns `ptr.type`; multicast addressing is outside the per-launch adapter. |
 
@@ -260,7 +260,7 @@ Each row records a source operation reached by the indicated common roots. These
 
 The cast inventory takes the union of possible launch branches, including root 31's two grid barriers. It prunes the vector overload only where the actual operand establishes the scalar path: CO:211 requires int32 flags and the caller supplies a scalar target. CO:177 therefore takes LE:697 onward, with LE:700/702/703/711/713 retained. LE:695–696's `st_vector` dispatch, its LE:661–662 conversions and the vector helper's LE:250 cast are excluded. [Scalar caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/test/nvidia/test_common_ops.py#L86-L90)
 
-Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper, root-22 allocation, dispatch and source operations, and compares every selector digest and root set against the pinned AST. To run the eight source mutation controls against the same pin, use `TRITON_DIST_CHECKOUT="$TD" python3 -m unittest scripts.census.test_pointer_roots`. The 57-site check below keeps its original scope. The coordinator recorded root 22 as source-only, assigned its payload relation to [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890), and released the remaining active roots for classification. The literal line-548 spelling remains uncompiled. A separate compile check is unnecessary for T04, which does not reach this root. [Decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7315864373)
+Run `python3 scripts/census/check_pointer_roots.py "$TD"` with the pinned Triton-distributed checkout used below and the historical census commit available locally. It reconstructs the current pointer census using the scanner, checks all 32 identities and verifies the get wrapper, root-22 allocation, dispatch and source operations, and compares every selector digest and root set against the pinned AST. To run the eight source mutation controls against the same pin, use `TRITON_DIST_CHECKOUT="$TD" python3 -m unittest scripts.census.test_pointer_roots`. The 57-site check below keeps its original scope. The coordinator recorded root 22 as source-only, assigned its payload relation to [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890) (implemented as `WordPayload.WordOverLanes16` in [WordPayload.lean](../../VeriTile/Dist/Frontend/TritonExt/WordPayload.lean); connecting it to projected accesses and every team replica is tracked in [#934](https://github.com/VeriInfra-Lab/VeriTile-2/issues/934)), and released the remaining active roots for classification. The literal line-548 spelling and the multicast path remain source-only and unconnected. A separate compile check is unnecessary for T04, which does not reach this root. [Decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/593#issuecomment-7315864373)
 
 
 ## Coverage and totals
@@ -300,7 +300,7 @@ The 14 current roots reach **84 distinct source selectors** on the pinned CUDA c
 
 | Current root | Reachable sites | Disposition and remaining work |
 | --- | ---: | --- |
-| Root 22 | 29 | Source-only for the literal pointer-to-pointer cast and multicast path. The source is uncompiled. [#890](https://github.com/VeriInfra-Lab/VeriTile-2/issues/890) owns the relation for a 64-bit word over four 16-bit lanes. |
+| Root 22 | 29 | Source-only for the literal pointer-to-pointer cast and multicast path. The source is uncompiled and unconnected. The byte-level relation for a 64-bit word over four 16-bit lanes is `WordPayload.WordOverLanes16` ([WordPayload.lean](../../VeriTile/Dist/Frontend/TritonExt/WordPayload.lean)); connecting it to projected accesses and all replicas is [#934](https://github.com/VeriInfra-Lab/VeriTile-2/issues/934). |
 | Root 27 | 2 | Software grid barrier. The uint32 view and typed-read diagnostic are checked. The release atomic and acquire loads have an external implementation. |
 | Root 29 | 1 | The envreg provenance and exact keyword cast are source-only. The public adapter can check a supplied unique aligned address. |
 | Root 30 | 4 | Cooperative grid barrier. Includes the envreg cast and pointer increment; memory ordering and device provenance remain external. |
@@ -315,7 +315,7 @@ The 14 current roots reach **84 distinct source selectors** on the pinned CUDA c
 | Root 72 | 4 | T04 FP8 reference packing, subject to the typed allocation and displacement conditions in the original table. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
 | Root 73 | 4 | T04 reference unpacking, subject to the same typed allocation and displacement conditions. [#155](https://github.com/VeriInfra-Lab/VeriTile-2/issues/155) owns the T04 FP8/BF16 payload. |
 
-All 14 active identities have a disposition here. The historical 18 retired roots remain listed by path and function, without classification. Historical root 80 and the recorded current-root BF16/byte cases retain [#596](https://github.com/VeriInfra-Lab/VeriTile-2/issues/596). The separate root-22 payload relation belongs to #890. Closing [#448](https://github.com/VeriInfra-Lab/VeriTile-2/issues/448) remains with the coordinator following central acceptance.
+All 14 active identities have a disposition here. The historical 18 retired roots remain listed by path and function, without classification. Historical root 80 and the recorded current-root BF16/byte cases retain [#596](https://github.com/VeriInfra-Lab/VeriTile-2/issues/596). The separate root-22 byte-level payload relation is `WordPayload.WordOverLanes16` (#890), while connecting it to projected accesses and all replicas stays in [#934](https://github.com/VeriInfra-Lab/VeriTile-2/issues/934). Closing [#448](https://github.com/VeriInfra-Lab/VeriTile-2/issues/448) remains with the coordinator following central acceptance.
 
 ### Reproducing the source counts
 
