@@ -37,7 +37,7 @@ delivers it, independently of whether its CTA has returned. -/
 def launch (n width : Nat) (w : CellWrites) : Launch (Option (Job n)) where
   program a := ⟨fun _ => idle a, fun pc _ => match pc with
     | none => .finish
-    | some j => .emitGroup (j.emission width) [] (fun _ => none)⟩
+    | some j => if j.owner = a then .emitGroup (j.emission width) [] (fun _ => none) else .finish⟩
   start a := (jobAt n a).map some
   symm region := region == "payload" || region == "ready"
   reach := .global
