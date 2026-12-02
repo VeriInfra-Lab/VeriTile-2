@@ -1,0 +1,87 @@
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/05-intra-node-reduce-scatter.py:64-117; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
+-- Licence: MIT
+-- Changes: transcribed to Lean; complete pasted Python kernel bodies at their original ABIs
+import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
+import VeriTile.Dist.Frontend.TritonExt.Range
+
+namespace VeriTile.Bench.T05
+open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.TensorDescriptor VeriTile.Dist.Frontend.TritonExt.Range
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+def ringSignature : CallSignature where
+  pointers := [("c_ptr", .bf16), ("out_ptr", .bf16)]
+  scalars := [("M_per_rank", .integer), ("N", .integer), ("begin_idx", .integer)]
+  constexpr := ["num_splits", "BLOCK_SIZE_M", "BLOCK_SIZE_N"]
+
+def kernel_ring_reduce (c_ptr out_ptr : RegionName) (num_splits BLOCK_SIZE_M BLOCK_SIZE_N : Nat) : ComputeKernel :=
+  with_triton_signature ringSignature in triton {
+  """
+  The difference between this kernel and a normal reduction operation lies in the accumulation order.
+  In a normal reduction, the accumulation starts from the 0th row.
+  This kernel starts the accumulation from the `offset`.
+  """
+  c_desc = tl.make_tensor_descriptor(
+      c_ptr,
+      shape=[M_per_rank * num_splits, N],
+      strides=[N, 1],
+      block_shape=[BLOCK_SIZE_M, BLOCK_SIZE_N],
+  )
+  output_desc = tl.make_tensor_descriptor(
+      out_ptr,
+      shape=[M_per_rank, N],
+      strides=[N, 1],
+      block_shape=[BLOCK_SIZE_M, BLOCK_SIZE_N],
+  )
+
+  pid = tl.program_id(axis=0)
+  num_pid = tl.num_programs(axis=0)
+  num_tiles_m = tl.cdiv(M_per_rank, BLOCK_SIZE_M)
+  num_tiles_n = tl.cdiv(N, BLOCK_SIZE_N)
+  total_tiles = num_tiles_m * num_tiles_n
+  for tile_id in range(pid, total_tiles, num_pid):
+      tile_id_m = tile_id // num_tiles_n
+      tile_id_n = tile_id % num_tiles_n
+      # accum = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=out_ptr.dtype.element_ty)
+      cur_rank = (begin_idx + 1) % num_splits
+      accum = c_desc.load([
+          tile_id_m * BLOCK_SIZE_M + cur_rank * M_per_rank,
+          tile_id_n * BLOCK_SIZE_N
+      ])
+      for i in range(1, num_splits):
+          cur_rank = (i + begin_idx + 1) % num_splits
+          data = c_desc.load([
+              tile_id_m * BLOCK_SIZE_M + cur_rank * M_per_rank,
+              tile_id_n * BLOCK_SIZE_N
+          ])
+          accum += data
+
+      output_desc.store([tile_id_m * BLOCK_SIZE_M, tile_id_n * BLOCK_SIZE_N],
+                        accum)
+}
+
+def barrierSignature : CallSignature where
+  pointers := [("symm_flag_ptr", .i32)]
+  scalars := [("local_rank", .integer), ("rank", .integer), ("local_world_size", .integer)]
+  constexpr := []
+
+def barrier_all_intra_node_atomic_cas_block (symm_flag_ptr : RegionName) : Body :=
+  with_triton_signature barrierSignature in triton {
+  """
+  NOTE: this function should only be called with atomic support. memory over PCI-e does not support atomic r/w. DON'T use this function on such platforms.
+  """
+  with dl.simt_exec_region() as (thread_idx, block_size):
+      local_rank_offset = rank - local_rank
+      if thread_idx < local_world_size:  # thread_idx => local_rank
+          remote_ptr = dl.symm_at(symm_flag_ptr + local_rank, thread_idx + local_rank_offset)
+          while atomic_cas(remote_ptr, 0, 1, "sys", "release") != 0:
+              pass
+
+      if thread_idx < local_world_size:  # thread_idx => local_rank
+          while (atomic_cas(symm_flag_ptr + thread_idx, 1, 0, "sys", "acquire") != 1):
+              pass
+      __syncthreads()
+}
+
+end VeriTile.Bench.T05

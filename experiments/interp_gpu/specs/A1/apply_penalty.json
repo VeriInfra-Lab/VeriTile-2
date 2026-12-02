@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "apply_penalty",
+    "lean": "VeriTile.Bench.Repairs.ApplyPenalty.sourceKernel",
+    "source": "bench/tritonbench_g/apply_penalty/apply_penalty.py::_fwd_kernel_apply_penalty_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_P": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Logits",
+      "buffer": "Logits"
+    },
+    {
+      "parameter": "presence_penalty",
+      "buffer": "presence_penalty"
+    },
+    {
+      "parameter": "freqency_penalty",
+      "buffer": "freqency_penalty"
+    },
+    {
+      "parameter": "repetition_penalty",
+      "buffer": "repetition_penalty"
+    },
+    {
+      "parameter": "p_token_ids",
+      "buffer": "p_token_ids"
+    },
+    {
+      "parameter": "p_token_counts",
+      "buffer": "p_token_counts"
+    },
+    {
+      "parameter": "p_cumsum_seq_len",
+      "buffer": "p_cumsum_seq_len"
+    },
+    {
+      "parameter": "stride_logit_b",
+      "value": 4
+    },
+    {
+      "parameter": "stride_logit_s",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "Logits": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-logits.tensor"
+        },
+        "presence_penalty": {
+          "dtype": "fp32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-pres.tensor"
+        },
+        "freqency_penalty": {
+          "dtype": "fp32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-freq.tensor"
+        },
+        "repetition_penalty": {
+          "dtype": "fp32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-rep.tensor"
+        },
+        "p_token_ids": {
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-tids.tensor"
+        },
+        "p_token_counts": {
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-tcnt.tensor"
+        },
+        "p_cumsum_seq_len": {
+          "dtype": "int32",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/apply_penalty-csum.tensor"
+        }
+      },
+      "expected": {
+        "Logits": "tests/interp/fixtures/family_a1/apply_penalty-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Logits",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4
+      ]
+    }
+  ]
+}

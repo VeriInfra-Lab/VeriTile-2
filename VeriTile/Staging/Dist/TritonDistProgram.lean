@@ -85,6 +85,23 @@ noncomputable def projectFlat (args : LaunchArgs)
     (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ Emission)) :=
   (projectFlatSites args cuts pc state).map (List.map (Sum.map id (SiteEvent.emission args.agent)))
 
+/-- A rank agent has no enclosing CTA (`Agent.cta? (.rank r) = none`), so
+`agentProgram` never runs a segment for a rank agent (#881). -/
+theorem agentProgram_run_rank (args : LaunchArgs) (r : Rank) (h : args.agent = .rank r)
+    (pc : Cursor) (σ : DistState) :
+    ((agentProgram args).segment pc).run σ = none := by
+  simp [agentProgram, prepareIn, h, Agent.cta?]
+
+/-- A rank agent has no enclosing CTA (`Agent.cta? (.rank r) = none`), so
+`projectFlat` returns `none` on a rank agent (#881). -/
+theorem projectFlat_rank (args : LaunchArgs) (r : Rank) (h : args.agent = .rank r)
+    (cuts : Nat) (pc : Cursor) (state : BlockState) :
+    projectFlat args cuts pc state = none := by
+  simp [projectFlat, projectFlatSites, h, Agent.cta?]
+
+#print axioms agentProgram_run_rank
+#print axioms projectFlat_rank
+
 /-- A source-tagged spin and its emitted wait occupy the same flat index.
 The tagged result determines the flat entry. Its word is the evaluated
 spin operand, including any view and offset. -/
