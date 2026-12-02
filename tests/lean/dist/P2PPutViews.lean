@@ -13,6 +13,7 @@ private def put (unit : SourceDType) (nbytes sm pid : Nat) (maxNumSm : Nat := 16
   let start := pid * width
   let size := min (start + width) nbytes - start
   let launch : Launch := {
+    signalRegions := ["flag"]
     pointers := [
       ⟨"src_ptr", ⟨.global 0, "src", 0x10000000, nbytes, unit, Bool.true⟩, .bf16⟩,
       ⟨"dst_ptr", ⟨.global 0, "dst", 0x20000000, nbytes, unit, Bool.true⟩, .bf16⟩,
