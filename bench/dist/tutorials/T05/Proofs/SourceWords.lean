@@ -1,11 +1,23 @@
 import bench.dist.tutorials.T05.Contract
 import bench.dist.tutorials.T05.Client
+import VeriTile.Interp.Adequacy.Exec
 
 open VeriTile.Interp
 reflect_kernel VeriTile.Bench.T05.ringAt
 
 namespace VeriTile.Bench.T05.BF16
 open VeriTile.Dist VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
+
+/-- At any specialization and initial register/memory state, the executable word
+interpreter agrees with structural execution of the actual quoted K10 body.
+Connecting that structural execution to the scheduler's `encodedTileSeg` for
+arbitrary tiling and active masks is a separate obligation. -/
+theorem sourceExecution (scatter out : RegionName) (rows cols rank n blockRows blockCols : Nat)
+    (s : State (Option Word)) :
+    (interp (FPValue.partialAlgebra .bf16) (ringAt.mirror scatter out rows cols rank n blockRows blockCols) s).map State.lift =
+      FP.Structural.exec (FPValue.partialAlgebra .bf16).lift
+        (ringAt scatter out rows cols rank n blockRows blockCols) s.lift := by
+  rw [interp_eq_structural_exec,ringAt.toReal_mirror]
 
 /-- The physical input shards of #675's positive launch. Both senders contribute
 to each destination. The two destination chunks have different expected values. -/
@@ -83,6 +95,7 @@ theorem cancellationNotExact : ¬ ExactOrder [256,1,-256] := by
   exact impossible wrong
 
 #axiomsClean ringAt.toReal_mirror
+#axiomsClean sourceExecution
 #axiomsClean sourceFinite
 #axiomsClean twoNonzero
 #axiomsClean sourceExact
