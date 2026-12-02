@@ -41,26 +41,44 @@ theorem same_word_at_source (reading : DL.WaitReading) :
 
 /-- The pinned host fills a signed int64 allocation. Passing that storage cell
 straight to S4 cannot satisfy even a zero threshold. -/
-theorem raw_signed_zero_cannot_fire {P} (l : Launch P) (s : Machine) (p : Addr)
+theorem raw_signed_zero_cannot_fire_for_reading {P} (l : Launch P) (s : Machine) (p : Addr)
     (initial : s.mem.cell p = .of .int 0) (a : Agent) (n : Nat)
-    (m : DistState) (pending : List Outstanding) (result : Option MemCell) (reading : DL.WaitReading := .eq) :
+    (m : DistState) (pending : List Outstanding) (result : Option MemCell) (reading : DL.WaitReading) :
     ¬ Fire l s ⟨a, .wait (.word p) (waitCmp reading) n (.atomic .sys .acquire), .noValue⟩ m pending result := by
   intro h
   cases h with
   | wait _ _ _ _ _ old hw _ => simp [Machine.count?, initial, MemCell.readAs, MemCell.of] at hw
 
+/-- Compatibility entry point for the original EQ client. The general statement
+above takes the chosen reading explicitly. -/
+theorem raw_signed_zero_cannot_fire {P} (l : Launch P) (s : Machine) (p : Addr)
+    (initial : s.mem.cell p = .of .int 0) (a : Agent) (n : Nat)
+    (m : DistState) (pending : List Outstanding) (result : Option MemCell) (reading : DL.WaitReading := .eq) :
+    ¬ Fire l s ⟨a, .wait (.word p) (waitCmp reading) n (.atomic .sys .acquire), .noValue⟩ m pending result :=
+  raw_signed_zero_cannot_fire_for_reading l s p initial a n m pending result reading
+
 /-- One S4 firing with a projected natural zero as a premise. This statement
 does not build the kernel's initialization or reach the source cursor in a run. -/
-theorem projected_zero_fires {P} (l : Launch P) (s : Machine) (p : Addr)
-    (initial : s.mem.cell p = .of .nat 0) (a : Agent) (reading : DL.WaitReading := .eq) :
+theorem projected_zero_fires_for_reading {P} (l : Launch P) (s : Machine) (p : Addr)
+    (initial : s.mem.cell p = .of .nat 0) (a : Agent) (reading : DL.WaitReading) :
     Fire l s ⟨a, .wait (.word p) (waitCmp reading) 0 (.atomic .sys .acquire), .noValue⟩
       s.mem s.pending (some (.of .nat 0)) :=
   .wait _ _ _ _ _ 0 (by change (s.mem.cell p).readAs .nat = some 0; rw [initial]; rfl) (by cases reading <;> simp [waitCmp, Cmp.holds])
 
+/-- Compatibility entry point for the original EQ client. The general statement
+above takes the chosen reading explicitly. -/
+theorem projected_zero_fires {P} (l : Launch P) (s : Machine) (p : Addr)
+    (initial : s.mem.cell p = .of .nat 0) (a : Agent) (reading : DL.WaitReading := .eq) :
+    Fire l s ⟨a, .wait (.word p) (waitCmp reading) 0 (.atomic .sys .acquire), .noValue⟩
+      s.mem s.pending (some (.of .nat 0)) :=
+  projected_zero_fires_for_reading l s p initial a reading
+
 #axiomsClean publish_retire_phases
 #axiomsClean reuse_same_slot
 #axiomsClean same_word_at_source
+#axiomsClean raw_signed_zero_cannot_fire_for_reading
 #axiomsClean raw_signed_zero_cannot_fire
+#axiomsClean projected_zero_fires_for_reading
 #axiomsClean projected_zero_fires
 
 /-- Quotient/remainder decomposition of an item index by the producer and
