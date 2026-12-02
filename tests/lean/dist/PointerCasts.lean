@@ -118,7 +118,7 @@ example : (with_pointer_views (args .i64 .i64) in triton {
 -- T03:72-76 uses the signal's per-peer cell and ignores the successful return.
 -- Tag the neighbouring cells differently to make an incorrect address fail.
 private def signalArgs (declared stored : SourceDType) (target : Int) : Launch :=
-  { pointers := [⟨"symm_flag", scratch stored, declared⟩],
+  { signalRegions := ["scratch"], pointers := [⟨"symm_flag", scratch stored, declared⟩],
     integers := [("peer", 3), ("signal_value", target)] }
 
 private def signalState (value : MemCell) : DistState where
@@ -172,6 +172,9 @@ example : (with_pointer_views (signalArgs .u64 .u64 0) in triton {
     libshmem_device.signal_wait_until(symm_flag + peer, libshmem_device.NVSHMEM_CMP_EQ, 18446744073709551616)
   }) = .error "signal wait: target outside int64 and uint64 ranges" := rfl
 
+example : waitEQ {signalArgs .i64 .i64 0 with signalRegions := []} =
+    .error "signal wait: undeclared signal region" := rfl
+
 -- An ordinary write through an alias is rejected even before the later signal wait.
 example : (with_pointer_views (signalArgs .i64 .i64 7) in triton {
     aliased_ptr = symm_flag + peer
@@ -184,6 +187,11 @@ example : (with_pointer_views (signalArgs .i64 .i64 7) in triton {
 example : (with_pointer_views {signalArgs .i64 .i64 7 with signalRegions := ["scratch"]} in triton {
     tl.store(symm_flag + peer, 7)
   }) = .error "signal region: ordinary writes to an NVSHMEM signal are unsupported" := rfl
+
+-- A declared signal allocation is checked even when the kernel only forms an alias.
+example : (with_pointer_views {signalArgs .bf16 .bf16 0 with signalRegions := ["scratch"]} in triton {
+    alias_ptr = symm_flag + peer
+  }) = .error "signal region: expected int64 or uint64 storage" := rfl
 
 private def orderings := with_pointer_views (signalArgs .i64 .i64 7) in triton {
   u = tl.cast(symm_flag, pi_u64_t, _semantic=_semantic)
@@ -213,7 +221,7 @@ example : (with_pointer_views (signalArgs .i64 .i64 7) in triton {
 example : waitEQ (signalArgs .fp64 .i64 7) =
     .error "signal wait: expected an int64 or uint64 pointer" := rfl
 example : waitEQ (signalArgs .u64 .fp64 7) =
-    .error "signal wait: expected int64 or uint64 storage" := rfl
+    .error "signal region: expected int64 or uint64 storage" := rfl
 example : observeOne (waitEQ (signalArgs .u64 .i64 7)) (.of .nat 7) =
     .error "signal wait: expected an int64 cell" := rfl
 example : observeOne (waitEQ (signalArgs .i64 .u64 7)) (.of .int 7) =
@@ -233,6 +241,7 @@ example := with_pointer_views (signalArgs .i64 .i64 7) in triton {
 
 -- T03:85-94 and 139-147 put the sender's segment into that segment at the peer.
 private def putArgs (rank : Nat) (declared stored : SourceDType) (value : Int) : Launch := {
+  signalRegions := ["flag"]
   pointers := [
     ⟨"symm_ptr", ⟨.global rank, "bytes", 4096, 16, .i8, Bool.true⟩, .i8⟩,
     ⟨"symm_flag", ⟨.global rank, "flag", 8192, 16, stored, Bool.true⟩, declared⟩]
@@ -299,8 +308,8 @@ example : publishAndWait addBlock Bool.false .u64 .u64 2 1 (.of .nat (2^64-1)) =
 example : publishAndWait addNbi Bool.true .u64 .u64 1 0 (.of .nat (2^64-1)) =
     .ok (some 0, none, some 0) := rfl
 
-example : setBlock (putArgs 1 .u64 .i32 9) = .error "signal write: expected int64 or uint64 storage" := rfl
-example : addNbi (putArgs 1 .i32 .i32 9) = .error "signal write: expected an int64 or uint64 pointer" := rfl
+example : setBlock (putArgs 1 .u64 .i32 9) = .error "signal region: expected int64 or uint64 storage" := rfl
+example : addNbi (putArgs 1 .i32 .i32 9) = .error "signal region: expected int64 or uint64 storage" := rfl
 example : publishAndWait addBlock Bool.false .u64 .i64 1 0 (.of .nat 0) =
     .error "signal write: expected an int64 cell" := rfl
 example : publishAndWait addNbi Bool.true .u64 .u64 1 0 (.of .nat (2^64)) =

@@ -22,6 +22,7 @@ private def range (rank : Rank) (region : String) : List Addr :=
 private def flag (rank : Rank) : Addr := ⟨.global rank, ⟨"flag"⟩, 3⟩
 
 private def ctx : Shmem.Context where
+  signalRegion := fun p => if p.region = "flag" then some (.nvshmem Bool.true) else none
   issuer := block
   peCount := 3
   symmetric := fun _ => Bool.true
@@ -232,6 +233,7 @@ private def repairedSite (ready_ptr : RegionName) (source_pe ready_value : Nat) 
 
 private def wordArgs : LaunchArgs :=
   { agent := block, numRanks := 1, symmetric := fun _ => Bool.true, waitReading := .eq,
+    signalRegion := fun p => if p.region = "signal" then some (.nvshmem Bool.true) else none,
     order := fun _ _ => Equiv.refl _, wholeCta := Bool.true,
     byteRange := fun _ p off n => if off.isNone && n == 8 then some [p] else none }
 
@@ -363,6 +365,82 @@ theorem checkedWaitAndCas :
     issued (spin "count" 1) = some (.wait (.word flag) .eq 0 (.atomic .sys .acquire),none) ∧
     issued (spin "count" (-1)) = none ∧ issued (spin "count" (2^31)) = none := by
   exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+private def notify (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int32
+  dl.notify(p, 0, signal=$((n : Int)), sig_op="set", comm_scope="gpu")
+}
+private def poll (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int32
+  while ld(p) != $((n : Int)) { pass }
+}
+private def acquire (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int32
+  while ld_acquire(p, "gpu") != $((n : Int)) { pass }
+}
+private def add (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int32
+  atomic_add(p, $((n : Int)), scope="gpu", semantic="release")
+}
+private def foreignAdd (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  atomic_add(p, 1.0, scope="gpu", semantic="release")
+}
+private def floatLoad (p : RegionName) : Body := triton {
+  old = ld(p)
+}
+private noncomputable def ready (body : Body) (cfg : LaunchArgs) : Bool :=
+  ((body.start.prepare cfg default).bind (·.next)).isSome
+
+set_option maxRecDepth 16000 in
+theorem boundedWordSources :
+    ready (notify "count" 7) (args .int32) = Bool.true ∧
+    ready (notify "count" (2^31)) (args .int32) = Bool.false ∧
+    ready (poll "count" 7) (args .int32) = Bool.true ∧
+    ready (poll "count" (2^31)) (args .int32) = Bool.false ∧
+    ready (acquire "count" 7) (args .int32) = Bool.true ∧
+    ready (acquire "count" (2^31)) (args .int32) = Bool.false ∧
+    ready (add "count" 7) (args .int32) = Bool.true ∧
+    ready (add "count" (-1)) (args .int32) = Bool.false ∧
+    ready (add "count" (2^31)) (args .int32) = Bool.false ∧
+    ready (foreignAdd "count") (args .int32) = Bool.false ∧
+    ready (floatLoad "count") (args .int32) = Bool.false ∧
+    ready (floatLoad "payload") (args .int32) = Bool.true := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+private def wide (p : RegionName) (n : Int) : Body := triton {
+  tl.region p = tl.int64
+  alias_ptr = p + $((0 : Nat))
+  token = dl.wait(alias_ptr, 1, "gpu", "acquire", waitValue=$((n : Int)))
+}
+set_option maxRecDepth 16000 in
+theorem comparesDeclaredWidths :
+    ready (wide "count" (2^31)) (args .int64) = Bool.true ∧
+    ready (wide "count" 1) (args .int32) = Bool.false ∧
+    ready (wait "count" 1) (args .int64) = Bool.false ∧
+    ready (store "count" (2^31)) (args .int64) = Bool.false := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+#axiomsClean comparesDeclaredWidths
+
+private def undeclared := {args .int32 with signalRegion := fun _ => none}
+private def storeThenWait (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  st(p, $(((-1) : Int)))
+  token = dl.wait(p, 1, "gpu", "acquire", waitValue=1)
+}
+private noncomputable def projectsBoth : Bool := Id.run do
+  let some cut := (storeThenWait "count").start.prepare undeclared default | return Bool.false
+  let some (group, rest) := cut.next | return Bool.false
+  return (((rest.resume group []).prepare undeclared cut.evaluated.state).bind (·.next)).isSome
+
+set_option maxRecDepth 16000 in
+theorem undeclaredWordRejected :
+    ready (wait "count" 1) undeclared = Bool.false ∧
+    ready (notify "count" 1) undeclared = Bool.false ∧
+    ready (spin "count" 1) undeclared = Bool.false ∧ projectsBoth = Bool.false := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
+#axiomsClean boundedWordSources
+#axiomsClean undeclaredWordRejected
 private noncomputable def returnedStore (cell : MemCell) : Option Nat := do
   let cfg := args .int32
   let cut ← (load "count").start.prepare cfg default

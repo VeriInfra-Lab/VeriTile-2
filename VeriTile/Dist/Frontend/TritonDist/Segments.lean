@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
+import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
@@ -35,6 +36,15 @@ structure ResultRegister where
   dtype : TileDType
   shape : TileShape
 
+/-- Source element declarations retained before algorithm IR erases fixed integer widths. -/
+inductive SignalStorage where
+  | i32 | i64 | u64 | other
+  deriving DecidableEq
+
+private def SignalStorage.agrees : SignalStorage → SignalRegion.Reading → Bool
+  | .i32, .int32 | .i64, .int64 | .i64, .nvshmem Bool.true | .u64, .nvshmem Bool.false => Bool.true
+  | _, _ => Bool.false
+
 structure CallSite where
   id : Nat
   call : Call
@@ -47,6 +57,15 @@ structure CallSite where
   element : Option TileDType := none
   /-- `language_extra.atomic_add` requires an integer pointer element (E-TD19, #793). -/
   intElementOnly : Bool := Bool.false
+  /-- Original region values survive peer aliases and pointer offsets. -/
+  sourceStorage : List (RegionName × SignalStorage) := []
+
+private def CallSite.checkedReading (site : CallSite) (layout : Addr → Option SignalRegion.Reading)
+    (p : Addr) : Option (Option SignalRegion.Reading) := do
+  let r := layout p
+  if let some view := r then
+    guard (site.sourceStorage.all fun (name, storage) => name != p.region || storage.agrees view)
+  return r
 
 inductive LoopBounds where
   | counted (stop : RegName)
@@ -726,10 +745,11 @@ private def registerDescriptor (name : RegName) (assign : Expr) : Expr :=
   mkApp3 (mkConst ``ResultRegister.mk) (mkStrLit name) types[0]! types[1]!
 
 private structure SplitState where
+  storage : Option Expr := none
   seen : List Nat := []
   registers : Std.HashMap RegName Expr := {}
 
-private def makeSite (cut : Cut) (dest element : Expr)
+private def makeSite (cut : Cut) (dest element storage : Expr)
     (registers : Std.HashMap RegName Expr) : TermElabM Expr := do
   let call ← elabTerm cut.call (some (mkConst ``Call))
   let operands ← mkListLit (mkConst ``String) (cut.operands.toList.map mkStrLit)
@@ -742,7 +762,7 @@ private def makeSite (cut : Cut) (dest element : Expr)
     | none => mkAppOptM ``Option.none #[some (mkConst ``Nat)]
     | some id => mkAppM ``Option.some #[mkNatLit id]
   let intOnly : Expr := Lean.mkConst (if cut.intElementOnly then ``Bool.true else ``Bool.false)
-  return mkApp8 (Lean.mkConst ``CallSite.mk) (mkNatLit cut.id) call operands dest wait types element intOnly
+  return mkAppN (Lean.mkConst ``CallSite.mk) #[mkNatLit cut.id, call, operands, dest, wait, types, element, intOnly, storage]
 
 private def splitDest (cut : Cut) (stmts : Expr) : TermElabM (Expr × Expr) := do
   let some name := cut.dest
@@ -829,7 +849,9 @@ private partial def splitList (nameRoot : String) (cuts : Std.HashMap RegName Cu
       let (dest, rest) ← splitDest cut stmts
       let (element, rest) ← splitElement cut rest
       stmts := rest
-      let site ← makeSite cut dest element (← split.get).registers
+      let st ← split.get
+      let some storage := st.storage | throwError "TritonDist: missing source storage table"
+      let site ← makeSite cut dest element storage st.registers
       nodes := (← pushCode nodes code).push (mkApp (mkConst ``Node.site) site)
       code := #[]
       hasSite := Bool.true
@@ -906,7 +928,7 @@ private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM Trit
       $r:ident = $rank
       $n:ident = $localSize
       $p:ident = $flags + $zero:tritonExpr
-      $off:ident = $r:ident - $lr:ident
+      $off:ident = tl.cast($r:ident, tl.int64) - tl.cast($lr:ident, tl.int64)
       if $i:ident < $n:ident {
         $remote:ident = dl.symm_at($p:ident + $lr:ident, $i:ident + $off:ident)
         while atomic_cas($remote:ident, 0, 1, "sys", "release") != 0 { pass }
@@ -1039,6 +1061,26 @@ private def threadZeroStatements (stmts : Array Syntax) : Except String (Option 
   let (rest, found, _) ← threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
   return if found then some (stmts.extract 0 pos ++ rest) else none
 
+/-- Inspect the same region declarations emitted by `with_triton_signature`.
+Use the Lean region value so evaluating a caller-supplied name and remapping it
+to a peer still checks the original declaration. -/
+private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
+  let mut pairs := []
+  for stmt in stmts do
+    if let `(tritonStmt| tl.region $i:ident = $d:tritonDType $[, $is:ident = $ds:tritonDType]*) := stmt then
+      for (name, dtype) in #[(i, d)] ++ is.zip ds do
+        let k := match dtype with
+          | `(tritonDType| tl.int32) => ``SignalStorage.i32
+          | `(tritonDType| tl.int64) => ``SignalStorage.i64
+          | `(tritonDType| tl.uint64) => ``SignalStorage.u64
+          | _ => ``SignalStorage.other
+        -- A shared call signature may list unused pointer formals that the
+        -- enclosing Lean definition did not bind. They have no physical region.
+        unless (← resolveId? name).isSome do continue
+        let region ← elabTermEnsuringType name (mkConst ``RegionName)
+        pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
+  mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
+
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
 the splitter and coverage check. Ordinary elaboration uses the list unchanged. -/
@@ -1049,6 +1091,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then
       throwUnsupportedSyntax
+  let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
     throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
@@ -1105,8 +1148,10 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   unless alg.getAppFn.isConstOf ``Kernel.mk do
     throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
   let args := alg.getAppArgs
-  let split ← IO.mkRef ({} : SplitState)
-  let (_, nodes) ← splitList nameRoot state.cuts split [] (← transform args[2]!)
+  let split ← IO.mkRef ({storage := some (← sourceStorage stmts)} : SplitState)
+  let body ← transform args[2]!
+  SignedIntegers.rejectNaturalSub body
+  let (_, nodes) ← splitList nameRoot state.cuts split [] body
   let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()
@@ -1423,7 +1468,7 @@ private def lowerDL (args : LaunchArgs) (pc : Cursor) (state : BlockState)
   let ctx : DL.CallContext := {
     agent := args.agent, numRanks := args.numRanks, blockSize := 0
     symmetric := args.symmetric, evalAddr := scalarAddress state site args
-    evalNat := operandNat state site, signalRegion := args.signalRegion }
+    evalNat := operandNat state site, signalRegion := fun p => (site.checkedReading args.signalRegion p).join }
   match ← call.lower ctx with
   | .scalar n => return (pc, [writeCode (← scalarResult site n)])
   | .address p => return (pc, [writeCode (← pointerResult args site p)])
@@ -1452,7 +1497,7 @@ private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
   let phase := pc.teamPhase + 1
   let ctx : Shmem.Context := {
     issuer := args.agent, peCount := args.numRanks, symmetric := args.symmetric
-    evalNat := operandNat state site, evalSignalValue := some (nvSignalOperand state site), signalRegion := args.signalRegion
+    evalNat := operandNat state site, evalSignalValue := some (nvSignalOperand state site), signalRegion := fun p => (site.checkedReading args.signalRegion p).join
     evalByteRange := bytesAt state site args
     evalSignalWord := scalarAddress state site args, collectiveReady := args.collectiveReady
     teamRound := some ⟨args.teamKey, phase⟩ }
@@ -1470,8 +1515,8 @@ private def isIntElement : TileDType → Bool
   | _ => Bool.false
 
 private def projectAccess (args : LaunchArgs) (site : CallSite) (last : Bool)
-    (access : LanguageExtra.AccessPlan MemCell) : Option Work :=
-  let reading := args.signalRegion access.addr
+    (access : LanguageExtra.AccessPlan MemCell) : Option Work := do
+  let reading ← site.checkedReading args.signalRegion access.addr
   match access.op with
   | .load => do
     let dest ← site.dest
@@ -1678,7 +1723,7 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
         let t ← state.regs .bool r.shape r.name
         return r.shape.allIndices.map t.data
       evalWordValue := operandNat state site, threadCoord := threadCoord args.agent
-      signalRegion := args.signalRegion
+      signalRegion := fun p => (site.checkedReading args.signalRegion p).join
       round := if pc.wholeSimt then some ⟨phase, args.threadCount⟩ else none }
     if let .ldAcquireSpin ptr threshold cmp := call then
       let wait ← LanguageExtra.lowerLdAcquireSpin ctx ptr threshold cmp

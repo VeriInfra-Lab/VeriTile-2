@@ -323,6 +323,14 @@ def render(rows, admissions):
                       "static preludes, parameter defaults, tensor-annotation operands including `prim_func` tensor "
                       "parameters, static assert and branch conditions, and operands nested in prelude calls. "
                       "Coordinator decision Q1 (a) on #84; tested by `tests/lean/TileLangParams.lean`.")
+        elif name in ("alloc_local", "alloc_var"):
+            shape = ("2 positional operands, or 1 + `dtype`" if name == "alloc_local" else
+                     "1 or 2 positional operands, or 1 + `init`; a string `init` and a `scope` fail admission")
+            if name == "alloc_local":
+                keywords.append("dtype")
+            reason = (f"{shape}. Only as a top-level statement `name = T.{name}(…)` of the `with T.Kernel` body; "
+                      "nested in a loop, branch, role, macro, prelude or operand it fails admission. "
+                      "Coordinator decision Q2 (a′) on #85; tested by `tests/lean/TileLangAlloc.lean`.")
         elif name == "GemmWarpPolicy":
             reason = "Only the policy value `T.GemmWarpPolicy.FullRow`."
         elif kind == "dtype" or name in ("float16", "float32", "bfloat16", "int32", "int64", "bool"):

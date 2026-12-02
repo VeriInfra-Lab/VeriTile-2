@@ -117,6 +117,7 @@ def Call.lower (ctx : CallContext) : Call → Option Result
     let ptr ← ctx.evalAddr ptr
     let count ← ctx.evalNat count
     let threshold ← ctx.evalNat threshold
+    discard (SignalRegion.typedOperand ctx.signalRegion ptr threshold)
     guard ((List.range count).all fun i =>
       (SignalRegion.typedOperand ctx.signalRegion { ptr with offset := ptr.offset + i } threshold).isSome)
     return .wait ⟨ptr, count, threshold, scope, order⟩

@@ -1,0 +1,67 @@
+import VeriTile.TileLang
+import VeriTile.TileLang.Scale.Mem
+import VeriTile.Meta.StatementAudit
+
+namespace VeriTile.Tests.TileScaleMem
+open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileLang.Scale.Mem
+
+-- Ask the actual public grammar before using the hand-transcribed S2 mapping.
+run_cmd
+  for (body, expected) in [
+      ("T.copy(X, Y)", Bool.true),
+      ("T.ld(X[0], Y[0], scope=\"sys\", sem=\"acquire\")", Bool.false),
+      ("T.st(X[0], Y[0], scope=\"sys\", sem=\"release\")", Bool.false),
+      ("T.atom_add(X[0], 1, scope=\"sys\", sem=\"acq_rel\")", Bool.false)] do
+    let source := "tilescale { @tilelang.jit def f(X, Y): {with T.Kernel(1, threads=32) as b: {" ++
+      body ++ "}; return X} }"
+    unless (Parser.runParserCategory (← getEnv) `term source).isOk == expected do
+      throwError "TileScale parser coverage changed: {body}"
+
+private def p : Addr := ⟨.global 0, "flag", 3⟩
+private def writer := Agent.rank 0
+private def reader := Agent.rank 1
+private def args (issuer : Agent) : Args := { issuer, cells := [p], src := [], dst := [], word := p }
+
+private def emits (pin : Source) (op : Operation) (scope sem : String) (agent : Agent) (e : Event) : Prop :=
+  lower pin op scope sem (args agent) = some (.lanes [[e]])
+
+-- Different CUDA-scope stores/loads over the same actual physical word.
+theorem sysEdge :
+    ∃ st ld, emits .tileScale71e7145 .st "sys" "release" writer st ∧
+      emits .tileScale71e7145 (.ld Bool.false) "sys" "acquire" reader ld ∧
+      SyncEdge .ownRank p (writer, st) (reader, ld) := by
+  refine ⟨.access .store p (.atomic .sys .release), .access .load p (.atomic .sys .acquire),
+    rfl, rfl, .word p, _, _, rfl, rfl, rfl, rfl, ?_, ?_⟩ <;> trivial
+
+theorem gpuNoEdge :
+    ∃ st ld, emits .tileScale71e7145 .st "gpu" "release" writer st ∧
+      emits .tileScale71e7145 (.ld Bool.false) "gpu" "acquire" reader ld ∧
+      ¬ SyncEdge .ownRank p (writer, st) (reader, ld) := by
+  refine ⟨.access .store p (.atomic .gpu .release), .access .load p (.atomic .gpu .acquire),
+    rfl, rfl, not_syncEdge_of_acquire_gpu (c := .word p) (o := .acquire) rfl (by decide)⟩
+
+example : emits .tileScale71e7145 .atomAdd "sys" "acq_rel" writer (.access .update p (.atomic .sys .acqRel)) := rfl
+example : lower .tileScale71e7145 .atomAdd "cta" "relaxed" (args writer) = none := rfl
+example : lower .tileScale71e7145 .atomAdd "gpu" "weak" (args writer) = none := rfl
+example : lower .tileScale71e7145 .st "gpu" "acquire" (args writer) = none := rfl
+example : lower .tileScale71e7145 (.ld Bool.false) "sys" "release" (args reader) = none := rfl
+example : lower .tileScale71e7145 (.ld Bool.false) "warp" "acquire" (args reader) = none := rfl
+
+-- The later API checks the noncoherent flag. The older wrapper forwards it;
+-- W1 grants only a plain load.
+example : emits .tileScale71e7145 (.ld Bool.true) "gpu" "weak" reader (.access .load p .plain) := rfl
+example : lower .tileScale71e7145 (.ld Bool.true) "sys" "weak" (args reader) = none := rfl
+example : lower .tileScale71e7145 (.ld Bool.true) "gpu" "acquire" (args reader) = none := rfl
+example : emits .deepEPIntranode9ba8a605 (.ld Bool.true) "gpu" "acquire" reader (.access .load p .plain) := rfl
+-- Ordinary CTA/volatile flags stay plain. Only the site-specific A7/A11
+-- readings in the DeepEP intranode port choose an atomic access.
+example : emits .tileScale71e7145 (.ld Bool.false) "gpu" "volatile" reader (.access .load p .plain) := rfl
+example : emits .deepEPIntranode9ba8a605 (.ld Bool.false) "gpu" "volatile" reader (.access .load p (.atomic .gpu .relaxed)) := rfl
+example : emits .tileScale71e7145 .st "cta" "release" writer (.access .store p .plain) := rfl
+example : emits .deepEPIntranode9ba8a605 .st "cta" "release" writer (.access .store p (.atomic .cta .release)) := rfl
+example : emits .deepEPIntranode9ba8a605 (.ld Bool.false) "cta" "acquire" reader (.access .load p (.atomic .cta .acquire)) := rfl
+example : emits .deepEPIntranode9ba8a605 .st "cta" "relaxed" writer (.access .store p .plain) := rfl
+
+#axiomsClean sysEdge
+#axiomsClean gpuNoEdge
+end VeriTile.Tests.TileScaleMem

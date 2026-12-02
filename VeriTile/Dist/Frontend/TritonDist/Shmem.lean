@@ -102,7 +102,8 @@ private def remoteWord (ctx : Context) (p : Syntax) (pe : Rank) : Option Addr :=
   let dest ← symmAt ctx.symmetric addr pe
   match ctx.signalRegion dest with
   | some .int32 | some .int64 => none
-  | none | some (.nvshmem _) => return dest
+  | some (.nvshmem _) => return dest
+  | none => none
 
 private def delivered (issuer : Agent) : Bump :=
   ⟨.delivered issuer, .add, 1, .shmem .release⟩

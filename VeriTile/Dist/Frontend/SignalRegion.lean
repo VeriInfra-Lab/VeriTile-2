@@ -61,10 +61,9 @@ def nvOperand (i : Int) : Option (BitVec 64) := do
   return BitVec.ofInt 64 i
 
 /-- A typed word operation needs the input range common to the signed source and
-its counting view. The abstract S2 call table can also be evaluated without a
-physical allocation; the checked execution rejects unregistered word events. -/
+its counting view. A source signal operation requires a declared physical word. -/
 def typedOperand (layout : Addr → Option Reading) (p : Addr) (n : Nat) : Option Nat := do
-  let some r := layout p | return n
+  let r ← layout p
   match r with
   | .nvshmem _ => none
   | .int32 | .int64 => guard (n < r.limit); return n
