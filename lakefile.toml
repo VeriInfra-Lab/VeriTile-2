@@ -552,17 +552,20 @@ globs = [
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
+  "tests.lean.dist.MoEToken",
   "tests.lean.dist.MoeDType",
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
   "tests.lean.dist.PointerCasts",
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
+  "bench.dist.tutorials.T01.+",
   "tests.lean.dist.TritonDistShmem",
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
   "tests.lean.dist.TypedDistributedPointers",
+  "tests.lean.dist.TritonDistSignedIntegers",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
@@ -610,6 +613,7 @@ globs = [
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
+  "tests.lean.dist.JudgmentBridge",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
@@ -651,6 +655,8 @@ globs = [
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
+  "tests.lean.TileLangAlloc",
+  "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
 ]
 
@@ -688,6 +694,14 @@ name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
 
 [[lean_lib]]
+name = "Tutorial05"
+globs = ["bench.dist.tutorials.T05.+"]
+
+[[lean_lib]]
+name = "Tutorial06"
+globs = ["bench.dist.tutorials.T06.+"]
+
+[[lean_lib]]
 name = "Tutorial07"
 globs = ["bench.dist.tutorials.T07.+"]
 
@@ -722,3 +736,33 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 [[lean_lib]]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
+
+[[lean_lib]]
+name = "InterpFamilyA1"
+globs = [
+  "bench.tritonbench_g.add_example.+",
+  "bench.tritonbench_g.add_value.+",
+  "bench.tritonbench_g.apply_penalty.+",
+  "bench.tritonbench_g.cosine_compute.+",
+  "bench.tritonbench_g.dropout_triton.+",
+  "bench.tritonbench_g.fifth_order_sph_harmonics.+",
+  "bench.tritonbench_g.fused_activation.+",
+  "bench.tritonbench_g.geglu_tanh_triton.+",
+  "bench.tritonbench_g.isfinite_kernel.+",
+  "bench.tritonbench_g.masked_add_cuda.+",
+  "bench.tritonbench_g.pow_scalar_tensor.+",
+  "bench.tritonbench_g.relu_strided_buffer.+",
+  "bench.tritonbench_g.relu_triton_kernel.+",
+  "bench.tritonbench_g.seeded_dropout.+",
+  "bench.tritonbench_g.sin_computation.+",
+  "bench.tritonbench_g.sin_kernel.+",
+  "bench.tritonbench_g.square_matrix.+",
+  "bench.tritonbench_g.swiglu_backward.+",
+  "bench.tritonbench_g.swiglu_fwd.+",
+  "bench.tritonbench_g.swiglu_triton.+",
+  "bench.tritonbench_g.triton_mul2.+",
+  "bench.tritonbench_g.uniform_sampling.+",
+  "bench.tritonbench_g.vector_addition.+",
+  "bench.tritonbench_g.vector_addition_custom.+",
+  "tests.interp.FamilyA1",
+]

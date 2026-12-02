@@ -1,4 +1,16 @@
-"""Offline fixture regressions, plus live tests when a pinned checkout is provided:
+"""Sign-off witness for the pinned pre-LowerTileOp structural comparison (#91).
+
+The committed sequential_gemm.json fixes source/function, TileLang/TVM pins,
+root 8, M/N/K=128/96/64, and block_M/block_N/block_K=32/32/16. No parameter
+is universally quantified. The live second instantiation also exercises tails.
+A and B are tensor placeholders with source defaults fp16 and fp32 accumulation.
+Their elements are never sampled. The observed grid is 3 by 4 with 128 threads
+per block and four serial k iterations. bx/by/k are bound indices. The
+observation is the launch, buffer map and ordered nested operator tree.
+The two independent edits below test both order sensitivity and the exclusion
+of buffer-region indices; no equality of numerical outputs is asserted.
+
+Offline fixture regressions, plus live tests when a pinned checkout is provided:
 
   python scripts/tilelang/test_tir_correspondence.py --checkout /path/to/tilelang
 """
@@ -28,7 +40,7 @@ def run(*args, env=None):
     return subprocess.run(args, cwd=ROOT, text=True, capture_output=True, env=env)
 
 
-# The three alternatives modify the imported real program, before public Program.bind.
+# The alternatives modify the imported real program before public Program.bind.
 ALTERED = """
 import tests.lean.TileLangPinnedRoots
 open VeriTile.TileLang
@@ -51,6 +63,20 @@ def changeScope := alter fun body => body.map fun
 def shortLoop := alter fun body => body.map fun
   | .loop bs iter _ inner => .loop bs iter [.pos (.integer 1)] inner
   | s => s
+
+-- Keep the same two source buffers, copy operations, scopes and loop bounds.
+def swapReads := alter fun body => body.map fun
+  | .loop bs iter args (a :: b :: rest) => .loop bs iter args (b :: a :: rest)
+  | s => s
+
+-- At bx=1 and block_N=32 this redirects the final store from column 32 to 0.
+def wrongColumn := alter fun body => body.map fun
+  | .invoke `T.copy [.pos src, .pos (.index `C [row, .atIndex (.binary .mul (.ident `bx) (.ident `block_N))])] =>
+      .invoke `T.copy [.pos src, .pos (.index `C [row, .atIndex (.integer 0)])]
+  | s => s
+
+#guard swapReads != PinnedRoots.programs[7]!
+#guard wrongColumn != PinnedRoots.programs[7]!
 """
 
 
@@ -120,6 +146,23 @@ class Correspondence(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("structural mismatch", result.stderr)
                 self.assertIn(marker, result.stderr)
+
+    def test_order_and_region_boundary(self):
+        def compare(program):
+            return self.check(self.artifact, "--lean-module", "AlteredGemm", "--lean-program",
+                              program, live=CHECKOUT is not None)
+
+        swapped = compare("swapReads")
+        self.assertEqual(swapped.returncode, 1, swapped.stdout + swapped.stderr)
+        self.assertIn("structural mismatch", swapped.stderr)
+        self.assertIn("A_shared", swapped.stderr)
+        self.assertIn("B_shared", swapped.stderr)
+
+        redirected = compare("wrongColumn")
+        self.assertEqual(redirected.returncode, 0, redirected.stderr)
+        original = json.loads(self.artifact.read_text())
+        self.assertEqual(json.loads(redirected.stdout)["structure"], original["structure"])
+        self.assertGreater(original["structure"]["launch"]["blockIdx.x"], 1)
 
     def test_fixture_mutations(self):
         for mutation in ("launch", "loop", "transpose_B", "clear_accum", "policy", "C_col"):

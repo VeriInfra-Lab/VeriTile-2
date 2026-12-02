@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "add_example",
+    "lean": "VeriTile.Bench.Repairs.AddExample.Contiguous.add_kernel",
+    "source": "bench/tritonbench_g/add_example/add_example.py::add_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {},
+  "arguments": [
+    {
+      "parameter": "in_ptr0",
+      "buffer": "in_ptr0"
+    },
+    {
+      "parameter": "in_ptr1",
+      "buffer": "in_ptr1"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    },
+    {
+      "parameter": "BLOCK_SIZE",
+      "value": 4
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "in_ptr0": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/add_example-x.tensor"
+        },
+        "in_ptr1": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/add_example-y.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_a1/add_example-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

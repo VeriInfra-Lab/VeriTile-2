@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "square_matrix",
+    "lean": "VeriTile.Bench.Repairs.SquareMatrix.fp32Kernel",
+    "source": "bench/tritonbench_g/square_matrix/square_matrix.py::square_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "input_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "output_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "n_cols",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/square_matrix-in.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a1/square_matrix-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}

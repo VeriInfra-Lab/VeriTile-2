@@ -625,7 +625,7 @@ theorem twoFenceSteps :
     let pc := twoFences.start
     let flat := [.inr (fenceEmission (.shmem .release)), .inr (fenceEmission .plain)]
     ∃ observed trace, (agentProgram cfg).Steps pc (observed.map Prod.snd) ∧
-      (AgentProgram.ofBody cfg.agent).Steps flat trace ∧ List.Forall₂ AgreesAt observed trace ∧
+      (AgentProgram.ofBody cfg.agent .executingAgent).Steps flat trace ∧ List.Forall₂ AgreesAt observed trace ∧
       (observed.map Prod.snd).filterMap Sum.getRight? = [.fence (.shmem .release), .fence .plain] := by
   dsimp only
   let pc₀ := twoFences.start

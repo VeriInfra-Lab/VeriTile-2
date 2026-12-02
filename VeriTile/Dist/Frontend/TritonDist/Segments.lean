@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
+import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
@@ -906,7 +907,7 @@ private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM Trit
       $r:ident = $rank
       $n:ident = $localSize
       $p:ident = $flags + $zero:tritonExpr
-      $off:ident = $r:ident - $lr:ident
+      $off:ident = tl.cast($r:ident, tl.int64) - tl.cast($lr:ident, tl.int64)
       if $i:ident < $n:ident {
         $remote:ident = dl.symm_at($p:ident + $lr:ident, $i:ident + $off:ident)
         while atomic_cas($remote:ident, 0, 1, "sys", "release") != 0 { pass }
@@ -1049,6 +1050,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then
       throwUnsupportedSyntax
+  let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
     throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
@@ -1106,7 +1108,9 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
   let args := alg.getAppArgs
   let split ← IO.mkRef ({} : SplitState)
-  let (_, nodes) ← splitList nameRoot state.cuts split [] (← transform args[2]!)
+  let body ← transform args[2]!
+  SignedIntegers.rejectNaturalSub body
+  let (_, nodes) ← splitList nameRoot state.cuts split [] body
   let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()
@@ -1147,19 +1151,59 @@ structure LaunchArgs where
   inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
     fun _ _ dtype => BlockState.defaultCarrier dtype
 
-/-- The source forms whose participants are a warp. Scalar lane IDs do not
-communicate between lanes. The remaining admitted event scopes are CTA/GPU/system. -/
+private def copyKindUsesWarp : Shmem.CopyKind → Bool
+  | .get _ => Bool.false
+  | .put _ => Bool.false
+  | .signalBlock .. => Bool.false
+  | .signalWarp .. => Bool.true
+
+private def shmemCallUsesWarp : Shmem.Call → Bool
+  | .barrier => Bool.false
+  | .fence => Bool.false
+  | .copy kind .. => copyKindUsesWarp kind
+  | .signalOp .. => Bool.false
+  | .signalWait .. => Bool.false
+
+private def extraCallUsesWarp : LanguageExtra.Call → Bool
+  | .tid _ => Bool.false
+  | .laneid => Bool.false
+  | .shuffle .. => Bool.true
+  | .barrier => Bool.false
+  | .membar => Bool.false
+  | .memory .. => Bool.false
+  | .wait .. => Bool.false
+  | .ldAcquireSpin .. => Bool.false
+  | .compareExchangeSpin .. => Bool.false
+
+private def dlCallUsesWarp : DL.Call → Bool
+  | .rank => Bool.false
+  | .numRanks => Bool.false
+  | .symmAt .. => Bool.false
+  | .wait .. => Bool.false
+  | .consumeToken .. => Bool.false
+  | .notify .. => Bool.false
+  | .simtRegion .. => Bool.false
+
+/-- The source forms whose participants are a warp. Every constructor of `Call`,
+`DL.Call`, `Shmem.Call`, `Shmem.CopyKind`, `LanguageExtra.Call` and `Node` is
+matched explicitly so adding a new constructor requires classifying it (#889).
+Scalar lane IDs do not communicate between lanes. The remaining admitted event
+scopes are CTA/GPU/system. -/
 private def Call.usesWarp : Call → Bool
-  | .shmem (.copy (.signalWarp ..) ..) | .shmemThreadZero (.copy (.signalWarp ..) ..)
-  | .extra (.shuffle ..) => Bool.true
-  | _ => Bool.false
+  | .dl c => dlCallUsesWarp c
+  | .shmem c => shmemCallUsesWarp c
+  | .shmemThreadZero c => shmemCallUsesWarp c
+  | .extra c => extraCallUsesWarp c
+  | .simtParam _ => Bool.false
+  | .gridBarrier _ => Bool.false
 
 mutual
 private def nodeUsesWarp : Node → Bool
+  | .code _ => Bool.false
   | .site s => s.call.usesWarp
   | .loop _ _ body => nodesUseWarp body
   | .branch _ yes no => nodesUseWarp yes || nodesUseWarp no
-  | _ => Bool.false
+  | .atomic .. => Bool.false
 
 private def nodesUseWarp : List Node → Bool
   | [] => Bool.false

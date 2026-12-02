@@ -1,3 +1,4 @@
+import VeriTile.Dist.SegmentBridge
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 import bench.examples.VectorAdd.Kernels
