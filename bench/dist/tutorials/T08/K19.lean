@@ -1,6 +1,6 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py (kernel_gemm_rs_producer_persistent)
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/08-overlapping-gemm-reduce-scatter.py:133-286
 -- Licence: MIT
--- Changes: typed call signature and shape family for the pinned persistent GEMM producer.
+-- Changes: transcribed to Lean; typed call signature and shape family for the pinned persistent GEMM producer.
 import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonDist.Segments
