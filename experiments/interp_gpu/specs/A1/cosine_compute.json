@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "cosine_compute",
+    "lean": "VeriTile.Bench.Repairs.CosineCompute.sourceKernel",
+    "source": "bench/tritonbench_g/cosine_compute/cosine_compute.py::cos_func"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "a",
+      "buffer": "a"
+    },
+    {
+      "parameter": "b",
+      "buffer": "b"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "a": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/cosine_compute-a.tensor"
+        }
+      },
+      "expected": {
+        "b": "tests/interp/fixtures/family_a1/cosine_compute-b.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "b",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}
