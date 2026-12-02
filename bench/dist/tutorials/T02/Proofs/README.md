@@ -14,6 +14,14 @@ The launch sets `collectiveReady := true` as an explicit environment assumption.
 
 [Dispatch](../Dispatch.lean) takes the host grid and dispatch bound separately. Its `active_cta` theorem recovers the physical rank and PID for every in-grid active CTA and proves it issues the event obtained by executing the full quotation. At `n-1`, `repaired_implementsAll_completes` gives the same safety, completion and physical result for this dispatch. At the original bound `n`, [OriginalRace](../OriginalRace.lean) constructs a two-rank five-step run: PID 1 delivers its self-transfer to `payload[0]`. PID 0 then snapshots that cell for the outbound transfer. Their adjacent write/read occurrences lack an HB edge. At width one, on the same initial memory, the repaired bound excludes this race.
 
+## Signature scope
+
+The free parameters are the rank count `n`, chunk width, input rank tensor, initial distributed state and a `CellWrites` implementation satisfying its read, frame and commutation laws. `Inputs` constrains only the initial local payload slices. The state field `s.numRanks` is unconstrained, including when it differs from the launch’s `n`. The general statements admit zero ranks or zero width.
+
+The source instantiation fixes `size_per_elem = 2`, `signal_target = 1`, whole-CTA execution, identity transfer order, equality wait reading and the contiguous FP16 `byteRange` in [Source](Source.lean). The payload and ready allocations are symmetric. The environment supplies collective readiness. In the explicit dispatch, CTAs with `pid ≥ bound` are absent from the modeled roster.
+
+[Example.inst](../Correct.lean) and [Example.instD](../OriginalRace.lean) instantiate the final source and dispatch judgments with two ranks, two cells each, four distinct values and the committed writer. The initial state fails the output predicate. `Example.twoRanks` witnesses a complete run from that state. The device kernel issues a put-with-signal and contains no signal wait. The proof assumes completed delivery before observation at the host barrier. Its stale-prefix counterexample is `Example.missingWait`. Completion is existential. Whether **every reachable prefix** can extend to a complete run is unproved. The original dispatch race is proved only for two ranks at width one.
+
 From the repository root:
 
 ```bash
