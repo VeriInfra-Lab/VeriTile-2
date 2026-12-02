@@ -72,10 +72,10 @@ private def control : DistState where
 private def observed (pid : Nat) (s : DistState) : Except String (Option (BitVec 64)) :=
   (⟨flag pid, Bool.true, .eq, 1⟩ : SignalWait).observe s.cell
 
--- The four remote int64 flags belong to the launch, even when only one put has
+-- The remote int64 flags belong to the launch, even when only one put has
 -- completed. Import each signed zero exactly once before observing any subset.
-private def initialReceiver (raw : DistState) : Except String Receiver := do
-  let s ← (List.range 4).foldlM (fun st i =>
+private def initialReceiver (raw : DistState) (count : Nat := 4) : Except String Receiver := do
+  let s ← (List.range count).foldlM (fun st i =>
     (⟨flag i, Bool.true, .eq, 1⟩ : SignalWait).install st) raw
   return ⟨bytes old,s⟩
 
@@ -84,6 +84,51 @@ private def wrongFlagTag := do
   observed 2 t.control
 
 example : wrongFlagTag = .error "signal wait: expected an int64 cell" := by decide
+
+private def benchmarkStart := initialReceiver control 7
+
+private def successfulWaits (s : Receiver) :=
+  (List.range 7).mapM fun pid => observed pid s.control
+
+private def sevenSignals : List (Option (BitVec 64)) := List.replicate 7 (some 1)
+
+private def benchmarkRun := do
+  let initial ← benchmarkStart
+  let before ← successfulWaits initial
+  let finished ← receive source initial seven
+  let signals ← successfulWaits finished
+  return ((word initial.payload 7190235).bits, before, (word finished.payload 7190235).bits, signals)
+
+/-- The seven nonempty puts in this two-rank launch complete. The receiver's split BF16
+word changes from `0x1234` to `0x8000`, and all seven actual EQ-1 signal observations succeed. -/
+theorem benchmarkRun_observes : benchmarkRun =
+    .ok ((0x1234 : BitVec 16), List.replicate 7 none, (0x8000 : BitVec 16), sevenSignals) := by decide
+
+/-- A closed instance of `benchmark_words` on the seven original benchmark partitions.
+Every word agrees with this fixed source after the displayed successful completion order. -/
+theorem benchmark_instance : ∃ initial finished,
+    benchmarkStart = .ok initial ∧ receive source initial seven = .ok finished ∧
+    (∀ k, k < 50331648 → word finished.payload k = source k) ∧
+    successfulWaits finished = .ok sevenSignals := by
+  have got := benchmarkRun_observes
+  cases hs : benchmarkStart with
+  | error e => simp [benchmarkRun, hs, Bind.bind, Except.bind] at got
+  | ok initial =>
+    cases hbefore : successfulWaits initial with
+    | error e => simp [benchmarkRun, hs, hbefore, Bind.bind, Except.bind] at got
+    | ok before =>
+      cases hf : receive source initial seven with
+      | error e => simp [benchmarkRun, hs, hbefore, hf, Bind.bind, Except.bind] at got
+      | ok finished =>
+        refine ⟨initial, finished, rfl, hf, benchmark_words source initial finished seven (.refl _) hf, ?_⟩
+        cases hw : successfulWaits finished with
+        | error e => simp [benchmarkRun, hs, hbefore, hf, hw, Bind.bind, Except.bind] at got
+        | ok signals =>
+          simp [benchmarkRun, hs, hbefore, hf, hw, Bind.bind, Except.bind, pure, Except.pure] at got
+          rw [got.2.2.2]
+
+#axiomsClean benchmarkRun_observes
+#axiomsClean benchmark_instance
 
 private def run (order : List Nat) := do
   let ps ← order.mapM fun pid => issue (ports 4) 4 4 pid 1
