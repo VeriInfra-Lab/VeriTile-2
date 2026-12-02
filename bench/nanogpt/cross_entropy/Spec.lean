@@ -67,22 +67,32 @@ noncomputable def softmax {V : Nat} (x : Row V) (c : Fin V) : ℝ :=
 noncomputable def rowLoss {V : Nat} (x : Row V) (y : Fin V) : ℝ :=
   logSumExp x - x y
 
-/-- Per-row loss masked by `targetIndex?`: `0` on ignored rows, `rowLoss` on
-active valid rows. -/
+/-- Per-row loss masked by `targetIndex?`: `rowLoss` on valid active rows
+(`0 ≤ y < V`, `y ≠ ignore`), and `0` on ignored or out-of-range targets.
+Agrees with PyTorch under `TargetsValid`; PyTorch raises on out-of-range
+non-ignored targets, whereas this specification assigns them zero loss by
+convention. -/
 noncomputable def maskedRowLoss {V : Nat} (ignore : Int) (x : Row V) (y : Int) : ℝ :=
   match targetIndex? V ignore y with
   | none => 0
   | some k => rowLoss x k
 
 /-- Mean cross-entropy loss over non-ignored rows for an arbitrary `ignore`
-sentinel. Returns `none` when `activeCount = 0`. -/
+sentinel. Returns `none` when `activeCount = 0`. Agrees with PyTorch under
+`TargetsValid V ignore targets`: a target outside `[0, V)` other than `ignore`
+counts as active in `activeCount` with loss `0` by convention (where PyTorch
+raises an out-of-bounds error). Companion kernel theorems assume
+`TargetsValid`. -/
 noncomputable def forwardWith {N V : Nat} (ignore : Int)
     (logits : Logits N V) (targets : Targets N) : Option ℝ :=
   let count := activeCount ignore targets
   if count = 0 then none
   else some ((∑ i : Fin N, maskedRowLoss ignore (logits i) (targets i)) / (count : ℝ))
 
-/-- nanoGPT cross-entropy forward (`ignore_index = -1`). -/
+/-- nanoGPT cross-entropy forward (`ignore_index = -1`). Agrees with PyTorch
+under `TargetsValid V ignoreIndex targets`: a target outside `[0, V)` other
+than `-1` counts as active with loss `0` by convention (where PyTorch raises an
+out-of-bounds error). Companion kernel theorems assume `TargetsValid`. -/
 noncomputable def forward {N V : Nat} (logits : Logits N V) (targets : Targets N) : Option ℝ :=
   forwardWith ignoreIndex logits targets
 
@@ -91,7 +101,11 @@ noncomputable def rowGrad {V : Nat} (x : Row V) (y : Fin V) (c : Fin V) : ℝ :=
   softmax x c - if c = y then 1 else 0
 
 /-- Gradient of mean cross-entropy w.r.t. `logits i c` for upstream cotangent
-`dLoss`. Ignored rows receive `0`; when `activeCount = 0`, every entry is `0`. -/
+`dLoss`. Ignored rows receive `0`; when `activeCount = 0`, every entry is `0`.
+Agrees with PyTorch under `TargetsValid V ignore targets`: a target outside
+`[0, V)` other than `ignore` counts as active in `activeCount` with zero
+gradient by convention (where PyTorch raises an out-of-bounds error). Companion
+kernel theorems assume `TargetsValid`. -/
 noncomputable def backwardWith {N V : Nat} (ignore : Int)
     (logits : Logits N V) (targets : Targets N) (dLoss : ℝ) (i : Fin N) (c : Fin V) : ℝ :=
   let count := activeCount ignore targets
@@ -100,7 +114,11 @@ noncomputable def backwardWith {N V : Nat} (ignore : Int)
     | none => 0
     | some k => dLoss * rowGrad (logits i) k c / (count : ℝ)
 
-/-- nanoGPT cross-entropy backward (`ignore_index = -1`). -/
+/-- nanoGPT cross-entropy backward (`ignore_index = -1`). Agrees with PyTorch
+under `TargetsValid V ignoreIndex targets`: a target outside `[0, V)` other
+than `-1` counts as active in `activeCount` with zero gradient by convention
+(where PyTorch raises an out-of-bounds error). Companion kernel theorems assume
+`TargetsValid`. -/
 noncomputable def backward {N V : Nat}
     (logits : Logits N V) (targets : Targets N) (dLoss : ℝ) (i : Fin N) (c : Fin V) : ℝ :=
   backwardWith ignoreIndex logits targets dLoss i c
@@ -395,12 +413,35 @@ theorem gpt2_vocab_50257_instance :
   · intro c
     exact backwardWith_ignored ignoreIndex logits targets 1 rfl c
 
+/-- Non-degenerate 3-row, 3-class instance with two active rows (distinct
+targets `2` and `0`), one ignored row (`-1`), and non-uniform logits, pinning
+the active-count denominator `2` in both forward and backward. -/
+private def logits3 : Logits 3 3 := ![![0, 1, 2], ![1, 0, 0], ![5, 5, 5]]
+private def targets3 : Targets 3 := ![2, 0, -1]
+
+theorem concrete_two_active_forward :
+    forward logits3 targets3 =
+      some (((Real.log (Real.exp 0 + Real.exp 1 + Real.exp 2) - 2) +
+             (Real.log (Real.exp 1 + Real.exp 0 + Real.exp 0) - 1)) / 2) := by
+  have hc : activeCount ignoreIndex targets3 = 2 := by decide
+  rw [forward, forwardWith_of_activeCount_pos ignoreIndex logits3 targets3 (by rw [hc]; decide), hc]
+  simp [Fin.sum_univ_three, maskedRowLoss, targetIndex?, targets3, ignoreIndex, rowLoss,
+    logSumExp, sumExp, logits3]
+
+theorem concrete_two_active_backward :
+    backward logits3 targets3 3 1 0 = 3 * (Real.exp 1 / (Real.exp 1 + 1 + 1) - 1) / 2 := by
+  have hc : activeCount ignoreIndex targets3 = 2 := by decide
+  unfold backward backwardWith; rw [hc]
+  simp [targetIndex?, targets3, ignoreIndex, rowGrad, softmax, sumExp, Fin.sum_univ_three, logits3]
+
+#axiomsClean targetIndex?_eq_none_of_ignore
 #axiomsClean targetIndex?_isSome_of_valid
 #axiomsClean activeCount_eq_zero_iff
 #axiomsClean sumExp_pos
 #axiomsClean softmax_pos
 #axiomsClean softmax_sum_one
 #axiomsClean rowLoss_eq_neg_log_softmax
+#axiomsClean sumExp_shift
 #axiomsClean logSumExp_shift
 #axiomsClean rowLoss_shift
 #axiomsClean softmax_shift
@@ -413,10 +454,14 @@ theorem gpt2_vocab_50257_instance :
 #axiomsClean backward_allIgnored
 #axiomsClean rowLoss_hasDerivAt_dir
 #axiomsClean forward_hasDerivAt_dir
+#axiomsClean activeCount_targets2Mixed
+#axiomsClean targets2Mixed_valid
 #axiomsClean concrete_mixed_forward
 #axiomsClean wrong_ignoreIndex_differs
 #axiomsClean wrong_denominator_N_differs
 #axiomsClean concrete_allIgnored
 #axiomsClean gpt2_vocab_50257_instance
+#axiomsClean concrete_two_active_forward
+#axiomsClean concrete_two_active_backward
 
 end VeriTile.Bench.NanoGPT.CrossEntropy
