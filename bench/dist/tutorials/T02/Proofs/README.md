@@ -12,6 +12,8 @@ The theorem starts after input initialization and concerns the repaired **device
 
 The launch sets `collectiveReady := true` as an explicit environment assumption. Lean uses unbounded natural numbers for rank, CTA index, chunk width and dispatch bound. The device ABI represents the scalar arguments with 32- or 64-bit words.
 
+[Dispatch](../Dispatch.lean) takes the host grid and dispatch bound separately. Its `active_cta` theorem recovers the physical rank and PID for every in-grid active CTA and proves it issues the event obtained by executing the full quotation. At `n-1`, `repaired` gives completion, race freedom and the expected physical result. At the original bound `n`, [OriginalRace](../OriginalRace.lean) constructs a two-rank five-step run: PID 1 delivers its self-transfer to `payload[0]`. PID 0 then snapshots that cell for the outbound transfer. Their adjacent write/read occurrences lack an HB edge. At width one, on the same initial memory, the repaired bound excludes this race.
+
 From the repository root:
 
 ```bash
