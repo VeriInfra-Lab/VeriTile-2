@@ -15,7 +15,8 @@ def appendixSync (reading : DL.WaitReading) (actor : Agent) : Trace :=
   (ScopeCheckTutorial01.variant .sys .sys (ScopeCheckTutorial01.original (appendixCmp reading))).filter fun item =>
     decide (item.1 = actor) && (match item.2 with | .access .. => Bool.false | _ => Bool.true)
 
-/-- At full host geometry each initial issued wait agrees with the corresponding
+/-- At two ranks with the host CTA, slot and input counts, each initial issued
+wait agrees with the corresponding
 actor in the Appendix A trace, including the address, scope and threshold. -/
 theorem appendix_waits_at_host (reading : DL.WaitReading) :
     firstEvent reading 2 0 0 = (appendixSync reading Tutorial01.producer).head?.map (·.2) ∧
@@ -79,7 +80,9 @@ def roundKinds (source : List Emission) := modelKinds
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 1000000 in
 /-- For both complete source branches, compare every sync site, in source
-order, with one round from the hand variant. This structural theorem exercises
+order, with one round from the hand variant. Each word wait contributes its
+source scope and order. The other synchronization modes come from siteKinds.
+This structural theorem exercises
 the weak W2 fence representation. It makes no execution or data-flow claim. -/
 theorem appendix_loop_sync_kinds (ranks rank : Nat) (reading : Cmp) (q : Nat) :
     loopSites 30 (body ranks rank).nodes =
