@@ -224,7 +224,7 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/moe_reduce_rs/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
-  commands+=("lake build bench.dist.tutorials.T02.Kernels"
+  commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "python3 bench/dist/tutorials/T06/check_sources.py")
@@ -237,7 +237,8 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build NanoGPTAdamW"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
   commands+=("lake build NanoGPTCausalForward"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check")
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check"
+             "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py")
   commands+=("lake build NanoGPTGELU"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
