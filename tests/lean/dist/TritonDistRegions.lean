@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:171-196; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:111-177
 -- Licence: MIT
--- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings inside each region, without its `tl.static_assert` on the flag dtype; K4 with the `symm_ptr` int8 cast written at each put as the NVSHMEM byte view
+-- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings and signed rank subtraction inside each region, without its `tl.static_assert` on the flag dtype; K4 with the `symm_ptr` int8 cast written at each put as the NVSHMEM byte view
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.E2ReadsFromDetermined
@@ -102,7 +102,7 @@ example : (lane (warpCopy "p") 32 0).isNone = Bool.true := by rfl'
 private def k15Body (flags : RegionName) (localRank rank numRanks target : Nat) : Body := triton {
   with dl.simt_exec_region() as (thread_idx, block_size) {
     local_rank = $(localRank)
-    rank = $(rank)
+    rank = $((rank : Int))
     local_world_size = $(numRanks)
     symm_flags = flags + $((0 : Nat))
     target_value = $(target)
@@ -116,7 +116,7 @@ private def k15Body (flags : RegionName) (localRank rank numRanks target : Nat) 
   }
   with dl.simt_exec_region() as (thread_idx, block_size) {
     local_rank = $(localRank)
-    rank = $(rank)
+    rank = $((rank : Int))
     local_world_size = $(numRanks)
     symm_flags = flags + $(numRanks)
     target_value = $(target)

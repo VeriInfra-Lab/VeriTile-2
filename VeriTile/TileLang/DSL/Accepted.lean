@@ -262,10 +262,37 @@ private def optionsOK (opts : List JitOption) : Bool :=
     | .flag (.symbol key) _ => [`tilelang.PassConfigKey.TL_ENABLE_FAST_MATH,
         `tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED].contains key
 
+mutual
+/-- A literal string anywhere in an operand. Upstream `alloc_var` reads a string
+operand after the dtype as a memory scope, not as an initializer. -/
+def Value.mentionsString : Value → Bool
+  | .string _ => true
+  | .list xs | .tuple xs => Value.anyMentionsString xs
+  | .neg x | .not x => x.mentionsString
+  | .binary _ x y => x.mentionsString || y.mentionsString
+  | .conditional a b c => a.mentionsString || b.mentionsString || c.mentionsString
+  | _ => false
+def Value.anyMentionsString : List Value → Bool
+  | [] => false
+  | x :: xs => x.mentionsString || Value.anyMentionsString xs
+end
+
+/-- Coordinator decision Q2 (a′) on #85 (tier A): `T.alloc_local` and `T.alloc_var`
+only as a top-level statement `name = T.alloc_…(…)` of the launch body. -/
+private def topAllocationOK (m : Mode) (hs : Helpers) : Statement → Bool
+  | .assign (.variable n) (.call c args) => sourceIdentifier n && args.all (argOK m .expression hs) &&
+    match c with
+    | `T.alloc_local => fits args 2 || fits args 1 [`dtype]
+    | `T.alloc_var => (fits args 1 || fits args 2 || fits args 1 [`init]) &&
+        (args.drop 1).all fun | .pos v | .keyword _ v => !v.mentionsString
+    | _ => false
+  | _ => false
+
 private def launchOK (m : Mode) (hs : Helpers) : Statement → Bool
   | .kernel args bs body => !body.isEmpty && bs.length ≥ 1 && bs.length ≤ 3 &&
       bs.Nodup && bs.all sourceIdentifier && (fits args bs.length || fits args bs.length [`threads]) &&
-      args.all (argOK m .expression hs) && body.all (statementOK m hs true)
+      args.all (argOK m .expression hs) &&
+      body.all (fun s => topAllocationOK m hs s || statementOK m hs true s)
   | _ => false
 
 private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run do

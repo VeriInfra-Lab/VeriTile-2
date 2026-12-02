@@ -1,5 +1,6 @@
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Dist.StreamJoinOrder.Source
+import bench.dist.tutorials.T06.StreamJoins
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.StreamJoinOrder
@@ -167,5 +168,19 @@ example : ¬ foreign.Admitted := by
   intro h
   have eq := Use.sameRank h (a := act "caller" 0 1) (d := act "after") (by decide) rfl
   contradiction
+
+/-- The two T06:346 calls in the pinned two-node trace have distinct words.
+The return join issues a start marker and the empty T06:390 successor issues none. -/
+example :
+    let mark := fun (site : Site) (cut : Nat) =>
+      VeriTile.Bench.T06.StreamJoins.book ∅
+        (VeriTile.Bench.T06.StreamJoins.key 0 (useAt site cut))
+    (mark .scatter 6).word ≠ (mark .scatter 11).word ∧
+    ((mark .p2p 3).plan (useAt .p2p 3)).beforeStart = none ∧
+    (((mark .returnFromLoop 14).plan (useAt .returnFromLoop 14)).beforeStart.map Prod.fst =
+      some (act "T06:398")) := by decide
+
+#print axioms VeriTile.Bench.T06.StreamJoins.sourceHandoff
+#print_trust_assumptions VeriTile.Bench.T06.StreamJoins.sourceHandoff
 
 end VeriTile.Tests.StreamJoinOrder
