@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fifth_order_sph_harmonics",
+    "lean": "VeriTile.Bench.Repairs.FifthOrderSphHarmonics.forwardPastedKernel",
+    "source": "bench/tritonbench_g/fifth_order_sph_harmonics/fifth_order_sph_harmonics.py::fifth_order_fwd_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "block_size": 2,
+    "coord_numel": 9,
+    "output_numel": 33,
+    "col_offset": 0,
+    "output_stride": 11
+  },
+  "arguments": [
+    {
+      "parameter": "coord_ptr",
+      "buffer": "coord_ptr"
+    },
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "coord_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/fifth_order_sph_harmonics-coord.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a1/fifth_order_sph_harmonics-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        11
+      ]
+    }
+  ]
+}

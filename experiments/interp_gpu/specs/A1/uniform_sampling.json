@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "uniform_sampling",
+    "lean": "VeriTile.Bench.Repairs.UniformSampling.runtimeKernel",
+    "source": "bench/tritonbench_g/uniform_sampling/uniform_sampling.py::uniform_sampling_repaired_kernel"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "N",
+      "value": 10
+    },
+    {
+      "parameter": "philox_seed",
+      "value": 42
+    },
+    {
+      "parameter": "philox_offset",
+      "value": 0
+    },
+    {
+      "parameter": "from_",
+      "value": 0.0
+    },
+    {
+      "parameter": "to",
+      "value": 1.0
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {},
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_a1/uniform_sampling-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        10
+      ]
+    }
+  ]
+}
