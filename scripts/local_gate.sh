@@ -246,6 +246,7 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
+  commands+=("lake build NanoGPTCrossEntropy")
   # Audit the compiled objects just built, including test modules imported by a root.
   test_modules=()
   for command in "${commands[@]}"; do
