@@ -4,11 +4,12 @@
 command, then uses [Lean's official comparator](https://github.com/leanprover/comparator)
 to decide whether the requested theorems were proved.
 
-## Registered Lean regression tests
+## Registered Lean modules
 
-The central gate reads the root Lake package’s `lean_lib` registrations and builds every
-`tests.lean` module. Run `bash scripts/local_gate.sh --list` to see the exact build commands
-and the compiled-object axiom audit. Dedicated direct Lean checks still run where a
+The central gate builds every module in the root Lake package’s `lean_lib` registrations.
+Dedicated library or module builds cover their registered members. The gate groups the
+remaining modules into batches of up to 16 and audits every `tests.lean` module’s compiled
+object for test-owned axioms. Run `bash scripts/local_gate.sh --list` to see these commands. Dedicated direct Lean checks still run where a
 regression depends on re-elaborating a source file. A Lean error in any registered module
 fails the gate, including registrations without a dedicated command.
 

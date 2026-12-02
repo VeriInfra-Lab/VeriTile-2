@@ -242,8 +242,7 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
-  # Build and audit every registered test, including those without a dedicated gate command.
-  registered=$($profile_python scripts/registered_lean_tests.py) || exit 1
+  # Build every root lean_lib registration and audit each registered test module.
   declare -A covered=()
   test_modules=()
   for command in "${commands[@]}"; do
@@ -251,21 +250,25 @@ if [ "$lean" = 1 ]; then
       for module in ${command#lake build }; do
         if [[ $module == tests.lean.* ]]; then
           test_modules+=("$module")
-          covered["$module"]=1
         fi
+        covered["$module"]=1
       done
+    elif [[ $command == "python3 scripts/check_fork_target.py "* ]]; then
+      target=${command#python3 scripts/check_fork_target.py }
+      covered["${target%% *}"]=1
     fi
   done
+  registered=$($profile_python scripts/registered_lean_modules.py "${!covered[@]}") || exit 1
   missing=()
   for module in $registered; do
     if [[ ! -v covered[$module] ]]; then
       missing+=("$module")
-      test_modules+=("$module")
+      if [[ $module == tests.lean.* ]]; then test_modules+=("$module"); fi
     fi
   done
   # Bound simultaneous uncached elaborations and keep each failure attributable.
-  for ((i=0; i<${#missing[@]}; i+=4)); do
-    commands+=("lake build ${missing[*]:i:4}")
+  for ((i=0; i<${#missing[@]}; i+=16)); do
+    commands+=("lake build ${missing[*]:i:16}")
   done
   commands+=("python3 scripts/check_test_sorry.py --compiled ${test_modules[*]}")
 fi
