@@ -66,8 +66,8 @@ def GridSingleC (a b : KernelIO₁) (R : RoundingModel) (c : IOCase a b) : Prop 
   GridEquiv R (c.alloc.flattenKernel a.kernel.toAlgKernel) (c.alloc.flattenKernel b.kernel.toAlgKernel)
     .single .single (c.alloc.flattenState c.initial) (cellWindow c)
 
-/-- The canonical single segment finishes without issuing any cell-write event. -/
-private def singleCellWrites : CellWrites where
+/-- Canonical physical store used by the distributed full-cell candidates. -/
+def singleCellWrites : CellWrites where
   put := DistState.putCell
   read_same := DistState.cell_putCell
   read_other := fun s _ _ v h => s.cell_putCell_ne h v

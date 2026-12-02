@@ -424,6 +424,19 @@ theorem oneCellIntro (R : RoundingModel) :
         · exact h ⟨0, Nat.one_pos⟩ (by simp [mk, BlockState.pid_eq])
       simp [left, right, BlockState.writeMem, h]
 
+/-- The public canonical writer replaces the full cell on rank zero while
+preserving the different type and value at the same offset on rank one. -/
+theorem canonical_writer_readback :
+    let target : Addr := ⟨.global 0, "y", 3⟩
+    let peer : Addr := ⟨.global 1, "y", 3⟩
+    let initial : DistState := { DistState.single default with
+      numRanks := 2, cell := fun _ => .real 7 }
+    let final := VeriTile.Equiv.singleCellWrites.put initial target (.of .nat 1)
+    final.cell target = .of .nat 1 ∧ final.cell peer = .real 7 := by
+  constructor
+  · exact VeriTile.Equiv.singleCellWrites.read_same _ _ _
+  · exact VeriTile.Equiv.singleCellWrites.read_other _ _ _ _ (by decide)
+
 end VeriTile.Tests.Equiv.CellExamples
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.cell_real
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.grid_cell_real
@@ -452,3 +465,4 @@ end VeriTile.Tests.Equiv.CellExamples
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.instance_distinct
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.window_is_7
 #axiomsClean VeriTile.Tests.Equiv.CellExamples.oneCellIntro
+#axiomsClean VeriTile.Tests.Equiv.CellExamples.canonical_writer_readback
