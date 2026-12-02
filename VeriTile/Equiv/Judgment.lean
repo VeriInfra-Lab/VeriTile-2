@@ -311,27 +311,6 @@ def BlocksIndependent (R : RoundingModel) (k : AlgKernel) (s : BlockState) : Par
 def EveryOrderSucceeds (R : RoundingModel) (k : AlgKernel) (s : BlockState) (p : Partition) : Prop :=
   ∀ order : BlockOrder p, ∃ f, runPartition R k order s = some f
 
-/-- To compare deterministic observations across two partitions, verify the
-output of each successful order against the same reference. The separate
-legality witnesses rule out a vacuous empty set of schedules. -/
-theorem grid_correct_of_order_results {read : (RegionName → Nat → MemCell) → O}
-    (leftIndependent : BlocksIndependent R k s p) (rightIndependent : BlocksIndependent R l s q)
-    (leftSucceeds : EveryOrderSucceeds R k s p) (rightSucceeds : EveryOrderSucceeds R l s q)
-    (leftOrder : BlockOrder p) (rightOrder : BlockOrder q)
-    (leftValue : ∀ (o : BlockOrder p) f, runPartition R k o s = some f → read f.mem = result)
-    (rightValue : ∀ (o : BlockOrder q) f, runPartition R l o s = some f → read f.mem = result) :
-    BlocksIndependent R k s p ∧ BlocksIndependent R l s q ∧ EveryOrderSucceeds R k s p ∧
-      EveryOrderSucceeds R l s q ∧ GridEquiv R k l p q s read := by
-  refine ⟨leftIndependent, rightIndependent, leftSucceeds, rightSucceeds, ?_⟩
-  intro value
-  constructor
-  · rintro ⟨o,f,h,obs⟩
-    obtain ⟨v,hv⟩ := rightSucceeds rightOrder
-    exact ⟨rightOrder,v,hv,(rightValue _ _ hv).trans ((leftValue _ _ h).symm.trans obs)⟩
-  · rintro ⟨o,f,h,obs⟩
-    obtain ⟨v,hv⟩ := leftSucceeds leftOrder
-    exact ⟨leftOrder,v,hv,(leftValue _ _ hv).trans ((rightValue _ _ h).symm.trans obs)⟩
-
 /- Both observations distinguish actual successful kernels that differ only in
 the value stored at output offset zero. The distributed test runs the public
 one-actor embedding through a complete schedule. -/
