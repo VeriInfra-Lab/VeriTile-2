@@ -164,6 +164,7 @@ open VeriTile.Dist.Frontend.TritonDist
 private def inputWord : Addr := ⟨.global 1, ⟨"signal"⟩, 9⟩
 private def peerWord : Addr := ⟨.global 2, ⟨"signal"⟩, 9⟩
 private def context : DL.CallContext where
+  signalRegion := fun p => if p.region = "signal" then some .int64 else none
   agent := .thread ⟨1, [0]⟩ 0 3
   numRanks := 4
   blockSize := 32
