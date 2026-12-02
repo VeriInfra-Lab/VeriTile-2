@@ -134,6 +134,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.TritonDistRegions"
              "lake build tests.lean.dist.SegmentSlicing"
+             "lake build tests.lean.dist.MoEToken"
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
              "lake build tests.lean.Dist.EventInstances"
