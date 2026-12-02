@@ -19,6 +19,7 @@ private def word2 : Addr := ⟨.global 0, ⟨"data"⟩, 6⟩
 
 private def extraContext (values : Name → Nat → Option α) : LanguageExtra.Context α where
   agent := issuer
+  signalRegion := fun p => if p = word0 then some .int32 else none
   symmetric := fun _ => Bool.false
   laneCount := fun ptr => some (if ptr[0].getId == `tile then 3 else 1)
   evalAddr := fun _ lane => match lane with
@@ -121,14 +122,22 @@ private def spinAccesses (source : LanguageExtra.Source) (expected replacement :
         evalWordValue := fun raw => casOperands expected replacement raw[0].getId 0 } | none
     return (events, events.flatMap Event.accesses)
 
+open private scalarAddr evalAddr from VeriTile.Dist.Frontend.TritonDist.LanguageExtra
+
 -- A3 uses the separately signed grouped wait/set pattern for an empty CAS spin.
-theorem casSpinUsesWaitAndSet (expected replacement : Nat) :
+theorem casSpinUsesWaitAndSet (expected replacement : Nat)
+    (he : expected < 2^31) (hr : replacement < 2^31) :
     spinAccesses (triton {
       while (atomic_cas(p, expected, replacement, "sys", "release") != expected) { pass }
     }) expected replacement =
     [some ([.wait (.word word0) .eq expected (.atomic .sys .relaxed),
       .bump ⟨.word word0, .set, replacement, .atomic .sys .release⟩],
-      [(.load, word0, .atomic .sys .relaxed), (.store, word0, .atomic .sys .release)])] := rfl
+      [(.load, word0, .atomic .sys .relaxed), (.store, word0, .atomic .sys .release)])] := by
+  change expected < 2147483648 at he
+  change replacement < 2147483648 at hr
+  simp (config := { ground := Bool.true }) [scalarAddr, evalAddr, spinAccesses, LanguageExtra.Call.lower, extraContext, casOperands,
+    Frontend.SignalRegion.typedOperand, Frontend.SignalRegion.Reading.limit, guard, he, hr]
+  all_goals try rfl
 
 -- The independent compute is evaluated by the enclosing source evaluator.
 -- Even with a release store, following a plain load by arithmetic and a store
@@ -230,6 +239,7 @@ private def natOperand (amount : Nat) (raw : Syntax) : Option Nat :=
   | _ => none
 
 private def dlContext (amount : Nat) : DL.CallContext where
+  signalRegion := fun p => if p = flag2 then some .int32 else none
   agent := issuer
   numRanks := 3
   blockSize := 32
@@ -238,6 +248,7 @@ private def dlContext (amount : Nat) : DL.CallContext where
   evalNat := natOperand amount
 
 private def shmemContext (agent : Agent) (amount : Nat) : Shmem.Context where
+  signalRegion := fun p => if p = flag2 then some (.nvshmem Bool.true) else none
   issuer := agent
   peCount := 3
   symmetric := fun _ => Bool.true
@@ -261,13 +272,18 @@ private def dlObservations (source : DL.Source) (old amount : Nat) :
     let .event event ← site.call.lower (dlContext amount) | none
     bumpObservation event old
 
-theorem notifyAddAndSet (old amount : Nat) :
+theorem notifyAddAndSet (old amount : Nat) (bounded : amount < 2^31) :
     dlObservations (triton {
       dl.notify(signal, target, signal=amount, sig_op="add", comm_scope="gpu")
       dl.notify(signal, target, signal=amount, sig_op="set", comm_scope="intra_node")
     }) old amount =
     [some ([(.update, flag2, .atomic .gpu .release)], old + amount),
-     some ([(.store, flag2, .atomic .sys .release)], amount)] := rfl
+     some ([(.store, flag2, .atomic .sys .release)], amount)] := by
+  change amount < 2147483648 at bounded
+  simp (config := { ground := Bool.true }) [dlObservations, DL.Call.lower, dlContext, natOperand, bumpObservation, DL.notify,
+    Frontend.SignalRegion.typedOperand, Frontend.SignalRegion.Reading.limit, guard, bounded,
+    issuer, cta, flag0, flag2, symmAt]
+  constructor <;> rfl
 
 private def shmemLower (source : Shmem.Source) (agent : Agent) (amount : Nat) : Option Shmem.Result := do
   let [site] := source.sites | none
