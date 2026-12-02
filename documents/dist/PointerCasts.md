@@ -307,7 +307,7 @@ The 14 current roots reach **84 distinct source selectors** on the pinned CUDA c
 | Root 31 | 6 | Calls the cooperative or software barrier according to the launch flag. Its count is the union of those source branches. Both share the GPU release/add and acquire/load rules above; the cooperative branch also needs the CUDA envreg and pointer-bitcast rules. |
 | Root 35 | 11 | The scalar non-atomic flag protocol calls the grid helper. See the five associated original-pointer offsets and the scalar assembly boundary above. |
 | Root 55 | 7 | Non-fused BF16 get. Whole-cell ranges are accepted; split cells reject. Aligned launches fall under #296 and split-cell payloads under #596. |
-| Root 56 | 11 | Signalling BF16 put. The public client checks aligned ranges and the split-cell rejection. See the separate root-56 inventory and #596. |
+| Root 56 | 11 | Signalling BF16 put. The typed adapter checks aligned ranges and rejects split cells. The [root-56 byte completion relation](P2PPutInventory.md#completed-bf16-bytes-at-the-receiver) reconstructs BF16 payload bits after both bytes arrive. |
 | Root 57 | 14 | Non-fused whole-cell get and fused byte access. The fused BF16/byte case rejects and is assigned to #596, outside #296. |
 | Root 67 | 14 | T03 one-dimensional byte-copy kernel and its signalling wrappers. Covered under the existing per-launch alignment and allocation conditions. |
 | Root 68 | 15 | T03 two-dimensional byte-copy kernel and its signalling wrappers. The same physical allocation conditions apply. |
