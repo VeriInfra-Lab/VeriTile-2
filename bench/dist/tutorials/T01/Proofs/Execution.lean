@@ -45,13 +45,13 @@ private def cfg (r : DL.WaitReading) := launchArgs r 2 0 0
 private noncomputable def pc := (body 2 0).start
 private noncomputable def cut (r : DL.WaitReading) :=
   (pc.prepare (cfg r) (hostState.view producer0)).get (by cases r <;> rfl')
-private noncomputable def preparedMem (r : DL.WaitReading) :=
+noncomputable def producerWaitMemory (r : DL.WaitReading) :=
   hostState.setView producer0 (cut r).evaluated.state
 private noncomputable def firstEmission (r : DL.WaitReading) : Emission :=
   ⟨producer0, .wait (.word peerSignal) (waitCmp r) 0 (.atomic .sys .acquire), .noValue⟩
 
 private theorem cutRun (r : DL.WaitReading) :
-    (Segment.ofStmts producer0 (cut r).evaluated.code).run hostState = some (preparedMem r) := by
+    (Segment.ofStmts producer0 (cut r).evaluated.code).run hostState = some (producerWaitMemory r) := by
   change (stepStmts _ _).map _ = _
   rw [Cursor.prepare_code_runs (pc := pc) (args := cfg r) (cut := cut r)
     ((Option.some_get _).symm) (show pc.enter (hostState.view producer0) = some _ by rfl)]
@@ -128,7 +128,7 @@ private theorem sourceSegment (r : DL.WaitReading) (w : CellWrites) (b : Body) (
   simpa only [prep, h, Option.bind_some] using And.intro runEq (And.intro readEq writeEq)
 
 private theorem runAt (r : DL.WaitReading) (w : CellWrites) :
-    (entrySeg r w).run hostState = some (preparedMem r) :=
+    (entrySeg r w).run hostState = some (producerWaitMemory r) :=
   (sourceSegment r w (body 2 0) (cut r) (prepared r)).1.trans (cutRun r)
 
 private theorem readsAt (r : DL.WaitReading) (w : CellWrites) :
@@ -144,14 +144,17 @@ private theorem writesAt (r : DL.WaitReading) (w : CellWrites) :
 private noncomputable def emittedPair (r : DL.WaitReading) :=
   (cut r).next.get (by cases r <;> rfl')
 
+/-- Source continuation supplied by the actual first prepared wait. -/
+noncomputable def producerWaitContinue (r : DL.WaitReading) :=
+  (emittedPair r).2.resume (emittedPair r).1
+
 private theorem nextAt (r : DL.WaitReading) (w : CellWrites) :
-    ∃ k, ((hostLaunch r w).program producer0).next pc hostState =
-      .emitGroup (firstEmission r) [] k := by
+    ((hostLaunch r w).program producer0).next pc hostState =
+      .emitGroup (firstEmission r) [] (producerWaitContinue r) := by
   let pair := emittedPair r
   have pairEq : (cut r).next = some pair := (Option.some_get _).symm
   have h : (pair.1.head.emission producer0, pair.1.tail.map (·.emission producer0)) =
       (firstEmission r, []) := by cases r <;> rfl'
-  refine ⟨pair.2.resume pair.1, ?_⟩
   have bridge (b : Body) : ((hostLaunch r w).program producer0).next b.start hostState =
       (match (b.start.prepare (cfg r) (hostState.view producer0)).bind (·.next) with
        | none => .finish
@@ -159,17 +162,29 @@ private theorem nextAt (r : DL.WaitReading) (w : CellWrites) :
   change ((hostLaunch r w).program producer0).next (body 2 0).start hostState = _
   rw [bridge (body 2 0), show (body 2 0).start.prepare (cfg r) _ = some (cut r) from prepared r]
   simp only [Option.bind_some, pairEq, (Prod.mk.inj h).1, (Prod.mk.inj h).2]
+  rfl
 
-/-- The initialized full two-rank grid executes the fixed producer's first
-segment and fires its system-scope wait on the actual remote signal cell.
-That read leaves the cell at zero. The matching consumer cannot pass its
-threshold-one wait until a publication changes the cell. -/
-theorem producer_first_wait_run (reading : DL.WaitReading) (w : CellWrites) :
-    ∃ f, Run (hostLaunch reading w) ((hostLaunch reading w).initial hostState)
-      [.agent producer0, .agent producer0] f ∧
+/-- Endpoint of the producer's first segment and word wait. Other CTAs keep
+their entry PCs and no transfer has been initiated. -/
+noncomputable def afterProducerWait (reading : DL.WaitReading) (w : CellWrites) :
+    Config VeriTile.Dist.Frontend.TritonDist.Cursor :=
+  let l := hostLaunch reading w
+  let seg := entrySeg reading w
+  { mem := producerWaitMemory reading
+    history := [.segment producer0 (seg.reads hostState) (seg.writes hostState),
+      .issued producer0 (firstEmission reading)]
+    pc := Function.update (l.initial hostState).pc producer0
+      (some (.ready (producerWaitContinue reading [some (.of .nat 0)]))) }
+
+/-- Expose the exact configuration, including the source PC and the register
+file left by the prepared code, to clients extending this prefix. -/
+theorem producer_first_wait_exact (reading : DL.WaitReading) (w : CellWrites) :
+    let l := hostLaunch reading w
+    let f := afterProducerWait reading w
+    Run l (l.initial hostState) [.agent producer0, .agent producer0] f ∧
       f.trace = [(producer0, firstWait reading 1 0 0)] ∧
       (∀ p, f.mem.cell p = hostState.cell p) ∧
-      ¬ ∃ m pending v, Fire (hostLaunch reading w) f.toMachine
+      ¬ ∃ m pending v, Fire l f.toMachine
         ⟨consumer0, firstWait reading 1 0 1, .noValue⟩ m pending v := by
   classical
   let l := hostLaunch reading w
@@ -180,17 +195,18 @@ theorem producer_first_wait_run (reading : DL.WaitReading) (w : CellWrites) :
   have prep := runAt reading w
   have hr := readsAt reading w
   have hw := writesAt reading w
-  obtain ⟨k, hk⟩ := nextAt reading w
+  let k := producerWaitContinue reading
+  have hk := nextAt reading w
   have segmentStep := step.segment (l := l) (s := init) (a := a) (pc := pc) (seg := seg)
     (by rfl) rfl (by rfl) (by intro p hp; change p ∈ (entrySeg reading w).reads hostState ∪ (entrySeg reading w).writes hostState at hp; rw [hr, hw] at hp; exact False.elim (hp.elim id id)) prep
-  let mid : Machine := ⟨preparedMem reading, [.segment a (seg.reads hostState) (seg.writes hostState)], []⟩
+  let mid : Machine := ⟨producerWaitMemory reading, [.segment a (seg.reads hostState) (seg.writes hostState)], []⟩
   let e := firstEmission reading
-  have hcell (p : Addr) : (preparedMem reading).cell p = hostState.cell p := by
-    apply (Segment.ofStmts_footprintSound ⟨0,[0]⟩ code).frame hostState (preparedMem reading) (cutRun reading) p
+  have hcell (p : Addr) : (producerWaitMemory reading).cell p = hostState.cell p := by
+    apply (Segment.ofStmts_footprintSound ⟨0,[0]⟩ code).frame hostState (producerWaitMemory reading) (cutRun reading) p
     simp [Segment.ofStmts, code, noAccesses]
   have actual : Fire l mid e mid.mem [] (some (.of .nat 0)) := by
     apply Fire.wait _ _ _ _ _ 0
-    · change ((preparedMem reading).cell peerSignal).readAs .nat = _
+    · change ((producerWaitMemory reading).cell peerSignal).readAs .nat = _
       rw [hcell peerSignal]; rfl
     · cases reading <;> simp [waitCmp,Cmp.holds]
   have fires : FireGroup l a mid [e] ⟨mid.mem, mid.history ++ [.issued a e], []⟩ [some (.of .nat 0)] := by
@@ -203,20 +219,42 @@ theorem producer_first_wait_run (reading : DL.WaitReading) (w : CellWrites) :
       decide
     · intro _ _ _ _; simp [mid, Machine.trace, Occurrence.event?, InFlight, Transfer.pending]
     · simp [mid, PendingFence]
-  refine ⟨_, .cons segmentStep (.cons (.fire (k := k) ?_ ?_ fires) (.nil _)), ?_⟩
+  have same (old : Option (VeriTile.Dist.Cursor VeriTile.Dist.Frontend.TritonDist.Cursor)) :
+      Function.update (Function.update init.pc a old) a (some (.ready (k [some (.of .nat 0)]))) =
+        Function.update init.pc a (some (.ready (k [some (.of .nat 0)]))) := by
+    funext x; by_cases h : x = a <;> simp [Function.update, h]
+  refine ⟨.cons segmentStep (.cons (.fire (k := k) ?_ ?_ fires) ?_), ?_⟩
   · change Function.update init.pc a (((l.program a).next pc hostState).cursor) a = _
     rw [Function.update_self, hk]; rfl
   · intro x h; simp only [List.mem_singleton] at h; subst x; rfl
+  · apply Eq.ndrec (motive := fun endState => Run l _ [] endState) (Run.nil _)
+    unfold afterProducerWait
+    congr 1
+    exact same _
   · refine ⟨rfl, hcell, ?_⟩
     rintro ⟨m, pending, v, fire⟩
     cases fire with
     | wait _ _ _ _ _ old read enabled =>
-      change ((preparedMem reading).cell peerSignal).readAs .nat = some old at read
+      change ((producerWaitMemory reading).cell peerSignal).readAs .nat = some old at read
       rw [hcell peerSignal] at read
       have zero : (0 : Nat) = old := Option.some.inj read
       subst old
       cases reading <;> simp [waitCmp, Cmp.holds] at enabled
 
+/-- The initialized full two-rank grid executes the fixed producer's first
+segment and fires its system-scope wait on the actual remote signal cell.
+That read leaves the cell at zero. The matching consumer cannot pass its
+threshold-one wait until a publication changes the cell. -/
+theorem producer_first_wait_run (reading : DL.WaitReading) (w : CellWrites) :
+    ∃ f, Run (hostLaunch reading w) ((hostLaunch reading w).initial hostState)
+      [.agent producer0, .agent producer0] f ∧
+      f.trace = [(producer0, firstWait reading 1 0 0)] ∧
+      (∀ p, f.mem.cell p = hostState.cell p) ∧
+      ¬ ∃ m pending v, Fire (hostLaunch reading w) f.toMachine
+        ⟨consumer0, firstWait reading 1 0 1, .noValue⟩ m pending v := by
+  exact ⟨afterProducerWait reading w, producer_first_wait_exact reading w⟩
+
+#axiomsClean producer_first_wait_exact
 #axiomsClean producer_first_wait_run
 end Execution
 end VeriTile.Bench.T01.Fixed
