@@ -14,7 +14,7 @@ class LogSumExpFPTests(unittest.TestCase):
             ['lake', 'build', 'bench.examples.StableLogSumExp.FPEquiv',
              'bench.examples.StableLogSumExp.RealCorrect',
              'bench.examples.StableLogSumExp.Proofs.Unconditional',
-             'VeriTile.Meta.StatementAudit',
+             'VeriTile.Meta.StatementAudit', 'tests.lean.FPStableLogSumExp',
              'bench.examples.LogExp.RealCorrect', 'bench.examples.LogExp.FPEquiv',
              'VeriTile.Triton.Float.LogExpCounterexample'],
             cwd=ROOT, text=True, capture_output=True, timeout=300)

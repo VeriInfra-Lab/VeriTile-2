@@ -241,14 +241,30 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
-  # Audit the compiled objects just built, including test modules imported by a root.
+  # Build and audit every registered test, including those without a dedicated gate command.
+  registered=$($profile_python scripts/registered_lean_tests.py) || exit 1
+  declare -A covered=()
   test_modules=()
   for command in "${commands[@]}"; do
     if [[ $command == "lake build "* ]]; then
       for module in ${command#lake build }; do
-        [[ $module == tests.lean.* ]] && test_modules+=("$module")
+        if [[ $module == tests.lean.* ]]; then
+          test_modules+=("$module")
+          covered["$module"]=1
+        fi
       done
     fi
+  done
+  missing=()
+  for module in $registered; do
+    if [[ ! -v covered[$module] ]]; then
+      missing+=("$module")
+      test_modules+=("$module")
+    fi
+  done
+  # Bound simultaneous uncached elaborations and keep each failure attributable.
+  for ((i=0; i<${#missing[@]}; i+=4)); do
+    commands+=("lake build ${missing[*]:i:4}")
   done
   commands+=("python3 scripts/check_test_sorry.py --compiled ${test_modules[*]}")
 fi

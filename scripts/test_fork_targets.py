@@ -374,6 +374,39 @@ class ForkTargetGates(unittest.TestCase):
         self.assertGreater(at('start', 'python3 scripts/test_fork_targets.py'), last)
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
 
+    def test_registered_proof_error_fails_gate(self):
+        # Exercise the real registry, Lake and gate exit status without replaying unrelated targets.
+        env, trace, gate = self.stubs(jobs='1', replay='0')
+        project = trace.parent / 'fixture'
+        scripts = project / 'scripts'
+        scripts.mkdir(parents=True)
+        for name in ('local_gate.sh', 'registered_lean_tests.py'):
+            shutil.copy(ROOT / 'scripts' / name, scripts / name)
+        (project / 'lean-toolchain').write_text((ROOT / 'lean-toolchain').read_text())
+        (project / 'lakefile.toml').write_text(
+            'name = "Fixture"\n[[lean_lib]]\nname = "Checks"\nglobs = ["tests.lean.Registration.+"]\n')
+        source = project / 'tests/lean/Registration/Witness.lean'
+        source.parent.mkdir(parents=True)
+        module = 'tests.lean.Registration.Witness'
+        # Forward only the registry interpreter and the new build step through the stubs.
+        for name, pattern in [('python3', '-c*|*registered_lean_tests.py'),
+                              ('uv', '*registered_lean_tests.py'), ('lake', f'"build {module}"')]:
+            tool = trace.parent / 'bin' / name
+            actual = shutil.which(name)
+            if actual:
+                tool.write_text(tool.read_text().replace(
+                    '#!/bin/sh\n', f'#!/bin/sh\ncase "$*" in {pattern}) exec "{actual}" "$@" ;; esac\n', 1))
+        for value, should_pass in [('False', False), ('True', True)]:
+            source.write_text(f'theorem registrationWitness : {value} := by decide\n')
+            result = subprocess.run([shutil.which('bash'), str(scripts / gate.name)], cwd=project,
+                                    env=env, text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode == 0, should_pass, result.stdout + result.stderr)
+            if should_pass:
+                self.assertIn(f'exit 0  lake build {module}\n', result.stdout)
+            else:
+                self.assertIn(f'exit 1  lake build {module}\n', result.stdout)
+                self.assertIn('False', result.stdout)
+
     def test_gate_fails_a_job_that_records_no_exit_code(self):
         gate, events = self.stub_gate(kill='VeriTileInterp --replay')
         self.assertNotEqual(gate.returncode, 0)

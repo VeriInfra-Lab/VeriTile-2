@@ -4,6 +4,14 @@
 command, then uses [Lean's official comparator](https://github.com/leanprover/comparator)
 to decide whether the requested theorems were proved.
 
+## Registered Lean regression tests
+
+The central gate reads the root Lake package’s `lean_lib` registrations and builds every
+`tests.lean` module. Run `bash scripts/local_gate.sh --list` to see the exact build commands
+and the compiled-object axiom audit. Dedicated direct Lean checks still run where a
+regression depends on re-elaborating a source file. A Lean error in any registered module
+fails the gate, including registrations without a dedicated command.
+
 ## Setup
 
 Use Linux with Landlock ABI v4 or newer and a working systemd user service. Install
