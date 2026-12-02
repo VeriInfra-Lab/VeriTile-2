@@ -37,16 +37,25 @@ import VeriTile.Examples.FlashAttention2
 #axiomsClean VeriTile.Examples.FA1Backward.attentionBackwardReal_eq_reverseMode
 #axiomsClean VeriTile.Examples.FA1Backward.dQBlockContributionCausal_sum_eq_attentionBackwardRealCausal
 #axiomsClean VeriTile.Examples.FA1Backward.dQBlockContributionMasked_sum_eq_attentionBackwardRealMasked
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQBoundaryDKernel_gridLaunched_backward_correct_of_owner_tail
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQBoundaryKernel_gridLaunched_backward_correct_of_owner_tail
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQCausalBoundaryDKernel_gridLaunched_backward_correct_of_owner_tail
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQCausalBoundaryKernel_gridLaunched_backward_correct_of_owner_tail
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQCausalKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQCausalKernel_gridLaunched_dQ_correct
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQCausalKernel_statefulTrace_blockContribution_from_inputs
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQCausalKernel_tailStores_readback_from_inputs
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQKernel_gridLaunched_dQ_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQKernel_gridLaunched_masked_dQ_correct
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQKernel_statefulTrace_blockContribution_from_inputs_of_exec
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardAtomicDQKernel_tailStores_readback_from_inputs
@@ -54,12 +63,19 @@ import VeriTile.Examples.FlashAttention2
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardStrippedKernelStrided_realizes_4D_fullSequence
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardStrippedKernelStrided_realizes_4D_queryBlock
 #axiomsClean VeriTile.Examples.FA1Backward.fa1BackwardStrippedKernel_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_boundaryD_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_boundary_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_causalBoundaryD_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_causalBoundary_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_causal_dQ_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_masked_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Backward.gridLaunchedAtomic_masked_dQ_correct
 #axiomsClean VeriTile.Examples.FA1Backward.softmax_jvp_identity
 #axiomsClean VeriTile.Examples.FA1Backward.streamingLSE_eq_lseReal
@@ -87,10 +103,15 @@ import VeriTile.Examples.FlashAttention2
 #axiomsClean VeriTile.Examples.fa1_causal_boundaryD_refines_naive_reference_views
 
 -- VeriTile.Examples.FlashAttention1.ScoreVariants.Backward
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Score.gridLaunchedAtomic_alibiSlidingSoftcap_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Score.gridLaunchedAtomic_alibi_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Score.gridLaunchedAtomic_scoreVariant_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Score.gridLaunchedAtomic_slidingWindow_backward_correct
+-- [no instance for kernels whose atomics change the cell (#790)]
 #axiomsClean VeriTile.Examples.FA1Score.gridLaunchedAtomic_softcap_backward_correct
 
 -- VeriTile.Examples.FlashAttention1.ScoreVariants.Math
@@ -110,15 +131,24 @@ import VeriTile.Examples.FlashAttention2
 #axiomsClean VeriTile.Examples.fa1_causal_backward_eq_fa2_causal_backward
 #axiomsClean VeriTile.Examples.fa1_causal_backward_eq_fa2_causal_backward4D
 #axiomsClean VeriTile.Examples.fa1_eq_fa2_two_block_forward4D
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQCausalKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQCausalTwoBlockKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQCausalTwoBlockPartitionKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQCausalTwoBlockPartitionKernel_gridLaunched_backward_correct_4D_slice
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQCausalTwoBlockPartitionKernel_statefulTrace_blockContribution_from_inputs
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQKernel_gridLaunched_dQ_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQTwoBlockKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQTwoBlockPartitionKernel_gridLaunched_backward_correct
+-- [vacuous for nonzero atomic contributions, see #790]
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQTwoBlockPartitionKernel_gridLaunched_backward_correct_4D_slice
 #axiomsClean VeriTile.Examples.fa2BackwardAtomicDQTwoBlockPartitionKernel_statefulTrace_blockContribution_from_inputs_of_exec
 #axiomsClean VeriTile.Examples.fa2ScalarFragmentSummaryKernel_correct_view

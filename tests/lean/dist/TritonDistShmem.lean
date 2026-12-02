@@ -1,4 +1,7 @@
-import VeriTile.Dist.Frontend.TritonDist.Shmem
+import VeriTile.Triton.DSL.CallSignature
+import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Exec
 
 namespace VeriTile.Tests.TritonDistShmem
 
@@ -203,5 +206,86 @@ example : ¬ peBarrier.ReturnsAfterTransfers [(block, 1), (warp, 2)] (· = 2) :=
   tl.region p = tl.int32
   x = tl.load(p + 0, volatile=True)
 } : Shmem.Source)
+
+section WaitResult
+open VeriTile.Triton
+
+private def binding (p : RegionName) : Body := triton {
+  observed = libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_GE, 7)
+  seen = observed
+}
+
+private def t07Signature : CallSignature where
+  pointers := [("ready_ptr", .i64)]
+  constexpr := ["ready_value", "source_pe"]
+
+private def repairedSite (ready_ptr : RegionName) (source_pe ready_value : Nat) : Body :=
+  with_triton_signature t07Signature in triton {
+    tile_ready = True
+    observed = libshmem_device.signal_wait_until(
+      ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)
+    tile_ready = tile_ready & (observed == ready_value)
+  }
+
+private def wordArgs : LaunchArgs :=
+  { agent := block, numRanks := 1, symmetric := fun _ => Bool.true, waitReading := .eq,
+    order := fun _ _ => Equiv.refl _, wholeCta := Bool.true,
+    byteRange := fun _ p off n => if off.isNone && n == 8 then some [p] else none }
+
+private noncomputable def resumed (value : Option MemCell) : Option Nat := do
+  let first ← (binding "signal").start.prepare wordArgs default
+  let (group, rest) ← first.next
+  let .wait (.word _) .ge 7 (.shmem .acquire) := group.head.event | none
+  let after ← (rest.resume group [value]).prepare wordArgs first.evaluated.state
+  return (← after.evaluated.state.regs .nat [] "seen").data PUnit.unit
+
+private noncomputable def repairedDecision (layout : LaunchArgs) : Option Bool := do
+  let first ← (repairedSite "signal" 3 7).start.prepare layout default
+  let (g, pc) ← first.next
+  let .wait (.word p) .eq 7 (.shmem .acquire) := g.head.event | none
+  guard (p == ⟨.global 0, "signal", 3⟩)
+  let stop ← (pc.resume g [some (.of .nat 7)]).prepare layout first.evaluated.state
+  return (← stop.evaluated.state.regs .bool [] "tile_ready").data PUnit.unit
+
+/-- The scheduler witness for the GE case supplies the observed payload used
+by the cursor, even when it exceeds the threshold. -/
+theorem fireReturnsEight {P} (l : VeriTile.Dist.Launch P) (s : Machine) (p : Addr)
+    (hs : s.mem.cell p = .of .nat 8) (a : Agent) :
+    Fire l s ⟨a, .wait (.word p) .ge 7 (.shmem .acquire), .noValue⟩
+      s.mem s.pending (some (.of .nat 8)) := by
+  apply Fire.wait _ _ _ _ _ 8
+  · simp [Machine.count?, hs]
+  · change 7 ≤ 8
+    decide
+
+#axiomsClean fireReturnsEight
+
+/-- The signed scheduler reads only natural-tagged words. A physical int64
+allocation needs the checked word reinterpretation in the pointer-view client. -/
+theorem signedCellCannotFire {P} (l : VeriTile.Dist.Launch P) (s : Machine) (p : Addr)
+    (hs : s.mem.cell p = .of .int (-1)) (a : Agent) (m : DistState)
+    (pending : List Outstanding) (result : Option MemCell) :
+    ¬ Fire l s ⟨a, .wait (.word p) .ge 7 (.shmem .acquire), .noValue⟩ m pending result := by
+  intro h
+  cases h with
+  | wait _ _ _ _ _ old hw _ => simp [Machine.count?, hs, MemCell.readAs, MemCell.of] at hw
+
+#axiomsClean signedCellCannotFire
+
+set_option maxRecDepth 8192 in
+theorem repairedGroupAndWidth : repairedDecision wordArgs = some Bool.true ∧
+    repairedDecision {wordArgs with byteRange := fun _ _ _ _ => none} = none := by
+  exact ⟨by rfl', by rfl'⟩
+
+#axiomsClean repairedGroupAndWidth
+
+set_option maxRecDepth 8192 in
+theorem bindingReturnsObservation :
+    resumed (some (.of .nat 8)) = some 8 ∧ resumed none = none ∧
+      resumed (some (.of .nat (2^64))) = none ∧ resumed (some (.of .int (-1))) = none := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
+#axiomsClean bindingReturnsObservation
+end WaitResult
 
 end VeriTile.Tests.TritonDistShmem

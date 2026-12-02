@@ -1,0 +1,164 @@
+{
+  "protocol": 1,
+  "batch_id": "seq-smoke-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "tests": [
+    {
+      "id": "triton/vector_add/n1",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/smoke/kernels.py::add",
+      "launch": {
+        "block": 256,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 300
+          },
+          "sha256": "f1b3a6ba5ff2f4ae12ca45b87d54192dcfcf8dae17f8061e87fab1775331ae05"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 301
+          },
+          "sha256": "19e96de4d47db52b9c12ae07ccde06c018b0ed0a469b19a381f739ba4417fbff"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/smoke/kernels.py::add_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "triton/vector_add/n256",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/smoke/kernels.py::add",
+      "launch": {
+        "block": 256,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 302
+          },
+          "sha256": "c29af8e763a158225afd104bc8e7873d064a718edc46dfe31509379d651fda3c"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 303
+          },
+          "sha256": "5d97dbd970e017b0be66df39d1cba3e24b65479ae8734dbbdcfd0de61f8c4c49"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            257
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/smoke/kernels.py::add_reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "triton/vector_add/n257",
+      "frontend": "triton",
+      "entry": "experiments/interp_gpu/smoke/kernels.py::add",
+      "launch": {
+        "block": 256,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            257
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 304
+          },
+          "sha256": "d31e71a4876fed5c9232b9c99386d8fe3b9f5f7cb62180bf432e9ba9ce89b5b3"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            257
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 305
+          },
+          "sha256": "88b264a805ec75a5f39b5908abfeb9cc64fc75f8104e4fcb0ba508e8d50283d9"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            258
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/smoke/kernels.py::add_reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

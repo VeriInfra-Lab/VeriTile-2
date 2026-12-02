@@ -1,0 +1,3 @@
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/02-intra-node-allgather.py:107-131
+# Licence: MIT
+# Changes: transcribed to Lean; both launch variants use the same kernel body

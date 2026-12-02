@@ -12,9 +12,29 @@ def depthScalar (tau : ℝ) :=
 def widthMatrix (s t d iters : Nat) (tau : ℝ) :=
   HyperConnectionsWidth.Kernels.matrixKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" s t d iters tau
 
+def depthDispatch (s t d iters : Nat) (tau : ℝ) :=
+  HyperConnectionsDepth.Kernels.mhcDepthConnectionKernel "resMixReg" "branchOutReg" "hPostReg" "outReg" s t d iters tau
+def widthDispatch (s t d iters : Nat) (tau : ℝ) :=
+  HyperConnectionsWidth.Kernels.mhcWidthConnectionKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" s t d iters tau
+
+private def widthScalar (tau : ℝ) :=
+  HyperConnectionsWidth.Kernels.scalarKernel "resReg" "hResReg" "hPreReg" "resMixReg" "branchInReg" tau
+
+reflect_kernel widthScalar
+reflect_kernel depthDispatch
+reflect_kernel widthDispatch
 reflect_kernel depthMatrix
 reflect_kernel depthScalar
 reflect_kernel widthMatrix
+
+-- Pin the same region bindings and both sets of dimensions the public fixtures execute.
+example (tau : ℚ) :
+    (depthDispatch.mirror 1 1 1 0 tau, depthDispatch.mirror 2 4 2 2 tau) =
+    (depthScalar.mirror tau, depthMatrix.mirror 2 4 2 2 tau) := rfl
+
+example (tau : ℚ) :
+    (widthDispatch.mirror 1 1 1 0 tau, widthDispatch.mirror 2 4 2 2 tau) =
+    (widthScalar.mirror tau, widthMatrix.mirror 2 4 2 2 tau) := rfl
 
 private def dimensions (cfg : Settings) : Except String (Nat × Nat × Nat × Nat × ℚ) := do
   cfg.check ["S","T","D","numIters"] ["tau"]
@@ -72,6 +92,8 @@ private def widthEntry (kernel : Nat → Nat → Nat → Nat → ℚ → QKernel
       [⟨"resMixReg",.fp32,[batches,s,d],none⟩,⟨"branchInReg",.fp32,[batches,t,d],none⟩]
 
 def hyperExamples : List (String × ExampleBinding FileEntry) := [
+  ("HyperConnectionsDepthDispatch", bind_example% depthDispatch => depthEntry),
+  ("HyperConnectionsWidthDispatch", bind_example% widthDispatch => widthEntry),
   ("HyperConnectionsDepth", bind_example% depthMatrix => depthEntry),
   ("HyperConnectionsDepthScalar", bind_example% depthScalar => depthScalarEntry),
   ("HyperConnectionsWidth", bind_example% widthMatrix => widthEntry)]

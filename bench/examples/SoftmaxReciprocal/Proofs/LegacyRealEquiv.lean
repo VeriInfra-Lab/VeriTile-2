@@ -1,3 +1,4 @@
+import VeriTile.Staging.Equiv.CellIntro
 import bench.examples.SoftmaxReciprocal.Kernels
 import VeriTile.Triton
 import VeriTile.Examples.Common
@@ -10,7 +11,7 @@ precision. Only division changes; no exponential rewrite is assumed. -/
 This file uses real intermediate arithmetic (with the stated cast semantics).
 The two-gates FP specification is in ../FPEquiv.lean.
 
-# Softmax: per-element-divide vs precomputed-reciprocal — kernel equivalence `≡[R]`
+# Softmax: per-element-divide vs precomputed-reciprocal — kernel equivalence `CellEquiv`
 
 Sources are in Kernels.lean. The proof below derives the real relation,
 checks termination and memory framing, and states the public specification.
@@ -29,10 +30,10 @@ where the two sides' rounding sites differ by a redundant re-round).
 The single public headline is **`softmax_reciprocal_equiv`** — kernel
 equivalence on the shared one-input IO signature:
 
-    softmaxDivIO B ≡[R] softmaxRecipIO B
+    VeriTile.Equiv.CellEquiv (softmaxDivIO B) (softmaxRecipIO B) R
 
-`≡[R]` is the audit-once kernel-equivalence combinator (`KernelIO₁.Equiv`,
-`VeriTile.Triton.Memory.KernelSpec`), the `⊨`-grade form of the refinement
+`CellEquiv` is the audit-once kernel-equivalence combinator (`VeriTile.Equiv.CellEquiv`,
+`VeriTile.Staging.Equiv.CellJudgment`), the `⊨`-grade form of the refinement
 surface. Spelled out, the headline says: for **every** disjoint flat placement
 of the interface buffers `x`/`y` (∀ base pointers, ∀ buffer sizes; neither
 kernel stages anything through memory, so both `scratch` lists are empty),
@@ -48,7 +49,7 @@ The statement mentions only the two IO signatures and the library equivalence
 surface — **no spec** (the `#stmtSurfaceSubset` gate below enforces this).
 Everything else — the region-level refinement `softmax_reciprocal_refinement_view`
 (`ComputeRefine.Refines R`, formerly the headline, now demoted to the
-mathematical core the `≡[R]` obligation repackages), the per-kernel frame
+mathematical core the `CellEquiv` obligation repackages), the per-kernel frame
 lemmas, and the bridge side conditions — is scaffolding.
 
 ## The exact-ℝ surface
@@ -108,7 +109,7 @@ the rounding model `R`, from the same initial state the per-element-divide and
 precomputed-reciprocal kernels perform the same writes. Both compute the same
 per-lane ℝ value (`e / S = e · S⁻¹`) and round it at the same bf16 store.
 
-Formerly the file's headline; now the mathematical core the `≡[R]`
+Formerly the file's headline; now the mathematical core the `CellEquiv`
 specification's region-model obligation repackages (its `y`-window agreement
 leg is exactly this whole-memory agreement read at the output window). -/
 theorem softmax_reciprocal_refinement_view :
@@ -142,7 +143,7 @@ end SoftmaxReciprocal.theorems
 
 /-! ## Region-run plumbing (termination + per-kernel frames)
 
-`≡[R]`'s region-model obligation starts from **any** state — no loaded
+`CellEquiv`'s region-model obligation starts from **any** state — no loaded
 inputs, no clean undef — and additionally wants, per kernel, termination and
 a frame ("only the program's `y` window is written"). All four lemmas fall
 out of the same computational unfold the refinement core uses: `execR R`
@@ -306,7 +307,7 @@ theorem softmaxRecip_traceSafeR (hN : 0 < N) (bounds : RegionBounds)
 
 end SoftmaxReciprocal.bridge
 
-/-! ## The spec: `softmaxDivIO ≡[R] softmaxRecipIO` -/
+/-! ## The spec: `CellEquiv softmaxDivIO softmaxRecipIO R` -/
 section SoftmaxReciprocal.spec
 
 /-- The divide kernel's **IO signature** — the whole kernel-specific audit
@@ -336,10 +337,10 @@ def softmaxRecipIO (B : Nat) : KernelIO₁ :=
 
 /-- **The headline**: the per-element-divide softmax is equivalent to the
 precomputed-reciprocal softmax on their shared IO signature, for **every**
-rounding model — see the module docstring for the full contract `≡[R]`
+rounding model — see the module docstring for the full contract `CellEquiv`
 unfolds to (both kernels terminate from any state with a nonempty tile,
 `y` windows agree, each frames outside its `y` window; no scratch on either
-side). Proof: `KernelIO₁.Equiv.intro` assembles the region-model
+side). Proof: `KernelIO₁.cellEquiv_intro` assembles the region-model
 equivalence — termination and the frames from the computational unfold, the
 `y`-agreement leg from the region-level refinement core
 `softmax_reciprocal_refinement_view` (`e / S = e · S⁻¹` rounded at the same
@@ -348,8 +349,8 @@ bf16 store), unpacked at the execution pair by the library
 (`FlattenOk` + `TraceSafeR` per kernel). -/
 specification softmax_reciprocal_equiv (R : RoundingModel) (B : Nat)
     (hB : 0 < B) :
-    softmaxDivIO B ≡[R] softmaxRecipIO B := by
-  refine KernelIO₁.Equiv.intro _ _ ?_ ?_ ?_ ?_ ?_
+    VeriTile.Equiv.CellEquiv (softmaxDivIO B) (softmaxRecipIO B) R := by
+  refine KernelIO₁.cellEquiv_intro _ _ ?_ ?_ ?_ ?_ ?_
   · -- FlattenOk, divide
     exact softmaxDiv_flattenOk ⟨"x"⟩ ⟨"y"⟩ B
   · -- FlattenOk, reciprocal
@@ -375,9 +376,7 @@ specification softmax_reciprocal_equiv (R : RoundingModel) (B : Nat)
     refine ⟨s1, s2, hexec1, hexec2, ?_, ?_, ?_⟩
     · -- the y windows agree (a fortiori: all cells agree)
       intro j
-      have hmem := hmem12 ⟨"y"⟩ (by simp) (s₀.pid * B + j.val)
-      unfold BlockState.readMem
-      rw [hmem]
+      exact hmem12 ⟨"y"⟩ (by simp) (s₀.pid * B + j.val)
     · -- divide frame: writes only its y window (no scratch)
       intro r o hcond _
       exact softmaxDiv_preservesR ⟨"x"⟩ ⟨"y"⟩ B s₀ R hB s1 hexec1 r o hcond
@@ -403,7 +402,7 @@ trusted statement) the file stops compiling. See
 -- audit-once kernel-equivalence combinator — NO spec (there are none on the
 -- rounding layer), no other project constant.
 #stmtSurfaceSubset softmax_reciprocal_equiv ⊆
-  [softmaxDivIO, softmaxRecipIO, VeriTile.Triton.KernelIO₁.Equiv,
+  [softmaxDivIO, softmaxRecipIO, VeriTile.Equiv.CellEquiv,
    RoundingModel]
 
 

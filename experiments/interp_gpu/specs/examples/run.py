@@ -16,26 +16,37 @@ from jsonschema import Draft7Validator, ValidationError
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-sys.path.insert(0, str(ROOT / "scripts"))
-from interp import tensorfile
+sys.path.insert(0, str(ROOT))
+from scripts.interp import tensorfile
+from scripts.bench.generate_jit_correspondence import generate
 
 
-def check_kernel(kernel, arguments, registered_sources):
-    source, function = kernel["source"].rsplit("::", 1)
+def source_arguments(name, location):
+    source, function = location.rsplit("::", 1)
     path = Path(source)
     if path.is_absolute() or not (ROOT / path).resolve().is_relative_to(ROOT):
-        raise ValueError(f"{kernel['name']}: kernel.source must be repository-relative: {source}")
+        raise ValueError(f"{name}: kernel.source must be repository-relative: {source}")
     if not (ROOT / path).is_file():
-        raise ValueError(f"{kernel['name']}: kernel.source file does not exist: {source}")
+        raise ValueError(f"{name}: kernel.source file does not exist: {source}")
     module = ast.parse((ROOT / path).read_text(), filename=source)
     functions = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == function]
     decorators = [dec.func if isinstance(dec, ast.Call) else dec
                   for node in functions for dec in node.decorator_list]
     if not any(ast.unparse(dec) == "triton.jit" for dec in decorators):
-        raise ValueError(f"{kernel['name']}: kernel.source is not a top-level @triton.jit function: {kernel['source']}")
+        raise ValueError(f"{name}: kernel.source is not a top-level @triton.jit function: {location}")
 
     runtime = [arg.arg for arg in functions[0].args.args
                if not arg.annotation or ast.unparse(arg.annotation) != "tl.constexpr"]
+    return path, runtime
+
+
+def check_kernel(kernel, arguments, registered_sources):
+    sources = kernel["source"]
+    if isinstance(sources, str):
+        sources = [sources]
+    stages = [source_arguments(kernel["name"], source) for source in sources]
+    # Concatenated stages name shared arguments once, in first-use source order.
+    runtime = list(dict.fromkeys(name for _, names in stages for name in names))
     if runtime != [arg["parameter"] for arg in arguments]:
         raise ValueError(f"{kernel['name']}: runtime arguments must follow the source order {runtime}")
 
@@ -60,14 +71,31 @@ def check_kernel(kernel, arguments, registered_sources):
         "bench", "examples", parts[0], "Kernels")
     if not (ROOT / module_path.with_suffix(".lean")).is_file():
         raise ValueError(f"{kernel['name']}: kernel.lean file does not exist: {module_path}.lean")
-    if path.parent != module_path.parent:
+    if any(path.parent != module_path.parent for path, _ in stages):
         raise ValueError(f"{kernel['name']}: kernel.lean and kernel.source name different example directories")
-    lookup = f"import {'.'.join(module_path.parts)}\n#check @{name}\n"
-    checked = subprocess.run(["lake", "env", "lean", "--stdin"], cwd=ROOT, input=lookup,
-                             capture_output=True, text=True)
+    checked = subprocess.run(["lake", "env", "lean", "--run", "scripts/ExampleSourceStages.lean",
+                              ".".join(module_path.parts), name], cwd=ROOT, capture_output=True, text=True)
     if checked.returncode:
         raise ValueError(f"{kernel['name']}: kernel.lean lookup failed for {name}: "
                          + (checked.stdout + checked.stderr).strip())
+    composition = json.loads(checked.stdout)
+    if composition is None:
+        if len(sources) != 1:
+            raise ValueError(f"{name}: multiple kernel.source stages require a ComputeKernel.seq")
+        return
+
+    pairs = generate(ROOT, module_path.parent)
+    namespace = name.rsplit(".", 1)[0]
+    expected = []
+    for source in sources:
+        file, function = source.rsplit("::", 1)
+        matches = [row["lean_definition"] for row in pairs if row["python"] == file
+                   and row["python_function"] == function and row["lean"] == str(module_path.with_suffix(".lean"))]
+        if len(matches) != 1:
+            raise ValueError(f"{name}: expected one checked Lean source stage for {source}, got {matches}")
+        expected.append(f"{namespace}.{matches[0]}")
+    if composition != expected:
+        raise ValueError(f"{name}: kernel.source stages {expected} differ from ComputeKernel.seq {composition}")
 
 
 def check_layout(path, descriptor):
