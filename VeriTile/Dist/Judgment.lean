@@ -26,7 +26,7 @@ race-free schedule and does not exclude deadlock on other schedules. -/
 def Completes (l : Launch P) (s : DistState) : Prop :=
   ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ ¬ DataRace l final.history
 
-/-- UNSIGNED. Signed with #50. Each reachable finite prefix admits a finite
+/-- UNSIGNED. To be signed with #50. Each reachable finite prefix admits a finite
 continuation to completion, including the empty prefix. -/
 def CanCompleteFromEveryPrefix (l : Launch P) (s : DistState) : Prop :=
   ∀ sched f, Run l (l.initial s) sched f →

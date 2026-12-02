@@ -1,5 +1,8 @@
 import bench.dist.tutorials.T01.Proofs.Execution
 
+/-! Projected T01 signal turns for any launch. The word rules use its cell writer.
+They do not query its programs or advance its source cursors. The initialized
+clients begin the projection at a state reached in a separate source run. -/
 namespace VeriTile.Bench.T01.Fixed.Generations
 open VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 
@@ -70,7 +73,8 @@ def Turn {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2) (k : Nat) (m n : 
   let issued := {m with history := m.history ++ [.issued (actor dst k) wait]}
   Fire l m wait m.mem m.pending (some (.of .nat (threshold k))) ∧
   Fire l issued (setAt dst k) n.mem n.pending none ∧
-  n.history = issued.history ++ [.issued (actor dst k) (setAt dst k)]
+  n.history = issued.history ++ [.issued (actor dst k) (setAt dst k)] ∧
+  (if k % 2 = 0 then (actor dst k).rankOf ≠ dst.val else (actor dst k).rankOf = dst.val)
 
 private theorem sourceTurn {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2)
     (m : Machine) {word : Nat → Nat} {k : Nat} (represented : Represents dst m word)
@@ -81,13 +85,14 @@ private theorem sourceTurn {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2)
   let mem := l.cells.put m.mem p (.of .nat (threshold k+1))
   let h := m.history ++ [.issued (actor dst k) (waitAt r dst k)]
   let n : Machine := ⟨mem,h ++ [.issued (actor dst k) (setAt dst k)],m.pending⟩
-  refine ⟨n, ⟨?_, ?_, rfl⟩, ?_⟩
+  refine ⟨n, ⟨?_, ?_, rfl, ?_⟩, ?_⟩
   · apply Fire.wait _ _ _ _ _ (threshold k)
     · change (m.mem.cell (signal dst (position k))).readAs .nat = some (threshold k)
       exact (represented (position k) (Nat.mod_lt _ (by decide : 0 < slots))).trans
         (congrArg some (exact_at_frontier word k pre pending))
     · cases r <;> simp [waitCmp,Cmp.holds]
   · exact .bump _ _ 0 (fun h => by cases h)
+  · fin_cases dst <;> by_cases even : k % 2 = 0 <;> simp [actor, even, Agent.rankOf]
   · intro i hi
     by_cases same : i = position k
     · subst i; rw [Function.update_self]; change (l.cells.put m.mem p _ |>.cell p).readAs .nat = _
@@ -100,7 +105,7 @@ private theorem sourceTurn {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2)
 /-- From any physical, natural-valued signal snapshot, both EQ and GE have a
 finite sequence of S4 wait/SET firings that passes every outstanding turn on
 this destination PE. The result concerns the signal projection of the launch. -/
-theorem complete_words {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2) (m : Machine)
+theorem complete_projected_words {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2) (m : Machine)
     (word : Nat → Nat) (represented : Represents dst m word) :
     ∃ n next, Relation.ReflTransGen (fun a b => ∃ k < 2*inputItems, Turn l r dst k a b) m n ∧
       Represents dst n next ∧ Prefix next (2*inputItems) := by
@@ -147,7 +152,7 @@ theorem previous_actor_turn (dst : Fin 2) (word : Nat → Nat) {k : Nat}
 /-- Choose the least unfinished turn from the observed physical words on one
 destination PE. No cursor, all-prefix progress or output-correctness premise
 is used to discharge the signed S4 wait guard. -/
-theorem next_turn_or_done {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2)
+theorem next_projected_turn_or_done {P} (l : Launch P) (r : DL.WaitReading) (dst : Fin 2)
     (m : Machine) (word : Nat → Nat) (rep : Represents dst m word) :
     Prefix word (2*inputItems) ∨ ∃ k < 2*inputItems, Prefix word k ∧ ¬ Passed word k ∧
       word (position k) = threshold k ∧ ∃ n, Turn l r dst k m n ∧
@@ -202,14 +207,14 @@ theorem final_two_turns {P} (l : Launch P) (r : DL.WaitReading) :
   refine ⟨mid,final,first,second,?_⟩
   exact repFinal 8 (by decide)
 
-/-- The signed source counts of the actual initialized two-rank launch satisfy
+/-- The projected natural counts of the actual initialized two-rank launch satisfy
 the physical-word representation on both destination ranks. -/
 theorem initialized_grid (r : DL.WaitReading) (w : CellWrites) (dst : Fin 2) :
     let l := Execution.hostLaunch r w
     ∃ n next, Relation.ReflTransGen (fun a b => ∃ k < 2*inputItems, Turn l r dst k a b)
         (l.initial Execution.hostState).toMachine n ∧
       Represents dst n next ∧ Prefix next (2*inputItems) := by
-  apply complete_words _ _ _ _ (fun _ => 0)
+  apply complete_projected_words _ _ _ _ (fun _ => 0)
   intro pos hp
   rfl
 
@@ -220,7 +225,7 @@ theorem complete_after_cell_frame (r : DL.WaitReading) (w : CellWrites) (dst : F
     let l := Execution.hostLaunch r w
     ∃ n next, Relation.ReflTransGen (fun a b => ∃ k < 2*inputItems, Turn l r dst k a b)
         f.toMachine n ∧ Represents dst n next ∧ Prefix next (2*inputItems) := by
-  apply complete_words _ _ _ _ (fun _ => 0)
+  apply complete_projected_words _ _ _ _ (fun _ => 0)
   intro pos hp
   rw [same]
   rfl
@@ -293,7 +298,7 @@ private theorem lower_done {word : Nat → Nat} (passed : Prefix word (2*inputIt
 /-- From the actual post-wait snapshot, all 32 terminal physical words in the
 peer's projected completion have their exact source counts: 128 for slots
 0–8 and 126 for slots 9–31. -/
-theorem exact_peer_terminal_words (r : DL.WaitReading) (w : CellWrites) :
+theorem exact_projected_peer_words (r : DL.WaitReading) (w : CellWrites) :
     let l := Execution.hostLaunch r w
     ∃ f n, Run l (l.initial Execution.hostState) [.agent Execution.producer0,.agent Execution.producer0] f ∧
       f.trace = [(Execution.producer0, firstWait r 1 0 0)] ∧
@@ -318,16 +323,16 @@ theorem exact_peer_terminal_words (r : DL.WaitReading) (w : CellWrites) :
   have eqv : v = terminalValue pos := by omega
   simpa [eqv] using read
 
-#axiomsClean exact_peer_terminal_words
+#axiomsClean exact_projected_peer_words
 #axiomsClean complete_after_cell_frame
 #axiomsClean after_source_wait
 #axiomsClean initialized_grid
 #axiomsClean final_two_turns
 #axiomsClean previous_actor_turn
-#axiomsClean next_turn_or_done
+#axiomsClean next_projected_turn_or_done
 #axiomsClean last_reuse
 
 #axiomsClean slot_order
 #axiomsClean exact_at_frontier
-#axiomsClean complete_words
+#axiomsClean complete_projected_words
 end VeriTile.Bench.T01.Fixed.Generations
