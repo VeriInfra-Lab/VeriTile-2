@@ -23,10 +23,13 @@ theorem reuse_same_slot (i : Nat) :
   simp only [slot, generation, emptyWord, fullWord, slots]
   omega
 
+def waitCmp : DL.WaitReading → Cmp
+  | .eq => .eq
+  | .ge => .ge
+
 /-- The source cuts issue a system-scope acquire wait on the physical signal word. -/
 def firstWait (reading : DL.WaitReading) (rank offset value : Nat) : Event :=
-  let cmp := match reading with | .eq => Cmp.eq | .ge => Cmp.ge
-  .wait (.word ⟨.global rank, "signal", offset⟩) cmp value (.atomic .sys .acquire)
+  .wait (.word ⟨.global rank, "signal", offset⟩) (waitCmp reading) value (.atomic .sys .acquire)
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in
@@ -38,26 +41,44 @@ theorem same_word_at_source (reading : DL.WaitReading) :
 
 /-- The pinned host fills a signed int64 allocation. Passing that storage cell
 straight to S4 cannot satisfy even a zero threshold. -/
-theorem raw_signed_zero_cannot_fire {P} (l : Launch P) (s : Machine) (p : Addr)
+theorem raw_signed_zero_cannot_fire_for_reading {P} (l : Launch P) (s : Machine) (p : Addr)
     (initial : s.mem.cell p = .of .int 0) (a : Agent) (n : Nat)
-    (m : DistState) (pending : List Outstanding) (result : Option MemCell) :
-    ¬ Fire l s ⟨a, .wait (.word p) .eq n (.atomic .sys .acquire), .noValue⟩ m pending result := by
+    (m : DistState) (pending : List Outstanding) (result : Option MemCell) (reading : DL.WaitReading) :
+    ¬ Fire l s ⟨a, .wait (.word p) (waitCmp reading) n (.atomic .sys .acquire), .noValue⟩ m pending result := by
   intro h
   cases h with
   | wait _ _ _ _ _ old hw _ => simp [Machine.count?, initial, MemCell.readAs, MemCell.of] at hw
 
+/-- Compatibility entry point for the original EQ client. The general statement
+above takes the chosen reading explicitly. -/
+theorem raw_signed_zero_cannot_fire {P} (l : Launch P) (s : Machine) (p : Addr)
+    (initial : s.mem.cell p = .of .int 0) (a : Agent) (n : Nat)
+    (m : DistState) (pending : List Outstanding) (result : Option MemCell) (reading : DL.WaitReading := .eq) :
+    ¬ Fire l s ⟨a, .wait (.word p) (waitCmp reading) n (.atomic .sys .acquire), .noValue⟩ m pending result :=
+  raw_signed_zero_cannot_fire_for_reading l s p initial a n m pending result reading
+
 /-- One S4 firing with a projected natural zero as a premise. This statement
 does not build the kernel's initialization or reach the source cursor in a run. -/
-theorem projected_zero_fires {P} (l : Launch P) (s : Machine) (p : Addr)
-    (initial : s.mem.cell p = .of .nat 0) (a : Agent) :
-    Fire l s ⟨a, .wait (.word p) .eq 0 (.atomic .sys .acquire), .noValue⟩
+theorem projected_zero_fires_for_reading {P} (l : Launch P) (s : Machine) (p : Addr)
+    (initial : s.mem.cell p = .of .nat 0) (a : Agent) (reading : DL.WaitReading) :
+    Fire l s ⟨a, .wait (.word p) (waitCmp reading) 0 (.atomic .sys .acquire), .noValue⟩
       s.mem s.pending (some (.of .nat 0)) :=
-  .wait _ _ _ _ _ 0 (by change (s.mem.cell p).readAs .nat = some 0; rw [initial]; rfl) rfl
+  .wait _ _ _ _ _ 0 (by change (s.mem.cell p).readAs .nat = some 0; rw [initial]; rfl) (by cases reading <;> simp [waitCmp, Cmp.holds])
+
+/-- Compatibility entry point for the original EQ client. The general statement
+above takes the chosen reading explicitly. -/
+theorem projected_zero_fires {P} (l : Launch P) (s : Machine) (p : Addr)
+    (initial : s.mem.cell p = .of .nat 0) (a : Agent) (reading : DL.WaitReading := .eq) :
+    Fire l s ⟨a, .wait (.word p) (waitCmp reading) 0 (.atomic .sys .acquire), .noValue⟩
+      s.mem s.pending (some (.of .nat 0)) :=
+  projected_zero_fires_for_reading l s p initial a reading
 
 #axiomsClean publish_retire_phases
 #axiomsClean reuse_same_slot
 #axiomsClean same_word_at_source
+#axiomsClean raw_signed_zero_cannot_fire_for_reading
 #axiomsClean raw_signed_zero_cannot_fire
+#axiomsClean projected_zero_fires_for_reading
 #axiomsClean projected_zero_fires
 
 /-- Quotient/remainder decomposition of an item index by the producer and
@@ -147,7 +168,7 @@ theorem source_wrap_waits (reading : DL.WaitReading) :
     firstEvent reading 3 0 19 = some (firstWait reading 0 3 1) := by
   cases reading <;> exact ⟨by rfl', by rfl'⟩
 
-private noncomputable def splitValues : DistState :=
+noncomputable def splitValues : DistState :=
   { (DistState.single default) with numRanks := 2, cell := fun p =>
       match p.space with
       | .global 0 => .of .fp32 (some (11 : ℝ))
@@ -174,15 +195,29 @@ theorem opposite_rotation_fails (before after : DistState)
   have forward := h ⟨0, by decide⟩ ⟨2024, by decide⟩ ⟨127, by decide⟩
   exact distinctInputs (forward.symm.trans reversed)
 
-private noncomputable def threeValues : DistState :=
+noncomputable def threeValues : DistState :=
   { splitValues with numRanks := 3, cell := fun p =>
       match p.space with
       | .global 2 => .of .fp32 (some (29 : ℝ))
       | _ => .of .fp32 (some (11 : ℝ)) }
 
-/-- PE 0 reads eleven from PE 1 under reverse rotation. The golden reads
-twenty-nine from PE 2 at the same final scalar. -/
-theorem wrong_three_rank_rotation : ¬ OutputMatches 3 threeValues threeValues := by
+/-- Every output scalar takes the input of the next rank rather than its predecessor. -/
+noncomputable def reversedThree : DistState :=
+  { threeValues with cell := fun p =>
+      match p.space with
+      | .global r => if p.region = "output" then
+          threeValues.cell ⟨.global ((r + 1) % 3), "input", p.offset⟩ else threeValues.cell p
+      | _ => threeValues.cell p }
+
+/-- Read back the entire reversed output array, including both wraparound
+and interior ranks, at every scalar offset. -/
+theorem reversedThree_output (r : Fin 3) (offset : Nat) :
+    reversedThree.cell ⟨.global r.val, "output", offset⟩ =
+      threeValues.cell ⟨.global ((r.val + 1) % 3), "input", offset⟩ := by rfl
+
+/-- PE 0 receives eleven from PE 1 in the reverse rotation. The host golden
+requires twenty-nine from PE 2 at the same final scalar. -/
+theorem wrong_three_rank_rotation : ¬ OutputMatches 3 threeValues reversedThree := by
   apply opposite_rotation_fails _ _ _ rfl
   intro cells
   have values := congrArg (fun x : MemCell => x.readAs .fp32) cells
@@ -190,6 +225,7 @@ theorem wrong_three_rank_rotation : ¬ OutputMatches 3 threeValues threeValues :
   have impossible : (29 : ℝ) = 11 := Option.some.inj (Option.some.inj values)
   norm_num at impossible
 
+#axiomsClean reversedThree_output
 #axiomsClean opposite_rotation_fails
 #axiomsClean wrong_three_rank_rotation
 #axiomsClean source_wrap_waits
