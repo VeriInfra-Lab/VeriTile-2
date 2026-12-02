@@ -77,6 +77,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
              "python3 tests/interp/fixtures/tensor_examples.py --check"
+             "lake build tests.lean.WhereLiteralDType"
              "lake build tests.lean.InterpReflectSmoke"
              "lake build tests.lean.InterpReflectBench"
              "lake build tests.lean.InterpEvalSmoke"
