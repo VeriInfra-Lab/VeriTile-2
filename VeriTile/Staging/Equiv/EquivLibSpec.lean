@@ -14,11 +14,11 @@ required for every legal block order. Distributed results use both inclusions
 of output sets, safety on every reachable prefix and existence of a complete
 run on each side. Existential completion allows other schedules to deadlock.
 
-The two-block fusion witness checks disjoint column footprints, a real producer/consumer
-handoff in both legal orders, and preservation of an adjacent cell. A two-block alias
+The two-block fusion witness uses separate temporary and output words. Both fused
+orders and the two-launch execution yield 7 and 8 and preserve an adjacent cell. A two-block alias
 changes the output, and a discarded load still participates in a conflict.
-Tiling requires a nonempty window with each index covered once. Two real output
-cells exercise changes in the number of CTAs and partial final tiles.
+Tiling requires a nonempty window with each index covered once. Five real output
+cells exercise two full width-two CTAs and a partial final tile.
 The 3/2 boundary rejects a truncated grid.
 Reduction requires a nonempty output. The identity schedule uses no rules
 and two distinct three-input FP32 kernels use the reported reassociation rule.
@@ -40,8 +40,8 @@ def visit (R : RoundingModel) (k : AlgKernel) (s : BlockState) {g : Grid}
   (execR R k ({ s with mem := m }.withGridIndex i)).map (·.mem)
 
 /-- The statement-footprint evaluator follows the base expression and statement
-semantics. A different rounding model may reuse it only with this evidence,
-including data-dependent addressing and branches. -/
+semantics. Fusion and tiling therefore cover only rounding models that agree with the base
+evaluator on every expression and statement, including data-dependent addresses and branches. -/
 def FootprintModel (R : RoundingModel) : Prop :=
   (∀ {ty sh} (e : Op ty sh) t, evalOpR R e t = evalOp e t) ∧
     ∀ st t, stepStmtR R st t = stepStmt st t
@@ -226,20 +226,15 @@ namespace FusionPair
 
 private def grid : Grid := ⟨[2]⟩
 private def pid (i : GridIndex grid) := i.toPids 0
-private def column (i : GridIndex grid) : CellSet := {c | c.2 = pid i}
+private def laneCell (r : RegionName) (i : GridIndex grid) : CellSet := {(r, pid i)}
 private def actuallyAt (r : RegionName) : MemAccess .nat [] := .region r (.programId 0)
-private def save : Stmt := .store .nat [] (actuallyAt "tmp") (.programId 0) .none
+private def save : Stmt := .store .nat [] (actuallyAt "tmp") (.add .nat .nil (.programId 0) (.constNat 7)) .none
 private def copy : Stmt := .store .nat [] (actuallyAt "out") (.load .nat (actuallyAt "tmp") .none) .none
 private def producer : AlgKernel := ⟨[], ["tmp"], [save]⟩
 private def consumer : AlgKernel := ⟨["tmp"], ["out"], [copy]⟩
 private def both : AlgKernel := ⟨[], ["tmp", "out"], [save, copy]⟩
 
-private theorem disjointColumns : BlockIndependent column column := by
-  intro i j ne
-  apply Set.disjoint_left.mpr
-  intro p pi pj
-  have eq : pid i = pid j := pi.symm.trans (pj.elim id id)
-  apply ne
+private theorem pid_injective {i j : GridIndex grid} (eq : pid i = pid j) : i = j := by
   funext a
   have za : a = ⟨0, by decide⟩ := by
     apply Fin.ext
@@ -252,31 +247,27 @@ private theorem disjointColumns : BlockIndependent column column := by
   simpa [pid, GridIndex.toPids, grid, Grid.rank] using eq
 
 private theorem producerFoot (s : BlockState) (i : GridIndex grid) :
-    AccessCover producer s i (column i) (column i) := by
+    AccessCover producer s i ∅ (laneCell "tmp" i) := by
   intro m
-  simp [producer, save, actuallyAt, column, pid, stmtFoot,
+  simp [producer, save, actuallyAt, laneCell, pid, stmtFoot,
     memReads, opReads, maskReads, accessCells, MaskOpt.Active, BlockState.withGridIndex]
 
 private theorem consumerFoot (s : BlockState) (i : GridIndex grid) :
-    AccessCover consumer s i (column i) (column i) := by
+    AccessCover consumer s i (laneCell "tmp" i) (laneCell "out" i) := by
   intro m
-  simp [consumer, copy, actuallyAt, column, pid, stmtFoot,
+  simp [consumer, copy, actuallyAt, laneCell, pid, stmtFoot,
     memReads, opReads, maskReads, accessCells, MaskOpt.Active, BlockState.withGridIndex]
 
 private theorem bothFoot (s : BlockState) (i : GridIndex grid) :
-    AccessCover both s i (column i) (column i) := by
+    AccessCover both s i (laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i) := by
   intro m
-  simp [both, save, copy, actuallyAt, column, pid, stmtsFoot, stmtFoot, Foot.seq,
+  simp [both, save, copy, actuallyAt, laneCell, pid, stmtsFoot, stmtFoot, Foot.seq,
     memReads, opReads, maskReads, accessCells, MaskOpt.Active, stepStmt, BlockState.withGridIndex]
-  intro z hz
-  simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hz
-  rcases hz with rfl | rfl <;> rfl
-
 private def store (m : Memory) (r : RegionName) (p v : Nat) : Memory := fun k j =>
   if k = r ∧ j = p then .of .nat v else m k j
 
 private theorem saveExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
-    visit .triv producer s i m = some (store m "tmp" (pid i) (pid i)) := by
+    visit .triv producer s i m = some (store m "tmp" (pid i) (pid i + 7)) := by
   simp [visit, producer, save, actuallyAt, pid, execR_triv, exec, stepStmts, stepStmt,
     BlockState.withGridIndex, BlockState.writeMemTyped]
   rfl
@@ -298,49 +289,59 @@ private theorem combined (s : BlockState) (i : GridIndex grid) (m : Memory) :
     stepStmt, BlockState.withGridIndex, BlockState.withPids, BlockState.withNumPids,
     BlockState.writeMemTyped, BlockState.readMemValue, BlockState.readMemTyped]
 
-private theorem storeEffect (i : GridIndex grid) (r : RegionName) (value : Memory → Nat)
-    (stable : ∀ m n, (∀ c ∈ column i, m c.1 c.2 = n c.1 c.2) → value m = value n) :
-    LocalEffect (fun m => some (store m r (pid i) (value m))) (column i) (column i) := by
+private theorem storeEffect (i : GridIndex grid) (r : RegionName) (reads : CellSet)
+    (value : Memory → Nat)
+    (stable : ∀ m n, (∀ c ∈ reads, m c.1 c.2 = n c.1 c.2) → value m = value n) :
+    LocalEffect (fun m => some (store m r (pid i) (value m))) reads (laneCell r i) := by
   constructor
   · intro m
-    refine ⟨_,rfl,?_⟩
-    intro c outside
-    have off : c.2 ≠ pid i := outside
-    simp [store, off]
+    refine ⟨_, rfl, ?_⟩
+    rintro ⟨k,j⟩ off
+    have h : ¬ (k = r ∧ j = pid i) := by simpa [laneCell] using off
+    simp [store, h]
   · intro m n f t hf ht agree c hc
     cases hf
     cases ht
-    simp only [store, stable m n agree]
-    split
-    · rfl
-    · exact agree c hc
+    obtain rfl : c = (r, pid i) := hc
+    simp [store, stable m n agree]
 
-/-- The two CTAs have disjoint physical columns and each consumer reads
-the intermediate written by its own producer. All premises hold together
-for any initial memory, including the two local effect and frame laws. -/
+/-- The producer has no reads and writes only its own temporary. The consumer
+reads that temporary and writes only its own output. -/
 theorem premises (s : BlockState) :
     FootprintModel .triv ∧
-    (∀ i, AccessCover producer s i (column i) (column i)) ∧
-    (∀ i, AccessCover consumer s i (column i) (column i)) ∧
-    (∀ i, AccessCover both s i (column i ∪ column i) (column i ∪ column i)) ∧
-    (∀ i, LocalEffect (visit .triv producer s i) (column i) (column i)) ∧
-    (∀ i, LocalEffect (visit .triv consumer s i) (column i) (column i)) ∧
-    (∀ i, column i ⊆ column i) ∧
-    BlockIndependent (fun i => column i ∪ column i) (fun i => column i ∪ column i) ∧
+    (∀ i, AccessCover producer s i ∅ (laneCell "tmp" i)) ∧
+    (∀ i, AccessCover consumer s i (laneCell "tmp" i) (laneCell "out" i)) ∧
+    (∀ i, AccessCover both s i (∅ ∪ laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i)) ∧
+    (∀ i, LocalEffect (visit .triv producer s i) ∅ (laneCell "tmp" i)) ∧
+    (∀ i, LocalEffect (visit .triv consumer s i) (laneCell "tmp" i) (laneCell "out" i)) ∧
+    (∀ i, laneCell "tmp" i ⊆ laneCell "tmp" i) ∧
+    BlockIndependent (fun i => ∅ ∪ laneCell "tmp" i) (fun i => laneCell "tmp" i ∪ laneCell "out" i) ∧
     ∀ (i : GridIndex grid) m, visit .triv both s i m = (visit .triv producer s i m).bind (visit .triv consumer s i) := by
   refine ⟨FootprintModel.trivial, producerFoot s, consumerFoot s, ?_, ?_, ?_,
     fun _ => Set.Subset.rfl, ?_, combined s⟩
   · simpa using bothFoot s
   · intro i
-    simpa only [funext (saveExec s i)] using
-      storeEffect i "tmp" (fun _ => pid i) (fun _ _ _ => rfl)
+    rw [funext (saveExec s i)]
+    exact storeEffect i "tmp" ∅ (fun _ => pid i + 7) (fun _ _ _ => rfl)
   · intro i
     rw [funext (copyExec s i)]
     apply storeEffect
     intro m n h
     unfold loaded
     rw [h ("tmp",pid i) rfl]
-  · simpa using disjointColumns
+  · intro i j ne
+    have diff : pid i ≠ pid j := fun eq => ne (pid_injective eq)
+    apply Set.disjoint_left.mpr
+    intro p hp hq
+    have left : p.2 = pid i := by
+      rcases hp with a | a <;> obtain rfl : p = (_, pid i) := a <;> rfl
+    simp only [Set.empty_union] at hq
+    have right : p.2 = pid j := by
+      rcases hq with a | (a | a) <;> obtain rfl : p = (_, pid j) := a <;> rfl
+    exact diff (left.symm.trans right)
+
+example (i : GridIndex grid) : ¬ laneCell "tmp" i ⊆ laneCell "out" i := by
+  simp [laneCell]
 
 private def idx (n : Fin 2) : GridIndex grid := fun a =>
   ⟨n.val, by
@@ -349,7 +350,7 @@ private def idx (n : Fin 2) : GridIndex grid := fun a =>
 
 private theorem bothExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
     visit .triv both s i m =
-      some (store (store m "tmp" (pid i) (pid i)) "out" (pid i) (pid i)) := by
+      some (store (store m "tmp" (pid i) (pid i + 7)) "out" (pid i) (pid i + 7)) := by
   rw [combined, saveExec]
   simp only [Option.bind_some]
   rw [copyExec]
@@ -357,14 +358,42 @@ private theorem bothExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
 
 private def outputs (m : Memory) := (m "out" 0, m "out" 1, m "out" 2)
 
-/-- Both legal CTA orders copy the intermediate values 0 and 1. The third
-output cell retains its initial contents in both executions. -/
+/-- Both fused orders and a producer launch followed by a reverse-order consumer launch
+read back 7 and 8 from actual stores, retaining the adjacent output. -/
 theorem readback (s : BlockState) (m : Memory) :
-    let expected := some (MemCell.of .nat 0, MemCell.of .nat 1, m "out" 2)
+    let expected := some (MemCell.of .nat 7, MemCell.of .nat 8, m "out" 2)
     (((visit .triv both s (idx 0) m).bind (visit .triv both s (idx 1))).map outputs = expected) ∧
-    (((visit .triv both s (idx 1) m).bind (visit .triv both s (idx 0))).map outputs = expected) := by
-  simp only [bothExec s, Option.bind_some, Option.map_some]
-  constructor <;> rfl
+    (((visit .triv both s (idx 1) m).bind (visit .triv both s (idx 0))).map outputs = expected) ∧
+    (((((visit .triv producer s (idx 0) m).bind (visit .triv producer s (idx 1))).bind
+      (visit .triv consumer s (idx 1))).bind (visit .triv consumer s (idx 0))).map outputs = expected) := by
+  simp only [bothExec s, saveExec s, copyExec s, Option.bind_some, Option.map_some]
+  exact ⟨rfl, rfl, rfl⟩
+
+private theorem indices (i : GridIndex grid) : i = idx 0 ∨ i = idx 1 := by
+  have lt : pid i < 2 := (i ⟨0, by decide⟩).isLt
+  rcases (show pid i = 0 ∨ pid i = 1 by omega) with eq | eq
+  · exact Or.inl (pid_injective eq)
+  · exact Or.inr (pid_injective eq)
+private theorem distinct : idx 0 ≠ idx 1 := fun eq => (by decide : (0 : Nat) ≠ 1) (congrArg pid eq)
+private def forward : BlockOrder (.grid grid) := .grid [idx 0,idx 1]
+  (by simp [distinct]) (fun i => by simpa using indices i)
+private def backward : BlockOrder (.grid grid) := .grid [idx 1,idx 0]
+  (by simp [Ne.symm distinct]) (fun i => by simpa using (indices i).symm)
+
+/-- The public two-launch judgment produces the same three-cell observation as a
+legal fused launch on the same initial state, without invoking the draft fusion theorem. -/
+theorem launchReadback (s : BlockState) :
+    let expected := (MemCell.of .nat 7, MemCell.of .nat 8, s.mem "out" 2)
+    TwoPassOutput .triv producer consumer grid s outputs expected ∧
+      GridOutput .triv both (.grid grid) s outputs expected := by
+  let mid := (runPartition .triv producer forward s).getD s
+  let final := (runPartition .triv consumer backward {s with mem := mid.mem}).getD s
+  let fused := (runPartition .triv both backward s).getD s
+  refine ⟨⟨forward, backward, mid, final, ?_, ?_, ?_⟩, ⟨backward, fused, ?_, ?_⟩⟩ <;>
+    simp [mid, final, fused, forward, backward, runPartition, List.foldlM, execR_triv, both,
+      producer, consumer, save, copy, actuallyAt, exec, stepStmts, stepStmt] <;> rfl
+
+#axiomsClean launchReadback
 
 /-- Apply the draft fusion contract at every initial state and observable output. -/
 example (s : BlockState) (out : MemCell × MemCell × MemCell) :
@@ -372,7 +401,8 @@ example (s : BlockState) (out : MemCell × MemCell × MemCell) :
       GridOutput .triv both (.grid grid) s outputs out := by
   obtain ⟨model, saveAccess, copyAccess, bothAccess, saveLocal, copyLocal, handoff, apart, combine⟩ :=
     premises s
-  exact (fusion .triv producer consumer both grid s column column column column outputs
+  exact (fusion .triv producer consumer both grid s (fun _ => ∅) (laneCell "tmp")
+    (laneCell "tmp") (laneCell "out") outputs
     model saveAccess copyAccess bothAccess saveLocal copyLocal handoff apart combine).2.2.2 out
 
 #axiomsClean premises
@@ -380,20 +410,89 @@ example (s : BlockState) (out : MemCell × MemCell × MemCell) :
 
 end FusionPair
 
-namespace TwoCellTiling
+namespace FiveCellTiling
 
 private def out : RegionName := "out"
-private def store (offset value : Op .nat []) : Stmt :=
-  .store .nat [] (.region out offset) value .none
-private def small : AlgKernel :=
-  ⟨[], [out], [store (.programId 0) (.add .nat .nil (.programId 0) (.constNat 7))]⟩
-private def wide : AlgKernel :=
-  ⟨[], [out], [store (.constNat 0) (.constNat 7), store (.constNat 1) (.constNat 8)]⟩
+private def offset (b j : Nat) : Op .nat [] :=
+  .add .nat .nil (.mul .nat .nil (.programId 0) (.constNat b)) (.constNat (j % b))
+private def emit (b j : Nat) : Stmt :=
+  .store .nat [] (.region out (offset b j))
+    (.add .nat .nil (offset b j) (.constNat 7))
+    (.mask (.eq .nat .nil (.programId 0) (.constNat (j / b))))
+private def cells (b p : Nat) (js : List Nat) : CellSet :=
+  {c | c.1 = out ∧ c.2 ∈ js ∧ p = c.2 / b}
+private def paint (b p : Nat) (js : List Nat) (m : Memory) : Memory := fun r k =>
+  if r = out ∧ k ∈ js ∧ p = k / b then .of .nat (k + 7) else m r k
+
+private theorem location {b p j : Nat} (on : p = j / b) : p*b + j%b = j := by
+  rw [on, Nat.mul_comm, Nat.div_add_mod]
+private theorem maskEval (s : BlockState) (b j : Nat) :
+    evalOp (.eq .nat .nil (.programId 0) (.constNat (j / b))) s =
+      some (Tile.scalar (decide (s.pids 0 = j / b))) := by
+  rw [evalOp]
+  simp
+  rfl
+private theorem addrEval (s : BlockState) (b j : Nat) :
+    evalOp (offset b j) s = some (Tile.scalar (s.pids 0 * b + j % b)) := by
+  simp [offset]
+  rfl
+private theorem oneStep (s : BlockState) (b j : Nat) :
+    stepStmt (emit b j) s = some {s with mem := paint b (s.pids 0) [j] s.mem} := by
+  by_cases on : s.pids 0 = j / b
+  · have atJ : j / b * b + j % b = j := location rfl
+    simp [emit, stepStmt, maskEval, addrEval, on, atJ, BlockState.writeMemTyped]
+    funext r k
+    by_cases hr : r = out <;> by_cases hk : k = j <;> simp [paint, hr, hk]
+    rfl
+  · have unchanged : paint b (s.pids 0) [j] s.mem = s.mem := by
+      funext r k
+      by_cases hk : k = j <;> simp [paint, hk, on]
+    simp [emit, stepStmt, maskEval, addrEval, on, unchanged]
+private theorem oneFoot (s : BlockState) (b j : Nat) :
+    stmtFoot (emit b j) s = (∅, cells b (s.pids 0) [j]) := by
+  apply Prod.ext
+  · simp [emit, offset, stmtFoot, memReads, opReads, maskReads]
+  · ext ⟨r,k⟩
+    by_cases on : s.pids 0 = j / b
+    · have loc : j / b * b + j % b = j := location rfl
+      simp [emit, stmtFoot, cells, accessCells, MaskOpt.Active, maskEval, addrEval, loc, on]
+      aesop
+    · simp [emit, stmtFoot, cells, accessCells, MaskOpt.Active, maskEval, addrEval, on]
+      rintro rfl rfl h
+      exact on h
+
+private theorem paint_cons (b p j : Nat) (js : List Nat) (m : Memory) :
+    paint b p js (paint b p [j] m) = paint b p (j :: js) m := by
+  funext r k
+  by_cases hr : r = out <;> by_cases hk : k = j <;> by_cases hm : k ∈ js <;>
+    by_cases own : p = k / b <;> simp [paint, hr, hk, hm, own] <;> tauto
+
+private theorem bodyStep (s : BlockState) (b : Nat) (js : List Nat) :
+    stepStmts (js.map (emit b)) s = some {s with mem := paint b (s.pids 0) js s.mem} := by
+  induction js generalizing s with
+  | nil =>
+    have empty : paint b (s.pids 0) [] s.mem = s.mem := by funext r k; simp [paint]
+    simp [empty]
+  | cons j js ih =>
+    simp only [List.map_cons, stepStmts, oneStep, ih, paint_cons]
+
+private theorem bodyFoot (s : BlockState) (b : Nat) (js : List Nat) :
+    stmtsFoot (js.map (emit b)) s = (∅, cells b (s.pids 0) js) := by
+  induction js generalizing s with
+  | nil => simp [stmtsFoot, cells]
+  | cons j js ih =>
+    simp only [List.map_cons, stmtsFoot, oneFoot, oneStep, ih, Foot.seq, Set.empty_union]
+    congr 1
+    ext c
+    simp [cells]
+    tauto
+
 private def grid1d (n : Nat) : Grid := ⟨[n]⟩
+private def count (b : Nat) := 4 / b + 1
+private def grid (c : Config) := grid1d (count c.blockSize)
 private def idx {n : Nat} (v : Fin n) : GridIndex (grid1d n) := fun ax =>
   ⟨v, by have z : ax.val = 0 := by have := ax.isLt; change ax.val < 1 at this; omega
          simp [Grid.dim, grid1d, v.isLt]⟩
-private theorem pid_idx {n} (v : Fin n) : (idx v).toPids 0 = v := rfl
 private theorem pid_eq {n} {i j : GridIndex (grid1d n)} (same : i.toPids 0 = j.toPids 0) : i = j := by
   funext a
   have z : a = ⟨0, Nat.zero_lt_succ _⟩ := by
@@ -404,159 +503,80 @@ private theorem pid_eq {n} {i j : GridIndex (grid1d n)} (same : i.toPids 0 = j.t
     omega
   subst a
   exact Fin.ext same
-private theorem unique_one (i j : GridIndex (grid1d 1)) : i = j := by
-  apply pid_eq
-  have a := (i ⟨0, by decide⟩).isLt
-  have b := (j ⟨0, by decide⟩).isLt
-  change (i ⟨0, by decide⟩).val = (j ⟨0, by decide⟩).val
-  change _ < 1 at a b
-  omega
-private def kernel (c : Config) := if c.blockSize = 1 then small else wide
-private def grid (c : Config) := grid1d (if c.blockSize = 1 then 2 else 1)
-private def single (a : Nat) : CellSet := {(out, a)}
-private def pair : CellSet := {(out, 0),(out, 1)}
-private def wr (c : Config) (i : GridIndex (grid c)) : CellSet :=
-  if c.blockSize = 1 then single (i.toPids 0) else pair
-private def ref (j : Fin 2) : MemCell := .of .nat (j.val+7)
 
-private theorem footSmall (s : BlockState) (i : GridIndex g) :
-    AccessCover small s i ∅ (single (i.toPids 0)) := by
-  intro m
-  constructor <;> simp [small, store, stmtFoot, accessCells,
-    MaskOpt.Active, memReads, opReads, maskReads, BlockState.withGridIndex, single]
-private theorem footWide (s : BlockState) (i : GridIndex g) : AccessCover wide s i ∅ pair := by
-  intro m
-  constructor <;> simp [wide, store, stmtsFoot, stmtFoot, Foot.seq, accessCells,
-    MaskOpt.Active, memReads, opReads, maskReads, stepStmt, pair, Set.subset_def]
-private def put (m : Memory) (n v : Nat) : Memory := fun r k =>
-  if r = out ∧ k = n then .of .nat v else m r k
-private theorem execSmall (s : BlockState) (i : GridIndex g) (m : Memory) :
-    visit .triv small s i m = some (put m (i.toPids 0) (i.toPids 0 + 7)) := by
-  simp [visit, small, store, execR_triv, exec, stepStmts, stepStmt]
+private def kernel (c : Config) : AlgKernel := ⟨[], [out], (List.range 5).map (emit c.blockSize)⟩
+private def writes (c : Config) (i : GridIndex (grid c)) :=
+  cells c.blockSize (i.toPids 0) (List.range 5)
+private def ref (j : Fin 5) := MemCell.of .nat (j.val + 7)
+
+private theorem run (s : BlockState) (c : Config) (i : GridIndex (grid c)) (m : Memory) :
+    visit .triv (kernel c) s i m = some (paint c.blockSize (i.toPids 0) (List.range 5) m) := by
+  simp [visit, kernel, execR_triv, exec, bodyStep]
   rfl
-private theorem execWide (s : BlockState) (i : GridIndex g) (m : Memory) :
-    visit .triv wide s i m = some (put (put m 0 7) 1 8) := by
-  simp [visit, wide, store, execR_triv, exec, stepStmts, stepStmt]
-  rfl
-private theorem effectSmall (s : BlockState) (i : GridIndex g) :
-    LocalEffect (visit .triv small s i) ∅ (single (i.toPids 0)) := by
-  constructor
-  · intro m
-    refine ⟨_, execSmall s i m, ?_⟩
-    rintro ⟨r, k⟩ outside
-    have off : ¬ (r = out ∧ k = i.toPids 0) := by simpa [single] using outside
-    simp [put, off]
-  · intro m n f t hf ht _ c hc
-    rw [execSmall] at hf ht
-    cases hf
-    cases ht
-    have eq : c = (out, i.toPids 0) := hc
-    subst c
-    simp [put]
-private theorem effectWide (s : BlockState) (i : GridIndex g) :
-    LocalEffect (visit .triv wide s i) ∅ pair := by
-  constructor
-  · intro m
-    refine ⟨_, execWide s i m, ?_⟩
-    rintro ⟨r, k⟩ outside
-    have h₀ : ¬ (r = out ∧ k = 0) := by
-      rintro ⟨rfl, rfl⟩
-      exact outside (by simp [pair])
-    have h₁ : ¬ (r = out ∧ k = 1) := by
-      rintro ⟨rfl, rfl⟩
-      exact outside (by simp [pair])
-    simp [put, h₀, h₁]
-  · intro m n f t hf ht _ c hc
-    rw [execWide] at hf ht
-    cases hf
-    cases ht
-    rcases (show c = (out, 0) ∨ c = (out, 1) by simpa [pair] using hc) with rfl|rfl <;> simp [put]
 
-private theorem separate (c : Config) :
-    BlockIndependent (fun _ : GridIndex (grid c) => ∅) (wr c) := by
-  intro i j ne
-  by_cases h : c.blockSize = 1
-  · have diff : i.toPids 0 ≠ j.toPids 0 := by
-      intro eq
-      exact ne (pid_eq eq)
-    simp [wr, h, single, diff]
-  · exfalso
-    apply ne
-    have one : (grid c) = grid1d 1 := by simp [grid, h]
-    generalize grid c = g at one i j ⊢
-    subst g
-    exact unique_one i j
-
-private theorem cover (s : BlockState) (c : Config) (j : Fin 2) :
-    ∃ i : GridIndex (grid c), (out, j.val) ∈ wr c i ∧
-      i.toPids 0 = j.val / c.blockSize ∧
-      ∀ f, visit .triv (kernel c) s i s.mem = some f → f out j.val = ref j := by
-  by_cases h : c.blockSize = 1
-  · have size : j.val < (if c.blockSize = 1 then 2 else 1) := by simpa only [h, if_true] using j.isLt
-    let i : GridIndex (grid c) := idx ⟨j.val, size⟩
-    have atJ : i.toPids 0 = j.val := rfl
-    refine ⟨i, by simp [wr, h, single, atJ], by simp [h, atJ], ?_⟩
-    intro f hf
-    simp only [kernel, h, if_true, execSmall] at hf
-    cases hf
-    simp [atJ, put, ref]
-  · let i : GridIndex (grid c) := idx ⟨0, by simp [h]⟩
-    have z : i.toPids 0 = 0 := rfl
-    have lt : j.val < c.blockSize := by have := j.isLt; have := c.block_pos; omega
-    have two : j.val = 0 ∨ j.val = 1 := by have := j.isLt; omega
-    refine ⟨i, ?_, by rw [z, Nat.div_eq_of_lt lt], ?_⟩
-    · rcases two with eq|eq <;> simp [wr, h, pair, eq]
-    · intro f hf
-      simp only [kernel, h, if_false, execWide] at hf
-      cases hf
-      rcases two with eq|eq <;> simp [put, ref, eq]
-
-/-- The same two physical cells are covered by two one-element CTAs or by
-one wider CTA. The final tile may be partial for every block size above two. -/
-def tiles (s : BlockState) : Tiling .triv kernel grid s out 2 ref where
+/-- Each positive tile width uses ceiling division over five cells. Every active
+store addresses pid * blockSize + lane, and its mask selects the owning CTA. -/
+def tiles (s : BlockState) : Tiling .triv kernel grid s out 5 ref where
   reads := fun _ _ => ∅
-  writes := wr
+  writes := writes
   model := FootprintModel.trivial
   accesses := by
-    intro c i
-    by_cases h : c.blockSize = 1
-    · simpa [kernel, wr, h] using footSmall s i
-    · simpa [kernel, wr, h] using footWide s i
+    intro c i m
+    simp [kernel, bodyFoot, writes, BlockState.withGridIndex]
   effect := by
     intro c i
-    by_cases h : c.blockSize = 1
-    · simpa [kernel, wr, h] using effectSmall s i
-    · simpa [kernel, wr, h] using effectWide s i
-  independent := separate
-  covers := cover s
+    constructor
+    · intro m
+      refine ⟨_, run s c i m, ?_⟩
+      rintro ⟨r,k⟩ off
+      exact if_neg off
+    · intro m n f t hf ht _ x hx
+      rw [run] at hf ht
+      cases hf
+      cases ht
+      change x.1 = out ∧ x.2 ∈ List.range 5 ∧ i.toPids 0 = x.2 / c.blockSize at hx
+      simp only [paint, if_pos hx]
+  independent := by
+    intro c i j ne
+    apply Set.disjoint_left.mpr
+    intro x hx h
+    rw [Set.empty_union] at h
+    exact ne (pid_eq (hx.2.2.trans h.2.2.symm))
+  covers := by
+    intro c j
+    have le : j.val ≤ 4 := by omega
+    have lt : j.val / c.blockSize < count c.blockSize :=
+      Nat.lt_succ_of_le (Nat.div_le_div_right le)
+    let i : GridIndex (grid c) := idx ⟨j.val / c.blockSize, lt⟩
+    have owned : (out,j.val) ∈ writes c i :=
+      ⟨rfl, List.mem_range.mpr j.isLt, rfl⟩
+    refine ⟨i, owned, rfl, ?_⟩
+    intro f hf
+    rw [run] at hf
+    cases hf
+    exact if_pos owned
 
-private def cfg (b : Nat) (p : 0 < b) : Config := ⟨b, 1, 1, p, by decide, by decide⟩
+private def two : Config := ⟨2, 1, 1, by decide, by decide, by decide⟩
+private def outputs (m : Memory) := (m out 0, m out 1, m out 2, m out 3, m out 4, m out 5)
 
-/-- Read both values back from two one-element CTAs and one partial
-three-element CTA. An adjacent physical cell keeps its original contents. -/
+/-- Two full CTAs write cells 0–1 and 2–3. The partial CTA writes 4 and
+preserves 5, even when the CTAs execute in reverse order. -/
 theorem readback (s : BlockState) (m : Memory) :
-    let read := fun f : Memory => (f out 0, f out 1, f out 2)
-    let expected := some (MemCell.of .nat 7, MemCell.of .nat 8, m out 2)
-    let narrow := kernel (cfg 1 (by decide))
-    let wideKernel := kernel (cfg 3 (by decide))
-    (((visit .triv narrow s (idx (0 : Fin 2)) m).bind
-      (visit .triv narrow s (idx (1 : Fin 2)))).map read = expected) ∧
-    ((visit .triv wideKernel s (idx (0 : Fin 1)) m).map read = expected) := by
-  dsimp only
-  change (((visit .triv small s _ m).bind (visit .triv small s _)).map _ = _) ∧
-    ((visit .triv wide s _ m).map _ = _)
-  simp only [execSmall s, execWide s, Option.bind_some, Option.map_some]
-  constructor <;> rfl
+    let atCTA (v : Fin 3) := visit .triv (kernel two) s (g := grid two) (idx v)
+    (((atCTA 2 m).bind (atCTA 1)).bind (atCTA 0)).map outputs =
+      some (.of .nat 7, .of .nat 8, .of .nat 9, .of .nat 10, .of .nat 11, m out 5) := by
+  simp only [run, Option.bind_some, Option.map_some]
+  rfl
 
 example (s : BlockState) (c d : Config) :
     GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
-      (fun m (j : Fin 2) => m out j.val) :=
-  (tiling .triv kernel grid s out 2 ref (by decide) (tiles s) c d).2.2
+      (fun m (j : Fin 5) => m out j.val) :=
+  (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
 
 #axiomsClean tiles
 #axiomsClean readback
 
-end TwoCellTiling
+end FiveCellTiling
 
 namespace ReadWriteAlias
 private def g : Grid := ⟨[2]⟩
