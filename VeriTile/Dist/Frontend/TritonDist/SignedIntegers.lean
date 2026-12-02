@@ -141,7 +141,8 @@ private def writesHere (s : Syntax) : List Name := Id.run do
   let args := s.getArgs.toList
   let dest := args.takeWhile fun a => !["=", ":=", "+=", "-=", "*=", "/=", "%="].contains a.getAtomVal
   if dest.length < args.length then return dest.flatMap destinationNames
-  if ["for", "tl.for", "tl.static_range"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent then
+  -- A runtime scalar declaration binds the name to a register, not to a Lean constant.
+  if ["for", "tl.for", "tl.static_range", "tl.param"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent then
     return [s[1].getId.eraseMacroScopes]
   return []
 
@@ -156,6 +157,10 @@ including loop induction variables and tuple destinations, require a fresh type.
 private partial def clobbers (s : Syntax) : List Name := Id.run do
   if let `(tritonStmt| $_:ident += $_:tritonExpr) := s then return []
   return writesHere s ++ s.getArgs.toList.flatMap clobbers
+
+/-- Every write, including the `+=` targets that `clobbers` keeps signed. -/
+private partial def allWrites (s : Syntax) : List Name :=
+  writesHere s ++ s.getArgs.toList.flatMap allWrites
 
 private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Facts) := do
   if s.getKind == choiceKind then
@@ -186,7 +191,10 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       return (changed.raw, facts)
   let mut args := s.getArgs
   let loop := ["for", "while", "tl.for", "tl.static_range", "tl.while"].contains s[0].getAtomVal.trimAscii.toString
-  let inner := if loop then invalidate facts (clobbers s) else facts
+  let inner := if !loop then facts else
+    let w := allWrites s
+    let i := invalidate facts (clobbers s)
+    { i with atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c }
   -- Every suite after the first of `if x < c` (else and elif) runs only when x ≥ c.
   let guard := if !["if", "tl.if"].contains s[0].getAtomVal.trimAscii.toString then none else
     match (⟨s[1]⟩ : Operand) with

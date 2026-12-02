@@ -352,6 +352,51 @@ example (C : Nat) : Body := triton {
     r = dl.rank()
   }
 
+-- A loop that increments the bound drops it in every iteration.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else {
+      for i in range(0, 4) {
+        t = p - C
+        C += 1
+      }
+    }
+    r = dl.rank()
+  }
+
+-- A signed runtime scalar bound is a register, not a constexpr.
+private def scalarSig : CallSignature where
+  scalars := [("S", .integer)]
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example : Body := with_triton_signature scalarSig in triton {
+  p = tl.program_id(axis=0)
+  if p < S { r0 = dl.rank() } else { t = p - S }
+  r = dl.rank()
+}
+
+-- The same holds when a Lean binder of that name is in scope.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (S : Nat) : Body := with_triton_signature scalarSig in triton {
+  p = tl.program_id(axis=0)
+  if p < S { r0 = dl.rank() } else { t = p - S }
+  r = dl.rank()
+}
+
+-- Unguarded, a runtime scalar does not take the value of a Lean constant of that name.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example : Body :=
+  let S : Nat := 4
+  with_triton_signature scalarSig in triton {
+  p = tl.program_id(axis=0)
+  t = p - S
+  r = dl.rank()
+}
+
 -- A loop that rewrites the index drops the bound inside its body.
 /-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
 #guard_msgs in
