@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_activation",
+    "lean": "VeriTile.Bench.Repairs.FusedActivation.sourceKernel",
+    "source": "bench/tritonbench_g/fused_activation/fused_activation.py::fused_add_mul_activation_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "num_weights": 2,
+    "xnumel": 5,
+    "multiplier": 0.5,
+    "activation": "sigmoid",
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "bias_ptr",
+      "buffer": "bias_ptr"
+    },
+    {
+      "parameter": "in_ptr",
+      "buffer": "in_ptr"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/fused_activation-x.tensor"
+        },
+        "bias_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a1/fused_activation-bias.tensor"
+        },
+        "in_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/fused_activation-in.tensor"
+        }
+      },
+      "expected": {
+        "x_ptr": "tests/interp/fixtures/family_a1/fused_activation-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "x_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "relu_triton_kernel",
+    "lean": "VeriTile.Bench.Repairs.ReluTritonKernel.sourceKernel",
+    "source": "bench/tritonbench_g/relu_triton_kernel/relu_triton_kernel.py::relu_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "N": 5,
+    "block_size": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/relu_triton_kernel-x.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_a1/relu_triton_kernel-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

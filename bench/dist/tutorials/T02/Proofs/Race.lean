@@ -1,4 +1,5 @@
 import bench.dist.tutorials.T02.Proofs.Schedule
+import VeriTile.Dist.Slice
 import VeriTile.Dist.Judgment
 import Mathlib.Tactic.IntervalCases
 
@@ -212,7 +213,10 @@ private theorem step_hinv (w : CellWrites) {f g : Config (Option (Job n))} {c : 
     refine ⟨?_, ?_, inv.pend, inv.nodup, ?_, ?_, ?_, ?_⟩
     · intro b j hb
       by_cases eq : b = a
-      · subst b; cases pc <;> simp [launch, Next.cursor] at hb
+      · subst b
+        cases pc with
+        | none => simp [launch, Next.cursor] at hb
+        | some q => simp [launch, inv.ready _ _ atPC, Next.cursor] at hb
       · exact inv.ready b j (by simpa [Function.update_of_ne eq] using hb)
     · intro b h t k hb
       by_cases eq : b = a
@@ -220,7 +224,7 @@ private theorem step_hinv (w : CellWrites) {f g : Config (Option (Job n))} {c : 
         cases pc with
         | none => simp [launch, Next.cursor] at hb
         | some j =>
-          simp only [launch, Next.cursor, Function.update_self, Option.some.injEq, Cursor.waiting.injEq] at hb
+          simp [launch, inv.ready _ _ atPC, Next.cursor] at hb
           obtain ⟨rfl, rfl, rfl⟩ := hb
           exact ⟨j, inv.ready _ _ atPC, rfl, rfl, rfl⟩
       · exact inv.waiting b h t k (by simpa [Function.update_of_ne eq] using hb)
@@ -374,4 +378,93 @@ theorem launch_drf (w : CellWrites) (s : DistState) (n width : Nat) : DRF (launc
       omega
 
 #axiomsClean launch_drf
+
+private theorem path_owner (inv : HInv width f) (hx : x ∈ f.history)
+    (path : x.program? = some a) : x.owner = a := by
+  rcases inv.shape x hx with ⟨q,rfl⟩ | ⟨j,rfl⟩ | ⟨j,t,rfl⟩
+  · exact Option.some.inj path
+  · exact Option.some.inj path
+  · cases path
+
+/-- The counter selects a job only for its physical CTA, even when a client
+queries the program at an unreachable counter. Reachable program occurrences
+therefore have a single actor along their entire source path. -/
+theorem launch_sound (w : CellWrites) (n width : Nat) : SoundLaunch (launch n width w) := by
+  constructor
+  · intro a pc s t _ _; rfl
+  · intro a pc
+    constructor
+    · intro s t h p _; cases h; rfl
+    · intro s t h; cases h
+      exact ⟨⟨s.view a, (s.setView_view a).symm⟩, fun _ _ _ => rfl⟩
+    · intro s t _ localEq
+      refine ⟨rfl,rfl,?_⟩
+      intro u h; cases h
+      exact ⟨t,rfl,fun _ hp => False.elim hp,localEq⟩
+  · intro a c active ha
+    cases eq : jobAt n a with
+    | none => simp [launch,eq] at active
+    | some j =>
+      rw [← jobAt_sound eq] at ha
+      cases ha; rfl
+  · intro a pc s h t k emit
+    cases pc with
+    | none => cases emit
+    | some j =>
+      by_cases owner : j.owner = a
+      · subst a
+        simp [launch] at emit
+        obtain ⟨rfl,rfl,rfl⟩ := emit
+        exact ⟨Or.inl rfl, fun x hx => by cases List.mem_singleton.mp hx; rfl⟩
+      · simp [launch,owner] at emit
+  · intro s cs f run x hx y hy a px py
+    have inv := run_hinv w (initial_hinv s w) run
+    rw [path_owner inv hx px, path_owner inv hy py]
+    left; cases a <;> simp [Agent.within, Agent.cta?, Agent.rankOf]
+  · intro s cs f run x hx y hy c g t ox oy a b px py
+    have inv := run_hinv w (initial_hinv s w) run
+    exact (path_owner inv hx px).symm.trans (ox.trans (oy.symm.trans (path_owner inv hy py)))
+
+private theorem input_available {f : Config (Option (Job n))} (inv : HInv width f) (j : Job n) (rd : reads j width p) :
+    ¬ InFlight f.trace p := by
+  rintro ⟨tr,pend,dest⟩
+  unfold Transfer.pending at pend
+  have pos : 0 < f.trace.countP (fun x => x.2 = .initiate tr) := by omega
+  obtain ⟨pair,member,issued⟩ := List.countP_pos_iff.mp pos
+  obtain ⟨obs,hx,event⟩ := List.mem_filterMap.mp member
+  have eventType : pair.2 = .initiate tr := by simpa using issued
+  rcases inv.shape obs hx with ⟨a,rfl⟩ | ⟨q,rfl⟩ | ⟨q,t,rfl⟩
+  · cases event
+  · cases event; cases eventType; exact no_read_write j q ⟨rd, Or.inl dest⟩
+  · cases event; cases eventType
+
+/-- Every scheduled CTA with a live counter can take its own next step.
+Remote puts never reserve any physical source cell read by another put. -/
+theorem launch_no_fault (w : CellWrites) (s : DistState) {f : Config (Option (Job n))}
+    (run : Run (launch n width w) ((launch n width w).initial s) cs f) : ¬ Fault (launch n width w) f := by
+  rintro ⟨a,cursor,atPC,stuck,_⟩
+  apply stuck
+  have inv := run_hinv w (initial_hinv s w) run
+  cases cursor with
+  | ready pc =>
+    exact ⟨_, @step.segment _ (launch n width w) f a pc (idle a) f.mem atPC
+      rfl rfl (by simp [idle]) rfl⟩
+  | waiting h t k =>
+    obtain ⟨j,rfl,rfl,rfl,rfl⟩ := inv.waiting _ _ _ _ atPC
+    have fires := @Fire.initiate _ (launch n width w) f.toMachine j.owner (transfer j.src j.dst width)
+      (by simp [transfer,chunk])
+    refine ⟨_, step.fire atPC ?_ (FireGroup.cons ?_ ?_ ?_ fires (FireGroup.nil _))⟩
+    · intro x hx; cases List.mem_singleton.mp hx; rfl
+    · intro k p m h
+      simp [Job.emission, Event.accesses, transfer, chunk] at h
+      obtain ⟨i,_,_,rfl,_⟩ := h
+      exact ⟨trivial, Or.inl rfl⟩
+    · intro k p m h
+      exact input_available inv j (issued_shape j h).2
+    · rintro ⟨old,mem,i,mode,b,p,r,_,_,_,_,impossible,_⟩
+      cases impossible
+
+#axiomsClean launch_sound
+#axiomsClean launch_no_fault
+
 end VeriTile.Bench.T02.RouteB
