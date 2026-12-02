@@ -37,19 +37,21 @@ READBACK = """
 -- Read back four distributed operations from the complete body, including the
 -- last-arriver's GPU release ADD and its conditional SET. Two nodes of two
 -- ranks can each own a nonempty 128-row slice at these descriptor dimensions.
-private inductive SiteKind | rank | world | counter | publish | other deriving DecidableEq
-private def sites : Nat → List Node → List SiteKind
-  | 0, _ => [.other]
-  | depth + 1, nodes => nodes.flatMap fun
+private inductive SiteKind
+  | rank | world | counter (branchDepth : Nat) | publish (branchDepth : Nat) | other
+  deriving DecidableEq
+private def sites : Nat → Nat → List Node → List SiteKind
+  | 0, _, _ => [.other]
+  | depth + 1, guards, nodes => nodes.flatMap fun
     | .code _ => []
-    | .loop _ _ body => sites depth body
-    | .branch _ yes no => sites depth yes ++ sites depth no
+    | .loop _ _ body => sites depth guards body
+    | .branch _ yes no => sites depth (guards + 1) yes ++ sites depth (guards + 1) no
     | .site site => [match site.call with
         | .dl .rank => .rank
         | .dl .numRanks => .world
         | .extra (.memory _ none (.atomic .gpu .release) (.add _)) =>
-            if site.dest.isSome then .counter else .other
-        | .dl (.notify _ _ _ .gpu .set) => .publish
+            if site.dest.isSome then .counter guards else .other
+        | .dl (.notify _ _ _ .gpu .set) => .publish guards
         | _ => .other]
     | .atomic .. => [.other]
 
@@ -57,7 +59,7 @@ private def sample (split : Bool) :=
   k19 "lhs" "rhs" "output" "barrier" "counter" 512 256 64 128 256 64 8 4 (by decide) split
 
 set_option maxRecDepth 16000 in
-example (split : Bool) : sites 8 (sample split).nodes = [.rank, .world, .counter, .publish] := by
+example (split : Bool) : sites 8 0 (sample split).nodes = [.rank, .world, .counter 1, .publish 2] := by
   cases split <;> rfl
 """
 
