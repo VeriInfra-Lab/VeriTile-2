@@ -516,6 +516,7 @@ globs = [
   "tests.lean.InterpArraySmoke",
   "tests.lean.InterpBridgeInvariant",
   "tests.lean.InterpAdequacyNeg",
+  "tests.lean.InterpBaseNatSub",
   "tests.lean.InterpFPValue",
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
