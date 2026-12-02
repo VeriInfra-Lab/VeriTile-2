@@ -208,7 +208,9 @@ private theorem done_runs (acq : Bool) (w : CellWrites) (s : DistState)
 
 /-- Same zero-initialized physical flag, same real release group. Completing the
 matched acquire/reset clears it; omitting that group leaves it set. This is a
-source-derived one-word subexecution, independent of BF16 arithmetic. -/
+source-derived one-word subexecution. The reset itself writes zero. Deleting
+only the acquire and constructing an HB edge on this run remain open. The
+native lowering interprets the spin/CAS source under A3 and A8. -/
 theorem deleted_acquire_changes_flag (w : CellWrites) (s : DistState)
     (zero : (s.cell (word 1 0)).readAs .nat = some 0) :
     ∀ keep : Bool, ∃ sched f, Run (roundLaunch keep w) ((roundLaunch keep w).initial s) sched f ∧

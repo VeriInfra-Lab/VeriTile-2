@@ -180,7 +180,8 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
     by decide,rfl,rfl,by change (AccessKind.store,remote,Mode.plain) ∈ [(.store,remote,.plain)]; simp,by simp [readOcc,Occurrence.access],Or.inl rfl,id,unord⟩
 
 /-- Deleting the dependency lets the physical transfer land and the final
-two-node tile immediately read the same word without an HB edge. Both events
+handwritten two-node tile immediately read the same word without an HB edge.
+The removed wait stands in for the barrier at T06:398. Both events
 are in a reachable schedule even though the payload happens to be current. -/
 theorem withoutCoverage (w : CellWrites) (s : DistState) (a b : ℝ)
     (source : s.cell src = .of .real a) (localValue : s.cell own = .of .real b) :
