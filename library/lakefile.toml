@@ -729,3 +729,7 @@ globs = [
   "bench.tritonbench_g.vector_addition_custom.+",
   "tests.interp.FamilyA1",
 ]
+
+[[lean_lib]]
+name = "NanoGPTGradClip"
+globs = ["bench.nanogpt.grad_clip.+"]
