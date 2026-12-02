@@ -72,7 +72,20 @@ private def control : DistState where
 private def observed (pid : Nat) (s : DistState) : Except String (Option (BitVec 64)) :=
   (⟨flag pid, Bool.true, .eq, 1⟩ : SignalWait).observe s.cell
 
-private def benchmarkStart : Except String Receiver := .ok ⟨bytes old,control⟩
+-- The remote int64 flags belong to the launch, even when only one put has
+-- completed. Import each signed zero exactly once before observing any subset.
+private def initialReceiver (raw : DistState) (count : Nat := 4) : Except String Receiver := do
+  let s ← (List.range count).foldlM (fun st i =>
+    (⟨flag i, Bool.true, .eq, 1⟩ : SignalWait).install st) raw
+  return ⟨bytes old,s⟩
+
+private def wrongFlagTag := do
+  let t ← initialReceiver (control.putCell (flag 2) (.of .nat 0))
+  observed 2 t.control
+
+example : wrongFlagTag = .error "signal wait: expected an int64 cell" := by decide
+
+private def benchmarkStart := initialReceiver control 7
 
 private def successfulWaits (s : Receiver) :=
   (List.range 7).mapM fun pid => observed pid s.control
@@ -119,7 +132,7 @@ theorem benchmark_instance : ∃ initial finished,
 
 private def run (order : List Nat) := do
   let ps ← order.mapM fun pid => issue (ports 4) 4 4 pid 1
-  let result ← receive source ⟨bytes old,control⟩ ps
+  let result ← receive source (← initialReceiver control) ps
   return ((word result.payload 0).bits, (word result.payload 1).bits,
     ← observed 0 result.control, ← observed 1 result.control)
 
@@ -131,14 +144,14 @@ theorem complete_payload : run [3,0,2,1] = .ok (0x7FC3,0x8000,some 1,some 1) := 
 
 private def outOfWorld := do
   let x ← issue (ports 4) 4 4 0 1
-  let t ← complete source x ⟨bytes old, {control with numRanks := 1}⟩
+  let t ← complete source x (← initialReceiver {control with numRanks := 1})
   observed 0 t.control
 
 example : outOfWorld = .error "BF16 put: endpoint outside the receiver launch" := by decide
 
 private def readResult (order : List Nat) (k : Nat) := do
   let ps ← order.mapM fun pid => issue (ports 4) 4 4 pid 1
-  readAfter source ⟨bytes old,control⟩ ps k
+  readAfter source (← initialReceiver control) ps k
 
 example : readResult [1] 0 = .error "BF16 put: word not fully received" := by decide
 example : readResult [0,0] 0 = .error "BF16 put: word not fully received" := by decide

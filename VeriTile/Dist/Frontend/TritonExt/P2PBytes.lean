@@ -27,7 +27,7 @@ structure Packet (ports : Ports) where
 /-- Elaborate both original casts and the full signalling put. Validate the real BF16 allocations
 before projecting this operation in byte coordinates. A negative Python size is never saturated. -/
 def issue (p : Ports) (nbytes programs pid : Nat) (signalValue : Int) : Except String (Packet p) := do
-  let actual : Launch := { pointers := [
+  let actual : Launch := { signalRegions := [p.flags.region], pointers := [
     ⟨"src_ptr", p.src, .bf16⟩, ⟨"dst_ptr", p.dst, .bf16⟩, ⟨"signal_ptr", p.flags, .i64⟩] }
   let .global rank := p.src.space | throw "BF16 put: expected global source"
   unless p.src.unit == .bf16 && p.dst.unit == .bf16 && p.flags.unit == .i64 &&
@@ -44,7 +44,7 @@ def issue (p : Ports) (nbytes programs pid : Nat) (signalValue : Int) : Except S
     throw "BF16 put: partition exceeds the signed int32 source fragment"
   unless start ≤ nbytes do throw "BF16 put: negative source byte count"
   let count := min (start + chunk) nbytes - start
-  let launch : Launch := { pointers := [
+  let launch : Launch := { signalRegions := [p.flags.region], pointers := [
     ⟨"src_ptr", {p.src with unit := .i8}, .bf16⟩,
     ⟨"dst_ptr", {p.dst with unit := .i8}, .bf16⟩,
     ⟨"signal_ptr", p.flags, .i64⟩], integers := [
