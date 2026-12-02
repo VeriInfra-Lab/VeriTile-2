@@ -76,40 +76,18 @@ theorem root22ByteSwappedLaneRejected : ¬ WordOverLanes16 root22Word0 byteSwapp
   have hbyte := h 0 0
   contradiction
 
-/-- End-to-end Root 22 two-word multicast instance: copying word 0 (`+0`) and
-word 1 (`+8`) between rank 0's scratch buffer and rank 1's multicast buffer
-preserves all eight 16-bit lanes under `WordCellOverLanes16`. -/
-theorem root22MulticastPreservesEightLanes :
-    let src0 : Addr := ⟨.global 0, "scratch", 0⟩
-    let src1 : Addr := ⟨.global 0, "scratch", 1⟩
-    let dst0 : Addr := ⟨.global 1, "scratch", 0⟩
-    let dst1 : Addr := ⟨.global 1, "scratch", 1⟩
-    let init : DistState :=
-      ((DistState.single default).putCell src0 (MemCell.of .nat root22Word0.toNat)).putCell
-        src1 (MemCell.of .nat root22Word1.toNat)
-    let after := (init.putCell dst0 (init.cell src0)).putCell dst1 (init.cell src1)
-    WordCellOverLanes16 (after.cell dst0) root22Lanes0 ∧
-      WordCellOverLanes16 (after.cell dst1) root22Lanes1 := by
-  dsimp only
-  apply multicastPair_preserves_lanes16
-  · decide
-  · refine ⟨root22Word0, ?_, root22Word0Relation⟩
-    simp [DistState.putCell]
-  · refine ⟨root22Word1, ?_, root22Word1Relation⟩
-    simp [DistState.putCell]
-
 #axiomsClean unpackLanes16_packLanes16
 #axiomsClean packLanes16_unpackLanes16
+#axiomsClean wordOverLanes16_packLanes16
+#axiomsClean wordOverLanes16_eq_pack
 #axiomsClean wordOverLanes16_iff_eq_pack
 #axiomsClean wordOverLanes16_iff_unpack_eq
 #axiomsClean wordOverLanes16_unique_word
 #axiomsClean wordOverLanes16_unique_lanes
-#axiomsClean multicastPair_preserves_lanes16
 #axiomsClean root22Word0Relation
 #axiomsClean root22Word1Relation
 #axiomsClean root22SwappedLanesRejected
 #axiomsClean root22ByteSwappedLaneRejected
-#axiomsClean root22MulticastPreservesEightLanes
 
 end VeriTile.Tests.MulticastWordView
 

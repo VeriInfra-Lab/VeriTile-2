@@ -4,18 +4,19 @@ import VeriTile.Dist.Frontend.TritonExt.PointerCasts
 16-bit lanes for Root 22 (`allreduce_two_shot_multimem_st_intra_node_kernel`,
 AR:586-594, #890).
 
-Root 22 writes 16-bit elements into a byte-addressed symmetric workspace,
-reinterprets the workspace as an `int8` byte view, reads a pair of 64-bit words
-at a 16-byte stride (`load_v2_b64`), and publishes them with two 64-bit
-multicast stores at `+0` and `+8` bytes (`multimem_st_b64`). The typed pointer
-adapter (`PointerCasts`) deliberately rejects mixing `.bf16` and `.u64` views
-on the same buffer without an explicit payload relation. This module states and
-proves that little-endian 4×16-bit ↔ 64-bit byte-level relation. -/
+For a 16-bit input dtype, Root 22 writes 16-bit elements into a byte-addressed
+symmetric workspace, reinterprets the workspace as an `int8` byte view, reads
+a pair of 64-bit words at a 16-byte stride (`load_v2_b64`), and publishes them
+with two 64-bit multicast stores at `+0` and `+8` bytes (`multimem_st_b64`).
+The typed pointer adapter (`PointerCasts`) deliberately rejects mixing `.bf16`
+and `.u64` views on the same buffer without an explicit payload relation. This
+module states and proves that little-endian 4×16-bit ↔ 64-bit byte-level
+relation; connecting it to projected accesses and all team replicas is
+tracked separately (#934). -/
 
 namespace VeriTile.Dist.Frontend.TritonExt.WordPayload
 
 open VeriTile.Triton (MemCell)
-open VeriTile.Dist (Addr DistState)
 
 /-- Extract byte `b` (0 = low byte, 1 = high byte) of a 16-bit lane in
 little-endian order. -/
@@ -48,7 +49,7 @@ def WordOverLanes16 (word : BitVec 64) (lanes : Fin 4 → BitVec 16) : Prop :=
     wordByte word ⟨2 * k.val + b.val, by omega⟩ = laneByte (lanes k) b
 
 /-- Lift `WordOverLanes16` to a 64-bit unsigned word stored as a `MemCell`
-(`MemCell.of .nat word.toNat`, matching `PointerCasts.readWord`). -/
+(`MemCell.of .nat word.toNat`, the uint64 cell encoding used by `readWord`). -/
 def WordCellOverLanes16 (cell : MemCell) (lanes : Fin 4 → BitVec 16) : Prop :=
   ∃ word : BitVec 64, cell = MemCell.of .nat word.toNat ∧ WordOverLanes16 word lanes
 
@@ -161,24 +162,5 @@ theorem wordOverLanes16_unique_word {w1 w2 : BitVec 64} {lanes : Fin 4 → BitVe
 theorem wordOverLanes16_unique_lanes {word : BitVec 64} {l1 l2 : Fin 4 → BitVec 16}
     (h1 : WordOverLanes16 word l1) (h2 : WordOverLanes16 word l2) : l1 = l2 := by
   rw [← (wordOverLanes16_iff_unpack_eq word l1).mp h1, (wordOverLanes16_iff_unpack_eq word l2).mp h2]
-
-/-- Root 22's 16-byte multicast step (`load_v2_b64` + two `multimem_st_b64` at
-`+0` and `+8` bytes, AR:592-594) copies two consecutive 64-bit word cells from
-`(src0, src1)` to `(dst0, dst1)`. Whenever the source cells carry two groups of
-four 16-bit lanes under `WordCellOverLanes16`, the destination state carries
-the exact same eight 16-bit lanes at `dst0` and `dst1`. -/
-theorem multicastPair_preserves_lanes16
-    (state : DistState) (src0 src1 dst0 dst1 : Addr)
-    (hDistinct : dst0 ≠ dst1)
-    (lanes0 lanes1 : Fin 4 → BitVec 16)
-    (h0 : WordCellOverLanes16 (state.cell src0) lanes0)
-    (h1 : WordCellOverLanes16 (state.cell src1) lanes1) :
-    let after := (state.putCell dst0 (state.cell src0)).putCell dst1 (state.cell src1)
-    WordCellOverLanes16 (after.cell dst0) lanes0 ∧
-      WordCellOverLanes16 (after.cell dst1) lanes1 := by
-  dsimp only
-  constructor
-  · simpa [DistState.putCell, hDistinct] using h0
-  · simpa [DistState.putCell] using h1
 
 end VeriTile.Dist.Frontend.TritonExt.WordPayload
