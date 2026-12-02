@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
+import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
@@ -906,7 +907,7 @@ private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM Trit
       $r:ident = $rank
       $n:ident = $localSize
       $p:ident = $flags + $zero:tritonExpr
-      $off:ident = $r:ident - $lr:ident
+      $off:ident = tl.cast($r:ident, tl.int64) - tl.cast($lr:ident, tl.int64)
       if $i:ident < $n:ident {
         $remote:ident = dl.symm_at($p:ident + $lr:ident, $i:ident + $off:ident)
         while atomic_cas($remote:ident, 0, 1, "sys", "release") != 0 { pass }
@@ -1049,6 +1050,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then
       throwUnsupportedSyntax
+  let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
     throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
@@ -1106,7 +1108,9 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
   let args := alg.getAppArgs
   let split ← IO.mkRef ({} : SplitState)
-  let (_, nodes) ← splitList nameRoot state.cuts split [] (← transform args[2]!)
+  let body ← transform args[2]!
+  SignedIntegers.rejectNaturalSub body
+  let (_, nodes) ← splitList nameRoot state.cuts split [] body
   let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
   match checkCutCoverage expectedCuts (← split.get).seen.reverse with
   | .ok () => pure ()

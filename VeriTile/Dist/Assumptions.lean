@@ -247,5 +247,11 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.typed_flag_bounded_count, ``typed_flag_bounded_count),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
 
+/-- Opaque components of built-in named premises, not additional assumptions.
+A dependency on a component is reported under its owner's registered name
+even when the enclosing proposition is not mentioned. -/
+def builtinTrustAssumptionComponents : Array (Name × Name) :=
+  #[ (``Assumption.same_rank_current_stream_order, ``CurrentStreamOrder.ordered) ]
+
 end TrustAssumptions
 end VeriTile.Dist

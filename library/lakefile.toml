@@ -528,11 +528,13 @@ globs = [
   "tests.lean.dist.SignalExecution",
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
+  "bench.dist.tutorials.T01.+",
   "tests.lean.dist.TritonDistShmem",
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
   "tests.lean.dist.TypedDistributedPointers",
+  "tests.lean.dist.TritonDistSignedIntegers",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
@@ -620,6 +622,8 @@ globs = [
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
+  "tests.lean.TileLangAlloc",
+  "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
 ]
 
@@ -655,6 +659,10 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
+
+[[lean_lib]]
+name = "Tutorial06"
+globs = ["bench.dist.tutorials.T06.+"]
 
 [[lean_lib]]
 name = "Tutorial07"
