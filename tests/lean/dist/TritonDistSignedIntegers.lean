@@ -326,6 +326,32 @@ example (NUM_SMS : Nat) : Body :=
     r = dl.rank()
   }
 
+-- Rebinding the constexpr name drops the bound.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else {
+      C = 8
+      t = p - C
+    }
+    r = dl.rank()
+  }
+
+-- A loop that rebinds the constexpr name drops the bound in every iteration.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else {
+      for i in range(0, 4) {
+        t = p - C
+        C = 8
+      }
+    }
+    r = dl.rank()
+  }
+
 -- A loop that rewrites the index drops the bound inside its body.
 /-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
 #guard_msgs in
