@@ -14,7 +14,7 @@ class LogSumExpFPTests(unittest.TestCase):
             ['lake', 'build', 'bench.examples.StableLogSumExp.FPEquiv',
              'bench.examples.StableLogSumExp.RealCorrect',
              'bench.examples.StableLogSumExp.Proofs.Unconditional',
-             'VeriTile.Meta.StatementAudit',
+             'VeriTile.Meta.StatementAudit', 'tests.lean.FPStableLogSumExp',
              'bench.examples.LogExp.RealCorrect', 'bench.examples.LogExp.FPEquiv',
              'VeriTile.Triton.Float.LogExpCounterexample'],
             cwd=ROOT, text=True, capture_output=True, timeout=300)
@@ -167,12 +167,15 @@ example (x y : RegionName) (B : Nat) :
 ''')
         for module, forbidden in [
             ('Kernels', ['Correct.originalIO', 'FPEquiv.originalIO']),
-            ('Correct', ['FPEquiv.originalIO']),
-            ('FPEquiv', ['Correct.originalIO']),
+            ('Proofs.Real', ['FPEquiv.log_exp_equiv']),
+            ('RealCorrect', ['FPEquiv.log_exp_equiv']),
+            ('FPEquiv', ['Correct.original_correct', 'Correct.optimized_correct']),
         ]:
             with self.subTest(module=module):
                 names = ', '.join(f'`VeriTile.Bench.Examples.LogExp.{n}' for n in forbidden)
-                if module != 'FPEquiv':
+                # RealCorrect imports shared IO declarations; the real execution proof
+                # and raw kernels must still elaborate without the FP rules.
+                if module in ('Kernels', 'Proofs.Real'):
                     names += ', `VeriTile.Triton.FP.LogExp.Rules'
                 self.check_lean(f'''
 import bench.examples.LogExp.{module}

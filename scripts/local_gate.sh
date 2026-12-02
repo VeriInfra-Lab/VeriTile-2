@@ -82,6 +82,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpReflectBench"
              "lake build tests.lean.InterpEvalSmoke"
              "lake build tests.lean.InterpAdequacyNeg"
+             "lake build tests.lean.InterpBaseNatSub"
              "lake build tests.lean.InterpFloatCarrier"
              "lake build tests.lean.InterpFloatCensus"
              "lake build tests.lean.InterpSymbolic"
@@ -104,7 +105,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpBridgeCensus"
              "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
-             "python3 -B -m unittest scripts.test_fp_value_carrier"
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -174,7 +175,9 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.TileLangParams"
              "lake env lean tests/lean/TileLangParams.lean"
              "lake build tests.lean.TileLangAlloc"
+             "lake build tests.lean.TileLangExpr"
              "lake env lean tests/lean/TileLangAlloc.lean"
+             "lake env lean tests/lean/TileLangExpr.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"
@@ -252,14 +255,33 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
-  # Audit the compiled objects just built, including test modules imported by a root.
+  # Build every root lean_lib registration and audit each registered test module.
+  declare -A covered=()
   test_modules=()
   for command in "${commands[@]}"; do
     if [[ $command == "lake build "* ]]; then
       for module in ${command#lake build }; do
-        [[ $module == tests.lean.* ]] && test_modules+=("$module")
+        if [[ $module == tests.lean.* ]]; then
+          test_modules+=("$module")
+        fi
+        covered["$module"]=1
       done
+    elif [[ $command == "python3 scripts/check_fork_target.py "* ]]; then
+      target=${command#python3 scripts/check_fork_target.py }
+      covered["${target%% *}"]=1
     fi
+  done
+  registered=$($profile_python scripts/registered_lean_modules.py "${!covered[@]}") || exit 1
+  missing=()
+  for module in $registered; do
+    if [[ ! -v covered[$module] ]]; then
+      missing+=("$module")
+      if [[ $module == tests.lean.* ]]; then test_modules+=("$module"); fi
+    fi
+  done
+  # Bound simultaneous uncached elaborations and keep each failure attributable.
+  for ((i=0; i<${#missing[@]}; i+=16)); do
+    commands+=("lake build ${missing[*]:i:16}")
   done
   commands+=("python3 scripts/check_test_sorry.py --compiled ${test_modules[*]}")
 fi
