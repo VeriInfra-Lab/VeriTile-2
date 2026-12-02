@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fast_ce_loss",
+    "lean": "VeriTile.Bench.Repairs.FastCeLoss.TypedSource.forwardKernel",
+    "source": "bench/tritonbench_g/fast_ce_loss/fast_ce_loss.py::_cross_entropy_forward"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "VOCAB_SIZE": 3,
+    "BLOCK_SIZE": 4,
+    "DO_SOFTCAPPING": 0,
+    "SOFTCAP": 1,
+    "DO_LOGIT_SCALING": 1,
+    "LOGIT_SCALE": 2
+  },
+  "arguments": [
+    {
+      "parameter": "logits_ptr",
+      "buffer": "logits_ptr"
+    },
+    {
+      "parameter": "logits_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "loss_ptr",
+      "buffer": "loss_ptr"
+    },
+    {
+      "parameter": "logsumexp_ptr",
+      "buffer": "logsumexp_ptr"
+    },
+    {
+      "parameter": "labels_ptr",
+      "buffer": "labels_ptr"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "logits_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_ce_loss-in-logits_ptr.tensor"
+        },
+        "labels_ptr": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_ce_loss-in-labels_ptr.tensor"
+        }
+      },
+      "expected": {
+        "loss_ptr": "tests/interp/fixtures/family_a2/fast_ce_loss-out-loss_ptr.tensor",
+        "logsumexp_ptr": "tests/interp/fixtures/family_a2/fast_ce_loss-out-logsumexp_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "loss_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "logsumexp_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rmsnorm_implementation",
+    "lean": "VeriTile.Bench.Repairs.RmsnormImplementation.originalForKernel",
+    "source": "bench/tritonbench_g/rmsnorm_implementation/rmsnorm_implementation.py::rmsnorm_triton"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "N_SIZE": 5,
+    "eps": 1,
+    "BLOCK_N_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "rms_w_ptr",
+      "buffer": "rms_w_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "stride_x_batch",
+      "value": 10
+    },
+    {
+      "parameter": "stride_x_m",
+      "value": 5
+    },
+    {
+      "parameter": "stride_x_k",
+      "value": 1
+    },
+    {
+      "parameter": "stride_rms_w",
+      "value": 1
+    },
+    {
+      "parameter": "stride_out_batch",
+      "value": 10
+    },
+    {
+      "parameter": "stride_out_m",
+      "value": 5
+    },
+    {
+      "parameter": "stride_out_k",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/rmsnorm_implementation-in-x_ptr.tensor"
+        },
+        "rms_w_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/rmsnorm_implementation-in-rms_w_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_a2/rmsnorm_implementation-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        5
+      ]
+    }
+  ]
+}

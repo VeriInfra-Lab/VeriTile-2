@@ -77,9 +77,10 @@ DERIVED_SOURCES = {
     'VeriTile/Triton/DSL': ('UniformJitFunctions.lean',),
     'VeriTile/Triton/Random': ('Philox.lean',),
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
-    'bench/tritonbench_g': ('*/Kernels.lean', '*/*.py'),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
+    # Files imported by the A2 registry. Family A1 uses its own source check.
+    'bench/tritonbench_g/vector_addition': ('Proofs/Support/Parameters.lean',),
     '.': ('README.md',),
 }
 FROZEN_FP4 = Path('experiments/floating_point/value_validation/fp4_unscaled/reference')
@@ -168,7 +169,12 @@ def check_attribution(root):
     errors = []
     records = attribution_records(notices.read_text(), errors)
     seen = set()
-    for directory, patterns in DERIVED_SOURCES.items():
+    a2_tasks = [row.split('\t')[0] for row in
+                (root / 'experiments/interp_gpu/specs/ASSIGNMENT.tsv').read_text().splitlines()
+                if row.split('\t')[1] == 'A2']
+    a2_sources = {f'bench/tritonbench_g/{task}': ('Kernels.lean', f'{task}.py', 'Proofs/**/*.lean')
+                  for task in a2_tasks}
+    for directory, patterns in (DERIVED_SOURCES | a2_sources).items():
         sources = (file for pattern in patterns for file in (root / directory).glob(pattern))
         for source in sorted(sources):
             path = source.relative_to(root)

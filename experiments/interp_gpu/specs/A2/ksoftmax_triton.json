@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "ksoftmax_triton",
+    "lean": "VeriTile.Bench.Repairs.Ksoftmax.forwardKernel",
+    "source": "bench/tritonbench_g/ksoftmax_triton/ksoftmax_triton.py::_softmax"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "LOG": 0,
+    "MASK_TYPE": 1,
+    "CAUSAL": 0,
+    "DEPTH": 4,
+    "IS_FP16": 0
+  },
+  "arguments": [
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "M",
+      "buffer": "M"
+    },
+    {
+      "parameter": "stride_ym",
+      "value": 6
+    },
+    {
+      "parameter": "stride_yn",
+      "value": 3
+    },
+    {
+      "parameter": "stride_xm",
+      "value": 6
+    },
+    {
+      "parameter": "stride_xn",
+      "value": 3
+    },
+    {
+      "parameter": "stride_m",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/ksoftmax_triton-in-X.tensor"
+        },
+        "M": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/ksoftmax_triton-in-M.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/ksoftmax_triton-out-Y.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        3
+      ]
+    }
+  ]
+}

@@ -112,6 +112,9 @@ elab "reflect_kernel " k:ident : command => liftTermElabM do
   -- The kernel as a term of AST constructors, with a variable in place of each literal.
   let body ← Core.transform (mkAppN (mkConst kName) args) (pre := fun e => do
     if let .letE _ _ v b _ := e then return .visit (b.instantiate1 v)
+    if e.isProj && !e.hasLooseBVars then
+      let reduced ← whnf e
+      if reduced != e then return .visit reduced
     let .const c _ := e.getAppFn | return .continue
     if let some m ← matchMatcherApp? e then
       if (m.motive.beta m.discrs).isConstOf ``ComputeKernel then
@@ -127,10 +130,23 @@ elab "reflect_kernel " k:ident : command => liftTermElabM do
       if ty.isAppOfArity ``List 1 && ty.appArg!.isConstOf ``ComputeStmt then
         let spine ← whnf e
         if spine.isAppOf ``List.cons || spine.isAppOf ``List.nil then return .visit spine
+    -- Lower resolved fields and closed data eliminators (such as a
+    -- reduction tree) before compiling the mirror. Recursion over the
+    -- upstream kernel AST stays subject to the constructor check below.
+    let constant ← getConstInfo c
+    let isEliminator := match c, constant with
+      | .str _ "brecOn", _ => true
+      | _, .recInfo _ => !isAst constant.type
+      | _, _ => false
+    let isField := (env.getProjectionFnInfo? c).any (!·.fromClass)
+    if e.isApp && !e.hasLooseBVars &&
+        (isField || (isEliminator && isAst (← inferType e))) then
+      let reduced ← whnf e
+      if reduced != e then return .visit reduced
     if e.isAppOfArity ``Op.const 1 || e.isAppOfArity ``Op.constFloat 2 then return ← literal e
     if (mirrorName? env c).isSome && c != ``Op.const && c != ``Op.constFloat then
       return .continue
-    unless isAst (← getConstInfo c).type do return .continue
+    unless isAst constant.type do return .continue
     let some e ← delta? e | throwError "reflect_kernel: unsupported constructor {c}"
     return .visit e)
   let literals ← literals.get

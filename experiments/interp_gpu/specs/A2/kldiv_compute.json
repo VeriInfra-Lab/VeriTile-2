@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "kldiv_compute",
+    "lean": "VeriTile.Bench.Repairs.KldivCompute.KernelDSL.originalForKernel",
+    "source": "bench/tritonbench_g/kldiv_compute/kldiv_compute.py::kldivergence_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "y_ptr",
+      "buffer": "y_ptr"
+    },
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/kldiv_compute-in-x_ptr.tensor"
+        },
+        "y_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/kldiv_compute-in-y_ptr.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a2/kldiv_compute-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

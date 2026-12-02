@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "softmax_optimize",
+    "lean": "VeriTile.Bench.Repairs.SoftmaxOptimize.sourceKernel",
+    "source": "bench/tritonbench_g/softmax_optimize/softmax_optimize.py::softmax_kernel_online_v2_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "TILE_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 2
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/softmax_optimize-in-input_ptr.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a2/softmax_optimize-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    }
+  ]
+}

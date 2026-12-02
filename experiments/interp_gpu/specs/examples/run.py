@@ -170,15 +170,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path, nargs="*", help="defaults to all example JSON files")
     parser.add_argument("--runner", type=Path, default=ROOT / ".lake/build/bin/veritile-run")
+    parser.add_argument("--family", action="store_true", help="use benchmark family bindings")
     parser.add_argument("--jobs", type=int, default=1, help="maximum independent specs checked at once")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.family and not args.spec:
+        parser.error("--family requires explicit specs")
+    bindings_flag = "--family-sources" if args.family else "--example-sources"
     validator = Draft7Validator(json.loads((HERE.parent / "schema.json").read_text()))
     runner = args.runner.resolve()
     try:
         registered_sources = json.loads(subprocess.check_output(
-            [runner, "--example-sources"], text=True))
+            [runner, bindings_flag], text=True))
         if not isinstance(registered_sources, dict):
             raise ValueError("expected a JSON object of file-runner bindings")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

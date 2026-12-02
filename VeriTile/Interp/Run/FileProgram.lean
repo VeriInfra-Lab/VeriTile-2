@@ -2,9 +2,9 @@ import VeriTile.Interp.Run.Main
 import VeriTile.Interp.Carrier.Float
 import VeriTile.Triton.Float.BitValue
 
-/-! Typed file storage for host Float execution. FP32 and FP64 inputs
-decode exactly into binary64; encoding checks the declared output dtype and
-shape independently of the selected arithmetic algebra. -/
+/-! Typed file storage for host Float execution. FP32 and FP64 inputs decode exactly into binary64. Integer file
+input ports preserve signed values. The caller identifies typed FP32 inputs.
+Encoding checks the output dtype and shape independently of the arithmetic algebra. -/
 namespace VeriTile.Interp.Run
 open VeriTile.Triton
 
@@ -42,12 +42,23 @@ private def readBits (t : Tensor) (i : Nat) : Nat :=
   let w := t.dtype.width
   (t.data.extract (i*w) ((i+1)*w)).data.foldr (fun b n => 256*n + b.toNat) 0
 
-private def decode (t : Tensor) (i : Nat) : Float :=
+private def signedBits (bits width : Nat) : Int :=
+  if bits < 2 ^ (width - 1) then Int.ofNat bits else Int.ofNat bits - 2 ^ width
+
+private def decode (typedFP32 : Bool) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
   let bits := readBits t i
   match t.dtype with
-  | .fp32 => (Float32.ofBits bits.toUInt32).toFloat
-  | .fp64 => Float.ofBits bits.toUInt64
-  | _ => Float.nan
+  | .fp32 =>
+    let value := (Float32.ofBits bits.toUInt32).toFloat
+    if typedFP32 then .mk .fp32 value else .mk .real value
+  | .fp64 => .mk .real (Float.ofBits bits.toUInt64)
+  | .int32 => .mk .int (signedBits bits 32)
+  | .int64 => .mk .int (signedBits bits 64)
+  | _ => .mk .real Float.nan
+
+private def inputSupported : DType → Bool
+  | .fp32 | .fp64 | .int32 | .int64 => true
+  | _ => false
 
 -- Direct conversion lands above the BF16 midpoint. A detour through FP32
 -- would hit the midpoint itself and round down to 0x3f80.
@@ -59,7 +70,7 @@ private def resultTensor (s : State Float) (port : Port) : Except String Tensor 
   for i in [:elementCount port.shape] do
     let some cell := s.cells[(port.name,port.offset i)]? | throw s!"missing write to {port.name.name}[{i}]"
     let bits ← match cell, port.dtype with
-      | .mk .real x, .fp32 => pure x.toFloat32.toBits.toNat
+      | .mk .real x, .fp32 | .mk .fp32 x, .fp32 => pure x.toFloat32.toBits.toNat
       | .mk .real x, .fp64 => pure x.toBits.toNat
       | .mk .bf16 x, .bf16 => pure (Binary64.bf16Bits x)
       | _, _ => throw s!"unexpected store dtype at {port.name.name}[{i}]"
@@ -68,14 +79,14 @@ private def resultTensor (s : State Float) (port : Port) : Except String Tensor 
 
 private def runFiles (execute : QKernel → List Nat → State Float → Except String (State Float))
     (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) : Except String (List Tensor) := do
-  unless inputs.all (fun (_,t) => t.dtype == .fp32 || t.dtype == .fp64) do
-    throw "floating file input storage must be FP32 or FP64"
+    (outputs : List Port) (typedFP32 : Bool) : Except String (List Tensor) := do
+  unless inputs.all (fun (_,t) => inputSupported t.dtype) do
+    throw "file input storage must be FP32, FP64, int32, or int64"
   let initial : State Float := {
-    init := fun region i => .mk .real <| Id.run do
-      let some t := inputs.lookup region | return Float.nan
-      if i ≥ elementCount t.shape then return Float.nan
-      return decode t i
+    init := fun region i => Id.run do
+      let some t := inputs.lookup region | return .mk .real Float.nan
+      if i ≥ elementCount t.shape then return .mk .real Float.nan
+      return decode typedFP32 t i
     pids := fun _ => 0, numPids := fun _ => 1
     undef := fun d _ _ => FP.Structural.defaultValue d }
   let s ← execute k dims initial
@@ -85,19 +96,19 @@ private def runFiles (execute : QKernel → List Nat → State Float → Except 
   outputs.mapM (resultTensor s)
 
 def runFloatFiles (algebra : CAlgebra Float) (dims : List Nat) (k : QKernel)
-    (inputs : List (RegionName × Tensor)) (outputs : List Port) : Except String (List Tensor) :=
+    (inputs : List (RegionName × Tensor)) (outputs : List Port) (typedFP32 : Bool := false) : Except String (List Tensor) :=
   runFiles (fun kernel grid initial =>
     do
       let some s := runGrid algebra kernel grid initial | throw "kernel execution failed"
-      return s) dims k inputs outputs
+      return s) dims k inputs outputs typedFP32
 
 def runSourceRoundedFiles (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) : Except String (List Tensor) :=
-  runFiles Binary64.runSourceRoundedGrid dims k inputs outputs
+    (outputs : List Port) (typedFP32 : Bool := false) : Except String (List Tensor) :=
+  runFiles Binary64.runSourceRoundedGrid dims k inputs outputs typedFP32
 
 def runBinary64Files (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) : Except String (List Tensor) :=
-  runFloatFiles Binary64.algebra dims k inputs outputs
+    (outputs : List Port) (typedFP32 : Bool := false) : Except String (List Tensor) :=
+  runFloatFiles Binary64.algebra dims k inputs outputs typedFP32
 
 -- The checked file entry rejects even an unsupported operation that a false
 -- branch would otherwise hide; without admission this launch would succeed.

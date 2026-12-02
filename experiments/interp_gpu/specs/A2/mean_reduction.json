@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "mean_reduction",
+    "lean": "VeriTile.Bench.Repairs.MeanReduction.sourceKernel",
+    "source": "bench/tritonbench_g/mean_reduction/mean_reduction.py::mean_dim_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "BLOCK_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "Mean",
+      "buffer": "Mean"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/mean_reduction-in-X.tensor"
+        }
+      },
+      "expected": {
+        "Mean": "tests/interp/fixtures/family_a2/mean_reduction-out-Mean.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Mean",
+      "dtype": "fp32",
+      "shape": [
+        3
+      ]
+    }
+  ]
+}

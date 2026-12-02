@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "logsumexp_fwd",
+    "lean": "VeriTile.Bench.Repairs.LogsumexpFwd.rowBlockKernel",
+    "source": "bench/tritonbench_g/logsumexp_fwd/logsumexp_fwd.py::logsumexp_fwd_kernel"
+  },
+  "grid": [
+    2,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "D": 3,
+    "B": 4,
+    "HAS_SCALE": 0
+  },
+  "arguments": [
+    {
+      "parameter": "x",
+      "buffer": "x"
+    },
+    {
+      "parameter": "z",
+      "buffer": "z"
+    },
+    {
+      "parameter": "scale",
+      "value": 0
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/logsumexp_fwd-in-x.tensor"
+        }
+      },
+      "expected": {
+        "z": "tests/interp/fixtures/family_a2/logsumexp_fwd-out-z.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "z",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        1
+      ]
+    }
+  ]
+}

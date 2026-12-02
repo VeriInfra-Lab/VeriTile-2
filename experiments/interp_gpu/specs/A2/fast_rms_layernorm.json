@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fast_rms_layernorm",
+    "lean": "VeriTile.Bench.Repairs.FastRmsLayernorm.Kernels.regularRuntimeKernel",
+    "source": "bench/tritonbench_g/fast_rms_layernorm/fast_rms_layernorm.py::_rms_layernorm_forward"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "Y_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "X_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "W_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "r",
+      "buffer": "r"
+    },
+    {
+      "parameter": "r_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "n_cols",
+      "value": 3
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_rms_layernorm-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_rms_layernorm-in-W.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/fast_rms_layernorm-out-Y.tensor",
+        "r": "tests/interp/fixtures/family_a2/fast_rms_layernorm-out-r.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "r",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

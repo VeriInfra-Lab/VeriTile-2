@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "log_softmax",
+    "lean": "VeriTile.Bench.Repairs.LogSoftmax.Source.forwardKernel",
+    "source": "bench/tritonbench_g/log_softmax/log_softmax.py::log_softmax_kernel_repaired"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "BLOCK_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "N",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a2/log_softmax-in-input_ptr.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a2/log_softmax-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        3,
+        2
+      ]
+    }
+  ]
+}
