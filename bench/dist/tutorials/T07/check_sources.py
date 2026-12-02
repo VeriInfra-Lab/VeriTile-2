@@ -158,7 +158,7 @@ def probe (a_ptr b_ptr c_ptr ready_ptr comm_buf_ptr : RegionName)
             print(f"{path.name}: full K17 body now elaborates")
         else:
             diagnostic = run.stdout + run.stderr
-            expected = "nat expression: dtype mismatch"
+            expected = "TritonDist: program-index arithmetic requires a known nonnegative int32 offset"
             assert expected in diagnostic, diagnostic
             print(f"{path.name}: full shape-indexed K17 source currently rejects: {expected}")
 
