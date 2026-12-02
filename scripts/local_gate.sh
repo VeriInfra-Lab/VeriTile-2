@@ -103,7 +103,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpBridgeCensus"
              "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
-             "python3 -B -m unittest discover -s scripts -p test_fp_*.py"
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
