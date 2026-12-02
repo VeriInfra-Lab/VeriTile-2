@@ -17,10 +17,11 @@ run on each side. Existential completion allows other schedules to deadlock.
 The two-block fusion witness checks disjoint column footprints, a real producer/consumer
 handoff in both legal orders, and preservation of an adjacent cell. A two-block alias
 changes the output, and a discarded load still participates in a conflict.
-Tiling requires a nonempty window with each index covered once. Two real output cells exercise changes in the number of CTAs and partial final tiles.
+Tiling requires a nonempty window with each index covered once. Two real output
+cells exercise changes in the number of CTAs and partial final tiles.
 The 3/2 boundary rejects a truncated grid.
 Reduction requires a nonempty output. The identity schedule uses no rules
-and the reassociation client carries the reported rule's evidence.
+and two distinct three-input FP32 kernels use the reported reassociation rule.
 The ring witness visits ten items over three nonempty stages and rejects
 stage modulus in an actual racing execution. Chunk overlap requires at least two
 nonempty packets on distinct ranks, and deleting the first wait races at its
@@ -777,6 +778,71 @@ theorem reportedAssociation (a b c : ReductionTree n)
     (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
     Moves [reportedRule] (.add (.add a b) c) (.add a (.add b c)) :=
   .associate (reportedDerivation evidence) a b c
+
+namespace ThreeInputs
+
+private def readAt (i : Nat) : Op .real [] := .load .real (.region "x" (.constNat i)) .none
+private def grouped (left : Bool) : Op .real [] :=
+  if left then plus (plus (readAt 0) (readAt 1)) (readAt 2)
+  else plus (readAt 0) (plus (readAt 1) (readAt 2))
+
+private def io (left : Bool) : KernelIO₁ where
+  kernel := .mk ["x"] ["y"] [.store .real [] (.region "y" (.constNat 0))
+    (.compute (.alg .fp32 (grouped left))) .none]
+  inp := "x"
+  out := "y"
+  Bin := 3
+  Bout := 1
+  read := fun _ => 0
+  write := fun _ => 0
+
+private def plan (left : Bool) : ReductionPlan 3 where
+  tree := if left then .add (.add (.input 0) (.input 1)) (.input 2)
+    else .add (.input 0) (.add (.input 1) (.input 2))
+  padding := 0
+  valid := by cases left <;> decide
+
+private def inputs {α : Type} [Inhabited α] (s : FP.Structural.State (Term α))
+    (i : Fin 3) : Term α := (s.mem "x" i.val).read .real
+
+private theorem runThree {α : Type} [Inhabited α] (plans : Schedules)
+    (s : FP.Structural.State (Term α)) (left : Bool) :
+    ∃ f, FP.Structural.exec (algebra plans) (io left).kernel s = some f ∧
+      f.mem "y" 0 = .mk .real ((plan left).tree.expand (inputs s) default).eval ∧
+      FP.Structural.IO₁Frame (io left) s f := by
+  open FP.Structural in
+  cases left <;>
+    simp [io, grouped, readAt, plus, FP.Structural.exec, run, FP.Structural.step, evalExpr, evalComputeOp, evalOp_unfold,
+      numeric, bop, store, TileShape.allIndices, Region.cast, ComputeDType.eraseDType,
+      inputs, plan, ReductionTree.expand, SumTree.eval, Term.add, algebra, IO₁Frame]
+  all_goals
+    intro r o hout
+    exact FP.Structural.State.write_other _ _ _ _ _ _ hout
+
+/-- Both kernels expose their distinct addition trees on the same three physical inputs. -/
+theorem exposesThree : Exposes (io Bool.true) (io Bool.false) (plan Bool.true) (plan Bool.false) := by
+  refine ⟨by simp [FP.Structural.IO₁PrivateScratch, io],
+    by simp [FP.Structural.IO₁PrivateScratch, io], ?_⟩
+  intro α _ schedules s
+  obtain ⟨x, hx, xout, xf⟩ := runThree schedules s Bool.true
+  obtain ⟨y, hy, yout, yf⟩ := runThree schedules s Bool.false
+  refine ⟨x, y, hx, hy, xf, yf, fun j => ⟨inputs s, default, ?_, ?_⟩⟩
+  all_goals
+    have hj : j.val = 0 := Nat.lt_one_iff.mp j.isLt
+    first | simpa [io, hj] using xout | simpa [io, hj] using yout
+
+/-- Reassociation of the two real FP32 kernels requires validation of the reported rule. -/
+theorem threeTermReorder
+    (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
+    Spec.Equiv (io Bool.true) (io Bool.false) [reportedRule] :=
+  reorder (io Bool.true) (io Bool.false) _ _ [reportedRule] (by decide) rfl exposesThree
+    (reportedAssociation (.input 0) (.input 1) (.input 2) evidence)
+
+#axiomsClean exposesThree
+#axiomsClean threeTermReorder
+#print_fp_assumptions threeTermReorder
+
+end ThreeInputs
 
 end Reduction
 
