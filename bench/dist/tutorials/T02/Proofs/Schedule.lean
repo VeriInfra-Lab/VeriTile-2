@@ -36,7 +36,9 @@ private theorem start_job (w : CellWrites) (f : Config (Option (Job n))) (j : Jo
     (bal : balanced f.toMachine) :
     Run (launch n width w) f [.agent j.owner,.agent j.owner] (issued f j width) := by
   apply Run.cons (t := opened f j width)
-  · exact .segment cursor rfl rfl (by simp [launch,idle]) rfl
+  · have st := @step.segment _ (launch n width w) f j.owner (some j) (idle j.owner) f.mem
+      cursor rfl rfl (by simp [launch,idle]) rfl
+    simpa [opened, launch, idle, Next.cursor, beforePut] using st
   apply Run.cons _ (.nil _)
   apply step.fire (a := j.owner) (h := j.emission width) (t := []) (k := fun _ => none)
     (final := (issued f j width).toMachine) (values := [none]) (by simp [opened,beforePut])

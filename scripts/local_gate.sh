@@ -218,7 +218,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
-             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment"
+             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels"
@@ -227,6 +227,8 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T05.Client"
+             "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"

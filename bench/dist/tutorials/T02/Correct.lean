@@ -28,6 +28,20 @@ theorem source_drf (w : CellWrites) (s : DistState) (n width : Nat) :
 
 #axiomsClean source_drf
 
+/-- The repaired source implements the physical allgather on every completed
+schedule, with sound actor ownership, race and fault freedom on every prefix,
+and a separate witness of completion. -/
+theorem implementsAll_completes (w : CellWrites) (s : DistState)
+    (x : RankTensor n (Fin width × Unit)) (inputs : Inputs x s) :
+    ImplementsAll (sourceLaunch n width w) s (fun f => Result x f.mem) ∧
+      Completes (sourceLaunch n width w) s := by
+  obtain ⟨live, post⟩ := correct w s x inputs
+  refine ⟨⟨⟨?_, source_drf w s n width, ?_⟩, post⟩, live⟩ <;> rw [sourceLaunch_eq]
+  · exact launch_sound w n width
+  · exact fun _ _ run => launch_no_fault w s run
+
+#axiomsClean implementsAll_completes
+
 namespace Example
 open VeriTile.Triton
 
@@ -59,6 +73,15 @@ def writer : CellWrites where
   read_other s _ _ v h := DistState.cell_putCell_ne s h v
   local_frame _ _ _ a := by unfold DistState.SameLocal DistState.view; cases a <;> rfl
   commute s _ _ u v h := DistState.putCell_commute s h u v
+
+/-- The counter for rank 0's peer transfer cannot emit on rank 1's CTA. -/
+theorem wrong_owner_finishes (s : DistState) :
+    ((sourceLaunch 2 2 writer).program (.cta ⟨1,[0]⟩)).next
+      (some ⟨0,1,by decide⟩) s = .finish := by
+  rw [sourceLaunch_eq]
+  simp [launch, Job.owner]
+
+#axiomsClean wrong_owner_finishes
 
 theorem initialized : Inputs values initial := by
   intro r i

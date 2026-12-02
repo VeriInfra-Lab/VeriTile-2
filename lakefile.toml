@@ -613,6 +613,7 @@ globs = [
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
+  "tests.lean.dist.JudgmentBridge",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
@@ -690,6 +691,10 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
+
+[[lean_lib]]
+name = "Tutorial05"
+globs = ["bench.dist.tutorials.T05.+"]
 
 [[lean_lib]]
 name = "Tutorial06"
