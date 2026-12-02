@@ -688,10 +688,11 @@ theorem UntilUnstable.stop_no_suffixFrame {args : LaunchArgs} {pc : Cursor} {σ 
     exact ⟨pc, σ, τ, ready, group, rest, prepared, next, unstable⟩
   | emit _ _ _ _ _ ih => exact ih
 
-/-- Along an `UntilUnstable` path from a flat projection, the original flat
-projection transfers across every preceding `emit` frame to the `stop` cut,
-where `SuffixFrame` fails so `projectFlat_continuation` cannot transfer the
-original flat suffix to the stopped view (#884). -/
+/-- Along an `UntilUnstable` path from a flat projection, there exists a cut
+at which `projectFlat` succeeds and the `SuffixFrame` hypothesis of
+`projectFlat_continuation` fails. The statement exposes existential witnesses
+and rules out `projectFlat_continuation`'s frame hypothesis at that cut; it
+does not relate those witnesses to the path or to the original `flat` (#884). -/
 theorem agentProgram_projectFlat_untilUnstable_boundary {args : LaunchArgs} {pc : Cursor}
     {σ : DistState} {observed : List (DistState × (Segment ⊕ Event))}
     {later : List (Segment ⊕ Event)}
