@@ -34,7 +34,8 @@ private structure Facts where
   deriving Inhabited
 
 /-- Only a representable integer scalar is implicitly converted to the dtype
-of the int32 tensor. A symbolic size has no checked range at this interface. -/
+of the int32 tensor. A symbolic constexpr needs a checked source guard or a
+caller proof that this exact unchanged operand fits nonnegative int32. -/
 private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Bool.false) : TermElabM Operand := do
   let constant ← match rhs with
     | `(tritonExpr| $n:num) => pure (some n.getNat)
@@ -55,6 +56,13 @@ private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Boo
       | some t => getNatValue? (← whnf t)
     | _ => pure none
   let some value := constant.filter (· < 2^31) | do
+    if let `(tritonExpr| $id:ident) := rhs then
+      unless facts.written.contains id.getId.eraseMacroScopes do
+        if let some value ← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat)) then
+          let bound := mkApp2 (mkConst ``Nat.lt) value (mkNatLit (2^31))
+          if (← findLocalDeclWithType? bound).isSome then
+            let signed ← `(($id : Int))
+            return ← `(tritonExpr| $($signed:term))
     -- Under `x ≥ c` with an int32 program index x, a symbolic constexpr c lies in [0, x], so x - c is exact.
     if guarded then
       if let `(tritonExpr| $id:ident) := rhs then
