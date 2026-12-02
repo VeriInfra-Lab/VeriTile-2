@@ -26,7 +26,9 @@ Under the stated single-node, same-stream and native-atomic preconditions, the i
 
 ## BF16 obligation for #158
 
-The signed route-B pilot uses real-valued payloads. T05 uses BF16 inputs and the pinned K10 adds tiles in rank-rotated order. With inputs (256, 1, −256) the real sum is 1; rounding each addition to BF16 gives 1, 1 and 0 for the three initial ranks. The client checks all three results with the project's BF16 word operations. The checked single-format runner currently declines this reflected descriptor kernel. Before accepting a BF16 result in #158, prove that the actual K10 fold, with its intermediate and final rounding, meets the specified BF16 reference or error bound for the stated input domain. An exact-real theorem would need hypotheses ensuring exactness of those operations. This remains an open obligation. [Pilot decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/664) · [Follow-up proof](https://github.com/VeriInfra-Lab/VeriTile-2/issues/158)
+The signed pilot uses real-valued payloads. The reflected K10 source adds BF16 words in rank-rotated order. With inputs (256, 1, −256) the exact real sum is 1 and the three source rotations produce 1, 1 and 0. For finite inputs with every source prefix exactly representable, the decoded source-order fold equals the pilot’s ideal output on every complete pilot schedule. [Source words](Proofs/SourceWords.lean) · [Pilot result](Correct.lean)
+
+For the default 256×64 launch, the quotation supplies the parent descriptors, the CTA ID and grid stride, both checked axes, and the seed and subsequent sender ranks. Each default-grid CTA executes one tile. Replaying the source’s control statements for each sender and evaluating its load operand gives exactly the pilot CTA’s physical reads when 256 divides the shard height. The output store footprint equals the pilot’s writes for all valid default-grid tiles. At 256×72, CTA 1 updates eight columns per row, preserves the other 64 columns, and zero-fills its 56 masked register lanes. At 257 rows and 64 columns the same load operand reaches the next sender’s word 16,448, outside the pilot CTA's reads. The full source-loop to distributed-step refinement and the ordering of such extra reads remain open on #158. The capped-grid 256×128 launch uses different parameters. [Descriptor footprints](Proofs/AlignedFootprint.lean) · [Source clients](../../../../tests/lean/dist/Tutorial05Aligned.lean) · [Open obligation](https://github.com/VeriInfra-Lab/VeriTile-2/issues/158)
 
 Hardware BF16 behavior and the tutorial’s GPU comparison remain unverified.
 
@@ -36,6 +38,6 @@ Run the following from the repository root with the pinned Lean toolchain.
 
 ```sh
 python3 bench/dist/tutorials/T05/check_sources.py
-lake build bench.dist.tutorials.T05.Client
+lake build bench.dist.tutorials.T05.Client tests.lean.dist.Tutorial05Aligned
 python3 scripts/check_docs.py
 ```
