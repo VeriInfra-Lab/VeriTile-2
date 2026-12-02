@@ -82,6 +82,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpReflectBench"
              "lake build tests.lean.InterpEvalSmoke"
              "lake build tests.lean.InterpAdequacyNeg"
+             "lake build tests.lean.InterpBaseNatSub"
              "lake build tests.lean.InterpFloatCarrier"
              "lake build tests.lean.InterpFloatCensus"
              "lake build tests.lean.InterpSymbolic"
@@ -89,7 +90,9 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpArraySmoke"
              "lake build tests.lean.dist.MulticastWordView"
              "lake build tests.lean.dist.P2PPutViews"
+             "lake build tests.lean.dist.P2PBytes"
              "lake env lean tests/lean/dist/P2PPutViews.lean"
+             "lake env lean tests/lean/dist/P2PBytes.lean"
              "lake build tests.lean.dist.TritonExtParsing"
              "lake build tests.lean.dist.IndexQueueCells"
              "lake build tests.lean.dist.IndexQueueCellValues"
@@ -104,7 +107,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpBridgeCensus"
              "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
-             "python3 -B -m unittest scripts.test_fp_value_carrier"
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -118,6 +121,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
              "python3 scripts/check_moe_control_sources.py"
              "lake build tests.lean.dist.PointerCasts"
+             "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
              "lake env lean tests/lean/dist/P2PTransferViews.lean"
              "lake build tests.lean.dist.UnguardedShared"
@@ -168,7 +172,9 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.TileLangParams"
              "lake env lean tests/lean/TileLangParams.lean"
              "lake build tests.lean.TileLangAlloc"
+             "lake build tests.lean.TileLangExpr"
              "lake env lean tests/lean/TileLangAlloc.lean"
+             "lake env lean tests/lean/TileLangExpr.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"
@@ -218,7 +224,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
-             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge"
+             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels"
@@ -246,14 +252,33 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
-  # Audit the compiled objects just built, including test modules imported by a root.
+  # Build every root lean_lib registration and audit each registered test module.
+  declare -A covered=()
   test_modules=()
   for command in "${commands[@]}"; do
     if [[ $command == "lake build "* ]]; then
       for module in ${command#lake build }; do
-        [[ $module == tests.lean.* ]] && test_modules+=("$module")
+        if [[ $module == tests.lean.* ]]; then
+          test_modules+=("$module")
+        fi
+        covered["$module"]=1
       done
+    elif [[ $command == "python3 scripts/check_fork_target.py "* ]]; then
+      target=${command#python3 scripts/check_fork_target.py }
+      covered["${target%% *}"]=1
     fi
+  done
+  registered=$($profile_python scripts/registered_lean_modules.py "${!covered[@]}") || exit 1
+  missing=()
+  for module in $registered; do
+    if [[ ! -v covered[$module] ]]; then
+      missing+=("$module")
+      if [[ $module == tests.lean.* ]]; then test_modules+=("$module"); fi
+    fi
+  done
+  # Bound simultaneous uncached elaborations and keep each failure attributable.
+  for ((i=0; i<${#missing[@]}; i+=16)); do
+    commands+=("lake build ${missing[*]:i:16}")
   done
   commands+=("python3 scripts/check_test_sorry.py --compiled ${test_modules[*]}")
 fi

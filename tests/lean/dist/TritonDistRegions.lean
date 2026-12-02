@@ -19,6 +19,7 @@ open scoped VeriTile.Dist.Frontend.TritonDist
 
 private def launchArgs (a : Agent) (ranks : Nat := 2) : LaunchArgs :=
   { agent := a, numRanks := ranks, symmetric := fun _ => Bool.true
+    signalRegion := fun p => if p.region = "flag" then some .int32 else none
     waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
 private def cta : Cta := ⟨0, [0]⟩
@@ -135,7 +136,7 @@ private def k15Body (flags : RegionName) (localRank rank numRanks target : Nat) 
     rank = $((rank : Int))
     local_world_size = $(numRanks)
     symm_flags = flags + $((0 : Nat))
-    target_value = $(target)
+    target_value = $((target : Int))
     if thread_idx < local_world_size {
       local_rank_offset = rank - local_rank
       remote_ptr = dl.symm_at(symm_flags + local_rank, thread_idx + local_rank_offset)
@@ -149,7 +150,7 @@ private def k15Body (flags : RegionName) (localRank rank numRanks target : Nat) 
     rank = $((rank : Int))
     local_world_size = $(numRanks)
     symm_flags = flags + $(numRanks)
-    target_value = $(target)
+    target_value = $((target : Int))
     if thread_idx < local_world_size {
       local_rank_offset = rank - local_rank
       remote_ptr = dl.symm_at(symm_flags + local_rank, thread_idx + local_rank_offset)
@@ -371,6 +372,7 @@ private def k4 : Body := k4Body "buf" "flag" 2 2 4 0 1
 
 private def k4Args (pid : Nat) : LaunchArgs :=
   { launchArgs (.cta ⟨0, [pid]⟩) 4 with
+    signalRegion := fun p => if p.region = "flag" then some (.nvshmem Bool.true) else none
     collectiveReady := fun _ => Bool.true
     byteRange := fun _ addr offset count =>
       some ((List.range count).map fun i => { addr with offset := addr.offset + offset.getD 0 + i }) }
