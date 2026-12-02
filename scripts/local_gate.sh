@@ -237,7 +237,7 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
-  commands+=("lake build bench.dist.tutorials.T08.Kernels"
+  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
