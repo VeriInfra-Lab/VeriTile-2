@@ -77,6 +77,7 @@ DERIVED_SOURCES = {
     'VeriTile/Triton/DSL': ('UniformJitFunctions.lean',),
     'VeriTile/Triton/Random': ('Philox.lean',),
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
+    'bench/tritonbench_g': ('*/Kernels.lean', '*/*.py'),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
     '.': ('README.md',),

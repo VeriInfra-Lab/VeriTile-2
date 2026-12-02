@@ -729,3 +729,10 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 [[lean_lib]]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
+
+[[lean_lib]]
+name = "InterpFamilyA2"
+globs = [
+  "tests.interp.FamilyA2",
+  "bench.tritonbench_g.matrix_reduction.Kernels",
+]

@@ -364,3 +364,22 @@ Audited the tracked source tree at `813b9fb5c` on 2026-11-24, including the benc
 [Issue #4](https://github.com/VeriInfra-Lab/VeriTile-2/issues/4) recorded 173 copied Python sources with added annotations. At the pinned revisions there are **184** one-task Python files in [VeriTileBench's corpus](https://github.com/VeriInfra-Lab/VeriTileBench/tree/38f575bf4a08c91ab36df2393e42a895adc50d06/bench/tritonbench_g) and 184 in [TritonBench's corpus](https://github.com/thunlp/TritonBench/tree/603e28a5050e8c268f6883a69709d477a272d49a/data/TritonBench_G_v1). Pair `bench/tritonbench_g/<task>/<task>.py` with `data/TritonBench_G_v1/<task>.py`. All 184 basenames match; all paired Git blob IDs differ. A differing blob identifies a file for inspection, not the nature of the edit.
 
 The follow-up belongs in **VeriInfra-Lab/VeriTileBench**. Its deliverable is a 184-row manifest plus the [separate example](https://github.com/VeriInfra-Lab/VeriTileBench/blob/38f575bf4a08c91ab36df2393e42a895adc50d06/bench/examples/TritonBenchVectorAddition/TritonBenchVectorAddition.py) and corresponding Lean translations. For each task, use the [dataset's `file` and `repo` fields](https://github.com/thunlp/TritonBench/blob/603e28a5050e8c268f6883a69709d477a272d49a/data/TritonBench_G_v1.json) to trace file-level notices, holders and licence texts in the original repository as well as the Apache-2.0 corpus. Review the diff, identify modifications explicitly, retain applicable notices and place the licence texts with the distribution. Flag unresolved or restricted origins for review before redistribution. Acceptance is a one-to-one source/translation inventory, checked headers and real pins/paths, the four attribution mutations, and the owning repository's source-correspondence and receipt checks for changed bytes. Neither pinned corpus tree contains a root `NOTICE` file.
+
+## VeriTileBench interpreter fixtures
+
+The Lean and Python bodies below are the fixed VeriTileBench versions.
+Retain the [VeriTileBench MIT notice](licenses/MIT-VeriTileBench.txt)
+from [the pinned licence](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/LICENSE).
+
+The TritonBench-G corpus identifies the matrix reduction source as
+[jeromeku/triton-aot](https://github.com/jeromeku/triton-aot/blob/a1bd0204795c5bddff8ae86d2fdbc4ebadbc3af7/LICENSE)
+(MIT, copyright Philippe Tillet and OpenAI). The corpus distribution is
+[Apache-2.0](licenses/Apache-2.0.txt). The corpus does not pin the exact
+Triton-AOT source revision.
+
+### Sources under `MIT`
+
+| File identifiers | Pinned source files |
+| --- | --- |
+| `bench/tritonbench_g/matrix_reduction/Kernels.lean` | [Lean mirror](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_reduction/Kernels.lean) |
+| `bench/tritonbench_g/matrix_reduction/matrix_reduction.py` | [Python source](https://github.com/VeriInfra-Lab/VeriTileBench/blob/39f6669cd2d714c31940256a326b8b0373f5bb7f/bench/tritonbench_g/matrix_reduction/matrix_reduction.py) |

@@ -61,14 +61,19 @@ def check_kernel(kernel, arguments, registered_sources):
         raise ValueError(f"{kernel['name']}: kernel.lean must name the registered mirror source "
                          f"{registered}, got {name}")
     prefix = "VeriTile.Bench.Examples."
-    parts = name.removeprefix(prefix).split(".")
-    if not name.startswith(prefix) or len(parts) < 2 or not all(
-            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", part) for part in parts):
-        raise ValueError(f"{kernel['name']}: invalid qualified kernel.lean example name: {name}")
-    # Kernel definitions may live directly in the family's namespace even
-    # though the actual module is the family's Kernels.lean (e.g. LogExp).
-    module_path = Path("bench", "examples", *parts[:-1]) if len(parts) > 2 else Path(
-        "bench", "examples", parts[0], "Kernels")
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", part) for part in name.split(".")):
+        raise ValueError(f"{kernel['name']}: invalid qualified kernel.lean name: {name}")
+    source_directory = stages[0][0].parent
+    if source_directory.parent == Path("bench/tritonbench_g") and name.startswith("VeriTile.Bench."):
+        # The pinned benchmark namespaces need not match their directory names.
+        module_path = source_directory / "Kernels"
+    else:
+        parts = name.removeprefix(prefix).split(".")
+        if not name.startswith(prefix) or len(parts) < 2:
+            raise ValueError(f"{kernel['name']}: invalid qualified kernel.lean example name: {name}")
+        # Examples may put definitions directly in the family namespace (e.g. LogExp).
+        module_path = Path("bench", "examples", *parts[:-1]) if len(parts) > 2 else Path(
+            "bench", "examples", parts[0], "Kernels")
     if not (ROOT / module_path.with_suffix(".lean")).is_file():
         raise ValueError(f"{kernel['name']}: kernel.lean file does not exist: {module_path}.lean")
     if any(path.parent != module_path.parent for path, _ in stages):
@@ -173,7 +178,9 @@ def main():
         except (ValueError, OSError, ValidationError) as exc:
             parser.exit(1, f"{path}: {exc}\n")
     if not args.spec:
-        missing = sorted(registered_sources.keys() - {spec["kernel"]["name"] for _, spec in specs})
+        examples = {key for key, source in registered_sources.items()
+                    if source.startswith("VeriTile.Bench.Examples.")}
+        missing = sorted(examples - {spec["kernel"]["name"] for _, spec in specs})
         if missing:
             parser.exit(1, "file-runner bindings without an example spec: " + ", ".join(missing) + "\n")
     for path, spec in specs:
