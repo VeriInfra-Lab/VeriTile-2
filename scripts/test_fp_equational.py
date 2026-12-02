@@ -45,8 +45,10 @@ class FPEquationalTests(unittest.TestCase):
         source = (ROOT / "bench/examples/RowWiseSum/FPEquiv.lean").read_text() + '''
 open Lean Elab Command in
 run_cmd do
-  if (← getEnv).contains `VeriTile.Bench.Examples.RowWiseSum.rowWiseSumIO then
-    throwError "FP proof imported its real correctness counterpart"
+  let env ← getEnv
+  for name in [`VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_region_run,
+               `VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_correctness] do
+    if env.contains name then throwError "FP proof imported its real correctness counterpart: {name}"
 '''
         output = self.lean(source)
         self.assertIn("FP assumptions used by rowwise_sum_equiv:\n", output)

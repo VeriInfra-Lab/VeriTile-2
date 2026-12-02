@@ -87,13 +87,14 @@ def data(name, dtype, shape, values):
     return {"dtype": dtype, "shape": shape, "file": str(path.relative_to(ROOT))}
 
 
-def spec_doc(task, lean, py_fn, grid, carrier, constants, arguments, cases, output_buffers):
+def spec_doc(task, lean, py_fn, grid, carrier, constants, arguments, cases, output_buffers, source_task=None):
+    src = source_task or task
     doc = {
         "version": 1,
         "kernel": {
             "name": task,
             "lean": f"VeriTile.Bench.Repairs.{lean}",
-            "source": f"bench/tritonbench_g/{task}/{task}.py::{py_fn}",
+            "source": f"bench/tritonbench_g/{src}/{src}.py::{py_fn}",
         },
         "grid": list(grid),
         "launch": {"carrier": carrier},
@@ -519,6 +520,211 @@ def build_binary64():
              [("normal", {}, outs)], outs)
 
 
+def build_secondary_a1():
+    # 25. fifth_order_sph_harmonics_bwd (#900)
+    coords = [(0.5, -0.25, 0.75), (-0.5, 1.0, 0.25), (0.0, 0.5, -0.5)]
+    init_grad = [(0.25, -0.5, 0.125), (0.0, 0.5, -0.25), (1.0, -0.25, 0.5)]
+    sph_grads = [
+        [0.5, -0.25, 1.0, 0.25, -0.5, 0.75, -0.125, 0.5, -0.75, 0.25, 1.0],
+        [-0.5, 0.25, -0.5, 1.0, 0.125, -0.25, 0.5, -1.0, 0.25, -0.5, 0.75],
+        [0.25, 0.5, -0.25, 0.5, 1.0, -0.5, 0.25, 0.125, -0.5, 0.75, -0.25],
+    ]
+    c000 = 1.60565407233314
+    c001 = 3.00000000000000
+    c002 = 3.21130814466628
+    c003 = 1.60565407233314
+    c004 = 6.42261628933256
+    c005 = 6.42261628933256
+    c008 = 6.93721846275580
+    c009 = 11.6340690431164
+    c010 = 12.8452325786651
+    c011 = 6.21867148191637
+    c012 = 6.21867148191637
+    c014 = 12.4373429638327
+    c017 = 12.8452325786651
+    c018 = 13.8744369255116
+    c021 = 27.7488738510232
+    c027 = 7.35803132638072
+    c036 = -8.67152307844475
+    c037 = 3.46860923137790
+    c038 = -88.2963759165686
+    c039 = -83.2466215530696
+    c044 = -44.1481879582843
+    c045 = -41.6233107765348
+    c046 = -38.5356977359954
+    c047 = -38.5356977359954
+    c048 = -33.1662479035540
+    c049 = -33.9852909359329
+    c052 = -29.4321253055229
+    c053 = -27.7488738510232
+    c054 = -20.8116553882674
+    c055 = -19.2678488679977
+    c056 = -19.2678488679977
+    c057 = -16.9926454679664
+    c058 = -16.9926454679664
+    c059 = -13.8744369255116
+    c060 = -16.5831239517770
+    c061 = -8.49632273398321
+    c062 = -6.93721846275580
+    c063 = -5.20291384706685
+    c064 = -3.46860923137790
+    e000 = 11.63406904311645
+    e001 = -69.8044142586987
+    e002 = -88.2963759165687
+    e003 = 46.5362761724656
+    e004 = -46.5362761724658
+    e005 = 8.67152307844475
+    e006 = -50.9779364038992
+    e007 = 8.0282703616657
+    e008 = 24.87468592766548
+    e009 = 24.8746859276654
+    e010 = -33.9852909359328
+    e011 = -33.98529093593284
+    e012 = 29.43212530552288
+    e013 = 101.9558728077987
+    e014 = 51.3809303146604
+    e015 = 51.3809303146604
+    e016 = 46.5362761724656
+    e017 = -46.5362761724658
+    e018 = -88.2963759165687
+    e019 = 11.63406904311645
+    e020 = -69.8044142586987
+    e021 = -50.9779364038992
+    e022 = 6.42261628933256
+    e023 = 24.8746859276654
+    e024 = 24.87468592766548
+    e025 = 8.0282703616657
+    e026 = -33.9852909359328
+    e027 = -33.98529093593284
+    e028 = 29.43212530552288
+    out_grad = []
+    for (x, y, z), (gx0, gy0, gz0), gs in zip(coords, init_grad, sph_grads):
+        g_0, g_1, g_2, g_3, g_4, g_5, g_6, g_7, g_8, g_9, g_10 = gs
+        v06 = x * x * x * x
+        v07 = x * x * x
+        v08 = x * x
+        v15 = y * y * y * y
+        v16 = y * y * y
+        v17 = y * y
+        v24 = z * z * z * z
+        v25 = z * z * z
+        v26 = z * z
+        gx = gx0 + (
+            g_0 * (e000 * v06 + c009 * v24 + e001 * v08 * v26)
+            + g_1 * y * (e002 * v08 * z - c052 * v25)
+            + g_10 * (e003 * v07 * z + e004 * v25 * x)
+            + g_2 * (c001 * v08 * (c059 * v17 + c064 * v26) + e005 * v06 - c045 * v17 * v26 + c063 * v24)
+            + g_3 * (e006 * v08 * y * z - c049 * v16 * z + c057 * v25 * y)
+            + g_4 * (c000 * v24 + c001 * v08 * (c002 * v26 + c055 * v17) + e007 * v06 + c010 * v15 + c056 * v17 * v26)
+            + g_5 * (c048 * v16 * x + y * (e008 * v07 + e009 * v26 * x))
+            + g_6 * (c005 * v25 * x + z * (c004 * v07 + c046 * v17 * x))
+            + g_7 * (e010 * v16 * x - e011 * v07 * y)
+            + g_8 * (c008 * v25 * x + z * (c039 * v17 * x - c054 * v07))
+            + g_9 * y * (e012 * v07 + c038 * v26 * x)
+        )
+        gy = gy0 + (
+            g_1 * (c052 * v07 * z - c052 * v25 * x)
+            + g_2 * (-c039 * v26 * x * y + c053 * v07 * y)
+            + g_3 * (c058 * v07 * z + x * (e013 * v17 * z + c057 * v25))
+            + g_4 * (c047 * v07 * y + x * (e014 * v16 + c046 * v26 * y))
+            + g_5 * (c001 * v17 * (c060 * v08 + c060 * v26) + c011 * v06 + c012 * v24 + c014 * v08 * v26 - c060 * v15)
+            + g_6 * (c046 * v25 * y + z * (e015 * v16 + c046 * v08 * y))
+            + g_7 * (c001 * v17 * (c057 * v08 - c057 * v26) - c061 * v06 + c061 * v24)
+            + g_8 * (c021 * v25 * y + c039 * v08 * y * z)
+            + g_9 * (c027 * v06 + c027 * v24 + c044 * v08 * v26)
+        )
+        gz = gz0 + (
+            g_0 * (e016 * v25 * x + e017 * v07 * z)
+            + g_1 * y * (-e018 * v26 * x + c052 * v07)
+            + g_10 * (c009 * v06 + e019 * v24 + e020 * v08 * v26)
+            + g_2 * (c062 * v07 * z + x * (-c039 * v17 * z + c054 * v25))
+            + g_3 * (c058 * v07 * y + x * (e021 * v26 * y - c049 * v16))
+            + g_4 * (c005 * v07 * z + x * (c046 * v17 * z + e022 * v25))
+            + g_5 * (c048 * v16 * z + y * (e023 * v08 * z + e024 * v25))
+            + g_6 * (c001 * v26 * (c002 * v08 + c056 * v17) + c003 * v06 + e025 * v24 + c017 * v15 + c056 * v08 * v17)
+            + g_7 * (-e026 * v16 * z + e027 * v25 * y)
+            + g_8 * (c001 * v26 * (c018 * v17 + c037 * v08) + c036 * v24 + c045 * v08 * v17 - c063 * v06)
+            + g_9 * y * (e028 * v25 + c038 * v08 * z)
+        )
+        out_grad.extend((f32(gx), f32(gy), f32(gz)))
+    ins = {
+        "coord_ptr": data("fifth_order_sph_harmonics_bwd-coord", "fp32", [3, 3],
+                          [c for row in coords for c in row]),
+        "coord_grad_ptr": data("fifth_order_sph_harmonics_bwd-cgrad-in", "fp32", [3, 3],
+                               [c for row in init_grad for c in row]),
+        "sph_grad_ptr": data("fifth_order_sph_harmonics_bwd-sgrad", "fp32", [3, 11],
+                             [c for row in sph_grads for c in row]),
+    }
+    outs = {"coord_grad_ptr": data("fifth_order_sph_harmonics_bwd-cgrad-out", "fp32", [3, 3], out_grad)}
+    spec_doc("fifth_order_sph_harmonics_bwd", "FifthOrderSphHarmonics.backwardPastedKernel",
+             "fifth_order_bwd_repaired", [2], "binary64",
+             {"block_size": 2, "coord_numel": 9, "output_numel": 33, "col_offset": 0, "output_stride": 11},
+             ["coord_ptr", "coord_grad_ptr", "sph_grad_ptr",
+              ("upstream_row_stride", 11), ("upstream_col_stride", 1)],
+             [("normal", ins, outs)], outs, source_task="fifth_order_sph_harmonics")
+
+    # 26. geglu_tanh_triton_bwd (#900)
+    dc = [0.5, -1.0, 2.0, 0.25, -0.5]
+    a = [-1.5, -0.5, 0.0, 0.5, 1.5]
+    b = [2.0, -1.0, 3.0, 0.5, -2.0]
+    da_out, db_out = [], []
+    for dcv, av, bv in zip(dc, a, b):
+        s2p = 0.7978845608028654
+        ac = av * av * av
+        targ = s2p * (av + 0.044715 * ac)
+        tr = math.tanh(targ)
+        ga = 0.5 * av * (1.0 + tr)
+        db = dcv * ga
+        t1 = 0.5 * (1.0 + tr)
+        tsq = tr * tr
+        t2 = 0.5 * av * (1.0 - tsq) * (s2p * (1.0 + 3.0 * 0.044715 * av * av))
+        da = dcv * bv * (t1 + t2)
+        da_out.append(f32(da))
+        db_out.append(f32(db))
+    ins = {"dc": data("geglu_tanh_triton_bwd-dc", "fp32", [5], dc),
+           "a": data("geglu_tanh_triton_bwd-a-in", "fp32", [5], a),
+           "b": data("geglu_tanh_triton_bwd-b-in", "fp32", [5], b)}
+    outs = {"a": data("geglu_tanh_triton_bwd-a-out", "fp32", [5], da_out),
+            "b": data("geglu_tanh_triton_bwd-b-out", "fp32", [5], db_out)}
+    spec_doc("geglu_tanh_triton_bwd", "GegluTanhTriton.backwardKernel",
+             "_geglu_tanh_backward_kernel_repaired", [2], "binary64",
+             {"n_elements": 5, "BLOCK_SIZE": 4},
+             ["dc", "a", "b"],
+             [("normal", ins, outs)], outs, source_task="geglu_tanh_triton")
+
+    # 27. swiglu_triton_bwd (#900)
+    dc = [0.5, -1.0, 1.5, -0.5, 2.0, 0.25]
+    a = [-1.0, 0.0, 1.5, 0.5, -0.5, 2.0]
+    b = [1.5, -2.0, 0.5, 2.0, -1.0, 0.25]
+    da_out, db_out = [], []
+    for dcv, av, bv in zip(dc, a, b):
+        sig = sigmoid_b64(av)
+        silu = av * sig
+        db = dcv * silu
+        da = dcv * (silu * (1.0 - sig) + sig) * bv
+        da_out.append(f32(da))
+        db_out.append(f32(db))
+    ins = {"dc_ptr": data("swiglu_triton_bwd-dc", "fp32", [2, 3], dc),
+           "a_ptr": data("swiglu_triton_bwd-a-in", "fp32", [2, 3], a),
+           "b_ptr": data("swiglu_triton_bwd-b-in", "fp32", [2, 3], b)}
+    outs = {"a_ptr": data("swiglu_triton_bwd-a-out", "fp32", [2, 3], da_out),
+            "b_ptr": data("swiglu_triton_bwd-b-out", "fp32", [2, 3], db_out)}
+    spec_doc("swiglu_triton_bwd", "SwigluTriton.backwardKernel", "_swiglu_backward_kernel",
+             [2], "binary64", {"n_cols": 3, "BLOCK_SIZE": 4},
+             ["dc_ptr", "a_ptr", "b_ptr", ("stride", 3)],
+             [("normal", ins, outs)], outs, source_task="swiglu_triton")
+
+    # 28. triton_mul2_inplace (#900)
+    x = [-3.5, 0.0, 1.25, 4.0, -0.5]
+    out = [f32(f32(2.0) * f32(v)) for v in x]
+    ins = {"ptr": data("triton_mul2_inplace-in", "fp32", [5], x)}
+    outs = {"ptr": data("triton_mul2_inplace-out", "fp32", [5], out)}
+    spec_doc("triton_mul2_inplace", "TritonMul2.inplaceSourceKernel", "mul2_inplace_kernel",
+             [2], "source-rounded", {},
+             ["ptr", ("n_elements", 5), ("BLOCK_SIZE", 4)],
+             [("normal", ins, outs)], outs, source_task="triton_mul2")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true",
@@ -526,6 +732,7 @@ def main():
     args = parser.parse_args()
     build_source_rounded()
     build_binary64()
+    build_secondary_a1()
 
     if args.check:
         expected_files = set(ARTIFACTS.keys())

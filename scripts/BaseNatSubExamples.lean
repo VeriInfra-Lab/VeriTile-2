@@ -61,11 +61,25 @@ reflect_kernel signed
   let f ← run signed.mirror
   return (← f.getReg .int [] "x") ()) == some (-3 : Int)
 
-def castZero : ComputeKernel := VeriTile.Tests.CastReverseRange.explicitCast "out" 0
+-- The fork-owned public calls reject each unproved domain. Replay the audited
+-- upstream source separately to retain the historical observable counterexamples.
+/-- error: Type mismatch -/
+#guard_msgs (error, substring := true) in
+example : ComputeKernel := VeriTile.Tests.CastReverseRange.explicitCast "out" 0
+/-- error: Type mismatch -/
+#guard_msgs (error, substring := true) in
+example : ComputeKernel := PointerSubtractionTests.naturalArithmetic 2 5
+
+def rawCast (output : RegionName) (count : Nat) : ComputeKernel :=
+  with_triton_signature VeriTile.Tests.CastReverseRange.profile in triton {
+    for j in range(tl.cast(count - 1, tl.int64), tl.cast(-1, tl.int64), -1):
+        tl.store(output + j, 1.0)
+  }
+def castZero : ComputeKernel := rawCast "out" 0
 reflect_kernel castZero
 def plainZero : ComputeKernel := VeriTile.Tests.ReverseRange.chunks 0 2
 reflect_kernel plainZero
-def nativeDifference : ComputeKernel := PointerSubtractionTests.naturalArithmetic 2 5
+def nativeDifference : ComputeKernel := triton { x = $((2 : Nat)) - $((5 : Nat)) }
 reflect_kernel nativeDifference
 #guard scalarResult nativeDifference.mirror "x" == some 0
 -- An address-level observation also distinguishes the cast and uncast ranges.
