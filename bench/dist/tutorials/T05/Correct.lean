@@ -14,12 +14,12 @@ def WordOutput {n rows cols : Nat} (word : Fin n → Fin (n*rows) × Fin cols �
     (((addWords ((senders r).map (fun src => word src (finProdFinEquiv (r,u.1),u.2)))).toRat?).map
       (fun (v : Rat) => finiteCell (v : ℝ))) = some (s.cell (outputSlot r u.1 u.2))
 
-/-- Every complete execution of the source-interpreted rank-local stream/CAS pilot
-launch returns the decoded BF16 words of the source reduction. At least one
-complete execution exists. Inputs must decode, every source prefix must be
-representable, and each rank needs an active lane. `OrdinaryInvocation` selects
-the hand-transcribed scheduler using three named source assumptions. Equivalence
-of every full descriptor execution with its single tile step remains open. -/
+/-- The hand-transcribed scheduler computes real outputs. On every complete
+run, each output equals the decoded source-order BF16 fold when its inputs
+decode and every prefix sum is representable. At least one run completes.
+Each rank needs an active lane. `OrdinaryInvocation` selects the scheduler
+under three named assumptions. Refining each full descriptor execution to
+the scheduler's single tile step remains open. -/
 theorem ordered_launch {n lanes rows cols : Nat} {program : Launch Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
     (invocation : OrdinaryInvocation n lanes rows cols w program)
@@ -119,6 +119,17 @@ theorem completedRoleLog {n lanes rows cols : Nat} {w : CellWrites} {initial : D
   have h := (reachableShape run).log role.owner
   simpa only [done.1 role.owner,script,decode_owner,Option.map_some,AgentLog] using h
 
+/-- The same completed run witnesses the copy publication, every K11 lane's
+groups, and the K10 tile's stream wait on each rank. -/
+theorem witnessedAllRoles : ∃ cs f,
+    Run (launch Bool.true 2 128 1 1 putCellWrites)
+      ((launch Bool.true 2 128 1 1 putCellWrites).initial TwoRank128.initial) cs f ∧
+    Complete f ∧ WordOutput sourceWord f.mem ∧
+    ∀ role : Role 2 128 1 1,
+      filterA role.owner (f.history.map erase) = fullLog role.owner (role.groups Bool.true) := by
+  obtain ⟨_,_,cs,f,run,done,_,out,_,_⟩ := twoRank128Witness
+  exact ⟨cs,f,run,done,out,completedRoleLog run done⟩
+
 /-- All 256 K11 lanes in the concrete nonzero witness fire their full groups
 in the same completed run that yields the word-level result. `K11.laneEvents`
 independently identifies each lane's internal source cursor groups. -/
@@ -128,9 +139,11 @@ theorem witnessedWaits : ∃ cs f,
     Complete f ∧ WordOutput sourceWord f.mem ∧
     ∀ r : Fin 2, ∀ t : Fin 128, let lane : Role 2 128 1 1 := .lane r t
       filterA lane.owner (f.history.map erase) = fullLog lane.owner (lane.groups Bool.true) := by
-  obtain ⟨_,_,cs,f,run,done,_,out,_,_⟩ := twoRank128Witness
-  exact ⟨cs,f,run,done,out,fun r t => completedRoleLog run done (.lane r t)⟩
+  obtain ⟨cs,f,run,done,out,allRoles⟩ := witnessedAllRoles
+  exact ⟨cs,f,run,done,out,fun r t => allRoles (.lane r t)⟩
+
 #axiomsClean completedRoleLog
+#axiomsClean witnessedAllRoles
 #axiomsClean witnessedWaits
 
 end VeriTile.Bench.T05.BF16
