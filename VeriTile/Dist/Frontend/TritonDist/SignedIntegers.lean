@@ -29,11 +29,13 @@ private structure Facts where
   indices : List Name := []
   uncertain : List Name := []
   written : List Name := []
+  /-- `(x, c)` holds on the false side of `if x < c` while neither name is rewritten. -/
+  atLeast : List (Name × Name) := []
   deriving Inhabited
 
 /-- Only a representable integer scalar is implicitly converted to the dtype
 of the int32 tensor. A symbolic size has no checked range at this interface. -/
-private def checkedOffset (rhs : Operand) (facts : Facts) : TermElabM Operand := do
+private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Bool.false) : TermElabM Operand := do
   let constant ← match rhs with
     | `(tritonExpr| $n:num) => pure (some n.getNat)
     | `(tritonExpr| $id:ident) => do
@@ -52,7 +54,13 @@ private def checkedOffset (rhs : Operand) (facts : Facts) : TermElabM Operand :=
       | none => pure none
       | some t => getNatValue? (← whnf t)
     | _ => pure none
-  let some value := constant.filter (· < 2^31) |
+  let some value := constant.filter (· < 2^31) | do
+    -- Under `x ≥ c` with an int32 program index x, a symbolic constexpr c lies in [0, x], so x - c is exact.
+    if guarded then
+      if let `(tritonExpr| $id:ident) := rhs then
+        if (← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))).isSome then
+          let signed ← `(($id : Int))
+          return ← `(tritonExpr| $($signed:term))
     throwErrorAt rhs "TritonDist: program-index arithmetic requires a known nonnegative int32 offset"
 
   let n : TSyntax `num := ⟨Syntax.mkNumLit (toString value)⟩
@@ -86,7 +94,10 @@ private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax :
     if name.any facts.uncertain.contains then
       throwErrorAt lhs "TritonDist: signed program-index type is undetermined after arithmetic or rebinding"
     if knownIndex facts lhs && weakOffset rhs then
-      let offset ← checkedOffset rhs facts
+      let guarded := match nameOf? lhs, nameOf? rhs with
+        | some x, some c => facts.atLeast.contains (x, c)
+        | _, _ => Bool.false
+      let offset ← checkedOffset rhs facts guarded
       return (← `(tritonExpr| tl.cast(tl.cast($lhs:tritonExpr, tl.int32) - $offset:tritonExpr, tl.int32))).raw
     -- A compound RHS may already be a signed runtime expression (the pinned
     -- swizzle helper has pid - group_id * nblocks_per_group). Preserve base
@@ -130,20 +141,26 @@ private def writesHere (s : Syntax) : List Name := Id.run do
   let args := s.getArgs.toList
   let dest := args.takeWhile fun a => !["=", ":=", "+=", "-=", "*=", "/=", "%="].contains a.getAtomVal
   if dest.length < args.length then return dest.flatMap destinationNames
-  if ["for", "tl.for", "tl.static_range"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent then
+  -- A runtime scalar declaration binds the name to a register, not to a Lean constant.
+  if ["for", "tl.for", "tl.static_range", "tl.param"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent then
     return [s[1].getId.eraseMacroScopes]
   return []
 
 private def invalidate (facts : Facts) (names : List Name) : Facts :=
   { indices := facts.indices.filter (!names.contains ·)
     uncertain := (facts.indices.filter names.contains) ++ facts.uncertain
-    written := names ++ facts.written }
+    written := names ++ facts.written
+    atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c }
 
 /-- A checked += keeps the register signed in every iteration. Other writes,
 including loop induction variables and tuple destinations, require a fresh type. -/
 private partial def clobbers (s : Syntax) : List Name := Id.run do
   if let `(tritonStmt| $_:ident += $_:tritonExpr) := s then return []
   return writesHere s ++ s.getArgs.toList.flatMap clobbers
+
+/-- Every write, including the `+=` targets that `clobbers` keeps signed. -/
+private partial def allWrites (s : Syntax) : List Name :=
+  writesHere s ++ s.getArgs.toList.flatMap allWrites
 
 private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Facts) := do
   if s.getKind == choiceKind then
@@ -156,7 +173,8 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       | _ => Bool.false)
     let uncertain := !index && hasIndexOperand facts rhs
     let next : Facts := ⟨(if index then [name] else []) ++ facts.indices.erase name,
-      (if uncertain then [name] else []) ++ facts.uncertain.erase name, name :: facts.written⟩
+      (if uncertain then [name] else []) ++ facts.uncertain.erase name, name :: facts.written,
+      facts.atLeast.filter fun (x, c) => x != name && c != name⟩
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
     return (s.setArg 2 rewritten, next)
@@ -173,12 +191,24 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       return (changed.raw, facts)
   let mut args := s.getArgs
   let loop := ["for", "while", "tl.for", "tl.static_range", "tl.while"].contains s[0].getAtomVal.trimAscii.toString
-  let inner := if loop then invalidate facts (clobbers s) else facts
+  let inner := if !loop then facts else
+    let w := allWrites s
+    let i := invalidate facts (clobbers s)
+    { i with atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c }
+  -- Every suite after the first of `if x < c` (else and elif) runs only when x ≥ c.
+  let guard := if !["if", "tl.if"].contains s[0].getAtomVal.trimAscii.toString then none else
+    match (⟨s[1]⟩ : Operand) with
+    | `(tritonExpr| $x:tritonExpr < $c:tritonExpr) => match nameOf? x, nameOf? c with
+      | some x, some c => if facts.indices.contains x && !facts.written.contains c then some (x, c) else none
+      | _, _ => none
+    | _ => none
   let mut next := invalidate facts (writesHere s)
   for i in [:args.size] do
     let arg := args[i]!
     if i > 0 && args[i-1]!.getAtomVal == "{" && arg.isOfKind nullKind then
       let mut current := inner
+      if let some g := guard then
+        if i > 3 then current := { current with atLeast := g :: current.atLeast }
       let mut out := #[]
       for stmt in arg.getArgs do
         let (changed, after) ← lower current stmt
