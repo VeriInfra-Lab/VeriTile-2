@@ -22,6 +22,7 @@ import VeriTile.Dist.State
 import VeriTile.Dist.ThreadGuard
 import VeriTile.Dist.Spec.ReduceScatter
 import VeriTile.Dist.Spec.AllToAll
+import VeriTile.Dist.Spec.MoE
 import VeriTile.Dist.Segment
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Dist.Exec
