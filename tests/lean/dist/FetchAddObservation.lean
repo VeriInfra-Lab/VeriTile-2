@@ -570,4 +570,190 @@ theorem three_adds_release_sequence (w : CellWrites) (s : DistState)
 
 #axiomsClean three_adds_release_sequence
 
+/-! ## #55 D5 (list aq Q3 (a)): a fired acquire wait whose only edge is a release sequence
+
+`first` adds with release order, `second` adds with relaxed order, and `third`
+waits with acquire order until the counter is not zero (`wait … .ne 0`, the loop
+`while (ld_acquire(c) == 0)`). In the run `first`, `second`, `third` the wait
+fires on the value 2, written by `second`'s relaxed add. The wait reads from the
+release sequence headed by `first`'s add, so `SyncEdge.hb_of_readsFrom` orders
+that add before the wait. No other clause gives this edge: `CountingEdge` takes
+only `ge`, `eq` and `gt` waits, and the relaxed add has no `SyncEdge` to either
+neighbour. Before D5, `ReadsFrom` excluded the relaxed add in between. -/
+
+def releaseAdd : Emission := ⟨first, .bump ⟨.word counter, .add, 1, .atomic .sys .release⟩, .noValue⟩
+def relaxedAdd : Emission := ⟨second, .bump ⟨.word counter, .add, 1, .atomic .sys .relaxed⟩, .noValue⟩
+def waitNonzero : Emission := ⟨third, .wait (.word counter) .ne 0 (.atomic .sys .acquire), .noValue⟩
+
+def emitOf (a : Agent) : Emission :=
+  if a = first then releaseAdd else if a = second then relaxedAdd else waitNonzero
+
+def nextOne (a : Agent) : PC → Next PC
+  | .start => .emitGroup (emitOf a) [] (fun _ => .done)
+  | _ => .finish
+
+def launchW (w : CellWrites) : Launch PC :=
+  { launch3 w with program := fun a => ⟨fun _ => emptySegment a, fun pc _ => nextOne a pc⟩ }
+
+def openedW (s : Config PC) (a : Agent) : Config PC :=
+  { s with history := s.history ++ [segOcc a], pc := Function.update s.pc a ((nextOne a .start).cursor) }
+
+def firedW (s : Config PC) (a : Agent) (mem : DistState) : Config PC :=
+  { s with mem := mem, history := s.history ++ [.issued a (emitOf a)],
+           pc := Function.update s.pc a (some (.ready .done)) }
+
+theorem emitOf_counter (a : Agent) {k p m} (acc : (k, p, m) ∈ (emitOf a).event.accesses) : p = counter := by
+  unfold emitOf at acc
+  split_ifs at acc <;>
+    simp [releaseAdd, relaxedAdd, waitNonzero, Event.accesses, Bump.accesses] at acc <;> exact acc.2.1
+
+/-- One agent opens its segment. -/
+theorem openW (w : CellWrites) (s : Config PC) (a : Agent) (ready : s.pc a = some (.ready .start)) :
+    Run (launchW w) s [.agent a] (openedW s a) :=
+  .cons (.segment ready rfl rfl (by simp [launchW, launch3, launch, emptySegment]) rfl) (.nil _)
+
+/-- The agent fires its single event and finishes. -/
+theorem fireW (w : CellWrites) (s : Config PC) (a : Agent) (mem : DistState) (v : Option MemCell)
+    (clear : s.pending = []) (actor : (emitOf a).actor = a)
+    (free : ¬ InFlight (openedW s a).trace counter)
+    (fire : Fire (launchW w) (openedW s a).toMachine (emitOf a) mem s.pending v) :
+    Run (launchW w) (openedW s a) [.agent a, .agent a] (closed (firedW (openedW s a) a mem) a) := by
+  refine .cons (t := firedW (openedW s a) a mem)
+    (.fire (s := openedW s a) (a := a) (h := emitOf a) (t := []) (k := fun _ => .done)
+      (values := [v]) (by simp [openedW, nextOne, Next.cursor]) ?_ ?_) ?_
+  · intro x hx
+    simp only [List.mem_singleton] at hx
+    subst hx; rw [actor]; exact own a
+  · refine .cons (fun k p m acc => ?_) (fun k p m acc => ?_) ?_ fire (.nil _)
+    · rw [emitOf_counter a acc]; exact ⟨trivial, Or.inr rfl⟩
+    · rw [emitOf_counter a acc]; exact free
+    · simp [PendingFence, openedW, clear]
+  · exact .cons (.segment (pc := .done) (by simp [firedW]) rfl rfl
+      (by simp [launchW, launch3, launch, emptySegment]) rfl) (.nil _)
+
+theorem turnW (w : CellWrites) (s : Config PC) (a : Agent) (mem : DistState) (v : Option MemCell)
+    (ready : s.pc a = some (.ready .start)) (clear : s.pending = []) (actor : (emitOf a).actor = a)
+    (free : ¬ InFlight (openedW s a).trace counter)
+    (fire : Fire (launchW w) (openedW s a).toMachine (emitOf a) mem s.pending v) :
+    Run (launchW w) s [.agent a, .agent a, .agent a] (closed (firedW (openedW s a) a mem) a) :=
+  appendRuns (xs := [.agent a]) (openW w s a ready) (fireW w s a mem v clear actor free fire)
+
+/-- After `first` and `second`, with `third`'s segment open: the state in which the wait fires. -/
+abbrev beforeWait (w : CellWrites) (s : DistState) : Config PC :=
+  openedW (closed (firedW (openedW (closed (firedW (openedW ((launchW w).initial s) first)
+    first (w.put s counter (.of .nat 1))) first) second) second
+    (w.put (w.put s counter (.of .nat 1)) counter (.of .nat 2))) second) third
+
+abbrev endW (w : CellWrites) (s : DistState) : Config PC :=
+  closed (firedW (beforeWait w s) third (beforeWait w s).mem) third
+
+theorem first_ne_second : first ≠ second := by simp [first, second]
+theorem first_ne_third : first ≠ third := by simp [first, third]
+theorem second_ne_third : second ≠ third := by simp [second, third]
+
+theorem beforeWait_count (w : CellWrites) (s : DistState) :
+    (beforeWait w s).count? (launchW w).initialCount (.word counter) = some 2 := by
+  simp [Machine.count?, openedW, closed, firedW, w.read_same]
+
+/-- The fire of `third`'s wait: `Fire.wait`, whose comparison `2 ≠ 0` holds. -/
+theorem waitFires (w : CellWrites) (s : DistState) :
+    Fire (launchW w) (beforeWait w s).toMachine waitNonzero (beforeWait w s).mem
+      (beforeWait w s).pending (some (.of .nat 2)) :=
+  .wait third (.word counter) .ne 0 _ 2 (beforeWait_count w s) (by simp [Cmp.holds])
+
+theorem emitOf_ne_initiate (a : Agent) (t : Transfer) : (emitOf a).event ≠ .initiate t := by
+  unfold emitOf; split_ifs <;> simp [releaseAdd, relaxedAdd, waitNonzero]
+
+theorem runBeforeWait (w : CellWrites) (s : DistState) (zero : (s.cell counter).readAs .nat = some 0) :
+    Run (launchW w) ((launchW w).initial s)
+      ([.agent first, .agent first, .agent first] ++ [.agent second, .agent second, .agent second] ++
+        [.agent third]) (beforeWait w s) := by
+  have ready : ∀ a, a = first ∨ a = second ∨ a = third →
+      ((launchW w).initial s).pc a = some (.ready .start) := by
+    intro a h; simp [Launch.initial, launchW, launch3, launch, h]
+  refine appendRuns (appendRuns (turnW w _ first _ (some (.of .nat 0)) (ready _ (by simp)) rfl
+      (by simp [emitOf, releaseAdd]) ?_ ?_)
+    (turnW w _ second _ (some (.of .nat 1)) ?_ rfl (by simp [emitOf, relaxedAdd, first_ne_second.symm]) ?_ ?_))
+    (openW w _ third ?_)
+  · exact notInFlight _ _ (by
+      simp [Machine.trace, openedW, Launch.initial, segOcc, Occurrence.event?])
+  · rw [show emitOf first = releaseAdd by simp [emitOf]]
+    exact .bump first _ 0 (fun _ => by simpa [Machine.count?, openedW, Launch.initial] using zero)
+  · simp [closed, firedW, openedW, Function.update, first_ne_second.symm, ready second (by simp)]
+  · exact notInFlight _ _ (by
+      simp [Machine.trace, openedW, firedW, closed, Launch.initial, segOcc, Occurrence.event?, emitOf_ne_initiate])
+  · rw [show emitOf second = relaxedAdd by simp [emitOf, first_ne_second.symm]]
+    exact .bump second _ 1 (fun _ => by simp [Machine.count?, openedW, closed, firedW, w.read_same])
+  · simp [closed, firedW, openedW, Function.update, first_ne_third.symm, second_ne_third.symm,
+      ready third (by simp)]
+
+/-- #55 D5, reachable, with a fired acquire wait (list aq Q3 (a); the reviewer's
+condition that the wait fires). In the run `first`, `second`, `third`:
+- the wait at position 7 fires in `beforeWait` by `Fire.wait` on the count 2;
+- position 4 holds `second`'s relaxed add, a write of the counter between the head and the wait;
+- the wait reads from the release sequence headed by `first`'s add at position 1,
+  and the signed bridge `SyncEdge.hb_of_readsFrom` gives `HB` from 1 to 7;
+- the counting edge does not give it, and the relaxed add has no `SyncEdge`
+  from the head or to the wait. -/
+theorem relaxed_middle_wait_fires (w : CellWrites) (s : DistState)
+    (zero : (s.cell counter).readAs .nat = some 0) (p : Addr) :
+    let h := (endW w s).history
+    Run (launchW w) ((launchW w).initial s)
+      ([.agent first, .agent first, .agent first] ++ [.agent second, .agent second, .agent second] ++
+        [.agent third]) (beforeWait w s) ∧
+      Run (launchW w) (beforeWait w s) [.agent third, .agent third] (endW w s) ∧
+      Fire (launchW w) (beforeWait w s).toMachine waitNonzero (beforeWait w s).mem
+        (beforeWait w s).pending (some (.of .nat 2)) ∧
+      (beforeWait w s).count? (launchW w).initialCount (.word counter) = some 2 ∧
+      h[1]? = some (.issued first releaseAdd) ∧ h[4]? = some (.issued second relaxedAdd) ∧
+      h[7]? = some (.issued third waitNonzero) ∧
+      ReadsFrom h 1 7 (.word counter) ∧ HB (launchW w) h p 1 7 ∧
+      ¬ CountingEdge (launchW w) h p 1 7 ∧
+      ¬ SyncEdge (launchW w).reach p (first, releaseAdd.event) (second, relaxedAdd.event) ∧
+      ¬ SyncEdge (launchW w).reach p (second, relaxedAdd.event) (third, waitNonzero.event) := by
+  intro h
+  have hist : h = [segOcc first, .issued first releaseAdd, segOcc first,
+      segOcc second, .issued second relaxedAdd, segOcc second,
+      segOcc third, .issued third waitNonzero, segOcc third] := by
+    simp [h, closed, firedW, openedW, Launch.initial, emitOf, first_ne_second.symm,
+      first_ne_third.symm, second_ne_third.symm]
+  have rf : ReadsFrom h 1 7 (.word counter) := by
+    refine ⟨by decide, fun k x lo hi hx => ?_, by simp [Counter.IsBarrier]⟩
+    rw [hist] at hx
+    intro kind m acc wr
+    interval_cases k <;> simp at hx <;> subst hx
+    all_goals first
+      | (simp [Occurrence.access, relaxedAdd, Event.accesses, Bump.accesses, SignalOp.kind] at acc
+         obtain ⟨rfl, rfl⟩ := acc
+         exact ⟨rfl, _, _, rfl⟩)
+      | (cases kind <;> cases m <;> simp [segOcc, Occurrence.access] at acc)
+  refine ⟨runBeforeWait w s zero, ?_, waitFires w s, beforeWait_count w s, by rw [hist]; rfl,
+    by rw [hist]; rfl, by rw [hist]; rfl, rf, ?_, ?_, ?_, ?_⟩
+  · exact fireW w _ third _ _ rfl (by simp [emitOf, waitNonzero, first_ne_third.symm, second_ne_third.symm])
+      (by exact notInFlight _ _ (by
+      simp [Machine.trace, openedW, firedW, closed, Launch.initial, segOcc, Occurrence.event?, emitOf_ne_initiate])) (by
+        rw [show emitOf third = waitNonzero by simp [emitOf, first_ne_third.symm, second_ne_third.symm]]
+        exact waitFires w s)
+  · refine SyncEdge.hb_of_readsFrom (rel := (first, releaseAdd.event)) (acq := (third, waitNonzero.event))
+      (c := .word counter) (m := .atomic .sys .release) ?_ ?_ ?_ (by simp [releaseAdd, Event.releaseOf?]) rf
+    · exact ⟨.word counter, .atomic .sys .release, .atomic .sys .acquire,
+        by simp [releaseAdd, Event.releaseOf?], by simp [waitNonzero, Event.acquireOf?],
+        by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers]⟩
+    · rw [hist]; rfl
+    · rw [hist]; rfl
+  · rintro ⟨_, _, _, _, _, _, cmp, _, _, _, _, _, dst, counted, _⟩
+    rw [hist] at dst
+    simp [Occurrence.event?, waitNonzero] at dst
+    rcases counted with rfl | rfl | rfl <;> simp at dst
+  · rintro ⟨_, _, _, rel, acq, pairs⟩
+    simp [releaseAdd, relaxedAdd, Event.releaseOf?, Event.acquireOf?] at rel acq
+    obtain ⟨-, rfl⟩ := rel; obtain ⟨-, rfl⟩ := acq
+    simp [Mode.Pairs, MemOrder.acquires] at pairs
+  · rintro ⟨_, _, _, rel, acq, pairs⟩
+    simp [relaxedAdd, waitNonzero, Event.releaseOf?, Event.acquireOf?] at rel acq
+    obtain ⟨-, rfl⟩ := rel; obtain ⟨-, rfl⟩ := acq
+    simp [Mode.Pairs, MemOrder.releases] at pairs
+
+#axiomsClean relaxed_middle_wait_fires
+
 end VeriTile.Tests.FetchAddObservation

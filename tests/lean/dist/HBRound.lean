@@ -410,28 +410,33 @@ theorem shmem_outside_readsFrom (l : Launch P) (a b reader : Agent) (q p : Addr)
     obtain ⟨_, _, _, eq⟩ := bad
     cases eq
 
+/-- Two NVSHMEM signal adds by different producers are unordered: a shmem add
+releases but does not acquire. -/
+theorem shmem_adds_unordered (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (q p : Addr) (cmp : Cmp) :
+    ¬ HB l [shmemAdd a q, shmemAdd b q, shmemObserve reader q cmp] p 0 1 := by
+  apply adjacent
+  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count⟩
+  all_goals simp at hx hy; subst x; subst y
+  · obtain ⟨_, h1, h2⟩ := po
+    simp [shmemAdd, Occurrence.program?] at h1 h2
+    exact ab (h1.trans h2.symm)
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
+    simp [shmemAdd, Occurrence.event?] at dst
+  · obtain ⟨_, _, bad, _⟩ := del
+    simp [shmemAdd, Occurrence.event?] at bad
+  · obtain ⟨x, y, _, _, hx, hy, _, _, s⟩ := sync
+    simp [shmemAdd, Occurrence.event?] at hx hy
+    subst x; subst y
+    simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.acquires] at s
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
+    simp [shmemAdd, Occurrence.event?] at dst
+
 /-- So on a shmem counter the D4 narrowing still acts at the `HB` level: a `ne`,
 `le` or `lt` wait after two NVSHMEM signal adds gets no edge from the earlier one. -/
 theorem shmem_nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a ≠ reader)
     (q p : Addr) (cmp : Cmp) (notCounted : cmp ≠ .ge ∧ cmp ≠ .eq ∧ cmp ≠ .gt) :
     ¬ HB l [shmemAdd a q, shmemAdd b q, shmemObserve reader q cmp] p 0 2 := by
-  have no01 : ¬ HB l [shmemAdd a q, shmemAdd b q, shmemObserve reader q cmp] p 0 1 := by
-    apply adjacent
-    rintro ⟨x, y, hx, hy, _, po | round | del | sync | count⟩
-    all_goals simp at hx hy; subst x; subst y
-    · obtain ⟨_, h1, h2⟩ := po
-      simp [shmemAdd, Occurrence.program?] at h1 h2
-      exact ab (h1.trans h2.symm)
-    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
-      simp [shmemAdd, Occurrence.event?] at dst
-    · obtain ⟨_, _, bad, _⟩ := del
-      simp [shmemAdd, Occurrence.event?] at bad
-    · obtain ⟨x, y, _, _, hx, hy, _, _, s⟩ := sync
-      simp [shmemAdd, Occurrence.event?] at hx hy
-      subst x; subst y
-      simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.acquires] at s
-    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
-      simp [shmemAdd, Occurrence.event?] at dst
+  have no01 := shmem_adds_unordered l a b reader ab q p cmp
   intro hb
   cases hb with
   | tail prev last =>
@@ -461,6 +466,32 @@ theorem shmem_nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar
       obtain ⟨_, _, rfl, _⟩ := dst
       rcases counted with rfl | rfl | rfl
       exacts [notCounted.1 rfl, notCounted.2.1 rfl, notCounted.2.2 rfl]
+
+/-- #55 D4 at the `HB` level (list bc, owner's answer (b)). Hand-built: the
+repository has no reachable instance, and the Triton-distributed tutorials 01–08
+contain no `SIGNAL_ADD`. Two different PEs signal-add to one NVSHMEM word, and
+a reader waits for the count with `eq`. The release sequence of the first add
+ends at the second add (Q1 (b)), and the two adds are unordered, so neither a
+reads-from edge nor a chain through the second add orders the first add before
+the wait: the widened counting edge (D4 (ii), `eq`) is the edge that does. With
+a `ne`, `le` or `lt` wait there is none (`shmem_nonGe_no_hb`). -/
+theorem shmem_two_producers_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (q p : Addr)
+    (near : l.reach = .global) :
+    let h := [shmemAdd a q, shmemAdd b q, shmemObserve reader q .eq]
+    HB l h p 0 2 ∧ CountingEdge l h p 0 2 ∧ ¬ ReadsFrom h 0 2 (.word q) ∧ ¬ HB l h p 0 1 := by
+  intro h
+  have edge : CountingEdge l h p 0 2 := by
+    refine ⟨a, _, reader, .word q, 1, _, .eq, 2, _, by decide, rfl, rfl, rfl, Or.inr (Or.inl rfl),
+      by simp [Counter.IsBarrier], ?_, by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, near]⟩
+    intro k x lo hi hx
+    obtain rfl : k = 1 := by omega
+    simp [h] at hx; subst hx
+    simp [shmemAdd, Occurrence.onlyAddsTo, Event.onlyAddsTo]
+  refine ⟨edge.hb, edge, fun rf => ?_, shmem_adds_unordered l a b reader ab q p .eq⟩
+  have bad := rf.2.1 1 (shmemAdd b q) (by decide) (by decide) rfl .update (.shmem .release)
+    (by simp [shmemAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
+  obtain ⟨_, _, _, eq⟩ := bad
+  cases eq
 
 /-! ## D5 on a counter that is not a memory word -/
 
@@ -496,7 +527,9 @@ theorem delivered_add_continues (a b : Agent) :
 #axiomsClean onlyAdds_extends
 #axiomsClean counting_sub_readsFrom
 #axiomsClean shmem_outside_readsFrom
+#axiomsClean shmem_adds_unordered
 #axiomsClean shmem_nonGe_no_hb
+#axiomsClean shmem_two_producers_hb
 #axiomsClean delivered_set_ends
 #axiomsClean delivered_add_continues
 
