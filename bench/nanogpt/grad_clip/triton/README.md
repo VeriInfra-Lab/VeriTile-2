@@ -23,10 +23,14 @@ slot. The same kernel sums groups of slots at each subsequent pass.
 The scalar kernel writes the norm and coefficient before any scale CTA
 launches. Each reduce grid, the 1-CTA coefficient launch, and each scale grid
 are proved over the shared `Kernel.GridLaunchedOrdinary` surface (existence,
-every ordinary grid launch, and cell-for-cell agreement with `runGrid`), and
-the whole multi-launch protocol is proved over both `AlgorithmExecution`
-(`clipStages`) and `runClip`; the Python host loop in `grad_clip.py` is matched
-to that multi-launch schedule by hand. The proof covers all valid lanes, the
+every ordinary grid launch, and cell-for-cell agreement with `runGrid` for
+reduce/scale and `exec` for coefficient). Because `GridLaunchedOrdinary` runs
+every CTA from the launch state and does not track read footprints, the
+standalone per-grid theorems omit non-aliasing hypotheses and do not model
+aliased hardware runs; the composed multi-launch theorems (`clip_ordinary_*`
+over `AlgorithmExecution` of `clipStages`, and `clip_correct` over `runClip`)
+require injective `regions` (no aliasing). The Python host loop in
+`grad_clip.py` is matched to that multi-launch schedule by hand. The proof covers all valid lanes, the
 common precomputed coefficient, and the memory frame outside live inputs and
 the internal scratch and result buffers. The identity theorem includes the
 equality boundary at norm + 1e-6 = max_norm. The regression checks actual

@@ -207,7 +207,7 @@ example :
     ∀ final, VeriTile.Triton.AlgorithmExecution
       (clipStages clipRegions (fun _ => 3) 1 Nat.zero_lt_one 1) clipInit final →
         final.readMem "n" 0 = 13 ∧
-        final.readMem "g0" 2 = clipped clipVec 1 0 ⟨2, by decide⟩ ∧
+        final.readMem "g0" 2 = 12 * min 1 (1 / (13 + 1e-6)) ∧
         final.readMem "z" 0 = 77 := by
   have hInput : ∀ (t : Fin 1) (i : Fin 3),
       clipInit.readMem (clipRegions (.grad t)) i.val = clipVec t i := by
@@ -224,9 +224,15 @@ example :
     clip_ordinary_correct clipVec clipRegions clipRegions_injective 1 Nat.zero_lt_one 1 clipInit hInput
   refine ⟨hex, fun final hTrace => ?_⟩
   obtain ⟨hClip, hNormRead, hFrame⟩ := hall final hTrace
-  refine ⟨?_, hClip 0 ⟨2, by decide⟩, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · have hne : firstTileCount (fun _ : Fin 1 => 3) 1 (List.finRange 1) ≠ 0 := by decide
     simpa [clipRegions, hNorm] using hNormRead hne
+  · have h2 : final.readMem "g0" 2 = clipped clipVec 1 0 ⟨2, by decide⟩ := hClip 0 ⟨2, by decide⟩
+    rw [h2]
+    unfold clipped coefficient epsilon
+    rw [hNorm]
+    simp only [clipVec]
+    norm_num
   · have hF := hFrame "z" 0
       (fun k h => by
         have hlen := congrArg (fun r : VeriTile.Triton.RegionName => r.name.length) h
