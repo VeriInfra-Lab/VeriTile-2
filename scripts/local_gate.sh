@@ -246,6 +246,7 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
+             "lake build bench.dist.tutorials.T05.Correct"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "python3 bench/dist/tutorials/T06/check_sources.py")
