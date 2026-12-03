@@ -1,0 +1,156 @@
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79,94-276
+-- Licence: MIT
+-- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, omitting the statements the frontend rejects
+import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonExt.Range
+import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Meta.StatementAudit
+
+/-! Typed quotations of the pinned T04 kernels that the current frontend elaborates.
+`check_sources.py` derives each body from the pinned tutorial. The complete
+bodies of all four device kernels and their frontend diagnostics are in
+`SourceCases.lean.in`; REPORT.md lists the rejected forms by pinned line. -/
+namespace VeriTile.Bench.T04
+open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.Range VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+open scoped VeriTile.Dist.Frontend.TritonDist
+-- The folded launches keep MODE and ONLINE_QUANT_FP8 as ABI binders without reading them.
+set_option linter.unusedVariables false
+
+/-- K5, complete (T04:78–79). -/
+def ceil_div : StatementJitFunction := triton_function (a, b) constexpr_args [] {
+    return (a + b - 1) // b
+}
+
+/-- The helper that `with_local_jit_helpers` expands at K6's loop bound is this K5 body. -/
+theorem ceil_div_is_local_helper : ceil_div = VeriTile.Dist.Frontend.TritonExt.SourceHelpers.ceilDiv := rfl
+
+#axiomsClean ceil_div_is_local_helper
+
+def a2aSignature : CallSignature where
+  pointers := [("send_tensor", .bf16), ("data_src", .bf16), ("data_dst", .bf16), ("scale_src", .fp32),
+    ("scale_dst", .fp32), ("splits_src", .i32), ("splits_dst", .i32), ("signal", .i64),
+    ("send_splits_cumsum", .i32), ("recv_offset", .i32)]
+  scalars := [("rank", .integer), ("call_count", .integer), ("act_pos", .integer)]
+  constexpr := ["MODE", "ONLINE_QUANT_FP8", "FP8_GSIZE", "WORLD_SIZE", "HIDDEN", "MAX_M", "NUM_TOT_EXPERTS", "BM", "BN"]
+
+/-- K6 dispatch launch (`MODE=0`, `ONLINE_QUANT_FP8=False`), omitting T04:157 and
+T04:242: the split-count destination address and its put. -/
+def all_to_all_dispatch (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
+    send_splits_cumsum recv_offset : RegionName)
+    (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
+  with_local_jit_helpers in with_triton_signature a2aSignature in triton {
+    """
+        All-to-All kernel for the Dispatch and Combine phases.
+
+        - send_tensor: The tokens to be sent.
+        - data/scale/splits_src/dst: The source and destination symmetric buffers for communication.
+        - signal: signal buffer for communication.
+        - send_splits_cumsum: Cumulative sum of the token splits (expert-level) for the current rank.
+        - recv_offset: only used in combine mode, the base offset of the received tokens.
+        - call_count: as the unique ID used for signal operation.
+        - act_pos: The position of the active buffer (0 or 1) for double buffering.
+
+        - MODE: Determines whether the operation is Dispatch (0) or Combine (1).
+        - ONLINE_QUANT_FP8: A flag indicating whether FP8 quantization is used.
+        - FP8_GSIZE: The group size for FP8 quantization.
+        - WORLD_SIZE: number of EP ranks.
+        - HIDDEN: The hidden size for each token.
+        - MAX_M: The maximum number of tokens that can be processed per rank.
+        - EXPERTS_PER_RANK: The number of experts handled by each rank.
+        - NUM_TOT_EXPERTS: The total number of experts.
+        - BM, BN: Block size used to copy data to send buffer
+        """
+    pid = tl.program_id(0)
+    threadidx = tid(axis=0)
+    NUM_GROUPS: tl.constexpr = HIDDEN // FP8_GSIZE
+    EXPERTS_PER_RANK: tl.constexpr = NUM_TOT_EXPERTS // WORLD_SIZE
+    exp_st = pid * EXPERTS_PER_RANK
+    exp_ed = exp_st + EXPERTS_PER_RANK
+    m_st = tl.load(send_splits_cumsum + exp_st)
+    m_ed = tl.load(send_splits_cumsum + exp_ed)
+    num_rows_cur_block = m_ed - m_st
+    signal_ptr = signal + act_pos * WORLD_SIZE + rank
+    split_src_ptr = splits_src + (exp_st + pid)
+    off0 = exp_st + tl.arange(0, EXPERTS_PER_RANK)
+    off1 = exp_st + tl.arange(0, EXPERTS_PER_RANK) + 1
+    cumsum_sts = tl.load(send_splits_cumsum + off0)
+    cumsum_eds = tl.load(send_splits_cumsum + off1)
+    tl.store(split_src_ptr + tl.arange(0, EXPERTS_PER_RANK), cumsum_eds - cumsum_sts)
+    tl.store(split_src_ptr + EXPERTS_PER_RANK, m_st)
+    src_off = m_st
+    dst_off = rank * MAX_M
+    data_src_ptr = data_src + src_off * HIDDEN
+    data_dst_ptr = data_dst + act_pos * WORLD_SIZE * MAX_M * HIDDEN + dst_off * HIDDEN
+    scale_src_ptr = scale_src + src_off * NUM_GROUPS
+    scale_dst_ptr = scale_dst + act_pos * WORLD_SIZE * MAX_M * NUM_GROUPS + dst_off * NUM_GROUPS
+    off_m = tl.arange(0, BM)
+    off_n = tl.arange(0, BN)
+    send_tensor_ptrs = send_tensor + m_st * HIDDEN + off_m[:, None] * HIDDEN + off_n[None, :]
+    data_src_ptrs = data_src_ptr + off_m[:, None] * HIDDEN + off_n[None, :]
+    for i in tl.range(ceil_div(num_rows_cur_block, BM)):
+        data_mask = (off_m[:, None] < num_rows_cur_block - i * BM) & (off_n[None, :] < HIDDEN)
+        tl.store(data_src_ptrs, tl.load(send_tensor_ptrs, data_mask), data_mask)
+        send_tensor_ptrs += BM * HIDDEN
+        data_src_ptrs += BM * HIDDEN
+    libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
+    libshmem_device.fence()
+    if threadidx == 0:
+        libshmem_device.signal_op(signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid)
+        libshmem_device.signal_wait_until(signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count)
+}
+
+/-- K6 combine launch (`MODE=1`, `ONLINE_QUANT_FP8=False`), omitting the copy loop T04:223–229. -/
+def all_to_all_combine (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
+    send_splits_cumsum recv_offset : RegionName)
+    (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
+  with_local_jit_helpers in with_triton_signature a2aSignature in triton {
+    """
+        All-to-All kernel for the Dispatch and Combine phases.
+
+        - send_tensor: The tokens to be sent.
+        - data/scale/splits_src/dst: The source and destination symmetric buffers for communication.
+        - signal: signal buffer for communication.
+        - send_splits_cumsum: Cumulative sum of the token splits (expert-level) for the current rank.
+        - recv_offset: only used in combine mode, the base offset of the received tokens.
+        - call_count: as the unique ID used for signal operation.
+        - act_pos: The position of the active buffer (0 or 1) for double buffering.
+
+        - MODE: Determines whether the operation is Dispatch (0) or Combine (1).
+        - ONLINE_QUANT_FP8: A flag indicating whether FP8 quantization is used.
+        - FP8_GSIZE: The group size for FP8 quantization.
+        - WORLD_SIZE: number of EP ranks.
+        - HIDDEN: The hidden size for each token.
+        - MAX_M: The maximum number of tokens that can be processed per rank.
+        - EXPERTS_PER_RANK: The number of experts handled by each rank.
+        - NUM_TOT_EXPERTS: The total number of experts.
+        - BM, BN: Block size used to copy data to send buffer
+        """
+    pid = tl.program_id(0)
+    threadidx = tid(axis=0)
+    NUM_GROUPS: tl.constexpr = HIDDEN // FP8_GSIZE
+    EXPERTS_PER_RANK: tl.constexpr = NUM_TOT_EXPERTS // WORLD_SIZE
+    exp_st = pid * EXPERTS_PER_RANK
+    exp_ed = exp_st + EXPERTS_PER_RANK
+    m_st = tl.load(send_splits_cumsum + exp_st)
+    m_ed = tl.load(send_splits_cumsum + exp_ed)
+    num_rows_cur_block = m_ed - m_st
+    signal_ptr = signal + act_pos * WORLD_SIZE + rank
+    src_off = pid * MAX_M
+    dst_off = tl.load(recv_offset + pid)
+    data_src_ptr = data_src + act_pos * WORLD_SIZE * MAX_M * HIDDEN + src_off * HIDDEN
+    data_dst_ptr = data_dst + dst_off * HIDDEN
+    scale_src_ptr = scale_src + act_pos * WORLD_SIZE * MAX_M * NUM_GROUPS + src_off * NUM_GROUPS
+    scale_dst_ptr = scale_dst + dst_off * NUM_GROUPS
+    off_m = tl.arange(0, BM)
+    off_n = tl.arange(0, BN)
+    send_tensor_ptrs = send_tensor + m_st * HIDDEN + off_m[:, None] * HIDDEN + off_n[None, :]
+    data_src_ptrs = data_src_ptr + off_m[:, None] * HIDDEN + off_n[None, :]
+    libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
+    libshmem_device.fence()
+    if threadidx == 0:
+        libshmem_device.signal_op(signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid)
+        libshmem_device.signal_wait_until(signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count)
+}
+
+end VeriTile.Bench.T04

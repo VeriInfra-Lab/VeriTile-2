@@ -14,6 +14,29 @@ The launch sets `collectiveReady := true` as an explicit environment assumption.
 
 [Dispatch](../Dispatch.lean) takes the host grid and dispatch bound separately. Its `active_cta` theorem recovers the physical rank and PID for every in-grid active CTA and proves it issues the event obtained by executing the full quotation. At `n-1`, `repaired_implementsAll_completes` gives the same safety, completion and physical result for this dispatch. At the original bound `n`, [OriginalRace](../OriginalRace.lean) constructs a two-rank five-step run: PID 1 delivers its self-transfer to `payload[0]`. PID 0 then snapshots that cell for the outbound transfer. Their adjacent write/read occurrences lack an HB edge. At width one, on the same initial memory, the repaired bound excludes this race.
 
+## Signature scope
+
+The free parameters are the rank count `n`, chunk width, input rank tensor, initial distributed state and a `CellWrites` implementation satisfying its read, frame and commutation laws. `Inputs` constrains only the initial local payload slices. The state field `s.numRanks` is unconstrained, including when it differs from the launch’s `n`. The general statements admit zero ranks or zero width.
+
+The source instantiation fixes `size_per_elem = 2`, `signal_target = 1`, whole-CTA execution, identity transfer order, equality wait reading and the contiguous FP16 `byteRange` in [Source](Source.lean). The payload and ready allocations are symmetric. The environment supplies collective readiness. In the explicit dispatch, CTAs with `pid ≥ bound` are absent from the modeled roster.
+
+The following fixed choices determine which executions the signature covers.
+
+| Fixed choice | Effect on the witness |
+| --- | --- |
+| Global reach | Both ranks can address the peer's symmetric allocation. The result compares the actual destination cells. |
+| One PID coordinate per rank | `gridRank := fun _ => 1` matches the single coordinate in each CTA `⟨r, [p]⟩`. `SoundLaunch.pidLength` checks the shape. |
+| Zero abstract counters | `abstractInitial := fun _ => 0` starts the delivered counters at zero. Delivery must occur in the completing run. |
+| Empty barrier rosters | `roster := fun _ => none` supplies no collective barrier participants. Device work starts from the selected CTA jobs and uses put-with-signal. |
+| Grid and active set | The host supplies one CTA per PID below `n` on each rank. The launch selects only CTAs with `r < n` and `p < bound`. At the repaired two-rank bound each rank still sends to its peer. |
+| Blocking put | `nbi = false` reads the source at initiation. The five-step original race uses that source read. |
+| Signal operation | Delivery sets 1 with SHMEM release mode. The destination has one ready word per sender, so distinct senders use distinct flag addresses. |
+| PID and registers | `sourceState` returns `p` on each PID axis. The body reads axis zero. Starting with default registers, it installs only the five launch scalars; executing the quoted body computes the remaining registers. |
+| Buffer names | The quoted kernel binds `payload` and `ready` to separate symmetric regions. The registered source trace checks the transferred payload and signal addresses. |
+| Empty dimensions | At zero ranks or zero width the all-cell output quantification is vacuous. The two-by-two instances below require four distinct values and an observable change to memory. |
+
+[Example.inst](../Correct.lean) and [Example.instD](../OriginalRace.lean) instantiate the final source and dispatch judgments with two ranks, two cells each, four distinct values and the committed writer. The initial state fails the output predicate. `Example.twoRanks` witnesses a complete run from that state. The device kernel issues a put-with-signal and contains no signal wait. The proof assumes completed delivery before observation at the host barrier. Its stale-prefix counterexample is `Example.missingWait`. Completion is existential. Whether **every reachable prefix** can extend to a complete run is unproved. The original dispatch race is proved only for two ranks at width one.
+
 From the repository root:
 
 ```bash
