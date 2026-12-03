@@ -261,9 +261,12 @@ def elaborate(rows, jobs=1):
         with ThreadPoolExecutor(jobs) as pool:
             outputs = list(pool.map(run, range(len(programs))))
     statements, definitions, users, hashes = {}, {}, {}, {}
-    for checked in outputs:
+    for shard, checked in zip(shards, outputs):
         if checked.returncode:
-            raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
+            # A killed program leaves no output tail: name its statement and return code.
+            which = '' if jobs == 1 else f' for {shard[0][0]} (return code {checked.returncode})'
+            raise ValueError(f'fingerprint program{which} did not elaborate:\n' +
+                             checked.stdout[-2000:] + checked.stderr[-2000:])
     for line in (line for checked in outputs for line in checked.stdout.splitlines()):
         tag, name, text = line.split('\t', 2)
         if tag == 'S':
@@ -321,8 +324,10 @@ def main():
     parser.add_argument('--fill', action='store_true', help="record what is marked '-' or not recorded yet")
     parser.add_argument('--accept-definitions', action='store_true',
                         help='rewrite the definitions table to the current state')
-    parser.add_argument('--jobs', type=int, default=os.cpu_count(),
-                        help='Lean processes to run at once (default: one per CPU); 1 runs the single serial program')
+    # Beyond about 32 the longest statement bounds the wall time; more jobs only cost memory (#969).
+    parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 32),
+                        help='Lean processes to run at once (default: one per CPU, at most 32); '
+                        '1 runs the single serial program')
     args = parser.parse_args()
     lines, rows = read(args.tsv, STATEMENT_HEADER)
     definition_lines, definition_rows = read(args.definitions, DEFINITION_HEADER)

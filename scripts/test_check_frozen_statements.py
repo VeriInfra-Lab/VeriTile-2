@@ -98,6 +98,7 @@ class Shards(Tree):
     def setUp(self):
         super().setUp()
         self.programs = []
+        self.killed = None  # this statement's program prints its full output, then exits non-zero
         self.tsv.write_text('statement\tmodule\tsha256\tsigned\n' + ''.join(
             f'{name}\t{CLOSURE}\t{sha("old" if name.endswith("b") else name)}\ttest\n' for name in self.NAMES))
         self.definitions.write_text(f'definition\tsha256\n{DEFINITION}\t{sha("old")}\n'
@@ -117,7 +118,7 @@ class Shards(Tree):
                     out += f'M\t{name}\tVeriTile.Probe.only_c\nD\tVeriTile.Probe.only_c\tdef : c\n'
         if program.endswith('#frozenOutputHashes\n'):
             out += f'H\t{CLOSURE}\t{self.olean(CLOSURE)}\t1\n'
-        return subprocess.CompletedProcess(command, 0, out, '')
+        return subprocess.CompletedProcess(command, -9 if f'"{self.killed}"' in signed else 0, out, '')
 
     def report(self, jobs):
         self.programs.clear()
@@ -139,6 +140,15 @@ class Shards(Tree):
                 self.assertEqual(self.report(jobs), serial)
                 self.assertEqual(len(self.programs), 3)
                 self.assertEqual(sum(p.endswith('#frozenOutputHashes\n') for p in self.programs), 1)
+
+    def test_a_failing_program_other_than_the_first_fails(self):
+        self.killed = self.NAMES[-1]
+        for jobs in (1, 3):
+            with self.subTest(jobs=jobs):
+                report = self.report(jobs)
+                self.assertTrue(report.startswith('fingerprint program' +
+                                                  ('' if jobs == 1 else f' for {self.killed} (return code -9)') +
+                                                  ' did not elaborate:\n'), report)
 
 
 if __name__ == '__main__':
