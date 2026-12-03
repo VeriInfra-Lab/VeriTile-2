@@ -174,7 +174,49 @@ theorem ready_scatter_decode {n lanes rows cols : Nat} {w : CellWrites} {program
 /-- On any complete scheduler run, start the real default kernel for the CTA
 owning this coordinate with a sender-major BF16 snapshot constructed from
 the input and ambient memory. The source returns a physical BF16 output that decodes to the S7 value and agrees with the scheduler.
-The registered host interpretation and exact arithmetic domain are explicit. -/
+The pilot's event history and the separate source CTA agree on the output value.
+Extra source reads on partial rows are outside that event history. -/
+theorem valid_output_on_completion {n lanes rows cols} {program : Launch Nat}
+    {initialState : DistState} {w : CellWrites}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (invocation : OrdinaryInvocation n lanes rows cols w program)
+    (initial : Initial (fun q xy => (value q xy : ℝ)) initialState) (fits : n ≤ lanes)
+    (finite : ∀ q xy, (word q xy).toRat? = some (value q xy))
+    (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
+      ExactOrder ((senders r).map (fun q => value q (finProdFinEquiv (r,u.1),u.2))))
+    (r : Fin n) (u : Coordinate rows cols)
+    (ambient : RegionName → Nat → FP.Structural.Cell (Option Word)) :
+    let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
+    Completes program initialState ∧
+      (∀ cs prev, Run program (program.initial initialState) cs prev →
+        prev.pc (Stream.tile r (tileIndex u)) = some (.ready 1) →
+        ∀ q : Fin n, CopyDone prev q ∧
+          (((src.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16).bind FP.Value.toRat?).map
+            (fun v : Rat => ((v : ℝ) : WithBot ℝ)) =
+          (prev.mem.cell (scatterSlot r q u.1 u.2)).readAs .real) ∧
+      ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 n rows cols r.val) src = some f ∧
+        FP.Structural.exec (FPValue.partialAlgebra .bf16).lift
+          (ringAt "scatter" "output" rows cols r.val n 256 64) src.lift = some f.lift ∧
+        (sourceOutputValue f u).map (fun (v : Rat) => (v : ℝ)) =
+          some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) ∧
+        ∀ cs last, Run program (program.initial initialState) cs last → Complete last →
+          (sourceOutputValue f u).map (fun (v : Rat) => finiteCell (v : ℝ)) =
+            some (last.mem.cell (outputSlot r u.1 u.2)) := by
+  let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
+  have placed : ScatterWords word r src := fun q xy => placedWordState_read word r q xy _ _ ambient
+  obtain ⟨f,ran,struct,raw,numeric⟩ := valid_physical_tile_result r u src rfl rfl word value
+    placed (fun q => finite q _) (exactSums r u)
+  obtain ⟨verified,completes⟩ := ordered_launch word value invocation initial fits finite exactSums
+  refine ⟨completes,?_,f,ran,struct,numeric,?_⟩
+  · intro cs prev run ready q
+    rw [placed q u, Option.bind_some]
+    exact ready_scatter_decode word value invocation initial fits finite run r
+      ⟨tileIndex u,tileIndex_lt_grid u⟩ ready q u
+  · intro cs last run done_
+    simpa only [sourceOutputValue,raw,Option.bind_some] using verified.2 cs last run done_ r u
+
+set_option linter.unusedVariables false in
+/-- Compatibility with the aligned-shard call shape. -/
 theorem source_output_on_completion {n lanes rows cols} {program : Launch Nat}
     {initialState : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
@@ -200,22 +242,14 @@ theorem source_output_on_completion {n lanes rows cols} {program : Launch Nat}
           some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) ∧
         ∀ cs last, Run program (program.initial initialState) cs last → Complete last →
           (sourceOutputValue f u).map (fun (v : Rat) => finiteCell (v : ℝ)) =
-            some (last.mem.cell (outputSlot r u.1 u.2)) := by
-  let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
-  have placed : ScatterWords word r src := fun q xy => placedWordState_read word r q xy _ _ ambient
-  obtain ⟨f,ran,struct,raw,numeric⟩ := physical_tile_result r u aligned src rfl rfl word value
-    placed (fun q => finite q _) (exactSums r u)
-  obtain ⟨verified,completes⟩ := ordered_launch word value invocation initial fits finite exactSums
-  refine ⟨completes,?_,f,ran,struct,numeric,?_⟩
-  · intro cs prev run ready q
-    rw [placed q u, Option.bind_some]
-    exact ready_scatter_decode word value invocation initial fits finite run r
-      ⟨tileIndex u,tileIndex_lt_grid u⟩ ready q u
-  · intro cs last run done_
-    simpa only [sourceOutputValue,raw,Option.bind_some] using verified.2 cs last run done_ r u
+            some (last.mem.cell (outputSlot r u.1 u.2)) :=
+  valid_output_on_completion word value invocation initial fits finite exactSums r u ambient
+
 
 #axiomsClean ready_scatter_decode
 #print_trust_assumptions ready_scatter_decode
+#axiomsClean valid_output_on_completion
+#print_trust_assumptions valid_output_on_completion
 #axiomsClean source_output_on_completion
 #print_trust_assumptions source_output_on_completion
 

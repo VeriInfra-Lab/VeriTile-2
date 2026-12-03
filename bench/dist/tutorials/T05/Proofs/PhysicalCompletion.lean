@@ -82,6 +82,28 @@ theorem placedWordState_read {n rows cols : Nat}
 /-- Run the full, default 256×64 source CTA at the PID owning the chosen output.
 The returned state is also the one produced by structural execution. Its raw
 output word and its exact S7 readback describe the same physical address. -/
+theorem valid_physical_tile_result {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
+    (src : CompiledWordState)
+    (pid : src.pids 0 = tileIndex u) (grid : src.numPids 0 = tiles rows cols)
+    (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (placed : ScatterWords word r src)
+    (finite : ∀ q, (word q (finProdFinEquiv (r,u.1),u.2)).toRat? = some (value q (finProdFinEquiv (r,u.1),u.2)))
+    (exactSums : ExactOrder ((senders r).map (fun q => value q (finProdFinEquiv (r,u.1),u.2)))) :
+    ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 n rows cols r.val) src = some f ∧
+      FP.Structural.exec (FPValue.partialAlgebra .bf16).lift
+        (ringAt "scatter" "output" rows cols r.val n 256 64) src.lift = some f.lift ∧
+      (f.read "output" (u.1.val*cols+u.2.val)).read .bf16 =
+        some (addWords ((senders r).map (fun q => word q (finProdFinEquiv (r,u.1),u.2)))) ∧
+      (sourceOutputValue f u).map (fun (q : Rat) => (q : ℝ)) =
+        some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) := by
+  obtain ⟨f,ran,raw⟩ := valid_output_of_placement r u src pid grid word (fun q => placed q u)
+  refine ⟨f,ran,?_,raw,decoded_source_store word value r u f raw finite exactSums⟩
+  rw [← sourceExecution]
+  change (interp _ (quotedK10 n rows cols r.val) src).map _ = _
+  rw [ran]; rfl
+
+set_option linter.unusedVariables false in
+/-- Compatibility with the aligned-shard call shape. -/
 theorem physical_tile_result {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
     (aligned : 256 ∣ rows) (src : CompiledWordState)
     (pid : src.pids 0 = tileIndex u) (grid : src.numPids 0 = tiles rows cols)
@@ -95,14 +117,13 @@ theorem physical_tile_result {n rows cols : Nat} (r : Fin n) (u : Coordinate row
       (f.read "output" (u.1.val*cols+u.2.val)).read .bf16 =
         some (addWords ((senders r).map (fun q => word q (finProdFinEquiv (r,u.1),u.2)))) ∧
       (sourceOutputValue f u).map (fun (q : Rat) => (q : ℝ)) =
-        some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) := by
-  obtain ⟨f,ran,raw⟩ := source_output_of_placement r u aligned src pid grid word (fun q => placed q u)
-  refine ⟨f,ran,?_,raw,decoded_source_store word value r u f raw finite exactSums⟩
-  rw [← sourceExecution]
-  change (interp _ (quotedK10 n rows cols r.val) src).map _ = _
-  rw [ran]; rfl
+        some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) :=
+  valid_physical_tile_result r u src pid grid word value placed finite exactSums
+
 
 #axiomsClean placedWordState_read
+#axiomsClean valid_physical_tile_result
+#print_trust_assumptions valid_physical_tile_result
 #axiomsClean physical_tile_result
 #print_trust_assumptions physical_tile_result
 end VeriTile.Bench.T05.BF16
