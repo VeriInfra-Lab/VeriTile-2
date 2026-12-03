@@ -59,6 +59,7 @@ DERIVED_SOURCES = {
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
     'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'MoeCdiv.lean', 'P2PTransferViews.lean', 'MulticastWordView.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistSignedIntegers.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
     'bench/dist/moe': ('ControlKernels.lean',),
+    'bench/dist/moe/all_to_all_vdev_2d_offset_inter_node': ('all_to_all_vdev_2d_offset_inter_node.py', 'Kernels.lean'),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
     'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in'),

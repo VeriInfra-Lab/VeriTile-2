@@ -766,3 +766,7 @@ globs = ["tests.interp.FamilyA1"]
 [[lean_lib]]
 name = "NanoGPTGradClip"
 globs = ["bench.nanogpt.grad_clip.+"]
+
+[[lean_lib]]
+name = "MoEAllToAllInterNode"
+globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
