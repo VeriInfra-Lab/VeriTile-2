@@ -1,9 +1,20 @@
 import VeriTile.Dist.Assumptions
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 
-/-! UNSIGNED draft of rule (b′), `host_barrier_on_stream` (#721, T06:398).
-Its treatment is PENDING the owner's check of the NVSHMEM documentation
-(`documents/dist/PrimitiveSources.md` §5.9); no signed statement depends on it.
+/-! UNSIGNED lowering of rule (b′), `host_barrier_on_stream` (#721, T06:398),
+`documents/dist/PrimitiveSources.md` §5.9. The rule is supported by a
+documentation example (E-NV29) and the implementation (decision of 2026-12-03);
+no signed statement depends on this module.
+
+The rule's preconditions and where they appear here:
+(a) put and barrier on the same stream, put first: `Call.covered`, the barrier
+    stream's earlier submissions, extended by B3(b) joins into that stream;
+(b) every PE of the team executes the barrier: `team` holds one call per team
+    PE (`Call.TeamAdmitted` checks membership and distinct PEs; that every team
+    PE is present is the caller's obligation);
+(c) only the target PE sees the update: the waits run on `d`'s proxy, and
+    under `.ownRank` they pair only at `d`'s cells
+    (`Call.Admitted.pairs_only_own_rank`). No other PE gets a visibility claim.
 
 One dynamic call of `nvshmemx_barrier_on_stream(team, stream)` on PE `d` is
 lowered over the existing host history `StreamJoinOrder.HostStep` to a proxy
@@ -96,7 +107,9 @@ structure Call.Admitted (b : Call) (issued : Issued) : Prop where
   proxyFresh : ∀ x ∈ b.covered, ∀ e ∈ issued x, e.1 ≠ b.proxy
 
 /-- The team of one dynamic barrier, seen from PE `d`: `d` takes part, each PE
-appears once, and every member is admitted. -/
+appears once, and every member is admitted. Precondition (b), that every PE of
+the team executes the barrier, additionally needs `team` to contain a call for
+each team PE; the caller supplies that list. -/
 structure Call.TeamAdmitted (d : Call) (team : List Call) (issued : Issued) : Prop where
   member : d ∈ team
   distinct : (team.map (·.rank)).Nodup
@@ -122,6 +135,16 @@ theorem Call.TeamAdmitted.proxy_not_awaited {d : Call} {team : List Call} {issue
     have := adm.localIssuers x hx e hex
     rw [same, hp] at this
     exact rank this.symm
+
+/-- Precondition (c): an edge into `d`'s barrier agent under `.ownRank` orders
+only cells of `d`'s own rank, so no other PE gets a visibility claim. -/
+theorem Call.Admitted.pairs_only_own_rank {d : Call} {issued : Issued} (h : d.Admitted issued)
+    {p : Addr} {a : Agent} {m m' : MemOrder}
+    (pairs : Mode.Pairs .ownRank p a d.proxy (.shmem m) (.shmem m')) : p.space = .global d.rank := by
+  obtain ⟨pid, hp⟩ := h.proxyCta
+  obtain ⟨_, _, reach | own⟩ := pairs
+  · cases reach
+  · rw [own, hp]; rfl
 
 /-- The host barrier's rendezvous counter: M2's odd encoding of its key. -/
 def counter (round : TeamRound) : Counter := .rendezvous (2 * round.key + 1)

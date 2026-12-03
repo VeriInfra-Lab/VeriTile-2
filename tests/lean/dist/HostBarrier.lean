@@ -3,9 +3,10 @@ import VeriTile.Dist.HB
 import VeriTile.Meta.StatementAudit
 import tests.lean.dist.Tutorial06Put
 
-/-! Rule (b′) draft, PENDING the owner's documentation check (#721). The
-T06 positive instance hooks in once #955 and #983 merge; until then the
-positive and negative runs use the one-put K12 launch of `Tutorial06Put`. -/
+/-! Rule (b′), supported by a documentation example (E-NV29) and the
+implementation (decision of 2026-12-03, #721). The T06 positive instance hooks
+in once #955 and #983 merge; until then the positive and negative runs use the
+one-put K12 launch of `Tutorial06Put`. -/
 
 namespace VeriTile.Tests.HostBarrier
 open VeriTile.Dist
@@ -352,6 +353,12 @@ example (order : ∀ u ∈ (call 1 (host1 Bool.true) 2).joins, Assumption.same_r
     ∀ k ∈ minTeam Bool.true, ∀ a ∈ k.issuers minIssued, a ≠ proxy 3 :=
   (fixture_team_admitted order).proxy_not_awaited
 
+/-- Precondition (c): an `.ownRank` edge into proxy 3 orders only PE 3's cells. -/
+example (order : ∀ u ∈ (call 1 (host1 Bool.true) 2).joins, Assumption.same_rank_stream_join_order u)
+    {p : Addr} {a : Agent} {m m' : MemOrder}
+    (pairs : Mode.Pairs .ownRank p a (proxy 3) (.shmem m) (.shmem m')) : p.space = .global 3 :=
+  ((fixture_team_admitted order).admitted (call 3 host3 0) (by simp [minTeam])).pairs_only_own_rank pairs
+
 /-- A proxy that is a covered issuer is not admitted (`proxyFresh`). -/
 example : ¬ ({ call 1 (host1 Bool.true) 2 with proxy := writer } : Call).Admitted minIssued :=
   fun h => h.proxyFresh k12Act (by decide) (writer, 1) (by decide) rfl
@@ -379,5 +386,6 @@ example : ¬ (call 3 host3 0).TeamAdmitted [call 3 host3 0, call 3 host3 0] minI
   fun h => absurd h.distinct (by decide)
 
 #axiomsClean fixture_team_admitted
+#axiomsClean VeriTile.Dist.HostBarrier.Call.Admitted.pairs_only_own_rank
 
 end VeriTile.Tests.HostBarrier
