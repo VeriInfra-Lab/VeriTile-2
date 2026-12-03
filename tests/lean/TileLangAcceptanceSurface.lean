@@ -44,6 +44,8 @@ private def forms (field : String) : Bool := Id.run do
   -- These spellings have dedicated AST constructors or coupled transfer obligations.
   return match field with
     | "Kernel" => (direct [binding one]).accepted
+    -- #1022: only as a returned top-level prelude output, the form `direct` itself uses.
+    | "empty" => (direct [binding one]).accepted
     | "Tensor" => (direct [binding one] [.annotate `A (.list [one]) (.ident `T.float32)]).accepted
     | "ws" => (direct [.role one [binding one]]).accepted
     | "Layout" => (direct [binding (.layout (.list [one]) [`i] (.ident `i))]).accepted

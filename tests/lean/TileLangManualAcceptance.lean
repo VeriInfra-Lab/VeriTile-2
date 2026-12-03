@@ -6,7 +6,8 @@ namespace TileLangManualAcceptance
 private def one : Value := .integer 1
 private def binding (v : Value) : Statement := .assign (.variable `x) v
 private def launch (ss : List Statement) : Statement := .kernel [.pos one] [`b] ss
-private def empty (n : Name) : Statement := .assign (.variable n) (.call `T.empty [.pos (.list [one]), .pos (.ident `T.int32)])
+private def emptyCall : Value := .call `T.empty [.pos (.list [one]), .pos (.ident `T.int32)]
+private def empty (n : Name) : Statement := .assign (.variable n) emptyCall
 private def direct (body : List Statement) (name := `outer) : Program :=
   ⟨.tileLang, [], some [], .direct ⟨name, [], [empty `Z, launch body, .ret (.ident `Z)]⟩⟩
 private def factory (outer := `outer) (macros : List Procedure := [])
@@ -31,7 +32,11 @@ example : (factory `outer [] []).accepted = false := by with_unfolding_all rfl
 example : ({factory `outer with layouts := [{helper with name := `inner}]} : Program).accepted = false := by with_unfolding_all rfl
 example : (direct []).accepted = false := by with_unfolding_all rfl
 example : ({direct [binding one] with jit := none} : Program).accepted = false := by with_unfolding_all rfl
-example : ({direct [binding one] with jit := some [.outputs [0]]} : Program).accepted = true := by with_unfolding_all rfl
+-- #1022: `out_idx` only in the factory (lazy) form; see the block on direct-form outputs below.
+example : ({factory `outer with jit := some [.outputs [0]]} : Program).accepted = true := by with_unfolding_all rfl
+example : ({direct [binding one] with jit := some [.outputs [0]]} : Program).accepted = false := by with_unfolding_all rfl
+example : ({direct [binding one] with jit := some [.flag (.literal "tl.disable_warp_specialized") true]} : Program).accepted = true := by
+  with_unfolding_all rfl
 example : ({direct [binding one] with jit := some [.outputs []]} : Program).accepted = false := by with_unfolding_all rfl
 example : (direct [.update (.variable `x) .add one]).accepted = true := by with_unfolding_all rfl
 example : (direct [.update (.variable `x) .mod one]).accepted = false := by with_unfolding_all rfl
@@ -45,8 +50,9 @@ JIT function returns only tensors created by `T.empty`, as many as were created,
 or a tuple. Each line below matches a probe of the pinned frontend, noted at its end, except
 the duplicate of two outputs: `get_tir` accepts it and `tilelang/jit/abi.py` L28–29 rejects it
 on the TVM-FFI path, so admission rejects it deliberately. -/
-private def returning (pre : List Statement) (out : Value) (params : List Parameter := []) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`outer, params, pre ++ [launch [binding one], .ret out]⟩⟩
+private def returning (pre : List Statement) (out : Value) (params : List Parameter := [])
+    (device : List Statement := [binding one]) : Program :=
+  ⟨.tileLang, [], some [], .direct ⟨`outer, params, pre ++ [launch device, .ret out]⟩⟩
 private def z : Value := .ident `Z
 private def w : Value := .ident `W
 private def x : Parameter := .tensor `X (.list [one]) (.ident `T.int32)
@@ -62,5 +68,60 @@ example : (returning [empty `Z, empty `W] (.tuple [z, z])).accepted = false := b
 example : (returning [empty `Z] (.list [z])).accepted = false := by decide +kernel  -- rejected: a list
 example : (returning [empty `Z, .assign (.variable `Z) one] z).accepted = false := by decide +kernel  -- rejected: rebound
 example : (returning [] one).accepted = false := by decide +kernel  -- rejected: an integer
+
+/-! ## Direct-form outputs (#1022)
+
+Each line matches a probe of the pinned frontend (tile-ai/tilelang@35850c06, `get_tir`), noted
+at its end. `out_idx` on a direct (eager) kernel fails in `tilelang/jit/__init__.py` L418. A
+`T.empty` value becomes an output when it is bound (`builder.py` L745–756, `bind_immutable`),
+and `T.Arg` fails once a kernel, loop or `if` frame is open. Admission accepts `T.empty` only as
+the whole value of a top-level prelude statement `n = T.empty(…)`, and binds an output name
+nowhere else. Lines marked "narrowing" are forms the frontend accepts and admission rejects. -/
+private def cond : Value := .binary .eq one one
+private def kernelAs (binder : Name) : Program :=
+  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [empty `Z, .kernel [.pos one] [binder] [binding one], .ret z]⟩⟩
+
+-- Positive controls: an element write to the output, another name in a branch or the kernel.
+example : (returning [empty `Z] z (device := [.assign (.index `Z [.atIndex one]) one])).accepted = true := by
+  decide +kernel  -- accepted
+example : (returning [empty `Z, .branch cond [binding one] []] z).accepted = true := by decide +kernel  -- accepted
+example : (kernelAs `b).accepted = true := by decide +kernel  -- accepted
+-- `T.empty` that is not the whole value of a top-level prelude statement.
+example : (returning [empty `Z, .assign (.variable `M) (.call `T.max [.pos emptyCall, .pos one])] z).accepted = false := by
+  decide +kernel  -- rejected: OutTensor is not a PrimExpr
+example : (returning [.assign (.variable `Z) (.call `T.empty [.pos emptyCall, .pos (.ident `T.int32)])] z).accepted = false := by
+  decide +kernel  -- rejected: invalid shape
+example : (returning [empty `Z, .assign (.unpack [`P, `Q]) (.tuple [emptyCall, emptyCall])] z).accepted = false := by
+  decide +kernel  -- rejected: not all returned
+example : (returning [empty `Z, .assign (.variable `P) (.conditional emptyCall cond one)] z).accepted = false := by
+  decide +kernel  -- rejected: not all returned
+example : (returning [empty `Z] z [.optional `n emptyCall]).accepted = false := by
+  decide +kernel  -- rejected: an unhashable default
+example : (returning [empty `Z, .branch cond [empty `W] []] z).accepted = false := by
+  decide +kernel  -- rejected: not all returned
+example : (returning [empty `Z] z (device := [empty `W, binding one])).accepted = false := by
+  decide +kernel  -- rejected: T.Arg inside the kernel frame
+example : (returning [empty `Z] z (device := [.loop [`i] `range [.pos one] [empty `W]])).accepted = false := by
+  decide +kernel  -- rejected: T.Arg inside the kernel frame
+example : (returning [empty `Z, .assign (.variable `P) (.tuple [emptyCall, one])] z).accepted = false := by
+  decide +kernel  -- narrowing: the frontend discards the unbound tensor
+example : (returning [empty `Z, .branch (.binary .eq one (.integer 2)) [empty `W] []] z).accepted = false := by
+  decide +kernel  -- narrowing: the frontend skips a branch that is not taken
+-- An output name rebound in a static branch or the kernel.
+example : (returning [empty `Z, .branch cond [.assign (.variable `Z) one] []] z).accepted = false := by
+  decide +kernel  -- rejected: only T.empty can be returned
+example : (returning [empty `Z] z (device := [.assign (.variable `Z) one])).accepted = false := by
+  decide +kernel  -- rejected: only T.empty can be returned
+example : (returning [empty `Z] z (device := [.annotate `Z (.list [one]) (.ident `T.int32)])).accepted = false := by
+  decide +kernel  -- rejected: only T.empty can be returned
+example : (returning [empty `Z] z (device := [.update (.variable `Z) .add one])).accepted = false := by
+  decide +kernel  -- rejected: use slice assignment
+example : (returning [empty `Z] z (device := [.loop [`Z] `range [.pos one] [binding one]])).accepted = false := by
+  decide +kernel  -- rejected
+example : (kernelAs `Z).accepted = false := by decide +kernel  -- rejected: only T.empty can be returned
+example : (returning [empty `Z, .branch (.binary .eq one (.integer 2)) [.assign (.variable `Z) one] []] z).accepted = false := by
+  decide +kernel  -- narrowing: the frontend skips a branch that is not taken
+example : (returning [empty `Z, .assign (.variable `W) z] w).accepted = false := by
+  decide +kernel  -- narrowing: the frontend accepts the alias `W = Z; return W`
 
 end TileLangManualAcceptance
