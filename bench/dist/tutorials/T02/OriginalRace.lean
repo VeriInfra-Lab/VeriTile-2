@@ -76,7 +76,7 @@ private theorem prefixRace (l : Launch P) : DataRace l prefixHistory := by
         simp [Occurrence.event?,submit] at hb
         rcases hb with ⟨rfl,rfl⟩
         simp [Event.acquireOf?] at acq
-      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
+      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
         simp [prefixHistory,Occurrence.event?,submit] at dst
   refine ⟨3,4,_,_,payload 0 0,.store,.load,.plain,.plain,by decide,rfl,rfl,?_,?_,
     Or.inl rfl,by simp [Mode.AtomicFor],unordered⟩
