@@ -192,11 +192,12 @@ private def Pointer.dereference (p : Pointer) : Except String (SourceDType × Ce
     throw "pointer view: access dtype reinterprets the allocation unit"
   return (dtype, ← p.range width)
 
-private def Pointer.checkByteViewWordAligned (p : Pointer) (context : String) : Except String Unit := do
+private def Pointer.checkByteViewAligned (p : Pointer) (align : Nat) (context : String) :
+    Except String Unit := do
   unless p.pointee == some .i8 && p.allocation.unit == .i8 do
     throw (context ++ ": expected an int8 byte view over an int8 allocation")
-  unless p.byteOffset % 8 == 0 && (p.allocation.baseByte + p.byteOffset) % 8 == 0 do
-    throw (context ++ ": offset or base is not 8-byte aligned")
+  unless p.byteOffset % align == 0 && (p.allocation.baseByte + p.byteOffset) % align == 0 do
+    throw s!"{context}: offset or base is not {align}-byte aligned"
 
 private def indexValue : Operand → Except String Int
   | .index i => .ok i
@@ -244,7 +245,10 @@ private def remote (p : Pointer) (r : CellRange) (peer : Nat) : Except String Ce
 
 /-- Project a source fragment using its actual argument provenance, lane indices,
 and multicast team replica ranks (used by `multimem_st_b64`). A buffer's
-declared unit is checked on *every* access, including through aliases. -/
+declared unit is checked on *every* access, including through aliases.
+`remote_mc_ptr` checks only that its team operand evaluates to an integer; the
+replica list `team` is supplied externally by the caller and is not checked
+against a launch rank count. -/
 def projectMulticast (launch : Launch) (team : List Rank) (code : List Instruction) :
     Except String (List Access) := do
   let allocations := (launch.pointers.map (·.allocation)).eraseDups
@@ -326,7 +330,7 @@ def projectMulticast (launch : Launch) (team : List Rank) (code : List Instructi
       let p ← ptr ptrExpr
       if p.multicast then
         throw "load_v2_b64: expected a non-multicast local byte pointer"
-      p.checkByteViewWordAligned "load_v2_b64"
+      p.checkByteViewAligned 16 "load_v2_b64"
       let r16 ← p.range 16
       let word0 : CellRange := ⟨r16.first, 8⟩
       let word1 : CellRange := ⟨{ r16.first with offset := r16.first.offset + 8 }, 8⟩
@@ -339,7 +343,7 @@ def projectMulticast (launch : Launch) (team : List Rank) (code : List Instructi
       let p ← ptr ptrExpr
       unless p.multicast do
         throw "multimem_st_b64: expected a multicast pointer from remote_mc_ptr"
-      p.checkByteViewWordAligned "multimem_st_b64"
+      p.checkByteViewAligned 8 "multimem_st_b64"
       unless !team.isEmpty && team.eraseDups == team do
         throw "multimem_st_b64: requires a non-empty duplicate-free team"
       let localWord ← p.range 8

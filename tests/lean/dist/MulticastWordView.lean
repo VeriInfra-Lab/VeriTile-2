@@ -1,4 +1,4 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:76,81-83,102-105,113,125,130-132,176-178,217-224
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:76,81-83,102-105,113,125,130-132,176-178,217-224; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/allreduce.py:586-594
 -- Licence: MIT
 -- Changes: rewritten as a minimal example; compare the public pointer adapter with the pinned grid-barrier operands
 import VeriTile.Dist.Frontend.TritonExt.PointerCasts
@@ -211,7 +211,7 @@ theorem root22MultiReplicaInstance :
       intro r hr b heq
       have hoff := congrArg Addr.offset heq
       simp only [root22SentinelAddr, root22Reps0, root22Reps1, root22Team, List.map,
-        List.append_eq, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
+        List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
         or_false] at hr hoff
       rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;>
         (dsimp [byteAddr] at hoff; omega)
@@ -244,7 +244,15 @@ theorem root22MisalignedLoadRejected :
     (with_multicast_views root22Launch, root22Team in triton {
       ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
       val0, val1 = load_v2_b64(ptr + 4)
-    }) = .error "load_v2_b64: offset or base is not 8-byte aligned" := rfl
+    }) = .error "load_v2_b64: offset or base is not 16-byte aligned" := rfl
+
+/-- `load_v2_b64` (`ld.volatile.global.v2.b64`) requires full 16-byte vector
+alignment and therefore rejects an 8-byte-only aligned offset (`ptr + 8`, byte 40). -/
+theorem root22Misaligned8ByteLoadRejected :
+    (with_multicast_views root22Launch, root22Team in triton {
+      ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
+      val0, val1 = load_v2_b64(ptr + 8)
+    }) = .error "load_v2_b64: offset or base is not 16-byte aligned" := rfl
 
 /-- `multimem_st_b64` rejects a team with duplicate ranks. -/
 theorem root22DuplicateTeamRejected :
@@ -283,6 +291,7 @@ theorem root22OutOfRangeInt8Rejected :
 #axiomsClean root22NonMulticastPtrRejected
 #axiomsClean root22NonSymmetricRejected
 #axiomsClean root22MisalignedLoadRejected
+#axiomsClean root22Misaligned8ByteLoadRejected
 #axiomsClean root22DuplicateTeamRejected
 #axiomsClean root22OutOfRangeInt8Rejected
 
