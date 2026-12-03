@@ -579,7 +579,8 @@ fires on the value 2, written by `second`'s relaxed add. The wait reads from the
 release sequence headed by `first`'s add, so `SyncEdge.hb_of_readsFrom` orders
 that add before the wait. No other clause gives this edge: `CountingEdge` takes
 only `ge`, `eq` and `gt` waits, and the relaxed add has no `SyncEdge` to either
-neighbour. Before D5, `ReadsFrom` excluded the relaxed add in between. -/
+neighbour: it has both a release and an acquire projection, in relaxed order,
+and `Mode.Pairs` refuses relaxed order on both sides. Before D5, `ReadsFrom` excluded the relaxed add in between. -/
 
 def releaseAdd : Emission := ⟨first, .bump ⟨.word counter, .add, 1, .atomic .sys .release⟩, .noValue⟩
 def relaxedAdd : Emission := ⟨second, .bump ⟨.word counter, .add, 1, .atomic .sys .relaxed⟩, .noValue⟩
@@ -694,7 +695,8 @@ condition that the wait fires). In the run `first`, `second`, `third`:
 - the wait reads from the release sequence headed by `first`'s add at position 1,
   and the signed bridge `SyncEdge.hb_of_readsFrom` gives `HB` from 1 to 7;
 - the counting edge does not give it, and the relaxed add has no `SyncEdge`
-  from the head or to the wait. -/
+  from the head or to the wait: `Mode.Pairs` refuses its relaxed order, though
+  the add does have release and acquire projections. -/
 theorem relaxed_middle_wait_fires (w : CellWrites) (s : DistState)
     (zero : (s.cell counter).readAs .nat = some 0) (p : Addr) :
     let h := (endW w s).history

@@ -468,17 +468,24 @@ theorem shmem_nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar
       exacts [notCounted.1 rfl, notCounted.2.1 rfl, notCounted.2.2 rfl]
 
 /-- #55 D4 at the `HB` level (list bc, owner's answer (b)). Hand-built: the
-repository has no reachable instance, and the Triton-distributed tutorials 01–08
-contain no `SIGNAL_ADD`. Two different PEs signal-add to one NVSHMEM word, and
-a reader waits for the count with `eq`. The release sequence of the first add
-ends at the second add (Q1 (b)), and the two adds are unordered, so neither a
-reads-from edge nor a chain through the second add orders the first add before
-the wait: the widened counting edge (D4 (ii), `eq`) is the edge that does. With
-a `ne`, `le` or `lt` wait there is none (`shmem_nonGe_no_hb`). -/
-theorem shmem_two_producers_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (q p : Addr)
-    (near : l.reach = .global) :
+repository has no reachable instance. A search of the Triton-distributed
+tutorials 01–08 and their transitive imports found no `SIGNAL_ADD` call site;
+that is a search, not a theorem. Two different PEs signal-add to one NVSHMEM
+word, and a third agent waits for the count with `eq`. The release sequence of
+the first add ends at the second add (Q1 (b)), and the two adds are unordered.
+The last conjunct rules out every other clause of `DirectHB` from the first add
+to the wait (program order needs `a ≠ reader`), so with `¬ HB 0 1` the widened
+counting edge (D4 (ii), `eq`) is the only route to `HB 0 2`. With a `ne`, `le`
+or `lt` wait there is none (`shmem_nonGe_no_hb`). -/
+theorem shmem_two_producers_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a ≠ reader)
+    (q p : Addr) (near : l.reach = .global) :
     let h := [shmemAdd a q, shmemAdd b q, shmemObserve reader q .eq]
-    HB l h p 0 2 ∧ CountingEdge l h p 0 2 ∧ ¬ ReadsFrom h 0 2 (.word q) ∧ ¬ HB l h p 0 1 := by
+    HB l h p 0 2 ∧ CountingEdge l h p 0 2 ∧ ¬ ReadsFrom h 0 2 (.word q) ∧ ¬ HB l h p 0 1 ∧
+      ∀ x y, h[0]? = some x → h[2]? = some y →
+        ¬ ((∃ a', x.program? = some a' ∧ y.program? = some a') ∨ RoundEdge l h p 0 2 ∨
+          (∃ a' t, x.event? = some (a', .initiate t) ∧ y = .delivered a' t 0) ∨
+          (∃ a' b' c m, x.event? = some a' ∧ y.event? = some b' ∧ a'.2.releaseOf? = some (c, m) ∧
+            ReadsFrom h 0 2 c ∧ SyncEdge l.reach p a' b')) := by
   intro h
   have edge : CountingEdge l h p 0 2 := by
     refine ⟨a, _, reader, .word q, 1, _, .eq, 2, _, by decide, rfl, rfl, rfl, Or.inr (Or.inl rfl),
@@ -487,11 +494,27 @@ theorem shmem_two_producers_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b
     obtain rfl : k = 1 := by omega
     simp [h] at hx; subst hx
     simp [shmemAdd, Occurrence.onlyAddsTo, Event.onlyAddsTo]
-  refine ⟨edge.hb, edge, fun rf => ?_, shmem_adds_unordered l a b reader ab q p .eq⟩
-  have bad := rf.2.1 1 (shmemAdd b q) (by decide) (by decide) rfl .update (.shmem .release)
-    (by simp [shmemAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
-  obtain ⟨_, _, _, eq⟩ := bad
-  cases eq
+  have notRF : ¬ ReadsFrom h 0 2 (.word q) := by
+    intro rf
+    have bad := rf.2.1 1 (shmemAdd b q) (by decide) (by decide) rfl .update (.shmem .release)
+      (by simp [shmemAdd, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
+    obtain ⟨_, _, _, eq⟩ := bad
+    cases eq
+  refine ⟨edge.hb, edge, notRF, shmem_adds_unordered l a b reader ab q p .eq, ?_⟩
+  intro x y hx hy
+  simp [h] at hx hy; subst x; subst y
+  rintro (po | round | del | sync)
+  · obtain ⟨_, h1, h2⟩ := po
+    simp [shmemAdd, shmemObserve, Occurrence.program?] at h1 h2
+    exact ar (h1.trans h2.symm)
+  · obtain ⟨c,_,_,_,_,_,_,kind,_,_,_,_,_,_,_,src,_⟩ := round
+    cases c <;> simp_all [h, shmemAdd, Occurrence.event?]
+  · obtain ⟨_, _, bad, _⟩ := del
+    simp [shmemAdd, Occurrence.event?] at bad
+  · obtain ⟨_, _, c, _, ha, _, rel, rf, _⟩ := sync
+    simp [shmemAdd, Occurrence.event?] at ha; subst ha
+    simp [Event.releaseOf?] at rel; obtain ⟨rfl, -⟩ := rel
+    exact notRF rf
 
 /-! ## D5 on a counter that is not a memory word -/
 
