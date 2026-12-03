@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fifth_order_sph_harmonics_bwd",
+    "lean": "VeriTile.Bench.Repairs.FifthOrderSphHarmonics.backwardPastedKernel",
+    "source": "bench/tritonbench_g/fifth_order_sph_harmonics/fifth_order_sph_harmonics.py::fifth_order_bwd_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "block_size": 2,
+    "coord_numel": 9,
+    "output_numel": 33,
+    "col_offset": 0,
+    "output_stride": 11
+  },
+  "arguments": [
+    {
+      "parameter": "coord_ptr",
+      "buffer": "coord_ptr"
+    },
+    {
+      "parameter": "coord_grad_ptr",
+      "buffer": "coord_grad_ptr"
+    },
+    {
+      "parameter": "sph_grad_ptr",
+      "buffer": "sph_grad_ptr"
+    },
+    {
+      "parameter": "upstream_row_stride",
+      "value": 11
+    },
+    {
+      "parameter": "upstream_col_stride",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "coord_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/fifth_order_sph_harmonics_bwd-coord.tensor"
+        },
+        "coord_grad_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/fifth_order_sph_harmonics_bwd-cgrad-in.tensor"
+        },
+        "sph_grad_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            11
+          ],
+          "file": "tests/interp/fixtures/family_a1/fifth_order_sph_harmonics_bwd-sgrad.tensor"
+        }
+      },
+      "expected": {
+        "coord_grad_ptr": "tests/interp/fixtures/family_a1/fifth_order_sph_harmonics_bwd-cgrad-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "coord_grad_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        3
+      ]
+    }
+  ]
+}

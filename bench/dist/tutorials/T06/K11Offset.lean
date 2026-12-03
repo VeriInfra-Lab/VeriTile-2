@@ -46,6 +46,8 @@ def groups (receive : Bool) (r t : Fin 2) : List Group :=
 private def args (r : Fin 2) : LaunchArgs := {
     agent := .cta (cta r)
     numRanks := 4
+    -- CO:147 declares *i32, and CO:241 allocates this flag with torch.int32.
+    signalRegion := fun addr => if addr.region = "flag" then some .int32 else none
     symmetric := fun _ => Bool.true
     order := fun _ _ => Equiv.refl _
     wholeCta := Bool.true
@@ -72,6 +74,19 @@ theorem physicalRoster (r : Fin 2) :
 
 private noncomputable def physical (r : Fin 2) (t : Nat) (fuel : Nat) : Option (List Group) :=
   cuts (physicalArgs r t) (body r (rank r) "flag").start default fuel
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 1600000 in
+/-- The pinned flag is a signed int32 on PE3, slot 0. Its ordinary payload
+neighbour has no signal declaration. Passing that neighbour to the native
+K11 at the active PE2 thread is rejected by the public cursor entry. -/
+theorem flag_allocation :
+    (args 0).signalRegion (word 1 0) = some .int32 ∧
+    (args 0).signalRegion ⟨.global 3,"payload",0⟩ = none ∧
+    ((body 0 (rank 0) "payload").start.prepare (physicalArgs 0 1) default).isNone = Bool.true := by
+  exact ⟨rfl,rfl,by rfl'⟩
+
+#axiomsClean flag_allocation
 
 private def phase128 (r : Fin 2) (t : Nat) : List Group :=
   let a := Agent.thread (cta r) 0 t
@@ -217,8 +232,9 @@ theorem deleted_acquire_changes_flag (w : CellWrites) (s : DistState)
       Complete f ∧ (f.mem.cell (word 1 0)).readAs .nat = some (if keep then 0 else 1) :=
   fun keep => done_runs keep w s zero
 
-/-- The symmetric allocation in CO:241–242 is concretely zero, including the
-selected PE on node one. Both variants start at this one state. -/
+/-- The projected S4 flag count starts at zero on the selected PE of node one.
+CO:241–242 allocates signed int32 storage and fills it with zero. Both
+residual runs start at this same natural-count fixture. -/
 def initial : DistState := { (DistState.single default) with numRanks := 4, cell := fun _ => .of .nat 0 }
 
 theorem four_pe_word_client :
