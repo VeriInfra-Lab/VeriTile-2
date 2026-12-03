@@ -14,7 +14,7 @@ Each rank sorts its `M·topk` token copies by expert. K6 (`all_to_all_kernel`) r
 | K8 `_quant_kernel` | 335–371 | — | T04:344, `tl.constexpr(1 / 448.)` as a call. |
 | K9 `_dequant_kernel` | 374–407 | — | T04:387, `tl.cast` to `tl.pointer_type(tl.float8e4nv)`. |
 
-The frontend reports only its first error per definition. Isolated probes found these further forms, which the gate does not check: the FP8 pointer cast (T04:350), three-argument `tl.static_range` (T04:200, 354, 392) and a positional `other` in `tl.load` (T04:358, 397, 399). The frontend was not changed.
+The frontend reports only its first error per definition. Isolated probes found these further forms, which the gate does not check: the FP8 pointer cast (T04:350), three-argument `tl.static_range` (T04:200, 354, 392) and a positional `other` in `tl.load` (T04:358, 397, 399). The frontend was not changed; these forms are tracked in [#993](https://github.com/VeriInfra-Lab/VeriTile-2/issues/993).
 
 **Folding.** In each folded launch, the `if` statements and conditional expressions whose tests are closed under the launch's `MODE` and `ONLINE_QUANT_FP8` are resolved, as Triton resolves constexpr branches at compile time. Nothing else changes. Both launches in the script use `ONLINE_QUANT_FP8=False` unless `--online_quant_fp8` is passed (T04:449, 539–540). The dispatch omission removes the destination address of the split header and its put. The variable-length metadata transfer is therefore **not** in the elaborated dispatch body; the source side of it (T04:156, 160–166) is.
 
