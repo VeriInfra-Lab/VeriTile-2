@@ -72,6 +72,9 @@ private partial def check (e : Expr) (evidence : IO.Ref (Array Expr)) : TermElab
     throwError "checked_base_triton: cannot inspect an open kernel or operand"
   unless (← getConstInfo head).isCtor do
     throwError "checked_base_triton: cannot inspect the kernel constructor {head}"
+  -- `evalOp` maps a negative value to 0 here (`Int.toNat`, natural pointer subtraction).
+  if head == ``Op.castIntToNat || head == ``Op.ptrSub then
+    throwError "checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence"
   unless ← checkSub node evidence do
     for arg in node.getAppArgs do check arg evidence
 

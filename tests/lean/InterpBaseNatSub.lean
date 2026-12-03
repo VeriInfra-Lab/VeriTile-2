@@ -77,6 +77,46 @@ example (blockSize : Nat) : ComputeKernel :=
     cols = blockSize - 2 - tl.arange(0, blockSize)
   }
 
+private def loadSignature : CallSignature where
+  pointers := [("x",.fp32)]
+  constexpr := ["blockSize"]
+
+-- #953: `x + blockSize - 3` is a signed offset that `castIntToNat` clamps to 0 at `blockSize = 2`.
+-- Natural-offset evidence does not make the signed spelling exact.
+/-- error: checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence -/
+#guard_msgs in
+example (x : RegionName) (blockSize : Nat) (_h : 3 ≤ blockSize) : ComputeKernel :=
+  checked_base_triton with_triton_signature loadSignature in triton {
+    v = tl.load(x + blockSize - 3)
+  }
+
+-- The natural spelling of the same address goes through the per-site ordering evidence.
+def naturalOffset (x : RegionName) (blockSize : Nat) (h : 3 ≤ blockSize) : ComputeKernel :=
+  checked_base_triton with_triton_signature loadSignature in triton {
+    v = tl.load(x + (blockSize - 3))
+  }
+/-- error: Type mismatch -/
+#guard_msgs (error, substring := true) in
+example : ComputeKernel := naturalOffset "x" 2
+
+-- A signed loop counter used as an address is refused even when the bounds carry their evidence.
+/-- error: checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence -/
+#guard_msgs in
+example (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
+  checked_base_triton with_triton_signature CastReverseRange.profile in triton {
+    for j in range(tl.cast(count - 1, tl.int64), tl.cast(-1, tl.int64), -1):
+        tl.store(output + j, 1.0)
+  }
+
+-- Natural pointer subtraction clamps the same way.
+/-- error: checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence -/
+#guard_msgs in
+example (x : RegionName) : ComputeKernel :=
+  checked_base_triton with_triton_signature { pointers := [("x",.fp32)] : CallSignature } in triton {
+    p = x + tl.arange(0, 4)
+    v = tl.load(p - 2)
+  }
+
 #print axioms Interp.CheckedQuotation.reversedIndices_exact
 #print axioms Interp.CheckedQuotation.scalarSub_exact
 end VeriTile.Tests.CheckedBase
