@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import fp_assumptions, lake_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -20,13 +22,11 @@ class FPStructuralTests(unittest.TestCase):
             raise AssertionError(result.stdout + result.stderr)
 
     def test_numerical_laws_and_failures_are_not_structural_certificates(self):
-        result = subprocess.run(
-            ["lake", "env", "lean", "tests/lean/FPStructural.lean"], cwd=ROOT,
-            text=True, capture_output=True, timeout=180)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lake_output("tests.lean.FPStructural")
 
     def test_silu_proof_has_no_numerical_assumptions(self):
-        source = (ROOT / "bench/examples/FusedSiLU/FPEquiv.lean").read_text() + '''
+        source = '''
+import bench.examples.FusedSiLU.FPEquiv
 open Lean Elab Command in
 run_cmd do
   if (← getEnv).contains `VeriTile.Bench.Examples.FusedSiLUCorrect.fused_silu_correct then
@@ -34,7 +34,9 @@ run_cmd do
 '''
         result = self.lean(source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, "FP assumptions used by silu_equiv:\n  none\n")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(fp_assumptions("bench.examples.FusedSiLU.FPEquiv", "silu_equiv"),
+                         "FP assumptions used by silu_equiv:\n  none\n")
 
     def lean(self, source):
         with tempfile.TemporaryDirectory() as tmp:
@@ -63,7 +65,8 @@ example (B : Nat) :
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_swiglu_proof_has_no_numerical_assumptions(self):
-        source = (ROOT / "bench/examples/FusedSwiglu/FPEquiv.lean").read_text() + '''
+        source = '''
+import bench.examples.FusedSwiglu.FPEquiv
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
@@ -73,7 +76,9 @@ run_cmd do
 '''
         result = self.lean(source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, "FP assumptions used by swiglu_equiv:\n  none\n")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(fp_assumptions("bench.examples.FusedSwiglu.FPEquiv", "swiglu_equiv"),
+                         "FP assumptions used by swiglu_equiv:\n  none\n")
 
     def test_swiglu_preserves_original_kernels_casts_masks_and_symbolic_shape(self):
         result = self.lean('''
@@ -95,7 +100,8 @@ example (n B : Nat) :
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_rowmax_proof_is_independent_and_has_no_numerical_assumptions(self):
-        source = (ROOT / "bench/examples/RowWiseMax/FPEquiv.lean").read_text() + '''
+        source = '''
+import bench.examples.RowWiseMax.FPEquiv
 open Lean Elab Command in
 run_cmd do
   if (← getEnv).contains `VeriTile.Bench.Examples.RowWiseMax.rowWiseMax_correctness then
@@ -103,7 +109,9 @@ run_cmd do
 '''
         result = self.lean(source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, "FP assumptions used by rowwise_max_equiv:\n  none\n")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(fp_assumptions("bench.examples.RowWiseMax.FPEquiv", "rowwise_max_equiv"),
+                         "FP assumptions used by rowwise_max_equiv:\n  none\n")
 
     def test_rowmax_preserves_original_source_and_symbolic_nonempty_rows(self):
         result = self.lean('''

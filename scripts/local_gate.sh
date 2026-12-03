@@ -70,6 +70,7 @@ if [ "$lean" = 1 ]; then
   commands+=("python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/test_fork_targets.py"
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              # Fork-owned regression modules that no target gate builds.
              "bash tests/interp/run_regression.sh"
              "bash tests/interp/run_family_a1.sh"
@@ -108,7 +109,6 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpBridgeCensus"
              "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
-             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -324,11 +324,13 @@ stop() {
 trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
 # A concurrent run starts after the command before it and ends before the command after it:
-# the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
-# lies between). test_fork_targets.py writes probe modules into the checkout, so it never
-# overlaps a replay.
+# the four replays, then check_frozen_statements.py with test_fork_targets.py and the FP suite
+# (VeriTileStaging lies between). test_fork_targets.py writes probe modules into the checkout, so
+# it never overlaps a replay. The FP suite's Lake builds rebuild none of the frozen statements' modules
+# or their imports: the four targets and VeriTileStaging built all of them before (#989).
 concurrent() {
-  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ]]
+  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ||
+     $1 == *"unittest discover -s scripts -p test_fp_*.py" ]]
 }
 run() {
   local index=$1 code test_args=()
