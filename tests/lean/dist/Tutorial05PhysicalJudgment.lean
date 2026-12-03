@@ -132,6 +132,10 @@ private def observe : Option (Option Rat × Option Rat) := do
 
 #guard observe == some (some 3,some 19)
 
+private theorem tail_sum : reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) owner tail = 3 := by
+  change ((2 : Rat) : ℝ) + ((1 : Rat) : ℝ) = 3
+  norm_num
+
 /-- Two source ranks contribute BF16 words 1 and 2 to PE0, row 256, column 0.
 The candidate with physical padded reads has a completed run from initially
 zero scatter, and every completed run returns the actual quoted CTA's result
@@ -152,10 +156,7 @@ theorem tail_readback (spin : Assumption.spin_wait_one_blocking_event)
   have inv : OrdinaryInvocation 2 128 257 64 putCellWrites _ := .pinned spin peer stream
   obtain ⟨completes,_,f,ran,structural,num,agrees⟩ :=
     valid_output_on_physical_completion word value inv initial (by decide) finite exactSums owner tail ambient
-  have spec : reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) owner tail = 3 := by
-    change ((2 : Rat) : ℝ) + ((1 : Rat) : ℝ) = 3
-    norm_num
-  rw [spec] at num
+  rw [tail_sum] at num
   refine ⟨by decide +kernel,by decide +kernel,completes,f,ran,structural,num,?_⟩
   intro cs last run done_
   have a := agrees cs last run done_
@@ -166,4 +167,22 @@ theorem tail_readback (spin : Assumption.spin_wait_one_blocking_event)
 
 #axiomsClean tail_readback
 #print_trust_assumptions tail_readback
+
+/-- The original pilot also completes from these concrete host inputs and
+agrees with the quoted BF16 CTA at the first word of the partial row. -/
+theorem pilot_tail_readback (spin : Assumption.spin_wait_one_blocking_event)
+    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order) :
+    let l := Aligned.EdgeOrder.pilot
+    Completes l Aligned.EdgeOrder.initial ∧
+      ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 2 257 64 0) source = some f ∧
+        (sourceOutputValue f tail).map (fun x : Rat => (x : ℝ)) = some 3 ∧
+        ∀ cs last, Run l (l.initial Aligned.EdgeOrder.initial) cs last → Complete last →
+          (sourceOutputValue f tail).map (fun x : Rat => finiteCell (x : ℝ)) = some (last.mem.cell target) := by
+  have inv : OrdinaryInvocation 2 128 257 64 putCellWrites _ := .pinned spin peer stream
+  obtain ⟨completes,_,f,ran,_,numeric,agrees⟩ :=
+    valid_output_on_completion word value inv initial (by decide) finite exactSums owner tail ambient
+  exact ⟨completes,f,ran,tail_sum ▸ numeric,agrees⟩
+
+#axiomsClean pilot_tail_readback
+#print_trust_assumptions pilot_tail_readback
 end VeriTile.Bench.T05.BF16.PhysicalClient
