@@ -76,6 +76,7 @@ if [ "$lean" = 1 ]; then
              "bash tests/interp/run_regression.sh"
              "bash tests/interp/run_family_a1.sh"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -250,7 +251,8 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
-             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion"
+             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment"
+             "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"

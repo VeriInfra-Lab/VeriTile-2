@@ -5,6 +5,7 @@
 """Run a file-backed example through the normal veritile-run entry point."""
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -61,14 +62,19 @@ def check_kernel(kernel, arguments, registered_sources):
         raise ValueError(f"{kernel['name']}: kernel.lean must name the registered mirror source "
                          f"{registered}, got {name}")
     prefix = "VeriTile.Bench.Examples."
-    parts = name.removeprefix(prefix).split(".")
-    if not name.startswith(prefix) or len(parts) < 2 or not all(
-            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", part) for part in parts):
-        raise ValueError(f"{kernel['name']}: invalid qualified kernel.lean example name: {name}")
-    # Kernel definitions may live directly in the family's namespace even
-    # though the actual module is the family's Kernels.lean (e.g. LogExp).
-    module_path = Path("bench", "examples", *parts[:-1]) if len(parts) > 2 else Path(
-        "bench", "examples", parts[0], "Kernels")
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", part) for part in name.split(".")):
+        raise ValueError(f"{kernel['name']}: invalid qualified kernel.lean name: {name}")
+    source_directory = stages[0][0].parent
+    if source_directory.parent == Path("bench/tritonbench_g") and name.startswith("VeriTile.Bench."):
+        # The pinned benchmark namespaces need not match their directory names.
+        module_path = source_directory / "Kernels"
+    else:
+        parts = name.removeprefix(prefix).split(".")
+        if not name.startswith(prefix) or len(parts) < 2:
+            raise ValueError(f"{kernel['name']}: invalid qualified kernel.lean example name: {name}")
+        # Examples may put definitions directly in the family namespace (e.g. LogExp).
+        module_path = Path("bench", "examples", *parts[:-1]) if len(parts) > 2 else Path(
+            "bench", "examples", parts[0], "Kernels")
     if not (ROOT / module_path.with_suffix(".lean")).is_file():
         raise ValueError(f"{kernel['name']}: kernel.lean file does not exist: {module_path}.lean")
     if any(path.parent != module_path.parent for path, _ in stages):
@@ -150,16 +156,33 @@ def run_case(spec, case, runner, work):
         print(f"{kernel} {case['class']} {name} {tensorfile.read(actual).sha256()}")
 
 
+def check_spec(path, spec, registered_sources, runner):
+    try:
+        check_kernel(spec["kernel"], spec["arguments"], registered_sources)
+        for case in spec["input_classes"]:
+            with tempfile.TemporaryDirectory(prefix="veritile-spec-") as work:
+                run_case(spec, case, runner, Path(work))
+    except (ValueError, OSError, SyntaxError, ValidationError, subprocess.CalledProcessError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path, nargs="*", help="defaults to all example JSON files")
     parser.add_argument("--runner", type=Path, default=ROOT / ".lake/build/bin/veritile-run")
+    parser.add_argument("--family", action="store_true", help="use benchmark family bindings")
+    parser.add_argument("--jobs", type=int, default=1, help="maximum independent specs checked at once")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    if args.family and not args.spec:
+        parser.error("--family requires explicit specs")
+    bindings_flag = "--family-sources" if args.family else "--example-sources"
     validator = Draft7Validator(json.loads((HERE.parent / "schema.json").read_text()))
     runner = args.runner.resolve()
     try:
         registered_sources = json.loads(subprocess.check_output(
-            [runner, "--example-sources"], text=True))
+            [runner, bindings_flag], text=True))
         if not isinstance(registered_sources, dict):
             raise ValueError("expected a JSON object of file-runner bindings")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -173,17 +196,22 @@ def main():
         except (ValueError, OSError, ValidationError) as exc:
             parser.exit(1, f"{path}: {exc}\n")
     if not args.spec:
-        missing = sorted(registered_sources.keys() - {spec["kernel"]["name"] for _, spec in specs})
+        examples = {key for key, source in registered_sources.items()
+                    if source.startswith("VeriTile.Bench.Examples.")}
+        missing = sorted(examples - {spec["kernel"]["name"] for _, spec in specs})
         if missing:
             parser.exit(1, "file-runner bindings without an example spec: " + ", ".join(missing) + "\n")
-    for path, spec in specs:
-        try:
-            check_kernel(spec["kernel"], spec["arguments"], registered_sources)
-            for case in spec["input_classes"]:
-                with tempfile.TemporaryDirectory(prefix="veritile-spec-") as work:
-                    run_case(spec, case, runner, Path(work))
-        except (ValueError, OSError, SyntaxError, ValidationError, subprocess.CalledProcessError) as exc:
-            parser.exit(1, f"{path}: {exc}\n")
+    try:
+        if args.jobs == 1:
+            for path, spec in specs:
+                check_spec(path, spec, registered_sources, runner)
+        else:
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                for _ in pool.map(
+                        lambda item: check_spec(*item, registered_sources, runner), specs):
+                    pass
+    except ValueError as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

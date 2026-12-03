@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "layer_norm_welfold",
+    "lean": "VeriTile.Bench.Repairs.LayerNormWelfold.SourceCode.sourceKernel",
+    "source": "bench/tritonbench_g/layer_norm_welfold/layer_norm_welfold.py::triton_red_fused_native_layer_norm_no_welford"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "XBLOCK": 1,
+    "RBLOCK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "in_out_ptr0",
+      "buffer": "in_out_ptr0"
+    },
+    {
+      "parameter": "in_out_ptr1",
+      "buffer": "in_out_ptr1"
+    },
+    {
+      "parameter": "in_ptr0",
+      "buffer": "in_ptr0"
+    },
+    {
+      "parameter": "in_ptr1",
+      "buffer": "in_ptr1"
+    },
+    {
+      "parameter": "in_ptr2",
+      "buffer": "in_ptr2"
+    },
+    {
+      "parameter": "out_ptr0",
+      "buffer": "out_ptr0"
+    },
+    {
+      "parameter": "xnumel",
+      "value": 2
+    },
+    {
+      "parameter": "rnumel",
+      "value": 4
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "in_ptr0": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_welfold-in-in_ptr0.tensor"
+        },
+        "in_ptr1": {
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_welfold-in-in_ptr1.tensor"
+        },
+        "in_ptr2": {
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_welfold-in-in_ptr2.tensor"
+        }
+      },
+      "expected": {
+        "in_out_ptr0": "tests/interp/fixtures/family_a2/layer_norm_welfold-out-in_out_ptr0.tensor",
+        "in_out_ptr1": "tests/interp/fixtures/family_a2/layer_norm_welfold-out-in_out_ptr1.tensor",
+        "out_ptr0": "tests/interp/fixtures/family_a2/layer_norm_welfold-out-out_ptr0.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "in_out_ptr0",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "in_out_ptr1",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "out_ptr0",
+      "dtype": "bf16",
+      "shape": [
+        2,
+        4
+      ]
+    }
+  ]
+}

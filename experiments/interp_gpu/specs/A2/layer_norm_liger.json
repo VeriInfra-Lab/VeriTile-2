@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "layer_norm_liger",
+    "lean": "VeriTile.Bench.Repairs.LayerNormLiger.Forward.sourceKernel",
+    "source": "bench/tritonbench_g/layer_norm_liger/layer_norm_liger.py::_layer_norm_forward_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 8
+  },
+  "arguments": [
+    {
+      "parameter": "Y_ptr",
+      "buffer": "Y_ptr"
+    },
+    {
+      "parameter": "Y_row_stride",
+      "value": 5
+    },
+    {
+      "parameter": "X_ptr",
+      "buffer": "X_ptr"
+    },
+    {
+      "parameter": "X_row_stride",
+      "value": 5
+    },
+    {
+      "parameter": "W_ptr",
+      "buffer": "W_ptr"
+    },
+    {
+      "parameter": "W_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "B_ptr",
+      "buffer": "B_ptr"
+    },
+    {
+      "parameter": "B_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "Mean_ptr",
+      "buffer": "Mean_ptr"
+    },
+    {
+      "parameter": "Mean_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "RSTD_ptr",
+      "buffer": "RSTD_ptr"
+    },
+    {
+      "parameter": "RSTD_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "n_cols",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_liger-in-X_ptr.tensor"
+        },
+        "W_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_liger-in-W_ptr.tensor"
+        },
+        "B_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_liger-in-B_ptr.tensor"
+        }
+      },
+      "expected": {
+        "Y_ptr": "tests/interp/fixtures/family_a2/layer_norm_liger-out-Y_ptr.tensor",
+        "Mean_ptr": "tests/interp/fixtures/family_a2/layer_norm_liger-out-Mean_ptr.tensor",
+        "RSTD_ptr": "tests/interp/fixtures/family_a2/layer_norm_liger-out-RSTD_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    },
+    {
+      "name": "Mean_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "RSTD_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

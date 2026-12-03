@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "l2_norm_triton1",
+    "lean": "VeriTile.Bench.Repairs.L2NormTriton1.templateKernel",
+    "source": "bench/tritonbench_g/l2_norm_triton1/l2_norm_triton1.py::_l2_norm_fwd_1pass_kernel_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "N",
+      "value": 3
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/l2_norm_triton1-in-X.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/l2_norm_triton1-out-Y.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}
