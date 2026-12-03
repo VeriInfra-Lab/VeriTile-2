@@ -95,6 +95,26 @@ private theorem output_address {n rows cols : Nat} (r : Fin n) (pid : Nat) (i : 
     word r (outputDesc rows cols pid) i j = outputSlot r ⟨_,hi⟩ ⟨_,hj⟩ := by
   simp [word,outputDesc,descriptor,outputSlot]
 
+/-- Every logical input to a stored output is among the physical descriptor reads,
+including when a partial last tile reads across a shard boundary. -/
+theorem logical_reads_subset {n rows cols pid : Nat} (r : Fin n) :
+    @readsOf n rows cols r pid ⊆ descriptorReads r rows cols pid := by
+  rintro p ⟨u,src,owns,rfl⟩
+  subst pid
+  let i : Fin 256 := ⟨u.1.val % 256,Nat.mod_lt _ (by decide)⟩
+  let j : Fin 64 := ⟨u.2.val % 64,Nat.mod_lt _ (by decide)⟩
+  have ⟨hi,hj⟩ := tile_coords u
+  have a : rowStart cols (tileIndex u) + i.val = u.1.val := hi
+  have b : colStart cols (tileIndex u) + j.val = u.2.val := hj
+  refine ⟨src,by simp [senders],i,j,(read_mask src _ i j).2 ⟨?_,by simpa only [b] using u.2.isLt⟩,?_⟩
+  · have lim := Nat.mul_le_mul_right rows src.isLt
+    rw [Nat.succ_mul, Nat.mul_comm n rows] at lim
+    have q := u.1.isLt
+    omega
+  · symm
+    simpa only [a,b] using input_address (rows := rows) (cols := cols) r src (tileIndex u) i j (by simpa only [a] using u.1.isLt)
+      (by simpa only [b] using u.2.isLt)
+
 /-- Each checked source load corresponds to a pilot scatter word and every
 pilot word is loaded by a valid lane, including a short last column tile. -/
 theorem reads_eq {n rows cols pid : Nat} (r : Fin n) (aligned : 256 ∣ rows)
@@ -107,21 +127,7 @@ theorem reads_eq {n rows cols pid : Nat} (r : Fin n) (aligned : 256 ∣ rows)
     have hi : rowStart cols pid + i.val < rows := by simpa using inside
     have hj := (read_mask src pid i j).mp mask |>.2
     exact ⟨(⟨_,hi⟩,⟨_,hj⟩),src,owns_lane i j hi hj,input_address r src pid i j hi hj⟩
-  · rintro ⟨u,src,owns,rfl⟩
-    subst pid
-    let i : Fin 256 := ⟨u.1.val % 256,Nat.mod_lt _ (by decide)⟩
-    let j : Fin 64 := ⟨u.2.val % 64,Nat.mod_lt _ (by decide)⟩
-    have ⟨hi,hj⟩ := tile_coords u
-    have a : rowStart cols (tileIndex u) + i.val = u.1.val := hi
-    have b : colStart cols (tileIndex u) + j.val = u.2.val := hj
-    refine ⟨src,by simp [senders],i,j,(read_mask src _ i j).2 ⟨?_,by simpa only [b] using u.2.isLt⟩,?_⟩
-    · have lim := Nat.mul_le_mul_right rows src.isLt
-      rw [Nat.succ_mul, Nat.mul_comm n rows] at lim
-      have q := u.1.isLt
-      omega
-    · symm
-      simpa only [a,b] using input_address (rows := rows) (cols := cols) r src (tileIndex u) i j (by simpa only [a] using u.1.isLt)
-        (by simpa only [b] using u.2.isLt)
+  · exact fun h => logical_reads_subset r h
 
 /-- The output descriptor checks its own shard; this equality does not need
 row alignment. Both inclusions use the real two-axis block-pointer mask. -/
