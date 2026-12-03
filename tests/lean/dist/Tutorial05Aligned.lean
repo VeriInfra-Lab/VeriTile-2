@@ -1,4 +1,5 @@
 import bench.dist.tutorials.T05.Proofs.WordOutput
+import bench.dist.tutorials.T05.Proofs.EdgeReadOrder
 
 namespace VeriTile.Bench.T05.BF16
 open VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
@@ -180,3 +181,18 @@ private def observe (second : Word) (answer : Rat) : Bool := Id.run do
 #axiomsClean two_senders_tail_result
 #print_trust_assumptions two_senders_tail_result
 end VeriTile.Bench.T05.BF16.SourceReadback
+
+namespace VeriTile.Bench.T05.Aligned.EdgeOrder
+open VeriTile.Dist
+
+/-- The physical peer-copy word has a forward HB edge in a completed pilot
+run. Reversing the two actual history indices is impossible in that run. -/
+theorem forward_only :
+    ∃ cs f, Run pilot (pilot.initial initial) cs f ∧ Complete f ∧
+      ∃ i j, HB pilot f.history (⟨.global 0,"scatter",16448⟩ : Addr) i j ∧
+        ¬ HB pilot f.history (⟨.global 0,"scatter",16448⟩ : Addr) j i := by
+  obtain ⟨_,_,_,_,cs,f,run,done,_,i,j,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,hb⟩ := completed_edge_order
+  exact ⟨cs,f,run,done,i,j,hb,fun reversed => Nat.lt_asymm hb.lt reversed.lt⟩
+
+#axiomsClean forward_only
+end VeriTile.Bench.T05.Aligned.EdgeOrder
