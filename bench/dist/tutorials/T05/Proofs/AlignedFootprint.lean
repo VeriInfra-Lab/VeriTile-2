@@ -95,6 +95,26 @@ private theorem output_address {n rows cols : Nat} (r : Fin n) (pid : Nat) (i : 
     word r (outputDesc rows cols pid) i j = outputSlot r ⟨_,hi⟩ ⟨_,hj⟩ := by
   simp [word,outputDesc,descriptor,outputSlot]
 
+/-- Every logical input to a stored output is among the physical descriptor reads,
+including when a partial last tile reads across a shard boundary. -/
+theorem logical_reads_subset {n rows cols pid : Nat} (r : Fin n) :
+    @readsOf n rows cols r pid ⊆ descriptorReads r rows cols pid := by
+  rintro p ⟨u,src,owns,rfl⟩
+  subst pid
+  let i : Fin 256 := ⟨u.1.val % 256,Nat.mod_lt _ (by decide)⟩
+  let j : Fin 64 := ⟨u.2.val % 64,Nat.mod_lt _ (by decide)⟩
+  have ⟨hi,hj⟩ := tile_coords u
+  have a : rowStart cols (tileIndex u) + i.val = u.1.val := hi
+  have b : colStart cols (tileIndex u) + j.val = u.2.val := hj
+  refine ⟨src,by simp [senders],i,j,(read_mask src _ i j).2 ⟨?_,by simpa only [b] using u.2.isLt⟩,?_⟩
+  · have lim := Nat.mul_le_mul_right rows src.isLt
+    rw [Nat.succ_mul, Nat.mul_comm n rows] at lim
+    have q := u.1.isLt
+    omega
+  · symm
+    simpa only [a,b] using input_address (rows := rows) (cols := cols) r src (tileIndex u) i j (by simpa only [a] using u.1.isLt)
+      (by simpa only [b] using u.2.isLt)
+
 /-- Each checked source load corresponds to a pilot scatter word and every
 pilot word is loaded by a valid lane, including a short last column tile. -/
 theorem reads_eq {n rows cols pid : Nat} (r : Fin n) (aligned : 256 ∣ rows)
@@ -107,21 +127,7 @@ theorem reads_eq {n rows cols pid : Nat} (r : Fin n) (aligned : 256 ∣ rows)
     have hi : rowStart cols pid + i.val < rows := by simpa using inside
     have hj := (read_mask src pid i j).mp mask |>.2
     exact ⟨(⟨_,hi⟩,⟨_,hj⟩),src,owns_lane i j hi hj,input_address r src pid i j hi hj⟩
-  · rintro ⟨u,src,owns,rfl⟩
-    subst pid
-    let i : Fin 256 := ⟨u.1.val % 256,Nat.mod_lt _ (by decide)⟩
-    let j : Fin 64 := ⟨u.2.val % 64,Nat.mod_lt _ (by decide)⟩
-    have ⟨hi,hj⟩ := tile_coords u
-    have a : rowStart cols (tileIndex u) + i.val = u.1.val := hi
-    have b : colStart cols (tileIndex u) + j.val = u.2.val := hj
-    refine ⟨src,by simp [senders],i,j,(read_mask src _ i j).2 ⟨?_,by simpa only [b] using u.2.isLt⟩,?_⟩
-    · have lim := Nat.mul_le_mul_right rows src.isLt
-      rw [Nat.succ_mul, Nat.mul_comm n rows] at lim
-      have q := u.1.isLt
-      omega
-    · symm
-      simpa only [a,b] using input_address (rows := rows) (cols := cols) r src (tileIndex u) i j (by simpa only [a] using u.1.isLt)
-        (by simpa only [b] using u.2.isLt)
+  · exact fun h => logical_reads_subset r h
 
 /-- The output descriptor checks its own shard; this equality does not need
 row alignment. Both inclusions use the real two-axis block-pointer mask. -/
@@ -258,18 +264,40 @@ private theorem ptr_cells (ptr : Op .blockPtr sh) (s : BlockState) (d : BlockPtr
     exact ⟨_,rfl,⟨i,j,PUnit.unit⟩,trivial,mask,addr⟩
 
 
+/-- Use the memory operand and mask at each actual quoted load or store
+site. An absent or differently shaped statement contributes no cells. -/
+private def readAt (st : Option ComputeStmt) (s : BlockState) : Set BlockCell :=
+  match st with
+  | some (.assign _ _ _ (.alg (.load _ mem mask _))) => accessCells mem s (mask.Active s)
+  | _ => ∅
+
+private def writeAt (st : Option ComputeStmt) (s : BlockState) : Set BlockCell :=
+  match st with
+  | some (.store _ _ mem _ mask) => accessCells mem s (mask.Active s)
+  | _ => ∅
+
+private def sourceReadAt (n rows cols rank k : Nat) (s : BlockState) :=
+  readAt (if k = 0 then (outerCode n rows cols rank)[3]? else (innerCode n rows cols rank)[1]?) s
+
+private theorem read_at (n rows cols rank k : Nat) (s : BlockState) :
+    sourceReadAt n rows cols rank k s = accessCells (.blockPtr (d := .bf16) (readPtr rows) [0,1]) s (fun _ => True) := by
+  by_cases h : k = 0 <;> simp only [sourceReadAt,h,↓reduceIte] <;> rfl
+
+private theorem write_at (n rows cols rank : Nat) (s : BlockState) :
+    writeAt ((outerCode n rows cols rank)[5]?) s = accessCells (.blockPtr (d := .bf16) writePtr [0,1]) s (fun _ => True) := rfl
+
 /-- Physical words obtained by replaying the actual source control at each
 sender, then asking the kernel footprint evaluator for its actual load cells. -/
 def sourceReads {n : Nat} (r : Fin n) (rows cols pid : Nat) (s : BlockState) : Set Addr :=
   {p | ∃ (k : Fin n) (t : BlockState) (c : BlockCell),
     runControls n rows cols r k pid s = some t ∧
-    c ∈ accessCells (.blockPtr (d := .bf16) (readPtr rows) [0,1]) t (fun _ => True) ∧
+    c ∈ sourceReadAt n rows cols r k t ∧
     p = ⟨.global r,c.1,c.2⟩}
 
 /-- The final source store after the last sender uses the shard-sized descriptor. -/
 def sourceWrites {n : Nat} (r : Fin n) (rows cols pid : Nat) (s : BlockState) : Set Addr :=
   {p | ∃ (t : BlockState) (c : BlockCell), runControls n rows cols r (n-1) pid s = some t ∧
-    c ∈ accessCells (.blockPtr (d := .bf16) writePtr [0,1]) t (fun _ => True) ∧ p = ⟨.global r,c.1,c.2⟩}
+    c ∈ writeAt ((outerCode n rows cols r)[5]?) t ∧ p = ⟨.global r,c.1,c.2⟩}
 
 private theorem sender_at {n : Nat} (r k : Fin n) :
     ∃ src ∈ senders r, (src : Fin n).val = (k.val+r.val+1)%n := by
@@ -285,6 +313,7 @@ private theorem source_reads_descriptor {n rows cols : Nat} (r : Fin n)
     (grid : s.numPids 0 = Whole.tiles rows cols) :
     sourceReads r rows cols pid s = descriptorReads r rows cols pid := by
   ext p
+  simp only [sourceReads,Set.mem_setOf_eq,read_at]
   constructor
   · rintro ⟨k,t,c,run,cell,rfl⟩
     obtain ⟨t',ran,regs⟩ := run_controls r pid k s id grid
@@ -319,6 +348,7 @@ theorem source_writes_exact {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.ti
   let last : Fin n := ⟨n-1,by have := r.isLt; omega⟩
   obtain ⟨t,run,regs⟩ := run_controls r pid last s id grid
   ext p
+  simp only [sourceWrites,Set.mem_setOf_eq,write_at]
   constructor
   · rintro ⟨t',c,ran,cell,rfl⟩
     rw [run] at ran; cases ran
@@ -370,6 +400,24 @@ theorem default_word_loop (rows cols : Nat) (pid : Fin (Whole.tiles rows cols))
     rw [VeriTile.Interp.range]
     simp [pos,last]
 
+private def reflectedRange (n rows cols rank : Nat) : Option VeriTile.Interp.QStmt :=
+  let .mk _ _ body := ringAt.mirror "scatter" "output" rows cols rank n 256 64
+  body[7]?
+
+/-- Extract the actual default K10 range and run its reflected tile body once
+on the CTA's own PID. The branch preserves failure of that body. -/
+theorem quoted_word_loop (n rows cols rank : Nat) (pid : Fin (Whole.tiles rows cols))
+    (s : VeriTile.Interp.State (Option BF16.Word)) :
+    ∃ body : List VeriTile.Interp.QStmt,
+      reflectedRange n rows cols rank = some (.forRangeDyn "tile_id" (.ref .nat [] "pid")
+        (.ref .nat [] "total_tiles") (.ref .nat [] "num_pid") body) ∧
+      VeriTile.Interp.range (VeriTile.Interp.FPValue.partialAlgebra .bf16) "tile_id" pid
+        (Whole.tiles rows cols) (Whole.tiles rows cols) body s =
+      VeriTile.Interp.run (VeriTile.Interp.FPValue.partialAlgebra .bf16) body
+        (s.setReg "tile_id" .nat [] (fun _ => pid.val)) :=
+  ⟨_, rfl, default_word_loop rows cols pid _ s⟩
+
+#axiomsClean quoted_word_loop
 #print_trust_assumptions source_reads_exact
 #print_trust_assumptions source_writes_exact
 #axiomsClean partial_rows_extra

@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T05.Proofs.AlignedFootprint
+import bench.dist.tutorials.T05.Proofs.PhysicalCompletion
 import bench.dist.tutorials.T05.Proofs.Lanes
 import tests.lean.dist.Tutorial05NoStreamWait
 
@@ -145,5 +145,112 @@ theorem witnessedWaits : ∃ cs f,
 #axiomsClean completedRoleLog
 #axiomsClean witnessedAllRoles
 #axiomsClean witnessedWaits
+
+open VeriTile.Interp
+
+/-- At every reachable prefix that can start this K10 tile, the same-stream
+barrier has already carried every sender's copy, even from stale scatter
+memory. Each physical pilot cell contains the decoded original BF16 input. -/
+theorem ready_scatter_decode {n lanes rows cols : Nat} {w : CellWrites} {program : Launch Nat}
+    {initial : DistState} {sched : Schedule} {f : Config Nat}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word)
+    (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (invocation : OrdinaryInvocation n lanes rows cols w program)
+    (init : Initial (fun src coord => (value src coord : ℝ)) initial)
+    (fits : n ≤ lanes) (finite : ∀ src coord, (word src coord).toRat? = some (value src coord))
+    (run : Run program (program.initial initial) sched f)
+    (r : Fin n) (b : Fin (tiles rows cols)) (ready : f.pc (Stream.tile r b) = some (.ready 1))
+    (src : Fin n) (u : Coordinate rows cols) :
+    CopyDone f src ∧
+      ((word src (finProdFinEquiv (r,u.1),u.2)).toRat?).map
+        (fun q : Rat => ((q : ℝ) : WithBot ℝ)) =
+      (f.mem.cell (scatterSlot r src u.1 u.2)).readAs .real := by
+  cases invocation
+  have copied := copyBeforeTile init fits run r b ready src
+  have data := values_of_classified_run init.inputs
+    (fun prior st => classifyValueStep (reachableShape prior) st (copyBeforeTile init fits prior)) run
+  exact ⟨copied, by rw [data.scatter src copied r u,finite]; rfl⟩
+
+/-- On any complete scheduler run, start the real default kernel for the CTA
+owning this coordinate with a sender-major BF16 snapshot constructed from
+the input and ambient memory. The source returns a physical BF16 output that decodes to the S7 value and agrees with the scheduler.
+The pilot's event history and the separate source CTA agree on the output value.
+Extra source reads on partial rows are outside that event history. -/
+theorem valid_output_on_completion {n lanes rows cols} {program : Launch Nat}
+    {initialState : DistState} {w : CellWrites}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (invocation : OrdinaryInvocation n lanes rows cols w program)
+    (initial : Initial (fun q xy => (value q xy : ℝ)) initialState) (fits : n ≤ lanes)
+    (finite : ∀ q xy, (word q xy).toRat? = some (value q xy))
+    (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
+      ExactOrder ((senders r).map (fun q => value q (finProdFinEquiv (r,u.1),u.2))))
+    (r : Fin n) (u : Coordinate rows cols)
+    (ambient : RegionName → Nat → FP.Structural.Cell (Option Word)) :
+    let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
+    Completes program initialState ∧
+      (∀ cs prev, Run program (program.initial initialState) cs prev →
+        prev.pc (Stream.tile r (tileIndex u)) = some (.ready 1) →
+        ∀ q : Fin n, CopyDone prev q ∧
+          (((src.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16).bind FP.Value.toRat?).map
+            (fun v : Rat => ((v : ℝ) : WithBot ℝ)) =
+          (prev.mem.cell (scatterSlot r q u.1 u.2)).readAs .real) ∧
+      ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 n rows cols r.val) src = some f ∧
+        FP.Structural.exec (FPValue.partialAlgebra .bf16).lift
+          (ringAt "scatter" "output" rows cols r.val n 256 64) src.lift = some f.lift ∧
+        (sourceOutputValue f u).map (fun (v : Rat) => (v : ℝ)) =
+          some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) ∧
+        ∀ cs last, Run program (program.initial initialState) cs last → Complete last →
+          (sourceOutputValue f u).map (fun (v : Rat) => finiteCell (v : ℝ)) =
+            some (last.mem.cell (outputSlot r u.1 u.2)) := by
+  let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
+  have placed : ScatterWords word r src := fun q xy => placedWordState_read word r q xy _ _ ambient
+  obtain ⟨f,ran,struct,raw,numeric⟩ := valid_physical_tile_result r u src rfl rfl word value
+    placed (fun q => finite q _) (exactSums r u)
+  obtain ⟨verified,completes⟩ := ordered_launch word value invocation initial fits finite exactSums
+  refine ⟨completes,?_,f,ran,struct,numeric,?_⟩
+  · intro cs prev run ready q
+    rw [placed q u, Option.bind_some]
+    exact ready_scatter_decode word value invocation initial fits finite run r
+      ⟨tileIndex u,tileIndex_lt_grid u⟩ ready q u
+  · intro cs last run done_
+    simpa only [sourceOutputValue,raw,Option.bind_some] using verified.2 cs last run done_ r u
+
+set_option linter.unusedVariables false in
+/-- Compatibility with the aligned-shard call shape. -/
+theorem source_output_on_completion {n lanes rows cols} {program : Launch Nat}
+    {initialState : DistState} {w : CellWrites}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (invocation : OrdinaryInvocation n lanes rows cols w program)
+    (initial : Initial (fun q xy => (value q xy : ℝ)) initialState) (fits : n ≤ lanes)
+    (finite : ∀ q xy, (word q xy).toRat? = some (value q xy))
+    (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
+      ExactOrder ((senders r).map (fun q => value q (finProdFinEquiv (r,u.1),u.2))))
+    (aligned : 256 ∣ rows) (r : Fin n) (u : Coordinate rows cols)
+    (ambient : RegionName → Nat → FP.Structural.Cell (Option Word)) :
+    let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
+    Completes program initialState ∧
+      (∀ cs prev, Run program (program.initial initialState) cs prev →
+        prev.pc (Stream.tile r (tileIndex u)) = some (.ready 1) →
+        ∀ q : Fin n, CopyDone prev q ∧
+          (((src.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16).bind FP.Value.toRat?).map
+            (fun v : Rat => ((v : ℝ) : WithBot ℝ)) =
+          (prev.mem.cell (scatterSlot r q u.1 u.2)).readAs .real) ∧
+      ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 n rows cols r.val) src = some f ∧
+        FP.Structural.exec (FPValue.partialAlgebra .bf16).lift
+          (ringAt "scatter" "output" rows cols r.val n 256 64) src.lift = some f.lift ∧
+        (sourceOutputValue f u).map (fun (v : Rat) => (v : ℝ)) =
+          some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) ∧
+        ∀ cs last, Run program (program.initial initialState) cs last → Complete last →
+          (sourceOutputValue f u).map (fun (v : Rat) => finiteCell (v : ℝ)) =
+            some (last.mem.cell (outputSlot r u.1 u.2)) :=
+  valid_output_on_completion word value invocation initial fits finite exactSums r u ambient
+
+
+#axiomsClean ready_scatter_decode
+#print_trust_assumptions ready_scatter_decode
+#axiomsClean valid_output_on_completion
+#print_trust_assumptions valid_output_on_completion
+#axiomsClean source_output_on_completion
+#print_trust_assumptions source_output_on_completion
 
 end VeriTile.Bench.T05.BF16
