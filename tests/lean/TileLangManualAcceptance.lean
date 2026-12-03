@@ -41,8 +41,10 @@ example : (factory `outer [⟨`work, [], []⟩]).accepted = false := by with_unf
 /-! ## Returned outputs (#959)
 
 At tile-ai/tilelang@35850c06 `tilelang/language/eager/builder.py` L882–889, a direct
-JIT function returns exactly the tensors created by `T.empty`, each once, as a name or
-a tuple. Each line below matches a probe of the pinned frontend, noted at its end. -/
+JIT function returns only tensors created by `T.empty`, as many as were created, as a name
+or a tuple. Each line below matches a probe of the pinned frontend, noted at its end, except
+the duplicate of two outputs: `get_tir` accepts it and `tilelang/jit/abi.py` L28–29 rejects it
+on the TVM-FFI path, so admission rejects it deliberately. -/
 private def returning (pre : List Statement) (out : Value) (params : List Parameter := []) : Program :=
   ⟨.tileLang, [], some [], .direct ⟨`outer, params, pre ++ [launch [binding one], .ret out]⟩⟩
 private def z : Value := .ident `Z
@@ -56,6 +58,7 @@ example : (returning [empty `Z] (.tuple [z, .ident `X]) [x]).accepted = false :=
 example : (returning [empty `Z] (.ident `X) [x]).accepted = false := by decide +kernel  -- rejected
 example : (returning [empty `Z, empty `W] z).accepted = false := by decide +kernel  -- rejected: not all returned
 example : (returning [empty `Z] (.tuple [z, z])).accepted = false := by decide +kernel  -- rejected
+example : (returning [empty `Z, empty `W] (.tuple [z, z])).accepted = false := by decide +kernel  -- abi.py rejects
 example : (returning [empty `Z] (.list [z])).accepted = false := by decide +kernel  -- rejected: a list
 example : (returning [empty `Z, .assign (.variable `Z) one] z).accepted = false := by decide +kernel  -- rejected: rebound
 example : (returning [] one).accepted = false := by decide +kernel  -- rejected: an integer

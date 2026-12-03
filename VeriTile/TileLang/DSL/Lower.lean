@@ -155,7 +155,7 @@ private def entry (name : Name) (f : Procedure) (buffers : List (Name × Nat)) (
   let [.pos (.integer count), .keyword `threads (.integer 1)] := grid
     | throw "core lowering requires a literal one-dimensional grid and threads=1"
   unless 0 < count && count < 2^31 do throw "grid extent must be a positive int32"
-  unless (buffers.lookup result).isSome do throw "returned value must be a tensor parameter"
+  unless (buffers.lookup result).isSome do throw "returned value must be a T.empty output"
   unless (buffers.lookup axis).isNone do throw "grid binder shadows a tensor parameter"
   let (code, _) ← suite ⟨count, axis, buffers, result⟩ [] body
   let regions := buffers.map fun (name, _) => (⟨name.getString!⟩ : RegionName)

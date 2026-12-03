@@ -298,8 +298,10 @@ private def launchOK (m : Mode) (hs : Helpers) : Statement → Bool
 private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run do
   let prelude := p.body.takeWhile (staticOK m)
   let [.kernel args bs body, .ret out] := p.body.drop prelude.length | return false
-  -- #959: tile-ai/tilelang@35850c06 `tilelang/language/eager/builder.py` L882–889 returns
-  -- only tensors created by `T.empty`, each once and all of them, as a name or a tuple.
+  -- #959: at tile-ai/tilelang@35850c06, `tilelang/language/eager/builder.py` L882–889 returns
+  -- only `T.empty` tensors, as a name or a tuple, as many as were created. A duplicate passes
+  -- there and fails in `tilelang/jit/abi.py` L28–29 on the TVM-FFI path; the C backend would
+  -- compile it. Rejecting duplicates here is a deliberate narrowing.
   let created := prelude.filterMap fun | .assign (.variable n) (.call `T.empty _) => some n | _ => none
   let binds (n : Name) : Statement → Bool
     | .assign (.variable k) _ | .annotate k .. => k == n
