@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T05.Proofs.WordOutput
-import bench.dist.tutorials.T05.Proofs.EdgeReadOrder
+import bench.dist.tutorials.T05.Proofs.PhysicalStep
 
 namespace VeriTile.Bench.T05.BF16
 open VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
@@ -195,4 +195,29 @@ theorem forward_only :
   exact ⟨cs,f,run,done,i,j,hb,fun reversed => Nat.lt_asymm hb.lt reversed.lt⟩
 
 #axiomsClean forward_only
+end VeriTile.Bench.T05.Aligned.EdgeOrder
+
+namespace VeriTile.Bench.T05.Aligned.EdgeOrder
+open VeriTile.Dist VeriTile.Tests.T05Pilot VeriTile.Tests.T05Pilot.Whole
+open VeriTile.Tests.FetchAddObservation (putCellWrites)
+
+/-- An external caller can distinguish the candidate segment from the old
+pilot by an actual recorded address, while observing the valid output. -/
+theorem candidate_records_extra_read :
+    (initial.cell ⟨.global 0,"input",16384⟩).readAs .real = some (1 : WithBot ℝ) ∧
+    (initial.cell ⟨.global 1,"input",16384⟩).readAs .real = some (2 : WithBot ℝ) ∧
+    ∃ cs s f, Run pilot (pilot.initial initial) cs s ∧
+      step (physicalLaunch 2 128 257 64 putCellWrites) s (.agent (Stream.tile 0 1)) f ∧
+      ∃ rd wr, f.history = s.history ++ [.segment (Stream.tile 0 1) rd wr] ∧
+        rd ≠ @readsOf 2 257 64 0 1 ∧
+        (f.mem.cell ⟨.global 0,"output",16384⟩).readAs .real = some (3 : WithBot ℝ) := by
+  obtain ⟨_,cs,s,f,run,_,_,_,_,st,rd,wr,hist,hit,_,result⟩ := physical_edge_step
+  refine ⟨?_,?_,cs,s,f,run,st,rd,wr,hist,?_,result⟩
+  · norm_num [initial,finiteCell]
+  · norm_num [initial,finiteCell]
+  · intro same
+    exact BF16.outsidePilotReads (same ▸ hit)
+
+#axiomsClean candidate_records_extra_read
+#print_trust_assumptions candidate_records_extra_read
 end VeriTile.Bench.T05.Aligned.EdgeOrder
