@@ -6,6 +6,7 @@ import VeriTile.Interp.Run.Main
 import VeriTile.Interp.Run.GridOrder
 import tests.interp.HyperConnections
 import tests.interp.FamilyA1
+import tests.interp.FamilyA2
 import bench.examples.FlatVectorAdd.Kernels
 import bench.examples.FloatDTypeAdd.Kernels
 import bench.examples.VectorAdd.Kernels
@@ -208,8 +209,9 @@ private def exampleCliWithFiles (files : List (String × ExampleBinding FileEntr
   runCli (runners basicExamples) [("fp32-basic", runFP32)] args (runners allFiles)
 
 def exampleCli (args : List String) : IO UInt32 :=
+  let a2 := FamilyA2.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
   exampleCliWithFiles (Examples.tensorExamples ++ Examples.hyperExamples) args
-    Examples.FamilyA1.familyA1
+    (Examples.FamilyA1.familyA1 ++ a2)
 
 -- Pin both actual CLI startup paths with a registry that must never execute.
 private def invalidFileBinding : ExampleBinding FileEntry where
