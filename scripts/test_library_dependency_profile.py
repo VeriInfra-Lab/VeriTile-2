@@ -19,6 +19,24 @@ class LibraryDependencyProfileTests(unittest.TestCase):
         for row in actual['lean_lib']:
             self.assertFalse(any(glob.startswith('bench.examples.') for glob in row.get('globs', [])))
 
+    def test_vendored_tritonbench_g_compiles_at_o0_without_o3_shadowing(self):
+        for rel in ('lakefile.toml', 'library/lakefile.toml'):
+            libs = tomllib.loads((ROOT / rel).read_text())['lean_lib']
+            by_name = {row['name']: row for row in libs}
+            self.assertIn('TritonBenchG', by_name, rel)
+            tb = by_name['TritonBenchG']
+            self.assertIn('bench.tritonbench_g.+', tb.get('globs', []), rel)
+            self.assertIn('-O0', tb.get('moreLeancArgs', []), rel)
+            for row in libs:
+                if row['name'] == 'TritonBenchG':
+                    continue
+                if any(g.startswith('bench.tritonbench_g.') for g in row.get('globs', [])):
+                    self.assertIn(
+                        '-O0',
+                        row.get('moreLeancArgs', []),
+                        f'{rel}: {row["name"]} lists bench.tritonbench_g.* without -O0',
+                    )
+
 
 if __name__ == '__main__':
     unittest.main()
