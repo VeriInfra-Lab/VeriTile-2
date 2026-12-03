@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from lake_build_log import fp_assumptions, lake_output
+from lake_build_log import lake_output
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +35,7 @@ run_cmd do
         result = self.lean(source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(fp_assumptions("bench.examples.FusedSiLU.FPEquiv", "silu_equiv"),
+        self.assertEqual(lake_output("bench.examples.FusedSiLU.FPEquiv"),
                          "FP assumptions used by silu_equiv:\n  none\n")
 
     def lean(self, source):
@@ -77,7 +77,7 @@ run_cmd do
         result = self.lean(source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(fp_assumptions("bench.examples.FusedSwiglu.FPEquiv", "swiglu_equiv"),
+        self.assertEqual(lake_output("bench.examples.FusedSwiglu.FPEquiv"),
                          "FP assumptions used by swiglu_equiv:\n  none\n")
 
     def test_swiglu_preserves_original_kernels_casts_masks_and_symbolic_shape(self):
@@ -110,7 +110,7 @@ run_cmd do
         result = self.lean(source)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(fp_assumptions("bench.examples.RowWiseMax.FPEquiv", "rowwise_max_equiv"),
+        self.assertEqual(lake_output("bench.examples.RowWiseMax.FPEquiv"),
                          "FP assumptions used by rowwise_max_equiv:\n  none\n")
 
     def test_rowmax_preserves_original_source_and_symbolic_nonempty_rows(self):

@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from lake_build_log import clean_output, fp_assumptions
+from lake_build_log import clean_output, lake_output
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ('SoftmaxReciprocal', 'FloatDTypeSoftmax')
@@ -32,7 +32,7 @@ class FPSupplementalTests(unittest.TestCase):
     def test_both_proofs_print_only_the_used_scalar_atom(self):
         for name in EXAMPLES:
             with self.subTest(name=name):
-                self.assertEqual(fp_assumptions(f'bench.examples.{name}.FPEquiv', 'softmax_reciprocal_equiv'),
+                self.assertEqual(lake_output(f'bench.examples.{name}.FPEquiv'),
                                  'FP assumptions used by softmax_reciprocal_equiv:\n'
                                  '  div_mul_rcp\n')
 

@@ -21,9 +21,18 @@ def messages(module, timeout=1200):
                             timeout=timeout)
     if result.returncode:
         raise AssertionError(result.stdout + result.stderr)
-    trace = ROOT / '.lake/build/lib/lean' / Path(*module.split('.')).with_suffix('.trace')
+    return logged(ROOT / '.lake/build/lib/lean' / Path(*module.split('.')).with_suffix('.trace'))
+
+
+def logged(trace):
+    """(position, level, text) for each message in a Lake trace file."""
+    data = json.loads(trace.read_text())
+    # An artifact restored from Lake's cache has a synthetic trace with an empty log, which
+    # would pass every check on the messages; only a local build records them.
+    if data.get('synthetic'):
+        raise AssertionError(f'{trace} is synthetic: Lake restored the module without its messages')
     found, report = [], None
-    for entry in json.loads(trace.read_text())['log']:
+    for entry in data['log']:
         if entry['level'] == 'trace':
             continue
         match = POSITION.fullmatch(entry['message'])
