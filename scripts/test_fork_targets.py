@@ -17,9 +17,9 @@ import unittest
 from unittest import mock
 
 if __package__:
-    from .check_frozen_statements import elaborate
+    from .check_frozen_statements import content_fingerprints, elaborate
 else:
-    from check_frozen_statements import elaborate
+    from check_frozen_statements import content_fingerprints, elaborate
 
 ROOT = Path(__file__).resolve().parents[1]
 SORRY = 'theorem veritileGateProbe (n : Nat) : n + 0 = n := sorry\n'
@@ -856,6 +856,59 @@ class ForkTargetGates(unittest.TestCase):
         accepted = check(source)
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         return definitions, check
+
+    def test_frozen_auxiliary_module_and_numbering(self):
+        name = 'FrozenAux.client'
+        source = ('namespace FrozenAux\n'
+                  'def data._proof_9 : Nat := 1\n'
+                  'private def shift (n : Nat) := n + data._proof_9\n'
+                  'theorem cert._aux_7 (n : Nat) : shift n = shift n := rfl\n'
+                  'def client : ∀ n, shift n = shift n := cert._aux_7\n'
+                  'end FrozenAux\n')
+
+        def run_client(module, code):
+            path = self.probe(f'VeriTile/Staging/{module}.lean', code)
+            _, definitions, _ = elaborate([(name, f'VeriTile.Staging.{module}', '-', 'test')])
+            return path, definitions
+
+        _, original = run_client('FrozenAuxBefore', source)
+        alternate = source.replace('_aux_7', '_proof_42').replace(':= rfl', ':= Eq.trans rfl rfl')
+        path, moved = run_client('FrozenAuxAfter', alternate)
+        self.assertEqual(original, moved)
+        self.assertIn('_private._.0.FrozenAux.shift', moved)
+        self.assertIn('FrozenAux.data._proof_9', moved)
+        self.assertFalse(any(key.startswith('FrozenAux.cert.') for key in moved))
+        path.write_text(alternate.replace('(n : Nat) : shift n =', '(n : Nat) : shift n + 0 ='))
+        _, changed, _ = elaborate([(name, 'VeriTile.Staging.FrozenAuxAfter', '-', 'test')])
+        self.assertNotEqual(moved[name], changed[name])
+
+    def test_frozen_content_reaches_all_references(self):
+        # Records from the elaborator contain numbered references in expression
+        # positions and escaped literal text everywhere else.
+        ref = '\ue0000;'
+        definitions = {'g.match_1': 'def : A := B', 'p': 'def : ' + ref, 'q': 'def : ' + ref,
+                       'literal': 'def : (T "\ue000;0;")'}
+        meta = {0: ('g.match_1', 'matcher', None, ['u', 'v'])}
+
+        def rows(ds, md):
+            return content_fingerprints({'s': ('Main', ref)}, ds, {}, md)
+
+        before = rows(definitions, meta)
+        for after in (rows(dict(definitions, **{'g.match_1': 'def : A := C'}), meta),
+                      rows(definitions, {0: ('g.match_1', 'matcher', None, ['v', 'u'])})):
+            self.assertNotEqual(before[0]['s'], after[0]['s'])
+            for parent in ('p', 'q'):
+                self.assertNotEqual(before[1][parent], after[1][parent])
+            self.assertEqual(before[1]['literal'], after[1]['literal'])
+        self.assertNotIn('g.match_1', before[1])
+        self.assertEqual(before[1]['literal'], hashlib.sha256('def : (T "\ue0000;")'.encode()).hexdigest())
+
+    def test_frozen_private_auxiliary_collision(self):
+        declarations = {'A': 'def : Bool := true', 'B': 'def : Bool := false'}
+        for kind in (None, 'matcher'):
+            metadata = {i: (name, kind, 'same', []) for i, name in enumerate(declarations)}
+            with self.assertRaisesRegex(ValueError, 'conflicting private'):
+                content_fingerprints({}, declarations, {}, metadata)
 
     def test_signed_structure_freezes_constructor_and_projections(self):
         name = 'VeriTileGateStructure.Record'
