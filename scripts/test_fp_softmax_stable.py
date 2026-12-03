@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -54,7 +56,7 @@ run_cmd do
 ''')
 
     def test_libdevice_domain_execution_and_assumption_reporting(self):
-        output = self.check_lean((ROOT / 'tests/lean/FPSoftmaxStable.lean').read_text())
+        output = clean_output('tests.lean.FPSoftmaxStable')
         self.assertEqual(output[output.index('FP assumptions used by'):],
                          'FP assumptions used by opaque_softmax:\n'
                          '  unresolved FP proof: h (atomic assumptions unavailable)\n'
