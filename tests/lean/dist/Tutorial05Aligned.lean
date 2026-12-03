@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T05.Proofs.WordOutput
-import bench.dist.tutorials.T05.Proofs.PhysicalStep
+import bench.dist.tutorials.T05.Proofs.PhysicalHistory
 
 namespace VeriTile.Bench.T05.BF16
 open VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
@@ -220,4 +220,53 @@ theorem candidate_records_extra_read :
 
 #axiomsClean candidate_records_extra_read
 #print_trust_assumptions candidate_records_extra_read
+end VeriTile.Bench.T05.Aligned.EdgeOrder
+
+namespace VeriTile.Bench.T05.Aligned.EdgeOrder
+open VeriTile.Dist VeriTile.Tests.T05Pilot VeriTile.Tests.T05Pilot.Whole
+open VeriTile.Tests.FetchAddObservation (putCellWrites)
+open private inputs starts rank tile cta block wait from bench.dist.tutorials.T05.Proofs.EdgeReadOrder
+open private source_reads_descriptor from bench.dist.tutorials.T05.Proofs.AlignedFootprint
+
+/-- On one completed run from the physical launch’s own initial state, all
+128 arrivals precede the acquire and the acquire precedes the actual source
+payload. The last tile records the copied scatter word and writes the sum at
+the last valid row. Both actual footprints are read from that same history. -/
+theorem complete_physical_edge :
+    ∃ cs f, Run (physicalLaunch 2 128 257 64 putCellWrites)
+        ((physicalLaunch 2 128 257 64 putCellWrites).initial initial) cs f ∧ Complete f ∧
+      (∃ old, Run pilot (pilot.initial initial) cs old ∧ Complete old ∧ Physical.Correspond 2 257 64 old f) ∧
+      (initial.cell BF16.edgeWord).readAs .real = some (0 : WithBot ℝ) ∧
+      (f.mem.cell BF16.edgeWord).readAs .real = some (2 : WithBot ℝ) ∧
+      (f.mem.cell ⟨.global 0,"output",16384⟩).readAs .real = some (3 : WithBot ℝ) ∧
+      ∃ k j : Nat, k < j ∧ f.history[k]? = some (Occurrence.issued cta wait) ∧
+        (∀ lane : Fin 128, ∃ m < k, f.history[m]? = some (arrival rank lane Bool.true)) ∧
+        ∃ rd wr, f.history[j]? = some (.segment cta rd wr) ∧
+          (⟨.global 0,"scatter",16448⟩ : Addr) ∈ rd ∧
+          (⟨.global 0,"output",16384⟩ : Addr) ∈ wr ∧ BF16.edgeWord ∉ @readsOf 2 257 64 rank tile := by
+  have fits : 2 ≤ 128 := by decide
+  obtain ⟨_,source,omitted,zero,cs,old,run,complete,value,_⟩ := completed_edge_order
+  obtain ⟨f,moved,rel⟩ := Physical.run_from_pilot run
+  have done := rel.complete_iff.mp complete
+  obtain ⟨k,j,before,fired,atTile⟩ := Physical.completed_payload moved done rank tile
+  have onOld := rel.issued_iff.mpr fired
+  have arrivals (lane : Fin 128) : ∃ m < k, f.history[m]? = some (arrival rank lane Bool.true) := by
+    obtain ⟨m,lt,atM⟩ := everyLaneBefore run (r := rank) (post := Bool.true)
+      (by intro p hp; cases hp; rfl) onOld rfl lane
+    exact ⟨m,lt,rel.issued_iff.mp atM⟩
+  let u : Coordinate 257 64 := (256,0)
+  have own : tileIndex u = tile.val := by decide
+  have placed := values_of_classified_run starts.inputs
+    (fun pr st => classifyValueStep (reachableShape pr) st (copyBeforeTile starts fits pr)) run
+  have output := placed.output rank u (complete.1 _)
+  have sum : reduceScatter (fun q _ => shapeOrder (senders q)) inputs rank u = 3 := by
+    rw [reduceScatter_eq_sum_of_covers _ _ _ u.1 u.2 (source_covers rank),Fin.sum_univ_two]
+    norm_num [inputs]
+  refine ⟨cs,f,moved,done,⟨old,run,complete,rel⟩,zero,rel.mem ▸ value,?_,k,j,before,fired,
+    arrivals,_,_,atTile,source_reads_descriptor rank tile block rfl rfl ▸ source,⟨u,own,rfl⟩,omitted⟩
+  change (f.mem.cell (outputSlot rank u.1 u.2)).readAs .real = _
+  rw [← rel.mem,output,sum]; rfl
+
+#axiomsClean complete_physical_edge
+#print_trust_assumptions complete_physical_edge
 end VeriTile.Bench.T05.Aligned.EdgeOrder

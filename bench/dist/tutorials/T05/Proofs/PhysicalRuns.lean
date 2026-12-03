@@ -1,4 +1,7 @@
 import bench.dist.tutorials.T05.Proofs.PhysicalStep
+
+/-! Replay complete or partial schedules between the T05-local launch that
+records physical descriptor reads and the shared pilot. -/
 namespace VeriTile.Bench.T05.Aligned.Physical
 open VeriTile.Dist VeriTile.Tests.T05Pilot VeriTile.Tests.T05Pilot.Whole
 open VeriTile.Tests.E2ReadsFromDetermined VeriTile.Triton
