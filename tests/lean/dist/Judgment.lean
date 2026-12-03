@@ -313,4 +313,215 @@ theorem notImplementsAll (w : CellWrites) (add) (σ : DistState) (spec : Config 
 
 end SpinningLockStandIn
 
+/-- The CTA really enters its wait. This nonempty prefix has no
+continuation to a complete configuration. -/
+theorem blockedPrefixCannotComplete (w : CellWrites) (s : DistState) :
+    ¬ CanCompleteFromEveryPrefix (launch w) s := by
+  intro extend
+  obtain ⟨rest, g, run, done_⟩ := extend [.agent actor] (opened w s)
+    (.cons (openStep w s) (.nil _))
+  cases run with
+  | nil =>
+    have active := done_.1 actor
+    simp [opened] at active
+  | cons first _ => exact openedStuck first
+
+#axiomsClean blockedPrefixCannotComplete
+
+namespace PrefixChoice
+
+private def writer : Agent := .cta ⟨0,[1]⟩
+private def event (a : Agent) : Emission :=
+  if a = actor then ⟨a,.wait (.rendezvous 0) .eq 0 (.atomic .sys .acquire),.noValue⟩
+  else ⟨a,.bump ⟨.rendezvous 0,.set,1,.atomic .sys .release⟩,.noValue⟩
+/-- Two CTAs compete to run the EQ-zero reader before the SET-one publisher. -/
+def rendezvousLaunch : Launch Bool := {launch putCellWrites with
+  start := fun a => if a = actor ∨ a = writer then some false else none
+  program := fun a => ⟨fun _ => emptySegment a,fun done_ _ =>
+    if done_ then .finish else .emitGroup (event a) [] (fun _ => true)⟩ }
+
+private def stage (s : Config Bool) (a : Agent) (pc : Bool) : Config Bool :=
+  { s with
+    history := s.history ++ [.segment a ∅ ∅]
+    pc := Function.update s.pc a (((rendezvousLaunch.program a).next pc s.mem).cursor)}
+private def issue (s : Config Bool) (a : Agent) : Config Bool :=
+  { s with
+    history := s.history ++ [.issued a (event a)]
+    pc := Function.update s.pc a (some (.ready true))}
+private theorem stageStep (s : Config Bool) (a : Agent) (pc : Bool)
+    (here : s.pc a = some (.ready pc)) : step rendezvousLaunch s (.agent a) (stage s a pc) :=
+  step.segment (l := rendezvousLaunch) (pc := pc) here rfl rfl (by simp [rendezvousLaunch,emptySegment]) rfl
+private theorem issueStep (s : Config Bool) (a : Agent)
+    (here : s.pc a = some (.waiting (event a) [] (fun _ => true)))
+    (clear_ : s.pending = []) (enabled : Fire rendezvousLaunch s.toMachine (event a) s.mem s.pending none) :
+    step rendezvousLaunch s (.agent a) (issue s a) := by
+  unfold issue
+  refine step.fire (l := rendezvousLaunch) (k:=fun _ => true) (values := [none]) (final := ⟨s.mem,s.history ++ [Occurrence.issued a (event a)],s.pending⟩) here ?_ ?_
+  · intro x h; obtain rfl : x = event a := List.mem_singleton.mp h
+    by_cases ha : a = actor <;> simp [event,ha,own]
+  · refine .cons ?_ ?_ ?_ enabled (.nil _)
+    · intro k p m h; by_cases ha : a = actor <;> simp [event,ha,Event.accesses,Bump.accesses] at h
+    · intro k p m h; by_cases ha : a = actor <;> simp [event,ha,Event.accesses,Bump.accesses] at h
+    · rintro ⟨o,ho,_⟩; rw [clear_] at ho; cases ho
+
+def rendezvousStart := rendezvousLaunch.initial (DistState.single default)
+private def turn (s : Config Bool) (a : Agent) := stage (issue (stage s a false) a) a true
+private def good := turn (turn rendezvousStart actor) writer
+private def bad := stage (turn rendezvousStart writer) actor false
+
+private theorem oneTurn (s : Config Bool) (a : Agent) (here : s.pc a = some (.ready false))
+    (clear_ : s.pending = []) (enabled : Fire rendezvousLaunch (stage s a false).toMachine (event a) s.mem s.pending none) :
+    Run rendezvousLaunch s [.agent a,.agent a,.agent a] (turn s a) :=
+  .cons (stageStep s a false here)
+    (.cons (issueStep _ a (by simp [stage,rendezvousLaunch,Next.cursor]) clear_ enabled)
+      (.cons (stageStep _ a true (by simp [issue])) (.nil _)))
+
+private theorem publish (s : Config Bool) :
+    Fire rendezvousLaunch (stage s writer false).toMachine (event writer) s.mem s.pending none := by
+  change Fire _ _ ⟨writer,.bump ⟨.rendezvous 0,.set,1,.atomic .sys .release⟩,.noValue⟩ _ _ _
+  exact Fire.bump _ _ 0 (by intro h; contradiction)
+
+private theorem append {l : Launch P} (h : Run l s cs t) (k : Run l t ds u) :
+    Run l s (cs ++ ds) u := by
+  induction h with
+  | nil => exact k
+  | cons st _ ih => exact .cons st (ih k)
+
+private theorem goodRun :
+    Run rendezvousLaunch rendezvousStart [.agent actor,.agent actor,.agent actor,.agent writer,.agent writer,.agent writer] good := by
+  have first := oneTurn rendezvousStart actor (by simp [rendezvousStart,rendezvousLaunch,Launch.initial]) rfl
+    (by change Fire _ _ ⟨actor,.wait (.rendezvous 0) .eq 0 (.atomic .sys .acquire),.noValue⟩ _ _ _
+        exact Fire.wait _ _ _ _ _ 0 rfl rfl)
+  have second := oneTurn (turn rendezvousStart actor) writer
+    (by simp [turn,stage,issue,rendezvousLaunch,Launch.initial,Next.cursor,Function.update,rendezvousStart,writer,actor]) rfl (publish _)
+  exact append first second
+
+private theorem goodComplete : Complete good := by
+  refine ⟨fun a => ?_,by simp [good,turn,stage,issue,rendezvousStart,Launch.initial]⟩
+  by_cases ha : a = actor <;> by_cases hw : a = writer <;>
+    simp_all [good,turn,stage,issue,rendezvousStart,rendezvousLaunch,Launch.initial,Next.cursor,Function.update,writer,actor]
+
+private theorem noRace : ¬ DataRace rendezvousLaunch good.history := by
+  rintro ⟨i,j,x,y,p,k,k',m,m',_,hx,_,ax,_⟩
+  have mem := List.mem_of_getElem? hx
+  change x ∈ [.segment actor ∅ ∅,.issued actor (event actor),.segment actor ∅ ∅,
+    .segment writer ∅ ∅,.issued writer (event writer),.segment writer ∅ ∅] at mem
+  simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+  rcases mem with rfl|rfl|rfl|rfl|rfl|rfl <;> cases k <;> cases m <;>
+    simp [Occurrence.access,event,actor,writer,Event.accesses,Bump.accesses] at ax
+
+private theorem badRun : Run rendezvousLaunch rendezvousStart [.agent writer,.agent writer,.agent writer,.agent actor] bad := by
+  have first := oneTurn rendezvousStart writer (by simp [rendezvousStart,rendezvousLaunch,Launch.initial]) rfl (publish _)
+  have last := stageStep (turn rendezvousStart writer) actor false
+    (by simp [turn,stage,issue,rendezvousLaunch,Launch.initial,Next.cursor,Function.update,rendezvousStart,writer,actor])
+  exact append first (.cons last (.nil _))
+
+private theorem stuck {t : Config Bool} {c : Choice} : ¬ step rendezvousLaunch bad c t := by
+  intro move
+  have waitPC : bad.pc actor = some (.waiting (event actor) [] (fun _ => true)) := by
+    simp [bad,stage,rendezvousLaunch,Next.cursor]
+  have nonePC (a : Agent) (ne : a ≠ actor) : bad.pc a = none := by
+    by_cases hw : a = writer <;>
+      simp_all [bad,turn,stage,issue,rendezvousStart,rendezvousLaunch,Launch.initial,Next.cursor,Function.update]
+  cases c with
+  | agent a =>
+    by_cases ha : a = actor
+    · subst a
+      apply step_not_enabled_of_blocked waitPC _ ⟨t,move⟩
+      refine ⟨[],event actor,[],bad.toMachine,[],rfl,.nil _,?_,?_,?_⟩
+      · intro k p m h; simp [event,Event.accesses] at h
+      · intro k p m h; simp [event,Event.accesses] at h
+      · exact .inr ⟨.rendezvous 0,.eq,0,_,1,rfl,rfl,by rfl,by simp [Cmp.holds]⟩
+    · cases move <;> simp_all
+  | delivery _ => cases move; simp_all [bad,stage,turn,issue,rendezvousStart,Launch.initial]
+
+/-- Both CTAs can finish with the EQ-zero reader first. Publishing one first
+leaves that same reader permanently blocked at its actual rendezvous wait. -/
+theorem completion_without_prefix_progress :
+    Completes rendezvousLaunch rendezvousStart.mem ∧ ¬ CanCompleteFromEveryPrefix rendezvousLaunch rendezvousStart.mem := by
+  constructor
+  · exact ⟨_,_,goodRun,goodComplete,noRace⟩
+  · intro progress
+    obtain ⟨cs,f,run,done_⟩ := progress _ _ badRun
+    cases run with
+    | nil => have h := done_.1 actor; simp [bad,stage,rendezvousLaunch,Next.cursor] at h
+    | cons first _ => exact stuck first
+
+#axiomsClean completion_without_prefix_progress
+private def out : Addr := ⟨.global 0,"result",0⟩
+/-- One launched CTA stores a natural one into its owned result cell. -/
+def storeLaunch : Launch Unit where
+  start a := if a = actor then some () else none
+  program a := ⟨fun _ => ⟨a,fun s => some (s.putCell out (.of .nat 1)),fun _ => ∅,fun _ => {out}⟩,
+    fun _ _ => .finish⟩
+  symm := fun _ => false
+  reach := .global
+  gridRank := fun _ => 1
+  abstractInitial := fun _ => 0
+  roster := fun _ => none
+  cells := putCellWrites
+
+def stored (s : DistState) : Config Unit :=
+  { mem := s.putCell out (.of .nat 1)
+    pc := Function.update (storeLaunch.initial s).pc actor none
+    history := [.segment actor ∅ {out}] }
+
+private theorem storedStep (s : DistState) :
+    step storeLaunch (storeLaunch.initial s) (.agent actor) (stored s) := by
+  have move := step.segment (l := storeLaunch) (s := storeLaunch.initial s) (a := actor)
+    (pc:=()) (by simp [Launch.initial,storeLaunch]) rfl rfl
+    (by intro p h
+        have : p = out := by simpa [storeLaunch] using h
+        subst p; exact ⟨⟨trivial,Or.inl rfl⟩,notInFlight _ _ (by simp [Machine.trace,Launch.initial])⟩)
+    (by rfl)
+  exact move
+
+private theorem allStored {s : DistState} {c f} (st : step storeLaunch (storeLaunch.initial s) c f) :
+    f = stored s := by
+  cases st with
+  | @segment a pc seg mem atPC code owner free success =>
+    have ha : a = actor := by by_contra ne; simp [Launch.initial,storeLaunch,ne] at atPC
+    cases pc; rw [code] at success ⊢; rw [ha] at success ⊢
+    change some (s.putCell out (.of .nat 1)) = some mem at success
+    obtain rfl := Option.some.inj success
+    rfl
+  | @fire a h t k m vs atPC =>
+    by_cases ha : a = actor <;> simp [Launch.initial,storeLaunch,ha] at atPC
+  | deliver out_ => simp [Launch.initial] at out_
+
+private theorem storedDone (s : DistState) : Complete (stored s) :=
+  ⟨fun a => by by_cases ha : a = actor <;> simp [stored,Launch.initial,storeLaunch,Function.update,ha],by simp [stored]⟩
+private theorem storedStuck {s : DistState} {c f} : ¬ step storeLaunch (stored s) c f := by
+  intro st; have dead := (storedDone s).1; cases st <;> simp_all [stored]
+
+/-- A physical store has one enabled CTA. The empty prefix extends by
+one step and its only nonempty prefix is complete, with the stored one. -/
+theorem store_progress (s : DistState) :
+    CanCompleteFromEveryPrefix storeLaunch s ∧
+      Run storeLaunch (storeLaunch.initial s) [.agent actor] (stored s) ∧
+      (stored s).mem.cell out = .of .nat 1 := by
+  refine ⟨?_,.cons (storedStep s) (.nil _),s.cell_putCell _ _⟩
+  intro cs f run
+  cases run with
+  | nil => exact ⟨_,_,.cons (storedStep s) (.nil _),storedDone s⟩
+  | cons first tail =>
+    obtain rfl := allStored first
+    cases tail with
+    | nil => exact ⟨_,_,.nil _,storedDone s⟩
+    | cons impossible _ => exact False.elim (storedStuck impossible)
+
+/-- The committed store fixture starts with physical zero and ends with one. -/
+theorem zero_to_one :
+    let σ := (DistState.single default).putCell out (.of .nat 0)
+    CanCompleteFromEveryPrefix storeLaunch σ ∧
+      Run storeLaunch (storeLaunch.initial σ) [.agent actor] (stored σ) ∧
+      σ.cell out = .of .nat 0 ∧ (stored σ).mem.cell out = .of .nat 1 := by
+  let σ := (DistState.single default).putCell out (.of .nat 0)
+  obtain ⟨live,run,one⟩ := store_progress σ
+  exact ⟨live,run,DistState.cell_putCell ..,one⟩
+
+#axiomsClean store_progress
+#axiomsClean zero_to_one
+end PrefixChoice
+
 end VeriTile.Tests.Judgment
