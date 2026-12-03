@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "softmax_triton3",
+    "lean": "VeriTile.Bench.Repairs.SoftmaxTriton3.softmax_kernel",
+    "source": "bench/tritonbench_g/softmax_triton3/softmax_triton3.py::softmax_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "n_cols",
+      "value": 3
+    },
+    {
+      "parameter": "mask_ptr",
+      "buffer": "mask_ptr"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/softmax_triton3-in-input_ptr.tensor"
+        },
+        "mask_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/softmax_triton3-in-mask_ptr.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a2/softmax_triton3-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}
