@@ -70,6 +70,7 @@ if [ "$lean" = 1 ]; then
   commands+=("python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/test_fork_targets.py"
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              # Fork-owned regression modules that no target gate builds.
              "bash tests/interp/run_regression.sh"
              "bash tests/interp/run_family_a1.sh"
@@ -108,7 +109,6 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpBridgeCensus"
              "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
-             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -128,6 +128,15 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.UnguardedShared"
              "lake build tests.lean.dist.Location"
              "lake build bench.dist.tutorials.T01.Kernels"
+             "lake build bench.dist.tutorials.T01.Proofs.Signal"
+             "lake build bench.dist.tutorials.T01.Proofs.Output"
+             "lake build bench.dist.tutorials.T01.Proofs.Execution"
+             "lake build bench.dist.tutorials.T01.Proofs.FirstHandoff"
+             "lake build bench.dist.tutorials.T01.Proofs.HandoffExecution"
+             "lake build bench.dist.tutorials.T01.Proofs.ConsumerPrefix"
+             "lake build bench.dist.tutorials.T01.Proofs.ConsumerHandoff"
+             "lake build bench.dist.tutorials.T01.Proofs.ConsumerOutput"
+             "lake build bench.dist.tutorials.T01.Proofs.Generations"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
@@ -216,13 +225,15 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
+             "lake build tests.lean.dist.Tutorial01AppendixScope"
+             "lake build tests.lean.dist.Tutorial01WriterRank"
              "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
              "lake build tests.lean.dist.E2ReadsFromDetermined"
              "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.Tutorial06Put"
              "lake build tests.lean.dist.Tutorial06Order"
-             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder"
+             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
@@ -234,11 +245,14 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T04.Kernels"
+             "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
              "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
+             "lake build tests.lean.dist.Tutorial06Handoff"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
@@ -255,6 +269,8 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
+  commands+=("lake build NanoGPTGradClip"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
   # Build every root lean_lib registration and audit each registered test module.
   declare -A covered=()
   test_modules=()
@@ -326,11 +342,13 @@ stop() {
 trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
 # A concurrent run starts after the command before it and ends before the command after it:
-# the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
-# lies between). test_fork_targets.py writes probe modules into the checkout, so it never
-# overlaps a replay.
+# the four replays, then check_frozen_statements.py with test_fork_targets.py and the FP suite
+# (VeriTileStaging lies between). test_fork_targets.py writes probe modules into the checkout, so
+# it never overlaps a replay. The FP suite's Lake builds rebuild none of the frozen statements' modules
+# or their imports: the four targets and VeriTileStaging built all of them before (#989).
 concurrent() {
-  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ]]
+  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ||
+     $1 == *"unittest discover -s scripts -p test_fp_*.py" ]]
 }
 run() {
   local index=$1 code test_args=()
