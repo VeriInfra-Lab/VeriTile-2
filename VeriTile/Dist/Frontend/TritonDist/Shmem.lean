@@ -1,3 +1,4 @@
+import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Dist.Event
 
@@ -41,6 +42,9 @@ structure Context where
   evalSignalWord : Syntax → Option Addr
   collectiveReady : Call → Bool
   teamRound : Option TeamRound := none
+  /-- Scalar conversion performed by the actual uint64 binding. -/
+  evalSignalValue : Option (Syntax → Option Nat) := none
+  signalRegion : Addr → Option SignalRegion.Reading := fun _ => none
 
 /-- One transfer issued by the collective agent (D4). Only blocking gets
 return with their matching completion in the initiation step (M1, E-NV6). -/
@@ -95,7 +99,11 @@ private def localCell (issuer : Agent) (addr : Addr) : Bool :=
 private def remoteWord (ctx : Context) (p : Syntax) (pe : Rank) : Option Addr := do
   let addr ← ctx.evalSignalWord p
   guard (addr.space = .global ctx.issuer.rankOf)
-  symmAt ctx.symmetric addr pe
+  let dest ← symmAt ctx.symmetric addr pe
+  match ctx.signalRegion dest with
+  | some .int32 | some .int64 => none
+  | some (.nvshmem _) => return dest
+  | none => none
 
 private def delivered (issuer : Agent) : Bump :=
   ⟨.delivered issuer, .add, 1, .shmem .release⟩
@@ -122,12 +130,12 @@ private def lowerCopy (ctx : Context) (kind : CopyKind) (dst src bytes pe : Synt
     return ⟨ctx.issuer, ⟨src, ← peer dst, nbi, some (delivered ctx.issuer)⟩, Bool.false⟩
   | .signalBlock nbi word value op =>
     let word ← remoteWord ctx word pe
-    let value ← ctx.evalNat value
+    let value ← (ctx.evalSignalValue.getD ctx.evalNat) value
     return ⟨ctx.issuer, ⟨src, ← peer dst, nbi, some ⟨.word word, op, value, .shmem .release⟩⟩,
       Bool.false⟩
   | .signalWarp word value op =>
     let word ← remoteWord ctx word pe
-    let value ← ctx.evalNat value
+    let value ← (ctx.evalSignalValue.getD ctx.evalNat) value
     return ⟨ctx.issuer,
       ⟨src, ← peer dst, Bool.true, some ⟨.word word, op, value, .shmem .release⟩⟩, Bool.false⟩
 
@@ -145,11 +153,11 @@ def Call.lower (ctx : Context) : Call → Option Result
     let pe ← ctx.evalNat pe
     guard (pe < ctx.peCount)
     let word ← remoteWord ctx word pe
-    let value ← ctx.evalNat value
+    let value ← (ctx.evalSignalValue.getD ctx.evalNat) value
     return .event (.bump ⟨.word word, op, value, .shmem .release⟩)
   | .signalWait word value cmp => do
     let word ← remoteWord ctx word ctx.issuer.rankOf
-    let value ← ctx.evalNat value
+    let value ← (ctx.evalSignalValue.getD ctx.evalNat) value
     return .event (.wait (.word word) cmp value (.shmem .acquire))
 
 /-- Calls are keyed by their syntax-tree paths for the segment frontend (#82). -/

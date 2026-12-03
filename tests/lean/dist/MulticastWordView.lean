@@ -2,10 +2,12 @@
 -- Licence: MIT
 -- Changes: rewritten as a minimal example; compare the public pointer adapter with the pinned grid-barrier operands
 import VeriTile.Dist.Frontend.TritonExt.PointerCasts
+import VeriTile.Dist.Frontend.TritonExt.WordPayload
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.MulticastWordView
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonExt.PointerCasts
+open VeriTile.Dist.Frontend.TritonExt.WordPayload
 
 private def wordView (unit : SourceDType) : Launch := { pointers := [
   ⟨"ptr", ⟨.global 0, "scratch", 4096, 16, unit, Bool.true⟩, .i8⟩] }
@@ -19,6 +21,74 @@ theorem wholeWordAccepted : readWord .u64 = .ok [.read .u64 ⟨⟨.global 0, "sc
 #axiomsClean mixedWidthRejected
 #axiomsClean wholeWordAccepted
 
+/-! ## Root 22 64-bit / four 16-bit-lane payload relation (#890) -/
+
+/-- Four distinct non-zero BF16 bit patterns (1.0, -2.0, 3.0, -0.0078125) for word 0. -/
+private def root22Lanes0 : Fin 4 → BitVec 16
+  | 0 => 0x3F80#16
+  | 1 => 0xC000#16
+  | 2 => 0x4040#16
+  | 3 => 0xBC00#16
+
+/-- Four distinct non-zero BF16 bit patterns (4.0, 5.0, -0.5, 10.0) for word 1. -/
+private def root22Lanes1 : Fin 4 → BitVec 16
+  | 0 => 0x4080#16
+  | 1 => 0x40A0#16
+  | 2 => 0xBF00#16
+  | 3 => 0x4120#16
+
+private def root22Word0 : BitVec 64 := 0xBC004040C0003F80#64
+private def root22Word1 : BitVec 64 := 0x4120BF0040A04080#64
+
+/-- Non-degenerate concrete instance for word 0: four distinct 16-bit lanes pack
+into `0xBC004040C0003F80` byte-for-byte in little-endian order. -/
+theorem root22Word0Relation : WordOverLanes16 root22Word0 root22Lanes0 := by
+  rw [wordOverLanes16_iff_eq_pack]
+  rfl
+
+/-- Non-degenerate concrete instance for word 1 (+8 bytes in Root 22). -/
+theorem root22Word1Relation : WordOverLanes16 root22Word1 root22Lanes1 := by
+  rw [wordOverLanes16_iff_eq_pack]
+  rfl
+
+/-- Swapping lanes 0 and 1 breaks `WordOverLanes16` (lane-order sensitivity). -/
+private def swappedLanes0 : Fin 4 → BitVec 16
+  | 0 => 0xC000#16
+  | 1 => 0x3F80#16
+  | 2 => 0x4040#16
+  | 3 => 0xBC00#16
+
+theorem root22SwappedLanesRejected : ¬ WordOverLanes16 root22Word0 swappedLanes0 := by
+  intro h
+  have hbyte := h 0 0
+  contradiction
+
+/-- Swapping the two bytes within lane 0 (`0x3F80` vs `0x803F`) breaks
+`WordOverLanes16` (little-endian byte-order sensitivity). -/
+private def byteSwappedLanes0 : Fin 4 → BitVec 16
+  | 0 => 0x803F#16
+  | 1 => 0xC000#16
+  | 2 => 0x4040#16
+  | 3 => 0xBC00#16
+
+theorem root22ByteSwappedLaneRejected : ¬ WordOverLanes16 root22Word0 byteSwappedLanes0 := by
+  intro h
+  have hbyte := h 0 0
+  contradiction
+
+#axiomsClean unpackLanes16_packLanes16
+#axiomsClean packLanes16_unpackLanes16
+#axiomsClean wordOverLanes16_packLanes16
+#axiomsClean wordOverLanes16_eq_pack
+#axiomsClean wordOverLanes16_iff_eq_pack
+#axiomsClean wordOverLanes16_iff_unpack_eq
+#axiomsClean wordOverLanes16_unique_word
+#axiomsClean wordOverLanes16_unique_lanes
+#axiomsClean root22Word0Relation
+#axiomsClean root22Word1Relation
+#axiomsClean root22SwappedLanesRejected
+#axiomsClean root22ByteSwappedLaneRejected
+
 end VeriTile.Tests.MulticastWordView
 
 namespace VeriTile.Tests.GridBarrierViews
@@ -26,7 +96,7 @@ open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonExt.PointerCasts
 
 private def commonLaunch (unit : SourceDType) (address : Int := 4096) : Launch :=
   ⟨[⟨"ptr", ⟨.global 0, "grid", 4096, 24, unit, Bool.true⟩, unit⟩],
-   [("grid_ws_abi_address", address), ("local_rank", 1), ("thread_idx", 0), ("num_ranks", 2)]⟩
+   [("grid_ws_abi_address", address), ("local_rank", 1), ("thread_idx", 0), ("num_ranks", 2)], []⟩
 private def slot (offset : Nat) : CellRange := ⟨⟨.global 0, "grid", offset⟩, 1⟩
 
 -- Same spelling used on CO 76 and 125.

@@ -24,7 +24,11 @@ private theorem openStep (w : CellWrites) (s : Config PC) (p : Fin 2)
     step (launch 2 1 2 w) s (.agent (actor p)) (opened s p) := by
   have st := @step.segment _ (launch 2 1 2 w) s (actor p) (some (0,p)) (idle (actor p)) s.mem pc
     rfl rfl (by simp [idle]) rfl
-  simpa only [actor, opened, idle, original_next, Next.cursor, submit, packet, Fin.val_zero, Nat.zero_add,
+  have next : ((launch 2 1 2 w).program (actor p)).next (some (0,p)) s.mem =
+      .emitGroup (submit p) [] (fun _ => none) := by
+    simpa [actor, submit, packet] using (original_next (width := 1) w s.mem (0 : Fin 2) p)
+  rw [next] at st
+  simpa only [actor, opened, idle, Next.cursor, submit, packet, Fin.val_zero, Nat.zero_add,
     waiting] using st
 
 private theorem issueStep (w : CellWrites) (s : Config PC) (p : Fin 2)
@@ -118,3 +122,15 @@ theorem original_not_drf (w : CellWrites) (mem : DistState) : ¬ DRF (launch 2 1
 
 #axiomsClean original_not_drf
 end VeriTile.Bench.T02.RouteB.Dispatch
+
+namespace VeriTile.Bench.T02.RouteB.Example
+open VeriTile.Dist
+
+/-- The same four inputs at the host's repaired dispatch bound. -/
+theorem instD :
+    ImplementsAll (Dispatch.launch 2 2 (2 - 1) writer) initial (fun f => Result values f.mem) ∧
+    Completes (Dispatch.launch 2 2 (2 - 1) writer) initial :=
+  Dispatch.repaired_implementsAll_completes writer initial values initialized
+
+#axiomsClean instD
+end VeriTile.Bench.T02.RouteB.Example

@@ -120,7 +120,8 @@ names by a script: every name has exactly one row and no row is extra.
 | TileScale, host side | the signal utilities of `tilelang/distributed/host.py` | 2 |
 | Further names of the tutorials in scope | the three names that the decision of 2026-11-12 adds: `set_signal` and `wait_eq` of `triton_dist.kernels.common_ops`, and base Triton `tl.atomic_add` with `sem` and `scope` | 3 |
 | K-M imported common helpers | the three used names in pinned `python/triton_dist/kernels/nvidia/common_ops.py`, section 5.8 | 3 |
-| Total | | 210 |
+| NVSHMEM host, on stream | `nvshmem.core.barrier` on a stream, called at T06:398 through `triton_dist.utils.nvshmem_barrier_all_on_stream`; added by the decision of 2026-12-03, section 5.9 | 1 |
+| Total | | 211 |
 
 The three names of section 5.7 were not enumerated. They come from the
 decision and were located in tutorials 06, 07 and 08 by search.
@@ -143,7 +144,8 @@ both of its forms, and `T.sync_warp`. Neither name has a row: D8 of section
 6 and A4 and A5 of section 7 state how they are read. The host code of tutorials 01 to 08 does call
 host-side utilities, for example `nvshmem_barrier_all_on_stream` and
 `cudaMemcpyAsync`. These calls are host code, not kernel code, and have no
-row.
+row, with one exception: section 5.9 has a row for the on-stream world
+barrier, which tutorial 06 needs (#721, decision of 2026-12-03).
 
 ## 3. Sources
 
@@ -459,6 +461,17 @@ wording beside the version-of-record evidence.
   The notes of `nvshmem_quiet` have the same two sentences with
   `nvshmem_quiet` in place of `nvshmem_fence`. The 3.6.5 page has no note on
   GPU threads (E-NV22 is absent from it).
+- **E-NV29** (NV-USE, "Example NVSHMEM Program"; read on 2026-12-03). The
+  example kernel `simple_shift` performs a device-side put,
+  `nvshmem_int_p(destination, mype, peer)`. The host launches it with
+  `simple_shift<<<1, 1, 0, stream>>>(destination);`, then calls
+  `nvshmemx_barrier_all_on_stream(stream);`, then
+  `cudaMemcpyAsync(&msg, destination, sizeof(int), cudaMemcpyDeviceToHost, stream);`,
+  all on the same stream. The text says: "The kernel is launched asynchronously
+  on stream, followed by an NVSHMEM barrier on the stream to ensure that all
+  updates have completed, and an asynchronous copy to copy the updated
+  destination value to the host." Each PE reads only its own `destination`,
+  which the previous PE in the ring wrote.
 
 No binding of TD-SHC names a flush routine or a counted-signal routine.
 
@@ -498,6 +511,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV26 | [3.6.5 release notes](https://github.com/NVIDIA/nvshmem/releases/tag/v3.6.5-0) | Same limitation in 3.6.5; manual conflict remains open. |
 | E-NV27 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency) | Same in 3.6.5; newly recorded access/conflict passage. |
 | E-NV28 | [gen/api/ordering.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html#nvshmem-fence) | Same in 3.6.5 and `latest` (both read on 2026-11-17); in `latest` the GPU-thread note E-NV22 follows it. |
+| E-NV29 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#example-nvshmem-program) | Same in 3.6.5 and 3.8.0 ([3.8.0 page](https://archive.docs.nvidia.com/nvshmem/api/3.8.0/using.html#example-nvshmem-program); both read on 2026-12-03): identical example code and identical barrier sentence. Only an unrelated sentence differs: 3.6.5 "A stream is created and a symmetric integer called destination is allocated on every PE."; 3.8.0 "The example creates a stream and allocates a symmetric integer called destination on every PE." |
 
 ### 4.3 CUDA C++ memory model
 
@@ -1000,6 +1014,30 @@ The callee docstrings are lower-ranked front-end evidence: [unsafe_barrier_on_th
 | `common_ops.barrier_all_intra_node_atomic_cas_block` | b | [Docstring L155–157](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L155-L157) requires atomic support and warns against PCIe memory lacking atomic reads/writes; no ordering/rendezvous contract is stated | TD-KCO | weakest (W4) | [Front-end helper L154–168](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L168); each callee retains its existing row, including A1(b) for atomic_cas. The helper adds no guarantee. Its two spin loops are read by A3 and its `__syncthreads` by D8; the hardware requirement of its docstring is the platform property of A8 (decision of 2026-11-13) |
 | `common_ops.barrier_on_this_grid` | b | undocumented; [no docstring at L138–142](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L138-L142) | TD-KCO | named assumption (A9) | Front-end wrapper; the cooperative/unsafe callees have the quoted docstrings above but no rows in this inventory. In a kernel launched as a cooperative grid the call is a rendezvous of all blocks of the launch that orders their accesses (A9, decision of 2026-11-21). Outside such a launch nothing is assumed, and W4 applies as before: the semantics of the body, with no guarantee added. No callee row is added |
 | `common_ops.next_power_of_2` | none | undocumented; [no docstring at L270–272](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L270-L272) | TD-KCO | weakest (W3) | Compile-time value helper; no memory event and an unspecified result under W3. Its call to base Triton does not supply a documented contract in this inventory |
+
+### 5.9 NVSHMEM host, on stream
+
+**Status: supported by a documentation example and the implementation**
+(decision of 2026-12-03, [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)).
+The example is E-NV29; the implementation reading is in the Basis field. The
+row is counted in sections 2 and 8. No signed statement depends on it. The
+lowering is the unsigned
+[`VeriTile/Dist/HostBarrier.lean`](../../VeriTile/Dist/HostBarrier.lean); its
+tests are in [`tests/lean/dist/HostBarrier.lean`](../../tests/lean/dist/HostBarrier.lean).
+
+| Field | Text |
+| --- | --- |
+| Name | `host_barrier_on_stream` |
+| Primitive | `nvshmem.core.barrier(TEAM_WORLD, stream)`, which calls `nvshmemx_barrier_on_stream(team, stream)`. [T06:398](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L398) calls it through `nvshmem_barrier_all_on_stream(stream)` ([utils:304–306](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L304-L306)). |
+| Pattern | b |
+| Semantics | When the barrier returns on PE d, every unsignalled transfer issued by any PE k of the team, whose issuing work is stream-ordered before k's barrier, is complete at its destination. Visibility holds at the destination PE's own objects only (D2, E-NV15). The barrier returns only after every team PE has called it. |
+| Preconditions | (a) The put and the barrier are on the same stream, with the put first. In the documentation example (E-NV29) the kernel that puts and the barrier are submitted to one stream in that order. The model also counts work joined into the barrier's stream before the barrier, transitively, by a B3(b) join (`same_rank_stream_join_order`): it is then stream-ordered before the barrier on that stream. This extension rests on the registered B3(b) row `same_rank_stream_join_order` (#768), not on E-NV29, whose example shows only direct submission to one stream. At T06, the join at 376 puts K12 (366) into the prefix of 398. (b) Every PE of the team executes this barrier. (c) Only the target PE itself is guaranteed to see the update: no visibility claim is made for any other PE (D2, E-NV15). |
+| Event interface | A proxy CTA per rank, as A12's copy-engine proxy, runs the barrier. For each issuing agent a of each team PE k with c_a > 0 unsignalled transfers in k's covered prefix, it waits on `.delivered a` with `.ge c_a` in mode `.shmem .acquire`. It then runs the M2 rendezvous on `.rendezvous (2·key+1)`. The host key lies outside the invocation's device team keys; `HostBarrier.counter_disjoint` shows that it then meets no device barrier counter. Only existing `.wait` and `.bump` events on existing counters are used. |
+| Non-claims | Signalling puts. Streams that are not joined in. Termination; matched participation is precondition (b), not derived. MPG runs. Visibility at a third PE on a mixed fabric. That every unsignalled transfer of a counted agent lies either in the covered prefix or after its PE's barrier: the kernel translation supplies the per-launch issuers and counts. That the proxy CTA differs from every other agent of the launch, for example K13's CTAs: as A12 fixes distinct PIDs, this is the caller's obligation; admission excludes only the covered issuers. The plan's guarantees assume `Call.TeamAdmitted`: d is in the team, each PE appears once, and every member is admitted. That the list holds a call for every PE of the team is precondition (b), supplied by the caller. |
+| Basis | E-NV29 (NV-USE): the documentation's own example orders a device-side put with an on-stream barrier on the same stream and reads the target's value afterwards, "to ensure that all updates have completed". E-NV13 (C API): the team barrier "ensures that all previously issued stores and remote memory updates, including AMOs and RMA operations, done by any of the PEs in the active set are complete before returning". The NVSHMEM implementation as read, at tag `v3.6.5-0` ([barrier kernel, `nvshmemi_h_to_d_coll_defs.cuh` L47–67](https://github.com/NVIDIA/nvshmem/blob/v3.6.5-0/src/include/internal/non_abi/nvshmemi_h_to_d_coll_defs.cuh#L47-L67); [`nvshmemxi_barrier_all_on_stream`, `barrier_on_stream.cpp` L64–72](https://github.com/NVIDIA/nvshmem/blob/v3.6.5-0/src/host/coll/barrier/barrier_on_stream.cpp#L64-L72)) and at `devel` commit `3b02f36a06296752a47affa1d0bc976d6b68dfac` ([`barrier.cu` L13–40](https://github.com/NVIDIA/nvshmem/blob/3b02f36a06296752a47affa1d0bc976d6b68dfac/src/host/stream/coll/barrier/barrier.cu#L13-L40)), read 2026-12-03. The kernel runs a quiet of the PE's transfers to every PE over every queue pair (`nvshmemi_transfer_quiet` with `NVSHMEMX_PE_ANY` and `NVSHMEMX_QP_ALL`) only when the job connectivity is `>= NVSHMEMI_JOB_GPU_LDST_REMOTE_ATOMICS`. It always runs the team sync. It runs `nvshmemi_transfer_enforce_consistency_at_target` only when the connectivity is `> NVSHMEMI_JOB_GPU_PROXY`, that is `NVSHMEMI_JOB_GPU_PROXY_CST`. Outside limited-MPG runs the all-PE form calls the team form over `NVSHMEM_TEAM_WORLD`. The implementation corroborates; it is not documentation. The Python on-stream documentation has not been checked. |
+| Basis, NVLink direct load/store path | As read, connectivity `NVSHMEMI_JOB_GPU_LDST_ATOMICS` or `NVSHMEMI_JOB_GPU_LDST` (direct load/store, for example NVLink only) is below `NVSHMEMI_JOB_GPU_LDST_REMOTE_ATOMICS`, so the kernel skips the quiet, and it also skips the consistency step. A put is then the issuing kernel's own stores, and its completion rests on the kernel boundary: the barrier kernel starts only after the kernels stream-ordered before it have ended (I). E-NV13 states global visibility on systems with only NVLink. Not claimed: E-NV29 does not state its fabric, and whether it covers this direct path is an open owner decision (list bh). Until the owner decides, the rule makes no claim for runs whose connectivity is `NVSHMEMI_JOB_GPU_LDST` or `NVSHMEMI_JOB_GPU_LDST_ATOMICS`. |
+| Former open point | The 3.6.5 barrier Notes say that ordering APIs "issued on the CPU and the GPU only order communication operations that were issued from the CPU and the GPU, respectively". The owner settled this on 2026-12-03 with E-NV29: the documented example orders a put issued by a kernel with the on-stream barrier. |
+| Treatment | documented: supported by a documentation example (E-NV29) and the implementation (decision of 2026-12-03) |
 
 ## 6. Inferences and decisions that apply to many rows
 
@@ -1756,12 +1794,13 @@ the kernel is listed here.
 | 5.6 TileScale, host side | 2 | 0 | 0 | 2 | 0 |
 | 5.7 Further names of the tutorials | 3 | 0 | 1 | 2 | 0 |
 | 5.8 Common helpers used by K-M | 3 | 0 | 1 | 2 | 0 |
-| Total | 210 | 86 | 14 | 85 | 25 |
+| 5.9 NVSHMEM host, on stream | 1 | 1 | 0 | 0 | 0 |
+| Total | 211 | 87 | 14 | 85 | 25 |
 
-By pattern: a 52, b 47, c 60, none 51.
+By pattern: a 52, b 48, c 60, none 51.
 
 Of the 14 rows under a named assumption, 12 are under A1, one (`dl.notify`)
-is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row.
+is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row. The decision of 2026-12-03 adds the row of section 5.9 (pattern b, documented by E-NV29 and E-NV13), so the table has 211 rows: 87 documented, 14 under a named assumption, 85 weakest and 25 out of scope.
 
 Before the decisions of 2026-11-12 the table had 202 rows: 79 documented, 19
 under a named assumption, 79 weakest and 25 out of scope. Seven rows moved
@@ -2010,3 +2049,38 @@ the lines cited; whether the registry of ticket S5.3 holds the entries;
 whether a launch of a K-M kernel is a cooperative grid on a device (A9); the
 page of the CUDA Programming Guide on cooperative groups, which A9 does not
 use.
+
+
+## Signal-word counting views
+
+S4 reads a word counter from the single physical cell at its address, using the natural tag. A frontend launch imports the source allocation with `SignalRegion.Reading.install` and supplies its address layout to `SignalRegion.CheckedRun`. The same cell carries the value returned to a waiting program. The registry records the following source readings.
+
+| Reading | Source evidence | Admission at the source boundary |
+| --- | --- | --- |
+| `nvshmem_signal_uint64` | NVSHMEM 3.6.5 NV-SIG / NV-SYNC in §4.2 and E-NV10–12. The CUDA binding casts the pointer and comparison operand to uint64. The pinned utility selects torch.int64 because the binding lacks uint64. [CUDA binding](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/libnvshmem_device.py#L572-L590), [allocation](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L570-L572). | An int64 backing word supplies its unsigned bit pattern, including bit 63. The unsigned and signed input variants check their respective source tags and mathematical bounds. The pointer client returns the observed word and publishes SET or modulo-64-bit ADD at the peer. A frozen S4 adding bump can represent only a sum below 2^64. |
+| `typed_flag_bounded_count` | T01 allocates its signal using the pinned dtype and compares or publishes it using dl.wait/notify. K11 uses CAS 0→1 and 1→0 on the tutorial's int32 allocation before K10 consumes the scattered payload. [T01](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L83-L162), [T05 allocation](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L256-L264), [CAS loops](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L168), [typed load/store](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L583-L715). | A signed width-w flag can represent each checked source comparison and write in the range 0 ≤ n < 2^(w−1). Its source-facing loads return the signed value. The physical counter always contains a natural. The K10/K11 model-private stream handoff words additionally use A12. |
+
+A typed wait, notify or CAS requires a declared physical signal address. NVSHMEM pointer-view clients declare their signal allocations at launch. When the source quotation supplies an element declaration, including through `with_triton_signature`, lowering compares it to the reading at the resolved address. For a source without element declarations the caller supplies the storage ABI.
+
+A checked schedule uses the real S4 transition with the same states, events and returned values. It checks individual events inside a group at their own pre-state, and checks delayed transfer completion against the actual pending transfer. Source flag accesses through supported typed load/store and CAS forms have explicit events. A base segment whose write footprint includes a declared flag is outside this execution fragment. An abstract call-table result alone does not establish that an execution meets these checks.
+
+### Existing wait-crossing proofs and their witnesses
+
+The prior witnesses were checked against main at b0e032536. The new composed client, `TritonDistShmem.Counting.signedAllocationFires`, starts at a signed int32 allocation containing 8 and executes the generated segment and actual GE 7 wait, returning 8 in the frozen scheduler. A concrete counting
+model witnesses its own theorem. Correspondence with a signed source allocation
+also needs the applicable reading and its checks.
+
+| Claim family | Witness or remaining gap |
+| --- | --- |
+| T01 original, EQ and GE, signal/phase monotonicity and the race prefix | `tests/lean/dist/Tutorial01.lean`, `prefixRuns` is an actual producer and consumer run with successful word waits and a phase wait. The file proves the prefix parametrically. It contains no closed `prefixRuns` instance at `putCellWrites`, `zeroState` and `zeroState_signal`. Its `witness_concrete` proves monotonicity for both EQ and GE. The scope-only `ScopeCheckTutorial01.appendix_scope_consistent` checks a handoff description; source-level progress of the fixed appendix is **possibly vacuous** from that checker alone. |
+| T01 fixed system-scope model (K1) | `Tutorial01Sys.t01_detRaceFree` transfers to the same launch through `E2ReadsFromDetermined.t01_detRaceFree_transcription`. With natural-zero signals, `E2ReadsFromDetermined.t01_witness` completes the three-round schedule, fires its word waits and identifies the producer store read on queue slot 0. This is the fixed script's S4 witness. |
+| K11 and barrier reads-from families | In `tests/lean/dist/E2ReadsFromDetermined.lean`, `k11_witness` completes the two-rank CAS script with zero-initialized flags and identifies the writer of flag (0, 1). `barrier_witness` supplies a complete schedule and payload read for each barrier variant (word or phase), given the zero initial counter. Only the word variant witnesses a word wait. These witnesses use natural-tagged abstract memory. |
+| T05 stream wait, K10 reduction and K11 CAS flags in `race_free`, `model_t05` and `t05` | `tests/lean/dist/Tutorial05.lean:witnessed` supplies a complete, race-free two-rank run with exact output cells. `Tutorial05Completes.waitTurn` and `casTurn` distinguish S4 waits from CAS branches; `paddedCompleteRun` also exercises padding. `Tutorial05CAS.k11_completes` covers a standalone full CAS round. K11 CAS success is distinct from a word-count wait firing. |
+| Counting launch, `CountingRuns.counterDetRaceFree` | `CountingWitness.completeCounterWitness`, including the successful reader `Fire.wait` on the two producers' GE 2 word. |
+| Regression `WordCounterCheck.word_launch_not_detRaceFree` | `WordCounterCheck.prefixRun` uses `waitHalf` between the two increments and proves the expected history. |
+| DeepEP channel's stale head and reuse race | `DeepEPChannel.wrapRun` reaches the successful GE 1 word wait and finishes the seven-event history used by `dispatch_channel_not_drf`. `pollFirst` is the separate premature-poll counterexample; its initial poll does not witness successful reuse. |
+| Single-slot, two physical cells and capacity-two queue refinements | `IndexQueueSingleSlotWitness.completeScheduled`, `IndexQueueTwoCellRefines.concreteAllSchedules`, and `IndexQueueCapacityTwoClient.completedReuse` instantiate the respective models. The two-cell run records the successful publication wait; capacity-two also exercises reuse. |
+| Generic conditional or prefix results on arbitrary launches (including `IndexQueueRoomWait.roomWaitValue`, wait monotonicity and HB/scope soundness) | Without a particular launch, initial memory, reachable cursor and satisfied comparison, successful observation remains **possibly vacuous**. Queue witnesses above instantiate only their stated launches. A bare prefix invariant or a `CountMonotone` proof supplies no firing instance. |
+| T02, T06, T07/T08 and MoE source correspondence | Source/ABI checks, T06 arithmetic order, and T08's tile-index lemma do not produce a completed word-wait launch. Source-level safety across a wait on those sources remains **possibly vacuous** wherever only such evidence is cited. |
+
+`StorePublication.witness_concrete` executes its writer to publish 1. Its universal threshold argument constrains a receiver if it waits. A firing receiver in that particular launch remains **possibly vacuous** from the committed witness. The generic stream-order, HB and queue lemmas likewise need the concrete executions in the table for any source-level use.

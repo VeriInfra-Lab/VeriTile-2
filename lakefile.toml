@@ -509,6 +509,7 @@ globs = [
   "tests.lean.UnsignedLoopBinding",
   "tests.lean.WelfordCallMetadata",
   "tests.lean.WelfordSourceContexts",
+  "tests.lean.WhereLiteralDType",
   "tests.lean.InterpReflectSmoke",
   "tests.lean.InterpEvalSmoke",
   "tests.lean.InterpFloatCarrier",
@@ -516,6 +517,7 @@ globs = [
   "tests.lean.InterpArraySmoke",
   "tests.lean.InterpBridgeInvariant",
   "tests.lean.InterpAdequacyNeg",
+  "tests.lean.InterpBaseNatSub",
   "tests.lean.InterpFPValue",
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
@@ -557,9 +559,11 @@ globs = [
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
   "tests.lean.dist.PointerCasts",
+  "tests.lean.dist.SignalExecution",
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
   "bench.dist.tutorials.T01.+",
+  "bench.dist.tutorials.T04.+",
   "tests.lean.dist.TritonDistShmem",
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
@@ -613,14 +617,20 @@ globs = [
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
+  "tests.lean.dist.JudgmentBridge",
+  "tests.lean.dist.CountingSafety",
+  "tests.lean.dist.JudgmentBridgeConcurrent",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
+  "tests.lean.dist.Tutorial01AppendixScope",
+  "tests.lean.dist.Tutorial01WriterRank",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
   "tests.lean.dist.Tutorial05Stream",
   "tests.lean.dist.CurrentStreamOrder",
   "tests.lean.dist.StreamJoinOrder",
+  "tests.lean.dist.HostBarrier",
   "tests.lean.dist.Tutorial05HostCopy",
   "tests.lean.dist.Tutorial05Whole",
   "tests.lean.dist.Tutorial05WholeValues",
@@ -639,12 +649,14 @@ globs = [
   "tests.lean.dist.Tutorial05",
   "tests.lean.dist.Tutorial06Put",
   "tests.lean.dist.Tutorial06Order",
+  "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
   "tests.lean.InterpBridgeCensus",
   "tests.lean.dist.P2PTransferViews",
   "tests.lean.dist.P2PPutViews",
+  "tests.lean.dist.P2PBytes",
   "tests.lean.dist.MulticastWordView",
   "tests.lean.TileLangSyntax",
   "tests.lean.TileLangManualAcceptance",
@@ -654,8 +666,11 @@ globs = [
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
   "tests.lean.TileLangAlloc",
+  "tests.lean.TileLangExpr",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
+  "tests.lean.dist.Tutorial05Aligned",
+  "tests.lean.dist.Tutorial05PhysicalCompletion",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -690,6 +705,10 @@ root = "tests.interp.Main"
 [[lean_lib]]
 name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
+
+[[lean_lib]]
+name = "Tutorial05"
+globs = ["bench.dist.tutorials.T05.+"]
 
 [[lean_lib]]
 name = "Tutorial06"
@@ -731,79 +750,24 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
 
+# Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
+# rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
+# modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
+# Do not duplicate bench.tritonbench_g.* globs in another lean_lib without moreLeancArgs = ["-O0"].
+[[lean_lib]]
+name = "TritonBenchG"
+globs = ["bench.tritonbench_g.+"]
+moreLeancArgs = ["-O0"]
+
 [[lean_lib]]
 name = "InterpFamilyA1"
-globs = [
-  "bench.tritonbench_g.add_example.+",
-  "bench.tritonbench_g.add_value.+",
-  "bench.tritonbench_g.apply_penalty.+",
-  "bench.tritonbench_g.cosine_compute.+",
-  "bench.tritonbench_g.dropout_triton.+",
-  "bench.tritonbench_g.fifth_order_sph_harmonics.+",
-  "bench.tritonbench_g.fused_activation.+",
-  "bench.tritonbench_g.geglu_tanh_triton.+",
-  "bench.tritonbench_g.isfinite_kernel.+",
-  "bench.tritonbench_g.masked_add_cuda.+",
-  "bench.tritonbench_g.pow_scalar_tensor.+",
-  "bench.tritonbench_g.relu_strided_buffer.+",
-  "bench.tritonbench_g.relu_triton_kernel.+",
-  "bench.tritonbench_g.seeded_dropout.+",
-  "bench.tritonbench_g.sin_computation.+",
-  "bench.tritonbench_g.sin_kernel.+",
-  "bench.tritonbench_g.square_matrix.+",
-  "bench.tritonbench_g.swiglu_backward.+",
-  "bench.tritonbench_g.swiglu_fwd.+",
-  "bench.tritonbench_g.swiglu_triton.+",
-  "bench.tritonbench_g.triton_mul2.+",
-  "bench.tritonbench_g.uniform_sampling.+",
-  "bench.tritonbench_g.vector_addition.+",
-  "bench.tritonbench_g.vector_addition_custom.+",
-  "tests.interp.FamilyA1",
-]
+globs = ["tests.interp.FamilyA1"]
+
+[[lean_lib]]
+name = "NanoGPTGradClip"
+globs = ["bench.nanogpt.grad_clip.+"]
 
 [[lean_lib]]
 name = "InterpFamilyA2"
-globs = [
-  "tests.interp.FamilyA2",
-  "bench.tritonbench_g.matrix_reduction.Kernels",
-  "bench.tritonbench_g.softmax_triton1.Kernels",
-  "bench.tritonbench_g.softmax_triton2.Kernels",
-  "bench.tritonbench_g.triton_softmax.Kernels",
-  "bench.tritonbench_g.softmax_triton3.Kernels",
-  "bench.tritonbench_g.log_softmax.Kernels",
-  "bench.tritonbench_g.logsumexp_fwd.Kernels",
-  "bench.tritonbench_g.mean_reduction.Kernels",
-  "bench.tritonbench_g.ksoftmax_triton.Kernels",
-  "bench.tritonbench_g.token_softmax_llama.Kernels",
-  "bench.tritonbench_g.token_softmax_bloom.Kernels",
-  "bench.tritonbench_g.fast_rms_layernorm.Kernels",
-  "bench.tritonbench_g.l2_norm_bwd.Kernels",
-  "bench.tritonbench_g.l2_norm_triton1.Kernels",
-  "bench.tritonbench_g.l2_norm_triton2.Kernels",
-  "bench.tritonbench_g.rms_norm_triton.Kernels",
-  "bench.tritonbench_g.rmsnorm_fused.Kernels",
-  "bench.tritonbench_g.rmsnorm_fused_llama.Kernels",
-  "bench.tritonbench_g.rmsnorm_implementation.Kernels",
-  "bench.tritonbench_g.rmsnorm_implementation.Proofs.Sources.Parameters",
-  "bench.tritonbench_g.fast_layernorm.Kernels",
-  "bench.tritonbench_g.fused_layernorm_triton.Kernels",
-  "bench.tritonbench_g.fused_layernorm_triton.Proofs.Support.SourceTypes",
-  "bench.tritonbench_g.layer_norm_fwd.Kernels",
-  "bench.tritonbench_g.layer_norm_liger.Kernels",
-  "bench.tritonbench_g.layer_norm_ops.Kernels",
-  "bench.tritonbench_g.layer_norm_triton.Kernels",
-  "bench.tritonbench_g.layer_norm_welfold.Kernels",
-  "bench.tritonbench_g.layernorm_fwd_triton.Kernels",
-  "bench.tritonbench_g.cross_entropy1.Kernels",
-  "bench.tritonbench_g.cross_entropy2.Kernels",
-  "bench.tritonbench_g.cross_entropy_ops.Kernels",
-  "bench.tritonbench_g.fast_ce_loss.Kernels",
-  "bench.tritonbench_g.kldiv_compute.Kernels",
-  "bench.tritonbench_g.kldiv_compute.Proofs.Support.Parameters",
-  "bench.tritonbench_g.kldiv_ops.Kernels",
-  "bench.tritonbench_g.kldiv_ops.Proofs.Sources.Parameters",
-  "bench.tritonbench_g.kldiv_triton.Kernels",
-  "bench.tritonbench_g.max_reduction.Kernels",
-  "bench.tritonbench_g.softmax_flaggems.Kernels",
-  "bench.tritonbench_g.softmax_optimize.Kernels",
-]
+globs = ["tests.interp.FamilyA2"]
+moreLeancArgs = ["-O0"]
