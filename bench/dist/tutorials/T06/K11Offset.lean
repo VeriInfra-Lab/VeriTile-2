@@ -5,6 +5,7 @@ import bench.dist.tutorials.T06.Kernels
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.Tutorial05CAS
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 namespace VeriTile.Bench.T06.K11Offset
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -224,7 +225,7 @@ private theorem done_runs (acq : Bool) (w : CellWrites) (s : DistState)
 /-- Same zero-initialized physical flag, same real release group. Completing the
 matched acquire/reset clears it; omitting that group leaves it set. This is a
 source-derived one-word subexecution. The reset itself writes zero. Deleting
-only the acquire and constructing an HB edge on this run remain open. The
+only the acquire is checked separately below. No HB edge is constructed here. The
 native lowering interprets the spin/CAS source under A3 and A8. -/
 theorem deleted_acquire_changes_flag (w : CellWrites) (s : DistState)
     (zero : (s.cell (word 1 0)).readAs .nat = some 0) :
@@ -247,4 +248,102 @@ theorem four_pe_word_client :
 #axiomsClean four_pe_word_client
 #axiomsClean matching_cuts
 #axiomsClean deleted_acquire_changes_flag
+
+/-- Erase just the head acquire of the source-selected receiving CAS group.
+The actual reset extracted from its tail still executes. -/
+private noncomputable def resetOnly (a : Agent) : Option (List Group) := do
+  let groups ← script Bool.true a
+  if a = dst then
+    let [(_, [reset])] := groups | none
+    return [(reset,[])]
+  else return groups
+
+private def resetWord : Emission :=
+  emit dst (.bump ⟨.word flagCell,.set,0,.atomic .sys .relaxed⟩)
+
+private theorem resetOnly_script (a : Agent) :
+    resetOnly a = if a = src then some [send 0 1]
+      else if a = dst then some [(resetWord,[])] else none := by
+  by_cases hd : a = dst
+  · subst a
+    have different : dst ≠ src := by decide
+    simp [resetOnly, selected, recv, resetWord, different]
+  · simp [resetOnly, selected, hd]
+
+/-- The two variants start at the same four-PE state and retain both writes.
+Moving the still-present reset ahead of the send is possible exactly in the
+mutant below. The full 128-thread CTA phase and the host are outside this
+one-word source projection. -/
+theorem erase_acquire_keep_reset :
+    let w := VeriTile.Tests.FetchAddObservation.putCellWrites
+    let positive := roundLaunch Bool.true w
+    let mutant := lineLaunch resetOnly w
+    (∃ sched f, Run positive (positive.initial initial) sched f ∧ Complete f ∧
+      (f.mem.cell (word 1 0)).readAs .nat = some 0) ∧
+    ∃ f, Run mutant (mutant.initial initial)
+      [.agent dst,.agent dst,.agent src,.agent src,.agent dst,.agent src] f ∧ Complete f ∧
+      (f.mem.cell (word 1 0)).readAs .nat = some 1 := by
+  dsimp only
+  refine ⟨four_pe_word_client Bool.true,?_⟩
+  let w := VeriTile.Tests.FetchAddObservation.putCellWrites
+  let l := lineLaunch resetOnly w
+  let start := l.initial initial
+  have hdst : resetOnly dst = some [(resetWord,[])] := by rw [resetOnly_script]; rfl
+  have hsrc : resetOnly src = some [send 0 1] := by rw [resetOnly_script]; rfl
+  have ne : src ≠ dst := by decide
+  obtain ⟨cleared, first, c⟩ := turn1E (script := resetOnly) (w := w) (s := start)
+    (gs := [(resetWord,[])]) (n := 0) (a := dst) (x := resetWord)
+    (by simp [start,l,lineLaunch,Launch.initial,hdst]) hdst rfl
+    (by simp [resetWord,emit,lane,Agent.within])
+    (by intro k p m h; simp [resetWord,emit,Event.accesses,Bump.accesses] at h
+        rcases h with ⟨_,rfl,_⟩; exact ⟨3,rfl⟩) rfl (by simp [start,l,Launch.initial,Quiet]) fire_set
+  have srcPC : cleared.pc src = some (.ready 0) := by
+    rw [c.pc,Function.update_of_ne ne]
+    simp [start,l,lineLaunch,Launch.initial,hsrc]
+  have zero : (cleared.mem.cell flagCell).readAs .nat = some 0 := by rw [c.mem,w.read_same]; rfl
+  have quiet : Quiet cleared.history := by
+    rw [c.history]; simp [start,l,Launch.initial,Quiet,segOf,Occurrence.event?,resetWord,emit]
+  obtain ⟨posted, sendRun, p⟩ := turn2E (script := resetOnly) (w := w) (s := cleared)
+    (gs := [send 0 1]) (n := 0) (a := src) (x := (send 0 1).1)
+    (y := emit src (.bump ⟨.word flagCell,.set,1,.atomic .sys .release⟩)) srcPC hsrc rfl
+    (by simp [send,emit,lane,Agent.within]) (by simp [emit,lane,Agent.within])
+    (by intro k q m h; simp [send,emit,Event.accesses] at h; rcases h with ⟨_,rfl,_⟩; exact ⟨3,rfl⟩)
+    (by intro k q m h; simp [emit,Event.accesses,Bump.accesses] at h; rcases h with ⟨_,rfl,_⟩; exact ⟨3,rfl⟩)
+    c.pending quiet (by intro t; simp [send,emit]) (fire_waitWord zero rfl) fire_set
+  obtain ⟨stopped,finishD,d⟩ := finishE (script := resetOnly) (w := w) (s := posted) (a := dst) (n := 1)
+    (by rw [p.pc,Function.update_of_ne ne.symm,c.pc,Function.update_self]) hdst rfl
+  obtain ⟨f,finishS,facts⟩ := finishE (script := resetOnly) (w := w) (s := stopped) (a := src) (n := 1)
+    (by rw [d.pc,Function.update_of_ne ne,p.pc,Function.update_self]) hsrc rfl
+  refine ⟨f,appendRuns' first (appendRuns' sendRun (appendRuns' finishD finishS)),⟨?_,?_⟩,?_⟩
+  · intro a
+    by_cases hs : a = src
+    · subst a; rw [facts.pc,Function.update_self]
+    · rw [facts.pc,Function.update_of_ne hs]
+      by_cases hd : a = dst
+      · subst a; rw [d.pc,Function.update_self]
+      · rw [d.pc,Function.update_of_ne hd,p.pc,Function.update_of_ne hs,c.pc,Function.update_of_ne hd]
+        simp [start,l,Launch.initial,lineLaunch,resetOnly_script,hs,hd]
+  · rw [facts.pending,d.pending,p.pending,c.pending]; simp [start,l,Launch.initial]
+  · rw [facts.mem,d.mem,p.mem,w.read_same]; rfl
+
+/-- The receiving source group cannot fire first from the very same zero word,
+even after the receiving lane has opened its segment. Its head really waits
+for one and its unchanged tail would reset to zero. -/
+theorem kept_acquire_blocks_early_reset :
+    let l := roundLaunch Bool.true VeriTile.Tests.FetchAddObservation.putCellWrites
+    let m : Machine := ⟨initial,[segOf dst],[]⟩
+    ∀ final vs, ¬ FireGroup l dst m ((recv 1 0).1 :: (recv 1 0).2) final vs := by
+  dsimp only
+  intro final vs tried
+  cases tried with
+  | cons _ _ _ fire _ =>
+    cases fire with
+    | wait _ _ _ _ _ old read enabled =>
+      change some 0 = some old at read
+      cases read
+      exact (by decide : (0 : Nat) ≠ 1) enabled
+
+#axiomsClean kept_acquire_blocks_early_reset
+#axiomsClean erase_acquire_keep_reset
+#print_trust_assumptions erase_acquire_keep_reset
 end VeriTile.Bench.T06.K11Offset
