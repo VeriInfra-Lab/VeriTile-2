@@ -8,7 +8,8 @@ no signed statement depends on this module.
 
 The rule's preconditions and where they appear here:
 (a) put and barrier on the same stream, put first: `Call.covered`, the barrier
-    stream's earlier submissions, extended by B3(b) joins into that stream;
+    stream's earlier submissions, extended by B3(b) joins into that stream
+    (that extension rests on `same_rank_stream_join_order`, #768, not on E-NV29);
 (b) every PE of the team executes the barrier: `team` holds one call per team
     PE (`Call.TeamAdmitted` checks membership and distinct PEs; that every team
     PE is present is the caller's obligation);
