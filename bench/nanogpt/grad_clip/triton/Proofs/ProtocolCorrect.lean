@@ -51,6 +51,32 @@ theorem reduce_span_run (x scratch : RegionName) (separate : x ≠ scratch)
     have hlt := List.mem_range.mp hp
     omega
 
+/-- Whole-grid span reduction over the shared `Kernel.GridLaunchedOrdinary` surface:
+an ordinary launch exists, and every ordinary grid launch writes tile sums whose
+`spanSum` equals the full input sum (or sum of squares) and preserves every other cell. -/
+theorem reduce_span_launched_ordinary (x scratch : RegionName)
+    (n extra base : Nat) (square : Bool) (s : BlockState) :
+    (∃ final, Nonempty (Kernel.GridLaunchedOrdinary
+      (reduceMath x scratch n (extra + 1) base square) ⟨[tileCount n extra]⟩ s final)) ∧
+    ∀ sFinal, Kernel.GridLaunchedOrdinary
+      (reduceMath x scratch n (extra + 1) base square) ⟨[tileCount n extra]⟩ s sFinal →
+        spanSum sFinal scratch base (tileCount n extra) =
+          (∑ i : Fin n, if square then (s.readMem x i.val) ^ 2 else s.readMem x i.val) ∧
+        ∀ r o, (r ≠ scratch ∨ o < base ∨ base + tileCount n extra ≤ o) →
+          sFinal.mem r o = s.mem r o := by
+  obtain ⟨hex, hall⟩ :=
+    reduce_grid_launched_ordinary x scratch n (extra + 1) base (tileCount n extra) square s
+  refine ⟨hex, ?_⟩
+  intro sFinal hLaunch
+  obtain ⟨_, hRead, hFrame⟩ := hall sFinal hLaunch
+  refine ⟨?_, hFrame⟩
+  rw [← sum_tileValues extra]
+  apply Finset.sum_congr rfl
+  intro p _
+  rw [show readSpan sFinal scratch base (tileCount n extra) p =
+    tileSum (s.readMem x) n (extra + 1) p.val square from hRead p]
+  simp only [tileSum, tileValues, dite_eq_ite]
+
 /-- Dispatch one square-reduction grid per tensor. Base offsets are prefix
 sums of tile counts in the scratch allocation, as in the Python launcher. -/
 def firstTileCount {count : Nat} (lengths : Fin count → Nat) (extra : Nat)
