@@ -77,6 +77,26 @@ theorem last_column (s : BlockState) (id : s.pids 0 = 1) (grid : s.numPids 0 = 2
     change 72 = i.val*72+j.val at off
     omega
 
+/-- The tutorial’s own 256×64 shape has PID zero of one. The last
+physical cell of each descriptor is present on both sides of the exact
+set equalities for one concrete rank with two senders. -/
+theorem default_shape :
+    let r := (1 : Fin 2)
+    let s := (default : BlockState)
+    let reads := sourceReads r 256 64 0 s
+    let writes := sourceWrites r 256 64 0 s
+    reads = @readsOf 2 256 64 r 0 ∧ writes = @writesOf 2 256 64 r 0 ∧
+      ⟨.global 1,"scatter",32767⟩ ∈ reads ∧ ⟨.global 1,"output",16383⟩ ∈ writes := by
+  dsimp only
+  let pid := (⟨0,by decide⟩ : Fin (Whole.tiles 256 64))
+  let s := (default : BlockState)
+  have hr := source_reads_exact (1 : Fin 2) (by decide : 256 ∣ 256) pid s rfl rfl
+  have hw := source_writes_exact (1 : Fin 2) pid s rfl rfl
+  refine ⟨hr,hw,?_,?_⟩
+  · rw [hr]; exact ⟨(255,63),1,rfl,rfl⟩
+  · rw [hw]; exact ⟨(255,63),rfl,rfl⟩
+
+#axiomsClean default_shape
 #axiomsClean last_column
 #print_trust_assumptions last_column
 end VeriTile.Bench.T05.Aligned
