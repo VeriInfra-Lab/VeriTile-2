@@ -105,7 +105,32 @@ private def checked (v : Value) : Except String Int := do
   let .integer n ← Expr.eval ⟨initial, [], []⟩ v | throw "expected integer"
   return n
 
-#guard decide (checked (.binary .add (.integer (2^31-1)) (.integer 1)) = .ok (-(2^31)))
+-- Signed int32 overflow fails instead of wrapping (#971); both boundaries still evaluate.
+private def minInt : Value := .binary .sub (.neg (.integer (2^31-1))) (.integer 1)
+#guard decide (checked (.binary .add (.integer (2^31-2)) (.integer 1)) = .ok (2^31-1))
+#guard decide (checked minInt = .ok (-(2^31)))
+#guard decide (checked (.binary .add (.integer (2^31-1)) (.integer 1)) = .error "signed int32 overflow")
+#guard decide (checked (.binary .sub minInt (.integer 1)) = .error "signed int32 overflow")
+#guard decide (checked (.binary .mul (.integer (2^16)) (.integer (2^15))) = .error "signed int32 overflow")
+#guard decide (checked (.binary .mul (.neg (.integer (2^16))) (.integer (2^15))) = .ok (-(2^31)))
+#guard decide (checked (.binary .floorDiv minInt (.neg (.integer 1))) = .error "signed int32 overflow")
+#guard decide (checked (.binary .mod minInt (.neg (.integer 1))) = .ok 0)
+#guard decide (checked (.neg minInt) = .error "signed int32 overflow")
+
+private def atMax : Program := tilelang {
+  @tilelang.jit def atMax(X: T.Tensor([2,4], T.int32)): {
+    Z = T.empty([1], T.int32);
+    with T.Kernel(1, threads=1) as b: { Z[b] = X[0,0] + 2147483646 }; return Z
+  }
+}
+private def pastMax : Program := tilelang {
+  @tilelang.jit def pastMax(X: T.Tensor([2,4], T.int32)): {
+    Z = T.empty([1], T.int32);
+    with T.Kernel(1, threads=1) as b: { Z[b] = 2147483647; Z[b] += X[0,0] }; return Z
+  }
+}
+#guard decide (observe atMax 0 0 = .ok [some 5,some 6,some 7,some 8,some (2^31-1)])
+#guard decide (observe pastMax 0 0 = .error "signed int32 overflow")
 #guard decide (checked (.binary .floorDiv (.neg (.integer 7)) (.integer 3)) = .ok (-3))
 #guard decide (checked (.binary .mod (.integer 7) (.neg (.integer 3))) = .ok (-2))
 #guard decide (checked (.binary .floorDiv (.integer 2) (.integer 0)) = .error "integer division by zero")
