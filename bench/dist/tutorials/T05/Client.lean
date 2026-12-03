@@ -22,6 +22,7 @@ private def laneArgs (r t : Nat) : LaunchArgs where
   agent := .thread ⟨r,[0]⟩ 0 t
   numRanks := 2
   symmetric := fun _ => Bool.true
+  signalRegion := fun a => if a.region = "flags" then some .int32 else none
   waitReading := .eq
   order := fun _ _ => Equiv.refl _
   wholeCta := Bool.false

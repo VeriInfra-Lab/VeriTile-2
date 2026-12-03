@@ -478,6 +478,7 @@ globs = [
   "tests.lean.UnsignedLoopBinding",
   "tests.lean.WelfordCallMetadata",
   "tests.lean.WelfordSourceContexts",
+  "tests.lean.WhereLiteralDType",
   "tests.lean.InterpReflectSmoke",
   "tests.lean.InterpEvalSmoke",
   "tests.lean.InterpFloatCarrier",
@@ -528,6 +529,7 @@ globs = [
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
   "tests.lean.dist.PointerCasts",
+  "tests.lean.dist.SignalExecution",
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
   "bench.dist.tutorials.T01.+",
@@ -585,6 +587,8 @@ globs = [
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
   "tests.lean.dist.JudgmentBridge",
+  "tests.lean.dist.CountingSafety",
+  "tests.lean.dist.JudgmentBridgeConcurrent",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
@@ -617,6 +621,7 @@ globs = [
   "tests.lean.InterpBridgeCensus",
   "tests.lean.dist.P2PTransferViews",
   "tests.lean.dist.P2PPutViews",
+  "tests.lean.dist.P2PBytes",
   "tests.lean.dist.MulticastWordView",
   "tests.lean.TileLangSyntax",
   "tests.lean.TileLangManualAcceptance",
@@ -708,32 +713,15 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
 
+# Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
+# rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
+# modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
+# Do not duplicate bench.tritonbench_g.* globs in another lean_lib without moreLeancArgs = ["-O0"].
+[[lean_lib]]
+name = "TritonBenchG"
+globs = ["bench.tritonbench_g.+"]
+moreLeancArgs = ["-O0"]
+
 [[lean_lib]]
 name = "InterpFamilyA1"
-globs = [
-  "bench.tritonbench_g.add_example.+",
-  "bench.tritonbench_g.add_value.+",
-  "bench.tritonbench_g.apply_penalty.+",
-  "bench.tritonbench_g.cosine_compute.+",
-  "bench.tritonbench_g.dropout_triton.+",
-  "bench.tritonbench_g.fifth_order_sph_harmonics.+",
-  "bench.tritonbench_g.fused_activation.+",
-  "bench.tritonbench_g.geglu_tanh_triton.+",
-  "bench.tritonbench_g.isfinite_kernel.+",
-  "bench.tritonbench_g.masked_add_cuda.+",
-  "bench.tritonbench_g.pow_scalar_tensor.+",
-  "bench.tritonbench_g.relu_strided_buffer.+",
-  "bench.tritonbench_g.relu_triton_kernel.+",
-  "bench.tritonbench_g.seeded_dropout.+",
-  "bench.tritonbench_g.sin_computation.+",
-  "bench.tritonbench_g.sin_kernel.+",
-  "bench.tritonbench_g.square_matrix.+",
-  "bench.tritonbench_g.swiglu_backward.+",
-  "bench.tritonbench_g.swiglu_fwd.+",
-  "bench.tritonbench_g.swiglu_triton.+",
-  "bench.tritonbench_g.triton_mul2.+",
-  "bench.tritonbench_g.uniform_sampling.+",
-  "bench.tritonbench_g.vector_addition.+",
-  "bench.tritonbench_g.vector_addition_custom.+",
-  "tests.interp.FamilyA1",
-]
+globs = ["tests.interp.FamilyA1"]
