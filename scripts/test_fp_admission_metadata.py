@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import unittest
 
+from lake_build_log import clean_output
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ('FPAdmissionMetadata', 'FPScalarAdmission')
@@ -25,10 +27,7 @@ class AdmissionMetadataTests(unittest.TestCase):
     def test_selected_reports_match_their_bindings(self):
         for name in FIXTURES:
             with self.subTest(fixture=name):
-                result = subprocess.run(['lake', 'env', 'lean', f'tests/lean/{name}.lean'],
-                                        cwd=ROOT, text=True, capture_output=True, timeout=180)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertNotIn('warning:', result.stdout)
+                clean_output(f'tests.lean.{name}')
 
 
 if __name__ == '__main__':

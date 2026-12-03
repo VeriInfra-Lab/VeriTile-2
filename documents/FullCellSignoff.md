@@ -1,6 +1,7 @@
-# Four full-cell candidates for V1.1
+# Four full-cell judgments for V1.1
 
-The user selected these four unsigned statements for the [list aq
+The user signed these four statements on 2026-12-03 (see [Signature](#signature)).
+The user selected them for the [list aq
 round](https://github.com/VeriInfra-Lab/VeriTile-2/issues/237#issuecomment-7318904835).
 They are declared in [CellJudgment.lean](../VeriTile/Staging/Equiv/CellJudgment.lean),
 in namespace `VeriTile.Equiv`. The proposed observation compares the entire
@@ -84,3 +85,20 @@ these unsigned fingerprints at the signing revision.
 | `VeriTile.Equiv.cellWindow` | `0d2da151f4c2555d6c4d7e1ee79f3da6e6a887910dd695d9db0f155c417b7b4e` |
 | `VeriTile.Equiv.singleCellWrites` | `0012419049531dec17cb617dec68ac2e67a18420acc49d0d536805c1aac7eeb1` |
 | `VeriTile.Equiv.singleCellWrites._proof_1` | `cdc9405d64673128931b2b9f375bbd97e916705db17866a56e74d72aad138023` |
+
+## Signature
+
+The user signed the four statement rows and their eleven definition rows on
+2026-12-03, in decision list bl. The `signed` column of
+[FrozenStatements.tsv](dist/FrozenStatements.tsv) records the signed text:
+"approved by the user, 2026-12-03, decision list bl; the two distributed rows
+are equivalent to the two grid rows on the single launch". The coordinator
+recomputed all fifteen rows at the signing revision; they match the
+fingerprints above and these statement fingerprints.
+
+| Statement | SHA-256 |
+| --- | --- |
+| `VeriTile.Equiv.grid_single_io_cell` | `380951b26ce1313f4caadeaffa3ce14399c032b634369ee7cdb787e4d2453d3e` |
+| `VeriTile.Equiv.dist_single_io_cell` | `2573a4020adad94769d05479cb22dbc7e63eed080d7dd48707fb05b6b0fbca8c` |
+| `VeriTile.Equiv.grid_single_rules_cell` | `b95f11be39debd64307f6ac9d6f287a3aed6352922d60d77f3f52f8241a72b4a` |
+| `VeriTile.Equiv.dist_single_rules_cell` | `134e2748319ee351589c053f5ec80ec958d860c43f9ff9c6c54b54b1232e843e` |

@@ -35,5 +35,6 @@ import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Assumptions
 import VeriTile.Dist.CurrentStreamOrder.Source
 import VeriTile.Dist.StreamJoinOrder.Source
+import VeriTile.Dist.HostBarrier
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Dist.ScopeCheck
