@@ -666,6 +666,7 @@ globs = [
   "tests.lean.TileLangExpr",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
+  "tests.lean.dist.Tutorial05Aligned",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own

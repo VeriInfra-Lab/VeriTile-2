@@ -1,0 +1,82 @@
+import bench.dist.tutorials.T05.Proofs.AlignedFootprint
+
+namespace VeriTile.Bench.T05.BF16
+open VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
+
+private def alignedSeed (sender row col : Nat) : Nat :=
+  if sender = 0 then 1 + row % 2 + col % 2 else 8 + 2 * (row % 3) + col % 4
+
+/-- Run the complete quoted K10 on PID 1 of two: 256 whole rows and
+72 columns, so its second 256×64 column tile contains eight valid columns.
+Check both source shards, the last sender's data register, every accumulator
+lane including the padded zeros, all 18,432 destination cells, and the
+sentinel beyond the last physical row. -/
+def alignedSourceTile (rank : Fin 2) : Bool := Id.run do
+  let rows := 256
+  let cols := 72
+  let encode (v : Nat) := FP.round .bf16 .ieeeValue v
+  let seed (i : Nat) := encode (alignedSeed (i / (rows * cols)) (i / cols % rows) (i % cols))
+  let state : State (Option Word) := {
+    init := fun r i => .mk .bf16 (some (if r == "scatter" then seed i else encode 31))
+    pids := fun _ => 1
+    numPids := fun _ => 2
+    undef := fun d _ _ => FP.Structural.defaultValue d }
+  let kernel := ringAt.mirror "scatter" "out" rows cols rank 2 256 64
+  let some final := interp (FPValue.partialAlgebra .bf16) kernel state | return Bool.false
+  let some data := final.getReg .bf16 [256,64] "data" | return Bool.false
+  let some accum := final.getReg .bf16 [256,64] "accum" | return Bool.false
+  let raw (r : RegionName) (i : Nat) := ((final.read r i).read .bf16).map FP.Value.raw
+  let check (w : Option Word) (v : Nat) := w.map FP.Value.raw == some (encode v).raw
+  let expected (r c : Nat) := alignedSeed 0 r c + alignedSeed 1 r c
+  let allLanes := (List.finRange 256).all fun row => (List.finRange 64).all fun lane =>
+    let r := row.val
+    let c := 64 + lane.val
+    let valid := c < cols
+    check (data (row,lane,PUnit.unit)) (if valid then alignedSeed rank r c else 0) &&
+      check (accum (row,lane,PUnit.unit)) (if valid then expected r c else 0)
+  let memory := (List.range rows).all fun row => (List.range cols).all fun col =>
+    let i := row * cols + col
+    raw "scatter" i == some (encode (alignedSeed 0 row col)).raw &&
+      raw "scatter" (rows * cols + i) == some (encode (alignedSeed 1 row col)).raw &&
+      raw "out" i == some (encode (if col < 64 then 31 else expected row col)).raw
+  return allLanes && memory && raw "out" (rows * cols) == some (encode 31).raw
+
+#guard alignedSourceTile 0
+#guard alignedSourceTile 1
+
+end VeriTile.Bench.T05.BF16
+
+namespace VeriTile.Bench.T05.Aligned
+open VeriTile.Triton VeriTile.Dist VeriTile.Tests.T05Pilot
+
+/-- In the last column block both source shards contribute column 71.
+Offset 72 is the next row's column zero and belongs to the other CTA. -/
+theorem last_column (s : BlockState) (id : s.pids 0 = 1) (grid : s.numPids 0 = 2) :
+    let rank : Fin 2 := 0
+    ⟨.global 0,"scatter",71⟩ ∈ sourceReads rank 256 72 1 s ∧
+    ⟨.global 0,"scatter",256*72+71⟩ ∈ sourceReads rank 256 72 1 s ∧
+    ⟨.global 0,"output",71⟩ ∈ sourceWrites rank 256 72 1 s ∧
+    ⟨.global 0,"scatter",72⟩ ∉ sourceReads rank 256 72 1 s ∧
+    ⟨.global 0,"output",72⟩ ∉ sourceWrites rank 256 72 1 s := by
+  let rank : Fin 2 := 0
+  let pid : Fin (Whole.tiles 256 72) := ⟨1,by decide⟩
+  change _ ∈ sourceReads rank 256 72 pid s ∧ _ ∈ sourceReads rank 256 72 pid s ∧
+    _ ∈ sourceWrites rank 256 72 pid s ∧ _ ∉ sourceReads rank 256 72 pid s ∧ _ ∉ sourceWrites rank 256 72 pid s
+  rw [source_reads_exact rank (by decide) pid s id grid,source_writes_exact rank pid s id grid]
+  refine ⟨⟨(0,71),0,rfl,rfl⟩,⟨(0,71),1,rfl,rfl⟩,⟨(0,71),rfl,rfl⟩,?_,?_⟩
+  · rintro ⟨⟨i,j⟩,src,owns,addr⟩
+    have off := congrArg Addr.offset addr
+    have bound := j.isLt
+    change i.val / 256 * 2 + j.val / 64 = 1 at owns
+    change 72 = (src.val*256+i.val)*72+j.val at off
+    omega
+  · rintro ⟨⟨i,j⟩,owns,addr⟩
+    have off := congrArg Addr.offset addr
+    have bound := j.isLt
+    change i.val / 256 * 2 + j.val / 64 = 1 at owns
+    change 72 = i.val*72+j.val at off
+    omega
+
+#axiomsClean last_column
+#print_trust_assumptions last_column
+end VeriTile.Bench.T05.Aligned

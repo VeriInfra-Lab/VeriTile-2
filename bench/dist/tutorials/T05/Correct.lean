@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T05.Proofs.EdgeTile
+import bench.dist.tutorials.T05.Proofs.AlignedFootprint
 import bench.dist.tutorials.T05.Proofs.Lanes
 import tests.lean.dist.Tutorial05NoStreamWait
 
