@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output
+
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ('ScalarArithmetic', 'Reciprocal', 'Exponential', 'CountConversion', 'Maximum')
 REPORT_POOLS = ('ReportedAdmission.all', 'SupplementalAdmission.all',
@@ -48,7 +50,7 @@ class PrimitiveCandidateTests(unittest.TestCase):
         return source
 
     def test_syntax_domains_precision_and_actual_dependency(self):
-        output = self.check((ROOT / 'tests/lean/FPPrimitiveCandidates.lean').read_text())
+        output = clean_output('tests.lean.FPPrimitiveCandidates')
         self.assertNotIn('unresolved FP proof', output)
         for theorem in ('selected_maximum', 'selected_exp_zero', 'selected_exp_zero_libdevice',
                         'selected_exp_neg_inf_sub', 'selected_exp_neg_inf_sub_libdevice'):

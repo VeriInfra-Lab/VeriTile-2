@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import fp_assumptions, lake_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -28,20 +30,20 @@ class MatrixExampleTests(unittest.TestCase):
         return result.stdout
 
     def test_nonsquare_iterations_backend_and_precision(self):
-        self.assertEqual(self.lean((ROOT / "tests/lean/FPMatrixExamples.lean").read_text()), "")
+        self.assertEqual(lake_output("tests.lean.FPMatrixExamples"), "")
 
     def test_general_fp_specs_separate_strict_and_empirical_evidence(self):
         for side in ("Depth", "Width"):
             with self.subTest(side=side):
-                name = f"VeriTile.Bench.Examples.HyperConnections{side}FPEquiv.mhc_{side.lower()}_matrix_equiv"
-                output = self.lean(f"""
+                self.lean(f"""
 import bench.examples.HyperConnections{side}.FPEquiv
-#print_fp_assumptions {name}
 open Lean Elab Command in
 run_cmd do
   if (← getEnv).contains `VeriTile.Bench.Examples.HyperConnections{side}.MatrixCorrect.mhc_{side.lower()}_matrix_correct then
     throwError "FP specification imported real correctness"
 """)
+                output = fp_assumptions(f"bench.examples.HyperConnections{side}.FPEquiv",
+                                        f"mhc_{side.lower()}_matrix_equiv")
                 self.assertNotIn("unresolved FP proof", output)
                 if side == "Depth":
                     self.assertIn("FP assumptions used by mhc_depth_matrix_equiv:\n  none\n", output)

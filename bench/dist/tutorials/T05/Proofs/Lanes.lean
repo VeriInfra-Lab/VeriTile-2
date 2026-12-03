@@ -28,3 +28,16 @@ theorem wrong_flag_rejected :
 #axiomsClean wrong_flag_rejected
 #axiomsClean laneEvents
 end VeriTile.Bench.T05.BF16.K11
+
+namespace VeriTile.Bench.T05.BF16
+open VeriTile.Tests.E2ReadsFromDetermined (filterA fullLog AgentLog)
+/-- A completed run's per-role issue history equals its entire source-role log.
+`erase` forgets compute-segment footprints and preserves every issued event.
+Thus each CAS wait, CTA join and stream wait in the witnessed run actually fired. -/
+theorem completedRoleLog {n lanes rows cols : Nat} {w : CellWrites} {initial : DistState} {cs f}
+    (run : Run (launch Bool.true n lanes rows cols w) ((launch Bool.true n lanes rows cols w).initial initial) cs f)
+    (done : Complete f) (role : Role n lanes rows cols) :
+    filterA role.owner (f.history.map erase) = fullLog role.owner (role.groups Bool.true) := by
+  have h := (reachableShape run).log role.owner
+  simpa only [done.1 role.owner,script,decode_owner,Option.map_some,AgentLog] using h
+end VeriTile.Bench.T05.BF16

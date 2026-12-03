@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output, fp_assumptions
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -63,18 +65,18 @@ run_cmd do
 ''')
 
     def test_iterations_outputs_observations_domains_and_memory(self):
-        self.check_lean((ROOT / 'tests/lean/FPOnlineSoftmax.lean').read_text())
+        clean_output('tests.lean.FPOnlineSoftmax')
 
     def test_public_output_spec_uses_only_admitted_scalar_atoms(self):
-        output = self.check_lean('''
+        self.check_lean('''
 import bench.examples.OnlineSoftmax.FPEquiv
-#print_fp_assumptions VeriTile.Bench.Examples.OnlineSoftmaxFPEquiv.online_softmax_equiv
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
   if env.contains `VeriTile.Bench.Examples.OnlineSoftmax.online_softmax_correctness then
     throwError "FP specification imported its correctness counterpart"
 ''')
+        output = fp_assumptions('bench.examples.OnlineSoftmax.FPEquiv', 'online_softmax_equiv')
         empirical, separator, strict = output.partition('Strict model certificates used by ')
         self.assertEqual(set(empirical.splitlines()[1:]), {
             '  add_assoc', '  mul_assoc',
