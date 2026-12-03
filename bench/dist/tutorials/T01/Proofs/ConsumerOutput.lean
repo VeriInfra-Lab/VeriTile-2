@@ -195,8 +195,7 @@ theorem segment_run :
   change ((agentProgram args).segment cursor).run consumerMemory = _
   rw [bridge,Segment.ofStmts_run_view,run,post]; rfl
 
-/-- The whole resumed block reads exactly PE1.queue lanes 0–127 and writes
-PE1.output lanes 0–127, each local to its consumer CTA. -/
+/-- Every address read or written by the resumed block is accessible to the consumer CTA on PE1. -/
 theorem segment_local :
     let seg := ((hostLaunch .eq physicalWriter).program consumer0).segment (ConsumerHandoff.consumerContinue [some (.of .nat 1)])
     ∀ p, p ∈ seg.reads consumerMemory ∪ seg.writes consumerMemory →
