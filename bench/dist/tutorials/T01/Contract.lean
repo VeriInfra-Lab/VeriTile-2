@@ -21,6 +21,7 @@ def launchArgs (reading : DL.WaitReading) (ranks rank pid : Nat) : LaunchArgs wh
   agent := .cta ⟨rank, [pid]⟩
   numRanks := ranks
   symmetric := fun region => region = "signal" || region = "queue"
+  signalRegion := fun p => if p.region == "signal" then some .int64 else none
   waitReading := reading
   order := fun _ _ => Equiv.refl _
   wholeCta := Bool.true

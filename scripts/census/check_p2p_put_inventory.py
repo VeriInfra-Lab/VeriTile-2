@@ -41,11 +41,13 @@ def check(checkout):
                   (isinstance(st, ast.Assign) and st.value in casts) or
                   (isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and
                    ast.unparse(st.value.func) == "libshmem_device.putmem_signal_nbi_block")]
-    client = (ROOT / "tests/lean/dist/P2PPutViews.lean").read_text()
-    fragment = client.split("with_pointer_views launch in triton {\n", 1)[1].split("\n  }", 1)[0]
-    mirror = ast.parse(textwrap.dedent(fragment)).body
-    if [ast.dump(st) for st in statements] != [ast.dump(st) for st in mirror]:
-        raise ValueError("the public Lean client differs from the pinned cast and signalling-put statements")
+    for relative_path in ("tests/lean/dist/P2PPutViews.lean",
+                          "VeriTile/Dist/Frontend/TritonExt/P2PBytes.lean"):
+        client = (ROOT / relative_path).read_text()
+        fragment = client.split("with_pointer_views launch in triton {\n", 1)[1].split("\n  }", 1)[0]
+        mirror = ast.parse(textwrap.dedent(fragment)).body
+        if [ast.dump(st) for st in statements] != [ast.dump(st) for st in mirror]:
+            raise ValueError(f"{relative_path} differs from the pinned casts and signalling put")
     print(f"root 56: {len(casts)} casts, {len(adds)} pointer additions, {len(statements)} source statements verified")
 
 

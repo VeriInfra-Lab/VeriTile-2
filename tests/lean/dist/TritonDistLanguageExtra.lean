@@ -14,6 +14,7 @@ private def word : Addr := ⟨.global 1, ⟨"signal"⟩, 5⟩
 private def otherWord : Addr := ⟨.global 1, ⟨"signal"⟩, 7⟩
 
 private def context : LanguageExtra.Context Nat where
+  signalRegion := fun p => if p = word then some .int32 else none
   agent := thread
   symmetric := fun _ => Bool.false
   laneCount := fun raw => some (if raw[0].getId == `tile then 3 else 1)
@@ -192,6 +193,7 @@ private def dataPoll (flags : RegionName) (relay node pushPids : Nat) : Body := 
 
 private def pollArgs (reader : Agent) : LaunchArgs := {
   agent := reader, numRanks := 4, symmetric := fun _ => Bool.true
+  signalRegion := fun p => if p.region = "metadata" || p.region = "data" then some .int32 else none
   waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.false }
 
 private def exchangeFlag : Addr := ⟨.global 1, "metadata", 0⟩
@@ -247,6 +249,7 @@ private theorem dataReaderAt :
       some (.inr dataEmission) := by rfl'
 
 private def writerContext (issuer : Agent) (flag : Addr) : Shmem.Context where
+  signalRegion := fun p => if p = flag then some (.nvshmem Bool.true) else none
   issuer := issuer
   peCount := 4
   symmetric := fun _ => Bool.true
