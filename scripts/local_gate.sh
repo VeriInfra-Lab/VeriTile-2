@@ -128,6 +128,15 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.UnguardedShared"
              "lake build tests.lean.dist.Location"
              "lake build bench.dist.tutorials.T01.Kernels"
+             "lake build bench.dist.tutorials.T01.Proofs.Signal"
+             "lake build bench.dist.tutorials.T01.Proofs.Output"
+             "lake build bench.dist.tutorials.T01.Proofs.Execution"
+             "lake build bench.dist.tutorials.T01.Proofs.FirstHandoff"
+             "lake build bench.dist.tutorials.T01.Proofs.HandoffExecution"
+             "lake build bench.dist.tutorials.T01.Proofs.ConsumerPrefix"
+             "lake build bench.dist.tutorials.T01.Proofs.ConsumerHandoff"
+             "lake build bench.dist.tutorials.T01.Proofs.ConsumerOutput"
+             "lake build bench.dist.tutorials.T01.Proofs.Generations"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
@@ -216,6 +225,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
+             "lake build tests.lean.dist.Tutorial01AppendixScope"
+             "lake build tests.lean.dist.Tutorial01WriterRank"
              "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
              "lake build tests.lean.dist.E2ReadsFromDetermined"
              "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
@@ -237,6 +248,8 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
+             "lake build bench.dist.tutorials.T05.Correct"
+             "lake build tests.lean.dist.Tutorial05Aligned"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "python3 bench/dist/tutorials/T06/check_sources.py")
@@ -255,6 +268,8 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
+  commands+=("lake build NanoGPTGradClip"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
   # Build every root lean_lib registration and audit each registered test module.
   declare -A covered=()
   test_modules=()
