@@ -115,24 +115,52 @@ class ForkTargetGates(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         with tempfile.TemporaryDirectory() as temp:
             log, allowlist = Path(temp) / 'command.log', Path(temp) / 'allowlist.txt'
+            staging = Path(temp) / 'modules.txt'
             log.write_text(ran.stdout + ran.stderr +
                            f'warning: {relative}:1:8: declaration uses `sorry`\n'
                            'warning: VeriTile/Staging/Probe.lean:1:8: declaration uses `sorry`\n'
                            # A dependency's own tests/lean is not this repository's.
-                           'warning: .lake/packages/dep/tests/lean/Dep.lean:1:8: declaration uses `sorry`\n')
+                           'warning: .lake/packages/dep/tests/lean/Dep.lean:1:8: declaration uses `sorry`\n'
+                           f'warning: {ROOT}/.lake/packages/dep/Dep/Other.lean:1:8: declaration uses `sorry`\n'
+                           'warning: /elsewhere/Outside.lean:1:8: declaration uses `sorry`\n')
             allowlist.write_text(f'{relative}\texample\tprobe\n')
-            rejected = run('check_test_sorry.py', str(log), '--allowlist', str(allowlist))
+            staging.write_text('VeriTile/Staging/Probe.lean\tstatement owed by a ticket\n')
+            listed = ['--allowlist', str(allowlist), '--module-allowlist', str(staging)]
+            rejected = run('check_test_sorry.py', str(log), *listed)
             self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
             self.assertIn(f'SORRY\t{relative}\tveritileTestSorryProbe\t({relative}:1:8)', rejected.stderr)
             self.assertNotIn('\texample\t', rejected.stderr)
             self.assertNotIn('Staging', rejected.stderr)
             self.assertNotIn('Dep.lean', rejected.stderr)
+            self.assertNotIn('Other.lean', rejected.stderr)
+            self.assertNotIn('Outside.lean', rejected.stderr)
             allowlist.write_text(f'{relative}\texample\tprobe\n{relative}\tveritileTestSorryProbe\tprobe\n')
-            accepted = run('check_test_sorry.py', str(log), '--allowlist', str(allowlist))
+            accepted = run('check_test_sorry.py', str(log), *listed)
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
             allowlist.write_text(f'{relative}\tveritileTestSorryProbe\tprobe\n')
-            rejected = run('check_test_sorry.py', str(log), '--allowlist', str(allowlist))
+            rejected = run('check_test_sorry.py', str(log), *listed)
             self.assertIn(f'SORRY\t{relative}\texample\t({relative}:2:0)', rejected.stderr)
+            # Every file of this repository is scanned (#962); only listed staging files may warn.
+            allowlist.write_text(f'{relative}\texample\tprobe\n{relative}\tveritileTestSorryProbe\tprobe\n')
+            for file, line in [('VeriTile/Staging/Other.lean', 'warning: VeriTile/Staging/Other.lean:1:8: '),
+                               ('bench/examples/Probe.lean', f'warning: {ROOT}/bench/examples/Probe.lean:2:3: '),
+                               ('VeriTile/Dist/Probe.lean', './VeriTile/Dist/Probe.lean:1:0: warning: ')]:
+                with self.subTest(file=file):
+                    log.write_text(ran.stdout + ran.stderr + line + 'declaration uses `sorry`\n')
+                    rejected = run('check_test_sorry.py', str(log), *listed)
+                    self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                    self.assertIn(f'SORRY\t{file}\t', rejected.stderr)
+            # The per-declaration list cannot exempt a file outside tests/lean.
+            allowlist.write_text('bench/examples/Probe.lean\t?\tnot a test\n')  # `?`: no such file here
+            log.write_text('warning: bench/examples/Probe.lean:2:3: declaration uses `sorry`\n')
+            rejected = run('check_test_sorry.py', str(log), *listed)
+            self.assertIn('SORRY\tbench/examples/Probe.lean\t', rejected.stderr)
+            for entry in ['bench/examples/Probe.lean\tnot staging\n', 'VeriTile/Staging/Probe.lean\n']:
+                with self.subTest(entry=entry):
+                    staging.write_text(entry)
+                    rejected = run('check_test_sorry.py', str(log), *listed)
+                    self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                    self.assertIn('modules.txt:1:', rejected.stderr)
 
     def test_test_axiom_sources(self):
         relative = 'tests/lean/AxiomProbe.lean'
@@ -268,7 +296,9 @@ class ForkTargetGates(unittest.TestCase):
         killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep {LINGER} ;; esac\n'
                   if kill else '')
         for name in ['python3', 'lake', 'bash', 'uv']:
+            # The gate fails on an empty module list (#962): the stub helper lists one module.
             (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
+                                      'case "$*" in *registered_lean_modules.py*) echo tests.lean.StubProbe ;; esac\n'
                                       f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
                                       f'echo "end {name} $*" >>"{trace}"\n')
             (stubs / name).chmod(0o755)
@@ -380,20 +410,22 @@ class ForkTargetGates(unittest.TestCase):
         project = trace.parent / 'fixture'
         scripts = project / 'scripts'
         scripts.mkdir(parents=True)
-        for name in ('local_gate.sh', 'registered_lean_modules.py'):
+        for name in ('local_gate.sh', 'registered_lean_modules.py', 'check_test_sorry.py', 'test-sorry-allowlist.txt',
+                     'test-axiom-allowlist.txt', 'test-metaprogram-allowlist.txt', 'sorry-module-allowlist.txt'):
             shutil.copy(ROOT / 'scripts' / name, scripts / name)
         (project / 'lean-toolchain').write_text((ROOT / 'lean-toolchain').read_text())
         modules = ['bench.examples.Registration.Witness', 'tests.lean.Registration.Witness']
-        (project / 'lakefile.toml').write_text(
-            'name = "Fixture"\n[[lean_lib]]\nname = "Checks"\nglobs = ["tests.lean.Registration.+"]\n'
-            '[[lean_lib]]\nname = "Bench"\nroots = ["bench.examples.Registration.Witness"]\n')
+        lakefile = ('name = "Fixture"\n[[lean_lib]]\nname = "Checks"\nglobs = ["tests.lean.Registration.+"]\n'
+                    '[[lean_lib]]\nname = "Bench"\nroots = ["bench.examples.Registration.Witness"]\n')
+        (project / 'lakefile.toml').write_text(lakefile)
         sources = [project.joinpath(*module.split('.')).with_suffix('.lean') for module in modules]
         for path in sources:
             path.parent.mkdir(parents=True)
-        # Forward the real package interpreter and the exact new Lake batch through the stubs.
+        # Forward the real package interpreter, the per-log sorry scan, the helper's Lake query and the exact
+        # new Lake batch through the stubs.
         batch = 'build ' + ' '.join(modules)
-        for name, pattern in [('python3', '-c*|*registered_lean_modules.py*'),
-                              ('uv', '*registered_lean_modules.py*'), ('lake', f'"{batch}"')]:
+        for name, pattern in [('python3', '-c*|*registered_lean_modules.py*|*check_test_sorry.py\\ /*'),
+                              ('uv', '*registered_lean_modules.py*'), ('lake', f'"{batch}"|query\\ *')]:
             tool = trace.parent / 'bin' / name
             actual = shutil.which(name)
             if actual:
@@ -411,6 +443,36 @@ class ForkTargetGates(unittest.TestCase):
                 self.assertIn(f'exit {expected}  lake {batch}\n', result.stdout)
                 if broken:
                     self.assertIn('False', result.stdout)
+
+        def gate_run():
+            return subprocess.run([shutil.which('bash'), str(scripts / gate.name)], cwd=project,
+                                  env=env, text=True, capture_output=True, timeout=60)
+        # A sorry in a non-test module builds; the per-log scan fails its batch (#962).
+        sources[0].write_text('theorem registrationProbe : True := sorry\n')
+        result = gate_run()
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'exit 1  lake {batch}\n', result.stdout)
+        self.assertIn('SORRY\tbench/examples/Registration/Witness.lean\tregistrationProbe', result.stdout)
+        sources[0].write_text('example : True := by decide\n')
+        # An empty or short module list, and a glob over a missing directory, fail before any command runs.
+        helper = scripts / 'registered_lean_modules.py'
+        original = helper.read_text()
+        for case, helper_text, extra, message in [
+                ('empty list', '', '', 'registered_lean_modules.py listed no module'),
+                ('short list', original.replace("rglob('*.lean')", "rglob('*.missing')"), '',
+                 'Checks: 1 module(s) that Lake registers are missing here: tests.lean.Registration.Witness'),
+                ('dead glob', original, '[[lean_lib]]\nname = "Ghost"\nglobs = ["bench.ghost.+"]\n',
+                 'lake query failed')]:
+            with self.subTest(case=case):
+                helper.write_text(helper_text)
+                (project / 'lakefile.toml').write_text(lakefile + extra)
+                result = gate_run()
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(message, result.stderr)
+        helper.write_text(original)
+        (project / 'lakefile.toml').write_text(lakefile)
+        self.assertEqual(gate_run().returncode, 0)
 
     def test_gate_fails_a_job_that_records_no_exit_code(self):
         gate, events = self.stub_gate(kill='VeriTileInterp --replay')
