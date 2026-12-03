@@ -1,4 +1,6 @@
-import bench.dist.tutorials.T05.Correct
+import bench.dist.tutorials.T05.Proofs.AlignedFootprint
+import bench.dist.tutorials.T05.Proofs.Lanes
+import tests.lean.dist.Tutorial05
 
 /-! Recover the copy writer for actual source descriptor reads and check its order
 in the existing pilot history. The tile segments retain the pilot footprints. -/

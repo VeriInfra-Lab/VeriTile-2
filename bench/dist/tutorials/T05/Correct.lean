@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T05.Proofs.PhysicalCompletion
-import bench.dist.tutorials.T05.Proofs.Lanes
+import bench.dist.tutorials.T05.Proofs.PhysicalHB
 import tests.lean.dist.Tutorial05NoStreamWait
 
 namespace VeriTile.Bench.T05.BF16
@@ -109,16 +109,6 @@ theorem accumulatorReadEarly :
 #axiomsClean ordered_launch
 #axiomsClean accumulatorReadEarly
 open VeriTile.Tests.E2ReadsFromDetermined (filterA fullLog AgentLog)
-/-- A completed run's per-role issue history equals its entire source-role log.
-`erase` forgets compute-segment footprints and preserves every issued event.
-Thus each CAS wait, CTA join and stream wait in the witnessed run actually fired. -/
-theorem completedRoleLog {n lanes rows cols : Nat} {w : CellWrites} {initial : DistState} {cs f}
-    (run : Run (launch Bool.true n lanes rows cols w) ((launch Bool.true n lanes rows cols w).initial initial) cs f)
-    (done : Complete f) (role : Role n lanes rows cols) :
-    filterA role.owner (f.history.map erase) = fullLog role.owner (role.groups Bool.true) := by
-  have h := (reachableShape run).log role.owner
-  simpa only [done.1 role.owner,script,decode_owner,Option.map_some,AgentLog] using h
-
 /-- The same completed run witnesses the copy publication, every K11 lane's
 groups, and the K10 tile's stream wait on each rank. -/
 theorem witnessedAllRoles : ∃ cs f,
@@ -252,5 +242,101 @@ theorem source_output_on_completion {n lanes rows cols} {program : Launch Nat}
 #print_trust_assumptions valid_output_on_completion
 #axiomsClean source_output_on_completion
 #print_trust_assumptions source_output_on_completion
+
+/-- Signed S4 safety, completion and S7 output for the tutorial-local launch
+from its own initial configuration. Its payload segment records the full K10
+descriptor read set and computes the pilot's real-valued reduction. -/
+theorem physical_model {n lanes rows cols : Nat} {w : CellWrites} {s : DistState}
+    {x : RankTensor n (Fin (n*rows) × Fin cols)} (initial : Initial x s) (fits : n ≤ lanes) :
+    let l := Aligned.physicalLaunch n lanes rows cols w
+    ImplementsAll l s (fun f => Output x f.mem) ∧ Completes l s := by
+  have drf := Aligned.Physical.race_free (w := w) initial fits
+  refine ⟨⟨⟨Aligned.Physical.sound ..,drf,fun _ _ run => Aligned.Physical.no_fault initial fits run⟩,?_⟩,?_⟩
+  · intro cs phys run done
+    obtain ⟨old,pilot,paired⟩ := Aligned.Physical.run_to_pilot run
+    rw [← paired.mem]
+    exact (model_t05 initial fits w).1.2 cs old pilot (paired.complete_iff.mpr done)
+  · obtain ⟨cs,f,run,done⟩ := Aligned.Physical.complete_run (w := w) fits initial
+    exact ⟨cs,f,run,done,drf cs f run⟩
+
+#axiomsClean physical_model
+#print_trust_assumptions physical_model
+
+/-- Every completed run of the T05-local source-footprint launch returns both
+the real S7 result and its finite BF16 interpretation in source order. Safety
+covers unfinished prefixes; completion provides a race-free schedule. The
+payload action is ideal-real. The registered pilot interprets the host stream
+and CAS operations, and partial sums must be exactly representable. -/
+theorem physical_ordered_launch {n lanes rows cols : Nat} {s : DistState} {w : CellWrites}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (invocation : OrdinaryInvocation n lanes rows cols w (launch Bool.true n lanes rows cols w))
+    (initial : Initial (fun src coord => (value src coord : ℝ)) s) (fits : n ≤ lanes)
+    (finite : ∀ src coord, (word src coord).toRat? = some (value src coord))
+    (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
+      ExactOrder ((senders r).map (fun src => value src (finProdFinEquiv (r,u.1),u.2)))) :
+    let l := Aligned.physicalLaunch n lanes rows cols w
+    ImplementsAll l s (fun f => Output (fun src c => (value src c : ℝ)) f.mem ∧ WordOutput word f.mem) ∧
+      Completes l s := by
+  obtain ⟨model,completes⟩ := physical_model (w := w) initial fits
+  refine ⟨⟨model.1,?_⟩,completes⟩
+  intro cs phys run done
+  obtain ⟨old,pilot,paired⟩ := Aligned.Physical.run_to_pilot run
+  refine ⟨model.2 cs phys run done,?_⟩
+  rw [← paired.mem]
+  exact (ordered_launch word value invocation initial fits finite exactSums).1.2 cs old pilot
+    (paired.complete_iff.mpr done)
+
+#axiomsClean physical_ordered_launch
+#print_trust_assumptions physical_ordered_launch
+
+open VeriTile.Bench.T05.Aligned (physicalLaunch)
+open VeriTile.Bench.T05.Aligned.Physical (run_to_pilot complete_run)
+
+/-- On each complete candidate schedule, the valid physical output cell agrees
+with the result returned by both interpreters for the quoted K10 CTA. The
+candidate's prefix at tile entry already contains the decoded host copy for
+every sender. The snapshot is built from those original words; the external
+ambient function only supplies other locations. The candidate segment action
+uses the pilot's ideal arithmetic, and its read log includes the padded loads. -/
+theorem valid_output_on_physical_completion {n lanes rows cols : Nat} {initialState : DistState} {w : CellWrites}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word)
+    (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (invocation : OrdinaryInvocation n lanes rows cols w (launch Bool.true n lanes rows cols w))
+    (initial : Initial (fun q xy => (value q xy : ℝ)) initialState) (fits : n ≤ lanes)
+    (finite : ∀ q xy, (word q xy).toRat? = some (value q xy))
+    (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
+      ExactOrder ((senders r).map (fun q => value q (finProdFinEquiv (r,u.1),u.2))))
+    (r : Fin n) (u : Coordinate rows cols)
+    (ambient : RegionName → Nat → FP.Structural.Cell (Option Word)) :
+    let l := physicalLaunch n lanes rows cols w
+    let src := placedWordState word r (tileIndex u) (tiles rows cols) ambient
+    (∃ cs f, Run l (l.initial initialState) cs f ∧ Complete f) ∧
+      (∀ cs prev, Run l (l.initial initialState) cs prev →
+        prev.pc (Stream.tile r (tileIndex u)) = some (.ready 1) →
+        ∀ q : Fin n, CopyDone prev q ∧
+          (((src.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16).bind FP.Value.toRat?).map
+            (fun v : Rat => ((v : ℝ) : WithBot ℝ)) =
+          (prev.mem.cell (scatterSlot r q u.1 u.2)).readAs .real) ∧
+      ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 n rows cols r.val) src = some f ∧
+        FP.Structural.exec (FPValue.partialAlgebra .bf16).lift
+          (ringAt "scatter" "output" rows cols r.val n 256 64) src.lift = some f.lift ∧
+        (sourceOutputValue f u).map (fun (v : Rat) => (v : ℝ)) =
+          some (reduceScatter (fun dst _ => shapeOrder (senders dst)) (fun q xy => (value q xy : ℝ)) r u) ∧
+        ∀ cs last, Run l (l.initial initialState) cs last → Complete last →
+          (sourceOutputValue f u).map (fun (v : Rat) => finiteCell (v : ℝ)) =
+            some (last.mem.cell (outputSlot r u.1 u.2)) := by
+  obtain ⟨_,atReady,f,ran,structural,numeric,agree⟩ :=
+    valid_output_on_completion word value invocation initial fits finite exactSums r u ambient
+  refine ⟨complete_run fits initial,?_,f,ran,structural,numeric,?_⟩
+  · intro cs prev candidate ready q
+    obtain ⟨pilot,run,rel⟩ := run_to_pilot candidate
+    obtain ⟨copied,cell⟩ := atReady cs pilot run (by simpa only [rel.pc] using ready) q
+    exact ⟨by simpa only [CopyDone,rel.pc] using copied,rel.mem ▸ cell⟩
+  · intro cs last candidate done
+    obtain ⟨pilot,run,rel⟩ := run_to_pilot candidate
+    simpa only [rel.mem] using agree cs pilot run (rel.complete_iff.mpr done)
+
+#axiomsClean valid_output_on_physical_completion
+#print_trust_assumptions valid_output_on_physical_completion
 
 end VeriTile.Bench.T05.BF16
