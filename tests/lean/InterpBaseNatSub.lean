@@ -1,5 +1,6 @@
 import VeriTile.Interp.Reflect
 import tests.lean.CastReverseRange
+import VeriTile.Triton.DSL.PythonBlockAdvances
 import tests.lean.PointerSubtraction
 import bench.examples.RowWiseSum.Kernels
 
@@ -83,7 +84,7 @@ private def loadSignature : CallSignature where
 
 -- #953: `x + blockSize - 3` is a signed offset that `castIntToNat` clamps to 0 at `blockSize = 2`.
 -- Natural-offset evidence does not make the signed spelling exact.
-/-- error: checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence -/
+/-- error: checked_base_triton: signed-to-natural conversion (castIntToNat) is refused on the checked entry because it maps a negative value to zero; use natural operands with exact ordering evidence -/
 #guard_msgs in
 example (x : RegionName) (blockSize : Nat) (_h : 3 ≤ blockSize) : ComputeKernel :=
   checked_base_triton with_triton_signature loadSignature in triton {
@@ -100,7 +101,7 @@ def naturalOffset (x : RegionName) (blockSize : Nat) (h : 3 ≤ blockSize) : Com
 example : ComputeKernel := naturalOffset "x" 2
 
 -- A signed loop counter used as an address is refused even when the bounds carry their evidence.
-/-- error: checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence -/
+/-- error: checked_base_triton: signed-to-natural conversion (castIntToNat) is refused on the checked entry because it maps a negative value to zero; use natural operands with exact ordering evidence -/
 #guard_msgs in
 example (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
   checked_base_triton with_triton_signature CastReverseRange.profile in triton {
@@ -109,12 +110,55 @@ example (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKer
   }
 
 -- Natural pointer subtraction clamps the same way.
-/-- error: checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence -/
+/-- error: checked_base_triton: pointer subtraction (ptrSub) is refused on the checked entry because it clamps a negative address to zero; write the address as base plus a natural offset -/
 #guard_msgs in
 example (x : RegionName) : ComputeKernel :=
   checked_base_triton with_triton_signature { pointers := [("x",.fp32)] : CallSignature } in triton {
     p = x + tl.arange(0, 4)
     v = tl.load(p - 2)
+  }
+
+-- The natural spelling of a pointer-register offset is accepted.
+example (x : RegionName) (B : Nat) (h : 3 ≤ B) : ComputeKernel :=
+  checked_base_triton with_triton_signature
+      { pointers := [("x",.fp32)], constexpr := ["B"] : CallSignature } in triton {
+    v = tl.load(x + (B - 3) + tl.arange(0, 4))
+  }
+
+private def blockSignature : CallSignature where
+  pointers := [("X",.fp32)]
+  readPorts := ["X"]
+  constexpr := ["n"]
+
+-- A negative block-pointer advance clamps the row to 0, so the model reads `X[1]`
+-- where the source row is -1. Both review sources lower to the dynamic node.
+/-- error: checked_base_triton: block-pointer advance (VeriTile.Triton.Op.advanceBlockPtrDyn) is refused on the checked entry because it clamps a negative offset to zero -/
+#guard_msgs in
+example (X : RegionName) : ComputeKernel :=
+  checked_base_triton with_python_block_advances in
+  with_triton_call { pointers := [("X",.fp32)], readPorts := ["X"] : CallSignature } call_args [] in triton {
+    ptr = tl.make_block_ptr(base=X, shape=(4, 4), strides=(4, 1), offsets=(0, 0), block_shape=(1, 1), order=(1, 0))
+    ptr = tl.advance(ptr, [-1, 1])
+    do = tl.load(ptr)
+  }
+
+/-- error: checked_base_triton: block-pointer advance (VeriTile.Triton.Op.advanceBlockPtrDyn) is refused on the checked entry because it clamps a negative offset to zero -/
+#guard_msgs in
+example (X : RegionName) (n : Nat) : ComputeKernel :=
+  checked_base_triton with_triton_signature blockSignature in triton {
+    ptr = tl.make_block_ptr(base=X, shape=(4, 4), strides=(4, 1), offsets=(0, 0), block_shape=(1, 1), order=(1, 0))
+    ptr = tl.advance(ptr, (0 - n, 1))
+    v = tl.load(ptr, boundary_check=(0, 1))
+  }
+
+-- An antiquoted constant delta lowers to the static node.
+/-- error: checked_base_triton: block-pointer advance (VeriTile.Triton.Op.advanceBlockPtr) is refused on the checked entry because it clamps a negative offset to zero -/
+#guard_msgs in
+example (X : RegionName) : ComputeKernel :=
+  checked_base_triton with_triton_signature { pointers := [("X",.fp32)] : CallSignature } in triton {
+    ptr = tl.make_block_ptr(base=X, shape=(4, 4), strides=(4, 1), offsets=(0, 0), block_shape=(1, 1), order=(1, 0))
+    ptr = tl.advance(ptr, ($((-1 : Int)), 1))
+    v = tl.load(ptr, boundary_check=(0, 1))
   }
 
 #print axioms Interp.CheckedQuotation.reversedIndices_exact

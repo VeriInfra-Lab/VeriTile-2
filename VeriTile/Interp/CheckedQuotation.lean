@@ -72,9 +72,13 @@ private partial def check (e : Expr) (evidence : IO.Ref (Array Expr)) : TermElab
     throwError "checked_base_triton: cannot inspect an open kernel or operand"
   unless (← getConstInfo head).isCtor do
     throwError "checked_base_triton: cannot inspect the kernel constructor {head}"
-  -- `evalOp` maps a negative value to 0 here (`Int.toNat`, natural pointer subtraction).
-  if head == ``Op.castIntToNat || head == ``Op.ptrSub then
-    throwError "checked_base_triton: a signed-to-natural conversion or pointer subtraction clamps a negative address to zero; use natural offsets with exact ordering evidence"
+  -- `evalOp` maps a negative value to 0 at each of these nodes (`Int.toNat` or `Nat` subtraction).
+  if head == ``Op.castIntToNat then
+    throwError "checked_base_triton: signed-to-natural conversion (castIntToNat) is refused on the checked entry because it maps a negative value to zero; use natural operands with exact ordering evidence"
+  if head == ``Op.ptrSub then
+    throwError "checked_base_triton: pointer subtraction (ptrSub) is refused on the checked entry because it clamps a negative address to zero; write the address as base plus a natural offset"
+  if head == ``Op.advanceBlockPtr || head == ``Op.advanceBlockPtrDyn then
+    throwError "checked_base_triton: block-pointer advance ({head}) is refused on the checked entry because it clamps a negative offset to zero"
   unless ← checkSub node evidence do
     for arg in node.getAppArgs do check arg evidence
 
