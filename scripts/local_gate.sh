@@ -291,6 +291,8 @@ if [ "$lean" = 1 ]; then
     fi
   done
   registered=$($profile_python scripts/registered_lean_modules.py "${!covered[@]}") || exit 1
+  # A helper that exits 0 with no output would drop every batch (#962).
+  [ -n "$registered" ] || { echo "registered_lean_modules.py listed no module" >&2; exit 1; }
   missing=()
   for module in $registered; do
     if [[ ! -v covered[$module] ]]; then
