@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T05.Proofs.WordLoop
+import bench.dist.tutorials.T05.Proofs.WordOutput
 import bench.dist.tutorials.T05.Proofs.Lanes
 import tests.lean.dist.Tutorial05NoStreamWait
 

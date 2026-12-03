@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T05.Proofs.WordLoop
+import bench.dist.tutorials.T05.Proofs.WordOutput
 
 namespace VeriTile.Bench.T05.BF16
 open VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
@@ -128,3 +128,55 @@ private def lastCtaResult (stride : Nat) : Option (Nat × Nat × Nat) := do
 #guard lastCtaResult 0 == some ((FP.round .bf16 .ieeeValue 19).raw,
   (FP.round .bf16 .ieeeValue 19).raw, (FP.round .bf16 .ieeeValue 19).raw)
 end VeriTile.Bench.T05.Aligned
+
+namespace VeriTile.Bench.T05.BF16.SourceReadback
+open VeriTile.Interp VeriTile.Triton VeriTile.Tests.T05Pilot
+
+private def sample : Coordinate 256 72 := (⟨7,by decide⟩,⟨70,by decide⟩)
+private def oneHalf := FP.round .bf16 .ieeeValue (1/2)
+private def oneEighth := FP.round .bf16 .ieeeValue (1/8)
+private def sentinel := FP.round .bf16 .ieeeValue 19
+private def sampleWord (q : Fin 2) (_ : Fin (2*256) × Fin 72) := if q.val = 0 then oneHalf else oneEighth
+private def sampleState (second := oneEighth) : State (Option Word) where
+  init := fun region at' => .mk .bf16 (some (if region = "scatter" then
+    if at' = 574 then oneHalf else if at' = 19006 then second else FP.Value.zero .bf16 else sentinel))
+  pids := fun _ => 1
+  numPids := fun _ => 2
+  undef := fun d _ _ => FP.Structural.defaultValue d
+
+/-- Sender zero and sender one both contribute to the same word in the
+short final column block. The theorem reads the physical destination. -/
+theorem two_senders_tail_result :
+    ∃ f, interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" 256 72 1 2 256 64)
+      (sampleState oneEighth) = some f ∧
+      ((f.read "output" 574).read .bf16).bind FP.Value.toRat? = some (5/8 : Rat) := by
+  have placed (q : Fin 2) :
+      ((sampleState oneEighth).read "scatter" ((q.val*256+sample.1.val)*72+sample.2.val)).read .bf16 =
+      some (sampleWord q (finProdFinEquiv ((1 : Fin 2),sample.1),sample.2)) := by
+    have initial (region : RegionName) (at' : Nat) :
+        (sampleState oneEighth).read region at' = (sampleState oneEighth).init region at' :=
+      Std.HashMap.getD_empty
+    rw [initial]
+    fin_cases q <;> rfl
+  obtain ⟨f,ran,result⟩ := source_output_of_placement (1 : Fin 2) sample (by decide) (sampleState oneEighth)
+    rfl rfl sampleWord placed
+  refine ⟨f,ran,?_⟩
+  change (f.read "output" 574).read .bf16 = _ at result
+  rw [result]
+  decide +kernel
+
+/-- Run the same public interpreter with a perturbed second sender and
+check the neighboring row, inactive earlier tile and exterior sentinel. -/
+private def observe (second : Word) (answer : Rat) : Bool := Id.run do
+  let some f := interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" 256 72 1 2 256 64)
+    (sampleState second) | return Bool.false
+  let get (region : RegionName) (at' : Nat) := ((f.read region at').read .bf16).bind FP.Value.toRat?
+  return get "output" 574 == some answer && get "output" 573 == some 0 &&
+    get "output" 504 == some 19 && get "output" 18432 == some 19 &&
+    get "scatter" 574 == some (1/2) && get "scatter" 19006 == second.toRat?
+
+#guard observe oneEighth (5/8)
+#guard observe (FP.round .bf16 .ieeeValue (1/4)) (3/4)
+#axiomsClean two_senders_tail_result
+#print_trust_assumptions two_senders_tail_result
+end VeriTile.Bench.T05.BF16.SourceReadback
