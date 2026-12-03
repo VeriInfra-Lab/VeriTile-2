@@ -254,6 +254,8 @@ if [ "$lean" = 1 ]; then
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
+  commands+=("lake build NanoGPTGradClip"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
   # Build every root lean_lib registration and audit each registered test module.
   declare -A covered=()
   test_modules=()
