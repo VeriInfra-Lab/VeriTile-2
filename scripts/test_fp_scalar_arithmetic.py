@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -25,22 +27,16 @@ class ScalarArithmeticTests(unittest.TestCase):
                                   text=True, capture_output=True, timeout=180)
 
     def test_domains_padding_precision_and_actual_atom_dependency(self):
-        result = self.lean((ROOT / 'tests/lean/FPScalarArithmetic.lean').read_text())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('warning:', result.stdout)
-        self.assertIn('FP assumptions used by used_distribution:\n  mul_distrib\n', result.stdout)
-        self.assertNotIn('unresolved FP proof', result.stdout)
-        self.assertNotIn('\n  add_assoc\n', result.stdout)
+        output = clean_output('tests.lean.FPScalarArithmetic')
+        self.assertIn('FP assumptions used by used_distribution:\n  mul_distrib\n', output)
+        self.assertNotIn('unresolved FP proof', output)
+        self.assertNotIn('\n  add_assoc\n', output)
 
     def test_welford_steps_centering_and_count_conversion_boundary(self):
-        result = self.lean((ROOT / 'tests/lean/FPWelfordArithmetic.lean').read_text())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('warning:', result.stdout)
+        clean_output('tests.lean.FPWelfordArithmetic')
 
     def test_schedule_rewrite_domains_padding_and_original_kernel_comparison(self):
-        result = self.lean((ROOT / 'tests/lean/FPReductionSchedule.lean').read_text())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('warning:', result.stdout)
+        clean_output('tests.lean.FPReductionSchedule')
 
     def test_wrong_relation_or_precision_cannot_replace_the_selected_row(self):
         source = (ROOT / 'VeriTile/Triton/Float/ScalarArithmetic.lean').read_text()
