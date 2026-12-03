@@ -251,6 +251,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T05.Correct"
              "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion"
              "python3 bench/dist/tutorials/T05/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T05.Proofs.RankedBarrier")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"
              "python3 bench/dist/tutorials/T06/check_sources.py")
