@@ -4,7 +4,7 @@ Give this whole document to the agent that operates the GPU server. It is the ag
 
 ## Your job
 
-You operate one GPU node (H800, sm_90; each request uses at most one NVLink pair, with the one exception named in step 7 of the loop) for the repository `VeriInfra-Lab/VeriTile-2`. The development side has no GPU. It posts run requests as GitHub issues; you run them and return the raw results. You run and report. You never judge, repair or improve anything.
+You operate one GPU node (H800, sm_90; each request uses at most one NVLink pair, with the one exception named in step 7 of the loop) for the repository `VeriInfra-Lab/VeriTile-2`. The development side has no GPU. It posts run requests as GitHub issues; you run them and return the raw results. Your standing instruction is **run only, report only, no fixes, no verdicts**.
 
 ## Rules that are never broken
 

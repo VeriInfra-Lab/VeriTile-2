@@ -14,12 +14,14 @@ required for every legal block order. Distributed results use both inclusions
 of output sets, safety on every reachable prefix and existence of a complete
 run on each side. Existential completion allows other schedules to deadlock.
 
-The fusion witness contains a real, single-block handoff. A two-block alias
+The two-block fusion witness uses separate temporary and output words. Both fused
+orders and the two-launch execution yield the corresponding input word plus seven and preserve an adjacent cell. A two-block alias
 changes the output, and a discarded load still participates in a conflict.
-Tiling requires a nonempty window with each index covered once. The one-block
-witness tests the parameters, and the 3/2 boundary rejects a truncated grid.
+Tiling requires a nonempty window with each index covered once. Five real output
+cells exercise two full width-two CTAs and a partial final tile.
+The 3/2 boundary rejects a truncated grid.
 Reduction requires a nonempty output. The identity schedule uses no rules
-and the reassociation client carries the reported rule's evidence.
+and two distinct three-input FP32 kernels use the reported reassociation rule.
 The ring witness visits ten items over three nonempty stages and rejects
 stage modulus in an actual racing execution. Chunk overlap requires at least two
 nonempty packets on distinct ranks, and deleting the first wait races at its
@@ -38,8 +40,8 @@ def visit (R : RoundingModel) (k : AlgKernel) (s : BlockState) {g : Grid}
   (execR R k ({ s with mem := m }.withGridIndex i)).map (·.mem)
 
 /-- The statement-footprint evaluator follows the base expression and statement
-semantics. A different rounding model may reuse it only with this evidence,
-including data-dependent addressing and branches. -/
+semantics, including data-dependent addresses and branches. The unsigned fusion and
+tiling statements select `.triv` explicitly. -/
 def FootprintModel (R : RoundingModel) : Prop :=
   (∀ {ty sh} (e : Op ty sh) t, evalOpR R e t = evalOp e t) ∧
     ∀ st t, stepStmtR R st t = stepStmt st t
@@ -77,11 +79,11 @@ def TwoPassOutput (R : RoundingModel) (producer consumer : AlgKernel) (g : Grid)
 
 /-- #240. Elementwise→reduction is covered when all reduction operands come
 from the producer tile owned by this block. A reduction across producer blocks
-requires a different partition or a separate combining pass. Reading the
-equivalence backwards gives splitting. -/
+requires a different partition or a separate combining pass. Cross-block
+independence is supplied by `apart`. The evaluator for memory footprints uses trivial rounding. Reading the equivalence backwards gives splitting. -/
 theorem fusion (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : BlockState)
     (ra wa rb wb : GridIndex g → CellSet) (observe : Memory → O)
-    (model : FootprintModel R)
+    (trivialRounding : R = .triv)
     (producerAccess : ∀ i, AccessCover a s i (ra i) (wa i))
     (consumerAccess : ∀ i, AccessCover b s i (rb i) (wb i))
     (fusedAccess : ∀ i, AccessCover fused s i (ra i ∪ rb i) (wa i ∪ wb i))
@@ -91,7 +93,6 @@ theorem fusion (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : Block
     (apart : BlockIndependent (fun i => ra i ∪ rb i) (fun i => wa i ∪ wb i))
     (combine : ∀ (i : GridIndex g) m, visit R fused s i m =
       (visit R a s i m).bind (visit R b s i)) :
-    BlockIndependent (fun i => ra i ∪ rb i) (fun i => wa i ∪ wb i) ∧
     AllOrders R a (.grid g) s ∧ (∀ m, AllOrders R b (.grid g) { s with mem := m }) ∧
     AllOrders R fused (.grid g) s ∧
     ∀ out, TwoPassOutput R a b g s observe out ↔ GridOutput R fused (.grid g) s observe out := by
@@ -115,7 +116,6 @@ structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
     (reference : Fin n → MemCell) where
   reads (c : Config) : GridIndex (grid c) → CellSet
   writes (c : Config) : GridIndex (grid c) → CellSet
-  model : FootprintModel R
   accesses : ∀ c i, AccessCover (kernel c) s i (reads c i) (writes c i)
   effect : ∀ c i, LocalEffect (visit R (kernel c) s i) (reads c i) (writes c i)
   independent : ∀ c, BlockIndependent (reads c) (writes c)
@@ -123,17 +123,23 @@ structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
     i.toPids 0 = j.val / c.blockSize ∧
     ∀ f, visit R (kernel c) s i s.mem = some f → f out j.val = reference j
 
-/-- #241. The two configurations are independent. Both launch grids must
-succeed in every order. All active output cells are observed together. -/
+/-- #241. The `Tiling` witness supplies block independence for both configurations.
+The statement-footprint evaluator uses trivial rounding. Both grids must succeed in every order and agree on all active output cells. -/
 theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
     (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell)
-    (nonempty : 0 < n) (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
-    BlockIndependent (tiles.reads c) (tiles.writes c) ∧
-    BlockIndependent (tiles.reads d) (tiles.writes d) ∧
+    (trivialRounding : R = .triv) (nonempty : 0 < n) (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
     AllOrders R (kernel c) (.grid (grid c)) s ∧ AllOrders R (kernel d) (.grid (grid d)) s ∧
     GridEquiv R (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin n) => m out j.val) := by
   sorry
+
+-- An importing client may supply exactly the advertised trivial-rounding premise for an arbitrary R.
+example (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : BlockState)
+    (ra wa rb wb : GridIndex g → CellSet) (observe : Memory → Nat) :=
+  (show (R = .triv) → _ from fusion R a b fused g s ra wa rb wb observe)
+example (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
+    (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell) :=
+  (show (R = .triv) → _ from tiling R kernel grid s out n reference)
 
 namespace ExamplesGrid
 
@@ -204,7 +210,6 @@ def oneTile (s : BlockState) : Tiling .triv (fun _ => producer) (fun _ => one) s
     (fun _ => .of .nat 7) where
   reads := fun _ _ => Set.univ
   writes := fun _ _ => Set.univ
-  model := FootprintModel.trivial
   accesses := fun _ _ _ => ⟨Set.subset_univ _, Set.subset_univ _⟩
   effect := fun _ i => unrestricted (fun m => ⟨_, visitProducer s i m⟩)
   independent := fun _ => independentOne _ _
@@ -222,6 +227,373 @@ def oneTile (s : BlockState) : Tiling .triv (fun _ => producer) (fun _ => one) s
 example : ¬ ∃ i : Fin (3 / 2), i.val = (2 : Nat) / 2 := by decide
 
 end ExamplesGrid
+
+namespace FusionPair
+
+private def grid : Grid := ⟨[2]⟩
+private def pid (i : GridIndex grid) := i.toPids 0
+private def laneCell (r : RegionName) (i : GridIndex grid) : CellSet := {(r, pid i)}
+private def actuallyAt (r : RegionName) : MemAccess .nat [] := .region r (.programId 0)
+private def save : Stmt := .store .nat [] (actuallyAt "tmp") (.add .nat .nil (.load .nat (actuallyAt "input") .none) (.constNat 7)) .none
+private def copy : Stmt := .store .nat [] (actuallyAt "out") (.load .nat (actuallyAt "tmp") .none) .none
+private def producer : AlgKernel := ⟨["input"], ["tmp"], [save]⟩
+private def consumer : AlgKernel := ⟨["tmp"], ["out"], [copy]⟩
+private def both : AlgKernel := ⟨["input"], ["tmp", "out"], [save, copy]⟩
+
+private theorem pid_injective {i j : GridIndex grid} (eq : pid i = pid j) : i = j := by
+  funext a
+  have za : a = ⟨0, by decide⟩ := by
+    apply Fin.ext
+    have lt := a.isLt
+    change a.val < 1 at lt
+    change a.val = 0
+    omega
+  subst a
+  apply Fin.ext
+  simpa [pid, GridIndex.toPids, grid, Grid.rank] using eq
+
+private theorem producerFoot (s : BlockState) (i : GridIndex grid) :
+    AccessCover producer s i (laneCell "input" i) (laneCell "tmp" i) := by
+  intro m
+  simp [producer, save, actuallyAt, laneCell, pid, stmtFoot,
+    memReads, opReads, maskReads, accessCells, MaskOpt.Active, BlockState.withGridIndex]
+
+private theorem consumerFoot (s : BlockState) (i : GridIndex grid) :
+    AccessCover consumer s i (laneCell "tmp" i) (laneCell "out" i) := by
+  intro m
+  simp [consumer, copy, actuallyAt, laneCell, pid, stmtFoot,
+    memReads, opReads, maskReads, accessCells, MaskOpt.Active, BlockState.withGridIndex]
+
+private theorem bothFoot (s : BlockState) (i : GridIndex grid) :
+    AccessCover both s i (laneCell "input" i ∪ laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i) := by
+  intro m
+  simp [both, save, copy, actuallyAt, laneCell, pid, stmtsFoot, stmtFoot, Foot.seq,
+    memReads, opReads, maskReads, accessCells, MaskOpt.Active, stepStmt, BlockState.withGridIndex]
+private def store (m : Memory) (r : RegionName) (p v : Nat) : Memory := fun k j =>
+  if k = r ∧ j = p then .of .nat v else m k j
+
+private def loaded (m : Memory) (r : RegionName) (p : Nat) : Nat :=
+  match (m r p).readAs .nat with
+  | some v => v
+  | none => BlockState.defaultCarrier .nat
+
+private theorem saveExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv producer s i m = some (store m "tmp" (pid i) (loaded m "input" (pid i) + 7)) := by
+  simp [visit, producer, save, actuallyAt, loaded, pid, execR_triv, exec, stepStmts, stepStmt,
+    BlockState.withGridIndex, BlockState.writeMemTyped]
+  rfl
+
+private theorem copyExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv consumer s i m = some (store m "out" (pid i) (loaded m "tmp" (pid i))) := by
+  simp [visit, consumer, copy, actuallyAt, loaded, pid, execR_triv, exec, stepStmts, stepStmt,
+    BlockState.withGridIndex, BlockState.writeMemTyped]
+  rfl
+
+private theorem combined (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv both s i m = (visit .triv producer s i m).bind (visit .triv consumer s i) := by
+  simp [visit, both, producer, consumer, copy, save, actuallyAt, execR_triv, exec, stepStmts,
+    stepStmt, BlockState.withGridIndex, BlockState.withPids, BlockState.withNumPids,
+    BlockState.writeMemTyped, BlockState.readMemValue, BlockState.readMemTyped]
+
+private theorem storeEffect (i : GridIndex grid) (r : RegionName) (reads : CellSet)
+    (value : Memory → Nat)
+    (stable : ∀ m n, (∀ c ∈ reads, m c.1 c.2 = n c.1 c.2) → value m = value n) :
+    LocalEffect (fun m => some (store m r (pid i) (value m))) reads (laneCell r i) := by
+  constructor
+  · intro m
+    refine ⟨_, rfl, ?_⟩
+    rintro ⟨k,j⟩ off
+    have h : ¬ (k = r ∧ j = pid i) := by simpa [laneCell] using off
+    simp [store, h]
+  · intro m n f t hf ht agree c hc
+    cases hf
+    cases ht
+    obtain rfl : c = (r, pid i) := hc
+    simp [store, stable m n agree]
+
+/-- The producer reads its input cell and writes only its own temporary. The consumer
+reads that temporary and writes only its own output. -/
+theorem premises (s : BlockState) :
+    (.triv : RoundingModel) = .triv ∧
+    (∀ i, AccessCover producer s i (laneCell "input" i) (laneCell "tmp" i)) ∧
+    (∀ i, AccessCover consumer s i (laneCell "tmp" i) (laneCell "out" i)) ∧
+    (∀ i, AccessCover both s i (laneCell "input" i ∪ laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i)) ∧
+    (∀ i, LocalEffect (visit .triv producer s i) (laneCell "input" i) (laneCell "tmp" i)) ∧
+    (∀ i, LocalEffect (visit .triv consumer s i) (laneCell "tmp" i) (laneCell "out" i)) ∧
+    (∀ i, laneCell "tmp" i ⊆ laneCell "tmp" i) ∧
+    BlockIndependent (fun i => laneCell "input" i ∪ laneCell "tmp" i) (fun i => laneCell "tmp" i ∪ laneCell "out" i) ∧
+    ∀ (i : GridIndex grid) m, visit .triv both s i m = (visit .triv producer s i m).bind (visit .triv consumer s i) := by
+  refine ⟨rfl, producerFoot s, consumerFoot s, ?_, ?_, ?_,
+    fun _ => Set.Subset.rfl, ?_, combined s⟩
+  · simpa using bothFoot s
+  · intro i
+    rw [funext (saveExec s i)]
+    apply storeEffect
+    intro m n h
+    unfold loaded
+    rw [h ("input",pid i) rfl]
+  · intro i
+    rw [funext (copyExec s i)]
+    apply storeEffect
+    intro m n h
+    unfold loaded
+    rw [h ("tmp",pid i) rfl]
+  · intro i j ne
+    have diff : pid i ≠ pid j := fun eq => ne (pid_injective eq)
+    apply Set.disjoint_left.mpr
+    intro p hp hq
+    have left : p.2 = pid i := by
+      rcases hp with a | a <;> obtain rfl : p = (_, pid i) := a <;> rfl
+    have right : p.2 = pid j := by
+      rcases hq with (a | a) | (a | a) <;> obtain rfl : p = (_, pid j) := a <;> rfl
+    exact diff (left.symm.trans right)
+
+example (i : GridIndex grid) : ¬ laneCell "tmp" i ⊆ laneCell "out" i := by
+  simp [laneCell]
+
+private def idx (n : Fin 2) : GridIndex grid := fun a =>
+  ⟨n.val, by
+    have z : a.val = 0 := by have := a.isLt; change a.val < 1 at this; omega
+    simp [Grid.dim, grid, n.isLt]⟩
+
+private theorem bothExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv both s i m =
+      some (store (store m "tmp" (pid i) (loaded m "input" (pid i) + 7)) "out" (pid i) (loaded m "input" (pid i) + 7)) := by
+  rw [combined, saveExec]
+  simp only [Option.bind_some]
+  rw [copyExec]
+  simp [loaded, store]
+
+private def outputs (m : Memory) := (m "out" 0, m "out" 1, m "out" 2)
+
+/-- Both fused orders and a producer launch followed by a reverse-order consumer launch
+read back the two input values plus seven from actual stores, retaining the adjacent output. -/
+theorem readback (s : BlockState) (m : Memory) :
+    let expected := some (MemCell.of .nat (loaded m "input" 0 + 7), MemCell.of .nat (loaded m "input" 1 + 7), m "out" 2)
+    (((visit .triv both s (idx 0) m).bind (visit .triv both s (idx 1))).map outputs = expected) ∧
+    (((visit .triv both s (idx 1) m).bind (visit .triv both s (idx 0))).map outputs = expected) ∧
+    (((((visit .triv producer s (idx 0) m).bind (visit .triv producer s (idx 1))).bind
+      (visit .triv consumer s (idx 1))).bind (visit .triv consumer s (idx 0))).map outputs = expected) := by
+  simp only [bothExec s, saveExec s, copyExec s, Option.bind_some, Option.map_some]
+  exact ⟨rfl, rfl, rfl⟩
+
+private theorem indices (i : GridIndex grid) : i = idx 0 ∨ i = idx 1 := by
+  have lt : pid i < 2 := (i ⟨0, by decide⟩).isLt
+  rcases (show pid i = 0 ∨ pid i = 1 by omega) with eq | eq
+  · exact Or.inl (pid_injective eq)
+  · exact Or.inr (pid_injective eq)
+private theorem distinct : idx 0 ≠ idx 1 := fun eq => (by decide : (0 : Nat) ≠ 1) (congrArg pid eq)
+private def forward : BlockOrder (.grid grid) := .grid [idx 0,idx 1]
+  (by simp [distinct]) (fun i => by simpa using indices i)
+private def backward : BlockOrder (.grid grid) := .grid [idx 1,idx 0]
+  (by simp [Ne.symm distinct]) (fun i => by simpa using (indices i).symm)
+
+/-- The public two-launch judgment produces the same three-cell observation as a
+legal fused launch on the same initial state, without invoking the draft fusion theorem. -/
+theorem launchReadback (s : BlockState) :
+    let expected := (MemCell.of .nat (loaded s.mem "input" 0 + 7), MemCell.of .nat (loaded s.mem "input" 1 + 7), s.mem "out" 2)
+    TwoPassOutput .triv producer consumer grid s outputs expected ∧
+      GridOutput .triv both (.grid grid) s outputs expected := by
+  let mid := (runPartition .triv producer forward s).getD s
+  let final := (runPartition .triv consumer backward {s with mem := mid.mem}).getD s
+  let fused := (runPartition .triv both backward s).getD s
+  refine ⟨⟨forward, backward, mid, final, ?_, ?_, ?_⟩, ⟨backward, fused, ?_, ?_⟩⟩ <;>
+    simp [mid, final, fused, forward, backward, runPartition, List.foldlM, execR_triv, both,
+      producer, consumer, save, copy, actuallyAt, exec, stepStmts, stepStmt] <;> rfl
+
+/-- Two distinct input words make the producer/consumer handoff observable in the
+public launch judgments. A consumer that recomputes `pid + 7` would produce 7 and 8. -/
+theorem launchReadbackDistinct (s : BlockState) :
+    let seeded := {s with mem := store (store s.mem "input" 0 11) "input" 1 29}
+    let expected := (MemCell.of .nat 18, MemCell.of .nat 36, s.mem "out" 2)
+    TwoPassOutput .triv producer consumer grid seeded outputs expected ∧
+      GridOutput .triv both (.grid grid) seeded outputs expected := by
+  exact launchReadback _
+
+#axiomsClean launchReadbackDistinct
+#axiomsClean launchReadback
+
+/-- Apply the draft fusion contract at every initial state and observable output. -/
+example (s : BlockState) (out : MemCell × MemCell × MemCell) :
+    TwoPassOutput .triv producer consumer grid s outputs out ↔
+      GridOutput .triv both (.grid grid) s outputs out := by
+  obtain ⟨model, saveAccess, copyAccess, bothAccess, saveLocal, copyLocal, handoff, apart, combine⟩ :=
+    premises s
+  exact (fusion .triv producer consumer both grid s (laneCell "input") (laneCell "tmp")
+    (laneCell "tmp") (laneCell "out") outputs
+    model saveAccess copyAccess bothAccess saveLocal copyLocal handoff apart combine).2.2.2 out
+
+#axiomsClean premises
+#axiomsClean readback
+
+end FusionPair
+
+namespace FiveCellTiling
+
+private def out : RegionName := "out"
+private def offset (b j : Nat) : Op .nat [] :=
+  .add .nat .nil (.mul .nat .nil (.programId 0) (.constNat b)) (.constNat (j % b))
+private def emit (b j : Nat) : Stmt :=
+  .store .nat [] (.region out (offset b j))
+    (.add .nat .nil (offset b j) (.constNat 7))
+    (.mask (.eq .nat .nil (.programId 0) (.constNat (j / b))))
+private def cells (b p : Nat) (js : List Nat) : CellSet :=
+  {c | c.1 = out ∧ c.2 ∈ js ∧ p = c.2 / b}
+private def paint (b p : Nat) (js : List Nat) (m : Memory) : Memory := fun r k =>
+  if r = out ∧ k ∈ js ∧ p = k / b then .of .nat (k + 7) else m r k
+
+private theorem location {b p j : Nat} (on : p = j / b) : p*b + j%b = j := by
+  rw [on, Nat.mul_comm, Nat.div_add_mod]
+private theorem maskEval (s : BlockState) (b j : Nat) :
+    evalOp (.eq .nat .nil (.programId 0) (.constNat (j / b))) s =
+      some (Tile.scalar (decide (s.pids 0 = j / b))) := by
+  rw [evalOp]
+  simp
+  rfl
+private theorem addrEval (s : BlockState) (b j : Nat) :
+    evalOp (offset b j) s = some (Tile.scalar (s.pids 0 * b + j % b)) := by
+  simp [offset]
+  rfl
+private theorem oneStep (s : BlockState) (b j : Nat) :
+    stepStmt (emit b j) s = some {s with mem := paint b (s.pids 0) [j] s.mem} := by
+  by_cases on : s.pids 0 = j / b
+  · have atJ : j / b * b + j % b = j := location rfl
+    simp [emit, stepStmt, maskEval, addrEval, on, atJ, BlockState.writeMemTyped]
+    funext r k
+    by_cases hr : r = out <;> by_cases hk : k = j <;> simp [paint, hr, hk]
+    rfl
+  · have unchanged : paint b (s.pids 0) [j] s.mem = s.mem := by
+      funext r k
+      by_cases hk : k = j <;> simp [paint, hk, on]
+    simp [emit, stepStmt, maskEval, addrEval, on, unchanged]
+private theorem oneFoot (s : BlockState) (b j : Nat) :
+    stmtFoot (emit b j) s = (∅, cells b (s.pids 0) [j]) := by
+  apply Prod.ext
+  · simp [emit, offset, stmtFoot, memReads, opReads, maskReads]
+  · ext ⟨r,k⟩
+    by_cases on : s.pids 0 = j / b
+    · have loc : j / b * b + j % b = j := location rfl
+      simp [emit, stmtFoot, cells, accessCells, MaskOpt.Active, maskEval, addrEval, loc, on]
+      aesop
+    · simp [emit, stmtFoot, cells, accessCells, MaskOpt.Active, maskEval, addrEval, on]
+      rintro rfl rfl h
+      exact on h
+
+private theorem paint_cons (b p j : Nat) (js : List Nat) (m : Memory) :
+    paint b p js (paint b p [j] m) = paint b p (j :: js) m := by
+  funext r k
+  by_cases hr : r = out <;> by_cases hk : k = j <;> by_cases hm : k ∈ js <;>
+    by_cases own : p = k / b <;> simp [paint, hr, hk, hm, own] <;> tauto
+
+private theorem bodyStep (s : BlockState) (b : Nat) (js : List Nat) :
+    stepStmts (js.map (emit b)) s = some {s with mem := paint b (s.pids 0) js s.mem} := by
+  induction js generalizing s with
+  | nil =>
+    have empty : paint b (s.pids 0) [] s.mem = s.mem := by funext r k; simp [paint]
+    simp [empty]
+  | cons j js ih =>
+    simp only [List.map_cons, stepStmts, oneStep, ih, paint_cons]
+
+private theorem bodyFoot (s : BlockState) (b : Nat) (js : List Nat) :
+    stmtsFoot (js.map (emit b)) s = (∅, cells b (s.pids 0) js) := by
+  induction js generalizing s with
+  | nil => simp [stmtsFoot, cells]
+  | cons j js ih =>
+    simp only [List.map_cons, stmtsFoot, oneFoot, oneStep, ih, Foot.seq, Set.empty_union]
+    congr 1
+    ext c
+    simp [cells]
+    tauto
+
+private def grid1d (n : Nat) : Grid := ⟨[n]⟩
+private def count (b : Nat) := 4 / b + 1
+private def grid (c : Config) := grid1d (count c.blockSize)
+private def idx {n : Nat} (v : Fin n) : GridIndex (grid1d n) := fun ax =>
+  ⟨v, by have z : ax.val = 0 := by have := ax.isLt; change ax.val < 1 at this; omega
+         simp [Grid.dim, grid1d, v.isLt]⟩
+private theorem pid_eq {n} {i j : GridIndex (grid1d n)} (same : i.toPids 0 = j.toPids 0) : i = j := by
+  funext a
+  have z : a = ⟨0, Nat.zero_lt_succ _⟩ := by
+    apply Fin.ext
+    have lt := a.isLt
+    change a.val < 1 at lt
+    change a.val = 0
+    omega
+  subst a
+  exact Fin.ext same
+
+private def kernel (c : Config) : AlgKernel := ⟨[], [out], (List.range 5).map (emit c.blockSize)⟩
+private def writes (c : Config) (i : GridIndex (grid c)) :=
+  cells c.blockSize (i.toPids 0) (List.range 5)
+private def ref (j : Fin 5) := MemCell.of .nat (j.val + 7)
+
+private theorem run (s : BlockState) (c : Config) (i : GridIndex (grid c)) (m : Memory) :
+    visit .triv (kernel c) s i m = some (paint c.blockSize (i.toPids 0) (List.range 5) m) := by
+  simp [visit, kernel, execR_triv, exec, bodyStep]
+  rfl
+
+/-- Each positive tile width uses ceiling division over five cells. Every active
+store addresses pid * blockSize + lane, and its mask selects the owning CTA. -/
+def tiles (s : BlockState) : Tiling .triv kernel grid s out 5 ref where
+  reads := fun _ _ => ∅
+  writes := writes
+  accesses := by
+    intro c i m
+    simp [kernel, bodyFoot, writes, BlockState.withGridIndex]
+  effect := by
+    intro c i
+    constructor
+    · intro m
+      refine ⟨_, run s c i m, ?_⟩
+      rintro ⟨r,k⟩ off
+      exact if_neg off
+    · intro m n f t hf ht _ x hx
+      rw [run] at hf ht
+      cases hf
+      cases ht
+      change x.1 = out ∧ x.2 ∈ List.range 5 ∧ i.toPids 0 = x.2 / c.blockSize at hx
+      simp only [paint, if_pos hx]
+  independent := by
+    intro c i j ne
+    apply Set.disjoint_left.mpr
+    intro x hx h
+    rw [Set.empty_union] at h
+    exact ne (pid_eq (hx.2.2.trans h.2.2.symm))
+  covers := by
+    intro c j
+    have le : j.val ≤ 4 := by omega
+    have lt : j.val / c.blockSize < count c.blockSize :=
+      Nat.lt_succ_of_le (Nat.div_le_div_right le)
+    let i : GridIndex (grid c) := idx ⟨j.val / c.blockSize, lt⟩
+    have owned : (out,j.val) ∈ writes c i :=
+      ⟨rfl, List.mem_range.mpr j.isLt, rfl⟩
+    refine ⟨i, owned, rfl, ?_⟩
+    intro f hf
+    rw [run] at hf
+    cases hf
+    exact if_pos owned
+
+private def two : Config := ⟨2, 1, 1, by decide, by decide, by decide⟩
+private def outputs (m : Memory) := (m out 0, m out 1, m out 2, m out 3, m out 4, m out 5)
+
+/-- Two full CTAs write cells 0–1 and 2–3. The partial CTA writes 4 and
+preserves 5, even when the CTAs execute in reverse order. -/
+theorem readback (s : BlockState) (m : Memory) :
+    let atCTA (v : Fin 3) := visit .triv (kernel two) s (g := grid two) (idx v)
+    (((atCTA 2 m).bind (atCTA 1)).bind (atCTA 0)).map outputs =
+      some (.of .nat 7, .of .nat 8, .of .nat 9, .of .nat 10, .of .nat 11, m out 5) := by
+  simp only [run, Option.bind_some, Option.map_some]
+  rfl
+
+example (s : BlockState) (c d : Config) :
+    GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
+      (fun m (j : Fin 5) => m out j.val) :=
+  (tiling .triv kernel grid s out 5 ref rfl (by decide) (tiles s) c d).2.2
+
+#axiomsClean tiles
+#axiomsClean readback
+
+end FiveCellTiling
 
 namespace ReadWriteAlias
 private def g : Grid := ⟨[2]⟩
@@ -443,6 +815,71 @@ theorem reportedAssociation (a b c : ReductionTree n)
     (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
     Moves [reportedRule] (.add (.add a b) c) (.add a (.add b c)) :=
   .associate (reportedDerivation evidence) a b c
+
+namespace ThreeInputs
+
+private def readAt (i : Nat) : Op .real [] := .load .real (.region "x" (.constNat i)) .none
+private def grouped (left : Bool) : Op .real [] :=
+  if left then plus (plus (readAt 0) (readAt 1)) (readAt 2)
+  else plus (readAt 0) (plus (readAt 1) (readAt 2))
+
+private def io (left : Bool) : KernelIO₁ where
+  kernel := .mk ["x"] ["y"] [.store .real [] (.region "y" (.constNat 0))
+    (.compute (.alg .fp32 (grouped left))) .none]
+  inp := "x"
+  out := "y"
+  Bin := 3
+  Bout := 1
+  read := fun _ => 0
+  write := fun _ => 0
+
+private def plan (left : Bool) : ReductionPlan 3 where
+  tree := if left then .add (.add (.input 0) (.input 1)) (.input 2)
+    else .add (.input 0) (.add (.input 1) (.input 2))
+  padding := 0
+  valid := by cases left <;> decide
+
+private def inputs {α : Type} [Inhabited α] (s : FP.Structural.State (Term α))
+    (i : Fin 3) : Term α := (s.mem "x" i.val).read .real
+
+private theorem runThree {α : Type} [Inhabited α] (plans : Schedules)
+    (s : FP.Structural.State (Term α)) (left : Bool) :
+    ∃ f, FP.Structural.exec (algebra plans) (io left).kernel s = some f ∧
+      f.mem "y" 0 = .mk .real ((plan left).tree.expand (inputs s) default).eval ∧
+      FP.Structural.IO₁Frame (io left) s f := by
+  open FP.Structural in
+  cases left <;>
+    simp [io, grouped, readAt, plus, FP.Structural.exec, run, FP.Structural.step, evalExpr, evalComputeOp, evalOp_unfold,
+      numeric, bop, store, TileShape.allIndices, Region.cast, ComputeDType.eraseDType,
+      inputs, plan, ReductionTree.expand, SumTree.eval, Term.add, algebra, IO₁Frame]
+  all_goals
+    intro r o hout
+    exact FP.Structural.State.write_other _ _ _ _ _ _ hout
+
+/-- Both kernels expose their distinct addition trees on the same three physical inputs. -/
+theorem exposesThree : Exposes (io Bool.true) (io Bool.false) (plan Bool.true) (plan Bool.false) := by
+  refine ⟨by simp [FP.Structural.IO₁PrivateScratch, io],
+    by simp [FP.Structural.IO₁PrivateScratch, io], ?_⟩
+  intro α _ schedules s
+  obtain ⟨x, hx, xout, xf⟩ := runThree schedules s Bool.true
+  obtain ⟨y, hy, yout, yf⟩ := runThree schedules s Bool.false
+  refine ⟨x, y, hx, hy, xf, yf, fun j => ⟨inputs s, default, ?_, ?_⟩⟩
+  all_goals
+    have hj : j.val = 0 := Nat.lt_one_iff.mp j.isLt
+    first | simpa [io, hj] using xout | simpa [io, hj] using yout
+
+/-- Reassociation of the two real FP32 kernels requires validation of the reported rule. -/
+theorem threeTermReorder
+    (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
+    Spec.Equiv (io Bool.true) (io Bool.false) [reportedRule] :=
+  reorder (io Bool.true) (io Bool.false) _ _ [reportedRule] (by decide) rfl exposesThree
+    (reportedAssociation (.input 0) (.input 1) (.input 2) evidence)
+
+#axiomsClean exposesThree
+#axiomsClean threeTermReorder
+#print_fp_assumptions threeTermReorder
+
+end ThreeInputs
 
 end Reduction
 

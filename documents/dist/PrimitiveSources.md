@@ -1502,7 +1502,7 @@ actual required local agent roster.
 | T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
 | T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
 | T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
-| T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r’s synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
+| T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r's synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
 | T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
 | D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
@@ -1556,15 +1556,33 @@ positive eligibility, matching local `SyncEdge` and the actual
 `CountingEdge.hb` at supplied history positions, plus the impossibility of
 a cross-rank bookkeeping pair. A separate guarded `SourceHandoff`
 selects the actual release/wait plan (one release per required participant
-and a wait for their roster length); `sourceCompletion` consumes this
-guard and the supplied history cuts to prove modeled completion-to-start
-HB. The guard does not establish eligibility by itself and cannot be
-instantiated with unrelated True/False predicates. The model-level
-HB proof uses the actual release/acquire cuts and add-only history;
-it does not derive the initial zero, complete roster, exact count or
-full footprint from the pinned source. Those are source-translation
-obligations, which the witness records but these checks do not verify
-against the source. Negative tests reject different ranks, distinct actual
+and a wait for their roster length). For #756, `GuardedHistory` is indexed
+by this plan, the launch, the final configuration of a signed finite run
+and its acquire position. Its cuts identify each plan entry's actual
+release occurrence and preceding program completion, and the plan's
+actual acquire occurrence, in that run's history. `sourceCompletion`
+proves HB in precisely this final history, using the selected plan's
+cuts and the existing signed counting rule on an add-only prefix.
+The guard cannot be bypassed to construct that source artifact, and
+`#print_trust_assumptions` reports the named premise both through it and
+through a bare or wrapped use of its opaque `ordered` component (once,
+not a second registration). A bare component does not prove eligibility.
+The unguarded `completionToStart` remains a machine-level theorem, not a
+source interpretation.
+
+The T05 copy-to-K11 boundary projection `t05GuardedEdge` constructs a
+real four-step run whose issued events are generated from the selected
+one-participant plan, then proves the HB edge in that run's final history.
+The two-agent mutation `t05BypassLosesEdge` deletes both markers, executes
+the same empty boundary segments and proves there is neither the HB edge
+nor any realization of the guarded plan in the resulting history.
+This is a boundary projection, not a translation of the copy payload or
+the whole kernel. The guard does not establish eligibility by itself
+and cannot be instantiated with unrelated True/False predicates.
+The model-level HB proof uses the actual release/acquire cuts and add-only
+history; it does not derive the initial zero, complete roster, exact count
+or full footprint from the pinned source. Those and the truth of the
+identified source completion cuts are source-translation obligations. Negative tests reject different ranks, distinct actual
 streams, reversed submissions, identical action identity, non-synchronizing
 host returns/queued stream joins, post-call submissions, incorrect
 synchronization target, failed or mismatched returns, consumers before
@@ -2169,3 +2187,38 @@ the lines cited; whether the registry of ticket S5.3 holds the entries;
 whether a launch of a K-M kernel is a cooperative grid on a device (A9); the
 page of the CUDA Programming Guide on cooperative groups, which A9 does not
 use.
+
+
+## Signal-word counting views
+
+S4 reads a word counter from the single physical cell at its address, using the natural tag. A frontend launch imports the source allocation with `SignalRegion.Reading.install` and supplies its address layout to `SignalRegion.CheckedRun`. The same cell carries the value returned to a waiting program. The registry records the following source readings.
+
+| Reading | Source evidence | Admission at the source boundary |
+| --- | --- | --- |
+| `nvshmem_signal_uint64` | NVSHMEM 3.6.5 NV-SIG / NV-SYNC in §4.2 and E-NV10–12. The CUDA binding casts the pointer and comparison operand to uint64. The pinned utility selects torch.int64 because the binding lacks uint64. [CUDA binding](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/libnvshmem_device.py#L572-L590), [allocation](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L570-L572). | An int64 backing word supplies its unsigned bit pattern, including bit 63. The unsigned and signed input variants check their respective source tags and mathematical bounds. The pointer client returns the observed word and publishes SET or modulo-64-bit ADD at the peer. A frozen S4 adding bump can represent only a sum below 2^64. |
+| `typed_flag_bounded_count` | T01 allocates its signal using the pinned dtype and compares or publishes it using dl.wait/notify. K11 uses CAS 0→1 and 1→0 on the tutorial's int32 allocation before K10 consumes the scattered payload. [T01](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L83-L162), [T05 allocation](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/05-intra-node-reduce-scatter.py#L256-L264), [CAS loops](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L168), [typed load/store](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L583-L715). | A signed width-w flag can represent each checked source comparison and write in the range 0 ≤ n < 2^(w−1). Its source-facing loads return the signed value. The physical counter always contains a natural. The K10/K11 model-private stream handoff words additionally use A12. |
+
+A typed wait, notify or CAS requires a declared physical signal address. NVSHMEM pointer-view clients declare their signal allocations at launch. When the source quotation supplies an element declaration, including through `with_triton_signature`, lowering compares it to the reading at the resolved address. For a source without element declarations the caller supplies the storage ABI.
+
+A checked schedule uses the real S4 transition with the same states, events and returned values. It checks individual events inside a group at their own pre-state, and checks delayed transfer completion against the actual pending transfer. Source flag accesses through supported typed load/store and CAS forms have explicit events. A base segment whose write footprint includes a declared flag is outside this execution fragment. An abstract call-table result alone does not establish that an execution meets these checks.
+
+### Existing wait-crossing proofs and their witnesses
+
+The prior witnesses were checked against main at b0e032536. The new composed client, `TritonDistShmem.Counting.signedAllocationFires`, starts at a signed int32 allocation containing 8 and executes the generated segment and actual GE 7 wait, returning 8 in the frozen scheduler. A concrete counting
+model witnesses its own theorem. Correspondence with a signed source allocation
+also needs the applicable reading and its checks.
+
+| Claim family | Witness or remaining gap |
+| --- | --- |
+| T01 original, EQ and GE, signal/phase monotonicity and the race prefix | `tests/lean/dist/Tutorial01.lean`, `prefixRuns` is an actual producer and consumer run with successful word waits and a phase wait. The file proves the prefix parametrically. It contains no closed `prefixRuns` instance at `putCellWrites`, `zeroState` and `zeroState_signal`. Its `witness_concrete` proves monotonicity for both EQ and GE. The scope-only `ScopeCheckTutorial01.appendix_scope_consistent` checks a handoff description; source-level progress of the fixed appendix is **possibly vacuous** from that checker alone. |
+| T01 fixed system-scope model (K1) | `Tutorial01Sys.t01_detRaceFree` transfers to the same launch through `E2ReadsFromDetermined.t01_detRaceFree_transcription`. With natural-zero signals, `E2ReadsFromDetermined.t01_witness` completes the three-round schedule, fires its word waits and identifies the producer store read on queue slot 0. This is the fixed script's S4 witness. |
+| K11 and barrier reads-from families | In `tests/lean/dist/E2ReadsFromDetermined.lean`, `k11_witness` completes the two-rank CAS script with zero-initialized flags and identifies the writer of flag (0, 1). `barrier_witness` supplies a complete schedule and payload read for each barrier variant (word or phase), given the zero initial counter. Only the word variant witnesses a word wait. These witnesses use natural-tagged abstract memory. |
+| T05 stream wait, K10 reduction and K11 CAS flags in `race_free`, `model_t05` and `t05` | `tests/lean/dist/Tutorial05.lean:witnessed` supplies a complete, race-free two-rank run with exact output cells. `Tutorial05Completes.waitTurn` and `casTurn` distinguish S4 waits from CAS branches; `paddedCompleteRun` also exercises padding. `Tutorial05CAS.k11_completes` covers a standalone full CAS round. K11 CAS success is distinct from a word-count wait firing. |
+| Counting launch, `CountingRuns.counterDetRaceFree` | `CountingWitness.completeCounterWitness`, including the successful reader `Fire.wait` on the two producers' GE 2 word. |
+| Regression `WordCounterCheck.word_launch_not_detRaceFree` | `WordCounterCheck.prefixRun` uses `waitHalf` between the two increments and proves the expected history. |
+| DeepEP channel's stale head and reuse race | `DeepEPChannel.wrapRun` reaches the successful GE 1 word wait and finishes the seven-event history used by `dispatch_channel_not_drf`. `pollFirst` is the separate premature-poll counterexample; its initial poll does not witness successful reuse. |
+| Single-slot, two physical cells and capacity-two queue refinements | `IndexQueueSingleSlotWitness.completeScheduled`, `IndexQueueTwoCellRefines.concreteAllSchedules`, and `IndexQueueCapacityTwoClient.completedReuse` instantiate the respective models. The two-cell run records the successful publication wait; capacity-two also exercises reuse. |
+| Generic conditional or prefix results on arbitrary launches (including `IndexQueueRoomWait.roomWaitValue`, wait monotonicity and HB/scope soundness) | Without a particular launch, initial memory, reachable cursor and satisfied comparison, successful observation remains **possibly vacuous**. Queue witnesses above instantiate only their stated launches. A bare prefix invariant or a `CountMonotone` proof supplies no firing instance. |
+| T02, T06, T07/T08 and MoE source correspondence | Source/ABI checks, T06 arithmetic order, and T08's tile-index lemma do not produce a completed word-wait launch. Source-level safety across a wait on those sources remains **possibly vacuous** wherever only such evidence is cited. |
+
+`StorePublication.witness_concrete` executes its writer to publish 1. Its universal threshold argument constrains a receiver if it waits. A firing receiver in that particular launch remains **possibly vacuous** from the committed witness. The generic stream-order, HB and queue lemmas likewise need the concrete executions in the table for any source-level use.

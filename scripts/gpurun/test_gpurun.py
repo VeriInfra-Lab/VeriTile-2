@@ -166,5 +166,52 @@ class Gpurun(unittest.TestCase):
         self.assertTrue(data.startswith(b'start') and data.endswith(b'end') and bundle.MARK in data)
 
 
+class SignalCompileTests(unittest.TestCase):
+    def test_manifest_uses_the_requested_signal_pointer_for_each_kernel(self):
+        from contextlib import redirect_stdout
+        from hashlib import sha256
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        root = SCRIPTS.parent
+        batch = run.load_batch(root / 'experiments/interp_gpu/batches/signal-pointer-compile-001')
+        expected = {(site, width) for site in ('t03', 't07') for width in ('int32', 'int64')}
+        self.assertEqual(sorted(t['id'] for t in batch['tests']),
+                         sorted(f'{site}/{width}' for site, width in expected))
+        torch = SimpleNamespace(int32='torch.int32', int64='torch.int64',
+                                int8='torch.int8', float16='torch.float16')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, torch=torch), \
+                patch.object(sys, 'path', [str(root), *sys.path]):
+            source = Path(tmp) / 'input.py'
+            source.write_bytes(b'# compiler test input\n')
+            for test in batch['tests']:
+                with self.subTest(case=test['id']):
+                    site, width = test['id'].split('/')
+                    entry = run.load_entry(test['entry'], root)
+                    warmup = Mock(return_value=SimpleNamespace(hash='test-hash'))
+                    if site == 't03':
+                        name = 'all_gather_push_1d_kernel'
+                        args = (torch.int8, 256, getattr(torch, width), 8, 3, 15)
+                    else:
+                        name = 'nvshmem_device_producer_p2p_put_block_kernel'
+                        args = (torch.float16, getattr(torch, width), 128, 2, 15, 3, 2, 8)
+                    kernel = SimpleNamespace(**{name: SimpleNamespace(warmup=warmup)})
+                    filename, _ = entry.__globals__['TUTORIALS'][site.upper()]
+                    digest = sha256(source.read_bytes()).hexdigest()
+                    stream = StringIO()
+                    with patch.dict(entry.__globals__, tutorial_file=lambda _: source,
+                                    definitions=lambda _: kernel), \
+                            patch.dict(entry.__globals__['TUTORIALS'], {site.upper(): (filename, digest)}), \
+                            redirect_stdout(stream):
+                        entry({}, {}, test['launch'])
+                        warmup.assert_called_once_with(*args, grid=(8,))
+                        self.assertIn(f'signal=torch.{width}\n', stream.getvalue())
+                        with patch.object(source.__class__, 'read_bytes', return_value=b'wrong'):
+                            with self.assertRaisesRegex(ValueError, 'differs from Triton-distributed'):
+                                entry({}, {}, test['launch'])
+                        warmup.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

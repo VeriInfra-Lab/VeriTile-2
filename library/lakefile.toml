@@ -478,6 +478,7 @@ globs = [
   "tests.lean.UnsignedLoopBinding",
   "tests.lean.WelfordCallMetadata",
   "tests.lean.WelfordSourceContexts",
+  "tests.lean.WhereLiteralDType",
   "tests.lean.InterpReflectSmoke",
   "tests.lean.InterpEvalSmoke",
   "tests.lean.InterpFloatCarrier",
@@ -485,6 +486,7 @@ globs = [
   "tests.lean.InterpArraySmoke",
   "tests.lean.InterpBridgeInvariant",
   "tests.lean.InterpAdequacyNeg",
+  "tests.lean.InterpBaseNatSub",
   "tests.lean.InterpFPValue",
   "tests.lean.dist.SwizzleSource",
   "tests.lean.equiv.EquivSpecStubs",
@@ -521,17 +523,21 @@ globs = [
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
+  "tests.lean.dist.MoEToken",
   "tests.lean.dist.MoeDType",
   "tests.lean.dist.MoeReturn",
   "bench.dist.moe.ControlKernels",
   "tests.lean.dist.PointerCasts",
+  "tests.lean.dist.SignalExecution",
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
+  "bench.dist.tutorials.T01.+",
   "tests.lean.dist.TritonDistShmem",
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
   "tests.lean.dist.TypedDistributedPointers",
+  "tests.lean.dist.TritonDistSignedIntegers",
   "tests.lean.dist.TritonDistAtomicBridge",
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
@@ -581,6 +587,9 @@ globs = [
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
   "tests.lean.dist.Judgment",
+  "tests.lean.dist.JudgmentBridge",
+  "tests.lean.dist.CountingSafety",
+  "tests.lean.dist.JudgmentBridgeConcurrent",
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
@@ -613,6 +622,7 @@ globs = [
   "tests.lean.InterpBridgeCensus",
   "tests.lean.dist.P2PTransferViews",
   "tests.lean.dist.P2PPutViews",
+  "tests.lean.dist.P2PBytes",
   "tests.lean.dist.MulticastWordView",
   "tests.lean.TileLangSyntax",
   "tests.lean.TileLangManualAcceptance",
@@ -621,6 +631,9 @@ globs = [
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
   "tests.lean.TileLangParams",
+  "tests.lean.TileLangAlloc",
+  "tests.lean.TileLangExpr",
+  "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
 ]
 
@@ -658,6 +671,14 @@ name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
 
 [[lean_lib]]
+name = "Tutorial05"
+globs = ["bench.dist.tutorials.T05.+"]
+
+[[lean_lib]]
+name = "Tutorial06"
+globs = ["bench.dist.tutorials.T06.+"]
+
+[[lean_lib]]
 name = "Tutorial07"
 globs = ["bench.dist.tutorials.T07.+"]
 
@@ -692,3 +713,16 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 [[lean_lib]]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
+
+# Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
+# rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
+# modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
+# Do not duplicate bench.tritonbench_g.* globs in another lean_lib without moreLeancArgs = ["-O0"].
+[[lean_lib]]
+name = "TritonBenchG"
+globs = ["bench.tritonbench_g.+"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyA1"
+globs = ["tests.interp.FamilyA1"]

@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "swiglu_backward",
+    "lean": "VeriTile.Bench.Repairs.SwigluBackward.sourceKernel",
+    "source": "bench/tritonbench_g/swiglu_backward/swiglu_backward.py::_swiglu_bwd_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_N": 2,
+    "RECOMPUTE_OUTPUT": true
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "DOUT",
+      "buffer": "DOUT"
+    },
+    {
+      "parameter": "OUT",
+      "buffer": "OUT"
+    },
+    {
+      "parameter": "DX",
+      "buffer": "DX"
+    },
+    {
+      "parameter": "DY",
+      "buffer": "DY"
+    },
+    {
+      "parameter": "stride_x_row",
+      "value": 3
+    },
+    {
+      "parameter": "stride_y_row",
+      "value": 3
+    },
+    {
+      "parameter": "stride_dout_row",
+      "value": 3
+    },
+    {
+      "parameter": "stride_out_row",
+      "value": 3
+    },
+    {
+      "parameter": "stride_dx_row",
+      "value": 3
+    },
+    {
+      "parameter": "stride_dy_row",
+      "value": 3
+    },
+    {
+      "parameter": "ncols",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/swiglu_backward-x.tensor"
+        },
+        "Y": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/swiglu_backward-y.tensor"
+        },
+        "DOUT": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a1/swiglu_backward-dout.tensor"
+        }
+      },
+      "expected": {
+        "OUT": "tests/interp/fixtures/family_a1/swiglu_backward-out.tensor",
+        "DX": "tests/interp/fixtures/family_a1/swiglu_backward-dx.tensor",
+        "DY": "tests/interp/fixtures/family_a1/swiglu_backward-dy.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "OUT",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "DX",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "DY",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}

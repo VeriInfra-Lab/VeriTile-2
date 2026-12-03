@@ -85,6 +85,23 @@ noncomputable def projectFlat (args : LaunchArgs)
     (cuts : Nat) (pc : Cursor) (state : BlockState) : Option (List (Stmt ⊕ Emission)) :=
   (projectFlatSites args cuts pc state).map (List.map (Sum.map id (SiteEvent.emission args.agent)))
 
+/-- A rank agent has no enclosing CTA (`Agent.cta? (.rank r) = none`), so
+`agentProgram` never runs a segment for a rank agent (#881). -/
+theorem agentProgram_run_rank (args : LaunchArgs) (r : Rank) (h : args.agent = .rank r)
+    (pc : Cursor) (σ : DistState) :
+    ((agentProgram args).segment pc).run σ = none := by
+  simp [agentProgram, prepareIn, h, Agent.cta?]
+
+/-- A rank agent has no enclosing CTA (`Agent.cta? (.rank r) = none`), so
+`projectFlat` returns `none` on a rank agent (#881). -/
+theorem projectFlat_rank (args : LaunchArgs) (r : Rank) (h : args.agent = .rank r)
+    (cuts : Nat) (pc : Cursor) (state : BlockState) :
+    projectFlat args cuts pc state = none := by
+  simp [projectFlat, projectFlatSites, h, Agent.cta?]
+
+#print axioms agentProgram_run_rank
+#print axioms projectFlat_rank
+
 /-- A source-tagged spin and its emitted wait occupy the same flat index.
 The tagged result determines the flat entry. Its word is the evaluated
 spin operand, including any view and offset. -/
@@ -203,7 +220,7 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
     (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
     (hflat : projectFlat args cuts pc (σ.view args.agent) = some flat) :
     let dyn := agentProgram args
-    let projected := AgentProgram.ofBody args.agent
+    let projected := AgentProgram.ofBody args.agent .executingAgent
     (dyn.segment pc).run σ = (projected.segment flat).run σ ∧
     (dyn.segment pc).reads σ = (projected.segment flat).reads σ ∧
     (dyn.segment pc).writes σ = (projected.segment flat).writes σ ∧
@@ -239,7 +256,7 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
           simp only [List.append_nil, List.takeWhile_nil, List.filterMap_nil,
             List.dropWhile_nil] at hpre
           simp [hf, agentProgram, hprepare, henter, hn, AgentProgram.ofBody,
-            sameIssue, hpre.1, hpre.2]
+            BodySpelling.statements, sameIssue, hpre.1, hpre.2]
         | some pair =>
           obtain ⟨group, rest⟩ := pair
           simp [hn] at hhead
@@ -251,7 +268,7 @@ theorem agentProgram_projectFlat_agrees {args : LaunchArgs} {cuts : Nat} {pc : C
             simpa [hsites, tail, List.map_map, Function.comp_def] using hitems.symm
           have hpre := flatPrefix ready.evaluated.code tail
           simp [hf, agentProgram, hprepare, henter, hn, htail, AgentProgram.ofBody,
-            sameIssue, hpre.2, tail]
+            BodySpelling.statements, sameIssue, hpre.2, tail]
 
 /-- The first successful cursor step at the projection state has a flat step
 with the same result state and issue. This relates the two step outcomes. -/
@@ -260,7 +277,7 @@ theorem agentProgram_projectFlat_step {args : LaunchArgs} {cuts : Nat} {pc : Cur
     (hranks : σ.numRanks = args.numRanks) (hreturned : pc.returned = none)
     (hflat : projectFlat args cuts pc (σ.view args.agent) = some flat)
     (hstep : (agentProgram args).Step pc σ σ' next) :
-    ∃ other, (AgentProgram.ofBody args.agent).Step flat σ σ' other ∧ sameIssue next other := by
+    ∃ other, (AgentProgram.ofBody args.agent .executingAgent).Step flat σ σ' other ∧ sameIssue next other := by
   obtain ⟨hrun, _, _, hissue⟩ := agentProgram_projectFlat_agrees hranks hreturned hflat
   exact ⟨_, ⟨hrun.symm.trans hstep.1, rfl⟩, hstep.2 ▸ hissue⟩
 
@@ -411,7 +428,7 @@ theorem projectFlat_reproject_step {args : LaunchArgs} {pc rest : Cursor}
     (ranks : τ.numRanks = args.numRanks)
     (fresh : projectFlat args n (rest.resume g vs) (τ.view args.agent) = some flat)
     (step : (agentProgram args).Step (rest.resume g vs) τ τ' next) :
-    ∃ other, (AgentProgram.ofBody args.agent).Step flat τ τ' other ∧ sameIssue next other := by
+    ∃ other, (AgentProgram.ofBody args.agent .executingAgent).Step flat τ τ' other ∧ sameIssue next other := by
   apply agentProgram_projectFlat_step ranks _ fresh step
   rw [Cursor.resume_flat noRead]
   exact Cursor.prepare_rest_returned_none first cut
@@ -518,13 +535,13 @@ theorem agentProgram_projectFlat_steps {args : LaunchArgs} {pc : Cursor} {σ : D
     {observed : List (DistState × (Segment ⊕ Event))} (path : FramedSteps args pc σ observed)
     {cuts : Nat} {flat : List (Stmt ⊕ Emission)} (clear : pc.returned = none)
     (projection : projectFlat args cuts pc (σ.view args.agent) = some flat) :
-    ∃ trace, (AgentProgram.ofBody args.agent).Steps flat trace ∧
+    ∃ trace, (AgentProgram.ofBody args.agent .executingAgent).Steps flat trace ∧
         List.Forall₂ AgreesAt observed trace := by
   induction path generalizing cuts flat with
   | @finish pc σ ranks issue =>
     obtain ⟨run, reads, writes, same⟩ := agentProgram_projectFlat_agrees ranks clear projection
     rw [issue] at same
-    cases hf : (AgentProgram.ofBody args.agent).next flat σ with
+    cases hf : (AgentProgram.ofBody args.agent .executingAgent).next flat σ with
     | finish =>
       exact ⟨_, .finish hf, .cons ⟨rfl, run, reads, writes⟩ .nil⟩
     | emitGroup => simp [hf, sameIssue] at same
@@ -550,7 +567,7 @@ theorem agentProgram_projectFlat_steps {args : LaunchArgs} {pc : Cursor} {σ : D
           obtain ⟨resume, projected⟩ := nextTail vs
           obtain ⟨flatTrace, flatSteps, agree⟩ := ih (by rw [resume]; exact returned) projected
           let event := group.head.emission args.agent
-          have advance : (AgentProgram.ofBody args.agent).next flat σ =
+          have advance : (AgentProgram.ofBody args.agent .executingAgent).next flat σ =
               .emitGroup event [] (fun _ => tail) := by
             rw [head]
             simp [AgentProgram.ofBody, (flatPrefix ready.evaluated.code (.inr event :: tail)).2, event]
@@ -617,29 +634,31 @@ private theorem issuedEvents_agree (σ : DistState) (events : List Emission) :
 
 /-- Along the supplied path, the two signed executions agree on each observed
 segment and event, including the group issued at the chosen stopping point.
-The constructor records the failed frame there. Prefix agreement uses the
-issued group and its continuation and does not establish minimality of the
-stopping point. -/
+Prefix agreement uses only `ranks`, `issue` and `arity` from `UntilUnstable.stop`
+and ignores its `prepared`, `next`, `unstable` and `suffix` fields; it does not
+establish minimality of the stopping point. See `UntilUnstable.stop_no_suffixFrame`
+and `agentProgram_projectFlat_untilUnstable_boundary` for conclusions that
+consume `prepared`, `next` and `unstable`. -/
 theorem agentProgram_projectFlat_untilUnstable {args : LaunchArgs} {pc : Cursor} {σ : DistState}
     {observed : List (DistState × (Segment ⊕ Event))} {later : List (Segment ⊕ Event)}
     (path : UntilUnstable args pc σ observed later) {cuts : Nat} {flat : List (Stmt ⊕ Emission)}
     (clear : pc.returned = none)
     (projection : projectFlat args cuts pc (σ.view args.agent) = some flat) :
-    ∃ before after, (AgentProgram.ofBody args.agent).Steps flat (before ++ after) ∧
+    ∃ before after, (AgentProgram.ofBody args.agent .executingAgent).Steps flat (before ++ after) ∧
       List.Forall₂ AgreesAt observed before := by
   induction path generalizing cuts flat with
   | @stop pc σ τ e es k vs ready group rest later ranks issue arity _ _ _ _ =>
     obtain ⟨run, reads, writes, same⟩ := agentProgram_projectFlat_agrees ranks clear projection
     rw [issue] at same
-    cases hf : (AgentProgram.ofBody args.agent).next flat σ with
+    cases hf : (AgentProgram.ofBody args.agent .executingAgent).next flat σ with
     | finish => simp [hf, sameIssue] at same
     | emitGroup f fs next =>
       rw [hf] at same
       obtain ⟨rfl,rfl⟩ := same
-      let future := slice args.agent (next vs)
-      have suffix : (AgentProgram.ofBody args.agent).Steps (next vs) future :=
-        (AgentProgram.ofBody_steps _ _ _).mpr rfl
-      exact ⟨(.inl ((AgentProgram.ofBody args.agent).segment flat) :: (e :: es).map (fun (x : Emission) => (Sum.inr (Emission.event x) : Segment ⊕ Event))),
+      let future := slice args.agent (next vs) .executingAgent
+      have suffix : (AgentProgram.ofBody args.agent .executingAgent).Steps (next vs) future :=
+        (AgentProgram.ofBody_steps _ _ _ .executingAgent).mpr rfl
+      exact ⟨(.inl ((AgentProgram.ofBody args.agent .executingAgent).segment flat) :: (e :: es).map (fun (x : Emission) => (Sum.inr (Emission.event x) : Segment ⊕ Event))),
         future, AgentProgram.Steps.emitGroup hf arity suffix,
         .cons ⟨rfl,run,reads,writes⟩ (issuedEvents_agree _ _)⟩
   | @emit pc σ τ e es k vs earlier later ranks issue arity frame _ ih =>
@@ -664,15 +683,81 @@ theorem agentProgram_projectFlat_untilUnstable {args : LaunchArgs} {pc : Cursor}
           obtain ⟨resume, projected⟩ := nextTail vs
           obtain ⟨before,after,flatSteps,agree⟩ := ih (by rw [resume]; exact returned) projected
           let event := group.head.emission args.agent
-          have advance : (AgentProgram.ofBody args.agent).next flat σ =
+          have advance : (AgentProgram.ofBody args.agent .executingAgent).next flat σ =
               .emitGroup event [] (fun _ => tail) := by
             rw [head]
             simp [AgentProgram.ofBody, (flatPrefix ready.evaluated.code (.inr event :: tail)).2, event]
-          exact ⟨.inl ((AgentProgram.ofBody args.agent).segment flat) :: .inr event.event :: before,
+          exact ⟨.inl ((AgentProgram.ofBody args.agent .executingAgent).segment flat) :: .inr event.event :: before,
             after, AgentProgram.Steps.emitGroup advance arity flatSteps,
             .cons ⟨rfl,run,reads,writes⟩ (.cons rfl agree)⟩
 
+/-- An `UntilUnstable` path yields a cut where `prepare` succeeds with a next
+group, and `SuffixFrame` fails between its continuation state and some view
+`τ'`. The statement does not relate these witnesses to the path. -/
+theorem UntilUnstable.stop_no_suffixFrame {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {observed : List (DistState × (Segment ⊕ Event))} {later : List (Segment ⊕ Event)}
+    (path : UntilUnstable args pc σ observed later) :
+    ∃ (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor),
+      pc'.prepare args (σ'.view args.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame args rest ready.evaluated.state (τ'.view args.agent) := by
+  induction path with
+  | @stop pc σ τ _ _ _ _ ready group rest _ _ _ _ prepared next unstable _ =>
+    exact ⟨pc, σ, τ, ready, group, rest, prepared, next, unstable⟩
+  | emit _ _ _ _ _ ih => exact ih
+
+/-- Along an `UntilUnstable` path from a flat projection, there exists a cut
+at which `projectFlat` succeeds and the `SuffixFrame` hypothesis of
+`projectFlat_continuation` fails. The statement exposes existential witnesses
+and rules out `projectFlat_continuation`'s frame hypothesis at that cut; it
+does not relate those witnesses to the path or to the original `flat` (#884). -/
+theorem agentProgram_projectFlat_untilUnstable_boundary {args : LaunchArgs} {pc : Cursor}
+    {σ : DistState} {observed : List (DistState × (Segment ⊕ Event))}
+    {later : List (Segment ⊕ Event)}
+    (path : UntilUnstable args pc σ observed later) {cuts : Nat} {flat : List (Stmt ⊕ Emission)}
+    (clear : pc.returned = none)
+    (projection : projectFlat args cuts pc (σ.view args.agent) = some flat) :
+    ∃ (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
+      (n : Nat) (flat' : List (Stmt ⊕ Emission)),
+      projectFlat args (n + 1) pc' (σ'.view args.agent) = some flat' ∧
+      pc'.prepare args (σ'.view args.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame args rest ready.evaluated.state (τ'.view args.agent) := by
+  induction path generalizing cuts flat with
+  | @stop pc σ τ _ _ _ _ ready group rest _ _ _ _ prepared next unstable _ =>
+    cases hc : args.agent.cta? with
+    | none => simp [projectFlat, projectFlatSites, hc] at projection
+    | some c =>
+      cases cuts with
+      | zero =>
+        rw [projectFlat_view hc] at projection
+        simp [projectFlatGo, prepared, next] at projection
+      | succ n =>
+        exact ⟨pc, σ, τ, ready, group, rest, n, flat, projection, prepared, next, unstable⟩
+  | @emit pc σ τ e es k vs earlier later ranks issue arity frame _ ih =>
+    cases hc : args.agent.cta? with
+    | none => simp [projectFlat, projectFlatSites, hc] at projection
+    | some c =>
+      cases hp : pc.prepare args (σ.view args.agent) with
+      | none => simp [agentProgram, prepareIn, hc, ranks, hp] at issue
+      | some ready =>
+        cases hn : ready.next with
+        | none => simp [agentProgram, prepareIn, hc, ranks, hp, hn] at issue
+        | some pair =>
+          obtain ⟨group, rest⟩ := pair
+          obtain ⟨n, tail, _, empty, _, _, returned, nextTail⟩ :=
+            projectFlat_continuation projection hp hn (frame ready group rest hp hn)
+          have pre : prepareIn args pc σ = some ready := by simp [prepareIn, hc, ranks, hp]
+          have dyn : (agentProgram args).next pc σ =
+              .emitGroup (group.head.emission args.agent) [] (rest.resume group) := by
+            simp [agentProgram, pre, hn, empty]
+          cases dyn.symm.trans issue
+          obtain ⟨resume, projected⟩ := nextTail vs
+          exact ih (by rw [resume]; exact returned) projected
+
 #print axioms agentProgram_projectFlat_untilUnstable
+#print axioms UntilUnstable.stop_no_suffixFrame
+#print axioms agentProgram_projectFlat_untilUnstable_boundary
 
 #print axioms projectFlat_eq_of_frames
 #print axioms projectFlat_frame
@@ -696,11 +781,11 @@ been installed, or a separate proof that both views select the same trace. -/
 theorem flat_steps (args : LaunchArgs) (pc : Cursor) (state : BlockState) (cuts : Nat)
     (trace : List (Segment ⊕ Event)) :
     (projectFlat args cuts pc state).map
-      (fun flat => (AgentProgram.ofBody args.agent).Steps flat trace) =
-    (projectFlat args cuts pc state).map (fun flat => trace = slice args.agent flat) := by
+      (fun flat => (AgentProgram.ofBody args.agent .executingAgent).Steps flat trace) =
+    (projectFlat args cuts pc state).map (fun flat => trace = slice args.agent flat .executingAgent) := by
   cases projectFlat args cuts pc state with
   | none => rfl
-  | some flat => exact congrArg some (propext (AgentProgram.ofBody_steps args.agent flat trace))
+  | some flat => exact congrArg some (propext (AgentProgram.ofBody_steps args.agent flat trace .executingAgent))
 
 /-- The plain-kernel entry point for a kernel without atomics uses the
 existing algorithm body directly. `Body.ofKernel` cuts the atomics of any
@@ -710,7 +795,7 @@ def projectPlain (k : Kernel) : Option (List (Stmt ⊕ Emission)) :=
 
 theorem projectPlain_noSync (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Bool.true) :
     (projectPlain k).map (slice (.cta c)) = some [.inl (Segment.ofStmts (.cta c) k.body)] := by
-  simp [projectPlain, h, slice_noSync]
+  simp [projectPlain, h, slice_noSync, BodySpelling.statements]
 
 private theorem inr_not_mem_stmts (body : List Stmt) (e : Emission) :
     Sum.inr e ∉ body.map Sum.inl := by

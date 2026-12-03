@@ -84,16 +84,14 @@ theorem checked (u : Use) (h : u.Admitted) : Checked u where
   noRemote b _ _ diff reach p := b.noRemotePair reach p diff
   handoff _ _ _ b hb cuts p a ha := completionToStart u h b hb cuts p a ha
 
-/-- The source interpretation selects the bookkeeping plan, then the signed
-counting rule proves the completion-to-start connection at actual trace
-cuts. It supplies no arbitrary completion predicates or progress result. -/
-theorem sourceCompletion {l : Launch P} {h : History} {j : Nat}
-    (u : Use) (b : Bookkeeping) (plan : MarkerPlan) (source : SourceHandoff u b plan)
-    (cuts : Cuts u b h j) (p : Addr) (a : Agent) (ha : a ∈ b.participants) :
-    plan = b.plan u ∧ ∃ k < j, cuts.completed a k ∧ HB l h p k j := by
-  cases source with
-  | pinned order valid =>
-    exact ⟨rfl, completionToStart u order.1 b valid cuts p a ha⟩
+theorem noGuardedHistoryWithoutOrder {l : Launch P} {u b plan final j}
+    (missing : ¬ Assumption.same_rank_current_stream_order u) :
+    ¬ Nonempty (GuardedHistory l u b plan final j) :=
+  fun ⟨g⟩ => missing g.requiresOrder
+
+theorem wrongPlanHasNoGuardedHistory {l : Launch P} {u b plan final j}
+    (different : plan ≠ b.plan u) : ¬ Nonempty (GuardedHistory l u b plan final j) :=
+  fun ⟨g⟩ => different g.source.plan_eq
 
 /-- Regression for the review's contradiction probe: neither choosing
 completion=False/start=True nor applying the opaque guard as a function
@@ -121,6 +119,47 @@ info: Trust assumptions used by sourceCompletion:
 -/
 #guard_msgs in
 #print_trust_assumptions sourceCompletion
+
+-- #756: direct and indirect use of the opaque component must be reported
+-- under the existing named assumption, once, without asserting eligibility.
+theorem bareOrdered (u : Use) (h : CurrentStreamOrder.ordered u) :
+    CurrentStreamOrder.ordered u := h
+
+/--
+info: Trust assumptions used by bareOrdered:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions bareOrdered
+
+def wrappedOrdered (u : Use) : Prop := CurrentStreamOrder.ordered u
+
+theorem usingWrappedOrdered (u : Use) (h : wrappedOrdered u) : wrappedOrdered u := h
+
+/--
+info: Trust assumptions used by usingWrappedOrdered:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingWrappedOrdered
+
+theorem bothOrdered (u : Use) (h : Assumption.same_rank_current_stream_order u)
+    (raw : CurrentStreamOrder.ordered u) :
+    Assumption.same_rank_current_stream_order u ∧ CurrentStreamOrder.ordered u := ⟨h, raw⟩
+
+/--
+info: Trust assumptions used by bothOrdered:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions bothOrdered
+
+/--
+info: Trust assumptions used by completionToStart:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions completionToStart
 
 /-- Indices and stream tokens are supplied by the invocation, not inferred
 from Python variable names. The site strings identify distinct source actions. -/
@@ -504,10 +543,183 @@ theorem twoLaneJoin_count (r : Rank) (reserved : Set Addr) :
     (twoLaneJoin r reserved).acquire =
       .wait (Stream.streamCounter r true) .ge 2 (.atomic .gpu .acquire) := rfl
 
+/-! #756 positive and negative executable T05 boundary projections. The
+two independent source agents are the existing T05 copy-engine and K11 lane
+proxies. The line launch models the handoff only, not the copy's payload or
+the full T05 kernel. Its issued events are generated from the actual plan. -/
+
+open VeriTile.Tests.E2ReadsFromDetermined
+
+def t05GuardUse : Use :=
+  t05CopyToK11 1 0 (testStream 1 0) (testStream 1 0) 0 1
+
+def t05GuardBook : Bookkeeping :=
+  ⟨Stream.mark 1 false, {Stream.payload}, [Stream.host 1]⟩
+
+def t05GuardPlan : MarkerPlan := t05GuardBook.plan t05GuardUse
+
+theorem t05GuardBook_valid : t05GuardBook.Valid t05GuardUse := by
+  simp [t05GuardBook, t05GuardUse, t05CopyToK11, queuedUse, testStream,
+    Bookkeeping.Valid, Stream.mark, Stream.payload, Stream.host, Agent.rankOf]
+
+def planGroup (entry : Agent × Event) : Group := (⟨entry.1, entry.2, .noValue⟩, [])
+
+def t05PlanScript (plan : MarkerPlan) (a : Agent) : Option (List Group) :=
+  if a = Stream.host 1 then some (plan.completionReleases.map planGroup)
+  else if a = Stream.lane 1 0 then some [planGroup plan.startWait]
+  else none
+
+def t05PlanLaunch (w : CellWrites) : Launch Nat := lineLaunch (t05PlanScript t05GuardPlan) w
+
+private def t05Give : Emission :=
+  ⟨Stream.host 1, t05GuardBook.release, .noValue⟩
+private def t05Take : Emission :=
+  ⟨Stream.lane 1 0, t05GuardBook.acquire, .noValue⟩
+
+/-- A real four-step signed execution of precisely the guarded plan. The
+release belongs to the copy engine and the wait to the K11 lane. The HB
+conclusion comes from the actual final history of this run. -/
+theorem t05GuardedEdge (w : CellWrites) (s : DistState)
+    (zero : (s.cell t05GuardBook.word).readAs .nat = some 0)
+    (order : Assumption.same_rank_current_stream_order t05GuardUse) :
+    ∃ final, Nonempty (GuardedHistory (t05PlanLaunch w) t05GuardUse t05GuardBook
+      t05GuardPlan final 3) ∧ HB (t05PlanLaunch w) final.history Stream.payload 0 3 := by
+  let l := t05PlanLaunch w
+  let script := t05PlanScript t05GuardPlan
+  let first := l.initial s
+  let after := w.put s t05GuardBook.word (.of .nat 1)
+  have hs : script (Stream.host 1) = some [(t05Give, [])] := by
+    simp [script, t05PlanScript, t05GuardPlan, t05GuardBook, Bookkeeping.plan,
+      planGroup, t05Give]
+  have ht : script (Stream.lane 1 0) = some [(t05Take, [])] := by
+    simp [script, t05PlanScript, t05GuardPlan, Bookkeeping.plan, t05GuardUse,
+      t05CopyToK11, queuedUse, Stream.lane, Stream.host, planGroup, t05Take]
+  have runGive : Fire l ⟨s, [segOf (Stream.host 1)], []⟩ t05Give after []
+      (some (.of .nat 0)) :=
+    Fire.bump _ _ 0 (fun _ => zero)
+  obtain ⟨m, r1, h1⟩ := turn1E (script := script) (w := w) (s := first)
+    (a := Stream.host 1) (n := 0) (x := t05Give)
+    (by simp [first, l, t05PlanLaunch, Launch.initial, lineLaunch, t05PlanScript])
+    hs rfl (by decide)
+    (by intro k p md hx
+        simp [t05Give, Bookkeeping.release, Event.accesses, Bump.accesses] at hx
+        exact ⟨1, hx.2.1 ▸ rfl⟩)
+    rfl (by simp [first, l, Quiet, Launch.initial]) runGive
+  have mpc : m.pc (Stream.lane 1 0) = some (.ready 0) := by
+    rw [h1.pc, Function.update_of_ne (by decide : Stream.lane 1 0 ≠ Stream.host 1)]
+    simp [first, l, t05PlanLaunch, Launch.initial, lineLaunch, t05PlanScript, Stream.host, Stream.lane]
+  have count : (m.mem.cell t05GuardBook.word).readAs .nat = some 1 := by
+    rw [h1.mem]
+    simp [after, w.read_same]
+  obtain ⟨f, r2, h2⟩ := turn1E (script := script) (w := w) (s := m)
+    (a := Stream.lane 1 0) (n := 0) (x := t05Take) mpc ht rfl (by decide)
+    (by intro k p md hx
+        simp [t05Take, Bookkeeping.acquire, Event.accesses] at hx
+        exact ⟨1, hx.2.1 ▸ rfl⟩)
+    h1.pending
+    (by rw [h1.history]; simp [first, l, Launch.initial, Quiet, segOf, t05Give, Bookkeeping.release, Occurrence.event?])
+    (Fire.wait _ _ _ _ _ 1 count (Nat.le_refl 1))
+  have history : f.history = [segOf (Stream.host 1), .issued (Stream.host 1) t05Give,
+      segOf (Stream.lane 1 0), .issued (Stream.lane 1 0) t05Take] := by
+    rw [h2.history, h1.history]
+    rfl
+  have member : ∀ x ∈ t05GuardPlan.completionReleases,
+      x = (Stream.host 1, t05GuardBook.release) := by
+    intro x hx
+    simpa [t05GuardPlan, Bookkeeping.plan, t05GuardBook] using hx
+  let g : GuardedHistory l t05GuardUse t05GuardBook t05GuardPlan f 3 := {
+    source := .pinned order t05GuardBook_valid
+    initial := s
+    schedule := [.agent (Stream.host 1), .agent (Stream.host 1),
+      .agent (Stream.lane 1 0), .agent (Stream.lane 1 0)]
+    run := appendRuns' r1 r2
+    initialZero := zero
+    completionAt := fun _ => 0
+    releaseAt := fun _ => 1
+    beforeRelease := by intro _ _; decide
+    atCompletion := by
+      intro entry hentry
+      rw [member entry hentry, history]
+      exact ⟨_, rfl, rfl⟩
+    beforeWait := by intro _ _; decide
+    atRelease := by
+      intro entry hentry
+      rw [member entry hentry, history]
+      rfl
+    atWait := by rw [history]; rfl
+  }
+  refine ⟨f, ⟨g⟩, ?_⟩
+  apply sourceCompletion t05GuardUse t05GuardBook t05GuardPlan g _ Stream.payload
+      (Stream.host 1) (by simp [t05GuardBook])
+  intro x hx
+  rw [history] at hx
+  simp at hx
+  rcases hx with rfl | rfl | rfl <;>
+    simp [Occurrence.onlyAddsTo, segOf, t05Give, Bookkeeping.release, Event.onlyAddsTo]
+
+/--
+info: Trust assumptions used by t05GuardedEdge:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions t05GuardedEdge
+
+/-- Bypass both markers but keep the same two source agents and empty
+boundary segments. This is an actually executable mutated projection, not
+a failure obtained by assuming the desired HB. -/
+def t05BypassScript (a : Agent) : Option (List Group) :=
+  if a = Stream.host 1 ∨ a = Stream.lane 1 0 then some [] else none
+
+def t05BypassLaunch (w : CellWrites) : Launch Nat := lineLaunch t05BypassScript w
+
+theorem t05BypassLosesEdge (w : CellWrites) (s : DistState) :
+    ∃ final, Run (t05BypassLaunch w) ((t05BypassLaunch w).initial s)
+      [.agent (Stream.host 1), .agent (Stream.lane 1 0)] final ∧
+      ¬ HB (t05BypassLaunch w) final.history Stream.payload 0 1 ∧
+      ∀ j, ¬ Nonempty (GuardedHistory (t05BypassLaunch w) t05GuardUse t05GuardBook
+        t05GuardPlan final j) := by
+  let l := t05BypassLaunch w
+  let first := l.initial s
+  have hs : t05BypassScript (Stream.host 1) = some [] := by simp [t05BypassScript]
+  have ht : t05BypassScript (Stream.lane 1 0) = some [] := by simp [t05BypassScript]
+  obtain ⟨m, r1, h1⟩ := finishE (script := t05BypassScript) (w := w)
+    (s := first) (a := Stream.host 1) (n := 0)
+    (by simp [first, l, t05BypassLaunch, Launch.initial, lineLaunch, hs]) hs rfl
+  have mpc : m.pc (Stream.lane 1 0) = some (.ready 0) := by
+    rw [h1.pc, Function.update_of_ne (by decide : Stream.lane 1 0 ≠ Stream.host 1)]
+    simp [first, l, t05BypassLaunch, Launch.initial, lineLaunch, ht]
+  obtain ⟨f, r2, h2⟩ := finishE (script := t05BypassScript) (w := w)
+    (s := m) (a := Stream.lane 1 0) (n := 0) mpc ht rfl
+  have history : f.history = [segOf (Stream.host 1), segOf (Stream.lane 1 0)] := by
+    rw [h2.history, h1.history]
+    rfl
+  refine ⟨f, appendRuns' r1 r2, ?_, ?_⟩
+  · rw [history]
+    apply Stream.firstTileNoHB (a := Stream.lane 1 0) (reads := ∅) (writes := ∅) rfl
+    intro k hk x hx
+    have : k = 0 := by omega
+    subst k
+    cases hx
+    simp [segOf, Occurrence.program?, Stream.host, Stream.lane]
+  · intro j ⟨g⟩
+    have wait := g.atWait
+    rw [history] at wait
+    have bound := (List.getElem?_eq_some_iff.mp wait).1
+    change j < 2 at bound
+    interval_cases j <;> cases wait
+
 #axiomsClean countedLocalHandoff
 #axiomsClean completionToStart
 #axiomsClean checked
 #axiomsClean sourceCompletion
+#axiomsClean noGuardedHistoryWithoutOrder
+#axiomsClean wrongPlanHasNoGuardedHistory
+#axiomsClean bareOrdered
+#axiomsClean usingWrappedOrdered
+#axiomsClean bothOrdered
+#axiomsClean t05GuardBook_valid
+#axiomsClean t05GuardedEdge
+#axiomsClean t05BypassLosesEdge
 #axiomsClean opaqueOrderRegression
 #axiomsClean noHandoffWithoutOrder
 #axiomsClean t05CopyToK11_checked
