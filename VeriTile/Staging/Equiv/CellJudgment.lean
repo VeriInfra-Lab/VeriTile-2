@@ -66,10 +66,19 @@ def GridSingleC (a b : KernelIO₁) (R : RoundingModel) (c : IOCase a b) : Prop 
   GridEquiv R (c.alloc.flattenKernel a.kernel.toAlgKernel) (c.alloc.flattenKernel b.kernel.toAlgKernel)
     .single .single (c.alloc.flattenState c.initial) (cellWindow c)
 
-def DistSingleC (a b : KernelIO₁) (R : RoundingModel) (w : CellWrites) (c : IOCase a b) : Prop :=
+/-- Canonical physical store used by the distributed full-cell candidates. -/
+def singleCellWrites : CellWrites where
+  put := DistState.putCell
+  read_same := DistState.cell_putCell
+  read_other := fun s _ _ v h => s.cell_putCell_ne h v
+  local_frame := by intro s p v a; cases a <;> rfl
+  commute := fun s _ _ u v h => s.putCell_commute h u v
+
+/-- Full-cell observation for the canonical distributed launch. -/
+def DistSingleC (a b : KernelIO₁) (R : RoundingModel) (c : IOCase a b) : Prop :=
   let s := c.alloc.flattenState c.initial
-  DistEquiv (singleLaunch w R (c.alloc.flattenKernel a.kernel.toAlgKernel) s)
-    (singleLaunch w R (c.alloc.flattenKernel b.kernel.toAlgKernel) s)
+  DistEquiv (singleLaunch singleCellWrites R (c.alloc.flattenKernel a.kernel.toAlgKernel) s)
+    (singleLaunch singleCellWrites R (c.alloc.flattenKernel b.kernel.toAlgKernel) s)
     (singleInitial s) (fun cells => cellWindow c (rankZeroMemory cells))
 
 private theorem reduceCell {R : RoundingModel} {test : IOCase a b → Prop}
@@ -99,21 +108,35 @@ theorem grid_single_io_cell (a b : KernelIO₁) (R : RoundingModel) :
   exact ⟨fun h => ((h _).mp rfl).symm,fun h out => by rw [h]⟩
 
 /-- Proposed #835/#237. Full-cell reduction for a single canonical distributed actor. -/
-theorem dist_single_io_cell (a b : KernelIO₁) (R : RoundingModel) (w : CellWrites) :
-    AtSingleIO a b R (DistSingleC a b R w) ↔ CellEquiv a b R := by
+theorem dist_single_io_cell (a b : KernelIO₁) (R : RoundingModel) :
+    AtSingleIO a b R (DistSingleC a b R) ↔ CellEquiv a b R := by
   apply reduceCell
   intro c l r hl hr
   change (∀ o, _ ↔ _) ↔ _
-  simp only [oneActorOutputs w hl,oneActorOutputs w hr]
+  simp only [oneActorOutputs singleCellWrites hl,oneActorOutputs singleCellWrites hr]
   exact ⟨fun h => ((h _).mp rfl).symm, fun h o => by rw [h]⟩
 
 /-- The signed judgments follow from the whole-cell ones. -/
 theorem grid_blind_of_cell {R : RoundingModel} (h : AtSingleIO a b R (GridSingleC a b R)) :
     AtSingleIO a b R (GridSingle a b R) :=
   (grid_single_io a b R).mpr ((grid_single_io_cell a b R).mp h).toEquiv
+/-- Project complete whole-cell outputs onto the signed real window for any
+caller-supplied writer. Both canonical launches execute one segment, so
+changing the writer preserves their successful complete observations. -/
 theorem dist_blind_of_cell {R : RoundingModel} {w : CellWrites}
-    (h : AtSingleIO a b R (DistSingleC a b R w)) : AtSingleIO a b R (DistSingle a b R w) :=
-  (dist_single_io a b R w).mpr ((dist_single_io_cell a b R w).mp h).toEquiv
+    (h : AtSingleIO a b R (DistSingleC a b R)) : AtSingleIO a b R (DistSingle a b R w) := by
+  intro c
+  obtain ⟨⟨l, hl, fl⟩, ⟨r, hr, fr⟩, cells⟩ := h c
+  refine ⟨⟨l, hl, fl⟩, ⟨r, hr, fr⟩, ?_⟩
+  change ∀ out, _ ↔ _ at cells ⊢
+  simp only [oneActorOutputs singleCellWrites hl, oneActorOutputs singleCellWrites hr] at cells
+  simp only [oneActorOutputs w hl, oneActorOutputs w hr]
+  have eq := ((cells _).mp rfl).symm
+  have projected : c.window l.mem = c.window r.mem := by
+    funext j
+    rw [window_eq, window_eq, eq]
+  intro out
+  rw [projected]
 
 /-- `RulesSound` with the whole-cell conclusion. -/
 def RulesSoundC (fragment : KernelIO₁ → Prop) (rules : Spec.Assumptions ComputeStmt)
@@ -132,9 +155,9 @@ theorem grid_single_rules_cell {F : KernelIO₁ → Prop} {rules : Spec.Assumpti
   (grid_single_io_cell a b R).mpr (sound ha hb derivation)
 /-- Proposed #835/#237. Whole-cell rule soundness at the canonical distributed launch. -/
 theorem dist_single_rules_cell {F : KernelIO₁ → Prop} {rules : Spec.Assumptions ComputeStmt}
-    {R : RoundingModel} (sound : RulesSoundC F rules R) (ha : F a) (hb : F b) (w : CellWrites)
-    (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (DistSingleC a b R w) :=
-  (dist_single_io_cell a b R w).mpr (sound ha hb derivation)
+    {R : RoundingModel} (sound : RulesSoundC F rules R) (ha : F a) (hb : F b)
+    (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (DistSingleC a b R) :=
+  (dist_single_io_cell a b R).mpr (sound ha hb derivation)
 
 /-- The exact signed conclusions as corollaries of whole-cell soundness. -/
 theorem signed_grid_rules_of_cell {F : KernelIO₁ → Prop} {rules : Spec.Assumptions ComputeStmt}
@@ -144,7 +167,7 @@ theorem signed_grid_rules_of_cell {F : KernelIO₁ → Prop} {rules : Spec.Assum
 theorem signed_dist_rules_of_cell {F : KernelIO₁ → Prop} {rules : Spec.Assumptions ComputeStmt}
     {R : RoundingModel} (sound : RulesSoundC F rules R) (ha : F a) (hb : F b) (w : CellWrites)
     (derivation : Spec.Equiv a b rules) : AtSingleIO a b R (DistSingle a b R w) :=
-  dist_blind_of_cell (dist_single_rules_cell sound ha hb w derivation)
+  dist_blind_of_cell (dist_single_rules_cell sound ha hb derivation)
 
 /-- A semantic fragment: every successful run of `io` leaves a `.real` cell holding a value
 in each cell of `iface`'s output window. Expressible as (part of) the `fragment` argument of the
