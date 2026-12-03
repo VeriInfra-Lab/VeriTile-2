@@ -1,3 +1,4 @@
+import VeriTile.Interp.CheckedQuotation
 import VeriTile.Triton.DSL.CastReverseRange
 import VeriTile.Meta.StatementAudit
 namespace VeriTile.Tests.CastReverseRange
@@ -9,22 +10,22 @@ def profile : CallSignature where
   constexpr := ["count"]
   writePorts := ["output"]
 
-def explicitCast (output : RegionName) (count : Nat) : ComputeKernel :=
-  with_triton_signature profile in triton {
+def explicitCast (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
+  checked_base_triton with_triton_signature profile in triton {
     for j in range(tl.cast(count - 1, tl.int64), tl.cast(-1, tl.int64), -1):
         tl.store(output + j, 1.0)
   }
 
-def mirrored (output : RegionName) (count : Nat) : ComputeKernel :=
-  with_triton_signature profile in triton {
+def mirrored (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
+  checked_base_triton with_triton_signature profile in triton {
     for j in range(tl.cast(count - 1, tl.int64), -tl.cast(1, tl.int64), -1):
         tl.store(output + j, 1.0)
   }
 
 /-- Exact typed IR equality includes the captured bounds, signed counter,
 all stores and the signed-counter lowering. -/
-theorem cast_stop_exact (output : RegionName) (count : Nat) :
-    explicitCast output count=mirrored output count := by rfl
+theorem cast_stop_exact (output : RegionName) (count : Nat) (positive : 0 < count) :
+    explicitCast output count positive = mirrored output count positive := by rfl
 #axiomsClean cast_stop_exact
 
 /-- Accepted scan phases have a positive span. On that existing domain the

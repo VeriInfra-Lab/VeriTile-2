@@ -1,3 +1,4 @@
+import tests.lean.FPStableLogSumExp
 import bench.examples.StableLogSumExp.FPEquiv
 import bench.examples.StableLogSumExp.RealCorrect
 import VeriTile.Meta.StatementAudit
@@ -98,9 +99,8 @@ example (B : Nat) : (StableLogSumExpCorrect.optimizedIO B).kernel =
 
 theorem empty_row_fails :
     exec (FP.Scheduled.fp32.algebra model FP.Equational.seededSchedules)
-      (StableLogSumExp.Kernels.optimizedLSEKernel "x" "y" 0) initial = none := by
-  simp [StableLogSumExp.Kernels.optimizedLSEKernel, FP.Structural.exec, run, step, evalExpr,
-    evalOp_unfold, numeric, TileShape.axisDim, Option.bind]
+      (StableLogSumExp.Kernels.optimizedLSEKernel "x" "y" 0) initial = none :=
+  FPStableLogSumExpTests.candidate_empty_fails _ _
 
 /-- A numerical law does not silently supply a missing comparison operation. -/
 theorem missing_comparison_fails :
@@ -108,7 +108,7 @@ theorem missing_comparison_fails :
         FP.Equational.seededSchedules)
       (StableLogSumExp.Kernels.optimizedLSEKernel "x" "y" 1) initial = none := by
   simp [StableLogSumExp.Kernels.optimizedLSEKernel, FP.Structural.exec, run, step, evalExpr,
-    evalOp_unfold, numeric, numericLe, TileShape.axisDim,
+    evalOp_unfold, numeric, numericLe,
     FP.Scheduled.Profile.algebra, FP.Scheduled.fp32, FP.ScalarReduction.algebra,
     Algebra.withDefaultPrecision]
 
