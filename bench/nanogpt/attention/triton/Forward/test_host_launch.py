@@ -158,7 +158,7 @@ def _parse_host_launch():
 
 
 def _flatten_or(node: ast.AST) -> list[ast.AST]:
-    """Flatten top-level `or` chains; rejects non-Or boolean connectives at the top level."""
+    """Recursively flatten `or` chains at any nesting level; rejects non-Or boolean connectives at any level."""
     if isinstance(node, ast.BoolOp):
         if not isinstance(node.op, ast.Or):
             raise AssertionError(
