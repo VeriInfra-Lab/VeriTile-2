@@ -49,6 +49,7 @@ private def state (pid : Nat) : BlockState :=
   { (default : BlockState) with pids := fun _ => pid, mem := fun _ _ => .of .nat 0 }
 private def args : LaunchArgs :=
   { agent := .cta ⟨0, [0]⟩, numRanks := 1, symmetric := fun _ => Bool.true,
+    signalRegion := fun p => if p.region = "counter" then some .int32 else none
     waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
 private noncomputable def assignmentRan (pid : Nat) : Option Bool := do
