@@ -14,7 +14,8 @@ target `VeriTileStaging`, the only fork target in which `sorry` is allowed.
 - A module that keeps a `sorry` gets one line with the reason in
   [`scripts/sorry-module-allowlist.txt`](../../scripts/sorry-module-allowlist.txt);
   `scripts/local_gate.sh` fails on a `sorry` warning of any other file. The
-  ticket that deletes the module's last stub removes its line.
+  ticket that deletes the module's last stub removes its line. A line whose
+  file no longer exists fails the gate.
 - A statement that the user has not signed yet says so in its docstring
   (`UNSIGNED`). A signed statement gets one row in
   [`documents/dist/FrozenStatements.tsv`](../../documents/dist/FrozenStatements.tsv).

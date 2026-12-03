@@ -15,6 +15,8 @@ fails the gate, including registrations without a dedicated command.
 
 A `sorry` warning in any of these modules fails the gate as well, except in a
 `VeriTile/Staging/` file listed with its reason in `scripts/sorry-module-allowlist.txt`.
+Each entry must be the normalised path (no `.` or `..` component) of a `.lean` file
+that exists in the checkout.
 The module list fails the gate when it is empty, or when it misses a module that
 `lake query <lib>:modules` reports for a root library; a glob over a missing
 directory makes that query fail.
