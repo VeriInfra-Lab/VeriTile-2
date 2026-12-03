@@ -21,7 +21,7 @@ def wordTileBody (n rows cols rank : Nat) : List QStmt :=
 
 /-- Execute both descriptor creations and all five launch-register assignments
 of the reflected K10 before entering its outer range. -/
-def wordPrologue (n rows cols rank : Nat) (s : WordState) : Option WordState :=
+def wordPrologue (n rows cols rank : Nat) (s : State (Option BF16.Word)) : Option (State (Option BF16.Word)) :=
   run wordAlgebra ((statements n rows cols rank).take 7) s
 
 private theorem step_loop (rows cols : Nat) (pid : Fin (Whole.tiles rows cols))
@@ -46,10 +46,13 @@ private theorem pid_set (s : WordState) (n d sh v) :
     (s.setReg n d sh v).pids = s.pids := rfl
 private theorem grid_set (s : WordState) (n d sh v) :
     (s.setReg n d sh v).numPids = s.numPids := rfl
+private theorem read_set (s : WordState) (n d sh v) :
+    (s.setReg n d sh v).read = s.read := rfl
+
 /-- The reflected prologue overwrites the loop registers from the launch grid,
 regardless of the initial register contents. -/
 theorem word_prologue_registers (n rows cols rank : Nat) (pid : Fin (Whole.tiles rows cols))
-    (s : WordState) (id : s.pids 0 = pid.val) (grid : s.numPids 0 = Whole.tiles rows cols) :
+    (s : State (Option BF16.Word)) (id : s.pids 0 = pid.val) (grid : s.numPids 0 = Whole.tiles rows cols) :
     ∃ t, wordPrologue n rows cols rank s = some t ∧
       t.getReg .nat [] "pid" = some (fun _ => pid.val) ∧
       t.getReg .nat [] "total_tiles" = some (fun _ => Whole.tiles rows cols) ∧
@@ -61,6 +64,24 @@ theorem word_prologue_registers (n rows cols rank : Nat) (pid : Fin (Whole.tiles
   funext u
   change (rows + 256 - 1) / 256 * ((cols + 64 - 1) / 64) = _
   rw [rowEq,colEq]
+
+/-- The same prologue state fixes the two BF16 descriptor layouts and the
+column tile count. It leaves every physical word in the input state intact. -/
+theorem word_prologue_layout (n rows cols rank : Nat) (s t : State (Option BF16.Word))
+    (pre : wordPrologue n rows cols rank s = some t) :
+    t.getReg .nat [] "num_tiles_n" = some (fun _ => (cols + 63) / 64) ∧
+    t.getReg .blockPtr [256,64] "c_desc" =
+      some (fun _ => ⟨"scatter",0,[rows * n,cols],[256,64],[cols,1],[0,0]⟩) ∧
+    t.getReg .blockPtr [256,64] "output_desc" =
+      some (fun _ => ⟨"output",0,[rows,cols],[256,64],[cols,1],[0,0]⟩) ∧
+    t.read = s.read := by
+  simp [wordPrologue,statements,ringAt.mirror,run,step,VeriTile.Interp.evalExpr,
+    VeriTile.Interp.evalOp,Interp.numeric,get_same,get_other,pid_set,grid_set] at pre
+  subst t
+  simp [get_same,get_other,read_set]
+  funext u
+  change (cols + 64 - 1) / 64 = (cols + 63) / 64
+  omega
 
 private theorem run_append (xs ys : List QStmt) (s : WordState) :
     run wordAlgebra (xs ++ ys) s = (run wordAlgebra xs s).bind (fun t => run wordAlgebra ys t) := by
@@ -74,10 +95,10 @@ private theorem run_append (xs ys : List QStmt) (s : WordState) :
 the whole quoted K10 executes its seven prologue statements and then its
 own tile body once. Both sides return the same failure or final state. -/
 theorem word_kernel_tile (n rows cols rank : Nat) (pid : Fin (Whole.tiles rows cols))
-    (s : WordState) (id : s.pids 0 = pid.val) (grid : s.numPids 0 = Whole.tiles rows cols) :
+    (s : State (Option BF16.Word)) (id : s.pids 0 = pid.val) (grid : s.numPids 0 = Whole.tiles rows cols) :
     ∃ t, wordPrologue n rows cols rank s = some t ∧
-      interp wordAlgebra (ringAt.mirror "scatter" "output" rows cols rank n 256 64) s =
-      run wordAlgebra (wordTileBody n rows cols rank) (t.setReg "tile_id" .nat [] (fun _ => pid.val)) := by
+      interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" rows cols rank n 256 64) s =
+      run (FPValue.partialAlgebra .bf16) (wordTileBody n rows cols rank) (t.setReg "tile_id" .nat [] (fun _ => pid.val)) := by
   obtain ⟨t, pre, hp, ht, hg⟩ := word_prologue_registers n rows cols rank pid s id grid
   refine ⟨t, pre, ?_⟩
   let body := wordTileBody n rows cols rank
@@ -94,6 +115,7 @@ theorem word_kernel_tile (n rows cols rank : Nat) (pid : Fin (Whole.tiles rows c
     _ = _ := step_loop rows cols pid body t hp ht hg
 
 #axiomsClean word_prologue_registers
+#axiomsClean word_prologue_layout
 #axiomsClean word_kernel_tile
 #print_trust_assumptions word_kernel_tile
 end VeriTile.Bench.T05.Aligned
