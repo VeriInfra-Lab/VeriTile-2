@@ -105,9 +105,20 @@ private def roster (body : Body) (count : Nat) : Except String Nat :=
 At 32 lanes the classifier is active. The first site declares whole-kernel SIMT. -/
 private def rosterForCut (call : Call) : Except String Nat :=
   let site (i : Nat) (c : Call) : Node := .site {
-    id := i, call := c, operands := [], dest := none, waitSource := none, operandTypes := []
+    id := i, call := c, operands := [], dest := none, waitSource := none, operandTypes := [],
+    sourceStorage := []
   }
   roster ⟨[], [], [site 0 (.simtParam Bool.false), site 1 call]⟩ 32
+
+/-- The synthetic selector has no physical operand. The public projection retains
+every source site, including its storage declaration, in the appropriate arm. -/
+theorem roleSourceStorage (cta lanes : Body) (reg : RegName) :
+    (match (Body.forRoles cta lanes reg).nodes with
+    | [.site selector, .branch _ ts fs] =>
+      selector.sourceStorage = [] ∧ ts = lanes.nodes ∧ fs = cta.nodes
+    | _ => False) := ⟨rfl, rfl, rfl⟩
+
+#axiomsClean roleSourceStorage
 
 theorem selectRoleRoster : rosterForCut (.selectRole "role") = .ok 32 := by rfl'
 theorem entryHandoffRoster : rosterForCut (.handoff Bool.true) = .ok 32 := by rfl'

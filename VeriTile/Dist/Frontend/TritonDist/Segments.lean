@@ -233,6 +233,7 @@ def Body.forRoles (cta lanes : Body) (reg : RegName) : Body :=
     dest := none
     waitSource := none
     operandTypes := []
+    sourceStorage := []
   }
   ⟨(cta.inputs ++ lanes.inputs).eraseDups, (cta.outputs ++ lanes.outputs).eraseDups,
     [.site select, .branch reg lanes.nodes cta.nodes]⟩
