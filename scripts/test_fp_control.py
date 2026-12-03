@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -29,10 +31,10 @@ class FPControlTests(unittest.TestCase):
         self.assertNotIn('warning:', result.stdout)
 
     def test_loop_order_bounds_failures_and_nested_precision(self):
-        self.lean((ROOT / 'tests/lean/FPControl.lean').read_text())
+        clean_output('tests.lean.FPControl')
 
     def test_recurrences_domains_casts_frames_and_independent_sources(self):
-        self.lean((ROOT / 'tests/lean/FPRecurrenceExecution.lean').read_text())
+        clean_output('tests.lean.FPRecurrenceExecution')
 
     def test_exact_original_kernels_and_softmax_normalizer_helper(self):
         self.lean('''
