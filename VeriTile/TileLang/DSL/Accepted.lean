@@ -298,7 +298,20 @@ private def launchOK (m : Mode) (hs : Helpers) : Statement → Bool
 private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run do
   let prelude := p.body.takeWhile (staticOK m)
   let [.kernel args bs body, .ret out] := p.body.drop prelude.length | return false
-  return launchOK m hs (.kernel args bs body) && valueOK m .expression hs out
+  -- #959: at tile-ai/tilelang@35850c06, `tilelang/language/eager/builder.py` L882–889 returns
+  -- only `T.empty` tensors, as a name or a tuple, as many as were created. A duplicate passes
+  -- there and fails in `tilelang/jit/abi.py` L28–29 on the TVM-FFI path; the C backend would
+  -- compile it. Rejecting duplicates here is a deliberate narrowing.
+  let created := prelude.filterMap fun | .assign (.variable n) (.call `T.empty _) => some n | _ => none
+  let binds (n : Name) : Statement → Bool
+    | .assign (.variable k) _ | .annotate k .. => k == n
+    | .assign (.unpack ks) _ => ks.contains n
+    | _ => false
+  let some returned := (match out with | .tuple xs => xs | x => [x]).mapM
+      (fun (v : Value) => match v with | .ident n => some n | _ => none) | return false
+  return launchOK m hs (.kernel args bs body) && valueOK m .expression hs out &&
+    returned.Nodup && returned.length == created.length && returned.all created.contains &&
+    created.all fun n => (prelude.filter (binds n)).length == 1
 
 /-- Admission checks a complete typed source object, including hand-built ones, for the
 selected mode, option, outer shape, helper scope/arity, call signatures and all nested

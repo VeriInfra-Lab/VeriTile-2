@@ -70,7 +70,7 @@ private def returnsInput : Program := tilelang {
     with T.Kernel(1, threads=1) as b: { X[b] = 0 }; return X
   }
 }
-#guard decide (observe returnsInput 0 0 = .error "return requires a tensor created by T.empty")
+#guard decide (observe returnsInput 0 0 = .error "program outside the admitted TileLang syntax")
 
 private def values : Except String (List (Option Int)) := do
   let s ← guarded.evalExprThread ⟨0,[0]⟩ 0 initial
