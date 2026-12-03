@@ -242,7 +242,7 @@ def elaborate(rows):
     modules = sorted({row[1] for row in rows})
     if subprocess.run(['lake', 'build', *modules], cwd=ROOT).returncode:
         raise ValueError('modules holding frozen statements do not build')
-    before = {olean.resolve(): identity(olean) for olean in (ROOT / '.lake/build/lib/lean').rglob('*.olean')}
+    before = snapshot(ROOT / '.lake/build/lib/lean')
     program = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
     program += '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
     program += '#frozenOutputHashes\n'
@@ -279,6 +279,22 @@ def elaborate(rows):
     if subprocess.run(['lake', 'build', '--no-build', *modules], cwd=ROOT, capture_output=True).returncode:
         raise ValueError('modules holding frozen statements changed during the check; run it again')
     return statements, definitions, users
+
+
+def snapshot(directory):
+    """The identity of every .olean under `directory`, taken before the fingerprint program reads them.
+
+    A concurrent `lake build` deletes a module's outputs before it rebuilds the module (#1003), so a
+    listed file may be gone when it is read. Leave it out: a module the fingerprint program hashes
+    and that is missing here fails the identity comparison in `elaborate`; no other module is read.
+    """
+    before = {}
+    for olean in directory.rglob('*.olean'):
+        try:
+            before[olean.resolve()] = identity(olean)
+        except FileNotFoundError:
+            pass
+    return before
 
 
 def identity(olean):
