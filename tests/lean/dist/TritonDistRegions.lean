@@ -1,15 +1,15 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:171-196; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:111-177
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:171-196; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:61-95,111-177; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:91-95
 -- Licence: MIT
--- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings and signed rank subtraction inside each region, without its `tl.static_assert` on the flag dtype; K4 with the `symm_ptr` int8 cast written at each put as the NVSHMEM byte view
+-- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings and signed rank subtraction inside each region, without its `tl.static_assert` on the flag dtype; K3 and K4 with the int8 pointer cast written at each put as the NVSHMEM byte view; D1 preserves the guarded helper and slice, followed by a reduced CTA read
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
 import VeriTile.Staging.Dist.TritonDistProgram
+import VeriTile.Staging.Dist.ProtocolSpec
 import tests.lean.dist.E2ReadsFromDetermined
 
-/-! SIMT regions and thread branches in Triton-distributed kernels, part 1
-(#699, steps 1–3): lane names and `tid` under thread agents, a whole kernel of
-several SIMT regions (K15/K16), and thread-0 branches nested under
-launch-determined branches (K4). Forks into regions of CTA kernels are #840. -/
+/-! SIMT regions and thread branches in Triton-distributed kernels (#699, #840).
+K15/K16 use whole-kernel lane programs. D1, K3 and K4 select their CTA and
+lane programs from the original control flow, using signed A14. -/
 
 namespace VeriTile.Tests.TritonDistRegions
 
@@ -100,6 +100,22 @@ private def warpCopyWithoutWarpEvent (p : RegionName) : Body := triton {
 
 private def roster (body : Body) (count : Nat) : Except String Nat :=
   (body.checkedThreadArgs (launchArgs (.cta cta)) count).map List.length
+
+/-- Probe each A14 cut independently through the public group-zero roster.
+At 32 lanes the classifier is active. The first site declares whole-kernel SIMT. -/
+private def rosterForCut (call : Call) : Except String Nat :=
+  let site (i : Nat) (c : Call) : Node := .site {
+    id := i, call := c, operands := [], dest := none, waitSource := none, operandTypes := []
+  }
+  roster ⟨[], [], [site 0 (.simtParam Bool.false), site 1 call]⟩ 32
+
+theorem selectRoleRoster : rosterForCut (.selectRole "role") = .ok 32 := by rfl'
+theorem entryHandoffRoster : rosterForCut (.handoff Bool.true) = .ok 32 := by rfl'
+theorem exitHandoffRoster : rosterForCut (.handoff Bool.false) = .ok 32 := by rfl'
+
+#axiomsClean selectRoleRoster
+#axiomsClean entryHandoffRoster
+#axiomsClean exitHandoffRoster
 
 private def warpMessage := "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
 
@@ -395,11 +411,11 @@ theorem k4IntraNode :
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 1500000 in
 /-- CTA 0 of rank 0 reaches the per-thread wait, which needs a region fork
-(#840): it has no projection yet. -/
-theorem k4WaitingUnprojected : emissions (k4Args 0) 4 k4 = none := by rfl'
+(#840). A launch without private words cannot enter this branch. -/
+theorem k4WithoutPrivateWords : emissions (k4Args 0) 4 k4 = none := by rfl'
 
--- Decision 5: the thread-0 path is only for CTAs without thread programs.
-/-- error: TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840) -/
+-- The elected wait requires its source-side barrier before later CTA work.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
 #guard_msgs in
 example (p : RegionName) : Body := triton {
   thread_idx = tid(0)
@@ -441,6 +457,19 @@ example (p : RegionName) (k : Nat) : Body := triton {
   lane = tid(0)
   if $(k) == 1 {
     if lane == 0 {
+      libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A conditional wait inside the thread-zero branch still requires a CTA barrier.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) (k : Nat) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    if $(k) == 1 {
       libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
     }
   }
@@ -509,6 +538,95 @@ example (p : RegionName) : Body := triton {
   libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
 }
 
+/-! ## Q5(d): a CTA fence, load, store or communication after the barrier cannot
+be published by thread zero. The scalar computations in W4 do not invalidate it. -/
+
+private def releaseAfterScalar (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  peer = tl.program_id(0) + 1
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, peer)
+  }
+}
+
+example : ((emissions (k4Args 0) 3 (releaseAfterScalar "flag")).map
+    (List.map (·.event))) = some [
+      .bump ⟨.phase cta 0,.add,1,.atomic .cta .release⟩,
+      .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
+      .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩] := by rfl'
+
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  libshmem_device.fence()
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.store(p, 1)
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  unused = tl.load(p)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+/-- A later barrier on every arm discharges preceding work. -/
+example (p : RegionName) (branch : Nat) : Body := triton {
+  lane = tid(0)
+  tl.store(p, 1)
+  if $(branch) == 0 { __syncthreads() } else { __syncthreads() }
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+/-- error: TritonDist: thread-0 branch requires launch-determined enclosing conditions -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  status = ld(p, scope="gpu", semantic="acquire")
+  renamed = status + 1
+  lane = tid(0)
+  if renamed == 2 {
+    if lane == 0 {
+      libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }
+  }
+  __syncthreads()
+}
+
+/-- error: TritonDist: thread-0 branch requires launch-determined enclosing conditions -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  status = tl.load(p)
+  use_wait = 0
+  if status == 1 { use_wait = 1 }
+  lane = tid(0)
+  if use_wait == 1 {
+    if lane == 0 {
+      libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }
+  }
+  __syncthreads()
+}
+
 #axiomsClean laneNames
 #axiomsClean tidIsLane
 #axiomsClean tidYUnprojected
@@ -516,7 +634,581 @@ example (p : RegionName) : Body := triton {
 #axiomsClean k15TwoRegions
 #axiomsClean k15LaunchRoster
 #axiomsClean k4IntraNode
-#axiomsClean k4WaitingUnprojected
+#axiomsClean k4WithoutPrivateWords
 #axiomsClean k15LaunchSound
+
+/-! ## A14 source-level fork and join -/
+open VeriTile.Dist.Frontend.RegionHandoff (perCta)
+private def roleArgs (c : Cta) (lane : Option Nat := none) : LaunchArgs :=
+  { k4Args (c.pid.getD 0 0) with
+    signalRegion := fun p => if p.region = "casFlag" then some .int32 else (k4Args 0).signalRegion p
+    agent := lane.elim (.cta c) (.thread c 0)
+    wholeCta := lane.isNone, threadCount := 2
+    handoffWords := some ⟨perCta, Frontend.RegionHandoff.perCta_separated⟩ }
+
+private def one (a : Agent) (e : Event) : Emission × List Emission := (⟨a,e,.noValue⟩,[])
+private def ctaPair (c : Cta) : List (Emission × List Emission) :=
+  [one (.cta c) (Frontend.RegionHandoff.ctaEntry perCta c),
+   one (.cta c) (Frontend.RegionHandoff.ctaExit perCta c 1 2)]
+
+private noncomputable def roleCuts (b : Body) (c : Cta) (t : Option Nat) (fuel : Nat) :=
+  cuts (roleArgs c t) b.start { (default : BlockState) with pids := DistState.programIds c.pid } fuel
+
+/-- D1: scalar PID and the actual :93 K11 helper under its launch guard,
+followed by a CTA read of the receive buffer. -/
+private def d1 (buf flags : RegionName) (r : Nat) (intra : Bool) : Body := triton {
+  pid = tl.program_id(0)
+  IS_INTRA_NODE = $((if intra then 1 else 0 : Nat)) == 1
+  if IS_INTRA_NODE {
+    barrier_all_intra_node_atomic_cas_block($(r), $(r), $((2 : Nat)), flags + pid * $((2 : Nat)))
+  }
+  received = tl.load(buf + pid)
+}
+
+private def d1Thread (c : Cta) (t : Nat) : List (Emission × List Emission) :=
+  let a := Agent.thread c 0 t
+  let offset := c.pid.getD 0 0 * 2
+  let send := Counter.word ⟨.global t,"casFlag",offset + c.rank⟩
+  let recv := Counter.word ⟨.global c.rank,"casFlag",offset + t⟩
+  [one a (Frontend.RegionHandoff.threadEntry perCta c 1),
+   (⟨a,.wait send .eq 0 (.atomic .sys .relaxed),.noValue⟩,
+    [⟨a,.bump ⟨send,.set,1,.atomic .sys .release⟩,.noValue⟩]),
+   (⟨a,.wait recv .eq 1 (.atomic .sys .acquire),.noValue⟩,
+    [⟨a,.bump ⟨recv,.set,0,.atomic .sys .relaxed⟩,.noValue⟩]),
+   one a (.bump ⟨.phase c 0,.add,1,.atomic .cta .release⟩),
+   one a (.wait (.phase c 0) .ge 2 (.atomic .cta .acquire)),
+   one a (Frontend.RegionHandoff.threadExit perCta c)]
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 3000000 in
+theorem d1Projected (rank pid lane : Fin 2) :
+    let c : Cta := ⟨rank,[pid]⟩
+    let body := d1 "recv" "casFlag" rank Bool.true
+    roleCuts body c none 2 = some (ctaPair c) ∧
+    roleCuts body c (some lane) 6 = some (d1Thread c lane) := by
+  fin_cases rank <;> fin_cases pid <;> fin_cases lane <;> exact ⟨by rfl',by rfl'⟩
+
+/-- The 1-D source has a scalar alias for the lane. Its other CTA path
+issues the complete signal-carrying put. -/
+private def k3 (p flag : RegionName) (bytes world rank value : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  thread_idx = tid(0)
+  if pid == rank {
+    peer = thread_idx
+    if peer < world and peer != rank {
+      libshmem_device.signal_wait_until(flag + peer, libshmem_device.NVSHMEM_CMP_EQ, value)
+    }
+    __syncthreads()
+  } else {
+    peer = pid
+    segment = rank
+    libshmem_device.putmem_signal_block(
+      tl.cast(p, tl.pointer_type(tl.int8)) + segment * bytes,
+      tl.cast(p, tl.pointer_type(tl.int8)) + segment * bytes, bytes,
+      flag + segment, value, libshmem_device.NVSHMEM_SIGNAL_SET, peer)
+  }
+}
+
+private def waitLane (c : Cta) (t : Nat) : List (Emission × List Emission) :=
+  let a := Agent.thread c 0 t
+  [one a (Frontend.RegionHandoff.threadEntry perCta c 1)] ++
+    (if t = c.rank then [] else [one a (.wait (.word ⟨.global c.rank,"flag",t⟩) .eq 1 (.shmem .acquire))]) ++
+    [one a (Frontend.RegionHandoff.threadExit perCta c)]
+
+set_option maxHeartbeats 3000000 in
+set_option maxRecDepth 16000 in
+theorem k3k4Waiting (t : Fin 2) :
+    let c : Cta := ⟨0,[0]⟩
+    let b := k3 "buf" "flag" 2 2 0 1
+    roleCuts b c none 2 = some (ctaPair c) ∧
+    roleCuts b c (some t) (if t.val = 0 then 2 else 3) = some (waitLane c t) ∧
+    roleCuts k4 c none 2 = some (ctaPair c) ∧
+    roleCuts k4 c (some t) (if t.val = 0 then 2 else 3) = some (waitLane c t) := by
+  fin_cases t <;> exact ⟨by rfl',by rfl',by rfl',by rfl'⟩
+
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  unused = tl.load(p)
+  if t < 2 { libshmem_device.fence() }
+  __syncthreads()
+}
+
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  x = 0
+  if tl.load(p) == 1 { x = 1 }
+  if t < 2 { st(p + t, 1) }
+  __syncthreads()
+}
+
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  if ld(p, scope="gpu", semantic="acquire") == 1 { x = 1 }
+  if t < 2 { st(p + t, 1) }
+  __syncthreads()
+}
+
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  tl.store(p + 1, 1)
+  if t < 2 { v = ld(p + 1, scope="gpu", semantic="acquire") }
+  __syncthreads()
+}
+
+/- The reduce_scatter CTA store followed by an elected-thread release also
+requires a separating barrier (reduce_scatter.py:318–335). -/
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  tl.store(p + 1, 1)
+  if t == 0 { st(p, 1, scope="gpu", semantic="release") }
+  __syncthreads()
+}
+
+/-- A14 permits scalar arithmetic before the closing rendezvous. -/
+private def scalarBeforeClose (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  t = tid(0)
+  q = pid + 1
+  if t < 2 { st(p + t, 1) }
+  r = q * 2
+  __syncthreads()
+  tl.store(p + r, 1)
+}
+
+example : roleCuts (scalarBeforeClose "p") (⟨0,[0]⟩ : Cta) none 2 =
+    some (ctaPair ⟨0,[0]⟩) := by rfl'
+
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  if t < 2 { libshmem_device.fence() }
+  tl.store(p, 1)
+  __syncthreads()
+}
+
+-- D3 still rejects a CTA fence between the barrier and elected release when
+-- a caller selects ordinary source IR for a kernel with data-dependent control.
+set_option tritonDist.inferImplicitRegions false in
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  libshmem_device.fence()
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+-- Ordinary-source clients still check data-dependent control on an explicit region.
+set_option tritonDist.inferImplicitRegions false in
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  status = tl.load(p)
+  if status == 1 {
+    with dl.simt_exec_region() as (t,n) { libshmem_device.fence() }
+  }
+}
+
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  status = tl.load(p)
+  with dl.simt_exec_region() as (t,n) { st(p + t,status) }
+}
+
+/-- error: TritonDist: thread-0 release operands must not perform a CTA memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  __syncthreads()
+  if t == 0 { libshmem_device.signal_op(p,tl.load(p),libshmem_device.NVSHMEM_SIGNAL_SET,1) }
+}
+
+#axiomsClean d1Projected
+#axiomsClean k3k4Waiting
+
+open VeriTile.Tests.E2ReadsFromDetermined
+
+/-- Two ranks, two CTAs per rank, two group-zero lanes per active CTA. -/
+private structure Role where
+  rank : Fin 2
+  pid : Fin 2
+  lane : Option (Fin 2)
+
+private def Role.cta (r : Role) : Cta := ⟨r.rank,[r.pid]⟩
+private def Role.actor (r : Role) : Agent := r.lane.elim (.cta r.cta) (.thread r.cta 0 ·)
+private theorem Role.ctaOf (r : Role) : r.actor.cta? = some r.cta := by
+  cases r with | mk rank pid lane => cases lane <;> rfl
+
+private def roles : List Role := do
+  let rank ← List.finRange 2
+  let pid ← List.finRange 2
+  let lane ← [none,some 0,some 1]
+  return ⟨rank,pid,lane⟩
+
+private def d1Groups (r : Role) := r.lane.elim (ctaPair r.cta) (d1Thread r.cta ·)
+private def lookupRole (a : Agent) := roles.find? fun r => r.actor == a
+
+private theorem lookupActor (a : Agent) (r : Role) (eq : lookupRole a = some r) : r.actor = a :=
+  beq_iff_eq.mp (List.find?_some (p := fun x : Role => x.actor == a) eq)
+
+private def d1Script (a : Agent) : Option (List Group) := (lookupRole a).map d1Groups
+
+theorem d1SourceGroups (r : Role) :
+    roleCuts (d1 "recv" "casFlag" r.rank Bool.true) r.cta (r.lane.map Fin.val)
+      (r.lane.elim 2 (fun _ => 6)) = some (d1Groups r) := by
+  rcases r with ⟨rank,pid,_ | lane⟩
+  · exact (d1Projected rank pid 0).1
+  · exact (d1Projected rank pid lane).2
+
+private theorem d1GroupFacts (r : Role) (g : Group) (mem : g ∈ d1Groups r) :
+    CASGroup g.1 g.2 ∧ ∀ e ∈ g.1 :: g.2, e.actor = r.actor ∧ ∀ tr, e.event ≠ .initiate tr := by
+  rcases r with ⟨rank,pid,_ | t⟩
+  · simp [d1Groups, ctaPair] at mem
+    rcases mem with rfl | rfl <;> exact ⟨.inl rfl, fun _ he => by
+      simp [one] at he; subst he; exact ⟨rfl,fun _ => by simp [Frontend.RegionHandoff.ctaEntry, Frontend.RegionHandoff.ctaExit]⟩⟩
+  · simp [d1Groups, d1Thread] at mem
+    rcases mem with rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals refine ⟨?_,?_⟩
+    all_goals
+      first
+      | exact Or.inl rfl
+      | exact Or.inr ⟨_,_,0,1,.sys,.relaxed,.release,rfl,rfl,rfl,rfl⟩
+      | exact Or.inr ⟨_,_,1,0,.sys,.acquire,.relaxed,rfl,rfl,rfl,rfl⟩
+      | skip
+    all_goals
+      intro e he
+      simp [one] at he
+      rcases he with rfl | rfl <;> exact ⟨rfl,fun _ => by
+        simp [Frontend.RegionHandoff.threadEntry, Frontend.RegionHandoff.threadExit]⟩
+
+private theorem d1LineSound (w : CellWrites) : SoundLaunch (lineLaunch d1Script w) := by
+  apply line_sound
+  · intro a gs h g hg e he tr
+    obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact ((d1GroupFacts r g hg).2 e he).2 tr
+  · intro a gs h g hg
+    obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact (d1GroupFacts r g hg).1
+  · intro a gs h g hg e he
+    obtain ⟨r, lookup, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact (((d1GroupFacts r g hg).2 e he).1).trans (lookupActor _ _ lookup)
+  · intro a gs c h hc
+    obtain ⟨r, lookup, _⟩ := Option.map_eq_some_iff.mp h
+    rw [← lookupActor _ _ lookup, r.ctaOf] at hc
+    cases hc; rfl
+
+private noncomputable def d1Launch (w : CellWrites) : Launch Nat :=
+  { lineLaunch d1Script w with
+    roster := fun counter => match counter with
+      | .phase c 0 => if c.rank < 2 && c.pid.length == 1 && c.pid[0]?.any (· < 2) then
+          some [.thread c 0 0,.thread c 0 1] else none
+      | _ => none }
+
+theorem d1Sound (w : CellWrites) : SoundLaunch (d1Launch w) where
+  localNext := (d1LineSound w).localNext
+  footprints := (d1LineSound w).footprints
+  pidLength := (d1LineSound w).pidLength
+  groups := (d1LineSound w).groups
+  nestedPath := fun _ _ _ run => (d1LineSound w).nestedPath _ _ _ (runWithoutRoster run)
+  uniqueThreadPath := fun _ _ _ run => (d1LineSound w).uniqueThreadPath _ _ _ (runWithoutRoster run)
+
+private def k3Sender (r : Role) : Group :=
+  let c := r.cta
+  let offsets := [r.rank.val * 2, r.rank.val * 2 + 1]
+  one (.cta c) (.initiate ⟨offsets.map (⟨.global c.rank,"buf",·⟩),
+    offsets.map (⟨.global r.pid,"buf",·⟩), Bool.false,
+    some ⟨.word ⟨.global r.pid,"flag",r.rank⟩,.set,1,.shmem .release⟩⟩)
+
+private def k3Groups (r : Role) : Option (List Group) :=
+  if r.pid = r.rank then some (r.lane.elim (ctaPair r.cta) (waitLane r.cta ·))
+  else if r.lane.isSome then none else some [k3Sender r]
+
+set_option maxHeartbeats 4000000 in
+set_option maxRecDepth 16000 in
+theorem k3SourceGroups (rank pid : Fin 2) (lane : Option (Fin 2)) :
+    let r : Role := ⟨rank,pid,lane⟩
+    roleCuts (k3 "buf" "flag" 2 2 rank 1) r.cta (lane.map Fin.val)
+      (((k3Groups r).getD []).length) = some ((k3Groups r).getD []) := by
+  fin_cases rank <;> fin_cases pid <;> cases lane with
+  | none => rfl'
+  | some lane => fin_cases lane <;> rfl'
+
+private def k3Script (a : Agent) : Option (List Protocol.Instr) := do
+  let r ← lookupRole a
+  let gs ← k3Groups r
+  return gs.map fun g => .emit g.1.event g.1.data
+
+/-- All groups represented by the singleton protocol compiler are genuine
+source singletons, with the same event data and the same actor. -/
+theorem k3Singletons (r : Role) (gs : List Group) (hs : k3Groups r = some gs) :
+    ∀ g ∈ gs, g.2 = [] ∧ g.1.actor = r.actor := by
+  rcases r with ⟨rank,pid,_ | lane⟩ <;> fin_cases rank <;> fin_cases pid
+  all_goals try (fin_cases lane)
+  all_goals simp [k3Groups] at hs
+  all_goals subst gs; intro g hg
+  all_goals simp [ctaPair,waitLane, Role.cta, k3Sender, one] at hg
+  all_goals rcases hg with rfl | rfl | rfl <;> exact ⟨rfl,rfl⟩
+
+theorem k3Sound (w : CellWrites) :
+    SoundLaunch (Protocol.launch (lineLaunch (fun _ => none) w) k3Script) := by
+  apply Protocol.launch_sound
+  intro a c active hc
+  cases lookup : lookupRole a with
+  | none => simp [k3Script,lookup] at active
+  | some r =>
+    rw [← lookupActor _ _ lookup,r.ctaOf] at hc
+    cases hc; rfl
+
+#axiomsClean d1SourceGroups
+#axiomsClean d1Sound
+#axiomsClean k3SourceGroups
+#axiomsClean k3Singletons
+#axiomsClean k3Sound
+
+/-- Every source buffer and flag used here is global; the handoff pair is
+CTA-shared. All auxiliary words outside the source can be reserved separately. -/
+private def initial : DistState where
+  numRanks := 2
+  cell _ := .of .nat 0
+  context _ := ⟨(default : BlockState).regs,(default : BlockState).undef,(default : BlockState).numPids⟩
+
+private def globalCells : Set Addr := {p | ∃ r, p.space = .global r}
+private theorem wordsValid : perCta.Valid initial globalCells ∅ where
+  toSeparated := Frontend.RegionHandoff.perCta_separated
+  fresh := by intro c p hp; rcases hp with rfl | rfl <;> simp [perCta,globalCells]
+  zero := by intro c p hp; rfl
+
+private noncomputable def emittedRoster (b : Body) (c : Cta) (count : Nat := 2) : Option (List Agent) :=
+  (b.regionPrograms (roleArgs c) count initial globalCells ∅ perCta wordsValid
+    (fun _ _ _ _ => ⟨rfl,rfl⟩)).map (List.map (·.agent))
+
+set_option maxRecDepth 16000 in
+/-- The actual D1 source contains the role selector plus entry and exit. At the
+warp-width boundary it still projects one CTA and all 32 participating lanes. -/
+theorem d1FullWidthRoster :
+    emittedRoster (d1 "recv" "casFlag" 0 Bool.true) cta 32 =
+      some (.cta cta :: (List.range 32).map (.thread cta 0 ·)) := by rfl'
+
+#axiomsClean d1FullWidthRoster
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 3000000 in
+theorem actualRosters (rank pid : Fin 2) :
+    let c : Cta := ⟨rank,[pid]⟩
+    let active := [.cta c,.thread c 0 0,.thread c 0 1]
+    emittedRoster (d1 "recv" "casFlag" rank Bool.true) c = some active ∧
+    emittedRoster (d1 "recv" "casFlag" rank Bool.false) c = some [.cta c] ∧
+    emittedRoster (k3 "buf" "flag" 2 2 rank 1) c =
+      some (if rank = pid then active else [.cta c]) := by
+  fin_cases rank <;> fin_cases pid <;> exact ⟨by rfl',by rfl',by rfl'⟩
+
+private def twice : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { libshmem_device.fence() }
+  with dl.simt_exec_region() as (t,n) { libshmem_device.fence() }
+}
+
+set_option maxRecDepth 16000 in
+theorem secondRound :
+    let c : Cta := ⟨0,[1]⟩
+    roleCuts twice c none 4 = some (
+      ctaPair c ++ [one (.cta c) (Frontend.RegionHandoff.ctaEntry perCta c),
+        one (.cta c) (Frontend.RegionHandoff.ctaExit perCta c 2 2)]) ∧
+    ((roleCuts twice c (some 1) 6).map (List.map (·.1.event))) = some [
+      Frontend.RegionHandoff.threadEntry perCta c 1,.fence (.shmem .release),
+      Frontend.RegionHandoff.threadExit perCta c,Frontend.RegionHandoff.threadEntry perCta c 2,
+      .fence (.shmem .release),Frontend.RegionHandoff.threadExit perCta c] := by
+  exact ⟨by rfl',by rfl'⟩
+
+#axiomsClean actualRosters
+#axiomsClean secondRound
+#axiomsClean regionEvent_sameCta
+
+namespace K4Run
+noncomputable section
+private def homeCta : Cta := ⟨0,[0]⟩
+private def block := Agent.cta homeCta
+private def lane (i : Nat) := Agent.thread homeCta 0 i
+private def signal : Addr := ⟨.global 0, "flag", 1⟩
+private def initialMem : DistState :=
+  { DistState.single default with
+    numRanks := 4
+    cell := fun p => .of .nat (if p = signal then 1 else 0) }
+private theorem reserved : perCta.Valid initialMem globalCells ∅ where
+  toSeparated := Frontend.RegionHandoff.perCta_separated
+  fresh := by intro c p h; rcases h with rfl | rfl <;> simp [perCta,globalCells]
+  zero := by intro c p h; rcases h with rfl | rfl <;> rfl
+private def participants := k4.regionPrograms (roleArgs homeCta) 2 initialMem globalCells ∅ perCta
+  reserved (by intros; exact ⟨rfl,rfl⟩)
+
+/-- Take the actual public roster and use each role's source cursor, program
+IDs and initial view to extract its complete emitted sequence. -/
+private def program (a : Agent) : Option (List Group) := do
+  let actors ← participants
+  let args ← actors.find? (fun who => who.agent == a)
+  cuts args k4.start (initialMem.view a) (if a = lane 1 then 3 else 2)
+private def launch := lineLaunch program Protocol.Examples.writes
+private def initialState := launch.initial initialMem
+
+private def after (s : Config Nat) (a : Agent) (n : Nat) (e : Event) (m : DistState) : Config Nat :=
+  {s with
+    mem := m
+    history := s.history ++ [segOf a, .issued a ⟨a,e,.noValue⟩]
+    pc := Function.update s.pc a (some (.ready (n+1)))}
+
+/-- The line launch's ordinary cuts have empty memory footprints. A projected
+wait or bump uses the signed physical-word rules, including shared words. -/
+private theorem turn {s : Config Nat} {a : Agent} {n : Nat} {e : Event} {mem v}
+    (ready : s.pc a = some (.ready n))
+    (emitted : (program a).bind (·[n]?) = some (⟨a,e,.noValue⟩, []))
+    (own : a.within a) (accessible : e.AccessibleBy (fun _ => Bool.true) a)
+    (quiet : Quiet s.history) (empty : s.pending = [])
+    (fired : Fire launch ⟨s.mem, s.history ++ [segOf a], s.pending⟩ ⟨a,e,.noValue⟩ mem s.pending v) :
+    Run launch s [.agent a,.agent a] (after s a n e mem) := by
+  obtain ⟨gs,hgs,hx⟩ := Option.bind_eq_some_iff.mp emitted
+  let x : Emission := ⟨a,e,.noValue⟩
+  have opened := line_seg_step (script := program) (w := Protocol.Examples.writes) ready
+  have atWord : (Function.update s.pc a ((lineNext ((program a).getD []) n).cursor)) a =
+      some (.waiting x [] (fun _ => n+1)) := by simp [x,hgs,lineNext,hx,Next.cursor]
+  have q := quiet_snoc (y := segOf a) quiet (by simp [segOf, Occurrence.event?])
+  have group : FireGroup launch a ⟨s.mem, s.history ++ [segOf a], s.pending⟩ [x]
+      ⟨mem, (s.history ++ [segOf a]) ++ [.issued a x], s.pending⟩ [v] :=
+    .cons accessible (fun _ p _ _ => quiet_free q p)
+      (by simp [PendingFence,empty]) fired (.nil _)
+  have issued := line_fire_step (script := program) (w := Protocol.Examples.writes)
+    (s := ⟨⟨s.mem,s.history ++ [segOf a],s.pending⟩,
+      Function.update s.pc a ((lineNext ((program a).getD []) n).cursor)⟩)
+    atWord (by simpa [x] using own) group
+  convert Run.cons opened (.cons issued (.nil _)) using 1
+  simp [after,x,Function.update_idem]
+
+private def addState (s : Config Nat) (a : Agent) (pc : Nat) (p : Addr) (old : Nat) :=
+  after s a pc (.bump ⟨.word p,.add,1,.atomic .gpu .release⟩) (s.mem.putCell p (.of .nat (old+1)))
+private def waitState (s : Config Nat) (a : Agent) (pc : Nat) (p : Addr) (cmp : Cmp) (n : Nat) (m : Mode) :=
+  after s a pc (.wait (.word p) cmp n m) s.mem
+
+private def entry := perCta.entry homeCta
+private def exitWord := perCta.exit homeCta
+private def entryPublished := addState initialState block 0 entry 0
+private def firstEntered := waitState entryPublished (lane 0) 0 entry .ge 1 (.atomic .gpu .acquire)
+private def bothEntered := waitState firstEntered (lane 1) 0 entry .ge 1 (.atomic .gpu .acquire)
+private def oneReturned := addState bothEntered (lane 0) 1 exitWord 0
+private def peerReady := waitState oneReturned (lane 1) 1 signal .eq 1 (.shmem .acquire)
+private def bothReturned := addState peerReady (lane 1) 2 exitWord 1
+private def joined := waitState bothReturned block 1 exitWord .ge 2 (.atomic .gpu .acquire)
+
+set_option maxRecDepth 16000
+set_option maxHeartbeats 3000000
+private theorem quietNext {s : Config Nat} {a n e m} (h : Quiet s.history) (ne : ∀ tr, e ≠ .initiate tr) :
+    Quiet (after s a n e m).history := by
+  apply quiet_append h
+  simp [Quiet,segOf,Occurrence.event?]
+  exact ne
+
+private theorem quietInitial : Quiet initialState.history := by
+  simp [Quiet,initialState,Launch.initial]
+
+private theorem addRun {s : Config Nat} {a n p old}
+    (ready : s.pc a = some (.ready n))
+    (emitted : (program a).bind (·[n]?) =
+      some (⟨a,.bump ⟨.word p,.add,1,.atomic .gpu .release⟩,.noValue⟩, []))
+    (own : a.within a) (access : AccessibleAt (fun _ => Bool.true) a p)
+    (quiet : Quiet s.history) (empty : s.pending = [])
+    (read : (s.mem.cell p).readAs .nat = some old) :
+    Run launch s [.agent a,.agent a] (addState s a n p old) := by
+  apply turn ready emitted own _ quiet empty (Fire.bump _ _ old (fun _ => read))
+  intro k d m hd
+  simp [Event.accesses,Bump.accesses] at hd
+  rcases hd with ⟨rfl,rfl,rfl⟩
+  exact access
+
+private theorem waitRun {s : Config Nat} {a n p cmp target mode old}
+    (ready : s.pc a = some (.ready n))
+    (emitted : (program a).bind (·[n]?) = some (⟨a,.wait (.word p) cmp target mode,.noValue⟩, []))
+    (own : a.within a) (access : AccessibleAt (fun _ => Bool.true) a p)
+    (quiet : Quiet s.history) (empty : s.pending = [])
+    (read : (s.mem.cell p).readAs .nat = some old) (enabled : cmp.holds old target) :
+    Run launch s [.agent a,.agent a] (waitState s a n p cmp target mode) := by
+  apply turn ready emitted own _ quiet empty (Fire.wait _ _ _ _ _ old read enabled)
+  intro k d m hd
+  simp [Event.accesses] at hd
+  rcases hd with ⟨rfl,rfl,rfl⟩; exact access
+
+private theorem entryQuiet : Quiet entryPublished.history := quietNext quietInitial (by intro t h; cases h)
+private theorem firstQuiet : Quiet firstEntered.history := quietNext entryQuiet (by intro t h; cases h)
+private theorem bothQuiet : Quiet bothEntered.history := quietNext firstQuiet (by intro t h; cases h)
+private theorem oneReturnedQuiet : Quiet oneReturned.history := quietNext bothQuiet (by intro t h; cases h)
+private theorem peerQuiet : Quiet peerReady.history := quietNext oneReturnedQuiet (by intro t h; cases h)
+private theorem bothReturnedQuiet : Quiet bothReturned.history := quietNext peerQuiet (by intro t h; cases h)
+
+private def schedule : Schedule :=
+  [block,lane 0,lane 1,lane 0,lane 1,lane 1,block].flatMap fun a => [.agent a,.agent a]
+
+/-- On K4's actual projected event programs for rank 0/CTA 0, the CTA publishes
+entry, both lanes pass entry, the source peer flag allows lane 1 to continue,
+and both lanes increment exit before the CTA passes threshold two. The peer
+flag starts at one; both private counters start at zero. The witness covers
+this branch's emitted program and physical-word semantics. -/
+theorem bothLanesJoin :
+    Run launch initialState schedule joined ∧
+    (initialMem.cell entry).readAs .nat = some 0 ∧
+    (initialMem.cell exitWord).readAs .nat = some 0 ∧
+    (oneReturned.mem.cell exitWord).readAs .nat = some 1 ∧
+    (joined.mem.cell entry).readAs .nat = some 1 ∧
+    (joined.mem.cell exitWord).readAs .nat = some 2 ∧
+    joined.trace = [(block, Frontend.RegionHandoff.ctaEntry perCta homeCta),
+      (lane 0, Frontend.RegionHandoff.threadEntry perCta homeCta 1),
+      (lane 1, Frontend.RegionHandoff.threadEntry perCta homeCta 1),
+      (lane 0, Frontend.RegionHandoff.threadExit perCta homeCta),
+      (lane 1, .wait (.word signal) .eq 1 (.shmem .acquire)),
+      (lane 1, Frontend.RegionHandoff.threadExit perCta homeCta),
+      (block, Frontend.RegionHandoff.ctaExit perCta homeCta 1 2)] := by
+  refine ⟨?_,rfl,rfl,rfl,rfl,rfl,rfl⟩
+  have r1 : Run launch initialState [.agent block,.agent block] entryPublished := by
+    apply addRun (old := 0) <;> first | exact quietInitial | rfl' | decide
+  have r2 : Run launch entryPublished [.agent (lane 0),.agent (lane 0)] firstEntered := by
+    apply waitRun (old := 1) <;> first | exact entryQuiet | rfl' | decide | simp [Cmp.holds]
+  have r3 : Run launch firstEntered [.agent (lane 1),.agent (lane 1)] bothEntered := by
+    apply waitRun (old := 1) <;> first | exact firstQuiet | rfl' | decide | simp [Cmp.holds]
+  have r4 : Run launch bothEntered [.agent (lane 0),.agent (lane 0)] oneReturned := by
+    apply addRun (old := 0) <;> first | exact bothQuiet | rfl' | decide
+  have r5 : Run launch oneReturned [.agent (lane 1),.agent (lane 1)] peerReady := by
+    apply waitRun (old := 1) <;> first | exact oneReturnedQuiet | rfl' | decide
+  have r6 : Run launch peerReady [.agent (lane 1),.agent (lane 1)] bothReturned := by
+    apply addRun (old := 1) <;> first | exact peerQuiet | rfl' | decide
+  have r7 : Run launch bothReturned [.agent block,.agent block] joined := by
+    apply waitRun (old := 2) <;> first | exact bothReturnedQuiet | rfl' | decide | simp [Cmp.holds]
+  exact appendRuns' r1 (appendRuns' r2 (appendRuns' r3 (appendRuns' r4 (appendRuns' r5 (appendRuns' r6 r7)))))
+
+/-- The CTA exit wait cannot fire after only the first lane has incremented
+the exit word, as checked on the very intermediate state of this run. -/
+theorem oneLaneCannotJoin : ¬ ∃ mem pending v, Fire launch oneReturned.toMachine
+    ⟨block, Frontend.RegionHandoff.ctaExit perCta homeCta 1 2, .noValue⟩ mem pending v := by
+  rintro ⟨_,_,_,fired⟩
+  cases fired with
+  | wait _ _ _ _ _ old read enabled =>
+    have eq : some 1 = some old := read
+    cases Option.some.inj eq
+    exact (by decide : ¬ 2 ≤ 1) enabled
+
+#axiomsClean bothLanesJoin
+#axiomsClean oneLaneCannotJoin
+
+end
+end K4Run
 
 end VeriTile.Tests.TritonDistRegions

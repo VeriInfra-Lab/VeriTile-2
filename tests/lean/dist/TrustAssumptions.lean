@@ -129,6 +129,15 @@ info: Trust assumptions used by usingA13:
 #guard_msgs in
 #print_trust_assumptions usingA13
 
+theorem usingA14 (h : Assumption.simt_region_handoff) : Assumption.simt_region_handoff := h
+
+/--
+info: Trust assumptions used by usingA14:
+  simt_region_handoff (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA14
+
 theorem usingA2 (h : Assumption.notify_atomic_release) :
     Assumption.notify_atomic_release := h
 

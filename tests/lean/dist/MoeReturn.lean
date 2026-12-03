@@ -1,3 +1,5 @@
+import bench.dist.moe.ControlKernels
+import bench.dist.moe.moe_reduce_rs.Kernels
 import VeriTile.Dist.Frontend.TritonExt.MoeControls
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
@@ -73,6 +75,55 @@ theorem bothPaths : assignmentRan 0 = some Bool.true ∧ assignmentRan 1 = some 
   exact ⟨by rfl', by rfl'⟩
 
 #axiomsClean bothPaths
+
+section
+variable
+    (a b out scale gather expert m counter flag : RegionName)
+    (n k e am ak be bk bn cm cn : Int) (addressOf : RegionName → UInt64)
+    (args : LaunchArgs) (count : Nat) (initial : DistState)
+    (source other : Set Addr) (w : Frontend.RegionHandoff.Words)
+    (valid : w.Valid initial source other)
+    (inputs : ∀ c t, args.agent = .cta c → t < count →
+      (initial.context (.thread c 0 t)).regs = (initial.context (.cta c)).regs ∧
+      (initial.context (.thread c 0 t)).numPids = (initial.context (.cta c)).numPids)
+
+set_option maxRecDepth 16000 in
+/-- The loaded-M D4 producer has no launch-derived A14 roster. -/
+theorem d4ProducerNoRegionRoster :
+    let producerBody := Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel
+      a b out scale gather expert m counter flag n k e am ak be bk bn cm cn addressOf
+    producerBody.regionPrograms args count initial source other w valid inputs = none := rfl
+
+/-- The terminal counter publication has no launch-derived A14 roster. -/
+theorem nonPersistentPublishNoRegionRoster :
+    let publish := Bench.MoeReduceRS.nonPersistentPublish counter flag
+    publish.regionPrograms args count initial source other w valid inputs = none := rfl
+
+end
+
+#axiomsClean d4ProducerNoRegionRoster
+#axiomsClean nonPersistentPublishNoRegionRoster
+
+set_option maxRecDepth 16000 in
+/-- Neither the loaded-M D4 producer nor its final publication slice is a
+launch-determined region. Even valid handoff words cannot produce an A14
+roster for either ordinary quotation. -/
+theorem producerHasNoRegionRoster
+    (a b out scale gather expert m counter flag : RegionName)
+    (n k e am ak be bk bn cm cn : Int) (addressOf : RegionName → UInt64)
+    (args : LaunchArgs) (count : Nat) (initial : DistState)
+    (source other : Set Addr) (w : Frontend.RegionHandoff.Words)
+    (valid : w.Valid initial source other)
+    (inputs : ∀ c t, args.agent = .cta c → t < count →
+      (initial.context (.thread c 0 t)).regs = (initial.context (.cta c)).regs ∧
+      (initial.context (.thread c 0 t)).numPids = (initial.context (.cta c)).numPids) :
+    let producerBody := Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel
+      a b out scale gather expert m counter flag n k e am ak be bk bn cm cn addressOf
+    let publish := Bench.MoeReduceRS.nonPersistentPublish counter flag
+    producerBody.regionPrograms args count initial source other w valid inputs = none ∧
+    publish.regionPrograms args count initial source other w valid inputs = none := ⟨rfl, rfl⟩
+
+#axiomsClean producerHasNoRegionRoster
 
 /-- error: MoE early return requires a top-level guard whose sole statement is a bare return -/
 #guard_msgs in

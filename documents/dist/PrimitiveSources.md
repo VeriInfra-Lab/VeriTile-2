@@ -1744,6 +1744,41 @@ correspondence in [#189](https://github.com/VeriInfra-Lab/VeriTile-2/issues/189)
 must establish that the whole-CTA view is appropriate for that proof before
 the kernel is listed here.
 
+### A14 `simt_region_handoff`
+
+Signed by the user on 2026-12-01 and recorded on [#840](https://github.com/VeriInfra-Lab/VeriTile-2/issues/840).
+
+**A14 `simt_region_handoff`** (semantic source, with compiler evidence). In a CTA kernel at Triton-distributed `7908e4ea`, when one CTA's source path reaches a `dl.simt_exec_region`: every thread of that CTA starts the region after all of the CTA's preceding work, and the CTA's following work starts after every thread has finished the region, including the barrier the compiler generates at the region's end.
+
+**Implicit regions.** A branch on `tid(0)` that more than one thread may take is read as a region under this assumption only if both of these hold, both checked by the front end:
+1. on the same path before the branch, the CTA issued no event and performed no memory access, unless a `__syncthreads` separates that event or access from the branch;
+2. the region extends from the branch through the next `__syncthreads` on the same path; that barrier exists, and between the end of the branch and that barrier the CTA issues no event and performs no memory access.
+
+A memory access is a load, store or atomic through a pointer; statements that only bind scalars are allowed. If either condition fails, the front end reports a pinned diagnostic and produces no projection. For an implicit region, the exit handoff below represents the source `__syncthreads` of condition 2. The entry handoff represents the separating `__syncthreads` of condition 1, or orders nothing when the CTA issued no earlier event and performed no earlier memory access.
+
+**Event interface.** Each CTA has two model-private words, entry and exit. They are initially zero, and disjoint from every source cell and from every other bookkeeping word.
+- At the k-th region entry, the CTA program adds one to the entry word with GPU release.
+- Each of the CTA's `n` launched threads waits for `≥ k` with GPU acquire before its first region event.
+- After its last region event, each thread adds one to the exit word with GPU release.
+- The CTA waits for `≥ k · n` with GPU acquire before its continuation.
+
+The event interface models the two generated barriers of an explicit region, and the source barriers of an implicit region described above, as the entry and exit handoffs. No source operation and no output observation reads or writes the words. The assumption orders nothing between CTAs or ranks. Inside the region, threads are ordered only by source operations (`__syncthreads`, A3 spins). It does not establish race freedom, progress or termination.
+
+**Beyond documentation.** The `simt_exec_region` docstring calls it a "SIMT (per-thread) execution region" ([`simt_ops.py:257-266`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/simt_ops.py#L257-L266)) and states no ordering against the surrounding block code. Compiler evidence:
+- the region lowering emits a barrier at the start of the region body ([`simt_ops.py:417`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/simt_ops.py#L417)) and another before the region's yield ([`simt_ops.py:425`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/simt_ops.py#L425));
+- `__syncthreads`, imported by K3 and K4 from `triton_dist.language.extra.language_extra` (`T03:44`), is a dispatch stub there ([`language/extra/language_extra.py:62-64`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/language_extra.py#L62-L64)); on CUDA it is `create_barrier()` ([`language/extra/cuda/language_extra.py:108-110`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/cuda/language_extra.py#L108-L110)), the same IR barrier;
+- the region binds its block size from `ext.distributed_get_block_size` ([`simt_ops.py:377`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/simt_ops.py#L377)).
+
+**Not checked:** that the IR barrier survives the later lowering passes as a CTA-wide barrier; and that the launched block size, and hence `n`, equals `num_threads = num_warps × threads_per_warp` ([`language_extra.py:110`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/language_extra.py#L110)), which is an inference about Triton's launch.
+
+**Affected:** D1 `cp_from_recv_buf`; K3 and K4, through the implicit-region clause.
+
+| Field | Value |
+| --- | --- |
+| Affected kernels | D1 `cp_from_recv_buf`; K3 and K4 through the implicit-region clause. |
+
+Q5(d) release-side litmus candidate: the CTA copies or accumulates before thread zero issues its release, with no separating CTA barrier. The checker must reject this publication path. [Pinned `reduce_scatter.py` lines 318–335](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L318-L335).
+
 ## 8. Counts
 
 | Section | Rows | documented | named assumption | weakest | out of scope |

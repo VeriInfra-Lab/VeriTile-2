@@ -5,6 +5,7 @@ import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
+import VeriTile.Dist.Frontend.RegionHandoff
 import VeriTile.Dist.State
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Triton.KernelLemmas.EvalHelpers
@@ -16,6 +17,14 @@ out of the code as atomic nodes (#696). The operands of these nodes, and of
 the loops and branches lifted around them, are assigned to registers in the
 preceding code, so a load in them stays in a segment (#755). Instantiation
 and event projection consume this IR. -/
+
+/-- Infer implicit CTA/lane handoffs for a source quotation. A source-transcription
+client may retain the ordinary body for an unprojected kernel. Explicit SIMT
+regions always go through the region checks. -/
+register_option tritonDist.inferImplicitRegions : Bool := {
+  defValue := Bool.true
+  descr := "infer implicit CTA/lane handoffs for distributed source quotations"
+}
 
 namespace VeriTile.Dist.Frontend.TritonDist
 
@@ -30,6 +39,8 @@ inductive Call where
   | extra (call : LanguageExtra.Call)
   | simtParam (width : Bool)
   | gridBarrier (cooperative : Syntax)
+  | selectRole (reg : RegName)
+  | handoff (entry : Bool)
 
 structure ResultRegister where
   name : RegName
@@ -211,6 +222,20 @@ structure Body where
   inputs : List RegionName
   outputs : List RegionName
   nodes : List Node
+
+/-- A launch selects exactly one of the two source-derived programs per agent.
+The internal selector binds a fresh scalar and emits no event. -/
+def Body.forRoles (cta lanes : Body) (reg : RegName) : Body :=
+  let select : CallSite := {
+    id := 0
+    call := .selectRole reg
+    operands := []
+    dest := none
+    waitSource := none
+    operandTypes := []
+  }
+  ⟨(cta.inputs ++ lanes.inputs).eraseDups, (cta.outputs ++ lanes.outputs).eraseDups,
+    [.site select, .branch reg lanes.nodes cta.nodes]⟩
 
 /-- Whole-kernel SIMT elaboration starts with the internal lane-parameter cut. -/
 def Body.wholeSimt (body : Body) : Bool :=
@@ -502,10 +527,13 @@ private def isExtraAtomicAdd (raw : Syntax) : Bool :=
 -- The whole-region elaborator injects these two scalar inputs after parsing.
 private def simtParamKind : Name := `VeriTile.Dist.Frontend.TritonDist.simtParam
 
+private def handoffKind : Name := `VeriTile.Dist.Frontend.TritonDist.handoff
+
 private def threadZeroSignalKind : Name := `VeriTile.Dist.Frontend.TritonDist.threadZeroSignal
 
 private def isComposedCall (raw : Syntax) : Bool :=
-  (family? raw.getKind).isSome || raw.isOfKind simtParamKind || raw.isOfKind threadZeroSignalKind
+  (family? raw.getKind).isSome || raw.isOfKind simtParamKind || raw.isOfKind threadZeroSignalKind ||
+    raw.isOfKind handoffKind
 
 private def hasDistributedSyntax (stx : Syntax) : Bool :=
   (stx.find? isComposedCall).isSome
@@ -606,6 +634,9 @@ private def placeholder (raw : Syntax) (operands : Array CapturedOperand) :
 
 private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
     TermElabM (TSyntax `term) := do
+  if raw.isOfKind handoffKind then
+    if raw[0].getAtomVal == "entry" then return ← `(Call.handoff Bool.true)
+    return ← `(Call.handoff Bool.false)
   if raw.isOfKind simtParamKind then
     if raw[0].getAtomVal == "width" then return ← `(Call.simtParam Bool.true)
     return ← `(Call.simtParam Bool.false)
@@ -946,13 +977,15 @@ private def isSimtSyntax (raw : Syntax) : Bool :=
     Bool.true
   | _ => Bool.false
 
-private partial def hasCtaBarrier (raw : Syntax) : Bool :=
-  if isSimtSyntax raw then Bool.false
-  else if raw.isOfKind ``pendingExtraStmt then
+private def isCtaBarrier (raw : Syntax) : Bool :=
+  if raw.isOfKind ``pendingExtraStmt then
     match (⟨raw[0]⟩ : TSyntax `extraCallStmt) with
     | `(extraCallStmt| __syncthreads()) => Bool.true
     | _ => Bool.false
-  else raw.getArgs.any hasCtaBarrier
+  else Bool.false
+
+private partial def hasCtaBarrier (raw : Syntax) : Bool :=
+  !isSimtSyntax raw && (isCtaBarrier raw || raw.getArgs.any hasCtaBarrier)
 
 private def threadIndexBinding (stmt : TritonStmt) : Option Name := do
   let `(tritonStmt| $name:ident = $rhs:tritonExpr) := stmt | none
@@ -1006,34 +1039,133 @@ private def isThreadWait (raw : Syntax) : Bool :=
     Bool.true
   | _ => Bool.false
 
-/-- A pending wait can cross another thread-zero branch. Only a direct CTA
-barrier discharges it; finding a barrier inside a conditional is insufficient. -/
-private def afterThreadWait (pending threadBranch hasWait : Bool) (raw : Syntax) :
-    Except String Bool := do
-  if threadBranch then return pending || hasWait
-  if !pending then return Bool.false
-  if raw.isOfKind ``pendingExtraStmt then
-    if let `(extraCallStmt| __syncthreads()) := (⟨raw[0]⟩ : TSyntax `extraCallStmt) then
-      return Bool.false
-  throw "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement"
+/-- A scalar expression admitted between a CTA barrier and an elected release.
+Calls with pointer effects and unknown calls cannot discharge the requirement. -/
+private partial def scalarExpr (expr : TritonExpr) : Bool :=
+  match unparen expr with
+  | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term))
+  | `(tritonExpr| tl.program_id($_:num)) | `(tritonExpr| tl.program_id(axis=$_:num))
+  | `(tritonExpr| tl.num_programs($_:num)) | `(tritonExpr| tl.num_programs(axis=$_:num)) => Bool.true
+  | `(tritonExpr| -$a:tritonExpr) => scalarExpr a
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) | `(tritonExpr| $a:tritonExpr // $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr % $b:tritonExpr) | `(tritonExpr| $a:tritonExpr == $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr != $b:tritonExpr) | `(tritonExpr| $a:tritonExpr < $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr <= $b:tritonExpr) | `(tritonExpr| $a:tritonExpr > $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr >= $b:tritonExpr) | `(tritonExpr| $a:tritonExpr and $b:tritonExpr)
+    => scalarExpr a && scalarExpr b
+  | _ => Bool.false
+
+private def ctaWork (raw : Syntax) : Bool :=
+  if (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
+  if let some cond := branchCondition? raw then !scalarExpr cond else
+  match (⟨raw⟩ : TritonStmt) with
+  | `(tritonStmt| $_:ident = $rhs:tritonExpr) => !scalarExpr rhs
+  | _ => Bool.true
+
+private def threadRelease (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.signal_op($_:tritonExpr, $_:tritonExpr, $_:tritonExpr, $_:tritonExpr)) =>
+    Bool.true
+  | _ => Bool.false
+
+private def effectfulRelease (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.signal_op($p:tritonExpr, $v:tritonExpr, $_:tritonExpr, $peer:tritonExpr)) =>
+    !scalarExpr p || !scalarExpr v || !scalarExpr peer
+  | _ => Bool.false
+
+private def signalBody? (index : Name) (raw : Syntax) : Option (Array TritonStmt) := do
+  let body ← threadZeroBranch index ⟨raw⟩
+  guard (!body.any (usesName index ·.raw) && body.all threadSignalTree)
+  return body
+
+private def arms (raw : Syntax) : Array (Array Syntax) := Id.run do
+  let args := raw.getArgs
+  let mut result := #[]
+  for i in [1:args.size] do
+    if args[i]!.isOfKind nullKind && args[i-1]!.getAtomVal == "{" then
+      result := result.push args[i]!.getArgs
+  return result
+
+/-- A direct barrier clears the obligation on its own path. At a join every
+possible arm contributes, including the empty else arm of a one-armed if.
+A caller can treat a recognized thread branch as one operation. -/
+private partial def barrierWalk (opens rejects atomic : Syntax → Bool)
+    (message : String) (stmts : Array Syntax) (initial := Bool.false) : Except String Bool := do
+  let mut pending := initial
+  for raw in stmts do
+    if isCtaBarrier raw then
+      pending := Bool.false
+    else
+      if pending && rejects raw then throw message
+      pending := pending || opens raw
+      if !atomic raw && (branchCondition? raw).isSome then
+        let alternatives := arms raw
+        let mut joined := alternatives.size < 2 && pending
+        for body in alternatives do
+          let after ← barrierWalk opens rejects atomic message body pending
+          joined := joined || after
+        pending := joined
+  return pending
+
+/-- A condition is launch-determined only if all its dependencies are unchanged
+launch values or scalar computations from other such values. Assignment under
+a data-dependent guard also taints the assigned name. -/
+private partial def checkLaunchControl (index : Name) (stmts : Array Syntax)
+    (inherited : List Name := []) (underData := Bool.false) : Except String (List Name) := do
+  let mut tainted := inherited
+  for raw in stmts do
+    if (signalBody? index raw).isSome then
+      if underData then
+        throw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
+      continue
+    let depends := fun (e : TritonExpr) => !scalarExpr e || tainted.any (usesName · e.raw)
+    if let some cond := branchCondition? raw then
+      let bodyData := underData || depends cond
+      let options := arms raw
+      let mut joined := if options.size < 2 then tainted else []
+      for branch in options do
+        joined := joined ++ (← checkLaunchControl index branch tainted bodyData)
+      tainted := joined.eraseDups
+    else if let `(tritonStmt| $name:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) then
+      let rhsData := underData || depends rhs
+      tainted := tainted.erase name.getId
+      if rhsData then tainted := name.getId :: tainted
+    else
+      -- A loop body can rebind any of its local variables. Until loops have a
+      -- fixed-point dependence analysis, retain every such name conservatively.
+      tainted := (writes raw ++ tainted).eraseDups
+  return tainted
+
+private def checkElectedBarriers (index : Name) (stmts : Array Syntax) : Except String Unit := do
+  let elected := fun raw => (signalBody? index raw).isSome
+  let contains := fun (pred : Syntax → Bool) raw =>
+    (signalBody? index raw).any fun body => body.any fun stmt => (stmt.raw.find? pred).isSome
+  let impureDecision := fun node => (branchCondition? node).any (!scalarExpr ·) &&
+    (node.find? threadRelease).isSome
+  if stmts.any fun stmt => (stmt.find? (contains fun node => effectfulRelease node || impureDecision node)).isSome then
+    throw "TritonDist: thread-0 release operands must not perform a CTA memory access"
+  let _ ← barrierWalk (contains isThreadWait) (fun raw => !elected raw) elected
+    "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement" stmts
+  let _ ← barrierWalk (fun raw => !elected raw && ctaWork raw) (contains threadRelease) elected
+    "TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access" stmts
 
 /-- Issue each `if index == 0` branch of signal calls from the CTA program with
 a thread-0 actor, also under branches whose condition does not read the index
 (K4). Before every other statement that reads the index, re-bind it, so that
 only a path reaching such a statement evaluates `tid(0)`. -/
 private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : Array Syntax) :
-    Except String (Array Syntax × Bool × Bool) := do
+    Array Syntax × Bool := Id.run do
   let mut out := #[]
   let mut found := Bool.false
-  let mut pending := Bool.false
   for raw in stmts do
-    if let some body := threadZeroBranch index ⟨raw⟩ then
-      if !body.any (usesName index ·.raw) && body.all threadSignalTree then
-        pending ← afterThreadWait pending Bool.true (body.any fun stmt => (stmt.raw.find? isThreadWait).isSome) raw
-        out := out ++ body.map (markThreadSignals ·.raw)
-        found := Bool.true
-        continue
-    pending ← afterThreadWait pending Bool.false Bool.false raw
+    if let some body := signalBody? index raw then
+      out := out ++ body.map (markThreadSignals ·.raw)
+      found := Bool.true
+      continue
     match branchCondition? raw with
     | some cond =>
       if usesName index cond.raw || hasDistributedSyntax cond.raw then
@@ -1042,13 +1174,12 @@ private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : A
         let mut args := raw.getArgs
         for i in [1:args.size] do
           if args[i]!.isOfKind nullKind && args[i - 1]!.getAtomVal == "{" then
-            let (block, inner, pendingArm) ← threadZeroBlock index binding args[i]!.getArgs
+            let (block, inner) := threadZeroBlock index binding args[i]!.getArgs
             args := args.set! i (args[i]!.setArgs block)
             found := found || inner
-            pending := pending || pendingArm
         out := out.push (raw.setArgs args)
     | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
-  return (out, found, pending)
+  return (out, found)
 
 /-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches
 `threadZeroBlock` issues. None if there is no such branch; the binding then
@@ -1058,7 +1189,9 @@ has no projection either way; moving the binding changes no projected path. -/
 private def threadZeroStatements (stmts : Array Syntax) : Except String (Option (Array Syntax)) := do
   let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
       (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | return none
-  let (rest, found, _) ← threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
+  checkElectedBarriers index stmts
+  let _ ← checkLaunchControl index stmts
+  let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
   return if found then some (stmts.extract 0 pos ++ rest) else none
 
 /-- Inspect the same region declarations emitted by `with_triton_signature`.
@@ -1081,6 +1214,244 @@ private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
         pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
   mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
 
+private def regionSyntax? (raw : Syntax) :=
+  if !raw.isOfKind ``dlStmt then none else
+  match (⟨raw[0]⟩ : TSyntax `distributedCallStmt) with
+  | `(distributedCallStmt| with dl.simt_exec_region() as ($index:ident, $size:ident) {
+      $inner:tritonStmt* }) => some (index, size, inner)
+  | _ => none
+
+private def handoffMarker (entry : Bool) : Syntax :=
+  mkNode handoffKind #[mkAtom (if entry then "entry" else "exit")]
+
+private def laneParam (id : Ident) (field : String) : TermElabM Syntax := do
+  let value : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
+  return (← `(tritonStmt| $id:ident = $value:tritonExpr)).raw
+
+private structure RegionFlow where
+  aliases : List Name := []
+  dataNames : List Name := []
+  dirty : Bool := Bool.false
+  visitedRegion : Bool := Bool.false
+  ordinaryBarrier : Bool := Bool.false
+  regionLocals : List Name := []
+  deriving Inhabited
+
+private def RegionFlow.join (a b : RegionFlow) : RegionFlow :=
+  ⟨(a.aliases ++ b.aliases).eraseDups, (a.dataNames ++ b.dataNames).eraseDups,
+   a.dirty || b.dirty, a.visitedRegion || b.visitedRegion, a.ordinaryBarrier || b.ordinaryBarrier, (a.regionLocals ++ b.regionLocals).eraseDups⟩
+
+private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
+  let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) | none
+  guard (scalarExpr rhs)
+  return (id.getId,rhs)
+
+private def replaceArms (raw : Syntax) (newArms : Array (Array Syntax)) : Syntax := Id.run do
+  let mut args := raw.getArgs
+  let mut j := 0
+  for i in [1:args.size] do
+    if args[i]!.isOfKind nullKind && args[i-1]!.getAtomVal == "{" then
+      args := args.set! i (args[i]!.setArgs newArms[j]!)
+      j := j + 1
+  return raw.setArgs args
+
+private partial def sourceNames (raw : Syntax) : List Name :=
+  if raw.isIdent then [raw.getId] else raw.getArgs.toList.flatMap sourceNames
+
+/-- Backward liveness on the lane replay. No CTA memory access is duplicated.
+A scalar binding is replayed only if a later selected region or its guard uses it. -/
+private partial def trimReplay (input : Array Syntax) (needed : List Name := []) :
+    Array Syntax × List Name := Id.run do
+  let mut out := #[]
+  let mut live := needed
+  let mut inside := Bool.false
+  for raw in input.reverse do
+    if raw.isOfKind handoffKind then
+      inside := raw[0].getAtomVal == "exit"
+      out := out.push raw
+      continue
+    if inside then
+      out := out.push raw
+      live := (live ++ sourceNames raw).eraseDups
+      continue
+    if let some cond := branchCondition? raw then
+      let branches := (arms raw).map fun block => trimReplay block live
+      if branches.any fun b => !b.1.isEmpty then
+        out := out.push (replaceArms raw (branches.map Prod.fst))
+        live := ((sourceNames cond.raw) ++ live ++ branches.toList.flatMap Prod.snd).eraseDups
+    else if let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) then
+      if live.contains id.getId || (rhs.raw.find? isComposedCall).isSome && !rhs.raw.isOfKind simtParamKind then
+        out := out.push raw
+        live := ((live.erase id.getId) ++ sourceNames rhs.raw).eraseDups
+    else
+      out := out.push raw
+      live := (live ++ sourceNames raw).eraseDups
+  return (out.reverse,live)
+
+/-- Names read before a local binding in an explicit region. Local temporaries
+may be reused in the next source region without transmitting a lane register. -/
+private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List Name := Id.run do
+  let mut bound := initial
+  let mut free := []
+  for stmt in inner do
+    match stmt with
+    | `(tritonStmt| $name:ident = $rhs:tritonExpr) =>
+      free := free ++ (sourceNames rhs.raw).filter (!bound.contains ·)
+      bound := name.getId :: bound
+    | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
+  return free.eraseDups
+
+private partial def expandCas (root : String) (raw : Syntax) : TermElabM Syntax := do
+  if raw.isOfKind ``commonStmt then return (← inlineCasHelper root ⟨raw⟩).raw
+  return raw.setArgs (← raw.getArgs.mapM (expandCas root))
+
+private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
+    (dataControl := Bool.false) : TermElabM (Array Syntax × Array Syntax × RegionFlow) := do
+  let mut flow := incoming
+  let mut cta := #[]
+  let mut lanes := #[]
+  let mut pos := 0
+  -- A separating barrier in this block is consumed by the next implicit
+  -- region. A barrier on another path cannot serve as its separator.
+  let mut separator : Option Nat := none
+  while pos < stmts.size do
+    let raw := stmts[pos]!
+    pos := pos + 1
+    if let some (i,n,inner) := regionSyntax? raw then
+      if dataControl then throwErrorAt raw "TritonDist: region requires launch-determined control"
+      if (freeInputs inner #[i.getId,n.getId].toList).any flow.dataNames.contains then
+        throwErrorAt raw "TritonDist: region input depends on CTA memory or an event"
+      if flow.ordinaryBarrier || separator.isSome then
+        throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+      cta := cta ++ #[handoffMarker Bool.true, handoffMarker Bool.false]
+      lanes := lanes ++ #[handoffMarker Bool.true, ← laneParam i "lane", ← laneParam n "width"] ++
+        inner.map (·.raw) ++ #[handoffMarker Bool.false]
+      flow := { flow with
+        visitedRegion := Bool.true, dirty := Bool.true
+        dataNames := (writes raw ++ flow.dataNames).eraseDups
+        regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
+      continue
+    if let some name := threadIndexBinding ⟨raw⟩ then
+      lanes := lanes.push (← laneParam (mkIdentFrom raw name) "lane")
+      flow := { flow with aliases := name :: flow.aliases.erase name, dataNames := flow.dataNames.erase name }
+      continue
+    if let some cond := branchCondition? raw then
+      if flow.regionLocals.any (usesName · cond.raw) then
+        throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
+      if let some index := flow.aliases.find? (usesName · cond.raw) then
+        if let some elected := signalBody? index raw then
+          if dataControl then throwErrorAt raw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
+          if flow.visitedRegion then
+            throwErrorAt raw "TritonDist: a thread-0 branch on a region path requires a separate source barrier"
+          cta := cta ++ elected.map (markThreadSignals ·.raw)
+          flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
+          continue
+        if dataControl || !scalarExpr cond then
+          throwErrorAt raw "TritonDist: region requires launch-determined control"
+        if flow.dataNames.any (usesName · raw) then
+          throwErrorAt raw "TritonDist: region input depends on CTA memory or an event"
+        if flow.dirty then
+          throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
+        if flow.ordinaryBarrier then
+          throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+        if let some index := separator then cta := cta.eraseIdx! index
+        separator := none
+        let mut between := #[]
+        while pos < stmts.size && (pureBinding? stmts[pos]!).isSome do
+          if (flow.aliases ++ flow.regionLocals ++ writes raw).any (usesName · stmts[pos]!) then
+            throwErrorAt stmts[pos]! "TritonDist: CTA continuation cannot read a lane-local register"
+          between := between.push stmts[pos]!
+          pos := pos + 1
+        unless pos < stmts.size && isCtaBarrier stmts[pos]! do
+          throwErrorAt raw "TritonDist: implicit region requires a closing __syncthreads before CTA work"
+        pos := pos + 1
+        cta := cta ++ #[handoffMarker Bool.true, handoffMarker Bool.false] ++ between
+        lanes := lanes ++ #[handoffMarker Bool.true,raw,handoffMarker Bool.false] ++ between
+        flow := { flow with
+          visitedRegion := Bool.true, dirty := Bool.false
+          dataNames := (writes raw ++ between.toList.flatMap writes ++ flow.dataNames).eraseDups
+          regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
+        continue
+      if separator.isSome then
+        if flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+        flow := { flow with ordinaryBarrier := Bool.true }
+        separator := none
+      let isMemoryCondition := !scalarExpr cond
+      if isMemoryCondition then flow := { flow with dirty := Bool.true }
+      let data := dataControl || isMemoryCondition || flow.dataNames.any (usesName · cond.raw)
+      let branches ← (arms raw).mapM fun block => forkBlock block flow data
+      cta := cta.push (replaceArms raw (branches.map Prod.fst))
+      if branches.any (fun b => !b.2.1.isEmpty) then
+        lanes := lanes.push (replaceArms raw (branches.map (·.2.1)))
+      let initial := if branches.size < 2 then flow else branches[0]!.2.2
+      flow := branches.foldl (fun acc b => acc.join b.2.2) initial
+      if data then flow := {flow with dataNames := (writes raw ++ flow.dataNames).eraseDups}
+      continue
+    if isCtaBarrier raw then
+      if separator.isSome && flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+      if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
+      separator := some cta.size
+      cta := cta.push raw
+      flow := { flow with dirty := Bool.false }
+      continue
+    if let some (name,rhs) := pureBinding? raw then
+      if flow.regionLocals.any (usesName · rhs.raw) then
+        throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
+      let dependent := flow.aliases.any (usesName · rhs.raw)
+      let dataBound := dataControl || flow.dataNames.any (usesName · rhs.raw)
+      if !dependent then cta := cta.push raw
+      if !dataBound then lanes := lanes.push raw
+      flow := {flow with
+        regionLocals := flow.regionLocals.erase name
+        aliases := if dependent then name :: flow.aliases.erase name else flow.aliases.erase name
+        dataNames := if dataBound then name :: flow.dataNames.erase name else flow.dataNames.erase name}
+      continue
+    if flow.regionLocals.any (usesName · raw) then
+      throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
+    if (raw.find? isSimtSyntax).isSome || flow.aliases.any (usesName · raw) then
+      throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
+    if separator.isSome && flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+    cta := cta.push raw
+    flow := { flow with
+      dirty := Bool.true, ordinaryBarrier := flow.ordinaryBarrier || separator.isSome
+      dataNames := (writes raw ++ flow.dataNames).eraseDups }
+    separator := none
+  if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
+  if flow.visitedRegion && separator.isSome then
+    throwError "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+  return (cta,lanes,flow)
+
+private def assembleBody (stx : Syntax) (nameRoot : String) (normalized : Array Syntax) (storage : Expr)
+    (transform : Expr → TermElabM Expr) : TermElabM Expr := do
+  let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
+  let base ← try
+    withoutErrToSorry <| elabTermAndSynthesize
+      (← `(triton { $rewritten:tritonStmt* })) (some (mkConst ``ComputeKernel))
+  catch e =>
+    let msg ← e.toMessageData.toString
+    if msg.startsWith "unexpected syntax" && (msg.splitOn nameRoot).length > 1 then
+      throwErrorAt stx "unexpected syntax{indentD stx}"
+    throw e
+  let projected ← whnf (mkApp (mkConst ``ComputeKernel.toAlgorithm?) base)
+  unless projected.getAppFn.isConstOf ``Except.ok do
+    throwErrorAt stx "TritonDist: base kernel cannot project to algorithm statements{indentExpr projected}"
+  let alg ← whnf projected.getAppArgs.back!
+  unless alg.getAppFn.isConstOf ``Kernel.mk do
+    throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
+  let args := alg.getAppArgs
+  let split ← IO.mkRef ({storage := some storage} : SplitState)
+  let body ← transform args[2]!
+  SignedIntegers.rejectNaturalSub body
+  let (_, nodes) ← splitList nameRoot state.cuts split [] body
+  let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
+  match checkCutCoverage expectedCuts (← split.get).seen.reverse with
+  | .ok () => pure ()
+  | .error msg => throwErrorAt stx "{msg}"
+  -- Base atomics are numbered after the distributed sites.
+  let cut := mkApp3 (mkConst ``cutNodes) (mkStrLit nameRoot) (mkNatLit state.nextId) (← nodeList nodes)
+  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
+  return result
+
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
 the splitter and coverage check. Ordinary elaboration uses the list unchanged. -/
@@ -1093,17 +1464,29 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       throwUnsupportedSyntax
   let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
-  if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
-    throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
   let nameRoot := freshPrefix stx
-  let stmts ← if stmts.size == 1 then pure #[← inlineCasHelper nameRoot stmts[0]!] else pure stmts
-  let regionOf (stmt : TritonStmt) := if !stmt.raw.isOfKind ``dlStmt then none else
-    match (⟨stmt.raw[0]⟩ : TSyntax `distributedCallStmt) with
-    | `(distributedCallStmt| with dl.simt_exec_region() as ($index:ident, $size:ident) {
-        $inner:tritonStmt* }) => some (index, size, inner)
-    | _ => none
-  -- A whole kernel of consecutive regions (K15, #699): each thread program runs them all.
-  let regions := stmts.filterMap regionOf
+  let stmts ← stmts.mapM fun stmt => do return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)
+  let storage ← sourceStorage stmts
+  let regions := stmts.filterMap (regionSyntax? ·.raw)
+  if regions.size != stmts.size then
+    let raw ← liftMacroM <| stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
+    let explicit := raw.any fun stmt => (stmt.find? isSimtSyntax).isSome
+    let indices := raw.filterMap fun stmt => threadIndexBinding ⟨stmt⟩
+    -- Keep the pre-existing pure thread-0 and scalar tid interpretations.
+    -- The condition must actually consume a lane outside the elected shape.
+    let possibleImplicit := !indices.isEmpty && raw.any fun stmt =>
+      (stmt.find? fun node => (branchCondition? node).any fun cond =>
+        indices.any fun id => (usesName id cond.raw && (signalBody? id node).isNone)).isSome ||
+      (stmt.find? fun node => (pureBinding? node).any fun (_,rhs) =>
+        indices.any (usesName · rhs.raw)).isSome
+    if explicit || (tritonDist.inferImplicitRegions.get (← getOptions) && possibleImplicit) then
+      for id in indices do
+        if let .error message := checkElectedBarriers id raw then throwErrorAt stx "{message}"
+      let (cta,lanes,flow) ← forkBlock raw
+      if flow.visitedRegion then
+        let c ← assembleBody stx nameRoot cta storage transform
+        let l ← assembleBody stx nameRoot (trimReplay lanes).1 storage transform
+        return ← ensureHasType expected (mkApp3 (mkConst ``Body.forRoles) c l (mkStrLit (nameRoot ++ "role")))
   let normalized : Array Syntax ⊕ Array Syntax ← do
     if regions.size == stmts.size then
       let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
@@ -1132,34 +1515,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       if (stx.find? isSimtSyntax).isSome then
         throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"
       pure marked
-  let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
-  let base ← try
-    withoutErrToSorry <| elabTermAndSynthesize
-      (← `(triton { $rewritten:tritonStmt* })) (some (mkConst ``ComputeKernel))
-  catch e =>
-    let msg ← e.toMessageData.toString
-    if msg.startsWith "unexpected syntax" && (msg.splitOn nameRoot).length > 1 then
-      throwErrorAt stx "unexpected syntax{indentD stx}"
-    throw e
-  let projected ← whnf (mkApp (mkConst ``ComputeKernel.toAlgorithm?) base)
-  unless projected.getAppFn.isConstOf ``Except.ok do
-    throwErrorAt stx "TritonDist: base kernel cannot project to algorithm statements{indentExpr projected}"
-  let alg ← whnf projected.getAppArgs.back!
-  unless alg.getAppFn.isConstOf ``Kernel.mk do
-    throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
-  let args := alg.getAppArgs
-  let split ← IO.mkRef ({storage := some (← sourceStorage stmts)} : SplitState)
-  let body ← transform args[2]!
-  SignedIntegers.rejectNaturalSub body
-  let (_, nodes) ← splitList nameRoot state.cuts split [] body
-  let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
-  match checkCutCoverage expectedCuts (← split.get).seen.reverse with
-  | .ok () => pure ()
-  | .error msg => throwErrorAt stx "{msg}"
-  -- Base atomics are numbered after the distributed sites.
-  let cut := mkApp3 (mkConst ``cutNodes) (mkStrLit nameRoot) (mkNatLit state.nextId) (← nodeList nodes)
-  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
-  ensureHasType expected result
+  ensureHasType expected (← assembleBody stx nameRoot normalized storage transform)
 
 @[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
 def elaborateBody : TermElab := elaborateBodyWithStatements pure
@@ -1184,6 +1540,8 @@ structure LaunchArgs where
   collectiveReady : Shmem.Call → Bool := fun _ => Bool.false
   teamKey : Nat := 0
   threadCount : Nat := 0
+  /-- A14 private words, keyed injectively by the full CTA identity. -/
+  handoffWords : Option { w : RegionHandoff.Words // w.Separated } := none
   /-- Injective launch/rank key and CTA count for a cooperative grid (A9). -/
   cooperativeGrid : Option (Nat × Nat) := none
   /-- Physical ABI of declared signal addresses (#897). -/
@@ -1239,6 +1597,10 @@ private def Call.usesWarp : Call → Bool
   | .extra c => extraCallUsesWarp c
   | .simtParam _ => Bool.false
   | .gridBarrier _ => Bool.false
+  -- Role selection writes a local register. Both handoffs access CTA-scoped
+  -- words shared by this CTA and its participants, independently of warp width.
+  | .selectRole _ => Bool.false
+  | .handoff _ => Bool.false
 
 mutual
 private def nodeUsesWarp : Node → Bool
@@ -1382,6 +1744,7 @@ inductive Work where
 
 structure Cursor where
   work : List Work
+  regionRound : Nat := 0
   ctaPhase : Nat := 0
   gridPhase : Nat := 0
   teamPhase : Nat := 0
@@ -1909,6 +2272,43 @@ theorem liftedLanes_regs {args : LaunchArgs} {site : Nat} {dtype : TileDType}
 #print axioms atomicLanes_scalar
 #print axioms liftedLanes_regs
 
+/-- A marker's owner is the program that actually issues it. No CTA program
+can issue a lane marker, and only launched group-zero threads can participate. -/
+private def sourceMarker (a : Agent) (whole entry : Bool) (threads : Nat) :
+    Option { x : Cta × RegionHandoff.Marker // x.2.actor x.1 = a } :=
+  match a with
+  | .cta c => if whole then some ⟨(c,if entry then .ctaEntry else .ctaExit),
+      by cases entry <;> rfl⟩ else none
+  | .thread c 0 t => if !whole && t < threads then
+      some ⟨(c,if entry then .threadEntry t else .threadExit t), by cases entry <;> rfl⟩ else none
+  | _ => none
+
+/-- The event supplied to a real A14 cut in the source cursor. -/
+def LaunchArgs.regionEvent (args : LaunchArgs) (entry : Bool) (round : Nat) : Option Event :=
+  match args.handoffWords with
+  | none => none
+  | some ⟨w,_⟩ =>
+    if 0 < round && 0 < args.threadCount then
+      (sourceMarker args.agent args.wholeCta entry args.threadCount).map fun marker =>
+        marker.val.2.event w marker.val.1 round args.threadCount
+    else none
+
+/-- Any pair of accesses through the same launch's projected handoff words
+has both actual issuing agents in one CTA, even for different pids on a rank. -/
+theorem regionEvent_sameCta {w : RegionHandoff.Words} {sep : w.Separated}
+    {a b : LaunchArgs} (wa : a.handoffWords = some ⟨w,sep⟩) (wb : b.handoffWords = some ⟨w,sep⟩)
+    {left right k k' e e' first last p m m'}
+    (ea : a.regionEvent left k = some e) (eb : b.regionEvent right k' = some e')
+    (accessA : (first,p,m) ∈ e.accesses) (accessB : (last,p,m') ∈ e'.accesses) :
+    ∃ c, a.agent.within (.cta c) ∧ b.agent.within (.cta c) := by
+  simp only [LaunchArgs.regionEvent,wa,wb] at ea eb
+  split at ea <;> try contradiction
+  split at eb <;> try contradiction
+  obtain ⟨ma, _, rfl⟩ := Option.map_eq_some_iff.mp ea
+  obtain ⟨mb, _, rfl⟩ := Option.map_eq_some_iff.mp eb
+  obtain ⟨_, ac, bc⟩ := RegionHandoff.sameCta_of_shared_access sep accessA accessB
+  exact ⟨ma.val.1, by simpa only [ma.property] using ac, by simpa only [mb.property] using bc⟩
+
 private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) : Option (Cursor × List Work) :=
   match site.call with
@@ -1947,6 +2347,18 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
       return [singleton (.bump ⟨counter, .add, 1, .atomic .gpu .release⟩),
         singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))]).map
       fun work => ({ pc with gridPhase := phase }, work)
+
+  | .selectRole reg =>
+    (do
+      match args.agent with
+      | .cta _ => guard args.wholeCta; return Bool.false
+      | .thread _ 0 t => guard (!args.wholeCta && t < args.threadCount); return Bool.true
+      | _ => none).map fun lanes =>
+        ({ pc with wholeSimt := lanes }, [writeCode (.assign .bool [] reg (.constBool lanes))])
+  | .handoff entry =>
+    let k := if entry then pc.regionRound + 1 else pc.regionRound
+    (args.regionEvent entry k).map fun event =>
+      ({ pc with regionRound := k }, [singleton event])
 
 /-- The layout resolver may consult the block's memory when lowering byte ranges.
 This footprint records which cells determine its answer, including failure. -/
@@ -2180,6 +2592,31 @@ noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
 
+/-- Discover the lane roster from its actual first source cut. The lane part
+contains only launch-determined scalar replay before its first entry wait,
+so a CTA whose path does not enter a region has no thread programs. The
+caller supplies the source and other bookkeeping footprints of this launch. -/
+noncomputable def Body.regionPrograms (body : Body) (args : LaunchArgs) (count : Nat)
+    (initial : DistState) (source other : Set Addr) (w : RegionHandoff.Words)
+    (valid : w.Valid initial source other)
+    (_launchInputs : ∀ c t, args.agent = .cta c → t < count →
+      (initial.context (.thread c 0 t)).regs = (initial.context (.cta c)).regs ∧
+      (initial.context (.thread c 0 t)).numPids = (initial.context (.cta c)).numPids) :
+    Option (List LaunchArgs) := do
+  let .site first :: _ := body.nodes | none
+  let .selectRole _ := first.call | none
+  let .cta c := args.agent | none
+  guard (args.wholeCta && 0 < count)
+  let cta := { args with handoffWords := some ⟨w,valid.toSeparated⟩, threadCount := count }
+  let lane := fun t => { cta with agent := .thread c 0 t, wholeCta := Bool.false }
+  let start ← body.start.prepare (lane 0) (initial.subView (.thread c 0 0))
+  match start.next with
+  | none => return [cta]
+  | some (group, _) =>
+    guard (group.head.event = RegionHandoff.threadEntry w c 1)
+    guard (count < 32 || !nodesUseWarp body.nodes)
+    return cta :: (List.range count).map lane
+
 /-- The atomic-free case of Q3 (a) condition 1 (#46): from the start of an
 atomic-free kernel, preparation runs upstream `stepStmts` on the whole body
 and reaches no event. -/
@@ -2251,6 +2688,11 @@ private theorem lowerSite_returned {args pc state site k work}
   · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
     cases result
     rfl
+
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result; rfl
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result; rfl
 
 private theorem visitSite_returned (work : List Work) {p pc a}
     (h : visitSite p pc work = some a) : a.cursor.returned = pc.returned := by

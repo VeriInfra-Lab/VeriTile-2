@@ -43,6 +43,9 @@ private def BLOCK_SIZE_N : Nat := 128
 private def BLOCK_SIZE_K : Nat := 64
 private def GROUP_SIZE_N : Nat := 4
 
+-- The early return depends on M loaded from device memory. Keep this D4
+-- producer as ordinary source IR; its final counter publication has no closing barrier.
+set_option tritonDist.inferImplicitRegions false in
 def kernel
     (A_ptr B_ptr C_ptr A_scale_ptr gather_index_ptr
      expert_index_ptr M_ptr counter_ptr barrier_ptr : RegionName)
