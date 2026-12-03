@@ -1,3 +1,4 @@
+import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Dist.Event.Access
 
@@ -74,6 +75,7 @@ structure Context (α : Type) where
   evalWordValue : Syntax → Option Nat
   threadCoord : Axis → Option Nat
   round : Option CtaRound := none
+  signalRegion : Addr → Option SignalRegion.Reading := fun _ => none
 
 /-- The operation is one signed access per lane. The payload is retained for
 the evaluator, since an S2 access event carries only the kind, location and
@@ -142,7 +144,8 @@ def LdAcquireWait.event (wait : LdAcquireWait) : Event :=
 
 def lowerLdAcquireSpin (ctx : Context α) (ptr threshold : Syntax) (cmp : Cmp) :
     Option LdAcquireWait := do
-  return ⟨← scalarAddr ctx ptr, cmp, ← ctx.evalWordValue threshold⟩
+  let addr ← scalarAddr ctx ptr
+  return ⟨addr, cmp, ← SignalRegion.typedOperand ctx.signalRegion addr (← ctx.evalWordValue threshold)⟩
 
 /-- Lower an evaluated source call. The two events of an A3 CAS spin
 belong to one step; a CTA barrier's arrival and wait remain separate. -/
@@ -174,15 +177,16 @@ def Call.lower (ctx : Context α) : Call → Option (Result α)
     return .accesses plans
   | .wait ptr threshold cmp mode => do
     let addr ← scalarAddr ctx ptr
-    let n ← ctx.evalWordValue threshold
+    let n ← SignalRegion.typedOperand ctx.signalRegion addr (← ctx.evalWordValue threshold)
     return .step [.wait (.word addr) cmp n mode]
   | .ldAcquireSpin ptr threshold cmp => do
     let wait ← lowerLdAcquireSpin ctx ptr threshold cmp
     return .step [wait.event]
   | .compareExchangeSpin ptr expected replacement mode => do
-    let word := Counter.word (← scalarAddr ctx ptr)
-    let expected ← ctx.evalWordValue expected
-    let replacement ← ctx.evalWordValue replacement
+    let addr ← scalarAddr ctx ptr
+    let word := Counter.word addr
+    let expected ← SignalRegion.typedOperand ctx.signalRegion addr (← ctx.evalWordValue expected)
+    let replacement ← SignalRegion.typedOperand ctx.signalRegion addr (← ctx.evalWordValue replacement)
     let (readMode, writeMode) := match mode with
       | .atomic scope order =>
         (.atomic scope (if order.acquires then .acquire else .relaxed),

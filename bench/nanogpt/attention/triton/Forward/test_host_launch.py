@@ -80,17 +80,16 @@ def _parse_host_launch():
     forward_fn = funcs["forward"]
     param_names = [a.arg for a in kernel_fn.args.args]
 
-    # Collect local variable assignments inside forward() up to the launch call.
+    # Collect guards and local variable assignments inside forward() up to the launch call.
     shape_vars = None
     locals_ast: dict[str, ast.AST] = {}
     launch_call = None
-    has_nonempty_4d_guard = False
+    pre_launch_guards: list[ast.If] = []
 
     for stmt in forward_fn.body:
         if isinstance(stmt, ast.If):
-            src = ast.unparse(stmt.test)
-            if "q.ndim != 4" in src and "min(q.shape) <= 0" in src:
-                has_nonempty_4d_guard = True
+            if launch_call is None:
+                pre_launch_guards.append(stmt)
         elif isinstance(stmt, ast.Assign):
             if (
                 len(stmt.targets) == 1
@@ -153,9 +152,42 @@ def _parse_host_launch():
         "locals_ast": locals_ast,
         "grid_ast": grid_ast,
         "bindings": dict(zip(param_names, expanded_args)),
-        "has_nonempty_4d_guard": has_nonempty_4d_guard,
+        "pre_launch_guards": pre_launch_guards,
         "kernel_fn": kernel_fn,
     }
+
+
+def _flatten_or(node: ast.AST) -> list[ast.AST]:
+    """Flatten top-level `or` chains; rejects non-Or boolean connectives at the top level."""
+    if isinstance(node, ast.BoolOp):
+        if not isinstance(node.op, ast.Or):
+            raise AssertionError(
+                f"expected boolean 'or' connective in guard, got {type(node.op).__name__}"
+            )
+        out: list[ast.AST] = []
+        for value in node.values:
+            out.extend(_flatten_or(value))
+        return out
+    return [node]
+
+
+def _is_raise_value_error(stmt: ast.If) -> bool:
+    if stmt.orelse or len(stmt.body) != 1 or not isinstance(stmt.body[0], ast.Raise):
+        return False
+    exc = stmt.body[0].exc
+    return (
+        isinstance(exc, ast.Call)
+        and isinstance(exc.func, ast.Name)
+        and exc.func.id == "ValueError"
+    )
+
+
+def _dump(expr: ast.AST) -> str:
+    return ast.dump(expr, include_attributes=False)
+
+
+def _dump_expr(src: str) -> str:
+    return _dump(ast.parse(src, mode="eval").body)
 
 
 def _resolve_ast(node: ast.AST, locals_ast: dict[str, ast.AST]) -> ast.AST:
@@ -279,11 +311,71 @@ class CausalSDPAHostLaunchTest(unittest.TestCase):
             self.assertGreaterEqual(bd_val, 16)
             self.assertEqual(bd_val & (bd_val - 1), 0, f"Bd={bd_val} is not a power of 2")
 
-    def test_blocks_and_bk_satisfy_tiles_hypothesis(self):
-        self.assertTrue(
-            self.parsed["has_nonempty_4d_guard"],
-            "forward() must reject empty dimensions to discharge hT : 0 < T",
+    def test_input_guards_full_boolean_structure(self):
+        guards = self.parsed["pre_launch_guards"]
+        self.assertGreaterEqual(
+            len(guards),
+            2,
+            "forward() must keep both the shape and dtype/device guards before launch",
         )
+        for guard in guards[:2]:
+            self.assertTrue(
+                _is_raise_value_error(guard),
+                f"pre-launch guard must unconditionally raise ValueError: {ast.unparse(guard)}",
+            )
+
+        # 1. Shape guard: full disjunction of all four required checks.
+        shape_guard = guards[0]
+        self.assertIsInstance(
+            shape_guard.test,
+            ast.BoolOp,
+            "shape guard must be a boolean disjunction",
+        )
+        self.assertIsInstance(
+            shape_guard.test.op,
+            ast.Or,
+            "shape guard must combine checks with 'or', not 'and'",
+        )
+        disjuncts = [_dump(d) for d in _flatten_or(shape_guard.test)]
+        expected_shape_disjuncts = [
+            _dump_expr("q.ndim != 4"),
+            _dump_expr("q.shape != k.shape"),
+            _dump_expr("q.shape != v.shape"),
+            _dump_expr("min(q.shape) <= 0"),
+        ]
+        self.assertEqual(
+            disjuncts,
+            expected_shape_disjuncts,
+            "shape guard disjuncts must match the pinned source: "
+            "q.ndim != 4 or q.shape != k.shape or q.shape != v.shape or min(q.shape) <= 0",
+        )
+
+        # 2. Dtype/device guard: any(t.dtype != torch.float32 or t.device != q.device for t in (q, k, v)).
+        dtype_guard = guards[1]
+        self.assertIsInstance(dtype_guard.test, ast.Call)
+        self.assertIsInstance(dtype_guard.test.func, ast.Name)
+        self.assertEqual(dtype_guard.test.func.id, "any")
+        self.assertEqual(len(dtype_guard.test.args), 1)
+        gen = dtype_guard.test.args[0]
+        self.assertIsInstance(gen, ast.GeneratorExp)
+        self.assertEqual(len(gen.generators), 1)
+        comp = gen.generators[0]
+        self.assertEqual(comp.ifs, [])
+        self.assertIsInstance(comp.target, ast.Name)
+        var = comp.target.id
+        self.assertEqual(_dump(comp.iter), _dump_expr("(q, k, v)"))
+        self.assertIsInstance(gen.elt, ast.BoolOp)
+        self.assertIsInstance(gen.elt.op, ast.Or)
+        dtype_disjuncts = [_dump(d) for d in _flatten_or(gen.elt)]
+        self.assertEqual(
+            dtype_disjuncts,
+            [
+                _dump_expr(f"{var}.dtype != torch.float32"),
+                _dump_expr(f"{var}.device != q.device"),
+            ],
+        )
+
+    def test_blocks_and_bk_satisfy_tiles_hypothesis(self):
         _, _, tokens_var, width_var = self.parsed["shape_vars"]
         locals_ast = self.parsed["locals_ast"]
         bk_ast = self.parsed["bindings"]["Bk"]

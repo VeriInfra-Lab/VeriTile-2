@@ -10,6 +10,7 @@ eight-byte word, and both contiguous allocations are symmetric. -/
 def sourceArgs (n r p width : Nat) : LaunchArgs where
   agent := .cta ⟨r, [p]⟩
   numRanks := n
+  signalRegion := fun p => if p.region == "ready" then some (.nvshmem Bool.true) else none
   symmetric s := s == "payload" || s == "ready"
   wholeCta := Bool.true
   collectiveReady := fun _ => Bool.true

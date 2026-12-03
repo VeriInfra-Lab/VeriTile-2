@@ -27,7 +27,7 @@ def counterLaunch (w : CellWrites) : Launch Bool where
   program a :=
     let r := (roleOf a).getD .reader
     ⟨fun finish => ⟨a,executeSegment w r finish,fun _ => reads r finish, fun _ => writes r finish⟩,
-     fun finish _ => if finish then .finish else .emitGroup (emission r) [] (fun _ => true)⟩
+     fun finish _ => if finish || (roleOf a).isNone then .finish else .emitGroup (emission r) [] (fun _ => true)⟩
   start a := (roleOf a).map fun _ => false
   cells := w
   abstractInitial := fun _ => 0
