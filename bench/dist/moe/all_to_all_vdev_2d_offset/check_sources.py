@@ -1,0 +1,172 @@
+"""Offline D2 source/body/ABI audit; never imports or runs the pinned program."""
+import ast
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[3]))
+from scripts.bench.jit_correspondence import check
+
+PIN = '9dd3118ad52069791b1ba7915660fc1cc378fa21f787ab70f6ed10affe0a02d8'
+PREFIX = 'single_block_prefix_sum_kernel_scan_scan'
+EXCHANGE = 'exchange_split_offset_2d_intra_node'
+V1 = 'all_to_all_v_2d_kernel'
+V2 = 'all_to_all_v_2d_kernel_v2'
+
+
+def profile(pointers, scalars, constexpr, payload=False):
+    result = dict(pointers=[list(pair) for pair in pointers],
+                  scalars=[list(pair) for pair in scalars], constexpr=constexpr.split())
+    if payload:
+        result.update(dtype_parameters=['payloadType'],
+                      dtype_parameter_types={'payloadType': 'SourceDType'})
+    return result
+
+
+# Independently reviewed against D2:44–53, 146–156, 203–220, 297–309 and
+# the host allocations/calls (545–565, 593–614, 678–695). Both data pointers
+# share the caller's token dtype. Profiler storage is uint64 (profiler/context.py:28,50–53).
+ABIS = {
+    PREFIX: ('prefixSignature', profile(
+        [('split_ptr', 'i32'), ('partial_sum_ptr', 'i32'), ('res_ptr', 'i32')],
+        [('M', 'integer'), ('N', 'integer')], 'num_warps exclusive MAJOR_ALIGN'),
+        'split_ptr partial_sum_ptr res_ptr M N num_warps exclusive MAJOR_ALIGN',
+        {'exclusive': True, 'MAJOR_ALIGN': 1}, 'triton.jit', []),
+    EXCHANGE: ('exchangeSignature', profile(
+        [('in_splits_offsets', 'i32'), ('out_splits_offsets', 'i32'), ('partial_sum_ptr', 'i32'),
+         ('symm_signal_ptr', 'i64')], [], 'num_expert_per_rank rank_in_row has_input_off extra_barrier num_warps'),
+        'in_splits_offsets out_splits_offsets partial_sum_ptr symm_signal_ptr num_expert_per_rank rank_in_row has_input_off extra_barrier num_warps',
+        {'rank_in_row': True, 'has_input_off': False, 'extra_barrier': False, 'num_warps': 32}, 'triton_dist.jit', []),
+    V1: ('v1Signature', profile(
+        [('profiler_buf', 'u64'), ('in_splits_offsets', 'i32'), ('out_splits_offsets', 'i32'),
+         ('local_split_offset', 'i32'), ('partial_sum_ptr', 'i32'), ('signal_pad_ptr', 'i64'),
+         ('recv_data', 'payloadType'), ('send_data', 'payloadType')], [],
+        'token_stride num_expert_per_rank rank_in_row has_input_off MAJOR_ALIGN launch_cooperative_grid num_warps profiling', True),
+        'profiler_buf in_splits_offsets out_splits_offsets local_split_offset partial_sum_ptr signal_pad_ptr recv_data send_data token_stride num_expert_per_rank rank_in_row has_input_off MAJOR_ALIGN launch_cooperative_grid num_warps profiling',
+        {'has_input_off': False, 'MAJOR_ALIGN': 1, 'launch_cooperative_grid': False, 'num_warps': 32, 'profiling': False},
+        'triton_dist.jit', None),
+    V2: ('v2Signature', profile(
+        [('profiler_buf', 'u64'), ('input', 'payloadType'), ('output', 'payloadType'), ('input_splits', 'i32'),
+         ('output_splits', 'i32'), ('send_recv_num_tokens', 'i32'), ('symm_splits_workspace', 'i32'),
+         ('symm_data_workspace', 'payloadType'), ('partial_sum_ptr', 'i32'), ('signal_pad_ptr', 'i64')],
+        [('stage', 'integer')], 'total_stages rank_in_row token_len num_expert_per_rank profiling copy_to_symm_buffer launch_cooperative_grid num_warps COPY_BLOCK_SIZE', True),
+        'profiler_buf input output input_splits output_splits send_recv_num_tokens symm_splits_workspace symm_data_workspace partial_sum_ptr signal_pad_ptr stage total_stages rank_in_row token_len num_expert_per_rank profiling copy_to_symm_buffer launch_cooperative_grid num_warps COPY_BLOCK_SIZE',
+        {'profiling': False, 'copy_to_symm_buffer': True, 'launch_cooperative_grid': False, 'num_warps': 32, 'COPY_BLOCK_SIZE': 1},
+        'triton_dist.jit', ['stage']),
+}
+
+
+def tree(node):
+    return ast.dump(node, include_attributes=False)
+
+
+def expression(text):
+    return ast.parse(text, mode='eval').body
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def verify_launches(functions):
+    # Expected *ordered* positional/keyword launch operands, including the cooperative
+    # options splat. The split between positionals and keywords matters to the Python ABI.
+    calls = {
+        'all_to_all_v_offset_op': '''all_to_all_v_2d_kernel[grid](
+          in_splits_offsets=in_splits_offsets, out_splits_offsets=out_splits_offsets,
+          partial_sum_ptr=ctx.partial_sum_buf, num_expert_per_rank=ctx.ne,
+          rank_in_row=rank_in_row, has_input_off=has_input_offset,
+          profiler_buf=ctx.profile_buf, profiling=profiling, local_split_offset=ctx.local_offset_buf,
+          signal_pad_ptr=ctx.signal_buf, recv_data=recv_data, send_data=send_data,
+          token_stride=ctx.token_len_elem, MAJOR_ALIGN=major_align,
+          **launch_cooperative_grid_options(), num_warps=32)''',
+        'all_to_all_v_offset_op_v2': '''all_to_all_v_2d_kernel_v2[grid](
+          ctx.profile_buf, input, output, in_splits, out_splits, ctx.num_send_recv_tokens,
+          ctx.split_meta_buf, ctx.data_meta_buf, stage=current_stage, total_stages=ctx.total_stages,
+          partial_sum_ptr=ctx.partial_sum_buf, signal_pad_ptr=ctx.signal_buf,
+          num_expert_per_rank=ctx.ne, rank_in_row=rank_in_row, profiling=profiling,
+          token_len=ctx.token_len_elem, copy_to_symm_buffer=copy_to_symm_buffer,
+          **launch_cooperative_grid_options(), num_warps=32, COPY_BLOCK_SIZE=copy_block_size)''',
+    }
+    extra = {
+        'all_to_all_v_offset_op': [],
+        'all_to_all_v_offset_op_v2': ['copy_block_size = (1024 * 32) // input.element_size()',
+                                      'copy_block_size = 1 << (copy_block_size.bit_length() - 1)',
+                                      'current_stage = ctx.get_stage()'],
+    }
+    for name, launch in calls.items():
+        host = functions[name]
+        expected = expression(launch)
+        actual = [node for node in ast.walk(host) if isinstance(node, ast.Call)
+                  and tree(node.func) == tree(expected.func)]
+        require(len(actual) == 1 and tree(actual[0]) == tree(expected), f'{name}: launch ABI differs')
+        body = [tree(stmt) for stmt in host.body]
+        for statement in ['grid = (ctx.ne, ) if grid_size is None else (grid_size, )'] + extra[name]:
+            require(body.count(tree(ast.parse(statement).body[0])) == 1, f'{name}: host launch binding differs')
+    # Preserve both public V1 entry specializations (including the supplied-offset route).
+    for name, rank_in_row, has_input_offset, align in [
+        ('all_to_all_vdev_2d', True, False, 'major_align'),
+        ('all_to_all_vdev_2d_offset', False, True, '1'),
+    ]:
+        calls = [n for n in ast.walk(functions[name]) if isinstance(n, ast.Call)
+                 and ast.unparse(n.func) == 'all_to_all_v_offset_op']
+        require(len(calls) == 1, f'{name}: expected one shared host call')
+        kwargs = {kw.arg: ast.unparse(kw.value) for kw in calls[0].keywords}
+        require(kwargs['rank_in_row'] == str(rank_in_row) and kwargs['has_input_offset'] == str(has_input_offset)
+                and kwargs['major_align'] == align, f'{name}: host specialization differs')
+
+
+def verify(source, quotation, *, pinned=True):
+    if pinned:
+        require(sha256(source.encode()).hexdigest() == PIN, 'D2 pinned source bytes differ')
+    functions = {fn.name: fn for fn in ast.parse(source).body if isinstance(fn, ast.FunctionDef)}
+    decorated = [fn.name for fn in functions.values()
+                 if any(ast.unparse(dec.func if isinstance(dec, ast.Call) else dec) in
+                        {'triton.jit', 'triton_dist.jit'} for dec in fn.decorator_list)]
+    require(decorated == list(ABIS), 'D2 must contain all four decorated functions in source order')
+    for name, (signature, abi, order, defaults, decorator, no_specialize) in ABIS.items():
+        function = functions[name]
+        parameters = [arg.arg for arg in function.args.args]
+        require(parameters == order.split(), f'{name}: Python argument order differs')
+        require(dict(zip(parameters[len(parameters)-len(function.args.defaults):],
+                         map(ast.literal_eval, function.args.defaults))) == defaults,
+                f'{name}: Python defaults differ')
+        expected = decorator if no_specialize is None else f'{decorator}(do_not_specialize={no_specialize!r})'
+        require([tree(dec) for dec in function.decorator_list] == [tree(expression(expected))],
+                f'{name}: JIT decorator differs')
+        result = check(source, quotation, name, name, signature, abi)
+        require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', f'{name}: {result}')
+    verify_launches(functions)
+
+
+def rejection_controls(source, quotation):
+    # Mutate the full-body quotation, ABI type, and original host launch separately.
+    # The last control bypasses the pin deliberately to exercise the AST launch check.
+    for py, lean in [
+        (source, quotation.replace('peer = (rank + peer_off) % world_size', 'peer = rank', 1)),
+        (source, quotation.replace('("signal_pad_ptr", .i64)', '("signal_pad_ptr", .i32)', 1)),
+        (source.replace('stage=current_stage,', 'stage=0,', 1), quotation),
+        (source.replace('num_warps=32,\n        COPY_BLOCK_SIZE', 'num_warps=16,\n        COPY_BLOCK_SIZE', 1), quotation),
+    ]:
+        require(py != source or lean != quotation, 'mutation no longer applies')
+        try:
+            verify(py, lean, pinned=False)
+        except ValueError:
+            continue
+        raise AssertionError('source/ABI mutation unexpectedly accepted')
+
+
+def main():
+    source = (HERE / 'all_to_all_vdev_2d_offset.py').read_bytes().decode('utf-8')
+    # The fixture is intentionally not a compiled module while #840 remains open.
+    quotation = (HERE / 'SourceCases.lean.in').read_text()
+    verify(source, quotation)
+    rejection_controls(source, quotation)
+    print('D2: pinned bytes, 4/4 complete pasted bodies and type profiles, exact launch ABIs, 4 rejection controls.')
+    print('Static correspondence only: typed elaboration/registration remains blocked by #840.')
+
+
+if __name__ == '__main__':
+    main()
