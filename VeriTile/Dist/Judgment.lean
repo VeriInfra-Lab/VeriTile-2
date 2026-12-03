@@ -73,37 +73,28 @@ def CellObservation.read (port : CellObservation V) (mem : DistState) (original 
   | none => some original
   | some (p, decode) => decode (mem.cell p)
 
-/-- The source layout fixes the mapping of each upstream state coordinate. -/
+/-- The source layout maps immutable inputs, scalar memory and word memory.
+Register files and returned CAS values belong to the upstream execution. -/
 structure MemoryObservation (V : Type) where
   input : Nat → Int → CellObservation V := fun _ _ => none
   mem : Nat → Int → CellObservation V := fun _ _ => none
   words : Nat → Int → CellObservation (BitVec 32) := fun _ _ => none
-  registers : Nat → Nat → CellObservation V := fun _ _ => none
-  returned : Nat → Nat → CellObservation (BitVec 32) := fun _ _ => none
 
-/-- Every coordinate of the observed state is determined by the recorded
-physical memory and the initial exterior. -/
+/-- A physical state and the initial exterior determine the three observable memory
+projections. `Program.Runs` accounts for the internal register and CAS return values. -/
 def MemoryObservation.Observes (v : MemoryObservation V) (initial : State V)
     (s : DistState) (out : State V) : Prop :=
   (∀ i j, (v.input i j).read s (initial.input i j) = some (out.input i j)) ∧
   (∀ i j, (v.mem i j).read s (initial.mem i j) = some (out.mem i j)) ∧
-  (∀ i j, (v.words i j).read s (initial.words i j) = some (out.words i j)) ∧
-  (∀ i j, (v.registers i j).read s (initial.registers i j) = some (out.registers i j)) ∧
-  (∀ i j, (v.returned i j).read s (initial.returned i j) = some (out.returned i j))
+  (∀ i j, (v.words i j).read s (initial.words i j) = some (out.words i j))
 
 theorem MemoryObservation.unique {v : MemoryObservation V} {i a b : State V} {s : DistState}
-    (ha : v.Observes i s a) (hb : v.Observes i s b) : a = b := by
+    (ha : v.Observes i s a) (hb : v.Observes i s b) :
+    a.input = b.input ∧ a.mem = b.mem ∧ a.words = b.words := by
   have eqv {α β γ : Type} {f g : α → β → γ} {read : α → β → Option γ}
       (h : ∀ i j, read i j = some (f i j)) (k : ∀ i j, read i j = some (g i j)) : f = g :=
     funext fun i => funext fun j => Option.some.inj ((h i j).symm.trans (k i j))
-  obtain ⟨a1,a2,a3,a4,a5⟩ := ha
-  obtain ⟨b1,b2,b3,b4,b5⟩ := hb
-  have h1 : a.input = b.input := eqv a1 b1
-  have h2 : a.mem = b.mem := eqv a2 b2
-  have h3 : a.words = b.words := eqv a3 b3
-  have h4 : a.registers = b.registers := eqv a4 b4
-  have h5 : a.returned = b.returned := eqv a5 b5
-  cases a; cases b; congr
+  exact ⟨eqv ha.1 hb.1, eqv ha.2.1 hb.2.1, eqv ha.2.2 hb.2.2⟩
 
 /-- Fixed source decoding of individual occurrences. A failed decode rejects the
 whole history. In particular the empty history always translates to the empty tape. -/
