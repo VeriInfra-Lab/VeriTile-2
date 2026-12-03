@@ -55,8 +55,10 @@ check_frozen_base.py rejects a deleted or changed row unless the coordinator's
 sign-off names it in VERITILE_FROZEN_OVERRIDE.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -237,23 +239,32 @@ def read(path, header, text=None):
     return lines, rows
 
 
-def elaborate(rows):
-    """Hash each listed statement and every project constant under it."""
+def elaborate(rows, jobs=1):
+    """Hash each listed statement and every project constant under it, in up to `jobs` Lean processes."""
     modules = sorted({row[1] for row in rows})
     if subprocess.run(['lake', 'build', *modules], cwd=ROOT).returncode:
         raise ValueError('modules holding frozen statements do not build')
     before = snapshot(ROOT / '.lake/build/lib/lean')
-    program = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
-    program += '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
-    program += '#frozenOutputHashes\n'
+    header = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
+    # A statement's closure takes up to a minute to fingerprint, the imports seconds: in parallel,
+    # each statement gets its own program (#969). The merged result does not depend on the split.
+    shards = [rows] if jobs == 1 else [[row] for row in rows]
+    programs = [header + '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in shard) + ']\n'
+                for shard in shards]
+    programs[0] += '#frozenOutputHashes\n'
     with tempfile.TemporaryDirectory(prefix='veritile-frozen-') as temp:
-        path = Path(temp) / 'Frozen.lean'
-        path.write_text(program)
-        checked = subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
-    if checked.returncode:
-        raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
+        def run(index):
+            path = Path(temp) / str(index) / 'Frozen.lean'
+            path.parent.mkdir()
+            path.write_text(programs[index])
+            return subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
+        with ThreadPoolExecutor(jobs) as pool:
+            outputs = list(pool.map(run, range(len(programs))))
     statements, definitions, users, hashes = {}, {}, {}, {}
-    for line in checked.stdout.splitlines():
+    for checked in outputs:
+        if checked.returncode:
+            raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
+    for line in (line for checked in outputs for line in checked.stdout.splitlines()):
         tag, name, text = line.split('\t', 2)
         if tag == 'S':
             owner, serialized = text.split('\t', 1)
@@ -310,6 +321,8 @@ def main():
     parser.add_argument('--fill', action='store_true', help="record what is marked '-' or not recorded yet")
     parser.add_argument('--accept-definitions', action='store_true',
                         help='rewrite the definitions table to the current state')
+    parser.add_argument('--jobs', type=int, default=os.cpu_count(),
+                        help='Lean processes to run at once (default: one per CPU); 1 runs the single serial program')
     args = parser.parse_args()
     lines, rows = read(args.tsv, STATEMENT_HEADER)
     definition_lines, definition_rows = read(args.definitions, DEFINITION_HEADER)
@@ -319,7 +332,9 @@ def main():
             raise ValueError(f'{args.definitions.name} has rows but no statement is signed')
         print('[ok] no frozen statement is recorded yet')
         return
-    statements, definitions, users = elaborate(list(rows.values()))
+    if args.jobs < 1:
+        raise ValueError('--jobs must be at least 1')
+    statements, definitions, users = elaborate(list(rows.values()), args.jobs)
     errors = []
     for index, (name, module, digest, signed) in rows.items():
         if name not in statements:

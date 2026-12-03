@@ -1,7 +1,9 @@
-"""The frozen check against a concurrent `lake build` that deletes .olean files (#1003).
+"""The frozen check against a concurrent `lake build` that deletes .olean files (#1003),
+and split across Lean processes (#969).
 
-Lake and Lean are replaced by canned output, so the test exercises the
-snapshot taken before the fingerprint program reads the .olean files.
+Lake and Lean are replaced by canned output, so the tests exercise the
+snapshot taken before the fingerprint program reads the .olean files and the
+merge of the programs' output.
 """
 import contextlib
 import hashlib
@@ -27,7 +29,8 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-class ConcurrentDeletion(unittest.TestCase):
+class Tree(unittest.TestCase):
+    """A build tree with one statement module and one module outside every closure."""
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -47,6 +50,8 @@ class ConcurrentDeletion(unittest.TestCase):
     def olean(self, module):
         return self.lib.joinpath(*module.split('.')).with_suffix('.olean')
 
+
+class ConcurrentDeletion(Tree):
     def lake(self, command, **kwargs):
         if command[:2] == ['lake', 'env']:
             # The fingerprint program hashes only the modules the statement modules import.
@@ -84,6 +89,56 @@ class ConcurrentDeletion(unittest.TestCase):
         # The command line turns OSError, like ValueError, into [FAIL] and exit code 1.
         with self.assertRaises(OSError):
             self.check(CLOSURE)
+
+
+class Shards(Tree):
+    """Statement b's fingerprint and a definition under a, b and c differ from their records."""
+    NAMES = ['VeriTile.Probe.a', 'VeriTile.Probe.b', 'VeriTile.Probe.c']
+
+    def setUp(self):
+        super().setUp()
+        self.programs = []
+        self.tsv.write_text('statement\tmodule\tsha256\tsigned\n' + ''.join(
+            f'{name}\t{CLOSURE}\t{sha("old" if name.endswith("b") else name)}\ttest\n' for name in self.NAMES))
+        self.definitions.write_text(f'definition\tsha256\n{DEFINITION}\t{sha("old")}\n'
+                                    f'VeriTile.Probe.only_c\t{sha("def : c")}\n')
+
+    def lake(self, command, **kwargs):
+        if command[:2] != ['lake', 'env']:
+            return subprocess.CompletedProcess(command, 0, '', '')
+        program = Path(command[-1]).read_text()
+        self.programs.append(program)
+        signed = next(line for line in program.splitlines() if line.startswith('#frozenStatements ['))
+        out = ''
+        for name in self.NAMES:
+            if f'"{name}"' in signed:
+                out += f'S\t{name}\t{CLOSURE}\t{name}\nM\t{name}\t{DEFINITION}\nD\t{DEFINITION}\tdef : body\n'
+                if name.endswith('c'):
+                    out += f'M\t{name}\tVeriTile.Probe.only_c\nD\tVeriTile.Probe.only_c\tdef : c\n'
+        if program.endswith('#frozenOutputHashes\n'):
+            out += f'H\t{CLOSURE}\t{self.olean(CLOSURE)}\t1\n'
+        return subprocess.CompletedProcess(command, 0, out, '')
+
+    def report(self, jobs):
+        self.programs.clear()
+        argv = ['x', '--tsv', str(self.tsv), '--definitions', str(self.definitions), '--jobs', str(jobs)]
+        with mock.patch.object(frozen, 'ROOT', self.root), \
+                mock.patch.object(frozen.subprocess, 'run', side_effect=self.lake), \
+                mock.patch.object(sys, 'argv', argv), self.assertRaises(ValueError) as failure:
+            frozen.main()
+        return str(failure.exception)
+
+    def test_report_does_not_depend_on_the_split(self):
+        serial = self.report(1)
+        self.assertEqual(len(self.programs), 1)
+        self.assertIn(f'{DEFINITION}: definition changed since it was recorded; affects {", ".join(self.NAMES)}',
+                      serial)
+        self.assertIn('VeriTile.Probe.b: statement changed since sign-off', serial)
+        for jobs in (2, 3, 8):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.report(jobs), serial)
+                self.assertEqual(len(self.programs), 3)
+                self.assertEqual(sum(p.endswith('#frozenOutputHashes\n') for p in self.programs), 1)
 
 
 if __name__ == '__main__':
