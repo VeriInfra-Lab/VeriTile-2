@@ -156,13 +156,29 @@ def check_launches(module):
         bound(launches[name][0], function(module, name), [])
 
 
-def check_diagnostics(fixture):
-    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=fixture, text=True,
+def check_diagnostics(source, expected, label):
+    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=source, text=True,
                            capture_output=True, cwd=ROOT, check=False)
     errors = [line.split('error: ', 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
               if 'error: ' in line]
-    if probe.returncode != 1 or errors != DIAGNOSTICS:
-        raise ValueError(f'unexpected full-source results: {probe.returncode}, {errors}')
+    if probe.returncode != int(bool(expected)) or errors != expected:
+        raise ValueError(f'{label}: unexpected frontend results: {probe.returncode}, {errors}')
+
+
+def check_block_put_handoffs(kernels):
+    """Elaborate both admitted K6 bodies, then break each default-path rendezvous."""
+    check_diagnostics(kernels, [], 'two original folded launches')
+    put = 'libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)'
+    fence = 'libshmem_device.fence()'
+    tail = put + '\n    ' + fence
+    if kernels.count(tail) != 2:
+        raise ValueError('expected one block-put/fence handoff in each default K6 launch')
+    refusal = 'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access'
+    for label, change in (
+        ('standalone fence', fence),
+        ('intervening CTA read', tail + '\n    value = tl.load(data_src_ptr)'),
+    ):
+        check_diagnostics(kernels.replace(tail, change), [refusal, refusal], label)
 
 
 def rejects(label, thunk):
@@ -190,9 +206,10 @@ def main():
     abi = copy.deepcopy(ABI)
     abi[A2A][1]['pointers'][7][1] = 'i32'
     rejects('signal dtype', lambda: check_bodies(original, module, fixture, kernels, abi=abi))
-    check_diagnostics(fixture)
+    check_diagnostics(fixture, DIAGNOSTICS, 'complete-source fixtures')
+    check_block_put_handoffs(kernels)
     print('T04 passed: 4 complete body/ABI checks, 2 folded K6 launches against the pinned body and the compiled '
-          'segments, K5, 5 host launches, 3 rejection controls and 6 exact frontend diagnostics.')
+          'segments, K5, 5 host launches, 3 correspondence controls, 6 exact full-source diagnostics, and both elected handoffs with 4 refusals.')
 
 
 if __name__ == '__main__':

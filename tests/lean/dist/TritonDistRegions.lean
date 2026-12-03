@@ -567,6 +567,24 @@ example : ((emissions (k4Args 0) 3 (releaseAfterScalar "flag")).map
       .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
       .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩] := by rfl'
 
+/-- The T04 default handoff keeps the CTA's nonblocking data put and fence,
+then emits the elected thread's release once at the peer's signal. -/
+theorem blockPutFenceElectedRelease :
+    let dst : RegionName := "dst"
+    let src : RegionName := "src"
+    let flag : RegionName := "flag"
+    let body : Body := triton {
+      lane = tid(0)
+      libshmem_device.putmem_nbi_block(dst, src, 1, 1)
+      libshmem_device.fence()
+      if lane == 0 { libshmem_device.signal_op(flag, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1) }
+    }
+    emissions (k4Args 0) 4 body = some [
+      ⟨.cta cta, .initiate ⟨[⟨.global 0, "src", 0⟩], [⟨.global 1, "dst", 0⟩], Bool.true,
+        some ⟨.delivered (.cta cta), .add, 1, .shmem .release⟩⟩, .noValue⟩,
+      ⟨.cta cta, .fence (.shmem .release), .noValue⟩,
+      ⟨.thread cta 0 0, .bump ⟨.word ⟨.global 1, "flag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩] := by rfl'
+
 /-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
 #guard_msgs in
 example (p : RegionName) : Body := triton {
@@ -644,6 +662,7 @@ example (p : RegionName) : Body := triton {
 #axiomsClean tidCtaUnprojected
 #axiomsClean k15TwoRegions
 #axiomsClean k15LaunchRoster
+#axiomsClean blockPutFenceElectedRelease
 #axiomsClean k4IntraNode
 #axiomsClean k4WithoutPrivateWords
 #axiomsClean k15LaunchSound

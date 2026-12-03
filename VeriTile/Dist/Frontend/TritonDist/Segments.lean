@@ -1091,14 +1091,35 @@ private def arms (raw : Syntax) : Array (Array Syntax) := Id.run do
       result := result.push args[i]!.getArgs
   return result
 
+/-- NVIDIA NVSHMEM 3.6.5 synchronizes the whole block on return from this
+specific put (T04 REPORT). Its immediately following per-thread fence preserves
+the issuer rendezvous. The transfer and the fence both remain in the program. -/
+private def blockPutExit (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.putmem_nbi_block(
+      $_:shmemPtr, $_:shmemPtr, $_:tritonExpr, $_:tritonExpr)) => Bool.true
+  | _ => Bool.false
+
+private def shmemFence (raw : Syntax) : Bool :=
+  raw.isOfKind ``pendingShmemStmt &&
+    (match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+    | `(shmemCallStmt| libshmem_device.fence()) => Bool.true
+    | _ => Bool.false)
+
 /-- A direct barrier clears the obligation on its own path. At a join every
 possible arm contributes, including the empty else arm of a one-armed if.
 A caller can treat a recognized thread branch as one operation. -/
 private partial def barrierWalk (opens rejects atomic : Syntax → Bool)
-    (message : String) (stmts : Array Syntax) (initial := Bool.false) : Except String Bool := do
+    (message : String) (stmts : Array Syntax) (releaseWalk := Bool.false)
+    (initial := Bool.false) : Except String Bool := do
   let mut pending := initial
+  let mut previousBlockPut := Bool.false
   for raw in stmts do
-    if isCtaBarrier raw then
+    let blockPut := releaseWalk && blockPutExit raw
+    let followsBlockPut := previousBlockPut && shmemFence raw
+    previousBlockPut := blockPut
+    if isCtaBarrier raw || blockPut || followsBlockPut then
       pending := Bool.false
     else
       if pending && rejects raw then throw message
@@ -1107,7 +1128,7 @@ private partial def barrierWalk (opens rejects atomic : Syntax → Bool)
         let alternatives := arms raw
         let mut joined := alternatives.size < 2 && pending
         for body in alternatives do
-          let after ← barrierWalk opens rejects atomic message body pending
+          let after ← barrierWalk opens rejects atomic message body releaseWalk pending
           joined := joined || after
         pending := joined
   return pending
@@ -1152,7 +1173,7 @@ private def checkElectedBarriers (index : Name) (stmts : Array Syntax) : Except 
   let _ ← barrierWalk (contains isThreadWait) (fun raw => !elected raw) elected
     "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement" stmts
   let _ ← barrierWalk (fun raw => !elected raw && ctaWork raw) (contains threadRelease) elected
-    "TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access" stmts
+    "TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access" stmts (releaseWalk := Bool.true)
 
 /-- Issue each `if index == 0` branch of signal calls from the CTA program with
 a thread-0 actor, also under branches whose condition does not read the index
