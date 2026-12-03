@@ -143,7 +143,8 @@ both of its forms, and `T.sync_warp`. Neither name has a row: D8 of section
 6 and A4 and A5 of section 7 state how they are read. The host code of tutorials 01 to 08 does call
 host-side utilities, for example `nvshmem_barrier_all_on_stream` and
 `cudaMemcpyAsync`. These calls are host code, not kernel code, and have no
-row.
+row. Section 5.9 drafts one pending row for the on-stream barrier
+(#721); it is not counted here.
 
 ## 3. Sources
 
@@ -1001,6 +1002,29 @@ The callee docstrings are lower-ranked front-end evidence: [unsafe_barrier_on_th
 | `common_ops.barrier_on_this_grid` | b | undocumented; [no docstring at L138–142](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L138-L142) | TD-KCO | named assumption (A9) | Front-end wrapper; the cooperative/unsafe callees have the quoted docstrings above but no rows in this inventory. In a kernel launched as a cooperative grid the call is a rendezvous of all blocks of the launch that orders their accesses (A9, decision of 2026-11-21). Outside such a launch nothing is assumed, and W4 applies as before: the semantics of the body, with no guarantee added. No callee row is added |
 | `common_ops.next_power_of_2` | none | undocumented; [no docstring at L270–272](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L270-L272) | TD-KCO | weakest (W3) | Compile-time value helper; no memory event and an unspecified result under W3. Its call to base Triton does not supply a documented contract in this inventory |
 
+### 5.9 NVSHMEM host, on stream (draft row, pending)
+
+**Status: pending.** The owner checks the NVSHMEM documentation before this
+row gets a treatment (decision of 2026-12-03, [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)).
+Until then the row is a draft: it is not counted in sections 2 and 8, and no
+signed statement depends on it. The draft lowering is the unsigned
+[`VeriTile/Dist/HostBarrier.lean`](../../VeriTile/Dist/HostBarrier.lean); its
+tests are in [`tests/lean/dist/HostBarrier.lean`](../../tests/lean/dist/HostBarrier.lean).
+
+| Field | Text |
+| --- | --- |
+| Name | `host_barrier_on_stream` |
+| Primitive | `nvshmem.core.barrier(TEAM_WORLD, stream)`, which calls `nvshmemx_barrier_on_stream(team, stream)`. [T06:398](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L398) calls it through `nvshmem_barrier_all_on_stream(stream)` ([utils:304–306](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L304-L306)). |
+| Pattern | b |
+| Semantics | When the barrier returns on PE d, every unsignalled transfer issued by any PE k of the team, whose issuing work is stream-ordered before k's barrier, is complete at its destination. Visibility holds at the destination PE's own objects only (D2, E-NV15). The barrier returns only after every team PE has called it. |
+| Precondition | Stream-ordered means submitted earlier to the barrier's stream, or covered, transitively, by a B3(b) join into that stream before the barrier (`same_rank_stream_join_order`). At T06, the join at 376 puts K12 (366) into the prefix of 398. |
+| Event interface | A proxy CTA per rank, as A12's copy-engine proxy, runs the barrier. For each issuing agent a of each team PE k with c_a > 0 unsignalled transfers in k's covered prefix, it waits on `.delivered a` with `.ge c_a` in mode `.shmem .acquire`. It then runs the M2 rendezvous on `.rendezvous (2·key+1)`. The host key lies outside the invocation's device team keys; `HostBarrier.counter_disjoint` shows that it then meets no device barrier counter. Only existing `.wait` and `.bump` events on existing counters are used. |
+| Non-claims | Signalling puts. Streams that are not joined in. Termination and matched participation. MPG runs. Visibility at a third PE on a mixed fabric. That every unsignalled transfer of a counted agent lies either in the covered prefix or after its PE's barrier: the kernel translation supplies the per-launch issuers and counts. |
+| Basis | E-NV13 (C API): the team barrier "ensures that all previously issued stores and remote memory updates, including AMOs and RMA operations, done by any of the PEs in the active set are complete before returning". The NVSHMEM implementation as read (devel branch; the kernel at tag `v3.6.5-0` has the same steps) has three steps: a quiet of the PE's transfers to every PE over every queue pair (`nvshmemi_transfer_quiet` with `NVSHMEMX_PE_ANY` and `NVSHMEMX_QP_ALL`), a team sync, and `enforce_consistency_at_target`. The implementation corroborates; it is not documentation. The Python on-stream documentation has not been checked. |
+| Basis, NVLink direct load/store path | As read, the barrier kernel runs the quiet only when the job's connectivity is above direct GPU load/store. With direct load/store over NVLink it skips the quiet. A put is then the issuing kernel's own stores, and its completion rests on the kernel boundary: the barrier kernel starts only after the kernels stream-ordered before it have ended (I). E-NV13 states global visibility on systems with only NVLink. Whether that covers device-issued puts of a kernel joined into the stream is part of the owner's check. |
+| Open | The 3.6.5 barrier Notes say that ordering APIs "issued on the CPU and the GPU only order communication operations that were issued from the CPU and the GPU, respectively". If the on-stream barrier counts as CPU-side, it does not cover K12's device-issued puts, and the row falls to option (r) of #721. |
+| Treatment | pending (owner's documentation check) |
+
 ## 6. Inferences and decisions that apply to many rows
 
 **Rules for the weakest reasonable semantics.**
@@ -1761,7 +1785,7 @@ the kernel is listed here.
 By pattern: a 52, b 47, c 60, none 51.
 
 Of the 14 rows under a named assumption, 12 are under A1, one (`dl.notify`)
-is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row.
+is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row. The draft row of section 5.9 is pending and is not counted.
 
 Before the decisions of 2026-11-12 the table had 202 rows: 79 documented, 19
 under a named assumption, 79 weakest and 25 out of scope. Seven rows moved

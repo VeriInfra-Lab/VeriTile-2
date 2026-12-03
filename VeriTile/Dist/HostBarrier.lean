@@ -1,0 +1,115 @@
+import VeriTile.Dist.Assumptions
+import VeriTile.Dist.Frontend.TritonDist.Shmem
+
+/-! UNSIGNED draft of rule (b′), `host_barrier_on_stream` (#721, T06:398).
+Its treatment is PENDING the owner's check of the NVSHMEM documentation
+(`documents/dist/PrimitiveSources.md` §5.9); no signed statement depends on it.
+
+One dynamic call of `nvshmemx_barrier_on_stream(team, stream)` on PE `d` is
+lowered over the existing host history `StreamJoinOrder.HostStep` to a proxy
+CTA of rank `d` (as A12's copy-engine proxy) that emits, in order:
+
+1. for each issuing agent `a` of each team PE `k`, with `c_a > 0` unsignalled
+   transfers in `k`'s stream-ordered prefix, `.wait (.delivered a) .ge c_a (.shmem .acquire)`;
+2. the M2 rendezvous `Shmem.Barrier.events`, on the odd `.rendezvous (2 * key + 1)`.
+
+Only existing `.wait`/`.bump` events on existing counters are emitted. The
+rule covers unsignalled transfers only: `.delivered a` counts no signalling put. -/
+
+namespace VeriTile.Dist.HostBarrier
+open CurrentStreamOrder (Action StreamId)
+open StreamJoinOrder (HostStep Use submissions)
+open Frontend.TritonDist.Shmem (Barrier TeamRound)
+
+/-- Actions stream-ordered before host step `n` on `stream`: its earlier
+submissions and, transitively, the prefix of each stream joined into it
+before `n` (B3(b)). A join's own record and wait share the join's cut. -/
+def coveredAt (history : List HostStep) : StreamId → Nat → List Action
+  | _, 0 => []
+  | stream, n + 1 => coveredAt history stream n ++
+      match history[n]? with
+      | none => []
+      | some step => submissions stream [step] ++
+          match step.join with
+          | some j => if j.waiting = stream then coveredAt history j.source n else []
+          | none => []
+
+/-- The join uses that `coveredAt` draws on, at their own cuts. -/
+def joinsAt (history : List HostStep) : StreamId → Nat → List Use
+  | _, 0 => []
+  | stream, n + 1 => joinsAt history stream n ++
+      match history[n]?.bind (·.join) with
+      | some j => if j.waiting = stream then
+          ⟨j.issuer, j.source, j.waiting, j.site, history, n⟩ :: joinsAt history j.source n else []
+      | none => []
+
+/-- One PE's call of the barrier at host step `callAt` on `stream`. `proxy`
+is the barrier agent: a fresh CTA of `rank`, as A12. -/
+structure Call where
+  rank : Rank
+  stream : StreamId
+  site : String
+  history : List HostStep
+  callAt : Nat
+  proxy : Agent
+
+/-- Supplied by the kernel translation: the issuing agents of one dynamic
+action and how many unsignalled transfers each issues in it. -/
+abbrev Issued := Action → List (Agent × Nat)
+
+def Call.covered (b : Call) : List Action := (coveredAt b.history b.stream b.callAt).dedup
+
+def Call.joins (b : Call) : List Use := joinsAt b.history b.stream b.callAt
+
+/-- `c_a`: the unsignalled transfers of `a` in the covered prefix. -/
+def Call.count (b : Call) (issued : Issued) (a : Agent) : Nat :=
+  ((b.covered.flatMap issued).filter (·.1 = a)).map (·.2) |>.sum
+
+def Call.issuers (b : Call) (issued : Issued) : List Agent :=
+  ((b.covered.flatMap issued).map (·.1)).dedup
+
+/-- The wait for `c_a`, emitted only when `c_a > 0`. -/
+def Call.waits (k : Call) (issued : Issued) : List Event :=
+  (k.issuers issued).filterMap fun a =>
+    if 0 < k.count issued a then some (.wait (.delivered a) .ge (k.count issued a) (.shmem .acquire))
+    else none
+
+/-- The events of PE `d`'s barrier agent. `team` holds the same dynamic
+barrier's call on every team PE; each `c_a` comes from its issuer's own PE. -/
+def Call.plan (d : Call) (team : List Call) (issued : Issued) (round : TeamRound) : List Event :=
+  team.flatMap (·.waits issued) ++ (⟨d.proxy, round, team.length⟩ : Barrier).events
+
+/-- The source facts and the B3(b) premise for each join the coverage uses.
+Not claimed: that every unsignalled transfer of a counted agent lies either in
+the covered prefix or after its PE's barrier (the caller's per-launch roster). -/
+structure Call.Admitted (b : Call) (issued : Issued) : Prop where
+  streamRank : b.stream.rank = b.rank
+  proxyCta : ∃ pid, b.proxy = .cta ⟨b.rank, pid⟩
+  submitted : ∃ a, (b.stream, a) ∈ ((b.history[b.callAt]?).map (·.submitted)).getD []
+  joins : ∀ u ∈ b.joins, Assumption.same_rank_stream_join_order u
+  localIssuers : ∀ x ∈ b.covered, ∀ e ∈ issued x, e.1.rankOf = b.rank
+  proxyFresh : ∀ x ∈ b.covered, ∀ e ∈ issued x, e.1 ≠ b.proxy
+
+/-- The host barrier's rendezvous counter: M2's odd encoding of its key. -/
+def counter (round : TeamRound) : Counter := .rendezvous (2 * round.key + 1)
+
+theorem counter_eq (b : Barrier) : counter b.round = b.counter := rfl
+
+/-- Host-barrier keys are disjoint from every device-barrier key. A device
+NVSHMEM barrier or sync of the invocation (`Shmem.Barrier`, also through
+`Instances`) uses the odd encoding of a device team key; the grid (A9, W4)
+and `barrier_blocks`/`sync_blocks` rendezvous are even. A host key chosen
+outside the device team keys therefore meets none of them. -/
+theorem counter_disjoint {deviceKeys : List Nat} {round : TeamRound}
+    (fresh : round.key ∉ deviceKeys) :
+    (∀ b : Barrier, b.round.key ∈ deviceKeys → counter round ≠ b.counter) ∧
+      ∀ k, counter round ≠ .rendezvous (2 * k) := by
+  constructor
+  · intro b mem eq
+    simp only [counter, Barrier.counter, Counter.rendezvous.injEq] at eq
+    exact fresh (by rw [show round.key = b.round.key by omega]; exact mem)
+  · intro k eq
+    simp only [counter, Counter.rendezvous.injEq] at eq
+    omega
+
+end VeriTile.Dist.HostBarrier

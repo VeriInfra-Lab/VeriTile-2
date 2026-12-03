@@ -222,7 +222,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.Tutorial06Put"
              "lake build tests.lean.dist.Tutorial06Order"
-             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder"
+             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"

@@ -596,6 +596,7 @@ globs = [
   "tests.lean.dist.Tutorial05Stream",
   "tests.lean.dist.CurrentStreamOrder",
   "tests.lean.dist.StreamJoinOrder",
+  "tests.lean.dist.HostBarrier",
   "tests.lean.dist.Tutorial05HostCopy",
   "tests.lean.dist.Tutorial05Whole",
   "tests.lean.dist.Tutorial05WholeValues",
