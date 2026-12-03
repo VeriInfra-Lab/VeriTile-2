@@ -35,7 +35,7 @@ private theorem prepare_inv {initial : DistState} {f : Config (Option (Job n))}
     (inv : Invariant initial width f) (a : Agent) (pc : Option (Job n)) (atPC : f.pc a = some (.ready pc)) :
     Invariant initial width { f with
       history := f.history ++ [.segment a ∅ ∅],
-      pc := Function.update f.pc a (pc.map (fun j => beforePut j width)) } := by
+      pc := Function.update f.pc a (pc.bind (fun j => if j.owner = a then some (beforePut j width) else none)) } := by
   refine ⟨inv.own, ?_, inv.pending, ?_⟩
   · intro b h t k hb
     by_cases eq : b = a
@@ -43,7 +43,10 @@ private theorem prepare_inv {initial : DistState} {f : Config (Option (Job n))}
       simp only [Function.update_self] at hb
       cases pc with
       | none => cases hb
-      | some j => cases hb; exact ⟨j,rfl,rfl,rfl⟩
+      | some j =>
+        by_cases owner : j.owner = a <;> simp [owner] at hb
+        obtain ⟨rfl,rfl,rfl⟩ := hb
+        exact ⟨j,rfl,rfl,rfl⟩
     · exact inv.waiting _ _ _ _ (by simpa [Function.update_of_ne eq] using hb)
   · intro j
     rcases inv.progress j with done | queued | (atStart | atWait)
@@ -53,8 +56,7 @@ private theorem prepare_inv {initial : DistState} {f : Config (Option (Job n))}
       by_cases eq : j.owner = a
       · rw [← eq, atStart] at atPC
         cases atPC
-        right; change Function.update f.pc a (some (beforePut j width)) j.owner = _
-        rw [eq, Function.update_self]
+        right; simp [eq]; rw [eq, Function.update_self]
       · left; simpa [Function.update_of_ne eq] using atStart
     · right; right; right
       by_cases eq : j.owner = a
@@ -175,7 +177,11 @@ private theorem step_inv (w : CellWrites) {initial : DistState} {f g : Config (O
     subst seg
     change some f.mem = some mem at success
     cases success
-    cases pc <;> exact prepare_inv inv a _ atPC
+    cases pc with
+    | none => exact prepare_inv inv a none atPC
+    | some j =>
+      have next := prepare_inv inv a (some j) atPC
+      by_cases owner : j.owner = a <;> simpa [launch, idle, Next.cursor, beforePut, owner] using next
   | @fire a h t k final vs hp _ group =>
     obtain ⟨j,rfl,rfl,rfl⟩ := inv.waiting _ _ _ _ hp
     cases group with
