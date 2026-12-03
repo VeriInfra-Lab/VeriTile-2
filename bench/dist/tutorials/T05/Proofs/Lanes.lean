@@ -11,11 +11,20 @@ set_option maxRecDepth 16000 in
 set_option maxHeartbeats 40000000 in
 /-- For both ranks and all 128 physical lanes, the events of the quoted body
 are precisely the scheduler role's events between its two CUDA stream markers.
-This comparison starts in the source client's initial local state. -/
+The source client declares the pilot’s physical flag region as signed int32
+for this launch (CO:147). This comparison starts in its initial local state. -/
 theorem laneEvents (r : Fin 2) (t : Fin 128) :
-    events (laneArgs r t) (barrierAt "flag" r r 2).start default (if t.val < 2 then 4 else 2) =
+    events (laneArgs r t "flag") (barrierAt "flag" r r 2).start default (if t.val < 2 then 4 else 2) =
       some (projected r t) := by
   fin_cases r <;> fin_cases t <;> rfl'
 
+set_option maxRecDepth 16000 in
+/-- An active lane fails source-event extraction if only another region is
+declared. The same address is accepted by the pilot layout in laneEvents. -/
+theorem wrong_flag_rejected :
+    events (laneArgs 0 1 "flags") (barrierAt "flag" 0 0 2).start default 4 = none := by
+  rfl'
+
+#axiomsClean wrong_flag_rejected
 #axiomsClean laneEvents
 end VeriTile.Bench.T05.BF16.K11

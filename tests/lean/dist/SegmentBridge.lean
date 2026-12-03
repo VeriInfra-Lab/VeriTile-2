@@ -57,6 +57,7 @@ private def cta : Cta := ⟨0, [0]⟩
 private def flag : Addr := ⟨.global 0, ⟨"flag"⟩, 0⟩
 
 private def spinContext : LanguageExtra.Context Nat where
+  signalRegion := fun p => if p = flag then some .int32 else none
   agent := .cta cta
   symmetric := fun _ => Bool.true
   evalValue := fun _ _ => some 0
