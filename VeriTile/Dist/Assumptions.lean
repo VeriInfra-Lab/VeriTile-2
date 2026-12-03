@@ -80,6 +80,12 @@ def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : Prop :=
 def same_rank_stream_join_order (u : StreamJoinOrder.Use) : Prop :=
   u.Admitted ∧ StreamJoinOrder.ordered u
 
+/-- Reading 1 of #897, the uint64 ABI of an NVSHMEM signal operand. -/
+opaque nvshmem_signal_uint64 : Prop
+
+/-- Reading 2 of #897, the range and writer discipline on typed counting flags. -/
+opaque typed_flag_bounded_count : Prop
+
 /-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
 
@@ -197,6 +203,21 @@ def documented_atomic_update_lowering : TrustAssumption where
   affectedKernels := []
   assumptionClass := .translationCorrectness
 
+def nvshmem_signal_uint64 : TrustAssumption :=
+  semantic `nvshmem_signal_uint64 Assumption.nvshmem_signal_uint64
+    ("#897, reading 1: the NVSHMEM signal ABI consumes uint64 bit patterns, including " ++
+     "from int64 backing storage. See the signal_op/signal_wait_until bindings in " ++
+     "libnvshmem_device.py and utils.py:570-572 at Triton-distributed 7908e4ea.")
+    ["Triton-distributed tutorial 07"]
+
+def typed_flag_bounded_count : TrustAssumption :=
+  semantic `typed_flag_bounded_count Assumption.typed_flag_bounded_count
+    ("#897, reading 2: on a registered w-bit signed flag, typed waits and atomics " ++
+     "use counts in [0, 2^(w-1)). Every target and write stays within range and " ++
+     "other tagged writers are excluded. Under these conditions the signed value " ++
+     "and counting value agree. See T01, T05 and allgather_gemm.py:494 at 7908e4ea.")
+    ["Triton-distributed tutorial 01", "K10", "K11"]
+
 def triton_cta_single_barrier_participant : TrustAssumption :=
   semantic `triton_cta_single_barrier_participant Assumption.triton_cta_single_barrier_participant
     ("TritonDistSubset.md M2, reading Q8(a) of #82. When the whole CTA is one agent, " ++
@@ -222,6 +243,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.same_rank_current_stream_order, ``same_rank_current_stream_order),
       (``Assumption.same_rank_stream_join_order, ``same_rank_stream_join_order),
       (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering),
+      (``Assumption.nvshmem_signal_uint64, ``nvshmem_signal_uint64),
+      (``Assumption.typed_flag_bounded_count, ``typed_flag_bounded_count),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.

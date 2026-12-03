@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; producer and consumer excerpts for two inputs and one scalar slot
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.Tutorial01
@@ -96,7 +97,7 @@ private def nestedShape (nodes : List Node) : Bool :=
   | [.code [.assign .nat [] "__triton_dist_control_0_stop" _],
      .loop "i" (.counted "__triton_dist_control_0_stop") [
        .code [.assign .bool [] "__triton_dist_control_0_0_0_condition" _],
-       .branch "__triton_dist_control_0_0_0_condition" [.site ⟨0, .shmem .fence, [], none, none, [], none, Bool.false⟩] _],
+       .branch "__triton_dist_control_0_0_0_condition" [.site ⟨0, .shmem .fence, [], none, none, [], none, Bool.false, []⟩] _],
      .code [.forLoop "j" 1 _]] => Bool.true
   | _ => Bool.false
 
@@ -200,6 +201,7 @@ private def spins (p : RegionName) : Body := triton {
 private def addr : Addr := ⟨.global 0, ⟨"test"⟩, 1⟩
 
 private def spinContext : LanguageExtra.Context Nat where
+  signalRegion := fun p => if p = addr then some .int32 else none
   agent := .cta ⟨0, [0]⟩
   symmetric := fun _ => Bool.true
   evalValue := fun _ _ => some 0
@@ -322,6 +324,9 @@ example : Body := triton {
 
 private def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
   { agent := a, numRanks := 2, symmetric := fun _ => Bool.true
+    signalRegion := fun p => if p.region = "nvflag" then some (.nvshmem Bool.true) else
+      if p.region = "signal" then some .int64 else
+      if p.region = "gpu_flag" || p.region = "flag" then some .int32 else none
     waitReading := reading, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
 -- Keep the two polling sites of `spins`; the CAS emits a group and uses the cursor.
@@ -536,10 +541,10 @@ set_option maxHeartbeats 100000 in
 theorem k6SignalActor :
     let args := launchArgs (.cta k11Cta)
     let lane := Agent.thread k11Cta 0 0
-    (projectFlat args 3 (k6SignalBranch "flag" 1).start default).map (List.filterMap Sum.getRight?) =
+    (projectFlat args 3 (k6SignalBranch "nvflag" 1).start default).map (List.filterMap Sum.getRight?) =
       some [⟨args.agent, .fence (.shmem .release), .noValue⟩,
-        ⟨lane, .bump ⟨.word ⟨.global 1, "flag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
-        ⟨lane, .wait (.word ⟨.global 0, "flag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
+        ⟨lane, .bump ⟨.word ⟨.global 1, "nvflag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
+        ⟨lane, .wait (.word ⟨.global 0, "nvflag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
   rfl'
 
 #print axioms k11TwoThreads
@@ -740,6 +745,50 @@ theorem firstFenceBeforeChangedFlag :
   obtain ⟨before,after,issues,same⟩ := agentProgram_projectFlat_untilUnstable boundary rfl projection
   exact ⟨flat,later,before,after,projection,boundary.steps,issues,same⟩
 #print axioms firstFenceBeforeChangedFlag
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1200000 in
+/-- #884: On the `flagFences` path, `agentProgram_projectFlat_untilUnstable_boundary`
+yields existential witnesses at which `projectFlat` succeeds and `SuffixFrame`
+fails. The statement does not relate those witnesses to this path's stopping cut
+or to `flat`. -/
+theorem firstFenceStopBoundary :
+    ∃ (flat : List (Stmt ⊕ Emission))
+      (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
+      (n : Nat) (flat' : List (Stmt ⊕ Emission)),
+      projectFlat fenceArgs 2 (flagFences "flag").start ((flagState 0).view fenceArgs.agent) =
+        some flat ∧
+      projectFlat fenceArgs (n + 1) pc' (σ'.view fenceArgs.agent) = some flat' ∧
+      pc'.prepare fenceArgs (σ'.view fenceArgs.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame fenceArgs rest ready.evaluated.state (τ'.view fenceArgs.agent) := by
+  let pc := (flagFences "flag").start
+  let σ := flagState 0
+  let τ := flagState 1
+  let seen : List (DistState × (Segment ⊕ Event)) :=
+    [(σ, .inl ((agentProgram fenceArgs).segment pc)), (σ, .inr (.fence (.shmem .release)))]
+  have h : ∃ later, UntilUnstable fenceArgs pc σ seen later := by
+    eapply Exists.intro
+    eapply UntilUnstable.stop (τ := τ) (e := fenceEmission (.shmem .release)) (es := [])
+      (vs := [none]) (ranks := rfl) (arity := rfl)
+    · rfl'
+    · rfl'
+    · rfl'
+    · exact changedViewHasNoFrame
+    · eapply CursorStepsAt.emit (e := fenceEmission .plain) (es := []) (vs := [none]) (arity := rfl)
+      · rfl'
+      · apply AgentProgram.Steps.finish (σ := τ)
+        rfl'
+  obtain ⟨_, boundary⟩ := h
+  have existsFlat : (projectFlat fenceArgs 2 pc (σ.view fenceArgs.agent)).isSome := by rfl'
+  obtain ⟨flat, projection⟩ := Option.isSome_iff_exists.mp existsFlat
+  obtain ⟨pc', σ', τ', ready, group, rest, n, flat', hflat', hprep, hnext, hunstable⟩ :=
+    agentProgram_projectFlat_untilUnstable_boundary boundary rfl projection
+  exact ⟨flat, pc', σ', τ', ready, group, rest, n, flat', projection, hflat', hprep, hnext, hunstable⟩
+#print axioms firstFenceStopBoundary
+#axiomsClean firstFenceStopBoundary
+#axiomsClean UntilUnstable.stop_no_suffixFrame
+#axiomsClean agentProgram_projectFlat_untilUnstable_boundary
 
 #print axioms changedViewChangesTail
 
