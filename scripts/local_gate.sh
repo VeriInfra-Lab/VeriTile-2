@@ -234,6 +234,8 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T04.Kernels"
+             "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
