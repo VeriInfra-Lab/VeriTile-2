@@ -34,6 +34,8 @@ For 256-aligned shard heights, the complete quoted default-grid CTA reads the in
 
 Hardware BF16 behavior and the tutorial’s GPU comparison remain unverified.
 
+The [schedule and source result](Correct.lean) connects a constructed BF16 scatter snapshot to the registered model at each reachable tile-ready prefix, and to the physical S7 output of every completed schedule. It assumes finite words, exact intermediate sums and 256-aligned shard heights. For a concrete 256×64 tile on each of two ranks, [the importing client](../../../../tests/lean/dist/Tutorial05PhysicalCompletion.lean) observes both GE128 waits in the same completing schedule and checks all 32,768 source and scheduler output positions. The ordinary invocation still uses the registered spin, peer-atomic and stream-order assumptions.
+
 ## Reproduction
 
 Run the following from the repository root with the pinned Lean toolchain.
