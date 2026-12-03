@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T05.Proofs.AlignedFootprint
+import bench.dist.tutorials.T05.Proofs.WordLoop
 
 namespace VeriTile.Bench.T05.BF16
 open VeriTile.Triton VeriTile.Interp VeriTile.Tests.T05Pilot
@@ -99,4 +99,32 @@ theorem default_shape :
 #axiomsClean default_shape
 #axiomsClean last_column
 #print_trust_assumptions last_column
+end VeriTile.Bench.T05.Aligned
+
+namespace VeriTile.Bench.T05.Aligned
+open VeriTile.Triton VeriTile.Interp
+
+/-- The last column CTA starts with deliberately stale loop registers. Its
+quoted prologue loads the real PID and grid, and its two senders contribute
+three and five to the last word. The preceding column and exterior stay at 19. -/
+private def lastCtaResult (stride : Nat) : Option (Nat × Nat × Nat) := do
+  let encode (v : Nat) := FP.round .bf16 .ieeeValue v
+  let s : State (Option BF16.Word) := {
+    init := fun r i => .mk .bf16 (some (encode (if r == "scatter" then
+      if i < 256 * 65 then 3 else 5 else 19)))
+    pids := fun _ => 1
+    numPids := fun _ => stride
+    undef := fun d _ _ => FP.Structural.defaultValue d }
+  let stale := ((s.setReg "pid" .nat [] (fun _ => 0)).setReg "total_tiles" .nat []
+    (fun _ => 0)).setReg "num_pid" .nat [] (fun _ => 0)
+  let final ← interp (FPValue.partialAlgebra .bf16)
+    (ringAt.mirror "scatter" "output" 256 65 1 2 256 64) stale
+  let raw (i : Nat) := ((final.read "output" i).read .bf16).map FP.Value.raw
+  return (← raw 63, ← raw (256 * 65 - 1), ← raw (256 * 65))
+
+#guard lastCtaResult 2 == some ((FP.round .bf16 .ieeeValue 19).raw,
+  (FP.round .bf16 .ieeeValue 8).raw, (FP.round .bf16 .ieeeValue 19).raw)
+-- A zero launch stride executes no tile, so even the last valid output stays at 19.
+#guard lastCtaResult 0 == some ((FP.round .bf16 .ieeeValue 19).raw,
+  (FP.round .bf16 .ieeeValue 19).raw, (FP.round .bf16 .ieeeValue 19).raw)
 end VeriTile.Bench.T05.Aligned
