@@ -44,7 +44,10 @@ def joinsAt (history : List HostStep) : StreamId → Nat → List Use
       | none => []
 
 /-- One PE's call of the barrier at host step `callAt` on `stream`. `proxy`
-is the barrier agent: a fresh CTA of `rank`, as A12. -/
+is the barrier agent: a CTA of `rank`, as A12. `Admitted` excludes only the
+issuers of the covered prefix; that the proxy differs from every other agent of
+the launch (for example K13's CTAs), as A12 fixes distinct PIDs, is the
+caller's obligation. -/
 structure Call where
   rank : Rank
   stream : StreamId
@@ -75,7 +78,9 @@ def Call.waits (k : Call) (issued : Issued) : List Event :=
     else none
 
 /-- The events of PE `d`'s barrier agent. `team` holds the same dynamic
-barrier's call on every team PE; each `c_a` comes from its issuer's own PE. -/
+barrier's call on every team PE; each `c_a` comes from its issuer's own PE.
+The guarantees assume `TeamAdmitted d team issued`. -/
+-- d waits on every team issuer: under `.ownRank` an acquire on k orders none of d's cells.
 def Call.plan (d : Call) (team : List Call) (issued : Issued) (round : TeamRound) : List Event :=
   team.flatMap (·.waits issued) ++ (⟨d.proxy, round, team.length⟩ : Barrier).events
 
@@ -89,6 +94,34 @@ structure Call.Admitted (b : Call) (issued : Issued) : Prop where
   joins : ∀ u ∈ b.joins, Assumption.same_rank_stream_join_order u
   localIssuers : ∀ x ∈ b.covered, ∀ e ∈ issued x, e.1.rankOf = b.rank
   proxyFresh : ∀ x ∈ b.covered, ∀ e ∈ issued x, e.1 ≠ b.proxy
+
+/-- The team of one dynamic barrier, seen from PE `d`: `d` takes part, each PE
+appears once, and every member is admitted. -/
+structure Call.TeamAdmitted (d : Call) (team : List Call) (issued : Issued) : Prop where
+  member : d ∈ team
+  distinct : (team.map (·.rank)).Nodup
+  admitted : ∀ k ∈ team, k.Admitted issued
+
+/-- The rendezvous waits for at least one arrival per phase. -/
+theorem Call.TeamAdmitted.length_pos {d : Call} {team : List Call} {issued : Issued}
+    (h : d.TeamAdmitted team issued) : 0 < team.length :=
+  List.length_pos_of_mem h.member
+
+/-- No wait of the plan is on `d`'s own proxy: a member on another PE has its
+issuers on that PE, and `d`'s own prefix excludes the proxy. -/
+theorem Call.TeamAdmitted.proxy_not_awaited {d : Call} {team : List Call} {issued : Issued}
+    (h : d.TeamAdmitted team issued) : ∀ k ∈ team, ∀ a ∈ k.issuers issued, a ≠ d.proxy := by
+  intro k hk a ha same
+  obtain ⟨e, he, rfl⟩ := List.mem_map.mp (List.mem_dedup.mp ha)
+  obtain ⟨x, hx, hex⟩ := List.mem_flatMap.mp he
+  have adm := h.admitted k hk
+  by_cases rank : k.rank = d.rank
+  · cases List.inj_on_of_nodup_map h.distinct hk h.member rank
+    exact adm.proxyFresh x hx e hex same
+  · obtain ⟨pid, hp⟩ := (h.admitted d h.member).proxyCta
+    have := adm.localIssuers x hx e hex
+    rw [same, hp] at this
+    exact rank this.symm
 
 /-- The host barrier's rendezvous counter: M2's odd encoding of its key. -/
 def counter (round : TeamRound) : Counter := .rendezvous (2 * round.key + 1)

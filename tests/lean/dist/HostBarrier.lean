@@ -332,4 +332,52 @@ theorem uncovered_not_drf (w : CellWrites) (σ : DistState) : ¬ DRF (launch Boo
 #axiomsClean uncovered_race
 #axiomsClean uncovered_not_drf
 
+/-! ## 5. Admission of a call and of the team -/
+
+/-- The fixture team is admitted, given the B3(b) premise of rank 1's 376 join. -/
+theorem fixture_team_admitted
+    (order : ∀ u ∈ (call 1 (host1 Bool.true) 2).joins, Assumption.same_rank_stream_join_order u) :
+    (call 3 host3 0).TeamAdmitted (minTeam Bool.true) minIssued := by
+  refine ⟨by simp [minTeam], by decide, ?_⟩
+  intro k hk
+  simp only [minTeam, List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl
+  · exact ⟨rfl, ⟨[1], rfl⟩, ⟨act 1 "T06:398", by decide⟩, order, by decide, by decide⟩
+  · exact ⟨rfl, ⟨[1], rfl⟩, ⟨act 3 "T06:398", by decide⟩,
+      (fun u hu => by rw [show (call 3 host3 0).joins = [] from rfl] at hu; cases hu), by decide,
+      by decide⟩
+
+/-- On the admitted fixture, no wait of any member names proxy 3. -/
+example (order : ∀ u ∈ (call 1 (host1 Bool.true) 2).joins, Assumption.same_rank_stream_join_order u) :
+    ∀ k ∈ minTeam Bool.true, ∀ a ∈ k.issuers minIssued, a ≠ proxy 3 :=
+  (fixture_team_admitted order).proxy_not_awaited
+
+/-- A proxy that is a covered issuer is not admitted (`proxyFresh`). -/
+example : ¬ ({ call 1 (host1 Bool.true) 2 with proxy := writer } : Call).Admitted minIssued :=
+  fun h => h.proxyFresh k12Act (by decide) (writer, 1) (by decide) rfl
+
+private def remoteIssued : Issued := fun x => if x = k12Act then [(.cta ⟨3, [0]⟩, 1)] else []
+
+/-- A covered issuer on another rank is not admitted (`localIssuers`). -/
+example : ¬ (call 1 (host1 Bool.true) 2).Admitted remoteIssued :=
+  fun h => absurd (h.localIssuers k12Act (by decide) (.cta ⟨3, [0]⟩, 1) (by decide)) (by decide)
+
+/-- A member whose prefix names PE 3's proxy as an issuer would make proxy 3
+wait on its own delivery counter; such a team is not admitted. -/
+private def proxyIssued : Issued := fun x => if x = k12Act then [(proxy 3, 1)] else []
+
+example : .wait (.delivered (proxy 3)) .ge 1 (.shmem .acquire) ∈
+      (call 3 host3 0).plan (minTeam Bool.true) proxyIssued round ∧
+    ¬ (call 3 host3 0).TeamAdmitted (minTeam Bool.true) proxyIssued :=
+  ⟨by decide, fun h => absurd ((h.admitted (call 1 (host1 Bool.true) 2) (by simp [minTeam])).localIssuers k12Act (by decide)
+    (proxy 3, 1) (by decide)) (by decide)⟩
+
+/-- An empty team would wait for no arrival, and a repeated member would double
+the threshold; neither is admitted. -/
+example : ¬ (call 3 host3 0).TeamAdmitted [] minIssued := fun h => by cases h.member
+example : ¬ (call 3 host3 0).TeamAdmitted [call 3 host3 0, call 3 host3 0] minIssued :=
+  fun h => absurd h.distinct (by decide)
+
+#axiomsClean fixture_team_admitted
+
 end VeriTile.Tests.HostBarrier
