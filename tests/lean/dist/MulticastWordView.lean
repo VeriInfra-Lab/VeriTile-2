@@ -76,6 +76,190 @@ theorem root22ByteSwappedLaneRejected : ¬ WordOverLanes16 root22Word0 byteSwapp
   have hbyte := h 0 0
   contradiction
 
+/-! ## Root 22 projected AR:589-594 byte view, `load_v2_b64`, and all-replica `multimem_st_b64` (#934) -/
+
+private def root22Alloc : Allocation := ⟨.global 0, "symm_out", 4096, 128, .i8, Bool.true⟩
+
+private def root22Launch : Launch := {
+  pointers := [⟨"symm_out_ptr", root22Alloc, .bf16⟩]
+  integers := [("tile_id", 1), ("BLOCK_SIZE", 16), ("n", 1), ("team_id", 0)]
+}
+
+private def root22Team : List Rank := [0, 1, 2]
+
+/-- Projected AR:589-594 fragment via `with_multicast_views` (Option 1a/2a on #934):
+`symm_out_ptr` advances by `tile_id * BLOCK_SIZE` in 16-bit units (32 bytes), casts to
+the `int8` byte view, derives `mc_ptr`, loads 16 bytes at `+ n * 16` (`48..63`), and
+multicast-stores word 0 (`48..55`) and word 1 (`56..63`) to all three team replicas. -/
+private def root22Projected : Except String (List Access) :=
+  with_multicast_views root22Launch, root22Team in triton {
+    ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
+    mc_ptr = libshmem_device.remote_mc_ptr(team_id, ptr)
+    val0, val1 = load_v2_b64(ptr + n * 16)
+    multimem_st_b64(mc_ptr + n * 16, val0)
+    multimem_st_b64(mc_ptr + n * 16 + 8, val1)
+  }
+
+private def root22Src0 : CellRange := ⟨⟨.global 0, "symm_out", 48⟩, 8⟩
+private def root22Src1 : CellRange := ⟨⟨.global 0, "symm_out", 56⟩, 8⟩
+private def root22Reps0 : List CellRange :=
+  root22Team.map fun r => ⟨⟨.global r, "symm_out", 48⟩, 8⟩
+private def root22Reps1 : List CellRange :=
+  root22Team.map fun r => ⟨⟨.global r, "symm_out", 56⟩, 8⟩
+
+theorem root22Projected_eq :
+    root22Projected =
+      .ok [.loadV2B64 root22Src0 root22Src1,
+           .multimemStB64 root22Reps0,
+           .multimemStB64 root22Reps1] := rfl
+
+private def root22SentinelAddr : Addr := ⟨.global 2, "symm_out", 0⟩
+private def root22SentinelCell : MemCell := MemCell.of .int 99
+
+/-- Initial 3-rank distributed state satisfying the AR:586 byte-view precondition
+at rank 0 offsets `48..63`, plus an exterior sentinel cell at rank 2 offset 0. -/
+private def root22InitState : DistState :=
+  { numRanks := 3
+    cell := fun a =>
+      if h : a.space = .global 0 ∧ a.region = "symm_out" ∧ 48 ≤ a.offset ∧ a.offset < 56 then
+        int8ByteCell (wordByte root22Word0 ⟨a.offset - 48, by omega⟩)
+      else if h2 : a.space = .global 0 ∧ a.region = "symm_out" ∧ 56 ≤ a.offset ∧ a.offset < 64 then
+        int8ByteCell (wordByte root22Word1 ⟨a.offset - 56, by omega⟩)
+      else if a = root22SentinelAddr then
+        root22SentinelCell
+      else
+        MemCell.of .int 0
+    context := fun _ => ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 1⟩ }
+
+private theorem root22Init_src0 :
+    ByteRangeHoldsLanes16 root22InitState.cell root22Src0 root22Lanes0 := by
+  refine ⟨rfl, fun k b => ?_⟩
+  fin_cases k <;> fin_cases b <;>
+    simp [root22InitState, root22Src0, byteAddr, readInt8Byte_int8ByteCell,
+      root22Word0, root22Lanes0, wordByte, laneByte]
+
+private theorem root22Init_src1 :
+    ByteRangeHoldsLanes16 root22InitState.cell root22Src1 root22Lanes1 := by
+  refine ⟨rfl, fun k b => ?_⟩
+  fin_cases k <;> fin_cases b <;>
+    simp [root22InitState, root22Src1, byteAddr, readInt8Byte_int8ByteCell,
+      root22Word1, root22Lanes1, wordByte, laneByte]
+
+/-- Non-degenerate 3-replica Root 22 instance (#934): executing the projected
+AR:589-594 accesses yields the exact two 64-bit words `root22Word0` and
+`root22Word1` (including negative signed `int8` bytes such as `0x80 = -128` and
+`0xC0 = -64`), writes both words and their 16-bit lane byte patterns to every
+replica `r ∈ [0, 1, 2]`, and preserves the exterior sentinel cell on rank 2. -/
+theorem root22MultiReplicaInstance :
+    ∃ (accesses : List Access) (sFinal : DistState),
+      root22Projected = .ok accesses ∧
+      execProjectedRoot22 root22InitState accesses = .ok (root22Word0, root22Word1, sFinal) ∧
+      (∀ r ∈ root22Team,
+        readWord64OverBytes sFinal.cell ⟨⟨.global r, "symm_out", 48⟩, 8⟩ = some root22Word0 ∧
+        ByteRangeHoldsLanes16 sFinal.cell ⟨⟨.global r, "symm_out", 48⟩, 8⟩ root22Lanes0 ∧
+        readWord64OverBytes sFinal.cell ⟨⟨.global r, "symm_out", 56⟩, 8⟩ = some root22Word1 ∧
+        ByteRangeHoldsLanes16 sFinal.cell ⟨⟨.global r, "symm_out", 56⟩, 8⟩ root22Lanes1) ∧
+      sFinal.cell root22SentinelAddr = root22SentinelCell := by
+  have hcells0 : ∀ r ∈ root22Reps0, r.cells = 8 := by
+    intro r hr
+    simp only [root22Reps0, root22Team, List.map, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl <;> rfl
+  have hcells1 : ∀ r ∈ root22Reps1, r.cells = 8 := by
+    intro r hr
+    simp only [root22Reps1, root22Team, List.map, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl <;> rfl
+  have hdisj0 : root22Reps0.Pairwise ByteRangeDisjoint := by
+    dsimp [root22Reps0, root22Team]
+    refine List.Pairwise.cons ?_ (List.Pairwise.cons ?_ (List.Pairwise.cons ?_ List.Pairwise.nil))
+    · intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl <;> exact byteRangeDisjoint_of_space_ne (by decide)
+    · intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      subst hr; exact byteRangeDisjoint_of_space_ne (by decide)
+    · intro r hr; cases hr
+  have hdisj1 : root22Reps1.Pairwise ByteRangeDisjoint := by
+    dsimp [root22Reps1, root22Team]
+    refine List.Pairwise.cons ?_ (List.Pairwise.cons ?_ (List.Pairwise.cons ?_ List.Pairwise.nil))
+    · intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl <;> exact byteRangeDisjoint_of_space_ne (by decide)
+    · intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      subst hr; exact byteRangeDisjoint_of_space_ne (by decide)
+    · intro r hr; cases hr
+  have hdisj01 : ∀ r0 ∈ root22Reps0, ∀ r1 ∈ root22Reps1, ByteRangeDisjoint r0 r1 := by
+    intro r0 hr0 r1 hr1
+    simp only [root22Reps0, root22Reps1, root22Team, List.map, List.mem_cons, List.not_mem_nil,
+      or_false] at hr0 hr1
+    rcases hr0 with rfl | rfl | rfl <;> rcases hr1 with rfl | rfl | rfl <;>
+      exact byteRangeDisjoint_of_offset_sep (Or.inl (by decide))
+  obtain ⟨w0, w1, sFinal, hexec, hw0, hw1, hreps0, hreps1, hframe⟩ :=
+    root22_projected_multicast_preserves_wordOverLanes16
+      root22InitState root22Src0 root22Src1 root22Reps0 root22Reps1 root22Lanes0 root22Lanes1
+      root22Init_src0 root22Init_src1 hcells0 hcells1 hdisj0 hdisj1 hdisj01
+  have hw0eq : w0 = root22Word0 := wordOverLanes16_unique_word hw0 root22Word0Relation
+  have hw1eq : w1 = root22Word1 := wordOverLanes16_unique_word hw1 root22Word1Relation
+  subst hw0eq; subst hw1eq
+  refine ⟨_, sFinal, root22Projected_eq, hexec, ?_, ?_⟩
+  · intro r hr
+    have h0 := hreps0 ⟨⟨.global r, "symm_out", 48⟩, 8⟩ (List.mem_map_of_mem hr)
+    have h1 := hreps1 ⟨⟨.global r, "symm_out", 56⟩, 8⟩ (List.mem_map_of_mem hr)
+    exact ⟨h0.1, h0.2, h1.1, h1.2⟩
+  · have hout : ∀ r ∈ root22Reps0 ++ root22Reps1, ∀ b : Fin 8,
+        root22SentinelAddr ≠ byteAddr r b := by
+      intro r hr b heq
+      have hoff := congrArg Addr.offset heq
+      simp only [root22SentinelAddr, root22Reps0, root22Reps1, root22Team, List.map,
+        List.append_eq, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
+        or_false] at hr hoff
+      rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;>
+        (dsimp [byteAddr] at hoff; omega)
+    rw [hframe root22SentinelAddr hout]
+    rfl
+
+-- Negative witnesses for the #934 pointer-view and byte-lift checks:
+/-- `multimem_st_b64` rejects a non-multicast local pointer. -/
+theorem root22NonMulticastPtrRejected :
+    (with_multicast_views root22Launch, root22Team in triton {
+      ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
+      val0, val1 = load_v2_b64(ptr + n * 16)
+      multimem_st_b64(ptr + n * 16, val0)
+    }) = .error "multimem_st_b64: expected a multicast pointer from remote_mc_ptr" := rfl
+
+/-- `remote_mc_ptr` rejects a non-symmetric allocation. -/
+private def nonSymmLaunch : Launch := {
+  pointers := [⟨"symm_out_ptr", { root22Alloc with symmetric := Bool.false }, .bf16⟩]
+  integers := [("tile_id", 1), ("BLOCK_SIZE", 16), ("n", 1), ("team_id", 0)]
+}
+
+theorem root22NonSymmetricRejected :
+    (with_multicast_views nonSymmLaunch, root22Team in triton {
+      ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
+      mc_ptr = libshmem_device.remote_mc_ptr(team_id, ptr)
+    }) = .error "remote_mc_ptr: requires symmetric global storage" := rfl
+
+/-- `load_v2_b64` rejects a misaligned byte offset (`+ 4`). -/
+theorem root22MisalignedLoadRejected :
+    (with_multicast_views root22Launch, root22Team in triton {
+      ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
+      val0, val1 = load_v2_b64(ptr + 4)
+    }) = .error "load_v2_b64: offset or base is not 8-byte aligned" := rfl
+
+/-- `multimem_st_b64` rejects a team with duplicate ranks. -/
+theorem root22DuplicateTeamRejected :
+    (with_multicast_views root22Launch, [0, 1, 1] in triton {
+      ptr = tl.cast(symm_out_ptr + tile_id * BLOCK_SIZE, tl.pointer_type(tl.int8))
+      mc_ptr = libshmem_device.remote_mc_ptr(team_id, ptr)
+      val0, val1 = load_v2_b64(ptr + n * 16)
+      multimem_st_b64(mc_ptr + n * 16, val0)
+    }) = .error "multimem_st_b64: requires a non-empty duplicate-free team" := rfl
+
+/-- `readWord64OverBytes` rejects an out-of-range integer (`200 ∉ [-128, 128)`) in an `int8` cell. -/
+theorem root22OutOfRangeInt8Rejected :
+    readWord64OverBytes (fun _ => MemCell.of .int 200) root22Src0 = none := by
+  simp [readWord64OverBytes, root22Src0, readInt8Byte]
+
 #axiomsClean unpackLanes16_packLanes16
 #axiomsClean packLanes16_unpackLanes16
 #axiomsClean wordOverLanes16_packLanes16
@@ -88,6 +272,19 @@ theorem root22ByteSwappedLaneRejected : ¬ WordOverLanes16 root22Word0 byteSwapp
 #axiomsClean root22Word1Relation
 #axiomsClean root22SwappedLanesRejected
 #axiomsClean root22ByteSwappedLaneRejected
+#axiomsClean readInt8Byte_int8ByteCell
+#axiomsClean wordByte_packBytes
+#axiomsClean packBytes_wordByte
+#axiomsClean readWord64OverBytes_of_lanes16
+#axiomsClean commitMultimemStB64_preserves_wordOverLanes16
+#axiomsClean root22_projected_multicast_preserves_wordOverLanes16
+#axiomsClean root22Projected_eq
+#axiomsClean root22MultiReplicaInstance
+#axiomsClean root22NonMulticastPtrRejected
+#axiomsClean root22NonSymmetricRejected
+#axiomsClean root22MisalignedLoadRejected
+#axiomsClean root22DuplicateTeamRejected
+#axiomsClean root22OutOfRangeInt8Rejected
 
 end VeriTile.Tests.MulticastWordView
 
