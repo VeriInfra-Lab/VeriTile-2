@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output, lake_output
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ('SoftmaxReciprocal', 'FloatDTypeSoftmax')
 
@@ -25,16 +27,12 @@ class FPSupplementalTests(unittest.TestCase):
                                   text=True, capture_output=True, timeout=180)
 
     def test_domain_precision_casts_and_independent_proof_boundaries(self):
-        result = self.lean((ROOT / 'tests/lean/FPSupplementalAdmission.lean').read_text())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn('warning:', result.stdout)
+        clean_output('tests.lean.FPSupplementalAdmission')
 
     def test_both_proofs_print_only_the_used_scalar_atom(self):
         for name in EXAMPLES:
             with self.subTest(name=name):
-                result = self.lean((ROOT / f'bench/examples/{name}/FPEquiv.lean').read_text())
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(result.stdout,
+                self.assertEqual(lake_output(f'bench.examples.{name}.FPEquiv'),
                                  'FP assumptions used by softmax_reciprocal_equiv:\n'
                                  '  div_mul_rcp\n')
 

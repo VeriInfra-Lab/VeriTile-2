@@ -120,7 +120,8 @@ names by a script: every name has exactly one row and no row is extra.
 | TileScale, host side | the signal utilities of `tilelang/distributed/host.py` | 2 |
 | Further names of the tutorials in scope | the three names that the decision of 2026-11-12 adds: `set_signal` and `wait_eq` of `triton_dist.kernels.common_ops`, and base Triton `tl.atomic_add` with `sem` and `scope` | 3 |
 | K-M imported common helpers | the three used names in pinned `python/triton_dist/kernels/nvidia/common_ops.py`, section 5.8 | 3 |
-| Total | | 210 |
+| NVSHMEM host, on stream | `nvshmem.core.barrier` on a stream, called at T06:398 through `triton_dist.utils.nvshmem_barrier_all_on_stream`; added by the decision of 2026-12-03, section 5.9 | 1 |
+| Total | | 211 |
 
 The three names of section 5.7 were not enumerated. They come from the
 decision and were located in tutorials 06, 07 and 08 by search.
@@ -143,7 +144,8 @@ both of its forms, and `T.sync_warp`. Neither name has a row: D8 of section
 6 and A4 and A5 of section 7 state how they are read. The host code of tutorials 01 to 08 does call
 host-side utilities, for example `nvshmem_barrier_all_on_stream` and
 `cudaMemcpyAsync`. These calls are host code, not kernel code, and have no
-row.
+row, with one exception: section 5.9 has a row for the on-stream world
+barrier, which tutorial 06 needs (#721, decision of 2026-12-03).
 
 ## 3. Sources
 
@@ -459,6 +461,17 @@ wording beside the version-of-record evidence.
   The notes of `nvshmem_quiet` have the same two sentences with
   `nvshmem_quiet` in place of `nvshmem_fence`. The 3.6.5 page has no note on
   GPU threads (E-NV22 is absent from it).
+- **E-NV29** (NV-USE, "Example NVSHMEM Program"; read on 2026-12-03). The
+  example kernel `simple_shift` performs a device-side put,
+  `nvshmem_int_p(destination, mype, peer)`. The host launches it with
+  `simple_shift<<<1, 1, 0, stream>>>(destination);`, then calls
+  `nvshmemx_barrier_all_on_stream(stream);`, then
+  `cudaMemcpyAsync(&msg, destination, sizeof(int), cudaMemcpyDeviceToHost, stream);`,
+  all on the same stream. The text says: "The kernel is launched asynchronously
+  on stream, followed by an NVSHMEM barrier on the stream to ensure that all
+  updates have completed, and an asynchronous copy to copy the updated
+  destination value to the host." Each PE reads only its own `destination`,
+  which the previous PE in the ring wrote.
 
 No binding of TD-SHC names a flush routine or a counted-signal routine.
 
@@ -498,6 +511,7 @@ are explicitly release-note evidence, not version-tagged API pages.
 | E-NV26 | [3.6.5 release notes](https://github.com/NVIDIA/nvshmem/releases/tag/v3.6.5-0) | Same limitation in 3.6.5; manual conflict remains open. |
 | E-NV27 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency) | Same in 3.6.5; newly recorded access/conflict passage. |
 | E-NV28 | [gen/api/ordering.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html#nvshmem-fence) | Same in 3.6.5 and `latest` (both read on 2026-11-17); in `latest` the GPU-thread note E-NV22 follows it. |
+| E-NV29 | [using.html](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#example-nvshmem-program) | Same in 3.6.5 and 3.8.0 ([3.8.0 page](https://archive.docs.nvidia.com/nvshmem/api/3.8.0/using.html#example-nvshmem-program); both read on 2026-12-03): identical example code and identical barrier sentence. Only an unrelated sentence differs: 3.6.5 "A stream is created and a symmetric integer called destination is allocated on every PE."; 3.8.0 "The example creates a stream and allocates a symmetric integer called destination on every PE." |
 
 ### 4.3 CUDA C++ memory model
 
@@ -1000,6 +1014,30 @@ The callee docstrings are lower-ranked front-end evidence: [unsafe_barrier_on_th
 | `common_ops.barrier_all_intra_node_atomic_cas_block` | b | [Docstring L155–157](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L155-L157) requires atomic support and warns against PCIe memory lacking atomic reads/writes; no ordering/rendezvous contract is stated | TD-KCO | weakest (W4) | [Front-end helper L154–168](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L168); each callee retains its existing row, including A1(b) for atomic_cas. The helper adds no guarantee. Its two spin loops are read by A3 and its `__syncthreads` by D8; the hardware requirement of its docstring is the platform property of A8 (decision of 2026-11-13) |
 | `common_ops.barrier_on_this_grid` | b | undocumented; [no docstring at L138–142](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L138-L142) | TD-KCO | named assumption (A9) | Front-end wrapper; the cooperative/unsafe callees have the quoted docstrings above but no rows in this inventory. In a kernel launched as a cooperative grid the call is a rendezvous of all blocks of the launch that orders their accesses (A9, decision of 2026-11-21). Outside such a launch nothing is assumed, and W4 applies as before: the semantics of the body, with no guarantee added. No callee row is added |
 | `common_ops.next_power_of_2` | none | undocumented; [no docstring at L270–272](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L270-L272) | TD-KCO | weakest (W3) | Compile-time value helper; no memory event and an unspecified result under W3. Its call to base Triton does not supply a documented contract in this inventory |
+
+### 5.9 NVSHMEM host, on stream
+
+**Status: supported by a documentation example and the implementation**
+(decision of 2026-12-03, [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)).
+The example is E-NV29; the implementation reading is in the Basis field. The
+row is counted in sections 2 and 8. No signed statement depends on it. The
+lowering is the unsigned
+[`VeriTile/Dist/HostBarrier.lean`](../../VeriTile/Dist/HostBarrier.lean); its
+tests are in [`tests/lean/dist/HostBarrier.lean`](../../tests/lean/dist/HostBarrier.lean).
+
+| Field | Text |
+| --- | --- |
+| Name | `host_barrier_on_stream` |
+| Primitive | `nvshmem.core.barrier(TEAM_WORLD, stream)`, which calls `nvshmemx_barrier_on_stream(team, stream)`. [T06:398](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L398) calls it through `nvshmem_barrier_all_on_stream(stream)` ([utils:304–306](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/utils.py#L304-L306)). |
+| Pattern | b |
+| Semantics | When the barrier returns on PE d, every unsignalled transfer issued by any PE k of the team, whose issuing work is stream-ordered before k's barrier, is complete at its destination. Visibility holds at the destination PE's own objects only (D2, E-NV15). The barrier returns only after every team PE has called it. |
+| Preconditions | (a) The put and the barrier are on the same stream, with the put first. In the documentation example (E-NV29) the kernel that puts and the barrier are submitted to one stream in that order. The model also counts work joined into the barrier's stream before the barrier, transitively, by a B3(b) join (`same_rank_stream_join_order`): it is then stream-ordered before the barrier on that stream. This extension rests on the registered B3(b) row `same_rank_stream_join_order` (#768), not on E-NV29, whose example shows only direct submission to one stream. At T06, the join at 376 puts K12 (366) into the prefix of 398. (b) Every PE of the team executes this barrier. (c) Only the target PE itself is guaranteed to see the update: no visibility claim is made for any other PE (D2, E-NV15). |
+| Event interface | A proxy CTA per rank, as A12's copy-engine proxy, runs the barrier. For each issuing agent a of each team PE k with c_a > 0 unsignalled transfers in k's covered prefix, it waits on `.delivered a` with `.ge c_a` in mode `.shmem .acquire`. It then runs the M2 rendezvous on `.rendezvous (2·key+1)`. The host key lies outside the invocation's device team keys; `HostBarrier.counter_disjoint` shows that it then meets no device barrier counter. Only existing `.wait` and `.bump` events on existing counters are used. |
+| Non-claims | Signalling puts. Streams that are not joined in. Termination; matched participation is precondition (b), not derived. MPG runs. Visibility at a third PE on a mixed fabric. That every unsignalled transfer of a counted agent lies either in the covered prefix or after its PE's barrier: the kernel translation supplies the per-launch issuers and counts. That the proxy CTA differs from every other agent of the launch, for example K13's CTAs: as A12 fixes distinct PIDs, this is the caller's obligation; admission excludes only the covered issuers. The plan's guarantees assume `Call.TeamAdmitted`: d is in the team, each PE appears once, and every member is admitted. That the list holds a call for every PE of the team is precondition (b), supplied by the caller. |
+| Basis | E-NV29 (NV-USE): the documentation's own example orders a device-side put with an on-stream barrier on the same stream and reads the target's value afterwards, "to ensure that all updates have completed". E-NV13 (C API): the team barrier "ensures that all previously issued stores and remote memory updates, including AMOs and RMA operations, done by any of the PEs in the active set are complete before returning". The NVSHMEM implementation as read, at tag `v3.6.5-0` ([barrier kernel, `nvshmemi_h_to_d_coll_defs.cuh` L47–67](https://github.com/NVIDIA/nvshmem/blob/v3.6.5-0/src/include/internal/non_abi/nvshmemi_h_to_d_coll_defs.cuh#L47-L67); [`nvshmemxi_barrier_all_on_stream`, `barrier_on_stream.cpp` L64–72](https://github.com/NVIDIA/nvshmem/blob/v3.6.5-0/src/host/coll/barrier/barrier_on_stream.cpp#L64-L72)) and at `devel` commit `3b02f36a06296752a47affa1d0bc976d6b68dfac` ([`barrier.cu` L13–40](https://github.com/NVIDIA/nvshmem/blob/3b02f36a06296752a47affa1d0bc976d6b68dfac/src/host/stream/coll/barrier/barrier.cu#L13-L40)), read 2026-12-03. The kernel runs a quiet of the PE's transfers to every PE over every queue pair (`nvshmemi_transfer_quiet` with `NVSHMEMX_PE_ANY` and `NVSHMEMX_QP_ALL`) only when the job connectivity is `>= NVSHMEMI_JOB_GPU_LDST_REMOTE_ATOMICS`. It always runs the team sync. It runs `nvshmemi_transfer_enforce_consistency_at_target` only when the connectivity is `> NVSHMEMI_JOB_GPU_PROXY`, that is `NVSHMEMI_JOB_GPU_PROXY_CST`. Outside limited-MPG runs the all-PE form calls the team form over `NVSHMEM_TEAM_WORLD`. The implementation corroborates; it is not documentation. The Python on-stream documentation has not been checked. |
+| Basis, NVLink direct load/store path | As read, connectivity `NVSHMEMI_JOB_GPU_LDST_ATOMICS` or `NVSHMEMI_JOB_GPU_LDST` (direct load/store, for example NVLink only) is below `NVSHMEMI_JOB_GPU_LDST_REMOTE_ATOMICS`, so the kernel skips the quiet, and it also skips the consistency step. A put is then the issuing kernel's own stores, and its completion rests on the kernel boundary: the barrier kernel starts only after the kernels stream-ordered before it have ended (I). E-NV13 states global visibility on systems with only NVLink. Not claimed: E-NV29 does not state its fabric, and whether it covers this direct path is an open owner decision (list bh). Until the owner decides, the rule makes no claim for runs whose connectivity is `NVSHMEMI_JOB_GPU_LDST` or `NVSHMEMI_JOB_GPU_LDST_ATOMICS`. |
+| Former open point | The 3.6.5 barrier Notes say that ordering APIs "issued on the CPU and the GPU only order communication operations that were issued from the CPU and the GPU, respectively". The owner settled this on 2026-12-03 with E-NV29: the documented example orders a put issued by a kernel with the on-stream barrier. |
+| Treatment | documented: supported by a documentation example (E-NV29) and the implementation (decision of 2026-12-03) |
 
 ## 6. Inferences and decisions that apply to many rows
 
@@ -1756,12 +1794,13 @@ the kernel is listed here.
 | 5.6 TileScale, host side | 2 | 0 | 0 | 2 | 0 |
 | 5.7 Further names of the tutorials | 3 | 0 | 1 | 2 | 0 |
 | 5.8 Common helpers used by K-M | 3 | 0 | 1 | 2 | 0 |
-| Total | 210 | 86 | 14 | 85 | 25 |
+| 5.9 NVSHMEM host, on stream | 1 | 1 | 0 | 0 | 0 |
+| Total | 211 | 87 | 14 | 85 | 25 |
 
-By pattern: a 52, b 47, c 60, none 51.
+By pattern: a 52, b 48, c 60, none 51.
 
 Of the 14 rows under a named assumption, 12 are under A1, one (`dl.notify`)
-is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row.
+is under A2 and one (`common_ops.barrier_on_this_grid`) is under A9. A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row. The decision of 2026-12-03 adds the row of section 5.9 (pattern b, documented by E-NV29 and E-NV13), so the table has 211 rows: 87 documented, 14 under a named assumption, 85 weakest and 25 out of scope.
 
 Before the decisions of 2026-11-12 the table had 202 rows: 79 documented, 19
 under a named assumption, 79 weakest and 25 out of scope. Seven rows moved
