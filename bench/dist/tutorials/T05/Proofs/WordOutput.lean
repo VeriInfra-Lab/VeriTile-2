@@ -504,12 +504,11 @@ private theorem coordinate_lane {rows cols : Nat} (u : Coordinate rows cols) :
     tileRow cols (tileIndex u) * 256 + (u.1.val%256) = u.1.val ∧
     tileCol cols (tileIndex u) * 64 + (u.2.val%64) = u.2.val := tile_coords u
 
-/-- With whole row tiles and the physical scatter words for this coordinate
-placed in the input buffer, the complete quoted CTA returns the rounded
-left fold in source rank order at the S7 row-major output address. Other
-cells and registers may contain arbitrary values. -/
-theorem source_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
-    (aligned : 256 ∣ rows) (s : State (Option Word))
+/-- At a valid output coordinate, each sender descriptor addresses the named
+row of that sender. This holds on a short last row tile because the selected
+lane lies inside the shard. Other lanes may read across the shard boundary. -/
+theorem valid_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
+    (s : State (Option Word))
     (id : s.pids 0 = tileIndex u) (grid : s.numPids 0 = Whole.tiles rows cols)
     (word : Fin n → Fin (n*rows) × Fin cols → Word)
     (placed : ∀ q : Fin n, (s.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16 =
@@ -535,23 +534,58 @@ theorem source_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordina
   refine ⟨f,ran,actual.trans (source_fold_words r s i _ ?_)⟩
   intro k
   let q := senderAt r k
-  have tileIn : tr*256 < rows := by have bound := u.1.isLt; omega
-  have shard := alignedRowsStayInShard rows 256 q tr (u.1.val%256) aligned tileIn (Nat.mod_lt _ (by decide))
   have reordered : tr*256+q.val*rows+u.1.val%256 = q.val*rows+u.1.val := by omega
   have valid : q.val*rows+u.1.val < rows*n := calc
-    _ = q.val*rows + tr*256 + u.1.val%256 := by omega
-    _ < (q.val+1)*rows := shard
+    _ < (q.val+1)*rows := by rw [Nat.succ_mul]; exact Nat.add_lt_add_left u.1.isLt _
     _ ≤ n*rows := Nat.mul_le_mul_right rows q.isLt
     _ = rows*n := Nat.mul_comm _ _
   change loadValues s (inputTile n rows cols tr tc q) i = _
   simpa [loadValues,inputTile,i,laneOf,TileShape.indexToList,valid,row,col,reordered,u.2.isLt] using placed q
 
-#axiomsClean source_output_of_placement
-#print_trust_assumptions source_output_of_placement
+#axiomsClean valid_output_of_placement
+#print_trust_assumptions valid_output_of_placement
 
-/-- Under finite input decoding and exact prefix sums, read back the signed
-S7 result at the actual BF16 output of the quoted source. The scatter
-placement is an input contract for this CTA. -/
+/-- The physical BF16 output at any valid coordinate decodes to signed S7
+when its sender words are finite and its intermediate sums are exact in BF16.
+This statement concerns the selected output word of the default CTA. -/
+theorem valid_output_s7 {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
+    (s : State (Option Word))
+    (id : s.pids 0 = tileIndex u) (grid : s.numPids 0 = Whole.tiles rows cols)
+    (word : Fin n → Fin (n*rows) × Fin cols → Word)
+    (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (placed : ∀ q : Fin n, (s.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16 =
+       some (word q (finProdFinEquiv (r,u.1),u.2)))
+    (finite : ∀ q, (word q (finProdFinEquiv (r,u.1),u.2)).toRat? =
+       some (value q (finProdFinEquiv (r,u.1),u.2)))
+    (exactSums : ExactOrder ((senders r).map (fun q => value q (finProdFinEquiv (r,u.1),u.2)))) :
+    ∃ f, interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" rows cols r n 256 64) s = some f ∧
+      (((f.read "output" (u.1.val*cols+u.2.val)).read .bf16).bind FP.Value.toRat?).map
+         (fun v : Rat => (v : ℝ)) =
+        some (VeriTile.Dist.reduceScatter (fun dst _ => shapeOrder (senders dst))
+          (fun src c => (value src c : ℝ)) r u) := by
+  obtain ⟨f,ran,physical⟩ := valid_output_of_placement r u s id grid word placed
+  refine ⟨f,ran,?_⟩
+  rw [physical]
+  exact reduceScatter_exact word value r u.1 u.2 finite exactSums
+
+#axiomsClean valid_output_s7
+#print_trust_assumptions valid_output_s7
+
+set_option linter.unusedVariables false in
+/-- The aligned-shard interface retained for existing callers. -/
+theorem source_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
+    (aligned : 256 ∣ rows) (s : State (Option Word))
+    (id : s.pids 0 = tileIndex u) (grid : s.numPids 0 = Whole.tiles rows cols)
+    (word : Fin n → Fin (n*rows) × Fin cols → Word)
+    (placed : ∀ q : Fin n, (s.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16 =
+       some (word q (finProdFinEquiv (r,u.1),u.2))) :
+    ∃ f, interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" rows cols r n 256 64) s = some f ∧
+      (f.read "output" (u.1.val*cols+u.2.val)).read .bf16 =
+        some (addWords ((senders r).map (fun q => word q (finProdFinEquiv (r,u.1),u.2)))) :=
+  valid_output_of_placement r u s id grid word placed
+
+set_option linter.unusedVariables false in
+/-- The aligned-shard interface retained for existing callers. -/
 theorem source_output_s7 {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
     (aligned : 256 ∣ rows) (s : State (Option Word))
     (id : s.pids 0 = tileIndex u) (grid : s.numPids 0 = Whole.tiles rows cols)
@@ -566,13 +600,10 @@ theorem source_output_s7 {n rows cols : Nat} (r : Fin n) (u : Coordinate rows co
       (((f.read "output" (u.1.val*cols+u.2.val)).read .bf16).bind FP.Value.toRat?).map
          (fun v : Rat => (v : ℝ)) =
         some (VeriTile.Dist.reduceScatter (fun dst _ => shapeOrder (senders dst))
-          (fun src c => (value src c : ℝ)) r u) := by
-  obtain ⟨f,ran,physical⟩ := source_output_of_placement r u aligned s id grid word placed
-  refine ⟨f,ran,?_⟩
-  rw [physical]
-  exact reduceScatter_exact word value r u.1 u.2 finite exactSums
+          (fun src c => (value src c : ℝ)) r u) :=
+  valid_output_s7 r u s id grid word value placed finite exactSums
 
+#axiomsClean source_output_of_placement
 #axiomsClean source_output_s7
-#print_trust_assumptions source_output_s7
 
 end VeriTile.Bench.T05.BF16
