@@ -56,7 +56,8 @@ inductive Call where
   | compareExchangeSpin (ptr expected replacement : Syntax) (mode : Mode)
 
 /-- For a single CTA barrier invocation, the caller supplies the M2 phase and
-the number of participating threads. The execution relation checks the roster. -/
+the number of participating threads. `SoundLaunch` requires the roster rules
+(field `rosters`, #818); the execution relation does not check them. -/
 structure CtaRound where
   phase : Nat
   threadCount : Nat

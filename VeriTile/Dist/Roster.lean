@@ -170,6 +170,39 @@ theorem Launch.BarrierFree.rosters {l : Launch P} (free : l.BarrierFree) :
   Launch.BarrierFreeWithin.rosters (R := fun _ _ => True) ⟨fun _ _ _ => trivial, fun _ _ _ _ _ _ _ _ _ => trivial⟩
     fun x ⟨a, pc, σ, h, t, k, _, nx, hx⟩ => free x ⟨a, pc, σ, h, t, k, nx, hx⟩
 
+/-! ## A roster changes no step -/
+
+/-- The roster determines `SoundLaunch.rosters` and the happens-before edges of a
+barrier; the execution relation does not read it. -/
+theorem FireGroup.withoutRoster {l : Launch P} {r : Counter → Option (List Agent)} {a : Agent}
+    {s f : Machine} {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)}
+    (group : FireGroup { l with roster := r } a s es f vs) : FireGroup l a s es f vs := by
+  induction group with
+  | nil s => exact .nil s
+  | cons access available ordered fire _ tail =>
+    refine .cons access available ordered ?_ tail
+    cases fire with
+    | load a p mode => exact .load a p mode
+    | store a p mode v => exact .store a p mode v
+    | update a p mode f => exact .update a p mode f
+    | fence a mode => exact .fence a mode
+    | wait a c cmp n mode old read enabled => exact .wait a c cmp n mode old read enabled
+    | bump a b old read => exact .bump a b old read
+    | discardAdd a p n mode old read => exact .discardAdd a p n mode old read
+    | initiate a transfer sizes => exact .initiate a transfer sizes
+
+theorem Run.withoutRoster {l : Launch P} {r : Counter → Option (List Agent)} {s f : Config P}
+    {sched : Schedule} (run : Run { l with roster := r } s sched f) : Run l s sched f := by
+  induction run with
+  | nil _ => exact .nil _
+  | cons step _ rest =>
+    refine .cons ?_ rest
+    cases step with
+    | segment pc code owner access done => exact .segment pc code owner access done
+    | fire pc owners group => exact .fire pc owners group.withoutRoster
+    | deliver out bound count ordered disjoint access free =>
+      exact .deliver out bound count ordered disjoint access free
+
 /-! ## Checking the discipline one actor at a time -/
 
 /-- The discipline of a trace holds on each of its prefixes. -/
@@ -471,6 +504,7 @@ theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistStat
 #axiomsClean Launch.BarrierFree.rosters
 #axiomsClean RosterDiscipline.of_actors
 #axiomsClean RosterDiscipline.of_entries
+#axiomsClean Run.withoutRoster
 #axiomsClean Run.waits_held
 #axiomsClean SoundLaunch.no_lag
 
