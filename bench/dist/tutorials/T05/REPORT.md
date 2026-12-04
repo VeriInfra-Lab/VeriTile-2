@@ -38,12 +38,16 @@ The [schedule and source result](Correct.lean) connects a constructed BF16 scatt
 
 The [public T05 judgment](Correct.lean) also covers the tutorial-local launch with the complete descriptor read footprint. Every scheduler choice can be replayed in either direction between that launch and the original pilot. Their memory and control state agree. Every reachable prefix of the local launch is race-free, and at least one schedule completes. For finite BF16 inputs with exactly representable intermediate sums, the physical output of the actual quoted CTA agrees with S7 and with that cell on every completed schedule. The 257×64 client records the extra read after the 128-lane wait, reads 3 from the last row and retains the exterior sentinel 19. The scheduler uses a real-valued segment action. Native host execution and the capped 256×128 launch remain outside this result.
 
+## Concurrent K10 source execution
+
+For the default grid, each K10 scheduler step runs the complete `ringAt` quotation with `FP.Structural.exec realAlgebra`. The rank-local view reads the current distributed cells at their physical offsets. The segment checks that its logical operands decode as finite reals and writes back only the output descriptor’s active addresses. Its action and its read and write sets agree with the previously verified segment for every input machine state. The resulting launch inherits prefix safety, completion and the signed S7 result. The launch models the host copies at T05:171–200 under a launch-adapter assumption pending signature. The upper-bound grid at T05:151–154 lies outside the theorem. The BF16 interpretation additionally requires exact intermediate sums in source order. The sentinel client observes 3 at PE0 output word 16384 and 19 at its first exterior word after a threshold-128 wait in the same completed 257×64 run. A committed control mutates the quoted sender addition into subtraction and checks the changed accumulator. [Source segment](Proofs/SourceSegment.lean) · [Public client](../../../../tests/lean/dist/Tutorial05QuotedLaunch.lean)
+
 ## Reproduction
 
 Run the following from the repository root with the pinned Lean toolchain.
 
 ```sh
 python3 bench/dist/tutorials/T05/check_sources.py
-lake build bench.dist.tutorials.T05.Client tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalJudgment
+lake build bench.dist.tutorials.T05.Client tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalJudgment tests.lean.dist.Tutorial05QuotedLaunch
 python3 scripts/check_docs.py
 ```
