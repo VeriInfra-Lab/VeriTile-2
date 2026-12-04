@@ -48,7 +48,6 @@ private theorem tileRank {r : Fin 4} {p k m} (access : (FinalFour.occurrence r).
 private theorem markerTile {r q k m} (access : (FinalFour.occurrence r).access (marker q) k m) : False := by
   rcases tileAccess access with h | h | h <;> first
     | exact (by decide : ("T06.final.stream" : RegionName) ≠ "p2p") (congrArg Addr.region h)
-    | exact (by decide : ("T06.final.stream" : RegionName) ≠ "rs_per_node") (congrArg Addr.region h)
     | exact (by decide : ("T06.final.stream" : RegionName) ≠ "output") (congrArg Addr.region h)
 
 /-- The physical occurrences after the first publication and the two
@@ -91,7 +90,6 @@ private theorem oldMarker {w init cs s} {i : Nat} {x : Occurrence} {k m} (phase 
     ⟨_,h,_⟩ | ⟨_,_,h,_⟩ <;> first
     | exact (by decide : ("T06.final.stream" : RegionName) ≠ "p2p") (congrArg Addr.region h)
     | exact (by decide : ("T06.final.stream" : RegionName) ≠ "rs_per_node") (congrArg Addr.region h)
-    | exact (by decide : ("T06.final.stream" : RegionName) ≠ "output") (congrArg Addr.region h)
 
 private theorem transferToTile {tma : Bool} {w init cs s} {first : Fin 4} {ge : Nat} (phase : Phase w init cs s)
     (returned : s.history[ge]? = some (.issued (proxy first) ⟨proxy first,waitAll,.noValue⟩))
