@@ -130,6 +130,93 @@ theorem header_cell {P n} {l : Launch P} {L : AllToAllLayout n} {H a b e bank s 
   rw [(interval_ports_on path _ seen).2 (Or.inr rfl),header_field l.cells s.mem _ q j valid,
     if_pos member]
 
+/-- The actual int32 destination fields returned by the prefix of selected headers. -/
+theorem read_prefix {P n e bank H a b} {L : AllToAllLayout n} {s f : Config P}
+    {l : Launch P} {events} (observed : CellInterval l L H a b e bank
+      (Observes L H a b e bank events) s events f) {count}
+    (input : HeaderInput n e count s.mem) (q : Route n)
+    (got : HeaderPrefix (events.filterMap Sum.getRight?) q) :
+    ReadPrefix e bank count (headerRead f.mem) q := by
+  intro peer hp j hj
+  obtain ⟨ev,mem,eqn⟩ := List.mem_filterMap.mp (got peer hp)
+  cases ev with
+  | inl => contradiction
+  | inr r => obtain rfl := Option.some.inj eqn
+             unfold headerRead
+             rw [header_cell observed (peer,q.2) mem j hj,input (peer,q.2) j hj]
+             split <;> rfl
+
+/-- Read one compact occupied dispatch row from the final physical cells.
+Only the selected transfer cells must survive intervening scheduler steps. -/
+theorem scheduled_dispatch_on {P n e M H bank} (width : 0<H) (count : Nat → Nat → Nat)
+    (cap : ∀ s d : Fin n, rows e count s d ≤ M) {l : Launch P} {s f : Config P}
+    {events} (observed : CellInterval l (slotted n e M count) H 0 (bank*n*M) e bank
+      (Observes (slotted n e M count) H 0 (bank*n*M) e bank events) s events f)
+    (staged : HeaderInput n e count s.mem) (q : Route n) (got : .inl q ∈ events)
+    (ready : HeaderPrefix (events.filterMap Sum.getRight?) q) (i : Nat) (hi : i<rows e count q.1 q.2) (j : Fin H) :
+    hostPacked e M bank (headerRead f.mem) (tensor f.mem "dst") q.2
+      ((compact n e count).recvOffset q.2 q.1+i,j) =
+    tensor s.mem "src" q.1 ((compact n e count).sendOffset q.1 q.2+i,j) := by
+  dsimp only [compact]
+  rw [packed_at count _ q (read_prefix observed staged q ready) i hi j]
+  have pos : i*H+j.val < rows e count q.1 q.2*H := by
+    have hj := j.isLt
+    have hh := Nat.mul_le_mul_right H (Nat.succ_le_of_lt hi)
+    rw [Nat.succ_mul] at hh; omega
+  have exact_ := payload_cell observed (capacity _ _ _ _ cap) width q got (i*H+j.val) pos
+  unfold tensor
+  convert congrArg (fun c : MemCell => (c.readAs .bf16).join.getD 0) exact_ using 1 <;>
+    simp [source,dest,payload,slotted,compact,Nat.add_mul,Nat.add_assoc]
+
+/-- Use the real dispatch header prefix to read one word returned by a second
+scheduled combine interval. The two intervals may have different initial images. -/
+theorem scheduled_combine_on {P Q n e M H bank} (ep : 0<e) (width : 0<H) (count : Nat → Nat → Nat)
+    (cap : ∀ s d : Fin n, rows e count s d ≤ M) {dispatch : Launch P} {combineLaunch : Launch Q}
+    {s f : Config P} {c g : Config Q} {sent back}
+    (phase : CellInterval dispatch (slotted n e M count) H 0 (bank*n*M) e bank
+      (Observes (slotted n e M count) H 0 (bank*n*M) e bank sent) s sent f)
+    (return_ : CellInterval combineLaunch (slotted n e M count).transpose H (bank*n*M) 0 e bank
+      (Observes (slotted n e M count).transpose H (bank*n*M) 0 e bank back) c back g)
+    (staged : HeaderInput n e count s.mem) (q : Route n) (got : .inl q∈back)
+    (ready : HeaderPrefix (sent.filterMap Sum.getRight?) (q.2,q.1)) :
+    let L := combine n e bank (headerRead f.mem)
+    (slotted n e M count).WellFormed ∧ ∀ i < L.count q.1 q.2, ∀ j : Fin H,
+    tensor g.mem "dst" q.2 (L.recvOffset q.2 q.1+i,j) =
+    hostPacked e M bank (headerRead f.mem) (tensor c.mem "src") q.1 (L.sendOffset q.1 q.2+i,j) := by
+  dsimp only
+  have fields := read_prefix phase staged (q.2,q.1) ready
+  obtain ⟨size,src,dst⟩ := read_return ep count _ q fields
+  refine ⟨capacity _ _ _ _ cap,?_⟩
+  intro i hi j
+  rw [size] at hi
+  rw [src,dst,packed_at count _ (q.2,q.1) fields i hi j]
+  have pos : i*H+j.val < rows e count q.2 q.1*H := by
+    have hj := j.isLt
+    have hh := Nat.mul_le_mul_right H (Nat.succ_le_of_lt hi)
+    rw [Nat.succ_mul] at hh; omega
+  have exact_ := payload_cell return_ (reverse_wellFormed n e M count) width q got (i*H+j.val) pos
+  unfold tensor
+  convert congrArg (fun c : MemCell => (c.readAs .bf16).join.getD 0) exact_ using 1 <;>
+    simp [source,dest,payload,slotted,compact,AllToAllLayout.transpose,Nat.add_mul,Nat.add_assoc]
+
+/-- Sample a route after its own staging, at the start of its delivery interval.
+A suffix may change the source or stage other selected routes. It must preserve
+only this returned word. This rule can be applied separately to each route. -/
+theorem sampled_payload {P n} {l : Launch P} {L : AllToAllLayout n} {H a b e bank s m f events}
+    (path : @CellInterval P n l L H a b e bank (Observes L H a b e bank events) s events m)
+    (well : L.WellFormed) (width : 0 < H) (q : Route n) (selected : .inl q ∈ events)
+    (k : Nat) (valid : k < L.count q.1 q.2*H)
+    (suffix_ : CellInterval l L H a b e bank (fun p => p=dest payload L H b q k) m [] f) :
+    f.mem.cell (dest payload L H b q k) = s.mem.cell (source payload L H a q k) := by
+  have retained := interval_cells suffix_ (by rintro _ ⟨_,h,_⟩; cases h) _ rfl
+  exact retained.trans (payload_cell path well width q selected k valid)
+
+#axiomsClean read_prefix
+#axiomsClean scheduled_dispatch_on
+#axiomsClean scheduled_combine_on
+#axiomsClean sampled_payload
+#print_trust_assumptions scheduled_dispatch_on
+#print_trust_assumptions scheduled_combine_on
 #axiomsClean interval_ports_on
 #axiomsClean payload_cell
 #axiomsClean header_cell

@@ -273,6 +273,28 @@ theorem scheduled_round_trip :
     (by decide) (by decide) count capacity_ok dispatched combined staged_header back (by decide) headerReady
   exact ⟨rfl,forward,issued_data Bool.false,rfl,backward.2 0 (by decide) 0⟩
 
+/-- The compact physical readback and the return offset use the same final
+header after the intervening source write, which changes a different route. -/
+theorem selective_host_readback :
+    hostPacked (n:=2) 1 2 0 (headerRead finalStaged.mem) (tensor finalStaged.mem "dst") 1 (0,(0 : Fin 2)) = 9 ∧
+    tensor (n:=2) restored.mem "dst" 0 (1,(0 : Fin 2)) = 19 := by
+  have forward := scheduled_dispatch_on (n:=2) (e:=1) (M:=2) (H:=2) (bank:=0)
+    (by decide) count capacity_ok selective staged_header q List.mem_cons_self headerReady 0 (by decide) 0
+  have returns : CellInterval (launch Bool.false) L.transpose 2 0 0 1 0
+      (Observes L.transpose 2 0 0 1 0 [.inl back]) (first Bool.false) [.inl back] restored :=
+    .data return_step returnTicket (.nil _)
+  have backward := scheduled_combine_on (n:=2) (e:=1) (M:=2) (H:=2) (bank:=0)
+    (by decide) (by decide) count capacity_ok selective returns staged_header back List.mem_cons_self headerReady
+  exact ⟨forward,backward.2 0 (by decide) 0⟩
+
+/-- On this concrete image the selected compact coordinate is PE1 dst[0]. -/
+theorem selective_physical_address :
+    hostPacked (n:=2) 1 2 0 (headerRead finalStaged.mem) (tensor finalStaged.mem "dst") 1 (0,(0 : Fin 2)) =
+      ((finalStaged.mem.cell (dst 1 0)).readAs .bf16).join.getD 0 := by rfl
+
+#axiomsClean selective_physical_address
+#axiomsClean selective_host_readback
+
 /-- The exact operations submitted by both residual launches agree with the
 three puts obtained from the actual repaired quotations. The combining route
 reads its prefix and trailer from this dispatch's final header memory. -/
