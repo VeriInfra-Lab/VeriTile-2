@@ -623,6 +623,7 @@ globs = [
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial06Correct",
+  "tests.lean.dist.Tutorial06Placement",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
