@@ -1,4 +1,4 @@
-"""Check pinned T04 bodies, refused K6 launches, explicit-barrier repairs, diagnostics and host launches."""
+"""Check the pinned T04 kernels: complete bodies, folded K6 launches and their repairs, frontend diagnostics and host launches."""
 import ast
 import copy
 from hashlib import sha256
@@ -31,17 +31,21 @@ ABI = {
         pointers=[['out', 'bf16'], ['input', 'bf16'], ['scales', 'fp32']],
         scalars=[['m', 'integer']], constexpr=['N', 'FP8_GSIZE', 'BM'])),
 }
-# Original refused definition -> (MODE, top-level omissions by pinned line). See REPORT.md.
+# Lean definition -> (MODE, statements omitted from the folded body by pinned line). See REPORT.md.
+# The definition in SourceCases.lean.in is the rejected source program (decision list bm, option (B));
+# `<definition>_repaired` in Kernels.lean adds one `__syncthreads()` after the fence.
 FOLDED = {'all_to_all_dispatch': (0, {157, 242}), 'all_to_all_combine': (1, {223})}
-RELEASE_REFUSAL = 'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access'
+FENCE = 261  # libshmem_device.fence(), the last CTA event before thread 0's release (T04:262-270)
 # Exact frontend diagnostics of SourceCases.lean.in, one per definition, in file order.
 DIAGNOSTICS = [
     '<input>:40:38: expected tritonDType',  # K6 complete: T04:192 pointer cast to FP8
-    RELEASE_REFUSAL,  # Full folded dispatch: elected release at T04:264
+    'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # K6 dispatch folded: T04:262-270 release (Q5(d)) before T04:157
     'TritonDist: signed program-index type is undetermined after arithmetic or rebinding',  # K6 combine folded
     'cannot determine tl.store destination dtype from the call signature',  # K7: T04:311
     "<input>:3:14: expected 'tl.max(', distributedCallExpr, extraCallExpr or profilerCallExpr",  # K8: T04:344
     '<input>:7:28: expected tritonDType',  # K9: T04:387 pointer cast to FP8
+    'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # rejected dispatch launch (decision list bm)
+    'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # rejected combine launch (decision list bm)
 ]
 
 
@@ -108,7 +112,12 @@ def check_bodies(original, module, fixture, kernels, abi=ABI, folded=FOLDED):
         kept = [s for s in body if s.lineno not in omitted]
         if len(kept) != len(body) - len(omitted):
             raise ValueError(f'{definition}: omitted lines are not top-level statements of the folded body')
-        require(check(as_source(k6, kept), kernels, A2A, definition, *abi[A2A]))
+        require(check(as_source(k6, kept), fixture, A2A, definition, *abi[A2A]))
+        at = [i for i, s in enumerate(kept) if s.lineno == FENCE]
+        if len(at) != 1 or ast.unparse(kept[at[0]]) != 'libshmem_device.fence()' or not isinstance(kept[at[0] + 1], ast.If):
+            raise ValueError(f'{definition}: T04:{FENCE} is no longer the fence before the thread-0 branch')
+        repaired = kept[:at[0] + 1] + [ast.parse('__syncthreads()').body[0]] + kept[at[0] + 1:]
+        require(check(as_source(k6, repaired), kernels, A2A, definition + '_repaired', *abi[A2A]))
     require(check_statement_function(original, kernels, 'ceil_div', 'ceil_div'))
 
 
@@ -157,29 +166,13 @@ def check_launches(module):
         bound(launches[name][0], function(module, name), [])
 
 
-def check_diagnostics(source, expected, label):
-    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=source, text=True,
+def check_diagnostics(fixture):
+    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=fixture, text=True,
                            capture_output=True, cwd=ROOT, check=False)
     errors = [line.split('error: ', 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
               if 'error: ' in line]
-    if probe.returncode != int(bool(expected)) or errors != expected:
-        raise ValueError(f'{label}: unexpected frontend results: {probe.returncode}, {errors}')
-
-
-def original_k6_cases(repaired):
-    """Undo exactly one barrier per launch; check_bodies independently compares both to the pinned Python AST."""
-    fence = '    libshmem_device.fence()\n'
-    barrier = '    __syncthreads()\n'
-    release = '    if threadidx == 0:'
-    original = repaired
-    for name in FOLDED:
-        declaration = f'def {name}_repaired '
-        if original.count(declaration) != 1:
-            raise ValueError(f'missing repaired declaration: {name}')
-        original = original.replace(declaration, f'def {name} ')
-    if original.count(fence + barrier + release) != len(FOLDED):
-        raise ValueError('each default K6 launch must synchronize after its fence, before its elected release')
-    return original.replace(fence + barrier + release, fence + release)
+    if probe.returncode != 1 or errors != DIAGNOSTICS:
+        raise ValueError(f'unexpected full-source results: {probe.returncode}, {errors}')
 
 
 def rejects(label, thunk):
@@ -196,8 +189,7 @@ def main():
         raise ValueError('T04 no longer matches the pinned tutorial')
     module = ast.parse(original)
     fixture = (HERE / 'SourceCases.lean.in').read_text()
-    repaired = (HERE / 'Kernels.lean').read_text()
-    kernels = original_k6_cases(repaired)
+    kernels = (HERE / 'Kernels.lean').read_text()
     check_bodies(original, module, fixture, kernels)
     check_launches(module)
     # Rejection controls: a changed operand, a widened omission and a changed signal dtype each fail.
@@ -208,18 +200,16 @@ def main():
     abi = copy.deepcopy(ABI)
     abi[A2A][1]['pointers'][7][1] = 'i32'
     rejects('signal dtype', lambda: check_bodies(original, module, fixture, kernels, abi=abi))
-    check_diagnostics(fixture, DIAGNOSTICS, 'complete-source fixtures')
-    # The release refusal precedes dispatch's independent split-header dtype rejection.
-    repaired_fixture = fixture.replace('    libshmem_device.fence()\n    if threadidx == 0:',
-                                       '    libshmem_device.fence()\n    __syncthreads()\n    if threadidx == 0:')
-    repaired_diagnostics = [DIAGNOSTICS[0], 'arithmetic: dtype mismatch', *DIAGNOSTICS[2:]]
-    check_diagnostics(repaired_fixture, repaired_diagnostics, 'explicit barrier with full folded bodies')
-    check_diagnostics(kernels, [RELEASE_REFUSAL, RELEASE_REFUSAL], 'original dispatch and combine')
-    check_diagnostics(repaired + '\n#check VeriTile.Bench.T04.all_to_all_dispatch_repaired'
-                      '\n#check VeriTile.Bench.T04.all_to_all_combine_repaired\n', [], 'repaired dispatch and combine')
-    print('T04 passed: 4 complete body/ABI checks, 2 folded K6 launches against the pinned body and the compiled '
-          'segments, K5, 5 host launches, 3 correspondence controls, 6 exact full-source diagnostics, '
-          'both original elected releases refused, and both explicit-barrier repairs elaborated.')
+    barrier = '    libshmem_device.fence()\n    __syncthreads()\n'
+    rejects('repair dropped', lambda: check_bodies(original, module, fixture, kernels.replace(
+        barrier, '    libshmem_device.fence()\n', 1)))
+    last = fixture.rindex('    libshmem_device.fence()\n')  # the rejected combine launch
+    rejects('repair in the source', lambda: check_bodies(
+        original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
+    check_diagnostics(fixture)
+    print('T04 passed: 4 complete body/ABI checks, 2 folded K6 launches against the pinned body, their rejected '
+          'source programs and the compiled repaired launches, K5, 5 host launches, 5 rejection controls and '
+          f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 
 if __name__ == '__main__':
