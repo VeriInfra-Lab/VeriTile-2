@@ -3,15 +3,26 @@ import bench.nanogpt.attention.triton.Forward.Check
 /-! Sign-off witnesses and independent refutation for `#206` (nanoGPT Triton
 causal attention forward).
 
-Provides named, non-degenerate `#axiomsClean` witness theorems invoking every
-one of the 8 headline theorems in `#206`'s sign-off package (`sdpa_eq_fa1`,
-`projection_ok`, `exec_eq`, `forward_correct`, `next_key_changes_output`,
-`lookahead_fails`, `nonzero_pins_cell`, `lookahead_fails_nonzero`), using a
-multi-head, non-zero `Q, K, V` instance with non-uniform softmax weights, plus
-an independent refutation showing that replacing `defaultScale D` (`1 / √D`)
-with unscaled `scale = 1` at `D = 4` disagrees with `forward_correct`.
+Provides named `#axiomsClean` witnesses for the `#206` sign-off package:
+- `projection_ok_witness` and `sdpa_and_exec_eq_witness`: direct instantiations
+  of `projection_ok`, `sdpa_eq_fa1`, and `exec_eq` on the 2-head geometry
+  `views2H` (carrying the stride-validity premise `hOValid` inside `views`).
+- `forward_correct_combined_witness`: a single concrete instance (`B = 1, H = 1,
+  T = 3, D = 1`, `Q = [1, 1, 1]`, `K = [0, 1, 10]`, `V = [1, 3, 100]` at row
+  `i = 1`) where `Q` and `K` are nonzero, causal weights on active keys `{0, 1}`
+  are non-uniform (`1/(1+e)` and `e/(1+e)`, giving causal output
+  `(1 + 3e)/(1 + e) ∈ (2, 3)`, `≈ 2.462`), and the causal mask actively hides
+  the large future key `K[2] = 10, V[2] = 100` (dropping the mask raises the
+  unmasked output to `(1 + 3e + 100e¹⁰)/(1 + e + e¹⁰) > 90`, `≈ 99.98`).
+- `forward_correct_nonuniform_witness`: multi-head (`H = 2, T = 2, D = 1`)
+  non-uniform execution witness invoking `forward_correct` and `nonzero_pins_cell`.
+- `causal_lookahead_controls_witness`: invokes the two execution controls
+  `lookahead_fails` and `lookahead_fails_nonzero` from `Check.lean`.
+- `refute_wrong_scale_disagrees`: independent refutation showing that replacing
+  `defaultScale 4` (`1 / 2`) with unscaled `scale = 1` disagrees with
+  `forward_correct`.
 
-### Free-parameter inventory of the 8 headline statements to sign
+### Free-parameter inventory of the 4 headline statements to sign
 1. `sdpa_eq_fa1`: `B H T D : Nat`, `q k v : Tensor B H T D`.
 2. `projection_ok`: `B H T D : Nat`, `views : FA1Views4D B H T T D`,
    `M Bd Bk blocks : Nat`.
@@ -19,15 +30,10 @@ with unscaled `scale = 1` at `D = 4` disagrees with `forward_correct`.
    `M Bd Bk blocks : Nat`, `s : BlockState`.
 4. `forward_correct`: `B H T D M Bd Bk blocks : Nat`, `hBk : 0 < Bk`,
    `hT : 0 < T`, `tiles : T ≤ Bk * blocks`, `width : D ≤ Bd`,
-   `views : FA1Views4D B H T T D`, `q k v : Tensor B H T D`, `s : BlockState`,
-   `batch : s.pids 2 < B`, `head : s.pids 1 < H`, `hq`, `hk`, `hv`,
-   `idx : TileIndex [M, Bd]`, `row : s.pids 0 * M + idx.1.val < T`,
-   `feature : idx.2.1.val < D`.
-5. `next_key_changes_output`: closed concrete witness in `Check.lean`.
-6. `lookahead_fails`: closed concrete witness in `Check.lean`.
-7. `nonzero_pins_cell`: `s : BlockState`, `r : RegionName`, `off : Nat`,
-   `x : ℝ`, `ne : x ≠ 0`, `observed : s.readMem r off = x`.
-8. `lookahead_fails_nonzero`: closed concrete witness in `Check.lean`. -/
+   `views : FA1Views4D B H T T D` (carrying `hOValid`), `q k v : Tensor B H T D`,
+   `s : BlockState`, `batch : s.pids 2 < B`, `head : s.pids 1 < H`,
+   `hq`, `hk`, `hv`, `idx : TileIndex [M, Bd]`,
+   `row : s.pids 0 * M + idx.1.val < T`, `feature : idx.2.1.val < D`. -/
 
 namespace VeriTile.Bench.NanoGPT.Attention.Forward.Witness
 open VeriTile.Triton VeriTile.Examples
@@ -132,24 +138,117 @@ theorem forward_correct_nonuniform_witness :
   rw [hobs, hinit]
   exact hne0
 
+/-! ### Combined single-instance witness: active causal mask + nonzero Q/K + non-uniform weights (`B = 1, H = 1, T = 3, D = 1`) -/
+
+def viewsComb : FA1Views4D 1 1 3 3 1 :=
+  ⟨⟨3, 3, 1, 1, 3, 3, 1, 1, 3, 3, 1, 1, 3, 3, 1, 1,
+    by norm_num [Offset.StridesValid, Offset.maxOffset]⟩, "q", "k", "v", "o"⟩
+
+/-- Nonzero queries `Q = [1, 1, 1]`. -/
+def qComb : Tensor 1 1 3 1 := fun _ => 1
+/-- Nonzero, non-uniform keys `K = [0, 1, 10]` (large masked future key `K[2] = 10`). -/
+def kComb : Tensor 1 1 3 1 := fun (_, _, j, _, _) =>
+  if j.val = 0 then 0 else if j.val = 1 then 1 else 10
+/-- Distinct values `V = [1, 3, 100]` (large value on masked future key `j = 2`). -/
+def vComb : Tensor 1 1 3 1 := fun (_, _, j, _, _) =>
+  if j.val = 0 then 1 else if j.val = 1 then 3 else 100
+
+def stateComb : BlockState :=
+  { (default : BlockState) with
+    mem := fun r off =>
+      if r = "q" then MemCell.real (if off < 3 then 1 else 0)
+      else if r = "k" then MemCell.real (if off = 1 then 1 else if off = 2 then 10 else 0)
+      else if r = "v" then MemCell.real (if off = 0 then 1 else if off = 1 then 3 else if off = 2 then 100 else 0)
+      else MemCell.real 0 }
+
+private theorem loadedComb :
+    TensorView.loaded stateComb viewsComb.qView qComb ∧
+    TensorView.loaded stateComb viewsComb.kView kComb ∧
+    TensorView.loaded stateComb viewsComb.vView vComb := by
+  refine ⟨?_, ?_, ?_⟩
+  · rintro ⟨b, h, i, d, u⟩; fin_cases b; fin_cases h; fin_cases i <;> fin_cases d <;> rfl
+  · rintro ⟨b, h, i, d, u⟩; fin_cases b; fin_cases h; fin_cases i <;> fin_cases d <;> rfl
+  · rintro ⟨b, h, i, d, u⟩; fin_cases b; fin_cases h; fin_cases i <;> fin_cases d <;> rfl
+
+/-- Combined single-instance witness for `forward_correct` (#206): on `B = 1, H = 1,
+T = 3, D = 1` with `Q = [1, 1, 1]`, `K = [0, 1, 10]`, `V = [1, 3, 100]` at row `i = 1`,
+1. `Q` and `K` are nonzero;
+2. the causal attention weights on active keys `{0, 1}` are non-uniform
+   (`1/(1+e)` and `e/(1+e)`), writing tagged cell
+   `finished.mem "o" 1 = MemCell.real ((1 + 3*e)/(1 + e))` with `2 < o[1] < 3`
+   (`≈ 2.462`, strictly above the uniform average `2`);
+3. the causal mask actively hides the large future key `K[2] = 10, V[2] = 100`:
+   dropping the mask (`masked (fun _ _ => True)`) gives
+   `(1 + 3*e + 100*e¹⁰)/(1 + e + e¹⁰) > 90` (`≈ 99.98`), so `o[1] < 3 < 90 < unmasked`. -/
+theorem forward_correct_combined_witness :
+    ∃ finished,
+      exec (kernel viewsComb 16 16 16 1).toAlgKernel stateComb = some finished ∧
+      finished.mem "o" 1 = MemCell.real ((1 + 3 * Real.exp 1) / (1 + Real.exp 1)) ∧
+      2 < finished.readMem "o" 1 ∧
+      finished.readMem "o" 1 < 3 ∧
+      90 < masked (fun _ _ => True) qComb kComb vComb (0, 0, 1, 0, ⟨⟩) ∧
+      finished.readMem "o" 1 ≠ masked (fun _ _ => True) qComb kComb vComb (0, 0, 1, 0, ⟨⟩) := by
+  obtain ⟨hq, hk, hv⟩ := loadedComb
+  obtain ⟨finished, hRun, hVal⟩ := forward_correct (M := 16) (Bd := 16) (Bk := 16) (blocks := 1)
+    (by decide) (by decide) (by decide) (by decide) viewsComb qComb kComb vComb stateComb
+    (by decide) (by decide) hq hk hv (1, 0, ⟨⟩) (by decide) (by decide)
+  have hsc : defaultScale 1 = 1 := by simp [defaultScale]
+  have hsdpa : sdpa qComb kComb vComb (0, 0, 1, 0, ⟨⟩) = (1 + 3 * Real.exp 1) / (1 + Real.exp 1) := by
+    simp [sdpa, masked, hsc, qComb, kComb, vComb, Fin.sum_univ_three]
+    ring
+  have hunmasked : masked (fun _ _ => True) qComb kComb vComb (0, 0, 1, 0, ⟨⟩) =
+      (1 + 3 * Real.exp 1 + 100 * Real.exp 10) / (1 + Real.exp 1 + Real.exp 10) := by
+    simp [masked, hsc, qComb, kComb, vComb, Fin.sum_univ_three]
+    ring
+  have hobs : finished.readMem "o" 1 = (1 + 3 * Real.exp 1) / (1 + Real.exp 1) := by
+    have h1 : finished.readMem "o" 1 = sdpa qComb kComb vComb (0, 0, 1, 0, ⟨⟩) := by
+      simpa [viewsComb, FA1Views4D.outBlockOffsetD, stateComb] using hVal
+    exact h1.trans hsdpa
+  have he1_gt : (2 : ℝ) < Real.exp 1 := by
+    have := Real.add_one_lt_exp (by norm_num : (1 : ℝ) ≠ 0)
+    linarith
+  have he9_gt : (512 : ℝ) < Real.exp 9 := by
+    have hpow : (2 : ℝ) ^ 9 < (Real.exp 1) ^ 9 :=
+      pow_lt_pow_left₀ he1_gt (by norm_num) (by norm_num)
+    rw [← Real.exp_nat_mul] at hpow
+    norm_num at hpow
+    exact hpow
+  have he10_gt : 512 * Real.exp 1 < Real.exp 10 := by
+    have hmul : Real.exp 10 = Real.exp 1 * Real.exp 9 := by
+      rw [← Real.exp_add]; norm_num
+    rw [hmul]
+    nlinarith
+  have hgt2 : 2 < (1 + 3 * Real.exp 1) / (1 + Real.exp 1) := sdpa_head1_row1_gt_two
+  have hlt3 : (1 + 3 * Real.exp 1) / (1 + Real.exp 1) < 3 := by
+    have hden : 0 < 1 + Real.exp 1 := by positivity
+    rw [div_lt_iff₀ hden]
+    linarith
+  have hgt90 : 90 < (1 + 3 * Real.exp 1 + 100 * Real.exp 10) / (1 + Real.exp 1 + Real.exp 10) := by
+    have hden : 0 < 1 + Real.exp 1 + Real.exp 10 := by positivity
+    rw [lt_div_iff₀ hden]
+    linarith
+  have hne0 : (1 + 3 * Real.exp 1) / (1 + Real.exp 1) ≠ 0 := by linarith
+  have hcell := Tests.nonzero_pins_cell finished "o" 1 _ hne0 hobs
+  refine ⟨finished, hRun, hcell, hobs ▸ hgt2, hobs ▸ hlt3, hunmasked ▸ hgt90, ?_⟩
+  rw [hobs, hunmasked]
+  linarith
+
 private def views1H : FA1Views4D 1 1 2 2 1 :=
   ⟨⟨2, 2, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1,
     by norm_num [Offset.StridesValid, Offset.maxOffset]⟩, "q", "k", "v", "o"⟩
 
-/-- Witness invoking the three causal-vs-lookahead controls in `Check.lean`
-(`next_key_changes_output`, `lookahead_fails`, `lookahead_fails_nonzero`). -/
+/-- Witness invoking the two causal-vs-lookahead execution controls in `Check.lean`
+(`lookahead_fails` and `lookahead_fails_nonzero`). -/
 theorem causal_lookahead_controls_witness :
-    (0 : ℝ) ≠ 1 ∧
     (∃ f, exec (kernel views1H 16 16 16 1).toAlgKernel
       { (default : BlockState) with mem := fun r off => MemCell.real (if r = "v" ∧ off = 1 then 2 else 0) } = some f ∧
       f.readMem "o" 0 = 0) ∧
     (∃ f, exec (kernel views1H 16 16 16 1).toAlgKernel
       { (default : BlockState) with mem := fun r off => MemCell.real (if r = "v" then (if off = 0 then 1 else 3) else 0) } = some f ∧
       f.mem "o" 0 = MemCell.real 1) := by
-  have h1 := Tests.next_key_changes_output
   obtain ⟨f0, hRun0, hVal0, _⟩ := Tests.lookahead_fails
   obtain ⟨f1, hRun1, hCell1, _, _⟩ := Tests.lookahead_fails_nonzero
-  exact ⟨by linarith [h1.1, h1.2], ⟨f0, hRun0, hVal0⟩, ⟨f1, hRun1, hCell1⟩⟩
+  exact ⟨⟨f0, hRun0, hVal0⟩, ⟨f1, hRun1, hCell1⟩⟩
 
 /-! ### Independent refutation attempt: unscaled `scale = 1` disagrees with `defaultScale 4 = 1/2` -/
 
@@ -218,6 +317,7 @@ end
 #axiomsClean projection_ok_witness
 #axiomsClean sdpa_and_exec_eq_witness
 #axiomsClean forward_correct_nonuniform_witness
+#axiomsClean forward_correct_combined_witness
 #axiomsClean causal_lookahead_controls_witness
 #axiomsClean refute_wrong_scale_disagrees
 
