@@ -130,9 +130,19 @@ private noncomputable def k11CursorProgram (a : Agent) : AgentProgram K11State :
         else .finish }
 
 /-- Two-rank K11 cursor launch built from `agentProgram` over `Body.threadArgs`.
-Both rank 0 and rank 1 launch their two CTA threads (`.thread ⟨rank, [0]⟩ 0 0`
-and `.thread ⟨rank, [0]⟩ 0 1`), delegating segments and continuations to
-`agentProgram`. -/
+Both rank 0 and rank 1 launch their two active CTA threads
+(`.thread ⟨rank, [0]⟩ 0 0` and `.thread ⟨rank, [0]⟩ 0 1`), delegating segments
+and valid-length continuations to `agentProgram`; a continuation called with a
+value list of the wrong length restarts at `body.start` (which `FireGroup`
+never triggers).
+
+Limits (what this launch does not cover):
+- one CTA per rank (`gridRank = 1`);
+- two active threads per CTA (`threadCount := 2`; the pinned AOT launch has
+  4 warps / 128 threads, and the 126 inactive lanes are not in this launch);
+- `local_rank = rank` on one node;
+- `groups` is proved over the `K11State` reachable-cursor wrapper (decision 1a),
+  not over the raw `Cursor` program. -/
 noncomputable def k11CursorLaunch (w : CellWrites) : Launch K11State where
   program := k11CursorProgram
   start a := match h : k11ThreadSpec a with
