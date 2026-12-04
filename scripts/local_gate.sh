@@ -227,6 +227,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.IndexQueueCapacityTwoClient"
              "lake build tests.lean.dist.HB"
              "lake build tests.lean.dist.HBAsyncRegression"
+             "lake build tests.lean.dist.HBRound"
+             "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
              "lake build tests.lean.dist.Tutorial01AppendixScope"

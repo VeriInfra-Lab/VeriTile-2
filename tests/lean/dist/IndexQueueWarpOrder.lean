@@ -238,7 +238,7 @@ theorem readerHandoff (w : CellWrites) (p : Addr) (hp : p ∈ entry) :
     HB (launch w) history p 0 8 := by
   apply handoff (senderOrders w p hp) (consumer := reader) (poll := 7) (acquire := acq) rfl
   · exact ⟨rfl,rfl,trivial,trivial⟩
-  · refine ⟨by decide, ?_⟩
+  · refine ⟨by decide, ?_, by simp [Counter.IsBarrier]⟩
     intro k x lo hi hx
     interval_cases k; simp [history] at hx
     subst x

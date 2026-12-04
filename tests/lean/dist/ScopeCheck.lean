@@ -132,7 +132,10 @@ example : ¬ ∀ r ∈ [(⟨flag, (.rank 0, notify flag (.atomic .sys .release))
 
 /-- UNSIGNED. S5.2 (#57). The signed soundness composed with the signed bridge
 `SyncEdge.hb_of_readsFrom`: an admitted pair whose acquire reads from its
-release on a history is an `HB` edge. The trace conditions are hypotheses. -/
+release on a history is an `HB` edge. The trace conditions are hypotheses.
+Since #55 (R1) `ReadsFrom` excludes phase and rendezvous counters, so for a pair
+on such a counter the hypothesis `source` cannot hold and this theorem is
+vacuous; barrier pairs are ordered by `RoundEdge` alone. -/
 theorem scopeConsistent_hb {P : Type} {l : Launch P} {h : History}
     {rs : List ScopeReliance} (ok : scopeConsistent l.reach rs = true)
     {r : ScopeReliance} (mem : r ∈ rs) {i j : Nat} {c : Counter} {m : Mode}
@@ -168,7 +171,7 @@ def history : History :=
 `HB` edge on a concrete two-event history. -/
 example (w : CellWrites) : HB (launch w) history flag 0 1 :=
   scopeConsistent_hb (rs := [sysPair]) (r := sysPair) scopeConsistent_crossRankSys
-    (List.mem_singleton_self _) rfl rfl rfl ⟨by omega, fun _ _ _ _ _ => by omega⟩
+    (List.mem_singleton_self _) rfl rfl rfl ⟨by omega, fun _ _ _ _ _ => by omega, by simp [Counter.IsBarrier]⟩
 
 /-! ## 5.5 Trust assumptions -/
 
