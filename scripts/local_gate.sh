@@ -260,7 +260,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeRounds tests.lean.dist.Tutorial06NativeRounds")
-  commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeBank bench.dist.tutorials.T06.Proofs.NativeBankWords bench.dist.tutorials.T06.Proofs.NativeBankRun bench.dist.tutorials.T06.Proofs.NativeEpochs tests.lean.dist.Tutorial06NativeBank")
+  commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeBank bench.dist.tutorials.T06.Proofs.NativeBankWords bench.dist.tutorials.T06.Proofs.NativeBankRun bench.dist.tutorials.T06.Proofs.NativeEpochs bench.dist.tutorials.T06.Proofs.NativeSite bench.dist.tutorials.T06.Proofs.NativeWorld tests.lean.dist.Tutorial06NativeBank tests.lean.dist.Tutorial06NativeWorld")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"
              "python3 bench/dist/tutorials/T06/check_sources.py"

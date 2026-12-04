@@ -1,7 +1,7 @@
 import bench.dist.tutorials.T06.Proofs.NativeBank
 namespace VeriTile.Bench.T06.NativeBank
-open VeriTile.Triton VeriTile.Dist VeriTile.Tests.E2ReadsFromDetermined K11Offset
-open private cta rank send recv emit phase128 from bench.dist.tutorials.T06.K11Offset
+open VeriTile.Triton VeriTile.Dist VeriTile.Tests.E2ReadsFromDetermined NativeSite
+variable [place : Placement]
 open private returning arrival from bench.dist.tutorials.T06.Proofs.NativeBank
 open NativeRounds (Alternates)
 
@@ -12,7 +12,7 @@ private theorem owner_inj : Function.Injective owner := by
   have er := congrArg Agent.rankOf h
   have et := congrArg (fun a => match a with | .thread _ _ t => t | _ => 300) h
   apply Prod.ext
-  · apply Fin.ext; change 2+x.1.val = 2+y.1.val at er; omega
+  · apply Fin.ext; change 2*place.node.val+x.1.val = 2*place.node.val+y.1.val at er; omega
   · exact Fin.ext et
 private noncomputable def lookup (a : Agent) : Option Participant :=
   if h : ∃ u, owner u = a then some h.choose else none
@@ -174,7 +174,7 @@ theorem all_word_prefixes {n : Nat} {w : CellWrites} {init : DistState} {sched f
 private theorem same_word {r t i j : Fin 2} (h : word r t = word i j) : r = i ∧ t = j := by
   have pe := congrArg Addr.space h
   have ix := congrArg Addr.offset h
-  change Space.global (2+r.val) = Space.global (2+i.val) at pe
+  change Space.global (2*place.node.val+r.val) = Space.global (2*place.node.val+i.val) at pe
   exact ⟨Fin.ext (Nat.add_left_cancel (Space.global.inj pe)),Fin.ext ix⟩
 
 private theorem bit_owner {n : Nat} {w : CellWrites} {init : DistState} {f : Config Nat}
@@ -203,6 +203,7 @@ private theorem bit_owner {n : Nat} {w : CellWrites} {init : DistState} {f : Con
     | arrive r t ha code => subst g; simp at he; subst e; simp [arrival,writtenAt] at written
     | leave r t ha code => subst g; simp at he; subst e; simp [returning,writtenAt] at written
 
+omit place in
 private theorem count_program (p : Addr) (a : Agent) (b : Bool) (h : History)
     (own : ∀ x ∈ h, writtenAt p x = some b → x.program? = some a) :
     (h.filterMap (writtenAt p)).count b = ((filterA a h).filterMap (writtenAt p)).count b := by
@@ -221,6 +222,7 @@ private theorem count_program (p : Addr) (a : Agent) (b : Bool) (h : History)
 
 private def activeLane (r t : Fin 2) : Participant := (r,⟨t.val,by omega⟩)
 
+omit place in
 private theorem full_count (p : Addr) (a : Agent) (gs : List Group) (b : Bool) (n : Nat)
     (one : (((gs.flatMap (groupLog a)).filterMap (writtenAt p)).count b) = 1) :
     ((fullLog a ((List.replicate n gs).flatten)).filterMap (writtenAt p)).count b = n := by
@@ -232,6 +234,7 @@ private theorem full_count (p : Addr) (a : Agent) (gs : List Group) (b : Bool) (
   | zero => simp
   | succ k ih => simp [List.replicate_succ,List.flatMap_append,one,ih,Nat.add_comm]
 
+omit place in
 private theorem balance {xs : List Bool} {b : Bool} (alt : Alternates xs b) :
     xs.count Bool.true = xs.count Bool.false + (if b then 1 else 0) := by
   induction alt with
@@ -254,7 +257,7 @@ theorem all_completed_flags {n : Nat} {w : CellWrites} {init : DistState} {sched
   have neg := count_program _ (lane dst src) Bool.false f.history (fun x hx eq => bit_owner inv dst src hx eq)
   rw [log _,show script n (lane src dst) = _ from program n (activeLane src dst)] at pos
   rw [log _,show script n (lane dst src) = _ from program n (activeLane dst src)] at neg
-  rw [full_count _ _ _ _ n (by fin_cases src <;> fin_cases dst <;> decide)] at pos neg
+  rw [full_count _ _ _ _ n (by rcases place with ⟨node⟩; fin_cases node <;> fin_cases src <;> fin_cases dst <;> decide)] at pos neg
   obtain ⟨b,pattern,value⟩ := all_word_prefixes zero run dst src
   refine ⟨pos,neg,?_⟩
   have eq := balance pattern

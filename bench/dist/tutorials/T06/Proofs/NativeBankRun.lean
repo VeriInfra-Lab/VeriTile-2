@@ -1,8 +1,8 @@
 import bench.dist.tutorials.T06.Proofs.NativeBankWords
 
 namespace VeriTile.Bench.T06.NativeBank
-open VeriTile.Dist VeriTile.Triton VeriTile.Tests.E2ReadsFromDetermined K11Offset
-open private cta send recv emit phase128 from bench.dist.tutorials.T06.K11Offset
+open VeriTile.Dist VeriTile.Triton VeriTile.Tests.E2ReadsFromDetermined NativeSite
+variable [place : Placement]
 open private returning arrival from bench.dist.tutorials.T06.Proofs.NativeBank
 open private activeLane owner_inj same_word noInitiate lookup from bench.dist.tutorials.T06.Proofs.NativeBankWords
 
@@ -236,6 +236,7 @@ def fullHistory : History := sweep.flatMap Turn.history
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in
+omit place in
 private theorem readySweep : planOK initialModel sweep = Bool.true := by decide +kernel
 
 private theorem initialized (w : CellWrites) (init : DistState)
@@ -247,11 +248,13 @@ private theorem initialized (w : CellWrites) (init : DistState)
     have h : lookup a = none := by simp [lookup,not_exists.mpr absent]
     simp [Launch.initial,bankLaunch,lineLaunch,script,h]
 
+omit place in
 private theorem every_member (u : Participant) : u ∈ team := by
   exact List.mem_flatMap.mpr ⟨u.1,List.mem_finRange _,List.mem_map.mpr ⟨u.2,List.mem_finRange _,Prod.eta _⟩⟩
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in
+omit place in
 private theorem allDone : team.all (fun u => ((finalModel initialModel sweep).pc u).isNone) = Bool.true := by
   decide +kernel
 
@@ -353,7 +356,7 @@ private theorem interior (src dst : Fin 2) :
     (List.finRange 24).all (fun k =>
       if publicationIndex src dst < k.val ∧ k.val < acquireIndex src dst then
         (casLog[k.val]?).any (skipsWord (word dst src)) else Bool.true) := by
-  fin_cases src <;> fin_cases dst <;> decide +kernel
+  rcases place with ⟨node⟩; fin_cases node <;> fin_cases src <;> fin_cases dst <;> decide +kernel
 
 /-- The remote, reverse and diagonal CAS pairs have their own physical
 release/acquire HB edges in the full two-CTA execution, even on a payload
@@ -434,11 +437,11 @@ theorem completed_phase_reuse (w : CellWrites) (init : DistState)
     rw [hf,hg]
     change some (tally (fullHistory ++ t.history) 1) = some 129
     rw [tally_advance]
-    have counts : tally fullHistory 1 = 128 := by decide +kernel
+    have counts : tally fullHistory 1 = 128 := by rcases place with ⟨node⟩; fin_cases node <;> decide +kernel
     rw [counts]; rfl
   have fresh : g.toMachine.count? l.initialCount (.phase (cta 1) 0) = some 1 := by
     change some (tally g.history 1) = some 1
-    rw [hg]; rfl'
+    rw [hg]; rcases place with ⟨node⟩; fin_cases node <;> rfl'
   refine ⟨carried,fresh,.wait _ _ _ _ _ _ carried (by decide : 128 ≤ 129),?_⟩
   rintro ⟨m,p,v,fire⟩
   cases fire with

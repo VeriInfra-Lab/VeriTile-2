@@ -8,7 +8,8 @@ Each move below runs the signed S4 executor on that invocation's own
 control history. The shared executor has no multi-launch embedding here. -/
 namespace VeriTile.Bench.T06.NativeBank.Epochs
 open VeriTile.Dist VeriTile.Tests.E2ReadsFromDetermined VeriTile.Bench.T06.NativeBank
-open private cta from bench.dist.tutorials.T06.K11Offset
+open VeriTile.Bench.T06.NativeSite
+variable [place : Placement]
 open private arrival returning from bench.dist.tutorials.T06.Proofs.NativeBank
 open private initialModel initialized checkedStep team slots sweep Turn.before Turn.after
   base script_one from bench.dist.tutorials.T06.Proofs.NativeBankRun
@@ -24,6 +25,7 @@ theorem qualified_controls (e r : Fin 2) (t : Fin 128) :
     qualify e (arrival r t).event = .bump ⟨.phase (cta r) e.val,.add,1,.atomic .cta .release⟩ ∧
     qualify e (returning r t).event = .wait (.phase (cta r) e.val) .ge 128 (.atomic .cta .acquire) := ⟨rfl,rfl⟩
 
+omit place in
 theorem persistent_word (e : Fin 2) (p : Addr) (op n m cmp) :
     qualify e (.bump ⟨.word p,op,n,m⟩) = .bump ⟨.word p,op,n,m⟩ ∧
     qualify e (.wait (.word p) cmp n m) = .wait (.word p) cmp n m := ⟨rfl,rfl⟩
@@ -43,6 +45,7 @@ private def enter (s : State) (r : Fin 2) : State := {s with entered := Function
 private def store (s : State) (e : Fin 2) (f : Config Nat) : State :=
   {s with invocation := fun k => if k = e then f else {s.invocation k with mem := f.mem}}
 
+omit place in
 theorem shared_memory (s : State) (e : Fin 2) (f : Config Nat) (k : Fin 2) :
     ((store s e f).invocation k).mem = f.mem := by simp [store]; split <;> rfl
 
@@ -184,19 +187,21 @@ theorem visible_counts :
     count overlapPrefix 0 0 = 128 ∧ count overlapPrefix 0 1 = 0 ∧
     count overlapPrefix 1 0 = 0 ∧ count overlapPrefix 1 1 = 0 ∧
     ∀ e r : Fin 2, count (overlapPrefix ++ overlapTail) e.val r = 128 := by
-  dsimp only
-  refine ⟨by decide +kernel,by decide +kernel,by decide +kernel,by decide +kernel,?_⟩
-  intro e r; fin_cases e <;> fin_cases r <;> decide +kernel
+  rcases place with ⟨node⟩
+  fin_cases node <;> dsimp only <;> refine ⟨by decide +kernel,by decide +kernel,by decide +kernel,by decide +kernel,?_⟩
+  all_goals intro e r; fin_cases e <;> fin_cases r <;> decide +kernel
 
 private def stop := finish start overlapPrefix
 private def last := finish stop overlapTail
 
 set_option maxRecDepth 128000 in
 set_option maxHeartbeats 6000000 in
+omit place in
 private theorem okPrefix : OK start overlapPrefix := by decide +kernel
 
 set_option maxRecDepth 128000 in
 set_option maxHeartbeats 6000000 in
+omit place in
 private theorem okTail : OK stop overlapTail := by decide +kernel
 
 private def closed (m : Check) :=
@@ -204,6 +209,7 @@ private def closed (m : Check) :=
 
 set_option maxRecDepth 128000 in
 set_option maxHeartbeats 6000000 in
+omit place in
 private theorem facts :
     stop.entered 0 = Bool.true ∧ stop.entered 1 = Bool.false ∧
     (atCall stop 0).pc (1,2) = some 0 ∧ (atCall stop 1).pc (0,1) = some 1 ∧
@@ -232,24 +238,25 @@ At the checkpoint PE2 has already published on the next call's PE2→PE3
 word, while PE3 thread 2 is at its first arrival of the earlier call.
 All other memory is framed, including the signed payload in the external
 client. A single global S4 Run for the combined history remains #818. -/
-theorem overlap (w : CellWrites) (init : DistState)
-    (zero : ∀ d s, (init.cell (K11Offset.word d s)).readAs .nat = some 0) :
+theorem overlap_framed (w : CellWrites) (init : DistState)
+    (zero : ∀ d s, (init.cell (NativeSite.word d s)).readAs .nat = some 0) :
     ∃ mid f, RunCalls w (initial w init) overlapPrefix mid ∧ RunCalls w mid overlapTail f ∧
       mid.entered 0 = Bool.true ∧ mid.entered 1 = Bool.false ∧
       (mid.invocation 0).pc (owner (1,2)) = some (.ready 0) ∧
       (mid.invocation 1).pc (owner (0,1)) = some (.ready 1) ∧
-      ((mid.invocation 0).mem.cell (K11Offset.word 1 0)).readAs .nat = some 1 ∧
-      ((mid.invocation 1).mem.cell (K11Offset.word 1 0)).readAs .nat = some 1 ∧
+      ((mid.invocation 0).mem.cell (NativeSite.word 1 0)).readAs .nat = some 1 ∧
+      ((mid.invocation 1).mem.cell (NativeSite.word 1 0)).readAs .nat = some 1 ∧
       (∀ e, Complete (f.invocation e)) ∧
-      (∀ e d s, ((f.invocation e).mem.cell (K11Offset.word d s)).readAs .nat = some 0) ∧
-      (∀ e p, (∀ d s, K11Offset.word d s ≠ p) → (f.invocation e).mem.cell p = init.cell p) := by
+      (∀ e d s, ((f.invocation e).mem.cell (NativeSite.word d s)).readAs .nat = some 0) ∧
+      (∀ e p, (∀ d s, NativeSite.word d s ≠ p) → (mid.invocation e).mem.cell p = init.cell p) ∧
+      (∀ e p, (∀ d s, NativeSite.word d s ≠ p) → (f.invocation e).mem.cell p = init.cell p) := by
   have first : Holds init start (initial w init) := ⟨fun _ => initialized w init zero,rfl⟩
   obtain ⟨mid,rr,rep⟩ := replay w init start _ first overlapPrefix okPrefix
   obtain ⟨f,rs,rep'⟩ := replay w init stop _ rep overlapTail okTail
   change Holds init stop mid at rep
   change Holds init last f at rep'
   obtain ⟨entered,waiting,old,fresh,one,_,values⟩ := facts
-  refine ⟨mid,f,rr,rs,rep.2 ▸ entered,rep.2 ▸ waiting,?_,?_,?_,?_,complete_of rep',?_,?_⟩
+  refine ⟨mid,f,rr,rs,rep.2 ▸ entered,rep.2 ▸ waiting,?_,?_,?_,?_,complete_of rep',?_,?_,?_⟩
   · rw [(rep.1 0).pc,old]; rfl
   · rw [(rep.1 1).pc,fresh]; rfl
   · exact ((rep.1 0).bits (1,0)).trans (congrArg some one)
@@ -257,8 +264,25 @@ theorem overlap (w : CellWrites) (init : DistState)
   · intro e d s
     have v := List.all_eq_true.mp (List.all_eq_true.mp values d (List.mem_finRange _)) s (List.mem_finRange _)
     exact ((rep'.1 e).bits (d,s)).trans (congrArg some (beq_iff_eq.mp v))
+  · intro e p outside; exact (rep.1 e).frame p (fun q => outside q.1 q.2)
   · intro e p outside; exact (rep'.1 e).frame p (fun q => outside q.1 q.2)
 
+/-- The original two-rank interface to the framed execution. -/
+theorem overlap (w : CellWrites) (init : DistState)
+    (zero : ∀ d s, (init.cell (NativeSite.word d s)).readAs .nat = some 0) :
+    ∃ mid f, RunCalls w (initial w init) overlapPrefix mid ∧ RunCalls w mid overlapTail f ∧
+      mid.entered 0 = Bool.true ∧ mid.entered 1 = Bool.false ∧
+      (mid.invocation 0).pc (owner (1,2)) = some (.ready 0) ∧
+      (mid.invocation 1).pc (owner (0,1)) = some (.ready 1) ∧
+      ((mid.invocation 0).mem.cell (NativeSite.word 1 0)).readAs .nat = some 1 ∧
+      ((mid.invocation 1).mem.cell (NativeSite.word 1 0)).readAs .nat = some 1 ∧
+      (∀ e, Complete (f.invocation e)) ∧
+      (∀ e d s, ((f.invocation e).mem.cell (NativeSite.word d s)).readAs .nat = some 0) ∧
+      (∀ e p, (∀ d s, NativeSite.word d s ≠ p) → (f.invocation e).mem.cell p = init.cell p) := by
+  obtain ⟨mid,f,rr,rs,entered,waiting,old,fresh,v₀,v₁,done_,zero_,_,frame⟩ := overlap_framed w init zero
+  exact ⟨mid,f,rr,rs,entered,waiting,old,fresh,v₀,v₁,done_,zero_,frame⟩
+
+#axiomsClean overlap_framed
 #axiomsClean qualified_controls
 #axiomsClean persistent_word
 #axiomsClean cannot_enter

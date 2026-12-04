@@ -1,12 +1,15 @@
 import bench.dist.tutorials.T06.Proofs.NativeRounds
 import bench.dist.tutorials.T05.Proofs.RankedBarrier
+import bench.dist.tutorials.T06.Proofs.NativeSite
 
 namespace VeriTile.Bench.T06.NativeBank
-open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist K11Offset
+open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist NativeSite
 open VeriTile.Tests.E2ReadsFromDetermined (Group)
-open private body cuts args cta rank physicalArgs physical send recv emit phase128 from bench.dist.tutorials.T06.K11Offset
+open private body cuts args from bench.dist.tutorials.T06.K11Offset
 open private lowerExtra visitWork visitNode visitNodes visitSite lowerSite scalarResult writeCode
   Prefix.run stepPrefixCode stepPrefixStmt noAtomicStmt from VeriTile.Dist.Frontend.TritonDist.Segments
+
+variable [place : Placement]
 
 def actor (r : Fin 2) (t : Fin 128) := Agent.thread (cta r) 0 t
 def sourceGroups (r : Fin 2) (t : Fin 128) : List Group :=
@@ -20,12 +23,12 @@ set_option maxRecDepth 64000 in
 set_option maxHeartbeats 900000 in
 private theorem inactive (r : Fin 2) (t : Fin 128) (skip : ¬ t.val < 2) :
     physical r t 2 = some (phase128 r t) := by
-  have rValid : (cta r).rank < 4 := by change 2 + r.val < 4; omega
+  have rValid : (cta r).rank < 4 := by change 2 * place.node.val + r.val < 4; have bound := place.node.isLt; omega
   have condition :
       (Tile.cop ComparableDType.nat.lt Broadcast.nil (Tile.scalar t.val) (Tile.scalar 2)).data PUnit.unit =
         Bool.false := decide_eq_false skip
   have whole : (body r (rank r) "flag").wholeSimt = Bool.true := by rfl'
-  simp only [physical,cuts,Cursor.prepare,Body.start,whole,physicalArgs,args,Agent.cta?,Agent.rankOf,rValid,
+  simp only [physical,cuts,Cursor.prepare,Body.start,whole,physicalArgs,argsAt,args,Agent.cta?,Agent.rankOf,rValid,
     Bool.not_true,Bool.true_and,Bool.and_true,Bool.false_or,Option.isSome_some,Fin.is_lt,decide_true,
     guard,Bool.not_false,if_true,Option.pure_def,Cursor.enter]
   simp only [body,cutNodes,cutNode,noAtomicStmts,noAtomicStmt,Bool.true_and,
@@ -48,11 +51,12 @@ participants, including the inactive lanes, issue the CTA arrival and GE128. -/
 theorem checked_lanes (r : Fin 2) (t : Fin 128) : issuedGroups r t = some (sourceGroups r t) := by
   by_cases h : t.val < 2
   · have : t.val = 0 ∨ t.val = 1 := by omega
+    rcases place with ⟨node⟩
     rcases this with z|z
     · have e : t = 0 := Fin.ext z
-      subst t; fin_cases r <;> rfl'
+      subst t; fin_cases node <;> fin_cases r <;> rfl'
     · have e : t = 1 := Fin.ext z
-      subst t; fin_cases r <;> rfl'
+      subst t; fin_cases node <;> fin_cases r <;> rfl'
   · simpa [issuedGroups,sourceGroups,h] using inactive r t h
 
 private def returning (r : Fin 2) (t : Fin 128) : Emission :=
@@ -92,8 +96,8 @@ theorem reusing_phase_fires_early (w : CellWrites) (mem : DistState) :
     Fire l carried (returning 1 0) mem [] none ∧
     ¬ ∃ m p v, Fire l fresh (returning 1 0) m p v := by
   intro l carried fresh
-  have enough : carried.count? l.initialCount (.phase (cta 1) 0) = some 129 := by rfl'
-  have freshCount : fresh.count? l.initialCount (.phase (cta 1) 0) = some 1 := by rfl
+  have enough : carried.count? l.initialCount (.phase (cta 1) 0) = some 129 := by rcases place with ⟨node⟩; fin_cases node <;> rfl'
+  have freshCount : fresh.count? l.initialCount (.phase (cta 1) 0) = some 1 := by rcases place with ⟨node⟩; fin_cases node <;> rfl
   refine ⟨enough,freshCount,?_,?_⟩
   · exact .wait (actor 1 0) (.phase (cta 1) 0) .ge 128 (.atomic .cta .acquire) 129 enough (by decide : 128 ≤ 129)
   · rintro ⟨m,p,v,fire⟩
