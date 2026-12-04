@@ -3767,6 +3767,9 @@ def Call.ReadFree : Call → Prop
   | .handoff _ => True
   | .extra .barrier => True
   | .extra (.compareExchangeSpin ..) => True
+  | .extra (.wait ..) => True
+  | .extra (.ldAcquireSpin ..) => True
+  | .extra (.memory _ _ _ (.store _)) => True
   | _ => False
 
 mutual
@@ -3880,6 +3883,81 @@ private theorem lowerDL_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : 
     exact writeCode_readFree (copyResult_readFree hst)
   | simt _ _ _ _ => cases h
 
+private theorem list_mapM_forall {α β : Type _} {f : α → Option β} {P : β → Prop}
+    {xs : List α} {ys : List β} (hm : xs.mapM f = some ys)
+    (hf : ∀ x ∈ xs, ∀ y, f x = some y → P y) : ∀ y ∈ ys, P y := by
+  induction xs generalizing ys with
+  | nil => simp at hm; subst hm; intro _ h; cases h
+  | cons x xs ih =>
+    rw [List.mapM_cons] at hm
+    obtain ⟨y, hy, hm⟩ := Option.bind_eq_some_iff.mp hm
+    obtain ⟨ys', hys', hret⟩ := Option.bind_eq_some_iff.mp hm
+    simp only [Pure.pure, Option.some.injEq] at hret
+    subst hret
+    intro z hz
+    rcases List.mem_cons.mp hz with rfl | hz'
+    · exact hf x (List.mem_cons_self ..) _ hy
+    · exact ih hys' (fun a ha => hf a (List.mem_cons_of_mem _ ha)) z hz'
+
+private theorem projectAccess_store_readFree {args : LaunchArgs} {site : CallSite} {last : Bool}
+    {a : LanguageExtra.AccessPlan MemCell} {v : MemCell} {w : Work}
+    (hop : a.op = .store v) (hp : projectAccess args site last a = some w) : w.ReadFree := by
+  unfold projectAccess at hp
+  obtain ⟨reading, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  rw [hop] at hp
+  dsimp only at hp
+  cases reading with
+  | none =>
+    simp only [Bind.bind, Option.bind, Option.some.injEq] at hp
+    subst hp; rfl
+  | some r =>
+    cases r with
+    | nvshmem _ =>
+      simp only [Bind.bind, Option.bind] at hp
+      cases hp
+    | int32 | int64 =>
+      obtain ⟨val, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+      simp only [Option.some.injEq] at hp
+      subst hp; rfl
+
+open private evalAddr evalOp from VeriTile.Dist.Frontend.TritonDist.LanguageExtra in
+private theorem lower_memory_store_ops {ctx : LanguageExtra.Context MemCell}
+    {ptr : Syntax} {mask : Option Syntax} {mode : Mode} {val : Syntax}
+    {accesses : List (LanguageExtra.AccessPlan MemCell)}
+    (hres : (LanguageExtra.Call.memory ptr mask mode (.store val)).lower ctx = some (.accesses accesses)) :
+    ∀ p ∈ accesses, ∃ v, p.op = .store v := by
+  unfold LanguageExtra.Call.lower at hres
+  dsimp only at hres
+  obtain ⟨count, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+  have hbody : ∀ (active : List Bool),
+      (do
+        guard (active.length = count)
+        let lanes := active.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none
+        let plans ← lanes.mapM fun lane => do
+          return ⟨lane, ← evalAddr ctx ptr lane, mode, ← evalOp ctx lane (.store val)⟩
+        return LanguageExtra.Result.accesses plans) = some (.accesses accesses) →
+      ∀ p ∈ accesses, ∃ v, p.op = .store v := by
+    intro active hact
+    obtain ⟨_, _, hact⟩ := Option.bind_eq_some_iff.mp hact
+    obtain ⟨plans, hmap, hret⟩ := Option.bind_eq_some_iff.mp hact
+    simp only [Pure.pure, Option.some.injEq, LanguageExtra.Result.accesses.injEq] at hret
+    subst hret
+    exact list_mapM_forall hmap fun lane _ p hp => by
+      obtain ⟨addr, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+      obtain ⟨opv, hopv, hp⟩ := Option.bind_eq_some_iff.mp hp
+      simp only [Pure.pure, Option.some.injEq] at hp
+      subst hp
+      change (ctx.evalValue val lane).map .store = some opv at hopv
+      obtain ⟨v, _, hv⟩ := Option.map_eq_some_iff.mp hopv
+      exact ⟨v, hv.symm⟩
+  cases mask with
+  | some maskSrc =>
+    dsimp only at hres
+    obtain ⟨active, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+    exact hbody active hres
+  | none =>
+    exact hbody (List.replicate count Bool.true) hres
+
 private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : BlockState}
     {site : CallSite} {work : List Work}
     (hcall : site.call.ReadFree) (hpc : pc.ReadFree)
@@ -3916,7 +3994,10 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
       exact singleton_readFree _
     · dsimp only at h
       split at h
-      · cases hcall
+      · obtain ⟨wait, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h
+        refine ⟨hpc, fun w hw => ?_⟩
+        simp only [List.mem_singleton] at hw; subst hw; rfl
       · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨res, hres, h⟩ := Option.bind_eq_some_iff.mp h
         cases res with
@@ -3939,7 +4020,7 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
             cases h
             refine ⟨hpc, fun w hw => ?_⟩
             simp only [List.mem_singleton] at hw; subst hw; rfl
-        | accesses _ =>
+        | accesses accesses =>
           cases call with
           | barrier =>
             unfold LanguageExtra.Call.lower at hres
@@ -3958,7 +4039,36 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
             obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
             obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
             cases hres
-          | tid _ | laneid | shuffle _ _ _ _ | membar | memory _ _ _ _ | wait _ _ _ _ | ldAcquireSpin _ _ _ =>
+          | wait _ _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
+          | ldAcquireSpin _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
+          | memory ptr mask mode op =>
+            cases op with
+            | store val =>
+              have hstore := lower_memory_store_ops hres
+              obtain ⟨res', hres', h⟩ := Option.bind_eq_some_iff.mp h
+              rw [hres] at hres'
+              cases hres'
+              obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+              obtain ⟨work', hmapW, h⟩ := Option.bind_eq_some_iff.mp h
+              cases h
+              have hpc' : (seedInactive args site accesses pc).ReadFree := by
+                unfold seedInactive
+                cases site.dest <;> cases accesses <;> exact hpc
+              refine ⟨hpc', list_mapM_forall hmapW fun item _ w hw => ?_⟩
+              have hmem : accesses.toArray[item.1] ∈ accesses := by
+                simp [List.getElem_mem]
+              obtain ⟨v, hv⟩ := hstore _ hmem
+              exact projectAccess_store_readFree hv hw
+            | load | add _ | compareExchange _ _ => cases hcall
+          | tid _ | laneid | shuffle _ _ _ _ | membar =>
             cases hcall
   | selectRole reg =>
     simp only [lowerSite, hc, Option.map_eq_some_iff] at h
