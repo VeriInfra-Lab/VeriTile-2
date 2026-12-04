@@ -20,6 +20,9 @@ def producerSig : CallSignature where
   pointers := [("counter_ptr", .i32), ("barrier_ptr", .i32)]
   scalars := [("group_id", .integer), ("num_block_m", .integer), ("tiles_n_this_group", .integer)]
 
+-- This terminal counter publication has no closing barrier. Retain the
+-- ordinary source IR used by the full D4 producer.
+set_option tritonDist.inferImplicitRegions false in
 def nonPersistentPublish (counter_ptr barrier_ptr : RegionName) : Body :=
   with_triton_signature producerSig in triton {
   thread_idx = tid(axis=0)
