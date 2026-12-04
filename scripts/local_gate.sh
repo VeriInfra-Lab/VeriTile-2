@@ -302,6 +302,7 @@ if [ "$lean" = 1 ]; then
              "python3 -B bench/dist/tutorials/T06/test_native_rounds.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
+             "lake build tests.lean.dist.T07GemmSegment"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
