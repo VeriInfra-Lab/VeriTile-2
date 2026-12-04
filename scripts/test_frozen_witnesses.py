@@ -35,8 +35,9 @@ class WitnessGate(unittest.TestCase):
         shutil.copyfile(SCRIPTS.parent / 'lean-toolchain', self.root / 'lean-toolchain')
         (self.root / 'lakefile.toml').write_text('name = "test"\nversion = "0.1.0"\n[[lean_lib]]\nname = "Witness"\n')
         self.source = self.root / 'Witness.lean'
-        # A stand-in for Mathlib's Finite: Bool is finite, Nat has no instance.
+        # A stand-in for Mathlib's Finite: Bool and every Prop are finite, Nat has no instance.
         self.source.write_text('universe u\nclass Finite (α : Sort u) : Prop\ninstance : Finite Bool := ⟨⟩\n'
+                               'instance (p : Prop) : Finite p := ⟨⟩\n'
                                'namespace Witness\n'
                                'theorem appendLength (a b : List Nat) : (a ++ b).length = a.length + b.length := by simp\n'
                                'theorem oneTwo : ([1] ++ [2,3] : List Nat).length = 3 := appendLength _ _\n'
@@ -44,6 +45,7 @@ class WitnessGate(unittest.TestCase):
                                'theorem closed : 1 + 1 = 2 ∧ ∀ b : Bool, (b || true) = true := ⟨rfl, by decide⟩\n'
                                'theorem parameter (n : Nat) : n + 0 = n := rfl\n'
                                'theorem premise : 1 = 2 → 3 = 4 := by decide\n'
+                               'theorem letPremise : let x := 1; x = 2 → False := by decide\n'
                                'theorem forallNat : True ∧ ∀ n : Nat, n + 0 = n := ⟨trivial, fun _ => rfl⟩\n'
                                'theorem existsNat : True ∧ ∃ n : Nat, n = 1 := ⟨trivial, 1, rfl⟩\n'
                                'end Witness\n')
@@ -109,17 +111,18 @@ class WitnessGate(unittest.TestCase):
         self.cli(False, 'Witness.unsigned: stale pending entry, statement is not signed')
 
     def test_self_witness(self):
-        names = ('closed', 'parameter', 'premise', 'forallNat', 'existsNat')
+        names = ('closed', 'parameter', 'premise', 'letPremise', 'forallNat', 'existsNat')
         self.statements.write_text(self.statements.read_text() +
                                    ''.join(f'Witness.{n}\tWitness\t-\tfixture\n' for n in names))
         self_row = lambda n: f'Witness.{n}\tSELF\tWitness\tClosed fixture instance.\n'
         self.witnesses.write_text(HEADER + self.legacy + self.row + self_row('closed'))
         self.pending(*(f'Witness.{n}' for n in names[1:]))
         self.pending('Witness.closed', name='SELF_WITNESSED')
-        self.cli(True, '1 witnessed signed rows and 1 reasoned legacy exemptions; 4 pending rows owe a witness; '
+        self.cli(True, '1 witnessed signed rows and 1 reasoned legacy exemptions; 5 pending rows owe a witness; '
                        '1 closed rows witness themselves')
         for name, diagnostic in (('parameter', 'SELF needs a closed statement without parameters or premises'),
                                  ('premise', 'SELF needs a closed statement without parameters or premises'),
+                                 ('letPremise', 'SELF needs a closed statement without parameters or premises'),
                                  ('forallNat', 'quantifier n ranges over Nat, not a finite type'),
                                  ('existsNat', 'quantifier n ranges over Nat, not a finite type')):
             with self.subTest(name):
@@ -132,3 +135,10 @@ class WitnessGate(unittest.TestCase):
         self.pending(*(f'Witness.{n}' for n in names[1:]))
         self.pending(name='SELF_WITNESSED')
         self.cli(False, 'Witness.closed: SELF needs an owner-approved row in SELF_WITNESSED')
+        # A whitelisted name must record SELF: not a real witness, not a pending row, not an unsigned name.
+        self.pending('Witness.closed', 'Witness.unsigned', name='SELF_WITNESSED')
+        self.cli(False, 'Witness.unsigned: stale SELF_WITNESSED entry')
+        self.pending('Witness.closed', 'Witness.parameter', name='SELF_WITNESSED')
+        self.cli(False, 'Witness.parameter: stale SELF_WITNESSED entry')
+        self.pending('Witness.closed', PROBE, name='SELF_WITNESSED')
+        self.cli(False, f'{PROBE}: stale SELF_WITNESSED entry')

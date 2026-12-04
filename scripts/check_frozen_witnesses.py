@@ -129,7 +129,8 @@ LEAN = r'''
 open Lean Meta
 
 -- Every binder of the statement as written (∀, ∃, fun, Σ, let) must range over a type with a
--- `Finite` instance; definitions the statement mentions are not unfolded.
+-- `Finite` instance; definitions the statement mentions are not unfolded. A binder over a `Prop`
+-- counts as finite (Mathlib's subsingleton instance), so an implication nested in the statement passes.
 private partial def finiteBinders (statement : Name) : Expr → MetaM Unit
   | .forallE n d b _ | .lam n d b _ => do
     finiteBinders statement d
@@ -183,9 +184,11 @@ run_cmd do
       throwError "{name}: declared in {env.header.moduleNames[index.toNat]!}, listed in {moduleName}"
     if (← collectAxioms name).contains ``sorryAx then
       throwError "{name}: SELF statement depends on sorryAx"
-    unless info.levelParams.isEmpty && !info.type.consumeMData.isForall do
-      throwError "{name}: SELF needs a closed statement without parameters or premises"
-    Elab.Command.liftTermElabM (finiteBinders name info.type)
+    Elab.Command.liftTermElabM do
+      -- whnfCore sees through top-level `let`s and metadata, so `let x := 1; A → B` counts as a premise.
+      unless info.levelParams.isEmpty && !(← whnfCore info.type).isForall do
+        throwError "{name}: SELF needs a closed statement without parameters or premises"
+      finiteBinders name info.type
 '''
 
 
@@ -199,6 +202,8 @@ def check(statements, witnesses, repo=ROOT):
     errors.extend(f'{s}: statement is not signed' for s in sorted(recorded - signed))
     errors.extend(f'{s}: stale pending entry, delete it from PENDING' for s in sorted(PENDING & recorded))
     errors.extend(f'{s}: stale pending entry, statement is not signed' for s in sorted(PENDING - signed))
+    errors.extend(f'{s}: stale SELF_WITNESSED entry, its ledger row does not record SELF'
+                  for s in sorted(SELF_WITNESSED - {r[0] for r in ledger.values() if r[1] == 'SELF'}))
     checks, closed, exempt = set(), set(), 0
     for statement, witness, module, note in ledger.values():
         if not note.strip():
