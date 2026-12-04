@@ -692,7 +692,7 @@ theorem crossFree {p : Addr} {i j : Nat} (hi : i < 12) (hj : 12 ≤ j) :
     have hb : b.1 = consumer := (yC.2 b yb).1
     rw [ha, hb] at pairs
     exact no_pairs _ _ _ _ ((yC.2 b yb).2 _ _ acq) pairs
-  · obtain ⟨a, event, b, c, _, m, n, m', _, src, _, dst, _, pairs⟩ := count
+  · obtain ⟨a, event, b, c, _, m, _, n, m', _, src, _, dst, _, _, _, pairs⟩ := count
     rw [hx] at src
     rw [hy] at dst
     have ha : a = producer := xP.2 _ src

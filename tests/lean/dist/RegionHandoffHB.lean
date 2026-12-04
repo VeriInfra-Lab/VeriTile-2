@@ -19,7 +19,8 @@ private def acquireCAS : Occurrence :=
   .issued lane ⟨lane,.access .update flag (.atomic .sys .acquire),.update id⟩
 
 private theorem positive (l : Launch P) (src dst : Agent) (word : Addr) (first : Occurrence)
-    (owner : first.program? = some src) (clean : first.onlyAddsTo (.word word))
+    -- `_clean` is unused since #838 (D4): writes before the release need not be add-only.
+    (owner : first.program? = some src) (_clean : first.onlyAddsTo (.word word))
     (localScope : Scope.gpu.covers src dst) (threshold : Nat) :
     let bump := issued src (.bump ⟨.word word,.add,1,.atomic .gpu .release⟩)
     let wait := issued dst (.wait (.word word) .ge threshold (.atomic .gpu .acquire))
@@ -31,16 +32,9 @@ private theorem positive (l : Launch P) (src dst : Agent) (word : Addr) (first :
   have before : HB l h payload 0 1 :=
     .single ⟨_,_,rfl,rfl,by decide,.inl ⟨src,owner,rfl⟩⟩
   have cross : CountingEdge l h payload 1 2 := by
-    refine ⟨src,_,dst,.word word,1,.atomic .gpu .release,threshold,.atomic .gpu .acquire,
-      by decide,rfl,rfl,rfl,?_,?_,?_,localScope,localScope⟩
-    · intro x hx
-      change x ∈ [first,bump] at hx
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-      rcases hx with rfl | rfl
-      · exact clean
-      · simp [bump, issued, Occurrence.onlyAddsTo, Event.onlyAddsTo]
-    · rfl
-    · rfl
+    -- #838 (D4): only occurrences strictly between the bump (1) and the wait (2) must be add-only.
+    exact ⟨src,_,dst,.word word,1,.atomic .gpu .release,.ge,threshold,.atomic .gpu .acquire,
+      by decide,rfl,rfl,rfl,Or.inl rfl,nofun,fun _ _ _ _ _ => by omega,rfl,rfl,localScope,localScope⟩
   have afterEdge : DirectHB l h payload 2 3 :=
     ⟨_,_,rfl,rfl,by decide,.inl ⟨dst,rfl,rfl⟩⟩
   exact (before.trans cross.hb).tail afterEdge
@@ -62,7 +56,7 @@ private theorem previous {l : Launch P} {h : History} {p i j a reads writes}
     cases bad
   · obtain ⟨_,_,_,_,_,bad,_⟩ := sync
     cases bad
-  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
 
 private theorem deleted (l : Launch P) {src dst : Agent} (different : src ≠ dst)
