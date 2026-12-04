@@ -59,6 +59,48 @@ theorem original_scope_inconsistent :
 theorem appendix_scope_consistent :
     ((extract queue [] (variant .sys .sys (original .eq))).map (scopeConsistent .global)) = some true := by decide
 
+/-- All cross-agent word-notify/word-wait comparisons in a trace. The queue
+address labels the scope inquiry. This enumeration also compares events that
+do not form a chronological reads-from edge. -/
+def crossAgentWordPairs (t : Trace) : List ScopeReliance :=
+  let notifies := t.filter fun (_, e) => match e with
+    | .bump ⟨.word _, _, _, _⟩ => true
+    | _ => false
+  let waits := t.filter fun (_, e) => match e with
+    | .wait (.word _) _ _ _ => true
+    | _ => false
+  notifies.flatMap fun w =>
+    (waits.filter fun r => decide (r.1 ≠ w.1)).map fun r => ⟨queue, w, r⟩
+
+/-- With two agents, one slot and two rounds, both comparisons yield eight
+cross-agent pairs. Every original pair fails individually and every pair in
+the hand-modelled Appendix A variant passes individually. -/
+theorem all_cross_agent_word_pairs : ∀ cmp ∈ [Cmp.eq, .ge],
+    let oldPairs := crossAgentWordPairs (original cmp)
+    let fixedPairs := crossAgentWordPairs (variant .sys .sys (original cmp))
+    oldPairs.length = 8 ∧ fixedPairs.length = 8 ∧
+      oldPairs.all (fun r => !scopeConsistent .global [r]) = true ∧
+      fixedPairs.all (fun r => scopeConsistent .global [r]) = true := by decide
+
+/-- Removing the payload accesses preserves the observed word handoffs and their
+scope results. The checker receives a cell label, with no payload readback. -/
+example : ∀ cmp ∈ [Cmp.eq, .ge],
+    let noAccess := (original cmp).filter fun (_, e) => match e with
+      | .access .. => false
+      | _ => true
+    noAccess.length = 20 ∧ results noAccess = some (expected false false) ∧
+      results (variant .sys .sys noAccess) = some (expected true true) := by
+  intro cmp hc
+  rcases (show cmp = .eq ∨ cmp = .ge by simpa using hc) with rfl | rfl <;> decide
+
+/-- Each of the three publications is needed by a later enabled wait in the
+concrete replay. Removing any one stops both scope variants for eq and ge. -/
+example : ∀ cmp ∈ [Cmp.eq, .ge], ∀ publication ∈
+    [(notify producer 1).event, (notify consumer 2).event, (notify producer 3).event],
+    let missing := (original cmp).filter fun e => e.2 != publication
+    extract queue [] missing = none ∧ extract queue [] (variant .sys .sys missing) = none := by
+  decide
+
 example : results (variant .gpu .sys (original .eq)) = some (expected true false) := by decide
 example : results (variant .sys .gpu (original .eq)) = some (expected false true) := by decide
 
@@ -66,6 +108,7 @@ example : results (variant .sys .gpu (original .eq)) = some (expected false true
 example : extract queue [] ((original .eq).filter fun (a,e) => !(a == consumer &&
     e == (notify consumer 2).event)) = none := by rfl
 
+#print axioms all_cross_agent_word_pairs
 #print axioms original_scope_inconsistent
 #print axioms original_handoffs
 #print axioms appendix_handoffs

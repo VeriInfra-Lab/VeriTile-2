@@ -1,0 +1,102 @@
+kind	module containing compiled record	declaration	applications in types and bodies
+direct	VeriTile.Examples.AttentionForwardClosedForm	VeriTile.Examples.AttentionForwardClosedForm.attention_forward_triton_surface	3
+direct	VeriTile.Examples.AttentionForwardClosedForm	VeriTile.Examples.AttentionForwardClosedForm.attnLoopBody	1
+direct	VeriTile.Examples.AttentionForwardClosedForm	VeriTile.Examples.AttentionForwardClosedForm.attn_loopBody_steps	2
+direct	VeriTile.Examples.AttentionForwardClosedForm	VeriTile.Examples.AttentionForwardClosedForm.kmask_eval	4
+direct	VeriTile.Examples.AttentionForwardClosedForm	VeriTile.Examples.AttentionForwardClosedForm.preLoop_scalars	8
+direct	VeriTile.Examples.AttentionForwardClosedForm	VeriTile.Examples.AttentionForwardClosedForm.vmask_eval	4
+direct	VeriTile.Interp.Bridge.EvalOp	VeriTile.Interp.evalOp_bridge._unary	3
+direct	bench.examples.RowWiseSum.Kernels	VeriTile.Bench.Examples.RowWiseSum.Kernels.reversedKernel	2
+direct	bench.examples.RowWiseSum.Proofs.FP	VeriTile.Bench.Examples.RowWiseSum.Kernels.reversedKernel.eq_1	2
+direct	bench.examples.RowWiseSum.Proofs.FP	VeriTile.Bench.Examples.RowWiseSumFPEquiv.reversed_run	4
+direct	bench.examples.RowWiseSum.Proofs.Real	VeriTile.Bench.Examples.RowWiseSum.Kernels.reversedKernel.eq_1	2
+direct	bench.examples.RowWiseSum.Proofs.Real	VeriTile.Bench.Examples.RowWiseSum.reversed_region_run	6
+direct	bench.examples.RowWiseSum.RealCorrect	VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_reversed_correctness	10
+direct	tests.lean.AlgorithmProgramIO	VeriTile.Triton.AlgorithmProgramRegression.swapSource	1
+direct	tests.lean.AlgorithmProgramIO	VeriTile.Triton.AlgorithmProgramRegression.swapSource._proof_1	2
+direct	tests.lean.AlgorithmProgramIO	VeriTile.Triton.AlgorithmProgramRegression.swapSource.eq_1	1
+direct	tests.lean.AlgorithmProgramIO	VeriTile.Triton.AlgorithmProgramRegression.swap_runs	1
+direct	tests.lean.CastReverseRange	VeriTile.Tests.CastReverseRange.explicitCast	1
+direct	tests.lean.CastReverseRange	VeriTile.Tests.CastReverseRange.mirrored	1
+direct	tests.lean.InterpReflectBench	VeriTile.Bench.Examples.RowWiseSum.Kernels.reversedKernel.toReal_mirror	2
+direct	tests.lean.ParameterizedAlgorithmProgramIO	VeriTile.Triton.ParameterizedAlgorithmRegression.swapSource	1
+direct	tests.lean.ParameterizedAlgorithmProgramIO	VeriTile.Triton.ParameterizedAlgorithmRegression.swapSource._proof_1	2
+direct	tests.lean.ParameterizedAlgorithmProgramIO	VeriTile.Triton.ParameterizedAlgorithmRegression.swapSource.eq_1	1
+direct	tests.lean.ParameterizedAlgorithmProgramIO	VeriTile.Triton.ParameterizedAlgorithmRegression.swap_runs	1
+direct	tests.lean.PointerSubtraction	PointerSubtractionTests.naturalArithmetic	1
+direct	tests.lean.PointerSubtraction	PointerSubtractionTests.natural_subtraction	1
+direct	tests.lean.ReductionTactics	VeriTile.Tests.ReductionTactics.backward	1
+direct	tests.lean.ReductionTactics	VeriTile.Tests.ReductionTactics.backward.eq_1	1
+direct	tests.lean.ReductionTactics	VeriTile.Tests.ReductionTactics.backward_run	3
+direct	tests.lean.ReverseRange	VeriTile.Tests.ReverseRange.chunks	1
+direct	tests.lean.ReverseRange	VeriTile.Tests.ReverseRange.chunks.eq_1	1
+direct	tests.lean.ReverseRange	VeriTile.Tests.ReverseRange.empty_source	2
+direct	tests.lean.ReverseRange	VeriTile.Tests.ReverseRange.fp_empty_source	1
+direct	tests.lean.TritonSmoke	VeriTile.Bench.Examples.TritonSmoke.helperExprKernel	1
+direct	tests.lean.TritonSmoke	VeriTile.Bench.Examples.TritonSmoke.integerSurfaceSmoke	1
+direct	tests.lean.TritonSmoke	VeriTile.Bench.Examples.TritonSmoke.reverseRangeKernel	1
+theorem-dependency		PointerSubtractionTests.natural_subtraction	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.Kernels.reversedKernel.eq_1	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.Kernels.reversedKernel.toReal_mirror	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.reversedIO._proof_1	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.reversedIO.eq_1	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.reversed_region_run	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_reversed_correctness	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_reversed_correctness._proof_1_9	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSumFPEquiv.Execution.equivalent	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSumFPEquiv.Execution.reversed.eq_1	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSumFPEquiv.Execution.reversedIO._proof_1	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSumFPEquiv.Execution.reversedIO.eq_1	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSumFPEquiv.reversed_run	
+theorem-dependency		VeriTile.Bench.Examples.RowWiseSumFPEquiv.rowwise_sum_equiv	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.attention_forward_triton_closed_form_correct	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.attention_forward_triton_exec_reduction	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.attn_body_split	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.attn_loopBody_steps	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.attn_step	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.kmask_eval	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.preLoop	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.preLoop_scalars	
+theorem-dependency		VeriTile.Examples.AttentionForwardClosedForm.vmask_eval	
+theorem-dependency		VeriTile.Interp.FiniteBridge.Tests.welfordBridge	
+theorem-dependency		VeriTile.Interp.bridge_correct	
+theorem-dependency		VeriTile.Interp.bridge_exec	
+theorem-dependency		VeriTile.Interp.evalComputeOp_bridge	
+theorem-dependency		VeriTile.Interp.evalExpr_bridge	
+theorem-dependency		VeriTile.Interp.evalOp_bridge	
+theorem-dependency		VeriTile.Interp.evalOp_bridge._unary	
+theorem-dependency		VeriTile.Interp.loop_bridge	
+theorem-dependency		VeriTile.Interp.rangeInt_bridge	
+theorem-dependency		VeriTile.Interp.range_bridge	
+theorem-dependency		VeriTile.Interp.run_bridge	
+theorem-dependency		VeriTile.Interp.step_bridge	
+theorem-dependency		VeriTile.Interp.step_bridge._mutual	
+theorem-dependency		VeriTile.Tests.CastReverseRange.cast_stop_exact	
+theorem-dependency		VeriTile.Tests.ReductionTactics.backward.eq_1	
+theorem-dependency		VeriTile.Tests.ReductionTactics.backward_run	
+theorem-dependency		VeriTile.Tests.ReductionTactics.exposed_output	
+theorem-dependency		VeriTile.Tests.ReductionTactics.inplace_empty	
+theorem-dependency		VeriTile.Tests.ReductionTactics.io._proof_1	
+theorem-dependency		VeriTile.Tests.ReductionTactics.renamed_equiv	
+theorem-dependency		VeriTile.Tests.ReverseRange.chunks.eq_1	
+theorem-dependency		VeriTile.Tests.ReverseRange.empty_source	
+theorem-dependency		VeriTile.Tests.ReverseRange.fp_empty_source	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.ordinary_alias_differs_from_serial	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.swapFrames._proof_1	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.swapFrames.eq_1	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.swapSource._proof_1	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.swapSource.eq_1	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.swap_disjoint	
+theorem-dependency		VeriTile.Triton.AlgorithmProgramRegression.swap_runs	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.frames._proof_1	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.frames.eq_1	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.frames_disjoint	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.ordinary_grid_keeps_common_initial	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.swapSource._proof_1	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.swapSource.eq_1	
+theorem-dependency		VeriTile.Triton.ParameterizedAlgorithmRegression.swap_runs	
+theorem-dependency		_private.VeriTile.Interp.Bridge.Exec.0.VeriTile.Interp.active_bridge	
+theorem-dependency		_private.VeriTile.Interp.Bridge.Exec.0.VeriTile.Interp.addrs_bridge	
+theorem-dependency		_private.VeriTile.Interp.Bridge.Exec.0.VeriTile.Interp.atomicAdd_bridge	
+theorem-dependency		_private.VeriTile.Interp.Bridge.Exec.0.VeriTile.Interp.stepAlg_bridge	
+theorem-dependency		_private.VeriTile.Interp.Bridge.Exec.0.VeriTile.Interp.store_bridge	

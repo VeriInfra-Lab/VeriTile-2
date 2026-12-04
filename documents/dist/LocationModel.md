@@ -50,6 +50,9 @@ scope and order supported by each operation come from
 TileScale's distributed `T.atom_add` admits `gpu` and `sys` in its documented
 interface ([reference](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/docs/distributed_api_reference.md#L211-L235));
 this row does not give `cta` scope to a primitive that documents only those two.
+For S3.3 body-spelling behavior across agent kinds—including why the default
+`.enclosingCTA` spelling leaves CTA code unchanged on a `.rank` agent (R3)—see
+[SegmentSlicing.md](SegmentSlicing.md).
 
 ## Regression target
 

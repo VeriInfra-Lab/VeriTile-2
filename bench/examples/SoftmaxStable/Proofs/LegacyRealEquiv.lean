@@ -1,3 +1,4 @@
+import VeriTile.Staging.Equiv.CellIntro
 import bench.examples.SoftmaxStable.Kernels
 import VeriTile.Triton
 import VeriTile.Examples.Common
@@ -11,14 +12,14 @@ That intrinsic relation failed admission; the libdevice EXP-SUB instance passed.
 This file uses real intermediate arithmetic (with the stated cast semantics).
 The two-gates FP specification is in ../FPEquiv.lean.
 
-# Softmax: naive vs stable — kernel equivalence `≡[R]` on the shared IO surface
+# Softmax: naive vs stable — kernel equivalence `CellEquiv` on the shared IO surface
 
 The shared sources are in ../Kernels.lean. This file contains the
 **supporting lemma** in the middle (`private` plumbing — bf16-scatter
 congruence), the region-level refinement core next
 (`softmax_kernels_refinement_view`), the **termination/frame lemmas**, the
 **flat-memory bridge side conditions**, and the **specification** (one public
-headline `softmax_stable_equiv` on the `≡[R]` surface) with its compile-time
+headline `softmax_stable_equiv` on the `CellEquiv` surface) with its compile-time
 **trust audit**. The real sections below are `Softmax.kernels`,
 `Softmax.lemmas`, `Softmax.theorems`, `Softmax.run`, `Softmax.bridge`,
 `Softmax.spec`.
@@ -38,10 +39,10 @@ here the rounding *sites* already coincide one-for-one.
 The single public headline is **`softmax_stable_equiv`** — kernel equivalence
 on the shared one-input IO signature:
 
-    softmaxNaiveIO B ≡[R] softmaxStableIO B
+    VeriTile.Equiv.CellEquiv (softmaxNaiveIO B) (softmaxStableIO B) R
 
-`≡[R]` is the audit-once kernel-equivalence combinator (`KernelIO₁.Equiv`,
-`VeriTile.Triton.Memory.KernelSpec`), the `⊨`-grade form of the refinement
+`CellEquiv` is the audit-once kernel-equivalence combinator (`VeriTile.Equiv.CellEquiv`,
+`VeriTile.Staging.Equiv.CellJudgment`), the `⊨`-grade form of the refinement
 surface. Spelled out, the headline says: for **every** disjoint flat placement
 of the interface buffers `x`/`y` (∀ base pointers, ∀ buffer sizes — neither
 kernel stages anything through memory, so there is no scratch), **every**
@@ -57,7 +58,7 @@ Non-emptiness `0 < B` is required: the stable kernel's `max` reduction (like
 The statement mentions only the two IO signatures and the library equivalence
 surface — **no spec** (the `#stmtSurfaceSubset` gate below enforces this).
 Everything else — the region-level refinement `softmax_kernels_refinement_view`
-that the `≡[R]` obligation repackages, the termination/frame lemmas, and the
+that the `CellEquiv` obligation repackages, the termination/frame lemmas, and the
 bridge side conditions — is scaffolding.
 
 ## The exact-ℝ surface
@@ -118,7 +119,7 @@ rounding model `R`, from the same initial state the naive and stable softmax
 kernels perform the same writes. Both compute the same per-lane ℝ softmax value
 (shift-cancellation) and round it at the same bf16 store.
 
-Formerly the file's headline; now the mathematical core the `≡[R]`
+Formerly the file's headline; now the mathematical core the `CellEquiv`
 specification's region-model obligation repackages (its output-window
 agreement leg is exactly this whole-memory agreement read at the output
 lanes). -/
@@ -154,9 +155,9 @@ theorem softmax_kernels_refinement_view :
 
 end Softmax.theorems
 
-/-! ## Termination and frame (the region-model raw material for `≡[R]`)
+/-! ## Termination and frame (the region-model raw material for `CellEquiv`)
 
-`≡[R]`'s region-model obligation starts from **any** state — no loaded
+`CellEquiv`'s region-model obligation starts from **any** state — no loaded
 inputs, no clean undef — so nothing here may take an input hypothesis.
 Termination holds outright (both bodies are straight-line statement lists
 whose every step is total once the tile is non-empty — the stable kernel's
@@ -171,7 +172,7 @@ variable (s : BlockState) (R : RoundingModel)
 
 include hN in
 /-- The naive kernel terminates under `execR R` from every state. -/
-private theorem softmax_naive_execR_isSome :
+theorem softmax_naive_execR_isSome :
     ∃ s', execR R ((naiveSoftmaxKernel xReg yReg blockSize).toAlgKernel) s
       = some s' := by
   obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero hN.ne'
@@ -196,7 +197,7 @@ private theorem softmax_stable_execR_isSome :
 include hN in
 /-- Frame lemma for the naive kernel: every cell outside the output window
 (`yReg` at `[pid * B, pid * B + B)`) is untouched. -/
-private theorem softmax_naive_frameR (s' : BlockState) (r : RegionName) (o : Nat)
+theorem softmax_naive_frameR (s' : BlockState) (r : RegionName) (o : Nat)
     (hcond : r ≠ yReg ∨ ∀ j : Fin blockSize, o ≠ s.pid * blockSize + j.val)
     (hExec : execR R ((naiveSoftmaxKernel xReg yReg blockSize).toAlgKernel) s
       = some s') :
@@ -318,7 +319,7 @@ theorem softmax_stable_traceSafeR (bounds : RegionBounds)
 
 end Softmax.bridge
 
-/-! ## The spec: `softmaxNaiveIO ≡[R] softmaxStableIO` -/
+/-! ## The spec: `CellEquiv softmaxNaiveIO softmaxStableIO R` -/
 section Softmax.spec
 
 /-- The stable kernel's **IO signature** — the whole kernel-specific audit
@@ -346,18 +347,18 @@ def softmaxNaiveIO (B : Nat) : KernelIO₁ :=
 
 /-- **The headline**: naive softmax is equivalent to stable softmax on their
 shared one-input IO signature, for **every** rounding model — see the module
-docstring for the full contract `≡[R]` unfolds to (both kernels terminate
+docstring for the full contract `CellEquiv` unfolds to (both kernels terminate
 from any state, output windows agree, each frames outside the output
 window). Non-emptiness `0 < B` is required by the stable kernel's `max`
-reduce. Proof: `KernelIO₁.Equiv.intro` assembles the region-model
+reduce. Proof: `KernelIO₁.cellEquiv_intro` assembles the region-model
 equivalence — termination is unconditional, the output-agreement leg is the
 region-level refinement theorem's whole-memory agreement
 (shift-cancellation + the shared bf16 store), the frames are the unmasked
 scatter frame lemmas — with the flat-memory bridge side conditions
 (`FlattenOk` + `TraceSafeR` per kernel). -/
 specification softmax_stable_equiv (R : RoundingModel) (B : Nat) (hB : 0 < B) :
-    softmaxNaiveIO B ≡[R] softmaxStableIO B := by
-  refine KernelIO₁.Equiv.intro _ _ ?_ ?_ ?_ ?_ ?_
+    VeriTile.Equiv.CellEquiv (softmaxNaiveIO B) (softmaxStableIO B) R := by
+  refine KernelIO₁.cellEquiv_intro _ _ ?_ ?_ ?_ ?_ ?_
   · -- FlattenOk, naive
     exact softmax_naive_flattenOk ⟨"x"⟩ ⟨"y"⟩ B
   · -- FlattenOk, stable
@@ -387,9 +388,7 @@ specification softmax_stable_equiv (R : RoundingModel) (B : Nat) (hB : 0 < B) :
     refine ⟨s1, s2, hexec1, hexec2, ?_, ?_, ?_⟩
     · -- output windows agree (a fortiori: the whole memories agree)
       intro j
-      have hmem := hmem12 ⟨"y"⟩ (by simp) (s₀.pid * B + j.val)
-      unfold BlockState.readMem
-      rw [hmem]
+      exact hmem12 ⟨"y"⟩ (by simp) (s₀.pid * B + j.val)
     · -- naive frame: writes only the output window (no scratch)
       intro r o hcond _
       exact softmax_naive_frameR ⟨"x"⟩ ⟨"y"⟩ B hB s₀ R s1 r o hcond hexec1
@@ -414,7 +413,7 @@ trusted statement) the file stops compiling. See
 -- other project constant. If a spec-like definition ever creeps into the
 -- statement, this fails.
 #stmtSurfaceSubset softmax_stable_equiv ⊆
-  [softmaxNaiveIO, softmaxStableIO, VeriTile.Triton.KernelIO₁.Equiv,
+  [softmaxNaiveIO, softmaxStableIO, VeriTile.Equiv.CellEquiv,
    RoundingModel]
 
 

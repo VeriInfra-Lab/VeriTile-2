@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "relu_strided_buffer",
+    "lean": "VeriTile.Bench.Repairs.ReluStridedBuffer.originalKernel",
+    "source": "bench/tritonbench_g/relu_strided_buffer/relu_strided_buffer.py::relu_forward_kernel_rank_1"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "in0_stride_order0": 0,
+    "out0_stride_order0": 0,
+    "tile_size0": 4,
+    "one_tile_per_cta": true
+  },
+  "arguments": [
+    {
+      "parameter": "in0_ptr",
+      "buffer": "in0_ptr"
+    },
+    {
+      "parameter": "out0_ptr",
+      "buffer": "out0_ptr"
+    },
+    {
+      "parameter": "in0_stride0",
+      "value": 1
+    },
+    {
+      "parameter": "out0_stride0",
+      "value": 1
+    },
+    {
+      "parameter": "s0",
+      "value": 5
+    },
+    {
+      "parameter": "num_tasks",
+      "value": 2
+    },
+    {
+      "parameter": "tiles_per_cta",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "in0_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/relu_strided_buffer-x.tensor"
+        }
+      },
+      "expected": {
+        "out0_ptr": "tests/interp/fixtures/family_a1/relu_strided_buffer-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out0_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

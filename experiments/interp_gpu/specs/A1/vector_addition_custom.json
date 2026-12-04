@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "vector_addition_custom",
+    "lean": "VeriTile.Bench.Repairs.VectorAdditionCustom.Contiguous.add_kernel",
+    "source": "bench/tritonbench_g/vector_addition_custom/vector_addition_custom.py::_add_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "C",
+      "buffer": "C"
+    },
+    {
+      "parameter": "size",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/vector_addition_custom-a.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/vector_addition_custom-b.tensor"
+        }
+      },
+      "expected": {
+        "C": "tests/interp/fixtures/family_a1/vector_addition_custom-c.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "C",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

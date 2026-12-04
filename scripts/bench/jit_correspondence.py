@@ -27,6 +27,9 @@ import inspect
 
 from scripts.bench.audit_source import lean_code_mask, strip_lean_comments
 
+# triton_dist.jit is the pinned Triton-distributed decorator; it gets the same checks as triton.jit.
+JIT_DECORATORS = frozenset({"triton.jit", "triton_dist.jit"})
+
 
 def pasted_code_mask(body: str) -> str:
     """Exclude literal/comment text while rejecting Lean-only pasted syntax.
@@ -408,7 +411,7 @@ def check(python_text: str, lean_text: str, python_function: str, lean_definitio
     helper_functions = next((clause for clause in helper_clauses if clause is not None), None)
     functions = [n for n in ast.parse(python_text).body
                  if isinstance(n, ast.FunctionDef) and n.name == python_function]
-    if len(functions) != 1 or not any(ast.unparse(d.func if isinstance(d, ast.Call) else d) == "triton.jit"
+    if len(functions) != 1 or not any(ast.unparse(d.func if isinstance(d, ast.Call) else d) in JIT_DECORATORS
                                       for d in functions[0].decorator_list):
         raise ValueError("expected one explicitly selected @triton.jit function")
     function = functions[0]
@@ -1011,7 +1014,7 @@ def check_pure_function(python_text: str, lean_text: str, python_function: str,
                         expected_imports: dict[str, list[str]] | None = None) -> dict:
     functions = [n for n in ast.parse(python_text).body
                  if isinstance(n, ast.FunctionDef) and n.name == python_function]
-    if len(functions) != 1 or not any(ast.unparse(d) == "triton.jit" for d in functions[0].decorator_list):
+    if len(functions) != 1 or not any(ast.unparse(d) in JIT_DECORATORS for d in functions[0].decorator_list):
         raise ValueError("expected one explicitly selected @triton.jit helper")
     fn = functions[0]
     statements = fn.body
@@ -1088,7 +1091,7 @@ def check_statement_function(python_text: str, lean_text: str, python_function: 
                              lean_definition: str) -> dict:
     functions = [n for n in ast.parse(python_text).body
                  if isinstance(n, ast.FunctionDef) and n.name == python_function]
-    if len(functions) != 1 or not any(ast.unparse(d) == "triton.jit" for d in functions[0].decorator_list):
+    if len(functions) != 1 or not any(ast.unparse(d) in JIT_DECORATORS for d in functions[0].decorator_list):
         raise ValueError("expected one explicitly selected @triton.jit statement helper")
     fn = functions[0]
     if (fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg
@@ -1185,7 +1188,7 @@ def check_procedure_function(python_text: str, lean_text: str, python_function: 
 def check_uniform_function(python_text: str, lean_text: str, python_function: str, lean_definition: str) -> dict:
     module = ast.parse(python_text)
     functions = [n for n in ast.walk(module) if isinstance(n, ast.FunctionDef) and n.name == python_function]
-    if len(functions) != 1 or not any(ast.unparse(d) == 'triton.jit' for d in functions[0].decorator_list):
+    if len(functions) != 1 or not any(ast.unparse(d) in JIT_DECORATORS for d in functions[0].decorator_list):
         raise ValueError("uniform decoder requires one copied JIT helper")
     fn = functions[0]
     if (len(fn.args.args) != 1 or fn.args.args[0].arg != 'x' or fn.args.args[0].annotation
@@ -1216,7 +1219,7 @@ def check_control_source(python_text: str, lean_text: str, python_function: str,
     """
     functions = [n for n in ast.parse(python_text).body
                  if isinstance(n, ast.FunctionDef) and n.name == python_function]
-    if len(functions) != 1 or not any(ast.unparse(d.func if isinstance(d, ast.Call) else d) == "triton.jit" for d in functions[0].decorator_list):
+    if len(functions) != 1 or not any(ast.unparse(d.func if isinstance(d, ast.Call) else d) in JIT_DECORATORS for d in functions[0].decorator_list):
         raise ValueError("expected one explicitly selected control-source JIT")
     fn = functions[0]
     if fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg:

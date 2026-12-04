@@ -9,13 +9,15 @@ def profile : CallSignature where
   constexpr := ["count"]
   writePorts := ["output"]
 
-def explicitCast (output : RegionName) (count : Nat) : ComputeKernel :=
+/-- `0 < count` is the domain of the natural `count - 1`. The checked entry refuses this source
+because the store address converts the signed counter `j` to a natural (#953). -/
+def explicitCast (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
   with_triton_signature profile in triton {
     for j in range(tl.cast(count - 1, tl.int64), tl.cast(-1, tl.int64), -1):
         tl.store(output + j, 1.0)
   }
 
-def mirrored (output : RegionName) (count : Nat) : ComputeKernel :=
+def mirrored (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
   with_triton_signature profile in triton {
     for j in range(tl.cast(count - 1, tl.int64), -tl.cast(1, tl.int64), -1):
         tl.store(output + j, 1.0)
@@ -23,8 +25,8 @@ def mirrored (output : RegionName) (count : Nat) : ComputeKernel :=
 
 /-- Exact typed IR equality includes the captured bounds, signed counter,
 all stores and the signed-counter lowering. -/
-theorem cast_stop_exact (output : RegionName) (count : Nat) :
-    explicitCast output count=mirrored output count := by rfl
+theorem cast_stop_exact (output : RegionName) (count : Nat) (positive : 0 < count) :
+    explicitCast output count positive = mirrored output count positive := by rfl
 #axiomsClean cast_stop_exact
 
 /-- Accepted scan phases have a positive span. On that existing domain the

@@ -332,7 +332,7 @@ def generate(root: Path, case: Path | str, selected: dict[tuple[str,str],set[tup
             continue
         path = local(root,path);py = path.relative_to(root).as_posix();tree = ast.parse(path.read_text())
         functions = [n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and any(
-            ast.unparse(d.func if isinstance(d,ast.Call) else d)=='triton.jit' for d in n.decorator_list)]
+            ast.unparse(d.func if isinstance(d,ast.Call) else d) in checker.JIT_DECORATORS for d in n.decorator_list)]
         if len({fn.name for fn in functions})!=len(functions):
             raise ValueError(f'ambiguous Python JIT names: {py}')
         for fn in sorted(functions,key=lambda n:n.lineno):

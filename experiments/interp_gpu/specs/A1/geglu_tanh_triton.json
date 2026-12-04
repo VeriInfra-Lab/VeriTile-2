@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "geglu_tanh_triton",
+    "lean": "VeriTile.Bench.Repairs.GegluTanhTriton.forwardKernel",
+    "source": "bench/tritonbench_g/geglu_tanh_triton/geglu_tanh_triton.py::_geglu_tanh_forward_kernel_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "n_elements": 5,
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "a",
+      "buffer": "a"
+    },
+    {
+      "parameter": "b",
+      "buffer": "b"
+    },
+    {
+      "parameter": "c",
+      "buffer": "c"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "a": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/geglu_tanh_triton-a.tensor"
+        },
+        "b": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/geglu_tanh_triton-b.tensor"
+        }
+      },
+      "expected": {
+        "c": "tests/interp/fixtures/family_a1/geglu_tanh_triton-c.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "c",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

@@ -77,6 +77,8 @@ file's specifications, against both local and shared kernels.
 
 ## Audit one theorem yourself
 
+For [SoftmaxStable](https://github.com/VeriInfra-Lab/VeriTile/blob/main/bench/examples/SoftmaxStable/Proofs/LegacyRealEquiv.lean) and [SoftmaxReciprocal](https://github.com/VeriInfra-Lab/VeriTile/blob/main/bench/examples/SoftmaxReciprocal/Proofs/LegacyRealEquiv.lean), the legacy rounding-model headline now audits a whole-cell comparison. Each proof checks termination, tagged bf16 output values, and the off-output frame for both programs. The [WrongSoftmax client](https://github.com/VeriInfra-Lab/VeriTile/blob/main/tests/lean/equiv/WrongSoftmax.lean) shows why a clean axiom footprint alone was insufficient: the former real-only observation assigns zero to either bf16 result, including when multiplication replaces normalization.
+
 `import VeriTile.Meta.StatementAudit`, then:
 
 ```lean

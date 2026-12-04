@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "pow_scalar_tensor",
+    "lean": "VeriTile.Bench.Repairs.PowScalarTensor.Checked.originalKernel",
+    "source": "bench/tritonbench_g/pow_scalar_tensor/pow_scalar_tensor.py::pow_func_scalar_tensor_kernel_rank_1"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "in0_stride_order0": 0,
+    "out0_stride_order0": 0,
+    "tile_size0": 4,
+    "one_tile_per_cta": true
+  },
+  "arguments": [
+    {
+      "parameter": "val0",
+      "value": 2.0
+    },
+    {
+      "parameter": "in0_ptr",
+      "buffer": "in0_ptr"
+    },
+    {
+      "parameter": "out0_ptr",
+      "buffer": "out0_ptr"
+    },
+    {
+      "parameter": "in0_stride0",
+      "value": 1
+    },
+    {
+      "parameter": "out0_stride0",
+      "value": 1
+    },
+    {
+      "parameter": "s0",
+      "value": 5
+    },
+    {
+      "parameter": "num_tasks",
+      "value": 2
+    },
+    {
+      "parameter": "tiles_per_cta",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "in0_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/pow_scalar_tensor-x.tensor"
+        }
+      },
+      "expected": {
+        "out0_ptr": "tests/interp/fixtures/family_a1/pow_scalar_tensor-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out0_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

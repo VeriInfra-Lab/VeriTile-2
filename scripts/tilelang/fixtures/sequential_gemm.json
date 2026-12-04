@@ -1,0 +1,124 @@
+{
+  "pin": "35850c06875bcc84751417982bf7b4d662bafdbc",
+  "tvm": "0215a96cba91eabac903afa4ec1e42c99257e4c3",
+  "phase": "frontend.get_tir/pre-LowerTileOp",
+  "source": "examples/gemm/example_gemm.py",
+  "sha256": "25d16f182bbe21d2cd0ea0edd9541b811120cba609c4d2c3aa4e800e8c946a99",
+  "function": "matmul",
+  "dimensions": {
+    "M": 128,
+    "N": 96,
+    "K": 64
+  },
+  "bindings": {
+    "block_M": 32,
+    "block_N": 32,
+    "block_K": 16
+  },
+  "excluded": [
+    "random-number semantics",
+    "dtype-only differences",
+    "annotations"
+  ],
+  "structure": {
+    "buffers": {
+      "A": [
+        "global",
+        [
+          128,
+          64
+        ]
+      ],
+      "B": [
+        "global",
+        [
+          64,
+          96
+        ]
+      ],
+      "C": [
+        "global",
+        [
+          128,
+          96
+        ]
+      ],
+      "A_shared": [
+        "shared.dyn",
+        [
+          32,
+          16
+        ]
+      ],
+      "B_shared": [
+        "shared.dyn",
+        [
+          16,
+          32
+        ]
+      ],
+      "C_local": [
+        "local.fragment",
+        [
+          32,
+          32
+        ]
+      ]
+    },
+    "launch": {
+      "blockIdx.x": 3,
+      "blockIdx.y": 4,
+      "threadIdx.x": 128,
+      "threadIdx.y": 1,
+      "threadIdx.z": 1
+    },
+    "body": [
+      [
+        "fill",
+        "C_local",
+        0.0
+      ],
+      [
+        "loop",
+        "serial",
+        0,
+        4,
+        [
+          [
+            "copy",
+            "A",
+            "A_shared"
+          ],
+          [
+            "copy",
+            "B",
+            "B_shared"
+          ],
+          [
+            "gemm",
+            "A_shared",
+            "B_shared",
+            "C_local",
+            {
+              "transpose_A": 0,
+              "transpose_B": 0,
+              "M": 32,
+              "N": 32,
+              "K": 16,
+              "policy": 0,
+              "clear_accum": 0,
+              "mbar": 0,
+              "C_row": 0,
+              "C_col": 0
+            }
+          ]
+        ]
+      ],
+      [
+        "copy",
+        "C_local",
+        "C"
+      ]
+    ]
+  }
+}

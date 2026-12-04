@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 
 from scripts.bench.generate_jit_correspondence import generate
-from scripts.bench.jit_correspondence import check_manifest, check_records
+from scripts.bench.jit_correspondence import JIT_DECORATORS, check_manifest, check_records
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -54,7 +54,7 @@ def scan(root=ROOT):
         row['source_sha256'] = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [py, lean]}
         tree = ast.parse(py.read_text())
         functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and any(
-            ast.unparse(d.func if isinstance(d, ast.Call) else d) == 'triton.jit'
+            ast.unparse(d.func if isinstance(d, ast.Call) else d) in JIT_DECORATORS
             for d in n.decorator_list)]
         casts = []
         for fn in functions:

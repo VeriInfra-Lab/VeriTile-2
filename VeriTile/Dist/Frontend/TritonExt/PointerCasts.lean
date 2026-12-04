@@ -1,4 +1,4 @@
-import VeriTile.Dist.State
+import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.Dist.Event
 import VeriTile.Triton.Semantics.State
 import VeriTile.Triton.DSL.PythonFullConstructors
@@ -45,6 +45,8 @@ structure Argument where
 structure Launch where
   pointers : List Argument := []
   integers : List (String × Int) := []
+  /-- NVSHMEM signal allocations shared with other source fragments. -/
+  signalRegions : List RegionName := []
 
 structure Pointer where
   allocation : Allocation
@@ -52,6 +54,8 @@ structure Pointer where
   byteOffset : Nat
   /-- `none` is an opaque ABI void pointer. -/
   pointee : Option SourceDType
+  /-- Whether this pointer was derived from `libshmem_device.remote_mc_ptr`. -/
+  multicast : Bool := Bool.false
 
 inductive Operand where
   | index (value : Int)
@@ -70,9 +74,12 @@ inductive Instruction where
   | assign (name : String) (value : AddressExpr)
   | load (name : String) (pointer : AddressExpr)
   | store (pointer value : AddressExpr)
-  | wait (signal : AddressExpr) (cmp : Cmp) (target : AddressExpr)
+  | wait (signal : AddressExpr) (cmp : Cmp) (target : AddressExpr) (dest : Option String := none)
   | transfer (put : Bool) (destination source count peer : AddressExpr)
   | putSignal (nbi : Bool) (destination source count address value : AddressExpr) (op : SignalOp) (peer : AddressExpr)
+  | remoteMcPtr (name : String) (team pointer : AddressExpr)
+  | loadV2B64 (name0 name1 : String) (pointer : AddressExpr)
+  | multimemStB64 (pointer value : AddressExpr)
 
 structure CellRange where
   first : Addr
@@ -88,24 +95,16 @@ structure SignalWait where
   target : BitVec 64
   deriving DecidableEq
 
-private def readWord (context : String) (signedStorage : Bool) (stored : MemCell) :
-    Except String (BitVec 64) := do
-  if signedStorage then
-    let some i := stored.readAs .int | throw (context ++ ": expected an int64 cell")
-    let bits := BitVec.ofInt 64 i
-    unless bits.toInt == i do throw (context ++ ": stored value outside int64 range")
-    return bits
-  let some n := stored.readAs .nat | throw (context ++ ": expected a uint64 cell")
-  let bits := BitVec.ofNat 64 n
-  unless bits.toNat == n do throw (context ++ ": stored value outside uint64 range")
-  return bits
+/-- Import the signed or unsigned backing allocation once at the launch boundary. -/
+def SignalWait.install (w : SignalWait) (s : DistState) : Except String DistState :=
+  (SignalRegion.Reading.nvshmem w.signedStorage).install "signal wait" s w.address
 
 /-- One observation of the pinned extern: return its uint64 result when ready,
 or `none` while blocked. Supply the launch's authoritative cell map
 (`DistState.cell`). An unrepresentable mathematical integer is not a word. -/
 def SignalWait.observe (w : SignalWait) (cell : Addr → MemCell) :
     Except String (Option (BitVec 64)) := do
-  let bits ← readWord "signal wait" w.signedStorage (cell w.address)
+  let bits := BitVec.ofNat 64 (← (SignalRegion.Reading.nvshmem w.signedStorage).readCount "signal wait" (cell w.address))
   letI : Decidable (w.cmp.holds bits.toNat w.target.toNat) := by
     cases w.cmp <;> unfold Cmp.holds <;> infer_instance
   return if w.cmp.holds bits.toNat w.target.toNat then some bits else none
@@ -117,23 +116,36 @@ structure SignalWrite where
   value : BitVec 64
   deriving DecidableEq
 
-/-- Publish this signal at transfer completion. SET replaces the old cell.
-ADD reads its physical type and wraps the sum to 64 bits before storage. -/
+def SignalWrite.install (w : SignalWrite) (s : DistState) : Except String DistState :=
+  (SignalRegion.Reading.nvshmem w.signedStorage).install "signal write" s w.address
+
+/-- Publish at actual transfer completion. Both ADD and SET use S4's sole count
+cell. NVSHMEM ADD wraps before the new uint64 count is published. -/
 def SignalWrite.commit (w : SignalWrite) (state : DistState) : Except String DistState := do
-  let bits ← match w.op with
-    | .set => pure w.value
-    | .add => do pure ((← readWord "signal write" w.signedStorage (state.cell w.address)) + w.value)
-  let stored := if w.signedStorage then MemCell.of .int bits.toInt else MemCell.of .nat bits.toNat
-  return state.putCell w.address stored
+  let n ← (SignalRegion.Reading.nvshmem w.signedStorage).readCount "signal write" (state.cell w.address)
+  let bits := match w.op with
+    | .set => w.value
+    | .add => BitVec.ofNat 64 n + w.value
+  return state.putCell w.address (.of .nat bits.toNat)
 
 inductive Access where
   | wait (signal : SignalWait)
+  | bindWait (name : String) (signal : SignalWait)
   | read (dtype : SourceDType) (range : CellRange)
   | write (dtype : SourceDType) (range : CellRange)
   | put (destination source : CellRange)
   | putSignal (nbi : Bool) (destination source : CellRange) (signal : SignalWrite)
   | get (destination source : CellRange)
+  | loadV2B64 (word0 word1 : CellRange)
+  | multimemStB64 (replicas : List CellRange)
   deriving DecidableEq
+
+/-- Resume a result-bearing wait with the actual word observed in physical
+memory, including its unsigned reinterpretation for an int64 allocation. -/
+def Access.waitResult : Access → DistState → Except String (Option (String × BitVec 64))
+  | .bindWait key signal, state => do
+    return (← signal.observe state.cell).map fun word => (key, word)
+  | _, _ => .error "expected a result-bearing signal wait"
 
 private def natIndex (n : Int) : Except String Nat :=
   if n < 0 then .error "pointer view: negative address, count or peer" else .ok n.toNat
@@ -166,10 +178,12 @@ private def Pointer.signalRange (p : Pointer) (context : String) : Except String
   return ← p.range 8
 
 private def signalValue (n : Int) (context : String) : Except String (BitVec 64) := do
-  unless -(2^63) ≤ n && n < 2^64 do throw (context ++ " outside int64 and uint64 ranges")
-  return BitVec.ofInt 64 n
+  let some bits := SignalRegion.nvOperand n | throw (context ++ " outside int64 and uint64 ranges")
+  return bits
 
 private def Pointer.dereference (p : Pointer) : Except String (SourceDType × CellRange) := do
+  if p.multicast then
+    throw "pointer view: multicast pointer cannot be used in an ordinary load or store"
   let some dtype := p.pointee | throw "pointer view: cannot dereference a void pointer"
   let width ← byteWidth dtype
   unless dtype == p.allocation.unit do
@@ -177,6 +191,13 @@ private def Pointer.dereference (p : Pointer) : Except String (SourceDType × Ce
       throw "pointer view: mixed access widths or incorrect launch unit for this buffer"
     throw "pointer view: access dtype reinterprets the allocation unit"
   return (dtype, ← p.range width)
+
+private def Pointer.checkByteViewAligned (p : Pointer) (align : Nat) (context : String) :
+    Except String Unit := do
+  unless p.pointee == some .i8 && p.allocation.unit == .i8 do
+    throw (context ++ ": expected an int8 byte view over an int8 allocation")
+  unless p.byteOffset % align == 0 && (p.allocation.baseByte + p.byteOffset) % align == 0 do
+    throw s!"{context}: offset or base is not {align}-byte aligned"
 
 private def indexValue : Operand → Except String Int
   | .index i => .ok i
@@ -193,7 +214,7 @@ private def convert (allocations : List Allocation) (input : Operand) (target : 
     | .index i => do
       let n ← natIndex i
       match allocations.filter (fun a => a.baseByte ≤ n && n < a.baseByte + a.extentBytes) with
-      | [a] => pure ⟨a, n - a.baseByte, target⟩
+      | [a] => pure ⟨a, n - a.baseByte, target, Bool.false⟩
       | _ => throw "pointer view: integer address needs a unique allocation provenance"
     | .payload => throw "pointer view: integer or pointer cast operand required"
   return .pointer (← p.checkAlignment)
@@ -222,14 +243,21 @@ private def remote (p : Pointer) (r : CellRange) (peer : Nat) : Except String Ce
     | throw "pointer view: remote endpoint requires symmetric global storage"
   return { r with first := addr }
 
-/-- Project a source fragment using its actual argument provenance and lane indices.
-A buffer's declared unit is checked on *every* access, including through aliases. -/
-def project (launch : Launch) (code : List Instruction) : Except String (List Access) := do
+/-- Project a source fragment using its actual argument provenance, lane indices,
+and multicast team replica ranks (used by `multimem_st_b64`). A buffer's
+declared unit is checked on *every* access, including through aliases.
+`remote_mc_ptr` checks only that its team operand evaluates to an integer; the
+replica list `team` is supplied externally by the caller and is not checked
+against a launch rank count. -/
+def projectMulticast (launch : Launch) (team : List Rank) (code : List Instruction) :
+    Except String (List Access) := do
   let allocations := (launch.pointers.map (·.allocation)).eraseDups
   let mut env : List (String × Operand) := launch.integers.map fun (n,i) => (n,.index i)
   unless ((env.map Prod.fst ++ launch.pointers.map (·.name)).Nodup) do
     throw "pointer view: duplicate argument"
   for a in allocations do
+    if launch.signalRegions.contains a.region && !(a.unit == .i64 || a.unit == .u64) then
+      throw "signal region: expected int64 or uint64 storage"
     let w ← byteWidth a.unit
     unless a.baseByte % w == 0 && a.extentBytes % w == 0 do
       throw "pointer view: allocation is not aligned to its cell unit"
@@ -239,7 +267,7 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
         max a.baseByte b.baseByte < min (a.baseByte + a.extentBytes) (b.baseByte + b.extentBytes)) then
       throw "pointer view: distinct allocations overlap in one address space"
   for arg in launch.pointers do
-    let p : Pointer := ⟨arg.allocation, 0, some arg.declared⟩
+    let p : Pointer := ⟨arg.allocation, 0, some arg.declared, Bool.false⟩
     env := (arg.name, .pointer (← p.checkAlignment)) :: env
   let mut accesses := #[]
   for instruction in code do
@@ -269,21 +297,72 @@ def project (launch : Launch) (code : List Instruction) : Except String (List Ac
       | _ => pure ()
       let (dtype, range) ← (← ptr e).dereference
       accesses := accesses.push (.write dtype range)
-    | .wait signal cmp target =>
+    | .wait signal cmp target dest =>
       let p ← ptr signal
+      unless launch.signalRegions.contains p.allocation.region do throw "signal wait: undeclared signal region"
       let word ← p.signalRange "signal wait"
       let rhs ← signalValue (← indexValue (← value target)) "signal wait: target"
-      accesses := accesses.push (.wait ⟨word.first, p.allocation.unit == .i64, cmp, rhs⟩)
+      let w : SignalWait := ⟨word.first, p.allocation.unit == .i64, cmp, rhs⟩
+      if let some name := dest then
+        accesses := accesses.push (.bindWait name w)
+        env := (name, .payload) :: env
+      else accesses := accesses.push (.wait w)
     | .transfer put d s n rank =>
       let (dst, src, _) ← transfer put d s n rank
       accesses := accesses.push (if put then .put dst src else .get dst src)
     | .putSignal nbi d s n signal operand op rank =>
       let (dst, src, peer) ← transfer Bool.true d s n rank
       let p ← ptr signal
+      unless launch.signalRegions.contains p.allocation.region do throw "signal write: undeclared signal region"
       let word ← remote p (← p.signalRange "signal write") peer
       let bits ← signalValue (← indexValue (← value operand)) "signal write: value"
       accesses := accesses.push (.putSignal nbi dst src ⟨word.first, p.allocation.unit == .i64, op, bits⟩)
+    | .remoteMcPtr name teamExpr ptrExpr =>
+      discard <| indexValue (← value teamExpr)
+      let p ← ptr ptrExpr
+      unless p.allocation.symmetric do
+        throw "remote_mc_ptr: requires symmetric global storage"
+      match p.allocation.space with
+      | .global _ => pure ()
+      | _ => throw "remote_mc_ptr: requires symmetric global storage"
+      env := (name, .pointer { p with multicast := Bool.true }) :: env
+    | .loadV2B64 name0 name1 ptrExpr =>
+      let p ← ptr ptrExpr
+      if p.multicast then
+        throw "load_v2_b64: expected a non-multicast local byte pointer"
+      p.checkByteViewAligned 16 "load_v2_b64"
+      let r16 ← p.range 16
+      let word0 : CellRange := ⟨r16.first, 8⟩
+      let word1 : CellRange := ⟨{ r16.first with offset := r16.first.offset + 8 }, 8⟩
+      accesses := accesses.push (.loadV2B64 word0 word1)
+      env := (name1, .payload) :: (name0, .payload) :: env
+    | .multimemStB64 ptrExpr valExpr =>
+      match ← value valExpr with
+      | .pointer _ => throw "multimem_st_b64: storing pointer values is unsupported"
+      | _ => pure ()
+      let p ← ptr ptrExpr
+      unless p.multicast do
+        throw "multimem_st_b64: expected a multicast pointer from remote_mc_ptr"
+      p.checkByteViewAligned 8 "multimem_st_b64"
+      unless !team.isEmpty && team.eraseDups == team do
+        throw "multimem_st_b64: requires a non-empty duplicate-free team"
+      let localWord ← p.range 8
+      let replicas ← team.mapM fun r => remote p localWord r
+      accesses := accesses.push (.multimemStB64 replicas)
+  for a in accesses do
+    let dsts : List CellRange := match a with
+      | .write _ d | .put d _ | .putSignal _ d _ _ | .get d _ => [d]
+      | .multimemStB64 rs => rs
+      | _ => []
+    for d in dsts do
+      if d.cells > 0 && launch.signalRegions.contains d.first.region then
+        throw "signal region: ordinary writes to an NVSHMEM signal are unsupported"
   return accesses.toList
+
+/-- Project a source fragment using its actual argument provenance and lane indices.
+A buffer's declared unit is checked on *every* access, including through aliases. -/
+def project (launch : Launch) (code : List Instruction) : Except String (List Access) :=
+  projectMulticast launch [] code
 
 declare_syntax_cat viewExpr
 declare_syntax_cat viewTarget
@@ -304,8 +383,12 @@ scoped syntax (name := methodPtr) ident noWs "(" viewTarget ")" : viewExpr
 scoped syntax ident "=" viewExpr : viewStmt
 scoped syntax ident "+=" viewExpr : viewStmt
 scoped syntax ident "=" "tl.load(" viewExpr ")" : viewStmt
+scoped syntax ident "=" "libshmem_device.remote_mc_ptr(" viewExpr "," viewExpr ")" : viewStmt
+scoped syntax ident "," ident "=" "load_v2_b64(" viewExpr ")" : viewStmt
+scoped syntax "multimem_st_b64(" viewExpr "," viewExpr ")" : viewStmt
 scoped syntax "tl.store(" viewExpr "," viewExpr ")" : viewStmt
 scoped syntax ident "(" viewExpr "," viewExpr "," viewExpr "," viewExpr ")" : viewStmt
+scoped syntax (name := bindSignalWaitCall) ident "=" ident "(" viewExpr "," ident "," viewExpr ","? ")" : viewStmt
 scoped syntax (name := signalWaitCall) ident "(" viewExpr "," ident "," viewExpr ","? ")" : viewStmt
 
 scoped syntax ident "(" viewExpr "," viewExpr "," viewExpr "," viewExpr "," viewExpr "," ident "," viewExpr ","? ")" : viewStmt
@@ -364,11 +447,13 @@ private partial def exprTerm (e : TSyntax `viewExpr) : MacroM Term := do
     else Macro.throwErrorAt e "pointer view: unsupported address expression"
 
 private def stmtTerm (s : TSyntax `viewStmt) : MacroM Term := do
-  if s.raw.isOfKind ``signalWaitCall then
-    let fn := s.raw[0]
+  if s.raw.isOfKind ``signalWaitCall || s.raw.isOfKind ``bindSignalWaitCall then
+    let binding := s.raw.isOfKind ``bindSignalWaitCall
+    let start := if binding then 2 else 0
+    let fn := s.raw[start]
     unless fn.getId == `libshmem_device.signal_wait_until do
       Macro.throwErrorAt fn "pointer view: unsupported three-argument call"
-    let op := s.raw[4]
+    let op := s.raw[start + 4]
     let name ← match op.getId with
       | `libshmem_device.NVSHMEM_CMP_EQ => pure ``Cmp.eq
       | `libshmem_device.NVSHMEM_CMP_NE => pure ``Cmp.ne
@@ -377,15 +462,31 @@ private def stmtTerm (s : TSyntax `viewStmt) : MacroM Term := do
       | `libshmem_device.NVSHMEM_CMP_LT => pure ``Cmp.lt
       | `libshmem_device.NVSHMEM_CMP_GE => pure ``Cmp.ge
       | _ => Macro.throwErrorAt op "signal wait: unsupported comparison"
-    let p ← exprTerm ⟨s.raw[2]⟩
-    let target ← exprTerm ⟨s.raw[6]⟩
+    let p ← exprTerm ⟨s.raw[start + 2]⟩
+    let target ← exprTerm ⟨s.raw[start + 6]⟩
     let op := mkIdent name
-    return ← `(Instruction.wait $p $op $target)
+    let dest := if binding then some s.raw[0].getId.toString else none
+    let dest := quote dest
+    return ← `(Instruction.wait $p $op $target $dest)
   match s with
   | `(viewStmt| $n:ident = tl.load($e:viewExpr)) =>
     let key := quote n.getId.toString
     let value ← exprTerm e
     `(Instruction.load $key $value)
+  | `(viewStmt| $n:ident = libshmem_device.remote_mc_ptr($t:viewExpr, $p:viewExpr)) =>
+    let key := quote n.getId.toString
+    let teamExpr ← exprTerm t
+    let ptrExpr ← exprTerm p
+    `(Instruction.remoteMcPtr $key $teamExpr $ptrExpr)
+  | `(viewStmt| $n0:ident, $n1:ident = load_v2_b64($e:viewExpr)) =>
+    let key0 := quote n0.getId.toString
+    let key1 := quote n1.getId.toString
+    let ptrExpr ← exprTerm e
+    `(Instruction.loadV2B64 $key0 $key1 $ptrExpr)
+  | `(viewStmt| multimem_st_b64($e:viewExpr, $v:viewExpr)) =>
+    let ptrExpr ← exprTerm e
+    let valExpr ← exprTerm v
+    `(Instruction.multimemStB64 $ptrExpr $valExpr)
   | `(viewStmt| tl.store($e:viewExpr, $v:viewExpr)) =>
     let address ← exprTerm e
     let val ← exprTerm v
@@ -429,10 +530,14 @@ private def stmtTerm (s : TSyntax `viewStmt) : MacroM Term := do
   | _ => Macro.throwErrorAt s "pointer view: unsupported address statement"
 
 scoped syntax "with_pointer_views " term " in " "triton " "{" viewStmt* "}" : term
+scoped syntax "with_multicast_views " term "," term " in " "triton " "{" viewStmt* "}" : term
 macro_rules
   | `(with_pointer_views $bindings:term in triton { $statements:viewStmt* }) => do
     let code ← statements.mapM stmtTerm
     `(project $bindings [$code,*])
+  | `(with_multicast_views $bindings:term, $team:term in triton { $statements:viewStmt* }) => do
+    let code ← statements.mapM stmtTerm
+    `(projectMulticast $bindings $team [$code,*])
 
 -- Delegate value casts to the actual compute frontend. It checks supported source
 -- and destination pairs and supplies the existing numeric or bit-pattern semantics.

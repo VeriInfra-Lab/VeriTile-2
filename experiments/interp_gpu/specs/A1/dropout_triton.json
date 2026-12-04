@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "dropout_triton",
+    "lean": "VeriTile.Bench.Repairs.DropoutTriton.quotedOriginalKernel",
+    "source": "bench/tritonbench_g/dropout_triton/dropout_triton.py::_dropout"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "x_keep_ptr",
+      "buffer": "x_keep_ptr"
+    },
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    },
+    {
+      "parameter": "p",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/dropout_triton-x.tensor"
+        },
+        "x_keep_ptr": {
+          "dtype": "int32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/dropout_triton-keep.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_a1/dropout_triton-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

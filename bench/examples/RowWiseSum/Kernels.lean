@@ -1,3 +1,4 @@
+import VeriTile.Interp.CheckedQuotation
 import VeriTile.Triton.DSL.CallSignature
 
 /-! Newly authored Python sources from the independent row-sum specification;
@@ -11,7 +12,7 @@ def callSignature : CallSignature where
   constexpr := ["nCol","blockSize"]
 
 def rowWiseSumKernel (xReg yReg : RegionName) (nCol blockSize : Nat) : ComputeKernel :=
-  with_triton_signature callSignature in triton {
+  checked_base_triton with_triton_signature callSignature in triton {
     row = tl.program_id(0)
     cols = tl.arange(0, blockSize)
     values = tl.load(xReg + row * nCol + cols)
@@ -20,7 +21,7 @@ def rowWiseSumKernel (xReg yReg : RegionName) (nCol blockSize : Nat) : ComputeKe
   }
 
 def reversedKernel (xReg yReg : RegionName) (nCol blockSize : Nat) : ComputeKernel :=
-  with_triton_signature callSignature in triton {
+  checked_base_triton with_triton_signature callSignature in triton {
     row = tl.program_id(0)
     cols = blockSize - 1 - tl.arange(0, blockSize)
     values = tl.load(xReg + row * nCol + cols)

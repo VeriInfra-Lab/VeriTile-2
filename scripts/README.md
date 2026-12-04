@@ -4,6 +4,23 @@
 command, then uses [Lean's official comparator](https://github.com/leanprover/comparator)
 to decide whether the requested theorems were proved.
 
+## Registered Lean modules
+
+The central gate builds every module in the root Lake package’s `lean_lib` registrations.
+Dedicated library or module builds cover their registered members. The gate groups the
+remaining modules into batches of up to 16 and audits every `tests.lean` module’s compiled
+object for test-owned axioms. Run `bash scripts/local_gate.sh --list` to see these commands. Dedicated direct Lean checks still run where a
+regression depends on re-elaborating a source file. A Lean error in any registered module
+fails the gate, including registrations without a dedicated command.
+
+A `sorry` warning in any of these modules fails the gate as well, except in a
+`VeriTile/Staging/` file listed with its reason in `scripts/sorry-module-allowlist.txt`.
+Each entry must be the normalised path (no `.` or `..` component) of a `.lean` file
+that exists in the checkout.
+The module list fails the gate when it is empty, or when it misses a module that
+`lake query <lib>:modules` reports for a root library; a glob over a missing
+directory makes that query fail.
+
 ## Setup
 
 Use Linux with Landlock ABI v4 or newer and a working systemd user service. Install

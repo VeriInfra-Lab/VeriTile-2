@@ -1,0 +1,61 @@
+{
+  "protocol": 1,
+  "batch_id": "signal-pointer-compile-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Compile only. The harness calls the pinned distributed JIT warmup; it never launches either kernel. Read stdout, stderr and status for each of the four cases."
+  ],
+  "tests": [
+    {
+      "id": "t03/int64",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/signal_pointer_compile.py::run",
+      "launch": {
+        "site": "T03",
+        "signal": "int64"
+      },
+      "inputs": [],
+      "outputs": []
+    },
+    {
+      "id": "t03/int32",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/signal_pointer_compile.py::run",
+      "launch": {
+        "site": "T03",
+        "signal": "int32"
+      },
+      "inputs": [],
+      "outputs": []
+    },
+    {
+      "id": "t07/int64",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/signal_pointer_compile.py::run",
+      "launch": {
+        "site": "T07",
+        "signal": "int64"
+      },
+      "inputs": [],
+      "outputs": []
+    },
+    {
+      "id": "t07/int32",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/signal_pointer_compile.py::run",
+      "launch": {
+        "site": "T07",
+        "signal": "int32"
+      },
+      "inputs": [],
+      "outputs": []
+    }
+  ]
+}

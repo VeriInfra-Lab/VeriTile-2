@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "triton_mul2",
+    "lean": "VeriTile.Bench.Repairs.TritonMul2.sourceKernel",
+    "source": "bench/tritonbench_g/triton_mul2/triton_mul2.py::mul2_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {},
+  "arguments": [
+    {
+      "parameter": "in_ptr0",
+      "buffer": "in_ptr0"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    },
+    {
+      "parameter": "BLOCK_SIZE",
+      "value": 4
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "in_ptr0": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/triton_mul2-x.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_a1/triton_mul2-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

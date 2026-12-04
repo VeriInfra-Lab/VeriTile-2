@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import fp_assumptions, lake_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -27,7 +29,7 @@ class FPEquationalTests(unittest.TestCase):
         return result.stdout
 
     def test_scalar_and_reduction_boundaries(self):
-        output = self.lean((ROOT / "tests/lean/FPEquational.lean").read_text())
+        output = lake_output("tests.lean.FPEquational")
         self.assertIn("FP assumptions used by reduction_reorder:\n  add_assoc\n"
                       "  unresolved FP proof:", output)
         self.assertIn("FP assumptions used by opaque_term:\n  unresolved FP proof: h", output)
@@ -39,16 +41,20 @@ class FPEquationalTests(unittest.TestCase):
         self.assertEqual(output.count("unresolved FP proof"), 2)
 
     def test_current_admissions_do_not_silently_supply_missing_algebra(self):
-        self.assertEqual(self.lean((ROOT / "tests/lean/FPAdmissionCoverage.lean").read_text()), "")
+        self.assertEqual(lake_output("tests.lean.FPAdmissionCoverage"), "")
 
     def test_kernel_proof_is_independent_and_reports_used_admitted_atoms(self):
-        source = (ROOT / "bench/examples/RowWiseSum/FPEquiv.lean").read_text() + '''
+        source = '''
+import bench.examples.RowWiseSum.FPEquiv
 open Lean Elab Command in
 run_cmd do
-  if (← getEnv).contains `VeriTile.Bench.Examples.RowWiseSum.rowWiseSumIO then
-    throwError "FP proof imported its real correctness counterpart"
+  let env ← getEnv
+  for name in [`VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_region_run,
+               `VeriTile.Bench.Examples.RowWiseSum.rowWiseSum_correctness] do
+    if env.contains name then throwError "FP proof imported its real correctness counterpart: {name}"
 '''
-        output = self.lean(source)
+        self.assertEqual(self.lean(source), "")
+        output = fp_assumptions("bench.examples.RowWiseSum.FPEquiv", "rowwise_sum_equiv")
         self.assertIn("FP assumptions used by rowwise_sum_equiv:\n", output)
         self.assertNotIn("\n  add_commute\n", output)
         self.assertIn("Strict model certificates used by rowwise_sum_equiv:", output)

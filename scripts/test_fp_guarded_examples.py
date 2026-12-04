@@ -5,15 +5,17 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "tests/lean/FPGuardedExamples.lean"
+FIXTURES = (
+    "tests.lean.GuardedRewriteTactics",
+    "tests.lean.FPReductionSchedule",
+    "tests.lean.FPGuardedProgramIO",
+)
 
 
 class GuardedExampleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        targets = [line.removeprefix("import ") for line in FIXTURE.read_text().splitlines()
-                   if line.startswith("import ")]
-        result = subprocess.run(["lake", "build", *targets], cwd=ROOT,
+        result = subprocess.run(["lake", "build", *FIXTURES], cwd=ROOT,
                                 text=True, capture_output=True, timeout=600)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -28,7 +30,17 @@ class GuardedExampleTests(unittest.TestCase):
         return result.stdout
 
     def test_intermediate_domains_and_successful_runs(self):
-        self.assertEqual(self.lean(FIXTURE.read_text()), "")
+        theorems = (
+            "GuardedRewriteTacticTests.two_sites",
+            "FPReductionScheduleTests.finite_endpoints_do_not_check_the_path",
+            "VeriTile.Triton.FP.Structural.GuardedProgramRegression.successful_vs_failed_not_equivalent",
+        )
+        source = [f"import {module}" for module in FIXTURES]
+        source.extend(f"#axiomsClean {theorem}" for theorem in theorems)
+        output = self.lean("\n".join(source))
+        for theorem in theorems:
+            self.assertIn(f"{theorem}: axiom footprint ⊆ standard base", output)
+        self.assertNotIn("warning:", output)
 
     def test_opaque_contextual_equivalence_remains_visible(self):
         output = self.lean('''

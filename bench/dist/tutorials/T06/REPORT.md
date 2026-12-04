@@ -1,0 +1,160 @@
+# T06 inter-node reduce-scatter
+
+The pinned BF16 tutorial contains one distributed JIT function, K12. Its blocking put sends one node's reduced chunk to the peer with the same local rank. Both Python variants use the same complete kernel and the same launch signature. The host repair selects the current rank's local signal tensor before initialization. [Pinned tutorial](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L170-L261)
+
+## Synchronization and scope
+
+T06 denotes the pinned tutorial above. CO denotes the [pinned barrier helper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L263). [PrimitiveSources §7](../../../../documents/dist/PrimitiveSources.md) registers two user-approved B3(b) source assumptions. `same_rank_stream_join_order` covers the source prefix and the **first** later action on the waiting stream at 346, 376, 390 and 424. It is a registered source assumption outside the frozen rows. `same_rank_current_stream_order` covers the subsequent same-stream steps, including 333–338 → 344, 349 → 359–363 or 366–374, and 398 → 405–406. Each dynamic join requires its own initially zero private word. Line 346 executes once per node iteration.
+
+D2 (E-NV2, E-NV13, E-NV15) distinguishes an NVLink-only system, where visibility after the collective is global, from a mixed fabric, where the guarantee covers the destination PE's own objects. The verdicts assume the relevant PEs reach the same collective and their preceding work has been submitted on the indicated streams. These are source-level edge checks.
+
+| Pinned site | Operation and scope | Verdict or unresolved condition |
+| --- | --- | --- |
+| T06:188–205, 451–456 | Four symmetric allocations precede selection at 202. The selected local signal is zeroed and an all-PE stream barrier follows at 205. Process CUDA synchronization at setup applies to the current device. | **Problem:** the original selector can raise before barrier 205 on nonlocal indices. **Inference:** other ranks can reach 205 and wait. After repair, D2 covers local initialization at its owner; visibility of an arbitrary peer's initialization to a remote reader still needs the NVLink-only premise or a separate handoff. Device synchronization alone supplies no inter-PE edge. |
+| T06:223; CO:238–243 | `BarrierAllContext(True)` allocates and zero-fills this node team's int32 barrier flags, then enqueues an all-PE barrier on the current stream. These are the K11 CAS/K15 non-atomic workspace flags. | **Conditional:** the constructor establishes zero at each destination owner under D2. A claim that an arbitrary remote PE already observes zero needs the stronger topology guarantee or a separate synchronization argument. |
+| T06:275–294, 466 | In the optional GEMM-overlap mode, the scatter stream waits for the value 1 at the destination-specific flag before submitting the copy. | **Problem for overlap:** the CUDA host helper has the weak W1 reading; producer publication and its order still need evidence. No issue on this path in main's configuration because line 466 disables it. |
+| T06:333–346; CO:154–196, 250–262 | The scatter stream submits the barrier after the scatter. The context set at 223 chooses a native system-scope CAS rendezvous when available or the fallback system release/acquire flag protocol. The non-atomic block executes its once-block twice (CO:194,196). The reduction stream joins the scatter prefix at 346. | **Conditional:** native peer atomics need A8, and participation and CTA barriers must match the selected helper. For a global context (CO:254–255), D2 covers scattered data observed by its destination PE; arbitrary third-PE observation on mixed fabric remains open. This global variant belongs to the harness. |
+| T06:349–376, 234–261 | The local reduction precedes the same-stream local copy (359–363) or K12 (366–374). K12's blocking collective put snapshots the source chunk for the remote node and targets the sender-node slice of the peer with the same local rank. Line 376 joins the reduction prefix back into the caller stream. | **No issue found for source reuse** after the blocking put returns (E-NV4). Return alone does not establish remote observation. The destination read is covered below. The join uses the registered first-successor rule; subsequent caller work needs ordinary same-stream order. |
+| T06:390 | The P2P stream joins the caller prefix. No later payload action is submitted there in this invocation; K12 executes on the reduction stream. | **No issue found:** the first-successor set is empty, so this call contributes no incoming payload edge. |
+| T06:397–406 | After the join at 376, all PEs enter the caller-stream NVSHMEM barrier at 398. The local reduction at 405–406 reads its own `p2p_buf`, including the slice put there by a peer. | **No D2 visibility gap for this reader:** on mixed fabric it is the destination PE reading its own symmetric object. On NVLink-only fabric the visibility guarantee is stronger. This reasoning needs the covering K12 puts and matching collective on all PEs; it gives no mixed-fabric guarantee for a third PE reading another destination. |
+| T06:424–432, 131 | At 424 the reduction stream joins the caller's preceding work. The caller submits the previous-iteration all-PE barrier at 426 afterwards. The later 346 join covers the new scatter/barrier prefix. The local reset at 131 is called after the operation. | **Conditional:** D2 at 426 covers earlier writes at the destination; it does not provide arbitrary third-PE visibility. **Inference:** the local reset alone cannot publish a payload to another rank. No separate ordering edge from 426 to an earlier cut at 424 is used. |
+| T06:444, 472, 474–491; 124–128 | The torch reference uses its own process-group reduce-scatter. The driver then enqueues all-PE stream barriers at 474 and 479 around the test. Local device synchronizations precede comparison and teardown, followed by freeing the symmetric allocations. | **No issue found for the local comparison:** 474 and 479 use D2 at each destination; 480 and 488 wait for local device work. **Inference:** neither the process-local synchronization nor the separate reference collective supplies the algorithm's inter-PE payload ordering. |
+
+## Constructor failure and repair
+
+`nvshmem_create_tensors` returns a list indexed by local rank. For two nodes with two local ranks, `signal_bufs[rank]` at 202 attempts indices 2 and 3 into two elements. Inference from lines 202–205: ranks with valid indices can reach the barrier while the other ranks fail. The repaired constructor selects `rank % local_world_size`; for ranks 0–3 the indices are 0, 1, 0, 1. The original and fixed kernel bodies are identical. The repair leaves the original intra-node barrier selection intact. The [four-rank GPU result](../../../../documents/GpuInterNodeRuns.md#the-requests-with-two-logical-nodes-of-two-ranks) used a harness-built context and a global NVSHMEM barrier; it does not validate that barrier choice on the original physical topology.
+
+## Reproduction and proof scope
+
+Run `python3 bench/dist/tutorials/T06/check_sources.py` and `lake build bench.dist.tutorials.T06.Kernels`. The checker pins the original file by digest, checks the exact one-expression repair, finds every distributed JIT and compares both complete bodies and their pointer/scalar ABI through the shared correspondence entry. The input and output pointers use the BF16 dtype selected by the tutorial main.
+
+K11 comes from the imported barrier helper. K13 and K14 are imported ring-reduction kernels. Their implementations are outside the tutorial-local JIT set. The [existing delivery client](../../../../tests/lean/dist/Tutorial06Put.lean) assumes a constructed context. The [order client](../../../../tests/lean/dist/Tutorial06Order.lean) checks the cyclic real fold. General source-to-launch correspondence for those helpers, BF16 arithmetic, and the multi-stream complete-schedule theorem remain with [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721).
+
+[StreamJoins.lean](StreamJoins.lean) keys each private word by rank, invocation
+and host submission position. Distinct dynamic calls have distinct words even
+at the same source line. Initializing the selected words preserves every source
+cell under the stated separation premise. The registered source assumption
+yields the release/acquire plan for that call. The two-node client checks two
+different executions of line 346, the empty successor at line 390 and the
+actual first successor at line 376. This is a component of #721; the composed
+K11/K12/K13 schedule and final reduce-scatter result remain open.
+
+## Physical completion and the reduction result
+
+At rank 3, row 0 in a four-rank, two-node world, the complete
+[K12 quotation](Kernels.lean) with one BF16 element per chunk issues a
+blocking put from rank 1’s `rs_per_node[1]` to rank 3’s `p2p[0]`.
+[TransferHandoff.lean](TransferHandoff.lean) checks this emission through
+the public cursor, including the two-byte range. After that cut, the
+client supplies a counted wait for one delivery and a two-cell reduction
+tile by hand. The source operations at these points are the world barrier
+on line 398 and K13/K14 on line 405. Seven scheduler steps in this
+residual launch deliver the snapshot, fire the wait and read both partials.
+HB orders the delivery before the read at the shared address. Given the
+already-computed partials, the complete state contains the signed S7
+value at rank 3's output row 0. With partials 3 and 7 the client reads
+back 10. Removing the handwritten wait admits a four-step race in this
+launch. Removing the synchronization from the same T06 transcription,
+as required by #721 step 4(b), remains open.
+
+[K11Offset.lean](K11Offset.lean) interprets the native K11 source under
+the same premises as T05. A3 (`spin_wait_one_blocking_event`) abstracts the
+spin loop to a single blocking wait. A8 (`p2p_native_atomic_supported`)
+requires native system-scope peer atomics on the platform. Lean's residual
+execution takes lowered groups as input, so its trust query does not list
+these source premises. The matching groups are PE 2 lane 1's release and
+PE 3 lane 0's acquire/reset on PE 3's physical `flag[0]`. Lane 127 projects
+to the full CTA phase groups. Only the matching lanes execute in the
+residual launch; the phase waits have no execution here. Both K11 variants
+finish from the same initial zero. Keeping the group clears the flag to
+zero; deleting the entire group leaves one because the deleted reset
+would have written zero. The single-deletion control below retains that reset. `actual_round_orders` would derive a direct HB edge
+given a `WordRound` on this history. Neither run constructs that premise
+for `word 1 0`; no K11 HB edge is established on those runs. K15/K16's
+non-atomic fallback is outside this client.
+
+[CompletionIdentity.lean](CompletionIdentity.lean) gives the outstanding
+source-to-launch obligation at line 398. In a three-node case one K12 CTA
+submits two distinct transfers. Five scheduler steps deliver the second
+to PE 5 while the first remains pending and the original PE 3 payload is
+unchanged. A one-delivery wait would be enabled in that state. The
+counterexample has no reader program and schedules no wait. Both host
+barrier clients use `Agent.rank`. The SHMEM return predicate can hold for
+a completed host-issued operation even with a pending operation issued by
+a CTA on the same PE. The two ordinary team-rendezvous events represent
+arrival and return. The existing B3(b) stream join orders the submitted
+prefix but supplies no remote delivery coverage by itself.
+
+The remaining whole-launch proof must associate **each covered K12
+submission** in the earlier joined stream with its actual destination
+delivery before the reader on line 405. That proof also needs the K11 and
+K13/K14 source-to-launch links, matching collective participation, and
+all-schedule soundness, race freedom, fault freedom, completion and S7.
+BF16 refinement remains open. D2's destination-owner guarantee retains
+its topology conditions. The public client and its prerequisites build
+with `lake build tests.lean.dist.Tutorial06Handoff`.
+
+## Counter-runs for the physical handoff
+
+**K11 single deletion.** Both runs in `erase_acquire_keep_reset` start with
+zero on PE 3's `flag[0]` and execute the same source-derived PE 2 send.
+With the acquire present, the sender's wait for zero and receiver's wait
+for one both fire and the receiver resets the word to zero. In the mutant,
+only the head compare/wait-for-one emission of the receiving group is
+removed. The receiver executes the original reset first, the sender's wait
+for zero fires, and the sender sets the word to one. Both lanes terminate.
+`kept_acquire_blocks_early_reset` rules out this receiving group at the same
+initial zero. This tests deleting the waiting operation; the separate
+question of weakening only its memory-order argument is outside step 4(a).
+The projected word does not execute the 128-thread CTA phase or the full
+T06 host. A3/A8 govern the source interpretation. [K11 control](K11Offset.lean)
+
+**K12 issuer and counter.** The checked constructor sets one P2P CTA.
+Each host rank `s` calls K12 once on the reduction stream in every
+nonlocal iteration, with physical issuer `cta ⟨s,[0]⟩`. The final iteration
+copies locally. With a valid initialized context, positive node count and
+only these completions contributing to the issuer counter, its target
+after all this invocation's puts is its previous value plus `nnodes - 1`.
+After any `k` of the actual delivery events the increment is `k`,
+independently of their offsets or order. On six PEs, PE 5's payload changes
+from 23 to 19. A wait for count one would already be enabled while PE 3's
+older transfer is still pending. That wait is not scheduled in this
+five-step prefix. [Source check](check_sources.py) · [Lean proof](CounterRuns.lean)
+
+**Line 398 and availability.** For every prefix reachable from a signed
+launch's initial state and every exact transfer descriptor, the number of
+initiations equals completed events plus still-outstanding tokens. Thus a
+K12 token in the pending list blocks both a segment and an emitted load
+from reading any of its destination cells. This holds even after unrelated
+deliveries, intervening host barriers or earlier transfers with the same
+descriptor. In the four-PE witness the uncovered reader is ready, PE 1
+has actually issued K12, and PE 3's next step cannot run. The proposed
+order *issue → physical read → matching delivery* is excluded in this
+executor, with or without the world barrier.
+
+Availability does not give a happens-before edge. If the actual delivery
+occurs before a conflicting physical read and the intervening history
+contains no event acquiring K12's issuer counter, `race_after_unobserved_delivery`
+proves a data race. The public client instantiates this condition on the
+four-step residual execution. Ordinary team rendezvous and private stream
+milestones use other counters. The full-launch history, its physical reader
+footprint and the interpretation of the host barrier remain separate
+obligations. This result supplies no new line-398 premise. [Counter-runs](CounterRuns.lean) · [Client](../../../../tests/lean/dist/Tutorial06Handoff.lean)
+
+**Final read on both source branches.** The pinned host passes its P2P
+result, node ID and node count to the final ring reduction. The complete
+non-TMA K14 runs through the public quotation and interpreter with the
+original ABI, block width 32,768 and 16 CTAs (only CTA zero has a tile).
+K13's original runtime-shaped descriptor is rejected at RS:678. Binding
+its dimensions and initial node lets the public descriptor frontend run
+the same source loop. The source check verifies every statement against the
+pinned K13 AST after those bindings. The default K13 block is 256 by 64.
+With two nodes and three elements per chunk, both readers produce
+`[9,11,13]`. Raising the first or second chunk independently by 10 or 20
+changes the whole result to `[19,21,23]` or `[29,31,33]`; the next output
+cell stays 19. These are exact-value binary64 checks of the programs'
+addresses, control and output. The checked BF16 carrier declines both.
+For both branches, `final_cursor` proves that the public distributed agent
+executes the lowered algorithm on PE 3 and finishes. These executions do
+not yet instantiate the distributed
+physical-footprint premise in a composed `Launch`. [Public kernels and controls](FinalRead.lean) · [Pinned RS excerpt](reduce_scatter_final.py)

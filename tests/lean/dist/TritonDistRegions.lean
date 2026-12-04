@@ -1,7 +1,8 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:171-196; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:111-177
 -- Licence: MIT
--- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings inside each region, without its `tl.static_assert` on the flag dtype; K4 with the `symm_ptr` int8 cast written at each put as the NVSHMEM byte view
+-- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings and signed rank subtraction inside each region, without its `tl.static_assert` on the flag dtype; K4 with the `symm_ptr` int8 cast written at each put as the NVSHMEM byte view
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Meta.StatementAudit
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.E2ReadsFromDetermined
 
@@ -18,6 +19,7 @@ open scoped VeriTile.Dist.Frontend.TritonDist
 
 private def launchArgs (a : Agent) (ranks : Nat := 2) : LaunchArgs :=
   { agent := a, numRanks := ranks, symmetric := fun _ => Bool.true
+    signalRegion := fun p => if p.region = "flag" then some .int32 else none
     waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
 private def cta : Cta := ⟨0, [0]⟩
@@ -66,6 +68,64 @@ theorem tidYUnprojected :
 set_option maxRecDepth 8192 in
 theorem tidCtaUnprojected : emissions (launchArgs (.cta cta)) 1 (ctaStore "p") = none := by rfl'
 
+/-- A warp operation remains visible under both a loop and a conditional. -/
+private def warpCopy (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (lane, size) {
+    for j in range(2) {
+      if lane == j {
+        libshmem_device.putmem_signal_nbi_warp(p, p, 8, p, 1, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+      }
+    }
+  }
+}
+
+private def warpShuffle (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (lane, size) {
+    x = __shfl_sync_i32(0xffffffff, lane, 1)
+    st(p + lane, x)
+  }
+}
+
+/-- Same nested loop/branch kernel shape as `warpCopy`, with the warp put
+replaced by a lane store (#889). -/
+private def warpCopyWithoutWarpEvent (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (lane, size) {
+    for j in range(2) {
+      if lane == j {
+        st(p + lane, $((1 : Nat)))
+      }
+    }
+  }
+}
+
+private def roster (body : Body) (count : Nat) : Except String Nat :=
+  (body.checkedThreadArgs (launchArgs (.cta cta)) count).map List.length
+
+private def warpMessage := "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
+
+example : roster (warpCopy "p") 32 = .error warpMessage := by rfl'
+example : roster (warpShuffle "p") 33 = .error warpMessage := by rfl'
+example : roster (warpCopy "p") 31 = .ok 31 := by rfl'
+example : roster (laneStore "p") 32 = .ok 32 := by rfl'
+example : (lane (warpCopy "p") 32 0).isNone = Bool.true := by rfl'
+
+/-- #889: replacing `warpCopy`'s warp-scoped put with a lane store restores the
+32-lane roster. -/
+theorem warpCopyWithoutWarpEventRoster :
+    roster (warpCopyWithoutWarpEvent "p") 32 = .ok 32 := by rfl'
+
+set_option maxRecDepth 8192 in
+/-- #889: in the same nested loop/branch kernel without the warp event, lane 0
+projects its lane store emission at 32 lanes. -/
+theorem warpCopyWithoutWarpEventProjects :
+    ((lane (warpCopyWithoutWarpEvent "p") 32 0).bind fun args =>
+      emissions args 1 (warpCopyWithoutWarpEvent "p")) =
+      some [⟨.thread cta 0 0, .access .store ⟨.global 0, "p", 0⟩ (.atomic .gpu .relaxed),
+        .store ⟨.nat, 1⟩⟩] := by rfl'
+
+#axiomsClean warpCopyWithoutWarpEventRoster
+#axiomsClean warpCopyWithoutWarpEventProjects
+
 /-! ## Step 2: K15, a whole kernel of two SIMT regions -/
 
 /-- K15 with K16 inlined twice (Q13 (a)); the second call passes
@@ -73,10 +133,10 @@ theorem tidCtaUnprojected : emissions (launchArgs (.cta cta)) 1 (ctaStore "p") =
 private def k15Body (flags : RegionName) (localRank rank numRanks target : Nat) : Body := triton {
   with dl.simt_exec_region() as (thread_idx, block_size) {
     local_rank = $(localRank)
-    rank = $(rank)
+    rank = $((rank : Int))
     local_world_size = $(numRanks)
     symm_flags = flags + $((0 : Nat))
-    target_value = $(target)
+    target_value = $((target : Int))
     if thread_idx < local_world_size {
       local_rank_offset = rank - local_rank
       remote_ptr = dl.symm_at(symm_flags + local_rank, thread_idx + local_rank_offset)
@@ -87,10 +147,10 @@ private def k15Body (flags : RegionName) (localRank rank numRanks target : Nat) 
   }
   with dl.simt_exec_region() as (thread_idx, block_size) {
     local_rank = $(localRank)
-    rank = $(rank)
+    rank = $((rank : Int))
     local_world_size = $(numRanks)
     symm_flags = flags + $(numRanks)
-    target_value = $(target)
+    target_value = $((target : Int))
     if thread_idx < local_world_size {
       local_rank_offset = rank - local_rank
       remote_ptr = dl.symm_at(symm_flags + local_rank, thread_idx + local_rank_offset)
@@ -312,6 +372,7 @@ private def k4 : Body := k4Body "buf" "flag" 2 2 4 0 1
 
 private def k4Args (pid : Nat) : LaunchArgs :=
   { launchArgs (.cta ⟨0, [pid]⟩) 4 with
+    signalRegion := fun p => if p.region = "flag" then some (.nvshmem Bool.true) else none
     collectiveReady := fun _ => Bool.true
     byteRange := fun _ addr offset count =>
       some ((List.range count).map fun i => { addr with offset := addr.offset + offset.getD 0 + i }) }
@@ -348,6 +409,104 @@ example (p : RegionName) : Body := triton {
   with dl.simt_exec_region() as (lane, size) {
     st(p + lane, $((1 : Nat)))
   }
+}
+
+-- K4 wait-to-put path with its barrier removed.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A store before the CTA barrier.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  tl.store(p, 1)
+  __syncthreads()
+}
+
+-- The enclosing CTA resumes after an inner wait.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) (k : Nat) : Body := triton {
+  lane = tid(0)
+  if $(k) == 1 {
+    if lane == 0 {
+      libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+    }
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- The barrier appears in only one arm.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) (k : Nat) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  if $(k) == 1 {
+    __syncthreads()
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- Scalar-only CTA statements are also refused.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  v = tl.program_id(0)
+  __syncthreads()
+}
+
+-- W4 permits two consecutive thread-zero waits before the barrier.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  __syncthreads()
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A thread-zero signal alone requires no barrier.
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+}
+
+-- A second thread-zero signal does not discharge the first wait.
+/-- error: TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  if lane == 0 {
+    libshmem_device.signal_wait_until(p, libshmem_device.NVSHMEM_CMP_EQ, 7)
+  }
+  if lane == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+  libshmem_device.putmem_signal_block(p, p, 8, p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
 }
 
 #axiomsClean laneNames

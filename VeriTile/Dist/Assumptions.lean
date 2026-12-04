@@ -1,5 +1,6 @@
 import Lean
 import VeriTile.Dist.CurrentStreamOrder
+import VeriTile.Dist.StreamJoinOrder
 
 /-! The B3(b) entry uses the actual distributed stream-use and event types,
 so the registry imports the event model rather than encoding them as free
@@ -74,6 +75,16 @@ opaque t05_current_stream_order : Prop
 latter guards insertion of the private completion/start markers. -/
 def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : Prop :=
   u.Admitted ∧ CurrentStreamOrder.ordered u
+
+/-- B3(b), #768. The opaque source interpretation guards the join markers. -/
+def same_rank_stream_join_order (u : StreamJoinOrder.Use) : Prop :=
+  u.Admitted ∧ StreamJoinOrder.ordered u
+
+/-- Reading 1 of #897, the uint64 ABI of an NVSHMEM signal operand. -/
+opaque nvshmem_signal_uint64 : Prop
+
+/-- Reading 2 of #897, the range and writer discipline on typed counting flags. -/
+opaque typed_flag_bounded_count : Prop
 
 /-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
@@ -168,6 +179,11 @@ def same_rank_current_stream_order (u : CurrentStreamOrder.Use) : TrustAssumptio
       "D1 all_to_all_single_2d_kernel", "D1 cp_from_recv_buf",
       "D6 kernel_consumer_m_parallel_scatter_group_gemm"]
 
+def same_rank_stream_join_order (u : StreamJoinOrder.Use) : TrustAssumption :=
+  semantic `same_rank_stream_join_order (Assumption.same_rank_stream_join_order u)
+    "For any rank r, any two distinct actual CUDA streams s and t of that rank, and a call `t.wait_stream(s)` issued by rank r in a source invocation, same-rank stream-join order means that every operation submitted to s by rank r before the call completes before any operation submitted to t by rank r after the call starts. Operations submitted to s after the call, and operations on t submitted before the call, are not ordered by it. This is the documented behaviour of PyTorch's `torch.cuda.Stream.wait_stream` (\"All future work submitted to this stream will wait until all kernels submitted to a given stream at the time of call complete\"). A use must identify the source line of the call, the two streams, the issuing rank and the submitted prefix of s that the call covers.\n\nRepresent the admitted handoff using fresh model-private words belonging to rank r, disjoint from source input, output, payload, synchronization and other live bookkeeping cells: GPU-scope release increments after the completion of each covered operation of s, and an acquire wait for their checked count before the start of the first later operation of t. Operations submitted to t after that first operation are ordered after it by `same_rank_current_stream_order`; this assumption does not separately provide that order. These are bookkeeping occurrences only; no source operation or output observation uses the private words. The premise does not assert that any covered operation completes, and it does not order operations that the call does not cover.\n\nIt orders nothing between ranks. Both streams, every ordered operation and the private bookkeeping belong to the same issuing rank r, including when an ordered operation accesses a peer's address. Any inter-rank edge, collective completion, remote visibility, signal atomicity, release/acquire synchronization or other memory guarantee must be justified independently by the corresponding source operation and model rule. This assumption does not establish race freedom or termination. D4 (concurrent launches on different streams) and Q7 (entry order within a launch) remain excluded, and the premise gives no ordering through any operation of another rank."
+    ["Triton-distributed tutorial 06"]
+
 def documented_atomic_update_lowering : TrustAssumption where
   name := `documented_atomic_update_lowering
   statement := Assumption.documented_atomic_update_lowering
@@ -186,6 +202,21 @@ def documented_atomic_update_lowering : TrustAssumption where
     "becomes one atomic event."
   affectedKernels := []
   assumptionClass := .translationCorrectness
+
+def nvshmem_signal_uint64 : TrustAssumption :=
+  semantic `nvshmem_signal_uint64 Assumption.nvshmem_signal_uint64
+    ("#897, reading 1: the NVSHMEM signal ABI consumes uint64 bit patterns, including " ++
+     "from int64 backing storage. See the signal_op/signal_wait_until bindings in " ++
+     "libnvshmem_device.py and utils.py:570-572 at Triton-distributed 7908e4ea.")
+    ["Triton-distributed tutorial 07"]
+
+def typed_flag_bounded_count : TrustAssumption :=
+  semantic `typed_flag_bounded_count Assumption.typed_flag_bounded_count
+    ("#897, reading 2: on a registered w-bit signed flag, typed waits and atomics " ++
+     "use counts in [0, 2^(w-1)). Every target and write stays within range and " ++
+     "other tagged writers are excluded. Under these conditions the signed value " ++
+     "and counting value agree. See T01, T05 and allgather_gemm.py:494 at 7908e4ea.")
+    ["Triton-distributed tutorial 01", "K10", "K11"]
 
 def triton_cta_single_barrier_participant : TrustAssumption :=
   semantic `triton_cta_single_barrier_participant Assumption.triton_cta_single_barrier_participant
@@ -210,8 +241,17 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.deepep_v1_cta_scope_is_block, ``deepep_v1_cta_scope_is_block),
       (``Assumption.t05_current_stream_order, ``t05_current_stream_order),
       (``Assumption.same_rank_current_stream_order, ``same_rank_current_stream_order),
+      (``Assumption.same_rank_stream_join_order, ``same_rank_stream_join_order),
       (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering),
+      (``Assumption.nvshmem_signal_uint64, ``nvshmem_signal_uint64),
+      (``Assumption.typed_flag_bounded_count, ``typed_flag_bounded_count),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
+
+/-- Opaque components of built-in named premises, not additional assumptions.
+A dependency on a component is reported under its owner's registered name
+even when the enclosing proposition is not mentioned. -/
+def builtinTrustAssumptionComponents : Array (Name × Name) :=
+  #[ (``Assumption.same_rank_current_stream_order, ``CurrentStreamOrder.ordered) ]
 
 end TrustAssumptions
 end VeriTile.Dist

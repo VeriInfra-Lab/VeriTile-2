@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "masked_add_cuda",
+    "lean": "VeriTile.Bench.Repairs.MaskedAddCuda.sourceKernel",
+    "source": "bench/tritonbench_g/masked_add_cuda/masked_add_cuda.py::masked_add_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "grad_ptr",
+      "buffer": "grad_ptr"
+    },
+    {
+      "parameter": "p_ptr",
+      "buffer": "p_ptr"
+    },
+    {
+      "parameter": "p_mask_ptr",
+      "buffer": "p_mask_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    },
+    {
+      "parameter": "alpha",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "grad_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/masked_add_cuda-grad.tensor"
+        },
+        "p_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/masked_add_cuda-p.tensor"
+        },
+        "p_mask_ptr": {
+          "dtype": "int32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/masked_add_cuda-mask.tensor"
+        }
+      },
+      "expected": {
+        "grad_ptr": "tests/interp/fixtures/family_a1/masked_add_cuda-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "grad_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

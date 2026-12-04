@@ -215,8 +215,8 @@ Audit details:
 
 ## Grid Launchers
 
-Two relational launchers turn per-program kernel correctness into whole-grid
-correctness:
+The two relational launchers below compose per-program results when their
+frame hypotheses hold:
 
 - **`Kernel.GridLaunchedOrdinary k g s sFinal`** — for ordinary
   (atomic-free) kernels. Says: starting from `s`, running `k` on every
@@ -225,8 +225,8 @@ correctness:
   load-bearing fact; `mergeFrames` does the merge.
 - **`Kernel.GridLaunchedRMW k g s sFinal linearization`** — for kernels
   that include atomic RMW operations on a single cell. Combines ordinary
-  frame writes with an explicit per-cell linearization witness. Used by
-  the atomic slice below.
+  frame writes with an explicit per-cell linearization witness. The generic
+  launcher has no instance for kernels whose atomics change the cell ([#790]).
 
 Lifting per-program correctness to a `ForAllProgramsSome k g s post`
 statement gives "for every grid index `idx`, exec succeeds and the
@@ -242,9 +242,14 @@ The first concrete atomic slice is intentionally narrow:
 - single-program `stepStmt` performs a sequential read-add-write update;
 - `Stmt.atomicTraceEvents` records active lanes as `MemoryEvent.rmw ... .add value`;
 - `Kernel.mergeFramesWithAtomic` combines ordinary frame writes with
-  selected grid-level atomic traces;
-- `Kernel.mergeFramesWithAtomic_atomicAdd_eq_finsetSum` states the Real
+  selected grid-level atomic traces.
+  `Kernel.mergeFramesWithAtomic_atomicAdd_eq_finsetSum` states the Real
   final-cell theorem as initial value plus a `Finset.sum` of trace payloads.
+  Applying it to a launch requires the observed cell to lie outside every
+  program's write footprint. A program that changes the cell puts it inside
+  that footprint, so there is no instance for kernels whose atomics change the cell ([#790]).
+  The concrete split-K result `splitKAtomicAdd_launched_sum` is
+  vacuous for nonzero atomic contributions ([#790]).
 
 This is `Limited` atomic support, not a full concurrent executor.
 `tl.atomic_xchg` and `tl.atomic_cas` now project to the return-valued
@@ -253,7 +258,8 @@ This is `Limited` atomic support, not a full concurrent executor.
 single-program statement semantics, stateful trace emission through
 `Stmt.atomicTraceEvents` / `Kernel.AtomicTraceStateful`, and a single-cell
 whole-grid launcher relation (`Kernel.GridLaunchedRMW`) that combines ordinary
-frame writes with an explicit per-cell linearization witness. Other Triton
+frame writes with an explicit per-cell linearization witness. Its generic
+`gridLaunchedRMW_xchg_two_final` theorem has no instance for kernels whose atomics change the cell ([#790]). Other Triton
 atomic surfaces (`tl.atomic_max`, `tl.atomic_min`, `tl.atomic_and`,
 `tl.atomic_or`, and `tl.atomic_xor`) currently lower to
 `ComputeStmt.effectMarker` and fail projection with `requiresEffectProjection`.
@@ -307,3 +313,5 @@ This boundary document does not implement:
 The purpose is to keep the current deterministic `ComputeCorrect` /
 `ProjectedCorrect` story stable while defining where future non-sequential
 effects may enter.
+
+[#790]: https://github.com/VeriInfra-Lab/VeriTile-2/issues/790

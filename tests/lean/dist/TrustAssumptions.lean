@@ -107,6 +107,18 @@ info: Trust assumptions used by usingT05CurrentStream:
 #guard_msgs in
 #print_trust_assumptions usingT05CurrentStream
 
+theorem usingSignalReadings (abi : Assumption.nvshmem_signal_uint64)
+    (flag : Assumption.typed_flag_bounded_count) :
+    Assumption.nvshmem_signal_uint64 ∧ Assumption.typed_flag_bounded_count := ⟨abi, flag⟩
+
+/--
+info: Trust assumptions used by usingSignalReadings:
+  nvshmem_signal_uint64 (semantic source)
+  typed_flag_bounded_count (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingSignalReadings
+
 theorem usingA13 (h : Assumption.triton_cta_single_barrier_participant) :
     Assumption.triton_cta_single_barrier_participant := h
 

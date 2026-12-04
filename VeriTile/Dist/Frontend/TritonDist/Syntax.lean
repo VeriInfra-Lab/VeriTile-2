@@ -43,6 +43,9 @@ scoped syntax lookahead(ident) &"libshmem_device.putmem_signal_nbi_block" "(" sh
 scoped syntax lookahead(ident) &"libshmem_device.putmem_signal_nbi_warp" "(" shmemPtr "," shmemPtr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.signal_op" "(" tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.signal_wait_until" "(" tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
+/-- The CUDA signal wait is the NVSHMEM expression which returns a uint64 word. -/
+scoped syntax (name := shmemWaitExpr) (priority := high) lookahead(ident)
+  &"libshmem_device.signal_wait_until" "(" tritonExpr "," tritonExpr "," tritonExpr ")" : tritonExpr
 scoped syntax (name := pendingShmemStmt) (priority := high) shmemCallStmt : tritonStmt
 
 declare_syntax_cat extraCallExpr
@@ -100,7 +103,7 @@ inductive Family where
 def family? (kind : Name) : Option Family :=
   match kind with
   | ``dlExpr | ``dlStmt => some .dl
-  | ``pendingShmemStmt => some .shmem
+  | ``pendingShmemStmt | ``shmemWaitExpr => some .shmem
   | ``commonStmt => some .common
   | ``pendingExtraExpr | ``pendingExtraStmt | ``extraSpinStmt => some .extra
   | _ => none

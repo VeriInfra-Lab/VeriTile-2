@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output, fp_assumptions
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -33,13 +35,13 @@ import bench.examples.OnlineSoftmax.Proofs.FP
 import bench.examples.OnlineSoftmax.RealCorrect
 open VeriTile Triton VeriTile.Bench.Examples
 example (x y : RegionName) (N : Nat) :
-    (OnlineSoftmax.Kernels.onlineNormalizerKernel x y N).surfaceBody =
+    (OnlineSoftmax.SourceDecomposition.normalizerSource x y N).surfaceBody =
       OnlineSoftmaxFPExecution.initialCode ++
         [.forLoop "i" N (OnlineSoftmaxFPExecution.body x N)] :=
   OnlineSoftmaxFPExecution.kernel_body x y N
 example (x y : RegionName) (N : Nat) :
     (OnlineSoftmax.Kernels.onlineSoftmaxKernel x y N).surfaceBody =
-      (OnlineSoftmax.Kernels.onlineNormalizerKernel x y N).surfaceBody ++
+      (OnlineSoftmax.SourceDecomposition.normalizerSource x y N).surfaceBody ++
         OnlineSoftmaxFPExecution.normalizationBody x y N :=
   OnlineSoftmaxFPExecution.full_kernel_body x y N
 example (x y : RegionName) (N : Nat) :
@@ -47,10 +49,10 @@ example (x y : RegionName) (N : Nat) :
       OnlineSoftmax.Kernels.onlineSoftmaxKernel x y N := rfl
 example (N : Nat) :
     (OnlineSoftmax.onlineSoftmaxIO N).kernel =
-      OnlineSoftmax.Kernels.onlineSoftmaxKernel "x" "y" N := rfl
+      (OnlineSoftmax.Kernels.onlineSoftmaxKernel "x" "y" N).eraseDType := rfl
 example (N : Nat) :
     (OnlineSoftmax.batchSoftmaxIO N).kernel =
-      OnlineSoftmax.Kernels.batchSoftmaxKernel "x" "y" N := rfl
+      (OnlineSoftmax.Kernels.batchSoftmaxKernel "x" "y" N).eraseDType := rfl
 ''')
         self.assertEqual(output, '')
         self.check_lean('''
@@ -63,18 +65,18 @@ run_cmd do
 ''')
 
     def test_iterations_outputs_observations_domains_and_memory(self):
-        self.check_lean((ROOT / 'tests/lean/FPOnlineSoftmax.lean').read_text())
+        clean_output('tests.lean.FPOnlineSoftmax')
 
     def test_public_output_spec_uses_only_admitted_scalar_atoms(self):
-        output = self.check_lean('''
+        self.check_lean('''
 import bench.examples.OnlineSoftmax.FPEquiv
-#print_fp_assumptions VeriTile.Bench.Examples.OnlineSoftmaxFPEquiv.online_softmax_equiv
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
   if env.contains `VeriTile.Bench.Examples.OnlineSoftmax.online_softmax_correctness then
     throwError "FP specification imported its correctness counterpart"
 ''')
+        output = fp_assumptions('bench.examples.OnlineSoftmax.FPEquiv', 'online_softmax_equiv')
         empirical, separator, strict = output.partition('Strict model certificates used by ')
         self.assertEqual(set(empirical.splitlines()[1:]), {
             '  add_assoc', '  mul_assoc',

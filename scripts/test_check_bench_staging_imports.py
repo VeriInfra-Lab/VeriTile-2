@@ -1,4 +1,4 @@
-"""The bench staging-import gate: only ALLOWED passes; main targets are check_fork_target.py's."""
+"""The bench staging-import gate: only the two coordinator-approved modules pass; main targets are check_fork_target.py's."""
 import contextlib
 import io
 import os
@@ -9,7 +9,7 @@ import unittest
 
 from unittest import mock
 
-from check_bench_staging_imports import ALLOWED, check, main
+from check_bench_staging_imports import BRIDGE, CELL_INTRO, check, main
 
 
 class BenchStagingImports(unittest.TestCase):
@@ -26,18 +26,31 @@ class BenchStagingImports(unittest.TestCase):
 
     def test_allowed_module_passes(self):
         root = self.tree({'bench/examples/K/Kernels.lean':
-                          f'import VeriTile.Triton\nimport {ALLOWED}\nimport all «VeriTile».Staging.Dist.«TritonDistProgram»\n'})
+                          f'import VeriTile.Triton\nimport {BRIDGE}\nimport all «VeriTile».Staging.Dist.«TritonDistProgram»\n'})
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main(root), 0)
         self.assertIn('1 bench/ Lean file(s)', out.getvalue())
 
+    def test_cell_intro_exception_keeps_sibling_and_submodule_out(self):
+        path = 'bench/examples/SoftmaxStable/Proofs/LegacyRealEquiv.lean'
+        root = self.tree({path: '\n'.join([
+            f'import {CELL_INTRO}',
+            'import all VeriTile.Staging.Equiv.«CellIntro»',
+            'import VeriTile.Staging.Equiv.EquivSpec',
+            f'import {CELL_INTRO}.Helpers',
+        ]) + '\n'})
+        self.assertEqual(check(root), (1, [
+            f'{path}:3: VeriTile.Staging.Equiv.EquivSpec',
+            f'{path}:4: {CELL_INTRO}.Helpers',
+        ]))
+
     def test_other_staging_module_fails_with_file_line(self):
         path = 'bench/examples/K/Kernels.lean'
         root = self.tree({path: '\n'.join([
-            f'import {ALLOWED}',
+            f'import {BRIDGE}',
             'import VeriTile.Staging.Dist.JudgmentSpec',
-            f'import {ALLOWED}.Sub',
-            f'import {ALLOWED}X',
+            f'import {BRIDGE}.Sub',
+            f'import {BRIDGE}X',
             'import VeriTile.Staging',
             'import «VeriTile».«Staging».Dist.EventSpec',
             'import VeriTile.StagingFoo',
@@ -48,8 +61,8 @@ class BenchStagingImports(unittest.TestCase):
             'import all VeriTile.Staging.Dist.JudgmentSpec',
         ]) + '\n'})
         self.assertEqual(check(root), (1, [f'{path}:2: VeriTile.Staging.Dist.JudgmentSpec',
-                                           f'{path}:3: {ALLOWED}.Sub',
-                                           f'{path}:4: {ALLOWED}X',
+                                           f'{path}:3: {BRIDGE}.Sub',
+                                           f'{path}:4: {BRIDGE}X',
                                            f'{path}:5: VeriTile.Staging',
                                            f'{path}:6: «VeriTile».«Staging».Dist.EventSpec',
                                            f'{path}:9: VeriTile.Staging.«Dist.TritonDistProgram»',

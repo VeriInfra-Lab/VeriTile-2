@@ -794,9 +794,9 @@ rows), the FP8 payload and a comparison with `deep_ep`.
 
 The `VeriTile.Dist` declarations `MoERouting`, `MoERows`, `MoERouting.Assigns`,
 `MoEDispatch`, `MoEStoreBack`, `moeCombine` and `moeCombine_of_moeDispatch`
-are in [SpecLibSpec.lean](../../VeriTile/Staging/Dist/SpecLibSpec.lean).
-The “MoE source” paragraph in that module names the EPv2 port as their source.
-This ticket does not edit the file.
+are in [MoE.lean](../../VeriTile/Dist/Spec/MoE.lean).
+The “MoE source” paragraph in [SpecLibSpec.lean](../../VeriTile/Staging/Dist/SpecLibSpec.lean)
+identifies the EPv2 port as their source.
 
 **What agrees (I, from section 3.2).**
 

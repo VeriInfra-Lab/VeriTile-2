@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "batch_id": "env-check",
+  "mode": "env-check",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "tests": []
+}

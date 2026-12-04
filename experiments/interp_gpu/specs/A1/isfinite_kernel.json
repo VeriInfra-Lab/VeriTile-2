@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "isfinite_kernel",
+    "lean": "VeriTile.Bench.Repairs.IsfiniteKernel.sourceKernel",
+    "source": "bench/tritonbench_g/isfinite_kernel/isfinite_kernel.py::isfinite_strided_chunk"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "in0_ptr",
+      "buffer": "in0_ptr"
+    },
+    {
+      "parameter": "out0_ptr",
+      "buffer": "out0_ptr"
+    },
+    {
+      "parameter": "in0_stride",
+      "value": 1
+    },
+    {
+      "parameter": "out0_stride",
+      "value": 1
+    },
+    {
+      "parameter": "n",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "normal",
+      "inputs": {
+        "in0_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/isfinite_kernel-x.tensor"
+        }
+      },
+      "expected": {
+        "out0_ptr": "tests/interp/fixtures/family_a1/isfinite_kernel-out.tensor"
+      }
+    },
+    {
+      "class": "special",
+      "inputs": {
+        "in0_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a1/isfinite_kernel-special-x.tensor"
+        }
+      },
+      "expected": {
+        "out0_ptr": "tests/interp/fixtures/family_a1/isfinite_kernel-special-out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out0_ptr",
+      "dtype": "bool",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

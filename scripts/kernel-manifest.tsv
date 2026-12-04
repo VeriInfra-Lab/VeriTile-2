@@ -14,8 +14,8 @@
 # Allowed status values:
 # proven, projected, test-gap, blocked, smoke
 id	file	theorem	kind	status	source	source_ref	config	label	notes
-softmax_stable_refine	bench/examples/SoftmaxStable/Proofs/LegacyRealEquiv.lean	VeriTile.Bench.Examples.Softmax.softmax_stable_equiv	refine	proven	internal	-	-	Naive softmax vs stable softmax	Legacy abstract-rounding/erased relation; two-gates FP proof in ../FPEquiv.lean
-softmax_reciprocal_refine	bench/examples/SoftmaxReciprocal/Proofs/LegacyRealEquiv.lean	VeriTile.Bench.Examples.SoftmaxReciprocal.softmax_reciprocal_equiv	refine	proven	internal	-	-	Stable softmax division vs reciprocal	Legacy abstract-rounding/erased relation; two-gates FP proof in ../FPEquiv.lean
+softmax_stable_refine	bench/examples/SoftmaxStable/Proofs/LegacyRealEquiv.lean	VeriTile.Bench.Examples.Softmax.softmax_stable_equiv	refine	proven	internal	-	-	Naive softmax vs stable softmax	Abstract-rounding full-cell equivalence on tagged bf16 outputs; two-gates FP proof in ../FPEquiv.lean
+softmax_reciprocal_refine	bench/examples/SoftmaxReciprocal/Proofs/LegacyRealEquiv.lean	VeriTile.Bench.Examples.SoftmaxReciprocal.softmax_reciprocal_equiv	refine	proven	internal	-	-	Stable softmax division vs reciprocal	Abstract-rounding full-cell equivalence on tagged bf16 outputs; two-gates FP proof in ../FPEquiv.lean
 vector_add_aligned	bench/examples/VectorAdd/RealCorrect.lean	VeriTile.Bench.Examples.VectorAdd.add_kernel_correctness	correct	proven	internal	-	BLOCK_SIZE=N	Vector add aligned correctness	aligned single-block elementwise add
 vector_add_masked	bench/examples/FlatVectorAdd/RealCorrect.lean	VeriTile.Bench.Examples.FlatVectorAdd.add_kernel_masked_correctness	correct	proven	internal	-	BLOCK_SIZE, n_elements	Vector add correctness	masked boundary variant
 float_add	bench/examples/FloatDTypeAdd/RealCorrect.lean	VeriTile.Bench.Examples.FloatDTypeAddCorrect.float_add_correctness	correct	proven	internal	-	real projection; symbolic block size including zero	Float-annotated add real correctness	Spec.Real KernelIO correctness; explicit output quantization erased

@@ -53,6 +53,29 @@ private def builtinRegistrations : MetaM (Array TrustAssumptionRegistration) :=
   TrustAssumptions.builtinTrustAssumptionDeclarations.mapM (fun (declaration, metadata) =>
     checkRegistration declaration metadata)
 
+/-- Report opaque components under the owning registration, without creating
+a second metadata entry or claiming that a bare component implies all of the
+owner's conditions. Validate the explicit mapping against the kernel bodies. -/
+private def checkBuiltinComponents (registrations : Array TrustAssumptionRegistration) :
+    MetaM Unit := do
+  let mut seen : NameSet := {}
+  for (owner, component) in TrustAssumptions.builtinTrustAssumptionComponents do
+    unless registrations.any (·.declaration == owner) do
+      throwError "trust component '{component}' has no registered owner '{owner}'"
+    if seen.contains component then
+      throwError "trust component '{component}' has multiple registrations"
+    seen := seen.insert component
+    let info ← getConstInfo component
+    unless info matches .opaqueInfo _ do
+      throwError "trust component '{component}' must be opaque"
+    forallTelescopeReducing info.type fun _ result => do
+      unless ← isDefEq result (mkSort .zero) do
+        throwError "trust component '{component}' must be Prop-valued"
+    let some body := (← getConstInfo owner).value? (allowOpaque := true)
+      | throwError "trust component owner '{owner}' must have a body"
+    unless body.getUsedConstants.contains component do
+      throwError "trust component '{component}' does not occur in '{owner}'"
+
 def registeredTrustAssumptions : CoreM (Array TrustAssumptionRegistration) := do
   return (← builtinRegistrations.run') ++ trustAssumptionRegistry.getState (← getEnv)
 
@@ -76,7 +99,8 @@ initialize
 
 -- Validate the built-in metadata at elaboration as well as when queried.
 run_cmd do
-  discard <| liftCoreM builtinRegistrations.run'
+  liftCoreM <| (do
+    checkBuiltinComponents (← builtinRegistrations)).run'
 
 private def classLabel : TrustAssumptionClass → String
   | .semanticSource => "semantic source"
@@ -121,7 +145,9 @@ by the proof. A reached declaration in the reserved
 `VeriTile.Dist.Assumption` namespace must be registered unless it is a theorem,
 a matcher or sparse-cases auxiliary recorded by Lean, or a definition with a
 Lean-reserved name. These checks also apply through imports. Every reached
-type and available body is inspected, including those of exempt declarations. -/
+type and available body is inspected, including those of exempt declarations.
+A reached registered opaque component is reported under its owner's semantic
+premise, whether or not the outer proposition is also used. -/
 elab "#print_trust_assumptions " id:ident : command => do
   let name ← liftCoreM <| realizeGlobalConstNoOverload id
   let .thmInfo _ ← getConstInfo name | throwError "'{name}' is not a theorem"
@@ -136,8 +162,12 @@ elab "#print_trust_assumptions " id:ident : command => do
 
   let registered : NameSet := registrations.foldl (fun names entry =>
     names.insert entry.declaration) {}
+  let components := TrustAssumptions.builtinTrustAssumptionComponents
+  let registered := components.foldl (fun names entry => names.insert entry.2) registered
   let (_, reached) ← liftCoreM <| (visitDependencies env registered name).run {}
-  let entries := (registrations.filter (reached.contains ·.declaration)).qsort
+  let entries := (registrations.filter fun entry =>
+    reached.contains entry.declaration || components.any (fun (owner, component) =>
+      owner == entry.declaration && reached.contains component)).qsort
     (·.name.toString < ·.name.toString)
   let lines := if entries.isEmpty then ["  none"] else
     entries.toList.map (fun entry => s!"  {entry.name} ({classLabel entry.assumptionClass})")
