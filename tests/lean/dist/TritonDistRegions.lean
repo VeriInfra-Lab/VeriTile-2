@@ -902,8 +902,65 @@ private theorem d1GroupFacts (r : Role) (g : Group) (mem : g ∈ d1Groups r) :
       rcases he with rfl | rfl <;> exact ⟨rfl,fun _ => by
         simp [Frontend.RegionHandoff.threadEntry, Frontend.RegionHandoff.threadExit]⟩
 
-private theorem d1LineSound (w : CellWrites) : SoundLaunch (lineLaunch d1Script w) := by
-  apply line_sound
+private noncomputable def d1Launch (w : CellWrites) : Launch Nat :=
+  { lineLaunch d1Script w with
+    roster := fun counter => match counter with
+      | .phase c 0 => if c.rank < 2 && c.pid.length == 1 && c.pid[0]?.any (· < 2) then
+          some [.thread c 0 0,.thread c 0 1] else none
+      | _ => none }
+
+private theorem d1Roster (w : CellWrites) (r : Role) :
+    (d1Launch w).roster (.phase r.cta 0) = some [.thread r.cta 0 0, .thread r.cta 0 1] := by
+  rcases r with ⟨rank, pid, _⟩
+  fin_cases rank <;> fin_cases pid <;> simp [d1Launch, Role.cta]
+
+/-- #818 B: the CTA role touches only handoff words; each lane arrives once on its
+CTA's phase counter and then waits for round 1 (`ge 2`) under the two-lane roster. -/
+private theorem d1Rosters (w : CellWrites) (r : Role) :
+    RosterDiscipline (d1Launch w) (lineEvents (d1Groups r)) := by
+  rcases r with ⟨rank, pid, _ | lane⟩
+  · refine RosterDiscipline.of_quiet fun x hx => ?_
+    simp only [lineEvents, d1Groups, Option.elim, ctaPair, one, List.flatMap_cons,
+      List.flatMap_nil, List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+      List.append_nil, List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl <;>
+      exact ⟨fun b hb => by
+          simp only [Frontend.RegionHandoff.ctaEntry, Frontend.RegionHandoff.ctaExit, Event.bump?,
+            Option.some.injEq, reduceCtorEq] at hb
+          try (subst hb; simp [Counter.IsBarrier]),
+        fun c _ _ _ hw => by
+          simp only [Frontend.RegionHandoff.ctaEntry, Frontend.RegionHandoff.ctaExit,
+            Event.wait.injEq, reduceCtorEq] at hw
+          try (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier])⟩
+  · have hr := d1Roster w ⟨rank, pid, some lane⟩
+    simp only [Role.cta] at hr
+    refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+    fin_cases lane <;>
+      simp only [lineEvents, d1Groups, d1Thread, Option.elim, Role.cta, one,
+        Frontend.RegionHandoff.threadEntry, Frontend.RegionHandoff.threadExit,
+        List.flatMap_cons, List.flatMap_nil,
+        List.cons_append, List.nil_append, List.append_nil, List.map_cons, List.map_nil,
+        List.length_cons, List.length_nil] at hi ⊢ <;>
+      interval_cases i <;>
+      simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+        Event.bump?, Option.some.injEq, reduceCtorEq, Event.wait.injEq] <;>
+      refine ⟨fun b hb hc => ?_, fun cmp' k' m' ms hw hrost => ?_⟩
+    all_goals first
+      | (cases hb; done)
+      | (subst hb; subst hc; simp [Counter.IsBarrier] at barrier; done)
+      | (subst hb; subst hc
+         refine ⟨_, _, hr, by simp, rfl, by simp, rfl, ?_⟩
+         left; simp [Trace.arrivals, Event.bump?])
+      | (cases hw; done)
+      | (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier] at barrier; done)
+      | (obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+         obtain rfl := Option.some.inj (hr.symm.trans hrost)
+         refine ⟨by simp, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?])
+
+/-- D1 with the two-lane phase roster of each active CTA. Since #818 B its
+`rosters` field checks each lane's arrival and round-1 wait against that roster. -/
+theorem d1Sound (w : CellWrites) : SoundLaunch (d1Launch w) := by
+  refine line_sound_with (r := (d1Launch w).roster) ?_ ?_ ?_ ?_ ?_
   · intro a gs h g hg e he tr
     obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp h
     exact ((d1GroupFacts r g hg).2 e he).2 tr
@@ -917,21 +974,9 @@ private theorem d1LineSound (w : CellWrites) : SoundLaunch (lineLaunch d1Script 
     obtain ⟨r, lookup, _⟩ := Option.map_eq_some_iff.mp h
     rw [← lookupActor _ _ lookup, r.ctaOf] at hc
     cases hc; rfl
-
-private noncomputable def d1Launch (w : CellWrites) : Launch Nat :=
-  { lineLaunch d1Script w with
-    roster := fun counter => match counter with
-      | .phase c 0 => if c.rank < 2 && c.pid.length == 1 && c.pid[0]?.any (· < 2) then
-          some [.thread c 0 0,.thread c 0 1] else none
-      | _ => none }
-
-theorem d1Sound (w : CellWrites) : SoundLaunch (d1Launch w) where
-  localNext := (d1LineSound w).localNext
-  footprints := (d1LineSound w).footprints
-  pidLength := (d1LineSound w).pidLength
-  groups := (d1LineSound w).groups
-  nestedPath := fun _ _ _ run => (d1LineSound w).nestedPath _ _ _ (runWithoutRoster run)
-  uniqueThreadPath := fun _ _ _ run => (d1LineSound w).uniqueThreadPath _ _ _ (runWithoutRoster run)
+  · intro a gs h
+    obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact d1Rosters w r
 
 private def k3Sender (r : Role) : Group :=
   let c := r.cta
@@ -970,15 +1015,37 @@ theorem k3Singletons (r : Role) (gs : List Group) (hs : k3Groups r = some gs) :
   all_goals simp [ctaPair,waitLane, Role.cta, k3Sender, one] at hg
   all_goals rcases hg with rfl | rfl | rfl <;> exact ⟨rfl,rfl⟩
 
+/-- #818 B: no K3 group touches a phase or rendezvous counter. -/
+private theorem k3Quiet (r : Role) (gs : List Group) (hs : k3Groups r = some gs) :
+    ∀ g ∈ gs, Protocol.touchesBarrier g.1.event = Bool.false := by
+  rcases r with ⟨rank,pid,_ | lane⟩ <;> fin_cases rank <;> fin_cases pid
+  all_goals try (fin_cases lane)
+  all_goals simp [k3Groups] at hs
+  all_goals subst gs; intro g hg
+  all_goals simp [ctaPair,waitLane, Role.cta, k3Sender, one] at hg
+  all_goals rcases hg with rfl | rfl | rfl <;> rfl
+
 theorem k3Sound (w : CellWrites) :
     SoundLaunch (Protocol.launch (lineLaunch (fun _ => none) w) k3Script) := by
   apply Protocol.launch_sound
-  intro a c active hc
-  cases lookup : lookupRole a with
-  | none => simp [k3Script,lookup] at active
-  | some r =>
-    rw [← lookupActor _ _ lookup,r.ctaOf] at hc
-    cases hc; rfl
+  · intro a c active hc
+    cases lookup : lookupRole a with
+    | none => simp [k3Script,lookup] at active
+    | some r =>
+      rw [← lookupActor _ _ lookup,r.ctaOf] at hc
+      cases hc; rfl
+  · refine Protocol.launch_rosters _ _ fun a entry active => ?_
+    cases lookup : lookupRole a with
+    | none => simp [k3Script, lookup] at active
+    | some r =>
+      cases hs : k3Groups r with
+      | none => simp [k3Script, lookup, hs] at active
+      | some gs =>
+        simp [k3Script, lookup, hs] at active
+        subst active
+        simp only [Protocol.BarrierFreeCode, List.all_map, List.all_eq_true]
+        intro g hg
+        simpa using k3Quiet r gs hs g hg
 
 #axiomsClean d1SourceGroups
 #axiomsClean d1Sound
