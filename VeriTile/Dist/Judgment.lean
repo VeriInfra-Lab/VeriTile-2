@@ -40,6 +40,30 @@ def CASGroup (h : Emission) (tail : List Emission) : Prop :=
     tail = [⟨a,.bump ⟨.word p,.set,next,.atomic scope writeOrder⟩,.noValue⟩] ∧
     readOrder.releases = false ∧ writeOrder.acquires = false
 
+/-- #818 B (user, 2026-12-01). The arrivals of `who` at counter `c` in a trace:
+its writes of `c`, including the completions it owns. -/
+def Trace.arrivals (tr : Trace) (who : Agent) (c : Counter) : Nat :=
+  tr.countP fun x => decide (x.1 = who ∧ x.2.bump?.map Bump.counter = some c)
+
+/-- #818 B (user, 2026-12-01: option B, rules R-a, R-b and R-c, and sub-choice 2).
+M2's roster and phase discipline of every phase and rendezvous counter `c` in a
+trace. Each write of `c` needs a roster `members` of `c`, without duplicates,
+with initial count 0. R-a: the write is an `add 1` by a member, and a wait on a
+rostered `c` is by a member. R-b: a member makes its arrival `k + 1` only after
+it has passed its round-`k` wait. R-c: the wait after a member's `k`-th arrival
+is `ge (k * members.length)`, with `k ≥ 1`. A wait on a counter without a roster
+is unconstrained, so it can still deadlock. -/
+def RosterDiscipline (l : Launch P) (tr : Trace) : Prop :=
+  ∀ pre x post, tr = pre ++ x :: post → ∀ c, c.IsBarrier →
+    (∀ b, x.2.bump? = some b → b.counter = c →
+      ∃ members m, l.roster c = some members ∧ members.Nodup ∧ l.initialCount c = 0 ∧
+        x.1 ∈ members ∧ b = ⟨c, .add, 1, m⟩ ∧
+        (Trace.arrivals pre x.1 c = 0 ∨
+          ∃ m', (x.1, .wait c .ge (Trace.arrivals pre x.1 c * members.length) m') ∈ pre)) ∧
+    ∀ cmp n m members, x.2 = .wait c cmp n m → l.roster c = some members →
+      x.1 ∈ members ∧ cmp = .ge ∧ 0 < Trace.arrivals pre x.1 c ∧
+        n = Trace.arrivals pre x.1 c * members.length
+
 structure SoundLaunch (l : Launch P) : Prop where
   localNext : ∀ a, (l.program a).NextLocal
   footprints : ∀ a pc, ((l.program a).segment pc).FootprintSound
@@ -57,6 +81,9 @@ structure SoundLaunch (l : Launch P) : Prop where
   uniqueThreadPath : ∀ s sched f, Run l (l.initial s) sched f →
     ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
       y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b
+  /-- #818 B (user, 2026-12-01): M2's scheduler check of the roster and phase is
+  an obligation of the launch, on every reachable trace. -/
+  rosters : ∀ s sched f, Run l (l.initial s) sched f → RosterDiscipline l f.trace
 
 def Safe (l : Launch P) (s : DistState) : Prop :=
   SoundLaunch l ∧ DRF l s ∧ ∀ sched final, Run l (l.initial s) sched final → ¬ Fault l final
