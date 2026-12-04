@@ -255,13 +255,19 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.Commute"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent tests.lean.dist.RosterPhaseLag tests.lean.dist.RankSegment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
-             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
+             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels"
              "python3 bench/dist/moe/moe_reduce_rs/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels"
+             "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
+  commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels"
+             "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T03.Kernels"
+             "python3 bench/dist/tutorials/T03/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"

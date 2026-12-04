@@ -60,8 +60,12 @@ DERIVED_SOURCES = {
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
     'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'MoeCdiv.lean', 'P2PTransferViews.lean', 'MulticastWordView.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistSignedIntegers.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
     'bench/dist/moe': ('ControlKernels.lean',),
+    'bench/dist/moe/all_to_all_vdev_2d_offset_inter_node': ('all_to_all_vdev_2d_offset_inter_node.py', 'Kernels.lean',
+                                                     'SourceCases.lean.in'),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
+                                'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T05': ('05-intra-node-reduce-scatter.py', '05-intra-node-reduce-scatter-fixed.py',
                                 'common_ops_k11.py', 'Kernels.lean', 'SourceCases.lean.in'),
@@ -136,7 +140,7 @@ def attribution_records(notices, errors):
 def check_source_header(source, path, record):
     section, licence, sites = record
     if (path.parent == FROZEN_FP4
-            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05')}
+            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T03'), Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05')}
                 and path.suffix == '.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')

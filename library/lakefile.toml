@@ -539,6 +539,7 @@ globs = [
   "tests.lean.dist.UnguardedShared",
   "tests.lean.dist.Location",
   "bench.dist.tutorials.T01.+",
+  "bench.dist.tutorials.T03.+",
   "bench.dist.tutorials.T04.+",
   "tests.lean.dist.TritonDistShmem",
   "tests.lean.dist.TritonDistLanguageExtra",
@@ -763,6 +764,10 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
 
+[[lean_lib]]
+name = "MoEAllToAllSingle2D"
+globs = ["bench.dist.moe.all_to_all_single_2d.+"]
+
 # Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
 # rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
 # modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
@@ -784,3 +789,7 @@ globs = ["bench.nanogpt.grad_clip.+"]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "MoEAllToAllInterNode"
+globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
