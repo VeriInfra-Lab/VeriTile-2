@@ -19,7 +19,7 @@ def WordOutput {n rows cols : Nat} (word : Fin n → Fin (n*rows) × Fin cols �
 run, each output equals the decoded source-order BF16 fold when its inputs
 decode and every prefix sum is representable. At least one run completes.
 Each rank needs an active lane. `OrdinaryInvocation` selects the scheduler
-under three named assumptions. Refining each full descriptor execution to
+under four named assumptions. Refining each full descriptor execution to
 the scheduler's single tile step remains open. -/
 theorem ordered_launch {n lanes rows cols : Nat} {program : Launch Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
