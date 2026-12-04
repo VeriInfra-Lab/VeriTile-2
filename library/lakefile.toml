@@ -628,6 +628,7 @@ globs = [
   "tests.lean.dist.Tutorial06FinalSchedule",
   "tests.lean.dist.Tutorial06FourFinal",
   "tests.lean.dist.Tutorial06SourcePipeline",
+  "tests.lean.dist.Tutorial06SignedOutputs",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
