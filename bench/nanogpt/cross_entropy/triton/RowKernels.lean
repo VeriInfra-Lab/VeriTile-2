@@ -162,6 +162,15 @@ private theorem row_store_preserve (V BLOCK : Nat) (r : RegionName) (row : Nat)
   foldl_store_preserve _ _ r _ v r' o (fun i _ hP ⟨hr, ho⟩ =>
     h.elim (· hr) (fun hj => hj ⟨i.1, hP⟩ ho)) s
 
+private theorem row_store_preserve_block (V BLOCK : Nat) (r : RegionName) (row : Nat)
+    (v : TileIndex [BLOCK] → ℝ) (r' : RegionName) (o : Nat)
+    (h : r' ≠ r ∨ ∀ j : Fin BLOCK, o ≠ row * V + j.val) (s : BlockState) :
+    ((TileShape.allIndices [BLOCK]).foldl
+        (fun acc i => if (i.1 : Nat) < V then acc.writeMem r (row * V + i.1) (v i) else acc) s).mem
+        r' o = s.mem r' o :=
+  foldl_store_preserve _ _ r _ v r' o (fun i _ _ ⟨hr, ho⟩ =>
+    h.elim (· hr) (fun hj => hj i.1 ho)) s
+
 private theorem sup'_ite_some {B V : Nat} (hB : 0 < B) (h : (Finset.univ : Finset (Fin B)).Nonempty)
     (f : Fin B → ℝ) (g : ℝ) :
     (@Finset.sup' (WithBot ℝ) (Fin B) _ Finset.univ h fun j =>
@@ -644,9 +653,29 @@ theorem bwd_exec (Logits Targets DLoss ActiveCount DLogits : RegionName)
     rw [row_store_preserve V BLOCK_V DLogits row _ r o hro]
     rfl
 
+/-- Unconditional execution and block-coverage frame of `bwdAlg`: for any
+`0 < BLOCK_V` (including `BLOCK_V < V`), `bwdAlg` succeeds and leaves every cell
+outside `DLogits[row * V + j]` (`j < BLOCK_V`) unchanged. -/
+theorem bwd_exec_block_frame (Logits Targets DLoss ActiveCount DLogits : RegionName)
+    (ignore_index : Int) {V BLOCK_V : Nat} (hB : 0 < BLOCK_V) (s : BlockState) :
+    ∃ F, exec (bwdAlg Logits Targets DLoss ActiveCount DLogits ignore_index V BLOCK_V) s = some F ∧
+      ∀ r o, (r ≠ DLogits ∨ ∀ j : Fin BLOCK_V, o ≠ s.pids 0 * V + j.val) → F.mem r o = s.mem r o := by
+  openSource
+  simp [exec, stepStmts, stepStmt, evalOp.eq_def, Tile.bop, Tile.cop, Tile.uop,
+    NumericDType.add, NumericDType.mul, NumericDType.sub, NumericDType.div,
+    ComparableDType.lt, ComparableDType.gt, ComparableDType.eq, ComparableDType.ne,
+    Option.bind, -Tile.scalar_eta,
+    Tile.reduceMaxDrop, TileShape.axisDim, TileShape.eraseAxis, TileShape.insertAxisIndex,
+    hB, intAddr_row_col, intAddr_row_zero,
+    show (0.0 : ℝ) = 0 by norm_num, show (1.0 : ℝ) = 1 by norm_num]
+  intro r o hro
+  rw [row_store_preserve_block V BLOCK_V DLogits (s.pids 0) _ r o hro]
+  rfl
+
 #axiomsClean rowFwd_exec
 #axiomsClean mean_exec
 #axiomsClean bwd_exec
+#axiomsClean bwd_exec_block_frame
 
 end
 

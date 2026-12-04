@@ -21,6 +21,7 @@ Structure (owner decisions 1a, 2b on #214):
   on ignored rows or when `count == 0`.
 """
 
+import torch
 import triton
 import triton.language as tl
 
@@ -106,3 +107,58 @@ def cross_entropy_bwd_kernel(
     scale = tl.where(count > 0.0, dloss / count, 0.0)
     grad = tl.where(is_active, row_grad * scale, 0.0)
     tl.store(DLogits + row * V + cols, grad, mask=mask)
+
+
+def cross_entropy_forward_backward(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    dloss: torch.Tensor | None = None,
+    *,
+    ignore_index: int = -1,
+    block_v: int | None = None,
+    tile: int = 256,
+):
+    """Launch the three cross-entropy stages in `fullStages` order.
+
+    Grid schedule:
+    1. `cross_entropy_row_fwd_kernel[(N,)]`
+    2. `cross_entropy_mean_kernel[(1,)]`
+    3. `cross_entropy_bwd_kernel[(N,)]`
+    """
+    if logits.ndim != 2 or targets.ndim != 1 or logits.shape[0] != targets.shape[0]:
+        raise ValueError("logits must have shape (N, V) and targets shape (N,)")
+    if not logits.is_contiguous() or not targets.is_contiguous():
+        raise ValueError("logits and targets must be contiguous")
+    N, V = logits.shape
+    if V <= 0:
+        raise ValueError("vocabulary size V must be positive")
+    BLOCK_V = triton.next_power_of_2(V) if block_v is None else block_v
+    if BLOCK_V <= 0 or (BLOCK_V & (BLOCK_V - 1)) != 0 or V > BLOCK_V:
+        raise ValueError("BLOCK_V must be a power of two with V <= BLOCK_V")
+    if tile <= 0 or (tile & (tile - 1)) != 0:
+        raise ValueError("tile must be a positive power of two")
+    CHUNKS = max(1, triton.cdiv(N, tile))
+    assert V <= BLOCK_V and (BLOCK_V & (BLOCK_V - 1)) == 0
+    assert N <= CHUNKS * tile
+
+    device = logits.device
+    row_loss = torch.empty((N,), dtype=torch.float32, device=device)
+    active = torch.empty((N,), dtype=torch.float32, device=device)
+    out = torch.empty((1,), dtype=torch.float32, device=device)
+    out_count = torch.empty((1,), dtype=torch.float32, device=device)
+    d_logits = torch.empty((N, V), dtype=torch.float32, device=device)
+    if dloss is None:
+        dloss = torch.ones((1,), dtype=torch.float32, device=device)
+    else:
+        dloss = dloss.contiguous()
+
+    cross_entropy_row_fwd_kernel[(N,)](
+        logits, targets, row_loss, active, ignore_index, V=V, BLOCK_V=BLOCK_V
+    )
+    cross_entropy_mean_kernel[(1,)](
+        row_loss, active, out, out_count, N, TILE=tile, CHUNKS=CHUNKS
+    )
+    cross_entropy_bwd_kernel[(N,)](
+        logits, targets, dloss, out_count, d_logits, ignore_index, V=V, BLOCK_V=BLOCK_V
+    )
+    return out, out_count, d_logits

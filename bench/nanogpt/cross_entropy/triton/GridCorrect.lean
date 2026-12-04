@@ -1128,8 +1128,8 @@ theorem all_ignored_full_ordinary_instance :
 /-! ### Committed negative witnesses -/
 
 /-- Negative witness 1 (`BLOCK_V < V` truncation): running `bwdAlg` with
-`BLOCK_V = 2` on a `V = 3` problem never covers column `2`, leaving sentinel
-`DLogits[2] = 99` untouched instead of writing the true gradient. -/
+`V = 3` and `BLOCK_V = 2` covers only lanes `0, 1`, leaving sentinel
+`DLogits[2] = 99` untouched instead of writing `backward ... (0, 2) = 1/3`. -/
 theorem neg_truncation_block_lt_vocab :
     let s : BlockState := mkState fun r o =>
       if r = "targets" ∧ o = 0 then MemCell.of .int 0
@@ -1137,7 +1137,7 @@ theorem neg_truncation_block_lt_vocab :
       else if r = "out_count" ∧ o = 0 then MemCell.real 1
       else if r = "d_logits" ∧ o = 2 then MemCell.real 99
       else MemCell.real 0
-    ∃ F, exec (bwdAlg "logits" "targets" "d_loss" "out_count" "d_logits" (-1) 2 2) s = some F ∧
+    ∃ F, exec (bwdAlg "logits" "targets" "d_loss" "out_count" "d_logits" (-1) 3 2) s = some F ∧
       F.readMem "d_logits" 2 = 99 ∧
       F.readMem "d_logits" 2 ≠ backward (N := 1) (V := 3)
         (fun _ _ => 0) (fun _ => 0) 1 ⟨0, by decide⟩ ⟨2, by decide⟩ := by
@@ -1148,21 +1148,13 @@ theorem neg_truncation_block_lt_vocab :
     else if r = "out_count" ∧ o = 0 then MemCell.real 1
     else if r = "d_logits" ∧ o = 2 then MemCell.real 99
     else MemCell.real 0
-  have ht0 : s.readMemValue .int "targets" 0 = 0 :=
-    readMemValue_int_of (by simp [s, mkState])
-  have hv : s.readMemValue .int "targets" (s.pids 0) ≠ (-1) →
-      0 ≤ s.readMemValue .int "targets" (s.pids 0) ∧ s.readMemValue .int "targets" (s.pids 0) < (2 : Nat) := by
-    intro _; change 0 ≤ s.readMemValue .int "targets" 0 ∧ s.readMemValue .int "targets" 0 < (2 : Nat)
-    rw [ht0]; decide
-  have hnn : 0 ≤ s.readMem "out_count" 0 := by
-    simp [s, mkState, BlockState.readMem]
-  obtain ⟨F, hExec, _, hFrame⟩ :=
-    bwd_exec "logits" "targets" "d_loss" "out_count" "d_logits" (-1) (V := 2) (BLOCK_V := 2)
-      (by decide) (by decide) s hv hnn
+  obtain ⟨F, hExec, hFrame⟩ :=
+    bwd_exec_block_frame "logits" "targets" "d_loss" "out_count" "d_logits" (-1)
+      (V := 3) (BLOCK_V := 2) (by decide) s
   have h2 : F.mem "d_logits" 2 = s.mem "d_logits" 2 :=
     hFrame "d_logits" 2 (Or.inr fun j => by
       have hj : j.val < 2 := j.isLt
-      change (2 : Nat) ≠ 0 * 2 + j.val; omega)
+      change (2 : Nat) ≠ 0 * 3 + j.val; omega)
   refine ⟨F, hExec, ?_, ?_⟩
   · rw [readMem_congr h2]
     simp [s, mkState, BlockState.readMem]
