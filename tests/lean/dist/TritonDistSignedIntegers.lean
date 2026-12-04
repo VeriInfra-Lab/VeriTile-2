@@ -291,6 +291,171 @@ private def t01Lowered (rank num_ranks queue_size BLOCK_SIZE NUM_PRODUCER_SMS NU
 example (a b c d e f : Nat) (w x y z : RegionName) :
     VeriTile.Bench.T01.producer_consumer_kernel a b c d e f w x y z = t01Lowered a b c d e f w x y z := rfl
 
+/-- The host checks the unchanged SM budget before admitting the persistent
+kernel. The same symbolic operand drives the signed subtraction and increment. -/
+private def budgetCursor (NUM_SMS : Nat) (_fits : NUM_SMS < 2^31) : Body :=
+  with_triton_signature sig in triton {
+    start_pid = tl.program_id(axis=0)
+    tile_id = start_pid - NUM_SMS
+    tile_id += NUM_SMS
+    r = dl.rank()
+  }
+
+private def signedCursor (sms : Nat) : ComputeKernel := triton {
+  start_pid = tl.program_id(axis=0)
+  tile_id = tl.cast(tl.cast(start_pid, tl.int32) - $((sms : Int)), tl.int32)
+  tile_id = tl.cast(tl.cast(tile_id, tl.int32) + $((sms : Int)), tl.int32)
+}
+
+theorem budgetCursorCode (sms : Nat) (fits : sms < 2^31) :
+    ((budgetCursor sms fits).nodes.head?.bind fun
+      | .code ss => some ss
+      | _ => none) = some (signedCursor sms).toAlgKernel.body := rfl
+
+#print axioms budgetCursorCode
+
+private def zeroSwizzleProfile : CallSignature where
+  constexpr := ["rank"]
+
+private def swizzleZero (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    x = tl.program_id(axis=0)
+    if x == 0 {
+      alpha = 0
+      beta = 0
+      target = (rank ^ alpha) + beta
+    }
+    r = dl.rank()
+  }
+
+private def swizzleIdentity (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    x = tl.program_id(axis=0)
+    if x == 0 {
+      alpha = 0
+      beta = 0
+      target = rank
+    }
+    r = dl.rank()
+  }
+
+/-- K17's immutable host rank and both dominated zero assignments resolve
+to the same integer. This concerns the quoted expression on the taken branch. -/
+theorem zeroRankSwizzle (rank : Nat) : swizzleZero rank = swizzleIdentity rank := rfl
+
+-- A nonzero reassignment must still take part in the XOR.
+private def reboundSwizzle (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    alpha = $((1 : Nat))
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+private def reboundExpected (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    alpha = $((1 : Nat))
+    target = rank
+    r = dl.rank()
+  }
+example : reboundSwizzle 3 ≠ reboundExpected 3 := by
+  intro h
+  have bad := congrArg (fun (b : Body) => b.nodes.head?.bind fun
+    | .code xs => xs.getLast?
+    | _ => none) h
+  cases bad
+
+-- An augmented assignment invalidates an earlier zero.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    alpha += 1
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+
+-- A zero assigned by one branch need not hold after that branch.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    x = tl.program_id(axis=0)
+    if x == 0 { alpha = 0 }
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+
+-- A later loop assignment can reach the next iteration.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    for k in range(4) {
+      target = rank ^ alpha
+      alpha = 1
+    }
+    r = dl.rank()
+  }
+
+-- An augmented loop assignment also reaches the next iteration.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  with_triton_signature zeroSwizzleProfile in triton {
+    alpha = 0
+    for k in range(4) {
+      target = rank ^ alpha
+      alpha += 1
+    }
+    r = dl.rank()
+  }
+
+-- Rebinding the left operand hides the host rank.
+/-- error: `^`: dtype mismatch -/
+#guard_msgs in
+example (rank : Nat) : Body :=
+  triton {
+    alpha = 0
+    rank = tl.program_id(axis=0)
+    target = rank ^ alpha
+    r = dl.rank()
+  }
+
+-- M6: the normal expansion retains the natural quotient's augmented update.
+open Lean Elab Command Term VeriTile.Triton.DSL in
+run_cmd liftTermElabM <| liftMacroM do
+  let sig ← `(tritonStmt| tl.call_signature)
+  let quotient ← `(tritonStmt| q = $((8 : Nat)) // $((3 : Nat)))
+  let update ← `(tritonStmt| if q == 2 { q += 1 })
+  let input := #[sig, quotient, update]
+  unless (← SignedIntegers.prepareQuotientUpdates input) == input do
+    Macro.throwError "a natural quotient must retain the ordinary update rule"
+
+#print axioms zeroRankSwizzle
+
+-- The source uses NUM_SMS, so a proof about a different budget is insufficient.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS other : Nat) (_fits : other < 2^31) : Body :=
+  with_triton_signature sig in triton {
+    p = tl.program_id(axis=0)
+    t = p - NUM_SMS
+    r = dl.rank()
+  }
+
+-- A signed runtime register shadows a same-named, bounded host parameter.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (NUM_SMS : Nat) (_fits : NUM_SMS < 2^31) : Body :=
+  with_triton_signature ({ scalars := [("NUM_SMS", .integer)] } : CallSignature) in triton {
+    p = tl.program_id(axis=0)
+    t = p - NUM_SMS
+    r = dl.rank()
+  }
+
 -- The then-branch has pid < NUM_SMS, so the difference can be negative.
 /-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
 #guard_msgs in
@@ -435,6 +600,32 @@ example (NUM_SMS : Nat) : Body :=
 /-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
 #guard_msgs in
 example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    for i in range(4) {
+      if p < C { r0 = dl.rank() } else { t = p - C }
+      C += 1
+    }
+    r = dl.rank()
+  }
+
+-- The caller proof refers to the initial host value, including below an outer guard.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) (_fits : C < 2^31) : Body := triton {
+    p = tl.program_id(axis=0)
+    if p < C { r0 = dl.rank() } else {
+      for i in range(4) {
+        t = p - C
+        C += 1
+      }
+    }
+    r = dl.rank()
+  }
+
+-- Even a matching host proof cannot justify a register written later in this loop.
+/-- error: TritonDist: program-index arithmetic requires a known nonnegative int32 offset -/
+#guard_msgs in
+example (C : Nat) (_fits : C < 2^31) : Body := triton {
     p = tl.program_id(axis=0)
     for i in range(4) {
       if p < C { r0 = dl.rank() } else { t = p - C }

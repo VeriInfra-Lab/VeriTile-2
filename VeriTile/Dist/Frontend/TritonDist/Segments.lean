@@ -1425,6 +1425,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
 private def assembleBody (stx : Syntax) (nameRoot : String) (normalized : Array Syntax) (storage : Expr)
     (transform : Expr → TermElabM Expr) : TermElabM Expr := do
   let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
+  let rewritten ← liftMacroM <| SignedIntegers.prepareQuotientUpdates rewritten
   let base ← try
     withoutErrToSorry <| elabTermAndSynthesize
       (← `(triton { $rewritten:tritonStmt* })) (some (mkConst ``ComputeKernel))
