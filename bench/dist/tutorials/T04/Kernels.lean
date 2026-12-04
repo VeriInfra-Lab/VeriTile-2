@@ -1,15 +1,17 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79,94-276
 -- Licence: MIT
--- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, omitting the statements the frontend rejects
+-- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, omitting the statements the frontend rejects, repaired with one __syncthreads() before the thread-0 release
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Meta.StatementAudit
 
-/-! Typed quotations of the pinned T04 kernels that the current frontend elaborates.
+/-! Typed quotations of T04 kernels that the current frontend elaborates: K5 verbatim,
+and K6's two folded default launches in their repaired form (see below).
 `check_sources.py` derives each body from the pinned tutorial. The complete
-bodies of all four device kernels and their frontend diagnostics are in
-`SourceCases.lean.in`; REPORT.md lists the rejected forms by pinned line. -/
+bodies of all four device kernels, the verbatim folded K6 launches and their
+frontend diagnostics are in `SourceCases.lean.in`; REPORT.md lists the
+rejected forms by pinned line. -/
 namespace VeriTile.Bench.T04
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Dist.Frontend.TritonExt.Range VeriTile.Dist.Frontend.TritonExt.SourceHelpers
@@ -34,9 +36,22 @@ def a2aSignature : CallSignature where
   scalars := [("rank", .integer), ("call_count", .integer), ("act_pos", .integer)]
   constexpr := ["MODE", "ONLINE_QUANT_FP8", "FP8_GSIZE", "WORLD_SIZE", "HIDDEN", "MAX_M", "NUM_TOT_EXPERTS", "BM", "BN"]
 
-/-- K6 dispatch launch (`MODE=0`, `ONLINE_QUANT_FP8=False`), omitting T04:157 and
-T04:242: the split-count destination address and its put. -/
-def all_to_all_dispatch (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
+/-! ## K6 proof target: the repaired variant
+
+Decision list bm, option (B) (user, 2026-12-04): T04's two block-put exit sites,
+dispatch and combine, are rejected source programs. "At the pinned
+implementation this site is correct, but the documentation does not guarantee
+it; the NVIDIA manual's form has one more `__syncthreads()`." The verbatim
+folded launches are in `SourceCases.lean.in`. The definitions below are those
+launches with exactly one added statement, a CTA `__syncthreads()` between the
+fence (T04:261) and thread 0's release (T04:262–270), so that D8 orders every
+thread's put and fence before the signal. `check_sources.py` derives them from
+the pinned body. They are K6's proof target (#156); they are not pinned source. -/
+
+/-- Repaired K6 dispatch launch (`MODE=0`, `ONLINE_QUANT_FP8=False`), omitting T04:157 and
+T04:242: the split-count destination address and its put. One `__syncthreads()`
+follows the fence at T04:261. -/
+def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
     send_splits_cumsum recv_offset : RegionName)
     (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
   with_local_jit_helpers in with_triton_signature a2aSignature in triton {
@@ -95,13 +110,15 @@ def all_to_all_dispatch (send_tensor data_src data_dst scale_src scale_dst split
         data_src_ptrs += BM * HIDDEN
     libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
     libshmem_device.fence()
+    __syncthreads()
     if threadidx == 0:
         libshmem_device.signal_op(signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid)
         libshmem_device.signal_wait_until(signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count)
 }
 
-/-- K6 combine launch (`MODE=1`, `ONLINE_QUANT_FP8=False`), omitting the copy loop T04:223–229. -/
-def all_to_all_combine (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
+/-- Repaired K6 combine launch (`MODE=1`, `ONLINE_QUANT_FP8=False`), omitting the copy loop
+T04:223–229. One `__syncthreads()` follows the fence at T04:261. -/
+def all_to_all_combine_repaired (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
     send_splits_cumsum recv_offset : RegionName)
     (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
   with_local_jit_helpers in with_triton_signature a2aSignature in triton {
@@ -148,6 +165,7 @@ def all_to_all_combine (send_tensor data_src data_dst scale_src scale_dst splits
     data_src_ptrs = data_src_ptr + off_m[:, None] * HIDDEN + off_n[None, :]
     libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
     libshmem_device.fence()
+    __syncthreads()
     if threadidx == 0:
         libshmem_device.signal_op(signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid)
         libshmem_device.signal_wait_until(signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count)
