@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fast_layernorm",
+    "lean": "VeriTile.Bench.Repairs.FastLayernorm.forwardBodyPastedKernel",
+    "source": "bench/tritonbench_g/fast_layernorm/fast_layernorm.py::layernorm_forward"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 8,
+    "HAS_BIAS": 1
+  },
+  "arguments": [
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "Y_row_stride",
+      "value": 5
+    },
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "X_row_stride",
+      "value": 5
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "b",
+      "buffer": "b"
+    },
+    {
+      "parameter": "r",
+      "buffer": "r"
+    },
+    {
+      "parameter": "mu",
+      "buffer": "mu"
+    },
+    {
+      "parameter": "n_cols",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_layernorm-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_layernorm-in-W.tensor"
+        },
+        "b": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/fast_layernorm-in-b.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/fast_layernorm-out-Y.tensor",
+        "r": "tests/interp/fixtures/family_a2/fast_layernorm-out-r.tensor",
+        "mu": "tests/interp/fixtures/family_a2/fast_layernorm-out-mu.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    },
+    {
+      "name": "r",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "mu",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

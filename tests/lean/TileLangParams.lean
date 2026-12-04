@@ -337,7 +337,8 @@ private def again := "the prelude assigns again or later"
 -- T.dynamic admission (coordinator decision Q1 (a) on #84): prelude only, one name
 -- string, optionally `dtype`.
 private def dynamicIn (prelude launch : List Statement) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`f, [], prelude ++ [.kernel [.pos (i 1)] [`b] launch, .ret (i 1)]⟩⟩
+  ⟨.tileLang, [], some [], .direct ⟨`f, [], .assign (.variable `O) (call `T.empty [.list [i 1], v `T.int32]) ::
+    prelude ++ [.kernel [.pos (i 1)] [`b] launch, .ret (v `O)]⟩⟩
 private def use : Statement := .invoke `T.clear [.pos (v `X)]
 #guard (dynamicIn [.assign (.variable `M) (call `T.dynamic [.string "m"])] [use]).accepted
 #guard (dynamicIn [.assign (.variable `M) (.call `T.dynamic [.pos (.string "m"), .keyword `dtype (v `T.int64)])] [use]).accepted

@@ -5,10 +5,10 @@ namespace TileLangTransferTests
 
 private def kernel : String :=
   "tilelang { @tilelang.jit def stage(A): { A: T.Tensor([32], T.float32); " ++
-  "with T.Kernel(1, threads=32) as bx: { S = T.alloc_shared([32], T.float32); " ++
+  "O = T.empty([1], T.float32); with T.Kernel(1, threads=32) as bx: { S = T.alloc_shared([32], T.float32); " ++
   "B = T.alloc_barrier([32]); for i in range(2): { with T.ws(1): { " ++
   "T.tma_copy(A[i], S[i], barrier=B[i]); T.mbarrier_arrive(mbarrier=B[i]) }; " ++
-  "with T.ws(0): { T.mbarrier_wait_parity(mbarrier=B[i], parity=i % 2) } } }; return A } }"
+  "with T.ws(0): { T.mbarrier_wait_parity(mbarrier=B[i], parity=i % 2) } } }; return O } }"
 
 private def check (source : String) (expected : Bool) : Elab.Command.CommandElabM Unit := do
   let assertion := "#guard (" ++ source ++ ").accepted == " ++ toString expected

@@ -110,6 +110,12 @@ theorem twoRanks : ∃ cs f, Run (sourceLaunch 2 2 writer) ((sourceLaunch 2 2 wr
   obtain ⟨cs, f, run, done_, safe⟩ := completes
   exact ⟨cs, f, run, done_, safe, post cs f run done_⟩
 
+/-- The repaired source judgment for four distinct FP16 inputs on two ranks. -/
+theorem inst : ImplementsAll (sourceLaunch 2 2 writer) initial (fun f => Result values f.mem) ∧
+    Completes (sourceLaunch 2 2 writer) initial :=
+  implementsAll_completes writer initial values initialized
+
+#axiomsClean inst
 #axiomsClean twoRanks
 #axiomsClean initialized
 #axiomsClean missingWait
