@@ -264,6 +264,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T06.Proofs.LocalReduction tests.lean.dist.Tutorial06LocalReduction"
              "python3 bench/dist/tutorials/T06/check_local_sources.py"
              "lake build bench.dist.tutorials.T06.Contract bench.dist.tutorials.T06.Proofs.WorldRun bench.dist.tutorials.T06.Proofs.BarrierSweep bench.dist.tutorials.T06.Proofs.CompletedEvents bench.dist.tutorials.T06.Proofs.PhysicalValues bench.dist.tutorials.T06.Proofs.RaceFree bench.dist.tutorials.T06.Proofs.PhaseSafety bench.dist.tutorials.T06.Proofs.Fallback bench.dist.tutorials.T06.Proofs.FinalOutput bench.dist.tutorials.T06.Correct tests.lean.dist.Tutorial06Correct bench.dist.tutorials.T06.Proofs.FinalSchedule tests.lean.dist.Tutorial06FinalSchedule"
+             "lake build bench.dist.tutorials.T06.Proofs.SourcePipeline tests.lean.dist.Tutorial06SourcePipeline"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
