@@ -611,8 +611,9 @@ def max_reduction():
 
 
 def max_reduction_stage2():
-    # All-negative inputs with mid_size = 3 < BLOCK_MID = 4 exercise masked -inf padding.
-    values = [-5.5, -2.25, -4.0]
+    # All-negative inputs with mid_size = 3 < BLOCK_MID = 4 exercise masked -inf padding;
+    # placing the maximum at the last valid lane (index 2) also pins the mid_size mask boundary.
+    values = [-5.5, -4.0, -2.25]
     return case("max_reduction_stage2", "max_kernel_2", "Repairs.MaxReduction.stage2Kernel",
                 [1], {"BLOCK_MID": 4}, ["mid", "out", ("mid_size", 3)],
                 {"mid": fp32([3], values)}, {"out": fp32([], [max(values)])},
