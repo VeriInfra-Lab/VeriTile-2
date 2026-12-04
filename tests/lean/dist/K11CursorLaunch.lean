@@ -552,16 +552,17 @@ theorem k11CursorLaunch_uniqueThreadPath (w : CellWrites) :
 
 /-! ## Conditional `SoundLaunch` wrapper (Decision 2a) -/
 
-/-- Conditional `SoundLaunch` for the two-rank K11 cursor launch.
+/-- Conditional `SoundLaunch` for the two-rank K11 cursor launch over raw `agentProgram`.
 
-**Important limit (Decision 2a / #1047):** `AgentProgram.NextLocal` does **not**
-currently hold for raw `agentProgram` because `prepareIn` guards
-`σ.numRanks = args.numRanks`, whereas `DistState.SameLocal (p.segment pc).agent σ τ`
-compares only `σ.view a`. Consequently `hLocal` is currently unsatisfiable on
-raw `agentProgram`, and this theorem must **not** be cited as K11 soundness
-until #1047 closes `localNext` and thread-agent `footprints`. The four
-unconditional theorems above (`k11CursorLaunch_pidLength`,
-`k11CursorLaunch_groups`, `k11CursorLaunch_nestedPath`,
+**Important limit (Decision 2a / #1047):** `AgentProgram.NextLocal` is **refuted** on
+raw `agentProgram` (`VeriTile.Tests.K11LocalSoundLaunch.k11CursorLaunch_not_nextLocal`)
+because `prepareIn` guards `σ.numRanks = args.numRanks`, whereas
+`DistState.SameLocal (p.segment pc).agent σ τ` compares only `σ.view a`. Consequently
+`hLocal` is permanently unsatisfiable for `k11CursorLaunch`, and this wrapper must
+**not** be cited as K11 soundness; see
+`VeriTile.Tests.K11LocalSoundLaunch.k11LocalLaunch_sound` for unconditional
+`SoundLaunch` over `agentProgramLocal`. The four unconditional theorems above
+(`k11CursorLaunch_pidLength`, `k11CursorLaunch_groups`, `k11CursorLaunch_nestedPath`,
 `k11CursorLaunch_uniqueThreadPath`) carry no vacuous premise. -/
 theorem k11CursorLaunch_sound_of_local (w : CellWrites)
     (hLocal : ∀ a, ((k11CursorLaunch w).program a).NextLocal)
