@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import unittest
 
-from check_docs import DERIVED_SOURCES, ROOT, check_attribution, check_links, links
+from check_docs import BENCHMARK_ASSIGNMENT, ROOT, check_attribution, check_links, derived_sources, links
 
 
 class DocumentationLinks(unittest.TestCase):
@@ -50,7 +50,10 @@ class Attribution(unittest.TestCase):
         self.root = Path(temp.name)
         self.notices = self.root / 'THIRD_PARTY_NOTICES.md'
         shutil.copyfile(ROOT / self.notices.name, self.notices)
-        for directory, patterns in DERIVED_SOURCES.items():
+        assignment = self.root / BENCHMARK_ASSIGNMENT
+        assignment.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / BENCHMARK_ASSIGNMENT, assignment)
+        for directory, patterns in derived_sources(self.root).items():
             for pattern in patterns:
                 for source in (ROOT / directory).glob(pattern):
                     dest = self.root / source.relative_to(ROOT)
@@ -79,6 +82,12 @@ class Attribution(unittest.TestCase):
         self.notices.write_text(text.replace('### Sources under `Apache-2.0 WITH LLVM-exception`',
                                              '### Sources under `MIT`'))
         self.assertIn('expected Licence: MIT from NVIDIA CCCL', '\n'.join(check_attribution(self.root)))
+
+    def test_missing_vendored_a2_source_fails(self):
+        source = 'bench/tritonbench_g/matrix_reduction/Kernels.lean'
+        (self.root / source).unlink()
+        self.assertIn(f'{source}: listed in notices but missing from registered derived sources',
+                      check_attribution(self.root))
 
     def test_frozen_fixture_requires_adjacent_notice(self):
         path = self.root / 'scripts/fixtures/source_materializations/seeded_dropout.py.txt.attribution'
