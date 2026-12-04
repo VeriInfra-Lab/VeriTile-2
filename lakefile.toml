@@ -672,6 +672,7 @@ globs = [
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
   "tests.lean.dist.Tutorial05PhysicalJudgment",
+  "tests.lean.dist.Tutorial05QuotedLaunch",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
