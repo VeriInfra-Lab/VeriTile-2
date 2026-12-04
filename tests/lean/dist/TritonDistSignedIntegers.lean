@@ -7,6 +7,7 @@ import VeriTile.Interp.Reflect
 import VeriTile.Interp.Exec
 import VeriTile.Interp.Carrier.Float
 import bench.dist.tutorials.T01.Kernels
+import bench.dist.moe.all_to_all_single_2d.Kernels
 namespace VeriTile.Tests.TritonDistSignedIntegers
 open VeriTile.Triton VeriTile.Dist.Frontend.TritonDist VeriTile.Interp
 open scoped VeriTile.Dist.Frontend.TritonDist
@@ -711,6 +712,245 @@ example (src : RegionName) (MAX_M STEP : Nat) : Body := triton {
   src = pid * MAX_M
   q = src + 1
   for i in range(4) { q += STEP }
+  r = dl.rank()
+}
+
+/-! ## #1094: Guarded predecessor subtraction on strided loop induction variables (MoE D1:59–62) -/
+
+/-- Structural check on the compiled verbatim `all_to_all_single_2d_kernel`:
+preserves the `range(pid, WORLD_SIZE, npid)` loop (`tgt_rank`, `.natRange`),
+computes `tgt_rank - 1` under `if tgt_rank > 0` without any `Op.sub .nat`,
+and retains the `putmem_nbi_block` site inside the loop. -/
+theorem d1_sender_compiled_shape :
+    match (VeriTile.Bench.MoeAllToAllSingle2D.all_to_all_single_2d_kernel
+        "src" "dst" "in_splits" "out_splits" 0 4 4 1 1).nodes with
+    | [.code pre, .loop "tgt_rank" (.natRange _ _ _) [.code step, .site s]] =>
+      pre.length == 11 && step.length == 13 &&
+        (match s.call with | .shmem (.copy (.put Bool.true) ..) => Bool.true | _ => Bool.false)
+    | _ => Bool.false = Bool.true := rfl
+
+#print axioms d1_sender_compiled_shape
+
+-- Executable stride-2 client for `#1094` (WORLD_SIZE = 4, npid = 2, start = pid):
+-- goes through the exact distributed `Body` pipeline (`with_local_jit_helpers` →
+-- `SignedSum` → `SignedIntegers.prepare` → `Segments` → `rejectNaturalSub`) and
+-- records `(input_row_start, input_row_end, data_size)` written on each loop trip.
+private def d1Stride2ExecSig : CallSignature where
+  pointers := [
+    ("input_split_ptr", .i32), ("starts_out", .i32),
+    ("ends_out", .i32), ("sizes_out", .i32)]
+  constexpr := ["WORLD_SIZE", "HIDDEN_DIM", "ELEMENT_SIZE"]
+
+open VeriTile.Dist.Frontend.TritonExt.SourceHelpers VeriTile.Dist.Frontend.TritonExt.Range in
+private def d1Stride2Body
+    (input_split_ptr starts_out ends_out sizes_out : RegionName)
+    (WORLD_SIZE HIDDEN_DIM ELEMENT_SIZE : Nat) : Body :=
+  with_local_jit_helpers in with_triton_call d1Stride2ExecSig call_args [] in triton {
+    pid = tl.program_id(0)
+    npid = tl.num_programs(0)
+    offset_pos = tl.arange(0, WORLD_SIZE)
+    input_splits = tl.load(input_split_ptr + offset_pos)
+    input_splits_cumsum = tl.cumsum(input_splits, axis=0)
+    for tgt_rank in range(pid, WORLD_SIZE, npid):
+        input_row_start = 0
+        if tgt_rank > 0:
+            input_row_start = get_element_at(input_splits_cumsum, tgt_rank - 1)
+        input_row_end = get_element_at(input_splits_cumsum, tgt_rank)
+        data_size = (input_row_end - input_row_start) * HIDDEN_DIM * ELEMENT_SIZE
+        tl.store(starts_out + tgt_rank, input_row_start)
+        tl.store(ends_out + tgt_rank, input_row_end)
+        tl.store(sizes_out + tgt_rank, data_size)
+    r = dl.rank()
+  }
+
+open VeriTile.Dist.Frontend.TritonExt.SourceHelpers VeriTile.Dist.Frontend.TritonExt.Range in
+private def d1Stride2Kernel : ComputeKernel :=
+  let input_split_ptr : RegionName := "in_splits"
+  let starts_out : RegionName := "starts"
+  let ends_out : RegionName := "ends"
+  let sizes_out : RegionName := "sizes"
+  let WORLD_SIZE : Nat := 4
+  let HIDDEN_DIM : Nat := 1
+  let ELEMENT_SIZE : Nat := 1
+  with_local_jit_helpers in with_triton_call d1Stride2ExecSig call_args [] in triton {
+    pid = tl.program_id(0)
+    npid = tl.num_programs(0)
+    offset_pos = tl.arange(0, WORLD_SIZE)
+    input_splits = tl.load(input_split_ptr + offset_pos)
+    input_splits_cumsum = tl.cumsum(input_splits, axis=0)
+    for tgt_rank in range(pid, WORLD_SIZE, npid):
+        input_row_start = tl.full([], 0, dtype=tl.int32)
+        if tgt_rank > 0:
+            vt_sum_input1 = tl.where(
+              tl.arange(0, WORLD_SIZE) == tl.cast(tl.cast(tgt_rank, tl.int32) - $((1 : Int)), tl.int32),
+              input_splits_cumsum,
+              0)
+            vt_sum_offsets1 = tl.arange(0, WORLD_SIZE)
+            input_row_start = tl.full([], 0, dtype=tl.int32)
+            for vt_sum_lane1 in range(0, WORLD_SIZE):
+                vt_sum_value1 = tl.max(tl.where(vt_sum_offsets1 == vt_sum_lane1, vt_sum_input1, -2147483648), axis=0)
+                input_row_start = tl.cast(input_row_start + vt_sum_value1, tl.int32)
+        input_row_end = get_element_at(input_splits_cumsum, tgt_rank)
+        data_size = (input_row_end - input_row_start) * HIDDEN_DIM * ELEMENT_SIZE
+        tl.store(starts_out + tgt_rank, input_row_start)
+        tl.store(ends_out + tgt_rank, input_row_end)
+        tl.store(sizes_out + tgt_rank, data_size)
+  }
+
+/-- Check that `d1Stride2Body`'s lowered code segment matches `d1Stride2Kernel` exactly. -/
+theorem d1_stride2_compiled :
+    (d1Stride2Body "in_splits" "starts" "ends" "sizes" 4 1 1).nodes.head? =
+      some (.code d1Stride2Kernel.toAlgKernel.body) := rfl
+
+/-- Check that `d1Stride2Body` lowers identically to `all_to_all_single_2d_kernel` on the
+loop body prefix up to `data_size` (including the guarded `tgt_rank - 1` subtraction and
+both `get_element_at` reductions). -/
+theorem d1_stride2_shares_sender_lowering :
+    (match (VeriTile.Bench.MoeAllToAllSingle2D.all_to_all_single_2d_kernel
+        "src" "dst" "in_splits" "out_splits" 0 4 4 1 1).nodes with
+     | [.code _, .loop "tgt_rank" _ [.code step1, _]] => some (step1.take 7)
+     | _ => none) =
+    (match (d1Stride2Body "in_splits" "starts" "ends" "sizes" 4 1 1).nodes with
+     | [.code all2, .site _, .code _] =>
+       match all2.getLast? with
+       | some (.forRangeDyn "tgt_rank" _ _ _ body2) => some (body2.take 7)
+       | _ => none
+     | _ => none) := rfl
+
+#print axioms d1_stride2_compiled
+#print axioms d1_stride2_shares_sender_lowering
+
+reflect_kernel d1Stride2Kernel
+
+private def d1Stride2Run (pid : Nat) : Option (List (Int × Int × Int)) := do
+  let initial : State Float := {
+    init := fun r off =>
+      if r == "in_splits" then
+        match off with
+        | 0 => .mk .int 1
+        | 1 => .mk .int 2
+        | 2 => .mk .int 4
+        | 3 => .mk .int 8
+        | _ => .mk .int 0
+      else .mk .int (-99)
+    pids := fun ax => if ax = 0 then pid else 0
+    numPids := fun ax => if ax = 0 then 2 else 1
+    undef := fun d _ _ => VeriTile.Triton.FP.Structural.defaultValue d }
+  let final ← interp Binary64.algebra d1Stride2Kernel.mirror initial
+  let readInt (r : RegionName) (off : Nat) : Option Int :=
+    match final.read r off with
+    | .mk .int v => some v
+    | _ => none
+  let row (k : Nat) : Option (Int × Int × Int) := do
+    return (← readInt "starts" k, ← readInt "ends" k, ← readInt "sizes" k)
+  return [← row 0, ← row 1, ← row 2, ← row 3]
+
+-- Stride-2 starting at pid = 0: rank 0 skips predecessor read (start = 0, end = 1, size = 1);
+-- rank 2 reads cumsum[1] = 3 (start = 3, end = 7, size = 4); ranks 1 and 3 stay sentinel -99.
+#guard d1Stride2Run 0 == some [(0, 1, 1), (-99, -99, -99), (3, 7, 4), (-99, -99, -99)]
+-- Stride-2 starting at pid = 1: rank 1 reads cumsum[0] = 1 (start = 1, end = 3, size = 2);
+-- rank 3 reads cumsum[2] = 7 (start = 7, end = 15, size = 8); ranks 0 and 2 stay sentinel -99.
+#guard d1Stride2Run 1 == some [(-99, -99, -99), (1, 3, 2), (-99, -99, -99), (7, 15, 8)]
+
+-- Rejection control 1 (#1094): removing the `if tgt_rank > 0` guard is rejected.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    prev = tgt_rank - 1
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 2 (#1094): inverting the guard (`== 0`, `<= 0`, `< 1`) is rejected.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank == 0 { prev = tgt_rank - 1 }
+  }
+  r = dl.rank()
+}
+
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank <= 0 { prev = tgt_rank - 1 }
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 3 (#1094): `else` branch of `if tgt_rank > 0` is rejected.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank > 0 { x = 1 } else { prev = tgt_rank - 1 }
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 4 (#1094): subtraction after branch exit is rejected.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank > 0 { ok = tgt_rank - 1 }
+    bad = tgt_rank - 1
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 5 (#1094): rebinding `tgt_rank` after the guard invalidates the fact.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank > 0 {
+      tgt_rank = pid % 2
+      bad = tgt_rank - 1
+    }
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 6 (#1094): conditional rebinding after the guard invalidates the fact.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank > 0 {
+      if pid == 0 { tgt_rank = pid % 2 }
+      bad = tgt_rank - 1
+    }
+  }
+  r = dl.rank()
+}
+
+-- Rejection control 7 (#1094): subtracting more than the guard justifies (`- 2` under `> 0`) is rejected.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (WORLD_SIZE : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid) {
+    if tgt_rank > 0 { bad = tgt_rank - 2 }
+  }
   r = dl.rank()
 }
 
