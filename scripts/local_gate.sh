@@ -117,6 +117,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
              "lake build tests.lean.dist.TritonExtConstexpr"
+             "lake build tests.lean.dist.TritonExtLaunchQuery"
              "lake build tests.lean.dist.TritonExtProfiler"
              "lake build tests.lean.dist.TritonDistSyntax"
              "lake build tests.lean.dist.StateViews"
@@ -197,7 +198,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
-             "lake build tests.lean.equiv.SegmentCongruence"
+             "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments"
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
@@ -228,6 +229,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.IndexQueueCapacityTwoClient"
              "lake build tests.lean.dist.HB"
              "lake build tests.lean.dist.HBAsyncRegression"
+             "lake build tests.lean.dist.HBRound"
+             "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
              "lake build tests.lean.dist.Tutorial01AppendixScope"
@@ -277,15 +280,12 @@ if [ "$lean" = 1 ]; then
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
   commands+=("lake build NanoGPTGradClip"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
-  # Build every root lean_lib registration and audit each registered test module.
+  commands+=("lake build NanoGPTCrossEntropy")
+  # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
-  test_modules=()
   for command in "${commands[@]}"; do
     if [[ $command == "lake build "* ]]; then
       for module in ${command#lake build }; do
-        if [[ $module == tests.lean.* ]]; then
-          test_modules+=("$module")
-        fi
         covered["$module"]=1
       done
     elif [[ $command == "python3 scripts/check_fork_target.py "* ]]; then
@@ -298,16 +298,16 @@ if [ "$lean" = 1 ]; then
   [ -n "$registered" ] || { echo "registered_lean_modules.py listed no module" >&2; exit 1; }
   missing=()
   for module in $registered; do
-    if [[ ! -v covered[$module] ]]; then
-      missing+=("$module")
-      if [[ $module == tests.lean.* ]]; then test_modules+=("$module"); fi
-    fi
+    [[ -v covered[$module] ]] || missing+=("$module")
   done
   # Bound simultaneous uncached elaborations and keep each failure attributable.
   for ((i=0; i<${#missing[@]}; i+=16)); do
     commands+=("lake build ${missing[*]:i:16}")
   done
-  commands+=("python3 scripts/check_test_sorry.py --compiled ${test_modules[*]}")
+  # The compiled audit covers every gate-built tests.lean and bench module, library members included (#1032).
+  audited=$($profile_python scripts/registered_lean_modules.py --audit "${!covered[@]}") || exit 1
+  [ -n "$audited" ] || { echo "registered_lean_modules.py --audit listed no module" >&2; exit 1; }
+  commands+=("python3 scripts/check_test_sorry.py --compiled ${audited//$'\n'/ }")
 fi
 if [ "$list" = 1 ]; then
   printf '%s\n' "${commands[@]}"

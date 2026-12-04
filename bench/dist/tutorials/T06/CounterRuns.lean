@@ -162,7 +162,7 @@ private theorem next_observes_issuer {P} {l : Launch P} {h : History} {p : Addr}
     change some (Counter.delivered writer,Mode.shmem .release) = _ at released
     cases released
     exact ⟨target.1,target.2,m',by rw [hy]; exact ht,observed⟩
-  · obtain ⟨actor,event,b,c,amount,mode,n,m',_,first,signal,last,_⟩ := count
+  · obtain ⟨actor,event,b,c,amount,mode,_,n,m',_,first,signal,last,_⟩ := count
     simp [arrived,Occurrence.event?] at first
     rcases first with ⟨rfl,rfl⟩
     change some (⟨Counter.delivered writer,SignalOp.add,1,Mode.shmem .release⟩ : Bump) = _ at signal

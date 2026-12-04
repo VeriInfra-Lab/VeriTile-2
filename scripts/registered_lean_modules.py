@@ -1,5 +1,8 @@
 """List root Lake modules needing an explicit build or compiled test audit (Python 3.11+).
 
+With `--audit`, list instead every gate-built tests.lean and bench module: the members of
+all root libraries (the gate builds each) and the modules it builds by name (#1032).
+
 Fails unless every module of every root library that `lake query <lib>:modules`
 reports is among this reading of the lakefile; a glob over a missing directory
 makes Lake itself fail (#962).
@@ -11,7 +14,7 @@ import sys
 import tomllib
 
 
-def registered_modules(root, built_targets):
+def registered_modules(root, built_targets, audit=False):
     with (root / 'lakefile.toml').open('rb') as source:
         libraries = tomllib.load(source)['lean_lib']
     modules, covered, by_library = set(), set(built_targets), {}
@@ -45,13 +48,17 @@ def registered_modules(root, built_targets):
         if missed:
             raise ValueError(f'{name}: {len(missed)} module(s) that Lake registers are missing here: '
                              + ' '.join(sorted(missed)))
+    if audit:
+        return sorted(module for module in modules | {t for t in built_targets if '.' in t}
+                      if module.startswith(('tests.lean.', 'bench.')))
     return sorted(module for module in modules
                   if module.startswith('tests.lean.') or module not in covered)
 
 
 if __name__ == '__main__':
     try:
-        print(*registered_modules(Path(__file__).resolve().parents[1], set(sys.argv[1:])), sep='\n')
+        audit = sys.argv[1:2] == ['--audit']
+        print(*registered_modules(Path(__file__).resolve().parents[1], set(sys.argv[1 + audit:]), audit), sep='\n')
     except (OSError, ValueError) as error:
         print(f'[FAIL] {error}', file=sys.stderr)
         raise SystemExit(1)

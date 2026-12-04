@@ -80,7 +80,7 @@ theorem no_hb_after_quiet {P : Type} (l : Launch P) (h : History) (p : Addr) (i 
     simp [Occurrence.event?] at ha
     subst ha
     simp [quiet.1] at rel
-  · obtain ⟨_, ev, _, _, _, _, _, _, _, src, bump, _⟩ := count
+  · obtain ⟨_, ev, _, _, _, _, _, _, _, _, src, bump, _⟩ := count
     simp [here, Occurrence.event?] at src
     obtain ⟨_, rfl⟩ := src
     simp [quiet.2.1] at bump
@@ -153,7 +153,7 @@ theorem mute_edge {P : Type} {l : Launch P} {h : History} {p : Addr} {m k : Nat}
     exact absurd rfl ((mute a _ ev).2.2 t)
   · obtain ⟨a, b, c, md, ha, _, _, _, c', m1, m2, r1, _, pairs⟩ := sync
     exact absurd pairs ((mute a.1 a.2 ha).1 c' m1 r1 _ _ _ _ _)
-  · obtain ⟨a, ev, _, _, _, _, _, _, _, src, bump, _⟩ := count
+  · obtain ⟨a, ev, _, _, _, _, _, _, _, _, src, bump, _⟩ := count
     simp [hx] at src
     have := (mute a ev src).2.1
     simp [this] at bump
