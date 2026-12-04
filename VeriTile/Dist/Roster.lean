@@ -179,6 +179,26 @@ theorem RosterDiscipline.of_prefix {l : Launch P} {tr tr' : Trace}
   intro pre x post e
   exact d pre x (post ++ rest) (by simp [e])
 
+/-- The discipline checked entry by entry, each against the entries before it:
+for a concrete script this is one goal per position. -/
+theorem RosterDiscipline.of_entries {l : Launch P} {tr : Trace}
+    (each : ∀ i (h : i < tr.length), ∀ c, c.IsBarrier →
+      (∀ b, tr[i].2.bump? = some b → b.counter = c →
+        ∃ members m, l.roster c = some members ∧ members.Nodup ∧ l.initialCount c = 0 ∧
+          tr[i].1 ∈ members ∧ b = ⟨c, .add, 1, m⟩ ∧
+          (Trace.arrivals (tr.take i) tr[i].1 c = 0 ∨
+            ∃ m', (tr[i].1, .wait c .ge (Trace.arrivals (tr.take i) tr[i].1 c * members.length) m') ∈ tr.take i)) ∧
+      ∀ cmp n m members, tr[i].2 = .wait c cmp n m → l.roster c = some members →
+        tr[i].1 ∈ members ∧ cmp = .ge ∧ 0 < Trace.arrivals (tr.take i) tr[i].1 c ∧
+          n = Trace.arrivals (tr.take i) tr[i].1 c * members.length) :
+    RosterDiscipline l tr := by
+  intro pre x post e
+  subst e
+  have lt : pre.length < (pre ++ x :: post).length := by simp
+  have hx : (pre ++ x :: post)[pre.length] = x := by simp
+  have ht : (pre ++ x :: post).take pre.length = pre := by simp
+  simpa only [hx, ht] using each pre.length lt
+
 private theorem arrivals_filter (tr : Trace) (who : Agent) (c : Counter) :
     Trace.arrivals (tr.filter fun y => decide (y.1 = who)) who c = Trace.arrivals tr who c := by
   simp only [Trace.arrivals, List.countP_filter]
@@ -450,6 +470,7 @@ theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistStat
 #axiomsClean Launch.BarrierFreeWithin.rosters
 #axiomsClean Launch.BarrierFree.rosters
 #axiomsClean RosterDiscipline.of_actors
+#axiomsClean RosterDiscipline.of_entries
 #axiomsClean Run.waits_held
 #axiomsClean SoundLaunch.no_lag
 
