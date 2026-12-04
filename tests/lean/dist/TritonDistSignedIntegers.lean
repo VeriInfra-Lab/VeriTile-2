@@ -662,4 +662,56 @@ example (C : Nat) : Body := triton {
     r = dl.rank()
   }
 
+-- #993 (T04:177, 179, 222, 229): a name bound to pointer arithmetic on a signature pointer is an
+-- address. A program-index product in its offset does not make a later `+=` undetermined.
+private def pointerSig : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32)]
+  constexpr := ["MAX_M", "STEP"]
+example (src dst : RegionName) (MAX_M STEP : Nat) : Body := with_triton_signature pointerSig in triton {
+    pid = tl.program_id(0)
+    off = pid * MAX_M
+    p = src + off * STEP
+    q = p + tl.arange(0, STEP)
+    for i in range(4):
+        tl.store(q, tl.load(dst + tl.arange(0, STEP)))
+        q += STEP
+    r = dl.rank()
+  }
+
+-- The same product bound to a non-pointer name stays undetermined.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src dst : RegionName) (MAX_M STEP : Nat) : Body := with_triton_signature pointerSig in triton {
+    pid = tl.program_id(0)
+    off = pid * MAX_M
+    for i in range(4):
+        off += STEP
+    r = dl.rank()
+  }
+
+-- A signature pointer name rebound to an index product is no longer a pointer root.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src dst : RegionName) (MAX_M STEP : Nat) : Body := with_triton_signature pointerSig in triton {
+    pid = tl.program_id(0)
+    src = pid * MAX_M
+    q = src + 1
+    for i in range(4):
+        q += STEP
+    r = dl.rank()
+  }
+
+-- A repeated region declaration does not keep a pointer root alive after one rebinding.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src : RegionName) (MAX_M STEP : Nat) : Body := triton {
+  tl.region src = tl.int32
+  tl.region src = tl.int32
+  pid = tl.program_id(0)
+  src = pid * MAX_M
+  q = src + 1
+  for i in range(4) { q += STEP }
+  r = dl.rank()
+}
+
 end VeriTile.Tests.TritonDistSignedIntegers

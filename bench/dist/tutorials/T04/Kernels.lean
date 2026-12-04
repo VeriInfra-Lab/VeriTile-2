@@ -1,13 +1,14 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79,94-276
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79,94-276,296-313
 -- Licence: MIT
--- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, omitting the statements the frontend rejects, repaired with one __syncthreads() before the thread-0 release
+-- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, repaired with one __syncthreads() before the thread-0 release; calc_gather_index._kernel complete
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Dist.Frontend.TritonExt.PointerOperands
 import VeriTile.Meta.StatementAudit
 
-/-! Typed quotations of T04 kernels that the current frontend elaborates: K5 verbatim,
-and K6's two folded default launches in their repaired form (see below).
+/-! Typed quotations of T04 kernels that the current frontend elaborates: K5 and K7
+verbatim, and K6's two folded default launches in their repaired form (see below).
 `check_sources.py` derives each body from the pinned tutorial. The complete
 bodies of all four device kernels, the verbatim folded K6 launches and their
 frontend diagnostics are in `SourceCases.lean.in`; REPORT.md lists the
@@ -48,9 +49,8 @@ fence (T04:261) and thread 0's release (T04:262–270), so that D8 orders every
 thread's put and fence before the signal. `check_sources.py` derives them from
 the pinned body. They are K6's proof target (#156); they are not pinned source. -/
 
-/-- Repaired K6 dispatch launch (`MODE=0`, `ONLINE_QUANT_FP8=False`), omitting T04:157 and
-T04:242: the split-count destination address and its put. One `__syncthreads()`
-follows the fence at T04:261. -/
+/-- Repaired K6 dispatch launch (`MODE=0`, `ONLINE_QUANT_FP8=False`), complete. One
+`__syncthreads()` follows the fence at T04:261. -/
 def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
     send_splits_cumsum recv_offset : RegionName)
     (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
@@ -87,6 +87,7 @@ def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_
     num_rows_cur_block = m_ed - m_st
     signal_ptr = signal + act_pos * WORLD_SIZE + rank
     split_src_ptr = splits_src + (exp_st + pid)
+    split_dst_ptr = splits_dst + act_pos * (NUM_TOT_EXPERTS + WORLD_SIZE) + rank * (EXPERTS_PER_RANK + 1)
     off0 = exp_st + tl.arange(0, EXPERTS_PER_RANK)
     off1 = exp_st + tl.arange(0, EXPERTS_PER_RANK) + 1
     cumsum_sts = tl.load(send_splits_cumsum + off0)
@@ -109,6 +110,7 @@ def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_
         send_tensor_ptrs += BM * HIDDEN
         data_src_ptrs += BM * HIDDEN
     libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
+    libshmem_device.putmem_nbi_block(split_dst_ptr, split_src_ptr, (EXPERTS_PER_RANK + 1) * 4, pid)
     libshmem_device.fence()
     __syncthreads()
     if threadidx == 0:
@@ -116,8 +118,8 @@ def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_
         libshmem_device.signal_wait_until(signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count)
 }
 
-/-- Repaired K6 combine launch (`MODE=1`, `ONLINE_QUANT_FP8=False`), omitting the copy loop
-T04:223–229. One `__syncthreads()` follows the fence at T04:261. -/
+/-- Repaired K6 combine launch (`MODE=1`, `ONLINE_QUANT_FP8=False`), complete. One
+`__syncthreads()` follows the fence at T04:261. -/
 def all_to_all_combine_repaired (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
     send_splits_cumsum recv_offset : RegionName)
     (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
@@ -163,12 +165,37 @@ def all_to_all_combine_repaired (send_tensor data_src data_dst scale_src scale_d
     off_n = tl.arange(0, BN)
     send_tensor_ptrs = send_tensor + m_st * HIDDEN + off_m[:, None] * HIDDEN + off_n[None, :]
     data_src_ptrs = data_src_ptr + off_m[:, None] * HIDDEN + off_n[None, :]
+    for i in tl.range(ceil_div(num_rows_cur_block, BM)):
+        data_mask = (off_m[:, None] < num_rows_cur_block - i * BM) & (off_n[None, :] < HIDDEN)
+        tl.store(data_src_ptrs, tl.load(send_tensor_ptrs, data_mask), data_mask)
+        send_tensor_ptrs += BM * HIDDEN
+        data_src_ptrs += BM * HIDDEN
     libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
     libshmem_device.fence()
     __syncthreads()
     if threadidx == 0:
         libshmem_device.signal_op(signal_ptr, call_count, libshmem_device.NVSHMEM_SIGNAL_SET, pid)
         libshmem_device.signal_wait_until(signal + act_pos * WORLD_SIZE + pid, libshmem_device.NVSHMEM_CMP_EQ, call_count)
+}
+
+def gatherSignature : CallSignature where
+  pointers := [("scatter_index", .i32), ("gather_index", .i32)]
+  scalars := [("ntokens", .integer), ("topk", .integer), ("row_start", .integer), ("row_end", .integer)]
+  constexpr := ["BLOCK_SIZE"]
+
+/-- K7 `calc_gather_index._kernel`, complete (T04:296–313). The store address at T04:311
+subtracts `row_start` from a pointer (`PointerOperands`, #993). -/
+def _kernel (scatter_index gather_index : RegionName) (BLOCK_SIZE : Nat) : ComputeKernel :=
+  with_triton_signature gatherSignature in triton {
+        pid = tl.program_id(axis=0)
+        offset = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        mask = offset < ntokens * topk
+        scatter_idx = tl.load(scatter_index + offset, mask=mask, other=-1)
+        token_idx = offset // topk
+        token_idx_mask = (scatter_idx >= row_start) & (scatter_idx < row_end)
+        tl.store(gather_index + scatter_idx - row_start,
+                 token_idx,
+                 mask=token_idx_mask)
 }
 
 end VeriTile.Bench.T04
