@@ -83,11 +83,12 @@ theorem counted {l : Launch P} {h : List Mark} {i j} {r : Role} (producer : r �
     (a : h[i]? = some (r,.issue)) (b : h[j]? = some (.reader,.issue)) (lt : i < j) (p : Addr) :
     HB l (h.map occurrence) p i j := by
   apply CountingEdge.hb
-  refine ⟨actor r,.bump ⟨.word flag,.add,1,release⟩,actor .reader,.word flag,1,release,2,acquire,lt,?_,rfl,?_,?_,by simp [release,acquire,Mode.Pairs,Scope.covers,MemOrder.releases,MemOrder.acquires]⟩
+  refine ⟨actor r,.bump ⟨.word flag,.add,1,release⟩,actor .reader,.word flag,1,release,.ge,2,acquire,lt,?_,rfl,?_,
+    Or.inl rfl,by simp [Counter.IsBarrier],?_,by simp [release,acquire,Mode.Pairs,Scope.covers,MemOrder.releases,MemOrder.acquires]⟩
   · simp [a, occurrence, Occurrence.event?, emission, producer]
   · simp [b, occurrence, Occurrence.event?, emission]
-  · intro x mem
-    obtain ⟨m, _, rfl⟩ := List.mem_map.mp (List.mem_of_mem_take mem)
+  · intro k x _ _ hx
+    obtain ⟨m, _, rfl⟩ := List.mem_map.mp (List.mem_of_getElem? hx)
     exact onlyAdds m
 
 /-- Both writes are visible to the consumer after its successful threshold wait. -/

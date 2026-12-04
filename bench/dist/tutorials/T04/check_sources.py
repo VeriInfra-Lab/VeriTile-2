@@ -39,6 +39,8 @@ FENCE = 261  # libshmem_device.fence(), the last CTA event before thread 0's rel
 # Exact frontend diagnostics of SourceCases.lean.in, one per definition, in file order.
 DIAGNOSTICS = [
     '<input>:40:38: expected tritonDType',  # K6 complete: T04:192 pointer cast to FP8
+    'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # K6 dispatch folded, the rejected source program (decision list bm): T04:262-270 release (Q5(d))
+    'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # K6 combine folded, the rejected source program (decision list bm)
     "<input>:3:14: expected 'tl.max(', distributedCallExpr, extraCallExpr or profilerCallExpr",  # K8: T04:344
     '<input>:7:28: expected tritonDType',  # K9: T04:387 pointer cast to FP8
 ]

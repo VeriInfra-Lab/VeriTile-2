@@ -14,12 +14,28 @@ private theorem onlyAdds (o : Occurrence) (c : Counter) :
     (syncOccurrence o).onlyAddsTo c = o.onlyAddsTo c := by cases o <;> rfl
 private theorem delivered (o : Occurrence) (a : Agent) (t : Transfer) (i : Nat) :
     syncOccurrence o = .delivered a t i ↔ o = .delivered a t i := by cases o <;> simp [syncOccurrence]
-private def noWrite (o : Occurrence) (q : Addr) : Prop := ∀ k m, o.access q k m → k.writes = Bool.false
-private theorem noWrite_sync (o : Occurrence) (q : Addr) : noWrite (syncOccurrence o) q ↔ noWrite o q := by
+private theorem extends_sync (o : Occurrence) (c : Counter) :
+    (syncOccurrence o).extendsRelease c ↔ o.extendsRelease c := by
   cases o with
   | segment a rd wr =>
-    constructor <;> intro h k m acc <;> cases k <;> cases m <;> first | rfl | exact h .store .plain acc | contradiction
+    cases c with
+    | word q =>
+      constructor <;> intro H k m acc w <;> cases k <;> first | exact absurd w (by decide) |
+        (cases m <;> exact H _ _ acc w)
+    | _ => rfl
   | issued | delivered => rfl
+/-- Both conditions on the occurrences strictly between two positions survive `syncOccurrence`. -/
+private theorem between {P : Occurrence → Prop} (inv : ∀ o, P (syncOccurrence o) ↔ P o)
+    (h : History) (i j : Nat) :
+    (∀ k x, i < k → k < j → (h.map syncOccurrence)[k]? = some x → P x) ↔
+      (∀ k x, i < k → k < j → h[k]? = some x → P x) := by
+  constructor
+  · intro H k x lo hi atX
+    exact (inv x).mp (H k _ lo hi (by simp [List.getElem?_map,atX]))
+  · intro H k y lo hi atY
+    rw [List.getElem?_map] at atY
+    obtain ⟨x,atX,rfl⟩ := Option.map_eq_some_iff.mp atY
+    exact (inv x).mpr (H k x lo hi atX)
 private theorem indexed (h : History) (i : Nat) :
     ((h.map syncOccurrence)[i]? >>= Occurrence.event?) = (h[i]? >>= Occurrence.event?) := by
   rw [List.getElem?_map]; cases h[i]? <;> simp [event]
@@ -31,24 +47,18 @@ private theorem trace (h : History) :
 private theorem readsFrom (h : History) (i j : Nat) (c : Counter) :
     ReadsFrom (h.map syncOccurrence) i j c ↔ ReadsFrom h i j c := by
   unfold ReadsFrom
-  refine and_congr_right (fun _ => ?_)
-  constructor
-  · intro H k x lo hi atX
-    have hit := H k (syncOccurrence x) lo hi (by simp [List.getElem?_map,atX])
-    cases c <;> first | exact (noWrite_sync _ _).mp hit | simpa only [event] using hit
-  · intro H k y lo hi atY
-    rw [List.getElem?_map] at atY
-    obtain ⟨x,atX,rfl⟩ := Option.map_eq_some_iff.mp atY
-    have hit := H k x lo hi atX
-    cases c <;> first | exact (noWrite_sync _ _).mpr hit | simpa only [event] using hit
+  rw [between (fun o => extends_sync o c)]
 private theorem roundEdge (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
     RoundEdge l (h.map syncOccurrence) p i j ↔ RoundEdge l h p i j := by
   simp only [RoundEdge,indexed,← List.map_take,trace,List.mem_map,forall_exists_index,
     and_imp,forall_apply_eq_imp_iff₂,event]
 private theorem countingEdge (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
     CountingEdge l (h.map syncOccurrence) p i j ↔ CountingEdge l h p i j := by
-  simp only [CountingEdge,indexed,← List.map_take,List.mem_map,forall_exists_index,
-    and_imp,forall_apply_eq_imp_iff₂,onlyAdds]
+  simp only [CountingEdge,indexed]
+  constructor <;> rintro ⟨a,e,b,c,amount,m,cmp,n,m',lt,src,bump,dst,cmpOk,notBarrier,adds,pairs⟩ <;>
+    refine ⟨a,e,b,c,amount,m,cmp,n,m',lt,src,bump,dst,cmpOk,notBarrier,?_,pairs⟩
+  · exact (between (fun o => Iff.of_eq (onlyAdds o c)) h i j).mp adds
+  · exact (between (fun o => Iff.of_eq (onlyAdds o c)) h i j).mpr adds
 private theorem direct (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
     DirectHB l (h.map syncOccurrence) p i j ↔ DirectHB l h p i j := by
   simp only [DirectHB,List.getElem?_map,Option.map_eq_some_iff,
