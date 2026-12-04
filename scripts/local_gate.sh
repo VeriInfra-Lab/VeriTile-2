@@ -265,6 +265,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T06.Proofs.BarrierOrder tests.lean.dist.Tutorial06BarrierOrder bench.dist.tutorials.T06.Proofs.ReturnToReader tests.lean.dist.Tutorial06Stream"
              "lake build bench.dist.tutorials.T06.Proofs.StreamPrefix bench.dist.tutorials.T06.Proofs.StreamCompletion tests.lean.dist.Tutorial06StreamComplete"
              "lake build bench.dist.tutorials.T06.Proofs.StreamSafety tests.lean.dist.Tutorial06StreamSafety"
+             "lake build bench.dist.tutorials.T06.Proofs.StreamJudgment tests.lean.dist.Tutorial06StreamJudgment"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
