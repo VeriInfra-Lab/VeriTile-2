@@ -52,7 +52,7 @@ def check_links(root, documents):
 
 # Mixed directories select only the files actually derived from outside code.
 DERIVED_SOURCES = {
-    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', 'Kernels.lean', 'K19.lean'),
     'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
@@ -70,7 +70,7 @@ DERIVED_SOURCES = {
     'bench/dist/tutorials/T02': ('02-intra-node-allgather.py', '02-intra-node-allgather-fixed.py', 'Kernels.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
-    'bench/dist/tutorials/T07': ('07-overlapping-allgather-gemm.py', '07-overlapping-allgather-gemm-fixed.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T07': ('07-overlapping-allgather-gemm.py', '07-overlapping-allgather-gemm-fixed.py', 'Kernels.lean', 'K17.lean'),
     'experiments/interp_gpu/smoke': ('kernels.py',),
     'experiments/floating_point/value_validation/fp4_unscaled/reference': ('original.py', 'original_jit.py'),
     'scripts/census/fixtures': ('04-deepseek-infer-all2all.py.txt',),
