@@ -31,17 +31,14 @@ ABI = {
         pointers=[['out', 'bf16'], ['input', 'bf16'], ['scales', 'fp32']],
         scalars=[['m', 'integer']], constexpr=['N', 'FP8_GSIZE', 'BM'])),
 }
-# Lean definition -> (MODE, statements omitted from the folded body by pinned line). See REPORT.md.
-# The definition in SourceCases.lean.in is the rejected source program (decision list bm, option (B));
-# `<definition>_repaired` in Kernels.lean adds one `__syncthreads()` after the fence.
-FOLDED = {'all_to_all_dispatch': (0, {157, 242}), 'all_to_all_combine': (1, {223})}
+# Lean definition -> MODE. The folded launch in SourceCases.lean.in is the rejected source program
+# (decision list bm, option (B)); `<definition>_repaired` in Kernels.lean adds one `__syncthreads()`
+# after the fence. See REPORT.md.
+FOLDED = {'all_to_all_dispatch': 0, 'all_to_all_combine': 1}
 FENCE = 261  # libshmem_device.fence(), the last CTA event before thread 0's release (T04:262-270)
 # Exact frontend diagnostics of SourceCases.lean.in, one per definition, in file order.
 DIAGNOSTICS = [
     '<input>:40:38: expected tritonDType',  # K6 complete: T04:192 pointer cast to FP8
-    'arithmetic: dtype mismatch',  # K6 dispatch folded: T04:157
-    'TritonDist: signed program-index type is undetermined after arithmetic or rebinding',  # K6 combine folded
-    'cannot determine tl.store destination dtype from the call signature',  # K7: T04:311
     "<input>:3:14: expected 'tl.max(', distributedCallExpr, extraCallExpr or profilerCallExpr",  # K8: T04:344
     '<input>:7:28: expected tritonDType',  # K9: T04:387 pointer cast to FP8
 ]
@@ -103,14 +100,12 @@ def check_bodies(original, module, fixture, kernels, abi=ABI, folded=FOLDED):
         else:
             text = original
         require(check(text, fixture, name, name, signature, contract))
-    for definition, (mode, omitted) in folded.items():
-        body = fold(k6.body, {'MODE': mode, 'ONLINE_QUANT_FP8': False})
+        if name == '_kernel':  # K7 also compiles, complete (#993)
+            require(check(text, kernels, name, name, signature, contract))
+    for definition, mode in folded.items():
+        kept = fold(k6.body, {'MODE': mode, 'ONLINE_QUANT_FP8': False})
         fixture_def = A2A + ('_dispatch' if mode == 0 else '_combine')
-        require(check(as_source(k6, body), fixture, A2A, fixture_def, *abi[A2A]))
-        kept = [s for s in body if s.lineno not in omitted]
-        if len(kept) != len(body) - len(omitted):
-            raise ValueError(f'{definition}: omitted lines are not top-level statements of the folded body')
-        require(check(as_source(k6, kept), fixture, A2A, definition, *abi[A2A]))
+        require(check(as_source(k6, kept), fixture, A2A, fixture_def, *abi[A2A]))
         at = [i for i, s in enumerate(kept) if s.lineno == FENCE]
         if len(at) != 1 or ast.unparse(kept[at[0]]) != 'libshmem_device.fence()' or not isinstance(kept[at[0] + 1], ast.If):
             raise ValueError(f'{definition}: T04:{FENCE} is no longer the fence before the thread-0 branch')
@@ -190,11 +185,11 @@ def main():
     kernels = (HERE / 'Kernels.lean').read_text()
     check_bodies(original, module, fixture, kernels)
     check_launches(module)
-    # Rejection controls: a changed operand, a widened omission and a changed signal dtype each fail.
+    # Rejection controls: a changed operand, a dropped statement and a changed signal dtype each fail.
     rejects('operand', lambda: check_bodies(original, module, fixture.replace(
         'num_rows_cur_block * HIDDEN *', 'num_rows_cur_block * BN *', 1), kernels))
-    rejects('omission', lambda: check_bodies(original, module, fixture, kernels, folded={
-        'all_to_all_dispatch': (0, {157})}))
+    split_put = '    libshmem_device.putmem_nbi_block(split_dst_ptr, split_src_ptr, (EXPERTS_PER_RANK + 1) * 4, pid)\n'
+    rejects('omission', lambda: check_bodies(original, module, fixture, kernels.replace(split_put, '', 1)))
     abi = copy.deepcopy(ABI)
     abi[A2A][1]['pointers'][7][1] = 'i32'
     rejects('signal dtype', lambda: check_bodies(original, module, fixture, kernels, abi=abi))
@@ -205,8 +200,8 @@ def main():
     rejects('repair in the source', lambda: check_bodies(
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
-    print('T04 passed: 4 complete body/ABI checks, 2 folded K6 launches against the pinned body, their rejected '
-          'source programs and the compiled repaired launches, K5, 5 host launches, 5 rejection controls and '
+    print('T04 passed: 4 complete body/ABI checks, the compiled K7, 2 folded K6 launches as rejected source '
+          'programs and their compiled repaired launches, K5, 5 host launches, 5 rejection controls and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 
