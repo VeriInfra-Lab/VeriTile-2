@@ -37,19 +37,30 @@ private theorem source_word (d : Bool) : (communicationInput d).cell (firstSrc d
   have h := (Repaired.source_payload (!d) Bool.false Bool.false).1
   cases d <;> exact congrArg (fun q => Option.getD q (SignalBeforeDelivery.bf16Cell 7)) h
 
+private theorem completion_excludes_this_cut (d : Bool) {P : Type} (s : Config P)
+    (h : s.pending.map Outstanding.transfer = (if d then [SignalBeforeDelivery.headerPut,SignalBeforeDelivery.dataPut d] else [SignalBeforeDelivery.dataPut d])) :
+    ¬ Complete s := by
+  intro done
+  have mem : SignalBeforeDelivery.dataPut d ∈ s.pending.map Outstanding.transfer := by rw [h]; cases d <;> simp
+  obtain ⟨o, inPending, eq⟩ := List.mem_map.mp mem
+  have clean := done.2 o inPending
+  rw [eq] at clean
+  cases clean
+
 /-- In the same run, the counted entry/exit waits actually fire; the trace
 matches the public quotations for the two physical peers. SET and EQ both
-precede PE1's data delivery, toggling the observed BF16 from 7 to PE0's 9. -/
+precede PE1's data delivery. The prefix is incomplete because of the M1
+completion binding; the next delivery replaces the old BF16 7 with PE0's 9. -/
 theorem actual_visits_signal_before_data (d : Bool) :
     ∃ cs mid last, Run (launch d putCellWrites) ((launch d putCellWrites).initial (communicationInput d)) cs mid ∧
-      quotedHistory d = some mid.trace ∧
+      quotedHistory d = some mid.trace ∧ ¬ Complete mid ∧
       mid.history.getLast? = some (.issued reader SignalBeforeDelivery.poll) ∧
       (mid.mem.cell flag).readAs .nat = some 2 ∧
       mid.mem.cell (firstDst d) = SignalBeforeDelivery.bf16Cell 7 ∧ InFlight mid.trace (firstDst d) ∧
       step (launch d putCellWrites) mid (.delivery 5) last ∧ last.mem.cell (firstDst d) = SignalBeforeDelivery.bf16Cell 9 := by
-  obtain ⟨cs,mid,last,run,wait_,_,hist,signal,stale,flight,_,delivery,new⟩ :=
+  obtain ⟨cs,mid,last,run,wait_,_,hist,signal,stale,flight,pending,delivery,new⟩ :=
     SignalBeforeDelivery.signal_before_delivery d putCellWrites (communicationInput d)
-  refine ⟨cs,mid,last,run,?_,wait_,signal,?_,flight,delivery,new.trans (source_word d)⟩
+  refine ⟨cs,mid,last,run,?_,completion_excludes_this_cut d mid pending,wait_,signal,?_,flight,delivery,new.trans (source_word d)⟩
   · unfold quotedHistory sourceCase
     rw [Repaired.quoted_visits,Repaired.quoted_visits,hist]
     cases d <;> rfl'
