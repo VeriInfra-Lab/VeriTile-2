@@ -143,10 +143,12 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T01.Proofs.Execution"
              "lake build bench.dist.tutorials.T01.Proofs.FirstHandoff"
              "lake build bench.dist.tutorials.T01.Proofs.HandoffExecution"
+             "lake build bench.dist.tutorials.T01.Proofs.AppendixRounds"
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerPrefix"
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerHandoff"
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerOutput"
              "lake build bench.dist.tutorials.T01.Proofs.HostSignals"
+             "lake build bench.dist.tutorials.T01.Proofs.SourceProgress tests.lean.dist.Tutorial01SourceProgress"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
              "python3 bench/dist/tutorials/T01/check_sources.py"
@@ -156,6 +158,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.K11CursorLaunch"
              "lake build tests.lean.dist.K11LocalSoundLaunch"
+             "lake build tests.lean.dist.K15CursorLaunch"
              "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistSignedIntegers"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
@@ -246,6 +249,10 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.FrozenScopeTutorial01"
              "lake build tests.lean.dist.Tutorial01AppendixScope"
              "lake build tests.lean.dist.Tutorial01WriterRank"
+             "lake build tests.lean.dist.T01PayloadInterleaving"
+             "lake build tests.lean.dist.T01SignalPayload"
+             "lake build tests.lean.dist.Tutorial01AppendixRounds"
+             "lake build tests.lean.dist.Tutorial01ItemCursors"
              "lake build tests.lean.dist.Tutorial01Retirement"
              "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
              "lake build tests.lean.dist.E2ReadsFromDetermined"
@@ -256,7 +263,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
-             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
+             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels"
@@ -273,6 +280,9 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T03/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
+             "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch"
+             "lake build bench.dist.tutorials.T04.Proofs.Delivered tests.lean.dist.Tutorial04Delivered"
+             "lake build bench.dist.tutorials.T04.Proofs.Selected tests.lean.dist.Tutorial04CellInterval"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
@@ -305,6 +315,7 @@ if [ "$lean" = 1 ]; then
              "python3 -B bench/dist/tutorials/T06/test_native_rounds.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
+             "lake build tests.lean.dist.T07GemmSegment"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
