@@ -67,7 +67,7 @@ DERIVED_SOURCES = {
     'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
                                 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in',
-                                 'Proofs/HostLayout.lean', 'check_sources.py'),
+                                 'Proofs/HostLayout.lean', 'Proofs/Delivered.lean', 'Proofs/RoutedLaunch.lean', 'check_sources.py'),
     'bench/dist/tutorials/T05': ('05-intra-node-reduce-scatter.py', '05-intra-node-reduce-scatter-fixed.py',
                                 'common_ops_k11.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T06': ('06-inter-node-reduce-scatter.py', '06-inter-node-reduce-scatter-fixed.py', 'Kernels.lean', 'K11Offset.lean',
