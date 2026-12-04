@@ -8,9 +8,9 @@ check on the output of every gate command: the warnings of `lake env lean
 tests/lean/...` and those Lake replays for every module it builds or finds
 cached. Since the gate builds every registered module (#962), a `sorry`
 warning of any source file of this repository fails, not only of tests/lean.
-Only a file listed in sorry-module-allowlist.txt (`file<TAB>reason`, and
-only under VeriTile/Staging/, the one target in which `sorry` is allowed)
-may warn.
+Only a file listed in sorry-module-allowlist.txt (`file<TAB>reason`, the
+normalised path of an existing `.lean` file under VeriTile/Staging/, the one
+target in which `sorry` is allowed) may warn.
 
 The compiled check imports the gate-built tests.lean modules together and
 audits test-owned axiom declarations throughout their import closure.
@@ -116,7 +116,11 @@ def allowed(path):
 
 
 def staging_files(path):
-    """The files of sorry-module-allowlist.txt; each must lie under VeriTile/Staging/ and give a reason."""
+    """The files of sorry-module-allowlist.txt: each an existing `.lean` file under VeriTile/Staging/, with a reason.
+
+    The path must be normalised (no empty, `.` or `..` component), so that an entry names exactly the file
+    Lake reports and a stale entry fails once its file is gone (#1020).
+    """
     files = set()
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip() or line.startswith('#'):
@@ -124,9 +128,16 @@ def staging_files(path):
         fields = line.split('\t')
         if len(fields) != 2 or not all(field.strip() for field in fields):
             raise ValueError(f'{path.name}:{number}: expected file<TAB>reason')
-        if not fields[0].startswith(STAGING):
-            raise ValueError(f'{path.name}:{number}: {fields[0]} is not under {STAGING}')
-        files.add(fields[0])
+        file = fields[0]
+        if not file.startswith(STAGING):
+            raise ValueError(f'{path.name}:{number}: {file} is not under {STAGING}')
+        if any(part in ('', '.', '..') for part in file.split('/')):
+            raise ValueError(f'{path.name}:{number}: {file} is not a normalised path')
+        if not file.endswith('.lean'):
+            raise ValueError(f'{path.name}:{number}: {file} is not a .lean file')
+        if not (ROOT / file).is_file():
+            raise ValueError(f'{path.name}:{number}: {file} does not exist in this checkout')
+        files.add(file)
     return files
 
 
