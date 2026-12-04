@@ -1,6 +1,7 @@
 /- #818 B (user, 2026-12-01). Tools for the `SoundLaunch.rosters` field
-(`RosterDiscipline`), and its consequence: under `SoundLaunch`, the members of a
-roster are at most one round apart (`SoundLaunch.no_lag`). Regressions and
+(`RosterDiscipline`), and its consequence: under `SoundLaunch`, no member of a roster
+is behind a member that passes its round-`k` wait (`SoundLaunch.no_lag`; the
+lower bound only). Regressions and
 instances: `tests/lean/dist/RosterPhaseLag.lean`. -/
 import VeriTile.Dist.Judgment
 
@@ -345,7 +346,7 @@ theorem Run.waits_held {l : Launch P} {σ : DistState} {sched : Schedule} {f : C
   unfold WaitsHeld at held
   exact held pre _ post tr c cmp n m rfl word
 
-/-! ## Members are at most one round apart -/
+/-! ## No member is behind a waiter -/
 
 private theorem arrivals_snoc (tr : Trace) (x : Agent × Event) (who : Agent) (c : Counter) :
     Trace.arrivals (tr ++ [x]) who c = Trace.arrivals tr who c +
@@ -440,7 +441,8 @@ private theorem nth_arrival {tr : Trace} {who : Agent} {c : Counter} {k : Nat}
 
 /-- #818 B, the positive consequence: under `SoundLaunch`, when a member passes its
 round-`k` wait on a rostered phase or rendezvous counter, every member has made at
-least `k` arrivals. So members are at most one round apart. -/
+least `k` arrivals: no member is behind the waiter. This is the lower bound only; it
+does not bound how far a member may be ahead. -/
 theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistState}
     {sched : Schedule} {f : Config P} (run : Run l (l.initial σ) sched f) {c : Counter}
     (barrier : c.IsBarrier) {members : List Agent} (roster : l.roster c = some members) :

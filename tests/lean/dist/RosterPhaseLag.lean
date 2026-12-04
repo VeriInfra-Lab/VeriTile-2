@@ -9,7 +9,8 @@ twice per round. On today's `step`, `a` passes its round-2 wait while `b` has
 not arrived once, so two members of one roster are two rounds apart
 (`lagTwoRounds`). Before #818 B every field of `SoundLaunch` held
 (`sound_but_rosters`); the `rosters` field (R-b) now rejects the launch
-(`not_sound`). -/
+(`not_sound`). R-c on its own rejects `early`, whose members wait for a
+one-member threshold (`early_not_sound`). -/
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 import tests.lean.dist.FetchAddObservation
@@ -536,10 +537,93 @@ theorem good_no_lag (w : CellWrites) (σ : DistState) :
   have one : Trace.arrivals [(a, (arriveE a).event), (b, (arriveE b).event)] a c = 1 := by decide
   exact one ▸ lag
 
+/-! ## R-c on its own
+
+`early` keeps the roster `[a, b]` and the arrive-then-wait shape, but each member
+waits `ge 1` for round 1: the threshold of a one-member roster. Membership, the
+`ge` comparison and the preceding arrival all hold, so only R-c (the threshold
+`k * |roster|`) rejects the reachable run in which `a` passes round 1 before `b`
+arrives. -/
+
+def earlyWaitE (x : Agent) : Emission := ⟨x, .wait c .ge 1 (.shmem .acquire), .noValue⟩
+
+def earlyShaped (x : Agent) : AgentProgram Nat :=
+  ⟨fun _ => emptySegment x, fun pc _ => match pc with
+    | 0 => .emitGroup (arriveE x) [] (fun _ => 1)
+    | 1 => .emitGroup (earlyWaitE x) [] (fun _ => 2)
+    | _ => .finish⟩
+
+def early (w : CellWrites) : Launch Nat := { launch w with program := earlyShaped }
+
+private theorem earlySeg {w : CellWrites} {s : Config Nat} {x : Agent} {pc : Nat}
+    (atPC : s.pc x = some (.ready pc)) :
+    step (early w) s (.agent x) { s with
+      history := s.history ++ [seg x]
+      pc := Function.update s.pc x (((earlyShaped x).next pc s.mem).cursor) } :=
+  step.segment (seg := emptySegment x) atPC (by simp [early, earlyShaped]) rfl
+    (by simp [emptySegment]) rfl
+
+private theorem earlyFire {w : CellWrites} {s : Config Nat} {x : Agent} {e : Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Nat} {v : Option VeriTile.Triton.MemCell}
+    (atPC : s.pc x = some (.waiting e [] k)) (owned : e.actor = x)
+    (noAccess : e.event.accesses = []) (fence : ¬ PendingFence s.toMachine e)
+    (fire : Fire (early w) s.toMachine e s.mem s.pending v) :
+    step (early w) s (.agent x) { s with
+      history := s.history ++ [.issued x e]
+      pc := Function.update s.pc x (some (.ready (k [v]))) } := by
+  have g : FireGroup (early w) x s.toMachine [e]
+      ⟨s.mem, s.history ++ [.issued x e], s.pending⟩ [v] :=
+    .cons (fun _ _ _ mem => by simp [noAccess] at mem)
+      (fun _ _ _ mem => by simp [noAccess] at mem) fence fire (.nil _)
+  exact step.fire atPC (fun y hy => by simp at hy; subst hy; rw [owned]; exact own x) g
+
+set_option linter.unusedSimpArgs false in
+/-- `a` arrives and passes its `ge 1` wait on the count 1; `b` has not arrived. -/
+theorem earlyRun (w : CellWrites) (σ : DistState) :
+    ∃ sched final, Run (early w) ((early w).initial σ) sched final ∧
+      final.trace = [(a, (arriveE a).event)] ++ (a, (earlyWaitE a).event) :: [] := by
+  refine ⟨[.agent a, .agent a, .agent a, .agent a], ?final, ?run, ?trace⟩
+  case run =>
+    apply Run.cons (earlySeg (x := a) (pc := 0) ?_)
+    apply Run.cons (earlyFire (x := a) (e := arriveE a) (k := fun _ => 1) ?_ rfl rfl ?_
+      (.bump _ _ 0 (fun _ => ?_)))
+    apply Run.cons (earlySeg (x := a) (pc := 1) ?_)
+    apply Run.cons (earlyFire (x := a) (e := earlyWaitE a) (k := fun _ => 2) ?_ rfl rfl ?_
+      (.wait _ _ _ _ _ 1 ?_ ?_))
+    exact .nil _
+    all_goals simp [Machine.count?, Machine.trace, Counter.value, Occurrence.event?,
+      Event.bump?, arriveE, earlyWaitE, seg, c, Launch.initialCount, early, launch, members,
+      Launch.initial, SignalOp.apply, Cmp.holds, Function.update, earlyShaped, Next.cursor, a, b,
+      PendingFence]
+  case trace => rfl
+
+/-- At the wait of `a`, R-a and the `ge` and arrival conditions hold; only R-c fails. -/
+theorem early_only_rc :
+    a ∈ members ∧ 0 < Trace.arrivals [(a, (arriveE a).event)] a c ∧
+      1 ≠ Trace.arrivals [(a, (arriveE a).event)] a c * members.length := by
+  decide
+
+/-- R-c rejects the trace of `earlyRun`. -/
+theorem early_not_rosters (w : CellWrites) :
+    ¬ RosterDiscipline (early w) [(a, (arriveE a).event), (a, (earlyWaitE a).event)] := by
+  intro disc
+  have h := (disc [(a, (arriveE a).event)] (a, (earlyWaitE a).event) [] rfl c trivial).2
+    .ge 1 (.shmem .acquire) members rfl (by simp [early, launch])
+  exact early_only_rc.2.2 h.2.2.2
+
+/-- #818 B, R-c on its own: `early` is not a `SoundLaunch`. -/
+theorem early_not_sound (w : CellWrites) (σ : DistState) : ¬ SoundLaunch (early w) := by
+  intro sound
+  obtain ⟨sched, final, run, tr⟩ := earlyRun w σ
+  have d := sound.rosters _ _ _ run
+  rw [tr] at d
+  exact early_not_rosters w d
+
 #axiomsClean sound_but_rosters
 #axiomsClean not_sound
 #axiomsClean lagTwoRounds
 #axiomsClean goodSound
 #axiomsClean good_no_lag
+#axiomsClean early_not_sound
 
 end VeriTile.Tests.RosterPhaseLag
