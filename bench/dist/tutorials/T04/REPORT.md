@@ -110,6 +110,12 @@ Under the default flags (`ONLINE_QUANT_FP8` off, `N = 7168`, `M·topk` a multipl
 
 These cover the copy loops, the data and split-header puts, fence, the two added CTA barriers, thread-0 signal and EQ wait. The verbatim launches are rejected source programs. GPU execution was not run. No correctness, DRF or liveness theorem is claimed. The issues above, the FP8 signal ordering and the refused FP8-path forms listed under the transcription table remain open for #156 and frontend work.
 
+## Delivered regions in repaired default BF16 dispatch and combine
+
+For any number of ranks, the [routed launch](Proofs/RoutedLaunch.lean) indexes one CTA for every peer on each rank. [Delivered](Proofs/Delivered.lean) applies the signed S4 NBI delivery update to each selected address range. A selected payload route reproduces its staged source words; a missing route retains the initial destination cells. The forward proof requires enough slot capacity for each sender. The reverse proof obtains the occupied row count, packed sending offset, and original return offset from delivered int32 headers, with positive experts per rank. Both directions require positive payload width. Source-side staged counts and offsets are explicit input data. A compact row needs all earlier senders' counts at its receiver; the trailing offset belongs only to its own route.
+
+The [three-rank client](../../../../tests/lean/dist/Tutorial04Delivered.lean) mixes independent payload and header deliveries, including a repeated payload, and reads 29 and 30 in compact PE1 row 2. Combine returns them to PE2 row 3. An omitted active route retains 7, and an omitted early header retains 99. The proofs apply to the stated delivery effects. They leave open when all needed effects occur in the repaired program. In pinned T04 the split-header gather starts at 582–583, the row count is consumed at 584–587, and the BF16 payload concatenation reads at 598 after the slice at 596. After combine, the slice at 626 precedes the FP32 read at 633. The source inserts no remote-completion operation at these host sites. Their relationship to signed S4 completion remains with the owner on [#156](https://github.com/VeriInfra-Lab/VeriTile-2/issues/156).
+
 ## Reproduction
 
 Run from the repository root with the pinned Lean toolchain:
