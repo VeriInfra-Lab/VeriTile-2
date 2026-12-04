@@ -1,4 +1,3 @@
-import VeriTile.Interp.CheckedQuotation
 import VeriTile.Triton.DSL.CastReverseRange
 import VeriTile.Meta.StatementAudit
 namespace VeriTile.Tests.CastReverseRange
@@ -10,14 +9,16 @@ def profile : CallSignature where
   constexpr := ["count"]
   writePorts := ["output"]
 
+/-- `0 < count` is the domain of the natural `count - 1`. The checked entry refuses this source
+because the store address converts the signed counter `j` to a natural (#953). -/
 def explicitCast (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
-  checked_base_triton with_triton_signature profile in triton {
+  with_triton_signature profile in triton {
     for j in range(tl.cast(count - 1, tl.int64), tl.cast(-1, tl.int64), -1):
         tl.store(output + j, 1.0)
   }
 
 def mirrored (output : RegionName) (count : Nat) (_positive : 0 < count) : ComputeKernel :=
-  checked_base_triton with_triton_signature profile in triton {
+  with_triton_signature profile in triton {
     for j in range(tl.cast(count - 1, tl.int64), -tl.cast(1, tl.int64), -1):
         tl.store(output + j, 1.0)
   }

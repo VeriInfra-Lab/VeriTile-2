@@ -55,8 +55,10 @@ check_frozen_base.py rejects a deleted or changed row unless the coordinator's
 sign-off names it in VERITILE_FROZEN_OVERRIDE.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -237,23 +239,35 @@ def read(path, header, text=None):
     return lines, rows
 
 
-def elaborate(rows):
-    """Hash each listed statement and every project constant under it."""
+def elaborate(rows, jobs=1):
+    """Hash each listed statement and every project constant under it, in up to `jobs` Lean processes."""
     modules = sorted({row[1] for row in rows})
     if subprocess.run(['lake', 'build', *modules], cwd=ROOT).returncode:
         raise ValueError('modules holding frozen statements do not build')
-    before = {olean.resolve(): identity(olean) for olean in (ROOT / '.lake/build/lib/lean').rglob('*.olean')}
-    program = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
-    program += '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in rows) + ']\n'
-    program += '#frozenOutputHashes\n'
+    before = snapshot(ROOT / '.lake/build/lib/lean')
+    header = 'import Lean\n' + ''.join(f'import {m}\n' for m in modules) + LEAN
+    # A statement's closure takes up to a minute to fingerprint, the imports seconds: in parallel,
+    # each statement gets its own program (#969). The merged result does not depend on the split.
+    shards = [rows] if jobs == 1 else [[row] for row in rows]
+    programs = [header + '#frozenStatements [' + ', '.join('"' + row[0] + '"' for row in shard) + ']\n'
+                for shard in shards]
+    programs[0] += '#frozenOutputHashes\n'
     with tempfile.TemporaryDirectory(prefix='veritile-frozen-') as temp:
-        path = Path(temp) / 'Frozen.lean'
-        path.write_text(program)
-        checked = subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
-    if checked.returncode:
-        raise ValueError('fingerprint program did not elaborate:\n' + checked.stdout[-2000:] + checked.stderr[-2000:])
+        def run(index):
+            path = Path(temp) / str(index) / 'Frozen.lean'
+            path.parent.mkdir()
+            path.write_text(programs[index])
+            return subprocess.run(['lake', 'env', 'lean', str(path)], cwd=ROOT, text=True, capture_output=True)
+        with ThreadPoolExecutor(jobs) as pool:
+            outputs = list(pool.map(run, range(len(programs))))
     statements, definitions, users, hashes = {}, {}, {}, {}
-    for line in checked.stdout.splitlines():
+    for shard, checked in zip(shards, outputs):
+        if checked.returncode:
+            # A killed program leaves no output tail: name its statement and return code.
+            which = '' if jobs == 1 else f' for {shard[0][0]} (return code {checked.returncode})'
+            raise ValueError(f'fingerprint program{which} did not elaborate:\n' +
+                             checked.stdout[-2000:] + checked.stderr[-2000:])
+    for line in (line for checked in outputs for line in checked.stdout.splitlines()):
         tag, name, text = line.split('\t', 2)
         if tag == 'S':
             owner, serialized = text.split('\t', 1)
@@ -281,6 +295,22 @@ def elaborate(rows):
     return statements, definitions, users
 
 
+def snapshot(directory):
+    """The identity of every .olean under `directory`, taken before the fingerprint program reads them.
+
+    A concurrent `lake build` deletes a module's outputs before it rebuilds the module (#1003), so a
+    listed file may be gone when it is read. Leave it out: a module the fingerprint program hashes
+    and that is missing here fails the identity comparison in `elaborate`; no other module is read.
+    """
+    before = {}
+    for olean in directory.rglob('*.olean'):
+        try:
+            before[olean.resolve()] = identity(olean)
+        except FileNotFoundError:
+            pass
+    return before
+
+
 def identity(olean):
     """The file behind an .olean path: replacing or rewriting it changes this."""
     status = olean.stat()
@@ -294,6 +324,10 @@ def main():
     parser.add_argument('--fill', action='store_true', help="record what is marked '-' or not recorded yet")
     parser.add_argument('--accept-definitions', action='store_true',
                         help='rewrite the definitions table to the current state')
+    # Beyond about 32 the longest statement bounds the wall time; more jobs only cost memory (#969).
+    parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 32),
+                        help='Lean processes to run at once (default: one per CPU, at most 32); '
+                        '1 runs the single serial program')
     args = parser.parse_args()
     lines, rows = read(args.tsv, STATEMENT_HEADER)
     definition_lines, definition_rows = read(args.definitions, DEFINITION_HEADER)
@@ -303,7 +337,9 @@ def main():
             raise ValueError(f'{args.definitions.name} has rows but no statement is signed')
         print('[ok] no frozen statement is recorded yet')
         return
-    statements, definitions, users = elaborate(list(rows.values()))
+    if args.jobs < 1:
+        raise ValueError('--jobs must be at least 1')
+    statements, definitions, users = elaborate(list(rows.values()), args.jobs)
     errors = []
     for index, (name, module, digest, signed) in rows.items():
         if name not in statements:

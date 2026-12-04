@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import unittest
 
+from lake_build_log import clean_output
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -16,13 +18,9 @@ class FPDualOutputTests(unittest.TestCase):
             raise AssertionError(result.stdout + result.stderr)
 
     def test_two_outputs_frames_signatures_and_assumption_reporting(self):
-        result = subprocess.run(
-            ["lake", "env", "lean", "tests/lean/FPDualOutput.lean"],
-            cwd=ROOT, text=True, capture_output=True, timeout=180)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("warning:", result.stdout)
-        self.assertIn("FP assumptions used by", result.stdout)
-        self.assertEqual(result.stdout[result.stdout.index("FP assumptions used by"):],
+        output = clean_output("tests.lean.FPDualOutput")
+        self.assertIn("FP assumptions used by", output)
+        self.assertEqual(output[output.index("FP assumptions used by"):],
                          "FP assumptions used by reordered_outputs:\n  none\n"
                          "FP assumptions used by guarded_reordered_outputs:\n  none\n"
                          "FP assumptions used by opaque_guarded_outputs:\n"

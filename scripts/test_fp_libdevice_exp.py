@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output, fp_assumptions
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -26,18 +28,18 @@ class LibdeviceExpTests(unittest.TestCase):
         return result.stdout
 
     def test_nested_identity_precision_and_distinct_interpretations(self):
-        self.check((ROOT / 'tests/lean/FPLibdeviceExp.lean').read_text())
+        clean_output('tests.lean.FPLibdeviceExp')
 
     def test_public_spec_uses_only_admitted_atoms(self):
-        output = self.check('''
+        self.check('''
 import bench.examples.SoftmaxStable.FPEquiv
-#print_fp_assumptions VeriTile.Bench.Examples.SoftmaxStableFPEquiv.softmax_stable_equiv
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
   if env.contains `VeriTile.Bench.Examples.SoftmaxStableCorrect.naive_softmax_correct then
     throwError "FP specification imported its correctness counterpart"
 ''')
+        output = fp_assumptions('bench.examples.SoftmaxStable.FPEquiv', 'softmax_stable_equiv')
         empirical, separator, strict = output.partition('Strict model certificates used by ')
         self.assertEqual(set(empirical.splitlines()[1:]), {
             '  add_assoc', '  mul_assoc',

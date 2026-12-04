@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rmsnorm_fused",
+    "lean": "VeriTile.Bench.Repairs.RmsnormFused.sourceKernel",
+    "source": "bench/tritonbench_g/rmsnorm_fused/rmsnorm_fused.py::rms_norm_fwd_fused"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "stride",
+      "value": 5
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/rmsnorm_fused-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/rmsnorm_fused-in-W.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/rmsnorm_fused-out-Y.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    }
+  ]
+}
