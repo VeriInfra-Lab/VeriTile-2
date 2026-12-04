@@ -3225,4 +3225,495 @@ theorem Cursor.prepare_validWork {args : LaunchArgs} {pc : Cursor} {state : Bloc
 #print axioms Cursor.resume_validWork
 #print axioms Cursor.prepare_validWork
 
+/-! ## Read-free cursor invariant (`Cursor.ReadFree`, #1047) -/
+
+/-- A statement whose execution reads no memory cells in any block state. -/
+def stmtReadFree (st : Stmt) : Prop :=
+  ∀ s, (stmtFoot st s).1 = ∅
+
+theorem stmtsFoot_reads_empty_of_readFree {code : List Stmt}
+    (h : ∀ st ∈ code, stmtReadFree st) (s : BlockState) :
+    (stmtsFoot code s).1 = ∅ := by
+  induction code generalizing s with
+  | nil => simp [stmtsFoot]
+  | cons st rest ih =>
+    unfold stmtsFoot
+    have hst : (stmtFoot st s).1 = ∅ := h st (List.mem_cons_self ..) s
+    cases stepStmt st s with
+    | none => simp [Foot.seq, hst]
+    | some s' =>
+      have hrest := ih (fun x hx => h x (List.mem_cons_of_mem _ hx)) s'
+      simp [Foot.seq, hst, hrest]
+
+/-- Distributed calls that lower only to read-free register assignments and
+non-returning (`readLane = none`) event emissions. -/
+def Call.ReadFree : Call → Prop
+  | .dl _ => True
+  | .simtParam _ => True
+  | .extra .barrier => True
+  | .extra (.compareExchangeSpin ..) => True
+  | _ => False
+
+mutual
+def Node.ReadFree : Node → Prop
+  | .code stmts => ∀ st ∈ stmts, stmtReadFree st
+  | .site s => s.call.ReadFree
+  | .loop _ _ body => Nodes.ReadFree body
+  | .branch _ yes no => Nodes.ReadFree yes ∧ Nodes.ReadFree no
+  | .atomic .. => False
+
+def Nodes.ReadFree : List Node → Prop
+  | [] => True
+  | n :: rest => Node.ReadFree n ∧ Nodes.ReadFree rest
+end
+
+def Work.ReadFree : Work → Prop
+  | .code body => Nodes.ReadFree body
+  | .iterations bindings body => (∀ st ∈ bindings, stmtReadFree st) ∧ Nodes.ReadFree body
+  | .emit g => g.readLane = none
+  | .finishWait _ => True
+
+/-- A cursor whose pending work reads no memory cells and carries no returned
+register (`returned = none`). -/
+def Cursor.ReadFree (pc : Cursor) : Prop :=
+  pc.returned = none ∧ ∀ w ∈ pc.work, w.ReadFree
+
+theorem Body.start_readFree {body : Body} (h : Nodes.ReadFree body.nodes) :
+    body.start.ReadFree := by
+  refine ⟨rfl, fun w hw => ?_⟩
+  simp only [Body.start, List.mem_singleton] at hw
+  subst hw
+  exact h
+
+theorem Cursor.resume_readFree {pc : Cursor} {g : SiteGroup} (hr : g.readLane = none)
+    (vs : List (Option MemCell)) :
+    (pc.resume g vs).ReadFree ↔ pc.ReadFree := by
+  simp [Cursor.resume, hr]
+
+private theorem scalarResult_readFree {site : CallSite} {n : Nat} {st : Stmt}
+    (h : scalarResult site n = some st) : stmtReadFree st := by
+  unfold scalarResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  intro s; simp [stmtFoot, opReads]
+
+private theorem copyResult_readFree {site : CallSite} {src : Syntax} {st : Stmt}
+    (h : copyResult site src = some st) : stmtReadFree st := by
+  unfold copyResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨reg, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  intro s; simp [stmtFoot, opReads]
+
+private theorem pointerResult_readFree {args : LaunchArgs} {site : CallSite} {addr : Addr} {st : Stmt}
+    (h : pointerResult args site addr = some st) : stmtReadFree st := by
+  unfold pointerResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  intro s; simp [stmtFoot, opReads]
+
+private theorem writeCode_readFree {st : Stmt} (h : stmtReadFree st) : (writeCode st).ReadFree :=
+  ⟨fun x hx => by simp only [List.mem_singleton] at hx; subst hx; exact h, trivial⟩
+
+private theorem singleton_readFree (e : Event) : (singleton e).ReadFree := rfl
+
+private theorem lowerDL_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : BlockState}
+    {site : CallSite} {call : DL.Call} {work : List Work}
+    (hpc : pc.ReadFree)
+    (h : lowerDL args pc state site call = some (pc', work)) :
+    pc'.ReadFree ∧ ∀ w ∈ work, w.ReadFree := by
+  unfold lowerDL at h
+  obtain ⟨res, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases res with
+  | scalar n =>
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (scalarResult_readFree hst)
+  | address p =>
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (pointerResult_readFree hst)
+  | event e =>
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact singleton_readFree e
+  | wait req =>
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    rcases List.mem_append.mp hw with hw | hw
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_readFree _
+    · rcases List.mem_cons.mp hw with rfl | hw
+      · trivial
+      · simp only [List.mem_singleton] at hw; subst hw
+        exact writeCode_readFree (scalarResult_readFree hst)
+  | afterWait src _ =>
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (copyResult_readFree hst)
+  | simt _ _ _ _ => cases h
+
+private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : BlockState}
+    {site : CallSite} {work : List Work}
+    (hcall : site.call.ReadFree) (hpc : pc.ReadFree)
+    (h : lowerSite args pc state site = some (pc', work)) :
+    pc'.ReadFree ∧ ∀ w ∈ work, w.ReadFree := by
+  cases hc : site.call with
+  | dl call =>
+    simp only [lowerSite, hc] at h
+    exact lowerDL_readFree hpc h
+  | simtParam width =>
+    simp only [lowerSite, hc, Option.map_eq_some_iff] at h
+    obtain ⟨w, hw, hpair⟩ := h
+    cases hpair
+    obtain ⟨_, _, hw⟩ := Option.bind_eq_some_iff.mp hw
+    cases hag : args.agent <;> rw [hag] at hw <;> try cases hw
+    rename_i c g t
+    cases g with
+    | zero =>
+      obtain ⟨st, hst, hw⟩ := Option.bind_eq_some_iff.mp hw
+      cases hw
+      refine ⟨hpc, fun x hx => ?_⟩
+      simp only [List.mem_singleton] at hx; subst hx
+      exact writeCode_readFree (scalarResult_readFree hst)
+    | succ _ => cases hw
+  | extra call =>
+    simp only [Call.ReadFree, hc] at hcall
+    simp only [lowerSite, hc] at h
+    unfold lowerExtra at h
+    split at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      refine ⟨hpc, fun w hw => ?_⟩
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_readFree _
+    · dsimp only at h
+      split at h
+      · cases hcall
+      · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨res, hres, h⟩ := Option.bind_eq_some_iff.mp h
+        cases res with
+        | scalar n =>
+          obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+          refine ⟨hpc, fun w hw => ?_⟩
+          simp only [List.mem_singleton] at hw; subst hw
+          exact writeCode_readFree (scalarResult_readFree hst)
+        | unspecified => cases h
+        | barrier plan =>
+          cases h
+          refine ⟨hpc, fun w hw => ?_⟩
+          obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+          exact singleton_readFree _
+        | step es =>
+          cases es with
+          | nil => cases h; exact ⟨hpc, fun _ hm => nomatch hm⟩
+          | cons e rest =>
+            cases h
+            refine ⟨hpc, fun w hw => ?_⟩
+            simp only [List.mem_singleton] at hw; subst hw; rfl
+        | accesses _ =>
+          cases call with
+          | barrier =>
+            unfold LanguageExtra.Call.lower at hres
+            cases hag : args.agent <;> simp only [hag] at hres
+            · cases hres
+            · cases hres
+            · cases hres
+            · obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+              obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+              cases hres
+          | compareExchangeSpin _ _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
+          | tid _ | laneid | shuffle _ _ _ _ | membar | memory _ _ _ _ | wait _ _ _ _ | ldAcquireSpin _ _ _ =>
+            cases hcall
+  | shmem _ | shmemThreadZero _ | gridBarrier _ =>
+    simp only [Call.ReadFree, hc] at hcall
+
+private theorem prefix_run_code {evaluated next : Prefix} {code : List Stmt}
+    (h : evaluated.run code = some next) :
+    next.code = evaluated.code ++ code := by
+  unfold Prefix.run at h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  rfl
+
+private theorem iterationBindings_readFree {state : BlockState} {index : RegName}
+    {bounds : LoopBounds} {stmts : List Stmt}
+    (h : iterationBindings state index bounds = some stmts) :
+    ∀ st ∈ stmts, stmtReadFree st := by
+  cases bounds with
+  | counted stop =>
+    unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro st hmem
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hmem
+    intro s; simp [stmtFoot, opReads]
+  | natRange start stop stride =>
+    unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro st hmem
+    unfold natBindings at hmem
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hmem
+    intro s; simp [stmtFoot, opReads]
+  | intRange start stop stride =>
+    unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro st hmem
+    unfold intBindings at hmem
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hmem
+    intro s; simp [stmtFoot, opReads]
+
+private def Advance.ReadFree : Advance → Prop
+  | .more p k => (∀ st ∈ p.code, stmtReadFree st) ∧ k.ReadFree
+  | .cut p g k => (∀ st ∈ p.code, stmtReadFree st) ∧ g.readLane = none ∧ k.ReadFree
+
+private theorem visitSite_readFree {evaluated : Prefix} {pc : Cursor}
+    {work : List Work} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hpc : pc.ReadFree)
+    (hwork : ∀ w ∈ work, w.ReadFree)
+    (h : visitSite evaluated pc work = some adv) :
+    adv.ReadFree := by
+  induction work generalizing evaluated pc with
+  | nil =>
+    cases h
+    exact ⟨hcode, hpc⟩
+  | cons first more ih =>
+    have hfirst : first.ReadFree := hwork first (List.mem_cons_self ..)
+    have hmore : ∀ w ∈ more, w.ReadFree := fun w hm => hwork w (List.mem_cons_of_mem _ hm)
+    cases first with
+    | code body =>
+      cases body with
+      | nil => cases h
+      | cons n tail =>
+        cases n with
+        | code stmts =>
+          cases tail with
+          | nil =>
+            unfold visitSite at h
+            obtain ⟨next, hrun, h⟩ := Option.bind_eq_some_iff.mp h
+            have hcode' : ∀ st ∈ next.code, stmtReadFree st := by
+              rw [prefix_run_code hrun]
+              intro st hm
+              rcases List.mem_append.mp hm with hm | hm
+              · exact hcode st hm
+              · exact hfirst.1 st hm
+            exact ih hcode' hpc hmore h
+          | cons _ _ => cases h
+        | site _ | branch _ _ _ | loop _ _ _ | atomic _ _ _ _ _ _ => cases h
+    | finishWait id =>
+      unfold visitSite at h
+      exact ih (pc := { pc with waits := id :: pc.waits }) hcode hpc hmore h
+    | emit g =>
+      cases h
+      exact ⟨hcode, hfirst, hpc.1, hmore⟩
+    | iterations _ _ => cases h
+
+private theorem visitIterations_readFree
+    {visit : Prefix → Cursor → Option Advance}
+    {bindings : List Stmt} {body : List Node} {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hbind : ∀ st ∈ bindings, stmtReadFree st)
+    (hbody : Nodes.ReadFree body)
+    (hvisit : ∀ (p : Prefix) (c : Cursor) (a : Advance),
+      (∀ st ∈ p.code, stmtReadFree st) → c.ReadFree → visit p c = some a → a.ReadFree)
+    (hpc : pc.ReadFree)
+    (h : visitIterations visit body bindings evaluated pc = some adv) :
+    adv.ReadFree := by
+  induction bindings generalizing evaluated pc with
+  | nil =>
+    cases h
+    exact ⟨hcode, hpc⟩
+  | cons binding rest ih =>
+    have hb : stmtReadFree binding := hbind binding (List.mem_cons_self ..)
+    have hrest : ∀ st ∈ rest, stmtReadFree st := fun st hm => hbind st (List.mem_cons_of_mem _ hm)
+    unfold visitIterations at h
+    obtain ⟨nextState, hrun, h⟩ := Option.bind_eq_some_iff.mp h
+    have hcode' : ∀ st ∈ nextState.code, stmtReadFree st := by
+      rw [prefix_run_code hrun]
+      intro st hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hcode st hm
+      · simp only [List.mem_singleton] at hm; subst hm; exact hb
+    obtain ⟨stepAdv, hstep, h⟩ := Option.bind_eq_some_iff.mp h
+    have hstepRF := hvisit nextState pc stepAdv hcode' hpc hstep
+    cases stepAdv with
+    | more p k => exact ih hstepRF.1 hrest hstepRF.2 h
+    | cut p g k =>
+      cases h
+      refine ⟨hstepRF.1, hstepRF.2.1, hstepRF.2.2.1, fun w hw => ?_⟩
+      rcases List.mem_append.mp hw with hw | hw
+      · exact hstepRF.2.2.2 w hw
+      · simp only [List.mem_singleton] at hw; subst hw; exact ⟨hrest, hbody⟩
+
+mutual
+private theorem visitNodes_readFree {args : LaunchArgs} {nodes : List Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hnodes : Nodes.ReadFree nodes)
+    (hpc : pc.ReadFree)
+    (h : visitNodes args nodes evaluated pc = some adv) :
+    adv.ReadFree := by
+  cases nodes with
+  | nil => cases h; exact ⟨hcode, hpc⟩
+  | cons node rest =>
+    obtain ⟨hnode, hrest⟩ := hnodes
+    unfold visitNodes at h
+    obtain ⟨stepAdv, hstep, h⟩ := Option.bind_eq_some_iff.mp h
+    have hstepRF := visitNode_readFree hcode hnode hpc hstep
+    cases stepAdv with
+    | more p k => exact visitNodes_readFree hstepRF.1 hrest hstepRF.2 h
+    | cut p g k =>
+      cases h
+      refine ⟨hstepRF.1, hstepRF.2.1, hstepRF.2.2.1, fun w hw => ?_⟩
+      rcases List.mem_append.mp hw with hw | hw
+      · exact hstepRF.2.2.2 w hw
+      · simp only [List.mem_singleton] at hw; subst hw; exact hrest
+termination_by structural nodes
+
+private theorem visitNode_readFree {args : LaunchArgs} {node : Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hnode : Node.ReadFree node)
+    (hpc : pc.ReadFree)
+    (h : visitNode args node evaluated pc = some adv) :
+    adv.ReadFree := by
+  cases node with
+  | code stmts =>
+    unfold visitNode at h
+    obtain ⟨next, hrun, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨?_, hpc⟩
+    rw [prefix_run_code hrun]
+    intro st hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact hcode st hm
+    · exact hnode st hm
+  | atomic _ _ _ _ _ _ => cases hnode
+  | site s =>
+    unfold visitNode at h
+    obtain ⟨⟨pc', work⟩, hlow, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨hpc', hworkRF⟩ := lowerSite_readFree hnode hpc hlow
+    exact visitSite_readFree hcode hpc' hworkRF h
+  | branch cond yes no =>
+    unfold visitNode at h
+    obtain ⟨flag, _, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · exact visitNodes_readFree hcode hnode.1 hpc h
+    · exact visitNodes_readFree hcode hnode.2 hpc h
+  | loop idx bounds body =>
+    unfold visitNode at h
+    obtain ⟨indices, hind, h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitIterations_readFree hcode (iterationBindings_readFree hind) hnode
+      (fun _ _ _ hc hk hvn => visitNodes_readFree hc hnode hk hvn) hpc h
+termination_by structural node
+end
+
+private theorem visitWork_readFree {args : LaunchArgs} {work : List Work}
+    {evaluated : Prefix} {pc : Cursor} {prepared : CutResult}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hwork : ∀ w ∈ work, w.ReadFree)
+    (hpc : pc.ReadFree)
+    (h : visitWork args work evaluated pc = some prepared) :
+    (∀ st ∈ prepared.evaluated.code, stmtReadFree st) ∧
+    ∀ group rest, prepared.next = some (group, rest) →
+      group.readLane = none ∧ rest.ReadFree := by
+  induction work generalizing evaluated pc with
+  | nil =>
+    cases h
+    exact ⟨hcode, fun _ _ hn => nomatch hn⟩
+  | cons task rest ih =>
+    have htask : task.ReadFree := hwork task (List.mem_cons_self ..)
+    have hrest : ∀ w ∈ rest, w.ReadFree := fun w hm => hwork w (List.mem_cons_of_mem _ hm)
+    cases task with
+    | code body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hrf := visitNodes_readFree hcode htask hpc hadv
+      cases adv with
+      | more p k => exact ih hrf.1 hrest hrf.2 h
+      | cut p g k =>
+        cases h
+        refine ⟨hrf.1, fun group rest' hn => ?_⟩
+        cases hn
+        refine ⟨hrf.2.1, hrf.2.2.1, fun w hm => ?_⟩
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hrf.2.2.2 w hm
+        · exact hrest w hm
+    | iterations bindings body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hrf := visitIterations_readFree hcode htask.1 htask.2
+        (fun _ _ _ hc hk hvn => visitNodes_readFree hc htask.2 hk hvn) hpc hadv
+      cases adv with
+      | more p k => exact ih hrf.1 hrest hrf.2 h
+      | cut p g k =>
+        cases h
+        refine ⟨hrf.1, fun group rest' hn => ?_⟩
+        cases hn
+        refine ⟨hrf.2.1, hrf.2.2.1, fun w hm => ?_⟩
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hrf.2.2.2 w hm
+        · exact hrest w hm
+    | emit g =>
+      unfold visitWork at h
+      cases h
+      refine ⟨hcode, fun group rest' hn => ?_⟩
+      cases hn
+      exact ⟨htask, hpc.1, hrest⟩
+    | finishWait site =>
+      unfold visitWork at h
+      dsimp only at h
+      obtain ⟨p', hp', h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      exact ih (pc := { pc with waits := site :: pc.waits }) hcode hrest hpc hp'
+
+/-- Every cut prepared from a `Cursor.ReadFree` cursor evaluates only read-free
+statements (`(stmtsFoot cut.evaluated.code s).1 = ∅`), emits only non-returning
+groups (`group.readLane = none`), and leaves the continuation cursor `ReadFree` (#1047). -/
+theorem Cursor.prepare_readFree {args : LaunchArgs} {pc : Cursor} {state : BlockState}
+    {prepared : CutResult}
+    (hrf : pc.ReadFree) (hp : pc.prepare args state = some prepared) :
+    (∀ s, (stmtsFoot prepared.evaluated.code s).1 = ∅) ∧
+    ∀ group rest, prepared.next = some (group, rest) →
+      group.readLane = none ∧ rest.ReadFree := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  obtain ⟨entered, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  have hvw := visitWork_readFree (pc := { pc with work := [], returned := none })
+    (fun _ hm => False.elim (List.not_mem_nil hm)) hrf.2
+    ⟨rfl, fun _ hm => False.elim (List.not_mem_nil hm)⟩ hp
+  exact ⟨fun s => stmtsFoot_reads_empty_of_readFree hvw.1 s, hvw.2⟩
+
+#print axioms Body.start_readFree
+#print axioms Cursor.resume_readFree
+#print axioms Cursor.prepare_readFree
+
 end VeriTile.Dist.Frontend.TritonDist

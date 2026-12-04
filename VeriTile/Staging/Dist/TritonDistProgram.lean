@@ -1,6 +1,7 @@
 import VeriTile.Staging.Dist.SegmentSpec
 import VeriTile.Dist.Event.Access
 import VeriTile.Dist.Judgment
+import VeriTile.Dist.SegmentBridge
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
 /-! Bridge from composed Triton-distributed bodies to the signed S3 program.
@@ -1002,5 +1003,268 @@ theorem agentProgram_next_validGroup {args : LaunchArgs} {pc : Cursor} {σ : Dis
 
 #print axioms SiteEvent.emission_actor_within
 #print axioms agentProgram_next_validGroup
+
+/-! ### Local-state-only cursor preparation and `SoundLaunch` lemmas (#1047)
+
+`prepareIn` guards `σ.numRanks = args.numRanks`, which depends on `σ.numRanks`
+outside `DistState.SameLocal args.agent σ τ` (so raw `agentProgram` fails
+`AgentProgram.NextLocal` across states differing only in `numRanks`).
+`prepareLocal` / `agentProgramLocal` drop that guard while retaining the exact
+same cursor lowering whenever `σ.numRanks = args.numRanks`. For `Cursor.ReadFree`
+cursors and static byte-range resolvers (`args.ByteRangeRespects ∅`), every
+prepared cut reads no memory cells, giving both `NextLocal` and `FootprintSound`
+for every CTA, group, and thread agent (`a.cta? = some c`). -/
+
+private noncomputable def prepareLocal (args : LaunchArgs) (pc : Cursor) (σ : DistState) :
+    Option CutResult := do
+  guard args.agent.cta?.isSome
+  pc.prepare args (σ.view args.agent)
+
+/-- Local-state cursor program identical to `agentProgram` except that
+preparation does not guard `σ.numRanks = args.numRanks` (#1047). -/
+noncomputable def agentProgramLocal (args : LaunchArgs) : AgentProgram Cursor where
+  segment pc := {
+    agent := args.agent
+    run := fun σ => do
+      let cut ← prepareLocal args pc σ
+      let start ← enterDist args pc σ
+      (Segment.ofStmts args.agent cut.evaluated.code).run start
+    reads := fun σ => match prepareLocal args pc σ, enterDist args pc σ with
+      | some cut, some start => (Segment.ofStmts args.agent cut.evaluated.code).reads start
+      | _, _ => ∅
+    writes := fun σ => match prepareLocal args pc σ, enterDist args pc σ with
+      | some cut, some start => (Segment.ofStmts args.agent cut.evaluated.code).writes start
+      | _, _ => ∅ }
+  next pc σ := match (prepareLocal args pc σ).bind (·.next) with
+    | none => .finish
+    | some (group, rest) =>
+      .emitGroup (group.head.emission args.agent) (group.tail.map (·.emission args.agent))
+        (rest.resume group)
+
+/-- When `σ.numRanks = args.numRanks`, `prepareLocal` agrees with `prepareIn`. -/
+theorem prepareLocal_eq_prepareIn {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    (h : σ.numRanks = args.numRanks) :
+    prepareLocal args pc σ = prepareIn args pc σ := by
+  simp [prepareLocal, prepareIn, h]
+
+/-- When `σ.numRanks = args.numRanks`, `agentProgramLocal` has the same `next`
+transition as `agentProgram`. -/
+theorem agentProgramLocal_next_eq_agentProgram {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    (h : σ.numRanks = args.numRanks) :
+    (agentProgramLocal args).next pc σ = (agentProgram args).next pc σ := by
+  simp [agentProgramLocal, agentProgram, prepareLocal_eq_prepareIn h]
+
+/-- An empty/failing segment (used for unlaunched agents or inactive lanes)
+trivially satisfies `Segment.FootprintSound` (#1047). -/
+theorem emptySegment_footprintSound (a : Agent) :
+    ({ agent := a, run := fun _ => none, reads := fun _ => ∅, writes := fun _ => ∅ } : Segment).FootprintSound where
+  frame _ _ h := nomatch h
+  confined _ _ h := nomatch h
+  reads_determine _ _ _ _ := ⟨rfl, rfl, fun _ h => nomatch h⟩
+
+/-- Group validity and `Cursor.ValidWork` preservation for `agentProgramLocal` (#1047). -/
+theorem agentProgramLocal_next_validGroup {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {h : Emission} {t : List Emission} {k : List (Option MemCell) → Cursor}
+    (hvalid : pc.ValidWork args.agent)
+    (hnext : (agentProgramLocal args).next pc σ = .emitGroup h t k) :
+    CASGroup h t ∧ (∀ x ∈ h :: t, x.actor.within args.agent) ∧
+      ∀ vs, (k vs).ValidWork args.agent := by
+  unfold agentProgramLocal at hnext
+  dsimp only at hnext
+  cases hprep : prepareLocal args pc σ with
+  | none => simp [hprep] at hnext
+  | some ready =>
+    cases hn : ready.next with
+    | none => simp [hprep, hn] at hnext
+    | some pair =>
+      obtain ⟨group, rest⟩ := pair
+      simp only [hprep, hn, Option.bind_some, Next.emitGroup.injEq] at hnext
+      obtain ⟨rfl, rfl, rfl⟩ := hnext
+      unfold prepareLocal at hprep
+      obtain ⟨_, _, hprep⟩ := Option.bind_eq_some_iff.mp hprep
+      obtain ⟨⟨hcas, hhd, htl⟩, hrest⟩ := Cursor.prepare_validWork hvalid hprep hn
+      refine ⟨?_, ?_, ?_⟩
+      · rcases hcas with hnil | ⟨p, expected, next, scope, rOrd, wOrd, hhead, htail, hr, hw⟩
+        · exact .inl (by simp [hnil])
+        · exact .inr ⟨args.agent, p, expected, next, scope, rOrd, wOrd,
+            by simp [hhead, SiteEvent.emission],
+            by simp [htail, SiteEvent.emission], hr, hw⟩
+      · intro x hx
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact SiteEvent.emission_actor_within hhd
+        · obtain ⟨e, he, rfl⟩ := List.mem_map.mp hx
+          exact SiteEvent.emission_actor_within (htl e he)
+      · intro vs
+        exact (Cursor.resume_validWork args.agent rest group vs).mpr hrest
+
+/-- Every continuation of `agentProgramLocal` from a `Cursor.ReadFree` cursor
+preserves `Cursor.ReadFree` (#1047). -/
+theorem agentProgramLocal_next_readFree {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {h : Emission} {t : List Emission} {k : List (Option MemCell) → Cursor}
+    (hrf : pc.ReadFree)
+    (hnext : (agentProgramLocal args).next pc σ = .emitGroup h t k) :
+    ∀ vs, (k vs).ReadFree := by
+  unfold agentProgramLocal at hnext
+  dsimp only at hnext
+  cases hprep : prepareLocal args pc σ with
+  | none => simp [hprep] at hnext
+  | some ready =>
+    cases hn : ready.next with
+    | none => simp [hprep, hn] at hnext
+    | some pair =>
+      obtain ⟨group, rest⟩ := pair
+      simp only [hprep, hn, Option.bind_some, Next.emitGroup.injEq] at hnext
+      obtain ⟨rfl, rfl, rfl⟩ := hnext
+      unfold prepareLocal at hprep
+      obtain ⟨_, _, hprep⟩ := Option.bind_eq_some_iff.mp hprep
+      obtain ⟨_, hrest⟩ := Cursor.prepare_readFree hrf hprep
+      obtain ⟨hrl, hrestRF⟩ := hrest group rest hn
+      intro vs
+      exact (Cursor.resume_readFree hrl vs).mpr hrestRF
+
+private theorem blockAgree_empty_of_sameLocal {a : Agent} {σ₁ σ₂ : DistState}
+    (hl : DistState.SameLocal a σ₁ σ₂) : BlockAgree ∅ (σ₁.view a) (σ₂.view a) := by
+  have hl' : { σ₁.view a with mem := (σ₂.view a).mem } = σ₂.view a := hl
+  have hr := congrArg BlockState.regs hl'
+  have hp := congrArg BlockState.pids hl'
+  have hu := congrArg BlockState.undef hl'
+  have hn := congrArg BlockState.numPids hl'
+  exact ⟨fun _ _ h => False.elim h, hr, hp, hu, hn⟩
+
+private theorem sameLocal_symm {a : Agent} {σ₁ σ₂ : DistState}
+    (hl : DistState.SameLocal a σ₁ σ₂) : DistState.SameLocal a σ₂ σ₁ := by
+  have hl' : { σ₁.view a with mem := (σ₂.view a).mem } = σ₂.view a := hl
+  have hr := (congrArg BlockState.regs hl').symm
+  have hp := (congrArg BlockState.pids hl').symm
+  have hu := (congrArg BlockState.undef hl').symm
+  have hn := (congrArg BlockState.numPids hl').symm
+  unfold DistState.SameLocal
+  cases h1 : σ₁.view a
+  cases h2 : σ₂.view a
+  rw [h1, h2] at hr hp hu hn
+  dsimp only at hr hp hu hn
+  cases hr; cases hp; cases hu; cases hn
+  rfl
+
+private theorem prepareLocal_congr_of_readFree {args : LaunchArgs} {pc : Cursor}
+    {σ₁ σ₂ : DistState} {cut₁ : CutResult}
+    (hbr : args.ByteRangeRespects ∅) (hrf : pc.ReadFree)
+    (hlocal : DistState.SameLocal args.agent σ₁ σ₂)
+    (h1 : prepareLocal args pc σ₁ = some cut₁) :
+    ∃ cut₂, prepareLocal args pc σ₂ = some cut₂ ∧
+      cut₂.next = cut₁.next ∧ cut₂.evaluated.code = cut₁.evaluated.code := by
+  unfold prepareLocal at h1 ⊢
+  obtain ⟨_, hcta, hp1⟩ := Option.bind_eq_some_iff.mp h1
+  have hent : pc.enter (σ₁.view args.agent) = some (σ₁.view args.agent) := by
+    unfold Cursor.prepare at hp1
+    obtain ⟨_, _, hp1'⟩ := Option.bind_eq_some_iff.mp hp1
+    obtain ⟨e, he, _⟩ := Option.bind_eq_some_iff.mp hp1'
+    unfold Cursor.enter at he ⊢
+    by_cases hinv : pc.invalid = Bool.true
+    · simp [hinv] at he
+    · simp [hinv, hrf.1] at he ⊢
+  have hcov : (stmtsFoot cut₁.evaluated.code (σ₁.view args.agent)).1 ⊆ ∅ := by
+    rw [(Cursor.prepare_readFree hrf hp1).1]
+  obtain ⟨cut₂, hp2, hnext, hcode, _⟩ :=
+    Cursor.prepare_frame hbr hp1 hent (blockAgree_empty_of_sameLocal hlocal) hcov
+  refine ⟨cut₂, ?_, hnext, hcode⟩
+  rw [hcta]; exact hp2
+
+/-- `NextLocal` congruence for `agentProgramLocal` on any `Cursor.ReadFree`
+cursor with a memory-independent byte-range resolver (`args.ByteRangeRespects ∅`),
+including across states with different `numRanks` (#1047). -/
+theorem agentProgramLocal_next_congr_of_readFree {args : LaunchArgs} {pc : Cursor}
+    {σ₁ σ₂ : DistState}
+    (hbr : args.ByteRangeRespects ∅) (hrf : pc.ReadFree)
+    (hlocal : DistState.SameLocal args.agent σ₁ σ₂) :
+    (agentProgramLocal args).next pc σ₁ = (agentProgramLocal args).next pc σ₂ := by
+  unfold agentProgramLocal
+  dsimp only
+  cases h1 : prepareLocal args pc σ₁ with
+  | some cut₁ =>
+    obtain ⟨cut₂, h2, hnext, _⟩ := prepareLocal_congr_of_readFree hbr hrf hlocal h1
+    rw [h2, Option.bind_some, Option.bind_some, hnext]
+  | none =>
+    cases h2 : prepareLocal args pc σ₂ with
+    | none => rfl
+    | some cut₂ =>
+      obtain ⟨cut₁, h1', _, _⟩ := prepareLocal_congr_of_readFree hbr hrf (sameLocal_symm hlocal) h2
+      rw [h1] at h1'
+      cases h1'
+
+/-- `FootprintSound` for every CTA, group, and thread agent (`args.agent.cta? = some c`)
+on any `Cursor.ReadFree` cursor of `agentProgramLocal` with `args.ByteRangeRespects ∅` (#1047). -/
+theorem agentProgramLocal_segment_footprintSound_of_readFree {args : LaunchArgs} {c : Cta}
+    {pc : Cursor} (ha : args.agent.cta? = some c)
+    (hbr : args.ByteRangeRespects ∅) (hrf : pc.ReadFree) :
+    ((agentProgramLocal args).segment pc).FootprintSound := by
+  have henter : ∀ σ : DistState, enterDist args pc σ = some σ := fun σ => by
+    simp [enterDist, hrf.1]
+  have hrunEq : ∀ σ : DistState,
+      ((agentProgramLocal args).segment pc).run σ =
+        (prepareLocal args pc σ).bind fun cut => (Segment.ofStmts args.agent cut.evaluated.code).run σ := fun σ => by
+    simp [agentProgramLocal, henter]
+  have hreadsEq : ∀ σ : DistState,
+      ((agentProgramLocal args).segment pc).reads σ =
+        match prepareLocal args pc σ with
+        | some cut => (Segment.ofStmts args.agent cut.evaluated.code).reads σ
+        | none => ∅ := fun σ => by
+    simp only [agentProgramLocal, henter]
+    cases prepareLocal args pc σ <;> rfl
+  have hwritesEq : ∀ σ : DistState,
+      ((agentProgramLocal args).segment pc).writes σ =
+        match prepareLocal args pc σ with
+        | some cut => (Segment.ofStmts args.agent cut.evaluated.code).writes σ
+        | none => ∅ := fun σ => by
+    simp only [agentProgramLocal, henter]
+    cases prepareLocal args pc σ <;> rfl
+  constructor
+  · intro σ σ' hrun p hp
+    rw [hrunEq] at hrun
+    obtain ⟨cut, hprep, hsegRun⟩ := Option.bind_eq_some_iff.mp hrun
+    rw [hwritesEq, hprep] at hp
+    exact (Segment.ofStmts_footprintSound_of_cta ha cut.evaluated.code).frame σ σ' hsegRun p hp
+  · intro σ σ' hrun
+    rw [hrunEq] at hrun
+    obtain ⟨cut, hprep, hsegRun⟩ := Option.bind_eq_some_iff.mp hrun
+    exact (Segment.ofStmts_footprintSound_of_cta ha cut.evaluated.code).confined σ σ' hsegRun
+  · intro σ₁ σ₂ hagree hlocal
+    change DistState.SameLocal args.agent σ₁ σ₂ at hlocal
+    cases h1 : prepareLocal args pc σ₁ with
+    | some cut₁ =>
+      obtain ⟨cut₂, h2, _, hcode⟩ := prepareLocal_congr_of_readFree hbr hrf hlocal h1
+      have hseg := Segment.ofStmts_footprintSound_of_cta ha cut₁.evaluated.code
+      simp only [hreadsEq, h1] at hagree
+      obtain ⟨hr, hw, hdet⟩ := hseg.reads_determine σ₁ σ₂ hagree hlocal
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [hreadsEq, h1, h2, hcode]; exact hr
+      · simp only [hwritesEq, h1, h2, hcode]; exact hw
+      · intro σ₁' hrun₁
+        rw [hrunEq, h1, Option.bind_some] at hrun₁
+        obtain ⟨σ₂', hrun₂, hagW, hlocW⟩ := hdet σ₁' hrun₁
+        refine ⟨σ₂', ?_, ?_, hlocW⟩
+        · rw [hrunEq, h2, Option.bind_some, hcode]; exact hrun₂
+        · simp only [hwritesEq, h1]; exact hagW
+    | none =>
+      have h2 : prepareLocal args pc σ₂ = none := by
+        cases h2' : prepareLocal args pc σ₂ with
+        | none => rfl
+        | some cut₂ =>
+          obtain ⟨cut₁, h1', _, _⟩ := prepareLocal_congr_of_readFree hbr hrf (sameLocal_symm hlocal) h2'
+          rw [h1] at h1'; cases h1'
+      refine ⟨?_, ?_, ?_⟩
+      · rw [hreadsEq, hreadsEq, h1, h2]
+      · rw [hwritesEq, hwritesEq, h1, h2]
+      · intro σ₁' hrun₁
+        rw [hrunEq, h1] at hrun₁
+        cases hrun₁
+
+#print axioms prepareLocal_eq_prepareIn
+#print axioms agentProgramLocal_next_eq_agentProgram
+#print axioms emptySegment_footprintSound
+#print axioms agentProgramLocal_next_validGroup
+#print axioms agentProgramLocal_next_readFree
+#print axioms agentProgramLocal_next_congr_of_readFree
+#print axioms agentProgramLocal_segment_footprintSound_of_readFree
 
 end VeriTile.Dist.Frontend.TritonDist
