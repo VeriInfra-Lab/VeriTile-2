@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:35-113
 -- Licence: MIT
--- Changes: transcribed to Lean; complete inter-node launch (`IS_INTRA_NODE=False`) of `cp_from_recv_buf` with typed signature and `with_local_jit_helpers`, plus the `IS_INTRA_NODE=True` K11 barrier prefix. Complete verbatim `all_to_all_single_2d_kernel` and `cp_from_recv_buf` bodies and their frontend diagnostics are checked in `SourceCases.lean.in`.
+-- Changes: transcribed to Lean; verbatim `cp_from_recv_buf` (`D1:76-112`) and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`) as distributed `Body` definitions, complete inter-node launch (`IS_INTRA_NODE=False`) as typed `ComputeKernel`, plus the `IS_INTRA_NODE=True` K11 barrier prefix. Remaining verbatim `all_to_all_single_2d_kernel` diagnostic (`#1094`) is checked in `SourceCases.lean.in`.
 import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -11,12 +11,10 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 (`all_to_all_single_2d.py`).
 
 `check_sources.py` checks:
-- complete verbatim `all_to_all_single_2d_kernel` and `cp_from_recv_buf` bodies
-  and typed `CallSignature` contracts against `SourceCases.lean.in` using
-  `scripts/bench/jit_correspondence.py`, together with the exact frontend
-  diagnostics that currently reject them (`rejectNaturalSub` on `tgt_rank - 1`
-  at `D1:62` in distributed `Body`, and `SignedSum`'s `get_element_at index
-  must be scalar` across `barrier_all_intra_node_atomic_cas_block` at `D1:93`);
+- complete verbatim `cp_from_recv_buf` (`D1:76-112`) and folded `IS_INTRA_NODE=True`
+  (`cp_from_recv_buf_intra`) distributed `Body` definitions compiled below under
+  `#1095`, as well as `all_to_all_single_2d_kernel` (`D1:43-72`) and its
+  remaining frontend diagnostic (`#1094`) in `SourceCases.lean.in`;
 - the complete folded `IS_INTRA_NODE=False` body (`cp_from_recv_buf_inter`
   below), which elaborates as a typed `ComputeKernel` via `with_local_jit_helpers`. -/
 
@@ -45,6 +43,84 @@ def copySignature : CallSignature where
   scalars := [("local_rank", .integer), ("rank", .integer)]
   constexpr := ["local_world_size", "WORLD_SIZE", "MAX_M", "HIDDEN_DIM",
     "BLOCK_SIZE_M", "BLOCK_SIZE", "IS_INTRA_NODE"]
+
+/-- Typed call signature for the folded `IS_INTRA_NODE=True` launch of
+`cp_from_recv_buf` (omitting `IS_INTRA_NODE` after constexpr folding). -/
+def copyIntraSignature : CallSignature where
+  pointers := [
+    ("intra_node_sync_buf_ptr", .i32), ("output_ptr", .bf16),
+    ("recv_buf_ptr", .bf16), ("output_split_ptr", .i32)]
+  scalars := [("local_rank", .integer), ("rank", .integer)]
+  constexpr := ["local_world_size", "WORLD_SIZE", "MAX_M", "HIDDEN_DIM",
+    "BLOCK_SIZE_M", "BLOCK_SIZE"]
+
+/-- Complete verbatim `cp_from_recv_buf` (`D1:76-112`), elaborating as a
+distributed `Body` with `with_local_jit_helpers` and `copySignature` across
+the K11 intra-node CAS barrier (`#1095`). -/
+def cp_from_recv_buf
+    (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank : Nat)
+    (local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat)
+    (IS_INTRA_NODE : Bool) :
+    Body := with_local_jit_helpers in with_triton_call copySignature call_args [
+      local_rank := local_rank, rank := rank
+    ] in triton {
+  pid = tl.program_id(0)
+  if IS_INTRA_NODE:
+      barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size,
+                                              intra_node_sync_buf_ptr + pid * local_world_size)
+  offset_pos = tl.arange(0, WORLD_SIZE)
+  output_splits = tl.load(output_split_ptr + offset_pos)
+  output_splits_cumsum = tl.cumsum(output_splits, axis=0)
+  n_row = tl.load(output_split_ptr + pid)
+  output_row_offset = 0
+  if pid > 0:
+      output_row_offset = get_element_at(output_splits_cumsum, pid - 1)
+  mask = tl.arange(0, BLOCK_SIZE) < HIDDEN_DIM
+  offset_m = tl.arange(0, BLOCK_SIZE_M)
+  offset = tl.arange(0, BLOCK_SIZE)
+
+  for bid in range(0, tl.cdiv(n_row, BLOCK_SIZE_M)):
+      data = tl.load(
+          recv_buf_ptr + pid * MAX_M * HIDDEN_DIM + bid * BLOCK_SIZE_M * HIDDEN_DIM + offset_m[:, None] * HIDDEN_DIM +
+          offset[None, :], mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))
+      tl.store(
+          output_ptr + (output_row_offset + bid * BLOCK_SIZE_M + offset_m[:, None]) * HIDDEN_DIM + offset[None, :],
+          data, mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))
+}
+
+/-- Complete folded `IS_INTRA_NODE=True` launch of `cp_from_recv_buf` (`D1:91-112`),
+elaborating as a distributed `Body` with the K11 barrier preceding the split scan
+and receive-buffer copy (`#1095`). -/
+def cp_from_recv_buf_intra
+    (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank : Nat)
+    (local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat) :
+    Body := with_local_jit_helpers in with_triton_call copyIntraSignature call_args [
+      local_rank := local_rank, rank := rank
+    ] in triton {
+  pid = tl.program_id(0)
+  barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size,
+                                          intra_node_sync_buf_ptr + pid * local_world_size)
+  offset_pos = tl.arange(0, WORLD_SIZE)
+  output_splits = tl.load(output_split_ptr + offset_pos)
+  output_splits_cumsum = tl.cumsum(output_splits, axis=0)
+  n_row = tl.load(output_split_ptr + pid)
+  output_row_offset = 0
+  if pid > 0:
+      output_row_offset = get_element_at(output_splits_cumsum, pid - 1)
+  mask = tl.arange(0, BLOCK_SIZE) < HIDDEN_DIM
+  offset_m = tl.arange(0, BLOCK_SIZE_M)
+  offset = tl.arange(0, BLOCK_SIZE)
+
+  for bid in range(0, tl.cdiv(n_row, BLOCK_SIZE_M)):
+      data = tl.load(
+          recv_buf_ptr + pid * MAX_M * HIDDEN_DIM + bid * BLOCK_SIZE_M * HIDDEN_DIM + offset_m[:, None] * HIDDEN_DIM +
+          offset[None, :], mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))
+      tl.store(
+          output_ptr + (output_row_offset + bid * BLOCK_SIZE_M + offset_m[:, None]) * HIDDEN_DIM + offset[None, :],
+          data, mask=mask[None, :] & (bid * BLOCK_SIZE_M + offset_m[:, None] < n_row))
+}
 
 /-- Typed call signature for the folded `IS_INTRA_NODE=False` launch of
 `cp_from_recv_buf` (omitting `IS_INTRA_NODE` after constexpr folding). -/

@@ -36,8 +36,6 @@ COPY_FOLDED_CONTRACT = dict(
                'BLOCK_SIZE_M', 'BLOCK_SIZE'])
 DIAGNOSTICS = [
     'TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands',
-    'get_element_at index must be scalar',
-    'get_element_at index must be scalar',
 ]
 
 
@@ -90,6 +88,12 @@ def check_bodies(original, module, fixture, kernels, abi=ABI):
     copy_fn = function(module, COPY)
     # Folded IS_INTRA_NODE=True against SourceCases.lean.in.
     require(check(fold_intra(copy_fn, True), fixture, COPY, COPY + '_intra',
+                  'copyIntraSignature', COPY_FOLDED_CONTRACT,
+                  expected_call_bindings=CALL_BINDINGS[COPY]))
+    # Compiled verbatim `cp_from_recv_buf` and folded `IS_INTRA_NODE=True` in Kernels.lean (#1095).
+    require(check(original, kernels, COPY, COPY, ABI[COPY][0], ABI[COPY][1],
+                  expected_call_bindings=CALL_BINDINGS[COPY]))
+    require(check(fold_intra(copy_fn, True), kernels, COPY, COPY + '_intra',
                   'copyIntraSignature', COPY_FOLDED_CONTRACT,
                   expected_call_bindings=CALL_BINDINGS[COPY]))
     # Folded IS_INTRA_NODE=False against compiled Kernels.lean (`cp_from_recv_buf_inter`).
@@ -165,7 +169,8 @@ def check_diagnostics(fixture):
                            capture_output=True, cwd=ROOT, check=False)
     errors = [line.split('error: ', 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
               if 'error: ' in line]
-    if probe.returncode != 1 or errors != DIAGNOSTICS:
+    expected_rc = 0 if not DIAGNOSTICS else 1
+    if probe.returncode != expected_rc or errors != DIAGNOSTICS:
         raise ValueError(f'unexpected full-source diagnostics: rc={probe.returncode}, errors={errors}')
 
 
