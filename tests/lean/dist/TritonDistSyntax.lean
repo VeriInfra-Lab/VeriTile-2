@@ -115,8 +115,7 @@ private def excluded : List (String × String) := [
   ("", "ld_vector st_vector pack unpack threads_per_warp num_threads num_warps tl_type_to_ptx_suffix __fence tma_sync load_v4_u32 load_v4_b32 load_v4_s32 load_v2_b64 st_v4_u32 st_v4_b32 st_v2_u32 multimem_st_b64 multimem_st_b32 multimem_st_v2 multimem_st_v4 multimem_st_p_b32 multimem_ld_reduce_p_v4 multimem_ld_reduce_v4 ntid red_release arrive_inc arrive_inc_asm ld_b32 st_b32 atomic_add_per_warp wait_eq __shfl_sync_with_mode_i32 __shfl_down_sync_i32 __shfl_xor_sync_i32 __ballot_sync globaltimer_lo globaltimer_hi globaltimer smid fence pack_b32_v2"),
   ("T.", "fence_gpu fence_sys get_rank get_num_ranks put_warp get_warp put_block get_block ld st atom_add wait_eq wait_ne wait_ge wait_le wait_gt wait_lt init_barrier_gpu arrive_barrier_gpu wait_barrier_gpu sync_barrier_gpu barrier_blocks sync_blocks multimem_ld_reduce multimem_st multimem_red multimem_tma_store multimem_signal multimem_signal_add copy tma_copy atomic_add atomic_addx2"),
   ("T.", "set_signal wait_eq"),
-  ("common_ops.", "set_signal wait_eq"),
-  ("tl.extra.cuda.", "num_threads num_warps utils.num_warps")]
+  ("common_ops.", "set_signal wait_eq")]
 
 -- The upstream parser reports a position before its diagnostic. Match its message
 -- independently of the length of the source name, and pin elaboration errors verbatim.
