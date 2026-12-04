@@ -83,6 +83,30 @@
       "expected": {
         "out_ptr": "tests/interp/fixtures/family_a2/rmsnorm_implementation-out-out_ptr.tensor"
       }
+    },
+    {
+      "class": "normal",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/rmsnorm_implementation-normal-in-x_ptr.tensor"
+        },
+        "rms_w_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/rmsnorm_implementation-normal-in-rms_w_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_a2/rmsnorm_implementation-normal-out-out_ptr.tensor"
+      }
     }
   ],
   "output_buffers": [
