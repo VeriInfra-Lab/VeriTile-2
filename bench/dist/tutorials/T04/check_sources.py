@@ -32,9 +32,10 @@ ABI = {
         scalars=[['m', 'integer']], constexpr=['N', 'FP8_GSIZE', 'BM'])),
 }
 # Lean definition -> MODE. The folded launch in SourceCases.lean.in is the rejected source program
-# (decision list bm, option (B)); `<definition>_repaired` in Kernels.lean adds one `__syncthreads()`
-# after the fence. See REPORT.md.
+# (decision list bm, option (B)); `<definition>_repaired` in Kernels.lean adds two `__syncthreads()`:
+# one before the first block put (put-entry option (b)) and one after the fence. See REPORT.md.
 FOLDED = {'all_to_all_dispatch': 0, 'all_to_all_combine': 1}
+PUT = 233  # the first block put; every store of the folded launches precedes it (T04:226-227)
 FENCE = 261  # libshmem_device.fence(), the last CTA event before thread 0's release (T04:262-270)
 # Exact frontend diagnostics of SourceCases.lean.in, one per definition, in file order.
 DIAGNOSTICS = [
@@ -111,7 +112,15 @@ def check_bodies(original, module, fixture, kernels, abi=ABI, folded=FOLDED):
         at = [i for i, s in enumerate(kept) if s.lineno == FENCE]
         if len(at) != 1 or ast.unparse(kept[at[0]]) != 'libshmem_device.fence()' or not isinstance(kept[at[0] + 1], ast.If):
             raise ValueError(f'{definition}: T04:{FENCE} is no longer the fence before the thread-0 branch')
-        repaired = kept[:at[0] + 1] + [ast.parse('__syncthreads()').body[0]] + kept[at[0] + 1:]
+        put = [i for i, s in enumerate(kept) if s.lineno == PUT]
+        if (len(put) != 1 or not ast.unparse(kept[put[0]]).startswith('libshmem_device.putmem_nbi_block(data_dst_ptr')
+                or not isinstance(kept[put[0] - 1], ast.For)
+                or any(isinstance(n, ast.Call) and ast.unparse(n.func) == 'tl.store'
+                       for s in kept[put[0]:] for n in ast.walk(s))):
+            raise ValueError(f'{definition}: T04:{PUT} is no longer the first block put after the copy loop and every store')
+        barrier = ast.parse('__syncthreads()').body[0]
+        repaired = (kept[:put[0]] + [barrier] + kept[put[0]:at[0] + 1] + [copy.deepcopy(barrier)]
+                    + kept[at[0] + 1:])
         require(check(as_source(k6, repaired), kernels, A2A, definition + '_repaired', *abi[A2A]))
     require(check_statement_function(original, kernels, 'ceil_div', 'ceil_div'))
 
@@ -187,7 +196,8 @@ def main():
     kernels = (HERE / 'Kernels.lean').read_text()
     check_bodies(original, module, fixture, kernels)
     check_launches(module)
-    # Rejection controls: a changed operand, a dropped statement and a changed signal dtype each fail.
+    # Rejection controls: a changed operand, a dropped statement, a changed signal dtype, a dropped exit or
+    # entry barrier and an exit barrier in the rejected source each fail.
     rejects('operand', lambda: check_bodies(original, module, fixture.replace(
         'num_rows_cur_block * HIDDEN *', 'num_rows_cur_block * BN *', 1), kernels))
     split_put = '    libshmem_device.putmem_nbi_block(split_dst_ptr, split_src_ptr, (EXPERTS_PER_RANK + 1) * 4, pid)\n'
@@ -198,12 +208,18 @@ def main():
     barrier = '    libshmem_device.fence()\n    __syncthreads()\n'
     rejects('repair dropped', lambda: check_bodies(original, module, fixture, kernels.replace(
         barrier, '    libshmem_device.fence()\n', 1)))
+    entry = '    __syncthreads()\n    libshmem_device.putmem_nbi_block(data_dst_ptr'
+    rejects('entry barrier dropped (dispatch)', lambda: check_bodies(original, module, fixture, kernels.replace(
+        entry, entry[len('    __syncthreads()\n'):], 1)))
+    cut = kernels.rindex(entry)
+    rejects('entry barrier dropped (combine)', lambda: check_bodies(
+        original, module, fixture, kernels[:cut] + kernels[cut + len('    __syncthreads()\n'):]))
     last = fixture.rindex('    libshmem_device.fence()\n')  # the rejected combine launch
     rejects('repair in the source', lambda: check_bodies(
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
     print('T04 passed: 4 complete body/ABI checks, the compiled K7, 2 folded K6 launches as rejected source '
-          'programs and their compiled repaired launches, K5, 5 host launches, 5 rejection controls and '
+          'programs and their compiled repaired launches, K5, 5 host launches, 7 rejection controls and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 

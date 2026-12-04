@@ -206,7 +206,8 @@ The two folded K6 launches below are the verbatim source programs. Thread 0's
 release (T04:262–270) follows the CTA's block put and fence with no CTA
 `__syncthreads()`. "At the pinned implementation this site is correct, but the
 documentation does not guarantee it; the NVIDIA manual's form has one more
-`__syncthreads()`." The repaired launches in `Kernels.lean` add that barrier. -/
+`__syncthreads()`." The repaired launches in `Kernels.lean` add that barrier and
+one before the block put at T04:233 (put-entry option (b), 2026-12-04). -/
 
 /-- `MODE=0`, `ONLINE_QUANT_FP8=False`: the constexpr branches and the conditional expression folded. -/
 def all_to_all_kernel_dispatch (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
