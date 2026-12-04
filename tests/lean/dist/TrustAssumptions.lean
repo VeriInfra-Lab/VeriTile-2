@@ -138,6 +138,17 @@ info: Trust assumptions used by usingA14:
 #guard_msgs in
 #print_trust_assumptions usingA14
 
+example : TrustAssumptions.t05_host_scatter_copy.affectedKernels = ["K10"] := rfl
+
+theorem usingA15 (h : Assumption.t05_host_scatter_copy) : Assumption.t05_host_scatter_copy := h
+
+/--
+info: Trust assumptions used by usingA15:
+  t05_host_scatter_copy (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA15
+
 theorem usingA2 (h : Assumption.notify_atomic_release) :
     Assumption.notify_atomic_release := h
 
