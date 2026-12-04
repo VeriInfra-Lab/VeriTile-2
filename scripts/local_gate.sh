@@ -266,6 +266,8 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.tutorials.T03.Kernels"
+             "python3 bench/dist/tutorials/T03/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
@@ -299,6 +301,7 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T06/check_sources.py"
              "python3 -B bench/dist/tutorials/T06/test_native_rounds.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
+             "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
