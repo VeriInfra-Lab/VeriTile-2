@@ -3703,6 +3703,8 @@ non-returning (`readLane = none`) event emissions. -/
 def Call.ReadFree : Call → Prop
   | .dl _ => True
   | .simtParam _ => True
+  | .selectRole _ => True
+  | .handoff _ => True
   | .extra .barrier => True
   | .extra (.compareExchangeSpin ..) => True
   | _ => False
@@ -3898,6 +3900,20 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
             cases hres
           | tid _ | laneid | shuffle _ _ _ _ | membar | memory _ _ _ _ | wait _ _ _ _ | ldAcquireSpin _ _ _ =>
             cases hcall
+  | selectRole reg =>
+    simp only [lowerSite, hc, Option.map_eq_some_iff] at h
+    obtain ⟨lanes, _, hpair⟩ := h
+    cases hpair
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (fun s => by simp [stmtFoot, opReads])
+  | handoff entry =>
+    simp only [lowerSite, hc, Option.map_eq_some_iff] at h
+    obtain ⟨ev, _, hpair⟩ := h
+    cases hpair
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact singleton_readFree _
   | shmem _ | shmemThreadZero _ | gridBarrier _ =>
     simp only [Call.ReadFree, hc] at hcall
 
