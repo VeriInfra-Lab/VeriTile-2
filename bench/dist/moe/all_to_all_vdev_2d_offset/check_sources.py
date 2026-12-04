@@ -1,12 +1,16 @@
 """Offline D2 source/body/ABI audit; never imports or runs the pinned program."""
+import argparse
 import ast
+import re
+import subprocess
+from textwrap import dedent
 from hashlib import sha256
 from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[3]))
-from scripts.bench.jit_correspondence import check
+from scripts.bench.jit_correspondence import check, call_signature, quotation as lean_quotation
 
 PIN = '9dd3118ad52069791b1ba7915660fc1cc378fa21f787ab70f6ed10affe0a02d8'
 PREFIX = 'single_block_prefix_sum_kernel_scan_scan'
@@ -118,6 +122,13 @@ def verify_launches(functions):
                 and kwargs['major_align'] == align, f'{name}: host specialization differs')
 
 
+
+def verify_specialization(quotation, name):
+    header, _ = lean_quotation(quotation, name, raw_python=True)
+    require('let launch_cooperative_grid : Bool := Bool.true\n' in header and
+            'let profiling : Bool := Bool.false\n' in header,
+            f'{name}: approved cooperative/profiling specialization differs')
+
 def verify(source, quotation, *, pinned=True):
     if pinned:
         require(sha256(source.encode()).hexdigest() == PIN, 'D2 pinned source bytes differ')
@@ -138,8 +149,37 @@ def verify(source, quotation, *, pinned=True):
                 f'{name}: JIT decorator differs')
         result = check(source, quotation, name, name, signature, abi)
         require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', f'{name}: {result}')
+        if name in (V1, V2):
+            verify_specialization(quotation, name)
     verify_launches(functions)
 
+
+
+def verify_repair(source, repaired, quotation):
+    # Owner decision bm: exactly one CTA barrier before the V1 block-get call.
+    # The same V1 kernel body is selected by both pinned host routes.
+    call = ('        libshmem_device.getmem_nbi_block(recv_data + write_offset, '
+            'send_data + read_offset, chunk_size_bytes, peer)\n')
+    require(source.count(call) == 1 and repaired == source.replace(call, '        __syncthreads()\n' + call, 1),
+            'repair differs from the single V1 pre-get barrier')
+    signature, abi, *_ = ABIS[V1]
+    result = check(repaired, quotation, V1, V1 + '_repaired', signature, abi)
+    require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', 'repaired V1 body/ABI differs')
+    verify_specialization(quotation, V1 + '_repaired')
+    verify_launches({fn.name: fn for fn in ast.parse(repaired).body if isinstance(fn, ast.FunctionDef)})
+
+
+def repair_rejection_controls(source, repaired, quotation):
+    start = quotation.index('def ' + V1 + '_repaired\n')
+    candidate = quotation[start:]
+    call = '        __syncthreads()\n        libshmem_device.getmem_nbi_block(recv_data + write_offset, '
+    require(candidate.count(call) == 1, 'candidate barrier is missing')
+    for py, lean in [(source, quotation), (repaired, quotation[:start] + candidate.replace(call, call.split('\n', 1)[1], 1))]:
+        try:
+            verify_repair(source, py, lean)
+        except ValueError:
+            continue
+        raise AssertionError('missing repair barrier was accepted')
 
 def rejection_controls(source, quotation):
     # Mutate the full-body quotation, ABI type, and original host launch separately.
@@ -147,6 +187,10 @@ def rejection_controls(source, quotation):
     for py, lean in [
         (source, quotation.replace('peer = (rank + peer_off) % world_size', 'peer = rank', 1)),
         (source, quotation.replace('("signal_pad_ptr", .i64)', '("signal_pad_ptr", .i32)', 1)),
+        (source, quotation.replace('let launch_cooperative_grid : Bool := Bool.true',
+                                   'let launch_cooperative_grid : Bool := Bool.false', 1)),
+        (source, quotation.replace('let profiling : Bool := Bool.false',
+                                   'let profiling : Bool := Bool.true', 1)),
         (source.replace('stage=current_stage,', 'stage=0,', 1), quotation),
         (source.replace('num_warps=32,\n        COPY_BLOCK_SIZE', 'num_warps=16,\n        COPY_BLOCK_SIZE', 1), quotation),
     ]:
@@ -158,14 +202,70 @@ def rejection_controls(source, quotation):
         raise AssertionError('source/ABI mutation unexpectedly accepted')
 
 
+
+def verify_typed_tails(source, repaired, module):
+    expected = profile([('recv_data', 'bf16'), ('send_data', 'bf16'), ('source_offset', 'i32')],
+                       [('write_offset', 'i64'), ('read_offset', 'i64'), ('chunk_size_bytes', 'i64'),
+                        ('peer', 'integer'), ('task_id', 'integer'), ('local_off', 'i32')], '')
+    require(call_signature(module, 'pullTailBF16Signature') == expected, 'BF16 tail client ABI differs')
+    for python, name, length in [(source, 'originalPullTailBF16', 2),
+                                 (repaired, 'repairedPullTailBF16', 3)]:
+        fn = next(f for f in ast.parse(python).body if isinstance(f, ast.FunctionDef) and f.name == V1)
+        loop = next(n for n in fn.body if isinstance(n, ast.For))
+        header, body = lean_quotation(module, name, raw_python=True)
+        actual = ast.parse(dedent(body)).body
+        require([tree(n) for n in actual] == [tree(n) for n in loop.body[-length:]], f'{name}: tail differs')
+        signature = 'with_triton_call pullTailBF16Signature call_args ['
+        require(signature in header, f'{name}: missing explicit runtime bindings')
+        bindings = header.split(signature, 1)[1].split(']', 1)[0]
+        require([a.strip() for a in bindings.split(',')] ==
+                [f'{n} := {n}' for n, _ in expected['scalars']], f'{name}: runtime bindings differ')
+
+
+def verify_elaboration(fixture):
+    # Only the built ABI/tail module is registered. Independently replay each
+    # complete original/candidate client; accept the exact known first diagnostic,
+    # never an arbitrary parse, type, unknown-import, or build failure.
+    names = [PREFIX, EXCHANGE, V1, V1 + '_repaired', V2]
+    definitions = list(re.finditer(r'^def (\w+)\n', fixture, re.M))
+    require([m.group(1) for m in definitions] == names, 'complete fixture declarations changed')
+    expected = ['expected tritonDType', 'unsupported compound statement in Triton body',
+                'Profiler.create requires group_id=0, num_groups=1 and a pure leader expression',
+                'Profiler.create requires group_id=0, num_groups=1 and a pure leader expression',
+                'unsupported compound statement in Triton body']
+    header = fixture[:definitions[0].start()]
+    end = fixture.index('end VeriTile.Bench.AllToAllVdev2DOffset')
+    for i, (match, diagnostic) in enumerate(zip(definitions, expected)):
+        stop = definitions[i+1].start() if i+1 < len(definitions) else end
+        client = header + fixture[match.start():stop] + '\nend VeriTile.Bench.AllToAllVdev2DOffset\n'
+        result = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=client, text=True,
+                                cwd=HERE.parents[3], capture_output=True, check=False)
+        messages = [line.split('error: ', 1)[1] for line in (result.stdout + result.stderr).splitlines()
+                    if 'error: ' in line]
+        # The first parser diagnostic also reports a relative <input> location.
+        messages = [re.sub(r'^<input>:\d+:\d+: ', '', msg) for msg in messages]
+        require(result.returncode == 1 and messages == [diagnostic],
+                f'{match.group(1)}: expected only {diagnostic!r}; got {result.returncode}, {messages!r}')
+        print(f'{match.group(1)}: expected frontend refusal ({diagnostic})')
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--elaboration', action='store_true', help='also replay exact known full-body refusals')
+    args = parser.parse_args()
     source = (HERE / 'all_to_all_vdev_2d_offset.py').read_bytes().decode('utf-8')
-    # The fixture is intentionally not a compiled module while #840 remains open.
-    quotation = (HERE / 'SourceCases.lean.in').read_text()
+    repaired = (HERE / 'all_to_all_vdev_2d_offset_fixed.py').read_bytes().decode('utf-8')
+    module = (HERE / 'Kernels.lean').read_text()
+    fixture = (HERE / 'SourceCases.lean.in').read_text()
+    quotation = module + '\n' + fixture
     verify(source, quotation)
+    verify_repair(source, repaired, quotation)
     rejection_controls(source, quotation)
-    print('D2: pinned bytes, 4/4 complete pasted bodies and type profiles, exact launch ABIs, 4 rejection controls.')
-    print('Static correspondence only: typed elaboration/registration remains blocked by #840.')
+    repair_rejection_controls(source, repaired, quotation)
+    verify_typed_tails(source, repaired, module)
+    if args.elaboration:
+        verify_elaboration(fixture)
+    print('D2: pinned bytes, 4/4 complete original bodies and 1 repaired V1 body, type profiles, exact launch ABIs (both V1 routes), 8 rejection controls.')
+    print('D2 typed ABI and BF16 source-tail correspondence passed; full-body frontend refusals are checked with --elaboration.')
 
 
 if __name__ == '__main__':

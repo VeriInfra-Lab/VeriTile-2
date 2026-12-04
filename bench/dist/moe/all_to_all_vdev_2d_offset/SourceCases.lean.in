@@ -1,20 +1,20 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py:44-458
 -- Licence: MIT
--- Changes: transcribed to Lean; complete pasted source bodies and declarative ABI fixture, not elaborated
--- This non-module fixture is checked statically while #840 is open. No Lean proof or
--- execution correspondence is claimed. The payload dtype remains a caller-supplied SourceDType.
-import VeriTile.Dist.Frontend.TritonDist.Segments
+-- Changes: transcribed to Lean; complete pasted source bodies and declarative ABI fixture; one candidate adds a CTA barrier before line 291
+-- Complete original source and the owner-directed V1 barrier candidate. This
+-- fixture preserves unsupported forms as source evidence, not execution claims.
+import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
+import VeriTile.Dist.Frontend.TritonExt.Profiler
+import VeriTile.Dist.Frontend.TritonExt.Constexpr
+import VeriTile.Dist.Frontend.TritonExt.Range
+import VeriTile.Dist.Frontend.TritonExt.PointerOperands
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
-
-def prefixSignature : CallSignature where
-  pointers := [("split_ptr", .i32),
-    ("partial_sum_ptr", .i32),
-    ("res_ptr", .i32)]
-  scalars := [("M", .integer), ("N", .integer)]
-  constexpr := ["num_warps", "exclusive", "MAJOR_ALIGN"]
+open VeriTile.Dist.Frontend.TritonExt.Profiler VeriTile.Dist.Frontend.TritonExt.Constexpr
+open VeriTile.Dist.Frontend.TritonExt.Range VeriTile.Dist.Frontend.TritonExt.PointerOperands
+set_option linter.unusedVariables false
 
 def single_block_prefix_sum_kernel_scan_scan
     (split_ptr partial_sum_ptr res_ptr : RegionName)
@@ -112,14 +112,6 @@ def single_block_prefix_sum_kernel_scan_scan
                 st(res_ptr + tile_start_flat + lane_id, prefix_target)
 }
 
-def exchangeSignature : CallSignature where
-  pointers := [("in_splits_offsets", .i32),
-    ("out_splits_offsets", .i32),
-    ("partial_sum_ptr", .i32),
-    ("symm_signal_ptr", .i64)]
-  scalars := []
-  constexpr := ["num_expert_per_rank", "rank_in_row", "has_input_off", "extra_barrier", "num_warps"]
-
 def exchange_split_offset_2d_intra_node
     (in_splits_offsets out_splits_offsets partial_sum_ptr symm_signal_ptr : RegionName)
     (num_expert_per_rank num_warps : Nat)
@@ -170,23 +162,13 @@ def exchange_split_offset_2d_intra_node
     barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)
 }
 
-def v1Signature (payloadType : SourceDType) : CallSignature where
-  pointers := [("profiler_buf", .u64),
-    ("in_splits_offsets", .i32),
-    ("out_splits_offsets", .i32),
-    ("local_split_offset", .i32),
-    ("partial_sum_ptr", .i32),
-    ("signal_pad_ptr", .i64),
-    ("recv_data", payloadType),
-    ("send_data", payloadType)]
-  scalars := []
-  constexpr := ["token_stride", "num_expert_per_rank", "rank_in_row", "has_input_off", "MAJOR_ALIGN", "launch_cooperative_grid", "num_warps", "profiling"]
-
 def all_to_all_v_2d_kernel
     (payloadType : SourceDType)
     (profiler_buf in_splits_offsets out_splits_offsets local_split_offset partial_sum_ptr signal_pad_ptr recv_data send_data : RegionName)
     (token_stride num_expert_per_rank MAJOR_ALIGN num_warps : Nat)
-    (rank_in_row has_input_off launch_cooperative_grid profiling : Bool) : Body :=
+    (rank_in_row has_input_off : Bool) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  let profiling : Bool := Bool.false
   with_triton_signature (v1Signature payloadType) in triton {
     profiler = Profiler.create(
         profiler_buffer=profiler_buf,
@@ -250,38 +232,110 @@ def all_to_all_v_2d_kernel
     token_stride_bytes_i64 = tl.cast(token_stride * elem_size, tl.int64)
     token_stride_i64 = tl.cast(token_stride, tl.int64)
 
-    rr_shift = rank if rank_in_row else rank * num_expert_per_rank  # round-robin
+    rr_shift = (rank if rank_in_row else rank * num_expert_per_rank)  # round-robin
     for idx in range(pid, nsplits, num_pid):
         task_id = (idx + rr_shift) % nsplits
         chunk_size_bytes = tl.cast(tl.load(out_splits + task_id), tl.int64) * token_stride_bytes_i64
         read_offset = tl.cast(tl.load(source_offset + task_id), tl.int64) * token_stride_i64
         local_off = tl.load(local_split_offset + task_id)
         write_offset = tl.cast(local_off, tl.int64) * token_stride_i64
-        peer = task_id % M if rank_in_row else task_id // M  # important: splits/offs are transposed, using `M` instead of `N` to compute peer
+        peer = (task_id % M if rank_in_row else task_id // M)  # important: splits/offs are transposed, using `M` instead of `N` to compute peer
         libshmem_device.getmem_nbi_block(recv_data + write_offset, send_data + read_offset, chunk_size_bytes, peer)
         tl.store(source_offset + task_id, local_off)  # write back
     profiler = profiler.record(is_start=False, task_type=3)
 }
 
-def v2Signature (payloadType : SourceDType) : CallSignature where
-  pointers := [("profiler_buf", .u64),
-    ("input", payloadType),
-    ("output", payloadType),
-    ("input_splits", .i32),
-    ("output_splits", .i32),
-    ("send_recv_num_tokens", .i32),
-    ("symm_splits_workspace", .i32),
-    ("symm_data_workspace", payloadType),
-    ("partial_sum_ptr", .i32),
-    ("signal_pad_ptr", .i64)]
-  scalars := [("stage", .integer)]
-  constexpr := ["total_stages", "rank_in_row", "token_len", "num_expert_per_rank", "profiling", "copy_to_symm_buffer", "launch_cooperative_grid", "num_warps", "COPY_BLOCK_SIZE"]
+def all_to_all_v_2d_kernel_repaired
+    (payloadType : SourceDType)
+    (profiler_buf in_splits_offsets out_splits_offsets local_split_offset partial_sum_ptr signal_pad_ptr recv_data send_data : RegionName)
+    (token_stride num_expert_per_rank MAJOR_ALIGN num_warps : Nat)
+    (rank_in_row has_input_off : Bool) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  let profiling : Bool := Bool.false
+  with_triton_signature (v1Signature payloadType) in triton {
+    profiler = Profiler.create(
+        profiler_buffer=profiler_buf,
+        group_id=0,
+        num_groups=1,
+        is_leader=(tid(0) == 0),
+        ENABLE_PROFILING=profiling,
+    )
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    if rank_in_row:
+        M, N = world_size, num_expert_per_rank
+    else:
+        M, N = num_expert_per_rank, world_size
+    out_splits = out_splits_offsets
+    source_offset = out_splits_offsets + nsplits
+    barrier_ptr = signal_pad_ptr
+    grid_barrier = signal_pad_ptr + world_size
+    pid = tl.program_id(0)
+    num_pid = tl.num_programs(0)
+
+    if pid == 0:
+        barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, barrier_ptr)
+
+        profiler = profiler.record(is_start=True, task_type=0)
+        exchange_split_offset_2d_intra_node(
+            in_splits_offsets,
+            out_splits_offsets,
+            partial_sum_ptr,
+            barrier_ptr,
+            num_expert_per_rank,
+            rank_in_row=rank_in_row,
+            has_input_off=has_input_off,
+            extra_barrier=False,
+            num_warps=num_warps,
+        )  # this kernel has a barrier after exchange
+        profiler = profiler.record(is_start=False, task_type=0)
+
+        profiler = profiler.record(is_start=True, task_type=1)
+        single_block_prefix_sum_kernel_scan_scan(
+            out_splits,
+            partial_sum_ptr,
+            local_split_offset,  # as the output
+            N,
+            M,  # important: now `M` is the minor size after transpose
+            num_warps=num_warps,
+            MAJOR_ALIGN=MAJOR_ALIGN,
+        )
+        profiler = profiler.record(is_start=False, task_type=1)
+
+    profiler = profiler.record(is_start=True, task_type=2)
+    if num_pid != 1:
+        barrier_on_this_grid(grid_barrier, launch_cooperative_grid)
+    else:
+        __syncthreads()  # make sure `local_split_offset` is ready
+    profiler = profiler.record(is_start=False, task_type=2)
+
+    profiler = profiler.record(is_start=True, task_type=3)
+    elem_size = tl.constexpr(send_data.dtype.element_ty.primitive_bitwidth) // 8
+    token_stride_bytes_i64 = tl.cast(token_stride * elem_size, tl.int64)
+    token_stride_i64 = tl.cast(token_stride, tl.int64)
+
+    rr_shift = (rank if rank_in_row else rank * num_expert_per_rank)  # round-robin
+    for idx in range(pid, nsplits, num_pid):
+        task_id = (idx + rr_shift) % nsplits
+        chunk_size_bytes = tl.cast(tl.load(out_splits + task_id), tl.int64) * token_stride_bytes_i64
+        read_offset = tl.cast(tl.load(source_offset + task_id), tl.int64) * token_stride_i64
+        local_off = tl.load(local_split_offset + task_id)
+        write_offset = tl.cast(local_off, tl.int64) * token_stride_i64
+        peer = (task_id % M if rank_in_row else task_id // M)  # important: splits/offs are transposed, using `M` instead of `N` to compute peer
+        __syncthreads()
+        libshmem_device.getmem_nbi_block(recv_data + write_offset, send_data + read_offset, chunk_size_bytes, peer)
+        tl.store(source_offset + task_id, local_off)  # write back
+    profiler = profiler.record(is_start=False, task_type=3)
+}
 
 def all_to_all_v_2d_kernel_v2
     (payloadType : SourceDType)
     (profiler_buf input output input_splits output_splits send_recv_num_tokens symm_splits_workspace symm_data_workspace partial_sum_ptr signal_pad_ptr : RegionName)
     (total_stages token_len num_expert_per_rank num_warps COPY_BLOCK_SIZE : Nat)
-    (rank_in_row profiling copy_to_symm_buffer launch_cooperative_grid : Bool) : Body :=
+    (rank_in_row copy_to_symm_buffer : Bool) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  let profiling : Bool := Bool.false
   with_triton_signature (v2Signature payloadType) in triton {
     profiler = Profiler.create(
         profiler_buffer=profiler_buf,
