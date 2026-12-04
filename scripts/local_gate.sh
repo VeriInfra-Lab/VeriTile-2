@@ -152,6 +152,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistLanguageExtra"
              "lake build tests.lean.dist.AtomicUpdateBoundary"
              "lake build tests.lean.dist.TritonDistFrontend"
+             "lake build tests.lean.dist.K11CursorLaunch"
              "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistSignedIntegers"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
