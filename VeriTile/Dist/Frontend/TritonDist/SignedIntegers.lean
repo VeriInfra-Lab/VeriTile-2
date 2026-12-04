@@ -187,7 +187,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     let alts ← s.getArgs.mapM (lower facts)
     return (s.setArgs (alts.map Prod.fst), alts[0]!.2)
   if let `(tritonStmt| tl.region $i:ident = $_:tritonDType $[, $is:ident = $_:tritonDType]*) := s then
-    return (s, { facts with pointers := (#[i] ++ is).toList.map (·.getId.eraseMacroScopes) ++ facts.pointers })
+    return (s, { facts with pointers := ((#[i] ++ is).toList.map (·.getId.eraseMacroScopes) ++ facts.pointers).eraseDups })
   if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
     let name := dst.getId.eraseMacroScopes
     let pointer := pointerRooted facts rhs
@@ -196,7 +196,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       | _ => Bool.false)
     let uncertain := !index && !pointer && hasIndexOperand facts rhs
     let next : Facts := { facts with
-      pointers := (if pointer then [name] else []) ++ facts.pointers.erase name
+      pointers := (if pointer then [name] else []) ++ facts.pointers.filter (· != name)
       indices := (if index then [name] else []) ++ facts.indices.erase name
       uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
       written := name :: facts.written

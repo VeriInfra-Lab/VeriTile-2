@@ -50,6 +50,46 @@ private def grouped (idx out : RegionName) (N : Nat) : ComputeKernel :=
   }
 theorem minus_is_grouped (idx out : RegionName) (N : Nat) : minus idx out N = grouped idx out N := rfl
 
+private def natSig : CallSignature where
+  pointers := [("out", .i32)]
+  constexpr := ["N", "B"]
+
+-- A natural offset subtraction would truncate at 0 after regrouping
+-- (`out + o - B` with `o = tl.arange(0, N)` addresses below `out + o`): refused.
+/-- error: TritonExt: `p + a - b` regroups as `p + (a - b)` only on signed operands; this subtraction is natural and would truncate at 0 -/
+#guard_msgs in
+example (out : RegionName) (N B : Nat) : ComputeKernel :=
+  with_triton_signature natSig in triton {
+    o = tl.arange(0, N)
+    tl.store(out + o - B, o)
+  }
+
+-- A rebound pointer name is not regrouped (here `out = out + 10`), so the form stays refused.
+/-- error: cannot determine tl.store destination dtype from the call signature -/
+#guard_msgs in
+example (idx out : RegionName) (start : Int) (N : Nat) : ComputeKernel :=
+  with_triton_signature gatherSig in triton {
+    i = tl.load(idx + tl.arange(0, N))
+    out = out + 10
+    tl.store(out + i - start, i)
+  }
+
+-- Only a sum rooted at a signature pointer is regrouped: `start + i - start` keeps `(start + i) - start`.
+private def unrooted (idx out : RegionName) (N : Nat) : ComputeKernel :=
+  with_triton_signature gatherSig in triton {
+    i = tl.load(idx + tl.arange(0, N))
+    y = start + i - start
+    tl.store(out + tl.arange(0, N), y)
+  }
+private def unrootedLeft (idx out : RegionName) (N : Nat) : ComputeKernel :=
+  with_triton_signature gatherSig in triton {
+    i = tl.load(idx + tl.arange(0, N))
+    y = (start + i) - start
+    tl.store(out + tl.arange(0, N), y)
+  }
+theorem unrooted_keeps_grouping (idx out : RegionName) (N : Nat) :
+    (unrooted idx out N).surfaceBody = (unrootedLeft idx out N).surfaceBody := rfl
+
 -- A pointer minus a scalar with no offset sum before it is outside this form and stays refused.
 /-- error: cannot determine tl.store destination dtype from the call signature -/
 #guard_msgs in

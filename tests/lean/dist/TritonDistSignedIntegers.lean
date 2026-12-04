@@ -498,4 +498,29 @@ example (src dst : RegionName) (MAX_M STEP : Nat) : Body := with_triton_signatur
     r = dl.rank()
   }
 
+-- A signature pointer name rebound to an index product is no longer a pointer root.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src dst : RegionName) (MAX_M STEP : Nat) : Body := with_triton_signature pointerSig in triton {
+    pid = tl.program_id(0)
+    src = pid * MAX_M
+    q = src + 1
+    for i in range(4):
+        q += STEP
+    r = dl.rank()
+  }
+
+-- A repeated region declaration does not keep a pointer root alive after one rebinding.
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src : RegionName) (MAX_M STEP : Nat) : Body := triton {
+  tl.region src = tl.int32
+  tl.region src = tl.int32
+  pid = tl.program_id(0)
+  src = pid * MAX_M
+  q = src + 1
+  for i in range(4) { q += STEP }
+  r = dl.rank()
+}
+
 end VeriTile.Tests.TritonDistSignedIntegers

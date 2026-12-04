@@ -16,10 +16,13 @@ pointer role (#993). Import this module to enable both rewrites of
    `addptr` on element offsets, so the address is `gather_index` plus
    `scatter_idx - row_start` elements. The rewrite regroups the offsets as
    `gather_index + (scatter_idx - row_start)`, the form the expander already
-   types (signed offset, element type of the pointer parameter). Only a sum
-   rooted at a pointer parameter of the call signature is regrouped. The model's
-   offsets are mathematical integers, so the regrouping is exact; on hardware it
-   agrees whenever `scatter_idx - row_start` fits the offset's int32 dtype.
+   types (signed offset, element type of the pointer parameter). The regrouping
+   is exact only on signed operands: a natural `a - c` (for example on
+   `tl.arange`) truncates at 0, where Triton addresses below `p + a`. So it applies
+   only when the sum is rooted at a pointer parameter of the call signature that
+   the body never rebinds, and the body is refused if a regrouped subtraction
+   elaborates as a natural `Op.sub`. On hardware the regrouping agrees whenever
+   `scatter_idx - row_start` fits the offset's int32 dtype.
 
 Sources (accessed 2026-12-04):
 - Triton v3.5.1 `semantic.add`/`sub` (pointer plus or minus integer is `addptr`, negated for `sub`):
@@ -68,8 +71,10 @@ private partial def rooted (pointers : List Name) : Operand → Bool
   | `(tritonExpr| $x:tritonExpr + $_:tritonExpr) => rooted pointers x
   | _ => Bool.false
 
-private partial def rewrite (pointers constants : List Name) (raw : Syntax) : MacroM Syntax := do
-  let raw := raw.setArgs (← raw.getArgs.mapM (rewrite pointers constants))
+/-- With `drop`, `p + a - c` becomes `p + a`: the control body whose natural
+subtractions are those of the regrouped body minus the regrouped ones. -/
+private partial def rewrite (pointers constants : List Name) (drop : Bool) (raw : Syntax) : MacroM Syntax := do
+  let raw := raw.setArgs (← raw.getArgs.mapM (rewrite pointers constants drop))
   match (⟨raw⟩ : Operand) with
   | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) =>
     if (leading? a).isSome || (leading? b).isSome then
@@ -78,9 +83,37 @@ private partial def rewrite (pointers constants : List Name) (raw : Syntax) : Ma
       return (← `(tritonExpr| $a:tritonExpr * $b:tritonExpr)).raw
     return raw
   | `(tritonExpr| $p:tritonExpr + $a:tritonExpr - $c:tritonExpr) =>
-    if rooted pointers p then return (← `(tritonExpr| $p:tritonExpr + ($a:tritonExpr - $c:tritonExpr))).raw
+    if rooted pointers p then
+      if drop then return (← `(tritonExpr| $p:tritonExpr + $a:tritonExpr)).raw
+      return (← `(tritonExpr| $p:tritonExpr + ($a:tritonExpr - $c:tritonExpr))).raw
     return raw
   | _ => return raw
+
+/-- Names assigned anywhere in the body, including augmented assignments and loop counters. -/
+private partial def assigned (raw : Syntax) : List Name := Id.run do
+  let args := raw.getArgs.toList
+  let ops := ["=", ":=", "+=", "-=", "*=", "/=", "%=", "//="]
+  let here := match args.findIdx? (fun a => a.isAtom && ops.contains a.getAtomVal.trimAscii.toString) with
+    | some i => (args.take i).filter (·.isIdent) |>.map (·.getId.eraseMacroScopes)
+    | none => []
+  let counter := match args with
+    | first :: id :: _ => if first.isAtom && ["for", "tl.for"].contains first.getAtomVal.trimAscii.toString &&
+        id.isIdent then [id.getId.eraseMacroScopes] else []
+    | _ => []
+  return here ++ counter ++ args.flatMap assigned
+
+/-- Natural subtractions `Op.sub` at `TileDType.nat` in an elaborated term. -/
+private partial def natSubs (e : Expr) : Nat :=
+  match e with
+  | .app .. =>
+    let args := e.getAppArgs
+    let here := if e.getAppFn.isConstOf ``VeriTile.Triton.Op.sub &&
+      args.any (·.isConstOf ``VeriTile.Triton.TileDType.nat) then 1 else 0
+    args.foldl (fun n x => n + natSubs x) (here + natSubs e.getAppFn)
+  | .lam _ t b _ | .forallE _ t b _ => natSubs t + natSubs b
+  | .letE _ t v b _ => natSubs t + natSubs v + natSubs b
+  | .mdata _ b | .proj _ _ b => natSubs b
+  | _ => 0
 
 private partial def listValues (value : Expr) : TermElabM (List Expr) := do
   let value ← whnf value
@@ -113,11 +146,25 @@ def elaborate : TermElab := fun stx expected => do
   let bodyConstants := body.toList.filterMap fun st => match st with
     | `(tritonStmt| $id:ident : tl.constexpr = $_:tritonExpr) => some id.getId.eraseMacroScopes
     | _ => none
-  let lowered ← liftMacroM (body.mapM fun st => rewrite pointers (declared ++ bodyConstants) st.raw)
-  let source := String.intercalate "\n" (lowered.toList.map PythonFullConstructors.render)
+  -- A rebound name no longer denotes the parameter's address.
+  let rebound := body.toList.flatMap (assigned ·.raw)
+  let pointers := pointers.filter (!rebound.contains ·)
+  let render (drop : Bool) : TermElabM String := do
+    let lowered ← liftMacroM (body.mapM fun st => rewrite pointers (declared ++ bodyConstants) drop st.raw)
+    return String.intercalate "\n" (lowered.toList.map PythonFullConstructors.render)
+  let source ← render Bool.false
   if source == String.intercalate "\n" (body.toList.map (PythonFullConstructors.render ·.raw)) then
     throwUnsupportedSyntax
-  let replacement := Syntax.atom raw.getHeadInfo ("{\n" ++ source ++ "\n}")
-  elabTerm (stx.setArgs (stx.getArgs.set! (stx.getArgs.size - 1) replacement)) expected
+  let withSource (text : String) :=
+    stx.setArgs (stx.getArgs.set! (stx.getArgs.size - 1) (Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")))
+  let result ← elabTerm (withSource source) expected
+  let control ← render Bool.true
+  -- Regrouped subtractions must be signed: compare with the body that drops them.
+  unless control == source do
+    let dropped ← elabTerm (withSource control) expected
+    synthesizeSyntheticMVarsNoPostponing
+    if natSubs (← instantiateMVars result) != natSubs (← instantiateMVars dropped) then
+      throwErrorAt stx "TritonExt: `p + a - b` regroups as `p + (a - b)` only on signed operands; this subtraction is natural and would truncate at 0"
+  return result
 
 end VeriTile.Dist.Frontend.TritonExt.PointerOperands
