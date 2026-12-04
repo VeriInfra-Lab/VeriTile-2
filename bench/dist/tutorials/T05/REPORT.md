@@ -14,7 +14,7 @@ The default script runs on one node and requires native peer atomics. **Inferenc
 | T05:64–117, 120–168 | K10 reads scatter tiles through a descriptor, adds them in rotated order and writes the local output descriptor. Its default launch uses the full tile grid with 256×64 tiles and four warps. The optional SMS-limited grid uses 256×128 tiles and eight warps, with program IDs striding the remaining tiles. K10 issues no cross-CTA barrier. The existing whole-launch pilot covers the default grid. | Independent output tiles under the stated allocation and grid conditions. |
 | T05:269–287 | After the custom collective, all PEs reach another stream barrier, then each device synchronizes before the comparison at absolute and relative tolerance 0.06. Another device synchronization precedes freeing and finalizing the symmetric allocations and destroying the process group. The comparison observes sample output. | Comparison and teardown are ordered on the participating devices. |
 
-Under the stated single-node, same-stream and native-atomic preconditions, the inspection found no missing synchronization edge. The imported allocation bug is independently reproducible and repaired in the adjacent variant. The numerical proof obligation below remains open.
+Under the stated single-node, same-stream and native-atomic preconditions, the inspection found no missing synchronization edge. The imported allocation bug is independently reproducible and repaired in the adjacent variant. The BF16 result below starts after the scatter words have been placed.
 
 ## Complete source and public clients
 
@@ -26,9 +26,17 @@ Under the stated single-node, same-stream and native-atomic preconditions, the i
 
 ## BF16 obligation for #158
 
-The signed route-B pilot uses real-valued payloads. T05 uses BF16 inputs and the pinned K10 adds tiles in rank-rotated order. With inputs (256, 1, −256) the real sum is 1; rounding each addition to BF16 gives 1, 1 and 0 for the three initial ranks. The client checks all three results with the project's BF16 word operations. The checked single-format runner currently declines this reflected descriptor kernel. Before accepting a BF16 result in #158, prove that the actual K10 fold, with its intermediate and final rounding, meets the specified BF16 reference or error bound for the stated input domain. An exact-real theorem would need hypotheses ensuring exactness of those operations. This remains an open obligation. [Pilot decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/664) · [Follow-up proof](https://github.com/VeriInfra-Lab/VeriTile-2/issues/158)
+The signed pilot uses real-valued payloads. The reflected K10 source adds BF16 words in rank-rotated order. With inputs (256, 1, −256) the exact real sum is 1 and the three source rotations produce 1, 1 and 0. For finite inputs with every source prefix exactly representable, the decoded source-order fold equals the pilot’s ideal output on every complete pilot schedule. [Source words](Proofs/SourceWords.lean) · [Pilot result](Correct.lean)
+
+For the default 256×64 launch, the quotation supplies the parent descriptors, the CTA ID and grid stride, both checked axes, and the seed and subsequent sender ranks. Each default-grid CTA executes one tile. Replaying the source’s control statements for each sender and evaluating its load operand gives exactly the pilot CTA’s physical reads when 256 divides the shard height. The output store footprint equals the pilot’s writes for all valid default-grid tiles. At 256×72, CTA 1 updates eight columns per row, preserves the other 64 columns, and zero-fills its 56 masked register lanes. At 257 rows and 64 columns the same load operand reaches the next sender’s word 16,448, outside the pilot CTA's reads. The tutorial-local launch records those additional reads and orders them after their host writers. The capped-grid 256×128 launch uses different parameters. [Descriptor footprints](Proofs/AlignedFootprint.lean) · [Source clients](../../../../tests/lean/dist/Tutorial05Aligned.lean) · [Open obligation](https://github.com/VeriInfra-Lab/VeriTile-2/issues/158)
+
+At every valid output coordinate, the complete quoted default-grid CTA reads the initial scatter words in its rotated sender order and writes their left-associated BF16 fold to each valid physical output word. Every address outside its active stores retains its initial value. Under finite decoding and exact intermediate sums the output word decodes to S7. In the 256×72 two-rank client, rank one reads the two senders at physical offsets 574 and 19006. Changing the second sender from 1/8 to 1/4 changes output word 574 from 5/8 to 3/4. The scatter placement is a kernel-entry precondition. [Source output proof](Proofs/WordOutput.lean) · [Importing client](../../../../tests/lean/dist/Tutorial05Aligned.lean)
 
 Hardware BF16 behavior and the tutorial’s GPU comparison remain unverified.
+
+The [schedule and source result](Correct.lean) connects a constructed BF16 scatter snapshot to the registered model at each reachable tile-ready prefix, and to the physical S7 output of every completed schedule. It assumes finite words and exact intermediate sums in the rotated sender order. The 257×64 two-rank tail client runs PID 1 of 2, varies both senders independently, and checks all 64 live outputs, the adjacent sentinels, and the cross-shard value in a padded lane. Equality of the full source and pilot read sets still requires aligned shard heights. The pilot history omits the extra source reads at partial rows. For a concrete 256×64 tile on each of two ranks, [the importing client](../../../../tests/lean/dist/Tutorial05PhysicalCompletion.lean) observes both GE128 waits in the same completing schedule and checks all 32,768 source and scheduler output positions. The ordinary invocation still uses the registered spin, peer-atomic and stream-order assumptions.
+
+The [public T05 judgment](Correct.lean) also covers the tutorial-local launch with the complete descriptor read footprint. Every scheduler choice can be replayed in either direction between that launch and the original pilot. Their memory and control state agree. Every reachable prefix of the local launch is race-free, and at least one schedule completes. For finite BF16 inputs with exactly representable intermediate sums, the physical output of the actual quoted CTA agrees with S7 and with that cell on every completed schedule. The 257×64 client records the extra read after the 128-lane wait, reads 3 from the last row and retains the exterior sentinel 19. The scheduler uses a real-valued segment action. Native host execution and the capped 256×128 launch remain outside this result.
 
 ## Reproduction
 
@@ -36,6 +44,6 @@ Run the following from the repository root with the pinned Lean toolchain.
 
 ```sh
 python3 bench/dist/tutorials/T05/check_sources.py
-lake build bench.dist.tutorials.T05.Client
+lake build bench.dist.tutorials.T05.Client tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalJudgment
 python3 scripts/check_docs.py
 ```

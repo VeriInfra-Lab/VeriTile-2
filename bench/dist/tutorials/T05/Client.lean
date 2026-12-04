@@ -18,11 +18,11 @@ private noncomputable def events (args : LaunchArgs) (pc : Cursor) (s : BlockSta
     guard g.readLane.isNone
     return (g.head.event, g.tail.map (·.event)) :: (← events args rest ready.evaluated.state fuel)
 
-private def laneArgs (r t : Nat) : LaunchArgs where
+private def laneArgs (r t : Nat) (flags : RegionName := "flags") : LaunchArgs where
   agent := .thread ⟨r,[0]⟩ 0 t
   numRanks := 2
   symmetric := fun _ => Bool.true
-  signalRegion := fun a => if a.region = "flags" then some .int32 else none
+  signalRegion := fun a => if a.region = flags then some .int32 else none
   waitReading := .eq
   order := fun _ _ => Equiv.refl _
   wholeCta := Bool.false

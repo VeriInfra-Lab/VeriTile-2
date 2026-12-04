@@ -57,6 +57,34 @@ def check_compiled_sources(lean, k10, k11):
         raise ValueError('K11 specialization differs from the pinned SIMT, CAS or CTA barrier')
 
 
+def check_k11_roster(helper):
+    """Connect the NVIDIA helper's AOT launch geometry to the checked Lean roster."""
+    k11 = function(helper, K11)
+    aot, = [d for d in k11.decorator_list if isinstance(d, ast.Call) and
+            isinstance(d.func, ast.Name) and d.func.id == 'aot_compile_spaces']
+    spec = ast.literal_eval(aot.args[0])[K11 + '_i32']
+    if spec['grid'] != ['1', '1', '1']:
+        raise ValueError('K11 AOT grid differs from the single CTA launched by the host')
+    algo, = spec['triton_algo_infos']
+    warps = algo['num_warps']
+    if type(warps) is not int or warps <= 0:
+        raise ValueError('K11 AOT num_warps must be a positive integer')
+    # NVIDIA CUDA C++ Programming Guide 12.8, §4.2 (Hardware Multithreading):
+    # https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/index.html#hardware-multithreading
+    threads = warps * 32
+    client = f"""import bench.dist.tutorials.T05.Proofs.RankedBarrier
+open VeriTile.Bench.T05 VeriTile.Bench.T05.RankedBarrier
+example (n r t : Nat) : (sourceArgs n r t).threadCount = {threads} := rfl
+example (n : Nat) (r : Fin n) :
+  (barrierAt "flag" r r n).checkedThreadArgs
+    {{ sourceArgs n r 0 with agent := .cta ⟨r,[0]⟩, wholeCta := Bool.true }} {threads} =
+    .ok ((List.range {threads}).map (sourceArgs n r)) := checkedRoster n r
+"""
+    subprocess.run(['lake', 'env', 'lean', '--stdin'], input=client, text=True,
+                   cwd=HERE.parents[3], check=True)
+    return threads
+
+
 def run_host(source, dtype):
     f = function(source, 'reduce_scatter_intra_node')
     calls, stream = [], object()
@@ -109,7 +137,9 @@ def main():
     else:
         raise ValueError('original host unexpectedly returned without a script-level dtype')
     run_host(fixed, object())
-    print('T05 passed: three complete body/ABI checks, both compiled specializations, and original/fixed host controls.')
+    threads = check_k11_roster(helper)
+    print(f'T05 passed: three complete body/ABI checks, both compiled specializations, '
+          f'original/fixed host controls, and the K11 AOT/source roster ({threads} threads).')
 
 
 if __name__ == '__main__':

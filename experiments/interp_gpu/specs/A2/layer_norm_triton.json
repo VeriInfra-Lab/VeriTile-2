@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "layer_norm_triton",
+    "lean": "VeriTile.Bench.Repairs.LayerNormTriton.forwardKernel",
+    "source": "bench/tritonbench_g/layer_norm_triton/layer_norm_triton.py::_layer_norm_fwd_fused"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "Mean",
+      "buffer": "Mean"
+    },
+    {
+      "parameter": "Rstd",
+      "buffer": "Rstd"
+    },
+    {
+      "parameter": "stride",
+      "value": 5
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_triton-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_triton-in-W.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_triton-in-B.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/layer_norm_triton-out-Y.tensor",
+        "Mean": "tests/interp/fixtures/family_a2/layer_norm_triton-out-Mean.tensor",
+        "Rstd": "tests/interp/fixtures/family_a2/layer_norm_triton-out-Rstd.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    },
+    {
+      "name": "Mean",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "Rstd",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

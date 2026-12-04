@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output, fp_assumptions
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -27,19 +29,15 @@ class FPCountTests(unittest.TestCase):
         return result.stdout
 
     def test_count_boundaries_and_independence_from_correct(self):
-        self.check((ROOT / 'tests/lean/FPCountConversion.lean').read_text())
+        clean_output('tests.lean.FPCountConversion')
 
     def test_original_public_transforms_and_used_atoms_at_default_print_settings(self):
         expected = {'add_zero', 'cancel', 'add_assoc', 'mul_distrib', 'mul_assoc',
                     'mul_rcp_cancel', 'div_mul_rcp'}
-        # Each recurrence proof gets the existing per-check time budget.
         for module, theorem in (('Welford', 'welford_equiv'),
                                 ('FusedLayerNorm', 'layernorm_equiv')):
             with self.subTest(theorem=theorem):
-                output = self.check(f'''
-import bench.examples.{module}.FPEquiv
-#print_fp_assumptions VeriTile.Bench.Examples.{module}FPEquiv.{theorem}
-''')
+                output = fp_assumptions(f'bench.examples.{module}.FPEquiv', theorem)
                 empirical, separator, strict = output.partition('Strict model certificates used by ')
                 self.assertEqual(empirical.splitlines()[0], f'FP assumptions used by {theorem}:')
                 lines = empirical.splitlines()[1:]
@@ -48,8 +46,9 @@ import bench.examples.{module}.FPEquiv
                 self.assertTrue(separator)
                 for atom in ('addCommute', 'mulCommute', 'mulOne', 'divOne'):
                     self.assertIn(f'ScalarArithmetic.Atom.{atom}', strict)
+                # The module opens FP.CountConversion, so its report names the count atoms unqualified.
                 for atom in ('zero', 'successor'):
-                    self.assertIn(f'CountConversion.Atom.{atom}', strict)
+                    self.assertIn(f'strict_sound Atom.{atom}', strict)
 
     def test_upper_bound_and_layernorm_empty_case_are_public(self):
         self.check('''

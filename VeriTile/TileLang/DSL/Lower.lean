@@ -124,7 +124,12 @@ private def extentOf : Value → Value → Except String Nat
 
 private def buffersOf (params : List Parameter) (prelude : List Statement) : Except String (List (Name × Nat)) := do
   let mut declared := []
+  -- A `T.empty` output is an extra prim_func parameter after the declared ones (#959).
+  let mut outputs := []
   for stmt in prelude do
+    if let .assign (.variable id) (.call `T.empty [.pos shape, .pos dtype]) := stmt then
+      outputs := (id, ← extentOf shape dtype) :: outputs
+      continue
     let .annotate id shape dtype := stmt | throw "prelude requires static specialization (#84/#90)"
     if (declared.lookup id).isSome then throw "duplicate tensor declaration"
     declared := (id, ← extentOf shape dtype) :: declared
@@ -140,7 +145,9 @@ private def buffersOf (params : List Parameter) (prelude : List Statement) : Exc
     if (buffers.lookup id).isSome then throw "duplicate parameter"
     buffers := (id, extent) :: buffers
   unless declared.isEmpty do throw "extra tensor declaration in prelude"
-  return buffers.reverse
+  let all := buffers.reverse ++ outputs.reverse
+  unless (all.map (·.1)).Nodup do throw "duplicate parameter"
+  return all
 
 private def entry (name : Name) (f : Procedure) (buffers : List (Name × Nat)) (result : Name)
     (launch : Statement) : Except String Lowered := do
@@ -148,7 +155,7 @@ private def entry (name : Name) (f : Procedure) (buffers : List (Name × Nat)) (
   let [.pos (.integer count), .keyword `threads (.integer 1)] := grid
     | throw "core lowering requires a literal one-dimensional grid and threads=1"
   unless 0 < count && count < 2^31 do throw "grid extent must be a positive int32"
-  unless (buffers.lookup result).isSome do throw "returned value must be a tensor parameter"
+  unless (buffers.lookup result).isSome do throw "returned value must be a T.empty output"
   unless (buffers.lookup axis).isNone do throw "grid binder shadows a tensor parameter"
   let (code, _) ← suite ⟨count, axis, buffers, result⟩ [] body
   let regions := buffers.map fun (name, _) => (⟨name.getString!⟩ : RegionName)

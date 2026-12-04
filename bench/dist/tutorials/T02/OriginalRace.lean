@@ -122,3 +122,15 @@ theorem original_not_drf (w : CellWrites) (mem : DistState) : ¬ DRF (launch 2 1
 
 #axiomsClean original_not_drf
 end VeriTile.Bench.T02.RouteB.Dispatch
+
+namespace VeriTile.Bench.T02.RouteB.Example
+open VeriTile.Dist
+
+/-- The same four inputs at the host's repaired dispatch bound. -/
+theorem instD :
+    ImplementsAll (Dispatch.launch 2 2 (2 - 1) writer) initial (fun f => Result values f.mem) ∧
+    Completes (Dispatch.launch 2 2 (2 - 1) writer) initial :=
+  Dispatch.repaired_implementsAll_completes writer initial values initialized
+
+#axiomsClean instD
+end VeriTile.Bench.T02.RouteB.Example
