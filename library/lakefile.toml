@@ -649,6 +649,7 @@ globs = [
   "tests.lean.dist.Tutorial06ScatterCut",
   "tests.lean.dist.Tutorial06SourceStages",
   "tests.lean.dist.Tutorial06FourStream",
+  "tests.lean.dist.Tutorial06StreamSafety",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
