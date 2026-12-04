@@ -19,7 +19,7 @@ def WordOutput {n rows cols : Nat} (word : Fin n → Fin (n*rows) × Fin cols �
 run, each output equals the decoded source-order BF16 fold when its inputs
 decode and every prefix sum is representable. At least one run completes.
 Each rank needs an active lane. `OrdinaryInvocation` selects the scheduler
-under three named assumptions. Refining each full descriptor execution to
+under four named assumptions. Refining each full descriptor execution to
 the scheduler's single tile step remains open. -/
 theorem ordered_launch {n lanes rows cols : Nat} {program : Launch Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
@@ -266,8 +266,8 @@ theorem physical_model {n lanes rows cols : Nat} {w : CellWrites} {s : DistState
 /-- Every completed run of the T05-local source-footprint launch returns both
 the real S7 result and its finite BF16 interpretation in source order. Safety
 covers unfinished prefixes; completion provides a race-free schedule. The
-payload action is ideal-real. The pilot’s `OrdinaryInvocation` parameter carries only the three named
-assumptions for stream order, stopping waits and peer atomics. The conclusion
+payload action is ideal-real. The pilot’s `OrdinaryInvocation` parameter carries only the four named
+assumptions for stream order, stopping waits, peer atomics and the host scatter copy. The conclusion
 uses the physical launch. Partial sums must be exactly representable. -/
 theorem physical_ordered_launch {n lanes rows cols : Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
@@ -300,8 +300,8 @@ candidate's prefix at tile entry already contains the decoded host copy for
 every sender. The snapshot is built from those original words; the external
 ambient function only supplies other locations. The candidate segment action
 uses the pilot's ideal arithmetic, and its read log includes the padded loads.
-The pilot-typed invocation supplies only the three named host-stream and K11
-synchronization assumptions for the word-level result. -/
+The pilot-typed invocation supplies only the four named host-stream, host-copy
+and K11 synchronization assumptions for the word-level result. -/
 theorem valid_output_on_physical_completion {n lanes rows cols : Nat} {initialState : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word)
     (value : Fin n → Fin (n*rows) × Fin cols → Rat)
@@ -359,12 +359,12 @@ theorem source_model {n lanes rows cols : Nat} {w : CellWrites} {s : DistState}
 
 /-- At each valid destination the quoted real-algebra K10 segment yields the
 decoded BF16 fold in source order, provided every input is finite and every
-prefix sum is exactly representable. The three named invocation assumptions
-cover the host stream order and K11 synchronization. -/
+prefix sum is exactly representable. The four named invocation assumptions
+cover the host stream order, the host scatter copy and K11 synchronization. -/
 theorem source_ordered_launch {n lanes rows cols : Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
     (spin : Assumption.spin_wait_one_blocking_event) (peer : Assumption.p2p_native_atomic_supported)
-    (stream : Assumption.t05_current_stream_order)
+    (stream : Assumption.t05_current_stream_order) (copy : Assumption.t05_host_scatter_copy)
     (initial : Initial (fun src coord => (value src coord : ℝ)) s) (fits : n ≤ lanes)
     (finite : ∀ src coord, (word src coord).toRat? = some (value src coord))
     (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
@@ -373,9 +373,17 @@ theorem source_ordered_launch {n lanes rows cols : Nat} {s : DistState} {w : Cel
     ImplementsAll l s (fun f => Output (fun src c => (value src c : ℝ)) f.mem ∧ WordOutput word f.mem) ∧
       Completes l s := by
   rw [SourceSegment.sourceLaunch_eq]
-  exact physical_ordered_launch word value (.pinned spin peer stream) initial fits finite exactSums
+  exact physical_ordered_launch word value (.pinned spin peer stream copy) initial fits finite exactSums
 
 #axiomsClean source_ordered_launch
+/--
+info: Trust assumptions used by source_ordered_launch:
+  p2p_native_atomic_supported (semantic source)
+  spin_wait_one_blocking_event (semantic source)
+  t05_current_stream_order (semantic source)
+  t05_host_scatter_copy (semantic source)
+-/
+#guard_msgs in
 #print_trust_assumptions source_ordered_launch
 
 end VeriTile.Bench.T05.BF16

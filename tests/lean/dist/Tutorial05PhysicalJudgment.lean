@@ -142,7 +142,8 @@ zero scatter, and every completed run returns the actual quoted CTA's result
 at global output address 16384. The registered invocation premises are shared
 with the general theorem. -/
 theorem tail_readback (spin : Assumption.spin_wait_one_blocking_event)
-    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order) :
+    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order)
+    (copy : Assumption.t05_host_scatter_copy) :
     (word (0 : Fin 2) (finProdFinEquiv (owner,tail.1),tail.2)).toRat? = some 1 ∧
     (word (1 : Fin 2) (finProdFinEquiv (owner,tail.1),tail.2)).toRat? = some 2 ∧
     (∃ cs last, Run candidate (candidate.initial Aligned.EdgeOrder.initial) cs last ∧ Complete last) ∧
@@ -153,7 +154,7 @@ theorem tail_readback (spin : Assumption.spin_wait_one_blocking_event)
       ∀ cs last, Run candidate (candidate.initial Aligned.EdgeOrder.initial) cs last → Complete last →
         last.mem.cell target = finiteCell 3 ∧
           (sourceOutputValue f tail).map (fun q : Rat => finiteCell (q : ℝ)) = some (last.mem.cell target) := by
-  have inv : OrdinaryInvocation 2 128 257 64 putCellWrites _ := .pinned spin peer stream
+  have inv : OrdinaryInvocation 2 128 257 64 putCellWrites _ := .pinned spin peer stream copy
   obtain ⟨completes,_,f,ran,structural,num,agrees⟩ :=
     valid_output_on_physical_completion word value inv initial (by decide) finite exactSums owner tail ambient
   rw [tail_sum] at num
@@ -171,18 +172,43 @@ theorem tail_readback (spin : Assumption.spin_wait_one_blocking_event)
 /-- The original pilot also completes from these concrete host inputs and
 agrees with the quoted BF16 CTA at the first word of the partial row. -/
 theorem pilot_tail_readback (spin : Assumption.spin_wait_one_blocking_event)
-    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order) :
+    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order)
+    (copy : Assumption.t05_host_scatter_copy) :
     let l := Aligned.EdgeOrder.pilot
     Completes l Aligned.EdgeOrder.initial ∧
       ∃ f, interp (FPValue.partialAlgebra .bf16) (quotedK10 2 257 64 0) source = some f ∧
         (sourceOutputValue f tail).map (fun x : Rat => (x : ℝ)) = some 3 ∧
         ∀ cs last, Run l (l.initial Aligned.EdgeOrder.initial) cs last → Complete last →
           (sourceOutputValue f tail).map (fun x : Rat => finiteCell (x : ℝ)) = some (last.mem.cell target) := by
-  have inv : OrdinaryInvocation 2 128 257 64 putCellWrites _ := .pinned spin peer stream
+  have inv : OrdinaryInvocation 2 128 257 64 putCellWrites _ := .pinned spin peer stream copy
   obtain ⟨completes,_,f,ran,_,numeric,agrees⟩ :=
     valid_output_on_completion word value inv initial (by decide) finite exactSums owner tail ambient
   exact ⟨completes,f,ran,tail_sum ▸ numeric,agrees⟩
 
 #axiomsClean pilot_tail_readback
 #print_trust_assumptions pilot_tail_readback
+
+/-- Witness of `source_ordered_launch`: the concrete 2×257×64 BF16 words above
+discharge all of its premises, so the quoted-source launch has a completed run
+from this initial state, and every output cell of that run holds the BF16
+sender fold of these words. -/
+theorem tail_source_ordered (spin : Assumption.spin_wait_one_blocking_event)
+    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order)
+    (copy : Assumption.t05_host_scatter_copy) :
+    let l := SourceSegment.sourceLaunch 2 128 257 64 putCellWrites
+    ∃ cs f, Run l (l.initial Aligned.EdgeOrder.initial) cs f ∧ Complete f ∧ WordOutput word f.mem := by
+  obtain ⟨⟨_,all⟩,cs,f,run,done,_⟩ := source_ordered_launch (lanes := 128) (w := putCellWrites)
+    word value spin peer stream copy initial (by decide) finite exactSums
+  exact ⟨cs,f,run,done,(all cs f run done).2⟩
+
+#axiomsClean tail_source_ordered
+/--
+info: Trust assumptions used by tail_source_ordered:
+  p2p_native_atomic_supported (semantic source)
+  spin_wait_one_blocking_event (semantic source)
+  t05_current_stream_order (semantic source)
+  t05_host_scatter_copy (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions tail_source_ordered
 end VeriTile.Bench.T05.BF16.PhysicalClient
