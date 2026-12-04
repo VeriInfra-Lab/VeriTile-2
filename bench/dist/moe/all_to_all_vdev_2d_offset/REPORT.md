@@ -92,9 +92,25 @@ The [registered module](Kernels.lean) contains the four source-derived `CallSign
 | Complete source client | Replayed first diagnostic on the merged frontend | Additional investigation (not an acceptance claim) |
 | --- | --- | --- |
 | D2:44–142, `single_block_prefix_sum_kernel_scan_scan` | `expected tritonDType` (59, `tl.cast(0, split_ptr.dtype.element_ty)`) | Using the pinned i32 dtype and brace/parenthesis spelling in a scratch probe then yields `TritonDist: unsupported region control or lane-dependent CTA statement`. The lane/warp prefix operation calls the imported `warp_prefix_sum_kernel` (71,82,111,121); its source-call binding is not present in the frontend. Do not replace the shuffle by a mathematical sum or assert its values. |
-| D2:146–199, `exchange_split_offset_2d_intra_node` | `unsupported compound statement in Triton body` (179, raw pasted `with dl.simt_exec_region`) | A scratch brace-syntax probe reaches `runtime assignment shadows an integer constexpr` for the named prefix call. Even folding the actual supplied-offset route (`rank_in_row=False`, `has_input_off=True`, `extra_barrier=False`) gives `TritonDist: region input depends on CTA memory or an event`. The region infrastructure is merged; these are distinct source-composition issues. |
+| D2:146–199, `exchange_split_offset_2d_intra_node` | `unsupported compound statement in Triton body` (inference: 179, the sole raw pasted `with dl.simt_exec_region` in this body; the diagnostic covers the block) | A scratch brace-syntax probe reaches `runtime assignment shadows an integer constexpr` for the named prefix call. Even folding the actual supplied-offset route (`rank_in_row=False`, `has_input_off=True`, `extra_barrier=False`) gives `TritonDist: region input depends on CTA memory or an event`. The region infrastructure is merged; these are distinct source-composition issues. |
 | D2:203–293, original V1 and the V1 barrier candidate | `Profiler.create requires group_id=0, num_groups=1 and a pure leader expression` (221–227) | Reproduced with only the original disabled profiler constructor, distributed `tid(0)` syntax, and `rank = dl.rank()`. The standalone non-distributed profiler adapter is not enough for the full distributed source. The candidate has the same unsupported forms as the original. |
-| D2:297–458, V2 | `unsupported compound statement in Triton body` (388, raw pasted `with dl.simt_exec_region`) | Explicit braces expose the same disabled-profiler composition problem; the prefix-scan source helper calls also require a supported distributed binding. |
+| D2:297–458, V2 | `unsupported compound statement in Triton body` (inference: 388, the sole raw pasted `with dl.simt_exec_region` in this body; the diagnostic covers the block) | Explicit braces expose the same disabled-profiler composition problem; the prefix-scan source helper calls also require a supported distributed binding. |
+
+
+### Correspondence to frontend follow-up #1097
+
+The coordinator registered [#1097](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097) as the remaining frontend dependency. First-error probes are not evidence that later forms work. The table keeps the rejection clients aligned with the ticket so each probe can be removed or replaced only when its form has been accepted.
+
+| #1097 item | Full-body rejection probe in `check_sources.py --elaboration` | Status |
+| --- | --- | --- |
+| 1 — element-type cast | prefix (`expected tritonDType`) | Direct, D2:59; relative input 7:27. |
+| 2 — lane-dependent CTA control after the cast | none independent in the gate | Scratch brace/i32 probe described above; masked by item 1 in the full original. |
+| 3a — pasted SIMT suites | exchange and V2 (`unsupported compound statement in Triton body`) | First error of both complete clients. |
+| 3b — prefix-call keyword binding after brace adaptation | none independent in the gate | Scratch probe described above; masked by item 3a in the original. |
+| 4 — disabled profiler with distributed `tid(0)` | V1 original and candidate (`Profiler.create requires group_id=0, num_groups=1 and a pure leader expression`) | Direct; independently minimized in scratch. |
+| 5 — imported warp prefix and D2 source-helper bindings | none independent in the gate | No such registered binding; earlier errors mask these calls. The full bodies retain all calls. |
+
+The supplied-offset exchange's separate `region input depends on CTA memory or an event` scratch diagnostic is reported to the coordinator for classification (additional frontend form versus an A14 semantic restriction); it is not silently counted as a signed #1097 item.
 
 The independent complete-body probes run through Lean on stdin, one declaration at a time, and assert exactly the diagnostics above. Compilation success, a new error, or additional errors all fail the rejection check; an improvement in the frontend therefore requires revisiting the transcription rather than leaving a stale blocked claim. No raw-source syntax, control semantics, or frontend exceptions have been changed in this ticket. As required by the [assignment](https://github.com/VeriInfra-Lab/VeriTile-2/issues/183#issuecomment-7355176250), the remaining forms are reported to the coordinator for frontend dispatch.
 
