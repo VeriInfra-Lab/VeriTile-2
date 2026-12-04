@@ -15,11 +15,26 @@ def AgentProgram.NextLocal {P : Type} (p : AgentProgram P) : Prop :=
   ∀ pc σ τ, DistState.AgreesOn ((p.segment pc).reads σ) σ τ →
     DistState.SameLocal (p.segment pc).agent σ τ → p.next pc σ = p.next pc τ
 
+/-- A configuration is faulty in two ways.
+
+1. An agent has a cursor but no step: a ready segment that cannot run, or a
+   waiting group that is not a `BlockedGroup` of its own members.
+2. A pending transfer's completion makes an access that its owner may not make
+   (decision list cc, option (b1), owner's decision of 2026-12-04). The check is
+   `step.deliver`'s `access` premise, so it covers every access of
+   `Event.complete`: the destination, the source of an NBI put and the
+   completion signal word. Initiation checks only `Event.accesses (.initiate t)`,
+   which lists no destination and nothing at all for an NBI put. Without this
+   case an illegal transfer stays pending forever (no completion signal) or
+   blocks its own delivery and ends in a silent deadlock, and is never a
+   `Fault`, although the same access made directly by the agent is one.
+   Regressions: `tests/lean/dist/FaultPendingAccess.lean`. -/
 def Fault (l : Launch P) (s : Config P) : Prop :=
-  ∃ a cursor, s.pc a = some cursor ∧ (¬ ∃ next, step l s (.agent a) next) ∧
+  (∃ a cursor, s.pc a = some cursor ∧ (¬ ∃ next, step l s (.agent a) next) ∧
     match cursor with
     | .ready _ => True
-    | .waiting h t _ => ¬ ((∀ x ∈ h :: t, x.actor.within a) ∧ BlockedGroup l a s.toMachine (h :: t))
+    | .waiting h t _ => ¬ ((∀ x ∈ h :: t, x.actor.within a) ∧ BlockedGroup l a s.toMachine (h :: t))) ∨
+  ∃ o ∈ s.pending, ¬ (Event.complete o.transfer).AccessibleBy l.symm o.owner
 
 /-- `Completes` is existential (#236, condition 4): it provides a completing,
 race-free schedule and does not exclude deadlock on other schedules. -/
@@ -65,6 +80,87 @@ def Safe (l : Launch P) (s : DistState) : Prop :=
 alone leaves the universal postcondition vacuous; Completes is separate. -/
 def ImplementsAll (l : Launch P) (s : DistState) (spec : Config P → Prop) : Prop :=
   Safe l s ∧ ∀ sched final, Run l (l.initial s) sched final → Complete final → spec final
+
+/-! ## Pending transfers come from emitted initiations
+
+Tools for the pending-transfer case of `Fault` (decision list cc). -/
+
+/-- Some program of `l` emits, in some group, an initiation of `o`'s transfer by `o`'s owner. -/
+def Launch.EmitsInitiation (l : Launch P) (o : Outstanding) : Prop :=
+  ∃ a pc σ h t k, (l.program a).next pc σ = .emitGroup h t k ∧
+    ∃ x ∈ h :: t, x.actor = o.owner ∧ x.event = .initiate o.transfer
+
+private theorem FireGroup.pending_from {l : Launch P} {a : Agent} {m final : Machine} {xs vs}
+    (g : FireGroup l a m xs final vs) :
+    ∀ o ∈ final.pending, o ∈ m.pending ∨ ∃ x ∈ xs, x.actor = o.owner ∧ x.event = .initiate o.transfer := by
+  induction g with
+  | nil => exact fun o ho => .inl ho
+  | cons _ _ _ fire _ ih =>
+    intro o ho
+    rcases ih o ho with h | ⟨y, hy, e⟩
+    · cases fire with
+      | initiate b t _ =>
+        rcases List.mem_cons.mp h with rfl | h
+        · exact .inr ⟨_, List.mem_cons_self .., rfl, rfl⟩
+        · exact .inl h
+      | _ => exact .inl h
+    · exact .inr ⟨y, List.mem_cons_of_mem _ hy, e⟩
+
+private def PendingInv (l : Launch P) (s : Config P) : Prop :=
+  (∀ o ∈ s.pending, l.EmitsInitiation o) ∧
+  ∀ a h t k, s.pc a = some (.waiting h t k) → ∃ pc σ, (l.program a).next pc σ = .emitGroup h t k
+
+private theorem PendingInv.step {l : Launch P} {s u : Config P} {c} (i : PendingInv l s)
+    (mv : step l s c u) : PendingInv l u := by
+  cases mv with
+  | @segment a pc seg mem atPC =>
+    refine ⟨i.1, fun b h t k hp => ?_⟩
+    by_cases hb : b = a
+    · subst hb
+      simp only [Function.update_self] at hp
+      cases e : (l.program b).next pc s.mem <;> simp [e, Next.cursor] at hp
+      obtain ⟨rfl, rfl, rfl⟩ := hp
+      exact ⟨pc, s.mem, e⟩
+    · simp only [Function.update_of_ne hb] at hp; exact i.2 b h t k hp
+  | @fire a h t k final values atPC owned events =>
+    refine ⟨fun o ho => ?_, fun b h' t' k' hp => ?_⟩
+    · rcases events.pending_from o ho with h0 | ⟨x, hx, e⟩
+      · exact i.1 o h0
+      · obtain ⟨pc, σ, nx⟩ := i.2 a h t k atPC
+        exact ⟨a, pc, σ, h, t, k, nx, x, hx, e⟩
+    · by_cases hb : b = a
+      · subst hb; simp at hp
+      · simp only [Function.update_of_ne hb] at hp; exact i.2 b h' t' k' hp
+  | @deliver pre post o b old outstanding =>
+    refine ⟨fun o' ho' => i.1 o' ?_, i.2⟩
+    rw [outstanding]; simp at ho' ⊢; tauto
+
+/-- Every transfer pending on a reachable configuration was initiated, under its
+owner, by an emission that some program of the launch issues. -/
+theorem Run.pending_within {l : Launch P} {σ : DistState} {sched : Schedule} {f : Config P}
+    (run : Run l (l.initial σ) sched f) : ∀ o ∈ f.pending, l.EmitsInitiation o := by
+  have go : ∀ {s t : Config P} {cs}, Run l s cs t → PendingInv l s → PendingInv l t := by
+    intro s t cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun inv => ih (inv.step first)
+  exact (go run ⟨by simp [Launch.initial], fun a h t k hp => by
+    cases e : l.start a <;> simp [Launch.initial, e] at hp⟩).1
+
+/-- A static obligation that rules out the pending-transfer case of `Fault`: the
+initiator of every emitted transfer may make every access of its completion. -/
+def Launch.TransfersAccessible (l : Launch P) : Prop :=
+  ∀ a pc σ h t k, (l.program a).next pc σ = .emitGroup h t k →
+    ∀ x ∈ h :: t, ∀ tr, x.event = .initiate tr → (Event.complete tr).AccessibleBy l.symm x.actor
+
+/-- Under `TransfersAccessible`, no reachable configuration has the pending-transfer case of `Fault`. -/
+theorem Run.no_inaccessible_pending {l : Launch P} (ok : l.TransfersAccessible) {σ sched f}
+    (run : Run l (l.initial σ) sched f) :
+    ¬ ∃ o ∈ f.pending, ¬ (Event.complete o.transfer).AccessibleBy l.symm o.owner := by
+  rintro ⟨o, ho, bad⟩
+  apply bad
+  obtain ⟨a, pc, τ, h, t, k, nx, x, hx, own, ev⟩ := run.pending_within o ho
+  exact own ▸ ok a pc τ h t k nx x hx _ ev
 
 open VeriTile.Triton (MemCell)
 open VeriTile.Triton.Concurrent (EventProgramIO Backend State Program TapeSafe)
