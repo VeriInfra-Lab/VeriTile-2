@@ -138,6 +138,7 @@ theorem aligned_two_senders :
 entry point with each of its registered source assumptions explicit. -/
 theorem registered_last_word (spin : Assumption.spin_wait_one_blocking_event)
     (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order)
+    (copy : Assumption.t05_host_scatter_copy)
     (ambient : RegionName → Nat → FP.Structural.Cell (Option Word)) :
     let u : Coordinate 256 64 := (255,63)
     let src := placedWordState integralWord (1 : Fin 2) (tileIndex u) (tiles 256 64) ambient
@@ -149,7 +150,7 @@ theorem registered_last_word (spin : Assumption.spin_wait_one_blocking_event)
           some (last.mem.cell (outputSlot (1 : Fin 2) u.1 u.2)) := by
   let u : Coordinate 256 64 := (255,63)
   have invocation : OrdinaryInvocation 2 128 256 64 putCellWrites _ :=
-    .pinned spin peer stream
+    .pinned spin peer stream copy
   obtain ⟨_,_,f,ran,_,numeric,agree⟩ := source_output_on_completion
     integralWord integralValue invocation integral_init (by decide) integral_finite integral_exact
     (by decide) (1 : Fin 2) u ambient
