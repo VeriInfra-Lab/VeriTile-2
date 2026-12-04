@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lake_build_log import clean_output, fp_assumptions
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -72,7 +74,7 @@ run_cmd do
 ''')
 
     def test_scalar_gaps_casts_domains_outputs_and_projected_premises(self):
-        output = self.check_lean((ROOT / 'tests/lean/FPStableLogSumExp.lean').read_text())
+        output = clean_output('tests.lean.FPStableLogSumExp')
         expected = ''.join(
             f'FP assumptions used by {name}:\n'
             '  unresolved FP proof: h (atomic assumptions unavailable)\n'
@@ -109,24 +111,18 @@ example : (requirements "x" 1 FP.Equational.seededSchedules).Holds
 ''')
 
     def test_piecewise_branching_precision_and_exact_counterexamples(self):
-        self.check_lean((ROOT / 'tests/lean/FPLogExp.lean').read_text())
+        clean_output('tests.lean.FPLogExp')
 
     def test_logsumexp_candidate_branches_casts_and_source_binding(self):
-        self.check_lean((ROOT / 'tests/lean/FPLogSumExpCandidate.lean').read_text())
+        clean_output('tests.lean.FPLogSumExpCandidate')
 
     def test_log_exp_prints_only_its_elimination_rule(self):
-        output = self.check_lean('''
-import bench.examples.LogExp.FPEquiv
-#print_fp_assumptions VeriTile.Bench.Examples.LogExp.FPEquiv.log_exp_equiv
-''')
+        output = fp_assumptions('bench.examples.LogExp.FPEquiv', 'log_exp_equiv')
         self.assertEqual(output, 'FP assumptions used by log_exp_equiv:\n'
                                  '  log_exp_cancel(libdevice.log, libdevice.exp)\n')
 
     def test_completed_logsumexp_lists_only_used_atoms(self):
-        output = self.check_lean("""
-import bench.examples.StableLogSumExp.FPEquiv
-#print_fp_assumptions VeriTile.Bench.Examples.StableLogSumExpFPEquiv.logsumexp_equiv
-""")
+        output = fp_assumptions('bench.examples.StableLogSumExp.FPEquiv', 'logsumexp_equiv')
         self.assertEqual(output.splitlines()[0], 'FP assumptions used by logsumexp_equiv:')
         empirical, separator, strict = output.partition('Strict model certificates used by ')
         self.assertEqual(set(line.strip() for line in empirical.splitlines()[1:]), {

@@ -27,7 +27,8 @@ theorem real_subtraction (a b : ℝ) :
     (realArithmetic a b).toAlgKernel.body =
       [.assign .real [] "x" (.sub .real .nil (.const a) (.const b))] := rfl
 
-def kernel (index data : Region .int) : ComputeKernel := checked_base_triton triton {
+/-- Raw entry: the checked entry refuses the signed and pointer-register addresses below (#953). -/
+def kernel (index data : Region .int) : ComputeKernel := triton {
   tl.region index = tl.int32, data = tl.int32
   i = (tl.load(index)).to(tl.int32)
   positive = tl.load(data + $(13) - $(2))

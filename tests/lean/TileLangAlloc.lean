@@ -14,6 +14,7 @@ namespace TileLangAllocTests
 private def worked : Program := tilelang {
   @tilelang.jit def worked(A, n): {
     A: T.Tensor([n], T.float32);
+    O = T.empty([1], T.float32);
     with T.Kernel(T.ceildiv(n, 64)) as bx: {
       S = T.alloc_shared([64], T.float32);
       F = T.alloc_fragment([64], dtype=T.float32);
@@ -26,7 +27,7 @@ private def worked : Program := tilelang {
       v[0] = L[0] + u[0];
       T.copy(S, A[bx * 64])
     };
-    return A
+    return O
   }
 }
 example : worked.accepted = true := by decide +kernel
@@ -140,8 +141,10 @@ theorem root9_allocations (bM bN bK : Nat) : ((root9At bM bN bK).bind Program.al
 
 private def one : Value := .integer 1
 private def launch (ss : List Statement) : Statement := .kernel [.pos one] [`b] ss
+-- The returned output that the pinned frontend requires (#959).
+private def empty : Statement := .assign (.variable `Z) (.call `T.empty [.pos (.list [one]), .pos (.ident `T.int32)])
 private def direct (body : List Statement) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [launch body, .ret one]⟩⟩
+  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [empty, launch body, .ret (.ident `Z)]⟩⟩
 private def alloc (c : Name) (args : List Argument) : Statement := .assign (.variable `x) (.call c args)
 private def use : Statement := .invoke `T.clear [.pos (.ident `x)]
 
@@ -176,7 +179,7 @@ example : (⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [], 
 example : (⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [], [.assign (.variable `y) one]⟩]
     ⟨`inner, [], [launch [.invoke `work []]]⟩ `inner⟩ : Program).accepted = true := by decide +kernel
 example : (⟨.tileLang, [], some [], .direct ⟨`outer, [],
-    [alloc `T.alloc_var [.pos one], launch [use], .ret one]⟩⟩ : Program).accepted = false := by decide +kernel
+    [empty, alloc `T.alloc_var [.pos one], launch [use], .ret (.ident `Z)]⟩⟩ : Program).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos (.call `T.sqrt [.pos one])]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos (.call `T.exp2 [.pos one])]]).accepted = true := by decide +kernel
 example : (direct [.assign (.variable `if) (.call `T.alloc_var [.pos one])]).accepted = false := by decide +kernel
@@ -207,7 +210,7 @@ example : allocs ⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩
     [⟨`work, [], [alloc `T.alloc_shared [.pos one, .pos one]]⟩] ⟨`inner, [], [launch [use]]⟩ `inner⟩ = false := by
   decide +kernel
 example : allocs ⟨.tileLang, [], some [], .direct ⟨`outer, [],
-    [alloc `T.alloc_shared [.pos one, .pos one], launch [use], .ret one]⟩⟩ = false := by decide +kernel
+    [empty, alloc `T.alloc_shared [.pos one, .pos one], launch [use], .ret (.ident `Z)]⟩⟩ = false := by decide +kernel
 -- A rebinding of an allocated name, by assignment, by a loop binder, or a second allocation.
 example : allocs (direct [alloc `T.alloc_var [.pos one], .assign (.variable `x) one]) = false := by decide +kernel
 example : allocs (direct [alloc `T.alloc_var [.pos one], .assign (.index `x [.atIndex (.integer 0)]) one]) = true := by
@@ -238,7 +241,7 @@ example : allocs (direct [alloc `T.alloc_var [.pos one], .annotate `x (.list [on
   decide +kernel
 -- An allocated name that is a parameter or a prelude name of the kernel.
 private def hosted (params : List Parameter) (pre : List Statement) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`outer, params, pre ++ [launch [alloc `T.alloc_var [.pos one], use], .ret one]⟩⟩
+  ⟨.tileLang, [], some [], .direct ⟨`outer, params, empty :: pre ++ [launch [alloc `T.alloc_var [.pos one], use], .ret (.ident `Z)]⟩⟩
 example : allocs (hosted [.required `y] [.assign (.variable `z) one]) = true := by decide +kernel
 example : allocs (hosted [.required `x] []) = false := by decide +kernel
 example : allocs (hosted [] [.assign (.variable `x) one]) = false := by decide +kernel
@@ -247,12 +250,13 @@ example : allocs (hosted [] [.assign (.variable `x) one]) = false := by decide +
 private def preludeString : Program := tilelang {
   @tilelang.jit def k(A): {
     A: T.Tensor([4], T.float32);
+    O = T.empty([1], T.float32);
     s = "local.var";
     with T.Kernel(1) as b: {
       v = T.alloc_var(T.int32, s);
       T.clear(A)
     };
-    return A
+    return O
   }
 }
 example : preludeString.accepted = true := by decide +kernel
@@ -268,7 +272,7 @@ example : allocs (scopedShared .tileLang "shared") = false := by decide +kernel
 /-! ## Thread extents -/
 
 private def threads (x : Value) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [.kernel [.pos one, .keyword `threads x] [`b] [use], .ret one]⟩⟩
+  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [empty, .kernel [.pos one, .keyword `threads x] [`b] [use], .ret (.ident `Z)]⟩⟩
 example : (threads (.tuple [i 64, i 2])).kernelContext = .ok ⟨[one], [`b], [i 64, i 2, i 1]⟩ := by rfl
 example : (threads (.list [i 32])).kernelContext = .ok ⟨[one], [`b], [i 32, i 1, i 1]⟩ := by rfl
 example : (threads (i 0)).kernelContext.isOk = false := by decide +kernel

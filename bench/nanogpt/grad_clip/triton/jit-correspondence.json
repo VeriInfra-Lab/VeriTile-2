@@ -1,0 +1,105 @@
+[
+  {
+    "python": "bench/nanogpt/grad_clip/triton/grad_clip.py",
+    "lean": "bench/nanogpt/grad_clip/triton/Kernels.lean",
+    "python_function": "reduce_tile_kernel",
+    "lean_definition": "reduce_tile_kernel",
+    "signature_definition": "reduceSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "X",
+          "fp32"
+        ],
+        [
+          "Partial",
+          "fp32"
+        ]
+      ],
+      "scalars": [],
+      "constexpr": [
+        "N",
+        "BLOCK",
+        "BASE",
+        "SQUARE"
+      ],
+      "readPorts": [
+        "X"
+      ],
+      "writePorts": [
+        "Partial"
+      ]
+    }
+  },
+  {
+    "python": "bench/nanogpt/grad_clip/triton/grad_clip.py",
+    "lean": "bench/nanogpt/grad_clip/triton/Kernels.lean",
+    "python_function": "coefficient_kernel",
+    "lean_definition": "coefficient_kernel",
+    "signature_definition": "coefficientSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "Total",
+          "fp32"
+        ],
+        [
+          "Norm",
+          "fp32"
+        ],
+        [
+          "Coeff",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "max_norm",
+          "fp32"
+        ]
+      ],
+      "constexpr": [],
+      "readPorts": [
+        "Total"
+      ],
+      "writePorts": [
+        "Norm",
+        "Coeff"
+      ]
+    },
+    "expected_call_bindings": {
+      "max_norm": "max_norm"
+    }
+  },
+  {
+    "python": "bench/nanogpt/grad_clip/triton/grad_clip.py",
+    "lean": "bench/nanogpt/grad_clip/triton/Kernels.lean",
+    "python_function": "scale_kernel",
+    "lean_definition": "scale_kernel",
+    "signature_definition": "scaleSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "Grad",
+          "fp32"
+        ],
+        [
+          "Coeff",
+          "fp32"
+        ]
+      ],
+      "scalars": [],
+      "constexpr": [
+        "N",
+        "BLOCK"
+      ],
+      "readPorts": [
+        "Grad",
+        "Coeff"
+      ],
+      "writePorts": [
+        "Grad"
+      ]
+    }
+  }
+]

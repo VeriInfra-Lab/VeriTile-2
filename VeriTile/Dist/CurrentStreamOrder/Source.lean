@@ -90,10 +90,12 @@ theorem sourceCompletion {l : Launch P} {final : Config P} {j : Nat}
     (g.source.valid.2.2.2.2 a ha).trans g.requiresOrder.1.2.1.symm
   apply (Relation.TransGen.single first).trans
   apply CountingEdge.hb
-  exact ⟨a, b.release, u.second.issuer, .word b.word, 1, .atomic .gpu .release,
+  exact ⟨a, b.release, u.second.issuer, .word b.word, 1, .atomic .gpu .release, .ge,
     b.participants.length, .atomic .gpu .acquire, g.beforeWait _ member,
     by simp [atRelease, Occurrence.event?], rfl,
-    by simp [atWait, Bookkeeping.plan, Bookkeeping.acquire, Occurrence.event?], onlyAdds,
+    by simp [atWait, Bookkeeping.plan, Bookkeeping.acquire, Occurrence.event?], Or.inl rfl,
+    by simp [Counter.IsBarrier],
+    fun k x _ hk hx => onlyAdds x (List.mem_of_getElem? ((List.getElem?_take_of_lt hk).trans hx)),
     by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, same]⟩
 
 end VeriTile.Dist.CurrentStreamOrder

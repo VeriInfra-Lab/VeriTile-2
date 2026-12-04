@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check tracked Markdown file links and synchronized reference documentation."""
 import argparse
+import csv
 from pathlib import Path
 import re
 import subprocess
@@ -61,9 +62,11 @@ DERIVED_SOURCES = {
     'bench/dist/moe': ('ControlKernels.lean',),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T05': ('05-intra-node-reduce-scatter.py', '05-intra-node-reduce-scatter-fixed.py',
                                 'common_ops_k11.py', 'Kernels.lean', 'SourceCases.lean.in'),
-    'bench/dist/tutorials/T06': ('06-inter-node-reduce-scatter.py', '06-inter-node-reduce-scatter-fixed.py', 'Kernels.lean'),
+    'bench/dist/tutorials/T06': ('06-inter-node-reduce-scatter.py', '06-inter-node-reduce-scatter-fixed.py', 'Kernels.lean', 'K11Offset.lean',
+                                'reduce_scatter_final.py', 'FinalRead.lean'),
     'bench/dist/tutorials/T02': ('02-intra-node-allgather.py', '02-intra-node-allgather-fixed.py', 'Kernels.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
@@ -81,8 +84,11 @@ DERIVED_SOURCES = {
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
+    # Files imported by the A2 registry. Family A1 uses its own source check.
+    'bench/tritonbench_g/vector_addition': ('Proofs/Support/Parameters.lean',),
     '.': ('README.md',),
 }
+BENCHMARK_ASSIGNMENT = Path('experiments/interp_gpu/specs/ASSIGNMENT.tsv')
 FROZEN_FP4 = Path('experiments/floating_point/value_validation/fp4_unscaled/reference')
 SOURCE_SITE = re.compile(r'([\w.-]+/[\w.-]+)@([0-9a-f]{40}) ([^\s:;]+):\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*')
 NOTICE_TABLE = '| File identifiers | Pinned source files |'
@@ -130,7 +136,7 @@ def attribution_records(notices, errors):
 def check_source_header(source, path, record):
     section, licence, sites = record
     if (path.parent == FROZEN_FP4
-            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T05')}
+            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05')}
                 and path.suffix == '.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
@@ -164,6 +170,17 @@ def check_source_header(source, path, record):
     return errors
 
 
+def derived_sources(root):
+    with (root / BENCHMARK_ASSIGNMENT).open(newline='') as manifest:
+        a2_sources = {
+            f'bench/tritonbench_g/{row["task"]}': (
+                'Kernels.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
+            for row in csv.DictReader(manifest, delimiter='\t')
+            if row['family'] == 'A2'
+        }
+    return DERIVED_SOURCES | a2_sources
+
+
 def check_attribution(root):
     notices = root / 'THIRD_PARTY_NOTICES.md'
     if not notices.is_file():
@@ -171,7 +188,7 @@ def check_attribution(root):
     errors = []
     records = attribution_records(notices.read_text(), errors)
     seen = set()
-    for directory, patterns in DERIVED_SOURCES.items():
+    for directory, patterns in derived_sources(root).items():
         sources = (file for pattern in patterns for file in (root / directory).glob(pattern))
         for source in sorted(sources):
             path = source.relative_to(root)

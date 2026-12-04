@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "matrix_reduction",
+    "lean": "VeriTile.Bench.TritonBenchG.MatrixReduction.TypedSource.originalForKernel",
+    "source": "bench/tritonbench_g/matrix_reduction/matrix_reduction.py::load_reduce_kernel"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "BLOCK_N": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "y_ptr",
+      "buffer": "y_ptr"
+    },
+    {
+      "parameter": "stride_xm",
+      "value": 6
+    },
+    {
+      "parameter": "stride_xn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_y",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_a2/matrix_reduction-input.tensor"
+        }
+      },
+      "expected": {
+        "y_ptr": "tests/interp/fixtures/family_a2/matrix_reduction-output.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "y_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

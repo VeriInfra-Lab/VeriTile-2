@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "max_reduction",
+    "lean": "VeriTile.Bench.Repairs.MaxReduction.stage1Kernel",
+    "source": "bench/tritonbench_g/max_reduction/max_reduction.py::max_kernel_1"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "inp",
+      "buffer": "inp"
+    },
+    {
+      "parameter": "mid",
+      "buffer": "mid"
+    },
+    {
+      "parameter": "M",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "inp": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/max_reduction-in-inp.tensor"
+        }
+      },
+      "expected": {
+        "mid": "tests/interp/fixtures/family_a2/max_reduction-out-mid.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "mid",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

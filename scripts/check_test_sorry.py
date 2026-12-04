@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
-"""Reject unapproved sorry warnings, axiom declarations and printed dependencies in tests/lean.
+"""Reject unapproved sorry warnings in any module of this repository, and test axioms.
 
 A `sorry` in a test certificate is only a warning to Lean and Lake, and the
 environment audit of check_fork_target.py cannot see it in an `example`,
 which leaves no constant behind. scripts/local_gate.sh therefore runs this
 check on the output of every gate command: the warnings of `lake env lean
-tests/lean/...` and those Lake replays for every tests/lean module it builds
-or finds cached.
+tests/lean/...` and those Lake replays for every module it builds or finds
+cached. Since the gate builds every registered module (#962), a `sorry`
+warning of any source file of this repository fails, not only of tests/lean.
+Only a file listed in sorry-module-allowlist.txt (`file<TAB>reason`, the
+normalised path of an existing `.lean` file under VeriTile/Staging/, the one
+target in which `sorry` is allowed) may warn.
 
-The compiled check imports the gate-built tests.lean modules together and
-audits test-owned axiom declarations throughout their import closure.
+The compiled check imports the gate-built tests.lean and bench modules together and
+audits test-owned axiom declarations throughout their import closure. It also
+fails a declaration of those modules that reaches `sorryAx` through another
+declaration, and any direct `sorryAx` in bench: a `def` that fails to elaborate
+under `#guard_msgs` still enters the environment with the value `sorry`, and no
+warning reports a theorem that uses it (#1032). A direct `sorryAx` stays allowed
+in tests/lean, where such a `def` is a rejection test. A `sorry` of a file in
+sorry-module-allowlist.txt is exempt, as in the warning scan, and test-sorry-allowlist.txt
+exempts a tests/lean declaration by its fully qualified name.
 Source checks also reject a test's own axiom declarations. Log checks audit
 the dependencies reported by `#print axioms` at test sites. Lake supplies
 the site in its log; direct Lean runs supply the test file on the command line.
@@ -66,10 +77,12 @@ ALLOWLIST = ROOT / 'scripts/test-sorry-allowlist.txt'
 AXIOM_ALLOWLIST = ROOT / 'scripts/test-axiom-allowlist.txt'
 # Kept apart from ALLOWLIST: an accepted macro name must not exempt the lines that use it from the sorry rules.
 META_ALLOWLIST = ROOT / 'scripts/test-metaprogram-allowlist.txt'
+MODULE_ALLOWLIST = ROOT / 'scripts/sorry-module-allowlist.txt'
+STAGING = 'VeriTile/Staging/'
 # Lake prints `warning: FILE:L:C: MSG`, Lean prints `FILE:L:C: warning: MSG`; this toolchain quotes with backticks.
-# FILE is anchored to this repository's tests/lean, not a dependency's under .lake/packages.
-WARNING = re.compile(r'^(?:warning: )?(?:\./|' + re.escape(str(ROOT)) + r'/)?(tests/lean/[^\s:]+\.lean):(\d+):(\d+): '
-                     r'(?:warning: )?declaration uses .sorry.', re.MULTILINE)
+# FILE is any file of this repository (relative, or under ROOT), not a dependency's under .lake/packages.
+WARNING = re.compile(r'^(?:warning: )?(?:\./|' + re.escape(str(ROOT)) + r'/)?((?!\.lake/|\.\./)[^\s:/][^\s:]*\.lean)'
+                     r':(\d+):(\d+): (?:warning: )?declaration uses .sorry.', re.MULTILINE)
 
 
 # Lean's identifier continuations include non-word Unicode letter-like characters
@@ -107,6 +120,32 @@ def allowed(path):
             raise ValueError(f'{path.name}:{number}: expected file<TAB>declaration<TAB>reason')
         entries.add((fields[0], fields[1]))
     return entries
+
+
+def staging_files(path):
+    """The files of sorry-module-allowlist.txt: each an existing `.lean` file under VeriTile/Staging/, with a reason.
+
+    The path must be normalised (no empty, `.` or `..` component), so that an entry names exactly the file
+    Lake reports and a stale entry fails once its file is gone (#1020).
+    """
+    files = set()
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        fields = line.split('\t')
+        if len(fields) != 2 or not all(field.strip() for field in fields):
+            raise ValueError(f'{path.name}:{number}: expected file<TAB>reason')
+        file = fields[0]
+        if not file.startswith(STAGING):
+            raise ValueError(f'{path.name}:{number}: {file} is not under {STAGING}')
+        if any(part in ('', '.', '..') for part in file.split('/')):
+            raise ValueError(f'{path.name}:{number}: {file} is not a normalised path')
+        if not file.endswith('.lean'):
+            raise ValueError(f'{path.name}:{number}: {file} is not a .lean file')
+        if not (ROOT / file).is_file():
+            raise ValueError(f'{path.name}:{number}: {file} does not exist in this checkout')
+        files.add(file)
+    return files
 
 
 def declaration(file, line, column):
@@ -279,24 +318,37 @@ def main():
     parser.add_argument('--allowlist', type=Path, default=ALLOWLIST)
     parser.add_argument('--axiom-allowlist', type=Path, default=AXIOM_ALLOWLIST)
     parser.add_argument('--compiled', nargs='+', metavar='MODULE',
-                        help='audit axiom declarations in these compiled test modules and their test imports')
+                        help='audit these compiled test and bench modules and their imports '
+                             '(test axiom declarations, hidden sorryAx)')
     parser.add_argument('--meta-allowlist', type=Path, default=META_ALLOWLIST)
+    parser.add_argument('--module-allowlist', type=Path, default=MODULE_ALLOWLIST)
     parser.add_argument('--test-file', help='test file of a direct Lean run (bare #print axioms output)')
     parser.add_argument('--sources', action='store_true', help='check the sources for ways to hide the warning')
     parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.compiled:
-        checked = subprocess.run(['lake', 'env', 'lean', '--run', 'scripts/TestAxiomAudit.lean', *args.compiled],
+        checked = subprocess.run(['lake', 'env', 'lean', '--run', 'scripts/TestAxiomAudit.lean', *args.compiled,
+                                  '--exempt', *sorted(staging_files(args.module_allowlist))],
                                  cwd=ROOT, capture_output=True, text=True)
         if checked.returncode:
             raise ValueError('compiled test audit failed:\n' + checked.stdout + checked.stderr)
-        declared = {tuple(row) for row in json.loads(checked.stdout)}
+        report = json.loads(checked.stdout)
+        declared = {tuple(row) for row in report['axioms']}
         rejected = sorted(declared - allowed(args.axiom_allowlist))
         if rejected:
             raise ValueError('unapproved compiled test axiom:\n' +
                              '\n'.join(f'{file}\t{name}' for file, name in rejected))
-        print(f'[ok] imported {len(args.compiled)} test module(s); '
-              f'{len(declared)} test axiom declaration(s), all approved')
+        # A direct sorryAx in tests/lean is an explicit sorry (the log scan) or a def that failed to elaborate
+        # under an error-expecting #guard_msgs, a rejection test; a declaration using it is a hidden sorry (#1032).
+        accepted = allowed(args.allowlist)
+        hidden = sorted(f'SORRY {kind}\t{file}\t{name}\tvia {source}\t{via}'
+                        for file, name, kind, source, via in report['sorry']
+                        if (kind == 'inherited' or file.startswith('bench/'))
+                        and not (file.startswith('tests/lean/') and (file, name) in accepted))
+        if hidden:
+            raise ValueError('sorryAx in a compiled test or bench declaration:\n' + '\n'.join(hidden))
+        print(f'[ok] imported {len(args.compiled)} test and bench module(s); '
+              f'{len(declared)} test axiom declaration(s), all approved; no inherited sorryAx, none in bench')
     if args.sources:
         hits = tripwires(args.root, allowed(args.allowlist), allowed(args.meta_allowlist),
                          allowed(args.axiom_allowlist))
@@ -304,6 +356,7 @@ def main():
             raise ValueError('unapproved test source:\n' + '\n'.join(hits))
         print('[ok] test sources passed the proof and metaprogramming checks')
     accepted = allowed(args.allowlist)
+    staging = staging_files(args.module_allowlist)
     found = set()
     reports = set()
     for log in args.logs:
@@ -313,11 +366,13 @@ def main():
             file, line, column = match.group(1), int(match.group(2)), int(match.group(3))
             found.add((file, declaration(file, line, column), f'{file}:{line}:{column}'))
     rejected = sorted(f'SORRY\t{file}\t{name}\t({where})' for file, name, where in found
-                      if (file, name) not in accepted)
+                      # test-sorry-allowlist.txt exempts tests/lean declarations only.
+                      if not (file.startswith('tests/lean/') and (file, name) in accepted) and file not in staging)
     if reports:
         rejected.extend(sorted(reports))
     if rejected:
-        raise ValueError(f'unapproved test evidence ({args.allowlist.name}):\n' + '\n'.join(rejected))
+        raise ValueError(f'unapproved test evidence ({args.allowlist.name}, {args.module_allowlist.name}):\n'
+                         + '\n'.join(rejected))
 
 
 if __name__ == '__main__':
