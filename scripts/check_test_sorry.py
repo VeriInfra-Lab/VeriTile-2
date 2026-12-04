@@ -12,8 +12,15 @@ Only a file listed in sorry-module-allowlist.txt (`file<TAB>reason`, the
 normalised path of an existing `.lean` file under VeriTile/Staging/, the one
 target in which `sorry` is allowed) may warn.
 
-The compiled check imports the gate-built tests.lean modules together and
-audits test-owned axiom declarations throughout their import closure.
+The compiled check imports the gate-built tests.lean and bench modules together and
+audits test-owned axiom declarations throughout their import closure. It also
+fails a declaration of those modules that reaches `sorryAx` through another
+declaration, and any direct `sorryAx` in bench: a `def` that fails to elaborate
+under `#guard_msgs` still enters the environment with the value `sorry`, and no
+warning reports a theorem that uses it (#1032). A direct `sorryAx` stays allowed
+in tests/lean, where such a `def` is a rejection test. A `sorry` of a file in
+sorry-module-allowlist.txt is exempt, as in the warning scan, and test-sorry-allowlist.txt
+exempts a tests/lean declaration by its fully qualified name.
 Source checks also reject a test's own axiom declarations. Log checks audit
 the dependencies reported by `#print axioms` at test sites. Lake supplies
 the site in its log; direct Lean runs supply the test file on the command line.
@@ -311,7 +318,8 @@ def main():
     parser.add_argument('--allowlist', type=Path, default=ALLOWLIST)
     parser.add_argument('--axiom-allowlist', type=Path, default=AXIOM_ALLOWLIST)
     parser.add_argument('--compiled', nargs='+', metavar='MODULE',
-                        help='audit axiom declarations in these compiled test modules and their test imports')
+                        help='audit these compiled test and bench modules and their imports '
+                             '(test axiom declarations, hidden sorryAx)')
     parser.add_argument('--meta-allowlist', type=Path, default=META_ALLOWLIST)
     parser.add_argument('--module-allowlist', type=Path, default=MODULE_ALLOWLIST)
     parser.add_argument('--test-file', help='test file of a direct Lean run (bare #print axioms output)')
@@ -319,17 +327,28 @@ def main():
     parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.compiled:
-        checked = subprocess.run(['lake', 'env', 'lean', '--run', 'scripts/TestAxiomAudit.lean', *args.compiled],
+        checked = subprocess.run(['lake', 'env', 'lean', '--run', 'scripts/TestAxiomAudit.lean', *args.compiled,
+                                  '--exempt', *sorted(staging_files(args.module_allowlist))],
                                  cwd=ROOT, capture_output=True, text=True)
         if checked.returncode:
             raise ValueError('compiled test audit failed:\n' + checked.stdout + checked.stderr)
-        declared = {tuple(row) for row in json.loads(checked.stdout)}
+        report = json.loads(checked.stdout)
+        declared = {tuple(row) for row in report['axioms']}
         rejected = sorted(declared - allowed(args.axiom_allowlist))
         if rejected:
             raise ValueError('unapproved compiled test axiom:\n' +
                              '\n'.join(f'{file}\t{name}' for file, name in rejected))
-        print(f'[ok] imported {len(args.compiled)} test module(s); '
-              f'{len(declared)} test axiom declaration(s), all approved')
+        # A direct sorryAx in tests/lean is an explicit sorry (the log scan) or a def that failed to elaborate
+        # under an error-expecting #guard_msgs, a rejection test; a declaration using it is a hidden sorry (#1032).
+        accepted = allowed(args.allowlist)
+        hidden = sorted(f'SORRY {kind}\t{file}\t{name}\tvia {source}\t{via}'
+                        for file, name, kind, source, via in report['sorry']
+                        if (kind == 'inherited' or file.startswith('bench/'))
+                        and not (file.startswith('tests/lean/') and (file, name) in accepted))
+        if hidden:
+            raise ValueError('sorryAx in a compiled test or bench declaration:\n' + '\n'.join(hidden))
+        print(f'[ok] imported {len(args.compiled)} test and bench module(s); '
+              f'{len(declared)} test axiom declaration(s), all approved; no inherited sorryAx, none in bench')
     if args.sources:
         hits = tripwires(args.root, allowed(args.allowlist), allowed(args.meta_allowlist),
                          allowed(args.axiom_allowlist))
