@@ -1,5 +1,6 @@
 """Drive the gate's CLI against a real, isolated Lake package."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ class WitnessGate(unittest.TestCase):
         (self.root / 'scripts').mkdir()
         for name in ('check_frozen_witnesses.py', 'check_frozen_statements.py'):
             shutil.copyfile(SCRIPTS / name, self.root / 'scripts' / name)
+        self.pending()
         ledger = self.root / 'documents/dist'
         ledger.mkdir(parents=True)
         self.statements = ledger / 'FrozenStatements.tsv'
@@ -40,6 +42,15 @@ class WitnessGate(unittest.TestCase):
         subprocess.run(['git', 'add', 'Witness.lean'], cwd=self.root, check=True)
         subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                         'commit', '-qm', 'Add fixture'], cwd=self.root, check=True)
+
+    def pending(self, *names):
+        """Replace the production baseline in the copied gate with these rows."""
+        script = self.root / 'scripts/check_frozen_witnesses.py'
+        text, count = re.subn(r"^PENDING = frozenset\('''\n.*?'''\.split\(\)\)$",
+                              lambda _: f"PENDING = frozenset({list(names)!r})",
+                              (SCRIPTS / script.name).read_text(), flags=re.S | re.M)
+        self.assertEqual(count, 1)
+        script.write_text(text)
 
     def cli(self, success, diagnostic):
         proc = subprocess.run([sys.executable,'scripts/check_frozen_witnesses.py'],
@@ -75,3 +86,15 @@ class WitnessGate(unittest.TestCase):
         self.cli(False, 'witness depends on sorryAx')
         self.source.write_text(original)
         self.cli(True, '1 reasoned legacy exemptions')
+
+    def test_pending_baseline(self):
+        self.witnesses.write_text(HEADER + self.legacy)
+        self.pending(PROBE)
+        self.cli(True, f'[pending] {PROBE}: signed row still owes a witness')
+        self.cli(True, '0 witnessed signed rows and 1 reasoned legacy exemptions; 1 pending rows')
+        self.witnesses.write_text(HEADER)
+        self.cli(False, f'{LEGACY}: missing witness row')
+        self.witnesses.write_text(HEADER + self.legacy + self.row)
+        self.cli(False, f'{PROBE}: stale pending entry, delete it from PENDING')
+        self.pending('Witness.unsigned')
+        self.cli(False, 'Witness.unsigned: stale pending entry, statement is not signed')
