@@ -5,7 +5,6 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import textwrap
 
 HERE = Path(__file__).resolve().parent
@@ -69,6 +68,9 @@ def check():
     exact(new, "await_forward[1,]", ["await_forward[(1,)](signal_buffer[local_rank][recv_rank:], signal_target)"])
     exact(fixed[CONSUMER], "libshmem_device.signal_wait_until", [
         "libshmem_device.signal_wait_until(ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)"])
+    observed, = [node for node in ast.walk(fixed[CONSUMER]) if isinstance(node, ast.Assign)
+                 and [ast.unparse(target) for target in node.targets] == ["observed"]]
+    assert quoted("repairedReady") == [ast.dump(observed)], "K17 observed wait quotation differs"
     host = next(n for n in new.body if isinstance(n, ast.FunctionDef) and n.name == "cp_engine_producer_all_gather_put")
     assignments = [ast.unparse(n) for n in ast.walk(host) if isinstance(n, ast.Assign)]
     assert assignments.count("peer = node_rank * local_world_size + local_dst_rank") == 2, "remote PE"
@@ -108,12 +110,12 @@ def check():
                     incoming = lane + ((node - i) % nodes) * local
                     writers.append((destination, incoming))  # forwarded slice
         assert sorted(writers) == [(dst, src) for dst in range(world) for src in range(world)]
-    print("T07: pin, 2 original / 4 repaired JITs, 2 complete K18 bodies and K17 wait slice; "
+    print("T07: pin, 2 original / 4 repaired JITs, 2 complete K18 bodies and both K17 wait slices; "
           "4 writer paths, 2 wait sites, guarded descriptor load and pinned host bindings")
 
 
 def correspondence():
-    """Check the complete typed K18 roots and the repaired receive helper (#852)."""
+    """Check the complete typed K17 and K18 quotations and the repaired receive helper."""
     sys.path.insert(0, str(HERE.parents[3]))
     from scripts.bench.jit_correspondence import check as check_jit
     lean = (HERE / "Kernels.lean").read_text()
@@ -130,34 +132,29 @@ def correspondence():
         result = check_jit(path.read_text(), lean, name, name, signature, expected)
         print(f"{path.name}: {name}: {result['status']}, {result['statements']} statements")
 
+    consumer = {
+        "pointers": [["a_ptr", "fp16"], ["b_ptr", "fp16"], ["c_ptr", "fp16"],
+                     ["ready_ptr", "i64"], ["comm_buf_ptr", "i32"]],
+        "scalars": [[name, "integer"] for name in ("M", "N", "K")],
+        "constexpr": ["rank", "num_ranks", "BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K",
+                      "GROUP_SIZE_M", "NUM_SMS", "ready_value", "local_world_size", "EPILOGUE_SUBTILE"],
+    }
+    quotations = (HERE / "K17.lean").read_text()
+    for path, definition in ((ORIGINAL, "originalConsumer"), (FIXED, "repairedConsumer")):
+        source = path.read_text()
+        result = check_jit(source, quotations, CONSUMER, definition, "consumerSignature", consumer)
+        tree = ast.parse(source)
+        flag = [arg.arg for arg in jits(tree)[CONSUMER].args.args].index("EPILOGUE_SUBTILE")
+        host_calls = [call for call in ast.walk(tree) if isinstance(call, ast.Call)
+                      and isinstance(call.func, ast.Subscript) and ast.unparse(call.func.value) == CONSUMER]
+        assert len(host_calls) == 1 and ast.literal_eval(host_calls[0].args[flag]) is False
+        print(f"{path.name}: {definition}: {result['status']}, {result['statements']} statements; host sub-tile=False")
+
 
 def probe():
-    for path in (ORIGINAL, FIXED):
-        source = path.read_text()
-        fn = jits(ast.parse(source))[CONSUMER]
-        body = "\n".join(source.splitlines()[fn.body[0].lineno - 1:fn.end_lineno])
-        header = """import VeriTile.Dist.Frontend.TritonDist.Segments
-import VeriTile.Triton.DSL.CallSignature
-open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
-open scoped VeriTile.Dist.Frontend.TritonDist
-def signature : CallSignature where
-  pointers := [("a_ptr", .fp16), ("b_ptr", .fp16), ("c_ptr", .fp16), ("ready_ptr", .i64), ("comm_buf_ptr", .i32)]
-  scalars := [("M", .integer), ("N", .integer), ("K", .integer)]
-  constexpr := ["rank", "num_ranks", "BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "NUM_SMS", "ready_value", "local_world_size", "EPILOGUE_SUBTILE"]
-def probe (a_ptr b_ptr c_ptr ready_ptr comm_buf_ptr : RegionName)
-    (rank num_ranks BLOCK_SIZE_M BLOCK_SIZE_N BLOCK_SIZE_K GROUP_SIZE_M NUM_SMS ready_value local_world_size : Nat)
-    (EPILOGUE_SUBTILE : Bool) : Body := with_triton_signature signature in triton {
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            trial = Path(tmp) / "Whole.lean"
-            trial.write_text(header + textwrap.indent(textwrap.dedent(body), "  ") + "\n}\n")
-            run = subprocess.run(["lake", "env", "lean", str(trial)], text=True, capture_output=True)
-        if run.returncode == 0:
-            print(f"{path.name}: full K17 body now elaborates")
-        else:
-            diagnostic = run.stdout + run.stderr
-            assert "<input>:10:47: expected ')'" in diagnostic, diagnostic
-            print(f"{path.name}: full K17 source currently rejects at <input>:10:47: expected ')'")
+    """Elaborate both importable bodies at the actual host epilogue and checked budget."""
+    subprocess.run(["lake", "env", "lean", str(HERE / "K17.lean")], check=True)
+    print("T07: originalConsumer and repairedConsumer both elaborate")
 
 
 if __name__ == "__main__":
