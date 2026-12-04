@@ -191,7 +191,7 @@ theorem noEdgeFromWait (w : CellWrites) (p : Addr) (k : Nat) :
     simp [Occurrence.event?] at ha
     subst ha
     simp [waitEvent, Event.releaseOf?] at rel
-  · obtain ⟨_, e, _, _, _, _, _, _, _, src, bump, _⟩ := count
+  · obtain ⟨_, e, _, _, _, _, _, _, _, _, src, bump, _⟩ := count
     simp [H, Occurrence.event?] at src
     obtain ⟨_, rfl⟩ := src
     simp [waitEvent, Event.bump?] at bump
@@ -269,7 +269,7 @@ theorem two_rounds_unordered {P : Type} (l : Launch P) (producer consumer : Agen
         simp [waitGe, Occurrence.event?] at ha
         subst ha
         simp [Event.releaseOf?] at rel
-      · obtain ⟨_, e, _, _, _, _, _, _, _, src, bump, _⟩ := count
+      · obtain ⟨_, e, _, _, _, _, _, _, _, _, src, bump, _⟩ := count
         simp [waitGe, Occurrence.event?] at src
         obtain ⟨_, rfl⟩ := src
         simp [Event.bump?] at bump
@@ -314,7 +314,7 @@ theorem tail_republished_unordered {P : Type} (l : Launch P) (producer consumer 
         simp [readTail, Occurrence.event?] at ha
         subst ha
         simp [Event.releaseOf?, AccessKind.writes] at rel
-      · obtain ⟨_, e, _, _, _, _, _, _, _, src, bump, _⟩ := count
+      · obtain ⟨_, e, _, _, _, _, _, _, _, _, src, bump, _⟩ := count
         simp [readTail, Occurrence.event?] at src
         obtain ⟨_, rfl⟩ := src
         simp [Event.bump?] at bump
