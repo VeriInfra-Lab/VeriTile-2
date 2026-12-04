@@ -46,9 +46,10 @@ private partial def storage? (env : Aliases) (value : Value) : Option VeriTile.T
 
 /-- A bare external region in value position otherwise defaults to a scalar.
 Give the first operand an explicit pointer form, preserving both the offset
-and the token operand. Arithmetic and previously computed peer views are kept. -/
-private partial def typeOperands (env : Aliases) (s : Syntax) : MacroM Syntax := do
-  let s := s.setArgs (← s.getArgs.mapM (typeOperands env))
+and the token operand. Local pointer registers, including block descriptors,
+already have their own carrier and remain unchanged. -/
+private partial def typeOperands (bareRegions : List Name) (env : Aliases) (s : Syntax) : MacroM Syntax := do
+  let s := s.setArgs (← s.getArgs.mapM (typeOperands bareRegions env))
   if let `(tritonExpr| $p:tritonExpr + $n:num) := s then
     if (storage? env p).isSome then
       return (← `(tritonExpr| $p:tritonExpr + $(($n : Nat)))).raw
@@ -60,7 +61,7 @@ private partial def typeOperands (env : Aliases) (s : Syntax) : MacroM Syntax :=
     if let `(distributedCallExpr| dl.consume_token($p:tritonExpr, $tok:tritonExpr)) :=
         (⟨s[0]⟩ : TSyntax `distributedCallExpr) then
       if let `(tritonExpr| $x:ident) := p then
-        if (storage? env p).isSome then
+        if bareRegions.contains x.getId.eraseMacroScopes then
           return (← `(tritonExpr| dl.consume_token($x:ident + $((0 : Nat)), $tok:tritonExpr))).raw
   return s
 
@@ -78,7 +79,7 @@ private def storeValue (env : Aliases) (p value : Value) : MacroM Value := do
     | Macro.throwErrorAt p "unsupported implicit store dtype"
   `(tritonExpr| tl.implicit_store_cast($value:tritonExpr, $dt:tritonDType))
 
-private partial def lower (env : Aliases) (stmts : List Statement) : MacroM (List Statement) := do
+private partial def lower (bareRegions : List Name) (env : Aliases) (stmts : List Statement) : MacroM (List Statement) := do
   let s :: rest := stmts | return []
   let mut next := env
   let s ← match s with
@@ -94,35 +95,35 @@ private partial def lower (env : Aliases) (stmts : List Statement) : MacroM (Lis
             Macro.throwErrorAt x "distributed pointer alias changes its storage dtype"
         next := env.filter (fun entry => entry.1 != name)
         if let some dt := ty then next := (name, dt) :: next
-        pure (⟨← typeOperands env s.raw⟩ : Statement)
+        pure (⟨← typeOperands bareRegions env s.raw⟩ : Statement)
     | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr)) => do
         let v ← storeValue env p v
-        pure ⟨← typeOperands env (← `(tritonStmt| tl.store($p, $v))).raw⟩
+        pure ⟨← typeOperands bareRegions env (← `(tritonStmt| tl.store($p, $v))).raw⟩
     | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr, $k:tritonMemKwarg $[, $ks:tritonMemKwarg]*)) => do
         let v ← storeValue env p v
-        pure ⟨← typeOperands env (← `(tritonStmt| tl.store($p, $v:tritonExpr, $k:tritonMemKwarg $[, $ks:tritonMemKwarg]*))).raw⟩
+        pure ⟨← typeOperands bareRegions env (← `(tritonStmt| tl.store($p, $v:tritonExpr, $k:tritonMemKwarg $[, $ks:tritonMemKwarg]*))).raw⟩
     | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr, $mask:tritonExpr $[, $ks:tritonMemKwarg]*)) => do
         let v ← storeValue env p v
-        pure ⟨← typeOperands env (← `(tritonStmt| tl.store($p, $v:tritonExpr, $mask:tritonExpr $[, $ks:tritonMemKwarg]*))).raw⟩
+        pure ⟨← typeOperands bareRegions env (← `(tritonStmt| tl.store($p, $v:tritonExpr, $mask:tritonExpr $[, $ks:tritonMemKwarg]*))).raw⟩
     | `(tritonStmt| if $c:tritonExpr { $a:tritonStmt* } else { $b:tritonStmt* }) => do
-        let a := (← lower env a.toList).toArray
-        let b := (← lower env b.toList).toArray
+        let a := (← lower bareRegions env a.toList).toArray
+        let b := (← lower bareRegions env b.toList).toArray
         `(tritonStmt| if $c { $a* } else { $b* })
     | `(tritonStmt| if $c:tritonExpr { $a:tritonStmt* }) => do
-        let a := (← lower env a.toList).toArray
+        let a := (← lower bareRegions env a.toList).toArray
         `(tritonStmt| if $c { $a* })
     | `(tritonStmt| for $i:ident in range($stop:tritonExpr) { $a:tritonStmt* }) => do
-        let a := (← lower env a.toList).toArray
+        let a := (← lower bareRegions env a.toList).toArray
         `(tritonStmt| for $i in range($stop) { $a* })
     | `(tritonStmt| for $i:ident in range($start:tritonExpr, $stop:tritonExpr, $step:tritonExpr) { $a:tritonStmt* }) => do
-        let a := (← lower env a.toList).toArray
+        let a := (← lower bareRegions env a.toList).toArray
         `(tritonStmt| for $i in range($start, $stop, $step) { $a* })
     | _ => do
         if env.any (fun entry => assigns entry.1 s.raw) then
           Macro.throwErrorAt s "unsupported control flow rebinds a typed distributed pointer"
         unless (storeValues s.raw).isEmpty do Macro.throwErrorAt s "unsupported store control flow"
-        pure ⟨← typeOperands env s.raw⟩
-  return s :: (← lower next rest)
+        pure ⟨← typeOperands bareRegions env s.raw⟩
+  return s :: (← lower bareRegions next rest)
 
 /-- The Python compiler evaluates a sum of immutable Nat constexprs (or a
 constexpr and an integer literal) before the enclosing runtime operation. -/
@@ -189,11 +190,14 @@ def elaborate : TermElab := fun stx expected => do
       declarations := declarations.push (← `(tritonStmt| tl.param $id : $dtype:tritonDType))
     -- An incoming pointer that is also a loop-carried local needs its original
     -- value even on the first iteration or on a path that skips the assignment.
+    let mut bareRegions := []
     for (name, _) in ptrs do
       let id := mkIdent (Name.mkSimple name)
       if stmts.any (fun s => assigns id.getId s.raw) then
         declarations := declarations.push (← `(tritonStmt| $id:ident = $id:ident + $((0 : Nat))))
-    let body ← lower (ptrs.map fun (n,k) => (Name.mkSimple n,k)) stmts
+      else
+        bareRegions := id.getId :: bareRegions
+    let body ← lower bareRegions (ptrs.map fun (n,k) => (Name.mkSimple n,k)) stmts
     let body ← RawBodyNestedLoads.lower body
     let all := declarations ++ body.toArray
     `(triton { $all* })

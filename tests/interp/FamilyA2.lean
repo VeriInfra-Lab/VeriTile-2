@@ -499,6 +499,16 @@ private def maxReductionEntry := fixedEntry maxReduction.mirror [2]
   { constants := [("BLOCK_SIZE", 4)], scalars := [("M", 5)] }
   [⟨"inp", .fp32, [5], none⟩] [⟨"mid", .fp32, [2], none⟩]
 
+noncomputable def maxReductionStage2 : ComputeKernel :=
+  VeriTile.Bench.Repairs.MaxReduction.stage2Kernel "mid" "out" 3 4
+
+reflect_kernel maxReductionStage2
+
+-- Secondary entrypoint: scalar path's second-stage reduction across block maxima.
+private def maxReductionStage2Entry := fixedEntry maxReductionStage2.mirror [1]
+  { constants := [("BLOCK_MID", 4)], scalars := [("mid_size", 3)] }
+  [⟨"mid", .fp32, [3], none⟩] [⟨"out", .fp32, [], none⟩]
+
 noncomputable def flagGemsSoftmax : ComputeKernel :=
   VeriTile.Bench.Repairs.SoftmaxFlaggemsFiniteSeedV2.forward_inner_kernel "output_ptr" "input_ptr"
     2 3 4 Bool.true
@@ -564,6 +574,7 @@ def entries : List (String × String × FileEntry) :=
    ("kldiv_ops", "VeriTile.Bench.Repairs.KldivOps.forwardKernel", klOpsEntry),
    ("kldiv_triton", "VeriTile.Bench.Repairs.KldivTriton.forwardTemplateKernel", klTritonEntry),
    ("max_reduction", "VeriTile.Bench.Repairs.MaxReduction.stage1Kernel", maxReductionEntry),
+   ("max_reduction_stage2", "VeriTile.Bench.Repairs.MaxReduction.stage2Kernel", maxReductionStage2Entry),
    ("softmax_flaggems", "VeriTile.Bench.Repairs.SoftmaxFlaggemsFiniteSeedV2.forward_inner_kernel", flagGemsSoftmaxEntry),
    ("softmax_optimize", "VeriTile.Bench.Repairs.SoftmaxOptimize.sourceKernel", onlineSoftmaxEntry)]
 
