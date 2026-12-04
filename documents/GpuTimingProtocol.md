@@ -36,7 +36,11 @@ Batch directory: [experiments/interp_gpu/batches/timing-smoke-001/batch.json](..
 - **Launch configuration**:
   - `grid: [4096]`, `B: 1024`, `num_warps: 4` (one Triton program per row of length `B = 1024`, matching `callSignature` in [bench/examples/SoftmaxStable/Kernels.lean](../bench/examples/SoftmaxStable/Kernels.lean)).
 - **Environment requirement**: `sm: 90`, `gpus: 1`, `env: "triton"` (Triton `3.5.1`).
-- **Execution status**: committed on dev side; GPU execution is performed by the owner/GPU side via the `[gpu] timing-smoke-001` exchange flow after merge.
+- **Execution status**: committed on dev side; GPU execution is performed by the owner/GPU side via the `[gpu] timing-smoke-001` exchange flow after merge:
+  ```bash
+  PYTHONPATH=scripts python -m gpurun check-env experiments/interp_gpu/batches/timing-smoke-001
+  PYTHONPATH=scripts python -m gpurun run experiments/interp_gpu/batches/timing-smoke-001 --out <result-dir>
+  ```
 
 ## 4. Reporting format (dev side only)
 
@@ -50,14 +54,15 @@ When a `timing` result bundle `results/<batch-id>/` arrives on `gpu-results`, th
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `triton/softmax_stable/4096x1024` | `naive_softmax` vs `stable_softmax` | `[4096, 1024]`, grid `(4096,)`, `B=1024`, `num_warps=4` | `10` / `51` | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ |
 
-- Quartiles (`p25`, `p75`) are computed over the 51 sorted `wall_times_s` values only (excluding `warmup_wall_times_s`). For `n = 51` (0-indexed `0..50`), `median` is index `25`, `p25` is index `12` (or linear interpolation documented beside the table), and `p75` is index `38`.
+- `median_s` in `meta.json` is computed by the runner (`statistics.median` over `wall_times_s` only, excluding `warmup_wall_times_s`); the dev-side report converts that `median_s` directly to milliseconds (`1000 * median_s`) rather than recomputing it.
+- Quartiles use one rule: nearest-rank over the 51 sorted measured `wall_times_s` samples (0-indexed `0..50`, excluding `warmup_wall_times_s`), so `p25 = sorted[12]`, `median = sorted[25]`, and `p75 = sorted[38]`.
 - If `status != "ok"` or either kernel has fewer than `repeats` completed samples, the row reports the status and sample counts and marks the ratio as `-` rather than comparing partial runs.
 
 ## 5. Mock-frontend self-check (CPU, no GPU required)
 
 The CPU-only self-check in [scripts/gpurun/test_timing_protocol.py](../scripts/gpurun/test_timing_protocol.py) validates:
 
-1. `experiments/interp_gpu/batches/timing-smoke-001/batch.json` passes `gpurun.run.load_batch`, matches the agreed protocol parameters (`warmup = 10`, `repeats = 51`, `naive_softmax`/`stable_softmax`, `[4096, 1024]`, `grid = [4096]`, `B = 1024`), and has a valid `xReg` SHA-256.
+1. `experiments/interp_gpu/batches/timing-smoke-001/batch.json` passes `gpurun.run.load_batch`, matches the agreed protocol parameters (`warmup = 10`, `repeats = 51`, `naive_softmax`/`stable_softmax`, `[4096, 1024]`, `grid = [4096]`, `B = 1024`), and has a well-formed 64-hex-digit `xReg` SHA-256; the value itself is checked by `gpurun` at run time (a mismatch gives status `input_mismatch`).
 2. `bench/examples/SoftmaxStable/launch.py` dispatches both `naive_softmax` and `stable_softmax` with the expected grid, `B`, and `num_warps` without moving tensor devices.
 3. An end-to-end `gpurun` `mode: "timing"` run with `frontend: "mock"`, `warmup = 10`, and `repeats = 51` produces a valid result bundle (`manifest.json`, `env.json`, `meta.json`, `DONE`) with 10 warm-up samples, 51 measured samples, exact observed `median_s` for both kernels, no output `.tensor` files, and no `PASS`/`FAIL`/speedup fields.
 
