@@ -78,8 +78,9 @@ and `T.Arg` fails once a kernel, loop or `if` frame is open. Admission accepts `
 the whole value of a top-level prelude statement `n = T.empty(…)`, and binds an output name
 nowhere else. Lines marked "narrowing" are forms the frontend accepts and admission rejects. -/
 private def cond : Value := .binary .eq one one
-private def kernelAs (binder : Name) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [empty `Z, .kernel [.pos one] [binder] [binding one], .ret z]⟩⟩
+private def kernelAs (binder : Name) (grid := one) : Program :=
+  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [empty `Z, .kernel [.pos grid] [binder] [binding one], .ret z]⟩⟩
+private def maxEmpty : Value := .call `T.max [.pos emptyCall, .pos one]
 
 -- Positive controls: an element write to the output, another name in a branch or the kernel.
 example : (returning [empty `Z] z (device := [.assign (.index `Z [.atIndex one]) one])).accepted = true := by
@@ -97,6 +98,12 @@ example : (returning [empty `Z, .assign (.variable `P) (.conditional emptyCall c
   decide +kernel  -- rejected: not all returned
 example : (returning [empty `Z] z [.optional `n emptyCall]).accepted = false := by
   decide +kernel  -- rejected: an unhashable default
+example : (kernelAs `b maxEmpty).accepted = false := by
+  decide +kernel  -- rejected: OutTensor is not a PrimExpr
+example : (returning [empty `Z] z (device := [.loop [`i] `range [.pos maxEmpty] [binding one]])).accepted = false := by
+  decide +kernel  -- rejected: OutTensor is not a PrimExpr
+example : (returning [empty `Z] z [.tensor `X emptyCall (.ident `T.int32)]).accepted = false := by
+  decide +kernel  -- rejected: OutTensor is not reversible
 example : (returning [empty `Z, .branch cond [empty `W] []] z).accepted = false := by
   decide +kernel  -- rejected: not all returned
 example : (returning [empty `Z] z (device := [empty `W, binding one])).accepted = false := by
