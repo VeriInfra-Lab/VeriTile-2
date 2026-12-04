@@ -100,20 +100,6 @@ private theorem inputGrad_xRow0_neg : inputGrad xRow0 wVec dyRow0 0 < 0 := by
 
 /-! ### 1. Spec.lean witnesses (`fusedForward_correct`, `optionalForward_run`, `forwardGrid_correct`) -/
 
-/-- Witness for `fusedForward_correct`: specializes the `FusedLayerNorm` contract
-to `n = 2, stride = 2`, showing the contract holds and the output at lane 1
-strictly exceeds the bias `7`. -/
-theorem fusedForward_correct_witness :
-    Spec.Real (fusedIO 2 2 epsilon ⊨ fun x w b i => affine x w (some b) i) ∧
-    7 < affine xRow0 wVec (some bVec) 1 := by
-  refine ⟨fusedForward_correct 2 2 (by decide), ?_⟩
-  have ha := invStd_xRow0_pos
-  have hval : affine xRow0 wVec (some bVec) 1 = 3 * invStd xRow0 + 7 := by
-    simp only [affine, normalized, center, mean_xRow0, Option.getD_some]
-    simp [xRow0, wVec, bVec]
-    ring
-  linarith
-
 private def optState (hasBias : Bool) : BlockState :=
   { (default : BlockState) with
     mem := fun r o =>
@@ -125,13 +111,92 @@ private def optState (hasBias : Bool) : BlockState :=
         if h : o < 2 then MemCell.real (if hasBias then bVec ⟨o, h⟩ else 0) else MemCell.real 0
       else MemCell.real 99 }
 
+private def fusedAlloc : FlatAlloc where
+  flat := "flat"
+  regions := ["x", "gamma", "beta", "y"]
+  base := fun r =>
+    if r = ("x" : RegionName) then 0
+    else if r = ("gamma" : RegionName) then 2
+    else if r = ("beta" : RegionName) then 4
+    else if r = ("y" : RegionName) then 6
+    else 8
+  extent := fun r =>
+    if r = ("x" : RegionName) ∨ r = ("gamma" : RegionName) ∨
+       r = ("beta" : RegionName) ∨ r = ("y" : RegionName) then 2
+    else 0
+
+/-- Witness for `fusedForward_correct`: instantiates the `FusedLayerNorm`
+contract (`Spec.Real (fusedIO 2 2 epsilon ⊨ …)`) on a concrete disjoint
+`FlatAlloc` and `optState Bool.true` (`xRow0 = [-1, 1]`, `wVec = [2, 3]`,
+`bVec = [5, 7]`), executes the flattened kernel, observes
+`y[1] = 3 * invStd xRow0 + 7 > 7`, and checks input frame preservation. -/
+theorem fusedForward_correct_witness :
+    ∃ s',
+      exec (fusedAlloc.flattenKernel (fusedIO 2 2 epsilon).kernel.toAlgKernel)
+        (fusedAlloc.flattenState (optState Bool.true)) = some s' ∧
+      s'.readMem "flat" 7 = 3 * invStd xRow0 + 7 ∧
+      7 < s'.readMem "flat" 7 ∧
+      s'.readMem "flat" 0 = -1 := by
+  have hDisj : fusedAlloc.Disjoint := by
+    intro r hr r' hr' hne
+    simp only [fusedAlloc, List.mem_cons, List.not_mem_nil, or_false] at hr hr'
+    rcases hr with rfl | rfl | rfl | rfl <;> rcases hr' with rfl | rfl | rfl | rfl <;>
+      first | exact absurd rfl hne | simp [fusedAlloc]
+  have hExt : ∀ r, r ∉ fusedAlloc.regions → fusedAlloc.extent r = 0 := by
+    intro r hr
+    simp only [fusedAlloc, List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    rcases hr with ⟨hx, hg, hb, hy⟩
+    simp [fusedAlloc, hx, hg, hb, hy]
+  have hx : ∀ j : Fin 2, (optState Bool.true).readMem "x" (0 * 2 + j.val) = xRow0 j := by
+    intro j; fin_cases j <;> rfl
+  have hw : ∀ j : Fin 2, (optState Bool.true).readMem "gamma" (0 + j.val) = wVec j := by
+    intro j; fin_cases j <;> rfl
+  have hb : ∀ j : Fin 2, (optState Bool.true).readMem "beta" (0 + j.val) = bVec j := by
+    intro j; fin_cases j <;> rfl
+  have hSpec := fusedForward_correct 2 2 (by decide)
+  unfold Spec.Real KernelIO₃.Implements at hSpec
+  obtain ⟨s', hExec, hOut, hFrame⟩ :=
+    hSpec fusedAlloc hDisj rfl hExt 0
+      (by simp [fusedIO, fusedAlloc]) (by simp [fusedIO, fusedAlloc])
+      (by simp [fusedIO, fusedAlloc]) (by simp [fusedIO, fusedAlloc])
+      (by simp [fusedIO])
+      xRow0 wVec bVec (optState Bool.true) rfl rfl hx hw hb
+  have hY1 : s'.readMem "flat" 7 = 3 * invStd xRow0 + 7 := by
+    have h1 := hOut ⟨1, by decide⟩
+    simp only [fusedIO, fusedAlloc, FlatAlloc.addr, Nat.zero_mul, Nat.zero_add,
+      show (("y" : RegionName) = "x") = False by decide,
+      show (("y" : RegionName) = "gamma") = False by decide,
+      show (("y" : RegionName) = "beta") = False by decide,
+      ↓reduceIte] at h1
+    rw [h1]
+    simp only [affine, normalized, center, mean_xRow0, Option.getD_some]
+    simp [xRow0, wVec, bVec]
+    ring
+  have hFrameX0 : s'.readMem "flat" 0 = -1 := by
+    have hf := hFrame "flat" 0 (Or.inr ⟨by
+      intro j
+      fin_cases j <;> simp [fusedIO, fusedAlloc, FlatAlloc.addr], by simp [fusedIO]⟩)
+    unfold BlockState.readMem
+    rw [hf]
+    have hdec : fusedAlloc.decode 0 = some (("x" : RegionName), 0) := by
+      have := fusedAlloc.decode_addr hDisj (r := "x") (by simp [fusedAlloc]) (o := 0) (by simp [fusedAlloc])
+      simpa [fusedAlloc, FlatAlloc.addr] using this
+    have hflat : (fusedAlloc.flattenState (optState Bool.true)).mem "flat" 0 = MemCell.real (-1) := by
+      simp only [FlatAlloc.flattenState, FlatAlloc.readFlat, hdec,
+        show ("flat" : RegionName) = fusedAlloc.flat from rfl, ↓reduceIte]
+      rfl
+    rw [hflat]
+    rfl
+  exact ⟨s', hExec, hY1, by rw [hY1]; linarith [invStd_xRow0_pos], hFrameX0⟩
+
 /-- Witness for `optionalForward_run`: executes `fusedMathKernel` on `xRow0 = [-1, 1]`
-for both `some bVec` and `none`, showing lane 1 differs by `7`, overwrites sentinel
-`99`, and preserves unrelated region `"other"`. -/
+for both `some bVec` and `none`, pinning `y[1] = 3 * invStd xRow0 + 7` (bias on),
+showing lane 1 differs by `7`, and preserving unrelated region `"other"`. -/
 theorem optionalForward_run_witness :
     ∃ tBias tNoBias,
       exec (fusedMathKernel "x" "gamma" "beta" "y" 2 2 epsilon).toAlgKernel (optState Bool.true) = some tBias ∧
       exec (fusedMathKernel "x" "gamma" "beta" "y" 2 2 epsilon).toAlgKernel (optState Bool.false) = some tNoBias ∧
+      tBias.readMem "y" 1 = 3 * invStd xRow0 + 7 ∧
       tBias.readMem "y" 1 - tNoBias.readMem "y" 1 = 7 ∧
       tBias.mem "other" 0 = MemCell.real 99 := by
   have hxT : Examples.InputRowLoadedAt (optState Bool.true) "x" 2 2 xRow0 := by
@@ -150,7 +215,14 @@ theorem optionalForward_run_witness :
     optionalForward_run 2 2 (by decide) (optState Bool.true) xRow0 wVec (some bVec) hxT hwT hbT
   obtain ⟨tN, hEN, hVN, _⟩ :=
     optionalForward_run 2 2 (by decide) (optState Bool.false) xRow0 wVec none hxF hwF hbF
-  refine ⟨tB, tN, hEB, hEN, ?_, ?_⟩
+  refine ⟨tB, tN, hEB, hEN, ?_, ?_, ?_⟩
+  · have h1 := hVB 1
+    have hpidT : (optState Bool.true).pid = 0 := rfl
+    simp only [hpidT, Fin.val_one, Nat.zero_mul, Nat.zero_add] at h1
+    rw [h1]
+    simp only [affine, normalized, center, mean_xRow0, Option.getD_some]
+    simp [xRow0, wVec, bVec]
+    ring
   · have h1 := hVB 1
     have h2 := hVN 1
     have hpidT : (optState Bool.true).pid = 0 := rfl
@@ -335,24 +407,90 @@ theorem forwardStats_and_forward_exec_witness :
       exact inv_lt_one_of_one_lt₀ hgt
     linarith
 
+private def xRow768 : Row 768 := fun j => if j = (767 : Fin 768) then 768 else 0
+private def wVec768 : Row 768 := fun _ => 2
+private def bVec768 : Row 768 := fun j => if j = (767 : Fin 768) then 11 else 0
+
+private theorem mean_xRow768 : mean xRow768 = 1 := by
+  unfold mean xRow768
+  rw [Finset.sum_ite_eq']
+  simp
+
+private theorem variance_xRow768 : variance xRow768 = 767 := by
+  unfold variance mean center
+  simp only [mean_xRow768]
+  have hterm : ∀ j : Fin 768,
+      (xRow768 j - 1) ^ 2 = (if j = (767 : Fin 768) then (767 ^ 2 - 1 : ℝ) else 0) + 1 := by
+    intro j
+    by_cases h : j = (767 : Fin 768)
+    · subst h; simp [xRow768]; norm_num
+    · simp [xRow768, h]
+  simp only [hterm, Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ,
+    Fintype.card_fin, nsmul_eq_mul, mul_one]
+  rw [Finset.sum_ite_eq']
+  simp
+  norm_num
+
+private theorem invStd_xRow768_pos : 0 < invStd xRow768 := by
+  unfold invStd
+  rw [variance_xRow768]
+  unfold epsilon
+  positivity
+
 private def gpt768State : BlockState :=
   { (default : BlockState) with
-    mem := fun r k => .real (if r = "b" ∧ k = 767 then 11 else if r = "y" then 99 else 0) }
+    mem := fun r k => .real (
+      if r = ("x" : RegionName) ∧ k = 767 then 768
+      else if r = ("w" : RegionName) then 2
+      else if r = ("b" : RegionName) ∧ k = 767 then 11
+      else if r = ("y" : RegionName) then 99
+      else 0) }
 
-/-- Witness for `forward768_exec`: GPT-2 768-feature launch in 1024 lanes
-overwrites sentinel `99` at live lane `767` with `11` (bias on) or `0` (bias off). -/
+/-- Witness for `forward768_exec`: GPT-2 768-feature launch in 1024 lanes on
+non-degenerate `x[767] = 768` (other `x = 0`, so `mean = 1`, `variance = 767`),
+`w ≡ 2`, and `b[767] = 11` writes `y[767] = 1534 * invStd xRow768 + 11`
+(bias on, `> 11` and `≠ 99`) or `1534 * invStd xRow768` (bias off, `> 0`). -/
 theorem forward768_exec_witness :
     (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.true).eraseDType.toAlgKernel
-        gpt768State).map (fun t => t.readMem "y" 767) = some 11 ∧
+        gpt768State).map (fun t => t.readMem "y" 767) = some (1534 * invStd xRow768 + 11) ∧
+    11 < 1534 * invStd xRow768 + 11 ∧
     (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.false).eraseDType.toAlgKernel
-        gpt768State).map (fun t => t.readMem "y" 767) = some 0 := by
-  constructor
+        gpt768State).map (fun t => t.readMem "y" 767) = some (1534 * invStd xRow768) ∧
+    0 < 1534 * invStd xRow768 := by
+  have hx : (fun j : Fin 768 => gpt768State.readMem "x" (gpt768State.pids 0 * 768 + j)) = xRow768 := by
+    funext j
+    have hpid : gpt768State.pids 0 = 0 := rfl
+    rw [hpid, Nat.zero_mul, Nat.zero_add]
+    by_cases h : j = (767 : Fin 768)
+    · subst h; rfl
+    · have hne : j.val ≠ 767 := fun hv => h (Fin.ext hv)
+      simp [gpt768State, BlockState.readMem, xRow768, h, hne]
+  have hw : (fun j : Fin 768 => gpt768State.readMem "w" j) = wVec768 := by
+    funext j; rfl
+  have hb : (fun j : Fin 768 => gpt768State.readMem "b" j) = bVec768 := by
+    funext j
+    by_cases h : j = (767 : Fin 768)
+    · subst h; rfl
+    · have hne : j.val ≠ 767 := fun hv => h (Fin.ext hv)
+      simp [gpt768State, BlockState.readMem, bVec768, h, hne]
+  have hAffTrue : affine xRow768 wVec768 (some bVec768) ⟨767, by decide⟩ = 1534 * invStd xRow768 + 11 := by
+    simp only [affine, normalized, center, mean_xRow768, Option.getD_some, xRow768, wVec768, bVec768,
+      show (⟨767, by decide⟩ : Fin 768) = (767 : Fin 768) from rfl, ↓reduceIte]
+    ring
+  have hAffFalse : affine xRow768 wVec768 none ⟨767, by decide⟩ = 1534 * invStd xRow768 := by
+    simp only [affine, normalized, center, mean_xRow768, Option.getD_none, xRow768, wVec768,
+      show (⟨767, by decide⟩ : Fin 768) = (767 : Fin 768) from rfl, ↓reduceIte]
+    ring
+  have hPos := invStd_xRow768_pos
+  refine ⟨?_, by linarith, ?_, by linarith⟩
   · have h := forward768_exec gpt768State Bool.true ⟨767, by decide⟩
-    simpa only [affine, show gpt768State.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
-      show gpt768State.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
+    simp only [↓reduceIte] at h
+    rw [hx, hw, hb, hAffTrue] at h
+    simpa [show gpt768State.pids 0 = 0 by rfl] using h
   · have h := forward768_exec gpt768State Bool.false ⟨767, by decide⟩
-    simpa only [affine, show gpt768State.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
-      show gpt768State.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
+    simp only [Bool.false_eq_true, ↓reduceIte] at h
+    rw [hx, hw, hAffFalse] at h
+    simpa [show gpt768State.pids 0 = 0 by rfl] using h
 
 private def bwdXState : BlockState :=
   { (rowExecState 0) with
