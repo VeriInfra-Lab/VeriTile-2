@@ -97,9 +97,12 @@ theorem pending_wait_blocked_then_fires (w : CellWrites) (σ : DistState) :
   · change (w.put mid.mem dst (σ.cell src)).cell dst = _
     exact w.read_same _ _ _
   · apply CountingEdge.hb
-    refine ⟨writer,.complete put,watch,.delivered writer,1,.shmem .release,1,.shmem .acquire,
-      by decide,?_,rfl,?_,?_,⟨rfl,rfl,Or.inr rfl⟩⟩
-    all_goals simp [hist, Occurrence.event?, writer, waitD, waitFor, Occurrence.onlyAddsTo, Event.onlyAddsTo, put, transfer, Tests.T06Put.k12]
+    refine ⟨writer,.complete put,watch,.delivered writer,1,.shmem .release,.ge,1,.shmem .acquire,
+      by decide,?_,rfl,?_,Or.inl rfl,id,?_,⟨rfl,rfl,Or.inr rfl⟩⟩
+    · simp [hist, Occurrence.event?, writer, put, transfer, Tests.T06Put.k12]
+    · simp [hist, Occurrence.event?, writer, waitD, waitFor, put, transfer, Tests.T06Put.k12]
+    · intro k _ lo hi _
+      omega
 
 
 #axiomsClean pending_wait_blocked_then_fires

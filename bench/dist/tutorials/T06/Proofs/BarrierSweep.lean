@@ -364,8 +364,10 @@ private theorem delivery_acquired (w : CellWrites) (init : DistState) (k : Fin 4
     HB (launch Bool.true w) (endState w init).history (dstOf k) (2+3*k.val) (13+10*(peer k).val+2*k.val) := by
   apply CountingEdge.hb
   refine ⟨issuer k,.complete (transfer k),proxy (peer k),.delivered (issuer k),1,.shmem .release,
-    1,.shmem .acquire,by omega,observedPut _ _ _,(fields k).2.2.2,observedAcquire _ _ _ _,?_,?_⟩
-  · exact fun x hx => allAdds w _ sweep (by simp [additive,Launch.initial]) x (List.mem_of_mem_take hx) k
+    .ge,1,.shmem .acquire,by omega,observedPut _ _ _,(fields k).2.2.2,observedAcquire _ _ _ _,
+    Or.inl rfl,id,?_,?_⟩
+  · intro _ x _ _ atX
+    exact allAdds w _ sweep (by simp [additive,Launch.initial]) x (List.mem_of_getElem? atX) k
   · exact ⟨rfl,rfl,Or.inr rfl⟩
 
 /-- A complete eight-agent run of the four-rank K12/host-barrier phase.
