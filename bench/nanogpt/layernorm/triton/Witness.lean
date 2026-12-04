@@ -98,6 +98,38 @@ private theorem inputGrad_xRow0_neg : inputGrad xRow0 wVec dyRow0 0 < 0 := by
   rw [hval]
   nlinarith
 
+def xRow3 : Row 3 := ![-1, 0, 1]
+def wVec3 : Row 3 := ![1, 4, 2]
+def bVec3 : Row 3 := ![3, 5, 7]
+def dyRow3 : Row 3 := ![2, 2, 1]
+def dir3 : Row 3 := ![0, 1, 0]
+
+private theorem mean_xRow3 : mean xRow3 = 0 := by
+  simp [mean, xRow3, Fin.sum_univ_three]
+
+private theorem variance_xRow3 : variance xRow3 = 2 / 3 := by
+  simp [variance, mean, center, xRow3, Fin.sum_univ_three]
+  norm_num
+
+private theorem one_lt_invStd_xRow3 : 1 < invStd xRow3 := by
+  unfold invStd
+  rw [variance_xRow3]
+  unfold epsilon
+  have hpos : (0 : ℝ) < 2 / 3 + 1 / 100000 := by norm_num
+  have hlt1 : Real.sqrt (2 / 3 + 1 / 100000) < 1 := by
+    rw [Real.sqrt_lt' (by norm_num)]
+    norm_num
+  exact one_lt_inv₀ (Real.sqrt_pos.mpr hpos) |>.mpr hlt1
+
+private theorem inputGrad_xRow3_eq :
+    inputGrad xRow3 wVec3 dyRow3 1 = 4 * invStd xRow3 := by
+  simp [inputGrad, mean, normalized, center, xRow3, wVec3, dyRow3, Fin.sum_univ_three]
+  left; norm_num
+
+private theorem four_lt_inputGrad_xRow3 : 4 < inputGrad xRow3 wVec3 dyRow3 1 := by
+  rw [inputGrad_xRow3_eq]
+  linarith [one_lt_invStd_xRow3]
+
 /-! ### 1. Spec.lean witnesses (`fusedForward_correct`, `optionalForward_run`, `forwardGrid_correct`) -/
 
 private def optState (hasBias : Bool) : BlockState :=
@@ -283,22 +315,23 @@ theorem forwardGrid_correct_witness :
 
 /-! ### 2. Backward.lean & maskedInputDerivative witnesses -/
 
-/-- Witness for `inputGrad_correct` and `maskedInputDerivative`: on `n = 2, block = 4`,
-`xRow0 = [-1, 1]`, `wVec = [2, 3]`, `dyRow0 = [1, 2]`, perturbation `dir0 = [1, 0]`,
-both derivatives equal `inputGrad xRow0 wVec dyRow0 0`, which is strictly negative. -/
+/-- Witness for `inputGrad_correct` and `maskedInputDerivative`: on `n = 3, block = 4`,
+`xRow3 = [-1, 0, 1]` (`mean = 0`, `variance = 2/3`, `invStd > 1`), `wVec3 = [1, 4, 2]`,
+`dyRow3 = [2, 2, 1]`, perturbation `dir3 = [0, 1, 0]`, both derivatives equal
+`inputGrad xRow3 wVec3 dyRow3 1 = 4 * invStd xRow3 > 4` (`≈ 4.899`). -/
 theorem inputGrad_and_masked_witness :
-    HasDerivAt (fun t => ∑ i, dyRow0 i * affine (fun j => xRow0 j + t * dir0 j) wVec (some bVec) i)
-      (inputGrad xRow0 wVec dyRow0 0) 0 ∧
-    HasDerivAt (fun t => ∑ i, dyRow0 i * maskedForward 4 (fun j => xRow0 j + t * dir0 j) wVec (some bVec) i)
-      (inputGrad xRow0 wVec dyRow0 0) 0 ∧
-    inputGrad xRow0 wVec dyRow0 0 < 0 := by
-  have hdot : (∑ i : Fin 2, inputGrad xRow0 wVec dyRow0 i * dir0 i) = inputGrad xRow0 wVec dyRow0 0 := by
-    simp [Fin.sum_univ_two, dir0]
-  have hmdot : (∑ i : Fin 2, maskedDX 4 xRow0 wVec dyRow0 i * dir0 i) = inputGrad xRow0 wVec dyRow0 0 := by
-    simp [maskedDX_correct (by decide : 2 ≤ 4), Fin.sum_univ_two, dir0]
-  exact ⟨hdot ▸ inputGrad_correct (by decide) xRow0 wVec dyRow0 dir0 (some bVec),
-         hmdot ▸ maskedInputDerivative (by decide) (by decide) xRow0 wVec dyRow0 dir0 (some bVec),
-         inputGrad_xRow0_neg⟩
+    HasDerivAt (fun t => ∑ i, dyRow3 i * affine (fun j => xRow3 j + t * dir3 j) wVec3 (some bVec3) i)
+      (4 * invStd xRow3) 0 ∧
+    HasDerivAt (fun t => ∑ i, dyRow3 i * maskedForward 4 (fun j => xRow3 j + t * dir3 j) wVec3 (some bVec3) i)
+      (4 * invStd xRow3) 0 ∧
+    4 < 4 * invStd xRow3 := by
+  have hdot : (∑ i : Fin 3, inputGrad xRow3 wVec3 dyRow3 i * dir3 i) = 4 * invStd xRow3 := by
+    simp [Fin.sum_univ_three, dir3, inputGrad_xRow3_eq]
+  have hmdot : (∑ i : Fin 3, maskedDX 4 xRow3 wVec3 dyRow3 i * dir3 i) = 4 * invStd xRow3 := by
+    simp [maskedDX_correct (by decide : 3 ≤ 4), Fin.sum_univ_three, dir3, inputGrad_xRow3_eq]
+  exact ⟨hdot ▸ inputGrad_correct (by decide) xRow3 wVec3 dyRow3 dir3 (some bVec3),
+         hmdot ▸ maskedInputDerivative (by decide) (by decide) xRow3 wVec3 dyRow3 dir3 (some bVec3),
+         by linarith [one_lt_invStd_xRow3]⟩
 
 /-- Witness for `weightGrad_correct` and `biasGrad_correct`: on the 2-row batch
 `(xBatch, dyBatch)` at feature `i = 1`, `biasGrad = 7 ≠ 0` and `weightGrad > 0`. -/
@@ -492,39 +525,50 @@ theorem forward768_exec_witness :
     rw [hx, hw, hAffFalse] at h
     simpa [show gpt768State.pids 0 = 0 by rfl] using h
 
-private def bwdXState : BlockState :=
-  { (rowExecState 0) with
+private def bwdX3State : BlockState :=
+  { (default : BlockState) with
     mem := fun r o =>
-      if r = ("mean" : RegionName) ∧ o = 0 then MemCell.real (mean xRow0)
-      else if r = ("rstd" : RegionName) ∧ o = 0 then MemCell.real (invStd xRow0)
-      else (rowExecState 0).mem r o }
+      if r = ("x" : RegionName) then
+        if h : o < 3 then MemCell.real (xRow3 ⟨o, h⟩) else MemCell.real 0
+      else if r = ("w" : RegionName) then
+        if h : o < 3 then MemCell.real (wVec3 ⟨o, h⟩) else MemCell.real 0
+      else if r = ("dy" : RegionName) then
+        if h : o < 3 then MemCell.real (dyRow3 ⟨o, h⟩) else MemCell.real 0
+      else if r = ("mean" : RegionName) ∧ o = 0 then MemCell.real (mean xRow3)
+      else if r = ("rstd" : RegionName) ∧ o = 0 then MemCell.real (invStd xRow3)
+      else MemCell.real 99 }
 
-/-- Witness for `backwardX_exec`: with saved statistics for `xRow0 = [-1, 1]`,
-`Source._backward_x` (`n = 2, block = 4`) overwrites sentinel `99` at `dx[0]`
-with `inputGrad xRow0 wVec dyRow0 0 < 0`. -/
+/-- Witness for `backwardX_exec`: with saved statistics for `n = 3, block = 4`,
+`xRow3 = [-1, 0, 1]` (`mean = 0`, `variance = 2/3`, `invStd > 1`), `wVec3 = [1, 4, 2]`,
+and `dyRow3 = [2, 2, 1]`, `Source._backward_x` overwrites sentinel `99` at `dx[1]`
+with `inputGrad xRow3 wVec3 dyRow3 1 = 4 * invStd xRow3 > 4` (`≈ 4.899`). -/
 theorem backwardX_exec_witness :
-    ∃ t, exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
-        bwdXState = some t ∧
-      t.readMem "dx" 0 = inputGrad xRow0 wVec dyRow0 0 ∧
-      t.readMem "dx" 0 < 0 := by
-  have hrow : (fun j : Fin 2 => bwdXState.readMem "x" (bwdXState.pids 0 * 2 + j)) = xRow0 := by
+    ∃ t, exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 3 4).eraseDType.toAlgKernel
+        bwdX3State = some t ∧
+      t.readMem "dx" 1 = 4 * invStd xRow3 ∧
+      4 < t.readMem "dx" 1 := by
+  have hrow : (fun j : Fin 3 => bwdX3State.readMem "x" (bwdX3State.pids 0 * 3 + j)) = xRow3 := by
     funext j; fin_cases j <;> rfl
-  have hw : (fun j : Fin 2 => bwdXState.readMem "w" j) = wVec := by
+  have hw : (fun j : Fin 3 => bwdX3State.readMem "w" j) = wVec3 := by
     funext j; fin_cases j <;> rfl
-  have hdy : (fun j : Fin 2 => bwdXState.readMem "dy" (bwdXState.pids 0 * 2 + j)) = dyRow0 := by
+  have hdy : (fun j : Fin 3 => bwdX3State.readMem "dy" (bwdX3State.pids 0 * 3 + j)) = dyRow3 := by
     funext j; fin_cases j <;> rfl
-  have hm : bwdXState.readMem "mean" (bwdXState.pids 0) = mean (fun j : Fin 2 => bwdXState.readMem "x" (bwdXState.pids 0 * 2 + j)) := by
+  have hm : bwdX3State.readMem "mean" (bwdX3State.pids 0) =
+      mean (fun j : Fin 3 => bwdX3State.readMem "x" (bwdX3State.pids 0 * 3 + j)) := by
     rw [hrow]; rfl
-  have hs : bwdXState.readMem "rstd" (bwdXState.pids 0) = invStd (fun j : Fin 2 => bwdXState.readMem "x" (bwdXState.pids 0 * 2 + j)) := by
+  have hs : bwdX3State.readMem "rstd" (bwdX3State.pids 0) =
+      invStd (fun j : Fin 3 => bwdX3State.readMem "x" (bwdX3State.pids 0 * 3 + j)) := by
     rw [hrow]; rfl
-  have h := backwardX_exec 2 4 (by decide) bwdXState 0 hm hs
-  cases hE : exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel bwdXState with
+  have h := backwardX_exec 3 4 (by decide) bwdX3State 1 hm hs
+  cases hE : exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 3 4).eraseDType.toAlgKernel bwdX3State with
   | none => simp [hE] at h
   | some t =>
     simp only [hE, Option.map_some, Option.some.injEq] at h
-    have hdx : t.readMem "dx" 0 = inputGrad xRow0 wVec dyRow0 0 := by
-      simpa [show bwdXState.pids 0 = 0 by rfl, hrow, hw, hdy] using h
-    exact ⟨t, rfl, hdx, hdx ▸ inputGrad_xRow0_neg⟩
+    have hdx : t.readMem "dx" 1 = 4 * invStd xRow3 := by
+      have h1 : t.readMem "dx" 1 = inputGrad xRow3 wVec3 dyRow3 1 := by
+        simpa [show bwdX3State.pids 0 = 0 by rfl, hrow, hw, hdy] using h
+      exact h1.trans inputGrad_xRow3_eq
+    exact ⟨t, rfl, hdx, by rw [hdx]; linarith [one_lt_invStd_xRow3]⟩
 
 private def affineState : BlockState :=
   { (default : BlockState) with
@@ -577,29 +621,31 @@ theorem backward_affine_exec_witness :
 
 /-! ### 4. Independent refutation attempt: stale `rstd = 0` refutes `backwardX_exec` -/
 
-private def staleRstdState : BlockState :=
-  { (rowExecState 0) with
+private def staleRstd3State : BlockState :=
+  { bwdX3State with
     mem := fun r o =>
-      if r = ("mean" : RegionName) ∧ o = 0 then MemCell.real (mean xRow0)
-      else if r = ("rstd" : RegionName) ∧ o = 0 then MemCell.real 0
-      else (rowExecState 0).mem r o }
+      if r = ("rstd" : RegionName) ∧ o = 0 then MemCell.real 0
+      else bwdX3State.mem r o }
 
 private theorem liftSumW {B : Nat} (g : Fin B → ℝ) (f : Fin B → WithBot ℝ)
     (h : ∀ j, f j = some (g j)) :
     ∑ j, f j = some (∑ j, g j) := by
   simp only [h, WithBot.sum_someTerm_eq_some]
 
-/-- Independent refutation attempt: dropping `hs` (`s.readMem "rstd" = invStd`)
-from `backwardX_exec` by supplying stale `rstd = 0` (with accurate `mean`) causes
-`Source._backward_x` to execute and write `dx[0] = 0`, contradicting the true
-negative gradient `inputGrad xRow0 wVec dyRow0 0 < 0`. -/
+/-- Independent refutation attempt on `n = 3, block = 4`: dropping `hs`
+(`s.readMem "rstd" = invStd`) from `backwardX_exec` by supplying stale `rstd = 0`
+(with accurate `mean = 0` for `xRow3 = [-1, 0, 1]`, `wVec3 = [1, 4, 2]`,
+`dyRow3 = [2, 2, 1]`) causes `Source._backward_x` to execute and write `dx[1] = 0`,
+whereas the true input gradient is `inputGrad xRow3 wVec3 dyRow3 1 = 4 * invStd xRow3 > 4`
+(`≈ 4.899`), separating the stale output from the true gradient by more than `4`. -/
 theorem refute_backwardX_stale_rstd :
-    ∃ t, exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
-        staleRstdState = some t ∧
-      t.readMem "dx" 0 = 0 ∧
-      t.readMem "dx" 0 ≠ inputGrad xRow0 wVec dyRow0 0 := by
-  have hE : (exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
-      staleRstdState).map (fun t => t.readMem "dx" 0) = some 0 := by
+    ∃ t, exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 3 4).eraseDType.toAlgKernel
+        staleRstd3State = some t ∧
+      t.readMem "dx" 1 = 0 ∧
+      4 < inputGrad xRow3 wVec3 dyRow3 1 - t.readMem "dx" 1 ∧
+      t.readMem "dx" 1 ≠ inputGrad xRow3 wVec3 dyRow3 1 := by
+  have hE : (exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 3 4).eraseDType.toAlgKernel
+      staleRstd3State).map (fun t => t.readMem "dx" 1) = some 0 := by
     simp only [exec, Source._backward_x, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
       ComputeKernel.fromKernelBody, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?,
       ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeKernel.eraseDType,
@@ -609,26 +655,27 @@ theorem refute_backwardX_stale_rstd :
       Except.bind, bind, List.map]
     simp [stepStmts, stepStmt, evalOp.eq_def, Tile.bop, Tile.cop, NumericDType.add,
       NumericDType.mul, NumericDType.sub, NumericDType.div, ComparableDType.lt,
-      -Tile.scalar_eta, Option.bind, staleRstdState, rowExecState,
-      xBatch, xRow0, wVec, dyBatch, dyRow0, BlockState.readMem, BlockState.writeMem_mem,
+      -Tile.scalar_eta, Option.bind, staleRstd3State, bwdX3State,
+      xRow3, wVec3, dyRow3, BlockState.readMem, BlockState.writeMem_mem,
       TileShape.insertAxisIndex, TileShape.axisDim, TileShape.allIndices, List.finRange,
       show (0.0 : ℝ) = 0 by norm_num]
-    erw [liftSumW (fun j : Fin 4 => if j.val < 2 then
-      (if h : j.val / 2 < 2 then dyBatch ⟨j.val / 2, h⟩ ⟨j.val % 2, Nat.mod_lt _ (by decide)⟩ else 0) *
-        (if h : j.val < 2 then wVec ⟨j.val, h⟩ else 0) else 0) _ ?hg]
+    erw [liftSumW (fun j : Fin 4 => if j.val < 3 then
+      (if h : j.val < 3 then dyRow3 ⟨j.val, h⟩ else 0) *
+        (if h : j.val < 3 then wVec3 ⟨j.val, h⟩ else 0) else 0) _ ?hg]
     case hg =>
-      intro k; fin_cases k <;> simp [dyBatch, dyRow0, wVec]
+      intro k; fin_cases k <;> simp [dyRow3, wVec3]
     erw [liftSumW (fun _ : Fin 4 => (0 : ℝ)) _ ?hz]
     case hz =>
       intro k; fin_cases k <;> simp
     simp
     rfl
-  cases hRun : exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
-      staleRstdState with
+  cases hRun : exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 3 4).eraseDType.toAlgKernel
+      staleRstd3State with
   | none => simp [hRun] at hE
   | some t =>
     simp only [hRun, Option.map_some, Option.some.injEq] at hE
-    exact ⟨t, rfl, hE, by rw [hE]; exact ne_of_gt inputGrad_xRow0_neg⟩
+    have h4 := four_lt_inputGrad_xRow3
+    exact ⟨t, rfl, hE, by linarith, by linarith⟩
 
 end
 
