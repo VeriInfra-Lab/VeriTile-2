@@ -761,6 +761,10 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
 
+[[lean_lib]]
+name = "MoEAllToAllSingle2D"
+globs = ["bench.dist.moe.all_to_all_single_2d.+"]
+
 # Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
 # rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
 # modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
