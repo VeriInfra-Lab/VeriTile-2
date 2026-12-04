@@ -48,6 +48,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
+          "python3 scripts/check_upstream_ports.py"
+          "python3 -B -m unittest scripts.test_check_upstream_ports"
           "python3 -B -m unittest scripts.test_exec_private_move"
           "python3 scripts/check_test_sorry.py --sources"
           "python3 scripts/test_trust_kernel_labels.py DocumentedLabels"
@@ -56,7 +58,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/check_bench_staging_imports.py"
           "python3 -B -m unittest discover -s scripts -p test_check_bench_staging_imports.py"
           "python3 scripts/check_import_paths.py"
-          "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py")
+          "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py")
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
   commands+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
@@ -70,10 +73,12 @@ if [ "$lean" = 1 ]; then
   commands+=("python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/test_fork_targets.py"
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              # Fork-owned regression modules that no target gate builds.
              "bash tests/interp/run_regression.sh"
              "bash tests/interp/run_family_a1.sh"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -108,7 +113,6 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.InterpBridgeCensus"
              "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
-             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
              "lake build tests.lean.dist.JudgmentVariants"
@@ -235,7 +239,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.Tutorial06Put"
              "lake build tests.lean.dist.Tutorial06Order"
-             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder"
+             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
@@ -251,9 +255,11 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
-             "lake build tests.lean.dist.Tutorial05Aligned"
+             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment"
+             "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
+             "lake build tests.lean.dist.Tutorial06Handoff"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
@@ -289,6 +295,8 @@ if [ "$lean" = 1 ]; then
     fi
   done
   registered=$($profile_python scripts/registered_lean_modules.py "${!covered[@]}") || exit 1
+  # A helper that exits 0 with no output would drop every batch (#962).
+  [ -n "$registered" ] || { echo "registered_lean_modules.py listed no module" >&2; exit 1; }
   missing=()
   for module in $registered; do
     if [[ ! -v covered[$module] ]]; then
@@ -343,11 +351,13 @@ stop() {
 trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
 # A concurrent run starts after the command before it and ends before the command after it:
-# the four replays, then check_frozen_statements.py with test_fork_targets.py (VeriTileStaging
-# lies between). test_fork_targets.py writes probe modules into the checkout, so it never
-# overlaps a replay.
+# the four replays, then check_frozen_statements.py with test_fork_targets.py and the FP suite
+# (VeriTileStaging lies between). test_fork_targets.py writes probe modules into the checkout, so
+# it never overlaps a replay. The FP suite's Lake builds rebuild none of the frozen statements' modules
+# or their imports: the four targets and VeriTileStaging built all of them before (#989).
 concurrent() {
-  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ]]
+  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ||
+     $1 == *"unittest discover -s scripts -p test_fp_*.py" ]]
 }
 run() {
   local index=$1 code test_args=()

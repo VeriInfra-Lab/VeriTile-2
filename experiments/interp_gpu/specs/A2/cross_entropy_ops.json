@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "cross_entropy_ops",
+    "lean": "VeriTile.Bench.Repairs.CrossEntropyOps.forwardKernel",
+    "source": "bench/tritonbench_g/cross_entropy_ops/cross_entropy_ops.py::cross_entropy_fwd_kernel"
+  },
+  "grid": [
+    2,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4,
+    "HAS_SMOOTHING": 1,
+    "SPLIT": 0
+  },
+  "arguments": [
+    {
+      "parameter": "loss_ptr",
+      "buffer": "loss_ptr"
+    },
+    {
+      "parameter": "lse_ptr",
+      "buffer": "lse_ptr"
+    },
+    {
+      "parameter": "z_loss_ptr",
+      "buffer": "z_loss_ptr"
+    },
+    {
+      "parameter": "logits_ptr",
+      "buffer": "logits_ptr"
+    },
+    {
+      "parameter": "labels_ptr",
+      "buffer": "labels_ptr"
+    },
+    {
+      "parameter": "smoothing",
+      "value": 0.25
+    },
+    {
+      "parameter": "logit_scale",
+      "value": 2
+    },
+    {
+      "parameter": "lse_square_scale",
+      "value": 0.125
+    },
+    {
+      "parameter": "ignored_index",
+      "value": -100
+    },
+    {
+      "parameter": "total_classes",
+      "value": 3
+    },
+    {
+      "parameter": "class_start_idx",
+      "value": 2
+    },
+    {
+      "parameter": "n_cols",
+      "value": 3
+    },
+    {
+      "parameter": "n_rows",
+      "value": 2
+    },
+    {
+      "parameter": "logits_row_stride",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "logits_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/cross_entropy_ops-in-logits_ptr.tensor"
+        },
+        "labels_ptr": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a2/cross_entropy_ops-in-labels_ptr.tensor"
+        }
+      },
+      "expected": {
+        "loss_ptr": "tests/interp/fixtures/family_a2/cross_entropy_ops-out-loss_ptr.tensor",
+        "lse_ptr": "tests/interp/fixtures/family_a2/cross_entropy_ops-out-lse_ptr.tensor",
+        "z_loss_ptr": "tests/interp/fixtures/family_a2/cross_entropy_ops-out-z_loss_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "loss_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "lse_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "z_loss_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

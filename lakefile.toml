@@ -631,6 +631,7 @@ globs = [
   "tests.lean.dist.Tutorial05Stream",
   "tests.lean.dist.CurrentStreamOrder",
   "tests.lean.dist.StreamJoinOrder",
+  "tests.lean.dist.HostBarrier",
   "tests.lean.dist.Tutorial05HostCopy",
   "tests.lean.dist.Tutorial05Whole",
   "tests.lean.dist.Tutorial05WholeValues",
@@ -649,6 +650,7 @@ globs = [
   "tests.lean.dist.Tutorial05",
   "tests.lean.dist.Tutorial06Put",
   "tests.lean.dist.Tutorial06Order",
+  "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
@@ -669,6 +671,8 @@ globs = [
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
+  "tests.lean.dist.Tutorial05PhysicalCompletion",
+  "tests.lean.dist.Tutorial05PhysicalJudgment",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -764,3 +768,8 @@ globs = ["tests.interp.FamilyA1"]
 [[lean_lib]]
 name = "NanoGPTGradClip"
 globs = ["bench.nanogpt.grad_clip.+"]
+
+[[lean_lib]]
+name = "InterpFamilyA2"
+globs = ["tests.interp.FamilyA2"]
+moreLeancArgs = ["-O0"]
