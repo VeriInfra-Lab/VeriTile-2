@@ -109,8 +109,9 @@ The coordinator registered [#1097](https://github.com/VeriInfra-Lab/VeriTile-2/i
 | 3b — prefix-call keyword binding after brace adaptation | none independent in the gate | Scratch probe described above; masked by item 3a in the original. |
 | 4 — disabled profiler with distributed `tid(0)` | V1 original and candidate (`Profiler.create requires group_id=0, num_groups=1 and a pure leader expression`) | Direct; independently minimized in scratch. |
 | 5 — imported warp prefix and D2 source-helper bindings | none independent in the gate | No such registered binding; earlier errors mask these calls. The full bodies retain all calls. |
+| 6 — supplied-offset exchange A14 input | none independent in the gate | Scratch `region input depends on CTA memory or an event` diagnostic; added by the [coordinator](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097#issuecomment-7413436534), pending classification as a frontend binding issue versus intended A14 restriction. |
 
-The supplied-offset exchange's separate `region input depends on CTA memory or an event` scratch diagnostic is reported to the coordinator for classification (additional frontend form versus an A14 semantic restriction); it is not silently counted as a signed #1097 item.
+No new semantic guarantee for item 6 is admitted here; if the refusal is the intended A14 restriction, its scope belongs to #183/#184 after the owner’s decision.
 
 The independent complete-body probes run through Lean on stdin, one declaration at a time, and assert exactly the diagnostics above. Compilation success, a new error, or additional errors all fail the rejection check; an improvement in the frontend therefore requires revisiting the transcription rather than leaving a stale blocked claim. No raw-source syntax, control semantics, or frontend exceptions have been changed in this ticket. As required by the [assignment](https://github.com/VeriInfra-Lab/VeriTile-2/issues/183#issuecomment-7355176250), the remaining forms are reported to the coordinator for frontend dispatch.
 
