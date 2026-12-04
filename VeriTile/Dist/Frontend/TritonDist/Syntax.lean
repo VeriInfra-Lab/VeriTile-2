@@ -33,7 +33,7 @@ scoped syntax (name := shmemByteView) (priority := high)
 
 -- A source pointer can explicitly select its already-declared byte storage.
 scoped syntax (name := bytePointerRebind) (priority := high)
-  ident " = " "tl.cast(" ident "," "tl.pointer_type(" "tl.int8" ")" ")" : tritonStmt
+  atomic(ident " = " "tl.cast(" ident "," "tl.pointer_type(" "tl.int8" ")" ")") : tritonStmt
 
 declare_syntax_cat shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.barrier_all_block" "(" ")" : shmemCallStmt

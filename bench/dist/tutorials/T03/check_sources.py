@@ -157,7 +157,7 @@ def check_negative_entries(fixture):
     cast = '  symm_ptr = tl.cast(symm_ptr, tl.pointer_type(tl.int8))'
     check_entries(k4.replace(cast, '  symm_ptr = symm_flag\n' + cast),
                   'TritonDist: byte-pointer rebinding requires an unmodified int8 pointer self-cast')
-    check_entries(k4.replace(cast, cast + '\n  alias = symm_ptr'),
+    check_entries(k4.replace(cast, cast + '\n  other_ptr = symm_ptr'),
                   'TritonDist: byte-pointer view requires a direct SHMEM byte-range operand')
     check_entries(k4.replace('("symm_ptr", .i8)', '("symm_ptr", .i32)'),
                   'TritonDist: byte-pointer rebinding requires an unmodified int8 pointer self-cast')
