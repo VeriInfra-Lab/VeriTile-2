@@ -57,6 +57,31 @@ theorem forwardDerivative :
   unfold backward backwardWith; rw [hc]
   simp [Fin.sum_univ_three, dir, targetIndex?, targets, ignoreIndex, rowGrad]
 
+/-- Perturb logit `(1, 0)`, the target logit of the second sign-off row. -/
+def dirTarget : Logits 3 3 := fun i c => if i = 1 ∧ c = 0 then 1 else 0
+
+/-- Raising the target logit of row `[1, 0, 0]` (target `0`) with upstream
+gradient `3` lowers the forward mean: its derivative at `0` is the signed
+backward entry `(1, 0)`, the negative value `3 * (e / (e + 2) - 1) / 2`. -/
+theorem targetDerivative :
+    (∃ f : ℝ → ℝ,
+      (∀ t : ℝ, forward (fun i c => logits i c + t * dirTarget i c) targets = some (f t)) ∧
+      HasDerivAt (fun t : ℝ => 3 * f t) (3 * (Real.exp 1 / (Real.exp 1 + 2) - 1) / 2) 0) ∧
+    3 * (Real.exp 1 / (Real.exp 1 + 2) - 1) / 2 < 0 := by
+  have hc : activeCount ignoreIndex targets = 2 := by decide
+  obtain ⟨f, hf, hd⟩ :=
+    forward_hasDerivAt_dir (by decide) logits dirTarget targets 3 (by rw [hc]; decide)
+  have hsum : (∑ i : Fin 3, ∑ c : Fin 3, backward logits targets 3 i c * dirTarget i c) =
+      3 * (Real.exp 1 / (Real.exp 1 + 2) - 1) / 2 := by
+    simp only [Fin.sum_univ_three, dirTarget]
+    simp
+    -- `logits`/`targets` unfold to the signed row's private `logits3`/`targets3`.
+    refine (concrete_two_active_backward : backward logits targets 3 1 0 = _).trans ?_
+    ring
+  refine ⟨⟨f, hf, hsum ▸ hd⟩, ?_⟩
+  have : Real.exp 1 / (Real.exp 1 + 2) < 1 := (div_lt_one (by positivity)).mpr (by linarith)
+  linarith
+
 end VeriTile.Bench.NanoGPT.CrossEntropy.Witness
 
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.noneIffActive
@@ -64,3 +89,4 @@ end VeriTile.Bench.NanoGPT.CrossEntropy.Witness
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.stableShift
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.rowDerivative
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.forwardDerivative
+#axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.targetDerivative

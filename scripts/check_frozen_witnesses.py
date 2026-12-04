@@ -27,13 +27,12 @@ LEGACY_EXEMPTIBLE = {
     'VeriTile.Interp.interp_eq_structural_exec',
 }
 
-# Signed rows that still owe a witness: the 91 uncovered rows of fork/main f5a22f577
+# Signed rows that still owe a witness: started as the 91 uncovered rows of fork/main f5a22f577
 # (#834, coordinator decision 2026-12-04). Not exemptions. The list may only shrink:
 # delete a row when its witness lands (a listed row with a ledger row fails as stale),
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
 VeriTile.Bench.NanoGPT.CrossEntropy.concrete_allIgnored
-VeriTile.Bench.NanoGPT.CrossEntropy.concrete_two_active_backward
 VeriTile.Bench.NanoGPT.CrossEntropy.concrete_two_active_forward
 VeriTile.Bench.NanoGPT.CrossEntropy.gpt2_vocab_50257_instance
 VeriTile.Bench.NanoGPT.CrossEntropy.wrong_denominator_N_differs
@@ -202,7 +201,7 @@ def check(statements, witnesses, repo=ROOT):
                           for row in sorted(checks))
         program = 'import Lean\n' + ''.join(f'import {module}\n' for module in modules)
         program += f'private def witnessChecks : List (String × String × String) := [{pairs}]\n' + LEAN
-        with tempfile.TemporaryDirectory(prefix='veritile-witness-') as temp:
+        with tempfile.TemporaryDirectory(prefix='frozen-witness-') as temp:
             path = Path(temp) / 'Check.lean'
             path.write_text(program)
             subprocess.run(['lake', 'env', 'lean', str(path)], cwd=repo, check=True)
