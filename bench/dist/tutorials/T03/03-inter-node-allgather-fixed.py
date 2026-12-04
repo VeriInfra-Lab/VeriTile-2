@@ -1,6 +1,3 @@
-# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:1-299
-# Licence: MIT
-# Changes: host-only repair; allocate (WORLD_SIZE,) signal words per double-buffer slot (T03:277) and add a pre-launch nvshmem_barrier_all_on_stream after the local copy in perf_ag (T03:210).
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -211,7 +208,6 @@ def perf_ag(func, ag_buffers: torch.Tensor, nbytes: int,
     index_start, index_end = nbytes_per_rank * RANK, nbytes_per_rank * (RANK +
                                                                         1)
     ag_buffer[index_start:index_end].copy_(ref_tensor[index_start:index_end])
-    nvshmem_barrier_all_on_stream(torch.cuda.current_stream())
 
     def _run_all_gather_triton():
         ag_buffer = ag_buffers[ctx.signal_value % 2][:nbytes]
@@ -278,10 +274,12 @@ ctx = AllGatherContext(
     num_ranks=WORLD_SIZE,
     num_nodes=NNODES,
     symm_signals=[
-        nvshmem_create_tensor((WORLD_SIZE, ), NVSHMEM_SIGNAL_DTYPE) for _ in range(2)
+        nvshmem_create_tensor((WORLD_SIZE, ), NVSHMEM_SIGNAL_DTYPE).zero_()
+        for _ in range(2)
     ],
     signal_value=10,
 )
+nvshmem_barrier_all_on_stream(torch.cuda.current_stream())
 print("using push 1d...")
 perf_ag(
     all_gather_push_1d,

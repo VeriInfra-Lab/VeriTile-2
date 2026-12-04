@@ -2,11 +2,10 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; complete K3 body verbatim and complete K4 body with the int8 pointer cast at T03:132 written at each NVSHMEM byte-view put operand. Typed `with_triton_signature` verbatim forms and their frontend diagnostics are checked in `SourceCases.lean.in`.
 import VeriTile.Meta.StatementAudit
-import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
-/-! Typed launch signatures and elaborable distributed `Body` quotations for
-Tutorial 03 (`all_gather_push_1d_kernel` K3 and `all_gather_push_2d_kernel` K4).
+/-! Elaborable distributed `Body` quotations for Tutorial 03
+(`all_gather_push_1d_kernel` K3 and `all_gather_push_2d_kernel` K4).
 
 `check_sources.py` checks:
 - complete verbatim K3 and K4 bodies plus their typed `CallSignature` contracts
@@ -21,20 +20,6 @@ Tutorial 03 (`all_gather_push_1d_kernel` K3 and `all_gather_push_2d_kernel` K4).
 namespace VeriTile.Bench.T03
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
-
-/-- Typed call signature for K3 (`all_gather_push_1d_kernel`, `T03:62-63`).
-The host allocates `symm_ag_buffer` as `torch.int8` (`T03:268`) and
-`symm_signals` with `NVSHMEM_SIGNAL_DTYPE` (`torch.int64`, `T03:276-278`). -/
-def push1dSignature : CallSignature where
-  pointers := [("symm_ptr", .i8), ("symm_flag", .i64)]
-  scalars := [("bytes_per_rank", .integer), ("rank", .integer), ("signal_value", .integer)]
-  constexpr := ["WORLD_SIZE"]
-
-/-- Typed call signature for K4 (`all_gather_push_2d_kernel`, `T03:112-120`). -/
-def push2dSignature : CallSignature where
-  pointers := [("symm_ptr", .i8), ("symm_flag", .i64)]
-  scalars := [("bytes_per_rank", .integer), ("rank", .integer), ("signal_value", .integer)]
-  constexpr := ["NNODES", "WORLD_SIZE"]
 
 /-- K3 `all_gather_push_1d_kernel` (`T03:62-95`), complete verbatim body
 elaborating as a distributed `Body` under implicit SIMT-region inference (#912). -/

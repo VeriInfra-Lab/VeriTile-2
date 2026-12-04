@@ -117,27 +117,35 @@ def check_host_and_fix(original_text, fixed_text):
     if [ast.unparse(k.value) for k in k4_call.keywords if k.arg == 'num_warps'] != ['32']:
         raise ValueError('K4 launch no longer passes num_warps=32')
 
-    # Verify exact host delta: (1,) -> (WORLD_SIZE,) in symm_signals and pre-launch barrier in perf_ag.
+    # Verify exact host delta: allocate + zero-initialize (WORLD_SIZE,) signals and
+    # barrier after ctx creation before launching perf_ag.
     mutated = copy.deepcopy(orig)
     replaced_alloc = 0
-    for node in ast.walk(mutated):
-        if (isinstance(node, ast.Call)
-                and ast.unparse(node.func) == 'nvshmem_create_tensor'
-                and len(node.args) == 2
-                and ast.unparse(node.args[0]) == '(1,)'
-                and ast.unparse(node.args[1]) == 'NVSHMEM_SIGNAL_DTYPE'):
-            node.args[0] = ast.parse('(WORLD_SIZE,)', mode='eval').body
-            replaced_alloc += 1
+
+    class FixSignalAlloc(ast.NodeTransformer):
+        def visit_Call(self, node):
+            nonlocal replaced_alloc
+            if (ast.unparse(node.func) == 'nvshmem_create_tensor'
+                    and len(node.args) == 2
+                    and ast.unparse(node.args[0]) == '(1,)'
+                    and ast.unparse(node.args[1]) == 'NVSHMEM_SIGNAL_DTYPE'):
+                node.args[0] = ast.parse('(WORLD_SIZE,)', mode='eval').body
+                replaced_alloc += 1
+                return ast.Call(func=ast.Attribute(value=node, attr='zero_', ctx=ast.Load()),
+                                args=[], keywords=[])
+            return self.generic_visit(node)
+
+    FixSignalAlloc().visit(mutated)
     if replaced_alloc != 1:
         raise ValueError(f'expected one (1,) NVSHMEM_SIGNAL_DTYPE allocation, found {replaced_alloc}')
 
-    perf = function(mutated, 'perf_ag')
-    copy_idx = [i for i, s in enumerate(perf.body)
-                if ast.unparse(s) == 'ag_buffer[index_start:index_end].copy_(ref_tensor[index_start:index_end])']
-    if len(copy_idx) != 1:
-        raise ValueError('expected one local copy_ statement in perf_ag')
-    perf.body.insert(copy_idx[0] + 1,
-                     ast.parse('nvshmem_barrier_all_on_stream(torch.cuda.current_stream())').body[0])
+    ctx_idx = [i for i, s in enumerate(mutated.body)
+               if isinstance(s, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == 'ctx' for t in s.targets)]
+    if len(ctx_idx) != 1:
+        raise ValueError(f'expected one module-level ctx assignment, found {len(ctx_idx)}')
+    mutated.body.insert(ctx_idx[0] + 1,
+                        ast.parse('nvshmem_barrier_all_on_stream(torch.cuda.current_stream())').body[0])
     if ast.dump(mutated) != ast.dump(fixed):
         raise ValueError('unexpected host delta in 03-inter-node-allgather-fixed.py')
 

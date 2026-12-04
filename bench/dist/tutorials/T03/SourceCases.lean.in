@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:61-95,111-177
 -- Licence: MIT
--- Changes: verbatim complete K3 and K4 bodies wrapped in `with_triton_signature` to record exact frontend rejection diagnostics.
+-- Changes: transcribed to Lean; verbatim complete K3 and K4 bodies wrapped in `with_triton_signature` to record exact frontend rejection diagnostics.
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
