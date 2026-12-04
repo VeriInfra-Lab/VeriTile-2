@@ -33,8 +33,6 @@ LEGACY_EXEMPTIBLE = {
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
 VeriTile.Bench.NanoGPT.CrossEntropy.concrete_allIgnored
-VeriTile.Bench.NanoGPT.CrossEntropy.concrete_two_active_forward
-VeriTile.Bench.NanoGPT.CrossEntropy.gpt2_vocab_50257_instance
 VeriTile.Bench.NanoGPT.CrossEntropy.wrong_denominator_N_differs
 VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 VeriTile.Dist.AgentProgram.Step.deterministic
@@ -101,11 +99,6 @@ VeriTile.Equiv.GridEquiv.symm
 VeriTile.Equiv.GridEquiv.trans
 VeriTile.Equiv.dist_single_rules
 VeriTile.Equiv.grid_single_rules
-VeriTile.Tests.ScopeCheckTutorial01.all_cross_agent_word_pairs
-VeriTile.Tests.ScopeCheckTutorial01.appendix_handoffs
-VeriTile.Tests.ScopeCheckTutorial01.appendix_scope_consistent
-VeriTile.Tests.ScopeCheckTutorial01.original_handoffs
-VeriTile.Tests.ScopeCheckTutorial01.original_scope_inconsistent
 VeriTile.TileLang.Argument
 VeriTile.TileLang.Binary
 VeriTile.TileLang.Definition

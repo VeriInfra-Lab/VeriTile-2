@@ -599,6 +599,7 @@ globs = [
   "tests.lean.dist.E2ReadsFromDetermined",
   "tests.lean.dist.ScopeCheck",
   "tests.lean.dist.ScopeCheckTutorial01",
+  "tests.lean.dist.FrozenScopeTutorial01",
   "tests.lean.dist.Tutorial01AppendixScope",
   "tests.lean.dist.Tutorial01WriterRank",
   "tests.lean.dist.Tutorial05CAS",

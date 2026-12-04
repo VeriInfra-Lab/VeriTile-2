@@ -1,8 +1,10 @@
 import bench.nanogpt.cross_entropy.Spec
 
 /-! Named witnesses (#834) for the signed cross-entropy theorems that no signed
-instance in `Spec` uses. They reuse the sign-off instance: `N = 3`, `V = 3`,
-logits `[[0, 1, 2], [1, 0, 0], [5, 5, 5]]`, targets `[2, 0, -1]`. -/
+instance in `Spec` uses, and for signed instances of `Spec` read through another
+theorem. Most reuse the sign-off instance: `N = 3`, `V = 3`, logits
+`[[0, 1, 2], [1, 0, 0], [5, 5, 5]]`, targets `[2, 0, -1]`; `gptTargetDerivative`
+uses the signed GPT-2 instance. -/
 namespace VeriTile.Bench.NanoGPT.CrossEntropy.Witness
 
 def logits : Logits 3 3 := ![![0, 1, 2], ![1, 0, 0], ![5, 5, 5]]
@@ -57,6 +59,18 @@ theorem forwardDerivative :
   unfold backward backwardWith; rw [hc]
   simp [Fin.sum_univ_three, dir, targetIndex?, targets, ignoreIndex, rowGrad]
 
+/-- The sign-off mean loss is strictly positive: each active row's log-sum-exp
+exceeds its target logit because the other two classes have positive mass. -/
+theorem forwardPositive : ∃ v, forward logits targets = some v ∧ 0 < v := by
+  refine ⟨_, (concrete_two_active_forward : forward logits targets = _), ?_⟩
+  have e0 := Real.exp_pos 0
+  have e1 := Real.exp_pos 1
+  have h0 : 2 < Real.log (Real.exp 0 + Real.exp 1 + Real.exp 2) :=
+    (Real.lt_log_iff_exp_lt (by positivity)).mpr (by linarith)
+  have h1 : 1 < Real.log (Real.exp 1 + Real.exp 0 + Real.exp 0) :=
+    (Real.lt_log_iff_exp_lt (by positivity)).mpr (by linarith)
+  linarith
+
 /-- Perturb logit `(1, 0)`, the target logit of the second sign-off row. -/
 def dirTarget : Logits 3 3 := fun i c => if i = 1 ∧ c = 0 then 1 else 0
 
@@ -82,6 +96,35 @@ theorem targetDerivative :
   have : Real.exp 1 / (Real.exp 1 + 2) < 1 := (div_lt_one (by positivity)).mpr (by linarith)
   linarith
 
+/-- The signed GPT-2 instance: zero logits over `V = 50257`, targets `[42, -1]`. -/
+def gptLogits : Logits 2 50257 := fun _ _ => 0
+def gptTargets : Targets 2 := ![42, -1]
+/-- Perturb logit `(0, 42)`, the target logit of the active row. -/
+def gptDir : Logits 2 50257 := fun i c => if i = 0 ∧ c = 42 then 1 else 0
+
+/-- On the GPT-2 instance the single active row makes `forward_hasDerivAt_dir`
+applicable, and raising its target logit with upstream gradient `1` lowers the
+forward loss at rate `1 / 50257 - 1`, the signed backward entry `(0, 42)`. -/
+theorem gptTargetDerivative :
+    (∃ f : ℝ → ℝ,
+      (∀ t : ℝ, forward (fun i c => gptLogits i c + t * gptDir i c) gptTargets = some (f t)) ∧
+      HasDerivAt (fun t : ℝ => 1 * f t) ((50257 : ℝ)⁻¹ - 1) 0) ∧
+    (50257 : ℝ)⁻¹ - 1 < 0 := by
+  obtain ⟨-, -, hc, -, -, hb, -⟩ := gpt2_vocab_50257_instance
+  -- The row's `let` data unfold to `gptLogits`/`gptTargets`.
+  have hc : activeCount ignoreIndex gptTargets = 1 := hc
+  have hb : backward gptLogits gptTargets 1 0 42 = (50257 : ℝ)⁻¹ - 1 := hb
+  obtain ⟨f, hf, hd⟩ :=
+    forward_hasDerivAt_dir (by decide) gptLogits gptDir gptTargets 1 (by rw [hc]; decide)
+  have hsum : (∑ i : Fin 2, ∑ c : Fin 50257, backward gptLogits gptTargets 1 i c * gptDir i c) =
+      (50257 : ℝ)⁻¹ - 1 := by
+    rw [Fintype.sum_eq_single 0, Fintype.sum_eq_single 42]
+    · simpa [gptDir] using hb
+    · intro c hc; simp [gptDir, hc]
+    · intro i hi; simp [gptDir, hi]
+  refine ⟨⟨f, hf, hsum ▸ hd⟩, ?_⟩
+  norm_num
+
 end VeriTile.Bench.NanoGPT.CrossEntropy.Witness
 
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.noneIffActive
@@ -90,3 +133,5 @@ end VeriTile.Bench.NanoGPT.CrossEntropy.Witness
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.rowDerivative
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.forwardDerivative
 #axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.targetDerivative
+#axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.gptTargetDerivative
+#axiomsClean VeriTile.Bench.NanoGPT.CrossEntropy.Witness.forwardPositive
