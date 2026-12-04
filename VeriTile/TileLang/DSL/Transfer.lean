@@ -104,7 +104,8 @@ private def invocation (s : Transfers) (op : Name) (args : List Argument) : Opti
 private def intersect (a b : Bindings) : Bindings :=
   a.filter (fun (n, k) => b.lookup n == some k)
 
-private def assignedNames : Statement → List Name
+/-- Names bound by assignment, update, annotation or binder anywhere in a statement. -/
+def assignedNames : Statement → List Name
   | .assign (.variable n) _ | .update (.variable n) .. | .annotate n .. => [n]
   | .assign (.unpack ns) _ | .update (.unpack ns) .. => ns
   | .kernel _ bs body | .loop bs _ _ body =>

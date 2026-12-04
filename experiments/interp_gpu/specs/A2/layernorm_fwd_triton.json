@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "layernorm_fwd_triton",
+    "lean": "VeriTile.Bench.Repairs.LayernormFwdTriton.runtimeKernel",
+    "source": "bench/tritonbench_g/layernorm_fwd_triton/layernorm_fwd_triton.py::_layer_norm_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "stride_x_N",
+      "value": 10
+    },
+    {
+      "parameter": "stride_x_hn",
+      "value": 5
+    },
+    {
+      "parameter": "stride_x_hd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_y_N",
+      "value": 10
+    },
+    {
+      "parameter": "stride_y_hn",
+      "value": 5
+    },
+    {
+      "parameter": "stride_y_hd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_w_hn",
+      "value": 5
+    },
+    {
+      "parameter": "stride_w_hd",
+      "value": 1
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layernorm_fwd_triton-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layernorm_fwd_triton-in-W.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/layernorm_fwd_triton-out-Y.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        5
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# Staging files whose `sorry` warnings pass scripts/check_test_sorry.py.
+# Every other source file of this repository fails the gate on a `sorry` warning (#962).
+# Only existing .lean files under VeriTile/Staging/ may be listed, by normalised path (VeriTile/Staging/README.md).
+#
+# Format (tab-separated):
+#   VeriTile/Staging/File.lean	one-line reason
+# Remove an entry when the ticket that proves its statements deletes the stubs.
+VeriTile/Staging/Dist/JudgmentSpec.lean	C1 step_comm (signed statement, proof owed by #51) and unsigned C3 detRaceFree_complete_eq_canonical (#54)
+VeriTile/Staging/Dist/ProtocolSpec.lean	four unsigned protocol statements whose proofs are reserved for #61-#64
+VeriTile/Staging/Equiv/EquivLibSpec.lean	unsigned V1.1 candidates (#237); the staged proof obligations belong to the linked implementation tickets

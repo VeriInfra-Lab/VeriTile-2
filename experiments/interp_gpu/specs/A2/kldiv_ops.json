@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "kldiv_ops",
+    "lean": "VeriTile.Bench.Repairs.KldivOps.forwardKernel",
+    "source": "bench/tritonbench_g/kldiv_ops/kldiv_ops.py::_kldiv_kernel_forward"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4,
+    "log_target": 0,
+    "reduction": 1
+  },
+  "arguments": [
+    {
+      "parameter": "y_ptr",
+      "buffer": "y_ptr"
+    },
+    {
+      "parameter": "y_stride",
+      "value": 5
+    },
+    {
+      "parameter": "gt_ptr",
+      "buffer": "gt_ptr"
+    },
+    {
+      "parameter": "gt_stride",
+      "value": 5
+    },
+    {
+      "parameter": "loss_ptr",
+      "buffer": "loss_ptr"
+    },
+    {
+      "parameter": "loss_stride",
+      "value": 1
+    },
+    {
+      "parameter": "n_cols",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 0.25
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "y_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/kldiv_ops-in-y_ptr.tensor"
+        },
+        "gt_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/kldiv_ops-in-gt_ptr.tensor"
+        }
+      },
+      "expected": {
+        "loss_ptr": "tests/interp/fixtures/family_a2/kldiv_ops-out-loss_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "loss_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

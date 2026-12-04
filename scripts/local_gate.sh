@@ -48,6 +48,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
+          "python3 scripts/check_upstream_ports.py"
+          "python3 -B -m unittest scripts.test_check_upstream_ports"
           "python3 -B -m unittest scripts.test_exec_private_move"
           "python3 scripts/check_test_sorry.py --sources"
           "python3 scripts/test_trust_kernel_labels.py DocumentedLabels"
@@ -56,7 +58,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/check_bench_staging_imports.py"
           "python3 -B -m unittest discover -s scripts -p test_check_bench_staging_imports.py"
           "python3 scripts/check_import_paths.py"
-          "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py")
+          "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py")
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
   commands+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
@@ -75,6 +78,7 @@ if [ "$lean" = 1 ]; then
              "bash tests/interp/run_regression.sh"
              "bash tests/interp/run_family_a1.sh"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -252,8 +256,8 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
              "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment"
+             "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
              "python3 bench/dist/tutorials/T05/check_sources.py")
-  commands+=("lake build bench.dist.tutorials.T05.Proofs.RankedBarrier")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"
              "python3 bench/dist/tutorials/T06/check_sources.py")
@@ -291,6 +295,8 @@ if [ "$lean" = 1 ]; then
     fi
   done
   registered=$($profile_python scripts/registered_lean_modules.py "${!covered[@]}") || exit 1
+  # A helper that exits 0 with no output would drop every batch (#962).
+  [ -n "$registered" ] || { echo "registered_lean_modules.py listed no module" >&2; exit 1; }
   missing=()
   for module in $registered; do
     if [[ ! -v covered[$module] ]]; then
