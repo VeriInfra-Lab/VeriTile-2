@@ -560,7 +560,7 @@ currently hold for raw `agentProgram` because `prepareIn` guards
 compares only `σ.view a`. Consequently `hLocal` is currently unsatisfiable on
 raw `agentProgram`, and this theorem must **not** be cited as K11 soundness
 until #1047 closes `localNext` and thread-agent `footprints`. `hRosters` (#818 B)
-is likewise assumed here. The four
+is likewise assumed here; `k11LocalLaunch_rosters` proves it for the local launch. The four
 unconditional theorems above (`k11CursorLaunch_pidLength`,
 `k11CursorLaunch_groups`, `k11CursorLaunch_nestedPath`,
 `k11CursorLaunch_uniqueThreadPath`) carry no vacuous premise. -/
