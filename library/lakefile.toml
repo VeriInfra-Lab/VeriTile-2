@@ -611,6 +611,7 @@ globs = [
   "tests.lean.dist.FrozenScopeTutorial01",
   "tests.lean.dist.Tutorial01AppendixScope",
   "tests.lean.dist.Tutorial01WriterRank",
+  "tests.lean.dist.Tutorial01Retirement",
   "tests.lean.dist.Tutorial02SourceBridge",
   "tests.lean.dist.T01PayloadInterleaving",
   "tests.lean.dist.T01SignalPayload",
