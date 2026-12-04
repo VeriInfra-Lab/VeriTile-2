@@ -630,6 +630,13 @@ globs = [
   "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial06Correct",
   "tests.lean.dist.Tutorial06BarrierOrder",
+  "tests.lean.dist.Tutorial06Placement",
+  "tests.lean.dist.Tutorial06LocalReduction",
+  "tests.lean.dist.Tutorial06FinalSchedule",
+  "tests.lean.dist.Tutorial06FourFinal",
+  "tests.lean.dist.Tutorial06SourcePipeline",
+  "tests.lean.dist.Tutorial06SignedOutputs",
+  "tests.lean.dist.Tutorial06Stream",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
@@ -652,6 +659,7 @@ globs = [
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
   "tests.lean.dist.Tutorial05PhysicalJudgment",
+  "tests.lean.dist.Tutorial05QuotedLaunch",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
