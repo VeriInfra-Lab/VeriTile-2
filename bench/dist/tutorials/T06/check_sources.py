@@ -95,6 +95,9 @@ def check_native_rounds(source):
     calls = [ast.unparse(s.value) for s in loop.body if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)]
     if calls.count('barrier_all_on_stream(ctx.barrier, stream)') != 1:
         raise ValueError('T06 must call the same context barrier directly on every loop iteration')
+    barrier_refs = [node for node in ast.walk(loop) if isinstance(node, ast.Attribute) and ast.unparse(node) == 'ctx.barrier']
+    if len(barrier_refs) != 1:
+        raise ValueError('the target-node loop may use ctx.barrier only at the native barrier call')
     if any(isinstance(s, (ast.Continue, ast.Break, ast.Return)) for s in ast.walk(loop)):
         raise ValueError('the T06 loop can bypass a native barrier iteration')
 
