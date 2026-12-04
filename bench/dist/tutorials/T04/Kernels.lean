@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79,94-276
 -- Licence: MIT
--- Changes: added a CTA barrier after the T04:261 fence in both repaired K6 bodies; transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, omitting the statements the frontend rejects
+-- Changes: transcribed to Lean; added a CTA barrier after the T04:261 fence in both repaired K6 bodies; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, omitting the statements the frontend rejects
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
