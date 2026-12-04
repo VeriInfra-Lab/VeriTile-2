@@ -89,6 +89,9 @@ opaque typed_flag_bounded_count : Prop
 /-- A13, the Q8(a) reading of M2 for launches with one agent per CTA. -/
 opaque triton_cta_single_barrier_participant : Prop
 
+/-- A14, the pinned compiler interpretation of same-CTA entry and exit handoffs. -/
+opaque simt_region_handoff : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -226,6 +229,12 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
       "A CTA with thread programs cannot also use this CTA-level barrier.")
     ["K1", "Triton-distributed tutorial 01"]
 
+def simt_region_handoff : TrustAssumption :=
+  semantic `simt_region_handoff Assumption.simt_region_handoff
+    ("PrimitiveSources.md A14, signed on #840. Same-CTA entry and exit handoffs " ++
+     "for explicit regions and source-checked implicit regions at 7908e4ea.")
+    ["D1 cp_from_recv_buf", "K3", "K4"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -245,7 +254,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.documented_atomic_update_lowering, ``documented_atomic_update_lowering),
       (``Assumption.nvshmem_signal_uint64, ``nvshmem_signal_uint64),
       (``Assumption.typed_flag_bounded_count, ``typed_flag_bounded_count),
-      (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant)]
+      (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant),
+      (``Assumption.simt_region_handoff, ``simt_region_handoff)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name
