@@ -612,6 +612,7 @@ globs = [
   "tests.lean.dist.Tutorial01WriterRank",
   "tests.lean.dist.Tutorial02SourceBridge",
   "tests.lean.dist.T01PayloadInterleaving",
+  "tests.lean.dist.T01SignalPayload",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",

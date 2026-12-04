@@ -67,9 +67,9 @@ abbrev Item := Fin inputItems
 abbrev Lane := Fin tileWidth
 def inputAddr {n} (r : Fin n) (i : Item) (k : Lane) : Addr :=
   ⟨.global ((r.val+n-1)%n),"input",i.val*128+k.val⟩
-private def outputAddr {n} (r : Fin n) (i : Item) (k : Lane) : Addr :=
+def outputAddr {n} (r : Fin n) (i : Item) (k : Lane) : Addr :=
   ⟨.global r.val,"output",i.val*128+k.val⟩
-private def queueAddr {n} (r : Fin n) (i : Item) (k : Lane) : Addr :=
+def queueAddr {n} (r : Fin n) (i : Item) (k : Lane) : Addr :=
   ⟨.global r.val,"queue",(i.val%32)*128+k.val⟩
 def key {n} (r : Fin n) (i : Item) := (r,slot i.val)
 abbrev empty (i : Item) := emptyWord i
@@ -89,7 +89,9 @@ inductive Step (n : Nat) : (DistState × Turns n) → (DistState × Turns n) →
       (copy : receivePhysical r.val s i.val = some t) :
       Step n (s,count) (t,Function.update count (key r i) (empty i+2))
 
-private structure Consistent {n} (v : Fin n → Item → Lane → ℝ) (s : DistState) (count : Turns n) : Prop where
+/-- The immutable predecessor inputs, occupied queue tiles and retired output tiles
+represented by a payload-turn count. -/
+structure Contents {n} (v : Fin n → Item → Lane → ℝ) (s : DistState) (count : Turns n) : Prop where
   input : ∀ r i k, s.cell (inputAddr r i k) = .real (v r i k)
   queue : ∀ r i k, count (key r i) = empty i+1 → s.cell (queueAddr r i k) = .real (v r i k)
   output : ∀ r i k, empty i+2 ≤ count (key r i) → s.cell (outputAddr r i k) = .real (v r i k)
@@ -120,8 +122,9 @@ private theorem output_distinct {n} {r d : Fin n} {i j : Item}
   change l.val < 128 at hl
   exact apart (Prod.ext (Fin.ext eqn.1) (Fin.ext (show i.val = j.val by omega)))
 
-private theorem preserve {n v s t a b} (step : Step n (s,a) (t,b)) (inv : Consistent v s a) :
-    Consistent v t b := by
+/-- Executing a quoted payload preserves the represented physical contents. -/
+theorem Contents.after_step {n v s t a b} (step : Step n (s,a) (t,b)) (inv : Contents v s a) :
+    Contents v t b := by
   cases step with
   | send d j turn run =>
     constructor
@@ -189,13 +192,13 @@ theorem output_of_interleaved_payloads {n : Nat} (before after : DistState) (cou
     OutputMatches n before after := by
   classical
   choose v input using finiteInput
-  have start : Consistent v before (fun _ => 0) := ⟨input,
+  have start : Contents v before (fun _ => 0) := ⟨input,
     by intro _ _ _ h; omega, by intro _ _ _ h; omega⟩
   have reached {a b : DistState × Turns n} (path : Relation.ReflTransGen (Step n) a b)
-      (inv : Consistent v a.1 a.2) : Consistent v b.1 b.2 := by
+      (inv : Contents v a.1 a.2) : Contents v b.1 b.2 := by
     induction path with
     | refl => exact inv
-    | tail _ st ih => exact preserve st ih
+    | tail _ st ih => exact Contents.after_step st ih
   intro r i k
   exact ((reached steps start).output r i k (consumed r i)).trans (input r i k).symm
 
