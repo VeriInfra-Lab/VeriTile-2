@@ -1215,6 +1215,60 @@ private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
         pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
   mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
 
+/-- These describe the common call interface of both agents and perform no CTA work. -/
+private def interfaceDeclaration (st : TritonStmt) : Bool :=
+  match st with
+  | `(tritonStmt| tl.call_signature)
+  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
+  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
+  | _ => Bool.false
+
+/-- Carry the source cast to the SHMEM byte-range resolver, preserving the
+separate byte offset even for a client that distinguishes byte and cell offsets. -/
+private partial def applyByteViews (names : List Name) (raw : Syntax) : TermElabM Syntax := do
+  match (⟨raw⟩ : TSyntax `shmemPtr) with
+  | `(shmemPtr| $x:ident + $off:tritonExpr) =>
+    if names.contains x.getId then
+      return (← `(shmemPtr| tl.cast($x:ident, tl.pointer_type(tl.int8)) + $off:tritonExpr)).raw
+  | `(shmemPtr| $x:ident) =>
+    if names.contains x.getId then
+      return (← `(shmemPtr| tl.cast($x:ident, tl.pointer_type(tl.int8)))).raw
+  | _ => pure ()
+  if raw.isIdent && names.contains raw.getId then
+    throwErrorAt raw "TritonDist: byte-pointer view requires a direct SHMEM byte-range operand"
+  return raw.setArgs (← raw.getArgs.mapM (applyByteViews names))
+
+open private allWrites from VeriTile.Dist.Frontend.TritonDist.SignedIntegers
+
+/-- An unmodified pointer to int8 already uses byte offsets. Only its own
+top-level self-cast is an identity. Any intervening assignment invalidates
+that fact, including writes in a nested branch. -/
+private def prepareByteRebindings (stmts : Array TritonStmt) : TermElabM (Array TritonStmt) := do
+  unless stmts.any (·.raw.isOfKind ``bytePointerRebind) do return stmts
+  let mut bytePointers : List Name := []
+  let mut views : List Name := []
+  let mut result := #[]
+  for st in stmts do
+    if let `(tritonStmt| tl.region $i:ident = $d:tritonDType $[, $is:ident = $ds:tritonDType]*) := st then
+      for (name, dtype) in #[(i, d)] ++ is.zip ds do
+        bytePointers := bytePointers.erase name.getId
+        if let `(tritonDType| tl.int8) := dtype then bytePointers := name.getId :: bytePointers
+    else if let `(tritonStmt| $dst:ident = tl.cast($src:ident, tl.pointer_type(tl.int8))) := st then
+      unless dst.getId == src.getId && bytePointers.contains src.getId do
+        throwErrorAt st "TritonDist: byte-pointer rebinding requires an unmodified int8 pointer self-cast"
+      views := src.getId :: views.erase src.getId
+      continue
+    else
+      let assigned := allWrites st.raw
+      if views.any (fun n => assigned.contains n.eraseMacroScopes) then
+        throwErrorAt st "TritonDist: assigning to an active byte-pointer view is unsupported"
+      bytePointers := bytePointers.filter (fun n => !assigned.contains n.eraseMacroScopes)
+    let raw ← if views.isEmpty then pure st.raw else applyByteViews views st.raw
+    result := result.push ⟨raw⟩
+  return result
+
 private def regionSyntax? (raw : Syntax) :=
   if !raw.isOfKind ``dlStmt then none else
   match (⟨raw[0]⟩ : TSyntax `distributedCallStmt) with
@@ -1318,6 +1372,10 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
   while pos < stmts.size do
     let raw := stmts[pos]!
     pos := pos + 1
+    if interfaceDeclaration ⟨raw⟩ then
+      cta := cta.push raw
+      lanes := lanes.push raw
+      continue
     if let some (i,n,inner) := regionSyntax? raw then
       if dataControl then throwErrorAt raw "TritonDist: region requires launch-determined control"
       if (freeInputs inner #[i.getId,n.getId].toList).any flow.dataNames.contains then
@@ -1464,6 +1522,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     let type ← whnf type
     if [``DL.Source, ``Shmem.Source, ``LanguageExtra.Source].any type.isConstOf then
       throwUnsupportedSyntax
+  let stmts ← prepareByteRebindings stmts
   let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   let nameRoot := freshPrefix stx

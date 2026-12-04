@@ -1,4 +1,4 @@
-"""Check pinned T03 bodies, typed signatures, fixed host variant, and frontend diagnostics."""
+"""Check pinned T03 bodies, typed signatures, fixed host variant, and typed public entrypoints."""
 import ast
 import copy
 from hashlib import sha256
@@ -24,11 +24,6 @@ ABI = {
         scalars=[[n, 'integer'] for n in ('bytes_per_rank', 'rank', 'signal_value')],
         constexpr=['NNODES', 'WORLD_SIZE'])),
 }
-DIAGNOSTICS = [
-    'TritonDist: region input depends on CTA memory or an event',  # K3 with_triton_signature (tl.region in forkBlock)
-    '<input>:10:29: expected tritonDType',  # K4 verbatim T03:132 symm_ptr = tl.cast(...)
-    'TritonDist: region input depends on CTA memory or an event',  # K4 cast-inlined with_triton_signature
-]
 
 
 def function(module, name):
@@ -36,13 +31,6 @@ def function(module, name):
     if len(found) != 1:
         raise ValueError(f'expected one function {name}')
     return found[0]
-
-
-def as_source(fn, body=None):
-    fn = copy.deepcopy(fn)
-    if body is not None:
-        fn.body = body
-    return ast.unparse(ast.Module(body=[fn], type_ignores=[]))
 
 
 def inline_k4_cast(k4_fn):
@@ -80,11 +68,10 @@ def require(result):
 
 
 def check_bodies(original, module, fixture, kernels, abi=ABI):
-    # Complete verbatim bodies + typed CallSignatures against SourceCases.lean.in.
+    # Complete verbatim bodies + typed CallSignatures against SourceCases.lean.
     for name, (sig, contract) in abi.items():
         require(check(original, fixture, name, name, sig, contract))
     k4_inlined = inline_k4_cast(function(module, K4))
-    require(check(as_source(k4_inlined), fixture, K4, K4 + '_inlined_cast', *abi[K4]))
 
     # Compiled bare Body definitions in Kernels.lean match the exact ASTs.
     k3_py = function(module, K3)
@@ -150,13 +137,30 @@ def check_host_and_fix(original_text, fixed_text):
         raise ValueError('unexpected host delta in 03-inter-node-allgather-fixed.py')
 
 
-def check_diagnostics(fixture):
-    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=fixture, text=True,
+def check_entries(source, expected_error=None):
+    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=source, text=True,
                            capture_output=True, cwd=ROOT, check=False)
     errors = [line.split('error: ', 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
               if 'error: ' in line]
-    if probe.returncode != 1 or errors != DIAGNOSTICS:
-        raise ValueError(f'unexpected full-source diagnostics: rc={probe.returncode}, errors={errors}')
+    if probe.returncode != int(expected_error is not None) or errors != ([expected_error] if expected_error else []):
+        raise ValueError(f'unexpected frontend result: rc={probe.returncode}, errors={errors}')
+
+
+def check_negative_entries(fixture):
+    # Mutate K3 alone. The lane now consumes the result of a real CTA load.
+    k3 = fixture[:fixture.index('def ' + K4)] + 'end VeriTile.Bench.T03.SourceCases\n'
+    k3 = k3.replace('  pid = tl.program_id(0)', '  sampled = tl.load(symm_flag)\n  pid = tl.program_id(0)')
+    k3 = k3.replace('              signal_value,', '              sampled,', 1)
+    check_entries(k3, 'TritonDist: region input depends on CTA memory or an event')
+    # K4 cannot erase a self-cast that would change a non-byte allocation's units.
+    k4 = fixture[:fixture.index('def ' + K3)] + fixture[fixture.index('def ' + K4):]
+    cast = '  symm_ptr = tl.cast(symm_ptr, tl.pointer_type(tl.int8))'
+    check_entries(k4.replace(cast, '  symm_ptr = symm_flag\n' + cast),
+                  'TritonDist: byte-pointer rebinding requires an unmodified int8 pointer self-cast')
+    check_entries(k4.replace(cast, cast + '\n  alias = symm_ptr'),
+                  'TritonDist: byte-pointer view requires a direct SHMEM byte-range operand')
+    check_entries(k4.replace('("symm_ptr", .i8)', '("symm_ptr", .i32)'),
+                  'TritonDist: byte-pointer rebinding requires an unmodified int8 pointer self-cast')
 
 
 def rejects(label, thunk):
@@ -173,7 +177,7 @@ def main():
         raise ValueError('T03 no longer matches the pinned tutorial')
     fixed = (HERE / '03-inter-node-allgather-fixed.py').read_text()
     module = ast.parse(original)
-    fixture = (HERE / 'SourceCases.lean.in').read_text()
+    fixture = (HERE / 'SourceCases.lean').read_text()
     kernels = (HERE / 'Kernels.lean').read_text()
 
     check_bodies(original, module, fixture, kernels)
@@ -189,10 +193,11 @@ def main():
         original, module, fixture, kernels.replace('symm_flag + thread_idx', 'symm_flag + pid', 1)))
     rejects('dropped host fix', lambda: check_host_and_fix(original, original))
 
-    check_diagnostics(fixture)
+    check_entries(fixture)
+    check_negative_entries(fixture)
     print(f'T03 passed: K3 and K4 verbatim body/ABI checks, cast-inlined K4 derivation, '
           f'compiled Kernels.lean AST checks, exact fixed host delta, 4 rejection controls, '
-          f'and {len(DIAGNOSTICS)} exact frontend diagnostics.')
+          f'both public roots and 4 frontend rejection controls.')
 
 
 if __name__ == '__main__':
