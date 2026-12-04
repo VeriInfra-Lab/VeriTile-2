@@ -92,6 +92,9 @@ opaque triton_cta_single_barrier_participant : Prop
 /-- A14, the pinned compiler interpretation of same-CTA entry and exit handoffs. -/
 opaque simt_region_handoff : Prop
 
+/-- A15. Each T05 rank's host scatter loop acts as one serial copy agent per sender. -/
+opaque t05_host_scatter_copy : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -235,6 +238,12 @@ def simt_region_handoff : TrustAssumption :=
      "for explicit regions and source-checked implicit regions at 7908e4ea.")
     ["D1 cp_from_recv_buf", "K3", "K4"]
 
+def t05_host_scatter_copy : TrustAssumption :=
+  semantic `t05_host_scatter_copy Assumption.t05_host_scatter_copy
+    ("PrimitiveSources.md §7 A15; Triton-distributed 7908e4ea, T05:171-200 host " ++
+     "scatter loop represented as one copy segment per sender.")
+    ["K10"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -255,7 +264,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.nvshmem_signal_uint64, ``nvshmem_signal_uint64),
       (``Assumption.typed_flag_bounded_count, ``typed_flag_bounded_count),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant),
-      (``Assumption.simt_region_handoff, ``simt_region_handoff)]
+      (``Assumption.simt_region_handoff, ``simt_region_handoff),
+      (``Assumption.t05_host_scatter_copy, ``t05_host_scatter_copy)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name
