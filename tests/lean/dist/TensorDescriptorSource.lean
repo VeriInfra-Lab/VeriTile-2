@@ -436,6 +436,52 @@ example (p : RegionName) : Body :=
   }
 end K17ZeroFill
 
+section D2PointerElementCast
+open VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+
+private def castPorts : CallSignature := {
+  pointers := [("split_ptr", .i32), ("wide_ptr", .i64)]
+}
+
+private def scalarCastPorts : CallSignature := { castPorts with
+  scalars := [("nonpointer", .integer)]
+}
+
+private def viaPointerCast (split_ptr wide_ptr : RegionName) : Body :=
+  with_triton_signature castPorts in triton {
+    split = tl.cast(0, split_ptr.dtype.element_ty)
+    wide = tl.cast(split, wide_ptr.dtype.element_ty)
+    r = dl.rank()
+  }
+
+private def explicitCast (split_ptr wide_ptr : RegionName) : Body :=
+  with_triton_signature castPorts in triton {
+    split = tl.cast(0, tl.int32)
+    wide = tl.cast(split, tl.int64)
+    r = dl.rank()
+  }
+
+theorem castFromStorage (split_ptr wide_ptr : RegionName) :
+    viaPointerCast split_ptr wide_ptr = explicitCast split_ptr wide_ptr := rfl
+#axiomsClean castFromStorage
+
+/-- error: element dtype requires a pointer from the call signature -/
+#guard_msgs in
+example (split_ptr wide_ptr : RegionName) (nonpointer : Nat) : Body :=
+  with_triton_signature scalarCastPorts in triton {
+    split = tl.cast(0, nonpointer.dtype.element_ty)
+    r = dl.rank()
+  }
+
+/-- error: element dtype requires a pointer from the call signature -/
+#guard_msgs in
+example (split_ptr wide_ptr : RegionName) : Body :=
+  with_triton_signature castPorts in triton {
+    split = tl.cast(0, unknown_ptr.dtype.element_ty)
+    r = dl.rank()
+  }
+end D2PointerElementCast
+
 private def epilogueTuple : ComputeKernel := with_triton_signature ({} : CallSignature) in triton {
   acc = tl.zeros([2,2,3], dtype=tl.float32)
   acc = tl.permute(acc, (0,2,1))

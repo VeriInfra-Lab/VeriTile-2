@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean; K15 with K16 inlined twice with fresh argument bindings and signed rank subtraction inside each region, without its `tl.static_assert` on the flag dtype; K3 and K4 with the int8 pointer cast written at each put as the NVSHMEM byte view; D1 preserves the guarded helper and slice, followed by a reduced CTA read
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Meta.StatementAudit
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Staging.Dist.ProtocolSpec
@@ -708,6 +709,92 @@ theorem d1Projected (rank pid lane : Fin 2) :
     roleCuts body c none 2 = some (ctaPair c) ∧
     roleCuts body c (some lane) 6 = some (d1Thread c lane) := by
   fin_cases rank <;> fin_cases pid <;> fin_cases lane <;> exact ⟨by rfl',by rfl'⟩
+
+/-- #1097 form 6: launch-determined rank and world size may be replayed
+inside an explicit region. The two calls do not issue events (E-TD6). -/
+private def launchQuerySignature : CallSignature where
+  pointers := [("p", .i32)]
+  scalars := []
+  constexpr := []
+
+private def launchQueriesInRegion (p : RegionName) : Body :=
+  with_triton_signature launchQuerySignature in triton {
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    index_base = rank * world_size
+    with dl.simt_exec_region() as (lane, size) {
+      st(p + index_base + lane, rank + world_size)
+    }
+  }
+
+private def launchQueryLane (c : Cta) (t : Nat) : List (Emission × List Emission) :=
+  let a := Agent.thread c 0 t
+  [one a (Frontend.RegionHandoff.threadEntry perCta c 1),
+   (⟨a, .access .store ⟨.global c.rank, "p", c.rank * 4 + t⟩ (.atomic .gpu .relaxed),
+      .store ⟨.nat, c.rank + 4⟩⟩, []),
+   one a (Frontend.RegionHandoff.threadExit perCta c)]
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 3000000 in
+theorem launchQueriesReplay (rank : Fin 4) (lane : Fin 2) :
+    let c : Cta := ⟨rank, [0]⟩
+    roleCuts (launchQueriesInRegion "p") c none 2 = some (ctaPair c) ∧
+    roleCuts (launchQueriesInRegion "p") c (some lane) 3 = some (launchQueryLane c lane) := by
+  fin_cases rank <;> fin_cases lane <;> exact ⟨by rfl', by rfl'⟩
+
+#axiomsClean launchQueriesReplay
+
+/-- Both roles actually bind the source query registers before the handoff.
+The lane event check above additionally checks the derived address and value. -/
+private noncomputable def initialLaunchQueries (c : Cta) (lane : Option Nat) :
+    Option (Nat × Nat) := do
+  let body := launchQueriesInRegion "p"
+  let cut ← body.start.prepare (roleArgs c lane)
+    { (default : BlockState) with pids := DistState.programIds c.pid }
+  let rank ← cut.evaluated.state.regs .nat [] "rank"
+  let size ← cut.evaluated.state.regs .nat [] "world_size"
+  return (rank.data PUnit.unit, size.data PUnit.unit)
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 3000000 in
+theorem launchQueriesAtBothRoles (rank : Fin 4) (lane : Fin 2) :
+    let c : Cta := ⟨rank, [0]⟩
+    initialLaunchQueries c none = some (rank.val, 4) ∧
+    initialLaunchQueries c (some lane) = some (rank.val, 4) := by
+  fin_cases rank <;> fin_cases lane <;> exact ⟨by rfl', by rfl'⟩
+
+#axiomsClean launchQueriesAtBothRoles
+
+-- An unmodified CTA load is still rejected.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  loaded = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) { st(p + lane, loaded) }
+}
+
+-- Real CTA memory still cannot be replayed through the region input cut.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  loaded = tl.load(p)
+  index_base = rank + loaded
+  with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
+}
+
+-- An event-derived result is still tainted, even when mixed with a launch query.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  loaded = ld(p, scope="gpu", semantic="acquire")
+  index_base = rank + loaded
+  with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
+}
 
 /-- The 1-D source has a scalar alias for the lane. Its other CTA path
 issues the complete signal-carrying put. -/
