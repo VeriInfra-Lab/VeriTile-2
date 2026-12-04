@@ -1,5 +1,6 @@
 import VeriTile.Staging.Dist.SegmentSpec
 import VeriTile.Dist.Event.Access
+import VeriTile.Dist.Judgment
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
 /-! Bridge from composed Triton-distributed bodies to the signed S3 program.
@@ -946,5 +947,60 @@ theorem baseAtomic_fire_agrees {P : Type} {l : Launch P} {s : Machine} {args : L
 #print axioms SiteEvent.emission_update
 #print axioms agentProgram_update_documented
 #print axioms projectFlat_update_documented
+
+private theorem agent_within_self (a : Agent) : a.within a := by
+  cases a with
+  | rank r => rfl
+  | cta c => rfl
+  | group c g => exact ⟨rfl, rfl⟩
+  | thread c g t => rfl
+
+/-- Any `SiteEvent` satisfying `withinAgent a` emits an actor within `a`. -/
+theorem SiteEvent.emission_actor_within {a : Agent} {e : SiteEvent}
+    (h : e.withinAgent a) : (e.emission a).actor.within a := by
+  cases e with
+  | mk _ _ | ldAcquire _ | atomic _ _ _ => exact agent_within_self a
+  | threadZero _ _ => exact h
+
+/-- Every `SiteGroup` emitted by `agentProgram args` from a cursor with
+well-formed work is a `CASGroup` whose members stay within `args.agent`, and
+every continuation preserves `Cursor.ValidWork` (#828). -/
+theorem agentProgram_next_validGroup {args : LaunchArgs} {pc : Cursor} {σ : DistState}
+    {h : Emission} {t : List Emission} {k : List (Option MemCell) → Cursor}
+    (hvalid : pc.ValidWork args.agent)
+    (hnext : (agentProgram args).next pc σ = .emitGroup h t k) :
+    CASGroup h t ∧ (∀ x ∈ h :: t, x.actor.within args.agent) ∧
+      ∀ vs, (k vs).ValidWork args.agent := by
+  unfold agentProgram at hnext
+  dsimp only at hnext
+  cases hprep : prepareIn args pc σ with
+  | none => simp [hprep] at hnext
+  | some ready =>
+    cases hn : ready.next with
+    | none => simp [hprep, hn] at hnext
+    | some pair =>
+      obtain ⟨group, rest⟩ := pair
+      simp only [hprep, hn, Option.bind_some, Next.emitGroup.injEq] at hnext
+      obtain ⟨rfl, rfl, rfl⟩ := hnext
+      unfold prepareIn at hprep
+      obtain ⟨_, _, hprep⟩ := Option.bind_eq_some_iff.mp hprep
+      obtain ⟨_, _, hprep⟩ := Option.bind_eq_some_iff.mp hprep
+      obtain ⟨⟨hcas, hhd, htl⟩, hrest⟩ := Cursor.prepare_validWork hvalid hprep hn
+      refine ⟨?_, ?_, ?_⟩
+      · rcases hcas with hnil | ⟨p, expected, next, scope, rOrd, wOrd, hhead, htail, hr, hw⟩
+        · exact .inl (by simp [hnil])
+        · exact .inr ⟨args.agent, p, expected, next, scope, rOrd, wOrd,
+            by simp [hhead, SiteEvent.emission],
+            by simp [htail, SiteEvent.emission], hr, hw⟩
+      · intro x hx
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact SiteEvent.emission_actor_within hhd
+        · obtain ⟨e, he, rfl⟩ := List.mem_map.mp hx
+          exact SiteEvent.emission_actor_within (htl e he)
+      · intro vs
+        exact (Cursor.resume_validWork args.agent rest group vs).mpr hrest
+
+#print axioms SiteEvent.emission_actor_within
+#print axioms agentProgram_next_validGroup
 
 end VeriTile.Dist.Frontend.TritonDist

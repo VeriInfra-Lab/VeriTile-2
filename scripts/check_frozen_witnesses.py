@@ -6,7 +6,9 @@ checks coverage, a tracked source, the declaring module, the declaration kind
 its dependency on the claimed statement, and absence of transitive sorryAx. Only signatures already
 in the coordinator's census at 1b27e5c27 can receive a reasoned exemption.
 Rows on the hard-coded PENDING baseline pass with a report line until their
-witness lands; the baseline may only shrink.
+witness lands; the baseline may only shrink. Rows on the hard-coded SELF_WITNESSED
+list, approved by the owner row by row, may record SELF: the gate then checks
+that the statement is a closed proposition whose binders all range over finite types.
 """
 import argparse
 import json
@@ -32,9 +34,6 @@ LEGACY_EXEMPTIBLE = {
 # delete a row when its witness lands (a listed row with a ledger row fails as stale),
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
-VeriTile.Bench.NanoGPT.CrossEntropy.concrete_allIgnored
-VeriTile.Bench.NanoGPT.CrossEntropy.wrong_denominator_N_differs
-VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 VeriTile.Dist.AgentProgram.Step.deterministic
 VeriTile.Dist.AgentProgram.ofBody_step_noSync
 VeriTile.Dist.AllToAllLayout.fixedSize_wellFormed
@@ -117,8 +116,33 @@ VeriTile.TileLang.syntacticCall_tileLang_closed
 VeriTile.TileLang.syntacticCall_tileLang_excluded
 '''.split())
 
+# Closed concrete instances that witness themselves: owner decision A1 of 2026-12-04
+# (decision list br, option (a)), approved row by row. Exact names only, no patterns.
+# A row leaves this list when a real witness replaces its SELF ledger row.
+SELF_WITNESSED = frozenset('''
+VeriTile.Bench.NanoGPT.CrossEntropy.concrete_allIgnored
+VeriTile.Bench.NanoGPT.CrossEntropy.wrong_denominator_N_differs
+VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
+'''.split())
+
 LEAN = r'''
-open Lean
+open Lean Meta
+
+-- Every binder of the statement as written (∀, ∃, fun, Σ, let) must range over a type with a
+-- `Finite` instance; definitions the statement mentions are not unfolded. A binder over a `Prop`
+-- counts as finite (Mathlib's subsingleton instance), so an implication nested in the statement passes.
+private partial def finiteBinders (statement : Name) : Expr → MetaM Unit
+  | .forallE n d b _ | .lam n d b _ => do
+    finiteBinders statement d
+    let some _ ← synthInstance? (← mkAppM `Finite #[d])
+      | throwError "{statement}: quantifier {n} ranges over {d}, not a finite type"
+    withLocalDeclD n d fun x => finiteBinders statement (b.instantiate1 x)
+  | .letE n t v b _ => do
+    finiteBinders statement t; finiteBinders statement v
+    withLetDecl n t v fun x => finiteBinders statement (b.instantiate1 x)
+  | .app f a => do finiteBinders statement f; finiteBinders statement a
+  | .mdata _ e | .proj _ _ e => finiteBinders statement e
+  | _ => pure ()
 
 private partial def usesStatement (env : Environment) (target owner : Name) :
     List Name → NameSet → Bool
@@ -151,6 +175,20 @@ run_cmd do
       throwError "{name}: witness depends on sorryAx"
     unless usesStatement env signedName.toName owner [name] {} do
       throwError "{name}: compiled witness does not use {signedName}"
+  for (signedName, moduleName) in selfChecks do
+    let name := signedName.toName
+    let some (.thmInfo info) := env.find? name
+      | throwError "{name}: missing or not a theorem"
+    let some index := env.getModuleIdxFor? name | throwError "{name}: no declaring module"
+    unless env.header.moduleNames[index.toNat]! == moduleName.toName do
+      throwError "{name}: declared in {env.header.moduleNames[index.toNat]!}, listed in {moduleName}"
+    if (← collectAxioms name).contains ``sorryAx then
+      throwError "{name}: SELF statement depends on sorryAx"
+    Elab.Command.liftTermElabM do
+      -- whnfCore sees through top-level `let`s and metadata, so `let x := 1; A → B` counts as a premise.
+      unless info.levelParams.isEmpty && !(← whnfCore info.type).isForall do
+        throwError "{name}: SELF needs a closed statement without parameters or premises"
+      finiteBinders name info.type
 '''
 
 
@@ -164,7 +202,9 @@ def check(statements, witnesses, repo=ROOT):
     errors.extend(f'{s}: statement is not signed' for s in sorted(recorded - signed))
     errors.extend(f'{s}: stale pending entry, delete it from PENDING' for s in sorted(PENDING & recorded))
     errors.extend(f'{s}: stale pending entry, statement is not signed' for s in sorted(PENDING - signed))
-    checks, exempt = set(), 0
+    errors.extend(f'{s}: stale SELF_WITNESSED entry, its ledger row does not record SELF'
+                  for s in sorted(SELF_WITNESSED - {r[0] for r in ledger.values() if r[1] == 'SELF'}))
+    checks, closed, exempt = set(), set(), 0
     for statement, witness, module, note in ledger.values():
         if not note.strip():
             errors.append(f'{statement}: describe the instance or the exemption')
@@ -172,6 +212,13 @@ def check(statements, witnesses, repo=ROOT):
             if module != '-' or statement not in LEGACY_EXEMPTIBLE:
                 errors.append(f'{statement}: an exemption needs a census statement and module -')
             exempt += 1
+        elif witness == 'SELF':
+            if statement not in SELF_WITNESSED:
+                errors.append(f'{statement}: SELF needs an owner-approved row in SELF_WITNESSED')
+            elif not all(part.isidentifier() for part in module.split('.')):
+                errors.append(f'{statement}: invalid module {module!r}')
+            else:
+                closed.add((statement, module))
         elif statement == witness:
             errors.append(f'{statement}: cannot witness itself')
         elif not all(part.isidentifier() for part in module.split('.')):
@@ -180,7 +227,7 @@ def check(statements, witnesses, repo=ROOT):
             checks.add((statement, witness, module))
     if errors:
         raise ValueError('\n'.join(errors))
-    modules = sorted({module for _, _, module in checks})
+    modules = sorted({module for _, _, module in checks} | {module for _, module in closed})
     if modules:
         sources = [module.replace('.', '/') + '.lean' for module in modules]
         tracked = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', 'HEAD', '--', *sources],
@@ -193,15 +240,18 @@ def check(statements, witnesses, repo=ROOT):
         pairs = ', '.join('(' + ', '.join(json.dumps(field, ensure_ascii=False) for field in row) + ')'
                           for row in sorted(checks))
         program = 'import Lean\n' + ''.join(f'import {module}\n' for module in modules)
-        program += f'private def witnessChecks : List (String × String × String) := [{pairs}]\n' + LEAN
+        program += f'private def witnessChecks : List (String × String × String) := [{pairs}]\n'
+        program += ('private def selfChecks : List (String × String) := [' +
+                    ', '.join(f'({json.dumps(s, ensure_ascii=False)}, {json.dumps(m)})' for s, m in sorted(closed)) +
+                    ']\n' + LEAN)
         with tempfile.TemporaryDirectory(prefix='frozen-witness-') as temp:
             path = Path(temp) / 'Check.lean'
             path.write_text(program)
             subprocess.run(['lake', 'env', 'lean', str(path)], cwd=repo, check=True)
     for statement in sorted(PENDING):
         print(f'[pending] {statement}: signed row still owes a witness (#834)')
-    print(f'[ok] {len(signed)-exempt-len(PENDING)} witnessed signed rows and {exempt} reasoned legacy exemptions; '
-          f'{len(PENDING)} pending rows owe a witness')
+    print(f'[ok] {len(signed)-exempt-len(PENDING)-len(closed)} witnessed signed rows and {exempt} reasoned legacy '
+          f'exemptions; {len(PENDING)} pending rows owe a witness; {len(closed)} closed rows witness themselves')
 
 
 def main():
