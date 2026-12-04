@@ -34,8 +34,9 @@ run_cmd do
     elabCommand (← `(command| #guard completes $kernel))
     count := count + 1
   let actual := Syntax.mkNumLit (toString count)
-  -- Includes the six newly reflected benchmark definitions and the partialDepth fixture.
-  elabCommand (← `(command| #guard $actual = 71))
+  -- Includes the six newly reflected benchmark definitions, the partialDepth fixture,
+  -- and the projection/eliminator smoke kernel (`projAndElimSmoke`) from InterpReflectSmoke.
+  elabCommand (← `(command| #guard $actual = 72))
 
 -- Both operand orders follow the “With one NaN operand” rule in
 -- documents/InterpInterface.md §2 for binary64 max and min.
