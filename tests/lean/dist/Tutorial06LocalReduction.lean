@@ -40,6 +40,19 @@ private def checkMasks (tma : Bool) : Bool :=
 #guard checkMasks Bool.true
 #guard checkMasks Bool.false
 
+-- Addition of two BF16 words can hide a reversed starting rank. Observe the
+-- real flat CTA's register after execution on every PE and in both rounds.
+private def flatBeginRanks (iteration : Fin 2) : Option (List Int) :=
+  (List.finRange 4).mapM fun r => do
+    let s := kernelState inputs r (target r iteration) initial (localGrid Bool.false iteration) 0
+    let f ← VeriTile.Interp.interp (VeriTile.Interp.FPValue.partialAlgebra .bf16)
+      (localBody Bool.false r iteration) s
+    let v ← f.getReg .int [] "begin_idx"
+    return v PUnit.unit
+
+#guard flatBeginRanks 0 == some [0,1,0,1]
+#guard flatBeginRanks 1 == some [0,1,0,1]
+
 example (w : CellWrites) {tma table} (host : runLocal tma inputs initial = some table)
     {sched f} (run : Run (launch Bool.true w) ((launch Bool.true w).initial (handoff initial table)) sched f)
     (ret : Complete f) :
