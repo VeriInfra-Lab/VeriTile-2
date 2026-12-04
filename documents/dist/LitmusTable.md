@@ -304,7 +304,7 @@ Triton-distributed, "TS" is TileScale. "UB" is undefined behaviour.
 | LIT-b13 | Store before `barrier_all_block`, loads by two other ranks | TD | 42 on the target; third rank by reading | D2 |
 | LIT-c01 | Put-with-signal, wait, read | TD | payload | Q |
 | LIT-c02 | Put, then put-with-signal; the first put is read | TD | UB | Q |
-| LIT-c03 | Put, `fence`, put-with-signal; the first put is read | TD | payload | Q |
+| LIT-c03 | Put, `fence`, put-with-signal; the first put is read | TD | payload; outside DRF (F2) | Q |
 | LIT-c04 | Non-blocking put and signal without `quiet` | TD | UB | Q |
 | LIT-c05 | Non-blocking put, `fence`, signal | TD | UB | R(D1) |
 | LIT-c06 | Non-blocking put, `quiet`, signal | TD | payload | Q |
@@ -879,6 +879,20 @@ event of the whole block (decision D4, E-NV16).
 - **Mark.** Q. D2: the same under both readings.
 - **Events.** Two transfers; `fence` in mode `shmem`; `wait`; `access load
   plain`.
+- **DRF.** Outside DRF's accepted scope (decision F2 of 2026-12-01,
+  `PrimitiveSources.md` section 9): the step relation delivers the first put
+  first, but no happens-before edge leaves a delivery whose completion only
+  adds to the issuer's delivery count while nothing after it acquires that
+  count, so the load races with the first delivery
+  (`LitC03.c03_reachable_race`, `LitC03.delivery_unordered`). DRF is stricter
+  than the documentation here. The same holds for every "transfer, `fence`,
+  signal, read" idiom under that premise; F2 lists the fence callers of the
+  pinned sources and records `ep_all2all_fused.py` lines 129–143 as a finding:
+  every warp does a blocking put; only the last-arriving warp issues fence and
+  signal_op; the reader waits with CUDA `ld_acquire(gpu)` on a word written by
+  NVSHMEM (LIT-b07). The code is no longer a proof target of this project
+  (commit 4d8ac92ea); still used in the pinned upstream code, where it is the
+  default path (line 955; `num_tail_sms` defaults to 0).
 
 #### LIT-c04. Non-blocking put and signal without `quiet`
 
