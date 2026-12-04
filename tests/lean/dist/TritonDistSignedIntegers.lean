@@ -393,7 +393,7 @@ example (rank : Nat) : Body :=
 example (rank : Nat) : Body :=
   with_triton_signature zeroSwizzleProfile in triton {
     alpha = 0
-    for k in range(0, 4) {
+    for k in range(4) {
       target = rank ^ alpha
       alpha = 1
     }
@@ -406,7 +406,7 @@ example (rank : Nat) : Body :=
 example (rank : Nat) : Body :=
   with_triton_signature zeroSwizzleProfile in triton {
     alpha = 0
-    for k in range(0, 4) {
+    for k in range(4) {
       target = rank ^ alpha
       alpha += 1
     }
@@ -614,7 +614,7 @@ example (C : Nat) : Body := triton {
 example (C : Nat) (_fits : C < 2^31) : Body := triton {
     p = tl.program_id(axis=0)
     if p < C { r0 = dl.rank() } else {
-      for i in range(0, 4) {
+      for i in range(4) {
         t = p - C
         C += 1
       }
@@ -627,7 +627,7 @@ example (C : Nat) (_fits : C < 2^31) : Body := triton {
 #guard_msgs in
 example (C : Nat) (_fits : C < 2^31) : Body := triton {
     p = tl.program_id(axis=0)
-    for i in range(0, 4) {
+    for i in range(4) {
       if p < C { r0 = dl.rank() } else { t = p - C }
       C += 1
     }

@@ -105,7 +105,7 @@ private theorem noEdge (g : ThreadGuard) (i j : Nat) : ¬ DirectHB (launch g) (h
     cases h
   · obtain ⟨_, _, _, _, h, _⟩ := sync
     cases h
-  · obtain ⟨_, _, _, _, _, _, _, _, _, src, _⟩ := count
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
     cases src
 
 private theorem unguardedHistoryRaces : DataRace (launch .all) (history .all) := by
