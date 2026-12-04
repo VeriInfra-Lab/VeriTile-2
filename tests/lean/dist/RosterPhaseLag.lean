@@ -7,8 +7,9 @@ release `add 1`, and the round-`k` wait is `ge (k * 2)`. Member `b` runs the
 barrier shape (arrive, wait). Member `a` is not barrier-shaped: it arrives
 twice per round. On today's `step`, `a` passes its round-2 wait while `b` has
 not arrived once, so two members of one roster are two rounds apart
-(`lagTwoRounds`). The launch is a `SoundLaunch` (`launchSound`), so
-`SoundLaunch` does not exclude this run either. -/
+(`lagTwoRounds`). Before #818 B every field of `SoundLaunch` held
+(`sound_but_rosters`); the `rosters` field (R-b) now rejects the launch
+(`not_sound`). -/
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 import tests.lean.dist.FetchAddObservation
@@ -214,8 +215,11 @@ private theorem inv_run {w : CellWrites} {σ : DistState} {sched : Schedule} {f 
   simp only [Launch.initial] at atW
   cases hs : (launch w).start x <;> simp [hs] at atW
 
-/-- The witness launch satisfies every field of `SoundLaunch`. -/
-theorem launchSound (w : CellWrites) : SoundLaunch (launch w) where
+/-- Every field of `SoundLaunch` other than `rosters` holds: before #818 B the
+launch was a `SoundLaunch`. -/
+theorem sound_but_rosters (w : CellWrites)
+    (rosters : ∀ s sched f, Run (launch w) ((launch w).initial s) sched f →
+      RosterDiscipline (launch w) f.trace) : SoundLaunch (launch w) where
   localNext := by
     intro x pc σ τ _ _
     by_cases hx : x = a <;> simp [launch, hx, doubleArrival, barrierShaped]
@@ -244,20 +248,46 @@ theorem launchSound (w : CellWrites) : SoundLaunch (launch w) where
     have owners := (inv_run run).1
     rw [owners o ho x po] at oo; rw [owners o' ho' y po'] at oo'
     rw [oo, oo']
+  rosters := rosters
 
-/-- #818 regression. On today's `step`, from every initial state and cell
-writer, a run of a `SoundLaunch` reaches a configuration in which one roster
+/-- R-b rejects the trace of `H`: the second arrival of `a` comes before its
+round-1 wait. -/
+theorem not_rosters (w : CellWrites) :
+    ¬ RosterDiscipline (launch w) (H.filterMap Occurrence.event?) := by
+  intro disc
+  obtain ⟨members, m, r, -, -, -, -, after⟩ :=
+    (disc [(a, (arriveE a).event)] (a, (arriveE a).event)
+      [(a, (waitE a 1).event), (a, (arriveE a).event), (a, (arriveE a).event), (a, (waitE a 2).event)]
+      rfl c trivial).1 ⟨c, .add, 1, .shmem .release⟩ rfl rfl
+  simp only [launch, if_true, Option.some.injEq] at r
+  subst r
+  rcases after with h | ⟨m', h⟩ <;>
+    simp [Trace.arrivals, arriveE, waitE, Event.bump?, c, members] at h
+
+/-- #818 B: the witness launch is not a `SoundLaunch`. The state `σ` only
+supplies the start of the rejected run. -/
+theorem not_sound (w : CellWrites) (σ : DistState) : ¬ SoundLaunch (launch w) := by
+  intro sound
+  obtain ⟨sched, final, run, hist, -⟩ := reachH w σ
+  have d := sound.rosters _ _ _ run
+  simp only [Machine.trace, hist] at d
+  exact not_rosters w d
+
+/-- #818 regression. `step` still reaches a configuration in which one roster
 member has passed its round-2 wait while another member of the same roster has
-made no arrival and is still at its start. -/
+made no arrival and is still at its start. Before #818 B the launch was a
+`SoundLaunch` (`sound_but_rosters`); the `rosters` field now rejects it. -/
 theorem lagTwoRounds (w : CellWrites) (σ : DistState) :
-    SoundLaunch (launch w) ∧ (launch w).roster c = some [a, b] ∧
+    ¬ SoundLaunch (launch w) ∧ (launch w).roster c = some [a, b] ∧
     ∃ sched final, Run (launch w) ((launch w).initial σ) sched final ∧
       waited a 2 ∈ final.history ∧ arrivals final.history b = 0 ∧
       final.pc b = some (.ready 0) := by
   obtain ⟨sched, final, run, hist, idle⟩ := reachH w σ
-  exact ⟨launchSound w, by simp [launch, members],
+  exact ⟨not_sound w σ, by simp [launch, members],
     sched, final, run, hist ▸ H_lag.1, hist ▸ H_lag.2, idle⟩
 
+#axiomsClean sound_but_rosters
+#axiomsClean not_sound
 #axiomsClean lagTwoRounds
 
 end VeriTile.Tests.RosterPhaseLag

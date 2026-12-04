@@ -105,21 +105,21 @@ theorem Run.sources {l : Launch P} {σ : DistState} {sched : Schedule} {f : Conf
 /-- No emission of the launch writes a phase or rendezvous counter, waits on a
 rostered one, or initiates a transfer whose completion writes one. -/
 def Launch.BarrierFree (l : Launch P) : Prop :=
-  ∀ x, l.Emits x → ∀ c, c.IsBarrier →
-    (∀ b, x.event.bump? = some b → b.counter ≠ c) ∧
-    (∀ cmp n m, x.event = .wait c cmp n m → l.roster c = none) ∧
-    (∀ t b, x.event = .initiate t → t.completion = some b → b.counter ≠ c)
+  ∀ x, l.Emits x →
+    (∀ b, x.event.bump? = some b → ¬ b.counter.IsBarrier) ∧
+    (∀ c cmp n m, x.event = .wait c cmp n m → c.IsBarrier → l.roster c = none) ∧
+    (∀ t b, x.event = .initiate t → t.completion = some b → ¬ b.counter.IsBarrier)
 
 /-- A launch without barrier writes satisfies the `rosters` field. -/
 theorem Launch.BarrierFree.rosters {l : Launch P} (free : l.BarrierFree) :
     ∀ s sched f, Run l (l.initial s) sched f → RosterDiscipline l f.trace := by
   intro s sched f run pre y post tr c barrier
   rcases Run.sources run y (by rw [tr]; simp) with ⟨x, ex, rfl⟩ | ⟨x, t, ex, init, rfl⟩
-  · obtain ⟨nb, nw, -⟩ := free x ex c barrier
-    refine ⟨fun b hb hc => absurd hc (nb b hb), fun cmp n m members hw hr => ?_⟩
-    rw [nw cmp n m hw] at hr; cases hr
-  · obtain ⟨-, -, ni⟩ := free x ex c barrier
-    exact ⟨fun b hb hc => absurd hc (ni t b init (by simpa [Event.bump?] using hb)),
+  · obtain ⟨nb, nw, -⟩ := free x ex
+    refine ⟨fun b hb hc => absurd (hc ▸ barrier) (nb b hb), fun cmp n m members hw hr => ?_⟩
+    rw [nw c cmp n m hw barrier] at hr; cases hr
+  · obtain ⟨-, -, ni⟩ := free x ex
+    exact ⟨fun b hb hc => absurd (hc ▸ barrier) (ni t b init (by simpa [Event.bump?] using hb)),
       fun _ _ _ _ hw => by cases hw⟩
 
 /-! ## Every wait in a reachable trace held when it fired -/
