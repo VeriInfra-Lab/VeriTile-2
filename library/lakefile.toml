@@ -509,6 +509,7 @@ globs = [
   "tests.lean.dist.TritonExtProfiler",
   "tests.lean.InterpReflectBench",
   "tests.lean.dist.TritonExtParsing",
+  "tests.lean.dist.TritonExtPointerOperands",
   "tests.lean.dist.IndexQueueCells",
   "tests.lean.dist.IndexQueueCellValues",
   "tests.lean.dist.IndexQueueDispatchLoad",
