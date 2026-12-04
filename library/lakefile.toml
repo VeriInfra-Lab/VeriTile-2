@@ -512,6 +512,7 @@ globs = [
   "tests.lean.dist.TritonExtProfiler",
   "tests.lean.InterpReflectBench",
   "tests.lean.dist.TritonExtParsing",
+  "tests.lean.dist.TritonExtPointerOperands",
   "tests.lean.dist.IndexQueueCells",
   "tests.lean.dist.IndexQueueCellValues",
   "tests.lean.dist.IndexQueueDispatchLoad",
@@ -520,6 +521,7 @@ globs = [
   "tests.lean.dist.IndexQueueWarpOrder",
   "tests.lean.dist.IndexQueueSenderElection",
   "tests.lean.dist.TensorDescriptorSource",
+  "tests.lean.dist.T07ConsumerWait",
   "tests.lean.dist.SourceHelperSyntax",
   "tests.lean.InterpFloatCensus",
   "tests.lean.dist.TritonDistSyntax",
@@ -543,6 +545,8 @@ globs = [
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
+  "tests.lean.dist.K11CursorLaunch",
+  "tests.lean.dist.K11LocalSoundLaunch",
   "tests.lean.dist.TypedDistributedPointers",
   "tests.lean.dist.TritonDistSignedIntegers",
   "tests.lean.dist.TritonDistAtomicBridge",
@@ -626,6 +630,11 @@ globs = [
   "tests.lean.dist.Tutorial05Flags",
   "tests.lean.dist.Tutorial05Race",
   "tests.lean.dist.Tutorial05",
+  "tests.lean.dist.Tutorial06NativeRounds",
+  "tests.lean.dist.Tutorial06NativeBank",
+  "tests.lean.dist.Tutorial06NativeWorld",
+  "tests.lean.dist.Tutorial06EpochWords",
+  "tests.lean.dist.Tutorial06NativeInterleaving",
   "tests.lean.dist.Tutorial06Put",
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
@@ -638,6 +647,15 @@ globs = [
   "tests.lean.dist.Tutorial06SourcePipeline",
   "tests.lean.dist.Tutorial06SignedOutputs",
   "tests.lean.dist.Tutorial06Stream",
+  "tests.lean.dist.Tutorial06StreamComplete",
+  "tests.lean.dist.Tutorial06StreamSafety",
+  "tests.lean.dist.Tutorial06StreamJudgment",
+  "tests.lean.dist.Tutorial06FourJudgment",
+  "tests.lean.dist.Tutorial06HostCopyRun",
+  "tests.lean.dist.Tutorial06SignedStream",
+  "tests.lean.dist.Tutorial06ScatterCut",
+  "tests.lean.dist.Tutorial06SourceStages",
+  "tests.lean.dist.Tutorial06FourStream",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
@@ -744,6 +762,10 @@ globs = ["bench.dist.moe.moe_reduce_rs.+"]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
 
+[[lean_lib]]
+name = "MoEAllToAllSingle2D"
+globs = ["bench.dist.moe.all_to_all_single_2d.+"]
+
 # Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
 # rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
 # modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
@@ -765,3 +787,7 @@ globs = ["bench.nanogpt.grad_clip.+"]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "MoEAllToAllInterNode"
+globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]

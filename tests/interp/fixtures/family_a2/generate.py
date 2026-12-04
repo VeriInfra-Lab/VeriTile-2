@@ -127,7 +127,7 @@ def f32(value):
 
 
 def case(task, function, declaration, grid, constants, args, inputs, outputs,
-         carrier="binary64", extra_classes=None):
+         carrier="binary64", extra_classes=None, source_task=None):
     def files_for(ports, role, prefix=""):
         descriptors = {}
         for port, (dtype, shape, values) in ports.items():
@@ -158,12 +158,13 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs,
             "inputs": extra_in,
             "expected": {name: desc["file"] for name, desc in extra_out.items()},
         })
+    source_dir = source_task or task
     spec = {
         "version": 1,
         "kernel": {
             "name": task,
             "lean": f"VeriTile.Bench.{declaration}",
-            "source": f"bench/tritonbench_g/{task}/{task}.py::{function}",
+            "source": f"bench/tritonbench_g/{source_dir}/{source_dir}.py::{function}",
         },
         "grid": grid,
         "launch": {"carrier": carrier},
@@ -609,6 +610,16 @@ def max_reduction():
                 {"inp": fp32([5], values)}, {"mid": fp32([2], maxima)})
 
 
+def max_reduction_stage2():
+    # All-negative inputs with mid_size = 3 < BLOCK_MID = 4 exercise masked -inf padding;
+    # placing the maximum at the last valid lane (index 2) also pins the mid_size mask boundary.
+    values = [-5.5, -4.0, -2.25]
+    return case("max_reduction_stage2", "max_kernel_2", "Repairs.MaxReduction.stage2Kernel",
+                [1], {"BLOCK_MID": 4}, ["mid", "out", ("mid_size", 3)],
+                {"mid": fp32([3], values)}, {"out": fp32([], [max(values)])},
+                source_task="max_reduction")
+
+
 def softmax_flaggems():
     return case("softmax_flaggems", "softmax_kernel_inner", "Repairs.SoftmaxFlaggemsFiniteSeedV2.forward_inner_kernel",
                 [2], {"TILE_N":4,"ONE_TILE_PER_CTA":1},
@@ -640,7 +651,7 @@ def main():
                 | cross_entropy1() | cross_entropy2() | cross_entropy_ops()
                 | fast_ce_loss() | kldiv_compute() | kldiv_ops()
                 | kldiv_triton()
-                | max_reduction() | softmax_flaggems()
+                | max_reduction() | max_reduction_stage2() | softmax_flaggems()
                 | softmax_optimize())
     for path, expected in fixtures.items():
         if check:
