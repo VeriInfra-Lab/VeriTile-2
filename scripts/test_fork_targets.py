@@ -314,6 +314,22 @@ class ForkTargetGates(unittest.TestCase):
                     file = module.replace('.', '/') + '.lean'
                     self.assertIn(rejected.format(file, file), result.stderr)
 
+    def test_compiled_audit_follows_dependencies_and_cycles(self):
+        # The theorems reach the failed def only through an intermediate def, an opaque's default or a mutual
+        # unsafe cycle. Each cycle member is explored while another is still open, which once cached a wrong none.
+        cycles = ''.join(f'namespace C{i}\nmutual\nunsafe def cycP (i : Nat) : Nat := cycQ i + broken\n'
+                         f'unsafe def cycQ (i : Nat) : Nat := cycP i\nend\n'
+                         f'unsafe def usesQ (i : Nat) : Nat := cycQ i\nend C{i}\n' for i in range(8))
+        module, _ = self.compiled_fixture('tests/lean', '/-- error: Unknown identifier `nope` -/\n#guard_msgs in\n'
+                                          'def broken : Nat := nope\ndef mid : Nat := broken + 1\n'
+                                          'theorem deep : mid = mid := rfl\nopaque hidden : Nat := broken\n'
+                                          'theorem usesOpaque : hidden = hidden := rfl\n' + cycles)
+        result = run('check_test_sorry.py', '--compiled', module)
+        self.assertNotEqual(result.returncode, 0)
+        file = module.replace('.', '/') + '.lean'
+        for name in ['deep', 'usesOpaque', *(f'C{i}.usesQ' for i in range(8))]:
+            self.assertIn(f'SORRY inherited\t{file}\t{name}\tvia {file}\tbroken\n', result.stderr + '\n')
+
     def test_compiled_audit_exempts_an_allowlisted_staging_sorry(self):
         module, _ = self.compiled_fixture('tests/lean', 'import VeriTile.Staging.Dist.JudgmentSpec\n'
                                           'theorem usesStub : True := have _stub := @VeriTile.Dist.step_comm; trivial\n')

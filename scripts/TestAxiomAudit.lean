@@ -22,6 +22,9 @@ structure Audit where
   exempt : Array String
   /-- The first declaration with a direct, non-exempt `sorryAx` that a constant reaches, or none. -/
   memo : IO.Ref (Std.HashMap Name (Option Name))
+  /-- The declarations whose search is still open, in visit order, and the position of each. -/
+  stack : IO.Ref (Array Name)
+  active : IO.Ref (Std.HashMap Name Nat)
 
 def Audit.origin (a : Audit) (name : Name) : Option Name :=
   (a.env.getModuleIdxFor? name).map fun idx => a.modules[idx.toNat]!
@@ -29,24 +32,40 @@ def Audit.origin (a : Audit) (name : Name) : Option Name :=
 def Audit.direct (a : Audit) (name : Name) (used : Array Name) : Bool :=
   used.contains ``sorryAx && !((a.origin name).any fun m => a.exempt.contains (moduleFile m))
 
-mutual
+/-- The source that `name` has or reaches so far, and the lowest stack position of an open declaration it reached.
+Tarjan's algorithm: the members of a dependency cycle reach each other, so they get their common result only once
+the first of them closes. Caching a member earlier would keep a `none` found while another member was open (#1033). -/
+partial def Audit.visit (a : Audit) (name : Name) : IO (Option Name × Option Nat) := do
+  if let some known := (← a.memo.get)[name]? then return (known, none)
+  if let some position := (← a.active.get)[name]? then return (none, some position)
+  let position := (← a.stack.get).size
+  a.stack.modify (·.push name)
+  a.active.modify (·.insert name position)
+  let used := ((a.env.find? name).map usedConstants).getD #[]
+  let mut found := if a.direct name used then some name else none
+  let mut low := position
+  for dependency in used do
+    if dependency == ``sorryAx then continue
+    let (source, reached) ← a.visit dependency
+    if found.isNone then found := source
+    if let some open_ := reached then low := min low open_
+  if low < position then return (found, some low)
+  let members := (← a.stack.get).extract position
+  a.stack.modify (·.take position)
+  for member in members do
+    a.active.modify (·.erase member)
+    a.memo.modify (·.insert member found)
+  return (found, none)
+
 /-- The source that `name` itself has or reaches through another declaration. -/
-partial def Audit.reach (a : Audit) (name : Name) : IO (Option Name) := do
-  if let some known := (← a.memo.get)[name]? then return known
-  a.memo.modify (·.insert name none)  -- a cycle adds nothing
-  let some info := a.env.find? name | return none
-  let used := usedConstants info
-  let found ← if a.direct name used then pure (some name) else a.inherited used
-  a.memo.modify (·.insert name found)
-  return found
+def Audit.reach (a : Audit) (name : Name) : IO (Option Name) := return (← a.visit name).1
 
 /-- The source reached through one of `used`, other than `sorryAx` itself. -/
-partial def Audit.inherited (a : Audit) (used : Array Name) : IO (Option Name) := do
+def Audit.inherited (a : Audit) (used : Array Name) : IO (Option Name) := do
   for dependency in used do
     if dependency == ``sorryAx then continue
     if let some found ← a.reach dependency then return some found
   return none
-end
 
 def userName (name : Name) : String := ((privateToUserName? name).getD name).toString
 
@@ -65,7 +84,8 @@ def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let env ← importModules imports {}
   let audit : Audit :=
-    { env, modules := env.header.moduleNames, exempt := (exempt.drop 1).toArray, memo := ← IO.mkRef {} }
+    { env, modules := env.header.moduleNames, exempt := (exempt.drop 1).toArray, memo := ← IO.mkRef {},
+      stack := ← IO.mkRef #[], active := ← IO.mkRef {} }
   let mut axioms : Array (String × String) := #[]
   let mut sorries : Array Json := #[]
   for (name, info) in env.constants.toList do
