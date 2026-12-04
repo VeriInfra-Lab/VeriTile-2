@@ -66,7 +66,7 @@ DERIVED_SOURCES = {
     'bench/dist/tutorials/T05': ('05-intra-node-reduce-scatter.py', '05-intra-node-reduce-scatter-fixed.py',
                                 'common_ops_k11.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T06': ('06-inter-node-reduce-scatter.py', '06-inter-node-reduce-scatter-fixed.py', 'Kernels.lean', 'K11Offset.lean',
-                                'reduce_scatter_final.py', 'FinalRead.lean'),
+                                'reduce_scatter_final.py', 'FinalRead.lean', 'common_ops_fallback.py'),
     'bench/dist/tutorials/T02': ('02-intra-node-allgather.py', '02-intra-node-allgather-fixed.py', 'Kernels.lean'),
     'bench/examples/VectorAdd': ('VectorAdd.py', 'Kernels.lean'),
     'experiments/interp_gpu/deepep_v1': ('*.patch', 'combine-cta.cu'),
