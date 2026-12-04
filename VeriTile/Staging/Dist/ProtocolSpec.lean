@@ -666,7 +666,7 @@ private theorem adjacentRace (h : History) (i : Nat)
       subst a; subst b
       simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, AccessKind.writes,
         AccessKind.reads] at pair
-    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := count
+    · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := count
       simp [right, Occurrence.event?] at obs
 
 set_option maxRecDepth 10000 in
