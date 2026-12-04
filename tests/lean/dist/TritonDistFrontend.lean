@@ -322,7 +322,7 @@ example : Body := triton {
   }
 }
 
-private def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
+def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
   { agent := a, numRanks := 2, symmetric := fun _ => Bool.true
     signalRegion := fun p => if p.region = "nvflag" then some (.nvshmem Bool.true) else
       if p.region = "signal" then some .int64 else
@@ -347,15 +347,15 @@ theorem gpuSpinWaitTag :
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
 
-private def k11Body (flags : RegionName) (rank : Nat := 0) : Body := triton {
+def k11Body (flags : RegionName) (rank : Nat := 0) : Body := triton {
   barrier_all_intra_node_atomic_cas_block($(rank), $(rank), $((2 : Nat)), flags)
 }
 
 private def k11Cta : Cta := ⟨0, [0]⟩
 
-private abbrev K11Group := Emission × List Emission
+abbrev K11Group := Emission × List Emission
 
-private noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : BlockState) :
+noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : BlockState) :
     Nat → Option (List K11Group)
   | 0 => do
     guard (← pc.prepare args state).next.isNone
@@ -388,13 +388,13 @@ theorem k11TwoThreads :
       roster.mapM fun args => k11Cuts args body.start default 4) =
         some [k11Expected 0, k11Expected 1] := by rfl'
 
-private noncomputable def k11Programs (rank : Nat) : Option (List (Agent × List K11Group)) := do
+noncomputable def k11Programs (rank : Nat) : Option (List (Agent × List K11Group)) := do
   let body := k11Body "flag" rank
   let roster ← body.threadArgs (launchArgs (.cta ⟨rank, [0]⟩)) 2
   roster.mapM fun args => return (args.agent, ← k11Cuts args body.start default 4)
 
 -- The source kernel lies between the pilot's host-stream markers.
-private def k11PilotGroups (rank lane : Fin 2) : List K11Group :=
+def k11PilotGroups (rank lane : Fin 2) : List K11Group :=
   let role : VeriTile.Tests.T05Pilot.Whole.Role 2 2 256 64 := .lane rank lane
   ((role.groups Bool.true).drop 1).take 4
 
