@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Negative examples for the fork target gates.
 
-Writes throwaway probe modules into VeriTile/Dist, VeriTile/Staging and tests/lean, and
+Writes throwaway probe modules into VeriTile/Dist, VeriTile/Staging, tests/lean and bench, and
 removes them again; do not run it while another build uses this checkout.
 """
 import hashlib
+import json
 import os
 import shutil
 import signal
@@ -275,6 +276,70 @@ class ForkTargetGates(unittest.TestCase):
             accepted = run('check_test_sorry.py', *command)
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
+    def compiled_fixture(self, parent, text):
+        """Compile `text` as the module Probe of a new package under `parent`; return its name and Lean's output."""
+        source = Path(tempfile.mkdtemp(prefix='GateSorry', dir=ROOT / parent))
+        self.addCleanup(shutil.rmtree, source)
+        package = source.relative_to(ROOT)
+        build = ROOT / '.lake/build/lib/lean' / package
+        build.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, build)
+        (source / 'Probe.lean').write_text(text)
+        result = subprocess.run(['lake', 'env', 'lean', '-o', str(build / 'Probe.olean'), str(package / 'Probe.lean')],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return '.'.join(package.parts) + '.Probe', result.stdout + result.stderr
+
+    def test_compiled_audit_finds_sorry_hidden_behind_a_failed_def(self):
+        # A def that fails to elaborate under #guard_msgs enters the environment with the value sorry, and a
+        # theorem that uses it prints no warning (#1032).
+        failed = '/-- error: Unknown identifier `nope` -/\n#guard_msgs in\ndef broken : Nat := nope\n'
+        uses = 'theorem usesBroken : broken = broken := rfl\n'
+        for parent, text, rejected in [('tests/lean', failed, None),  # a rejection test
+                                       ('tests/lean', failed + uses, 'SORRY inherited\t{}\tusesBroken\tvia {}\tbroken'),
+                                       ('bench', failed, 'SORRY direct\t{}\tbroken\tvia {}\tbroken'),
+                                       ('bench', failed + uses, 'SORRY inherited\t{}\tusesBroken\tvia {}\tbroken')]:
+            with self.subTest(parent=parent, uses=text.endswith(uses)):
+                module, output = self.compiled_fixture(parent, text)
+                self.assertNotIn('sorry', output)
+                log = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, log)
+                (log / 'build.log').write_text(output)
+                self.assertEqual(run('check_test_sorry.py', str(log / 'build.log')).returncode, 0)
+                result = run('check_test_sorry.py', '--compiled', module)
+                if rejected is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    file = module.replace('.', '/') + '.lean'
+                    self.assertIn(rejected.format(file, file), result.stderr)
+
+    def test_compiled_audit_follows_dependencies_and_cycles(self):
+        # The theorems reach the failed def only through an intermediate def, an opaque's default or a mutual
+        # unsafe cycle. Each cycle member is explored while another is still open, which once cached a wrong none.
+        cycles = ''.join(f'namespace C{i}\nmutual\nunsafe def cycP (i : Nat) : Nat := cycQ i + broken\n'
+                         f'unsafe def cycQ (i : Nat) : Nat := cycP i\nend\n'
+                         f'unsafe def usesQ (i : Nat) : Nat := cycQ i\nend C{i}\n' for i in range(8))
+        module, _ = self.compiled_fixture('tests/lean', '/-- error: Unknown identifier `nope` -/\n#guard_msgs in\n'
+                                          'def broken : Nat := nope\ndef mid : Nat := broken + 1\n'
+                                          'theorem deep : mid = mid := rfl\nopaque hidden : Nat := broken\n'
+                                          'theorem usesOpaque : hidden = hidden := rfl\n' + cycles)
+        result = run('check_test_sorry.py', '--compiled', module)
+        self.assertNotEqual(result.returncode, 0)
+        file = module.replace('.', '/') + '.lean'
+        for name in ['deep', 'usesOpaque', *(f'C{i}.usesQ' for i in range(8))]:
+            self.assertIn(f'SORRY inherited\t{file}\t{name}\tvia {file}\tbroken\n', result.stderr + '\n')
+
+    def test_compiled_audit_exempts_an_allowlisted_staging_sorry(self):
+        module, _ = self.compiled_fixture('tests/lean', 'import VeriTile.Staging.Dist.JudgmentSpec\n'
+                                          'theorem usesStub : True := have _stub := @VeriTile.Dist.step_comm; trivial\n')
+        accepted = run('check_test_sorry.py', '--compiled', module)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        with tempfile.NamedTemporaryFile('w', suffix='.txt') as empty:
+            rejected = run('check_test_sorry.py', '--module-allowlist', empty.name, '--compiled', module)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('\tusesStub\tvia VeriTile/Staging/Dist/JudgmentSpec.lean\tVeriTile.Dist.', rejected.stderr)
+
     def test_gate_audits_every_test_module_it_builds_or_runs(self):
         commands = subprocess.run(['bash', str(ROOT / 'scripts/local_gate.sh'), '--list'], cwd=ROOT,
                                   text=True, capture_output=True, check=True).stdout.splitlines()
@@ -282,9 +347,16 @@ class ForkTargetGates(unittest.TestCase):
                   if command.startswith('python3 scripts/check_test_sorry.py --compiled ')]
         self.assertEqual(len(audits), 1, audits)
         audited = commands[audits[0]].split()[3:]
-        built = [module for command in commands[:audits[0]] if command.startswith('lake build ')
-                 for module in command.split()[2:] if module.startswith('tests.lean.')]
+        targets = {target for command in commands[:audits[0]] if command.startswith('lake build ')
+                   for target in command.split()[2:]}
+        # Library targets build their members: ask Lake for them, independently of registered_lean_modules.py.
+        libraries = sorted(target for target in targets if '.' not in target)
+        query = subprocess.run(['lake', 'query', '--json', *(f'{name}:modules' for name in libraries)],
+                               cwd=ROOT, text=True, capture_output=True, check=True).stdout.splitlines()
+        built = targets.union(*(json.loads(line) for line in query))
+        built = [module for module in built if module.startswith(('tests.lean.', 'bench.'))]
         self.assertEqual(sorted(audited), sorted(built))
+        self.assertIn('bench.nanogpt.layernorm.triton.Kernels', audited)  # built only through NanoGPTLayerNorm
         later = [command for command in commands[audits[0] + 1:] if command.startswith('lake ')]
         self.assertEqual(later, [])
         direct = ['.'.join(Path(command.split()[3]).with_suffix('').parts) for command in commands
