@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T06.Proofs.LocalReduction
+import bench.dist.tutorials.T06.Proofs.SourceWords
 
 namespace VeriTile.Tests.T06LocalReduction
 open VeriTile.Triton VeriTile.Dist VeriTile.Bench.T06
@@ -47,5 +47,16 @@ example (w : CellWrites) {tma table} (host : runLocal tma inputs initial = some 
     readBF16 (f.mem.cell pe3Remote) = some (table 1).1 ∧
     readBF16 (f.mem.cell pe3Local) = some (table 3).2 :=
   ⟨row_of_run host 1,(completed_handoff _ _ _ run ret 1).1,(completed_handoff _ _ _ run ret 3).2⟩
+
+-- Arbitrary inputs enter the four-PE switch and fire every recorded GE4.
+-- No successful-reduction or precomputed-partial hypothesis is needed.
+example (raw : Inputs) (tma : Bool) (w : CellWrites) (init : DistState) :
+    let table : Partials := fun r => (expected raw r 0,expected raw r 1)
+    ∃ cs f, Run (launch Bool.true w) ((launch Bool.true w).initial (handoff init table)) cs f ∧
+      Complete f ∧ (∀ r : Fin 4, readBF16 (f.mem.cell (dstOf r)) = some (expected raw r 0) ∧
+        readBF16 (f.mem.cell (ownSlot r)) = some (expected raw r 1)) ∧
+      ∀ r : Fin 4, (f.history[53+2*r.val]? >>= Occurrence.event?) = some (proxy r,waitAll) := by
+  obtain ⟨cs,f,run,ret,words,waits⟩ := computed_complete init w (runLocal_expected tma raw init)
+  exact ⟨cs,f,run,ret,fun r => (words r).2,waits⟩
 
 end VeriTile.Tests.T06LocalReduction
