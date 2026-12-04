@@ -57,7 +57,8 @@ inductive Call where
 
 /-- For a single CTA barrier invocation, the caller supplies the M2 phase and
 the number of participating threads. `SoundLaunch` requires the roster rules
-(field `rosters`, #818); the execution relation does not check them. -/
+(membership, alternation and exact threshold; not the modes) on every reachable
+trace (field `rosters`, #818); the execution relation does not check them. -/
 structure CtaRound where
   phase : Nat
   threadCount : Nat
