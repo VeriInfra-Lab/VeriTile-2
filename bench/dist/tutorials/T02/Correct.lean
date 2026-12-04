@@ -42,6 +42,24 @@ theorem implementsAll_completes (w : CellWrites) (s : DistState)
 
 #axiomsClean implementsAll_completes
 
+/-- Signing row (decision list cb, option B): the hand-written repaired launch
+(CTA `p < n-1` of rank `r` puts its slice to `(r+p+1) % n`) implements S7
+allGather. The proof does not pass through `sourceLaunch` or the front end; the
+source launch reaches this statement through `sourceLaunch_eq`, which the gate
+rebuilds and `tests/lean/dist/Tutorial02SourceBridge.lean` pins. -/
+theorem launch_implementsAll_completes (w : CellWrites) (s : DistState)
+    (x : RankTensor n (Fin width × Unit)) (inputs : Inputs x s) :
+    ImplementsAll (launch n width w) s (fun f => Result x f.mem) ∧
+      Completes (launch n width w) s := by
+  classical
+  obtain ⟨cs, f, run, done_, history⟩ := completed_run w s n width
+  refine ⟨⟨⟨launch_sound w n width, launch_drf w s n width, fun _ _ run => launch_no_fault w s run⟩,
+    fun _ _ run done_ => all_complete_schedules w inputs run done_⟩, ⟨cs, f, run, done_, ?_⟩⟩
+  rw [history]
+  exact canonical_no_race _ _ (Finset.nodup_toList _)
+
+#axiomsClean launch_implementsAll_completes
+
 namespace Example
 open VeriTile.Triton
 
@@ -115,7 +133,15 @@ theorem inst : ImplementsAll (sourceLaunch 2 2 writer) initial (fun f => Result 
     Completes (sourceLaunch 2 2 writer) initial :=
   implementsAll_completes writer initial values initialized
 
+/-- The hand-written launch judgment for the same four distinct FP16 inputs on
+two ranks; `initial_not_result` shows the start state is not already the result. -/
+theorem launchInst :
+    ImplementsAll (launch 2 2 writer) initial (fun f => Result values f.mem) ∧
+      Completes (launch 2 2 writer) initial :=
+  launch_implementsAll_completes writer initial values initialized
+
 #axiomsClean inst
+#axiomsClean launchInst
 #axiomsClean twoRanks
 #axiomsClean initialized
 #axiomsClean missingWait
