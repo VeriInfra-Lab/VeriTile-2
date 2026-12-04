@@ -72,6 +72,8 @@ if [ "$lean" = 1 ]; then
   done
   commands+=("python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_statements.py"
+             "python3 scripts/check_frozen_witnesses.py"
+             "python3 -B -m unittest scripts.test_frozen_witnesses"
              "python3 scripts/test_fork_targets.py"
              "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
              # Fork-owned regression modules that no target gate builds.
@@ -126,6 +128,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.ElementHelper"
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
              "python3 scripts/check_moe_control_sources.py"
+             "python3 scripts/check_implicit_region_exceptions.py"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
@@ -152,6 +155,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.TritonDistRegions"
+             "lake build tests.lean.dist.RegionHandoffHB"
              "lake build tests.lean.dist.SegmentSlicing"
              "lake build tests.lean.dist.MoEToken"
              "lake build tests.lean.dist.SegmentBridge"
@@ -201,6 +205,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
+             "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
@@ -232,6 +237,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
+             "lake build tests.lean.dist.FrozenScopeTutorial01"
              "lake build tests.lean.dist.Tutorial01AppendixScope"
              "lake build tests.lean.dist.Tutorial01WriterRank"
              "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
@@ -256,13 +262,18 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
-             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment"
+             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment tests.lean.dist.Tutorial05QuotedLaunch"
              "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"
-             "lake build bench.dist.tutorials.T06.Contract bench.dist.tutorials.T06.Proofs.WorldRun bench.dist.tutorials.T06.Proofs.BarrierSweep bench.dist.tutorials.T06.Proofs.CompletedEvents bench.dist.tutorials.T06.Proofs.PhysicalValues bench.dist.tutorials.T06.Proofs.RaceFree bench.dist.tutorials.T06.Proofs.PhaseSafety bench.dist.tutorials.T06.Proofs.Fallback bench.dist.tutorials.T06.Proofs.FinalOutput bench.dist.tutorials.T06.Correct tests.lean.dist.Tutorial06Correct bench.dist.tutorials.T06.Proofs.FinalSchedule tests.lean.dist.Tutorial06FinalSchedule"
+             "lake build bench.dist.tutorials.T06.Proofs.LocalReduction bench.dist.tutorials.T06.Proofs.SourceWords tests.lean.dist.Tutorial06LocalReduction"
+             "python3 bench/dist/tutorials/T06/check_local_sources.py"
+             "lake build bench.dist.tutorials.T06.Contract bench.dist.tutorials.T06.Proofs.WorldRun bench.dist.tutorials.T06.Proofs.BarrierSweep bench.dist.tutorials.T06.Proofs.CompletedEvents bench.dist.tutorials.T06.Proofs.PhysicalValues bench.dist.tutorials.T06.Proofs.RaceFree bench.dist.tutorials.T06.Proofs.PhaseSafety bench.dist.tutorials.T06.Proofs.Fallback bench.dist.tutorials.T06.Proofs.FinalOutput bench.dist.tutorials.T06.Correct tests.lean.dist.Tutorial06Correct bench.dist.tutorials.T06.Proofs.FinalSchedule tests.lean.dist.Tutorial06FinalSchedule bench.dist.tutorials.T06.Proofs.FinalFour tests.lean.dist.Tutorial06FourFinal"
              "lake build bench.dist.tutorials.T06.Proofs.BarrierOrder tests.lean.dist.Tutorial06BarrierOrder bench.dist.tutorials.T06.Proofs.ReturnToReader tests.lean.dist.Tutorial06Stream"
+             "lake build bench.dist.tutorials.T06.Proofs.Placement tests.lean.dist.Tutorial06Placement"
+             "lake build bench.dist.tutorials.T06.Proofs.SourcePipeline tests.lean.dist.Tutorial06SourcePipeline"
+             "lake build bench.dist.tutorials.T06.Proofs.SignedOutputs tests.lean.dist.Tutorial06SignedOutputs"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
