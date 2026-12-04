@@ -12,20 +12,23 @@ abbrev neighbour : Addr := ⟨.global 3,"output",1⟩
 def reads : Set Addr := {pe3Remote,pe3Local}
 def writes : Set Addr := {output}
 
-/-- Execute the one active PE3 CTA, preserving its BF16 output bits. The
+/-- Execute the one active PID-0 CTA at the given start node, preserving its BF16 output bits. The
 two branches use the bound K13 descriptor and K14's two scalar registers.
 Only the two source cells are active in this one-word-per-shard geometry. -/
-def execute (tma : Bool) (remote own : Word) : Option (State (Option Word)) :=
+def executeAt (tma : Bool) (beginNode : Fin 2) (first second : Word) : Option (State (Option Word)) :=
   let init : State (Option Word) := {
     init := fun region i => .mk .bf16 (some (if region == "p2p" then
-      if i == 0 then remote else if i == 1 then own else FP.Value.zero .bf16
+      if i == 0 then first else if i == 1 then second else FP.Value.zero .bf16
       else FP.round .bf16 .ieeeValue 19))
     pids := fun _ => 0, numPids := fun _ => if tma then 1 else 16
     undef := fun d _ _ => FP.Structural.defaultValue d }
-  let s := (init.setReg "elems_per_rank" .int [] (fun _ => 1)).setReg "begin_idx" .int [] (fun _ => 1)
-  let body := if tma then T05.ringAt.mirror "p2p" "output" 1 1 1 2 256 64
+  let s := (init.setReg "elems_per_rank" .int [] (fun _ => 1)).setReg "begin_idx" .int [] (fun _ => beginNode.val)
+  let body := if tma then T05.ringAt.mirror "p2p" "output" 1 1 beginNode.val 2 256 64
     else FinalRead.kernel_ring_reduce_non_tma.mirror "p2p" "output" 2 32768
   interp (FPValue.partialAlgebra .bf16) body s
+
+/-- PE3 is on node 1. Preserve its public final-reader specialization. -/
+abbrev execute (tma : Bool) (remote own : Word) := executeAt tma 1 remote own
 
 /-- The older two-address readback observes this same interpreter execution. -/
 theorem execute_readback (tma : Bool) (remote own : Word) :
