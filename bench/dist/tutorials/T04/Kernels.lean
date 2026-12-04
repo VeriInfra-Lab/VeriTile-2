@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:78-79,94-276,296-313
 -- Licence: MIT
--- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, repaired with one __syncthreads() before the thread-0 release; calc_gather_index._kernel complete
+-- Changes: transcribed to Lean; ceil_div complete; all_to_all_kernel with its constexpr branches folded for the two default launches, repaired with two __syncthreads(), one before the first block put and one before the thread-0 release; calc_gather_index._kernel complete
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
@@ -44,13 +44,18 @@ dispatch and combine, are rejected source programs. "At the pinned
 implementation this site is correct, but the documentation does not guarantee
 it; the NVIDIA manual's form has one more `__syncthreads()`." The verbatim
 folded launches are in `SourceCases.lean.in`. The definitions below are those
-launches with exactly one added statement, a CTA `__syncthreads()` between the
-fence (T04:261) and thread 0's release (T04:262–270), so that D8 orders every
-thread's put and fence before the signal. `check_sources.py` derives them from
-the pinned body. They are K6's proof target (#156); they are not pinned source. -/
+launches with exactly two added statements, each a CTA `__syncthreads()`:
+- at the exit, between the fence (T04:261) and thread 0's release (T04:262–270),
+  so that D8 orders every thread's put and fence before the signal (option (B));
+- at the entry, between the copy loop (T04:223–229) and the first block put
+  (T04:233), so that every thread's stores to the put's source precede the put,
+  which the signed mapping of `putmem_nbi_block` does not join (option (b) of the
+  put-entry question, user, 2026-12-04).
+`check_sources.py` derives them from the pinned body. They are K6's proof target
+(#156); they are not pinned source. -/
 
 /-- Repaired K6 dispatch launch (`MODE=0`, `ONLINE_QUANT_FP8=False`), complete. One
-`__syncthreads()` follows the fence at T04:261. -/
+`__syncthreads()` precedes the block put at T04:233 and one follows the fence at T04:261. -/
 def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
     send_splits_cumsum recv_offset : RegionName)
     (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
@@ -109,6 +114,7 @@ def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_
         tl.store(data_src_ptrs, tl.load(send_tensor_ptrs, data_mask), data_mask)
         send_tensor_ptrs += BM * HIDDEN
         data_src_ptrs += BM * HIDDEN
+    __syncthreads()
     libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
     libshmem_device.putmem_nbi_block(split_dst_ptr, split_src_ptr, (EXPERTS_PER_RANK + 1) * 4, pid)
     libshmem_device.fence()
@@ -119,7 +125,7 @@ def all_to_all_dispatch_repaired (send_tensor data_src data_dst scale_src scale_
 }
 
 /-- Repaired K6 combine launch (`MODE=1`, `ONLINE_QUANT_FP8=False`), complete. One
-`__syncthreads()` follows the fence at T04:261. -/
+`__syncthreads()` precedes the block put at T04:233 and one follows the fence at T04:261. -/
 def all_to_all_combine_repaired (send_tensor data_src data_dst scale_src scale_dst splits_src splits_dst signal
     send_splits_cumsum recv_offset : RegionName)
     (MODE ONLINE_QUANT_FP8 FP8_GSIZE WORLD_SIZE HIDDEN MAX_M NUM_TOT_EXPERTS BM BN : Nat) : Body :=
@@ -170,6 +176,7 @@ def all_to_all_combine_repaired (send_tensor data_src data_dst scale_src scale_d
         tl.store(data_src_ptrs, tl.load(send_tensor_ptrs, data_mask), data_mask)
         send_tensor_ptrs += BM * HIDDEN
         data_src_ptrs += BM * HIDDEN
+    __syncthreads()
     libshmem_device.putmem_nbi_block(data_dst_ptr, data_src_ptr, num_rows_cur_block * HIDDEN * 2, pid)
     libshmem_device.fence()
     __syncthreads()
