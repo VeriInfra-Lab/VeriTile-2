@@ -492,6 +492,7 @@ globs = [
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
   "tests.lean.equiv.SegmentCongruence",
+  "tests.lean.equiv.CrossFrontendSegments",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
