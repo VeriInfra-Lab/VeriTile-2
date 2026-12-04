@@ -1,0 +1,295 @@
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py:1-692
+-- Licence: MIT
+-- Changes: transcribed to Lean; pinned JIT bodies for source correspondence
+import bench.dist.moe.moe_reduce_ar.Kernels
+namespace VeriTile.Bench.MoeReduceAR
+open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+def swizzle_2d_by_group_n (sig : CallSignature)
+    (pid : Int) (nblocks_m : Int) (nblocks_n : Int) (GROUP_SIZE_N : Nat) : Body :=
+  with_triton_signature sig in triton {
+    nblocks_per_group = GROUP_SIZE_N * nblocks_m
+    group_id = pid // nblocks_per_group
+    remainder = pid - group_id * nblocks_per_group
+    pid_m = remainder // GROUP_SIZE_N
+    pid_n = remainder % GROUP_SIZE_N + group_id * GROUP_SIZE_N
+    return pid_m, pid_n, group_id
+}
+
+def moe_grouped_gemm_kernel (sig : CallSignature)
+    (A_ptr : RegionName) (B_ptr : RegionName) (C_ptr : RegionName) (A_scale_ptr : RegionName) (gather_index_ptr : RegionName) (expert_index_ptr : RegionName) (M_ptr : RegionName) (N : Int) (K : Int) (E : Int) (stride_am : Int) (stride_ak : Int) (stride_be : Int) (stride_bk : Int) (stride_bn : Int) (stride_cm : Int) (stride_cn : Int) (TOPK : Nat) (BLOCK_SIZE_M : Nat) (BLOCK_SIZE_N : Nat) (BLOCK_SIZE_K : Nat) (GROUP_SIZE_N : Nat) : Body :=
+  with_triton_signature sig in triton {
+    pid = tl.program_id(axis=0)
+    M = tl.load(M_ptr)
+
+    num_block_m = tl.cdiv(M, BLOCK_SIZE_M)
+    num_block_n = tl.cdiv(N, BLOCK_SIZE_N)
+    if pid >= num_block_m * num_block_n:
+        return
+
+    pid_m, pid_n, group_id = swizzle_2d_by_group_n(pid, num_block_m, num_block_n, GROUP_SIZE_N)
+
+    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_gather_a = tl.load(gather_index_ptr + offs_m)
+    token_mask = offs_gather_a < M
+
+    offs_k = tl.arange(0, BLOCK_SIZE_K)
+    a_ptrs = A_ptr + offs_gather_a[:, None] * stride_am + offs_k[None, :] * stride_ak
+
+    offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)) % N
+    offs_be = tl.load(expert_index_ptr + pid_m)
+    b_ptrs = B_ptr + offs_be * stride_be + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+
+    if A_ptr.dtype.element_ty == tl.int8:
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.int32)
+        tl.static_assert(False, "int8 is not supported in this kernel, please use float16 or bfloat16")
+    else:
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+
+    for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+        a = tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))
+        b = tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))
+
+        accumulator += tl.dot(a, b)
+        a_ptrs += BLOCK_SIZE_K * stride_ak
+        b_ptrs += BLOCK_SIZE_K * stride_bk
+
+    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    c_ptrs = C_ptr + offs_gather_a[:, None] * stride_cm + offs_cn[None, :] * stride_cn
+    c_mask = token_mask[:, None] & (offs_cn[None, :] < N)
+
+    if A_scale_ptr:
+        accumulator = accumulator * tl.load(A_scale_ptr + offs_gather_a[:, None], mask=token_mask[:, None])
+    accumulator = accumulator.to(A_ptr.dtype.element_ty)
+    tl.store(c_ptrs, accumulator, mask=c_mask)
+}
+
+def moe_grouped_gemm_persistent_kernel (sig : CallSignature)
+    (A_ptr : RegionName) (B_ptr : RegionName) (C_ptr : RegionName) (A_scale_ptr : RegionName) (gather_index_ptr : RegionName) (expert_index_ptr : RegionName) (M_ptr : RegionName) (N : Int) (K : Int) (E : Int) (stride_am : Int) (stride_ak : Int) (stride_be : Int) (stride_bk : Int) (stride_bn : Int) (stride_cm : Int) (stride_cn : Int) (TOPK : Nat) (BLOCK_SIZE_M : Nat) (BLOCK_SIZE_N : Nat) (BLOCK_SIZE_K : Nat) (GROUP_SIZE_N : Nat) (NUM_SMS : Nat) : Body :=
+  with_triton_signature sig in triton {
+    sm_id = tl.program_id(axis=0)
+    M = tl.load(M_ptr)
+
+    num_block_m = tl.cdiv(M, BLOCK_SIZE_M)
+    num_block_n = tl.cdiv(N, BLOCK_SIZE_N)
+    total_blocks = num_block_m * num_block_n
+    for pid in range(sm_id, total_blocks, NUM_SMS):
+        pid_m, pid_n, group_id = swizzle_2d_by_group_n(pid, num_block_m, num_block_n, GROUP_SIZE_N)
+
+        offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+        offs_gather_a = tl.load(gather_index_ptr + offs_m, mask=offs_m < M, other=0)
+        token_mask = offs_gather_a < M
+
+        offs_be = tl.load(expert_index_ptr + pid_m)
+
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+        for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+            offs_k = k * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
+            a_ptrs = A_ptr + offs_gather_a[:, None] * stride_am + offs_k[None, :] * stride_ak
+
+            offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N))
+            b_ptrs = B_ptr + offs_be * stride_be + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+
+            k_mask = (offs_k < K)
+            a_mask = token_mask[:, None] & k_mask[None, :]
+            b_mask = k_mask[:, None]
+
+            a = tl.load(a_ptrs, mask=a_mask, other=0.0)
+            b = tl.load(b_ptrs, mask=b_mask, other=0.0)
+
+            accumulator += tl.dot(a, b)
+
+        if A_scale_ptr:
+            scale = tl.load(A_scale_ptr + offs_gather_a[:, None], mask=token_mask[:, None], other=0.0)
+            accumulator = accumulator * scale
+
+        accumulator = accumulator.to(A_ptr.dtype.element_ty)
+
+        offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+        c_ptrs = C_ptr + offs_gather_a[:, None] * stride_cm + offs_cn[None, :] * stride_cn
+        c_mask = token_mask[:, None] & (offs_cn[None, :] < N)
+        tl.store(c_ptrs, accumulator, mask=c_mask)
+}
+
+def moe_gather_ar_grouped_gemm_kernel (sig : CallSignature)
+    (A_ptr : RegionName) (B_ptr : RegionName) (C_ptr : RegionName) (A_scale_ptr : RegionName) (gather_index_ptr : RegionName) (expert_index_ptr : RegionName) (M_ptr : RegionName) (N : Int) (K : Int) (E : Int) (stride_am : Int) (stride_ak : Int) (stride_be : Int) (stride_bk : Int) (stride_bn : Int) (stride_cm : Int) (stride_cn : Int) (counter_ptr : RegionName) (barrier_ptr : RegionName) (TOPK : Nat) (BLOCK_SIZE_M : Nat) (BLOCK_SIZE_N : Nat) (BLOCK_SIZE_K : Nat) (GROUP_SIZE_N : Nat) : Body :=
+  with_triton_signature sig in triton {
+    pid = tl.program_id(axis=0)
+    M = tl.load(M_ptr)
+
+    num_block_m = tl.cdiv(M, BLOCK_SIZE_M)
+    thread_idx = tid(0)
+    num_block_n = tl.cdiv(N, BLOCK_SIZE_N)
+    if pid >= num_block_m * num_block_n:
+        return
+
+    pid_m, pid_n, group_id = swizzle_2d_by_group_n(pid, num_block_m, num_block_n, GROUP_SIZE_N)
+    tiles_n_this_group = min(GROUP_SIZE_N, num_block_n - group_id * GROUP_SIZE_N)
+
+    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_gather_a = tl.load(gather_index_ptr + offs_m)
+    token_mask = offs_gather_a < M
+
+    offs_k = tl.arange(0, BLOCK_SIZE_K)
+    a_ptrs = A_ptr + offs_gather_a[:, None] * stride_am + offs_k[None, :] * stride_ak
+
+    offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)) % N
+    offs_be = tl.load(expert_index_ptr + pid_m)
+    b_ptrs = B_ptr + offs_be * stride_be + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+
+    if A_ptr.dtype.element_ty == tl.int8:
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.int32)
+        tl.static_assert(False, "int8 is not supported in this kernel, please use float16 or bfloat16")
+    else:
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+
+    for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+        a = tl.load(a_ptrs, mask=token_mask[:, None] & (offs_k[None, :] < K - k * BLOCK_SIZE_K))
+        b = tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K))
+
+        accumulator += tl.dot(a, b)
+        a_ptrs += BLOCK_SIZE_K * stride_ak
+        b_ptrs += BLOCK_SIZE_K * stride_bk
+
+    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    c_ptrs = C_ptr + offs_gather_a[:, None] * stride_cm + offs_cn[None, :] * stride_cn
+    c_mask = token_mask[:, None] & (offs_cn[None, :] < N)
+
+    if A_scale_ptr:
+        accumulator = accumulator * tl.load(A_scale_ptr + offs_gather_a[:, None], mask=token_mask[:, None])
+    accumulator = accumulator.to(A_ptr.dtype.element_ty)
+    tl.store(c_ptrs, accumulator, mask=c_mask)
+
+    thread_idx = tid(axis=0)
+    __syncthreads()
+    if thread_idx == 0:
+        count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
+        if count == num_block_m * tiles_n_this_group - 1:
+            atomic_add(barrier_ptr + group_id, 1, semantic="release", scope="sys")
+            tl.store(counter_ptr + group_id, 0)  # reset counter
+}
+
+def moe_gather_ar_grouped_gemm_persistent_kernel (sig : CallSignature)
+    (A_ptr : RegionName) (B_ptr : RegionName) (C_ptr : RegionName) (A_scale_ptr : RegionName) (gather_index_ptr : RegionName) (expert_index_ptr : RegionName) (M_ptr : RegionName) (N : Int) (K : Int) (E : Int) (stride_am : Int) (stride_ak : Int) (stride_be : Int) (stride_bk : Int) (stride_bn : Int) (stride_cm : Int) (stride_cn : Int) (counter_ptr : RegionName) (barrier_ptr : RegionName) (TOPK : Nat) (BLOCK_SIZE_M : Nat) (BLOCK_SIZE_N : Nat) (BLOCK_SIZE_K : Nat) (GROUP_SIZE_N : Nat) (NUM_SMS : Nat) : Body :=
+  with_triton_signature sig in triton {
+    sm_id = tl.program_id(axis=0)
+    M = tl.load(M_ptr)
+
+    num_block_m = tl.cdiv(M, BLOCK_SIZE_M)
+    num_block_n = tl.cdiv(N, BLOCK_SIZE_N)
+    total_blocks = num_block_m * num_block_n
+    for pid in range(sm_id, total_blocks, NUM_SMS):
+        pid_m, pid_n, group_id = swizzle_2d_by_group_n(pid, num_block_m, num_block_n, GROUP_SIZE_N)
+        tiles_n_this_group = min(GROUP_SIZE_N, num_block_n - group_id * GROUP_SIZE_N)
+
+        offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+        offs_gather_a = tl.load(gather_index_ptr + offs_m, mask=offs_m < M, other=0)
+        token_mask = offs_gather_a < M
+
+        offs_be = tl.load(expert_index_ptr + pid_m)
+
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+        for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+            offs_k = k * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
+            a_ptrs = A_ptr + offs_gather_a[:, None] * stride_am + offs_k[None, :] * stride_ak
+
+            offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N))
+            b_ptrs = B_ptr + offs_be * stride_be + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+
+            k_mask = (offs_k < K)
+            a_mask = token_mask[:, None] & k_mask[None, :]
+            b_mask = k_mask[:, None]
+
+            a = tl.load(a_ptrs, mask=a_mask, other=0.0)
+            b = tl.load(b_ptrs, mask=b_mask, other=0.0)
+
+            accumulator += tl.dot(a, b)
+
+        if A_scale_ptr:
+            scale = tl.load(A_scale_ptr + offs_gather_a[:, None], mask=token_mask[:, None], other=0.0)
+            accumulator = accumulator * scale
+
+        accumulator = accumulator.to(A_ptr.dtype.element_ty)
+
+        offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+        c_ptrs = C_ptr + offs_gather_a[:, None] * stride_cm + offs_cn[None, :] * stride_cn
+        c_mask = token_mask[:, None] & (offs_cn[None, :] < N)
+        tl.store(c_ptrs, accumulator, mask=c_mask)
+
+        thread_idx = tid(axis=0)
+        __syncthreads()
+        if thread_idx == 0:
+            count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
+            if count == num_block_m * tiles_n_this_group - 1:
+                atomic_add(barrier_ptr + group_id, 1, semantic="release", scope="sys")
+                tl.store(counter_ptr + group_id, 0)
+}
+
+def reduce_topk_allreduce_kernel (sig : CallSignature)
+    (grouped_gemm_out_ptr : RegionName) (symm_reduce_buffer : RegionName) (symm_output_buffer : RegionName) (ntokens : Int) (N : Int) (stride_m : Int) (stride_n : Int) (rank : Int) (num_ranks : Int) (gemm_done_flag_ptr : RegionName) (topk_done_ptr : RegionName) (grid_barrier_ptr : RegionName) (N_CHUNKS : Int) (TOPK : Nat) (BLOCK_SIZE_M : Nat) (BLOCK_SIZE_N : Nat) (use_cooperative : Bool) : Body :=
+  with_triton_signature sig in triton {
+    pid = tl.program_id(axis=0)
+    npid = tl.num_programs(axis=0)
+    N_per_chunk = N // N_CHUNKS
+    N_per_chunk = tl.multiple_of(N_per_chunk, 16)
+    blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)
+    blocks_m = tl.cdiv(ntokens, BLOCK_SIZE_M)
+
+    for n_chunk in tl.range(0, N_CHUNKS, step=1, loop_unroll_factor=1):
+        # Wait for GEMM completion of this chunk
+        token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope="gpu", semantic="acquire", waitValue=1)
+        offs_n_chunk = n_chunk * N_per_chunk * stride_n
+        input_this_chunk_ptr = dl.consume_token(grouped_gemm_out_ptr + offs_n_chunk, token)
+        reduced_topk_this_chunk_ptr = dl.consume_token(symm_reduce_buffer + offs_n_chunk, token)
+
+        # Local topk reduction for this chunk
+        for tile_id in range(pid, blocks_m * blocks_n_per_chunk, npid):
+            tid_m = tile_id // blocks_n_per_chunk
+            tid_n = tile_id % blocks_n_per_chunk
+
+            offs_m = tid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+            offs_n = tid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+
+            mask_m = offs_m < ntokens
+            mask_n = offs_n < N_per_chunk
+
+            reduced_vals = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+            for k in range(TOPK):
+                expert_offset = offs_m * TOPK + k
+                expert_vals = tl.load(input_this_chunk_ptr + expert_offset[:, None] * N + offs_n[None, :],
+                                      mask=mask_m[:, None] & mask_n[None, :])
+                reduced_vals += expert_vals
+            local_offset = offs_m[:, None] * N + offs_n[None, :]
+            tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=mask_m[:, None] & mask_n[None, :])
+
+        if pid == 0:
+            st(topk_done_ptr + n_chunk, 1, scope="sys", semantic="release")
+
+            for peer in range(num_ranks):
+                peer_topk_done_ptr = dl.symm_at(topk_done_ptr, peer)
+                while ld(peer_topk_done_ptr + n_chunk, scope="sys", semantic="acquire") != 1:
+                    pass
+
+        barrier_on_this_grid(grid_barrier_ptr, use_cooperative=use_cooperative)
+        for tile_id in range(pid, blocks_m * blocks_n_per_chunk, npid):
+            tid_m = tile_id // blocks_n_per_chunk
+            tid_n = tile_id % blocks_n_per_chunk
+
+            offs_m = tid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+            offs_n = tid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+            mask_m = offs_m < ntokens
+            mask_n = offs_n < N_per_chunk
+            mask = mask_m[:, None] & mask_n[None, :]
+
+            offset = offs_m[:, None] * N + n_chunk * N_per_chunk + offs_n[None, :]
+
+            final_vals = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=symm_reduce_buffer.dtype.element_ty)
+            for r in range(num_ranks):
+                peer_ptr = dl.symm_at(symm_reduce_buffer, r)
+                peer_vals = tl.load(peer_ptr + offset, mask=mask, other=0.0)
+                final_vals += peer_vals
+            tl.store(symm_output_buffer + offset, final_vals, mask=mask)
+}
+
+end VeriTile.Bench.MoeReduceAR

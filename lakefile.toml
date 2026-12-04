@@ -751,6 +751,10 @@ name = "NanoGPTCrossEntropy"
 globs = ["bench.nanogpt.cross_entropy.+"]
 
 [[lean_lib]]
+name = "MoEReduceAR"
+globs = ["bench.dist.moe.moe_reduce_ar.+"]
+
+[[lean_lib]]
 name = "MoEReduceRS"
 globs = ["bench.dist.moe.moe_reduce_rs.+"]
 
