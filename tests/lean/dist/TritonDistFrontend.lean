@@ -868,6 +868,7 @@ theorem twoGroupEmitStopBoundary :
       (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
       (n : Nat) (flat' : List (Stmt ⊕ Emission)),
       projectFlat fenceArgs 3 pc0 (σ.view fenceArgs.agent) = some flat ∧
+      UntilUnstable fenceArgs pc0 σ seen later ∧
       (agentProgram fenceArgs).Steps pc0 (seen.map Prod.snd ++ later) ∧
       (AgentProgram.ofBody fenceArgs.agent).Steps flat (before ++ after) ∧
       List.Forall₂ AgreesAt seen before ∧
@@ -916,7 +917,7 @@ theorem twoGroupEmitStopBoundary :
   obtain ⟨pc', σ', τ', ready, group, rest, n, flat', hflat', hprep, hnext, hunstable⟩ :=
     agentProgram_projectFlat_untilUnstable_boundary boundary rfl projection
   exact ⟨flat, later, before, after, pc', σ', τ', ready, group, rest, n, flat',
-    projection, boundary.steps, issues, same, hflat', hprep, hnext, hunstable⟩
+    projection, boundary, boundary.steps, issues, same, hflat', hprep, hnext, hunstable⟩
 
 #print axioms twoGroupEmitStopBoundary
 #axiomsClean twoGroupEmitStopBoundary
