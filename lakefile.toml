@@ -575,6 +575,7 @@ globs = [
   "tests.lean.dist.TritonDistLanguageExtra",
   "tests.lean.dist.AtomicUpdateBoundary",
   "tests.lean.dist.TritonDistFrontend",
+  "tests.lean.dist.K11CursorLaunch",
   "tests.lean.dist.TypedDistributedPointers",
   "tests.lean.dist.TritonDistSignedIntegers",
   "tests.lean.dist.TritonDistAtomicBridge",

@@ -3062,4 +3062,621 @@ theorem Cursor.prepare_frame {args : LaunchArgs} {Q : Set BlockCell} {pc : Curso
 #print axioms Cursor.prepare_code_runs
 #print axioms Cursor.prepare_frame
 
+/-! ## `CASGroup` and actor-containment invariant for cursor preparation (#828) -/
+
+/-- A `SiteEvent` stays within its program's owning agent. Only `.threadZero c _`
+redirects to lane 0, which is within `.cta c` (the only agent under which
+`lowerSite` constructs `.threadZero`). -/
+def SiteEvent.withinAgent (a : Agent) : SiteEvent → Prop
+  | .threadZero c _ => (Agent.thread c 0 0).within a
+  | _ => True
+
+/-- Every emitted `SiteGroup` from a well-formed cursor is either a singleton or
+an atomic CAS pair (`wait` with non-releasing order followed by `bump .set` with
+non-acquiring order on the same word), and every member stays within `a`. -/
+def SiteGroup.Valid (a : Agent) (g : SiteGroup) : Prop :=
+  (g.tail = [] ∨ ∃ p expected next scope readOrder writeOrder,
+    g.head = .mk (.wait (.word p) .eq expected (.atomic scope readOrder)) none ∧
+    g.tail = [.mk (.bump ⟨.word p, .set, next, .atomic scope writeOrder⟩) none] ∧
+    readOrder.releases = Bool.false ∧ writeOrder.acquires = Bool.false) ∧
+  g.head.withinAgent a ∧ ∀ e ∈ g.tail, e.withinAgent a
+
+/-- Every `compareExchangeSpin` call carries an `.atomic` mode so
+`LanguageExtra.Call.lower` splits it into a valid CAS pair. -/
+def Call.atomicCasModes : Call → Bool
+  | .extra (.compareExchangeSpin _ _ _ mode) =>
+    match mode with
+    | .atomic _ _ => Bool.true
+    | _ => Bool.false
+  | _ => Bool.true
+
+mutual
+def Node.atomicCasModes : Node → Bool
+  | .code _ | .atomic .. => Bool.true
+  | .site s => Call.atomicCasModes s.call
+  | .loop _ _ body => Nodes.atomicCasModes body
+  | .branch _ yes no => Nodes.atomicCasModes yes && Nodes.atomicCasModes no
+
+def Nodes.atomicCasModes : List Node → Bool
+  | [] => Bool.true
+  | n :: rest => Node.atomicCasModes n && Nodes.atomicCasModes rest
+end
+
+def Work.Valid (a : Agent) : Work → Prop
+  | .code body | .iterations _ body => Nodes.atomicCasModes body = Bool.true
+  | .emit g => SiteGroup.Valid a g
+  | .finishWait _ => True
+
+def Cursor.ValidWork (a : Agent) (pc : Cursor) : Prop :=
+  ∀ w ∈ pc.work, Work.Valid a w
+
+theorem Body.start_validWork {body : Body} (a : Agent)
+    (h : Nodes.atomicCasModes body.nodes = Bool.true) :
+    body.start.ValidWork a := by
+  intro w hw
+  simp only [Body.start, List.mem_singleton] at hw
+  subst hw
+  exact h
+
+theorem Cursor.resume_validWork (a : Agent) (pc : Cursor) (g : SiteGroup)
+    (vs : List (Option MemCell)) :
+    (pc.resume g vs).ValidWork a ↔ pc.ValidWork a := by
+  unfold Cursor.resume
+  cases g.readLane with
+  | none => rfl
+  | some r =>
+    cases vs with
+    | nil => rfl
+    | cons v rest =>
+      cases v with
+      | none => rfl
+      | some cell =>
+        cases rest with
+        | nil =>
+          dsimp only
+          split
+          · split <;> rfl
+          · rfl
+        | cons _ _ => rfl
+
+private theorem singleton_valid (a : Agent) (e : Event) : Work.Valid a (singleton e) :=
+  ⟨.inl rfl, trivial, fun _ h => nomatch h⟩
+
+private theorem writeCode_valid (a : Agent) (stmt : Stmt) : Work.Valid a (writeCode stmt) := rfl
+
+private theorem projectAccess_valid {args : LaunchArgs} {site : CallSite} {last : Bool}
+    {access : LanguageExtra.AccessPlan MemCell} {w : Work}
+    (h : projectAccess args site last access = some w) : Work.Valid args.agent w := by
+  unfold projectAccess at h
+  obtain ⟨reading, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases hop : access.op with
+  | load =>
+    simp only [hop] at h
+    obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases reading with
+    | none =>
+      simp only [Option.pure_def] at h
+      cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+    | some r =>
+      cases r with
+      | nvshmem _ => simp at h
+      | int32 | int64 =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | store value =>
+    simp only [hop] at h
+    cases reading with
+    | none =>
+      simp only [Option.pure_def] at h
+      cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+    | some r =>
+      cases r with
+      | nvshmem _ => simp at h
+      | int32 | int64 =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | add value =>
+    simp only [hop] at h
+    obtain ⟨el, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases hio : site.intElementOnly
+    · simp only [hio, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases reading with
+      | none =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+      | some r =>
+        cases r with
+        | nvshmem _ => simp at h
+        | int32 | int64 =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          simp only [Option.pure_def] at h
+          cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+    · simp only [hio, ↓reduceIte] at h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases reading with
+      | none =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+      | some r =>
+        cases r with
+        | nvshmem _ => simp at h
+        | int32 | int64 =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          simp only [Option.pure_def] at h
+          cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | compareExchange _ _ => simp [hop] at h
+
+private theorem lowerExtra_step_valid {ctx : LanguageExtra.Context MemCell} {call : LanguageExtra.Call}
+    {e : Event} {es : List Event} (a : Agent)
+    (hmode : Call.atomicCasModes (.extra call) = Bool.true)
+    (h : call.lower ctx = some (.step (e :: es))) :
+    SiteGroup.Valid a { head := .mk e none, tail := es.map (fun ev => .mk ev none) } := by
+  cases call with
+  | tid _ =>
+    unfold LanguageExtra.Call.lower at h
+    cases hag : ctx.agent <;> rw [hag] at h <;> dsimp only at h
+    · cases h
+    · cases h
+    · cases h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h; cases h
+  | laneid => simp [LanguageExtra.Call.lower] at h
+  | shuffle _ _ _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+  | barrier =>
+    unfold LanguageExtra.Call.lower at h
+    cases hag : ctx.agent <;> rw [hag] at h <;> dsimp only at h
+    · cases h
+    · cases h
+    · cases h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+  | membar =>
+    simp only [LanguageExtra.Call.lower, Option.some.injEq, LanguageExtra.Result.step.injEq,
+      List.cons.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | memory _ mask _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases mask <;> simp only at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+  | wait _ _ _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | ldAcquireSpin _ _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | compareExchangeSpin ptr expected replacement mode =>
+    cases mode with
+    | plain | shmem _ => simp [Call.atomicCasModes] at hmode
+    | atomic scope order =>
+      unfold LanguageExtra.Call.lower at h
+      dsimp only at h
+      obtain ⟨addr, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨expv, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨repv, _, h⟩ := Option.bind_eq_some_iff.mp h
+      simp only [Option.pure_def] at h
+      cases h
+      refine ⟨.inr ⟨addr, expv, repv, scope,
+        if order.acquires then .acquire else .relaxed,
+        if order.releases then .release else .relaxed,
+        rfl, rfl, ?_, ?_⟩, trivial, ?_⟩
+      · cases order <;> rfl
+      · cases order <;> rfl
+      · intro ev hev
+        simp only [List.map_cons, List.map_nil, List.mem_singleton] at hev
+        subst hev; trivial
+
+private theorem mapM_option_mem {α β : Type} {f : α → Option β} {xs : List α} {ys : List β}
+    (h : xs.mapM f = some ys) {y : β} (hy : y ∈ ys) : ∃ x ∈ xs, f x = some y := by
+  induction xs generalizing ys with
+  | nil => simp at h; subst h; cases hy
+  | cons x xs ih =>
+    rw [List.mapM_cons] at h
+    obtain ⟨y0, hy0, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨ys', hys', h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    rcases List.mem_cons.mp hy with rfl | hy'
+    · exact ⟨x, List.mem_cons_self .., hy0⟩
+    · obtain ⟨x', hx', hfx'⟩ := ih hys' hy'
+      exact ⟨x', List.mem_cons_of_mem _ hx', hfx'⟩
+
+private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {state : BlockState}
+    {site : CallSite} {work : List Work}
+    (hmode : Call.atomicCasModes site.call = Bool.true)
+    (h : lowerSite args pc state site = some (next, work)) :
+    next.work = pc.work ∧ ∀ w ∈ work, Work.Valid args.agent w := by
+  unfold lowerSite at h
+  cases hc : site.call with
+  | dl call =>
+    simp only [hc] at h
+    unfold lowerDL at h
+    obtain ⟨res, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases res with
+    | scalar _ =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+    | address _ =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+    | event e =>
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+    | wait req =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      simp only [List.mem_append, List.mem_map, List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with ⟨_, _, rfl⟩ | rfl | rfl
+      · exact singleton_valid _ _
+      · trivial
+      · exact writeCode_valid _ _
+    | afterWait _ _ =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+    | simt _ _ _ _ => simp at h
+  | shmem call =>
+    simp only [hc] at h
+    unfold lowerShmem at h
+    obtain ⟨res, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases res with
+    | event e =>
+      obtain ⟨w0, hw0, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      simp at hw; subst hw
+      unfold shmemEventWork at hw0
+      split at hw0
+      · split at hw0
+        · obtain ⟨_, _, hw0⟩ := Option.bind_eq_some_iff.mp hw0
+          split at hw0
+          · obtain ⟨_, _, hw0⟩ := Option.bind_eq_some_iff.mp hw0
+            cases hw0; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+          · cases hw0
+        · cases hw0
+      · cases hw0; exact singleton_valid _ _
+    | transfer t =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+    | barrier b =>
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_valid _ _
+  | shmemThreadZero call =>
+    simp only [hc] at h
+    obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    cases ha : args.agent <;> simp only [ha] at hws
+    · simp at hws
+    · obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      cases call <;> simp at hws
+      all_goals
+        obtain ⟨res, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+        cases res with | mk _ wl =>
+        cases wl with | nil => simp at hws | cons x xs =>
+        cases xs with | cons _ _ => simp at hws | nil =>
+        cases x with | code _ | iterations _ _ | finishWait _ => simp at hws | emit g =>
+        cases g with | mk hd tl rl =>
+        cases hd with | ldAcquire _ | threadZero _ _ | atomic _ _ _ => simp at hws | mk ev st =>
+        cases st with | some _ => simp at hws | none =>
+        cases tl with | cons _ _ => simp at hws | nil =>
+        cases rl with | some _ => simp at hws | none =>
+        cases hws
+        refine ⟨rfl, fun w hw => ?_⟩
+        simp at hw; subst hw
+        exact ⟨.inl rfl, by simp [SiteEvent.withinAgent, Agent.within, Agent.cta?], fun _ hm => nomatch hm⟩
+    · simp at hws
+    · simp at hws
+  | extra call =>
+    simp only [hc] at h hmode
+    unfold lowerExtra at h
+    split at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_valid _ _
+    · dsimp only at h
+      split at h
+      · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; refine ⟨rfl, fun w hw => ?_⟩
+        simp at hw; subst hw
+        exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+      · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨res, hres, h⟩ := Option.bind_eq_some_iff.mp h
+        cases res with
+        | scalar _ =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+        | unspecified => simp at h
+        | barrier plan =>
+          cases h; refine ⟨rfl, fun w hw => ?_⟩
+          obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+          exact singleton_valid _ _
+        | step evs =>
+          cases evs with
+          | nil => cases h; exact ⟨rfl, fun _ hm => nomatch hm⟩
+          | cons e es =>
+            cases h; refine ⟨rfl, fun w hw => ?_⟩
+            simp at hw; subst hw
+            exact lowerExtra_step_valid args.agent hmode hres
+        | accesses accs =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨ws, hws, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+          refine ⟨?_, fun w hw => ?_⟩
+          · unfold seedInactive; split <;> rfl
+          · obtain ⟨⟨i, pos⟩, _, hp⟩ := mapM_option_mem hws hw
+            exact projectAccess_valid hp
+  | simtParam _ =>
+    simp only [hc] at h
+    obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    cases ha : args.agent <;> simp only [ha] at hws
+    · simp at hws
+    · simp at hws
+    · simp at hws
+    · rename_i c g t
+      cases g with
+      | succ _ => simp at hws
+      | zero =>
+        obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+        cases hws; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+  | gridBarrier _ =>
+    simp only [hc] at h
+    obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    cases ha : args.agent <;> simp only [ha] at hws
+    · simp at hws
+    · obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      cases hws; refine ⟨rfl, fun w hw => ?_⟩
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl | rfl <;> exact singleton_valid _ _
+    · simp at hws
+    · simp at hws
+  | selectRole reg =>
+    simp only [hc] at h
+    obtain ⟨lanes, _, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+  | handoff entry =>
+    simp only [hc] at h
+    obtain ⟨event, _, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+
+private def Advance.Valid (a : Agent) : Advance → Prop
+  | .more _ pc => pc.ValidWork a
+  | .cut _ g pc => SiteGroup.Valid a g ∧ pc.ValidWork a
+
+private theorem visitSite_valid {a : Agent} {evaluated : Prefix} {pc : Cursor}
+    {work : List Work} {adv : Advance}
+    (hpc : pc.ValidWork a) (hw : ∀ w ∈ work, Work.Valid a w)
+    (h : visitSite evaluated pc work = some adv) : adv.Valid a := by
+  induction work generalizing evaluated pc with
+  | nil => cases h; exact hpc
+  | cons item more ih =>
+    cases item with
+    | code body =>
+      cases body with
+      | nil => simp [visitSite] at h
+      | cons n ns =>
+        cases n with
+        | code stmts =>
+          cases ns with
+          | cons _ _ => simp [visitSite] at h
+          | nil =>
+            unfold visitSite at h
+            obtain ⟨ev', _, h⟩ := Option.bind_eq_some_iff.mp h
+            exact ih hpc (fun w hm => hw w (List.mem_cons_of_mem _ hm)) h
+        | site _ | loop _ _ _ | branch _ _ _ | atomic _ _ _ _ _ _ => simp [visitSite] at h
+    | finishWait id =>
+      unfold visitSite at h
+      exact ih (by intro w hm; exact hpc w hm) (fun w hm => hw w (List.mem_cons_of_mem _ hm)) h
+    | emit g =>
+      unfold visitSite at h
+      cases h
+      exact ⟨hw _ (List.mem_cons_self ..), fun w hm => hw w (List.mem_cons_of_mem _ hm)⟩
+    | iterations _ _ => simp [visitSite] at h
+
+private theorem visitIterations_valid {a : Agent} {visit : Prefix → Cursor → Option Advance}
+    {body : List Node} {bindings : List Stmt} {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hbody : Nodes.atomicCasModes body = Bool.true)
+    (hvisit : ∀ p k adv', k.ValidWork a → visit p k = some adv' → adv'.Valid a)
+    (hpc : pc.ValidWork a)
+    (h : visitIterations visit body bindings evaluated pc = some adv) : adv.Valid a := by
+  induction bindings generalizing evaluated pc with
+  | nil => cases h; exact hpc
+  | cons b rest ih =>
+    unfold visitIterations at h
+    obtain ⟨ev', _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨adv', hadv', h⟩ := Option.bind_eq_some_iff.mp h
+    have hv := hvisit ev' pc adv' hpc hadv'
+    cases adv' with
+    | more p k => exact ih hv h
+    | cut p evt k =>
+      cases h
+      refine ⟨hv.1, ?_⟩
+      intro w hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hv.2 w hm
+      · simp only [List.mem_singleton] at hm; subst hm; exact hbody
+
+mutual
+private theorem visitNodes_valid {args : LaunchArgs} {body : List Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hbody : Nodes.atomicCasModes body = Bool.true) (hpc : pc.ValidWork args.agent)
+    (h : visitNodes args body evaluated pc = some adv) : adv.Valid args.agent := by
+  match body with
+  | [] => cases h; exact hpc
+  | node :: rest =>
+    simp only [Nodes.atomicCasModes, Bool.and_eq_true] at hbody
+    unfold visitNodes at h
+    obtain ⟨adv', hadv', h⟩ := Option.bind_eq_some_iff.mp h
+    have hv := visitNode_valid hbody.1 hpc hadv'
+    cases adv' with
+    | more p k => exact visitNodes_valid hbody.2 hv h
+    | cut p evt k =>
+      cases h
+      refine ⟨hv.1, ?_⟩
+      intro w hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hv.2 w hm
+      · simp only [List.mem_singleton] at hm; subst hm; exact hbody.2
+termination_by structural body
+
+private theorem visitNode_valid {args : LaunchArgs} {node : Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hnode : Node.atomicCasModes node = Bool.true) (hpc : pc.ValidWork args.agent)
+    (h : visitNode args node evaluated pc = some adv) : adv.Valid args.agent := by
+  match node with
+  | .code code =>
+    unfold visitNode at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h; exact hpc
+  | .site site =>
+    unfold visitNode at h
+    obtain ⟨⟨next, work⟩, hlow, h⟩ := Option.bind_eq_some_iff.mp h
+    dsimp only at h
+    obtain ⟨hnw, hwk⟩ := lowerSite_validWork hnode hlow
+    have hnext : next.ValidWork args.agent := fun w hm => hpc w (hnw ▸ hm)
+    exact visitSite_valid hnext hwk h
+  | .branch cond yes no =>
+    simp only [Node.atomicCasModes, Bool.and_eq_true] at hnode
+    unfold visitNode at h
+    obtain ⟨v, _, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · exact visitNodes_valid hnode.1 hpc h
+    · exact visitNodes_valid hnode.2 hpc h
+  | .atomic id numeric shape address value mask =>
+    unfold visitNode at h
+    obtain ⟨lanes, hlanes, h⟩ := Option.bind_eq_some_iff.mp h
+    refine visitSite_valid hpc ?_ h
+    intro w hm
+    obtain ⟨lane, hlane, rfl⟩ := List.mem_map.mp hm
+    cases lane with
+    | mk _ _ | ldAcquire _ | atomic _ _ _ => exact ⟨.inl rfl, trivial, fun _ h' => nomatch h'⟩
+    | threadZero c ev =>
+      -- `liftedLanes` never constructs `.threadZero`.
+      exfalso
+      unfold liftedLanes atomicLanes at hlanes
+      cases address with
+      | region _ _ | ptr _ =>
+        simp only [AtomicAddress.access] at hlanes
+        obtain ⟨_, _, hlanes⟩ := Option.bind_eq_some_iff.mp hlanes
+        obtain ⟨_, _, hlanes⟩ := Option.bind_eq_some_iff.mp hlanes
+        obtain ⟨_, _, hlanes⟩ := Option.bind_eq_some_iff.mp hlanes
+        obtain ⟨_, _, hi⟩ := mapM_option_mem hlanes hlane
+        obtain ⟨_, _, hi⟩ := Option.bind_eq_some_iff.mp hi
+        cases hi
+  | .loop idx bounds body =>
+    unfold visitNode at h
+    obtain ⟨indices, _, h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitIterations_valid hnode (fun _ _ _ hk hv => visitNodes_valid hnode hk hv) hpc h
+termination_by structural node
+end
+
+private theorem visitWork_valid {args : LaunchArgs} {work : List Work}
+    {evaluated : Prefix} {pc : Cursor} {prepared : CutResult}
+    (hwork : ∀ w ∈ work, Work.Valid args.agent w)
+    (hpc : pc.ValidWork args.agent)
+    (h : visitWork args work evaluated pc = some prepared) :
+    ∀ group rest, prepared.next = some (group, rest) →
+      SiteGroup.Valid args.agent group ∧ rest.ValidWork args.agent := by
+  induction work generalizing evaluated pc with
+  | nil => cases h; intro _ _ hn; cases hn
+  | cons task rest ih =>
+    have htask : Work.Valid args.agent task := hwork task (List.mem_cons_self ..)
+    have hrest : ∀ w ∈ rest, Work.Valid args.agent w :=
+      fun w hm => hwork w (List.mem_cons_of_mem _ hm)
+    cases task with
+    | code body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hv := visitNodes_valid htask hpc hadv
+      cases adv with
+      | more p k => exact ih hrest hv h
+      | cut p evt k =>
+        cases h
+        intro group rest' hn
+        cases hn
+        refine ⟨hv.1, ?_⟩
+        intro w hm
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hv.2 w hm
+        · exact hrest w hm
+    | iterations bindings body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hv := visitIterations_valid htask (fun _ _ _ hk hv' => visitNodes_valid htask hk hv') hpc hadv
+      cases adv with
+      | more p k => exact ih hrest hv h
+      | cut p evt k =>
+        cases h
+        intro group rest' hn
+        cases hn
+        refine ⟨hv.1, ?_⟩
+        intro w hm
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hv.2 w hm
+        · exact hrest w hm
+    | emit g =>
+      unfold visitWork at h
+      cases h
+      intro group rest' hn
+      cases hn
+      exact ⟨htask, hrest⟩
+    | finishWait site =>
+      unfold visitWork at h
+      simp only [bind_pure] at h
+      exact ih (pc := { pc with waits := site :: pc.waits }) hrest (fun w hm => hpc w hm) h
+
+/-- Every cut prepared from a cursor with well-formed work produces a valid
+`CASGroup`-compatible `SiteGroup` whose events stay within `args.agent`, and
+leaves the continuation cursor with well-formed work (#828). -/
+theorem Cursor.prepare_validWork {args : LaunchArgs} {pc : Cursor} {state : BlockState}
+    {prepared : CutResult} {group : SiteGroup} {rest : Cursor}
+    (hvalid : pc.ValidWork args.agent)
+    (hp : pc.prepare args state = some prepared)
+    (hn : prepared.next = some (group, rest)) :
+    SiteGroup.Valid args.agent group ∧ rest.ValidWork args.agent := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  obtain ⟨entered, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  exact visitWork_valid hvalid (fun _ hm => by cases hm) hp group rest hn
+
+#print axioms Body.start_validWork
+#print axioms Cursor.resume_validWork
+#print axioms Cursor.prepare_validWork
+
 end VeriTile.Dist.Frontend.TritonDist
