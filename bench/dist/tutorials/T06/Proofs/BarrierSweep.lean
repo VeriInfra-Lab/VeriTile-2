@@ -216,31 +216,31 @@ private theorem code (r : Fin 4) : events Bool.true (proxy r) = ranks.map waitFo
   rw [if_neg ne]
   exact (plans r).1
 
-private theorem Turn.exec (w : CellWrites) (init : DistState) (s : Config Nat) (t : Turn)
+private theorem Turn.execFrom (w : CellWrites) (init : DistState) (s : Config Nat) (t : Turn)
     (atS : Reachable w init s) (nop : s.pending = []) (on : t.enabled s) :
-    Reachable w init (t.advance w s) ∧ (t.advance w s).pending = [] := by
+    (∃ cs, Run (launch Bool.true w) s cs (t.advance w s)) ∧ (t.advance w s).pending = [] := by
   obtain ⟨pc,good⟩ := Bool.and_eq_true_iff.mp on
   have rp := (readyAt_iff ..).mp (eq_of_beq pc)
   cases t with
-  | put r => exact ⟨taken atS (putRun w init s r atS nop rp),nop⟩
+  | put r => exact ⟨⟨_,putRun w init s r atS nop rp⟩,nop⟩
   | acquire r k =>
     have op : (events Bool.true (proxy r))[k.val]? = some (waitFor k) := by
       rw [code]; fin_cases k <;> rfl
-    exact ⟨taken atS (waitRun w s r k (.delivered (issuer k)) 1 rp op nop (by intro _ h; cases h)
-      (of_decide_eq_true good)),nop⟩
+    exact ⟨⟨_,waitRun w s r k (.delivered (issuer k)) 1 rp op nop (by intro _ h; cases h)
+      (of_decide_eq_true good)⟩,nop⟩
   | arrive r =>
     have op : (events Bool.true (proxy r))[4]? = some WorldBarrier.arrive := by rw [code]; rfl
-    exact ⟨taken atS (arriveRun w s r 4 rp op nop),nop⟩
+    exact ⟨⟨_,arriveRun w s r 4 rp op nop⟩,nop⟩
   | leave r =>
     have op : (events Bool.true (proxy r))[5]? = some waitAll := by rw [code]; rfl
-    exact ⟨taken atS (waitRun w s r 5 (.rendezvous 1) 4 rp op nop (by intro _ h; cases h)
-      (of_decide_eq_true good)),nop⟩
+    exact ⟨⟨_,waitRun w s r 5 (.rendezvous 1) 4 rp op nop (by intro _ h; cases h)
+      (of_decide_eq_true good)⟩,nop⟩
   | finishPut r =>
     have op : (events Bool.true (issuer r))[1]? = none := by simp [events,issuer,Agent.rankOf]
-    exact ⟨taken atS (stopRun w s _ 1 rp op),nop⟩
+    exact ⟨⟨_,stopRun w s _ 1 rp op⟩,nop⟩
   | finishProxy r =>
     have op : (events Bool.true (proxy r))[6]? = none := by rw [code]; rfl
-    exact ⟨taken atS (stopRun w s _ 6 rp op),nop⟩
+    exact ⟨⟨_,stopRun w s _ 6 rp op⟩,nop⟩
 
 private def checked (w : CellWrites) (s : Config Nat) : List Turn → Bool
   | [] => Bool.true
@@ -249,15 +249,22 @@ private def checked (w : CellWrites) (s : Config Nat) : List Turn → Bool
 private def outcome (w : CellWrites) (s : Config Nat) (ts : List Turn) :=
   ts.foldl (fun x t => t.advance w x) s
 
+private theorem replayFrom (w : CellWrites) (init : DistState) (s : Config Nat) (ts : List Turn)
+    (atS : Reachable w init s) (nop : s.pending = []) (good : checked w s ts) :
+    (∃ cs, Run (launch Bool.true w) s cs (outcome w s ts)) ∧ (outcome w s ts).pending = [] := by
+  induction ts generalizing s with
+  | nil => exact ⟨⟨[],.nil _⟩,nop⟩
+  | cons t ts ih =>
+    obtain ⟨ok,rest⟩ := Bool.and_eq_true_iff.mp good
+    obtain ⟨⟨xs,run⟩,clean⟩ := t.execFrom w init s atS nop ok
+    obtain ⟨⟨ys,tail⟩,done_⟩ := ih _ (taken atS run) clean rest
+    exact ⟨⟨xs ++ ys,appendRun run tail⟩,done_⟩
+
 private theorem replay (w : CellWrites) (init : DistState) (s : Config Nat) (ts : List Turn)
     (atS : Reachable w init s) (nop : s.pending = []) (good : checked w s ts) :
     Reachable w init (outcome w s ts) ∧ (outcome w s ts).pending = [] := by
-  induction ts generalizing s with
-  | nil => exact ⟨atS,nop⟩
-  | cons t ts ih =>
-    obtain ⟨ok,rest⟩ := Bool.and_eq_true_iff.mp good
-    obtain ⟨reached,clean⟩ := t.exec w init s atS nop ok
-    exact ih _ reached clean rest
+  obtain ⟨⟨_,run⟩,drained⟩ := replayFrom w init s ts atS nop good
+  exact ⟨taken atS run,drained⟩
 
 private def ps : List (Fin 4) := [0,1,2,3]
 private def sweep : List Turn := ps.map Turn.put ++

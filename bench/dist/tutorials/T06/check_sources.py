@@ -79,6 +79,30 @@ def check_k12_submissions(source):
         raise ValueError('the nonlocal iteration must launch K12 once with this grid and offset')
 
 
+def check_native_rounds(source):
+    """Every target-node iteration uses the same context and current stream."""
+    tree = ast.parse(source)
+    functions = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
+    context = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == 'ReduceScatter2DContext')
+    reset = next(f for f in context.body if isinstance(f, ast.FunctionDef) and f.name == 'reset_barriers')
+    if [ast.unparse(s) for s in reset.body] != ['self.symm_signal_bufs[self.local_rank].fill_(0)']:
+        raise ValueError('T06 reset no longer leaves the separate native barrier flags untouched')
+    host = functions['reduce_scatter_for_each_node']
+    loop, = [s for s in ast.walk(host) if isinstance(s, ast.For)]
+    stream, = [s for s in host.body if isinstance(s, ast.With) and loop in s.body]
+    if (ast.unparse(stream.items[0].context_expr), ast.unparse(loop.target), ast.unparse(loop.iter)) != (
+            'torch.cuda.stream(stream)', 'n', 'range(0, nnodes)'):
+        raise ValueError('T06 native rounds no longer enumerate target nodes on the same stream')
+    calls = [ast.unparse(s.value) for s in loop.body if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)]
+    if calls.count('barrier_all_on_stream(ctx.barrier, stream)') != 1:
+        raise ValueError('T06 must call the same context barrier directly on every loop iteration')
+    barrier_refs = [node for node in ast.walk(loop) if isinstance(node, ast.Attribute) and ast.unparse(node) == 'ctx.barrier']
+    if len(barrier_refs) != 1:
+        raise ValueError('the target-node loop may use ctx.barrier only at the native barrier call')
+    if any(isinstance(s, (ast.Continue, ast.Break, ast.Return)) for s in ast.walk(loop)):
+        raise ValueError('the T06 loop can bypass a native barrier iteration')
+
+
 def check_final_read(pinned, tutorial, final_lean, t05_lean):
     """Link the final call to both pinned bodies and the descriptor specialization."""
     payload = pinned.split('\n', 3)[3]
@@ -207,6 +231,7 @@ def main():
     for source in (original, fixed):
         check_fallback(source, common, regions)
         check_k12_submissions(source)
+        check_native_rounds(source)
         if join_sites(source) != JOIN_SITES:
             raise ValueError('T06 dynamic stream join sites changed')
     print('T06 K15/K16 source checks passed: host allocation and dispatch, both bank offsets, complete inlined SIMT bodies')
