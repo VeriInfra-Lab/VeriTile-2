@@ -9,14 +9,15 @@ open private activeLane owner_inj same_word noInitiate lookup from bench.dist.tu
 private abbrev Slot := Fin 2 × Fin 2
 private def address (q : Slot) := word q.1 q.2
 
-private inductive Turn
+/-- A single source group or lane finish in a K11 invocation. -/
+inductive Turn
   | publish (r t : Fin 2)
   | reset (r t : Fin 2)
   | arrive (u : Participant)
   | leave (u : Participant)
   | finish (u : Participant)
 
-private def Turn.who : Turn → Participant
+def Turn.who : Turn → Participant
   | .publish r t | .reset r t => activeLane r t
   | .arrive u | .leave u | .finish u => u
 
@@ -26,7 +27,7 @@ private def Turn.before : Turn → Nat
   | .leave u => base u + 1 | .finish u => base u + 2
 private def Turn.after (t : Turn) : Option Nat :=
   match t with | .finish _ => none | _ => some (t.before + 1)
-private def Turn.history : Turn → History
+def Turn.history : Turn → History
   | .publish r t => groupLog (lane r t) (send r t)
   | .reset r t => groupLog (lane r t) (recv r t)
   | .arrive u => groupLog (owner u) (arrival u.1 u.2,[])
@@ -101,7 +102,8 @@ private theorem turnRun (w : CellWrites) (s : Config Nat) (t : Turn)
     obtain ⟨f,rr,h⟩ := finishE (script := script 1) (w := w) pc (script_one u) (lookup_control u).2.2
     exact ⟨_,f,rr,h⟩
 
-private structure Model where
+/-- Finite replay state for the source lane programs. -/
+structure Model where
   pc : Participant → Option Nat
   bit : Slot → Nat
   count : Fin 2 → Nat
@@ -111,7 +113,7 @@ private def initialModel : Model := ⟨fun _ => some 0, fun _ => 0, fun _ => 0�
 private def Turn.inc (t : Turn) (pe : Fin 2) : Nat :=
   match t with | .arrive u => if pe = u.1 then 1 else 0 | _ => 0
 
-private def Turn.advance (t : Turn) (m : Model) : Model :=
+def Turn.advance (t : Turn) (m : Model) : Model :=
   ⟨Function.update m.pc t.who t.after,
    match t with
    | .publish r k => Function.update m.bit (k,r) 1
@@ -119,7 +121,7 @@ private def Turn.advance (t : Turn) (m : Model) : Model :=
    | _ => m.bit,
    fun r => m.count r + t.inc r⟩
 
-private def Turn.enabled (m : Model) (t : Turn) : Bool :=
+def Turn.enabled (m : Model) (t : Turn) : Bool :=
   (m.pc t.who == some t.before) &&
     match t with
     | .publish r k => m.bit (k,r) == 0
@@ -127,7 +129,8 @@ private def Turn.enabled (m : Model) (t : Turn) : Bool :=
     | .leave u => decide (128 ≤ m.count u.1)
     | _ => Bool.true
 
-private structure Matches (m : Model) (init : DistState) (s : Config Nat) : Prop where
+/-- The finite replay tracks every real cursor, word and CTA count. -/
+structure Matches (m : Model) (init : DistState) (s : Config Nat) : Prop where
   pc : ∀ u, s.pc (owner u) = (m.pc u).map Cursor.ready
   inactive : ∀ a, (∀ u, owner u ≠ a) → s.pc a = none
   bits : ∀ q, (s.mem.cell (address q)).readAs .nat = some (m.bit q)
