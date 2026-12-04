@@ -1,0 +1,509 @@
+import bench.nanogpt.layernorm.triton.Check
+
+/-! Sign-off witnesses and independent refutation for `#201` (nanoGPT Triton
+LayerNorm forward with optional bias and backward).
+
+Provides named, non-degenerate `#axiomsClean` witness theorems invoking every
+one of the 13 headline theorems in `#201`'s sign-off package, plus an
+independent refutation attempt showing that dropping the saved-`rstd`
+precondition (`hs`) in `backwardX_exec` refutes its conclusion.
+
+### Free-parameter inventory of the 13 headline statements to sign
+1. `fusedForward_correct`: `n stride : Nat`, `hWord : n < 2^64`.
+2. `optionalForward_run`: `n stride : Nat`, `hWord : n < 2^64`, `s : BlockState`,
+   `x w : Row n`, `bias : Option (Row n)`, `hx`, `hw`, `hb`.
+3. `forwardGrid_correct`: `m n : Nat`, `hWord : n < 2^64`, `x : Fin m → Row n`,
+   `w : Row n`, `bias : Option (Row n)`, `order : List (Fin m)`, `covers`, `s`,
+   `hx`, `hw`, `hb`.
+4. `maskedInputDerivative`: `n block : Nat`, `hn : 0 < n`, `covers : n ≤ block`,
+   `x w dy h : Row n`, `bias : Option (Row n)`.
+5. `inputGrad_correct`: `n : Nat`, `hn : 0 < n`, `x w dy h : Row n`,
+   `bias : Option (Row n)`.
+6. `weightGrad_correct`: `m n : Nat`, `x dy : Fin m → Row n`, `w : ℝ`,
+   `b : Fin m → ℝ`, `i : Fin n`.
+7. `biasGrad_correct`: `m n : Nat`, `dy : Fin m → Row n`, `y : Fin m → ℝ`,
+   `i : Fin n`.
+8. `dropping_mean_fails`: closed statement (witnessed by pairing it with
+   `inputGrad = 0` on the constant 1-feature row).
+9. `forwardStats_exec`: `n b : Nat`, `covers : n ≤ b`, `s : BlockState`, `bias : Bool`.
+10. `forward_exec`: `n block : Nat`, `covers : n ≤ block`, `s : BlockState`,
+    `bias : Bool`, `i : Fin n`.
+11. `forward768_exec`: `s : BlockState`, `bias : Bool`, `i : Fin 768`.
+12. `backwardX_exec`: `n block : Nat`, `covers : n ≤ block`, `s : BlockState`,
+    `i : Fin n`, `hm`, `hs`.
+13. `AffineExec.backward_affine_exec`: `m n tile chunks : Nat`,
+    `cover : m ≤ chunks * tile`, `bias : Bool`, `s : BlockState`,
+    `x dy : Fin m → Row n`, `i : Fin n`, `col`, `hx`, `hd`, `hm`, `hs`. -/
+
+namespace VeriTile.Bench.NanoGPT.LayerNorm.Witness
+open VeriTile.Triton VeriTile.Bench.NanoGPT.LayerNorm
+open VeriTile.Bench.Examples.FusedLayerNormCorrect
+open scoped VeriTile.Triton.KernelIO₃
+
+noncomputable section
+
+/-! ### Shared 2-row × 2-feature concrete non-degenerate fixture -/
+
+def xRow0 : Row 2 := ![-1, 1]
+def xRow1 : Row 2 := ![0, 4]
+def xBatch : Fin 2 → Row 2 := ![xRow0, xRow1]
+def wVec : Row 2 := ![2, 3]
+def bVec : Row 2 := ![5, 7]
+def dyRow0 : Row 2 := ![1, 2]
+def dyRow1 : Row 2 := ![3, 5]
+def dyBatch : Fin 2 → Row 2 := ![dyRow0, dyRow1]
+def dir0 : Row 2 := ![1, 0]
+
+private theorem mean_xRow0 : mean xRow0 = 0 := by
+  simp [mean, xRow0, Fin.sum_univ_two]
+
+private theorem variance_xRow0 : variance xRow0 = 1 := by
+  simp [variance, mean, center, xRow0, Fin.sum_univ_two]
+
+private theorem invStd_xRow0_pos : 0 < invStd xRow0 := by
+  unfold invStd
+  rw [variance_xRow0]
+  unfold epsilon
+  positivity
+
+private theorem invStd_xRow0_sq_lt_one : (invStd xRow0) ^ 2 < 1 := by
+  unfold invStd
+  rw [variance_xRow0]
+  unfold epsilon
+  have hpos : (0 : ℝ) < 1 + 1 / 100000 := by norm_num
+  rw [inv_pow, Real.sq_sqrt hpos.le]
+  norm_num
+
+private theorem mean_xRow1 : mean xRow1 = 2 := by
+  simp [mean, xRow1, Fin.sum_univ_two]
+  norm_num
+
+private theorem variance_xRow1 : variance xRow1 = 4 := by
+  simp [variance, mean, center, xRow1, Fin.sum_univ_two]
+  norm_num
+
+private theorem invStd_xRow1_pos : 0 < invStd xRow1 := by
+  unfold invStd
+  rw [variance_xRow1]
+  unfold epsilon
+  positivity
+
+private theorem inputGrad_xRow0_neg : inputGrad xRow0 wVec dyRow0 0 < 0 := by
+  have ha : 0 < invStd xRow0 := invStd_xRow0_pos
+  have ha2 : (invStd xRow0) ^ 2 < 1 := invStd_xRow0_sq_lt_one
+  have hval : inputGrad xRow0 wVec dyRow0 0 = (-2 + 2 * (invStd xRow0) ^ 2) * invStd xRow0 := by
+    simp only [inputGrad, mean, normalized, center, xRow0, wVec, dyRow0,
+      Fin.sum_univ_two, Fin.isValue, Matrix.cons_val_zero, Matrix.cons_val_one]
+    ring
+  rw [hval]
+  nlinarith
+
+/-! ### 1. Spec.lean witnesses (`fusedForward_correct`, `optionalForward_run`, `forwardGrid_correct`) -/
+
+/-- Witness for `fusedForward_correct`: specializes the `FusedLayerNorm` contract
+to `n = 2, stride = 2`, showing the contract holds and the output at lane 1
+strictly exceeds the bias `7`. -/
+theorem fusedForward_correct_witness :
+    Spec.Real (fusedIO 2 2 epsilon ⊨ fun x w b i => affine x w (some b) i) ∧
+    7 < affine xRow0 wVec (some bVec) 1 := by
+  refine ⟨fusedForward_correct 2 2 (by decide), ?_⟩
+  have ha := invStd_xRow0_pos
+  have hval : affine xRow0 wVec (some bVec) 1 = 3 * invStd xRow0 + 7 := by
+    simp only [affine, normalized, center, mean_xRow0, Option.getD_some]
+    simp [xRow0, wVec, bVec]
+    ring
+  linarith
+
+private def optState (hasBias : Bool) : BlockState :=
+  { (default : BlockState) with
+    mem := fun r o =>
+      if r = ("x" : RegionName) then
+        if h : o < 2 then MemCell.real (xRow0 ⟨o, h⟩) else MemCell.real 0
+      else if r = ("gamma" : RegionName) then
+        if h : o < 2 then MemCell.real (wVec ⟨o, h⟩) else MemCell.real 0
+      else if r = ("beta" : RegionName) then
+        if h : o < 2 then MemCell.real (if hasBias then bVec ⟨o, h⟩ else 0) else MemCell.real 0
+      else MemCell.real 99 }
+
+/-- Witness for `optionalForward_run`: executes `fusedMathKernel` on `xRow0 = [-1, 1]`
+for both `some bVec` and `none`, showing lane 1 differs by `7`, overwrites sentinel
+`99`, and preserves unrelated region `"other"`. -/
+theorem optionalForward_run_witness :
+    ∃ tBias tNoBias,
+      exec (fusedMathKernel "x" "gamma" "beta" "y" 2 2 epsilon).toAlgKernel (optState Bool.true) = some tBias ∧
+      exec (fusedMathKernel "x" "gamma" "beta" "y" 2 2 epsilon).toAlgKernel (optState Bool.false) = some tNoBias ∧
+      tBias.readMem "y" 1 - tNoBias.readMem "y" 1 = 7 ∧
+      tBias.mem "other" 0 = MemCell.real 99 := by
+  have hxT : Examples.InputRowLoadedAt (optState Bool.true) "x" 2 2 xRow0 := by
+    intro i; fin_cases i <;> rfl
+  have hwT : ∀ i : Fin 2, (optState Bool.true).readMem "gamma" i = wVec i := by
+    intro i; fin_cases i <;> rfl
+  have hbT : ∀ i : Fin 2, (optState Bool.true).readMem "beta" i = (some bVec).getD (fun _ => 0) i := by
+    intro i; fin_cases i <;> rfl
+  have hxF : Examples.InputRowLoadedAt (optState Bool.false) "x" 2 2 xRow0 := by
+    intro i; fin_cases i <;> rfl
+  have hwF : ∀ i : Fin 2, (optState Bool.false).readMem "gamma" i = wVec i := by
+    intro i; fin_cases i <;> rfl
+  have hbF : ∀ i : Fin 2, (optState Bool.false).readMem "beta" i = (none : Option (Row 2)).getD (fun _ => 0) i := by
+    intro i; fin_cases i <;> rfl
+  obtain ⟨tB, hEB, hVB, hFB⟩ :=
+    optionalForward_run 2 2 (by decide) (optState Bool.true) xRow0 wVec (some bVec) hxT hwT hbT
+  obtain ⟨tN, hEN, hVN, _⟩ :=
+    optionalForward_run 2 2 (by decide) (optState Bool.false) xRow0 wVec none hxF hwF hbF
+  refine ⟨tB, tN, hEB, hEN, ?_, ?_⟩
+  · have h1 := hVB 1
+    have h2 := hVN 1
+    have hpidT : (optState Bool.true).pid = 0 := rfl
+    have hpidF : (optState Bool.false).pid = 0 := rfl
+    simp only [hpidT, hpidF, Fin.val_one, Nat.zero_mul, Nat.zero_add] at h1 h2
+    rw [h1, h2]
+    simp [affine, bVec]
+  · exact (hFB "other" 0 (Or.inl (by decide))).trans rfl
+
+private def gridState : BlockState :=
+  { (default : BlockState) with
+    mem := fun r o =>
+      if r = ("x" : RegionName) then
+        if h : o / 2 < 2 then MemCell.real (xBatch ⟨o / 2, h⟩ ⟨o % 2, Nat.mod_lt _ (by decide)⟩)
+        else MemCell.real 0
+      else if r = ("gamma" : RegionName) then
+        if h : o < 2 then MemCell.real (wVec ⟨o, h⟩) else MemCell.real 0
+      else if r = ("beta" : RegionName) then
+        if h : o < 2 then MemCell.real (bVec ⟨o, h⟩) else MemCell.real 0
+      else MemCell.real 99 }
+
+/-- Witness for `forwardGrid_correct`: runs two distinct rows (`xRow0`, `xRow1`)
+in reversed schedule `[1, 0]`, verifying both rows' outputs and `"gamma"` frame. -/
+theorem forwardGrid_correct_witness :
+    ∃ t, runRows (m := 2) 2 [1, 0] gridState = some t ∧
+      t.readMem "y" 1 = 3 * invStd xRow0 + 7 ∧
+      t.readMem "y" 3 = 6 * invStd xRow1 + 7 ∧
+      t.mem "gamma" 0 = MemCell.real 2 := by
+  have hx : ∀ (r : Fin 2) (i : Fin 2), gridState.readMem "x" (r * 2 + i) = xBatch r i := by
+    intro r i; fin_cases r <;> fin_cases i <;> rfl
+  have hw : ∀ i : Fin 2, gridState.readMem "gamma" i = wVec i := by
+    intro i; fin_cases i <;> rfl
+  have hb : ∀ i : Fin 2, gridState.readMem "beta" i = (some bVec).getD (fun _ => 0) i := by
+    intro i; fin_cases i <;> rfl
+  have hcov : ∀ r : Fin 2, r ∈ ([1, 0] : List (Fin 2)) := by
+    intro r; fin_cases r <;> simp
+  obtain ⟨t, hRun, hVals, hFrame⟩ :=
+    forwardGrid_correct (m := 2) (n := 2) (by decide) xBatch wVec (some bVec)
+      [1, 0] hcov gridState hx hw hb
+  refine ⟨t, hRun, ?_, ?_, ?_⟩
+  · have h0 := hVals 0 1
+    simp only [Fin.val_zero, Fin.val_one, Nat.zero_mul, Nat.zero_add] at h0
+    rw [h0]
+    have hx0 : xBatch 0 = xRow0 := rfl
+    rw [hx0]
+    simp only [affine, normalized, center, mean_xRow0, Option.getD_some]
+    simp [xRow0, wVec, bVec]
+    ring
+  · have h1 := hVals 1 1
+    simp only [Fin.val_one, one_mul] at h1
+    rw [h1]
+    have hx1 : xBatch 1 = xRow1 := rfl
+    rw [hx1]
+    simp only [affine, normalized, center, mean_xRow1, Option.getD_some]
+    simp [xRow1, wVec, bVec]
+    ring
+  · exact (hFrame "gamma" 0 (by decide)).trans rfl
+
+/-! ### 2. Backward.lean & maskedInputDerivative witnesses -/
+
+/-- Witness for `inputGrad_correct` and `maskedInputDerivative`: on `n = 2, block = 4`,
+`xRow0 = [-1, 1]`, `wVec = [2, 3]`, `dyRow0 = [1, 2]`, perturbation `dir0 = [1, 0]`,
+both derivatives equal `inputGrad xRow0 wVec dyRow0 0`, which is strictly negative. -/
+theorem inputGrad_and_masked_witness :
+    HasDerivAt (fun t => ∑ i, dyRow0 i * affine (fun j => xRow0 j + t * dir0 j) wVec (some bVec) i)
+      (inputGrad xRow0 wVec dyRow0 0) 0 ∧
+    HasDerivAt (fun t => ∑ i, dyRow0 i * maskedForward 4 (fun j => xRow0 j + t * dir0 j) wVec (some bVec) i)
+      (inputGrad xRow0 wVec dyRow0 0) 0 ∧
+    inputGrad xRow0 wVec dyRow0 0 < 0 := by
+  have hdot : (∑ i : Fin 2, inputGrad xRow0 wVec dyRow0 i * dir0 i) = inputGrad xRow0 wVec dyRow0 0 := by
+    simp [Fin.sum_univ_two, dir0]
+  have hmdot : (∑ i : Fin 2, maskedDX 4 xRow0 wVec dyRow0 i * dir0 i) = inputGrad xRow0 wVec dyRow0 0 := by
+    simp [maskedDX_correct (by decide : 2 ≤ 4), Fin.sum_univ_two, dir0]
+  exact ⟨hdot ▸ inputGrad_correct (by decide) xRow0 wVec dyRow0 dir0 (some bVec),
+         hmdot ▸ maskedInputDerivative (by decide) (by decide) xRow0 wVec dyRow0 dir0 (some bVec),
+         inputGrad_xRow0_neg⟩
+
+/-- Witness for `weightGrad_correct` and `biasGrad_correct`: on the 2-row batch
+`(xBatch, dyBatch)` at feature `i = 1`, `biasGrad = 7 ≠ 0` and `weightGrad > 0`. -/
+theorem weight_and_bias_grad_witness :
+    HasDerivAt (fun t => ∑ r : Fin 2, dyBatch r 1 * (normalized (xBatch r) 1 * (3 + t) + 7))
+      (weightGrad xBatch dyBatch 1) 0 ∧
+    HasDerivAt (fun t => ∑ r : Fin 2, dyBatch r 1 * (0 + t)) 7 0 ∧
+    0 < weightGrad xBatch dyBatch 1 := by
+  have hbg : biasGrad dyBatch 1 = 7 := by
+    simp [biasGrad, dyBatch, dyRow0, dyRow1, Fin.sum_univ_two]
+    norm_num
+  refine ⟨weightGrad_correct xBatch dyBatch 3 (fun _ => 7) 1,
+          hbg ▸ biasGrad_correct dyBatch (fun _ => 0) 1, ?_⟩
+  have hwg : weightGrad xBatch dyBatch 1 = 2 * invStd xRow0 + 10 * invStd xRow1 := by
+    have hx0 : xBatch 0 = xRow0 := rfl
+    have hx1 : xBatch 1 = xRow1 := rfl
+    have hd0 : dyBatch 0 1 = 2 := rfl
+    have hd1 : dyBatch 1 1 = 5 := rfl
+    rw [weightGrad, Fin.sum_univ_two, hx0, hx1, hd0, hd1]
+    simp only [normalized, center, mean_xRow0, mean_xRow1]
+    simp [xRow0, xRow1]
+    ring
+  rw [hwg]
+  have h0 := invStd_xRow0_pos
+  have h1 := invStd_xRow1_pos
+  linarith
+
+/-- Witness for `dropping_mean_fails`: invokes `dropping_mean_fails` and pins
+the exact true value `inputGrad = 0` on the constant 1-feature row. -/
+theorem dropping_mean_fails_witness :
+    inputGrad (n := 1) (fun _ => 0) (fun _ => 1) (fun _ => 1) 0 = 0 ∧
+    (0 : ℝ) ≠ (1 - normalized (n := 1) (fun _ => 0) 0 *
+      mean (normalized (n := 1) (fun _ => 0))) * invStd (n := 1) (fun _ => 0) := by
+  have hzero : inputGrad (n := 1) (fun _ => 0) (fun _ => 1) (fun _ => 1) 0 = 0 := by
+    simp [inputGrad, mean, normalized, center]
+  exact ⟨hzero, by simpa [hzero] using dropping_mean_fails⟩
+
+/-! ### 3. RowKernels.lean & AffineKernel.lean witnesses -/
+
+private def rowExecState (rowPid : Nat) : BlockState :=
+  { (default : BlockState) with
+    pids := fun ax => if ax = 0 then rowPid else 0
+    mem := fun r o =>
+      if r = ("x" : RegionName) then
+        if h : o / 2 < 2 then MemCell.real (xBatch ⟨o / 2, h⟩ ⟨o % 2, Nat.mod_lt _ (by decide)⟩)
+        else MemCell.real 0
+      else if r = ("w" : RegionName) then
+        if h : o < 2 then MemCell.real (wVec ⟨o, h⟩) else MemCell.real 0
+      else if r = ("b" : RegionName) then
+        if h : o < 2 then MemCell.real (bVec ⟨o, h⟩) else MemCell.real 0
+      else if r = ("dy" : RegionName) then
+        if h : o / 2 < 2 then MemCell.real (dyBatch ⟨o / 2, h⟩ ⟨o % 2, Nat.mod_lt _ (by decide)⟩)
+        else MemCell.real 0
+      else MemCell.real 99 }
+
+/-- Witness for `forwardStats_exec` and `forward_exec` (`n = 2, block = 4`, row 1
+`xRow1 = [0, 4]`): writes `mean[1] = 2`, `rstd[1] = invStd xRow1 > 0`, and
+`y[3] = 6 * invStd xRow1 + 7` (bias on) vs `6 * invStd xRow1` (bias off). -/
+theorem forwardStats_and_forward_exec_witness :
+    (∃ t, exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 2 4 Bool.true).eraseDType.toAlgKernel
+        (rowExecState 1) = some t ∧
+      t.readMem "mean" 1 = 2 ∧
+      t.readMem "rstd" 1 = invStd xRow1 ∧
+      t.readMem "y" 3 = 6 * invStd xRow1 + 7 ∧
+      t.readMem "y" 3 ≠ 99) ∧
+    (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 2 4 Bool.false).eraseDType.toAlgKernel
+        (rowExecState 1)).map (fun t => t.readMem "y" 3) = some (6 * invStd xRow1) := by
+  have hrow : (fun j : Fin 2 => (rowExecState 1).readMem "x" ((rowExecState 1).pids 0 * 2 + j)) = xRow1 := by
+    funext j; fin_cases j <;> rfl
+  have hw : (fun j : Fin 2 => (rowExecState 1).readMem "w" j) = wVec := by
+    funext j; fin_cases j <;> rfl
+  have hb : (fun j : Fin 2 => (rowExecState 1).readMem "b" j) = bVec := by
+    funext j; fin_cases j <;> rfl
+  obtain ⟨t, hE, hM, hR⟩ := forwardStats_exec 2 4 (by decide) (rowExecState 1) Bool.true
+  have hFTrue := forward_exec 2 4 (by decide) (rowExecState 1) Bool.true 1
+  have hFFalse := forward_exec 2 4 (by decide) (rowExecState 1) Bool.false 1
+  rw [hE] at hFTrue
+  simp only [Option.map_some, Option.some.injEq] at hFTrue
+  have hpid : (rowExecState 1).pids 0 = 1 := rfl
+  have hYTrue : t.readMem "y" 3 = 6 * invStd xRow1 + 7 := by
+    have h1 : t.readMem "y" 3 = affine xRow1 wVec (some bVec) 1 := by
+      simpa [hpid, hrow, hw, hb] using hFTrue
+    rw [h1]
+    simp only [affine, normalized, center, mean_xRow1, Option.getD_some]
+    simp [xRow1, wVec, bVec]
+    ring
+  have hYFalse : (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 2 4 Bool.false).eraseDType.toAlgKernel
+      (rowExecState 1)).map (fun u => u.readMem "y" 3) = some (6 * invStd xRow1) := by
+    have h2 : affine xRow1 wVec none 1 = 6 * invStd xRow1 := by
+      simp only [affine, normalized, center, mean_xRow1, Option.getD_none]
+      simp [xRow1, wVec]
+      ring
+    rw [hrow, hw] at hFFalse
+    simp only [Bool.false_eq_true, ↓reduceIte, hpid, Fin.val_one] at hFFalse
+    exact hFFalse.trans (congrArg some h2)
+  refine ⟨⟨t, hE, ?_, ?_, hYTrue, ?_⟩, hYFalse⟩
+  · rw [hrow, mean_xRow1] at hM
+    simpa only [hpid] using hM
+  · rw [hrow] at hR
+    simpa only [hpid] using hR
+  · rw [hYTrue]
+    have hlt : invStd xRow1 < 1 := by
+      unfold invStd; rw [variance_xRow1]; unfold epsilon
+      have hgt : (1 : ℝ) < Real.sqrt (4 + 1 / 100000) := by
+        rw [Real.lt_sqrt (by norm_num)]; norm_num
+      exact inv_lt_one_of_one_lt₀ hgt
+    linarith
+
+private def gpt768State : BlockState :=
+  { (default : BlockState) with
+    mem := fun r k => .real (if r = "b" ∧ k = 767 then 11 else if r = "y" then 99 else 0) }
+
+/-- Witness for `forward768_exec`: GPT-2 768-feature launch in 1024 lanes
+overwrites sentinel `99` at live lane `767` with `11` (bias on) or `0` (bias off). -/
+theorem forward768_exec_witness :
+    (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.true).eraseDType.toAlgKernel
+        gpt768State).map (fun t => t.readMem "y" 767) = some 11 ∧
+    (exec (Source._forward "x" "w" "b" "y" "mean" "rstd" 768 1024 Bool.false).eraseDType.toAlgKernel
+        gpt768State).map (fun t => t.readMem "y" 767) = some 0 := by
+  constructor
+  · have h := forward768_exec gpt768State Bool.true ⟨767, by decide⟩
+    simpa only [affine, show gpt768State.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
+      show gpt768State.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
+  · have h := forward768_exec gpt768State Bool.false ⟨767, by decide⟩
+    simpa only [affine, show gpt768State.pids 0 = 0 by rfl, Nat.zero_mul, Nat.zero_add,
+      show gpt768State.readMem "w" 767 = 0 by rfl, mul_zero, zero_add] using h
+
+private def bwdXState : BlockState :=
+  { (rowExecState 0) with
+    mem := fun r o =>
+      if r = ("mean" : RegionName) ∧ o = 0 then MemCell.real (mean xRow0)
+      else if r = ("rstd" : RegionName) ∧ o = 0 then MemCell.real (invStd xRow0)
+      else (rowExecState 0).mem r o }
+
+/-- Witness for `backwardX_exec`: with saved statistics for `xRow0 = [-1, 1]`,
+`Source._backward_x` (`n = 2, block = 4`) overwrites sentinel `99` at `dx[0]`
+with `inputGrad xRow0 wVec dyRow0 0 < 0`. -/
+theorem backwardX_exec_witness :
+    ∃ t, exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
+        bwdXState = some t ∧
+      t.readMem "dx" 0 = inputGrad xRow0 wVec dyRow0 0 ∧
+      t.readMem "dx" 0 < 0 := by
+  have hrow : (fun j : Fin 2 => bwdXState.readMem "x" (bwdXState.pids 0 * 2 + j)) = xRow0 := by
+    funext j; fin_cases j <;> rfl
+  have hw : (fun j : Fin 2 => bwdXState.readMem "w" j) = wVec := by
+    funext j; fin_cases j <;> rfl
+  have hdy : (fun j : Fin 2 => bwdXState.readMem "dy" (bwdXState.pids 0 * 2 + j)) = dyRow0 := by
+    funext j; fin_cases j <;> rfl
+  have hm : bwdXState.readMem "mean" (bwdXState.pids 0) = mean (fun j : Fin 2 => bwdXState.readMem "x" (bwdXState.pids 0 * 2 + j)) := by
+    rw [hrow]; rfl
+  have hs : bwdXState.readMem "rstd" (bwdXState.pids 0) = invStd (fun j : Fin 2 => bwdXState.readMem "x" (bwdXState.pids 0 * 2 + j)) := by
+    rw [hrow]; rfl
+  have h := backwardX_exec 2 4 (by decide) bwdXState 0 hm hs
+  cases hE : exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel bwdXState with
+  | none => simp [hE] at h
+  | some t =>
+    simp only [hE, Option.map_some, Option.some.injEq] at h
+    have hdx : t.readMem "dx" 0 = inputGrad xRow0 wVec dyRow0 0 := by
+      simpa [show bwdXState.pids 0 = 0 by rfl, hrow, hw, hdy] using h
+    exact ⟨t, rfl, hdx, hdx ▸ inputGrad_xRow0_neg⟩
+
+private def affineState : BlockState :=
+  { (default : BlockState) with
+    pids := fun _ => 1
+    mem := fun p o =>
+      if p = ("x" : RegionName) then
+        if h : o / 2 < 2 then MemCell.real (xBatch ⟨o / 2, h⟩ ⟨o % 2, Nat.mod_lt _ (by decide)⟩)
+        else MemCell.real 0
+      else if p = ("dy" : RegionName) then
+        if h : o / 2 < 2 then MemCell.real (dyBatch ⟨o / 2, h⟩ ⟨o % 2, Nat.mod_lt _ (by decide)⟩)
+        else MemCell.real 0
+      else if p = ("mean" : RegionName) then
+        if h : o < 2 then MemCell.real (mean (xBatch ⟨o, h⟩)) else MemCell.real 0
+      else if p = ("rstd" : RegionName) then
+        if h : o < 2 then MemCell.real (invStd (xBatch ⟨o, h⟩)) else MemCell.real 0
+      else MemCell.real 99 }
+
+/-- Witness for `AffineExec.backward_affine_exec`: on 2 rows across 2 chunks of
+tile 2 (`cover : 2 ≤ 2 * 2`, feature column `i = 1`), computes strictly positive
+`dwOut[1] = weightGrad xBatch dyBatch 1` and sets `dbOut[1] = 7` (bias on) vs
+preserving sentinel `99` (bias off). -/
+theorem backward_affine_exec_witness :
+    (∃ u, exec (Source._backward_affine "dy" "x" "mean" "rstd" "dwOut" "dbOut" 2 2 2 2 Bool.true).eraseDType.toAlgKernel
+        affineState = some u ∧
+      u.readMem "dwOut" 1 = weightGrad xBatch dyBatch 1 ∧
+      0 < u.readMem "dwOut" 1 ∧
+      u.readMem "dbOut" 1 = 7) ∧
+    (∃ u, exec (Source._backward_affine "dy" "x" "mean" "rstd" "dwOut" "dbOut" 2 2 2 2 Bool.false).eraseDType.toAlgKernel
+        affineState = some u ∧
+      u.readMem "dwOut" 1 = weightGrad xBatch dyBatch 1 ∧
+      u.readMem "dbOut" 1 = 99) := by
+  have hx : ∀ (r : Fin 2) (j : Fin 2), affineState.readMem "x" (r.val * 2 + j.val) = xBatch r j := by
+    intro r j; fin_cases r <;> fin_cases j <;> rfl
+  have hd : ∀ (r : Fin 2) (j : Fin 2), affineState.readMem "dy" (r.val * 2 + j.val) = dyBatch r j := by
+    intro r j; fin_cases r <;> fin_cases j <;> rfl
+  have hm : ∀ r : Fin 2, affineState.readMem "mean" r = mean (xBatch r) := by
+    intro r; fin_cases r <;> rfl
+  have hs : ∀ r : Fin 2, affineState.readMem "rstd" r = invStd (xBatch r) := by
+    intro r; fin_cases r <;> rfl
+  obtain ⟨uT, hET, hWT, hBT⟩ := AffineExec.backward_affine_exec (m := 2) (n := 2) (tile := 2)
+    (chunks := 2) (by decide) Bool.true affineState xBatch dyBatch 1 rfl hx hd hm hs
+  obtain ⟨uF, hEF, hWF, hBF⟩ := AffineExec.backward_affine_exec (m := 2) (n := 2) (tile := 2)
+    (chunks := 2) (by decide) Bool.false affineState xBatch dyBatch 1 rfl hx hd hm hs
+  have hwgPos : 0 < weightGrad xBatch dyBatch 1 := weight_and_bias_grad_witness.2.2
+  have hbg : biasGrad dyBatch 1 = 7 := by
+    simp [biasGrad, dyBatch, dyRow0, dyRow1, Fin.sum_univ_two]; norm_num
+  refine ⟨⟨uT, hET, hWT, hWT ▸ hwgPos, ?_⟩, ⟨uF, hEF, hWF, ?_⟩⟩
+  · simpa [hbg] using hBT
+  · simpa [affineState, BlockState.readMem] using hBF
+
+/-! ### 4. Independent refutation attempt: stale `rstd = 0` refutes `backwardX_exec` -/
+
+private def staleRstdState : BlockState :=
+  { (rowExecState 0) with
+    mem := fun r o =>
+      if r = ("mean" : RegionName) ∧ o = 0 then MemCell.real (mean xRow0)
+      else if r = ("rstd" : RegionName) ∧ o = 0 then MemCell.real 0
+      else (rowExecState 0).mem r o }
+
+private theorem liftSumW {B : Nat} (g : Fin B → ℝ) (f : Fin B → WithBot ℝ)
+    (h : ∀ j, f j = some (g j)) :
+    ∑ j, f j = some (∑ j, g j) := by
+  simp only [h, WithBot.sum_someTerm_eq_some]
+
+/-- Independent refutation attempt: dropping `hs` (`s.readMem "rstd" = invStd`)
+from `backwardX_exec` by supplying stale `rstd = 0` (with accurate `mean`) causes
+`Source._backward_x` to execute and write `dx[0] = 0`, contradicting the true
+negative gradient `inputGrad xRow0 wVec dyRow0 0 < 0`. -/
+theorem refute_backwardX_stale_rstd :
+    ∃ t, exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
+        staleRstdState = some t ∧
+      t.readMem "dx" 0 = 0 ∧
+      t.readMem "dx" 0 ≠ inputGrad xRow0 wVec dyRow0 0 := by
+  have hE : (exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
+      staleRstdState).map (fun t => t.readMem "dx" 0) = some 0 := by
+    simp only [exec, Source._backward_x, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeKernel.fromKernelBody, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?,
+      ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeKernel.eraseDType,
+      Kernel.eraseDType, Stmt.eraseDTypeList, Stmt.eraseDType, Op.eraseDType.eq_def,
+      MemAccess.eraseDType.eq_def, MaskOpt.eraseDType.eq_def, VeriTile.Triton.eraseDType,
+      NumericDType.eraseDType, ComparableDType.eraseDType, ComputeDType.eraseDType,
+      Except.bind, bind, List.map]
+    simp [stepStmts, stepStmt, evalOp.eq_def, Tile.bop, Tile.cop, NumericDType.add,
+      NumericDType.mul, NumericDType.sub, NumericDType.div, ComparableDType.lt,
+      -Tile.scalar_eta, Option.bind, staleRstdState, rowExecState,
+      xBatch, xRow0, wVec, dyBatch, dyRow0, BlockState.readMem, BlockState.writeMem_mem,
+      TileShape.insertAxisIndex, TileShape.axisDim, TileShape.allIndices, List.finRange,
+      show (0.0 : ℝ) = 0 by norm_num]
+    erw [liftSumW (fun j : Fin 4 => if j.val < 2 then
+      (if h : j.val / 2 < 2 then dyBatch ⟨j.val / 2, h⟩ ⟨j.val % 2, Nat.mod_lt _ (by decide)⟩ else 0) *
+        (if h : j.val < 2 then wVec ⟨j.val, h⟩ else 0) else 0) _ ?hg]
+    case hg =>
+      intro k; fin_cases k <;> simp [dyBatch, dyRow0, wVec]
+    erw [liftSumW (fun _ : Fin 4 => (0 : ℝ)) _ ?hz]
+    case hz =>
+      intro k; fin_cases k <;> simp
+    simp
+    rfl
+  cases hRun : exec (Source._backward_x "dy" "x" "w" "mean" "rstd" "dx" 2 4).eraseDType.toAlgKernel
+      staleRstdState with
+  | none => simp [hRun] at hE
+  | some t =>
+    simp only [hRun, Option.map_some, Option.some.injEq] at hE
+    exact ⟨t, rfl, hE, by rw [hE]; exact ne_of_gt inputGrad_xRow0_neg⟩
+
+end
+
+#axiomsClean fusedForward_correct_witness
+#axiomsClean optionalForward_run_witness
+#axiomsClean forwardGrid_correct_witness
+#axiomsClean inputGrad_and_masked_witness
+#axiomsClean weight_and_bias_grad_witness
+#axiomsClean dropping_mean_fails_witness
+#axiomsClean forwardStats_and_forward_exec_witness
+#axiomsClean forward768_exec_witness
+#axiomsClean backwardX_exec_witness
+#axiomsClean backward_affine_exec_witness
+#axiomsClean refute_backwardX_stale_rstd
+
+end VeriTile.Bench.NanoGPT.LayerNorm.Witness
