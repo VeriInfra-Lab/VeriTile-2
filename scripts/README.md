@@ -8,8 +8,10 @@ to decide whether the requested theorems were proved.
 
 The central gate builds every module in the root Lake package’s `lean_lib` registrations.
 Dedicated library or module builds cover their registered members. The gate groups the
-remaining modules into batches of up to 16 and audits every `tests.lean` module’s compiled
-object for test-owned axioms. Run `bash scripts/local_gate.sh --list` to see these commands. Dedicated direct Lean checks still run where a
+remaining modules into batches of up to 16 and audits the compiled objects of every
+gate-built `tests.lean` and `bench` module together: test-owned axioms, a declaration that
+reaches `sorryAx` through another declaration (a `def` that failed to elaborate under
+`#guard_msgs` keeps the value `sorry`, #1032), and any direct `sorryAx` in `bench`. Run `bash scripts/local_gate.sh --list` to see these commands. Dedicated direct Lean checks still run where a
 regression depends on re-elaborating a source file. A Lean error in any registered module
 fails the gate, including registrations without a dedicated command.
 
