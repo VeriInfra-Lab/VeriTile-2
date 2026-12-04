@@ -183,7 +183,7 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
         simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
       · obtain ⟨_,_,_,bad⟩ := delivery; cases bad
       · obtain ⟨_,_,_,_,_,bad,_⟩ := sync; cases bad
-      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := counting
+      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := counting
         simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
   exact ⟨2,3,.delivered writer packet 1,readOcc,remote,.store,.load,.plain,.plain,
     by decide,rfl,rfl,by change (AccessKind.store,remote,Mode.plain) ∈ [(.store,remote,.plain)]; simp,by simp [readOcc,Occurrence.access],Or.inl rfl,id,unord⟩
@@ -261,9 +261,13 @@ private theorem ordered (w : CellWrites) (suffix : List Occurrence := []) :
     HB (launch Bool.true w) (deliveredHistory ++ [idleRead,waitRead,readOcc] ++ suffix) remote 2 5 := by
   let h := deliveredHistory ++ [idleRead,waitRead,readOcc] ++ suffix
   have first : CountingEdge (launch Bool.true w) h remote 2 4 := by
-    refine ⟨writer,.complete packet,reader,.delivered writer,1,.shmem .release,1,.shmem .acquire,
-      by decide,rfl,rfl,rfl,?_,?_⟩
-    · simp [h,deliveredHistory,idleRead,put,packet,k12,Occurrence.onlyAddsTo,Event.onlyAddsTo]
+    refine ⟨writer,.complete packet,reader,.delivered writer,1,.shmem .release,.ge,1,.shmem .acquire,
+      by decide,rfl,rfl,rfl,Or.inl rfl,id,?_,?_⟩
+    · intro k x lo hi at_k
+      obtain rfl : k = 3 := by omega
+      simp [h,deliveredHistory,idleRead] at at_k
+      subst at_k
+      simp [Occurrence.onlyAddsTo]
     · exact ⟨rfl,rfl,Or.inr rfl⟩
   exact first.hb.trans (.single ⟨waitRead,readOcc,rfl,rfl,by decide,Or.inl ⟨reader,rfl,rfl⟩⟩)
 

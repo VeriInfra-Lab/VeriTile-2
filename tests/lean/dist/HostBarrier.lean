@@ -243,7 +243,7 @@ private theorem no_hb_of_unobserved {P : Type} {l : Launch P} {h : History} {p :
       subst ev1
       simp [Event.releaseOf?, bound] at rel
       exact unobserved k y hy e2 ev2 m' (by rw [acq, ← rel.1])
-    · obtain ⟨_, event, _, c, _, _, n, m', _, ev1, bump, ev2, _, _⟩ := count
+    · obtain ⟨_, event, _, c, _, _, _, n, m', _, ev1, bump, ev2, _⟩ := count
       simp [atI, Occurrence.event?] at ev1
       obtain ⟨_, rfl⟩ := ev1
       simp [Event.bump?, bound] at bump
