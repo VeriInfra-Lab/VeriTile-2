@@ -204,7 +204,7 @@ example (l : Launch P) (a b : Agent) (flag dataCell : Addr) :
   apply SyncEdge.hb_of_readsFrom (c := .word flag) (m := .atomic .sys .release)
     (atRel := rfl) (atAcq := rfl) (released := rfl)
   · exact ⟨_, _, _, rfl, rfl, rfl, rfl, trivial, trivial⟩
-  · exact ⟨by decide, fun k _ lo hi _ => by omega⟩
+  · exact ⟨by decide, fun k _ lo hi _ => by omega, by simp [Counter.IsBarrier]⟩
 
 -- A plain segment write between the release and acquire cuts off the old
 -- release as a source, even though it does not appear in the event trace.
@@ -212,8 +212,8 @@ example (a b : Agent) (p : Addr) :
     ¬ ReadsFrom [.issued a ⟨a,.bump ⟨.word p,.set,1,.atomic .sys .release⟩,.noValue⟩,
         .segment b ∅ {p}, .issued b ⟨b,.access .load p (.atomic .sys .acquire),.noValue⟩] 0 2 (.word p) := by
   intro h
-  have bad := h.2 1 (.segment b ∅ {p}) (by decide) (by decide) rfl .store .plain (by simp [Occurrence.access])
-  cases bad
+  have bad := h.2.1 1 (.segment b ∅ {p}) (by decide) (by decide) rfl .store .plain (by simp [Occurrence.access]) rfl
+  cases bad.1
 
 -- One CTA path orders its segment and its participant's event. The old
 -- actor-only order reported a race on p even on this two-occurrence history.
@@ -324,7 +324,7 @@ example (l : Launch P) (a b : Agent) (p : Addr) (apart : a ≠ b) :
         simp [Occurrence.event?] at aa bb
         subst a'; subst b'
         simp [SyncEdge, Event.acquireOf?] at e
-      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := count
+      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := count
         simp [setWord, Occurrence.event?] at obs
   · simp [setWord, Occurrence.discardedAddAt]
 
@@ -345,20 +345,24 @@ theorem twoArrivals {P : Type} (l : Launch P) (a b : Agent) (p : Addr) (n m u v 
   subst q
   exact bad ⟨⟨n, ma, rfl⟩, ⟨m, mb, rfl⟩⟩
 
--- A completion counter can be abstract or physical. Both release-only deliveries
--- synchronize with the consumer but do not need a reads-from edge from the first.
+-- A completion counter can be a word or a delivery counter. Both release-only
+-- deliveries synchronize with the consumer by counting. Since #55 (R1) a phase
+-- or rendezvous counter is excluded: only `RoundEdge` orders a barrier.
 private def completionAdd (a : Agent) (c : Counter) (ticket : Nat) : Occurrence :=
   .delivered a ⟨[], [], false, some ⟨c,.add,1,.atomic .sys .release⟩⟩ ticket
 
-example (l : Launch P) (a b consumer : Agent) (c : Counter) (p : Addr) :
+example (l : Launch P) (a b consumer : Agent) (c : Counter) (ordinary : ¬ c.IsBarrier) (p : Addr) :
     let h := [completionAdd a c 0, completionAdd b c 1,
       .issued consumer ⟨consumer,.wait c .ge 2 (.atomic .sys .acquire),.noValue⟩]
     HB l h p 0 2 ∧ HB l h p 1 2 := by
   dsimp only
   constructor <;> apply CountingEdge.hb
   all_goals
-    refine ⟨_,.complete _,consumer,c,1,.atomic .sys .release,2,.atomic .sys .acquire,
-      by decide,rfl,rfl,rfl,?_,⟨rfl,rfl,trivial,trivial⟩⟩
+    refine ⟨_,.complete _,consumer,c,1,.atomic .sys .release,.ge,2,.atomic .sys .acquire,
+      by decide,rfl,rfl,rfl,Or.inl rfl,ordinary,?_,⟨rfl,rfl,trivial,trivial⟩⟩
+    intro k x lo hi hx
+    obtain rfl : k = 1 := by omega
+    simp at hx; subst hx
     simp [completionAdd, Occurrence.onlyAddsTo, Event.onlyAddsTo]
 
 example (a : Agent) (p : Addr) : ¬ (Occurrence.segment a ∅ {p}).onlyAddsTo (.word p) := by

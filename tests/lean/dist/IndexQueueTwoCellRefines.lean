@@ -138,8 +138,8 @@ private theorem route (tr : TokenTrace n h) (b : Bool) (w : CellWrites) (hn : 6 
            modes := ⟨rfl,rfl,trivial,trivial⟩,
            receiver := .program (a := receiver) ⟨tr.ordered _ _ rLt.1 (by omega),by rw [obs]; rfl,
              by rw [rd]; cases b <;> rfl⟩,
-           source := ⟨tr.ordered _ _ (by decide) (by omega),?_⟩}⟩
-  intro u x lo hi entry kd m acc
+           source := ⟨tr.ordered _ _ (by decide) (by omega),?_,by simp [Counter.IsBarrier]⟩}⟩
+  intro u x lo hi entry kd m acc _
   rcases tr.covers u x entry with ⟨a,rfl⟩ | ⟨k,hk,rfl⟩
   · exact False.elim (emptyAccess a _ _ _ acc)
   · by_cases low : k ≤ 2
