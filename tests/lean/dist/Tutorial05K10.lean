@@ -380,6 +380,8 @@ theorem k10_sound (n rows cols : Nat) (w : CellWrites) : SoundLaunch (k10Launch 
   · intro s sched f run x hx y hy c g t xt yt a b xa yb
     obtain ⟨u,rfl⟩ := (allShape run (shape_initial _ _ _ _ _)).history _ hx
     cases xt
+  · -- #818 B: the launch emits no event.
+    exact Launch.BarrierFree.rosters fun x ⟨a, pc, σ, h, t, k, nx, hx⟩ => by cases nx
 /-- Each stored scatter input comes from the corresponding sender and
 destination chunk; the host stream-to-launch obligation is explicit. -/
 def Placed {n rows cols : Nat} (x : RankTensor n (Fin (n*rows) × Fin cols)) (s : DistState) : Prop :=

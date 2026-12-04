@@ -232,6 +232,15 @@ theorem RosterDiscipline.of_entries {l : Launch P} {tr : Trace}
   have ht : (pre ++ x :: post).take pre.length = pre := by simp
   simpa only [hx, ht] using each pre.length lt
 
+/-- A trace that writes no phase or rendezvous counter and waits on none
+satisfies the discipline under any roster. -/
+theorem RosterDiscipline.of_quiet {l : Launch P} {tr : Trace}
+    (quiet : ∀ x ∈ tr, (∀ b, x.2.bump? = some b → ¬ b.counter.IsBarrier) ∧
+      ∀ c cmp n m, x.2 = .wait c cmp n m → ¬ c.IsBarrier) : RosterDiscipline l tr := by
+  intro pre x post e c barrier
+  obtain ⟨nb, nw⟩ := quiet x (by rw [e]; simp)
+  exact ⟨fun b hb hc => absurd (hc ▸ barrier) (nb b hb), fun cmp n m _ hw _ => absurd barrier (nw c cmp n m hw)⟩
+
 private theorem arrivals_filter (tr : Trace) (who : Agent) (c : Counter) :
     Trace.arrivals (tr.filter fun y => decide (y.1 = who)) who c = Trace.arrivals tr who c := by
   simp only [Trace.arrivals, List.countP_filter]
@@ -504,6 +513,7 @@ theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistStat
 #axiomsClean Launch.BarrierFree.rosters
 #axiomsClean RosterDiscipline.of_actors
 #axiomsClean RosterDiscipline.of_entries
+#axiomsClean RosterDiscipline.of_quiet
 #axiomsClean Run.withoutRoster
 #axiomsClean Run.waits_held
 #axiomsClean SoundLaunch.no_lag

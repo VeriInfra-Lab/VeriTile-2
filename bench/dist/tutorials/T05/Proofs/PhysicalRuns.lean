@@ -345,6 +345,12 @@ theorem sound (n lanes rows cols : Nat) (w : CellWrites) : SoundLaunch (physical
     intro s cs f run x hx y hy c g t ox oy a b px py
     rw [programs run x hx] at px; rw [programs run y hy] at py
     exact (Option.some.inj px).symm.trans (ox.trans (oy.symm.trans (Option.some.inj py)))
+  rosters := by
+    -- #818 B: the physical run has the trace of a pilot run, and the same roster.
+    intro σ cs f run
+    obtain ⟨z, old, h⟩ := run_to_pilot run
+    rw [← h.trace]
+    exact (Whole.sound Bool.true n lanes rows cols w).rosters σ cs z old
 
 #axiomsClean no_fault
 #axiomsClean sound

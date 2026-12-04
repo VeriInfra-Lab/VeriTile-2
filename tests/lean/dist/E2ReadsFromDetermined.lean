@@ -3642,17 +3642,21 @@ theorem groupLogs_events (a : Agent) (gs : List Group) :
     congr 1
     simp [List.filterMap_eq_map, Function.comp_def, Occurrence.event?]
 
-/-- #818 B. On a reachable configuration the entries of one actor in the trace
-are a prefix of its script's events. -/
-theorem line_trace_prefix {script : Agent → Option (List Group)} {w : CellWrites} {σ₀ : DistState}
-    {s : Config Nat} (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
-    (inv : LineInv script w σ₀ s) (a : Agent) :
-    s.trace.filter (fun y => decide (y.1 = a)) <+: lineEvents ((script a).getD []) := by
-  have hh : ∀ o ∈ s.history, ∀ e, o.event? = some e → o.program? = some e.1 := by
+/-- #818 B. If each program's restriction of a history follows its script
+(`AgentLog`), the entries of one actor in the history's trace are a prefix of
+its script's events. -/
+theorem log_trace_prefix {script : Agent → Option (List Group)} {H : History}
+    {pc : Agent → Option (Cursor Nat)}
+    (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (progs : ∀ x ∈ H, ∃ a, x.program? = some a)
+    (logs : ∀ a, AgentLog (script a) a (pc a) (filterA a H)) (a : Agent) :
+    (H.filterMap Occurrence.event?).filter (fun y => decide (y.1 = a)) <+:
+      lineEvents ((script a).getD []) := by
+  have hh : ∀ o ∈ H, ∀ e, o.event? = some e → o.program? = some e.1 := by
     intro o ho e he
-    obtain ⟨b, hb⟩ := inv.progs o ho
-    have mem : o ∈ filterA b s.history := by simp [filterA, ho, hb]
-    rcases agentLog_mem (inv.log b) mem with rfl | ⟨gs, hg, g, hgm, x, hx, rfl⟩
+    obtain ⟨b, hb⟩ := progs o ho
+    have mem : o ∈ filterA b H := by simp [filterA, ho, hb]
+    rcases agentLog_mem (logs b) mem with rfl | ⟨gs, hg, g, hgm, x, hx, rfl⟩
     · simp [segOf, Occurrence.event?] at he
     · simp [Occurrence.event?] at he; subst he
       simp [Occurrence.program?, actors b gs hg g hgm x hx]
@@ -3674,14 +3678,13 @@ theorem line_trace_prefix {script : Agent → Option (List Group)} {w : CellWrit
         · simp [filterA, List.filter_cons, List.filterMap_cons, he, pe, ea, ih]
         · have po : o.program? ≠ some a := by rw [pe]; simpa using ea
           simp [filterA, List.filter_cons, List.filterMap_cons, he, po, ea, ih]
-  show (s.history.filterMap Occurrence.event?).filter _ <+: _
   rw [key _ hh]
-  have log := inv.log a
+  have log := logs a
   cases hs : script a with
   | none =>
     rw [hs] at log
-    have empty : filterA a s.history = [] := by
-      cases hpc : s.pc a with
+    have empty : filterA a H = [] := by
+      cases hpc : pc a with
       | none => simpa [AgentLog, hpc] using log
       | some cur => cases cur <;> simp [AgentLog, hpc] at log
     simp [empty]
@@ -3693,6 +3696,14 @@ theorem line_trace_prefix {script : Agent → Option (List Group)} {w : CellWrit
       simp [segOf, Occurrence.event?]
     rw [Option.getD_some, ← ev]
     exact pre
+
+/-- On a reachable configuration of a straight-line launch the entries of one
+actor in the trace are a prefix of its script's events. -/
+theorem line_trace_prefix {script : Agent → Option (List Group)} {w : CellWrites} {σ₀ : DistState}
+    {s : Config Nat} (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (inv : LineInv script w σ₀ s) (a : Agent) :
+    s.trace.filter (fun y => decide (y.1 = a)) <+: lineEvents ((script a).getD []) :=
+  log_trace_prefix actors inv.progs inv.log a
 
 /-- #818 B. `lineLaunch` with a roster `r`: the roster discipline reduces to the
 discipline of each program's script. -/
