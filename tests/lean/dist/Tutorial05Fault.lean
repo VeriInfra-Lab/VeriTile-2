@@ -149,7 +149,9 @@ theorem noFault {x : RankTensor n (Fin (n*rows) × Fin cols)} {w : CellWrites}
     (run : Run (launch true n lanes rows cols w)
       ((launch true n lanes rows cols w).initial initialMem) sched f) :
     ¬ Fault (launch true n lanes rows cols w) f := by
-  rintro ⟨a,cur,atPC,stuck,notBlocked⟩
+  rintro (⟨a,cur,atPC,stuck,notBlocked⟩ | ⟨o,ho,_⟩)
+  swap
+  · simp [(reachableShape run).pending] at ho
   have H := reachableShape run
   have q := reachableQuiet run
   have alog := H.log a
