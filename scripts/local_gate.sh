@@ -252,6 +252,8 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/moe_reduce_rs/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
+  commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels"
+             "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace"
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
