@@ -23,6 +23,7 @@ class WitnessGate(unittest.TestCase):
         for name in ('check_frozen_witnesses.py', 'check_frozen_statements.py'):
             shutil.copyfile(SCRIPTS / name, self.root / 'scripts' / name)
         self.pending()
+        self.pending(name='SELF_WITNESSED')
         ledger = self.root / 'documents/dist'
         ledger.mkdir(parents=True)
         self.statements = ledger / 'FrozenStatements.tsv'
@@ -34,21 +35,29 @@ class WitnessGate(unittest.TestCase):
         shutil.copyfile(SCRIPTS.parent / 'lean-toolchain', self.root / 'lean-toolchain')
         (self.root / 'lakefile.toml').write_text('name = "test"\nversion = "0.1.0"\n[[lean_lib]]\nname = "Witness"\n')
         self.source = self.root / 'Witness.lean'
-        self.source.write_text('namespace Witness\n'
+        # A stand-in for Mathlib's Finite: Bool is finite, Nat has no instance.
+        self.source.write_text('universe u\nclass Finite (α : Sort u) : Prop\ninstance : Finite Bool := ⟨⟩\n'
+                               'namespace Witness\n'
                                'theorem appendLength (a b : List Nat) : (a ++ b).length = a.length + b.length := by simp\n'
                                'theorem oneTwo : ([1] ++ [2,3] : List Nat).length = 3 := appendLength _ _\n'
-                               'def value := 7\nend Witness\n')
+                               'def value := 7\n'
+                               'theorem closed : 1 + 1 = 2 ∧ ∀ b : Bool, (b || true) = true := ⟨rfl, by decide⟩\n'
+                               'theorem parameter (n : Nat) : n + 0 = n := rfl\n'
+                               'theorem premise : 1 = 2 → 3 = 4 := by decide\n'
+                               'theorem forallNat : True ∧ ∀ n : Nat, n + 0 = n := ⟨trivial, fun _ => rfl⟩\n'
+                               'theorem existsNat : True ∧ ∃ n : Nat, n = 1 := ⟨trivial, 1, rfl⟩\n'
+                               'end Witness\n')
         subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
         subprocess.run(['git', 'add', 'Witness.lean'], cwd=self.root, check=True)
         subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                         'commit', '-qm', 'Add fixture'], cwd=self.root, check=True)
 
-    def pending(self, *names):
-        """Replace the production baseline in the copied gate with these rows."""
+    def pending(self, *names, name='PENDING'):
+        """Replace a production list (PENDING or SELF_WITNESSED) in the copied gate with these rows."""
         script = self.root / 'scripts/check_frozen_witnesses.py'
-        text, count = re.subn(r"^PENDING = frozenset\('''\n.*?'''\.split\(\)\)$",
-                              lambda _: f"PENDING = frozenset({list(names)!r})",
-                              (SCRIPTS / script.name).read_text(), flags=re.S | re.M)
+        text, count = re.subn(rf"^{name} = frozenset\((?:'''\n.*?'''\.split\(\)|\[.*?\])\)$",
+                              lambda _: f"{name} = frozenset({list(names)!r})",
+                              script.read_text(), flags=re.S | re.M)
         self.assertEqual(count, 1)
         script.write_text(text)
 
@@ -98,3 +107,28 @@ class WitnessGate(unittest.TestCase):
         self.cli(False, f'{PROBE}: stale pending entry, delete it from PENDING')
         self.pending('Witness.unsigned')
         self.cli(False, 'Witness.unsigned: stale pending entry, statement is not signed')
+
+    def test_self_witness(self):
+        names = ('closed', 'parameter', 'premise', 'forallNat', 'existsNat')
+        self.statements.write_text(self.statements.read_text() +
+                                   ''.join(f'Witness.{n}\tWitness\t-\tfixture\n' for n in names))
+        self_row = lambda n: f'Witness.{n}\tSELF\tWitness\tClosed fixture instance.\n'
+        self.witnesses.write_text(HEADER + self.legacy + self.row + self_row('closed'))
+        self.pending(*(f'Witness.{n}' for n in names[1:]))
+        self.pending('Witness.closed', name='SELF_WITNESSED')
+        self.cli(True, '1 witnessed signed rows and 1 reasoned legacy exemptions; 4 pending rows owe a witness; '
+                       '1 closed rows witness themselves')
+        for name, diagnostic in (('parameter', 'SELF needs a closed statement without parameters or premises'),
+                                 ('premise', 'SELF needs a closed statement without parameters or premises'),
+                                 ('forallNat', 'quantifier n ranges over Nat, not a finite type'),
+                                 ('existsNat', 'quantifier n ranges over Nat, not a finite type')):
+            with self.subTest(name):
+                self.witnesses.write_text(HEADER + self.legacy + self.row + self_row(name))
+                self.pending(*(f'Witness.{n}' for n in names if n != name))
+                self.pending(f'Witness.{name}', name='SELF_WITNESSED')
+                self.cli(False, f'Witness.{name}: {diagnostic}')
+        # Only a whitelisted row may record SELF.
+        self.witnesses.write_text(HEADER + self.legacy + self.row + self_row('closed'))
+        self.pending(*(f'Witness.{n}' for n in names[1:]))
+        self.pending(name='SELF_WITNESSED')
+        self.cli(False, 'Witness.closed: SELF needs an owner-approved row in SELF_WITNESSED')
