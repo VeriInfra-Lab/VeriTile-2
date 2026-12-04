@@ -1,3 +1,6 @@
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:143-180,572-606
+# Licence: MIT
+# Changes: rewritten as a minimal example; compare the host expressions and BF16 control flow against the pinned tutorial; add mutation controls.
 """Check the pinned T04 kernels: complete bodies, folded K6 launches and their repairs, frontend diagnostics and host launches."""
 import ast
 import copy
@@ -170,6 +173,36 @@ def check_launches(module):
         bound(launches[name][0], function(module, name), [])
 
 
+def check_host_layout(module):
+    """Bind the host layout proof to the BF16 branch of T04:572–606 at the file pin."""
+    statements = {node.lineno: node for node in ast.walk(module) if isinstance(node, ast.stmt)}
+    expected = {
+        572: '(split_buf_st, split_buf_size) = (act_pos * (args.G + WORLD_SIZE), args.G + WORLD_SIZE)',
+        574: '(data_buf_st, data_buf_size) = (act_pos * (WORLD_SIZE * MAX_NUM_TOKENS), WORLD_SIZE * MAX_NUM_TOKENS)',
+        576: 'dis_splits_buf = split_recv_buf[split_buf_st:split_buf_st + split_buf_size]',
+        578: 'dis_tokens_buf = recv_buf[data_buf_st:data_buf_st + data_buf_size, :]',
+        582: 'combine_offset = dis_splits_buf[torch.arange(1, WORLD_SIZE + 1) * (EXPERTS_PER_RANK + 1) - 1]',
+        584: 'combine_send_splits = dis_splits_buf.reshape(WORLD_SIZE, -1)[:, :EXPERTS_PER_RANK].flatten()',
+        586: 'num_tokens_from_each_rank = combine_send_splits.reshape(WORLD_SIZE, -1).sum(dim=1).tolist()',
+        588: 'off, token_vec, scale_vec = 0, [], []',
+        596: 'token_vec.append(dis_tokens_buf[off:off + ntk])',
+        597: 'off += MAX_NUM_TOKENS',
+        598: 'dispatched_tokens, s = torch.concat(token_vec), torch.concat(scale_vec) if ONLINE_QUANT else None',
+        606: 'combine_splits_cumsum = splits_to_cumsum(combine_send_splits)',
+    }
+    for line, text in expected.items():
+        actual = statements.get(line)
+        if actual is None or ast.dump(actual) != ast.dump(ast.parse(text).body[0]):
+            raise ValueError(f'T04 host layout statement changed at {line}')
+    loop = statements[589]
+    if not (isinstance(loop, ast.For) and ast.unparse(loop.target) == 'ntk'
+            and ast.unparse(loop.iter) == 'num_tokens_from_each_rank'
+            and len(loop.body) == 2 and loop.body[1] is statements[597]
+            and isinstance(loop.body[0], ast.If) and ast.unparse(loop.body[0].test) == 'ONLINE_QUANT'
+            and loop.body[0].orelse == [statements[596]]):
+        raise ValueError('BF16 slot slice or sender advancement changed branches')
+
+
 def check_diagnostics(fixture):
     probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=fixture, text=True,
                            capture_output=True, cwd=ROOT, check=False)
@@ -196,6 +229,11 @@ def main():
     kernels = (HERE / 'Kernels.lean').read_text()
     check_bodies(original, module, fixture, kernels)
     check_launches(module)
+    check_host_layout(module)
+    rejects('compact stride in padded buffer', lambda: check_host_layout(
+        ast.parse(original.replace('off += MAX_NUM_TOKENS', 'off += ntk'))))
+    rejects('first expert mistaken for return offset', lambda: check_host_layout(
+        ast.parse(original.replace('(EXPERTS_PER_RANK + 1) - 1]', '(EXPERTS_PER_RANK + 1) - 2]'))))
     # Rejection controls: a changed operand, a dropped statement, a changed signal dtype, a dropped exit or
     # entry barrier and an exit barrier in the rejected source each fail.
     rejects('operand', lambda: check_bodies(original, module, fixture.replace(
@@ -219,7 +257,7 @@ def main():
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
     print('T04 passed: 4 complete body/ABI checks, the compiled K7, 2 folded K6 launches as rejected source '
-          'programs and their compiled repaired launches, K5, 5 host launches, 7 rejection controls and '
+          'programs and their compiled repaired launches, K5, 5 host launches, 9 rejection controls, the BF16 host-layout path and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 
