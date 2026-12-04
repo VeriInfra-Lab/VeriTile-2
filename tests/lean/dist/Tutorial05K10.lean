@@ -451,7 +451,9 @@ theorem k10_implements {n rows cols : Nat} (x : RankTensor n (Fin (n*rows) × Fi
     (w : CellWrites) (s : DistState) (placed : Placed x s) :
     ImplementsAll (k10Launch n rows cols w) s (fun f => Output x f.mem) := by
   refine ⟨⟨k10_sound _ _ _ _,k10_drf _ _ _ _ _,?_⟩,?_⟩
-  · rintro sched f run ⟨a,cur,pc,stuck,_⟩
+  · rintro sched f run (⟨a,cur,pc,stuck,_⟩ | bad)
+    swap
+    · exact Run.no_inaccessible_pending (fun a pc s h t k e => by simp [k10Launch] at e) run bad
     have S := allShape run (shape_initial _ _ _ _ _)
     obtain ⟨u,rfl,rfl⟩ := S.pc _ _ pc
     have V := allValues x (shape_initial _ _ _ _ _) (values_initial x s w placed) run

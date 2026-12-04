@@ -17,7 +17,9 @@ The initial contract here permits stale scatter, as `Whole.TwoRank128.initially_
 demonstrates. `Whole.acquire_matters` witnesses the race on the same inputs.
 
 The rank-local current-stream correspondence is registered as
-`t05_current_stream_order`; it contributes no cross-rank edge. Physical BF16
+`t05_current_stream_order`; it contributes no cross-rank edge. The host scatter
+loop's representation as one copy segment per sender is registered as A15
+`t05_host_scatter_copy`. Physical BF16
 arithmetic is a separate unproved obligation of #157/#158. -/
 
 namespace VeriTile.Tests.T05Pilot
@@ -49,12 +51,13 @@ theorem model_t05 {x : RankTensor n (Fin (n*rows) × Fin cols)} (initial : Initi
     exact classifyValueStep (reachableShape prev) st (copyBeforeTile initial fits prev)
 
 /-- Source interpretation of the ordinary pinned invocation: spin loops become
-blocking waits, peer native CAS is supported, and the rank-local stream orders
-its copy, K11 and K10. The constructor selects the hand-transcribed launch.
+blocking waits, peer native CAS is supported, the rank-local stream orders
+its copy, K11 and K10, and each sender's host scatter loop acts as its copy
+segment. The constructor selects the hand-transcribed launch.
 The front-end correspondence and physical BF16 agreement belong to #157/#158. -/
 inductive OrdinaryInvocation (n lanes rows cols : Nat) (w : CellWrites) : Launch Nat → Prop where
   | pinned (spin : Assumption.spin_wait_one_blocking_event) (peer : Assumption.p2p_native_atomic_supported)
-      (stream : Assumption.t05_current_stream_order) :
+      (stream : Assumption.t05_current_stream_order) (copy : Assumption.t05_host_scatter_copy) :
       OrdinaryInvocation n lanes rows cols w (launch true n lanes rows cols w)
 
 /-- The source-facing judgment for every ordinary T05 invocation admitted by
@@ -71,6 +74,7 @@ info: Trust assumptions used by t05:
   p2p_native_atomic_supported (semantic source)
   spin_wait_one_blocking_event (semantic source)
   t05_current_stream_order (semantic source)
+  t05_host_scatter_copy (semantic source)
 -/
 #guard_msgs in
 #print_trust_assumptions t05
