@@ -269,6 +269,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.Tutorial06Handoff"
              "lake build bench.dist.tutorials.T06.Contract bench.dist.tutorials.T06.Proofs.WorldRun bench.dist.tutorials.T06.Proofs.BarrierSweep bench.dist.tutorials.T06.Proofs.CompletedEvents bench.dist.tutorials.T06.Proofs.PhysicalValues bench.dist.tutorials.T06.Proofs.RaceFree bench.dist.tutorials.T06.Proofs.PhaseSafety bench.dist.tutorials.T06.Proofs.Fallback bench.dist.tutorials.T06.Proofs.FinalOutput bench.dist.tutorials.T06.Correct tests.lean.dist.Tutorial06Correct"
              "lake build bench.dist.tutorials.T06.Proofs.BarrierOrder tests.lean.dist.Tutorial06BarrierOrder"
+             "lake build bench.dist.tutorials.T06.Proofs.Placement tests.lean.dist.Tutorial06Placement"
              "python3 bench/dist/tutorials/T06/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
