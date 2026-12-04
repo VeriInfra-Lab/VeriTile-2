@@ -59,14 +59,11 @@ private def idle (a : Agent) : Segment := ⟨a,some,fun _ => ∅,fun _ => ∅⟩
 private def put : Emission := ⟨writer,.initiate packet,.noValue⟩
 private def completion : Emission := ⟨reader,.wait (.delivered writer) .ge 1 (.shmem .acquire),.noValue⟩
 
-/-- The single tested covered transfer, with an explicit observation of its
-completion. This residual model distinguishes a destination-side dependency
-from the separate problem of deriving it at the real four-PE world barrier. -/
-noncomputable def launch (covered : Bool) (w : CellWrites) : Launch Bool where
+private noncomputable abbrev launchWith (covered : Bool) (w : CellWrites) (readerEvent : Emission) : Launch Bool where
   program a := ⟨fun phase => if a = reader ∧ phase = Bool.true then tile w else idle a,
     fun phase _ => if phase then .finish
       else if a = writer then .emitGroup put [] (fun _ => Bool.true)
-      else if a = reader then .emitGroup completion [] (fun _ => Bool.true) else .finish⟩
+      else if a = reader then .emitGroup readerEvent [] (fun _ => Bool.true) else .finish⟩
   start a := if a = writer then some Bool.false else if a = reader then some (!covered) else none
   symm _ := True
   reach := .ownRank
@@ -74,6 +71,12 @@ noncomputable def launch (covered : Bool) (w : CellWrites) : Launch Bool where
   abstractInitial _ := 0
   roster _ := none
   cells := w
+
+/-- The single tested covered transfer, with an explicit observation of its
+completion. This residual model distinguishes a destination-side dependency
+from the separate problem of deriving it at the real four-PE world barrier. -/
+noncomputable def launch (covered : Bool) (w : CellWrites) : Launch Bool :=
+  launchWith covered w completion
 
 private noncomputable def opening (b : Bool) (w : CellWrites) (s : DistState) : Config Bool :=
   { (launch b w).initial s with
@@ -85,10 +88,10 @@ private noncomputable def issued (b : Bool) (w : CellWrites) (s : DistState) : C
     pending := [⟨writer,packet,1,some [s.cell src]⟩]
     pc := Function.update (opening b w s).pc writer (some (.ready Bool.true)) }
 
-private theorem issue (b : Bool) (w : CellWrites) (s : DistState) :
-    Run (launch b w) ((launch b w).initial s) [.agent writer,.agent writer] (issued b w s) := by
+private theorem issue (b : Bool) (w : CellWrites) (s : DistState) (readerEvent : Emission := completion) :
+    Run (launchWith b w readerEvent) ((launchWith b w readerEvent).initial s) [.agent writer,.agent writer] (issued b w s) := by
   apply Run.cons (t := opening b w s)
-  · exact .segment (pc := Bool.false) (by simp [Launch.initial,launch]) rfl rfl (by simp [launch,idle]) rfl
+  · exact .segment (pc := Bool.false) (by simp [Launch.initial,launchWith]) rfl rfl (by simp [launchWith,idle]) rfl
   apply Run.cons (t := issued b w s) _ (.nil _)
   apply step.fire (a := writer) (h := put) (t := []) (k := fun _ => Bool.true)
     (final := (issued b w s).toMachine) (values := [none]) (by simp [opening])
@@ -115,11 +118,11 @@ theorem pending_reader (w : CellWrites) (s : DistState) :
 private def deliveredHistory : History :=
   [.segment writer ∅ ∅,.issued writer put,.delivered writer packet 1]
 
-private theorem deliver (b : Bool) (w : CellWrites) (s : DistState) :
-    ∃ f, step (launch b w) (issued b w s) (.delivery 1) f ∧
+private theorem deliver (b : Bool) (w : CellWrites) (s : DistState) (readerEvent : Emission := completion) :
+    ∃ f, step (launchWith b w readerEvent) (issued b w s) (.delivery 1) f ∧
       f.mem.cell remote = s.cell src ∧ (∀ p, p ≠ remote → f.mem.cell p = s.cell p) ∧
       f.history = deliveredHistory ∧ f.pending = [] ∧ f.pc = (issued b w s).pc := by
-  refine ⟨_, step.deliver (l := launch b w) (s := issued b w s)
+  refine ⟨_, step.deliver (l := launchWith b w readerEvent) (s := issued b w s)
     (pre := []) (post := []) (o := ⟨writer,packet,1,some [s.cell src]⟩)
     (b := ⟨.delivered writer,.add,1,.shmem .release⟩) (old := 0) rfl rfl ?_ ?_ ?_ ?_ ?_,
     w.read_same _ _ _, fun p apart => w.read_other _ _ _ _ apart, rfl, rfl, rfl⟩
@@ -143,12 +146,12 @@ private theorem freeAfter (s : Config Bool) (hist : s.history = deliveredHistory
 private theorem reduceStep (b : Bool) (w : CellWrites) (f : Config Bool)
     (atPC : f.pc reader = some (.ready Bool.true)) (free : ∀ p, ¬ InFlight f.trace p)
     (a b' : ℝ) (remoteValue : f.mem.cell remote = .of .real a)
-    (ownValue : f.mem.cell own = .of .real b') :
-    ∃ final, step (launch b w) f (.agent reader) final ∧ final.mem = w.put f.mem out (.of .real (a+b')) ∧
+    (ownValue : f.mem.cell own = .of .real b') (readerEvent : Emission := completion) :
+    ∃ final, step (launchWith b w readerEvent) f (.agent reader) final ∧ final.mem = w.put f.mem out (.of .real (a+b')) ∧
       final.history = f.history ++ [.segment reader {remote,own} {out}] ∧
       final.pc = Function.update f.pc reader none ∧ final.pending = f.pending := by
-  refine ⟨_, step.segment (l := launch b w) (s := f) (a := reader)
-    (pc := Bool.true) (seg := tile w) (mem := w.put f.mem out (.of .real (a+b'))) atPC (by simp [launch]) rfl ?_
+  refine ⟨_, step.segment (l := launchWith b w readerEvent) (s := f) (a := reader)
+    (pc := Bool.true) (seg := tile w) (mem := w.put f.mem out (.of .real (a+b'))) atPC (by simp [launchWith]) rfl ?_
       (by simp [tile,remoteValue,ownValue,MemCell.readAs_of_same]),rfl,rfl,rfl,rfl⟩
   intro a mem; refine ⟨?_,free a⟩
   change a ∈ ({remote,own} : Set Addr) ∪ {out} at mem
