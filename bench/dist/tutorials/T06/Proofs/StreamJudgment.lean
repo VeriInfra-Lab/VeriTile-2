@@ -1,4 +1,5 @@
 import bench.dist.tutorials.T06.Proofs.StreamSafety
+import bench.dist.tutorials.T06.Proofs.SignedStream
 
 namespace VeriTile.Bench.T06.ReturnToReader
 open VeriTile.Dist VeriTile.Triton VeriTile.Bench.T05.BF16
@@ -261,3 +262,27 @@ theorem stream_implements {tma : Bool} {w : CellWrites} {init : DistState} {v : 
 #axiomsClean stream_drf
 #print_trust_assumptions stream_drf
 end VeriTile.Bench.T06.ReturnToReader
+
+namespace VeriTile.Bench.T06.SignedOutputs
+open VeriTile.Triton VeriTile.Dist VeriTile.Bench.T05.BF16 ReturnToReader
+
+/-- Both transcribed local reductions compute the modeled handoff from
+the input tensor. Starting at that handoff, the signed S4 judgment
+proves PE3's S7 coordinate and a race-free completion of the extended
+K12 launch. The exactness conditions are those of the S7 projection. -/
+theorem stream_s7_implements (tma : Bool) (x : LocalReduction.Inputs) (value : Fin 4 → Fin 4 → Rat)
+    (finite : ∀ s d, (x s d).toRat? = some (value s d)) (inner : LocalExact value)
+    (outer : NodeExact value) (init : DistState) (w : CellWrites)
+    (fresh : (init.cell marker).readAs .nat = some 0) :
+    LocalReduction.runLocal tma x init = some (localTable x) ∧
+      let l := launch tma w
+      let placed := LocalReduction.handoff init (localTable x)
+      ImplementsAll l placed (fun f => observation f 3 = some (reference value 3)) ∧ Completes l placed := by
+  have fresh' := (congrArg (fun c => c.readAs .nat) (handoff_marker x init)).trans fresh
+  obtain ⟨safe,completion⟩ := stream_implements (w := w) fresh' (source_word tma x init)
+  obtain ⟨localResult,_,outs⟩ := stream_signed tma x value finite inner outer init w fresh
+  exact ⟨localResult,⟨safe.1,fun cs f run done_ => (outs cs f run done_).1⟩,completion⟩
+
+#axiomsClean stream_s7_implements
+#print_trust_assumptions stream_s7_implements
+end VeriTile.Bench.T06.SignedOutputs
