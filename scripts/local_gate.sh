@@ -148,6 +148,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerHandoff"
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerOutput"
              "lake build bench.dist.tutorials.T01.Proofs.HostSignals"
+             "lake build bench.dist.tutorials.T01.Proofs.SourceProgress tests.lean.dist.Tutorial01SourceProgress"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"

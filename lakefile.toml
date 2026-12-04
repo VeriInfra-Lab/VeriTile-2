@@ -645,6 +645,7 @@ globs = [
   "tests.lean.dist.T01PayloadInterleaving",
   "tests.lean.dist.T01SignalPayload",
   "tests.lean.dist.Tutorial01AppendixRounds",
+  "tests.lean.dist.Tutorial01SourceProgress",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
