@@ -43,6 +43,9 @@ private structure Facts where
   loopWritten : List Name := []
   /-- `(x, c)` records that `x ≥ c` held at an enclosing `if x < c` guard while `c` is unchanged and `x` is not rebound (`x += k` keeps `x` signed int32). -/
   atLeast : List (Name × Name) := []
+  /-- Pointer parameters of the call signature and names bound to pointer arithmetic on them.
+  Their offsets are address arithmetic, not program-index values (#993). -/
+  pointers : List Name := []
   deriving Inhabited
 
 /-- Only a representable integer scalar is implicitly converted to the dtype
@@ -103,6 +106,14 @@ private partial def hasIndexOperand (facts : Facts) (e : Operand) : Bool :=
   | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) =>
     hasIndexOperand facts a || hasIndexOperand facts b
   | _ => knownIndex facts e || (nameOf? e).any facts.uncertain.contains
+
+/-- A pointer, or a sum or difference whose pointer operand is one (Triton's `addptr`). -/
+private partial def pointerRooted (facts : Facts) (e : Operand) : Bool :=
+  match e with
+  | `(tritonExpr| ($x:tritonExpr)) => pointerRooted facts x
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) => pointerRooted facts a || pointerRooted facts b
+  | `(tritonExpr| $a:tritonExpr - $_:tritonExpr) => pointerRooted facts a
+  | _ => (nameOf? e).any facts.pointers.contains
 
 private def weakOffset (rhs : Operand) : Bool :=
   match rhs with
@@ -189,7 +200,8 @@ private def invalidate (facts : Facts) (names : List Name) : Facts :=
     uncertain := (facts.indices.filter names.contains) ++ facts.uncertain
     written := names ++ facts.written
     zero := facts.zero.filter (!names.contains ·)
-    atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c }
+    atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c
+    pointers := facts.pointers.filter (!names.contains ·) }
 
 /-- A checked += keeps the register signed in every iteration. Other writes,
 including loop induction variables and tuple destinations, require a fresh type. -/
@@ -205,16 +217,20 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
   if s.getKind == choiceKind then
     let alts ← s.getArgs.mapM (lower facts)
     return (s.setArgs (alts.map Prod.fst), alts[0]!.2)
+  if let `(tritonStmt| tl.region $i:ident = $_:tritonDType $[, $is:ident = $_:tritonDType]*) := s then
+    return (s, { facts with pointers := ((#[i] ++ is).toList.map (·.getId.eraseMacroScopes) ++ facts.pointers).eraseDups })
   if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
     let name := dst.getId.eraseMacroScopes
+    let pointer := pointerRooted facts rhs
     let index := knownIndex facts rhs || (match rhs with
       | `(tritonExpr| $lhs:tritonExpr - $offset:tritonExpr) => knownIndex facts lhs && weakOffset offset
       | _ => Bool.false)
-    let uncertain := !index && hasIndexOperand facts rhs
+    let uncertain := !index && !pointer && hasIndexOperand facts rhs
     let isZero := match rhs with
       | `(tritonExpr| $n:num) => n.getNat == 0
       | _ => Bool.false
     let next : Facts := { facts with
+      pointers := (if pointer then [name] else []) ++ facts.pointers.filter (· != name)
       indices := (if index then [name] else []) ++ facts.indices.erase name
       uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
       written := name :: facts.written
