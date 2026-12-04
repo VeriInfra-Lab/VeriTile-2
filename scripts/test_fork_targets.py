@@ -110,6 +110,8 @@ class ForkTargetGates(unittest.TestCase):
     def test_sorry_in_a_test_file_fails(self):
         relative = 'tests/lean/GateSorryProbe.lean'
         self.probe(relative, 'theorem veritileTestSorryProbe : True := sorry\nexample : True := sorry\n')
+        # An allowlisted staging file must exist in the checkout (#1020).
+        self.probe('VeriTile/Staging/Probe.lean', 'example : True := trivial\n')
         # The gate runs `lake env lean tests/lean/...` and scans its output; Lake's replayed form must match too.
         ran = subprocess.run(['lake', 'env', 'lean', relative], cwd=ROOT, text=True, capture_output=True)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
@@ -155,12 +157,19 @@ class ForkTargetGates(unittest.TestCase):
             log.write_text('warning: bench/examples/Probe.lean:2:3: declaration uses `sorry`\n')
             rejected = run('check_test_sorry.py', str(log), *listed)
             self.assertIn('SORRY\tbench/examples/Probe.lean\t', rejected.stderr)
-            for entry in ['bench/examples/Probe.lean\tnot staging\n', 'VeriTile/Staging/Probe.lean\n']:
+            # Each entry but the missing one names an existing file, so only its own check can reject it (#1020).
+            for entry, message in [('bench/examples/Probe.lean\tnot staging\n', 'is not under VeriTile/Staging/'),
+                                   ('VeriTile/Staging/Probe.lean\n', 'expected file<TAB>reason'),
+                                   ('VeriTile/Staging/../Staging/Probe.lean\tparent\n', 'is not a normalised path'),
+                                   ('VeriTile/Staging/./Probe.lean\tcurrent\n', 'is not a normalised path'),
+                                   ('VeriTile/Staging/README.md\tnot Lean\n', 'is not a .lean file'),
+                                   ('VeriTile/Staging/GateMissing.lean\tproved\n', 'does not exist in this checkout')]:
                 with self.subTest(entry=entry):
                     staging.write_text(entry)
                     rejected = run('check_test_sorry.py', str(log), *listed)
                     self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
-                    self.assertIn('modules.txt:1:', rejected.stderr)
+                    self.assertIn('modules.txt:1: ', rejected.stderr)
+                    self.assertIn(message, rejected.stderr)
 
     def test_test_axiom_sources(self):
         relative = 'tests/lean/AxiomProbe.lean'
@@ -411,8 +420,10 @@ class ForkTargetGates(unittest.TestCase):
         scripts = project / 'scripts'
         scripts.mkdir(parents=True)
         for name in ('local_gate.sh', 'registered_lean_modules.py', 'check_test_sorry.py', 'test-sorry-allowlist.txt',
-                     'test-axiom-allowlist.txt', 'test-metaprogram-allowlist.txt', 'sorry-module-allowlist.txt'):
+                     'test-axiom-allowlist.txt', 'test-metaprogram-allowlist.txt'):
             shutil.copy(ROOT / 'scripts' / name, scripts / name)
+        # The real entries name staging files the fixture lacks, which check_test_sorry.py rejects (#1020).
+        (scripts / 'sorry-module-allowlist.txt').write_text('')
         (project / 'lean-toolchain').write_text((ROOT / 'lean-toolchain').read_text())
         modules = ['bench.examples.Registration.Witness', 'tests.lean.Registration.Witness']
         lakefile = ('name = "Fixture"\n[[lean_lib]]\nname = "Checks"\nglobs = ["tests.lean.Registration.+"]\n'
@@ -457,20 +468,28 @@ class ForkTargetGates(unittest.TestCase):
         # An empty or short module list, and a glob over a missing directory, fail before any command runs.
         helper = scripts / 'registered_lean_modules.py'
         original = helper.read_text()
-        for case, helper_text, extra, message in [
-                ('empty list', '', '', 'registered_lean_modules.py listed no module'),
-                ('short list', original.replace("rglob('*.lean')", "rglob('*.missing')"), '',
+        lake = trace.parent / 'bin' / 'lake'
+        lake_text = lake.read_text()
+        # Lake answers for the first library only; without the count, zip would skip the second (#1020).
+        short_lake = lake_text.replace('#!/bin/sh\n', '#!/bin/sh\ncase "$*" in query\\ *) out=$("' + shutil.which('lake')
+                                       + '" "$@") || exit; printf \'%s\\n\' "$out" | head -n 1; exit 0 ;; esac\n', 1)
+        for case, helper_text, extra, lake_stub, message in [
+                ('empty list', '', '', lake_text, 'registered_lean_modules.py listed no module'),
+                ('short list', original.replace("rglob('*.lean')", "rglob('*.missing')"), '', lake_text,
                  'Checks: 1 module(s) that Lake registers are missing here: tests.lean.Registration.Witness'),
-                ('dead glob', original, '[[lean_lib]]\nname = "Ghost"\nglobs = ["bench.ghost.+"]\n',
-                 'lake query failed')]:
+                ('dead glob', original, '[[lean_lib]]\nname = "Ghost"\nglobs = ["bench.ghost.+"]\n', lake_text,
+                 'lake query failed'),
+                ('short Lake result', original, '', short_lake, 'lake query printed 1 result(s) for 2 libraries')]:
             with self.subTest(case=case):
                 helper.write_text(helper_text)
+                lake.write_text(lake_stub)
                 (project / 'lakefile.toml').write_text(lakefile + extra)
                 result = gate_run()
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(result.stdout, '')
                 self.assertIn(message, result.stderr)
         helper.write_text(original)
+        lake.write_text(lake_text)
         (project / 'lakefile.toml').write_text(lakefile)
         self.assertEqual(gate_run().returncode, 0)
 
