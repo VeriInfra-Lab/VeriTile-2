@@ -4,6 +4,7 @@ import ast
 from hashlib import sha256
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -125,14 +126,27 @@ def check_launch(source, lean):
         raise ValueError("host grid, copy-block size or stage setup changed")
 
 
+def check_diagnostics(fixture):
+    probe = subprocess.run(
+        ["lake", "env", "lean", "--stdin"], input=fixture, text=True,
+        capture_output=True, cwd=ROOT, check=False,
+    )
+    errors = [line.split("error: ", 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
+              if "error: " in line]
+    if probe.returncode != 1 or errors != ["unsupported compound statement in Triton body"]:
+        raise ValueError(f"unexpected full-source results: {probe.returncode}, {errors}")
+
+
 def main():
     vendored = (HERE / f"{HERE.name}.py").read_bytes().split(b"\n", 3)[3]
     if sha256(vendored).hexdigest() != SOURCE_SHA256:
         raise ValueError("vendored source differs from the pinned Python file")
     source = vendored.decode()
     lean = (HERE / "Kernels.lean").read_text()
-    check_launch(source, lean)
-    result = check(source, lean, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
+    fixture = (HERE / "SourceCases.lean.in").read_text()
+    check_launch(source, fixture)
+    result = check(source, lean + "\n" + fixture, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
+    check_diagnostics(fixture)
 
     helpers = ROOT / "VeriTile/Dist/Frontend/TritonExt/ProcedureHelpers.lean"
     transpose = check_source_procedure(source, helpers.read_text(), "transpose_kernel", "transpose", [])
@@ -141,6 +155,7 @@ def main():
     print(f"Inter-node MoE: {result['statements']} top-level kernel statements match the pin.")
     print(f"Transpose: {transpose['statements']} top-level statements match the shared source procedure.")
     print(f"Launch: {len(LAUNCH_BINDINGS)} bindings, parameter order, defaults and grid setup match.")
+    print("Isolated Lean source probe: expected SIMT-suite diagnostic.")
 
 
 if __name__ == "__main__":

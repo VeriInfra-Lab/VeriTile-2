@@ -4,11 +4,11 @@ The original entry exchanges split counts and per-node offsets, pushes token dat
 
 ## Source and launch
 
-The [source gate](check_sources.py) checks the vendored file digest, compares the complete original device body against the live [Lean quotation](Kernels.lean), and checks the shared transpose against its original body. It checks all 28 parameters and launch bindings, including parameter order, the six defaults, the non-specialized runtime stage, and the grid and copy-block expressions.
+The [source gate](check_sources.py) checks the vendored file digest, compares the complete original device body against the live [Lean quotation](SourceCases.lean.in), and checks the shared transpose against its original body. It checks all 28 parameters and launch bindings, including parameter order, the six defaults, the non-specialized runtime stage, and the grid and copy-block expressions.
 
 The host allocates i32 split/offset storage, i64 signals, and a u64 profiler buffer. The input, output and transfer pointers use the caller-selected token dtype. The runtime stage is the context ring index. The first public wrapper selects rank-major splits and in-kernel offsets at L579–592. The second selects expert-major splits and explicit offsets at L598–611. The pinned utility supplies the cooperative keyword when supported, with the kernel's false default otherwise. **Inference:** the proof needs valid offsets, enough relay and destination storage, initialized symmetric allocations, and data-push CTAs when there is input to send. The default grid formula alone gives no such guarantee. [Context and launch][d3-host] · [Profiler allocation][profiler] · [Launch options][launch-options]
 
-The complete Lean quote is a guarded source probe. Lean reports “unsupported compound statement in Triton body” for the pasted L248 SIMT suite. The brace-syntax SIMT frontend covers smaller clients. Non-cooperative grid execution has its own W4 obligation in #800. The signed M7 shuffle values remain unspecified. The shared transpose declaration is available as a source procedure. [Signed mapping][mapping] · [#800][w4]
+The complete Lean quote lives in the [isolated source fixture](SourceCases.lean.in). The source gate runs it through Lean on stdin and requires exactly the “unsupported compound statement in Triton body” error for the pasted L248 SIMT suite. The [built module](Kernels.lean) provides the launch signature and shared transpose reference. The brace-syntax SIMT frontend covers smaller clients. Non-cooperative grid execution has its own W4 obligation in #800. The signed M7 shuffle values remain unspecified. The shared transpose declaration is available as a source procedure. [Signed mapping][mapping] · [#800][w4]
 
 ## Synchronization inventory
 
@@ -26,7 +26,7 @@ D3 denotes the inter-node file, CO the imported common operations and D2 the pre
 | [D3 L203–231][d3-send] | Nonzero CTAs issue unsignalled NBI puts at L215 to the destination node's same-local-rank relay. L222 is a global membar, L223 a CTA barrier and L224 an NVSHMEM fence. The leader at L226 increments the relay's counter for this source node. **Inference:** each addition is intended to announce the issuing CTA's payloads. | **Missing completion edge.** W2/D8 supplies no delivery and D1 excludes NBI put completion from the fence. The signal can arrive first. |
 | [D3 L234–252][d3-wait] | CTA 0 polls at L236 for metadata count equal to twice the world size. It transposes or copies the received splits. The SIMT region at L248 binds lanes for the copy and L252 joins them. | **SHMEM/plain-wait conflict.** A3/W1 classifies the system-scope ld_acquire polling as a plain wait. It cannot synchronize with the signalling-put completions. L252 only orders the CTA. |
 | [D3 L253–272][d3-counters] | L262 joins the offset scan. Lane 0 reads the tail offsets and counts with GPU-scope acquire loads at L264–268, then GPU-scope release-stores two values into the pinned host words at L270–271. L272 enters the intra-node CAS barrier. | L262 orders lanes under D8. Host observation and reuse of counters need a separate argument. |
-| [CO L154–168][co-cas] | The intra-node helper uses a system-scope release CAS on remote flags at L161, a system-scope acquire CAS on local flags at L165, and a CTA phase at L167. | A3/A8/D8 order peer flags with native peer atomics. The D3 flag allocation is i64. Existing i32 tutorial coverage supplies no result for this invocation. |
+| [CO L154–168][co-cas] | The intra-node helper uses a system-scope release CAS on remote flags at L162, a system-scope acquire CAS on local flags at L166, and a CTA phase at L168. | A3/A8/D8 order peer flags with native peer atomics. The D3 flag allocation is i64. The K11 ledger scope covers one round from zeroed flags. D3 calls the helper once per launch; flag reuse across launches would require its own argument. |
 | [D3 L272–275][d3-counters] | After CTA 0's intra-node helper, all CTAs enter the second grid phase before pulling. A system-scope membar follows. | Cooperative participation is ordered under A9. W4 applies otherwise. W2/M6 gives no other-issuer completion from the membar. |
 | [D3 L278–304][d3-pull] | For other source nodes, lane 0 polls the selected local relay signal at L291 until it reaches the number of push CTAs. L293 joins the CTA. The same-node path skips the poll. L299 performs the blocking get into local output. | **SHMEM/plain-wait conflict** on the remote-source path under A3/W1. The CTA phase cannot repair it. M1 delivers the blocking get's own selected bytes before return. Those bytes still need the original producer's completion to be fresh. |
 | [D3 L307–311][d3-end] | All CTAs enter the third grid phase. Only CTA 0 enters the closing all-PE barrier. | **Missing other-issuer completion.** A9 orders CTA participation. M6/D7 gives the closing barrier completion coverage for the caller's own transfers. |
@@ -40,8 +40,8 @@ The signed mapping already records the two conflicting waits, the intervening fe
 
 ## Reproduction
 
-    python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py
     lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
+    python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py
     python3 scripts/check_docs.py
 
 [d3]: https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py
