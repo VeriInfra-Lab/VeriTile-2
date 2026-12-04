@@ -210,7 +210,7 @@ private theorem still_free {h : History} {a : Agent} {x : Emission}
 
 /-- Submit, fire and execute the final reader in the very same signed
 launch and history. Other proxies and CTAs keep their current PCs. -/
-theorem continue_on_return {w : CellWrites} {init : DistState} {cs s} {i : Nat} {v : Word} (tma : Bool)
+theorem continue_cursors {w : CellWrites} {init : DistState} {cs s} {i : Nat} {v : Word} (tma : Bool)
     (phase : Run (WorldBarrier.launch Bool.true w) ((WorldBarrier.launch Bool.true w).initial init) cs s)
     (returned : s.history[i]? = some (Occurrence.issued barrierProxy ⟨barrierProxy,waitAll,.noValue⟩))
     (pdone : s.pc barrierProxy = none) (rdone : s.pc reader = none)
@@ -221,7 +221,8 @@ theorem continue_on_return {w : CellWrites} {init : DistState} {cs s} {i : Nat} 
       f.history = s.history ++ [.issued barrierProxy release,.issued reader acquire,
         .segment reader FinalSchedule.reads FinalSchedule.writes] ∧
       readBF16 (f.mem.cell FinalSchedule.output) = some v ∧
-      ∀ a, a ≠ barrierProxy → a ≠ reader → f.pc a = s.pc a := by
+      (∀ a, a ≠ barrierProxy → a ≠ reader → f.pc a = s.pc a) ∧
+      f.pc barrierProxy = some (.ready 7) ∧ f.pc reader = none ∧ f.pending = [] := by
   have noflight := (drained (r := 3) phase returned).2
   obtain ⟨frame,_,_⟩ := everyPayload phase
   have mark := frame marker (by intro r; fin_cases r <;> decide)
@@ -251,9 +252,30 @@ theorem continue_on_return {w : CellWrites} {init : DistState} {cs s} {i : Nat} 
   refine ⟨_,appendRun (phase_prefix tma phase) (.cons one (.cons two (.cons three (.nil _)))),?_,?_,?_⟩
   · simp [t,acquired,p,published,embed,List.append_assoc]
   · exact (congrArg readBF16 (DistState.cell_putCell ..)).trans (read_written_word _)
-  · intro a hp hr
-    simp [t,acquired,p,published,embed,mapped,Function.update_of_ne,hp,hr]
-    cases s.pc a <;> rfl
+  · refine ⟨?_,?_,?_,?_⟩
+    · intro a hp hr
+      simp [t,acquired,p,published,embed,mapped,Function.update_of_ne,hp,hr]
+      cases s.pc a <;> rfl
+    · simp [t,acquired,p,published,show barrierProxy ≠ reader by decide]
+    · simp
+    · exact (drained (r := 3) phase returned).1
+
+/-- Submit, fire and execute the final reader in the very same signed
+launch and history. Other proxies and CTAs keep their current PCs. -/
+theorem continue_on_return {w : CellWrites} {init : DistState} {cs s} {i : Nat} {v : Word} (tma : Bool)
+    (phase : Run (WorldBarrier.launch Bool.true w) ((WorldBarrier.launch Bool.true w).initial init) cs s)
+    (returned : s.history[i]? = some (Occurrence.issued barrierProxy ⟨barrierProxy,waitAll,.noValue⟩))
+    (pdone : s.pc barrierProxy = none) (rdone : s.pc reader = none)
+    (zero : (init.cell marker).readAs .nat = some 0)
+    (val : FinalSchedule.sourceAfterDelivery tma init = some v) :
+    ∃ f, Run (launch tma w) ((launch tma w).initial init)
+      (cs ++ [.agent barrierProxy,.agent reader,.agent reader]) f ∧
+      f.history = s.history ++ [.issued barrierProxy release,.issued reader acquire,
+        .segment reader FinalSchedule.reads FinalSchedule.writes] ∧
+      readBF16 (f.mem.cell FinalSchedule.output) = some v ∧
+      ∀ a, a ≠ barrierProxy → a ≠ reader → f.pc a = s.pc a := by
+  obtain ⟨f,run,hist,value,other,_⟩ := continue_cursors tma phase returned pdone rdone zero val
+  exact ⟨f,run,hist,value,other⟩
 
 #axiomsClean drained
 #axiomsClean continue_on_return
@@ -276,17 +298,14 @@ open private historyHere from bench.dist.tutorials.T06.Proofs.RaceFree
 open private additive_here from bench.dist.tutorials.T06.Proofs.BarrierOrder
 open private fields from bench.dist.tutorials.T06.Proofs.BarrierSweep
 
-/-- In the combined execution's actual history, the PE1 delivery is
-HB-before the PE3 reader segment, through the destination counting acquire
-and the two matching same-rank stream occurrences. -/
-theorem ordered_read {w : CellWrites} {init : DistState} {cs s} {i : Nat}
+/-- The original delivery orders the publication on its destination cell, even if the extended history contains more steps after the publication. -/
+theorem delivery_before_publication {w : CellWrites} {init : DistState} {cs s} {i : Nat}
     (phase : Run (WorldBarrier.launch Bool.true w) ((WorldBarrier.launch Bool.true w).initial init) cs s)
     (returned : s.history[i]? = some (Occurrence.issued barrierProxy ⟨barrierProxy,waitAll,.noValue⟩))
-    (tma : Bool) {f : Config Nat}
-    (history : f.history = s.history ++ [.issued barrierProxy release,.issued reader acquire,
-        .segment reader FinalSchedule.reads FinalSchedule.writes]) :
+    (tma : Bool) {f : Config Nat} {rest : History}
+    (history : f.history = s.history ++ .issued barrierProxy release :: rest) :
     ∃ j a n, f.history[j]? = some (.delivered a (transfer 1) n) ∧
-      HB (launch tma w) f.history pe3Remote j (s.history.length+2) := by
+      HB (launch tma w) f.history pe3Remote j s.history.length := by
   obtain ⟨j,a,n,t,lt,lt',oldPut,oldWait,_,_⟩ := ge4_deliveries phase 3 returned 1
   have ib := (List.getElem?_eq_some_iff.mp returned).1
   have atJ : f.history[j]? = some (.delivered a (transfer 1) n) := by
@@ -294,8 +313,6 @@ theorem ordered_read {w : CellWrites} {init : DistState} {cs s} {i : Nat}
   have atT : f.history[t]? = some (.issued barrierProxy ⟨barrierProxy,waitFor 1,.noValue⟩) := by
     rw [history,List.getElem?_append_left (lt'.trans ib)]; exact oldWait
   have rel : f.history[s.history.length]? = some (.issued barrierProxy release) := by simp [history]
-  have acq : f.history[s.history.length+1]? = some (.issued reader acquire) := by simp [history]
-  have tile : f.history[s.history.length+2]? = some (.segment reader FinalSchedule.reads FinalSchedule.writes) := by simp [history]
   refine ⟨j,a,n,atJ,?_⟩
   have delivery : HB (launch tma w) f.history pe3Remote j t := by
     apply CountingEdge.hb
@@ -308,6 +325,27 @@ theorem ordered_read {w : CellWrites} {init : DistState} {cs s} {i : Nat}
       exact additive_here (historyHere phase x (List.mem_of_getElem? seen)) 1
   have publish : DirectHB (launch tma w) f.history pe3Remote t s.history.length :=
     ⟨_,_,atT,rel,lt'.trans ib,Or.inl ⟨_,rfl,rfl⟩⟩
+  exact delivery.tail publish
+
+#axiomsClean delivery_before_publication
+
+/-- In the combined execution's actual history, the PE1 delivery is
+HB-before the PE3 reader segment, through the destination counting acquire
+and the two matching same-rank stream occurrences. -/
+theorem ordered_read {w : CellWrites} {init : DistState} {cs s} {i : Nat}
+    (phase : Run (WorldBarrier.launch Bool.true w) ((WorldBarrier.launch Bool.true w).initial init) cs s)
+    (returned : s.history[i]? = some (Occurrence.issued barrierProxy ⟨barrierProxy,waitAll,.noValue⟩))
+    (tma : Bool) {f : Config Nat}
+    (history : f.history = s.history ++ [.issued barrierProxy release,.issued reader acquire,
+        .segment reader FinalSchedule.reads FinalSchedule.writes]) :
+    ∃ j a n, f.history[j]? = some (.delivered a (transfer 1) n) ∧
+      HB (launch tma w) f.history pe3Remote j (s.history.length+2) := by
+  obtain ⟨j,a,n,atJ,throughPub⟩ := delivery_before_publication phase returned tma
+    (rest := [.issued reader acquire,.segment reader FinalSchedule.reads FinalSchedule.writes]) history
+  refine ⟨j,a,n,atJ,?_⟩
+  have rel : f.history[s.history.length]? = some (.issued barrierProxy release) := by simp [history]
+  have acq : f.history[s.history.length+1]? = some (.issued reader acquire) := by simp [history]
+  have tile : f.history[s.history.length+2]? = some (.segment reader FinalSchedule.reads FinalSchedule.writes) := by simp [history]
   have markerEdge : HB (launch tma w) f.history pe3Remote s.history.length (s.history.length+1) := by
     apply CountingEdge.hb
     refine ⟨barrierProxy,release.event,reader,.word marker,1,.atomic .gpu .release,.ge,1,.atomic .gpu .acquire,
@@ -318,7 +356,7 @@ theorem ordered_read {w : CellWrites} {init : DistState} {cs s} {i : Nat}
     · simp [Mode.Pairs,Scope.covers,MemOrder.releases,MemOrder.acquires]; rfl
   have read : DirectHB (launch tma w) f.history pe3Remote (s.history.length+1) (s.history.length+2) :=
     ⟨_,_,acq,tile,by omega,Or.inl ⟨_,rfl,rfl⟩⟩
-  exact ((delivery.tail publish).trans markerEdge).tail read
+  exact (throughPub.trans markerEdge).tail read
 
 #axiomsClean marker_plan
 #print_trust_assumptions marker_plan
