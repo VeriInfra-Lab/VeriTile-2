@@ -3,7 +3,7 @@ import bench.dist.tutorials.T06.Proofs.LocalReduction
 namespace VeriTile.Bench.T06.HostOrder
 open VeriTile.Triton VeriTile.Dist LocalReduction WorldBarrier
 open private everyPayload from bench.dist.tutorials.T06.Proofs.PhysicalValues
-open private fields from bench.dist.tutorials.T06.Proofs.BarrierSweep
+open private fields appendRun from bench.dist.tutorials.T06.Proofs.BarrierSweep
 open private deliverMemory bumpMem from VeriTile.Dist.Exec
 
 /-- The iteration-one host copy at T06:360 moves a cell from the local
@@ -47,6 +47,88 @@ theorem pending_copy_commutes {w : CellWrites} {init : DistState} {cs f}
   obtain ⟨q,tr,snap⟩ := captures o pending
   refine ⟨q,tr,by rw [source_preserved,snap],?_⟩
   simp [deliverMemory,bumpMem,snap,tr,(fields q).2.1,commute_copy]
+
+private theorem copied_fire {w : CellWrites} {s : Machine} {a e mem p v} (r : Fin 4)
+    (src : SourceEvent a e)
+    (fire : Fire (launch Bool.true w) s ⟨a,e,.noValue⟩ mem p v) :
+    Fire (launch Bool.true w) {s with mem := localCopy w r s.mem}
+      ⟨a,e,.noValue⟩ (localCopy w r mem) p v := by
+  cases src with
+  | initiate q _ =>
+    cases fire with
+    | initiate _ _ sizes =>
+      have same : (transfer q).src.map (localCopy w r s.mem).cell = (transfer q).src.map s.mem.cell := by
+        simp [(fields q).1,source_preserved]
+      simpa only [same] using
+        (Fire.initiate (l := launch Bool.true w) (s := {s with mem := localCopy w r s.mem}) a (transfer q) sizes)
+  | acquire q k _ =>
+    cases fire with
+    | wait _ _ _ _ _ n read enabled => exact .wait _ _ _ _ _ n read enabled
+  | leave q _ =>
+    cases fire with
+    | wait _ _ _ _ _ n read enabled => exact .wait _ _ _ _ _ n read enabled
+  | arrive q _ =>
+    cases fire with
+    | bump _ _ old read => exact .bump _ _ old read
+
+/-- Hoist the rank's T06:360 local copy across any scheduler step of a
+reachable, joined K12/barrier phase. It transforms the physical memory and
+preserves the issued events, transfer snapshots, program counters and choice. -/
+theorem localCopy_step {w : CellWrites} {init : DistState} {pre s t ch}
+    (reachable : Run (launch Bool.true w) ((launch Bool.true w).initial init) pre s)
+    (one : step (launch Bool.true w) s ch t) (r : Fin 4) :
+    step (launch Bool.true w) {s with mem := localCopy w r s.mem} ch {t with mem := localCopy w r t.mem} := by
+  cases one with
+  | @segment a pc seg mem atPC code own access success =>
+    subst seg
+    have equal : s.mem = mem := Option.some.inj success
+    subst mem
+    exact step.segment (s := {s with mem := localCopy w r s.mem}) atPC rfl own access rfl
+  | @fire a h xs k f vs atPC own grp =>
+    obtain ⟨e,src,rfl,rfl⟩ := waiting_own_event reachable atPC
+    cases grp with
+    | cons access free ordered fired rest =>
+      cases rest
+      exact .fire atPC own (.cons access free ordered (copied_fire r src fired) (.nil _))
+  | @deliver pre' post o b old pending bound count ordered disjoint access free =>
+    obtain ⟨q,tr,_,pair⟩ := pending_copy_commutes reachable (show o ∈ s.pending by simp [pending]) r old
+    obtain rfl : b = ⟨.delivered (issuer q),.add,1,.shmem .release⟩ :=
+      Option.some.inj (bound.symm.trans (tr ▸ (fields q).2.2.2))
+    change step _ _ _ { s with
+      mem := localCopy w r (deliverMemory w s.toMachine o ⟨.delivered (issuer q),.add,1,.shmem .release⟩ old)
+      pending := pre' ++ post
+      history := s.history ++ [.delivered o.owner o.transfer o.start] }
+    rw [pair]
+    exact step.deliver (s := {s with mem := localCopy w r s.mem}) pending bound count ordered disjoint access free
+
+/-- A host copy can move across an entire suffix from any reachable joined
+phase state, with the same schedule and the local copy applied to its exact
+final configuration. This includes unfinished runs with pending transfers. -/
+theorem localCopy_run {w : CellWrites} {init : DistState} {pre s t cs}
+    (reachable : Run (launch Bool.true w) ((launch Bool.true w).initial init) pre s)
+    (run : Run (launch Bool.true w) s cs t) (r : Fin 4) :
+    Run (launch Bool.true w) {s with mem := localCopy w r s.mem} cs {t with mem := localCopy w r t.mem} := by
+  induction run generalizing pre with
+  | nil => exact .nil _
+  | cons one _ ih =>
+    exact .cons (localCopy_step reachable one r) (ih (appendRun reachable (.cons one (.nil _))))
+
+/-- Apply the hoist to the complete four-rank phase, preserving the four
+physical destinations and all four GE4 returns on the same schedule. -/
+theorem localCopy_complete_world (w : CellWrites) (init : DistState) (r : Fin 4) :
+    ∃ cs f, Run (launch Bool.true w) ((launch Bool.true w).initial init) cs f ∧ Complete f ∧
+      Run (launch Bool.true w) ((launch Bool.true w).initial (localCopy w r init)) cs
+        {f with mem := localCopy w r f.mem} ∧
+      (∀ q : Fin 4, (localCopy w r f.mem).cell (dstOf q) = init.cell (srcOf q)) ∧
+      (∀ q : Fin 4, (f.history[53+2*q.val]? >>= Occurrence.event?) = some (proxy q,waitAll)) := by
+  obtain ⟨cs,f,run,done_,words,_,waits,_⟩ := complete_world w init
+  refine ⟨cs,f,run,done_,localCopy_run (.nil _) run r,fun q => ?_,waits⟩
+  exact (w.read_other _ _ _ _ (Ne.symm (own_ne_destination r q))).trans (words q)
+
+#axiomsClean localCopy_step
+#axiomsClean localCopy_run
+#axiomsClean localCopy_complete_world
+#print_trust_assumptions localCopy_run
 
 /-- An alias with the destination breaks the hoist. Two distinct values
 written at the same physical address are observable in the opposite orders. -/
