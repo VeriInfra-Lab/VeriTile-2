@@ -19,6 +19,9 @@ def partialWord (input : InputWords) (dst : Fin 4) (fromNode : Fin 2) : Word :=
 /-- The two physical postconditions supplied by the local reductions. The
 remote-directed slice of the sender's rs buffer belongs to its peer's output
 coordinate. The local copy retains the sender's own output coordinate.
+The pinned host issues this rank’s K12 at T06:366 before its local copy at
+T06:358–363 in the last iteration. Placing the copy first relies on disjoint
+footprints; the source-order commutation proof remains open under #160.
 Other memory and the initial remote slots are arbitrary. -/
 structure LocalReady (input : InputWords) (mem : DistState) : Prop where
   remote (src : Fin 4) :
