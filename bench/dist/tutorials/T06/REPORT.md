@@ -128,18 +128,26 @@ K12 token in the pending list blocks both a segment and an emitted load
 from reading any of its destination cells. This holds even after unrelated
 deliveries, intervening host barriers or earlier transfers with the same
 descriptor. In the four-PE witness the uncovered reader is ready, PE 1
-has actually issued K12, and PE 3's next step cannot run. The proposed
-order *issue → physical read → matching delivery* is excluded in this
-executor, with or without the world barrier.
+has actually issued K12, and PE 3's ready reader has no step. This is a reachable signed
+`Fault`, so `Safe` fails for that uncovered residual launch
+(`uncovered_fault`). If PE 3 runs first, before PE 1 issues, its physical
+read instead succeeds and the zero destination plus local seven produces
+seven (`read_before_issue`). A different fixture issues two K12 puts and
+delivers only the second. Its issuer-count GE1 can fire as a one-member
+group, while the same group extended by a PE3 load as its second member
+is refused atomically (`satisfied_prefix_then_pending_load`).
 
 Availability does not give a happens-before edge. If the actual delivery
 occurs before a conflicting physical read and the intervening history
 contains no event acquiring K12's issuer counter, `race_after_unobserved_delivery`
 proves a data race. The public client instantiates this condition on the
-four-step residual execution. Ordinary team rendezvous and private stream
-milestones use other counters. The full-launch history, its physical reader
-footprint and the interpretation of the host barrier remain separate
-obligations. This result supplies no new line-398 premise. [Counter-runs](CounterRuns.lean) · [Client](../../../../tests/lean/dist/Tutorial06Handoff.lean)
+four-step residual execution. In the six-choice control
+`rendezvous_without_coverage`, PE 1 delivers at history index 2, PE 3
+raises the rendezvous counter to one at 4, then reads at 5 and writes ten.
+This rendezvous uses a different counter, so the data race remains.
+With an acquire of the issuer's delivered counter at 4 instead,
+`coveredReduction` proves HB from 2 to 5. The repaired launch and its
+four covered readers are proved separately in [FourJudgment](Proofs/FourJudgment.lean). [Counter-runs](CounterRuns.lean) · [Client](../../../../tests/lean/dist/Tutorial06Handoff.lean)
 
 **Final read on both source branches.** The pinned host passes its P2P
 result, node ID and node count to the final ring reduction. The complete
@@ -154,10 +162,12 @@ With two nodes and three elements per chunk, both readers produce
 changes the whole result to `[19,21,23]` or `[29,31,33]`; the next output
 cell stays 19. These are exact-value binary64 checks of the programs'
 addresses, control and output. The checked BF16 carrier declines both.
-For both branches, `final_cursor` proves that the public distributed agent
-executes the lowered algorithm on PE 3 and finishes. These executions do
-not yet instantiate the distributed
-physical-footprint premise in a composed `Launch`. [Public kernels and controls](FinalRead.lean) · [Pinned RS excerpt](reduce_scatter_final.py)
+For both branches, `final_cursor` is conditional. With PE3 CTA0 and the
+four-rank state, a successful interpreter execution of the lowered algorithm
+is equivalent to a distributed step returning that memory and finishing.
+The caller supplies the scalar bindings and success of `exec`. The separate
+[composed launch](Proofs/FourJudgment.lean) covers the physical reads for the
+accepted repaired one-word geometry. [Public kernels and controls](FinalRead.lean) · [Pinned RS excerpt](reduce_scatter_final.py)
 
 ## Scheduling the final PE3 CTA
 
