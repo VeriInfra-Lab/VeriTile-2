@@ -227,6 +227,17 @@ Neither function decides admission.
 
 T7 assigns #89 only global-to-shared `T.tma_copy` completed by an mbarrier. The pinned warp-specialized GEMM names the barrier on both copies, arrives on that barrier, and waits on its indexed phase in the consumer role. The source admission check requires a declared global tensor, a previously allocated shared destination, a barrier allocation, and matching indexed arrive and wait in the checked control flow. It follows pending copies across the producer and consumer roles, rejects lost bindings and rejects a completion on a different path or slot. This establishes a source pattern; #89 owns its hardware completion and ordering contract. A shared-to-global TMA would require a different ordering contract. There is no projection of an asynchronous transfer into a synchronous core copy. The arithmetic in the pinned parity expression remains literal. [Source check](../VeriTile/TileLang/DSL/Transfer.lean) · [Public transfer tests](../tests/lean/TileLangTransfer.lean) · [Pinned usage](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py#L30-L43)
 
+### Two scalar evaluation paths
+
+The admitted int32 scalar fragment has two executable meanings. They differ only when a signed int32 result leaves `[-2^31, 2^31)`. The difference is deliberate ([decision of record on #971](https://github.com/VeriInfra-Lab/VeriTile-2/issues/971#issuecomment-7401000789), option (a+)).
+
+| Path | Entry points | On signed int32 overflow | Used by |
+| --- | --- | --- | --- |
+| [Scalar evaluator](../VeriTile/TileLang/DSL/Expr.lean) | `Program.evalExprThread`, `Expr.eval` | Fails with `signed int32 overflow` when the result of `+`, `-`, `*`, `//`, `%` or unary minus, including in a `+=`-style update, is out of range | [Expression tests](../tests/lean/TileLangExpr.lean) only |
+| [Lowering](../VeriTile/TileLang/DSL/Lower.lean) | `Program.lower` | Wraps: `+`, `-`, `*` and unary minus are computed on unbounded `Int`, then narrowed by [`Op.intToSigned 32`](../VeriTile/Triton/Core/SignedCast.lean), the two's-complement wrap of native int32 hardware | [Core client](../tests/lean/TileLangLower.lean), which runs the lowered kernel in the core interpreter and expects the wrap |
+
+Both paths reject an integer literal of `2^31` or more and read int32 buffer cells as signed int32. Where the evaluator succeeds, every intermediate value is already in int32 range, so the wrap in the lowered kernel is the identity and the two paths should agree. That is an argument, not a result: no theorem or test relates the two paths yet. For a reader of the theorems: no theorem, signed statement or frozen row mentions either path. A property of a lowered kernel holds under wrapping int32 arithmetic and does not show that the source program is free of overflow. A statement that needs the absence of overflow must assume that the evaluator succeeds.
+
 ## Trusted base for ingestion
 
 - The five vendored fixture blobs at the pinned Git revision establish the input. Git blob identities cover the entire files, including comments and surrounding host code. [Inputs and attribution](../THIRD_PARTY_NOTICES.md#tilelang)

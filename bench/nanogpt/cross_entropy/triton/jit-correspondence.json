@@ -1,0 +1,151 @@
+[
+  {
+    "python": "bench/nanogpt/cross_entropy/triton/cross_entropy.py",
+    "lean": "bench/nanogpt/cross_entropy/triton/Kernels.lean",
+    "python_function": "cross_entropy_row_fwd_kernel",
+    "lean_definition": "cross_entropy_row_fwd_kernel",
+    "signature_definition": "rowFwdSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "Logits",
+          "fp32"
+        ],
+        [
+          "Targets",
+          "i64"
+        ],
+        [
+          "RowLoss",
+          "fp32"
+        ],
+        [
+          "Active",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "ignore_index",
+          "integer"
+        ]
+      ],
+      "constexpr": [
+        "V",
+        "BLOCK_V"
+      ],
+      "readPorts": [
+        "Logits",
+        "Targets"
+      ],
+      "writePorts": [
+        "RowLoss",
+        "Active"
+      ]
+    },
+    "expected_call_bindings": {
+      "ignore_index": "ignore_index"
+    }
+  },
+  {
+    "python": "bench/nanogpt/cross_entropy/triton/cross_entropy.py",
+    "lean": "bench/nanogpt/cross_entropy/triton/Kernels.lean",
+    "python_function": "cross_entropy_mean_kernel",
+    "lean_definition": "cross_entropy_mean_kernel",
+    "signature_definition": "meanSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "RowLoss",
+          "fp32"
+        ],
+        [
+          "Active",
+          "fp32"
+        ],
+        [
+          "Out",
+          "fp32"
+        ],
+        [
+          "OutCount",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "N",
+          "integer"
+        ]
+      ],
+      "constexpr": [
+        "TILE",
+        "CHUNKS"
+      ],
+      "readPorts": [
+        "RowLoss",
+        "Active"
+      ],
+      "writePorts": [
+        "Out",
+        "OutCount"
+      ]
+    },
+    "expected_call_bindings": {
+      "N": "N"
+    }
+  },
+  {
+    "python": "bench/nanogpt/cross_entropy/triton/cross_entropy.py",
+    "lean": "bench/nanogpt/cross_entropy/triton/Kernels.lean",
+    "python_function": "cross_entropy_bwd_kernel",
+    "lean_definition": "cross_entropy_bwd_kernel",
+    "signature_definition": "bwdSignature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "Logits",
+          "fp32"
+        ],
+        [
+          "Targets",
+          "i64"
+        ],
+        [
+          "DLoss",
+          "fp32"
+        ],
+        [
+          "ActiveCount",
+          "fp32"
+        ],
+        [
+          "DLogits",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "ignore_index",
+          "integer"
+        ]
+      ],
+      "constexpr": [
+        "V",
+        "BLOCK_V"
+      ],
+      "readPorts": [
+        "Logits",
+        "Targets",
+        "DLoss",
+        "ActiveCount"
+      ],
+      "writePorts": [
+        "DLogits"
+      ]
+    },
+    "expected_call_bindings": {
+      "ignore_index": "ignore_index"
+    }
+  }
+]

@@ -101,17 +101,17 @@ theorem source_stages (tma : Bool) (x : Inputs) (w : CellWrites) (initial : Dist
   intro value finite inner outer r
   exact signed_word finite inner outer r f (output r)
 
-/-- The same post-K11 memory supplies the four normalized physical input
-pairs for one unified K12/reader run. PE3 writes before PE0 returns from
-GE4. The source-ordered K12 prefix reaches the normalized prefix's exact
-configuration when the final local stores and copies have executed. -/
-theorem stream_from_source {tma x w initial a b c s} (source : Execution tma x w initial a b c s)
+/-- Source execution supplies all four fresh markers and all eight physical
+input slots for the one common K12 and final-reader launch. -/
+theorem Execution.reader_inputs {tma x w initial a b c s} (source : Execution tma x w initial a b c s)
     (fresh : ∀ r, (initial.cell (FourStream.marker r)).readAs .nat = some 0) :
-    FourStream.RunWitness tma w (SerialK12.late w x (SerialK12.early x b.mem)) (SignedOutputs.result x) := by
-  let z := SerialK12.late w x (SerialK12.early x b.mem)
+    let m := SerialK12.late w x (SerialK12.early x b.mem)
+    (∀ r, (m.cell (FourStream.marker r)).readAs .nat = some 0) ∧
+      ∀ r, FinalFour.afterDelivery tma r m = some (SignedOutputs.result x r) := by
+  dsimp only
   obtain ⟨cs,rest⟩ := source.barrierRun
   have normalized := appendRun source.normalizedPuts rest
-  apply FourStream.first_then_all
+  constructor
   · intro r
     have notFlag : (FourStream.marker r).region.name ≠ "flag" := by decide +revert
     have notScatter : (FourStream.marker r).region.name ≠ "scatter" := by decide +revert
@@ -124,6 +124,16 @@ theorem stream_from_source {tma x w initial a b c s} (source : Execution tma x w
       simp only [FinalFour.payload,wordFrom,source.inputs]
       exact SignedOutputs.final_fold tma _ _
     simpa only [FinalFour.payload,FinalFour.afterDelivery,FinalFour.completed_inputs normalized source.complete] using read
+
+/-- The same post-K11 memory supplies the four normalized physical input
+pairs for one unified K12/reader run. PE3 writes before PE0 returns from
+GE4. The source-ordered K12 prefix reaches the normalized prefix's exact
+configuration when the final local stores and copies have executed. -/
+theorem stream_from_source {tma x w initial a b c s} (source : Execution tma x w initial a b c s)
+    (fresh : ∀ r, (initial.cell (FourStream.marker r)).readAs .nat = some 0) :
+    FourStream.RunWitness tma w (SerialK12.late w x (SerialK12.early x b.mem)) (SignedOutputs.result x) := by
+  obtain ⟨zero,values⟩ := source.reader_inputs fresh
+  exact FourStream.first_then_all tma w _ _ zero values
 
 /-- In this one unified K12/four-reader execution the physical write before
 PE0's return and all four final physical writes decode to the signed reference. -/

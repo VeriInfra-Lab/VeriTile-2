@@ -152,6 +152,8 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistLanguageExtra"
              "lake build tests.lean.dist.AtomicUpdateBoundary"
              "lake build tests.lean.dist.TritonDistFrontend"
+             "lake build tests.lean.dist.K11CursorLaunch"
+             "lake build tests.lean.dist.K11LocalSoundLaunch"
              "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistSignedIntegers"
              "lake build tests.lean.dist.TritonDistAtomicBridge"
@@ -253,7 +255,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.Commute"
              "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
-             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId")
+             "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels"
              "python3 bench/dist/moe/moe_reduce_rs/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
@@ -270,6 +272,7 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeRounds tests.lean.dist.Tutorial06NativeRounds")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeBank bench.dist.tutorials.T06.Proofs.NativeBankWords bench.dist.tutorials.T06.Proofs.NativeBankRun bench.dist.tutorials.T06.Proofs.NativeEpochs bench.dist.tutorials.T06.Proofs.NativeSite bench.dist.tutorials.T06.Proofs.NativeWorld tests.lean.dist.Tutorial06NativeBank tests.lean.dist.Tutorial06NativeWorld")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.EpochWords tests.lean.dist.Tutorial06EpochWords")
+  commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeInterleaving tests.lean.dist.Tutorial06NativeInterleaving")
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"
              "lake build bench.dist.tutorials.T06.Proofs.LocalReduction bench.dist.tutorials.T06.Proofs.SourceWords tests.lean.dist.Tutorial06LocalReduction"
@@ -283,6 +286,10 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T06.Proofs.SignedOutputs tests.lean.dist.Tutorial06SignedOutputs"
              "lake build bench.dist.tutorials.T06.Proofs.ScatterRounds bench.dist.tutorials.T06.Proofs.OrderedK12 bench.dist.tutorials.T06.Proofs.FourStream tests.lean.dist.Tutorial06FourStream bench.dist.tutorials.T06.Proofs.SourceStages tests.lean.dist.Tutorial06ScatterCut tests.lean.dist.Tutorial06SourceStages"
              "lake build bench.dist.tutorials.T06.Proofs.StreamPrefix bench.dist.tutorials.T06.Proofs.StreamCompletion tests.lean.dist.Tutorial06StreamComplete bench.dist.tutorials.T06.Proofs.SignedStream tests.lean.dist.Tutorial06SignedStream"
+             "lake build bench.dist.tutorials.T06.Proofs.StreamSafety tests.lean.dist.Tutorial06StreamSafety"
+             "lake build bench.dist.tutorials.T06.Proofs.StreamJudgment tests.lean.dist.Tutorial06StreamJudgment"
+             "lake build bench.dist.tutorials.T06.Proofs.WorldAcquires bench.dist.tutorials.T06.Proofs.FourPrefix bench.dist.tutorials.T06.Proofs.FourCompletion bench.dist.tutorials.T06.Proofs.FourSafety bench.dist.tutorials.T06.Proofs.FourRace bench.dist.tutorials.T06.Proofs.FourJudgment tests.lean.dist.Tutorial06FourJudgment"
+             "lake build bench.dist.tutorials.T06.Proofs.HostOrder tests.lean.dist.Tutorial06HostCopyRun"
              "python3 bench/dist/tutorials/T06/check_sources.py"
              "python3 -B bench/dist/tutorials/T06/test_native_rounds.py")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
@@ -302,7 +309,8 @@ if [ "$lean" = 1 ]; then
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
   commands+=("lake build NanoGPTGradClip"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
-  commands+=("lake build NanoGPTCrossEntropy")
+  commands+=("lake build NanoGPTCrossEntropy"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
