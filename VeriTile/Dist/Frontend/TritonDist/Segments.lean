@@ -3463,6 +3463,16 @@ private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {stat
       rcases hw with rfl | rfl <;> exact singleton_valid _ _
     · simp at hws
     · simp at hws
+  | selectRole reg =>
+    simp only [hc] at h
+    obtain ⟨lanes, _, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+  | handoff entry =>
+    simp only [hc] at h
+    obtain ⟨event, _, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
 
 private def Advance.Valid (a : Agent) : Advance → Prop
   | .more _ pc => pc.ValidWork a
