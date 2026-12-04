@@ -1,3 +1,4 @@
+import bench.dist.tutorials.T05.Proofs.SourceSegment
 import bench.dist.tutorials.T05.Proofs.PhysicalCompletion
 import bench.dist.tutorials.T05.Proofs.PhysicalHB
 import tests.lean.dist.Tutorial05NoStreamWait
@@ -265,8 +266,9 @@ theorem physical_model {n lanes rows cols : Nat} {w : CellWrites} {s : DistState
 /-- Every completed run of the T05-local source-footprint launch returns both
 the real S7 result and its finite BF16 interpretation in source order. Safety
 covers unfinished prefixes; completion provides a race-free schedule. The
-payload action is ideal-real. The registered pilot interprets the host stream
-and CAS operations, and partial sums must be exactly representable. -/
+payload action is ideal-real. The pilot’s `OrdinaryInvocation` parameter carries only the three named
+assumptions for stream order, stopping waits and peer atomics. The conclusion
+uses the physical launch. Partial sums must be exactly representable. -/
 theorem physical_ordered_launch {n lanes rows cols : Nat} {s : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
     (invocation : OrdinaryInvocation n lanes rows cols w (launch Bool.true n lanes rows cols w))
@@ -297,7 +299,9 @@ with the result returned by both interpreters for the quoted K10 CTA. The
 candidate's prefix at tile entry already contains the decoded host copy for
 every sender. The snapshot is built from those original words; the external
 ambient function only supplies other locations. The candidate segment action
-uses the pilot's ideal arithmetic, and its read log includes the padded loads. -/
+uses the pilot's ideal arithmetic, and its read log includes the padded loads.
+The pilot-typed invocation supplies only the three named host-stream and K11
+synchronization assumptions for the word-level result. -/
 theorem valid_output_on_physical_completion {n lanes rows cols : Nat} {initialState : DistState} {w : CellWrites}
     (word : Fin n → Fin (n*rows) × Fin cols → Word)
     (value : Fin n → Fin (n*rows) × Fin cols → Rat)
@@ -338,5 +342,40 @@ theorem valid_output_on_physical_completion {n lanes rows cols : Nat} {initialSt
 
 #axiomsClean valid_output_on_physical_completion
 #print_trust_assumptions valid_output_on_physical_completion
+
+
+/-- All complete schedules of the quoted default-grid K10 launch produce the
+real S7 reduction in launch memory. The S4 judgment also proves safety of every
+reachable prefix and the existence of a race-free completing schedule. -/
+theorem source_model {n lanes rows cols : Nat} {w : CellWrites} {s : DistState}
+    {x : RankTensor n (Fin (n*rows) × Fin cols)} (initial : Initial x s) (fits : n ≤ lanes) :
+    let l := SourceSegment.sourceLaunch n lanes rows cols w
+    ImplementsAll l s (fun f => Output x f.mem) ∧ Completes l s := by
+  rw [SourceSegment.sourceLaunch_eq]
+  exact physical_model initial fits
+
+#axiomsClean source_model
+#print_trust_assumptions source_model
+
+/-- At each valid destination the quoted real-algebra K10 segment yields the
+decoded BF16 fold in source order, provided every input is finite and every
+prefix sum is exactly representable. The three named invocation assumptions
+cover the host stream order and K11 synchronization. -/
+theorem source_ordered_launch {n lanes rows cols : Nat} {s : DistState} {w : CellWrites}
+    (word : Fin n → Fin (n*rows) × Fin cols → Word) (value : Fin n → Fin (n*rows) × Fin cols → Rat)
+    (spin : Assumption.spin_wait_one_blocking_event) (peer : Assumption.p2p_native_atomic_supported)
+    (stream : Assumption.t05_current_stream_order)
+    (initial : Initial (fun src coord => (value src coord : ℝ)) s) (fits : n ≤ lanes)
+    (finite : ∀ src coord, (word src coord).toRat? = some (value src coord))
+    (exactSums : ∀ (r : Fin n) (u : Coordinate rows cols),
+      ExactOrder ((senders r).map (fun src => value src (finProdFinEquiv (r,u.1),u.2)))) :
+    let l := SourceSegment.sourceLaunch n lanes rows cols w
+    ImplementsAll l s (fun f => Output (fun src c => (value src c : ℝ)) f.mem ∧ WordOutput word f.mem) ∧
+      Completes l s := by
+  rw [SourceSegment.sourceLaunch_eq]
+  exact physical_ordered_launch word value (.pinned spin peer stream) initial fits finite exactSums
+
+#axiomsClean source_ordered_launch
+#print_trust_assumptions source_ordered_launch
 
 end VeriTile.Bench.T05.BF16
