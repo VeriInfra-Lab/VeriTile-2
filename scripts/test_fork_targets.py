@@ -1327,6 +1327,36 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         (self.repo / self.TABLES).symlink_to('copy')
         self.rejects('documents/dist is a symbolic link')
 
+    def gate(self, *names):
+        """Commit a witness gate whose PENDING baseline lists `names`."""
+        path = self.repo / 'scripts/check_frozen_witnesses.py'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("LEGACY = set()\nPENDING = frozenset('''\n" + '\n'.join(names) + "\n'''.split())\n")
+        self.commit()
+
+    def test_pending_baseline_only_shrinks(self):
+        # The PR that introduces the gate: the merge base has no list, so nothing constrains it.
+        self.gate('P.kept', 'P.other')
+        accepted = self.check()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertNotIn('PENDING', accepted.stdout)
+        # Merge it, so the merge base of later PRs records the list.
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--no-edit', 'pr')
+        self.git('checkout', '-q', 'pr')
+        self.gate('P.kept')  # a witness landed for P.other
+        accepted = self.check()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn('1 PENDING name(s), 0 new', accepted.stdout)
+        # The reviewer's mutation on #847: sign a new row and list it as pending.
+        self.commit(self.STATEMENTS + f'P.new\tVeriTile.Dist.New\t{"e" * 64}\tnew\n')
+        self.gate('P.kept', 'P.new')
+        self.rejects('may only shrink (#1053), but it gained, since the merge base')
+        self.rejects('\nP.new')
+        self.assertNotIn('P.kept', self.check().stderr)
+        (self.repo / 'scripts/check_frozen_witnesses.py').write_text('PENDING = set()\n')
+        self.rejects('cannot find the PENDING baseline in scripts/check_frozen_witnesses.py at the working tree')
+
     def test_fails_closed_without_main_or_merge_base(self):
         self.rejects('no main ref found among nosuchref', main='nosuchref')
         # A local `main` is not a candidate; this repository has no fork/main or origin/main.

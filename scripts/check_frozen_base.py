@@ -17,6 +17,10 @@ check_frozen_statements.py checks that the new module declares it. New rows
 pass here; check_frozen_statements.py accepts them only with `-` or with the
 computed fingerprint.
 
+The PENDING baseline of scripts/check_frozen_witnesses.py (#834) may only shrink
+(#1053): the check fails when the working tree lists a name that the script at
+the merge base does not. A merge base without the script sets no constraint.
+
 <main> is --main, else fork/main, else origin/main; if none exists, or HEAD
 has no merge base with it, the check fails.
 
@@ -30,6 +34,7 @@ the coordinator runs the override check separately.
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -38,6 +43,8 @@ from check_frozen_statements import DEFINITION_HEADER, ROOT, STATEMENT_HEADER, r
 OVERRIDE = 'VERITILE_FROZEN_OVERRIDE'
 STATEMENTS = 'documents/dist/FrozenStatements.tsv'
 DEFINITIONS = 'documents/dist/FrozenDefinitions.tsv'
+WITNESSES = 'scripts/check_frozen_witnesses.py'
+PENDING = re.compile(r"^PENDING = frozenset\('''(.*?)'''\.split\(\)\)$", re.S | re.M)
 
 
 def git(repo, *args):
@@ -46,6 +53,16 @@ def git(repo, *args):
 
 def rows(relative, header, text):
     return {row[0]: row for row in read(Path(relative), header, text)[1].values()}
+
+
+def pending(text, where):
+    """The names on the PENDING baseline of the witness gate's source `text`."""
+    if text is None:
+        return set()
+    match = PENDING.search(text)
+    if not match:
+        raise ValueError(f'cannot find the PENDING baseline in {WITNESSES} at {where}')
+    return set(match.group(1).split())
 
 
 def staging(module):
@@ -106,6 +123,18 @@ def main():
         raise ValueError(f'frozen rows recorded at the merge base {base[:12]} with {ref} changed:\n' +
                          '\n'.join(errors) + f'\nOnly a coordinator sign-off may change them, by naming the rows in '
                          f'{OVERRIDE} (see --help).')
+    # A merge base without the gate (the PR that introduced it) sets no constraint.
+    if not git(repo, 'cat-file', '-e', f'{base}:{WITNESSES}').returncode:
+        shown = git(repo, 'show', f'{base}:{WITNESSES}')
+        if shown.returncode:
+            raise ValueError(f'cannot read {WITNESSES} at {base}')
+        script = repo / WITNESSES
+        now = pending(script.read_text() if script.exists() else None, 'the working tree')
+        added = sorted(now - pending(shown.stdout, base[:12]))
+        if added:
+            raise ValueError(f'the PENDING baseline in {WITNESSES} may only shrink (#1053), but it gained, since the '
+                             f'merge base {base[:12]} with {ref}:\n' + '\n'.join(added))
+        counts.append(f'{len(now)} PENDING name(s), 0 new')
     print(f'[ok] frozen tables keep every row of the merge base {base[:12]} with {ref} ({"; ".join(counts)})')
 
 
