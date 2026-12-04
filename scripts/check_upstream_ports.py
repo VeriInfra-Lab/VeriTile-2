@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Check that every change under VeriTile/Triton/ is a byte-identical upstream port.
+"""Check that every change to upstream's Triton code is a byte-identical upstream port.
 
-VeriTile/Triton/ was imported from upstream VeriInfra-Lab/VeriTile at the
-import pin PIN, a commit of this repository. A file there may differ from the
-pin only in one of two ways:
+VeriTile/Triton/ and its root module VeriTile/Triton.lean were imported from
+upstream VeriInfra-Lab/VeriTile at the import pin PIN, a commit of this
+repository. A file there may differ from the pin only in one of two ways:
 
 - It is listed in documents/dist/UpstreamTritonPorts.tsv (columns `path`,
   `upstream_commit`, `upstream_blob`), and its git blob hash in the working
@@ -14,9 +14,10 @@ pin only in one of two ways:
   byte-identical to the file at the pin.
 
 The check fails on any other changed, added or deleted file under
-VeriTile/Triton/, on a listed file whose blob differs, and on a table that is
-missing, empty or malformed. It does not fetch upstream: whether
-`upstream_blob` really is the file at `upstream_commit` is checked in review.
+VeriTile/Triton/ or at VeriTile/Triton.lean, on a listed file whose blob
+differs, and on a table that is missing, empty or malformed. It does not fetch
+upstream: when `upstream_commit` is in the local object store, the check also
+requires `upstream_blob` to be the file at that commit; otherwise review checks it.
 """
 import argparse
 import hashlib
@@ -29,14 +30,19 @@ ROOT = Path(__file__).resolve().parent.parent
 TABLE = 'documents/dist/UpstreamTritonPorts.tsv'
 COLUMNS = ['path', 'upstream_commit', 'upstream_blob']
 PREFIX = 'VeriTile/Triton/'
+ROOT_MODULE = 'VeriTile/Triton.lean'
 PIN = '3a0d07615a31b28e46ceff9660ce44351c425a73'
 HEADER_FILES = ('VeriTile/Triton/DSL/UniformJitFunctions.lean', 'VeriTile/Triton/Random/Philox.lean')
 PROVENANCE = ('-- Source: ', '-- Licence: ', '-- Changes: ')
 SHA = re.compile(r'[0-9a-f]{40}')
 
 
+def run(repo, *args):
+    return subprocess.run(['git', '-C', str(repo), *args], capture_output=True)
+
+
 def git(repo, *args):
-    result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True)
+    result = run(repo, *args)
     if result.returncode:
         raise ValueError(f'git {" ".join(args)}: {result.stderr.decode(errors="replace").strip()}')
     return result.stdout
@@ -61,8 +67,8 @@ def read_table(repo):
             errors.append(f'{TABLE}:{number}: expected 3 columns, found {len(fields)}')
             continue
         name, commit, sha = fields
-        if not name.startswith(PREFIX) or '..' in name.split('/'):
-            errors.append(f'{TABLE}:{number}: {name!r} is not a path under {PREFIX}')
+        if not (name.startswith(PREFIX) or name == ROOT_MODULE) or '..' in name.split('/'):
+            errors.append(f'{TABLE}:{number}: {name!r} is neither a path under {PREFIX} nor {ROOT_MODULE}')
         elif not (SHA.fullmatch(commit) and SHA.fullmatch(sha)):
             errors.append(f'{TABLE}:{number}: upstream_commit and upstream_blob must be 40 lowercase hex digits')
         elif name in rows:
@@ -79,11 +85,16 @@ def check(repo, pin=PIN, header_files=HEADER_FILES):
     rows, errors = read_table(repo)
     if rows is None:
         return errors, []
-    changed = git(repo, 'diff', '--name-only', '--no-renames', '-z', pin, '--', PREFIX).split(b'\0')
-    changed += git(repo, 'ls-files', '-z', '--others', '--exclude-standard', '--', PREFIX).split(b'\0')
+    changed = git(repo, 'diff', '--name-only', '--no-renames', '-z', pin, '--', PREFIX, ROOT_MODULE).split(b'\0')
+    changed += git(repo, 'ls-files', '-z', '--others', '--exclude-standard', '--', PREFIX, ROOT_MODULE).split(b'\0')
     changed = sorted({name.decode() for name in changed if name})
-    for name, (_, sha) in sorted(rows.items()):
+    for name, (commit, sha) in sorted(rows.items()):
         file = repo / name
+        if run(repo, 'cat-file', '-e', f'{commit}^{{commit}}').returncode == 0:
+            upstream = run(repo, 'rev-parse', '-q', '--verify', f'{commit}:{name}').stdout.decode().strip()
+            if upstream != sha:
+                errors.append(f'{name}: upstream_blob {sha} in {TABLE} is not the file at {commit[:9]} '
+                              f'({upstream or "absent there"})')
         if not file.is_file():
             errors.append(f'{name}: listed in {TABLE} but missing from the tree')
         elif blob(file.read_bytes()) != sha:
@@ -106,7 +117,7 @@ def check(repo, pin=PIN, header_files=HEADER_FILES):
             headers += 1
     return errors, [f'{len(rows)} listed port(s) match their upstream blobs; '
                     f'{headers} provenance-header file(s) match the import pin; '
-                    f'nothing else under {PREFIX} differs from it']
+                    f'nothing else under {PREFIX} or at {ROOT_MODULE} differs from it']
 
 
 def main():

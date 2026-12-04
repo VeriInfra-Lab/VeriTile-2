@@ -25,7 +25,7 @@ class Fixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
-        for name in (PORTED, OTHER, HEADER):
+        for name in (PORTED, OTHER, HEADER, ports.ROOT_MODULE):
             self.write(name, f'-- pinned {name}\n'.encode())
         subprocess.run(['git', '-C', str(self.repo), 'add', '-A'], check=True)
         self.pin = subprocess.run(['git', '-C', str(self.repo), 'write-tree'], check=True,
@@ -41,6 +41,17 @@ class Fixture(unittest.TestCase):
 
     def table(self, rows, columns=ports.COLUMNS):
         self.write(ports.TABLE, ''.join('\t'.join(row) + '\n' for row in [columns, *rows]).encode())
+
+    def upstream_commit(self, data):
+        """A commit in the fixture's object store whose PORTED holds data, standing for an upstream commit."""
+        kept = (self.repo / PORTED).read_bytes()
+        self.write(PORTED, data)
+        git = ['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@t']
+        subprocess.run([*git, 'add', PORTED], check=True)
+        tree = subprocess.run([*git, 'write-tree'], check=True, capture_output=True, text=True).stdout.strip()
+        self.write(PORTED, kept)
+        return subprocess.run([*git, 'commit-tree', tree, '-m', 'upstream'], check=True,
+                              capture_output=True, text=True).stdout.strip()
 
     def errors(self, check=ports.check):
         return check(self.repo, pin=self.pin, header_files=(HEADER,))[0]
@@ -118,7 +129,17 @@ class Failures(Fixture):
     def test_path_outside_the_upstream_tree(self):
         self.table([(PORTED, COMMIT, ports.blob(b'-- upstream fix\n')),
                     ('VeriTile/Dist/X.lean', COMMIT, 'a' * 40)])
-        self.assert_fails('is not a path under VeriTile/Triton/')
+        self.assert_fails('is neither a path under VeriTile/Triton/ nor VeriTile/Triton.lean')
+
+    def test_change_to_the_root_module(self):
+        self.write(ports.ROOT_MODULE, b'-- local edit\n')
+        self.assert_fails(f'{ports.ROOT_MODULE}: differs from the import pin')
+
+    def test_upstream_blob_is_not_the_file_at_upstream_commit(self):
+        self.table([(PORTED, self.upstream_commit(b'-- upstream fix\n'), ports.blob(b'-- upstream fix\n'))])
+        self.assertEqual(self.errors(), [])
+        self.table([(PORTED, self.upstream_commit(b'-- older upstream\n'), ports.blob(b'-- upstream fix\n'))])
+        self.assert_fails(f'{PORTED}: upstream_blob ')
 
     def test_duplicate_row(self):
         row = (PORTED, COMMIT, ports.blob(b'-- upstream fix\n'))
@@ -151,6 +172,13 @@ class Mutations(Fixture):
         self.assertEqual(self.errors(check), [])
         with self.assertRaises(AssertionError):
             self.assert_fails(f'{OTHER}: differs from the import pin', check=check)
+
+    def test_dropping_the_root_module_from_the_diff_is_caught(self):
+        check = self.mutant("pin, '--', PREFIX, ROOT_MODULE)", "pin, '--', PREFIX)")
+        self.write(ports.ROOT_MODULE, b'-- local edit\n')
+        self.assertEqual(self.errors(check), [])
+        with self.assertRaises(AssertionError):
+            self.assert_fails(f'{ports.ROOT_MODULE}: differs from the import pin', check=check)
 
 
 if __name__ == '__main__':
