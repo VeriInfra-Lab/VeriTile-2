@@ -1,0 +1,242 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "layer_norm_fwd",
+    "lean": "VeriTile.Bench.Repairs.LayerNormFwdSelectedSource.originalKernel",
+    "source": "bench/tritonbench_g/layer_norm_fwd/layer_norm_fwd.py::_layer_norm_fwd_1pass_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "IS_RMS_NORM": 0,
+    "BLOCK_N": 8,
+    "HAS_RESIDUAL": 1,
+    "STORE_RESIDUAL_OUT": 1,
+    "HAS_BIAS": 1,
+    "HAS_DROPOUT": 0,
+    "STORE_DROPOUT_MASK": 0,
+    "HAS_ROWSCALE": 1,
+    "HAS_X1": 1,
+    "HAS_W1": 1,
+    "HAS_B1": 1
+  },
+  "arguments": [
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "RESIDUAL",
+      "buffer": "RESIDUAL"
+    },
+    {
+      "parameter": "X1",
+      "buffer": "X1"
+    },
+    {
+      "parameter": "W1",
+      "buffer": "W1"
+    },
+    {
+      "parameter": "B1",
+      "buffer": "B1"
+    },
+    {
+      "parameter": "Y1",
+      "buffer": "Y1"
+    },
+    {
+      "parameter": "RESIDUAL_OUT",
+      "buffer": "RESIDUAL_OUT"
+    },
+    {
+      "parameter": "ROWSCALE",
+      "buffer": "ROWSCALE"
+    },
+    {
+      "parameter": "SEEDS",
+      "value": 0
+    },
+    {
+      "parameter": "DROPOUT_MASK",
+      "value": 0
+    },
+    {
+      "parameter": "Mean",
+      "buffer": "Mean"
+    },
+    {
+      "parameter": "Rstd",
+      "buffer": "Rstd"
+    },
+    {
+      "parameter": "stride_x_row",
+      "value": 5
+    },
+    {
+      "parameter": "stride_y_row",
+      "value": 5
+    },
+    {
+      "parameter": "stride_res_row",
+      "value": 5
+    },
+    {
+      "parameter": "stride_res_out_row",
+      "value": 5
+    },
+    {
+      "parameter": "stride_x1_row",
+      "value": 5
+    },
+    {
+      "parameter": "stride_y1_row",
+      "value": 5
+    },
+    {
+      "parameter": "M",
+      "value": 2
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    },
+    {
+      "parameter": "dropout_p",
+      "value": 0
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-W.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-B.tensor"
+        },
+        "RESIDUAL": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-RESIDUAL.tensor"
+        },
+        "X1": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-X1.tensor"
+        },
+        "W1": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-W1.tensor"
+        },
+        "B1": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-B1.tensor"
+        },
+        "ROWSCALE": {
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_a2/layer_norm_fwd-in-ROWSCALE.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/layer_norm_fwd-out-Y.tensor",
+        "Y1": "tests/interp/fixtures/family_a2/layer_norm_fwd-out-Y1.tensor",
+        "RESIDUAL_OUT": "tests/interp/fixtures/family_a2/layer_norm_fwd-out-RESIDUAL_OUT.tensor",
+        "Mean": "tests/interp/fixtures/family_a2/layer_norm_fwd-out-Mean.tensor",
+        "Rstd": "tests/interp/fixtures/family_a2/layer_norm_fwd-out-Rstd.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    },
+    {
+      "name": "Y1",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    },
+    {
+      "name": "RESIDUAL_OUT",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    },
+    {
+      "name": "Mean",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    },
+    {
+      "name": "Rstd",
+      "dtype": "fp32",
+      "shape": [
+        2
+      ]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:178-186,269-301
 -- Licence: MIT
 -- Changes: transcribed to Lean; the shared inter-node producer and the original GEMM wait slice.
+import bench.dist.tutorials.T07.K17
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
@@ -51,6 +52,13 @@ def originalReady (ready_ptr : RegionName) (ready_value : Nat) : Body :=
     with_triton_signature waitSignature in triton {
   token = dl.wait(ready_ptr + rank_beg, rank_end - rank_beg + 1,
                   "gpu", "acquire", waitValue=ready_value)
+}
+
+/-- The per-source wait whose returned word guards the repaired GEMM load. -/
+def repairedReady (ready_ptr : RegionName) (ready_value : Nat) : Body :=
+  with_triton_signature ({pointers := [("ready_ptr", .i64)], scalars := [("source_pe", .integer)], constexpr := ["ready_value"]} : CallSignature) in triton {
+  observed = libshmem_device.signal_wait_until(
+      ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)
 }
 
 end VeriTile.Bench.T07

@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "token_softmax_bloom",
+    "lean": "VeriTile.Bench.Repairs.TokenSoftmaxLlama.Strided.sourceKernel",
+    "source": "bench/tritonbench_g/token_softmax_bloom/token_softmax_bloom.py::_fwd_kernel_token_softmax"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Logics",
+      "buffer": "Logics"
+    },
+    {
+      "parameter": "B_Start_Loc",
+      "buffer": "B_Start_Loc"
+    },
+    {
+      "parameter": "B_Seqlen",
+      "buffer": "B_Seqlen"
+    },
+    {
+      "parameter": "Prob_Out",
+      "buffer": "Prob_Out"
+    },
+    {
+      "parameter": "stride_start",
+      "value": 1
+    },
+    {
+      "parameter": "stride_length",
+      "value": 1
+    },
+    {
+      "parameter": "stride_logic_h",
+      "value": 5
+    },
+    {
+      "parameter": "stride_logic_bs",
+      "value": 1
+    },
+    {
+      "parameter": "stride_prob_h",
+      "value": 5
+    },
+    {
+      "parameter": "stride_prob_bs",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Logics": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_a2/token_softmax_bloom-in-Logics.tensor"
+        },
+        "B_Start_Loc": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a2/token_softmax_bloom-in-B_Start_Loc.tensor"
+        },
+        "B_Seqlen": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_a2/token_softmax_bloom-in-B_Seqlen.tensor"
+        }
+      },
+      "expected": {
+        "Prob_Out": "tests/interp/fixtures/family_a2/token_softmax_bloom-out-Prob_Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Prob_Out",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5
+      ]
+    }
+  ]
+}

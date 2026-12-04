@@ -2,9 +2,10 @@ import VeriTile.Interp.Run.Main
 import VeriTile.Interp.Carrier.Float
 import VeriTile.Triton.Float.BitValue
 
-/-! Typed file storage for host Float execution. FP32 and FP64 inputs
-decode exactly into binary64; encoding checks the declared output dtype and
-shape independently of the selected arithmetic algebra. -/
+/-! Typed file storage for host Float execution. FP32 and FP64 inputs decode exactly into binary64. Integer file
+input ports preserve signed values. Input cell tags are derived from the mirror's load dtypes (or verified against an
+explicit FP32 tag choice) so a dtype-tag mismatch fails loudly instead of silently reading `Cell.read`'s default.
+Encoding checks the output dtype and shape independently of the arithmetic algebra. -/
 namespace VeriTile.Interp.Run
 open VeriTile.Triton
 
@@ -42,12 +43,342 @@ private def readBits (t : Tensor) (i : Nat) : Nat :=
   let w := t.dtype.width
   (t.data.extract (i*w) ((i+1)*w)).data.foldr (fun b n => 256*n + b.toNat) 0
 
-private def decode (t : Tensor) (i : Nat) : Float :=
+private def signedBits (bits width : Nat) : Int :=
+  if bits < 2 ^ (width - 1) then Int.ofNat bits else Int.ofNat bits - 2 ^ width
+
+private def decode (fp32Tag : TileDType) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
   let bits := readBits t i
   match t.dtype with
-  | .fp32 => (Float32.ofBits bits.toUInt32).toFloat
-  | .fp64 => Float.ofBits bits.toUInt64
-  | _ => Float.nan
+  | .fp32 =>
+    let value := (Float32.ofBits bits.toUInt32).toFloat
+    match fp32Tag with
+    | .fp32 => .mk .fp32 value
+    | _ => .mk .real value
+  | .fp64 => .mk .real (Float.ofBits bits.toUInt64)
+  | .int32 => .mk .int (signedBits bits 32)
+  | .int64 => .mk .int (signedBits bits 64)
+  | _ => .mk .real Float.nan
+
+private def inputSupported : DType → Bool
+  | .fp32 | .fp64 | .int32 | .int64 => true
+  | _ => false
+
+private abbrev PtrEnv := List (RegName × List RegionName)
+
+private def mergeRegionLists (a b : List RegionName) : List RegionName :=
+  a ++ b.filter (fun r => !a.contains r)
+
+private def setPtrEnv (env : PtrEnv) (name : RegName) (regions : Option (List RegionName)) : PtrEnv :=
+  let filtered := env.filter (fun (k, _) => k != name)
+  match regions with
+  | some rs => (name, rs) :: filtered
+  | none => filtered
+
+private def mergePtrEnv (a b : PtrEnv) : PtrEnv :=
+  let fromA := a.filterMap fun (k, rs) =>
+    match b.lookup k with
+    | some rs' => some (k, mergeRegionLists rs rs')
+    | none => some (k, rs)
+  let onlyB := b.filter (fun (k, _) => (a.lookup k).isNone)
+  fromA ++ onlyB
+
+private def ptrRegions (env : PtrEnv) : {d : TileDType} → {sh : TileShape} →
+    QOp d sh → Option (List RegionName)
+  | _, _, .ptrBase r => some [Region.cast r]
+  | _, _, .makeBlockPtr r _ _ _ _ _ => some [Region.cast r]
+  | _, _, .makeBlockPtrDyn r _ _ _ _ _ => some [r]
+  | _, _, .makeBlockPtrDynOffsets r _ _ _ _ _ => some [r]
+  | _, _, .makeBlockPtrDynMetadata r _ _ _ _ _ => some [r]
+  | .ptr, _, .ref _ _ name | .blockPtr, _, .ref _ _ name => env.lookup name
+  | _, _, .ptrAdd _ a _ | _, _, .ptrSub _ a _ => ptrRegions env a
+  | _, _, .advanceBlockPtr a _ | _, _, .advanceBlockPtrDyn a _ => ptrRegions env a
+  | _, _, .broadcast a _ | _, _, .full _ a | _, _, .transpose a
+  | _, _, .reshape _ a | _, _, .remap _ _ a | _, _, .split _ a | _, _, .expandDim _ a =>
+      ptrRegions env a
+  | _, _, .join a b | _, _, .where _ a b | _, _, .ite _ a b => do
+      let ra ← ptrRegions env a
+      let rb ← ptrRegions env b
+      return mergeRegionLists ra rb
+  | _, _, _ => none
+
+private def addLoad (acc : List (RegionName × TileDType)) (r : RegionName) (d : TileDType) :
+    List (RegionName × TileDType) :=
+  if acc.contains (r, d) then acc else (r, d) :: acc
+
+mutual
+private def collectOpLoads (env : PtrEnv) {d : TileDType} {sh : TileShape} (op : QOp d sh)
+    (acc : List (RegionName × TileDType)) : Except String (List (RegionName × TileDType)) :=
+  match op with
+  | .const _ | .constFloat _ _ | .constNat _ | .constInt _ | .constBool _ | .negInf
+  | .programId _ | .numPrograms _ | .ref _ _ _ | .arange _ | .ptrBase _
+  | .makeBlockPtr _ _ _ _ _ _ =>
+      pure acc
+  | .rand _ a b | .randTensor _ a b | .add _ _ a b | .sub _ _ a b | .mul _ _ a b | .div _ _ a b
+  | .divRN _ a b | .floorDiv _ _ a b | .mod _ _ a b | .bitAnd _ a b | .bitOr _ a b
+  | .bitXor _ a b | .shiftLeft _ a b | .shiftRight _ a b | .lt _ _ a b | .le _ _ a b
+  | .eq _ _ a b | .gt _ _ a b | .ge _ _ a b | .ne _ _ a b | .boolAnd _ a b | .boolOr _ a b
+  | .max2 _ a b | .maximumFloat _ _ a b | .minimumFloat _ _ a b | .pow _ a b
+  | .libdevicePowi _ a b | .dot a b _ | .dotTyped _ _ _ a b _ | .dotInt a b _
+  | .join a b | .ptrAdd _ a b | .ptrSub _ a b => do
+      let acc ← collectOpLoads env a acc
+      collectOpLoads env b acc
+  | .philox4x32 _ _ _ a b c d e => do
+      let acc ← collectOpLoads env a acc
+      let acc ← collectOpLoads env b acc
+      let acc ← collectOpLoads env c acc
+      let acc ← collectOpLoads env d acc
+      collectOpLoads env e acc
+  | .uniform32 a | .broadcast a _ | .full _ a | .withPrecision _ _ a | .castFloat _ _ a
+  | .negFloat _ a | .absFloat _ a | .floatToInt _ _ _ a | .floatToNat _ _ _ a
+  | .castNatToInt a | .castIntToNat a | .castRealToInt8 a | .decodeFloat8E5 _ a
+  | .exp a | .libdeviceExp a | .libdeviceLog a | .libdeviceExpm1 a | .libdeviceLog1p a
+  | .libdeviceTanh a | .exp2 a | .log a | .log2 a | .sigmoid a | .sqrt a | .rsqrt a
+  | .libdeviceRsqrt a | .tanh a | .sin a | .cos a | .tan a | .atan a | .cosh a | .sinh a
+  | .erf a | .minPosInf a | .boolNot a | .reduceMin _ _ a | .reduceMax _ _ a
+  | .reduceMaxNat _ _ a | .reduceMaxInt _ _ a | .reduceSum _ _ a | .reduceSumBool _ _ a
+  | .reduceSumTyped _ _ _ a | .reduceMaxTyped _ _ _ a | .scan _ _ _ a | .argMax _ a
+  | .argMaxInt _ a | .indexedMaxValue _ _ a | .argMaxTyped _ _ a _ | .argMin _ a | .sort _ a
+  | .transpose a | .reshape _ a | .remap _ _ a | .split _ a | .expandDim _ a
+  | .makeBlockPtrDyn _ a _ _ _ _ | .advanceBlockPtr a _ | .natToReal a | .intToReal a =>
+      collectOpLoads env a acc
+  | .where c a b | .ite c a b | .dotAcc _ _ _ c a b _ => do
+      let acc ← collectOpLoads env c acc
+      let acc ← collectOpLoads env a acc
+      collectOpLoads env b acc
+  | .makeBlockPtrDynOffsets _ base _ _ _ offs => do
+      let acc ← collectOpLoads env base acc
+      collectOpListLoads env offs acc
+  | .makeBlockPtrDynMetadata _ base _ _ strides offs => do
+      let acc ← collectOpLoads env base acc
+      let acc ← collectOpListLoads env strides acc
+      collectOpListLoads env offs acc
+  | .advanceBlockPtrDyn bp deltas => do
+      let acc ← collectOpLoads env bp acc
+      collectOpListLoads env deltas acc
+  | .load d mem mask _ => do
+      let acc ← collectMemLoads env d true mem acc
+      collectMaskLoads env mask acc
+termination_by sizeOf op
+
+private def collectOpListLoads (env : PtrEnv) {d : TileDType} {sh : TileShape}
+    (ops : List (QOp d sh)) (acc : List (RegionName × TileDType)) :
+    Except String (List (RegionName × TileDType)) :=
+  match ops with
+  | [] => pure acc
+  | a :: rest => do
+      let acc ← collectOpLoads env a acc
+      collectOpListLoads env rest acc
+termination_by sizeOf ops
+
+private def collectMemLoads (env : PtrEnv) (d : TileDType) (isRead : Bool) {sh : TileShape}
+    (mem : QMemAccess d sh) (acc : List (RegionName × TileDType)) :
+    Except String (List (RegionName × TileDType)) :=
+  match mem with
+  | .region r off => do
+      let acc := if isRead then addLoad acc (Region.cast r) d else acc
+      collectOpLoads env off acc
+  | .ptr p => do
+      let acc ←
+        if isRead then
+          let some rs := ptrRegions env p | throw "cannot resolve input region for pointer load"
+          pure (rs.foldl (fun a r => addLoad a r d) acc)
+        else pure acc
+      collectOpLoads env p acc
+  | .blockPtr bp _ => do
+      let acc ←
+        if isRead then
+          let some rs := ptrRegions env bp | throw "cannot resolve input region for block-pointer load"
+          pure (rs.foldl (fun a r => addLoad a r d) acc)
+        else pure acc
+      collectOpLoads env bp acc
+termination_by sizeOf mem
+
+private def collectMaskLoads (env : PtrEnv) {d : TileDType} {sh : TileShape}
+    (mask : QMaskOpt d sh) (acc : List (RegionName × TileDType)) :
+    Except String (List (RegionName × TileDType)) :=
+  match mask with
+  | .none => pure acc
+  | .mask m => collectOpLoads env m acc
+  | .maskOther m o => do
+      let acc ← collectOpLoads env m acc
+      collectOpLoads env o acc
+termination_by sizeOf mask
+end
+
+private def collectComputeLoads (env : PtrEnv) : {cd : ComputeDType} → {sh : TileShape} →
+    QComputeOp cd sh → List (RegionName × TileDType) → Except String (List (RegionName × TileDType))
+  | _, _, .alg _ a, acc => collectOpLoads env a acc
+  | _, _, .const _, acc => pure acc
+  | _, _, .full _ a, acc => collectComputeLoads env a acc
+  | _, _, .load cd mem mask _, acc => do
+      let acc ← collectMemLoads env cd.eraseDType true mem acc
+      collectMaskLoads env mask acc
+  | _, _, .bitcast _ _ _ a, acc => collectComputeLoads env a acc
+
+private def collectExprLoads (env : PtrEnv) : {d : TileDType} → {sh : TileShape} →
+    QExpr d sh → List (RegionName × TileDType) → Except String (List (RegionName × TileDType))
+  | _, _, .alg a, acc => collectOpLoads env a acc
+  | _, _, .compute a, acc => collectComputeLoads env a acc
+  | _, _, .opaque _, acc => pure acc
+  | _, _, .llrint a, acc | _, _, .isFinite _ a, acc => collectExprLoads env a acc
+  | _, _, .fma _ _ _ a b c, acc | _, _, .fmaTyped _ _ _ a b c, acc => do
+      let acc ← collectExprLoads env a acc
+      let acc ← collectExprLoads env b acc
+      collectExprLoads env c acc
+
+private def exprPtrRegions (env : PtrEnv) : {d : TileDType} → {sh : TileShape} →
+    QExpr d sh → Option (List RegionName)
+  | _, _, .alg a => ptrRegions env a
+  | _, _, _ => none
+
+mutual
+private def collectAlgStmtLoads (env : PtrEnv) (acc : List (RegionName × TileDType)) :
+    QAlgStmt → Except String (PtrEnv × List (RegionName × TileDType))
+  | .assign d _ name a => do
+      let acc ← collectOpLoads env a acc
+      let env := if d == .ptr || d == .blockPtr then setPtrEnv env name (ptrRegions env a) else env
+      pure (env, acc)
+  | .store d _ mem val mask => do
+      let acc ← collectMemLoads env d false mem acc
+      let acc ← collectOpLoads env val acc
+      let acc ← collectMaskLoads env mask acc
+      pure (env, acc)
+  | @QAlgStmt.atomicAdd d _ _ mem val mask => do
+      let acc ← collectMemLoads env d true mem acc
+      let acc ← collectOpLoads env val acc
+      let acc ← collectMaskLoads env mask acc
+      pure (env, acc)
+  | .atomicRMW _ d _ mem inp extra mask _ => do
+      let acc ← collectMemLoads env d true mem acc
+      let acc ← collectOpLoads env inp acc
+      let acc ← match extra with | some e => collectOpLoads env e acc | none => pure acc
+      let acc ← collectMaskLoads env mask acc
+      pure (env, acc)
+  | .forLoop _ _ body | .forRange _ _ _ _ body => do
+      let (env', acc) ← collectAlgBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .forRangeDyn _ lo hi step body => do
+      let acc ← collectOpLoads env lo acc
+      let acc ← collectOpLoads env hi acc
+      let acc ← collectOpLoads env step acc
+      let (env', acc) ← collectAlgBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .forRangeInt _ lo hi step body => do
+      let acc ← collectOpLoads env lo acc
+      let acc ← collectOpLoads env hi acc
+      let acc ← collectOpLoads env step acc
+      let (env', acc) ← collectAlgBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .ifThen cond body => do
+      let acc ← collectOpLoads env cond acc
+      let (env', acc) ← collectAlgBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .ifThenElse cond tBody eBody => do
+      let acc ← collectOpLoads env cond acc
+      let (envT, acc) ← collectAlgBodyLoads env acc tBody
+      let (envE, acc) ← collectAlgBodyLoads env acc eBody
+      pure (mergePtrEnv envT envE, acc)
+
+private def collectAlgBodyLoads (env : PtrEnv) (acc : List (RegionName × TileDType)) :
+    List QAlgStmt → Except String (PtrEnv × List (RegionName × TileDType))
+  | [] => pure (env, acc)
+  | s :: rest => do
+      let (env, acc) ← collectAlgStmtLoads env acc s
+      collectAlgBodyLoads env acc rest
+end
+
+mutual
+private def collectStmtLoads (env : PtrEnv) (acc : List (RegionName × TileDType)) :
+    QStmt → Except String (PtrEnv × List (RegionName × TileDType))
+  | .alg s => collectAlgStmtLoads env acc s
+  | .assign d _ name e => do
+      let acc ← collectExprLoads env e acc
+      let env := if d == .ptr || d == .blockPtr then setPtrEnv env name (exprPtrRegions env e) else env
+      pure (env, acc)
+  | .store d _ mem val mask => do
+      let acc ← collectMemLoads env d false mem acc
+      let acc ← collectExprLoads env val acc
+      let acc ← collectMaskLoads env mask acc
+      pure (env, acc)
+  | @QStmt.atomicAdd d _ _ mem val mask => do
+      let acc ← collectMemLoads env d true mem acc
+      let acc ← collectExprLoads env val acc
+      let acc ← collectMaskLoads env mask acc
+      pure (env, acc)
+  | .atomicRMW _ d _ mem inp extra mask _ => do
+      let acc ← collectMemLoads env d true mem acc
+      let acc ← collectExprLoads env inp acc
+      let acc ← match extra with | some e => collectExprLoads env e acc | none => pure acc
+      let acc ← collectMaskLoads env mask acc
+      pure (env, acc)
+  | .effectMarker _ => pure (env, acc)
+  | .forLoop _ _ body | .forRange _ _ _ _ body => do
+      let (env', acc) ← collectBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .forRangeDyn _ lo hi step body => do
+      let acc ← collectOpLoads env lo acc
+      let acc ← collectOpLoads env hi acc
+      let acc ← collectOpLoads env step acc
+      let (env', acc) ← collectBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .forRangeInt _ lo hi step body => do
+      let acc ← collectOpLoads env lo acc
+      let acc ← collectOpLoads env hi acc
+      let acc ← collectOpLoads env step acc
+      let (env', acc) ← collectBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .ifThen cond body => do
+      let acc ← collectOpLoads env cond acc
+      let (env', acc) ← collectBodyLoads env acc body
+      pure (mergePtrEnv env env', acc)
+  | .ifThenElse cond tBody eBody => do
+      let acc ← collectOpLoads env cond acc
+      let (envT, acc) ← collectBodyLoads env acc tBody
+      let (envE, acc) ← collectBodyLoads env acc eBody
+      pure (mergePtrEnv envT envE, acc)
+
+private def collectBodyLoads (env : PtrEnv) (acc : List (RegionName × TileDType)) :
+    List QStmt → Except String (PtrEnv × List (RegionName × TileDType))
+  | [] => pure (env, acc)
+  | s :: rest => do
+      let (env, acc) ← collectStmtLoads env acc s
+      collectBodyLoads env acc rest
+end
+
+private def resolveInputTags (k : QKernel) (inputs : List (RegionName × Tensor))
+    (typedFP32 : Option Bool) : Except String (List (RegionName × TileDType)) := do
+  let .mk _ _ body := k
+  let (_, loads) ← collectBodyLoads [] [] body
+  inputs.mapM fun (region, t) => do
+    let dtypes := (loads.filter (·.1 == region)).map Prod.snd
+    match t.dtype with
+    | .fp32 =>
+      let tag ← match typedFP32 with
+        | some flag =>
+          let expected : TileDType := if flag then .fp32 else .real
+          for d in dtypes do
+            unless d == expected do
+              throw s!"input {region.name} is tagged {repr expected}, but kernel loads {repr d}"
+          pure expected
+        | none =>
+          for d in dtypes do
+            unless d == .fp32 || d == .real do
+              throw s!"input {region.name} has fp32 storage, but kernel loads {repr d}"
+          if dtypes.contains .fp32 && dtypes.contains .real then
+            throw s!"input {region.name} has fp32 storage, but kernel loads both fp32 and real"
+          pure (if dtypes.contains .fp32 then .fp32 else .real)
+      pure (region, tag)
+    | .fp64 =>
+      for d in dtypes do
+        unless d == .real do
+          throw s!"input {region.name} has fp64 storage, but kernel loads {repr d}"
+      pure (region, .real)
+    | .int32 | .int64 =>
+      for d in dtypes do
+        unless d == .int do
+          throw s!"input {region.name} has {repr t.dtype} storage, but kernel loads {repr d}"
+      pure (region, .int)
+    | _ => throw "file input storage must be FP32, FP64, int32, or int64"
 
 -- Direct conversion lands above the BF16 midpoint. A detour through FP32
 -- would hit the midpoint itself and round down to 0x3f80.
@@ -59,7 +390,7 @@ private def resultTensor (s : State Float) (port : Port) : Except String Tensor 
   for i in [:elementCount port.shape] do
     let some cell := s.cells[(port.name,port.offset i)]? | throw s!"missing write to {port.name.name}[{i}]"
     let bits ← match cell, port.dtype with
-      | .mk .real x, .fp32 => pure x.toFloat32.toBits.toNat
+      | .mk .real x, .fp32 | .mk .fp32 x, .fp32 => pure x.toFloat32.toBits.toNat
       | .mk .real x, .fp64 => pure x.toBits.toNat
       | .mk .bf16 x, .bf16 => pure (Binary64.bf16Bits x)
       | _, _ => throw s!"unexpected store dtype at {port.name.name}[{i}]"
@@ -68,14 +399,16 @@ private def resultTensor (s : State Float) (port : Port) : Except String Tensor 
 
 private def runFiles (execute : QKernel → List Nat → State Float → Except String (State Float))
     (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) : Except String (List Tensor) := do
-  unless inputs.all (fun (_,t) => t.dtype == .fp32 || t.dtype == .fp64) do
-    throw "floating file input storage must be FP32 or FP64"
+    (outputs : List Port) (typedFP32 : Option Bool) : Except String (List Tensor) := do
+  unless inputs.all (fun (_,t) => inputSupported t.dtype) do
+    throw "file input storage must be FP32, FP64, int32, or int64"
+  let inputTags ← resolveInputTags k inputs typedFP32
   let initial : State Float := {
-    init := fun region i => .mk .real <| Id.run do
-      let some t := inputs.lookup region | return Float.nan
-      if i ≥ elementCount t.shape then return Float.nan
-      return decode t i
+    init := fun region i => Id.run do
+      let some t := inputs.lookup region | return .mk .real Float.nan
+      if i ≥ elementCount t.shape then return .mk .real Float.nan
+      let tag := (inputTags.lookup region).getD .real
+      return decode tag t i
     pids := fun _ => 0, numPids := fun _ => 1
     undef := fun d _ _ => FP.Structural.defaultValue d }
   let s ← execute k dims initial
@@ -85,19 +418,20 @@ private def runFiles (execute : QKernel → List Nat → State Float → Except 
   outputs.mapM (resultTensor s)
 
 def runFloatFiles (algebra : CAlgebra Float) (dims : List Nat) (k : QKernel)
-    (inputs : List (RegionName × Tensor)) (outputs : List Port) : Except String (List Tensor) :=
+    (inputs : List (RegionName × Tensor)) (outputs : List Port)
+    (typedFP32 : Option Bool := none) : Except String (List Tensor) :=
   runFiles (fun kernel grid initial =>
     do
       let some s := runGrid algebra kernel grid initial | throw "kernel execution failed"
-      return s) dims k inputs outputs
+      return s) dims k inputs outputs typedFP32
 
 def runSourceRoundedFiles (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) : Except String (List Tensor) :=
-  runFiles Binary64.runSourceRoundedGrid dims k inputs outputs
+    (outputs : List Port) (typedFP32 : Option Bool := none) : Except String (List Tensor) :=
+  runFiles Binary64.runSourceRoundedGrid dims k inputs outputs typedFP32
 
 def runBinary64Files (dims : List Nat) (k : QKernel) (inputs : List (RegionName × Tensor))
-    (outputs : List Port) : Except String (List Tensor) :=
-  runFloatFiles Binary64.algebra dims k inputs outputs
+    (outputs : List Port) (typedFP32 : Option Bool := none) : Except String (List Tensor) :=
+  runFloatFiles Binary64.algebra dims k inputs outputs typedFP32
 
 -- The checked file entry rejects even an unsupported operation that a false
 -- branch would otherwise hide; without admission this launch would succeed.
@@ -107,5 +441,76 @@ private def unsupportedDeadBranch : QKernel := .mk [] ["out"] [
 
 #guard (runSourceRoundedFiles [1] unsupportedDeadBranch [] [⟨"out", .fp32, [1], none⟩]) ==
   .error "kernel outside source-rounded precision/operation fragment"
+
+-- Input dtype-tag derivation and loud mismatch rejection regressions.
+private def packLE (width val : Nat) : ByteArray := Id.run do
+  let mut bytes := ByteArray.empty
+  for j in [:width] do bytes := bytes.push (val >>> (8 * j)).toUInt8
+  return bytes
+
+private def fp32ScalarTensor (x : Float) : Tensor :=
+  ⟨.fp32, [1], packLE 4 x.toFloat32.toBits.toNat⟩
+
+private def fp64ScalarTensor (x : Float) : Tensor :=
+  ⟨.fp64, [1], packLE 8 x.toBits.toNat⟩
+
+private def int32ScalarTensor (z : Int) : Tensor :=
+  ⟨.int32, [1], packLE 4 (BitVec.ofInt 32 z).toNat⟩
+
+private def int64ScalarTensor (z : Int) : Tensor :=
+  ⟨.int64, [1], packLE 8 (BitVec.ofInt 64 z).toNat⟩
+
+private def typedFP32CopyKernel : QKernel := .mk ["x"] ["out"] [
+  .store .fp32 [] (.region "out" (.constNat 0))
+    (.alg (.load .fp32 (.region "x" (.constNat 0)) .none)) .none]
+
+private def realCopyKernel : QKernel := .mk ["x"] ["out"] [
+  .store .real [] (.region "out" (.constNat 0))
+    (.alg (.load .real (.region "x" (.constNat 0)) .none)) .none]
+
+private def mixedSamePortKernel : QKernel := .mk ["x"] ["out"] [
+  .assign .fp32 [] "a" (.alg (.load .fp32 (.region "x" (.constNat 0)) .none)),
+  .store .real [] (.region "out" (.constNat 0))
+    (.alg (.load .real (.region "x" (.constNat 0)) .none)) .none]
+
+private def mixedDistinctPortsKernel : QKernel := .mk ["x", "y"] ["out"] [
+  .assign .fp32 [] "a" (.alg (.load .fp32 (.region "x" (.constNat 0)) .none)),
+  .assign .real [] "b" (.alg (.load .real (.region "y" (.constNat 0)) .none)),
+  .store .real [] (.region "out" (.constNat 0))
+    (.alg (.add .real .nil (.castFloat .fp32 .real (.ref .fp32 [] "a")) (.ref .real [] "b"))) .none]
+
+private def signedIntToFloatKernel : QKernel := .mk ["idx"] ["out"] [
+  .store .real [] (.region "out" (.constNat 0))
+    (.alg (.intToReal (.load .int (.region "idx" (.constNat 0)) .none))) .none]
+
+-- Automatic derivation tags typed FP32 inputs as `.fp32` and rejects explicit mismatches.
+#guard runBinary64Files [1] typedFP32CopyKernel [("x", fp32ScalarTensor 3.5)]
+    [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor 3.5]
+#guard !(runBinary64Files [1] typedFP32CopyKernel [("x", fp32ScalarTensor 3.5)]
+    [⟨"out", .fp32, [1], none⟩] (some false)).isOk
+#guard !(runBinary64Files [1] realCopyKernel [("x", fp32ScalarTensor 3.5)]
+    [⟨"out", .fp32, [1], none⟩] (some true)).isOk
+-- Distinct FP32 ports may carry different cell tags; a single port with both tags fails loudly.
+#guard runBinary64Files [1] mixedDistinctPortsKernel
+    [("x", fp32ScalarTensor 3.5), ("y", fp32ScalarTensor 1.25)]
+    [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor 4.75]
+#guard !(runBinary64Files [1] mixedSamePortKernel [("x", fp32ScalarTensor 3.5)]
+    [⟨"out", .fp32, [1], none⟩]).isOk
+-- Cross-family input mismatches (FP64→fp32, int32/int64→real, fp32→int) fail loudly.
+#guard !(runBinary64Files [1] typedFP32CopyKernel [("x", fp64ScalarTensor 3.5)]
+    [⟨"out", .fp32, [1], none⟩]).isOk
+#guard !(runBinary64Files [1] realCopyKernel [("x", int32ScalarTensor (-7))]
+    [⟨"out", .fp32, [1], none⟩]).isOk
+#guard !(runBinary64Files [1] realCopyKernel [("x", int64ScalarTensor (-7))]
+    [⟨"out", .fp32, [1], none⟩]).isOk
+#guard !(runBinary64Files [1] signedIntToFloatKernel [("idx", fp32ScalarTensor 1.0)]
+    [⟨"out", .fp32, [1], none⟩]).isOk
+-- Signed int32 and int64 decoding preserve negative values (including INT32_MIN).
+#guard runBinary64Files [1] signedIntToFloatKernel [("idx", int32ScalarTensor (-100))]
+    [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor (-100.0)]
+#guard runBinary64Files [1] signedIntToFloatKernel [("idx", int32ScalarTensor (-2147483648))]
+    [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor (-2147483648.0)]
+#guard runBinary64Files [1] signedIntToFloatKernel [("idx", int64ScalarTensor (-100))]
+    [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor (-100.0)]
 
 end VeriTile.Interp.Run

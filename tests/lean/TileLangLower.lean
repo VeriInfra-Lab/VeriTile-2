@@ -7,9 +7,9 @@ open Lean VeriTile.TileLang VeriTile.Triton
 namespace TileLangLowerTests
 
 private def source : Program := tilelang {
-  @tilelang.jit def adjust(X, Y): {
+  @tilelang.jit def adjust(X): {
     X: T.Tensor([4], T.int32);
-    Y: T.Tensor([4], T.int32);
+    Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=1) as b: {
       v = X[b];
       ok = v < 1;
@@ -68,7 +68,7 @@ example : factory.lower = .ok ⟨`make, `run, 4, 1, [(`X, 4), (`Y, 4)], `Y,
   with_unfolding_all rfl
 
 private def repeated : Program := tilelang {
-  @tilelang.jit def count(Y: T.Tensor([4], T.int32)): {
+  @tilelang.jit def count(): {Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=1) as b: {for i in range(2): {Y[b] = i}};
     return Y
   }
@@ -81,32 +81,32 @@ private def error? (p : Program) : Option String :=
   match p.lower with | .error e => some e | .ok _ => none
 
 #guard error? (tilelang {
-  @tilelang.jit def f(Y: T.Tensor([4], T.int32)): {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=1) as b: {Y[b] = True}; return Y}
 }) == some "int32 tensor store expects int32"
 
 #guard error? (tilelang {
-  @tilelang.jit def f(Y: T.Tensor([3], T.int32)): {
+  @tilelang.jit def f(): {Y = T.empty([3], T.int32);
     with T.Kernel(4, threads=1) as b: {Y[b] = 1}; return Y}
 }) == some "unproved one-dimensional tensor index"
 
 #guard error? (tilelang {
-  @tilelang.jit def f(Y: T.Tensor([4], T.int32)): {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=1) as b: {T.clear(Y)}; return Y}
 }) == some "T.clear needs an operator or synchronization contract (#85–#90)"
 
 #guard error? (tilelang {
-  @tilelang.jit def f(Y: T.Tensor([4], T.int32)): {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=32) as b: {Y[b] = 1}; return Y}
 }) == some "core lowering requires a literal one-dimensional grid and threads=1"
 
 #guard error? (tilelang {
-  @tilelang.jit def f(Y: T.Tensor([4], T.int32)): {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=1) as b: {T.mbarrier_arrive(mbarrier=Y)}; return Y}
 }) == some "T.mbarrier_arrive needs an operator or synchronization contract (#85–#90)"
 
 #guard error? (tilelang {
-  @tilelang.jit def f(Y: T.Tensor([4], T.int32)): {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
     k = 3; with T.Kernel(4, threads=1) as b: {Y[b] = k}; return Y}
 }) == some "prelude requires static specialization (#84/#90)"
 

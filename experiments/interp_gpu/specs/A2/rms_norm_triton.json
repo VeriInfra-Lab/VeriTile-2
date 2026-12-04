@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rms_norm_triton",
+    "lean": "VeriTile.Bench.TritonBenchG.RmsNormTriton.rawKernel",
+    "source": "bench/tritonbench_g/rms_norm_triton/rms_norm_triton.py::rms_norm_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Y",
+      "buffer": "Y"
+    },
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "W",
+      "buffer": "W"
+    },
+    {
+      "parameter": "y_stride_r",
+      "value": 3
+    },
+    {
+      "parameter": "y_stride_c",
+      "value": 1
+    },
+    {
+      "parameter": "x_stride_r",
+      "value": 3
+    },
+    {
+      "parameter": "x_stride_c",
+      "value": 1
+    },
+    {
+      "parameter": "N",
+      "value": 3
+    },
+    {
+      "parameter": "eps",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/rms_norm_triton-in-X.tensor"
+        },
+        "W": {
+          "dtype": "fp32",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_a2/rms_norm_triton-in-W.tensor"
+        }
+      },
+      "expected": {
+        "Y": "tests/interp/fixtures/family_a2/rms_norm_triton-out-Y.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Y",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    }
+  ]
+}

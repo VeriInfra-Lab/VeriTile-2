@@ -322,7 +322,7 @@ example : Body := triton {
   }
 }
 
-private def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
+def launchArgs (a : Agent) (reading : DL.WaitReading := .eq) : LaunchArgs :=
   { agent := a, numRanks := 2, symmetric := fun _ => Bool.true
     signalRegion := fun p => if p.region = "nvflag" then some (.nvshmem Bool.true) else
       if p.region = "signal" then some .int64 else
@@ -347,15 +347,15 @@ theorem gpuSpinWaitTag :
 private def flatEvents (program : List (Stmt ⊕ Emission)) : List Event :=
   program.filterMap fun item => item.getRight?.map (·.event)
 
-private def k11Body (flags : RegionName) (rank : Nat := 0) : Body := triton {
+def k11Body (flags : RegionName) (rank : Nat := 0) : Body := triton {
   barrier_all_intra_node_atomic_cas_block($(rank), $(rank), $((2 : Nat)), flags)
 }
 
 private def k11Cta : Cta := ⟨0, [0]⟩
 
-private abbrev K11Group := Emission × List Emission
+abbrev K11Group := Emission × List Emission
 
-private noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : BlockState) :
+noncomputable def k11Cuts (args : LaunchArgs) (pc : Cursor) (state : BlockState) :
     Nat → Option (List K11Group)
   | 0 => do
     guard (← pc.prepare args state).next.isNone
@@ -388,13 +388,13 @@ theorem k11TwoThreads :
       roster.mapM fun args => k11Cuts args body.start default 4) =
         some [k11Expected 0, k11Expected 1] := by rfl'
 
-private noncomputable def k11Programs (rank : Nat) : Option (List (Agent × List K11Group)) := do
+noncomputable def k11Programs (rank : Nat) : Option (List (Agent × List K11Group)) := do
   let body := k11Body "flag" rank
   let roster ← body.threadArgs (launchArgs (.cta ⟨rank, [0]⟩)) 2
   roster.mapM fun args => return (args.agent, ← k11Cuts args body.start default 4)
 
 -- The source kernel lies between the pilot's host-stream markers.
-private def k11PilotGroups (rank lane : Fin 2) : List K11Group :=
+def k11PilotGroups (rank lane : Fin 2) : List K11Group :=
   let role : VeriTile.Tests.T05Pilot.Whole.Role 2 2 256 64 := .lane rank lane
   ((role.groups Bool.true).drop 1).take 4
 
@@ -525,9 +525,22 @@ theorem k11LaunchSound (w : CellWrites) : SoundLaunch (k11EventLaunch w) where
 
 end K11
 
+-- Signed Q5(d): a CTA fence is not a CTA rendezvous before an elected release.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  threadIdx = tid(axis=0)
+  libshmem_device.fence()
+  if threadIdx == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+/-- Repaired K6 client: D8 orders the CTA prefix before thread zero. -/
 private def k6SignalBranch (p : RegionName) (signal : Nat) : Body := triton {
   threadIdx = tid(axis=0)
   libshmem_device.fence()
+  __syncthreads()
   if threadIdx == 0 {
     if $(signal) == $((1 : Nat)) {
       libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
@@ -541,8 +554,10 @@ set_option maxHeartbeats 100000 in
 theorem k6SignalActor :
     let args := launchArgs (.cta k11Cta)
     let lane := Agent.thread k11Cta 0 0
-    (projectFlat args 3 (k6SignalBranch "nvflag" 1).start default).map (List.filterMap Sum.getRight?) =
+    (projectFlat args 5 (k6SignalBranch "nvflag" 1).start default).map (List.filterMap Sum.getRight?) =
       some [⟨args.agent, .fence (.shmem .release), .noValue⟩,
+        ⟨args.agent, .bump ⟨.phase k11Cta 0,.add,1,.atomic .cta .release⟩,.noValue⟩,
+        ⟨args.agent, .wait (.phase k11Cta 0) .ge 1 (.atomic .cta .acquire),.noValue⟩,
         ⟨lane, .bump ⟨.word ⟨.global 1, "nvflag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
         ⟨lane, .wait (.word ⟨.global 0, "nvflag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
   rfl'
@@ -789,6 +804,123 @@ theorem firstFenceStopBoundary :
 #axiomsClean firstFenceStopBoundary
 #axiomsClean UntilUnstable.stop_no_suffixFrame
 #axiomsClean agentProgram_projectFlat_untilUnstable_boundary
+
+private def leadingFlagFences (p : RegionName) : Body := triton {
+  membar(scope="cta")
+  libshmem_device.fence()
+  flag = tl.load(p, dtype=tl.uint64)
+  if flag == 1 {
+    membar(scope="cta")
+  } else {
+    libshmem_device.fence()
+  }
+}
+
+private noncomputable def afterLeadingFence (p : RegionName) : Cursor :=
+  match ((leadingFlagFences p).start.prepare fenceArgs ((flagState 0).view fenceArgs.agent)).bind (·.next) with
+  | some (group, rest) => rest.resume group [none]
+  | none => (leadingFlagFences p).start
+
+private noncomputable def afterSecondFence (p : RegionName) : Cursor :=
+  match ((afterLeadingFence p).prepare fenceArgs ((flagState 0).view fenceArgs.agent)).bind (·.next) with
+  | some (group, rest) => rest.resume group [none]
+  | none => afterLeadingFence p
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1200000 in
+private theorem leadingFlagChangedViewChangesTail :
+    let rest := afterSecondFence "flag"
+    let events := fun n => (projectFlat fenceArgs 1 rest ((flagState n).view fenceArgs.agent)).map flatEvents
+    events 0 = some [.fence (.shmem .release)] ∧ events 1 = some [.fence .plain] := by
+  constructor <;> rfl'
+
+private theorem leadingFlagChangedViewHasNoFrame :
+    ¬ SuffixFrame fenceArgs (afterSecondFence "flag")
+        ((flagState 0).view fenceArgs.agent) ((flagState 1).view fenceArgs.agent) := by
+  intro frame
+  obtain ⟨old, fresh⟩ := leadingFlagChangedViewChangesTail
+  dsimp only at old fresh
+  obtain ⟨flat, run, events⟩ := Option.map_eq_some_iff.mp old
+  have replay := projectFlat_frame frame run
+  rw [replay] at fresh
+  simp only [Option.map_some, Option.some.injEq] at fresh
+  rw [events] at fresh
+  cases fresh
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 3000000 in
+/-- #884: Committed `UntilUnstable.emit` instance on a two-group prefix
+(`membar(scope="cta")` via `emit` in `flagState 0`, followed by
+`libshmem_device.fence()` via `stop` when the flag changes from `0` to `1`).
+Exercises both `agentProgram_projectFlat_untilUnstable` across the two-group
+prefix (`seen` of length 4) and `agentProgram_projectFlat_untilUnstable_boundary`
+to obtain existential witnesses where `projectFlat` succeeds and `SuffixFrame`
+fails (without relating those witnesses to the path's stopping cut or `flat`). -/
+theorem twoGroupEmitStopBoundary :
+    let pc0 := (leadingFlagFences "flag").start
+    let pc1 := afterLeadingFence "flag"
+    let σ := flagState 0
+    let seen : List (DistState × (Segment ⊕ Event)) :=
+      [(σ, .inl ((agentProgram fenceArgs).segment pc0)), (σ, .inr (.fence .plain)),
+       (σ, .inl ((agentProgram fenceArgs).segment pc1)), (σ, .inr (.fence (.shmem .release)))]
+    ∃ (flat : List (Stmt ⊕ Emission))
+      (later before after : List (Segment ⊕ Event))
+      (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
+      (n : Nat) (flat' : List (Stmt ⊕ Emission)),
+      projectFlat fenceArgs 3 pc0 (σ.view fenceArgs.agent) = some flat ∧
+      UntilUnstable fenceArgs pc0 σ seen later ∧
+      (agentProgram fenceArgs).Steps pc0 (seen.map Prod.snd ++ later) ∧
+      (AgentProgram.ofBody fenceArgs.agent).Steps flat (before ++ after) ∧
+      List.Forall₂ AgreesAt seen before ∧
+      projectFlat fenceArgs (n + 1) pc' (σ'.view fenceArgs.agent) = some flat' ∧
+      pc'.prepare fenceArgs (σ'.view fenceArgs.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame fenceArgs rest ready.evaluated.state (τ'.view fenceArgs.agent) := by
+  dsimp only
+  let pc0 := (leadingFlagFences "flag").start
+  let pc1 := afterLeadingFence "flag"
+  let σ := flagState 0
+  let τ := flagState 1
+  let seen : List (DistState × (Segment ⊕ Event)) :=
+    [(σ, .inl ((agentProgram fenceArgs).segment pc0)), (σ, .inr (.fence .plain)),
+     (σ, .inl ((agentProgram fenceArgs).segment pc1)), (σ, .inr (.fence (.shmem .release)))]
+  have h : ∃ later, UntilUnstable fenceArgs pc0 σ seen later := by
+    eapply Exists.intro
+    eapply UntilUnstable.emit (τ := σ) (e := fenceEmission .plain) (es := [])
+      (vs := [none]) (ranks := rfl) (arity := rfl)
+    · rfl'
+    · intro ready group rest hprep hnext
+      have hsame : ready.evaluated.state = σ.view fenceArgs.agent := by
+        have hEq : pc0.prepare fenceArgs (σ.view fenceArgs.agent) = some ready := hprep
+        have hVal : ∃ r0, pc0.prepare fenceArgs (σ.view fenceArgs.agent) = some r0 ∧
+            r0.evaluated.state = σ.view fenceArgs.agent := ⟨_, rfl, by rfl'⟩
+        obtain ⟨r0, hr0, hst⟩ := hVal
+        rw [hr0, Option.some.injEq] at hEq
+        subst hEq
+        exact hst
+      rw [hsame]
+      exact SuffixFrame.refl fenceArgs rest (σ.view fenceArgs.agent)
+    · eapply UntilUnstable.stop (τ := τ) (e := fenceEmission (.shmem .release)) (es := [])
+        (vs := [none]) (ranks := rfl) (arity := rfl)
+      · rfl'
+      · rfl'
+      · rfl'
+      · exact leadingFlagChangedViewHasNoFrame
+      · eapply CursorStepsAt.emit (e := fenceEmission .plain) (es := []) (vs := [none]) (arity := rfl)
+        · rfl'
+        · apply AgentProgram.Steps.finish (σ := τ)
+          rfl'
+  obtain ⟨later, boundary⟩ := h
+  have existsFlat : (projectFlat fenceArgs 3 pc0 (σ.view fenceArgs.agent)).isSome := by rfl'
+  obtain ⟨flat, projection⟩ := Option.isSome_iff_exists.mp existsFlat
+  obtain ⟨before, after, issues, same⟩ := agentProgram_projectFlat_untilUnstable boundary rfl projection
+  obtain ⟨pc', σ', τ', ready, group, rest, n, flat', hflat', hprep, hnext, hunstable⟩ :=
+    agentProgram_projectFlat_untilUnstable_boundary boundary rfl projection
+  exact ⟨flat, later, before, after, pc', σ', τ', ready, group, rest, n, flat',
+    projection, boundary, boundary.steps, issues, same, hflat', hprep, hnext, hunstable⟩
+
+#print axioms twoGroupEmitStopBoundary
+#axiomsClean twoGroupEmitStopBoundary
 
 #print axioms changedViewChangesTail
 

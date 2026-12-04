@@ -278,8 +278,8 @@ theorem fireReturnsEight {P} (l : VeriTile.Dist.Launch P) (s : Machine) (p : Add
 
 #axiomsClean fireReturnsEight
 
-/-- The signed scheduler reads only natural-tagged words. A physical int64
-allocation needs the checked word reinterpretation in the pointer-view client. -/
+/-- The frozen scheduler reads only natural-tagged words. A physical int64
+allocation enters S4 through its counting view (`int64ReadyFires` below). -/
 theorem signedCellCannotFire {P} (l : VeriTile.Dist.Launch P) (s : Machine) (p : Addr)
     (hs : s.mem.cell p = .of .int (-1)) (a : Agent) (m : DistState)
     (pending : List Outstanding) (result : Option MemCell) :
@@ -304,6 +304,83 @@ theorem bindingReturnsObservation :
   exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
 
 #axiomsClean bindingReturnsObservation
+
+/-! #886. The repaired host allocates `ready` as int64 (T07:517). The NVSHMEM
+counting view (`nvshmem_signal_uint64`) imports the word's uint64 bit pattern,
+the frozen S4 wait fires on the imported word, and the cursor resumes the
+source with the word S4 returns. -/
+private def readyWord : Addr := ⟨.global 0, "signal", 3⟩
+private def readyEvent : Event := .wait (.word readyWord) .eq 7 (.shmem .acquire)
+private noncomputable def stored (v : Int) : DistState :=
+  (DistState.single default).putCell readyWord (.of .int v)
+private noncomputable def counted (v : Int) (n : Nat) : DistState :=
+  (stored v).putCell readyWord (.of .nat n)
+private noncomputable def install (signedStorage : Bool) (v : Int) : Except String DistState :=
+  (Frontend.SignalRegion.Reading.nvshmem signedStorage).install "ready" (stored v) readyWord
+
+private def viewArgs (signedStorage : Bool) : LaunchArgs :=
+  { wordArgs with signalRegion := fun p =>
+      if p.region = "signal" then some (.nvshmem signedStorage) else none }
+
+/-- The event lowered from the actual repaired site. -/
+private noncomputable def repairedEvent (layout : LaunchArgs) : Option Event := do
+  let first ← (repairedSite "signal" 3 7).start.prepare layout default
+  return (← first.next).1.head.event
+
+/-- `tile_ready` after resuming the actual site with a wait result. -/
+private noncomputable def tileReady (result : MemCell) : Option Bool := do
+  let first ← (repairedSite "signal" 3 7).start.prepare wordArgs default
+  let (g, pc) ← first.next
+  let stop ← (pc.resume g [some result]).prepare wordArgs first.evaluated.state
+  return (← stop.evaluated.state.regs .bool [] "tile_ready").data PUnit.unit
+
+set_option maxRecDepth 8192 in
+/-- An int64 ready word holding 7 fires the lowered EQ 7 wait, which returns
+the natural-tagged word 7; the resumed site sets `tile_ready`. -/
+theorem int64ReadyFires {P} (l : VeriTile.Dist.Launch P) (a : Agent) :
+    install Bool.true 7 = .ok (counted 7 7) ∧
+    repairedEvent wordArgs = some readyEvent ∧
+    Fire l ⟨counted 7 7, [], []⟩ ⟨a, readyEvent, .noValue⟩
+      (counted 7 7) [] (some (.of .nat 7)) ∧
+    tileReady (.of .nat 7) = some Bool.true := by
+  refine ⟨by rfl, by rfl', ?_, by rfl'⟩
+  apply Fire.wait _ _ _ _ _ 7
+  · simp [Machine.count?, counted]
+  · rfl
+
+#axiomsClean int64ReadyFires
+
+/-- Zero and signed −1 block the EQ 7 wait. −1 is the uint64 word 2^64−1. -/
+theorem int64ReadyBlocks {P} (l : VeriTile.Dist.Launch P) (a : Agent) (m : DistState)
+    (pending : List Outstanding) (result : Option MemCell) :
+    install Bool.true 0 = .ok (counted 0 0) ∧
+    install Bool.true (-1) = .ok (counted (-1) (2^64-1)) ∧
+    ¬ Fire l ⟨counted 0 0, [], []⟩ ⟨a, readyEvent, .noValue⟩ m pending result ∧
+    ¬ Fire l ⟨counted (-1) (2^64-1), [], []⟩ ⟨a, readyEvent, .noValue⟩ m pending result := by
+  refine ⟨by rfl, by rfl, ?_, ?_⟩ <;>
+  · intro h
+    cases h with
+    | wait _ _ _ _ _ old hw hc =>
+      simp [Machine.count?, counted, DistState.cell_putCell] at hw
+      subst hw
+      simp [Cmp.holds] at hc
+
+#axiomsClean int64ReadyBlocks
+
+set_option maxRecDepth 8192 in
+/-- The wait result has the pinned uint64 type: a GE wait on signed −1 returns
+2^64−1 to the source register. A uint64 view of the int64 backing word is
+refused at installation and by the front end; an unprojected signed cell is
+not a wait result. -/
+theorem int64ReadyTypeAndView :
+    resumed (some (.of .nat (2^64-1))) = some (2^64-1) ∧
+    install Bool.false 7 = .error "ready: expected a uint64 cell" ∧
+    repairedEvent (viewArgs Bool.true) = some readyEvent ∧
+    repairedEvent (viewArgs Bool.false) = none ∧
+    tileReady (.of .int 7) = none := by
+  exact ⟨by rfl', by rfl, by rfl', by rfl', by rfl'⟩
+
+#axiomsClean int64ReadyTypeAndView
 end WaitResult
 
 end VeriTile.Tests.TritonDistShmem

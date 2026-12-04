@@ -2,7 +2,7 @@ import VeriTile.TileLang.DSL.Alloc
 import VeriTile.TileLang.DSL.Accepted
 
 /-! A3.4. Checked scalar operations use the same signed int32 carrier as the
-TileLang core lowerer. Direct element accesses check physical buffer bounds.
+TileLang core lowerer and fail on signed overflow instead of wrapping (#971). Direct element accesses check physical buffer bounds.
 Range descriptors are available to region operations. Scalar statements reject
 vector-valued loads until their by-value representation is modeled. -/
 namespace VeriTile.TileLang
@@ -46,17 +46,21 @@ private def boolean : Scalar → Except String Bool
 
 private def narrow (i : Int) := (Int32.ofInt i).toInt
 
+private def int32 (i : Int) : Except String Scalar := do
+  unless -2^31 ≤ i && i < 2^31 do throw "signed int32 overflow"
+  return .integer i
+
 private def binary (op : Binary) (x y : Scalar) : Except String Scalar := do
   match x, y with
   | .integer a, .integer b =>
     match op with
-    | .add => return .integer (narrow (a+b))
-    | .sub => return .integer (narrow (a-b))
-    | .mul => return .integer (narrow (a*b))
+    | .add => int32 (a+b)
+    | .sub => int32 (a-b)
+    | .mul => int32 (a*b)
     | .floorDiv | .mod =>
       if b == 0 then throw "integer division by zero"
       let q := if b > 0 then a / b else (-a) / (-b)
-      return .integer (narrow (if op == .floorDiv then q else a-b*q))
+      int32 (if op == .floorDiv then q else a-b*q)
     | .xor => return .integer ((Int32.ofInt a ^^^ Int32.ofInt b).toInt)
     | .eq => return .boolean (a == b)
     | .ne => return .boolean (a != b)
@@ -123,7 +127,7 @@ def eval (f : Frame) : Value → Except String Scalar
   | .ident n => do
     let some v := f.names.lookup n | throw s!"unbound name {n}"
     return v
-  | .neg x => do return .integer (narrow (-(← integer (← eval f x))))
+  | .neg x => do int32 (-(← integer (← eval f x)))
   | .not x => do return .boolean (!(← boolean (← eval f x)))
   | .binary .and x y => do
     if ← boolean (← eval f x) then return .boolean (← boolean (← eval f y)) else return .boolean false

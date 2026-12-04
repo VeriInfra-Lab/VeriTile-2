@@ -183,7 +183,7 @@ theorem cross_rank_edge {i j : Nat} {x y : Occurrence}
     cases py
   · obtain ⟨a,b,_,_,ae,be,_,_,ss⟩ := rf
     exact sync ae be ss
-  · obtain ⟨a,ev,b,c,v,m,threshold,m',_,ae,bump,be,_,modes⟩ := count
+  · obtain ⟨a,ev,b,c,v,m,_,threshold,m',_,ae,bump,be,_,_,_,modes⟩ := count
     rw [left] at ae
     rw [right] at be
     exact sync ae be ⟨c,m,m',bumpRelease bump,rfl,modes⟩

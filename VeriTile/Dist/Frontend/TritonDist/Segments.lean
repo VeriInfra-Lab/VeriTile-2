@@ -5,6 +5,7 @@ import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
+import VeriTile.Dist.Frontend.RegionHandoff
 import VeriTile.Dist.State
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Triton.KernelLemmas.EvalHelpers
@@ -16,6 +17,14 @@ out of the code as atomic nodes (#696). The operands of these nodes, and of
 the loops and branches lifted around them, are assigned to registers in the
 preceding code, so a load in them stays in a segment (#755). Instantiation
 and event projection consume this IR. -/
+
+/-- Infer implicit CTA/lane handoffs for a source quotation. A source-transcription
+client may retain the ordinary body for an unprojected kernel. Explicit SIMT
+regions always go through the region checks. -/
+register_option tritonDist.inferImplicitRegions : Bool := {
+  defValue := Bool.true
+  descr := "infer implicit CTA/lane handoffs for distributed source quotations"
+}
 
 namespace VeriTile.Dist.Frontend.TritonDist
 
@@ -30,6 +39,8 @@ inductive Call where
   | extra (call : LanguageExtra.Call)
   | simtParam (width : Bool)
   | gridBarrier (cooperative : Syntax)
+  | selectRole (reg : RegName)
+  | handoff (entry : Bool)
 
 structure ResultRegister where
   name : RegName
@@ -211,6 +222,21 @@ structure Body where
   inputs : List RegionName
   outputs : List RegionName
   nodes : List Node
+
+/-- A launch selects exactly one of the two source-derived programs per agent.
+The internal selector binds a fresh scalar and emits no event. -/
+def Body.forRoles (cta lanes : Body) (reg : RegName) : Body :=
+  let select : CallSite := {
+    id := 0
+    call := .selectRole reg
+    operands := []
+    dest := none
+    waitSource := none
+    operandTypes := []
+    sourceStorage := []
+  }
+  ⟨(cta.inputs ++ lanes.inputs).eraseDups, (cta.outputs ++ lanes.outputs).eraseDups,
+    [.site select, .branch reg lanes.nodes cta.nodes]⟩
 
 /-- Whole-kernel SIMT elaboration starts with the internal lane-parameter cut. -/
 def Body.wholeSimt (body : Body) : Bool :=
@@ -502,10 +528,13 @@ private def isExtraAtomicAdd (raw : Syntax) : Bool :=
 -- The whole-region elaborator injects these two scalar inputs after parsing.
 private def simtParamKind : Name := `VeriTile.Dist.Frontend.TritonDist.simtParam
 
+private def handoffKind : Name := `VeriTile.Dist.Frontend.TritonDist.handoff
+
 private def threadZeroSignalKind : Name := `VeriTile.Dist.Frontend.TritonDist.threadZeroSignal
 
 private def isComposedCall (raw : Syntax) : Bool :=
-  (family? raw.getKind).isSome || raw.isOfKind simtParamKind || raw.isOfKind threadZeroSignalKind
+  (family? raw.getKind).isSome || raw.isOfKind simtParamKind || raw.isOfKind threadZeroSignalKind ||
+    raw.isOfKind handoffKind
 
 private def hasDistributedSyntax (stx : Syntax) : Bool :=
   (stx.find? isComposedCall).isSome
@@ -606,6 +635,9 @@ private def placeholder (raw : Syntax) (operands : Array CapturedOperand) :
 
 private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
     TermElabM (TSyntax `term) := do
+  if raw.isOfKind handoffKind then
+    if raw[0].getAtomVal == "entry" then return ← `(Call.handoff Bool.true)
+    return ← `(Call.handoff Bool.false)
   if raw.isOfKind simtParamKind then
     if raw[0].getAtomVal == "width" then return ← `(Call.simtParam Bool.true)
     return ← `(Call.simtParam Bool.false)
@@ -946,13 +978,15 @@ private def isSimtSyntax (raw : Syntax) : Bool :=
     Bool.true
   | _ => Bool.false
 
-private partial def hasCtaBarrier (raw : Syntax) : Bool :=
-  if isSimtSyntax raw then Bool.false
-  else if raw.isOfKind ``pendingExtraStmt then
+private def isCtaBarrier (raw : Syntax) : Bool :=
+  if raw.isOfKind ``pendingExtraStmt then
     match (⟨raw[0]⟩ : TSyntax `extraCallStmt) with
     | `(extraCallStmt| __syncthreads()) => Bool.true
     | _ => Bool.false
-  else raw.getArgs.any hasCtaBarrier
+  else Bool.false
+
+private partial def hasCtaBarrier (raw : Syntax) : Bool :=
+  !isSimtSyntax raw && (isCtaBarrier raw || raw.getArgs.any hasCtaBarrier)
 
 private def threadIndexBinding (stmt : TritonStmt) : Option Name := do
   let `(tritonStmt| $name:ident = $rhs:tritonExpr) := stmt | none
@@ -1006,34 +1040,133 @@ private def isThreadWait (raw : Syntax) : Bool :=
     Bool.true
   | _ => Bool.false
 
-/-- A pending wait can cross another thread-zero branch. Only a direct CTA
-barrier discharges it; finding a barrier inside a conditional is insufficient. -/
-private def afterThreadWait (pending threadBranch hasWait : Bool) (raw : Syntax) :
-    Except String Bool := do
-  if threadBranch then return pending || hasWait
-  if !pending then return Bool.false
-  if raw.isOfKind ``pendingExtraStmt then
-    if let `(extraCallStmt| __syncthreads()) := (⟨raw[0]⟩ : TSyntax `extraCallStmt) then
-      return Bool.false
-  throw "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement"
+/-- A scalar expression admitted between a CTA barrier and an elected release.
+Calls with pointer effects and unknown calls cannot discharge the requirement. -/
+private partial def scalarExpr (expr : TritonExpr) : Bool :=
+  match unparen expr with
+  | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term))
+  | `(tritonExpr| tl.program_id($_:num)) | `(tritonExpr| tl.program_id(axis=$_:num))
+  | `(tritonExpr| tl.num_programs($_:num)) | `(tritonExpr| tl.num_programs(axis=$_:num)) => Bool.true
+  | `(tritonExpr| -$a:tritonExpr) => scalarExpr a
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) | `(tritonExpr| $a:tritonExpr // $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr % $b:tritonExpr) | `(tritonExpr| $a:tritonExpr == $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr != $b:tritonExpr) | `(tritonExpr| $a:tritonExpr < $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr <= $b:tritonExpr) | `(tritonExpr| $a:tritonExpr > $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr >= $b:tritonExpr) | `(tritonExpr| $a:tritonExpr and $b:tritonExpr)
+    => scalarExpr a && scalarExpr b
+  | _ => Bool.false
+
+private def ctaWork (raw : Syntax) : Bool :=
+  if (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
+  if let some cond := branchCondition? raw then !scalarExpr cond else
+  match (⟨raw⟩ : TritonStmt) with
+  | `(tritonStmt| $_:ident = $rhs:tritonExpr) => !scalarExpr rhs
+  | _ => Bool.true
+
+private def threadRelease (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.signal_op($_:tritonExpr, $_:tritonExpr, $_:tritonExpr, $_:tritonExpr)) =>
+    Bool.true
+  | _ => Bool.false
+
+private def effectfulRelease (raw : Syntax) : Bool :=
+  if !raw.isOfKind ``pendingShmemStmt then Bool.false else
+  match (⟨raw[0]⟩ : TSyntax `shmemCallStmt) with
+  | `(shmemCallStmt| libshmem_device.signal_op($p:tritonExpr, $v:tritonExpr, $_:tritonExpr, $peer:tritonExpr)) =>
+    !scalarExpr p || !scalarExpr v || !scalarExpr peer
+  | _ => Bool.false
+
+private def signalBody? (index : Name) (raw : Syntax) : Option (Array TritonStmt) := do
+  let body ← threadZeroBranch index ⟨raw⟩
+  guard (!body.any (usesName index ·.raw) && body.all threadSignalTree)
+  return body
+
+private def arms (raw : Syntax) : Array (Array Syntax) := Id.run do
+  let args := raw.getArgs
+  let mut result := #[]
+  for i in [1:args.size] do
+    if args[i]!.isOfKind nullKind && args[i-1]!.getAtomVal == "{" then
+      result := result.push args[i]!.getArgs
+  return result
+
+/-- A direct barrier clears the obligation on its own path. At a join every
+possible arm contributes, including the empty else arm of a one-armed if.
+A caller can treat a recognized thread branch as one operation. -/
+private partial def barrierWalk (opens rejects atomic : Syntax → Bool)
+    (message : String) (stmts : Array Syntax) (initial := Bool.false) : Except String Bool := do
+  let mut pending := initial
+  for raw in stmts do
+    if isCtaBarrier raw then
+      pending := Bool.false
+    else
+      if pending && rejects raw then throw message
+      pending := pending || opens raw
+      if !atomic raw && (branchCondition? raw).isSome then
+        let alternatives := arms raw
+        let mut joined := alternatives.size < 2 && pending
+        for body in alternatives do
+          let after ← barrierWalk opens rejects atomic message body pending
+          joined := joined || after
+        pending := joined
+  return pending
+
+/-- A condition is launch-determined only if all its dependencies are unchanged
+launch values or scalar computations from other such values. Assignment under
+a data-dependent guard also taints the assigned name. -/
+private partial def checkLaunchControl (index : Name) (stmts : Array Syntax)
+    (inherited : List Name := []) (underData := Bool.false) : Except String (List Name) := do
+  let mut tainted := inherited
+  for raw in stmts do
+    if (signalBody? index raw).isSome then
+      if underData then
+        throw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
+      continue
+    let depends := fun (e : TritonExpr) => !scalarExpr e || tainted.any (usesName · e.raw)
+    if let some cond := branchCondition? raw then
+      let bodyData := underData || depends cond
+      let options := arms raw
+      let mut joined := if options.size < 2 then tainted else []
+      for branch in options do
+        joined := joined ++ (← checkLaunchControl index branch tainted bodyData)
+      tainted := joined.eraseDups
+    else if let `(tritonStmt| $name:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) then
+      let rhsData := underData || depends rhs
+      tainted := tainted.erase name.getId
+      if rhsData then tainted := name.getId :: tainted
+    else
+      -- A loop body can rebind any of its local variables. Until loops have a
+      -- fixed-point dependence analysis, retain every such name conservatively.
+      tainted := (writes raw ++ tainted).eraseDups
+  return tainted
+
+private def checkElectedBarriers (index : Name) (stmts : Array Syntax) : Except String Unit := do
+  let elected := fun raw => (signalBody? index raw).isSome
+  let contains := fun (pred : Syntax → Bool) raw =>
+    (signalBody? index raw).any fun body => body.any fun stmt => (stmt.raw.find? pred).isSome
+  let impureDecision := fun node => (branchCondition? node).any (!scalarExpr ·) &&
+    (node.find? threadRelease).isSome
+  if stmts.any fun stmt => (stmt.find? (contains fun node => effectfulRelease node || impureDecision node)).isSome then
+    throw "TritonDist: thread-0 release operands must not perform a CTA memory access"
+  let _ ← barrierWalk (contains isThreadWait) (fun raw => !elected raw) elected
+    "TritonDist: thread-0 wait requires a CTA __syncthreads() before the next CTA statement" stmts
+  let _ ← barrierWalk (fun raw => !elected raw && ctaWork raw) (contains threadRelease) elected
+    "TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access" stmts
 
 /-- Issue each `if index == 0` branch of signal calls from the CTA program with
 a thread-0 actor, also under branches whose condition does not read the index
 (K4). Before every other statement that reads the index, re-bind it, so that
 only a path reaching such a statement evaluates `tid(0)`. -/
 private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : Array Syntax) :
-    Except String (Array Syntax × Bool × Bool) := do
+    Array Syntax × Bool := Id.run do
   let mut out := #[]
   let mut found := Bool.false
-  let mut pending := Bool.false
   for raw in stmts do
-    if let some body := threadZeroBranch index ⟨raw⟩ then
-      if !body.any (usesName index ·.raw) && body.all threadSignalTree then
-        pending ← afterThreadWait pending Bool.true (body.any fun stmt => (stmt.raw.find? isThreadWait).isSome) raw
-        out := out ++ body.map (markThreadSignals ·.raw)
-        found := Bool.true
-        continue
-    pending ← afterThreadWait pending Bool.false Bool.false raw
+    if let some body := signalBody? index raw then
+      out := out ++ body.map (markThreadSignals ·.raw)
+      found := Bool.true
+      continue
     match branchCondition? raw with
     | some cond =>
       if usesName index cond.raw || hasDistributedSyntax cond.raw then
@@ -1042,13 +1175,12 @@ private partial def threadZeroBlock (index : Name) (binding : Syntax) (stmts : A
         let mut args := raw.getArgs
         for i in [1:args.size] do
           if args[i]!.isOfKind nullKind && args[i - 1]!.getAtomVal == "{" then
-            let (block, inner, pendingArm) ← threadZeroBlock index binding args[i]!.getArgs
+            let (block, inner) := threadZeroBlock index binding args[i]!.getArgs
             args := args.set! i (args[i]!.setArgs block)
             found := found || inner
-            pending := pending || pendingArm
         out := out.push (raw.setArgs args)
     | none => out := if usesName index raw then out.push binding |>.push raw else out.push raw
-  return (out, found, pending)
+  return (out, found)
 
 /-- K6 and K4: one top-level `tid(0)` binding whose thread-0 branches
 `threadZeroBlock` issues. None if there is no such branch; the binding then
@@ -1058,7 +1190,9 @@ has no projection either way; moving the binding changes no projected path. -/
 private def threadZeroStatements (stmts : Array Syntax) : Except String (Option (Array Syntax)) := do
   let [(index, pos)] := stmts.toList.zipIdx.filterMap (fun (raw, pos) =>
       (threadIndexBinding ⟨raw⟩).map fun name => (name, pos)) | return none
-  let (rest, found, _) ← threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
+  checkElectedBarriers index stmts
+  let _ ← checkLaunchControl index stmts
+  let (rest, found) := threadZeroBlock index stmts[pos]! (stmts.extract (pos + 1) stmts.size)
   return if found then some (stmts.extract 0 pos ++ rest) else none
 
 /-- Inspect the same region declarations emitted by `with_triton_signature`.
@@ -1081,6 +1215,245 @@ private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
         pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
   mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
 
+private def regionSyntax? (raw : Syntax) :=
+  if !raw.isOfKind ``dlStmt then none else
+  match (⟨raw[0]⟩ : TSyntax `distributedCallStmt) with
+  | `(distributedCallStmt| with dl.simt_exec_region() as ($index:ident, $size:ident) {
+      $inner:tritonStmt* }) => some (index, size, inner)
+  | _ => none
+
+private def handoffMarker (entry : Bool) : Syntax :=
+  mkNode handoffKind #[mkAtom (if entry then "entry" else "exit")]
+
+private def laneParam (id : Ident) (field : String) : TermElabM Syntax := do
+  let value : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
+  return (← `(tritonStmt| $id:ident = $value:tritonExpr)).raw
+
+private structure RegionFlow where
+  aliases : List Name := []
+  dataNames : List Name := []
+  dirty : Bool := Bool.false
+  visitedRegion : Bool := Bool.false
+  ordinaryBarrier : Bool := Bool.false
+  regionLocals : List Name := []
+  deriving Inhabited
+
+private def RegionFlow.join (a b : RegionFlow) : RegionFlow :=
+  ⟨(a.aliases ++ b.aliases).eraseDups, (a.dataNames ++ b.dataNames).eraseDups,
+   a.dirty || b.dirty, a.visitedRegion || b.visitedRegion, a.ordinaryBarrier || b.ordinaryBarrier, (a.regionLocals ++ b.regionLocals).eraseDups⟩
+
+private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
+  let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) | none
+  guard (scalarExpr rhs)
+  return (id.getId,rhs)
+
+private def replaceArms (raw : Syntax) (newArms : Array (Array Syntax)) : Syntax := Id.run do
+  let mut args := raw.getArgs
+  let mut j := 0
+  for i in [1:args.size] do
+    if args[i]!.isOfKind nullKind && args[i-1]!.getAtomVal == "{" then
+      args := args.set! i (args[i]!.setArgs newArms[j]!)
+      j := j + 1
+  return raw.setArgs args
+
+private partial def sourceNames (raw : Syntax) : List Name :=
+  if raw.isIdent then [raw.getId] else raw.getArgs.toList.flatMap sourceNames
+
+/-- Backward liveness on the lane replay. No CTA memory access is duplicated.
+A scalar binding is replayed only if a later selected region or its guard uses it. -/
+private partial def trimReplay (input : Array Syntax) (needed : List Name := []) :
+    Array Syntax × List Name := Id.run do
+  let mut out := #[]
+  let mut live := needed
+  let mut inside := Bool.false
+  for raw in input.reverse do
+    if raw.isOfKind handoffKind then
+      inside := raw[0].getAtomVal == "exit"
+      out := out.push raw
+      continue
+    if inside then
+      out := out.push raw
+      live := (live ++ sourceNames raw).eraseDups
+      continue
+    if let some cond := branchCondition? raw then
+      let branches := (arms raw).map fun block => trimReplay block live
+      if branches.any fun b => !b.1.isEmpty then
+        out := out.push (replaceArms raw (branches.map Prod.fst))
+        live := ((sourceNames cond.raw) ++ live ++ branches.toList.flatMap Prod.snd).eraseDups
+    else if let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) then
+      if live.contains id.getId || (rhs.raw.find? isComposedCall).isSome && !rhs.raw.isOfKind simtParamKind then
+        out := out.push raw
+        live := ((live.erase id.getId) ++ sourceNames rhs.raw).eraseDups
+    else
+      out := out.push raw
+      live := (live ++ sourceNames raw).eraseDups
+  return (out.reverse,live)
+
+/-- Names read before a local binding in an explicit region. Local temporaries
+may be reused in the next source region without transmitting a lane register. -/
+private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List Name := Id.run do
+  let mut bound := initial
+  let mut free := []
+  for stmt in inner do
+    match stmt with
+    | `(tritonStmt| $name:ident = $rhs:tritonExpr) =>
+      free := free ++ (sourceNames rhs.raw).filter (!bound.contains ·)
+      bound := name.getId :: bound
+    | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
+  return free.eraseDups
+
+private partial def expandCas (root : String) (raw : Syntax) : TermElabM Syntax := do
+  if raw.isOfKind ``commonStmt then return (← inlineCasHelper root ⟨raw⟩).raw
+  return raw.setArgs (← raw.getArgs.mapM (expandCas root))
+
+private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
+    (dataControl := Bool.false) : TermElabM (Array Syntax × Array Syntax × RegionFlow) := do
+  let mut flow := incoming
+  let mut cta := #[]
+  let mut lanes := #[]
+  let mut pos := 0
+  -- A separating barrier in this block is consumed by the next implicit
+  -- region. A barrier on another path cannot serve as its separator.
+  let mut separator : Option Nat := none
+  while pos < stmts.size do
+    let raw := stmts[pos]!
+    pos := pos + 1
+    if let some (i,n,inner) := regionSyntax? raw then
+      if dataControl then throwErrorAt raw "TritonDist: region requires launch-determined control"
+      if (freeInputs inner #[i.getId,n.getId].toList).any flow.dataNames.contains then
+        throwErrorAt raw "TritonDist: region input depends on CTA memory or an event"
+      if flow.ordinaryBarrier || separator.isSome then
+        throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+      cta := cta ++ #[handoffMarker Bool.true, handoffMarker Bool.false]
+      lanes := lanes ++ #[handoffMarker Bool.true, ← laneParam i "lane", ← laneParam n "width"] ++
+        inner.map (·.raw) ++ #[handoffMarker Bool.false]
+      flow := { flow with
+        visitedRegion := Bool.true, dirty := Bool.true
+        dataNames := (writes raw ++ flow.dataNames).eraseDups
+        regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
+      continue
+    if let some name := threadIndexBinding ⟨raw⟩ then
+      lanes := lanes.push (← laneParam (mkIdentFrom raw name) "lane")
+      flow := { flow with aliases := name :: flow.aliases.erase name, dataNames := flow.dataNames.erase name }
+      continue
+    if let some cond := branchCondition? raw then
+      if flow.regionLocals.any (usesName · cond.raw) then
+        throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
+      if let some index := flow.aliases.find? (usesName · cond.raw) then
+        if let some elected := signalBody? index raw then
+          if dataControl then throwErrorAt raw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
+          if flow.visitedRegion then
+            throwErrorAt raw "TritonDist: a thread-0 branch on a region path requires a separate source barrier"
+          cta := cta ++ elected.map (markThreadSignals ·.raw)
+          flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
+          continue
+        if dataControl || !scalarExpr cond then
+          throwErrorAt raw "TritonDist: region requires launch-determined control"
+        if flow.dataNames.any (usesName · raw) then
+          throwErrorAt raw "TritonDist: region input depends on CTA memory or an event"
+        if flow.dirty then
+          throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
+        if flow.ordinaryBarrier then
+          throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+        if let some index := separator then cta := cta.eraseIdx! index
+        separator := none
+        let mut between := #[]
+        while pos < stmts.size && (pureBinding? stmts[pos]!).isSome do
+          if (flow.aliases ++ flow.regionLocals ++ writes raw).any (usesName · stmts[pos]!) then
+            throwErrorAt stmts[pos]! "TritonDist: CTA continuation cannot read a lane-local register"
+          between := between.push stmts[pos]!
+          pos := pos + 1
+        unless pos < stmts.size && isCtaBarrier stmts[pos]! do
+          throwErrorAt raw "TritonDist: implicit region requires a closing __syncthreads before CTA work"
+        pos := pos + 1
+        cta := cta ++ #[handoffMarker Bool.true, handoffMarker Bool.false] ++ between
+        lanes := lanes ++ #[handoffMarker Bool.true,raw,handoffMarker Bool.false] ++ between
+        flow := { flow with
+          visitedRegion := Bool.true, dirty := Bool.false
+          dataNames := (writes raw ++ between.toList.flatMap writes ++ flow.dataNames).eraseDups
+          regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
+        continue
+      if separator.isSome then
+        if flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+        flow := { flow with ordinaryBarrier := Bool.true }
+        separator := none
+      let isMemoryCondition := !scalarExpr cond
+      if isMemoryCondition then flow := { flow with dirty := Bool.true }
+      let data := dataControl || isMemoryCondition || flow.dataNames.any (usesName · cond.raw)
+      let branches ← (arms raw).mapM fun block => forkBlock block flow data
+      cta := cta.push (replaceArms raw (branches.map Prod.fst))
+      if branches.any (fun b => !b.2.1.isEmpty) then
+        lanes := lanes.push (replaceArms raw (branches.map (·.2.1)))
+      let initial := if branches.size < 2 then flow else branches[0]!.2.2
+      flow := branches.foldl (fun acc b => acc.join b.2.2) initial
+      if data then flow := {flow with dataNames := (writes raw ++ flow.dataNames).eraseDups}
+      continue
+    if isCtaBarrier raw then
+      if separator.isSome && flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+      if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
+      separator := some cta.size
+      cta := cta.push raw
+      flow := { flow with dirty := Bool.false }
+      continue
+    if let some (name,rhs) := pureBinding? raw then
+      if flow.regionLocals.any (usesName · rhs.raw) then
+        throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
+      let dependent := flow.aliases.any (usesName · rhs.raw)
+      let dataBound := dataControl || flow.dataNames.any (usesName · rhs.raw)
+      if !dependent then cta := cta.push raw
+      if !dataBound then lanes := lanes.push raw
+      flow := {flow with
+        regionLocals := flow.regionLocals.erase name
+        aliases := if dependent then name :: flow.aliases.erase name else flow.aliases.erase name
+        dataNames := if dataBound then name :: flow.dataNames.erase name else flow.dataNames.erase name}
+      continue
+    if flow.regionLocals.any (usesName · raw) then
+      throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
+    if (raw.find? isSimtSyntax).isSome || flow.aliases.any (usesName · raw) then
+      throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
+    if separator.isSome && flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+    cta := cta.push raw
+    flow := { flow with
+      dirty := Bool.true, ordinaryBarrier := flow.ordinaryBarrier || separator.isSome
+      dataNames := (writes raw ++ flow.dataNames).eraseDups }
+    separator := none
+  if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
+  if flow.visitedRegion && separator.isSome then
+    throwError "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+  return (cta,lanes,flow)
+
+private def assembleBody (stx : Syntax) (nameRoot : String) (normalized : Array Syntax) (storage : Expr)
+    (transform : Expr → TermElabM Expr) : TermElabM Expr := do
+  let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
+  let rewritten ← liftMacroM <| SignedIntegers.prepareQuotientUpdates rewritten
+  let base ← try
+    withoutErrToSorry <| elabTermAndSynthesize
+      (← `(triton { $rewritten:tritonStmt* })) (some (mkConst ``ComputeKernel))
+  catch e =>
+    let msg ← e.toMessageData.toString
+    if msg.startsWith "unexpected syntax" && (msg.splitOn nameRoot).length > 1 then
+      throwErrorAt stx "unexpected syntax{indentD stx}"
+    throw e
+  let projected ← whnf (mkApp (mkConst ``ComputeKernel.toAlgorithm?) base)
+  unless projected.getAppFn.isConstOf ``Except.ok do
+    throwErrorAt stx "TritonDist: base kernel cannot project to algorithm statements{indentExpr projected}"
+  let alg ← whnf projected.getAppArgs.back!
+  unless alg.getAppFn.isConstOf ``Kernel.mk do
+    throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
+  let args := alg.getAppArgs
+  let split ← IO.mkRef ({storage := some storage} : SplitState)
+  let body ← transform args[2]!
+  SignedIntegers.rejectNaturalSub body
+  let (_, nodes) ← splitList nameRoot state.cuts split [] body
+  let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
+  match checkCutCoverage expectedCuts (← split.get).seen.reverse with
+  | .ok () => pure ()
+  | .error msg => throwErrorAt stx "{msg}"
+  -- Base atomics are numbered after the distributed sites.
+  let cut := mkApp3 (mkConst ``cutNodes) (mkStrLit nameRoot) (mkNatLit state.nextId) (← nodeList nodes)
+  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
+  return result
+
 /-- Run composed elaboration with a test transform on the expanded base
 statement list. The duplicate-marker regression uses this hook to exercise
 the splitter and coverage check. Ordinary elaboration uses the list unchanged. -/
@@ -1093,17 +1466,29 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       throwUnsupportedSyntax
   let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
-  if (stx.find? isSimtSyntax).isSome && stmts.any (hasCtaBarrier ·.raw) then
-    throwErrorAt stx "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
   let nameRoot := freshPrefix stx
-  let stmts ← if stmts.size == 1 then pure #[← inlineCasHelper nameRoot stmts[0]!] else pure stmts
-  let regionOf (stmt : TritonStmt) := if !stmt.raw.isOfKind ``dlStmt then none else
-    match (⟨stmt.raw[0]⟩ : TSyntax `distributedCallStmt) with
-    | `(distributedCallStmt| with dl.simt_exec_region() as ($index:ident, $size:ident) {
-        $inner:tritonStmt* }) => some (index, size, inner)
-    | _ => none
-  -- A whole kernel of consecutive regions (K15, #699): each thread program runs them all.
-  let regions := stmts.filterMap regionOf
+  let stmts ← stmts.mapM fun stmt => do return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)
+  let storage ← sourceStorage stmts
+  let regions := stmts.filterMap (regionSyntax? ·.raw)
+  if regions.size != stmts.size then
+    let raw ← liftMacroM <| stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
+    let explicit := raw.any fun stmt => (stmt.find? isSimtSyntax).isSome
+    let indices := raw.filterMap fun stmt => threadIndexBinding ⟨stmt⟩
+    -- Keep the pre-existing pure thread-0 and scalar tid interpretations.
+    -- The condition must actually consume a lane outside the elected shape.
+    let possibleImplicit := !indices.isEmpty && raw.any fun stmt =>
+      (stmt.find? fun node => (branchCondition? node).any fun cond =>
+        indices.any fun id => (usesName id cond.raw && (signalBody? id node).isNone)).isSome ||
+      (stmt.find? fun node => (pureBinding? node).any fun (_,rhs) =>
+        indices.any (usesName · rhs.raw)).isSome
+    if explicit || (tritonDist.inferImplicitRegions.get (← getOptions) && possibleImplicit) then
+      for id in indices do
+        if let .error message := checkElectedBarriers id raw then throwErrorAt stx "{message}"
+      let (cta,lanes,flow) ← forkBlock raw
+      if flow.visitedRegion then
+        let c ← assembleBody stx nameRoot cta storage transform
+        let l ← assembleBody stx nameRoot (trimReplay lanes).1 storage transform
+        return ← ensureHasType expected (mkApp3 (mkConst ``Body.forRoles) c l (mkStrLit (nameRoot ++ "role")))
   let normalized : Array Syntax ⊕ Array Syntax ← do
     if regions.size == stmts.size then
       let scalar (field : String) : TritonExpr := ⟨mkNode simtParamKind #[mkAtom field]⟩
@@ -1132,34 +1517,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
       if (stx.find? isSimtSyntax).isSome then
         throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"
       pure marked
-  let (rewritten, state) ← (rewriteBlock nameRoot [] normalized).run {}
-  let base ← try
-    withoutErrToSorry <| elabTermAndSynthesize
-      (← `(triton { $rewritten:tritonStmt* })) (some (mkConst ``ComputeKernel))
-  catch e =>
-    let msg ← e.toMessageData.toString
-    if msg.startsWith "unexpected syntax" && (msg.splitOn nameRoot).length > 1 then
-      throwErrorAt stx "unexpected syntax{indentD stx}"
-    throw e
-  let projected ← whnf (mkApp (mkConst ``ComputeKernel.toAlgorithm?) base)
-  unless projected.getAppFn.isConstOf ``Except.ok do
-    throwErrorAt stx "TritonDist: base kernel cannot project to algorithm statements{indentExpr projected}"
-  let alg ← whnf projected.getAppArgs.back!
-  unless alg.getAppFn.isConstOf ``Kernel.mk do
-    throwErrorAt stx "TritonDist: expected an expanded algorithm kernel"
-  let args := alg.getAppArgs
-  let split ← IO.mkRef ({storage := some (← sourceStorage stmts)} : SplitState)
-  let body ← transform args[2]!
-  SignedIntegers.rejectNaturalSub body
-  let (_, nodes) ← splitList nameRoot state.cuts split [] body
-  let expectedCuts := (state.cuts.toList.map (·.2.id)).mergeSort
-  match checkCutCoverage expectedCuts (← split.get).seen.reverse with
-  | .ok () => pure ()
-  | .error msg => throwErrorAt stx "{msg}"
-  -- Base atomics are numbered after the distributed sites.
-  let cut := mkApp3 (mkConst ``cutNodes) (mkStrLit nameRoot) (mkNatLit state.nextId) (← nodeList nodes)
-  let result := mkApp3 (mkConst ``Body.mk) args[0]! args[1]! (← mkAppM ``Prod.fst #[cut])
-  ensureHasType expected result
+  ensureHasType expected (← assembleBody stx nameRoot normalized storage transform)
 
 @[scoped term_elab VeriTile.Triton.DSL.tritonBlock]
 def elaborateBody : TermElab := elaborateBodyWithStatements pure
@@ -1184,6 +1542,8 @@ structure LaunchArgs where
   collectiveReady : Shmem.Call → Bool := fun _ => Bool.false
   teamKey : Nat := 0
   threadCount : Nat := 0
+  /-- A14 private words, keyed injectively by the full CTA identity. -/
+  handoffWords : Option { w : RegionHandoff.Words // w.Separated } := none
   /-- Injective launch/rank key and CTA count for a cooperative grid (A9). -/
   cooperativeGrid : Option (Nat × Nat) := none
   /-- Physical ABI of declared signal addresses (#897). -/
@@ -1239,6 +1599,10 @@ private def Call.usesWarp : Call → Bool
   | .extra c => extraCallUsesWarp c
   | .simtParam _ => Bool.false
   | .gridBarrier _ => Bool.false
+  -- Role selection writes a local register. Both handoffs access CTA-scoped
+  -- words shared by this CTA and its participants, independently of warp width.
+  | .selectRole _ => Bool.false
+  | .handoff _ => Bool.false
 
 mutual
 private def nodeUsesWarp : Node → Bool
@@ -1382,6 +1746,7 @@ inductive Work where
 
 structure Cursor where
   work : List Work
+  regionRound : Nat := 0
   ctaPhase : Nat := 0
   gridPhase : Nat := 0
   teamPhase : Nat := 0
@@ -1909,6 +2274,43 @@ theorem liftedLanes_regs {args : LaunchArgs} {site : Nat} {dtype : TileDType}
 #print axioms atomicLanes_scalar
 #print axioms liftedLanes_regs
 
+/-- A marker's owner is the program that actually issues it. No CTA program
+can issue a lane marker, and only launched group-zero threads can participate. -/
+private def sourceMarker (a : Agent) (whole entry : Bool) (threads : Nat) :
+    Option { x : Cta × RegionHandoff.Marker // x.2.actor x.1 = a } :=
+  match a with
+  | .cta c => if whole then some ⟨(c,if entry then .ctaEntry else .ctaExit),
+      by cases entry <;> rfl⟩ else none
+  | .thread c 0 t => if !whole && t < threads then
+      some ⟨(c,if entry then .threadEntry t else .threadExit t), by cases entry <;> rfl⟩ else none
+  | _ => none
+
+/-- The event supplied to a real A14 cut in the source cursor. -/
+def LaunchArgs.regionEvent (args : LaunchArgs) (entry : Bool) (round : Nat) : Option Event :=
+  match args.handoffWords with
+  | none => none
+  | some ⟨w,_⟩ =>
+    if 0 < round && 0 < args.threadCount then
+      (sourceMarker args.agent args.wholeCta entry args.threadCount).map fun marker =>
+        marker.val.2.event w marker.val.1 round args.threadCount
+    else none
+
+/-- Any pair of accesses through the same launch's projected handoff words
+has both actual issuing agents in one CTA, even for different pids on a rank. -/
+theorem regionEvent_sameCta {w : RegionHandoff.Words} {sep : w.Separated}
+    {a b : LaunchArgs} (wa : a.handoffWords = some ⟨w,sep⟩) (wb : b.handoffWords = some ⟨w,sep⟩)
+    {left right k k' e e' first last p m m'}
+    (ea : a.regionEvent left k = some e) (eb : b.regionEvent right k' = some e')
+    (accessA : (first,p,m) ∈ e.accesses) (accessB : (last,p,m') ∈ e'.accesses) :
+    ∃ c, a.agent.within (.cta c) ∧ b.agent.within (.cta c) := by
+  simp only [LaunchArgs.regionEvent,wa,wb] at ea eb
+  split at ea <;> try contradiction
+  split at eb <;> try contradiction
+  obtain ⟨ma, _, rfl⟩ := Option.map_eq_some_iff.mp ea
+  obtain ⟨mb, _, rfl⟩ := Option.map_eq_some_iff.mp eb
+  obtain ⟨_, ac, bc⟩ := RegionHandoff.sameCta_of_shared_access sep accessA accessB
+  exact ⟨ma.val.1, by simpa only [ma.property] using ac, by simpa only [mb.property] using bc⟩
+
 private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) : Option (Cursor × List Work) :=
   match site.call with
@@ -1947,6 +2349,18 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
       return [singleton (.bump ⟨counter, .add, 1, .atomic .gpu .release⟩),
         singleton (.wait counter .ge (phase * participants) (.atomic .gpu .acquire))]).map
       fun work => ({ pc with gridPhase := phase }, work)
+
+  | .selectRole reg =>
+    (do
+      match args.agent with
+      | .cta _ => guard args.wholeCta; return Bool.false
+      | .thread _ 0 t => guard (!args.wholeCta && t < args.threadCount); return Bool.true
+      | _ => none).map fun lanes =>
+        ({ pc with wholeSimt := lanes }, [writeCode (.assign .bool [] reg (.constBool lanes))])
+  | .handoff entry =>
+    let k := if entry then pc.regionRound + 1 else pc.regionRound
+    (args.regionEvent entry k).map fun event =>
+      ({ pc with regionRound := k }, [singleton event])
 
 /-- The layout resolver may consult the block's memory when lowering byte ranges.
 This footprint records which cells determine its answer, including failure. -/
@@ -2180,6 +2594,31 @@ noncomputable def Cursor.prepare (pc : Cursor) (args : LaunchArgs)
   let state ← pc.enter state
   visitWork args pc.work ⟨state, []⟩ { pc with work := [], returned := none }
 
+/-- Discover the lane roster from its actual first source cut. The lane part
+contains only launch-determined scalar replay before its first entry wait,
+so a CTA whose path does not enter a region has no thread programs. The
+caller supplies the source and other bookkeeping footprints of this launch. -/
+noncomputable def Body.regionPrograms (body : Body) (args : LaunchArgs) (count : Nat)
+    (initial : DistState) (source other : Set Addr) (w : RegionHandoff.Words)
+    (valid : w.Valid initial source other)
+    (_launchInputs : ∀ c t, args.agent = .cta c → t < count →
+      (initial.context (.thread c 0 t)).regs = (initial.context (.cta c)).regs ∧
+      (initial.context (.thread c 0 t)).numPids = (initial.context (.cta c)).numPids) :
+    Option (List LaunchArgs) := do
+  let .site first :: _ := body.nodes | none
+  let .selectRole _ := first.call | none
+  let .cta c := args.agent | none
+  guard (args.wholeCta && 0 < count)
+  let cta := { args with handoffWords := some ⟨w,valid.toSeparated⟩, threadCount := count }
+  let lane := fun t => { cta with agent := .thread c 0 t, wholeCta := Bool.false }
+  let start ← body.start.prepare (lane 0) (initial.subView (.thread c 0 0))
+  match start.next with
+  | none => return [cta]
+  | some (group, _) =>
+    guard (group.head.event = RegionHandoff.threadEntry w c 1)
+    guard (count < 32 || !nodesUseWarp body.nodes)
+    return cta :: (List.range count).map lane
+
 /-- The atomic-free case of Q3 (a) condition 1 (#46): from the start of an
 atomic-free kernel, preparation runs upstream `stepStmts` on the whole body
 and reaches no event. -/
@@ -2251,6 +2690,11 @@ private theorem lowerSite_returned {args pc state site k work}
   · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
     cases result
     rfl
+
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result; rfl
+  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+    cases result; rfl
 
 private theorem visitSite_returned (work : List Work) {p pc a}
     (h : visitSite p pc work = some a) : a.cursor.returned = pc.returned := by
@@ -2617,5 +3061,1129 @@ theorem Cursor.prepare_frame {args : LaunchArgs} {Q : Set BlockCell} {pc : Curso
 #print axioms LaunchArgs.byteRangeRespects_of_static
 #print axioms Cursor.prepare_code_runs
 #print axioms Cursor.prepare_frame
+
+/-! ## `CASGroup` and actor-containment invariant for cursor preparation (#828) -/
+
+/-- A `SiteEvent` stays within its program's owning agent. Only `.threadZero c _`
+redirects to lane 0, which is within `.cta c` (the only agent under which
+`lowerSite` constructs `.threadZero`). -/
+def SiteEvent.withinAgent (a : Agent) : SiteEvent → Prop
+  | .threadZero c _ => (Agent.thread c 0 0).within a
+  | _ => True
+
+/-- Every emitted `SiteGroup` from a well-formed cursor is either a singleton or
+an atomic CAS pair (`wait` with non-releasing order followed by `bump .set` with
+non-acquiring order on the same word), and every member stays within `a`. -/
+def SiteGroup.Valid (a : Agent) (g : SiteGroup) : Prop :=
+  (g.tail = [] ∨ ∃ p expected next scope readOrder writeOrder,
+    g.head = .mk (.wait (.word p) .eq expected (.atomic scope readOrder)) none ∧
+    g.tail = [.mk (.bump ⟨.word p, .set, next, .atomic scope writeOrder⟩) none] ∧
+    readOrder.releases = Bool.false ∧ writeOrder.acquires = Bool.false) ∧
+  g.head.withinAgent a ∧ ∀ e ∈ g.tail, e.withinAgent a
+
+/-- Every `compareExchangeSpin` call carries an `.atomic` mode so
+`LanguageExtra.Call.lower` splits it into a valid CAS pair. -/
+def Call.atomicCasModes : Call → Bool
+  | .extra (.compareExchangeSpin _ _ _ mode) =>
+    match mode with
+    | .atomic _ _ => Bool.true
+    | _ => Bool.false
+  | _ => Bool.true
+
+mutual
+def Node.atomicCasModes : Node → Bool
+  | .code _ | .atomic .. => Bool.true
+  | .site s => Call.atomicCasModes s.call
+  | .loop _ _ body => Nodes.atomicCasModes body
+  | .branch _ yes no => Nodes.atomicCasModes yes && Nodes.atomicCasModes no
+
+def Nodes.atomicCasModes : List Node → Bool
+  | [] => Bool.true
+  | n :: rest => Node.atomicCasModes n && Nodes.atomicCasModes rest
+end
+
+def Work.Valid (a : Agent) : Work → Prop
+  | .code body | .iterations _ body => Nodes.atomicCasModes body = Bool.true
+  | .emit g => SiteGroup.Valid a g
+  | .finishWait _ => True
+
+def Cursor.ValidWork (a : Agent) (pc : Cursor) : Prop :=
+  ∀ w ∈ pc.work, Work.Valid a w
+
+theorem Body.start_validWork {body : Body} (a : Agent)
+    (h : Nodes.atomicCasModes body.nodes = Bool.true) :
+    body.start.ValidWork a := by
+  intro w hw
+  simp only [Body.start, List.mem_singleton] at hw
+  subst hw
+  exact h
+
+theorem Cursor.resume_validWork (a : Agent) (pc : Cursor) (g : SiteGroup)
+    (vs : List (Option MemCell)) :
+    (pc.resume g vs).ValidWork a ↔ pc.ValidWork a := by
+  unfold Cursor.resume
+  cases g.readLane with
+  | none => rfl
+  | some r =>
+    cases vs with
+    | nil => rfl
+    | cons v rest =>
+      cases v with
+      | none => rfl
+      | some cell =>
+        cases rest with
+        | nil =>
+          dsimp only
+          split
+          · split <;> rfl
+          · rfl
+        | cons _ _ => rfl
+
+private theorem singleton_valid (a : Agent) (e : Event) : Work.Valid a (singleton e) :=
+  ⟨.inl rfl, trivial, fun _ h => nomatch h⟩
+
+private theorem writeCode_valid (a : Agent) (stmt : Stmt) : Work.Valid a (writeCode stmt) := rfl
+
+private theorem projectAccess_valid {args : LaunchArgs} {site : CallSite} {last : Bool}
+    {access : LanguageExtra.AccessPlan MemCell} {w : Work}
+    (h : projectAccess args site last access = some w) : Work.Valid args.agent w := by
+  unfold projectAccess at h
+  obtain ⟨reading, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases hop : access.op with
+  | load =>
+    simp only [hop] at h
+    obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases reading with
+    | none =>
+      simp only [Option.pure_def] at h
+      cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+    | some r =>
+      cases r with
+      | nvshmem _ => simp at h
+      | int32 | int64 =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | store value =>
+    simp only [hop] at h
+    cases reading with
+    | none =>
+      simp only [Option.pure_def] at h
+      cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+    | some r =>
+      cases r with
+      | nvshmem _ => simp at h
+      | int32 | int64 =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | add value =>
+    simp only [hop] at h
+    obtain ⟨el, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases hio : site.intElementOnly
+    · simp only [hio, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases reading with
+      | none =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+      | some r =>
+        cases r with
+        | nvshmem _ => simp at h
+        | int32 | int64 =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          simp only [Option.pure_def] at h
+          cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+    · simp only [hio, ↓reduceIte] at h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases reading with
+      | none =>
+        obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+      | some r =>
+        cases r with
+        | nvshmem _ => simp at h
+        | int32 | int64 =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          simp only [Option.pure_def] at h
+          cases h; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | compareExchange _ _ => simp [hop] at h
+
+private theorem lowerExtra_step_valid {ctx : LanguageExtra.Context MemCell} {call : LanguageExtra.Call}
+    {e : Event} {es : List Event} (a : Agent)
+    (hmode : Call.atomicCasModes (.extra call) = Bool.true)
+    (h : call.lower ctx = some (.step (e :: es))) :
+    SiteGroup.Valid a { head := .mk e none, tail := es.map (fun ev => .mk ev none) } := by
+  cases call with
+  | tid _ =>
+    unfold LanguageExtra.Call.lower at h
+    cases hag : ctx.agent <;> rw [hag] at h <;> dsimp only at h
+    · cases h
+    · cases h
+    · cases h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h; cases h
+  | laneid => simp [LanguageExtra.Call.lower] at h
+  | shuffle _ _ _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+  | barrier =>
+    unfold LanguageExtra.Call.lower at h
+    cases hag : ctx.agent <;> rw [hag] at h <;> dsimp only at h
+    · cases h
+    · cases h
+    · cases h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+  | membar =>
+    simp only [LanguageExtra.Call.lower, Option.some.injEq, LanguageExtra.Result.step.injEq,
+      List.cons.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | memory _ mask _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases mask <;> simp only at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+  | wait _ _ _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | ldAcquireSpin _ _ _ =>
+    unfold LanguageExtra.Call.lower at h
+    dsimp only at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+  | compareExchangeSpin ptr expected replacement mode =>
+    cases mode with
+    | plain | shmem _ => simp [Call.atomicCasModes] at hmode
+    | atomic scope order =>
+      unfold LanguageExtra.Call.lower at h
+      dsimp only at h
+      obtain ⟨addr, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨expv, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨repv, _, h⟩ := Option.bind_eq_some_iff.mp h
+      simp only [Option.pure_def] at h
+      cases h
+      refine ⟨.inr ⟨addr, expv, repv, scope,
+        if order.acquires then .acquire else .relaxed,
+        if order.releases then .release else .relaxed,
+        rfl, rfl, ?_, ?_⟩, trivial, ?_⟩
+      · cases order <;> rfl
+      · cases order <;> rfl
+      · intro ev hev
+        simp only [List.map_cons, List.map_nil, List.mem_singleton] at hev
+        subst hev; trivial
+
+private theorem mapM_option_mem {α β : Type} {f : α → Option β} {xs : List α} {ys : List β}
+    (h : xs.mapM f = some ys) {y : β} (hy : y ∈ ys) : ∃ x ∈ xs, f x = some y := by
+  induction xs generalizing ys with
+  | nil => simp at h; subst h; cases hy
+  | cons x xs ih =>
+    rw [List.mapM_cons] at h
+    obtain ⟨y0, hy0, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨ys', hys', h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    rcases List.mem_cons.mp hy with rfl | hy'
+    · exact ⟨x, List.mem_cons_self .., hy0⟩
+    · obtain ⟨x', hx', hfx'⟩ := ih hys' hy'
+      exact ⟨x', List.mem_cons_of_mem _ hx', hfx'⟩
+
+private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {state : BlockState}
+    {site : CallSite} {work : List Work}
+    (hmode : Call.atomicCasModes site.call = Bool.true)
+    (h : lowerSite args pc state site = some (next, work)) :
+    next.work = pc.work ∧ ∀ w ∈ work, Work.Valid args.agent w := by
+  unfold lowerSite at h
+  cases hc : site.call with
+  | dl call =>
+    simp only [hc] at h
+    unfold lowerDL at h
+    obtain ⟨res, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases res with
+    | scalar _ =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+    | address _ =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+    | event e =>
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+    | wait req =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      simp only [List.mem_append, List.mem_map, List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with ⟨_, _, rfl⟩ | rfl | rfl
+      · exact singleton_valid _ _
+      · trivial
+      · exact writeCode_valid _ _
+    | afterWait _ _ =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+    | simt _ _ _ _ => simp at h
+  | shmem call =>
+    simp only [hc] at h
+    unfold lowerShmem at h
+    obtain ⟨res, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases res with
+    | event e =>
+      obtain ⟨w0, hw0, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      simp at hw; subst hw
+      unfold shmemEventWork at hw0
+      split at hw0
+      · split at hw0
+        · obtain ⟨_, _, hw0⟩ := Option.bind_eq_some_iff.mp hw0
+          split at hw0
+          · obtain ⟨_, _, hw0⟩ := Option.bind_eq_some_iff.mp hw0
+            cases hw0; exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+          · cases hw0
+        · cases hw0
+      · cases hw0; exact singleton_valid _ _
+    | transfer t =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+    | barrier b =>
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_valid _ _
+  | shmemThreadZero call =>
+    simp only [hc] at h
+    obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    cases ha : args.agent <;> simp only [ha] at hws
+    · simp at hws
+    · obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      cases call <;> simp at hws
+      all_goals
+        obtain ⟨res, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+        cases res with | mk _ wl =>
+        cases wl with | nil => simp at hws | cons x xs =>
+        cases xs with | cons _ _ => simp at hws | nil =>
+        cases x with | code _ | iterations _ _ | finishWait _ => simp at hws | emit g =>
+        cases g with | mk hd tl rl =>
+        cases hd with | ldAcquire _ | threadZero _ _ | atomic _ _ _ => simp at hws | mk ev st =>
+        cases st with | some _ => simp at hws | none =>
+        cases tl with | cons _ _ => simp at hws | nil =>
+        cases rl with | some _ => simp at hws | none =>
+        cases hws
+        refine ⟨rfl, fun w hw => ?_⟩
+        simp at hw; subst hw
+        exact ⟨.inl rfl, by simp [SiteEvent.withinAgent, Agent.within, Agent.cta?], fun _ hm => nomatch hm⟩
+    · simp at hws
+    · simp at hws
+  | extra call =>
+    simp only [hc] at h hmode
+    unfold lowerExtra at h
+    split at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; refine ⟨rfl, fun w hw => ?_⟩
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_valid _ _
+    · dsimp only at h
+      split at h
+      · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h; refine ⟨rfl, fun w hw => ?_⟩
+        simp at hw; subst hw
+        exact ⟨.inl rfl, trivial, fun _ hm => nomatch hm⟩
+      · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨res, hres, h⟩ := Option.bind_eq_some_iff.mp h
+        cases res with
+        | scalar _ =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+        | unspecified => simp at h
+        | barrier plan =>
+          cases h; refine ⟨rfl, fun w hw => ?_⟩
+          obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+          exact singleton_valid _ _
+        | step evs =>
+          cases evs with
+          | nil => cases h; exact ⟨rfl, fun _ hm => nomatch hm⟩
+          | cons e es =>
+            cases h; refine ⟨rfl, fun w hw => ?_⟩
+            simp at hw; subst hw
+            exact lowerExtra_step_valid args.agent hmode hres
+        | accesses accs =>
+          obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨ws, hws, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+          refine ⟨?_, fun w hw => ?_⟩
+          · unfold seedInactive; split <;> rfl
+          · obtain ⟨⟨i, pos⟩, _, hp⟩ := mapM_option_mem hws hw
+            exact projectAccess_valid hp
+  | simtParam _ =>
+    simp only [hc] at h
+    obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    cases ha : args.agent <;> simp only [ha] at hws
+    · simp at hws
+    · simp at hws
+    · simp at hws
+    · rename_i c g t
+      cases g with
+      | succ _ => simp at hws
+      | zero =>
+        obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+        cases hws; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+  | gridBarrier _ =>
+    simp only [hc] at h
+    obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+    cases ha : args.agent <;> simp only [ha] at hws
+    · simp at hws
+    · obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws
+      cases hws; refine ⟨rfl, fun w hw => ?_⟩
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl | rfl <;> exact singleton_valid _ _
+    · simp at hws
+    · simp at hws
+  | selectRole reg =>
+    simp only [hc] at h
+    obtain ⟨lanes, _, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
+  | handoff entry =>
+    simp only [hc] at h
+    obtain ⟨event, _, hpair⟩ := Option.map_eq_some_iff.mp h
+    cases hpair
+    exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+
+private def Advance.Valid (a : Agent) : Advance → Prop
+  | .more _ pc => pc.ValidWork a
+  | .cut _ g pc => SiteGroup.Valid a g ∧ pc.ValidWork a
+
+private theorem visitSite_valid {a : Agent} {evaluated : Prefix} {pc : Cursor}
+    {work : List Work} {adv : Advance}
+    (hpc : pc.ValidWork a) (hw : ∀ w ∈ work, Work.Valid a w)
+    (h : visitSite evaluated pc work = some adv) : adv.Valid a := by
+  induction work generalizing evaluated pc with
+  | nil => cases h; exact hpc
+  | cons item more ih =>
+    cases item with
+    | code body =>
+      cases body with
+      | nil => simp [visitSite] at h
+      | cons n ns =>
+        cases n with
+        | code stmts =>
+          cases ns with
+          | cons _ _ => simp [visitSite] at h
+          | nil =>
+            unfold visitSite at h
+            obtain ⟨ev', _, h⟩ := Option.bind_eq_some_iff.mp h
+            exact ih hpc (fun w hm => hw w (List.mem_cons_of_mem _ hm)) h
+        | site _ | loop _ _ _ | branch _ _ _ | atomic _ _ _ _ _ _ => simp [visitSite] at h
+    | finishWait id =>
+      unfold visitSite at h
+      exact ih (by intro w hm; exact hpc w hm) (fun w hm => hw w (List.mem_cons_of_mem _ hm)) h
+    | emit g =>
+      unfold visitSite at h
+      cases h
+      exact ⟨hw _ (List.mem_cons_self ..), fun w hm => hw w (List.mem_cons_of_mem _ hm)⟩
+    | iterations _ _ => simp [visitSite] at h
+
+private theorem visitIterations_valid {a : Agent} {visit : Prefix → Cursor → Option Advance}
+    {body : List Node} {bindings : List Stmt} {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hbody : Nodes.atomicCasModes body = Bool.true)
+    (hvisit : ∀ p k adv', k.ValidWork a → visit p k = some adv' → adv'.Valid a)
+    (hpc : pc.ValidWork a)
+    (h : visitIterations visit body bindings evaluated pc = some adv) : adv.Valid a := by
+  induction bindings generalizing evaluated pc with
+  | nil => cases h; exact hpc
+  | cons b rest ih =>
+    unfold visitIterations at h
+    obtain ⟨ev', _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨adv', hadv', h⟩ := Option.bind_eq_some_iff.mp h
+    have hv := hvisit ev' pc adv' hpc hadv'
+    cases adv' with
+    | more p k => exact ih hv h
+    | cut p evt k =>
+      cases h
+      refine ⟨hv.1, ?_⟩
+      intro w hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hv.2 w hm
+      · simp only [List.mem_singleton] at hm; subst hm; exact hbody
+
+mutual
+private theorem visitNodes_valid {args : LaunchArgs} {body : List Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hbody : Nodes.atomicCasModes body = Bool.true) (hpc : pc.ValidWork args.agent)
+    (h : visitNodes args body evaluated pc = some adv) : adv.Valid args.agent := by
+  match body with
+  | [] => cases h; exact hpc
+  | node :: rest =>
+    simp only [Nodes.atomicCasModes, Bool.and_eq_true] at hbody
+    unfold visitNodes at h
+    obtain ⟨adv', hadv', h⟩ := Option.bind_eq_some_iff.mp h
+    have hv := visitNode_valid hbody.1 hpc hadv'
+    cases adv' with
+    | more p k => exact visitNodes_valid hbody.2 hv h
+    | cut p evt k =>
+      cases h
+      refine ⟨hv.1, ?_⟩
+      intro w hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hv.2 w hm
+      · simp only [List.mem_singleton] at hm; subst hm; exact hbody.2
+termination_by structural body
+
+private theorem visitNode_valid {args : LaunchArgs} {node : Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hnode : Node.atomicCasModes node = Bool.true) (hpc : pc.ValidWork args.agent)
+    (h : visitNode args node evaluated pc = some adv) : adv.Valid args.agent := by
+  match node with
+  | .code code =>
+    unfold visitNode at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h; exact hpc
+  | .site site =>
+    unfold visitNode at h
+    obtain ⟨⟨next, work⟩, hlow, h⟩ := Option.bind_eq_some_iff.mp h
+    dsimp only at h
+    obtain ⟨hnw, hwk⟩ := lowerSite_validWork hnode hlow
+    have hnext : next.ValidWork args.agent := fun w hm => hpc w (hnw ▸ hm)
+    exact visitSite_valid hnext hwk h
+  | .branch cond yes no =>
+    simp only [Node.atomicCasModes, Bool.and_eq_true] at hnode
+    unfold visitNode at h
+    obtain ⟨v, _, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · exact visitNodes_valid hnode.1 hpc h
+    · exact visitNodes_valid hnode.2 hpc h
+  | .atomic id numeric shape address value mask =>
+    unfold visitNode at h
+    obtain ⟨lanes, hlanes, h⟩ := Option.bind_eq_some_iff.mp h
+    refine visitSite_valid hpc ?_ h
+    intro w hm
+    obtain ⟨lane, hlane, rfl⟩ := List.mem_map.mp hm
+    cases lane with
+    | mk _ _ | ldAcquire _ | atomic _ _ _ => exact ⟨.inl rfl, trivial, fun _ h' => nomatch h'⟩
+    | threadZero c ev =>
+      -- `liftedLanes` never constructs `.threadZero`.
+      exfalso
+      unfold liftedLanes atomicLanes at hlanes
+      cases address with
+      | region _ _ | ptr _ =>
+        simp only [AtomicAddress.access] at hlanes
+        obtain ⟨_, _, hlanes⟩ := Option.bind_eq_some_iff.mp hlanes
+        obtain ⟨_, _, hlanes⟩ := Option.bind_eq_some_iff.mp hlanes
+        obtain ⟨_, _, hlanes⟩ := Option.bind_eq_some_iff.mp hlanes
+        obtain ⟨_, _, hi⟩ := mapM_option_mem hlanes hlane
+        obtain ⟨_, _, hi⟩ := Option.bind_eq_some_iff.mp hi
+        cases hi
+  | .loop idx bounds body =>
+    unfold visitNode at h
+    obtain ⟨indices, _, h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitIterations_valid hnode (fun _ _ _ hk hv => visitNodes_valid hnode hk hv) hpc h
+termination_by structural node
+end
+
+private theorem visitWork_valid {args : LaunchArgs} {work : List Work}
+    {evaluated : Prefix} {pc : Cursor} {prepared : CutResult}
+    (hwork : ∀ w ∈ work, Work.Valid args.agent w)
+    (hpc : pc.ValidWork args.agent)
+    (h : visitWork args work evaluated pc = some prepared) :
+    ∀ group rest, prepared.next = some (group, rest) →
+      SiteGroup.Valid args.agent group ∧ rest.ValidWork args.agent := by
+  induction work generalizing evaluated pc with
+  | nil => cases h; intro _ _ hn; cases hn
+  | cons task rest ih =>
+    have htask : Work.Valid args.agent task := hwork task (List.mem_cons_self ..)
+    have hrest : ∀ w ∈ rest, Work.Valid args.agent w :=
+      fun w hm => hwork w (List.mem_cons_of_mem _ hm)
+    cases task with
+    | code body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hv := visitNodes_valid htask hpc hadv
+      cases adv with
+      | more p k => exact ih hrest hv h
+      | cut p evt k =>
+        cases h
+        intro group rest' hn
+        cases hn
+        refine ⟨hv.1, ?_⟩
+        intro w hm
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hv.2 w hm
+        · exact hrest w hm
+    | iterations bindings body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hv := visitIterations_valid htask (fun _ _ _ hk hv' => visitNodes_valid htask hk hv') hpc hadv
+      cases adv with
+      | more p k => exact ih hrest hv h
+      | cut p evt k =>
+        cases h
+        intro group rest' hn
+        cases hn
+        refine ⟨hv.1, ?_⟩
+        intro w hm
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hv.2 w hm
+        · exact hrest w hm
+    | emit g =>
+      unfold visitWork at h
+      cases h
+      intro group rest' hn
+      cases hn
+      exact ⟨htask, hrest⟩
+    | finishWait site =>
+      unfold visitWork at h
+      simp only [bind_pure] at h
+      exact ih (pc := { pc with waits := site :: pc.waits }) hrest (fun w hm => hpc w hm) h
+
+/-- Every cut prepared from a cursor with well-formed work produces a valid
+`CASGroup`-compatible `SiteGroup` whose events stay within `args.agent`, and
+leaves the continuation cursor with well-formed work (#828). -/
+theorem Cursor.prepare_validWork {args : LaunchArgs} {pc : Cursor} {state : BlockState}
+    {prepared : CutResult} {group : SiteGroup} {rest : Cursor}
+    (hvalid : pc.ValidWork args.agent)
+    (hp : pc.prepare args state = some prepared)
+    (hn : prepared.next = some (group, rest)) :
+    SiteGroup.Valid args.agent group ∧ rest.ValidWork args.agent := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  obtain ⟨entered, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  exact visitWork_valid hvalid (fun _ hm => by cases hm) hp group rest hn
+
+#print axioms Body.start_validWork
+#print axioms Cursor.resume_validWork
+#print axioms Cursor.prepare_validWork
+
+/-! ## Read-free cursor invariant (`Cursor.ReadFree`, #1047) -/
+
+/-- A statement whose execution reads no memory cells in any block state. -/
+def stmtReadFree (st : Stmt) : Prop :=
+  ∀ s, (stmtFoot st s).1 = ∅
+
+theorem stmtsFoot_reads_empty_of_readFree {code : List Stmt}
+    (h : ∀ st ∈ code, stmtReadFree st) (s : BlockState) :
+    (stmtsFoot code s).1 = ∅ := by
+  induction code generalizing s with
+  | nil => simp [stmtsFoot]
+  | cons st rest ih =>
+    unfold stmtsFoot
+    have hst : (stmtFoot st s).1 = ∅ := h st (List.mem_cons_self ..) s
+    cases stepStmt st s with
+    | none => simp [Foot.seq, hst]
+    | some s' =>
+      have hrest := ih (fun x hx => h x (List.mem_cons_of_mem _ hx)) s'
+      simp [Foot.seq, hst, hrest]
+
+/-- Distributed calls that lower only to read-free register assignments and
+non-returning (`readLane = none`) event emissions. -/
+def Call.ReadFree : Call → Prop
+  | .dl _ => True
+  | .simtParam _ => True
+  | .selectRole _ => True
+  | .handoff _ => True
+  | .extra .barrier => True
+  | .extra (.compareExchangeSpin ..) => True
+  | _ => False
+
+mutual
+def Node.ReadFree : Node → Prop
+  | .code stmts => ∀ st ∈ stmts, stmtReadFree st
+  | .site s => s.call.ReadFree
+  | .loop _ _ body => Nodes.ReadFree body
+  | .branch _ yes no => Nodes.ReadFree yes ∧ Nodes.ReadFree no
+  | .atomic .. => False
+
+def Nodes.ReadFree : List Node → Prop
+  | [] => True
+  | n :: rest => Node.ReadFree n ∧ Nodes.ReadFree rest
+end
+
+def Work.ReadFree : Work → Prop
+  | .code body => Nodes.ReadFree body
+  | .iterations bindings body => (∀ st ∈ bindings, stmtReadFree st) ∧ Nodes.ReadFree body
+  | .emit g => g.readLane = none
+  | .finishWait _ => True
+
+/-- A cursor whose pending work reads no memory cells and carries no returned
+register (`returned = none`). -/
+def Cursor.ReadFree (pc : Cursor) : Prop :=
+  pc.returned = none ∧ ∀ w ∈ pc.work, w.ReadFree
+
+theorem Body.start_readFree {body : Body} (h : Nodes.ReadFree body.nodes) :
+    body.start.ReadFree := by
+  refine ⟨rfl, fun w hw => ?_⟩
+  simp only [Body.start, List.mem_singleton] at hw
+  subst hw
+  exact h
+
+theorem Cursor.resume_readFree {pc : Cursor} {g : SiteGroup} (hr : g.readLane = none)
+    (vs : List (Option MemCell)) :
+    (pc.resume g vs).ReadFree ↔ pc.ReadFree := by
+  simp [Cursor.resume, hr]
+
+private theorem scalarResult_readFree {site : CallSite} {n : Nat} {st : Stmt}
+    (h : scalarResult site n = some st) : stmtReadFree st := by
+  unfold scalarResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  intro s; simp [stmtFoot, opReads]
+
+private theorem copyResult_readFree {site : CallSite} {src : Syntax} {st : Stmt}
+    (h : copyResult site src = some st) : stmtReadFree st := by
+  unfold copyResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨reg, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  intro s; simp [stmtFoot, opReads]
+
+private theorem pointerResult_readFree {args : LaunchArgs} {site : CallSite} {addr : Addr} {st : Stmt}
+    (h : pointerResult args site addr = some st) : stmtReadFree st := by
+  unfold pointerResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  intro s; simp [stmtFoot, opReads]
+
+private theorem writeCode_readFree {st : Stmt} (h : stmtReadFree st) : (writeCode st).ReadFree :=
+  ⟨fun x hx => by simp only [List.mem_singleton] at hx; subst hx; exact h, trivial⟩
+
+private theorem singleton_readFree (e : Event) : (singleton e).ReadFree := rfl
+
+private theorem lowerDL_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : BlockState}
+    {site : CallSite} {call : DL.Call} {work : List Work}
+    (hpc : pc.ReadFree)
+    (h : lowerDL args pc state site call = some (pc', work)) :
+    pc'.ReadFree ∧ ∀ w ∈ work, w.ReadFree := by
+  unfold lowerDL at h
+  obtain ⟨res, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases res with
+  | scalar n =>
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (scalarResult_readFree hst)
+  | address p =>
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (pointerResult_readFree hst)
+  | event e =>
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact singleton_readFree e
+  | wait req =>
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    rcases List.mem_append.mp hw with hw | hw
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_readFree _
+    · rcases List.mem_cons.mp hw with rfl | hw
+      · trivial
+      · simp only [List.mem_singleton] at hw; subst hw
+        exact writeCode_readFree (scalarResult_readFree hst)
+  | afterWait src _ =>
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (copyResult_readFree hst)
+  | simt _ _ _ _ => cases h
+
+private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : BlockState}
+    {site : CallSite} {work : List Work}
+    (hcall : site.call.ReadFree) (hpc : pc.ReadFree)
+    (h : lowerSite args pc state site = some (pc', work)) :
+    pc'.ReadFree ∧ ∀ w ∈ work, w.ReadFree := by
+  cases hc : site.call with
+  | dl call =>
+    simp only [lowerSite, hc] at h
+    exact lowerDL_readFree hpc h
+  | simtParam width =>
+    simp only [lowerSite, hc, Option.map_eq_some_iff] at h
+    obtain ⟨w, hw, hpair⟩ := h
+    cases hpair
+    obtain ⟨_, _, hw⟩ := Option.bind_eq_some_iff.mp hw
+    cases hag : args.agent <;> rw [hag] at hw <;> try cases hw
+    rename_i c g t
+    cases g with
+    | zero =>
+      obtain ⟨st, hst, hw⟩ := Option.bind_eq_some_iff.mp hw
+      cases hw
+      refine ⟨hpc, fun x hx => ?_⟩
+      simp only [List.mem_singleton] at hx; subst hx
+      exact writeCode_readFree (scalarResult_readFree hst)
+    | succ _ => cases hw
+  | extra call =>
+    simp only [Call.ReadFree, hc] at hcall
+    simp only [lowerSite, hc] at h
+    unfold lowerExtra at h
+    split at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      refine ⟨hpc, fun w hw => ?_⟩
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+      exact singleton_readFree _
+    · dsimp only at h
+      split at h
+      · cases hcall
+      · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨res, hres, h⟩ := Option.bind_eq_some_iff.mp h
+        cases res with
+        | scalar n =>
+          obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+          refine ⟨hpc, fun w hw => ?_⟩
+          simp only [List.mem_singleton] at hw; subst hw
+          exact writeCode_readFree (scalarResult_readFree hst)
+        | unspecified => cases h
+        | barrier plan =>
+          cases h
+          refine ⟨hpc, fun w hw => ?_⟩
+          obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
+          exact singleton_readFree _
+        | step es =>
+          cases es with
+          | nil => cases h; exact ⟨hpc, fun _ hm => nomatch hm⟩
+          | cons e rest =>
+            cases h
+            refine ⟨hpc, fun w hw => ?_⟩
+            simp only [List.mem_singleton] at hw; subst hw; rfl
+        | accesses _ =>
+          cases call with
+          | barrier =>
+            unfold LanguageExtra.Call.lower at hres
+            cases hag : args.agent <;> simp only [hag] at hres
+            · cases hres
+            · cases hres
+            · cases hres
+            · obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+              obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+              cases hres
+          | compareExchangeSpin _ _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
+          | tid _ | laneid | shuffle _ _ _ _ | membar | memory _ _ _ _ | wait _ _ _ _ | ldAcquireSpin _ _ _ =>
+            cases hcall
+  | selectRole reg =>
+    simp only [lowerSite, hc, Option.map_eq_some_iff] at h
+    obtain ⟨lanes, _, hpair⟩ := h
+    cases hpair
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact writeCode_readFree (fun s => by simp [stmtFoot, opReads])
+  | handoff entry =>
+    simp only [lowerSite, hc, Option.map_eq_some_iff] at h
+    obtain ⟨ev, _, hpair⟩ := h
+    cases hpair
+    refine ⟨hpc, fun w hw => ?_⟩
+    simp only [List.mem_singleton] at hw; subst hw
+    exact singleton_readFree _
+  | shmem _ | shmemThreadZero _ | gridBarrier _ =>
+    simp only [Call.ReadFree, hc] at hcall
+
+private theorem prefix_run_code {evaluated next : Prefix} {code : List Stmt}
+    (h : evaluated.run code = some next) :
+    next.code = evaluated.code ++ code := by
+  unfold Prefix.run at h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  rfl
+
+private theorem iterationBindings_readFree {state : BlockState} {index : RegName}
+    {bounds : LoopBounds} {stmts : List Stmt}
+    (h : iterationBindings state index bounds = some stmts) :
+    ∀ st ∈ stmts, stmtReadFree st := by
+  cases bounds with
+  | counted stop =>
+    unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro st hmem
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hmem
+    intro s; simp [stmtFoot, opReads]
+  | natRange start stop stride =>
+    unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro st hmem
+    unfold natBindings at hmem
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hmem
+    intro s; simp [stmtFoot, opReads]
+  | intRange start stop stride =>
+    unfold iterationBindings at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro st hmem
+    unfold intBindings at hmem
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hmem
+    intro s; simp [stmtFoot, opReads]
+
+private def Advance.ReadFree : Advance → Prop
+  | .more p k => (∀ st ∈ p.code, stmtReadFree st) ∧ k.ReadFree
+  | .cut p g k => (∀ st ∈ p.code, stmtReadFree st) ∧ g.readLane = none ∧ k.ReadFree
+
+private theorem visitSite_readFree {evaluated : Prefix} {pc : Cursor}
+    {work : List Work} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hpc : pc.ReadFree)
+    (hwork : ∀ w ∈ work, w.ReadFree)
+    (h : visitSite evaluated pc work = some adv) :
+    adv.ReadFree := by
+  induction work generalizing evaluated pc with
+  | nil =>
+    cases h
+    exact ⟨hcode, hpc⟩
+  | cons first more ih =>
+    have hfirst : first.ReadFree := hwork first (List.mem_cons_self ..)
+    have hmore : ∀ w ∈ more, w.ReadFree := fun w hm => hwork w (List.mem_cons_of_mem _ hm)
+    cases first with
+    | code body =>
+      cases body with
+      | nil => cases h
+      | cons n tail =>
+        cases n with
+        | code stmts =>
+          cases tail with
+          | nil =>
+            unfold visitSite at h
+            obtain ⟨next, hrun, h⟩ := Option.bind_eq_some_iff.mp h
+            have hcode' : ∀ st ∈ next.code, stmtReadFree st := by
+              rw [prefix_run_code hrun]
+              intro st hm
+              rcases List.mem_append.mp hm with hm | hm
+              · exact hcode st hm
+              · exact hfirst.1 st hm
+            exact ih hcode' hpc hmore h
+          | cons _ _ => cases h
+        | site _ | branch _ _ _ | loop _ _ _ | atomic _ _ _ _ _ _ => cases h
+    | finishWait id =>
+      unfold visitSite at h
+      exact ih (pc := { pc with waits := id :: pc.waits }) hcode hpc hmore h
+    | emit g =>
+      cases h
+      exact ⟨hcode, hfirst, hpc.1, hmore⟩
+    | iterations _ _ => cases h
+
+private theorem visitIterations_readFree
+    {visit : Prefix → Cursor → Option Advance}
+    {bindings : List Stmt} {body : List Node} {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hbind : ∀ st ∈ bindings, stmtReadFree st)
+    (hbody : Nodes.ReadFree body)
+    (hvisit : ∀ (p : Prefix) (c : Cursor) (a : Advance),
+      (∀ st ∈ p.code, stmtReadFree st) → c.ReadFree → visit p c = some a → a.ReadFree)
+    (hpc : pc.ReadFree)
+    (h : visitIterations visit body bindings evaluated pc = some adv) :
+    adv.ReadFree := by
+  induction bindings generalizing evaluated pc with
+  | nil =>
+    cases h
+    exact ⟨hcode, hpc⟩
+  | cons binding rest ih =>
+    have hb : stmtReadFree binding := hbind binding (List.mem_cons_self ..)
+    have hrest : ∀ st ∈ rest, stmtReadFree st := fun st hm => hbind st (List.mem_cons_of_mem _ hm)
+    unfold visitIterations at h
+    obtain ⟨nextState, hrun, h⟩ := Option.bind_eq_some_iff.mp h
+    have hcode' : ∀ st ∈ nextState.code, stmtReadFree st := by
+      rw [prefix_run_code hrun]
+      intro st hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hcode st hm
+      · simp only [List.mem_singleton] at hm; subst hm; exact hb
+    obtain ⟨stepAdv, hstep, h⟩ := Option.bind_eq_some_iff.mp h
+    have hstepRF := hvisit nextState pc stepAdv hcode' hpc hstep
+    cases stepAdv with
+    | more p k => exact ih hstepRF.1 hrest hstepRF.2 h
+    | cut p g k =>
+      cases h
+      refine ⟨hstepRF.1, hstepRF.2.1, hstepRF.2.2.1, fun w hw => ?_⟩
+      rcases List.mem_append.mp hw with hw | hw
+      · exact hstepRF.2.2.2 w hw
+      · simp only [List.mem_singleton] at hw; subst hw; exact ⟨hrest, hbody⟩
+
+mutual
+private theorem visitNodes_readFree {args : LaunchArgs} {nodes : List Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hnodes : Nodes.ReadFree nodes)
+    (hpc : pc.ReadFree)
+    (h : visitNodes args nodes evaluated pc = some adv) :
+    adv.ReadFree := by
+  cases nodes with
+  | nil => cases h; exact ⟨hcode, hpc⟩
+  | cons node rest =>
+    obtain ⟨hnode, hrest⟩ := hnodes
+    unfold visitNodes at h
+    obtain ⟨stepAdv, hstep, h⟩ := Option.bind_eq_some_iff.mp h
+    have hstepRF := visitNode_readFree hcode hnode hpc hstep
+    cases stepAdv with
+    | more p k => exact visitNodes_readFree hstepRF.1 hrest hstepRF.2 h
+    | cut p g k =>
+      cases h
+      refine ⟨hstepRF.1, hstepRF.2.1, hstepRF.2.2.1, fun w hw => ?_⟩
+      rcases List.mem_append.mp hw with hw | hw
+      · exact hstepRF.2.2.2 w hw
+      · simp only [List.mem_singleton] at hw; subst hw; exact hrest
+termination_by structural nodes
+
+private theorem visitNode_readFree {args : LaunchArgs} {node : Node}
+    {evaluated : Prefix} {pc : Cursor} {adv : Advance}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hnode : Node.ReadFree node)
+    (hpc : pc.ReadFree)
+    (h : visitNode args node evaluated pc = some adv) :
+    adv.ReadFree := by
+  cases node with
+  | code stmts =>
+    unfold visitNode at h
+    obtain ⟨next, hrun, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    refine ⟨?_, hpc⟩
+    rw [prefix_run_code hrun]
+    intro st hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact hcode st hm
+    · exact hnode st hm
+  | atomic _ _ _ _ _ _ => cases hnode
+  | site s =>
+    unfold visitNode at h
+    obtain ⟨⟨pc', work⟩, hlow, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨hpc', hworkRF⟩ := lowerSite_readFree hnode hpc hlow
+    exact visitSite_readFree hcode hpc' hworkRF h
+  | branch cond yes no =>
+    unfold visitNode at h
+    obtain ⟨flag, _, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · exact visitNodes_readFree hcode hnode.1 hpc h
+    · exact visitNodes_readFree hcode hnode.2 hpc h
+  | loop idx bounds body =>
+    unfold visitNode at h
+    obtain ⟨indices, hind, h⟩ := Option.bind_eq_some_iff.mp h
+    exact visitIterations_readFree hcode (iterationBindings_readFree hind) hnode
+      (fun _ _ _ hc hk hvn => visitNodes_readFree hc hnode hk hvn) hpc h
+termination_by structural node
+end
+
+private theorem visitWork_readFree {args : LaunchArgs} {work : List Work}
+    {evaluated : Prefix} {pc : Cursor} {prepared : CutResult}
+    (hcode : ∀ st ∈ evaluated.code, stmtReadFree st)
+    (hwork : ∀ w ∈ work, w.ReadFree)
+    (hpc : pc.ReadFree)
+    (h : visitWork args work evaluated pc = some prepared) :
+    (∀ st ∈ prepared.evaluated.code, stmtReadFree st) ∧
+    ∀ group rest, prepared.next = some (group, rest) →
+      group.readLane = none ∧ rest.ReadFree := by
+  induction work generalizing evaluated pc with
+  | nil =>
+    cases h
+    exact ⟨hcode, fun _ _ hn => nomatch hn⟩
+  | cons task rest ih =>
+    have htask : task.ReadFree := hwork task (List.mem_cons_self ..)
+    have hrest : ∀ w ∈ rest, w.ReadFree := fun w hm => hwork w (List.mem_cons_of_mem _ hm)
+    cases task with
+    | code body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hrf := visitNodes_readFree hcode htask hpc hadv
+      cases adv with
+      | more p k => exact ih hrf.1 hrest hrf.2 h
+      | cut p g k =>
+        cases h
+        refine ⟨hrf.1, fun group rest' hn => ?_⟩
+        cases hn
+        refine ⟨hrf.2.1, hrf.2.2.1, fun w hm => ?_⟩
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hrf.2.2.2 w hm
+        · exact hrest w hm
+    | iterations bindings body =>
+      unfold visitWork at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have hrf := visitIterations_readFree hcode htask.1 htask.2
+        (fun _ _ _ hc hk hvn => visitNodes_readFree hc htask.2 hk hvn) hpc hadv
+      cases adv with
+      | more p k => exact ih hrf.1 hrest hrf.2 h
+      | cut p g k =>
+        cases h
+        refine ⟨hrf.1, fun group rest' hn => ?_⟩
+        cases hn
+        refine ⟨hrf.2.1, hrf.2.2.1, fun w hm => ?_⟩
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hrf.2.2.2 w hm
+        · exact hrest w hm
+    | emit g =>
+      unfold visitWork at h
+      cases h
+      refine ⟨hcode, fun group rest' hn => ?_⟩
+      cases hn
+      exact ⟨htask, hpc.1, hrest⟩
+    | finishWait site =>
+      unfold visitWork at h
+      dsimp only at h
+      obtain ⟨p', hp', h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      exact ih (pc := { pc with waits := site :: pc.waits }) hcode hrest hpc hp'
+
+/-- Every cut prepared from a `Cursor.ReadFree` cursor evaluates only read-free
+statements (`(stmtsFoot cut.evaluated.code s).1 = ∅`), emits only non-returning
+groups (`group.readLane = none`), and leaves the continuation cursor `ReadFree` (#1047). -/
+theorem Cursor.prepare_readFree {args : LaunchArgs} {pc : Cursor} {state : BlockState}
+    {prepared : CutResult}
+    (hrf : pc.ReadFree) (hp : pc.prepare args state = some prepared) :
+    (∀ s, (stmtsFoot prepared.evaluated.code s).1 = ∅) ∧
+    ∀ group rest, prepared.next = some (group, rest) →
+      group.readLane = none ∧ rest.ReadFree := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  obtain ⟨entered, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  have hvw := visitWork_readFree (pc := { pc with work := [], returned := none })
+    (fun _ hm => False.elim (List.not_mem_nil hm)) hrf.2
+    ⟨rfl, fun _ hm => False.elim (List.not_mem_nil hm)⟩ hp
+  exact ⟨fun s => stmtsFoot_reads_empty_of_readFree hvw.1 s, hvw.2⟩
+
+#print axioms Body.start_readFree
+#print axioms Cursor.resume_readFree
+#print axioms Cursor.prepare_readFree
 
 end VeriTile.Dist.Frontend.TritonDist
