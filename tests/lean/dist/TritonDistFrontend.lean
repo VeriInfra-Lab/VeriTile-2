@@ -525,9 +525,22 @@ theorem k11LaunchSound (w : CellWrites) : SoundLaunch (k11EventLaunch w) where
 
 end K11
 
+-- Signed Q5(d): a CTA fence is not a CTA rendezvous before an elected release.
+/-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  threadIdx = tid(axis=0)
+  libshmem_device.fence()
+  if threadIdx == 0 {
+    libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+}
+
+/-- Repaired K6 client: D8 orders the CTA prefix before thread zero. -/
 private def k6SignalBranch (p : RegionName) (signal : Nat) : Body := triton {
   threadIdx = tid(axis=0)
   libshmem_device.fence()
+  __syncthreads()
   if threadIdx == 0 {
     if $(signal) == $((1 : Nat)) {
       libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
@@ -541,8 +554,10 @@ set_option maxHeartbeats 100000 in
 theorem k6SignalActor :
     let args := launchArgs (.cta k11Cta)
     let lane := Agent.thread k11Cta 0 0
-    (projectFlat args 3 (k6SignalBranch "nvflag" 1).start default).map (List.filterMap Sum.getRight?) =
+    (projectFlat args 5 (k6SignalBranch "nvflag" 1).start default).map (List.filterMap Sum.getRight?) =
       some [⟨args.agent, .fence (.shmem .release), .noValue⟩,
+        ⟨args.agent, .bump ⟨.phase k11Cta 0,.add,1,.atomic .cta .release⟩,.noValue⟩,
+        ⟨args.agent, .wait (.phase k11Cta 0) .ge 1 (.atomic .cta .acquire),.noValue⟩,
         ⟨lane, .bump ⟨.word ⟨.global 1, "nvflag", 0⟩, .set, 7, .shmem .release⟩, .noValue⟩,
         ⟨lane, .wait (.word ⟨.global 0, "nvflag", 0⟩) .eq 7 (.shmem .acquire), .noValue⟩] := by
   rfl'

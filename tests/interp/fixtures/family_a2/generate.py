@@ -122,12 +122,16 @@ def bf16_bits(value):
     return sign | (((exponent + 125) << 7) + round(mantissa * 256))
 
 
+def f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
 def case(task, function, declaration, grid, constants, args, inputs, outputs,
-         carrier="binary64"):
-    def files_for(ports, role):
+         carrier="binary64", extra_classes=None):
+    def files_for(ports, role, prefix=""):
         descriptors = {}
         for port, (dtype, shape, values) in ports.items():
-            path = HERE / f"{task}-{role}-{port}.tensor"
+            path = HERE / f"{task}-{prefix}{role}-{port}.tensor"
             if dtype == "bf16":
                 payload = struct.pack(f"<{len(values)}H", *(bf16_bits(value) for value in values))
             else:
@@ -141,6 +145,19 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs,
     files = {}
     input_desc = files_for(inputs, "in")
     output_desc = files_for(outputs, "out")
+    input_classes = [{
+        "class": "boundary",
+        "inputs": input_desc,
+        "expected": {name: desc["file"] for name, desc in output_desc.items()},
+    }]
+    for class_name, class_inputs, class_outputs in extra_classes or ():
+        extra_in = files_for(class_inputs, "in", f"{class_name}-")
+        extra_out = files_for(class_outputs, "out", f"{class_name}-")
+        input_classes.append({
+            "class": class_name,
+            "inputs": extra_in,
+            "expected": {name: desc["file"] for name, desc in extra_out.items()},
+        })
     spec = {
         "version": 1,
         "kernel": {
@@ -156,11 +173,7 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs,
             else {"parameter": arg[0], "value": arg[1]}
             for arg in args
         ],
-        "input_classes": [{
-            "class": "boundary",
-            "inputs": input_desc,
-            "expected": {name: desc["file"] for name, desc in output_desc.items()},
-        }],
+        "input_classes": input_classes,
         "output_buffers": [
             {"name": name, "dtype": desc["dtype"], "shape": desc["shape"]}
             for name, desc in output_desc.items()
@@ -328,12 +341,44 @@ def rmsnorm_fused_llama():
                 *rms_rows({"X":["fp32",[2,5]],"W":["fp32",[5]]}, {"Y":["fp32",[2,5]]}))
 
 
+def rms_implementation_fp32_class():
+    # Exact FP32 inputs whose per-operation FP32 rounding (including lane
+    # absorption in var += xf*xf and tl.sum(var) plus FP32 division/sqrt/mul)
+    # diverges from binary64 arithmetic.
+    rows = [
+        [4096.0, 1.0, 1.0, 1.0, 1.0],
+        [1.0, 2.0, 3.0, 5.0, 7.0],
+        [8192.0, 1.5, 1.5, 1.5, 1.5],
+        [-3.0, 7.0, -11.0, 13.0, -17.0],
+    ]
+    weights = [f32(1 / 3), f32(-3 / 7), f32(5 / 11), f32(-7 / 13), f32(11 / 17)]
+    result = []
+    for row in rows:
+        var = [f32(0.0)] * 4
+        for lane in range(4):
+            xf = f32(row[lane])
+            var[lane] = f32(var[lane] + f32(xf * xf))
+        xf4 = f32(row[4])
+        var[0] = f32(var[0] + f32(xf4 * xf4))
+        total = f32(0.0)
+        for v in var:
+            total = f32(total + v)
+        mean = f32(total / f32(5.0))
+        std = f32(math.sqrt(f32(mean + f32(1.0))))
+        for x, w in zip(row, weights):
+            result.append(f32(f32(f32(x) / std) * w))
+    return ("normal",
+            {"x_ptr": fp32([2, 2, 5], flatten(rows)), "rms_w_ptr": fp32([5], weights)},
+            {"out_ptr": fp32([2, 2, 5], result)})
+
+
 def rmsnorm_implementation():
     return case("rmsnorm_implementation", "rmsnorm_triton", "Repairs.RmsnormImplementation.originalForKernel",
                 [2,2], {"N_SIZE":5,"eps":1,"BLOCK_N_SIZE":4},
                 ["x_ptr","rms_w_ptr","out_ptr",["stride_x_batch",10],["stride_x_m",5],["stride_x_k",1],["stride_rms_w",1],["stride_out_batch",10],["stride_out_m",5],["stride_out_k",1]],
                 *rms_rows({"x_ptr":["fp32",[2,2,5]],"rms_w_ptr":["fp32",[5]]}, {"out_ptr":["fp32",[2,2,5]]}),
-                carrier="source-rounded")
+                carrier="source-rounded",
+                extra_classes=[rms_implementation_fp32_class()])
 
 
 
@@ -516,12 +561,24 @@ def fast_ce_loss():
                 *cross_entropy_rows({"logits_ptr":["fp32",[2,3]],"labels_ptr":["int64",[2]]}, {"loss_ptr":["fp32",[2]],"logsumexp_ptr":["fp32",[2]]}))
 
 
+def kldiv_compute_fp32_class():
+    # Exact FP32 inputs where FP32 rounding of x / y and log(x / y) diverges
+    # strongly from binary64 arithmetic.
+    x = [1000001.0, 3.0, 1025.0, 16777215.0, 5.0]
+    y = [1000000.0, 11.0, 1024.0, 16777214.0, 3.0]
+    result = [f32(f32(a) * f32(math.log(f32(f32(a) / f32(b))))) for a, b in zip(x, y)]
+    return ("normal",
+            {"x_ptr": fp32([5], x), "y_ptr": fp32([5], y)},
+            {"output_ptr": fp32([5], result)})
+
+
 def kldiv_compute():
     return case("kldiv_compute", "kldivergence_kernel", "Repairs.KldivCompute.KernelDSL.originalForKernel",
                 [2], {"BLOCK_SIZE":4},
                 ["x_ptr","y_ptr","output_ptr",["n_elements",5]],
                 *kl_elements({"x_ptr":["fp32",[5]],"y_ptr":["fp32",[5]]}, {"output_ptr":["fp32",[5]]}),
-                carrier="source-rounded")
+                carrier="source-rounded",
+                extra_classes=[kldiv_compute_fp32_class()])
 
 
 def kldiv_ops():
