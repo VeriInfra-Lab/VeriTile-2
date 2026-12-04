@@ -21,13 +21,14 @@ theorem nonzero_complete :
       Complete f ∧ Run (launch Bool.true putCellWrites)
         ((launch Bool.true putCellWrites).initial (localCopy putCellWrites 3 fixture)) cs
         {f with mem := localCopy putCellWrites 3 f.mem} ∧
+      Complete {f with mem := localCopy putCellWrites 3 f.mem} ∧
       readBF16 (f.mem.cell (ownSlot 3)) = some (word 19) ∧
       readBF16 ((localCopy putCellWrites 3 f.mem).cell (ownSlot 3)) = some (word 3) ∧
       (∀ q : Fin 4, readBF16 ((localCopy putCellWrites 3 f.mem).cell (dstOf q)) = some (word 7)) ∧
       ∀ q : Fin 4, (f.history[53+2*q.val]? >>= Occurrence.event?) = some (proxy q,waitAll) := by
   obtain ⟨cs,f,run,done_,copied,delivered,returned⟩ := localCopy_complete_world putCellWrites fixture 3
   obtain ⟨_,frame⟩ := all_completed_values run done_
-  refine ⟨cs,f,run,done_,copied,?_,?_,?_,returned⟩
+  refine ⟨cs,f,run,done_,copied,done_,?_,?_,?_,returned⟩
   · rw [frame _ (by intro q; fin_cases q <;> decide)]
     exact read_written_word _
   · rw [localCopy,putCellWrites.read_same,frame _ (by intro q; fin_cases q <;> decide)]
@@ -65,4 +66,3 @@ theorem arbitrary_cursor_breaks_hoist :
 
 #axiomsClean arbitrary_cursor_breaks_hoist
 end VeriTile.Tests.T06HostCopyRun
-
