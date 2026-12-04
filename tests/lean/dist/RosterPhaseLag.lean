@@ -13,6 +13,7 @@ not arrived once, so two members of one roster are two rounds apart
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 import tests.lean.dist.FetchAddObservation
+import VeriTile.Dist.Roster
 
 namespace VeriTile.Tests.RosterPhaseLag
 open VeriTile.Dist
@@ -162,8 +163,9 @@ private def Inv (s : Config Nat) : Prop :=
   (∀ o ∈ s.history, ∀ x, o.program? = some x → o.owner = x) ∧
   ∀ x h t k, s.pc x = some (.waiting h t k) → ∀ e ∈ h :: t, e.actor = x
 
-private theorem inv_step {w : CellWrites} {s u : Config Nat} {ch : Choice}
-    (inv : Inv s) (move : step (launch w) s ch u) : Inv u := by
+private theorem inv_step {L : Launch Nat}
+    (emitsL : ∀ {x pc s h t k}, (L.program x).next pc s = .emitGroup h t k → t = [] ∧ h.actor = x)
+    {s u : Config Nat} {ch : Choice} (inv : Inv s) (move : step L s ch u) : Inv u := by
   obtain ⟨owners, actors⟩ := inv
   cases move with
   | @segment x pc seg mem atPC code owner _ _ =>
@@ -175,12 +177,12 @@ private theorem inv_step {w : CellWrites} {s u : Config Nat} {ch : Choice}
     · by_cases hy : y = x
       · subst hy
         simp only [Function.update_self] at atW
-        cases next : ((launch w).program y).next pc s.mem with
+        cases next : (L.program y).next pc s.mem with
         | finish => simp [next, Next.cursor] at atW
         | emitGroup h' t' k' =>
           simp [next, Next.cursor] at atW
           obtain ⟨rfl, rfl, rfl⟩ := atW
-          obtain ⟨rfl, actor⟩ := emits next
+          obtain ⟨rfl, actor⟩ := emitsL next
           simp at he; subst he; exact actor
       · simp only [Function.update_of_ne hy] at atW
         exact actors y h t k atW e he
@@ -204,16 +206,18 @@ private theorem inv_step {w : CellWrites} {s u : Config Nat} {ch : Choice}
     · exact owners o ho y py
     · simp [Occurrence.program?] at py
 
-private theorem inv_run {w : CellWrites} {σ : DistState} {sched : Schedule} {f : Config Nat}
-    (run : Run (launch w) ((launch w).initial σ) sched f) : Inv f := by
-  have go : ∀ {s t : Config Nat} {cs}, Run (launch w) s cs t → Inv s → Inv t := by
+private theorem inv_run {L : Launch Nat}
+    (emitsL : ∀ {x pc s h t k}, (L.program x).next pc s = .emitGroup h t k → t = [] ∧ h.actor = x)
+    {σ : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run L (L.initial σ) sched f) : Inv f := by
+  have go : ∀ {s t : Config Nat} {cs}, Run L s cs t → Inv s → Inv t := by
     intro s t cs r
     induction r with
     | nil => exact id
-    | cons first _ ih => exact fun inv => ih (inv_step inv first)
+    | cons first _ ih => exact fun inv => ih (inv_step emitsL inv first)
   refine go run ⟨by simp [Launch.initial], fun x h t k atW => ?_⟩
   simp only [Launch.initial] at atW
-  cases hs : (launch w).start x <;> simp [hs] at atW
+  cases hs : L.start x <;> simp [hs] at atW
 
 /-- Every field of `SoundLaunch` other than `rosters` holds: before #818 B the
 launch was a `SoundLaunch`. -/
@@ -240,12 +244,12 @@ theorem sound_but_rosters (w : CellWrites)
     exact ⟨.inl rfl, by simpa [actor] using own x⟩
   nestedPath := by
     intro s sched f run o ho o' ho' x po po'
-    have owners := (inv_run run).1
+    have owners := (inv_run emits run).1
     rw [owners o ho x po, owners o' ho' x po']
     exact .inl (own x)
   uniqueThreadPath := by
     intro s sched f run o ho o' ho' cta g t oo oo' x y po po'
-    have owners := (inv_run run).1
+    have owners := (inv_run emits run).1
     rw [owners o ho x po] at oo; rw [owners o' ho' y po'] at oo'
     rw [oo, oo']
   rosters := rosters
@@ -286,8 +290,256 @@ theorem lagTwoRounds (w : CellWrites) (σ : DistState) :
   exact ⟨not_sound w σ, by simp [launch, members],
     sched, final, run, hist ▸ H_lag.1, hist ▸ H_lag.2, idle⟩
 
+/-! ## The positive instance: both members barrier-shaped
+
+Both members run `barrierShaped`. The launch is a `SoundLaunch`, including the
+`rosters` field (`goodSound`), and in a reachable run the round-1 wait of `a`
+fires on a count of 2 after both arrivals; there `SoundLaunch.no_lag` gives the
+other member its arrival (`good_no_lag`). -/
+
+def good (w : CellWrites) : Launch Nat := { launch w with program := barrierShaped }
+
+/-- The `j`-th emission of a barrier-shaped member. -/
+def scriptE (x : Agent) : Nat → Emission
+  | 0 => arriveE x
+  | 1 => waitE x 1
+  | 2 => arriveE x
+  | _ => waitE x 2
+
+def script (x : Agent) : Trace := [0, 1, 2, 3].map fun j => (x, (scriptE x j).event)
+
+private theorem nextShape (x : Agent) (j : Nat) (σ : DistState) :
+    (barrierShaped x).next j σ =
+      if j < 4 then .emitGroup (scriptE x j) [] (fun _ => j + 1) else .finish := by
+  rcases j with _|_|_|_|j <;> simp [barrierShaped, scriptE]
+
+private theorem goodEmits {w : CellWrites} {x : Agent} {pc : Nat} {s : DistState} {h : Emission}
+    {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Nat}
+    (emitted : ((good w).program x).next pc s = .emitGroup h t k) : t = [] ∧ h.actor = x := by
+  simp only [good, nextShape] at emitted
+  split_ifs at emitted with lt
+  · obtain ⟨rfl, rfl, -⟩ := emitted
+    refine ⟨rfl, ?_⟩
+    rcases pc with _|_|_|_|pc <;> rfl
+
+private def Member (x : Agent) : Prop := x = a ∨ x = b
+
+/-- Each member's entries are a prefix of its script, and its cursor matches. -/
+private def GInv (s : Config Nat) : Prop :=
+  s.pending = [] ∧ ∀ x, ∃ j, s.trace.filter (fun y => decide (y.1 = x)) = (script x).take j ∧
+    ((Member x ∧ (s.pc x = some (.ready j) ∧ j ≤ 4 ∨
+        j < 4 ∧ s.pc x = some (.waiting (scriptE x j) [] fun _ => j + 1) ∨
+        j = 4 ∧ s.pc x = none)) ∨
+      (¬ Member x ∧ j = 0 ∧ s.pc x = none))
+
+private theorem script_snoc (x : Agent) {j : Nat} (lt : j < 4) :
+    (script x).take j ++ [(x, (scriptE x j).event)] = (script x).take (j + 1) := by
+  rcases j with _|_|_|_|j
+  all_goals first | rfl | omega
+
+private theorem trace_append (m : Machine) (o : Occurrence) (mem : DistState) (p : List Outstanding) :
+    Machine.trace ⟨mem, m.history ++ [o], p⟩ = m.trace ++ o.event?.toList := by
+  simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil]
+  cases o.event? <;> rfl
+
+private theorem ginv_step {w : CellWrites} {s u : Config Nat} {ch : Choice}
+    (inv : GInv s) (move : step (good w) s ch u) : GInv u := by
+  obtain ⟨pend, each⟩ := inv
+  cases move with
+  | @segment y pc seg mem atPC code owner access success =>
+    refine ⟨pend, fun x => ?_⟩
+    obtain ⟨j, tr, shape⟩ := each x
+    refine ⟨j, ?_, ?_⟩
+    · simpa [Machine.trace, Occurrence.event?] using tr
+    · by_cases hx : x = y
+      · subst hx
+        simp only [Function.update_self]
+        rcases shape with ⟨mx, (⟨ready, le⟩ | ⟨_, waiting⟩ | ⟨_, done⟩)⟩ | ⟨_, _, none⟩
+        · rw [atPC] at ready; cases ready
+          refine .inl ⟨mx, ?_⟩
+          simp only [good, nextShape]
+          split_ifs with lt
+          · exact .inr (.inl ⟨lt, rfl⟩)
+          · exact .inr (.inr ⟨by omega, rfl⟩)
+        · rw [atPC] at waiting; cases waiting
+        · rw [atPC] at done; cases done
+        · rw [atPC] at none; cases none
+      · simpa [Function.update_of_ne hx] using shape
+  | @fire y h t k final values atPC owned events =>
+    obtain ⟨j, tr, shape⟩ := each y
+    have hy : j < 4 ∧ h = scriptE y j ∧ t = [] ∧ k = fun _ => j + 1 := by
+      rcases shape with ⟨_, (⟨ready, -⟩ | ⟨lt, waiting⟩ | ⟨_, done⟩)⟩ | ⟨_, _, none⟩
+      · rw [atPC] at ready; cases ready
+      · rw [atPC] at waiting; cases waiting; exact ⟨lt, rfl, rfl, rfl⟩
+      · rw [atPC] at done; cases done
+      · rw [atPC] at none; cases none
+    obtain ⟨lt, rfl, rfl, rfl⟩ := hy
+    -- a single bump or wait: the history gains one entry, nothing is pending
+    obtain ⟨mem, hist, pend', -⟩ : ∃ mem, final.history = s.history ++ [.issued y (scriptE y j)] ∧
+        final.pending = s.pending ∧ final.mem = mem := by
+      cases events with
+      | cons _ _ _ fire rest =>
+        cases rest
+        refine ⟨_, rfl, ?_, rfl⟩
+        rcases j with _|_|_|_|j <;> (try omega) <;> cases fire <;> rfl
+    have actor : (scriptE y j).actor = y := by rcases j with _|_|_|_|j <;> rfl
+    have trF : final.trace = s.trace ++ [(y, (scriptE y j).event)] := by
+      simp only [Machine.trace, hist, List.filterMap_append, List.filterMap_cons,
+        List.filterMap_nil, Occurrence.event?, actor]
+    refine ⟨pend'.trans pend, fun x => ?_⟩
+    by_cases hx : x = y
+    · subst hx
+      refine ⟨j + 1, ?_, ?_⟩
+      · show final.trace.filter _ = _
+        rw [trF, List.filter_append, tr, ← script_snoc x lt]; simp
+      · rcases shape with ⟨mx, -⟩ | ⟨_, rfl, none⟩
+        · exact .inl ⟨mx, .inl ⟨by simp, by omega⟩⟩
+        · rw [atPC] at none; cases none
+    · obtain ⟨i, tri, shapei⟩ := each x
+      refine ⟨i, ?_, ?_⟩
+      · show final.trace.filter _ = _
+        rw [trF, List.filter_append, tri]; simp [Ne.symm hx]
+      · simpa [Function.update_of_ne hx] using shapei
+  | @deliver pre post o =>
+    rename_i outstanding _ _ _ _ _ _
+    rw [pend] at outstanding; simp at outstanding
+
+private theorem ginv_run {w : CellWrites} {σ : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (good w) ((good w).initial σ) sched f) : GInv f := by
+  have go : ∀ {s t : Config Nat} {cs}, Run (good w) s cs t → GInv s → GInv t := by
+    intro s t cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun inv => ih (ginv_step inv first)
+  refine go run ⟨rfl, fun x => ⟨0, by simp [Launch.initial, Machine.trace], ?_⟩⟩
+  by_cases hx : Member x
+  · exact .inl ⟨hx, .inl ⟨by rcases hx with rfl | rfl <;> simp [Launch.initial, good, launch], by omega⟩⟩
+  · refine .inr ⟨hx, rfl, ?_⟩
+    simp only [Member, not_or] at hx
+    simp [Launch.initial, good, launch, hx.1, hx.2]
+
+/-- R-a, R-b and R-c hold on the whole script of a member. -/
+private theorem scriptOK (w : CellWrites) {x : Agent} (hx : Member x) :
+    RosterDiscipline (good w) (script x) := by
+  intro pre y post e d barrier
+  have roster : (good w).roster d = if d = c then some members else none := rfl
+  rcases pre with _ | ⟨p0, _ | ⟨p1, _ | ⟨p2, _ | ⟨p3, _ | ⟨p4, pre⟩⟩⟩⟩⟩ <;>
+    simp only [script, List.map_cons, List.map_nil, List.nil_append, List.cons_append,
+      List.cons.injEq, reduceCtorEq, and_false, false_and] at e <;>
+    (repeat' (first | (obtain ⟨e1, e⟩ := e; subst e1) | subst e)) <;>
+    (constructor
+     · intro bm hb hc
+       simp only [scriptE, arriveE, waitE, Event.bump?, Option.some.injEq, reduceCtorEq] at hb
+       all_goals
+         subst hb hc
+         refine ⟨members, .shmem .release, by simp [roster], by decide, rfl, by simpa [members] using hx, rfl, ?_⟩
+         simp [Trace.arrivals, scriptE, arriveE, waitE, Event.bump?, members, c]
+     · intro cmp n m ms hw hr
+       simp only [scriptE, arriveE, waitE, Event.wait.injEq, reduceCtorEq] at hw
+       all_goals
+         obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+         simp only [roster, if_true, Option.some.injEq] at hr
+         subst hr
+         refine ⟨by simpa [members] using hx, rfl, ?_, ?_⟩ <;>
+           simp [Trace.arrivals, scriptE, arriveE, waitE, Event.bump?, members, c])
+
+theorem goodSound (w : CellWrites) : SoundLaunch (good w) where
+  localNext := fun _ _ _ _ _ _ => by simp [good, nextShape]
+  footprints := fun x _ => by simpa [good, barrierShaped] using emptySound x
+  pidLength := by
+    intro x cta started isCta
+    simp only [good, launch] at started
+    by_cases hx : x = a
+    · subst hx; cases isCta; rfl
+    · by_cases hy : x = b
+      · subst hy; cases isCta; rfl
+      · simp [hx, hy] at started
+  groups := by
+    intro x pc s h t k emitted
+    obtain ⟨rfl, actor⟩ := goodEmits emitted
+    exact ⟨.inl rfl, by simpa [actor] using own x⟩
+  nestedPath := by
+    intro s sched f run o ho o' ho' x po po'
+    have owners := (inv_run goodEmits run).1
+    rw [owners o ho x po, owners o' ho' x po']
+    exact .inl (own x)
+  uniqueThreadPath := by
+    intro s sched f run o ho o' ho' cta g t oo oo' x y po po'
+    have owners := (inv_run goodEmits run).1
+    rw [owners o ho x po] at oo; rw [owners o' ho' y po'] at oo'
+    rw [oo, oo']
+  rosters := by
+    intro s sched f run
+    obtain ⟨-, each⟩ := ginv_run run
+    refine RosterDiscipline.of_actors fun x => ?_
+    obtain ⟨j, tr, shape⟩ := each x
+    rw [tr]
+    rcases shape with ⟨mx, -⟩ | ⟨-, rfl, -⟩
+    · exact (scriptOK w mx).of_prefix (List.take_prefix _ _)
+    · intro pre y post e; simp at e
+
+private theorem goodSeg {w : CellWrites} {s : Config Nat} {x : Agent} {pc : Nat}
+    (atPC : s.pc x = some (.ready pc)) :
+    step (good w) s (.agent x) { s with
+      history := s.history ++ [seg x]
+      pc := Function.update s.pc x (((barrierShaped x).next pc s.mem).cursor) } :=
+  step.segment (seg := emptySegment x) atPC (by simp [good, barrierShaped]) rfl
+    (by simp [emptySegment]) rfl
+
+private theorem goodFire {w : CellWrites} {s : Config Nat} {x : Agent} {e : Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Nat} {v : Option VeriTile.Triton.MemCell}
+    (atPC : s.pc x = some (.waiting e [] k)) (owned : e.actor = x)
+    (noAccess : e.event.accesses = []) (fence : ¬ PendingFence s.toMachine e)
+    (fire : Fire (good w) s.toMachine e s.mem s.pending v) :
+    step (good w) s (.agent x) { s with
+      history := s.history ++ [.issued x e]
+      pc := Function.update s.pc x (some (.ready (k [v]))) } := by
+  have g : FireGroup (good w) x s.toMachine [e]
+      ⟨s.mem, s.history ++ [.issued x e], s.pending⟩ [v] :=
+    .cons (fun _ _ _ mem => by simp [noAccess] at mem)
+      (fun _ _ _ mem => by simp [noAccess] at mem) fence fire (.nil _)
+  exact step.fire atPC (fun y hy => by simp at hy; subst hy; rw [owned]; exact own x) g
+
+local macro "good_simp" : tactic => `(tactic| simp [Machine.count?, Machine.trace, Counter.value, Occurrence.event?, Event.bump?, arriveE, waitE, seg, c, Launch.initialCount, good, launch, members, Launch.initial, SignalOp.apply, Cmp.holds, Function.update, barrierShaped, Next.cursor, a, b, PendingFence])
+
+set_option linter.unusedSimpArgs false in
+/-- A reachable run of the good launch: both members arrive, then `a` passes its
+round-1 wait (`ge 2`) on the count 2. -/
+theorem goodRun (w : CellWrites) (σ : DistState) :
+    ∃ sched final, Run (good w) ((good w).initial σ) sched final ∧
+      final.trace = [(a, (arriveE a).event), (b, (arriveE b).event)] ++
+        (a, (waitE a 1).event) :: [] := by
+  refine ⟨[.agent a, .agent a, .agent b, .agent b, .agent a, .agent a], ?final, ?run, ?trace⟩
+  case run =>
+    apply Run.cons (goodSeg (x := a) (pc := 0) (by good_simp))
+    apply Run.cons (goodFire (x := a) (e := arriveE a) (k := fun _ => 1) (by good_simp) rfl rfl
+      (by good_simp) (.bump _ _ 0 (fun _ => by good_simp)))
+    apply Run.cons (goodSeg (x := b) (pc := 0) (by good_simp))
+    apply Run.cons (goodFire (x := b) (e := arriveE b) (k := fun _ => 1) (by good_simp) rfl rfl
+      (by good_simp) (.bump _ _ 1 (fun _ => by good_simp)))
+    apply Run.cons (goodSeg (x := a) (pc := 1) (by good_simp))
+    apply Run.cons (goodFire (x := a) (e := waitE a 1) (k := fun _ => 2) (by good_simp) rfl rfl
+      (by good_simp) (.wait _ _ _ _ _ 2 (by good_simp) (by good_simp)))
+    exact .nil _
+  case trace => rfl
+
+/-- #818 B, non-vacuous: in a reachable run of a `SoundLaunch` the round-1 wait of
+`a` fires, and `SoundLaunch.no_lag` gives every member at least one arrival. -/
+theorem good_no_lag (w : CellWrites) (σ : DistState) :
+    ∃ sched final pre post, Run (good w) ((good w).initial σ) sched final ∧
+      final.trace = pre ++ (a, (waitE a 1).event) :: post ∧
+      ∀ y ∈ members, 1 ≤ Trace.arrivals pre y c := by
+  obtain ⟨sched, final, run, tr⟩ := goodRun w σ
+  refine ⟨sched, final, _, _, run, tr, fun y hy => ?_⟩
+  have lag := (goodSound w).no_lag run (c := c) trivial (members := members) rfl _ a .ge 2
+    (.shmem .acquire) [] tr y hy
+  have one : Trace.arrivals [(a, (arriveE a).event), (b, (arriveE b).event)] a c = 1 := by decide
+  exact one ▸ lag
+
 #axiomsClean sound_but_rosters
 #axiomsClean not_sound
 #axiomsClean lagTwoRounds
+#axiomsClean goodSound
+#axiomsClean good_no_lag
 
 end VeriTile.Tests.RosterPhaseLag

@@ -122,6 +122,36 @@ theorem Launch.BarrierFree.rosters {l : Launch P} (free : l.BarrierFree) :
     exact ⟨fun b hb hc => absurd (hc ▸ barrier) (ni t b init (by simpa [Event.bump?] using hb)),
       fun _ _ _ _ hw => by cases hw⟩
 
+/-! ## Checking the discipline one actor at a time -/
+
+/-- The discipline of a trace holds on each of its prefixes. -/
+theorem RosterDiscipline.of_prefix {l : Launch P} {tr tr' : Trace}
+    (d : RosterDiscipline l tr') (h : tr <+: tr') : RosterDiscipline l tr := by
+  obtain ⟨rest, rfl⟩ := h
+  intro pre x post e
+  exact d pre x (post ++ rest) (by simp [e])
+
+private theorem arrivals_filter (tr : Trace) (who : Agent) (c : Counter) :
+    Trace.arrivals (tr.filter fun y => decide (y.1 = who)) who c = Trace.arrivals tr who c := by
+  simp only [Trace.arrivals, List.countP_filter]
+  congr 1; funext y
+  by_cases h : y.1 = who <;> simp [h]
+
+/-- R-a, R-b and R-c constrain each actor through its own entries only: the
+discipline holds if it holds for the entries of every actor. -/
+theorem RosterDiscipline.of_actors {l : Launch P} {tr : Trace}
+    (each : ∀ x, RosterDiscipline l (tr.filter fun y => decide (y.1 = x))) :
+    RosterDiscipline l tr := by
+  intro pre y post e c barrier
+  have e' : tr.filter (fun z => decide (z.1 = y.1)) =
+      pre.filter (fun z => decide (z.1 = y.1)) ++ y :: post.filter (fun z => decide (z.1 = y.1)) := by
+    simp [e]
+  obtain ⟨bumps, waits⟩ := each y.1 _ y _ e' c barrier
+  rw [arrivals_filter] at bumps waits
+  refine ⟨fun b hb hc => ?_, waits⟩
+  obtain ⟨ms, m, r, nd, init, mem, eb, after⟩ := bumps b hb hc
+  exact ⟨ms, m, r, nd, init, mem, eb, after.imp id fun ⟨m', h⟩ => ⟨m', (List.mem_filter.1 h).1⟩⟩
+
 /-! ## Every wait in a reachable trace held when it fired -/
 
 private theorem splits_snoc {α : Type} {Q : List α → α → Prop} {tr : List α} {z : α} :
@@ -370,6 +400,7 @@ theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistStat
 
 #axiomsClean Run.sources
 #axiomsClean Launch.BarrierFree.rosters
+#axiomsClean RosterDiscipline.of_actors
 #axiomsClean Run.waits_held
 #axiomsClean SoundLaunch.no_lag
 
