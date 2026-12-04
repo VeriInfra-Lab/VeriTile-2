@@ -13,6 +13,7 @@ the signed constant's type, and `canonical_needed`. The repaired candidate
 its canonical-writer premise is false, because this witness satisfies its
 reachability premise. This file does not use any unproved theorem. -/
 import VeriTile.Staging.Dist.JudgmentSpec
+import VeriTile.Dist.Roster
 
 namespace CommuteCounter
 open VeriTile.Dist VeriTile.Triton
@@ -150,6 +151,13 @@ theorem sound : SoundLaunch launch := by
     left; cases u <;> simp [Agent.within,Agent.cta?,Agent.rankOf]
   · intro s cs f run x hx y hy c g t hx' hy' u v xpr ypr
     exact (history run x hx u xpr).symm.trans (hx'.trans (hy'.symm.trans (history run y hy v ypr)))
+  · refine Launch.BarrierFree.rosters fun x ⟨u, pc, _, _, _, _, e, hx⟩ => ?_
+    change next u pc = _ at e
+    unfold next at e; split at e
+    · cases e; simp only [List.mem_singleton] at hx; subst hx
+      exact ⟨fun _ hb => by simp [emission, Event.bump?] at hb, fun _ _ _ _ _ _ => rfl,
+        fun _ _ h => by simp [emission] at h⟩
+    · cases e
 private theorem ab : a ≠ b := by decide
 private theorem ba : b ≠ a := ab.symm
 private def z : DistState := DistState.single default

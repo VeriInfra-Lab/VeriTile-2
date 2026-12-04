@@ -8,24 +8,34 @@ namespace VeriTile.Dist
 
 /-! ## Where trace entries come from -/
 
+/-- `R` holds at every start and is kept by every continuation of an emitted
+group: an over-approximation of the program states a run can reach. -/
+def Launch.Closed (l : Launch P) (R : Agent → P → Prop) : Prop :=
+  (∀ a pc, l.start a = some pc → R a pc) ∧
+  ∀ a pc σ h t k, R a pc → (l.program a).next pc σ = .emitGroup h t k → ∀ vs, R a (k vs)
+
+/-- An emission that a program of the launch issues from a program state in `R`. -/
+def Launch.EmitsWithin (l : Launch P) (R : Agent → P → Prop) (x : Emission) : Prop :=
+  ∃ a pc σ h t k, R a pc ∧ (l.program a).next pc σ = .emitGroup h t k ∧ x ∈ h :: t
+
 /-- An emission that some program of the launch issues, from some program state
 and memory. -/
 def Launch.Emits (l : Launch P) (x : Emission) : Prop :=
   ∃ a pc σ h t k, (l.program a).next pc σ = .emitGroup h t k ∧ x ∈ h :: t
 
-/-- A trace entry is an emission of the launch, or the completion of a transfer
-that an emission of the launch initiated, under the initiating actor. -/
-def Launch.Sources (l : Launch P) (y : Agent × Event) : Prop :=
-  (∃ x, l.Emits x ∧ y = (x.actor, x.event)) ∨
-  ∃ x t, l.Emits x ∧ x.event = .initiate t ∧ y = (x.actor, .complete t)
+/-- A trace entry is an emission from `R`, or the completion of a transfer that
+such an emission initiated, under the initiating actor. -/
+def Launch.SourcesWithin (l : Launch P) (R : Agent → P → Prop) (y : Agent × Event) : Prop :=
+  (∃ x, l.EmitsWithin R x ∧ y = (x.actor, x.event)) ∨
+  ∃ x t, l.EmitsWithin R x ∧ x.event = .initiate t ∧ y = (x.actor, .complete t)
 
-private def MInv (l : Launch P) (m : Machine) : Prop :=
-  (∀ o ∈ m.history, ∀ y ∈ o.event?, l.Sources y) ∧
-  ∀ o ∈ m.pending, ∃ x, l.Emits x ∧ x.event = .initiate o.transfer ∧ x.actor = o.owner
+private def MInv (l : Launch P) (R : Agent → P → Prop) (m : Machine) : Prop :=
+  (∀ o ∈ m.history, ∀ y ∈ o.event?, l.SourcesWithin R y) ∧
+  ∀ o ∈ m.pending, ∃ x, l.EmitsWithin R x ∧ x.event = .initiate o.transfer ∧ x.actor = o.owner
 
-private theorem FireGroup.minv {l : Launch P} {a : Agent} {s final : Machine} {es vs}
-    (g : FireGroup l a s es final vs) (inv : MInv l s) (emits : ∀ x ∈ es, l.Emits x) :
-    MInv l final := by
+private theorem FireGroup.minv {l : Launch P} {R : Agent → P → Prop} {a : Agent} {s final : Machine}
+    {es vs} (g : FireGroup l a s es final vs) (inv : MInv l R s)
+    (emits : ∀ x ∈ es, l.EmitsWithin R x) : MInv l R final := by
   induction g with
   | nil => exact inv
   | @cons s x mem pending v xs final vs _ _ _ fire _ ih =>
@@ -45,19 +55,27 @@ private theorem FireGroup.minv {l : Launch P} {a : Agent} {s final : Machine} {e
         · exact inv.2 o ho
       | _ => exact inv.2 o ho
 
-private def CInv (l : Launch P) (c : Config P) : Prop :=
-  MInv l c.toMachine ∧ ∀ a h t k, c.pc a = some (.waiting h t k) → ∀ x ∈ h :: t, l.Emits x
+private def CInv (l : Launch P) (R : Agent → P → Prop) (c : Config P) : Prop :=
+  MInv l R c.toMachine ∧ (∀ a pc, c.pc a = some (.ready pc) → R a pc) ∧
+  ∀ a h t k, c.pc a = some (.waiting h t k) →
+    ∃ pc σ, R a pc ∧ (l.program a).next pc σ = .emitGroup h t k
 
-private theorem CInv.step {l : Launch P} {s u : Config P} {ch : Choice}
-    (inv : CInv l s) (move : step l s ch u) : CInv l u := by
-  obtain ⟨⟨hist, pend⟩, waits⟩ := inv
+private theorem CInv.step {l : Launch P} {R : Agent → P → Prop} (closed : l.Closed R)
+    {s u : Config P} {ch : Choice} (inv : CInv l R s) (move : step l s ch u) : CInv l R u := by
+  obtain ⟨⟨hist, pend⟩, readys, waits⟩ := inv
   cases move with
-  | @segment a pc seg mem _ _ _ _ _ =>
-    refine ⟨⟨fun o ho y hy => ?_, pend⟩, fun b h t k atW x hx => ?_⟩
+  | @segment a pc seg mem atPC _ _ _ _ =>
+    refine ⟨⟨fun o ho y hy => ?_, pend⟩, fun b pc' atR => ?_, fun b h t k atW => ?_⟩
     · simp only [List.mem_append, List.mem_singleton] at ho
       rcases ho with ho | rfl
       · exact hist o ho y hy
       · simp [Occurrence.event?] at hy
+    · by_cases hb : b = a
+      · subst hb
+        simp only [Function.update_self] at atR
+        cases nx : (l.program b).next pc s.mem <;> simp [nx, Next.cursor] at atR
+      · dsimp only at atR; rw [Function.update_of_ne hb] at atR
+        exact readys b pc' atR
     · by_cases hb : b = a
       · subst hb
         simp only [Function.update_self] at atW
@@ -66,17 +84,26 @@ private theorem CInv.step {l : Launch P} {s u : Config P} {ch : Choice}
         | emitGroup h' t' k' =>
           simp only [nx, Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at atW
           obtain ⟨rfl, rfl, rfl⟩ := atW
-          exact ⟨_, pc, s.mem, _, _, _, nx, hx⟩
+          exact ⟨pc, s.mem, readys b pc atPC, nx⟩
       · dsimp only at atW; rw [Function.update_of_ne hb] at atW
-        exact waits b h t k atW x hx
+        exact waits b h t k atW
   | @fire a h t k final values atPC _ events =>
-    refine ⟨FireGroup.minv events ⟨hist, pend⟩ (waits a h t k atPC), fun b h' t' k' atW x hx => ?_⟩
-    by_cases hb : b = a
-    · subst hb; simp at atW
-    · dsimp only at atW; rw [Function.update_of_ne hb] at atW
-      exact waits b h' t' k' atW x hx
+    obtain ⟨pc, σ, r, nx⟩ := waits a h t k atPC
+    refine ⟨FireGroup.minv events ⟨hist, pend⟩ (fun x hx => ⟨a, pc, σ, h, t, k, r, nx, hx⟩),
+      fun b pc' atR => ?_, fun b h' t' k' atW => ?_⟩
+    · by_cases hb : b = a
+      · subst hb
+        simp only [Function.update_self, Option.some.injEq, Cursor.ready.injEq] at atR
+        subst atR
+        exact closed.2 b pc σ h t k r nx values
+      · dsimp only at atR; rw [Function.update_of_ne hb] at atR
+        exact readys b pc' atR
+    · by_cases hb : b = a
+      · subst hb; simp at atW
+      · dsimp only at atW; rw [Function.update_of_ne hb] at atW
+        exact waits b h' t' k' atW
   | @deliver pre post o b old outstanding _ _ _ _ _ _ =>
-    refine ⟨⟨fun o' ho y hy => ?_, fun o' ho => pend o' ?_⟩, waits⟩
+    refine ⟨⟨fun o' ho y hy => ?_, fun o' ho => pend o' ?_⟩, readys, waits⟩
     · simp only [List.mem_append, List.mem_singleton] at ho
       rcases ho with ho | rfl
       · exact hist o' ho y hy
@@ -88,19 +115,46 @@ private theorem CInv.step {l : Launch P} {s u : Config P} {ch : Choice}
       simp only [List.mem_append, List.mem_cons] at ho ⊢
       tauto
 
-/-- Every entry of a reachable trace comes from an emission of the launch. -/
-theorem Run.sources {l : Launch P} {σ : DistState} {sched : Schedule} {f : Config P}
-    (run : Run l (l.initial σ) sched f) : ∀ y ∈ f.trace, l.Sources y := by
-  have go : ∀ {s t : Config P} {cs}, Run l s cs t → CInv l s → CInv l t := by
+/-- Every entry of a reachable trace comes from an emission issued in `R`. -/
+theorem Run.sources_within {l : Launch P} {R : Agent → P → Prop} (closed : l.Closed R)
+    {σ : DistState} {sched : Schedule} {f : Config P}
+    (run : Run l (l.initial σ) sched f) : ∀ y ∈ f.trace, l.SourcesWithin R y := by
+  have go : ∀ {s t : Config P} {cs}, Run l s cs t → CInv l R s → CInv l R t := by
     intro s t cs r
     induction r with
     | nil => exact id
-    | cons first _ ih => exact fun inv => ih (inv.step first)
+    | cons first _ ih => exact fun inv => ih (inv.step closed first)
   have inv := go run ⟨⟨by simp [Launch.initial], by simp [Launch.initial]⟩,
+    fun a pc atR => by
+      cases hs : l.start a <;> simp [Launch.initial, hs] at atR
+      subst atR; exact closed.1 a _ hs,
     fun a h t k atW => by cases hs : l.start a <;> simp [Launch.initial, hs] at atW⟩
   intro y hy
   obtain ⟨o, ho, hy⟩ := List.mem_filterMap.1 hy
   exact inv.1.1 o ho y hy
+
+/-- No emission issued in `R` writes a phase or rendezvous counter, waits on a
+rostered one, or initiates a transfer whose completion writes one. -/
+def Launch.BarrierFreeWithin (l : Launch P) (R : Agent → P → Prop) : Prop :=
+  ∀ x, l.EmitsWithin R x →
+    (∀ b, x.event.bump? = some b → ¬ b.counter.IsBarrier) ∧
+    (∀ c cmp n m, x.event = .wait c cmp n m → c.IsBarrier → l.roster c = none) ∧
+    (∀ t b, x.event = .initiate t → t.completion = some b → ¬ b.counter.IsBarrier)
+
+/-- A launch without barrier writes from its reachable program states satisfies
+the `rosters` field. -/
+theorem Launch.BarrierFreeWithin.rosters {l : Launch P} {R : Agent → P → Prop}
+    (closed : l.Closed R) (free : l.BarrierFreeWithin R) :
+    ∀ s sched f, Run l (l.initial s) sched f → RosterDiscipline l f.trace := by
+  intro s sched f run pre y post tr c barrier
+  rcases Run.sources_within closed run y (by rw [tr]; simp) with
+    ⟨x, ex, rfl⟩ | ⟨x, t, ex, init, rfl⟩
+  · obtain ⟨nb, nw, -⟩ := free x ex
+    refine ⟨fun b hb hc => absurd (hc ▸ barrier) (nb b hb), fun cmp n m members hw hr => ?_⟩
+    rw [nw c cmp n m hw barrier] at hr; cases hr
+  · obtain ⟨-, -, ni⟩ := free x ex
+    exact ⟨fun b hb hc => absurd (hc ▸ barrier) (ni t b init (by simpa [Event.bump?] using hb)),
+      fun _ _ _ _ hw => by cases hw⟩
 
 /-- No emission of the launch writes a phase or rendezvous counter, waits on a
 rostered one, or initiates a transfer whose completion writes one. -/
@@ -112,15 +166,9 @@ def Launch.BarrierFree (l : Launch P) : Prop :=
 
 /-- A launch without barrier writes satisfies the `rosters` field. -/
 theorem Launch.BarrierFree.rosters {l : Launch P} (free : l.BarrierFree) :
-    ∀ s sched f, Run l (l.initial s) sched f → RosterDiscipline l f.trace := by
-  intro s sched f run pre y post tr c barrier
-  rcases Run.sources run y (by rw [tr]; simp) with ⟨x, ex, rfl⟩ | ⟨x, t, ex, init, rfl⟩
-  · obtain ⟨nb, nw, -⟩ := free x ex
-    refine ⟨fun b hb hc => absurd (hc ▸ barrier) (nb b hb), fun cmp n m members hw hr => ?_⟩
-    rw [nw c cmp n m hw barrier] at hr; cases hr
-  · obtain ⟨-, -, ni⟩ := free x ex
-    exact ⟨fun b hb hc => absurd (hc ▸ barrier) (ni t b init (by simpa [Event.bump?] using hb)),
-      fun _ _ _ _ hw => by cases hw⟩
+    ∀ s sched f, Run l (l.initial s) sched f → RosterDiscipline l f.trace :=
+  Launch.BarrierFreeWithin.rosters (R := fun _ _ => True) ⟨fun _ _ _ => trivial, fun _ _ _ _ _ _ _ _ _ => trivial⟩
+    fun x ⟨a, pc, σ, h, t, k, _, nx, hx⟩ => free x ⟨a, pc, σ, h, t, k, nx, hx⟩
 
 /-! ## Checking the discipline one actor at a time -/
 
@@ -398,7 +446,8 @@ theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistStat
     have mono := arrivals_prefix (tr := q1) (tr' := pre) ⟨(z, .wait c .ge n m') :: q2 ++ x :: p2, by simp [e, eq]⟩ y c
     omega
 
-#axiomsClean Run.sources
+#axiomsClean Run.sources_within
+#axiomsClean Launch.BarrierFreeWithin.rosters
 #axiomsClean Launch.BarrierFree.rosters
 #axiomsClean RosterDiscipline.of_actors
 #axiomsClean Run.waits_held
