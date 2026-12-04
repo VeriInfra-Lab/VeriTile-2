@@ -497,6 +497,7 @@ globs = [
   "tests.lean.equiv.FrozenSingle",
   "tests.lean.dist.FrozenMoE",
   "tests.lean.dist.FrozenStepComm",
+  "tests.lean.dist.StepCommCanonicalClient",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.WrongSoftmax",
