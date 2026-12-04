@@ -158,3 +158,9 @@ For both branches, `final_cursor` proves that the public distributed agent
 executes the lowered algorithm on PE 3 and finishes. These executions do
 not yet instantiate the distributed
 physical-footprint premise in a composed `Launch`. [Public kernels and controls](FinalRead.lean) · [Pinned RS excerpt](reduce_scatter_final.py)
+
+## Scheduling the final PE3 CTA
+
+After a completed four-rank K12 and host-barrier run, the next launch activates PE3's PID 0 and keeps the distributed memory, pending queue and complete occurrence history. Every transfer is drained at this boundary. The selected K13 or K14 segment executes its full quoted BF16 body on the two physical node words and writes PE3 output[0]. Its footprint records the two reads and the one active write. Every completing final schedule appends exactly that occurrence, preserves every other cell, and writes the word returned by the quoted reader.
+
+The executable client carries the two distributed runs as its certificate. Its first history includes four GE4 returns and four delivery/acquire edges. For inputs 1, 2, 3 and 4, the final CTA writes 10. Starting it before delivery reads 7. Seeding the physical neighbouring word with 23 verifies that it survives the write independently of the interpreter fixture. The bound descriptor uses 256×64, and the flat kernel uses PID 0 with width 32,768 and a declared grid of 16. Inactive K14 PIDs, other destinations, arbitrary dimensions, an unconditional source-level S7 arithmetic theorem and the host's whole schedule remain open. [S4 segment and handoff](Proofs/FinalSchedule.lean) · [Public client](../../../../tests/lean/dist/Tutorial06FinalSchedule.lean)
