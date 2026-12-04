@@ -9,16 +9,19 @@ namespace TileLangAcceptanceSurface
 private def one : Value := .integer 1
 private def binding (v : Value) : Statement := .assign (.variable `x) v
 private def launch (ss : List Statement) : Statement := .kernel [.pos one] [`b] ss
+-- `O` is the returned output that the pinned frontend requires (#959).
 private def direct (body : List Statement) (prelude : List Statement := []) : Program :=
-  ⟨.tileLang, [], some [], .direct ⟨`outer, [], prelude ++ [launch body, .ret one]⟩⟩
+  ⟨.tileLang, [], some [], .direct ⟨`outer, [],
+    .assign (.variable `O) (.call `T.empty [.pos (.list [one]), .pos (.ident `T.int32)]) :: prelude ++
+      [launch body, .ret (.ident `O)]⟩⟩
 private def factory (outer := `outer) (macros : List Procedure := []) : Program :=
   ⟨.tileLang, [], none, .factory ⟨outer, [], []⟩ macros ⟨`inner, [], [launch [binding one]]⟩ `inner⟩
 private def transfer : Program := tilelang {
-  @tilelang.jit def stage(A): { A: T.Tensor([32], T.float32);
+  @tilelang.jit def stage(A): { A: T.Tensor([32], T.float32); O = T.empty([1], T.float32);
     with T.Kernel(1, threads=32) as bx: { S = T.alloc_shared([32], T.float32);
       B = T.alloc_barrier([32]); for i in range(2): { with T.ws(1): {
         T.tma_copy(A[i], S[i], barrier=B[i]); T.mbarrier_arrive(mbarrier=B[i]) };
-        with T.ws(0): { T.mbarrier_wait_parity(mbarrier=B[i], parity=i % 2) } } }; return A } }
+        with T.ws(0): { T.mbarrier_wait_parity(mbarrier=B[i], parity=i % 2) } } }; return O } }
 
 /-- Uniform probes cover all exports, including those with no census entry.
 A newly admitted unary or binary expression, statement, iterator or prelude
@@ -41,6 +44,8 @@ private def forms (field : String) : Bool := Id.run do
   -- These spellings have dedicated AST constructors or coupled transfer obligations.
   return match field with
     | "Kernel" => (direct [binding one]).accepted
+    -- #1022: only as a returned top-level prelude output, the form `direct` itself uses.
+    | "empty" => (direct [binding one]).accepted
     | "Tensor" => (direct [binding one] [.annotate `A (.list [one]) (.ident `T.float32)]).accepted
     | "ws" => (direct [.role one [binding one]]).accepted
     | "Layout" => (direct [binding (.layout (.list [one]) [`i] (.ident `i))]).accepted

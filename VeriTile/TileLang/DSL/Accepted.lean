@@ -295,10 +295,71 @@ private def launchOK (m : Mode) (hs : Helpers) : Statement → Bool
       body.all (fun s => topAllocationOK m hs s || statementOK m hs true s)
   | _ => false
 
+mutual
+private def callsEmpty : Value → Bool
+  | .call n xs => n == `T.empty || xs.attach.any fun ⟨x, _⟩ => argCallsEmpty x
+  | .list xs | .tuple xs => xs.attach.any fun ⟨x, _⟩ => callsEmpty x
+  | .index _ xs => xs.attach.any fun ⟨x, _⟩ => indexCallsEmpty x
+  | .neg x | .not x | .layoutMap _ x => callsEmpty x
+  | .binary _ x y | .layout x _ y => callsEmpty x || callsEmpty y
+  | .conditional a b c => callsEmpty a || callsEmpty b || callsEmpty c
+  | .ident _ | .integer _ | .decimal _ | .string _ | .boolean _ => false
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+private def argCallsEmpty : Argument → Bool
+  | .pos x | .keyword _ x => callsEmpty x
+termination_by a => sizeOf a
+decreasing_by all_goals decreasing_tactic
+private def indexCallsEmpty : Index → Bool
+  | .atIndex x | .slice (some x) none | .slice none (some x) => callsEmpty x
+  | .slice (some a) (some b) => callsEmpty a || callsEmpty b
+  | .slice none none => false
+termination_by i => sizeOf i
+decreasing_by all_goals decreasing_tactic
+end
+
+/-- A call of `T.empty` anywhere in a statement, its operands or its nested statements. -/
+private def stmtCallsEmpty : Statement → Bool
+  | .assign p x | .update p _ x => callsEmpty x || match p with
+    | .index _ xs => xs.any indexCallsEmpty
+    | _ => false
+  | .annotate _ s d => callsEmpty s || callsEmpty d
+  | .invoke _ xs => xs.any argCallsEmpty
+  | .ret x | .assertStatic x _ => callsEmpty x
+  | .branch c a b => callsEmpty c || a.attach.any (fun ⟨x, _⟩ => stmtCallsEmpty x) ||
+      b.attach.any (fun ⟨x, _⟩ => stmtCallsEmpty x)
+  | .loop _ _ xs body | .kernel xs _ body => xs.any argCallsEmpty ||
+      body.attach.any fun ⟨x, _⟩ => stmtCallsEmpty x
+  | .role x body | .whileLoop x body => callsEmpty x || body.attach.any fun ⟨x, _⟩ => stmtCallsEmpty x
+  | .breakLoop | .continueLoop => false
+termination_by s => sizeOf s
+decreasing_by all_goals decreasing_tactic
+
 private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run do
   let prelude := p.body.takeWhile (staticOK m)
   let [.kernel args bs body, .ret out] := p.body.drop prelude.length | return false
-  return launchOK m hs (.kernel args bs body) && valueOK m .expression hs out
+  -- #959: at tile-ai/tilelang@35850c06, `tilelang/language/eager/builder.py` L882–889 returns
+  -- only `T.empty` tensors, as a name or a tuple, as many as were created. A duplicate passes
+  -- there and fails in `tilelang/jit/abi.py` L28–29 on the TVM-FFI path; the C backend would
+  -- compile it. Rejecting duplicates here is a deliberate narrowing.
+  let created := prelude.filterMap fun | .assign (.variable n) (.call `T.empty _) => some n | _ => none
+  -- #1022: `builder.py` L745–756 makes a bound `T.empty` value an output; `T.Arg` then fails
+  -- inside a kernel, loop or `if` frame, and an unbound one is discarded. Admission accepts
+  -- `T.empty` only as the whole value of a top-level prelude statement and binds an output name
+  -- nowhere else; this also rejects a branch the frontend skips and an unbound tensor.
+  let topEmpty : Statement → Bool
+    | .assign (.variable _) (.call `T.empty xs) => !xs.any argCallsEmpty
+    | s => !stmtCallsEmpty s
+  let paramOK : Parameter → Bool
+    | .optional _ x => !callsEmpty x
+    | .tensor _ sh d => !callsEmpty sh && !callsEmpty d
+    | .required _ => true
+  let some returned := (match out with | .tuple xs => xs | x => [x]).mapM
+      (fun (v : Value) => match v with | .ident n => some n | _ => none) | return false
+  return launchOK m hs (.kernel args bs body) && valueOK m .expression hs out &&
+    returned.Nodup && returned.length == created.length && returned.all created.contains &&
+    p.body.all topEmpty && p.params.all paramOK &&
+    created.all fun n => (p.body.flatMap assignedNames).count n == 1
 
 /-- Admission checks a complete typed source object, including hand-built ones, for the
 selected mode, option, outer shape, helper scope/arity, call signatures and all nested
@@ -309,7 +370,9 @@ def Program.accepted (p : Program) : Bool := Id.run do
   let mut hs : Helpers := p.layouts.map fun h => ⟨h.name, 1, true, false⟩
   match p.definition with
   | .direct f =>
-    return p.jit.isSome && sourceIdentifier f.name && !(hs.any (·.name == f.name)) &&
+    -- #1022: `tilelang/jit/__init__.py` L418 rejects `out_idx` in eager (direct) mode.
+    return p.jit.isSome && (p.jit.getD []).all (fun | .outputs _ => false | .flag .. => true) &&
+      sourceIdentifier f.name && !(hs.any (·.name == f.name)) &&
       parametersOK p.mode f.params && directOK p.mode hs f
   | .factory f macros primFunc ret =>
     unless f.name != primFunc.name && sourceIdentifier f.name && sourceIdentifier primFunc.name &&

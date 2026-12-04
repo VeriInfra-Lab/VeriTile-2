@@ -344,7 +344,7 @@ example (C : Nat) : Body := triton {
 example (C : Nat) : Body := triton {
     p = tl.program_id(axis=0)
     if p < C { r0 = dl.rank() } else {
-      for i in range(0, 4) {
+      for i in range(4) {
         t = p - C
         C = 8
       }
@@ -370,7 +370,7 @@ example (C : Nat) : Body := triton {
 example (C : Nat) : Body := triton {
     p = tl.program_id(axis=0)
     if p < C { r0 = dl.rank() } else {
-      for i in range(0, 4) {
+      for i in range(4) {
         t = p - C
         C += 1
       }
@@ -416,7 +416,7 @@ example (NUM_SMS : Nat) : Body :=
   with_triton_signature sig in triton {
     p = tl.program_id(axis=0)
     if p < NUM_SMS { r0 = dl.rank() } else {
-      for i in range(0, 4) { p = p - NUM_SMS }
+      for i in range(4) { p = p - NUM_SMS }
     }
     r = dl.rank()
   }
@@ -436,7 +436,7 @@ example (NUM_SMS : Nat) : Body :=
 #guard_msgs in
 example (C : Nat) : Body := triton {
     p = tl.program_id(axis=0)
-    for i in range(0, 4) {
+    for i in range(4) {
       if p < C { r0 = dl.rank() } else { t = p - C }
       C += 1
     }
@@ -449,6 +449,25 @@ example (C : Nat) : Body := triton {
 example (C : Int) : Body := triton {
     p = tl.program_id(axis=0)
     if p < C { r0 = dl.rank() } else { t = p - C }
+    r = dl.rank()
+  }
+
+-- Positive controls (#976 Item A-1): a guard inside a loop that never writes the
+-- guarded bound `C` is accepted, including when the loop increments `p` afterwards.
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    for i in range(4) {
+      if p < C { r0 = dl.rank() } else { t = p - C }
+    }
+    r = dl.rank()
+  }
+
+example (C : Nat) : Body := triton {
+    p = tl.program_id(axis=0)
+    for i in range(4) {
+      if p < C { r0 = dl.rank() } else { t = p - C }
+      p += 1
+    }
     r = dl.rank()
   }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check tracked Markdown file links and synchronized reference documentation."""
 import argparse
+import csv
 from pathlib import Path
 import re
 import subprocess
@@ -84,8 +85,11 @@ DERIVED_SOURCES = {
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
     'tests/lean': ('PhiloxRandom.lean', 'TileLangPinnedRoots.lean'),
     'site/src/lib': ('vector-add-record.json',),
+    # Files imported by the A2 registry. Family A1 uses its own source check.
+    'bench/tritonbench_g/vector_addition': ('Proofs/Support/Parameters.lean',),
     '.': ('README.md',),
 }
+BENCHMARK_ASSIGNMENT = Path('experiments/interp_gpu/specs/ASSIGNMENT.tsv')
 FROZEN_FP4 = Path('experiments/floating_point/value_validation/fp4_unscaled/reference')
 SOURCE_SITE = re.compile(r'([\w.-]+/[\w.-]+)@([0-9a-f]{40}) ([^\s:;]+):\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*')
 NOTICE_TABLE = '| File identifiers | Pinned source files |'
@@ -167,6 +171,17 @@ def check_source_header(source, path, record):
     return errors
 
 
+def derived_sources(root):
+    with (root / BENCHMARK_ASSIGNMENT).open(newline='') as manifest:
+        a2_sources = {
+            f'bench/tritonbench_g/{row["task"]}': (
+                'Kernels.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
+            for row in csv.DictReader(manifest, delimiter='\t')
+            if row['family'] == 'A2'
+        }
+    return DERIVED_SOURCES | a2_sources
+
+
 def check_attribution(root):
     notices = root / 'THIRD_PARTY_NOTICES.md'
     if not notices.is_file():
@@ -174,7 +189,7 @@ def check_attribution(root):
     errors = []
     records = attribution_records(notices.read_text(), errors)
     seen = set()
-    for directory, patterns in DERIVED_SOURCES.items():
+    for directory, patterns in derived_sources(root).items():
         sources = (file for pattern in patterns for file in (root / directory).glob(pattern))
         for source in sorted(sources):
             path = source.relative_to(root)
