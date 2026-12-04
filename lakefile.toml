@@ -661,6 +661,7 @@ globs = [
   "tests.lean.dist.Tutorial06NativeRounds",
   "tests.lean.dist.Tutorial06NativeBank",
   "tests.lean.dist.Tutorial06NativeWorld",
+  "tests.lean.dist.Tutorial06EpochWords",
   "tests.lean.dist.Tutorial06Put",
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
