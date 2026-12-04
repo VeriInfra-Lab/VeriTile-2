@@ -14,6 +14,7 @@ mentions them; their pattern lemmas are in `VeriTile/Dist/Event/Counter.lean`
 The rest of this header is the signed header of the staging file, moved here
 verbatim by S2.5 (#41) when that file was deleted. A sentence marked
 `[moved by S2.5]` was changed by the move to say where its declarations now live.
+A sentence marked `[corrected by #50]` was stale and was corrected later.
 
 Event interface of the Dist line, frozen by ticket S2.1 (#37). Signed on
 2026-11-13: the eleven theorems of the staging file, now in
@@ -21,8 +22,9 @@ Event interface of the Dist line, frozen by ticket S2.1 (#37). Signed on
 with the definitions under it (`documents/dist/FrozenStatements.tsv`,
 `FrozenDefinitions.tsv`) [moved by S2.5]. The user
 approved the draft of #403 as drafted; the agent recorded the signature on the
-user's delegation. `Event.AccessibleBy` is under no signed statement, so no
-fingerprint records it: it stays UNSIGNED.
+user's delegation. `Event.AccessibleBy` now lies under signed statements
+through `FireGroup.cons` and `step`, and `FrozenDefinitions.tsv` records its
+fingerprint [corrected by #50].
 
 S2.3 (#39) moved the event type and the pattern-(a) relations into
 `VeriTile/Dist/Event.lean` and `VeriTile/Dist/Event/Access.lean`.
@@ -357,9 +359,10 @@ def Event.accesses : Event → List (AccessKind × Addr × Mode)
         (if t.nbi then t.src.map fun p => (.load, p, .plain) else []) ++
         (t.completion.map Bump.accesses).getD []
 
-/-- UNSIGNED (no signed statement depends on it). Owner: S2.3 (#39). Agent `a`
-may perform every memory access of the event (`AccessibleAt` of the location
-model). -/
+/-- Under signed statements through `FireGroup.cons` and `step`;
+`documents/dist/FrozenDefinitions.tsv` records its fingerprint. Owner: S2.3 (#39).
+Agent `a` may perform every memory access of the event (`AccessibleAt` of the
+location model). -/
 def Event.AccessibleBy (symm : VeriTile.Triton.RegionName → Bool) (a : Agent) (e : Event) :
     Prop :=
   ∀ kind p mode, (kind, p, mode) ∈ e.accesses → AccessibleAt symm a p
