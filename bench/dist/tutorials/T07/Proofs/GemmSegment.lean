@@ -838,5 +838,32 @@ theorem first_header (s : BlockState) (ki : Int)
 #axiomsClean source_count
 #axiomsClean count_run
 
+
+/-- On a ready iteration the public three-statement `read_and_contract` run itself
+returns the `segment_block` GEMM prefix. Its row hypotheses follow from the physical
+input matrices, including tail zero padding. No separate accumulator-only run or
+pre-populated A/B registers are required. -/
+theorem read_and_contract_prefix (cta : Cta) (σ : DistState) (a b : Nat → Nat → ℝ)
+    (q : Nat) (acc : Tile .real [p.bm,p.bn]) (live : p.Live (σ.view (.cta cta)))
+    (backed : p.Backed (σ.view (.cta cta)) a b) (ready : p.ready = Bool.true)
+    (offset : (σ.view (.cta cta)).regs .int [] "offs_k" = some (Tile.scalar ((q*p.bk:Nat):Int)))
+    (reg : (σ.view (.cta cta)).regs .real [p.bm,p.bn] "accumulator" = some acc)
+    (prior : ∀ i j, acc.data (i,j,PUnit.unit) = some (gemmSum (p.leftRow a i) (p.rightRow b j) (q*p.bk))) :
+    ∃ out v, (Segment.ofStmts (.cta cta) [readA p.bm p.bk,readB p.bn p.bk,contractStmt p.bm p.bn p.bk]).run σ = some out ∧
+      (out.view (.cta cta)).regs .real [p.bm,p.bn] "accumulator" = some v ∧
+      ∀ i j, v.data (i,j,PUnit.unit) = some (gemmSum (p.leftRow a i) (p.rightRow b j) ((q+1)*p.bk)) := by
+  obtain ⟨out,v,ran,hv,update⟩ := read_and_contract cta σ p.a p.b 0 0 p.m p.n p.k p.bm p.bn p.bk
+    p.row p.col (q*p.bk) acc (live.readyReg.trans (by rw [ready])) live.desc.1 live.desc.2.1
+    live.rowReg live.colReg offset reg
+  refine ⟨out,v,ran,hv,?_⟩
+  intro i j
+  rw [gemmSum_blockSucc]
+  apply update i j _ _ _ _ _ (prior i j)
+  · intro e
+    simpa only [operandA,ready,if_true] using p.left_data backed q i e
+  · exact p.right_data backed q j
+
+#axiomsClean read_and_contract_prefix
+
 end TilePlan
 end VeriTile.Bench.T07.GemmSegment
