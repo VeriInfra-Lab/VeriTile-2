@@ -85,6 +85,10 @@ specification product_split (R : Rules) :
         source = (ROOT / 'VeriTile/Triton/Float/LogExp.lean').read_text()
         source = source.replace('LogAdmission.all.find? a.matches',
                                 '([] : List ReportedScalarRule).find? a.matches')
+        # LogExp.lean stays byte-identical to upstream (#970); its unused simp argument is upstream's.
+        anchor = '/-- Instantiate the admitted scalar rule only after executing its comparisons\n'
+        self.assertEqual(source.count(anchor), 1)
+        source = source.replace(anchor, 'set_option linter.unusedSimpArgs false in\n' + anchor)
         self.check(source + '''
 open VeriTile.Triton.FP.LogExp
 example (a : Atom) : ¬ a.Available := by
