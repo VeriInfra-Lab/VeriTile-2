@@ -1,4 +1,4 @@
-import VeriTile.Triton.DSL.Expansion
+import VeriTile.Dist.Frontend.TritonDist.Syntax
 
 /-! The pinned Triton language semantics at 0add6826 materializes a Python negative integer in int32 or int64 and
 returns int32 from program_id/num_programs (semantic.py:38–47,117–131,184–205).
@@ -13,6 +13,7 @@ open VeriTile.Triton.DSL
 
 private abbrev Operand := TSyntax `tritonExpr
 
+open scoped VeriTile.Dist.Frontend.TritonDist in
 private partial def programIndex (e : Syntax) : Bool :=
   match (⟨e⟩ : Operand) with
   | `(tritonExpr| ($inner:tritonExpr)) => programIndex inner.raw
@@ -20,7 +21,11 @@ private partial def programIndex (e : Syntax) : Bool :=
   | `(tritonExpr| tl.program_id(axis=$_:tritonExpr))
   | `(tritonExpr| tl.num_programs($_:tritonExpr))
   | `(tritonExpr| tl.num_programs(axis=$_:tritonExpr)) => Bool.true
-  | _ => Bool.false
+  | _ =>
+    -- TD distributed_ops.py:133–135 returns an int32 tensor for the rank count.
+    e.isOfKind ``dlExpr && (match (⟨e[0]⟩ : TSyntax `distributedCallExpr) with
+      | `(distributedCallExpr| dl.num_ranks()) => Bool.true
+      | _ => Bool.false)
 
 private partial def nameOf? (s : Operand) : Option Name :=
   match s with
@@ -32,6 +37,8 @@ private structure Facts where
   indices : List Name := []
   uncertain : List Name := []
   written : List Name := []
+  /-- An unreassigned Python literal zero on this path. -/
+  zero : List Name := []
   /-- Names written anywhere in an enclosing loop, including `+=` targets skipped by `clobbers`. -/
   loopWritten : List Name := []
   /-- `(x, c)` records that `x ≥ c` held at an enclosing `if x < c` guard while `c` is unchanged and `x` is not rebound (`x += k` keeps `x` signed int32). -/
@@ -42,7 +49,8 @@ private structure Facts where
   deriving Inhabited
 
 /-- Only a representable integer scalar is implicitly converted to the dtype
-of the int32 tensor. A symbolic size has no checked range at this interface. -/
+of the int32 tensor. A symbolic constexpr needs a checked source guard or a
+caller proof that this exact unchanged operand fits nonnegative int32. -/
 private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Bool.false) : TermElabM Operand := do
   let constant ← match rhs with
     | `(tritonExpr| $n:num) => pure (some n.getNat)
@@ -64,6 +72,14 @@ private def checkedOffset (rhs : Operand) (facts : Facts) (guarded : Bool := Boo
       | some t => getNatValue? (← whnf t)
     | _ => pure none
   let some value := constant.filter (· < 2^31) | do
+    if let `(tritonExpr| $id:ident) := rhs then
+      let name := id.getId.eraseMacroScopes
+      unless facts.written.contains name || facts.loopWritten.contains name do
+        if let some value ← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat)) then
+          let bound := mkApp2 (mkConst ``Nat.lt) value (mkNatLit (2^31))
+          if (← findLocalDeclWithType? bound).isSome then
+            let signed ← `(($id : Int))
+            return ← `(tritonExpr| $($signed:term))
     -- Under `x ≥ c` at the guard with an int32 program index `x` (`< 2^31`) and unchanged `c`,
     -- `c` fits in signed int32; later `x += k` may wrap `x - c` negative as Triton's int32 does.
     if guarded then
@@ -122,7 +138,21 @@ private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax :
     -- promotion here and inspect the resulting Op before the body is emitted.
     if !knownIndex facts lhs && hasIndexOperand facts lhs then
       throwErrorAt lhs "TritonDist: compound program-index subtraction requires an explicit signed cast"
-  return s.setArgs (← s.getArgs.mapM (expression facts))
+  let rebuilt := s.setArgs (← s.getArgs.mapM (expression facts))
+  -- K17's scalar swizzle is (rank ^ alpha) + beta with two local zeros.
+  -- These identities preserve a host Nat. Never fold a same-named runtime
+  -- register, a floating operand, or a constant assigned only in another arm.
+  let operands := match (⟨rebuilt⟩ : Operand) with
+    | `(tritonExpr| $a:tritonExpr ^ $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) => some (a,b)
+    | _ => none
+  if let some (lhs,rhs) := operands then
+    if let some name := nameOf? lhs then
+      if !facts.written.contains name && (nameOf? rhs).any facts.zero.contains then
+        let id := mkIdentFrom lhs name
+        if (← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))).isSome then
+          return lhs.raw
+  return rebuilt
 
 /-- Visit only containers that carry algorithm syntax. In particular, a Nat
 literal or a shape in the same statement need not be reduced or inspected. -/
@@ -169,6 +199,7 @@ private def invalidate (facts : Facts) (names : List Name) : Facts :=
     indices := facts.indices.filter (!names.contains ·)
     uncertain := (facts.indices.filter names.contains) ++ facts.uncertain
     written := names ++ facts.written
+    zero := facts.zero.filter (!names.contains ·)
     atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c
     pointers := facts.pointers.filter (!names.contains ·) }
 
@@ -195,11 +226,15 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       | `(tritonExpr| $lhs:tritonExpr - $offset:tritonExpr) => knownIndex facts lhs && weakOffset offset
       | _ => Bool.false)
     let uncertain := !index && !pointer && hasIndexOperand facts rhs
+    let isZero := match rhs with
+      | `(tritonExpr| $n:num) => n.getNat == 0
+      | _ => Bool.false
     let next : Facts := { facts with
       pointers := (if pointer then [name] else []) ++ facts.pointers.filter (· != name)
       indices := (if index then [name] else []) ++ facts.indices.erase name
       uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
       written := name :: facts.written
+      zero := (if isZero then [name] else []) ++ facts.zero.erase name
       atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name }
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
@@ -221,6 +256,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     let w := allWrites s
     let i := invalidate facts (clobbers s)
     { i with
+      zero := facts.zero.filter (!w.contains ·)
       loopWritten := w ++ i.loopWritten
       atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c }
   -- Every suite after the first of `if x < c` (else and elif) runs only when x ≥ c at the guard.
@@ -247,6 +283,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
         out := out.push changed
       let touched := clobbers arg
       next := invalidate next touched
+      next := { next with zero := next.zero.filter (!(allWrites arg).contains ·) }
       next := { next with uncertain := ((current.indices ++ current.uncertain).filter touched.contains) ++ next.uncertain }
       args := args.set! i (arg.setArgs out)
     else
@@ -260,6 +297,43 @@ def prepare (stmts : Array (TSyntax `tritonStmt)) : TermElabM (Array (TSyntax `t
     let (changed, after) ← lower facts stmt.raw
     facts := after
     out := out.push ⟨changed⟩
+  return out
+
+/-- Recognize the signed scalar quotient in K17/K19 by asking the normal
+typed expander about its source prefix. A floating or unknown value keeps
+the ordinary quotation rules. -/
+private def signedQuotient (before : Array (TSyntax `tritonStmt)) (name : Name) : MacroM Bool := do
+  try
+    let mut reversed := []
+    for stmt in before do
+      if let `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*]) := stmt then continue
+      reversed := (⟨← Inference.normalizeControlFlow stmt.raw⟩ : TSyntax `tritonStmt) :: reversed
+    let statements := reversed.reverse
+    unless statements.any (·.raw.isOfKind ``tritonCallSignature) do return Bool.false
+    let regions := Inference.collectRegionDTypes statements
+    let pointers := Inference.collectPtrElems regions statements
+    let ctx : FPSourceContext := { regions, callSignature := Bool.true, legacyPointerCasts := Bool.false }
+    let (_, _, env, _) ← expandStmts [] (Inference.collectNatPinned statements)
+      (Inference.collectIntPinned statements) regions pointers ctx [] [] statements
+    let (.int, .dims []) ← lookupEnv env name.toString | return Bool.false
+    return Bool.true
+  catch _ => return Bool.false
+
+/-- Preserve the integer carrier of a freshly assigned quotient when the
+source conditionally adds one. The source register and the quotient must
+be the same and no intervening statement can rebind it. -/
+def prepareQuotientUpdates (stmts : Array (TSyntax `tritonStmt)) :
+    MacroM (Array (TSyntax `tritonStmt)) := do
+  let mut out : Array (TSyntax `tritonStmt) := #[]
+  for stmt in stmts do
+    let mut current := stmt
+    if let some previous := out.back? then
+      if let `(tritonStmt| $q:ident = $_:tritonExpr // $_:tritonExpr) := previous then
+        if let `(tritonStmt| if $condition:tritonExpr { $dst:ident += 1 }) := stmt then
+          if dst.getId.eraseMacroScopes == q.getId.eraseMacroScopes &&
+              (← signedQuotient out q.getId.eraseMacroScopes) then
+            current ← `(tritonStmt| if $condition { $dst:ident = $dst:ident + $((1 : Int)) })
+    out := out.push current
   return out
 
 end VeriTile.Dist.Frontend.TritonDist.SignedIntegers
