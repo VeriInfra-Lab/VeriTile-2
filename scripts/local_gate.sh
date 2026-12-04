@@ -128,6 +128,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.ElementHelper"
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
              "python3 scripts/check_moe_control_sources.py"
+             "python3 scripts/check_implicit_region_exceptions.py"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
@@ -154,6 +155,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistAtomicBridge"
              "lake build tests.lean.dist.TritonDistLiftedNodes"
              "lake build tests.lean.dist.TritonDistRegions"
+             "lake build tests.lean.dist.RegionHandoffHB"
              "lake build tests.lean.dist.SegmentSlicing"
              "lake build tests.lean.dist.MoEToken"
              "lake build tests.lean.dist.SegmentBridge"
@@ -284,15 +286,11 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build NanoGPTGradClip"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
   commands+=("lake build NanoGPTCrossEntropy")
-  # Build every root lean_lib registration and audit each registered test module.
+  # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
-  test_modules=()
   for command in "${commands[@]}"; do
     if [[ $command == "lake build "* ]]; then
       for module in ${command#lake build }; do
-        if [[ $module == tests.lean.* ]]; then
-          test_modules+=("$module")
-        fi
         covered["$module"]=1
       done
     elif [[ $command == "python3 scripts/check_fork_target.py "* ]]; then
@@ -305,16 +303,16 @@ if [ "$lean" = 1 ]; then
   [ -n "$registered" ] || { echo "registered_lean_modules.py listed no module" >&2; exit 1; }
   missing=()
   for module in $registered; do
-    if [[ ! -v covered[$module] ]]; then
-      missing+=("$module")
-      if [[ $module == tests.lean.* ]]; then test_modules+=("$module"); fi
-    fi
+    [[ -v covered[$module] ]] || missing+=("$module")
   done
   # Bound simultaneous uncached elaborations and keep each failure attributable.
   for ((i=0; i<${#missing[@]}; i+=16)); do
     commands+=("lake build ${missing[*]:i:16}")
   done
-  commands+=("python3 scripts/check_test_sorry.py --compiled ${test_modules[*]}")
+  # The compiled audit covers every gate-built tests.lean and bench module, library members included (#1032).
+  audited=$($profile_python scripts/registered_lean_modules.py --audit "${!covered[@]}") || exit 1
+  [ -n "$audited" ] || { echo "registered_lean_modules.py --audit listed no module" >&2; exit 1; }
+  commands+=("python3 scripts/check_test_sorry.py --compiled ${audited//$'\n'/ }")
 fi
 if [ "$list" = 1 ]; then
   printf '%s\n' "${commands[@]}"
