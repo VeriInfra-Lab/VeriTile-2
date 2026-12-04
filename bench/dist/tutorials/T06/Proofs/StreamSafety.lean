@@ -75,6 +75,34 @@ private theorem all_paths {tma w init cs f}
   · intro a; simp only [Launch.initial]; cases (launch tma w).start a <;> trivial
   · simp [Launch.initial]
 
+/-- #818 B: the PE3 handoff appends the marker acquire to the reader's K12 and
+the marker release to the barrier proxy's plan, after its GE4 wait. -/
+private def extra (a : Agent) : List Event :=
+  if a = reader then [book.acquire] else if a = barrierProxy then [book.release] else []
+
+private theorem extended (tma : Bool) (w : CellWrites) : WorldBarrier.PlanExtension w extra (launch tma w) := by
+  refine ⟨rfl, rfl, rfl, fun a e he => ?_, fun a pc m => ?_⟩
+  · unfold extra at he
+    split_ifs at he <;> simp only [List.mem_singleton, List.not_mem_nil] at he <;> subst he
+    · exact .inr ⟨_, _, _, _, rfl, id⟩
+    · exact .inl ⟨_, rfl, id⟩
+  · by_cases r : a = reader
+    · subst r
+      have ev : events Bool.true reader = [.initiate (WorldBarrier.transfer reader.rankOf)] := by
+        unfold events; rw [if_pos (show reader = WorldBarrier.issuer reader.rankOf from rfl)]
+      have nb : reader ≠ barrierProxy := by decide
+      simp only [launch, extra, WorldBarrier.launch, ev, if_true, true_and]
+      rcases pc with _ | _ | pc <;> simp [acquire, nb]
+    · by_cases b : a = barrierProxy
+      · subst b
+        have ev : events Bool.true barrierProxy =
+            WorldBarrier.ranks.map WorldBarrier.waitFor ++ [WorldBarrier.arrive, WorldBarrier.waitAll] := by
+          unfold events; rw [if_neg (by decide)]; exact (WorldBarrier.plans 3).1
+        simp only [launch, extra, WorldBarrier.launch, ev, if_true, true_and, r, false_and, if_false]
+        rcases pc with _ | _ | _ | _ | _ | _ | _ | pc <;> simp [release, WorldBarrier.ranks]
+      · have ex : extra a = [] := by simp [extra, r, b]
+        rw [ex, List.append_nil]; simp only [launch, r, b, false_and, if_false]; rfl
+
 /-- The PE3 extension preserves source-path ownership on every prefix.
 Its one nonempty segment uses the checked physical footprint of the quoted
 final reader for either dispatch. All marker emissions belong to their
@@ -98,6 +126,7 @@ theorem stream_sound (tma : Bool) (w : CellWrites) : SoundLaunch (launch tma w) 
   uniqueThreadPath := by
     intro s cs f run x hx y hy c g t ox oy a b px py
     exact ((all_paths run).2 x hx a px).symm.trans (ox.trans (oy.symm.trans ((all_paths run).2 y hy b py)))
+  rosters := fun _ _ _ run => WorldBarrier.extension_rosters (extended tma w) run (all_paths run).2
 
 
 open WorldBarrier

@@ -5,7 +5,7 @@ namespace VeriTile.Bench.T06.WorldBarrier
 open VeriTile.Dist
 open private events idle from bench.dist.tutorials.T06.Proofs.WorldRun
 open private fields appendRun from bench.dist.tutorials.T06.Proofs.BarrierSweep
-open private fireHistory Position keepPosition from bench.dist.tutorials.T06.Proofs.CompletedEvents
+open private fireHistory Position from bench.dist.tutorials.T06.Proofs.CompletedEvents
 open private separate Payload Payload.snapshot everyPayload from bench.dist.tutorials.T06.Proofs.PhysicalValues
 open private balanced runBalance from bench.dist.tutorials.T06.CounterRuns
 
@@ -49,25 +49,53 @@ private theorem owners {w : CellWrites} {init : DistState} {cs f}
 Every entry of a reachable trace comes from an issuer or a proxy of rank below
 4. An issuer's entries write and wait on no phase or rendezvous counter. A
 proxy's entries are a prefix of its source plan, whose one arrival at the
-rendezvous precedes its GE4 wait. -/
+rendezvous precedes its GE4 wait. The argument covers every launch that keeps
+the phase's starts, roster and initial counts and only appends events on other
+counters to each plan (`PlanExtension`): the stream handoffs of `ReturnToReader`
+and `FourStream` append a marker acquire to a CTA and a marker release to a
+proxy. -/
 
 private def Active (a : Agent) (_ : Nat) : Prop :=
   a.rankOf < 4 ∧ (a = issuer a.rankOf ∨ a = proxy a.rankOf)
 
-private theorem activeClosed (w : CellWrites) : (launch Bool.true w).Closed Active := by
+/-- A write or wait on a counter that is no phase or rendezvous counter. -/
+def OffBarrier (e : Event) : Prop :=
+  (∃ b, e = .bump b ∧ ¬ b.counter.IsBarrier) ∨ ∃ c cmp n m, e = .wait c cmp n m ∧ ¬ c.IsBarrier
+
+private theorem OffBarrier.facts {e : Event} (q : OffBarrier e) :
+    (∀ b, e.bump? = some b → ¬ b.counter.IsBarrier) ∧
+      ∀ c cmp n m, e = .wait c cmp n m → ¬ c.IsBarrier := by
+  rcases q with ⟨b, rfl, nb⟩ | ⟨c, cmp, n, m, rfl, nc⟩
+  · exact ⟨fun b' hb => by simp only [Event.bump?, Option.some.injEq] at hb; exact hb ▸ nb,
+      fun _ _ _ _ h => by cases h⟩
+  · exact ⟨fun b hb => by simp [Event.bump?] at hb, fun _ _ _ _ h => by cases h; exact nc⟩
+
+/-- The phase launch with the quiet events `extra a` after the plan of each agent. -/
+structure PlanExtension (w : CellWrites) (extra : Agent → List Event) (l : Launch Nat) : Prop where
+  start : l.start = (launch Bool.true w).start
+  roster : l.roster = (launch Bool.true w).roster
+  initialCount : l.initialCount = (launch Bool.true w).initialCount
+  quiet : ∀ a, ∀ e ∈ extra a, OffBarrier e
+  next : ∀ a pc m, (l.program a).next pc m = match (events Bool.true a ++ extra a)[pc]? with
+    | some e => .emitGroup ⟨a,e,.noValue⟩ [] (fun _ => pc + 1)
+    | none => .finish
+
+private theorem activeClosed {w extra l} (ext : PlanExtension w extra l) : l.Closed Active := by
   refine ⟨fun a pc h => ?_, fun _ _ _ _ _ _ act _ _ => act⟩
+  rw [ext.start] at h
   by_cases c : a.rankOf < 4 ∧ (a = issuer a.rankOf ∨ a = proxy a.rankOf)
   · exact c
   · simp [launch, c] at h
 
-private theorem activeEmits {w : CellWrites} {x : Emission}
-    (ex : (launch Bool.true w).EmitsWithin Active x) :
-    ∃ e ∈ events Bool.true x.actor, Active x.actor 0 ∧ x.event = e := by
+private theorem activeEmits {w extra l} (ext : PlanExtension w extra l) {x : Emission}
+    (ex : l.EmitsWithin Active x) :
+    ∃ e ∈ events Bool.true x.actor ++ extra x.actor, Active x.actor 0 ∧ x.event = e := by
   obtain ⟨a, pc, σ, h, t, k, act, nx, hx⟩ := ex
-  cases he : (events Bool.true a)[pc]? with
-  | none => simp [launch, he] at nx
+  rw [ext.next] at nx
+  cases he : (events Bool.true a ++ extra a)[pc]? with
+  | none => simp [he] at nx
   | some e =>
-    simp [launch, he] at nx
+    simp [he] at nx
     obtain ⟨rfl, rfl, -⟩ := nx
     rw [List.mem_singleton] at hx; subst hx
     exact ⟨e, List.mem_of_getElem? he, act, rfl⟩
@@ -80,35 +108,52 @@ private theorem activeEvents {a : Agent} (act : Active a 0) :
   · have notIss : a ≠ issuer a.rankOf := by rw [who]; simp [proxy, issuer, Agent.rankOf]
     exact .inr ⟨⟨_, act.1⟩, who, by unfold events; rw [if_neg notIss]; exact (plans ⟨_, act.1⟩).1⟩
 
-private theorem proxyEmits {w : CellWrites} {x : Emission}
-    (ex : (launch Bool.true w).EmitsWithin Active x) {r : Fin 4} (who : x.actor = proxy r) :
-    x.event ∈ ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] := by
-  obtain ⟨e, mem, act, ev⟩ := activeEmits ex
-  rcases activeEvents act with ⟨iss, -⟩ | ⟨_, _, code⟩
-  · rw [who] at iss; simp [proxy, issuer, Agent.rankOf] at iss
-  · rw [ev]; rwa [code] at mem
+/-- An emission from an active agent is quiet, an issuer's initiation, or a
+proxy's plan event. -/
+private theorem emitsCases {w extra l} (ext : PlanExtension w extra l) {x : Emission}
+    (ex : l.EmitsWithin Active x) :
+    OffBarrier x.event ∨ (x.actor = issuer x.actor.rankOf ∧ x.event = .initiate (transfer x.actor.rankOf)) ∨
+      ∃ r : Fin 4, x.actor = proxy r ∧ x.event ∈ ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] := by
+  obtain ⟨e, mem, act, ev⟩ := activeEmits ext ex
+  rcases List.mem_append.1 mem with mem | mem
+  · rcases activeEvents act with ⟨iss, code⟩ | ⟨r, who, code⟩
+    · rw [code, List.mem_singleton] at mem; exact .inr (.inl ⟨iss, ev.trans mem⟩)
+    · rw [code] at mem; exact .inr (.inr ⟨r, who, ev ▸ mem⟩)
+  · exact .inl (ev ▸ ext.quiet _ e mem)
 
-/-- An entry of a reachable trace whose actor is no proxy is an initiation or
-a delivery completion, which touches no phase or rendezvous counter. -/
-private theorem issuerQuiet {w : CellWrites} {ini : DistState} {cs f}
-    (run : Run (launch Bool.true w) ((launch Bool.true w).initial ini) cs f)
+private theorem proxyEmits {w extra l} (ext : PlanExtension w extra l) {x : Emission}
+    (ex : l.EmitsWithin Active x) {r : Fin 4} (who : x.actor = proxy r) :
+    OffBarrier x.event ∨ x.event ∈ ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] := by
+  rcases emitsCases ext ex with q | ⟨iss, -⟩ | ⟨_, _, pe⟩
+  · exact .inl q
+  · rw [who] at iss; simp [proxy, issuer, Agent.rankOf] at iss
+  · exact .inr pe
+
+/-- An entry of a reachable trace whose actor is no proxy is quiet, an
+initiation or a delivery completion, which touches no phase or rendezvous counter. -/
+private theorem issuerQuiet {w extra l} (ext : PlanExtension w extra l) {ini : DistState} {cs f}
+    (run : Run l (l.initial ini) cs f)
     {y : Agent × Event} (hy : y ∈ f.trace) (np : ∀ r : Fin 4, y.1 ≠ proxy r) :
     (∀ b, y.2.bump? = some b → ¬ b.counter.IsBarrier) ∧
       ∀ c cmp n m, y.2 = .wait c cmp n m → ¬ c.IsBarrier := by
-  have code {x : Emission} (ex : (launch Bool.true w).EmitsWithin Active x)
-      (np : ∀ r : Fin 4, x.actor ≠ proxy r) : x.event = .initiate (transfer x.actor.rankOf) := by
-    obtain ⟨e, mem, act, ev⟩ := activeEmits ex
-    rcases activeEvents act with ⟨-, code⟩ | ⟨r, who, -⟩
-    · rw [code, List.mem_singleton] at mem; rw [ev, mem]
+  have code {x : Emission} (ex : l.EmitsWithin Active x) (np : ∀ r : Fin 4, x.actor ≠ proxy r) :
+      OffBarrier x.event ∨ x.event = .initiate (transfer x.actor.rankOf) := by
+    rcases emitsCases ext ex with q | ⟨-, e⟩ | ⟨r, who, -⟩
+    · exact .inl q
+    · exact .inr e
     · exact (np r who).elim
-  rcases Run.sources_within (activeClosed w) run y hy with ⟨x, ex, rfl⟩ | ⟨x, t, ex, init, rfl⟩
-  · rw [code ex np]
-    exact ⟨fun b hb => by simp [Event.bump?] at hb, fun _ _ _ _ h => by cases h⟩
-  · rw [code ex np, Event.initiate.injEq] at init
-    subst init
-    refine ⟨fun b hb => ?_, fun _ _ _ _ h => by cases h⟩
-    simp only [Event.bump?, (fields _).2.2.2, Option.some.injEq] at hb
-    subst hb; simp [Counter.IsBarrier]
+  rcases Run.sources_within (activeClosed ext) run y hy with ⟨x, ex, rfl⟩ | ⟨x, t, ex, init, rfl⟩
+  · rcases code ex np with q | e
+    · exact q.facts
+    · rw [e]
+      exact ⟨fun b hb => by simp [Event.bump?] at hb, fun _ _ _ _ h => by cases h⟩
+  · rcases code ex np with q | e
+    · rw [init] at q; simp [OffBarrier] at q
+    · rw [e, Event.initiate.injEq] at init
+      subst init
+      refine ⟨fun b hb => ?_, fun _ _ _ _ h => by cases h⟩
+      simp only [Event.bump?, (fields _).2.2.2, Option.some.injEq] at hb
+      subst hb; simp [Counter.IsBarrier]
 
 /-- With owned program occurrences and no delivery owned by `p`, the entries of
 `p` in the trace are its program events. -/
@@ -131,28 +176,70 @@ private theorem traceLink (p : Agent) : ∀ h : History,
     | delivered a t st =>
       simpa [programEvents, Occurrence.event?, del a t st (.head _)] using ih
 
-private theorem proxyPrefix {w : CellWrites} {ini : DistState} {cs f}
-    (run : Run (launch Bool.true w) ((launch Bool.true w).initial ini) cs f) (r : Fin 4) :
+/-- `keepPosition` for an extended launch: an agent's program events stay a
+prefix of its plan and extra events. -/
+private theorem keepScript {w extra l} (ext : PlanExtension w extra l) {a : Agent} {s f : Config Nat} {ch}
+    (prev : Position (events Bool.true a ++ extra a) a (programEvents s.history a) (s.pc a))
+    (one : step l s ch f) :
+    Position (events Bool.true a ++ extra a) a (programEvents f.history a) (f.pc a) := by
+  cases one with
+  | @segment actor pc seg mem atPC code owner access success =>
+    by_cases eq : a = actor
+    · cases eq
+      rw [atPC] at prev
+      obtain ⟨-, seen⟩ := prev
+      change Position _ _ (programEvents (s.history ++ [.segment a _ _]) a) (Function.update s.pc a _ a)
+      rw [Function.update_self, ext.next,
+        show programEvents (s.history ++ [.segment a (seg.reads s.mem) (seg.writes s.mem)]) a =
+          programEvents s.history a by simp [programEvents]]
+      cases atCode : (events Bool.true a ++ extra a)[pc]? with
+      | some e => exact ⟨pc, e, atCode, rfl, rfl, rfl, seen⟩
+      | none => exact seen.trans (List.take_of_length_le (List.getElem?_eq_none_iff.mp atCode))
+    · simpa [Function.update_of_ne eq, programEvents] using prev
+  | @fire actor x es k final vs atPC own grp =>
+    change Position _ _ (programEvents final.history a) (Function.update s.pc actor _ a)
+    rw [fireHistory grp]
+    by_cases eq : a = actor
+    · cases eq
+      rw [atPC] at prev
+      obtain ⟨n, e, atCode, rfl, rfl, rfl, seen⟩ := prev
+      rw [Function.update_self]
+      refine ⟨(List.getElem?_eq_some_iff.mp atCode).1, ?_⟩
+      change programEvents (s.history ++ [.issued a ⟨a,e,.noValue⟩]) a = _
+      rw [show programEvents (s.history ++ [.issued a ⟨a,e,.noValue⟩]) a =
+        programEvents s.history a ++ [e] by simp [programEvents], seen,
+        List.take_succ_eq_append_getElem (List.getElem?_eq_some_iff.mp atCode).1,
+        (List.getElem?_eq_some_iff.mp atCode).2]
+    · rw [Function.update_of_ne eq]
+      have seen : programEvents (s.history ++ (x::es).map (.issued actor)) a = programEvents s.history a := by
+        simp [programEvents, Ne.symm eq, List.filterMap_map]
+      rw [seen]; exact prev
+  | deliver => simpa [programEvents] using prev
+
+private theorem proxyPrefix {w extra l} (ext : PlanExtension w extra l) {ini : DistState} {cs f}
+    (run : Run l (l.initial ini) cs f)
+    (owners : ∀ o ∈ f.history, ∀ a, o.program? = some a → o.owner = a) (r : Fin 4) :
     f.trace.filter (fun y => decide (y.1 = proxy r)) <+:
-      (ranks.map waitFor ++ [WorldBarrier.arrive, waitAll]).map (proxy r, ·) := by
+      (ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] ++ extra (proxy r)).map (proxy r, ·) := by
   have act : Active (proxy r) 0 := ⟨by simp [proxy, Agent.rankOf], .inr (by simp [proxy, Agent.rankOf])⟩
   have code : events Bool.true (proxy r) = ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] := by
     rcases activeEvents act with ⟨iss, -⟩ | ⟨_, _, code⟩
     · simp [proxy, issuer, Agent.rankOf] at iss
     · exact code
-  have pos : Position (events Bool.true (proxy r)) (proxy r) (programEvents f.history (proxy r))
-      (f.pc (proxy r)) := by
-    have go {s z : Config Nat} {actions} (rest : Run (launch Bool.true w) s actions z)
-        (prev : Position (events Bool.true (proxy r)) (proxy r) (programEvents s.history (proxy r))
-          (s.pc (proxy r))) :
-        Position (events Bool.true (proxy r)) (proxy r) (programEvents z.history (proxy r))
-          (z.pc (proxy r)) := by
+  have pos : Position (events Bool.true (proxy r) ++ extra (proxy r)) (proxy r)
+      (programEvents f.history (proxy r)) (f.pc (proxy r)) := by
+    have go {s z : Config Nat} {actions} (rest : Run l s actions z)
+        (prev : Position (events Bool.true (proxy r) ++ extra (proxy r)) (proxy r)
+          (programEvents s.history (proxy r)) (s.pc (proxy r))) :
+        Position (events Bool.true (proxy r) ++ extra (proxy r)) (proxy r)
+          (programEvents z.history (proxy r)) (z.pc (proxy r)) := by
       induction rest with
       | nil => exact prev
-      | cons one _ ih => exact ih (keepPosition prev one)
-    have start : (launch Bool.true w).start (proxy r) = some 0 := by simp [launch, act.1, act.2]
+      | cons one _ ih => exact ih (keepScript ext prev one)
+    have start : l.start (proxy r) = some 0 := by rw [ext.start]; simp [launch, act.1, act.2]
     exact go run (by simp [Launch.initial, start, programEvents, Position])
-  have taken : ∃ n, programEvents f.history (proxy r) = (events Bool.true (proxy r)).take n := by
+  have taken : ∃ n, programEvents f.history (proxy r) =
+      (events Bool.true (proxy r) ++ extra (proxy r)).take n := by
     rcases hpc : f.pc (proxy r) with _ | ⟨n⟩ | ⟨x, xs, k⟩ <;> rw [hpc] at pos
     · exact ⟨_, pos.trans List.take_length.symm⟩
     · exact ⟨n, pos.2⟩
@@ -162,12 +249,14 @@ private theorem proxyPrefix {w : CellWrites} {ini : DistState} {cs f}
     intro a t st ho eq
     subst eq
     have mem : (proxy r, Event.complete t) ∈ f.trace := List.mem_filterMap.2 ⟨_, ho, rfl⟩
-    rcases Run.sources_within (activeClosed w) run _ mem with ⟨x, ex, e⟩ | ⟨x, t', ex, init, e⟩ <;>
-      simp only [Prod.mk.injEq] at e <;> have pe := proxyEmits ex e.1.symm
+    rcases Run.sources_within (activeClosed ext) run _ mem with ⟨x, ex, e⟩ | ⟨x, t', ex, init, e⟩ <;>
+      simp only [Prod.mk.injEq] at e <;> rcases proxyEmits ext ex e.1.symm with q | pe
+    · rw [← e.2] at q; simp [OffBarrier] at q
     · rw [← e.2] at pe; simp [ranks, waitFor, waitAll, WorldBarrier.arrive] at pe
+    · rw [init] at q; simp [OffBarrier] at q
     · rw [init] at pe; simp [ranks, waitFor, waitAll, WorldBarrier.arrive] at pe
   change (f.history.filterMap Occurrence.event?).filter _ <+: _
-  rw [traceLink (proxy r) f.history (owners run) del, hn, code, List.map_take]
+  rw [traceLink (proxy r) f.history owners del, hn, code, List.map_take]
   exact List.take_prefix _ _
 
 /-- R-a, R-b and R-c on a proxy's whole plan: four delivery waits, one arrival
@@ -203,18 +292,34 @@ private theorem proxyScript (w : CellWrites) (r : Fin 4) :
        refine ⟨member, rfl, ?_, ?_⟩ <;>
          simp [Trace.arrivals, waitFor, WorldBarrier.arrive, Event.bump?, ranks])
 
-private theorem phase_rosters (w : CellWrites) : ∀ ini cs f,
-    Run (launch Bool.true w) ((launch Bool.true w).initial ini) cs f →
-      RosterDiscipline (launch Bool.true w) f.trace := by
-  intro ini cs f run
+/-- The `rosters` field of any extended phase launch, given owned program occurrences. -/
+theorem extension_rosters {w extra l} (ext : PlanExtension w extra l) {ini cs f}
+    (run : Run l (l.initial ini) cs f)
+    (owners : ∀ o ∈ f.history, ∀ a, o.program? = some a → o.owner = a) :
+    RosterDiscipline l f.trace := by
   refine RosterDiscipline.of_actors fun x => ?_
   by_cases px : ∃ r : Fin 4, x = proxy r
   · obtain ⟨r, rfl⟩ := px
-    exact (proxyScript w r).of_prefix (proxyPrefix run r)
+    refine RosterDiscipline.of_prefix ?_ (proxyPrefix ext run owners r)
+    have plan : RosterDiscipline l ((ranks.map waitFor ++ [WorldBarrier.arrive, waitAll]).map (proxy r, ·)) := by
+      have d := proxyScript w r
+      unfold RosterDiscipline at d ⊢
+      rw [ext.roster, ext.initialCount]; exact d
+    rw [List.map_append]
+    exact plan.append_quiet fun y hy => by
+      obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+      exact (ext.quiet _ e he).facts
   · refine RosterDiscipline.of_quiet fun y hy => ?_
     obtain ⟨hy, hx⟩ := List.mem_filter.1 hy
     have hx : y.1 = x := of_decide_eq_true hx
-    exact issuerQuiet run hy fun r e => px ⟨r, hx.symm.trans e⟩
+    exact issuerQuiet ext run hy fun r e => px ⟨r, hx.symm.trans e⟩
+
+private theorem phase_rosters (w : CellWrites) : ∀ ini cs f,
+    Run (launch Bool.true w) ((launch Bool.true w).initial ini) cs f →
+      RosterDiscipline (launch Bool.true w) f.trace := fun _ _ _ run =>
+  extension_rosters (extra := fun _ => [])
+    ⟨rfl, rfl, rfl, fun _ _ h => (List.not_mem_nil h).elim, fun _ _ _ => by simp only [List.append_nil]; rfl⟩
+    run (owners run)
 
 theorem phase_sound (w : CellWrites) : SoundLaunch (launch Bool.true w) where
   localNext := fun _ _ _ _ _ _ => rfl

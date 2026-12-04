@@ -82,6 +82,40 @@ private theorem all_paths {tma w init cs f}
   · intro a; simp only [Launch.initial]; cases (launch tma w).start a <;> trivial
   · simp [Launch.initial]
 
+/-- #818 B: each rank's handoff appends the marker acquire to its CTA's K12 and
+the marker release to its proxy's plan, after the GE4 wait. -/
+private def extra (a : Agent) : List Event :=
+  if h : a.rankOf < 4 then
+    if a = issuer a.rankOf then [(book ⟨_, h⟩).acquire]
+    else if a = proxy a.rankOf then [(book ⟨_, h⟩).release] else []
+  else []
+
+private theorem extended (tma : Bool) (w : CellWrites) : PlanExtension w extra (launch tma w) := by
+  refine ⟨rfl, rfl, rfl, fun a e he => ?_, fun a pc m => ?_⟩
+  · unfold extra at he
+    split_ifs at he <;> simp only [List.mem_singleton, List.not_mem_nil] at he <;> subst he
+    · exact .inr ⟨_, _, _, _, rfl, id⟩
+    · exact .inl ⟨_, rfl, id⟩
+  · rcases roles a with ⟨r, rfl⟩ | ⟨r, rfl⟩ | na
+    · have ev : events Bool.true (issuer r) = [.initiate (transfer (issuer r).rankOf)] := by
+        unfold events; rw [if_pos (by fin_cases r <;> rfl)]
+      have ex : extra (issuer r) = [(book r).acquire] := by fin_cases r <;> rfl
+      simp only [launch, issuerRole, WorldBarrier.launch, ev, ex]
+      rcases pc with _ | _ | pc <;> simp [acquire]
+    · have ev : events Bool.true (proxy r) = ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] := by
+        unfold events; rw [if_neg (by fin_cases r <;> decide)]; exact (plans r).1
+      have ex : extra (proxy r) = [(book r).release] := by fin_cases r <;> rfl
+      simp only [launch, proxyRole, WorldBarrier.launch, ev, ex]
+      rcases pc with _ | _ | _ | _ | _ | _ | _ | pc <;> simp [release, ranks]
+    · have ex : extra a = [] := by
+        unfold extra
+        split_ifs with h hi hp
+        · rw [show a = issuer (⟨a.rankOf, h⟩ : Fin 4) from hi, issuerRole] at na; cases na
+        · rw [show a = proxy (⟨a.rankOf, h⟩ : Fin 4) from hp, proxyRole] at na; cases na
+        · rfl
+        · rfl
+      rw [ex, List.append_nil]; simp only [launch, na]; rfl
+
 /-- All four quoted readers use their own rank's physical K13/K14 input and
 output footprint. The four private stream handoffs retain signed actor and
 program ownership along every execution prefix. -/
@@ -107,6 +141,7 @@ theorem stream_sound (tma : Bool) (w : CellWrites) : SoundLaunch (launch tma w) 
   uniqueThreadPath := by
     intro s cs f run x hx y hy c g t ox oy a b px py
     exact ((all_paths run).2 x hx a px).symm.trans (ox.trans (oy.symm.trans ((all_paths run).2 y hy b py)))
+  rosters := fun _ _ _ run => extension_rosters (extended tma w) run (all_paths run).2
 
 #axiomsClean stream_sound
 #print_trust_assumptions stream_sound

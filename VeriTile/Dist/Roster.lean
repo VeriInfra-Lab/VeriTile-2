@@ -242,6 +242,22 @@ theorem RosterDiscipline.of_quiet {l : Launch P} {tr : Trace}
   obtain ⟨nb, nw⟩ := quiet x (by rw [e]; simp)
   exact ⟨fun b hb hc => absurd (hc ▸ barrier) (nb b hb), fun cmp n m _ hw _ => absurd barrier (nw c cmp n m hw)⟩
 
+/-- Entries that write and wait on no phase or rendezvous counter may follow a
+trace without breaking its discipline. -/
+theorem RosterDiscipline.append_quiet {l : Launch P} {tr rest : Trace} (d : RosterDiscipline l tr)
+    (quiet : ∀ x ∈ rest, (∀ b, x.2.bump? = some b → ¬ b.counter.IsBarrier) ∧
+      ∀ c cmp n m, x.2 = .wait c cmp n m → ¬ c.IsBarrier) : RosterDiscipline l (tr ++ rest) := by
+  intro pre x post e c barrier
+  by_cases hx : x ∈ rest
+  · obtain ⟨nb, nw⟩ := quiet x hx
+    exact ⟨fun b hb hc => absurd (hc ▸ barrier) (nb b hb), fun cmp n m _ hw _ => absurd barrier (nw c cmp n m hw)⟩
+  · rcases List.append_eq_append_iff.1 e with ⟨_, -, h⟩ | ⟨_ | ⟨z, mid⟩, h1, h2⟩
+    · exact absurd (by rw [h]; simp) hx
+    · exact absurd (by rw [← List.nil_append rest, ← h2]; simp) hx
+    · simp only [List.cons_append, List.cons.injEq] at h2
+      obtain ⟨rfl, -⟩ := h2
+      exact d pre x mid h1 c barrier
+
 private theorem arrivals_filter (tr : Trace) (who : Agent) (c : Counter) :
     Trace.arrivals (tr.filter fun y => decide (y.1 = who)) who c = Trace.arrivals tr who c := by
   simp only [Trace.arrivals, List.countP_filter]
@@ -516,6 +532,7 @@ theorem SoundLaunch.no_lag {l : Launch P} (sound : SoundLaunch l) {σ : DistStat
 #axiomsClean RosterDiscipline.of_actors
 #axiomsClean RosterDiscipline.of_entries
 #axiomsClean RosterDiscipline.of_quiet
+#axiomsClean RosterDiscipline.append_quiet
 #axiomsClean Run.withoutRoster
 #axiomsClean Run.waits_held
 #axiomsClean SoundLaunch.no_lag
