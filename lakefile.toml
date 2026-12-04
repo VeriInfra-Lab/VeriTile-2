@@ -813,3 +813,7 @@ globs = ["bench.nanogpt.grad_clip.+"]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "MoEAllToAllInterNode"
+globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
