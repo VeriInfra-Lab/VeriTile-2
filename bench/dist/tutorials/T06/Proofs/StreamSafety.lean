@@ -130,13 +130,15 @@ private theorem blocked_old {tma w a s es} (blocked : BlockedGroup (WorldBarrier
 private theorem before_no_fault {w : CellWrites} {init : DistState} {cs s} (tma : Bool)
     (pre : Run (WorldBarrier.launch Bool.true w) ((WorldBarrier.launch Bool.true w).initial init) cs s)
     (zero : (init.cell marker).readAs .nat = some 0) : ¬ Fault (launch tma w) (embed s) := by
-  intro ⟨a,c,atPC,disabled,unblocked⟩
+  rintro (⟨a,c,atPC,disabled,unblocked⟩ | pend)
+  swap
+  · exact phase_no_fault pre (.inr pend)
   cases old : s.pc a with
   | some prev =>
     have eq : prev = c := Option.some.inj (by simpa [embed,old,mapped] using atPC)
     subst c
     apply phase_no_fault pre
-    refine ⟨a,prev,old,?_,?_⟩
+    refine .inl ⟨a,prev,old,?_,?_⟩
     · rintro ⟨z,one⟩
       exact disabled ⟨_,replay_step tma pre one⟩
     · cases prev with
@@ -231,7 +233,9 @@ private theorem post_no_fault {tma : Bool} {w : CellWrites} {init : DistState} {
     simp only [balanced,nop,List.countP_nil,Nat.add_zero] at b
     unfold Transfer.pending at pos
     omega
-  intro ⟨a,c,atPC,disabled,unblocked⟩
+  rintro (⟨a,c,atPC,disabled,unblocked⟩ | ⟨o,ho,_⟩)
+  swap
+  · simp [nop] at ho
   by_cases who : a = reader
   · subst a
     cases rstate with
