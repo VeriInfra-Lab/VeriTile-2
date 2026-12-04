@@ -112,7 +112,7 @@ private def bindScalars : QKernel → List (RegName × Int) → List (RegName ×
 /-- Register one concrete launch of a pinned benchmark. Shape and parameter
 checks keep a manifest from silently replaying a different specialization. -/
 private def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
-    (inputs outputs : List Port) (typedFP32 : Bool := Bool.false) : FileEntry :=
+    (inputs outputs : List Port) : FileEntry :=
   let rounded := Binary64.sourceRoundedAdmits k
   { inputs := inputs.map (·.name)
     outputs := outputs.map (·.name)
@@ -127,8 +127,8 @@ private def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
       unless ts.length == inputs.length do throw "unexpected input count"
       for (port, t) in inputs.zip ts do checkInput t port.dtype port.shape
       let tensors := inputs.map (·.name) |>.zip ts
-      if rounded then runSourceRoundedFiles dims k tensors outputs typedFP32
-      else runBinary64Files dims k tensors outputs typedFP32 }
+      if rounded then runSourceRoundedFiles dims k tensors outputs
+      else runBinary64Files dims k tensors outputs }
 
 def tritonSoftmax (columns block : Nat) : ComputeKernel :=
   VeriTile.Bench.Repairs.TritonSoftmax.softmax_kernel
@@ -198,7 +198,7 @@ private def tokenSoftmaxEntry := fixedEntry tokenSoftmax.mirror [2, 2]
     scalars := [("stride_start", 1), ("stride_length", 1), ("stride_logic_h", 5),
       ("stride_logic_bs", 1), ("stride_prob_h", 5), ("stride_prob_bs", 1)] }
   [⟨"Logics", .fp32, [2, 5], none⟩, ⟨"B_Start_Loc", .int32, [2], none⟩,
-    ⟨"B_Seqlen", .int32, [2], none⟩] [⟨"Prob_Out", .fp32, [2, 5], none⟩] Bool.true
+    ⟨"B_Seqlen", .int32, [2], none⟩] [⟨"Prob_Out", .fp32, [2, 5], none⟩]
 
 noncomputable def l2Forward : ComputeKernel :=
   VeriTile.Bench.Repairs.L2NormTriton1.templateKernel "X" "Y" 3 4
@@ -326,7 +326,7 @@ private def layerNormOpsEntry := fixedEntry layerNormOps.mirror [2]
   { constants := [("IS_RMS_NORM", 0), ("BLOCK_N", 8), ("HAS_RESIDUAL", 1), ("STORE_RESIDUAL_OUT", 1), ("HAS_BIAS", 1)]
     scalars := [("stride_x_row", 5), ("stride_y_row", 5), ("stride_res_row", 5), ("stride_res_out_row", 5), ("N", 5), ("eps", 1)] }
   [⟨"X", .fp32, [2, 5], none⟩, ⟨"W", .fp32, [5], none⟩, ⟨"B", .fp32, [5], none⟩, ⟨"RESIDUAL", .fp32, [2, 5], none⟩]
-  [⟨"Y", .fp32, [2, 5], none⟩, ⟨"RESIDUAL_OUT", .fp32, [2, 5], none⟩, ⟨"Mean", .fp32, [2], none⟩, ⟨"Rstd", .fp32, [2], none⟩] Bool.true
+  [⟨"Y", .fp32, [2, 5], none⟩, ⟨"RESIDUAL_OUT", .fp32, [2, 5], none⟩, ⟨"Mean", .fp32, [2], none⟩, ⟨"Rstd", .fp32, [2], none⟩]
 
 noncomputable def layerNormFwd : ComputeKernel :=
   VeriTile.Bench.Repairs.LayerNormFwdSelectedSource.originalKernel
@@ -352,7 +352,7 @@ private def headLayerNormEntry := fixedEntry (bindScalars headLayerNorm.mirror [
   { constants := [("BLOCK_SIZE", 4)]
     scalars := [("stride_x_N", 10), ("stride_x_hn", 5), ("stride_x_hd", 1), ("stride_y_N", 10), ("stride_y_hn", 5), ("stride_y_hd", 1), ("stride_w_hn", 5), ("stride_w_hd", 1), ("N", 5), ("eps", 1)] }
   [⟨"X", .fp32, [2, 2, 5], none⟩, ⟨"W", .fp32, [2, 5], none⟩]
-  [⟨"Y", .fp32, [2, 2, 5], none⟩] Bool.true
+  [⟨"Y", .fp32, [2, 2, 5], none⟩]
 
 noncomputable def welfordLayerNorm : ComputeKernel :=
   VeriTile.Bench.Repairs.FusedLayernormTriton.Pasted.originalKernel
