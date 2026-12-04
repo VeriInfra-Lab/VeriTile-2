@@ -805,6 +805,123 @@ theorem firstFenceStopBoundary :
 #axiomsClean UntilUnstable.stop_no_suffixFrame
 #axiomsClean agentProgram_projectFlat_untilUnstable_boundary
 
+private def leadingFlagFences (p : RegionName) : Body := triton {
+  membar(scope="cta")
+  libshmem_device.fence()
+  flag = tl.load(p, dtype=tl.uint64)
+  if flag == 1 {
+    membar(scope="cta")
+  } else {
+    libshmem_device.fence()
+  }
+}
+
+private noncomputable def afterLeadingFence (p : RegionName) : Cursor :=
+  match ((leadingFlagFences p).start.prepare fenceArgs ((flagState 0).view fenceArgs.agent)).bind (·.next) with
+  | some (group, rest) => rest.resume group [none]
+  | none => (leadingFlagFences p).start
+
+private noncomputable def afterSecondFence (p : RegionName) : Cursor :=
+  match ((afterLeadingFence p).prepare fenceArgs ((flagState 0).view fenceArgs.agent)).bind (·.next) with
+  | some (group, rest) => rest.resume group [none]
+  | none => afterLeadingFence p
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1200000 in
+private theorem leadingFlagChangedViewChangesTail :
+    let rest := afterSecondFence "flag"
+    let events := fun n => (projectFlat fenceArgs 1 rest ((flagState n).view fenceArgs.agent)).map flatEvents
+    events 0 = some [.fence (.shmem .release)] ∧ events 1 = some [.fence .plain] := by
+  constructor <;> rfl'
+
+private theorem leadingFlagChangedViewHasNoFrame :
+    ¬ SuffixFrame fenceArgs (afterSecondFence "flag")
+        ((flagState 0).view fenceArgs.agent) ((flagState 1).view fenceArgs.agent) := by
+  intro frame
+  obtain ⟨old, fresh⟩ := leadingFlagChangedViewChangesTail
+  dsimp only at old fresh
+  obtain ⟨flat, run, events⟩ := Option.map_eq_some_iff.mp old
+  have replay := projectFlat_frame frame run
+  rw [replay] at fresh
+  simp only [Option.map_some, Option.some.injEq] at fresh
+  rw [events] at fresh
+  cases fresh
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 3000000 in
+/-- #884: Committed `UntilUnstable.emit` instance on a two-group prefix
+(`membar(scope="cta")` via `emit` in `flagState 0`, followed by
+`libshmem_device.fence()` via `stop` when the flag changes from `0` to `1`).
+Exercises both `agentProgram_projectFlat_untilUnstable` across the two-group
+prefix (`seen` of length 4) and `agentProgram_projectFlat_untilUnstable_boundary`
+to obtain existential witnesses where `projectFlat` succeeds and `SuffixFrame`
+fails (without relating those witnesses to the path's stopping cut or `flat`). -/
+theorem twoGroupEmitStopBoundary :
+    let pc0 := (leadingFlagFences "flag").start
+    let pc1 := afterLeadingFence "flag"
+    let σ := flagState 0
+    let seen : List (DistState × (Segment ⊕ Event)) :=
+      [(σ, .inl ((agentProgram fenceArgs).segment pc0)), (σ, .inr (.fence .plain)),
+       (σ, .inl ((agentProgram fenceArgs).segment pc1)), (σ, .inr (.fence (.shmem .release)))]
+    ∃ (flat : List (Stmt ⊕ Emission))
+      (later before after : List (Segment ⊕ Event))
+      (pc' : Cursor) (σ' τ' : DistState) (ready : CutResult) (group : SiteGroup) (rest : Cursor)
+      (n : Nat) (flat' : List (Stmt ⊕ Emission)),
+      projectFlat fenceArgs 3 pc0 (σ.view fenceArgs.agent) = some flat ∧
+      UntilUnstable fenceArgs pc0 σ seen later ∧
+      (agentProgram fenceArgs).Steps pc0 (seen.map Prod.snd ++ later) ∧
+      (AgentProgram.ofBody fenceArgs.agent).Steps flat (before ++ after) ∧
+      List.Forall₂ AgreesAt seen before ∧
+      projectFlat fenceArgs (n + 1) pc' (σ'.view fenceArgs.agent) = some flat' ∧
+      pc'.prepare fenceArgs (σ'.view fenceArgs.agent) = some ready ∧
+      ready.next = some (group, rest) ∧
+      ¬ SuffixFrame fenceArgs rest ready.evaluated.state (τ'.view fenceArgs.agent) := by
+  dsimp only
+  let pc0 := (leadingFlagFences "flag").start
+  let pc1 := afterLeadingFence "flag"
+  let σ := flagState 0
+  let τ := flagState 1
+  let seen : List (DistState × (Segment ⊕ Event)) :=
+    [(σ, .inl ((agentProgram fenceArgs).segment pc0)), (σ, .inr (.fence .plain)),
+     (σ, .inl ((agentProgram fenceArgs).segment pc1)), (σ, .inr (.fence (.shmem .release)))]
+  have h : ∃ later, UntilUnstable fenceArgs pc0 σ seen later := by
+    eapply Exists.intro
+    eapply UntilUnstable.emit (τ := σ) (e := fenceEmission .plain) (es := [])
+      (vs := [none]) (ranks := rfl) (arity := rfl)
+    · rfl'
+    · intro ready group rest hprep hnext
+      have hsame : ready.evaluated.state = σ.view fenceArgs.agent := by
+        have hEq : pc0.prepare fenceArgs (σ.view fenceArgs.agent) = some ready := hprep
+        have hVal : ∃ r0, pc0.prepare fenceArgs (σ.view fenceArgs.agent) = some r0 ∧
+            r0.evaluated.state = σ.view fenceArgs.agent := ⟨_, rfl, by rfl'⟩
+        obtain ⟨r0, hr0, hst⟩ := hVal
+        rw [hr0, Option.some.injEq] at hEq
+        subst hEq
+        exact hst
+      rw [hsame]
+      exact SuffixFrame.refl fenceArgs rest (σ.view fenceArgs.agent)
+    · eapply UntilUnstable.stop (τ := τ) (e := fenceEmission (.shmem .release)) (es := [])
+        (vs := [none]) (ranks := rfl) (arity := rfl)
+      · rfl'
+      · rfl'
+      · rfl'
+      · exact leadingFlagChangedViewHasNoFrame
+      · eapply CursorStepsAt.emit (e := fenceEmission .plain) (es := []) (vs := [none]) (arity := rfl)
+        · rfl'
+        · apply AgentProgram.Steps.finish (σ := τ)
+          rfl'
+  obtain ⟨later, boundary⟩ := h
+  have existsFlat : (projectFlat fenceArgs 3 pc0 (σ.view fenceArgs.agent)).isSome := by rfl'
+  obtain ⟨flat, projection⟩ := Option.isSome_iff_exists.mp existsFlat
+  obtain ⟨before, after, issues, same⟩ := agentProgram_projectFlat_untilUnstable boundary rfl projection
+  obtain ⟨pc', σ', τ', ready, group, rest, n, flat', hflat', hprep, hnext, hunstable⟩ :=
+    agentProgram_projectFlat_untilUnstable_boundary boundary rfl projection
+  exact ⟨flat, later, before, after, pc', σ', τ', ready, group, rest, n, flat',
+    projection, boundary, boundary.steps, issues, same, hflat', hprep, hnext, hunstable⟩
+
+#print axioms twoGroupEmitStopBoundary
+#axiomsClean twoGroupEmitStopBoundary
+
 #print axioms changedViewChangesTail
 
 set_option maxRecDepth 8192 in
