@@ -293,22 +293,26 @@ def HeaderPrefix {n} (done : List (Route n)) (q : Route n) : Prop :=
 
 open private before_add before_congr from bench.dist.tutorials.T04.Proofs.HostLayout
 
-theorem packed_after_headers {n e M H bank} (count : Nat → Nat → Nat) (w : CellWrites)
-    {s : DistState} (staged : HeaderInput n e count s) (done : List (Route n))
-    (q : Route n) (prefixDone : HeaderPrefix done q) (i : Nat) (hi : i<rows e count q.1 q.2)
+/-- Count columns and return trailer required for one host receive position. -/
+def ReadPrefix {n} (e bank : Nat) (count read : Nat → Nat → Nat) (q : Route n) : Prop :=
+  ∀ peer : Fin n, peer.val ≤ q.1.val → ∀ j ≤ e,
+    read q.2 (headerWord n e bank peer j) =
+      if j<e then count peer (q.2.val*e+j) else before (count peer) (q.2.val*e)
+
+/-- Select a row using exactly the observed prefix of physical count columns. -/
+theorem packed_at {n e M H bank} (count read : Nat → Nat → Nat)
+    (q : Route n) (fields : ReadPrefix e bank count read q) (i : Nat) (hi : i<rows e count q.1 q.2)
     (j : Fin H) (v : RankTensor n (Nat × Fin H)) :
-    hostPacked e M bank (headerRead (headerAfter e bank w s done)) v q.2
-      (before (fun src => rows e count src q.2) q.1.val+i,j) =
+    hostPacked e M bank read v q.2 (before (fun src => rows e count src q.2) q.1.val+i,j) =
       v q.2 (bank*n*M+(q.1.val*M+i),j) := by
   let received (sender : Nat) := before
-    (fun field => headerRead (headerAfter e bank w s done) q.2 (headerWord n e bank sender field)) e
+    (fun field => read q.2 (headerWord n e bank sender field)) e
   have intact (sender : Nat) (le : sender≤q.1.val) : received sender=rows e count sender q.2 := by
     let peer : Fin n := ⟨sender,lt_of_le_of_lt le q.1.isLt⟩
     rw [rows_from_fields]
     apply before_congr
     intro field smaller
-    simpa [smaller] using header_value staged w done (q:=(peer,q.2)) (prefixDone peer le)
-      (bank:=bank) (Nat.le_of_lt smaller)
+    simpa [smaller] using fields peer le field (Nat.le_of_lt smaller)
   have prefixEq : before received q.1.val = before (fun src => rows e count src q.2) q.1.val :=
     before_congr _ (fun src earlier => intact _ (Nat.le_of_lt earlier))
   have found := selected_get M n q.1.val i received q.1.isLt (show i<received q.1.val by
@@ -317,6 +321,17 @@ theorem packed_after_headers {n e M H bank} (count : Nat → Nat → Nat) (w : C
   unfold hostPacked
   change (match (selected M received n)[before (fun src => rows e count src q.2) q.1.val+i]? with | some off => v q.2 (bank*n*M+off,j) | none => (0 : ℝ)) = _
   rw [found]
+
+theorem packed_after_headers {n e M H bank} (count : Nat → Nat → Nat) (w : CellWrites)
+    {s : DistState} (staged : HeaderInput n e count s) (done : List (Route n))
+    (q : Route n) (prefixDone : HeaderPrefix done q) (i : Nat) (hi : i<rows e count q.1 q.2)
+    (j : Fin H) (v : RankTensor n (Nat × Fin H)) :
+    hostPacked e M bank (headerRead (headerAfter e bank w s done)) v q.2
+      (before (fun src => rows e count src q.2) q.1.val+i,j) =
+      v q.2 (bank*n*M+(q.1.val*M+i),j) := by
+  apply packed_at count _ q _ i hi j v
+  intro peer earlier field valid
+  exact header_value staged w done (prefixDone peer earlier) valid
 
 theorem dispatch_partial {n e M H bank} (width : 0<H) (count : Nat → Nat → Nat)
     (cap : ∀ s d : Fin n, rows e count s d ≤ M) (w : CellWrites) (s : DistState)
@@ -334,14 +349,12 @@ theorem dispatch_partial {n e M H bank} (width : 0<H) (count : Nat → Nat → N
 
 /-- Counts at the actual host combine boundary need only the transmitted
 prefix of headers for this route. -/
-theorem combine_fields {n e bank} (pos : 0<e) (count : Nat → Nat → Nat)
-    (w : CellWrites) {s : DistState} (staged : HeaderInput n e count s)
-    (header : List (Route n)) (q : Route n) (available : HeaderPrefix header (q.2,q.1)) :
-    let L := combine n e bank (headerRead (headerAfter e bank w s header))
+theorem read_return {n e bank} (pos : 0<e) (count read : Nat → Nat → Nat) (q : Route n)
+    (fields : ReadPrefix e bank count read (q.2,q.1)) :
+    let L := combine n e bank (read)
     L.count q.1 q.2 = rows e count q.2 q.1 ∧
     L.sendOffset q.1 q.2 = before (fun src => rows e count src q.1) q.2.val ∧
     L.recvOffset q.2 q.1 = before (count q.2) (q.1.val*e) := by
-  let read := headerRead (headerAfter e bank w s header)
   have boundary (k : Nat) (le : k≤q.2.val+1) : before (flatCounts n e bank read q.1) (k*e) =
       before (fun p => rows e count p q.1) k := by
     induction k with
@@ -355,14 +368,23 @@ theorem combine_fields {n e bank} (pos : 0<e) (count : Nat → Nat → Nat)
       rw [Nat.mul_comm k e,Nat.mul_add_div pos,Nat.div_eq_of_lt hj,Nat.add_zero,
           Nat.mul_add_mod,Nat.mod_eq_of_lt hj]
       let sender : Fin n := ⟨k,by have := q.2.isLt; omega⟩
-      simpa [read,hj] using header_value staged w header (q:=(sender,q.1))
-        (bank:=bank) (available sender (by dsimp [sender]; omega)) (Nat.le_of_lt hj)
+      simpa [hj] using fields sender (by dsimp [sender]; omega) j (Nat.le_of_lt hj)
   dsimp only
   refine ⟨?_,boundary _ (by omega),?_⟩
   · change before _ ((q.2.val+1)*e)-before _ (q.2.val*e) = _
     rw [boundary _ (le_refl _),boundary _ (by omega),before,Nat.add_sub_cancel_left]
-  · simpa [combine] using header_value staged w header (q:=(q.2,q.1)) (bank:=bank)
-      (available q.2 (le_refl _)) (le_refl e)
+  · simpa [combine] using fields q.2 (le_refl _) e (le_refl e)
+
+theorem combine_fields {n e bank} (pos : 0<e) (count : Nat → Nat → Nat)
+    (w : CellWrites) {s : DistState} (staged : HeaderInput n e count s)
+    (header : List (Route n)) (q : Route n) (available : HeaderPrefix header (q.2,q.1)) :
+    let L := combine n e bank (headerRead (headerAfter e bank w s header))
+    L.count q.1 q.2 = rows e count q.2 q.1 ∧
+    L.sendOffset q.1 q.2 = before (fun src => rows e count src q.1) q.2.val ∧
+    L.recvOffset q.2 q.1 = before (count q.2) (q.1.val*e) := by
+  apply read_return pos count _ q
+  intro peer earlier field valid
+  exact header_value staged w header (available peer earlier) valid
 
 /-- The actual return slice, its row count and its saved offset are read from
 the delivered int32 header prefix. A delivered combine payload supplies the
