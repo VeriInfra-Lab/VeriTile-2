@@ -19,7 +19,11 @@ computed fingerprint.
 
 The PENDING baseline of scripts/check_frozen_witnesses.py (#834) may only shrink
 (#1053): the check fails when the working tree lists a name that the script at
-the merge base does not. A merge base without the script sets no constraint.
+the merge base does not. The script must assign PENDING exactly once, to a
+frozenset('''...'''.split()) literal. Only a merge base whose history never had
+the script (the PR that introduced it, #847) sets no constraint; once the gate
+is in the merge base's history, the script and its list must exist both at the
+merge base and in the working tree, so deleting or renaming it fails.
 
 <main> is --main, else fork/main, else origin/main; if none exists, or HEAD
 has no merge base with it, the check fails.
@@ -32,9 +36,9 @@ row. scripts/local_gate.sh unsets it, so the gate always checks without it;
 the coordinator runs the override check separately.
 """
 import argparse
+import ast
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -44,7 +48,7 @@ OVERRIDE = 'VERITILE_FROZEN_OVERRIDE'
 STATEMENTS = 'documents/dist/FrozenStatements.tsv'
 DEFINITIONS = 'documents/dist/FrozenDefinitions.tsv'
 WITNESSES = 'scripts/check_frozen_witnesses.py'
-PENDING = re.compile(r"^PENDING = frozenset\('''(.*?)'''\.split\(\)\)$", re.S | re.M)
+GATE_INTRODUCED = 'a795f15bcba9a909f2dfd9922e9fb14fe69b338e'  # added WITNESSES (#847)
 
 
 def git(repo, *args):
@@ -56,13 +60,29 @@ def rows(relative, header, text):
 
 
 def pending(text, where):
-    """The names on the PENDING baseline of the witness gate's source `text`."""
+    """The names on the PENDING baseline of the witness gate's source `text`.
+
+    Exactly one binding of the name PENDING anywhere in the script, of the form
+    PENDING = frozenset('''...'''.split()); a second or augmented assignment fails.
+    """
+    fail = ValueError(f'cannot find the PENDING baseline in {WITNESSES} at {where}: it needs exactly one '
+                      "assignment PENDING = frozenset('''...'''.split())")
     if text is None:
-        return set()
-    match = PENDING.search(text)
-    if not match:
-        raise ValueError(f'cannot find the PENDING baseline in {WITNESSES} at {where}')
-    return set(match.group(1).split())
+        raise fail
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        raise fail from None
+    bound = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == 'PENDING' and not isinstance(n.ctx, ast.Load)]
+    single = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and n.targets[0] in bound]
+    if len(bound) != 1 or len(single) != 1:
+        raise fail
+    value = single[0].value
+    match value:
+        case ast.Call(func=ast.Name(id='frozenset'), keywords=[], args=[ast.Call(
+                func=ast.Attribute(value=ast.Constant(value=str() as names), attr='split'), args=[], keywords=[])]):
+            return set(names.split())
+    raise fail
 
 
 def staging(module):
@@ -123,13 +143,19 @@ def main():
         raise ValueError(f'frozen rows recorded at the merge base {base[:12]} with {ref} changed:\n' +
                          '\n'.join(errors) + f'\nOnly a coordinator sign-off may change them, by naming the rows in '
                          f'{OVERRIDE} (see --help).')
-    # A merge base without the gate (the PR that introduced it) sets no constraint.
-    if not git(repo, 'cat-file', '-e', f'{base}:{WITNESSES}').returncode:
+    # Only the PR that introduced the gate sets no constraint. Once GATE_INTRODUCED, or any commit that touched
+    # WITNESSES, is an ancestor of the merge base, a missing script fails closed, also after a rename that edits
+    # WITNESSES above (the history test alone lets the throwaway test repositories exercise this).
+    touched = git(repo, 'log', '-1', '--format=%H', base, '--', WITNESSES)
+    if touched.returncode:
+        raise ValueError(f'cannot read the history of {WITNESSES} at {base}')
+    if touched.stdout.strip() or not git(repo, 'merge-base', '--is-ancestor', GATE_INTRODUCED, base).returncode:
         shown = git(repo, 'show', f'{base}:{WITNESSES}')
-        if shown.returncode:
-            raise ValueError(f'cannot read {WITNESSES} at {base}')
         script = repo / WITNESSES
-        now = pending(script.read_text() if script.exists() else None, 'the working tree')
+        now = pending(script.read_text() if script.is_file() else None, 'the working tree')
+        if shown.returncode:
+            raise ValueError(f'the witness gate {WITNESSES} is missing at the merge base {base[:12]}; '
+                             'a branch may not delete or rename it')
         added = sorted(now - pending(shown.stdout, base[:12]))
         if added:
             raise ValueError(f'the PENDING baseline in {WITNESSES} may only shrink (#1053), but it gained, since the '

@@ -1354,8 +1354,26 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         self.rejects('may only shrink (#1053), but it gained, since the merge base')
         self.rejects('\nP.new')
         self.assertNotIn('P.kept', self.check().stderr)
-        (self.repo / 'scripts/check_frozen_witnesses.py').write_text('PENDING = set()\n')
+        script = self.repo / 'scripts/check_frozen_witnesses.py'
+        script.write_text('PENDING = set()\n')
         self.rejects('cannot find the PENDING baseline in scripts/check_frozen_witnesses.py at the working tree')
+        # A second or augmented assignment after the literal (the reviewer's mutation on #1081) fails.
+        self.gate('P.kept')
+        kept = script.read_text()
+        for extra in ("PENDING = PENDING | {'P.new'}\n", "PENDING |= {'P.new'}\n"):
+            script.write_text(kept + extra)
+            self.rejects('it needs exactly one assignment PENDING')
+        script.write_text(kept)
+        # Deleting or renaming the script after the merge fails closed (the reviewer's mutation on #1081).
+        script.unlink()
+        self.rejects('cannot find the PENDING baseline in scripts/check_frozen_witnesses.py at the working tree')
+        # Once a deletion is on main, a later PR that brings the script back with a grown list still fails.
+        self.git('checkout', '-q', '-f', 'main')
+        self.git('rm', '-q', 'scripts/check_frozen_witnesses.py')
+        self.git('commit', '-qm', 'delete the gate')
+        self.git('checkout', '-q', '-B', 'pr', 'main')
+        self.gate('P.kept', 'P.new')
+        self.rejects('the witness gate scripts/check_frozen_witnesses.py is missing at the merge base')
 
     def test_fails_closed_without_main_or_merge_base(self):
         self.rejects('no main ref found among nosuchref', main='nosuchref')
