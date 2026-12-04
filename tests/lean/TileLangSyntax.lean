@@ -72,8 +72,10 @@ run_cmd
     (direct, direct.replace "X, Y)" "X, X)"),
     (direct, direct.replace "f(X, Y)" "f(X=1, Y)"),
     (direct, direct.replace "f(X, Y)" "f(X, Y=T.alloc_shared([1], T.float16))"),
-    (direct.replace "@tilelang.jit" "@tilelang.jit(out_idx=[1])",
-      direct.replace "@tilelang.jit" "@tilelang.jit(out_idx=[1], out_idx=[2])"),
+    -- #1022: `out_idx` only on a factory; the pinned frontend rejects it in eager mode.
+    (direct, direct.replace "@tilelang.jit" "@tilelang.jit(out_idx=[1])"),
+    (f.replace "def f(n)" "@tilelang.jit(out_idx=[0]) def f(n)",
+      f.replace "def f(n)" "@tilelang.jit(out_idx=[0], out_idx=[1]) def f(n)"),
     (direct.replace "@tilelang.jit" "@tilelang.jit(pass_configs={\"tl.disable_warp_specialized\": True})",
       direct.replace "@tilelang.jit" "@tilelang.jit(pass_configs={\"unlisted\": True})"),
     (eager "T.gemm(X, Y, X, policy=a)", eager "T.gemm(X, Y, X, policy=a, policy=b)"),
@@ -155,12 +157,16 @@ run_cmd
       "T.reduce_sum(X,Y,dim=0)", "T.reduce_max(X,Y,dim=0,clear=True)",
       "T.gemm(X,Y,X,transpose_A=True)", "T.gemm(X,Y,X,transpose_B=True,policy=b)",
       "Z = T.alloc_shared([1],T.float16)", "Z = T.alloc_fragment([1],dtype=T.float32)",
-      "Z = T.ceildiv(X,Y)", "Z = T.max(X,Y)", "Z = T.min(X,Y)", "Z = T.empty([1],T.float16)",
+      "Z = T.ceildiv(X,Y)", "Z = T.max(X,Y)", "Z = T.min(X,Y)",
       "Z = T.floordiv(X,Y)", "Z = T.exp2(X)", "Z = T.const(X)", "Z = T.infinity(X)",
       "Z = T.alloc_barrier(X)", "Z = T.log2(X)", "Z = math.ceil(X)", "Z = T.if_then_else(X,Y,X)"] do
     checkAdmission (eager primitive) true
     let mutated := (primitive.dropEnd 1).toString ++ ",unknown_kw=0)"
     checkAdmission (eager mutated) false
+  -- #1022: `T.empty` only as a top-level prelude statement; in the kernel `T.Arg` fails.
+  checkAdmission (eager "Z = T.empty([1],T.float16)") false
+  checkAdmission (eager "T.clear(X)") true
+  checkAdmission ((eager "T.clear(X)").replace "T.float32)" "T.float32,unknown_kw=0)") false
   checkAdmission (eager "T.clear(X)" "assert Y, \"size\"; ") true
   checkAdmission (eager "assert Y, \"size\"; T.clear(X)") false
   for name in ["one", "two"] do
