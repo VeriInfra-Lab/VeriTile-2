@@ -73,7 +73,7 @@ private def originalK11Name (body : Body) : Bool :=
 set_option maxRecDepth 16000 in
 set_option maxHeartbeats 4000000 in
 theorem firstCallNamesPreserved (flags p : RegionName) :
-    originalK11Name (single flags) = true ∧ originalK11Name (afterGrid flags p) = true :=
+    originalK11Name (single flags) = Bool.true ∧ originalK11Name (afterGrid flags p) = Bool.true :=
   ⟨by rfl', by rfl'⟩
 #axiomsClean firstCallNamesPreserved
 
