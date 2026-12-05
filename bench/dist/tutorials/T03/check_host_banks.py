@@ -42,10 +42,13 @@ class Buffer:
 
 
 class Flags:
-    def __init__(self, bank, size):
-        self.bank, self.size = bank, size
+    def __init__(self, bank, size, trace):
+        self.bank, self.size, self.trace = bank, size, trace
+        self.words = [99] * size
 
     def zero_(self):
+        self.words[:] = [0] * self.size
+        self.trace.append(('zero', self.bank, tuple(self.words)))
         return self
 
     def __add__(self, peer):
@@ -62,9 +65,14 @@ def check(original, repaired):
     nodes = definitions(repaired)
     assert {n.name for n in nodes} == NAMES
     assert list(map(ast.dump, definitions(original))) == list(map(ast.dump, nodes))
-    init, = [n for n in ast.parse(repaired).body if isinstance(n, ast.Assign)
-             and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'AllGatherContext']
-    entry = compile(ast.Module(body=nodes + [init], type_ignores=[]), 'T03-fixed.py', 'exec')
+    statements = ast.parse(repaired).body
+    start, = [i for i, n in enumerate(statements) if isinstance(n, ast.Assign)
+              and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'AllGatherContext']
+    first_call, = [i for i, n in enumerate(statements) if isinstance(n, ast.Expr)
+                   and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'perf_ag'
+                   and ast.unparse(n.value.args[0]) == 'all_gather_push_1d']
+    entry = compile(ast.Module(body=nodes + statements[start:first_call + 1], type_ignores=[]),
+                    'T03-fixed.py', 'exec')
     for world in (2, 4):
         for rank in range(world):
             replay(entry, world, rank)
@@ -90,7 +98,7 @@ def replay(entry, world, rank):
 
     def allocate(shape, dtype):
         assert shape == (world,) and dtype == 'signal'
-        flag = Flags(len(flags), shape[0])
+        flag = Flags(len(flags), shape[0], trace)
         flags.append(flag)
         return flag
 
@@ -116,7 +124,7 @@ def replay(entry, world, rank):
             return dispatch
 
     torch = SimpleNamespace(Tensor=Buffer, int8='int8', int32='int32',
-                            cuda=SimpleNamespace(current_stream=lambda: None),
+                            cuda=SimpleNamespace(current_stream=lambda: (rank, 0)),
                             arange=lambda *a, **k: reference, randint=lambda *a, **k: reference,
                             distributed=SimpleNamespace(broadcast=lambda *a, **k: None,
                                 all_gather_into_tensor=lambda *a, **k: trace.append(('nccl',))),
@@ -126,20 +134,20 @@ def replay(entry, world, rank):
                __syncthreads=lambda: None, libshmem_device=SimpleNamespace(signal_wait_until=record_wait,
                     NVSHMEM_CMP_EQ='EQ', NVSHMEM_CMP_GE='GE'), RANK=rank, WORLD_SIZE=world,
                LOCAL_WORLD_SIZE=world, NNODES=1, TP_GROUP=SimpleNamespace(rank=lambda: rank),
-               perf_func=profile, sleep_async=lambda _: None, nvshmem_barrier_all_on_stream=lambda _: None,
-               NVSHMEM_SIGNAL_DTYPE='signal', nvshmem_create_tensor=allocate)
-    exec(entry, env)
+               perf_func=profile, sleep_async=lambda _: None, nvshmem_barrier_all_on_stream=lambda stream: trace.append(('barrier', stream)),
+               NVSHMEM_SIGNAL_DTYPE='signal', nvshmem_create_tensor=allocate, symm_ag_buffer=banks, nbytes=size)
     with redirect_stdout(StringIO()):
-        env['perf_ag'](env['all_gather_push_1d'], banks, size, env['ctx'])
+        exec(entry, env)
 
     own = values[begin:end]
-    expected = [('copy', 0, begin, own)]
+    expected = [('zero', bank, (0,) * world) for bank in range(2)]
+    expected += [('barrier', (rank, 0)), ('copy', 0, begin, own)]
     for i in range(16):
         data, flag, epoch = i % 2, (i + 1) % 2, 11 + i
         expected += [('launch', data, flag, epoch, own if data == 0 else bytes([0xB1]) * len(own)),
                      ('wait', flag, peer, 'EQ', epoch)]
         if i == 0:
-            expected += [('compare', 0)] + [('nccl',)] * 15
+            expected += [('compare', 0)] + [('nccl',)] * 15 + [('barrier', (rank, 0))]
     assert trace == expected, f'world {world}, rank {rank}: host trace differs: {trace}'
     assert env['ctx'].signal_value == 26
 
@@ -147,5 +155,5 @@ def replay(entry, world, rank):
 if __name__ == '__main__':
     src = '03-inter-node-allgather'
     check((HERE / f'{src}.py').read_text(), (HERE / f'{src}-fixed.py').read_text())
-    print('T03 K3: all ranks at world sizes 2 and 4, one verification plus 5+10 recording-profiler callbacks; '
+    print('T03 K3: all ranks at world sizes 2 and 4, both local zero fills and the first stream barrier, one verification plus 5+10 recording-profiler callbacks; '
           'one owner copy, one reference comparison, alternating data/flag banks and EQ 11..26.')
