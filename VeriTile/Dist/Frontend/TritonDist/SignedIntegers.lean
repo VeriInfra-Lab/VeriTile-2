@@ -46,6 +46,11 @@ private structure Facts where
   /-- Pointer parameters of the call signature and names bound to pointer arithmetic on them.
   Their offsets are address arithmetic, not program-index values (#993). -/
   pointers : List Name := []
+  /-- Active `for ... in range(...)` induction variables not yet reassigned on this path (#1094). -/
+  loopVars : List Name := []
+  /-- `(x, b)` records that an active loop variable `x` satisfies `x ≥ b` on this guarded branch
+  while `x` has not been reassigned (#1094). -/
+  loopLower : List (Name × Nat) := []
   deriving Inhabited
 
 /-- Only a representable integer scalar is implicitly converted to the dtype
@@ -133,6 +138,13 @@ private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax :
         | _, _ => Bool.false
       let offset ← checkedOffset rhs facts guarded
       return (← `(tritonExpr| tl.cast(tl.cast($lhs:tritonExpr, tl.int32) - $offset:tritonExpr, tl.int32))).raw
+    if let some x := name then
+      if let `(tritonExpr| $n:num) := rhs then
+        let k := n.getNat
+        if k < 2^31 && facts.loopLower.any (fun (v, b) => v == x && k ≤ b) then
+          let literal ← `(($n:num : Int))
+          let offset ← `(tritonExpr| $($literal:term))
+          return (← `(tritonExpr| tl.cast(tl.cast($lhs:tritonExpr, tl.int32) - $offset:tritonExpr, tl.int32))).raw
     -- A compound RHS may already be a signed runtime expression (the pinned
     -- swizzle helper has pid - group_id * nblocks_per_group). Preserve base
     -- promotion here and inspect the resulting Op before the body is emitted.
@@ -201,7 +213,15 @@ private def invalidate (facts : Facts) (names : List Name) : Facts :=
     written := names ++ facts.written
     zero := facts.zero.filter (!names.contains ·)
     atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c
-    pointers := facts.pointers.filter (!names.contains ·) }
+    pointers := facts.pointers.filter (!names.contains ·)
+    loopVars := facts.loopVars.filter (!names.contains ·)
+    loopLower := facts.loopLower.filter fun (x, _) => !names.contains x }
+
+private def rangeLoopVar? (s : Syntax) : Option Name :=
+  if ["for", "tl.for"].contains s[0].getAtomVal.trimAscii.toString && s[1].isIdent &&
+      s.getArgs.any (fun a => a.getAtomVal.startsWith "range(" || a.getAtomVal.startsWith "tl.range(" || a.getAtomVal.startsWith "tl.static_range(") then
+    some s[1].getId.eraseMacroScopes
+  else none
 
 /-- A checked += keeps the register signed in every iteration. Other writes,
 including loop induction variables and tuple destinations, require a fresh type. -/
@@ -235,7 +255,9 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
       written := name :: facts.written
       zero := (if isZero then [name] else []) ++ facts.zero.erase name
-      atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name }
+      atLeast := facts.atLeast.filter fun (x, c) => x != name && c != name
+      loopVars := facts.loopVars.erase name
+      loopLower := facts.loopLower.filter fun (x, _) => x != name }
     if let `(tritonExpr| -$n:num) := rhs then return (← negative dst n.getNat, next)
     let rewritten ← expression facts rhs.raw
     return (s.setArg 2 rewritten, next)
@@ -249,7 +271,9 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     if facts.indices.contains name then
       let offset ← checkedOffset rhs facts
       let changed ← `(tritonStmt| $dst:ident = tl.cast(tl.cast($dst:ident, tl.int32) + $offset:tritonExpr, tl.int32))
-      return (changed.raw, facts)
+      return (changed.raw, { facts with
+        loopVars := facts.loopVars.erase name
+        loopLower := facts.loopLower.filter fun (x, _) => x != name })
   let mut args := s.getArgs
   let loop := ["for", "while", "tl.for", "tl.static_range", "tl.while"].contains s[0].getAtomVal.trimAscii.toString
   let inner := if !loop then facts else
@@ -258,7 +282,10 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     { i with
       zero := facts.zero.filter (!w.contains ·)
       loopWritten := w ++ i.loopWritten
-      atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c }
+      atLeast := i.atLeast.filter fun (x, c) => !w.contains x && !w.contains c
+      loopVars := i.loopVars.filter (!w.contains ·)
+      loopLower := i.loopLower.filter fun (x, _) => !w.contains x }
+  let boundLoopVar := rangeLoopVar? s
   -- Every suite after the first of `if x < c` (else and elif) runs only when x ≥ c at the guard.
   let guard := if !["if", "tl.if"].contains s[0].getAtomVal.trimAscii.toString then none else
     match (⟨s[1]⟩ : Operand) with
@@ -269,21 +296,47 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
         else none
       | _, _ => none
     | _ => none
+  -- The first (`then`) suite of `if x > n`, `if n < x`, `if x >= n`, `if n <= x` for an active
+  -- range induction variable `x` guarantees `x ≥ b` until `x` is reassigned or the branch exits (#1094).
+  let thenLower : Option (Name × Nat) :=
+    if !["if", "tl.if"].contains s[0].getAtomVal.trimAscii.toString then none else
+    match (⟨s[1]⟩ : Operand) with
+    | `(tritonExpr| $x:tritonExpr > $n:num) =>
+      (nameOf? x).bind fun v =>
+        if facts.loopVars.contains v && n.getNat < 2^31 - 1 then some (v, n.getNat + 1) else none
+    | `(tritonExpr| $n:num < $x:tritonExpr) =>
+      (nameOf? x).bind fun v =>
+        if facts.loopVars.contains v && n.getNat < 2^31 - 1 then some (v, n.getNat + 1) else none
+    | `(tritonExpr| $x:tritonExpr >= $n:num) =>
+      (nameOf? x).bind fun v =>
+        if facts.loopVars.contains v && 0 < n.getNat && n.getNat < 2^31 then some (v, n.getNat) else none
+    | `(tritonExpr| $n:num <= $x:tritonExpr) =>
+      (nameOf? x).bind fun v =>
+        if facts.loopVars.contains v && 0 < n.getNat && n.getNat < 2^31 then some (v, n.getNat) else none
+    | _ => none
   let mut next := invalidate facts (writesHere s)
   for i in [:args.size] do
     let arg := args[i]!
     if i > 0 && args[i-1]!.getAtomVal == "{" && arg.isOfKind nullKind then
       let mut current := inner
+      if let some v := boundLoopVar then
+        current := { current with loopVars := v :: current.loopVars.erase v }
       if let some g := guard then
         if i > 3 then current := { current with atLeast := g :: current.atLeast }
+      if let some b := thenLower then
+        if i == 3 then current := { current with loopLower := b :: current.loopLower }
       let mut out := #[]
       for stmt in arg.getArgs do
         let (changed, after) ← lower current stmt
         current := after
         out := out.push changed
       let touched := clobbers arg
+      let writtenAll := allWrites arg
       next := invalidate next touched
-      next := { next with zero := next.zero.filter (!(allWrites arg).contains ·) }
+      next := { next with
+        zero := next.zero.filter (!writtenAll.contains ·)
+        loopVars := next.loopVars.filter (!writtenAll.contains ·)
+        loopLower := next.loopLower.filter fun (x, _) => !writtenAll.contains x }
       next := { next with uncertain := ((current.indices ++ current.uncertain).filter touched.contains) ++ next.uncertain }
       args := args.set! i (arg.setArgs out)
     else
