@@ -17,8 +17,8 @@ private def second (who : Bool) := K19Repair.afterAdd (launch writer) (first who
 private def released (who : Bool) := writer.put (second who).mem ready (.of .nat 1)
 
 /-- For either K19 writer order, the actual physical memory after the two RMWs
-and ready SET starts the seven-step local handoff. Its final CE segment reads
-the selected BF16 source word (37). Initially the typed ready wait is blocked. -/
+and ready SET starts the seven-step local handoff. Its final CE proxy lists
+the selected BF16 source word (37) in its read footprint and preserves it. Initially the typed ready wait is blocked. -/
 theorem either_order (who : Bool) :
     (¬ ∃ m ps v, Fire (launch writer) initialMachine ⟨waiter,acquire,.noValue⟩ m ps v) ∧
     Fire (launch writer) initialMachine (K19Repair.rmw who) (first who).mem [] (some (.of .nat 0)) ∧

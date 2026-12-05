@@ -715,6 +715,7 @@ globs = [
   "tests.lean.dist.Tutorial08Overlap",
   "tests.lean.dist.Tutorial08CounterRepair",
   "tests.lean.dist.Tutorial08MeshHandoff",
+  "tests.lean.dist.Tutorial08ProducerSchedule",
   "tests.lean.dist.Tutorial06HostCopyRun",
   "tests.lean.dist.Tutorial06SignedStream",
   "tests.lean.dist.Tutorial06ScatterCut",

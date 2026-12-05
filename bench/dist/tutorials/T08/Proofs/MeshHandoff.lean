@@ -41,7 +41,7 @@ theorem eligible : use_.Admitted ∧ book.Valid use_ := by
 
 /-- The actual signed return from the producer's ready SET synchronizes with
 this PE's EQ1. A single stream participant then links the completed wait to
-the copy start on its own PE. The final segment must actually read p. -/
+the copy start on its own PE. The final segment must list p in its read footprint. -/
 theorem ready_to_copy {P} {l : Launch P} {f : Config P} {plan j} (g : GuardedHistory l use_ book plan f j)
     (p : Addr) (producer : Cta) (local_ : producer.rank = 0) (s k : Nat)
     (published : (f.history[s]? >>= Occurrence.event?) = some (.cta producer, Publication.set 0 0))
@@ -62,8 +62,8 @@ theorem ready_to_copy {P} {l : Launch P} {f : Config P} {plan j} (g : GuardedHis
 
 
 /-- Source wait CTA and local copy-engine proxy. The input contains the ready
-and data words at the post-publication cut. The last segment reads the copy
-source; it makes no claim about the destination PE of CUDA DMA. -/
+and data words at the post-publication cut. The last segment lists the copy
+source in its read footprint and leaves memory unchanged. -/
 def payload := Overlap.dataCell 0
 private def curr (a : Agent) (pc : Nat) : Event :=
   if a = waiter then (if pc = 0 then acquire else book.release) else book.acquire
@@ -147,8 +147,8 @@ private theorem run7 (w : CellWrites) (m : DistState) (fresh : (m.cell privateWo
 
 
 /-- Real seven-step S4 prefix for the first PE0 chunk after publication. The
-source EQ1 and private GE1 both issue and the following CE segment reads the
-local GEMM word. Its value is preserved. The opaque stream interpretation is
+source EQ1 and private GE1 both issue. The following CE proxy declares the local
+GEMM word in its read footprint and preserves memory. The opaque stream interpretation is
 only needed to attribute the marker edges to these two submitted actions. -/
 theorem committed (w : CellWrites) (m : DistState)
     (fresh : (m.cell privateWord).readAs .nat = some 0)
