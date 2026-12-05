@@ -136,7 +136,8 @@ theorem launchSafe (w : CellWrites) (σ : DistState) : Safe (launch w) σ := by
   refine ⟨launchSound w, launchDRF w σ, ?_⟩
   rintro sched f run (⟨a, cursor, atPC, stuck, fault⟩ | bad)
   swap
-  · refine Run.no_inaccessible_pending (fun a pc s h t k e x hx tr ev => ?_) run bad
+  · obtain ⟨o, ho, -⟩ := bad
+    refine Run.no_pending_of_noInitiate (fun a pc s h t k e x hx tr ev => ?_) run o ho
     cases pc <;> simp [launch] at e
     obtain ⟨rfl, rfl, _⟩ := e
     simp at hx; subst hx; simp [waitOf] at ev
