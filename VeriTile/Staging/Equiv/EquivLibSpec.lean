@@ -885,7 +885,13 @@ end ThreeInputs
 
 /-! Two outputs per program at a `pid`-dependent window: program `pid` reads
 `x[6·pid .. 6·pid+5]` and writes `y[2·pid]` and `y[2·pid+1]`, each the sum of its
-own three inputs, grouped left in one kernel and right in the other. -/
+own three inputs, grouped left in one kernel and right in the other.
+
+Free parameter of the signed `reorder` row: `KernelIO₁.read` (here `pid * 6`). The
+statement does not constrain it: neither `reorder` nor `Exposes` nor `IO₁Equiv` ties it
+to the kernel's actual loads, which enter only the signature equality (with `pid * 3`
+this witness still builds). Binding it is deferred to the fusion/tiling round (owner,
+2026-12-05, decision list bx follow-up). -/
 namespace TwoOutputs
 
 private def inputAt (k : Nat) : Op .nat [] :=
