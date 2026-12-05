@@ -538,6 +538,7 @@ globs = [
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.DistProcedures",
+  "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
