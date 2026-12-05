@@ -1,4 +1,6 @@
 import VeriTile.Dist.Frontend.TritonExt.Profiler
+import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.TritonExtProfiler
 open VeriTile.Triton
@@ -137,6 +139,77 @@ def reboundLeader : ComputeKernel := triton {
       is_leader=(tid(0) == 0), ENABLE_PROFILING=false)
   profiler = profiler.record(is_start=true, task_type=1)
 }
+
+section Distributed
+open VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def distributedSignature : CallSignature where
+  pointers := [("profiler_buf", .u64), ("p", .i32)]
+  scalars := []
+  constexpr := ["profiling"]
+
+/-- #1097 form 4: the pinned disabled profiler exchanges no data and does
+not force the CTA to evaluate the lane-id query used only by the leader guard. -/
+private def disabledWithRank (profiler_buf p : RegionName) : Body :=
+  let profiling : Bool := Bool.false
+  with_triton_signature distributedSignature in triton {
+    profiler = Profiler.create(profiler_buffer=profiler_buf, group_id=0, num_groups=1,
+        is_leader=(tid(0) == 0), ENABLE_PROFILING=profiling)
+    rank = dl.rank()
+    profiler = profiler.record(is_start=True, task_type=1)
+    tl.store(p, rank)
+    profiler = profiler.record(is_start=False, task_type=1)
+  }
+
+private def distributedEffects (b : Body) : List String :=
+  b.nodes.flatMap fun node => match node with
+  | .site site => [match site.call with | .dl .rank => "rank" | _ => "unexpected"]
+  | .code ss => ss.filterMap fun stmt => match stmt with
+    | .store .. => some "store"
+    | .assign .. => none
+    | _ => some "unexpected"
+  | _ => ["unexpected"]
+
+theorem distributedDisabledEffects (profiler_buf p : RegionName) :
+    distributedEffects (disabledWithRank profiler_buf p) = ["rank", "store"] := rfl
+
+#axiomsClean distributedDisabledEffects
+
+/-- error: Profiler.create requires group_id=0, num_groups=1 and a pure leader expression -/
+#guard_msgs in
+example (profiler_buf p : RegionName) : Body :=
+  let profiling : Bool := Bool.false
+  with_triton_signature distributedSignature in triton {
+    profiler = Profiler.create(profiler_buffer=profiler_buf, group_id=0, num_groups=1,
+        is_leader=(tl.load(p) == 0), ENABLE_PROFILING=profiling)
+    rank = dl.rank()
+    profiler = profiler.record(is_start=True, task_type=1)
+  }
+
+/-- error: Profiler.create requires group_id=0, num_groups=1 and a pure leader expression -/
+#guard_msgs in
+example (profiler_buf p : RegionName) : Body :=
+  let profiling : Bool := Bool.false
+  with_triton_signature distributedSignature in triton {
+    profiler = Profiler.create(profiler_buffer=profiler_buf, group_id=0, num_groups=1,
+        is_leader=(tid(1) == 0), ENABLE_PROFILING=profiling)
+    rank = dl.rank()
+    profiler = profiler.record(is_start=True, task_type=1)
+  }
+
+/-- error: profiler recording requires ENABLE_PROFILING=False -/
+#guard_msgs in
+example (profiler_buf p : RegionName) : Body :=
+  let profiling : Bool := Bool.true
+  with_triton_signature distributedSignature in triton {
+    profiler = Profiler.create(profiler_buffer=profiler_buf, group_id=0, num_groups=1,
+        is_leader=(tid(0) == 0), ENABLE_PROFILING=profiling)
+    rank = dl.rank()
+    profiler = profiler.record(is_start=True, task_type=1)
+  }
+
+end Distributed
 
 end
 end VeriTile.Tests.TritonExtProfiler

@@ -1,21 +1,11 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:61-95,111-177
 -- Licence: MIT
--- Changes: transcribed to Lean; verbatim complete K3 and K4 bodies wrapped in `with_triton_signature` to record exact frontend rejection diagnostics.
+-- Changes: transcribed to Lean; verbatim complete K3 and K4 bodies wrapped in `with_triton_signature` for the public distributed frontend.
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
-/-! Non-compiled source fixture checked by `check_sources.py` against
-`03-inter-node-allgather.py` and `lake env lean --stdin`.
-Each definition below reproduces one exact frontend diagnostic on the
-verbatim `with_triton_signature` T03 kernels:
-1. `all_gather_push_1d_kernel`: `forkBlock` in `Segments.lean` treats the
-   `tl.region` declarations inserted by `with_triton_signature` as CTA writes,
-   rejecting the implicit SIMT region with `region input depends on CTA memory or an event`.
-2. `all_gather_push_2d_kernel`: standalone `symm_ptr = tl.cast(symm_ptr, tl.pointer_type(tl.int8))`
-   at `T03:132` is rejected with `expected tritonDType`.
-3. `all_gather_push_2d_kernel_inlined_cast`: after inlining `T03:132` into the four
-   NVSHMEM put operands, `with_triton_signature` hits the same `forkBlock` / `tl.region`
-   diagnostic as K3. -/
+/-! Verbatim typed source of the T03 push kernels at the pin above.
+Runtime integer arguments are carried in the input block state. -/
 
 namespace VeriTile.Bench.T03.SourceCases
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
@@ -124,63 +114,6 @@ def all_gather_push_2d_kernel
       libshmem_device.putmem_signal_block(
           symm_ptr + segment * bytes_per_rank,
           symm_ptr + segment * bytes_per_rank,
-          bytes_per_rank,
-          symm_flag + segment,
-          signal_value,
-          libshmem_device.NVSHMEM_SIGNAL_SET,
-          peer,
-      )
-}
-
-def all_gather_push_2d_kernel_inlined_cast
-    (symm_ptr symm_flag : RegionName)
-    (NNODES WORLD_SIZE : Nat) :
-    Body := with_triton_signature push2dSignature in triton {
-  pid = tl.program_id(0)
-  thread_idx = tid(0)
-  LOCAL_WORLD_SIZE = WORLD_SIZE // NNODES
-  node_id = rank // LOCAL_WORLD_SIZE
-  local_rank = rank % LOCAL_WORLD_SIZE
-
-  peer_rank = pid
-  peer_node_id = peer_rank // LOCAL_WORLD_SIZE
-  peer_local_rank = peer_rank % LOCAL_WORLD_SIZE
-
-  if peer_local_rank == local_rank:
-      if peer_rank != rank:
-          peer = peer_node_id * LOCAL_WORLD_SIZE + local_rank
-          segment = rank
-          libshmem_device.putmem_signal_nbi_block(
-              tl.cast(symm_ptr, tl.pointer_type(tl.int8)) + segment * bytes_per_rank,
-              tl.cast(symm_ptr, tl.pointer_type(tl.int8)) + segment * bytes_per_rank,
-              bytes_per_rank,
-              symm_flag + segment,
-              signal_value,
-              libshmem_device.NVSHMEM_SIGNAL_SET,
-              peer,
-          )
-      else:
-          if thread_idx < WORLD_SIZE and thread_idx != rank:
-              libshmem_device.signal_wait_until(
-                  symm_flag + thread_idx,
-                  libshmem_device.NVSHMEM_CMP_EQ,
-                  signal_value,
-              )
-          __syncthreads()
-  else:
-      peer = node_id * LOCAL_WORLD_SIZE + peer_local_rank
-      segment = peer_node_id * LOCAL_WORLD_SIZE + local_rank
-      if peer_node_id != node_id:
-          if thread_idx == 0:
-              libshmem_device.signal_wait_until(
-                  symm_flag + segment,
-                  libshmem_device.NVSHMEM_CMP_EQ,
-                  signal_value,
-              )
-          __syncthreads()
-      libshmem_device.putmem_signal_block(
-          tl.cast(symm_ptr, tl.pointer_type(tl.int8)) + segment * bytes_per_rank,
-          tl.cast(symm_ptr, tl.pointer_type(tl.int8)) + segment * bytes_per_rank,
           bytes_per_rank,
           symm_flag + segment,
           signal_value,
