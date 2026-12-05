@@ -126,7 +126,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.TritonDistSyntax"
              "lake build tests.lean.dist.StateViews"
              "lake build tests.lean.dist.SourceHelpers"
-             "lake build tests.lean.dist.WarpPrefixSource"
+             "lake build tests.lean.dist.WarpPrefixSource tests.lean.dist.WarpPrefixPremise"
              "lake build tests.lean.dist.LaneSource"
              "lake build tests.lean.dist.D2RepeatedK11"
              "lake build tests.lean.dist.DistProcedures"
