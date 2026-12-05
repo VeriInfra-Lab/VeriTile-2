@@ -339,6 +339,7 @@ else
              "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
              "lake build tests.lean.dist.T07GemmSegment"
              "lake build bench.dist.tutorials.T07.Proofs.Concurrent tests.lean.dist.T07Concurrent"
+             "lake build bench.dist.tutorials.T07.Proofs.SupportedShape tests.lean.dist.T07SupportedShape"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
