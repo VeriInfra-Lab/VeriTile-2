@@ -1,0 +1,60 @@
+import bench.dist.moe.moe_reduce_rs.Proofs.Producer
+import VeriTile.Dist.Meta.PrintTrustAssumptions
+
+/-! The source branch returns the old counter value, stores the counted one in
+the host's int32 ready word, and retires. Explicitly mistyped payloads stay rejected. -/
+namespace VeriTile.Tests.D4ReadyStore
+open VeriTile.Triton VeriTile.Triton.DSL VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Bench.MoeReduceRS.Producer
+noncomputable section
+
+theorem release_and_readback (persistent swapped : Bool) (l : Launch P) (s : Machine) :
+    let pid := if swapped then 0 else 1
+    let cell : Addr := ⟨.global 0, "ready", 0⟩
+    ∃ e mem, afterReady persistent pid = some (e, .done) ∧
+      Fire l s e mem s.pending none ∧ mem.cell cell = .of .nat 1 ∧
+      ∀ other, other ≠ cell → mem.cell other = s.mem.cell other := by
+  dsimp only
+  refine ⟨_, _, after_ready persistent swapped, .store _ _ _ _, ?_, ?_⟩
+  · exact l.cells.read_same _ _ _
+  · exact fun _ h => l.cells.read_other _ _ _ _ h
+
+private def arg (typed : Bool) : LaunchArgs :=
+  { agent := .cta ⟨0,[0]⟩, numRanks := 1, symmetric := fun _ => Bool.false,
+    signalRegion := fun p => if typed && p.region == "ready" then some .int32 else none,
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+
+private def unsignedStore (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int32
+  st(ready, $((1 : Nat)), scope="gpu", semantic="release")
+}
+private def floatStore (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int32
+  st(ready, 1.0, semantic="release", scope="gpu")
+}
+
+private def firstStore (b : Body) (typed : Bool) : Option MemCell := do
+  let cut ← b.start.prepare (arg typed) default
+  let (g, _) ← cut.next
+  g.head.store
+
+/-- Each source value is observed before projection. The same signed call with
+the int32 layout cannot prepare its site, and the storage checker explains why. -/
+theorem mistyped_rejected :
+    let wrong := "typed flag store: expected a signed flag cell"
+    firstStore (unsignedStore "ready") Bool.false = some (.of .nat 1) ∧
+    firstStore (unsignedStore "ready") Bool.true = none ∧
+    Frontend.SignalRegion.Reading.fromStorage .int32 "typed flag store" (.of .nat 1) = .error wrong ∧
+    (firstStore (floatStore "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore (floatStore "ready") Bool.true = none ∧
+    (firstStore (floatStore "ready") Bool.false).map
+      (Frontend.SignalRegion.Reading.fromStorage .int32 "typed flag store") = some (.error wrong) := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+#axiomsClean release_and_readback
+#axiomsClean mistyped_rejected
+#print_trust_assumptions release_and_readback
+#print_trust_assumptions mistyped_rejected
+end
+end VeriTile.Tests.D4ReadyStore

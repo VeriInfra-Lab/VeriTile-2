@@ -55,37 +55,57 @@ private def observation (cut : Option CutResult) : Next :=
     | none => .done
     | some (group, _) => .emitted group.head.event group.head.store
 
+private def afterCounter (persistent typedReady : Bool) (pid : Nat) (old : MemCell) :
+    Option (Event × MemCell × Option CutResult) := do
+  let b ← counterCut persistent
+  let launch := args pid typedReady
+  let cut ← b.start.prepare launch (entry 0)
+  let (g,k) ← cut.next
+  let .update f := (g.head.emission launch.agent).data | none
+  return (g.head.event, f old, (k.resume g [some old]).prepare launch cut.evaluated.state)
+
 /-- Execute the thread-zero branch of either full producer with one M tile and
 two N tiles in group zero. Resume the ADD with the supplied projected int32 old
 word. The control flag selects the real int32 ready layout or its plain-memory
 diagnostic. The counter is int32 in both cases. -/
 def inspect (persistent typedReady : Bool) (pid : Nat) (old : MemCell) :
     Option (Event × MemCell × Next) := do
-  let b ← counterCut persistent
-  let launch := args pid typedReady
-  let cut ← b.start.prepare launch (entry 0)
-  let (g,k) ← cut.next
-  let .update f := (g.head.emission launch.agent).data | none
-  return (g.head.event, f old, observation ((k.resume g [some old]).prepare launch cut.evaluated.state))
+  let (event, updated, next) ← afterCounter persistent typedReady pid old
+  return (event, updated, observation next)
+
+/-- Read the real last-CTA store and resume it with the signed store's empty reply. -/
+def afterReady (persistent : Bool) (pid : Nat) : Option (Emission × Next) := do
+  let (_, _, some cut) ← afterCounter persistent Bool.true pid (.of .nat 1) | none
+  let (group, k) ← cut.next
+  let launch := args pid Bool.true
+  return (group.head.emission launch.agent,
+    observation ((k.resume group [none]).prepare launch cut.evaluated.state))
 
 set_option maxRecDepth 20000 in
 /-- Two distinct CTAs can take either role in the same source group.
-The non-last branch ends after the ADD; the last int32 continuation is refused.
+The non-last branch ends after the ADD. The last branch emits a release store
+of the counted one to the int32 ready word.
 These are local continuation checks with supplied old words. -/
 theorem typed_counter (persistent swapped : Bool) :
     inspect persistent Bool.true (if swapped then 1 else 0) (.of .nat 0) =
       some (counterEvent 0,.of .nat 1,.done) ∧
     inspect persistent Bool.true (if swapped then 0 else 1) (.of .nat 1) =
-      some (counterEvent 0,.of .nat 2,.refused) := by
+      some (counterEvent 0,.of .nat 2,.emitted (flagEvent persistent 0) (some (.of .nat 1))) := by
   cases persistent <;> cases swapped <;> exact ⟨by rfl', by rfl'⟩
 
 set_option maxRecDepth 20000 in
-/-- On the diagnostic plain ready layout only, the last branch emits a
-Real-tagged 1. The persistent store has system scope, the ordinary one GPU
-scope. This payload is rejected by the source int32 ready reading. -/
+theorem after_ready (persistent swapped : Bool) :
+    let pid := if swapped then 0 else 1
+    afterReady persistent pid = some
+      (⟨(args pid Bool.true).agent, flagEvent persistent 0, .store (.of .nat 1)⟩, .done) := by
+  cases persistent <;> cases swapped <;> rfl'
+
+set_option maxRecDepth 20000 in
+/-- With the counting projection disabled, the backing store carries the signed
+integer one. A real-valued payload is refused by the int32 storage check. -/
 theorem plain_flag_control (persistent : Bool) :
     inspect persistent Bool.false 1 (.of .nat 1) =
-      some (counterEvent 0,.of .nat 2,.emitted (flagEvent persistent 0) (some (.real 1))) ∧
+      some (counterEvent 0,.of .nat 2,.emitted (flagEvent persistent 0) (some (.of .int 1))) ∧
     Frontend.SignalRegion.Reading.fromStorage .int32 "typed flag store" (.real 1) =
       .error "typed flag store: expected a signed flag cell" := by
   cases persistent <;> exact ⟨by rfl', by rfl'⟩
@@ -110,6 +130,7 @@ theorem last_source_has_no_counter_edge (persistent : Bool) (reach : ShmemReach)
   exact ⟨_,_,_,(typed_counter persistent Bool.false).2, no_counter_acquire reach payload prior (args 1 Bool.true).agent 0⟩
 
 #axiomsClean typed_counter
+#axiomsClean after_ready
 #axiomsClean plain_flag_control
 #axiomsClean no_counter_acquire
 #axiomsClean last_source_has_no_counter_edge
