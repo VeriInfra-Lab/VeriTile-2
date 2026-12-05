@@ -35,7 +35,8 @@ admission; `Program.accepted` is a separate decision.
 `DistState`. It fails with `notLive` when the space is not live for the given
 running threads, and with `notAccessible` when the reader may not access the
 space. The running threads are a parameter; #90's segment projection supplies
-them. Dist's own execution rules do not check liveness yet (#799). -/
+them. Dist's step relation has no liveness premise; there a pending transfer into
+a space that is not live is a `Fault` (`PendingFault`, #799). -/
 namespace VeriTile.TileLang
 open Lean VeriTile.Dist
 open VeriTile.Triton (MemCell)

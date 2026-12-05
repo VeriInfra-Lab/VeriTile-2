@@ -7,6 +7,7 @@ import copy
 from hashlib import sha256
 from pathlib import Path
 from textwrap import dedent
+import re
 import subprocess
 import sys
 
@@ -242,8 +243,10 @@ def check_host_layout(module):
 def check_diagnostics(fixture):
     probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=fixture, text=True,
                            capture_output=True, cwd=ROOT, check=False)
-    errors = [line.split('error: ', 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
-              if 'error: ' in line]
+    errors = [
+        match.group(1) for line in (probe.stdout + probe.stderr).splitlines()
+        if (match := re.search(r"\berror(?:\([^)]*\))?: (.*)", line))
+    ]
     if probe.returncode != 1 or errors != DIAGNOSTICS:
         raise ValueError(f'unexpected full-source results: {probe.returncode}, {errors}')
 
