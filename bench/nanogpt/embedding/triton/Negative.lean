@@ -95,7 +95,9 @@ example : ¬ Spec.IdsInRange 4 ![(1 : ℤ), 4] := by decide
 example : ¬ Spec.IdsInRange 4 ![(-1 : ℤ), 2] := by decide
 example : Spec.IdsInRange 4 ![(0 : ℤ), 3] := by decide
 
-/-- UNSIGNED (#199). Negative example for `backward_correct`: the plain-store
+/-- SIGNED: approved by the user on 2026-12-04 (#199; decision bz), recorded by #1151
+on 2026-12-05.
+Negative example for `backward_correct`: the plain-store
 scatter. Every program runs and emits no atomic event, so for every order of all
 events no cell gains anything; and with a repeated id whose stored values differ
 from the cell's initial value, no ordinary launch exists. -/

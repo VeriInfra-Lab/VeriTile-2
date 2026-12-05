@@ -39,9 +39,9 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 
 | Group | Rows | `provable as written` | `proved on an abstract model` | `repaired variant proved` | `findings only` | `event level only` | `not started` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Tutorials 01–08 | 21 | 0 | 5 (K10, K11; one T05 launch) (K12–K14; one 2×2 one-word T06 launch, staged handoff) | 1 (K2) | 6 (K1, K3, K4, K6, K8, K17) | 0 | 9 |
+| Tutorials 01–08 | 21 | 0 | 5 (K10, K11; one T05 launch) (K12–K14; one 2×2 one-word T06 launch, staged handoff) | 1 (K2) | 7 (K1, K3, K4, K6, K8, K17, K19) | 0 | 8 |
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
-| MoE | 8 | 0 | 0 | 0 | 4 (D1, D3, D4, D6) | 0 | 4 |
+| MoE | 8 | 0 | 0 | 0 | 5 (D1, D3, D4, D5, D6) | 0 | 3 |
 | nanoGPT | 21 | 8 (embedding forward, GELU, cross-entropy and gradient clipping, grid level; LayerNorm, Linear, causal attention forward and AdamW, per program) | 0 | 0 | 0 | 1 (embedding backward) | 12 |
 
 ## 1. Triton-distributed tutorials 01–08
