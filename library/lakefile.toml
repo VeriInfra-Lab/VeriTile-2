@@ -675,6 +675,7 @@ globs = [
   "tests.lean.dist.Tutorial06StreamSafety",
   "tests.lean.dist.Tutorial06StreamJudgment",
   "tests.lean.dist.Tutorial06FourJudgment",
+  "tests.lean.dist.Tutorial08Overlap",
   "tests.lean.dist.Tutorial06HostCopyRun",
   "tests.lean.dist.Tutorial06SignedStream",
   "tests.lean.dist.Tutorial06ScatterCut",
