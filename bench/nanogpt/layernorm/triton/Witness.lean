@@ -3,8 +3,12 @@ import bench.nanogpt.layernorm.triton.Check
 /-! Sign-off witnesses and independent refutation for `#201` (nanoGPT Triton
 LayerNorm forward with optional bias and backward).
 
-Provides named, non-degenerate `#axiomsClean` witness theorems invoking every
-one of the 13 headline theorems in `#201`'s sign-off package, plus an
+Provides named `#axiomsClean` witness theorems invoking each of the 13 candidate
+theorems in `#201`'s sign-off package. Only 7 are proposed for signature (decision
+list bz): `fusedForward_correct`, `dropping_mean_fails`, `forwardStats_exec`,
+`forward_exec`, `forward768_exec`, `backwardX_exec` and
+`AffineExec.backward_affine_exec`; their witness rows are in
+`documents/dist/FrozenWitnesses.tsv`. Also provides an
 independent refutation attempt showing that dropping the saved-`rstd`
 precondition (`hs`) in `backwardX_exec` refutes its conclusion.
 

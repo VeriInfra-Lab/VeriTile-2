@@ -148,8 +148,8 @@ private theorem phaseTurn {d w s pc n}
   · simp [PendingFence,atPhase]
   · exact Fire.wait _ _ _ _ _ n value (Nat.le_refl n)
 
-private theorem fenceTurn (d : Bool) (w : CellWrites) (s : DistState) :
-    ∃ cs, Run (launch d w) ((launch d w).initial s) cs (secondReturn d w s) := by
+private theorem toFence (d : Bool) (w : CellWrites) (s : DistState) :
+    ∃ cs, Run (launch d w) ((launch d w).initial s) cs (fenced d w s) := by
   have a1 : Run (launch d w) ((launch d w).initial s) _ (firstArrival d w s) :=
     arriveTurn (old := 0) (by simp [Launch.initial,launch]) (by cases d <;> rfl) rfl
   have w1 : Run (launch d w) (firstArrival d w s) _ (firstReturn d w s) :=
@@ -170,11 +170,16 @@ private theorem fenceTurn (d : Bool) (w : CellWrites) (s : DistState) :
     · simp [fence,Event.accesses]
     · simp [PendingFence,fence]
     · exact .fence _ _
+  exact ⟨_,append a1 (append w1 (append puts f))⟩
+
+private theorem fenceTurn (d : Bool) (w : CellWrites) (s : DistState) :
+    ∃ cs, Run (launch d w) ((launch d w).initial s) cs (secondReturn d w s) := by
+  obtain ⟨_, past⟩ := toFence d w s
   have a2 : Run (launch d w) (fenced d w s) _ (secondArrival d w s) :=
     arriveTurn (old := 1) (by simp [fenced,localStep,fired]) (by cases d <;> rfl) (by cases d <;> rfl)
   have w2 : Run (launch d w) (secondArrival d w s) _ (secondReturn d w s) :=
     phaseTurn (by simp [secondArrival,localStep,fired]) (by cases d <;> rfl) (by cases d <;> rfl)
-  exact ⟨_,append a1 (append w1 (append puts (append f (append a2 w2))))⟩
+  exact ⟨_,append past (append a2 w2)⟩
 
 private theorem flagFree {tr : Trace} {x : Emission}
     (onlyFlag : ∀ k p m, (k,p,m) ∈ x.event.accesses → p = flag)
@@ -222,8 +227,10 @@ def firstSrc (dispatch : Bool) := addr 0 "src" (if dispatch then 2 else 8)
 def firstDst (dispatch : Bool) := addr 1 "dst" (if dispatch then 0 else 6)
 
 set_option maxHeartbeats 2000000 in
-private theorem deliverNext (d : Bool) (w : CellWrites) (s : DistState) :
+private theorem deliverNextRecorded (d : Bool) (w : CellWrites) (s : DistState) :
     ∃ f, step (launch d w) (returned d w s) (.delivery 5) f ∧
+      f.history = (returned d w s).history ++ [.delivered writer (dataPut d) 5] ∧
+      (∀ o ∈ f.pending, o.transfer = headerPut) ∧
       f.mem.cell (firstDst d) = s.cell (firstSrc d) := by
   let outstanding : Outstanding := ⟨writer,dataPut d,5,none⟩
   let pre : List Outstanding := if d then [⟨writer,headerPut,7,none⟩] else []
@@ -242,9 +249,18 @@ private theorem deliverNext (d : Bool) (w : CellWrites) (s : DistState) :
         intro k p m h
         cases d <;> simp [pre,outstanding,dataPut,Event.accesses,Bump.accesses] at *
         all_goals rcases h with h|h|h|h <;> (rcases h with ⟨rfl,rfl,rfl⟩; decide))
-  refine ⟨_,put,?_⟩
+  refine ⟨_,put,rfl,?_,?_⟩
+  · intro o ho
+    change o ∈ pre ++ [] at ho
+    cases d <;> simp_all [pre]
   cases d <;> simp [deliverMemory,outstanding,dataPut,bumpMem,returned,announced,fired,
     firstSrc,firstDst,addr,flag,launch,w.read_same,w.read_other]
+
+private theorem deliverNext (d : Bool) (w : CellWrites) (s : DistState) :
+    ∃ f, step (launch d w) (returned d w s) (.delivery 5) f ∧
+      f.mem.cell (firstDst d) = s.cell (firstSrc d) := by
+  obtain ⟨f,put,_,_,value⟩ := deliverNextRecorded d w s
+  exact ⟨f,put,value⟩
 
 set_option maxHeartbeats 2000000 in
 /-- The flag can reach two and the peer's EQ2 can fire with the data still
