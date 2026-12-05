@@ -20,7 +20,8 @@ private def fixture : DistState where
   context := (DistState.single default).context
   cell p := match p.space with
     | .global r =>
-      if p.region = "buf1" then byteCell 177  -- 0xB1 signed as −79
+      if p.region = "buf1" then
+        if p.offset/2 = r then byteCell 177 else .of .int 90  -- Only owner bytes hold 0xB1 (−79).
       else if p.region = "buf0" then
         if h : r < 4 ∧ p.offset/2 = r then byteCell (reference ⟨r,h.1⟩ ⟨p.offset%2,Nat.mod_lt _ (by decide)⟩)
         else .of .int 90
@@ -37,7 +38,7 @@ theorem second_s7 : ∃ f, Completed .second writer fixture f ∧
       some (allGather (tensor alternate) 1 (finProdFinEquiv ((0:Fin 4),i),()))) ∧
     allGather (tensor alternate) 1 (finProdFinEquiv ((0:Fin 4),(0:Fin 2)),()) ≠
       allGather (tensor reference) 1 (finProdFinEquiv ((0:Fin 4),(0:Fin 2)),()) := by
-  have ok : InputsAt .second alternate fixture := by intro r i; rfl
+  have ok : InputsAt .second alternate fixture := by intro r i; fin_cases r <;> fin_cases i <;> rfl
   obtain ⟨f,done_,values⟩ := selected_s7 .second writer fixture alternate ok
   refine ⟨f,done_,values,?_⟩
   rw [allGather_apply,allGather_apply]
@@ -67,7 +68,7 @@ theorem three_calls : ∃ first second third,
     rfl
   have alt (i : Fin 2) : one.mem.cell (byte .second 0 i) = byteCell 177 := by
     rw [oneFrame _ (by decide +revert) (by decide +revert) (by decide +revert)]
-    rfl
+    fin_cases i <;> rfl
   have old : (two.mem.cell (flag .third)).readAs .nat = some 11 := by
     rw [twoFrame _ (by decide) (by decide) (by decide)]
     change (one.mem.cell (flag .first)).readAs .nat = _
