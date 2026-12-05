@@ -80,12 +80,12 @@ example : ∃ typed pre f, admit initialized initial = .ok typed ∧
 
 /-- Distinct inactive/active bank contents detect changing the first-round
 selector. NVSHMEM reinterprets signed -1 as the maximum uint64. -/
-example : ((admit (fun bank _ => List.replicate 4 (.of .int (if bank = 1 then -1 else 17)))
+example : ((FirstHost.admit (fun bank _ => List.replicate 4 (.of .int (if bank = 1 then -1 else 17)))
     initial).toOption.map fun s => (s.cell (signalAt 3 3)).readAs .nat) = some (some (2^64-1)) := by rfl
 
 /-- A distinct value in every slot and rank detects transposition and an
 accidental read from PE0's symmetric allocation. -/
-example : ((admit (fun _ r => (List.range 4).map (fun k => .of .int (r.val * 4 + k : Nat)))
+example : ((FirstHost.admit (fun _ r => (List.range 4).map (fun k => .of .int (r.val * 4 + k : Nat)))
     initial).toOption.map fun s => (s.cell (signalAt 3 2)).readAs .nat) = some (some 14) := by rfl
 
 example : admit (fun _ _ => [.of .int 0]) initial =
