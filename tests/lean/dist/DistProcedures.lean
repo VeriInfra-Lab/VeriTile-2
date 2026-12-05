@@ -15,15 +15,16 @@ private def calleeSig : CallSignature where
 private def fillSource : SourceProcedure := with_dist_source in
   with_triton_params (out,n,offset,enabled) constexpr_args [offset,enabled] in triton {
     UNIT: tl.constexpr = 1
-    t = tid(0)
-    value = tl.cast(n, tl.int32)
-    if enabled:
-      value += tl.cast(offset * UNIT, tl.int32)
-    st(out + t, value)
+    with dl.simt_exec_region() as (lane, width):
+      t = tid(0)
+      value = tl.cast(n, tl.int32)
+      if enabled:
+        value += tl.cast(offset * UNIT, tl.int32)
+      st(out + t, value)
   }
 
 private def fillBinding : Binding := {
-  source := fillSource, signature := calleeSig, lane := Bool.true
+  source := fillSource, signature := calleeSig, lane := Bool.false
   defaults := [("offset", .nat 3), ("enabled", .bool Bool.true)] }
 
 private def sig : CallSignature := {pointers := [("p", .i32)]}
@@ -111,6 +112,66 @@ theorem pointerOffsetPreserved (lane : Fin 3) :
   fin_cases lane <;> rfl'
 #axiomsClean pointerOffsetPreserved
 
+-- A source without an explicit region may be bound only as an entire
+-- all-lane root. The generated A14 handoffs then surround no CTA work.
+private def wholeLaneSource : SourceProcedure := with_dist_source in
+  with_triton_params (out,n,offset,enabled) constexpr_args [offset,enabled] in triton {
+    t = tid(0)
+    value = tl.cast(n, tl.int32)
+    if enabled:
+      value += tl.cast(offset, tl.int32)
+    st(out + t, value)
+  }
+
+private def wholeLaneBinding : Binding := {fillBinding with
+  source := wholeLaneSource, lane := Bool.true }
+
+private def wholeRoot (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := wholeLaneBinding] in
+  with_triton_signature boolSig in triton {
+    fill_lanes(p, 2, enabled=enabled)
+  }
+
+private def ctaOnlyHandoffs (body : Body) : Bool :=
+  match body.nodes with
+  | [.site role, .branch _ _ [.site entry, .site exit]] =>
+    match role.call, entry.call, exit.call with
+    | .selectRole _, .handoff Bool.true, .handoff Bool.false => Bool.true
+    | _, _, _ => Bool.false
+  | _ => Bool.false
+
+theorem wholeLaneDoesNotOrderCTAWork (p : RegionName) (enabled : Bool) :
+    ctaOnlyHandoffs (wholeRoot p enabled) = Bool.true := by cases enabled <;> rfl'
+#axiomsClean wholeLaneDoesNotOrderCTAWork
+
+/-- error: synthetic lane source fragment requires A14 call-site evidence -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := wholeLaneBinding] in
+  with_triton_signature sig in triton {
+    fill_lanes(p, 2)
+    fill_lanes(p, 4)
+  }
+
+/-- error: synthetic lane source fragment requires A14 call-site evidence -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := wholeLaneBinding] in
+  with_triton_signature sig in triton {
+    fill_lanes(p, 2)
+    value = tl.load(p)
+    tl.store(p + 1, value)
+  }
+
+/-- error: synthetic lane source fragment requires A14 call-site evidence -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := wholeLaneBinding] in
+  with_triton_signature sig in triton {
+    if tl.program_id(0) == 0:
+      fill_lanes(p, 2)
+  }
+
 /-- error: distributed pointer argument out has wrong or unknown storage dtype -/
 #guard_msgs in
 example (p : RegionName) : Body :=
@@ -148,7 +209,7 @@ private def badSource : SourceProcedure := with_dist_source in
     st(out, missing)
   }
 
-private def badBinding : Binding := {source := badSource, signature := {pointers := [("out", .i32)]}, lane := Bool.true}
+private def badBinding : Binding := {source := badSource, signature := {pointers := [("out", .i32)]}}
 
 /-- error: distributed source references an unbound name: missing -/
 #guard_msgs in

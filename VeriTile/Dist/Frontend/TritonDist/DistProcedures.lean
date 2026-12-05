@@ -4,7 +4,11 @@ import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 
 /-! Lexical bindings of pasted, effectful distributed procedures. A binding
 specifies the callee's ABI, constexpr defaults and whether each lane invokes
-its source. Supported actuals are stable scalar/ordinary pointer names or
+its source. A synthetic lane scope is permitted only for a single complete
+root invocation (apart from pure leading constexpr declarations); a source
+fragment cannot obtain A14 handoffs from this adapter. Actual explicit SIMT
+regions in a source procedure still pass through the existing region checks.
+Supported actuals are stable scalar/ordinary pointer names or
 literals, and the procedure has no explicit return or mutable formal.
 Typed integer provenance and immutable leading constexprs are checked before
 expansion. This is only a syntax adapter; the expanded caller still goes
@@ -28,6 +32,8 @@ structure Binding where
   source : SourceProcedure
   signature : CallSignature
   defaults : List (String × DefaultValue) := []
+  /-- All-lane representation of a complete root only. This is not a
+  call-site handoff and cannot be used for a fragment of a CTA caller. -/
   lane : Bool := Bool.false
 
 private abbrev Statement := TSyntax `tritonStmt
@@ -314,19 +320,22 @@ private def integerTuple (env : Env) (s : Statement) : TermElabM (Option (Array 
   return some (← (ids.zip values).mapM fun (d,v) => `(tritonStmt| $d:ident = $v:tritonExpr))
 
 private partial def expandBlock (registry : Registry) (constants : List Name)
-    (env : Env) (stack : List Name) (body : Array Statement) : ExpandM (Array Statement × Env) := do
+    (env : Env) (stack : List Name) (wholeLaneRoot : Bool)
+    (body : Array Statement) : ExpandM (Array Statement × Env) := do
   let mut result := #[]
   let mut env := env
   for stmt in body do
     let raw := stmt.raw
     if let some separate ← integerTuple env stmt then
-      let (expanded,after) ← expandBlock registry constants env stack separate
+      let (expanded,after) ← expandBlock registry constants env stack Bool.false separate
       result := result ++ expanded
       env := after
       continue
     if let `(tritonStmt| $name:ident($args:statementJitArgument,*)) := stmt then
       if let some proc := registry.lookup name.getId.eraseMacroScopes then
         if stack.contains name.getId.eraseMacroScopes then throwErrorAt stmt "recursive distributed source procedure"
+        if proc.lane && (!wholeLaneRoot || !stack.isEmpty) then
+          throwErrorAt stmt "synthetic lane source fragment requires A14 call-site evidence"
         let args ← actuals proc args.getElems
         let mut mapping : List (Name × Operand) := []
         let mut localConstants : List Name := []
@@ -382,7 +391,7 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
         let body ← (liftM : TermElabM _ → ExpandM _) <| liftMacroM <| body.toList.flatMapM (fun s => return (← lower [] s.raw).toList.map (fun raw => (⟨raw⟩ : Statement)))
         let localEnv := {env with integers := localConstants ++ env.integers}
         let (expanded,_) ← expandBlock registry (localConstants ++ constants) localEnv
-          (name.getId.eraseMacroScopes::stack) body.toArray
+          (name.getId.eraseMacroScopes::stack) Bool.false body.toArray
         if proc.lane then
           validateLane expanded
           let i ← fresh `lane
@@ -393,7 +402,7 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
     let alternatives := arms raw
     if !alternatives.isEmpty then
       let lowered ← alternatives.mapM fun a => do
-        let (nested,_) ← expandBlock registry constants env stack (a.map (fun s => (⟨s⟩ : Statement)))
+        let (nested,_) ← expandBlock registry constants env stack Bool.false (a.map (fun s => (⟨s⟩ : Statement)))
         return nested.map (·.raw)
       result := result.push ⟨replaceArms raw lowered⟩
       env := env.eraseWrites raw
@@ -458,7 +467,12 @@ scoped syntax (name := distProcedures) "with_dist_procedures " "[" tritonCallBin
       `(if $flag then $yes else $no)
     | [] =>
       let selectedBody ← liftMacroM <| body.toList.flatMapM (fun s => return (← lower values s.raw).toList.map (fun raw => (⟨raw⟩ : Statement)))
-      let ((expanded,_),state) ← (expandBlock registry remainingConstants known [] selectedBody.toArray).run {used := used}
+      -- Only one actual runtime statement can be the entire lane source.
+      -- A runtime branch, loop, second call or CTA continuation is a fragment,
+      -- even if its own lane-only statements would validate in isolation.
+      let wholeLaneRoot := (selectedBody.dropWhile constexprStmt).length == 1
+      let ((expanded,_),state) ← (expandBlock registry remainingConstants known [] wholeLaneRoot
+        selectedBody.toArray).run {used := used}
       let text := String.intercalate "\n" ((state.constexprs ++ expanded).toList.map (PythonFullConstructors.render ·.raw))
       let newRaw := Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")
       let caller := caller.setArg 1 selected.raw
