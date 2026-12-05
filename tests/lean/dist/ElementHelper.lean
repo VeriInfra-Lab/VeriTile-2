@@ -3,9 +3,11 @@
 -- Changes: rewritten as a minimal example; retain both signed split-count call sequences and independently check their results
 import VeriTile.Triton.DSL.RegisterShapeBroadcast
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Exec
 import VeriTile.Interp.Carrier.Float
+import bench.dist.moe.all_to_all_single_2d.Kernels
 
 /-! Prefix sums and per-rank reads from both pinned callers, through the public
 typed frontend. The source blocks exercise all three helper invocations. -/
@@ -286,7 +288,7 @@ def widenedCopy (output_split_ptr recv_buf_ptr output_ptr : RegionName)
     offset_m = tl.arange(0, BLOCK_SIZE_M)
     offset = tl.arange(0, BLOCK_SIZE)
 
-    for vt_range_index0 in range(0, (tl.cast(tl.cast(n_row + (BLOCK_SIZE_M - 1), tl.int32), tl.int64) // BLOCK_SIZE_M)):
+    for vt_range_index0 in range(0, (tl.cast(tl.cast(n_row + BLOCK_SIZE_M - 1, tl.int32), tl.int64) // BLOCK_SIZE_M)):
         bid = tl.cast(vt_range_index0, tl.int32)
         data = tl.load(
             recv_buf_ptr + tl.cast(tl.cast(pid * MAX_M, tl.int32) * HIDDEN_DIM, tl.int32) + tl.cast(tl.cast(bid * BLOCK_SIZE_M, tl.int32) * HIDDEN_DIM, tl.int32) + tl.cast(offset_m[:, None] * HIDDEN_DIM, tl.int32) +
@@ -350,7 +352,7 @@ example (split : RegionName) (N : Nat) :
           value = i
     } : ComputeKernel) = (with_triton_call numericProfile call_args [] in triton {
       n = tl.load(split)
-      for vt_range_index0 in range(0, (tl.cast(tl.cast(n + (N - 1), tl.int32), tl.int64) // N)):
+      for vt_range_index0 in range(0, (tl.cast(tl.cast(n + N - 1, tl.int32), tl.int64) // N)):
           i = tl.cast(vt_range_index0, tl.int32)
           value = i
     } : ComputeKernel) := rfl
@@ -365,7 +367,7 @@ example (split : RegionName) (N : Nat) :
           value = (vt_range_index0 + 1) // 2
     } : ComputeKernel) = (with_triton_call numericProfile call_args [] in triton {
       n = tl.load(split)
-      for vt_range_index1 in range(0, (tl.cast(tl.cast(n + (N - 1), tl.int32), tl.int64) // N)):
+      for vt_range_index1 in range(0, (tl.cast(tl.cast(n + N - 1, tl.int32), tl.int64) // N)):
           i = tl.cast(vt_range_index1, tl.int32)
           vt_range_index0 = tl.cast(i * N, tl.int32)
           value = tl.cast(tl.cast(vt_range_index0 + 1, tl.int32) // 2, tl.int32)
@@ -451,5 +453,235 @@ reflect_kernel signedDivision
 
 #guard runIndex (signedDivision.mirror "splits" 1 (2^30+1)) 3 "quotient" == some (-429496729)
 #guard runIndex (signedDivision.mirror "splits" 1 (2^30+1)) 3 "remainder" == some (-1)
+
+/-! ## #1095: `get_element_at` with scalar index after K11 barrier (MoE D1:91–112) -/
+
+section K11BarrierScalarIndex
+open VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonExt.Range
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def d1CopyIntra :=
+  VeriTile.Bench.MoeAllToAllSingle2D.cp_from_recv_buf_intra
+    "sync" "dst" "src" "splits" 0 0 3 3 4 2 2 2
+
+private def d1CopyVerbatim (intra : Bool) :=
+  VeriTile.Bench.MoeAllToAllSingle2D.cp_from_recv_buf
+    "sync" "dst" "src" "splits" 0 0 3 3 4 2 2 2 intra
+
+/-- Structural check on the compiled `IS_INTRA_NODE=True` fold `cp_from_recv_buf_intra`:
+the CTA branch performs the K11 `handoff(true)`/`handoff(false)` before `code(13)` (the
+`output_splits` load, `cumsum`, `get_element_at(..., pid - 1)`, and `recv_buf` copy loop),
+and the lane branch emits the K11 `symm_at` (`dl`) and `atomicCAS`/`ldAcquireSpin`/
+`__syncthreads` (`extra`) sites inside `[handoff(true), ..., handoff(false)]`. -/
+theorem cp_from_recv_buf_intra_k11_precedes_read :
+    match d1CopyIntra.nodes with
+    | [.site s0, .branch _ laneNodes ctaNodes] =>
+      (match s0.call with | .selectRole _ => Bool.true | _ => Bool.false) &&
+      (match ctaNodes with
+       | [.code pre, .site hIn, .site hOut, .code post] =>
+         pre.length == 1 && post.length == 13 &&
+         (match hIn.call, hOut.call with
+          | .handoff Bool.true, .handoff Bool.false => Bool.true
+          | _, _ => Bool.false)
+       | _ => Bool.false) &&
+      (match laneNodes with
+       | [.code _, .site lIn, .site _, .code _, .site _, .code _,
+          .branch _ [.code _, .site sDl, .code _, .site sCas] [],
+          .code _, .branch _ [.code _, .site sSpin] [],
+          .site sSync, .site lOut] =>
+         (match lIn.call, sDl.call, sCas.call, sSpin.call, sSync.call, lOut.call with
+          | .handoff Bool.true, .dl _, .extra _, .extra _, .extra _, .handoff Bool.false => Bool.true
+          | _, _, _, _, _, _ => Bool.false)
+       | _ => Bool.false)
+    | _ => Bool.false = Bool.true := rfl
+
+/-- Structural check on verbatim `cp_from_recv_buf`: guards the K11 barrier under
+`if IS_INTRA_NODE:` before the exact same post-barrier `code(13)` segment as
+`cp_from_recv_buf_intra`, with `Bool.true` and `Bool.false` selecting the respective
+branch condition constant. -/
+theorem cp_from_recv_buf_verbatim_k11_and_shared_copy :
+    (match (d1CopyVerbatim Bool.true).nodes, d1CopyIntra.nodes with
+     | [.site _, .branch _ _ [.code preT, .branch _ [.site hIn, .site hOut] [], .code postT]],
+       [.site _, .branch _ _ [.code _, .site _, .site _, .code postI]] =>
+       match preT.length == 2, hIn.call, hOut.call with
+       | Bool.true, .handoff Bool.true, .handoff Bool.false => some (postT, postI)
+       | _, _, _ => none
+     | _, _ => none) =
+    (match d1CopyIntra.nodes with
+     | [.site _, .branch _ _ [.code _, .site _, .site _, .code postI]] => some (postI, postI)
+     | _ => none) := rfl
+
+theorem cp_from_recv_buf_verbatim_intra_flag_distinguishes :
+    (match (d1CopyVerbatim Bool.true).nodes, (d1CopyVerbatim Bool.false).nodes with
+     | [.site _, .branch _ _ [.code [_, .assign .bool [] _ (.constBool bT)], _, _]],
+       [.site _, .branch _ _ [.code [_, .assign .bool [] _ (.constBool bF)], _, _]] =>
+       bT && !bF
+     | _, _ => Bool.false) = Bool.true := rfl
+
+#print axioms cp_from_recv_buf_intra_k11_precedes_read
+#print axioms cp_from_recv_buf_verbatim_k11_and_shared_copy
+#print axioms cp_from_recv_buf_verbatim_intra_flag_distinguishes
+
+/-- ComputeKernel matching `[pid = tl.program_id(0)] ++ code(13)` from the CTA branch
+of `cp_from_recv_buf_intra` (and `cp_from_recv_buf`), with `pid - 1` lowered to explicit
+signed int32 subtraction just as `SignedIntegers.prepare` emits in the distributed body. -/
+private def d1PostBarrierCopy : ComputeKernel :=
+  let output_split_ptr : RegionName := "splits"
+  let recv_buf_ptr : RegionName := "src"
+  let output_ptr : RegionName := "dst"
+  let WORLD_SIZE : Nat := 3
+  let MAX_M : Nat := 4
+  let HIDDEN_DIM : Nat := 2
+  let BLOCK_SIZE_M : Nat := 2
+  let BLOCK_SIZE : Nat := 2
+  with_local_jit_helpers in with_triton_call copyProfile call_args [] in triton {
+    pid = tl.program_id(0)
+    offset_pos = tl.arange(0, WORLD_SIZE)
+    output_splits = tl.load(output_split_ptr + offset_pos)
+    output_splits_cumsum = tl.cumsum(output_splits, axis=0)
+    n_row = tl.load(output_split_ptr + pid)
+    output_row_offset = tl.full([], 0, dtype=tl.int32)
+    if pid > 0:
+        vt_sum_input1 = tl.where(
+          tl.arange(0, WORLD_SIZE) == tl.cast(tl.cast(pid, tl.int32) - $((1 : Int)), tl.int32),
+          output_splits_cumsum,
+          0)
+        vt_sum_offsets1 = tl.arange(0, WORLD_SIZE)
+        output_row_offset = tl.full([], 0, dtype=tl.int32)
+        for vt_sum_lane1 in range(0, WORLD_SIZE):
+            vt_sum_value1 = tl.max(tl.where(vt_sum_offsets1 == vt_sum_lane1, vt_sum_input1, -2147483648), axis=0)
+            output_row_offset = tl.cast(output_row_offset + vt_sum_value1, tl.int32)
+    mask = tl.arange(0, BLOCK_SIZE) < HIDDEN_DIM
+    offset_m = tl.arange(0, BLOCK_SIZE_M)
+    offset = tl.arange(0, BLOCK_SIZE)
+    for vt_range_index0 in range(0, (tl.cast(tl.cast(n_row + BLOCK_SIZE_M - 1, tl.int32), tl.int64) // BLOCK_SIZE_M)):
+        bid = tl.cast(vt_range_index0, tl.int32)
+        data = tl.load(
+            recv_buf_ptr + tl.cast(tl.cast(pid * MAX_M, tl.int32) * HIDDEN_DIM, tl.int32) + tl.cast(tl.cast(bid * BLOCK_SIZE_M, tl.int32) * HIDDEN_DIM, tl.int32) + tl.cast(offset_m[:, None] * HIDDEN_DIM, tl.int32) +
+            offset[None, :], mask=mask[None, :] & (tl.cast(tl.cast(bid * BLOCK_SIZE_M, tl.int32) + offset_m[:, None], tl.int32) < n_row))
+        tl.store(
+            output_ptr + tl.cast(tl.cast(tl.cast(output_row_offset + tl.cast(bid * BLOCK_SIZE_M, tl.int32), tl.int32) + offset_m[:, None], tl.int32) * HIDDEN_DIM, tl.int32) + offset[None, :],
+            data, mask=mask[None, :] & (tl.cast(tl.cast(bid * BLOCK_SIZE_M, tl.int32) + offset_m[:, None], tl.int32) < n_row))
+  }
+
+/-- Proves that `d1CopyIntra`'s CTA segment (`[pid = tl.program_id(0)] ++ post`) is
+definitionally equal to `d1PostBarrierCopy.toAlgKernel.body`. -/
+theorem d1_post_barrier_matches_kernel :
+    (match d1CopyIntra.nodes with
+     | [.site _, .branch _ _ [.code pre, .site _, .site _, .code post]] => some (pre ++ post)
+     | _ => none) = some d1PostBarrierCopy.toAlgKernel.body := rfl
+
+#print axioms d1_post_barrier_matches_kernel
+
+reflect_kernel d1PostBarrierCopy
+
+private def d1PostBarrierRun (splits : List Int) (pid : Nat) : Option (List Float) := do
+  let st ← interp Binary64.algebra d1PostBarrierCopy.mirror (receivedState splits pid)
+  return (List.range 12).map fun i => (st.read "dst" i).read .bf16
+
+-- Unequal adjacent prefix sums: splits = [1, 3, 2], inclusive cumsum = [1, 4, 6],
+-- MAX_M = 4, HIDDEN_DIM = 2 (each pid's recv_buf chunk starts at pid * 8: 100, 108, 116).
+-- PID 0 skips predecessor read (output_row_offset = 0, n_row = 1) -> writes row 0 only.
+#guard d1PostBarrierRun [1, 3, 2] 0 ==
+  some [100, 101, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+-- PID 1 reads cumsum[0] = 1 (output_row_offset = 1, n_row = 3) -> writes rows 1..3 only.
+#guard d1PostBarrierRun [1, 3, 2] 1 ==
+  some [-1, -1, 108, 109, 110, 111, 112, 113, -1, -1, -1, -1]
+-- PID 2 reads cumsum[1] = 4 (output_row_offset = 4, n_row = 2) -> writes rows 4..5 only.
+#guard d1PostBarrierRun [1, 3, 2] 2 ==
+  some [-1, -1, -1, -1, -1, -1, -1, -1, 116, 117, 118, 119]
+
+-- Rejection control 1 (#1095): vector index after K11 barrier is still rejected.
+/-- error: get_element_at index must be scalar -/
+#guard_msgs in
+example (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat) :
+    Body :=
+  with_local_jit_helpers in with_triton_call VeriTile.Bench.MoeAllToAllSingle2D.copyIntraSignature
+    call_args [local_rank := local_rank, rank := rank] in triton {
+      pid = tl.program_id(0)
+      barrier_all_intra_node_atomic_cas_block(
+        local_rank, rank, local_world_size,
+        intra_node_sync_buf_ptr + pid * local_world_size)
+      offset_pos = tl.arange(0, WORLD_SIZE)
+      output_splits = tl.load(output_split_ptr + offset_pos)
+      output_splits_cumsum = tl.cumsum(output_splits, axis=0)
+      bad = get_element_at(output_splits_cumsum, offset_pos)
+    }
+
+-- Rejection control 2 (#1095): scalar name rebound to a vector after K11 barrier is rejected.
+/-- error: get_element_at index must be scalar -/
+#guard_msgs in
+example (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat) :
+    Body :=
+  with_local_jit_helpers in with_triton_call VeriTile.Bench.MoeAllToAllSingle2D.copyIntraSignature
+    call_args [local_rank := local_rank, rank := rank] in triton {
+      pid = tl.program_id(0)
+      barrier_all_intra_node_atomic_cas_block(
+        local_rank, rank, local_world_size,
+        intra_node_sync_buf_ptr + pid * local_world_size)
+      offset_pos = tl.arange(0, WORLD_SIZE)
+      output_splits = tl.load(output_split_ptr + offset_pos)
+      output_splits_cumsum = tl.cumsum(output_splits, axis=0)
+      pid = offset_pos
+      bad = get_element_at(output_splits_cumsum, pid)
+    }
+
+-- Rejection control 3 (#1095): scalar name rebound to a vector inside `if IS_INTRA_NODE:`
+-- alongside the K11 barrier invalidates `pid` after the branch.
+/-- error: get_element_at index must be scalar -/
+#guard_msgs in
+example (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat)
+    (IS_INTRA_NODE : Bool) :
+    Body :=
+  with_local_jit_helpers in with_triton_call VeriTile.Bench.MoeAllToAllSingle2D.copySignature
+    call_args [local_rank := local_rank, rank := rank] in triton {
+      pid = tl.program_id(0)
+      offset_pos = tl.arange(0, WORLD_SIZE)
+      if IS_INTRA_NODE:
+          barrier_all_intra_node_atomic_cas_block(
+            local_rank, rank, local_world_size,
+            intra_node_sync_buf_ptr + pid * local_world_size)
+          pid = offset_pos
+      output_splits = tl.load(output_split_ptr + offset_pos)
+      output_splits_cumsum = tl.cumsum(output_splits, axis=0)
+      bad = get_element_at(output_splits_cumsum, pid - 1)
+    }
+
+-- Rejection control 4 (#1095): rank-one int32 tensor check remains enforced after K11 barrier.
+/-- error: get_element_at requires a rank-one int32 tensor -/
+#guard_msgs in
+example (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat) :
+    Body :=
+  with_local_jit_helpers in with_triton_call VeriTile.Bench.MoeAllToAllSingle2D.copyIntraSignature
+    call_args [local_rank := local_rank, rank := rank] in triton {
+      pid = tl.program_id(0)
+      barrier_all_intra_node_atomic_cas_block(
+        local_rank, rank, local_world_size,
+        intra_node_sync_buf_ptr + pid * local_world_size)
+      n_row = tl.load(output_split_ptr + pid)
+      bad = get_element_at(n_row, pid - 1)
+    }
+
+-- Rejection control 5 (#1095): CTA memory load feeding the K11 barrier is still rejected by `forkBlock`.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (intra_node_sync_buf_ptr output_ptr recv_buf_ptr output_split_ptr : RegionName)
+    (local_rank rank local_world_size WORLD_SIZE MAX_M HIDDEN_DIM BLOCK_SIZE_M BLOCK_SIZE : Nat) :
+    Body :=
+  with_local_jit_helpers in with_triton_call VeriTile.Bench.MoeAllToAllSingle2D.copyIntraSignature
+    call_args [local_rank := local_rank, rank := rank] in triton {
+      pid = tl.program_id(0)
+      tmp = tl.load(output_split_ptr + pid)
+      barrier_all_intra_node_atomic_cas_block(
+        local_rank, rank, local_world_size,
+        intra_node_sync_buf_ptr + tmp)
+    }
+
+end K11BarrierScalarIndex
 
 end VeriTile.Tests.Dist.ElementHelper
