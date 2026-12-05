@@ -59,6 +59,7 @@ private def launch (repair : Bool) (w : CellWrites) : Launch VeriTile.Dist.Front
 
 /-- Operand evaluation for the address/count/value (CUDA) or address/value (SHMEM). -/
 private def argsCode (repair : Bool) : List Stmt := if repair then [
+  .assign .bool [] "tile_ready" (.constBool Bool.true),
   .assign .ptr [] "__triton_dist_site0_arg0" (.ptrAdd .nil (.ptrBase (d := .real) ⟨"ready"⟩) (.castIntToNat (.ref .int [] "source_pe"))),
   .assign .nat [] "__triton_dist_site0_arg1" (.constNat 1)] else [
   .assign .ptr [] "__triton_dist_site0_arg0" (.ptrAdd .nil (.ptrBase (d := .real) ⟨"ready"⟩) (.castIntToNat (.ref .int [] "rank_beg"))),
