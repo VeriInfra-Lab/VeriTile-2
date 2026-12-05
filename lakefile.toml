@@ -560,6 +560,7 @@ globs = [
   "tests.lean.dist.StateViews",
   "tests.lean.dist.SourceHelpers",
   "tests.lean.dist.WarpPrefixSource",
+  "tests.lean.dist.LaneSource",
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
