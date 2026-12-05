@@ -227,8 +227,10 @@ def firstSrc (dispatch : Bool) := addr 0 "src" (if dispatch then 2 else 8)
 def firstDst (dispatch : Bool) := addr 1 "dst" (if dispatch then 0 else 6)
 
 set_option maxHeartbeats 2000000 in
-private theorem deliverNext (d : Bool) (w : CellWrites) (s : DistState) :
+private theorem deliverNextRecorded (d : Bool) (w : CellWrites) (s : DistState) :
     ∃ f, step (launch d w) (returned d w s) (.delivery 5) f ∧
+      f.history = (returned d w s).history ++ [.delivered writer (dataPut d) 5] ∧
+      (∀ o ∈ f.pending, o.transfer = headerPut) ∧
       f.mem.cell (firstDst d) = s.cell (firstSrc d) := by
   let outstanding : Outstanding := ⟨writer,dataPut d,5,none⟩
   let pre : List Outstanding := if d then [⟨writer,headerPut,7,none⟩] else []
@@ -247,9 +249,18 @@ private theorem deliverNext (d : Bool) (w : CellWrites) (s : DistState) :
         intro k p m h
         cases d <;> simp [pre,outstanding,dataPut,Event.accesses,Bump.accesses] at *
         all_goals rcases h with h|h|h|h <;> (rcases h with ⟨rfl,rfl,rfl⟩; decide))
-  refine ⟨_,put,?_⟩
+  refine ⟨_,put,rfl,?_,?_⟩
+  · intro o ho
+    change o ∈ pre ++ [] at ho
+    cases d <;> simp_all [pre]
   cases d <;> simp [deliverMemory,outstanding,dataPut,bumpMem,returned,announced,fired,
     firstSrc,firstDst,addr,flag,launch,w.read_same,w.read_other]
+
+private theorem deliverNext (d : Bool) (w : CellWrites) (s : DistState) :
+    ∃ f, step (launch d w) (returned d w s) (.delivery 5) f ∧
+      f.mem.cell (firstDst d) = s.cell (firstSrc d) := by
+  obtain ⟨f,put,_,_,value⟩ := deliverNextRecorded d w s
+  exact ⟨f,put,value⟩
 
 set_option maxHeartbeats 2000000 in
 /-- The flag can reach two and the peer's EQ2 can fire with the data still
