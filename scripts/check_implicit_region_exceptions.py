@@ -15,7 +15,12 @@ NEGATIVES = "tests/lean/dist/TritonDistRegions.lean"
 EXPECTED = Counter({
     (MOE, "VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel"): 1,
     (PUBLISH, "VeriTile.Bench.MoeReduceRS.nonPersistentPublish"): 1,
-    # Terminal counter-publication excerpts ending inside `if thread_idx == 0:` with no closing `__syncthreads()` (verbatim D5 source IR, same pattern as D4).
+    # Source-correspondence-only D5 excerpts ending inside `if thread_idx == 0:`
+    # with no closing `__syncthreads()`: `nonPersistentPublish` (D5:395-401) ends
+    # its kernel, whereas `persistentPublish` (D5:476-482) closes the persistent
+    # loop body at D5:438 so only the excerpt is terminal (next iteration loads
+    # 443/446 and the C store 474 follow thread 0's branch with no `__syncthreads`).
+    # A proof over the persistent loop must not reuse this ordinary reading.
     (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.nonPersistentPublish"): 1,
     (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.persistentPublish"): 1,
     (NEGATIVES, "guarded rejection"): 2,

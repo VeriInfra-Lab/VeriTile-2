@@ -82,8 +82,10 @@ def producerPublishSig : CallSignature where
   pointers := [("counter_ptr", .i32), ("barrier_ptr", .i32)]
   scalars := [("group_id", .integer), ("num_block_m", .integer), ("tiles_n_this_group", .integer)]
 
--- This terminal counter publication has no closing barrier. Retain the
--- ordinary source IR used by the full D5 producer.
+-- Counter-publication excerpts with no closing `__syncthreads()`: `nonPersistentPublish`
+-- ends its kernel (`D5:395-401`), while `persistentPublish` (`D5:476-482`) closes the
+-- persistent loop body (`D5:438`) so only the excerpt is terminal. Keep the ordinary IR
+-- for source correspondence only; a proof over the persistent loop must not reuse it.
 set_option tritonDist.inferImplicitRegions false in
 def nonPersistentPublish (counter_ptr barrier_ptr : RegionName) : Body :=
   with_triton_signature producerPublishSig in triton {
