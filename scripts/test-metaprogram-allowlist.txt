@@ -48,7 +48,13 @@ tests/lean/dist/FetchAddObservation.lean	noTransfer	tactic macro: the shared sim
 tests/lean/dist/FetchAddObservation.lean	atStart	tactic macro: the shared simp set reading an agent's program counter
 tests/lean/dist/FetchAddObservation.lean	counterValue	tactic macro: the shared simp set reading the counter word
 tests/lean/dist/FetchAddObservation.lean	all_finished	tactic macro: proves Complete for both schedules
+tests/lean/dist/RosterPhaseLag.lean	count_simp	tactic macro: the shared simp set of the lag run's counter reads and thresholds
+tests/lean/dist/RosterPhaseLag.lean	good_simp	tactic macro: the shared simp set of the good launch's reachable fired-wait run
+tests/lean/dist/TritonDistFrontend.lean	k11_entry	tactic macro: the per-entry roster-discipline case split of a k11 lane script
+tests/lean/dist/TritonDistRegions.lean	k15_entry	tactic macro: the per-entry roster-discipline case split of a k15 lane script
 tests/lean/dist/Tutorial01.lean	advance	tactic macro: the per-event case split of the signal-value invariant
 tests/lean/dist/Tutorial01.lean	atPC	tactic macro: the shared simp set reading an agent's program counter
 tests/lean/dist/Tutorial01.lean	noTransfer	tactic macro: the shared simp set showing no transfer is in flight
 tests/lean/dist/Tutorial01.lean	spaces	tactic macro: the shared simp set of the event address spaces
+tests/lean/dist/Tutorial01.lean	entry_tac	tactic macro: the per-entry roster-discipline case split of the CTA scripts
+tests/lean/dist/Tutorial05Whole.lean	role_entry	tactic macro: the per-entry roster-discipline case split of a lane role script

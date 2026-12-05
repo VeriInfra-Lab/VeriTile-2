@@ -16,6 +16,13 @@ theorem launchSound (threshold : Nat) (w : CellWrites) : SoundLaunch (launch thr
     by_cases h : a = sender ∨ a = receiver
     · rcases h with rfl | rfl <;> cases cta <;> rfl
     · simp [launch, not_or.mp h |>.1, not_or.mp h |>.2] at started
+  · -- no write of a phase or rendezvous counter, and no rosters
+    refine Launch.BarrierFree.rosters fun x ⟨_, pc, _, _, _, _, e, hx⟩ => ?_
+    refine ⟨fun b hb => ?_, fun _ _ _ _ _ _ => rfl, fun t b ht _ => ?_⟩ <;>
+      cases pc <;> simp only [launch, next] at e <;> cases e <;>
+      simp only [List.mem_singleton] at hx <;> subst hx <;>
+      simp [put, take, ack, DeepEPChannel.publishTail, DeepEPChannel.waitRoom,
+        DeepEPChannel.loadTail, Event.bump?] at *
 
 /-- The third token reuses the first token's slot under the release protocol. -/
 theorem release_refines (w : CellWrites) (s : DistState)

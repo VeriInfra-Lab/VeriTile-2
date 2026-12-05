@@ -280,6 +280,105 @@ theorem reachableQuiet {s : DistState} {sched f} (run : Run (launch on n lanes r
     cases en
     exact script_noInit _ _ scriptA g hg e he t
 
+/-! ### #818 B: the roster discipline
+
+Each role's entries in the trace are a prefix of its groups' events. A lane's
+one arrival at its rank's phase precedes its wait for `lanes` arrivals. -/
+
+private theorem flatMap_single {α β : Type} (f : α → β) (l : List α) :
+    List.flatMap (fun a => [f a]) l = l.map f := by
+  induction l <;> simp_all
+
+theorem roster_nodup (r lanes : Nat) : (roster r lanes).Nodup := by
+  unfold roster
+  refine List.Nodup.map (fun x y h => by simpa [Stream.lane] using h) ?_
+  change (List.flatMap (fun a : Fin lanes => [(a : Nat)]) (List.finRange lanes)).Nodup
+  rw [flatMap_single (fun a : Fin lanes => (a : Nat)), List.map_coe_finRange_eq_range]
+  exact List.nodup_range
+
+theorem lane_mem (r : Nat) (t : Fin lanes) : Stream.lane r t ∈ roster r lanes := by
+  simp [roster]
+
+set_option hygiene false in
+local macro "role_entry" : tactic => `(tactic| (
+  refine ⟨fun b hb hc => ?_, fun cmp' k' m' ms hw hrost => ?_⟩
+  · first
+    | (cases hb; done)
+    | (subst hb; subst hc; simp [Counter.IsBarrier] at barrier; done)
+    | (subst hb; subst hc
+       refine ⟨roster r lanes, _, hr, roster_nodup r lanes, rfl, lane_mem r t, rfl, ?_⟩
+       left; simp [Trace.arrivals, Event.bump?]; done)
+  · first
+    | (cases hw; done)
+    | (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier] at barrier; done)
+    | (obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+       obtain rfl : roster r lanes = ms := Option.some.inj (hr.symm.trans hrost)
+       refine ⟨lane_mem r t, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?, roster])))
+
+theorem Role.rosterOK (on : Bool) (w : CellWrites) (role : Role n lanes rows cols) :
+    RosterDiscipline (launch on n lanes rows cols w) (lineEvents (role.groups on)) := by
+  cases role with
+  | copy r =>
+    refine RosterDiscipline.of_quiet fun x hx => ?_
+    simp only [lineEvents, Role.groups, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      List.map_cons, List.map_nil, List.mem_singleton] at hx
+    subst hx
+    refine ⟨fun b hb => ?_, fun _ _ _ _ hw => by simp [give] at hw⟩
+    simp only [give, Event.bump?, Option.some.injEq] at hb
+    subst hb
+    simp [Stream.streamCounter, Counter.IsBarrier]
+  | tile r bk =>
+    refine RosterDiscipline.of_quiet fun x hx => ?_
+    simp only [lineEvents, Role.groups, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      List.map_cons, List.map_nil, List.mem_singleton] at hx
+    subst hx
+    refine ⟨fun b hb => by simp [take, Event.bump?] at hb, fun c _ _ _ hw => ?_⟩
+    simp only [take, Event.wait.injEq] at hw
+    obtain ⟨rfl, -⟩ := hw
+    simp [Stream.streamCounter, Counter.IsBarrier]
+  | lane r t =>
+    have hr : (launch on n lanes rows cols w).roster (.phase ⟨r, [0]⟩ 0) = some (roster r lanes) := by
+      simp [launch, r.isLt]
+    refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+    cases on <;> by_cases active : t.val < n <;>
+      simp only [lineEvents, Role.groups, active, if_true, if_false, Bool.false_eq_true,
+        List.flatMap_cons, List.flatMap_append, List.flatMap_nil, List.cons_append, List.nil_append,
+        List.append_nil, List.singleton_append, List.map_cons, List.map_nil, List.length_cons,
+        List.length_nil] at hi ⊢ <;>
+      interval_cases i <;>
+      simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+        give, take, phase, Stream.streamCounter, w0, w1, s0, s1, Event.bump?, Option.some.injEq,
+        reduceCtorEq, Event.wait.injEq] <;>
+      role_entry
+
+theorem rosters (on n lanes rows cols w) : ∀ σ sched f,
+    Run (launch on n lanes rows cols w) ((launch on n lanes rows cols w).initial σ) sched f →
+      RosterDiscipline (launch on n lanes rows cols w) f.trace := by
+  intro σ sched f run
+  have shape := reachableShape run
+  have actors : ∀ a gs, script on n lanes rows cols a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2,
+      x.actor = a := by
+    intro a gs hs g hg x hx
+    obtain ⟨role, hd, rfl⟩ := Option.map_eq_some_iff.mp hs
+    exact (allowed hd hg hx).1
+  have progs : ∀ x ∈ f.history.map erase, ∃ a, x.program? = some a := by
+    intro x hx
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+    exact ⟨y.owner, by rw [erase_program]; exact shape.programs y hy⟩
+  have tr : (f.history.map erase).filterMap Occurrence.event? = f.trace := by
+    simp [Machine.trace, List.filterMap_map, Function.comp_def]
+  refine RosterDiscipline.of_actors fun a => ?_
+  have pre := log_trace_prefix actors progs shape.log a
+  rw [tr] at pre
+  cases hd : decode n lanes rows cols a with
+  | none =>
+    simp only [script, hd, Option.map_none, Option.getD_none, lineEvents, List.flatMap_nil,
+      List.map_nil, List.prefix_nil] at pre
+    rw [pre]; intro _ _ _ e; simp at e
+  | some role =>
+    simp only [script, hd, Option.map_some, Option.getD_some] at pre
+    exact (role.rosterOK on w).of_prefix pre
+
 theorem sound (on n lanes rows cols w) : SoundLaunch (launch on n lanes rows cols w) where
   localNext := by
     intro a pc s t equal
@@ -320,6 +419,7 @@ theorem sound (on n lanes rows cols w) : SoundLaunch (launch on n lanes rows col
     have H := reachableShape run
     rw [H.programs x hx] at px; rw [H.programs y hy] at py
     exact (Option.some.inj px).symm.trans (ox.trans (oy.symm.trans (Option.some.inj py)))
+  rosters := rosters on n lanes rows cols w
 
 /-- Independent zero-based interpretation of the relevant counter in an
 actual signed history. Ordinary segments never write these locations. -/

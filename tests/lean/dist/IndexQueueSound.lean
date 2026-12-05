@@ -70,7 +70,8 @@ private theorem step_local (singleton : OwnsGroups l) {s t : Config P} (progress
 theorem sound (singleton : OwnsGroups l)
     (localNext : ∀ a, (l.program a).NextLocal)
     (footprints : ∀ a pc, ((l.program a).segment pc).FootprintSound)
-    (pid : ∀ a c, (l.start a).isSome → a.cta? = some c → c.pid.length = l.gridRank c.rank) :
+    (pid : ∀ a c, (l.start a).isSome → a.cta? = some c → c.pid.length = l.gridRank c.rank)
+    (rosters : ∀ s sched f, Run l (l.initial s) sched f → RosterDiscipline l f.trace) :
     SoundLaunch l := by
   have owns : ∀ {s cs f}, Run l (l.initial s) cs f →
       LocalHistory f.toMachine := by
@@ -102,6 +103,7 @@ theorem sound (singleton : OwnsGroups l)
     exact Or.inl (own a)
   · intro _ _ _ run x hx y hy c g t tx ty a b px py
     exact (owns run x hx a px).symm.trans (tx.trans (ty.symm.trans (owns run y hy b py)))
+  · exact rosters
 
 end SingletonProgram
 
@@ -124,6 +126,13 @@ theorem launchSound (ack : Mode) (w : CellWrites) : SoundLaunch (launch ack w) :
     by_cases h : a = sender ∨ a = receiver
     · rcases h with rfl | rfl <;> cases cta <;> rfl
     · simp [launch, not_or.mp h |>.1, not_or.mp h |>.2] at started
+  · -- no write of a phase or rendezvous counter, and no rosters
+    refine Launch.BarrierFree.rosters fun x ⟨_, pc, _, _, _, _, e, hx⟩ => ?_
+    refine ⟨fun b hb => ?_, fun _ _ _ _ _ _ => rfl, fun t b ht _ => ?_⟩ <;>
+      cases pc <;> simp only [launch, nextOf] at e <;> cases e <;>
+      simp only [List.mem_singleton] at hx <;> subst hx <;>
+      simp [DeepEPChannel.writeSlot, DeepEPChannel.publishTail, DeepEPChannel.waitRoom,
+        DeepEPChannel.loadTail, DeepEPChannel.readSlot, storeHead, Event.bump?] at *
 
 #print axioms launchSound
 end Dispatch
