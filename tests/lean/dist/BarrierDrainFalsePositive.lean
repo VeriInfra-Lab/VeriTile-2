@@ -12,8 +12,12 @@ returns. The model's barrier does not wait for the put until M6, so the CTA can 
 with the NBI put pending, and `PendingFault` case 2 (dead source space) makes the launch
 not `Safe` (`documents/dist/DeliveryPremises.md`, "Liveness is not a premise").
 `lower_put` and `lower_barrier` show that the TritonDist lowering `Shmem.Call.lower`
-emits exactly the events of the launch. "This theorem" is `not_safe`; it comes from the
-third bv refutation, probe `BarrierDrain`. -/
+emits exactly the events of the launch. "This theorem" is `fault_after_return`: on the
+run `run` it reaches a `Fault` through `PendingFault` case 2, and `not_safe` follows from
+it. The launch carries the roster `[me, peer]` of the PE barrier on `.rendezvous 1`, and
+`trace_rosters` checks that the trace of `run` keeps `RosterDiscipline`, so the roster
+obligation does not reject the launch on that run. From the third bv refutation, probe
+`BarrierDrain`. -/
 
 namespace VeriTile.Tests.BarrierDrainFalsePositive
 open VeriTile.Dist
@@ -72,7 +76,7 @@ def launch : Launch Nat where
   reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
-  roster _ := none
+  roster c := if c = .rendezvous 1 then some [me, peer] else none
   cells := putCellWrites
 
 theorem evs_me : evs me = [.initiate putT, .bump ⟨.rendezvous 1, .add, 1, .shmem .release⟩,
@@ -85,6 +89,9 @@ def B : Bump := ⟨.rendezvous 1, .add, 1, .shmem .release⟩
 def R : Counter := .rendezvous 1
 def acq : Mode := .shmem .acquire
 
+/-- The events of the run below, in trace order. -/
+def T : Trace := [(me, .initiate putT), (me, .bump B), (peer, .bump B), (me, .wait R .ge 2 acq)]
+
 theorem me_ne_peer : me ≠ peer := by decide
 theorem peer_ne_me : peer ≠ me := by decide
 
@@ -94,7 +101,8 @@ and returns, while the put is still pending. -/
 theorem run (σ : DistState) : ∃ f, Run launch (launch.initial σ)
       [.agent me, .agent me, .agent me, .agent me, .agent peer, .agent peer,
        .agent me, .agent me, .agent me] f ∧
-      (∀ a, a ≠ peer → f.pc a = none) ∧ (⟨me, putT, 1, none⟩ : Outstanding) ∈ f.pending := by
+      (∀ a, a ≠ peer → f.pc a = none) ∧ (⟨me, putT, 1, none⟩ : Outstanding) ∈ f.pending ∧
+      f.trace = T := by
   refine ⟨_, .cons (.segment (a := me) (pc := 0) ?_ rfl rfl ?_ rfl)
     (.cons (.fire (a := me) (h := ⟨me, .initiate putT, .noValue⟩) (t := []) (k := fun _ => 0 + 1) ?_ ?_
       (.cons ?_ ?_ ?_ (.initiate me putT rfl) (.nil _)))
@@ -107,7 +115,7 @@ theorem run (σ : DistState) : ∃ f, Run launch (launch.initial σ)
     (.cons (.segment (a := me) (pc := 0 + 1 + 1) ?_ rfl rfl ?_ rfl)
     (.cons (.fire (a := me) (h := ⟨me, .wait R .ge 2 acq, .noValue⟩) (t := []) (k := fun _ => 0 + 1 + 1 + 1) ?_ ?_
       (.cons ?_ ?_ ?_ (.wait me R .ge 2 acq 2 ?_ ?_) (.nil _)))
-    (.cons (.segment (a := me) (pc := 0 + 1 + 1 + 1) ?_ rfl rfl ?_ rfl) (.nil _))))))))), ?_, ?_⟩
+    (.cons (.segment (a := me) (pc := 0 + 1 + 1 + 1) ?_ rfl rfl ?_ rfl) (.nil _))))))))), ?_, ?_, ?_⟩
   all_goals
     simp [Launch.initial, launch, evs_me, evs_peer, emptySegment, Next.cursor, Function.update,
       me_ne_peer, peer_ne_me, Machine.trace, InFlight, Transfer.pending, PendingFence, Machine.count?,
@@ -123,7 +131,7 @@ source in CTA `c0`'s shared memory, which is not live since no agent of `c0` run
 theorem fault_after_return (σ : DistState) : ∃ f, Run launch (launch.initial σ)
       [.agent me, .agent me, .agent me, .agent me, .agent peer, .agent peer,
        .agent me, .agent me, .agent me] f ∧ Fault launch f := by
-  obtain ⟨f, r, idle, pend⟩ := run σ
+  obtain ⟨f, r, idle, pend, -⟩ := run σ
   refine ⟨f, r, .inr ⟨_, pend, .inr (.inl ⟨.load, buf, .plain, by simp [Event.accesses, putT], ?_⟩)⟩⟩
   simp only [buf, Space.live]
   rintro ⟨t, a, g, ha, w⟩
@@ -139,8 +147,28 @@ theorem not_safe (σ : DistState) : ¬ Safe launch σ ∧ ∀ spec, ¬ Implement
     exact ok _ _ r bad
   exact ⟨h, fun _ i => h i.1⟩
 
+/-- Control: the trace of `run` keeps the roster discipline of the PE barrier, so the
+launch is not rejected through `SoundLaunch.rosters` on that run. -/
+theorem trace_rosters : RosterDiscipline launch T := by
+  intro pre x post h c _
+  rcases pre with _ | ⟨p1, _ | ⟨p2, _ | ⟨p3, _ | ⟨p4, pre⟩⟩⟩⟩ <;> simp [T] at h
+  all_goals
+    casesm* _ ∧ _
+    subst_vars
+    refine ⟨fun b hb hc => ?_, fun cmp n m members hw hr => ?_⟩
+  all_goals simp [Event.bump?, B, R, acq] at *
+  all_goals (try subst hb; try subst hc)
+  all_goals (try obtain ⟨rfl, rfl, rfl, rfl⟩ := hw)
+  all_goals first
+    | exact ⟨[me, peer], by
+        simp [launch, Launch.initialCount, Trace.arrivals, Event.bump?, me_ne_peer, peer_ne_me]⟩
+    | (simp [launch] at hr; subst hr
+       simp [Trace.arrivals, Event.bump?, me_ne_peer, peer_ne_me])
+
 #axiomsClean lower_put
 #axiomsClean lower_barrier
+#axiomsClean fault_after_return
 #axiomsClean not_safe
+#axiomsClean trace_rosters
 
 end VeriTile.Tests.BarrierDrainFalsePositive

@@ -247,7 +247,8 @@ def Launch.TransfersAccessible (l : Launch P) : Prop :=
 
 /-- Under `TransfersAccessible`, no reachable configuration has a pending transfer of
 `PendingFault` case 1 (an inaccessible completion). Cases 2–4 of the pending-transfer case
-of `Fault` can still be reached (`FaultPendingLifetime.lean`, `deadShared`). -/
+of `Fault` can still be reached (`FaultPendingLifetime.lean`: `deadShared` for case 2,
+`signalAdd` for case 3, `signalInDst` for case 4). -/
 theorem Run.no_inaccessible_pending {l : Launch P} (ok : l.TransfersAccessible) {σ sched f}
     (run : Run l (l.initial σ) sched f) :
     ¬ ∃ o ∈ f.pending, ¬ (Event.complete o.transfer).AccessibleBy l.symm o.owner := by

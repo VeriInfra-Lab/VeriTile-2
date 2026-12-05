@@ -64,10 +64,10 @@ space, not only shared memory. These are the spaces of the caller's CTA (`.share
 local memory `.local c t` of one of its threads, dead once that thread no longer runs.
 The report is a false positive only when the same agent issues the transfer and calls the
 barrier: M6 completes only the transfers issued by the agent that calls the barrier (D7),
-so a transfer issued by another block or warp is not completed on hardware either, and
-its `Fault` stands. The judgment is conservative here: it rejects a correct program, and
-the rejection goes away with M6. `BarrierDrainFalsePositive.lean` proves the current
-rejection and must fail once M6 lands.
+so a transfer issued by another block or warp has no documented completion guarantee
+(D7), and its `Fault` stands. The judgment is conservative here: it rejects a correct
+program, and the rejection goes away with M6. `BarrierDrainFalsePositive.lean` proves the
+current rejection and must fail once M6 lands.
 
 An agent with a cursor reaches only live spaces (`Config.live_of_accessible`): whatever
 an actor inside it may access is live, so the accesses that `step.segment` and
