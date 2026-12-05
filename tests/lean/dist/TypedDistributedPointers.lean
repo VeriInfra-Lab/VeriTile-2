@@ -118,6 +118,67 @@ theorem peerOffsetReadback :
     (((stepTwice "src").start.prepare config distinctCells).bind fun cut =>
       (cut.evaluated.state.regs .nat [] "result").map (·.data PUnit.unit)) = some 102 := by rfl'
 
+-- D2's input/output split aliases are pointer values, not natural scalars.
+private def bareAliasRead (src : RegionName) : Body :=
+    with_triton_signature ({pointers := [("src", .u64)]} : CallSignature) in triton {
+  in_splits = src
+  in_offset = src + 2
+  remote_splits = dl.symm_at(in_splits, 1)
+  remote_offset = dl.symm_at(in_offset, 1)
+  split = tl.load(remote_splits + 1)
+  offset = tl.load(remote_offset + 1)
+}
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 6000000 in
+theorem aliasReadback :
+    ((bareAliasRead "src").start.prepare config distinctCells).bind (fun cut => do
+      let split ← cut.evaluated.state.regs .nat [] "split"
+      let offset ← cut.evaluated.state.regs .nat [] "offset"
+      return (split.data PUnit.unit, offset.data PUnit.unit)) = some (101, 103) := by rfl'
+
+/-- error: distributed pointer alias changes its storage dtype -/
+#guard_msgs in
+example (src : RegionName) : Body :=
+    with_triton_signature ({pointers := [("src", .u64)]} : CallSignature) in triton {
+  in_splits = src
+  in_splits = 3
+  remote_splits = dl.symm_at(in_splits, 1)
+}
+
+/-- error: dl.symm_at: expected a pointer of known storage dtype -/
+#guard_msgs in
+example (src : RegionName) : Body :=
+    with_triton_signature ({pointers := [("src", .u64)]} : CallSignature) in triton {
+  in_splits = 3
+  remote_splits = dl.symm_at(in_splits, 1)
+}
+
+/-! #1097 form 3b: validate a parsed named argument as a call binding, not
+as a caller write. The actual argument and the keyword are retained exactly. -/
+open Lean Elab Command VeriTile.Triton.DSL in
+run_cmd do
+  let body ← `(tritonStmt| single_block_prefix_sum_kernel_scan_scan(p, q, r, M, N, num_warps=num_warps))
+  let (bindings, prepared) ← liftMacroM <| RawPython.prepareConstants [`num_warps] [body]
+  unless bindings.isEmpty && prepared.map (·.raw) == [body.raw] do
+    throwError "named helper binding changed during constexpr validation"
+
+/-- error: runtime assignment shadows an integer constexpr -/
+#guard_msgs in
+open Lean Elab Command VeriTile.Triton.DSL in
+run_cmd do
+  let body ← `(tritonStmt| num_warps = 3)
+  let _ ← liftMacroM <| RawPython.prepareConstants [`num_warps] [body]
+
+/-- error: integer constexpr alias used before its binding -/
+#guard_msgs in
+open Lean Elab Command VeriTile.Triton.DSL in
+run_cmd do
+  let call ← `(tritonStmt| single_block_prefix_sum_kernel_scan_scan(p, q, r, M, N, num_warps=later))
+  let binding ← `(tritonStmt| later : tl.constexpr = 4)
+  let _ ← liftMacroM <| RawPython.prepareConstants [] [call, binding]
+
+#axiomsClean aliasReadback
 #axiomsClean peerOffsetReadback
 #axiomsClean tokenAndPeer
 #axiomsClean peerStoreDType

@@ -796,6 +796,51 @@ example (p : RegionName) : Body := triton {
   with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
 }
 
+/-! #1097 form 3a: the pasted Python suite has exactly the brace semantics. -/
+private def nestedBrace (p : RegionName) : Body := with_triton_signature launchQuerySignature in triton {
+  rank = dl.rank()
+  if rank < 2 {
+    with dl.simt_exec_region() as (lane, size) {
+      for idx in range(lane, 4, size) {
+        if idx < 3 {
+          st(p + idx, rank)
+        }
+      }
+    }
+  }
+}
+
+private def nestedColon (p : RegionName) : Body := with_triton_signature launchQuerySignature in triton {
+  rank = dl.rank()
+  if rank < 2:
+    # The pinned exchange has a nested runtime range and condition.
+    with dl.simt_exec_region() as (lane, size):
+      for idx in range(lane, 4, size):
+        if idx < 3:
+          st(p + idx, rank)
+}
+
+theorem colonRegionMatchesBrace (p : RegionName) : nestedColon p = nestedBrace p := rfl
+#axiomsClean colonRegionMatchesBrace
+
+/-- error: expected an indented Triton suite -/
+#guard_msgs in
+example (p : RegionName) : Body := with_triton_signature launchQuerySignature in triton {
+  with dl.simt_exec_region() as (lane, size):
+  st(p + lane, 1)
+}
+
+private def regionConstSig : CallSignature :=
+  {launchQuerySignature with constexpr := ["N"]}
+
+/-- error: runtime assignment shadows an integer constexpr -/
+#guard_msgs in
+example (p : RegionName) (N : Nat) : Body := with_triton_signature regionConstSig in triton {
+  with dl.simt_exec_region() as (lane, size):
+    N = 2
+    st(p + lane, N)
+}
+
 -- The exact dl.* branch of scalarExpr must reject an event result.
 /-- error: TritonDist: region input depends on CTA memory or an event -/
 #guard_msgs in
