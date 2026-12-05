@@ -14,7 +14,7 @@ private def calleeSig : CallSignature where
 
 private def fillSource : SourceProcedure := with_dist_source in
   with_triton_params (out,n,offset,enabled) constexpr_args [offset,enabled] in triton {
-    UNIT: tl.constexpr = 1
+    UNIT: tl.constexpr = 2
     with dl.simt_exec_region() as (lane, width):
       t = tid(0)
       value = tl.cast(n, tl.int32)
@@ -82,19 +82,54 @@ private noncomputable def stores (a : LaunchArgs) : Nat → Cursor → BlockStat
     | _ => return tail
 
 /- Both lexical calls retain independent runtime/keyword arguments. The
-first uses the source default 3, the second explicit 7; both use the
-callee's original leading constexpr. The distinct values come from the
+first uses the source default 3, the second explicit 7; both are
+multiplied by the callee's non-identity leading constexpr 2. The distinct values come from the
 actual program's two stores, not a reimplemented reference formula. -/
 set_option maxRecDepth 20000 in
 set_option maxHeartbeats 6000000 in
 theorem actualDefaultsAndLane (enabled : Bool) (lane : Fin 3) :
     stores (args lane) 10 (twoCalls "p" enabled).start default =
       some [(.access .store ⟨.global 0, "p", lane⟩ (.atomic .gpu .relaxed),
-        some ⟨.int, if enabled then 5 else 2⟩),
+        some ⟨.int, if enabled then 8 else 2⟩),
         (.access .store ⟨.global 0, "p", lane⟩ (.atomic .gpu .relaxed),
-        some ⟨.int, if enabled then 7 else 0⟩)] := by
+        some ⟨.int, if enabled then 14 else 0⟩)] := by
   cases enabled <;> fin_cases lane <;> rfl'
 #axiomsClean actualDefaultsAndLane
+
+-- The caller's live t is also a callee local. The actual parameter values
+-- must remain the caller's values, not the overwritten per-lane register.
+private def shadowedLocal (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature sig in triton {
+    t = dl.num_ranks()
+    fill_lanes(p, t, enabled=False)
+    t = t + 5
+    fill_lanes(p, t, enabled=False)
+  }
+
+set_option maxRecDepth 20000 in
+set_option maxHeartbeats 6000000 in
+theorem calleeLocalsDoNotCapture (lane : Fin 3) :
+    stores (args lane) 10 (shadowedLocal "p").start default =
+      some [(.access .store ⟨.global 0, "p", lane⟩ (.atomic .gpu .relaxed),
+        some ⟨.int, 2⟩),
+        (.access .store ⟨.global 0, "p", lane⟩ (.atomic .gpu .relaxed),
+        some ⟨.int, 7⟩)] := by
+  fin_cases lane <;> rfl'
+#axiomsClean calleeLocalsDoNotCapture
+
+-- A swap cannot be lowered to sequential assignments: the second actual
+-- would read the new first destination rather than its original value.
+/-- error: distributed scalar actual n (c) must have known integer provenance -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature sig in triton {
+    a = dl.rank()
+    c = dl.num_ranks()
+    a, c = c, a
+    fill_lanes(p, c)
+  }
 
 private def offsetActual (p : RegionName) : Body :=
   with_dist_procedures [fill_lanes := fillBinding] in
@@ -108,7 +143,7 @@ set_option maxHeartbeats 6000000 in
 theorem pointerOffsetPreserved (lane : Fin 3) :
     stores (args lane) 8 (offsetActual "p").start default =
       some [(.access .store ⟨.global 0, "p", 2 + lane⟩ (.atomic .gpu .relaxed),
-        some ⟨.int, 7⟩)] := by
+        some ⟨.int, 10⟩)] := by
   fin_cases lane <;> rfl'
 #axiomsClean pointerOffsetPreserved
 
@@ -170,6 +205,44 @@ example (p : RegionName) : Body :=
   with_triton_signature sig in triton {
     if tl.program_id(0) == 0:
       fill_lanes(p, 2)
+  }
+
+-- Even a complete root invocation of a non-lane procedure cannot pass its
+-- root privilege down to a synthetic lane call, with or without CTA work.
+private def delegatedSource : SourceProcedure := with_dist_source in
+  with_triton_params (out) constexpr_args [] in triton {
+    fill_lanes(out, 2)
+  }
+
+private def delegatedBinding : Binding where
+  source := delegatedSource
+  signature := {pointers := [("out", .i32)]}
+
+private def delegatedThenCTASource : SourceProcedure := with_dist_source in
+  with_triton_params (out) constexpr_args [] in triton {
+    fill_lanes(out, 2)
+    value = tl.load(out)
+    tl.store(out + 1, value)
+  }
+
+private def delegatedThenCTABinding : Binding where
+  source := delegatedThenCTASource
+  signature := {pointers := [("out", .i32)]}
+
+/-- error: synthetic lane source fragment requires A14 call-site evidence -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := wholeLaneBinding, delegated_fn := delegatedBinding] in
+  with_triton_signature sig in triton {
+    delegated_fn(p)
+  }
+
+/-- error: synthetic lane source fragment requires A14 call-site evidence -/
+#guard_msgs in
+example (p : RegionName) : Body :=
+  with_dist_procedures [fill_lanes := wholeLaneBinding, delegated_fn := delegatedThenCTABinding] in
+  with_triton_signature sig in triton {
+    delegated_fn(p)
   }
 
 /-- error: distributed pointer argument out has wrong or unknown storage dtype -/
