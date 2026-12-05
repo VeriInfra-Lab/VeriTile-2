@@ -1,5 +1,7 @@
-/- #818 regression: `step` and `SoundLaunch` check neither the roster nor the
-phase of a barrier counter, although M2 says the scheduler checks both.
+/- #818 regression: `step` checks neither the roster nor the phase of a barrier
+counter, although M2 says the scheduler checks both, and #1044 does not change
+`step`. The roster and phase checks exist only as the `SoundLaunch.rosters`
+obligation (`RosterDiscipline`) and the already-signed `RoundEdge`.
 
 The launch has the two-member roster `[a, b]` on the NVSHMEM barrier counter
 `.rendezvous 1`, with the events of `Shmem.Barrier.events`: an arrival is a

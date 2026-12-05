@@ -128,7 +128,10 @@ with initial count 0. R-a: the write is an `add 1` by a member, and a wait on a
 rostered `c` is by a member. R-b: a member makes its arrival `k + 1` only after
 it has passed its round-`k` wait. R-c: the wait after a member's `k`-th arrival
 is `ge (k * members.length)`, with `k ≥ 1`. A wait on a counter without a roster
-is unconstrained, so it can still deadlock. -/
+is unconstrained. Rostered waits can still deadlock as well: a barrier member that
+returns before it arrives leaves the other members blocked at their wait. That is the
+documented deadlock limitation (`Completes` does not exclude deadlock on other
+schedules), not a `Fault`. -/
 def RosterDiscipline (l : Launch P) (tr : Trace) : Prop :=
   ∀ pre x post, tr = pre ++ x :: post → ∀ c, c.IsBarrier →
     (∀ b, x.2.bump? = some b → b.counter = c →
@@ -235,13 +238,16 @@ theorem Run.pending_within {l : Launch P} {σ : DistState} {sched : Schedule} {f
   exact (go run ⟨by simp [Launch.initial], fun a h t k hp => by
     cases e : l.start a <;> simp [Launch.initial, e] at hp⟩).1
 
-/-- A static obligation that rules out the pending-transfer case of `Fault`: the
+/-- A static obligation that rules out the first sub-case of the pending-transfer case
+of `Fault` (`PendingFault` case 1, an inaccessible completion), not the whole case: the
 initiator of every emitted transfer may make every access of its completion. -/
 def Launch.TransfersAccessible (l : Launch P) : Prop :=
   ∀ a pc σ h t k, (l.program a).next pc σ = .emitGroup h t k →
     ∀ x ∈ h :: t, ∀ tr, x.event = .initiate tr → (Event.complete tr).AccessibleBy l.symm x.actor
 
-/-- Under `TransfersAccessible`, no reachable configuration has the pending-transfer case of `Fault`. -/
+/-- Under `TransfersAccessible`, no reachable configuration has a pending transfer of
+`PendingFault` case 1 (an inaccessible completion). Cases 2–4 of the pending-transfer case
+of `Fault` can still be reached (`FaultPendingLifetime.lean`, `deadShared`). -/
 theorem Run.no_inaccessible_pending {l : Launch P} (ok : l.TransfersAccessible) {σ sched f}
     (run : Run l (l.initial σ) sched f) :
     ¬ ∃ o ∈ f.pending, ¬ (Event.complete o.transfer).AccessibleBy l.symm o.owner := by
