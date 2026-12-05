@@ -13,6 +13,10 @@ Let `r` be the global rank running the host call and its producer, `L` the node 
 
 Both host waits reach `cuStreamWaitValue64` for this signal dtype. W1/E-TD17 gives the host poll no acquire guarantee here. Device membership alone also does not order the other CTAs' payload stores before the last CTA publishes. This leaves the existing K19 unordered-update finding and the future proof of safe handoff open. [Driver wrapper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L364-L388) · [Signed primitive sources and W1](../../../../documents/dist/PrimitiveSources.md) · [LIT-a05](../../../../documents/dist/LitmusTable.md) · [K19 ledger](../../../../documents/TargetLedger.md)
 
+## Original ring handoff to K21
+
+At every non-final stage, the sender copies its segment into the predecessor's symmetric reduction buffer, then uses a CUDA stream write to set the predecessor's `symm_reduce_flags` slot to 1 (RS:276–280). At the next stage the receiver's driver wait for that slot precedes the K21 read of its buffer (RS:270–273). Under the signed host-wait rule the wait supplies no device acquire edge for that payload. The ring therefore has a separate publication finding even when the producer's local K19 ready word is correctly acquired. The approved part 4 repair pairs a signal-carrying block put with a device wait; it is deferred until the part 3 hand-back. [Pinned ring](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L261-L280)
+
 ## Stream waits and barriers at the pin
 
 | Site | Work ordered by the call |
