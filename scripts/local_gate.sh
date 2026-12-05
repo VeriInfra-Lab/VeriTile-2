@@ -78,6 +78,10 @@ else
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/check_fork_target.py VeriTileDist --replay"
              "bash tests/interp/run_regression.sh"
+             # Dispatch all categories in the first wave, before long replays
+             # can occupy the budget and serialize the Python work by accident.
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
+             "${python_suites[@]}"
              "python3 scripts/check_fork_target.py VeriTileTileLang --replay"
              "bash tests/interp/run_family_a1.sh"
              "python3 scripts/check_fork_target.py VeriTileInterp --replay"
@@ -88,8 +92,6 @@ else
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
              "python3 tests/interp/fixtures/tensor_examples.py --check"
-             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
-             "${python_suites[@]}"
              # The source-writing gate probes run only after the whole group.
              "python3 scripts/check_fork_target.py VeriTileStaging"
              "python3 scripts/check_frozen_witnesses.py"
@@ -379,8 +381,10 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
-# Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
-jobs=${VERITILE_GATE_JOBS:-3}
+# Up to this many commands run at once (#742, #969); default dispatches
+# fingerprint, replay, interpreter, FP and plain Python work in the first wave.
+# 1 runs every command in order.
+jobs=${VERITILE_GATE_JOBS:-5}
 [[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.

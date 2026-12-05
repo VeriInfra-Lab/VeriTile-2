@@ -365,7 +365,7 @@ class ForkTargetGates(unittest.TestCase):
         self.assertEqual([module for module in direct if module not in audited], [])
 
     def stubs(self, kill=None, jobs='8', replay='0.3', edit=None, overlap=False,
-              impact=None, fail=None):
+              impact=None, fail=None, interp_delay='0'):
         """Return the environment, the trace file and the script of a gate whose every command is a stub that traces it.
         `edit`, a pair of strings, makes the script a copy of the gate with the first replaced by the second.
         A --replay stub traces its PID as `replay PID` and sleeps for `replay` seconds.
@@ -402,9 +402,14 @@ done
                                       + impact_control + sync
                                       + 'case "$*" in *registered_lean_modules.py*) echo tests.lean.StubProbe ;; esac\n'
                                       + f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
+                                      + f'case "$*" in tests/interp/run_regression.sh) sleep {interp_delay} ;; esac\n'
                                       + f'echo "end {name} $*" >>"{trace}"\n' + failure)
             (stubs / name).chmod(0o755)
-        env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp, VERITILE_GATE_JOBS=jobs)
+        env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp)
+        if jobs is None:
+            env.pop('VERITILE_GATE_JOBS', None)
+        else:
+            env['VERITILE_GATE_JOBS'] = jobs
         gate = ROOT / 'scripts/local_gate.sh'
         if edit:
             text = gate.read_text()
@@ -507,7 +512,9 @@ done
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
 
     def test_fingerprints_overlap_replay_interp_and_python(self):
-        gate, events = self.stub_gate(jobs='3', overlap=True)
+        # Exercise the real default, not an artificially large explicit budget.
+        # Slow first replay/interpreter jobs must not delay either Python suite.
+        gate, events = self.stub_gate(jobs=None, overlap=True, replay='3', interp_delay='3')
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
         ready = events.index('end python3 scripts/prepare_parallel_gate.py')
         fingerprint = events.index('start python3 scripts/check_frozen_statements.py')
@@ -519,6 +526,10 @@ done
                        'start python3 -B -m unittest discover -s scripts/interp -p test_*.py'):
             self.assertLess(events.index(prefix), finished)
             self.assertGreater(events.index(prefix), ready)
+        for prefix in ('start uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py',
+                       'start python3 -B -m unittest discover -s scripts/interp -p test_*.py'):
+            self.assertLess(events.index(prefix), events.index('end python3 scripts/check_fork_target.py VeriTileDist --replay'))
+            self.assertLess(events.index(prefix), events.index('end bash tests/interp/run_regression.sh'))
         self.assertGreater(events.index('start python3 scripts/test_fork_targets.py'), finished)
 
     def test_parallel_and_serial_gate_report_identical_verdicts(self):

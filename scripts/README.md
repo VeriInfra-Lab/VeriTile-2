@@ -316,7 +316,9 @@ The default full gate still runs the complete signed fingerprint and witness
 checks, including on main. The parallel section first builds all signed root
 modules and interpreter executables and creates a separate comparator snapshot;
 the fingerprint check, replays, interpreter regressions, and read-only Python/FP
-suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). Commands
+suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). The
+default five slots dispatch one job from each category in the first wave, so
+long replays cannot delay the start of the Python and FP suites. Commands
 are reported in the same order in both modes. The source-mutating negative
 fork-target probes run exclusively after that section.
 
