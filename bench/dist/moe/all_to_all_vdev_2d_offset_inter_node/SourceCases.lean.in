@@ -8,6 +8,9 @@ import VeriTile.Dist.Frontend.TritonExt.Constexpr
 namespace VeriTile.Bench.MoeAllToAllInterNode
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
+-- The SIMT colon suite now normalizes; activate the already imported
+-- constexpr grammar so the full probe reaches the remaining frontend gap.
+open VeriTile.Dist.Frontend.TritonExt.Constexpr
 
 def all_to_all_v_2d_inter_node_kernel
     (payloadType : SourceDType)

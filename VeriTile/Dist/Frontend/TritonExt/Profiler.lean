@@ -1,4 +1,5 @@
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
+import VeriTile.Dist.Frontend.TritonDist.Syntax
 
 /-!
 Disabled profiler records for the retained Triton-distributed all-to-all
@@ -60,10 +61,20 @@ private def createArgs (args : Array (TSyntax `tritonKwarg)) :
       | throwErrorAt arg "expected a named profiler constructor argument"
     return ((sourceName key.raw).toString, value)
 
+-- The same pinned `tid(0)` can have the ordinary identifier-call parse or,
+-- with the distributed scope open, the signed CUDA-extra call syntax.
+open VeriTile.Dist.Frontend.TritonDist in
+open scoped VeriTile.Dist.Frontend.TritonDist in
 private def isLeaderArg (expression : SourceExpr) : Bool :=
   match expression with
   | `(tritonExpr| true) | `(tritonExpr| false) => Bool.true
   | `(tritonExpr| ($function:ident(0) == 0)) => sourceName function.raw == `tid
+  | `(tritonExpr| ($leader:tritonExpr == 0)) =>
+    if leader.raw.isOfKind ``pendingExtraExpr then
+      match (⟨leader.raw[0]⟩ : TSyntax `extraCallExpr) with
+      | `(extraCallExpr| tid(0)) => Bool.true
+      | _ => Bool.false
+    else Bool.false
   | _ => Bool.false
 
 private def checkConstructor (profile : Option Syntax) (body : Array SourceStmt)

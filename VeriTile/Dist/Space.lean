@@ -72,8 +72,12 @@ def Space.cta? : Space → Option Cta
 /-- The space exists. `running c t` says that thread `t` of CTA `c`
 has started and has not returned. Device memory always exists; the memory of a
 CTA exists while one of its threads runs; the memory of a thread exists while
-that thread runs. The execution semantics rejects an access to a space that is
-not live. -/
+that thread runs. The distributed step relation has no liveness premise (#799):
+it reads `running` off the cursors (`Config.Running` in `VeriTile/Dist/Judgment.lean`),
+an agent with a cursor can only reach live spaces (`Config.live_of_accessible`), and
+a pending transfer whose completion touches a space that is not live is a `Fault`
+(`PendingFault`), so `Safe` excludes it. TileLang's checked `Allocation.read`
+rejects a read of a space that is not live. -/
 def Space.live (running : Cta → Nat → Prop) : Space → Prop
   | .global _ => True
   | .shared c | .fragment c | .barrier c | .tmem c => ∃ t, running c t
@@ -97,7 +101,8 @@ theorem Space.not_live_local_of_thread_ended {running : Cta → Nat → Prop} {c
   simpa [Space.live] using hend
 
 /-- Negative example of S1.2: the shared memory of a CTA that has ended is not
-live while another CTA still runs, so a read of it is rejected. -/
+live while another CTA still runs. A pending transfer into it is a `Fault` and a
+checked `Allocation.read` of it fails with `notLive`. -/
 example : ¬ (Space.shared ⟨0, [0]⟩).live (fun c _ => c = ⟨0, [1]⟩) :=
   Space.not_live_of_cta_ended rfl (fun _ => by decide)
 

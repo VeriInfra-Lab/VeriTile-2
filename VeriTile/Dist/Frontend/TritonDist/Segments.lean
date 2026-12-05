@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
+import VeriTile.Dist.Frontend.TritonDist.RawPython
 import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
@@ -939,12 +940,17 @@ private partial def splitControl (nameRoot : String) (cuts : Std.HashMap RegName
 
 end
 
-private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM TritonStmt := do
+private def inlineCasHelper (root : String) (stmt : TritonStmt) : StateT Nat TermElabM TritonStmt := do
   unless stmt.raw.isOfKind ``commonStmt do return stmt
   let `(commonCallStmt| barrier_all_intra_node_atomic_cas_block(
       $localRank:tritonExpr, $rank:tritonExpr, $localSize:tritonExpr, $flags:tritonExpr)) :=
     (⟨stmt.raw[0]⟩ : TSyntax `commonCallStmt) | return stmt
-  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (root ++ "k11_" ++ suffix))
+  -- Only a matched K11 invocation advances its lexical index. Other
+  -- common helper statements must not consume the first-call namespace.
+  let index ← get
+  set (index + 1)
+  let callRoot := if index = 0 then root else root ++ "call_" ++ toString index ++ "_"
+  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (callRoot ++ "k11_" ++ suffix))
   let lr := ident "local_rank"
   let r := ident "rank"
   let n := ident "size"
@@ -1043,7 +1049,14 @@ private def isThreadWait (raw : Syntax) : Bool :=
 /-- A scalar expression admitted between a CTA barrier and an elected release.
 Calls with pointer effects and unknown calls cannot discharge the requirement. -/
 private partial def scalarExpr (expr : TritonExpr) : Bool :=
-  match unparen expr with
+  let expr := unparen expr
+  -- Rank and world size are launch queries (E-TD6), not memory/event results.
+  -- The CTA and every lane of that CTA replay the same two values.
+  if expr.raw.isOfKind ``dlExpr then
+    match (⟨expr.raw[0]⟩ : TSyntax `distributedCallExpr) with
+    | `(distributedCallExpr| dl.rank()) | `(distributedCallExpr| dl.num_ranks()) => Bool.true
+    | _ => Bool.false
+  else match expr with
   | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term))
   | `(tritonExpr| tl.program_id($_:num)) | `(tritonExpr| tl.program_id(axis=$_:num))
   | `(tritonExpr| tl.num_programs($_:num)) | `(tritonExpr| tl.num_programs(axis=$_:num)) => Bool.true
@@ -1057,8 +1070,18 @@ private partial def scalarExpr (expr : TritonExpr) : Bool :=
     => scalarExpr a && scalarExpr b
   | _ => Bool.false
 
+/-- These describe the common call interface of both agents and perform no CTA work. -/
+private def interfaceDeclaration (st : TritonStmt) : Bool :=
+  match st with
+  | `(tritonStmt| tl.call_signature)
+  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
+  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
+  | _ => Bool.false
+
 private def ctaWork (raw : Syntax) : Bool :=
-  if (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
+  if interfaceDeclaration ⟨raw⟩ || (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
   if let some cond := branchCondition? raw then !scalarExpr cond else
   match (⟨raw⟩ : TritonStmt) with
   | `(tritonStmt| $_:ident = $rhs:tritonExpr) => !scalarExpr rhs
@@ -1119,6 +1142,7 @@ private partial def checkLaunchControl (index : Name) (stmts : Array Syntax)
     (inherited : List Name := []) (underData := Bool.false) : Except String (List Name) := do
   let mut tainted := inherited
   for raw in stmts do
+    if interfaceDeclaration ⟨raw⟩ then continue
     if (signalBody? index raw).isSome then
       if underData then
         throw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
@@ -1214,16 +1238,6 @@ private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
         let region ← elabTermEnsuringType name (mkConst ``RegionName)
         pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
   mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
-
-/-- These describe the common call interface of both agents and perform no CTA work. -/
-private def interfaceDeclaration (st : TritonStmt) : Bool :=
-  match st with
-  | `(tritonStmt| tl.call_signature)
-  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
-  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
-  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
-  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
-  | _ => Bool.false
 
 /-- Carry the source cast to the SHMEM byte-range resolver, preserving the
 separate byte offset even for a client that distinguishes byte and cell offsets. -/
@@ -1356,8 +1370,9 @@ private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List N
     | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
   return free.eraseDups
 
-private partial def expandCas (root : String) (raw : Syntax) : TermElabM Syntax := do
-  if raw.isOfKind ``commonStmt then return (← inlineCasHelper root ⟨raw⟩).raw
+private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermElabM Syntax := do
+  if raw.isOfKind ``commonStmt then
+    return (← inlineCasHelper root ⟨raw⟩).raw
   return raw.setArgs (← raw.getArgs.mapM (expandCas root))
 
 private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
@@ -1526,7 +1541,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   let nameRoot := freshPrefix stx
-  let stmts ← stmts.mapM fun stmt => do return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)
+  let (stmts, _) ← (stmts.mapM (m := StateT Nat TermElabM) fun (stmt : TritonStmt) => do
+    return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)).run 0
   let storage ← sourceStorage stmts
   let regions := stmts.filterMap (regionSyntax? ·.raw)
   if regions.size != stmts.size then
