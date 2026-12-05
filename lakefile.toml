@@ -662,6 +662,7 @@ globs = [
   "tests.lean.dist.Tutorial01AppendixRounds",
   "tests.lean.dist.T01WordProjection",
   "tests.lean.dist.Tutorial01SourceProgress",
+  "tests.lean.dist.T01FirstWaitRun",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
