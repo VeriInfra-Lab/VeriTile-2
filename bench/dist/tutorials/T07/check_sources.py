@@ -7,6 +7,8 @@ import subprocess
 import sys
 import textwrap
 
+from check_host_domain import check_host_domain
+
 HERE = Path(__file__).resolve().parent
 ORIGINAL = HERE / "07-overlapping-allgather-gemm.py"
 FIXED = HERE / "07-overlapping-allgather-gemm-fixed.py"
@@ -40,6 +42,7 @@ def check():
     assert hashlib.sha256(ORIGINAL.read_bytes().split(b"\n", 3)[3]).hexdigest() == (
         "34692d7a2fe28370aee901a63139545bb618168062d07a2a86c58d3abc5ede44"), "original pin"
     old, new = [ast.parse(p.read_text()) for p in (ORIGINAL, FIXED)]
+    check_host_domain(new)
     orig, fixed = jits(old), jits(new)
     assert set(orig) == {CONSUMER, PRODUCER}
     assert set(fixed) == {CONSUMER, PRODUCER, "publish_ready", "await_forward"}
