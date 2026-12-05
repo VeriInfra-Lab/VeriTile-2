@@ -3,7 +3,9 @@
 -- Changes: transcribed to Lean; retain the imported helper source and validate its bounded doubling loop and lower it to five nested guards.
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Triton.DSL.SourceProcedures
-import Mathlib.Tactic
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.FinCases
+import Mathlib.Data.Fintype.Basic
 
 /-! The coordinator's #1097 decision admits only this bounded non-affine loop.
 The proof is a fork-side relational reading of the actual Python while and

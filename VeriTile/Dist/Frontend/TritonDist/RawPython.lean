@@ -1,12 +1,11 @@
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Triton.DSL.CallSignature
-import VeriTile.Triton.DSL.ProcedureJitFunctions
 
 /-! The raw reader is upstream-owned. Extend only the colon-suite spelling
 of the already admitted `dl.simt_exec_region` construct (#1097), reusing
 the upstream lexical-line and indentation checks. No lowering or source
-semantics change here. The separate keyword check distinguishes parsed helper
-labels from caller writes. -/
+semantics change here. The general JIT argument checker is deliberately
+kept in a separate typed-source module. -/
 namespace VeriTile.Dist.Frontend.TritonDist.RawPython
 open Lean Elab Term Parser VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
@@ -66,33 +65,5 @@ def elaborate : TermElab := fun stx expected => do
     | .error message => throwErrorAt raw "{message}"
   let arg := Syntax.atom raw.getHeadInfo ("{\n" ++ source ++ "\n}")
   elabTerm (stx.setArgs (stx.getArgs.set! (stx.getArgs.size-1) arg)) expected
-
-private def keywordLabelKind : Name := `VeriTile.Dist.Frontend.TritonDist.RawPython.keywordLabel
-
-/-- The upstream constexpr check walks every syntax node containing "=",
-including named helper arguments. Temporarily hide only a parsed argument's
-label (not its value). The complete original label syntax is restored after
-the upstream check; this is not a source or binding rewrite. -/
-private partial def hideKeywordLabels (raw : Syntax) : StateM (Array Syntax) Syntax := do
-  if let `(statementJitArgument| $key:ident = $value:tritonExpr) := raw then
-    let labels ← get
-    set (labels.push key.raw)
-    let label := mkNode keywordLabelKind #[Syntax.mkNumLit (toString labels.size)]
-    let actual ← hideKeywordLabels value.raw
-    return raw.setArg 0 label |>.setArg 2 actual
-  return raw.setArgs (← raw.getArgs.mapM hideKeywordLabels)
-
-private partial def restoreKeywordLabels (labels : Array Syntax) (raw : Syntax) : Syntax :=
-  if raw.isOfKind keywordLabelKind then
-    labels[(⟨raw[0]⟩ : TSyntax `num).getNat]!
-  else raw.setArgs (raw.getArgs.map (restoreKeywordLabels labels))
-
-/-- Delegate alias and mutation checking to the upstream checker, after
-disambiguating exactly the helper argument grammar from runtime assignments. -/
-def prepareConstants (constants : List Name) (stmts : List (TSyntax `tritonStmt)) :
-    MacroM (List (Ident × TSyntax `term) × List (TSyntax `tritonStmt)) := do
-  let (masked, labels) := (stmts.mapM fun st => hideKeywordLabels st.raw).run #[]
-  let (bindings, body) ← RawBodyConstants.prepare constants [] (masked.map fun raw => ⟨raw⟩)
-  return (bindings, body.map fun st => ⟨restoreKeywordLabels labels st.raw⟩)
 
 end VeriTile.Dist.Frontend.TritonDist.RawPython
