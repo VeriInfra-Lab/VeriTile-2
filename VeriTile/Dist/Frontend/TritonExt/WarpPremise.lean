@@ -2,42 +2,53 @@ import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.WarpPrefix
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 
-/-! Opt-in CUDA warp premise definitions and two-level scan theorems for #1137
-(owner decision list cm, option c1′).
+/-! Opt-in CUDA warp premise definitions and model-level two-level scan theorems
+for #1137 (owner decision list cm, option c1′).
 
 Default M7 lowering in `LanguageExtra.lean` / `Segments.lean` is unchanged:
 when `LaunchArgs.warpPremise = none`, `laneid`, `__shfl_up_sync_i32`, and
-`__shfl_sync_i32` still lower to `.unspecified` (`none`, no projection, no
-event), and `Body.checkedThreadArgs` / `Body.regionPrograms` still refuse
-32 or more group-zero lanes with any warp-scoped call.
+`__shfl_sync_i32` still lower to `.unspecified` (`none`, stopping at
+`Cursor.prepare` with no projection and no event), and `Body.checkedThreadArgs`
+/ `Body.regionPrograms` still refuse 32 or more group-zero lanes with
+warp-scoped shuffles or warp-scoped shmem events (`__shfl_up_sync_i32`,
+`__shfl_sync_i32`, `signalWarp`; `laneid` alone was never refused at
+projection and only stops at `Cursor.prepare`).
 
-This module defines the explicit named premises selected only by callers that
-opt in via `LaunchArgs.warpPremise := some oracle`:
+This module defines explicit named premises for the opt-in reading:
 
+Frontend-level oracle premises (defined here for future root-level theorems;
+not yet hypotheses of any theorem in this module):
 1. `WarpGeometry threadCount`: `0 < threadCount ∧ threadCount % 32 = 0`
    (`warpOf t = t / 32`, `laneOf t = t % 32`).
 2. `CudaLaneIdPremise`: `laneid()` returns `t % 32` for every lane `t < threadCount`.
-3. `WarpUniformControl`: every lane `l < 32` of a warp participates uniformly
+3. `CudaShflUpOracleStep` / `CudaShflSyncOracleStep`: per-step value contracts
+   for `WarpPremiseOracle.shuffle` on `.up` and `.index` (`srcLane : Fin 32`).
+
+Model-level algebraic premises used by the theorems below (universally
+quantified over every shuffle value oracle and participation mask):
+4. `WarpUniformControl`: every lane `l < 32` of a warp participates uniformly
    in each active shuffle step under full mask `0xFFFFFFFF`.
-4. `CudaShflUpPremise`: `__shfl_up_sync_i32(0xFFFFFFFF, val, δ)` returns
+5. `CudaShflUpPremise`: `__shfl_up_sync_i32(0xFFFFFFFF, val, δ)` returns
    lane `l - δ`'s operand within the same warp when `δ ≤ l`, and lane `l`'s
    own operand otherwise.
-5. `CudaShflSyncPremise`: `__shfl_sync_i32(0xFFFFFFFF, val, k)` returns
+6. `CudaShflSyncPremise`: `__shfl_sync_i32(0xFFFFFFFF, val, k)` returns
    lane `k`'s operand within the same warp.
 
-Using these named premises (universally quantified over every shuffle value
-oracle and participation mask), we prove:
+Using these model-level premises, we prove:
 - Single-warp 32-lane inclusive prefix correctness over `WarpPrefix.LoopRun`
   and `WarpPrefix.UnrollRun` (`WarpPrefix.sourceLoop`).
-- D2's two-level block scan (`single_block_prefix_sum_kernel_scan_scan`,
-  `all_to_all_vdev_2d_offset.py:44-93`) for arbitrary `nsplits` and
-  `1 ≤ numWarps ≤ 32`, specialized to the pinned 1024-lane launch
-  (`num_warps = 32`, 32 warps × 32 lanes) for both exclusive and inclusive
-  modes over any `[AddCommGroup α]` (including `Int` and overflowing `BitVec 32`).
-- D2's `MAJOR_ALIGN > 1` row-end alignment step using `__shfl_sync_i32`
-  (`all_to_all_vdev_2d_offset.py:125-134`).
+- Model-level D2 two-level block scan (`D2ScanRun`/`D2ScanIter`, hand-transcribed
+  from `single_block_prefix_sum_kernel_scan_scan`, `all_to_all_vdev_2d_offset.py:61-93`,
+  not the lowered D2 `Body`, its events, or its stores) for arbitrary `nsplits`
+  and `1 ≤ numWarps ≤ 32`, specialized to 1024 lanes (`num_warps = 32`) for both
+  exclusive and inclusive modes over any `[AddCommGroup α]` (including `Int` and
+  overflowing `BitVec 32`).
+- Model-level single-step `MAJOR_ALIGN > 1` row-end alignment for one tile index
+  `k` (`D2:128-133`, not the enclosing loop over `k` at `D2:125-133` and not the
+  lowered D2 `Body`).
 
-`__shfl_down_sync_i32` is out of scope. -/
+Requirement 4's root-level D2 theorem over the lowered D2 `Body` remains open
+(#1137 stays open). `__shfl_down_sync_i32` is out of scope. -/
 
 namespace VeriTile.Dist.Frontend.TritonExt.WarpPremise
 open VeriTile.Dist.Frontend.TritonDist
@@ -71,11 +82,12 @@ def CudaShflUpOracleStep (numWarps site step delta : Nat) (inp : Nat → Int)
 
 /-- Explicit `__shfl_sync_i32` premise for the opt-in `WarpPremiseOracle`
 at a single dynamic shuffle occurrence `(site, step)` with uniform source lane
-`srcLane < 32`, full mask `0xFFFFFFFF`, and per-lane operand values `inp : Nat → Int`. -/
-def CudaShflSyncOracleStep (numWarps site step srcLane : Nat) (inp : Nat → Int)
+`srcLane : Fin 32` (`srcLane < 32`), full mask `0xFFFFFFFF`, and per-lane
+operand values `inp : Nat → Int`. Not yet a hypothesis of any theorem in this module. -/
+def CudaShflSyncOracleStep (numWarps site step : Nat) (srcLane : Fin 32) (inp : Nat → Int)
     (oracle : WarpPremiseOracle) : Prop :=
   ∀ w, w < numWarps → ∀ l, l < 32 →
-    oracle.shuffle .index site (w * 32 + l) step = inp (w * 32 + srcLane)
+    oracle.shuffle .index site (w * 32 + l) step = inp (w * 32 + srcLane.val)
 
 /-! ## Algebraic 32-lane Hillis-Steele warp scan under explicit premises -/
 
@@ -288,13 +300,9 @@ theorem warp_loopRun_exists {α : Type} [Add α]
 /-- Functional ceiling division matching `tl.cdiv(a, b)` for `0 < b`. -/
 def cdiv (a b : Nat) : Nat := (a + b - 1) / b
 
-/-- Explicit `laneid = t % 32` premise for a flat `numWarps * 32`-lane CTA launch. -/
-def BlockLaneIdPremise (numWarps : Nat) (laneIdFn : Nat → Nat) : Prop :=
-  ∀ t, t < numWarps * 32 → laneIdFn t = laneOf t
-
-/-- One iteration `iter` of D2's `MAJOR_ALIGN <= 1` two-level block scan
-(`all_to_all_vdev_2d_offset.py:61-93`) for a CTA with `numWarps` warps
-(`numWarps * 32` lanes, e.g. `numWarps = 32` → 1024 lanes).
+/-- Model-level iteration `iter` of D2's `MAJOR_ALIGN <= 1` two-level block scan
+(hand-transcribed from `all_to_all_vdev_2d_offset.py:61-93`, not the lowered D2 `Body`)
+for a CTA with `numWarps` warps (`numWarps * 32` lanes, e.g. `numWarps = 32` → 1024 lanes).
 
 All shuffle values and warp participation masks are universally quantified
 parameters (`phase1Oracle`, `phase1Active` for each warp `w < numWarps`, and
@@ -386,17 +394,17 @@ inductive D2ScanRun {α : Type} [AddCommGroup α]
       phase1Oracle phase1Active phase2Oracle phase2Active
       (iter + 1) pNext rNext
 
-/-- Combined explicit premises for D2's two-level scan across all `iters` iterations
-(warp geometry, `laneid = t % 32`, uniform control flow, and `shfl_up` contract). -/
+/-- Combined model-level premises for D2's two-level scan across all `iters`
+iterations (warp geometry, uniform control flow, and `shfl_up` contract).
+Lane identity in `D2ScanIter`/`D2ScanRun` comes from `Fin 32` indexing; a
+future root-level theorem over the lowered D2 `Body` will connect `CudaLaneIdPremise`. -/
 structure D2ScanPremises {α : Type} (nsplits numWarps iters : Nat)
-    (laneIdFn : Nat → Nat)
     (phase1Oracle : Nat → Nat → Nat → WarpVec α → Fin 32 → α)
     (phase1Active : Nat → Nat → Nat → Fin 32 → Bool)
     (phase2Oracle : Nat → Nat → WarpVec α → Fin 32 → α)
     (phase2Active : Nat → Nat → Fin 32 → Bool) : Prop where
   geometry : WarpGeometry (numWarps * 32)
   warpsBound : numWarps ≤ 32
-  laneId : BlockLaneIdPremise numWarps laneIdFn
   phase1Uniform : ∀ iter < iters, ∀ w < numWarps,
     let validLen := min 32 (nsplits - (iter * numWarps + w) * 32)
     WarpUniformControl (min ((validLen : Int) * 2) 32) (phase1Active iter w)
@@ -447,12 +455,11 @@ private theorem warpInclusivePrefix_tile {α : Type} [AddCommMonoid α]
 
 private theorem d2_scan_invariant {α : Type} [AddCommGroup α]
     (nsplits numWarps iters : Nat) (exclusive : Bool) (split : Nat → α)
-    (laneIdFn : Nat → Nat)
     (phase1Oracle : Nat → Nat → Nat → WarpVec α → Fin 32 → α)
     (phase1Active : Nat → Nat → Nat → Fin 32 → Bool)
     (phase2Oracle : Nat → Nat → WarpVec α → Fin 32 → α)
     (phase2Active : Nat → Nat → Fin 32 → Bool)
-    (hPrem : D2ScanPremises nsplits numWarps iters laneIdFn
+    (hPrem : D2ScanPremises nsplits numWarps iters
       phase1Oracle phase1Active phase2Oracle phase2Active) :
     ∀ {k : Nat} {p r : Nat → α}, k ≤ iters →
       D2ScanRun nsplits numWarps exclusive split
@@ -676,19 +683,20 @@ private theorem d2_scan_invariant {α : Type} [AddCommGroup α]
         rw [hwt0]
         cases exclusive <;> simp
 
-/-- Headline D2 scan theorem (`single_block_prefix_sum_kernel_scan_scan`, `MAJOR_ALIGN = 1`,
-`all_to_all_vdev_2d_offset.py:61-93`): universally quantified over all shuffle oracles,
-participation masks, `laneIdFn`, input `split`, `nsplits`, and `1 ≤ numWarps ≤ 32`.
-Under `D2ScanPremises`, after `iters = cdiv (cdiv nsplits 32) numWarps` iterations,
-every output element `j < nsplits` holds the exact exclusive (or inclusive) prefix sum. -/
+/-- Model-level D2 scan theorem over `D2ScanRun`/`D2ScanIter` (hand-transcribed
+from `single_block_prefix_sum_kernel_scan_scan`, `MAJOR_ALIGN = 1`,
+`all_to_all_vdev_2d_offset.py:61-93`; not the lowered D2 `Body`): universally
+quantified over all shuffle oracles, participation masks, input `split`,
+`nsplits`, and `1 ≤ numWarps ≤ 32`. Under `D2ScanPremises`, after
+`iters = cdiv (cdiv nsplits 32) numWarps` iterations, every output element
+`j < nsplits` holds the exact exclusive (or inclusive) prefix sum. -/
 theorem d2_scan_majorAlign1_correct {α : Type} [AddCommGroup α]
     (nsplits numWarps : Nat) (exclusive : Bool) (split : Nat → α)
-    (laneIdFn : Nat → Nat)
     (phase1Oracle : Nat → Nat → Nat → WarpVec α → Fin 32 → α)
     (phase1Active : Nat → Nat → Nat → Fin 32 → Bool)
     (phase2Oracle : Nat → Nat → WarpVec α → Fin 32 → α)
     (phase2Active : Nat → Nat → Fin 32 → Bool)
-    (hPrem : D2ScanPremises nsplits numWarps (cdiv (cdiv nsplits 32) numWarps) laneIdFn
+    (hPrem : D2ScanPremises nsplits numWarps (cdiv (cdiv nsplits 32) numWarps)
       phase1Oracle phase1Active phase2Oracle phase2Active)
     (pFinal resFinal : Nat → α)
     (hrun : D2ScanRun nsplits numWarps exclusive split
@@ -699,7 +707,7 @@ theorem d2_scan_majorAlign1_correct {α : Type} [AddCommGroup α]
         if exclusive then ∑ m ∈ Finset.range j, split m
         else ∑ m ∈ Finset.range (j + 1), split m := by
   have hInv := (d2_scan_invariant nsplits numWarps (cdiv (cdiv nsplits 32) numWarps)
-    exclusive split laneIdFn phase1Oracle phase1Active phase2Oracle phase2Active
+    exclusive split phase1Oracle phase1Active phase2Oracle phase2Active
     hPrem (le_refl _) hrun).2
   have hWpos : 0 < numWarps := by
     have := hPrem.geometry.1; omega
@@ -720,15 +728,15 @@ theorem d2_scan_majorAlign1_correct {α : Type} [AddCommGroup α]
   intro j hj
   exact hInv j (by omega)
 
-/-- Pinned 1024-lane (`num_warps = 32`) exclusive-offset specialization of D2's
-`single_block_prefix_sum_kernel_scan_scan` (`MAJOR_ALIGN = 1`). -/
+/-- Model-level 1024-lane (`num_warps = 32`) exclusive-offset specialization of
+`d2_scan_majorAlign1_correct` (`D2ScanRun`/`D2ScanIter`, not the lowered D2 `Body`). -/
 theorem d2_scan_1024_exclusive_correct {α : Type} [AddCommGroup α]
-    (nsplits : Nat) (split : Nat → α) (laneIdFn : Nat → Nat)
+    (nsplits : Nat) (split : Nat → α)
     (phase1Oracle : Nat → Nat → Nat → WarpVec α → Fin 32 → α)
     (phase1Active : Nat → Nat → Nat → Fin 32 → Bool)
     (phase2Oracle : Nat → Nat → WarpVec α → Fin 32 → α)
     (phase2Active : Nat → Nat → Fin 32 → Bool)
-    (hPrem : D2ScanPremises nsplits 32 (cdiv (cdiv nsplits 32) 32) laneIdFn
+    (hPrem : D2ScanPremises nsplits 32 (cdiv (cdiv nsplits 32) 32)
       phase1Oracle phase1Active phase2Oracle phase2Active)
     (pFinal resFinal : Nat → α)
     (hrun : D2ScanRun nsplits 32 Bool.true split
@@ -736,7 +744,7 @@ theorem d2_scan_1024_exclusive_correct {α : Type} [AddCommGroup α]
       (cdiv (cdiv nsplits 32) 32) pFinal resFinal) :
     ∀ j, j < nsplits → resFinal j = ∑ m ∈ Finset.range j, split m := by
   intro j hj
-  simpa using d2_scan_majorAlign1_correct nsplits 32 Bool.true split laneIdFn
+  simpa using d2_scan_majorAlign1_correct nsplits 32 Bool.true split
     phase1Oracle phase1Active phase2Oracle phase2Active hPrem pFinal resFinal hrun j hj
 
 /-- Existence of a `D2ScanRun` for any `nsplits`, `numWarps`, `exclusive`, `split`,
@@ -858,10 +866,13 @@ def majorAlignShflStep (align : Int)
       if k.val ≤ l.val then cur l + delta else cur l
     else cur l
 
-/-- Under `WarpUniformControl` (all 32 lanes active at `k`) and `CudaShflSyncPremise`,
-the `__shfl_sync_i32(0xFFFFFFFF, prefix_inclusive, k)` alignment step aligns lane `k`
-to `alignRowEnd align (cur k)`, shifts every lane `l ≥ k` by the exact same `delta`
-(preserving intra-row relative differences), and leaves every lane `l < k` unchanged. -/
+/-- Model-level single-step theorem for one tile index `k` (hand-transcribed from
+`D2:128-133`; does not cover the enclosing loop over `k` at `D2:125-133` or the
+lowered D2 `Body`): under uniform all-32-lane participation at `k` and
+`CudaShflSyncPremise`, the `__shfl_sync_i32(0xFFFFFFFF, prefix_inclusive, k)`
+alignment step aligns lane `k` to `alignRowEnd align (cur k)`, shifts every lane
+`l ≥ k` by the exact same `delta` (preserving intra-row relative differences),
+and leaves every lane `l < k` unchanged. -/
 theorem d2_majorAlign_shflSync_correct (align : Int) (hAlign : 0 < align)
     (syncOracle : Fin 32 → WarpVec Int → Fin 32 → Int)
     (syncActive : Fin 32 → Fin 32 → Bool)

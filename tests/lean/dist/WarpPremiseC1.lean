@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py:44-142; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/gemm_rs_threadblock_swizzle.py:43-51
 -- Licence: MIT
--- Changes: opt-in CUDA warp premise tests (#1137, c1'): refusal controls at both checkedThreadArgs and regionPrograms, default M7 invariance, frontend-lowered store;shfl;load Requirement 3 race negative, frontend-lowered 5-stage Hillis-Steele quoted-body witness + wrong-premise negative, overflowing BitVec 32 witness, and 1024-lane D2 two-level scan witnesses.
+-- Changes: opt-in CUDA warp premise tests (#1137, c1'): refusal controls at both checkedThreadArgs and regionPrograms, default M7 invariance, frontend-lowered store;shfl;load Requirement 3 race negative, frontend-lowered 5-stage Hillis-Steele quoted-body witness + wrong-premise negative, overflowing BitVec 32 witness, and model-level 1024-lane D2 two-level scan witnesses.
 import VeriTile.Dist.Frontend.TritonExt.WarpPremise
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Staging.Dist.ProtocolSpec
@@ -9,7 +9,7 @@ import VeriTile.Meta.StatementAudit
 
 /-! #1137 (option c1′): opt-in CUDA warp premise tests, refusal controls,
 frontend-lowered Requirement 3 negative example, overflowing `BitVec 32`
-witness, and 1024-lane (`num_warps = 32`) D2 two-level scan witnesses.
+witness, and model-level 1024-lane (`num_warps = 32`) D2 two-level scan witnesses.
 
 Default M7 lowering (`LaunchArgs.warpPremise = none`) is unchanged. -/
 
@@ -187,8 +187,9 @@ private def shuffleRaceBody (p : RegionName) : Body := triton {
   }
 }
 
-/-- Reference `WarpPremiseOracle` realizing `CudaLaneIdPremise` and `CudaShflUpOracleStep`
-for `inp t = t` at stride 1: lane 1 genuinely receives lane 0's value (`0`) from the shuffle. -/
+/-- Reference `WarpPremiseOracle` with `laneId = t % 32` and stride-1 shuffle
+values for `inp t = t` (proved to satisfy `CudaShflUpOracleStep` below): lane 1
+genuinely receives lane 0's value (`0`) from the shuffle. -/
 private def raceShflOracle : WarpPremiseOracle where
   laneId := fun _ t _ => t % 32
   shuffle := fun _ _ t _ => if 1 ≤ t % 32 then Int.ofNat (t - 1) else Int.ofNat t
@@ -213,9 +214,9 @@ private def raceCellWrites : CellWrites := Protocol.Examples.writes
 private def raceLaneArgs (oracle : WarpPremiseOracle) (t : Nat) : LaunchArgs :=
   baseArgs (.thread cta 0 t) Bool.false 32 (some oracle)
 
-/-- The frontend-lowered `Launch Cursor` obtained from `Body.checkedThreadArgs` on
-`shuffleRaceBody "p"` at 32 lanes under `warpPremise := some oracle`, using
-`TritonDist.agentProgram` directly. -/
+/-- Hand-built 32-lane `Launch Cursor` using the same per-lane `LaunchArgs` as
+`Body.checkedThreadArgs` on `shuffleRaceBody "p"` under `warpPremise := some oracle`,
+invoking `TritonDist.agentProgram` directly. -/
 private noncomputable def raceLaunch (oracle : WarpPremiseOracle) : Launch Cursor where
   program a := match a with
     | .thread _ 0 t => agentProgram (raceLaneArgs oracle t)
@@ -853,8 +854,9 @@ theorem frontend_scan_optIn_witness :
 set_option maxRecDepth 24000 in
 set_option maxHeartbeats 8000000 in
 /-- Wrong-premise negative example on the SAME frontend-lowered `Body`: with
-`zeroOracle` (violating `CudaShflUpOracleStep`), lowering still succeeds, but lane 1
-stores `2 ≠ 3` (breaking the inclusive-prefix conclusion). -/
+`zeroOracle` (which returns `0` on every shuffle instead of lane 0's value `1`),
+lowering still succeeds, but lane 1 stores `2 ≠ 3` (breaking the inclusive-prefix
+conclusion). -/
 theorem frontend_scan_wrong_premise_breaks :
     frontendScanStore zeroOracle 1 =
       some (.access .store ⟨.global 0, "p", 1⟩ (.atomic .gpu .relaxed), some ⟨.int, 2⟩) := by
@@ -886,7 +888,7 @@ theorem overflowing_bitvec32_witness :
   · rw [hpref ⟨2, by decide⟩ (by decide)]; decide
   · rw [hpref ⟨31, by decide⟩ (by decide)]; decide
 
-/-! ## 6. Concrete 1024-lane (`num_warps = 32`) D2 two-level scan witnesses -/
+/-! ## 6. Model-level 1024-lane (`num_warps = 32`) D2 two-level scan witnesses -/
 
 private theorem sum_range_succ_int (n : Nat) :
     2 * ∑ m ∈ Finset.range n, ((m : Int) + 1) = (n : Int) * ((n : Int) + 1) := by
@@ -897,9 +899,9 @@ private theorem sum_range_succ_int (n : Nat) :
     push_cast
     ring
 
-/-- Non-vacuous 1024-lane (`num_warps = 32`) D2 exclusive-offset witness over
-`nsplits = 1050` (2 iterations: iteration 0 covers elements `0..1023`, iteration 1
-covers `1024..1049`) with `split m = (m : Int) + 1`. -/
+/-- Non-vacuous model-level 1024-lane (`num_warps = 32`) D2 exclusive-offset
+witness over `D2ScanRun`/`D2ScanIter` at `nsplits = 1050` (2 iterations: iteration 0
+covers elements `0..1023`, iteration 1 covers `1024..1049`) with `split m = (m : Int) + 1`. -/
 theorem d2_1024_exclusive_witness :
     ∃ pFinal resFinal : Nat → Int,
       D2ScanRun 1050 32 Bool.true (fun m => (m : Int) + 1)
@@ -919,18 +921,17 @@ theorem d2_1024_exclusive_witness :
       (VeriTile.Dist.Frontend.TritonExt.WarpPremise.cdiv 1050 32) 32)
   have hPrem : D2ScanPremises (α := Int) 1050 32
       (VeriTile.Dist.Frontend.TritonExt.WarpPremise.cdiv
-        (VeriTile.Dist.Frontend.TritonExt.WarpPremise.cdiv 1050 32) 32) laneOf
+        (VeriTile.Dist.Frontend.TritonExt.WarpPremise.cdiv 1050 32) 32)
       (fun _ _ => exactShflUp) (fun _ _ => allActive)
       (fun _ => exactShflUp) (fun _ => allActive) := {
     geometry := ⟨by decide, by decide⟩
     warpsBound := le_refl 32
-    laneId := fun _ _ => rfl
     phase1Uniform := fun _ _ _ _ _ _ _ => rfl
     phase1ShflUp := fun _ _ _ _ _ _ _ _ => rfl
     phase2Uniform := fun _ _ _ _ _ => rfl
     phase2ShflUp := fun _ _ _ _ _ _ => rfl
   }
-  have hcorr := d2_scan_1024_exclusive_correct 1050 (fun m => (m : Int) + 1) laneOf
+  have hcorr := d2_scan_1024_exclusive_correct 1050 (fun m => (m : Int) + 1)
     (fun _ _ => exactShflUp) (fun _ _ => allActive)
     (fun _ => exactShflUp) (fun _ => allActive)
     hPrem pFinal resFinal hrun
@@ -940,8 +941,8 @@ theorem d2_1024_exclusive_witness :
   · rw [hcorr 1024 (by decide)]; dsimp only; have h := sum_range_succ_int 1024; omega
   · rw [hcorr 1049 (by decide)]; dsimp only; have h := sum_range_succ_int 1049; omega
 
-/-- Concrete `MAJOR_ALIGN = 8` witness for D2's `__shfl_sync_i32` row-end alignment
-step (`d2_majorAlign_shflSync_correct`), plus a wrong-`shfl_sync` negative example. -/
+/-- Concrete `MAJOR_ALIGN = 8` model-level single-step witness (`k = 2`) for
+`d2_majorAlign_shflSync_correct`, plus a wrong-`shfl_sync` negative example. -/
 theorem d2_majorAlign_shflSync_witness :
     let cur : WarpVec Int := fun l => Int.ofNat (l.val + 1) * 3
     let next := majorAlignShflStep 8 exactShflSync (fun _ _ => Bool.true) ⟨2, by decide⟩ cur
