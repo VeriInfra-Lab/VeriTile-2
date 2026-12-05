@@ -796,6 +796,17 @@ example (p : RegionName) : Body := triton {
   with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
 }
 
+-- The exact dl.* branch of scalarExpr must reject an event result.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p flag : RegionName) : Body := triton {
+  tl.region p = tl.int32, flag = tl.int32
+  rank = dl.rank()
+  token = dl.wait(flag, 1, "gpu", "acquire", waitValue=1)
+  index_base = rank + token
+  with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
+}
+
 /-- The 1-D source has a scalar alias for the lane. Its other CTA path
 issues the complete signal-carrying put. -/
 private def k3 (p flag : RegionName) (bytes world rank value : Nat) : Body := triton {

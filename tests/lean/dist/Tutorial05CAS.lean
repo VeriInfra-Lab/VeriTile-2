@@ -96,7 +96,9 @@ theorem k11_fault_free (n : Nat) (w : CellWrites) (s : DistState)
     (zero : ∀ q i, (s.cell (flag q i)).readAs .nat = some 0) :
     ∀ sched f, Run (lineLaunch (k11Script n) w) ((lineLaunch (k11Script n) w).initial s) sched f →
       ¬ Fault (lineLaunch (k11Script n) w) f := by
-  rintro sched f run ⟨a,cursor,hs,stuck,unblocked⟩
+  rintro sched f run (⟨a,cursor,hs,stuck,unblocked⟩ | ⟨o,ho,_⟩)
+  swap
+  · simp [(lineRun (k11_noInit _) run (lineInitial _ _ _)).pending] at ho
   have H := lineRun (k11_noInit _) run (lineInitial _ _ _)
   cases cursor with
   | ready pc => exact stuck ⟨_,line_seg_step hs⟩

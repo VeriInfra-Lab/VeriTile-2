@@ -31,9 +31,10 @@ theorem count_deliveries (init : Counter → Nat) (pre : Trace) (rank world loca
     rw [tick,ih]
     simp [Nat.add_assoc]
 
-/-- The last iteration in the host's range performs a local copy. Each earlier
-iteration contributes one put, from the same physical issuing agent. The
-starting count may include a preceding invocation. -/
+/-- Arithmetic for a positive node count: split off the final index and count
+the preceding indices. The pinned host-loop correspondence is checked by
+`check_k12_submissions`; `count_deliveries` proves the physical counter
+increment for an actual trace of those deliveries. -/
 theorem cumulative_k12_count (nodes old : Nat) (positive : 0 < nodes) :
     List.range nodes = List.range (nodes-1) ++ [nodes-1] ∧
       old + (List.range (nodes-1)).length = old + (nodes-1) := by
@@ -143,6 +144,46 @@ theorem physical_pending_refusal (w : CellWrites) (s : DistState) :
   obtain ⟨f,run,ready,pending,reads⟩ := pending_reader w s
   have inFlight := reachable_pending_inFlight run pending (by decide : remote ∈ packet.dst)
   exact ⟨f,run,ready,inFlight,pending_blocks_segment ready reads inFlight⟩
+
+
+/-- A group cannot complete a pending transfer between two of its members.
+A destination in flight before the group stays unavailable to a load at
+any position, even if preceding group members can actually fire. -/
+theorem pending_blocks_load_after {P} {l : Launch P} {s : Machine} {program actor p mode}
+    (flight : InFlight s.trace p) (pre tail : List Emission) :
+    ∀ f vs, ¬ FireGroup l program s (pre ++ ⟨actor,.access .load p mode,.noValue⟩ :: tail) f vs := by
+  induction pre generalizing s with
+  | nil => exact pending_blocks_load flight tail
+  | cons e pre ih =>
+    intro f vs group
+    cases group with
+    | cons _ _ _ fired rest =>
+      apply ih _ _ _ rest
+      obtain ⟨t,live,dst⟩ := flight
+      refine ⟨t,?_,dst⟩
+      have notComplete : e.event ≠ .complete t := by cases fired <;> simp
+      change 0 < t.pending ((s.history ++ [Occurrence.issued program e]).filterMap Occurrence.event?)
+      change 0 < t.pending (s.history.filterMap Occurrence.event?) at live
+      simp only [List.filterMap_append,List.filterMap_cons,List.filterMap_nil,Occurrence.event?,
+        Transfer.pending,List.countP_append,List.countP_cons,List.countP_nil,notComplete,decide_false] at *
+      split <;> simp_all
+      omega
+
+/-- The uncovered PE3 reader can reach a ready PC whose physical read is
+refused after K12 has issued. This reachable fault violates signed Safe. -/
+theorem uncovered_fault (w : CellWrites) (s : DistState) :
+    (∃ f, Run (launch Bool.false w) ((launch Bool.false w).initial s)
+      [.agent writer,.agent writer] f ∧ Fault (launch Bool.false w) f) ∧ ¬Safe (launch Bool.false w) s := by
+  obtain ⟨f,run,ready,_,refused⟩ := physical_pending_refusal w s
+  have fault : Fault (launch Bool.false w) f := by
+    unfold Fault
+    try left
+    exact ⟨reader,.ready Bool.true,ready,fun ⟨n,c⟩ => refused n c,trivial⟩
+  exact ⟨⟨f,run,fault⟩,fun safe => safe.2.2 _ _ run fault⟩
+
+#axiomsClean pending_blocks_load_after
+#axiomsClean uncovered_fault
+#print_trust_assumptions uncovered_fault
 
 /-- A K12 delivery begins no program-order, rendezvous-arrival, or
 initiation edge. A direct HB successor must observe its issuer counter. -/
