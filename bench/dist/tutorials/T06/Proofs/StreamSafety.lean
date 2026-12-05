@@ -132,7 +132,9 @@ private theorem before_no_fault {w : CellWrites} {init : DistState} {cs s} (tma 
     (zero : (init.cell marker).readAs .nat = some 0) : ¬ Fault (launch tma w) (embed s) := by
   rintro (⟨a,c,atPC,disabled,unblocked⟩ | pend)
   swap
-  · exact phase_no_fault pre (.inr pend)
+  · obtain ⟨o, ho, bad⟩ := pend
+    refine phase_no_fault pre (.inr ⟨o, ho, PendingFault.of_more_cursors (l := launch tma w) (u := embed s) rfl rfl rfl (fun a h => ?_) bad⟩)
+    cases e : s.pc a <;> simp_all [embed, mapped]
   cases old : s.pc a with
   | some prev =>
     have eq : prev = c := Option.some.inj (by simpa [embed,old,mapped] using atPC)
