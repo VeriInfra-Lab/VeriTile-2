@@ -2,10 +2,11 @@
 # The gate of record. Run it in a checkout of the commit under review, with the
 # Lean toolchain and the comparator on PATH (scripts/README.md).
 #
-#   scripts/local_gate.sh [--no-lean] [--status] [--list]
+#   scripts/local_gate.sh [--no-lean] [--status] [--list] [--lane-base=COMMIT]
 #
 # --no-lean  documents and Python only
 # --list     print the command list without running it
+# --lane-base=COMMIT  coordinator merge lane only: skip fingerprints only on a proved unaffected main-based lane
 # --status   post the outcome on the head commit as the status `local-gate`
 #            (coordinator; needs push access to VeriInfra-Lab/VeriTile-2)
 #
@@ -16,12 +17,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # check_frozen_base.py with it separately (VeriTile/Staging/README.md).
 unset VERITILE_FROZEN_OVERRIDE
 
-lean=1 status=0 list=0
+lean=1 status=0 list=0 lane_base=""
 for argument in "$@"; do
   case $argument in
     --no-lean) lean=0 ;;
     --status) status=1 ;;
     --list) list=1 ;;
+    --lane-base=*) lane_base=${argument#--lane-base=} ;;
     *) echo "unknown argument: $argument" >&2; exit 2 ;;
   esac
 done
@@ -59,32 +61,44 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_bench_staging_imports.py"
           "python3 scripts/check_import_paths.py"
           "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
-          "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py")
+          "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
+          "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
+python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
-  commands+=("python3 -B -m unittest discover -s $suite -p test_*.py")
+  python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
-if [ "$lean" = 1 ]; then
-  # Build all four main targets before the first replay snapshots the project once for all of them.
+if [ "$lean" = 0 ]; then
+  commands+=("${python_suites[@]}")
+else
+  # First materialize all signed roots and interpreter executables, then
+  # snapshot the judge before anything may build additional modules (#969).
   commands+=("bash scripts/check-core-examples.sh"
-             "lake build VeriTileDist VeriTileTileLang VeriTileInterp VeriTileEquiv")
-  for target in VeriTileDist VeriTileTileLang VeriTileInterp VeriTileEquiv; do
-    commands+=("python3 scripts/check_fork_target.py $target --replay")
-  done
-  commands+=("python3 scripts/check_fork_target.py VeriTileStaging"
+             "lake build VeriTileDist VeriTileTileLang VeriTileInterp VeriTileEquiv"
+             "python3 scripts/prepare_parallel_gate.py"
+             "python3 -B -m unittest scripts.test_check_frozen_impact.RealLeanDepsTests"
              "python3 scripts/check_frozen_statements.py"
-             "python3 scripts/check_frozen_witnesses.py"
-             "python3 -B -m unittest scripts.test_frozen_witnesses"
-             "python3 scripts/test_fork_targets.py"
-             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
-             # Fork-owned regression modules that no target gate builds.
+             "python3 scripts/check_fork_target.py VeriTileDist --replay"
              "bash tests/interp/run_regression.sh"
+             # Dispatch all categories in the first wave, before long replays
+             # can occupy the budget and serialize the Python work by accident.
+             "uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py"
+             "${python_suites[@]}"
+             "python3 scripts/check_fork_target.py VeriTileTileLang --replay"
              "bash tests/interp/run_family_a1.sh"
+             "python3 scripts/check_fork_target.py VeriTileInterp --replay"
+             "python3 scripts/check_fork_target.py VeriTileEquiv --replay"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
              "python3 tests/interp/fixtures/tensor_examples.py --check"
+             # The source-writing gate probes run only after the whole group.
+             "python3 scripts/check_fork_target.py VeriTileStaging"
+             "python3 scripts/check_frozen_witnesses.py"
+             "python3 -B -m unittest scripts.test_frozen_witnesses"
+             "python3 scripts/test_fork_targets.py"
+             # Fork-owned regression modules that no target gate builds.
              "lake build tests.lean.WhereLiteralDType"
              "lake build tests.lean.InterpReflectSmoke"
              "lake build tests.lean.InterpReflectBench"
@@ -218,7 +232,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
-             "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm"
+             "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenCollectives"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
@@ -282,13 +296,16 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge"
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
-             "python3 bench/dist/tutorials/T03/check_sources.py")
+             "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds"
+             "python3 bench/dist/tutorials/T03/check_sources.py"
+             "python3 bench/dist/tutorials/T03/check_host_banks.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch"
              "lake build bench.dist.tutorials.T04.Proofs.Delivered tests.lean.dist.Tutorial04Delivered"
              "lake build bench.dist.tutorials.T04.Proofs.Selected tests.lean.dist.Tutorial04CellInterval tests.lean.dist.T04RouteStages"
              "lake build bench.dist.tutorials.T04.Proofs.Completed tests.lean.dist.Tutorial04Completed"
+             "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
@@ -323,6 +340,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
              "lake build tests.lean.dist.T07GemmSegment"
              "lake build bench.dist.tutorials.T07.Proofs.Concurrent tests.lean.dist.T07Concurrent"
+             "lake build bench.dist.tutorials.T07.Proofs.SupportedShape tests.lean.dist.T07SupportedShape"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
@@ -374,8 +392,10 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
-# Up to this many heavy commands run at once (#742); 1 runs every command in order as before.
-jobs=${VERITILE_GATE_JOBS:-3}
+# Up to this many commands run at once (#742, #969); default dispatches
+# fingerprint, replay, interpreter, FP and plain Python work in the first wave.
+# 1 runs every command in order.
+jobs=${VERITILE_GATE_JOBS:-5}
 [[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
@@ -409,19 +429,39 @@ stop() {
 # A second interrupt during the stop must not skip removing the snapshot.
 trap 'trap "" INT TERM HUP; stop; rm -rf "$replay"' EXIT
 trap 'exit 130' INT TERM
-# A concurrent run starts after the command before it and ends before the command after it:
-# the four replays, then check_frozen_statements.py with test_fork_targets.py and the FP suite
-# (VeriTileStaging lies between). test_fork_targets.py writes probe modules into the checkout, so
-# it never overlaps a replay. The FP suite's Lake builds rebuild none of the frozen statements' modules
-# or their imports: the four targets and VeriTileStaging built all of them before (#989).
+# The contiguous #969 group reads an already-created judge and already-built
+# signed roots/runner. Extra FP/benchmark builds cannot race the snapshot;
+# check_frozen_statements still checks identity and freshness of every imported
+# olean. The source-writing test_fork_targets.py remains an exclusive barrier.
 concurrent() {
-  [[ $1 == *--replay || $1 == "python3 scripts/check_frozen_statements.py" || $1 == "python3 scripts/test_fork_targets.py" ||
-     $1 == *"unittest discover -s scripts -p test_fp_*.py" ]]
+  [ "$lean" = 1 ] || return 1
+  case "$1" in
+    *--replay|"python3 scripts/check_frozen_statements.py"|\
+    "bash tests/interp/run_regression.sh"|"bash tests/interp/run_family_a1.sh"|\
+    "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"|\
+    "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
+    "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
+    *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;
+  esac
+  local suite
+  for suite in "${python_suites[@]}"; do [ "$1" != "$suite" ] || return 0; done
+  return 1
 }
 run() {
   local index=$1 code test_args=()
+  # An explicit merge-lane base can skip only the fingerprint command.
+  # The impact decision is fail-closed and its result is separately reported.
+  if [[ ${commands[$index]} == "python3 scripts/check_frozen_statements.py" && -n "$lane_base" ]]; then
+    if python3 scripts/check_frozen_impact.py --base "$lane_base" >"$log/$index.impact" 2>&1 &&
+       grep -q '^\[SKIP\] ' "$log/$index.impact" &&
+       cp "$log/$index.impact" "$log/$index.log" && touch "$log/$index.skip"; then
+      echo 0 >"$log/$index.exit"
+      return
+    fi
+  fi
   # Unquoted on purpose: each entry is a plain command line without shell syntax.
-  if [[ ${commands[$index]} == *--replay ]]; then
+  if [[ ${commands[$index]} == *--replay || ${commands[$index]} == "python3 scripts/prepare_parallel_gate.py" ]]; then
     VERITILE_REPLAY_WORKSPACE=$replay ${commands[$index]} >"$log/$index.log" 2>&1
   else
     ${commands[$index]} >"$log/$index.log" 2>&1
@@ -455,6 +495,13 @@ report() {
     [ -n "$code" ] || [ -z "${pids[$next]:-}" ] || halt 0 "-${pids[$next]}"
     unset "pids[$next]"
     echo "exit ${code:-?}  ${commands[$next]}"
+    if [ -e "$log/$next.skip" ]; then
+      skipped=$((skipped + 1))
+      grep '^\[SKIP\]' "$log/$next.impact" | sed 's/^/    /'
+    elif [ -e "$log/$next.impact" ]; then
+      grep '^\[RUN\]' "$log/$next.impact" | sed 's/^/    /' ||
+        echo "    [RUN] impact decision was inconclusive"
+    fi
     if [ "$code" != 0 ]; then
       failed=$((failed + 1))
       tail -n 20 "$log/$next.log" | sed 's/^/    /'
@@ -462,7 +509,7 @@ report() {
     next=$((next + 1))
   done
 }
-failed=0 next=0 active=0
+failed=0 skipped=0 next=0 active=0
 for index in "${!commands[@]}"; do
   if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
     if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
@@ -479,6 +526,7 @@ echo "logs: $log"
 if [ "$status" = 1 ]; then
   state=success; [ "$failed" = 0 ] || state=failure
   scope="full"; [ "$lean" = 1 ] || scope="documents and Python only"
+  [ "$skipped" = 0 ] || scope="$scope, $skipped approved skip(s)"
   gh api -X POST "repos/VeriInfra-Lab/VeriTile-2/statuses/$(git rev-parse HEAD)" \
     -f state="$state" -f context=local-gate \
     -f description="${#commands[@]} commands, $failed failed ($scope)" -q .state
