@@ -2,7 +2,8 @@ import tests.lean.dist.Tutorial05Whole
 
 /-! Two actual executions of the two-rank T05 launch isolate its receive CAS and
 its copy-to-K11 stream wait. Both start with the same inputs and stale peer shard.
-The scheduler checks every segment, CAS, CTA participant and retained wait. -/
+The scheduler checks every segment, CAS and retained wait; the CTA participants
+are an obligation of `SoundLaunch` (field `rosters`, #818). -/
 namespace VeriTile.Tests.T05Pilot.Whole.ExecutionControls
 open VeriTile.Dist
 open VeriTile.Triton (MemCell)

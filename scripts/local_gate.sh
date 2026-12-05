@@ -233,7 +233,7 @@ else
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
-             "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenCollectives"
+               "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
@@ -283,7 +283,7 @@ else
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
-             "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.FaultPendingLifetime tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent"
+               "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.FaultPendingLifetime tests.lean.dist.BarrierDrainFalsePositive tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent tests.lean.dist.RosterPhaseLag tests.lean.dist.RankSegment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "python3 -B bench/nanogpt/embedding/triton/test_source.py -v"
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness")

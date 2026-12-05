@@ -500,6 +500,7 @@ globs = [
   "tests.lean.dist.FrozenWait",
   "tests.lean.dist.FrozenCollectives",
   "tests.lean.dist.FrozenStepComm",
+  "tests.lean.dist.StepCommCanonicalClient",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.WrongSoftmax",
@@ -615,6 +616,7 @@ globs = [
   "tests.lean.dist.Judgment",
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FaultPendingLifetime",
+  "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.JudgmentBridge",
   "tests.lean.dist.CountingSafety",
   "tests.lean.dist.JudgmentBridgeConcurrent",
@@ -723,6 +725,8 @@ globs = [
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
   "tests.lean.dist.Tutorial05PhysicalJudgment",
+  "tests.lean.dist.RosterPhaseLag",
+  "tests.lean.dist.RankSegment",
   "tests.lean.dist.Tutorial05QuotedLaunch",
 ]
 

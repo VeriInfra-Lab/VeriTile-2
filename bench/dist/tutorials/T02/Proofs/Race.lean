@@ -1,6 +1,7 @@
 import bench.dist.tutorials.T02.Proofs.Schedule
 import VeriTile.Dist.Slice
 import VeriTile.Dist.Judgment
+import VeriTile.Dist.Roster
 import Mathlib.Tactic.IntervalCases
 
 namespace VeriTile.Bench.T02.RouteB
@@ -424,6 +425,24 @@ theorem launch_sound (w : CellWrites) (n width : Nat) : SoundLaunch (launch n wi
   · intro s cs f run x hx y hy c g t ox oy a b px py
     have inv := run_hinv w (initial_hinv s w) run
     exact (path_owner inv hx px).symm.trans (ox.trans (oy.symm.trans (path_owner inv hy py)))
+  · -- #818 B: the only emission is a put whose completion sets a word flag.
+    refine Launch.BarrierFree.rosters fun x ⟨a, pc, σ, h, t, k, nx, hx⟩ => ?_
+    rcases pc with _ | j
+    · cases nx
+    · by_cases owner : j.owner = a
+      · simp only [launch, owner, if_true, Next.emitGroup.injEq] at nx
+        obtain ⟨rfl, rfl, -⟩ := nx
+        cases List.mem_singleton.mp hx
+        refine And.intro ?_ (And.intro ?_ ?_)
+        · intro b hb; simp [Job.emission, Event.bump?] at hb
+        · intro _ _ _ _ hw; simp [Job.emission] at hw
+        · intro tr b ht hb
+          simp only [Job.emission, Event.initiate.injEq] at ht
+          subst ht
+          simp only [transfer, Option.some.injEq] at hb
+          subst hb
+          simp [Counter.IsBarrier]
+      · simp [launch, owner] at nx
 
 private theorem input_available {f : Config (Option (Job n))} (inv : HInv width f) (j : Job n) (rd : reads j width p) :
     ¬ InFlight f.trace p := by

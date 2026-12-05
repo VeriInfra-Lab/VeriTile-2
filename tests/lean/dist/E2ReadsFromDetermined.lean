@@ -29,7 +29,7 @@ Contents, in file order:
   `lock_violates`; (5) `t01_readsFromDetermined`, `t01_witness`, and the
   bridge `t01_same_launch`/`t01_detRaceFree_transcription` (the advisor's
   `t01_detRaceFree` applies to this launch).
-- Hole B1: a lock on a phase counter is `SoundLaunch` and satisfies the premise
+- Hole B1: a lock on a phase counter satisfies the premise
   (vacuously), yet two complete runs end with different memory
   (`phaseLock_hole`, the reviewer's). Before #55 it was also `DetRaceFree`
   (`phaseLock_detRaceFree`, `phaseLock_c3_fails`). Under #55 R1 a phase counter
@@ -38,9 +38,14 @@ Contents, in file order:
   premise. The C3 candidate itself stays refuted by
   `FetchAddObservation.fetchAdd_c3_fails`, `not_c3_candidate` and
   `fetchAdd_c3_fails_concrete`, which still hold.
-- `SoundLaunch` is proved for every launch here: (1) by FetchAddObservation,
-  the others by the generic `line_sound` (`k11_sound`, `barrier_sound`,
-  `lock_sound`, `t01_sound`, `phaseLock_sound`). `DetRaceFree` is proved only
+- `SoundLaunch`, since #818 B with its roster discipline: (1) by
+  FetchAddObservation; (2), (3b) and (4) by the generic `line_sound` (`k11_sound`,
+  `barrier_word_sound`, `lock_sound`). A launch that writes a phase counter
+  without a roster is not `SoundLaunch` (`barrier_phase_not_sound`,
+  `t01_not_sound`, `phaseLock_not_sound`); with the CTA's roster, (3a) and (5)
+  are (`barrier_rostered_sound`, `t01_rostered_sound`, by `line_sound_with`).
+  The premise checks above use the launches without a roster, which run the
+  same steps (`Run.withoutRoster`). `DetRaceFree` is proved only
   for (1) and (5) (via the bridge); not for (2), (3), (4); the phase lock is not
   `DRF` since #55. -/
 import VeriTile.Staging.Dist.JudgmentSpec
@@ -2191,6 +2196,30 @@ theorem line_quiet {σ₀ : DistState} {s : Config Nat} (noInit : NoInit script)
   · simp [Occurrence.event?] at ex; subst ex
     exact noInit a gs hg g hgm e' he' t
 
+/-- #818 B (R-a). A launch with a reachable write of a phase or rendezvous
+counter that has no roster is not `SoundLaunch`. -/
+theorem unrostered_not_sound {P : Type} {l : Launch P} {σ₀ : DistState} {sched : Schedule}
+    {t : Config P} (run : Run l (l.initial σ₀) sched t) {a : Agent} {b : Bump}
+    (barrier : b.counter.IsBarrier) (none : l.roster b.counter = none) (mem : (a, .bump b) ∈ t.trace) :
+    ¬ SoundLaunch l := by
+  intro sound
+  obtain ⟨pre, post, e⟩ := List.append_of_mem mem
+  obtain ⟨members, _, roster, -⟩ :=
+    (sound.rosters σ₀ sched t run pre _ post e b.counter barrier).1 b rfl rfl
+  rw [none] at roster; cases roster
+
+/-- A straight-line launch whose program starts with an arrival at a phase
+counter is not `SoundLaunch`: `lineLaunch` has no roster. -/
+theorem line_first_phase_not_sound (σ₀ : DistState) {a : Agent} {gs : List Group} {c : Cta} {i : Nat}
+    {md : Mode} (hg : script a = some gs)
+    (hx : gs[0]? = some (⟨a, .bump ⟨.phase c i, .add, 1, md⟩, .noValue⟩, [])) (own : a.within a) :
+    ¬ SoundLaunch (lineLaunch script w) := by
+  obtain ⟨t, run, after⟩ := turn1E (script := script) (w := w) (s := (lineLaunch script w).initial σ₀)
+    (n := 0) (by simp [Launch.initial, lineLaunch, hg]) hg hx own
+    (by simp [Event.accesses, Bump.accesses]) rfl (by intro e he; simp [Launch.initial] at he)
+    fire_phaseAdd
+  refine unrostered_not_sound run (a := a) (b := ⟨.phase c i, .add, 1, md⟩) trivial rfl ?_
+  simp [Machine.trace, after.history, Launch.initial, segOf, Occurrence.event?]
 
 end Build
 
@@ -3324,6 +3353,30 @@ theorem t01_witness (w : CellWrites) (σ₀ : DistState) (zero : ∀ j, (σ₀.c
 
 #print axioms t01_witness
 
+/-- #818 B. Check (5)'s launch is not `SoundLaunch`: the producer's
+`__syncthreads` arrival writes a phase counter without a roster.
+`t01_rostered_sound` gives the CTA's roster. -/
+theorem t01_not_sound (w : CellWrites) (σ₀ : DistState)
+    (zero : ∀ j, (σ₀.cell (sig j)).readAs .nat = some 0) : ¬ SoundLaunch (lineLaunch t01Script w) := by
+  have R0 : Run (lineLaunch t01Script w) ((lineLaunch t01Script w).initial σ₀) [] _ := .nil _
+  obtain ⟨t1, r1, A1⟩ := turn1E (script := t01Script) (w := w) (n := 0) (a := prodA) (x := (waitP 0))
+    (s := (lineLaunch t01Script w).initial σ₀) (by simp [Launch.initial, lineLaunch, t01_P]) t01_P (by rfl) (by simp [waitP, prodA, consA, Agent.within, Agent.cta?])
+    (gl_t01 _ (by simp [progP, progC, roundP, roundC])) (by t01_reach) (by t01_reach) (fire_waitWord (v := 0) (by simp [w.read_same, w.read_other, sig_inj, sig_ne_que, Launch.initial, zero, slotR, useR]) (by simp [Cmp.holds, useR]))
+  have R1 := appendRuns' R0 r1
+  obtain ⟨t2, r2, A2⟩ := turn1E (script := t01Script) (w := w) (n := 1) (a := prodA) (x := (putP 0))
+    (s := t1) (by simp only [A1.pc]; simp [Function.update, prod_ne_cons, prod_ne_cons.symm, Launch.initial, lineLaunch, t01_P, t01_C]) t01_P (by rfl) (by simp [putP, prodA, consA, Agent.within, Agent.cta?])
+    (gl_t01 _ (by simp [progP, progC, roundP, roundC])) (by t01_reach) (by t01_reach) fire_store
+  have R2 := appendRuns' R1 r2
+  obtain ⟨t3, r3, A3⟩ := turn1E (script := t01Script) (w := w) (n := 2) (a := prodA) (x := addP)
+    (s := t2) (by simp only [A2.pc, A1.pc]; simp [Function.update, prod_ne_cons, prod_ne_cons.symm, Launch.initial, lineLaunch, t01_P, t01_C]) t01_P (by rfl) (by simp [addP, prodA, consA, Agent.within, Agent.cta?])
+    (gl_t01 _ (by simp [progP, progC, roundP, roundC])) (by t01_reach) (by t01_reach) fire_phaseAdd
+  have R3 := appendRuns' R2 r3
+  refine unrostered_not_sound R3 (a := prodA) (b := ⟨.phase ⟨0, [0]⟩ 0, .add, 1, ctaM .release⟩) trivial rfl ?_
+  simp only [Machine.trace, A3.history, A2.history, A1.history]
+  simp [Launch.initial, segOf, Occurrence.event?, addP]
+
+#print axioms t01_not_sound
+
 end T01
 
 /-! # C1. The check-(5) launch is an instance of the advisor's launch
@@ -3393,8 +3446,9 @@ end Bridge
 
 From the independent review `review-E2-20261127.md`, appendix, unchanged except
 for this comment. The premise holds vacuously (no occurrence reads a cell), yet
-the two entry orders end with `x = 2` and `x = 1`. `phaseLock_sound` below
-adds `SoundLaunch`; since #55 `phaseLock_not_drf` shows the launch races. -/
+the two entry orders end with `x = 2` and `x = 1`. Since #55
+`phaseLock_not_drf` shows the launch races, and since #818 B
+`phaseLock_not_sound` shows it is not `SoundLaunch`. -/
 section PhaseLock
 
 def pc0 : Counter := .phase cta0 0
@@ -3547,61 +3601,6 @@ theorem line_owner {script : Agent → Option (List Group)} {w : CellWrites} {σ
   · rfl
   · exact actors a gs hg g hgm e he
 
-theorem line_sound {script : Agent → Option (List Group)} {w : CellWrites} (noInit : NoInit script)
-    (groups : ∀ a gs, script a = some gs → ∀ g ∈ gs, CASGroup g.1 g.2)
-    (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
-    (pid : ∀ a gs c, script a = some gs → a.cta? = some c → c.pid.length = 1) :
-    SoundLaunch (lineLaunch script w) where
-  localNext := fun _ _ _ _ _ _ => rfl
-  footprints := fun a _ => VeriTile.Tests.FetchAddObservation.emptySound a
-  pidLength := by
-    intro a c started isCta
-    cases hs : script a with
-    | none => simp [lineLaunch, hs] at started
-    | some gs => exact pid a gs c hs isCta
-  groups := by
-    intro a pc s h t k emitted
-    cases hs : script a with
-    | none => simp [lineLaunch, hs, lineNext] at emitted
-    | some gs =>
-      simp only [lineLaunch, hs, Option.getD_some, lineNext] at emitted
-      cases hg : gs[pc]? with
-      | none => simp [hg] at emitted
-      | some g =>
-        simp only [hg, Next.emitGroup.injEq] at emitted
-        obtain ⟨rfl, rfl, -⟩ := emitted
-        have mg := List.mem_of_getElem? hg
-        refine ⟨groups a gs hs g mg, fun x hx => ?_⟩
-        rw [actors a gs hs g mg x hx]
-        exact VeriTile.Tests.FetchAddObservation.own a
-  nestedPath := by
-    intro s sched f run x hx y hy a px py
-    have inv := lineRun noInit run (lineInitial script w s)
-    rw [line_owner actors inv hx px, line_owner actors inv hy py]
-    exact .inl (VeriTile.Tests.FetchAddObservation.own a)
-  uniqueThreadPath := by
-    intro s sched f run x hx y hy c g t ox oy a b px py
-    have inv := lineRun noInit run (lineInitial script w s)
-    exact (line_owner actors inv hx px).symm.trans (ox.trans (oy.symm.trans (line_owner actors inv hy py)))
-
-theorem phaseLock_sound (w : CellWrites) : SoundLaunch (lineLaunch phScript w) := by
-  refine line_sound ph_noInit ?_ ?_ ?_
-  · intro a gs h g hg
-    simp only [phScript] at h
-    split_ifs at h <;> cases h <;> simp [phGroups, single] at hg <;>
-      rcases hg with rfl | rfl | rfl | rfl <;> exact .inl rfl
-  · intro a gs h g hg x hx
-    simp only [phScript] at h
-    split_ifs at h with e1 e2 <;> cases h <;> simp [phGroups, single] at hg <;>
-      rcases hg with rfl | rfl | rfl | rfl <;> simp at hx <;> subst hx <;>
-      simp_all [phAdd, phWait, phStore, phRel]
-  · intro a gs c h hc
-    simp only [phScript] at h
-    split_ifs at h with e1 e2 <;> cases h
-    · subst e1; simp [tA, thr, Agent.cta?] at hc; subst hc; rfl
-    · subst e2; simp [tB, thr, Agent.cta?] at hc; subst hc; rfl
-
-#print axioms phaseLock_sound
 
 /-! ## Positions on unfinished runs -/
 
@@ -3628,6 +3627,179 @@ theorem agentLog_prefix {gs : List Group} {a : Agent} {pc : Option (Cursor Nat)}
       rw [logUpTo_succ a hn, groupLog]
       exact ⟨((_ : Emission) :: _).map (Occurrence.issued a), by simp; exact ⟨rfl, rfl⟩⟩
     exact step.trans ((logUpTo_prefix a gs lt).trans (List.prefix_append _ _))
+
+/-- The events of a script, in order. -/
+def lineEvents (gs : List Group) : Trace := (gs.flatMap fun g => g.1 :: g.2).map fun e => (e.actor, e.event)
+
+theorem groupLogs_events (a : Agent) (gs : List Group) :
+    (gs.flatMap (groupLog a)).filterMap Occurrence.event? = lineEvents gs := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    simp only [lineEvents] at ih ⊢
+    simp only [List.flatMap_cons, List.filterMap_append, ih, groupLog, List.filterMap_cons, segOf,
+      Occurrence.event?, List.map_append, List.filterMap_map]
+    congr 1
+    simp [List.filterMap_eq_map, Function.comp_def, Occurrence.event?]
+
+/-- #818 B. If each program's restriction of a history follows its script
+(`AgentLog`), the entries of one actor in the history's trace are a prefix of
+its script's events. -/
+theorem log_trace_prefix {script : Agent → Option (List Group)} {H : History}
+    {pc : Agent → Option (Cursor Nat)}
+    (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (progs : ∀ x ∈ H, ∃ a, x.program? = some a)
+    (logs : ∀ a, AgentLog (script a) a (pc a) (filterA a H)) (a : Agent) :
+    (H.filterMap Occurrence.event?).filter (fun y => decide (y.1 = a)) <+:
+      lineEvents ((script a).getD []) := by
+  have hh : ∀ o ∈ H, ∀ e, o.event? = some e → o.program? = some e.1 := by
+    intro o ho e he
+    obtain ⟨b, hb⟩ := progs o ho
+    have mem : o ∈ filterA b H := by simp [filterA, ho, hb]
+    rcases agentLog_mem (logs b) mem with rfl | ⟨gs, hg, g, hgm, x, hx, rfl⟩
+    · simp [segOf, Occurrence.event?] at he
+    · simp [Occurrence.event?] at he; subst he
+      simp [Occurrence.program?, actors b gs hg g hgm x hx]
+  have key : ∀ h : History, (∀ o ∈ h, ∀ e, o.event? = some e → o.program? = some e.1) →
+      (h.filterMap Occurrence.event?).filter (fun y => decide (y.1 = a)) =
+        (filterA a h).filterMap Occurrence.event? := by
+    intro h hp
+    induction h with
+    | nil => rfl
+    | cons o rest ih =>
+      have ih := ih fun o' ho' => hp o' (List.mem_cons_of_mem _ ho')
+      cases he : o.event? with
+      | none =>
+        by_cases po : o.program? = some a <;>
+          simp [filterA, List.filter_cons, List.filterMap_cons, he, po, ih]
+      | some e =>
+        have pe := hp o (List.mem_cons_self ..) e he
+        by_cases ea : e.1 = a
+        · simp [filterA, List.filter_cons, List.filterMap_cons, he, pe, ea, ih]
+        · have po : o.program? ≠ some a := by rw [pe]; simpa using ea
+          simp [filterA, List.filter_cons, List.filterMap_cons, he, po, ea, ih]
+  rw [key _ hh]
+  have log := logs a
+  cases hs : script a with
+  | none =>
+    rw [hs] at log
+    have empty : filterA a H = [] := by
+      cases hpc : pc a with
+      | none => simpa [AgentLog, hpc] using log
+      | some cur => cases cur <;> simp [AgentLog, hpc] at log
+    simp [empty]
+  | some gs =>
+    rw [hs] at log
+    have pre := (agentLog_prefix log).filterMap Occurrence.event?
+    have ev : (fullLog a gs).filterMap Occurrence.event? = lineEvents gs := by
+      simp only [fullLog, logUpTo, List.take_length, List.filterMap_append, groupLogs_events]
+      simp [segOf, Occurrence.event?]
+    rw [Option.getD_some, ← ev]
+    exact pre
+
+/-- On a reachable configuration of a straight-line launch the entries of one
+actor in the trace are a prefix of its script's events. -/
+theorem line_trace_prefix {script : Agent → Option (List Group)} {w : CellWrites} {σ₀ : DistState}
+    {s : Config Nat} (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (inv : LineInv script w σ₀ s) (a : Agent) :
+    s.trace.filter (fun y => decide (y.1 = a)) <+: lineEvents ((script a).getD []) :=
+  log_trace_prefix actors inv.progs inv.log a
+
+/-- #818 B. `lineLaunch` with a roster `r`: the roster discipline reduces to the
+discipline of each program's script. -/
+theorem line_rosters {script : Agent → Option (List Group)} {w : CellWrites}
+    {r : Counter → Option (List Agent)} (noInit : NoInit script)
+    (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (ok : ∀ a gs, script a = some gs → RosterDiscipline { lineLaunch script w with roster := r } (lineEvents gs)) :
+    ∀ σ sched f, Run { lineLaunch script w with roster := r }
+      ({ lineLaunch script w with roster := r }.initial σ) sched f →
+      RosterDiscipline { lineLaunch script w with roster := r } f.trace := by
+  intro σ sched f run
+  have inv := lineRun noInit (Run.withoutRoster run) (lineInitial script w σ)
+  refine RosterDiscipline.of_actors fun a => ?_
+  have pre := line_trace_prefix actors inv a
+  cases hs : script a with
+  | none =>
+    rw [hs] at pre
+    simp only [Option.getD_none, lineEvents, List.flatMap_nil, List.map_nil, List.prefix_nil] at pre
+    rw [pre]; intro _ _ _ e; simp at e
+  | some gs =>
+    rw [hs] at pre
+    exact (ok a gs hs).of_prefix pre
+
+/-- `SoundLaunch` for a straight-line launch with roster `r` (#818 B: `ok` is
+the roster discipline of each script). -/
+theorem line_sound_with {script : Agent → Option (List Group)} {w : CellWrites}
+    {r : Counter → Option (List Agent)} (noInit : NoInit script)
+    (groups : ∀ a gs, script a = some gs → ∀ g ∈ gs, CASGroup g.1 g.2)
+    (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (pid : ∀ a gs c, script a = some gs → a.cta? = some c → c.pid.length = 1)
+    (ok : ∀ a gs, script a = some gs → RosterDiscipline { lineLaunch script w with roster := r } (lineEvents gs)) :
+    SoundLaunch { lineLaunch script w with roster := r } where
+  localNext := fun _ _ _ _ _ _ => rfl
+  footprints := fun a _ => VeriTile.Tests.FetchAddObservation.emptySound a
+  pidLength := by
+    intro a c started isCta
+    cases hs : script a with
+    | none => simp [lineLaunch, hs] at started
+    | some gs => exact pid a gs c hs isCta
+  groups := by
+    intro a pc s h t k emitted
+    cases hs : script a with
+    | none => simp [lineLaunch, hs, lineNext] at emitted
+    | some gs =>
+      simp only [lineLaunch, hs, Option.getD_some, lineNext] at emitted
+      cases hg : gs[pc]? with
+      | none => simp [hg] at emitted
+      | some g =>
+        simp only [hg, Next.emitGroup.injEq] at emitted
+        obtain ⟨rfl, rfl, -⟩ := emitted
+        have mg := List.mem_of_getElem? hg
+        refine ⟨groups a gs hs g mg, fun x hx => ?_⟩
+        rw [actors a gs hs g mg x hx]
+        exact VeriTile.Tests.FetchAddObservation.own a
+  nestedPath := by
+    intro s sched f run x hx y hy a px py
+    have inv := lineRun noInit (Run.withoutRoster run) (lineInitial script w s)
+    rw [line_owner actors inv hx px, line_owner actors inv hy py]
+    exact .inl (VeriTile.Tests.FetchAddObservation.own a)
+  uniqueThreadPath := by
+    intro s sched f run x hx y hy c g t ox oy a b px py
+    have inv := lineRun noInit (Run.withoutRoster run) (lineInitial script w s)
+    exact (line_owner actors inv hx px).symm.trans (ox.trans (oy.symm.trans (line_owner actors inv hy py)))
+  rosters := line_rosters noInit actors ok
+
+/-- Without a roster, the discipline of a script holds when the script writes
+no phase or rendezvous counter; waits are then unconstrained. -/
+theorem lineEvents_unrostered {script : Agent → Option (List Group)} {w : CellWrites} {gs : List Group}
+    (free : ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, ∀ b, x.event.bump? = some b → ¬ b.counter.IsBarrier) :
+    RosterDiscipline { lineLaunch script w with roster := fun _ => none } (lineEvents gs) := by
+  intro pre y post e c barrier
+  have hy : y ∈ lineEvents gs := by rw [e]; simp
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hy
+  obtain ⟨g, hg, hx⟩ := List.mem_flatMap.mp hx
+  exact ⟨fun b hb hc => absurd (hc ▸ barrier) (free g hg x hx b hb), fun _ _ _ _ _ hr => by cases hr⟩
+
+/-- `SoundLaunch` for a straight-line launch without a roster, which then must
+write no phase or rendezvous counter (#818 B). -/
+theorem line_sound {script : Agent → Option (List Group)} {w : CellWrites} (noInit : NoInit script)
+    (groups : ∀ a gs, script a = some gs → ∀ g ∈ gs, CASGroup g.1 g.2)
+    (actors : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, x.actor = a)
+    (pid : ∀ a gs c, script a = some gs → a.cta? = some c → c.pid.length = 1)
+    (free : ∀ a gs, script a = some gs → ∀ g ∈ gs, ∀ x ∈ g.1 :: g.2, ∀ b,
+      x.event.bump? = some b → ¬ b.counter.IsBarrier) :
+    SoundLaunch (lineLaunch script w) :=
+  line_sound_with (r := fun _ => none) noInit groups actors pid
+    fun a gs hs => lineEvents_unrostered (free a gs hs)
+
+/-- #818 B. The phase lock (Hole B1) is not `SoundLaunch`: its first arrival
+writes the phase counter without a roster. A roster would not help: the wait
+`eq 1` breaks R-c and the release `set 0` breaks R-a. -/
+theorem phaseLock_not_sound (w : CellWrites) (σ₀ : DistState) : ¬ SoundLaunch (lineLaunch phScript w) :=
+  line_first_phase_not_sound σ₀ (a := tA) (gs := phGroups tA 1) (by simp [phScript]) (by rfl)
+    (thr_within 0 0)
+
+#print axioms phaseLock_not_sound
 
 theorem prefix_get {l₁ l₂ : History} (p : l₁ <+: l₂) {k : Nat} {x : Occurrence} (h : l₁[k]? = some x) :
     l₂[k]? = some x := by
@@ -3944,7 +4116,7 @@ end PhaseLock
 /-! ## `SoundLaunch` for the launches of checks (2) to (5) -/
 
 theorem k11_sound (n : Nat) (w : CellWrites) : SoundLaunch (lineLaunch (k11Script n) w) := by
-  refine line_sound (k11_noInit n) ?_ ?_ ?_
+  refine line_sound (k11_noInit n) ?_ ?_ ?_ ?_
   · intro a gs h g hg
     obtain ⟨r, t, rfl, -, -, rfl⟩ := k11_script_some h
     simp only [k11Groups, List.mem_cons, List.not_mem_nil, or_false] at hg
@@ -3958,9 +4130,15 @@ theorem k11_sound (n : Nat) (w : CellWrites) : SoundLaunch (lineLaunch (k11Scrip
   · intro a gs c h hc
     obtain ⟨r, t, rfl, -, -, rfl⟩ := k11_script_some h
     simp [thr, Agent.cta?] at hc; subst hc; rfl
+  · intro a gs h g hg x hx b hb
+    obtain ⟨r, t, rfl, -, -, rfl⟩ := k11_script_some h
+    simp only [k11Groups, List.mem_cons, List.not_mem_nil, or_false] at hg
+    rcases hg with rfl | rfl <;> simp at hx <;> rcases hx with rfl | rfl <;>
+      simp [w0, w1, s0, s1, Event.bump?] at hb <;> subst hb <;> simp [Counter.IsBarrier]
 
-theorem barrier_sound (word : Bool) (w : CellWrites) : SoundLaunch (lineLaunch (barScript word) w) := by
-  refine line_sound (bar_noInit word) ?_ ?_ ?_
+/-- Check (3b), the add counter on a word, is `SoundLaunch`. -/
+theorem barrier_word_sound (w : CellWrites) : SoundLaunch (lineLaunch (barScript true) w) := by
+  refine line_sound (bar_noInit true) ?_ ?_ ?_ ?_
   · intro a gs h g hg
     simp only [barScript] at h
     split_ifs at h <;> cases h <;> simp [groupsA, groupsB, single] at hg <;>
@@ -3968,16 +4146,72 @@ theorem barrier_sound (word : Bool) (w : CellWrites) : SoundLaunch (lineLaunch (
   · intro a gs h g hg x hx
     simp only [barScript] at h
     split_ifs at h with e1 e2 <;> cases h <;> simp [groupsA, groupsB, single] at hg <;>
-      rcases hg with rfl | rfl | rfl <;> simp at hx <;> subst hx <;> cases word <;>
+      rcases hg with rfl | rfl | rfl <;> simp at hx <;> subst hx <;>
       simp_all [storeX, loadX, arriveE, waitE]
   · intro a gs c h hc
     simp only [barScript] at h
     split_ifs at h with e1 e2 <;> cases h
     · subst e1; simp [tA, thr, Agent.cta?] at hc; subst hc; rfl
     · subst e2; simp [tB, thr, Agent.cta?] at hc; subst hc; rfl
+  · intro a gs h g hg x hx b hb
+    simp only [barScript] at h
+    split_ifs at h <;> cases h <;> simp [groupsA, groupsB, single] at hg <;>
+      rcases hg with rfl | rfl | rfl <;> simp at hx <;> subst hx <;>
+      simp [storeX, loadX, arriveE, waitE, Event.bump?] at hb <;> subst hb <;> simp [Counter.IsBarrier]
+
+/-- #818 B. Check (3a), `__syncthreads` on the CTA's phase counter, is not
+`SoundLaunch` without a roster: `tB` starts with an arrival. -/
+theorem barrier_phase_not_sound (w : CellWrites) (σ₀ : DistState) :
+    ¬ SoundLaunch (lineLaunch (barScript false) w) :=
+  line_first_phase_not_sound σ₀ (a := tB) (bar_B false) (by rfl) (thr_within 0 1)
+
+def barRoster (c : Counter) : Option (List Agent) := if c = .phase cta0 0 then some [tA, tB] else none
+
+/-- #818 B. With the two threads as the roster, check (3a)'s launch is `SoundLaunch`. -/
+theorem barrier_rostered_sound (w : CellWrites) :
+    SoundLaunch { lineLaunch (barScript false) w with roster := barRoster } := by
+  refine line_sound_with (bar_noInit false) ?_ ?_ ?_ ?_
+  · intro a gs h g hg
+    simp only [barScript] at h
+    split_ifs at h <;> cases h <;> simp [groupsA, groupsB, single] at hg <;>
+      rcases hg with rfl | rfl | rfl <;> exact .inl rfl
+  · intro a gs h g hg x hx
+    simp only [barScript] at h
+    split_ifs at h with e1 e2 <;> cases h <;> simp [groupsA, groupsB, single] at hg <;>
+      rcases hg with rfl | rfl | rfl <;> simp at hx <;> subst hx <;>
+      simp_all [storeX, loadX, arriveE, waitE]
+  · intro a gs c h hc
+    simp only [barScript] at h
+    split_ifs at h with e1 e2 <;> cases h
+    · subst e1; simp [tA, thr, Agent.cta?] at hc; subst hc; rfl
+    · subst e2; simp [tB, thr, Agent.cta?] at hc; subst hc; rfl
+  · intro a gs h
+    simp only [barScript] at h
+    split_ifs at h <;> cases h <;>
+      refine RosterDiscipline.of_entries fun i hi c barrier => ?_ <;>
+      simp only [lineEvents, groupsA, groupsB, single, List.flatMap_cons, List.flatMap_nil,
+        List.cons_append, List.nil_append, List.map_cons, List.map_nil, List.length_cons,
+        List.length_nil] at hi ⊢ <;>
+      interval_cases i <;>
+      simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+        storeX, loadX, arriveE, waitE, counterOf, Event.bump?, Option.some.injEq, reduceCtorEq,
+        Event.wait.injEq] <;>
+      refine ⟨fun b hb hc => ?_, fun cmp n m ms hw hr => ?_⟩ <;>
+      first
+      | (subst hb; subst hc; simp [Counter.IsBarrier] at barrier; done)
+      | (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier] at barrier; done)
+      | (subst hb; subst hc
+         refine ⟨[tA, tB], _, by simp [barRoster], by simp [tA_ne_tB], rfl, by simp, rfl, ?_⟩
+         left; simp [Trace.arrivals, Event.bump?]; done)
+      | (obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+         simp only [barRoster, if_true, Option.some.injEq] at hr
+         subst hr
+         exact ⟨by simp, rfl, by simp [Trace.arrivals, Event.bump?], by simp [Trace.arrivals, Event.bump?]⟩)
+      | (cases hb; done)
+      | (cases hw; done)
 
 theorem lock_sound (w : CellWrites) : SoundLaunch (lineLaunch lockScript w) := by
-  refine line_sound ?_ ?_ ?_ ?_
+  refine line_sound ?_ ?_ ?_ ?_ ?_
   · intro a gs h g hg x hx tr
     simp only [lockScript] at h
     split_ifs at h <;> cases h <;> simp [lkGroups, single] at hg <;>
@@ -3997,8 +4231,18 @@ theorem lock_sound (w : CellWrites) : SoundLaunch (lineLaunch lockScript w) := b
     split_ifs at h with e1 e2 <;> cases h
     · subst e1; simp [tA, thr, Agent.cta?] at hc; subst hc; rfl
     · subst e2; simp [tB, thr, Agent.cta?] at hc; subst hc; rfl
+  · intro a gs h g hg x hx b hb
+    simp only [lockScript] at h
+    split_ifs at h <;> cases h <;> simp [lkGroups, single] at hg <;>
+      rcases hg with rfl | rfl | rfl <;> simp at hx <;> (try rcases hx with rfl | rfl) <;>
+      simp [lkWait, lkSet, lkUpd, lkRel, Event.bump?] at hb <;> subst hb <;> simp [Counter.IsBarrier]
 
-theorem t01_sound (w : CellWrites) : SoundLaunch (lineLaunch t01Script w) := by
+def t01Roster (c : Counter) : Option (List Agent) :=
+  if c = .phase ⟨0, [0]⟩ 0 then some [prodA] else if c = .phase ⟨1, [0]⟩ 0 then some [consA] else none
+
+/-- #818 B. Check (5)'s launch with each CTA as the roster of its own phase
+counter is `SoundLaunch` (without a roster it is not: `t01_not_sound`). -/
+theorem t01_rostered_sound (w : CellWrites) : SoundLaunch { lineLaunch t01Script w with roster := t01Roster } := by
   have mem : ∀ a gs, t01Script a = some gs → ∀ g ∈ gs, ∃ e, g = (e, []) ∧
       ((a = prodA ∧ e ∈ progP) ∨ (a = consA ∧ e ∈ progC)) := by
     intro a gs h g hg
@@ -4006,7 +4250,7 @@ theorem t01_sound (w : CellWrites) : SoundLaunch (lineLaunch t01Script w) := by
     split_ifs at h with e1 e2 <;> cases h <;> obtain ⟨e, he, rfl⟩ := List.mem_map.mp hg
     · exact ⟨e, rfl, .inl ⟨e1, he⟩⟩
     · exact ⟨e, rfl, .inr ⟨e2, he⟩⟩
-  refine line_sound t01_noInit ?_ ?_ ?_
+  refine line_sound_with t01_noInit ?_ ?_ ?_ ?_
   · intro a gs h g hg
     obtain ⟨e, rfl, -⟩ := mem a gs h g hg
     exact .inl rfl
@@ -4025,10 +4269,54 @@ theorem t01_sound (w : CellWrites) : SoundLaunch (lineLaunch t01Script w) := by
     split_ifs at h with e1 e2 <;> cases h
     · subst e1; simp [prodA, Agent.cta?] at hc; subst hc; rfl
     · subst e2; simp [consA, Agent.cta?] at hc; subst hc; rfl
+  · intro a gs h
+    simp only [t01Script] at h
+    split_ifs at h with e1 e2 <;> cases h
+    all_goals
+      refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+      simp only [lineEvents, singles, single, progP, progC, roundP, roundC, List.map_append,
+        List.map_cons, List.map_nil, List.flatMap_append, List.flatMap_cons, List.flatMap_nil,
+        List.cons_append, List.nil_append, List.length_cons, List.length_nil] at hi ⊢
+      interval_cases i
+      all_goals
+        simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+          waitP, putP, addP, syncP, fenceP, setP, waitC, takeC, addC, syncC, fenceC, setC,
+          Event.bump?, Option.some.injEq, reduceCtorEq, Event.wait.injEq]
+        refine ⟨fun b hb hc => ?_, fun cmp n m ms hw hr => ?_⟩
+        · first
+          | (cases hb; done)
+          | (subst hb; subst hc; simp [Counter.IsBarrier] at barrier; done)
+          | (subst hb; subst hc
+             first
+             | (refine ⟨[prodA], _, ?rost, ?nodup, rfl, ?memb, rfl, ?arr⟩
+                case rost => simp [t01Roster]
+                case nodup => simp
+                case memb => simp
+                case arr =>
+                  first
+                  | (left; simp [Trace.arrivals, Event.bump?]; done)
+                  | (right; refine ⟨ctaM .acquire, ?_⟩; simp [Trace.arrivals, Event.bump?]))
+             | (refine ⟨[consA], _, ?rost, ?nodup, rfl, ?memb, rfl, ?arr⟩
+                case rost => simp [t01Roster]
+                case nodup => simp
+                case memb => simp
+                case arr =>
+                  first
+                  | (left; simp [Trace.arrivals, Event.bump?]; done)
+                  | (right; refine ⟨ctaM .acquire, ?_⟩; simp [Trace.arrivals, Event.bump?])))
+        · first
+          | (cases hw; done)
+          | (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier] at barrier; done)
+          | (obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+             simp [t01Roster] at hr
+             subst hr
+             exact ⟨by simp, rfl, by simp [Trace.arrivals, Event.bump?], by simp [Trace.arrivals, Event.bump?]⟩)
 
 #print axioms k11_sound
-#print axioms barrier_sound
+#print axioms barrier_word_sound
+#print axioms barrier_phase_not_sound
+#print axioms barrier_rostered_sound
 #print axioms lock_sound
-#print axioms t01_sound
+#print axioms t01_rostered_sound
 
 end VeriTile.Tests.E2ReadsFromDetermined
