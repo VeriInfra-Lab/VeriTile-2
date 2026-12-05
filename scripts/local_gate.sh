@@ -218,7 +218,7 @@ if [ "$lean" = 1 ]; then
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
-             "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.StepCommCanonicalClient"
+               "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
@@ -288,6 +288,7 @@ if [ "$lean" = 1 ]; then
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch"
              "lake build bench.dist.tutorials.T04.Proofs.Delivered tests.lean.dist.Tutorial04Delivered"
              "lake build bench.dist.tutorials.T04.Proofs.Selected tests.lean.dist.Tutorial04CellInterval tests.lean.dist.T04RouteStages"
+             "lake build bench.dist.tutorials.T04.Proofs.Completed tests.lean.dist.Tutorial04Completed"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
