@@ -38,6 +38,45 @@ set_option maxHeartbeats 4000000 in
 theorem bothCallsRetained (flags p : RegionName) : casCounts (repeated flags p).nodes = 4 := by rfl'
 #axiomsClean bothCallsRetained
 
+-- A non-K11 common helper must not consume the historical first K11
+-- namespace. Walk the result sites, including branches inside regions.
+private def single (flags : RegionName) : Body := with_triton_signature
+    {pointers := [("flags", .i32)]} in triton {
+  rank = dl.rank()
+  n = dl.num_ranks()
+  barrier_all_intra_node_atomic_cas_block(rank, rank, n, flags)
+}
+
+private def afterGrid (flags p : RegionName) : Body := with_triton_signature sig in triton {
+  rank = dl.rank()
+  n = dl.num_ranks()
+  barrier_on_this_grid(p, use_cooperative=true)
+  barrier_all_intra_node_atomic_cas_block(rank, rank, n, flags)
+}
+
+mutual
+private def resultNames : Node → List RegName
+  | .site s => s.dest.toList.map (·.name)
+  | .branch _ a b => nodeResultNames a ++ nodeResultNames b
+  | .loop _ _ b => nodeResultNames b
+  | _ => []
+private def nodeResultNames : List Node → List RegName
+  | [] => []
+  | node :: rest => resultNames node ++ nodeResultNames rest
+end
+
+private def originalK11Name (body : Body) : Bool :=
+  let names := nodeResultNames body.nodes
+  names.contains "__triton_dist_k11_remote" &&
+    !(names.any (·.startsWith "__triton_dist_call_"))
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 4000000 in
+theorem firstCallNamesPreserved (flags p : RegionName) :
+    originalK11Name (single flags) = true ∧ originalK11Name (afterGrid flags p) = true :=
+  ⟨by rfl', by rfl'⟩
+#axiomsClean firstCallNamesPreserved
+
 /-- error: TritonDist: region input depends on CTA memory or an event -/
 #guard_msgs in
 example (flags p : RegionName) : Body := with_triton_signature sig in triton {
