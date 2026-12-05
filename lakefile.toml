@@ -555,6 +555,7 @@ globs = [
   "tests.lean.dist.T07ConsumerWait",
   "tests.lean.dist.T07GemmSegment",
   "tests.lean.dist.T07Concurrent",
+  "tests.lean.dist.T07SupportedShape",
   "tests.lean.dist.SourceHelperSyntax",
   "tests.lean.InterpFloatCensus",
   "tests.lean.dist.TritonDistSyntax",
