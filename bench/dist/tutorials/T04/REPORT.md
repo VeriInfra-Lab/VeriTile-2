@@ -108,7 +108,7 @@ Under the default flags (`ONLINE_QUANT_FP8` off, `N = 7168`, `M·topk` a multipl
 - K7;
 - the complete repaired K6 dispatch and combine launches.
 
-These cover the copy loops, the data and split-header puts, fence, the two added CTA barriers, thread-0 signal and EQ wait. The verbatim launches are rejected source programs. GPU execution was not run. No correctness, DRF or liveness theorem is claimed. The issues above, the FP8 signal ordering and the refused FP8-path forms listed under the transcription table remain open for #156 and frontend work.
+These cover the copy loops, the data and split-header puts, fence, the two added CTA barriers, thread-0 signal and EQ wait. The verbatim launches are rejected source programs. GPU execution was not run. The transcription alone establishes the typed sites. The following sections state the proved data and race properties; general DRF and liveness remain open. The issues above, the FP8 signal ordering and the refused FP8-path forms listed under the transcription table remain open for #156 and frontend work.
 
 ## Delivered regions in repaired default BF16 dispatch and combine
 
@@ -120,7 +120,20 @@ The [three-rank client](../../../../tests/lean/dist/Tutorial04Delivered.lean) mi
 
 The [per-cell interval](Proofs/Selected.lean) permits other scheduler steps to write to the four K6 buffers when the source and destination cells of the selected transfers are preserved. The proof samples each nonblocking source at delivery. In the [two-rank client](../../../../tests/lean/dist/Tutorial04CellInterval.lean), a sibling CTA loads 41 from local input and stages it in a disjoint source cell after data delivery and before header delivery. That same source cell previously held 7. The selected data reaches PE1 as 9, and the received header still records return row one.
 
-A second client applies the slotted dispatch and transposed combine readback theorems with two PEs, one expert per PE and two BF16 words per row. Each launch posts its own transfers. The combine quotation uses the dispatch's actual received offset and a separately staged PE1 payload of 19. Both destination cells start at 7. The host observation point under decision list cd remains open.
+A second client applies the slotted dispatch and transposed combine readback theorems with two PEs, one expert per PE and two BF16 words per row. Each launch posts its own transfers. The combine quotation uses the dispatch's actual received offset and a separately staged PE1 payload of 19. Both destination cells start at 7.
+
+## Host read and delivery on the repaired BF16 route
+
+The [two-rank client](../../../../tests/lean/dist/Tutorial04HostRead.lean) exercises the PE0-to-PE1 dispatch and combine route at global reach. Dispatch reads the return offset at T04:582, the count at 586–587, and the selected BF16 data when concat materializes the view at 598. In combine the slice at 626 becomes a BF16 input to the conversion at 633. The combine client requires that the host slice contain row 3. Both clients start with a signal different from the current round value.
+
+| Source variant | Signed observations on this fixture |
+| --- | --- |
+| Issuer quiet before the exit barrier | All 512 callers wait on the issuing CTA's delivered counter. The exit barrier and SET fire, then the same proxy thread polls EQ2 and reads the word. `protected_run` proves a physical host read of each selected word and absence of `DataRace` in that run's full history. The observed BF16 values are 9 and 11; the two dispatch header fields both contain 1. |
+| Same route with issuer quiet removed | The K6 reader CTA returns from EQ2 before the selected delivery. Immediately after the delivery a separate proxy thread legally reads the same BF16 value. `unprotected_host` proves a `DataRace` between the delivery write and that read. Their order in the recorded history supplies no happens-before edge. |
+
+The signed execution rule prohibits reading an in-flight address. Once the transfer has issued, [every successful read](Proofs/HostReadPoint.lean) of the selected destination returns its matching source word. A value-only theorem therefore cannot detect the missing quiet. The [race judgment](Proofs/HostRace.lean) distinguishes the variants. The fence check covers its position in the pinned transcription.
+
+The [protected history proof](Proofs/QuietRaceFree.lean) covers the exercised schedule of each route. The adjacent delivery and proxy read in the no-quiet history are reachable after EQ2. On the quiet route, once all 512 issuer quiets fire, the [exit invariant](Proofs/QuietHost.lean) preserves an empty pending queue through every reachable exit suffix. A delivery after EQ2 is then impossible. The [separate width-128 source client](Proofs/HostGeometry.lean) checks the two corresponding physical columns and first-round dispatch SET2 and combine SET3/EQ3. The S4 fixture has two columns and uses EQ2 in both modes. A whole-grid DRF theorem, the full 128-column host run and the FP8 branch remain open.
 
 ## Reproduction
 
@@ -128,6 +141,6 @@ Run from the repository root with the pinned Lean toolchain:
 
 ```sh
 python3 bench/dist/tutorials/T04/check_sources.py
-lake build bench.dist.tutorials.T04.Kernels
+lake build bench.dist.tutorials.T04.Kernels tests.lean.dist.Tutorial04HostRead
 python3 scripts/check_docs.py
 ```
