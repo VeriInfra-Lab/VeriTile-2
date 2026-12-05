@@ -191,6 +191,18 @@ def check_launches(module):
     modes = [bound(call, k6, extra) for call in launches[A2A]]
     if [(m['MODE'], m['recv_offset']) for m in modes] != [('0', 'None'), ('1', 'combine_offset')]:
         raise ValueError('K6 launches changed their MODE or recv_offset bindings')
+    initial_bank = [n for n in ast.walk(module) if isinstance(n, ast.Assign) and n.lineno == 531]
+    if len(initial_bank) != 1 or ast.unparse(initial_bank[0]) != 'act_pos = 1':
+        raise ValueError('initial bank must flip to zero in the first round')
+    rounds = [node for node in ast.walk(module) if isinstance(node, ast.For)
+              and ast.unparse(node.target) == 'round']
+    if (len(rounds) != 1 or ast.unparse(rounds[0].iter) != 'range(1, 4)'
+            or ast.unparse(rounds[0].body[0]) != 'act_pos ^= 1'
+            or [m['call_count'] for m in modes] != ['round * 2', 'round * 2 + 1']):
+        raise ValueError('expected first-round dispatch EQ2 and combine EQ3')
+    roles = [[ast.unparse(arg) for arg in launch.args[1:3]] for launch in launches[A2A]]
+    if roles != [['send_buf', 'recv_buf'], ['recv_buf', 'send_buf']]:
+        raise ValueError('combine must reverse the physical send and receive buffers')
     for name in ('_kernel', '_quant_kernel', '_dequant_kernel'):
         bound(launches[name][0], function(module, name), [])
 
@@ -265,6 +277,8 @@ def main():
         original.replace('combined_tokens = send_buf[', 'combined_tokens = recv_buf['))))
     rejects('combine proxy observes the reference', lambda: check_host_layout(ast.parse(
         original.replace('assert_close(combined_tokens.float(),', 'assert_close(combine_ref.float(),'))))
+    rejects('combine reuses the dispatch count', lambda: check_launches(ast.parse(
+        original.replace('1,  # as we call the kernel twice', '0,  # as we call the kernel twice'))))
     check_launches(module)
     check_host_layout(module)
     rejects('compact stride in padded buffer', lambda: check_host_layout(
@@ -294,7 +308,7 @@ def main():
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
     print('T04 passed: 4 complete body/ABI checks, the compiled K7, 2 folded K6 launches as rejected source '
-          'programs and their compiled repaired launches, K5, 5 host launches, 9 original rejection controls, both b1 source splices, 5 b1/host rejection controls, the BF16 host read points and '
+          'programs and their compiled repaired launches, K5, 5 host launches, 9 original rejection controls, both b1 source splices, 6 b1/host rejection controls, the BF16 host read points and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 

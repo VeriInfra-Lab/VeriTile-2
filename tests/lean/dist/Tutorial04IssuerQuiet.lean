@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T04.Proofs.IssuerQuiet
+import bench.dist.tutorials.T04.Proofs.HostGeometry
 
 /-! K6 b1's source projection, on the two reciprocal CTAs and both modes.
 The thread roster and its counter are checked independently of host readback. -/
@@ -36,5 +36,21 @@ example : lower (sample Bool.true)
     [.mk (.initiate {Repaired.dataPut (sample Bool.true) with
       completion := some ⟨.delivered (.thread ⟨0,[1]⟩ 0 0),.add,1,.shmem .release⟩}) none,
      .mk (.fence (.shmem .release)) none] = none := by rfl'
+/-- On the first host combine the chosen columns are row three of PE1.
+Both directions use EQ3 on the peer flag, while the small EQ2 scheduler
+witness describes a separate run. -/
+theorem combine_columns (i : Fin 2) :
+    ∃ t, (HostGeometry.visits Bool.true Bool.false).bind (·[2]?) = some (.mk (.initiate t) none) ∧
+      t.src[i.val]? = some ⟨.global 0, "src", 512 + i.val⟩ ∧
+      t.dst[i.val]? = some ⟨.global 1, "dst", 384 + i.val⟩ := by
+  obtain ⟨t,issued,source,dest,_,_⟩ := HostGeometry.two_columns Bool.true i
+  refine ⟨t,issued,source.trans ?_,dest.trans ?_⟩ <;> fin_cases i <;> rfl
+
+example : ((HostGeometry.visits Bool.true Bool.true).bind (·[7]?)).map SiteEvent.event ≠
+    some (.wait (.word ⟨.global 1,"flag",0⟩) .eq 2 (.shmem .acquire)) := by
+  rw [HostGeometry.combine_signal_pair.2]
+  decide
+
+#axiomsClean combine_columns
 #axiomsClean source_and_roster
 end VeriTile.Tests.T04IssuerQuiet
