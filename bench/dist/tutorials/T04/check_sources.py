@@ -1,4 +1,4 @@
-# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:143-180,572-606
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:90,143-180,233-276,572-633
 # Licence: MIT
 # Changes: rewritten as a minimal example; compare the host expressions and BF16 control flow against the pinned tutorial; add mutation controls.
 """Check the pinned T04 kernels: complete bodies, folded K6 launches and their repairs, frontend diagnostics and host launches."""
@@ -6,13 +6,14 @@ import ast
 import copy
 from hashlib import sha256
 from pathlib import Path
+from textwrap import dedent
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT))
-from scripts.bench.jit_correspondence import check, check_statement_function
+from scripts.bench.jit_correspondence import check, check_statement_function, quotation
 
 PIN = '8b644b8256ff5c669c6b30d56b21f6eed6edab424fd28ea0b7a67d725ccd2b6e'
 A2A = 'all_to_all_kernel'
@@ -128,6 +129,27 @@ def check_bodies(original, module, fixture, kernels, abi=ABI, folded=FOLDED):
     require(check_statement_function(original, kernels, 'ceil_div', 'ceil_div'))
 
 
+def check_quiet_bodies(kernels, quiet_bodies):
+    """Compare the complete b1 code against the two independently pinned repaired bodies."""
+    for name in FOLDED:
+        base_header, base_body = quotation(kernels, name + '_repaired', raw_python=True)
+        quiet_header, quiet_body = quotation(quiet_bodies, name + '_b1', raw_python=True)
+        expected_header = (base_header.replace(name + '_repaired', name + '_b1')
+                           .replace(': Body :=', ': Program :=')
+                           .replace('with_local_jit_helpers in', 'with_k6_quiet in with_local_jit_helpers in'))
+        declaration = 'def ' + name + '_b1 '
+        if quiet_header.partition(declaration)[2] != expected_header.partition(declaration)[2]:
+            raise ValueError(f'{name}: b1 binder or signature changed')
+        original = ast.parse(dedent(base_body))
+        actual = ast.parse(dedent(quiet_body))
+        fences = [i for i, stmt in enumerate(original.body) if ast.unparse(stmt) == 'libshmem_device.fence()']
+        if len(fences) != 1 or ast.unparse(original.body[fences[0] + 1]) != '__syncthreads()':
+            raise ValueError(f'{name}: expected exit fence and CTA barrier')
+        original.body.insert(fences[0] + 1, ast.parse('libshmem_device.quiet()').body[0])
+        if ast.dump(actual) != ast.dump(original):
+            raise ValueError(f'{name}: expected the sole b1 edit to be a per-thread quiet after the fence')
+
+
 def bound(call, fn, extra):
     """Names a launch binds: positional and keyword arguments, `**kwargs`, autotune keys and defaults."""
     params = [a.arg for a in fn.args.args]
@@ -189,6 +211,8 @@ def check_host_layout(module):
         597: 'off += MAX_NUM_TOKENS',
         598: 'dispatched_tokens, s = torch.concat(token_vec), torch.concat(scale_vec) if ONLINE_QUANT else None',
         606: 'combine_splits_cumsum = splits_to_cumsum(combine_send_splits)',
+        626: 'combined_tokens = send_buf[:scattered_input_cur_rank.shape[0]]',
+        633: 'torch.testing.assert_close(combined_tokens.float(), combine_ref.float(), rtol=1e-5, atol=1e-5)',
     }
     for line, text in expected.items():
         actual = statements.get(line)
@@ -228,6 +252,19 @@ def main():
     fixture = (HERE / 'SourceCases.lean.in').read_text()
     kernels = (HERE / 'Kernels.lean').read_text()
     check_bodies(original, module, fixture, kernels)
+    quiet_bodies = (HERE / 'Proofs' / 'IssuerQuiet.lean').read_text()
+    check_quiet_bodies(kernels, quiet_bodies)
+    quiet = '    libshmem_device.quiet()\n'
+    for name, occurrence in FOLDED.items():
+        pos = quiet_bodies.index(quiet) if occurrence == 0 else quiet_bodies.rindex(quiet)
+        rejects(name + ' missing issuer quiet', lambda: check_quiet_bodies(
+            kernels, quiet_bodies[:pos] + quiet_bodies[pos + len(quiet):]))
+    rejects('fence omitted from the b1 transcription', lambda: check_quiet_bodies(
+        kernels, quiet_bodies.replace('    libshmem_device.fence()\n', '', 1)))
+    rejects('combine observes the wrong buffer', lambda: check_host_layout(ast.parse(
+        original.replace('combined_tokens = send_buf[', 'combined_tokens = recv_buf['))))
+    rejects('combine proxy observes the reference', lambda: check_host_layout(ast.parse(
+        original.replace('assert_close(combined_tokens.float(),', 'assert_close(combine_ref.float(),'))))
     check_launches(module)
     check_host_layout(module)
     rejects('compact stride in padded buffer', lambda: check_host_layout(
@@ -257,7 +294,7 @@ def main():
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
     print('T04 passed: 4 complete body/ABI checks, the compiled K7, 2 folded K6 launches as rejected source '
-          'programs and their compiled repaired launches, K5, 5 host launches, 9 rejection controls, the BF16 host-layout path and '
+          'programs and their compiled repaired launches, K5, 5 host launches, 9 original rejection controls, both b1 source splices, 5 b1/host rejection controls, the BF16 host read points and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 
