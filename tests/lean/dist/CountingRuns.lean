@@ -267,7 +267,14 @@ theorem counter_no_fault (w : CellWrites) (s : DistState)
     (zero : (s.cell flag).readAs .nat = some 0) {cs f}
     (run : Run (counterLaunch w) ((counterLaunch w).initial s) cs f) : ¬ Fault (counterLaunch w) f := by
   obtain ⟨h,g,inv⟩ := tracksRun run (initialTracks w s zero)
-  rintro ⟨a,cur,pc,stuck,notBlocked⟩
+  rintro (⟨a,cur,pc,stuck,notBlocked⟩ | bad)
+  swap
+  · obtain ⟨o, ho, -⟩ := bad
+    refine Run.no_pending_of_noInitiate (fun a pc s h t k e x hx tr ev => ?_) run o ho
+    simp only [counterLaunch] at e
+    split at e
+    · cases e
+    · cases e; simp at hx; subst hx; unfold emission at ev; split at ev <;> cases ev
   obtain ⟨r,rfl,atCur⟩ := active inv pc
   have clear (p) : ¬ InFlight f.trace p := by simpa [Machine.trace,inv.hist] using clearHistory h p
   have touch (fin : Bool) (p : Addr) (hp : p ∈ reads r fin ∪ writes r fin) :=

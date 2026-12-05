@@ -32,7 +32,7 @@ theorem unreadable_fault (tma : Bool) (w : CellWrites) (init : DistState)
     unfold FinalSchedule.payload at *
     simpa only [t,acquired,p,published,embed,w.read_other _ _ _ _ (by decide : pe3Remote ≠ marker),
       w.read_other _ _ _ _ (by decide : pe3Local ≠ marker)] using h
-  refine ⟨_,t,appendRun (phase_prefix tma phase) (.cons one (.cons two (.nil _))),ready,reader,.ready 2,ready,?_,trivial⟩
+  refine ⟨_,t,appendRun (phase_prefix tma phase) (.cons one (.cons two (.nil _))),ready,.inl ⟨reader,.ready 2,ready,?_,trivial⟩⟩
   rintro ⟨f,st⟩
   obtain ⟨m,ok,_⟩ := at_ready ready st
   change (FinalSchedule.payload tma t.mem).map _ = some m at ok

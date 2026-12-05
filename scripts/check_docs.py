@@ -56,9 +56,9 @@ DERIVED_SOURCES = {
     'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
-    'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean'),
+    'VeriTile/Dist/Frontend/TritonExt': ('Swizzle.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'SignedSum.lean', 'WarpPrefix.lean'),
     'VeriTile/Dist/Frontend/TritonDist': ('Segments.lean',),
-    'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'MoeCdiv.lean', 'P2PTransferViews.lean', 'MulticastWordView.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistSignedIntegers.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean'),
+    'tests/lean/dist': ('SwizzleSource.lean', 'SourceHelpers.lean', 'ProcedureHelpers.lean', 'ElementHelper.lean', 'MoeCdiv.lean', 'P2PTransferViews.lean', 'MulticastWordView.lean', 'Tutorial06Put.lean', 'Tutorial06Order.lean', 'TritonDistFrontend.lean', 'TritonDistSignedIntegers.lean', 'TritonDistAtomicBridge.lean', 'TritonDistRegions.lean', 'WarpPrefixSource.lean'),
     'bench/dist/moe': ('ControlKernels.lean',),
     'bench/dist/moe/all_to_all_vdev_2d_offset_inter_node': ('all_to_all_vdev_2d_offset_inter_node.py', 'Kernels.lean',
                                                      'SourceCases.lean.in'),
@@ -66,7 +66,10 @@ DERIVED_SOURCES = {
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
                                               'SourceCases.lean.in', 'Kernels.lean'),
-    'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in'),
+    'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
+                                'Kernels.lean', 'SourceCases.lean'),
+    'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in',
+                                 'Proofs/HostLayout.lean', 'Proofs/Delivered.lean', 'Proofs/RoutedLaunch.lean', 'check_sources.py'),
     'bench/dist/tutorials/T05': ('05-intra-node-reduce-scatter.py', '05-intra-node-reduce-scatter-fixed.py',
                                 'common_ops_k11.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/tutorials/T06': ('06-inter-node-reduce-scatter.py', '06-inter-node-reduce-scatter-fixed.py', 'Kernels.lean', 'K11Offset.lean',
@@ -140,9 +143,10 @@ def attribution_records(notices, errors):
 def check_source_header(source, path, record):
     section, licence, sites = record
     if (path.parent == FROZEN_FP4
-            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T04'),
-                                Path('bench/dist/tutorials/T05'), Path('bench/dist/moe/all_to_all_vdev_2d_offset')}
-                and path.suffix == '.py')
+            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T03'),
+                                Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05'),
+                                Path('bench/dist/moe/all_to_all_vdev_2d_offset')}
+                and path.suffix == '.py' and path.name != 'check_sources.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
         if not source.is_file():

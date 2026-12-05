@@ -4,6 +4,8 @@
 import VeriTile.Dist.Frontend.TritonExt.SignedSum
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Triton.DSL.StatementJitFunctions
+import VeriTile.Dist.Frontend.TritonExt.WarpPrefix
+import VeriTile.Dist.Frontend.TritonDist.RawPython
 
 namespace VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 open Lean Elab Term Meta
@@ -114,6 +116,23 @@ private def tupleBody (f : StatementJitFunction) (args : Array Argument) (dst : 
     out := out.push (← `(tritonStmt| $d:ident = $value:tritonExpr)).raw
   return out
 
+/-- Bind the three actual runtime operands once, then alpha-rename the
+reviewed imported loop and its return. No scan value is supplied by Lean. -/
+private def warpBody (args : Array Argument) (dst : Ident) : Rewrite (Array Syntax) := do
+  let actuals ← bindActuals WarpPrefix.warpPrefix.parameters args
+  let mut names : List (Name × Ident) := []
+  let mut out := #[]
+  for (formal, value) in actuals do
+    let arg ← fresh
+    out := out.push (← `(tritonStmt| $arg:ident = $value:tritonExpr)).raw
+    names := (formal.toName, arg) :: names
+  for name in [`i,`val] do
+    names := (name, ← fresh) :: names
+  let (body, result) ← WarpPrefix.boundedBody WarpPrefix.warpPrefix
+  out := out ++ body.map (fun st => substitute names st.raw)
+  let result : Operand := ⟨substitute names result.raw⟩
+  return out.push (← `(tritonStmt| $dst:ident = $result:tritonExpr)).raw
+
 private def call? (s : Syntax) : Option (Name × Array Argument) := do
   let `(tritonExpr| $name:ident($args:statementJitArgument,*)) := s | none
   return (name.getId.eraseMacroScopes, args.getElems)
@@ -132,6 +151,9 @@ private partial def lower (s : Syntax) (constants : List Name) : Rewrite (Array 
           alt.isOfKind ``StatementJitFunctions.helperCall then
         return ← lower alt constants
     return ← lower s[0]! constants
+  if let `(tritonStmt| $dst:ident = $fn:ident($args:statementJitArgument,*)) := s then
+    if fn.getId.eraseMacroScopes == `warp_prefix_sum_kernel then
+      return ← warpBody args.getElems dst
   if let `(tritonStmt| $a:ident, $b:ident $[, $rest:ident]* = $fn:ident($args:statementJitArgument,*)) := s then
     let f? := match fn.getId.eraseMacroScopes.toString with
       | "swizzle_2d" => some swizzleM
@@ -189,7 +211,12 @@ def signatureNames (signature : Syntax) : TermElabM (List Name × List Name) := 
   else if caller.isOfKind ``SourceProcedures.sourceParams || caller.isOfKind ``SourceProcedures.sourceProcedure then
     constants := caller[6].getSepArgs.toList.map (·.getId.eraseMacroScopes)
   else throwErrorAt caller "use local JIT helpers with a pasted call signature or source procedure"
-  let .ok source := RawSourceText.normalize raw.getAtomVal | throwErrorAt raw "invalid local helper source"
+  let source ← match VeriTile.Dist.Frontend.TritonDist.RawPython.normalize? (← getEnv) raw.getAtomVal with
+    | .ok (some source) => pure source
+    | .ok none => match RawSourceText.normalize raw.getAtomVal with
+      | .ok source => pure source
+      | .error msg => throwErrorAt raw "{msg}"
+    | .error msg => throwErrorAt raw "{msg}"
   let parsed ← match Parser.runParserCategory (← getEnv) `term ("triton {\n" ++ source ++ "\n}") with
     | .ok body => pure body
     | .error e => throwErrorAt raw "{e}"

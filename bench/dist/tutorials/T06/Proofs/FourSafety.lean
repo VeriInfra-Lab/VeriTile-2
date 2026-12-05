@@ -175,13 +175,17 @@ private theorem release_enabled (tma : Bool) (w : CellWrites) (s : Config Nat) (
 private theorem before_no_fault {w : CellWrites} {init : DistState} {cs s} (tma : Bool)
     (pre : Run (WorldBarrier.launch Bool.true w) ((WorldBarrier.launch Bool.true w).initial init) cs s)
     (zeros : ∀ r, (init.cell (marker r)).readAs .nat = some 0) : ¬ Fault (launch tma w) (embed s) := by
-  intro ⟨a,c,atPC,disabled,unblocked⟩
+  rintro (⟨a,c,atPC,disabled,unblocked⟩ | pend)
+  swap
+  · obtain ⟨o, ho, bad⟩ := pend
+    refine phase_no_fault pre (.inr ⟨o, ho, PendingFault.of_more_cursors (l := launch tma w) (u := embed s) rfl rfl rfl (fun a h => ?_) bad⟩)
+    cases e : s.pc a <;> simp_all [embed, mapped]
   cases old : s.pc a with
   | some prev =>
     have eq : prev = c := Option.some.inj (by simpa [embed,old,mapped] using atPC)
     subst c
     apply phase_no_fault pre
-    refine ⟨a,prev,old,?_,?_⟩
+    refine .inl ⟨a,prev,old,?_,?_⟩
     · rintro ⟨z,one⟩; exact disabled ⟨_,replay_step tma pre one⟩
     · cases prev with
       | ready => trivial
@@ -233,7 +237,9 @@ private theorem after_no_fault {tma : Bool} {w : CellWrites} {init : DistState} 
     have b := runBalance run tr (by simp [balanced,Launch.initial,Machine.trace])
     simp only [balanced,empty,List.countP_nil,Nat.add_zero] at b
     unfold Transfer.pending at pos; omega
-  intro ⟨a,c,atPC,disabled,unblocked⟩
+  rintro (⟨a,c,atPC,disabled,unblocked⟩ | ⟨o,ho,_⟩)
+  swap
+  · simp [empty] at ho
   rcases roles a with ⟨r,rfl⟩ | ⟨r,rfl⟩ | na
   · rcases reader r with retire | park | execute | stop
     · rw [retire] at atPC; cases atPC
@@ -288,7 +294,7 @@ theorem unreadable_marker_fault (tma : Bool) (w : CellWrites) (init : DistState)
     change (s.mem.cell (marker r)).readAs .nat = none
     rw [frame _ (fun _ eq => (by decide : ("T06.final.stream" : RegionName) ≠ "p2p") (congrArg Addr.region eq))]
     exact bad
-  refine ⟨cs,f,phase_prefix tma phase,parked,issuer r,_,parked,?_,?_⟩
+  refine ⟨cs,f,phase_prefix tma phase,parked,.inl ⟨issuer r,_,parked,?_,?_⟩⟩
   · rintro ⟨z,one⟩
     cases one with
     | segment ready _ _ _ _ => rw [parked] at ready; cases ready

@@ -307,7 +307,9 @@ private theorem progress (inv : FetchAddObservation.Inv c) (hn : (c.mem.cell cou
 
 theorem safe (w : CellWrites) (s : DistState) (zero : (s.cell counter).readAs .nat = some 0) : Safe (launch w) s := by
   refine ⟨launchSound w,(launchDetRaceFree w s).1,?_⟩
-  rintro sched final run ⟨a,cur,pc,stuck,_⟩
+  rintro sched final run (⟨a,cur,pc,stuck,_⟩ | ⟨o,ho,_⟩)
+  swap
+  · simp [(runInv run (initialInv w s)).pending] at ho
   obtain ⟨n,hn⟩ := counterRun run (initialInv w s) ⟨0,zero⟩
   exact stuck (progress (runInv run (initialInv w s)) hn pc)
 

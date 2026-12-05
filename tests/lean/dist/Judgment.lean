@@ -134,7 +134,13 @@ theorem launchDRF (w : CellWrites) (σ : DistState) : DRF (launch w) σ := by
 /-- The stuck wait is a blocked group, not a fault. -/
 theorem launchSafe (w : CellWrites) (σ : DistState) : Safe (launch w) σ := by
   refine ⟨launchSound w, launchDRF w σ, ?_⟩
-  rintro sched f run ⟨a, cursor, atPC, stuck, fault⟩
+  rintro sched f run (⟨a, cursor, atPC, stuck, fault⟩ | bad)
+  swap
+  · obtain ⟨o, ho, -⟩ := bad
+    refine Run.no_pending_of_noInitiate (fun a pc s h t k e x hx tr ev => ?_) run o ho
+    cases pc <;> simp [launch] at e
+    obtain ⟨rfl, rfl, _⟩ := e
+    simp at hx; subst hx; simp [waitOf] at ev
   rcases reach run with rfl | rfl
   · by_cases ha : a = actor
     · subst ha; exact stuck ⟨_, openStep w σ⟩
