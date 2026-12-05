@@ -308,3 +308,26 @@ size 32. It does not certify other imports, dtypes, native numerical results,
 or a complete Pow contract. Invalid metadata, changed casts, pointer fields,
 bindings or evidence fail the mandatory extraction gate, even for a port with
 an existing translation marker.
+
+
+### Merge-lane fingerprint scheduling (#969)
+
+The default full gate still runs the complete signed fingerprint and witness
+checks, including on main. The parallel section first builds all signed root
+modules and interpreter executables and creates a separate comparator snapshot;
+the fingerprint check, replays, interpreter regressions, and read-only Python/FP
+suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). Commands
+are reported in the same order in both modes. The source-mutating negative
+fork-target probes run exclusively after that section.
+
+Only a coordinator lane cut from the pinned main commit may request
+`bash scripts/local_gate.sh --lane-base=BASE_SHA`. The optional impact check
+uses Lean's source-header dependency reader over the signed modules' full
+local import closure. It requires a clean, distinct descendant of the pinned
+main commit. Any protected check script, toolchain/Lake configuration, frozen
+table, deletion, aliased or uncertain import, or other unknown input forces the
+complete fingerprint check. The gate explicitly prints the skip reason if it
+is eligible. The frozen-base and witness checks still run. With no flag, on
+main itself, or on any classification error, the complete check runs. The
+staging workflow additionally runs the full fingerprint check on the default
+branch every four hours; that is not a skip lane.
