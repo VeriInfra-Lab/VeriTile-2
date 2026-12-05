@@ -8,16 +8,14 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 
 /-! Non-compiled source fixture checked by `check_sources.py` against
 `all_to_all_single_2d.py` and `lake env lean --stdin`.
-Each definition below reproduces one exact frontend diagnostic on the
-verbatim D1 distributed kernels:
-1. `all_to_all_single_2d_kernel` (`D1:43-72`): `tgt_rank - 1` at `D1:62` inside
-   `for tgt_rank in range(pid, WORLD_SIZE, npid):` is rejected by
-   `SignedIntegers.rejectNaturalSub` in distributed `Body` elaboration.
+1. `all_to_all_single_2d_kernel` (`D1:43-72`): now elaborates cleanly under
+   guarded strided-loop subtraction (`#1094`; also compiled in `Kernels.lean`).
 2. `cp_from_recv_buf` (`D1:76-112`, verbatim with `if IS_INTRA_NODE:`):
    `SignedSum.lower` rejects `get_element_at(output_splits_cumsum, pid - 1)`
-   at `D1:101` with `get_element_at index must be scalar`.
+   at `D1:101` with `get_element_at index must be scalar` (`#1095`).
 3. `cp_from_recv_buf_intra` (`IS_INTRA_NODE=True` folded): hits the same
-   `get_element_at index must be scalar` diagnostic after the K11 barrier call. -/
+   `get_element_at index must be scalar` diagnostic after the K11 barrier call
+   (`#1095`). -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.SourceCases
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
