@@ -2,6 +2,7 @@ import bench.dist.moe.moe_reduce_rs.Proofs.RepairedProducers
 import VeriTile.Staging.Dist.TritonDistProgram
 import VeriTile.Dist.HB
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 namespace VeriTile.Bench.MoeReduceRS.CounterRepair
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -11,15 +12,14 @@ set_option maxRecDepth 20000
 private def address (rank : Nat) (region : RegionName) : Addr := ⟨.global rank,region,0⟩
 private def issuer (pid : Nat) := Agent.thread ⟨0,[pid]⟩ 0 0
 
-/-- The counter allocation is projected as int32 throughout. The ring SET uses
-the peer's int64 NVSHMEM word. For the producers the local ready store is observed
-at the ordinary-layout diagnostic boundary of #1167; #1168 owns its typed SET. -/
+/-- The producer counter and ready words use the host's int32 allocations.
+The ring SET uses the peer's int64 NVSHMEM word. -/
 private def args (pid : Nat) : LaunchArgs where
   agent := issuer pid
   numRanks := 2
   symmetric := fun region => region == "signal"
   signalRegion := fun p =>
-    if p.region = "counter" then some .int32
+    if p.region = "counter" ∨ p.region = "ready" then some .int32
     else if p.region = "signal" then some (.nvshmem Bool.true) else none
   waitReading := .eq
   order := fun _ _ => Equiv.refl _
@@ -79,6 +79,41 @@ theorem repaired_roles (keep swap : Bool) :
   cases keep <;> cases swap <;> exact ⟨by rfl',by rfl',by rfl',by rfl'⟩
 
 
+/-- Run two contributors at the elected source boundary. The first RMW reads
+the supplied int32 backing word and the last gets the counted result of the
+first update. After the typed SET, read back the plain reset from the actual
+segment and retain that backing cell for the next invocation. -/
+private def round (keep swap : Bool) (backing : MemCell) :
+    Option (Nat × Nat × MemCell × Option MemCell × MemCell) := do
+  let b := producer keep
+  let oldFirst ← (Frontend.SignalRegion.Reading.int32.fromStorage "D4 first counter" backing).toOption
+  let (_, nextWord, none) ← inspect b (if swap then 1 else 0) oldFirst | none
+  let oldLast ← nextWord.readAs .nat
+  let launch := args (if swap then 0 else 1)
+  let cut ← b.start.prepare launch locals
+  let (g,k) ← cut.next
+  let .update f := (g.head.emission launch.agent).data | none
+  let counted := f nextWord
+  let lastValue ← counted.readAs .nat
+  let physical := cut.evaluated.state.writeMemTyped .int "counter" 0 (lastValue : Int)
+  let set ← (k.resume g [some nextWord]).prepare launch physical
+  let (pub,rest) ← set.next
+  let done ← (rest.resume pub [none]).prepare launch set.evaluated.state
+  guard done.next.isNone
+  return (oldFirst,oldLast,counted,pub.head.store,done.evaluated.state.mem "counter" 0)
+
+private def expectedRound : Nat × Nat × MemCell × Option MemCell × MemCell :=
+  (0,1,.of .nat 2,some (.of .nat 1),.of .int 0)
+
+/-- In the two-tile fixture the first call starts at the host's signed zero.
+The second starts from the first call's actual reset, with the two CTA roles
+reversed. A stale initial count of one cannot follow the non-last first path. -/
+theorem reset_across_calls (keep swap : Bool) :
+    round keep swap (.of .int 0) = some expectedRound ∧
+    ((round keep swap (.of .int 0)).bind fun result => round keep (!swap) result.2.2.2.2)
+      = some expectedRound ∧ round keep swap (.of .int 1) = none := by
+  cases keep <;> cases swap <;> exact ⟨by rfl', by rfl', by rfl'⟩
+
 /-- Project the complete persistent producer's actual tid and branch after the
 tile-end barrier. Used by the public repaired-source probe on two different lanes. -/
 def persistentElection (body : Body) (worker : Agent) : Option (Option Event) := do
@@ -125,7 +160,11 @@ theorem pair_history {P} (l : Launch P) (payload : Addr) (ringPath keep swap : B
 #axiomsClean original_ring_roles
 #axiomsClean release_has_no_direct_edge
 #axiomsClean repaired_roles
+#axiomsClean paired_updates
 #axiomsClean pair_history
+#axiomsClean reset_across_calls
+#print_trust_assumptions pair_history
+#print_trust_assumptions reset_across_calls
 
 end
 end VeriTile.Bench.MoeReduceRS.CounterRepair

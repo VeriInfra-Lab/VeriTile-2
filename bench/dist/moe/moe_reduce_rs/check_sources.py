@@ -41,9 +41,10 @@ def parse_roots(source):
         for d in f.decorator_list)}
 
 
+PRODUCERS = ("moe_gather_rs_grouped_gemm_kernel", "moe_gather_rs_grouped_gemm_persistent_kernel")
 REPAIRED_COUNTERS = {
-    "moe_gather_rs_grouped_gemm_kernel": ("ordinary", "counter_ptr + group_id", "gpu"),
-    "moe_gather_rs_grouped_gemm_persistent_kernel": ("persistent", "counter_ptr + group_id", "gpu"),
+    PRODUCERS[0]: ("ordinary", "counter_ptr + group_id", "gpu"),
+    PRODUCERS[1]: ("persistent", "counter_ptr + group_id", "gpu"),
     "reduce_topk_reduce_scatter_ring_intra_node_kernel": ("ring", "counter_this_chunk_ptr + segment", "sys"),
 }
 
@@ -134,7 +135,7 @@ def check_producer_pointers(source, lean):
     signature = lean.split("def producerSig : CallSignature where", 1)[1].split("scalars :=", 1)[0]
     declared = re.findall(r'\("([^"]+)", \.(\w+)\)', signature)
     assert [name for name, _ in declared] == ["counter_ptr", "barrier_ptr"], "producer pointer names"
-    for kernel_name in ("moe_gather_rs_grouped_gemm_kernel", "moe_gather_rs_grouped_gemm_persistent_kernel"):
+    for kernel_name in PRODUCERS:
         actual = arguments(wrapper, functions[kernel_name], kernel=True)
         for name, dtype in declared:
             allocation = fields[host[actual[name]]]
@@ -213,18 +214,17 @@ def sig : CallSignature where
 def check_repair_controls(fixed):
     """Elaborate the two full fixed functions at default A14 and follow the persistent tid guard."""
     template = (HERE.parent / "ControlKernels.lean").read_text()
-    functions = list(REPAIRED_COUNTERS)[:2]
     header = 'import bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair\n' + template.split(
-        "namespace " + functions[0] + "\n", 1)[0]
+        "namespace " + PRODUCERS[0] + "\n", 1)[0]
     source = fixed.splitlines()
     roots = parse_roots(fixed)
     parts = [header]
-    for name in functions:
+    for name in PRODUCERS:
         section = template.split("namespace " + name + "\n", 1)[1].split("\nend " + name, 1)[0]
         preamble, quoted = section.split("] in triton {\n", 1)
         fn = roots[name]
         body = "\n".join(source[fn.body[0].lineno - 1:fn.end_lineno])
-        if name == functions[0]:
+        if name == PRODUCERS[0]:
             directive = "set_option tritonDist.inferImplicitRegions false in"
             assert preamble.count(directive) == 1
             preamble = preamble.replace(directive, "/-- error: TritonDist: region requires launch-determined control -/\n#guard_msgs in")

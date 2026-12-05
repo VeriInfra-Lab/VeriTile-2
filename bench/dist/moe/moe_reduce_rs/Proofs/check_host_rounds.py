@@ -236,7 +236,8 @@ def main():
                 for rank in (0, 1):
                     run(HERE / name, fixed, persistent, mesh, rank)
     print("D4: 16 two-invocation host replays across two PEs; both producer variants and both consumer topologies; "
-          "original reads prior call's two ones; moved reset blocks until this call publishes.")
+          "original reads prior call's two ones; moved reset blocks until this call publishes; "
+          "both calls read 0 then 1 on each counter and plain-reset both to 0.")
 
 
 if __name__ == "__main__":
