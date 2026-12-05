@@ -1,5 +1,7 @@
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Dist.Frontend.TritonExt.Swizzle
+import VeriTile.Dist.Frontend.TritonDist.TypedPointers
+import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.TritonExtConstexpr
 open VeriTile.Triton
@@ -88,6 +90,50 @@ example (count ranks : Int) : twoShotVectorCount count ranks =
       VEC_SIZE = tl.cast(4, tl.int32)
       vector_count = elems_per_rank // VEC_SIZE
     } := rfl
+
+section DistributedStorage
+open VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def payloadSignature (d : SourceDType) : CallSignature :=
+  { pointers := [("send_data", d), ("out", .i32)] }
+
+/-- D2:279,414, retaining a caller-supplied storage dtype and the
+distributed rank query. Every constructor is elaborated, not just BF16. -/
+private def payloadWidth (d : SourceDType) (send_data out : RegionName) : Body :=
+  with_triton_signature (payloadSignature d) in triton {
+    rank = dl.rank()
+    elem_size = tl.constexpr(send_data.dtype.element_ty.primitive_bitwidth) // 8
+    tl.store(out + rank, elem_size)
+  }
+
+theorem payloadWidthBF16 (send_data out : RegionName) :
+    payloadWidth .bf16 send_data out = with_triton_signature (payloadSignature .bf16) in triton {
+      rank = dl.rank()
+      elem_size = tl.cast(2, tl.int32)
+      tl.store(out + rank, elem_size)
+    } := rfl
+
+theorem payloadWidthFP32 (send_data out : RegionName) :
+    payloadWidth .fp32 send_data out = with_triton_signature (payloadSignature .fp32) in triton {
+      rank = dl.rank()
+      elem_size = tl.cast(4, tl.int32)
+      tl.store(out + rank, elem_size)
+    } := rfl
+
+#axiomsClean payloadWidthBF16
+#axiomsClean payloadWidthFP32
+
+/-- error: tl.constexpr requires a statically known value -/
+#guard_msgs in
+example (send_data out : RegionName) : Body :=
+  with_triton_signature (payloadSignature .bf16) in triton {
+    rank = dl.rank()
+    elem_size = tl.constexpr(unknown.dtype.element_ty.primitive_bitwidth) // 8
+    tl.store(out + rank, elem_size)
+  }
+
+end DistributedStorage
 
 -- reduce_scatter.py:404. A pointer dtype has no primitive-width property.
 /-- error: tl.constexpr requires a statically known value -/

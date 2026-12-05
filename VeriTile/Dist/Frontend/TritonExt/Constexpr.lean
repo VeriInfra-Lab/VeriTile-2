@@ -404,6 +404,12 @@ def elaborateBlock : TermElab := fun stx expected => do
   let lowered ← prepare (bareBindings stmts) stmts
   elabTerm (← liftMacroM `(triton { $lowered* })) expected
 
+-- The upstream signature reader can case-split finite pointer storage
+-- discriminators, but fixes its own result to ComputeKernel. Do the same
+-- static specialization before reading the widths, retaining the caller's
+-- expected type (in particular, the distributed Body).
+open private finitePointerDiscriminator? from VeriTile.Triton.DSL.CallSignature
+
 @[term_elab VeriTile.Triton.DSL.CallSignature.withSignature,
   term_elab VeriTile.Triton.DSL.CallSignature.withCall]
 def elaborateSource : TermElab := fun stx expected => do
@@ -413,6 +419,17 @@ def elaborateSource : TermElab := fun stx expected => do
     | throwUnsupportedSyntax
   let `(triton { $stmts:tritonStmt* }) := parsed | throwUnsupportedSyntax
   unless stmts.any (containsCall ·.raw) do throwUnsupportedSyntax
+  if let some target := expected then
+    let profile ← instantiateMVars (← elabTermEnsuringType stx[1] (mkConst ``CallSignature))
+    if let some discriminator ← finitePointerDiscriminator? profile then
+      let goal ← mkFreshExprSyntheticOpaqueMVar target
+      let branches ← goal.mvarId!.cases discriminator
+      for branch in branches do
+        branch.mvarId.withContext do
+          let selected ← exprToSyntax (branch.subst.apply profile)
+          let result ← elabTerm (stx.setArg 1 selected.raw) (some (← branch.mvarId.getType))
+          branch.mvarId.assign result
+      return ← instantiateMVars goal
   let lowered ← prepare (← signatureBindings stx[1] stmts) stmts
   let source := String.intercalate "\n" (lowered.toList.map (PythonFullConstructors.render ·.raw))
   let replacement := Syntax.atom original.getHeadInfo ("{\n" ++ source ++ "\n}")
