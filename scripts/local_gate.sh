@@ -127,6 +127,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.StateViews"
              "lake build tests.lean.dist.SourceHelpers"
              "lake build tests.lean.dist.WarpPrefixSource"
+             "lake build tests.lean.dist.LaneSource"
              "lake build tests.lean.dist.ProcedureHelpers"
              "lake build tests.lean.dist.ElementHelper"
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
