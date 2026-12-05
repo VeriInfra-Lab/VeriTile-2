@@ -128,12 +128,12 @@ The [two-rank client](../../../../tests/lean/dist/Tutorial04HostRead.lean) exerc
 
 | Source variant | Signed observations on this fixture |
 | --- | --- |
-| Issuer quiet before the exit barrier | All 512 callers wait on the issuing CTA's delivered counter. The exit barrier, SET and peer EQ fire. `protected_run` proves a physical host read of each selected word and absence of `DataRace` in that run's full history. The observed BF16 values are 9 and 11; the two dispatch header fields both contain 1. |
-| Same route with issuer quiet removed | The peer returns from EQ before the selected delivery. After that delivery the proxy legally reads the same BF16 value. `unprotected_host` proves a `DataRace` between the delivery write and that read. Their order in the recorded history supplies no happens-before edge. |
+| Issuer quiet before the exit barrier | All 512 callers wait on the issuing CTA's delivered counter. The exit barrier and SET fire, then the same proxy thread polls EQ2 and reads the word. `protected_run` proves a physical host read of each selected word and absence of `DataRace` in that run's full history. The observed BF16 values are 9 and 11; the two dispatch header fields both contain 1. |
+| Same route with issuer quiet removed | The K6 reader CTA returns from EQ2 before the selected delivery. Immediately after the delivery a separate proxy thread legally reads the same BF16 value. `unprotected_host` proves a `DataRace` between the delivery write and that read. Their order in the recorded history supplies no happens-before edge. |
 
 The signed execution rule prohibits reading an in-flight address. Once the transfer has issued, [every successful read](Proofs/HostReadPoint.lean) of the selected destination returns its matching source word. A value-only theorem therefore cannot detect the missing quiet. The [race judgment](Proofs/HostRace.lean) distinguishes the variants. The fence check covers its position in the pinned transcription.
 
-The [protected history proof](Proofs/QuietRaceFree.lean) covers these staged two-CTA executions. The [separate width-128 source client](Proofs/HostGeometry.lean) checks the two corresponding physical columns and first-round dispatch SET2 and combine SET3/EQ3. The S4 fixture has two columns and uses EQ2 in both modes. A whole-grid DRF theorem, the full 128-column host run and the FP8 branch remain open.
+The [protected history proof](Proofs/QuietRaceFree.lean) covers the exercised schedule of each route. The adjacent delivery and proxy read in the no-quiet history are reachable after EQ2. On the quiet route, once all 512 issuer quiets fire, the [exit invariant](Proofs/QuietHost.lean) preserves an empty pending queue through every reachable exit suffix. A delivery after EQ2 is then impossible. The [separate width-128 source client](Proofs/HostGeometry.lean) checks the two corresponding physical columns and first-round dispatch SET2 and combine SET3/EQ3. The S4 fixture has two columns and uses EQ2 in both modes. A whole-grid DRF theorem, the full 128-column host run and the FP8 branch remain open.
 
 ## Reproduction
 
