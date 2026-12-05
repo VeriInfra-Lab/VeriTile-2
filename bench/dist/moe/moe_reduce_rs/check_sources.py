@@ -60,6 +60,33 @@ def check_host(original, fixed):
     assert position("ctx.gemm_done_flag.zero_") < position("ctx.reduce_stream.wait_stream")
 
 
+def check_reference(source):
+    """Bind the post-GEMM spec to the tensor, axes and destination in the non-overlapped entry."""
+    host = next(fn for fn in ast.parse(source).body
+                if getattr(fn, "name", "") == "run_moe_reduce_rs_triton_non_overlap")
+    assignments = {ast.unparse(stmt.targets[0]): stmt for stmt in host.body
+                   if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1}
+    for left, right in [
+        ("(M, K_per_rank)", "x.shape"), ("N", "weights.shape[-1]"),
+        ("topk", "chosen_experts.shape[1]"), ("ntokens", "M // topk"),
+        ("ntokens_per_rank", "ntokens // torch.distributed.get_world_size()"),
+        ("grouped_gemm_out", "torch.empty((M, N), dtype=x.dtype, device=torch.cuda.current_device())"),
+        ("out", "torch.empty((ntokens_per_rank, N), dtype=x.dtype, device=torch.cuda.current_device())"),
+    ]:
+        expression = ast.parse(right, mode="eval").body
+        assert left in assignments and ast.dump(assignments[left].value) == ast.dump(expression), left
+    launches = [call for call in ast.walk(host) if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Subscript) and isinstance(call.func.value, ast.Name)]
+    assert {call.func.value.id for call in launches} == {"moe_grouped_gemm_kernel", "moe_grouped_gemm_persistent_kernel"}
+    assert len(launches) == 2 and all(ast.unparse(call.args[2]) == "grouped_gemm_out" for call in launches)
+    expected = nodes("""
+        out_reduce_topk = torch.sum(grouped_gemm_out.reshape(ntokens, topk, N), dim=1, keepdim=False)
+        torch.distributed.reduce_scatter_tensor(out, out_reduce_topk)
+        return out
+    """)
+    assert [ast.dump(stmt) for stmt in host.body[-3:]] == expected, "D4 reference sum or scatter changed"
+
+
 def check_producer_pointers(source, lean):
     """Follow actual host arguments through both launches to the producer signature."""
     functions = {f.name: f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef)}
@@ -115,6 +142,7 @@ def check(source, fixed, lean):
     assert match["statements"] == 6
     check_producer_pointers(source, lean)
     check_host(source, fixed)
+    check_reference(source)
     return kernels
 
 def probe_whole(kernel, source):
