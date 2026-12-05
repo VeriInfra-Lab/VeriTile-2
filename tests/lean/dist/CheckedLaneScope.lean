@@ -1,0 +1,581 @@
+import VeriTile.Dist.Frontend.TritonDist.DistProcedures
+import VeriTile.Meta.StatementAudit
+
+/-! Candidate ck(b) controls. The ordinary binder's existing refusal tests
+remain unchanged. These use the separately opted-in checked adapter. -/
+namespace VeriTile.Tests.CheckedLaneScope
+open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+open VeriTile.Dist.Frontend.TritonDist.DistProcedures
+open VeriTile.Dist.Frontend.TritonExt.Profiler
+open VeriTile.Dist.Frontend.RegionHandoff
+
+private def laneSource : SourceProcedure := with_dist_source in
+  with_triton_params (out) constexpr_args [] in triton {
+    t = tid(0)
+    st(out + t, 1)
+  }
+
+private def laneBinding : Binding := {
+  source := laneSource, signature := {pointers := [("out", .i32)]}, lane := Bool.true }
+
+private def sig : CallSignature := {
+  pointers := [("p", .i32), ("q", .i32), ("r", .i32), ("g", .i64), ("buf", .u64)] }
+
+-- The 12 final controls N1a–N5, plus the stricter-entry and A13/W4 extras.
+-- N1a: a closing barrier is required on *every* return path.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    lanes(p)
+    if num != 1:
+      x = 1
+    else:
+      __syncthreads()
+    tl.store(q, 1)
+  }
+
+-- N1b: a prior separator is not a closing barrier.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    __syncthreads()
+    lanes(p)
+    tl.store(q, 1)
+  }
+
+-- N1c: two calls cannot share their closing barrier.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    lanes(p)
+    lanes(r)
+    __syncthreads()
+  }
+
+-- N2a: an intervening CTA store.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    lanes(p)
+    tl.store(q, 1)
+    __syncthreads()
+  }
+
+-- N2b: an intervening CTA event.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    lanes(p)
+    libshmem_device.fence()
+    __syncthreads()
+  }
+
+-- N2c: CTA-owned memory work before the call, without separator.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    tl.store(q, 1)
+    lanes(p)
+    __syncthreads()
+  }
+
+-- N2d: the enabled record is not a disabled-profiler identity.
+/-- error: profiler recording requires ENABLE_PROFILING=False -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    prof = Profiler.create(profiler_buffer=buf, group_id=0, num_groups=1,
+      is_leader=(tid(0) == 0), ENABLE_PROFILING=True)
+    lanes(p)
+    prof = prof.record(is_start=True, task_type=0)
+    __syncthreads()
+  }
+
+-- N3a: both branches have barriers, but a load determines their guard.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    s = tl.load(q)
+    __syncthreads()
+    lanes(p)
+    if s == 1:
+      __syncthreads()
+    else:
+      __syncthreads()
+  }
+
+-- N3b: the closing barrier depends on tid.
+/-- error: TritonDist: unsupported region control or lane-dependent CTA statement -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    t = tid(0)
+    lanes(p)
+    if t < 2:
+      __syncthreads()
+  }
+
+-- N3c: the closing barrier is nested in a data-dependent loop.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    lanes(p)
+    for i in range(tl.load(q)):
+      __syncthreads()
+  }
+
+-- N4: the explicit exit orders its own lanes, not later CTA work.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    with dl.simt_exec_region() as (t,n):
+      st(r + t, 1)
+    tl.store(q, 1)
+    lanes(p)
+    __syncthreads()
+  }
+
+-- N5: A9 does not excuse a CTA memory access before the arrival.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    lanes(p)
+    tl.store(q, 1)
+    barrier_on_this_grid(g, True)
+  }
+
+-- Stricter-entry consequence: neither does the explicit exit discharge
+-- CTA work before the explicit region.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    tl.store(q, 1)
+    with dl.simt_exec_region() as (t,n):
+      st(r + t, 1)
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Additional controls: ordinary A13 barriers are not absorbed, and W4 does
+-- not supply the A9 exit premise.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
+/-- error: TritonDist: checked region grid exit requires cooperative A9 -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    barrier_on_this_grid(g, use_cooperative=False)
+  }
+
+-- A9 retains its own CTA event and does not become an entry separator for
+-- a subsequent lane call.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    barrier_on_this_grid(g, True)
+    lanes(r)
+    __syncthreads()
+  }
+
+-- A rebinding by a loop destroys the prior launch provenance, even if its
+-- name originally held a program id.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    for pid in range(tl.load(q)):
+      x = pid
+    __syncthreads()
+    lanes(p)
+    if pid == 0:
+      __syncthreads()
+    else:
+      __syncthreads()
+  }
+
+-- An arbitrary vector register is not a scalar binding between the
+-- call and its closing barrier, even though the alias itself reads no cell.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    vec = tl.arange(0, 4)
+    __syncthreads()
+    lanes(p)
+    copied_vec = vec
+    __syncthreads()
+  }
+
+-- Review 1(a): a fragment may not end with an unclosed call, even with
+-- no subsequent CTA statement to trigger the intervening-work check.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    lanes(p)
+  }
+
+private def runtimeScalarSig : CallSignature :=
+  {sig with scalars := [("n", .integer)]}
+
+-- Review 1(b): pure runtime arithmetic does not manufacture launch
+-- provenance. Both syntactic arms close, but their guard is inadmissible.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature runtimeScalarSig in triton {
+    m = n + 0
+    lanes(p)
+    if m == 1:
+      __syncthreads()
+    else:
+      __syncthreads()
+  }
+
+-- Review 1(c): an A9 arrival is not adjacent if evaluating the
+-- pointer requires a CTA memory access.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    barrier_on_this_grid(g + tl.load(q), True)
+  }
+
+-- Even launch-determined outer CTA loops containing a checked lane call
+-- are not supported by the current path planner.
+/-- error: TritonDist: checked region requires a supported launch-determined source path -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    for i in range(0, 2):
+      lanes(p)
+  }
+
+-- A data-dependent early exit makes its lexical continuation unreliable.
+-- The checked adapter itself must refuse, not rely on the later frontend.
+/-- error: TritonDist: checked region does not support early return -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    s = tl.load(q)
+    if s == 1:
+      return
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- P2-shaped: after a genuine explicit region and validated disabled record,
+-- a lane call is immediately closed by the source CTA barrier.
+private def direct (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    prof = Profiler.create(profiler_buffer=buf, group_id=0, num_groups=1,
+      is_leader=(tid(0) == 0), ENABLE_PROFILING=False)
+    with dl.simt_exec_region() as (t,n):
+      st(r + t, 2)
+    prof = prof.record(is_start=True, task_type=0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, tl.cast(1, tl.int32))
+  }
+
+-- P1-shaped: the call's closing evidence is on its lexical continuation,
+-- in a later branch. A9 is retained rather than replaced. On a path with
+-- no lane call a genuine source __syncthreads is ordinary whole-CTA work.
+private def branched (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    prof = Profiler.create(profiler_buffer=buf, group_id=0, num_groups=1,
+      is_leader=(tid(0) == 0), ENABLE_PROFILING=False)
+    pid = tl.program_id(0)
+    num = tl.num_programs(0)
+    if pid == 0:
+      with dl.simt_exec_region() as (t,n):
+        st(r + t, 2)
+      prof = prof.record(is_start=True, task_type=0)
+      lanes(p)
+      prof = prof.record(is_start=False, task_type=0)
+    prof = prof.record(is_start=True, task_type=1)
+    if num != 1:
+      barrier_on_this_grid(g, use_cooperative=True)
+    else:
+      __syncthreads()
+    tl.store(q, tl.cast(1, tl.int32))
+  }
+
+private def separated (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    tl.store(q, tl.cast(1, tl.int32))
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+    tl.store(q + 1, tl.cast(2, tl.int32))
+  }
+
+-- A closing barrier also separates preceding work from a later call:
+-- it closes only one call, and no additional physical barrier is invented.
+private def consecutive (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(r)
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Entry evidence can cross a launch guard. On the no-call arm the real
+-- separator is retained as an ordinary barrier.
+private def separatedBranch (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    tl.store(q, tl.cast(1, tl.int32))
+    __syncthreads()
+    if pid == 0:
+      lanes(p)
+      __syncthreads()
+    tl.store(q + 1, tl.cast(2, tl.int32))
+  }
+
+private def pureCastBetween (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    lanes(p)
+    scalar = tl.cast(num, tl.int64)
+    __syncthreads()
+  }
+
+private def localCta (pid : Nat) : Cta := ⟨0,[pid]⟩
+private def args (pid count : Nat) (lane : Option Nat) : LaunchArgs where
+  agent := lane.elim (.cta (localCta pid)) (.thread (localCta pid) 0)
+  numRanks := 2
+  symmetric := fun _ => Bool.true
+  waitReading := .eq
+  order := fun _ _ => Equiv.refl _
+  wholeCta := lane.isNone
+  threadCount := 2
+  handoffWords := some ⟨perCta, perCta_separated⟩
+  cooperativeGrid := some (7,count)
+
+private noncomputable def traceAux (a : LaunchArgs) : Nat → Cursor → BlockState →
+    Option (List (Event × Option MemCell))
+  | 0, _, _ => none
+  | fuel + 1, cursor, state => do
+    let prepared ← cursor.prepare a state
+    let some (group,rest) := prepared.next | return []
+    guard group.readLane.isNone
+    let events := (group.head :: group.tail).map fun e => (e.event, e.store)
+    return events ++ (← traceAux a fuel rest prepared.evaluated.state)
+
+private noncomputable def trace (body : Body) (pid count : Nat) (lane : Option Nat) :
+    Option (List (Event × Option MemCell)) :=
+  traceAux (args pid count lane) 20 body.start {
+    (default : BlockState) with
+    pids := DistState.programIds [pid], numPids := fun _ => count }
+
+private noncomputable def events (body : Body) (pid count : Nat) (lane : Option Nat) :
+    Option (List Event) := (trace body pid count lane).map (List.map Prod.fst)
+
+private def twoCtaHandoffs (c : Cta) : List Event :=
+  [ctaEntry perCta c, ctaExit perCta c 1 2, ctaEntry perCta c, ctaExit perCta c 2 2]
+
+private def twoLaneHandoffs (c : Cta) (lane : Nat) : List Event :=
+  [threadEntry perCta c 1, .access .store ⟨.global 0,"r",lane⟩ (.atomic .gpu .relaxed),
+   threadExit perCta c, threadEntry perCta c 2,
+   .access .store ⟨.global 0,"p",lane⟩ (.atomic .gpu .relaxed), threadExit perCta c]
+
+private def grid (count : Nat) : List Event :=
+  [.bump ⟨.rendezvous 14, .add, 1, .atomic .gpu .release⟩,
+   .wait (.rendezvous 14) .ge count (.atomic .gpu .acquire)]
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem immediateExitIsExactlyOneRoundPerCall :
+    events (direct "p" "q" "r" "g" "buf") 0 1 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (direct "p" "q" "r" "g" "buf") 0 1 (some 1) = some (twoLaneHandoffs (localCta 0) 1) := by
+  constructor <;> rfl'
+#axiomsClean immediateExitIsExactlyOneRoundPerCall
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem exitBeforeA9OrSourceBarrier :
+    events (branched "p" "q" "r" "g" "buf") 0 2 none =
+      some (twoCtaHandoffs (localCta 0) ++ grid 2) ∧
+    events (branched "p" "q" "r" "g" "buf") 0 1 none =
+      some (twoCtaHandoffs (localCta 0)) ∧
+    events (branched "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some (twoLaneHandoffs (localCta 0) 1) := by
+  exact ⟨by rfl', by rfl', by rfl'⟩
+#axiomsClean exitBeforeA9OrSourceBarrier
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- No scan/handoff is manufactured for a CTA that did not call the lane
+source. The no-call branch still reaches its own A9 or ordinary barrier.
+The single-grid, pid=1 shape is not a valid source launch; testing the
+unconstrained model shape ensures no barrier was removed by assuming pid
+bounds that this frontend does not establish. -/
+theorem noCallPathRetainsItsOwnBarrier :
+    events (branched "p" "q" "r" "g" "buf") 1 2 none = some (grid 2) ∧
+    events (branched "p" "q" "r" "g" "buf") 1 2 (some 1) = some [] ∧
+    events (branched "p" "q" "r" "g" "buf") 1 1 none =
+      some [.bump ⟨.phase (localCta 1) 0, .add, 1, .atomic .cta .release⟩,
+            .wait (.phase (localCta 1) 0) .ge 1 (.atomic .cta .acquire)] := by
+  exact ⟨by rfl', by rfl', by rfl'⟩
+#axiomsClean noCallPathRetainsItsOwnBarrier
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem entrySeparatorConsumed :
+    events (separated "p" "q" "r" "g" "buf") 0 1 none =
+      some [ctaEntry perCta (localCta 0), ctaExit perCta (localCta 0) 1 2] := by rfl'
+#axiomsClean entrySeparatorConsumed
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem distinctConsecutiveClosers :
+    events (consecutive "p" "q" "r" "g" "buf") 0 1 none =
+      some (twoCtaHandoffs (localCta 0)) ∧
+    events (consecutive "p" "q" "r" "g" "buf") 0 1 (some 1) =
+      some (twoLaneHandoffs (localCta 0) 1) := by
+  constructor <;> rfl'
+#axiomsClean distinctConsecutiveClosers
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem separatorOnOnlyOneArm :
+    events (separatedBranch "p" "q" "r" "g" "buf") 0 2 none =
+      some [ctaEntry perCta (localCta 0), ctaExit perCta (localCta 0) 1 2] ∧
+    events (separatedBranch "p" "q" "r" "g" "buf") 1 2 none =
+      some [.bump ⟨.phase (localCta 1) 0, .add, 1, .atomic .cta .release⟩,
+            .wait (.phase (localCta 1) 0) .ge 1 (.atomic .cta .acquire)] := by
+  constructor <;> rfl'
+#axiomsClean separatorOnOnlyOneArm
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+theorem pureCastDoesNotAddWork :
+    events (pureCastBetween "p" "q" "r" "g" "buf") 0 2 none =
+      some [ctaEntry perCta (localCta 0), ctaExit perCta (localCta 0) 1 2] := by rfl'
+#axiomsClean pureCastDoesNotAddWork
+
+/-- The declared ScalarType.integer channel uses exact mathematical Int,
+not an implicit fixed-width narrowing or natural-number truncation. -/
+theorem natToIntegerIsExact (n : Nat) (state : BlockState) :
+    evalOp (.castNatToInt (.constNat n)) state = some (Tile.scalar (Int.ofNat n)) := by
+  rw [evalOp, evalOp_constNat]
+  rfl
+#axiomsClean natToIntegerIsExact
+
+private def signedSource : SourceProcedure := with_dist_source in
+  with_triton_params (out,n) constexpr_args [] in triton {
+    t = tid(0)
+    m = t + 5
+    remaining = n - m
+    st(out + t, remaining)
+  }
+
+private def signedBinding : Binding := {
+  source := signedSource, signature := {pointers := [("out", .i32)], scalars := [("n", .integer)]},
+  lane := Bool.true }
+
+private def signedActual (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := signedBinding] in
+  with_triton_signature sig in triton {
+    n = dl.num_ranks()
+    lanes(p,n)
+    __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- A Nat-valued caller launch query enters the declared mathematical
+integer channel. A separately bound lane-specific offset can exceed that
+count, as in the prefix scan, so the signed difference is -4, not zero.
+Inlining without the binding also fails the distributed index check. -/
+theorem laneIntegerActualPreservesSignedDifference :
+    trace (signedActual "p" "q" "r" "g" "buf") 0 1 (some 1) =
+      some [(threadEntry perCta (localCta 0) 1, none),
+        (.access .store ⟨.global 0,"p",1⟩ (.atomic .gpu .relaxed), some ⟨.int,-4⟩),
+        (threadExit perCta (localCta 0), none)] := by rfl'
+#axiomsClean laneIntegerActualPreservesSignedDifference
+
+end VeriTile.Tests.CheckedLaneScope
