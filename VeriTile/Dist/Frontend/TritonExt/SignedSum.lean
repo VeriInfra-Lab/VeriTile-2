@@ -139,12 +139,22 @@ private def reduction? (e : Operand) : Option (Bool × Operand) :=
 
 abbrev Helper := Syntax → TermElabM (Option (Operand × Operand))
 
+/-- K11 intra-node CAS barrier call: synchronizes memory and writes no Triton register (#1095). -/
+private def isK11BarrierCall (s : Syntax) : Bool :=
+  match s.getArgs.toList with
+  | first :: second :: _ =>
+    first.getAtomVal == "barrier_all_intra_node_atomic_cas_block" && second.getAtomVal == "("
+  | _ => Bool.false
+
 /-- Names a statement may overwrite. All tuple and annotated targets precede
 the assignment token. Unknown forms conservatively invalidate every name they mention. -/
 private partial def writes (s : Syntax) : List Name := Id.run do
   let args := s.getArgs.toList
   if s.getKind == choiceKind || s.getKind == nullKind then
     return args.flatMap writes
+  if isK11BarrierCall s then return []
+  if let [inner] := args then
+    if isK11BarrierCall inner then return []
   if let first :: rest := args then
     if first.getAtomVal == "tl.store(" then return [] -- writes memory, not a register
     if first.isIdent then
@@ -316,7 +326,7 @@ private def signedRange? (facts : Facts) (s : Syntax) : Rewrite (Option Syntax) 
   let rawIndex ← fresh "vt_range_index"
   let adjusted ← (liftMacroM (rangeBody facts idx body) : TermElabM _)
   let next ← `(tritonStmt| for $rawIndex:ident in range(0,
-    (tl.cast(tl.cast($n:tritonExpr + ($w:tritonExpr - 1), tl.int32), tl.int64) // $w:tritonExpr)) {
+    (tl.cast(tl.cast($n:tritonExpr + $w:tritonExpr - 1, tl.int32), tl.int64) // $w:tritonExpr)) {
     $idx:ident = tl.cast($rawIndex:ident, tl.int32)
     $adjusted* })
   return some next.raw

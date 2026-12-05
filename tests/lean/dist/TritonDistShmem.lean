@@ -1,3 +1,4 @@
+import bench.dist.tutorials.T07.Kernels
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
@@ -232,17 +233,12 @@ private def binding (p : RegionName) : Body := triton {
   seen = observed
 }
 
-private def t07Signature : CallSignature where
-  pointers := [("ready_ptr", .i64)]
-  constexpr := ["ready_value", "source_pe"]
+/-- The same checked first-iteration cursor is used for every runtime source PE. -/
+private noncomputable def readyAt (layout : LaunchArgs) (state : BlockState) :=
+  (VeriTile.Bench.T07.repairedReady "signal" 7).start.prepare layout state
 
-private def repairedSite (ready_ptr : RegionName) (source_pe ready_value : Nat) : Body :=
-  with_triton_signature t07Signature in triton {
-    tile_ready = True
-    observed = libshmem_device.signal_wait_until(
-      ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)
-    tile_ready = tile_ready & (observed == ready_value)
-  }
+private def sourceState (pe : Int) :=
+  (default : BlockState).setReg "source_pe" .int [] (Tile.scalar pe)
 
 private def wordArgs : LaunchArgs :=
   { agent := block, numRanks := 1, symmetric := fun _ => Bool.true, waitReading := .eq,
@@ -258,7 +254,7 @@ private noncomputable def resumed (value : Option MemCell) : Option Nat := do
   return (← after.evaluated.state.regs .nat [] "seen").data PUnit.unit
 
 private noncomputable def repairedDecision (layout : LaunchArgs) : Option Bool := do
-  let first ← (repairedSite "signal" 3 7).start.prepare layout default
+  let first ← readyAt layout (sourceState 3)
   let (g, pc) ← first.next
   let .wait (.word p) .eq 7 (.shmem .acquire) := g.head.event | none
   guard (p == ⟨.global 0, "signal", 3⟩)
@@ -322,14 +318,14 @@ private def viewArgs (signedStorage : Bool) : LaunchArgs :=
   { wordArgs with signalRegion := fun p =>
       if p.region = "signal" then some (.nvshmem signedStorage) else none }
 
-/-- The event lowered from the actual repaired site. -/
+/-- The event lowered from the source-checked K17 first iteration at runtime slot three. -/
 private noncomputable def repairedEvent (layout : LaunchArgs) : Option Event := do
-  let first ← (repairedSite "signal" 3 7).start.prepare layout default
+  let first ← readyAt layout (sourceState 3)
   return (← first.next).1.head.event
 
-/-- `tile_ready` after resuming the actual site with a wait result. -/
+/-- `tile_ready` after resuming the checked K17 iteration with the returned word. -/
 private noncomputable def tileReady (result : MemCell) : Option Bool := do
-  let first ← (repairedSite "signal" 3 7).start.prepare wordArgs default
+  let first ← readyAt wordArgs (sourceState 3)
   let (g, pc) ← first.next
   let stop ← (pc.resume g [some result]).prepare wordArgs first.evaluated.state
   return (← stop.evaluated.state.regs .bool [] "tile_ready").data PUnit.unit
@@ -348,16 +344,31 @@ theorem int64ReadyFires {P} (l : VeriTile.Dist.Launch P) (a : Agent) :
   · simp [Machine.count?, counted]
   · rfl
 
+/-- Moving only the runtime register moves the signed acquire to slot one.
+An absent binding cannot prepare the event. Supplying six to the continuation
+sets the guard false (the signed EQ 7 itself returns only seven). -/
+theorem readyRuntimeRegister :
+    ((readyAt wordArgs (sourceState 1)).bind (·.next)).map (·.1.head.event) =
+      some (.wait (.word ⟨.global 0,"signal",1⟩) .eq 7 (.shmem .acquire)) ∧
+    readyAt wordArgs default = none ∧
+    tileReady (.of .nat 6) = some Bool.false ∧
+    Frontend.SignalRegion.checkEmission wordArgs.signalRegion (counted 7 7)
+      ⟨block,readyEvent,.noValue⟩ = .ok () := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
+#axiomsClean readyRuntimeRegister
+
 #axiomsClean int64ReadyFires
 
 /-- Zero and signed −1 block the EQ 7 wait. −1 is the uint64 word 2^64−1. -/
 theorem int64ReadyBlocks {P} (l : VeriTile.Dist.Launch P) (a : Agent) (m : DistState)
     (pending : List Outstanding) (result : Option MemCell) :
+    repairedEvent wordArgs = some readyEvent ∧
     install Bool.true 0 = .ok (counted 0 0) ∧
     install Bool.true (-1) = .ok (counted (-1) (2^64-1)) ∧
     ¬ Fire l ⟨counted 0 0, [], []⟩ ⟨a, readyEvent, .noValue⟩ m pending result ∧
     ¬ Fire l ⟨counted (-1) (2^64-1), [], []⟩ ⟨a, readyEvent, .noValue⟩ m pending result := by
-  refine ⟨by rfl, by rfl, ?_, ?_⟩ <;>
+  refine ⟨by rfl', by rfl, by rfl, ?_, ?_⟩ <;>
   · intro h
     cases h with
     | wait _ _ _ _ _ old hw hc =>
@@ -368,10 +379,10 @@ theorem int64ReadyBlocks {P} (l : VeriTile.Dist.Launch P) (a : Agent) (m : DistS
 #axiomsClean int64ReadyBlocks
 
 set_option maxRecDepth 8192 in
-/-- The wait result has the pinned uint64 type: a GE wait on signed −1 returns
-2^64−1 to the source register. A uint64 view of the int64 backing word is
-refused at installation and by the front end; an unprojected signed cell is
-not a wait result. -/
+/-- A separate GE binding accepts the full uint64 result. At the checked K17
+EQ site the signed int64 allocation installs through its NVSHMEM view, an
+unsigned allocation declaration is rejected, and the resumed register requires
+a counted word. -/
 theorem int64ReadyTypeAndView :
     resumed (some (.of .nat (2^64-1))) = some (2^64-1) ∧
     install Bool.false 7 = .error "ready: expected a uint64 cell" ∧

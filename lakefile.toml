@@ -566,6 +566,7 @@ globs = [
   "tests.lean.dist.StateViews",
   "tests.lean.dist.SourceHelpers",
   "tests.lean.dist.WarpPrefixSource",
+  "tests.lean.dist.WarpPrefixPremise",
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.DistProcedures",
@@ -665,6 +666,7 @@ globs = [
   "tests.lean.dist.Tutorial03Publication",
   "tests.lean.dist.Tutorial03Relay",
   "tests.lean.dist.Tutorial03HostRounds",
+  "tests.lean.dist.T03Initialization",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
@@ -719,6 +721,9 @@ globs = [
   "tests.lean.dist.Tutorial06StreamJudgment",
   "tests.lean.dist.Tutorial06FourJudgment",
   "tests.lean.dist.Tutorial08Overlap",
+  "tests.lean.dist.Tutorial08CounterRepair",
+  "tests.lean.dist.Tutorial08MeshHandoff",
+  "tests.lean.dist.Tutorial08ProducerSchedule",
   "tests.lean.dist.Tutorial06HostCopyRun",
   "tests.lean.dist.Tutorial06SignedStream",
   "tests.lean.dist.Tutorial06ScatterCut",
@@ -825,6 +830,10 @@ globs = ["bench.nanogpt.cross_entropy.+"]
 [[lean_lib]]
 name = "MoEReduceRS"
 globs = ["bench.dist.moe.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "MoEReduceAR"
+globs = ["bench.dist.moe.moe_reduce_ar.+"]
 
 [[lean_lib]]
 name = "MoEAGGroupGemm"

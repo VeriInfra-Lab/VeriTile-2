@@ -7,6 +7,8 @@ import subprocess
 import sys
 import textwrap
 
+from check_host_domain import check_host_domain
+
 HERE = Path(__file__).resolve().parent
 ORIGINAL = HERE / "07-overlapping-allgather-gemm.py"
 FIXED = HERE / "07-overlapping-allgather-gemm-fixed.py"
@@ -40,6 +42,7 @@ def check():
     assert hashlib.sha256(ORIGINAL.read_bytes().split(b"\n", 3)[3]).hexdigest() == (
         "34692d7a2fe28370aee901a63139545bb618168062d07a2a86c58d3abc5ede44"), "original pin"
     old, new = [ast.parse(p.read_text()) for p in (ORIGINAL, FIXED)]
+    check_host_domain(new)
     orig, fixed = jits(old), jits(new)
     assert set(orig) == {CONSUMER, PRODUCER}
     assert set(fixed) == {CONSUMER, PRODUCER, "publish_ready", "await_forward"}
@@ -68,9 +71,6 @@ def check():
     exact(new, "await_forward[1,]", ["await_forward[(1,)](signal_buffer[local_rank][recv_rank:], signal_target)"])
     exact(fixed[CONSUMER], "libshmem_device.signal_wait_until", [
         "libshmem_device.signal_wait_until(ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)"])
-    observed, = [node for node in ast.walk(fixed[CONSUMER]) if isinstance(node, ast.Assign)
-                 and [ast.unparse(target) for target in node.targets] == ["observed"]]
-    assert quoted("repairedReady") == [ast.dump(observed)], "K17 observed wait quotation differs"
     host = next(n for n in new.body if isinstance(n, ast.FunctionDef) and n.name == "cp_engine_producer_all_gather_put")
     assignments = [ast.unparse(n) for n in ast.walk(host) if isinstance(n, ast.Assign)]
     assert assignments.count("peer = node_rank * local_world_size + local_dst_rank") == 2, "remote PE"
@@ -84,6 +84,14 @@ def check():
     rounds = [n for n in ast.walk(fixed[CONSUMER]) if isinstance(n, ast.For)
               and ast.unparse(n.target) == "source_pe"]
     assert len(rounds) == 1 and ast.unparse(rounds[0].iter) == "range(rank_beg, rank_end + 1)", "covered tile flags"
+    loop = rounds[0]
+    # A first-iteration projection takes its loop index as an integer register.
+    preceding, = [body[index - 1] for parent in ast.walk(fixed[CONSUMER])
+                  for body in [getattr(parent, "body", None)] if isinstance(body, list)
+                  for index, stmt in enumerate(body) if index and stmt is loop]
+    assert ast.unparse(preceding) == "tile_ready = True", "first iteration must start ready"
+    assert quoted("repairedReady") == [ast.dump(stmt) for stmt in [preceding, *loop.body]], (
+        "K17 ready initialization, wait and continuation must match the repaired source")
     assert ast.unparse(rounds[0].body[-1]) == "tile_ready = tile_ready & (observed == ready_value)", "wait result"
     guards = [n for n in ast.walk(fixed[CONSUMER]) if isinstance(n, ast.If) and ast.unparse(n.test) == "tile_ready"]
     assert len(guards) == 1 and calls(guards[0].body[0], "a_desc.load") == calls(fixed[CONSUMER], "a_desc.load")

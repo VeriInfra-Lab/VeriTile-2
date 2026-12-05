@@ -400,6 +400,10 @@ def ag_gemm_persistent_op(a,
     assert a.dtype == b.dtype, "Incompatible dtypes"
 
     M_per_rank, K = a.shape
+    if not (0 <= rank < num_ranks and local_world_size > 0 and M_per_rank > 0 and BLOCK_M > 0):
+        raise AssertionError("K17 requires a valid rank and positive node size, local rows and block height")
+    if num_ranks != local_world_size and (num_ranks % local_world_size != 0 or M_per_rank % BLOCK_M != 0):
+        raise AssertionError("K17 multi-node shapes require whole nodes and block-aligned rows per rank")
     M = M_per_rank * num_ranks
     N_per_rank, K = b.shape
 
