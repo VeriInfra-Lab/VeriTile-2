@@ -63,6 +63,7 @@ DERIVED_SOURCES = {
     'bench/dist/moe/all_to_all_vdev_2d_offset_inter_node': ('all_to_all_vdev_2d_offset_inter_node.py', 'Kernels.lean',
                                                      'SourceCases.lean.in'),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
+    'bench/dist/moe/moe_reduce_ar': ('moe_reduce_ar.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
     'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
                                 'Kernels.lean', 'SourceCases.lean'),

@@ -781,6 +781,10 @@ name = "MoEReduceRS"
 globs = ["bench.dist.moe.moe_reduce_rs.+"]
 
 [[lean_lib]]
+name = "MoEReduceAR"
+globs = ["bench.dist.moe.moe_reduce_ar.+"]
+
+[[lean_lib]]
 name = "MoEAGGroupGemm"
 globs = ["bench.dist.moe.allgather_group_gemm.+"]
 
