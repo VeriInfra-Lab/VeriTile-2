@@ -5,6 +5,7 @@ import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Triton.DSL.SourceProcedures
 import Mathlib.Tactic.NormNum
 import Mathlib.Tactic.FinCases
+import Mathlib.Data.Fintype.Basic
 
 /-! The coordinator's #1097 decision admits only this bounded non-affine loop.
 The proof is a fork-side relational reading of the actual Python while and
