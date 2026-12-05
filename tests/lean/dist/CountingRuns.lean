@@ -269,7 +269,8 @@ theorem counter_no_fault (w : CellWrites) (s : DistState)
   obtain ⟨h,g,inv⟩ := tracksRun run (initialTracks w s zero)
   rintro (⟨a,cur,pc,stuck,notBlocked⟩ | bad)
   swap
-  · refine Run.no_inaccessible_pending (fun a pc s h t k e x hx tr ev => ?_) run bad
+  · obtain ⟨o, ho, -⟩ := bad
+    refine Run.no_pending_of_noInitiate (fun a pc s h t k e x hx tr ev => ?_) run o ho
     simp only [counterLaunch] at e
     split at e
     · cases e

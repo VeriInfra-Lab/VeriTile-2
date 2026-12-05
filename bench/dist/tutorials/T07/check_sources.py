@@ -114,6 +114,19 @@ def check():
           "4 writer paths, 2 wait sites, guarded descriptor load and pinned host bindings")
 
 
+def local_size_binding(kernel, launch, original):
+    """Distinguish the original kernel default from the repair's host argument."""
+    names = [arg.arg for arg in kernel.args.args]
+    local_position = names.index("local_world_size")
+    assert len(launch.args) <= local_position, "unexpected positional local_world_size"
+    local_keywords = [ast.unparse(kw.value) for kw in launch.keywords if kw.arg == "local_world_size"]
+    if original:
+        defaults = dict(zip(names[-len(kernel.args.defaults):], kernel.args.defaults))
+        assert ast.literal_eval(defaults["local_world_size"]) == 8 and not local_keywords, "original host default"
+    else:
+        assert local_keywords == ["local_world_size"], "repaired host must pass its local_world_size"
+
+
 def correspondence():
     """Check the complete typed K17 and K18 quotations and the repaired receive helper."""
     sys.path.insert(0, str(HERE.parents[3]))
@@ -148,6 +161,7 @@ def correspondence():
         host_calls = [call for call in ast.walk(tree) if isinstance(call, ast.Call)
                       and isinstance(call.func, ast.Subscript) and ast.unparse(call.func.value) == CONSUMER]
         assert len(host_calls) == 1 and ast.literal_eval(host_calls[0].args[flag]) is False
+        local_size_binding(jits(tree)[CONSUMER], host_calls[0], path == ORIGINAL)
         print(f"{path.name}: {definition}: {result['status']}, {result['statements']} statements; host sub-tile=False")
 
 

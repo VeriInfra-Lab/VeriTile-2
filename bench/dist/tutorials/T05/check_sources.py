@@ -3,6 +3,7 @@ import ast
 from hashlib import sha256
 from inspect import cleandoc
 from pathlib import Path
+import re
 import subprocess
 import sys
 from textwrap import dedent
@@ -123,8 +124,10 @@ def main():
             raise ValueError(result)
     probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=source_cases, text=True,
                            capture_output=True, cwd=HERE.parents[3], check=False)
-    errors = [line.split('error: ',1)[1] for line in (probe.stdout + probe.stderr).splitlines()
-              if 'error: ' in line]
+    errors = [
+        match.group(1) for line in (probe.stdout + probe.stderr).splitlines()
+        if (match := re.search(r"\berror(?:\([^)]*\))?: (.*)", line))
+    ]
     if probe.returncode != 1 or errors != ['tl.make_block_ptr shape: each entry must be a numeric literal or `$(t)` antiquote',
                                             'unsupported compound statement in Triton body']:
         raise ValueError(f'unexpected full-source results: {probe.returncode}, {errors}')

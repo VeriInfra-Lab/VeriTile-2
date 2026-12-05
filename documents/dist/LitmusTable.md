@@ -950,7 +950,10 @@ event of the whole block (decision D4, E-NV16).
   calling", and visibility holds at least "at the destination PE". E-NV11 and
   L-NV5 for the reader.
 - **Mark.** Q. D2: the same under both readings; the reader is the
-  destination.
+  destination. The model does not yet have this edge under reading `ownRank`:
+  there the issuer's `quiet` completion does not order the reader's load in
+  `HB`. Tracked by #819 (Decision A, to be re-signed with the M6 round of
+  #1091).
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
   on a `delivered` counter; `bump` of a `word`; `wait`; `access load plain`.
 

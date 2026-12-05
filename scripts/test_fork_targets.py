@@ -364,7 +364,8 @@ class ForkTargetGates(unittest.TestCase):
         self.assertIn('tests.lean.TileLangLower', direct)
         self.assertEqual([module for module in direct if module not in audited], [])
 
-    def stubs(self, kill=None, jobs='8', replay='0.3', edit=None):
+    def stubs(self, kill=None, jobs='8', replay='0.3', edit=None, overlap=False,
+              impact=None, fail=None, interp_delay='0'):
         """Return the environment, the trace file and the script of a gate whose every command is a stub that traces it.
         `edit`, a pair of strings, makes the script a copy of the gate with the first replaced by the second.
         A --replay stub traces its PID as `replay PID` and sleeps for `replay` seconds.
@@ -376,14 +377,39 @@ class ForkTargetGates(unittest.TestCase):
         stubs.mkdir()
         killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep {LINGER} ;; esac\n'
                   if kill else '')
+        # In the overlap probe the fingerprint job cannot finish until the
+        # three other categories have actually started. Fail rather than hang
+        # if a scheduler incorrectly inserts a barrier.
+        sync = (rf'''case "$*" in scripts/check_frozen_statements.py)
+i=0
+while ! (grep -q '^start python3 scripts/check_fork_target.py .* --replay$' "{trace}" &&
+         grep -q '^start bash tests/interp/run_regression.sh$' "{trace}" &&
+         grep -q '^start uv .*test_fp_\*.py$' "{trace}" &&
+         grep -q '^start python3 -B -m unittest discover -s scripts/interp ' "{trace}"); do
+  i=$((i+1)); [ "$i" -lt 200 ] || exit 9; sleep .05
+done
+;; esac
+''' if overlap else '')
+        impact_control = ('case "$*" in scripts/check_frozen_impact.py\\ --base\\ *)\n'
+                          + ('echo "[SKIP] test closure"; exit 0' if impact == 'skip' else
+                             'echo "[RUN] test closure"; exit 1' if impact == 'run' else
+                             'exit 2' if impact == 'error' else 'exit 0')
+                          + '\n;; esac\n' if impact else '')
+        failure = (f'case "$*" in *"{fail}") exit 7 ;; esac\n' if fail else '')
         for name in ['python3', 'lake', 'bash', 'uv']:
             # The gate fails on an empty module list (#962): the stub helper lists one module.
-            (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer +
-                                      'case "$*" in *registered_lean_modules.py*) echo tests.lean.StubProbe ;; esac\n'
-                                      f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
-                                      f'echo "end {name} $*" >>"{trace}"\n')
+            (stubs / name).write_text(f'#!/bin/sh\necho "start {name} $*" >>"{trace}"\n' + killer
+                                      + impact_control + sync
+                                      + 'case "$*" in *registered_lean_modules.py*) echo tests.lean.StubProbe ;; esac\n'
+                                      + f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
+                                      + f'case "$*" in tests/interp/run_regression.sh) sleep {interp_delay} ;; esac\n'
+                                      + f'echo "end {name} $*" >>"{trace}"\n' + failure)
             (stubs / name).chmod(0o755)
-        env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp, VERITILE_GATE_JOBS=jobs)
+        env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp)
+        if jobs is None:
+            env.pop('VERITILE_GATE_JOBS', None)
+        else:
+            env['VERITILE_GATE_JOBS'] = jobs
         gate = ROOT / 'scripts/local_gate.sh'
         if edit:
             text = gate.read_text()
@@ -393,10 +419,10 @@ class ForkTargetGates(unittest.TestCase):
             gate.write_text(text.replace(edit[0], edit[1], 1))
         return env, trace, gate
 
-    def stub_gate(self, timeout=60, **stubs):
+    def stub_gate(self, timeout=60, gate_args=(), **stubs):
         """Run the gate's own scheduling on stubs (see `stubs`) and return it with the trace lines."""
         env, trace, script = self.stubs(**stubs)
-        gate = subprocess.run([shutil.which('bash'), str(script)],
+        gate = subprocess.run([shutil.which('bash'), str(script), *gate_args],
                               cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
         return gate, trace.read_text().splitlines() if trace.exists() else []
 
@@ -484,6 +510,48 @@ class ForkTargetGates(unittest.TestCase):
         self.assertGreater(at('start', 'python3 scripts/check_fork_target.py VeriTileStaging'), last)
         self.assertGreater(at('start', 'python3 scripts/test_fork_targets.py'), last)
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+
+    def test_fingerprints_overlap_replay_interp_and_python(self):
+        # Exercise the real default, not an artificially large explicit budget.
+        # Slow first replay/interpreter jobs must not delay either Python suite.
+        gate, events = self.stub_gate(jobs=None, overlap=True, replay='3', interp_delay='3')
+        self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+        ready = events.index('end python3 scripts/prepare_parallel_gate.py')
+        fingerprint = events.index('start python3 scripts/check_frozen_statements.py')
+        finished = events.index('end python3 scripts/check_frozen_statements.py')
+        self.assertLess(ready, fingerprint)
+        for prefix in ('start python3 scripts/check_fork_target.py VeriTileDist --replay',
+                       'start bash tests/interp/run_regression.sh',
+                       'start uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py',
+                       'start python3 -B -m unittest discover -s scripts/interp -p test_*.py'):
+            self.assertLess(events.index(prefix), finished)
+            self.assertGreater(events.index(prefix), ready)
+        for prefix in ('start uv run --no-project --python 3.11 --with numpy==2.4.6 python -B -m unittest discover -s scripts -p test_fp_*.py',
+                       'start python3 -B -m unittest discover -s scripts/interp -p test_*.py'):
+            self.assertLess(events.index(prefix), events.index('end python3 scripts/check_fork_target.py VeriTileDist --replay'))
+            self.assertLess(events.index(prefix), events.index('end bash tests/interp/run_regression.sh'))
+        self.assertGreater(events.index('start python3 scripts/test_fork_targets.py'), finished)
+
+    def test_parallel_and_serial_gate_report_identical_verdicts(self):
+        for fail in (None, 'scripts/check_frozen_statements.py'):
+            with self.subTest(fail=fail):
+                serial, _ = self.stub_gate(jobs='1', replay='0', fail=fail)
+                parallel, _ = self.stub_gate(jobs='8', replay='0.1', fail=fail)
+                self.assertEqual(serial.returncode, parallel.returncode)
+                self.assertEqual(serial.returncode, int(fail is not None))
+                lines = lambda result: [line for line in result.stdout.splitlines() if line.startswith('exit ')]
+                self.assertEqual(lines(serial), lines(parallel))
+
+    def test_fingerprint_skip_requires_affirmative_lane_impact(self):
+        for result in ('skip', 'run', 'error', 'empty'):
+            with self.subTest(impact=result):
+                gate, events = self.stub_gate(gate_args=('--lane-base=abc',), impact=result)
+                self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
+                fingerprint = 'start python3 scripts/check_frozen_statements.py'
+                self.assertEqual(fingerprint in events, result != 'skip')
+                self.assertEqual('[SKIP] test closure' in gate.stdout, result == 'skip')
+                self.assertIn('start python3 scripts/check_frozen_base.py', events)
+                self.assertIn('start python3 scripts/check_frozen_witnesses.py', events)
 
     def test_registered_proof_error_fails_gate(self):
         # Exercise the real registry, Lake and gate exit status without replaying unrelated targets.
