@@ -12,18 +12,20 @@ polls every peer's `topk_done_ptr + n_chunk` with `ld(..., scope="sys", semantic
 (`D5:619-622`), and only then do all CTAs execute `barrier_on_this_grid` (`D5:624`)
 before reading every peer's `symm_reduce_buffer` (`D5:638-642`).
 
-This module models the 2-rank, 2-CTA (`pid ∈ {0, 1}`), 1-chunk synchronization
-protocol of `reduce_topk_allreduce_kernel` directly in `VeriTile.Dist`:
+This module is a hand-written model of the 2-rank, 2-CTA (`pid ∈ {0, 1}`), 1-chunk
+synchronization protocol of `reduce_topk_allreduce_kernel` in `VeriTile.Dist`
+(not derived from the compiled excerpts in `Kernels.lean` or from `SourceCases.lean.in`):
 - `original_missing_grid_barrier_race` and `original_not_drf` prove a reachable
   `DataRace` (and `¬ DRF`) on `symm_reduce_buffer[rank 0, tile 1]` between rank 0
   CTA 1's plain local reduction store (`D5:614`) and rank 1 CTA 1's plain cross-PE
   load (`D5:640`), even though rank 1 CTA 0 acquires `topk_done[0] = 1` and both
   CTAs on rank 1 pass `barrier_on_this_grid` (`D5:624`).
-- `repaired_blocks_premature_publish` shows that inserting a pre-publish
-  `barrier_on_this_grid` before `if pid == 0: st(...)` blocks rank 0 CTA 0 from
-  publishing while rank 0 CTA 1 has not arrived (`BlockedGroup`, count `1 < 2`).
+- `repaired_blocks_premature_publish` exhibits one reachable state in which inserting
+  a pre-publish `barrier_on_this_grid` before `if pid == 0: st(...)` leaves rank 0
+  CTA 0 waiting at the inserted barrier (`BlockedGroup`, count `1 < 2`) while rank 0
+  CTA 1 has not arrived; no DRF or progress result is proved for the repaired variant.
 
-This module models only the 2-rank, 2-CTA synchronization protocol and makes no
+This module is a hand-written synchronization protocol model and makes no
 whole-kernel functional correctness claim (whole-kernel proof waits on `#187`). -/
 
 namespace VeriTile.Bench.MoeReduceAR.OriginalRace
@@ -544,9 +546,10 @@ def repairedLaunch (w : CellWrites) : Launch RepairedPC where
   roster := rankGridRoster
   cells := w
 
-/-- In the repaired protocol, if rank 0 CTA 0 finishes its local write and arrives at
-the pre-publish grid barrier before rank 0 CTA 1 has run, rank 0 CTA 0 is blocked at
-`waitPreGrid` (`BlockedGroup`, count `1 < 2`) and cannot prematurely publish `topk_done[0]`. -/
+/-- Exhibits one reachable state in the hand-written repaired protocol where rank 0
+CTA 0 finishes its local write and arrives at the pre-publish grid barrier before
+rank 0 CTA 1 has run, leaving rank 0 CTA 0 blocked at `waitPreGrid` (`BlockedGroup`,
+count `1 < 2`). Proves neither DRF nor progress for the repaired variant. -/
 theorem repaired_blocks_premature_publish (w : CellWrites) (mem : DistState) :
     ∃ cs f, Run (repairedLaunch w) ((repairedLaunch w).initial mem) cs f ∧
       f.pc (cta 0 0) = some (.waiting (waitEmit (preBarrier 0) 0 0) [] (fun _ => .publishFlag)) ∧
