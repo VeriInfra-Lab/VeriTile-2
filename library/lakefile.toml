@@ -534,6 +534,7 @@ globs = [
   "tests.lean.dist.StateViews",
   "tests.lean.dist.SourceHelpers",
   "tests.lean.dist.WarpPrefixSource",
+  "tests.lean.dist.WarpPremiseC1",
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.DistProcedures",
