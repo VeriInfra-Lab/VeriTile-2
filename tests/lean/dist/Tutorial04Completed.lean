@@ -105,6 +105,17 @@ theorem source_readback (d : Bool) : ∃ cs f,
       congrArg (fun q => q.getD (SignalBeforeDelivery.bf16Cell 7)) (Repaired.source_header Bool.false Bool.false Bool.false).1
     exact Completed.dispatch_packed _ _ fresh (by rw [staged]; rfl) run done_ j
 
+/-- The combine source fixture has prefix [0,1,2] and return offset 3.
+This explicit prior header realizes those inputs through the actual host layout. -/
+theorem combine_source_layout :
+    let header := fun (_ field : Nat) => if field = 3 then 3 else 1
+    ∃ cs f, Run (launch Bool.false putCellWrites) ((launch Bool.false putCellWrites).initial (communicationInput Bool.false)) cs f ∧
+      Complete f ∧ Delivered.On (HostLayout.combine 2 1 0 header) [(0,1)]
+        (HostLayout.hostPacked 1 4 0 header (@Delivered.tensor 2 2 (communicationInput Bool.false) "src")) (Delivered.tensor f.mem "dst") := by
+  obtain ⟨cs,f,run,done_⟩ := completes Bool.false putCellWrites (communicationInput Bool.false)
+  exact ⟨cs,f,run,done_,Completed.combine_packed _ _ (by change (some 0 : Option Nat) ≠ some 2; decide) _ rfl rfl rfl run done_⟩
+
+#axiomsClean combine_source_layout
 /-- Without round freshness the genuine EQ can read a matching old signal
 before either actor has issued any payload transfer. -/
 theorem stale_signal_permits_initial_eq :
@@ -115,6 +126,25 @@ theorem stale_signal_permits_initial_eq :
   simp only [Machine.count?,Launch.initial,putCellWrites.read_same]
   rfl
 
+/-- Replacing EQ by GE also changes the launch contract. An old three differs
+from this round's two, yet GE2 is already enabled before the first transfer. -/
+theorem older_larger_word :
+    let stale := putCellWrites.put (communicationInput Bool.true) flag (.of .nat 3)
+    let initial := (launch Bool.true putCellWrites).initial stale
+    (stale.cell flag).readAs .nat ≠ some 2 ∧
+    (∀ m os ret, ¬ Fire (launch Bool.true putCellWrites) initial.toMachine poll m os ret) ∧
+    Fire (launch Bool.true putCellWrites) initial.toMachine
+      ⟨readerLane,.wait (.word flag) .ge 2 (.shmem .acquire),.noValue⟩ stale [] (some (.of .nat 3)) := by
+  have actual : ((putCellWrites.put (communicationInput Bool.true) flag (.of .nat 3)).cell flag).readAs .nat = some 3 := by rw [putCellWrites.read_same]; rfl
+  refine ⟨by rw [actual]; decide,?_,Fire.wait _ _ _ _ _ 3 actual (by change 2 ≤ 3; decide)⟩
+  intro m os ret fire_
+  cases fire_ with
+  | wait _ _ _ _ _ n read enabled =>
+    change n = 2 at enabled
+    have h := actual.symm.trans (enabled ▸ read)
+    contradiction
+
+#axiomsClean older_larger_word
 #axiomsClean stale_signal_permits_initial_eq
 #axiomsClean completes
 #axiomsClean source_readback

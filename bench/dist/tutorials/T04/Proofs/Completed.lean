@@ -290,6 +290,37 @@ theorem dispatch_packed (w : CellWrites) (init : DistState)
   change (match (HostLayout.selected 4 length 2)[0]? with | some off => (@Delivered.tensor 2 2 f.mem "dst") 1 (off,j) | none => (0 : ℝ)) = _
   rw [found]; exact congrArg (fun c : MemCell => (c.readAs .bf16).join.getD 0) (payload j)
 
+/-- For the two-PE combine fixture, use the host's real transposed header
+layout and packing operation. Three fields of the supplied dispatch header
+admit the quoted combine prefix and return slot. Establishing those fields
+from a complete preceding multi-route dispatch is a separate obligation. -/
+theorem combine_packed (w : CellWrites) (init : DistState)
+    (fresh : (init.cell flag).readAs .nat ≠ some 2) (header : Nat → Nat → Nat)
+    (preceding : header 0 0 = 1) (amount : header 0 2 = 1) (trailer : header 0 3 = 3) {cs f}
+    (run : Run (launch Bool.false w) ((launch Bool.false w).initial init) cs f) (done_ : Complete f) :
+    Delivered.On (HostLayout.combine 2 1 0 header) [(0,1)]
+      (HostLayout.hostPacked 1 4 0 header (@Delivered.tensor 2 2 init "src")) (Delivered.tensor f.mem "dst") := by
+  obtain ⟨_,_,payload,_⟩ := completed_route Bool.false w init fresh run done_
+  let length (s : Nat) := HostLayout.before (fun i => header 0 (HostLayout.headerWord 2 1 0 s i)) 1
+  have first : length 0 = 1 := by simpa [length,HostLayout.before,HostLayout.headerWord] using preceding
+  have second : length 1 = 1 := by simpa [length,HostLayout.before,HostLayout.headerWord] using amount
+  have selected := HostLayout.selected_get 4 2 1 0 length (by decide) (by rw [second]; decide)
+  have row : (HostLayout.selected 4 length 2)[1]? = some 4 := by simpa [HostLayout.before,first] using selected
+  let L := HostLayout.combine 2 1 0 header
+  have n : L.count 0 1 = 1 := by simp [L,HostLayout.combine,HostLayout.rows,HostLayout.before,HostLayout.flatCounts,HostLayout.headerWord,amount]
+  have src : L.sendOffset 0 1 = 1 := by simpa [L,HostLayout.combine,HostLayout.before,HostLayout.flatCounts,HostLayout.headerWord] using preceding
+  have dst : L.recvOffset 1 0 = 3 := trailer
+  intro q mem i hi j; obtain rfl : q = (0,1) := List.mem_singleton.mp mem
+  change i < L.count 0 1 at hi; rw [n] at hi
+  have ei : i = 0 := by omega
+  subst i
+  change (@Delivered.tensor 2 2 f.mem "dst") 1 (L.recvOffset 1 0+0,j) =
+      HostLayout.hostPacked 1 4 0 header (@Delivered.tensor 2 2 init "src") 0 (L.sendOffset 0 1+0,j)
+  rw [src,dst]; unfold HostLayout.hostPacked; simp only [Nat.zero_mul,Nat.zero_add,Nat.add_zero]
+  change _ = match (HostLayout.selected 4 length 2)[1]? with | some off => (@Delivered.tensor 2 2 init "src") 0 (off,j) | none => (0 : ℝ)
+  rw [row]; exact congrArg (fun c : MemCell => (c.readAs .bf16).join.getD 0) (payload j)
+
+#axiomsClean combine_packed
 #axiomsClean completed_route
 #axiomsClean completed_s7
 #axiomsClean dispatch_packed
