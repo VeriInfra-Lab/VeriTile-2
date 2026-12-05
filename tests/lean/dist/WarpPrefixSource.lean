@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/gemm_rs_threadblock_swizzle.py:43-51
 -- Licence: MIT
--- Changes: test the imported source binding in a short, explicitly scoped per-lane caller.
+-- Changes: transcribed to Lean; test the imported source binding in a short, explicitly scoped per-lane caller.
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Meta.StatementAudit

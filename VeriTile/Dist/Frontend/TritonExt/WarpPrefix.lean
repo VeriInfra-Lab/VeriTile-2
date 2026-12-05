@@ -1,6 +1,6 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/gemm_rs_threadblock_swizzle.py:43-51; python/triton_dist/language/extra/cuda/language_extra.py:492-504
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/gemm_rs_threadblock_swizzle.py:43-51; ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/language/extra/cuda/language_extra.py:492-504
 -- Licence: MIT
--- Changes: retain the imported helper source; validate its bounded doubling loop and lower it to five nested guards.
+-- Changes: transcribed to Lean; retain the imported helper source and validate its bounded doubling loop and lower it to five nested guards.
 import VeriTile.Dist.Frontend.TritonDist.Syntax
 import VeriTile.Triton.DSL.SourceProcedures
 import Mathlib.Tactic
