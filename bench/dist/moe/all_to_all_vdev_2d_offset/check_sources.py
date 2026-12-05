@@ -223,34 +223,114 @@ def verify_typed_tails(source, repaired, module):
 
 
 def verify_elaboration(fixture):
-    # Only the built ABI/tail module is registered. Independently replay each
-    # complete original/candidate client; accept the exact known first diagnostic,
-    # never an arbitrary parse, type, unknown-import, or build failure.
+    """Check accepted source adapters and exact refusals on the merged frontend.
+
+    Bind the source bodies from the *same* correspondence-checked quotation.
+    Only elaboration metadata changes; no Python statement is rewritten, removed
+    or moved. The unsigned checked A14 adapter is deliberately not imported.
+    """
     names = [PREFIX, EXCHANGE, V1, V1 + '_repaired', V2]
     definitions = list(re.finditer(r'^def (\w+)\n', fixture, re.M))
     require([m.group(1) for m in definitions] == names, 'complete fixture declarations changed')
-    expected = ['expected tritonDType', 'unsupported compound statement in Triton body',
-                'Profiler.create requires group_id=0, num_groups=1 and a pure leader expression',
-                'Profiler.create requires group_id=0, num_groups=1 and a pure leader expression',
-                'unsupported compound statement in Triton body']
-    header = fixture[:definitions[0].start()]
     end = fixture.index('end VeriTile.Bench.AllToAllVdev2DOffset')
-    for i, (match, diagnostic) in enumerate(zip(definitions, expected)):
-        stop = definitions[i+1].start() if i+1 < len(definitions) else end
-        client = header + fixture[match.start():stop] + '\nend VeriTile.Bench.AllToAllVdev2DOffset\n'
-        result = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=client, text=True,
+    clients = {m.group(1): fixture[m.start():definitions[i+1].start() if i+1 < len(definitions) else end]
+               for i, m in enumerate(definitions)}
+    header = fixture[:definitions[0].start()].replace(
+        'import VeriTile.Dist.Frontend.TritonExt.Profiler',
+        'import VeriTile.Dist.Frontend.TritonDist.DistProcedures\n'
+        'import VeriTile.Dist.Frontend.TritonExt.Profiler', 1)
+    header += ('open VeriTile.Dist.Frontend.TritonDist.DistProcedures\n'
+               'open VeriTile.Dist.Frontend.TritonDist.LaneSource\n'
+               'open VeriTile.Dist.Frontend.TritonExt.PointerElementAlias\n'
+               'set_option maxRecDepth 24000\nset_option maxHeartbeats 60000000\n')
+    footer = '\nend VeriTile.Bench.AllToAllVdev2DOffset\n'
+
+    def bind_source(name, source_name, binding_name, lane):
+        signature, abi, order, defaults, *_ = ABIS[name]
+        params = ','.join(order.split())
+        constexpr = ','.join(abi['constexpr'])
+        # Preserve the unmodified raw body (including whitespace and comments).
+        body = clients[name].split('in triton {', 1)[1].rsplit('}', 1)[0]
+        values = ', '.join(f'("{k}", .bool Bool.{str(v).lower()})' if isinstance(v, bool)
+                           else f'("{k}", .nat {v})' for k, v in defaults.items())
+        return (f'def {source_name} : SourceProcedure := with_dist_source in\n'
+                f'  with_triton_params ({params}) constexpr_args [{constexpr}] in triton {{{body}}}\n'
+                f'def {binding_name} : Binding where\n'
+                f'  source := {source_name}\n  signature := {signature}\n'
+                f'  lane := Bool.{str(lane).lower()}\n  defaults := [{values}]\n')
+
+    prefix = bind_source(PREFIX, 'prefixSource', 'prefixBinding', True)
+    exchange = bind_source(EXCHANGE, 'exchangeSource', 'exchangeBinding', False)
+
+    def invoke(client, signature, bindings):
+        wrapper = ('  with_dist_procedures [' +
+                   ', '.join(f'{name} := {binding}' for name, binding in bindings) + '] in\n')
+        marker = f'  with_triton_signature {signature}'
+        require(client.count(marker) == 1, 'signature wrapper differs')
+        return client.replace(marker, wrapper + marker, 1)
+
+    def specialize(client, variables, values):
+        old = f'    ({" ".join(variables)} : Bool) : Body :=\n'
+        require(client.count(old) == 1, 'Boolean binder differs')
+        remaining = [name for name in variables if name not in values]
+        new = (f'    ({" ".join(remaining)} : Bool)' if remaining else '   ') + ' : Body :=\n'
+        new += ''.join(f'  let {name} : Bool := Bool.{str(value).lower()}\n'
+                       for name, value in values.items())
+        return client.replace(old, new, 1)
+
+    def replay(label, client, bindings='', diagnostic=None):
+        result = subprocess.run(['lake', 'env', 'lean', '--stdin'],
+                                input=header + bindings + client + footer, text=True,
                                 cwd=HERE.parents[3], capture_output=True, check=False)
         messages = [line.split('error: ', 1)[1] for line in (result.stdout + result.stderr).splitlines()
                     if 'error: ' in line]
-        # The first parser diagnostic also reports a relative <input> location.
         messages = [re.sub(r'^<input>:\d+:\d+: ', '', msg) for msg in messages]
-        require(result.returncode == 1 and messages == [diagnostic],
-                f'{match.group(1)}: expected only {diagnostic!r}; got {result.returncode}, {messages!r}')
-        print(f'{match.group(1)}: expected frontend refusal ({diagnostic})')
+        if diagnostic is None:
+            require(result.returncode == 0 and not messages,
+                    f'{label}: expected elaboration; got {result.returncode}, {messages!r}')
+            print(f'{label}: elaborated', flush=True)
+        else:
+            require(result.returncode == 1 and messages == [diagnostic],
+                    f'{label}: expected only {diagnostic!r}; got {result.returncode}, {messages!r}')
+            print(f'{label}: expected frontend refusal ({diagnostic})', flush=True)
+
+    # Forms 1–5 are available on main. Whole-root lane procedures do not need
+    # the pending A14 fragment handoff; supplied-offset exchange has no call to it.
+    root = clients[PREFIX].replace('  with_triton_signature',
+                                  '  with_lane_source in\n  with_triton_signature', 1)
+    replay(PREFIX, root)
+    exchange_root = invoke(clients[EXCHANGE], 'exchangeSignature', [(PREFIX, 'prefixBinding')])
+    diagnostic = 'synthetic lane source fragment requires A14 call-site evidence'
+    for has_input_off in (True, False):
+        for rank_in_row in (True, False):
+            for extra_barrier in (True, False):
+                values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off, extra_barrier=extra_barrier)
+                label = f'{EXCHANGE} ({values})'
+                root = specialize(exchange_root, ['rank_in_row', 'has_input_off', 'extra_barrier'], values)
+                replay(label, root, prefix, None if has_input_off else diagnostic)
+
+    # Both real V1 routes (and the other two Boolean combinations) still need
+    # the mixed CTA/lane handoff. The repaired loop barrier is a separate owner
+    # decision; this first-error check does not claim acceptance of its tail.
+    for name in (V1, V1 + '_repaired'):
+        root = invoke(clients[name], '(v1Signature payloadType)',
+                      [(PREFIX, 'prefixBinding'), (EXCHANGE, 'exchangeBinding')])
+        # Concrete payload only for the diagnostic probe; the retained ABI and
+        # quoted source remain polymorphic.
+        root = root.replace('    (payloadType : SourceDType)\n', '', 1)
+        root = root.replace('  let launch_cooperative_grid',
+                            '  let payloadType : SourceDType := .bf16\n  let launch_cooperative_grid', 1)
+        for has_input_off in (True, False):
+            for rank_in_row in (True, False):
+                values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off)
+                replay(f'{name} ({values})', specialize(root, ['rank_in_row', 'has_input_off'], values),
+                       prefix + exchange, diagnostic)
+    # V2 is retained and audited for source/ABI correspondence but is explicitly
+    # deferred from the typed #183/#1097 root inventory by decision cj (#1139).
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--elaboration', action='store_true', help='also replay exact known full-body refusals')
+    parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
     args = parser.parse_args()
     source = (HERE / 'all_to_all_vdev_2d_offset.py').read_bytes().decode('utf-8')
     repaired = (HERE / 'all_to_all_vdev_2d_offset_fixed.py').read_bytes().decode('utf-8')
@@ -265,7 +345,7 @@ def main():
     if args.elaboration:
         verify_elaboration(fixture)
     print('D2: pinned bytes, 4/4 complete original bodies and 1 repaired V1 body, type profiles, exact launch ABIs (both V1 routes), 8 rejection controls.')
-    print('D2 typed ABI and BF16 source-tail correspondence passed; full-body frontend refusals are checked with --elaboration.')
+    print('D2 typed ABI and BF16 source-tail correspondence passed; full-body positive and negative frontend probes are checked with --elaboration.')
 
 
 if __name__ == '__main__':
