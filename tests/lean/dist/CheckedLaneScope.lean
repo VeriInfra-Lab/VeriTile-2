@@ -274,6 +274,72 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
+-- Review 1(a): a fragment may not end with an unclosed call, even with
+-- no subsequent CTA statement to trigger the intervening-work check.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    lanes(p)
+  }
+
+private def runtimeScalarSig : CallSignature :=
+  {sig with scalars := [("n", .integer)]}
+
+-- Review 1(b): pure runtime arithmetic does not manufacture launch
+-- provenance. Both syntactic arms close, but their guard is inadmissible.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature runtimeScalarSig in triton {
+    m = n + 0
+    lanes(p)
+    if m == 1:
+      __syncthreads()
+    else:
+      __syncthreads()
+  }
+
+-- Review 1(c): an A9 arrival is not adjacent if evaluating the
+-- pointer requires a CTA memory access.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    barrier_on_this_grid(g + tl.load(q), True)
+  }
+
+-- Even launch-determined outer CTA loops containing a checked lane call
+-- are not supported by the current path planner.
+/-- error: TritonDist: checked region requires a supported launch-determined source path -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    for i in range(0, 2):
+      lanes(p)
+  }
+
+-- A data-dependent early exit makes its lexical continuation unreliable.
+-- The checked adapter itself must refuse, not rely on the later frontend.
+/-- error: TritonDist: checked region does not support early return -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    s = tl.load(q)
+    if s == 1:
+      return
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
 -- P2-shaped: after a genuine explicit region and validated disabled record,
 -- a lane call is immediately closed by the source CTA barrier.
 private def direct (p q r g buf : RegionName) : Body :=

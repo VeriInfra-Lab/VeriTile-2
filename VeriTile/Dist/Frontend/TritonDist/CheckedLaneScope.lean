@@ -14,7 +14,13 @@ The current checked source paths are straight-line and launch-determined
 branches (the two pinned D2 V1 scan scopes). Outer CTA loops containing a
 scope/barrier are conservatively rejected; their loop-carried path proof
 is not part of this adapter. The existing lane-body uniform-loop check
-still applies inside the helper.
+still applies inside the helper. CTA early returns are refused, and the A9
+flag must specialize to the literal true. The adapter also conservatively
+refuses lane-derived scalar bindings between the call and closer, an
+unconsumed separating CTA barrier before an ordinary explicit region, and
+data-dependent branch work before a checked call unless a separator
+discharges that work. These are source acceptance limitations, not
+additional assumptions in the proposed clause.
 -/
 namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
@@ -108,6 +114,13 @@ explicit region is one operation here, not a tree of CTA statements. -/
 private partial def hasScope (raw : Syntax) : Bool :=
   explicitRegion raw || isCtaBarrier raw || (gridArgs? raw).isSome ||
     raw.getArgs.any hasScope
+
+/-- The continuation walk covers branches and explicit regions, not early
+function exit. Reject a return in the selected CTA source rather than
+assuming that its lexical continuation is reached. Stored lane procedures
+already require implicit return. -/
+private partial def hasReturn (raw : Syntax) : Bool :=
+  (raw.isAtom && raw.getAtomVal == "return") || raw.getArgs.any hasReturn
 
 private def forget (s : Flow) (raw : Syntax) : Flow :=
   let changed := allWrites raw ++ ((regionSyntax? raw).map (fun (i,n,_) => [i.getId.eraseMacroScopes,n.getId.eraseMacroScopes])).getD []
@@ -224,6 +237,8 @@ The whole-lane root form is deliberately not part of this pass. -/
 def prepare (ids constants abi : List Name) (body : Array Statement) :
     TermElabM (Array Statement) := do
   unless !ids.isEmpty do return body
+  if let some stmt := body.find? (fun stmt => hasReturn stmt.raw) then
+    throwErrorAt stmt "TritonDist: checked region does not support early return"
   let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants } (body.toList.map (·.raw))).run 8192
   return result
 
