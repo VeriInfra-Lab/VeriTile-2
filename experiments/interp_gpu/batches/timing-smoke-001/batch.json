@@ -1,0 +1,61 @@
+{
+  "protocol": 1,
+  "batch_id": "timing-smoke-001",
+  "mode": "timing",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "First V4.2 GPU timing batch (#262), agreed on 2026-12-04 (Option A: warmup=10, repeats=51).",
+    "Candidate pair from V3 softmax: naive_softmax (original) vs stable_softmax (candidate) in bench/examples/SoftmaxStable/SoftmaxStable.py."
+  ],
+  "tests": [
+    {
+      "id": "triton/softmax_stable/4096x1024",
+      "frontend": "triton",
+      "pair": {
+        "original": "bench/examples/SoftmaxStable/launch.py::naive_softmax",
+        "candidate": "bench/examples/SoftmaxStable/launch.py::stable_softmax"
+      },
+      "warmup": 10,
+      "repeats": 51,
+      "launch": {
+        "grid": [
+          4096
+        ],
+        "B": 1024,
+        "num_warps": 4
+      },
+      "inputs": [
+        {
+          "name": "xReg",
+          "dtype": "fp32",
+          "shape": [
+            4096,
+            1024
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4201
+          },
+          "sha256": "77b97edc87c4cdf0c6a7a97db32f0d1c8483f40a02ad657e53c89c9516236bbf"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "yReg",
+          "dtype": "bf16",
+          "shape": [
+            4096,
+            1024
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ]
+    }
+  ]
+}

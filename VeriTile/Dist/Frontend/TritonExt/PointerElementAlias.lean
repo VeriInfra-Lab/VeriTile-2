@@ -2,13 +2,14 @@ import VeriTile.Dist.Frontend.TritonExt.TensorDescriptor
 
 /-! An immutable `dtype = ptr.dtype.element_ty` in a Python call is dtype metadata.
 K17 and K19 cast tensor registers to this value. With this scope open,
-K17 may also pass a pointer's element type directly to a tuple-shaped zero
-constructor. Both forms use the pointer's storage type in the call signature. -/
+A pointer's element type may also appear directly at a tuple-shaped zeros
+constructor (K17) or numeric cast (D2). These forms use the pointer's storage
+type in the call signature. -/
 namespace VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 open Lean Elab Term Meta VeriTile.Triton VeriTile.Triton.DSL
 open private bindings dtypeValue listValues stringValue scalarTypeValue rejectArgumentMutation from VeriTile.Triton.DSL.CallSignature
 
-/-- A dtype reference at a Python tuple-shaped zeros constructor. -/
+/-- A dtype reference at a Python tuple-shaped zeros constructor or cast. -/
 def pointerElementDType : Lean.Parser.Parser :=
   Parser.ident >> Parser.checkStackTop (fun s => match s.getId.eraseMacroScopes with
     | .str (.str _ "dtype") "element_ty" => Bool.true
@@ -16,6 +17,8 @@ def pointerElementDType : Lean.Parser.Parser :=
 
 scoped syntax (name := pointerZeros) "tl.zeros(" "(" tritonExpr,* ")" ", " ident "="
   pointerElementDType ")" : tritonExpr
+
+scoped syntax (name := pointerCast) "tl.cast(" tritonExpr "," pointerElementDType ")" : tritonExpr
 
 private partial def first (s : Syntax) : Syntax :=
   if s.getKind == choiceKind then first s[0]! else s.setArgs (s.getArgs.map first)
@@ -53,21 +56,34 @@ private partial def casts (aliases : List (Name × TSyntax `tritonDType)) (raw :
     out := out.push (← if kw then pure a else casts aliases a)
   return raw.setArgs out
 
-private partial def resolveZeros (pointers : List (String × SourceDType)) (parsed s : Syntax) : TermElabM Syntax := do
+private def resolvePointerType (pointers : List (String × SourceDType)) (parsed ty : Syntax) :
+    TermElabM (TSyntax `tritonDType) := do
+  let .str (.str pointer "dtype") "element_ty" := ty.getId.eraseMacroScopes
+    | throwErrorAt ty "expected ptr.dtype.element_ty"
+  let some storage := pointers.lookup pointer.toString
+    | throwErrorAt ty "element dtype requires a pointer from the call signature"
+  rejectArgumentMutation [pointer] parsed
+  let some dtype ← liftMacroM <| dtypeSyntaxOfName? (SourceDType.dtypeName storage)
+    | throwErrorAt ty "pointer element dtype is unsupported"
+  return dtype
+
+private partial def resolveDirectTypes (pointers : List (String × SourceDType)) (parsed s : Syntax) :
+    TermElabM Syntax := do
   if s.isOfKind ``pointerZeros then
     let #[_,_,shape,_,_,kw,_,ty,_] := s.getArgs
       | throwErrorAt s "expected a tuple-shaped zeros constructor"
-    let dims := shape.getSepArgs.map fun d => (⟨d⟩ : TSyntax `tritonExpr)
     unless kw.getId == `dtype do throwErrorAt kw "expected dtype keyword"
-    let .str (.str pointer "dtype") "element_ty" := ty.getId.eraseMacroScopes
-      | throwErrorAt ty "expected ptr.dtype.element_ty"
-    let some storage := pointers.lookup pointer.toString
-      | throwErrorAt ty "element dtype requires a pointer from the call signature"
-    rejectArgumentMutation [pointer] parsed
-    let some dtype ← liftMacroM <| dtypeSyntaxOfName? (SourceDType.dtypeName storage)
-      | throwErrorAt ty "pointer element dtype is unsupported"
+    let dims ← shape.getSepArgs.mapM fun d =>
+      return (⟨← resolveDirectTypes pointers parsed d⟩ : TSyntax `tritonExpr)
+    let dtype ← resolvePointerType pointers parsed ty
     return (← `(tritonExpr| tl.zeros(($dims,*), dtype=$dtype:tritonDType))).raw
-  return s.setArgs (← s.getArgs.mapM (resolveZeros pointers parsed))
+  if s.isOfKind ``pointerCast then
+    let #[_,value,_,ty,_] := s.getArgs | throwErrorAt s "expected a pointer element cast"
+    let value : TSyntax `tritonExpr := ⟨← resolveDirectTypes pointers parsed value⟩
+    let dtype ← resolvePointerType pointers parsed ty
+    return (← `(tritonExpr| tl.cast($value:tritonExpr, $dtype:tritonDType))).raw
+  return s.setArgs (← s.getArgs.mapM (resolveDirectTypes pointers parsed))
+
 
 @[term_elab VeriTile.Triton.DSL.CallSignature.withSignature,
   term_elab VeriTile.Triton.DSL.CallSignature.withCall]
@@ -76,7 +92,7 @@ def elaborate : TermElab := fun stx expected => do
   let .ok source := RawSourceText.normalize original.getAtomVal | throwUnsupportedSyntax
   let .ok parsed := Parser.runParserCategory (← getEnv) `term ("triton {\n" ++ PythonCallSyntax.normalize source ++ "\n}") | throwUnsupportedSyntax
   let `(triton { $body:tritonStmt* }) := first parsed | throwUnsupportedSyntax
-  unless body.any (fun stmt => (binding? stmt).isSome || (stmt.raw.find? (·.isOfKind ``pointerZeros)).isSome) do
+  unless body.any (fun stmt => (binding? stmt).isSome || (stmt.raw.find? (fun s => s.isOfKind ``pointerZeros || s.isOfKind ``pointerCast)).isSome) do
     throwUnsupportedSyntax
   let sig ← instantiateMVars (← elabTermEnsuringType stx[1] (mkConst ``CallSignature))
   let pointers ← bindings dtypeValue (← mkAppM ``CallSignature.pointers #[sig])
@@ -95,7 +111,7 @@ def elaborate : TermElab := fun stx expected => do
         | throwErrorAt stmt "pointer element dtype is unsupported"
       aliases := (name, dt) :: aliases
     else
-      let stmt ← resolveZeros pointers parsed stmt.raw
+      let stmt ← resolveDirectTypes pointers parsed stmt.raw
       out := out.push (← liftMacroM (casts aliases stmt))
   let text := "{\n" ++ String.intercalate "\n" (out.toList.map PythonFullConstructors.render) ++ "\n}"
   let arg := Syntax.atom original.getHeadInfo text
