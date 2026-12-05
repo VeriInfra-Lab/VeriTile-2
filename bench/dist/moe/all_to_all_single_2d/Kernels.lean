@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:35-113
 -- Licence: MIT
--- Changes: transcribed to Lean; complete verbatim `all_to_all_single_2d_kernel` (`D1:43-72`), `cp_from_recv_buf` (`D1:76-112`), and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`) distributed `Body` definitions, complete inter-node launch (`IS_INTRA_NODE=False`) as typed `ComputeKernel`, plus the `IS_INTRA_NODE=True` K11 barrier prefix. All three verbatim roots compile and no frontend diagnostic remains in `SourceCases.lean.in`.
+-- Changes: transcribed to Lean; complete verbatim `all_to_all_single_2d_kernel` (`D1:43-72`), `cp_from_recv_buf` (`D1:76-112`), and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`) distributed `Body` definitions, complete inter-node launch (`IS_INTRA_NODE=False`) as typed `ComputeKernel`, plus the `IS_INTRA_NODE=True` K11 barrier prefix and compiled-root dtype/elaboration checks. All pinned D1 roots compile directly here at their original dtypes.
 import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -14,8 +14,7 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 - complete verbatim `all_to_all_single_2d_kernel` (`D1:43-72`, elaborated under
   `#1094`), verbatim `cp_from_recv_buf` (`D1:76-112`, elaborated under `#1095`),
   and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`, `#1095`) distributed
-  `Body` definitions compiled below as well as checked in `SourceCases.lean.in`
-  with zero remaining frontend diagnostics;
+  `Body` definitions compiled directly below at their original `bf16`/`i32` dtypes;
 - the complete folded `IS_INTRA_NODE=False` body (`cp_from_recv_buf_inter`
   below), which elaborates as a typed `ComputeKernel` via `with_local_jit_helpers`. -/
 
@@ -207,6 +206,43 @@ def cp_from_recv_buf_barrier
     intra_node_sync_buf_ptr + pid * local_world_size)
 }
 
+/-- `sendSignature` preserves the pinned original dtypes of `all_to_all_single_2d_kernel`
+(`data_src_ptr`/`data_dst_ptr` as `.bf16`; `input_split_ptr`/`output_split_ptr` as `.i32`). -/
+theorem sendSignature_original_dtypes :
+    sendSignature.pointers =
+      [("data_src_ptr", .bf16), ("data_dst_ptr", .bf16),
+       ("input_split_ptr", .i32), ("output_split_ptr", .i32)] := by
+  rfl
+
+/-- `copySignature` preserves the pinned original dtypes of `cp_from_recv_buf`
+(`intra_node_sync_buf_ptr`/`output_split_ptr` as `.i32`; `output_ptr`/`recv_buf_ptr` as `.bf16`). -/
+theorem copySignature_original_dtypes :
+    copySignature.pointers =
+      [("intra_node_sync_buf_ptr", .i32), ("output_ptr", .bf16),
+       ("recv_buf_ptr", .bf16), ("output_split_ptr", .i32)] := by
+  rfl
+
+/-- The compiled verbatim `all_to_all_single_2d_kernel` elaborates to a non-empty
+distributed `Body` containing its strided `for` loop (`D1:59-72`) on a concrete launch. -/
+theorem all_to_all_single_2d_kernel_nonempty :
+    (all_to_all_single_2d_kernel "src" "dst" "in_splits" "out_splits" 0 2 4 4 2).nodes.isEmpty =
+      Bool.false := by
+  rfl
+
+/-- The compiled verbatim `cp_from_recv_buf` elaborates at both `IS_INTRA_NODE = true`
+and `IS_INTRA_NODE = false` into non-empty distributed bodies with distinct branch
+guard booleans (`true` vs `false`). -/
+theorem cp_from_recv_buf_intra_vs_inter_distinct :
+    let intra := cp_from_recv_buf "sync" "out" "recv" "splits" 0 0 2 2 4 4 2 4 Bool.true
+    let inter := cp_from_recv_buf "sync" "out" "recv" "splits" 0 0 2 2 4 4 2 4 Bool.false
+    intra.nodes.isEmpty = Bool.false ∧ inter.nodes.isEmpty = Bool.false ∧
+      (match intra.nodes, inter.nodes with
+       | [.site _, .branch _ _ [.code [_, .assign .bool [] _ (.constBool bT)], _, _]],
+         [.site _, .branch _ _ [.code [_, .assign .bool [] _ (.constBool bF)], _, _]] =>
+         bT && !bF
+       | _, _ => Bool.false) = Bool.true := by
+  exact ⟨rfl, rfl, rfl⟩
+
 /-- `cp_from_recv_buf_inter` projects cleanly to an algorithm kernel
 (`toAlgorithm?.isOk = true`) on the concrete 2-rank, 4-hidden-dim instance. -/
 theorem cp_from_recv_buf_inter_projects :
@@ -220,6 +256,10 @@ theorem cp_from_recv_buf_inter_outputs :
     (cp_from_recv_buf_inter "sync" "out" "recv" "splits" 0 0 2 2 4 4 2 4).outputs = ["out"] := by
   rfl
 
+#axiomsClean sendSignature_original_dtypes
+#axiomsClean copySignature_original_dtypes
+#axiomsClean all_to_all_single_2d_kernel_nonempty
+#axiomsClean cp_from_recv_buf_intra_vs_inter_distinct
 #axiomsClean cp_from_recv_buf_inter_projects
 #axiomsClean cp_from_recv_buf_inter_outputs
 
