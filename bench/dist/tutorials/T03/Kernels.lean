@@ -1,18 +1,14 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/03-inter-node-allgather.py:61-95,111-177
 -- Licence: MIT
--- Changes: transcribed to Lean; complete K3 body verbatim and complete K4 body with the int8 pointer cast at T03:132 written at each NVSHMEM byte-view put operand. Typed `with_triton_signature` verbatim forms and their frontend diagnostics are checked in `SourceCases.lean.in`.
+-- Changes: transcribed to Lean; complete K3 body verbatim and complete K4 body with the int8 pointer cast at T03:132 written at each NVSHMEM byte-view put operand. Typed `with_triton_signature` verbatim forms compile in `SourceCases.lean`.
 import VeriTile.Meta.StatementAudit
-import VeriTile.Dist.Frontend.TritonDist.Segments
+import bench.dist.tutorials.T03.SourceCases
 
 /-! Elaborable distributed `Body` quotations for Tutorial 03
 (`all_gather_push_1d_kernel` K3 and `all_gather_push_2d_kernel` K4).
 
 `check_sources.py` checks:
-- complete verbatim K3 and K4 bodies plus their typed `CallSignature` contracts
-  against `SourceCases.lean.in` using `scripts/bench/jit_correspondence.py`,
-  together with the exact frontend diagnostics that currently reject the
-  `with_triton_signature` forms (`forkBlock` treating `tl.region` declarations
-  as CTA writes, and `T03:132` standalone `tl.cast(..., tl.pointer_type(tl.int8))`);
+- both complete verbatim typed roots in `SourceCases.lean` against the pinned AST and ABI;
 - AST equality of `all_gather_push_1d_kernel` below against the verbatim pinned
   K3 body, and of `all_gather_push_2d_kernel` below against the pinned K4 body
   with `T03:132` inlined at the four NVSHMEM put operands. -/
@@ -188,5 +184,66 @@ theorem k4_intranode_relay_emits_wait_barrier_put :
 #axiomsClean k3_sender_emits_put_signal
 #axiomsClean k4_crossnode_emits_nbi_put_signal
 #axiomsClean k4_intranode_relay_emits_wait_barrier_put
+
+private def typedState (pid : Nat) : BlockState :=
+  let st := { (default : BlockState) with pids := DistState.programIds [pid] }
+  ((st.setReg "bytes_per_rank" .int [] (Tile.scalar 2)).setReg "rank" .int [] (Tile.scalar 0)).setReg
+    "signal_value" .int [] (Tile.scalar 11)
+
+/-- This client accepts only explicit byte offsets on the source byte view. -/
+private def typedArgs (rank pid : Nat) : LaunchArgs :=
+  { t03Args rank pid with byteRange := fun s addr offset count => do
+      let byteOffset ← offset
+      (t03Args rank pid).byteRange s addr (some byteOffset) count }
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+/-- K3 sender CTA (`pid = 1` on `rank = 0`, 2-byte segments, `signal_value = 11`)
+emits one blocking `putmem_signal_block` targeting rank 1, segment 0 (`bytes 0..1`)
+and flag word 0. -/
+theorem typed_k3_sender_emits_put_signal :
+    let body := SourceCases.all_gather_push_1d_kernel "buf" "flag" 4
+    let st : BlockState := typedState 1
+    collectEvents (typedArgs 0 1) body.start st 4 =
+      some [.initiate ⟨[⟨.global 0, "buf", 0⟩, ⟨.global 0, "buf", 1⟩],
+        [⟨.global 1, "buf", 0⟩, ⟨.global 1, "buf", 1⟩], Bool.false,
+        some ⟨.word ⟨.global 1, "flag", 0⟩, .set, 11, .shmem .release⟩⟩] := by
+  rfl'
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+/-- K4 cross-node sender CTA (`pid = 2` on `rank = 0`, `NNODES = 2`, `WORLD_SIZE = 4`)
+emits one non-blocking `putmem_signal_nbi_block` targeting rank 2, segment 0
+(`bytes 0..1`) and flag word 0. -/
+theorem typed_k4_crossnode_emits_nbi_put_signal :
+    let body := SourceCases.all_gather_push_2d_kernel "buf" "flag" 2 4
+    let st : BlockState := typedState 2
+    collectEvents (typedArgs 0 2) body.start st 4 =
+      some [.initiate ⟨[⟨.global 0, "buf", 0⟩, ⟨.global 0, "buf", 1⟩],
+        [⟨.global 2, "buf", 0⟩, ⟨.global 2, "buf", 1⟩], Bool.true,
+        some ⟨.word ⟨.global 2, "flag", 0⟩, .set, 11, .shmem .release⟩⟩] := by
+  rfl'
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+/-- K4 intra-node relay CTA (`pid = 3` on `rank = 0`, `NNODES = 2`, `WORLD_SIZE = 4`)
+emits thread 0's wait on `flag[2]`, the A13 CTA phase barrier pair, and the CTA's
+blocking `putmem_signal_block` forwarding segment 2 (`bytes 4..5`) to rank 1. -/
+theorem typed_k4_intranode_relay_emits_wait_barrier_put :
+    let c : Cta := ⟨0, [3]⟩
+    let body := SourceCases.all_gather_push_2d_kernel "buf" "flag" 2 4
+    let st : BlockState := typedState 3
+    collectEvents (typedArgs 0 3) body.start st 6 =
+      some [.wait (.word ⟨.global 0, "flag", 2⟩) .eq 11 (.shmem .acquire),
+            .bump ⟨.phase c 0, .add, 1, .atomic .cta .release⟩,
+            .wait (.phase c 0) .ge 1 (.atomic .cta .acquire),
+            .initiate ⟨[⟨.global 0, "buf", 4⟩, ⟨.global 0, "buf", 5⟩],
+              [⟨.global 1, "buf", 4⟩, ⟨.global 1, "buf", 5⟩], Bool.false,
+              some ⟨.word ⟨.global 1, "flag", 2⟩, .set, 11, .shmem .release⟩⟩] := by
+  rfl'
+
+#axiomsClean typed_k3_sender_emits_put_signal
+#axiomsClean typed_k4_crossnode_emits_nbi_put_signal
+#axiomsClean typed_k4_intranode_relay_emits_wait_barrier_put
 
 end VeriTile.Bench.T03
