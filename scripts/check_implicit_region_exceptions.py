@@ -10,10 +10,19 @@ ROOT = Path(__file__).resolve().parents[1]
 OPTION = "tritonDist.inferImplicitRegions"
 MOE = "bench/dist/moe/ControlKernels.lean"
 PUBLISH = "bench/dist/moe/moe_reduce_rs/Kernels.lean"
+AR_PUBLISH = "bench/dist/moe/moe_reduce_ar/Kernels.lean"
 NEGATIVES = "tests/lean/dist/TritonDistRegions.lean"
 EXPECTED = Counter({
     (MOE, "VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel"): 1,
     (PUBLISH, "VeriTile.Bench.MoeReduceRS.nonPersistentPublish"): 1,
+    # Source-correspondence-only D5 excerpts ending inside `if thread_idx == 0:`
+    # with no closing `__syncthreads()`: `nonPersistentPublish` (D5:395-401) ends
+    # its kernel, whereas `persistentPublish` (D5:476-482) closes the persistent
+    # loop body at D5:438 so only the excerpt is terminal (next iteration loads
+    # 443/446 and the C store 474 follow thread 0's branch with no `__syncthreads`).
+    # A proof over the persistent loop must not reuse this ordinary reading.
+    (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.nonPersistentPublish"): 1,
+    (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.persistentPublish"): 1,
     (NEGATIVES, "guarded rejection"): 2,
 })
 
@@ -45,7 +54,7 @@ def check(root=ROOT):
             found[name, key] += 1
     if found != EXPECTED:
         raise ValueError(f"unreviewed opt-outs {dict(found - EXPECTED)}, missing {dict(EXPECTED - found)}")
-    print("Two reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
+    print("Four reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
 
 
 if __name__ == "__main__":

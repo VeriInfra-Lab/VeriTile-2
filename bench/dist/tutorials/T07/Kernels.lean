@@ -54,11 +54,15 @@ def originalReady (ready_ptr : RegionName) (ready_value : Nat) : Body :=
                   "gpu", "acquire", waitValue=ready_value)
 }
 
-/-- The per-source wait whose returned word guards the repaired GEMM load. -/
+/-- Repaired K17's initialization and first loop iteration at a runtime `source_pe`.
+The T07 checker compares these statements with the loop and its immediately preceding
+initialization. The full loop, which carries `tile_ready` across PEs, is in K17.lean. -/
 def repairedReady (ready_ptr : RegionName) (ready_value : Nat) : Body :=
   with_triton_signature ({pointers := [("ready_ptr", .i64)], scalars := [("source_pe", .integer)], constexpr := ["ready_value"]} : CallSignature) in triton {
+  tile_ready = True
   observed = libshmem_device.signal_wait_until(
       ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)
+  tile_ready = tile_ready & (observed == ready_value)
 }
 
 end VeriTile.Bench.T07
