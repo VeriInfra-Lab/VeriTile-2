@@ -23,11 +23,13 @@ theorem third_pe_readback :
         some (allGather (tensor inputs) 1 (finProdFinEquiv ((2 : Fin 4),i),())) := by
   obtain ⟨f,run,_,eq,_,ge,_,delivered,signal,first,last⟩ := native_relay
   refine ⟨owner_bytes,f,run,eq,ge,delivered,signal,?_⟩
-  intro i; rw [allGather_apply]; fin_cases i
-  · change ((f.mem.cell (byteAt 1 4)).readAs .int).map _ = _
-    rw [first]; rfl
-  · change ((f.mem.cell (byteAt 1 5)).readAs .int).map _ = _
-    rw [last]; rfl
+  have cell (i : Fin 2) : f.mem.cell (byteAt 1 (4+i.val)) = byteCell (inputs 2 i) := by
+    fin_cases i
+    · exact first
+    · exact last
+  intro i
+  rw [cell, allGather_apply]
+  rfl
 
 theorem delayed_blocks :
     ∃ s, Run native (native.initial memory) [.agent incoming,.agent incoming,.agent forwarding] s ∧
