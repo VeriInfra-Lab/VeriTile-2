@@ -281,7 +281,7 @@ if [ "$lean" = 1 ]; then
              "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge"
              "python3 bench/dist/tutorials/T02/check_sources.py")
-  commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication"
+  commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "python3 bench/dist/tutorials/T03/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
@@ -321,6 +321,7 @@ if [ "$lean" = 1 ]; then
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
              "lake build tests.lean.dist.T07GemmSegment"
+             "lake build bench.dist.tutorials.T07.Proofs.Concurrent tests.lean.dist.T07Concurrent"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
   commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap"
              "python3 bench/dist/tutorials/T08/check_sources.py --whole")
