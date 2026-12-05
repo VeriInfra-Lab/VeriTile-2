@@ -1365,8 +1365,14 @@ private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List N
     | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
   return free.eraseDups
 
-private partial def expandCas (root : String) (raw : Syntax) : TermElabM Syntax := do
-  if raw.isOfKind ``commonStmt then return (← inlineCasHelper root ⟨raw⟩).raw
+private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermElabM Syntax := do
+  if raw.isOfKind ``commonStmt then
+    let index ← get
+    set (index + 1)
+    -- Keep the original first-call names; every later lexical invocation
+    -- has independent private registers and lane binders.
+    let callRoot := if index = 0 then root else root ++ "call_" ++ toString index ++ "_"
+    return (← inlineCasHelper callRoot ⟨raw⟩).raw
   return raw.setArgs (← raw.getArgs.mapM (expandCas root))
 
 private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
@@ -1535,7 +1541,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   let nameRoot := freshPrefix stx
-  let stmts ← stmts.mapM fun stmt => do return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)
+  let (stmts, _) ← (stmts.mapM (m := StateT Nat TermElabM) fun (stmt : TritonStmt) => do
+    return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)).run 0
   let storage ← sourceStorage stmts
   let regions := stmts.filterMap (regionSyntax? ·.raw)
   if regions.size != stmts.size then
