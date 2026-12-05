@@ -940,12 +940,17 @@ private partial def splitControl (nameRoot : String) (cuts : Std.HashMap RegName
 
 end
 
-private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM TritonStmt := do
+private def inlineCasHelper (root : String) (stmt : TritonStmt) : StateT Nat TermElabM TritonStmt := do
   unless stmt.raw.isOfKind ``commonStmt do return stmt
   let `(commonCallStmt| barrier_all_intra_node_atomic_cas_block(
       $localRank:tritonExpr, $rank:tritonExpr, $localSize:tritonExpr, $flags:tritonExpr)) :=
     (⟨stmt.raw[0]⟩ : TSyntax `commonCallStmt) | return stmt
-  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (root ++ "k11_" ++ suffix))
+  -- Only a matched K11 invocation advances its lexical index. Other
+  -- common helper statements must not consume the first-call namespace.
+  let index ← get
+  set (index + 1)
+  let callRoot := if index = 0 then root else root ++ "call_" ++ toString index ++ "_"
+  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (callRoot ++ "k11_" ++ suffix))
   let lr := ident "local_rank"
   let r := ident "rank"
   let n := ident "size"
@@ -1367,12 +1372,7 @@ private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List N
 
 private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermElabM Syntax := do
   if raw.isOfKind ``commonStmt then
-    let index ← get
-    set (index + 1)
-    -- Keep the original first-call names; every later lexical invocation
-    -- has independent private registers and lane binders.
-    let callRoot := if index = 0 then root else root ++ "call_" ++ toString index ++ "_"
-    return (← inlineCasHelper callRoot ⟨raw⟩).raw
+    return (← inlineCasHelper root ⟨raw⟩).raw
   return raw.setArgs (← raw.getArgs.mapM (expandCas root))
 
 private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
