@@ -34,18 +34,9 @@ LEGACY_EXEMPTIBLE = {
 # delete a row when its witness lands (a listed row with a ledger row fails as stale),
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
-VeriTile.Dist.AgentProgram.Step.deterministic
-VeriTile.Dist.AgentProgram.ofBody_step_noSync
-VeriTile.Dist.AllToAllLayout.fixedSize_wellFormed
-VeriTile.Dist.AllToAllLayout.receives_iff
 VeriTile.Dist.Counter.ge_stable
 VeriTile.Dist.Counter.mono
-VeriTile.Dist.ReduceOrder.eval_eq_sum_of_covers
-VeriTile.Dist.ReduceOrder.eval_eq_sum_of_coversOn
 VeriTile.Dist.Scope.covers_mono
-VeriTile.Dist.Segment.ofStmts_agent
-VeriTile.Dist.Segment.ofStmts_run
-VeriTile.Dist.Segment.ofStmts_run_view
 VeriTile.Dist.Space.live_of_lifetime_kernel
 VeriTile.Dist.Space.not_live_local_of_thread_ended
 VeriTile.Dist.Space.not_live_of_cta_ended
@@ -61,35 +52,18 @@ VeriTile.Dist.accessible_global
 VeriTile.Dist.accessible_local_iff
 VeriTile.Dist.accessible_shared_iff
 VeriTile.Dist.accessible_tmem_iff
-VeriTile.Dist.allGatherGemm_apply
-VeriTile.Dist.allGatherGemm_eq
-VeriTile.Dist.allGather_apply
-VeriTile.Dist.allReduce_eq_of_leaves_perm
-VeriTile.Dist.allReduce_eq_sum_of_covers
-VeriTile.Dist.allToAllV_exists_of_wellFormed
-VeriTile.Dist.allToAllV_fixedSize_iff
-VeriTile.Dist.allToAllV_recv_eq_of_receives
-VeriTile.Dist.allToAll_apply
-VeriTile.Dist.allToAll_involutive
 VeriTile.Dist.conflict_complete
 VeriTile.Dist.conflict_of_atomic_of_shmem
 VeriTile.Dist.conflict_of_plain
-VeriTile.Dist.gemmReduceScatter_apply
-VeriTile.Dist.gemmReduceScatter_eq_sum_of_covers
-VeriTile.Dist.gemm_apply
 VeriTile.Dist.inFlight_of_initiate
 VeriTile.Dist.not_accessibleAt_of_remote_not_symm
 VeriTile.Dist.not_syncEdge_of_acquire_gpu
 VeriTile.Dist.not_syncEdge_of_plain
-VeriTile.Dist.reduceScatter_eq_sum_of_covers
-VeriTile.Dist.reduceScatter_twoRanks
 VeriTile.Dist.scopeConsistent_crossRankGpu
-VeriTile.Dist.slice_sync
 VeriTile.Dist.step_comm
 VeriTile.Dist.symmAt_eq_some_iff
 VeriTile.Dist.symmAt_self
 VeriTile.Dist.symmAt_symmAt
-VeriTile.Dist.wait_enabled_mono
 VeriTile.Equiv.DistEquiv.refl
 VeriTile.Equiv.DistEquiv.symm
 VeriTile.Equiv.DistEquiv.trans
