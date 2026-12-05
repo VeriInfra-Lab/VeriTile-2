@@ -533,6 +533,7 @@ globs = [
   "tests.lean.dist.FrozenStepComm",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
+  "tests.lean.equiv.FrozenLaws",
   "tests.lean.equiv.WrongSoftmax",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
