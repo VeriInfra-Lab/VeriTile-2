@@ -256,7 +256,8 @@ theorem prog_wpe (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK)
     region_sum_zero _ _ hReg, zero_add, row_sum _ _ _ _ _ _ c.isLt hC]
   exact if_congr Iff.rfl (hDout _ c) rfl
 
-/-- SIGNED by the user on 2026-12-05 (#199; decision bz, #1151).
+/-- SIGNED: approved by the user on 2026-12-04 (#199; decision bz), recorded by #1151
+on 2026-12-05.
 The backward kernel, one program per token, under every
 schedule of its atomic adds.
 
