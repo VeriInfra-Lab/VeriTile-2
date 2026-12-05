@@ -1,5 +1,6 @@
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
+import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Triton.DSL.CallSignature
 
 /-! Fixed-storage call signatures for distributed pointer expressions. The type of a
@@ -14,6 +15,7 @@ open private bindings dtypeValue scalarTypeValue listValues stringValue normaliz
   withoutTerminalReturn rejectBodyMetadata rejectArgumentMutation staticNatBound specializeRanges checkTupleReads storeValues
   from VeriTile.Triton.DSL.CallSignature
 open private lowerRange from VeriTile.Dist.Frontend.TritonExt.Range
+open private containsCall from VeriTile.Dist.Frontend.TritonExt.Constexpr
 
 -- Only the typed Python-source parser activates this spelling. The closed
 -- low-level language_extra grammar retains its original set of primitives.
@@ -95,7 +97,16 @@ private partial def lower (bareRegions : List Name) (env : Aliases) (stmts : Lis
             Macro.throwErrorAt x "distributed pointer alias changes its storage dtype"
         next := env.filter (fun entry => entry.1 != name)
         if let some dt := ty then next := (name, dt) :: next
-        pure (⟨← typeOperands bareRegions env s.raw⟩ : Statement)
+        -- A standalone external region is otherwise read as a natural
+        -- scalar by the base expression expander. Use the existing zero
+        -- element-offset pointer form only for known, unmodified regions.
+        let stmt ← match rhs with
+          | `(tritonExpr| $src:ident) =>
+            if bareRegions.contains src.getId.eraseMacroScopes && ty.isSome then
+              `(tritonStmt| $x:ident = $src:ident + $((0 : Nat)))
+            else pure s
+          | _ => pure s
+        pure (⟨← typeOperands bareRegions env stmt.raw⟩ : Statement)
     | `(tritonStmt| tl.store($p:tritonExpr, $v:tritonExpr)) => do
         let v ← storeValue env p v
         pure ⟨← typeOperands bareRegions env (← `(tritonStmt| tl.store($p, $v))).raw⟩
@@ -145,6 +156,10 @@ def elaborate : TermElab := fun stx expected => do
   let parserEnv := Parser.parserExtension.activateScoped (← getEnv) `VeriTile.Dist.Frontend.TritonDist.TypedPointers
   let .ok parsed := Parser.runParserCategory parserEnv `term ("triton {\n" ++ source ++ "\n}")
     | throwUnsupportedSyntax
+  -- Resolve source dtype/constexpr queries before applying pointer lowering.
+  -- In particular, a source alias has not yet been turned into a pointer
+  -- addition, and a finite source dtype has not yet been specialized.
+  if containsCall parsed then throwUnsupportedSyntax
   unless (parsed.find? (fun s => (operand? s).isSome || s.isOfKind ``annexFence)).isSome do throwUnsupportedSyntax
   let parsed ← liftMacroM (lowerRange parsed)
   let `(triton { $stmts:tritonStmt* }) := parsed | throwUnsupportedSyntax
@@ -163,7 +178,7 @@ def elaborate : TermElab := fun stx expected => do
   let ids := constants.map Name.mkSimple
   for stmt in stmts do rejectArgumentMutation ids stmt.raw
   let stmts ← stmts.mapM fun s => do return (⟨← foldNatSums ids s.raw⟩ : Statement)
-  let (consts, stmts) ← liftMacroM <| RawBodyConstants.prepare ids [] stmts.toList
+  let (consts, stmts) ← liftMacroM <| RawPython.prepareConstants ids stmts.toList
   let stmts ← liftMacroM <| stmts.mapM fun s => do
     let raw ← normalizeRawBody env (← PositionalBlockPointer.normalize (← RawBodyControl.normalize s.raw))
     checkTupleReads raw

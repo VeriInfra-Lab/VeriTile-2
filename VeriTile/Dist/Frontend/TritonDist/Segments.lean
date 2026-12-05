@@ -1,4 +1,5 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
+import VeriTile.Dist.Frontend.TritonDist.RawPython
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
 import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
