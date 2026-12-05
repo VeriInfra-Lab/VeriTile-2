@@ -1,10 +1,12 @@
 """The lane optimization is always conservative; fixtures never edit real tables."""
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 from scripts import check_frozen_impact as impact
+from scripts import check_frozen_statements as frozen
 # The gate imports scripts by its own directory when run as a script.
 
 
@@ -115,6 +117,112 @@ class FrozenImpactTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'aliased')
         self.assertFalse(self.decide()[0])
+
+
+@unittest.skipUnless(shutil.which('lake'), 'lake unavailable')
+class RealLeanDepsTests(unittest.TestCase):
+    """Real Lean parsing and the actual fingerprint import header, not stubs.
+
+    The full gate executes these after preparing all signed-root oleans; the
+    documents/Python-only gate deliberately runs only FrozenImpactTests.
+    """
+
+    def test_signed_roots_match_fingerprint_import_header(self):
+        root = impact.ROOT
+        modules = sorted({row[1] for row in frozen.read(root / impact.TABLE,
+                                                        frozen.STATEMENT_HEADER)[1].values()})
+        self.assertTrue(modules)
+        # This is also directly runnable outside the gate.
+        subprocess.run(['lake', 'build', *modules], cwd=root, check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        tracked = set(impact.head_files(root, impact.git(root, 'rev-parse', 'HEAD')))
+        closure = impact.import_closure(root, {impact.module_source(module) for module in modules},
+                                        tracked, impact.LeanDeps(root))
+        # Reuse precisely the frozen program's own module-hash command and its
+        # import header; don't maintain a second list/filter of those modules.
+        program = 'import Lean\n' + ''.join(f'import {module}\n' for module in modules)
+        program += frozen.LEAN + '\n#frozenOutputHashes\n'
+        with tempfile.TemporaryDirectory(prefix='veritile-impact-header-') as temp:
+            path = Path(temp) / 'Imports.lean'
+            path.write_text(program)
+            checked = subprocess.run(['lake', 'env', 'lean', str(path)], cwd=root,
+                                     text=True, capture_output=True)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        hashed = {impact.module_source(line.split('\t')[1]) for line in checked.stdout.splitlines()
+                  if line.startswith('H\t')}
+        self.assertTrue(hashed)
+        self.assertEqual(closure, hashed, 'source closure differs from the fingerprint import header')
+
+    def test_linked_build_directory_preserves_actual_impact(self):
+        with tempfile.TemporaryDirectory(prefix='veritile-impact-real-') as temp:
+            root = Path(temp).resolve() / 'project'
+            root.mkdir()
+
+            def git(*args):
+                return impact.git(root, *args)
+
+            def write(relative, text):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+            git('init', '-q')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('config', 'user.name', 'Fixture')
+            for name, content in {
+                '.gitignore': '/.lake/\n/lake-manifest.json\n',
+                'lean-toolchain': (impact.ROOT / 'lean-toolchain').read_text(),
+                'lakefile.toml': 'name = "ImpactFixture"\n[[lean_lib]]\nname = "VeriTile"\n',
+                impact.TABLE: 'statement\tmodule\tsha256\tsigned\n'
+                              'signedValue\tVeriTile.Signed\tdeadbeef\tfixture\n',
+                impact.DEFINITIONS: 'definition\tsha256\n',
+                'VeriTile.lean': 'import VeriTile.Signed\nimport VeriTile.Unrelated\n',
+                'VeriTile/Core.lean': 'def coreValue : Nat := 1\n',
+                'VeriTile/Signed.lean': 'import VeriTile.Core\ndef signedValue : Nat := coreValue\n',
+                'VeriTile/Unrelated.lean': 'def unrelatedValue : Nat := 2\n',
+            }.items():
+                write(name, content)
+            git('add', '.')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            git('update-ref', 'refs/remotes/origin/main', base)
+            subprocess.run(['lake', 'build', 'VeriTile'], cwd=root, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+            def commit(relative, content):
+                write(relative, content)
+                git('add', relative)
+                git('commit', '-qm', 'lane')
+
+            commit('VeriTile/Unrelated.lean', 'def unrelatedValue : Nat := 3\n')
+            expected = (True, '1 changed file(s) outside 2 signed import-closure source files')
+            self.assertEqual(impact.decide(root, base), expected)
+            # Like the coordinator's lanes, the artifacts are outside the
+            # checkout. The actual source closure and HEAD checks stay local.
+            build = root / '.lake/build'
+            store = Path(temp).resolve() / 'artifacts'
+            build.rename(store)
+            build.symlink_to(store, target_is_directory=True)
+            self.assertEqual(impact.decide(root, base), expected)
+
+            # Permit the directory link, not a module artifact that aliases a
+            # different module and could otherwise obscure its source name.
+            artifact = store / 'lib/lean/VeriTile/Core.olean'
+            saved = artifact.with_suffix('.olean.saved')
+            artifact.rename(saved)
+            artifact.symlink_to(artifact.with_name('Unrelated.olean'))
+            try:
+                skip, reason = impact.decide(root, base)
+                self.assertFalse(skip)
+                self.assertIn('aliased local Lean artifact', reason)
+            finally:
+                artifact.unlink()
+                saved.rename(artifact)
+            self.assertEqual(impact.decide(root, base), expected)
+
+            commit('VeriTile/Core.lean', 'def coreValue : Nat := 4\n')
+            self.assertEqual(impact.decide(root, base),
+                             (False, 'signed import closure touched: VeriTile/Core.lean'))
 
 
 if __name__ == '__main__':

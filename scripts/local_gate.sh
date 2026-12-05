@@ -62,7 +62,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 scripts/check_import_paths.py"
           "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
-          "python3 -B -m unittest scripts.test_check_frozen_impact")
+          "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
@@ -75,6 +75,7 @@ else
   commands+=("bash scripts/check-core-examples.sh"
              "lake build VeriTileDist VeriTileTileLang VeriTileInterp VeriTileEquiv"
              "python3 scripts/prepare_parallel_gate.py"
+             "python3 -B -m unittest scripts.test_check_frozen_impact.RealLeanDepsTests"
              "python3 scripts/check_frozen_statements.py"
              "python3 scripts/check_fork_target.py VeriTileDist --replay"
              "bash tests/interp/run_regression.sh"

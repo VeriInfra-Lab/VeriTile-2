@@ -46,24 +46,33 @@ class LeanDeps:
 
     def __init__(self, root):
         self.root = root
-        self.local = root / '.lake/build/lib/lean'
-        if self.local.resolve() != self.local:
-            raise ValueError('aliased local Lean artifact directory')
+        # Coordinator lanes link their build directory to a separate artifact
+        # store. Resolve that one directory; the reached sources must still
+        # be ordinary tracked files of this checkout, not of the store.
+        self.logical_local = root / '.lake/build/lib/lean'
+        self.local = self.logical_local.resolve()
         prefix = Path(subprocess.check_output(['lake', 'env', 'lean', '--print-prefix'], cwd=root,
                                               text=True).strip()).resolve()
         self.lean = prefix / 'bin/lean'
         lean_path = subprocess.check_output(['lake', 'env', 'printenv', 'LEAN_PATH'], cwd=root,
                                             text=True).strip()
         self.env = dict(os.environ, LEAN_PATH=lean_path)
-        self.external = [prefix / 'lib/lean']
+        self.external = [(prefix / 'lib/lean').resolve()]
         packages = (root / '.lake/packages').resolve()
+        found_local = False
         for entry in lean_path.split(os.pathsep):
             path = Path(entry).resolve()
-            if path == self.local or path in self.external:
+            if path == self.local:
+                found_local = True
+                continue
+            if path in self.external:
                 continue
             if not path.is_relative_to(packages):
                 raise ValueError(f'unexpected Lean path: {path}')
             self.external.append(path)
+        if not found_local or any(self.local.is_relative_to(path) or path.is_relative_to(self.local)
+                                  for path in [*self.external, packages]):
+            raise ValueError('missing or ambiguous local Lean artifact directory')
 
     def __call__(self, path):
         output = subprocess.check_output([str(self.lean), '--deps', str(path)], cwd=self.root,
@@ -73,10 +82,20 @@ class LeanDeps:
             dependency = Path(line)
             if not dependency.is_absolute() or dependency.suffix != '.olean':
                 raise ValueError(f'unexpected Lean dependency output: {line}')
+            # Lean can print either spelling of the lane's artifact path.
+            # Only the directory alias is supported. A per-module alias
+            # could turn a local dependency into an apparently external one.
+            local_base = next((base for base in (self.logical_local, self.local)
+                               if dependency.is_relative_to(base)), None)
+            if local_base is not None:
+                relative = dependency.relative_to(local_base)
+                if dependency.resolve() != self.local / relative:
+                    raise ValueError(f'aliased local Lean artifact: {dependency}')
+                result.append(relative.with_suffix('.lean').as_posix())
+                continue
             dependency = dependency.resolve()
             if dependency.is_relative_to(self.local):
-                result.append(dependency.relative_to(self.local).with_suffix('.lean').as_posix())
-                continue
+                raise ValueError(f'unexpected alias into local Lean artifacts: {dependency}')
             for directory in self.external:
                 if dependency.is_relative_to(directory):
                     # If the checkout also claims that module, do not silently
