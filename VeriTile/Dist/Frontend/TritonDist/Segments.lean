@@ -1043,7 +1043,14 @@ private def isThreadWait (raw : Syntax) : Bool :=
 /-- A scalar expression admitted between a CTA barrier and an elected release.
 Calls with pointer effects and unknown calls cannot discharge the requirement. -/
 private partial def scalarExpr (expr : TritonExpr) : Bool :=
-  match unparen expr with
+  let expr := unparen expr
+  -- Rank and world size are launch queries (E-TD6), not memory/event results.
+  -- The CTA and every lane of that CTA replay the same two values.
+  if expr.raw.isOfKind ``dlExpr then
+    match (⟨expr.raw[0]⟩ : TSyntax `distributedCallExpr) with
+    | `(distributedCallExpr| dl.rank()) | `(distributedCallExpr| dl.num_ranks()) => Bool.true
+    | _ => Bool.false
+  else match expr with
   | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term))
   | `(tritonExpr| tl.program_id($_:num)) | `(tritonExpr| tl.program_id(axis=$_:num))
   | `(tritonExpr| tl.num_programs($_:num)) | `(tritonExpr| tl.num_programs(axis=$_:num)) => Bool.true
@@ -1057,8 +1064,18 @@ private partial def scalarExpr (expr : TritonExpr) : Bool :=
     => scalarExpr a && scalarExpr b
   | _ => Bool.false
 
+/-- These describe the common call interface of both agents and perform no CTA work. -/
+private def interfaceDeclaration (st : TritonStmt) : Bool :=
+  match st with
+  | `(tritonStmt| tl.call_signature)
+  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
+  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
+  | _ => Bool.false
+
 private def ctaWork (raw : Syntax) : Bool :=
-  if (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
+  if interfaceDeclaration ⟨raw⟩ || (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
   if let some cond := branchCondition? raw then !scalarExpr cond else
   match (⟨raw⟩ : TritonStmt) with
   | `(tritonStmt| $_:ident = $rhs:tritonExpr) => !scalarExpr rhs
@@ -1119,6 +1136,7 @@ private partial def checkLaunchControl (index : Name) (stmts : Array Syntax)
     (inherited : List Name := []) (underData := Bool.false) : Except String (List Name) := do
   let mut tainted := inherited
   for raw in stmts do
+    if interfaceDeclaration ⟨raw⟩ then continue
     if (signalBody? index raw).isSome then
       if underData then
         throw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
@@ -1214,16 +1232,6 @@ private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
         let region ← elabTermEnsuringType name (mkConst ``RegionName)
         pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
   mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
-
-/-- These describe the common call interface of both agents and perform no CTA work. -/
-private def interfaceDeclaration (st : TritonStmt) : Bool :=
-  match st with
-  | `(tritonStmt| tl.call_signature)
-  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
-  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
-  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
-  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
-  | _ => Bool.false
 
 /-- Carry the source cast to the SHMEM byte-range resolver, preserving the
 separate byte offset even for a client that distinguishes byte and cell offsets. -/
