@@ -255,7 +255,7 @@ if [ "$lean" = 1 ]; then
              "lake build tests.lean.dist.Tutorial01WriterRank"
              "lake build tests.lean.dist.T01PayloadInterleaving"
              "lake build tests.lean.dist.T01SignalPayload"
-             "lake build tests.lean.dist.Tutorial01AppendixRounds"
+             "lake build tests.lean.dist.Tutorial01AppendixRounds tests.lean.dist.T01WordProjection"
              "lake build tests.lean.dist.Tutorial01ItemCursors"
              "lake build tests.lean.dist.Tutorial01Retirement"
              "lake build tests.lean.dist.Tutorial01ActualPointerWork"
