@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T03.Correct
+import bench.dist.tutorials.T03.Proofs.HostSignals
 import bench.dist.tutorials.T02.Correct
 
 namespace VeriTile.Tests.T03Publication
@@ -64,4 +64,37 @@ theorem unordered :
 #axiomsClean s7
 #axiomsClean unordered
 #print_trust_assumptions unordered
+
+open VeriTile.Bench.T03.FirstHost
+
+example : firstBank = 1 ∧ firstSignal = 11 := by decide
+
+example : ∃ typed pre f, admit initialized initial = .ok typed ∧
+    let l := launch Bool.true VeriTile.Bench.T02.RouteB.Example.writer
+    Run l (l.initial typed) [.agent sender,.agent sender] pre ∧
+    Run l pre [.delivery 1,.agent receiver,.agent receiver] f ∧
+    f.history.getLast? = some (.issued receiver poll) ∧
+    ∀ i : Fin 2, ((f.mem.cell (byteAt 1 i)).readAs .int).map (fun z => (z : ℝ)) =
+      some (allGather (tensor bytes) 1 (finProdFinEquiv ((0 : Fin 4),i),())) :=
+  first_chunk_from_host _ initial bytes rfl admitted
+
+/-- Distinct inactive/active bank contents detect changing the first-round
+selector. NVSHMEM reinterprets signed -1 as the maximum uint64. -/
+example : ((FirstHost.admit (fun bank _ => List.replicate 4 (.of .int (if bank = 1 then -1 else 17)))
+    initial).toOption.map fun s => (s.cell (signalAt 3 3)).readAs .nat) = some (some (2^64-1)) := by rfl
+
+/-- A distinct value in every slot and rank detects transposition and an
+accidental read from PE0's symmetric allocation. -/
+example : ((FirstHost.admit (fun _ r => (List.range 4).map (fun k => .of .int (r.val * 4 + k : Nat)))
+    initial).toOption.map fun s => (s.cell (signalAt 3 2)).readAs .nat) = some (some 14) := by rfl
+
+example : admit (fun _ _ => [.of .int 0]) initial =
+    .error "T03 signal: expected four words per rank" := by rfl
+
+example : admit (fun _ _ => List.replicate 4 (.of .nat 0)) initial =
+    .error "T03 signal: expected an int64 cell" := by rfl
+
+example : admit initialized { initial with numRanks := 3 } =
+    .error "T03 signal: expected four ranks" := by rfl
+
 end VeriTile.Tests.T03Publication
