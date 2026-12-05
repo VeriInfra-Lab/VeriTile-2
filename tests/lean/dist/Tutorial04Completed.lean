@@ -43,24 +43,30 @@ private theorem endedRun (d : Bool) (w : CellWrites) (s : DistState) :
 private theorem noActors (d : Bool) (w : CellWrites) (s : DistState) (a : Agent) : (ended d w s).pc a = none := by
   by_cases wr : a = writer <;> by_cases rd : a = reader <;> cases d <;>
     simp [ended,retire,returned,announced,secondReturn,secondArrival,fenced,beforeFence,firstReturn,firstArrival,localStep,fired,opening,snapshot,Launch.initial,launch,wr,rd,show writer ≠ reader by decide]
-private theorem payloadStep (d : Bool) (w : CellWrites) (s : DistState) :
-    step (launch d w) (ended d w s) (.delivery 5) (firstDelivery d w s) := by
-  unfold firstDelivery
+private theorem payloadFrom {d : Bool} {w : CellWrites} (s : Config Nat)
+    (queue : s.pending = extra d ++ [dataO d]) :
+    step (launch d w) s (.delivery 5) (engine w s (dataO d) (extra d)) := by
   rw [← List.append_nil (extra d)]
-  apply engineStep (ended d w s) (dataO d) (extra d) []
-  · cases d <;> rfl
+  apply engineStep s (dataO d) (extra d) []
+  · exact queue
   · rfl
   · cases d <;> simp [extra,headerO,headerPut]
   · intro k p m h; cases d <;> simp [dataO,dataPut,Event.accesses,Bump.accesses] at h
     all_goals rcases h with h|h|h|h <;> rcases h with ⟨rfl,rfl,rfl⟩ <;> exact ⟨trivial,Or.inr rfl⟩
   · intro k p m h; cases d <;> simp [extra,dataO,dataPut,Event.accesses,Bump.accesses,headerO,headerPut] at *
     all_goals rcases h with h|h|h|h <;> rcases h with ⟨rfl,rfl,rfl⟩ <;> decide
-private theorem headStep (w : CellWrites) (s : DistState) :
-    step (launch Bool.true w) (firstDelivery Bool.true w s) (.delivery 7) (engine w (firstDelivery Bool.true w s) headerO []) := by
-  apply engineStep (firstDelivery Bool.true w s) headerO [] [] rfl rfl (by simp)
+private theorem headerFrom {w : CellWrites} (s : Config Nat) (queue : s.pending = [headerO]) :
+    step (launch Bool.true w) s (.delivery 7) (engine w s headerO []) := by
+  apply engineStep s headerO [] [] queue rfl (by simp)
   · intro k p m h; simp [headerO,headerPut,Event.accesses,Bump.accesses] at h
     rcases h with h|h|h|h <;> rcases h with ⟨rfl,rfl,rfl⟩ <;> exact ⟨trivial,Or.inr rfl⟩
   · simp
+private theorem payloadStep (d : Bool) (w : CellWrites) (s : DistState) :
+    step (launch d w) (ended d w s) (.delivery 5) (firstDelivery d w s) := by
+  apply payloadFrom
+  cases d <;> rfl
+private theorem headStep (w : CellWrites) (s : DistState) :
+    step (launch Bool.true w) (firstDelivery Bool.true w s) (.delivery 7) (engine w (firstDelivery Bool.true w s) headerO []) := headerFrom _ rfl
 /-- An actual completing schedule with the peer EQ2 returning before engine drain. -/
 theorem completes (d : Bool) (w : CellWrites) (s : DistState) : ∃ cs f, Run (launch d w) ((launch d w).initial s) cs f ∧ Complete f := by
   obtain ⟨_,r⟩ := endedRun d w s
