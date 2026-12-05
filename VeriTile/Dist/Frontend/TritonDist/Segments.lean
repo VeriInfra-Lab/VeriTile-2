@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/common_ops.py:154-168
 -- Licence: MIT
 -- Changes: transcribed to Lean; expand the K11 helper with fresh argument bindings
+import VeriTile.Dist.Frontend.TritonDist.RawPython
 import VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.Shmem
@@ -939,12 +940,17 @@ private partial def splitControl (nameRoot : String) (cuts : Std.HashMap RegName
 
 end
 
-private def inlineCasHelper (root : String) (stmt : TritonStmt) : TermElabM TritonStmt := do
+private def inlineCasHelper (root : String) (stmt : TritonStmt) : StateT Nat TermElabM TritonStmt := do
   unless stmt.raw.isOfKind ``commonStmt do return stmt
   let `(commonCallStmt| barrier_all_intra_node_atomic_cas_block(
       $localRank:tritonExpr, $rank:tritonExpr, $localSize:tritonExpr, $flags:tritonExpr)) :=
     (⟨stmt.raw[0]⟩ : TSyntax `commonCallStmt) | return stmt
-  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (root ++ "k11_" ++ suffix))
+  -- Only a matched K11 invocation advances its lexical index. Other
+  -- common helper statements must not consume the first-call namespace.
+  let index ← get
+  set (index + 1)
+  let callRoot := if index = 0 then root else root ++ "call_" ++ toString index ++ "_"
+  let ident := fun suffix => mkIdentFrom stmt.raw (Name.mkSimple (callRoot ++ "k11_" ++ suffix))
   let lr := ident "local_rank"
   let r := ident "rank"
   let n := ident "size"
@@ -1043,7 +1049,14 @@ private def isThreadWait (raw : Syntax) : Bool :=
 /-- A scalar expression admitted between a CTA barrier and an elected release.
 Calls with pointer effects and unknown calls cannot discharge the requirement. -/
 private partial def scalarExpr (expr : TritonExpr) : Bool :=
-  match unparen expr with
+  let expr := unparen expr
+  -- Rank and world size are launch queries (E-TD6), not memory/event results.
+  -- The CTA and every lane of that CTA replay the same two values.
+  if expr.raw.isOfKind ``dlExpr then
+    match (⟨expr.raw[0]⟩ : TSyntax `distributedCallExpr) with
+    | `(distributedCallExpr| dl.rank()) | `(distributedCallExpr| dl.num_ranks()) => Bool.true
+    | _ => Bool.false
+  else match expr with
   | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term))
   | `(tritonExpr| tl.program_id($_:num)) | `(tritonExpr| tl.program_id(axis=$_:num))
   | `(tritonExpr| tl.num_programs($_:num)) | `(tritonExpr| tl.num_programs(axis=$_:num)) => Bool.true
@@ -1057,8 +1070,18 @@ private partial def scalarExpr (expr : TritonExpr) : Bool :=
     => scalarExpr a && scalarExpr b
   | _ => Bool.false
 
+/-- These describe the common call interface of both agents and perform no CTA work. -/
+private def interfaceDeclaration (st : TritonStmt) : Bool :=
+  match st with
+  | `(tritonStmt| tl.call_signature)
+  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
+  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
+  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
+  | _ => Bool.false
+
 private def ctaWork (raw : Syntax) : Bool :=
-  if (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
+  if interfaceDeclaration ⟨raw⟩ || (threadIndexBinding ⟨raw⟩).isSome then Bool.false else
   if let some cond := branchCondition? raw then !scalarExpr cond else
   match (⟨raw⟩ : TritonStmt) with
   | `(tritonStmt| $_:ident = $rhs:tritonExpr) => !scalarExpr rhs
@@ -1119,6 +1142,7 @@ private partial def checkLaunchControl (index : Name) (stmts : Array Syntax)
     (inherited : List Name := []) (underData := Bool.false) : Except String (List Name) := do
   let mut tainted := inherited
   for raw in stmts do
+    if interfaceDeclaration ⟨raw⟩ then continue
     if (signalBody? index raw).isSome then
       if underData then
         throw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
@@ -1214,16 +1238,6 @@ private def sourceStorage (stmts : Array TritonStmt) : TermElabM Expr := do
         let region ← elabTermEnsuringType name (mkConst ``RegionName)
         pairs := (← mkAppM ``Prod.mk #[region, mkConst k]) :: pairs
   mkListLit (← mkAppM ``Prod #[mkConst ``RegionName, mkConst ``SignalStorage]) pairs.reverse
-
-/-- These describe the common call interface of both agents and perform no CTA work. -/
-private def interfaceDeclaration (st : TritonStmt) : Bool :=
-  match st with
-  | `(tritonStmt| tl.call_signature)
-  | `(tritonStmt| tl.ports inputs=[$_:term,*], outputs=[$_:term,*])
-  | `(tritonStmt| tl.region $_:ident = $_:tritonDType $[, $_:ident = $_:tritonDType]*)
-  | `(tritonStmt| tl.param $_:ident : $_:tritonDType)
-  | `(tritonStmt| tl.param $_:ident : $_:tritonDType (carrier=$_:tritonDType)) => Bool.true
-  | _ => Bool.false
 
 /-- Carry the source cast to the SHMEM byte-range resolver, preserving the
 separate byte offset even for a client that distinguishes byte and cell offsets. -/
@@ -1356,8 +1370,9 @@ private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List N
     | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
   return free.eraseDups
 
-private partial def expandCas (root : String) (raw : Syntax) : TermElabM Syntax := do
-  if raw.isOfKind ``commonStmt then return (← inlineCasHelper root ⟨raw⟩).raw
+private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermElabM Syntax := do
+  if raw.isOfKind ``commonStmt then
+    return (← inlineCasHelper root ⟨raw⟩).raw
   return raw.setArgs (← raw.getArgs.mapM (expandCas root))
 
 private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
@@ -1526,7 +1541,8 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   let stmts ← SignedIntegers.prepare stmts
   checkPendingCalls stx
   let nameRoot := freshPrefix stx
-  let stmts ← stmts.mapM fun stmt => do return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)
+  let (stmts, _) ← (stmts.mapM (m := StateT Nat TermElabM) fun (stmt : TritonStmt) => do
+    return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)).run 0
   let storage ← sourceStorage stmts
   let regions := stmts.filterMap (regionSyntax? ·.raw)
   if regions.size != stmts.size then
@@ -3767,6 +3783,9 @@ def Call.ReadFree : Call → Prop
   | .handoff _ => True
   | .extra .barrier => True
   | .extra (.compareExchangeSpin ..) => True
+  | .extra (.wait ..) => True
+  | .extra (.ldAcquireSpin ..) => True
+  | .extra (.memory _ _ _ (.store _)) => True
   | _ => False
 
 mutual
@@ -3880,6 +3899,81 @@ private theorem lowerDL_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : 
     exact writeCode_readFree (copyResult_readFree hst)
   | simt _ _ _ _ => cases h
 
+private theorem list_mapM_forall {α β : Type _} {f : α → Option β} {P : β → Prop}
+    {xs : List α} {ys : List β} (hm : xs.mapM f = some ys)
+    (hf : ∀ x ∈ xs, ∀ y, f x = some y → P y) : ∀ y ∈ ys, P y := by
+  induction xs generalizing ys with
+  | nil => simp at hm; subst hm; intro _ h; cases h
+  | cons x xs ih =>
+    rw [List.mapM_cons] at hm
+    obtain ⟨y, hy, hm⟩ := Option.bind_eq_some_iff.mp hm
+    obtain ⟨ys', hys', hret⟩ := Option.bind_eq_some_iff.mp hm
+    simp only [Pure.pure, Option.some.injEq] at hret
+    subst hret
+    intro z hz
+    rcases List.mem_cons.mp hz with rfl | hz'
+    · exact hf x (List.mem_cons_self ..) _ hy
+    · exact ih hys' (fun a ha => hf a (List.mem_cons_of_mem _ ha)) z hz'
+
+private theorem projectAccess_store_readFree {args : LaunchArgs} {site : CallSite} {last : Bool}
+    {a : LanguageExtra.AccessPlan MemCell} {v : MemCell} {w : Work}
+    (hop : a.op = .store v) (hp : projectAccess args site last a = some w) : w.ReadFree := by
+  unfold projectAccess at hp
+  obtain ⟨reading, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  rw [hop] at hp
+  dsimp only at hp
+  cases reading with
+  | none =>
+    simp only [Bind.bind, Option.bind, Option.some.injEq] at hp
+    subst hp; rfl
+  | some r =>
+    cases r with
+    | nvshmem _ =>
+      simp only [Bind.bind, Option.bind] at hp
+      cases hp
+    | int32 | int64 =>
+      obtain ⟨val, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+      simp only [Option.some.injEq] at hp
+      subst hp; rfl
+
+open private evalAddr evalOp from VeriTile.Dist.Frontend.TritonDist.LanguageExtra in
+private theorem lower_memory_store_ops {ctx : LanguageExtra.Context MemCell}
+    {ptr : Syntax} {mask : Option Syntax} {mode : Mode} {val : Syntax}
+    {accesses : List (LanguageExtra.AccessPlan MemCell)}
+    (hres : (LanguageExtra.Call.memory ptr mask mode (.store val)).lower ctx = some (.accesses accesses)) :
+    ∀ p ∈ accesses, ∃ v, p.op = .store v := by
+  unfold LanguageExtra.Call.lower at hres
+  dsimp only at hres
+  obtain ⟨count, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+  have hbody : ∀ (active : List Bool),
+      (do
+        guard (active.length = count)
+        let lanes := active.zipIdx.filterMap fun (enabled, i) => if enabled then some i else none
+        let plans ← lanes.mapM fun lane => do
+          return ⟨lane, ← evalAddr ctx ptr lane, mode, ← evalOp ctx lane (.store val)⟩
+        return LanguageExtra.Result.accesses plans) = some (.accesses accesses) →
+      ∀ p ∈ accesses, ∃ v, p.op = .store v := by
+    intro active hact
+    obtain ⟨_, _, hact⟩ := Option.bind_eq_some_iff.mp hact
+    obtain ⟨plans, hmap, hret⟩ := Option.bind_eq_some_iff.mp hact
+    simp only [Pure.pure, Option.some.injEq, LanguageExtra.Result.accesses.injEq] at hret
+    subst hret
+    exact list_mapM_forall hmap fun lane _ p hp => by
+      obtain ⟨addr, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+      obtain ⟨opv, hopv, hp⟩ := Option.bind_eq_some_iff.mp hp
+      simp only [Pure.pure, Option.some.injEq] at hp
+      subst hp
+      change (ctx.evalValue val lane).map .store = some opv at hopv
+      obtain ⟨v, _, hv⟩ := Option.map_eq_some_iff.mp hopv
+      exact ⟨v, hv.symm⟩
+  cases mask with
+  | some maskSrc =>
+    dsimp only at hres
+    obtain ⟨active, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+    exact hbody active hres
+  | none =>
+    exact hbody (List.replicate count Bool.true) hres
+
 private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state : BlockState}
     {site : CallSite} {work : List Work}
     (hcall : site.call.ReadFree) (hpc : pc.ReadFree)
@@ -3916,7 +4010,10 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
       exact singleton_readFree _
     · dsimp only at h
       split at h
-      · cases hcall
+      · obtain ⟨wait, _, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h
+        refine ⟨hpc, fun w hw => ?_⟩
+        simp only [List.mem_singleton] at hw; subst hw; rfl
       · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨res, hres, h⟩ := Option.bind_eq_some_iff.mp h
         cases res with
@@ -3939,7 +4036,7 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
             cases h
             refine ⟨hpc, fun w hw => ?_⟩
             simp only [List.mem_singleton] at hw; subst hw; rfl
-        | accesses _ =>
+        | accesses accesses =>
           cases call with
           | barrier =>
             unfold LanguageExtra.Call.lower at hres
@@ -3958,7 +4055,36 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
             obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
             obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
             cases hres
-          | tid _ | laneid | shuffle _ _ _ _ | membar | memory _ _ _ _ | wait _ _ _ _ | ldAcquireSpin _ _ _ =>
+          | wait _ _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
+          | ldAcquireSpin _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
+          | memory ptr mask mode op =>
+            cases op with
+            | store val =>
+              have hstore := lower_memory_store_ops hres
+              obtain ⟨res', hres', h⟩ := Option.bind_eq_some_iff.mp h
+              rw [hres] at hres'
+              cases hres'
+              obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+              obtain ⟨work', hmapW, h⟩ := Option.bind_eq_some_iff.mp h
+              cases h
+              have hpc' : (seedInactive args site accesses pc).ReadFree := by
+                unfold seedInactive
+                cases site.dest <;> cases accesses <;> exact hpc
+              refine ⟨hpc', list_mapM_forall hmapW fun item _ w hw => ?_⟩
+              have hmem : accesses.toArray[item.1] ∈ accesses := by
+                simp [List.getElem_mem]
+              obtain ⟨v, hv⟩ := hstore _ hmem
+              exact projectAccess_store_readFree hv hw
+            | load | add _ | compareExchange _ _ => cases hcall
+          | tid _ | laneid | shuffle _ _ _ _ | membar =>
             cases hcall
   | selectRole reg =>
     simp only [lowerSite, hc, Option.map_eq_some_iff] at h

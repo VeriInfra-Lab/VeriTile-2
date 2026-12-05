@@ -97,4 +97,115 @@ example := physical_pending_refusal FetchAddObservation.putCellWrites distinctPa
 example := issuer_per_launch 1 6 2 1 1
 example := cumulative_k12_count 3 7 (by decide)
 
+open private issue issued deliver reduceStep appendRun launchWith put idle deliveredHistory
+  from bench.dist.tutorials.T06.TransferHandoff
+
+
+/-- The issuer count is one after its PE5 copy. That genuine acquire fires as
+the first group member considered on its own, but appending the PE3 load in
+the second position makes the entire atomic group impossible. -/
+theorem satisfied_prefix_then_pending_load :
+    let l := CompletionIdentity.launch FetchAddObservation.putCellWrites
+    let wait : Emission := ⟨reader,.wait (.delivered writer) .ge 1 (.shmem .acquire),.noValue⟩
+    let loadPE3 : Emission := ⟨reader,.access .load remote .plain,.noValue⟩
+    ∃ f, Run l (l.initial sixPeers) [.agent writer,.agent writer,.agent writer,.agent writer,.delivery 3] f ∧
+      f.mem.cell ⟨.global 5,"p2p",0⟩ = .of .nat 19 ∧
+      (∃ post, FireGroup l reader f.toMachine [wait] post [none]) ∧
+      (∀ post values, ¬ FireGroup l reader f.toMachine [wait,loadPE3] post values) := by
+  let w := FetchAddObservation.putCellWrites
+  obtain ⟨f,run,pending,_,copied,waits⟩ := CompletionIdentity.oneCountIsNotCoverage w sixPeers
+  have flight : InFlight f.trace remote := by
+    apply reachable_pending_inFlight run (o := ⟨writer,VeriTile.Tests.T06Put.k12 1 6 2 0 1,1,some [sixPeers.cell src]⟩)
+    · rw [pending]; exact List.mem_singleton.mpr rfl
+    · decide
+  refine ⟨f,run,copied,⟨_,.cons ?_ ?_ ?_ waits (.nil _)⟩,pending_blocks_load_after flight [_] []⟩
+  · intro k p m atCell; cases atCell
+  · intro k p m atCell; cases atCell
+  · rintro ⟨_,_,_,_,_,_,_,_,_,_,_,bad,_⟩; cases bad
+
+/-- Choosing the ready PE3 reader first consumes the stale destination zero
+and its local seven. On this schedule the issuer's first segment is still pending. -/
+theorem read_before_issue :
+    let w := FetchAddObservation.putCellWrites
+    let l := launch Bool.false w
+    ∃ f, Run l (l.initial distinctPartials) [.agent reader] f ∧
+      f.history = [.segment reader {remote,own} {out}] ∧ f.mem.cell out = .of .real 7 ∧
+      f.pc writer = some (.ready Bool.false) := by
+  let w := FetchAddObservation.putCellWrites
+  let l := launch Bool.false w
+  obtain ⟨f,read,final,hist,pc,_⟩ := reduceStep Bool.false w (l.initial distinctPartials) (by rfl')
+    (by intro p ⟨t,h,_⟩; simp [Launch.initial,Machine.trace,Transfer.pending] at h) 0 7
+    (by rfl') (by rfl')
+  refine ⟨f,.cons read (.nil _),hist,?_,?_⟩
+  · rw [final,w.read_same]; norm_num
+  · rw [pc,Function.update_of_ne (by decide : writer ≠ reader)]; rfl
+#axiomsClean satisfied_prefix_then_pending_load
+#axiomsClean read_before_issue
+
+/-- The negative control announces arrival but does not acquire any issuer. -/
+def rendezvousArrival : Emission := ⟨reader,.bump ⟨.rendezvous 1,.add,1,.shmem .release⟩,.noValue⟩
+/-- The T06 residual put and final tile with a PE3 rendezvous arrival in the observation slot. -/
+noncomputable def rendezvousControl (w : CellWrites) : Launch Bool := launchWith Bool.true w rendezvousArrival
+private def prefixHistory : History := deliveredHistory ++ [.segment reader ∅ ∅,.issued reader rendezvousArrival]
+
+/-- The reader issues a rendezvous ADD, increasing that counter to one, between
+PE1's physical delivery and PE3's two-cell read. This event cannot observe
+the issued transfer's completion counter. The PE3 output still reads ten. -/
+theorem rendezvous_without_coverage (s : DistState) (w : CellWrites)
+    (source : s.cell src = MemCell.of .real 3) (localValue : s.cell own = MemCell.of .real 7) :
+    let l := rendezvousControl w
+    ∃ f, Run l (l.initial s) [.agent writer,.agent writer,.delivery 1,.agent reader,.agent reader,.agent reader] f ∧
+      f.history[2]? = some (.delivered writer packet 1) ∧
+      f.history[4]? = some (.issued reader rendezvousArrival) ∧
+      f.history[5]? = some (.segment reader {remote,own} {out}) ∧
+      f.count? l.initialCount (.rendezvous 1) = some 1 ∧
+      f.mem.cell out = MemCell.of .real 10 ∧ DataRace l f.history := by
+  let l := launchWith Bool.true w rendezvousArrival
+  obtain ⟨mid,del,word,frame,hist,drained,pcs⟩ := deliver Bool.true w s rendezvousArrival
+  have ready : mid.pc reader = some (.ready Bool.false) := by rw [pcs]; rfl'
+  let parked : Config Bool := {mid with
+    history := mid.history ++ [.segment reader ∅ ∅]
+    pc := Function.update mid.pc reader (some (.waiting rendezvousArrival [] (fun _ => Bool.true)))}
+  let marked : Config Bool := {parked with
+    history := parked.history ++ [.issued reader rendezvousArrival]
+    pc := Function.update parked.pc reader (some (.ready Bool.true))}
+  have enter : step l mid (.agent reader) parked := by
+    apply step.segment (pc := Bool.false) (seg := idle reader) (mem := mid.mem) ready rfl rfl (by simp [idle]) rfl
+  have fire : step l parked (.agent reader) marked := by
+    refine step.fire (h := rendezvousArrival) (t := []) (k := fun _ => Bool.true) (values := [none])
+      (final := marked.toMachine) (by simp [parked]) ?_ ?_
+    · intro e he; obtain rfl := List.mem_singleton.mp he; decide
+    · refine .cons ?_ ?_ ?_ (Fire.bump reader _ 0 ?_) (.nil _)
+      · intro k p m hm; cases hm
+      · intro k p m hm; cases hm
+      · intro ⟨o,ho,_⟩; simp [parked,drained] at ho
+      · intro _; change some (Counter.value _ _ _) = _
+        rw [show parked.trace = deliveredHistory.filterMap Occurrence.event? by simp [parked,Machine.trace,hist,Occurrence.event?]]
+        rfl
+  have through : marked.history = prefixHistory := by simp [marked,parked,prefixHistory,hist,List.append_assoc]
+  have available (p : Addr) : ¬ InFlight marked.trace p := by
+    intro ⟨t,live,_⟩
+    change 0 < t.pending (marked.history.filterMap Occurrence.event?) at live
+    rw [through] at live
+    by_cases eq : t = packet
+    · subst t; exact (by decide : ¬ 0 < packet.pending (prefixHistory.filterMap Occurrence.event?)) live
+    · simp [prefixHistory,deliveredHistory,Occurrence.event?,put,rendezvousArrival,Transfer.pending,Ne.symm eq] at live
+  obtain ⟨f,read,result,last,_,_⟩ := reduceStep Bool.true w marked (by simp [marked]) available 3 7
+    (word.trans source) ((frame own (by decide)).trans localValue) rendezvousArrival
+  have log : f.history = prefixHistory ++ [.segment reader {remote,own} {out}] := last.trans (by rw [through])
+  refine ⟨f,appendRun (issue Bool.true w s rendezvousArrival) (.cons del (.cons enter (.cons fire (.cons read (.nil _))))),
+    by rw [log];rfl,by rw [log];rfl,by rw [log];rfl,?_,?_,?_⟩
+  · change some (Counter.value _ (f.history.filterMap Occurrence.event?) _) = _
+    rw [log]; rfl
+  · rw [result,w.read_same]; norm_num
+  · apply race_after_unobserved_delivery (i := 2) (j := 5) (ticket := 1) (read := .segment reader {remote,own} {out})
+      (by rw [log]; rfl) (by rw [log]; rfl) (by simp [Occurrence.access]) (by decide)
+    intro k lo hi a e m atSite
+    interval_cases k <;> simp [log,prefixHistory,deliveredHistory,Occurrence.event?,rendezvousArrival] at atSite
+    obtain ⟨_,rfl⟩ := atSite
+    simp [Event.acquireOf?]
+#axiomsClean rendezvous_without_coverage
+#print_trust_assumptions rendezvous_without_coverage
+#print_trust_assumptions satisfied_prefix_then_pending_load
+#print_trust_assumptions read_before_issue
 end VeriTile.Tests.T06Handoff
