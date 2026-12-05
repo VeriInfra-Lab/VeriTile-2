@@ -290,6 +290,22 @@ class ForkTargetGates(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return '.'.join(package.parts) + '.Probe', result.stdout + result.stderr
 
+    def test_compiled_audit_rejects_an_unused_nanogpt_sorry(self):
+        # A cached import can be silent, and the checked headline never uses this lemma.
+        for proof in ('trivial', 'sorry'):
+            with self.subTest(proof=proof):
+                module, build_log = self.compiled_fixture('bench/nanogpt/embedding',
+                    f'set_option warn.sorry false\nprivate theorem unused : True := by {proof}\n'
+                    'theorem headline : True := trivial\n')
+                self.assertNotIn('declaration uses', build_log)
+                result = run('check_test_sorry.py', '--compiled', module)
+                if proof == 'trivial':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    file = module.replace('.', '/') + '.lean'
+                    self.assertIn(f'SORRY direct\t{file}\tunused\tvia {file}\tunused', result.stderr)
+
     def test_compiled_audit_finds_sorry_hidden_behind_a_failed_def(self):
         # A def that fails to elaborate under #guard_msgs enters the environment with the value sorry, and a
         # theorem that uses it prints no warning (#1032).

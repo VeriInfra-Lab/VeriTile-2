@@ -1,12 +1,16 @@
 import VeriTile.Dist.Frontend.TritonDist.LaneSource
+import VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
+import VeriTile.Dist.Frontend.TritonExt.Profiler
 import VeriTile.Dist.Frontend.TritonDist.TypedPointers
 import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 
 /-! Lexical bindings of pasted, effectful distributed procedures. A binding
 specifies the callee's ABI, constexpr defaults and whether each lane invokes
-its source. A synthetic lane scope is permitted only for a single complete
-root invocation (apart from pure leading constexpr declarations); a source
-fragment cannot obtain A14 handoffs from this adapter. Actual explicit SIMT
+its source. The default adapter permits a synthetic lane scope only for a single complete
+root invocation (apart from pure leading constexpr declarations). The separate
+explicit checked adapter is the proposed ck(b) call-site reading; a fragment
+must establish the entry and exit conditions on its source paths before it can
+obtain A14 handoffs. Actual explicit SIMT
 regions in a source procedure still pass through the existing region checks.
 Supported actuals are stable scalar/ordinary pointer names or
 literals, and the procedure has no explicit return or mutable formal.
@@ -23,6 +27,7 @@ open private branchCondition? arms replaceArms sourceNames assignedNames regionS
 open private bindings dtypeValue scalarTypeValue listValues stringValue rejectArgumentMutation
   rejectBodyMetadata from VeriTile.Triton.DSL.CallSignature
 open private resolveDirectTypes from VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+open private prepare containsProfiler from VeriTile.Dist.Frontend.TritonExt.Profiler
 
 inductive DefaultValue where
   | nat (n : Nat)
@@ -32,8 +37,9 @@ structure Binding where
   source : SourceProcedure
   signature : CallSignature
   defaults : List (String × DefaultValue) := []
-  /-- All-lane representation of a complete root only. This is not a
-  call-site handoff and cannot be used for a fragment of a CTA caller. -/
+  /-- Each lane executes this source. The default adapter admits only a
+  complete root; the explicit checked adapter also requires the proposed
+  ck(b) source-path evidence for a fragment. -/
   lane : Bool := Bool.false
 
 private abbrev Statement := TSyntax `tritonStmt
@@ -213,6 +219,7 @@ private abbrev Registry := List (Name × Loaded)
 private structure ExpandState where
   used : List Name
   constexprs : Array Statement := #[]
+  checkedRegions : List Name := []
 private abbrev ExpandM := StateT ExpandState TermElabM
 
 private def fresh (stem : Name) : ExpandM Ident := do
@@ -320,25 +327,28 @@ private def integerTuple (env : Env) (s : Statement) : TermElabM (Option (Array 
   return some (← (ids.zip values).mapM fun (d,v) => `(tritonStmt| $d:ident = $v:tritonExpr))
 
 private partial def expandBlock (registry : Registry) (constants : List Name)
-    (env : Env) (stack : List Name) (wholeLaneRoot : Bool)
+    (env : Env) (stack : List Name) (wholeLaneRoot checked : Bool)
     (body : Array Statement) : ExpandM (Array Statement × Env) := do
   let mut result := #[]
   let mut env := env
   for stmt in body do
     let raw := stmt.raw
     if let some separate ← integerTuple env stmt then
-      let (expanded,after) ← expandBlock registry constants env stack Bool.false separate
+      let (expanded,after) ← expandBlock registry constants env stack Bool.false checked separate
       result := result ++ expanded
       env := after
       continue
     if let `(tritonStmt| $name:ident($args:statementJitArgument,*)) := stmt then
       if let some proc := registry.lookup name.getId.eraseMacroScopes then
         if stack.contains name.getId.eraseMacroScopes then throwErrorAt stmt "recursive distributed source procedure"
-        if proc.lane && (!wholeLaneRoot || !stack.isEmpty) then
+        let fragment := proc.lane && (!wholeLaneRoot || !stack.isEmpty)
+        if fragment && !checked then
           throwErrorAt stmt "synthetic lane source fragment requires A14 call-site evidence"
         let args ← actuals proc args.getElems
         let mut mapping : List (Name × Operand) := []
         let mut localConstants : List Name := []
+        let mut integerBindings : Array Statement := #[]
+        let mut integerNames : List Name := []
         for (formal,v) in args do
           unless stable v do throwErrorAt v "distributed source requires stable actuals"
           if let some dt := proc.pointers.lookup formal then
@@ -354,6 +364,22 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
           else
             unless integerExpr env v do
               throwErrorAt v "distributed scalar actual {formal} ({PythonFullConstructors.render v.raw}) must have known integer provenance"
+            if fragment && checked then
+              -- A checked lane fragment must use the mathematical integer
+              -- channel of its declared ABI (ScalarType.integer), just as
+              -- its separately elaborated signature does. A launch query
+              -- has a Nat carrier in the caller; substitution without this
+              -- binding would turn a callee's signed subtraction into a
+              -- truncating Nat subtraction. The existing int64 spelling is
+              -- the exact algorithm Int carrier, not an invented native
+              -- width or a source arithmetic cast. Stable actuals are read
+              -- once inside the admitted lane scope; no memory/event is added.
+              let id ← fresh formal.toName
+              integerBindings := integerBindings.push
+                (← `(tritonStmt| $id:ident = tl.cast($v:tritonExpr, tl.int64)))
+              integerNames := integerNames ++ [id.getId]
+              mapping := mapping ++ [(formal.toName,← asOperand id)]
+              continue
           mapping := mapping ++ [(formal.toName,v)]
         let source ← validateStored proc.proc
         let tree := mkNullNode (source.map (·.raw))
@@ -389,20 +415,23 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
             throwErrorAt s "distributed procedure cannot apply an attribute to a literal actual"
         let body := body.toArray.map (fun s => (⟨substitute mapping s.raw⟩ : Statement))
         let body ← (liftM : TermElabM _ → ExpandM _) <| liftMacroM <| body.toList.flatMapM (fun s => return (← lower [] s.raw).toList.map (fun raw => (⟨raw⟩ : Statement)))
-        let localEnv := {env with integers := localConstants ++ env.integers}
+        let localEnv := {env with integers := integerNames ++ localConstants ++ env.integers}
         let (expanded,_) ← expandBlock registry (localConstants ++ constants) localEnv
-          (name.getId.eraseMacroScopes::stack) Bool.false body.toArray
+          (name.getId.eraseMacroScopes::stack) Bool.false checked body.toArray
         if proc.lane then
+          let expanded := integerBindings ++ expanded
           validateLane expanded
           let i ← fresh `lane
           let n ← fresh `width
+          if fragment then
+            modify fun state => {state with checkedRegions := i.getId.eraseMacroScopes :: state.checkedRegions}
           result := result.push (← `(tritonStmt| with dl.simt_exec_region() as ($i:ident, $n:ident) { $expanded* }))
         else result := result ++ expanded
         continue
     let alternatives := arms raw
     if !alternatives.isEmpty then
       let lowered ← alternatives.mapM fun a => do
-        let (nested,_) ← expandBlock registry constants env stack Bool.false (a.map (fun s => (⟨s⟩ : Statement)))
+        let (nested,_) ← expandBlock registry constants env stack Bool.false checked (a.map (fun s => (⟨s⟩ : Statement)))
         return nested.map (·.raw)
       result := result.push ⟨replaceArms raw lowered⟩
       env := env.eraseWrites raw
@@ -419,7 +448,12 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
 
 scoped syntax (name := distProcedures) "with_dist_procedures " "[" tritonCallBinding,* "]" " in " term:lead : term
 
-@[term_elab distProcedures] def elaborate : TermElab := fun wrapper expected => do
+/-- Explicit opt-in to the proposed ck(b) checked scope. Not part of the
+signed default reading; every fragment must pass the source path check. -/
+scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[" tritonCallBinding,* "]" " in " term:lead : term
+
+@[term_elab distProcedures, term_elab checkedDistProcedures] def elaborate : TermElab := fun wrapper expected => do
+  let checked := wrapper.isOfKind ``checkedDistProcedures
   let caller := wrapper[5]
   unless caller.isOfKind ``CallSignature.withSignature do throwErrorAt caller "distributed procedures require a pasted signature"
   let raw := caller.getArgs.back!
@@ -472,8 +506,16 @@ scoped syntax (name := distProcedures) "with_dist_procedures " "[" tritonCallBin
       -- even if its own lane-only statements would validate in isolation.
       let wholeLaneRoot := (selectedBody.dropWhile constexprStmt).length == 1
       let ((expanded,_),state) ← (expandBlock registry remainingConstants known [] wholeLaneRoot
-        selectedBody.toArray).run {used := used}
-      let text := String.intercalate "\n" ((state.constexprs ++ expanded).toList.map (PythonFullConstructors.render ·.raw))
+        checked selectedBody.toArray).run {used := used}
+      let mut expanded := state.constexprs ++ expanded
+      if !state.checkedRegions.isEmpty then
+        -- Reuse the pinned disabled-profiler check in full, including
+        -- constructor, receiver, literal args and no escaped uses. Only
+        -- validated identity operations are removed before the path check.
+        if expanded.any (containsProfiler ·.raw) then
+          expanded ← prepare (some selected.raw) expanded
+        expanded ← CheckedLaneScope.prepare state.checkedRegions remainingConstants abi expanded
+      let text := String.intercalate "\n" (expanded.toList.map (PythonFullConstructors.render ·.raw))
       let newRaw := Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")
       let caller := caller.setArg 1 selected.raw
       let term : TSyntax `term := ⟨caller.setArg (caller.getNumArgs-1) newRaw⟩
