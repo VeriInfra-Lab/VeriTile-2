@@ -39,7 +39,7 @@ theorem bothCallsRetained (flags p : RegionName) : casCounts (repeated flags p).
 #axiomsClean bothCallsRetained
 
 -- A non-K11 common helper must not consume the historical first K11
--- namespace. Walk the result sites, including branches inside regions.
+-- namespace. Walk generated register bindings, including branches inside regions.
 private def single (flags : RegionName) : Body := with_triton_signature
     {pointers := [("flags", .i32)]} in triton {
   rank = dl.rank()
@@ -55,18 +55,21 @@ private def afterGrid (flags p : RegionName) : Body := with_triton_signature sig
 }
 
 mutual
-private def resultNames : Node → List RegName
+private def bindingNames : Node → List RegName
+  | .code stmts => stmts.filterMap fun s => match s with
+    | .assign _ _ reg _ => some reg
+    | _ => none
   | .site s => s.dest.toList.map (·.name)
-  | .branch _ a b => nodeResultNames a ++ nodeResultNames b
-  | .loop _ _ b => nodeResultNames b
+  | .branch _ a b => nodeBindingNames a ++ nodeBindingNames b
+  | .loop _ _ b => nodeBindingNames b
   | _ => []
-private def nodeResultNames : List Node → List RegName
+private def nodeBindingNames : List Node → List RegName
   | [] => []
-  | node :: rest => resultNames node ++ nodeResultNames rest
+  | node :: rest => bindingNames node ++ nodeBindingNames rest
 end
 
 private def originalK11Name (body : Body) : Bool :=
-  let names := nodeResultNames body.nodes
+  let names := nodeBindingNames body.nodes
   names.contains "__triton_dist_k11_remote" &&
     !(names.any (·.startsWith "__triton_dist_call_"))
 
