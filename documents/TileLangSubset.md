@@ -219,7 +219,7 @@ Both functions fail closed: the following are errors and never acquire another m
 
 Neither function decides admission.
 
-`Allocation.read σ running reader a c t offset` reads cell `offset` of the allocation for thread `t` of CTA `c` from the S1 state `DistState`. If the space is not live for the given running threads (`Space.live`), the read fails with `notLive`. If `reader` may not access it, the read fails with `notAccessible`. Otherwise it returns `σ.cell` at the allocation's address. `Allocation.read_eq_ok_iff` states this; `Allocation.read_not_live` states the lifetime failure. The running threads are a parameter: #90's segment projection supplies them. The Dist execution rules do not yet check liveness (#799). [Allocations](../VeriTile/TileLang/DSL/Alloc.lean) · [Public client](../tests/lean/TileLangAlloc.lean)
+`Allocation.read σ running reader a c t offset` reads cell `offset` of the allocation for thread `t` of CTA `c` from the S1 state `DistState`. If the space is not live for the given running threads (`Space.live`), the read fails with `notLive`. If `reader` may not access it, the read fails with `notAccessible`. Otherwise it returns `σ.cell` at the allocation's address. `Allocation.read_eq_ok_iff` states this; `Allocation.read_not_live` states the lifetime failure. The running threads are a parameter: #90's segment projection supplies them. The Dist step relation has no liveness premise; there a pending transfer into a space that is not live is a `Fault` ([#799](https://github.com/VeriInfra-Lab/VeriTile-2/issues/799), [DeliveryPremises.md](dist/DeliveryPremises.md)). [Allocations](../VeriTile/TileLang/DSL/Alloc.lean) · [Public client](../tests/lean/TileLangAlloc.lean)
 
 ## Lowering and asynchronous transfers
 

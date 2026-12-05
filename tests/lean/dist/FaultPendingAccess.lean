@@ -246,7 +246,7 @@ theorem run3 : Run (launch sig) ((launch sig).initial σ) [.agent actor, .agent 
 /-- The pending put makes every configuration after it a `Fault`. -/
 theorem pending_fault (s : Config Bool) (pend : ⟨actor, t sig, 1, none⟩ ∈ s.pending) :
     Fault (launch sig) s :=
-  .inr ⟨_, pend, complete_inaccessible sig actor rfl⟩
+  .inr ⟨_, pend, .inl (complete_inaccessible sig actor rfl)⟩
 
 theorem not_safe : ¬ Safe (launch sig) σ :=
   fun ⟨_, _, ok⟩ => ok _ _ (run2 sig σ) (pending_fault sig _ (by simp [c2, m2]))
@@ -568,7 +568,7 @@ theorem racyPut (σ : DistState) (unset : (σ.cell flag).readAs .nat ≠ some 1)
       · subst hb; simp [good, opened, fired, nextOf, Next.cursor]
       · simp [good, opened, fired, Launch.initial, launch, ha, hb]
   have fault : Fault launch (bad σ) :=
-    .inr ⟨_, List.mem_cons_self .., complete_inaccessible none putter rfl⟩
+    .inr ⟨_, List.mem_cons_self .., .inl (complete_inaccessible none putter rfl)⟩
   refine ⟨fun ⟨_, _, ok⟩ => ok _ _ (bad_run σ) fault, sound, drf σ,
     ⟨_, _, good_run σ, complete, drf σ _ _ (good_run σ)⟩,
     ⟨_, _, good_run σ, complete, by simp [good, opened, fired, Launch.initial], ?_⟩,
