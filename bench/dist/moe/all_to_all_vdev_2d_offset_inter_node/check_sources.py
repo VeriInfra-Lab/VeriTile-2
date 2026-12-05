@@ -131,8 +131,10 @@ def check_diagnostics(fixture):
         ["lake", "env", "lean", "--stdin"], input=fixture, text=True,
         capture_output=True, cwd=ROOT, check=False,
     )
-    errors = [line.split("error: ", 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
-              if "error: " in line]
+    errors = [
+        match.group(1) for line in (probe.stdout + probe.stderr).splitlines()
+        if (match := re.search(r"\berror(?:\([^)]*\))?: (.*)", line))
+    ]
     # #1097 normalizes the pinned Python SIMT suite. With the imported
     # Constexpr scope enabled, the next actual gap in this raw-source route is
     # the Python conditional positional argument of the second scan call

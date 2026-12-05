@@ -1375,11 +1375,6 @@ private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermEl
     return (← inlineCasHelper root ⟨raw⟩).raw
   return raw.setArgs (← raw.getArgs.mapM (expandCas root))
 
-private def isLaunchDecl (raw : Syntax) : Bool :=
-  match raw[0]?.map (·.getAtomVal.trimAscii.toString) with
-  | some "tl.call_signature" | some "tl.ports" | some "tl.region" | some "tl.param" => Bool.true
-  | _ => Bool.false
-
 private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
     (dataControl := Bool.false) : TermElabM (Array Syntax × Array Syntax × RegionFlow) := do
   let mut flow := incoming
@@ -1392,7 +1387,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
   while pos < stmts.size do
     let raw := stmts[pos]!
     pos := pos + 1
-    if interfaceDeclaration ⟨raw⟩ || isLaunchDecl raw then
+    if interfaceDeclaration ⟨raw⟩ then
       cta := cta.push raw
       lanes := lanes.push raw
       continue

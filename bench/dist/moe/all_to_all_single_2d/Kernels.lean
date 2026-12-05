@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:35-113
 -- Licence: MIT
--- Changes: transcribed to Lean; verbatim `cp_from_recv_buf` (`D1:76-112`) and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`) as distributed `Body` definitions, complete inter-node launch (`IS_INTRA_NODE=False`) as typed `ComputeKernel`, plus the `IS_INTRA_NODE=True` K11 barrier prefix. Remaining verbatim `all_to_all_single_2d_kernel` diagnostic (`#1094`) is checked in `SourceCases.lean.in`.
+-- Changes: transcribed to Lean; complete verbatim `all_to_all_single_2d_kernel` (`D1:43-72`), `cp_from_recv_buf` (`D1:76-112`), and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`) distributed `Body` definitions, complete inter-node launch (`IS_INTRA_NODE=False`) as typed `ComputeKernel`, plus the `IS_INTRA_NODE=True` K11 barrier prefix. All three verbatim roots compile and no frontend diagnostic remains in `SourceCases.lean.in`.
 import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -11,10 +11,11 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 (`all_to_all_single_2d.py`).
 
 `check_sources.py` checks:
-- complete verbatim `cp_from_recv_buf` (`D1:76-112`) and folded `IS_INTRA_NODE=True`
-  (`cp_from_recv_buf_intra`) distributed `Body` definitions compiled below under
-  `#1095`, as well as `all_to_all_single_2d_kernel` (`D1:43-72`) and its
-  remaining frontend diagnostic (`#1094`) in `SourceCases.lean.in`;
+- complete verbatim `all_to_all_single_2d_kernel` (`D1:43-72`, elaborated under
+  `#1094`), verbatim `cp_from_recv_buf` (`D1:76-112`, elaborated under `#1095`),
+  and folded `IS_INTRA_NODE=True` (`cp_from_recv_buf_intra`, `#1095`) distributed
+  `Body` definitions compiled below as well as checked in `SourceCases.lean.in`
+  with zero remaining frontend diagnostics;
 - the complete folded `IS_INTRA_NODE=False` body (`cp_from_recv_buf_inter`
   below), which elaborates as a typed `ComputeKernel` via `with_local_jit_helpers`. -/
 
@@ -131,6 +132,37 @@ def copyInterSignature : CallSignature where
   scalars := [("local_rank", .integer), ("rank", .integer)]
   constexpr := ["local_world_size", "WORLD_SIZE", "MAX_M", "HIDDEN_DIM",
     "BLOCK_SIZE_M", "BLOCK_SIZE"]
+
+/-- Complete verbatim `all_to_all_single_2d_kernel` (`D1:43-72`), elaborating
+as a distributed `Body` with `with_local_jit_helpers` and `sendSignature`
+under guarded strided-loop subtraction (`#1094`). -/
+def all_to_all_single_2d_kernel
+    (data_src_ptr data_dst_ptr input_split_ptr output_split_ptr : RegionName)
+    (rank : Nat)
+    (WORLD_SIZE MAX_M HIDDEN_DIM ELEMENT_SIZE : Nat) :
+    Body := with_local_jit_helpers in with_triton_call sendSignature call_args [
+      rank := rank
+    ] in triton {
+  pid = tl.program_id(0)
+  npid = tl.num_programs(0)
+  offset_pos = tl.arange(0, WORLD_SIZE)
+  input_splits = tl.load(input_split_ptr + offset_pos)
+  input_splits_cumsum = tl.cumsum(input_splits, axis=0)
+  for tgt_rank in range(pid, WORLD_SIZE, npid):
+      input_row_start = 0
+      if tgt_rank > 0:
+          input_row_start = get_element_at(input_splits_cumsum, tgt_rank - 1)
+      input_row_end = get_element_at(input_splits_cumsum, tgt_rank)
+      data_size = (input_row_end - input_row_start) * HIDDEN_DIM * ELEMENT_SIZE
+      src_ptr = data_src_ptr + input_row_start * HIDDEN_DIM
+      dst_ptr = data_dst_ptr + rank * MAX_M * HIDDEN_DIM
+      libshmem_device.putmem_nbi_block(
+          dst_ptr,
+          src_ptr,
+          data_size,
+          tgt_rank,
+      )
+}
 
 /-- Complete folded `IS_INTRA_NODE=False` launch of `cp_from_recv_buf` (`D1:91, 95-112`),
 elaborating with `with_local_jit_helpers` (`get_element_at`, `tl.cumsum`, `tl.cdiv`)

@@ -34,9 +34,7 @@ COPY_FOLDED_CONTRACT = dict(
     scalars=[['local_rank', 'integer'], ['rank', 'integer']],
     constexpr=['local_world_size', 'WORLD_SIZE', 'MAX_M', 'HIDDEN_DIM',
                'BLOCK_SIZE_M', 'BLOCK_SIZE'])
-DIAGNOSTICS = [
-    'TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands',
-]
+DIAGNOSTICS = []
 
 
 def function(module, name):
@@ -84,6 +82,9 @@ def check_bodies(original, module, fixture, kernels, abi=ABI):
     for name, (sig, contract) in abi.items():
         require(check(original, fixture, name, name, sig, contract,
                       expected_call_bindings=CALL_BINDINGS[name]))
+    # Compiled verbatim sender kernel in Kernels.lean (#1094).
+    require(check(original, kernels, SEND, SEND, abi[SEND][0], abi[SEND][1],
+                  expected_call_bindings=CALL_BINDINGS[SEND]))
 
     copy_fn = function(module, COPY)
     # Folded IS_INTRA_NODE=True against SourceCases.lean.in.

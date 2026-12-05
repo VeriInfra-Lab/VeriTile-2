@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_single_2d.py:42-113
 -- Licence: MIT
--- Changes: verbatim complete D1 kernel bodies wrapped in `with_local_jit_helpers in with_triton_call` to record exact frontend rejection diagnostics.
+-- Changes: transcribed to Lean; verbatim complete D1 kernel bodies wrapped in `with_local_jit_helpers in with_triton_call`; all three roots now compile with zero remaining frontend diagnostics.
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
@@ -8,13 +8,13 @@ import VeriTile.Dist.Frontend.TritonExt.Range
 
 /-! Non-compiled source fixture checked by `check_sources.py` against
 `all_to_all_single_2d.py` and `lake env lean --stdin`.
-1. `all_to_all_single_2d_kernel` (`D1:43-72`): `tgt_rank - 1` at `D1:62` inside
-   `for tgt_rank in range(pid, WORLD_SIZE, npid):` is rejected by
-   `SignedIntegers.rejectNaturalSub` in distributed `Body` elaboration (`#1094`).
-2. `cp_from_recv_buf` (`D1:76-112`, verbatim with `if IS_INTRA_NODE:`): now
-   elaborates cleanly across the K11 barrier (`#1095`; also compiled in `Kernels.lean`).
-3. `cp_from_recv_buf_intra` (`IS_INTRA_NODE=True` folded): now elaborates
-   cleanly across the K11 barrier (`#1095`; also compiled in `Kernels.lean`). -/
+1. `all_to_all_single_2d_kernel` (`D1:43-72`): elaborates cleanly under guarded
+   strided-loop subtraction (`#1094`; also compiled in `Kernels.lean`).
+2. `cp_from_recv_buf` (`D1:76-112`, verbatim with `if IS_INTRA_NODE:`): elaborates
+   cleanly across the K11 barrier (`#1095`; also compiled in `Kernels.lean`).
+3. `cp_from_recv_buf_intra` (`IS_INTRA_NODE=True` folded): elaborates cleanly
+   across the K11 barrier (`#1095`; also compiled in `Kernels.lean`).
+No frontend diagnostic remains. -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.SourceCases
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
