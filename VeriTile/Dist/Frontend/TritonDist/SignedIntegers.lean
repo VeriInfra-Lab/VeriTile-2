@@ -151,8 +151,10 @@ private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax :
   -- Preserve a Python int source instead of introducing an opaque real-to-int cast.
   if let `(tritonExpr| tl.implicit_store_cast($n:num, tl.int32)) := s then
     if n.getNat < 2^31 then
+      -- A bare Lean antiquotation in a payload position defaults to a real
+      -- store. Keep the signed storage cast around the already signed literal.
       let signed ← `(($n:num : Int))
-      return (← `(tritonExpr| $($signed:term))).raw
+      return (← `(tritonExpr| tl.cast($($signed:term), tl.int32))).raw
   if let `(tritonExpr| $lhs:tritonExpr - $rhs:tritonExpr) := s then
     let name := nameOf? lhs
     if name.any facts.uncertain.contains then

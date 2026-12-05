@@ -20,6 +20,12 @@ theorem release_and_readback (persistent swapped : Bool) (l : Launch P) (s : Mac
   · exact l.cells.read_same _ _ _
   · exact fun _ h => l.cells.read_other _ _ _ _ h
 
+/-- A nonzero physical count is cleared with the signed storage tag after publication.
+The next counter word retains its different, nonzero sentinel. -/
+theorem reset_backing (persistent swapped : Bool) :
+    resetWords persistent (if swapped then 0 else 1) 97 19 = some (0,19) :=
+  reset_words persistent swapped
+
 private def arg (typed : Bool) : LaunchArgs :=
   { agent := .cta ⟨0,[0]⟩, numRanks := 1, symmetric := fun _ => Bool.false,
     signalRegion := fun p => if typed && p.region == "ready" then some .int32 else none,
@@ -53,8 +59,10 @@ theorem mistyped_rejected :
   exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
 #axiomsClean release_and_readback
+#axiomsClean reset_backing
 #axiomsClean mistyped_rejected
 #print_trust_assumptions release_and_readback
+#print_trust_assumptions reset_backing
 #print_trust_assumptions mistyped_rejected
 end
 end VeriTile.Tests.D4ReadyStore

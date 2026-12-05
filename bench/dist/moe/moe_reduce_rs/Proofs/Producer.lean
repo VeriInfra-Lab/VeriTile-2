@@ -55,11 +55,11 @@ private def observation (cut : Option CutResult) : Next :=
     | none => .done
     | some (group, _) => .emitted group.head.event group.head.store
 
-private def afterCounter (persistent typedReady : Bool) (pid : Nat) (old : MemCell) :
-    Option (Event × MemCell × Option CutResult) := do
+private def afterCounter (persistent typedReady : Bool) (pid : Nat) (old : MemCell)
+    (initial : BlockState := entry 0) : Option (Event × MemCell × Option CutResult) := do
   let b ← counterCut persistent
   let launch := args pid typedReady
-  let cut ← b.start.prepare launch (entry 0)
+  let cut ← b.start.prepare launch initial
   let (g,k) ← cut.next
   let .update f := (g.head.emission launch.agent).data | none
   return (g.head.event, f old, (k.resume g [some old]).prepare launch cut.evaluated.state)
@@ -73,13 +73,26 @@ def inspect (persistent typedReady : Bool) (pid : Nat) (old : MemCell) :
   let (event, updated, next) ← afterCounter persistent typedReady pid old
   return (event, updated, observation next)
 
-/-- Read the real last-CTA store and resume it with the signed store's empty reply. -/
-def afterReady (persistent : Bool) (pid : Nat) : Option (Emission × Next) := do
-  let (_, _, some cut) ← afterCounter persistent Bool.true pid (.of .nat 1) | none
+private def resumeReady (persistent : Bool) (pid : Nat) (initial : BlockState) :
+    Option (Emission × Option CutResult) := do
+  let (_, _, some cut) ← afterCounter persistent Bool.true pid (.of .nat 1) initial | none
   let (group, k) ← cut.next
   let launch := args pid Bool.true
-  return (group.head.emission launch.agent,
-    observation ((k.resume group [none]).prepare launch cut.evaluated.state))
+  return (group.head.emission launch.agent, (k.resume group [none]).prepare launch cut.evaluated.state)
+
+/-- Read the real last-CTA store and resume it with the signed store's empty reply. -/
+def afterReady (persistent : Bool) (pid : Nat) : Option (Emission × Next) := do
+  let (event, cut) ← resumeReady persistent pid (entry 0)
+  return (event, observation cut)
+
+/-- Execute the original post-SET reset over initialized physical counter cells
+and read both backing words back at their declared signed dtype. -/
+def resetWords (persistent : Bool) (pid : Nat) (old neighbor : Int) : Option (Int × Int) := do
+  let initial := ((entry 0).writeMemTyped .int "counter" 0 old).writeMemTyped .int "counter" 1 neighbor
+  let (_, some cut) ← resumeReady persistent pid initial | none
+  let none := cut.next | none
+  let mem := cut.evaluated.state.mem "counter"
+  return (← (mem 0).readAs .int, ← (mem 1).readAs .int)
 
 set_option maxRecDepth 20000 in
 /-- Two distinct CTAs can take either role in the same source group.
@@ -98,6 +111,12 @@ theorem after_ready (persistent swapped : Bool) :
     let pid := if swapped then 0 else 1
     afterReady persistent pid = some
       (⟨(args pid Bool.true).agent, flagEvent persistent 0, .store (.of .nat 1)⟩, .done) := by
+  cases persistent <;> cases swapped <;> rfl'
+
+set_option maxRecDepth 20000 in
+set_option maxHeartbeats 400000 in
+theorem reset_words (persistent swapped : Bool) :
+    resetWords persistent (if swapped then 0 else 1) 97 19 = some (0, 19) := by
   cases persistent <;> cases swapped <;> rfl'
 
 set_option maxRecDepth 20000 in
@@ -131,6 +150,7 @@ theorem last_source_has_no_counter_edge (persistent : Bool) (reach : ShmemReach)
 
 #axiomsClean typed_counter
 #axiomsClean after_ready
+#axiomsClean reset_words
 #axiomsClean plain_flag_control
 #axiomsClean no_counter_acquire
 #axiomsClean last_source_has_no_counter_edge
