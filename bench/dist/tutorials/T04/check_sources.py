@@ -6,8 +6,8 @@ import ast
 import copy
 from hashlib import sha256
 from pathlib import Path
-from textwrap import dedent
 import re
+from textwrap import dedent
 import subprocess
 import sys
 
