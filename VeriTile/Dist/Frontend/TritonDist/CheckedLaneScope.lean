@@ -1,0 +1,230 @@
+import VeriTile.Dist.Frontend.TritonDist.Segments
+
+/-! Proposed checked lane-source call scope (ck(b), #1097).
+This is a fork-side source check, not a new primitive or an extension of A13.
+It is used only by the explicit checked procedure adapter: the ordinary
+explicit and implicit region frontends retain their existing refusal rules.
+The generated region names come from that adapter's fresh lexical bindings,
+not from a source spelling. Before that adapter emits any synthetic region,
+each reachable source path must provide the entry and closing evidence.
+
+The final unsigned clause is recorded at
+https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097#issuecomment-7438974766 .
+The current checked source paths are straight-line and launch-determined
+branches (the two pinned D2 V1 scan scopes). Outer CTA loops containing a
+scope/barrier are conservatively rejected; their loop-carried path proof
+is not part of this adapter. The existing lane-body uniform-loop check
+still applies inside the helper.
+-/
+namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
+open Lean Elab Term VeriTile.Triton.DSL
+open scoped VeriTile.Dist.Frontend.TritonDist
+open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms
+  sourceNames threadIndexBinding from VeriTile.Dist.Frontend.TritonDist.Segments
+
+open private allWrites from VeriTile.Dist.Frontend.TritonDist.SignedIntegers
+
+private abbrev Statement := TSyntax `tritonStmt
+private abbrev Operand := TSyntax `tritonExpr
+
+private def names (raw : Syntax) : List Name :=
+  (sourceNames raw).map Name.eraseMacroScopes
+
+private def k11Args? (raw : Syntax) : Option (Array Operand) := do
+  guard (raw.isOfKind ``commonStmt)
+  let `(commonCallStmt| barrier_all_intra_node_atomic_cas_block(
+    $a:tritonExpr, $b:tritonExpr, $c:tritonExpr, $d:tritonExpr)) :=
+    (⟨raw[0]⟩ : TSyntax `commonCallStmt) | none
+  return #[a,b,c,d]
+
+private def explicitRegion (raw : Syntax) : Bool :=
+  (regionSyntax? raw).isSome || (k11Args? raw).isSome
+
+private def checkedRegion (ids : List Name) (raw : Syntax) : Bool :=
+  (regionSyntax? raw).any fun (i, _, _) => ids.contains i.getId.eraseMacroScopes
+
+private def gridArgs? (raw : Syntax) : Option (Operand × Operand) := do
+  guard (raw.isOfKind ``commonStmt)
+  match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
+  | `(commonCallStmt| barrier_on_this_grid($ptr:tritonExpr, $flag:tritonExpr))
+  | `(commonCallStmt| barrier_on_this_grid($ptr:tritonExpr, use_cooperative=$flag:tritonExpr)) => some (ptr,flag)
+  | _ => none
+
+/-- A conservative, structural scalar-expression subset. In addition to
+the existing replayable arithmetic, admit explicit pure casts and integer
+scalar min/max/cdiv. Every identifier must then have scalar or pointer
+provenance; this does not silently classify a vector alias as a scalar. -/
+private partial def pureScalar (e : Operand) : Bool :=
+  if scalarExpr e then Bool.true else
+  match e with
+  | `(tritonExpr| true) | `(tritonExpr| false) => Bool.true
+  | `(tritonExpr| ($a:tritonExpr)) | `(tritonExpr| -$a:tritonExpr)
+  | `(tritonExpr| not $a:tritonExpr)
+  | `(tritonExpr| tl.cast($a:tritonExpr, $_:tritonDType)) => pureScalar a
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) | `(tritonExpr| $a:tritonExpr - $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr * $b:tritonExpr) | `(tritonExpr| $a:tritonExpr // $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr % $b:tritonExpr) | `(tritonExpr| $a:tritonExpr == $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr != $b:tritonExpr) | `(tritonExpr| $a:tritonExpr < $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr <= $b:tritonExpr) | `(tritonExpr| $a:tritonExpr > $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr >= $b:tritonExpr) | `(tritonExpr| $a:tritonExpr and $b:tritonExpr)
+  | `(tritonExpr| $a:tritonExpr or $b:tritonExpr)
+  | `(tritonExpr| tl.cdiv($a:tritonExpr, $b:tritonExpr))
+  | `(tritonExpr| tl.minimum($a:tritonExpr, $b:tritonExpr))
+  | `(tritonExpr| tl.maximum($a:tritonExpr, $b:tritonExpr)) => pureScalar a && pureScalar b
+  | _ => Bool.false
+
+private def knownScalar (known : List Name) (e : Operand) : Bool :=
+  pureScalar e && (names e.raw).all known.contains
+
+private structure Flow where
+  /-- CTA's own work since an admissible separating source barrier. Ordered
+  work *inside* an explicit region does not clear earlier CTA-own work. -/
+  dirty : Bool := Bool.false
+  visited : Bool := Bool.false
+  ordinary : Bool := Bool.false
+  pending : Bool := Bool.false
+  /-- An actual source barrier held until it is consumed as entry evidence
+  or emitted as an ordinary barrier. Only pure bindings/guards can intervene. -/
+  separator : Option Syntax := none
+  launch : List Name := []
+  scalars : List Name := []
+  laneAliases : List Name := []
+
+private abbrev CheckM := StateT Nat TermElabM
+
+private def missingExit : String :=
+  "TritonDist: implicit region requires a closing __syncthreads before CTA work"
+
+private def ordinaryBarrier : String :=
+  "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+
+private def flush (s : Flow) : CheckM (Array Statement × Flow) := do
+  let some barrier := s.separator | return (#[], s)
+  if s.visited then throwError ordinaryBarrier
+  return (#[⟨barrier⟩], {s with separator := none, ordinary := Bool.true})
+
+/-- Only source operations at CTA scope enter this classifier. A real
+explicit region is one operation here, not a tree of CTA statements. -/
+private partial def hasScope (raw : Syntax) : Bool :=
+  explicitRegion raw || isCtaBarrier raw || (gridArgs? raw).isSome ||
+    raw.getArgs.any hasScope
+
+private def forget (s : Flow) (raw : Syntax) : Flow :=
+  let changed := allWrites raw ++ ((regionSyntax? raw).map (fun (i,n,_) => [i.getId.eraseMacroScopes,n.getId.eraseMacroScopes])).getD []
+  {s with
+    launch := s.launch.filter (!changed.contains ·)
+    scalars := s.scalars.filter (!changed.contains ·)
+    laneAliases := s.laneAliases.filter (!changed.contains ·)}
+
+/-- Check the actual inlined caller with its lexical continuation. Splitting
+at a launch-determined branch carries the continuation into each arm:
+each concrete path evaluates the same guards and CTA operations in source
+order, with no dynamic duplication. This is necessary when a scan in one
+arm is closed in a later arm, but that same barrier on another path is
+ordinary CTA work. It avoids guessing the relation between program_id and
+num_programs from an unconstrained model state. The only moved operations
+are already-checked handoffs and separators across pure bindings/guards.
+We fail closed if the bounded planning pass would become too large. -/
+private partial def walk (ids : List Name) (s : Flow) (body : List Syntax) :
+    CheckM (Array Statement) := do
+  let budget ← get
+  if budget == 0 then throwError "TritonDist: checked source scope path budget exceeded"
+  set (budget - 1)
+  match body with
+  | [] =>
+    if s.pending then throwError missingExit
+    return (← flush s).1
+  | raw :: rest =>
+    if explicitRegion raw then
+      if s.pending then throwErrorAt raw missingExit
+      if let some actuals := k11Args? raw then
+        unless actuals.all (knownScalar s.scalars) do
+          throwErrorAt raw "TritonDist: checked region requires effect-free explicit-region actuals"
+      let actualChecked := checkedRegion ids raw
+      if actualChecked then
+        if s.dirty then
+          throwErrorAt raw "TritonDist: implicit region requires a separating __syncthreads after CTA work"
+        if s.ordinary then throwErrorAt raw ordinaryBarrier
+        -- A held source separator represents the entry, never another
+        -- region's closing barrier. The checked call's closing evidence
+        -- is still mandatory even though its generated handoff is here.
+        let next := { (forget s raw) with
+          separator := none, visited := Bool.true, pending := Bool.true }
+        return #[⟨raw⟩] ++ (← walk ids next rest)
+      else
+        if s.ordinary || s.separator.isSome then throwErrorAt raw ordinaryBarrier
+        -- The explicit region's own ordered work does not make a clean
+        -- CTA path dirty, nor does it clear an earlier CTA-owned access.
+        return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with visited := Bool.true } rest)
+    if isCtaBarrier raw then
+      if s.pending then
+        -- The source barrier is consumed by precisely this call; no
+        -- separator is left for a second call.
+        return ← walk ids {s with pending := Bool.false, dirty := Bool.false} rest
+      let (before, next) ← flush s
+      return before ++ (← walk ids {next with dirty := Bool.false, separator := some raw} rest)
+    if let some (ptr,flag) := gridArgs? raw then
+      if s.pending then
+        unless knownScalar s.scalars ptr do throwErrorAt raw missingExit
+        unless (match flag with | `(tritonExpr| true) => Bool.true | _ => Bool.false) do
+          throwErrorAt raw "TritonDist: checked region grid exit requires cooperative A9"
+        -- A9 is retained. The region exit handoff is before the A9 event,
+        -- not a claim about the implementation of the grid helper.
+        return #[⟨raw⟩] ++ (← walk ids {s with pending := Bool.false, dirty := Bool.true} rest)
+    if let some cond := branchCondition? raw then
+      let alternatives := arms raw
+      let relevant := s.pending || s.separator.isSome || hasScope raw || rest.any hasScope
+      if relevant && knownScalar s.launch cond then
+        let yes ← walk ids s (alternatives[0]!.toList ++ rest)
+        let no ← walk ids s ((alternatives[1]?.getD #[]).toList ++ rest)
+        let branch ← `(tritonStmt| if $cond:tritonExpr { $yes* } else { $no* })
+        return #[branch]
+      if s.pending || s.separator.isSome || hasScope raw then
+        if (names cond.raw).any s.laneAliases.contains then
+          throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
+        throwErrorAt raw "TritonDist: region requires launch-determined control"
+    if let `(tritonStmt| $id:ident : tl.constexpr = $rhs:tritonExpr) := (⟨raw⟩ : Statement) then
+      unless knownScalar s.launch rhs do
+        throwErrorAt raw "TritonDist: checked region constexpr requires launch-determined value"
+      let id := id.getId.eraseMacroScopes
+      let next := {s with
+        launch := id :: s.launch.erase id
+        scalars := id :: s.scalars.erase id }
+      return #[⟨raw⟩] ++ (← walk ids next rest)
+    if let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : Statement) then
+      if knownScalar s.scalars rhs then
+        let id := id.getId.eraseMacroScopes
+        let dependsOnLane := (names rhs.raw).any s.laneAliases.contains
+        if s.pending && dependsOnLane then
+          throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
+        let next := {s with
+          launch := if knownScalar s.launch rhs then id :: s.launch.erase id else s.launch.erase id
+          scalars := id :: s.scalars.erase id
+          laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id}
+        return #[⟨raw⟩] ++ (← walk ids next rest)
+    if let some id := threadIndexBinding ⟨raw⟩ then
+      if s.pending then throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
+      return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with
+        scalars := id.eraseMacroScopes :: s.scalars.erase id.eraseMacroScopes
+        laneAliases := id.eraseMacroScopes :: s.laneAliases.erase id.eraseMacroScopes } rest)
+    -- A loop containing a checked scope or a closing barrier is not treated
+    -- as a scalar statement: zero trips, repeated consumption and
+    -- loop-carried control would otherwise escape the path check.
+    if s.pending && !((arms raw).isEmpty) then
+      throwErrorAt raw "TritonDist: region requires launch-determined control"
+    if hasScope raw && (gridArgs? raw).isNone then
+      throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
+    if s.pending then throwErrorAt raw missingExit
+    let (before, next) ← flush s
+    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true } rest)
+
+/-- The fresh region IDs are supplied solely by the checked lexical
+procedure expansion, never inferred from names in the user's input.
+The whole-lane root form is deliberately not part of this pass. -/
+def prepare (ids constants abi : List Name) (body : Array Statement) :
+    TermElabM (Array Statement) := do
+  unless !ids.isEmpty do return body
+  let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants } (body.toList.map (·.raw))).run 8192
+  return result
+
+end VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
