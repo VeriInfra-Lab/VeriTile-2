@@ -4,9 +4,10 @@ import VeriTile.Triton.DSL
 import VeriTile.Meta.StatementAudit
 import VeriTile.Triton.Float.ReportedAdmission
 
-/-! Unsigned V1.1 candidates (#237). The user selects the statements for the freeze.
-The five statement rows are fusion (#240), tiling (#241), Reduction.reorder
-(#242), pipeline (#243) and Chunked.overlap (#244) in this module. The four
+/-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
+tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244)
+in this module. The user signed Reduction.reorder on 2026-12-04 (decision list bx);
+the other four remain unsigned candidates for the freeze. The four
 staged proof obligations belong to the linked implementation tickets.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
 accounts for read/write as well as write/write interference, and totality is
@@ -21,7 +22,8 @@ Tiling requires a nonempty window with each index covered once. Five real output
 cells exercise two full width-two CTAs and a partial final tile.
 The 3/2 boundary rejects a truncated grid.
 Reduction requires a nonempty output. The identity schedule uses no rules
-and two distinct three-input FP32 kernels use the reported reassociation rule.
+and two distinct three-input FP32 kernels use the reported reassociation rule, as
+do two kernels whose programs each write two cells at a `pid`-dependent offset.
 The ring witness visits ten items over three nonempty stages and rejects
 stage modulus in an actual racing execution. Chunk overlap requires at least two
 nonempty packets on distinct ranks, and deleting the first wait races at its
@@ -880,6 +882,88 @@ theorem threeTermReorder
 #print_fp_assumptions threeTermReorder
 
 end ThreeInputs
+
+/-! Two outputs per program at a `pid`-dependent window: program `pid` reads
+`x[6·pid .. 6·pid+5]` and writes `y[2·pid]` and `y[2·pid+1]`, each the sum of its
+own three inputs, grouped left in one kernel and right in the other.
+
+Free parameter of the signed `reorder` row: `KernelIO₁.read` (here `pid * 6`). The
+statement does not constrain it: neither `reorder` nor `Exposes` nor `IO₁Equiv` ties it
+to the kernel's actual loads, which enter only the signature equality (with `pid * 3`
+this witness still builds). Binding it is deferred to the fusion/tiling round (owner,
+2026-12-05, decision list bx follow-up). -/
+namespace TwoOutputs
+
+private def inputAt (k : Nat) : Op .nat [] :=
+  .add .nat .nil (.mul .nat .nil (.programId 0) (.constNat 6)) (.constNat k)
+private def outputAt (k : Nat) : Op .nat [] :=
+  .add .nat .nil (.mul .nat .nil (.programId 0) (.constNat 2)) (.constNat k)
+private def readAt (k : Nat) : Op .real [] := .load .real (.region "x" (inputAt k)) .none
+private def grouped (left : Bool) (base : Nat) : Op .real [] :=
+  if left then plus (plus (readAt base) (readAt (base + 1))) (readAt (base + 2))
+  else plus (readAt base) (plus (readAt (base + 1)) (readAt (base + 2)))
+
+private def io (left : Bool) : KernelIO₁ where
+  kernel := .mk ["x"] ["y"]
+    [.store .real [] (.region "y" (outputAt 0)) (.compute (.alg .fp32 (grouped left 0))) .none,
+     .store .real [] (.region "y" (outputAt 1)) (.compute (.alg .fp32 (grouped left 3))) .none]
+  inp := "x"
+  out := "y"
+  Bin := 6
+  Bout := 2
+  read := fun pid => pid * 6
+  write := fun pid => pid * 2
+
+private def plan (left : Bool) : ReductionPlan 3 where
+  tree := if left then .add (.add (.input 0) (.input 1)) (.input 2)
+    else .add (.input 0) (.add (.input 1) (.input 2))
+  padding := 0
+  valid := by cases left <;> decide
+
+private def inputs {α : Type} [Inhabited α] (s : FP.Structural.State (Term α)) (base : Nat)
+    (i : Fin 3) : Term α := (s.mem "x" (s.pids 0 * 6 + base + i.val)).read .real
+
+private theorem runTwo {α : Type} [Inhabited α] (plans : Schedules)
+    (s : FP.Structural.State (Term α)) (left : Bool) :
+    ∃ f, FP.Structural.exec (algebra plans) (io left).kernel s = some f ∧
+      f.mem "y" (s.pids 0 * 2 + 0) = .mk .real ((plan left).tree.expand (inputs s 0) default).eval ∧
+      f.mem "y" (s.pids 0 * 2 + 1) = .mk .real ((plan left).tree.expand (inputs s 3) default).eval ∧
+      FP.Structural.IO₁Frame (io left) s f := by
+  open FP.Structural in
+  cases left <;>
+    simp [io, grouped, readAt, inputAt, outputAt, plus, FP.Structural.exec, run, FP.Structural.step,
+      evalExpr, evalComputeOp, evalOp_unfold,
+      numeric, bop, store, TileShape.allIndices, Region.cast, ComputeDType.eraseDType,
+      inputs, plan, ReductionTree.expand, SumTree.eval, Term.add, algebra, IO₁Frame]
+  all_goals
+    intro r o h
+    rw [FP.Structural.State.write_other _ _ _ _ _ _ (h.imp_right fun h => h.2),
+      FP.Structural.State.write_other _ _ _ _ _ _ (h.imp_right fun h => h.1)]
+
+/-- Both two-output kernels expose their distinct addition trees at both output
+positions; each program reads its own six inputs and writes its own two cells. -/
+theorem exposesTwo : Exposes (io Bool.true) (io Bool.false) (plan Bool.true) (plan Bool.false) := by
+  refine ⟨by simp [FP.Structural.IO₁PrivateScratch, io],
+    by simp [FP.Structural.IO₁PrivateScratch, io], ?_⟩
+  intro α _ schedules s
+  obtain ⟨x, hx, x0, x1, xf⟩ := runTwo schedules s Bool.true
+  obtain ⟨y, hy, y0, y1, yf⟩ := runTwo schedules s Bool.false
+  refine ⟨x, y, hx, hy, xf, yf, fun j => ?_⟩
+  match j with
+  | ⟨0, _⟩ => exact ⟨inputs s 0, default, by simpa [io] using x0, by simpa [io] using y0⟩
+  | ⟨1, _⟩ => exact ⟨inputs s 3, default, by simpa [io] using x1, by simpa [io] using y1⟩
+
+/-- Reassociation of the two two-output FP32 kernels requires validation of the reported rule. -/
+theorem twoOutputReorder
+    (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence) :
+    Spec.Equiv (io Bool.true) (io Bool.false) [reportedRule] :=
+  reorder (io Bool.true) (io Bool.false) _ _ [reportedRule] (by decide) rfl exposesTwo
+    (reportedAssociation (.input 0) (.input 1) (.input 2) evidence)
+
+#axiomsClean exposesTwo
+#axiomsClean twoOutputReorder
+
+end TwoOutputs
 
 end Reduction
 
