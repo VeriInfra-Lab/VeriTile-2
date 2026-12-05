@@ -953,6 +953,27 @@ theorem d2_majorAlign_shflSync_witness :
       = 17 := by
   refine ⟨by decide, by decide, by decide, by decide⟩
 
+/-- Pins the lower-lane retention half of `CudaShflUpPremise` (A16 clause 2):
+under `CudaShflUpPremise 32 oracle`, at stride `i = 1`, lane `0` (`0 < 1`)
+receives its own value `cur 0 = 1`. Mutating `CudaShflUpPremise` to wrap around
+for `l < i` (review mutation M4) makes this theorem fail. -/
+theorem shflUp_lower_lane_keeps_own_value
+    (oracle : Nat → WarpVec Int → Fin 32 → Int)
+    (hPrem : CudaShflUpPremise 32 oracle) :
+    oracle 1 (fun l => (l.val : Int) + 1) ⟨0, by decide⟩ = 1 := by
+  rw [hPrem 1 (by decide) (fun l => (l.val : Int) + 1) ⟨0, by decide⟩]
+  decide
+
+/-- Negative counterpart to `shflUp_lower_lane_keeps_own_value`: a wrap-around
+shuffle oracle returns lane 31's value (`32 ≠ 1`) at lane 0 for stride 1 and
+therefore violates `CudaShflUpPremise 32`. -/
+theorem shflUp_wrapAround_violates_premise :
+    ¬ CudaShflUpPremise (α := Int) 32
+        (fun i cur l => cur ⟨(l.val + 32 - i % 32) % 32, Nat.mod_lt _ (by decide)⟩) := by
+  intro hPrem
+  have h0 := shflUp_lower_lane_keeps_own_value _ hPrem
+  norm_num at h0
+
 #axiomsClean default_laneid_stops
 #axiomsClean default_shuffle_stops_and_refused
 #axiomsClean checkedThreadArgs_controls
@@ -969,5 +990,7 @@ theorem d2_majorAlign_shflSync_witness :
 #axiomsClean d2_scan_majorAlign1_correct
 #axiomsClean d2_scan_1024_exclusive_correct
 #axiomsClean d2_majorAlign_shflSync_correct
+#axiomsClean shflUp_lower_lane_keeps_own_value
+#axiomsClean shflUp_wrapAround_violates_premise
 
 end VeriTile.Tests.WarpPremiseC1
