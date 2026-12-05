@@ -57,8 +57,8 @@ For S3.3 body-spelling behavior across agent kinds—including why the default
 ## Regression target
 
 Run `lake build tests.lean.dist.Location` (also registered with the other Dist
-regressions in `scripts/local_gate.sh`). Its examples reject an ended CTA's shared storage and
-an ended thread's local storage, cross-rank GPU scope, cross-CTA shared access,
+regressions in `scripts/local_gate.sh`). Its examples show that an ended CTA's shared storage and
+an ended thread's local storage are not live, and reject cross-rank GPU scope, cross-CTA shared access,
 non-symmetric remapping and non-symmetric peer access, and check rank-specific
 name separation and launch-grid arity. Admitted controls vary
 the corresponding lifetime, rank, owner, and symmetric-region premise. The
@@ -66,4 +66,8 @@ two-thread S1.6 run has a race without the guard and no race in the particular
 completed `tid == 0` run, reusing the execution witnesses and testing their
 write footprints. This last result is not a general data-race-freedom theorem.
 The earlier location-layer checks prove rejection rather than a value-level
-execution result.
+execution result. Liveness enters execution only through `Fault` (#799): an agent
+with a cursor can only reach live spaces, and a pending transfer that touches a
+space that is no longer live is a `Fault`, so `Safe` rejects it
+(`tests.lean.dist.FaultPendingLifetime`; the premise table is in
+[DeliveryPremises.md](DeliveryPremises.md)).
