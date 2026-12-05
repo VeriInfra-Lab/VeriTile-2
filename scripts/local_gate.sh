@@ -305,7 +305,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.Delivered tests.lean.dist.Tutorial04Delivered"
              "lake build bench.dist.tutorials.T04.Proofs.Selected tests.lean.dist.Tutorial04CellInterval tests.lean.dist.T04RouteStages"
              "lake build bench.dist.tutorials.T04.Proofs.Completed tests.lean.dist.Tutorial04Completed"
-             "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost"
+             "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
@@ -342,8 +342,9 @@ else
              "lake build bench.dist.tutorials.T07.Proofs.Concurrent tests.lean.dist.T07Concurrent"
              "lake build bench.dist.tutorials.T07.Proofs.SupportedShape tests.lean.dist.T07SupportedShape"
              "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
-  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap"
-             "python3 bench/dist/tutorials/T08/check_sources.py --whole")
+  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule"
+             "python3 bench/dist/tutorials/T08/check_sources.py --whole"
+             "python3 bench/dist/tutorials/T08/check_mesh_host.py")
   commands+=("lake build NanoGPTLayerNorm"
              "bash bench/nanogpt/layernorm/triton/check.sh")
   commands+=("lake build NanoGPTAdamW"

@@ -77,6 +77,90 @@ def check_readers(checkout):
     assert ast.unparse(wait.args[1]) == "signal_tensor.data_ptr()"
 
 
+def check_producer_repair(raw):
+    """Check the entire repaired file and execute its exact scalar control on finite CTA orders."""
+    repaired = (HERE / "08-overlapping-gemm-reduce-scatter-producer-fixed.py").read_bytes().split(b"\n", 3)[3]
+    old, new = b'sem="release"', b'sem="acq_rel"'
+    assert raw.count(old) == 1 and repaired == raw.replace(old, new), "producer variant must change only the RMW order"
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import quotation
+    original = quotation((HERE / "K19.lean").read_text(), "producer")[1]
+    variant = quotation((HERE / "K19Repair.lean").read_text(), "producer")[1]
+    assert original.count(old.decode()) == 1 and variant == original.replace(old.decode(), new.decode()), "typed source delta"
+
+    check_producer_orders(repaired)
+
+
+def check_producer_orders(source):
+    from itertools import permutations
+    from types import SimpleNamespace
+
+    kernel = function(ast.parse(source), PRODUCER)
+    kernel.decorator_list = []
+    # Scalar dispatch and every K19 branch execute unchanged. The descriptor
+    # and dot bindings record tile coordinates without modeling BF16 arithmetic.
+    class Tile:
+        T = None
+
+        def to(self, dtype):
+            assert dtype == "bf16"
+            return self
+
+    class Pointer:
+        def __init__(self, name):
+            self.name = name
+            self.dtype = SimpleNamespace(element_ty="bf16")
+
+        def __add__(self, offset):
+            return self.name, offset
+
+    class Descriptor:
+        def __init__(self, ptr, **kwargs):
+            self.name = ptr.name
+
+        def load(self, offsets):
+            return Tile()
+
+        def store(self, offsets, value):
+            assert self.name == "c" and isinstance(value, Tile)
+            trace.append(("store", pid, *offsets))
+
+    def increment(address, amount, *, sem, scope):
+        name, chunk = address
+        assert (name, amount, sem, scope) == ("counter", 1, "acq_rel", "gpu")
+        previous = counters[chunk]
+        counters[chunk] += amount
+        trace.append(("add", pid, chunk, previous))
+        return previous
+
+    def notify(address, destination, *, signal, comm_scope):
+        name, chunk = address
+        assert (name, destination, signal, comm_scope) == ("ready", rank, 1, "gpu")
+        trace.append(("set", pid, chunk, signal))
+
+    tl = SimpleNamespace(constexpr=int, program_id=lambda axis: pid, cdiv=lambda a, b: (a + b - 1) // b,
+                         make_tensor_descriptor=Descriptor, zeros=lambda *args, **kwargs: Tile(),
+                         float32="fp32", dot=lambda a, b, acc: acc,
+                         atomic_add=increment, where=lambda condition, yes, no: yes if condition else no)
+    env = {"tl": tl, "dl": SimpleNamespace(rank=lambda: rank, num_ranks=lambda: 2, notify=notify)}
+    exec(compile(ast.Module([kernel], []), "K19-producer-repair", "exec"), env)
+    ptrs = [Pointer(name) for name in ("a", "b", "c", "ready", "counter")]
+    for rank in range(2):
+        for order in permutations(range(4)):
+            counters, trace, expected = [0, 0], [], []
+            contributors = [[], []]
+            for pid in order:
+                env[PRODUCER](*ptrs[:3], 256, 512, 64, *ptrs[3:], 2, 128, 256, 64, 8, False, 4)
+                chunk = (pid % 2 + rank + 1) % 2
+                old_value = len(contributors[chunk])
+                contributors[chunk].append(pid)
+                expected.extend([("store", pid, 128 * chunk, 256 * (pid // 2)), ("add", pid, chunk, old_value)])
+                if old_value == 1:
+                    expected.append(("set", pid, chunk, 1))
+            assert trace == expected and counters == [2, 2], (rank, order, trace)
+    print("K19 producer repair: complete source, 4 CTAs on each of 2 PEs, all 24 whole-CTA orders per PE.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, help="inspect the pinned imported RS and host helpers")
@@ -86,6 +170,7 @@ def main():
     assert hashlib.sha256(raw).hexdigest() == "a15ec72d117d409cbd7f08c00604eecac8e17e047e80949eb0b48121d53334cb"
     source = raw.decode()
     check_sources(source, (HERE / "Kernels.lean").read_text())
+    check_producer_repair(raw)
     if args.checkout:
         check_readers(args.checkout)
     if args.whole:
