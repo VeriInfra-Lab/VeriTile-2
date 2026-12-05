@@ -5,7 +5,7 @@ import Mathlib.Data.Fintype.Fin
 /-! Real specification of nanoGPT's token and position embedding (#199), from the
 documented meaning of `nn.Embedding` ("a simple lookup table", PyTorch 2.8) and
 nanoGPT `3adf61e` `model.py`: `x = wte(idx) + wpe(pos)` (L179) with
-`wte.weight = lm_head.weight` (L138). `padding_idx` and `sparse` are unused there.
+`wte.weight = lm_head.weight` (L138). This model uses none of `padding_idx`, `sparse`, `max_norm` or `scale_grad_by_freq`.
 
 `N = B * T` tokens are flattened; token `n` sits at position `n % T`. Ids are
 `Fin V` here; `IdsInRange` is the precondition under which raw `int64` ids from
@@ -18,7 +18,7 @@ open scoped BigOperators
 variable {N T V C : Nat}
 
 /-- UNSIGNED (#199). The precondition on raw token ids: each lies in `[0, V)`.
-PyTorch rejects other ids; nothing is claimed for them. -/
+The PyTorch implementation rejects out-of-range ids. This specification covers only in-range ids. -/
 def IdsInRange (V : Nat) (raw : Fin N → ℤ) : Prop :=
   ∀ n, 0 ≤ raw n ∧ raw n < V
 
