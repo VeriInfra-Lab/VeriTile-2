@@ -301,9 +301,51 @@ private theorem actualExit {w p m v}
   all_goals simp [a4,a3,a2,a1,fired,opening]
 
 
+private theorem host_record {w p s f} (cut : s.pc proxy = some (.ready PC.read))
+    (read_ : step (launch w p) s (.agent proxy) f) :
+    f.history = s.history ++ [.segment proxy {p} {observation}] := by
+  cases read_ with
+  | segment atPC seg _ _ ok =>
+    cases Option.some.inj (cut.symm.trans atPC)
+    subst seg
+    simp [launch,hostSegment]
+  | fire atPC _ _ => cases Option.some.inj (cut.symm.trans atPC)
+
+open private fireHistory from bench.dist.tutorials.T04.Proofs.Completed
+
 /-- Use a pre-publication source cut with real deliveries to exercise all 512 waits, the exit
 barrier, the SET, the returning EQ and the physical host read. The queued tickets are
 re-derived from the signed quiet even in this witness. -/
+theorem read_witness_record {d w init cs s} (h : Bool) (i : Fin 2)
+    (fresh : (init.cell flag).readAs .nat ≠ some 2) (active : h = Bool.true → d = Bool.true)
+    (prefix_ : Run (SignalBeforeDelivery.launch d w) ((SignalBeforeDelivery.launch d w).initial init) cs s)
+    (place : s.pc writer = some (.ready (putsCount d + 3)))
+    (one : s.count? (SignalBeforeDelivery.launch d w).initialCount phase = some 1)
+    (fullCount : s.count? (SignalBeforeDelivery.launch d w).initialCount (.delivered writer) = some (putsCount d)) :
+    ∃ afterQuiet vs xs mid f,
+      FireGroup (SignalBeforeDelivery.launch d w) writer s.toMachine (quiets d) afterQuiet vs ∧
+      Run (launch w (cellAt d h Bool.true i)) (enter w (cellAt d h Bool.true i) afterQuiet) xs mid ∧
+      Occurrence.issued writer (atPhase 2) ∈ mid.history ∧ Occurrence.issued writer notify ∈ mid.history ∧
+      Occurrence.issued proxy SignalBeforeDelivery.poll ∈ mid.history ∧
+      step (launch w (cellAt d h Bool.true i)) mid (.agent proxy) f ∧
+      f.mem.cell observation = init.cell (cellAt d h Bool.false i) ∧
+      f.history = (s.history ++ (quiets d).map (.issued writer)) ++
+        [.segment writer ∅ ∅,.issued writer SignalBeforeDelivery.arrive,
+         .segment writer ∅ ∅,.issued writer (atPhase 2),.segment writer ∅ ∅,.issued writer notify,
+         .segment proxy ∅ ∅,.issued proxy SignalBeforeDelivery.poll,
+         .segment proxy {cellAt d h Bool.true i} {observation}] := by
+  obtain ⟨q,vs,quiet_,_,_,phase_⟩ := makeQuiets (quiets d) (m := s.toMachine) (by
+    intro x hx; rcases List.mem_cons.mp hx with rfl|tail
+    · exact ⟨0,rfl⟩
+    · obtain ⟨i,_,rfl⟩ := List.mem_map.mp tail; exact ⟨_,rfl⟩) fullCount
+  have data := beforeTail h i active prefix_ place quiet_
+  obtain ⟨xs,rest,atPC,ge,set,eq⟩ := actualExit data (separation d h i).1 (separation d h i).2 (phase_.trans one)
+  obtain ⟨f,read_,actual⟩ := at_host h i rfl fresh active prefix_ place quiet_ rest atPC
+  refine ⟨q,vs,xs,_,f,quiet_,rest,ge,set,eq,read_,actual,?_⟩
+  rw [host_record atPC read_]
+  simp [a4,a3,a2,a1,opening,fired,enter,fireHistory quiet_,List.append_assoc]
+
+
 theorem read_witness {d w init cs s} (h : Bool) (i : Fin 2)
     (fresh : (init.cell flag).readAs .nat ≠ some 2) (active : h = Bool.true → d = Bool.true)
     (prefix_ : Run (SignalBeforeDelivery.launch d w) ((SignalBeforeDelivery.launch d w).initial init) cs s)
@@ -317,15 +359,9 @@ theorem read_witness {d w init cs s} (h : Bool) (i : Fin 2)
       Occurrence.issued proxy SignalBeforeDelivery.poll ∈ mid.history ∧
       step (launch w (cellAt d h Bool.true i)) mid (.agent proxy) f ∧
       f.mem.cell observation = init.cell (cellAt d h Bool.false i) := by
-  obtain ⟨q,vs,quiet_,_,_,phase_⟩ := makeQuiets (quiets d) (m := s.toMachine) (by
-    intro x hx; rcases List.mem_cons.mp hx with rfl|tail
-    · exact ⟨0,rfl⟩
-    · obtain ⟨i,_,rfl⟩ := List.mem_map.mp tail; exact ⟨_,rfl⟩) fullCount
-  have data := beforeTail h i active prefix_ place quiet_
-  obtain ⟨xs,rest,atPC,ge,set,eq⟩ := actualExit data (separation d h i).1 (separation d h i).2 (phase_.trans one)
-  obtain ⟨f,read_,actual⟩ := at_host h i rfl fresh active prefix_ place quiet_ rest atPC
-  exact ⟨q,vs,xs,_,f,quiet_,rest,ge,set,eq,read_,actual⟩
-
+  obtain ⟨q,vs,xs,mid,f,waits,run,ge,set_,eq,read_,value,_⟩ :=
+    read_witness_record h i fresh active prefix_ place one fullCount
+  exact ⟨q,vs,xs,mid,f,waits,run,ge,set_,eq,read_,value⟩
 
 set_option maxRecDepth 4096 in
 /-- The width-two rank-0/pid1 case has the exact participants projected from the
