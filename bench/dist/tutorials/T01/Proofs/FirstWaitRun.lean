@@ -126,7 +126,9 @@ theorem first_wait_of_run (r : DL.WaitReading) (q : CTA) {choices final}
   exact ⟨pre,middle,post,x,y,z,k,v,by simp [cs,cs',a,List.append_assoc],no,no',history,take_,pc,inter,read,ok,fire,last⟩
 
 /-- Every completed run of the two-rank fixed source contains such a firing
-for each of its forty CTAs under either signed wait reading. -/
+for each of its forty CTAs under either signed wait reading. No committed run of
+the whole fixed source reaches `Complete final` yet. The committed producer and
+consumer prefixes instantiate `first_wait_of_run` by selecting the CTA twice. -/
 theorem completed_first_wait (r : DL.WaitReading) (q : CTA) {choices final}
     (run : Run (hostLaunch r ConsumerOutput.physicalWriter)
        ((hostLaunch r ConsumerOutput.physicalWriter).initial hostState) choices final)
