@@ -60,6 +60,30 @@ theorem specializedCases (p : RegionName) (exclusive : Bool) :
   cases exclusive <;> rfl
 #axiomsClean specializedCases
 
+/-- The synthetic entry/exit handoffs cannot order any source CTA work
+in the standalone all-lane representation. No code, other site, or nested
+branch is permitted in the CTA arm, even after constexpr specialization. -/
+private def ctaOnlyHandoffs (body : Body) : Bool :=
+  match body.nodes with
+  | [.site role, .branch _ _ [.site entry, .site exit]] =>
+    match role.call, entry.call, exit.call with
+    | .selectRole _, .handoff Bool.true, .handoff Bool.false => Bool.true
+    | _, _, _ => Bool.false
+  | _ => Bool.false
+
+theorem wholeBodyCTAOnly (p : RegionName) (exclusive : Bool) :
+    ctaOnlyHandoffs (selected p) = Bool.true ∧
+    ctaOnlyHandoffs (specialized p exclusive) = Bool.true := by
+  cases exclusive <;> exact ⟨by rfl', by rfl'⟩
+#axiomsClean wholeBodyCTAOnly
+
+/-- error: distributed conditional expression requires a direct assignment -/
+#guard_msgs in
+example (p : RegionName) : Body := with_lane_source in with_triton_signature sig in triton {
+  t = tid(0)
+  st(p + t, ld(p + t) if t < 2 else tl.cast(0, tl.int32))
+}
+
 /-- error: TritonDist: lane source barrier requires uniform control -/
 #guard_msgs in
 example (p : RegionName) : Body := with_lane_source in with_triton_signature sig in triton {

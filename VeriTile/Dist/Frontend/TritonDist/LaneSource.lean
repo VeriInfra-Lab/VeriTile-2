@@ -5,7 +5,16 @@ import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 lane in an admitted SIMT region. It does not change the implicit-region
 refusal, M7, or the warp roster checks. In particular, it refuses CTA-only
 collectives and barriers under lane-dependent control. Compile-time boolean
-cases are selected before distributed cuts are assigned. -/
+cases are selected before distributed cuts are assigned.
+
+The generated region is a representation of the **entire** all-lane Body.
+Its synthetic A14 entry/exit handoffs are harmless only because there is
+no source CTA work before or after them (the CTA arm is precisely entry
+and exit). This is not authority to insert either handoff at a subroutine
+call site: a lane-source fragment inside a caller must first establish
+A14's signed implicit-region conditions at that site, or have an owner
+decision. In particular, no synthetic exit may order surrounding CTA
+memory or event work absent the source barrier. -/
 namespace VeriTile.Dist.Frontend.TritonDist.LaneSource
 open Lean Elab Term Meta Parser VeriTile.Triton VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
@@ -16,6 +25,8 @@ open private rejectArgumentMutation from VeriTile.Triton.DSL.CallSignature
 open private boolean? from VeriTile.Triton.DSL.ClosedBooleanCalls
 
 namespace PythonConditional
+-- Keep the equivalent PastedControlSource grammar local: importing that
+-- module would register its unscoped expression productions in all clients.
 /-- A Python conditional expression cannot consume a later control statement. -/
 def inlineOnly : Parser where
   info := epsilonInfo
@@ -154,9 +165,10 @@ private def constexprStmt (stmt : Statement) : Bool :=
   | `(tritonStmt| $_:ident : tl.constexpr = $_:tritonExpr) => Bool.true
   | _ => Bool.false
 
-/-- Explicit source binding outside the authoritative Python body. Only
-compile-time declarations precede the generated SIMT scope. The user's source
-is unchanged, including tid/laneid and every barrier. -/
+/-- Explicit whole-Body source binding outside the authoritative Python body.
+Only pure compile-time declarations precede the generated SIMT scope. This
+wrapper is not a composable procedure fragment. The user's source is unchanged,
+including tid/laneid and every barrier. -/
 scoped syntax (name := laneSource) "with_lane_source " "in " term:lead : term
 
 @[term_elab laneSource] def elaborate : TermElab := fun wrapper expected => do
@@ -198,7 +210,10 @@ scoped syntax (name := laneSource) "with_lane_source " "in " term:lead : term
       let flag ← exprToSyntax value
       `(if $flag then $yes else $no)
     | [] =>
-      let next ← liftMacroM (lower values parsed)
+      -- Parsing operates on normalized raw text with synthetic positions;
+      -- re-anchor lowering failures at the actual pasted quotation.
+      let next ← try liftMacroM (lower values parsed)
+        catch e => throwErrorAt raw "{e.toMessageData}"
       let `(triton { $stmts:tritonStmt* }) := next[0]! | throwError "invalid lane source"
       let declarations := stmts.toList.takeWhile constexprStmt
       let runtime := stmts.toList.drop declarations.length
