@@ -528,12 +528,14 @@ globs = [
   "tests.lean.dist.T07ConsumerWait",
   "tests.lean.dist.T07GemmSegment",
   "tests.lean.dist.T07Concurrent",
+  "tests.lean.dist.T07SupportedShape",
   "tests.lean.dist.SourceHelperSyntax",
   "tests.lean.InterpFloatCensus",
   "tests.lean.dist.TritonDistSyntax",
   "tests.lean.dist.StateViews",
   "tests.lean.dist.SourceHelpers",
   "tests.lean.dist.WarpPrefixSource",
+  "tests.lean.dist.WarpPrefixPremise",
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.DistProcedures",
@@ -633,12 +635,17 @@ globs = [
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
   "tests.lean.dist.Tutorial03Relay",
+  "tests.lean.dist.Tutorial03HostRounds",
+  "tests.lean.dist.T03Initialization",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
   "tests.lean.dist.Tutorial04Delivered",
   "tests.lean.dist.Tutorial04CellInterval",
   "tests.lean.dist.Tutorial04Completed",
+  "tests.lean.dist.Tutorial04HostRead",
+  "tests.lean.dist.Tutorial04IssuerQuiet",
+  "tests.lean.dist.Tutorial04Prepared",
   "tests.lean.dist.T04RouteStages",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
@@ -684,6 +691,9 @@ globs = [
   "tests.lean.dist.Tutorial06StreamJudgment",
   "tests.lean.dist.Tutorial06FourJudgment",
   "tests.lean.dist.Tutorial08Overlap",
+  "tests.lean.dist.Tutorial08CounterRepair",
+  "tests.lean.dist.Tutorial08MeshHandoff",
+  "tests.lean.dist.Tutorial08ProducerSchedule",
   "tests.lean.dist.Tutorial06HostCopyRun",
   "tests.lean.dist.Tutorial06SignedStream",
   "tests.lean.dist.Tutorial06ScatterCut",
@@ -792,6 +802,10 @@ globs = ["bench.nanogpt.cross_entropy.+"]
 [[lean_lib]]
 name = "MoEReduceRS"
 globs = ["bench.dist.moe.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "MoEReduceAR"
+globs = ["bench.dist.moe.moe_reduce_ar.+"]
 
 [[lean_lib]]
 name = "MoEAGGroupGemm"

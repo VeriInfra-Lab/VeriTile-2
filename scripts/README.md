@@ -308,3 +308,44 @@ size 32. It does not certify other imports, dtypes, native numerical results,
 or a complete Pow contract. Invalid metadata, changed casts, pointer fields,
 bindings or evidence fail the mandatory extraction gate, even for a port with
 an existing translation marker.
+
+
+### Merge-lane fingerprint scheduling (#969)
+
+The default full gate still runs the complete signed fingerprint and witness
+checks, including on main. The parallel section first builds all signed root
+modules and interpreter executables and creates a separate comparator snapshot;
+the fingerprint check, replays, interpreter regressions, and read-only Python/FP
+suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). The
+default five slots dispatch one job from each category in the first wave, so
+long replays cannot delay the start of the Python and FP suites. For several
+simultaneous memory-constrained merge lanes, use `VERITILE_GATE_JOBS=3` (the
+prior gate's default); it reduces overlap but preserves the same verdicts.
+Commands are reported in the same order in both modes. The source-mutating
+negative fork-target probes run exclusively after that section.
+
+Only a coordinator lane cut from the pinned main commit may request
+`bash scripts/local_gate.sh --lane-base=BASE_SHA`. Before passing this flag,
+the coordinator must run the **trusted main** copy, not the candidate lane's
+copy:
+```sh
+python3 "$MAIN_CHECKOUT/scripts/check_frozen_impact.py" --repo "$LANE" --base "$BASE_SHA"
+```
+Pass the flag only on exit 0 with an explicit `[SKIP]`.
+The coordinator must treat both new scripts and the gate itself as gate
+files when reviewing changes and must run the full check on any protected
+change; never trust a candidate lane to authorize its own skip.
+The impact check uses Lean's source-header dependency reader over the signed
+modules' full local import closure. It requires a clean, distinct descendant
+of the pinned main commit. A coordinator's linked `.lake/build` directory
+is resolved only for mapping artifact paths; checked sources and tables
+must belong to the tracked lane checkout. Any protected check script,
+toolchain/Lake configuration, frozen table, deletion, aliased or uncertain
+import, or other unknown input forces the complete fingerprint check. The gate explicitly prints the skip reason if it
+is eligible. The frozen-base and witness checks still run. With no flag, on
+main itself, or on any classification error, the complete check runs. The
+staging workflow additionally runs the full fingerprint check on the default
+branch every four hours; that is not a skip lane. The full gate also compares
+the source closure with the actual fingerprint program's imported modules
+and uses a temporary built Lean fixture to check linked-build SKIP/RUN
+decisions (no real frozen table is changed).
