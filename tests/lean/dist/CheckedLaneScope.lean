@@ -482,7 +482,9 @@ theorem natToIntegerIsExact (n : Nat) (state : BlockState) :
 private def signedSource : SourceProcedure := with_dist_source in
   with_triton_params (out,n) constexpr_args [] in triton {
     t = tid(0)
-    st(out + t, n - 5)
+    m = t + 5
+    remaining = n - m
+    st(out + t, remaining)
   }
 
 private def signedBinding : Binding := {
@@ -500,11 +502,13 @@ private def signedActual (p q r g buf : RegionName) : Body :=
 set_option maxRecDepth 24000 in
 set_option maxHeartbeats 10000000 in
 /-- A Nat-valued caller launch query enters the declared mathematical
-integer channel, so the signed difference is -3, not the truncated 0. -/
+integer channel. A separately bound lane-specific offset can exceed that
+count, as in the prefix scan, so the signed difference is -4, not zero.
+Inlining without the binding also fails the distributed index check. -/
 theorem laneIntegerActualPreservesSignedDifference :
     trace (signedActual "p" "q" "r" "g" "buf") 0 1 (some 1) =
       some [(threadEntry perCta (localCta 0) 1, none),
-        (.access .store ⟨.global 0,"p",1⟩ (.atomic .gpu .relaxed), some ⟨.int,-3⟩),
+        (.access .store ⟨.global 0,"p",1⟩ (.atomic .gpu .relaxed), some ⟨.int,-4⟩),
         (threadExit perCta (localCta 0), none)] := by rfl'
 #axiomsClean laneIntegerActualPreservesSignedDifference
 
