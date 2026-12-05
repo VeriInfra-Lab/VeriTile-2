@@ -1,6 +1,6 @@
 # GPU timing measurement protocol (V4.2)
 
-Status: protocol parameters confirmed by the owner on 2026-12-04 (ticket [#262](https://github.com/VeriInfra-Lab/VeriTile-2/issues/262)). First GPU timing batch (`timing-smoke-001`) is committed and awaits execution by the GPU side under [GpuExchangeProtocol.md](GpuExchangeProtocol.md).
+Status: protocol parameters confirmed by the owner on 2026-12-04 (ticket [#262](https://github.com/VeriInfra-Lab/VeriTile-2/issues/262)). First GPU timing batch (`timing-smoke-001`) ran on 2026-12-05 (request commit `95429a99aefaf7aa57568de87ede4f3ecee7e540`, result commit `da638e98457ae1eebc7201eba5fa32c7606f885f` on `gpu-results`) and was judged on [#1149](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1149) with no protocol deviation under [GpuExchangeProtocol.md](GpuExchangeProtocol.md).
 
 Purpose: define the standard measurement parameters, execution discipline, and development-side reporting format for paired `timing` batches on the verifiable-optimization line (V4). GPU timings are empirical evidence only; they never define kernel semantics or override formal proofs.
 
@@ -36,7 +36,7 @@ Batch directory: [experiments/interp_gpu/batches/timing-smoke-001/batch.json](..
 - **Launch configuration**:
   - `grid: [4096]`, `B: 1024`, `num_warps: 4` (one Triton program per row of length `B = 1024`, matching `callSignature` in [bench/examples/SoftmaxStable/Kernels.lean](../bench/examples/SoftmaxStable/Kernels.lean)).
 - **Environment requirement**: `sm: 90`, `gpus: 1`, `env: "triton"` (Triton `3.5.1`).
-- **Execution status**: committed on dev side; GPU execution is performed by the owner/GPU side via the `[gpu] timing-smoke-001` exchange flow after merge:
+- **Execution status**: executed on 2026-12-05 under [#1149](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1149) (result commit `da638e98457ae1eebc7201eba5fa32c7606f885f` on `gpu-results`; NVIDIA H800 PCIe `sm_90`, driver `565.57.01`, CUDA `12.6`, PyTorch `2.9.1+cu126`, Triton `3.5.1`, Python `3.11.17`, Ubuntu `20.04.6`) with:
   ```bash
   PYTHONPATH=scripts python -m gpurun check-env experiments/interp_gpu/batches/timing-smoke-001
   PYTHONPATH=scripts python -m gpurun run experiments/interp_gpu/batches/timing-smoke-001 --out <result-dir>
@@ -52,7 +52,9 @@ When a `timing` result bundle `results/<batch-id>/` arrives on `gpu-results`, th
 
 | Test ID | Pair (`original` vs `candidate`) | Shape / launch | Warm-up / repeats | Original median (ms) | Original IQR p25–p75 (ms) | Candidate median (ms) | Candidate IQR p25–p75 (ms) | Ratio (`median_orig / median_cand`) | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `triton/softmax_stable/4096x1024` | `naive_softmax` vs `stable_softmax` | `[4096, 1024]`, grid `(4096,)`, `B=1024`, `num_warps=4` | `10` / `51` | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ | _pending GPU run_ |
+| `triton/softmax_stable/4096x1024` | `naive_softmax` vs `stable_softmax` | `[4096, 1024]`, grid `(4096,)`, `B=1024`, `num_warps=4` | `10` / `51` | `0.05612` | `0.05513–0.05769` | `0.05594` | `0.05487–0.05668` | `1.003` | `ok` |
+
+- **(I)** Host wall-clock timing at `[4096, 1024]` is probably dominated by Python dispatch and synchronization overhead rather than kernel-body time, so the end-to-end `1.003` ratio does not resolve a kernel-body difference.
 
 - `median_s` in `meta.json` is computed by the runner (`statistics.median` over `wall_times_s` only, excluding `warmup_wall_times_s`); the dev-side report converts that `median_s` directly to milliseconds (`1000 * median_s`) rather than recomputing it.
 - Quartiles use one rule: nearest-rank over the 51 sorted measured `wall_times_s` samples (0-indexed `0..50`, excluding `warmup_wall_times_s`), so `p25 = sorted[12]`, `median = sorted[25]`, and `p75 = sorted[38]`.

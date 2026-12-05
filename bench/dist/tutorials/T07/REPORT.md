@@ -27,6 +27,12 @@ K18 has no compile-time type defect at the pin ([#898](https://github.com/VeriIn
 
 The pinned context constructor takes `max_M, N, K, dtype, rank, num_ranks, num_local_ranks` and internally divides the global N. The original passes `max_M` twice and also passes tile keywords the constructor does not accept. The repair binds those dimensions to the constructor and tile sizes to their actual GEMM caller. It passes the actual node size rather than silently using 8. The original passes a transposed weight to both paths despite a row-major `[N_per_rank,K]` kernel descriptor. The fixed source stores that matrix contiguously and supplies its transpose to the Torch reference. These are host fixes needed to reach the compared paths. The tutorial targets multiple nodes, whose context allocates int64 signals; the variant checks the actual allocation. [Pinned context](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_gemm.py#L480-L548) · [Original caller](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L475-L525)
 
+## Repaired host geometry
+
+The repaired `ag_gemm_persistent_op` requires an in-range rank and positive local size, local rows and block height. One full node permits a partial row tile. Multiple nodes require whole nodes and block-aligned rows per rank, the same `Geometry.Aligned` premise as K19. In the multi-node tutorial demo (`M=8192`, `BLOCK_M=128`), 64 PEs give 128 rows per PE. At 128 PEs there are 64 rows per PE. At greater PE counts the per-rank rows fall further, so dispatch is refused. The public operator also refuses the 129-row, four-PE reproducer before a CUDA or stream action.
+
+The [Lean proof](Proofs/SupportedShape.lean) equates the host predicate to the geometry hypothesis and proves the repaired source row permutation and contributor interval for every accepted natural-number geometry, assuming the existing register entry and int32 SM budget. The [host client](check_host_domain.py) executes the source operator with recorded device boundaries in both ordinary and optimized Python. The guard must be revised if the final theorem adds premises. Full producer publication, all-schedules GEMM output and GPU numerical execution remain open under [#163](https://github.com/VeriInfra-Lab/VeriTile-2/issues/163).
+
 ## Reproduction
 
 Run from the repository root:
