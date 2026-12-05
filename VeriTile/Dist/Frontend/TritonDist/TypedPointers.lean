@@ -1,4 +1,5 @@
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonDist.RawKeywordConstants
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Triton.DSL.CallSignature
