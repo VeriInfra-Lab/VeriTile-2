@@ -145,7 +145,8 @@ theorem fwdValue_eq {N T V C BLOCK : Nat} (hT : 0 < T) (idx wte wpe : RegionName
   simp only [fwdValue, lane, c.isLt, if_true, hIdx, toNat_row _ (hRange n).1, Spec.forward, Spec.ids]
   simp [hw, hp]
 
-/-- UNSIGNED (#199). The forward kernel, one program per token, over the whole grid.
+/-- SIGNED by the user on 2026-12-05 (#199; decision bz, #1151).
+The forward kernel, one program per token, over the whole grid.
 An ordinary launch exists (the programs store disjoint rows), and every ordinary
 launch ends with `out[n, c] = Spec.forward …`. The ids satisfy the precondition
 `Spec.IdsInRange`; nothing is claimed for other ids. No floating-point claim is made.
@@ -196,7 +197,8 @@ specification forward_correct {N T V C BLOCK : Nat} (hT : 0 < T) (hC : C ≤ BLO
       exact tokenOf_inj ((Fin.ext (row_eq c.isLt hjC hj).1).symm.trans hti.symm)
     · rw [hLaunch.observeUnwrittenCell _ _ hfp, hs]
 
-/-- UNSIGNED (#199). Negative example for `forward_correct`: without `C ≤ BLOCK`,
+/-- SIGNED by the user on 2026-12-05 (#199; decision bz, #1151).
+Negative example for `forward_correct`: without `C ≤ BLOCK`,
 a lane `c ≥ BLOCK` is never stored, so under every ordinary launch `out[n, c]`
 keeps its initial value instead of `Spec.forward …`. -/
 specification forward_fails_without_block {N T C BLOCK : Nat} (idx wte wpe out : RegionName)

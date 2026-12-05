@@ -1,7 +1,7 @@
 import bench.nanogpt.embedding.triton.Negative
 
 /-! A non-vacuous repeated-id instance of `backward_correct` and `storeScatter_fails`
-(#796, required before #199 is signed).
+(#796, required before #199 was signed).
 
 `N = 2`, `T = 1`, `V = 2`, `C = BLOCK = 1`, `idx = [1, 1]`, `dout = [3, 5]`, and every
 `dwte` cell is initially `7`. Both tokens hit cell `dwte[1]`. The spec value there is
