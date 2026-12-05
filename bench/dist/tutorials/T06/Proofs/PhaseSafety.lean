@@ -396,7 +396,22 @@ private theorem wait_or_block (w : CellWrites) (s : Machine) (a : Agent) (c : Co
 
 theorem phase_no_fault {w : CellWrites} {init : DistState} {cs f}
     (run : Run (launch Bool.true w) ((launch Bool.true w).initial init) cs f) : ¬ Fault (launch Bool.true w) f := by
-  intro ⟨a,cursor,atPC,disabled,unblocked⟩
+  rintro (⟨a,cursor,atPC,disabled,unblocked⟩ | ⟨o,ho,bad⟩)
+  swap
+  · obtain ⟨_,snapshot,_⟩ := everyPayload run
+    obtain ⟨q,route,_⟩ := snapshot o ho
+    rcases bad with bad | ⟨k,p,m,hp,dead⟩ | ⟨b,hb,_,none_⟩ | ⟨b,p,hb,hw,_⟩
+    · apply bad; rw [route]
+      intro k p m hp
+      simp [Event.accesses,(fields q).1,(fields q).2.1,(fields q).2.2.1,(fields q).2.2.2,Bump.accesses] at hp
+      obtain ⟨-,rfl,-⟩ := hp
+      exact ⟨trivial,Or.inr rfl⟩
+    · rw [route] at hp
+      simp [Event.accesses,(fields q).1,(fields q).2.1,(fields q).2.2.1,(fields q).2.2.2,Bump.accesses] at hp
+      obtain ⟨-,rfl,-⟩ := hp
+      exact dead (Space.live_of_lifetime_kernel rfl)
+    · rw [route, (fields q).2.2.2] at hb; cases hb; simp [Machine.count?] at none_
+    · rw [route, (fields q).2.2.2] at hb; cases hb; cases hw
   cases cursor with
   | ready pc =>
     apply disabled

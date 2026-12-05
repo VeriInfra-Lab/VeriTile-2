@@ -131,9 +131,16 @@ def check_diagnostics(fixture):
         ["lake", "env", "lean", "--stdin"], input=fixture, text=True,
         capture_output=True, cwd=ROOT, check=False,
     )
-    errors = [line.split("error: ", 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
-              if "error: " in line]
-    if probe.returncode != 1 or errors != ["unsupported compound statement in Triton body"]:
+    errors = [
+        match.group(1) for line in (probe.stdout + probe.stderr).splitlines()
+        if (match := re.search(r"\berror(?:\([^)]*\))?: (.*)", line))
+    ]
+    # #1097 normalizes the pinned Python SIMT suite. With the imported
+    # Constexpr scope enabled, the next actual gap in this raw-source route is
+    # the Python conditional positional argument of the second scan call
+    # (D3:170). Pin the exact parser error, not arbitrary failure.
+    expected = "<input>:49:159: expected ')'"
+    if probe.returncode != 1 or errors != [expected]:
         raise ValueError(f"unexpected full-source results: {probe.returncode}, {errors}")
 
 
@@ -155,7 +162,7 @@ def main():
     print(f"Inter-node MoE: {result['statements']} top-level kernel statements match the pin.")
     print(f"Transpose: {transpose['statements']} top-level statements match the shared source procedure.")
     print(f"Launch: {len(LAUNCH_BINDINGS)} bindings, parameter order, defaults and grid setup match.")
-    print("Isolated Lean source probe: expected SIMT-suite diagnostic.")
+    print("Isolated Lean source probe: expected conditional scan-argument diagnostic.")
 
 
 if __name__ == "__main__":

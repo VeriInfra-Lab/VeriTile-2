@@ -243,19 +243,16 @@ theorem fp32_output (k : Fin 128) :
 
 open Execution FirstHandoff HandoffExecution ConsumerHandoff
 open private appendOne arrival ctaWait shmemFence sysFence from bench.dist.tutorials.T01.Proofs.HandoffExecution
-/-- The real EQ launch reaches physical output for all 128 lanes of item zero.
-It executes twelve producer choices, then the consumer's entry segment,
-threshold-one wait and resumed load/store. The canonical cell writer is active.
-The fixture starts with distinct typed inputs on both ranks and zero output. -/
-theorem first_physical_output :
+/-- The precise source continuation and physical memory after the first consumer
+copy. This permits further steps in the same host schedule. -/
+theorem first_output_cut :
     let l := hostLaunch .eq physicalWriter
-    ∃ (f : Config Cursor), Run l (l.initial hostState)
+    ∃ f, Run l (l.initial hostState)
       (List.replicate 12 (.agent producer0) ++ List.replicate 3 (.agent consumer0)) f ∧
-      ∀ k : Fin 128,
-        Output.fp32At? hostState ⟨.global 1,"output",k.val⟩ = some (.of .fp32 (some (0 : ℝ))) ∧
-        Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ = some (typedFixture.cell ⟨.global 0,"input",k.val⟩) ∧
-        Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ = some (.of .fp32 (some (11 : ℝ))) ∧
-        typedFixture.cell ⟨.global 1,"input",k.val⟩ = .of .fp32 (some (29 : ℝ)) := by
+      f.mem = outputMemory ∧
+      f.trace = (afterRelease physicalWriter).trace ++ [(consumer0,firstWait .eq 1 0 1)] ∧
+      f.pc consumer0 =
+        ((l.program consumer0).next (consumerContinue [some (.of .nat 1)]) consumerMemory).cursor := by
   dsimp only
   let l := hostLaunch .eq physicalWriter
   let s := afterRelease physicalWriter
@@ -281,10 +278,29 @@ theorem first_physical_output :
   have st : step l f (.agent consumer0) final :=
     step.segment (l := l) (s := f) (a := consumer0) (pc := pc) (seg := seg)
       resumed rfl (by rfl) allowed (by rw [fm]; exact segment_run)
-  refine ⟨final,?_,?_⟩
-  · exact appendOne run st
-  · intro k
-    exact ⟨rfl,fp32_output k,fp32_output k,rfl⟩
+  refine ⟨final,appendOne run st,rfl,?_,?_⟩
+  · simpa [final,Machine.trace,Occurrence.event?] using ft
+  · simp [final,fm,pc,l]
+
+#axiomsClean first_output_cut
+
+/-- The real EQ launch reaches physical output for all 128 lanes of item zero.
+It executes twelve producer choices, then the consumer's entry segment,
+threshold-one wait and resumed load/store. The canonical cell writer is active.
+The fixture starts with distinct typed inputs on both ranks and zero output. -/
+theorem first_physical_output :
+    let l := hostLaunch .eq physicalWriter
+    ∃ (f : Config Cursor), Run l (l.initial hostState)
+      (List.replicate 12 (.agent producer0) ++ List.replicate 3 (.agent consumer0)) f ∧
+      ∀ k : Fin 128,
+        Output.fp32At? hostState ⟨.global 1,"output",k.val⟩ = some (.of .fp32 (some (0 : ℝ))) ∧
+        Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ = some (typedFixture.cell ⟨.global 0,"input",k.val⟩) ∧
+        Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ = some (.of .fp32 (some (11 : ℝ))) ∧
+        typedFixture.cell ⟨.global 1,"input",k.val⟩ = .of .fp32 (some (29 : ℝ)) := by
+  obtain ⟨f,run,mem,_,_⟩ := first_output_cut
+  refine ⟨f,run,fun k => ?_⟩
+  rw [mem]
+  exact ⟨rfl,fp32_output k,fp32_output k,rfl⟩
 
 #axiomsClean first_physical_output
 #print_trust_assumptions first_physical_output

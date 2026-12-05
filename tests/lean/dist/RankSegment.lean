@@ -34,7 +34,7 @@ theorem rank_step_identity {l : Launch P} (sound : SoundLaunch l) {c c' : Config
 theorem ready_fail_fault (l : Launch P) (c : Config P) (a : Agent) (pc : P)
     (ready : c.pc a = some (.ready pc)) (fail : ((l.program a).segment pc).run c.mem = none) :
     Fault l c := by
-  refine ⟨a, .ready pc, ready, ?_, trivial⟩
+  refine .inl ⟨a, .ready pc, ready, ?_, trivial⟩
   rintro ⟨n, mv⟩
   cases mv with
   | segment atPC code owner access success =>
@@ -46,7 +46,7 @@ index and `seg.agent` coincide on every executed segment. -/
 theorem ready_owner_fault (l : Launch P) (c : Config P) (a : Agent) (pc : P)
     (ready : c.pc a = some (.ready pc)) (ne : ((l.program a).segment pc).agent ≠ a) :
     Fault l c := by
-  refine ⟨a, .ready pc, ready, ?_, trivial⟩
+  refine .inl ⟨a, .ready pc, ready, ?_, trivial⟩
   rintro ⟨n, mv⟩
   cases mv with
   | segment atPC code owner access success =>

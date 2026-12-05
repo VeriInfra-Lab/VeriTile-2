@@ -297,9 +297,11 @@ theorem no_fault {x : RankTensor n (Fin (n*rows) × Fin cols)} (init : Initial x
     {cs f} (run : Run (physicalLaunch n lanes rows cols w) ((physicalLaunch n lanes rows cols w).initial initial) cs f) :
     ¬ Fault (physicalLaunch n lanes rows cols w) f := by
   obtain ⟨s,old,h⟩ := run_to_pilot run
-  rintro ⟨a,cur,p,stuck,reason⟩
+  rintro (⟨a,cur,p,stuck,reason⟩ | ⟨o,ho,_⟩)
+  swap
+  · rw [← h.pending, (reachableShape old).pending] at ho; cases ho
   apply Progress.noFault init (fun pr => copyBeforeTile init fits pr) old
-  refine ⟨a,cur,h.pc ▸ p,?_,?_⟩
+  refine .inl ⟨a,cur,h.pc ▸ p,?_,?_⟩
   · rintro ⟨v,st⟩
     obtain ⟨z,st',_⟩ := forward_step old h st
     exact stuck ⟨z,st'⟩
