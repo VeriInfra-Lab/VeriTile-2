@@ -148,8 +148,8 @@ private theorem phaseTurn {d w s pc n}
   · simp [PendingFence,atPhase]
   · exact Fire.wait _ _ _ _ _ n value (Nat.le_refl n)
 
-private theorem fenceTurn (d : Bool) (w : CellWrites) (s : DistState) :
-    ∃ cs, Run (launch d w) ((launch d w).initial s) cs (secondReturn d w s) := by
+private theorem toFence (d : Bool) (w : CellWrites) (s : DistState) :
+    ∃ cs, Run (launch d w) ((launch d w).initial s) cs (fenced d w s) := by
   have a1 : Run (launch d w) ((launch d w).initial s) _ (firstArrival d w s) :=
     arriveTurn (old := 0) (by simp [Launch.initial,launch]) (by cases d <;> rfl) rfl
   have w1 : Run (launch d w) (firstArrival d w s) _ (firstReturn d w s) :=
@@ -170,11 +170,16 @@ private theorem fenceTurn (d : Bool) (w : CellWrites) (s : DistState) :
     · simp [fence,Event.accesses]
     · simp [PendingFence,fence]
     · exact .fence _ _
+  exact ⟨_,append a1 (append w1 (append puts f))⟩
+
+private theorem fenceTurn (d : Bool) (w : CellWrites) (s : DistState) :
+    ∃ cs, Run (launch d w) ((launch d w).initial s) cs (secondReturn d w s) := by
+  obtain ⟨_, past⟩ := toFence d w s
   have a2 : Run (launch d w) (fenced d w s) _ (secondArrival d w s) :=
     arriveTurn (old := 1) (by simp [fenced,localStep,fired]) (by cases d <;> rfl) (by cases d <;> rfl)
   have w2 : Run (launch d w) (secondArrival d w s) _ (secondReturn d w s) :=
     phaseTurn (by simp [secondArrival,localStep,fired]) (by cases d <;> rfl) (by cases d <;> rfl)
-  exact ⟨_,append a1 (append w1 (append puts (append f (append a2 w2))))⟩
+  exact ⟨_,append past (append a2 w2)⟩
 
 private theorem flagFree {tr : Trace} {x : Emission}
     (onlyFlag : ∀ k p m, (k,p,m) ∈ x.event.accesses → p = flag)
