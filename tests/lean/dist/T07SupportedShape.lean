@@ -103,6 +103,14 @@ theorem two_writer_tile : ∃ p : Equiv.Perm (Fin 3), (p (2 : Fin 3)).val = 1 �
   have hi := writers 129 (by norm_num [eq]) (by norm_num [eq]) (by decide)
   exact ⟨p,eq,lo.1,hi.2⟩
 
+/-- Host-facing boundary for the checked unmodified K17 reproduction,
+an aligned four-rank launch, a single-node tail and the tutorial demo. -/
+example :
+    Geometry.hostAccepts 4 2 129 128 2 = Bool.false ∧
+    Geometry.hostAccepts 4 2 128 128 2 = Bool.true ∧
+    Geometry.hostAccepts 4 4 129 128 3 = Bool.true ∧
+    Geometry.hostAccepts 128 8 64 128 0 = Bool.false := by decide
+
 #axiomsClean two_writer_tile
 #axiomsClean default_eight
 #axiomsClean default_eight_grid
