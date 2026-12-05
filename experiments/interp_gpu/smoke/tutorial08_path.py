@@ -13,12 +13,24 @@ development host, which has no GPU. The tutorial file is found as
 executed whole as `__main__` (`runpy.run_path`), so its own program runs:
 the runtime start, the 16384 x 12288 x 49152 GEMM, the torch reference, 20 + 100
 calls of `gemm_rs_multi_node`, the `assert_close` check and the runtime stop
-(T08:461-536). Before that, three names of the library module
+(T08:461-536). With 6 ranks it stops early: T08:474 fixes M = 16384 and
+`create_reduce_scater_2d_ctx` asserts `max_M % world_size == 0` (RS:157), and
+16384 % 6 = 4, so every rank raises `AssertionError` at context creation
+(T08:495), after the runtime start and before any reduce-scatter. That
+assertion, with its exit code and traceback, is the result of the 6-rank test.
+
+Before the tutorial runs, every rank prints the header line (environment,
+`with_pynvml()`) and the library's own `has_fullmesh_nvlink()`: the
+`lru_cache`d `nv_utils` function that RS imports (RS:41) and calls at RS:807.
+Asking it early changes nothing later: its answer depends only on this
+process's device count and the NVML or `nvidia-smi topo` matrix, and RS:807
+reuses the cached value. So both values are recorded even when the tutorial
+asserts. Then three names of the library module
 `triton_dist.kernels.nvidia.reduce_scatter` (RS, hash-checked too) are wrapped
 in this process only:
 
 - `has_fullmesh_nvlink`, which `reduce_scatter_multi_node` asks (RS:807): the
-  wrapper calls the library function and prints its answer. With
+  wrapper returns the library's answer. With
   `launch["force_ring"]` it then returns False, so RS:808 takes the ring path
   whatever the answer was.
 - `reduce_scatter_for_each_node` (the full-mesh path: `cudaMemcpyAsync` to every
@@ -37,7 +49,7 @@ the tutorial returns, the output `path` holds the same values:
     path  int32 [10]  RANK, WORLD_SIZE, LOCAL_WORLD_SIZE,
                       nnodes of the RS context at the first path call (-1: no call),
                       with_pynvml() (0 or 1),
-                      has_fullmesh_nvlink() as the library answered it (0 or 1; -1: never asked),
+                      has_fullmesh_nvlink() as the library answers it (0 or 1),
                       ring forced (0 or 1), full-mesh calls, ring calls,
                       GPUs that `nvidia-smi --list-gpus` lists (-1: no answer)
 
@@ -84,22 +96,27 @@ def run(rank, ranks, inputs, outputs, launch):
     checked(Path(rs.__file__), RS_SHA256, 'reduce_scatter.py')
     force = bool(launch.get('force_ring'))
     env = [int(os.environ[name]) for name in ('RANK', 'WORLD_SIZE', 'LOCAL_WORLD_SIZE')]
-    state = {'nnodes': -1, 'pynvml': int(nv_utils.with_pynvml()), 'fullmesh': -1, FULLMESH: 0, RING: 0,
+    state = {'nnodes': -1, 'pynvml': int(nv_utils.with_pynvml()), FULLMESH: 0, RING: 0, 'asked': False,
              'gpus': listed_gpus()}
 
     def say(text):
         print(f't08-path rank {rank}: {text}', flush=True)
 
+    # launch.sh:149/151 prefer ARNOLD_WORKER_GPU/NUM over the GPU count and the default of one node.
     say(f'RANK={env[0]} WORLD_SIZE={env[1]} LOCAL_WORLD_SIZE={env[2]} with_pynvml()={bool(state["pynvml"])} '
-        f'nvidia-smi --list-gpus={state["gpus"]} force_ring={force}')
+        f'nvidia-smi --list-gpus={state["gpus"]} force_ring={force} '
+        + ' '.join(f'{name}={os.environ.get(name, "<unset>")}'
+                   for name in ('ARNOLD_WORKER_GPU', 'ARNOLD_WORKER_NUM', 'CUDA_VISIBLE_DEVICES')))
+    state['fullmesh'] = int(nv_utils.has_fullmesh_nvlink())  # the cached answer RS:807 will reuse
+    say(f'library has_fullmesh_nvlink()={bool(state["fullmesh"])}')
 
     library = rs.has_fullmesh_nvlink
 
     def has_fullmesh_nvlink():
         answer = library()
-        if state['fullmesh'] == -1:
-            say(f'has_fullmesh_nvlink()={answer}' + (' (the harness returns False: ring forced)' if force else ''))
-        state['fullmesh'] = int(answer)
+        if force and not state['asked']:
+            say(f'RS:807 asks has_fullmesh_nvlink(): library {answer}, the harness returns False (ring forced)')
+        state['asked'] = True
         return False if force else answer
 
     def counted(name):

@@ -37,13 +37,15 @@ def reduce_scatter_multi_node(input, ctx, output=None):
     return reduce_scatter_for_each_node(input, ctx, out_each_node)
 '''
 
-# What the tutorial's __main__ does with the library, three times instead of 120.
+# What the tutorial's __main__ does with the library: M = 16384 (T08:474), the context's assertion (RS:157), then
+# three reduce-scatter calls instead of 120.
 TUTORIAL = '''
 import os
 from types import SimpleNamespace
 import triton_dist.kernels.nvidia.reduce_scatter as rs
 if __name__ == '__main__':
     world, local = int(os.environ['WORLD_SIZE']), int(os.environ['LOCAL_WORLD_SIZE'])
+    assert 16384 % world == 0
     ctx = SimpleNamespace(nnodes=world // local, local_world_size=local, world_size=world)
     for _ in range(3):
         rs.reduce_scatter_multi_node(None, ctx, SimpleNamespace(data_ptr=lambda: 0))
@@ -68,7 +70,8 @@ class Batch(unittest.TestCase):
 
 class Harness(unittest.TestCase):
     def call(self, rank, world, local, answer, launch):
-        """Run the harness on stand-ins of the library and the tutorial; return (torch.tensor's values, stdout)."""
+        """Run the harness on stand-ins of the library and the tutorial; return (torch.tensor's values or the
+        exception type the tutorial raised, stdout)."""
         with tempfile.TemporaryDirectory() as temp:
             library, tutorial = Path(temp) / 'reduce_scatter.py', Path(temp) / t08.TUTORIAL
             library.write_text(LIBRARY)
@@ -77,7 +80,7 @@ class Harness(unittest.TestCase):
             rs = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(rs)
             rs.ANSWER = answer
-            nv_utils = types.SimpleNamespace(with_pynvml=lambda: answer)
+            nv_utils = types.SimpleNamespace(with_pynvml=lambda: answer, has_fullmesh_nvlink=rs.has_fullmesh_nvlink)
             packages = {name: types.ModuleType(name) for name in
                         ('triton_dist', 'triton_dist.kernels', 'triton_dist.kernels.nvidia')}
             packages['triton_dist'].nv_utils = nv_utils
@@ -95,16 +98,22 @@ class Harness(unittest.TestCase):
                  mock.patch.object(t08, 'listed_gpus', return_value=6), contextlib.redirect_stdout(out):
                 try:
                     t08.run(rank, world, {}, {'path': mock.MagicMock()}, launch)
-                except AttributeError:
-                    return None, out.getvalue()
+                except (AssertionError, AttributeError) as error:
+                    return type(error), out.getvalue()
             (values,), _ = torch.tensor.call_args
             return values, out.getvalue()
 
-    def test_default_launch_on_six_gpus_records_the_ring_path(self):
-        values, log = self.call(5, 6, 6, False, {})
-        self.assertEqual(values, [5, 6, 6, 1, 0, 0, 0, 0, 3, 6])
-        self.assertIn('t08-path rank 5: has_fullmesh_nvlink()=False', log)
-        self.assertIn('enters reduce_scatter_for_each_node_ring (ring): nnodes=1 local_world_size=6', log)
+    def test_six_ranks_stop_at_the_context_assertion_after_printing_the_library_answer(self):
+        result, log = self.call(5, 6, 6, False, {})
+        self.assertIs(result, AssertionError)
+        self.assertIn('t08-path rank 5: RANK=5 WORLD_SIZE=6 LOCAL_WORLD_SIZE=6 with_pynvml()=False', log)
+        self.assertIn('t08-path rank 5: library has_fullmesh_nvlink()=False', log)
+        self.assertNotIn('enters', log)
+
+    def test_four_ranks_on_one_node_take_the_ring_path(self):
+        values, log = self.call(3, 4, 4, False, {})
+        self.assertEqual(values, [3, 4, 4, 1, 0, 0, 0, 0, 3, 6])
+        self.assertIn('enters reduce_scatter_for_each_node_ring (ring): nnodes=1 local_world_size=4', log)
 
     def test_two_logical_nodes_with_full_mesh(self):
         values, log = self.call(2, 4, 2, True, {})
@@ -112,9 +121,10 @@ class Harness(unittest.TestCase):
         self.assertIn('enters reduce_scatter_for_each_node (full-mesh copies): nnodes=2', log)
 
     def test_forced_ring_on_two_nodes_reaches_the_host_failure(self):
-        values, log = self.call(0, 4, 2, True, {'force_ring': True})
-        self.assertIsNone(values)
-        self.assertIn('has_fullmesh_nvlink()=True (the harness returns False: ring forced)', log)
+        result, log = self.call(0, 4, 2, True, {'force_ring': True})
+        self.assertIs(result, AttributeError)
+        self.assertIn('library has_fullmesh_nvlink()=True', log)
+        self.assertIn('RS:807 asks has_fullmesh_nvlink(): library True, the harness returns False', log)
         self.assertIn('enters reduce_scatter_for_each_node_ring (ring): nnodes=2', log)
         self.assertNotIn('tutorial returned', log)
 
