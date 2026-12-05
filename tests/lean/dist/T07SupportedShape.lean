@@ -44,11 +44,27 @@ theorem default_eight : selection 16 8 8 129 0 = some (2048,15,15) ∧
     selection 16 8 8 129 1 = some (2176,16,15) ∧ sourceWait Bool.true 16 8 8 129 1 = none := by
   exact ⟨by rfl',by rfl',by rfl'⟩
 
+/-- Every K17 program in the pinned host's 17-program grid runs the original
+selection code. The valid row starts are 0, 128, …, 2048. -/
+theorem default_eight_grid :
+    (List.range 17).map (fun pid => (selection 16 8 8 129 pid).map Prod.fst) =
+      [some 2048, some 2176, some 2304, some 2432, some 2560, some 2688,
+       some 2816, some 2944, some 3072, some 3200, some 3328, some 3456,
+       some 3584, some 3712, some 3840, some 3968, some 0] := by rfl'
+
+/-- Exactly 15 valid row tiles have no writer in this one-column grid. -/
+theorem default_eight_missing :
+    let starts := (List.range 17).map (fun pid => (selection 16 8 8 129 pid).map Prod.fst)
+    (List.range 17).filter (fun tile => !(starts.contains (some (128 * (tile : Int))))) =
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] := by
+  simp only [default_eight_grid]
+  decide
+
 theorem default_eight_waits : sourceWait Bool.true 16 8 8 129 0 =
     some (some (.wait (.word ⟨.global 8,"ready",15⟩) .eq 1 (.atomic .gpu .acquire))) ∧
     sourceWait Bool.false 16 8 8 129 1 = some none := by exact ⟨by rfl',by rfl'⟩
 
-theorem unsupported : ¬ Geometry.Supported 4 2 129 128 ∧ ¬ Geometry.Supported 5 2 128 128 := by unfold Geometry.Supported; decide
+theorem unsupported : ¬ Geometry.Supported 4 2 129 128 ∧ ¬ Geometry.Supported 5 2 128 128 := by unfold Geometry.Supported Geometry.Aligned; decide
 /-- A real scalar source interval straddles PE0/PE1 despite the short per-rank
 shape. The other exercised tile contains only the last two physical rows. -/
 theorem single_tail (fixed : Bool) :
@@ -89,6 +105,8 @@ theorem two_writer_tile : ∃ p : Equiv.Perm (Fin 3), (p (2 : Fin 3)).val = 1 �
 
 #axiomsClean two_writer_tile
 #axiomsClean default_eight
+#axiomsClean default_eight_grid
+#axiomsClean default_eight_missing
 #axiomsClean default_eight_waits
 #axiomsClean covering
 #axiomsClean missing_wait

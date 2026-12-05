@@ -8,10 +8,15 @@ The signed evaluator executes the source statements on the scalar register
 view immediately after grouped tile selection. -/
 namespace VeriTile.Bench.T07.Geometry
 
+/-- Shared multi-node geometry for K17 and the K19 proof in #165. K19's host
+asserts `M_per_rank % BLOCK_SIZE_M == 0`. The rank grid consists of whole nodes. -/
+def Aligned (world localSize rows block : Nat) : Prop :=
+  block ∣ rows ∧ localSize ∣ world
+
 /-- The domain selected by the owner in ch (a). Single-node shapes allow
 partial rank tiles. On multiple nodes both decomposition dimensions divide. -/
 def Supported (world localSize rows block : Nat) : Prop :=
-  world = localSize ∨ (block ∣ rows ∧ localSize ∣ world)
+  world = localSize ∨ Aligned world localSize rows block
 
 def cdiv (a b : Nat) := (a+b-1)/b
 
