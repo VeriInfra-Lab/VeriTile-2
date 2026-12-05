@@ -133,6 +133,47 @@ example (send_data out : RegionName) : Body :=
     tl.store(out + rank, elem_size)
   }
 
+private def aliasPayloadSignature (d : SourceDType) : CallSignature :=
+  { pointers := [("workspace", d), ("out", .i32)] }
+
+-- V2 obtains its payload pointer by assigning send_data = symm_data_workspace.
+private def aliasPayloadWidth (d : SourceDType) (workspace out : RegionName) : Body :=
+  with_triton_signature (aliasPayloadSignature d) in triton {
+    send_data = workspace
+    peer = dl.symm_at(send_data, 1)
+    elem_size = tl.constexpr(send_data.dtype.element_ty.primitive_bitwidth) // 8
+    tl.store(out, elem_size)
+  }
+
+theorem aliasPayloadWidthBF16 (workspace out : RegionName) :
+    aliasPayloadWidth .bf16 workspace out = (with_triton_signature (aliasPayloadSignature .bf16) in triton {
+      send_data = workspace
+      peer = dl.symm_at(send_data, 1)
+      elem_size = tl.cast(2, tl.int32)
+      tl.store(out, elem_size)
+    } : Body) := rfl
+
+theorem aliasPayloadWidthFP32 (workspace out : RegionName) :
+    aliasPayloadWidth .fp32 workspace out = (with_triton_signature (aliasPayloadSignature .fp32) in triton {
+      send_data = workspace
+      peer = dl.symm_at(send_data, 1)
+      elem_size = tl.cast(4, tl.int32)
+      tl.store(out, elem_size)
+    } : Body) := rfl
+
+#axiomsClean aliasPayloadWidthBF16
+#axiomsClean aliasPayloadWidthFP32
+
+/-- error: tl.constexpr requires a statically known value -/
+#guard_msgs in
+example (workspace out : RegionName) : Body :=
+  with_triton_signature (aliasPayloadSignature .bf16) in triton {
+    send_data = workspace
+    send_data = out
+    elem_size = tl.constexpr(send_data.dtype.element_ty.primitive_bitwidth) // 8
+    tl.store(out, elem_size)
+  }
+
 end DistributedStorage
 
 -- reduce_scatter.py:404. A pointer dtype has no primitive-width property.

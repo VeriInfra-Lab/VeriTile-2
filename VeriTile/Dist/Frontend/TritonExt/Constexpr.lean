@@ -124,6 +124,7 @@ private structure Bindings where
   assigned : List Name := []
   runtime : List Name := []
   aliasNames : List Name := []
+  pointerAliases : List Name := []
 
 private def key (raw : Syntax) : Name := raw.getId.eraseMacroScopes
 
@@ -301,7 +302,7 @@ private partial def evaluate (ctx : Bindings) (e : SourceExpr) : TermElabM (Opti
   | `(tritonExpr| $id:ident) =>
     let name := key id.raw
     if let .str (.str (.str ptr "dtype") "element_ty") "primitive_bitwidth" := name then
-      if ctx.assigned.contains ptr then return none
+      if ctx.assigned.contains ptr && !ctx.pointerAliases.contains ptr then return none
       return (ctx.widths.lookup ptr).map (fun n => .integer n)
     if let some value := ctx.constants.lookup name then
       return ← evaluate { ctx with constants := [] } value
@@ -388,6 +389,19 @@ private partial def lowerBlock (ctx : Bindings) (aliases : List Name)
         ctx := { ctx with constants := (name,lit) :: ctx.constants }
         continue
     lowered := lowered.push ⟨← lower ctx aliases stmt.raw⟩
+    -- A fresh, single-assignment alias of an immutable typed pointer has
+    -- the same source element dtype. It becomes visible only after its
+    -- binding in this lexical block; branch-local aliases cannot escape.
+    if let `(tritonStmt| $dst:ident = $src:ident) := stmt then
+      let name := key dst.raw
+      let source := key src.raw
+      if ctx.assigned.count name == 1 && !ctx.runtime.contains name &&
+          !ctx.signatureNames.any (·.contains name) &&
+          (!ctx.assigned.contains source || ctx.pointerAliases.contains source) then
+        if let some bits := ctx.widths.lookup source then
+          ctx := { ctx with
+            widths := (name,bits) :: ctx.widths
+            pointerAliases := name :: ctx.pointerAliases }
   return lowered
 
 end
