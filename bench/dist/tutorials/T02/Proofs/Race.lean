@@ -445,11 +445,18 @@ theorem launch_no_fault (w : CellWrites) (s : DistState) {f : Config (Option (Jo
   rintro (⟨a,cursor,atPC,stuck,_⟩ | ⟨o,ho,bad⟩)
   swap
   · obtain ⟨j,own,tr⟩ := (run_hinv w (initial_hinv s w) run).pend o ho
-    apply bad; rw [tr]
-    intro k p m h
-    simp [Event.accesses, transfer, chunk, Bump.accesses] at h
-    rcases h with ⟨i,_,_,rfl,_⟩ | ⟨_,rfl,_⟩ <;>
-      exact ⟨accessible_global _ _, Or.inr (by simp [launch, payload, flag])⟩
+    rcases bad with bad | ⟨k,p,m,h,dead⟩ | ⟨b,hb,add,_⟩ | ⟨b,p,hb,hw,hd⟩
+    · apply bad; rw [tr]
+      intro k p m h
+      simp [Event.accesses, transfer, chunk, Bump.accesses] at h
+      rcases h with ⟨i,_,_,rfl,_⟩ | ⟨_,rfl,_⟩ <;>
+        exact ⟨accessible_global _ _, Or.inr (by simp [launch, payload, flag])⟩
+    · rw [tr] at h
+      simp [Event.accesses, transfer, chunk, Bump.accesses] at h
+      apply dead
+      rcases h with ⟨i,_,_,rfl,_⟩ | ⟨_,rfl,_⟩ <;> simp [payload, flag, Space.live]
+    · rw [tr] at hb; simp [transfer] at hb; subst hb; simp at add
+    · rw [tr] at hb hd; simp [transfer] at hb; subst hb; cases hw; simp [transfer, chunk, payload, flag] at hd
   apply stuck
   have inv := run_hinv w (initial_hinv s w) run
   cases cursor with
