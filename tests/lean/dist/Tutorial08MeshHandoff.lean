@@ -48,7 +48,9 @@ theorem either_order (who : Bool) :
   have nonzero : (released who).cell payload = .of .bf16 (some 37) := by
     rw [keep pr pc]; simp only [memory,DistState.cell_putCell_ne _ pr,DistState.cell_putCell_ne _ pc,DistState.cell_putCell]
   obtain ⟨cs,f,len,steps,w,_,ce,access,data,hb⟩ := committed writer (released who) zeroMarker (by
-    change ((released who).cell ready).readAs .nat = some 1; change (released who).cell ready = .of .nat 1 at one; rw [one];rfl)
+    change (released who).cell ready = .of .nat 1 at one
+    rw [one]
+    rfl)
   refine ⟨zero_blocks _ _ ?_,a,b,c,cs,f,len,steps,w,ce,access,data.trans nonzero,hb⟩
   simp only [initialMachine,memory,DistState.cell_putCell];rfl
 

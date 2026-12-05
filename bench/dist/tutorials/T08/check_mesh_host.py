@@ -182,6 +182,9 @@ def run(source, rank, tma):
         dataclasses=dataclasses,
         torch=torch,
         nvshmem_create_tensors=allocate,
+        _wait_eq_cuda=lambda word, value, stream: trace.append(
+            ("host-poll", stream.name, word.data_ptr(), value)
+        ),
         nvshmem_barrier_all_on_stream=barrier,
         NVSHMEM_SIGNAL_DTYPE=word,
         BarrierAllContext=lambda enabled: enabled,
