@@ -1,0 +1,97 @@
+{
+  "protocol": 1,
+  "batch_id": "t08-path-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 6,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Owner's request of 2026-12-05 (decision list cq, item 2; #165): which reduce-scatter path tutorial 08 of Triton-distributed 7908e4ea takes, as its own instructions launch it and on 2 logical nodes of 2 ranks, and whether the ring path fails on the host with two nodes. The harness (experiments/interp_gpu/smoke/tutorial08_path.py) runs the unchanged tutorial file as __main__; it only wraps three names of the imported reduce_scatter module in its own process to print has_fullmesh_nvlink() and which path function is entered.",
+    "Uses all SIX GPUs of the node. This exceeds the one-pair limit and is PENDING THE OWNER'S APPROVAL, not granted (documents/GpuExchangeProtocol.md, section 9): default_launch/tutorial needs six GPUs and the two logical_nodes tests need four. Until the approval is quoted there, the batch is not to be run. If approved: leave CUDA_VISIBLE_DEVICES unset, or list all six in the order 0,1,2,3,4,5, so that the first four are two NVLink pairs in the order pair, pair; all six idle. default_launch/tutorial runs one rank per GPU of the node, as scripts/launch.sh does without --nproc_per_node; the two logical_nodes tests use the first four GPUs, one pair per logical node, as internode-logical-rs06-2x2-002 did.",
+    "Before the tutorial runs, every rank prints lines starting `t08-path rank <r>:` with with_pynvml(), the library's own (cached) has_fullmesh_nvlink(), the GPU count of nvidia-smi --list-gpus, ARNOLD_WORKER_GPU, ARNOLD_WORKER_NUM and CUDA_VISIBLE_DEVICES; then the first entry into the full-mesh or the ring path function with the context's nnodes. These lines are the result; the output `path` repeats them when the tutorial returns.",
+    "A runtime_error, a timeout or a failed assert_close is a result, not a fault of the run. default_launch/tutorial is expected to end in runtime_error with AssertionError at reduce_scatter.py:157 (`max_M % world_size == 0`; the tutorial fixes M = 16384 and 16384 % 6 = 4), at context creation and before any reduce-scatter: that is the result of the tutorial's own launch on a six-GPU node. logical_nodes/forced_ring is expected to fail on the host (a Python exception on None in reduce_scatter_for_each_node_ring), and logical_nodes/tutorial fails the same way if the library answers has_fullmesh_nvlink() False there. Report every status and the logs as they are; do not retry, reorder the GPUs or change the environment, and do not install or remove nvidia-ml-py (pynvml): whether it is installed is one of the things the batch reads."
+  ],
+  "tests": [
+    {
+      "id": "default_launch/tutorial",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/tutorial08_path.py::run",
+      "launch": {},
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "path",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 6,
+      "launcher": "triton-dist",
+      "repeats": 1,
+      "timeout_s": 600
+    },
+    {
+      "id": "logical_nodes/tutorial",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/tutorial08_path.py::run",
+      "launch": {},
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "path",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1,
+      "timeout_s": 600
+    },
+    {
+      "id": "logical_nodes/forced_ring",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/smoke/tutorial08_path.py::run",
+      "launch": {
+        "force_ring": true
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "path",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 1,
+      "timeout_s": 300
+    }
+  ]
+}
