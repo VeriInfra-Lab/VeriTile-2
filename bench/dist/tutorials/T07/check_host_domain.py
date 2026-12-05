@@ -1,0 +1,82 @@
+"""Call the repaired T07 host operator with recording device and stream bindings."""
+import ast
+from types import SimpleNamespace
+from typing import Optional
+from unittest.mock import MagicMock, Mock
+
+
+def launch(host, shape, optimize):
+    world, local_size, rows, block, rank = shape
+    device = MagicMock()
+    device.get_device_properties.return_value.multi_processor_count = 132
+    streams = [Mock(), Mock()]
+    kernel = MagicMock()
+    compiled = object()
+    kernel.__getitem__.return_value.return_value = compiled
+    allocator = Mock()
+    producer, publish, await_forward = MagicMock(), MagicMock(), MagicMock()
+    memcpy = Mock(return_value=(0,))
+    bindings = {
+        "torch": SimpleNamespace(cuda=device, Tensor=SimpleNamespace),
+        "triton": SimpleNamespace(set_allocator=allocator, cdiv=lambda a, b: (a + b - 1) // b),
+        "Optional": Optional,
+        "nvshmem_device_producer_p2p_put_block_kernel": producer,
+        "publish_ready": publish,
+        "await_forward": await_forward,
+        "cudart": SimpleNamespace(cudaMemcpyAsync=memcpy, cudaMemcpyKind=SimpleNamespace(cudaMemcpyDefault=0)),
+        "kernel_consumer_gemm_persistent": kernel,
+    }
+    exec(compile(ast.Module(host, []), "<T07 host>", "exec", optimize=optimize), bindings)
+    a = SimpleNamespace(shape=(rows, 64), dtype="float16", element_size=lambda: 2)
+    b = SimpleNamespace(shape=(256, 64), dtype="float16")
+    workspace = [MagicMock() for _ in range(local_size)]
+    flags = [MagicMock() for _ in range(local_size)]
+    for peer, buf in enumerate(workspace):
+        buf.data_ptr.return_value = 0x10000000 * (peer + 1)
+    try:
+        result = bindings["ag_gemm_persistent_op"](a, b, object(), rank, world, workspace, flags,
+                                                  None, *streams, BLOCK_M=block, local_world_size=local_size)
+    except AssertionError as exc:
+        assert str(exc).startswith("K17 "), (shape, exc)
+        assert not any(m.mock_calls for m in (device, allocator, kernel, producer, memcpy, publish, await_forward, *streams)), shape
+        return None
+    assert result is compiled
+    nodes = world // local_size
+    producer_grid, = producer.__getitem__.call_args.args
+    assert producer_grid({}) == (nodes - 1,)
+    producer.__getitem__.return_value.assert_called_once_with(
+        workspace[rank % local_size], flags[rank % local_size], rows * 64, 2, 1, rank, local_size, world, num_warps=32)
+    assert memcpy.call_count == publish.__getitem__.return_value.call_count == nodes * (local_size - 1)
+    assert await_forward.__getitem__.return_value.call_count == nodes - 1
+    args, kwargs = kernel.__getitem__.return_value.call_args
+    assert args[3:8] == (world * rows, 256, 64, rank, world)
+    assert args[10] == block and kwargs["local_world_size"] == local_size
+    grid, = kernel.__getitem__.call_args.args
+    return grid({"BLOCK_SIZE_M": block, "BLOCK_SIZE_N": 256})
+
+
+def check_host_domain(tree):
+    names = {"ag_gemm_persistent_op", "inter_node_allgather", "cp_engine_producer_all_gather_put"}
+    host = [fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name in names]
+    assert len(host) == len(names)
+    cases = [
+        ((4, 2, 129, 128, 2), None),       # committed two-node reproducer
+        ((16, 8, 129, 128, 8), None),      # original K17's default local size
+        ((4, 2, 32, 128, 2), None),        # global rows align, local rows do not
+        ((3, 2, 128, 128, 2), None),       # floor(world/local) is one on a partial node
+        ((5, 2, 128, 128, 4), None),
+        ((2, 4, 128, 128, 1), None),
+        ((128, 8, 64, 128, 0), None),      # tutorial demo with M=8192
+        ((256, 8, 32, 128, 0), None),
+        ((0, 2, 128, 128, 0), None), ((4, 0, 128, 128, 0), None),
+        ((2, 2, 0, 128, 1), None), ((2, 2, 128, 0, 1), None),
+        ((4, 2, 128, 128, -1), None), ((4, 2, 128, 128, 4), None),
+        ((4, 4, 129, 128, 3), (5,)), ((1, 1, 1, 128, 0), (1,)),
+        ((6, 2, 192, 64, 5), (18,)), ((16, 8, 128, 128, 8), (16,)),
+        ((64, 8, 128, 128, 0), (64,)),    # last aligned demo before the refusal
+        *[((4, 2, 128, 128, rank), (4,)) for rank in range(4)],
+    ]
+    for shape, expected in cases:
+        for optimize in (0, 1):
+            assert launch(host, shape, optimize) == expected, (shape, expected, optimize)
+    print(f"T07: {len(cases)} repaired host geometries, ordinary and optimized Python")

@@ -20,6 +20,18 @@ def Supported (world localSize rows block : Nat) : Prop :=
 
 def cdiv (a b : Nat) := (a+b-1)/b
 
+/-- Integer geometry accepted by the two preflight checks in the repaired
+host, restricted to the natural-number inputs of the K17 source model. -/
+def hostAccepts (world localSize rows block rank : Nat) : Bool := decide
+  (rank < world ∧ 0 < localSize ∧ 0 < rows ∧ 0 < block ∧
+    ¬ (world ≠ localSize ∧ (world % localSize ≠ 0 ∨ rows % block ≠ 0)))
+
+theorem hostAccepts_iff (world localSize rows block rank : Nat) :
+    hostAccepts world localSize rows block rank = Bool.true ↔
+      rank < world ∧ 0 < localSize ∧ 0 < rows ∧ 0 < block ∧ Supported world localSize rows block := by
+  by_cases h : world = localSize <;>
+    simp [hostAccepts, Supported, Aligned, Nat.dvd_iff_mod_eq_zero, h, and_comm]
+
 /-- Row ID computed by the swizzle, before multiplying by BLOCK_SIZE_M. -/
 def swizzle (world localSize rows block rank tile : Nat) : Nat :=
   let perRank := cdiv rows block
@@ -323,6 +335,26 @@ theorem source_wait_coverage (fixed : Bool) {w l rows bm : Nat} (domain : Suppor
   exact ⟨cut,interval_from_source fixed w l rows bm r N K bn bk group sms value (p tile) col fit
     (lt_min (by omega) (Nat.mul_pos hw hr)),geo⟩
 
+/-- Every geometry admitted by the repaired host inherits K17's signed
+row permutation and complete contributor interval from the selected tile
+registers. The kernel's int32 SM-budget bound is a separate launch premise. -/
+theorem accepted_wait_coverage {w l rows bm rank : Nat} (accepts : hostAccepts w l rows bm rank = Bool.true)
+    (N K bn bk group sms value col : Nat) (fit : sms < 2^31) :
+    let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk group sms value l fit
+    ∃ perm : Equiv.Perm (Fin (cdiv (w*rows) bm)), ∀ tile : Fin (cdiv (w*rows) bm),
+      let row := (perm tile).val
+      let off := row*bm
+      let last := min (off+bm) (w*rows)-1
+      sourceSwizzle body (rowEntry w l rank tile (cdiv (w*rows) bm) (cdiv rows bm)) = some (row:Int) ∧
+      sourceInterval body (intervalEntry w rows row col) = some (↑off,↑(off/rows),↑(last/rows)) ∧
+      off < w*rows ∧ off/rows ≤ last/rows ∧ last/rows < w ∧
+      ∀ x, off ≤ x → x < off+bm → x < w*rows → off/rows ≤ x/rows ∧ x/rows ≤ last/rows := by
+  obtain ⟨rank_ok, local_pos, rows_pos, block_pos, domain⟩ := (hostAccepts_iff ..).mp accepts
+  exact source_wait_coverage Bool.true domain (by omega) local_pos rows_pos block_pos
+    ⟨rank, rank_ok⟩ N K bn bk group sms value col fit
+
+#axiomsClean hostAccepts_iff
+#axiomsClean accepted_wait_coverage
 #axiomsClean source_wait_coverage
 #axiomsClean source_permutation
 #axiomsClean wait_coverage
