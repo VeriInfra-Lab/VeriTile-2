@@ -124,6 +124,7 @@ private structure Bindings where
   assigned : List Name := []
   runtime : List Name := []
   aliasNames : List Name := []
+  pointerAliases : List Name := []
 
 private def key (raw : Syntax) : Name := raw.getId.eraseMacroScopes
 
@@ -301,7 +302,7 @@ private partial def evaluate (ctx : Bindings) (e : SourceExpr) : TermElabM (Opti
   | `(tritonExpr| $id:ident) =>
     let name := key id.raw
     if let .str (.str (.str ptr "dtype") "element_ty") "primitive_bitwidth" := name then
-      if ctx.assigned.contains ptr then return none
+      if ctx.assigned.contains ptr && !ctx.pointerAliases.contains ptr then return none
       return (ctx.widths.lookup ptr).map (fun n => .integer n)
     if let some value := ctx.constants.lookup name then
       return ← evaluate { ctx with constants := [] } value
@@ -388,6 +389,19 @@ private partial def lowerBlock (ctx : Bindings) (aliases : List Name)
         ctx := { ctx with constants := (name,lit) :: ctx.constants }
         continue
     lowered := lowered.push ⟨← lower ctx aliases stmt.raw⟩
+    -- A fresh, single-assignment alias of an immutable typed pointer has
+    -- the same source element dtype. It becomes visible only after its
+    -- binding in this lexical block; branch-local aliases cannot escape.
+    if let `(tritonStmt| $dst:ident = $src:ident) := stmt then
+      let name := key dst.raw
+      let source := key src.raw
+      if ctx.assigned.count name == 1 && !ctx.runtime.contains name &&
+          !ctx.signatureNames.any (·.contains name) &&
+          (!ctx.assigned.contains source || ctx.pointerAliases.contains source) then
+        if let some bits := ctx.widths.lookup source then
+          ctx := { ctx with
+            widths := (name,bits) :: ctx.widths
+            pointerAliases := name :: ctx.pointerAliases }
   return lowered
 
 end
@@ -404,6 +418,12 @@ def elaborateBlock : TermElab := fun stx expected => do
   let lowered ← prepare (bareBindings stmts) stmts
   elabTerm (← liftMacroM `(triton { $lowered* })) expected
 
+-- The upstream signature reader can case-split finite pointer storage
+-- discriminators, but fixes its own result to ComputeKernel. Do the same
+-- static specialization before reading the widths, retaining the caller's
+-- expected type (in particular, the distributed Body).
+open private finitePointerDiscriminator? from VeriTile.Triton.DSL.CallSignature
+
 @[term_elab VeriTile.Triton.DSL.CallSignature.withSignature,
   term_elab VeriTile.Triton.DSL.CallSignature.withCall]
 def elaborateSource : TermElab := fun stx expected => do
@@ -413,6 +433,17 @@ def elaborateSource : TermElab := fun stx expected => do
     | throwUnsupportedSyntax
   let `(triton { $stmts:tritonStmt* }) := parsed | throwUnsupportedSyntax
   unless stmts.any (containsCall ·.raw) do throwUnsupportedSyntax
+  if let some target := expected then
+    let profile ← instantiateMVars (← elabTermEnsuringType stx[1] (mkConst ``CallSignature))
+    if let some discriminator ← finitePointerDiscriminator? profile then
+      let goal ← mkFreshExprSyntheticOpaqueMVar target
+      let branches ← goal.mvarId!.cases discriminator
+      for branch in branches do
+        branch.mvarId.withContext do
+          let selected ← exprToSyntax (branch.subst.apply profile)
+          let result ← elabTerm (stx.setArg 1 selected.raw) (some (← branch.mvarId.getType))
+          branch.mvarId.assign result
+      return ← instantiateMVars goal
   let lowered ← prepare (← signatureBindings stx[1] stmts) stmts
   let source := String.intercalate "\n" (lowered.toList.map (PythonFullConstructors.render ·.raw))
   let replacement := Syntax.atom original.getHeadInfo ("{\n" ++ source ++ "\n}")
