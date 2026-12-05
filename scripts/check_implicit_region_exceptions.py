@@ -10,10 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 OPTION = "tritonDist.inferImplicitRegions"
 MOE = "bench/dist/moe/ControlKernels.lean"
 PUBLISH = "bench/dist/moe/moe_reduce_rs/Kernels.lean"
+AR_PUBLISH = "bench/dist/moe/moe_reduce_ar/Kernels.lean"
 NEGATIVES = "tests/lean/dist/TritonDistRegions.lean"
 EXPECTED = Counter({
     (MOE, "VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel"): 1,
     (PUBLISH, "VeriTile.Bench.MoeReduceRS.nonPersistentPublish"): 1,
+    # Terminal counter-publication excerpts ending inside `if thread_idx == 0:` with no closing `__syncthreads()` (verbatim D5 source IR, same pattern as D4).
+    (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.nonPersistentPublish"): 1,
+    (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.persistentPublish"): 1,
     (NEGATIVES, "guarded rejection"): 2,
 })
 
@@ -45,7 +49,7 @@ def check(root=ROOT):
             found[name, key] += 1
     if found != EXPECTED:
         raise ValueError(f"unreviewed opt-outs {dict(found - EXPECTED)}, missing {dict(EXPECTED - found)}")
-    print("Two reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
+    print("Four reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
 
 
 if __name__ == "__main__":
