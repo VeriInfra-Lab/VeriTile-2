@@ -660,6 +660,7 @@ globs = [
   "tests.lean.dist.Tutorial04RoutedLaunch",
   "tests.lean.dist.Tutorial04Delivered",
   "tests.lean.dist.Tutorial04CellInterval",
+  "tests.lean.dist.Tutorial04Completed",
   "tests.lean.dist.T04RouteStages",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
