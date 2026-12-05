@@ -704,6 +704,7 @@ globs = [
   "tests.lean.dist.Tutorial06EpochWords",
   "tests.lean.dist.Tutorial06NativeInterleaving",
   "tests.lean.dist.Tutorial06Put",
+  "tests.lean.dist.Tutorial06Shard",
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial06Correct",
