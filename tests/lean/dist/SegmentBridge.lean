@@ -145,6 +145,49 @@ theorem twoLanes_agree {P : Type} (l : Launch P) (s : Machine) :
     (by simp [lane]) s
   exact ⟨t, ht, atomicLanes_fire_agrees rfl (fun _ => rfl) (twoLanes _) ht⟩
 
+/-- `c[0:2] += 1` with both lanes on the cell `c[0]`: the two updates fire in
+order and give upstream `stepStmt`. -/
+theorem sameCell_agree {P : Type} (l : Launch P) (s : Machine) :
+    ∃ t, FireEach l launch.agent s [lane 0, lane 0] t ∧
+      stepStmt (.atomicAdd .nat [2] (.region ⟨"c"⟩ (.full [2] (.constNat 0))) (.full [2] (.constNat 1)) .none)
+        (s.mem.block cta.rank cta.pid) = some (t.mem.block cta.rank cta.pid) := by
+  obtain ⟨t, ht⟩ := FireEach.exists_of_atomic l launch.agent (lanes := [lane 0, lane 0])
+    (by simp [lane]) s
+  refine ⟨t, ht, atomicLanes_fire_agrees (site := 0) rfl (fun _ => rfl) ?_ ht⟩
+  rw [atomicLanes_identity (fun _ => rfl)]
+  have h : AccessibleAt launch.symmetric launch.agent (ViewName.address launch.agent ⟨"c"⟩ 0) := by decide
+  simp [atomicActive, atomicCell, TileShape.allIndices, List.finRange_succ, Region.cast, h, lane]
+
+/-! ### Q3 (a) condition 1, an atomic inside a loop (#46, F2)
+
+The cursor program of a kernel whose atomic sits in a loop: its sequential run
+from the start is upstream `stepStmts` of the cut body read back. -/
+
+/-- `for i in range(2): c[0] += 1`. -/
+private def loopAtomicKernel : Kernel :=
+  ⟨[], [], [.forLoop "i" 2 [.atomicAdd .nat [] (.region ⟨"c"⟩ (.constNat 0)) (.constNat 1) .none]]⟩
+
+/-- The read-back of the cut body: the lifted stop register, a `forRangeDyn`
+loop on it, and in its body the operand registers and the atomic on them. -/
+private def loopAtomicReadBack : List Stmt :=
+  [.assign .nat [] "__triton_dist_lift_stop" (.constNat 2),
+    .forRangeDyn "i" (.constNat 0) (.ref .nat [] "__triton_dist_lift_stop") (.constNat 1)
+      [.assign .nat [] "__triton_dist_lift_value" (.constNat 1),
+        .assign .nat [] "__triton_dist_lift_offset" (.constNat 0),
+        .atomicAdd .nat [] (.region ⟨"c"⟩ (.ref .nat [] "__triton_dist_lift_offset"))
+          (.ref .nat [] "__triton_dist_lift_value") .none]]
+
+theorem loopAtomic_readBack :
+    Nodes.readBack (Body.ofKernel loopAtomicKernel).nodes = some loopAtomicReadBack := by rfl'
+
+/-- Every sequential run of the cursor program from the start of the kernel, as
+the test CTA, leaves the block state that upstream `stepStmts` of the read-back
+leaves. -/
+theorem loopAtomic_run {P : Type} (l : Launch P) {s t : Machine}
+    (run : SeqRun l launch (Body.ofKernel loopAtomicKernel).start s t) :
+    stepStmts loopAtomicReadBack (s.mem.block cta.rank cta.pid) = some (t.mem.block cta.rank cta.pid) :=
+  seqRun_readBack rfl (fun _ _ => rfl) loopAtomic_readBack rfl rfl run
+
 #print axioms exec_noSync_eq_exec
 #print axioms vectorAdd_lowers
 #print axioms vectorAdd_length
@@ -157,4 +200,7 @@ theorem twoLanes_agree {P : Type} (l : Launch P) (s : Machine) :
 #print axioms atomic_is_cut
 #print axioms twoLanes
 #print axioms twoLanes_agree
+#print axioms sameCell_agree
+#print axioms loopAtomic_readBack
+#print axioms loopAtomic_run
 end VeriTile.Tests.SegmentBridge
