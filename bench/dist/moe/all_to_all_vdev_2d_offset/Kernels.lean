@@ -7,8 +7,9 @@ import VeriTile.Meta.StatementAudit
 
 /-! D2's full pinned source and the single-barrier candidate are retained in
 `SourceCases.lean.in`. These four signatures preserve the real launch ABI,
-including the caller-selected payload dtype. The standalone prefix and supplied-offset exchange now elaborate in
-independent probes; mixed V1 scopes still require the pending ck(b) check.
+including the caller-selected payload dtype. The complete prefix, both exchange routes and original V1 now elaborate
+in independent checked-frontend probes; ck(b) remains unsigned, and the
+repaired V1 loop CTA barrier is outside that scope.
 See REPORT.md and the exact positive/negative checks.
 The BF16 tail clients below check the two source statements only, not the
 surrounding loop, the prefix helper, the launch, or any execution theorem. -/

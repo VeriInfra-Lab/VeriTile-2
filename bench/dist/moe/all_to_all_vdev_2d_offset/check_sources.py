@@ -227,7 +227,8 @@ def verify_elaboration(fixture):
 
     Bind the source bodies from the *same* correspondence-checked quotation.
     Only elaboration metadata changes; no Python statement is rewritten, removed
-    or moved. The unsigned checked A14 adapter is deliberately not imported.
+    or moved. The merged checked A14 adapter is explicitly opted into; the
+    clause itself is still unsigned pending the committed P1/P2 evidence.
     """
     names = [PREFIX, EXCHANGE, V1, V1 + '_repaired', V2]
     definitions = list(re.finditer(r'^def (\w+)\n', fixture, re.M))
@@ -263,7 +264,7 @@ def verify_elaboration(fixture):
     exchange = bind_source(EXCHANGE, 'exchangeSource', 'exchangeBinding', False)
 
     def invoke(client, signature, bindings):
-        wrapper = ('  with_dist_procedures [' +
+        wrapper = ('  with_checked_dist_procedures [' +
                    ', '.join(f'{name} := {binding}' for name, binding in bindings) + '] in\n')
         marker = f'  with_triton_signature {signature}'
         require(client.count(marker) == 1, 'signature wrapper differs')
@@ -294,28 +295,29 @@ def verify_elaboration(fixture):
                     f'{label}: expected only {diagnostic!r}; got {result.returncode}, {messages!r}')
             print(f'{label}: expected frontend refusal ({diagnostic})', flush=True)
 
-    # Forms 1–5 are available on main. Whole-root lane procedures do not need
-    # the pending A14 fragment handoff; supplied-offset exchange has no call to it.
+    # Whole-root prefix does not need a composed A14 handoff. The merged
+    # checked adapter admits both exchange routes, including P2 when offsets
+    # are computed by the nested prefix call.
     root = clients[PREFIX].replace('  with_triton_signature',
                                   '  with_lane_source in\n  with_triton_signature', 1)
     replay(PREFIX, root)
     exchange_root = invoke(clients[EXCHANGE], 'exchangeSignature', [(PREFIX, 'prefixBinding')])
-    diagnostic = 'synthetic lane source fragment requires A14 call-site evidence'
+    diagnostic = 'TritonDist: checked region requires a supported launch-determined source path'
     for has_input_off in (True, False):
         for rank_in_row in (True, False):
             for extra_barrier in (True, False):
                 values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off, extra_barrier=extra_barrier)
                 label = f'{EXCHANGE} ({values})'
                 root = specialize(exchange_root, ['rank_in_row', 'has_input_off', 'extra_barrier'], values)
-                replay(label, root, prefix, None if has_input_off else diagnostic)
+                replay(label, root, prefix)
 
-    # Both real V1 routes (and the other two Boolean combinations) still need
-    # the mixed CTA/lane handoff. The repaired loop barrier is a separate owner
-    # decision; this first-error check does not claim acceptance of its tail.
+    # The checked adapter admits both actual V1 routes (P1, and P2 on the
+    # computed-offset route) and their other Boolean combinations. The bm
+    # repair is still refused: its added D2:291 CTA barrier is outside ck(b).
     for name in (V1, V1 + '_repaired'):
         root = invoke(clients[name], '(v1Signature payloadType)',
                       [(PREFIX, 'prefixBinding'), (EXCHANGE, 'exchangeBinding')])
-        # Concrete payload only for the diagnostic probe; the retained ABI and
+        # Concrete BF16 payload for the per-route probes; the retained ABI and
         # quoted source remain polymorphic.
         root = root.replace('    (payloadType : SourceDType)\n', '', 1)
         root = root.replace('  let launch_cooperative_grid',
@@ -324,7 +326,7 @@ def verify_elaboration(fixture):
             for rank_in_row in (True, False):
                 values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off)
                 replay(f'{name} ({values})', specialize(root, ['rank_in_row', 'has_input_off'], values),
-                       prefix + exchange, diagnostic)
+                       prefix + exchange, None if name == V1 else diagnostic)
     # V2 is retained and audited for source/ABI correspondence but is explicitly
     # deferred from the typed #183/#1097 root inventory by decision cj (#1139).
 
