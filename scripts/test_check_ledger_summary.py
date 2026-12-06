@@ -21,7 +21,7 @@ class LedgerSummary(unittest.TestCase):
         self.assertIn("Summary 'Tutorials 01–08' `findings only`: states 9, rows give 8"
                       ' (K1, K3, K4, K6, K8, K16, K17, K19)', errors)
         self.assertTrue(any('names K1, K3, K4, K6, K8, K15, K16, K17, K19, rows give' in e for e in errors))
-        self.assertTrue(any("`not started`: states 6, rows give 7" in e for e in errors))
+        self.assertTrue(any("`not started`: states 4, rows give 5" in e for e in errors))
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
             copy.write_text(mutated)
