@@ -41,9 +41,16 @@ def parse_roots(source):
         for d in f.decorator_list)}
 
 
+PRODUCERS = ("moe_gather_rs_grouped_gemm_kernel", "moe_gather_rs_grouped_gemm_persistent_kernel")
+REPAIRED_COUNTERS = {
+    PRODUCERS[0]: ("ordinary", "counter_ptr + group_id", "gpu"),
+    PRODUCERS[1]: ("persistent", "counter_ptr + group_id", "gpu"),
+    "reduce_topk_reduce_scatter_ring_intra_node_kernel": ("ring", "counter_this_chunk_ptr + segment", "sys"),
+}
+
+
 def check_host(original, fixed):
-    # Require an exact whole-module AST match after moving the one reset. This
-    # preserves the launch functions, all seven JIT bodies and every signature.
+    # Match the whole module after the approved host move and three individual counter edits.
     tree = ast.parse(original)
     host, = [f for f in tree.body if getattr(f, "name", "") == "run_moe_reduce_rs"]
     def position(call):
@@ -56,7 +63,20 @@ def check_host(original, fixed):
     assert any(isinstance(x, ast.With) and "reduce_topk_reduce_scatter_intra_node" in ast.unparse(x)
                for x in host.body[reset+1:])
     host.body.insert(wait, host.body.pop(reset))
-    assert ast.dump(tree) == ast.dump(ast.parse(fixed)), "fixed program must move just the per-invocation reset"
+    quotations = (HERE / "Proofs" / "RepairedProducers.lean").read_text()
+    for name, (decl, pointer, scope) in REPAIRED_COUNTERS.items():
+        kernel, = [f for f in tree.body if getattr(f, "name", "") == name]
+        add, = [x for x in ast.walk(kernel) if isinstance(x, ast.Call) and ast.unparse(x.func) == "atomic_add"]
+        assert [ast.unparse(a) for a in add.args] == [pointer, "1"]
+        kwargs = {kw.arg: kw.value for kw in add.keywords}
+        assert kwargs["scope"].value == scope and kwargs["semantic"].value == "release"
+        kwargs["semantic"].value = "acq_rel"
+        branch, = [g for g in ast.walk(kernel) if isinstance(g, ast.If) and g.body
+                   and isinstance(g.body[0], ast.Assign) and g.body[0].value is add]
+        assert ast.unparse(branch.test) in {"thread_idx == 0", "tid(0) == 0"}
+        quoted = quotations.split("def " + decl + " (", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
+        assert nodes(quoted) == [ast.dump(stmt) for stmt in branch.body], (name, "elected body")
+    assert ast.dump(tree) == ast.dump(ast.parse(fixed)), "fixed program differs outside the approved edits"
     assert position("ctx.gemm_done_flag.zero_") < position("ctx.reduce_stream.wait_stream")
 
 
@@ -115,7 +135,7 @@ def check_producer_pointers(source, lean):
     signature = lean.split("def producerSig : CallSignature where", 1)[1].split("scalars :=", 1)[0]
     declared = re.findall(r'\("([^"]+)", \.(\w+)\)', signature)
     assert [name for name, _ in declared] == ["counter_ptr", "barrier_ptr"], "producer pointer names"
-    for kernel_name in ("moe_gather_rs_grouped_gemm_kernel", "moe_gather_rs_grouped_gemm_persistent_kernel"):
+    for kernel_name in PRODUCERS:
         actual = arguments(wrapper, functions[kernel_name], kernel=True)
         for name, dtype in declared:
             allocation = fields[host[actual[name]]]
@@ -191,9 +211,49 @@ def sig : CallSignature where
     return out.split("error: ", 1)[1].splitlines()[0]
 
 
+def check_repair_controls(fixed):
+    """Elaborate the two full fixed functions at default A14 and follow the persistent tid guard."""
+    template = (HERE.parent / "ControlKernels.lean").read_text()
+    header = 'import bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair\n' + template.split(
+        "namespace " + PRODUCERS[0] + "\n", 1)[0]
+    source = fixed.splitlines()
+    roots = parse_roots(fixed)
+    parts = [header]
+    for name in PRODUCERS:
+        section = template.split("namespace " + name + "\n", 1)[1].split("\nend " + name, 1)[0]
+        preamble, quoted = section.split("] in triton {\n", 1)
+        fn = roots[name]
+        body = "\n".join(source[fn.body[0].lineno - 1:fn.end_lineno])
+        if name == PRODUCERS[0]:
+            directive = "set_option tritonDist.inferImplicitRegions false in"
+            assert preamble.count(directive) == 1
+            preamble = preamble.replace(directive, "/-- error: TritonDist: region requires launch-determined control -/\n#guard_msgs in")
+        assert quoted.rstrip().endswith("}")
+        parts.extend(["namespace " + name, preamble + "] in triton {\n" + body + "\n}", "end " + name])
+    parts.append("""
+private def fullPersistent := moe_gather_rs_grouped_gemm_persistent_kernel.kernel
+  "a" "b" "c" "scale" "gather" "expert" "rows" "counter" "ready"
+  256 64 2 64 1 16384 256 1 256 1 (fun _ => 0)
+open VeriTile.Dist VeriTile.Bench.MoeReduceRS.CounterRepair
+set_option maxRecDepth 20000 in
+example : persistentElection fullPersistent (.thread ⟨0,[1]⟩ 0 0) =
+    some (some (.access .update ⟨.global 0,"counter",0⟩ (.atomic .gpu .acqRel))) ∧
+    persistentElection fullPersistent (.thread ⟨0,[1]⟩ 0 1) = some none ∧
+    persistentElection fullPersistent (.cta ⟨0,[1]⟩) = none := by
+  exact ⟨by rfl', by rfl', by rfl'⟩
+end D4
+end VeriTile.Bench.MoE""")
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "D4Repaired.lean"
+        probe.write_text("\n".join(parts) + "\n")
+        subprocess.run(["lake", "env", "lean", str(probe)], cwd=ROOT, check=True)
+    print("D4 fixed producers: nonpersistent A14 refusal and persistent lane 0/1/CTA verified.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--whole", action="store_true", help="also compile all six complete kernel quotations")
+    parser.add_argument("--repair-controls", action="store_true")
     args = parser.parse_args()
     raw = (HERE / FILE).read_bytes().split(b"\n", 3)[3]
     assert hashlib.sha256(raw).hexdigest() == "85002be7b57a4f26bc0910599621902f9e9c5b9782e63588474e1092be7214a1"
@@ -201,6 +261,8 @@ def main():
     fixed = (HERE / "moe_reduce_rs_fixed.py").read_text().split("\n", 3)[3]
     kernels = check(source, fixed, (HERE / "Kernels.lean").read_text())
     print("7 roots, 20 synchronization/token sites, 7 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
+    if args.repair_controls:
+        check_repair_controls(fixed)
     if args.whole:
         for name, fn in kernels.items():
             if name != "swizzle_2d_by_group_n":

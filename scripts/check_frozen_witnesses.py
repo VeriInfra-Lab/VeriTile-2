@@ -71,14 +71,6 @@ VeriTile.Dist.scopeConsistent_crossRankGpu
 VeriTile.Dist.symmAt_eq_some_iff
 VeriTile.Dist.symmAt_self
 VeriTile.Dist.symmAt_symmAt
-VeriTile.Equiv.DistEquiv.refl
-VeriTile.Equiv.DistEquiv.symm
-VeriTile.Equiv.DistEquiv.trans
-VeriTile.Equiv.GridEquiv.refl
-VeriTile.Equiv.GridEquiv.symm
-VeriTile.Equiv.GridEquiv.trans
-VeriTile.Equiv.dist_single_rules
-VeriTile.Equiv.grid_single_rules
 VeriTile.TileLang.Argument
 VeriTile.TileLang.Binary
 VeriTile.TileLang.Definition
