@@ -47,6 +47,53 @@ private noncomputable def site (pc : PC) (b : BlockState) : Option Site := do
   guard (g.tail.isEmpty && g.readLane.isNone)
   return ⟨g.head.emission consumer0,k,c.evaluated.state⟩
 
+private theorem park_prepared (s : Config PC) (pc : PC) (cut : CutResult) (g : SiteGroup) (k : PC)
+    (atPC : s.pc consumer0 = some (.ready pc)) (geometry : s.mem.numRanks = 2)
+    (valid : pc.invalid = Bool.false) (hret : pc.returned = none)
+    (hp' : pc.prepare args (s.mem.view consumer0) = some cut)
+    (pureCode : cut.evaluated.code.all prologueStmt = Bool.true)
+    (hnext : cut.next = some (g,k)) (tail : g.tail = []) :
+    ∃ f, step l s (.agent consumer0) f ∧
+      f.pc consumer0 = some (.waiting (g.head.emission consumer0) [] (k.resume g)) ∧
+      f.mem.view consumer0 = cut.evaluated.state ∧ (∀ p, f.mem.cell p = s.mem.cell p) ∧
+      f.mem.numRanks = 2 ∧ f.trace = s.trace := by
+  have hin : pc.enter (s.mem.view consumer0) = some (s.mem.view consumer0) := by simp [Cursor.enter,hret,valid]
+  have codeRun := Cursor.prepare_code_runs hp' hin
+  have pp : prepareIn args pc s.mem = some cut := by
+    have ag : args.agent.cta?.isSome = Bool.true := by rfl
+    have geo : s.mem.numRanks = args.numRanks := geometry
+    simp only [prepareIn,ag,geo,guard,ite_true,bind,pure,Option.bind_some]
+    exact hp'
+  have ent : enterDist args pc s.mem = some s.mem := by simp [enterDist,hret]
+  let source := Segment.ofStmts consumer0 cut.evaluated.code
+  let seg := (l.program consumer0).segment pc
+  let m := s.mem.setView consumer0 cut.evaluated.state
+  have run : source.run s.mem = some m := by rw [Segment.ofStmts_run_view,codeRun]; rfl
+  have noPhys := prologue_empty _ pureCode
+  have rd : source.reads s.mem = ∅ := by ext; simp [source,Segment.ofStmts,noPhys]
+  have wr : source.writes s.mem = ∅ := by ext; simp [source,Segment.ofStmts,noPhys]
+  have actual : seg.run s.mem = some m := by
+    change ((agentProgram args).segment pc).run s.mem = _
+    simpa only [agentProgram,pp,ent,Option.bind_some,bind,pure] using run
+  have rd' : seg.reads s.mem = ∅ := by
+    change ((agentProgram args).segment pc).reads s.mem = _
+    simpa only [agentProgram,pp,ent] using rd
+  have wr' : seg.writes s.mem = ∅ := by
+    change ((agentProgram args).segment pc).writes s.mem = _
+    simpa only [agentProgram,pp,ent] using wr
+  have nx : (l.program consumer0).next pc s.mem = .emitGroup (g.head.emission consumer0) [] (k.resume g) := by
+    change (agentProgram args).next pc s.mem = _
+    have who : args.agent = consumer0 := rfl
+    simp [agentProgram,pp,hnext,tail,who]
+  have step := step.segment (l := l) (s := s) (a := consumer0) (pc := pc) (seg := seg) atPC rfl (by rfl)
+    (by intro p hp; rw [rd',wr'] at hp; exact False.elim (hp.elim id id)) actual
+  refine ⟨_,step,?_,DistState.view_setView_after_stepStmts (c := ⟨1,[16]⟩) rfl _ _ codeRun,?_,geometry,?_⟩
+  · change Function.update s.pc consumer0 (((l.program consumer0).next pc s.mem).cursor) consumer0 = _
+    rw [Function.update_self,nx]; rfl
+  · intro p; apply (Segment.ofStmts_footprintSound ⟨1,[16]⟩ cut.evaluated.code).frame _ _ run p
+    change p ∉ source.writes s.mem; rw [wr]; exact id
+  · simp [Machine.trace,Occurrence.event?]
+
 /-- Replay the real next cut with scalar-only code. This writes the actor's
 local registers and frames every physical cell, including the output tile. -/
 private theorem park {pc : PC} {b : BlockState} {v : Site} (s : Config PC)
@@ -71,44 +118,10 @@ private theorem park {pc : PC} {b : BlockState} {v : Site} (s : Config PC)
         have lane : g.readLane = none := by by_contra bad; simp [-List.all_eq_true,site,hret,hp,pureCode,hnext,tail,bad,guard] at hit
         simp [-List.all_eq_true,site,hret,hp,pureCode,hnext,tail,lane,guard] at hit
         subst v
-        have hp' : pc.prepare args (s.mem.view consumer0) = some cut := by rw [view,hp]
-        have hin : pc.enter (s.mem.view consumer0) = some (s.mem.view consumer0) := by simp [Cursor.enter,hret,valid]
-        have codeRun := Cursor.prepare_code_runs hp' hin
-        have pp : prepareIn args pc s.mem = some cut := by
-          have ag : args.agent.cta?.isSome = Bool.true := by rfl
-          have geo : s.mem.numRanks = args.numRanks := geometry
-          simp only [prepareIn,ag,geo,guard,ite_true,bind,pure,Option.bind_some]
-          exact hp'
-        have ent : enterDist args pc s.mem = some s.mem := by simp [enterDist,hret]
-        let source := Segment.ofStmts consumer0 cut.evaluated.code
-        let seg := (l.program consumer0).segment pc
-        let m := s.mem.setView consumer0 cut.evaluated.state
-        have run : source.run s.mem = some m := by rw [Segment.ofStmts_run_view,codeRun]; rfl
-        have noPhys := prologue_empty _ pureCode
-        have rd : source.reads s.mem = ∅ := by ext; simp [source,Segment.ofStmts,noPhys]
-        have wr : source.writes s.mem = ∅ := by ext; simp [source,Segment.ofStmts,noPhys]
-        have actual : seg.run s.mem = some m := by
-          change ((agentProgram args).segment pc).run s.mem = _
-          simpa only [agentProgram,pp,ent,Option.bind_some,bind,pure] using run
-        have rd' : seg.reads s.mem = ∅ := by
-          change ((agentProgram args).segment pc).reads s.mem = _
-          simpa only [agentProgram,pp,ent] using rd
-        have wr' : seg.writes s.mem = ∅ := by
-          change ((agentProgram args).segment pc).writes s.mem = _
-          simpa only [agentProgram,pp,ent] using wr
-        have nx : (l.program consumer0).next pc s.mem = .emitGroup (g.head.emission consumer0) [] (fun _ => k) := by
-          change (agentProgram args).next pc s.mem = _
-          have who : args.agent = consumer0 := rfl
-          simp [agentProgram,pp,hnext,tail,who]
-          funext vs; simp [Cursor.resume,lane]
-        have step := step.segment (l := l) (s := s) (a := consumer0) (pc := pc) (seg := seg) atPC rfl (by rfl)
-          (by intro p hp; rw [rd',wr'] at hp; exact False.elim (hp.elim id id)) actual
-        refine ⟨_,step,?_,DistState.view_setView_after_stepStmts (c := ⟨1,[16]⟩) rfl _ _ codeRun,?_,geometry,?_⟩
-        · change Function.update s.pc consumer0 (((l.program consumer0).next pc s.mem).cursor) consumer0 = _
-          rw [Function.update_self,nx]; rfl
-        · intro p; apply (Segment.ofStmts_footprintSound ⟨1,[16]⟩ cut.evaluated.code).frame _ _ run p
-          change p ∉ source.writes s.mem; rw [wr]; exact id
-        · simp [Machine.trace,Occurrence.event?]
+        have prepared : pc.prepare args (s.mem.view consumer0) = some cut := by rw [view,hp]
+        have discard : k.resume g = fun _ => k := by funext vs; simp [Cursor.resume,lane]
+        simpa only [discard] using
+          park_prepared s pc cut g k atPC geometry valid hret prepared pureCode hnext tail
 
 private noncomputable def waitSite := (site (resume [none]) afterStore).get (by rfl')
 private noncomputable def shmemSite := (site waitSite.next waitSite.state).get (by rfl')
@@ -211,20 +224,29 @@ def firstRoundSchedule : Schedule := schedule 12
 noncomputable def firstRoundTrace : Trace := baseTrace ++ [(consumer0,arrived.event),(consumer0,phaseWait.event),
   (consumer0,shmemFence.event),(consumer0,sysFence.event),(consumer0,retire.event)]
 
-/-- In the fixed two-rank EQ launch admitted from 64 physical int64 zeros,
-PE0 publishes its first item to PE1, whose CTA16 copies all 128 words and
-returns slot zero with the source's SET2. Both CTA barrier waits fire, and
-both source fences on each side precede the corresponding SET. This is a
-single chosen schedule on the original 40-CTA grid, through item zero only. -/
-theorem first_retirement :
-    ∃ typed f, HostSignals.install HostSignals.hostWords HostSignals.rawHost = .ok typed ∧
-      Run (hostLaunch .eq physicalWriter) ((hostLaunch .eq physicalWriter).initial (Output.algorithmState typed)) firstRoundSchedule f ∧
-      f.trace = firstRoundTrace ∧
+private def afterRetire (b : BlockState) : BlockState :=
+  {b with mem := fun name i => if ViewName.address consumer0 name i = peerSignal
+    then .of .nat 2 else b.mem name i}
+
+private theorem view_after (s : DistState) :
+    (physicalWriter.put s peerSignal (.of .nat 2)).view consumer0 = afterRetire (s.view consumer0) := by
+  apply BlockState.ext <;> intros <;> first | rfl | skip
+  rename_i n i
+  change (Function.update s.cell peerSignal (.of .nat 2)) (ViewName.address consumer0 n i) =
+    if ViewName.address consumer0 n i = peerSignal then .of .nat 2 else s.cell (ViewName.address consumer0 n i)
+  by_cases h : ViewName.address consumer0 n i = peerSignal <;> simp [h,Function.update]
+
+private theorem retired_cursor :
+    ∃ f, Run l (l.initial hostState) firstRoundSchedule f ∧ f.trace = firstRoundTrace ∧
+      f.pc consumer0 = some (.ready notifySite.next) ∧ f.mem.numRanks = 2 ∧
+      f.mem.view consumer0 = afterRetire notifySite.state ∧
       f.mem.cell peerSignal = .of .nat 2 ∧
+      (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some 0 ∧
+      (∀ p, p ≠ peerSignal → f.mem.cell p = outputMemory.cell p) ∧
       ∀ k : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ =
-        some (typed.cell ⟨.global 0,"input",k.val⟩) := by
+        some (typedFixture.cell ⟨.global 0,"input",k.val⟩) := by
   obtain ⟨s,c,here⟩ := after_fences
-  obtain ⟨p,step,queued,_,frame,_,pt⟩ := park s (by rfl') here c.ranks c.view
+  obtain ⟨p,step,queued,pv,frame,pr,pt⟩ := park s (by rfl') here c.ranks c.view
     (v := notifySite) (by rfl')
   rw [emitted.2.2.2] at queued
   let out := physicalWriter.put p.mem peerSignal (.of .nat 2)
@@ -242,11 +264,20 @@ theorem first_retirement :
   have fire := fireOne queued rfl permitted (fun _ a _ _ => noneFlying a)
     (noFence (by intro _ _ _ eq; cases eq; simp))
     (m := out) (Fire.bump _ _ 0 (by intro eq; cases eq))
-  refine ⟨typedFixture,_,HostSignals.installsPhysicalWords,advance (advance c.run step) fire,?_,?_,?_⟩
+  refine ⟨_,advance (advance c.run step) fire,?_,?_,pr,?_,?_,?_,?_,?_⟩
   · calc
       _ = p.trace ++ [(consumer0,retire.event)] := by simp [fired,Machine.trace,Occurrence.event?,retire]
       _ = _ := by rw [pt,c.trace]; simp [firstRoundTrace,List.append_assoc]
+  · simp [fired]
+  · change out.view consumer0 = _
+    rw [view_after,pv]
   · exact physicalWriter.read_same _ _ _
+  · change (out.cell _).readAs .nat = _
+    rw [physicalWriter.read_other _ _ _ _ (by decide),frame,c.frame]
+    rfl'
+  · intro addr outside
+    change out.cell addr = _
+    rw [physicalWriter.read_other _ _ _ _ outside,frame,c.frame]
   · intro k
     change Output.fp32At? out _ = _
     unfold Output.fp32At?
@@ -254,6 +285,77 @@ theorem first_retirement :
       frame,c.frame]
     exact fp32_output k
 
+/-- In the fixed two-rank EQ launch admitted from 64 physical int64 zeros,
+PE0 publishes its first item to PE1, whose CTA16 copies all 128 words and
+returns slot zero with the source's SET2. Both CTA barrier waits fire, and
+both source fences on each side precede the corresponding SET. This is a
+single chosen schedule on the original 40-CTA grid, through item zero only. -/
+theorem first_retirement :
+    ∃ typed f, HostSignals.install HostSignals.hostWords HostSignals.rawHost = .ok typed ∧
+      Run (hostLaunch .eq physicalWriter) ((hostLaunch .eq physicalWriter).initial (Output.algorithmState typed)) firstRoundSchedule f ∧
+      f.trace = firstRoundTrace ∧
+      f.mem.cell peerSignal = .of .nat 2 ∧
+      ∀ k : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ =
+        some (typed.cell ⟨.global 0,"input",k.val⟩) := by
+  obtain ⟨f,run,tr,_,_,_,word,_,_,out⟩ := retired_cursor
+  exact ⟨typedFixture,f,HostSignals.installsPhysicalWords,run,tr,word,out⟩
+
 #axiomsClean first_retirement
 #print_trust_assumptions first_retirement
+
+private noncomputable def secondCut :=
+  (notifySite.next.prepare args (afterRetire notifySite.state)).get (by rfl')
+private noncomputable def secondGroup := secondCut.next.get (by rfl')
+
+/-- PE1/PID16 advances from item zero to the actual wait on item four. The
+second consumer wait cannot fire in this reached state, where slot four is zero.
+The first item's full output tile and its retired signal are still present. -/
+theorem second_wait_framed :
+    ∃ f k, Run l (l.initial hostState) (firstRoundSchedule ++ [.agent consumer0]) f ∧ f.trace = firstRoundTrace ∧
+      f.pc consumer0 = some (.waiting ⟨consumer0,firstWait .eq 1 4 1,.noValue⟩ [] k) ∧
+      f.mem.cell peerSignal = .of .nat 2 ∧
+      (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some 0 ∧
+      (¬ ∃ t, step l f (.agent consumer0) t) ∧
+      (∀ p, p ≠ peerSignal → f.mem.cell p = outputMemory.cell p) ∧
+      ∀ j : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",j.val⟩ =
+        some (typedFixture.cell ⟨.global 0,"input",j.val⟩) := by
+  obtain ⟨s,run,tr,pc,geo,view,old,zero,unchanged,out⟩ := retired_cursor
+  have hit : notifySite.next.prepare args (s.mem.view consumer0) = some secondCut := by rw [view]; rfl'
+  obtain ⟨f,next,wait,_,frame,_,sameTrace⟩ := park_prepared s _ _ secondGroup.1 secondGroup.2 pc geo
+    (by rfl') (by rfl') hit (by rfl') (by rfl') (by rfl')
+  have emission : secondGroup.1.head.emission consumer0 = ⟨consumer0,firstWait .eq 1 4 1,.noValue⟩ := by rfl'
+  rw [emission] at wait
+  have no : ¬ ∃ t, step l f (.agent consumer0) t := by
+    rintro ⟨t,st⟩
+    cases st with
+    | segment ready _ _ _ _ => rw [wait] at ready; cases ready
+    | fire atWait _ events =>
+      rw [wait] at atWait; cases atWait
+      cases events with
+      | cons _ _ _ one _ =>
+        cases one with
+        | wait _ _ _ _ _ value read enabled =>
+          change (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some value at read
+          rw [frame,zero] at read
+          cases read; cases enabled
+  refine ⟨f,_,appendOne run next,sameTrace.trans tr,wait,(frame _).trans old,?_,no,?_,?_⟩
+  · rw [frame,zero]
+  · intro p away; exact (frame p).trans (unchanged p away)
+  · intro j; simpa only [Output.fp32At?,frame] using out j
+
+#axiomsClean second_wait_framed
+
+theorem second_wait :
+    ∃ f k, Run l (l.initial hostState) (firstRoundSchedule ++ [.agent consumer0]) f ∧ f.trace = firstRoundTrace ∧
+      f.pc consumer0 = some (.waiting ⟨consumer0,firstWait .eq 1 4 1,.noValue⟩ [] k) ∧
+      f.mem.cell peerSignal = .of .nat 2 ∧
+      (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some 0 ∧
+      (¬ ∃ t, step l f (.agent consumer0) t) ∧
+      ∀ j : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",j.val⟩ =
+        some (typedFixture.cell ⟨.global 0,"input",j.val⟩) := by
+  obtain ⟨s,k,run,tr,pc,old,zero,no,_,all⟩ := second_wait_framed
+  exact ⟨s,k,run,tr,pc,old,zero,no,all⟩
+
+#axiomsClean second_wait
+#print_trust_assumptions second_wait
 end VeriTile.Bench.T01.Fixed.Retirement

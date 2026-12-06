@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T06.Proofs.Shard
+import bench.dist.tutorials.T06.Proofs.ShardEmission
 import tests.lean.dist.FetchAddObservation
 
 namespace VeriTile.Tests.T06Shard
@@ -35,4 +35,52 @@ example : elements 6 (source 1 6 0) none 13 = none ∧
     elements 6 (source 1 6 0) none 14 = none := by decide
 #axiomsClean six_words
 #print_trust_assumptions six_words
+
+/-- A three-by-seven K12 shard from PE1 to PE3. The actual source quote emits
+the packet whose signed delivery reads physical source offset 41. Column 20
+changes on the peer, and the next address retains the independent initial fill. -/
+theorem three_by_seven :
+    sourceCut 1 3 7 = some (some (.initiate (packet 1 21))) ∧
+    ∃ mid final, Run (launch putCellWrites 1 21) ((launch putCellWrites 1 21).initial seed)
+      [.agent (sender 1),.agent (sender 1)] mid ∧
+      step (launch putCellWrites 1 21) mid (.delivery 1) final ∧
+      (mid.mem.cell ⟨.global 3,"p2p",20⟩).readAs .nat = some 654 ∧
+      (final.mem.cell ⟨.global 3,"p2p",20⟩).readAs .nat = some 0x3fa9 ∧
+      (final.mem.cell ⟨.global 3,"p2p",21⟩).readAs .nat = some 654 ∧
+      (final.mem.cell ⟨.global 2,"p2p",20⟩).readAs .nat = some 654 := by
+  refine ⟨emitted_general 1 3 7,?_⟩
+  obtain ⟨mid,f,run,old,delivery,words,frame,_⟩ := run_cells putCellWrites seed 1 21
+  refine ⟨mid,f,run,delivery,?_,?_,?_,?_⟩
+  · rw [old]; rfl
+  · change (f.mem.cell (dest 1 21 20)).readAs .nat = _
+    rw [words ⟨20,by decide⟩]; rfl
+  · rw [frame _ (by intro j h; have off := congrArg Addr.offset h; change 21 = 0+j.val at off; have lt := j.isLt; omega)]
+    rfl
+  · rw [frame _ (by
+      intro j h
+      have rank : Space.global 2 = .global 3 := congrArg Addr.space h
+      exact (by decide : Space.global 2 ≠ .global 3) rank)]
+    rfl
+
+/-- A zero-row K12 source cut still emits an empty blocking transfer. Its
+matching signed engine delivery clears the ticket, records delivery and
+preserves every physical cell. -/
+theorem zero_rows (r : Fin 4) (cols : Nat) :
+    sourceCut r 0 cols = some (some (.initiate (packet r 0))) ∧
+    (packet r 0).src = [] ∧ (packet r 0).dst = [] ∧
+    ∃ mid final, Run (launch putCellWrites r 0) ((launch putCellWrites r 0).initial seed)
+        [.agent (sender r),.agent (sender r)] mid ∧
+      step (launch putCellWrites r 0) mid (.delivery 1) final ∧
+      (∀ p, final.mem.cell p = seed.cell p) ∧
+      final.history = mid.history ++ [.delivered (sender r) (packet r 0) 1] ∧ final.pending = [] := by
+  have cut := emitted_general r 0 cols
+  rw [Nat.zero_mul] at cut
+  obtain ⟨mid,f,run,_,delivery,_,frame,log_,pending⟩ := run_cells putCellWrites seed r 0
+  exact ⟨cut,rfl,rfl,mid,f,run,delivery,fun p => frame p (fun j => Fin.elim0 j),log_,pending⟩
+
+#axiomsClean three_by_seven
+#axiomsClean zero_rows
+#print_trust_assumptions three_by_seven
+#print_trust_assumptions zero_rows
+
 end VeriTile.Tests.T06Shard

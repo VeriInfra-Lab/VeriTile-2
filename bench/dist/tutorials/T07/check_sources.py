@@ -42,6 +42,11 @@ def check():
     assert hashlib.sha256(ORIGINAL.read_bytes().split(b"\n", 3)[3]).hexdigest() == (
         "34692d7a2fe28370aee901a63139545bb618168062d07a2a86c58d3abc5ede44"), "original pin"
     old, new = [ast.parse(p.read_text()) for p in (ORIGINAL, FIXED)]
+    # The recording host client executes the repaired launcher. Bind its K18 grid
+    # and argument checks to the original launcher as well.
+    def launcher(tree):
+        return next(fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "inter_node_allgather")
+    assert ast.dump(launcher(old)) == ast.dump(launcher(new)), "K18 host launcher differs"
     check_host_domain(new)
     orig, fixed = jits(old), jits(new)
     assert set(orig) == {CONSUMER, PRODUCER}

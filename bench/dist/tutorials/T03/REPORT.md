@@ -45,6 +45,12 @@ The `WORLD_SIZE > num_threads` waiting-thread coverage bounds are documented abo
 
 For four PEs the [initialization schedule](Proofs/HostInit.lean) gives each rank a stream proxy. Its local segment models the two host fills at their declared extent (four signed int64 words per bank, read through the NVSHMEM signal view). The four proxies issue the initial host barrier’s release ADDs and GE4 acquires and retire in 20 S4 choices. After three arrivals PE0 can park at GE4 and cannot fire. At completion all 32 signal words are zero and every other physical cell retains its initial value. The [public client](../../../../tests/lean/dist/T03Initialization.lean) starts with stale EQ11 values and payload sentinels, stages PE0’s two source bytes after the barrier, and exercises PE1’s K3 wait and delivery. The remaining K3/K4 CTAs, all schedules and later rounds are outside this initialization result. The [host test](check_host_banks.py) executes the repaired context construction and first K3 caller with recording bindings for two and four PEs. Native collective execution is outside that test.
 
+## All sixteen K3 calls at the two-role cut
+
+At four ranks and two bytes per rank, the [public client](../../../../tests/lean/dist/Tutorial03AllCalls.lean) follows PE0’s PID1 blocking send and PE1’s non-self lane-0 wait. It uses the complete quoted K3 body to extract both selected events at each of the sixteen host values, EQ11 through EQ26. On **every completed two-role schedule** the [memory theorem](Proofs/AllSchedules.lean) gives the two destination bytes, the matching signal, and the frame for every other physical cell. The receiver’s actual EQ occurs in the returned history. The two signed S7 coordinates use the owner bytes in the bank selected for that call.
+
+The proof composes the sixteen calls sequentially, starting each call from the previous two-role run’s completed memory. The host has no barrier between timing calls (T03:240–246), and the cross-PE overlap that the double buffer accommodates remains open. In the fixture both destination banks initially contain 90. After all sixteen calls PE1’s selected bytes are 1, 2 in buf0 and −79, −79 in buf1. Its two flag slots retain 25 and 26. The untouched adjacent owner byte is 3. After arbitrary first-fifteen completions, the slot for the final call holds 24; that value cannot fire EQ26. A completed sequence exists, with an actual delivery followed by the peer EQ on each call. The recording Python test checks the real host’s one owner copy, one reference comparison and 15 timed calls. The complete K3/K4 CTA grid, other rank pairs, and progress from arbitrary prefixes remain open.
+
 ## Joining the K3 waiting CTA
 
 For four ranks and 128 threads, the [quoted K3 client](Proofs/WaitingCta.lean) reaches one A14 entry and the GE128 exit in each rank’s self CTA. It also extracts all 128 PE0/PID0 lane programs. Lanes 1, 2 and 3 each wait on their matching PE0 flag slot at EQ11. All 128 lanes contribute to the same private exit word.
@@ -58,7 +64,7 @@ From the repository root run:
 ```bash
 python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
-lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.T03WaitingCta
+lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta
 python3 -B scripts/check_docs.py
 ```
 
