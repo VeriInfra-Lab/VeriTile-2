@@ -12,9 +12,15 @@ noncomputable section
 set_option maxRecDepth 30000
 set_option maxHeartbeats 1200000
 
-inductive Call | first | second | third deriving DecidableEq
+/-- The one checked call followed by the fifteen timing calls at the pinned host.
+The first three names retain the existing public clients. -/
+inductive Call | first | second | third | timing (index : Fin 13) deriving DecidableEq
 
-def Call.old : Call → Nat | .first => 10 | .second => 11 | .third => 12
+def Call.old : Call → Nat
+  | .first => 10
+  | .second => 11
+  | .third => 12
+  | .timing i => 13 + i.val
 def Call.count (q : Call) := q.old+1
 def bankName (signal : Bool) (counter : Nat) : RegionName :=
   if signal then (if counter%2=0 then "flag0" else "flag1")
@@ -45,7 +51,7 @@ theorem source_events (q : Call) :
     (argument q 0 1).agent = sender ∧ (recvArg q).agent = receiver ∧
     collectEvents (argument q 0 1) (body q).start (state q 0) 4 = some [(issue q).event] ∧
     (traceAll (recvArg q) (body q).start (state q 1) 8).bind (·[1]?) = some (.mk (poll q).event none) := by
-  cases q <;> exact ⟨rfl,rfl,by rfl',by rfl'⟩
+  cases q <;> (try (rename_i later; fin_cases later)) <;> exact ⟨rfl,rfl,by rfl',by rfl'⟩
 private def action (q : Call) (a : Agent) : Emission := if a=sender then issue q else poll q
 /-- Two source communication cutpoints on the selected physical bank. The
 surrounding CTA entry/exit markers are covered separately by Waiting. -/
@@ -100,7 +106,7 @@ private theorem copy_step (q : Call) (w : CellWrites) (s : DistState) :
   · rfl
   · intro h; cases h
   · simp
-  · cases q <;> simp [ticket,transfer,setFlag,flag,byte,bankName,Call.count,Call.old]
+  · cases q <;> (try (rename_i later; fin_cases later)) <;> simp [ticket,transfer,setFlag,flag,byte,bankName,Call.count,Call.old]
   · intro k p m h; simp [ticket,transfer,setFlag,Event.accesses,Bump.accesses] at h
     rcases h with h|h|h <;> rcases h with ⟨rfl,rfl,rfl⟩ <;> exact ⟨trivial,Or.inr rfl⟩
   · simp
@@ -130,7 +136,7 @@ private theorem acquire (q : Call) (w : CellWrites) (s : DistState) :
     simp only [List.mem_singleton,Prod.mk.injEq] at h
     rw [h.2.1]; apply flag_clear; intro a t mem
     simp [delivered,issuedState,fired,opening,Launch.initial,Machine.trace,Occurrence.event?,issue] at mem
-    obtain ⟨_,rfl⟩ := mem; cases q <;> decide
+    obtain ⟨_,rfl⟩ := mem; cases q <;> (try (rename_i later; fin_cases later)) <;> decide
   · simp [PendingFence,poll]
   · apply Fire.wait receiver (.word (flag q)) .eq q.count (.shmem .acquire) q.count _ rfl
     change ((delivered q w s).mem.cell (flag q)).readAs .nat = _
@@ -150,7 +156,7 @@ private theorem physical_readback (q : Call) (w : CellWrites) (s : DistState) :
     (∀ i : Fin 2, (finish q w s).mem.cell (byte q 1 i) = s.cell (byte q 0 i)) ∧
     ∀ p, p ≠ flag q → p ≠ byte q 1 0 → p ≠ byte q 1 1 → (finish q w s).mem.cell p = s.cell p := by
   constructor
-  · intro i; cases q <;> fin_cases i <;>
+  · intro i; cases q <;> (try (rename_i later; fin_cases later)) <;> fin_cases i <;>
       simp [finish,fired,delivered,deliverMemory,ticket,transfer,setFlag,bumpMem,w.read_same,w.read_other,byte,flag,bankName,Call.count,Call.old,issuedState]
   · intro p noFlag no0 no1
     simp [finish,fired,delivered,deliverMemory,ticket,transfer,setFlag,bumpMem,w.read_other,noFlag,no0,no1,issuedState]

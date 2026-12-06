@@ -45,20 +45,20 @@ private def readPointer (rows : Nat) : QOp .blockPtr sh :=
 private def writePointer : QOp .blockPtr sh :=
   .advanceBlockPtrDyn (.ref .blockPtr sh "output_desc") [scaled "tile_id_m" 256,scaled "tile_id_n" 64]
 
-private def inputTile (n rows cols tr tc sender : Nat) : BlockPtr :=
-  ⟨"scatter",0,[rows*n,cols],sh,[cols,1],[tr*256 + sender*rows,tc*64]⟩
+private def inputTile {inputRegion : RegionName} (n rows cols tr tc sender : Nat) : BlockPtr :=
+  ⟨inputRegion,0,[rows*n,cols],sh,[cols,1],[tr*256 + sender*rows,tc*64]⟩
 private def outputTile (rows cols tr tc : Nat) : BlockPtr :=
   ⟨"output",0,[rows,cols],sh,[cols,1],[tr*256,tc*64]⟩
 
 private def scalar (s : WState) (name : RegName) (v : Nat) : Prop :=
   s.getReg .nat [] name = some (fun _ => v)
 
-private theorem readPointer_value (n rows cols tr tc sender : Nat) (s : WState)
+private theorem readPointer_value {inputRegion : RegionName} (n rows cols tr tc sender : Nat) (s : WState)
     (row : scalar s "tile_id_m" tr) (col : scalar s "tile_id_n" tc)
     (src : scalar s "cur_rank" sender)
     (desc : s.getReg .blockPtr sh "c_desc" =
-      some (fun _ => (⟨"scatter",0,[rows*n,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))) :
-    Interp.evalOp model none (readPointer rows) s = some (fun _ => inputTile n rows cols tr tc sender) := by
+      some (fun _ => (⟨inputRegion,0,[rows*n,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))) :
+    Interp.evalOp model none (readPointer rows) s = some (fun _ => inputTile (inputRegion := inputRegion) n rows cols tr tc sender) := by
   unfold scalar at *
   have hr : (tr : Int)*256+(sender : Int)*rows = ((tr*256+sender*rows : Nat) : Int) := by norm_cast
   have hc : (tc : Int)*64 = ((tc*64 : Nat) : Int) := by norm_cast
@@ -88,23 +88,23 @@ private def loadValues (s : WState) (p : BlockPtr) : SourceTile := fun i =>
 /-- The physical BF16 load used for both the seed and the later sender.
 The current tile location and rotated sender select the parent allocation;
 out-of-bounds columns use the source's zero padding. -/
-theorem source_load_lane (n rows cols rank tr tc sender : Nat) (s : WState) (first : Bool)
+theorem source_load_lane_from {inputRegion : RegionName} (n rows cols rank tr tc sender : Nat) (s : WState) (first : Bool)
     (row : scalar s "tile_id_m" tr) (col : scalar s "tile_id_n" tc)
     (src : scalar s "cur_rank" sender)
     (desc : s.getReg .blockPtr sh "c_desc" =
-      some (fun _ => (⟨"scatter",0,[rows*n,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))) :
+      some (fun _ => (⟨inputRegion,0,[rows*n,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))) :
     (if first then (sourceTileBody n rows cols rank)[3]? else (sourceSenderBody n rows cols rank)[1]?).bind
        (fun st => step model st s) =
       some (s.setReg (if first then "accum" else "data") .bf16 sh
-        (loadValues s (inputTile n rows cols tr tc sender))) := by
-  have ptr := readPointer_value n rows cols tr tc sender s row col src desc
+        (loadValues s (inputTile (inputRegion := inputRegion) n rows cols tr tc sender))) := by
+  have ptr := readPointer_value (inputRegion := inputRegion) n rows cols tr tc sender s row col src desc
   cases first
   all_goals
     change step model (.assign .bf16 sh _ (.alg (.load .bf16 (.blockPtr (readPointer rows) [0,1]) .none .zero))) s = _
     rw [step,Interp.evalExpr,Interp.evalOp,ptr]
     rfl
 
-#axiomsClean source_load_lane
+#axiomsClean source_load_lane_from
 
 
 
@@ -132,17 +132,17 @@ private theorem sender_position (n rows cols rank k : Nat) (s : WState) (idx : s
   rw [idx]
   rfl
 
-private structure TileRegs (s : WState) (n rows cols tr tc : Nat) : Prop where
+private structure TileRegs {inputRegion : RegionName} (s : WState) (n rows cols tr tc : Nat) : Prop where
   row : scalar s "tile_id_m" tr
   col : scalar s "tile_id_n" tc
   input : s.getReg .blockPtr sh "c_desc" =
-    some (fun _ => (⟨"scatter",0,[rows*n,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))
+    some (fun _ => (⟨inputRegion,0,[rows*n,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))
   output : s.getReg .blockPtr sh "output_desc" =
     some (fun _ => (⟨"output",0,[rows,cols],sh,[cols,1],[0,0]⟩ : BlockPtr))
 
-private theorem TileRegs.keep {s : WState} {n rows cols tr tc : Nat} (ctl : TileRegs s n rows cols tr tc)
+private theorem TileRegs.keep {inputRegion : RegionName} {s : WState} {n rows cols tr tc : Nat} (ctl : TileRegs (inputRegion := inputRegion) s n rows cols tr tc)
     (name : RegName) (d sh') (v) (noncontrol : name ∈ (["i","cur_rank","accum","data"] : List RegName)) :
-    TileRegs (s.setReg name d sh' v) n rows cols tr tc := by
+    TileRegs (inputRegion := inputRegion) (s.setReg name d sh' v) n rows cols tr tc := by
   simp only [List.mem_cons,List.not_mem_nil,or_false] at noncontrol
   obtain ⟨r,c,src,out⟩ := ctl
   rcases noncontrol with h|h|h|h <;> subst name
@@ -151,26 +151,26 @@ private theorem TileRegs.keep {s : WState} {n rows cols tr tc : Nat} (ctl : Tile
     | (rw [other_reg _ _ _ _ _ _ _ _ (by decide)]; assumption)
 
 private def plusTile (a b : SourceTile) : SourceTile := fun i => plus (a i) (b i)
-private def physicalSender (s : WState) (n rows cols tr tc rank k : Nat) : SourceTile :=
-  loadValues s (inputTile n rows cols tr tc ((k+rank+1)%n))
+private def physicalSender {inputRegion : RegionName} (s : WState) (n rows cols tr tc rank k : Nat) : SourceTile :=
+  loadValues s (inputTile (inputRegion := inputRegion) n rows cols tr tc ((k+rank+1)%n))
 
 /-- A full iteration of K10's quoted sender loop reads the rotated physical
 scatter shard and accumulates every BF16 lane; all memory is preserved. -/
-private theorem sender_iteration (n rows cols tr tc rank k : Nat) (s : WState)
-    (ctl : TileRegs s n rows cols tr tc) (a : SourceTile)
+private theorem sender_iteration {inputRegion : RegionName} (n rows cols tr tc rank k : Nat) (s : WState)
+    (ctl : TileRegs (inputRegion := inputRegion) s n rows cols tr tc) (a : SourceTile)
     (acc : s.getReg .bf16 sh "accum" = some a) :
     ∃ t, run model (sourceSenderBody n rows cols rank) (s.setReg "i" .nat [] (fun _ => k)) = some t ∧
-      t.getReg .bf16 sh "accum" = some (plusTile a (physicalSender s n rows cols tr tc rank k)) ∧
-      t.read = s.read ∧ TileRegs t n rows cols tr tc := by
+      t.getReg .bf16 sh "accum" = some (plusTile a (physicalSender (inputRegion := inputRegion) s n rows cols tr tc rank k)) ∧
+      t.read = s.read ∧ TileRegs (inputRegion := inputRegion) t n rows cols tr tc := by
   let si := s.setReg "i" .nat [] (fun _ => k)
   let sc := si.setReg "cur_rank" .nat [] (fun _ => (k+rank+1)%n)
-  let b := physicalSender s n rows cols tr tc rank k
+  let b := physicalSender (inputRegion := inputRegion) s n rows cols tr tc rank k
   let sd := sc.setReg "data" .bf16 sh b
-  have ci : TileRegs si n rows cols tr tc := ctl.keep "i" _ _ _ (by decide)
-  have cc : TileRegs sc n rows cols tr tc := ci.keep "cur_rank" _ _ _ (by decide)
-  have cd : TileRegs sd n rows cols tr tc := cc.keep "data" _ _ _ (by decide)
+  have ci : TileRegs (inputRegion := inputRegion) si n rows cols tr tc := ctl.keep "i" _ _ _ (by decide)
+  have cc : TileRegs (inputRegion := inputRegion) sc n rows cols tr tc := ci.keep "cur_rank" _ _ _ (by decide)
+  have cd : TileRegs (inputRegion := inputRegion) sd n rows cols tr tc := cc.keep "data" _ _ _ (by decide)
   have h0 := sender_position n rows cols rank k si (same_reg ..)
-  have h1 := source_load_lane n rows cols rank tr tc ((k+rank+1)%n) sc Bool.false cc.row cc.col
+  have h1 := source_load_lane_from (inputRegion := inputRegion) n rows cols rank tr tc ((k+rank+1)%n) sc Bool.false cc.row cc.col
     (same_reg ..) cc.input
   have a' : sd.getReg .bf16 sh "accum" = some a := by
     dsimp [sd,sc,si]
@@ -190,23 +190,23 @@ private theorem sender_iteration (n rows cols tr tc rank k : Nat) (s : WState)
 
 /-- For each lane, fold the actual rounded sender words in the K10 source's
 order. The initial accumulator is the seed load at rotated sender zero. -/
-def sourceFold (s : WState) (n rows cols tr tc rank : Nat) (k count : Nat) (a : SourceTile) : SourceTile :=
-  ((List.range' k count).map (physicalSender s n rows cols tr tc rank)).foldl plusTile a
+def sourceFoldFrom {inputRegion : RegionName} (s : WState) (n rows cols tr tc rank : Nat) (k count : Nat) (a : SourceTile) : SourceTile :=
+  ((List.range' k count).map (physicalSender (inputRegion := inputRegion) s n rows cols tr tc rank)).foldl plusTile a
 
-private theorem same_senders {s t : WState} (mem : t.read = s.read)
+private theorem same_senders {inputRegion : RegionName} {s t : WState} (mem : t.read = s.read)
     (n rows cols tr tc rank k : Nat) :
-    physicalSender t n rows cols tr tc rank k = physicalSender s n rows cols tr tc rank k := by
+    physicalSender (inputRegion := inputRegion) t n rows cols tr tc rank k = physicalSender (inputRegion := inputRegion) s n rows cols tr tc rank k := by
   unfold physicalSender loadValues
   rw [mem]
 
 /-- Execute every remaining iteration of the reflected sender loop for any
 rank count. Each physical input word is read before its BF16 addition. -/
-theorem source_sender_fold (n rows cols tr tc rank : Nat) (k count : Nat) (stop : k+count=n)
-    (s : WState) (ctl : TileRegs s n rows cols tr tc) (a : SourceTile)
+theorem source_sender_fold_from {inputRegion : RegionName} (n rows cols tr tc rank : Nat) (k count : Nat) (stop : k+count=n)
+    (s : WState) (ctl : TileRegs (inputRegion := inputRegion) s n rows cols tr tc) (a : SourceTile)
     (acc : s.getReg .bf16 sh "accum" = some a) :
     ∃ t, Interp.range model "i" k n 1 (sourceSenderBody n rows cols rank) s = some t ∧
-      t.getReg .bf16 sh "accum" = some (sourceFold s n rows cols tr tc rank k count a) ∧
-      t.read = s.read ∧ TileRegs t n rows cols tr tc := by
+      t.getReg .bf16 sh "accum" = some (sourceFoldFrom (inputRegion := inputRegion) s n rows cols tr tc rank k count a) ∧
+      t.read = s.read ∧ TileRegs (inputRegion := inputRegion) t n rows cols tr tc := by
   induction count generalizing k s a with
   | zero =>
     have h : ¬ k < n := by omega
@@ -214,15 +214,15 @@ theorem source_sender_fold (n rows cols tr tc rank : Nat) (k count : Nat) (stop 
     rw [Interp.range]; simp [h]
   | succ count ih =>
     have h : k < n := by omega
-    obtain ⟨t,step',acc',mem,ctl'⟩ := sender_iteration n rows cols tr tc rank k s ctl a acc
+    obtain ⟨t,step',acc',mem,ctl'⟩ := sender_iteration (inputRegion := inputRegion) n rows cols tr tc rank k s ctl a acc
     obtain ⟨u,ran,out,fr,regs⟩ := ih (k+1) (by omega) t ctl' _ acc'
     refine ⟨u,?_,?_,fr.trans mem,regs⟩
     · rw [Interp.range]; simpa [h,step'] using ran
-    · have eqInputs : physicalSender t n rows cols tr tc rank = physicalSender s n rows cols tr tc rank :=
-        funext (same_senders mem n rows cols tr tc rank)
-      simpa [sourceFold,List.range'_succ,eqInputs] using out
+    · have eqInputs : physicalSender (inputRegion := inputRegion) t n rows cols tr tc rank = physicalSender (inputRegion := inputRegion) s n rows cols tr tc rank :=
+        funext (same_senders (inputRegion := inputRegion) mem n rows cols tr tc rank)
+      simpa [sourceFoldFrom,List.range'_succ,eqInputs] using out
 
-#axiomsClean source_sender_fold
+#axiomsClean source_sender_fold_from
 
 private def ix (i : TileIndex sh) := TileShape.indexToList sh i
 private def posted (s : WState) (d : BlockPtr) (values : SourceTile) : WState :=
@@ -358,26 +358,26 @@ private theorem tile_index_col (n rows cols rank pid : Nat) (s : WState)
 set_option maxHeartbeats 5000000 in
 /-- A full source CTA writes its BF16 sender fold to every valid lane's
 physical output word. The input is the initial scatter allocation. -/
-theorem source_kernel_output {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.tiles rows cols))
+theorem source_kernel_output_from {inputRegion : RegionName} {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.tiles rows cols))
     (s : WState) (id : s.pids 0 = pid.val) (grid : s.numPids 0 = Whole.tiles rows cols) :
     let tr := tileRow cols pid
     let tc := tileCol cols pid
-    let seed := physicalSender s n rows cols tr tc r 0
-    let result := sourceFold s n rows cols tr tc r 1 (n-1) seed
-    ∃ f, interp model (ringAt.mirror "scatter" "output" rows cols r n 256 64) s = some f ∧
+    let seed := physicalSender (inputRegion := inputRegion) s n rows cols tr tc r 0
+    let result := sourceFoldFrom (inputRegion := inputRegion) s n rows cols tr tc r 1 (n-1) seed
+    ∃ f, interp model (ringAt.mirror inputRegion "output" rows cols r n 256 64) s = some f ∧
       (∀ i : TileIndex sh, (outputTile rows cols tr tc).inBounds (ix i) [0,1] →
        (f.read "output" ((outputTile rows cols tr tc).address (ix i))).read .bf16 = result i) ∧
       ∀ region offset, (∀ i : TileIndex sh, (outputTile rows cols tr tc).inBounds (ix i) [0,1] →
         ((outputTile rows cols tr tc).region,(outputTile rows cols tr tc).address (ix i)) ≠ (region,offset)) →
         f.read region offset = s.read region offset := by
-  obtain ⟨p,pre,kernel⟩ := Aligned.word_kernel_tile n rows cols r pid s id grid
-  obtain ⟨nc,input,output,mem⟩ := Aligned.word_prologue_layout n rows cols r s p pre
+  obtain ⟨p,pre,kernel⟩ := Aligned.word_kernel_tile_from (inputRegion := inputRegion) n rows cols r pid s id grid
+  obtain ⟨nc,input,output,mem⟩ := Aligned.word_prologue_layout_from (inputRegion := inputRegion) n rows cols r s p pre
   let tr := tileRow cols pid; let tc := tileCol cols pid
   let q := p.setReg "tile_id" .nat [] (fun _ => pid.val)
   let m := q.setReg "tile_id_m" .nat [] (fun _ => tr)
   let v := m.setReg "tile_id_n" .nat [] (fun _ => tc)
   let c := v.setReg "cur_rank" .nat [] (fun _ => (r.val+1)%n)
-  let seed := physicalSender c n rows cols tr tc r 0
+  let seed := physicalSender (inputRegion := inputRegion) c n rows cols tr tc r 0
   let a := c.setReg "accum" .bf16 sh seed
   have recover (name : RegName) (d shape) (h : name ∉ (["tile_id_n","tile_id_m","tile_id"] : List RegName)) :
       v.getReg d shape name = p.getReg d shape name := by
@@ -385,14 +385,14 @@ theorem source_kernel_output {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.t
     dsimp [v,m,q]
     rw [other_reg _ _ _ _ _ _ _ _ h.1, other_reg _ _ _ _ _ _ _ _ h.2.1,
       other_reg _ _ _ _ _ _ _ _ h.2.2]
-  have cv : TileRegs v n rows cols tr tc := by
+  have cv : TileRegs (inputRegion := inputRegion) v n rows cols tr tc := by
     constructor
     · exact (other_reg m "tile_id_n" "tile_id_m" .nat .nat [] [] _ (by decide)).trans (same_reg ..)
     · exact same_reg ..
     · exact (recover "c_desc" _ _ (by decide)).trans input
     · exact (recover "output_desc" _ _ (by decide)).trans output
-  have cc : TileRegs c n rows cols tr tc := cv.keep "cur_rank" _ _ _ (by decide)
-  have ca : TileRegs a n rows cols tr tc := cc.keep "accum" _ _ _ (by decide)
+  have cc : TileRegs (inputRegion := inputRegion) c n rows cols tr tc := cv.keep "cur_rank" _ _ _ (by decide)
+  have ca : TileRegs (inputRegion := inputRegion) a n rows cols tr tc := cc.keep "accum" _ _ _ (by decide)
   have h0 := tile_index_row n rows cols r pid q (same_reg ..)
     ((other_reg p "tile_id" "num_tiles_n" .nat .nat [] [] _ (by decide)).trans nc)
   have h1 := tile_index_col n rows cols r pid m
@@ -402,16 +402,16 @@ theorem source_kernel_output {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.t
   have h2 : (sourceTileBody n rows cols r)[2]?.bind (fun st => step model st v) = some c := by
     change step model (.assign .nat [] "cur_rank" (.alg (.constNat ((r.val+1)%n)))) v = _
     rw [step,Interp.evalExpr,Interp.evalOp]; rfl
-  have h3 := source_load_lane n rows cols r tr tc ((r.val+1)%n) c Bool.true cc.row cc.col (same_reg ..) cc.input
-  have seedVal : seed = loadValues c (inputTile n rows cols tr tc ((r.val+1)%n)) := by
+  have h3 := source_load_lane_from (inputRegion := inputRegion) n rows cols r tr tc ((r.val+1)%n) c Bool.true cc.row cc.col (same_reg ..) cc.input
+  have seedVal : seed = loadValues c (inputTile (inputRegion := inputRegion) n rows cols tr tc ((r.val+1)%n)) := by
     unfold seed physicalSender; rw [Nat.zero_add]
   change (sourceTileBody n rows cols r)[3]?.bind (fun st => step model st c) =
-    some (c.setReg "accum" .bf16 sh (loadValues c (inputTile n rows cols tr tc ((r.val+1)%n)))) at h3
+    some (c.setReg "accum" .bf16 sh (loadValues c (inputTile (inputRegion := inputRegion) n rows cols tr tc ((r.val+1)%n)))) at h3
   rw [←seedVal] at h3
   have npos := r.isLt
   obtain ⟨t,folded,acc,fr,regs⟩ :=
-    source_sender_fold n rows cols tr tc r 1 (n-1) (by omega) a ca seed (same_reg ..)
-  let result := sourceFold a n rows cols tr tc r 1 (n-1) seed
+    source_sender_fold_from (inputRegion := inputRegion) n rows cols tr tc r 1 (n-1) (by omega) a ca seed (same_reg ..)
+  let result := sourceFoldFrom (inputRegion := inputRegion) a n rows cols tr tc r 1 (n-1) seed
   let dst := outputTile rows cols tr tc
   have written := source_store n rows cols r tr tc t result regs.row regs.col regs.output acc
   refine ⟨posted t dst result,?_,?_,?_⟩
@@ -438,10 +438,10 @@ theorem source_kernel_output {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.t
       (fun j h e => active_address j i h active e)
     have hmem : a.read = s.read := mem
     have cMem : c.read = s.read := mem
-    have sameIn := funext (same_senders hmem n rows cols tr tc r)
-    have sameSeed := same_senders cMem n rows cols tr tc r 0
-    have out : result = sourceFold s n rows cols tr tc r 1 (n-1) (physicalSender s n rows cols tr tc r 0) := by
-      unfold result sourceFold seed; rw [sameIn,sameSeed]
+    have sameIn := funext (same_senders (inputRegion := inputRegion) hmem n rows cols tr tc r)
+    have sameSeed := same_senders (inputRegion := inputRegion) cMem n rows cols tr tc r 0
+    have out : result = sourceFoldFrom (inputRegion := inputRegion) s n rows cols tr tc r 1 (n-1) (physicalSender (inputRegion := inputRegion) s n rows cols tr tc r 0) := by
+      unfold result sourceFoldFrom seed; rw [sameIn,sameSeed]
     exact (congrArg (fun z => z.read .bf16) cell).trans (congrFun out i)
 
   · intro region offset outside
@@ -453,7 +453,7 @@ theorem source_kernel_output {n rows cols : Nat} (r : Fin n) (pid : Fin (Whole.t
     have initialEq := congrFun (congrFun before region) offset
     exact Eq.trans hold (Eq.trans addrEq initialEq)
 
-#axiomsClean source_kernel_output
+#axiomsClean source_kernel_output_from
 
 private def senderAt {n : Nat} (r : Fin n) (k : Nat) : Fin n :=
   ⟨(k+r.val+1)%n,Nat.mod_lt _ (Nat.zero_lt_of_lt r.isLt)⟩
@@ -483,13 +483,13 @@ private theorem fold_words (ls : List Word) (a : Word) :
   | nil => rfl
   | cons x xs ih => exact ih (FP.add .ieeeValue a x)
 
-private theorem source_fold_words {n rows cols tr tc : Nat} (r : Fin n) (s : WState)
+private theorem source_fold_words {inputRegion : RegionName} {n rows cols tr tc : Nat} (r : Fin n) (s : WState)
     (i : TileIndex sh) (w : Fin n → Word)
-    (placed : ∀ k, physicalSender s n rows cols tr tc r k i = some (w (senderAt r k))) :
-    sourceFold s n rows cols tr tc r 1 (n-1) (physicalSender s n rows cols tr tc r 0) i =
+    (placed : ∀ k, physicalSender (inputRegion := inputRegion) s n rows cols tr tc r k i = some (w (senderAt r k))) :
+    sourceFoldFrom (inputRegion := inputRegion) s n rows cols tr tc r 1 (n-1) (physicalSender (inputRegion := inputRegion) s n rows cols tr tc r 0) i =
       some (addWords ((senders r).map w)) := by
   rw [←ranked_senders r]
-  unfold sourceFold
+  unfold sourceFoldFrom
   rw [fold_lane,placed]
   simp only [List.map_map,Function.comp_def,placed,List.map_cons,addWords]
   have eq : ((List.range' 1 (n-1)).map (fun k => some (w (senderAt r k)))) =
@@ -507,13 +507,13 @@ private theorem coordinate_lane {rows cols : Nat} (u : Coordinate rows cols) :
 /-- At a valid output coordinate, each sender descriptor addresses the named
 row of that sender. This holds on a short last row tile because the selected
 lane lies inside the shard. Other lanes may read across the shard boundary. -/
-theorem valid_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
+theorem valid_output_of_placement_from {inputRegion : RegionName} {n rows cols : Nat} (r : Fin n) (u : Coordinate rows cols)
     (s : State (Option Word))
     (id : s.pids 0 = tileIndex u) (grid : s.numPids 0 = Whole.tiles rows cols)
     (word : Fin n → Fin (n*rows) × Fin cols → Word)
-    (placed : ∀ q : Fin n, (s.read "scatter" ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16 =
+    (placed : ∀ q : Fin n, (s.read inputRegion ((q.val*rows+u.1.val)*cols+u.2.val)).read .bf16 =
        some (word q (finProdFinEquiv (r,u.1),u.2))) :
-    ∃ f, interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" rows cols r n 256 64) s = some f ∧
+    ∃ f, interp (FPValue.partialAlgebra .bf16) (ringAt.mirror inputRegion "output" rows cols r n 256 64) s = some f ∧
       (f.read "output" (u.1.val*cols+u.2.val)).read .bf16 =
         some (addWords ((senders r).map (fun q => word q (finProdFinEquiv (r,u.1),u.2)))) := by
   let pid := (⟨tileIndex u, tileIndex_lt_grid u⟩ : Fin (Whole.tiles rows cols))
@@ -523,7 +523,7 @@ theorem valid_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinat
   have ⟨row,col⟩ := coordinate_lane u
   change tr*256 + u.1.val%256 = _ at row
   change tc*64 + u.2.val%64 = _ at col
-  obtain ⟨f,ran,out,_⟩ := source_kernel_output r pid s id grid
+  obtain ⟨f,ran,out,_⟩ := source_kernel_output_from (inputRegion := inputRegion) r pid s id grid
   have active : (outputTile rows cols tr tc).inBounds (ix i) [0,1] := by
     simpa [outputTile,i,laneOf,ix,TileShape.indexToList,row,col] using And.intro u.1.isLt u.2.isLt
   have addr : (outputTile rows cols tr tc).address (ix i) = u.1.val*cols+u.2.val := by
@@ -531,7 +531,7 @@ theorem valid_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinat
   have actual := out i active
   change (f.read "output" ((outputTile rows cols tr tc).address (ix i))).read .bf16 = _ at actual
   rw [addr] at actual
-  refine ⟨f,ran,actual.trans (source_fold_words r s i _ ?_)⟩
+  refine ⟨f,ran,actual.trans (source_fold_words (inputRegion := inputRegion) r s i _ ?_)⟩
   intro k
   let q := senderAt r k
   have reordered : tr*256+q.val*rows+u.1.val%256 = q.val*rows+u.1.val := by omega
@@ -539,11 +539,11 @@ theorem valid_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordinat
     _ < (q.val+1)*rows := by rw [Nat.succ_mul]; exact Nat.add_lt_add_left u.1.isLt _
     _ ≤ n*rows := Nat.mul_le_mul_right rows q.isLt
     _ = rows*n := Nat.mul_comm _ _
-  change loadValues s (inputTile n rows cols tr tc q) i = _
+  change loadValues s (inputTile (inputRegion := inputRegion) n rows cols tr tc q) i = _
   simpa [loadValues,inputTile,i,laneOf,TileShape.indexToList,valid,row,col,reordered,u.2.isLt] using placed q
 
-#axiomsClean valid_output_of_placement
-#print_trust_assumptions valid_output_of_placement
+#axiomsClean valid_output_of_placement_from
+#print_trust_assumptions valid_output_of_placement_from
 
 /-- The physical BF16 output at any valid coordinate decodes to signed S7
 when its sender words are finite and its intermediate sums are exact in BF16.
@@ -563,7 +563,7 @@ theorem valid_output_s7 {n rows cols : Nat} (r : Fin n) (u : Coordinate rows col
          (fun v : Rat => (v : ℝ)) =
         some (VeriTile.Dist.reduceScatter (fun dst _ => shapeOrder (senders dst))
           (fun src c => (value src c : ℝ)) r u) := by
-  obtain ⟨f,ran,physical⟩ := valid_output_of_placement r u s id grid word placed
+  obtain ⟨f,ran,physical⟩ := valid_output_of_placement_from (inputRegion := "scatter") r u s id grid word placed
   refine ⟨f,ran,?_⟩
   rw [physical]
   exact reduceScatter_exact word value r u.1 u.2 finite exactSums
@@ -582,7 +582,7 @@ theorem source_output_of_placement {n rows cols : Nat} (r : Fin n) (u : Coordina
     ∃ f, interp (FPValue.partialAlgebra .bf16) (ringAt.mirror "scatter" "output" rows cols r n 256 64) s = some f ∧
       (f.read "output" (u.1.val*cols+u.2.val)).read .bf16 =
         some (addWords ((senders r).map (fun q => word q (finProdFinEquiv (r,u.1),u.2)))) :=
-  valid_output_of_placement r u s id grid word placed
+  valid_output_of_placement_from (inputRegion := "scatter") r u s id grid word placed
 
 set_option linter.unusedVariables false in
 /-- The aligned-shard interface retained for existing callers. -/
@@ -605,5 +605,15 @@ theorem source_output_s7 {n rows cols : Nat} (r : Fin n) (u : Coordinate rows co
 
 #axiomsClean source_output_of_placement
 #axiomsClean source_output_s7
+
+theorem source_load_lane : type_of% (@source_load_lane_from ("scatter" : RegionName)) := (@source_load_lane_from ("scatter" : RegionName))
+
+abbrev sourceFold := @sourceFoldFrom ("scatter" : RegionName)
+
+theorem source_sender_fold : type_of% (@source_sender_fold_from ("scatter" : RegionName)) := (@source_sender_fold_from ("scatter" : RegionName))
+
+theorem source_kernel_output : type_of% (@source_kernel_output_from ("scatter" : RegionName)) := (@source_kernel_output_from ("scatter" : RegionName))
+
+theorem valid_output_of_placement : type_of% (@valid_output_of_placement_from ("scatter" : RegionName)) := (@valid_output_of_placement_from ("scatter" : RegionName))
 
 end VeriTile.Bench.T05.BF16
