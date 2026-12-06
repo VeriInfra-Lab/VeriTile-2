@@ -5856,6 +5856,13 @@ end
 /-- The prefix of the registers that cutting `k` lifts (#755, #758). -/
 def liftPrefix (k : Kernel) : String := liftReg (liftRoot (stmtsRegs k.body)) ""
 
+/-- The lifted prefix is fresh for `k` (#46, F4): no register that `k`'s body
+names starts with it, so `AgreeOff (liftPrefix k)` fixes every such register.
+A client discharges `hn` for a concrete kernel by `decide`. -/
+theorem liftPrefix_fresh (k : Kernel) {n : RegName} (hn : n ∈ stmtsRegs k.body) :
+    n.startsWith (liftPrefix k) = Bool.false :=
+  liftRoot_fresh _ n hn
+
 /-- Register frame of the cut (#46, F3). The cut body of `k` reads back, and
 from states that agree except on the lifted registers, upstream `exec k` and
 `stepStmts` of the read-back fail together or give states that again agree
@@ -5889,5 +5896,6 @@ theorem exec_of_readBack {k : Kernel} {stmts : List Stmt}
 #print axioms evalOp_withRegs
 #print axioms Body.ofKernel_readBack_frame
 #print axioms exec_of_readBack
+#print axioms liftPrefix_fresh
 
 end VeriTile.Dist.Frontend.TritonDist

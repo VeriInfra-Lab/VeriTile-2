@@ -239,6 +239,138 @@ theorem not_agreeOff_index :
   have := h.2 .nat [] "i" (by rfl')
   simp [BlockState.setReg, default] at this
 
+/-! ### Q3 (a) condition 1, the composition and a run (#46, F4)
+
+The general theorem `seqRun_ofKernel_exec`, applied to an actual sequential
+run of the loop kernel: three cursor steps, the first two each issuing the
+atomic's one update, fired by `Fire.update`, the last one finishing. -/
+
+/-- The loop kernel, by the general F4 theorem. -/
+theorem loopAtomic_ofKernel_exec {P : Type} (l : Launch P) {s t : Machine}
+    (run : SeqRun l launch (Body.ofKernel loopAtomicKernel).start s t) :
+    ∃ e, exec loopAtomicKernel (s.mem.block cta.rank cta.pid) = some e ∧
+      AgreeOff (liftPrefix loopAtomicKernel) e (t.mem.block cta.rank cta.pid) :=
+  seqRun_ofKernel_exec rfl (fun _ _ => rfl) loopAtomicKernel run
+
+/-- The kernel's loop index is not lifted, so the agreement fixes it, without
+computing the prefix. -/
+theorem loopAtomic_index_fresh : "i".startsWith (liftPrefix loopAtomicKernel) = Bool.false :=
+  liftPrefix_fresh loopAtomicKernel (by decide)
+
+private def lifted (role : String) : RegName := "__triton_dist_lift_" ++ role
+
+/-- The loop body of the cut kernel: the operand code, then the atomic node. -/
+private def loopBody : List Node :=
+  [.code [.assign .nat [] (lifted "value") (.constNat 1), .assign .nat [] (lifted "offset") (.constNat 0)],
+    .atomic 0 (dtype := .nat) .nat [] (.region ⟨"c"⟩ (lifted "offset")) (lifted "value") none]
+
+/-- The cursor after `n` iterations have issued their update. -/
+private def resumed (n : Nat) : Cursor :=
+  { work := [.code [], .iterations (((List.range 2).drop n).map fun i => .assign .nat [] "i" (.constNat i))
+      loopBody, .code []] }
+
+/-- The group of the atomic's one update, `c[0] += 1`. -/
+private def bump : SiteGroup := { head := lane 0 }
+
+/-! The three cuts, from every block state: the code before the update reads
+only registers it assigns itself. -/
+
+set_option maxRecDepth 8192 in
+theorem loopAtomic_cut_first (b : BlockState) :
+    ((Body.ofKernel loopAtomicKernel).start.prepare launch b).map CutResult.next =
+      some (some (bump, resumed 1)) := by rfl'
+
+set_option maxRecDepth 8192 in
+theorem loopAtomic_cut_second (b : BlockState) :
+    ((resumed 1).prepare launch b).map CutResult.next = some (some (bump, resumed 2)) := by rfl'
+
+set_option maxRecDepth 8192 in
+theorem loopAtomic_cut_last (b : BlockState) :
+    ((resumed 2).prepare launch b).map CutResult.next = some none := by rfl'
+
+private theorem prepared {pc : Cursor} {b : BlockState} {next : Option (SiteGroup × Cursor)}
+    (h : (pc.prepare launch b).map CutResult.next = some next) :
+    ∃ cut, pc.prepare launch b = some cut ∧ cut.next = next := by
+  simpa [Option.map_eq_some_iff] using h
+
+private def counter : Addr := ViewName.address launch.agent ⟨"c"⟩ 0
+
+/-- The memory after a cut state `b` is written back and the update fires. -/
+private noncomputable def fired (put : DistState → Addr → MemCell → DistState) (σ : DistState)
+    (b : BlockState) : DistState :=
+  put (σ.setView launch.agent b) counter ((AtomicOp.add .nat 1).apply ((σ.setView launch.agent b).cell counter))
+
+/-- The run witness: from every machine with one rank, under every writer that
+keeps the rank count, the loop kernel has a sequential run from its start that
+issues the update twice. -/
+theorem loopAtomic_seqRun {P : Type} (l : Launch P)
+    (hput : ∀ σ p v, (l.cells.put σ p v).numRanks = σ.numRanks) (s : Machine) (hs : s.mem.numRanks = 1) :
+    ∃ t, SeqRun l launch (Body.ofKernel loopAtomicKernel).start s t ∧
+      t.history = s.history ++ [.issued launch.agent ((lane 0).emission launch.agent),
+        .issued launch.agent ((lane 0).emission launch.agent)] := by
+  obtain ⟨cut1, h1, n1⟩ := prepared (loopAtomic_cut_first (s.mem.view launch.agent))
+  let σ1 := fired l.cells.put s.mem cut1.evaluated.state
+  have hσ1 : σ1.numRanks = 1 := (hput _ _ _).trans hs
+  obtain ⟨cut2, h2, n2⟩ := prepared (loopAtomic_cut_second (σ1.view launch.agent))
+  let σ2 := fired l.cells.put σ1 cut2.evaluated.state
+  have hσ2 : σ2.numRanks = 1 := (hput _ _ _).trans hσ1
+  obtain ⟨cut3, h3, n3⟩ := prepared (loopAtomic_cut_last (σ2.view launch.agent))
+  refine ⟨_, SeqRun.atomic_of_prepare rfl rfl hs h1 n1 rfl rfl rfl
+    (SeqRun.atomic_of_prepare (s := ⟨σ1, _, _⟩) rfl rfl hσ1 h2 n2 rfl rfl rfl
+      (SeqRun.finish_of_prepare (s := ⟨σ2, _, _⟩) rfl rfl hσ2 h3 n3)), ?_⟩
+  simp [bump]
+
+/-- The physical cell store. -/
+private def cells : CellWrites where
+  put := DistState.putCell
+  read_same := DistState.cell_putCell
+  read_other := fun s _ _ v h => s.cell_putCell_ne h v
+  local_frame := by intro s p v a; cases a <;> rfl
+  commute := fun s _ _ u v h => s.putCell_commute h u v
+
+/-- The launch of the loop kernel's cursor program as the test CTA. -/
+private noncomputable def loopLaunch : Launch Cursor where
+  program _ := agentProgram launch
+  start a := if a = launch.agent then some (Body.ofKernel loopAtomicKernel).start else none
+  symm _ := Bool.true
+  reach := .global
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster _ := none
+  cells := cells
+
+/-- A block whose cells all hold the natural number 0. -/
+private def natCells : BlockState := { (default : BlockState) with mem := fun _ _ => .of .nat 0 }
+
+/-- Upstream `exec` of the loop kernel succeeds on it and leaves `c[0] = 2`. -/
+theorem loopAtomic_exec_natCells :
+    (exec loopAtomicKernel natCells).map (·.mem ⟨"c"⟩ 0) = some (.of .nat 2) := by
+  simp only [exec, loopAtomicKernel]
+  rw [stepStmts, stepStmt.eq_def]
+  simp only [stepForLoopAux.step_lt (by decide : 0 < 2), stepForLoopAux.step_lt (by decide : 1 < 2),
+    stepForLoopAux.step_eq_self]
+  simp only [stepStmts, stepStmt.eq_def]
+  rfl'
+
+/-- The machine that holds `natCells` on rank 0. -/
+private def natMachine : Machine := ⟨DistState.single natCells, [], []⟩
+
+/-- End to end: the loop kernel runs on the concrete machine under the physical
+writer, issuing two updates, and by `seqRun_ofKernel_exec` the CTA's cell
+`c[0]` after the run is the 2 that upstream `exec` computes. -/
+theorem loopAtomic_concrete_run :
+    ∃ t, SeqRun loopLaunch launch (Body.ofKernel loopAtomicKernel).start natMachine t ∧
+      t.history.length = 2 ∧ (t.mem.block cta.rank cta.pid).mem ⟨"c"⟩ 0 = .of .nat 2 := by
+  obtain ⟨t, run, hist⟩ := loopAtomic_seqRun loopLaunch (fun _ _ _ => rfl) natMachine rfl
+  refine ⟨t, run, by simp [hist, natMachine], ?_⟩
+  obtain ⟨e, he, ⟨hmem, -⟩⟩ := loopAtomic_ofKernel_exec loopLaunch run
+  have hblock : natMachine.mem.block cta.rank cta.pid = natCells :=
+    DistState.block_single _ _ (funext fun j => by cases j <;> rfl)
+  have hc := loopAtomic_exec_natCells
+  rw [← hblock, he] at hc
+  rw [hmem]
+  exact Option.some.inj hc
+
 #print axioms exec_noSync_eq_exec
 #print axioms vectorAdd_lowers
 #print axioms vectorAdd_length
@@ -260,4 +392,12 @@ theorem not_agreeOff_index :
 #print axioms loopAtomic_run_exec
 #print axioms agreeOff_lifted
 #print axioms not_agreeOff_index
+#print axioms loopAtomic_ofKernel_exec
+#print axioms loopAtomic_index_fresh
+#print axioms loopAtomic_cut_first
+#print axioms loopAtomic_cut_second
+#print axioms loopAtomic_cut_last
+#print axioms loopAtomic_seqRun
+#print axioms loopAtomic_exec_natCells
+#print axioms loopAtomic_concrete_run
 end VeriTile.Tests.SegmentBridge
