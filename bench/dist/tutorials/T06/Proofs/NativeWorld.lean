@@ -43,7 +43,7 @@ of the two disjoint physical nodes, in either node order. The second node
 starts at the exact returned memory of the first. All eight words are zero
 at the end and every other physical cell is framed. Each node contains
 an actual overlap between its local ranks. This is a composition of the
-T06-local executions; the whole-world shared-scheduler embedding is #818. -/
+T06-local executions; the whole-world shared-scheduler embedding remains open on #721 under #160. -/
 theorem both_nodes (first second : Fin 2) (ne : first ≠ second) (w : CellWrites) (init : DistState)
     (zero : ∀ n d s, (init.cell (flag n d s)).readAs .nat = some 0) :
     ∃ mid₁ f₁ mid₂ f₂,
