@@ -1484,10 +1484,12 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
     if (raw.find? isSimtSyntax).isSome || flow.aliases.any (usesName · raw) then
       throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
-    if separator.isSome && flow.visitedRegion then throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+    let hasNestedBarrier := (raw.find? isCtaBarrier).isSome
+    if (separator.isSome || hasNestedBarrier) && flow.visitedRegion then
+      throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
     cta := cta.push raw
     flow := { flow with
-      dirty := Bool.true, ordinaryBarrier := flow.ordinaryBarrier || separator.isSome
+      dirty := Bool.true, ordinaryBarrier := flow.ordinaryBarrier || separator.isSome || hasNestedBarrier
       dataNames := (writes raw ++ flow.dataNames).eraseDups }
     separator := none
   if separator.isSome then flow := { flow with ordinaryBarrier := Bool.true }
