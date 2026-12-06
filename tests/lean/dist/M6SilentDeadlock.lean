@@ -16,8 +16,9 @@ destination of the pending `t0` (`step.deliver`'s `free` premise).
   then dead. That configuration is a `Fault` (`PendingFault` case 2): `old_fault`.
 - After M6, `me`'s arrival is held back while `t1` is pending (`PendingArrival`), and `t1`
   stays pending on every continuation (`t1_stays`). So on every continuation `me`'s
-  arrival cannot fire and is a `BlockedMember`, not a `Fault` (`arrival_held`): the
-  program stops silently at the arrival.
+  arrival cannot fire and is a `BlockedMember` (`arrival_held`). The configuration where
+  `me` waits at its arrival and `peer` at its wait is not a `Fault` (`stuck_no_fault`):
+  the program stops silently at the arrival.
 - `CanCompleteFromEveryPrefix` fails (`not_live`): it is the judgment that catches this. -/
 
 namespace VeriTile.Tests.M6SilentDeadlock
@@ -118,6 +119,79 @@ theorem not_live (σ : DistState) : ¬ CanCompleteFromEveryPrefix launch σ := b
   exact live.no_free_blocked_by_unbound r h1 h0 rfl rfl (k := .store) (p := out) (m := .plain)
     (by simp [Event.accesses, o1, t1]) (by simp [o0, t0])
 
+/-- `me` issues both puts and reaches its arrival; `peer` arrives and reaches its wait. -/
+def stuckSchedule : Schedule :=
+  [.agent me, .agent me, .agent me, .agent me, .agent me, .agent peer, .agent peer, .agent peer]
+
+set_option maxHeartbeats 4000000 in
+/-- After `stuckSchedule`, `me` waits at its arrival with both puts pending, `peer` waits for
+the second arrival (the rendezvous count is 1), and no other agent has a cursor. -/
+theorem stuckRun (σ : DistState) : ∃ f, Run launch (launch.initial σ) stuckSchedule f ∧
+    (∃ k, f.pc me = some (.waiting ⟨me, .bump B, .noValue⟩ [] k)) ∧
+    (∃ k, f.pc peer = some (.waiting ⟨peer, .wait R .ge 2 acq, .noValue⟩ [] k)) ∧
+    (∀ a, a ≠ me → a ≠ peer → f.pc a = none) ∧ f.pending = [o1, o0] ∧
+    f.toMachine.count? launch.initialCount R = some 1 := by
+  refine ⟨_, .cons (.segment (a := me) (pc := 0) ?_ rfl rfl ?_ rfl)
+    (.cons (.fire (a := me) (h := ⟨me, .initiate t0, .noValue⟩) (t := []) (k := fun _ => 0 + 1) ?_ ?_
+      (.cons ?_ ?_ ?_ (.initiate me t0 rfl) (.nil _)))
+    (.cons (.segment (a := me) (pc := 0 + 1) ?_ rfl rfl ?_ rfl)
+    (.cons (.fire (a := me) (h := ⟨me, .initiate t1, .noValue⟩) (t := []) (k := fun _ => 0 + 1 + 1) ?_ ?_
+      (.cons ?_ ?_ ?_ (.initiate me t1 rfl) (.nil _)))
+    (.cons (.segment (a := me) (pc := 0 + 1 + 1) ?_ rfl rfl ?_ rfl)
+    (.cons (.segment (a := peer) (pc := 0) ?_ rfl rfl ?_ rfl)
+    (.cons (.fire (a := peer) (h := ⟨peer, .bump B, .noValue⟩) (t := []) (k := fun _ => 0 + 1) ?_ ?_
+      (.cons ?_ ?_ ?_ (.bump peer B 0 ?_) (.nil _)))
+    (.cons (.segment (a := peer) (pc := 0 + 1) ?_ rfl rfl ?_ rfl)
+      (.nil _)))))))), ?_, ?_, ?_, ?_, ?_⟩
+  all_goals
+    simp [Launch.initial, launch, evs_me, evs_peer, emptySegment, Next.cursor, Function.update,
+      me_ne_peer, peer_ne_me, Machine.trace, InFlight, Transfer.pending, PendingFence, Machine.count?,
+      Counter.value, Occurrence.event?, Event.bump?, Launch.initialCount, B, R, acq, Event.accesses,
+      Bump.accesses, Event.AccessibleBy, t0, t1, o0, o1, buf, out]
+  all_goals first
+    | decide
+    | rfl
+    | (intro a h1 h2; simp [h1, h2])
+
+
+/-- The silent part: the configuration where the program stops is not a `Fault`. `me`'s
+arrival is a `BlockedMember` (`arrival_blocked`), `peer`'s wait is unsatisfied, and neither
+pending put is a `PendingFault` (`me` still runs, so `buf` is live). -/
+theorem stuck_no_fault (σ : DistState) : ∃ f, Run launch (launch.initial σ) stuckSchedule f ∧
+    ¬ Fault launch f := by
+  obtain ⟨f, r, ⟨k, hme⟩, ⟨k', hpeer⟩, idle, pend, cnt⟩ := stuckRun σ
+  refine ⟨f, r, ?_⟩
+  have running : f.pc me ≠ none := by simp [hme]
+  have liveBuf : buf.space.live f.Running := by
+    show ∃ t, f.Running c0 t
+    exact ⟨0, me, 0, running, by simp [Agent.within, me, Agent.cta?]⟩
+  rintro (⟨a, cursor, hpc, -, blk⟩ | ⟨o, ho, pf⟩)
+  · by_cases e1 : a = me
+    · subst e1; rw [hme] at hpc; cases hpc
+      exact blk ⟨by simp [Agent.within, me, Agent.cta?], [], _, [], _, [], rfl, .nil _,
+        (arrival_blocked _ (by simp [pend])).2⟩
+    · by_cases e2 : a = peer
+      · subst e2; rw [hpeer] at hpc; cases hpc
+        refine blk ⟨by simp [Agent.within, peer, Agent.cta?], [], _, [], _, [], rfl, .nil _, ?_, ?_,
+          .inr ⟨R, .ge, 2, acq, 1, rfl, rfl, cnt, by simp [Cmp.holds]⟩⟩
+        · intro k p m h; simp [Event.accesses, R] at h
+        · intro k p m h; simp [Event.accesses, R] at h
+      · rw [idle a e1 e2] at hpc; cases hpc
+  · rw [pend] at ho
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ho
+    rcases ho with rfl | rfl <;>
+      rcases pf with acc | ⟨k, p, m, mem, dead⟩ | ⟨b, hb, -, cnt'⟩ | ⟨b, p, hb, hc, -⟩
+    all_goals first
+      | (simp [o0, o1, t0, t1] at hb; subst hb; simp at hc)
+      | (simp [o0, t0] at hb)
+      | (simp [o1, t1] at hb; subst hb; simp [Machine.count?] at cnt')
+      | (simp [Event.accesses, Bump.accesses, o0, o1, t0, t1] at mem
+         rcases mem with ⟨-, hp, -⟩ | ⟨-, hp, -⟩ <;> subst hp <;>
+           first | exact dead liveBuf | exact dead trivial)
+      | (apply acc; intro kind p mode h
+         simp [Event.accesses, Bump.accesses, o0, o1, t0, t1] at h
+         rcases h with ⟨-, rfl, -⟩ | ⟨-, rfl, -⟩ <;> decide)
+
 /-! ### Before M6 -/
 
 /-- The schedule on which `me` returns with `t1` pending. Its sixth step fires `me`'s
@@ -176,6 +250,7 @@ theorem old_fault (σ : DistState) : ∃ f, Old.Run launch (launch.initial σ) o
 #axiomsClean issued
 #axiomsClean t1_stays
 #axiomsClean arrival_held
+#axiomsClean stuck_no_fault
 #axiomsClean not_live
 #axiomsClean old_fault
 
