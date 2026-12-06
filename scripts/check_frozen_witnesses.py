@@ -3,7 +3,9 @@
 
 A reviewer checks that the instance in the note is non-degenerate. The gate
 checks coverage, a tracked source, the declaring module, the declaration kind,
-its dependency on the claimed statement, absence of transitive sorryAx, absence
+its transitive dependency on the claimed statement within repo modules (indirect
+use through helper definitions and higher-level theorems is accepted: 27 signed
+rows rely on it in the real table; #1215), absence of transitive sorryAx, absence
 of unapproved Prop-typed premises or empty data binders (#1182), and reports
 data binders whose types it cannot show inhabited. Only `@[reducible]`
 definitions and `let` bindings are unfolded when inspecting witness binders, so
@@ -24,6 +26,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 
 from check_frozen_statements import ROOT, STATEMENTS, STATEMENT_HEADER, read
 
@@ -55,9 +58,10 @@ VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 
 # Witnessed signed rows whose witness theorem legitimately carries a Prop-typed premise
 # (census of documents/dist/FrozenWitnesses.tsv for #1182). Exact `(statement, witness theorem)`
-# pairs mapped to a non-empty reason; check_frozen_base.py treats this map as shrink-only
-# (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), and stale entries fail.
-PROP_PREMISE_EXEMPT = {
+# pairs mapped to a non-empty reason inside a read-only `types.MappingProxyType({...})` (#1215);
+# check_frozen_base.py treats this map as shrink-only (growth requires owner approval via
+# VERITILE_FROZEN_OVERRIDE), rejects runtime mutation forms, and stale entries fail.
+PROP_PREMISE_EXEMPT = types.MappingProxyType({
     ('VeriTile.Dist.AgentProgram.ofBody_steps', 'VeriTile.Tests.SegmentSlicing.cannotSkipCut'):
         'cannotSkipCut is parameterized over any context with cuts ctx = some es.',
     ('VeriTile.Dist.CountingEdge.hb', 'VeriTile.Tests.Counting.counted'):
@@ -76,7 +80,7 @@ PROP_PREMISE_EXEMPT = {
         'appendixHandoffEdges quantifies over cmp in [.eq, .ge] to cover both wait readings.',
     ('VeriTile.Tests.ScopeCheckTutorial01.original_handoffs', 'VeriTile.Tests.FrozenScopeTutorial01.originalHandoffsUnsynchronized'):
         'originalHandoffsUnsynchronized quantifies over cmp in [.eq, .ge] to cover both wait readings.',
-}
+})
 
 LEAN = r'''
 open Lean Meta

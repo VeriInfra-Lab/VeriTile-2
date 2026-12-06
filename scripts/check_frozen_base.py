@@ -25,11 +25,12 @@ the script (the PR that introduced it, #847) sets no constraint; once the gate
 is in the merge base's history, the script and its list must exist both at the
 merge base and in the working tree, so deleting or renaming it fails.
 
-Similarly, PROP_PREMISE_EXEMPT in scripts/check_frozen_witnesses.py (#1182) may
-only shrink once present at the merge base: it must be assigned exactly once to
-a dict literal mapping `(statement, witness)` string pairs to string reasons.
-Adding a new `(statement, witness)` pair fails unless owner approval is passed
-via VERITILE_FROZEN_OVERRIDE using the key `statement:witness`.
+Similarly, PROP_PREMISE_EXEMPT in scripts/check_frozen_witnesses.py (#1182, #1215)
+may only shrink once present at the merge base: in the working tree it must be
+assigned exactly once to a read-only `types.MappingProxyType({...})` literal mapping
+`(statement, witness)` string pairs to string reasons, with no item-assignment or
+mutating method calls. Adding a new `(statement, witness)` pair fails unless owner
+approval is passed via VERITILE_FROZEN_OVERRIDE using the key `statement:witness`.
 
 <main> is --main, else fork/main, else origin/main; if none exists, or HEAD
 has no merge base with it, the check fails.
@@ -104,14 +105,17 @@ def has_prop_premise_exempt(text):
                for n in ast.walk(tree))
 
 
-def prop_premise_exempt(text, where):
+def prop_premise_exempt(text, where, *, require_mapping_proxy=False):
     """The `(statement, witness)` keys in PROP_PREMISE_EXEMPT of `text`.
 
-    Requires exactly one top-level assignment `PROP_PREMISE_EXEMPT = {(stmt, wit): reason, ...}`
-    with string-literal tuple keys and string-literal values.
+    Requires exactly one top-level assignment `PROP_PREMISE_EXEMPT = types.MappingProxyType({...})`
+    (also accepting legacy `{...}` at historical merge bases when `require_mapping_proxy=False`)
+    with string-literal tuple keys and string-literal values, and rejects any item assignment,
+    deletion, or mutating method call on `PROP_PREMISE_EXEMPT`.
     """
     fail = ValueError(f'cannot find PROP_PREMISE_EXEMPT in {WITNESSES} at {where}: it needs exactly one '
-                      "assignment PROP_PREMISE_EXEMPT = {(statement, witness): reason, ...}")
+                      "assignment PROP_PREMISE_EXEMPT = types.MappingProxyType({(statement, witness): reason, ...}) "
+                      "with no runtime mutations")
     if text is None:
         raise fail
     try:
@@ -123,11 +127,32 @@ def prop_premise_exempt(text, where):
     single = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and n.targets[0] in bound]
     if len(bound) != 1 or len(single) != 1:
         raise fail
+    # Reject any subscript store/del (`PROP_PREMISE_EXEMPT[k] = v`, `del PROP_PREMISE_EXEMPT[k]`)
+    # or non-read-only attribute access (`PROP_PREMISE_EXEMPT.update(...)`, `.setdefault(...)`, etc.).
+    read_only_attrs = {'items', 'keys', 'values', 'get', 'copy'}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name) and node.value.id == 'PROP_PREMISE_EXEMPT'
+                and not isinstance(node.ctx, ast.Load)):
+            raise fail
+        if (isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name) and node.value.id == 'PROP_PREMISE_EXEMPT'
+                and node.attr not in read_only_attrs):
+            raise fail
     value = single[0].value
-    if not isinstance(value, ast.Dict):
-        raise fail
+    match value:
+        case ast.Call(func=ast.Attribute(value=ast.Name(id='types'), attr='MappingProxyType'),
+                      args=[ast.Dict() as mapping], keywords=[]):
+            pass
+        case ast.Call(func=ast.Name(id='MappingProxyType'),
+                      args=[ast.Dict() as mapping], keywords=[]):
+            pass
+        case ast.Dict() as mapping if not require_mapping_proxy:
+            pass
+        case _:
+            raise fail
     keys = set()
-    for k, v in zip(value.keys, value.values):
+    for k, v in zip(mapping.keys, mapping.values):
         match (k, v):
             case (ast.Tuple(elts=[ast.Constant(value=str() as stmt), ast.Constant(value=str() as wit)]),
                   ast.Constant(value=str())):
@@ -204,8 +229,8 @@ def main():
                              f'merge base {base[:12]} with {ref}:\n' + '\n'.join(added))
         counts.append(f'{len(now)} PENDING name(s), 0 new')
         if has_prop_premise_exempt(shown.stdout):
-            base_exempt = prop_premise_exempt(shown.stdout, base[:12])
-            now_exempt = prop_premise_exempt(wt_text, 'the working tree')
+            base_exempt = prop_premise_exempt(shown.stdout, base[:12], require_mapping_proxy=False)
+            now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=True)
             added_exempt = sorted(now_exempt - base_exempt)
             for stmt, wit in added_exempt:
                 token = f'{stmt}:{wit}'
@@ -214,7 +239,7 @@ def main():
                 (overridden if token in allowed else errors).append(line)
             counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s), {len(added_exempt)} new')
         elif has_prop_premise_exempt(wt_text):
-            now_exempt = prop_premise_exempt(wt_text, 'the working tree')
+            now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=True)
             counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s) (baseline introduced)')
     for name in sorted(allowed - changed):
         errors.append(f'{OVERRIDE} names {name}, which did not change')
