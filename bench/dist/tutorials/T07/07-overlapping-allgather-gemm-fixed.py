@@ -412,6 +412,14 @@ def ag_gemm_persistent_op(a,
     num_ag_sms = n_nodes - 1  # only use n_node-1 SMs for internode communication
     num_gemm_sms = torch.cuda.get_device_properties(
         "cuda").multi_processor_count - num_ag_sms
+    if min(BLOCK_N, BLOCK_K, num_gemm_sms) <= 0:
+        raise AssertionError("K17 tile counts require positive N/K blocks and GEMM SM budget")
+    tm = triton.cdiv(M, BLOCK_M)
+    tn = triton.cdiv(N_per_rank, BLOCK_N)
+    tk = triton.cdiv(K, BLOCK_K)
+    if not (max(M + BLOCK_M, N_per_rank + BLOCK_N, K + BLOCK_K) <= 2**31 and
+            max(tm * tn, 8 * tn, tk * triton.cdiv(tm * tn, num_gemm_sms)) < 2**31):
+        raise AssertionError("K17 launch exceeds the signed int32 tile arithmetic domain")
 
     ag_stream = torch.cuda.Stream() if ag_stream is None else ag_stream
     current_stream = torch.cuda.current_stream()
