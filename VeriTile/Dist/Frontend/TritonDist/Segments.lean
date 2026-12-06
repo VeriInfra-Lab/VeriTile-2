@@ -10,6 +10,7 @@ import VeriTile.Dist.Frontend.RegionHandoff
 import VeriTile.Dist.State
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Triton.KernelLemmas.EvalHelpers
+import VeriTile.Triton.Semantics.ProgramRewrite
 
 /-! Compose the signed call frontends with the base Triton algorithm IR.
 The resulting body retains control flow and the inputs and continuations of
@@ -4551,5 +4552,606 @@ theorem Cursor.prepare_readFree {args : LaunchArgs} {pc : Cursor} {state : Block
 #print axioms Body.start_readFree
 #print axioms Cursor.resume_readFree
 #print axioms Cursor.prepare_readFree
+
+/-! ### Read-back of cut nodes and the cursor's sequential run (#46, F2)
+
+A node list without call sites reads back as upstream statements: an atomic
+node as the base atomic on its registers, a lifted loop as `forRangeDyn` or
+`forRangeInt` on its bound registers, and a lifted branch as `ifThenElse` on
+its condition register. `Cursor.prepare_workRuns` relates one preparation of
+the cursor to that read-back. The sequential run of `agentProgram` chains it in
+`VeriTile/Staging/Dist/TritonDistProgram.lean`. -/
+
+/-- The upstream loop of a lifted loop node, on its bound registers. -/
+def LoopBounds.readBack (index : RegName) (body : List Stmt) : LoopBounds → Stmt
+  | .counted stop => .forRangeDyn index (.constNat 0) (.ref .nat [] stop) (.constNat 1) body
+  | .natRange start stop step =>
+    .forRangeDyn index (.ref .nat [] start) (.ref .nat [] stop) (.ref .nat [] step) body
+  | .intRange start stop step =>
+    .forRangeInt index (.ref .int [] start) (.ref .int [] stop) (.ref .nat [] step) body
+
+mutual
+/-- The upstream statements of a node. A call site has none. -/
+def Node.readBack : Node → Option (List Stmt)
+  | .code stmts => some stmts
+  | .site _ => none
+  | .loop index bounds body => (Nodes.readBack body).map fun stmts => [bounds.readBack index stmts]
+  | .branch condition yes no => do
+    return [.ifThenElse (.ref .bool [] condition) (← Nodes.readBack yes) (← Nodes.readBack no)]
+  | @Node.atomic _ dtype numeric shape address value mask =>
+    some [.atomicAdd numeric shape (address.access shape) (.ref dtype shape value) (liftedMask shape mask)]
+
+def Nodes.readBack : List Node → Option (List Stmt)
+  | [] => some []
+  | node :: rest => do return (← node.readBack) ++ (← Nodes.readBack rest)
+end
+
+/-- One fired lane update on the block view of agent `a`: the update applied
+at the cell its address names. -/
+def SiteEvent.LaneStep (a : Agent) (e : SiteEvent) (b b' : BlockState) : Prop :=
+  ∃ n i mode op, e = .atomic (ViewName.address a n i) mode op ∧
+    b' = { b with mem := fun n' i' => if n' = n ∧ i' = i then op.apply (b.mem n i) else b.mem n' i' }
+
+/-- The upstream meaning of remaining cursor work, run by agent `a` from block
+state `b` to `b'`: code and iterations by `stepStmts` of their read-back, an
+issued lane by its update. -/
+inductive WorkRuns (a : Agent) : List Work → BlockState → BlockState → Prop
+  | nil (b : BlockState) : WorkRuns a [] b b
+  | code {nodes : List Node} {w : List Work} {stmts : List Stmt} {b m b' : BlockState}
+      (read : Nodes.readBack nodes = some stmts) (run : stepStmts stmts b = some m)
+      (rest : WorkRuns a w m b') : WorkRuns a (.code nodes :: w) b b'
+  | iterations {bindings : List Stmt} {body : List Node} {w : List Work} {stmts : List Stmt}
+      {b m b' : BlockState} (read : Nodes.readBack body = some stmts)
+      (run : stepStmts (bindings.flatMap (· :: stmts)) b = some m)
+      (rest : WorkRuns a w m b') : WorkRuns a (.iterations bindings body :: w) b b'
+  | lane {g : SiteGroup} {w : List Work} {b m b' : BlockState}
+      (fire : g.head.LaneStep a b m) (rest : WorkRuns a w m b') : WorkRuns a (.emit g :: w) b b'
+
+theorem WorkRuns.split {a : Agent} {x : List Work} :
+    ∀ {w : List Work} {b b' : BlockState}, WorkRuns a (w ++ x) b b' →
+      ∃ m, WorkRuns a w b m ∧ WorkRuns a x m b'
+  | [], b, _, h => ⟨b, .nil b, h⟩
+  | _ :: _, _, _, h => by
+    cases h with
+    | code read run rest =>
+      obtain ⟨m, h1, h2⟩ := WorkRuns.split rest
+      exact ⟨m, .code read run h1, h2⟩
+    | iterations read run rest =>
+      obtain ⟨m, h1, h2⟩ := WorkRuns.split rest
+      exact ⟨m, .iterations read run h1, h2⟩
+    | lane fire rest =>
+      obtain ⟨m, h1, h2⟩ := WorkRuns.split rest
+      exact ⟨m, .lane fire h1, h2⟩
+
+/-- Work that has a read-back: code and loop bodies without call sites, and
+single lane updates of agent `a`. -/
+def Work.ReadsBack (a : Agent) : Work → Prop
+  | .code body | .iterations _ body => ∃ stmts, Nodes.readBack body = some stmts
+  | .emit g => g.tail = [] ∧ g.readLane = none ∧
+      ∃ n i mode op, g.head = .atomic (ViewName.address a n i) mode op
+  | .finishWait _ => False
+
+/-- The lanes of a lifted atomic, fired in order, give upstream `stepStmt` of
+the atomic on its registers. `laneAgreement_of_identity` proves it under the
+identity lane order. -/
+def LaneAgreement (args : LaunchArgs) : Prop :=
+  ∀ (id : Nat) {dtype : TileDType} (numeric : NumericDType dtype) (shape : TileShape)
+    (address : AtomicAddress dtype) (value : RegName) (mask : Option RegName)
+    {b b' : BlockState} {lanes : List SiteEvent},
+    liftedLanes args id numeric shape address value mask b = some lanes →
+    WorkRuns args.agent (lanes.map fun e => .emit { head := e }) b b' →
+    stepStmt (.atomicAdd numeric shape (address.access shape) (.ref dtype shape value)
+      (liftedMask shape mask)) b = some b'
+
+/-- Every update of a lifted atomic is a lane of the issuing agent. -/
+theorem liftedLanes_lane {args : LaunchArgs} {site : Nat} {dtype : TileDType}
+    {numeric : NumericDType dtype} {shape : TileShape} {address : AtomicAddress dtype}
+    {value : RegName} {mask : Option RegName} {state : BlockState} {lanes : List SiteEvent}
+    (h : liftedLanes args site numeric shape address value mask state = some lanes) :
+    ∀ e ∈ lanes, ∃ n i mode op, e = .atomic (ViewName.address args.agent n i) mode op := by
+  intro e he
+  simp only [liftedLanes, atomicLanes, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨_, _, _, _, _, _, hmap⟩ := h
+  obtain ⟨x, _, hx⟩ := mapM_option_mem hmap he
+  simp only [Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at hx
+  obtain ⟨_, _, rfl⟩ := hx
+  exact ⟨_, _, _, _, rfl⟩
+
+private theorem stepStmts_single (st : Stmt) (s : BlockState) : stepStmts [st] s = stepStmt st s := by
+  rw [stepStmts]
+  cases stepStmt st s <;> simp
+
+/-- The cut property of a visitor: a cut at the lane `g` with continuation work
+`work`, after the lane's update, finishes the statements `stmts` started at
+`start` and then continues with any further work. -/
+private def CutRuns (a : Agent) (stmts : List Stmt) (start cut : BlockState) (g : SiteGroup)
+    (work : List Work) : Prop :=
+  (Work.emit g).ReadsBack a ∧ (∀ x ∈ work, x.ReadsBack a) ∧
+    ∀ m X b', g.head.LaneStep a cut m → WorkRuns a (work ++ X) m b' →
+      ∃ q, stepStmts stmts start = some q ∧ WorkRuns a X q b'
+
+private theorem CutRuns.prefix {a : Agent} {s1 s2 : List Stmt} {start mid cut : BlockState}
+    {g : SiteGroup} {work : List Work} (run : stepStmts s1 start = some mid)
+    (h : CutRuns a s2 mid cut g work) : CutRuns a (s1 ++ s2) start cut g work := by
+  obtain ⟨hg, hw, hrun⟩ := h
+  refine ⟨hg, hw, fun m X b' fire rest => ?_⟩
+  obtain ⟨q, hq, hX⟩ := hrun m X b' fire rest
+  exact ⟨q, stepStmts.append_some_iff.mpr ⟨mid, run, hq⟩, hX⟩
+
+private theorem CutRuns.suffix {a : Agent} {s1 s2 : List Stmt} {start cut : BlockState}
+    {g : SiteGroup} {work : List Work} {t : Work} (h : CutRuns a s1 start cut g work)
+    (ht : t.ReadsBack a)
+    (next : ∀ q X b', WorkRuns a (t :: X) q b' → ∃ q', stepStmts s2 q = some q' ∧ WorkRuns a X q' b') :
+    CutRuns a (s1 ++ s2) start cut g (work ++ [t]) := by
+  obtain ⟨hg, hw, hrun⟩ := h
+  refine ⟨hg, fun x hx => ?_, fun m X b' fire rest => ?_⟩
+  · rcases List.mem_append.mp hx with hx | hx
+    · exact hw x hx
+    · rw [List.mem_singleton.mp hx]; exact ht
+  · rw [List.append_assoc, List.singleton_append] at rest
+    obtain ⟨q, hq, hX⟩ := hrun m _ b' fire rest
+    obtain ⟨q', hq', hX'⟩ := next q X b' hX
+    exact ⟨q', stepStmts.append_some_iff.mpr ⟨q, hq, hq'⟩, hX'⟩
+
+private theorem CutRuns.congr {a : Agent} {s1 s2 : List Stmt} {start cut : BlockState}
+    {g : SiteGroup} {work : List Work} (same : stepStmts s1 start = stepStmts s2 start)
+    (h : CutRuns a s1 start cut g work) : CutRuns a s2 start cut g work := by
+  obtain ⟨hg, hw, hrun⟩ := h
+  exact ⟨hg, hw, fun m X b' fire rest => by
+    obtain ⟨q, hq, hX⟩ := hrun m X b' fire rest
+    exact ⟨q, same ▸ hq, hX⟩⟩
+
+/-- A visitor started on an empty work list without call sites: a run to the
+end is `stepStmts stmts`, and a cut satisfies `CutRuns`. -/
+private def VisitSim (a : Agent) (stmts : List Stmt) (visit : Prefix → Cursor → Option Advance) : Prop :=
+  ∀ p pc, pc.work = [] →
+    (∀ p' k, visit p pc = some (.more p' k) → k = pc ∧ stepStmts stmts p.state = some p'.state) ∧
+    (∀ p' g k, visit p pc = some (.cut p' g k) → CutRuns a stmts p.state p'.state g k.work)
+
+private theorem prefix_run_state {p p' : Prefix} {code : List Stmt} (h : p.run code = some p') :
+    stepStmts code p.state = some p'.state := by
+  unfold Prefix.run at h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨state, hs, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  rw [← stepPrefixCode_eq]
+  exact hs
+
+private theorem visitIterations_sim {a : Agent} {visit : Prefix → Cursor → Option Advance}
+    {body : List Node} {stmts : List Stmt} (read : Nodes.readBack body = some stmts)
+    (sim : VisitSim a stmts visit) :
+    ∀ bindings : List Stmt, VisitSim a (bindings.flatMap (· :: stmts)) (visitIterations visit body bindings)
+  | [] => fun p pc _ => ⟨fun p' k h => by cases h; exact ⟨rfl, by simp⟩,
+      fun p' g k h => by cases h⟩
+  | binding :: rest => fun p pc hpc => by
+    have shape : (binding :: rest).flatMap (· :: stmts) =
+        [binding] ++ (stmts ++ rest.flatMap (· :: stmts)) := by simp
+    rw [shape]
+    constructor
+    · intro p' k h
+      rw [visitIterations] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p2 k2 =>
+        obtain ⟨hk, run2⟩ := (sim p1 pc hpc).1 p2 k2 hadv
+        subst k2
+        obtain ⟨rfl, run3⟩ := (visitIterations_sim read sim rest p2 pc hpc).1 p' k h
+        exact ⟨rfl, stepStmts.append_some_iff.mpr ⟨p1.state, prefix_run_state h1,
+          stepStmts.append_some_iff.mpr ⟨p2.state, run2, run3⟩⟩⟩
+      | cut => cases h
+    · intro p' g k h
+      rw [visitIterations] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p2 k2 =>
+        obtain ⟨hk, run2⟩ := (sim p1 pc hpc).1 p2 k2 hadv
+        subst k2
+        exact CutRuns.prefix (prefix_run_state h1)
+          (CutRuns.prefix run2 ((visitIterations_sim read sim rest p2 pc hpc).2 p' g k h))
+      | cut p2 g2 k2 =>
+        cases h
+        refine CutRuns.prefix (prefix_run_state h1) ?_
+        refine CutRuns.suffix ((sim p1 pc hpc).2 _ _ _ hadv) ⟨stmts, read⟩ ?_
+        intro q X b' h
+        cases h with
+        | iterations read' run rest =>
+          rw [read] at read'
+          cases read'
+          exact ⟨_, run, rest⟩
+
+private theorem natBindings_cons {index : RegName} {cur stop step : Nat} (hstep : step ≠ 0)
+    (hlt : cur < stop) :
+    natBindings index cur stop step =
+      .assign .nat [] index (.constNat cur) :: natBindings index (cur + step) stop step := by
+  have hpos : 0 < step := Nat.pos_of_ne_zero hstep
+  have hcount : (stop - cur + step - 1) / step = (stop - (cur + step) + step - 1) / step + 1 := by
+    have h1 : stop - cur + step - 1 = (stop - cur - 1) + step := by omega
+    rw [h1, Nat.add_div_right _ hpos]
+    congr 1
+    by_cases hle : cur + step ≤ stop
+    · congr 1; omega
+    · rw [Nat.div_eq_of_lt (by omega), Nat.div_eq_of_lt (by omega)]
+  simp only [natBindings, hstep, if_false, hcount, List.range_succ_eq_map, List.map_cons,
+    List.map_map]
+  refine congrArg₂ _ (by simp) (List.map_congr_left fun i _ => ?_)
+  simp only [Function.comp_apply, Nat.succ_eq_add_one]
+  congr 2
+  ring
+
+/-- The iteration count of a lifted `range` loop is the trip count of upstream
+`stepForRangeAux`. -/
+private theorem natBindings_run (index : RegName) (body : List Stmt) (cur stop step : Nat)
+    (s : BlockState) :
+    stepStmts ((natBindings index cur stop step).flatMap (· :: body)) s =
+      stepForRangeAux index cur stop step body s := by
+  by_cases hstep : step = 0
+  · subst hstep; simp [natBindings]
+  by_cases hlt : cur < stop
+  · rw [natBindings_cons hstep hlt, stepForRangeAux.step_lt hstep hlt]
+    simp only [List.flatMap_cons, List.cons_append]
+    rw [stepStmts.cons_some (s' := s.setReg index .nat [] (Tile.scalar cur)) (by rw [stepStmt]; simp),
+      ProgramRewrite.append]
+    congr 1
+    funext s'
+    exact natBindings_run index body (cur + step) stop step s'
+  · have hzero : (stop - cur + step - 1) / step = 0 := Nat.div_eq_of_lt (by omega)
+    simp [natBindings, hstep, hzero, stepForRangeAux.step_ge hstep (Nat.le_of_not_lt hlt)]
+termination_by stop - cur
+
+private theorem intBindings_eq {index : RegName} {first last : Int} {step : Nat} (hstep : step ≠ 0) :
+    intBindings index first last step =
+      (List.range (((last - first).toNat + step - 1) / step)).map
+        fun i : Nat => Stmt.assign .int [] index (.constInt (first + (i : Int) * step)) := by
+  have cast : ∀ l : List Nat,
+      List.flatMap (fun (a : Nat) => ([(a : Int)] : List Int)) l = l.map (fun a : Nat => (a : Int)) := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons x l ih => simp only [List.flatMap_cons, List.map_cons, ih]; rfl
+  simp [intBindings, hstep, cast, List.map_map, Function.comp_def]
+
+private theorem intBindings_cons {index : RegName} {cur stop : Int} {step : Nat} (hstep : step ≠ 0)
+    (hlt : cur < stop) :
+    intBindings index cur stop step =
+      .assign .int [] index (.constInt cur) :: intBindings index (cur + step) stop step := by
+  have hpos : 0 < step := Nat.pos_of_ne_zero hstep
+  have hcount : ((stop - cur).toNat + step - 1) / step =
+      ((stop - (cur + step)).toNat + step - 1) / step + 1 := by
+    have h1 : (stop - cur).toNat + step - 1 = ((stop - cur).toNat - 1) + step := by omega
+    rw [h1, Nat.add_div_right _ hpos]
+    congr 1
+    by_cases hle : cur + step ≤ stop
+    · congr 1; omega
+    · rw [Nat.div_eq_of_lt (by omega), Nat.div_eq_of_lt (by omega)]
+  rw [intBindings_eq hstep, intBindings_eq hstep, hcount, List.range_succ_eq_map]
+  simp only [List.map_cons, List.map_map]
+  refine congrArg₂ _ (by simp) (List.map_congr_left fun i _ => ?_)
+  simp only [Function.comp_apply, Nat.succ_eq_add_one, Nat.cast_add, Nat.cast_one]
+  congr 2
+  ring
+
+/-- The iteration count of a lifted signed loop is the trip count of upstream
+`stepForRangeIntAux`. -/
+private theorem intBindings_run (index : RegName) (body : List Stmt) (cur stop : Int) (step : Nat)
+    (s : BlockState) :
+    stepStmts ((intBindings index cur stop step).flatMap (· :: body)) s =
+      stepForRangeIntAux index cur stop step body s := by
+  by_cases hstep : step = 0
+  · subst hstep; simp [intBindings]
+  by_cases hlt : cur < stop
+  · rw [intBindings_cons hstep hlt, stepForRangeIntAux.step_lt hstep hlt]
+    simp only [List.flatMap_cons, List.cons_append]
+    rw [stepStmts.cons_some (s' := s.setReg index .int [] (Tile.scalar cur)) (by rw [stepStmt]; simp [evalOp]),
+      ProgramRewrite.append]
+    congr 1
+    funext s'
+    exact intBindings_run index body (cur + step) stop step s'
+  · have hzero : ((stop - cur).toNat + step - 1) / step = 0 := Nat.div_eq_of_lt (by omega)
+    simp [intBindings, hstep, hzero, stepForRangeIntAux.step_ge hstep (by omega : stop ≤ cur)]
+termination_by (stop - cur).toNat
+
+/-- The iterations of a lifted loop, each followed by the body, are the
+upstream loop on its bound registers. -/
+private theorem iterationBindings_readBack {state : BlockState} {index : RegName}
+    {bounds : LoopBounds} {bindings : List Stmt}
+    (h : iterationBindings state index bounds = some bindings) (body : List Stmt) :
+    stepStmts (bindings.flatMap (· :: body)) state = stepStmt (bounds.readBack index body) state := by
+  cases bounds with
+  | counted stop =>
+    cases ht : state.regs .nat [] stop with
+    | none => simp [iterationBindings, natReg, ht] at h
+    | some t =>
+      simp only [iterationBindings, natReg, ht] at h
+      simp at h
+      subst h
+      have hnat : (List.range (t.data PUnit.unit)).map (fun i => Stmt.assign .nat [] index (.constNat i)) =
+          natBindings index 0 (t.data PUnit.unit) 1 := by simp [natBindings]
+      rw [hnat, natBindings_run, LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
+      simp [ht]
+  | natRange start stop step =>
+    cases h1 : state.regs .nat [] start with
+    | none => simp [iterationBindings, natReg, h1] at h
+    | some t1 =>
+      cases h2 : state.regs .nat [] stop with
+      | none => simp [iterationBindings, natReg, h1, h2] at h
+      | some t2 =>
+        cases h3 : state.regs .nat [] step with
+        | none => simp [iterationBindings, natReg, h1, h2, h3] at h
+        | some t3 =>
+          simp [iterationBindings, natReg, h1, h2, h3] at h
+          subst h
+          rw [natBindings_run, LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
+          simp [h1, h2, h3]
+  | intRange start stop step =>
+    cases h1 : state.regs .int [] start with
+    | none => simp [iterationBindings, intReg, h1] at h
+    | some t1 =>
+      cases h2 : state.regs .int [] stop with
+      | none => simp [iterationBindings, intReg, h1, h2] at h
+      | some t2 =>
+        cases h3 : state.regs .nat [] step with
+        | none => simp [iterationBindings, intReg, natReg, h1, h2, h3] at h
+        | some t3 =>
+          simp [iterationBindings, intReg, natReg, h1, h2, h3] at h
+          subst h
+          rw [intBindings_run, LoopBounds.readBack, stepForRangeIntAux.forRangeInt_unfold]
+          simp [h1, h2, h3]
+
+private theorem VisitSim.of_eq {a : Agent} {s1 s2 : List Stmt}
+    {visit : Prefix → Cursor → Option Advance} {p : Prefix} {pc : Cursor}
+    (same : stepStmts s1 p.state = stepStmts s2 p.state)
+    (h : (∀ p' k, visit p pc = some (.more p' k) → k = pc ∧ stepStmts s1 p.state = some p'.state) ∧
+      (∀ p' g k, visit p pc = some (.cut p' g k) → CutRuns a s1 p.state p'.state g k.work)) :
+    (∀ p' k, visit p pc = some (.more p' k) → k = pc ∧ stepStmts s2 p.state = some p'.state) ∧
+      (∀ p' g k, visit p pc = some (.cut p' g k) → CutRuns a s2 p.state p'.state g k.work) :=
+  ⟨fun p' k hv => let ⟨e, r⟩ := h.1 p' k hv; ⟨e, same ▸ r⟩,
+    fun p' g k hv => CutRuns.congr same (h.2 p' g k hv)⟩
+
+mutual
+private theorem visitNodes_sim {args : LaunchArgs} (agree : LaneAgreement args) (nodes : List Node)
+    {stmts : List Stmt} (read : Nodes.readBack nodes = some stmts) :
+    VisitSim args.agent stmts (visitNodes args nodes) := by
+  cases nodes with
+  | nil =>
+    simp only [Nodes.readBack, Option.some.injEq] at read
+    subst read
+    intro p pc _
+    exact ⟨fun p' k h => by cases h; exact ⟨rfl, by simp⟩, fun p' g k h => by cases h⟩
+  | cons node rest =>
+    simp only [Nodes.readBack, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at read
+    obtain ⟨s1, h1, s2, h2, rfl⟩ := read
+    have simNode := visitNode_sim agree node h1
+    have simRest := visitNodes_sim agree rest h2
+    intro p pc hpc
+    constructor
+    · intro p' k h
+      rw [visitNodes] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run1⟩ := (simNode p pc hpc).1 p1 k1 hadv
+        subst k1
+        obtain ⟨rfl, run2⟩ := (simRest p1 pc hpc).1 p' k h
+        exact ⟨rfl, stepStmts.append_some_iff.mpr ⟨_, run1, run2⟩⟩
+      | cut => cases h
+    · intro p' g k h
+      rw [visitNodes] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run1⟩ := (simNode p pc hpc).1 p1 k1 hadv
+        subst k1
+        exact CutRuns.prefix run1 ((simRest p1 pc hpc).2 p' g k h)
+      | cut p1 g1 k1 =>
+        cases h
+        refine CutRuns.suffix ((simNode p pc hpc).2 _ _ _ hadv) ⟨s2, h2⟩ ?_
+        intro q X b' h
+        cases h with
+        | code read' run rest =>
+          rw [h2] at read'
+          cases read'
+          exact ⟨_, run, rest⟩
+termination_by structural nodes
+
+private theorem visitNode_sim {args : LaunchArgs} (agree : LaneAgreement args) (node : Node)
+    {stmts : List Stmt} (read : node.readBack = some stmts) :
+    VisitSim args.agent stmts (visitNode args node) := by
+  intro p pc hpc
+  cases node with
+  | code code =>
+    simp only [Node.readBack, Option.some.injEq] at read
+    subst read
+    constructor
+    · intro p' k h
+      rw [visitNode] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      exact ⟨rfl, prefix_run_state h1⟩
+    · intro p' g k h
+      rw [visitNode] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+  | site => simp [Node.readBack] at read
+  | branch condition yes no =>
+    simp only [Node.readBack, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at read
+    obtain ⟨ys, hy, ns, hn, rfl⟩ := read
+    cases hv : p.state.regs .bool [] condition with
+    | none =>
+      constructor
+      · intro p' k h; rw [visitNode] at h; simp [hv] at h
+      · intro p' g k h; rw [visitNode] at h; simp [hv] at h
+    | some v =>
+      have hvisit : visitNode args (.branch condition yes no) p pc =
+          if v.data PUnit.unit then visitNodes args yes p pc else visitNodes args no p pc := by
+        rw [visitNode]; simp [hv]
+      have same : stepStmts [.ifThenElse (.ref .bool [] condition) ys ns] p.state =
+          if v.data PUnit.unit then stepStmts ys p.state else stepStmts ns p.state := by
+        rw [stepStmts_single, stepStmt]; simp [hv]
+      rw [hvisit]
+      by_cases hc : v.data PUnit.unit = Bool.true
+      · simp only [hc, if_true] at same ⊢
+        exact VisitSim.of_eq same.symm (visitNodes_sim agree yes hy p pc hpc)
+      · simp only [hc, if_false, Bool.false_eq_true] at same ⊢
+        exact VisitSim.of_eq same.symm (visitNodes_sim agree no hn p pc hpc)
+  | atomic id numeric shape address value mask =>
+    simp only [Node.readBack, Option.some.injEq] at read
+    subst read
+    cases hl : liftedLanes args id numeric shape address value mask p.state with
+    | none =>
+      constructor
+      · intro p' k h; rw [visitNode] at h; simp [hl] at h
+      · intro p' g k h; rw [visitNode] at h; simp [hl] at h
+    | some lanes =>
+      have hvisit : visitNode args (.atomic id numeric shape address value mask) p pc =
+          visitSite p pc (lanes.map fun lane => .emit { head := lane }) := by
+        rw [visitNode]; simp [hl]
+      rw [hvisit]
+      cases lanes with
+      | nil =>
+        have run := agree id numeric shape address value mask hl (.nil _)
+        constructor
+        · intro p' k h
+          simp only [List.map_nil, visitSite, Option.some.injEq, Advance.more.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, by rw [stepStmts_single]; exact run⟩
+        · intro p' g k h
+          simp [visitSite] at h
+      | cons e es =>
+        have lanesOk := liftedLanes_lane hl
+        constructor
+        · intro p' k h
+          simp [visitSite] at h
+        · intro p' g k h
+          simp only [List.map_cons, visitSite, Option.some.injEq, Advance.cut.injEq] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          refine ⟨⟨rfl, rfl, lanesOk e List.mem_cons_self⟩, ?_, ?_⟩
+          · intro x hx
+            obtain ⟨e', he', rfl⟩ := List.mem_map.mp hx
+            exact ⟨rfl, rfl, lanesOk e' (List.mem_cons_of_mem _ he')⟩
+          · intro m X b' fire rest
+            obtain ⟨q, hq, hX⟩ := WorkRuns.split rest
+            have run := agree id numeric shape address value mask hl (.lane fire hq)
+            exact ⟨q, by rw [stepStmts_single]; exact run, hX⟩
+  | loop index bounds body =>
+    simp only [Node.readBack, Option.map_eq_some_iff] at read
+    obtain ⟨bs, hb, rfl⟩ := read
+    cases hi : iterationBindings p.state index bounds with
+    | none =>
+      constructor
+      · intro p' k h; rw [visitNode] at h; simp [hi] at h
+      · intro p' g k h; rw [visitNode] at h; simp [hi] at h
+    | some indices =>
+      have hvisit : visitNode args (.loop index bounds body) p pc =
+          visitIterations (visitNodes args body) body indices p pc := by
+        rw [visitNode]; simp [hi]
+      have same : stepStmts (indices.flatMap (· :: bs)) p.state =
+          stepStmts [bounds.readBack index bs] p.state := by
+        rw [stepStmts_single]; exact iterationBindings_readBack hi bs
+      rw [hvisit]
+      exact VisitSim.of_eq same
+        (visitIterations_sim hb (visitNodes_sim agree body hb) indices p pc hpc)
+termination_by structural node
+end
+
+private theorem visitWork_sim {args : LaunchArgs} (agree : LaneAgreement args) :
+    ∀ (w : List Work) {p : Prefix} {pc : Cursor} {cut : CutResult}, pc.work = [] →
+      (∀ x ∈ w, x.ReadsBack args.agent) → visitWork args w p pc = some cut →
+      (cut.next = none → WorkRuns args.agent w p.state cut.evaluated.state) ∧
+      ∀ g rest, cut.next = some (g, rest) → (Work.emit g).ReadsBack args.agent ∧
+        (∀ x ∈ rest.work, x.ReadsBack args.agent) ∧
+        ∀ m b', g.head.LaneStep args.agent cut.evaluated.state m →
+          WorkRuns args.agent rest.work m b' → WorkRuns args.agent w p.state b'
+  | [], p, pc, cut, _, _, h => by
+    rw [visitWork] at h
+    cases h
+    exact ⟨fun _ => .nil _, fun g rest hn => by cases hn⟩
+  | task :: rest, p, pc, cut, hpc, hw, h => by
+    have hrest : ∀ x ∈ rest, x.ReadsBack args.agent := fun x hx => hw x (List.mem_cons_of_mem _ hx)
+    have htask := hw task List.mem_cons_self
+    cases task with
+    | code body =>
+      obtain ⟨stmts, hs⟩ := htask
+      rw [visitWork] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have sim := visitNodes_sim agree body hs p pc hpc
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run⟩ := sim.1 p1 k1 hadv
+        subst k1
+        obtain ⟨hfin, hcut⟩ := visitWork_sim agree rest hpc hrest h
+        exact ⟨fun hn => .code hs run (hfin hn), fun g r hn =>
+          let ⟨a1, a2, a3⟩ := hcut g r hn
+          ⟨a1, a2, fun m b' f wr => .code hs run (a3 m b' f wr)⟩⟩
+      | cut p1 g1 k1 =>
+        cases h
+        obtain ⟨hg, hk, hrun⟩ := sim.2 p1 g1 k1 hadv
+        refine ⟨(fun hn => by cases hn), fun g r hn => ?_⟩
+        cases hn
+        refine ⟨hg, fun x hx => ?_, fun m b' f wr => ?_⟩
+        · rcases List.mem_append.mp hx with hx | hx
+          exacts [hk x hx, hrest x hx]
+        · obtain ⟨q, hq, hX⟩ := hrun m rest b' f wr
+          exact .code hs hq hX
+    | iterations bindings body =>
+      obtain ⟨stmts, hs⟩ := htask
+      rw [visitWork] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have sim := visitIterations_sim hs (visitNodes_sim agree body hs) bindings p pc hpc
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run⟩ := sim.1 p1 k1 hadv
+        subst k1
+        obtain ⟨hfin, hcut⟩ := visitWork_sim agree rest hpc hrest h
+        exact ⟨fun hn => .iterations hs run (hfin hn), fun g r hn =>
+          let ⟨a1, a2, a3⟩ := hcut g r hn
+          ⟨a1, a2, fun m b' f wr => .iterations hs run (a3 m b' f wr)⟩⟩
+      | cut p1 g1 k1 =>
+        cases h
+        obtain ⟨hg, hk, hrun⟩ := sim.2 p1 g1 k1 hadv
+        refine ⟨(fun hn => by cases hn), fun g r hn => ?_⟩
+        cases hn
+        refine ⟨hg, fun x hx => ?_, fun m b' f wr => ?_⟩
+        · rcases List.mem_append.mp hx with hx | hx
+          exacts [hk x hx, hrest x hx]
+        · obtain ⟨q, hq, hX⟩ := hrun m rest b' f wr
+          exact .iterations hs hq hX
+    | emit g =>
+      rw [visitWork] at h
+      cases h
+      refine ⟨(fun hn => by cases hn), fun g' r hn => ?_⟩
+      cases hn
+      exact ⟨htask, hrest, fun m b' f wr => .lane f wr⟩
+    | finishWait => exact htask.elim
+
+/-- One preparation of a cursor whose remaining work reads back (#46, F2). A
+preparation that finishes runs the read-back of the whole work to its
+evaluated state. A preparation that cuts at a lane leaves work that reads back,
+and the read-back of the original work runs from `b` to wherever the lane's
+update, then the remaining work, lead. -/
+theorem Cursor.prepare_workRuns {args : LaunchArgs} {pc : Cursor} {b : BlockState}
+    {cut : CutResult} (agree : LaneAgreement args) (hret : pc.returned = none)
+    (hwork : ∀ x ∈ pc.work, x.ReadsBack args.agent) (hp : pc.prepare args b = some cut) :
+    (cut.next = none → WorkRuns args.agent pc.work b cut.evaluated.state) ∧
+    ∀ g rest, cut.next = some (g, rest) → (Work.emit g).ReadsBack args.agent ∧
+      (∀ x ∈ rest.work, x.ReadsBack args.agent) ∧
+      ∀ m b', g.head.LaneStep args.agent cut.evaluated.state m →
+        WorkRuns args.agent rest.work m b' → WorkRuns args.agent pc.work b b' := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  have he : pc.enter b = some b ∨ pc.enter b = none := by
+    unfold Cursor.enter
+    rw [hret]
+    cases pc.invalid <;> simp
+  rcases he with he | he <;> simp only [he, Option.bind_eq_bind, Option.bind_some,
+    Option.bind_none, reduceCtorEq] at hp
+  exact visitWork_sim agree pc.work rfl hwork hp
+
+#print axioms WorkRuns.split
+#print axioms liftedLanes_lane
+#print axioms Cursor.prepare_workRuns
 
 end VeriTile.Dist.Frontend.TritonDist
