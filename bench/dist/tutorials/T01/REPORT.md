@@ -58,3 +58,15 @@ at the matching PE0 input address. Every other memory cell retains its value
 across this step. This fixture uses one constant per input rank. Subsequent
 retirement, arbitrary payloads and completion across schedules remain open.
 [Consumer source proof](Proofs/SecondCopy.lean) · [Boundary readback](../../../../tests/lean/dist/Tutorial01SecondCopy.lean)
+
+
+In the same fixed EQ launch, PE1/PID16 takes nine more choices after storing
+item four. The source second CTA phase accumulates two arrivals and its actual
+GE2 wait fires at two. The NVSHMEM fence and the system fence precede the
+system-release SET2 to PE1 slot four. This moves the physical word from one to
+two and preserves every other cell, including all 128 copied FP32 outputs.
+The final word meets the source-derived EQ2 threshold for the next use of this
+slot by item 36. The witness stops at SET2, before that producer runs. Across
+the 48 choices, all eight word events match the two complete Appendix A
+producer/consumer pairs on items zero and four.
+[Source retirement](Proofs/SecondRetire.lean) · [Reached witness and word projection](../../../../tests/lean/dist/Tutorial01SecondRetire.lean)

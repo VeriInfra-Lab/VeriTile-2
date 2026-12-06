@@ -240,8 +240,9 @@ private theorem after_acquire : ∃ f, Run l (l.initial hostState)
     f.pc consumer0 = some (.ready cursor) ∧ f.mem.numRanks = 2 ∧
     BlockAgree ∅ inputState (f.mem.view consumer0) ∧
     f.trace = afterPublishTrace ++ [(consumer0,firstWait .eq 1 4 1)] ∧
+    (f.mem.cell peerWord).readAs .nat = some 1 ∧
     ∀ j : Fin 128, f.mem.cell ⟨.global 1,"queue",512+j.val⟩ = .real 11 := by
-  obtain ⟨t,b,z,f,k,ins,first,_,bpc,early,zrun,_,_,last,run,fpc,_,tr,payload⟩ := slot_four_publish_and_acquire
+  obtain ⟨t,b,z,f,k,ins,first,_,bpc,early,zrun,_,_,last,run,fpc,word,tr,payload⟩ := slot_four_publish_and_acquire
   rw [installsPhysicalWords] at ins
   cases ins
   obtain ⟨p,prun,ppc,pv,pg⟩ := parked
@@ -271,7 +272,7 @@ private theorem after_acquire : ∃ f, Run l (l.initial hostState)
       | exact congrFun (congrArg AgentContext.numPids ctx) _
   have same : BlockAgree ∅ secondCut.evaluated.state (f.mem.view consumer0) := by
     rw [←pv]; exact blockAgree_empty_of_sameLocal local_
-  refine ⟨f,run,fpc,?_,⟨by intro _ _ h; exact False.elim h,same.regs,same.pids,same.undef,same.numPids⟩,tr,?_⟩
+  refine ⟨f,run,fpc,?_,⟨by intro _ _ h; exact False.elim h,same.regs,same.pids,same.undef,same.numPids⟩,tr,word,?_⟩
   · rw [←wm,←keep'.2.1,←keep.2.1,pg]
   · intro j; exact (payload j).trans (inputs j)
 
@@ -292,6 +293,9 @@ private theorem physical (r : RegionName)
   · rintro ⟨j,rfl⟩
     exact ⟨(r,512+j.val),⟨j,rfl⟩,localAddr _⟩
 
+private noncomputable def group := barrierCut.next.get (by rfl')
+private def arrival : Emission := ⟨consumer0,.bump ⟨.phase ⟨1,[16]⟩ 0,.add,1,.atomic .cta .release⟩,.noValue⟩
+
 /-- The 39th choice selects the same destination CTA whose slot-four EQ1 just
 fired. Expose both physical address sets from the signed segment history. -/
 private theorem copy_step (s : Config Cursor) (here : s.pc consumer0 = some (.ready cursor))
@@ -301,7 +305,9 @@ private theorem copy_step (s : Config Cursor) (here : s.pc consumer0 = some (.re
     ∃ f, step l s (.agent consumer0) f ∧ f.trace = s.trace ∧
       f.history = s.history ++ [.segment consumer0 (tile "queue") (tile "output")] ∧
       (∀ j : Fin 128, f.mem.cell ⟨.global 1,"output",512+j.val⟩ = .real 11) ∧
-      ∀ p, p ∉ tile "output" → f.mem.cell p = s.mem.cell p := by
+      (∀ p, p ∉ tile "output" → f.mem.cell p = s.mem.cell p) ∧ f.mem.numRanks = 2 ∧
+      f.pc consumer0 = some (.waiting arrival [] (group.2.resume group.1)) ∧
+      BlockAgree ∅ barrierCut.evaluated.state (f.mem.view consumer0) := by
   have inp : BlockAgree (lanesAt "queue") inputState (s.mem.view consumer0) := by
     refine ⟨?_,local_.regs,local_.pids,local_.undef,local_.numPids⟩
     intro r o c
@@ -309,7 +315,7 @@ private theorem copy_step (s : Config Cursor) (here : s.pc consumer0 = some (.re
     cases h
     change .real 11 = s.mem.cell ⟨.global 1,"queue",512+j.val⟩
     exact (queue j).symm
-  obtain ⟨t,ht,_,_,hf,_,vals⟩ := resume_cut (s.mem.view consumer0) inp
+  obtain ⟨t,ht,hn,_,hf,hl,vals⟩ := resume_cut (s.mem.view consumer0) inp
   have hcut : prepareIn args cursor s.mem = some t := by simpa [prepareIn,geo,args,launchArgs] using ht
   have noR : cursor.returned = none := by rfl'
   have ent : enterDist args cursor s.mem = some s.mem := by simp [enterDist,noR]
@@ -342,7 +348,7 @@ private theorem copy_step (s : Config Cursor) (here : s.pc consumer0 = some (.re
     mem := m
     history := s.history ++ [.segment consumer0 (seg.reads s.mem) (seg.writes s.mem)]
     pc := Function.update s.pc consumer0 (((l.program consumer0).next cursor s.mem).cursor)}
-  refine ⟨f,step.segment here rfl (by rfl) access execute,?_,?_,?_,?_⟩
+  refine ⟨f,step.segment here rfl (by rfl) access execute,?_,?_,?_,?_,geo,?_,?_⟩
   · simp [f,Machine.trace,Occurrence.event?]
   · simp [f,footprint.1,footprint.2,rd,wr]
   · intro j
@@ -352,6 +358,14 @@ private theorem copy_step (s : Config Cursor) (here : s.pc consumer0 = some (.re
     exact (readback _ _ _ _ _).trans (vals j)
   · intro p hp
     exact (Segment.ofStmts_footprintSound ⟨1,[16]⟩ t.evaluated.code).frame s.mem m run p (wr ▸ hp)
+  · have g : t.next = some group := by rw [hn]; rfl'
+    have next : (l.program consumer0).next cursor s.mem = .emitGroup arrival [] (group.2.resume group.1) := by
+      change (agentProgram args).next cursor s.mem = _
+      simp only [agentProgram,hcut,Option.bind_some,g]; rfl'
+    change Function.update s.pc consumer0 (((l.program consumer0).next cursor s.mem).cursor) consumer0 = _
+    rw [Function.update_self,next]; rfl
+  · change BlockAgree ∅ _ ((s.mem.setView consumer0 t.evaluated.state).view consumer0)
+    rw [DistState.view_setView_after_stepStmts (c := ⟨1,[16]⟩) rfl _ _ code]; exact hl
 
 /-- A reached 39-choice run of the EQ fixed kernel, including the slot-four
 publication, the enabled second consumer wait and the source copy itself.
@@ -369,8 +383,8 @@ theorem slot_four_output :
       (∀ j : Fin 128, result.mem.cell ⟨.global 1,"output",512+j.val⟩ = before.mem.cell ⟨.global 1,"queue",512+j.val⟩ ∧
         Output.fp32At? result.mem ⟨.global 1,"output",512+j.val⟩ = some (typedFixture.cell ⟨.global 0,"input",512+j.val⟩)) ∧
       ∀ p, p ∉ tile "output" → result.mem.cell p = before.mem.cell p := by
-  obtain ⟨s,run,pc,geo,agree,tr,queue⟩ := after_acquire
-  obtain ⟨f,next,trace,history,output,frame⟩ := copy_step s pc geo tr agree queue
+  obtain ⟨s,run,pc,geo,agree,tr,_,queue⟩ := after_acquire
+  obtain ⟨f,next,trace,history,output,frame,_,_,_⟩ := copy_step s pc geo tr agree queue
   refine ⟨s,f,installsPhysicalWords,run,tr,next,appendOne run next,history,trace,fun j => ⟨(output j).trans (queue j).symm,?_⟩,frame⟩
   unfold Output.fp32At?
   rw [output j]
