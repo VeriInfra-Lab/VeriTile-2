@@ -25,6 +25,13 @@ EXPECTED = Counter({
     (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.persistentPublish"): 1,
     (NEGATIVES, "guarded rejection"): 2,
 })
+# A14 exception E4 (signed 2026-12-06) is for source correspondence only: no Lean
+# module that can see it may use it, apart from its definition and its
+# `regionPrograms = none` theorem. Conservative: a bare `persistentPublish`
+# token in any module importing the D5 kernels counts as a use.
+AR_MODULE = "bench.dist.moe.moe_reduce_ar.Kernels"
+PERSISTENT = "persistentPublish"
+PERSISTENT_ALLOWED = {AR_PUBLISH, "tests/lean/dist/MoeReturn.lean"}
 
 
 def check(root=ROOT):
@@ -55,6 +62,30 @@ def check(root=ROOT):
     if found != EXPECTED:
         raise ValueError(f"unreviewed opt-outs {dict(found - EXPECTED)}, missing {dict(EXPECTED - found)}")
     print("Four reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
+    check_no_persistent_consumer(root, [name for name in files if name and (root / name).is_file()])
+
+
+def check_no_persistent_consumer(root, files):
+    modules, imports, codes = {}, {}, {}
+    for name in files:
+        code = lean_code_mask((root / name).read_text())
+        modules[".".join(Path(name).with_suffix("").parts)] = name
+        imports[name] = {m for line in re.findall(r"^import\s+(.*)$", code, re.M) for m in line.split()}
+        codes[name] = code
+    seeing = {name for name in files if AR_MODULE in imports[name]}
+    while True:
+        more = {name for name in files
+                if any(modules.get(m) in seeing for m in imports[name])} - seeing
+        if not more:
+            break
+        seeing |= more
+    users = sorted(name for name in seeing - PERSISTENT_ALLOWED
+                   if re.search(r"\b" + PERSISTENT + r"\b", codes.get(name, "")))
+    if users:
+        raise ValueError(f"MoeReduceAR.{PERSISTENT} (A14 exception E4) is source correspondence only; used in {users}")
+    if not any(re.search(r"\bMoeReduceAR\.persistentPublish\b", codes.get(n, "")) for n in PERSISTENT_ALLOWED):
+        raise ValueError("E4 regionPrograms = none theorem not found")
+    print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")
 
 
 if __name__ == "__main__":
