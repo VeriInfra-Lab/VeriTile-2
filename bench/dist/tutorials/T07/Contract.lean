@@ -7,7 +7,7 @@ before the first K block runs. -/
 namespace VeriTile.Bench.T07.Persistent
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open Geometry (sourceBody)
-open private seti divi vr ni modi addi muli slot eval_divi eval_modi eval_addi eval_muli nat_step literal
+open private seti divi vr ni modi addi subi muli slot eval_divi eval_modi eval_addi eval_muli nat_step literal
   from bench.dist.tutorials.T07.Proofs.SupportedShape
 open private intBindings iterationBindings natReg intReg from VeriTile.Dist.Frontend.TritonDist.Segments
 noncomputable section
@@ -58,8 +58,8 @@ private theorem budget_run (s : BlockState) (count pid sms : Nat)
 private def other (name : RegName) : Stmt → Bool
   | .assign _ _ dest _ => decide (dest ≠ name)
   | _ => Bool.false
-private theorem assignFrame (st : Stmt) (s t : BlockState) (name : RegName) (h : other name st = Bool.true)
-    (run : stepStmt st s = some t) : t.regs .int [] name = s.regs .int [] name := by
+private theorem assignFrame (st : Stmt) (s t : BlockState) (name : RegName) {dtype : TileDType} (h : other name st = Bool.true)
+    (run : stepStmt st s = some t) : t.regs dtype [] name = s.regs dtype [] name := by
   cases st <;> try solve | contradiction
   case assign d sh dst val =>
     simp only [other, decide_eq_true_eq] at h
@@ -67,8 +67,8 @@ private theorem assignFrame (st : Stmt) (s t : BlockState) (name : RegName) (h :
     cases ev : evalOp val s <;> simp [ev] at run
     cases run
     exact BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (Ne.symm h)
-private theorem frame (ss : List Stmt) (s t : BlockState) (name : RegName) (h : ss.all (other name) = Bool.true)
-    (run : stepStmts ss s = some t) : t.regs .int [] name = s.regs .int [] name := by
+private theorem frame (ss : List Stmt) (s t : BlockState) (name : RegName) {dtype : TileDType} (h : ss.all (other name) = Bool.true)
+    (run : stepStmts ss s = some t) : t.regs dtype [] name = s.regs dtype [] name := by
   induction ss generalizing s with
   | nil => simp only [stepStmts,Option.some.injEq] at run; subst t; rfl
   | cons st tail ih =>
@@ -77,6 +77,7 @@ private theorem frame (ss : List Stmt) (s t : BlockState) (name : RegName) (h : 
     cases one : stepStmt st s with
     | none => simp [one] at run
     | some m => exact (ih m h.2 (by simpa [one] using run)).trans (assignFrame st s m name h.1 one)
+
 private abbrev first : RegName := "__triton_dist_control_23_start"
 private abbrev last : RegName := "__triton_dist_control_23_stop"
 private abbrev stride : RegName := "__triton_dist_control_23_step"
@@ -185,6 +186,111 @@ theorem owner_iterations {w l rows bm rank N K bn bk value : Nat} {sms : Fin (2^
 
 #axiomsClean owner_iterations
 #print_trust_assumptions owner_iterations
+
+private def ceilOp (dim : RegName) (n : Nat) : Op .int [] :=
+  divi (addi (vr dim) (subi (ni n) (.constInt 1))) (ni n)
+
+private theorem ceil_eval (s : BlockState) (dim : RegName) (d n : Nat)
+    (reg : s.regs .int [] dim = some (Tile.scalar (d:Int))) (positive : 0 < n) :
+    evalOp (ceilOp dim n) s = some (Tile.scalar (↑(Geometry.cdiv d n):Int)) := by
+  have ev := literal s n
+  have num : evalOp (addi (vr dim) (subi (ni n) (.constInt 1))) s =
+      some (Tile.scalar (dtype := .int) ((d:Int)+((n:Int)-1))) := by
+    rw [addi,subi,evalOp_add,evalOp_sub,vr,evalOp_ref,reg,ev]
+    rw [evalOp]
+    rfl
+  rw [ceilOp,divi,eval_truncDiv_of_eq _ _ _ s _ _ num ev]
+  apply congrArg some; ext i
+  change ((d:Int)+((n:Int)-1)).tdiv n = _
+  rw [Geometry.cdiv,Int.ofNat_tdiv,Int.ofNat_sub (by omega : 1 ≤ d+n),Int.natCast_add]
+  congr 1; omega
+
+private def countsOps (bm bn bk : Nat) := [
+  Stmt.assign .nat [] "start_pid" (.programId 0),
+  seti "num_pid_m" (ceilOp "M" bm), seti "num_pid_n" (ceilOp "N" bn), seti "k_tiles" (ceilOp "K" bk),
+  seti "num_tiles" (muli (vr "num_pid_m") (vr "num_pid_n"))]
+
+private def countsState (s : BlockState) (nr nc nk : Nat) :=
+  let a := s.setReg "start_pid" .nat [] (Tile.scalar (s.pids 0))
+  let b := slot a "num_pid_m" nr
+  let c := slot b "num_pid_n" nc
+  let d := slot c "k_tiles" nk
+  slot d "num_tiles" (nr*nc)
+
+private theorem firstFive (s : BlockState) (m n k bm bn bk : Nat)
+    (hm : s.regs .int [] "M" = some (Tile.scalar (m:Int)))
+    (hn : s.regs .int [] "N" = some (Tile.scalar (n:Int)))
+    (hk : s.regs .int [] "K" = some (Tile.scalar (k:Int)))
+    (mb : 0 < bm) (nb : 0 < bn) (kb : 0 < bk) :
+    stepStmts (countsOps bm bn bk) s = some (countsState s (Geometry.cdiv m bm) (Geometry.cdiv n bn) (Geometry.cdiv k bk)) := by
+  let nr := Geometry.cdiv m bm
+  let nc := Geometry.cdiv n bn
+  let nk := Geometry.cdiv k bk
+  let a := s.setReg "start_pid" .nat [] (Tile.scalar (s.pids 0))
+  let b := slot a "num_pid_m" nr
+  let c := slot b "num_pid_n" nc
+  let d := slot c "k_tiles" nk
+  have hp : stepStmt (.assign .nat [] "start_pid" (.programId 0)) s = some a := by simp [stepStmt,a]
+  have hrow := nat_step a "num_pid_m" _ nr (ceil_eval a "M" m bm hm mb)
+  have hcol := nat_step b "num_pid_n" _ nc (ceil_eval b "N" n bn hn nb)
+  have hks := nat_step c "k_tiles" _ nk (ceil_eval c "K" k bk hk kb)
+  have ht := nat_step d "num_tiles" _ (nr*nc) (eval_muli (vr "num_pid_m") (vr "num_pid_n") d nr nc
+    (by rfl') (by rfl'))
+  unfold countsOps
+  rw [stepStmts.cons_some hp,stepStmts.cons_some hrow,stepStmts.cons_some hcol,
+    stepStmts.cons_some hks,stepStmts.cons_some ht,stepStmts.nil]
+  rfl
+
+/-- Count the bindings in the repaired quotation starting from the host's scalar
+entry, including its program ID, descriptor construction and full prologue. -/
+def launchIterations (body : Body) (s : BlockState) : Option Nat := do
+  let cut ← ((getCode body).take 10).foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) s
+  sourceIterations body cut
+
+/-- Every tile's unique owning CTA has enough source-loop bindings for the
+tile's K blocks when the full prologue successfully constructs its range from
+the host's M/N/K registers and that CTA's ID, before the loop body executes. -/
+theorem launch_owner_iterations {w l rows bm rank N K bn bk value : Nat} {sms : Fin (2^31)}
+    (accepts : Geometry.launchAccepts w l rows bm rank N K bn bk sms = Bool.true)
+    (tile : Fin (Geometry.cdiv (w*rows) bm * Geometry.cdiv N bn))
+    (s : BlockState) (hm : s.regs .int [] "M" = some (Tile.scalar (↑(w*rows:Nat):Int)))
+    (hn : s.regs .int [] "N" = some (Tile.scalar (N:Int)))
+    (hk : s.regs .int [] "K" = some (Tile.scalar (K:Int)))
+    (pid : s.pids 0 = tile.val % sms.val) {actual : Nat}
+    (ran : launchIterations (sourceBody Bool.true (w*rows) N K rank w bm bn bk 8 sms value l sms.isLt) s = some actual) :
+    Geometry.cdiv K bk * (tile.val / sms.val + 1) ≤ actual ∧ actual < 2^31 ∧
+    ∃! p : Fin (min sms.val (Geometry.cdiv (w*rows) bm * Geometry.cdiv N bn)) × Nat,
+      p.1.val + sms.val * p.2 = tile.val := by
+  let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk 8 sms value l sms.isLt
+  let mid := ((getCode body).drop 5).take 5
+  let nr := Geometry.cdiv (w*rows) bm
+  let nc := Geometry.cdiv N bn
+  let nk := Geometry.cdiv K bk
+  let counted := countsState s nr nc nk
+  have h := accepts
+  simp only [Geometry.launchAccepts,Bool.and_eq_true,decide_eq_true_eq] at h
+  have hp := (Geometry.hostAccepts_iff ..).mp h.1
+  have initial := firstFive s (w*rows) N K bm bn bk hm hn hk hp.2.2.2.1 h.2.1 h.2.2.1
+  change (((countsOps bm bn bk ++ mid).foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) s).bind
+    (sourceIterations body)) = some actual at ran
+  rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3),stepStmts.append_some initial] at ran
+  change (stepStmts mid counted).bind (sourceIterations body) = some actual at ran
+  cases middle : stepStmts mid counted with
+  | none => rw [middle] at ran; contradiction
+  | some t =>
+    rw [middle] at ran
+    refine owner_iterations (w:=w) (l:=l) (rows:=rows) (bm:=bm) (rank:=rank) (N:=N) (K:=K)
+      (bn:=bn) (bk:=bk) (value:=value) (sms:=sms) accepts tile t ?_ ?_ ?_ ran
+    · rw [frame mid counted t "num_tiles" (by rfl) middle]
+      rfl'
+    · rw [frame mid counted t "start_pid" (by rfl) middle]
+      change some (Tile.scalar (dtype:=.nat) (s.pids 0)) = _
+      rw [pid]
+    · rw [frame mid counted t "k_tiles" (by rfl) middle]
+      rfl'
+
+#axiomsClean launch_owner_iterations
+#print_trust_assumptions launch_owner_iterations
 
 end
 end VeriTile.Bench.T07.Persistent

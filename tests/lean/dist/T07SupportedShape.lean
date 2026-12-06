@@ -219,17 +219,14 @@ set_option maxHeartbeats 800000
 
 private def kernel (k : Nat) := Geometry.sourceBody Bool.true 1282 512 k 1 2 128 256 64 8 6 1 2 (by decide)
 
-/-- Enter the complete repaired quotation at PE1 with the six-CTA host grid.
-Run the first ten statements before observing the loop suffix. -/
-private def atBudget (k pid : Nat) : Option BlockState := do
-  let [.code pre, .loop ..] := (kernel k).nodes | none
+/-- Host M/N/K registers and the physical CTA's program ID on a six-CTA grid. -/
+private def entry (k pid : Nat) : BlockState :=
   let view := (Concurrent.host 641 k).view (.cta ⟨1,[pid]⟩)
   let geometry := {view with numPids := fun ax => if ax = 0 then 6 else 1}
-  let entry := (geometry.setReg "M" .int [] (Tile.scalar 1282)).setReg "N" .int [] (Tile.scalar 512)
-  (pre.take 10).foldlM (fun s cmd => Concurrent.evalStage 3 cmd s) entry
+  (geometry.setReg "M" .int [] (Tile.scalar 1282)).setReg "N" .int [] (Tile.scalar 512)
 
-private def fullCount (k pid : Nat) : Option Nat := do
-  Persistent.sourceIterations (kernel k) (← atBudget k pid)
+private def fullCount (k pid : Nat) : Option Nat :=
+  Persistent.launchIterations (kernel k) (entry k pid)
 
 /-- 22 tile IDs on six CTAs: at K=128, four CTAs receive four two-block
 tiles and two receive three. With K=0 there are no loop bindings. -/
@@ -238,23 +235,14 @@ theorem counts : (List.range 6).map (fullCount 128) = [some 8,some 8,some 8,some
 
 /-- Tile 19 belongs to the fourth turn of CTA 1. Its eight actual bindings
 cover both K blocks of that turn and satisfy the accepted host's signed bound. -/
-theorem fourth_turn : ∃ s, atBudget 128 1 = some s ∧ Persistent.sourceIterations (kernel 128) s = some 8 ∧
+theorem fourth_turn : fullCount 128 1 = some 8 ∧
     2 * (19 / 6 + 1) ≤ 8 ∧ 8 < 2^31 ∧ ∃! p : Fin 6 × Nat, p.1.val + 6 * p.2 = 19 := by
-  have regs : (atBudget 128 1).map (fun s =>
-      (s.regs .int [] "num_tiles", s.regs .nat [] "start_pid", s.regs .int [] "k_tiles")) =
-      some (some (Tile.scalar (22:Int)), some (Tile.scalar 1), some (Tile.scalar (2:Int))) := by rfl'
   have reached : fullCount 128 1 = some 8 := by rfl'
-  cases cut : atBudget 128 1 with
-  | none => rw [cut] at regs; contradiction
-  | some s =>
-    simp only [cut, Option.map_some, Option.some.injEq, Prod.mk.injEq] at regs
-    simp only [fullCount, cut] at reached
-    refine ⟨s, rfl, reached, ?_⟩
-    let sms : Fin (2^31) := ⟨6,by decide⟩
-    let t : Fin (Geometry.cdiv (2*641) 128 * Geometry.cdiv 512 256) := ⟨19,by decide⟩
-    have pid : t.val % sms.val = 1 := by decide
-    exact Persistent.owner_iterations (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (N:=512) (K:=128)
-      (bn:=256) (bk:=64) (sms:=sms) (value:=1) (by decide) t s regs.1 (by rw [pid]; exact regs.2.1) regs.2.2 reached
+  refine ⟨reached, ?_⟩
+  let sms : Fin (2^31) := ⟨6,by decide⟩
+  let t : Fin (Geometry.cdiv (2*641) 128 * Geometry.cdiv 512 256) := ⟨19,by decide⟩
+  exact Persistent.launch_owner_iterations (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (N:=512) (K:=128)
+    (bn:=256) (bk:=64) (sms:=sms) (value:=1) (by decide) t (entry 128 1) (by rfl') (by rfl') (by rfl') (by rfl') reached
 
 #axiomsClean counts
 #axiomsClean fourth_turn
