@@ -561,12 +561,16 @@ because `prepareIn` guards `σ.numRanks = args.numRanks`, whereas
 `hLocal` is permanently unsatisfiable for `k11CursorLaunch`, and this wrapper must
 **not** be cited as K11 soundness; see
 `VeriTile.Tests.K11LocalSoundLaunch.k11LocalLaunch_sound` for unconditional
-`SoundLaunch` over `agentProgramLocal`. The four unconditional theorems above
+`SoundLaunch` over `agentProgramLocal`. `hRosters` (#818 B) is likewise assumed
+here; `k11LocalLaunch_rosters` proves it for the local launch. The four
+unconditional theorems above
 (`k11CursorLaunch_pidLength`, `k11CursorLaunch_groups`, `k11CursorLaunch_nestedPath`,
 `k11CursorLaunch_uniqueThreadPath`) carry no vacuous premise. -/
 theorem k11CursorLaunch_sound_of_local (w : CellWrites)
     (hLocal : ∀ a, ((k11CursorLaunch w).program a).NextLocal)
-    (hFoot : ∀ a pc, (((k11CursorLaunch w).program a).segment pc).FootprintSound) :
+    (hFoot : ∀ a pc, (((k11CursorLaunch w).program a).segment pc).FootprintSound)
+    (hRosters : ∀ s sched f, Run (k11CursorLaunch w) ((k11CursorLaunch w).initial s) sched f →
+      RosterDiscipline (k11CursorLaunch w) f.trace) :
     SoundLaunch (k11CursorLaunch w) where
   localNext := hLocal
   footprints := hFoot
@@ -574,6 +578,7 @@ theorem k11CursorLaunch_sound_of_local (w : CellWrites)
   groups := k11CursorLaunch_groups w
   nestedPath := k11CursorLaunch_nestedPath w
   uniqueThreadPath := k11CursorLaunch_uniqueThreadPath w
+  rosters := hRosters
 
 /-! ## Non-degeneracy witness: all four threads across both ranks start and run -/
 

@@ -1000,7 +1000,7 @@ theorem pipelinePremises :
     0 < q.items ∧ 0 < q.width ∧ SoundLaunch l ∧ Realizes l q.body ∧ q.AccessibleIn l.symm ∧
       q.Initialized s ∧ q.WaitsOnReuse ∧ q.UsesEpochBit ∧
       ringOutputs q (q.sequential l.cells s).cell ⟨9, by decide⟩ ⟨0, by decide⟩ = .of .nat 19 := by
-  refine ⟨by decide, by decide, launch_sound _ _ ?_, launch_realizes _ _,
+  refine ⟨by decide, by decide, launch_sound _ _ ?_ (launch_rosters _ _ ?_), launch_realizes _ _,
     RingQueue.threeStage_accessible _, fun _ => ⟨rfl, rfl⟩, RingQueue.threeStage_reuse,
     RingQueue.threeStage_bits, ?_⟩
   · intro a c active hc
@@ -1009,6 +1009,13 @@ theorem pipelinePremises :
     · subst a; cases hc; rfl
     · split at active
       · rename_i he; subst a; cases hc; rfl
+      · cases active
+  · intro a entry active
+    simp only [RingQueue.body] at active
+    split at active
+    · cases active; rfl
+    · split at active
+      · cases active; rfl
       · cases active
   · rfl
 
