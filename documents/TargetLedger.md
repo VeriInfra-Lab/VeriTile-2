@@ -2,7 +2,7 @@
 
 Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row per target kernel. Each row states which result holds, whether the Lean object is connected to the real source, and the evidence. A kernel-proof pull request updates its row ([ContributorGuide.md](ContributorGuide.md), rule 15).
 
-**State.** Updated on 2026-12-06 against fork `main` at `1a2f2e91c`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
+**State.** Updated on 2026-12-06 against fork `main` at `38b2fbf15`. Only merged work counts. An open pull request appears in the notes as "open, unmerged" and changes no result. A pull request that changes a row also updates this line's date and base commit.
 
 ## Rules
 
@@ -39,7 +39,7 @@ Ticket [#836](https://github.com/VeriInfra-Lab/VeriTile-2/issues/836). One row p
 
 | Group | Rows | `provable as written` | `proved on an abstract model` | `repaired variant proved` | `findings only` | `event level only` | `not started` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Tutorials 01–08 | 21 | 1 (K11; one round from zeroed flags, T05 call shape) | 4 (K10; one T05 launch) (K12–K14; one 2×2 one-word T06 launch, staged handoff) | 1 (K2) | 7 (K1, K3, K4, K6, K8, K17, K19) | 0 | 8 |
+| Tutorials 01–08 | 21 | 1 (K11; one round from zeroed flags, T05 call shape) | 4 (K10; one T05 launch) (K12–K14; one 2×2 one-word T06 launch, staged handoff) | 1 (K2) | 9 (K1, K3, K4, K6, K8, K15, K16, K17, K19) | 0 | 6 |
 | DeepEP v1 intranode | 7 | 0 | 0 | 0 | 3 (K25, K26, K28) | 0 | 4 |
 | MoE | 8 | 0 | 0 | 0 | 5 (D1, D3, D4, D5, D6) | 0 | 3 |
 | nanoGPT | 21 | 8 (embedding forward, GELU, cross-entropy and gradient clipping, grid level; LayerNorm, Linear, causal attention forward and AdamW, per program) | 0 | 0 | 0 | 1 (embedding backward) | 12 |
