@@ -111,6 +111,7 @@ theorem resume_before_publish (rd : DL.WaitReading) :
   · exact (out (1 : Fin 2) ⟨32,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
   · exact (out (0 : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
 
+#print_trust_assumptions resume_before_publish
 #axiomsClean resume_before_publish
 
 #axiomsClean missing_publish

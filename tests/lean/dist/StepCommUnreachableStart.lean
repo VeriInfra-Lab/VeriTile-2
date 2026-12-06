@@ -80,6 +80,7 @@ theorem sound : SoundLaunch launch := by
   · intro u pc s h es k e; change Next.finish = _ at e; cases e
   · intro s cs f run x hx; rw [idleRun run] at hx; simp [Launch.initial] at hx
   · intro s cs f run x hx; rw [idleRun run] at hx; simp [Launch.initial] at hx
+  · intro s cs f run pre x post e; rw [idleRun run] at e; simp [Launch.initial, Machine.trace] at e
 
 abbrev fenceA : Emission := ⟨a,.fence (.shmem .relaxed),.noValue⟩
 abbrev setP : Bump := ⟨.word p,.set,1,.shmem .relaxed⟩
