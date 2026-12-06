@@ -1827,11 +1827,32 @@ The event interface models the two generated barriers of an explicit region, and
 
 **Not checked:** that the IR barrier survives the later lowering passes as a CTA-wide barrier; and that the launched block size, and hence `n`, equals `num_threads = num_warps × threads_per_warp` ([`language_extra.py:110`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/language/extra/language_extra.py#L110)), which is an inference about Triton's launch.
 
-**Affected:** D1 `cp_from_recv_buf`; K3 and K4, through the implicit-region clause.
+**Lane-source call clause.** Signed by the user on 2026-12-06 and recorded on [#183](https://github.com/VeriInfra-Lab/VeriTile-2/issues/183#issuecomment-7458805334). Signing text: "2026-12-06, A14 lane-source calls (ck(b), #1097, clause sha256 01b2f040…), approved by the user (decision lists ck, cm, cr, cw), on the conditions recorded there." The clause below is quoted byte for byte from [#1097](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097#issuecomment-7438974766); `scripts/check_a14_lane_source_text.py` checks that it hashes to the signed SHA-256 `01b2f04077af88451bc0dee043da843fcd6a0c7cd7b807be05feb56720b3f212`.
+
+**Lane-source calls (reading of the implicit-region clause, decision ck(b)).** A call, on a CTA source path, of a pasted `@triton.jit` helper that the front end binds as a lane source is read as an implicit region under this assumption if all of the following hold, all checked by the front end. Each thread of the CTA executes the helper body; the body contains no `dl.simt_exec_region` and no CTA-only operation, and its `__syncthreads` are reached under uniform control.
+
+1. **Entry.** On the same path before the call, the CTA issued no event and performed no memory access, unless a `__syncthreads` separates that event or access from the call (condition 1). The work of threads inside an explicit `dl.simt_exec_region` is not counted: it is already ordered by A14's explicit exit. Work that the CTA itself performs before or after such a region is counted as usual. The entry and exit words of A14's event interface are not events for this item. Statements that item 3 defines as doing no work count as scalar bindings.
+2. **Adjacent exit.** On every path from the return of the call, the next CTA operation that is not a scalar binding is either a `__syncthreads`, called the closing barrier, or a call of `common_ops.barrier_on_this_grid`. The path may leave enclosing branches and may enter a branch arm, but only if every branch condition on the way is launch-determined: program id, number of programs, rank, number of ranks, or a constexpr. When the next operation is `barrier_on_this_grid`, the reading applies only in a kernel launched as a cooperative grid, which is then a hypothesis of the theorem as A9 requires. The call's exit handoff is placed before the CTA's arrival at that barrier, and A9's statement orders every access before the barrier before every access after it. The barrier keeps its own A9 events.
+3. **Nothing between.** Between the return of the call and the closing barrier, or the arrival at `barrier_on_this_grid`, the CTA issues no event and performs no memory access. With profiling disabled, `profiler.record` is the identity and `Profiler.create` constructs disabled profiler state; neither does any work.
+4. **Uniform control.** The call, every closing barrier and every `barrier_on_this_grid` of item 2 are reached under launch-determined control. None of them lies in a loop whose trip count is not launch-determined.
+
+For such a call, the exit handoff represents the closing `__syncthreads` of item 2, or comes before the arrival at `barrier_on_this_grid`. The entry handoff represents the separating `__syncthreads` of item 1, or orders nothing when the CTA issued no counted earlier event or memory access. A closing barrier closes only the call before it; like any `__syncthreads`, it still separates earlier work from a later call under item 1. Every other CTA `__syncthreads` on a path that has a SIMT region remains refused (A13).
+
+**Not part of the clause.** The clause lists only what decision ck(b) adds. The existing limits of the checked adapter and the default front end still apply: arguments must be stable names or literals, a scalar argument needs a known integer source, a helper may not `return` or take mutable parameters, a generated region whose inputs depend on CTA memory accesses or events is refused, and paths are limited to 8192. Binding `tl.cast(·, tl.int64)` is an elaboration convention, not part of the clause.
+
+**Ordinary-IR exceptions.** Four declarations set `tritonDist.inferImplicitRegions false` and keep the ordinary source IR; `scripts/check_implicit_region_exceptions.py` holds the allowlist. Signed by the user on 2026-12-06 and recorded on [#183](https://github.com/VeriInfra-Lab/VeriTile-2/issues/183#issuecomment-7458805334):
+- 2026-12-06, A14 ordinary-IR exception E1 (VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel), approved by the user (decision list cv Q4); the manual cut point of `bench/dist/moe/moe_reduce_rs/Proofs/Producer.lean` (`counterCut`) is outside the exception.
+- 2026-12-06, A14 ordinary-IR exception E2 (VeriTile.Bench.MoeReduceRS.nonPersistentPublish), approved by the user (decision list cv Q4).
+- 2026-12-06, A14 ordinary-IR exception E3 (VeriTile.Bench.MoeReduceAR.nonPersistentPublish), approved by the user (decision list cv Q4), on condition: a regionPrograms = none theorem with #axiomsClean is added in the signing PR.
+- 2026-12-06, A14 ordinary-IR exception E4 (VeriTile.Bench.MoeReduceAR.persistentPublish), approved by the user (decision list cv Q4), on condition: source correspondence only; a regionPrograms = none theorem and a no-consumer check are added; any proof over the D5 persistent loop brings its own loop-carried handoff and returns to the owner.
+
+The `regionPrograms = none` theorems are in `tests/lean/dist/MoeReturn.lean`. The no-consumer check for E4 is in `scripts/check_implicit_region_exceptions.py`.
+
+**Affected:** D1 `cp_from_recv_buf`; K3 and K4, through the implicit-region clause; D2 `all_to_all_v_2d_kernel` (V1), through the lane-source call clause.
 
 | Field | Value |
 | --- | --- |
-| Affected kernels | D1 `cp_from_recv_buf`; K3 and K4 through the implicit-region clause. |
+| Affected kernels | D1 `cp_from_recv_buf`; K3 and K4 through the implicit-region clause; D2 `all_to_all_v_2d_kernel` (V1) through the lane-source call clause. |
 
 Q5(d) release-side litmus candidate: the CTA copies or accumulates before thread zero issues its release, with no separating CTA barrier. The checker must reject this publication path. [Pinned `reduce_scatter.py` lines 318–335](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L318-L335).
 
