@@ -120,7 +120,7 @@ VeriTile.Dist.Scope.covers_mono	VeriTile.Tests.FrozenDist.widerScope	tests.lean.
 VeriTile.Dist.Space.live_of_lifetime_kernel	VeriTile.Tests.FrozenDist.lifetimes	tests.lean.dist.FrozenDist	Only thread two of CTA one runs; global memory of rank one stays live.
 VeriTile.Dist.Space.not_live_local_of_thread_ended	VeriTile.Tests.FrozenDist.lifetimes	tests.lean.dist.FrozenDist	Thread one’s local memory expires while its sibling thread two remains live.
 VeriTile.Dist.Space.not_live_of_cta_ended	VeriTile.Tests.FrozenDist.lifetimes	tests.lean.dist.FrozenDist	CTA zero’s shared memory expires while thread two in CTA one still runs.
-VeriTile.Dist.SyncEdge.covers	VeriTile.Tests.FrozenDist.completionEdge	tests.lean.dist.FrozenDist	The system-scoped completion and acquire on its delivered counter cover the issuer and a different rank.
+VeriTile.Dist.SyncEdge.covers	VeriTile.Tests.FrozenDist.gpuCompletionCoverage	tests.lean.dist.FrozenDist	A GPU-release completion in CTA 0 synchronizes with a GPU-acquire wait in CTA 1 of rank zero. GPU scope covers this pair and CTA scope does not.
 VeriTile.Dist.SyncEdge.of_complete	VeriTile.Tests.FrozenDist.completionEdge	tests.lean.dist.FrozenDist	A nonempty put completes on rank zero and a rank-one GE1 acquire selects the completion counter.
 VeriTile.Dist.ThreadGuard.existsUnique_runs_tidEq	VeriTile.Tests.FrozenDist.selectedThread	tests.lean.dist.FrozenDist	In a four-thread CTA the guard selects thread two uniquely and rejects thread three.
 VeriTile.Dist.TrustAssumption	VeriTile.Tests.FrozenDist.registeredClasses	tests.lean.dist.FrozenDist	The registered notify and atomic-lowering records have distinct names and classes; T01 occurs in the notify kernel list.

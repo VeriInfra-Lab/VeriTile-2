@@ -71,6 +71,21 @@ theorem completionEdge :
     ⟨.delivered (.rank 0), .atomic .sys .release, .atomic .sys .acquire, rfl, rfl, by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires]⟩
   exact ⟨SyncEdge.of_complete edge, SyncEdge.covers edge rfl rfl⟩
 
+/-- The release and acquire belong to different CTAs of the same GPU. -/
+theorem gpuCompletionCoverage :
+    Scope.gpu.covers (.cta cta0) (.cta cta1) ∧ ¬ Scope.cta.covers (.cta cta0) (.cta cta1) := by
+  let localDst : Addr := ⟨.global 0, "output", 8⟩
+  let transfer : Transfer := ⟨[src], [localDst], true,
+    some ⟨.delivered (.rank 0), .add, 1, .atomic .gpu .release⟩⟩
+  let writer : Agent × Event := (.cta cta0, .complete transfer)
+  let reader : Agent × Event :=
+    (.cta cta1, .wait (.delivered (.rank 0)) .ge 1 (.atomic .gpu .acquire))
+  have edge : SyncEdge .ownRank localDst writer reader := by
+    refine ⟨.delivered (.rank 0), .atomic .gpu .release, .atomic .gpu .acquire, rfl, rfl, ?_⟩
+    simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, writer, reader,
+      Agent.rankOf, cta0, cta1]
+  exact ⟨(SyncEdge.covers edge rfl rfl).1, by decide⟩
+
 private def store (m : Mode) : Agent × Event := (.rank 0, .access .store flag m)
 private def load (m : Mode) : Agent × Event := (.rank 1, .access .load flag m)
 
