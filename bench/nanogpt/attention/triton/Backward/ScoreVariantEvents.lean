@@ -3,11 +3,12 @@ import bench.nanogpt.attention.triton.Backward.Events
 import VeriTile.Meta.StatementAudit
 
 /-! Generic event-level `dQ` composition theorems for FA-1 score variants
-(#790 Q1(b), F4: manifest rows 122–126).
+(#790 Q1(b), F4: dQ part of manifest rows 122–126; dK/dV halves remain on demand).
 
 No `GridLaunchedAtomic`, `hNoOrdinaryWrite`, or `hAtomicContrib` appears.
-Note: no concrete score-variant backward kernel exists in the repository yet,
-so these remain generic event-level theorems over any `ProgramRun` family whose
+Note: no concrete score-variant backward kernel exists in the repository yet
+(so softcap/combined rows 125–126 have no concrete nonzero kernel instance yet);
+these remain generic event-level `dQ` theorems over any `ProgramRun` family whose
 computed traces match the score-variant block contribution. -/
 
 namespace VeriTile.Bench.NanoGPT.Attention.ScoreVariantEvents
@@ -17,7 +18,7 @@ open VeriTile.Bench.NanoGPT.Embedding
 open VeriTile.Bench.NanoGPT.Attention.CausalEvents (Tensors rowOff)
 open scoped BigOperators
 
-/-- Generic event-level `dQ` composition for any score variant (row 122). -/
+/-- Generic event-level `dQ` composition for any score variant (dQ part of row 122). -/
 theorem scoreVariant_dq_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg : RegionName} {s : BlockState}
     (visible : Fin M → Fin (B * N) → Bool)
@@ -39,7 +40,7 @@ theorem scoreVariant_dq_all_schedules
   intro i
   exact hBlock i a
 
-/-- Generic event-level `dQ` composition for ALiBi score variant (row 123). -/
+/-- Generic event-level `dQ` composition for ALiBi score variant (dQ part of row 123). -/
 theorem alibi_dq_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg : RegionName} {s : BlockState}
     (qStart : Nat) (slope : ℝ) (x : Tensors M D B N)
@@ -59,7 +60,7 @@ theorem alibi_dq_all_schedules
   intro i
   exact hBlock i a
 
-/-- Generic event-level `dQ` composition for sliding-window score variant (row 124). -/
+/-- Generic event-level `dQ` composition for sliding-window score variant (dQ part of row 124). -/
 theorem slidingWindow_dq_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg : RegionName} {s : BlockState}
     (qStart window : Nat) (x : Tensors M D B N)
@@ -79,7 +80,7 @@ theorem slidingWindow_dq_all_schedules
   intro i
   exact hBlock i a
 
-/-- Generic event-level `dQ` composition for softcap score variant (row 125). -/
+/-- Generic event-level `dQ` composition for softcap score variant (dQ part of row 125). -/
 theorem softcap_dq_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg : RegionName} {s : BlockState}
     (softcap : ℝ) (x : Tensors M D B N)
@@ -101,7 +102,7 @@ theorem softcap_dq_all_schedules
   exact hBlock i a
 
 /-- Generic event-level `dQ` composition for combined ALiBi + sliding-window +
-softcap score variant (row 126). -/
+softcap score variant (dQ part of row 126). -/
 theorem alibiSlidingSoftcap_dq_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg : RegionName} {s : BlockState}
     (qStart window : Nat) (slope softcap : ℝ) (x : Tensors M D B N)

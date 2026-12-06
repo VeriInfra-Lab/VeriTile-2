@@ -2,18 +2,22 @@ import tests.lean.GridComposition
 import bench.nanogpt.embedding.triton.Backward
 import VeriTile.Meta.StatementAudit
 
-/-! Event-level restatement of #790 F5 (manifest rows 30 and 31):
-- Row 30 (`splitKAtomicAddKernel`): every program in a 1-D grid completes
+/-! Event-level restatement of #790 F5 (manifest row 30, and algebraic core of row 31):
+- Row 30 (`splitKAtomicAddKernel`): every program in the 1-D grid `tokenGrid n`
+  (corresponding to the manifest row's 1-D `G1 n`) completes
   (`Nonempty (Kernel.ProgramRun ...)`), emits its statefully computed real
   atomic-add event, and every permutation `sched` of all programs' events
   accumulates `init + ∑ i : Fin n, i.val`. No `GridLaunchedAtomic` or
   `hNoOrdinaryWrite` appears. Demonstrated on a concrete `n = 3` nonzero
   instance (where `GridLaunchedAtomic` is provably empty by #790), with a
   negative check dropping PID 2's event.
-- Row 31 (`RMWTrace.applyLinearized` for `atomic_xchg`): order-sensitive
-  linearization of two `atomic_xchg` events without `GridLaunchedRMW` or
-  `h_no_ordinary`, plus a concrete two-program instance showing the two
-  linearization orders produce distinct final cells (`11 ≠ 7`). -/
+- Row 31 algebraic core (`RMWTrace.applyLinearized` for `atomic_xchg`):
+  order-sensitive linearization of two hand-built `atomic_xchg` events (via
+  upstream `RMWTrace.applyLinearized_xchg_two`, without `GridLaunchedRMW` or
+  `h_no_ordinary`), plus a concrete two-event instance showing the two
+  linearization orders produce distinct final cells (`11 ≠ 7`). No kernel,
+  `ProgramRun`, or computed RMW event appears here; a kernel-level row 31
+  remains on demand per coordinator decision D2. -/
 
 namespace VeriTile.Tests.GridAtomicEvents
 open VeriTile.Triton VeriTile.Bench.Examples.GridComposition
@@ -126,11 +130,13 @@ theorem splitK_n3_drop_pid2_differs :
     SumLemmas.atomicAddRealSum_append]
   norm_num [s, BlockState.readMem, splitKEvent, SumLemmas.atomicAddRealSum_single, tokenOf, gridEquiv]
 
-/-! ## Row 31: order-sensitive `atomic_xchg` event linearization (no `GridLaunchedRMW`) -/
+/-! ## Row 31 algebraic core: order-sensitive `atomic_xchg` linearization (no `GridLaunchedRMW`) -/
 
-/-- Event-level order-sensitive `atomic_xchg` linearization without
-`GridLaunchedRMW` or `h_no_ordinary`: linearizing `[e1, e2]` yields `some second`
-as final cell, while linearizing `[e2, e1]` yields `some first`. -/
+/-- Algebraic core of row 31: order-sensitive `atomic_xchg` linearization of two
+hand-built events via upstream `RMWTrace.applyLinearized_xchg_two`, without
+`GridLaunchedRMW` or `h_no_ordinary`. Linearizing `[e1, e2]` yields `some second`
+as final cell, while linearizing `[e2, e1]` yields `some first`. A kernel-level
+row 31 (with an `atomic_xchg` kernel and computed RMW events) stays on demand. -/
 theorem rmw_xchg_two_linearizations (cell : MemCellAddr) (old first second : MemCell) :
     let e1 : RMWEvent := { cell := cell, op := RMWOp.xchg, input := first }
     let e2 : RMWEvent := { cell := cell, op := RMWOp.xchg, input := second }
@@ -140,9 +146,10 @@ theorem rmw_xchg_two_linearizations (cell : MemCellAddr) (old first second : Mem
   · rw [RMWTrace.applyLinearized_xchg_two old first second cell]; rfl
   · rw [RMWTrace.applyLinearized_xchg_two old second first cell]; rfl
 
-/-- Concrete non-vacuous instance & negative order-sensitivity check for row 31:
-starting from `old = .real 0` with `first = .real 7` and `second = .real 11`,
-both linearizations succeed and produce distinct final cells (`11 ≠ 7`). -/
+/-- Concrete non-vacuous instance & negative order-sensitivity check for the
+row-31 algebraic core: starting from `old = .real 0` with `first = .real 7` and
+`second = .real 11`, both linearizations succeed and produce distinct final
+cells (`11 ≠ 7`). -/
 theorem rmw_xchg_concrete_order_matters :
     let cell : MemCellAddr := ("out", 0)
     let e1 : RMWEvent := { cell := cell, op := RMWOp.xchg, input := MemCell.real 7 }

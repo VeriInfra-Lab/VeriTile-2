@@ -2,7 +2,7 @@ import bench.nanogpt.attention.triton.Backward.Events
 import VeriTile.Meta.StatementAudit
 
 /-! Non-causal FA-1 backward (rows 144, 158) and generic/masked FA-1 dQ
-event-level composition (rows 145, 147, 156), with events extracted from the
+event-level composition (rows 145, dQ part of 147, 156), with events extracted from the
 actual program at each grid index (#790 Q1(b), remaining F1 family).
 
 No `GridLaunchedAtomic`, `hNoOrdinaryWrite`, or `hAtomicContrib` appears in any
@@ -96,7 +96,7 @@ theorem run_trace (r : Regions) (x : Tensors M D B N) (s : BlockState)
   exact congrArg Prod.fst (Option.some.inj equal)
 
 /-- Generic event-level `dQ` composition (replaces vacuous generic `GridLaunchedAtomic`
-rows 145, 147, 156): given any `ProgramRun` family whose computed traces sum to
+rows 145, dQ part of 147, 156): given any `ProgramRun` family whose computed traces sum to
 each block's `dQ` contribution, every permutation `sched` of `allEvents runs`
 accumulates the full reference `dQ`. -/
 theorem generic_dq_all_schedules
@@ -115,7 +115,7 @@ theorem generic_dq_all_schedules
   intro i
   exact hBlock i a
 
-/-- Generic masked event-level `dQ` composition (row 147). -/
+/-- Generic masked event-level `dQ` composition (dQ part of row 147). -/
 theorem generic_masked_dq_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg : RegionName} {s : BlockState}
     (visible : Fin M → Fin (B * N) → Bool)
