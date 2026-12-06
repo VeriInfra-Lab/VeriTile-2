@@ -2,7 +2,7 @@ import bench.dist.tutorials.T07.Proofs.PublicationSources
 import bench.dist.tutorials.T04.Proofs.Delivered
 import VeriTile.Dist.HB
 /-! A complete K18 issuer and the complete repaired K17 first cut participate
-in a two-CTA prefix of a four-rank model. The transfer snapshots FP16 inputs,
+in two-CTA prefixes of four- and six-rank models. The transfer snapshots FP16 inputs,
 copies all 128 physical cells, then releases a single counted ready word.
 The proof stops at the consumer's first successful acquire. -/
 namespace VeriTile.Bench.T07.Publication
@@ -11,12 +11,6 @@ noncomputable section
 set_option maxRecDepth 200000
 set_option maxHeartbeats 2000000
 
-private noncomputable def extra := Classical.choose ReaderCut.first_wait
-private def rdNext := (ReaderCut.innerStop.g,{ReaderCut.innerStop.k with work:=ReaderCut.innerStop.k.work ++ extra})
-private def rdCut : CutResult := ⟨ReaderCut.innerStop.p,some rdNext⟩
-private def wrCut := (wrBody.start.prepare wrArgs (base.view W)).get (by rfl')
-private def wrNext := wrCut.next.get (by rfl')
-private theorem wrPure : wrCut.evaluated.code.all (Concurrent.Footprint.statement 32) = Bool.true := by rfl'
 open private prepareIn enterDist from VeriTile.Staging.Dist.TritonDistProgram
 open private deliverMemory bumpMem from VeriTile.Dist.Exec
 open Concurrent (Footprint.Empty)
@@ -59,54 +53,66 @@ private theorem park (l : Launch VeriTile.Dist.Frontend.TritonDist.Cursor) (s : 
       (by intro p hp; simp [rs',ws'] at hp) sr
     simpa only [parked,rs',ws',next_,mem] using step_
   · exact (Segment.ofStmts_footprintSound_of_cta actor cut.evaluated.code).frame _ _ run _ (by rw [ws]; exact id)
-private def parkedRead (w : CellWrites) :=
-  parked ((stage w).initial base) R rdCut wait_ rdNext.1 rdNext.2
-private def bothParked (w : CellWrites) :=
-  parked (parkedRead w) W wrCut send_ wrNext.1 wrNext.2
+private theorem catRun {l : Launch P} (head : Run l s cs t) (tail_ : Run l t ds u) : Run l s (cs++ds) u := by
+  induction head with
+  | nil => exact tail_
+  | cons h _ ih => exact .cons h (ih tail_)
 
-private theorem sameWriterView (w : CellWrites) (frame : ∀ p, (parkedRead w).mem.cell p = base.cell p) :
-    (parkedRead w).mem.view W = base.view W := by
-  have local_ := DistState.sameLocal_setView_ne base (w:=R) (r:=W) (by decide) rdCut.evaluated.state
-  have sameMem : ((parkedRead w).mem.view W).mem = (base.view W).mem := by
+namespace DirectGrid
+private noncomputable def extra (grid : DirectGrid) := Classical.choose (ReaderCut.first_wait grid)
+private def rdNext (grid : DirectGrid) := ((ReaderCut.innerStop grid).g,{(ReaderCut.innerStop grid).k with work:=(ReaderCut.innerStop grid).k.work ++ (extra grid)})
+private def rdCut (grid : DirectGrid) : CutResult := ⟨(ReaderCut.innerStop grid).p,some grid.rdNext⟩
+private def wrCut (grid : DirectGrid) := (wrBody.start.prepare grid.wrArgs (grid.base.view grid.W)).get (by cases grid <;> rfl')
+private def wrNext (grid : DirectGrid) := grid.wrCut.next.get (by cases grid <;> rfl')
+private theorem wrPure (grid : DirectGrid) : grid.wrCut.evaluated.code.all (Concurrent.Footprint.statement 32) = Bool.true := by cases grid <;> rfl'
+private def parkedRead (grid : DirectGrid) (w : CellWrites) :=
+  parked ((stage grid w).initial grid.base) R grid.rdCut wait_ grid.rdNext.1 grid.rdNext.2
+private def bothParked (grid : DirectGrid) (w : CellWrites) :=
+  parked (parkedRead grid w) grid.W grid.wrCut grid.send_ grid.wrNext.1 grid.wrNext.2
+
+private theorem sameWriterView (grid : DirectGrid) (w : CellWrites) (frame : ∀ p, (parkedRead grid w).mem.cell p = grid.base.cell p) :
+    (parkedRead grid w).mem.view grid.W = grid.base.view grid.W := by
+  have local_ := DistState.sameLocal_setView_ne grid.base (w:=R) (r:=grid.W) (by cases grid <;> decide) grid.rdCut.evaluated.state
+  have sameMem : ((parkedRead grid w).mem.view grid.W).mem = (grid.base.view grid.W).mem := by
     funext n k
-    exact frame (ViewName.address W n k)
-  change {base.view W with mem := ((parkedRead w).mem.view W).mem} = (parkedRead w).mem.view W at local_
+    exact frame (ViewName.address grid.W n k)
+  change {grid.base.view grid.W with mem := ((parkedRead grid w).mem.view grid.W).mem} = (parkedRead grid w).mem.view grid.W at local_
   rw [sameMem] at local_
   exact local_.symm
 
-private theorem prepare_both (w : CellWrites) :
-    Run (stage w) ((stage w).initial base) [.agent R,.agent W] (bothParked w) ∧
-    ∀ p, (bothParked w).mem.cell p = base.cell p := by
-  obtain ⟨reader,frameR⟩ := park (stage w) ((stage w).initial base) rdBody rdArgs _ rdCut rdNext.1 rdNext.2 wait_
-    rfl rfl (by rfl) (by rfl) (Classical.choose_spec ReaderCut.first_wait) rfl ReaderCut.one.1 ReaderCut.one.2 ReaderCut.first_code
-  have prep : wrBody.start.prepare wrArgs ((parkedRead w).mem.view W) = some wrCut := by
-    rw [sameWriterView w frameR]
-    rfl'
-  obtain ⟨writer,frameW⟩ := park (stage w) (parkedRead w) wrBody wrArgs _ wrCut wrNext.1 wrNext.2 send_
-    rfl rfl (by rfl) (by rfl') prep (by rfl') (by rfl') (by rfl')
-    (Concurrent.Footprint.all_pure (Concurrent.Footprint.statement_empty 32) _ wrPure)
+private theorem prepare_both (grid : DirectGrid) (w : CellWrites) :
+    Run (stage grid w) ((stage grid w).initial grid.base) [.agent R,.agent grid.W] (bothParked grid w) ∧
+    ∀ p, (bothParked grid w).mem.cell p = grid.base.cell p := by
+  obtain ⟨reader,frameR⟩ := park (stage grid w) ((stage grid w).initial grid.base) grid.rdBody grid.rdArgs _ grid.rdCut grid.rdNext.1 grid.rdNext.2 wait_
+    rfl rfl (by rfl) (by rfl) (Classical.choose_spec (ReaderCut.first_wait grid)) rfl (ReaderCut.one grid).1 (ReaderCut.one grid).2 (ReaderCut.first_code grid)
+  have prep : wrBody.start.prepare grid.wrArgs ((parkedRead grid w).mem.view grid.W) = some grid.wrCut := by
+    rw [sameWriterView grid w frameR]
+    cases grid <;> rfl'
+  obtain ⟨writer,frameW⟩ := park (stage grid w) (parkedRead grid w) wrBody grid.wrArgs _ grid.wrCut grid.wrNext.1 grid.wrNext.2 grid.send_
+    rfl rfl (by cases grid <;> rfl) (by cases grid <;> rfl') prep (by cases grid <;> rfl') (by cases grid <;> rfl') (by cases grid <;> rfl')
+    (Concurrent.Footprint.all_pure (Concurrent.Footprint.statement_empty 32) _ (wrPure grid))
   exact ⟨.cons reader (.cons writer (.nil _)),fun p => (frameW p).trans (frameR p)⟩
 
-private def outstanding (w : CellWrites) : Outstanding :=
-  ⟨W,transfer_,2,some (transfer_.src.map (bothParked w).mem.cell)⟩
-private def submitted (w : CellWrites) : Config VeriTile.Dist.Frontend.TritonDist.Cursor :=
-  let s := bothParked w
+private def outstanding (grid : DirectGrid) (w : CellWrites) : Outstanding :=
+  ⟨grid.W,transfer_,2,some (transfer_.src.map (bothParked grid w).mem.cell)⟩
+private def submitted (grid : DirectGrid) (w : CellWrites) : Config VeriTile.Dist.Frontend.TritonDist.Cursor :=
+  let s := bothParked grid w
   {s with
-    pending := [outstanding w]
-    history := s.history ++ [.issued W send_]
-    pc := Function.update s.pc W (some (.ready (wrNext.2.resume wrNext.1 [none])))}
-private def released (w : CellWrites) : Config VeriTile.Dist.Frontend.TritonDist.Cursor :=
-  let s := submitted w
+    pending := [outstanding grid w]
+    history := s.history ++ [.issued grid.W grid.send_]
+    pc := Function.update s.pc grid.W (some (.ready (grid.wrNext.2.resume grid.wrNext.1 [none])))}
+private def released (grid : DirectGrid) (w : CellWrites) : Config VeriTile.Dist.Frontend.TritonDist.Cursor :=
+  let s := submitted grid w
   {s with
     pending := []
-    history := s.history ++ [.delivered W transfer_ 2]
-    mem := deliverMemory w s.toMachine (outstanding w) ⟨.word sig,.set,1,.shmem .release⟩ 0}
+    history := s.history ++ [.delivered grid.W transfer_ 2]
+    mem := deliverMemory w s.toMachine (outstanding grid w) ⟨.word sig,.set,1,.shmem .release⟩ 0}
 
-private theorem submit (w : CellWrites) :
-    step (stage w) (bothParked w) (.agent W) (submitted w) := by
-  apply step.fire (h:=send_) (t:=[]) (k:=wrNext.2.resume wrNext.1) (values:=[none])
-  · rfl'
-  · simpa using (show W.within W by rfl)
+private theorem submit (grid : DirectGrid) (w : CellWrites) :
+    step (stage grid w) (bothParked grid w) (.agent grid.W) (submitted grid w) := by
+  apply step.fire (h:=grid.send_) (t:=[]) (k:=grid.wrNext.2.resume grid.wrNext.1) (values:=[none])
+  · cases grid <;> rfl'
+  · simpa using (show grid.W.within grid.W by rfl)
   · apply FireGroup.cons
     · intro k p m accessed
       simp [Event.accesses,transfer_,packet,cells,List.mem_map] at accessed
@@ -119,9 +125,9 @@ private theorem submit (w : CellWrites) :
     · exact Fire.initiate _ _ (by simp [packet,cells])
     · exact .nil _
 
-private theorem deliver (w : CellWrites) :
-    step (stage w) (submitted w) (.delivery 2) (released w) := by
-  apply step.deliver (pre:=[]) (post:=[]) (o:=outstanding w) (old:=0)
+private theorem deliver (grid : DirectGrid) (w : CellWrites) :
+    step (stage grid w) (submitted grid w) (.delivery 2) (released grid w) := by
+  apply step.deliver (pre:=[]) (post:=[]) (o:=outstanding grid w) (old:=0)
     (b:=⟨.word sig,.set,1,.shmem .release⟩) rfl rfl
   · intro bad; cases bad
   · simp
@@ -136,20 +142,20 @@ private theorem deliver (w : CellWrites) :
 
 open private zipKeys writes_frame writes_hit from bench.dist.tutorials.T04.Proofs.Delivered
 
-private def copied (w : CellWrites) :=
+private def copied (grid : DirectGrid) (w : CellWrites) :=
   (List.range 128).foldl (fun (s : DistState) j => w.put s (buffer 0 (256+j))
-    ((bothParked w).mem.cell (buffer 2 (256+j)))) (submitted w).mem
+    ((bothParked grid w).mem.cell (buffer 2 (256+j)))) (submitted grid w).mem
 
-private theorem release_mem (w : CellWrites) :
-    (released w).mem = w.put (copied w) sig (.of .nat 1) := by
+private theorem release_mem (grid : DirectGrid) (w : CellWrites) :
+    (released grid w).mem = w.put (copied grid w) sig (.of .nat 1) := by
   simp only [released,deliverMemory,outstanding,packet,cells,bumpMem,SignalOp.apply,copied,
     Option.getD_some,List.map_map,zipKeys,List.foldl_map,Function.comp_def]
 
-private theorem release_values (w : CellWrites) :
-    (released w).mem.cell sig = .of .nat 1 ∧
-    (∀ j : Fin 128, (released w).mem.cell (buffer 0 (256+j.val)) = base.cell (buffer 2 (256+j.val))) ∧
-    (released w).mem.cell (buffer 0 384) = base.cell (buffer 0 384) := by
-  rw [release_mem]
+private theorem release_values (grid : DirectGrid) (w : CellWrites) :
+    (released grid w).mem.cell sig = .of .nat 1 ∧
+    (∀ j : Fin 128, (released grid w).mem.cell (buffer 0 (256+j.val)) = grid.base.cell (buffer 2 (256+j.val))) ∧
+    (released grid w).mem.cell (buffer 0 384) = grid.base.cell (buffer 0 384) := by
+  rw [(release_mem grid)]
   refine ⟨w.read_same ..,?_,?_⟩
   · intro j
     rw [w.read_other _ _ _ _ (fun eq => (by decide : ("A" : RegionName) ≠ "ready") (congrArg Addr.region eq))]
@@ -159,65 +165,60 @@ private theorem release_values (w : CellWrites) :
       change 256+k=256+j.val at h
       have : k=j.val := by omega
       subst k
-      exact (prepare_both w).2 _
+      exact (prepare_both grid w).2 _
     · exact Or.inl ⟨j.val,List.mem_range.mpr j.isLt,rfl⟩
   · rw [w.read_other _ _ _ _ (by decide : buffer 0 384 ≠ sig)]
-    refine (writes_frame w _ _ _ _ _ ?_).trans ((prepare_both w).2 _)
+    refine (writes_frame w _ _ _ _ _ ?_).trans ((prepare_both grid w).2 _)
     intro k hk eq
     have lt := List.mem_range.mp hk
     have off := congrArg Addr.offset eq
     change 384 = 256+k at off
     omega
 
-def handoffHistory : History := [.segment R ∅ ∅,.segment W ∅ ∅,.issued W send_,.delivered W transfer_ 2,.issued R wait_]
+def handoffHistory (grid : DirectGrid) : History := [.segment R ∅ ∅,.segment grid.W ∅ ∅,.issued grid.W grid.send_,.delivered grid.W transfer_ 2,.issued R wait_]
 
-private theorem consumes (w : CellWrites) : ∃ f, step (stage w) (released w) (.agent R) f ∧
-    f.history=handoffHistory ∧ f.mem=(released w).mem ∧ f.pc R = some (.ready (ReaderCut.resumed extra 1)) := by
-  let s := released w
-  have word := (release_values w).1
-  have fire : Fire (stage w) s.toMachine wait_ s.mem [] (some (.of .nat 1)) := by
+private theorem consumes (grid : DirectGrid) (w : CellWrites) : ∃ f, step (stage grid w) (released grid w) (.agent R) f ∧
+    f.history=(handoffHistory grid) ∧ f.mem=(released grid w).mem ∧ f.pc R = some (.ready ((ReaderCut.resumed grid) (extra grid) 1)) := by
+  let s := released grid w
+  have word := (release_values grid w).1
+  have fire : Fire (stage grid w) s.toMachine wait_ s.mem [] (some (.of .nat 1)) := by
     refine Fire.wait R (.word sig) .eq 1 (.shmem .acquire) 1 ?_ rfl
     change (s.mem.cell sig).readAs .nat=_
     rw [show s.mem.cell sig = .of .nat 1 from word]; rfl
-  have group : FireGroup (stage w) R s.toMachine [wait_]
+  have group : FireGroup (stage grid w) R s.toMachine [wait_]
       ⟨s.mem,s.history ++ [.issued R wait_],[]⟩ [some (.of .nat 1)] := by
     refine .cons ?_ ?_ ?_ fire (.nil _)
     · intro k p m access
       obtain ⟨_,rfl,_⟩ := (by simpa [wait_,Event.accesses] using access : _ ∧ _ ∧ _)
       exact ⟨trivial,Or.inr rfl⟩
     · rintro k p m access ⟨t,pending,contains⟩
-      change 0 < t.pending [(W,.initiate transfer_),(W,.complete transfer_)] at pending
+      change 0 < t.pending [(grid.W,.initiate transfer_),(grid.W,.complete transfer_)] at pending
       by_cases eq : transfer_=t
       · subst t; simp [Transfer.pending] at pending
       · simp [Transfer.pending,eq] at pending
     · simp [PendingFence]
-  have readerPC : s.pc R = some (.waiting wait_ [] (rdNext.2.resume rdNext.1)) := by
+  have readerPC : s.pc R = some (.waiting wait_ [] (grid.rdNext.2.resume grid.rdNext.1)) := by
     simp [s,released,submitted,bothParked,parkedRead,parked,Function.update,W,R,lane]
   refine ⟨_,.fire readerPC (by simpa using (show R.within R by rfl)) group,rfl,rfl,?_⟩
-  exact Function.update_self R (some (VeriTile.Dist.Cursor.ready (ReaderCut.resumed extra 1))) (released w).pc
+  exact Function.update_self R (some (VeriTile.Dist.Cursor.ready ((ReaderCut.resumed grid) (extra grid) 1))) (released grid w).pc
 
-private theorem ordered (w : CellWrites) (j : Fin 128) : HB (stage w) handoffHistory (buffer 0 (256+j.val)) 3 4 := by
-  refine SyncEdge.hb_of_readsFrom (rel:=(W,.complete transfer_)) (acq:=(R,wait_.event))
+private theorem ordered (grid : DirectGrid) (w : CellWrites) (j : Fin 128) : HB (stage grid w) (handoffHistory grid) (buffer 0 (256+j.val)) 3 4 := by
+  refine SyncEdge.hb_of_readsFrom (rel:=(grid.W,.complete transfer_)) (acq:=(R,wait_.event))
     (c:=.word sig) (m:=.shmem .release) ?_ rfl rfl rfl ?_
   · exact ⟨.word sig,.shmem .release,.shmem .acquire,rfl,rfl,rfl,rfl,Or.inl rfl⟩
-  · exact ⟨by decide,fun k _ lo hi _ => by omega,by simp [Counter.IsBarrier]⟩
-
-private theorem catRun {l : Launch P} (head : Run l s cs t) (tail_ : Run l t ds u) : Run l s (cs++ds) u := by
-  induction head with
-  | nil => exact tail_
-  | cons h _ ih => exact .cons h (ih tail_)
+  · exact ⟨by cases grid <;> decide,fun k _ lo hi _ => by omega,by simp [Counter.IsBarrier]⟩
 
 /-- Issuing the actual blocking put does not publish the counted word. The
 remote wait cannot fire at this reachable prefix, and its first input is 7. -/
-theorem before_delivery (w : CellWrites) : ∃ s,
-    Run (stage w) ((stage w).initial base) [.agent R,.agent W,.agent W] s ∧
+theorem before_delivery (grid : DirectGrid) (w : CellWrites) : ∃ s,
+    Run (stage grid w) ((stage grid w).initial grid.base) [.agent R,.agent grid.W,.agent grid.W] s ∧
     (s.mem.cell (buffer 0 256)).readAs .fp16 = some (some 7) ∧
     (s.mem.cell sig).readAs .nat = some 0 ∧
-    ¬ ∃ m pending v, Fire (stage w) s.toMachine wait_ m pending v := by
-  let s := submitted w
-  have frame (p : Addr) : s.mem.cell p = base.cell p := (prepare_both w).2 p
+    ¬ ∃ m pending v, Fire (stage grid w) s.toMachine wait_ m pending v := by
+  let s := submitted grid w
+  have frame (p : Addr) : s.mem.cell p = grid.base.cell p := (prepare_both grid w).2 p
   have zero : (s.mem.cell sig).readAs .nat = some 0 := by rw [frame]; rfl
-  refine ⟨s,catRun (prepare_both w).1 (.cons (submit w) (.nil _)),by rw [frame]; rfl,zero,?_⟩
+  refine ⟨s,catRun (prepare_both grid w).1 (.cons (submit grid w) (.nil _)),by rw [frame]; rfl,zero,?_⟩
   rintro ⟨m,q,v,h⟩
   cases h with
   | wait _ _ _ _ _ old read enabled =>
@@ -226,9 +227,34 @@ theorem before_delivery (w : CellWrites) : ∃ s,
     cases Option.some.inj read
     exact (by decide : (0 : Nat) ≠ 1) enabled
 
-/-- At this supported two-node geometry the actual K18 CTA releases all 128
+/-- At either supported direct geometry the actual K18 CTA releases all 128
 FP16 words, then the matching source wait fires and returns the counted one.
 All destination words are read back and the next word stays at its initial value. -/
+theorem source_handoff (grid : DirectGrid) (w : CellWrites) : ∃ f,
+    Run (stage grid w) ((stage grid w).initial grid.base) [.agent R,.agent grid.W,.agent grid.W,.delivery 2,.agent R] f ∧
+    f.history = (handoffHistory grid) ∧ f.mem.cell sig = .of .nat 1 ∧
+    (∀ j : Fin 128, f.mem.cell (buffer 0 (256+j.val)) = grid.base.cell (buffer 2 (256+j.val)) ∧
+      HB (stage grid w) f.history (buffer 0 (256+j.val)) 3 4) ∧
+    f.mem.cell (buffer 0 384) = grid.base.cell (buffer 0 384) ∧
+    (∃ rest, f.pc R = some (.ready ((ReaderCut.resumed grid) rest 1)) ∧
+      Concurrent.readiness ((ReaderCut.resumed grid) rest 1) (ReaderCut.innerStop grid).p.state = some Bool.true) := by
+  obtain ⟨f,step_,history,mem,continued⟩ := consumes grid w
+  have suffix := Run.cons (submit grid w) (.cons (deliver grid w) (.cons step_ (.nil _)))
+  obtain ⟨pre,_⟩ := prepare_both grid w
+  have run := catRun pre suffix
+  obtain ⟨ready_,data,frame⟩ := release_values grid w
+  exact ⟨f,run,history,mem ▸ ready_,fun j => ⟨mem ▸ data j,history ▸ ordered grid w j⟩,mem ▸ frame,(extra grid),continued,((ReaderCut.returned_ready grid) _).1⟩
+
+end DirectGrid
+
+abbrev handoffHistory := DirectGrid.handoffHistory .twoNodes
+
+theorem before_delivery (w : CellWrites) : ∃ s,
+    Run (stage w) ((stage w).initial base) [.agent R,.agent W,.agent W] s ∧
+    (s.mem.cell (buffer 0 256)).readAs .fp16 = some (some 7) ∧
+    (s.mem.cell sig).readAs .nat = some 0 ∧
+    ¬ ∃ m pending v, Fire (stage w) s.toMachine wait_ m pending v := DirectGrid.before_delivery .twoNodes w
+
 theorem source_handoff (w : CellWrites) : ∃ f,
     Run (stage w) ((stage w).initial base) [.agent R,.agent W,.agent W,.delivery 2,.agent R] f ∧
     f.history = handoffHistory ∧ f.mem.cell sig = .of .nat 1 ∧
@@ -236,13 +262,7 @@ theorem source_handoff (w : CellWrites) : ∃ f,
       HB (stage w) f.history (buffer 0 (256+j.val)) 3 4) ∧
     f.mem.cell (buffer 0 384) = base.cell (buffer 0 384) ∧
     (∃ rest, f.pc R = some (.ready (ReaderCut.resumed rest 1)) ∧
-      Concurrent.readiness (ReaderCut.resumed rest 1) ReaderCut.innerStop.p.state = some Bool.true) := by
-  obtain ⟨f,step_,history,mem,continued⟩ := consumes w
-  have suffix := Run.cons (submit w) (.cons (deliver w) (.cons step_ (.nil _)))
-  obtain ⟨pre,_⟩ := prepare_both w
-  have run := catRun pre suffix
-  obtain ⟨ready_,data,frame⟩ := release_values w
-  exact ⟨f,run,history,mem ▸ ready_,fun j => ⟨mem ▸ data j,history ▸ ordered w j⟩,mem ▸ frame,extra,continued,(ReaderCut.returned_ready _).1⟩
+      Concurrent.readiness (ReaderCut.resumed rest 1) ReaderCut.innerStop.p.state = some Bool.true) := DirectGrid.source_handoff .twoNodes w
 
 #axiomsClean source_handoff
 #axiomsClean before_delivery
