@@ -40,6 +40,21 @@ private def floatStore (ready : RegionName) : Body := triton {
   st(ready, 1.0, semantic="release", scope="gpu")
 }
 
+private def fp32RegionStore (ready : RegionName) : Body := triton {
+  tl.region ready = tl.float32
+  st(ready, 1, scope="gpu", semantic="release")
+}
+
+private def largestInt32Store (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int32
+  st(ready, 2147483647, scope="gpu", semantic="release")
+}
+
+private def oversizedStore (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int32
+  st(ready, 2147483648, scope="gpu", semantic="release")
+}
+
 private def firstStore (b : Body) (typed : Bool) : Option MemCell := do
   let cut ← b.start.prepare (arg typed) default
   let (g, _) ← cut.next
@@ -58,6 +73,23 @@ theorem mistyped_rejected :
       (Frontend.SignalRegion.Reading.fromStorage .int32 "typed flag store") = some (.error wrong) := by
   exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
+/-- A bare integer stored through a float32 pointer keeps its real tag. Projecting
+the same store through the signed int32 signal layout refuses that payload. -/
+theorem float_region_guard :
+    (firstStore (fp32RegionStore "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore (fp32RegionStore "ready") Bool.true = none := ⟨by rfl', by rfl'⟩
+
+/-- The greatest signed int32 is accepted. The next integer retains its real
+tag on the plain path and is refused by the signed signal projection. -/
+theorem literal_range_guard :
+    firstStore (largestInt32Store "ready") Bool.true = some (.of .nat 2147483647) ∧
+    (firstStore (oversizedStore "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore (oversizedStore "ready") Bool.true = none := ⟨by rfl', by rfl', by rfl'⟩
+
+#axiomsClean float_region_guard
+#axiomsClean literal_range_guard
+#print_trust_assumptions float_region_guard
+#print_trust_assumptions literal_range_guard
 #axiomsClean release_and_readback
 #axiomsClean reset_backing
 #axiomsClean mistyped_rejected
