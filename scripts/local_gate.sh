@@ -180,6 +180,7 @@ else
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.K11CursorLaunch"
              "lake build tests.lean.dist.K11LocalSoundLaunch"
+             "lake build tests.lean.dist.K11BarrierSpec"
              "lake build tests.lean.dist.K15CursorLaunch"
              "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistSignedIntegers"
