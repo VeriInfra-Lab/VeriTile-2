@@ -2,13 +2,21 @@
 """Require a named, buildable witness for each new signed statement (#834).
 
 A reviewer checks that the instance in the note is non-degenerate. The gate
-checks coverage, a tracked source, the declaring module, the declaration kind
-its dependency on the claimed statement, and absence of transitive sorryAx. Only signatures already
-in the coordinator's census at 1b27e5c27 can receive a reasoned exemption.
+checks coverage, a tracked source, the declaring module, the declaration kind,
+its dependency on the claimed statement, absence of transitive sorryAx, absence
+of unapproved Prop-typed premises or empty data binders (#1182), and reports
+data binders whose types it cannot show inhabited. Only `@[reducible]`
+definitions and `let` bindings are unfolded when inspecting witness binders, so
+a premise hidden behind a plain `def` is not seen. Only signatures already in
+the coordinator's census at 1b27e5c27 can receive a reasoned exemption.
 Rows on the hard-coded PENDING baseline pass with a report line until their
 witness lands; the baseline may only shrink. Rows on the hard-coded SELF_WITNESSED
 list, approved by the owner row by row, may record SELF: the gate then checks
 that the statement is a closed proposition whose binders all range over finite types.
+Rows on the hard-coded PROP_PREMISE_EXEMPT map, keyed by `(statement, witness theorem)`,
+record census-approved witness theorems with legitimate Prop-typed premises and a
+reason; `scripts/check_frozen_base.py` enforces that the map may only shrink unless
+an owner approval override is passed, and stale entries fail.
 """
 import argparse
 import json
@@ -34,51 +42,6 @@ LEGACY_EXEMPTIBLE = {
 # delete a row when its witness lands (a listed row with a ledger row fails as stale),
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
-VeriTile.Dist.Counter.ge_stable
-VeriTile.Dist.Counter.mono
-VeriTile.Dist.Scope.covers_mono
-VeriTile.Dist.Space.live_of_lifetime_kernel
-VeriTile.Dist.Space.not_live_local_of_thread_ended
-VeriTile.Dist.Space.not_live_of_cta_ended
-VeriTile.Dist.SyncEdge.covers
-VeriTile.Dist.SyncEdge.of_complete
-VeriTile.Dist.ThreadGuard.existsUnique_runs_tidEq
-VeriTile.Dist.TrustAssumption
-VeriTile.Dist.TrustAssumptionClass
-VeriTile.Dist.accessibleAt_of_symmAt
-VeriTile.Dist.accessible_barrier_iff
-VeriTile.Dist.accessible_fragment_iff
-VeriTile.Dist.accessible_global
-VeriTile.Dist.accessible_local_iff
-VeriTile.Dist.accessible_shared_iff
-VeriTile.Dist.accessible_tmem_iff
-VeriTile.Dist.conflict_complete
-VeriTile.Dist.conflict_of_atomic_of_shmem
-VeriTile.Dist.conflict_of_plain
-VeriTile.Dist.inFlight_of_initiate
-VeriTile.Dist.not_accessibleAt_of_remote_not_symm
-VeriTile.Dist.not_syncEdge_of_acquire_gpu
-VeriTile.Dist.not_syncEdge_of_plain
-VeriTile.Dist.scopeConsistent_crossRankGpu
-VeriTile.Dist.symmAt_eq_some_iff
-VeriTile.Dist.symmAt_self
-VeriTile.Dist.symmAt_symmAt
-VeriTile.TileLang.Argument
-VeriTile.TileLang.Binary
-VeriTile.TileLang.Definition
-VeriTile.TileLang.Index
-VeriTile.TileLang.JitOption
-VeriTile.TileLang.LayoutHelper
-VeriTile.TileLang.Mode
-VeriTile.TileLang.OptionKey
-VeriTile.TileLang.Parameter
-VeriTile.TileLang.Place
-VeriTile.TileLang.Procedure
-VeriTile.TileLang.Program
-VeriTile.TileLang.Statement
-VeriTile.TileLang.Value
-VeriTile.TileLang.syntacticCall_tileLang_closed
-VeriTile.TileLang.syntacticCall_tileLang_excluded
 '''.split())
 
 # Closed concrete instances that witness themselves: owner decision A1 of 2026-12-04
@@ -90,8 +53,69 @@ VeriTile.Bench.NanoGPT.CrossEntropy.wrong_denominator_N_differs
 VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 '''.split())
 
+# Witnessed signed rows whose witness theorem legitimately carries a Prop-typed premise
+# (census of documents/dist/FrozenWitnesses.tsv for #1182). Exact `(statement, witness theorem)`
+# pairs mapped to a non-empty reason; check_frozen_base.py treats this map as shrink-only
+# (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), and stale entries fail.
+PROP_PREMISE_EXEMPT = {
+    ('VeriTile.Dist.AgentProgram.ofBody_steps', 'VeriTile.Tests.SegmentSlicing.cannotSkipCut'):
+        'cannotSkipCut is parameterized over any context with cuts ctx = some es.',
+    ('VeriTile.Dist.CountingEdge.hb', 'VeriTile.Tests.Counting.counted'):
+        'counted is universal over any concrete three-role counting mark history with a producer before a reader.',
+    ('VeriTile.Dist.Scope.covers_ne_rank_eq_sys', 'VeriTile.Tests.T05Pilot.Whole.Shadow.remote_pair'):
+        'remote_pair is universal over every cross-rank SyncEdge pair in any reachable T05 pilot run.',
+    ('VeriTile.Dist.Segment.frame', 'VeriTile.Tests.T05Pilot.hostCopy_frame'):
+        'hostCopy_frame is universal over every physical host-copy run and every address outside its write set.',
+    ('VeriTile.Dist.threshold_stays_enabled', 'VeriTile.Tests.StorePublication.first_publish_stays_enabled'):
+        'first_publish_stays_enabled is universal over any initial DistState whose tail cell starts at 0.',
+    ('VeriTile.Equiv.Optimization.Reduction.reorder', 'VeriTile.Equiv.Optimization.Reduction.TwoOutputs.twoOutputReorder'):
+        'twoOutputReorder takes the FP32 add_assoc reported-rule validation premise EvidenceValidated.',
+    ('VeriTile.Tests.ScopeCheckTutorial01.all_cross_agent_word_pairs', 'VeriTile.Tests.FrozenScopeTutorial01.crossAgentEdges'):
+        'crossAgentEdges quantifies over cmp in [.eq, .ge] to cover both wait readings.',
+    ('VeriTile.Tests.ScopeCheckTutorial01.appendix_handoffs', 'VeriTile.Tests.FrozenScopeTutorial01.appendixHandoffEdges'):
+        'appendixHandoffEdges quantifies over cmp in [.eq, .ge] to cover both wait readings.',
+    ('VeriTile.Tests.ScopeCheckTutorial01.original_handoffs', 'VeriTile.Tests.FrozenScopeTutorial01.originalHandoffsUnsynchronized'):
+        'originalHandoffsUnsynchronized quantifies over cmp in [.eq, .ge] to cover both wait readings.',
+}
+
 LEAN = r'''
 open Lean Meta
+
+-- Inspect top-level binders of a witness theorem type (unfolding `let` and `@[reducible]`
+-- abbreviations only; plain `def`s and `Not`/`Ne` are not unfolded, so a premise hidden
+-- behind a plain `def` is not seen). Returns:
+-- (Prop-typed premises, Empty/PEmpty data binders, data binders without a synthesized
+-- `Nonempty` or `Inhabited` instance).
+private partial def inspectWitnessBinders (e : Expr) :
+    MetaM (List String × List String × List String) := do
+  let e ← withTransparency .reducible (whnf e)
+  match e with
+  | .forallE n d b _ => do
+    let isP ← Meta.isProp d
+    let tyStr := toString (← ppExpr d)
+    let entry := s!"{n} : {tyStr}"
+    let mut isEmptyType := Bool.false
+    let mut isInhab := Bool.true
+    if !isP then
+      let dRed ← withTransparency .reducible (whnf d)
+      if dRed.isConstOf ``Empty || dRed.isConstOf ``PEmpty then
+        isEmptyType := Bool.true
+      else
+        isInhab ← try
+          let hasNonempty := (← synthInstance? (← mkAppM ``Nonempty #[d])).isSome
+          let hasInhab := (← synthInstance? (← mkAppM ``Inhabited #[d])).isSome
+          pure (hasNonempty || hasInhab)
+        catch _ => pure Bool.false
+    let (ps, es, ds) ← withLocalDeclD n d fun x => inspectWitnessBinders (b.instantiate1 x)
+    if isP then
+      pure (entry :: ps, es, ds)
+    else if isEmptyType then
+      pure (ps, entry :: es, ds)
+    else if !isInhab then
+      pure (ps, es, entry :: ds)
+    else
+      pure (ps, es, ds)
+  | _ => pure ([], [], [])
 
 -- Every binder of the statement as written (∀, ∃, fun, Σ, let) must range over a type with a
 -- `Finite` instance; definitions the statement mentions are not unfolded. A binder over a `Prop`
@@ -130,7 +154,7 @@ run_cmd do
   let env ← getEnv
   for (signedName, theoremName, moduleName) in witnessChecks do
     let name := theoremName.toName
-    let some (.thmInfo _) := env.find? name
+    let some (.thmInfo info) := env.find? name
       | throwError "{name}: missing or not a theorem"
     let some index := env.getModuleIdxFor? name | throwError "{name}: no declaring module"
     let owner := env.header.moduleNames[index.toNat]!
@@ -140,6 +164,21 @@ run_cmd do
       throwError "{name}: witness depends on sorryAx"
     unless usesStatement env signedName.toName owner [name] {} do
       throwError "{name}: compiled witness does not use {signedName}"
+    Elab.Command.liftTermElabM do
+      let (propPremises, emptyBinders, unprovedData) ← inspectWitnessBinders info.type
+      unless emptyBinders.isEmpty do
+        throwError "{signedName}: witness {name} binds empty type(s): {String.intercalate ", " emptyBinders}"
+      match propPremiseAllowed.lookup (signedName, theoremName) with
+      | none =>
+        unless propPremises.isEmpty do
+          throwError "{signedName}: witness {name} has Prop-typed premise(s): {String.intercalate "; " propPremises}; add a closed instance or list ({signedName}, {theoremName}) in PROP_PREMISE_EXEMPT with a reason"
+      | some reason =>
+        if propPremises.isEmpty then
+          throwError "{signedName}: stale PROP_PREMISE_EXEMPT entry, witness {name} has no Prop-typed premise"
+        else
+          IO.println s!"[prop-premise] {signedName} ({name}): {reason}"
+      unless unprovedData.isEmpty do
+        IO.println s!"[data-binder] {signedName} ({name}): cannot show inhabited: {String.intercalate ", " unprovedData}"
   for (signedName, moduleName) in selfChecks do
     let name := signedName.toName
     let some (.thmInfo info) := env.find? name
@@ -169,6 +208,11 @@ def check(statements, witnesses, repo=ROOT):
     errors.extend(f'{s}: stale pending entry, statement is not signed' for s in sorted(PENDING - signed))
     errors.extend(f'{s}: stale SELF_WITNESSED entry, its ledger row does not record SELF'
                   for s in sorted(SELF_WITNESSED - {r[0] for r in ledger.values() if r[1] == 'SELF'}))
+    witnessed = {(r[0], r[1]) for r in ledger.values() if r[0] in signed and r[1] not in ('EXEMPT', 'SELF')}
+    errors.extend(f'{s} ({w}): stale PROP_PREMISE_EXEMPT entry, row is not a witnessed signed statement with that witness'
+                  for s, w in sorted(set(PROP_PREMISE_EXEMPT) - witnessed))
+    errors.extend(f'{s} ({w}): PROP_PREMISE_EXEMPT entry needs a reason'
+                  for (s, w), reason in sorted(PROP_PREMISE_EXEMPT.items()) if not reason.strip())
     checks, closed, exempt = set(), set(), 0
     for statement, witness, module, note in ledger.values():
         if not note.strip():
@@ -206,6 +250,11 @@ def check(statements, witnesses, repo=ROOT):
                           for row in sorted(checks))
         program = 'import Lean\n' + ''.join(f'import {module}\n' for module in modules)
         program += f'private def witnessChecks : List (String × String × String) := [{pairs}]\n'
+        program += ('private def propPremiseAllowed : List ((String × String) × String) := [' +
+                    ', '.join(f'(({json.dumps(s, ensure_ascii=False)}, {json.dumps(w, ensure_ascii=False)}), '
+                              f'{json.dumps(r, ensure_ascii=False)})'
+                              for (s, w), r in sorted(PROP_PREMISE_EXEMPT.items())) +
+                    ']\n')
         program += ('private def selfChecks : List (String × String) := [' +
                     ', '.join(f'({json.dumps(s, ensure_ascii=False)}, {json.dumps(m)})' for s, m in sorted(closed)) +
                     ']\n' + LEAN)

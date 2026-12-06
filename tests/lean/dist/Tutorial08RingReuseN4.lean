@@ -10,8 +10,9 @@ open VeriTile.Bench.T08.RingReuseN
 Each PE's second-call entry covers its own earlier same-stream reset (`RS:106`),
 stage-0 CE copy (`RS:277`) and driver SET (`RS:280`), and intermediate stages 1
 and 2 (`RS:279.stage1/2`, `RS:280.stage1/2`). Moving `RS:106` to an unjoined
-stream drops it from coverage. Zero unsignalled device puts are emitted, and
-the two plans are `[arrival, depart 4]` then `[arrival, depart 8]`. -/
+stream drops it from coverage. The plan emits no device delivery waits (under
+the supplied empty `Issued` map), and the two plans are `[arrival, depart 4]`
+then `[arrival, depart 8]`. -/
 theorem four_pe_plan (r : Nat) :
     action r "RS:106" 1 ∈ (callN 4 r Bool.true).covered ∧
     action r "RS:280" 1 ∈ (callN 4 r Bool.true).covered ∧
