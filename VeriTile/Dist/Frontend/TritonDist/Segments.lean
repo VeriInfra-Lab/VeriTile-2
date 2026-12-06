@@ -2408,6 +2408,36 @@ theorem atomicLanes_scalar {args : LaunchArgs} {site : Nat} {dtype : TileDType}
         · simp [atomicLanes, atomicActive, atomicCell, hv, hp, reordered, hone, hacc, List.filter, List.finRange_succ,
             List.finRange_zero] at h
 
+private theorem mapM_identity_order {α β : Type} (l : List α) (f : α → Option β) :
+    ((List.finRange l.length).map ⇑(1 : Equiv.Perm (Fin l.length))).mapM (fun i => f l[i]) =
+      l.mapM f := by
+  have h := List.mapM_map (f := fun i : Fin l.length => l[i.1]) (g := f) (l := List.finRange l.length)
+  rw [List.map_getElem_finRange] at h
+  rw [Equiv.Perm.coe_one, List.map_id, h]
+  rfl
+
+/-- Under the identity order at `site`, the updates of a base atomic are
+its active lanes in upstream index order (#46). -/
+theorem atomicLanes_identity {args : LaunchArgs} {site : Nat}
+    (horder : ∀ n, args.order site n = 1) {dtype : TileDType} (numeric : NumericDType dtype)
+    (shape : TileShape) (mem : MemAccess dtype shape) (value : Op dtype shape)
+    (mask : MaskOpt dtype shape) (state : BlockState) :
+    atomicLanes args site numeric shape mem value mask state = (do
+      let values ← evalOp value state
+      let active ← atomicActive state mask
+      let cell ← atomicCell state mem
+      ((TileShape.allIndices shape).filter active).mapM fun lane => do
+        let addr := ViewName.address args.agent (cell lane).1 (cell lane).2
+        guard (AccessibleAt args.symmetric args.agent addr)
+        return SiteEvent.atomic addr baseAtomicMode (.add numeric (values.data lane))) := by
+  simp only [atomicLanes, reordered, horder]
+  exact congrArg _ <| funext fun values => congrArg _ <| funext fun active =>
+    congrArg _ <| funext fun cell =>
+      mapM_identity_order ((TileShape.allIndices shape).filter active) fun lane => do
+        let addr := ViewName.address args.agent (cell lane).1 (cell lane).2
+        guard (AccessibleAt args.symmetric args.agent addr)
+        return SiteEvent.atomic addr baseAtomicMode (.add numeric (values.data lane))
+
 /-- The upstream operands of a lifted atomic: its registers. -/
 def AtomicAddress.access {dtype : TileDType} (shape : TileShape) : AtomicAddress dtype → MemAccess dtype shape
   | .region r offset => .region r (.ref .nat shape offset)
@@ -2437,6 +2467,7 @@ theorem liftedLanes_regs {args : LaunchArgs} {site : Nat} {dtype : TileDType}
 #print axioms AtomicOp.apply_add
 #print axioms AtomicOp.atElement_self
 #print axioms atomicLanes_scalar
+#print axioms atomicLanes_identity
 #print axioms liftedLanes_regs
 
 /-- A marker's owner is the program that actually issues it. No CTA program
