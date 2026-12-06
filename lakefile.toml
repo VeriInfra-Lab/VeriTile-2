@@ -667,6 +667,8 @@ globs = [
   "tests.lean.dist.Tutorial01Retirement",
   "tests.lean.dist.Tutorial01SecondTurn",
   "tests.lean.dist.Tutorial01SecondPublish",
+  "tests.lean.dist.Tutorial01SecondCopy",
+  "tests.lean.dist.Tutorial01SecondRetire",
   "tests.lean.dist.Tutorial01TwoSlot",
   "tests.lean.dist.Tutorial02SourceBridge",
   "tests.lean.dist.T01PayloadInterleaving",
