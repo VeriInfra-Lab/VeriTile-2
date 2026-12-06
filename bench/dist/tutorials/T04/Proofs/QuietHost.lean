@@ -202,11 +202,11 @@ theorem at_host {d w init cs s afterQuiet vs suffix mid} (h : Bool) (i : Fin 2)
 
 /-- Waiting on a delivered counter only extends the history. The physical memory, tickets,
 phase counter and delivered-counter value are preserved by each caller that fires. -/
-private theorem makeQuiets {d w m} (xs : List Emission)
+private theorem makeQuiets {P} {l : Launch P} {d m} (xs : List Emission)
     (shape : ∀ x ∈ xs, ∃ tid, x = issuerQuiet d tid)
-    (count_ : m.count? (SignalBeforeDelivery.launch d w).initialCount (.delivered writer) = some (if d then 2 else 1)) :
-    ∃ f vs, FireGroup (SignalBeforeDelivery.launch d w) writer m xs f vs ∧ f.mem = m.mem ∧ f.pending = m.pending ∧
-      f.count? (SignalBeforeDelivery.launch d w).initialCount phase = m.count? (SignalBeforeDelivery.launch d w).initialCount phase := by
+    (count_ : m.count? l.initialCount (.delivered writer) = some (if d then 2 else 1)) :
+    ∃ f vs, FireGroup l writer m xs f vs ∧ f.mem = m.mem ∧ f.pending = m.pending ∧
+      f.count? l.initialCount phase = m.count? l.initialCount phase := by
   induction xs generalizing m with
   | nil => exact ⟨_,_,.nil _,rfl,rfl,rfl⟩
   | cons x xs ih =>
@@ -214,8 +214,8 @@ private theorem makeQuiets {d w m} (xs : List Emission)
     let ev := issuerQuiet d tid
     let next : Machine := ⟨m.mem,m.history ++ [.issued writer ev],m.pending⟩
     have same (c : Counter) (nonword : ∀ p, c ≠ .word p) :
-        next.count? (SignalBeforeDelivery.launch d w).initialCount c =
-        m.count? (SignalBeforeDelivery.launch d w).initialCount c := by
+        next.count? l.initialCount c =
+        m.count? l.initialCount c := by
       cases c <;> simp_all [next,Machine.count?,Machine.trace,Counter.value,List.foldl_append,Occurrence.event?,ev,issuerQuiet,Event.bump?]
     obtain ⟨f,vs,r,mem,pending,phase_⟩ := ih (fun x hx => shape x (by simp [hx])) ((same (.delivered writer) (by intro p e; cases e)).trans count_)
     refine ⟨f,none::vs,.cons ?_ ?_ ?_ ?_ r,mem,pending,phase_.trans (same phase (by intro p e; cases e))⟩
@@ -334,7 +334,7 @@ theorem read_witness_record {d w init cs s} (h : Bool) (i : Fin 2)
          .segment writer ∅ ∅,.issued writer (atPhase 2),.segment writer ∅ ∅,.issued writer notify,
          .segment proxy ∅ ∅,.issued proxy SignalBeforeDelivery.poll,
          .segment proxy {cellAt d h Bool.true i} {observation}] := by
-  obtain ⟨q,vs,quiet_,_,_,phase_⟩ := makeQuiets (quiets d) (m := s.toMachine) (by
+  obtain ⟨q,vs,quiet_,_,_,phase_⟩ := makeQuiets (l := SignalBeforeDelivery.launch d w) (quiets d) (m := s.toMachine) (by
     intro x hx; rcases List.mem_cons.mp hx with rfl|tail
     · exact ⟨0,rfl⟩
     · obtain ⟨i,_,rfl⟩ := List.mem_map.mp tail; exact ⟨_,rfl⟩) fullCount
