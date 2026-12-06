@@ -42,24 +42,6 @@ LEGACY_EXEMPTIBLE = {
 # delete a row when its witness lands (a listed row with a ledger row fails as stale),
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
-VeriTile.Dist.Counter.ge_stable
-VeriTile.Dist.Counter.mono
-VeriTile.Dist.Scope.covers_mono
-VeriTile.Dist.Space.live_of_lifetime_kernel
-VeriTile.Dist.Space.not_live_local_of_thread_ended
-VeriTile.Dist.Space.not_live_of_cta_ended
-VeriTile.Dist.SyncEdge.covers
-VeriTile.Dist.SyncEdge.of_complete
-VeriTile.Dist.ThreadGuard.existsUnique_runs_tidEq
-VeriTile.Dist.TrustAssumption
-VeriTile.Dist.TrustAssumptionClass
-VeriTile.Dist.conflict_complete
-VeriTile.Dist.conflict_of_atomic_of_shmem
-VeriTile.Dist.conflict_of_plain
-VeriTile.Dist.inFlight_of_initiate
-VeriTile.Dist.not_syncEdge_of_acquire_gpu
-VeriTile.Dist.not_syncEdge_of_plain
-VeriTile.Dist.scopeConsistent_crossRankGpu
 '''.split())
 
 # Closed concrete instances that witness themselves: owner decision A1 of 2026-12-04
