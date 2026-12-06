@@ -64,32 +64,44 @@ theorem source_grid : emitted 6 2 2 3 0 Bool.true =
     emitted 4 2 2 2 0 Bool.false = none := by
   refine ⟨?_,?_,?_,?_⟩ <;> rfl'
 
-abbrev W := lane 2 0
 abbrev R := lane 0 2
 abbrev transfer_ := packet 2 0 128
 abbrev sig := ready 0 2
-abbrev send_ : Emission := ⟨W,.initiate transfer_,.noValue⟩
 abbrev wait_ : Emission := ⟨R,.wait (.word sig) .eq 1 (.shmem .acquire),.noValue⟩
-
 def initialCell (p : Addr) : MemCell :=
   if p.region = "ready" then MemCell.of .nat 0
   else if p.space = Space.global 2 then MemCell.of .fp16 (some (if p.offset % 2 = 0 then 9 else 11))
   else MemCell.of .fp16 (some 7)
-
-def base : DistState :=
-  let regs := registers 4 2 128 2 0
-  let gregs := (regs.setReg "M" .int [] (Tile.scalar (512:Int))).setReg "N" .int [] (Tile.scalar (256:Int))
-  let gregs := { (gregs.setReg "K" .int [] (Tile.scalar (1:Int))) with numPids := fun _ => 132 }
-  { DistState.single regs with context := fun a => if a = R then (DistState.single gregs).context a else (DistState.single regs).context a, numRanks := 4, cell := initialCell }
-def wrArgs := args 4 128 2 0 Bool.true
-def rdArgs := args 4 128 0 2 Bool.true
 def wrBody := nvshmem_device_producer_p2p_put_block_kernel "A" "ready"
-def rdBody := repairedConsumer "A" "B" "C" "ready" "comm"
-  512 256 1 0 4 128 256 64 8 132 1 2 (by decide)
-def stage (w : CellWrites) : Launch VeriTile.Dist.Frontend.TritonDist.Cursor where
-  program a := if a=W then agentProgram wrArgs else agentProgram {rdArgs with agent:=a}
-  start a := if a=W then some wrBody.start else if a=R then some rdBody.start else none
-  symm := wrArgs.symmetric
+
+namespace ReaderCut
+structure Stop where
+  p : Prefix
+  g : SiteGroup
+  k : Cursor
+end ReaderCut
+
+/-- Source geometries used by the checked two-CTA publication executions. In both,
+PE2 sends its 128-word shard to PE0. On the three-node ring this is PID1. -/
+inductive DirectGrid | twoNodes | threeNodes
+namespace DirectGrid
+def world : DirectGrid → Nat | .twoNodes => 4 | .threeNodes => 6
+def pid : DirectGrid → Nat | .twoNodes => 0 | .threeNodes => 1
+abbrev W (grid : DirectGrid) := lane 2 grid.pid
+abbrev send_ (grid : DirectGrid) : Emission := ⟨grid.W,.initiate transfer_,.noValue⟩
+def base (grid : DirectGrid) : DistState :=
+  let regs := registers grid.world 2 128 2 grid.pid
+  let gregs := (regs.setReg "M" .int [] (Tile.scalar ((grid.world * 128 : Nat):Int))).setReg "N" .int [] (Tile.scalar (256:Int))
+  let gregs := { (gregs.setReg "K" .int [] (Tile.scalar (1:Int))) with numPids := fun _ => 132 }
+  { DistState.single regs with context := fun a => if a = R then (DistState.single gregs).context a else (DistState.single regs).context a, numRanks := grid.world, cell := initialCell }
+def wrArgs (grid : DirectGrid) := args grid.world 128 2 grid.pid Bool.true
+def rdArgs (grid : DirectGrid) := args grid.world 128 0 2 Bool.true
+def rdBody (grid : DirectGrid) := repairedConsumer "A" "B" "C" "ready" "comm"
+  (grid.world * 128) 256 1 0 grid.world 128 256 64 8 132 1 2 (by decide)
+def stage (grid : DirectGrid) (w : CellWrites) : Launch VeriTile.Dist.Frontend.TritonDist.Cursor where
+  program a := if a=grid.W then agentProgram grid.wrArgs else agentProgram {grid.rdArgs with agent:=a}
+  start a := if a=grid.W then some wrBody.start else if a=R then some grid.rdBody.start else none
+  symm := grid.wrArgs.symmetric
   reach := .global
   gridRank := fun _ => 1
   abstractInitial := fun _ => 0
@@ -97,80 +109,116 @@ def stage (w : CellWrites) : Launch VeriTile.Dist.Frontend.TritonDist.Cursor whe
   cells := w
 
 
+
 namespace ReaderCut
+
 open Concurrent (fastPrefix prefix_exact initialPC take selectAt Stop)
 open private visitWork visitNodes visitNode visitIterations iterationBindings from VeriTile.Dist.Frontend.TritonDist.Segments
 open private Prefix.run from VeriTile.Dist.Frontend.TritonDist.Segments
-def part : Concurrent.Pieces :=
-  match rdBody.nodes with
+def part (grid : DirectGrid) : Concurrent.Pieces :=
+  match grid.rdBody.nodes with
   | [.code pre,.loop idx bounds rest] => ⟨pre,idx,bounds,rest⟩
   | _ => ⟨[],"",.counted "",[]⟩
-theorem exact_source : rdBody.nodes = [.code part.pro,.loop part.idx part.bounds part.iter] := by rfl
-def work := selectAt part
-theorem iter_eq : part.iter = [.code work.header,.branch work.cond [.code work.select,work.inner] [],
-    .code work.work] := by rfl
-def f0 := {state := (base.view rdArgs.agent),code := [] : Prefix}
-def f1 := take f0 part.pro (by rfl')
+theorem exact_source (grid : DirectGrid) : grid.rdBody.nodes = [.code (part grid).pro,.loop (part grid).idx (part grid).bounds (part grid).iter] := by cases grid <;> rfl
+def work (grid : DirectGrid) := selectAt (part grid)
+theorem iter_eq (grid : DirectGrid) : (part grid).iter = [.code (work grid).header,.branch (work grid).cond [.code (work grid).select,(work grid).inner] [],
+    .code (work grid).work] := by cases grid <;> rfl
+def f0 (grid : DirectGrid) := {state := (grid.base.view grid.rdArgs.agent),code := [] : Prefix}
+def f1 (grid : DirectGrid) := take (f0 grid) (part grid).pro (by cases grid <;> rfl')
 def iter := Stmt.assign .int [] "_" (.constInt 0)
-theorem bounds1 : iterationBindings f1.state part.idx part.bounds = some [iter] := by rfl'
-def f2 := take f1 [iter] (by rfl')
-def f3 := take f2 work.header (by rfl')
-def f4 := take f3 work.select (by rfl')
-theorem test : f3.state.regs .bool [] work.cond=some (Tile.scalar Bool.true) := by rfl'
+theorem bounds1 (grid : DirectGrid) : iterationBindings (f1 grid).state (part grid).idx (part grid).bounds = some [iter] := by cases grid <;> rfl'
+def f2 (grid : DirectGrid) := take (f1 grid) [iter] (by cases grid <;> rfl')
+def f3 (grid : DirectGrid) := take (f2 grid) (work grid).header (by cases grid <;> rfl')
+def f4 (grid : DirectGrid) := take (f3 grid) (work grid).select (by cases grid <;> rfl')
+theorem test (grid : DirectGrid) : (f3 grid).state.regs .bool [] (work grid).cond=some (Tile.scalar Bool.true) := by cases grid <;> rfl'
 open private Advance Advance.cut Advance.more from VeriTile.Dist.Frontend.TritonDist.Segments
-def actualInner := visitNode rdArgs work.inner f4 (initialPC rdBody)
-structure Stop where
-  p : Prefix
-  g : SiteGroup
-  k : Cursor
-def found : Option Stop := do
-  let Advance.cut p g k ← actualInner | none
+def actualInner (grid : DirectGrid) := visitNode grid.rdArgs (work grid).inner (f4 grid) (initialPC grid.rdBody)
+abbrev Stop := Publication.ReaderCut.Stop
+def found (grid : DirectGrid) : Option Stop := do
+  let Advance.cut p g k ← (actualInner grid) | none
   return ⟨p,g,k⟩
-def innerStop := found.get (by rfl')
-theorem actual_stop : actualInner = some (Advance.cut innerStop.p innerStop.g innerStop.k) := by rfl'
+def innerStop (grid : DirectGrid) := (found grid).get (by cases grid <;> rfl')
+theorem actual_stop (grid : DirectGrid) : (actualInner grid) = some (Advance.cut (innerStop grid).p (innerStop grid).g (innerStop grid).k) := by cases grid <;> rfl'
 def actualEvent := Event.wait (.word sig) .eq 1 (.shmem .acquire)
-theorem saw : innerStop.g.head.event = actualEvent := by rfl'
-def firstCut := rdBody.start.prepare rdArgs ((base.view rdArgs.agent))
+theorem saw (grid : DirectGrid) : (innerStop grid).g.head.event = actualEvent := by cases grid <;> rfl'
+def firstCut (grid : DirectGrid) := grid.rdBody.start.prepare grid.rdArgs ((grid.base.view grid.rdArgs.agent))
 /-- Starting at the first instruction reaches an actual return-carrying wait
 cut after selection of the first tile. Only its remaining work stack is hidden. -/
-theorem first_wait : ∃ w : List Work, firstCut = some ⟨innerStop.p,some (innerStop.g,{innerStop.k with work := innerStop.k.work ++ w})⟩ := by
-  change ∃ w : List Work, visitWork rdArgs [.code rdBody.nodes] f0 (initialPC rdBody) = some ⟨innerStop.p,some (innerStop.g,{innerStop.k with work := innerStop.k.work ++ w})⟩
-  rw [exact_source]
-  change ∃ w : List Work, visitWork _ [.code [.code part.pro,.loop part.idx part.bounds part.iter]] _ _ = some ⟨innerStop.p,some (innerStop.g,{innerStop.k with work := innerStop.k.work ++ w})⟩
-  rw [iter_eq]
-  have r1 : Prefix.run f0 part.pro = some f1 := by rw [prefix_exact]; rfl'
-  have r2 : Prefix.run f1 [iter] = some f2 := by rw [prefix_exact]; rfl'
-  have r3 : Prefix.run f2 work.header = some f3 := by rw [prefix_exact]; rfl'
-  have r4 : Prefix.run f3 work.select = some f4 := by rw [prefix_exact]; rfl'
+theorem first_wait (grid : DirectGrid) : ∃ w : List Work, (firstCut grid) = some ⟨(innerStop grid).p,some ((innerStop grid).g,{(innerStop grid).k with work := (innerStop grid).k.work ++ w})⟩ := by
+  have start : firstCut grid = visitWork grid.rdArgs [.code grid.rdBody.nodes]
+      (f0 grid) (initialPC grid.rdBody) := by cases grid <;> rfl
+  rw [start]
+  rw [(exact_source grid)]
+  change ∃ w : List Work, visitWork _ [.code [.code (part grid).pro,.loop (part grid).idx (part grid).bounds (part grid).iter]] _ _ = some ⟨(innerStop grid).p,some ((innerStop grid).g,{(innerStop grid).k with work := (innerStop grid).k.work ++ w})⟩
+  rw [(iter_eq grid)]
+  have r1 : Prefix.run (f0 grid) (part grid).pro = some (f1 grid) := by rw [prefix_exact]; cases grid <;> rfl'
+  have r2 : Prefix.run (f1 grid) [iter] = some (f2 grid) := by rw [prefix_exact]; cases grid <;> rfl'
+  have r3 : Prefix.run (f2 grid) (work grid).header = some (f3 grid) := by rw [prefix_exact]; cases grid <;> rfl'
+  have r4 : Prefix.run (f3 grid) (work grid).select = some (f4 grid) := by rw [prefix_exact]; cases grid <;> rfl'
 
-  have arrived := actual_stop
+  have arrived := (actual_stop grid)
   unfold actualInner at arrived
-  simp only [visitWork,visitNodes,visitNode,r1,bounds1,visitIterations,r2,r3,test,r4,arrived,
+  simp only [visitWork,visitNodes,visitNode,r1,(bounds1 grid),visitIterations,r2,r3,(test grid),r4,arrived,
     Bind.bind,Option.bind,Pure.pure]
   simp only [Tile.scalar,ite_true,List.append_nil,List.append_assoc]
   exact ⟨_,rfl⟩
 
-theorem first_code : Concurrent.Footprint.Empty innerStop.p.code := by
+theorem first_code (grid : DirectGrid) : Concurrent.Footprint.Empty (innerStop grid).p.code := by
   apply Concurrent.Footprint.all_pure (Concurrent.Footprint.statement_empty 4)
-  rfl'
+  cases grid <;> rfl'
 
-theorem one : innerStop.g.head.emission rdArgs.agent = wait_ ∧ innerStop.g.tail = [] := by exact ⟨by rfl',by rfl'⟩
-theorem coordinates : (f4.state.regs .int [] "offs_am").map (·.data PUnit.unit) = some 256 ∧
-    (f4.state.regs .int [] "offs_bn").map (·.data PUnit.unit) = some 0 := by exact ⟨by rfl',by rfl'⟩
-def resumed (extra : List Work) (count : Nat) :=
-  ({innerStop.k with work := innerStop.k.work ++ extra} : Cursor).resume innerStop.g [some (.of .nat count)]
-theorem returned_ready (extra : List Work) :
-    Concurrent.readiness (resumed extra 1) innerStop.p.state = some Bool.true ∧
-    Concurrent.readiness (resumed extra 0) innerStop.p.state = some Bool.false := by
+theorem one (grid : DirectGrid) : (innerStop grid).g.head.emission grid.rdArgs.agent = wait_ ∧ (innerStop grid).g.tail = [] := by cases grid <;> exact ⟨by rfl',by rfl'⟩
+theorem coordinates (grid : DirectGrid) : ((f4 grid).state.regs .int [] "offs_am").map (·.data PUnit.unit) = some 256 ∧
+    ((f4 grid).state.regs .int [] "offs_bn").map (·.data PUnit.unit) = some 0 := by exact ⟨by cases grid <;> rfl',by cases grid <;> rfl'⟩
+def resumed (grid : DirectGrid) (extra : List Work) (count : Nat) :=
+  ({(innerStop grid).k with work := (innerStop grid).k.work ++ extra} : Cursor).resume (innerStop grid).g [some (.of .nat count)]
+theorem returned_ready (grid : DirectGrid) (extra : List Work) :
+    Concurrent.readiness ((resumed grid) extra 1) (innerStop grid).p.state = some Bool.true ∧
+    Concurrent.readiness ((resumed grid) extra 0) (innerStop grid).p.state = some Bool.false := by
   constructor <;> unfold Concurrent.readiness Concurrent.resumePrefix
   all_goals simp only [← Concurrent.fold_eq _ (Concurrent.stage_eq 3)]
-  all_goals rfl'
+  all_goals cases grid <;> rfl'
+end ReaderCut
+end DirectGrid
+
+abbrev W := DirectGrid.W .twoNodes
+abbrev send_ := DirectGrid.send_ .twoNodes
+abbrev base := DirectGrid.base .twoNodes
+abbrev wrArgs := DirectGrid.wrArgs .twoNodes
+abbrev rdArgs := DirectGrid.rdArgs .twoNodes
+abbrev rdBody := DirectGrid.rdBody .twoNodes
+abbrev stage := DirectGrid.stage .twoNodes
+namespace ReaderCut
+abbrev part := DirectGrid.ReaderCut.part .twoNodes
+abbrev exact_source := DirectGrid.ReaderCut.exact_source .twoNodes
+abbrev work := DirectGrid.ReaderCut.work .twoNodes
+abbrev iter_eq := DirectGrid.ReaderCut.iter_eq .twoNodes
+abbrev f0 := DirectGrid.ReaderCut.f0 .twoNodes
+abbrev f1 := DirectGrid.ReaderCut.f1 .twoNodes
+abbrev iter := DirectGrid.ReaderCut.iter
+abbrev bounds1 := DirectGrid.ReaderCut.bounds1 .twoNodes
+abbrev f2 := DirectGrid.ReaderCut.f2 .twoNodes
+abbrev f3 := DirectGrid.ReaderCut.f3 .twoNodes
+abbrev f4 := DirectGrid.ReaderCut.f4 .twoNodes
+abbrev test := DirectGrid.ReaderCut.test .twoNodes
+abbrev actualInner := DirectGrid.ReaderCut.actualInner .twoNodes
+abbrev found := DirectGrid.ReaderCut.found .twoNodes
+abbrev innerStop := DirectGrid.ReaderCut.innerStop .twoNodes
+abbrev actual_stop := DirectGrid.ReaderCut.actual_stop .twoNodes
+abbrev actualEvent := DirectGrid.ReaderCut.actualEvent
+abbrev saw := DirectGrid.ReaderCut.saw .twoNodes
+abbrev firstCut := DirectGrid.ReaderCut.firstCut .twoNodes
+abbrev first_wait := DirectGrid.ReaderCut.first_wait .twoNodes
+abbrev first_code := DirectGrid.ReaderCut.first_code .twoNodes
+abbrev one := DirectGrid.ReaderCut.one .twoNodes
+abbrev coordinates := DirectGrid.ReaderCut.coordinates .twoNodes
+abbrev resumed := DirectGrid.ReaderCut.resumed .twoNodes
+abbrev returned_ready := DirectGrid.ReaderCut.returned_ready .twoNodes
 #axiomsClean first_wait
 #axiomsClean first_code
 #axiomsClean one
 #axiomsClean coordinates
 #axiomsClean returned_ready
 end ReaderCut
-
 end
 end VeriTile.Bench.T07.Publication
