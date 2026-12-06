@@ -301,6 +301,142 @@ theorem segment_before_arrive_rejected : ¬ Call.TeamRunsPlanFirst team none_ ro
 #axiomsClean actor_bypass_rejected
 #axiomsClean segment_before_arrive_rejected
 
+/-- An event of the plan issued by the agent's program but with another actor
+is rejected by the issued clause's actor check. -/
+theorem foreign_actor_rejected :
+    ¬ Call.TeamRunsPlanFirst team none_ round [.issued bk ⟨ce, arrive, .noValue⟩] := by
+  intro admitted
+  have k := (admitted callK (by simp [team])).2 0 _ rfl rfl (by rw [plan_is_rendezvous.2.1]; decide)
+  exact absurd k.1 (by decide)
+
+#axiomsClean foreign_actor_rejected
+
+/-! ## 4. `Call.RunAdmitted` (re-review of #1190)
+
+(d) alone constrains only the first arrive of each team agent and says nothing
+about who else is on the host counter's roster. `RunAdmitted` adds that the
+roster is exactly the team's agents and that each arrives at most once. -/
+
+theorem teamAdm : callD.TeamAdmitted team none_ := by
+  refine ⟨by simp [team], by decide, ?_⟩
+  intro k hk
+  simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl
+  · exact ⟨rfl, ⟨[1], rfl⟩, ⟨barK, by decide⟩, by rw [show callK.joins = [] from rfl]; simp,
+      by simp [none_], by simp [none_]⟩
+  · exact ⟨rfl, ⟨[1], rfl⟩, ⟨barD, by decide⟩, by rw [show callD.joins = [] from rfl]; simp,
+      by simp [none_], by simp [none_]⟩
+
+/-- Positive witness: the admitted probe history is a `RunAdmitted` run. -/
+theorem runAdmitted_pos (w : CellWrites) :
+    callD.RunAdmitted team none_ round (launch .ownRank w) histAdmitted := by
+  refine ⟨teamAdm, admitted_runs_plan_first, by simp [launch, counter, round, team, callK, callD], ?_⟩
+  intro k hk
+  simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl <;> decide
+
+/-! ### A second arrive on the same agent, after a write by `bk`
+
+The plan prefix `[arrive]` is met by the first arrive, so (d) holds, but the
+second round's edge orders `bk`'s write before d's read. -/
+
+def round2 : TeamRound := ⟨0, 2⟩
+def rdv2 : Event := .wait (.rendezvous 1) .ge 4 (.shmem .acquire)
+
+theorem plan2 : callK.plan team none_ round2 = [arrive, rdv2] ∧
+    callD.plan team none_ round2 = [arrive, rdv2] := by decide
+
+def hist2 : History :=
+  [iss bk arrive, iss bd arrive, iss bd rdv,
+   .segment bk ∅ {c}, iss bk arrive, iss bd arrive, iss bd rdv2, .segment bd {c} ∅]
+
+theorem hist2_runs_plan_first : Call.TeamRunsPlanFirst team none_ round2 hist2 := by
+  intro k hk
+  simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
+  refine ⟨fun i a e hx act => ?_, fun i x hx own => ?_⟩
+  · have bound : i < 8 := (List.getElem?_eq_some_iff.mp hx).1
+    rcases hk with rfl | rfl <;> interval_cases i <;> simp [hist2, iss] at hx <;>
+      obtain ⟨rfl, rfl⟩ := hx <;> simp_all [callK, callD, bk, bd]
+  have bound : i < 8 := (List.getElem?_eq_some_iff.mp hx).1
+  rcases hk with rfl | rfl <;> simp only [plan2.1, plan2.2] <;>
+    interval_cases i <;> simp [hist2] at hx <;> subst hx <;>
+    simp [Occurrence.program?, iss, callK, callD, bk, bd] at own <;>
+    simp +decide [iss, bk, bd]
+
+private theorem round2Edge (w : CellWrites) : HB (launch .ownRank w) hist2 c 4 6 := by
+  refine .single ⟨iss bk arrive, iss bd rdv2, rfl, rfl, by decide, Or.inr (Or.inl ?_)⟩
+  refine ⟨.rendezvous 1, bk, bd, .shmem .release, .shmem .acquire, [bk, bd], 2,
+    trivial, by simp [launch], by decide, by simp, by simp, rfl, by decide, by decide,
+    rfl, rfl, ?_, ?_, ?_⟩
+  · intro x hx ae hae b hb hc
+    simp [hist2, List.take] at hx
+    rcases hx with rfl|rfl|rfl|rfl|rfl|rfl <;>
+      (simp only [iss, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+       first | exact absurd hae (by simp) | (subst hae; simp_all [Event.bump?, arrive, rdv]))
+  · decide
+  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, c, bd, Agent.rankOf]
+
+theorem second_call_orders (w : CellWrites) : HB (launch .ownRank w) hist2 c 3 7 :=
+  (po bk rfl rfl (by decide) rfl rfl) |>.trans (round2Edge w) |>.trans (po bd rfl rfl (by decide) rfl rfl)
+
+theorem second_call_rejected (w : CellWrites) :
+    ¬ callD.RunAdmitted team none_ round2 (launch .ownRank w) hist2 :=
+  fun h => absurd (h.2.2.2 callK (by simp [team])) (by decide)
+
+/-! ### A roster with agents outside the team
+
+`x1` writes and arrives on the host counter; (d) says nothing about `x1`. -/
+
+def x1 : Agent := .cta ⟨0,[7]⟩
+def y1 : Agent := .cta ⟨1,[7]⟩
+def launch4 (w : CellWrites) : Launch Nat :=
+  { launch .ownRank w with roster := fun x => if x = .rendezvous 1 then some [bk, bd, x1, y1] else none }
+
+def hist4 : History :=
+  [.segment x1 ∅ {c}, iss x1 arrive, iss y1 arrive, iss bk arrive, iss bd arrive, iss bd rdv2,
+   .segment bd {c} ∅]
+
+theorem hist4_runs_plan_first : Call.TeamRunsPlanFirst team none_ round2 hist4 := by
+  intro k hk
+  simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
+  refine ⟨fun i a e hx act => ?_, fun i x hx own => ?_⟩
+  · have bound : i < 7 := (List.getElem?_eq_some_iff.mp hx).1
+    rcases hk with rfl | rfl <;> interval_cases i <;> simp [hist4, iss] at hx <;>
+      obtain ⟨rfl, rfl⟩ := hx <;> simp_all [callK, callD, bk, bd, x1, y1]
+  have bound : i < 7 := (List.getElem?_eq_some_iff.mp hx).1
+  rcases hk with rfl | rfl <;> simp only [plan2.1, plan2.2] <;>
+    interval_cases i <;> simp [hist4] at hx <;> subst hx <;>
+    simp [Occurrence.program?, iss, callK, callD, bk, bd, x1, y1] at own <;>
+    simp +decide [iss, bk, bd]
+
+private theorem round4Edge (w : CellWrites) : HB (launch4 w) hist4 c 1 5 := by
+  refine .single ⟨iss x1 arrive, iss bd rdv2, rfl, rfl, by decide, Or.inr (Or.inl ?_)⟩
+  refine ⟨.rendezvous 1, x1, bd, .shmem .release, .shmem .acquire, [bk, bd, x1, y1], 1,
+    trivial, by simp [launch4, launch], by decide, by simp, by simp, rfl, by decide, by decide,
+    rfl, rfl, ?_, ?_, ?_⟩
+  · intro x hx ae hae b hb hc
+    simp [hist4, List.take] at hx
+    rcases hx with rfl|rfl|rfl|rfl|rfl <;>
+      (simp only [iss, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+       first | exact absurd hae (by simp) | (subst hae; simp_all [Event.bump?, arrive]))
+  · decide
+  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, c, bd, Agent.rankOf]
+
+theorem roster_orders (w : CellWrites) : HB (launch4 w) hist4 c 0 6 :=
+  (po x1 rfl rfl (by decide) rfl rfl) |>.trans (round4Edge w) |>.trans (po bd rfl rfl (by decide) rfl rfl)
+
+theorem roster_rejected (w : CellWrites) : ¬ callD.RunAdmitted team none_ round2 (launch4 w) hist4 :=
+  fun h => absurd h.2.2.1 (by simp [launch4, launch, counter, round2, team, callK, callD])
+
+#axiomsClean teamAdm
+#axiomsClean runAdmitted_pos
+#axiomsClean hist2_runs_plan_first
+#axiomsClean second_call_orders
+#axiomsClean second_call_rejected
+#axiomsClean hist4_runs_plan_first
+#axiomsClean roster_orders
+#axiomsClean roster_rejected
+
 /-! ## 3. Known gap: `.global` reach orders a third PE's cell (#1181 item 3)
 
 Barrier agents `bk` (PE 0) and `bd` (PE 1) run only their plans, so (d)
