@@ -47,7 +47,9 @@ Results (each `#print axioms` shows only propext, Classical.choice, Quot.sound):
   applies `threshold_stays_enabled` after the producer's first round, where
   both counters are 1. `witness_concrete` instantiates the premise with the
   store's own `putCell` and a state whose signal is 0.
-- B. `sound`: the launch is `SoundLaunch`. `not_detRaceFree`: it is not
+- B. `sound`: the launch is `SoundLaunch`. Since #818 B each CTA's phase
+  counter has the CTA as its one-member roster, and `rosters` checks the roster
+  discipline on each program's script. `not_detRaceFree`: it is not
   `DetRaceFree`, already not `DRF`. The waits are "gpu"-scoped (T01:92,
   T01:130) while the matching notify runs on the other rank; `Mode.Pairs`
   needs each scope to cover both agents (E-CU2), so no happens-before edge
@@ -110,7 +112,9 @@ def launch (cmp : Cmp) (input : Nat → MemCell) (w : CellWrites) : Launch Nat w
   reach := .global
   gridRank := fun _ => 1
   abstractInitial := fun _ => 0
-  roster := fun _ => none
+  -- #818 B: each CTA is the only participant of its `__syncthreads`.
+  roster c := if c = .phase prodCta 0 then some [producer]
+    else if c = .phase consCta 0 then some [consumer] else none
   cells := w
 
 theorem own (c : Agent) : c.within c := by
@@ -225,6 +229,132 @@ theorem shapeOwner {x : Occurrence} (shape : Shape x) {a : Agent} (prog : x.prog
   rcases shape with ⟨b, rfl⟩ | ⟨e, rfl⟩ <;>
     simpa [Occurrence.program?, Occurrence.owner] using prog
 
+/-! ## B, part 1b: the roster discipline (#818 B)
+
+Each program's entries in the trace are a prefix of its script. On the script
+a CTA's `k`-th arrival at its own phase counter follows its wait for `k - 1`,
+and its wait after the `k`-th arrival is for `k`, the roster having one member. -/
+
+def script (cmp : Cmp) (input : Nat → MemCell) (x : Agent) : Trace :=
+  (events cmp input x).map fun e => (x, e.event)
+
+def Prog (cmp : Cmp) (input : Nat → MemCell) (s : Config Nat) : Prop :=
+  s.pending = [] ∧ ∀ x, ∃ j, s.trace.filter (fun y => decide (y.1 = x)) = (script cmp input x).take j ∧
+    (s.pc x = some (.ready j) ∨ s.pc x = (nextOf (events cmp input x) j).cursor)
+
+theorem progStep {s t : Config Nat} {c : Choice} (inv : Prog cmp input s)
+    (move : step (launch cmp input w) s c t) : Prog cmp input t := by
+  obtain ⟨pend, each⟩ := inv
+  cases move with
+  | @segment y pc seg mem atPC code owner access success =>
+    refine ⟨pend, fun x => ?_⟩
+    obtain ⟨j, tr, shape⟩ := each x
+    refine ⟨j, by simpa [Machine.trace, Occurrence.event?] using tr, ?_⟩
+    by_cases hx : x = y
+    · subst hx
+      simp only [Function.update_self]
+      rcases shape with ready | cur
+      · rw [atPC] at ready; cases ready
+        exact .inr rfl
+      · rw [atPC, nextOf_cursor] at cur
+        cases e : (events cmp input x)[j]? <;> simp [e] at cur
+    · simpa [Function.update_of_ne hx] using shape
+  | @fire y h tl k final values atPC owned group =>
+    obtain ⟨j, tr, shape⟩ := each y
+    have hj : (events cmp input y)[j]? = some h ∧ tl = [] ∧ k = fun _ => j + 1 := by
+      rcases shape with ready | cur
+      · rw [atPC] at ready; cases ready
+      · rw [atPC, nextOf_cursor] at cur
+        cases e : (events cmp input y)[j]? <;> simp [e] at cur
+        obtain ⟨rfl, rfl, rfl⟩ := cur
+        exact ⟨rfl, rfl, rfl⟩
+    obtain ⟨get, rfl, rfl⟩ := hj
+    obtain ⟨actor, noInit, -⟩ := events_ok y h (List.mem_of_getElem? get)
+    have hist : final.history = s.history ++ [.issued y h] ∧ final.pending = s.pending := by
+      cases group with
+      | cons _ _ _ fire rest => cases rest; exact ⟨rfl, fire_pending fire noInit⟩
+    have trF : final.trace = s.trace ++ [(y, h.event)] := by
+      simp [Machine.trace, hist.1, Occurrence.event?, actor]
+    refine ⟨hist.2.trans pend, fun x => ?_⟩
+    by_cases hx : x = y
+    · subst hx
+      refine ⟨j + 1, ?_, .inl (by simp)⟩
+      show final.trace.filter _ = _
+      rw [trF, List.filter_append, tr, script, List.take_succ, List.getElem?_map, get]
+      simp
+    · obtain ⟨i, tri, shapei⟩ := each x
+      refine ⟨i, ?_, by simpa [Function.update_of_ne hx] using shapei⟩
+      show final.trace.filter _ = _
+      rw [trF, List.filter_append, tri]
+      simp [Ne.symm hx]
+  | deliver outstanding _ _ _ _ _ _ => simp [pend] at outstanding
+
+theorem progRun {s t : Config Nat} {sched : Schedule} (run : Run (launch cmp input w) s sched t)
+    (inv : Prog cmp input s) : Prog cmp input t := by
+  induction run with
+  | nil => exact inv
+  | cons first _ ih => exact ih (progStep inv first)
+
+theorem progInit (σ : DistState) : Prog cmp input ((launch cmp input w).initial σ) := by
+  refine ⟨rfl, fun x => ⟨0, by simp [Launch.initial, Machine.trace], ?_⟩⟩
+  by_cases h : x = producer ∨ x = consumer
+  · exact .inl (by simp [Launch.initial, launch, h])
+  · right
+    simp only [not_or] at h
+    simp [Launch.initial, launch, h, nextOf_cursor, events]
+
+set_option hygiene false in
+local macro "entry_tac" ms:term : tactic => `(tactic| (
+  refine ⟨fun b hb hc => ?_, fun cmp' n m ms hw hr => ?_⟩ <;>
+  first
+  | (subst hb; subst hc; simp [Counter.IsBarrier] at barrier; done)
+  | (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier] at barrier; done)
+  | (subst hb; subst hc
+     refine ⟨$ms, _, by simp [launch, prodCta, consCta], by simp, rfl, by simp, rfl, ?_⟩
+     first
+     | (left; simp [Trace.arrivals, Event.bump?]; done)
+     | (right; refine ⟨.atomic .cta .acquire, ?_⟩; simp [Trace.arrivals, Event.bump?]))
+  | (obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+     simp [launch, prodCta, consCta] at hr
+     subst hr
+     exact ⟨by simp, rfl, by simp [Trace.arrivals, Event.bump?], by simp [Trace.arrivals, Event.bump?]⟩)
+  | (cases hb; done)
+  | (cases hw; done)))
+
+theorem scriptOK (x : Agent) : RosterDiscipline (launch cmp input w) (script cmp input x) := by
+  unfold script events
+  split_ifs with hp hc
+  · subst hp
+    refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+    simp only [List.length_map, List.length_append, produce, List.length_cons, List.length_nil] at hi
+    interval_cases i <;>
+      simp only [produce, List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+        List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+        waitSignal, storeQueue, arrive, awaitPhase, fence, notify, Event.bump?, Option.some.injEq,
+        reduceCtorEq, Event.wait.injEq] <;>
+      entry_tac [producer]
+  · subst hc
+    refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+    simp only [List.length_map, List.length_append, consume, List.length_cons, List.length_nil] at hi
+    interval_cases i <;>
+      simp only [consume, List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+        List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+        waitSignal, loadQueue, arrive, awaitPhase, fence, notify, Event.bump?, Option.some.injEq,
+        reduceCtorEq, Event.wait.injEq] <;>
+      entry_tac [consumer]
+  · exact fun pre y post e => by simp at e
+
+theorem rosters : ∀ σ sched f, Run (launch cmp input w) ((launch cmp input w).initial σ) sched f →
+    RosterDiscipline (launch cmp input w) f.trace := by
+  intro σ sched f run
+  obtain ⟨-, each⟩ := progRun run (progInit σ)
+  refine RosterDiscipline.of_actors fun x => ?_
+  obtain ⟨j, tr, -⟩ := each x
+  rw [tr]
+  exact (scriptOK x).of_prefix (List.take_prefix _ _)
+
+#print axioms rosters
+
 theorem sound : SoundLaunch (launch cmp input w) where
   localNext := fun _ _ _ _ _ _ => rfl
   footprints := fun a _ => emptySound a
@@ -256,6 +386,7 @@ theorem sound : SoundLaunch (launch cmp input w) where
     have inv := runBasic run (initBasic s)
     exact (shapeOwner (inv.history x hx) px).symm.trans
       (ox.trans (oy.symm.trans (shapeOwner (inv.history y hy) py)))
+  rosters := rosters
 
 #print axioms sound
 
@@ -683,8 +814,14 @@ theorem crossFree {p : Addr} {i j : Nat} (hi : i < 12) (hj : 12 ≤ j) :
     rw [xP.1] at xa
     rw [yC.1] at ya
     exact cons_ne_prod ((Option.some.inj ya).trans (Option.some.inj xa).symm)
-  · obtain ⟨c, _, _, _, _, members, _, _, roster, _⟩ := round
-    simp [launch] at roster
+  · obtain ⟨c, a, b, _, _, members, _, _, roster, _, am, bm, _, _, _, ea, eb, _⟩ := round
+    rw [hx] at ea
+    rw [hy] at eb
+    have ha : a = producer := xP.2 _ ea
+    have hb : b = consumer := (yC.2 _ eb).1
+    subst ha hb
+    simp only [launch] at roster
+    split_ifs at roster <;> cases roster <;> simp [cons_ne_prod, cons_ne_prod.symm] at am bm
   · obtain ⟨_, _, _, rfl⟩ := delivery
     simp [Occurrence.program?] at yC
   · obtain ⟨a, b, _, _, xa, yb, _, _, c', m1, m2, _, acq, pairs⟩ := sync

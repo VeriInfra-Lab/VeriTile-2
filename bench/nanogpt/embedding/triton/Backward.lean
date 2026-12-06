@@ -256,7 +256,9 @@ theorem prog_wpe (hReg : dwte ≠ dwpe) (hC : C ≤ BLOCK)
     region_sum_zero _ _ hReg, zero_add, row_sum _ _ _ _ _ _ c.isLt hC]
   exact if_congr Iff.rfl (hDout _ c) rfl
 
-/-- UNSIGNED (#199). The backward kernel, one program per token, under every
+/-- SIGNED: approved by the user on 2026-12-04 (#199; decision bz), recorded by #1151
+on 2026-12-05.
+The backward kernel, one program per token, under every
 schedule of its atomic adds.
 
 * **Completion:** every program runs to the end, and its atomic events are those
@@ -306,5 +308,86 @@ specification backward_correct (hRegs : [idx, doutR, dwte, dwpe].Nodup) (hC : C 
 end Headline
 
 #axiomsClean backward_correct
+
+/-- Each active lane reads one upstream-gradient cell. Agreeing on those
+cells suffices for equal row events, including their values and addresses. -/
+private theorem rowEvents_congr {tid dst dout off n C BLOCK} {s t : BlockState}
+    (agree : ∀ j : Fin BLOCK, j.val < C → s.readMem dout (n * C + j) = t.readMem dout (n * C + j)) :
+    rowEvents tid dst dout off n C BLOCK s = rowEvents tid dst dout off n C BLOCK t := by
+  unfold rowEvents
+  apply List.filterMap_congr
+  intro j _
+  by_cases h : j.1.val < C
+  · simp [h, agree j.1 h]
+  · simp [h]
+
+/-- Two actual runs at the same pid have the same ordered atomic events
+if the chosen token ID and its active upstream-gradient lanes agree.
+Registers and memory outside those reads may differ. -/
+theorem program_trace_of_inputs {idx dout dwte dwpe T C BLOCK N} {s t : BlockState}
+    (i : GridIndex (tokenGrid N))
+    (left : Kernel.ProgramRun (bwd idx dout dwte dwpe T C BLOCK) (tokenGrid N) s i)
+    (right : Kernel.ProgramRun (bwd idx dout dwte dwpe T C BLOCK) (tokenGrid N) t i)
+    (idEq : s.readMemValue .int idx (tokenOf i) = t.readMemValue .int idx (tokenOf i))
+    (gradEq : ∀ j : Fin BLOCK, j.val < C →
+      s.readMem dout ((tokenOf i).val * C + j) = t.readMem dout ((tokenOf i).val * C + j)) :
+    left.trace = right.trace := by
+  rw [run_trace _ _ _ _ _ _ _ _ _ _ left, run_trace _ _ _ _ _ _ _ _ _ _ right, idEq]
+  exact congrArg₂ List.append (rowEvents_congr gradEq) (rowEvents_congr gradEq)
+
+private theorem outside_sum {dst : RegionName} {row rows C BLOCK o : Nat}
+    (inRange : row < rows) (outside : rows*C ≤ o) (val : Fin BLOCK → ℝ) :
+    (∑ j : Fin BLOCK, if (j : Nat) < C ∧ (dst, row*C+j) = (dst,o) then val j else 0) = 0 := by
+  apply Finset.sum_eq_zero
+  intro j _
+  rw [if_neg]
+  rintro ⟨active, cell⟩
+  have eq := congrArg Prod.snd cell
+  change row*C+j = o at eq
+  have limit := Nat.mul_le_mul_right C (Nat.succ_le_of_lt inRange)
+  rw [Nat.succ_mul] at limit
+  omega
+
+/-- Frame companion to the signed `backward_correct`: outside the allocated
+token and position rows the sum of atomic-add payloads is zero in every
+permutation of all programs' events. A nonempty position launch needs T>0.
+The proof permits an empty launch, padded CTAs and C=0. -/
+theorem backward_correct_frame {N T V C BLOCK : Nat} {idx dout dwte dwpe : RegionName}
+    (s : BlockState) (distinct : dwte ≠ dwpe) (raw : Fin N → ℤ)
+    (range : Spec.IdsInRange V raw) (ids : ∀ n : Fin N, s.readMemValue .int idx n = raw n)
+    (runs : (i : GridIndex (tokenGrid N)) → Kernel.ProgramRun (bwd idx dout dwte dwpe T C BLOCK) (tokenGrid N) s i)
+    (sched : Trace) (order : sched.Perm (allEvents runs)) :
+    (∀ o, V*C ≤ o → sched.atomicAddRealSum (dwte,o) = 0) ∧
+    ((0 < N → 0 < T) → ∀ o, T*C ≤ o → sched.atomicAddRealSum (dwpe,o) = 0) := by
+  constructor
+  · intro o outside
+    rw [atomicAddRealSum_perm order, allEvents_sum]
+    apply Finset.sum_eq_zero
+    intro i _
+    rw [run_trace, atomicAddRealSum_append, rowEvents_sum, rowEvents_sum,
+      region_sum_zero _ _ distinct.symm, add_zero]
+    simp only [ids, toNat_row _ (range _).1]
+    exact outside_sum (Spec.ids raw range (tokenOf i)).isLt outside _
+  · intro positions o outside
+    rw [atomicAddRealSum_perm order, allEvents_sum]
+    apply Finset.sum_eq_zero
+    intro i _
+    have pos := positions (Nat.zero_lt_of_lt (tokenOf i).isLt)
+    rw [run_trace, atomicAddRealSum_append, rowEvents_sum, rowEvents_sum,
+      region_sum_zero _ _ distinct, zero_add]
+    exact outside_sum (Nat.mod_lt _ pos) outside _
+
+/-- For the host token grid N=B*T, any nonempty launch has a positive
+position extent, as required by the position frame. -/
+theorem positions_of_host_geometry {N B T : Nat} (host : N = B*T) : 0 < N → 0 < T := by
+  subst N
+  intro live
+  by_contra h
+  have zero : T = 0 := by omega
+  simp [zero] at live
+
+#axiomsClean positions_of_host_geometry
+#axiomsClean program_trace_of_inputs
+#axiomsClean backward_correct_frame
 
 end VeriTile.Bench.NanoGPT.Embedding

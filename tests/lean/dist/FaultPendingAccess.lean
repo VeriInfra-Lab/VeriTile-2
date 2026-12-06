@@ -215,6 +215,13 @@ theorem sound : SoundLaunch (launch sig) where
   uniqueThreadPath := by
     intro s sched f run x hx y hy c g th ox oy a b px py
     rcases hist sig s run x hx with rfl | rfl <;> simp [Occurrence.owner, putOf, actor] at ox
+  rosters := by
+    intro s sched f run pre x post tr c _
+    have hx : x ∈ f.trace := by rw [tr]; simp
+    obtain ⟨y, hy, ey⟩ := List.mem_filterMap.mp hx
+    rcases hist sig s run y hy with rfl | rfl <;> simp [Occurrence.event?] at ey
+    subst ey
+    exact ⟨fun _ hb => by simp [putOf, Event.bump?] at hb, fun _ _ _ _ h => by simp [putOf] at h⟩
 
 theorem drf : DRF (launch sig) σ := by
   rintro sched f run ⟨i, j, x, y, p, k, k', m, m', _, hx, _, ax, _⟩
@@ -444,6 +451,13 @@ theorem sound : SoundLaunch launch where
     intro s sched f run x hx y hy c g th ox oy a b px py
     have i := inv_run (inv_initial s) run
     exact (shape_owner (i.hist x hx) px).symm.trans (ox.trans (oy.symm.trans (shape_owner (i.hist y hy) py)))
+  rosters := Launch.BarrierFree.rosters fun x ⟨a, pc, _, _, _, _, e, hx⟩ => by
+    obtain ⟨rfl, em⟩ := next_emits e
+    simp only [List.mem_singleton] at hx; subst hx
+    rcases em with rfl | rfl | rfl <;>
+      exact ⟨fun _ hb => by simp [loadF, setF, putOf, Event.bump?] at hb,
+        fun _ _ _ _ h => by simp [loadF, setF, putOf] at h,
+        fun _ _ h hc => by simp [loadF, setF, putOf] at h <;> (subst h; simp [t] at hc)⟩
 
 theorem drf (σ : DistState) : DRF launch σ := by
   rintro sched f run ⟨i, j, x, y, p, k, k', m, m', _, hx, hy, ax, ay, _, notAtomic, _⟩
