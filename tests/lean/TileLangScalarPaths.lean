@@ -119,7 +119,7 @@ private def floorDiv : Program := tilelang {
 #guard decide (evaluate floorDiv [7, -(2^31)] [-3, -1] = [.ok (-3), overflow])
 #guard decide (run floorDiv [7, -(2^31)] [-3, -1] = rejected)
 
--- A floor remainder lies strictly between 0 and the divisor, so `%` cannot overflow;
+-- A floor remainder is 0 or has the divisor's sign and a smaller magnitude, so `%` cannot overflow;
 -- input 1 is the pair on which `//` overflows.
 private def mod : Program := tilelang {
   @tilelang.jit def mod(X, D): {
