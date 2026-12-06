@@ -25,8 +25,11 @@ The rule's preconditions and where they appear here:
     mark, copy-engine write or plain store may precede the arrive on the agent.
     (d) is stated, not derived: no theorem here assumes it. A result citing
     §5.9 must assume or prove `Call.RunAdmitted`. It does not close the
-    route through a `.delivered` wait: every `HB` predecessor of an add to a
-    counted `.delivered a` is ordered (for example copy → B3(b) → put issue).
+    route through a `.delivered` wait: every `HB` predecessor of any write to
+    a counted `.delivered a` is ordered (for example copy → B3(b) → put issue;
+    `delivery_wait_orders_copy` in `tests/lean/dist/HostBarrierPrefix.lean`).
+    The delivery wait orders only the counted transfers' payloads; other `HB`
+    predecessors that reach the peer through it need a named assumption.
 
 One dynamic call of `nvshmemx_barrier_on_stream(team, stream)` on PE `d` is
 lowered over the existing host history `StreamJoinOrder.HostStep` to a proxy
