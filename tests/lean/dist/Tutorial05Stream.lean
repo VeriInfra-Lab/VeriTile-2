@@ -26,7 +26,7 @@ with arbitrary CAS operations, deliveries and complete CTA rounds elsewhere. -/
 theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes)) (edge : DirectHB l h p i j) :
     ∃ x, h[i]? = some x ∧ x.program? = some a := by
-  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count⟩ := edge
+  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count|m6⟩ := edge
   all_goals rw [target] at hy; cases hy
   · obtain ⟨agent,px,py⟩ := po; cases py; exact ⟨x,hx,px⟩
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := round
@@ -35,6 +35,9 @@ theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
   · obtain ⟨_,_,_,_,_,bad,_⟩ := rel; cases bad
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
+  · obtain ⟨_,edge⟩ := m6.round
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := edge
+    simp [target,Occurrence.event?] at atEnd
 
 theorem firstTileNoHB {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes))
@@ -204,7 +207,7 @@ def relaxedEndpoints : History := endpoints.set 4 (.issued (lane 0 1)
 
 theorem relaxedCASNoDirect (base : Launch P) :
     ¬ DirectHB (phaseLaunch base) relaxedEndpoints payload 3 4 := by
-  rintro ⟨x,y,hx,hy,lt,po|round|tx|rf|count⟩
+  rintro ⟨x,y,hx,hy,lt,po|round|tx|rf|count|m6⟩
   all_goals change some _ = some x at hx; cases hx
   all_goals change some _ = some y at hy; cases hy
   · obtain ⟨_,a,b⟩ := po; cases a; cases b
@@ -217,6 +220,9 @@ theorem relaxedCASNoDirect (base : Launch P) :
     cases a; cases b; rcases h with ⟨_,impossible,_⟩; cases impossible
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,atR,group,_⟩ := count
     change some _ = some _ at atR; cases atR; cases group
+  · obtain ⟨_,edge⟩ := m6.round
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := edge
+    change some _ = some _ at atEnd; cases atEnd
 #print axioms relaxedCASNoDirect
 
 private def give : Emission := ⟨host 1,.bump ⟨streamCounter 1 false,.add,1,.atomic .gpu .release⟩,.noValue⟩

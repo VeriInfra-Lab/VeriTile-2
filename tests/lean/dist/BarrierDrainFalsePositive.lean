@@ -2,22 +2,25 @@ import VeriTile.Dist.Judgment
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import tests.lean.dist.FetchAddObservation
 
-/-! Known false positive (decision cp, option (a′)): this theorem must FAIL once M6 (#1091)
-makes the PE barrier complete the caller's transfers; the M6 PR must delete or invert it.
+/-! The false positive of decision cp, option (a′), is removed by M6 (#1091, design
+prototype). The file keeps its name for the gate's module list; it no longer proves the
+false positive.
 
 A CTA issues `putmem_nbi_block` from its own shared memory, calls `barrier_all_block` and
 returns. NVSHMEM documents that the barrier completes the put (E-NV13, M6 in
-`documents/dist/TritonDistSubset.md`), so on hardware the source is read before the CTA
-returns. The model's barrier does not wait for the put until M6, so the CTA can return
-with the NBI put pending, and `PendingFault` case 2 (dead source space) makes the launch
-not `Safe` (`documents/dist/DeliveryPremises.md`, "Liveness is not a premise").
-`lower_put` and `lower_barrier` show that the TritonDist lowering `Shmem.Call.lower`
-emits exactly the events of the launch. "This theorem" is `fault_after_return`: on the
-run `run` it reaches a `Fault` through `PendingFault` case 2, and `not_safe` follows from
-it. The launch carries the roster `[me, peer]` of the PE barrier on `.rendezvous 1`, and
-`trace_rosters` checks that the trace of `run` keeps `RosterDiscipline`, so the roster
-obligation does not reject the launch on that run. From the third bv refutation, probe
-`BarrierDrain`. -/
+`documents/dist/TritonDistSubset.md`). Before M6 the model's barrier did not wait for the
+put: the 9-step schedule `oldSchedule` reached a configuration where the CTA had returned
+with the put pending, a `Fault` through `PendingFault` case 2 (`fault_after_return`).
+
+With M6, `PendingArrival` holds the CTA's barrier arrival back while its bound put is
+pending:
+- `arrival_blocked`: on every machine where the put is pending, the arrival cannot fire,
+  and it is a `BlockedMember` (blocked, not a fault);
+- `oldSchedule_not_run`: the schedule of `fault_after_return` is no longer a run, so that
+  theorem fails;
+- `drained`: the schedule that delivers the put first completes with nothing pending, so
+  no `PendingFault`, and its history has the M6 edge from the delivery to the other
+  member's return (`edge_to_peer_return`). -/
 
 namespace VeriTile.Tests.BarrierDrainFalsePositive
 open VeriTile.Dist
@@ -84,28 +87,89 @@ theorem evs_me : evs me = [.initiate putT, .bump ⟨.rendezvous 1, .add, 1, .shm
 theorem evs_peer : evs peer = [.bump ⟨.rendezvous 1, .add, 1, .shmem .release⟩,
     .wait (.rendezvous 1) .ge 2 (.shmem .acquire)] := rfl
 
-
 def B : Bump := ⟨.rendezvous 1, .add, 1, .shmem .release⟩
 def R : Counter := .rendezvous 1
 def acq : Mode := .shmem .acquire
 
-/-- The events of the run below, in trace order. -/
-def T : Trace := [(me, .initiate putT), (me, .bump B), (peer, .bump B), (me, .wait R .ge 2 acq)]
-
 theorem me_ne_peer : me ≠ peer := by decide
 theorem peer_ne_me : peer ≠ me := by decide
 
+/-! ### M6 holds the arrival back. -/
+
+/-- While the put is pending, `me`'s arrival cannot fire, and it is blocked, not a fault. -/
+theorem arrival_blocked (s : Machine) (start : Nat) (vals : Option (List VeriTile.Triton.MemCell))
+    (pend : (⟨me, putT, start, vals⟩ : Outstanding) ∈ s.pending) :
+    (¬ ∃ m vs, FireGroup launch me s [⟨me, .bump B, .noValue⟩] m vs) ∧
+      BlockedMember launch s ⟨me, .bump B, .noValue⟩ := by
+  have held : PendingFence s ⟨me, .bump B, .noValue⟩ :=
+    .inr ⟨⟨1, .release, rfl⟩, _, pend, rfl, by simp [putT]⟩
+  refine ⟨?_, ?_, ?_, .inl held⟩
+  · rintro ⟨m, vs, g⟩
+    cases g with
+    | cons _ _ ordered _ _ => exact ordered held
+  · intro k p m h; simp [Event.accesses, Bump.accesses, B] at h
+  · intro k p m h; simp [Event.accesses, Bump.accesses, B] at h
+
+/-- The schedule of the former `fault_after_return`. -/
+def oldSchedule : Schedule :=
+  [.agent me, .agent me, .agent me, .agent me, .agent peer, .agent peer,
+   .agent me, .agent me, .agent me]
+
 set_option maxHeartbeats 1000000 in
-/-- Rank 0's CTA initiates the put, arrives, passes the barrier once rank 1 arrived,
-and returns, while the put is still pending. -/
-theorem run (σ : DistState) : ∃ f, Run launch (launch.initial σ)
-      [.agent me, .agent me, .agent me, .agent me, .agent peer, .agent peer,
-       .agent me, .agent me, .agent me] f ∧
-      (∀ a, a ≠ peer → f.pc a = none) ∧ (⟨me, putT, 1, none⟩ : Outstanding) ∈ f.pending ∧
-      f.trace = T := by
+/-- The former `fault_after_return` fails: its schedule is no longer a run, since its
+fourth step fires `me`'s arrival while the put is pending. -/
+theorem oldSchedule_not_run (σ : DistState) (f : Config Nat) :
+    ¬ Run launch (launch.initial σ) oldSchedule f := by
+  intro run
+  simp only [oldSchedule] at run
+  rcases run with _ | ⟨s1, _ | ⟨s2, _ | ⟨s3, _ | ⟨s4, -⟩⟩⟩⟩
+  cases s1 with
+  | fire atPC => simp [Launch.initial, launch] at atPC
+  | segment atPC code _ _ _ =>
+  simp [Launch.initial, launch] at atPC
+  subst atPC code
+  cases s2 with
+  | segment atPC => simp [Launch.initial, launch, evs_me, Next.cursor, Function.update] at atPC
+  | fire atPC _ g2 =>
+  simp [Launch.initial, launch, evs_me, Next.cursor, Function.update] at atPC
+  obtain ⟨rfl, rfl, rfl⟩ := atPC
+  rcases g2 with _ | ⟨_, _, _, fire2, rest2⟩
+  cases rest2
+  cases fire2
+  cases s3 with
+  | fire atPC => simp [Function.update] at atPC
+  | segment atPC code _ _ _ =>
+  simp [Function.update] at atPC
+  subst atPC code
+  cases s4 with
+  | segment atPC => simp [launch, evs_me, Next.cursor, Function.update] at atPC
+  | fire atPC _ g4 =>
+  simp [launch, evs_me, Next.cursor, Function.update] at atPC
+  obtain ⟨rfl, rfl, rfl⟩ := atPC
+  refine (arrival_blocked _ 1 none ?_).1 ⟨_, _, g4⟩
+  first | exact List.mem_cons_self | simp [Launch.initial, putT]
+
+/-- The run that delivers the put before `me` arrives. -/
+def drainedSchedule : Schedule :=
+  [.agent me, .agent me, .delivery 1, .agent me, .agent me, .agent peer, .agent peer,
+   .agent me, .agent me, .agent me, .agent peer, .agent peer, .agent peer]
+
+/-- The history of the drained run. -/
+def H : History :=
+  [.segment me ∅ ∅, .issued me ⟨me, .initiate putT, .noValue⟩, .delivered me putT 1,
+   .segment me ∅ ∅, .issued me ⟨me, .bump B, .noValue⟩, .segment peer ∅ ∅,
+   .issued peer ⟨peer, .bump B, .noValue⟩, .segment me ∅ ∅, .issued me ⟨me, .wait R .ge 2 acq, .noValue⟩,
+   .segment me ∅ ∅, .segment peer ∅ ∅, .issued peer ⟨peer, .wait R .ge 2 acq, .noValue⟩,
+   .segment peer ∅ ∅]
+
+set_option maxHeartbeats 4000000 in
+theorem drained (σ : DistState) : ∃ f, Run launch (launch.initial σ) drainedSchedule f ∧
+    Complete f ∧ f.pending = [] ∧ f.history = H := by
   refine ⟨_, .cons (.segment (a := me) (pc := 0) ?_ rfl rfl ?_ rfl)
     (.cons (.fire (a := me) (h := ⟨me, .initiate putT, .noValue⟩) (t := []) (k := fun _ => 0 + 1) ?_ ?_
       (.cons ?_ ?_ ?_ (.initiate me putT rfl) (.nil _)))
+    (.cons (.deliver (pre := []) (post := []) (o := ⟨me, putT, 1, none⟩)
+      (b := ⟨.delivered me, .add, 1, .shmem .release⟩) (old := 0) ?_ rfl ?_ ?_ ?_ ?_ ?_)
     (.cons (.segment (a := me) (pc := 0 + 1) ?_ rfl rfl ?_ rfl)
     (.cons (.fire (a := me) (h := ⟨me, .bump B, .noValue⟩) (t := []) (k := fun _ => 0 + 1 + 1) ?_ ?_
       (.cons ?_ ?_ ?_ (.bump me B 0 ?_) (.nil _)))
@@ -115,60 +179,47 @@ theorem run (σ : DistState) : ∃ f, Run launch (launch.initial σ)
     (.cons (.segment (a := me) (pc := 0 + 1 + 1) ?_ rfl rfl ?_ rfl)
     (.cons (.fire (a := me) (h := ⟨me, .wait R .ge 2 acq, .noValue⟩) (t := []) (k := fun _ => 0 + 1 + 1 + 1) ?_ ?_
       (.cons ?_ ?_ ?_ (.wait me R .ge 2 acq 2 ?_ ?_) (.nil _)))
-    (.cons (.segment (a := me) (pc := 0 + 1 + 1 + 1) ?_ rfl rfl ?_ rfl) (.nil _))))))))), ?_, ?_, ?_⟩
+    (.cons (.segment (a := me) (pc := 0 + 1 + 1 + 1) ?_ rfl rfl ?_ rfl)
+    (.cons (.segment (a := peer) (pc := 0 + 1) ?_ rfl rfl ?_ rfl)
+    (.cons (.fire (a := peer) (h := ⟨peer, .wait R .ge 2 acq, .noValue⟩) (t := []) (k := fun _ => 0 + 1 + 1) ?_ ?_
+      (.cons ?_ ?_ ?_ (.wait peer R .ge 2 acq 2 ?_ ?_) (.nil _)))
+    (.cons (.segment (a := peer) (pc := 0 + 1 + 1) ?_ rfl rfl ?_ rfl) (.nil _))))))))))))),
+    ?_, ?_, ?_⟩
   all_goals
     simp [Launch.initial, launch, evs_me, evs_peer, emptySegment, Next.cursor, Function.update,
       me_ne_peer, peer_ne_me, Machine.trace, InFlight, Transfer.pending, PendingFence, Machine.count?,
       Counter.value, Occurrence.event?, Event.bump?, Launch.initialCount, B, R, acq, Event.accesses,
-      Bump.accesses, Event.AccessibleBy, Cmp.holds, putT, buf, out]
+      Bump.accesses, Event.AccessibleBy, Cmp.holds, putT, buf, out, Complete, FencedBefore]
   all_goals first
     | decide
     | rfl
     | (intro a h1 h2; simp [h1, h2])
+    | (intro (x : Agent); by_cases h1 : x = me <;> by_cases h2 : x = peer <;> simp_all)
+    | (intro k p m h; rcases h with ⟨-, rfl, -⟩ | ⟨-, rfl, -⟩ <;> decide)
 
-/-- The configuration after the return is a `Fault`: the pending NBI put reads its
-source in CTA `c0`'s shared memory, which is not live since no agent of `c0` runs. -/
-theorem fault_after_return (σ : DistState) : ∃ f, Run launch (launch.initial σ)
-      [.agent me, .agent me, .agent me, .agent me, .agent peer, .agent peer,
-       .agent me, .agent me, .agent me] f ∧ Fault launch f := by
-  obtain ⟨f, r, idle, pend, -⟩ := run σ
-  refine ⟨f, r, .inr ⟨_, pend, .inr (.inl ⟨.load, buf, .plain, by simp [Event.accesses, putT], ?_⟩)⟩⟩
-  simp only [buf, Space.live]
-  rintro ⟨t, a, g, ha, w⟩
-  by_cases e : a = peer
-  · subst e; simp [peer, c0, c1, Agent.within, Agent.cta?] at w
-  · exact ha (idle a e)
-
-/-- Hence the launch is not `Safe`, so not `ImplementsAll` for any spec, although the
-same program is correct on hardware by E-NV13 (the barrier completes the put). -/
-theorem not_safe (σ : DistState) : ¬ Safe launch σ ∧ ∀ spec, ¬ ImplementsAll launch σ spec := by
-  have h : ¬ Safe launch σ := fun ⟨_, _, ok⟩ => by
-    obtain ⟨f, r, bad⟩ := fault_after_return σ
-    exact ok _ _ r bad
-  exact ⟨h, fun _ i => h i.1⟩
-
-/-- Control: the trace of `run` keeps the roster discipline of the PE barrier, so the
-launch is not rejected through `SoundLaunch.rosters` on that run. -/
-theorem trace_rosters : RosterDiscipline launch T := by
-  intro pre x post h c _
-  rcases pre with _ | ⟨p1, _ | ⟨p2, _ | ⟨p3, _ | ⟨p4, pre⟩⟩⟩⟩ <;> simp [T] at h
-  all_goals
-    casesm* _ ∧ _
-    subst_vars
-    refine ⟨fun b hb hc => ?_, fun cmp n m members hw hr => ?_⟩
-  all_goals simp [Event.bump?, B, R, acq] at *
-  all_goals (try subst hb; try subst hc)
-  all_goals (try obtain ⟨rfl, rfl, rfl, rfl⟩ := hw)
-  all_goals first
-    | exact ⟨[me, peer], by
-        simp [launch, Launch.initialCount, Trace.arrivals, Event.bump?, me_ne_peer, peer_ne_me]⟩
-    | (simp [launch] at hr; subst hr
-       simp [Trace.arrivals, Event.bump?, me_ne_peer, peer_ne_me])
+set_option maxHeartbeats 4000000 in
+/-- The M6 edge: the delivery of `me`'s put happens before `peer`'s return from the
+barrier, at `out` on rank 1, on the drained run's history. -/
+theorem edge_to_peer_return (σ : DistState) : ∃ f, Run launch (launch.initial σ) drainedSchedule f ∧
+    BarrierCompletionEdge launch f.history out 2 11 ∧ HB launch f.history out 2 11 := by
+  obtain ⟨f, run, -, -, hist⟩ := drained σ
+  have edge : BarrierCompletionEdge launch H out 2 11 := by
+    refine ⟨me, putT, 1, 4, 1, .release, rfl, by decide, rfl, ?_⟩
+    refine ⟨R, me, peer, B.mode, acq, [me, peer], 1, trivial, rfl, by decide, by simp, by simp,
+      rfl, by decide, by decide, rfl, rfl, ?_, ?_, ?_⟩
+    · simp [H, Occurrence.event?, Event.bump?, B, R, acq, putT]
+    · simp [H, Occurrence.event?, Event.bump?, B, R, acq, putT, me_ne_peer, peer_ne_me]
+    · simp [Mode.Pairs, launch, B, acq]
+      exact ⟨rfl, rfl⟩
+  refine ⟨f, run, ?_⟩
+  rw [hist]
+  exact ⟨edge, .single ⟨_, _, rfl, rfl, by decide, .inr (.inr (.inr (.inr (.inr edge))))⟩⟩
 
 #axiomsClean lower_put
 #axiomsClean lower_barrier
-#axiomsClean fault_after_return
-#axiomsClean not_safe
-#axiomsClean trace_rosters
+#axiomsClean arrival_blocked
+#axiomsClean oldSchedule_not_run
+#axiomsClean drained
+#axiomsClean edge_to_peer_return
 
 end VeriTile.Tests.BarrierDrainFalsePositive

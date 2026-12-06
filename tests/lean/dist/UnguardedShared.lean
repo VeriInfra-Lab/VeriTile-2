@@ -95,7 +95,7 @@ private theorem noEdge (g : ThreadGuard) (i j : Nat) : ¬ DirectHB (launch g) (h
   have hx' : x = occurrence g t0 := (Option.some.inj hx).symm
   have hy' : y = occurrence g t1 := (Option.some.inj hy).symm
   subst x; subst y
-  rcases rel with po | round | delivery | sync | count
+  rcases rel with po | round | delivery | sync | count | m6
   · obtain ⟨a, h0, h1⟩ := po
     have ne : t0 ≠ t1 := by decide
     exact ne ((Option.some.inj h0).trans (Option.some.inj h1).symm)
@@ -107,6 +107,9 @@ private theorem noEdge (g : ThreadGuard) (i j : Nat) : ¬ DirectHB (launch g) (h
     cases h
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
     cases src
+  · obtain ⟨_, edge⟩ := m6.round
+    obtain ⟨_, _, _, _, _, _, _, _, h, _⟩ := edge
+    cases h
 
 private theorem unguardedHistoryRaces : DataRace (launch .all) (history .all) := by
   refine ⟨0, 1, occurrence .all t0, occurrence .all t1, scratch, .store, .store, .plain, .plain,

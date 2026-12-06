@@ -69,7 +69,7 @@ theorem run2 (nbi : t.nbi = true) (sizes : t.src.length = t.dst.length) (owned :
     refine .cons ?_ ?_ ?_ ?_ (.nil _)
     · intro k p m h; simp [iss, Event.accesses, nbi] at h
     · intro k p m h; simp [iss, Event.accesses, nbi] at h
-    · rintro ⟨_, ho, _⟩; simp [c1, Launch.initial] at ho
+    · rintro (⟨_, ho, _⟩ | ⟨_, _, ho, _⟩) <;> simp [c1, Launch.initial] at ho
     · have := Fire.initiate (l := launch prog actor t) (s := (c1 prog actor t σ).toMachine) actor t sizes
       simpa [c1, Launch.initial, o, nbi] using this
   have s2 := step.fire (l := launch prog actor t) (s := c1 prog actor t σ) (a := prog)

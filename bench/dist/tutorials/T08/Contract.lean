@@ -82,9 +82,10 @@ theorem fire_ready {P} (l : Launch P) (s : Config P) (r chunk : Nat)
       simp [e,poll,Event.accesses] at hp
       rcases hp with ⟨_,rfl,_⟩
       exact free
-    · intro h
+    · rintro (h | ⟨⟨_, _, ev⟩, _⟩)
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,impossible,_⟩ := h
       contradiction
+      all_goals first | (cases ev; done) | (simp_all; done)
     · exact Fire.wait (l := l) (s := s.toMachine) _ (.word (word r "ready" chunk)) .eq 1 .plain 1 one rfl
     · exact .nil _
   have step_ := step.fire waiting (by simp [poll,Agent.within,Agent.cta?]) group
@@ -128,7 +129,7 @@ private theorem noCross {P} (l : Launch P) (p : Addr) (u : MemCell → MemCell) 
       ∀ e, y.event? = some e → e.2 = addEvent ∨ e.2 = publish ∨ e.2 = poll mode := by
     interval_cases j <;> simp [fragment] at hy <;> subst y <;>
       simp [issue, worker, Occurrence.program?, Occurrence.event?]
-  rcases h with po | round | delivery | sync | count
+  rcases h with po | round | delivery | sync | count | m6
   · obtain ⟨a,h1,h2⟩ := po
     rw [source.1] at h1
     exact target.1 (h1 ▸ h2)
@@ -154,6 +155,9 @@ private theorem noCross {P} (l : Launch P) (p : Addr) (u : MemCell → MemCell) 
     have eq : e = addEvent := source.2 (a,e) (by simpa using src)
     rw [eq] at bumped
     contradiction
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    rw [hx] at del; cases del
+    simp [Occurrence.program?] at source
 
 /-- Even granting the consumer an acquire on the ready word, the earlier CTA's
 plain output store has no happens-before path to the consumer's plain load. -/

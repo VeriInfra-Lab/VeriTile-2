@@ -111,7 +111,7 @@ private theorem issueStep {w s a pc mem v} (cursor : s.pc a = some (.waiting (e 
   apply FireGroup.cons (x := e a pc)
   · exact accessible
   · exact free
-  · intro ⟨t,member,_⟩; simp [empty] at member
+  · rintro (⟨t,member,_⟩ | ⟨_,t,member,_⟩) <;> simp [empty] at member
   · exact fire
   · exact .nil _
 

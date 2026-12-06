@@ -93,13 +93,28 @@ def CountingEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
     (cmp = .ge ∨ cmp = .eq ∨ cmp = .gt) ∧ ¬ c.IsBarrier ∧
     (∀ k x, i < k → k < j → h[k]? = some x → x.onlyAddsTo c) ∧ Mode.Pairs l.reach p a b m m'
 
+/-- M6 (#1091; the edge and its `reach` form agreed on 2026-12-01, list ag D2). The PE
+barrier returns only after the calling agent's earlier transfers have their matching
+completions (E-NV13, `TritonDistSubset.md` M6). The delivery at `i` of a transfer that `a`
+initiated at `s` happens before the round-`k` barrier wait (the return) of every member
+`b` at `j`, when `a`'s round-`k` arrival at `r` comes after `s`. `RoundEdge` pairs that
+arrival with the wait; with the shmem modes of the PE barrier its `Mode.Pairs` is the
+agreed bound `l.reach = .global ∨ p.space = .global b.rankOf`, with the returning member
+as observer. Only the caller's own transfers (D7): the transfer's owner is the arrival's
+issuer. `PendingArrival` makes the step relation enforce `i < j`. -/
+def BarrierCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
+  ∃ a t s r n o, h[i]? = some (.delivered a t s) ∧ s < r ∧
+    (h[r]? >>= Occurrence.event?) = some (a, .bump ⟨.rendezvous n, .add, 1, .shmem o⟩) ∧
+    RoundEdge l h p r j
+
 def DirectHB (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
   ∃ x y, h[i]? = some x ∧ h[j]? = some y ∧ i < j ∧
     ((∃ a, x.program? = some a ∧ y.program? = some a) ∨
       RoundEdge l h p i j ∨
       (∃ a t, x.event? = some (a,.initiate t) ∧ y = .delivered a t i) ∨
       (∃ a b c m, x.event? = some a ∧ y.event? = some b ∧ a.2.releaseOf? = some (c,m) ∧
-        ReadsFrom h i j c ∧ SyncEdge l.reach p a b) ∨ CountingEdge l h p i j)
+        ReadsFrom h i j c ∧ SyncEdge l.reach p a b) ∨ CountingEdge l h p i j ∨
+      BarrierCompletionEdge l h p i j)
 
 /-- S4.3/#49. Scope visibility is indexed by the cell throughout the chain. -/
 def HB (l : Launch P) (h : History) (p : Addr) := Relation.TransGen (DirectHB l h p)
@@ -127,7 +142,27 @@ theorem CountingEdge.hb {l : Launch P} {h : History} {p : Addr} {i j : Nat}
   obtain ⟨_, _, _, _, _, _, _, _, _, lt, src, _, dst, _⟩ := id edge
   obtain ⟨x, hx, _⟩ := Option.bind_eq_some_iff.mp src
   obtain ⟨y, hy, _⟩ := Option.bind_eq_some_iff.mp dst
-  exact .single ⟨x,y,hx,hy,lt, Or.inr (Or.inr (Or.inr (Or.inr edge)))⟩
+  exact .single ⟨x,y,hx,hy,lt, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl edge))))⟩
+
+/-- The source of an M6 edge is a delivery. -/
+theorem BarrierCompletionEdge.delivered {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : BarrierCompletionEdge l h p i j) : ∃ a t s, h[i]? = some (.delivered a t s) := by
+  obtain ⟨a, t, s, _, _, _, at_, _⟩ := edge
+  exact ⟨a, t, s, at_⟩
+
+/-- The target of an M6 edge is the target of a `RoundEdge` from a PE-barrier arrival. -/
+theorem BarrierCompletionEdge.round {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : BarrierCompletionEdge l h p i j) : ∃ r, RoundEdge l h p r j := by
+  obtain ⟨_, _, _, r, _, _, _, _, _, round⟩ := edge
+  exact ⟨r, round⟩
+
+/-- The target of an M6 edge is a `ge` wait on a barrier counter. -/
+theorem BarrierCompletionEdge.target {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : BarrierCompletionEdge l h p i j) :
+    ∃ b c n m, (h[j]? >>= Occurrence.event?) = some (b, .wait c .ge n m) ∧ c.IsBarrier := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, c, _, b, _, m, _, k, kind, _, _, _, _, _, _, _, _, dst, _⟩ := edge
+  refine ⟨b, c, _, m, dst, ?_⟩
+  cases c <;> simp_all [Counter.IsBarrier]
 
 def DataRace (l : Launch P) (h : History) : Prop :=
   ∃ i j x y p k k' m m', i < j ∧ h[i]? = some x ∧ h[j]? = some y ∧

@@ -4024,7 +4024,7 @@ theorem ph_edge_program (w : CellWrites) (σ₀ : DistState) {sched : Schedule} 
     {x y : Occurrence} (hx : f.history[i]? = some x) (hy : f.history[j]? = some y) :
     x.program? = y.program? := by
   have inv := lineRun ph_noInit run (lineInitial phScript w σ₀)
-  obtain ⟨x', y', hx', hy', _, po | round | del | sync | count⟩ := edge
+  obtain ⟨x', y', hx', hy', _, po | round | del | sync | count | m6⟩ := edge
   all_goals
     rw [hx] at hx'; rw [hy] at hy'
     cases hx'; cases hy'
@@ -4057,6 +4057,9 @@ theorem ph_edge_program (w : CellWrites) (σ₀ : DistState) {sched : Schedule} 
       rcases he with rfl | rfl | rfl | rfl <;> simp [phAdd, phWait, phStore, phRel, Event.bump?] at bump
       · obtain ⟨rfl, -⟩ := bump
         exact (nb (by simp [pc0, Counter.IsBarrier])).elim
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    rcases ph_shape inv (List.mem_of_getElem? hx) with ⟨_, rfl⟩ | ⟨a', v, _, e, he, rfl⟩ <;>
+      simp [hx, segOf] at del
 
 /-- `HB` between two occurrences of a reachable history of the phase lock
 implies that both belong to one program. -/

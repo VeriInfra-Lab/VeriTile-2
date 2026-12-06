@@ -312,7 +312,7 @@ example (l : Launch P) (a b : Agent) (p : Addr) (apart : a ≠ b) :
     cases chain with
     | tail earlier last => have := hb_lt earlier; have := direct_lt last; omega
     | single edge =>
-      obtain ⟨x,y,hx,hy,_,po | barrier | delivery | sync | count⟩ := edge
+      obtain ⟨x,y,hx,hy,_,po | barrier | delivery | sync | count | m6⟩ := edge
       all_goals simp [setWord] at hx hy; subst x; subst y
       · obtain ⟨who,h₁,h₂⟩ := po
         simp_all [Occurrence.program?]
@@ -325,6 +325,9 @@ example (l : Launch P) (a b : Agent) (p : Addr) (apart : a ≠ b) :
         subst a'; subst b'
         simp [SyncEdge, Event.acquireOf?] at e
       · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := count
+        simp [setWord, Occurrence.event?] at obs
+      · obtain ⟨_,edge⟩ := m6.round
+        obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := edge
         simp [setWord, Occurrence.event?] at obs
   · simp [setWord, Occurrence.discardedAddAt]
 

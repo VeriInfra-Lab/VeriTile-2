@@ -67,7 +67,7 @@ private theorem issue_step {l : Launch PC} (s : Config PC) (a : Agent) (e : Emis
     (empty : s.pending = []) (effect : Fire l s.toMachine e out s.pending v) :
     step l s (.agent a) (fired s a e (cont [v]) out) := by
   exact step.fire (k := cont) (values := [v]) on (by intro x h; simp at h; subst x; exact owner)
-    (.cons access (fun _ p _ _ => free p) (fun ⟨x,h,_⟩ => by simp [empty] at h) effect (.nil _))
+    (.cons access (fun _ p _ _ => free p) (by rintro (⟨x,h,_⟩ | ⟨_,x,h,_⟩) <;> simp [empty] at h) effect (.nil _))
 
 private theorem actor_ne (q : Bool) : actor q ≠ actor (!q) := by cases q <;> decide
 private theorem self (q : Bool) : (actor q).within (actor q) := by cases q <;> rfl

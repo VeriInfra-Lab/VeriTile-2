@@ -134,7 +134,7 @@ private theorem announce_turn (w : CellWrites) (s : DistState) :
     simp [opening,issued,fired,Launch.initial,Machine.trace,Occurrence.event?,issue] at mem
     obtain ⟨_,rfl⟩ := mem
     decide
-  · rintro ⟨o,mem,i,mode,b,p,r,_,_,_,atFence,rest⟩
+  · rintro (⟨o,mem,i,mode,b,p,r,_,_,_,atFence,rest⟩ | ⟨⟨_, _, ev⟩, _⟩)
     have notFence : ∀ (j : Nat), ((opening (issued Bool.false w s) sender notify 1).history[j]? >>= Occurrence.event?) ≠
         some (notify.actor,Event.fence (.shmem mode)) := by
       intro j
@@ -144,6 +144,7 @@ private theorem announce_turn (w : CellWrites) (s : DistState) :
         | zero => simp [opening,issued,fired,Launch.initial,Occurrence.event?,issue]
         | succ j => cases j <;> simp [opening,issued,fired,Launch.initial,Occurrence.event?]
     exact notFence i atFence
+    all_goals first | (cases ev; done) | (simp_all; done)
   · exact Fire.bump _ _ 0 (by intro h; cases h)
 
 private theorem poll_turn (c : Bool) (w : CellWrites) (b : Config Nat)

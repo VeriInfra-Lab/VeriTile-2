@@ -59,10 +59,14 @@ private theorem countingEdge (l : Launch Nat) (h : History) (p : Addr) (i j : Na
     refine ⟨a,e,b,c,amount,m,cmp,n,m',lt,src,bump,dst,cmpOk,notBarrier,?_,pairs⟩
   · exact (between (fun o => Iff.of_eq (onlyAdds o c)) h i j).mp adds
   · exact (between (fun o => Iff.of_eq (onlyAdds o c)) h i j).mpr adds
+private theorem barrierEdge (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
+    BarrierCompletionEdge l (h.map syncOccurrence) p i j ↔ BarrierCompletionEdge l h p i j := by
+  simp only [BarrierCompletionEdge,indexed,roundEdge]
+  simp only [List.getElem?_map,Option.map_eq_some_iff,delivered,exists_eq_right]
 private theorem direct (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
     DirectHB l (h.map syncOccurrence) p i j ↔ DirectHB l h p i j := by
   simp only [DirectHB,List.getElem?_map,Option.map_eq_some_iff,
-    roundEdge,countingEdge,readsFrom]
+    roundEdge,countingEdge,readsFrom,barrierEdge]
   constructor
   · rintro ⟨_,_,⟨x,hx,rfl⟩,⟨y,hy,rfl⟩,le,edge⟩
     exact ⟨x,y,hx,hy,le,by simpa only [prog,event,delivered] using edge⟩

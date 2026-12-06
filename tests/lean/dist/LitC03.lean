@@ -167,9 +167,18 @@ theorem noAcquireDelivered : ∀ y ∈ H, ∀ e, y.event? = some e → ∀ m, e.
     simp [Occurrence.event?, e1, ef, e2, ew] at he <;> subst he <;>
     simp [Event.acquireOf?, AccessKind.reads]
 
+/-- No occurrence of `H` is a `ge` wait on a barrier counter: `H` has no PE barrier, so
+no M6 edge (#1091) ends in it. -/
+theorem noBarrierWait : ∀ y ∈ H, ∀ e, y.event? = some e → ∀ c n m, e.2 = .wait c .ge n m → ¬ c.IsBarrier := by
+  intro y hy e he c n m hw
+  simp only [H, List.mem_cons, List.not_mem_nil, or_false] at hy
+  rcases hy with h|h|h|h|h|h|h|h|h|h|h|h <;> subst h <;>
+    simp [Occurrence.event?, e1, ef, e2, ew] at he <;> subst he <;>
+    simp_all [Counter.IsBarrier]
+
 /-- The delivery of `t1` (position 7) starts no happens-before edge. -/
 theorem noEdgeFromFirstDelivery (l : Launch P) (p : Addr) (k : Nat) : ¬ DirectHB l H p 7 k := by
-  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count⟩
+  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩
   all_goals simp [H] at hx; subst hx
   · simp [Occurrence.program?] at po
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,src,_⟩ := round
@@ -187,6 +196,9 @@ theorem noEdgeFromFirstDelivery (l : Launch P) (p : Addr) (k : Nat) : ¬ DirectH
     simp [Event.bump?, t1] at bump; obtain ⟨rfl, -⟩ := bump
     obtain ⟨z, hz, ez⟩ := Option.bind_eq_some_iff.mp dst
     exact noAcquireDelivered z (List.mem_of_getElem? hz) _ ez m' (by simp [Event.acquireOf?])
+  · obtain ⟨b, c, n, m, dst, bar⟩ := m6.target
+    obtain ⟨z, hz, ez⟩ := Option.bind_eq_some_iff.mp dst
+    exact noBarrierWait z (List.mem_of_getElem? hz) _ ez c n m rfl bar
 
 /-- LIT-c03: the reader's load of `a` races with the delivery of
 the first put, although the fence forces that delivery before the signal. -/
@@ -208,16 +220,20 @@ theorem c03_reachable_race (w : CellWrites) (σ : DistState) :
 
 /-- The general fact behind F2. A delivery whose completion only adds to its
 issuer's private delivery count (M1) starts no direct `HB` edge when no
-occurrence after it acquires that count (no later `quiet`). In every such
+occurrence after it acquires that count (no later `quiet`) and no occurrence after it is a
+barrier wait (no later PE-barrier return, which M6 (#1091) orders after the issuer's own
+deliveries). In every such
 history the idiom "blocking or non-blocking put, `fence`, signal, read" leaves
 every later access to the put's destination unordered after the delivery: the
 fence orders deliveries (D1, D7) but gives no edge. -/
 theorem delivery_no_edge (l : Launch P) (h : History) (p : Addr) {i k : Nat} {a : Agent}
     {t : Transfer} {s : Nat} (hi : h[i]? = some (.delivered a t s))
     (private_count : ∀ b ∈ t.completion, b.counter = .delivered a)
-    (no_quiet : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m)) :
+    (no_quiet : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m))
+    (no_barrier : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ c n m,
+      e.2 = .wait c .ge n m → ¬ c.IsBarrier) :
     ¬ DirectHB l h p i k := by
-  rintro ⟨x, y, hx, hy, lt, po | round | del | sync | count⟩
+  rintro ⟨x, y, hx, hy, lt, po | round | del | sync | count | m6⟩
   all_goals rw [hi] at hx; cases hx
   · simp [Occurrence.program?] at po
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,src,_⟩ := round
@@ -238,16 +254,23 @@ theorem delivery_no_edge (l : Launch P) (h : History) (p : Addr) {i k : Nat} {a 
     obtain ⟨z, hz, ez⟩ := Option.bind_eq_some_iff.mp dst
     rw [hy] at hz; cases hz
     exact no_quiet k y lt hy _ ez m' (by simp [Event.acquireOf?])
+  · obtain ⟨b, c, n, m, dst, bar⟩ := m6.target
+    obtain ⟨z, hz, ez⟩ := Option.bind_eq_some_iff.mp dst
+    rw [hy] at hz; cases hz
+    exact no_barrier k y lt hy _ ez c n m rfl bar
 
 /-- Hence no `HB` path leaves such a delivery at all. -/
 theorem delivery_unordered (l : Launch P) (h : History) (p : Addr) {i j : Nat} {a : Agent}
     {t : Transfer} {s : Nat} (hi : h[i]? = some (.delivered a t s))
     (private_count : ∀ b ∈ t.completion, b.counter = .delivered a)
-    (no_quiet : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m)) :
+    (no_quiet : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ m, e.2.acquireOf? ≠ some (.delivered a, m))
+    (no_barrier : ∀ k y, i < k → h[k]? = some y → ∀ e, y.event? = some e → ∀ c n m,
+      e.2 = .wait c .ge n m → ¬ c.IsBarrier) :
     ¬ HB l h p i j := fun hb =>
   let ⟨_, edge, _⟩ := Relation.TransGen.head'_iff.mp hb
-  delivery_no_edge l h p hi private_count no_quiet edge
+  delivery_no_edge l h p hi private_count no_quiet no_barrier edge
 
+#axiomsClean noBarrierWait
 #axiomsClean delivery_no_edge
 #axiomsClean delivery_unordered
 #axiomsClean reachable

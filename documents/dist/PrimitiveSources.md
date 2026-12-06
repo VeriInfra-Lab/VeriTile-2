@@ -2113,7 +2113,9 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      delivery count (M1). `LitC03.delivery_no_edge` and
      `LitC03.delivery_unordered` prove that the delivery then starts no `HB`
      edge at all, for every history in which no occurrence after the delivery
-     acquires that count (no later `quiet`, which the idiom does not contain),
+     acquires that count (no later `quiet`, which the idiom does not contain)
+     and no later barrier wait (M6, #1091: a PE-barrier return is ordered after
+     the issuer's own earlier deliveries),
      so every later access to the destination by another agent races with it. LIT-c03 is one instance. With a non-blocking
      put the idiom is moreover undefined behaviour under D1 (LIT-c05);
      Tutorial 04's K6 and the MoE cross-node all-to-all have that form, to be

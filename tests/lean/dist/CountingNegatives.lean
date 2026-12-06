@@ -31,7 +31,7 @@ private theorem noProducerEdgeAt {l : Launch P} {a b : Agent} (apart : a ≠ b)
     {h : History} {i j : Nat} (p q : Addr) (op : SignalOp)
     (first : h[i]? = some (signal a q .add .release))
     (second : h[j]? = some (signal b q op .release)) : ¬ DirectHB l h p i j := by
-  rintro ⟨x,y,hx,hy,_,po | round | delivery | sync | count⟩
+  rintro ⟨x,y,hx,hy,_,po | round | delivery | sync | count | m6⟩
   all_goals rw [first] at hx; rw [second] at hy; cases hx; cases hy
   · simp [Occurrence.program?, signal, Ne.symm apart] at po
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
@@ -44,6 +44,9 @@ private theorem noProducerEdgeAt {l : Launch P} {a b : Agent} (apart : a ≠ b)
     cases op <;> simp [SyncEdge, Event.releaseOf?, Event.acquireOf?, Mode.Pairs, MemOrder.acquires] at s
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := count
     simp [second, signal, Occurrence.event?] at dst
+  · obtain ⟨_, edge⟩ := m6.round
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
+    simp [second, signal, Occurrence.event?] at dst
 
 /-- Independent producers stay unordered, even when a subsequent wait succeeds. -/
 theorem arrivals_unordered (l : Launch P) (a b reader : Agent) (apart : a ≠ b) (flag p : Addr) :
@@ -55,7 +58,7 @@ theorem arrivals_unordered (l : Launch P) (a b reader : Agent) (apart : a ≠ b)
 theorem relaxed_no_hb (l : Launch P) (a b : Agent) (apart : a ≠ b) (flag p : Addr) :
     ¬ HB l [signal a flag .add .relaxed, observe b flag] p 0 1 := by
   apply adjacent
-  rintro ⟨x,y,hx,hy,_,po | round | delivery | sync | count⟩
+  rintro ⟨x,y,hx,hy,_,po | round | delivery | sync | count | m6⟩
   all_goals simp at hx hy; subst x; subst y
   · simp [signal, observe, Occurrence.program?, Ne.symm apart] at po
   · obtain ⟨c,_,_,_,_,_,_,kind,_,_,_,_,_,_,_,src,_⟩ := round
@@ -73,6 +76,8 @@ theorem relaxed_no_hb (l : Launch P) (a b : Agent) (apart : a ≠ b) (flag p : A
     obtain ⟨rfl,rfl,rfl⟩ := bump
     obtain ⟨rfl,_,_,_,rfl⟩ := dst
     simp [Mode.Pairs, MemOrder.releases] at pairs
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    simp [signal, observe, Occurrence.event?] at del
 
 /-- An intervening set makes the counter mixed before the second release add.
 The earlier add is neither counted nor a last-writer source of the wait. -/
@@ -104,7 +109,7 @@ theorem intervening_set_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b)
     · exact no1 prev
     · exact no2 prev
   | single edge =>
-    obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | count⟩ := edge
+    obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | count | m6⟩ := edge
     all_goals simp [h] at hx hy; subst x; subst y
     · simp [signal, observe, Occurrence.program?, Ne.symm ar] at po
     · obtain ⟨c,_,_,_,_,_,_,kind,_,_,_,_,_,_,_,src,_⟩ := round
@@ -126,6 +131,8 @@ theorem intervening_set_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b)
       obtain ⟨rfl,rfl,rfl⟩ := bump
       have bad := only 1 (signal b flag .set .release) (by decide) (by decide) rfl
       simp [signal, Occurrence.onlyAddsTo, Event.onlyAddsTo] at bad
+    · obtain ⟨_, _, _, del⟩ := m6.delivered
+      simp [h, signal, Occurrence.event?] at del
 
 private def signalAdd (a : Agent) (p : Addr) (order : MemOrder) : Occurrence :=
   .issued a ⟨a, .bump ⟨.word p, .add, 1, .atomic .sys order⟩, .discardAddResult⟩

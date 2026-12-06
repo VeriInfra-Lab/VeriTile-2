@@ -178,7 +178,7 @@ private theorem one_enabled {l : Launch Nat} {s : Config Nat} {a x k}
     (empty : s.pending = []) {mem result} (fire : Fire l s.toMachine x mem s.pending result) :
     ∃ z, step l s (.agent a) z := by
   exact ⟨_,.fire pc (owns a own) (.cons access (fun _ p _ _ => free p)
-    (fun ⟨tok,inside,_⟩ => by simp [empty] at inside) fire (.nil _))⟩
+    (by rintro (⟨tok,inside,_⟩ | ⟨_,tok,inside,_⟩) <;> simp [empty] at inside) fire (.nil _))⟩
 
 private theorem acquire_access {symm} (r : Fin 4) : (acquire r).event.AccessibleBy symm (acquire r).actor := by
   intro k p mode mem
@@ -348,9 +348,9 @@ theorem unreadable_marker_fault (tma : Bool) (w : CellWrites) (init : DistState)
     obtain ⟨rfl,rfl⟩ := shape
     cases group_
     rcases blocked with fence | ⟨c,cmp,n,md,old,_,ev,read,short⟩
-    · obtain ⟨o,mem,_⟩ := fence
-      have empty := (FinalSchedule.phase_clear phase done_).1
-      change o ∈ s.pending at mem; rw [empty] at mem; cases mem
+    · have empty := (FinalSchedule.phase_clear phase done_).1
+      rcases fence with ⟨o,mem,_⟩ | ⟨_,o,mem,_⟩ <;>
+        (change o ∈ s.pending at mem; rw [empty] at mem; cases mem)
     · change Event.wait (.word (marker r)) .ge 1 (.atomic .gpu .acquire) = _ at ev
       cases ev; rw [unreadable] at read; contradiction
 

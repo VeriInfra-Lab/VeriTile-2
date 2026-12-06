@@ -186,13 +186,16 @@ theorem uncovered_fault (w : CellWrites) (s : DistState) :
 #print_trust_assumptions uncovered_fault
 
 /-- A K12 delivery begins no program-order, rendezvous-arrival, or
-initiation edge. A direct HB successor must observe its issuer counter. -/
+initiation edge, and, while the issuer makes no PE-barrier arrival, no
+barrier-completion edge (M6, #1091). A direct HB successor must observe its
+issuer counter. -/
 private theorem next_observes_issuer {P} {l : Launch P} {h : History} {p : Addr} {i j ticket : Nat}
     (arrived : h[i]? = some (Occurrence.delivered writer packet ticket))
+    (noArrival : ∀ x ∈ h, ∀ n o, x.event? ≠ some (writer,.bump ⟨.rendezvous n,.add,1,.shmem o⟩))
     (edge : DirectHB l h p i j) :
     ∃ a e mode, (h[j]? >>= Occurrence.event?) = some (a,e) ∧
       e.acquireOf? = some (.delivered writer,mode) := by
-  obtain ⟨x,y,hx,hy,_,po | round | starts | synch | count⟩ := edge
+  obtain ⟨x,y,hx,hy,_,po | round | starts | synch | count | m6⟩ := edge
   all_goals rw [arrived] at hx; cases hx
   · simp [Occurrence.program?] at po
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atFirst,_⟩ := round
@@ -209,16 +212,23 @@ private theorem next_observes_issuer {P} {l : Launch P} {h : History} {p : Addr}
     change some (⟨Counter.delivered writer,SignalOp.add,1,Mode.shmem .release⟩ : Bump) = _ at signal
     cases signal
     exact ⟨b,_,m',last,rfl⟩
+  · obtain ⟨_,_,_,r,n,o,del,_,arr,_⟩ := m6
+    rw [arrived] at del; cases del
+    obtain ⟨y,hy,he⟩ := Option.bind_eq_some_iff.mp arr
+    exact absurd he (noArrival y (List.mem_of_getElem? hy) n o)
 
 /-- A source segment that reads the physical PE 3 destination after delivery
 races if the intervening history contains no observation of K12's counter.
-Any number of stream milestones and ordinary TEAM_WORLD rendezvous events
-may occur there. The history and actual physical read are explicit premises. -/
+Any number of stream milestones and other members' TEAM_WORLD rendezvous
+events may occur there; the issuer itself makes no PE-barrier arrival in the
+history (M6, #1091: its arrival would wait for the delivery and order it).
+The history and actual physical read are explicit premises. -/
 theorem race_after_unobserved_delivery {P} {l : Launch P} {h : History} {i j ticket : Nat}
     {read : Occurrence} (arrived : h[i]? = some (Occurrence.delivered writer packet ticket))
     (atRead : h[j]? = some read) (touches : read.access remote .load .plain) (lt : i < j)
     (noObserver : ∀ k : Nat, i < k → k ≤ j → ∀ (a : Agent) (e : Event) (mode : Mode),
-      (h[k]? >>= Occurrence.event?) = some (a,e) → e.acquireOf? ≠ some (.delivered writer,mode)) :
+      (h[k]? >>= Occurrence.event?) = some (a,e) → e.acquireOf? ≠ some (.delivered writer,mode))
+    (noArrival : ∀ x ∈ h, ∀ n o, x.event? ≠ some (writer,.bump ⟨.rendezvous n,.add,1,.shmem o⟩)) :
     DataRace l h := by
   refine ⟨i,j,_,read,remote,.store,.load,.plain,.plain,lt,arrived,atRead,?_,touches,Or.inl rfl,id,?_⟩
   · change (AccessKind.store,remote,Mode.plain) ∈ [(.store,remote,.plain)]
@@ -232,7 +242,7 @@ theorem race_after_unobserved_delivery {P} {l : Launch P} {h : History} {i j tic
       obtain ⟨k,first,le⟩ := ih
       exact ⟨k,first,le.trans (HB.lt (Relation.TransGen.single edge)).le⟩
   obtain ⟨k,edge,le⟩ := firstEdge
-  obtain ⟨a,e,m,located,observed⟩ := next_observes_issuer arrived edge
+  obtain ⟨a,e,m,located,observed⟩ := next_observes_issuer arrived noArrival edge
   exact noObserver k (HB.lt (Relation.TransGen.single edge)) le a e m located observed
 
 #axiomsClean race_after_unobserved_delivery
