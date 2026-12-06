@@ -241,6 +241,19 @@ theorem whole_cta_joins (w : CellWrites) :
       omega
   · rw [tr',tr]; simp [actualEvents,Machine.trace,Launch.initial]
 
+/-- At the very same reachable physical word, GE127 really can fire and
+the source GE128 cannot. The cut uses the true parent actor. -/
+theorem threshold_sensitive (w : CellWrites) :
+    ∃ m, Run (lineLaunch program w) ((lineLaunch program w).initial fixture) (turns beforeLast) m ∧
+      Fire (lineLaunch program w) m.toMachine
+        (group parent (.wait (.word (perCta.exit cta)) .ge 127 (.atomic .gpu .acquire))).1
+        m.mem m.pending (some (.of .nat 127)) ∧
+      (¬∃ mem pending v, Fire (lineLaunch program w) m.toMachine
+        (group parent (ctaExit perCta cta 1 128)).1 mem pending v) := by
+  obtain ⟨m,_,rr,word,blocked,_,_,_⟩ := whole_cta_joins w
+  exact ⟨m,rr,Fire.wait _ _ _ _ _ 127 word (by decide : 127 ≤ 127),blocked⟩
+
+#axiomsClean threshold_sensitive
 #axiomsClean whole_cta_joins
 private theorem no_transfer : NoInit program := by
   intro a gs h g mem x hx tr
