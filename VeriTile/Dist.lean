@@ -29,6 +29,7 @@ import VeriTile.Dist.Exec
 import VeriTile.Dist.WaitMonotone
 import VeriTile.Dist.HB
 import VeriTile.Dist.Judgment
+import VeriTile.Dist.Roster
 import VeriTile.Dist.Slice
 import VeriTile.Dist.SegmentBridge
 import VeriTile.Dist.Frontend.TritonDist.Segments
