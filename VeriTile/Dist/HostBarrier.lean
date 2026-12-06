@@ -192,21 +192,26 @@ def counter (round : TeamRound) : Counter := .rendezvous (2 * round.key + 1)
 
 theorem counter_eq (b : Barrier) : counter b.round = b.counter := rfl
 
-/-- The arrivals of agent `a` on counter `c` in `h`, counted by actor as `RoundEdge` counts them. -/
-def arrivals (a : Agent) (c : Counter) (h : List Occurrence) : Nat :=
-  (h.filterMap Occurrence.event?).countP fun ae => decide (ae.1 = a ∧ (ae.2.bump?.map (·.counter)) = some c)
+/-- The barrier arrivals of agent `a` in `h`: its bumps, counted by actor as
+`RoundEdge` counts them, on any phase or rendezvous counter. -/
+def barrierArrivals (a : Agent) (h : List Occurrence) : Nat :=
+  (h.filterMap Occurrence.event?).countP fun ae => ae.1 = a &&
+    match ae.2.bump?.map (·.counter) with
+    | some (Counter.phase ..) | some (Counter.rendezvous ..) => Bool.true
+    | _ => Bool.false
 
 /-- The admission a result citing §5.9 must assume or prove (#1181); the §5.9
 sign package carries it. On launch `l` and the run's history `h`: the call
 team is admitted; every member runs its plan first (d); the rendezvous roster
 of the host counter is exactly the team's barrier agents; and each of them
-arrives at most once in `h`. The last two make every `RoundEdge` on the host
-counter start at a member's first arrive, the one that (d) guards. -/
+arrives at most once in `h` on any barrier counter, the host counter or
+another. Then the only `RoundEdge` that starts at a member is its plan's
+arrive on the host counter, which (d) guards. -/
 def Call.RunAdmitted {P : Type} (d : Call) (team : List Call) (issued : Issued) (round : TeamRound)
     (l : Launch P) (h : List Occurrence) : Prop :=
   d.TeamAdmitted team issued ∧ Call.TeamRunsPlanFirst team issued round h ∧
     l.roster (counter round) = some (team.map (·.proxy)) ∧
-    ∀ k ∈ team, arrivals k.proxy (counter round) h ≤ 1
+    ∀ k ∈ team, barrierArrivals k.proxy h ≤ 1
 
 /-- Host-barrier keys are disjoint from every device-barrier key. A device
 NVSHMEM barrier or sync of the invocation (`Shmem.Barrier`, also through
