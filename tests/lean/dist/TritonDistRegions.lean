@@ -987,6 +987,97 @@ example (p : RegionName) : Body := triton {
   if t == 0 { libshmem_device.signal_op(p,tl.load(p),libshmem_device.NVSHMEM_SIGNAL_SET,1) }
 }
 
+-- #1195 (A13): CTA-level __syncthreads() is refused after (or before) a SIMT or implicit
+-- tid region, whether at top level or nested in a loop or branch.
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  __syncthreads()
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  num = tl.num_programs(0)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  for i in range(pid, 8, num) {
+    __syncthreads()
+  }
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  num = tl.num_programs(0)
+  for i in range(pid, 8, num) {
+    __syncthreads()
+  }
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  num = tl.num_programs(0)
+  t = tid(0)
+  if t < 2 { st(p + t, 1) }
+  __syncthreads()
+  for i in range(pid, 8, num) {
+    __syncthreads()
+  }
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  if pid == 0 {
+    __syncthreads()
+  }
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  if pid == 0 {
+    tl.store(p, 1)
+  } else {
+    __syncthreads()
+  }
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  if pid == 0 {
+    for i in range(0, 2) {
+      __syncthreads()
+    }
+  }
+}
+
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  t = tid(0)
+  if t < 2 { st(p + t, 1) }
+  __syncthreads()
+  if pid == 0 {
+    __syncthreads()
+  }
+}
+
 #axiomsClean d1Projected
 #axiomsClean k3k4Waiting
 
