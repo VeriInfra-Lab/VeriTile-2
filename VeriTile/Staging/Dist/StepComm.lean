@@ -267,19 +267,25 @@ theorem getElem?_bind_append {h occs : List Occurrence} {i : Nat} {z}
 theorem pendingFence_mono {m m' : Machine} {x : Emission} {occs news}
     (hist : m'.history = m.history ++ occs) (pend : m'.pending = news ++ m.pending)
     (h : PendingFence m x) : PendingFence m' x := by
-  obtain ⟨old, mem, i, mode, b, p, r, nbi, cov, lt, at_, rest⟩ := h
-  refine ⟨old, by rw [pend]; exact List.mem_append_right _ mem, i, mode, b, p, r, nbi, cov, lt, ?_, rest⟩
-  rw [hist]; exact getElem?_bind_append at_
+  rcases h with ⟨old, mem, i, mode, b, p, r, nbi, cov, lt, at_, rest⟩ | ⟨arr, old, mem, own, bnd⟩
+  · refine .inl ⟨old, by rw [pend]; exact List.mem_append_right _ mem, i, mode, b, p, r, nbi, cov, lt, ?_, rest⟩
+    rw [hist]; exact getElem?_bind_append at_
+  · exact .inr ⟨arr, old, by rw [pend]; exact List.mem_append_right _ mem, own, bnd⟩
 
 theorem pendingFence_of_inserted {m m' : Machine} {x : Emission} {ra rb : Resources}
     (apart : Independent ra rb) (actor : x.actor ∈ ra.agents) (adds : Adds rb m m')
     (h : PendingFence m' x) : PendingFence m x := by
   obtain ⟨occs, news, hist, pend, events, owners⟩ := adds
-  obtain ⟨old, mem, i, mode, b, p, r, nbi, cov, lt, at_, rest⟩ := h
+  rcases h with ⟨old, mem, i, mode, b, p, r, nbi, cov, lt, at_, rest⟩ | ⟨arr, old, mem, own, bnd⟩
+  swap
+  · rw [pend] at mem
+    rcases List.mem_append.1 mem with mem | mem
+    · exact absurd (.inl own.symm) (fenceCovers_apart apart actor (owners old mem))
+    exact .inr ⟨arr, old, mem, own, bnd⟩
   rw [pend] at mem
   rcases List.mem_append.1 mem with mem | mem
   · exact absurd cov (fenceCovers_apart apart actor (owners old mem))
-  refine ⟨old, mem, i, mode, b, p, r, nbi, cov, lt, ?_, rest⟩
+  refine .inl ⟨old, mem, i, mode, b, p, r, nbi, cov, lt, ?_, rest⟩
   rw [hist] at at_
   by_cases lt' : i < m.history.length
   · rwa [List.getElem?_append_left lt'] at at_
@@ -514,7 +520,7 @@ theorem step_transfer {l : Launch P} (sound : SoundLaunch l)
                   rw [trace_append S.toMachine]
                   rw [trace_append T.toMachine] at hf
                   exact flight2 k q m hk _ hf))
-                (by rintro ⟨_, _, _, _, b, _, _, _, _, _, _, ev, _, ⟨o, md⟩, _⟩; cases ev; cases md)
+                (by rintro (⟨_, _, _, _, b, _, _, _, _, _, _, ev, _, ⟨o, md⟩, _⟩ | ⟨⟨_, _, ev⟩, _⟩) <;> cases ev; cases md)
                 fire2' (.nil _))),
             same_ovr same2 (same_ovr same1 base), by simp⟩
 

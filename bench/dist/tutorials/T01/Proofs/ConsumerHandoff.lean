@@ -130,7 +130,7 @@ private theorem read_at_wait (w : CellWrites) (s : Config PC) (k : List (Option 
       change (kind,p,mode) ∈ [(_,peerSignal,_)] at h
       simp only [List.mem_singleton,Prod.mk.injEq] at h
       rwa [h.2.1]
-    · rintro ⟨o,ho,_⟩; rw [clear_] at ho; cases ho
+    · rintro (⟨o,ho,_⟩ | ⟨_,o,ho,_⟩) <;> rw [clear_] at ho <;> cases ho
   have st := step.fire (l:=l) (s:=s) (a:=consumer0) (k:=k) pc
     (by intro x hx; obtain rfl : x = e := List.mem_singleton.mp hx; rfl) group
   refine ⟨_,st,?_,rfl,rfl⟩

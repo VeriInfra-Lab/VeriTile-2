@@ -362,12 +362,6 @@ private theorem source_available {w : CellWrites} {init : DistState} {cs s} (r :
   exact separate r q hit
 #axiomsClean phase_sound
 
-private theorem inactiveFence (a : Agent) {e : Event} (src : SourceEvent a e) (s : Machine) :
-    ¬ PendingFence s ⟨a,e,.noValue⟩ := by
-  rintro ⟨old,mem,i,mode,b,p,r,blocking,covers,before,fenced,event,word,_⟩
-  cases src <;> simp [arrive,waitFor,waitAll] at event
-  subst b; cases word
-
 private theorem permit {w : CellWrites} {init : DistState} {cs s} {a : Agent} {e : Event}
     (run : Run (launch Bool.true w) ((launch Bool.true w).initial init) cs s) (src : SourceEvent a e) :
     e.AccessibleBy (launch Bool.true w).symm a ∧ (∀ k p m, (k,p,m) ∈ e.accesses → ¬ InFlight s.trace p) := by
@@ -419,9 +413,11 @@ theorem phase_no_fault {w : CellWrites} {init : DistState} {cs f}
   | waiting x es k =>
     obtain ⟨e,src,rfl,rfl⟩ := waiting_own_event run atPC
     obtain ⟨accessible,free⟩ := permit run src
-    have fence := inactiveFence a src f.toMachine
     have owned : ∀ x ∈ ([⟨a,e,.noValue⟩] : List Emission), x.actor.within a := by
       simpa using Tests.FetchAddObservation.own a
+    -- M6 (#1091): a proxy's arrival can wait for its own pending transfer; that member is blocked.
+    by_cases fence : PendingFence f.toMachine ⟨a,e,.noValue⟩
+    · exact unblocked ⟨owned,[],⟨a,e,.noValue⟩,[],f.toMachine,[],rfl,.nil _,accessible,free,Or.inl fence⟩
     have enabled {mem pending v}
         (fire : Fire (launch Bool.true w) f.toMachine ⟨a,e,.noValue⟩ mem pending v) : False :=
       disabled ⟨_,.fire atPC owned (.cons accessible free fence fire (.nil _))⟩

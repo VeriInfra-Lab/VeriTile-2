@@ -118,7 +118,7 @@ private theorem commit {w} {s : Config Nat} {r pc : Nat} (small : pc < 2) (empty
     (by simp [before])
   · simp only [List.mem_singleton]; rintro _ rfl; rfl
   · exact .cons (by intro k p m h; simp [noAcc] at h) (by intro k p m h; simp [noAcc] at h)
-      (fun ⟨x,h,_⟩ => by simp [before,empty] at h) effect (.nil _)
+      (by rintro (⟨x,h,_⟩ | ⟨_,x,h,_⟩) <;> simp [before,empty] at h) effect (.nil _)
 
 private theorem arrives {w s r} (pc : s.pc (proxy r) = some (.ready 0)) (clean : noPuts s.toMachine)
     (empty : s.pending = []) (n : Nat) (count : (before s r 0).count? (launch w).initialCount counter = some n) :

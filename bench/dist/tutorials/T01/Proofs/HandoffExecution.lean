@@ -175,7 +175,7 @@ theorem arrival_step (w : CellWrites) :
     refine .cons ?_ ?_ ?_ hit (.nil _)
     · intro k p m h; change (k,p,m) ∈ [] at h; cases h
     · intro k p m h; change (k,p,m) ∈ [] at h; cases h
-    · rintro ⟨o,h,rest⟩; change o ∈ [] at h; cases h
+    · rintro (⟨o,h,rest⟩ | ⟨_, o, h, _⟩) <;> change o ∈ [] at h <;> cases h
   exact .fire atPC (by intro e h; obtain rfl : e = arrival := List.mem_singleton.mp h; rfl) fg
 theorem arrival_run (w : CellWrites) :
   Run (hostLaunch .eq w) ((hostLaunch .eq w).initial hostState)
@@ -265,7 +265,7 @@ private theorem emptyPair (w : CellWrites) (s : Config PC) (pc k : PC) (event : 
     refine .cons ?_ ?_ ?_ enabled (.nil _)
     · intro x p md h; rw [noCells] at h; cases h
     · intro x p md h; rw [noCells] at h; cases h
-    · rintro ⟨o,h,_⟩; change o ∈ s.pending at h; rw [clear] at h; cases h
+    · rintro (⟨o,h,_⟩ | ⟨_, o, h, _⟩) <;> change o ∈ s.pending at h <;> rw [clear] at h <;> cases h
   have st := step.fire (l := l) (s := m) (a := producer0) (k := fun _ => k)
     (by simp [m,middle])
     (by intro e h; obtain rfl : e = event := List.mem_singleton.mp h; rw [owned]; rfl) sent
@@ -384,7 +384,7 @@ private theorem signal_step (w : CellWrites) :
       have tr : s.trace = [(producer0,firstWait .eq 1 0 0),(producer0,arrival.event),
         (producer0,ctaWait.event),(producer0,shmemFence.event),(producer0,sysFence.event)] := by rfl'
       rw [tr]; simp [InFlight,Transfer.pending,firstWait,arrival,ctaWait,shmemFence,sysFence]
-    · rintro ⟨o,h,_⟩; change o ∈ [] at h; cases h
+    · rintro (⟨o,h,_⟩ | ⟨_, o, h, _⟩) <;> change o ∈ [] at h <;> cases h
   apply step.fire (s := s) (a := producer0) (k := signalContinue) _ _ enabled
   · simp [s,beforeRelease]
   · intro e h; obtain rfl : e = producerRelease := List.mem_singleton.mp h; rfl
