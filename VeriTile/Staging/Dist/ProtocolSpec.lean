@@ -347,6 +347,18 @@ private theorem script_step {env : Launch P} {body : Agent → Option (List Inst
       simpa [Ne.symm same] using ht
   | deliver outstanding => rw [pending] at outstanding; simp at outstanding
 
+private theorem script_invariant_run {env : Launch P} {body : Agent → Option (List Instr)}
+    (noInit : ∀ a transfer, (a, .initiate transfer) ∉ scriptTrace a ((body a).getD []))
+    {s : DistState} {sched : Schedule} {f : Config (List Instr)}
+    (run : Run (launch env body) ((launch env body).initial s) sched f) : ScriptInvariant body f := by
+  have go : ∀ {u v : Config (List Instr)} {cs}, Run (launch env body) u cs v →
+      ScriptInvariant body u → ScriptInvariant body v := by
+    intro u v cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun inv => ih (script_step noInit inv first)
+  exact go run (script_initial env body s)
+
 /-- Every actor's reachable trace is a prefix of the actual finite source
 script when none of its programs initiates an asynchronous transfer. This
 uses all finite runs, not a selected schedule or completion assumption. -/
@@ -355,15 +367,24 @@ private theorem script_prefix {env : Launch P} {body : Agent → Option (List In
     {s : DistState} {sched : Schedule} {f : Config (List Instr)}
     (run : Run (launch env body) ((launch env body).initial s) sched f) (a : Agent) :
     f.trace.filter (fun y => decide (y.1 = a)) <+: scriptTrace a ((body a).getD []) := by
-  have go : ∀ {u v : Config (List Instr)} {cs}, Run (launch env body) u cs v →
-      ScriptInvariant body u → ScriptInvariant body v := by
-    intro u v cs r
-    induction r with
-    | nil => exact id
-    | cons first _ ih => exact fun inv => ih (script_step noInit inv first)
-  obtain ⟨_, actors⟩ := go run (script_initial env body s)
+  obtain ⟨_, actors⟩ := script_invariant_run noInit run
   obtain ⟨code, _, h⟩ := actors a
   exact ⟨scriptTrace a code, h⟩
+
+/-- At completion there is no residual source code for any actor: the
+prefix invariant specializes to equality with the whole local script. -/
+private theorem script_complete {env : Launch P} {body : Agent → Option (List Instr)}
+    (noInit : ∀ a transfer, (a, .initiate transfer) ∉ scriptTrace a ((body a).getD []))
+    {s : DistState} {sched : Schedule} {f : Config (List Instr)}
+    (run : Run (launch env body) ((launch env body).initial s) sched f)
+    (complete : Complete f) (a : Agent) :
+    f.trace.filter (fun y => decide (y.1 = a)) = scriptTrace a ((body a).getD []) := by
+  obtain ⟨_, actors⟩ := script_invariant_run noInit run
+  obtain ⟨code, pc, h⟩ := actors a
+  rw [complete.1 a] at pc
+  change code = [] at pc
+  subst code
+  simpa [scriptTrace] using h
 
 /-- The compiler emits singleton groups owned by their program. Its only
 environmental geometry requirement is the dimension of an active CTA's pid.
@@ -478,6 +499,112 @@ def exampleEnv (w : CellWrites) : Launch Unit where
 
 end Examples
 open Examples
+
+/- A finite source replay carries a real Run certificate. The generic
+checker below handles only singleton operations used by the concrete
+word-ring and rendezvous examples; unexpected events or disabled waits
+return none. Every returned transition carries a real step certificate. -/
+namespace SourceReplay
+
+private structure Prefix where
+  cfg : Config (List Instr)
+  pending : cfg.pending = []
+  clean : ∀ x ∈ cfg.trace, ∀ t, x.2 ≠ .initiate t
+
+private theorem Prefix.free (s : Prefix) (p : Addr) : ¬ InFlight s.cfg.trace p := by
+  rintro ⟨t, pos, _⟩
+  have hz : s.cfg.trace.countP (fun x => decide (x.2 = .initiate t)) = 0 := by
+    apply List.countP_eq_zero.mpr
+    intro x hx
+    simp [s.clean x hx t]
+  simp [Transfer.pending, hz] at pos
+
+private def start (env : Launch P) (body : Agent → Option (List Instr)) (s : DistState) : Prefix :=
+  ⟨(launch env body).initial s, rfl, by simp [Machine.trace, Launch.initial]⟩
+
+private abbrev advance (env : Launch P) (body : Agent → Option (List Instr)) (s : Prefix) (a : Agent) :=
+  Σ' t : Prefix, step (launch env body) s.cfg (.agent a) t.cfg
+
+private def enter (env : Launch P) (body : Agent → Option (List Instr)) (s : Prefix) (a : Agent) (pc : List Instr)
+    (h : s.cfg.pc a = some (.ready pc)) : advance env body s a := by
+  let t : Config (List Instr) := { s.cfg with
+    history := s.cfg.history ++ [.segment a ∅ ∅]
+    pc := Function.update s.cfg.pc a ((nextAction a id pc).cursor) }
+  refine ⟨⟨t, s.pending, ?_⟩, ?_⟩
+  · simpa [t, Machine.trace, Occurrence.event?, List.filterMap_append] using s.clean
+  · exact step.segment (seg := idleSegment a) h rfl rfl (by simp [idleSegment]) rfl
+
+private def issue (env : Launch P) (body : Agent → Option (List Instr)) (s : Prefix) (a : Agent) (e : Event) (d : AccessValue)
+    (k : List (Option MemCell) → List Instr) (mem : DistState) (v : Option MemCell)
+    (cursor : s.cfg.pc a = some (.waiting ⟨a,e,d⟩ [] k))
+    (owned : a.within a) (accessible : e.AccessibleBy (launch env body).symm a)
+    (plain : ∀ t, e ≠ .initiate t) (fire : Fire (launch env body) s.cfg.toMachine ⟨a,e,d⟩ mem s.cfg.pending v) :
+    advance env body s a := by
+  let m : Machine := ⟨mem, s.cfg.history ++ [.issued a ⟨a,e,d⟩], s.cfg.pending⟩
+  let t : Config (List Instr) := { m with pc := Function.update s.cfg.pc a (some (.ready (k [v]))) }
+  refine ⟨⟨t, s.pending, ?_⟩, ?_⟩
+  · intro x hx
+    simp [t, m, Machine.trace, List.filterMap_append, Occurrence.event?] at hx
+    rcases hx with prev | rfl
+    · exact s.clean x (List.mem_filterMap.mpr prev)
+    · exact plain
+  · apply step.fire (final := m) (values := [v]) cursor
+    · simpa using owned
+    · refine .cons accessible (fun _ p _ _ => s.free p) ?_ fire (.nil _)
+      rintro ⟨prior, member, _⟩
+      simp [s.pending] at member
+
+/-- Consume the actual program cursor, including the real load continuation.
+A bad guard, an inaccessible address, or an unexpected event rejects the replay. -/
+private def tick (env : Launch P) (body : Agent → Option (List Instr)) (s : Prefix) (a : Agent) : Option (advance env body s a) := do
+  match h : s.cfg.pc a with
+  | some (.ready pc) => return enter env body s a pc h
+  | some (.waiting ⟨actor,e,d⟩ [] k) =>
+    if ha : actor = a then
+      if ho : a.within a then
+        if accessible : e.accesses.all (fun (_,p,_) => decide (AccessibleAt (launch env body).symm a p)) then
+          have access : e.AccessibleBy (launch env body).symm a := fun k p m member =>
+            of_decide_eq_true (List.all_eq_true.mp accessible (k,p,m) member)
+          match e, d, h, access with
+          | .access .store p .plain, .store v, h, acc =>
+            return issue env body s a _ _ k _ _ (ha ▸ h) ho acc
+              (by intro t bad; cases bad) (.store a p _ v)
+          | .access .load p .plain, .noValue, h, acc =>
+            return issue env body s a _ _ k _ _ (ha ▸ h) ho acc
+              (by intro t bad; cases bad) (.load a p _)
+          | .bump ⟨.word p,.set,n,m⟩, .noValue, h, acc =>
+            return issue env body s a _ _ k _ _ (ha ▸ h) ho acc
+              (by intro t bad; cases bad) (.bump a _ 0 (by intro bad; cases bad))
+          | .wait (.word p) .eq n m, .noValue, h, acc =>
+            if hn : (s.cfg.mem.cell p).readAs .nat = some n then
+              return issue env body s a _ _ k _ _ (ha ▸ h) ho acc
+                (by intro t bad; cases bad) (.wait a (.word p) .eq n m n hn rfl)
+            else none
+          | .bump ⟨.rendezvous i, .add, n, m⟩, .noValue, h, acc =>
+            let old := Counter.value (launch env body).initialCount s.cfg.trace (.rendezvous i)
+            return issue env body s a _ _ k _ _ (ha ▸ h) ho acc
+              (by intro t bad; cases bad) (.bump a _ old (fun _ => rfl))
+          | .wait (.rendezvous i) .ge n m, .noValue, h, acc =>
+            let old := Counter.value (launch env body).initialCount s.cfg.trace (.rendezvous i)
+            if enabled : n ≤ old then
+              return issue env body s a _ _ k _ _ (ha ▸ h) ho acc
+                (by intro t bad; cases bad) (.wait a (.rendezvous i) .ge n m old rfl enabled)
+            else none
+          | _, _, _, _ => none
+        else none
+      else none
+    else none
+  | _ => none
+
+private def replay (env : Launch P) (body : Agent → Option (List Instr)) (s : Prefix) : (agents : List Agent) →
+    Option (Σ' t : Prefix, Run (launch env body) s.cfg (agents.map Choice.agent) t.cfg)
+  | [] => some ⟨s, .nil _⟩
+  | a :: as => do
+    let ⟨next, h⟩ ← tick env body s a
+    let ⟨final, rest⟩ ← replay env body next as
+    return ⟨final, .cons h rest⟩
+
+end SourceReplay
 
 /-- S6.2/#61 covers rings with two physical memory words per slot. TileLang
 mbarrier / T.ws rings have a separate proof obligation. The head/tail index
@@ -725,100 +852,16 @@ example : observedFullBit (threeStage.consume ⟨6, by decide⟩) = some 0 ∧
     observedFullBit (stageModulus.consume ⟨6, by decide⟩) = some 2 := by decide
 
 /- The two actors can be poised at adjacent, unordered accesses. Replay the
-concrete prefix with S4.1 steps. This checker covers just the singleton load,
-store, SET and equality wait used by this ring. -/
+concrete prefix with S4.1 steps using the shared finite source replay. -/
 namespace ParityRace
 open Examples
 private abbrev ringLaunch (q : RingQueue) := launch (exampleEnv writes) q.body
 private abbrev lch := ringLaunch stageModulus
-private abbrev initial (q : RingQueue) := (ringLaunch q).initial threeStageInitial
 
-private structure Prefix where
-  cfg : Config (List Instr)
-  pending : cfg.pending = []
-  clean : ∀ x ∈ cfg.trace, ∀ t, x.2 ≠ .initiate t
-
-private theorem Prefix.free (s : Prefix) (p : Addr) : ¬ InFlight s.cfg.trace p := by
-  rintro ⟨t, pos, _⟩
-  have hz : s.cfg.trace.countP (fun x => decide (x.2 = .initiate t)) = 0 := by
-    apply List.countP_eq_zero.mpr
-    intro x hx
-    simp [s.clean x hx t]
-  simp [Transfer.pending, hz] at pos
-
-private def start (q : RingQueue) : Prefix := ⟨initial q, rfl, by simp [Machine.trace, initial, Launch.initial]⟩
-
-private abbrev advance (q : RingQueue) (s : Prefix) (a : Agent) :=
-  Σ' t : Prefix, step (ringLaunch q) s.cfg (.agent a) t.cfg
-
-private def enter (q : RingQueue) (s : Prefix) (a : Agent) (pc : List Instr)
-    (h : s.cfg.pc a = some (.ready pc)) : advance q s a := by
-  let t : Config (List Instr) := { s.cfg with
-    history := s.cfg.history ++ [.segment a ∅ ∅]
-    pc := Function.update s.cfg.pc a ((nextAction a id pc).cursor) }
-  refine ⟨⟨t, s.pending, ?_⟩, ?_⟩
-  · simpa [t, Machine.trace, Occurrence.event?, List.filterMap_append] using s.clean
-  · exact step.segment (seg := idleSegment a) h rfl rfl (by simp [idleSegment]) rfl
-
-private def issue (q : RingQueue) (s : Prefix) (a : Agent) (e : Event) (d : AccessValue)
-    (k : List (Option MemCell) → List Instr) (mem : DistState) (v : Option MemCell)
-    (cursor : s.cfg.pc a = some (.waiting ⟨a,e,d⟩ [] k))
-    (owned : a.within a) (accessible : e.AccessibleBy (ringLaunch q).symm a)
-    (plain : ∀ t, e ≠ .initiate t) (fire : Fire (ringLaunch q) s.cfg.toMachine ⟨a,e,d⟩ mem s.cfg.pending v) :
-    advance q s a := by
-  let m : Machine := ⟨mem, s.cfg.history ++ [.issued a ⟨a,e,d⟩], s.cfg.pending⟩
-  let t : Config (List Instr) := { m with pc := Function.update s.cfg.pc a (some (.ready (k [v]))) }
-  refine ⟨⟨t, s.pending, ?_⟩, ?_⟩
-  · intro x hx
-    simp [t, m, Machine.trace, List.filterMap_append, Occurrence.event?] at hx
-    rcases hx with prev | rfl
-    · exact s.clean x (List.mem_filterMap.mpr prev)
-    · exact plain
-  · apply step.fire (final := m) (values := [v]) cursor
-    · simpa using owned
-    · refine .cons accessible (fun _ p _ _ => s.free p) ?_ fire (.nil _)
-      rintro ⟨prior, member, _⟩
-      simp [s.pending] at member
-
-/-- Consume the actual program cursor, including the real load continuation.
-A bad guard, an inaccessible address, or an unexpected event rejects the replay. -/
-private def tick (q : RingQueue) (s : Prefix) (a : Agent) : Option (advance q s a) := do
-  match h : s.cfg.pc a with
-  | some (.ready pc) => return enter q s a pc h
-  | some (.waiting ⟨actor,e,d⟩ [] k) =>
-    if ha : actor = a then
-      if ho : a.within a then
-        if accessible : e.accesses.all (fun (_,p,_) => decide (AccessibleAt (ringLaunch q).symm a p)) then
-          have access : e.AccessibleBy (ringLaunch q).symm a := fun k p m member =>
-            of_decide_eq_true (List.all_eq_true.mp accessible (k,p,m) member)
-          match e, d, h, access with
-          | .access .store p .plain, .store v, h, acc =>
-            return issue q s a _ _ k _ _ (ha ▸ h) ho acc
-              (by intro t bad; cases bad) (.store a p _ v)
-          | .access .load p .plain, .noValue, h, acc =>
-            return issue q s a _ _ k _ _ (ha ▸ h) ho acc
-              (by intro t bad; cases bad) (.load a p _)
-          | .bump ⟨.word p,.set,n,m⟩, .noValue, h, acc =>
-            return issue q s a _ _ k _ _ (ha ▸ h) ho acc
-              (by intro t bad; cases bad) (.bump a _ 0 (by intro bad; cases bad))
-          | .wait (.word p) .eq n m, .noValue, h, acc =>
-            if hn : (s.cfg.mem.cell p).readAs .nat = some n then
-              return issue q s a _ _ k _ _ (ha ▸ h) ho acc
-                (by intro t bad; cases bad) (.wait a (.word p) .eq n m n hn rfl)
-            else none
-          | _, _, _, _ => none
-        else none
-      else none
-    else none
-  | _ => none
-
-private def replay (q : RingQueue) (s : Prefix) : (agents : List Agent) →
-    Option (Σ' t : Prefix, Run (ringLaunch q) s.cfg (agents.map Choice.agent) t.cfg)
-  | [] => some ⟨s, .nil _⟩
-  | a :: as => do
-    let ⟨next, h⟩ ← tick q s a
-    let ⟨final, rest⟩ ← replay q next as
-    return ⟨final, .cons h rest⟩
+private abbrev start (q : RingQueue) :=
+  SourceReplay.start (exampleEnv writes) q.body threeStageInitial
+private abbrev replay (q : RingQueue) :=
+  SourceReplay.replay (exampleEnv writes) q.body
 
 private abbrev producer := stageModulus.producer
 private abbrev consumer := stageModulus.consumer
@@ -1279,6 +1322,53 @@ private theorem phaseWrongThresholdRejected :
 #axiomsClean phaseNonmemberRejected
 #axiomsClean phaseRepeatedArrivalRejected
 #axiomsClean phaseWrongThresholdRejected
+
+private def phaseChoices : List Agent :=
+  List.replicate 6 (.rank 0) ++ List.replicate 6 (.rank 1) ++
+  List.replicate 16 (.rank 0) ++ List.replicate 16 (.rank 1) ++
+  List.replicate 11 (.rank 0) ++ List.replicate 11 (.rank 1)
+
+set_option maxRecDepth 20000 in
+set_option maxHeartbeats 12000000 in
+/-- Non-vacuity: the actual two-rank phase launch completes both generations
+from its stated initial state. Each member's complete trace contains both
+waits, and all eight receipt cells store the other rank's actual payload. -/
+theorem phaseExample_complete_replay :
+    ∃ sched final, Run phaseLaunch (phaseLaunch.initial exampleState) sched final ∧
+      Complete final ∧
+      (final.mem.cell (syncCell 4)).readAs .nat = some 2 ∧
+      (final.mem.cell (syncCell 5)).readAs .nat = some 102 ∧
+      (final.mem.cell (syncCell 6)).readAs .nat = some 1 ∧
+      (final.mem.cell (syncCell 7)).readAs .nat = some 101 ∧
+      (final.mem.cell (syncCell 12)).readAs .nat = some 12 ∧
+      (final.mem.cell (syncCell 13)).readAs .nat = some 112 ∧
+      (final.mem.cell (syncCell 14)).readAs .nat = some 11 ∧
+      (final.mem.cell (syncCell 15)).readAs .nat = some 111 ∧
+      ∀ a ∈ phaseExample.members,
+        final.trace.filter (fun y => decide (y.1 = a)) =
+          scriptTrace a ((phaseExample.body a).getD []) := by
+  let result := SourceReplay.replay phaseEnv phaseExample.body
+    (SourceReplay.start phaseEnv phaseExample.body exampleState) phaseChoices
+  have ok : result.isSome := by decide +revert
+  let witness := result.get ok
+  have complete : Complete witness.1.cfg := by
+    constructor
+    · intro a
+      by_cases h0 : a = .rank 0
+      · subst a; rfl
+      by_cases h1 : a = .rank 1
+      · subst a; rfl
+      apply RingQueue.ParityRace.inactivePC witness.2
+      change (phaseExample.body a).map Cursor.ready = none
+      simp [PhaseBarrier.body, phaseExample, h0, h1]
+    · intro o member
+      rw [witness.1.pending] at member
+      cases member
+  refine ⟨_, witness.1.cfg, witness.2, complete,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun a _ => ?_⟩
+  exact script_complete phase_noInit witness.2 complete a
+
+#axiomsClean phaseExample_complete_replay
 
 example : Outcome phaseLaunch exampleState (fun final => final =
     phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState) :=
