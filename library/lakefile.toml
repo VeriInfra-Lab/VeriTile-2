@@ -653,6 +653,7 @@ globs = [
   "tests.lean.dist.Tutorial04CellInterval",
   "tests.lean.dist.Tutorial04Completed",
   "tests.lean.dist.Tutorial04HostRead",
+  "tests.lean.dist.Tutorial04HostRow",
   "tests.lean.dist.Tutorial04IssuerQuiet",
   "tests.lean.dist.Tutorial04Prepared",
   "tests.lean.dist.T04RouteStages",
