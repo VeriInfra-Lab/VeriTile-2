@@ -1336,11 +1336,13 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-qm', 'tables')
 
-    def check(self, override=None, main='main'):
+    def check(self, override=None, main='main', witness_anchor=None):
         env = {k: v for k, v in os.environ.items() if k != 'VERITILE_FROZEN_OVERRIDE'}
         if override is not None:
             env['VERITILE_FROZEN_OVERRIDE'] = override
-        return run('check_frozen_base.py', '--repo', str(self.repo), *(['--main', main] if main else []), env=env)
+        extra = ['--witness-anchor', witness_anchor] if witness_anchor is not None else []
+        return run('check_frozen_base.py', '--repo', str(self.repo), *(['--main', main] if main else []),
+                   *extra, env=env)
 
     def rejects(self, message, **check):
         rejected = self.check(**check)
@@ -1411,11 +1413,14 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         (self.repo / self.TABLES).symlink_to('copy')
         self.rejects('documents/dist is a symbolic link')
 
-    def gate(self, *names):
-        """Commit a witness gate whose PENDING baseline lists `names`."""
+    def gate(self, *names, self_witnessed=None):
+        """Commit a witness gate whose PENDING baseline lists `names` (and optional SELF_WITNESSED)."""
         path = self.repo / 'scripts/check_frozen_witnesses.py'
         path.parent.mkdir(exist_ok=True)
-        path.write_text("LEGACY = set()\nPENDING = frozenset('''\n" + '\n'.join(names) + "\n'''.split())\n")
+        text = "LEGACY = set()\nPENDING = frozenset('''\n" + '\n'.join(names) + "\n'''.split())\n"
+        if self_witnessed is not None:
+            text += "SELF_WITNESSED = frozenset('''\n" + '\n'.join(self_witnessed) + "\n'''.split())\n"
+        path.write_text(text)
         self.commit()
 
     def test_pending_baseline_only_shrinks(self):
@@ -1458,6 +1463,56 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         self.git('checkout', '-q', '-B', 'pr', 'main')
         self.gate('P.kept', 'P.new')
         self.rejects('the witness gate scripts/check_frozen_witnesses.py is missing at the merge base')
+
+    def test_witness_anchor_requires_gate_even_without_path_history(self):
+        # Regression for #1081 / #1089: once the introducing commit is an ancestor of the merge base,
+        # the witness script is required even when `git log -- scripts/check_frozen_witnesses.py` is empty
+        # (for example after a rename or history filter). Removing `--is-ancestor` makes this test fail.
+        anchor = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'],
+                                text=True, capture_output=True, check=True).stdout.strip()
+        # With the anchor as an ancestor of the merge base and no witness script at the path, both a missing
+        # working-tree script and a newly added working-tree script must fail closed.
+        self.rejects('cannot find the PENDING baseline in scripts/check_frozen_witnesses.py at the working tree',
+                     witness_anchor=anchor)
+        self.gate('P.kept')
+        self.rejects('the witness gate scripts/check_frozen_witnesses.py is missing at the merge base',
+                     witness_anchor=anchor)
+        # When the anchor is not an ancestor of the merge base (here, the PR commit ahead of main),
+        # introducing the gate for the first time still passes.
+        pr_head = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'],
+                                 text=True, capture_output=True, check=True).stdout.strip()
+        accepted = self.check(witness_anchor=pr_head)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+    def test_self_witnessed_growth_requires_override(self):
+        # Regression for #1089: adding a name to SELF_WITNESSED fails unless VERITILE_FROZEN_OVERRIDE
+        # names it explicitly; removing a name (replacing SELF with a real witness) always passes.
+        self.gate('P.kept', self_witnessed=['P.self1'])
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--no-edit', 'pr')
+        self.git('checkout', '-q', 'pr')
+        # Shrinking SELF_WITNESSED passes without override.
+        self.gate('P.kept', self_witnessed=[])
+        shrunk = self.check()
+        self.assertEqual(shrunk.returncode, 0, shrunk.stderr)
+        self.assertIn('0 SELF_WITNESSED name(s), 0 new', shrunk.stdout)
+        # Adding a new name without override exits 1.
+        self.gate('P.kept', self_witnessed=['P.self1', 'P.self2'])
+        self.rejects('SELF_WITNESSED: P.self2: added since merge base')
+        # Naming a different/stale entry in override still exits 1.
+        self.rejects('VERITILE_FROZEN_OVERRIDE names P.stale, which did not change', override='P.self2,P.stale')
+        # Naming the added entry in VERITILE_FROZEN_OVERRIDE exits 0.
+        accepted = self.check(override='P.self2')
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn('[override] SELF_WITNESSED: P.self2: added since merge base', accepted.stdout)
+        self.assertIn('2 SELF_WITNESSED name(s), 1 new', accepted.stdout)
+        # A second or augmented assignment on SELF_WITNESSED fails closed.
+        script = self.repo / 'scripts/check_frozen_witnesses.py'
+        kept = script.read_text()
+        for extra in ("SELF_WITNESSED = SELF_WITNESSED | {'P.self3'}\n", "SELF_WITNESSED |= {'P.self3'}\n"):
+            script.write_text(kept + extra)
+            self.rejects('it needs exactly one assignment SELF_WITNESSED')
+        script.write_text(kept)
 
     def test_fails_closed_without_main_or_merge_base(self):
         self.rejects('no main ref found among nosuchref', main='nosuchref')
