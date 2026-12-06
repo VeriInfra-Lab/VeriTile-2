@@ -826,9 +826,10 @@ and mask under the identity lane order (`atomicLanes_fire_agrees`), the
 atomic-free case (`agentProgram_ofKernel_noAtomic`), and the cursor
 simulation: a sequential run from work `[.code nodes]` is upstream `stepStmts`
 of the nodes' read-back, through the cut code, lifted loops and lifted
-branches (`seqRun_readBack`). Open: the register frame showing that the
-read-back of the cut body agrees with the original body except on the lifted
-registers, and its composition with `seqRun_readBack` for `Body.ofKernel k`. -/
+branches (`seqRun_readBack`), and the register frame: the read-back of the
+cut body of `k` agrees with upstream `exec k` except on the lifted registers
+(`Body.ofKernel_readBack_frame`, `exec_of_readBack`). Open: their composition
+for `(Body.ofKernel k).start`. -/
 
 /-- The atomic-free case of Q3 (a) condition 1 (#46). From the start of an
 atomic-free kernel, the one CTA agent takes one step: upstream `exec k` on the
