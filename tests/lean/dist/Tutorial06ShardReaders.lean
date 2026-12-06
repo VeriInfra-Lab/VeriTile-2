@@ -80,6 +80,28 @@ theorem tma_tail : ∃ f, execute Bool.true 3 257 65 3 tailMem = some f ∧
   decide +kernel
 
 #axiomsClean tma_tail
+
+/-- Starting the reader before K12 delivery consumes the stale remote
+word 31 and returns 38. The delivered run returns 9 at this coordinate. -/
+theorem before_delivery (tma : Bool) : ∃ f, execute tma 3 2 3 0 (mem Bool.false) = some f ∧
+      ((f.read "output" 0).read .bf16).bind FP.Value.toRat? = some 38 := by
+  let u : Coordinate 2 3 := (0,0)
+  let operands (q : Fin 2) : Word := FP.round .bf16 .ieeeValue (if q=0 then 31 else 7)
+  have placed (q : Fin 2) : readBF16 ((mem Bool.false).cell (slot 3 q (2*3) (offset u))) = some (operands q) := by
+    fin_cases q <;> apply read_written_word
+  have pid (b : Bool) : owner b u = 0 := by cases b <;> decide +kernel
+  cases tma
+  · obtain ⟨f,ran,val⟩ := k14_output 3 u _ operands placed
+    rw [pid] at ran
+    refine ⟨f,ran,?_⟩
+    change ((f.read "output" (offset u)).read .bf16).bind _ = _
+    rw [val]; decide +kernel
+  · obtain ⟨f,ran,val⟩ := k13_output 3 u _ operands placed
+    rw [pid] at ran
+    refine ⟨f,ran,?_⟩
+    change ((f.read "output" (offset u)).read .bf16).bind _ = _
+    rw [val]; decide +kernel
+#axiomsClean before_delivery
 end VeriTile.Tests.T06ShardReaders
 
 namespace VeriTile.Tests.T06FlatTail
