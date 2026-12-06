@@ -16,10 +16,12 @@ projection and only stops at `Cursor.prepare`).
 
 This module defines explicit named premises for the opt-in reading:
 
-Frontend-level oracle premises (defined here for future root-level theorems;
-not yet hypotheses of any theorem in this module):
+Warp-geometry premise (used by `D2ScanPremises.geometry` below):
 1. `WarpGeometry threadCount`: `0 < threadCount ∧ threadCount % 32 = 0`
    (`warpOf t = t / 32`, `laneOf t = t % 32`).
+
+Frontend-level oracle premises (defined here for future root-level theorems;
+not yet hypotheses of any theorem in this module):
 2. `CudaLaneIdPremise`: `laneid()` returns `t % 32` for every lane `t < threadCount`.
 3. `CudaShflUpOracleStep` / `CudaShflSyncOracleStep`: per-step value contracts
    for `WarpPremiseOracle.shuffle` on `.up` and `.index` (`srcLane : Fin 32`).
