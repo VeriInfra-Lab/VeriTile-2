@@ -50,6 +50,12 @@ The integration evidence uses the implementations in [#852](https://github.com/V
 
 The existing two-round producer and consumer excerpts verify selected distributed events. Full fixed-variant correctness and liveness across schedules belong to the subsequent proof. [Excerpt client](../../../../tests/lean/dist/TritonDistFrontend.lean#L920-L960) · [K-T01.2](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149)
 
+## Appendix A word events in the two-slot prefix
+
+On the fixed two-rank EQ host, PE1/PID16 consumes item zero, retires slot zero and parks on slot four. PE0/PID4 then publishes item four, and the same consumer's EQ1 fires. The 38 scheduler choices issue seven physical word events. The projected Appendix A scripts derive the producer and consumer PID, slot and generation from the item. They account for all seven events in order, including the three SETs. Replaying the full trace with its phase waits finds exactly two publication/acquire pairs, one for each producer. The signed scope check covers each scalar in the PE1 queue tiles at offsets 0–127 and 512–639. Removing the second publication disables the last EQ1 even though the earlier slot still had a publication. [Proof](Proofs/TwoSlot.lean) · [Import client](../../../../tests/lean/dist/Tutorial01TwoSlot.lean)
+
+The run ends before the consumer stores item four. Its input lanes all carry the same value on each rank, so the run does not distinguish within-tile permutations. Later events, output of all completed schedules, and progress from arbitrary reachable prefixes remain open.
+
 On the two-rank EQ fixture, the second successful consumer wait on slot four
 releases PE1/PID16. The scheduler's next selection executes its quoted load
 and store. Its history records exactly 128 PE1 queue reads and 128 PE1 output
