@@ -710,6 +710,7 @@ globs = [
   "tests.lean.dist.Tutorial06StreamSafety",
   "tests.lean.dist.Tutorial06StreamJudgment",
   "tests.lean.dist.Tutorial06FourJudgment",
+  "tests.lean.dist.Tutorial06ErasedWorld",
   "tests.lean.dist.Tutorial08Overlap",
   "tests.lean.dist.Tutorial08CounterRepair",
   "tests.lean.dist.Tutorial08MeshHandoff",
