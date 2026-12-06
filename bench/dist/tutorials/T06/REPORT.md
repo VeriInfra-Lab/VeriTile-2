@@ -2,6 +2,12 @@
 
 The pinned BF16 tutorial contains one distributed JIT function, K12. Its blocking put sends one node's reduced chunk to the peer with the same local rank. Both Python variants use the same complete kernel and the same launch signature. The host repair selects the current rank's local signal tensor before initialization. [Pinned tutorial](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L170-L261)
 
+## K12 source emission at runtime shapes
+
+For each of the four ranks in the two-node context, [`Shard.emitted_general`](Proofs/ShardEmission.lean) evaluates the first communication cut of the pinned K12 BF16 quotation with offset zero. For `S = M_per_rank * N`, the cut emits a blocking put of `2*S` bytes. It copies the other node's `S` words in the local `rs_per_node` allocation into the sender node's slice of the peer's `p2p` allocation, preserving each element's offset. Runtime shape products use mathematical signed integers in the source interpreter. The explicit signed 32-bit conversion binds the constant element width of two bytes. The result establishes the modeled cut under successful context construction. Device allocation limits and finite-width GPU arithmetic remain outside this theorem.
+
+The [client](../../../../tests/lean/dist/Tutorial06Shard.lean) checks that PE1's physical source offset 41 reaches PE3's destination offset 20 for a 3×7 shard; offset 21 keeps its sentinel. With zero rows the quote still emits a put with empty source and destination lists. Its signed delivery records the event, clears the ticket and leaves every physical word unchanged.
+
 ## Synchronization and scope
 
 T06 denotes the pinned tutorial above. CO denotes the [pinned barrier helper](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/common_ops.py#L154-L263). [PrimitiveSources §7](../../../../documents/dist/PrimitiveSources.md) registers two user-approved B3(b) source assumptions. `same_rank_stream_join_order` covers the source prefix and the **first** later action on the waiting stream at 346, 376, 390 and 424. It is a registered source assumption outside the frozen rows. `same_rank_current_stream_order` covers the subsequent same-stream steps, including 333–338 → 344, 349 → 359–363 or 366–374, and 398 → 405–406. Each dynamic join requires its own initially zero private word. Line 346 executes once per node iteration.
