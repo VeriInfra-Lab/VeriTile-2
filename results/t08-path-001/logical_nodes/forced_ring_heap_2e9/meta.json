@@ -1,0 +1,26 @@
+{
+  "distinct": {},
+  "inputs": {},
+  "launcher": "triton-dist-logical-nodes",
+  "local_ranks": 2,
+  "logical_nodes": 2,
+  "ranks": 4,
+  "repeats": 1,
+  "runs": [
+    {
+      "exit_code": 1,
+      "outputs": {},
+      "rank_status": [
+        "runtime_error",
+        "runtime_error",
+        "runtime_error",
+        "runtime_error"
+      ],
+      "status": "runtime_error",
+      "wall_time_s": 25.159
+    }
+  ],
+  "status": "runtime_error",
+  "topology": "logical-nodes",
+  "wall_time_s": 25.159
+}

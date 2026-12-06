@@ -1,0 +1,35 @@
+== repeat 0 ==
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+NCCL_SOCKET_IFNAME=enp34s0f0
+[0;33m[1m⚠️ WARNING: [0m[1m[0m NVSHMEM and NCCL use the different socket interface. force set NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME(eth0) to NCCL_SOCKET_IFNAME(enp34s0f0) instead...
+torchrun --node_rank=1 --nproc_per_node=2 --nnodes=2 --rdzv_endpoint=<loopback>:23456 -m gpurun _rank /data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-2rcazs16
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+NCCL_SOCKET_IFNAME=enp34s0f0
+[0;33m[1m⚠️ WARNING: [0m[1m[0m NVSHMEM and NCCL use the different socket interface. force set NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME(eth0) to NCCL_SOCKET_IFNAME(enp34s0f0) instead...
+torchrun --node_rank=0 --nproc_per_node=2 --nnodes=2 --rdzv_endpoint=<loopback>:23456 -m gpurun _rank /data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-2rcazs16
+t08-path rank 2: RANK=2 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=True ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=2,3 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 2: library has_fullmesh_nvlink()=True
+t08-path rank 3: RANK=3 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=True ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=2,3 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 3: library has_fullmesh_nvlink()=True
+t08-path rank 1: RANK=1 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=True ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=0,1 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 1: library has_fullmesh_nvlink()=True
+t08-path rank 0: RANK=0 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=True ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=0,1 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 0: library has_fullmesh_nvlink()=True
+[Gloo] Rank 0 is connected to 3 peer ranks. Expected number of connected peer ranks is : 3
+[Gloo] Rank [Gloo] Rank [Gloo] Rank 132 is connected to  is connected to  is connected to 333 peer ranks.  peer ranks.  peer ranks. Expected number of connected peer ranks is : Expected number of connected peer ranks is : Expected number of connected peer ranks is : 333
+
+
+t08-path rank 2: RS:807 asks has_fullmesh_nvlink(): library True, the harness returns False (ring forced)
+t08-path rank 2: enters reduce_scatter_for_each_node_ring (ring): nnodes=2 local_world_size=2 world_size=4
+t08-path rank 1: RS:807 asks has_fullmesh_nvlink(): library True, the harness returns False (ring forced)
+t08-path rank 1: enters reduce_scatter_for_each_node_ring (ring): nnodes=2 local_world_size=2 world_size=4
+t08-path rank 0: RS:807 asks has_fullmesh_nvlink(): library True, the harness returns False (ring forced)
+t08-path rank 0: enters reduce_scatter_for_each_node_ring (ring): nnodes=2 local_world_size=2 world_size=4
+t08-path rank 3: RS:807 asks has_fullmesh_nvlink(): library True, the harness returns False (ring forced)
+t08-path rank 3: enters reduce_scatter_for_each_node_ring (ring): nnodes=2 local_world_size=2 world_size=4

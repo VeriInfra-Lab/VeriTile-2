@@ -1,0 +1,44 @@
+{
+  "distinct": {
+    "rank0/path": {
+      "388fa71b8b75d03a9be0cf94163b4f88f7dd48519879f647b69cb16740498d57": 1
+    },
+    "rank1/path": {
+      "366a07e2ebe2fc531d7ef156cabea6fffcb22ae8a1881854e7106a334d60021c": 1
+    },
+    "rank2/path": {
+      "ad7e3aa4e5e7455a592abeb64166336d84611bc4e8a74c4b3df004b775a3e889": 1
+    },
+    "rank3/path": {
+      "53f543af46b5ba2fd259f7a1bdd14a94c77a23c9b7052f8528db120d0593da19": 1
+    }
+  },
+  "inputs": {},
+  "launcher": "triton-dist-logical-nodes",
+  "local_ranks": 2,
+  "logical_nodes": 2,
+  "ranks": 4,
+  "repeats": 1,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/path": "388fa71b8b75d03a9be0cf94163b4f88f7dd48519879f647b69cb16740498d57",
+        "rank1/path": "366a07e2ebe2fc531d7ef156cabea6fffcb22ae8a1881854e7106a334d60021c",
+        "rank2/path": "ad7e3aa4e5e7455a592abeb64166336d84611bc4e8a74c4b3df004b775a3e889",
+        "rank3/path": "53f543af46b5ba2fd259f7a1bdd14a94c77a23c9b7052f8528db120d0593da19"
+      },
+      "rank_status": [
+        "ok",
+        "ok",
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 32.07
+    }
+  ],
+  "status": "ok",
+  "topology": "logical-nodes",
+  "wall_time_s": 32.07
+}

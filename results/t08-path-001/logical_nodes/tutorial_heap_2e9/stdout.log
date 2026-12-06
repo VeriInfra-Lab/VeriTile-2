@@ -1,0 +1,47 @@
+== repeat 0 ==
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+NCCL_SOCKET_IFNAME=enp34s0f0
+[0;33m[1m⚠️ WARNING: [0m[1m[0m NVSHMEM and NCCL use the different socket interface. force set NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME(eth0) to NCCL_SOCKET_IFNAME(enp34s0f0) instead...
+torchrun --node_rank=0 --nproc_per_node=2 --nnodes=2 --rdzv_endpoint=<loopback>:23456 -m gpurun _rank /data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-pxibh170
+TRITON_PLUGIN_PATHS=/data0/<user>/workspace/.local/veritile/gpu-node/src/triton-distributed/python/triton_dist/lib/libtriton_dist.so
+Found NVSHMEM_HOME from environment variable: /data0/<user>/workspace/.local/veritile/gpu-node/envs/triton-dist/lib/python3.11/site-packages/nvidia/nvshmem
+NCCL_SOCKET_IFNAME=enp34s0f0
+[0;33m[1m⚠️ WARNING: [0m[1m[0m NVSHMEM and NCCL use the different socket interface. force set NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME(eth0) to NCCL_SOCKET_IFNAME(enp34s0f0) instead...
+torchrun --node_rank=1 --nproc_per_node=2 --nnodes=2 --rdzv_endpoint=<loopback>:23456 -m gpurun _rank /data0/<user>/workspace/.local/veritile/gpu-node/tmp/gpurun-pxibh170
+t08-path rank 3: RANK=3 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=False ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=2,3 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 3: library has_fullmesh_nvlink()=True
+t08-path rank 2: RANK=2 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=False ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=2,3 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 2: library has_fullmesh_nvlink()=True
+t08-path rank 1: RANK=1 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=False ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=0,1 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 0: RANK=0 WORLD_SIZE=4 LOCAL_WORLD_SIZE=2 with_pynvml()=True nvidia-smi --list-gpus=6 force_ring=False ARNOLD_WORKER_GPU=<unset> ARNOLD_WORKER_NUM=2 CUDA_VISIBLE_DEVICES=0,1 NVSHMEM_SYMMETRIC_SIZE=2000000000 NVSHMEM_DISABLE_CUDA_VMM=1
+t08-path rank 1: library has_fullmesh_nvlink()=True
+t08-path rank 0: library has_fullmesh_nvlink()=True
+[Gloo] Rank 0 is connected to 3 peer ranks. Expected number of connected peer ranks is : 3
+[Gloo] Rank 1 is connected to 3 peer ranks. Expected number of connected peer ranks is : 3
+[Gloo] Rank [Gloo] Rank 23 is connected to  is connected to 33 peer ranks.  peer ranks. Expected number of connected peer ranks is : Expected number of connected peer ranks is : 33
+
+t08-path rank 1: enters reduce_scatter_for_each_node (full-mesh copies): nnodes=2 local_world_size=2 world_size=4
+t08-path rank 2: enters reduce_scatter_for_each_node (full-mesh copies): nnodes=2 local_world_size=2 world_size=4
+t08-path rank 3: enters reduce_scatter_for_each_node (full-mesh copies): nnodes=2 local_world_size=2 world_size=4
+t08-path rank 0: enters reduce_scatter_for_each_node (full-mesh copies): nnodes=2 local_world_size=2 world_size=4
+dist-triton #0 31.00135009765625
+dist-triton #1 31.00477294921875
+dist-triton #2 30.983125
+dist-triton #3 31.00699462890625
+torch #0 39.87997802734375
+torch #1 39.8996337890625
+torch #2 39.88053466796875
+torch #3 39.87715576171875
+<host>:3661175:3661175 [2] NVSHMEM ERROR : Some NVSHMEM Symmetric memory was not freed explicitly (you may have forgotten to clean up before finalizing, or an unrelated exception crashed the program before it was freed)
+<host>:3661178:3661178 [1] NVSHMEM ERROR : Some NVSHMEM Symmetric memory was not freed explicitly (you may have forgotten to clean up before finalizing, or an unrelated exception crashed the program before it was freed)
+<host>:3661176:3661176 [0] NVSHMEM ERROR : Some NVSHMEM Symmetric memory was not freed explicitly (you may have forgotten to clean up before finalizing, or an unrelated exception crashed the program before it was freed)
+<host>:3661177:3661177 [3] NVSHMEM ERROR : Some NVSHMEM Symmetric memory was not freed explicitly (you may have forgotten to clean up before finalizing, or an unrelated exception crashed the program before it was freed)
+t08-path rank 0: tutorial returned; full-mesh calls=120 ring calls=0
+t08-path rank 1: tutorial returned; full-mesh calls=120 ring calls=0
+t08-path rank 2: tutorial returned; full-mesh calls=120 ring calls=0t08-path rank 3: tutorial returned; full-mesh calls=120 ring calls=0
+

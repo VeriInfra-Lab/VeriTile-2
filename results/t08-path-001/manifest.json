@@ -1,0 +1,18 @@
+{
+  "batch_id": "t08-path-001",
+  "env_mismatch": [],
+  "finished": "2026-12-06T05:58:07Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "e9f584b00a8f10640282c0aded32fca52e552651",
+  "started": "2026-12-06T05:54:56Z",
+  "tests": {
+    "logical_nodes/forced_ring": "runtime_error",
+    "logical_nodes/forced_ring_heap_2e9": "runtime_error",
+    "logical_nodes/tutorial": "ok",
+    "logical_nodes/tutorial_heap_2e9": "ok",
+    "one_node/tutorial": "ok",
+    "one_node/tutorial_heap_2e9": "ok"
+  }
+}
