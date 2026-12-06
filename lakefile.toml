@@ -311,6 +311,7 @@ globs = [
   "tests.lean.FloatRuntimeScalar",
   "tests.lean.FullPrecisionDSL",
   "tests.lean.GridComposition",
+  "tests.lean.GridAtomicEvents",
   "tests.lean.GuardedJitFunctions",
   "tests.lean.GuardedOptionalRebinding",
   "tests.lean.GuardedRewriteTactics",
