@@ -12,7 +12,7 @@ threads across ranks 0 and 1 under `agentProgramLocal`), delegating `segment`
 and valid-length continuations to `agentProgramLocal args`.
 
 All four path/group conditions (`pidLength`, `groups`, `nestedPath`,
-`uniqueThreadPath`) plus `localNext` and `footprints` are proved
+`uniqueThreadPath`) plus `localNext`, `footprints` and `rosters` (#818 B) are proved
 unconditionally for both ranks, yielding `k15CursorLaunch_sound : SoundLaunch
 (k15CursorLaunch w)` with standard axioms only.
 
@@ -25,7 +25,6 @@ Limits (what this launch does not cover):
   reachable-cursor wrapper (Decision 1a), not over arbitrary unreachable
   `Cursor` values; wrong-length continuation calls restart at `body.start`
   (which `FireGroup` never triggers);
-- `SoundLaunch.rosters` (to be added once `#1044` / `#818` merges);
 - the K15/K16 barrier correctness proof under the documented precondition
   (`symm_flags` ≥ 2 × `num_ranks`) is not proved here (separate follow-up
   ticket after `#160`). -/
@@ -343,7 +342,6 @@ Limits (not covered here):
   reachable-cursor wrapper rather than arbitrary unreachable `Cursor` values;
 - wrong-length continuation calls restart at `body.start` (never triggered by
   `FireGroup`);
-- `SoundLaunch.rosters` awaits `#1044` (`#818`);
 - K15/K16 barrier correctness under `symm_flags` ≥ 2 × `num_ranks` belongs to
   the follow-up proof ticket after `#160`. -/
 noncomputable def k15CursorLaunch (w : CellWrites) : Launch K15State where
@@ -794,10 +792,374 @@ theorem k15CursorLaunch_uniqueThreadPath (w : CellWrites) :
   have hy' := k15CursorLaunch_run_owner w hrun y hy b py
   exact hx'.symm.trans (ox.trans (oy.symm.trans hy'))
 
+/-! ## `rosters` (#818 B)
+
+Each lane makes two `add 1` arrivals on its CTA phase counter (roster of two),
+waiting for `ge 2` after the first and `ge 4` after the second. As for K11
+(`K11LocalSoundLaunch`), the run invariant `K15LaneInv` says the trace entries
+of each lane are a prefix of its eight expected groups, and its program state
+still cuts the rest of them from a block state that agrees with the lane's
+current view on every field but memory. Other agents change that view only in
+memory, so the agreement survives their steps. -/
+
+open private blockAgree_empty_of_sameLocal enterDist from VeriTile.Staging.Dist.TritonDistProgram
+open private bumpMem from VeriTile.Dist.Exec
+
+private abbrev laneAgent (rank lane : Fin 2) : Agent := .thread ⟨rank.val, [0]⟩ 0 lane.val
+
+private theorem laneAgent_inj {r l r' l' : Fin 2} (h : laneAgent r l = laneAgent r' l') :
+    r = r' ∧ l = l' := by
+  injection h with h₁ _ h₃
+  injection h₁ with h₄
+  exact ⟨Fin.ext h₄, Fin.ext h₃⟩
+
+/-- The trace entries of a list of groups. -/
+private def groupEntries (gs : List (Emission × List Emission)) : VeriTile.Dist.Trace :=
+  gs.flatMap fun g => (g.1 :: g.2).map fun x => (x.actor, x.event)
+
+/-- Every expected emission of a lane is its own and initiates no transfer. -/
+private theorem k15Expected_emission {rank lane : Fin 2} {g : Emission × List Emission}
+    (hg : g ∈ k15Expected rank.val lane.val) :
+    ∀ x ∈ g.1 :: g.2, x.actor = laneAgent rank lane ∧ ∀ t, x.event ≠ .initiate t := by
+  simp only [k15Expected, List.cons_append, List.nil_append, List.mem_cons, List.mem_nil_iff,
+    or_false] at hg
+  rcases hg with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+
+/-- A lane's complete expected script satisfies the discipline. -/
+private theorem k15Expected_discipline (w : CellWrites) (rank lane : Fin 2) :
+    RosterDiscipline (k15CursorLaunch w) (groupEntries (k15Expected rank.val lane.val)) := by
+  have roster := k15CursorLaunch_roster w rank
+  have mem : laneAgent rank lane ∈
+      [Agent.thread ⟨rank.val, [0]⟩ 0 0, Agent.thread ⟨rank.val, [0]⟩ 0 1] := by
+    fin_cases lane <;> simp
+  have nodup : [Agent.thread ⟨rank.val, [0]⟩ 0 0, Agent.thread ⟨rank.val, [0]⟩ 0 1].Nodup := by
+    simp
+  refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+  simp only [groupEntries, k15Expected, List.flatMap_cons, List.flatMap_nil,
+    List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.append_nil,
+    List.length_cons, List.length_nil] at hi ⊢
+  interval_cases i <;>
+    simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons,
+      List.take_zero] <;>
+    refine ⟨fun b hb hc => ?_, fun cmp n m ms hw hr => ?_⟩
+  all_goals first
+    | (simp only [Event.bump?, reduceCtorEq] at hb; done)
+    | (simp only [Event.wait.injEq, reduceCtorEq] at hw; done)
+    | (simp only [Event.bump?, Option.some.injEq] at hb; subst hb; subst hc
+       simp [Counter.IsBarrier] at barrier; done)
+    | (simp only [Event.wait.injEq] at hw; obtain ⟨rfl, -⟩ := hw
+       simp [Counter.IsBarrier] at barrier; done)
+    | (simp only [Event.bump?, Option.some.injEq] at hb; subst hb; subst hc
+       refine ⟨_, _, roster, nodup, rfl, mem, rfl, ?_⟩
+       first
+       | (left; simp [Trace.arrivals, Event.bump?]; done)
+       | (right; exact ⟨.atomic .cta .acquire, by simp [Trace.arrivals, Event.bump?]⟩))
+    | (simp only [Event.wait.injEq] at hw; obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+       rw [roster, Option.some.injEq] at hr; subst hr
+       refine ⟨mem, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?])
+
+private theorem blockAgree_trans {s t u : BlockState} (h₁ : BlockAgree ∅ s t)
+    (h₂ : BlockAgree ∅ t u) : BlockAgree ∅ s u :=
+  ⟨fun _ _ h => False.elim h, h₁.regs.trans h₂.regs, h₁.pids.trans h₂.pids,
+    h₁.undef.trans h₂.undef, h₁.numPids.trans h₂.numPids⟩
+
+/-- A read-free cut replayed on a block state agreeing on every field but
+memory: same group, continuation and code, agreeing result. -/
+private theorem prepare_agree {args : LaunchArgs} {pc : Cursor} {s t : BlockState}
+    {cut : CutResult} (hbr : args.ByteRangeRespects ∅) (hrf : pc.ReadFree)
+    (agree : BlockAgree ∅ s t) (h : pc.prepare args s = some cut) :
+    ∃ cut', pc.prepare args t = some cut' ∧ cut'.next = cut.next ∧
+      cut'.evaluated.code = cut.evaluated.code ∧
+      BlockAgree ∅ cut.evaluated.state cut'.evaluated.state ∧ pc.enter t = some t := by
+  have valid : pc.invalid = Bool.false := by
+    unfold Cursor.prepare at h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, he, _⟩ := Option.bind_eq_some_iff.mp h
+    unfold Cursor.enter at he
+    cases hi : pc.invalid <;> simp_all
+  have enter : ∀ u, pc.enter u = some u := fun u => by simp [Cursor.enter, valid, hrf.1]
+  obtain ⟨cut', h', hn, hc, ha⟩ := Cursor.prepare_frame hbr h (enter s) agree
+    (by rw [(Cursor.prepare_readFree hrf h).1])
+  exact ⟨cut', h', hn, hc, ha, enter t⟩
+
+/-- A program state of lane `(rank, lane)` that cuts the expected groups after
+the first `j`, from a block state agreeing with the lane's view of `σ`. -/
+private def Resumes (rank lane : Fin 2) (j : Nat) (σ : DistState) (st : K15State) : Prop :=
+  st.owner = laneAgent rank lane ∧ ∃ s₀ n, BlockAgree ∅ s₀ (σ.view (laneAgent rank lane)) ∧
+    cuts (k15LaneArgs rank lane) st.cursor s₀ n = some ((k15Expected rank.val lane.val).drop j)
+
+private def K15LaneInv (rank lane : Fin 2) (c : Config K15State) : Prop :=
+  ∃ j, c.trace.filter (fun y => decide (y.1 = laneAgent rank lane)) =
+      groupEntries ((k15Expected rank.val lane.val).take j) ∧
+    match c.pc (laneAgent rank lane) with
+    | none => True
+    | some (.ready st) => Resumes rank lane j c.mem st
+    | some (.waiting h t k) => (k15Expected rank.val lane.val)[j]? = some (h, t) ∧
+        ∀ vs : List (Option MemCell), vs.length = t.length + 1 →
+          Resumes rank lane (j + 1) c.mem (k vs)
+
+private def K15RosterInv (c : Config K15State) : Prop :=
+  c.pending = [] ∧ (∀ x, (c.pc x).isSome → ∃ rank lane, x = laneAgent rank lane) ∧
+    (∀ y ∈ c.trace, ∃ rank lane, y.1 = laneAgent rank lane) ∧ ∀ rank lane, K15LaneInv rank lane c
+
+private theorem K15LaneInv.frame {rank lane : Fin 2} {c c' : Config K15State}
+    (inv : K15LaneInv rank lane c) (pc : c'.pc (laneAgent rank lane) = c.pc (laneAgent rank lane))
+    (tr : c'.trace.filter (fun y => decide (y.1 = laneAgent rank lane)) =
+      c.trace.filter (fun y => decide (y.1 = laneAgent rank lane)))
+    (agree : BlockAgree ∅ (c.mem.view (laneAgent rank lane)) (c'.mem.view (laneAgent rank lane))) :
+    K15LaneInv rank lane c' := by
+  obtain ⟨j, htr, hpc⟩ := inv
+  have frame : ∀ {j st}, Resumes rank lane j c.mem st → Resumes rank lane j c'.mem st :=
+    fun ⟨own, s₀, n, ag, hcut⟩ => ⟨own, s₀, n, blockAgree_trans ag agree, hcut⟩
+  refine ⟨j, tr.trans htr, ?_⟩
+  rw [pc]
+  revert hpc
+  rcases c.pc (laneAgent rank lane) with _ | _ | ⟨h, t, k⟩
+  · exact id
+  · exact frame
+  · exact fun ⟨hj, rs⟩ => ⟨hj, fun vs hl => frame (rs vs hl)⟩
+
+private theorem prepareLocal_lane {rank lane : Fin 2} {pc : Cursor} {σ : DistState} :
+    prepareLocal (k15LaneArgs rank lane) pc σ =
+      pc.prepare (k15LaneArgs rank lane) (σ.view (laneAgent rank lane)) := rfl
+
+private theorem k15CursorLaunch_segment {w : CellWrites} {rank lane : Fin 2} {st : K15State} :
+    ((k15CursorLaunch w).program (laneAgent rank lane)).segment st =
+      (agentProgramLocal (k15LaneArgs rank lane)).segment st.cursor := by
+  dsimp only [k15CursorLaunch, k15CursorProgram]
+  split
+  · rename_i hnone; rw [k15ThreadSpec_lane] at hnone; cases hnone
+  · rename_i args body hsome; rw [k15ThreadSpec_lane] at hsome; cases hsome; rfl
+
+private theorem k15CursorLaunch_next {w : CellWrites} {rank lane : Fin 2} {st : K15State}
+    {σ : DistState} (own : st.owner = laneAgent rank lane) :
+    (∀ (_ : (agentProgramLocal (k15LaneArgs rank lane)).next st.cursor σ = .finish),
+      ((k15CursorLaunch w).program (laneAgent rank lane)).next st σ = .finish) ∧
+    ∀ h t k, (agentProgramLocal (k15LaneArgs rank lane)).next st.cursor σ = .emitGroup h t k →
+      ∃ k', ((k15CursorLaunch w).program (laneAgent rank lane)).next st σ = .emitGroup h t k' ∧
+        ∀ vs, vs.length = t.length + 1 →
+          (k' vs).owner = laneAgent rank lane ∧ (k' vs).cursor = k vs := by
+  dsimp only [k15CursorLaunch, k15CursorProgram]
+  split
+  · rename_i hnone; rw [k15ThreadSpec_lane] at hnone; cases hnone
+  · rename_i args body hsome
+    rw [k15ThreadSpec_lane] at hsome; cases hsome
+    dsimp only
+    rw [dif_pos own]
+    refine ⟨fun hf => ?_, fun h t k he => ?_⟩
+    · split
+      · rfl
+      · rename_i heq; rw [hf] at heq; cases heq
+    · split
+      · rename_i heq; rw [he] at heq; cases heq
+      · rename_i h' t' k' heq
+        rw [he] at heq; cases heq
+        exact ⟨_, rfl, fun vs hl => by simp [hl]⟩
+
+/-- A group fired from the expected script appends its entries, adds no
+pending transfer and changes every view only in memory. -/
+private theorem fireGroup_frame {P : Type} {l : Launch P} {a : Agent} {s f : Machine}
+    {es : List Emission} {vs : List (Option MemCell)} (g : FireGroup l a s es f vs)
+    (noInit : ∀ x ∈ es, ∀ t, x.event ≠ .initiate t) :
+    f.history = s.history ++ es.map (.issued a) ∧ f.pending = s.pending ∧
+      (∀ b, BlockAgree ∅ (s.mem.view b) (f.mem.view b)) ∧ vs.length = es.length := by
+  induction g with
+  | nil s => exact ⟨by simp, rfl, fun b => BlockState.AgreeOn.refl _ _, rfl⟩
+  | @cons s x mem pending v xs final vs _ _ _ fire _ ih =>
+    obtain ⟨hh, hp, ha, hl⟩ := ih fun y hy => noInit y (.tail _ hy)
+    have put : ∀ p u b, BlockAgree ∅ (s.mem.view b) ((l.cells.put s.mem p u).view b) :=
+      fun p u b => blockAgree_empty_of_sameLocal (l.cells.local_frame _ _ _ b)
+    have one : pending = s.pending ∧ ∀ b, BlockAgree ∅ (s.mem.view b) (mem.view b) := by
+      cases fire with
+      | load | fence | wait => exact ⟨rfl, fun b => BlockState.AgreeOn.refl _ _⟩
+      | store => exact ⟨rfl, put _ _⟩
+      | update => exact ⟨rfl, put _ _⟩
+      | discardAdd => exact ⟨rfl, put _ _⟩
+      | bump a b old _ =>
+        refine ⟨rfl, ?_⟩
+        unfold bumpMem
+        split
+        · exact put _ _
+        · exact fun b => BlockState.AgreeOn.refl _ _
+      | initiate a t _ => exact absurd rfl (noInit _ (.head _) t)
+    exact ⟨by simp [hh], hp.trans one.1, fun b => blockAgree_trans (one.2 b) (ha b), by simp [hl]⟩
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 3000000 in
+private theorem k15RosterInv_initial (w : CellWrites) (σ : DistState) :
+    K15RosterInv ((k15CursorLaunch w).initial σ) := by
+  have start : ∀ x, ((k15CursorLaunch w).start x).isSome → ∃ rank lane, x = laneAgent rank lane := by
+    intro x hx
+    dsimp only [k15CursorLaunch] at hx
+    split at hx
+    · rename_i args body hspec
+      obtain ⟨rank, lane, rfl, -, -⟩ := k15ThreadSpec_cases hspec
+      exact ⟨rank, lane, rfl⟩
+    · cases hx
+  refine ⟨rfl, fun x hx => start x (by simpa [Launch.initial] using hx),
+    fun y hy => by simp [Launch.initial, Machine.trace] at hy, fun rank lane => ⟨0, ?_, ?_⟩⟩
+  · simp [Launch.initial, Machine.trace, groupEntries]
+  · have hst : (k15CursorLaunch w).start (laneAgent rank lane) =
+        some ⟨laneAgent rank lane, (k15Body "flag" rank.val rank.val 2 1).start, k15LaneArgs rank lane,
+          k15Body "flag" rank.val rank.val 2 1, k15ThreadSpec_lane rank lane, .start⟩ := by
+      dsimp only [k15CursorLaunch]
+      split
+      · rename_i args body hsome; rw [k15ThreadSpec_lane] at hsome; cases hsome; rfl
+      · rename_i hnone; rw [k15ThreadSpec_lane] at hnone; cases hnone
+    simp only [Launch.initial, hst, Option.map_some]
+    refine ⟨rfl, σ.view (laneAgent rank lane), 8, BlockState.AgreeOn.refl _ _, ?_⟩
+    fin_cases rank <;> fin_cases lane <;> rfl'
+
+private theorem k15RosterInv_step {w : CellWrites} {c c' : Config K15State} {ch : Choice}
+    (inv : K15RosterInv c) (move : step (k15CursorLaunch w) c ch c') : K15RosterInv c' := by
+  obtain ⟨pend, live, actors, lanes⟩ := inv
+  cases move with
+  | @segment a st seg mem atPC code owner _ success =>
+    obtain ⟨r₀, l₀, rfl⟩ := live a (by simp [atPC])
+    refine ⟨pend, fun x hx => ?_,
+      fun y hy => actors y (by simpa [Machine.trace, Occurrence.event?] using hy), fun rank lane => ?_⟩
+    · by_cases hxa : x = laneAgent r₀ l₀
+      · exact ⟨r₀, l₀, hxa⟩
+      · exact live x (by simpa [Function.update_of_ne hxa] using hx)
+    by_cases same : laneAgent rank lane = laneAgent r₀ l₀
+    · -- the lane's own segment
+      obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+      obtain ⟨j, htr, hpc⟩ := lanes rank lane
+      rw [atPC] at hpc
+      obtain ⟨own, s₀, n, agree, hcut⟩ := hpc
+      have hrf := st.cursor_readFree
+      have hbr := k15LaneArgs_byteRangeRespects rank lane
+      refine ⟨j, by simpa [Machine.trace, Occurrence.event?] using htr, ?_⟩
+      simp only [Function.update_self]
+      cases n with
+      | zero =>
+        unfold cuts at hcut
+        obtain ⟨prep, hprep, hg⟩ := Option.bind_eq_some_iff.mp hcut
+        obtain ⟨_, hnone, -⟩ := Option.bind_eq_some_iff.mp hg
+        obtain ⟨prep', hprep', hn, -⟩ := prepare_agree hbr hrf agree hprep
+        have fin : (agentProgramLocal (k15LaneArgs rank lane)).next st.cursor c.mem = .finish := by
+          have hnone' : prep.next = none :=
+            Option.isNone_iff_eq_none.mp (by simpa [guard] using hnone)
+          unfold agentProgramLocal; dsimp only
+          rw [prepareLocal_lane, hprep', Option.bind_some, hn, hnone']
+        rw [(k15CursorLaunch_next (w := w) own).1 fin]
+        trivial
+      | succ n =>
+        unfold cuts at hcut
+        obtain ⟨prep, hprep, hcut⟩ := Option.bind_eq_some_iff.mp hcut
+        obtain ⟨⟨group, rest⟩, hnext, hcut⟩ := Option.bind_eq_some_iff.mp hcut
+        obtain ⟨_, hread, hcut⟩ := Option.bind_eq_some_iff.mp hcut
+        obtain ⟨tail, htail, hret⟩ := Option.bind_eq_some_iff.mp hcut
+        have drop : (k15Expected rank.val lane.val).drop j = _ := (Option.some.inj hret).symm
+        have hrl : group.readLane = none :=
+          Option.isNone_iff_eq_none.mp (by simpa [guard] using hread)
+        obtain ⟨prep', hprep', hn, hcode, agree', enter⟩ := prepare_agree hbr hrf agree hprep
+        have emit : (agentProgramLocal (k15LaneArgs rank lane)).next st.cursor c.mem =
+            .emitGroup (group.head.emission (k15LaneArgs rank lane).agent)
+              (group.tail.map (·.emission (k15LaneArgs rank lane).agent)) (rest.resume group) := by
+          unfold agentProgramLocal; dsimp only
+          rw [prepareLocal_lane, hprep', Option.bind_some, hn, hnext]
+        obtain ⟨k', hk', hcont⟩ := (k15CursorLaunch_next (w := w) own).2 _ _ _ emit
+        -- the segment wrote the cut's state back as the lane's view
+        have hmem : mem.view (laneAgent rank lane) = prep'.evaluated.state := by
+          rw [code, k15CursorLaunch_segment] at success
+          have runs := Cursor.prepare_code_runs hprep' enter
+          have hent : enterDist (k15LaneArgs rank lane) st.cursor c.mem = some c.mem := by
+            simp [enterDist, hrf.1]
+          unfold agentProgramLocal at success; dsimp only at success
+          rw [prepareLocal_lane, hprep', hent] at success
+          change (stepStmts prep'.evaluated.code (c.mem.view (laneAgent rank lane))).map
+            (c.mem.setView (laneAgent rank lane)) = some mem at success
+          rw [runs, Option.map_some, Option.some.injEq] at success
+          rw [← success]
+          exact DistState.view_setView_after_stepStmts (c := ⟨rank.val, [0]⟩) rfl c.mem _ runs
+        rw [hk']
+        refine ⟨?_, fun vs hl => ⟨(hcont vs hl).1, prep.evaluated.state, n, hmem ▸ agree', ?_⟩⟩
+        · rw [← List.head?_drop, drop]; rfl
+        · rw [(hcont vs hl).2, show rest.resume group vs = rest by simp [Cursor.resume, hrl],
+            htail, ← List.drop_drop, drop]
+          rfl
+    · -- another lane's segment changes this lane's view only in memory
+      obtain ⟨-, confined⟩ := (k15CursorLaunch_footprints w (laneAgent r₀ l₀) st).confined c.mem mem
+        (code ▸ success)
+      have hloc := confined (laneAgent rank lane)
+        (by rw [← code, owner]; simpa [Agent.within] using same)
+        (by rw [← code, owner]; simpa [Agent.within] using Ne.symm same)
+      exact (lanes rank lane).frame (by simp [Function.update_of_ne same])
+        (by simp [Machine.trace, Occurrence.event?]) (blockAgree_empty_of_sameLocal hloc)
+  | @fire a h t k final values atPC _ events =>
+    obtain ⟨r₀, l₀, rfl⟩ := live a (by simp [atPC])
+    obtain ⟨j₀, htr₀, hpc₀⟩ := lanes r₀ l₀
+    rw [atPC] at hpc₀
+    obtain ⟨hj₀, resumes⟩ := hpc₀
+    have expected := k15Expected_emission (List.mem_of_getElem? hj₀)
+    obtain ⟨hh, hp, agree, hl⟩ := fireGroup_frame events fun x hx => (expected x hx).2
+    have trace : final.trace = c.trace ++ (h :: t).map fun x => (x.actor, x.event) := by
+      simp [Machine.trace, hh, List.filterMap_map, Occurrence.event?]
+    have newActor : ∀ y ∈ (h :: t).map (fun x => (x.actor, x.event)), y.1 = laneAgent r₀ l₀ := by
+      intro y hy
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+      exact (expected x hx).1
+    refine ⟨hp.trans pend, fun x hx => ?_, fun y hy => ?_, fun rank lane => ?_⟩
+    · by_cases hxa : x = laneAgent r₀ l₀
+      · exact ⟨r₀, l₀, hxa⟩
+      · exact live x (by simpa [Function.update_of_ne hxa] using hx)
+    · change y ∈ final.trace at hy
+      rw [trace, List.mem_append] at hy
+      rcases hy with hy | hy
+      · exact actors y hy
+      · exact ⟨r₀, l₀, newActor y hy⟩
+    by_cases same : laneAgent rank lane = laneAgent r₀ l₀
+    · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+      refine ⟨j₀ + 1, ?_, ?_⟩
+      · change final.trace.filter _ = _
+        rw [trace, List.filter_append, htr₀,
+          List.filter_eq_self.2 fun y hy => decide_eq_true (newActor y hy), List.take_add_one, hj₀]
+        simp [groupEntries]
+      · simp only [Function.update_self]
+        obtain ⟨own, s₀, n, ag, hcut⟩ := resumes values (by simpa using hl)
+        exact ⟨own, s₀, n, blockAgree_trans ag (agree _), hcut⟩
+    · refine (lanes rank lane).frame (by simp [Function.update_of_ne same]) ?_ (agree _)
+      change final.trace.filter _ = _
+      have none : ((h :: t).map fun x => (x.actor, x.event)).filter
+          (fun y => decide (y.1 = laneAgent rank lane)) = [] :=
+        List.filter_eq_nil_iff.2 fun y hy hya =>
+          same ((of_decide_eq_true hya).symm.trans (newActor y hy))
+      rw [trace, List.filter_append, none, List.append_nil]
+  | @deliver pre post o =>
+    rename_i outstanding _ _ _ _ _ _
+    rw [pend] at outstanding
+    simp at outstanding
+
+/-- #818 B: every reachable trace of the two-rank K15 cursor launch keeps the
+roster and phase discipline of both CTA phase counters, over both regions. -/
+theorem k15CursorLaunch_rosters (w : CellWrites) :
+    ∀ s sched f, Run (k15CursorLaunch w) ((k15CursorLaunch w).initial s) sched f →
+      RosterDiscipline (k15CursorLaunch w) f.trace := by
+  intro s sched f run
+  have go : ∀ {c d : Config K15State} {cs}, Run (k15CursorLaunch w) c cs d →
+      K15RosterInv c → K15RosterInv d := by
+    intro c d cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun inv => ih (k15RosterInv_step inv first)
+  obtain ⟨-, -, actors, lanes⟩ := go run (k15RosterInv_initial w s)
+  refine RosterDiscipline.of_actors fun x => ?_
+  by_cases hx : ∃ rank lane, x = laneAgent rank lane
+  · obtain ⟨rank, lane, rfl⟩ := hx
+    obtain ⟨j, htr, -⟩ := lanes rank lane
+    rw [htr]
+    refine (k15Expected_discipline w rank lane).of_prefix
+      ⟨groupEntries ((k15Expected rank.val lane.val).drop j), ?_⟩
+    rw [groupEntries, groupEntries, groupEntries, ← List.flatMap_append, List.take_append_drop]
+  · rw [List.filter_eq_nil_iff.2 fun y hy hyx => hx (by
+      obtain ⟨rank, lane, e⟩ := actors y hy
+      exact ⟨rank, lane, (of_decide_eq_true hyx).symm.trans e⟩)]
+    exact RosterDiscipline.of_quiet (by simp)
+
 /-- Unconditional `SoundLaunch` for the two-rank K15 cursor launch over
 `agentProgramLocal` (#1066), superseding `#845`'s rank-0 `k15LaunchSound`
-stand-in. Note: `SoundLaunch.rosters` will be added once `#1044` (`#818`)
-merges. -/
+stand-in; `rosters` (#818 B) is `k15CursorLaunch_rosters`. -/
 theorem k15CursorLaunch_sound (w : CellWrites) :
     SoundLaunch (k15CursorLaunch w) where
   localNext := k15CursorLaunch_localNext w
@@ -806,6 +1168,7 @@ theorem k15CursorLaunch_sound (w : CellWrites) :
   groups := k15CursorLaunch_groups w
   nestedPath := k15CursorLaunch_nestedPath w
   uniqueThreadPath := k15CursorLaunch_uniqueThreadPath w
+  rosters := k15CursorLaunch_rosters w
 
 /-! ## Non-degeneracy and `numRanks`-invariance witness -/
 
@@ -903,6 +1266,7 @@ theorem k15CursorLaunch_nondegenerate (w : CellWrites) (rank lane : Fin 2) (n : 
 #axiomsClean k15CursorLaunch_run_owner
 #axiomsClean k15CursorLaunch_nestedPath
 #axiomsClean k15CursorLaunch_uniqueThreadPath
+#axiomsClean k15CursorLaunch_rosters
 #axiomsClean k15CursorLaunch_sound
 #axiomsClean k15CursorLaunch_nondegenerate
 

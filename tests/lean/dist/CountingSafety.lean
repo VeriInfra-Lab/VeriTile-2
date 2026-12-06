@@ -85,6 +85,20 @@ private theorem counter_sound : SoundLaunch (counterLaunch putCellWrites) := by
       cases hr : roleOf a <;> simp_all [counterLaunch]
     obtain rfl := of_role hr
     cases r <;> cases ca <;> rfl
+  · -- #818 B: the word counter is not a barrier, and there is no roster.
+    refine Launch.BarrierFree.rosters fun x ⟨a, pc, _, h, t, k, e, hx⟩ => ?_
+    simp only [counterLaunch] at e
+    split at e
+    · cases e
+    · simp only [Next.emitGroup.injEq] at e
+      obtain ⟨rfl, rfl, -⟩ := e
+      obtain rfl := List.mem_singleton.mp hx
+      refine ⟨fun b hb => ?_, fun _ _ _ _ _ _ => rfl, fun _ _ ht => ?_⟩
+      · unfold emission at hb
+        split at hb <;> simp [Event.bump?] at hb
+        subst hb; simp [Counter.IsBarrier]
+      · unfold emission at ht
+        split at ht <;> simp at ht
 
 /-- The three active CTAs have sound singleton steps. From an actual zero word,
 every scheduler prefix is race-free and each stopped agent is legitimately blocked. -/

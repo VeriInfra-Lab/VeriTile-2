@@ -60,7 +60,6 @@ VeriTile.Dist.not_accessibleAt_of_remote_not_symm
 VeriTile.Dist.not_syncEdge_of_acquire_gpu
 VeriTile.Dist.not_syncEdge_of_plain
 VeriTile.Dist.scopeConsistent_crossRankGpu
-VeriTile.Dist.step_comm
 VeriTile.Dist.symmAt_eq_some_iff
 VeriTile.Dist.symmAt_self
 VeriTile.Dist.symmAt_symmAt
