@@ -182,7 +182,7 @@ theorem count_endpoints :
     (BitVec.ofNat 32 2147483647).toInt = 2147483647 ∧
     (BitVec.ofNat 32 2147483648).toInt = -2147483648 := by
   have _ := Geometry.accepted_launch_tiles (w:=1) (l:=1) (rows:=1) (bm:=128) (rank:=0)
-    (N:=0) (K:=64) (bn:=256) (bk:=64) (sms:=132) (by decide) (by decide) 1
+    (N:=0) (K:=64) (bn:=256) (bk:=64) (sms:=132) (by decide) 1
   have _ := Geometry.accepted_grouped_tiles (w:=1) (l:=1) (rows:=2147483647) (bm:=1) (rank:=0)
     (by decide) 256 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
   fail_if_success

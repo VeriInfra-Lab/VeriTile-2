@@ -504,20 +504,20 @@ def launchAccepts (w l rows bm rank N K bn bk sms : Nat) : Bool :=
     max (max (tm * tn) (8 * tn)) (tk * cdiv (tm * tn) sms) < 2^31)
 
 /-- Every guarded host geometry has the grouped-source permutation, including
-an empty column grid. `fit` types the existing source quotation's SM constant. -/
-theorem accepted_launch_tiles {w l rows bm rank N K bn bk sms : Nat}
+an empty column grid. The SM budget has the source quotation’s signed width. -/
+theorem accepted_launch_tiles {w l rows bm rank N K bn bk : Nat} {sms : Fin (2^31)}
     (accepts : launchAccepts w l rows bm rank N K bn bk sms = Bool.true)
-    (fit : sms < 2^31) (value : Nat) :
+    (value : Nat) :
     let nr := cdiv (w*rows) bm
     let nc := cdiv N bn
-    let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk 8 sms value l fit
+    let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk 8 sms value l sms.isLt
     ∃ grid : Fin (nr*nc) ≃ Fin nr × Fin nc, ∀ t : Fin (nr*nc), ∃ pre : Fin nr,
       sourceGrouped body (groupedEntry nr nc 8 sms t) = some ((pre.val:Int),((grid t).2.val:Int)) ∧
       sourceSwizzle body (rowEntry w l rank pre nr (cdiv rows bm)) = some ((grid t).1.val:Int) := by
   simp only [launchAccepts, Bool.and_eq_true, decide_eq_true_eq, max_lt_iff] at accepts
   obtain ⟨shape, _, _, _, _, ⟨⟨count, _⟩, _⟩⟩ := accepts
   by_cases hc : 0 < cdiv N bn
-  · exact accepted_grouped_tiles shape N K bn bk 8 sms value fit hc (by decide) count
+  · exact accepted_grouped_tiles shape N K bn bk 8 sms value sms.isLt hc (by decide) count
   · have noCol (x : Fin (cdiv N bn)) : False := by have := x.isLt; omega
     have noTile (x : Fin (cdiv (w*rows) bm * cdiv N bn)) : False := by
       have h : cdiv N bn = 0 := by omega
