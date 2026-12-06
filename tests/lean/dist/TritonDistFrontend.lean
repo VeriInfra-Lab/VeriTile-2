@@ -450,51 +450,6 @@ private theorem k11Group {lane : Nat} {g : Group} (hg : g ∈ k11Expected lane) 
   · exact .inl rfl
   · exact .inl rfl
 
-private theorem k11LineSound (w : CellWrites) : SoundLaunch (lineLaunch k11Script w) := by
-  apply line_sound
-  · intro a gs hs g hg e he transfer
-    rcases k11Script_cases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact k11NoInit hg he transfer
-  · intro a gs hs g hg
-    rcases k11Script_cases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact k11Group hg
-  · intro a gs hs g hg e he
-    rcases k11Script_cases hs with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact k11Actor hg he
-  · intro a gs c hs hc
-    rcases k11Script_cases hs with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hc <;> rfl
-
--- The roster determines the barrier's happens-before edges. It does not
--- change which machine steps run or which program owns an occurrence.
-private theorem k11FireWithoutRoster {l : Launch Nat}
-    {members : Counter → Option (List Agent)} {a : Agent} {s f : Machine}
-    {es : List Emission} {results : List (Option MemCell)}
-    (group : FireGroup { l with roster := members } a s es f results) :
-    FireGroup l a s es f results := by
-  induction group with
-  | nil s => exact .nil s
-  | cons access available ordered fire _ tail =>
-    refine .cons access available ordered ?_ tail
-    cases fire with
-    | load a p mode => exact .load a p mode
-    | store a p mode v => exact .store a p mode v
-    | update a p mode f => exact .update a p mode f
-    | fence a mode => exact .fence a mode
-    | wait a c cmp n mode old read enabled => exact .wait a c cmp n mode old read enabled
-    | bump a b old read => exact .bump a b old read
-    | discardAdd a p n mode old read => exact .discardAdd a p n mode old read
-    | initiate a transfer sizes => exact .initiate a transfer sizes
-
-private theorem k11RunWithoutRoster {l : Launch Nat} {members : Counter → Option (List Agent)}
-    {s f : Config Nat} {sched : Schedule}
-    (run : Run { l with roster := members } s sched f) : Run l s sched f := by
-  induction run with
-  | nil _ => exact .nil _
-  | cons step _ rest =>
-    refine .cons ?_ rest
-    cases step with
-    | segment pc code owner access done => exact .segment pc code owner access done
-    | fire pc owners group => exact .fire pc owners (k11FireWithoutRoster group)
-    | deliver out bound count ordered disjoint access free =>
-      exact .deliver out bound count ordered disjoint access free
-
 private noncomputable def k11EventLaunch (w : CellWrites) : Launch Nat :=
   { lineLaunch k11Script w with
     roster := fun counter => if counter = .phase k11Cta 0 then
@@ -508,16 +463,47 @@ theorem k11LaunchRoster (w : CellWrites) :
   rw [if_pos rfl, k11MatchesPilot 0]
   rfl
 
+set_option hygiene false in
+local macro "k11_entry" : tactic => `(tactic| (
+  refine ⟨fun b hb hc => ?_, fun cmp' k' m' ms hw hrost => ?_⟩
+  · first
+    | (cases hb; done)
+    | (subst hb; subst hc; simp [Counter.IsBarrier] at barrier; done)
+    | (subst hb; subst hc
+       refine ⟨[.thread k11Cta 0 0, .thread k11Cta 0 1], _, k11LaunchRoster w, by decide, rfl, by simp, rfl, ?_⟩
+       first
+       | (left; simp [Trace.arrivals, Event.bump?]; done)
+       | (right; refine ⟨.atomic .cta .acquire, ?_⟩; simp [Trace.arrivals, Event.bump?]))
+  · first
+    | (cases hw; done)
+    | (obtain ⟨rfl, -⟩ := hw; simp [Counter.IsBarrier] at barrier; done)
+    | (obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+       obtain rfl : [.thread k11Cta 0 0, .thread k11Cta 0 1] = ms := Option.some.inj ((k11LaunchRoster w).symm.trans hrost)
+       refine ⟨by simp, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?])))
+
 /-- The fixed-event K11 launch uses the groups projected from the source,
-including the two local participants for its CTA phase. -/
-theorem k11LaunchSound (w : CellWrites) : SoundLaunch (k11EventLaunch w) where
-  localNext := (k11LineSound w).localNext
-  footprints := (k11LineSound w).footprints
-  pidLength := (k11LineSound w).pidLength
-  groups := (k11LineSound w).groups
-  nestedPath := fun _ _ _ run => (k11LineSound w).nestedPath _ _ _ (k11RunWithoutRoster run)
-  uniqueThreadPath := fun _ _ _ run =>
-    (k11LineSound w).uniqueThreadPath _ _ _ (k11RunWithoutRoster run)
+including the two local participants for its CTA phase. Since #818 B its
+`rosters` field checks each lane's script against that roster. -/
+theorem k11LaunchSound (w : CellWrites) : SoundLaunch (k11EventLaunch w) := by
+  refine line_sound_with (r := (k11EventLaunch w).roster) ?_ ?_ ?_ ?_ ?_
+  · intro a gs hs g hg e he transfer
+    rcases k11Script_cases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact k11NoInit hg he transfer
+  · intro a gs hs g hg
+    rcases k11Script_cases hs with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> exact k11Group hg
+  · intro a gs hs g hg e he
+    rcases k11Script_cases hs with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact k11Actor hg he
+  · intro a gs c hs hc
+    rcases k11Script_cases hs with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hc <;> rfl
+  · intro a gs hs
+    rcases k11Script_cases hs with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+      refine RosterDiscipline.of_entries fun i hi c barrier => ?_ <;>
+      simp only [lineEvents, k11Expected, List.flatMap_cons, List.flatMap_nil, List.cons_append,
+        List.nil_append, List.append_nil, List.map_cons, List.map_nil, List.length_cons,
+        List.length_nil] at hi ⊢ <;>
+      interval_cases i <;>
+      simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons, List.take_zero,
+        Event.bump?, Option.some.injEq, reduceCtorEq, Event.wait.injEq] <;>
+      k11_entry
 
 #print axioms k11MatchesPilot
 #print axioms k11LaunchRoster

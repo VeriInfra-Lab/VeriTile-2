@@ -125,6 +125,12 @@ theorem launchSound (w : CellWrites) : SoundLaunch (launch w) where
     intro s sched f run x hx y hy c g t ox oy a b px py
     rw [history run x hx] at ox
     cases ox
+  rosters := Launch.BarrierFree.rosters fun x ⟨_, pc, _, _, _, _, e, hx⟩ => by
+    cases pc <;> simp only [launch, Bool.false_eq_true, if_false, if_true, reduceCtorEq] at e
+    cases e
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨fun _ hb => by simp [waitOf, Event.bump?] at hb, fun _ _ _ _ _ _ => rfl,
+      fun _ _ h => by simp [waitOf] at h⟩
 
 theorem launchDRF (w : CellWrites) (σ : DistState) : DRF (launch w) σ := by
   rintro sched f run ⟨i, j, x, y, p, k, k', m, m', _, hx, _, ax, _⟩

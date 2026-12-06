@@ -95,7 +95,9 @@ example : ¬ Spec.IdsInRange 4 ![(1 : ℤ), 4] := by decide
 example : ¬ Spec.IdsInRange 4 ![(-1 : ℤ), 2] := by decide
 example : Spec.IdsInRange 4 ![(0 : ℤ), 3] := by decide
 
-/-- UNSIGNED (#199). Negative example for `backward_correct`: the plain-store
+/-- SIGNED: approved by the user on 2026-12-04 (#199; decision bz), recorded by #1151
+on 2026-12-05.
+Negative example for `backward_correct`: the plain-store
 scatter. Every program runs and emits no atomic event, so for every order of all
 events no cell gains anything; and with a repeated id whose stored values differ
 from the cell's initial value, no ordinary launch exists. -/
@@ -126,5 +128,35 @@ specification storeScatter_fails {N V C BLOCK T : Nat} (idx doutR dwte dwpe : Re
   rfl
 
 #axiomsClean storeScatter_fails
+
+/-- For the plain-store variant of `storeScatter_fails`, the event-level
+weight gradient differs from the tied specification exactly at coordinates
+with a nonzero embedding contribution. The IDs, upstream gradient and initial
+weight gradient all come from the same entry memory as the scheduled runs. -/
+theorem storeScatter_misses_tied_iff {N V C BLOCK T : Nat} (idx doutR dwte dwpe : RegionName)
+    (s : BlockState) (valid : Spec.IdsInRange V (fun n : Fin N => s.readMemValue .int idx n))
+    (runs : (i : GridIndex (tokenGrid N)) →
+      Kernel.ProgramRun (sto idx doutR dwte dwpe T C BLOCK) (tokenGrid N) s i)
+    (sched : Trace) (order : sched.Perm (allEvents runs)) (v : Fin V) (c : Fin C) :
+    let ids := Spec.ids _ valid
+    let dout := fun (n : Fin N) (j : Fin C) => s.readMem doutR (n * C + j)
+    let initial := fun (row : Fin V) (j : Fin C) => s.readMem dwte (row * C + j)
+    initial v c + Trace.atomicAddRealSum sched (dwte, v * C + c) ≠
+      Spec.wteGradTied initial ids dout v c ↔ Spec.wteGrad ids dout v c ≠ 0 := by
+  have empty (i : GridIndex (tokenGrid N)) : (runs i).trace = [] := by
+    obtain ⟨f, traced⟩ := sto_trace idx doutR dwte dwpe T C BLOCK (Kernel.threadIdOf i) (s.withGridIndex i)
+    have actual := (runs i).h_trace
+    unfold Kernel.AtomicTraceStateful at actual
+    rw [traced, Option.some.injEq, Prod.mk.injEq] at actual
+    exact actual.1.symm
+  have noEvents : allEvents runs = [] := by simp [allEvents, empty]
+  rw [noEvents, List.perm_nil] at order
+  subst sched
+  dsimp only
+  rw [Trace.atomicAddRealSum_nil, add_zero, Spec.wteGradTied]
+  apply not_congr
+  constructor <;> intro h <;> linarith
+
+#axiomsClean storeScatter_misses_tied_iff
 
 end VeriTile.Bench.NanoGPT.Embedding
