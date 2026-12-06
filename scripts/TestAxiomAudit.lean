@@ -20,11 +20,18 @@ structure Audit where
   modules : Array Name
   /-- Files whose own `sorry` is exempt (scripts/sorry-module-allowlist.txt). -/
   exempt : Array String
-  /-- The first declaration with a direct, non-exempt `sorryAx` that a constant reaches, or none. -/
-  memo : IO.Ref (Std.HashMap Name (Option Name))
+  /-- Up to two distinct declarations with a direct, non-exempt `sorryAx` that a constant reaches.
+  Keeping two lets `inherited` skip a declaration's own `sorryAx` without missing another source in the same cycle (#1040). -/
+  memo : IO.Ref (Std.HashMap Name (Array Name))
   /-- The declarations whose search is still open, in visit order, and the position of each. -/
   stack : IO.Ref (Array Name)
   active : IO.Ref (Std.HashMap Name Nat)
+
+def addSource (sources : Array Name) (source : Name) : Array Name :=
+  if sources.size < 2 && !sources.contains source then sources.push source else sources
+
+def mergeSources (sources extra : Array Name) : Array Name :=
+  extra.foldl addSource sources
 
 def Audit.origin (a : Audit) (name : Name) : Option Name :=
   (a.env.getModuleIdxFor? name).map fun idx => a.modules[idx.toNat]!
@@ -32,22 +39,23 @@ def Audit.origin (a : Audit) (name : Name) : Option Name :=
 def Audit.direct (a : Audit) (name : Name) (used : Array Name) : Bool :=
   used.contains ``sorryAx && !((a.origin name).any fun m => a.exempt.contains (moduleFile m))
 
-/-- The source that `name` has or reaches so far, and the lowest stack position of an open declaration it reached.
-Tarjan's algorithm: the members of a dependency cycle reach each other, so they get their common result only once
-the first of them closes. Caching a member earlier would keep a `none` found while another member was open (#1033). -/
-partial def Audit.visit (a : Audit) (name : Name) : IO (Option Name × Option Nat) := do
+/-- Up to two distinct direct `sorryAx` sources that `name` has or reaches so far, and the lowest stack position
+of an open declaration it reached. Tarjan's algorithm: the members of a dependency cycle reach each other, so
+they get their common result only once the first of them closes. Caching a member earlier would keep an empty
+result found while another member was open (#1033, #1040). -/
+partial def Audit.visit (a : Audit) (name : Name) : IO (Array Name × Option Nat) := do
   if let some known := (← a.memo.get)[name]? then return (known, none)
-  if let some position := (← a.active.get)[name]? then return (none, some position)
+  if let some position := (← a.active.get)[name]? then return (#[], some position)
   let position := (← a.stack.get).size
   a.stack.modify (·.push name)
   a.active.modify (·.insert name position)
   let used := ((a.env.find? name).map usedConstants).getD #[]
-  let mut found := if a.direct name used then some name else none
+  let mut found : Array Name := if a.direct name used then #[name] else #[]
   let mut low := position
   for dependency in used do
     if dependency == ``sorryAx then continue
-    let (source, reached) ← a.visit dependency
-    if found.isNone then found := source
+    let (sources, reached) ← a.visit dependency
+    found := mergeSources found sources
     if let some open_ := reached then low := min low open_
   if low < position then return (found, some low)
   let members := (← a.stack.get).extract position
@@ -57,14 +65,15 @@ partial def Audit.visit (a : Audit) (name : Name) : IO (Option Name × Option Na
     a.memo.modify (·.insert member found)
   return (found, none)
 
-/-- The source that `name` itself has or reaches through another declaration. -/
-def Audit.reach (a : Audit) (name : Name) : IO (Option Name) := return (← a.visit name).1
+/-- Up to two distinct direct `sorryAx` sources that `name` itself has or reaches through another declaration. -/
+def Audit.reach (a : Audit) (name : Name) : IO (Array Name) := return (← a.visit name).1
 
-/-- The source reached through one of `used`, other than `sorryAx` itself. -/
-def Audit.inherited (a : Audit) (used : Array Name) : IO (Option Name) := do
+/-- A direct `sorryAx` source other than `self` reached through one of `used`, excluding `sorryAx` itself. -/
+def Audit.inherited (a : Audit) (self : Name) (used : Array Name) : IO (Option Name) := do
   for dependency in used do
     if dependency == ``sorryAx then continue
-    if let some found ← a.reach dependency then return some found
+    for found in (← a.reach dependency) do
+      if found != self then return some found
   return none
 
 def userName (name : Name) : String := ((privateToUserName? name).getD name).toString
@@ -97,7 +106,7 @@ def main (args : List String) : IO Unit := do
     let used := usedConstants info
     let mut found : Array (String × Name) := #[]
     if audit.direct name used then found := found.push ("direct", name)
-    if let some source ← audit.inherited used then found := found.push ("inherited", source)
+    if let some source ← audit.inherited name used then found := found.push ("inherited", source)
     for (kind, source) in found do
       let sourceFile := ((audit.origin source).map moduleFile).getD "?"
       sorries := sorries.push (toJson [file, userName name, kind, sourceFile, userName source])

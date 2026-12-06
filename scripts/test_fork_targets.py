@@ -332,10 +332,14 @@ class ForkTargetGates(unittest.TestCase):
 
     def test_compiled_audit_follows_dependencies_and_cycles(self):
         # The theorems reach the failed def only through an intermediate def, an opaque's default or a mutual
-        # unsafe cycle. Each cycle member is explored while another is still open, which once cached a wrong none.
-        cycles = ''.join(f'namespace C{i}\nmutual\nunsafe def cycP (i : Nat) : Nat := cycQ i + broken\n'
-                         f'unsafe def cycQ (i : Nat) : Nat := cycP i\nend\n'
-                         f'unsafe def usesQ (i : Nat) : Nat := cycQ i\nend C{i}\n' for i in range(8))
+        # unsafe cycle. Each cycle member is explored while another is still open, which once cached a wrong none;
+        # the three-member cycle catches caching an open member's partial result before its component closes (#1040).
+        cycles = ''.join(f'namespace C{i}\nmutual\n'
+                         f'unsafe def cycP (i : Nat) : Nat := cycQ i + viaQ i + broken\n'
+                         f'unsafe def cycQ (i : Nat) : Nat := cycP i\n'
+                         f'unsafe def viaQ (i : Nat) : Nat := cycQ i\nend\n'
+                         f'unsafe def usesQ (i : Nat) : Nat := cycQ i\n'
+                         f'unsafe def usesV (i : Nat) : Nat := viaQ i\nend C{i}\n' for i in range(8))
         module, _ = self.compiled_fixture('tests/lean', '/-- error: Unknown identifier `nope` -/\n#guard_msgs in\n'
                                           'def broken : Nat := nope\ndef mid : Nat := broken + 1\n'
                                           'theorem deep : mid = mid := rfl\nopaque hidden : Nat := broken\n'
@@ -343,8 +347,38 @@ class ForkTargetGates(unittest.TestCase):
         result = run('check_test_sorry.py', '--compiled', module)
         self.assertNotEqual(result.returncode, 0)
         file = module.replace('.', '/') + '.lean'
-        for name in ['deep', 'usesOpaque', *(f'C{i}.usesQ' for i in range(8))]:
+        expected = ['deep', 'usesOpaque', *(f'C{i}.usesQ' for i in range(8)), *(f'C{i}.usesV' for i in range(8))]
+        for name in expected:
             self.assertIn(f'SORRY inherited\t{file}\t{name}\tvia {file}\tbroken\n', result.stderr + '\n')
+
+    def test_compiled_audit_ignores_self_reference_but_keeps_other_sources(self):
+        # A self-recursive unsafe or partial def that fails to elaborate under #guard_msgs refers to itself
+        # (or its _unsafe_rec refers to itself), which is direct sorryAx, not inherited through another
+        # declaration (#1040). If it also uses another broken declaration, it is still reported as inherited.
+        self_only = ('#guard_msgs (drop error) in\n'
+                     'unsafe def selfU (n : Nat) : Nat := selfU n + nope\n'
+                     '#guard_msgs (drop error) in\n'
+                     'partial def selfP (n : Nat) : Nat := selfP n + nope\n')
+        accepted_mod, _ = self.compiled_fixture('tests/lean', self_only)
+        accepted = run('check_test_sorry.py', '--compiled', accepted_mod)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+
+        with_other = ('/-- error: Unknown identifier `nope` -/\n#guard_msgs in\n'
+                      'def broken : Nat := nope\n'
+                      '#guard_msgs (drop error) in\n'
+                      'unsafe def selfWithBroken (n : Nat) : Nat := selfWithBroken n + broken + nope\n'
+                      '#guard_msgs (drop error) in\n'
+                      'mutual\n'
+                      'unsafe def mutA (n : Nat) : Nat := mutB n + nope\n'
+                      'unsafe def mutB (n : Nat) : Nat := mutA n + nope\n'
+                      'end\n')
+        rejected_mod, _ = self.compiled_fixture('tests/lean', with_other)
+        rejected = run('check_test_sorry.py', '--compiled', rejected_mod)
+        self.assertNotEqual(rejected.returncode, 0)
+        file = rejected_mod.replace('.', '/') + '.lean'
+        self.assertIn(f'SORRY inherited\t{file}\tselfWithBroken\tvia {file}\tbroken\n', rejected.stderr + '\n')
+        self.assertIn(f'SORRY inherited\t{file}\tmutA\tvia {file}\tmutB\n', rejected.stderr + '\n')
+        self.assertIn(f'SORRY inherited\t{file}\tmutB\tvia {file}\tmutA\n', rejected.stderr + '\n')
 
     def test_compiled_audit_exempts_an_allowlisted_staging_sorry(self):
         module, _ = self.compiled_fixture('tests/lean', 'import VeriTile.Staging.Dist.JudgmentSpec\n'
