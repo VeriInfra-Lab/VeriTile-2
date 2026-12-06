@@ -113,6 +113,58 @@ example :
 
 #axiomsClean two_writer_tile
 #axiomsClean default_eight
+
+
+
+
+/-- Starting with a representable previous ID, the two source cuts at IDs 16
+and 19 agree on the rotated row and produce different columns. -/
+theorem rotated_group :
+    let body := Geometry.sourceBody Bool.true 1282 512 64 1 2 128 256 64 8 132 1 2 (by decide)
+    Geometry.sourceGrouped body (Geometry.groupedEntry 11 2 8 132 16) = some (9,0) ∧
+    Geometry.sourceGrouped body (Geometry.groupedEntry 11 2 8 132 19) = some (9,1) ∧
+    Geometry.sourceSwizzle body (Geometry.rowEntry 2 2 1 9 11 6) = some 4 ∧
+    Geometry.sourceInterval body (Geometry.intervalEntry 2 641 4 1) = some (512,0,0) := by
+  exact ⟨Geometry.grouped_from_source Bool.true 2 2 1282 128 1 512 64 256 64 8 132 1 11 2 16
+      (by decide) (by decide) (by decide) (by decide) (by decide),
+    Geometry.grouped_from_source Bool.true 2 2 1282 128 1 512 64 256 64 8 132 1 11 2 19
+      (by decide) (by decide) (by decide) (by decide) (by decide),
+    Geometry.source_row Bool.true 2 2 641 128 1 512 64 256 64 8 132 1 9 (by decide),
+    Geometry.interval_from_source Bool.true 2 2 641 128 1 512 64 256 64 8 132 1 4 1 (by decide) (by decide)⟩
+
+/-- The 22 physical output coordinates are reached exactly once by the
+grouped source and the subsequent swizzle, including the short group. -/
+theorem tail_grid :
+    ∃ perm : Fin 22 ≃ Fin 11 × Fin 2, ∀ t : Fin 22, ∃ pre : Fin 11,
+      let body := Geometry.sourceBody Bool.true 1282 512 64 1 2 128 256 64 8 132 1 2 (by decide)
+      Geometry.sourceGrouped body (Geometry.groupedEntry 11 2 8 132 t) = some ((pre.val:Int),((perm t).2.val:Int)) ∧
+      Geometry.sourceSwizzle body (Geometry.rowEntry 2 2 1 pre 11 6) = some ((perm t).1.val:Int) := by
+  exact Geometry.accepted_grouped_tiles (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (by decide)
+    512 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
+
+/-- Above signed-int32 tile IDs, the actual increment can
+produce a negative tile ID on geometry accepted by the host. This is a register
+cut with a representable previous ID, independent of GPU allocation limits. -/
+theorem wrapped_tile :
+    Geometry.hostAccepts 2 2 4194304 128 1 = Bool.true ∧
+    (let body := Geometry.sourceBody Bool.true 8388608 16777216 64 1 2 128 256 64 8 132 1 2 (by decide)
+     Geometry.nextTileId body (Geometry.groupedEntry 65536 65536 8 132 (2^31)) = some (-2147483648)) := by
+  exact ⟨by decide, Geometry.signed_turn Bool.true 2 2 8388608 128 1 16777216 64 256 64 8 132 1 65536 65536 (2^31) (by decide)⟩
+
+/-- For a six-CTA budget, tile ID 19 belongs to the fourth turn of CTA 1.
+Its column follows the 3-row final group's divisor. -/
+theorem fourth_turn :
+    (∃! p : Fin 6 × Nat, p.1.val + 6*p.2 = 19) ∧
+    (19%6,19/6) = (1,3) ∧ Grouped.coords 11 2 8 19 = (9,1) := by
+  exact ⟨(Grouped.persistent_owner (total:=22) (sms:=6) (tile:=19) (by decide) (by decide)).2.2,
+    by decide,by decide⟩
+
+#axiomsClean fourth_turn
+
+#axiomsClean rotated_group
+#axiomsClean tail_grid
+#axiomsClean wrapped_tile
+
 #axiomsClean default_eight_grid
 #axiomsClean default_eight_missing
 #axiomsClean default_eight_waits
