@@ -15,6 +15,9 @@ without the mark's acquire is admitted and gives no such order.
 §3. Known gap, not fixed here: under `.global` reach the rendezvous edge
 orders a cell of a third PE, which precondition (c) does not allow.
 
+§5. Known gap, not guarded here: a copy-engine write reaches the peer through
+a plan's `.delivered` wait on a `Call.RunAdmitted` run, without the rendezvous.
+
 The histories are hand-built (precedent: `tests/lean/dist/HBRound.lean`); only
 `reach`, `roster` and the initial counts enter `HB`. -/
 
@@ -586,5 +589,117 @@ theorem own_rank_excludes_third_pe :
 #axiomsClean global_admitted
 #axiomsClean global_orders_third_pe
 #axiomsClean own_rank_excludes_third_pe
+
+/-! ## 5. Known gap: the delivery-wait route (list cu addendum, 2026-12-06)
+
+The delivery wait orders only the payload of the counted transfer; other `HB`
+predecessors that reach the peer through it need a named assumption
+(§5.9 Non-claims). The model's `HB` still has the route: a copy-engine write,
+a B3(b) mark acquired by the K12 agent `wk`, its unsignalled put, the delivery,
+and the signed counting edge into d's plan wait order the write before d's
+read. The run is `Call.RunAdmitted`, and the chain uses no rendezvous edge: it
+holds on every `.ownRank` launch, including one with no roster at all.
+
+  0  ce  segment, writes c
+  1  ce  B3(b) release mark on k's private word
+  2  wk  B3(b) acquire                  -- copy → K12 on one stream
+  3  wk  initiates the unsignalled put
+  4      delivery of the put (completion adds 1 to `.delivered wk`)
+  5  bk  plan: wait `.delivered wk` ge 1
+  6  bk  plan: rendezvous arrive
+  7  bd  plan: wait `.delivered wk` ge 1
+  8  bd  plan: rendezvous arrive
+  9  bd  plan: rendezvous wait ge 2
+ 10  bd  B3(b) release mark on d's private word
+ 11  rd  B3(b) acquire
+ 12  rd  segment, reads c -/
+
+def wk : Agent := .cta ⟨0,[0]⟩
+def k12Act : Action := ⟨wk, "K12.putmem_nbi", 0⟩
+def useQ : Use := ⟨⟨0,0⟩, copyAct, k12Act, 0, .queued ⟨0,0⟩ 1⟩
+
+theorem eligibleQ : useQ.Admitted ∧ bookK.Valid useQ :=
+  ⟨⟨rfl,rfl,by decide,rfl,by decide⟩,
+   ⟨rfl, by simp [bookK,mk], by simp [bookK], by simp [bookK], by simp [bookK,useQ,ce,Agent.rankOf]⟩⟩
+
+def tQ : Transfer :=
+  ⟨[⟨.global 0, "src", 0⟩], [⟨.global 1, "dst", 0⟩], Bool.false, some ⟨.delivered wk, .add, 1, .shmem .release⟩⟩
+def issuedQ : Issued := fun x => if x = k12Act then [(wk, 1)] else []
+def callQ : Call := ⟨0, ⟨0,0⟩, "RS:608", [step_ ⟨0,0⟩ copyAct, step_ ⟨0,0⟩ k12Act, step_ ⟨0,0⟩ barK], 2, bk⟩
+def teamQ := [callQ, callD]
+def waitQ : Event := .wait (.delivered wk) .ge 1 (.shmem .acquire)
+
+theorem planQ : callQ.plan teamQ issuedQ round = [waitQ, arrive, rdv] ∧
+    callD.plan teamQ issuedQ round = [waitQ, arrive, rdv] := by decide
+
+def histQ : History :=
+  [.segment ce ∅ {c}, iss ce bookK.release, iss wk bookK.acquire, iss wk (.initiate tQ),
+   .delivered wk tQ 3, iss bk waitQ, iss bk arrive, iss bd waitQ, iss bd arrive, iss bd rdv,
+   iss bd bookD.release, iss rd bookD.acquire, .segment rd {c} ∅]
+
+theorem histQ_runs_plan_first : Call.TeamRunsPlanFirst teamQ issuedQ round histQ := by
+  intro k hk
+  simp only [teamQ, List.mem_cons, List.not_mem_nil, or_false] at hk
+  refine ⟨fun i a e hx act => ?_, fun i x hx own => ?_⟩
+  · have bound : i < 13 := (List.getElem?_eq_some_iff.mp hx).1
+    rcases hk with rfl | rfl <;> interval_cases i <;> simp [histQ, iss] at hx <;>
+      obtain ⟨rfl, rfl⟩ := hx <;> simp_all [callQ, callD, ce, wk, bk, bd, rd]
+  have bound : i < 13 := (List.getElem?_eq_some_iff.mp hx).1
+  rcases hk with rfl | rfl <;> simp only [planQ.1, planQ.2] <;>
+    interval_cases i <;> simp [histQ] at hx <;> subst hx <;>
+    simp [Occurrence.program?, iss, callQ, callD, ce, wk, bk, bd, rd] at own <;>
+    simp +decide [iss, bk, bd]
+
+theorem runAdmittedQ (w : CellWrites) :
+    callD.RunAdmitted teamQ issuedQ round (launch .ownRank w) histQ := by
+  refine ⟨⟨by simp [teamQ], by decide, ?_⟩, histQ_runs_plan_first,
+    by simp [launch, counter, round, teamQ, callQ, callD], ?_⟩
+  · intro k hk
+    simp only [teamQ, List.mem_cons, List.not_mem_nil, or_false] at hk
+    rcases hk with rfl | rfl
+    · exact ⟨rfl, ⟨[1], rfl⟩, ⟨barK, by decide⟩, by rw [show callQ.joins = [] from rfl]; simp,
+        by decide, by decide⟩
+    · exact ⟨rfl, ⟨[1], rfl⟩, ⟨barD, by decide⟩, by rw [show callD.joins = [] from rfl]; simp,
+        by decide, by decide⟩
+  · intro k hk
+    simp only [teamQ, List.mem_cons, List.not_mem_nil, or_false] at hk
+    rcases hk with rfl | rfl <;> decide
+
+/-- The 8-step chain: program order, the mark, program order, initiate →
+delivered, the counting edge on `.delivered wk` into d's plan wait, program
+order, the mark, program order. It holds on any launch with `.ownRank` reach,
+so it does not depend on the rendezvous roster. -/
+theorem delivery_wait_chain {l : Launch Nat} (reach : l.reach = .ownRank) : HB l histQ c 0 12 := by
+  have delivered : HB l histQ c 3 4 :=
+    .single ⟨_, _, rfl, rfl, by decide, Or.inr (Or.inr (Or.inl ⟨wk, tQ, rfl, rfl⟩))⟩
+  have count : HB l histQ c 4 7 := by
+    refine CountingEdge.hb ⟨wk, .complete tQ, bd, .delivered wk, 1, .shmem .release, .ge, 1,
+      .shmem .acquire, by decide, rfl, rfl, rfl, Or.inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
+    · intro k x lo hi hx
+      match k, lo, hi with
+      | 5, _, _ | 6, _, _ =>
+        simp [histQ, iss] at hx; subst hx
+        simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, waitQ, arrive]
+    · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, reach, c, bd, Agent.rankOf]
+  exact (po ce rfl rfl (by decide) rfl rfl)
+    |>.trans (mark bookK ce wk 1 rfl rfl rfl rfl)
+    |>.trans (po wk rfl rfl (by decide) rfl rfl)
+    |>.trans delivered |>.trans count
+    |>.trans (po bd rfl rfl (by decide) rfl rfl)
+    |>.trans (mark bookD bd rd 10 rfl rfl rfl rfl)
+    |>.trans (po rd rfl rfl (by decide) rfl rfl)
+
+/-- Known gap, pinned: on a `Call.RunAdmitted` run the copy-engine write is
+`HB` before d's read, and the same order holds with no rendezvous roster. -/
+theorem delivery_wait_orders_copy (w : CellWrites) :
+    callD.RunAdmitted teamQ issuedQ round (launch .ownRank w) histQ ∧
+      HB (launch .ownRank w) histQ c 0 12 ∧
+      HB { launch .ownRank w with roster := fun _ => none } histQ c 0 12 :=
+  ⟨runAdmittedQ w, delivery_wait_chain rfl, delivery_wait_chain rfl⟩
+
+#axiomsClean eligibleQ
+#axiomsClean planQ
+#axiomsClean histQ_runs_plan_first
+#axiomsClean delivery_wait_orders_copy
 
 end VeriTile.Tests.HostBarrierPrefix
