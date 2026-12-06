@@ -188,6 +188,57 @@ theorem loopAtomic_run {P : Type} (l : Launch P) {s t : Machine}
     stepStmts loopAtomicReadBack (s.mem.block cta.rank cta.pid) = some (t.mem.block cta.rank cta.pid) :=
   seqRun_readBack rfl (fun _ _ => rfl) loopAtomic_readBack rfl rfl run
 
+/-! ### Q3 (a) condition 1, the register frame (#46, F3)
+
+The read-back of the cut loop kernel computes upstream `exec`, apart from the
+registers that cutting lifts, all named under `liftPrefix`. -/
+
+/-- No register of the loop kernel starts with the first root, so its lifted
+registers are `__triton_dist_lift_*`. -/
+theorem loopAtomic_liftPrefix : liftPrefix loopAtomicKernel = "__triton_dist_lift_" := by rfl'
+
+/-- The loop kernel after an assignment to `__triton_dist_lift_stop`: that name
+blocks the first root, so its lifted registers move to the next one. -/
+private def clashKernel : Kernel :=
+  ⟨[], [], .assign .nat [] "__triton_dist_lift_stop" (.constNat 0) :: loopAtomicKernel.body⟩
+
+theorem clash_liftPrefix : liftPrefix clashKernel = "__triton_dist__lift_" := by rfl'
+
+/-- Every run of the read-back is matched by upstream `exec` of the kernel. -/
+theorem loopAtomic_exec {b b' : BlockState} (run : stepStmts loopAtomicReadBack b = some b') :
+    ∃ e, exec loopAtomicKernel b = some e ∧ AgreeOff "__triton_dist_lift_" e b' := by
+  rw [← loopAtomic_liftPrefix]
+  exact exec_of_readBack loopAtomic_readBack run
+
+/-- With the cursor simulation (F2): every sequential run of the cursor program
+from the start of the kernel, as the test CTA, is matched by upstream `exec` on
+the block state of the CTA, apart from the lifted registers. -/
+theorem loopAtomic_run_exec {P : Type} (l : Launch P) {s t : Machine}
+    (run : SeqRun l launch (Body.ofKernel loopAtomicKernel).start s t) :
+    ∃ e, exec loopAtomicKernel (s.mem.block cta.rank cta.pid) = some e ∧
+      AgreeOff "__triton_dist_lift_" e (t.mem.block cta.rank cta.pid) :=
+  loopAtomic_exec (loopAtomic_run l run)
+
+/-- The agreement leaves a lifted register free... -/
+theorem agreeOff_lifted :
+    AgreeOff "__triton_dist_lift_" default
+      ((default : BlockState).setReg "__triton_dist_lift_stop" .nat [] (Tile.scalar 2)) := by
+  refine ⟨rfl, fun d sh n hn => ?_⟩
+  have hne : n ≠ "__triton_dist_lift_stop" := by
+    rintro rfl
+    have hs : "__triton_dist_lift_stop".startsWith "__triton_dist_lift_" = Bool.true := by rfl'
+    rw [hs] at hn
+    exact Bool.noConfusion hn
+  exact BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne
+
+/-- ...but not the kernel's own loop index. -/
+theorem not_agreeOff_index :
+    ¬ AgreeOff "__triton_dist_lift_" default
+      ((default : BlockState).setReg "i" .nat [] (Tile.scalar 2)) := by
+  intro h
+  have := h.2 .nat [] "i" (by rfl')
+  simp [BlockState.setReg, default] at this
+
 #print axioms exec_noSync_eq_exec
 #print axioms vectorAdd_lowers
 #print axioms vectorAdd_length
@@ -203,4 +254,10 @@ theorem loopAtomic_run {P : Type} (l : Launch P) {s t : Machine}
 #print axioms sameCell_agree
 #print axioms loopAtomic_readBack
 #print axioms loopAtomic_run
+#print axioms loopAtomic_liftPrefix
+#print axioms clash_liftPrefix
+#print axioms loopAtomic_exec
+#print axioms loopAtomic_run_exec
+#print axioms agreeOff_lifted
+#print axioms not_agreeOff_index
 end VeriTile.Tests.SegmentBridge
