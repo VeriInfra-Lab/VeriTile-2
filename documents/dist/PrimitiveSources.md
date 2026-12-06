@@ -406,10 +406,11 @@ wording beside the version-of-record evidence.
     (`tests/lean/dist/M6SilentDeadlock.lean`).
   - *Host on-stream barrier, §5.9* (`host_barrier_on_stream`, unsigned
     `HostBarrier.lean`). The barrier's proxy CTA on each PE first waits, for each counted
-    issuing agent `a` of that PE's covered prefix, on `.delivered a` with `.ge c_a`, then
-    runs the rendezvous. The existing counting and rendezvous edges give the order, with D2
-    at the destination. It covers every counted unsignalled transfer of the PE, whatever
-    agent issued it, uses no M6 premise, and its counts are supplied per launch.
+    issuing agent `a` of every team PE's covered prefix, on `.delivered a` with `.ge c_a`,
+    where `c_a` comes from the issuer's own PE (`Call.plan`), then runs the rendezvous.
+    The existing counting and rendezvous edges give the order, with D2 at the destination.
+    It covers every counted unsignalled transfer of every team PE, whatever agent issued
+    it, uses no M6 premise, and its counts are supplied per launch.
   - *Ledger rows* (`TargetLedger.md`, by the barrier their sources call; no row cites a
     result that uses M6 yet). M6: D3 `all_to_all_v_2d_inter_node_kernel` and D6
     `_copy_and_reset_and_barrier_all_kernel`, which call `barrier_all_block`; the T08
