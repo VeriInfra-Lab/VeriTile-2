@@ -1846,11 +1846,11 @@ For such a call, the exit handoff represents the closing `__syncthreads` of item
 
 The `regionPrograms = none` theorems are in `tests/lean/dist/MoeReturn.lean`. The no-consumer check for E4 is in `scripts/check_implicit_region_exceptions.py`.
 
-**Affected:** D1 `cp_from_recv_buf`; K3 and K4, through the implicit-region clause.
+**Affected:** D1 `cp_from_recv_buf`; K3 and K4, through the implicit-region clause; D2 `all_to_all_v_2d_kernel` (V1), through the lane-source call clause.
 
 | Field | Value |
 | --- | --- |
-| Affected kernels | D1 `cp_from_recv_buf`; K3 and K4 through the implicit-region clause. |
+| Affected kernels | D1 `cp_from_recv_buf`; K3 and K4 through the implicit-region clause; D2 `all_to_all_v_2d_kernel` (V1) through the lane-source call clause. |
 
 Q5(d) release-side litmus candidate: the CTA copies or accumulates before thread zero issues its release, with no separating CTA barrier. The checker must reject this publication path. [Pinned `reduce_scatter.py` lines 318–335](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L318-L335).
 
