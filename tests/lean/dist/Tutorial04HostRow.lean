@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T04.Proofs.HostRow
+import bench.dist.tutorials.T04.Proofs.HostRowQuiet
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.FetchAddObservation
 
@@ -111,6 +111,38 @@ theorem delivery_with_peer :
     rfl
 #axiomsClean delivery_with_peer
 #print_trust_assumptions delivery_with_peer
+
+/-- In the first combine, PE0/PID1 parks on its issuer quiets with the row still
+in flight. Ticket 1 delivers before the 512 caller-specific waits can fire. The
+last BF16 word comes from the staging loop and its neighbor stays untouched. -/
+theorem combine_row_quiets :
+    let l := HostRowQuiet.launch putCellWrites
+    let m := input Bool.true Bool.false
+    let a := SignalBeforeDelivery.writer
+    ∃ s t f, l.reach = .global ∧
+      Run l (l.initial m) [.agent a,.agent a,.agent a] s ∧
+      (¬ ∃ early, step l s (.agent a) early) ∧ step l s (.delivery 1) t ∧
+      step l t (.agent a) f ∧
+      f.history = t.history ++ (QuietHost.quiets Bool.false).map (.issued a) ∧
+      f.mem.cell (dst Bool.true Bool.false 127) = .of .bf16 (some (17 : ℝ)) ∧
+      f.mem.cell (dst Bool.true Bool.false 128) = .of .bf16 (some (7 : ℝ)) := by
+  dsimp only
+  obtain ⟨s,t,f,prior,_,wait_,copy,_,fire,history,_,cells,frame⟩ :=
+    HostRowQuiet.row_quiets putCellWrites (input Bool.true Bool.false)
+  refine ⟨s,t,f,rfl,prior,wait_,copy,fire,history,?_,?_⟩
+  · rw [cells ⟨127,by decide⟩]
+    change ((stagedCell Bool.true Bool.false (Repaired.srcBase (HostGeometry.sample Bool.true Bool.false)+127)).getD _) = _
+    rw [(source_words Bool.true Bool.false).2.2.1]; rfl
+  · rw [frame _ (by
+      intro j eq
+      have h := congrArg Addr.offset eq
+      change Repaired.dstBase _ + 128 = Repaired.dstBase _ + j.val at h
+      have bound := j.isLt
+      omega)]
+    rfl
+
+#axiomsClean combine_row_quiets
+#print_trust_assumptions combine_row_quiets
 
 #axiomsClean source_emission
 #axiomsClean readback

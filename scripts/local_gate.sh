@@ -32,6 +32,8 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 scripts/check_ledger_summary.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_ledger_summary.py"
           "python3 scripts/census/check_pointer_roots.py --tables"
           "python3 -B -m unittest discover -s site/scripts -p test_record_home_demo.py"
           "python3 scripts/transcribe_tilelang_roots.py --check"
@@ -244,7 +246,7 @@ else
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
-               "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
+               "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenDist tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment tests.lean.equiv.FrozenLaws"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
@@ -330,7 +332,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.Delivered tests.lean.dist.Tutorial04Delivered"
              "lake build bench.dist.tutorials.T04.Proofs.Selected tests.lean.dist.Tutorial04CellInterval tests.lean.dist.T04RouteStages"
              "lake build bench.dist.tutorials.T04.Proofs.Completed tests.lean.dist.Tutorial04Completed"
-             "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
+             "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow bench.dist.tutorials.T04.Proofs.HostRowQuiet tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
@@ -358,7 +360,7 @@ else
              "lake build bench.dist.tutorials.T06.Proofs.StreamPrefix bench.dist.tutorials.T06.Proofs.StreamCompletion tests.lean.dist.Tutorial06StreamComplete bench.dist.tutorials.T06.Proofs.SignedStream tests.lean.dist.Tutorial06SignedStream"
              "lake build bench.dist.tutorials.T06.Proofs.StreamSafety tests.lean.dist.Tutorial06StreamSafety"
              "lake build bench.dist.tutorials.T06.Proofs.StreamJudgment tests.lean.dist.Tutorial06StreamJudgment"
-             "lake build bench.dist.tutorials.T06.Proofs.WorldAcquires bench.dist.tutorials.T06.Proofs.FourPrefix bench.dist.tutorials.T06.Proofs.FourCompletion bench.dist.tutorials.T06.Proofs.FourSafety bench.dist.tutorials.T06.Proofs.FourRace bench.dist.tutorials.T06.Proofs.FourJudgment tests.lean.dist.Tutorial06FourJudgment"
+             "lake build bench.dist.tutorials.T06.Proofs.WorldAcquires bench.dist.tutorials.T06.Proofs.FourPrefix bench.dist.tutorials.T06.Proofs.FourCompletion bench.dist.tutorials.T06.Proofs.FourSafety bench.dist.tutorials.T06.Proofs.FourRace bench.dist.tutorials.T06.Proofs.FourJudgment tests.lean.dist.Tutorial06FourJudgment bench.dist.tutorials.T06.Proofs.ErasedWorld tests.lean.dist.Tutorial06ErasedWorld"
              "lake build bench.dist.tutorials.T06.Proofs.HostOrder tests.lean.dist.Tutorial06HostCopyRun"
              "python3 bench/dist/tutorials/T06/check_sources.py"
              "python3 -B bench/dist/tutorials/T06/test_native_rounds.py")
