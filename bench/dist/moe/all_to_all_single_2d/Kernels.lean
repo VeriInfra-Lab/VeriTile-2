@@ -223,7 +223,7 @@ theorem copySignature_original_dtypes :
   rfl
 
 /-- The compiled verbatim `all_to_all_single_2d_kernel` elaborates to a non-empty
-distributed `Body` containing its strided `for` loop (`D1:59-72`) on a concrete launch. -/
+distributed `Body` on a concrete launch. -/
 theorem all_to_all_single_2d_kernel_nonempty :
     (all_to_all_single_2d_kernel "src" "dst" "in_splits" "out_splits" 0 2 4 4 2).nodes.isEmpty =
       Bool.false := by
