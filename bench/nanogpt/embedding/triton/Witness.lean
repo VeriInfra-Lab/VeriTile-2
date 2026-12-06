@@ -3,12 +3,12 @@ import bench.nanogpt.embedding.triton.RepeatedId
 /-! Sign-off witnesses and independent refutation for `#199` (nanoGPT Triton
 embedding forward and backward).
 
-Covers every `specification` headline to be signed (`forward_correct`,
+Covers every signed `specification` headline (`forward_correct`,
 `forward_fails_without_block`, `backward_correct`, `storeScatter_fails`) on
 non-degenerate concrete instances, plus an independent refutation showing that
 dropping `hRegs` (`dwte ≠ dwpe`) breaks `backward_correct`.
 
-### Free-parameter inventory of the four statements to sign
+### Free-parameter inventory of the four signed statements (decision bz, #1151)
 1. `forward_correct`:
    - `N T V C BLOCK : Nat` (batch token count, sequence length, vocab size,
      embedding width, power-of-two block width) with `hT : 0 < T`, `hC : C ≤ BLOCK`.

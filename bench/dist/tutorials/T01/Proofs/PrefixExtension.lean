@@ -136,5 +136,6 @@ theorem extend_protocol_prefix {P} (l : Launch P) (rd : DL.WaitReading) (initial
   intro d i
   exact (by omega : 3*generation i+2 ≤ 3*(generation i+1)) |>.trans (done_ d i)
 
+#print_trust_assumptions extend_protocol_prefix
 #axiomsClean extend_protocol_prefix
 end VeriTile.Bench.T01.Fixed.SlotProtocol

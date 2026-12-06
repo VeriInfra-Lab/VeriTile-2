@@ -4,15 +4,15 @@ import bench.nanogpt.layernorm.triton.Check
 LayerNorm forward with optional bias and backward).
 
 Provides named `#axiomsClean` witness theorems invoking each of the 13 candidate
-theorems in `#201`'s sign-off package. Only 7 are proposed for signature (decision
-list bz): `fusedForward_correct`, `dropping_mean_fails`, `forwardStats_exec`,
+theorems in `#201`'s sign-off package. Only 7 were signed (by the user on 2026-12-05, decision
+bz, #1151): `fusedForward_correct`, `dropping_mean_fails`, `forwardStats_exec`,
 `forward_exec`, `forward768_exec`, `backwardX_exec` and
 `AffineExec.backward_affine_exec`; their witness rows are in
 `documents/dist/FrozenWitnesses.tsv`. Also provides an
 independent refutation attempt showing that dropping the saved-`rstd`
 precondition (`hs`) in `backwardX_exec` refutes its conclusion.
 
-### Free-parameter inventory of the 13 headline statements to sign
+### Free-parameter inventory of the 13 candidate headline statements (7 signed, listed above)
 1. `fusedForward_correct`: `n stride : Nat`, `hWord : n < 2^64`.
 2. `optionalForward_run`: `n stride : Nat`, `hWord : n < 2^64`, `s : BlockState`,
    `x w : Row n`, `bias : Option (Row n)`, `hx`, `hw`, `hb`.

@@ -22,7 +22,7 @@ Provides named `#axiomsClean` witnesses for the `#206` sign-off package:
   `defaultScale 4` (`1 / 2`) with unscaled `scale = 1` disagrees with
   `forward_correct`.
 
-### Free-parameter inventory of the 4 headline statements to sign
+### Free-parameter inventory of the 4 signed headline statements (decision bz, #1151)
 1. `sdpa_eq_fa1`: `B H T D : Nat`, `q k v : Tensor B H T D`.
 2. `projection_ok`: `B H T D : Nat`, `views : FA1Views4D B H T T D`,
    `M Bd Bk blocks : Nat`.

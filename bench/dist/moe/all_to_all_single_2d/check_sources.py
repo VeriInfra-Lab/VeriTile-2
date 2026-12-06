@@ -1,9 +1,8 @@
-"""Check pinned D1 bodies, typed signatures, fixed host variant, and frontend diagnostics."""
+"""Check pinned D1 compiled roots, typed signatures, and fixed host variant."""
 import ast
 import copy
 from hashlib import sha256
 from pathlib import Path
-import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +33,6 @@ COPY_FOLDED_CONTRACT = dict(
     scalars=[['local_rank', 'integer'], ['rank', 'integer']],
     constexpr=['local_world_size', 'WORLD_SIZE', 'MAX_M', 'HIDDEN_DIM',
                'BLOCK_SIZE_M', 'BLOCK_SIZE'])
-DIAGNOSTICS = []
 
 
 def function(module, name):
@@ -77,27 +75,17 @@ CALL_BINDINGS = {
 }
 
 
-def check_bodies(original, module, fixture, kernels, abi=ABI):
-    # Complete verbatim distributed kernels + typed CallSignatures against SourceCases.lean.in.
-    for name, (sig, contract) in abi.items():
-        require(check(original, fixture, name, name, sig, contract,
-                      expected_call_bindings=CALL_BINDINGS[name]))
-    # Compiled verbatim sender kernel in Kernels.lean (#1094).
+def check_bodies(original, module, kernels, abi=ABI):
+    # Compiled verbatim distributed kernels + typed CallSignatures in Kernels.lean (#1094, #1095).
     require(check(original, kernels, SEND, SEND, abi[SEND][0], abi[SEND][1],
                   expected_call_bindings=CALL_BINDINGS[SEND]))
 
     copy_fn = function(module, COPY)
-    # Folded IS_INTRA_NODE=True against SourceCases.lean.in.
-    require(check(fold_intra(copy_fn, True), fixture, COPY, COPY + '_intra',
-                  'copyIntraSignature', COPY_FOLDED_CONTRACT,
-                  expected_call_bindings=CALL_BINDINGS[COPY]))
-    # Compiled verbatim `cp_from_recv_buf` and folded `IS_INTRA_NODE=True` in Kernels.lean (#1095).
-    require(check(original, kernels, COPY, COPY, ABI[COPY][0], ABI[COPY][1],
+    require(check(original, kernels, COPY, COPY, abi[COPY][0], abi[COPY][1],
                   expected_call_bindings=CALL_BINDINGS[COPY]))
     require(check(fold_intra(copy_fn, True), kernels, COPY, COPY + '_intra',
                   'copyIntraSignature', COPY_FOLDED_CONTRACT,
                   expected_call_bindings=CALL_BINDINGS[COPY]))
-    # Folded IS_INTRA_NODE=False against compiled Kernels.lean (`cp_from_recv_buf_inter`).
     require(check(fold_intra(copy_fn, False), kernels, COPY, COPY + '_inter',
                   'copyInterSignature', COPY_FOLDED_CONTRACT,
                   expected_call_bindings=CALL_BINDINGS[COPY]))
@@ -165,16 +153,6 @@ def check_host_and_fix(original_text, fixed_text):
         raise ValueError('unexpected host delta in all_to_all_single_2d_fixed.py')
 
 
-def check_diagnostics(fixture):
-    probe = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=fixture, text=True,
-                           capture_output=True, cwd=ROOT, check=False)
-    errors = [line.split('error: ', 1)[1] for line in (probe.stdout + probe.stderr).splitlines()
-              if 'error: ' in line]
-    expected_rc = 0 if not DIAGNOSTICS else 1
-    if probe.returncode != expected_rc or errors != DIAGNOSTICS:
-        raise ValueError(f'unexpected full-source diagnostics: rc={probe.returncode}, errors={errors}')
-
-
 def rejects(label, thunk):
     try:
         thunk()
@@ -183,32 +161,48 @@ def rejects(label, thunk):
     raise ValueError(f'rejection control accepted: {label}')
 
 
+def mutate_section(text, marker, old, new):
+    idx = text.index(marker)
+    tail = text[idx:]
+    if old not in tail:
+        raise ValueError(f'control target {old!r} missing after {marker!r}')
+    return text[:idx] + tail.replace(old, new, 1)
+
+
 def main():
     original = (HERE / 'all_to_all_single_2d.py').read_text()
     if sha256(original.encode()).hexdigest() != PIN:
         raise ValueError('D1 no longer matches the pinned source')
     fixed = (HERE / 'all_to_all_single_2d_fixed.py').read_text()
     module = ast.parse(original)
-    fixture = (HERE / 'SourceCases.lean.in').read_text()
     kernels = (HERE / 'Kernels.lean').read_text()
 
-    check_bodies(original, module, fixture, kernels)
+    check_bodies(original, module, kernels)
     check_host_and_fix(original, fixed)
 
-    # Rejection controls: operand change, dtype change, compiled body change, dropped host fix.
-    rejects('send operand', lambda: check_bodies(
-        original, module, fixture.replace('rank * MAX_M * HIDDEN_DIM', 'pid * MAX_M * HIDDEN_DIM', 1), kernels))
+    # Rejection controls directly on compiled Kernels.lean and fixed host variant:
+    # 1. compiled send operand, 2. payload dtype, 3. compiled verbatim copy body,
+    # 4. compiled inter-node copy body, 5. dropped host fix.
+    rejects('compiled send operand', lambda: check_bodies(
+        original, module,
+        mutate_section(kernels, 'def all_to_all_single_2d_kernel',
+                       'rank * MAX_M * HIDDEN_DIM', 'pid * MAX_M * HIDDEN_DIM')))
     abi = copy.deepcopy(ABI)
     abi[SEND][1]['pointers'][0][1] = 'fp16'
-    rejects('payload dtype', lambda: check_bodies(original, module, fixture, kernels, abi=abi))
+    rejects('payload dtype', lambda: check_bodies(original, module, kernels, abi=abi))
+    rejects('compiled verbatim copy body', lambda: check_bodies(
+        original, module,
+        mutate_section(kernels, 'def cp_from_recv_buf\n',
+                       'output_split_ptr + pid', 'output_split_ptr + rank')))
     rejects('compiled inter body', lambda: check_bodies(
-        original, module, fixture, kernels.replace('output_split_ptr + pid', 'output_split_ptr + rank', 1)))
+        original, module,
+        mutate_section(kernels, 'def cp_from_recv_buf_inter\n',
+                       'output_split_ptr + pid', 'output_split_ptr + rank')))
     rejects('dropped host fix', lambda: check_host_and_fix(original, original))
 
-    check_diagnostics(fixture)
-    print(f'D1 passed: verbatim send/copy body+ABI checks, folded inter-node compiled body, '
-          f'barrier prefix check, helper check, exact fixed host delta, 4 rejection controls, '
-          f'and {len(DIAGNOSTICS)} exact frontend diagnostics.')
+    print('D1 passed: compiled verbatim send/copy roots, folded intra/inter copy roots, '
+          'typed ABI contracts, barrier prefix, helper check, exact fixed host delta, '
+          'and 5 rejection controls.')
 
 
 if __name__ == '__main__':

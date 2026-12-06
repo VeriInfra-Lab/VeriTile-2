@@ -1603,6 +1603,16 @@ namespace VeriTile.Dist.Frontend.TritonDist
 
 open Lean VeriTile.Triton
 
+/-- Explicitly opted-in value parameter for the M7/W3 warp-local calls
+(`laneid`, `__shfl_up_sync_i32`, `__shfl_sync_i32`) under decision c1' (#1137).
+Keyed by site ID, lane index, and dynamic warp-operation occurrence (`Cursor.warpStep`).
+Default `LaunchArgs.warpPremise` is `none`, leaving signed M7 lowering
+(`.unspecified => none`) completely unchanged. Every numerical theorem using
+this opt-in reading quantifies universally over the oracle. -/
+structure WarpPremiseOracle where
+  laneId : (site lane step : Nat) → Nat
+  shuffle : (kind : LanguageExtra.Shuffle) → (site lane step : Nat) → Int
+
 /-- The launch data and the source readings used to instantiate each agent.
 The byte-range resolver supplies the layout for the current block view.
 Byte offsets are present only for the explicit NVSHMEM byte-view spelling. -/
@@ -1628,6 +1638,10 @@ structure LaunchArgs where
   over it; the default only keeps existing launches unchanged. -/
   inactive : (site lane : Nat) → (dtype : TileDType) → TileCarrier dtype :=
     fun _ _ dtype => BlockState.defaultCarrier dtype
+  /-- Opt-in CUDA warp premise value oracle (#1137, decision c1').
+  Default `none` preserves signed M7 lowering (`.unspecified => none`) and the
+  existing 32-lane warp refusal unchanged. -/
+  warpPremise : Option WarpPremiseOracle := none
 
 private def copyKindUsesWarp : Shmem.CopyKind → Bool
   | .get _ => Bool.false
@@ -1646,6 +1660,17 @@ private def extraCallUsesWarp : LanguageExtra.Call → Bool
   | .tid _ => Bool.false
   | .laneid => Bool.false
   | .shuffle .. => Bool.true
+  | .barrier => Bool.false
+  | .membar => Bool.false
+  | .memory .. => Bool.false
+  | .wait .. => Bool.false
+  | .ldAcquireSpin .. => Bool.false
+  | .compareExchangeSpin .. => Bool.false
+
+private def extraCallUsesWarpEvent : LanguageExtra.Call → Bool
+  | .tid _ => Bool.false
+  | .laneid => Bool.false
+  | .shuffle .. => Bool.false
   | .barrier => Bool.false
   | .membar => Bool.false
   | .memory .. => Bool.false
@@ -1679,6 +1704,20 @@ private def Call.usesWarp : Call → Bool
   | .selectRole _ => Bool.false
   | .handoff _ => Bool.false
 
+/-- Warp-scoped operations that emit a warp-scoped event (currently only
+`putmem_signal_nbi_warp`, whose lowering in `Shmem.lean` requires a `.group`
+issuer). Every constructor is matched explicitly (#889). These remain refused
+at 32 or more group-zero lanes even under the opt-in CUDA warp premise (#1137). -/
+private def Call.usesWarpEvent : Call → Bool
+  | .dl c => dlCallUsesWarp c
+  | .shmem c => shmemCallUsesWarp c
+  | .shmemThreadZero c => shmemCallUsesWarp c
+  | .extra c => extraCallUsesWarpEvent c
+  | .simtParam _ => Bool.false
+  | .gridBarrier _ => Bool.false
+  | .selectRole _ => Bool.false
+  | .handoff _ => Bool.false
+
 mutual
 private def nodeUsesWarp : Node → Bool
   | .code _ => Bool.false
@@ -1692,6 +1731,19 @@ private def nodesUseWarp : List Node → Bool
   | node :: rest => nodeUsesWarp node || nodesUseWarp rest
 end
 
+mutual
+private def nodeUsesWarpEvent : Node → Bool
+  | .code _ => Bool.false
+  | .site s => s.call.usesWarpEvent
+  | .loop _ _ body => nodesUseWarpEvent body
+  | .branch _ yes no => nodesUseWarpEvent yes || nodesUseWarpEvent no
+  | .atomic .. => Bool.false
+
+private def nodesUseWarpEvent : List Node → Bool
+  | [] => Bool.false
+  | node :: rest => nodeUsesWarpEvent node || nodesUseWarpEvent rest
+end
+
 /-- Check the source body before constructing its group-zero lane roster.
 The caller supplies every launched lane, including nonparticipating lanes. -/
 def Body.checkedThreadArgs (body : Body) (args : LaunchArgs) (count : Nat) :
@@ -1699,8 +1751,15 @@ def Body.checkedThreadArgs (body : Body) (args : LaunchArgs) (count : Nat) :
   unless body.wholeSimt && 0 < count do
     throw "TritonDist: thread projection requires a nonempty whole-kernel SIMT launch"
   let .cta c := args.agent | throw "TritonDist: thread projection requires a CTA issuer"
-  if 32 ≤ count && nodesUseWarp body.nodes then
-    throw "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
+  match args.warpPremise with
+  | none =>
+    if 32 ≤ count && nodesUseWarp body.nodes then
+      throw "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
+  | some _ =>
+    if 32 ≤ count && nodesUseWarpEvent body.nodes then
+      throw "TritonDist: group-zero projection of 32 or more lanes cannot issue a warp-scoped operation"
+    if count % 32 != 0 then
+      throw "TritonDist: CUDA warp premise requires a lane count divisible by 32"
   return (List.range count).map fun t =>
     { args with agent := .thread c 0 t, wholeCta := Bool.false, threadCount := count }
 
@@ -1830,6 +1889,8 @@ structure Cursor where
   returned : Option (ResultRegister × List (Nat × MemCell)) := none
   invalid : Bool := Bool.false
   wholeSimt : Bool := Bool.false
+  /-- Dynamic occurrence counter for opt-in warp-premise calls (`laneid`, shuffles). -/
+  warpStep : Nat := 0
 
 def Body.start (body : Body) : Cursor :=
   { work := [.code body.nodes], wholeSimt := body.wholeSimt }
@@ -1925,6 +1986,16 @@ private def scalarResult (site : CallSite) (n : Nat) : Option Stmt := do
   let dest ← site.dest
   guard (dest.dtype = .nat ∧ dest.shape = [])
   return .assign .nat [] dest.name (.constNat n)
+
+private def intOrNatResult (site : CallSite) (v : Int) : Option Stmt := do
+  let dest ← site.dest
+  guard (dest.shape = [])
+  match dest.dtype with
+  | .int => return .assign .int [] dest.name (.constInt v)
+  | .nat =>
+    if v < 0 then none
+    else return .assign .nat [] dest.name (.constNat v.toNat)
+  | _ => none
 
 private def copyResult (site : CallSite) (src : Syntax) : Option Stmt := do
   let dest ← site.dest
@@ -2185,6 +2256,23 @@ private def threadCoord (agent : Agent) : LanguageExtra.Axis → Option Nat
     | _ => none
   | _ => none
 
+/-- Opt-in lowering of M7/W3 `.unspecified` calls (`laneid`, `__shfl_up_sync_i32`,
+`__shfl_sync_i32`) under decision c1' (#1137). Returns `none` whenever
+`args.warpPremise = none` (preserving signed M7), for non-group-zero or
+non-thread agents, or when the lane count is not a positive multiple of 32.
+Emits no event and reads no memory cell. -/
+private def lowerWarpPremise (args : LaunchArgs) (pc : Cursor) (site : CallSite)
+    (call : LanguageExtra.Call) : Option (Cursor × List Work) := do
+  let oracle ← args.warpPremise
+  let .thread _ 0 t := args.agent | none
+  guard (0 < args.threadCount && args.threadCount % 32 == 0 && t < args.threadCount)
+  let value ← match call with
+    | .laneid => some (Int.ofNat (oracle.laneId site.id t pc.warpStep))
+    | .shuffle kind _ _ _ => some (oracle.shuffle kind site.id t pc.warpStep)
+    | _ => none
+  let stmt ← intOrNatResult site value
+  return ({ pc with warpStep := pc.warpStep + 1 }, [writeCode stmt])
+
 private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : LanguageExtra.Call) : Option (Cursor × List Work) := do
   if let (.barrier, .cta c) := (call, args.agent) then
@@ -2210,7 +2298,7 @@ private def lowerExtra (args : LaunchArgs) (pc : Cursor) (state : BlockState)
       return (pc, [.emit { head := .ldAcquire wait }])
     match ← call.lower ctx with
     | .scalar n => return (pc, [writeCode (← scalarResult site n)])
-    | .unspecified => none
+    | .unspecified => lowerWarpPremise args pc site call
     | .barrier plan => return ({ pc with ctaPhase := phase }, plan.events.map singleton)
     | .step [] => return (pc, [])
     | .step (e :: es) =>
@@ -2691,7 +2779,10 @@ noncomputable def Body.regionPrograms (body : Body) (args : LaunchArgs) (count :
   | none => return [cta]
   | some (group, _) =>
     guard (group.head.event = RegionHandoff.threadEntry w c 1)
-    guard (count < 32 || !nodesUseWarp body.nodes)
+    let warpAllowed : Bool := match args.warpPremise with
+      | none => decide (count < 32) || !nodesUseWarp body.nodes
+      | some _ => (count % 32 == 0) && (decide (count < 32) || !nodesUseWarpEvent body.nodes)
+    guard (warpAllowed = Bool.true)
     return cta :: (List.range count).map lane
 
 /-- The atomic-free case of Q3 (a) condition 1 (#46): from the start of an
@@ -2723,6 +2814,39 @@ private def Advance.cursor : Advance → Cursor
 
 private def PreservesReturned (visit : Prefix → Cursor → Option Advance) : Prop :=
   ∀ {p pc a}, visit p pc = some a → a.cursor.returned = pc.returned
+
+private theorem lowerWarpPremise_spec {args pc site call k work}
+    (h : lowerWarpPremise args pc site call = some (k, work)) :
+    ∃ v st, intOrNatResult site v = some st ∧
+      k = { pc with warpStep := pc.warpStep + 1 } ∧ work = [writeCode st] := by
+  unfold lowerWarpPremise at h
+  obtain ⟨oracle, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases hag : args.agent <;> simp only [hag] at h
+  · cases h
+  · cases h
+  · cases h
+  · rename_i c g t
+    cases g with
+    | succ _ => cases h
+    | zero =>
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases call <;> dsimp only at h
+      case laneid =>
+        obtain ⟨v, _, h⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h
+        exact ⟨v, st, hst, rfl, rfl⟩
+      case shuffle kind _ _ _ =>
+        obtain ⟨v, _, h⟩ := Option.bind_eq_some_iff.mp h
+        obtain ⟨st, hst, h⟩ := Option.bind_eq_some_iff.mp h
+        cases h
+        exact ⟨v, st, hst, rfl, rfl⟩
+      all_goals cases h
+
+private theorem lowerWarpPremise_returned {args pc site call k work}
+    (h : lowerWarpPremise args pc site call = some (k, work)) : k.returned = pc.returned := by
+  obtain ⟨_, _, _, rfl, _⟩ := lowerWarpPremise_spec h
+  rfl
 
 private theorem lowerSite_returned {args pc state site k work}
     (h : lowerSite args pc state site = some (k, work)) : k.returned = pc.returned := by
@@ -2756,7 +2880,7 @@ private theorem lowerSite_returned {args pc state site k work}
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
           obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
           cases h; unfold seedInactive; split <;> rfl
-        | unspecified => cases h
+        | unspecified => exact lowerWarpPremise_returned h
         | barrier => cases h; rfl
         | step events => cases events <;> cases h <;> rfl
   · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
@@ -3487,7 +3611,9 @@ private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {stat
         | scalar _ =>
           obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
           cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
-        | unspecified => simp at h
+        | unspecified =>
+          obtain ⟨_, _, _, rfl, rfl⟩ := lowerWarpPremise_spec h
+          exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
         | barrier plan =>
           cases h; refine ⟨rfl, fun w hw => ?_⟩
           obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
@@ -3781,6 +3907,8 @@ def Call.ReadFree : Call → Prop
   | .simtParam _ => True
   | .selectRole _ => True
   | .handoff _ => True
+  | .extra .laneid => True
+  | .extra (.shuffle ..) => True
   | .extra .barrier => True
   | .extra (.compareExchangeSpin ..) => True
   | .extra (.wait ..) => True
@@ -3823,6 +3951,16 @@ theorem Cursor.resume_readFree {pc : Cursor} {g : SiteGroup} (hr : g.readLane = 
     (vs : List (Option MemCell)) :
     (pc.resume g vs).ReadFree ↔ pc.ReadFree := by
   simp [Cursor.resume, hr]
+
+private theorem intOrNatResult_readFree {site : CallSite} {v : Int} {st : Stmt}
+    (h : intOrNatResult site v = some st) : stmtReadFree st := by
+  unfold intOrNatResult at h
+  obtain ⟨dest, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  cases hdt : dest.dtype <;> simp only [hdt] at h <;> first
+    | (cases h; done)
+    | (cases h; intro s; simp [stmtFoot, opReads])
+    | (split at h <;> cases h; intro s; simp [stmtFoot, opReads])
 
 private theorem scalarResult_readFree {site : CallSite} {n : Nat} {st : Stmt}
     (h : scalarResult site n = some st) : stmtReadFree st := by
@@ -4023,7 +4161,11 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
           refine ⟨hpc, fun w hw => ?_⟩
           simp only [List.mem_singleton] at hw; subst hw
           exact writeCode_readFree (scalarResult_readFree hst)
-        | unspecified => cases h
+        | unspecified =>
+          obtain ⟨_, st, hst, rfl, rfl⟩ := lowerWarpPremise_spec h
+          refine ⟨hpc, fun w hw => ?_⟩
+          simp only [List.mem_singleton] at hw; subst hw
+          exact writeCode_readFree (intOrNatResult_readFree hst)
         | barrier plan =>
           cases h
           refine ⟨hpc, fun w hw => ?_⟩
@@ -4069,9 +4211,6 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
             cases op with
             | store val =>
               have hstore := lower_memory_store_ops hres
-              obtain ⟨res', hres', h⟩ := Option.bind_eq_some_iff.mp h
-              rw [hres] at hres'
-              cases hres'
               obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
               obtain ⟨work', hmapW, h⟩ := Option.bind_eq_some_iff.mp h
               cases h
@@ -4084,8 +4223,17 @@ private theorem lowerSite_readFree {args : LaunchArgs} {pc pc' : Cursor} {state 
               obtain ⟨v, hv⟩ := hstore _ hmem
               exact projectAccess_store_readFree hv hw
             | load | add _ | compareExchange _ _ => cases hcall
-          | tid _ | laneid | shuffle _ _ _ _ | membar =>
+          | tid _ | membar =>
             cases hcall
+          | laneid =>
+            simp [LanguageExtra.Call.lower] at hres
+          | shuffle _ _ _ _ =>
+            unfold LanguageExtra.Call.lower at hres
+            dsimp only at hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            obtain ⟨_, _, hres⟩ := Option.bind_eq_some_iff.mp hres
+            cases hres
   | selectRole reg =>
     simp only [lowerSite, hc, Option.map_eq_some_iff] at h
     obtain ⟨lanes, _, hpair⟩ := h

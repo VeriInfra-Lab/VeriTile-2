@@ -15,6 +15,7 @@ The proofs follow the advisor's rendezvous counterexample of 2026-11-25.
 `fetchAdd_c3_fails_concrete` instantiates it with the store's own `putCell`.
 This file does not use the staged, unproved theorem. -/
 import VeriTile.Staging.Dist.JudgmentSpec
+import VeriTile.Dist.Roster
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.FetchAddObservation
@@ -258,6 +259,12 @@ theorem launchSound (w : CellWrites) : SoundLaunch (launch w) where
     have inv := runInv run (initialInv w s)
     exact (shapeOwner (inv.history x hx) px).symm.trans
       (ox.trans (oy.symm.trans (shapeOwner (inv.history y hy) py)))
+  rosters := Launch.BarrierFree.rosters fun x ⟨_, pc, _, _, _, _, nx, hx⟩ => by
+    cases pc <;> simp only [launch, nextOf, Next.emitGroup.injEq, reduceCtorEq] at nx <;>
+      obtain ⟨rfl, rfl, -⟩ := nx <;> simp only [List.mem_singleton] at hx <;> subst hx <;>
+      refine ⟨fun b hb => ?_, fun _ _ _ _ _ _ => rfl, fun _ _ h => ?_⟩ <;>
+      simp only [addEvent, storeEvent, Event.bump?, Option.some.injEq, reduceCtorEq] at * <;>
+      subst_vars <;> simp [Counter.IsBarrier]
 
 /-! ## Two complete schedules -/
 

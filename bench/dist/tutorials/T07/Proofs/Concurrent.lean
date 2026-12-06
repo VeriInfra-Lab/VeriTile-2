@@ -35,7 +35,7 @@ theorem ifElse (h : ∀ s, opReads c s = ∅) (y : Empty yes) (n : Empty no) : S
 
 def operand : Nat → Op d sh → Bool
   | 0, _ => Bool.false
-  | _+1, .const _ | _+1, .constNat _ | _+1, .constInt _ | _+1, .constBool _ | _+1, .ref .. | _+1, .programId _ | _+1, .ptrBase _ => Bool.true
+  | _+1, .const _ | _+1, .constNat _ | _+1, .constInt _ | _+1, .constBool _ | _+1, .ref .. | _+1, .programId _ | _+1, .numPrograms _ | _+1, .ptrBase _ => Bool.true
   | n+1, .full _ a | n+1, .castNatToInt a | n+1, .castIntToNat a => operand n a
   | n+1, .ptrAdd _ a b | n+1, .add _ _ a b | n+1, .sub _ _ a b | n+1, .mul _ _ a b
   | n+1, .floorDiv _ _ a b | n+1, .lt _ _ a b | n+1, .eq _ _ a b | n+1, .mod _ _ a b
