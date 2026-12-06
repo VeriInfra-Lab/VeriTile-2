@@ -1,4 +1,5 @@
 """Drive the gate's CLI against a real, isolated Lake package."""
+import os
 from pathlib import Path
 import re
 import shutil
@@ -53,7 +54,7 @@ class WitnessGate(unittest.TestCase):
                                'theorem deg_trans (h : False) : ([1] ++ [2,3] : List Nat).length = 3 := by\n'
                                '  have _ := appendLength [1] [2,3]; exact h.elim\n'
                                'theorem deg_rules (d : OpaqueData) (h : False) : (fun _ : Nat => False) 0 → ([] : List Nat).length = 0 := by\n'
-                               '  have _ := appendLength [] []; exact h.elim\n'
+                               '  have _ := closed; have _ := appendLength [] []; exact h.elim\n'
                                'abbrev HiddenVac := False → ([1] ++ [2,3] : List Nat).length = 3\n'
                                'theorem deg_abbrev : HiddenVac := fun h => by have _ := appendLength [1] [2,3]; exact h.elim\n'
                                'theorem deg_let : let x := 1; x = 2 → ([1] ++ [2,3] : List Nat).length = 3 := fun h => by\n'
@@ -180,23 +181,37 @@ class WitnessGate(unittest.TestCase):
                 self.prop_exempt()
                 self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', f'Witness.{name}'))
                 self.cli(False, f'{PROBE}: witness Witness.{name} {diagnostic}')
-        # Listing a Prop-premise witness in PROP_PREMISE_EXEMPT with a reason passes and reports it;
-        # an empty reason or a stale entry (no Prop premise, or non-witnessed row) fails.
+        # Listing a Prop-premise witness in PROP_PREMISE_EXEMPT by (statement, witness) with a reason
+        # passes and reports it; swapping in a different degenerate witness is rejected.
         self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.deg_rules'))
-        self.prop_exempt({PROBE: ''})
-        self.cli(False, f'{PROBE}: PROP_PREMISE_EXEMPT entry needs a reason')
-        self.prop_exempt({PROBE: 'Fixture exemption reason.'})
+        self.prop_exempt({(PROBE, 'Witness.deg_rules'): ''})
+        self.cli(False, f'{PROBE} (Witness.deg_rules): PROP_PREMISE_EXEMPT entry needs a reason')
+        self.prop_exempt({(PROBE, 'Witness.deg_rules'): 'Fixture exemption reason.'})
         proc = subprocess.run([sys.executable, 'scripts/check_frozen_witnesses.py'],
                               cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertIn(f'[prop-premise] {PROBE} (Witness.deg_rules): Fixture exemption reason.', proc.stdout)
         self.assertIn(f'[data-binder] {PROBE} (Witness.deg_rules): cannot show inhabited: d : Witness.OpaqueData', proc.stdout)
-        # Stale entry when the witness has no Prop premise.
+        # An exempt statement cannot swap in a different degenerate witness.
+        self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.deg_trans'))
+        self.cli(False, f'{PROBE} (Witness.deg_rules): stale PROP_PREMISE_EXEMPT entry')
+        # Even when another statement legitimately uses Witness.deg_rules, PROBE with Witness.deg_trans is rejected.
+        self.statements.write_text(self.statements.read_text() + 'Witness.closed\tWitness\t-\tfixture\n')
+        self.witnesses.write_text(
+            HEADER + self.legacy +
+            self.row.replace('Witness.oneTwo', 'Witness.deg_trans') +
+            'Witness.closed\tWitness.deg_rules\tWitness\tOther row.\n')
+        self.prop_exempt({('Witness.closed', 'Witness.deg_rules'): 'Other row exemption.'})
+        self.cli(False, f'{PROBE}: witness Witness.deg_trans has Prop-typed premise(s)')
+        # Restore fixture statements for remaining checks.
+        self.statements.write_text(SIGNED + LEGACY + '\tWitness\t-\tfixture\n' + PROBE + '\tWitness\t-\tfixture\n')
+        # Stale entry when the listed (statement, witness) has no Prop premise.
         self.witnesses.write_text(HEADER + self.legacy + self.row)
+        self.prop_exempt({(PROBE, 'Witness.oneTwo'): 'No Prop premise.'})
         self.cli(False, f'{PROBE}: stale PROP_PREMISE_EXEMPT entry, witness Witness.oneTwo has no Prop-typed premise')
-        # Stale entry for an EXEMPT or unsigned row.
-        self.prop_exempt({LEGACY: 'Not a witnessed row.'})
-        self.cli(False, f'{LEGACY}: stale PROP_PREMISE_EXEMPT entry, row is not a witnessed signed statement')
+        # Stale entry for an EXEMPT row.
+        self.prop_exempt({(LEGACY, 'EXEMPT'): 'Not a witnessed row.'})
+        self.cli(False, f'{LEGACY} (EXEMPT): stale PROP_PREMISE_EXEMPT entry, row is not a witnessed signed statement with that witness')
         self.prop_exempt()
         # Data-only witness passes, reports the uninhabited OpaqueData binder, and omits inhabited Nat.
         self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.data_only'))
@@ -208,3 +223,79 @@ class WitnessGate(unittest.TestCase):
         # Closed negation (≠) is not treated as a Prop-typed premise.
         self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.closed_ne'))
         self.cli(True, '1 witnessed signed rows')
+
+
+class PropPremiseExemptShrinkOnly(unittest.TestCase):
+    """Verify check_frozen_base.py treats PROP_PREMISE_EXEMPT as shrink-only (#1182)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name)
+        (self.repo / 'scripts').mkdir()
+        for name in ('check_frozen_base.py', 'check_frozen_statements.py'):
+            shutil.copyfile(SCRIPTS / name, self.repo / 'scripts' / name)
+        ledger = self.repo / 'documents/dist'
+        ledger.mkdir(parents=True)
+        (ledger / 'FrozenStatements.tsv').write_text('statement\tmodule\tsha256\tsigned\n')
+        (ledger / 'FrozenDefinitions.tsv').write_text('definition\tsha256\n')
+        self.witnesses_py = self.repo / 'scripts/check_frozen_witnesses.py'
+        self.write_witnesses_py({('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'})
+        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'add', '.'], cwd=self.repo, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit', '-qm', 'Base'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'checkout', '-qb', 'topic'], cwd=self.repo, check=True)
+
+    def write_witnesses_py(self, entries):
+        lines = ["PENDING = frozenset('''\n'''.split())\n"]
+        if entries is not None:
+            lines.append('PROP_PREMISE_EXEMPT = {\n')
+            for (s, w), r in sorted(entries.items()):
+                lines.append(f'    ({s!r}, {w!r}): {r!r},\n')
+            lines.append('}\n')
+        self.witnesses_py.write_text(''.join(lines))
+
+    def run_base(self, override=None):
+        env = dict(os.environ)
+        env.pop('VERITILE_FROZEN_OVERRIDE', None)
+        if override is not None:
+            env['VERITILE_FROZEN_OVERRIDE'] = override
+        return subprocess.run(
+            [sys.executable, 'scripts/check_frozen_base.py', '--main', 'main', '--repo', str(self.repo)],
+            cwd=self.repo, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_shrink_only_and_override(self):
+        # Unchanged passes.
+        proc = self.run_base()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('2 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
+        # Shrinking passes.
+        self.write_witnesses_py({('S.a', 'W.a'): 'Reason A.'})
+        proc = self.run_base()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('1 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
+        # Adding a new entry fails without override.
+        self.write_witnesses_py({('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.', ('S.c', 'W.c'): 'New.'})
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('PROP_PREMISE_EXEMPT: S.c:W.c: added since merge base', proc.stdout)
+        # Swapping witness theorem on an existing statement fails without override.
+        self.write_witnesses_py({('S.a', 'W.deg'): 'Swapped.', ('S.b', 'W.b'): 'Reason B.'})
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('PROP_PREMISE_EXEMPT: S.a:W.deg: added since merge base', proc.stdout)
+        # Owner approval via VERITILE_FROZEN_OVERRIDE admits the exact named addition.
+        proc = self.run_base(override='S.a:W.deg')
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('[override] PROP_PREMISE_EXEMPT: S.a:W.deg: added since merge base', proc.stdout)
+        # Unused override fails.
+        self.write_witnesses_py({('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'})
+        proc = self.run_base(override='S.a:W.deg')
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('VERITILE_FROZEN_OVERRIDE names S.a:W.deg, which did not change', proc.stdout)
+        # Deleting PROP_PREMISE_EXEMPT fails closed.
+        self.write_witnesses_py(None)
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)

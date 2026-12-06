@@ -25,12 +25,19 @@ the script (the PR that introduced it, #847) sets no constraint; once the gate
 is in the merge base's history, the script and its list must exist both at the
 merge base and in the working tree, so deleting or renaming it fails.
 
+Similarly, PROP_PREMISE_EXEMPT in scripts/check_frozen_witnesses.py (#1182) may
+only shrink once present at the merge base: it must be assigned exactly once to
+a dict literal mapping `(statement, witness)` string pairs to string reasons.
+Adding a new `(statement, witness)` pair fails unless owner approval is passed
+via VERITILE_FROZEN_OVERRIDE using the key `statement:witness`.
+
 <main> is --main, else fork/main, else origin/main; if none exists, or HEAD
 has no merge base with it, the check fails.
 
 Override, for the coordinator's sign-off and re-sign batches only:
 VERITILE_FROZEN_OVERRIDE=name,name,... allows exactly the named rows (first
-column, either table) to change or disappear, and every named row must differ.
+column, either table, or `statement:witness` for an added PROP_PREMISE_EXEMPT
+entry) to change or disappear, and every named row must differ.
 Whenever the variable is set, the check says so and prints each overridden
 row. scripts/local_gate.sh unsets it, so the gate always checks without it;
 the coordinator runs the override check separately.
@@ -85,6 +92,51 @@ def pending(text, where):
     raise fail
 
 
+def has_prop_premise_exempt(text):
+    """Whether `text` binds PROP_PREMISE_EXEMPT at top level."""
+    if text is None:
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return any(isinstance(n, ast.Name) and n.id == 'PROP_PREMISE_EXEMPT' and not isinstance(n.ctx, ast.Load)
+               for n in ast.walk(tree))
+
+
+def prop_premise_exempt(text, where):
+    """The `(statement, witness)` keys in PROP_PREMISE_EXEMPT of `text`.
+
+    Requires exactly one top-level assignment `PROP_PREMISE_EXEMPT = {(stmt, wit): reason, ...}`
+    with string-literal tuple keys and string-literal values.
+    """
+    fail = ValueError(f'cannot find PROP_PREMISE_EXEMPT in {WITNESSES} at {where}: it needs exactly one '
+                      "assignment PROP_PREMISE_EXEMPT = {(statement, witness): reason, ...}")
+    if text is None:
+        raise fail
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        raise fail from None
+    bound = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Name) and n.id == 'PROP_PREMISE_EXEMPT' and not isinstance(n.ctx, ast.Load)]
+    single = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and n.targets[0] in bound]
+    if len(bound) != 1 or len(single) != 1:
+        raise fail
+    value = single[0].value
+    if not isinstance(value, ast.Dict):
+        raise fail
+    keys = set()
+    for k, v in zip(value.keys, value.values):
+        match (k, v):
+            case (ast.Tuple(elts=[ast.Constant(value=str() as stmt), ast.Constant(value=str() as wit)]),
+                  ast.Constant(value=str())):
+                keys.add((stmt, wit))
+            case _:
+                raise fail
+    return keys
+
+
 def staging(module):
     return module == 'VeriTile.Staging' or module.startswith('VeriTile.Staging.')
 
@@ -133,6 +185,37 @@ def main():
             line = f'{table}: {name}: recorded {" ".join(row[key])}, now ' + (' '.join(now[key]) if now else 'deleted')
             changed.add(name)
             (overridden if name in allowed else errors).append(line)
+    # Check PENDING and PROP_PREMISE_EXEMPT before finalizing override accounting so
+    # VERITILE_FROZEN_OVERRIDE can record owner-approved PROP_PREMISE_EXEMPT additions.
+    touched = git(repo, 'log', '-1', '--format=%H', base, '--', WITNESSES)
+    if touched.returncode:
+        raise ValueError(f'cannot read the history of {WITNESSES} at {base}')
+    if touched.stdout.strip() or not git(repo, 'merge-base', '--is-ancestor', GATE_INTRODUCED, base).returncode:
+        shown = git(repo, 'show', f'{base}:{WITNESSES}')
+        script = repo / WITNESSES
+        wt_text = script.read_text() if script.is_file() else None
+        now = pending(wt_text, 'the working tree')
+        if shown.returncode:
+            raise ValueError(f'the witness gate {WITNESSES} is missing at the merge base {base[:12]}; '
+                             'a branch may not delete or rename it')
+        added = sorted(now - pending(shown.stdout, base[:12]))
+        if added:
+            raise ValueError(f'the PENDING baseline in {WITNESSES} may only shrink (#1053), but it gained, since the '
+                             f'merge base {base[:12]} with {ref}:\n' + '\n'.join(added))
+        counts.append(f'{len(now)} PENDING name(s), 0 new')
+        if has_prop_premise_exempt(shown.stdout):
+            base_exempt = prop_premise_exempt(shown.stdout, base[:12])
+            now_exempt = prop_premise_exempt(wt_text, 'the working tree')
+            added_exempt = sorted(now_exempt - base_exempt)
+            for stmt, wit in added_exempt:
+                token = f'{stmt}:{wit}'
+                changed.add(token)
+                line = f'PROP_PREMISE_EXEMPT: {token}: added since merge base {base[:12]}'
+                (overridden if token in allowed else errors).append(line)
+            counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s), {len(added_exempt)} new')
+        elif has_prop_premise_exempt(wt_text):
+            now_exempt = prop_premise_exempt(wt_text, 'the working tree')
+            counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s) (baseline introduced)')
     for name in sorted(allowed - changed):
         errors.append(f'{OVERRIDE} names {name}, which did not change')
     for line in moved:
@@ -143,24 +226,6 @@ def main():
         raise ValueError(f'frozen rows recorded at the merge base {base[:12]} with {ref} changed:\n' +
                          '\n'.join(errors) + f'\nOnly a coordinator sign-off may change them, by naming the rows in '
                          f'{OVERRIDE} (see --help).')
-    # Only the PR that introduced the gate sets no constraint. Once GATE_INTRODUCED, or any commit that touched
-    # WITNESSES, is an ancestor of the merge base, a missing script fails closed, also after a rename that edits
-    # WITNESSES above (the history test alone lets the throwaway test repositories exercise this).
-    touched = git(repo, 'log', '-1', '--format=%H', base, '--', WITNESSES)
-    if touched.returncode:
-        raise ValueError(f'cannot read the history of {WITNESSES} at {base}')
-    if touched.stdout.strip() or not git(repo, 'merge-base', '--is-ancestor', GATE_INTRODUCED, base).returncode:
-        shown = git(repo, 'show', f'{base}:{WITNESSES}')
-        script = repo / WITNESSES
-        now = pending(script.read_text() if script.is_file() else None, 'the working tree')
-        if shown.returncode:
-            raise ValueError(f'the witness gate {WITNESSES} is missing at the merge base {base[:12]}; '
-                             'a branch may not delete or rename it')
-        added = sorted(now - pending(shown.stdout, base[:12]))
-        if added:
-            raise ValueError(f'the PENDING baseline in {WITNESSES} may only shrink (#1053), but it gained, since the '
-                             f'merge base {base[:12]} with {ref}:\n' + '\n'.join(added))
-        counts.append(f'{len(now)} PENDING name(s), 0 new')
     print(f'[ok] frozen tables keep every row of the merge base {base[:12]} with {ref} ({"; ".join(counts)})')
 
 
