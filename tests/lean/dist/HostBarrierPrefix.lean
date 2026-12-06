@@ -494,6 +494,44 @@ theorem other_counter_rejected (w : CellWrites) :
 #axiomsClean other_counter_orders
 #axiomsClean other_counter_rejected
 
+/-- The same bypass on a phase counter with the same roster: the bound counts
+phase counters as well. -/
+def phaseC : Counter := .phase ⟨0,[1]⟩ 0
+def launchP (w : CellWrites) : Launch Nat :=
+  { launch .ownRank w with
+    roster := fun x => if x = .rendezvous 1 ∨ x = phaseC then some [bk, bd] else none }
+def arrP : Event := .bump ⟨phaseC, .add, 1, .shmem .release⟩
+def rdvP : Event := .wait phaseC .ge 2 (.shmem .acquire)
+
+def histP : History :=
+  [iss bk arrive, iss bd arrive, iss bd rdv, .segment bk ∅ {c}, iss bk arrP, iss bd arrP, iss bd rdvP,
+   .segment bd {c} ∅]
+
+private theorem phaseEdge (w : CellWrites) : HB (launchP w) histP c 4 6 := by
+  refine .single ⟨iss bk arrP, iss bd rdvP, rfl, rfl, by decide, Or.inr (Or.inl ?_)⟩
+  refine ⟨phaseC, bk, bd, .shmem .release, .shmem .acquire, [bk, bd], 1,
+    trivial, by simp [launchP, launch], by decide, by simp, by simp, rfl, by decide, by decide,
+    rfl, rfl, ?_, ?_, ?_⟩
+  · intro x hx ae hae b hb hc
+    simp [histP, List.take] at hx
+    rcases hx with rfl|rfl|rfl|rfl|rfl|rfl <;>
+      (simp only [iss, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+       first | exact absurd hae (by simp) | (subst hae; simp_all [Event.bump?, arrive, arrP, rdv, phaseC] <;> (subst hb; simp at hc)))
+  · decide
+  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, c, bd, Agent.rankOf]
+
+theorem phase_counter_orders (w : CellWrites) : HB (launchP w) histP c 3 7 :=
+  (po bk rfl rfl (by decide) rfl rfl) |>.trans (phaseEdge w) |>.trans (po bd rfl rfl (by decide) rfl rfl)
+
+theorem phase_counter_rejected (w : CellWrites) :
+    (launchP w).roster (counter round) = some (team.map (·.proxy)) ∧
+      ¬ callD.RunAdmitted team none_ round (launchP w) histP :=
+  ⟨by simp [launchP, launch, counter, round, team, callK, callD, phaseC],
+   fun h => absurd (h.2.2.2 callK (by simp [team])) (by decide)⟩
+
+#axiomsClean phase_counter_orders
+#axiomsClean phase_counter_rejected
+
 /-! ## 3. Known gap: `.global` reach orders a third PE's cell (#1181 item 3)
 
 Barrier agents `bk` (PE 0) and `bd` (PE 1) run only their plans, so (d)
