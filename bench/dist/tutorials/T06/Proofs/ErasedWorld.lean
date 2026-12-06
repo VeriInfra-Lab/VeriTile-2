@@ -7,7 +7,10 @@ open private putRun finishedPut Reachable taken clear parked appendRun from benc
 
 /-- The K12-to-reader suffix after deleting the world call. Each issuing CTA
 retains its K12 cut at PC 0 and runs its own quoted final CTA at PC 1.
-The original barrier proxies take no synchronization action. -/
+The barrier proxies have empty plans. This also drops the B3(b) current-stream
+release on the proxy at PC 6 and acquire on the issuer at PC 1. An empty proxy
+plan has no prior occurrence for this pair to order. On each rank, K12 and the
+final reader use the same PID-0 CTA, adding program order within that CTA. -/
 def erased (tma : Bool) (w : CellWrites) : Launch Nat :=
   let old := WorldBarrier.launch Bool.true w
   {old with program := fun a =>
@@ -69,6 +72,7 @@ def history (r : Fin 4) : History :=
      .delivered (issuer q) (transfer q) ticket]
   put (peer r) 1 ++ put r 4 ++ [FinalFour.occurrence (peer r)]
 
+-- Occurrences 5 and 6 race in this history for any launch. `read_after_delivery` proves reachability.
 private theorem race (l : Launch Nat) (r : Fin 4) : DataRace l (history r) := by
   let p := dstOf r
   have unord : ¬ HB l (history r) p 5 6 := by
@@ -141,8 +145,10 @@ def check (tma : Bool) (w : CellWrites) (init : DistState) (r : Fin 4) :
   | none => none
   | some v => some ⟨v, read_after_delivery tma w init r v h⟩
 
-/-- The intact launch excludes the very same physical history under its
-existing fresh-marker and reader-input contract, for any schedule. -/
+/-- Under the fresh-marker and reader-input contract, every schedule of the
+closed `FourStream.launch` excludes this same physical history. Its world-barrier
+proxies implement the unsigned §5.9 lowering. The exclusion neither assumes nor
+discharges `Call.RunAdmitted`. The erased race needs neither the lowering nor admission. -/
 theorem intact_excludes {tma : Bool} {w : CellWrites} {init : DistState} {v : Fin 4 → Word}
     (fresh : ∀ q, (init.cell (FourStream.marker q)).readAs .nat = some 0)
     (values : ∀ q, FinalFour.afterDelivery tma q init = some (v q)) (r : Fin 4) :
