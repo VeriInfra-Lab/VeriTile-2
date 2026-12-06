@@ -56,8 +56,9 @@ M6 recognizes a PE-barrier arrival by its event alone (`PendingArrival`: a shmem
 gives the `sync` rows (`Rendezvous.shmemSync`; E-NV14: `sync` does not complete remote
 updates) exactly that event, so a front end that lowered `sync` through the table would
 get the completion premise and the `BarrierCompletionEdge` that `sync` does not have. No
-front end does today: `Row.instantiate` has one caller outside the table,
-`TileLang/Scale/Mem.lean`, which selects only TileScale access rows, and the TritonDist
+front end does today: `Row.instantiate` has one definition calling it outside the table,
+`TileLang/Scale/Mem.lean`, which selects only TileScale access rows (the theorem
+`IssuerQuiet.from_signed_row` of tutorial 04 also calls it, on the `quiet` row), and the TritonDist
 syntax refuses every `sync` name (`tests/lean/dist/TritonDistSyntax.lean`, `excluded`).
 
 This test fails if a definition outside `VeriTile.Dist.Event.Instances` names

@@ -146,7 +146,7 @@ theorem oldSchedule_not_run (σ : DistState) (f : Config Nat) :
   simp [launch, evs_me, Next.cursor, Function.update] at atPC
   obtain ⟨rfl, rfl, rfl⟩ := atPC
   refine (arrival_blocked _ 1 none ?_).1 ⟨_, _, g4⟩
-  first | exact List.mem_cons_self | simp [Launch.initial, putT]
+  exact List.mem_cons_self
 
 /-- The run that delivers the put before `me` arrives. -/
 def drainedSchedule : Schedule :=

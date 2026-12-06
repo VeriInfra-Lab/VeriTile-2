@@ -81,7 +81,7 @@ complete), so only `CanCompleteFromEveryPrefix` detects these programs.
 the same cell, then `barrier_all_block`; `old_fault` is the `Fault` before M6,
 `arrival_held` the stop after it (the arrival is blocked on every continuation),
 `stuck_no_fault` that the configuration where the program stops is not a `Fault`, and
-`not_live` the failure of `CanCompleteFromEveryPrefix`. Conversely (I): a transfer that a run before M6 delivers
+`not_live` the failure of `CanCompleteFromEveryPrefix`. Conversely (I; an inference, not a Lean result): a transfer that a run before M6 delivers
 after the arrival can be delivered before it, because `step.deliver` waits for no agent,
 so M6 does not stall a run whose transfers are deliverable; the exceptions are a word
 signal's `counter` read and an NBI source read at delivery, which the move can change.

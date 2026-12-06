@@ -410,7 +410,9 @@ wording beside the version-of-record evidence.
     where `c_a` comes from the issuer's own PE (`Call.plan`), then runs the rendezvous.
     The existing counting and rendezvous edges give the order, with D2 at the destination.
     It covers every counted unsignalled transfer of every team PE, whatever agent issued
-    it, uses no M6 premise, and its counts are supplied per launch.
+    it, and its counts are supplied per launch. Its rendezvous is a PE-barrier event, so
+    `PendingArrival` applies to the proxy's arrival, but it never holds there, because the
+    proxy issues no transfers.
   - *Ledger rows* (`TargetLedger.md`, by the barrier their sources call; no row cites a
     result that uses M6 yet). M6: D3 `all_to_all_v_2d_inter_node_kernel` and D6
     `_copy_and_reset_and_barrier_all_kernel`, which call `barrier_all_block`; the T08
