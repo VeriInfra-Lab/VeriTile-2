@@ -37,8 +37,10 @@ def depart (n : Nat) : Event := .wait (.rendezvous 1) .ge n (.shmem .acquire)
 def plan (r : Nat) (second : Bool) : List Event :=
   (call r second).plan (team second) (fun _ => []) ⟨0, if second then 2 else 1⟩
 
-/-- Each PE's next entry covers its own preceding reset and the intervening
-host SET/copy submissions, with no device delivery count. Moving that reset
+/-- Single-node, two-PE instance. Each PE's next entry covers its own earlier
+reset and host SET/copy submissions. The translation supplies an empty
+`Issued` map for these pinned host actions, so the plan emits no device
+delivery waits independently of the action list. Moving the reset
 to an unjoined stream drops it from the same public coverage calculation. -/
 theorem reuse_plan (r : Nat) :
     action r "RS:106" 1 ∈ (call r Bool.true).covered ∧
@@ -105,7 +107,7 @@ def schedule : Schedule := moves.flatMap fun (r, _, _) => [.agent (proxy r), .ag
 
 def expected : Trace := moves.map fun (r, _, e) => (proxy r, e)
 
-/-- The public S4 scheduler issues all four arrivals and all four waits on
+/-- Single-node, two-PE instance. The public S4 scheduler issues all four arrivals and all four waits on
 the same object. PE1's second arrival puts its count at three. Its next GE4
 cannot fire until PE0 arrives. This is an execution of the rank proxies,
 without any assumed ordering of a CUDA copy's destination. -/

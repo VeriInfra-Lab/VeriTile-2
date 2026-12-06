@@ -5,7 +5,7 @@ namespace VeriTile.Tests.T08RingReuse
 open VeriTile.Dist
 open VeriTile.Bench.T08.RingReuse
 
-/-- The public launch, with a physical writer, executes both dynamic
+/-- Single-node, two-PE instance. The public launch, with a physical writer, executes both dynamic
 RS:828 plans. After PE1's early second arrival the proxy wait is still
 disabled. PE0's arrival enables both GE4 returns in the same execution. -/
 theorem two_calls (s : DistState) :
