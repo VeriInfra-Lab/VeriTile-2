@@ -136,6 +136,48 @@ theorem extend_protocol_prefix {P} (l : Launch P) (rd : DL.WaitReading) (initial
   intro d i
   exact (by omega : 3*generation i+2 ≤ 3*(generation i+1)) |>.trans (done_ d i)
 
+/-- Reading a retired physical slot certifies each earlier output tile on that
+slot, for either wait reading and any finite physical inputs. The prefix is
+classified by the role-local protocol. -/
+theorem output_at_retired_word {P} (l : Launch P) (rd : DL.WaitReading) (s t : DistState) (cs : Grid)
+    (zero : ∀ (d : Fin 2) (p : Fin slots), (s.cell (sig d p)).readAs .nat = some 0)
+    (finiteInput : ∀ (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTrace.Lane),
+      ∃ v : ℝ, s.cell (PayloadTrace.inputAddr d i k) = .real v)
+    (run : Relation.ReflTransGen (GridStep l rd) (s,fun _ => ⟨0,0⟩) (t,cs))
+    (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTrace.Lane) {word : Nat}
+    (read : (t.cell (sig d (slot i.val))).readAs .nat = some word)
+    (retired : 2 * generation i + 2 ≤ word) :
+    t.cell ⟨.global d.val,"output",i.val*tileWidth+k.val⟩ = s.cell (PayloadTrace.inputAddr d i k) := by
+  let p : Fin slots := ⟨slot i.val,Nat.mod_lt _ (by decide : 0 < slots)⟩
+  obtain ⟨w,physical,order⟩ := along run (fun r q => ⟨0,zero r q,Or.inl (by norm_num)⟩) d p
+  have eqn : w = word := Option.some.inj (physical.symm.trans read)
+  subst w
+  apply output_at_prefix l rd s t cs zero finiteInput run d i k
+  change Ordered (cs (PayloadTrace.key d i)) word at order
+  rcases order with even | odd <;> omega
+
+/-- A complete physical signal table certifies every output cell on both PEs
+for any classified protocol path. Slots 0–8 retire 64 generations and slots
+9–31 retire 63. The caller observes the table without inspecting role cursors. -/
+theorem output_of_terminal_words {P} (l : Launch P) (rd : DL.WaitReading) (s t : DistState) (cs : Grid)
+    (zero : ∀ (d : Fin 2) (p : Fin slots), (s.cell (sig d p)).readAs .nat = some 0)
+    (finiteInput : ∀ (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTrace.Lane),
+      ∃ v : ℝ, s.cell (PayloadTrace.inputAddr d i k) = .real v)
+    (run : Relation.ReflTransGen (GridStep l rd) (s,fun _ => ⟨0,0⟩) (t,cs))
+    (words : ∀ (d : Fin 2) (p : Fin slots),
+      (t.cell (sig d p)).readAs .nat = some (if p.val < 9 then 128 else 126)) :
+    OutputMatches 2 s t := by
+  intro d i k
+  let p : Fin slots := ⟨slot i.val,Nat.mod_lt _ (by decide : 0 < slots)⟩
+  apply output_at_retired_word l rd s t cs zero finiteInput run d i k (words d p)
+  have bound : i.val < 2025 := i.isLt
+  change 2 * (i.val / 32) + 2 ≤ (if i.val % 32 < 9 then 128 else 126)
+  split <;> omega
+
+#print_trust_assumptions output_at_retired_word
+#axiomsClean output_at_retired_word
+#print_trust_assumptions output_of_terminal_words
+#axiomsClean output_of_terminal_words
 #print_trust_assumptions extend_protocol_prefix
 #axiomsClean extend_protocol_prefix
 end VeriTile.Bench.T01.Fixed.SlotProtocol
