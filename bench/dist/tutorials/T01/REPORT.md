@@ -50,6 +50,10 @@ The integration evidence uses the implementations in [#852](https://github.com/V
 
 The existing two-round producer and consumer excerpts verify selected distributed events. Full fixed-variant correctness and liveness across schedules belong to the subsequent proof. [Excerpt client](../../../../tests/lean/dist/TritonDistFrontend.lean#L920-L960) · [K-T01.2](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149)
 
+## Output from physical signal observations
+
+For either wait reading, a classified role-local prefix whose physical signal for item `i` is at least `2*(i/32)+2` has already copied all 128 lanes from the predecessor PE, even if that slot has since been reused. Reading all 64 terminal words (128 on slots 0–8, 126 on slots 9–31 of each PE) certifies every output cell for arbitrary finite inputs. The public client discards the completion witness's internal cursor bounds and checks both ring directions with lane-dependent inputs. An interrupted execution reaches the first publication with 17 in the queue and −7 in the output. Universal classification of compiled S4 paths and terminal signal readback from `Complete` remain open. [Theorems](Proofs/PrefixExtension.lean) · [Client](../../../../tests/lean/dist/T01SignalPayload.lean)
+
 ## Appendix A word events in the two-slot prefix
 
 On the fixed two-rank EQ host, PE1/PID16 consumes item zero, retires slot zero and parks on slot four. PE0/PID4 then publishes item four, and the same consumer's EQ1 fires. The 38 scheduler choices issue seven physical word events. The projected Appendix A scripts derive the producer and consumer PID, slot and generation from the item. They account for all seven events in order, including the three SETs. Replaying the full trace with its phase waits finds exactly two publication/acquire pairs, one for each producer. The signed scope check covers each scalar in the PE1 queue tiles at offsets 0–127 and 512–639. Removing the second publication disables the last EQ1 even though the earlier slot still had a publication. [Proof](Proofs/TwoSlot.lean) · [Import client](../../../../tests/lean/dist/Tutorial01TwoSlot.lean)
