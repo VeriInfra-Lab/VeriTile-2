@@ -237,6 +237,134 @@ theorem launch_rosters (env : Launch P) (body : Agent → Option (List Instr))
       obtain ⟨nb, nw, ni⟩ := quiet_free quiet
       exact ⟨nb, fun c cmp n m hw barrier => absurd barrier (nw c cmp n m hw), ni⟩
 
+/-- Source event sequence of a finite protocol, counting both the load and
+store of a copy. Its data operand is not part of the trace. -/
+private def scriptTrace (a : Agent) : List Instr → Trace
+  | [] => []
+  | .emit e _ :: rest => (a, e) :: scriptTrace a rest
+  | .copy src dst :: rest =>
+    (a, .access .load src .plain) :: (a, .access .store dst .plain) :: scriptTrace a rest
+
+/-- Remaining source code represented by a ready or waiting cursor. In a
+waiting cursor, the emitted action has not fired yet. -/
+private def ScriptAt (a : Agent) (code : List Instr) : Option (Cursor (List Instr)) → Prop
+  | none => code = []
+  | some (.ready pc) => code = pc
+  | some (.waiting h t k) => nextAction a id code = .emitGroup h t k
+
+/-- A straight-line launch without transfer initiation preserves the pending
+queue, and one fire consumes exactly the next source event. In the copy case,
+the actual Fire.load result determines the value of the residual store. -/
+private theorem script_fire {env : Launch P} {body} {a : Agent} {s f : Machine}
+    {code : List Instr} {h t k vs}
+    (next : nextAction a id code = .emitGroup h t k)
+    (events : FireGroup (launch env body) a s (h :: t) f vs)
+    (noInit : ∀ transfer, (a, .initiate transfer) ∉ scriptTrace a code) :
+    f.pending = s.pending ∧ f.trace = s.trace ++ [(a, h.event)] ∧
+      scriptTrace a code = (a, h.event) :: scriptTrace a (k vs) := by
+  cases code with
+  | nil => cases next
+  | cons i rest =>
+    cases i with
+    | emit e v =>
+      cases next
+      cases events with
+      | cons _ _ _ fire tail =>
+        cases tail
+        refine ⟨?_, by simp [Machine.trace, Occurrence.event?], rfl⟩
+        cases fire <;> try rfl
+        exact False.elim (noInit _ (.head _))
+    | copy src dst =>
+      cases next
+      cases events with
+      | cons _ _ _ fire tail =>
+        cases tail
+        cases fire
+        exact ⟨rfl, by simp [Machine.trace, Occurrence.event?], rfl⟩
+
+private def ScriptInvariant (body : Agent → Option (List Instr))
+    (c : Config (List Instr)) : Prop :=
+  c.pending = [] ∧ ∀ a, ∃ code,
+    ScriptAt a code (c.pc a) ∧
+    c.trace.filter (fun y => decide (y.1 = a)) ++ scriptTrace a code =
+      scriptTrace a ((body a).getD [])
+
+private theorem script_initial (env : Launch P) (body : Agent → Option (List Instr))
+    (s : DistState) : ScriptInvariant body ((launch env body).initial s) := by
+  refine ⟨rfl, fun a => ⟨(body a).getD [], ?_, ?_⟩⟩
+  · cases h : body a <;> simp [Launch.initial, launch, h, ScriptAt]
+  · simp [Launch.initial, Machine.trace]
+
+private theorem script_step {env : Launch P} {body : Agent → Option (List Instr)}
+    {s f : Config (List Instr)} {choice : Choice}
+    (noInit : ∀ a transfer, (a, .initiate transfer) ∉ scriptTrace a ((body a).getD []))
+    (inv : ScriptInvariant body s) (move : step (launch env body) s choice f) :
+    ScriptInvariant body f := by
+  obtain ⟨pending, actors⟩ := inv
+  cases move with
+  | @segment a pc seg mem atPC _ _ _ _ =>
+    refine ⟨pending, fun b => ?_⟩
+    obtain ⟨remaining, hpc, htr⟩ := actors b
+    refine ⟨remaining, ?_, ?_⟩
+    · by_cases same : b = a
+      · subst b
+        rw [atPC] at hpc
+        change remaining = pc at hpc
+        subst remaining
+        simp only [Function.update_self]
+        change ScriptAt a pc (nextAction a id pc).cursor
+        cases hn : nextAction a id pc with
+        | finish =>
+          cases pc with
+          | nil => rfl
+          | cons i rest => cases i <;> cases hn
+        | emitGroup h t k =>
+          exact hn
+      · simpa [Function.update_of_ne same] using hpc
+    · simpa [Machine.trace, Occurrence.event?] using htr
+  | @fire a h t k final values atPC _ events =>
+    obtain ⟨remaining, hpc, htr⟩ := actors a
+    rw [atPC] at hpc
+    have notInit : ∀ transfer, (a, .initiate transfer) ∉ scriptTrace a remaining := by
+      intro transfer bad
+      apply noInit a transfer
+      rw [← htr]
+      exact List.mem_append_right _ bad
+    obtain ⟨pend, trace, consume⟩ := script_fire hpc events notInit
+    refine ⟨pend.trans pending, fun b => ?_⟩
+    by_cases same : b = a
+    · subst b
+      refine ⟨k values, by simp [Function.update_self, ScriptAt], ?_⟩
+      change final.trace.filter _ ++ scriptTrace a (k values) = _
+      rw [trace, List.filter_append]
+      simpa [List.append_assoc] using (show
+        s.trace.filter (fun y => decide (y.1 = a)) ++
+          ((a, h.event) :: scriptTrace a (k values)) = _ by rw [← consume, htr])
+    · obtain ⟨code', hc, ht⟩ := actors b
+      refine ⟨code', by simpa [Function.update_of_ne same] using hc, ?_⟩
+      change final.trace.filter _ ++ scriptTrace b code' = _
+      rw [trace, List.filter_append]
+      simpa [Ne.symm same] using ht
+  | deliver outstanding => rw [pending] at outstanding; simp at outstanding
+
+/-- Every actor's reachable trace is a prefix of the actual finite source
+script when none of its programs initiates an asynchronous transfer. This
+uses all finite runs, not a selected schedule or completion assumption. -/
+private theorem script_prefix {env : Launch P} {body : Agent → Option (List Instr)}
+    (noInit : ∀ a transfer, (a, .initiate transfer) ∉ scriptTrace a ((body a).getD []))
+    {s : DistState} {sched : Schedule} {f : Config (List Instr)}
+    (run : Run (launch env body) ((launch env body).initial s) sched f) (a : Agent) :
+    f.trace.filter (fun y => decide (y.1 = a)) <+: scriptTrace a ((body a).getD []) := by
+  have go : ∀ {u v : Config (List Instr)} {cs}, Run (launch env body) u cs v →
+      ScriptInvariant body u → ScriptInvariant body v := by
+    intro u v cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun inv => ih (script_step noInit inv first)
+  obtain ⟨_, actors⟩ := go run (script_initial env body s)
+  obtain ⟨code, _, h⟩ := actors a
+  exact ⟨scriptTrace a code, h⟩
+
 /-- The compiler emits singleton groups owned by their program. Its only
 environmental geometry requirement is the dimension of an active CTA's pid.
 #818 B: the roster and phase discipline of the client is an input. -/
@@ -1054,6 +1182,104 @@ private theorem phaseValid : phaseExample.Valid phaseLaunch := by
     exact ⟨⟨trivial, Or.inr rfl⟩, ⟨trivial, Or.inr rfl⟩, ⟨trivial, Or.inr rfl⟩⟩
   · intro _ _ _ _ _; exact ⟨rfl, rfl, trivial, trivial⟩
 
+private theorem phase_code (a : Agent) (mem : a ∈ phaseExample.members) :
+    (phaseExample.body a).getD [] =
+      phaseExample.round 0 a ++ phaseExample.round 1 a := by
+  simp only [PhaseBarrier.body, mem, if_pos, Option.getD_some]
+  rfl
+
+private theorem phase_noInit (a : Agent) (transfer : Transfer) :
+    (a, .initiate transfer) ∉ scriptTrace a ((phaseExample.body a).getD []) := by
+  by_cases mem : a ∈ phaseExample.members
+  · rw [phase_code a mem]
+    simp [PhaseBarrier.round, phaseExample, List.finRange_succ, store, signal, wait, scriptTrace]
+  · simp [PhaseBarrier.body, mem, scriptTrace]
+
+/-- Check the actual two-generation source script entry by entry. The two
+arrivals have their own intervening waits, with thresholds 2 and 4. -/
+private theorem phase_script_discipline (a : Agent) :
+    RosterDiscipline phaseLaunch (scriptTrace a ((phaseExample.body a).getD [])) := by
+  by_cases mem : a ∈ phaseExample.members
+  · rw [phase_code a mem]
+    have roster : phaseLaunch.roster phaseExample.counter = some phaseExample.members := by
+      simp [phaseLaunch, launch, phaseEnv]
+    have nodup : phaseExample.members.Nodup := by decide
+    refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+    simp only [PhaseBarrier.round, phaseExample, List.finRange_succ, List.finRange_zero,
+      List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+      store, signal, wait, scriptTrace, List.length_cons, List.length_nil] at hi ⊢
+    interval_cases i <;>
+      simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons,
+        List.take_zero] <;>
+      refine ⟨fun b hb hc => ?_, fun cmp n m ms hw hr => ?_⟩
+    all_goals first
+      | (simp only [Event.bump?, reduceCtorEq] at hb; done)
+      | (simp only [Event.wait.injEq, reduceCtorEq] at hw; done)
+      | (simp only [Event.bump?, Option.some.injEq] at hb; subst hb; subst hc
+         refine ⟨_, _, roster, nodup, rfl, mem, rfl, ?_⟩
+         first
+         | (left; simp [Trace.arrivals, Event.bump?]; done)
+         | (right; exact ⟨.atomic .sys .acquire, by simp [Trace.arrivals, Event.bump?, phaseExample]⟩))
+      | (simp only [Event.wait.injEq] at hw; obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+         change phaseLaunch.roster phaseExample.counter = some ms at hr
+         rw [roster, Option.some.injEq] at hr; subst ms
+         refine ⟨mem, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?, phaseExample])
+  · rw [show (phaseExample.body a).getD [] = [] by simp [PhaseBarrier.body, mem]]
+    exact RosterDiscipline.of_quiet (by simp [scriptTrace])
+
+/-- Every finite run of the actual two-rank, two-generation phase example
+satisfies the full roster discipline. The proof retains the original
+rendezvous, payload copies, member list, and thresholds. -/
+theorem phaseExample_rosters :
+    ∀ s sched f, Run phaseLaunch (phaseLaunch.initial s) sched f →
+      RosterDiscipline phaseLaunch f.trace := by
+  intro s sched f run
+  apply RosterDiscipline.of_actors
+  intro a
+  exact (phase_script_discipline a).of_prefix (script_prefix phase_noInit run a)
+
+#axiomsClean phaseExample_rosters
+
+private def phaseArrival (a : Agent) : Agent × Event :=
+  (a, .bump ⟨phaseExample.counter, .add, 1, phaseExample.release⟩)
+
+-- The actual roster rejects a nonmember's arrival (R-a).
+private theorem phaseNonmemberRejected :
+    ¬ RosterDiscipline phaseLaunch [phaseArrival (.rank 2)] := by
+  intro discipline
+  obtain ⟨members, _, roster, _, _, mem, _, _⟩ :=
+    (discipline [] (phaseArrival (.rank 2)) [] rfl phaseExample.counter
+      (by trivial)).1 _ rfl rfl
+  have expected : phaseLaunch.roster phaseExample.counter = some phaseExample.members := rfl
+  rw [expected, Option.some.injEq] at roster
+  subst members
+  exact (by decide : Agent.rank 2 ∉ phaseExample.members) mem
+
+-- A second arrival before the first wait violates alternation (R-b).
+private theorem phaseRepeatedArrivalRejected :
+    ¬ RosterDiscipline phaseLaunch [phaseArrival (.rank 0), phaseArrival (.rank 0)] := by
+  intro discipline
+  obtain ⟨_, _, _, _, _, _, _, after⟩ :=
+    (discipline [phaseArrival (.rank 0)] (phaseArrival (.rank 0)) [] rfl
+      phaseExample.counter (by trivial)).1 _ rfl rfl
+  rcases after with before | ⟨m, seen⟩
+  · exact (by decide : (1 : Nat) ≠ 0) before
+  · simp [phaseArrival] at seen
+
+-- Threshold 3 is neither the actual first round's 2 nor a valid wait (R-c).
+private theorem phaseWrongThresholdRejected :
+    ¬ RosterDiscipline phaseLaunch
+      [phaseArrival (.rank 0), (.rank 0, .wait phaseExample.counter .ge 3 phaseExample.acquire)] := by
+  intro discipline
+  have threshold := (discipline [phaseArrival (.rank 0)]
+    (.rank 0, .wait phaseExample.counter .ge 3 phaseExample.acquire) [] rfl
+    phaseExample.counter (by trivial)).2 .ge 3 phaseExample.acquire phaseExample.members rfl rfl
+  exact (by decide : (3 : Nat) ≠ 2) threshold.2.2.2
+
+#axiomsClean phaseNonmemberRejected
+#axiomsClean phaseRepeatedArrivalRejected
+#axiomsClean phaseWrongThresholdRejected
+
 example : Outcome phaseLaunch exampleState (fun final => final =
     phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState) :=
   phaseExample.phaseBarrier_correct _ _ (launch_sound _ _ (by
@@ -1062,9 +1288,7 @@ example : Outcome phaseLaunch exampleState (fun final => final =
     split at active
     · rename_i hm; simp [phaseExample] at hm; rcases hm with rfl | rfl <;> cases hc
     · cases active)
-    -- #818 B, open: the rostered rendezvous needs the run invariant that each
-    -- member's trace is a prefix of its barrier-shaped body.
-    sorry) phaseValid (launch_realizes _ _)
+    phaseExample_rosters) phaseValid (launch_realizes _ _)
 
 example :
     let final := phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState
