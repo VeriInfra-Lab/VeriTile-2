@@ -55,16 +55,35 @@ without `quiet`, and have the delivery write the dead shared memory with `Safe`,
 `ImplementsAll`, `Completes` and `CanCompleteFromEveryPrefix` all holding
 (`FaultPendingLifetime.lean`, `deadShared`, now not `Safe`).
 
-M6 (#1091, design prototype) holds a PE-barrier arrival back while its caller has a
-bound transfer pending (`PendingArrival`, a case of `PendingFence`). So a program that
-relies on `barrier_all_block` (or another PE barrier) to complete its own transfer before
-it returns delivers the transfer first, and the false positive of decision list cp (a′)
+M6 (#1091; owner's decision of 2026-12-06: option P2, recognition (i), merged into
+`PendingFence`) holds a PE-barrier (rendezvous) arrival back while its caller has a bound
+transfer pending (`PendingArrival`, a case of `PendingFence`). CTA phase counters and
+`__syncthreads` are not PE barriers and are not held back. So a program that relies on
+`barrier_all_block` to complete its own transfer before it returns delivers the transfer
+first, and the false positive of decision list cp (a′)
 is gone: `BarrierDrainFalsePositive.lean` now proves that its former `Fault` schedule is
 no longer a run and that the drained schedule completes with nothing pending. Two cases
 remain a `Fault` (`PendingFault` case 2) after M6, both as documented: a transfer issued
 by another block or warp than the one that calls the barrier (D7 gives no completion
 guarantee), and an unbound transfer (W5), which no barrier waits for since the engine
 never delivers it.
+
+**Limitation: a held-back arrival is a deadlock, not a `Fault`.** M6 only removes
+transitions, so every `Fault` after M6 was one before (`M6Carryover.fault_toOld`), but
+not the converse. When the caller's own bound transfer can never be delivered (its `free`
+or `ordered` premise waits on an unbound transfer, or on a cycle, as in the table above),
+the caller's arrival is held back forever. Before M6 the caller passed the barrier and
+returned, and the pending transfer became a `Fault` (`PendingFault` case 2) once its space
+died; after M6 the run stops silently at the arrival, which is a `BlockedMember`. `Safe`
+and `ImplementsAll` do not see a deadlock (`ImplementsAll` is vacuous on runs that never
+complete), so only `CanCompleteFromEveryPrefix` detects these programs.
+`tests/lean/dist/M6SilentDeadlock.lean` proves one: an unbound put and a bound put to
+the same cell, then `barrier_all_block`; `old_fault` is the `Fault` before M6,
+`arrival_held` the silent stop after it, and `not_live` the failure of
+`CanCompleteFromEveryPrefix`. Conversely (I): a transfer that a run before M6 delivers
+after the arrival can be delivered before it, because `step.deliver` waits for no agent,
+so M6 does not stall a run whose transfers are deliverable; the exceptions are a word
+signal's `counter` read and an NBI source read at delivery, which the move can change.
 
 An agent with a cursor reaches only live spaces (`Config.live_of_accessible`): whatever
 an actor inside it may access is live, so the accesses that `step.segment` and
