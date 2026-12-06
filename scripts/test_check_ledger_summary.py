@@ -15,13 +15,15 @@ class LedgerSummary(unittest.TestCase):
     def test_changed_row_result_fails(self):
         text = LEDGER.read_text()
         row = next(line for line in text.splitlines() if line.startswith('| K15 '))
-        self.assertIn('| `findings only` |', row)
-        mutated = text.replace(row, row.replace('| `findings only` |', '| `not started` |', 1))
+        self.assertIn('| `provable as written` |', row)
+        summary_row = next(line for line in text.splitlines() if line.startswith('| Tutorials 01–08 |'))
+        not_started = int(summary_row.split('|')[-2].strip().split()[0])
+        mutated = text.replace(row, row.replace('| `provable as written` |', '| `not started` |', 1))
         errors = check(mutated)
-        self.assertIn("Summary 'Tutorials 01–08' `findings only`: states 9, rows give 8"
-                      ' (K1, K3, K4, K6, K8, K16, K17, K19)', errors)
-        self.assertTrue(any('names K1, K3, K4, K6, K8, K15, K16, K17, K19, rows give' in e for e in errors))
-        self.assertTrue(any("`not started`: states 6, rows give 7" in e for e in errors))
+        self.assertIn("Summary 'Tutorials 01–08' `provable as written`: states 3, rows give 2"
+                      ' (K11, K16)', errors)
+        self.assertTrue(any('names K11, K15, K16, rows give' in e for e in errors))
+        self.assertTrue(any(f'`not started`: states {not_started}, rows give {not_started + 1}' in e for e in errors))
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
             copy.write_text(mutated)
