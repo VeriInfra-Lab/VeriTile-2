@@ -10,6 +10,7 @@ import VeriTile.Dist.Frontend.RegionHandoff
 import VeriTile.Dist.State
 import VeriTile.Dist.Footprint.Stmt
 import VeriTile.Triton.KernelLemmas.EvalHelpers
+import VeriTile.Triton.Semantics.ProgramRewrite
 
 /-! Compose the signed call frontends with the base Triton algorithm IR.
 The resulting body retains control flow and the inputs and continuations of
@@ -2408,6 +2409,36 @@ theorem atomicLanes_scalar {args : LaunchArgs} {site : Nat} {dtype : TileDType}
         · simp [atomicLanes, atomicActive, atomicCell, hv, hp, reordered, hone, hacc, List.filter, List.finRange_succ,
             List.finRange_zero] at h
 
+private theorem mapM_identity_order {α β : Type} (l : List α) (f : α → Option β) :
+    ((List.finRange l.length).map ⇑(1 : Equiv.Perm (Fin l.length))).mapM (fun i => f l[i]) =
+      l.mapM f := by
+  have h := List.mapM_map (f := fun i : Fin l.length => l[i.1]) (g := f) (l := List.finRange l.length)
+  rw [List.map_getElem_finRange] at h
+  rw [Equiv.Perm.coe_one, List.map_id, h]
+  rfl
+
+/-- Under the identity order at `site`, the updates of a base atomic are
+its active lanes in upstream index order (#46). -/
+theorem atomicLanes_identity {args : LaunchArgs} {site : Nat}
+    (horder : ∀ n, args.order site n = 1) {dtype : TileDType} (numeric : NumericDType dtype)
+    (shape : TileShape) (mem : MemAccess dtype shape) (value : Op dtype shape)
+    (mask : MaskOpt dtype shape) (state : BlockState) :
+    atomicLanes args site numeric shape mem value mask state = (do
+      let values ← evalOp value state
+      let active ← atomicActive state mask
+      let cell ← atomicCell state mem
+      ((TileShape.allIndices shape).filter active).mapM fun lane => do
+        let addr := ViewName.address args.agent (cell lane).1 (cell lane).2
+        guard (AccessibleAt args.symmetric args.agent addr)
+        return SiteEvent.atomic addr baseAtomicMode (.add numeric (values.data lane))) := by
+  simp only [atomicLanes, reordered, horder]
+  exact congrArg _ <| funext fun values => congrArg _ <| funext fun active =>
+    congrArg _ <| funext fun cell =>
+      mapM_identity_order ((TileShape.allIndices shape).filter active) fun lane => do
+        let addr := ViewName.address args.agent (cell lane).1 (cell lane).2
+        guard (AccessibleAt args.symmetric args.agent addr)
+        return SiteEvent.atomic addr baseAtomicMode (.add numeric (values.data lane))
+
 /-- The upstream operands of a lifted atomic: its registers. -/
 def AtomicAddress.access {dtype : TileDType} (shape : TileShape) : AtomicAddress dtype → MemAccess dtype shape
   | .region r offset => .region r (.ref .nat shape offset)
@@ -2437,6 +2468,7 @@ theorem liftedLanes_regs {args : LaunchArgs} {site : Nat} {dtype : TileDType}
 #print axioms AtomicOp.apply_add
 #print axioms AtomicOp.atElement_self
 #print axioms atomicLanes_scalar
+#print axioms atomicLanes_identity
 #print axioms liftedLanes_regs
 
 /-- A marker's owner is the program that actually issues it. No CTA program
@@ -4520,5 +4552,1350 @@ theorem Cursor.prepare_readFree {args : LaunchArgs} {pc : Cursor} {state : Block
 #print axioms Body.start_readFree
 #print axioms Cursor.resume_readFree
 #print axioms Cursor.prepare_readFree
+
+/-! ### Read-back of cut nodes and the cursor's sequential run (#46, F2)
+
+A node list without call sites reads back as upstream statements: an atomic
+node as the base atomic on its registers, a lifted loop as `forRangeDyn` or
+`forRangeInt` on its bound registers, and a lifted branch as `ifThenElse` on
+its condition register. `Cursor.prepare_workRuns` relates one preparation of
+the cursor to that read-back. The sequential run of `agentProgram` chains it in
+`VeriTile/Staging/Dist/TritonDistProgram.lean`. -/
+
+/-- The upstream loop of a lifted loop node, on its bound registers. -/
+def LoopBounds.readBack (index : RegName) (body : List Stmt) : LoopBounds → Stmt
+  | .counted stop => .forRangeDyn index (.constNat 0) (.ref .nat [] stop) (.constNat 1) body
+  | .natRange start stop step =>
+    .forRangeDyn index (.ref .nat [] start) (.ref .nat [] stop) (.ref .nat [] step) body
+  | .intRange start stop step =>
+    .forRangeInt index (.ref .int [] start) (.ref .int [] stop) (.ref .nat [] step) body
+
+mutual
+/-- The upstream statements of a node. A call site has none. -/
+def Node.readBack : Node → Option (List Stmt)
+  | .code stmts => some stmts
+  | .site _ => none
+  | .loop index bounds body => (Nodes.readBack body).map fun stmts => [bounds.readBack index stmts]
+  | .branch condition yes no => do
+    return [.ifThenElse (.ref .bool [] condition) (← Nodes.readBack yes) (← Nodes.readBack no)]
+  | @Node.atomic _ dtype numeric shape address value mask =>
+    some [.atomicAdd numeric shape (address.access shape) (.ref dtype shape value) (liftedMask shape mask)]
+
+def Nodes.readBack : List Node → Option (List Stmt)
+  | [] => some []
+  | node :: rest => do return (← node.readBack) ++ (← Nodes.readBack rest)
+end
+
+/-- One fired lane update on the block view of agent `a`: the update applied
+at the cell its address names. -/
+def SiteEvent.LaneStep (a : Agent) (e : SiteEvent) (b b' : BlockState) : Prop :=
+  ∃ n i mode op, e = .atomic (ViewName.address a n i) mode op ∧
+    b' = { b with mem := fun n' i' => if n' = n ∧ i' = i then op.apply (b.mem n i) else b.mem n' i' }
+
+/-- The upstream meaning of remaining cursor work, run by agent `a` from block
+state `b` to `b'`: code and iterations by `stepStmts` of their read-back, an
+issued lane by its update. -/
+inductive WorkRuns (a : Agent) : List Work → BlockState → BlockState → Prop
+  | nil (b : BlockState) : WorkRuns a [] b b
+  | code {nodes : List Node} {w : List Work} {stmts : List Stmt} {b m b' : BlockState}
+      (read : Nodes.readBack nodes = some stmts) (run : stepStmts stmts b = some m)
+      (rest : WorkRuns a w m b') : WorkRuns a (.code nodes :: w) b b'
+  | iterations {bindings : List Stmt} {body : List Node} {w : List Work} {stmts : List Stmt}
+      {b m b' : BlockState} (read : Nodes.readBack body = some stmts)
+      (run : stepStmts (bindings.flatMap (· :: stmts)) b = some m)
+      (rest : WorkRuns a w m b') : WorkRuns a (.iterations bindings body :: w) b b'
+  | lane {g : SiteGroup} {w : List Work} {b m b' : BlockState}
+      (fire : g.head.LaneStep a b m) (rest : WorkRuns a w m b') : WorkRuns a (.emit g :: w) b b'
+
+theorem WorkRuns.split {a : Agent} {x : List Work} :
+    ∀ {w : List Work} {b b' : BlockState}, WorkRuns a (w ++ x) b b' →
+      ∃ m, WorkRuns a w b m ∧ WorkRuns a x m b'
+  | [], b, _, h => ⟨b, .nil b, h⟩
+  | _ :: _, _, _, h => by
+    cases h with
+    | code read run rest =>
+      obtain ⟨m, h1, h2⟩ := WorkRuns.split rest
+      exact ⟨m, .code read run h1, h2⟩
+    | iterations read run rest =>
+      obtain ⟨m, h1, h2⟩ := WorkRuns.split rest
+      exact ⟨m, .iterations read run h1, h2⟩
+    | lane fire rest =>
+      obtain ⟨m, h1, h2⟩ := WorkRuns.split rest
+      exact ⟨m, .lane fire h1, h2⟩
+
+/-- Work that has a read-back: code and loop bodies without call sites, and
+single lane updates of agent `a`. -/
+def Work.ReadsBack (a : Agent) : Work → Prop
+  | .code body | .iterations _ body => ∃ stmts, Nodes.readBack body = some stmts
+  | .emit g => g.tail = [] ∧ g.readLane = none ∧
+      ∃ n i mode op, g.head = .atomic (ViewName.address a n i) mode op
+  | .finishWait _ => False
+
+/-- The lanes of a lifted atomic, fired in order, give upstream `stepStmt` of
+the atomic on its registers. `laneAgreement_of_identity` proves it under the
+identity lane order. -/
+def LaneAgreement (args : LaunchArgs) : Prop :=
+  ∀ (id : Nat) {dtype : TileDType} (numeric : NumericDType dtype) (shape : TileShape)
+    (address : AtomicAddress dtype) (value : RegName) (mask : Option RegName)
+    {b b' : BlockState} {lanes : List SiteEvent},
+    liftedLanes args id numeric shape address value mask b = some lanes →
+    WorkRuns args.agent (lanes.map fun e => .emit { head := e }) b b' →
+    stepStmt (.atomicAdd numeric shape (address.access shape) (.ref dtype shape value)
+      (liftedMask shape mask)) b = some b'
+
+/-- Every update of a lifted atomic is a lane of the issuing agent. -/
+theorem liftedLanes_lane {args : LaunchArgs} {site : Nat} {dtype : TileDType}
+    {numeric : NumericDType dtype} {shape : TileShape} {address : AtomicAddress dtype}
+    {value : RegName} {mask : Option RegName} {state : BlockState} {lanes : List SiteEvent}
+    (h : liftedLanes args site numeric shape address value mask state = some lanes) :
+    ∀ e ∈ lanes, ∃ n i mode op, e = .atomic (ViewName.address args.agent n i) mode op := by
+  intro e he
+  simp only [liftedLanes, atomicLanes, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨_, _, _, _, _, _, hmap⟩ := h
+  obtain ⟨x, _, hx⟩ := mapM_option_mem hmap he
+  simp only [Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at hx
+  obtain ⟨_, _, rfl⟩ := hx
+  exact ⟨_, _, _, _, rfl⟩
+
+private theorem stepStmts_single (st : Stmt) (s : BlockState) : stepStmts [st] s = stepStmt st s := by
+  rw [stepStmts]
+  cases stepStmt st s <;> simp
+
+/-- The cut property of a visitor: a cut at the lane `g` with continuation work
+`work`, after the lane's update, finishes the statements `stmts` started at
+`start` and then continues with any further work. -/
+private def CutRuns (a : Agent) (stmts : List Stmt) (start cut : BlockState) (g : SiteGroup)
+    (work : List Work) : Prop :=
+  (Work.emit g).ReadsBack a ∧ (∀ x ∈ work, x.ReadsBack a) ∧
+    ∀ m X b', g.head.LaneStep a cut m → WorkRuns a (work ++ X) m b' →
+      ∃ q, stepStmts stmts start = some q ∧ WorkRuns a X q b'
+
+private theorem CutRuns.prefix {a : Agent} {s1 s2 : List Stmt} {start mid cut : BlockState}
+    {g : SiteGroup} {work : List Work} (run : stepStmts s1 start = some mid)
+    (h : CutRuns a s2 mid cut g work) : CutRuns a (s1 ++ s2) start cut g work := by
+  obtain ⟨hg, hw, hrun⟩ := h
+  refine ⟨hg, hw, fun m X b' fire rest => ?_⟩
+  obtain ⟨q, hq, hX⟩ := hrun m X b' fire rest
+  exact ⟨q, stepStmts.append_some_iff.mpr ⟨mid, run, hq⟩, hX⟩
+
+private theorem CutRuns.suffix {a : Agent} {s1 s2 : List Stmt} {start cut : BlockState}
+    {g : SiteGroup} {work : List Work} {t : Work} (h : CutRuns a s1 start cut g work)
+    (ht : t.ReadsBack a)
+    (next : ∀ q X b', WorkRuns a (t :: X) q b' → ∃ q', stepStmts s2 q = some q' ∧ WorkRuns a X q' b') :
+    CutRuns a (s1 ++ s2) start cut g (work ++ [t]) := by
+  obtain ⟨hg, hw, hrun⟩ := h
+  refine ⟨hg, fun x hx => ?_, fun m X b' fire rest => ?_⟩
+  · rcases List.mem_append.mp hx with hx | hx
+    · exact hw x hx
+    · rw [List.mem_singleton.mp hx]; exact ht
+  · rw [List.append_assoc, List.singleton_append] at rest
+    obtain ⟨q, hq, hX⟩ := hrun m _ b' fire rest
+    obtain ⟨q', hq', hX'⟩ := next q X b' hX
+    exact ⟨q', stepStmts.append_some_iff.mpr ⟨q, hq, hq'⟩, hX'⟩
+
+private theorem CutRuns.congr {a : Agent} {s1 s2 : List Stmt} {start cut : BlockState}
+    {g : SiteGroup} {work : List Work} (same : stepStmts s1 start = stepStmts s2 start)
+    (h : CutRuns a s1 start cut g work) : CutRuns a s2 start cut g work := by
+  obtain ⟨hg, hw, hrun⟩ := h
+  exact ⟨hg, hw, fun m X b' fire rest => by
+    obtain ⟨q, hq, hX⟩ := hrun m X b' fire rest
+    exact ⟨q, same ▸ hq, hX⟩⟩
+
+/-- A visitor started on an empty work list without call sites: a run to the
+end is `stepStmts stmts`, and a cut satisfies `CutRuns`. -/
+private def VisitSim (a : Agent) (stmts : List Stmt) (visit : Prefix → Cursor → Option Advance) : Prop :=
+  ∀ p pc, pc.work = [] →
+    (∀ p' k, visit p pc = some (.more p' k) → k = pc ∧ stepStmts stmts p.state = some p'.state) ∧
+    (∀ p' g k, visit p pc = some (.cut p' g k) → CutRuns a stmts p.state p'.state g k.work)
+
+private theorem prefix_run_state {p p' : Prefix} {code : List Stmt} (h : p.run code = some p') :
+    stepStmts code p.state = some p'.state := by
+  unfold Prefix.run at h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨state, hs, h⟩ := Option.bind_eq_some_iff.mp h
+  cases h
+  rw [← stepPrefixCode_eq]
+  exact hs
+
+private theorem visitIterations_sim {a : Agent} {visit : Prefix → Cursor → Option Advance}
+    {body : List Node} {stmts : List Stmt} (read : Nodes.readBack body = some stmts)
+    (sim : VisitSim a stmts visit) :
+    ∀ bindings : List Stmt, VisitSim a (bindings.flatMap (· :: stmts)) (visitIterations visit body bindings)
+  | [] => fun p pc _ => ⟨fun p' k h => by cases h; exact ⟨rfl, by simp⟩,
+      fun p' g k h => by cases h⟩
+  | binding :: rest => fun p pc hpc => by
+    have shape : (binding :: rest).flatMap (· :: stmts) =
+        [binding] ++ (stmts ++ rest.flatMap (· :: stmts)) := by simp
+    rw [shape]
+    constructor
+    · intro p' k h
+      rw [visitIterations] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p2 k2 =>
+        obtain ⟨hk, run2⟩ := (sim p1 pc hpc).1 p2 k2 hadv
+        subst k2
+        obtain ⟨rfl, run3⟩ := (visitIterations_sim read sim rest p2 pc hpc).1 p' k h
+        exact ⟨rfl, stepStmts.append_some_iff.mpr ⟨p1.state, prefix_run_state h1,
+          stepStmts.append_some_iff.mpr ⟨p2.state, run2, run3⟩⟩⟩
+      | cut => cases h
+    · intro p' g k h
+      rw [visitIterations] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p2 k2 =>
+        obtain ⟨hk, run2⟩ := (sim p1 pc hpc).1 p2 k2 hadv
+        subst k2
+        exact CutRuns.prefix (prefix_run_state h1)
+          (CutRuns.prefix run2 ((visitIterations_sim read sim rest p2 pc hpc).2 p' g k h))
+      | cut p2 g2 k2 =>
+        cases h
+        refine CutRuns.prefix (prefix_run_state h1) ?_
+        refine CutRuns.suffix ((sim p1 pc hpc).2 _ _ _ hadv) ⟨stmts, read⟩ ?_
+        intro q X b' h
+        cases h with
+        | iterations read' run rest =>
+          rw [read] at read'
+          cases read'
+          exact ⟨_, run, rest⟩
+
+private theorem natBindings_cons {index : RegName} {cur stop step : Nat} (hstep : step ≠ 0)
+    (hlt : cur < stop) :
+    natBindings index cur stop step =
+      .assign .nat [] index (.constNat cur) :: natBindings index (cur + step) stop step := by
+  have hpos : 0 < step := Nat.pos_of_ne_zero hstep
+  have hcount : (stop - cur + step - 1) / step = (stop - (cur + step) + step - 1) / step + 1 := by
+    have h1 : stop - cur + step - 1 = (stop - cur - 1) + step := by omega
+    rw [h1, Nat.add_div_right _ hpos]
+    congr 1
+    by_cases hle : cur + step ≤ stop
+    · congr 1; omega
+    · rw [Nat.div_eq_of_lt (by omega), Nat.div_eq_of_lt (by omega)]
+  simp only [natBindings, hstep, if_false, hcount, List.range_succ_eq_map, List.map_cons,
+    List.map_map]
+  refine congrArg₂ _ (by simp) (List.map_congr_left fun i _ => ?_)
+  simp only [Function.comp_apply, Nat.succ_eq_add_one]
+  congr 2
+  ring
+
+/-- The iteration count of a lifted `range` loop is the trip count of upstream
+`stepForRangeAux`. -/
+private theorem natBindings_run (index : RegName) (body : List Stmt) (cur stop step : Nat)
+    (s : BlockState) :
+    stepStmts ((natBindings index cur stop step).flatMap (· :: body)) s =
+      stepForRangeAux index cur stop step body s := by
+  by_cases hstep : step = 0
+  · subst hstep; simp [natBindings]
+  by_cases hlt : cur < stop
+  · rw [natBindings_cons hstep hlt, stepForRangeAux.step_lt hstep hlt]
+    simp only [List.flatMap_cons, List.cons_append]
+    rw [stepStmts.cons_some (s' := s.setReg index .nat [] (Tile.scalar cur)) (by rw [stepStmt]; simp),
+      ProgramRewrite.append]
+    congr 1
+    funext s'
+    exact natBindings_run index body (cur + step) stop step s'
+  · have hzero : (stop - cur + step - 1) / step = 0 := Nat.div_eq_of_lt (by omega)
+    simp [natBindings, hstep, hzero, stepForRangeAux.step_ge hstep (Nat.le_of_not_lt hlt)]
+termination_by stop - cur
+
+private theorem intBindings_eq {index : RegName} {first last : Int} {step : Nat} (hstep : step ≠ 0) :
+    intBindings index first last step =
+      (List.range (((last - first).toNat + step - 1) / step)).map
+        fun i : Nat => Stmt.assign .int [] index (.constInt (first + (i : Int) * step)) := by
+  have cast : ∀ l : List Nat,
+      List.flatMap (fun (a : Nat) => ([(a : Int)] : List Int)) l = l.map (fun a : Nat => (a : Int)) := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons x l ih => simp only [List.flatMap_cons, List.map_cons, ih]; rfl
+  simp [intBindings, hstep, cast, List.map_map, Function.comp_def]
+
+private theorem intBindings_cons {index : RegName} {cur stop : Int} {step : Nat} (hstep : step ≠ 0)
+    (hlt : cur < stop) :
+    intBindings index cur stop step =
+      .assign .int [] index (.constInt cur) :: intBindings index (cur + step) stop step := by
+  have hpos : 0 < step := Nat.pos_of_ne_zero hstep
+  have hcount : ((stop - cur).toNat + step - 1) / step =
+      ((stop - (cur + step)).toNat + step - 1) / step + 1 := by
+    have h1 : (stop - cur).toNat + step - 1 = ((stop - cur).toNat - 1) + step := by omega
+    rw [h1, Nat.add_div_right _ hpos]
+    congr 1
+    by_cases hle : cur + step ≤ stop
+    · congr 1; omega
+    · rw [Nat.div_eq_of_lt (by omega), Nat.div_eq_of_lt (by omega)]
+  rw [intBindings_eq hstep, intBindings_eq hstep, hcount, List.range_succ_eq_map]
+  simp only [List.map_cons, List.map_map]
+  refine congrArg₂ _ (by simp) (List.map_congr_left fun i _ => ?_)
+  simp only [Function.comp_apply, Nat.succ_eq_add_one, Nat.cast_add, Nat.cast_one]
+  congr 2
+  ring
+
+/-- The iteration count of a lifted signed loop is the trip count of upstream
+`stepForRangeIntAux`. -/
+private theorem intBindings_run (index : RegName) (body : List Stmt) (cur stop : Int) (step : Nat)
+    (s : BlockState) :
+    stepStmts ((intBindings index cur stop step).flatMap (· :: body)) s =
+      stepForRangeIntAux index cur stop step body s := by
+  by_cases hstep : step = 0
+  · subst hstep; simp [intBindings]
+  by_cases hlt : cur < stop
+  · rw [intBindings_cons hstep hlt, stepForRangeIntAux.step_lt hstep hlt]
+    simp only [List.flatMap_cons, List.cons_append]
+    rw [stepStmts.cons_some (s' := s.setReg index .int [] (Tile.scalar cur)) (by rw [stepStmt]; simp [evalOp]),
+      ProgramRewrite.append]
+    congr 1
+    funext s'
+    exact intBindings_run index body (cur + step) stop step s'
+  · have hzero : ((stop - cur).toNat + step - 1) / step = 0 := Nat.div_eq_of_lt (by omega)
+    simp [intBindings, hstep, hzero, stepForRangeIntAux.step_ge hstep (by omega : stop ≤ cur)]
+termination_by (stop - cur).toNat
+
+/-- The iterations of a lifted loop, each followed by the body, are the
+upstream loop on its bound registers. -/
+private theorem iterationBindings_readBack {state : BlockState} {index : RegName}
+    {bounds : LoopBounds} {bindings : List Stmt}
+    (h : iterationBindings state index bounds = some bindings) (body : List Stmt) :
+    stepStmts (bindings.flatMap (· :: body)) state = stepStmt (bounds.readBack index body) state := by
+  cases bounds with
+  | counted stop =>
+    cases ht : state.regs .nat [] stop with
+    | none => simp [iterationBindings, natReg, ht] at h
+    | some t =>
+      simp only [iterationBindings, natReg, ht] at h
+      simp at h
+      subst h
+      have hnat : (List.range (t.data PUnit.unit)).map (fun i => Stmt.assign .nat [] index (.constNat i)) =
+          natBindings index 0 (t.data PUnit.unit) 1 := by simp [natBindings]
+      rw [hnat, natBindings_run, LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
+      simp [ht]
+  | natRange start stop step =>
+    cases h1 : state.regs .nat [] start with
+    | none => simp [iterationBindings, natReg, h1] at h
+    | some t1 =>
+      cases h2 : state.regs .nat [] stop with
+      | none => simp [iterationBindings, natReg, h1, h2] at h
+      | some t2 =>
+        cases h3 : state.regs .nat [] step with
+        | none => simp [iterationBindings, natReg, h1, h2, h3] at h
+        | some t3 =>
+          simp [iterationBindings, natReg, h1, h2, h3] at h
+          subst h
+          rw [natBindings_run, LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold]
+          simp [h1, h2, h3]
+  | intRange start stop step =>
+    cases h1 : state.regs .int [] start with
+    | none => simp [iterationBindings, intReg, h1] at h
+    | some t1 =>
+      cases h2 : state.regs .int [] stop with
+      | none => simp [iterationBindings, intReg, h1, h2] at h
+      | some t2 =>
+        cases h3 : state.regs .nat [] step with
+        | none => simp [iterationBindings, intReg, natReg, h1, h2, h3] at h
+        | some t3 =>
+          simp [iterationBindings, intReg, natReg, h1, h2, h3] at h
+          subst h
+          rw [intBindings_run, LoopBounds.readBack, stepForRangeIntAux.forRangeInt_unfold]
+          simp [h1, h2, h3]
+
+private theorem VisitSim.of_eq {a : Agent} {s1 s2 : List Stmt}
+    {visit : Prefix → Cursor → Option Advance} {p : Prefix} {pc : Cursor}
+    (same : stepStmts s1 p.state = stepStmts s2 p.state)
+    (h : (∀ p' k, visit p pc = some (.more p' k) → k = pc ∧ stepStmts s1 p.state = some p'.state) ∧
+      (∀ p' g k, visit p pc = some (.cut p' g k) → CutRuns a s1 p.state p'.state g k.work)) :
+    (∀ p' k, visit p pc = some (.more p' k) → k = pc ∧ stepStmts s2 p.state = some p'.state) ∧
+      (∀ p' g k, visit p pc = some (.cut p' g k) → CutRuns a s2 p.state p'.state g k.work) :=
+  ⟨fun p' k hv => let ⟨e, r⟩ := h.1 p' k hv; ⟨e, same ▸ r⟩,
+    fun p' g k hv => CutRuns.congr same (h.2 p' g k hv)⟩
+
+mutual
+private theorem visitNodes_sim {args : LaunchArgs} (agree : LaneAgreement args) (nodes : List Node)
+    {stmts : List Stmt} (read : Nodes.readBack nodes = some stmts) :
+    VisitSim args.agent stmts (visitNodes args nodes) := by
+  cases nodes with
+  | nil =>
+    simp only [Nodes.readBack, Option.some.injEq] at read
+    subst read
+    intro p pc _
+    exact ⟨fun p' k h => by cases h; exact ⟨rfl, by simp⟩, fun p' g k h => by cases h⟩
+  | cons node rest =>
+    simp only [Nodes.readBack, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at read
+    obtain ⟨s1, h1, s2, h2, rfl⟩ := read
+    have simNode := visitNode_sim agree node h1
+    have simRest := visitNodes_sim agree rest h2
+    intro p pc hpc
+    constructor
+    · intro p' k h
+      rw [visitNodes] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run1⟩ := (simNode p pc hpc).1 p1 k1 hadv
+        subst k1
+        obtain ⟨rfl, run2⟩ := (simRest p1 pc hpc).1 p' k h
+        exact ⟨rfl, stepStmts.append_some_iff.mpr ⟨_, run1, run2⟩⟩
+      | cut => cases h
+    · intro p' g k h
+      rw [visitNodes] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run1⟩ := (simNode p pc hpc).1 p1 k1 hadv
+        subst k1
+        exact CutRuns.prefix run1 ((simRest p1 pc hpc).2 p' g k h)
+      | cut p1 g1 k1 =>
+        cases h
+        refine CutRuns.suffix ((simNode p pc hpc).2 _ _ _ hadv) ⟨s2, h2⟩ ?_
+        intro q X b' h
+        cases h with
+        | code read' run rest =>
+          rw [h2] at read'
+          cases read'
+          exact ⟨_, run, rest⟩
+termination_by structural nodes
+
+private theorem visitNode_sim {args : LaunchArgs} (agree : LaneAgreement args) (node : Node)
+    {stmts : List Stmt} (read : node.readBack = some stmts) :
+    VisitSim args.agent stmts (visitNode args node) := by
+  intro p pc hpc
+  cases node with
+  | code code =>
+    simp only [Node.readBack, Option.some.injEq] at read
+    subst read
+    constructor
+    · intro p' k h
+      rw [visitNode] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+      exact ⟨rfl, prefix_run_state h1⟩
+    · intro p' g k h
+      rw [visitNode] at h
+      obtain ⟨p1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h
+  | site => simp [Node.readBack] at read
+  | branch condition yes no =>
+    simp only [Node.readBack, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at read
+    obtain ⟨ys, hy, ns, hn, rfl⟩ := read
+    cases hv : p.state.regs .bool [] condition with
+    | none =>
+      constructor
+      · intro p' k h; rw [visitNode] at h; simp [hv] at h
+      · intro p' g k h; rw [visitNode] at h; simp [hv] at h
+    | some v =>
+      have hvisit : visitNode args (.branch condition yes no) p pc =
+          if v.data PUnit.unit then visitNodes args yes p pc else visitNodes args no p pc := by
+        rw [visitNode]; simp [hv]
+      have same : stepStmts [.ifThenElse (.ref .bool [] condition) ys ns] p.state =
+          if v.data PUnit.unit then stepStmts ys p.state else stepStmts ns p.state := by
+        rw [stepStmts_single, stepStmt]; simp [hv]
+      rw [hvisit]
+      by_cases hc : v.data PUnit.unit = Bool.true
+      · simp only [hc, if_true] at same ⊢
+        exact VisitSim.of_eq same.symm (visitNodes_sim agree yes hy p pc hpc)
+      · simp only [hc, if_false, Bool.false_eq_true] at same ⊢
+        exact VisitSim.of_eq same.symm (visitNodes_sim agree no hn p pc hpc)
+  | atomic id numeric shape address value mask =>
+    simp only [Node.readBack, Option.some.injEq] at read
+    subst read
+    cases hl : liftedLanes args id numeric shape address value mask p.state with
+    | none =>
+      constructor
+      · intro p' k h; rw [visitNode] at h; simp [hl] at h
+      · intro p' g k h; rw [visitNode] at h; simp [hl] at h
+    | some lanes =>
+      have hvisit : visitNode args (.atomic id numeric shape address value mask) p pc =
+          visitSite p pc (lanes.map fun lane => .emit { head := lane }) := by
+        rw [visitNode]; simp [hl]
+      rw [hvisit]
+      cases lanes with
+      | nil =>
+        have run := agree id numeric shape address value mask hl (.nil _)
+        constructor
+        · intro p' k h
+          simp only [List.map_nil, visitSite, Option.some.injEq, Advance.more.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, by rw [stepStmts_single]; exact run⟩
+        · intro p' g k h
+          simp [visitSite] at h
+      | cons e es =>
+        have lanesOk := liftedLanes_lane hl
+        constructor
+        · intro p' k h
+          simp [visitSite] at h
+        · intro p' g k h
+          simp only [List.map_cons, visitSite, Option.some.injEq, Advance.cut.injEq] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          refine ⟨⟨rfl, rfl, lanesOk e List.mem_cons_self⟩, ?_, ?_⟩
+          · intro x hx
+            obtain ⟨e', he', rfl⟩ := List.mem_map.mp hx
+            exact ⟨rfl, rfl, lanesOk e' (List.mem_cons_of_mem _ he')⟩
+          · intro m X b' fire rest
+            obtain ⟨q, hq, hX⟩ := WorkRuns.split rest
+            have run := agree id numeric shape address value mask hl (.lane fire hq)
+            exact ⟨q, by rw [stepStmts_single]; exact run, hX⟩
+  | loop index bounds body =>
+    simp only [Node.readBack, Option.map_eq_some_iff] at read
+    obtain ⟨bs, hb, rfl⟩ := read
+    cases hi : iterationBindings p.state index bounds with
+    | none =>
+      constructor
+      · intro p' k h; rw [visitNode] at h; simp [hi] at h
+      · intro p' g k h; rw [visitNode] at h; simp [hi] at h
+    | some indices =>
+      have hvisit : visitNode args (.loop index bounds body) p pc =
+          visitIterations (visitNodes args body) body indices p pc := by
+        rw [visitNode]; simp [hi]
+      have same : stepStmts (indices.flatMap (· :: bs)) p.state =
+          stepStmts [bounds.readBack index bs] p.state := by
+        rw [stepStmts_single]; exact iterationBindings_readBack hi bs
+      rw [hvisit]
+      exact VisitSim.of_eq same
+        (visitIterations_sim hb (visitNodes_sim agree body hb) indices p pc hpc)
+termination_by structural node
+end
+
+private theorem visitWork_sim {args : LaunchArgs} (agree : LaneAgreement args) :
+    ∀ (w : List Work) {p : Prefix} {pc : Cursor} {cut : CutResult}, pc.work = [] →
+      (∀ x ∈ w, x.ReadsBack args.agent) → visitWork args w p pc = some cut →
+      (cut.next = none → WorkRuns args.agent w p.state cut.evaluated.state) ∧
+      ∀ g rest, cut.next = some (g, rest) → (Work.emit g).ReadsBack args.agent ∧
+        (∀ x ∈ rest.work, x.ReadsBack args.agent) ∧
+        ∀ m b', g.head.LaneStep args.agent cut.evaluated.state m →
+          WorkRuns args.agent rest.work m b' → WorkRuns args.agent w p.state b'
+  | [], p, pc, cut, _, _, h => by
+    rw [visitWork] at h
+    cases h
+    exact ⟨fun _ => .nil _, fun g rest hn => by cases hn⟩
+  | task :: rest, p, pc, cut, hpc, hw, h => by
+    have hrest : ∀ x ∈ rest, x.ReadsBack args.agent := fun x hx => hw x (List.mem_cons_of_mem _ hx)
+    have htask := hw task List.mem_cons_self
+    cases task with
+    | code body =>
+      obtain ⟨stmts, hs⟩ := htask
+      rw [visitWork] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have sim := visitNodes_sim agree body hs p pc hpc
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run⟩ := sim.1 p1 k1 hadv
+        subst k1
+        obtain ⟨hfin, hcut⟩ := visitWork_sim agree rest hpc hrest h
+        exact ⟨fun hn => .code hs run (hfin hn), fun g r hn =>
+          let ⟨a1, a2, a3⟩ := hcut g r hn
+          ⟨a1, a2, fun m b' f wr => .code hs run (a3 m b' f wr)⟩⟩
+      | cut p1 g1 k1 =>
+        cases h
+        obtain ⟨hg, hk, hrun⟩ := sim.2 p1 g1 k1 hadv
+        refine ⟨(fun hn => by cases hn), fun g r hn => ?_⟩
+        cases hn
+        refine ⟨hg, fun x hx => ?_, fun m b' f wr => ?_⟩
+        · rcases List.mem_append.mp hx with hx | hx
+          exacts [hk x hx, hrest x hx]
+        · obtain ⟨q, hq, hX⟩ := hrun m rest b' f wr
+          exact .code hs hq hX
+    | iterations bindings body =>
+      obtain ⟨stmts, hs⟩ := htask
+      rw [visitWork] at h
+      obtain ⟨adv, hadv, h⟩ := Option.bind_eq_some_iff.mp h
+      have sim := visitIterations_sim hs (visitNodes_sim agree body hs) bindings p pc hpc
+      cases adv with
+      | more p1 k1 =>
+        obtain ⟨hk, run⟩ := sim.1 p1 k1 hadv
+        subst k1
+        obtain ⟨hfin, hcut⟩ := visitWork_sim agree rest hpc hrest h
+        exact ⟨fun hn => .iterations hs run (hfin hn), fun g r hn =>
+          let ⟨a1, a2, a3⟩ := hcut g r hn
+          ⟨a1, a2, fun m b' f wr => .iterations hs run (a3 m b' f wr)⟩⟩
+      | cut p1 g1 k1 =>
+        cases h
+        obtain ⟨hg, hk, hrun⟩ := sim.2 p1 g1 k1 hadv
+        refine ⟨(fun hn => by cases hn), fun g r hn => ?_⟩
+        cases hn
+        refine ⟨hg, fun x hx => ?_, fun m b' f wr => ?_⟩
+        · rcases List.mem_append.mp hx with hx | hx
+          exacts [hk x hx, hrest x hx]
+        · obtain ⟨q, hq, hX⟩ := hrun m rest b' f wr
+          exact .iterations hs hq hX
+    | emit g =>
+      rw [visitWork] at h
+      cases h
+      refine ⟨(fun hn => by cases hn), fun g' r hn => ?_⟩
+      cases hn
+      exact ⟨htask, hrest, fun m b' f wr => .lane f wr⟩
+    | finishWait => exact htask.elim
+
+/-- One preparation of a cursor whose remaining work reads back (#46, F2). A
+preparation that finishes runs the read-back of the whole work to its
+evaluated state. A preparation that cuts at a lane leaves work that reads back,
+and the read-back of the original work runs from `b` to wherever the lane's
+update, then the remaining work, lead. -/
+theorem Cursor.prepare_workRuns {args : LaunchArgs} {pc : Cursor} {b : BlockState}
+    {cut : CutResult} (agree : LaneAgreement args) (hret : pc.returned = none)
+    (hwork : ∀ x ∈ pc.work, x.ReadsBack args.agent) (hp : pc.prepare args b = some cut) :
+    (cut.next = none → WorkRuns args.agent pc.work b cut.evaluated.state) ∧
+    ∀ g rest, cut.next = some (g, rest) → (Work.emit g).ReadsBack args.agent ∧
+      (∀ x ∈ rest.work, x.ReadsBack args.agent) ∧
+      ∀ m b', g.head.LaneStep args.agent cut.evaluated.state m →
+        WorkRuns args.agent rest.work m b' → WorkRuns args.agent pc.work b b' := by
+  unfold Cursor.prepare at hp
+  obtain ⟨_, _, hp⟩ := Option.bind_eq_some_iff.mp hp
+  have he : pc.enter b = some b ∨ pc.enter b = none := by
+    unfold Cursor.enter
+    rw [hret]
+    cases pc.invalid <;> simp
+  rcases he with he | he <;> simp only [he, Option.bind_eq_bind, Option.bind_some,
+    Option.bind_none, reduceCtorEq] at hp
+  exact visitWork_sim agree pc.work rfl hwork hp
+
+#print axioms WorkRuns.split
+#print axioms liftedLanes_lane
+#print axioms Cursor.prepare_workRuns
+
+/-! ### Register frame of the cut (#46, F3)
+
+Cutting a kernel's body lifts the operands of base atomics, and the bounds and
+conditions of the loops and branches around them, into registers named with a
+prefix that no register of the body starts with (`liftRoot`, #758). The
+read-back of the cut body therefore computes what the body computes, except on
+those registers: memory, program ids, grid sizes, undefined-read values and
+every other register agree, and one fails exactly when the other does.
+`exec_of_readBack` composes with `seqRun_readBack` in
+`VeriTile/Staging/Dist/TritonDistProgram.lean`. -/
+
+private theorem mapM_evalOp_withRegs {s : BlockState} {r : RegFile} {d : TileDType} {sh : TileShape}
+    {β : Type} (g : Tile d sh → Option β) :
+    ∀ {l : List (Op d sh)}, (∀ x ∈ l, evalOp x {s with regs := r} = evalOp x s) →
+      l.mapM (fun x => (evalOp x {s with regs := r}).bind g) = l.mapM (fun x => (evalOp x s).bind g)
+  | [], _ => rfl
+  | x :: l, h => by
+    simp only [List.mapM_cons, h x List.mem_cons_self,
+      mapM_evalOp_withRegs g (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+set_option maxHeartbeats 4000000 in
+private theorem evalOp_withRegs_lt {s : BlockState} {r : RegFile} : ∀ (k : Nat) {d : TileDType}
+    {sh : TileShape} (e : Op d sh), sizeOf e < k →
+    (∀ n ∈ opRegs e, ∀ d' sh', r d' sh' n = s.regs d' sh' n) →
+    evalOp e {s with regs := r} = evalOp e s
+  | 0, _, _, _, hk, _ => absurd hk (Nat.not_lt_zero _)
+  | k + 1, _, _, e, hk, h => by
+    have ih := @evalOp_withRegs_lt s r k
+    cases e with
+    | ref _ _ name => simp only [evalOp]; exact h name (by simp [opRegs]) _ _
+    | makeBlockPtrDynOffsets region base parent block strides offsets =>
+      simp only [opRegs, List.mem_append, List.mem_flatMap, or_imp, forall_and, forall_exists_index,
+        and_imp] at h
+      simp at hk
+      simp only [evalOp, Option.bind_eq_bind, ih base (by omega) h.1,
+        mapM_evalOp_withRegs _ (fun x hx => ih x
+          (by have := List.sizeOf_lt_of_mem hx; omega) (fun n hn => h.2 n x hx hn))]
+    | makeBlockPtrDynMetadata region base parent block strides offsets =>
+      simp only [opRegs, List.mem_append, List.mem_flatMap, or_imp, forall_and, forall_exists_index,
+        and_imp] at h
+      simp at hk
+      simp only [evalOp, Option.bind_eq_bind, ih base (by omega) h.1.1,
+        mapM_evalOp_withRegs _ (fun x hx => ih x
+          (by have := List.sizeOf_lt_of_mem hx; omega) (fun n hn => h.1.2 n x hx hn)),
+        mapM_evalOp_withRegs _ (fun x hx => ih x
+          (by have := List.sizeOf_lt_of_mem hx; omega) (fun n hn => h.2 n x hx hn))]
+    | advanceBlockPtrDyn ptr deltas =>
+      simp only [opRegs, List.mem_append, List.mem_flatMap, or_imp, forall_and, forall_exists_index,
+        and_imp] at h
+      simp at hk
+      simp only [evalOp, Option.bind_eq_bind, ih ptr (by omega) h.1,
+        mapM_evalOp_withRegs _ (fun x hx => ih x
+          (by have := List.sizeOf_lt_of_mem hx; omega) (fun n hn => h.2 n x hx hn))]
+    | load dtype mem mask padding =>
+      cases mem <;> cases mask <;>
+      simp only [opRegs, List.mem_append, List.append_nil, or_imp, forall_and] at h <;>
+      (try casesm* _ ∧ _) <;> simp at hk <;>
+      simp (disch := first | assumption | omega) only [evalOp, ih] <;> rfl
+    | _ =>
+      simp only [opRegs, List.mem_append, List.not_mem_nil, or_imp, forall_and] at h
+      (try casesm* _ ∧ _)
+      (try simp at hk)
+      simp (disch := first | assumption | omega) only [evalOp, ih]
+
+/-- Evaluation reads only the registers its expression names (#46, F3). -/
+theorem evalOp_withRegs {s : BlockState} {r : RegFile} {d : TileDType} {sh : TileShape} (e : Op d sh)
+    (h : ∀ n ∈ opRegs e, ∀ d' sh', r d' sh' n = s.regs d' sh' n) :
+    evalOp e {s with regs := r} = evalOp e s :=
+  evalOp_withRegs_lt _ e (Nat.lt_succ_self _) h
+
+/-- Block states that agree except on the registers whose names start with
+`p` (#46, F3): every field other than the registers is equal, and so is every
+register whose name does not start with `p`. -/
+def AgreeOff (p : String) (s t : BlockState) : Prop :=
+  t = { s with regs := t.regs } ∧
+    ∀ dtype shape name, name.startsWith p = Bool.false → t.regs dtype shape name = s.regs dtype shape name
+
+theorem AgreeOff.refl (p : String) (s : BlockState) : AgreeOff p s s := ⟨rfl, fun _ _ _ _ => rfl⟩
+
+private theorem AgreeOff.evalOp {p : String} {s t : BlockState} (h : AgreeOff p s t)
+    {d : TileDType} {sh : TileShape} (e : Op d sh) (hf : ∀ n ∈ opRegs e, n.startsWith p = Bool.false) :
+    evalOp e t = evalOp e s := by
+  rw [h.1]
+  exact evalOp_withRegs e (fun n hn d' sh' => h.2 d' sh' n (hf n hn))
+
+private theorem AgreeOff.setReg {p : String} {s t : BlockState} (h : AgreeOff p s t) (name : RegName)
+    (d : TileDType) (sh : TileShape) (v : Tile d sh) :
+    AgreeOff p (s.setReg name d sh v) (t.setReg name d sh v) := by
+  refine ⟨by rw [h.1]; rfl, fun d' sh' n hn => ?_⟩
+  simp only [BlockState.setReg]
+  split
+  · rfl
+  · exact h.2 d' sh' n hn
+
+private theorem AgreeOff.setReg_lifted {p : String} {s t : BlockState} (h : AgreeOff p s t)
+    {name : RegName} (hname : name.startsWith p = Bool.true) (d : TileDType) (sh : TileShape) (v : Tile d sh) :
+    AgreeOff p s (t.setReg name d sh v) := by
+  refine ⟨by rw [h.1]; rfl, fun d' sh' n hn => ?_⟩
+  have hne : n ≠ name := by rintro rfl; rw [hn] at hname; exact Bool.false_ne_true hname
+  rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]
+  exact h.2 d' sh' n hn
+
+private theorem AgreeOff.writeMemTyped {p : String} {s t : BlockState} (h : AgreeOff p s t)
+    (d : TileDType) (region : RegionName) (offset : Nat) (v : TileCarrier d) :
+    AgreeOff p (s.writeMemTyped d region offset v) (t.writeMemTyped d region offset v) := by
+  obtain ⟨ht, hr⟩ := h
+  rw [ht]
+  cases d <;> exact ⟨rfl, hr⟩
+
+private theorem AgreeOff.readMemValue {p : String} {s t : BlockState} (h : AgreeOff p s t)
+    (d : TileDType) (region : RegionName) (offset : Nat) :
+    t.readMemValue d region offset = s.readMemValue d region offset := by
+  rw [h.1]; rfl
+
+private theorem AgreeOff.foldl {p : String} {α : Type} {F G : BlockState → α → BlockState}
+    (hFG : ∀ a b i, AgreeOff p a b → AgreeOff p (F a i) (G b i)) :
+    ∀ (L : List α) {s t : BlockState}, AgreeOff p s t → AgreeOff p (L.foldl F s) (L.foldl G t)
+  | [], _, _, h => h
+  | i :: L, _, _, h => AgreeOff.foldl hFG L (hFG _ _ i h)
+
+private theorem rel_bind_same {α β γ : Type} {R : β → γ → Prop} (x : Option α) {f : α → Option β}
+    {g : α → Option γ} (h : ∀ a, Option.Rel R (f a) (g a)) : Option.Rel R (x.bind f) (x.bind g) := by
+  cases x
+  · exact .none
+  · exact h _
+
+/-- A base store or atomic changes only memory: from agreeing states its
+memory fold gives agreeing states. -/
+private theorem AgreeOff.memFold {p : String} {s t : BlockState} (h : AgreeOff p s t)
+    {shape : TileShape} (dtype : TileDType) (active : TileIndex shape → Bool)
+    (cell : TileIndex shape → RegionName × Nat) (value : BlockState → TileIndex shape → TileCarrier dtype)
+    (hvalue : ∀ a b i, AgreeOff p a b → value b i = value a i) :
+    AgreeOff p ((TileShape.allIndices shape).foldl (fun acc i =>
+        if active i then acc.writeMemTyped dtype (cell i).1 (cell i).2 (value acc i) else acc) s)
+      ((TileShape.allIndices shape).foldl (fun acc i =>
+        if active i then acc.writeMemTyped dtype (cell i).1 (cell i).2 (value acc i) else acc) t) := by
+  refine AgreeOff.foldl (fun a b i hab => ?_) _ h
+  dsimp only
+  rw [hvalue a b i hab]
+  split
+  · exact hab.writeMemTyped _ _ _ _
+  · exact hab
+
+private theorem AgreeOff.store {p : String} {s t : BlockState} (h : AgreeOff p s t) (d : TileDType) (sh : TileShape)
+    (mem : MemAccess d sh) (val : Op d sh) (mask : MaskOpt d sh)
+    (hf : ∀ n ∈ stmtRegs (.store d sh mem val mask), n.startsWith p = Bool.false) :
+    Option.Rel (AgreeOff p) (stepStmt (.store d sh mem val mask) s) (stepStmt (.store d sh mem val mask) t) := by
+  cases mem <;> cases mask <;>
+    simp only [stmtRegs, accessRegs, maskRegs, List.mem_append, List.append_nil, or_imp, forall_and] at hf <;>
+    (try casesm* _ ∧ _) <;>
+    simp (disch := assumption) only [stepStmt, h.evalOp, Option.bind_eq_bind] <;>
+    (repeat' (apply rel_bind_same; intro _)) <;>
+    exact .some (h.memFold d _ (fun i => (_, _)) (fun _ i => _) (fun _ _ _ _ => rfl))
+
+private theorem AgreeOff.atomicAdd {p : String} {s t : BlockState} (h : AgreeOff p s t) {d : TileDType} (num : NumericDType d) (sh : TileShape)
+    (mem : MemAccess d sh) (val : Op d sh) (mask : MaskOpt d sh)
+    (hf : ∀ n ∈ stmtRegs (.atomicAdd num sh mem val mask), n.startsWith p = Bool.false) :
+    Option.Rel (AgreeOff p) (stepStmt (.atomicAdd num sh mem val mask) s) (stepStmt (.atomicAdd num sh mem val mask) t) := by
+  cases mem <;> cases mask <;>
+    simp only [stmtRegs, accessRegs, maskRegs, List.mem_append, List.append_nil, or_imp, forall_and] at hf <;>
+    (try casesm* _ ∧ _) <;>
+    simp (disch := assumption) only [stepStmt, h.evalOp, Option.bind_eq_bind] <;>
+    (repeat' (apply rel_bind_same; intro _)) <;>
+    exact .some (h.memFold d _ (fun i => (_, _)) (fun acc i => _) (fun a b i hab => by simp only [hab.readMemValue]))
+
+private theorem rel_bind {α β γ δ : Type} {R : α → β → Prop} {R' : γ → δ → Prop} {x : Option α}
+    {y : Option β} (hxy : Option.Rel R x y) {f : α → Option γ} {g : β → Option δ}
+    (h : ∀ a b, R a b → Option.Rel R' (f a) (g b)) : Option.Rel R' (x.bind f) (y.bind g) := by
+  cases hxy
+  · exact h _ _ ‹_›
+  · exact .none
+
+private theorem rel_map {α β γ δ : Type} {R : α → β → Prop} {R' : γ → δ → Prop} {x : Option α}
+    {y : Option β} (hxy : Option.Rel R x y) {f : α → γ} {g : β → δ}
+    (h : ∀ a b, R a b → R' (f a) (g b)) : Option.Rel R' (x.map f) (y.map g) := by
+  cases hxy
+  · exact .some (h _ _ ‹_›)
+  · exact .none
+
+private theorem AgreeOff.atomicRMWAt {p : String} {s t : BlockState} (h : AgreeOff p s t) (op : RMWOp)
+    (d : TileDType) (region : RegionName) (offset : Nat) (input : TileCarrier d)
+    (extra : Option (TileCarrier d)) :
+    Option.Rel (fun x y => AgreeOff p x.1 y.1 ∧ x.2 = y.2) (s.atomicRMWAt op d region offset input extra)
+      (t.atomicRMWAt op d region offset input extra) := by
+  obtain ⟨ht, hr⟩ := h
+  rw [ht]
+  simp only [BlockState.atomicRMWAt, Option.bind_eq_bind]
+  apply rel_bind_same
+  intro _
+  exact .some ⟨⟨rfl, hr⟩, rfl⟩
+
+private theorem AgreeOff.foldAtomicRMW {p : String} (op : RMWOp) {d : TileDType} {sh : TileShape}
+    (regionFn : TileIndex sh → RegionName) (offsetFn : TileIndex sh → Nat)
+    (inputFn : TileIndex sh → TileCarrier d) (extraFn : Option (TileIndex sh → TileCarrier d))
+    (active : TileIndex sh → Bool) :
+    ∀ (L : List (TileIndex sh)) {s t : BlockState} (retFn : TileIndex sh → TileCarrier d), AgreeOff p s t →
+      Option.Rel (fun x y => AgreeOff p x.1 y.1 ∧ x.2 = y.2)
+        (foldAtomicRMWIndices op regionFn offsetFn inputFn extraFn active L s retFn)
+        (foldAtomicRMWIndices op regionFn offsetFn inputFn extraFn active L t retFn)
+  | [], _, _, _, h => by simp only [foldAtomicRMWIndices]; exact .some ⟨h, rfl⟩
+  | i :: L, s, t, retFn, h => by
+    simp only [foldAtomicRMWIndices]
+    split
+    · have hrel := h.atomicRMWAt op d (regionFn i) (offsetFn i) (inputFn i) (extraFn.map fun f => f i)
+      revert hrel
+      generalize s.atomicRMWAt op d (regionFn i) (offsetFn i) (inputFn i) (extraFn.map fun f => f i) = x
+      generalize t.atomicRMWAt op d (regionFn i) (offsetFn i) (inputFn i) (extraFn.map fun f => f i) = y
+      intro hrel
+      cases hrel with
+      | none => exact .none
+      | @some a b hab =>
+        obtain ⟨s', ret, ev⟩ := a
+        obtain ⟨t', ret', ev'⟩ := b
+        obtain ⟨hst, heq⟩ := hab
+        cases heq
+        exact AgreeOff.foldAtomicRMW op regionFn offsetFn inputFn extraFn active L _ hst
+    · exact AgreeOff.foldAtomicRMW op regionFn offsetFn inputFn extraFn active L _ h
+
+private theorem AgreeOff.atomicRMW {p : String} {s t : BlockState} (h : AgreeOff p s t) (op : RMWOp)
+    (d : TileDType) (sh : TileShape) (mem : MemAccess d sh) (input : Op d sh) (extra : Option (Op d sh))
+    (mask : MaskOpt d sh) (dest : Option RegName)
+    (hf : ∀ n ∈ stmtRegs (.atomicRMW op d sh mem input extra mask dest), n.startsWith p = Bool.false) :
+    Option.Rel (AgreeOff p) (stepStmt (.atomicRMW op d sh mem input extra mask dest) s)
+      (stepStmt (.atomicRMW op d sh mem input extra mask dest) t) := by
+  have hp : t.pids = s.pids := by rw [h.1]
+  simp only [stmtRegs, List.mem_append, or_imp, forall_and] at hf
+  obtain ⟨⟨⟨⟨hmem, hin⟩, hextra⟩, hmask⟩, -⟩ := hf
+  have hx : rmwExtras extra t = rmwExtras extra s := by
+    cases extra with
+    | none => rfl
+    | some e => simp only [rmwExtras]; rw [h.evalOp e (fun n hn => hextra n (by simpa using hn))]
+  have ha : rmwActive mask t = rmwActive mask s := by
+    cases mask <;> simp only [rmwActive, maskRegs, List.mem_append, or_imp, forall_and] at hmask ⊢ <;>
+      first | rw [h.evalOp _ hmask] | rw [h.evalOp _ hmask.1]
+  simp only [stepStmt, stepAtomicRMW, stepAtomicRMWRaw, h.evalOp input hin, hx, ha, Option.bind_eq_bind]
+  refine rel_map (R := AgreeOff p) ?_ (fun a b hab => ⟨by rw [hab.1, hp], hab.2⟩)
+  apply rel_bind_same; intro _
+  apply rel_bind_same; intro _
+  apply rel_bind_same; intro _
+  refine rel_bind (R := fun x y => AgreeOff p x.1 y.1 ∧ x.2 = y.2) ?_ ?_
+  · cases mem <;> simp only [rmwDispatch, accessRegs] at hmem ⊢ <;> rw [h.evalOp _ hmem] <;>
+      simp only [Option.bind_eq_bind] <;> apply rel_bind_same <;> intro _ <;>
+      exact AgreeOff.foldAtomicRMW op _ _ _ _ _ _ _ h
+  · rintro ⟨a1, a2⟩ ⟨b1, b2⟩ ⟨hab, rfl⟩
+    cases dest with
+    | none => exact .some hab
+    | some name => exact .some (hab.setReg name d sh _)
+
+private theorem forLoopAux_eq_forRangeAux (idx : RegName) (body : List Stmt) (n : Nat) :
+    ∀ (i : Nat) (s : BlockState), stepForLoopAux idx i n body s = stepForRangeAux idx i n 1 body s := by
+  intro i
+  induction h : n - i generalizing i with
+  | zero => intro s; rw [stepForLoopAux.step_ge (by omega), stepForRangeAux.step_ge (by omega) (by omega)]
+  | succ k ih =>
+    intro s
+    rw [stepForLoopAux.step_lt (by omega), stepForRangeAux.step_lt (by omega) (by omega)]
+    congr 1
+    funext s'
+    exact ih (i + 1) (by omega) s'
+
+/-- Loop bodies that agree run agreeing ranges. -/
+private theorem AgreeOff.forRangeAux {p : String} {idx : RegName} {body body' : List Stmt}
+    (hb : ∀ {s t}, AgreeOff p s t → Option.Rel (AgreeOff p) (stepStmts body s) (stepStmts body' t))
+    (cur stop step : Nat) :
+    ∀ {s t}, AgreeOff p s t →
+      Option.Rel (AgreeOff p) (stepForRangeAux idx cur stop step body s) (stepForRangeAux idx cur stop step body' t) := by
+  intro s t h
+  by_cases hz : step = 0
+  · subst hz; simp only [stepForRangeAux.step_zero_step]; exact .some h
+  by_cases hc : cur < stop
+  · rw [stepForRangeAux.step_lt hz hc, stepForRangeAux.step_lt hz hc]
+    exact rel_bind (hb (h.setReg _ _ _ _)) (fun a b hab => AgreeOff.forRangeAux hb (cur + step) stop step hab)
+  · rw [stepForRangeAux.step_ge hz (by omega), stepForRangeAux.step_ge hz (by omega)]
+    exact .some h
+termination_by stop - cur
+
+private theorem AgreeOff.forRangeIntAux {p : String} {idx : RegName} {body body' : List Stmt}
+    (hb : ∀ {s t}, AgreeOff p s t → Option.Rel (AgreeOff p) (stepStmts body s) (stepStmts body' t))
+    (cur stop : Int) (step : Nat) :
+    ∀ {s t}, AgreeOff p s t →
+      Option.Rel (AgreeOff p) (stepForRangeIntAux idx cur stop step body s)
+        (stepForRangeIntAux idx cur stop step body' t) := by
+  intro s t h
+  by_cases hz : step = 0
+  · subst hz; simp only [stepForRangeIntAux.step_zero_step]; exact .some h
+  by_cases hc : cur < stop
+  · rw [stepForRangeIntAux.step_lt hz hc, stepForRangeIntAux.step_lt hz hc]
+    exact rel_bind (hb (h.setReg _ _ _ _)) (fun a b hab => AgreeOff.forRangeIntAux hb (cur + step) stop step hab)
+  · rw [stepForRangeIntAux.step_ge hz (by omega), stepForRangeIntAux.step_ge hz (by omega)]
+    exact .some h
+termination_by (stop - cur).toNat
+
+private theorem stepStmts_cons_bind (st : Stmt) (rest : List Stmt) (s : BlockState) :
+    stepStmts (st :: rest) s = (stepStmt st s).bind (stepStmts rest) := by
+  rw [stepStmts]; cases stepStmt st s <;> rfl
+
+mutual
+/-- The register frame of upstream statements (#46, F3): a statement whose
+registers do not start with `p` maps agreeing states to agreeing results, and
+fails on one exactly when it fails on the other. -/
+private theorem AgreeOff.stepStmt {p : String} :
+    (st : Stmt) → (∀ n ∈ stmtRegs st, n.startsWith p = Bool.false) →
+      ∀ {s t}, AgreeOff p s t → Option.Rel (AgreeOff p) (VeriTile.Triton.stepStmt st s) (VeriTile.Triton.stepStmt st t)
+  | .assign d sh name e, hf, s, t, h => by
+    simp only [stmtRegs, List.mem_cons, forall_eq_or_imp] at hf
+    simp only [VeriTile.Triton.stepStmt, h.evalOp e hf.2, Option.bind_eq_bind]
+    exact rel_bind_same _ (fun v => .some (h.setReg name d sh v))
+  | .store d sh mem val mask, hf, _, _, h => h.store d sh mem val mask hf
+  | .atomicAdd num sh mem val mask, hf, _, _, h => h.atomicAdd num sh mem val mask hf
+  | .atomicRMW op d sh mem input extra mask dest, hf, _, _, h => h.atomicRMW op d sh mem input extra mask dest hf
+  | .forLoop idx n body, hf, _, _, h => by
+    simp only [stmtRegs, List.mem_cons, forall_eq_or_imp] at hf
+    simp only [stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux]
+    exact AgreeOff.forRangeAux (fun h' => AgreeOff.stepStmts body hf.2 h') _ _ _ h
+  | .forRange idx start stop step body, hf, _, _, h => by
+    simp only [stmtRegs, List.mem_cons, forall_eq_or_imp] at hf
+    simp only [stepForRangeAux.forRange_unfold]
+    exact AgreeOff.forRangeAux (fun h' => AgreeOff.stepStmts body hf.2 h') _ _ _ h
+  | .forRangeDyn idx start stop step body, hf, s, t, h => by
+    have hm : ∀ {d sh} (e : Op d sh), (∀ n ∈ opRegs e, n ∈ stmtRegs (.forRangeDyn idx start stop step body)) →
+        Triton.evalOp e t = Triton.evalOp e s := fun e he => h.evalOp e (fun n hn => hf n (he n hn))
+    rw [stepForRangeAux.forRangeDyn_unfold, stepForRangeAux.forRangeDyn_unfold, hm start (fun n hn => by simp [stmtRegs, hn]),
+      hm stop (fun n hn => by simp [stmtRegs, hn]), hm step (fun n hn => by simp [stmtRegs, hn])]
+    exact rel_bind_same _ fun _ => rel_bind_same _ fun _ => rel_bind_same _ fun _ =>
+      AgreeOff.forRangeAux (fun h' => AgreeOff.stepStmts body (fun n hn => hf n (by simp [stmtRegs, hn])) h') _ _ _ h
+  | .forRangeInt idx start stop step body, hf, s, t, h => by
+    have hm : ∀ {d sh} (e : Op d sh), (∀ n ∈ opRegs e, n ∈ stmtRegs (.forRangeInt idx start stop step body)) →
+        Triton.evalOp e t = Triton.evalOp e s := fun e he => h.evalOp e (fun n hn => hf n (he n hn))
+    rw [stepForRangeIntAux.forRangeInt_unfold, stepForRangeIntAux.forRangeInt_unfold, hm start (fun n hn => by simp [stmtRegs, hn]),
+      hm stop (fun n hn => by simp [stmtRegs, hn]), hm step (fun n hn => by simp [stmtRegs, hn])]
+    exact rel_bind_same _ fun _ => rel_bind_same _ fun _ => rel_bind_same _ fun _ =>
+      AgreeOff.forRangeIntAux (fun h' => AgreeOff.stepStmts body (fun n hn => hf n (by simp [stmtRegs, hn])) h') _ _ _ h
+  | .ifThen cond body, hf, s, t, h => by
+    simp only [stmtRegs, List.mem_append, or_imp, forall_and] at hf
+    simp only [VeriTile.Triton.stepStmt, h.evalOp cond hf.1, Option.bind_eq_bind]
+    refine rel_bind_same _ fun c => ?_
+    split
+    · exact AgreeOff.stepStmts body hf.2 h
+    · exact .some h
+  | .ifThenElse cond yes no, hf, s, t, h => by
+    simp only [stmtRegs, List.mem_append, or_imp, forall_and] at hf
+    simp only [VeriTile.Triton.stepStmt, h.evalOp cond hf.1.1, Option.bind_eq_bind]
+    refine rel_bind_same _ fun c => ?_
+    split
+    · exact AgreeOff.stepStmts yes hf.1.2 h
+    · exact AgreeOff.stepStmts no hf.2 h
+
+private theorem AgreeOff.stepStmts {p : String} :
+    (body : List Stmt) → (∀ n ∈ stmtsRegs body, n.startsWith p = Bool.false) →
+      ∀ {s t}, AgreeOff p s t → Option.Rel (AgreeOff p) (VeriTile.Triton.stepStmts body s)
+        (VeriTile.Triton.stepStmts body t)
+  | [], _, _, _, h => by simp only [stepStmts.nil]; exact .some h
+  | st :: rest, hf, s, t, h => by
+    simp only [stmtsRegs, List.mem_append, or_imp, forall_and] at hf
+    rw [stepStmts_cons_bind, stepStmts_cons_bind]
+    exact rel_bind (AgreeOff.stepStmt st hf.1 h) (fun _ _ hab => AgreeOff.stepStmts rest hf.2 hab)
+end
+
+open String.Slice.Pattern in
+private theorem startsWith_iff_append (n p : String) (hp : p ≠ "") :
+    n.startsWith p = Bool.true ↔ ∃ t, n = p ++ t := by
+  have hpat : p.toSlice.isEmpty = Bool.false := by
+    rw [String.isEmpty_toSlice]; exact Bool.eq_false_iff.2 (fun h => hp (String.isEmpty_iff.1 h))
+  have L := Model.ForwardSliceSearcher.lawfulForwardPatternModel hpat
+  have h1 : n.startsWith p = (ForwardPattern.dropPrefix? p.toSlice n.toSlice).isSome :=
+    L.startsWith_eq n.toSlice
+  rw [h1, Option.isSome_iff_exists]
+  simp only [L.dropPrefix?_eq_some_iff, Model.ForwardSliceSearcher.isLongestMatch_iff hpat,
+    String.copy_toSlice]
+  constructor
+  · rintro ⟨pos, hpos⟩
+    refine ⟨(n.toSlice.sliceFrom pos).copy, ?_⟩
+    have := pos.splits.eq_append
+    rw [String.copy_toSlice, hpos] at this
+    exact this
+  · rintro ⟨t, rfl⟩
+    exact ⟨_, (String.Pos.splits_append_rawEndPos (s := p) (t := t)).toSlice.copy_sliceTo_eq⟩
+
+private theorem liftReg_startsWith (root role : String) :
+    (liftReg root role).startsWith (liftReg root "") = Bool.true :=
+  (startsWith_iff_append _ _ (by simp [liftReg])).2 ⟨role, by simp [liftReg]⟩
+
+private theorem liftReg_ne {root a b : String} (h : a ≠ b) : liftReg root a ≠ liftReg root b := by
+  simpa [liftReg] using h
+
+example (root : String) : liftReg root "value" ≠ liftReg root "offset" := liftReg_ne (by decide)
+
+private theorem liftRoot_toList (k : Nat) :
+    (Nat.repeat (· ++ "_") k "__triton_dist_").toList = "__triton_dist_".toList ++ List.replicate k '_' := by
+  induction k with
+  | zero => simp [Nat.repeat]
+  | succ k ih => simp [Nat.repeat, ih, List.replicate_succ']
+
+/-- A name starts with the `lift_` prefix of at most one candidate root. -/
+private theorem liftRoot_prefix_unique {n : String} {j k : Nat}
+    (hj : n.startsWith (liftReg (Nat.repeat (· ++ "_") j "__triton_dist_") "") = Bool.true)
+    (hk : n.startsWith (liftReg (Nat.repeat (· ++ "_") k "__triton_dist_") "") = Bool.true) : j = k := by
+  obtain ⟨t1, rfl⟩ := (startsWith_iff_append _ _ (by simp [liftReg])).1 hj
+  obtain ⟨t2, h⟩ := (startsWith_iff_append _ _ (by simp [liftReg])).1 hk
+  have h' := congrArg String.toList h
+  simp only [liftReg, String.toList_append, liftRoot_toList, List.append_assoc] at h'
+  rcases Nat.lt_trichotomy j k with hlt | heq | hgt
+  · obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_lt hlt
+    rw [show j + d + 1 = j + (d + 1) by omega, List.replicate_add, List.append_assoc] at h'
+    simp [List.replicate_succ] at h'
+  · exact heq
+  · obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_lt hgt
+    rw [show k + d + 1 = k + (d + 1) by omega, List.replicate_add, List.append_assoc] at h'
+    simp [List.replicate_succ] at h'
+
+/-- One of the first `names.length + 1` roots is free: a name starts with the
+prefix of at most one root. -/
+private theorem liftRoot_exists_free (names : List RegName) :
+    ∃ k < names.length + 1, ∀ n ∈ names,
+      n.startsWith (liftReg (Nat.repeat (· ++ "_") k "__triton_dist_") "") = Bool.false := by
+  by_contra hall
+  simp only [not_exists, not_and, not_forall, Bool.not_eq_false] at hall
+  choose m hm hstart using hall
+  choose f hf using fun k : Fin (names.length + 1) => List.mem_iff_get.1 (hm k.1 k.2)
+  obtain ⟨a, b, hab, he⟩ := Fintype.exists_ne_map_eq_of_card_lt f (by simp)
+  apply hab
+  have ha := hstart a.1 a.2
+  have hb := hstart b.1 b.2
+  rw [← hf a, he, hf b] at ha
+  exact Fin.ext (liftRoot_prefix_unique ha hb)
+
+/-- `liftRoot` is fresh: no name in `names` starts with its `lift_` prefix. -/
+private theorem liftRoot_fresh (names : List RegName) :
+    ∀ n ∈ names, n.startsWith (liftReg (liftRoot names) "") = Bool.false := by
+  obtain ⟨k, hk, hfree⟩ := liftRoot_exists_free names
+  have hsome : (((List.range (names.length + 1)).map fun k => Nat.repeat (· ++ "_") k "__triton_dist_").find?
+      fun root => !names.any (·.startsWith (liftReg root ""))).isSome := by
+    rw [List.find?_isSome]
+    refine ⟨_, List.mem_map.2 ⟨k, List.mem_range.2 hk, rfl⟩, ?_⟩
+    simpa [List.any_eq_false] using hfree
+  obtain ⟨root, hroot⟩ := Option.isSome_iff_exists.1 hsome
+  have hspec := List.find?_some hroot
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_true, List.any_eq_false] at hspec
+  have hx : liftRoot names = root := by
+    unfold liftRoot
+    simp only [hroot, Option.getD_some]
+  rw [hx]
+  intro n hn
+  simpa using hspec n hn
+
+private theorem evalOp_setReg_lifted {p : String} {name : RegName} (hname : name.startsWith p = Bool.true)
+    {d : TileDType} {sh : TileShape} (e : Op d sh) (hf : ∀ n ∈ opRegs e, n.startsWith p = Bool.false)
+    (t : BlockState) (d' : TileDType) (sh' : TileShape) (v : Tile d' sh') :
+    evalOp e (t.setReg name d' sh' v) = evalOp e t :=
+  evalOp_withRegs (s := t) e fun n hn _ _ => BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by
+    rintro rfl; rw [hf n hn] at hname; exact Bool.false_ne_true hname)
+
+private theorem readBack_append :
+    ∀ (a : List Node) {b : List Node} {sa sb : List Stmt}, Nodes.readBack a = some sa →
+      Nodes.readBack b = some sb → Nodes.readBack (a ++ b) = some (sa ++ sb)
+  | [], _, _, _, ha, hb => by simp only [Nodes.readBack, Option.some.injEq] at ha; subst ha; simpa using hb
+  | x :: a, b, sa, sb, ha, hb => by
+    simp only [Nodes.readBack, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at ha
+    obtain ⟨sx, hx, sr, hr, rfl⟩ := ha
+    simp [Nodes.readBack, hx, readBack_append a hr hb]
+
+private theorem readBack_joinCode {a b : List Node} {sa sb : List Stmt} (ha : Nodes.readBack a = some sa)
+    (hb : Nodes.readBack b = some sb) : Nodes.readBack (joinCode a b) = some (sa ++ sb) := by
+  unfold joinCode
+  split
+  · simp only [Nodes.readBack, Node.readBack, Option.bind_eq_bind, Option.bind_some, Option.pure_def,
+      Option.bind_eq_some_iff, Option.some.injEq, List.append_nil] at ha hb ⊢
+    obtain ⟨sr, hr, rfl⟩ := hb
+    subst ha
+    simp [hr]
+  · exact readBack_append _ ha hb
+
+private theorem stepStmt_assign_bind (d : TileDType) (sh : TileShape) (name : RegName) (e : Op d sh)
+    (s : BlockState) : stepStmt (.assign d sh name e) s = (evalOp e s).bind fun v => some (s.setReg name d sh v) := by
+  simp only [stepStmt, Option.bind_eq_bind]
+
+section
+-- One simp set serves every lifted case; each case uses part of it.
+set_option linter.unusedSimpArgs false
+
+mutual
+/-- The register frame of the cut, one statement (#46, F3). -/
+private theorem cutStmt_frame (root : String) : (id : Nat) → (st : Stmt) →
+    (∀ n ∈ stmtRegs st, n.startsWith (liftReg root "") = Bool.false) →
+    ∃ stmts, Nodes.readBack (cutStmt root id st).1 = some stmts ∧
+      ∀ {s t : BlockState}, AgreeOff (liftReg root "") s t →
+        Option.Rel (AgreeOff (liftReg root "")) (stepStmt st s) (stepStmts stmts t)
+  | id, .atomicAdd num sh mem val mask, hf => by
+    cases mem with
+    | blockPtr ptr bc =>
+      refine ⟨_, rfl, fun h => ?_⟩
+      rw [List.append_nil, stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    | region region off =>
+      cases mask <;> refine ⟨_, rfl, fun {s t} h => ?_⟩ <;>
+        simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+          [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def] <;>
+        (repeat' (apply rel_bind_same; intro _)) <;>
+        refine .some (AgreeOff.foldl (fun a b i hab => ?_) _ ?_) <;>
+        first
+          | (dsimp only; simp only [hab.readMemValue]; split
+             · exact hab.writeMemTyped _ _ _ _
+             · exact hab)
+          | repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _))
+    | ptr ptr =>
+      cases mask <;> refine ⟨_, rfl, fun {s t} h => ?_⟩ <;>
+        simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+          [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def] <;>
+        (repeat' (apply rel_bind_same; intro _)) <;>
+        refine .some (AgreeOff.foldl (fun a b i hab => ?_) _ ?_) <;>
+        first
+          | (dsimp only; simp only [hab.readMemValue]; split
+             · exact hab.writeMemTyped _ _ _ _
+             · exact hab)
+          | repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _))
+  | id, .forLoop index n body, hf => by
+    obtain ⟨bs, hbs, hrun⟩ := cutStmts_frame root id body (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc : cutStmts root id body with ⟨nodes, next⟩
+    rw [hc] at hbs
+    by_cases hnext : next = id
+    · refine ⟨[.forLoop index n body], by simp [cutStmt, hc, hnext, Nodes.readBack, Node.readBack],
+        fun h => ?_⟩
+      rw [stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    · refine ⟨[.assign .nat [] (liftReg root "stop") (.constNat n),
+          LoopBounds.readBack index bs (.counted (liftReg root "stop"))],
+        by simp [cutStmt, hc, hnext, Nodes.readBack, Node.readBack, hbs], fun {s t} h => ?_⟩
+      simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+        [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def]
+      exact AgreeOff.forRangeAux hrun _ _ _ (by repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _)))
+  | id, .forRange index start stop step body, hf => by
+    obtain ⟨bs, hbs, hrun⟩ := cutStmts_frame root id body (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc : cutStmts root id body with ⟨nodes, next⟩
+    rw [hc] at hbs
+    by_cases hnext : next = id
+    · refine ⟨[.forRange index start stop step body],
+        by simp [cutStmt, hc, hnext, Nodes.readBack, Node.readBack], fun h => ?_⟩
+      rw [stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    · refine ⟨[.assign .nat [] (liftReg root "start") (.constNat start),
+          .assign .nat [] (liftReg root "stop") (.constNat stop),
+          .assign .nat [] (liftReg root "step") (.constNat step),
+          LoopBounds.readBack index bs (.natRange (liftReg root "start") (liftReg root "stop") (liftReg root "step"))],
+        by simp [cutStmt, hc, hnext, liftRange, Nodes.readBack, Node.readBack, hbs], fun {s t} h => ?_⟩
+      simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+        [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def]
+      exact AgreeOff.forRangeAux hrun _ _ _ (by repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _)))
+  | id, .forRangeDyn index start stop step body, hf => by
+    obtain ⟨bs, hbs, hrun⟩ := cutStmts_frame root id body (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc : cutStmts root id body with ⟨nodes, next⟩
+    rw [hc] at hbs
+    by_cases hnext : next = id
+    · refine ⟨[.forRangeDyn index start stop step body],
+        by simp [cutStmt, hc, hnext, Nodes.readBack, Node.readBack], fun h => ?_⟩
+      rw [stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    · refine ⟨[.assign .nat [] (liftReg root "start") start,
+          .assign .nat [] (liftReg root "stop") stop,
+          .assign .nat [] (liftReg root "step") step,
+          LoopBounds.readBack index bs (.natRange (liftReg root "start") (liftReg root "stop") (liftReg root "step"))],
+        by simp [cutStmt, hc, hnext, liftRange, Nodes.readBack, Node.readBack, hbs], fun {s t} h => ?_⟩
+      simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+        [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def]
+      exact rel_bind_same _ fun _ => rel_bind_same _ fun _ => rel_bind_same _ fun _ =>
+        AgreeOff.forRangeAux hrun _ _ _ (by repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _)))
+  | id, .forRangeInt index start stop step body, hf => by
+    obtain ⟨bs, hbs, hrun⟩ := cutStmts_frame root id body (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc : cutStmts root id body with ⟨nodes, next⟩
+    rw [hc] at hbs
+    by_cases hnext : next = id
+    · refine ⟨[.forRangeInt index start stop step body],
+        by simp [cutStmt, hc, hnext, Nodes.readBack, Node.readBack], fun h => ?_⟩
+      rw [stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    · refine ⟨[.assign .int [] (liftReg root "start") start,
+          .assign .int [] (liftReg root "stop") stop,
+          .assign .nat [] (liftReg root "step") step,
+          LoopBounds.readBack index bs (.intRange (liftReg root "start") (liftReg root "stop") (liftReg root "step"))],
+        by simp [cutStmt, hc, hnext, liftRange, Nodes.readBack, Node.readBack, hbs], fun {s t} h => ?_⟩
+      simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+        [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def]
+      exact rel_bind_same _ fun _ => rel_bind_same _ fun _ => rel_bind_same _ fun _ =>
+        AgreeOff.forRangeIntAux hrun _ _ _ (by repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _)))
+  | id, .ifThen cond body, hf => by
+    obtain ⟨bs, hbs, hrun⟩ := cutStmts_frame root id body (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc : cutStmts root id body with ⟨nodes, next⟩
+    rw [hc] at hbs
+    by_cases hnext : next = id
+    · refine ⟨[.ifThen cond body], by simp [cutStmt, hc, hnext, Nodes.readBack, Node.readBack], fun h => ?_⟩
+      rw [stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    · refine ⟨[.assign .bool [] (liftReg root "condition") cond,
+          .ifThenElse (.ref .bool [] (liftReg root "condition")) bs []],
+        by simp [cutStmt, hc, hnext, liftBranch, Nodes.readBack, Node.readBack, hbs], fun {s t} h => ?_⟩
+      simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+        [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def]
+      refine rel_bind_same _ fun c => ?_
+      have h1 : AgreeOff (liftReg root "") s (t.setReg (liftReg root "condition") .bool [] c) := by repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _))
+      split
+      · exact hrun h1
+      · exact .some h1
+  | id, .ifThenElse cond yes no, hf => by
+    obtain ⟨ys, hys, hruny⟩ := cutStmts_frame root id yes (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc : cutStmts root id yes with ⟨thenNodes, mid⟩
+    rw [hc] at hys
+    obtain ⟨ns, hns, hrunn⟩ := cutStmts_frame root mid no (fun x hx => hf x (by simp [stmtRegs, hx]))
+    rcases hc' : cutStmts root mid no with ⟨elseNodes, next⟩
+    rw [hc'] at hns
+    by_cases hnext : next = id
+    · refine ⟨[.ifThenElse cond yes no],
+        by simp [cutStmt, hc, hc', hnext, Nodes.readBack, Node.readBack], fun h => ?_⟩
+      rw [stepStmts_single]
+      exact AgreeOff.stepStmt _ hf h
+    · refine ⟨[.assign .bool [] (liftReg root "condition") cond,
+          .ifThenElse (.ref .bool [] (liftReg root "condition")) ys ns],
+        by simp [cutStmt, hc, hc', hnext, liftBranch, Nodes.readBack, Node.readBack, hys, hns],
+        fun {s t} h => ?_⟩
+      simp (disch := first | exact liftReg_startsWith _ _ | exact liftReg_ne (by decide) | (intro n hn; simp [opRegs] at hn; done) | (intro n hn; apply hf n; simp [stmtRegs, accessRegs, maskRegs, hn]; done)) only
+        [stepStmts_cons_bind, stepStmts.nil, stepStmt_assign_bind, evalOp_setReg_lifted, h.evalOp,
+        List.cons_append, List.nil_append, List.append_nil, Option.bind_some, Option.bind_eq_bind,
+        Option.bind_assoc, Option.bind_fun_some, stepStmt, AtomicAddress.access, liftedMask, evalOp_ref,
+        evalOp_constNat, Tile.scalar_data, BlockState.setReg_same, BlockState.setReg_ne_name,
+        LoopBounds.readBack, stepForRangeAux.forRangeDyn_unfold, stepForRangeIntAux.forRangeInt_unfold,
+        stepForRangeAux.forRange_unfold, stepForLoopAux.forLoop_unfold, forLoopAux_eq_forRangeAux,
+        Option.bind_map, Option.map_some, Function.comp_def]
+      refine rel_bind_same _ fun c => ?_
+      have h1 : AgreeOff (liftReg root "") s (t.setReg (liftReg root "condition") .bool [] c) := by repeat' (first | assumption | apply AgreeOff.setReg_lifted _ (liftReg_startsWith _ _))
+      split
+      · exact hruny h1
+      · exact hrunn h1
+  | id, .assign .., hf | id, .store .., hf | id, .atomicRMW .., hf => by
+    refine ⟨_, rfl, fun h => ?_⟩
+    rw [List.append_nil, stepStmts_single]
+    exact AgreeOff.stepStmt _ hf h
+
+/-- The register frame of the cut, a statement list (#46, F3). -/
+private theorem cutStmts_frame (root : String) : (id : Nat) → (body : List Stmt) →
+    (∀ n ∈ stmtsRegs body, n.startsWith (liftReg root "") = Bool.false) →
+    ∃ stmts, Nodes.readBack (cutStmts root id body).1 = some stmts ∧
+      ∀ {s t : BlockState}, AgreeOff (liftReg root "") s t →
+        Option.Rel (AgreeOff (liftReg root "")) (stepStmts body s) (stepStmts stmts t)
+  | id, [], _ => ⟨[], rfl, fun h => by simp only [stepStmts.nil]; exact .some h⟩
+  | id, st :: rest, hf => by
+    obtain ⟨hs, hhs, hrs⟩ := cutStmt_frame root id st (fun x hx => hf x (by simp [stmtsRegs, hx]))
+    rcases hc : cutStmt root id st with ⟨head, mid⟩
+    rw [hc] at hhs
+    obtain ⟨ts, hts, hrt⟩ := cutStmts_frame root mid rest (fun x hx => hf x (by simp [stmtsRegs, hx]))
+    rcases hc' : cutStmts root mid rest with ⟨tail, next⟩
+    rw [hc'] at hts
+    refine ⟨hs ++ ts, by simp only [cutStmts, hc, hc']; exact readBack_joinCode hhs hts, fun h => ?_⟩
+    rw [stepStmts_cons_bind, ProgramRewrite.append]
+    exact rel_bind (hrs h) (fun _ _ hab => hrt hab)
+end
+
+end
+
+/-- The prefix of the registers that cutting `k` lifts (#755, #758). -/
+def liftPrefix (k : Kernel) : String := liftReg (liftRoot (stmtsRegs k.body)) ""
+
+/-- The lifted prefix is fresh for `k` (#46, F4): no register that `k`'s body
+names starts with it, so `AgreeOff (liftPrefix k)` fixes every such register.
+A client discharges `hn` for a concrete kernel by `decide`. -/
+theorem liftPrefix_fresh (k : Kernel) {n : RegName} (hn : n ∈ stmtsRegs k.body) :
+    n.startsWith (liftPrefix k) = Bool.false :=
+  liftRoot_fresh _ n hn
+
+/-- Register frame of the cut (#46, F3). The cut body of `k` reads back, and
+from states that agree except on the lifted registers, upstream `exec k` and
+`stepStmts` of the read-back fail together or give states that again agree
+except on the lifted registers. The prefix is fresh for `k` by construction
+(`liftRoot_fresh`), so the statement has no freshness hypothesis. -/
+theorem Body.ofKernel_readBack_frame (k : Kernel) :
+    ∃ stmts, Nodes.readBack (Body.ofKernel k).nodes = some stmts ∧
+      ∀ {s t : BlockState}, AgreeOff (liftPrefix k) s t →
+        Option.Rel (AgreeOff (liftPrefix k)) (exec k s) (stepStmts stmts t) :=
+  cutStmts_frame _ 0 k.body (liftRoot_fresh _)
+
+/-- The direction F4 composes with `seqRun_readBack` (#46): a run of the
+read-back of `k`'s cut body from block state `b` to `b'` is matched by upstream
+`exec k` from `b`, whose result agrees with `b'` except on the lifted
+registers. -/
+theorem exec_of_readBack {k : Kernel} {stmts : List Stmt}
+    (hread : Nodes.readBack (Body.ofKernel k).nodes = some stmts) {b b' : BlockState}
+    (run : stepStmts stmts b = some b') :
+    ∃ e, exec k b = some e ∧ AgreeOff (liftPrefix k) e b' := by
+  obtain ⟨stmts', hread', hframe⟩ := Body.ofKernel_readBack_frame k
+  rw [hread, Option.some.injEq] at hread'
+  subst hread'
+  have h := hframe (AgreeOff.refl _ b)
+  rw [run] at h
+  revert h
+  generalize exec k b = x
+  intro h
+  cases h with
+  | some h => exact ⟨_, rfl, h⟩
+
+#print axioms evalOp_withRegs
+#print axioms Body.ofKernel_readBack_frame
+#print axioms exec_of_readBack
+#print axioms liftPrefix_fresh
 
 end VeriTile.Dist.Frontend.TritonDist
