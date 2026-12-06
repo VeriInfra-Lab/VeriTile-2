@@ -113,6 +113,91 @@ example :
 
 #axiomsClean two_writer_tile
 #axiomsClean default_eight
+
+
+
+
+/-- Starting with a representable previous ID, the two source cuts at IDs 16
+and 19 agree on the rotated row and produce different columns. -/
+theorem rotated_group :
+    let body := Geometry.sourceBody Bool.true 1282 512 64 1 2 128 256 64 8 132 1 2 (by decide)
+    Geometry.sourceGrouped body (Geometry.groupedEntry 11 2 8 132 16) = some (9,0) ∧
+    Geometry.sourceGrouped body (Geometry.groupedEntry 11 2 8 132 19) = some (9,1) ∧
+    Geometry.sourceSwizzle body (Geometry.rowEntry 2 2 1 9 11 6) = some 4 ∧
+    Geometry.sourceInterval body (Geometry.intervalEntry 2 641 4 1) = some (512,0,0) := by
+  exact ⟨Geometry.grouped_from_source Bool.true 2 2 1282 128 1 512 64 256 64 8 132 1 11 2 16
+      (by decide) (by decide) (by decide) (by decide) (by decide),
+    Geometry.grouped_from_source Bool.true 2 2 1282 128 1 512 64 256 64 8 132 1 11 2 19
+      (by decide) (by decide) (by decide) (by decide) (by decide),
+    Geometry.source_row Bool.true 2 2 641 128 1 512 64 256 64 8 132 1 9 (by decide),
+    Geometry.interval_from_source Bool.true 2 2 641 128 1 512 64 256 64 8 132 1 4 1 (by decide) (by decide)⟩
+
+/-- The 22 physical output coordinates are reached exactly once by the
+grouped source and the subsequent swizzle, including the short group. -/
+theorem tail_grid :
+    ∃ perm : Fin 22 ≃ Fin 11 × Fin 2, ∀ t : Fin 22, ∃ pre : Fin 11,
+      let body := Geometry.sourceBody Bool.true 1282 512 64 1 2 128 256 64 8 132 1 2 (by decide)
+      Geometry.sourceGrouped body (Geometry.groupedEntry 11 2 8 132 t) = some ((pre.val:Int),((perm t).2.val:Int)) ∧
+      Geometry.sourceSwizzle body (Geometry.rowEntry 2 2 1 pre 11 6) = some ((perm t).1.val:Int) := by
+  exact Geometry.accepted_grouped_tiles (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (by decide)
+    512 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
+
+/-- Above signed-int32 tile IDs, the actual increment can
+produce a negative tile ID on geometry passing the earlier row guard. This is a register
+cut with a representable previous ID, independent of GPU allocation limits. -/
+theorem wrapped_tile :
+    Geometry.hostAccepts 2 2 4194304 128 1 = Bool.true ∧
+    (let body := Geometry.sourceBody Bool.true 8388608 16777216 64 1 2 128 256 64 8 132 1 2 (by decide)
+     Geometry.nextTileId body (Geometry.groupedEntry 65536 65536 8 132 (2^31)) = some (-2147483648)) := by
+  exact ⟨by decide, Geometry.signed_turn Bool.true 2 2 8388608 128 1 16777216 64 256 64 8 132 1 65536 65536 (2^31) (by decide)⟩
+
+/-- For a six-CTA budget, tile ID 19 belongs to the fourth turn of CTA 1.
+Its column follows the 3-row final group's divisor. -/
+theorem fourth_turn :
+    (∃! p : Fin 6 × Nat, p.1.val + 6*p.2 = 19) ∧
+    (19%6,19/6) = (1,3) ∧ Grouped.coords 11 2 8 19 = (9,1) := by
+  exact ⟨(Grouped.persistent_owner (total:=22) (sms:=6) (tile:=19) (by decide) (by decide)).2.2,
+    by decide,by decide⟩
+
+/-- Evaluate the row, column and K tile counts and their row–column product
+in the quoted repaired K17 prologue, starting with its scalar shape registers. -/
+private def prologueCount (m n bm bn rank world : Nat) : Option Int := do
+  let body := Geometry.sourceBody Bool.true m n 64 rank world bm bn 64 8 132 1 world (by decide)
+  let some (.code pre) := body.nodes.head? | none
+  let shape := (default : BlockState).setReg "M" .int [] (Tile.scalar (m:Int))
+  let shape := shape.setReg "N" .int [] (Tile.scalar (n:Int))
+  let shape := shape.setReg "K" .int [] (Tile.scalar 64)
+  let out ← ((pre.drop 1).take 4).foldlM (fun t cmd => Concurrent.evalStage 1 cmd t) shape
+  let count ← out.regs .int [] "num_tiles"
+  return count.data PUnit.unit
+
+/-- The public grouped theorem applies to the maximum signed count. At the
+next count the quoted product is 2³¹ in S3's integer register and the public
+premise rejects it, although the largest zero-based ID still fits int32. -/
+theorem count_endpoints :
+    prologueCount 2147483647 256 1 256 0 1 = some 2147483647 ∧
+    prologueCount 4194304 16777216 128 256 1 2 = some 2147483648 ∧
+    Geometry.launchAccepts 1 1 2147483647 1 0 256 64 256 64 132 = Bool.true ∧
+    Geometry.launchAccepts 2 2 2097152 128 1 16777216 64 256 64 132 = Bool.false ∧
+    (BitVec.ofNat 32 2147483647).toInt = 2147483647 ∧
+    (BitVec.ofNat 32 2147483648).toInt = -2147483648 := by
+  have _ := Geometry.accepted_launch_tiles (w:=1) (l:=1) (rows:=1) (bm:=128) (rank:=0)
+    (N:=0) (K:=64) (bn:=256) (bk:=64) (sms:=132) (by decide) 1
+  have _ := Geometry.accepted_grouped_tiles (w:=1) (l:=1) (rows:=2147483647) (bm:=1) (rank:=0)
+    (by decide) 256 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
+  fail_if_success
+    have _ := Geometry.accepted_grouped_tiles (w:=2) (l:=2) (rows:=2097152) (bm:=128) (rank:=1)
+      (by decide) 16777216 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
+  exact ⟨by rfl', by rfl', by decide, by decide, by decide, by decide⟩
+
+#axiomsClean count_endpoints
+
+#axiomsClean fourth_turn
+
+#axiomsClean rotated_group
+#axiomsClean tail_grid
+#axiomsClean wrapped_tile
+
 #axiomsClean default_eight_grid
 #axiomsClean default_eight_missing
 #axiomsClean default_eight_waits

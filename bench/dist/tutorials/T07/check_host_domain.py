@@ -2,13 +2,13 @@
 import ast
 from types import SimpleNamespace
 from typing import Optional
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 
-def launch(host, shape, optimize):
+def launch(host, shape, optimize, cols=256, k=64, bn=256, bk=64, sms=132):
     world, local_size, rows, block, rank = shape
     device = MagicMock()
-    device.get_device_properties.return_value.multi_processor_count = 132
+    device.get_device_properties.return_value.multi_processor_count = sms
     streams = [Mock(), Mock()]
     kernel = MagicMock()
     compiled = object()
@@ -27,32 +27,37 @@ def launch(host, shape, optimize):
         "kernel_consumer_gemm_persistent": kernel,
     }
     exec(compile(ast.Module(host, []), "<T07 host>", "exec", optimize=optimize), bindings)
-    a = SimpleNamespace(shape=(rows, 64), dtype="float16", element_size=lambda: 2)
-    b = SimpleNamespace(shape=(256, 64), dtype="float16")
+    a = SimpleNamespace(shape=(rows, k), dtype="float16", element_size=lambda: 2)
+    b = SimpleNamespace(shape=(cols, k), dtype="float16")
     workspace = [MagicMock() for _ in range(local_size)]
     flags = [MagicMock() for _ in range(local_size)]
     for peer, buf in enumerate(workspace):
         buf.data_ptr.return_value = 0x10000000 * (peer + 1)
     try:
         result = bindings["ag_gemm_persistent_op"](a, b, object(), rank, world, workspace, flags,
-                                                  None, *streams, BLOCK_M=block, local_world_size=local_size)
+                                                  None, *streams, BLOCK_M=block, BLOCK_N=bn, BLOCK_K=bk,
+                                                  local_world_size=local_size)
     except AssertionError as exc:
         assert str(exc).startswith("K17 "), (shape, exc)
-        assert not any(m.mock_calls for m in (device, allocator, kernel, producer, memcpy, publish, await_forward, *streams)), shape
+        if str(exc).startswith(("K17 tile counts", "K17 launch exceeds")):
+            assert device.mock_calls == [call.get_device_properties("cuda")], (shape, device.mock_calls)
+        else:
+            assert not device.mock_calls, shape
+        assert not any(m.mock_calls for m in (allocator, kernel, producer, memcpy, publish, await_forward, *streams)), shape
         return None
     assert result is compiled
     nodes = world // local_size
     producer_grid, = producer.__getitem__.call_args.args
     assert producer_grid({}) == (nodes - 1,)
     producer.__getitem__.return_value.assert_called_once_with(
-        workspace[rank % local_size], flags[rank % local_size], rows * 64, 2, 1, rank, local_size, world, num_warps=32)
+        workspace[rank % local_size], flags[rank % local_size], rows * k, 2, 1, rank, local_size, world, num_warps=32)
     assert memcpy.call_count == publish.__getitem__.return_value.call_count == nodes * (local_size - 1)
     assert await_forward.__getitem__.return_value.call_count == nodes - 1
     args, kwargs = kernel.__getitem__.return_value.call_args
-    assert args[3:8] == (world * rows, 256, 64, rank, world)
+    assert args[3:8] == (world * rows, cols, k, rank, world)
     assert args[10] == block and kwargs["local_world_size"] == local_size
     grid, = kernel.__getitem__.call_args.args
-    return grid({"BLOCK_SIZE_M": block, "BLOCK_SIZE_N": 256})
+    return grid({"BLOCK_SIZE_M": block, "BLOCK_SIZE_N": bn})
 
 
 def check_host_domain(tree):
@@ -79,4 +84,21 @@ def check_host_domain(tree):
     for shape, expected in cases:
         for optimize in (0, 1):
             assert launch(host, shape, optimize) == expected, (shape, expected, optimize)
-    print(f"T07: {len(cases)} repaired host geometries, ordinary and optimized Python")
+    # The endpoint and overflow fixtures run against the public repaired host.
+    for optimize in (0, 1):
+        assert launch(host, (2, 2, 641, 128, 1), optimize, cols=512) == (22,)
+        assert launch(host, (2, 2, 4194304, 128, 1), optimize, cols=16777216) is None
+        # M + BM equals 2**31 here. Exactly one fewer than 2**31 tiles dispatches.
+        assert launch(host, (1, 1, 2147483647, 1, 0), optimize) == (132,)
+        assert launch(host, (2, 2, 2097152, 128, 1), optimize, cols=16777216) is None
+        # Each other bound can reject a shape whose tile count fits.
+        assert launch(host, (1, 1, 2147483648, 1, 0), optimize, cols=0) is None  # M + BM
+        assert launch(host, (1, 1, 1, 1, 0), optimize, cols=2147483648) is None  # N + BN
+        assert launch(host, (1, 1, 1, 1, 0), optimize, k=2147483648) is None  # K + BK
+        assert launch(host, (1, 1, 1, 1, 0), optimize, cols=2**28, bn=1) is None  # 8 * tn
+        assert launch(host, (1, 1, 3, 1, 0), optimize, k=2**30, bk=1, sms=2) is None  # tk * ceil(3/2)
+        assert launch(host, (2, 1, 128, 128, 0), optimize, sms=1) is None  # no GEMM SM left
+        assert launch(host, (1, 1, 1, 1, 0), optimize, bn=0) is None
+        assert launch(host, (1, 1, 1, 1, 0), optimize, bk=0) is None
+        assert launch(host, (1, 1, 1, 128, 0), optimize, cols=0) == (0,)
+    print(f"T07: {len(cases) + 13} repaired host geometries, ordinary and optimized Python")
