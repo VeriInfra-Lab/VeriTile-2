@@ -55,6 +55,20 @@ without `quiet`, and have the delivery write the dead shared memory with `Safe`,
 `ImplementsAll`, `Completes` and `CanCompleteFromEveryPrefix` all holding
 (`FaultPendingLifetime.lean`, `deadShared`, now not `Safe`).
 
+Until M6 (#1091) enters `step`, the PE barrier does not wait for the caller's transfers.
+So a program that relies on `barrier_all_block` (or another PE barrier) to complete an
+NBI transfer and then returns is reported as a `Fault` (`PendingFault` case 2) whenever
+the transfer touches a space that stops being live when the caller returns: any such
+space, not only shared memory. These are the spaces of the caller's CTA (`.shared c`,
+`.fragment c`, `.barrier c`, `.tmem c`), dead once no thread of the CTA runs, and the
+local memory `.local c t` of one of its threads, dead once that thread no longer runs.
+The report is a false positive only when the same agent issues the transfer and calls the
+barrier: M6 completes only the transfers issued by the agent that calls the barrier (D7),
+so a transfer issued by another block or warp has no documented completion guarantee
+(D7), and its `Fault` stands. The judgment is conservative here: it rejects a correct
+program, and the rejection goes away with M6. `BarrierDrainFalsePositive.lean` proves the
+current rejection and must fail once M6 lands.
+
 An agent with a cursor reaches only live spaces (`Config.live_of_accessible`): whatever
 an actor inside it may access is live, so the accesses that `step.segment` and
 `step.fire` check need no liveness premise (#799).

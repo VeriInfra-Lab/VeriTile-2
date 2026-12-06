@@ -1,4 +1,5 @@
 import VeriTile.Staging.Dist.StepComm
+import VeriTile.Dist.Roster
 
 /-! Audit probe: the premises of the repaired C1 are jointly satisfiable with a real
 two-step run (two CTAs, one idle segment each), so the proved theorem is not vacuous. -/
@@ -87,6 +88,8 @@ theorem sound : SoundLaunch launch := by
     obtain ⟨v,rfl⟩ := (inv_run run (inv_initial s)).2.1 x hx
     obtain ⟨z,rfl⟩ := (inv_run run (inv_initial s)).2.1 y hy
     cases px; cases py; cases ox; cases oy; rfl
+  · -- #818 B: both idle segments finish without an emission.
+    exact Launch.BarrierFree.rosters fun x ⟨_,_,_,_,_,_,e,_⟩ => by change Next.finish = _ at e; cases e
 
 def mid (σ : DistState) : Config Unit :=
   { mem := σ, history := [.segment a ∅ ∅], pending := [],
