@@ -10,9 +10,13 @@ cell's own rank (`barrier_observer`, `quiet_observer`), so D2 (E-NV15) is kept.
   `DataRace` under `.ownRank` (`c08_ownRank_races`), as the table expects.
 - LIT-c04 (no `quiet`) and LIT-c05 (`fence` only): a `DataRace` under every reach
   (`c04_races`, `c05_races`).
-- Source and threshold matching: the quiet edge covers only the transfer's destination
+- Source and position matching: the quiet edge covers only the transfer's destination
   (`c06_source_no_edge`), and only a quiet after the delivery counts it
-  (`quiet_before_delivery_no_edge`).
+  (`quiet_before_delivery_no_edge`). `CountingEdge` has no threshold condition: it counts
+  by position, so with two deliveries before a `quiet` waiting for `≥ 1` the second also
+  gets the edge (`threshold_one_counts_both`). This holds of `CountingEdge` since #47; a
+  `DRF` judgment quantifies over all runs, including one where the extra delivery comes
+  after the quiet.
 - LIT-b13 (a plain store before `barrier_all_block`): the history has no delivery, so
   neither new edge occurs in it and its `HB` is that of the old model (`b13_no_new_edge`).
   If the store were a put, the M6 edge would still not reach rank 2 under `.ownRank`
@@ -191,7 +195,7 @@ theorem c06_source_no_edge (l : Launch P) (j : Nat) : ¬ QuietCompletionEdge l H
   obtain ⟨rfl, rfl, rfl⟩ := at_
   simp [tc, src, d] at dst
 
-/-- Threshold matching: a quiet that precedes the delivery does not count it. -/
+/-- Position matching: a quiet that precedes the delivery does not count it. -/
 def Hlate : History := [put, quiet, .delivered WC tc 0, setSig sig1, waitSig R1 sig1, .segment R1 {d} ∅]
 
 theorem quiet_before_delivery_no_edge (l : Launch P) (j : Nat) : ¬ QuietCompletionEdge l Hlate d 2 j := by
@@ -201,6 +205,27 @@ theorem quiet_before_delivery_no_edge (l : Launch P) (j : Nat) : ¬ QuietComplet
   have bound := (List.getElem?_eq_some_iff.mp hy).1
   simp [Hlate] at bound
   interval_cases q <;> simp [Hlate, setSig, waitSig] at hy <;> subst hy <;> simp [Occurrence.event?] at ey
+
+def s2 : Addr := ⟨.global 0, "buf2", 0⟩
+def d2 : Addr := ⟨.global 1, "buf2", 0⟩
+def t2 : Transfer := ⟨[s2], [d2], Bool.true, some done⟩
+
+/-- No threshold condition: a quiet waiting for `≥ 1` comes after two deliveries, and the
+second (`t2`) also gets the edge, because `CountingEdge` counts by position. -/
+def Htwo : History :=
+  [put, .issued WC ⟨WC, .initiate t2, .noValue⟩, .delivered WC tc 0, .delivered WC t2 1, quiet,
+   setSig sig1, waitSig R1 sig1, .segment R1 {d2} ∅]
+
+theorem threshold_one_counts_both (l : Launch P) (hr : l.reach = .ownRank) :
+    QuietCompletionEdge l Htwo d2 3 6 := by
+  refine ⟨WC, t2, 1, 4, 5, WC, R1, _, rfl, by simp [t2], ⟨done, rfl, rfl⟩, ?_, by decide, rfl, rfl,
+    rfl, .inr rfl, .inr ⟨_, .word sig1, .shmem .release, rfl, rfl, ⟨by decide, fun k _ lo hi => by omega,
+      by simp [Counter.IsBarrier]⟩, ⟨.word sig1, .shmem .release, .shmem .acquire, rfl, rfl, ?_⟩⟩⟩
+  · refine ⟨WC, .complete t2, WC, .delivered WC, 1, .shmem .release, .ge, 1, .shmem .acquire,
+      by decide, rfl, rfl, rfl, .inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
+    · intro k x lo hi _; omega
+    · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires]
+  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, hr, d2, R1, Agent.rankOf]
 
 /-! ### LIT-b13 -/
 
@@ -239,6 +264,7 @@ theorem b13_no_new_edge (l : Launch P) (p : Addr) (i j : Nat) :
 #axiomsClean c05_races
 #axiomsClean c06_source_no_edge
 #axiomsClean quiet_before_delivery_no_edge
+#axiomsClean threshold_one_counts_both
 #axiomsClean b13_no_new_edge
 
 end VeriTile.Tests.IssuerCompletionLitmus
