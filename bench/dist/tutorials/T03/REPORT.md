@@ -45,6 +45,12 @@ The `WORLD_SIZE > num_threads` waiting-thread coverage bounds are documented abo
 
 For four PEs the [initialization schedule](Proofs/HostInit.lean) gives each rank a stream proxy. Its local segment models the two host fills at their declared extent (four signed int64 words per bank, read through the NVSHMEM signal view). The four proxies issue the initial host barrier’s release ADDs and GE4 acquires and retire in 20 S4 choices. After three arrivals PE0 can park at GE4 and cannot fire. At completion all 32 signal words are zero and every other physical cell retains its initial value. The [public client](../../../../tests/lean/dist/T03Initialization.lean) starts with stale EQ11 values and payload sentinels, stages PE0’s two source bytes after the barrier, and exercises PE1’s K3 wait and delivery. The remaining K3/K4 CTAs, all schedules and later rounds are outside this initialization result. The [host test](check_host_banks.py) executes the repaired context construction and first K3 caller with recording bindings for two and four PEs. Native collective execution is outside that test.
 
+## Joining the K3 waiting CTA
+
+For four ranks and 128 threads, the [quoted K3 client](Proofs/WaitingCta.lean) reaches one A14 entry and the GE128 exit in each rank’s self CTA. It also extracts all 128 PE0/PID0 lane programs. Lanes 1, 2 and 3 each wait on their matching PE0 flag slot at EQ11. All 128 lanes contribute to the same private exit word.
+
+The [signed scheduling client](../../../../tests/lean/dist/T03WaitingCta.lean) executes the extracted groups. Its fixture sets the three peer words to 11 and the shared entry and exit words to zero. It produces 261 issued events, including all three acquires. The parent cannot return after 127 lane arrivals and returns after the 128th. A schedule retires all 129 actors, and each actor’s complete source-derived event sequence occurs in every completed schedule of this launch. Establishing the fixture's three publications in the same distributed execution, K4's larger CTA, physical signed host-word representation for the whole grid, global S7, and arbitrary-prefix progress remain open.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -52,7 +58,7 @@ From the repository root run:
 ```bash
 python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
-lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization
+lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.T03WaitingCta
 python3 -B scripts/check_docs.py
 ```
 
