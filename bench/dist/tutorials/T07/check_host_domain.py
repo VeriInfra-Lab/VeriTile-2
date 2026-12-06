@@ -5,7 +5,7 @@ from typing import Optional
 from unittest.mock import MagicMock, Mock
 
 
-def launch(host, shape, optimize):
+def launch(host, shape, optimize, cols=256):
     world, local_size, rows, block, rank = shape
     device = MagicMock()
     device.get_device_properties.return_value.multi_processor_count = 132
@@ -28,7 +28,7 @@ def launch(host, shape, optimize):
     }
     exec(compile(ast.Module(host, []), "<T07 host>", "exec", optimize=optimize), bindings)
     a = SimpleNamespace(shape=(rows, 64), dtype="float16", element_size=lambda: 2)
-    b = SimpleNamespace(shape=(256, 64), dtype="float16")
+    b = SimpleNamespace(shape=(cols, 64), dtype="float16")
     workspace = [MagicMock() for _ in range(local_size)]
     flags = [MagicMock() for _ in range(local_size)]
     for peer, buf in enumerate(workspace):
@@ -49,7 +49,7 @@ def launch(host, shape, optimize):
     assert memcpy.call_count == publish.__getitem__.return_value.call_count == nodes * (local_size - 1)
     assert await_forward.__getitem__.return_value.call_count == nodes - 1
     args, kwargs = kernel.__getitem__.return_value.call_args
-    assert args[3:8] == (world * rows, 256, 64, rank, world)
+    assert args[3:8] == (world * rows, cols, 64, rank, world)
     assert args[10] == block and kwargs["local_world_size"] == local_size
     grid, = kernel.__getitem__.call_args.args
     return grid({"BLOCK_SIZE_M": block, "BLOCK_SIZE_N": 256})
@@ -79,4 +79,8 @@ def check_host_domain(tree):
     for shape, expected in cases:
         for optimize in (0, 1):
             assert launch(host, shape, optimize) == expected, (shape, expected, optimize)
-    print(f"T07: {len(cases)} repaired host geometries, ordinary and optimized Python")
+    # Tail-group grid and signed tile-ID crossing used by the registered Lean clients.
+    for optimize in (0, 1):
+        assert launch(host, (2, 2, 641, 128, 1), optimize, cols=512) == (22,)
+        assert launch(host, (2, 2, 4194304, 128, 1), optimize, cols=16777216) == (132,)
+    print(f"T07: {len(cases) + 2} repaired host geometries, ordinary and optimized Python")
