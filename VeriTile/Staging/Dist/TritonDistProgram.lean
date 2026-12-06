@@ -1262,7 +1262,8 @@ private theorem seqRun_workRuns {P : Type} {l : Launch P} {args : LaunchArgs} {c
 
 /-- Cursor simulation (#46, F2). A sequential run of `agentProgram` from a
 cursor with work `[.code nodes]` and no pending load result, as a CTA whose
-launch order is the identity at every atomic site, leaves the block state of
+launch order is the identity at every site (`horder` quantifies over all
+sites, not only atomic ones), leaves the block state of
 the CTA that upstream `stepStmts` of the nodes' read-back computes: an atomic
 node as `atomicAdd` on its registers, a lifted loop as `forRangeDyn` or
 `forRangeInt` on its bound registers, a lifted branch as `ifThenElse`. This is
