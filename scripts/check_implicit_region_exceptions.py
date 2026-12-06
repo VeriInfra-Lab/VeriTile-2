@@ -26,9 +26,11 @@ EXPECTED = Counter({
     (NEGATIVES, "guarded rejection"): 2,
 })
 # A14 exception E4 (signed 2026-12-06) is for source correspondence only: no Lean
-# module that can see it may use it, apart from its definition and its
-# `regionPrograms = none` theorem. Conservative: a bare `persistentPublish`
-# token in any module importing the D5 kernels counts as a use.
+# module that can see it may use it. The check works per file: the module that
+# defines it and the test module that holds its `regionPrograms = none` theorem
+# are allowed whole, so a use added inside those two files is not caught.
+# Conservative elsewhere: a bare `persistentPublish` token in any module
+# importing the D5 kernels counts as a use.
 AR_MODULE = "bench.dist.moe.moe_reduce_ar.Kernels"
 PERSISTENT = "persistentPublish"
 PERSISTENT_ALLOWED = {AR_PUBLISH, "tests/lean/dist/MoeReturn.lean"}
@@ -83,6 +85,7 @@ def check_no_persistent_consumer(root, files):
                    if re.search(r"\b" + PERSISTENT + r"\b", codes.get(name, "")))
     if users:
         raise ValueError(f"MoeReduceAR.{PERSISTENT} (A14 exception E4) is source correspondence only; used in {users}")
+    # shortcut: only looks for a code mention of the name; building MoeReturn is what proves the theorem.
     if not any(re.search(r"\bMoeReduceAR\.persistentPublish\b", codes.get(n, "")) for n in PERSISTENT_ALLOWED):
         raise ValueError("E4 regionPrograms = none theorem not found")
     print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")

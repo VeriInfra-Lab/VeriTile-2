@@ -15,7 +15,8 @@ END = "remains refused (A13).\n"
 
 
 def main():
-    document = (ROOT / "documents/dist/PrimitiveSources.md").read_text(encoding="utf-8")
+    # read_bytes keeps any CR, so a changed line ending inside the clause changes the digest.
+    document = (ROOT / "documents/dist/PrimitiveSources.md").read_bytes().decode("utf-8")
     section = document.split("\n### A14 `simt_region_handoff`\n", 1)[1].split("\n### ", 1)[0]
     if section.count(START) != 1:
         raise SystemExit(f"A14: expected the lane-source call clause once, found {section.count(START)}")
