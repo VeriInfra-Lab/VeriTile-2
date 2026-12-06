@@ -175,13 +175,23 @@ def boundedBody (source : StatementJitFunction) : TermElabM (Array StmtSyntax ×
     throwError "not the reviewed warp helper parameter list"
   let stmts ← parseBody source.source
   let some (init,cond,loop,res) := shape stmts | throwError "not the reviewed bounded warp loop"
-  let `(tritonExpr| $a:tritonExpr < $b:tritonExpr) := cond | throwError "invalid guard"
+  let `(tritonStmt| $i:ident = $one:num) := init | throwError "invalid counter initializer"
+  -- Bare numeric literals elaborate as `ℝ` in the base Triton DSL (`Main.lean`).
+  -- Triton infers `int32` for `1` and `32`; emit signed integer literals
+  -- (`Op.constInt`) so `i` and `min(len * 2, 32)` stay integer-typed and the
+  -- widened `tl.int64` guards below never emit `Op.floatToInt` (#1177).
+  let oneTerm ← `(($one:num : Int))
+  let init ← `(tritonStmt| $i:ident = $($oneTerm:term))
+  let `(tritonExpr| $a:tritonExpr < min($len:tritonExpr, $cap:tritonExpr)) := cond
+    | throwError "invalid guard"
+  let `(tritonExpr| $limit:num) := cap | throwError "invalid guard cap"
+  let capTerm ← `(($limit:num : Int))
   -- The native laneid result has int32 type (language_extra.py:492–504).
   -- The power-of-two counter fits int32; the min operand is a signed
   -- source integer or a capped natural. Widen only the comparisons:
   -- guardWidening proves they are unchanged on the source integer range.
   -- In particular, len * 2 and min are the original expressions.
-  let cond ← `(tritonExpr| tl.cast($a, tl.int64) < tl.cast($b, tl.int64))
+  let cond ← `(tritonExpr| tl.cast($a, tl.int64) < tl.cast(min($len, $($capTerm:term)), tl.int64))
   let `(tritonStmt| if $left:tritonExpr >= $right:tritonExpr { $inside:tritonStmt* }) := loop[1]!
     | throwError "invalid lane guard"
   let upd ← `(tritonStmt| if tl.cast($left, tl.int64) >= tl.cast($right, tl.int64) { $inside* })
