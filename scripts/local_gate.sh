@@ -180,6 +180,7 @@ else
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.K11CursorLaunch"
              "lake build tests.lean.dist.K11LocalSoundLaunch"
+             "lake build tests.lean.dist.K11BarrierSpec"
              "lake build tests.lean.dist.K15CursorLaunch"
              "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistSignedIntegers"
@@ -227,6 +228,8 @@ else
              "lake build tests.lean.TileLangExpr"
              "lake env lean tests/lean/TileLangAlloc.lean"
              "lake env lean tests/lean/TileLangExpr.lean"
+             "lake build tests.lean.TileLangScalarPaths"
+             "lake env lean tests/lean/TileLangScalarPaths.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"
@@ -312,6 +315,7 @@ else
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
+             "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta"
              "python3 bench/dist/tutorials/T03/check_sources.py"
              "python3 bench/dist/tutorials/T03/check_host_banks.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
