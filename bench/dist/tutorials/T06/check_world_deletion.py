@@ -32,16 +32,18 @@ def order_of(events):
     return graph
 
 
-def early_reader(graph, put, reader):
-    # Produce an actual linear extension or demonstrate that this extra edge cycles.
-    constrained = {**graph, put: graph[put] | {reader}}
+def permits(graph, edges):
+    """Check whether all the requested precedences fit one full host order."""
+    constrained = {node: set(deps) for node, deps in graph.items()}
+    for before, after in edges:
+        constrained[after].add(before)
     try:
         sequence = list(TopologicalSorter(constrained).static_order())
     except CycleError:
         return False
     position = {event: i for i, event in enumerate(sequence)}
-    assert all(position[pre] < position[node] for node, deps in graph.items() for pre in deps)
-    return position[reader] < position[put]
+    assert all(position[pre] < position[node] for node, deps in constrained.items() for pre in deps)
+    return True
 
 
 def check(source, reducers):
@@ -56,6 +58,8 @@ def check(source, reducers):
         for traces, expected in ((before, False), (after, True)):
             graph = order_of(traces)
             list(TopologicalSorter(graph).static_order())
+            puts = [next((r, i) for i, op in enumerate(trace) if op[3] == 'put')
+                    for r, trace in enumerate(traces)]
             for rank, trace in enumerate(traces):
                 (pi, put), = [(i, e) for i, e in enumerate(trace) if e[3] == 'put']
                 region, target, offset = put[5].split('/')
@@ -63,7 +67,13 @@ def check(source, reducers):
                 peer = int(target)
                 (ri, read), = [(i, e) for i, e in enumerate(traces[peer]) if e[0] == 406]
                 assert read[3:6] == ('reduce', f'p2p/{peer}/0', f'output/{peer}/0')
-                assert early_reader(graph, (rank, pi), (peer, ri)) == expected
+                read = (peer, ri)
+                assert permits(graph, [(read, (rank, pi))]) == expected
+                # The signed suffix completes the receiver's own put first, then the sender's.
+                # The two other ranks have not submitted their K12 by the receiver's read.
+                edges = [(puts[peer], puts[rank]), (puts[rank], read)]
+                edges.extend((read, puts[r]) for r in range(4) if r not in (rank, peer))
+                assert permits(graph, edges) == expected
 
 
 if __name__ == '__main__':
