@@ -1,0 +1,354 @@
+"""Offline D2 source/body/ABI audit; never imports or runs the pinned program."""
+import argparse
+import ast
+import re
+import subprocess
+from textwrap import dedent
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[3]))
+from scripts.bench.jit_correspondence import check, call_signature, quotation as lean_quotation
+
+PIN = '9dd3118ad52069791b1ba7915660fc1cc378fa21f787ab70f6ed10affe0a02d8'
+PREFIX = 'single_block_prefix_sum_kernel_scan_scan'
+EXCHANGE = 'exchange_split_offset_2d_intra_node'
+V1 = 'all_to_all_v_2d_kernel'
+V2 = 'all_to_all_v_2d_kernel_v2'
+
+
+def profile(pointers, scalars, constexpr, payload=False):
+    result = dict(pointers=[list(pair) for pair in pointers],
+                  scalars=[list(pair) for pair in scalars], constexpr=constexpr.split())
+    if payload:
+        result.update(dtype_parameters=['payloadType'],
+                      dtype_parameter_types={'payloadType': 'SourceDType'})
+    return result
+
+
+# Independently reviewed against D2:44–53, 146–156, 203–220, 297–309 and
+# the host allocations/calls (545–565, 593–614, 678–695). Both data pointers
+# share the caller's token dtype. Profiler storage is uint64 (profiler/context.py:28,50–53).
+ABIS = {
+    PREFIX: ('prefixSignature', profile(
+        [('split_ptr', 'i32'), ('partial_sum_ptr', 'i32'), ('res_ptr', 'i32')],
+        [('M', 'integer'), ('N', 'integer')], 'num_warps exclusive MAJOR_ALIGN'),
+        'split_ptr partial_sum_ptr res_ptr M N num_warps exclusive MAJOR_ALIGN',
+        {'exclusive': True, 'MAJOR_ALIGN': 1}, 'triton.jit', []),
+    EXCHANGE: ('exchangeSignature', profile(
+        [('in_splits_offsets', 'i32'), ('out_splits_offsets', 'i32'), ('partial_sum_ptr', 'i32'),
+         ('symm_signal_ptr', 'i64')], [], 'num_expert_per_rank rank_in_row has_input_off extra_barrier num_warps'),
+        'in_splits_offsets out_splits_offsets partial_sum_ptr symm_signal_ptr num_expert_per_rank rank_in_row has_input_off extra_barrier num_warps',
+        {'rank_in_row': True, 'has_input_off': False, 'extra_barrier': False, 'num_warps': 32}, 'triton_dist.jit', []),
+    V1: ('v1Signature', profile(
+        [('profiler_buf', 'u64'), ('in_splits_offsets', 'i32'), ('out_splits_offsets', 'i32'),
+         ('local_split_offset', 'i32'), ('partial_sum_ptr', 'i32'), ('signal_pad_ptr', 'i64'),
+         ('recv_data', 'payloadType'), ('send_data', 'payloadType')], [],
+        'token_stride num_expert_per_rank rank_in_row has_input_off MAJOR_ALIGN launch_cooperative_grid num_warps profiling', True),
+        'profiler_buf in_splits_offsets out_splits_offsets local_split_offset partial_sum_ptr signal_pad_ptr recv_data send_data token_stride num_expert_per_rank rank_in_row has_input_off MAJOR_ALIGN launch_cooperative_grid num_warps profiling',
+        {'has_input_off': False, 'MAJOR_ALIGN': 1, 'launch_cooperative_grid': False, 'num_warps': 32, 'profiling': False},
+        'triton_dist.jit', None),
+    V2: ('v2Signature', profile(
+        [('profiler_buf', 'u64'), ('input', 'payloadType'), ('output', 'payloadType'), ('input_splits', 'i32'),
+         ('output_splits', 'i32'), ('send_recv_num_tokens', 'i32'), ('symm_splits_workspace', 'i32'),
+         ('symm_data_workspace', 'payloadType'), ('partial_sum_ptr', 'i32'), ('signal_pad_ptr', 'i64')],
+        [('stage', 'integer')], 'total_stages rank_in_row token_len num_expert_per_rank profiling copy_to_symm_buffer launch_cooperative_grid num_warps COPY_BLOCK_SIZE', True),
+        'profiler_buf input output input_splits output_splits send_recv_num_tokens symm_splits_workspace symm_data_workspace partial_sum_ptr signal_pad_ptr stage total_stages rank_in_row token_len num_expert_per_rank profiling copy_to_symm_buffer launch_cooperative_grid num_warps COPY_BLOCK_SIZE',
+        {'profiling': False, 'copy_to_symm_buffer': True, 'launch_cooperative_grid': False, 'num_warps': 32, 'COPY_BLOCK_SIZE': 1},
+        'triton_dist.jit', ['stage']),
+}
+
+
+def tree(node):
+    return ast.dump(node, include_attributes=False)
+
+
+def expression(text):
+    return ast.parse(text, mode='eval').body
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def verify_launches(functions):
+    # Expected *ordered* positional/keyword launch operands, including the cooperative
+    # options splat. The split between positionals and keywords matters to the Python ABI.
+    calls = {
+        'all_to_all_v_offset_op': '''all_to_all_v_2d_kernel[grid](
+          in_splits_offsets=in_splits_offsets, out_splits_offsets=out_splits_offsets,
+          partial_sum_ptr=ctx.partial_sum_buf, num_expert_per_rank=ctx.ne,
+          rank_in_row=rank_in_row, has_input_off=has_input_offset,
+          profiler_buf=ctx.profile_buf, profiling=profiling, local_split_offset=ctx.local_offset_buf,
+          signal_pad_ptr=ctx.signal_buf, recv_data=recv_data, send_data=send_data,
+          token_stride=ctx.token_len_elem, MAJOR_ALIGN=major_align,
+          **launch_cooperative_grid_options(), num_warps=32)''',
+        'all_to_all_v_offset_op_v2': '''all_to_all_v_2d_kernel_v2[grid](
+          ctx.profile_buf, input, output, in_splits, out_splits, ctx.num_send_recv_tokens,
+          ctx.split_meta_buf, ctx.data_meta_buf, stage=current_stage, total_stages=ctx.total_stages,
+          partial_sum_ptr=ctx.partial_sum_buf, signal_pad_ptr=ctx.signal_buf,
+          num_expert_per_rank=ctx.ne, rank_in_row=rank_in_row, profiling=profiling,
+          token_len=ctx.token_len_elem, copy_to_symm_buffer=copy_to_symm_buffer,
+          **launch_cooperative_grid_options(), num_warps=32, COPY_BLOCK_SIZE=copy_block_size)''',
+    }
+    extra = {
+        'all_to_all_v_offset_op': [],
+        'all_to_all_v_offset_op_v2': ['copy_block_size = (1024 * 32) // input.element_size()',
+                                      'copy_block_size = 1 << (copy_block_size.bit_length() - 1)',
+                                      'current_stage = ctx.get_stage()'],
+    }
+    for name, launch in calls.items():
+        host = functions[name]
+        expected = expression(launch)
+        actual = [node for node in ast.walk(host) if isinstance(node, ast.Call)
+                  and tree(node.func) == tree(expected.func)]
+        require(len(actual) == 1 and tree(actual[0]) == tree(expected), f'{name}: launch ABI differs')
+        body = [tree(stmt) for stmt in host.body]
+        for statement in ['grid = (ctx.ne, ) if grid_size is None else (grid_size, )'] + extra[name]:
+            require(body.count(tree(ast.parse(statement).body[0])) == 1, f'{name}: host launch binding differs')
+    # Preserve both public V1 entry specializations (including the supplied-offset route).
+    for name, rank_in_row, has_input_offset, align in [
+        ('all_to_all_vdev_2d', True, False, 'major_align'),
+        ('all_to_all_vdev_2d_offset', False, True, '1'),
+    ]:
+        calls = [n for n in ast.walk(functions[name]) if isinstance(n, ast.Call)
+                 and ast.unparse(n.func) == 'all_to_all_v_offset_op']
+        require(len(calls) == 1, f'{name}: expected one shared host call')
+        kwargs = {kw.arg: ast.unparse(kw.value) for kw in calls[0].keywords}
+        require(kwargs['rank_in_row'] == str(rank_in_row) and kwargs['has_input_offset'] == str(has_input_offset)
+                and kwargs['major_align'] == align, f'{name}: host specialization differs')
+
+
+
+def verify_specialization(quotation, name):
+    header, _ = lean_quotation(quotation, name, raw_python=True)
+    require('let launch_cooperative_grid : Bool := Bool.true\n' in header and
+            'let profiling : Bool := Bool.false\n' in header,
+            f'{name}: approved cooperative/profiling specialization differs')
+
+def verify(source, quotation, *, pinned=True):
+    if pinned:
+        require(sha256(source.encode()).hexdigest() == PIN, 'D2 pinned source bytes differ')
+    functions = {fn.name: fn for fn in ast.parse(source).body if isinstance(fn, ast.FunctionDef)}
+    decorated = [fn.name for fn in functions.values()
+                 if any(ast.unparse(dec.func if isinstance(dec, ast.Call) else dec) in
+                        {'triton.jit', 'triton_dist.jit'} for dec in fn.decorator_list)]
+    require(decorated == list(ABIS), 'D2 must contain all four decorated functions in source order')
+    for name, (signature, abi, order, defaults, decorator, no_specialize) in ABIS.items():
+        function = functions[name]
+        parameters = [arg.arg for arg in function.args.args]
+        require(parameters == order.split(), f'{name}: Python argument order differs')
+        require(dict(zip(parameters[len(parameters)-len(function.args.defaults):],
+                         map(ast.literal_eval, function.args.defaults))) == defaults,
+                f'{name}: Python defaults differ')
+        expected = decorator if no_specialize is None else f'{decorator}(do_not_specialize={no_specialize!r})'
+        require([tree(dec) for dec in function.decorator_list] == [tree(expression(expected))],
+                f'{name}: JIT decorator differs')
+        result = check(source, quotation, name, name, signature, abi)
+        require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', f'{name}: {result}')
+        if name in (V1, V2):
+            verify_specialization(quotation, name)
+    verify_launches(functions)
+
+
+
+def verify_repair(source, repaired, quotation):
+    # Owner decision bm: exactly one CTA barrier before the V1 block-get call.
+    # The same V1 kernel body is selected by both pinned host routes.
+    call = ('        libshmem_device.getmem_nbi_block(recv_data + write_offset, '
+            'send_data + read_offset, chunk_size_bytes, peer)\n')
+    require(source.count(call) == 1 and repaired == source.replace(call, '        __syncthreads()\n' + call, 1),
+            'repair differs from the single V1 pre-get barrier')
+    signature, abi, *_ = ABIS[V1]
+    result = check(repaired, quotation, V1, V1 + '_repaired', signature, abi)
+    require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', 'repaired V1 body/ABI differs')
+    verify_specialization(quotation, V1 + '_repaired')
+    verify_launches({fn.name: fn for fn in ast.parse(repaired).body if isinstance(fn, ast.FunctionDef)})
+
+
+def repair_rejection_controls(source, repaired, quotation):
+    start = quotation.index('def ' + V1 + '_repaired\n')
+    candidate = quotation[start:]
+    call = '        __syncthreads()\n        libshmem_device.getmem_nbi_block(recv_data + write_offset, '
+    require(candidate.count(call) == 1, 'candidate barrier is missing')
+    for py, lean in [(source, quotation), (repaired, quotation[:start] + candidate.replace(call, call.split('\n', 1)[1], 1))]:
+        try:
+            verify_repair(source, py, lean)
+        except ValueError:
+            continue
+        raise AssertionError('missing repair barrier was accepted')
+
+def rejection_controls(source, quotation):
+    # Mutate the full-body quotation, ABI type, and original host launch separately.
+    # The last control bypasses the pin deliberately to exercise the AST launch check.
+    for py, lean in [
+        (source, quotation.replace('peer = (rank + peer_off) % world_size', 'peer = rank', 1)),
+        (source, quotation.replace('("signal_pad_ptr", .i64)', '("signal_pad_ptr", .i32)', 1)),
+        (source, quotation.replace('let launch_cooperative_grid : Bool := Bool.true',
+                                   'let launch_cooperative_grid : Bool := Bool.false', 1)),
+        (source, quotation.replace('let profiling : Bool := Bool.false',
+                                   'let profiling : Bool := Bool.true', 1)),
+        (source.replace('stage=current_stage,', 'stage=0,', 1), quotation),
+        (source.replace('num_warps=32,\n        COPY_BLOCK_SIZE', 'num_warps=16,\n        COPY_BLOCK_SIZE', 1), quotation),
+    ]:
+        require(py != source or lean != quotation, 'mutation no longer applies')
+        try:
+            verify(py, lean, pinned=False)
+        except ValueError:
+            continue
+        raise AssertionError('source/ABI mutation unexpectedly accepted')
+
+
+
+def verify_typed_tails(source, repaired, module):
+    expected = profile([('recv_data', 'bf16'), ('send_data', 'bf16'), ('source_offset', 'i32')],
+                       [('write_offset', 'i64'), ('read_offset', 'i64'), ('chunk_size_bytes', 'i64'),
+                        ('peer', 'integer'), ('task_id', 'integer'), ('local_off', 'i32')], '')
+    require(call_signature(module, 'pullTailBF16Signature') == expected, 'BF16 tail client ABI differs')
+    for python, name, length in [(source, 'originalPullTailBF16', 2),
+                                 (repaired, 'repairedPullTailBF16', 3)]:
+        fn = next(f for f in ast.parse(python).body if isinstance(f, ast.FunctionDef) and f.name == V1)
+        loop = next(n for n in fn.body if isinstance(n, ast.For))
+        header, body = lean_quotation(module, name, raw_python=True)
+        actual = ast.parse(dedent(body)).body
+        require([tree(n) for n in actual] == [tree(n) for n in loop.body[-length:]], f'{name}: tail differs')
+        signature = 'with_triton_call pullTailBF16Signature call_args ['
+        require(signature in header, f'{name}: missing explicit runtime bindings')
+        bindings = header.split(signature, 1)[1].split(']', 1)[0]
+        require([a.strip() for a in bindings.split(',')] ==
+                [f'{n} := {n}' for n, _ in expected['scalars']], f'{name}: runtime bindings differ')
+
+
+def verify_elaboration(fixture):
+    """Check accepted source adapters and exact refusals on the merged frontend.
+
+    Bind the source bodies from the *same* correspondence-checked quotation.
+    Only elaboration metadata changes; no Python statement is rewritten, removed
+    or moved. The merged checked A14 adapter is explicitly opted into; the
+    clause itself is still unsigned pending the committed P1/P2 evidence.
+    """
+    names = [PREFIX, EXCHANGE, V1, V1 + '_repaired', V2]
+    definitions = list(re.finditer(r'^def (\w+)\n', fixture, re.M))
+    require([m.group(1) for m in definitions] == names, 'complete fixture declarations changed')
+    end = fixture.index('end VeriTile.Bench.AllToAllVdev2DOffset')
+    clients = {m.group(1): fixture[m.start():definitions[i+1].start() if i+1 < len(definitions) else end]
+               for i, m in enumerate(definitions)}
+    header = fixture[:definitions[0].start()].replace(
+        'import VeriTile.Dist.Frontend.TritonExt.Profiler',
+        'import VeriTile.Dist.Frontend.TritonDist.DistProcedures\n'
+        'import VeriTile.Dist.Frontend.TritonExt.Profiler', 1)
+    header += ('open VeriTile.Dist.Frontend.TritonDist.DistProcedures\n'
+               'open VeriTile.Dist.Frontend.TritonDist.LaneSource\n'
+               'open VeriTile.Dist.Frontend.TritonExt.PointerElementAlias\n'
+               'set_option maxRecDepth 24000\nset_option maxHeartbeats 60000000\n')
+    footer = '\nend VeriTile.Bench.AllToAllVdev2DOffset\n'
+
+    def bind_source(name, source_name, binding_name, lane):
+        signature, abi, order, defaults, *_ = ABIS[name]
+        params = ','.join(order.split())
+        constexpr = ','.join(abi['constexpr'])
+        # Preserve the unmodified raw body (including whitespace and comments).
+        body = clients[name].split('in triton {', 1)[1].rsplit('}', 1)[0]
+        values = ', '.join(f'("{k}", .bool Bool.{str(v).lower()})' if isinstance(v, bool)
+                           else f'("{k}", .nat {v})' for k, v in defaults.items())
+        return (f'def {source_name} : SourceProcedure := with_dist_source in\n'
+                f'  with_triton_params ({params}) constexpr_args [{constexpr}] in triton {{{body}}}\n'
+                f'def {binding_name} : Binding where\n'
+                f'  source := {source_name}\n  signature := {signature}\n'
+                f'  lane := Bool.{str(lane).lower()}\n  defaults := [{values}]\n')
+
+    prefix = bind_source(PREFIX, 'prefixSource', 'prefixBinding', True)
+    exchange = bind_source(EXCHANGE, 'exchangeSource', 'exchangeBinding', False)
+
+    def invoke(client, signature, bindings):
+        wrapper = ('  with_checked_dist_procedures [' +
+                   ', '.join(f'{name} := {binding}' for name, binding in bindings) + '] in\n')
+        marker = f'  with_triton_signature {signature}'
+        require(client.count(marker) == 1, 'signature wrapper differs')
+        return client.replace(marker, wrapper + marker, 1)
+
+    def specialize(client, variables, values):
+        old = f'    ({" ".join(variables)} : Bool) : Body :=\n'
+        require(client.count(old) == 1, 'Boolean binder differs')
+        remaining = [name for name in variables if name not in values]
+        new = (f'    ({" ".join(remaining)} : Bool)' if remaining else '   ') + ' : Body :=\n'
+        new += ''.join(f'  let {name} : Bool := Bool.{str(value).lower()}\n'
+                       for name, value in values.items())
+        return client.replace(old, new, 1)
+
+    def replay(label, client, bindings='', diagnostic=None):
+        result = subprocess.run(['lake', 'env', 'lean', '--stdin'],
+                                input=header + bindings + client + footer, text=True,
+                                cwd=HERE.parents[3], capture_output=True, check=False)
+        messages = [line.split('error: ', 1)[1] for line in (result.stdout + result.stderr).splitlines()
+                    if 'error: ' in line]
+        messages = [re.sub(r'^<input>:\d+:\d+: ', '', msg) for msg in messages]
+        if diagnostic is None:
+            require(result.returncode == 0 and not messages,
+                    f'{label}: expected elaboration; got {result.returncode}, {messages!r}')
+            print(f'{label}: elaborated', flush=True)
+        else:
+            require(result.returncode == 1 and messages == [diagnostic],
+                    f'{label}: expected only {diagnostic!r}; got {result.returncode}, {messages!r}')
+            print(f'{label}: expected frontend refusal ({diagnostic})', flush=True)
+
+    # Whole-root prefix does not need a composed A14 handoff. The merged
+    # checked adapter admits both exchange routes, including P2 when offsets
+    # are computed by the nested prefix call.
+    root = clients[PREFIX].replace('  with_triton_signature',
+                                  '  with_lane_source in\n  with_triton_signature', 1)
+    replay(PREFIX, root)
+    exchange_root = invoke(clients[EXCHANGE], 'exchangeSignature', [(PREFIX, 'prefixBinding')])
+    diagnostic = 'TritonDist: checked region requires a supported launch-determined source path'
+    for has_input_off in (True, False):
+        for rank_in_row in (True, False):
+            for extra_barrier in (True, False):
+                values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off, extra_barrier=extra_barrier)
+                label = f'{EXCHANGE} ({values})'
+                root = specialize(exchange_root, ['rank_in_row', 'has_input_off', 'extra_barrier'], values)
+                replay(label, root, prefix)
+
+    # The checked adapter admits both actual V1 routes (P1, and P2 on the
+    # computed-offset route) and their other Boolean combinations. The bm
+    # repair is still refused: its added D2:291 CTA barrier is outside ck(b).
+    for name in (V1, V1 + '_repaired'):
+        root = invoke(clients[name], '(v1Signature payloadType)',
+                      [(PREFIX, 'prefixBinding'), (EXCHANGE, 'exchangeBinding')])
+        # Concrete BF16 payload for the per-route probes; the retained ABI and
+        # quoted source remain polymorphic.
+        root = root.replace('    (payloadType : SourceDType)\n', '', 1)
+        root = root.replace('  let launch_cooperative_grid',
+                            '  let payloadType : SourceDType := .bf16\n  let launch_cooperative_grid', 1)
+        for has_input_off in (True, False):
+            for rank_in_row in (True, False):
+                values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off)
+                replay(f'{name} ({values})', specialize(root, ['rank_in_row', 'has_input_off'], values),
+                       prefix + exchange, None if name == V1 else diagnostic)
+    # V2 is retained and audited for source/ABI correspondence but is explicitly
+    # deferred from the typed #183/#1097 root inventory by decision cj (#1139).
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
+    args = parser.parse_args()
+    source = (HERE / 'all_to_all_vdev_2d_offset.py').read_bytes().decode('utf-8')
+    repaired = (HERE / 'all_to_all_vdev_2d_offset_fixed.py').read_bytes().decode('utf-8')
+    module = (HERE / 'Kernels.lean').read_text()
+    fixture = (HERE / 'SourceCases.lean.in').read_text()
+    quotation = module + '\n' + fixture
+    verify(source, quotation)
+    verify_repair(source, repaired, quotation)
+    rejection_controls(source, quotation)
+    repair_rejection_controls(source, repaired, quotation)
+    verify_typed_tails(source, repaired, module)
+    if args.elaboration:
+        verify_elaboration(fixture)
+    print('D2: pinned bytes, 4/4 complete original bodies and 1 repaired V1 body, type profiles, exact launch ABIs (both V1 routes), 8 rejection controls.')
+    print('D2 typed ABI and BF16 source-tail correspondence passed; full-body positive and negative frontend probes are checked with --elaboration.')
+
+
+if __name__ == '__main__':
+    main()

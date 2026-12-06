@@ -47,6 +47,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_fork_replay"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 -B -m unittest scripts.test_jit_correspondence"
+          "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
           "python3 scripts/gen_trust_report.py --check"
           "python3 -B -m unittest scripts.test_gen_trust_report"
           "python3 scripts/check_frozen_base.py"
@@ -294,6 +295,8 @@ else
              "python3 bench/dist/moe/moe_reduce_ar/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
+             "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels"
              "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels"
