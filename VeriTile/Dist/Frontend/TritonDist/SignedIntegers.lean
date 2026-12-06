@@ -46,6 +46,8 @@ private structure Facts where
   /-- Pointer parameters of the call signature and names bound to pointer arithmetic on them.
   Their offsets are address arithmetic, not program-index values (#993). -/
   pointers : List Name := []
+  /-- Known signed int32 pointer roots on this path, including unrebound aliases. -/
+  int32Pointers : List Name := []
   /-- Active `for ... in range(...)` induction variables not yet reassigned on this path (#1094). -/
   loopVars : List Name := []
   /-- `(x, b)` records that an active loop variable `x` satisfies `x ≥ b` on this guarded branch
@@ -113,21 +115,46 @@ private partial def hasIndexOperand (facts : Facts) (e : Operand) : Bool :=
   | _ => knownIndex facts e || (nameOf? e).any facts.uncertain.contains
 
 /-- A pointer, or a sum or difference whose pointer operand is one (Triton's `addptr`). -/
-private partial def pointerRooted (facts : Facts) (e : Operand) : Bool :=
+private partial def pointerRooted (roots : List Name) (e : Operand) : Bool :=
   match e with
-  | `(tritonExpr| ($x:tritonExpr)) => pointerRooted facts x
-  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) => pointerRooted facts a || pointerRooted facts b
-  | `(tritonExpr| $a:tritonExpr - $_:tritonExpr) => pointerRooted facts a
-  | _ => (nameOf? e).any facts.pointers.contains
+  | `(tritonExpr| ($x:tritonExpr)) => pointerRooted roots x
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) => pointerRooted roots a || pointerRooted roots b
+  | `(tritonExpr| $a:tritonExpr - $_:tritonExpr) => pointerRooted roots a
+  | _ => (nameOf? e).any roots.contains
 
 private def weakOffset (rhs : Operand) : Bool :=
   match rhs with
   | `(tritonExpr| $_:num) | `(tritonExpr| $_:ident) | `(tritonExpr| $($_:term)) => Bool.true
   | _ => Bool.false
 
+open scoped VeriTile.Dist.Frontend.TritonDist in
+/-- A bare Python integer below 2^31 is a signed int32 in a language_extra
+store to an int32 pointer. Leave explicit payloads for the signed-storage check. -/
+private def signedStoreLiteral (roots : List Name) (s : Syntax) : TermElabM Syntax := do
+  let operands := match (⟨s⟩ : TSyntax `extraCallStmt) with
+    | `(extraCallStmt| st($p:tritonExpr, $v:tritonExpr))
+    | `(extraCallStmt| st($p:tritonExpr, $v:tritonExpr, scope=$_:tritonExpr, semantic=$_:tritonExpr))
+    | `(extraCallStmt| st($p:tritonExpr, $v:tritonExpr, semantic=$_:tritonExpr, scope=$_:tritonExpr)) =>
+      some (p, v)
+    | _ => none
+  let some (p, v) := operands | return s
+  let `(tritonExpr| $n:num) := v | return s
+  unless pointerRooted roots p && n.getNat < 2^31 do return s
+  let signed ← `(($n:num : Int))
+  let typed ← `(tritonExpr| $($signed:term))
+  return s.setArgs (s.getArgs.map fun arg => if arg == v.raw then typed.raw else arg)
+
 /-- Rebuild only subtraction nodes that would otherwise saturate as Nat. -/
 private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax := do
   if s.getKind == choiceKind then return s.setArgs (← s.getArgs.mapM (expression facts))
+  -- The typed tl.store adapter has already inferred the destination dtype.
+  -- Preserve a Python int source instead of introducing an opaque real-to-int cast.
+  if let `(tritonExpr| tl.implicit_store_cast($n:num, tl.int32)) := s then
+    if n.getNat < 2^31 then
+      -- A bare Lean antiquotation in a payload position defaults to a real
+      -- store. Keep the signed storage cast around the already signed literal.
+      let signed ← `(($n:num : Int))
+      return (← `(tritonExpr| tl.cast($($signed:term), tl.int32))).raw
   if let `(tritonExpr| $lhs:tritonExpr - $rhs:tritonExpr) := s then
     let name := nameOf? lhs
     if name.any facts.uncertain.contains then
@@ -164,7 +191,7 @@ private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax :
         let id := mkIdentFrom lhs name
         if (← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))).isSome then
           return lhs.raw
-  return rebuilt
+  return ← signedStoreLiteral facts.int32Pointers rebuilt
 
 /-- Visit only containers that carry algorithm syntax. In particular, a Nat
 literal or a shape in the same statement need not be reduced or inspected. -/
@@ -214,6 +241,7 @@ private def invalidate (facts : Facts) (names : List Name) : Facts :=
     zero := facts.zero.filter (!names.contains ·)
     atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c
     pointers := facts.pointers.filter (!names.contains ·)
+    int32Pointers := facts.int32Pointers.filter (!names.contains ·)
     loopVars := facts.loopVars.filter (!names.contains ·)
     loopLower := facts.loopLower.filter fun (x, _) => !names.contains x }
 
@@ -226,6 +254,9 @@ private def rangeLoopVar? (s : Syntax) : Option Name :=
 /-- A checked += keeps the register signed in every iteration. Other writes,
 including loop induction variables and tuple destinations, require a fresh type. -/
 private partial def clobbers (s : Syntax) : List Name := Id.run do
+  -- A keyword argument such as `scope="sys"` inside st or atomic_add is not
+  -- an assignment to the pointer arguments that precede it.
+  if s.isOfKind ``pendingExtraStmt || s.isOfKind ``pendingExtraExpr then return []
   if let `(tritonStmt| $_:ident += $_:tritonExpr) := s then return []
   return writesHere s ++ s.getArgs.toList.flatMap clobbers
 
@@ -237,11 +268,18 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
   if s.getKind == choiceKind then
     let alts ← s.getArgs.mapM (lower facts)
     return (s.setArgs (alts.map Prod.fst), alts[0]!.2)
-  if let `(tritonStmt| tl.region $i:ident = $_:tritonDType $[, $is:ident = $_:tritonDType]*) := s then
-    return (s, { facts with pointers := ((#[i] ++ is).toList.map (·.getId.eraseMacroScopes) ++ facts.pointers).eraseDups })
+  if let `(tritonStmt| tl.region $i:ident = $d:tritonDType $[, $is:ident = $ds:tritonDType]*) := s then
+    let declared := (#[i] ++ is).zip (#[d] ++ ds)
+    let signed := declared.toList.filterMap fun (id, dtype) =>
+      match dtype with
+      | `(tritonDType| tl.int32) => some id.getId.eraseMacroScopes
+      | _ => none
+    return (s, { facts with
+      pointers := ((#[i] ++ is).toList.map (·.getId.eraseMacroScopes) ++ facts.pointers).eraseDups
+      int32Pointers := (signed ++ facts.int32Pointers).eraseDups })
   if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
     let name := dst.getId.eraseMacroScopes
-    let pointer := pointerRooted facts rhs
+    let pointer := pointerRooted facts.pointers rhs
     let index := knownIndex facts rhs || (match rhs with
       | `(tritonExpr| $lhs:tritonExpr - $offset:tritonExpr) => knownIndex facts lhs && weakOffset offset
       | _ => Bool.false)
@@ -251,6 +289,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
       | _ => Bool.false
     let next : Facts := { facts with
       pointers := (if pointer then [name] else []) ++ facts.pointers.filter (· != name)
+      int32Pointers := (if pointerRooted facts.int32Pointers rhs then [name] else []) ++ facts.int32Pointers.erase name
       indices := (if index then [name] else []) ++ facts.indices.erase name
       uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
       written := name :: facts.written
