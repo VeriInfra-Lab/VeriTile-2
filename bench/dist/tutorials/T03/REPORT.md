@@ -51,6 +51,12 @@ At four ranks and two bytes per rank, the [public client](../../../../tests/lean
 
 The proof composes the sixteen calls sequentially, starting each call from the previous two-role run’s completed memory. The host has no barrier between timing calls (T03:240–246), and the cross-PE overlap that the double buffer accommodates remains open. In the fixture both destination banks initially contain 90. After all sixteen calls PE1’s selected bytes are 1, 2 in buf0 and −79, −79 in buf1. Its two flag slots retain 25 and 26. The untouched adjacent owner byte is 3. After arbitrary first-fifteen completions, the slot for the final call holds 24; that value cannot fire EQ26. A completed sequence exists, with an actual delivery followed by the peer EQ on each call. The recording Python test checks the real host’s one owner copy, one reference comparison and 15 timed calls. The complete K3/K4 CTA grid, other rank pairs, and progress from arbitrary prefixes remain open.
 
+## Joining the K3 waiting CTA
+
+For four ranks and 128 threads, the [quoted K3 client](Proofs/WaitingCta.lean) reaches one A14 entry and the GE128 exit in each rank’s self CTA. It also extracts all 128 PE0/PID0 lane programs. Lanes 1, 2 and 3 each wait on their matching PE0 flag slot at EQ11. All 128 lanes contribute to the same private exit word.
+
+The [signed scheduling client](../../../../tests/lean/dist/T03WaitingCta.lean) executes the extracted groups. Its fixture sets the three peer words to 11 and the shared entry and exit words to zero. It produces 261 issued events, including all three acquires. The parent cannot return after 127 lane arrivals and returns after the 128th. A schedule retires all 129 actors, and each actor’s complete source-derived event sequence occurs in every completed schedule of this launch. Establishing the fixture's three publications in the same distributed execution, K4's larger CTA, physical signed host-word representation for the whole grid, global S7, and arbitrary-prefix progress remain open.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -58,7 +64,7 @@ From the repository root run:
 ```bash
 python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
-lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls
+lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta
 python3 -B scripts/check_docs.py
 ```
 
