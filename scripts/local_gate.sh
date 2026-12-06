@@ -141,6 +141,7 @@ else
              "lake build tests.lean.dist.StateViews"
              "lake build tests.lean.dist.SourceHelpers"
              "lake build tests.lean.dist.WarpPrefixSource tests.lean.dist.WarpPrefixPremise"
+             "lake build tests.lean.dist.WarpPremiseC1"
              "lake build tests.lean.dist.LaneSource"
              "lake build tests.lean.dist.D2RepeatedK11"
              "lake build tests.lean.dist.DistProcedures"
