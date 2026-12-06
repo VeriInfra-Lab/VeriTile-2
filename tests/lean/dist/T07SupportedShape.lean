@@ -143,7 +143,7 @@ theorem tail_grid :
     512 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
 
 /-- Above signed-int32 tile IDs, the actual increment can
-produce a negative tile ID on geometry accepted by the host. This is a register
+produce a negative tile ID on geometry passing the earlier row guard. This is a register
 cut with a representable previous ID, independent of GPU allocation limits. -/
 theorem wrapped_tile :
     Geometry.hostAccepts 2 2 4194304 128 1 = Bool.true ∧
@@ -158,6 +158,39 @@ theorem fourth_turn :
     (19%6,19/6) = (1,3) ∧ Grouped.coords 11 2 8 19 = (9,1) := by
   exact ⟨(Grouped.persistent_owner (total:=22) (sms:=6) (tile:=19) (by decide) (by decide)).2.2,
     by decide,by decide⟩
+
+/-- Evaluate the row, column and K tile counts and their row–column product
+in the quoted repaired K17 prologue, starting with its scalar shape registers. -/
+private def prologueCount (m n bm bn rank world : Nat) : Option Int := do
+  let body := Geometry.sourceBody Bool.true m n 64 rank world bm bn 64 8 132 1 world (by decide)
+  let some (.code pre) := body.nodes.head? | none
+  let shape := (default : BlockState).setReg "M" .int [] (Tile.scalar (m:Int))
+  let shape := shape.setReg "N" .int [] (Tile.scalar (n:Int))
+  let shape := shape.setReg "K" .int [] (Tile.scalar 64)
+  let out ← ((pre.drop 1).take 4).foldlM (fun t cmd => Concurrent.evalStage 1 cmd t) shape
+  let count ← out.regs .int [] "num_tiles"
+  return count.data PUnit.unit
+
+/-- The public grouped theorem applies to the maximum signed count. At the
+next count the quoted product is 2³¹ in S3's integer register and the public
+premise rejects it, although the largest zero-based ID still fits int32. -/
+theorem count_endpoints :
+    prologueCount 2147483647 256 1 256 0 1 = some 2147483647 ∧
+    prologueCount 4194304 16777216 128 256 1 2 = some 2147483648 ∧
+    Geometry.launchAccepts 1 1 2147483647 1 0 256 64 256 64 132 = Bool.true ∧
+    Geometry.launchAccepts 2 2 2097152 128 1 16777216 64 256 64 132 = Bool.false ∧
+    (BitVec.ofNat 32 2147483647).toInt = 2147483647 ∧
+    (BitVec.ofNat 32 2147483648).toInt = -2147483648 := by
+  have _ := Geometry.accepted_launch_tiles (w:=1) (l:=1) (rows:=1) (bm:=128) (rank:=0)
+    (N:=0) (K:=64) (bn:=256) (bk:=64) (sms:=132) (by decide) 1
+  have _ := Geometry.accepted_grouped_tiles (w:=1) (l:=1) (rows:=2147483647) (bm:=1) (rank:=0)
+    (by decide) 256 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
+  fail_if_success
+    have _ := Geometry.accepted_grouped_tiles (w:=2) (l:=2) (rows:=2097152) (bm:=128) (rank:=1)
+      (by decide) 16777216 64 256 64 8 132 1 (by decide) (by decide) (by decide) (by decide)
+  exact ⟨by rfl', by rfl', by decide, by decide, by decide, by decide⟩
+
+#axiomsClean count_endpoints
 
 #axiomsClean fourth_turn
 

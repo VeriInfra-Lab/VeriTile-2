@@ -470,10 +470,11 @@ theorem grouped_from_source (fixed : Bool) (w l m bm r N K bn bk group sms value
 
 /-- Over the repaired host's domain, the grouped source cut and the row-swizzle
 cut compose to a bijection onto all output tile coordinates. The launch metadata
-supplies a positive column grid/group and its tile IDs must fit signed int32. -/
+supplies a positive column grid/group. The tile count and hence every valid
+zero-based tile ID must fit signed int32. -/
 theorem accepted_grouped_tiles {w l rows bm rank : Nat} (accepts : hostAccepts w l rows bm rank = Bool.true)
     (N K bn bk group sms value : Nat) (fit : sms < 2^31)
-    (hc : 0 < cdiv N bn) (hg : 0 < group) (ids : cdiv (w*rows) bm * cdiv N bn ≤ 2^31) :
+    (hc : 0 < cdiv N bn) (hg : 0 < group) (countFits : cdiv (w*rows) bm * cdiv N bn < 2^31) :
     let nr := cdiv (w*rows) bm
     let nc := cdiv N bn
     let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk group sms value l fit
@@ -487,9 +488,45 @@ theorem accepted_grouped_tiles {w l rows bm rank : Nat} (accepts : hostAccepts w
   obtain ⟨grid,arith⟩ := Grouped.permutation (rows := cdiv (w*rows) bm) hc hg
   refine ⟨grid.trans (sw.prodCongr (Equiv.refl _)),fun t => ⟨(grid t).1,?_,(hSw (grid t).1).1⟩⟩
   have src := grouped_from_source Bool.true w l (w*rows) bm rank N K bn bk group sms value
-    (cdiv (w*rows) bm) (cdiv N bn) t.val fit (lt_of_lt_of_le t.isLt ids) hc hg t.isLt
+    (cdiv (w*rows) bm) (cdiv N bn) t.val fit (by have := t.isLt; omega) hc hg t.isLt
   rw [←arith t] at src
   exact src
+
+/-- Natural-number geometry accepted by the repaired host, including cx after
+it obtains the GEMM SM budget. The source launch fixes GROUP_SIZE_M to 8. -/
+def launchAccepts (w l rows bm rank N K bn bk sms : Nat) : Bool :=
+  let M := w * rows
+  let tm := cdiv M bm
+  let tn := cdiv N bn
+  let tk := cdiv K bk
+  hostAccepts w l rows bm rank && decide (0 < bn ∧ 0 < bk ∧ 0 < sms ∧
+    max (max (M + bm) (N + bn)) (K + bk) ≤ 2^31 ∧
+    max (max (tm * tn) (8 * tn)) (tk * cdiv (tm * tn) sms) < 2^31)
+
+/-- Every guarded host geometry has the grouped-source permutation, including
+an empty column grid. The SM budget has the source quotation’s signed width. -/
+theorem accepted_launch_tiles {w l rows bm rank N K bn bk : Nat} {sms : Fin (2^31)}
+    (accepts : launchAccepts w l rows bm rank N K bn bk sms = Bool.true)
+    (value : Nat) :
+    let nr := cdiv (w*rows) bm
+    let nc := cdiv N bn
+    let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk 8 sms value l sms.isLt
+    ∃ grid : Fin (nr*nc) ≃ Fin nr × Fin nc, ∀ t : Fin (nr*nc), ∃ pre : Fin nr,
+      sourceGrouped body (groupedEntry nr nc 8 sms t) = some ((pre.val:Int),((grid t).2.val:Int)) ∧
+      sourceSwizzle body (rowEntry w l rank pre nr (cdiv rows bm)) = some ((grid t).1.val:Int) := by
+  simp only [launchAccepts, Bool.and_eq_true, decide_eq_true_eq, max_lt_iff] at accepts
+  obtain ⟨shape, _, _, _, _, ⟨⟨count, _⟩, _⟩⟩ := accepts
+  by_cases hc : 0 < cdiv N bn
+  · exact accepted_grouped_tiles shape N K bn bk 8 sms value sms.isLt hc (by decide) count
+  · have noCol (x : Fin (cdiv N bn)) : False := by have := x.isLt; omega
+    have noTile (x : Fin (cdiv (w*rows) bm * cdiv N bn)) : False := by
+      have h : cdiv N bn = 0 := by omega
+      simpa [h] using x.isLt
+    exact ⟨⟨fun x => (noTile x).elim, fun p => (noCol p.2).elim,
+      fun x => (noTile x).elim, fun p => (noCol p.2).elim⟩, fun x => (noTile x).elim⟩
+
+#axiomsClean accepted_launch_tiles
+#print_trust_assumptions accepted_launch_tiles
 
 #axiomsClean accepted_grouped_tiles
 #print_trust_assumptions accepted_grouped_tiles
