@@ -24,6 +24,7 @@ class WitnessGate(unittest.TestCase):
             shutil.copyfile(SCRIPTS / name, self.root / 'scripts' / name)
         self.pending()
         self.pending(name='SELF_WITNESSED')
+        self.prop_exempt()
         ledger = self.root / 'documents/dist'
         ledger.mkdir(parents=True)
         self.statements = ledger / 'FrozenStatements.tsv'
@@ -48,6 +49,21 @@ class WitnessGate(unittest.TestCase):
                                'theorem letPremise : let x := 1; x = 2 → False := by decide\n'
                                'theorem forallNat : True ∧ ∀ n : Nat, n + 0 = n := ⟨trivial, fun _ => rfl⟩\n'
                                'theorem existsNat : True ∧ ∃ n : Nat, n = 1 := ⟨trivial, 1, rfl⟩\n'
+                               'structure OpaqueData where x : Nat\n'
+                               'theorem deg_trans (h : False) : ([1] ++ [2,3] : List Nat).length = 3 := by\n'
+                               '  have _ := appendLength [1] [2,3]; exact h.elim\n'
+                               'theorem deg_rules (d : OpaqueData) (h : False) : (fun _ : Nat => False) 0 → ([] : List Nat).length = 0 := by\n'
+                               '  have _ := appendLength [] []; exact h.elim\n'
+                               'abbrev HiddenVac := False → ([1] ++ [2,3] : List Nat).length = 3\n'
+                               'theorem deg_abbrev : HiddenVac := fun h => by have _ := appendLength [1] [2,3]; exact h.elim\n'
+                               'theorem deg_let : let x := 1; x = 2 → ([1] ++ [2,3] : List Nat).length = 3 := fun h => by\n'
+                               '  have _ := appendLength [1] [2,3]; cases h\n'
+                               'theorem deg_empty (e : Empty) : ([1] ++ [2,3] : List Nat).length = 3 := by\n'
+                               '  have _ := appendLength [1] [2,3]; exact e.elim\n'
+                               'theorem data_only (n : Nat) (d : OpaqueData) : ([n] ++ [2,3] : List Nat).length = 3 :=\n'
+                               '  appendLength [n] [2,3]\n'
+                               'theorem closed_ne : ([1] ++ [2,3] : List Nat).length ≠ 4 := by\n'
+                               '  rw [appendLength]; decide\n'
                                'end Witness\n')
         subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
         subprocess.run(['git', 'add', 'Witness.lean'], cwd=self.root, check=True)
@@ -59,6 +75,16 @@ class WitnessGate(unittest.TestCase):
         script = self.root / 'scripts/check_frozen_witnesses.py'
         text, count = re.subn(rf"^{name} = frozenset\((?:'''\n.*?'''\.split\(\)|\[.*?\])\)$",
                               lambda _: f"{name} = frozenset({list(names)!r})",
+                              script.read_text(), flags=re.S | re.M)
+        self.assertEqual(count, 1)
+        script.write_text(text)
+
+    def prop_exempt(self, entries=None):
+        """Replace PROP_PREMISE_EXEMPT in the copied gate with this dict."""
+        entries = {} if entries is None else dict(entries)
+        script = self.root / 'scripts/check_frozen_witnesses.py'
+        text, count = re.subn(r"^PROP_PREMISE_EXEMPT = \{.*?\}",
+                              lambda _: f"PROP_PREMISE_EXEMPT = {entries!r}",
                               script.read_text(), flags=re.S | re.M)
         self.assertEqual(count, 1)
         script.write_text(text)
@@ -142,3 +168,43 @@ class WitnessGate(unittest.TestCase):
         self.cli(False, 'Witness.parameter: stale SELF_WITNESSED entry')
         self.pending('Witness.closed', PROBE, name='SELF_WITNESSED')
         self.cli(False, f'{PROBE}: stale SELF_WITNESSED entry')
+
+    def test_degenerate_prop_premises_and_data_binders(self):
+        # Mutations from #1182: False-implied witnesses, abbrev/let-hidden premises, and Empty binder all fail.
+        for name, diagnostic in (('deg_trans', 'has Prop-typed premise(s)'),
+                                 ('deg_rules', 'has Prop-typed premise(s)'),
+                                 ('deg_abbrev', 'has Prop-typed premise(s)'),
+                                 ('deg_let', 'has Prop-typed premise(s)'),
+                                 ('deg_empty', 'binds empty type(s)')):
+            with self.subTest(name):
+                self.prop_exempt()
+                self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', f'Witness.{name}'))
+                self.cli(False, f'{PROBE}: witness Witness.{name} {diagnostic}')
+        # Listing a Prop-premise witness in PROP_PREMISE_EXEMPT with a reason passes and reports it;
+        # an empty reason or a stale entry (no Prop premise, or non-witnessed row) fails.
+        self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.deg_rules'))
+        self.prop_exempt({PROBE: ''})
+        self.cli(False, f'{PROBE}: PROP_PREMISE_EXEMPT entry needs a reason')
+        self.prop_exempt({PROBE: 'Fixture exemption reason.'})
+        proc = subprocess.run([sys.executable, 'scripts/check_frozen_witnesses.py'],
+                              cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(f'[prop-premise] {PROBE} (Witness.deg_rules): Fixture exemption reason.', proc.stdout)
+        self.assertIn(f'[data-binder] {PROBE} (Witness.deg_rules): cannot show inhabited: d : Witness.OpaqueData', proc.stdout)
+        # Stale entry when the witness has no Prop premise.
+        self.witnesses.write_text(HEADER + self.legacy + self.row)
+        self.cli(False, f'{PROBE}: stale PROP_PREMISE_EXEMPT entry, witness Witness.oneTwo has no Prop-typed premise')
+        # Stale entry for an EXEMPT or unsigned row.
+        self.prop_exempt({LEGACY: 'Not a witnessed row.'})
+        self.cli(False, f'{LEGACY}: stale PROP_PREMISE_EXEMPT entry, row is not a witnessed signed statement')
+        self.prop_exempt()
+        # Data-only witness passes, reports the uninhabited OpaqueData binder, and omits inhabited Nat.
+        self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.data_only'))
+        proc = subprocess.run([sys.executable, 'scripts/check_frozen_witnesses.py'],
+                              cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(f'[data-binder] {PROBE} (Witness.data_only): cannot show inhabited: d : Witness.OpaqueData', proc.stdout)
+        self.assertNotIn('n : Nat', proc.stdout)
+        # Closed negation (≠) is not treated as a Prop-typed premise.
+        self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.closed_ne'))
+        self.cli(True, '1 witnessed signed rows')
