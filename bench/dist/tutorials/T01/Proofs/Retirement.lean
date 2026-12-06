@@ -242,6 +242,7 @@ private theorem retired_cursor :
       f.mem.view consumer0 = afterRetire notifySite.state ∧
       f.mem.cell peerSignal = .of .nat 2 ∧
       (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some 0 ∧
+      (∀ p, p ≠ peerSignal → f.mem.cell p = outputMemory.cell p) ∧
       ∀ k : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ =
         some (typedFixture.cell ⟨.global 0,"input",k.val⟩) := by
   obtain ⟨s,c,here⟩ := after_fences
@@ -263,7 +264,7 @@ private theorem retired_cursor :
   have fire := fireOne queued rfl permitted (fun _ a _ _ => noneFlying a)
     (noFence (by intro _ _ _ eq; cases eq; simp))
     (m := out) (Fire.bump _ _ 0 (by intro eq; cases eq))
-  refine ⟨_,advance (advance c.run step) fire,?_,?_,pr,?_,?_,?_,?_⟩
+  refine ⟨_,advance (advance c.run step) fire,?_,?_,pr,?_,?_,?_,?_,?_⟩
   · calc
       _ = p.trace ++ [(consumer0,retire.event)] := by simp [fired,Machine.trace,Occurrence.event?,retire]
       _ = _ := by rw [pt,c.trace]; simp [firstRoundTrace,List.append_assoc]
@@ -274,6 +275,9 @@ private theorem retired_cursor :
   · change (out.cell _).readAs .nat = _
     rw [physicalWriter.read_other _ _ _ _ (by decide),frame,c.frame]
     rfl'
+  · intro addr outside
+    change out.cell addr = _
+    rw [physicalWriter.read_other _ _ _ _ outside,frame,c.frame]
   · intro k
     change Output.fp32At? out _ = _
     unfold Output.fp32At?
@@ -293,11 +297,12 @@ theorem first_retirement :
       f.mem.cell peerSignal = .of .nat 2 ∧
       ∀ k : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",k.val⟩ =
         some (typed.cell ⟨.global 0,"input",k.val⟩) := by
-  obtain ⟨f,run,tr,_,_,_,word,_,out⟩ := retired_cursor
+  obtain ⟨f,run,tr,_,_,_,word,_,_,out⟩ := retired_cursor
   exact ⟨typedFixture,f,HostSignals.installsPhysicalWords,run,tr,word,out⟩
 
 #axiomsClean first_retirement
 #print_trust_assumptions first_retirement
+
 private noncomputable def secondCut :=
   (notifySite.next.prepare args (afterRetire notifySite.state)).get (by rfl')
 private noncomputable def secondGroup := secondCut.next.get (by rfl')
@@ -305,15 +310,16 @@ private noncomputable def secondGroup := secondCut.next.get (by rfl')
 /-- PE1/PID16 advances from item zero to the actual wait on item four. The
 second consumer wait cannot fire in this reached state, where slot four is zero.
 The first item's full output tile and its retired signal are still present. -/
-theorem second_wait :
+theorem second_wait_framed :
     ∃ f k, Run l (l.initial hostState) (firstRoundSchedule ++ [.agent consumer0]) f ∧ f.trace = firstRoundTrace ∧
       f.pc consumer0 = some (.waiting ⟨consumer0,firstWait .eq 1 4 1,.noValue⟩ [] k) ∧
       f.mem.cell peerSignal = .of .nat 2 ∧
       (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some 0 ∧
       (¬ ∃ t, step l f (.agent consumer0) t) ∧
+      (∀ p, p ≠ peerSignal → f.mem.cell p = outputMemory.cell p) ∧
       ∀ j : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",j.val⟩ =
         some (typedFixture.cell ⟨.global 0,"input",j.val⟩) := by
-  obtain ⟨s,run,tr,pc,geo,view,old,zero,out⟩ := retired_cursor
+  obtain ⟨s,run,tr,pc,geo,view,old,zero,unchanged,out⟩ := retired_cursor
   have hit : notifySite.next.prepare args (s.mem.view consumer0) = some secondCut := by rw [view]; rfl'
   obtain ⟨f,next,wait,_,frame,_,sameTrace⟩ := park_prepared s _ _ secondGroup.1 secondGroup.2 pc geo
     (by rfl') (by rfl') hit (by rfl') (by rfl') (by rfl')
@@ -332,9 +338,23 @@ theorem second_wait :
           change (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some value at read
           rw [frame,zero] at read
           cases read; cases enabled
-  refine ⟨f,_,appendOne run next,sameTrace.trans tr,wait,(frame _).trans old,?_,no,?_⟩
+  refine ⟨f,_,appendOne run next,sameTrace.trans tr,wait,(frame _).trans old,?_,no,?_,?_⟩
   · rw [frame,zero]
+  · intro p away; exact (frame p).trans (unchanged p away)
   · intro j; simpa only [Output.fp32At?,frame] using out j
+
+#axiomsClean second_wait_framed
+
+theorem second_wait :
+    ∃ f k, Run l (l.initial hostState) (firstRoundSchedule ++ [.agent consumer0]) f ∧ f.trace = firstRoundTrace ∧
+      f.pc consumer0 = some (.waiting ⟨consumer0,firstWait .eq 1 4 1,.noValue⟩ [] k) ∧
+      f.mem.cell peerSignal = .of .nat 2 ∧
+      (f.mem.cell ⟨.global 1,"signal",4⟩).readAs .nat = some 0 ∧
+      (¬ ∃ t, step l f (.agent consumer0) t) ∧
+      ∀ j : Fin 128, Output.fp32At? f.mem ⟨.global 1,"output",j.val⟩ =
+        some (typedFixture.cell ⟨.global 0,"input",j.val⟩) := by
+  obtain ⟨s,k,run,tr,pc,old,zero,no,_,all⟩ := second_wait_framed
+  exact ⟨s,k,run,tr,pc,old,zero,no,all⟩
 
 #axiomsClean second_wait
 #print_trust_assumptions second_wait
