@@ -223,8 +223,9 @@ open VeriTile.Dist.Frontend.TritonDist
 private abbrev PC := VeriTile.Dist.Frontend.TritonDist.Cursor
 
 /-- Prepare the communication cursor, retaining every intermediate iteration.
-The local replay supplies the indicated source threshold at each word wait;
-the firing correspondence below checks the S4 guard separately. -/
+At a word wait the local replay supplies its threshold as the return value.
+That is the EQ return and the chosen lower bound for GE, which permits a larger
+observed value. The signed Fire witnesses below check the actual memory operand. -/
 private noncomputable def collect (args : LaunchArgs) (pc : PC) (st : VeriTile.Triton.BlockState) :
     Nat → Option Trace
   | 0 => some []
@@ -283,9 +284,10 @@ theorem source_words (r : DL.WaitReading) (prod : Bool) :
 private def slotSync (x : Agent × Event) : Bool := !wordEvent x || atSlot x
 
 /-- One chosen interleaving of the two CTA projections. Retain all phase
-arrivals/waits (including the other slots); keep word events only for slot
-zero. Other-slot word publications by the remaining CTAs are outside this
-two-actor relation. -/
+arrivals and waits of CTA0 and CTA16, and only their slot-zero word events.
+This drops CTA0's own slot 16 and CTA16's slots 4 through 28 (stride 4),
+as well as the events of all other CTAs. This projection specifies an
+interleaving without constructing a scheduled Run through reuse. -/
 noncomputable def joined (r : DL.WaitReading) : Option Trace := do
   let prod ← throughReuse r Bool.true
   let cons ← throughReuse r Bool.false

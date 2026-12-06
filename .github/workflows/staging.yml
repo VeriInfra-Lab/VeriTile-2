@@ -3,18 +3,21 @@ name: Staging target and frozen statements
 on:
   pull_request:
     branches: [main]
-    paths: ['VeriTile/**', 'documents/dist/FrozenStatements.tsv', 'lakefile.toml', 'lake-manifest.json', 'lean-toolchain', 'scripts/**', '!scripts/interp/**', '!scripts/gpurun/**', '!scripts/census/**', '.github/workflows/staging.yml']
+    paths: ['VeriTile/**', 'documents/dist/FrozenStatements.tsv', 'documents/dist/FrozenDefinitions.tsv', 'lakefile.toml', 'lake-manifest.json', 'lean-toolchain', 'scripts/**', '!scripts/interp/**', '!scripts/gpurun/**', '!scripts/census/**', '.github/workflows/staging.yml']
   push:
     branches: [main]
-    paths: ['VeriTile/**', 'documents/dist/FrozenStatements.tsv', 'lakefile.toml', 'lake-manifest.json', 'lean-toolchain', 'scripts/**', '!scripts/interp/**', '!scripts/gpurun/**', '!scripts/census/**', '.github/workflows/staging.yml']
+    paths: ['VeriTile/**', 'documents/dist/FrozenStatements.tsv', 'documents/dist/FrozenDefinitions.tsv', 'lakefile.toml', 'lake-manifest.json', 'lean-toolchain', 'scripts/**', '!scripts/interp/**', '!scripts/gpurun/**', '!scripts/census/**', '.github/workflows/staging.yml']
   workflow_dispatch:
+  # Default branch: always run the full fingerprint check every four hours.
+  schedule:
+    - cron: "23 */4 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'scheduled' || 'change' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   staging:
@@ -35,4 +38,5 @@ jobs:
       - name: Compare signed statements with their recorded fingerprints
         run: python3 scripts/check_frozen_statements.py
       - name: Exercise the gates on deliberate violations
+        if: github.event_name != 'schedule'
         run: python3 scripts/test_fork_targets.py

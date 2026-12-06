@@ -1,0 +1,127 @@
+import bench.dist.tutorials.T07.Proofs.SupportedShape
+
+/-! K17 supported-shape clients and the committed ch reproducer. The original
+host omits local_world_size when launching K17, whose default is 8. Both the
+explicit 4/2 specialization and the default-8 16/8 geometry are exercised. -/
+namespace VeriTile.Bench.T07.SupportedClient
+open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
+noncomputable section
+set_option maxRecDepth 60000
+set_option maxHeartbeats 2500000
+private def unmodified (world localSize rank rows : Nat) := originalConsumer "A" "B" "C" "ready" "comm"
+  (world*rows) 256 64 rank world 128 256 64 8 131 1 localSize (by decide)
+private def originalIter (world localSize rank rows : Nat) := match (unmodified world localSize rank rows).nodes with
+  | [.code _,.loop _ _ iter] => iter
+  | _ => []
+private def yes (world localSize rank rows : Nat) := match originalIter world localSize rank rows with
+  | [.code _,.branch _ yes [],.code _] => yes | _ => []
+
+private def sourceRegs (world localSize rank rows pid : Nat) : Option BlockState := do
+  let [.code pre,.loop _ _ [.code top,.branch _ (.code select :: _) [],.code _]] := (unmodified world localSize rank rows).nodes | none
+  let arg := {Concurrent.args pid with agent := .cta ⟨rank,[pid]⟩, numRanks := world}
+  let ds := {Concurrent.host rows 64 with numRanks := world}
+  let view := {ds.view arg.agent with numPids := fun ax => if ax=0 then min 131 (Geometry.cdiv (world*rows) 128) else 1}
+  let entry := view.setReg "M" .int [] (Tile.scalar ((world*rows : Nat):Int))
+  [pre,top,select].foldlM (fun t ss => ss.foldlM (fun u cmd => Concurrent.evalStage 3 cmd u) t) entry
+def selection (world localSize rank rows pid : Nat) : Option (Int × Int × Int) := do
+  let t ← sourceRegs world localSize rank rows pid
+  let reg (name : RegName) := (t.regs .int [] name).map (·.data PUnit.unit)
+  return (← reg "offs_am",← reg "rank_beg",← reg "rank_end")
+def sourceWait (bounded : Bool) (world localSize rank rows pid : Nat) : Option (Option Event) := do
+  let .code _ :: site :: _ := yes world localSize rank rows | none
+  let cfg := {Concurrent.args pid with agent := .cta ⟨rank,[pid]⟩, numRanks := world, signalRegion := fun p => if p.region="ready" ∧ (bounded = Bool.false ∨ p.offset < world) then some .int64 else none}
+  let pc : Cursor := {(unmodified world localSize rank rows).start with work := [.code [site]]}
+  let cut ← pc.prepare cfg (← sourceRegs world localSize rank rows pid)
+  return cut.next.map (·.1.head.event)
+theorem covering : [0,1,2,3,4].map (selection 4 2 2 129) =
+    [some (512,3,3),some (640,4,3),some (768,5,3),some (896,6,3),some (0,0,0)] := by rfl'
+theorem missing_wait : sourceWait Bool.false 4 2 2 129 1 = some none := by rfl'
+theorem rejected_wait : sourceWait Bool.true 4 2 2 129 1 = none := by rfl'
+theorem active_wait : sourceWait Bool.true 4 2 2 129 0 = some (some (.wait (.word ⟨.global 2,"ready",3⟩) .eq 1 (.atomic .gpu .acquire))) := by rfl'
+/-- The upstream host omits local_world_size and K17 defaults to eight. 16 PEs
+with PE8 and an actual 17-tile grid expose the same short-rank-tile defect. -/
+theorem default_eight : selection 16 8 8 129 0 = some (2048,15,15) ∧
+    selection 16 8 8 129 1 = some (2176,16,15) ∧ sourceWait Bool.true 16 8 8 129 1 = none := by
+  exact ⟨by rfl',by rfl',by rfl'⟩
+
+/-- Every K17 program in the pinned host's 17-program grid runs the original
+selection code. The valid row starts are 0, 128, …, 2048. -/
+theorem default_eight_grid :
+    (List.range 17).map (fun pid => (selection 16 8 8 129 pid).map Prod.fst) =
+      [some 2048, some 2176, some 2304, some 2432, some 2560, some 2688,
+       some 2816, some 2944, some 3072, some 3200, some 3328, some 3456,
+       some 3584, some 3712, some 3840, some 3968, some 0] := by rfl'
+
+/-- Exactly 15 valid row tiles have no writer in this one-column grid. -/
+theorem default_eight_missing :
+    let starts := (List.range 17).map (fun pid => (selection 16 8 8 129 pid).map Prod.fst)
+    (List.range 17).filter (fun tile => !(starts.contains (some (128 * (tile : Int))))) =
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] := by
+  simp only [default_eight_grid]
+  decide
+
+theorem default_eight_waits : sourceWait Bool.true 16 8 8 129 0 =
+    some (some (.wait (.word ⟨.global 8,"ready",15⟩) .eq 1 (.atomic .gpu .acquire))) ∧
+    sourceWait Bool.false 16 8 8 129 1 = some none := by exact ⟨by rfl',by rfl'⟩
+
+theorem unsupported : ¬ Geometry.Supported 4 2 129 128 ∧ ¬ Geometry.Supported 5 2 128 128 := by unfold Geometry.Supported Geometry.Aligned; decide
+/-- A real scalar source interval straddles PE0/PE1 despite the short per-rank
+shape. The other exercised tile contains only the last two physical rows. -/
+theorem single_tail (fixed : Bool) :
+    let b := Geometry.sourceBody fixed 258 256 64 1 2 128 256 64 8 131 1 2 (by decide)
+    Geometry.sourceSwizzle b (Geometry.rowEntry 2 2 1 2 3 2) = some 1 ∧
+    Geometry.sourceInterval b (Geometry.intervalEntry 2 129 1 0) = some (128,0,1) ∧
+    Geometry.sourceSwizzle b (Geometry.rowEntry 2 2 1 0 3 2) = some 2 ∧
+    Geometry.sourceInterval b (Geometry.intervalEntry 2 129 2 0) = some (256,1,1) := by
+  exact ⟨Geometry.source_row fixed 2 2 129 128 1 256 64 256 64 8 131 1 2 (by decide),
+    Geometry.interval_from_source fixed 2 2 129 128 1 256 64 256 64 8 131 1 1 0 (by decide) (by decide),
+    Geometry.source_row fixed 2 2 129 128 1 256 64 256 64 8 131 1 0 (by decide),
+    Geometry.interval_from_source fixed 2 2 129 128 1 256 64 256 64 8 131 1 2 0 (by decide) (by decide)⟩
+/-- Six PEs on three nodes. Both node and local-rank rotations matter; the
+second within-rank tile stays second and both rows' endpoints name PE3. -/
+theorem three_nodes (fixed : Bool) :
+    let b := Geometry.sourceBody fixed 1536 256 64 3 6 128 256 64 8 131 1 2 (by decide)
+    Geometry.sourceSwizzle b (Geometry.rowEntry 6 2 3 1 12 2) = some 7 ∧
+    Geometry.sourceInterval b (Geometry.intervalEntry 6 256 7 0) = some (896,3,3) := by
+  exact ⟨Geometry.source_row fixed 6 2 256 128 3 256 64 256 64 8 131 1 1 (by decide),
+    Geometry.interval_from_source fixed 6 2 256 128 3 256 64 256 64 8 131 1 7 0 (by decide) (by decide)⟩
+
+/-- The public domain theorem supplies the actual permutation, the selected
+rank interval, and both writers of the same physical tile. -/
+theorem two_writer_tile : ∃ p : Equiv.Perm (Fin 3), (p (2 : Fin 3)).val = 1 ∧
+    (let off := (p (2 : Fin 3)).val*128
+     off/129 ≤ 128/129 ∧ 129/129 ≤ (min (off+128) 258-1)/129) := by
+  have domain : Geometry.Supported 2 2 129 128 := Or.inl rfl
+  obtain ⟨p,hs⟩ := Geometry.source_wait_coverage Bool.true domain (by decide) (by decide) (by decide)
+    (by decide) (1 : Fin 2) 256 64 256 64 8 131 1 0 (by decide)
+  obtain ⟨cut,_,_,_,_,writers⟩ := hs (2 : Fin 3)
+  have selected := Geometry.source_row Bool.true 2 2 129 128 1 256 64 256 64 8 131 1 2 (by decide)
+  have eq : (p (2 : Fin 3)).val = 1 := by
+    have atOne : (↑(p (2 : Fin 3)).val : Int) = 1 := Option.some.inj (cut.symm.trans selected)
+    omega
+  have lo := writers 128 (by norm_num [eq]) (by norm_num [eq]) (by decide)
+  have hi := writers 129 (by norm_num [eq]) (by norm_num [eq]) (by decide)
+  exact ⟨p,eq,lo.1,hi.2⟩
+
+/-- Host-facing boundary for the checked unmodified K17 reproduction,
+an aligned four-rank launch, a single-node tail and the tutorial demo. -/
+example :
+    Geometry.hostAccepts 4 2 129 128 2 = Bool.false ∧
+    Geometry.hostAccepts 4 2 128 128 2 = Bool.true ∧
+    Geometry.hostAccepts 4 4 129 128 3 = Bool.true ∧
+    Geometry.hostAccepts 128 8 64 128 0 = Bool.false := by decide
+
+#axiomsClean two_writer_tile
+#axiomsClean default_eight
+#axiomsClean default_eight_grid
+#axiomsClean default_eight_missing
+#axiomsClean default_eight_waits
+#axiomsClean covering
+#axiomsClean missing_wait
+#axiomsClean rejected_wait
+#axiomsClean active_wait
+#axiomsClean single_tail
+#axiomsClean three_nodes
+#print_trust_assumptions default_eight
+end
+end VeriTile.Bench.T07.SupportedClient

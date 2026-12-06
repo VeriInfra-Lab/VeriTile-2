@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T01.Proofs.SlotCompletion
+import bench.dist.tutorials.T01.Proofs.PrefixExtension
 import bench.dist.tutorials.T01.Proofs.ConsumerOutput
 
 namespace VeriTile.Bench.T01.Fixed.SlotProtocol.Client
@@ -58,6 +58,61 @@ theorem complete_readback (rd : DL.WaitReading) :
   · exact (eqn (⟨0,by decide⟩ : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
 
 #axiomsClean complete_readback
+
+private theorem interrupted {P} (l : Launch P) (rd : DL.WaitReading) (s q : DistState)
+    (z : (s.cell (sig 1 0)).readAs .nat = some 0)
+    (send : Output.sendPhysical 0 1 s 0 = some q) :
+    ∃ cs, Relation.ReflTransGen (GridStep l rd) (s,fun _ => ⟨0,0⟩) (q,cs) := by
+  let d : Fin 2 := 1
+  let p : Fin slots := ⟨0,by decide⟩
+  let fresh : Grid := fun _ => ⟨0,0⟩
+  let started := Function.update fresh (d,p.val) ⟨1,0⟩
+  have fired : Fire l ⟨s,[],[]⟩
+      ⟨.cta ⟨(d.val+1)%2,[p.val%16]⟩,firstWait rd d p 0,.noValue⟩ s [] (some (.of .nat 0)) := by
+    exact Fire.wait _ _ _ _ _ 0 z (by cases rd <;> simp [waitCmp,Cmp.holds])
+  have startStep : EventStep l rd d p (s,⟨0,0⟩) (s,⟨1,0⟩) :=
+    EventStep.producerWait (c := (⟨0,0⟩ : Cursors)) (by decide)
+      ⟨[],[],[],some (.of .nat 0),fired⟩
+  have park : GridStep l rd (s,fresh) (s,started) := GridStep.atSlot (cs := fresh) d p startStep
+  have copy : EventStep l rd d p (s,⟨1,0⟩) (q,⟨2,0⟩) :=
+    EventStep.send (c := (⟨1,0⟩ : Cursors)) (by decide) (by decide) (by
+      change Output.sendPhysical ((d.val+1)%2) d.val s (1/3*32+p.val) = some q
+      rw [show (d.val+1)%2 = 0 by decide, show d.val = 1 by decide, show 1/3*32+p.val = 0 by decide]
+      exact send)
+  have source : started (d,p.val) = ⟨1,0⟩ := Function.update_self ..
+  have stepCopy : EventStep l rd d p (s,started (d,p.val)) (q,⟨2,0⟩) := by rw [source]; exact copy
+  have next : GridStep l rd (s,started) (q, Function.update started (d,p.val) ⟨2,0⟩) :=
+    GridStep.atSlot (s := s) (t := q) (cs := started) d p stepCopy
+  have prefix_ : Relation.ReflTransGen (GridStep l rd) (s,fresh) (q,Function.update started (d,p.val) ⟨2,0⟩) :=
+    (Relation.ReflTransGen.single park).tail next
+  exact ⟨_,prefix_⟩
+
+/-- An interrupted first producer has already written the queue, while the
+first consumer still cannot fire. Resume this same state and check the opposite
+PE's last item and the second generation of slot zero. -/
+theorem resume_before_publish (rd : DL.WaitReading) :
+    let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
+    ∃ (q : DistState) (cs : Grid) (y : DistState × Grid),
+      Relation.ReflTransGen (GridStep l rd) (initial,fun _ => ⟨0,0⟩) (q,cs) ∧
+      q.cell ⟨.global 1,"queue",127⟩ = .real 17 ∧ q.cell ⟨.global 1,"output",127⟩ = .real (-7) ∧
+      (¬ ∃ t pending result, Fire l ⟨q,[],[]⟩
+        ⟨Execution.consumer0,firstWait rd 1 0 1,.noValue⟩ t pending result) ∧
+      Relation.ReflTransGen (GridStep l rd) (q,cs) y ∧
+      y.1.cell ⟨.global 1,"output",127⟩ = .real 17 ∧
+      y.1.cell ⟨.global 1,"output",4223⟩ = .real 31 ∧
+      y.1.cell ⟨.global 0,"output",259199⟩ = .real 53 := by
+  let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
+  obtain ⟨q,send,word,blocked⟩ := missing_publish rd
+  obtain ⟨cs,prefix_⟩ := interrupted l rd initial q (zero 1 ⟨0,by decide⟩) send
+  obtain ⟨y,extended,_,out⟩ := extend_protocol_prefix l rd initial _ zero input prefix_
+  refine ⟨q,cs,y,prefix_,word,?_,blocked,extended,?_,?_,?_⟩
+  · exact (PayloadTrace.send_frame send _ (by intro k eq; exact (by decide : ("queue" : RegionName) ≠ "output") (congrArg Addr.region eq))).trans (by rfl)
+  · exact (out (1 : Fin 2) ⟨0,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
+  · exact (out (1 : Fin 2) ⟨32,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
+  · exact (out (0 : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
+
+#print_trust_assumptions resume_before_publish
+#axiomsClean resume_before_publish
 
 #axiomsClean missing_publish
 end VeriTile.Bench.T01.Fixed.SlotProtocol.Client

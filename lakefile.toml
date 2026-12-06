@@ -531,6 +531,7 @@ globs = [
   "tests.lean.dist.FrozenWait",
   "tests.lean.dist.FrozenCollectives",
   "tests.lean.dist.FrozenStepComm",
+  "tests.lean.dist.StepCommCanonicalClient",
   "tests.lean.equiv.JudgmentBlindFp32",
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.WrongSoftmax",
@@ -558,15 +559,19 @@ globs = [
   "tests.lean.dist.T07ConsumerWait",
   "tests.lean.dist.T07GemmSegment",
   "tests.lean.dist.T07Concurrent",
+  "tests.lean.dist.T07Publication",
+  "tests.lean.dist.T07SupportedShape",
   "tests.lean.dist.SourceHelperSyntax",
   "tests.lean.InterpFloatCensus",
   "tests.lean.dist.TritonDistSyntax",
   "tests.lean.dist.StateViews",
   "tests.lean.dist.SourceHelpers",
   "tests.lean.dist.WarpPrefixSource",
+  "tests.lean.dist.WarpPrefixPremise",
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.DistProcedures",
+  "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.ProcedureHelpers",
   "tests.lean.dist.ElementHelper",
   "tests.lean.dist.MoeCdiv",
@@ -642,6 +647,7 @@ globs = [
   "tests.lean.dist.Judgment",
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FaultPendingLifetime",
+  "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.JudgmentBridge",
   "tests.lean.dist.CountingSafety",
   "tests.lean.dist.JudgmentBridgeConcurrent",
@@ -658,16 +664,22 @@ globs = [
   "tests.lean.dist.Tutorial01AppendixRounds",
   "tests.lean.dist.T01WordProjection",
   "tests.lean.dist.Tutorial01SourceProgress",
+  "tests.lean.dist.T01FirstWaitRun",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
   "tests.lean.dist.Tutorial03Relay",
+  "tests.lean.dist.Tutorial03HostRounds",
+  "tests.lean.dist.T03Initialization",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
   "tests.lean.dist.Tutorial04Delivered",
   "tests.lean.dist.Tutorial04CellInterval",
   "tests.lean.dist.Tutorial04Completed",
+  "tests.lean.dist.Tutorial04HostRead",
+  "tests.lean.dist.Tutorial04IssuerQuiet",
+  "tests.lean.dist.Tutorial04Prepared",
   "tests.lean.dist.T04RouteStages",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
@@ -697,6 +709,7 @@ globs = [
   "tests.lean.dist.Tutorial06EpochWords",
   "tests.lean.dist.Tutorial06NativeInterleaving",
   "tests.lean.dist.Tutorial06Put",
+  "tests.lean.dist.Tutorial06Shard",
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial06Correct",
@@ -713,6 +726,9 @@ globs = [
   "tests.lean.dist.Tutorial06StreamJudgment",
   "tests.lean.dist.Tutorial06FourJudgment",
   "tests.lean.dist.Tutorial08Overlap",
+  "tests.lean.dist.Tutorial08CounterRepair",
+  "tests.lean.dist.Tutorial08MeshHandoff",
+  "tests.lean.dist.Tutorial08ProducerSchedule",
   "tests.lean.dist.Tutorial06HostCopyRun",
   "tests.lean.dist.Tutorial06SignedStream",
   "tests.lean.dist.Tutorial06ScatterCut",
@@ -740,6 +756,8 @@ globs = [
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
   "tests.lean.dist.Tutorial05PhysicalJudgment",
+  "tests.lean.dist.RosterPhaseLag",
+  "tests.lean.dist.RankSegment",
   "tests.lean.dist.Tutorial05QuotedLaunch",
 ]
 
@@ -819,6 +837,10 @@ globs = ["bench.nanogpt.cross_entropy.+"]
 [[lean_lib]]
 name = "MoEReduceRS"
 globs = ["bench.dist.moe.moe_reduce_rs.+"]
+
+[[lean_lib]]
+name = "MoEReduceAR"
+globs = ["bench.dist.moe.moe_reduce_ar.+"]
 
 [[lean_lib]]
 name = "MoEAGGroupGemm"

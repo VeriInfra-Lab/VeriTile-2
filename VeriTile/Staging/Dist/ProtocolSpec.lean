@@ -1,6 +1,7 @@
 /- S6.1 unsigned protocol interfaces (#60). The four theorem bodies are
 reserved for #61–#64. The judgments and execution relation are those of S4.1. -/
 import VeriTile.Staging.Dist.JudgmentSpec
+import VeriTile.Dist.Roster
 import VeriTile.Triton.Concurrency.Atomic
 
 namespace VeriTile.Dist.Protocol
@@ -169,10 +170,80 @@ private theorem step_local {env : Launch P} {body} {s t : Config (List Instr)}
     · exact hist x hx b hb
     · cases hb
 
+/-- #818 B. A phase or rendezvous counter. -/
+def barrierCounter : Counter → Bool
+  | .phase .. | .rendezvous .. => true
+  | _ => false
+
+/-- #818 B. Whether an event writes, waits on, or completes onto a phase or
+rendezvous counter. -/
+def touchesBarrier : Event → Bool
+  | .bump b => barrierCounter b.counter
+  | .wait c .. => barrierCounter c
+  | .initiate t | .complete t => t.completion.any fun b => barrierCounter b.counter
+  | _ => false
+
+/-- #818 B. No instruction of the code touches a phase or rendezvous counter. -/
+def BarrierFreeCode (code : List Instr) : Prop :=
+  code.all (fun | .emit e _ => !touchesBarrier e | .copy .. => true) = true
+
+private theorem quiet_free {e : Event} (q : touchesBarrier e = false) :
+    (∀ b, e.bump? = some b → ¬ b.counter.IsBarrier) ∧
+    (∀ c cmp n m, e = .wait c cmp n m → ¬ c.IsBarrier) ∧
+    (∀ t b, e = .initiate t → t.completion = some b → ¬ b.counter.IsBarrier) := by
+  have nb : ∀ c, barrierCounter c = false → ¬ c.IsBarrier := by
+    intro c; cases c <;> simp [barrierCounter, Counter.IsBarrier]
+  refine ⟨fun b hb => ?_, fun c cmp n m hw => ?_, fun t b ht hb => ?_⟩
+  · cases e <;> simp only [Event.bump?, reduceCtorEq, Option.some.injEq] at hb
+    · subst hb; exact nb _ q
+    · exact nb _ (by simpa [touchesBarrier, hb] using q)
+  · subst hw; exact nb _ q
+  · subst ht; exact nb _ (by simpa [touchesBarrier, hb] using q)
+
+/-- #818 B. Bodies whose instructions never touch a phase or rendezvous counter
+satisfy the `rosters` field of `SoundLaunch`. -/
+theorem launch_rosters (env : Launch P) (body : Agent → Option (List Instr))
+    (free : ∀ a entry, body a = some entry → BarrierFreeCode entry) :
+    ∀ s sched f, Run (launch env body) ((launch env body).initial s) sched f →
+      RosterDiscipline (launch env body) f.trace := by
+  refine Launch.BarrierFreeWithin.rosters (R := fun _ code => BarrierFreeCode code) ⟨?_, ?_⟩ ?_
+  · intro a pc start
+    exact free a pc start
+  · intro a code σ h t k good next vs
+    cases code with
+    | nil => cases next
+    | cons i rest =>
+      simp only [BarrierFreeCode, List.all_cons, Bool.and_eq_true] at good
+      cases i with
+      | emit e v => cases next; exact good.2
+      | copy src dst =>
+        cases next
+        show BarrierFreeCode (match vs with | [some v] => store dst v :: rest | _ => [])
+        split
+        · rw [BarrierFreeCode, List.all_cons, Bool.and_eq_true]; exact ⟨rfl, good.2⟩
+        · rfl
+  · intro x ⟨a, code, σ, h, t, k, good, next, hx⟩
+    cases code with
+    | nil => cases next
+    | cons i rest =>
+      simp only [BarrierFreeCode, List.all_cons, Bool.and_eq_true] at good
+      have quiet : touchesBarrier x.event = false := by
+        cases i with
+        | emit e v =>
+          cases next; simp only [List.mem_singleton] at hx; subst hx
+          simpa using good.1
+        | copy src dst =>
+          cases next; simp only [List.mem_singleton] at hx; subst hx; rfl
+      obtain ⟨nb, nw, ni⟩ := quiet_free quiet
+      exact ⟨nb, fun c cmp n m hw barrier => absurd barrier (nw c cmp n m hw), ni⟩
+
 /-- The compiler emits singleton groups owned by their program. Its only
-environmental geometry requirement is the dimension of an active CTA's pid. -/
+environmental geometry requirement is the dimension of an active CTA's pid.
+#818 B: the roster and phase discipline of the client is an input. -/
 theorem launch_sound (env : Launch P) (body : Agent → Option (List Instr))
-    (dims : ∀ a c, (body a).isSome → a.cta? = some c → c.pid.length = env.gridRank c.rank) :
+    (dims : ∀ a c, (body a).isSome → a.cta? = some c → c.pid.length = env.gridRank c.rank)
+    (rosters : ∀ s sched f, Run (launch env body) ((launch env body).initial s) sched f →
+      RosterDiscipline (launch env body) f.trace) :
     SoundLaunch (launch env body) := by
   have owns : ∀ {s cs f}, Run (launch env body) ((launch env body).initial s) cs f →
       LocalHistory f.toMachine := by
@@ -204,6 +275,7 @@ theorem launch_sound (env : Launch P) (body : Agent → Option (List Instr))
     exact Or.inl (withinSelf a)
   · intro _ _ _ run x hx y hy c g t tx ty a b px py
     exact (owns run x hx a px).symm.trans (tx.trans (ty.symm.trans (owns run y hy b py)))
+  · exact rosters
 
 /-- A source step may be silent or expand to several protocol steps. The
 relation and completed memory are the only observations required here.
@@ -476,7 +548,14 @@ example :
     · subst a; cases hc; rfl
     · split at active
       · rename_i he; subst a; cases hc; rfl
-      · cases active)) (launch_realizes _ _) (threeStage_accessible _)
+      · cases active) (launch_rosters _ _ (by
+    intro a entry active
+    simp only [RingQueue.body] at active
+    split at active
+    · cases active; rfl
+    · split at active
+      · cases active; rfl
+      · cases active))) (launch_realizes _ _) (threeStage_accessible _)
     (fun _ => ⟨rfl, rfl⟩) threeStage_reuse threeStage_bits
 
 example :
@@ -914,7 +993,14 @@ example (viaPut : Bool) : Outcome (flagLaunch viaPut) exampleState (fun final =>
     · rename_i he; subst a; cases hc
     · split at active
       · rename_i hm; simp [flagExample] at hm; subst a; cases hc
-      · cases active)) (flagValid viaPut) (launch_realizes _ _)
+      · cases active) (launch_rosters _ _ (by
+    intro a entry active
+    simp only [OneShotFlag.body] at active
+    split at active
+    · cases active; cases viaPut <;> rfl
+    · split at active
+      · cases active; cases viaPut <;> rfl
+      · cases active))) (flagValid viaPut) (launch_realizes _ _)
 
 example (viaPut : Bool) : (((flagExample viaPut).sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2)
     exampleState).cell (syncCell 4)).readAs .nat = some 47 := by cases viaPut <;> rfl
@@ -975,7 +1061,10 @@ example : Outcome phaseLaunch exampleState (fun final => final =
     simp only [PhaseBarrier.body] at active
     split at active
     · rename_i hm; simp [phaseExample] at hm; rcases hm with rfl | rfl <;> cases hc
-    · cases active)) phaseValid (launch_realizes _ _)
+    · cases active)
+    -- #818 B, open: the rostered rendezvous needs the run invariant that each
+    -- member's trace is a prefix of its barrier-shaped body.
+    sorry) phaseValid (launch_realizes _ _)
 
 example :
     let final := phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState
@@ -1100,7 +1189,13 @@ example :
     simp only [AtomicAccumulation.body] at active
     split at active
     · rename_i hm; simp [twoCTAs] at hm; rcases hm with rfl | rfl <;> cases hc <;> rfl
-    · cases active)) 0 (DistState.cell_putCell ..)
+    · cases active) (launch_rosters _ _ (by
+    intro a entry active
+    simp only [AtomicAccumulation.body] at active
+    split at active
+    · cases active
+      simp [BarrierFreeCode, List.all_map, touchesBarrier]
+    · cases active))) 0 (DistState.cell_putCell ..)
     (twoCTAs_access _) rfl (launch_realizes ..)
 
 /-- The lost-update interleaving reads the same initial cell twice, then writes

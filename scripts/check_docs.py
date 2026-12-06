@@ -52,7 +52,7 @@ def check_links(root, documents):
 
 # Mixed directories select only the files actually derived from outside code.
 DERIVED_SOURCES = {
-    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', 'Kernels.lean', 'K19.lean'),
+    'bench/dist/tutorials/T08': ('08-overlapping-gemm-reduce-scatter.py', '08-overlapping-gemm-reduce-scatter-producer-fixed.py', '08-overlapping-gemm-reduce-scatter-fixed.py', 'reduce_scatter_mesh_fixed.py', 'Kernels.lean', 'K19.lean', 'K19Repair.lean'),
     'bench/dist/tutorials/T01': ('01-distributed-notify-wait.py', '01-distributed-notify-wait-fixed.py', 'Kernels.lean'),
     'bench/nanogpt/attention/triton/Forward': ('kernels.py', 'Kernels.lean'),
     'tests/dist_litmus': ('**/*.py',),
@@ -63,6 +63,7 @@ DERIVED_SOURCES = {
     'bench/dist/moe/all_to_all_vdev_2d_offset_inter_node': ('all_to_all_vdev_2d_offset_inter_node.py', 'Kernels.lean',
                                                      'SourceCases.lean.in'),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
+    'bench/dist/moe/moe_reduce_ar': ('moe_reduce_ar.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
                                               'SourceCases.lean.in', 'Kernels.lean'),
