@@ -21,7 +21,11 @@ cell's own rank (`barrier_observer`, `quiet_observer`), so D2 (E-NV15) is kept.
 - LIT-b13 (a plain store before `barrier_all_block`): the history has no delivery, so
   neither new edge occurs in it and its `HB` is that of the old model (`b13_no_new_edge`).
   If the store were a put, the M6 edge would still not reach rank 2 under `.ownRank`
-  (`barrier_observer`). -/
+  (`barrier_observer`).
+- The M6 edge's own clauses: a transfer initiated after its issuer's arrival gets no edge to
+  a later return of that round (`late_transfer_no_m6_edge`), and a delivery whose issuer
+  makes no arrival gets none, even when an agent of the same PE arrives
+  (`no_arrival_no_m6_edge`). -/
 import VeriTile.Dist.HB
 import VeriTile.Meta.StatementAudit
 import tests.lean.dist.LitC03
@@ -278,6 +282,47 @@ theorem b13_no_new_edge (l : Launch P) (p : Addr) (i j : Nat) :
   · obtain ⟨a, t, s, h⟩ := BarrierCompletionEdge.delivered e; exact nodel i a t s h
   · obtain ⟨a, t, s, h⟩ := QuietCompletionEdge.delivered e; exact nodel i a t s h
 
+/-! ### The M6 edge's position and owner clauses -/
+
+def leave2 (a : Agent) : Occurrence := .issued a ⟨a, .wait (.rendezvous 1) .ge 2 (.shmem .acquire), .noValue⟩
+
+/-- Position: `WC` and `R1` arrive, `WC` returns and then puts to `d`; the delivery comes
+before `R1`'s return of the same round. The transfer started after `WC`'s arrival, so the
+delivery gets no M6 edge. -/
+def Hm6late : History :=
+  [arrive WC, arrive R1, leave2 WC, put, .delivered WC tc 3, leave2 R1, .segment R1 {d} ∅]
+
+theorem late_transfer_no_m6_edge (l : Launch P) (p : Addr) (i j : Nat) :
+    ¬ BarrierCompletionEdge l Hm6late p i j := by
+  rintro ⟨a, t, s, r, n, o, at_, lt, arr, -⟩
+  have bi := (List.getElem?_eq_some_iff.mp at_).1
+  simp [Hm6late] at bi
+  interval_cases i <;> simp [Hm6late, arrive, leave2, put] at at_
+  obtain ⟨rfl, rfl, rfl⟩ := at_
+  obtain ⟨y, hy, ey⟩ := Option.bind_eq_some_iff.mp arr
+  have br := (List.getElem?_eq_some_iff.mp hy).1
+  simp [Hm6late] at br
+  interval_cases r <;> simp [Hm6late, arrive, leave2, put] at hy <;> subst hy <;>
+    simp [Occurrence.event?] at ey
+
+/-- Owner (D7): `WC` puts to `d`, and `T0` (a thread on `WC`'s rank) and `R1` pass the PE
+barrier. `WC` makes no arrival, so its delivery gets no M6 edge. -/
+def Hnoarrive : History :=
+  [put, .delivered WC tc 0, arrive T0, arrive R1, leave2 T0, leave2 R1, .segment R1 {d} ∅]
+
+theorem no_arrival_no_m6_edge (l : Launch P) (p : Addr) (i j : Nat) :
+    ¬ BarrierCompletionEdge l Hnoarrive p i j := by
+  rintro ⟨a, t, s, r, n, o, at_, -, arr, -⟩
+  have bi := (List.getElem?_eq_some_iff.mp at_).1
+  simp [Hnoarrive] at bi
+  interval_cases i <;> simp [Hnoarrive, arrive, leave2, put] at at_
+  obtain ⟨rfl, rfl, rfl⟩ := at_
+  obtain ⟨y, hy, ey⟩ := Option.bind_eq_some_iff.mp arr
+  have br := (List.getElem?_eq_some_iff.mp hy).1
+  simp [Hnoarrive] at br
+  interval_cases r <;> simp [Hnoarrive, arrive, leave2, put] at hy <;> subst hy <;>
+    simp [Occurrence.event?, WC, T0, R1] at ey
+
 #axiomsClean barrier_observer
 #axiomsClean quiet_observer
 #axiomsClean ownRank_isolated
@@ -291,5 +336,7 @@ theorem b13_no_new_edge (l : Launch P) (p : Addr) (i j : Nat) :
 #axiomsClean threshold_one_counts_both
 #axiomsClean foreign_quiet_no_edge
 #axiomsClean b13_no_new_edge
+#axiomsClean late_transfer_no_m6_edge
+#axiomsClean no_arrival_no_m6_edge
 
 end VeriTile.Tests.IssuerCompletionLitmus
