@@ -1,4 +1,5 @@
 import VeriTile.Dist.Assumptions
+import VeriTile.Dist.Exec
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 
 /-! UNSIGNED lowering of rule (b′), `host_barrier_on_stream` (#721, T06:398),
@@ -16,6 +17,16 @@ The rule's preconditions and where they appear here:
 (c) only the target PE sees the update: the waits run on `d`'s proxy, and
     under `.ownRank` they pair only at `d`'s cells
     (`Call.Admitted.pairs_only_own_rank`). No other PE gets a visibility claim.
+    Under `.global` reach the rendezvous edge also orders a third PE's cells
+    (`tests/lean/dist/HostBarrierPrefix.lean`); that is a known gap (#1181);
+(d) before its rendezvous arrive each barrier agent runs only its plan
+    (`Call.RunsPlanFirst`, guard (B2), owner decision of 2026-12-06): the
+    rendezvous edge orders every `HB` predecessor of the arrive, so no B3(b)
+    mark, copy-engine write or plain store may precede the arrive on the agent.
+    (d) is stated, not derived: no theorem here assumes it. A result citing
+    §5.9 must assume or prove `Call.RunAdmitted`. It does not close the
+    route through a `.delivered` wait: every `HB` predecessor of an add to a
+    counted `.delivered a` is ordered (for example copy → B3(b) → put issue).
 
 One dynamic call of `nvshmemx_barrier_on_stream(team, stream)` on PE `d` is
 lowered over the existing host history `StreamJoinOrder.HostStep` to a proxy
@@ -91,7 +102,8 @@ def Call.waits (k : Call) (issued : Issued) : List Event :=
 
 /-- The events of PE `d`'s barrier agent. `team` holds the same dynamic
 barrier's call on every team PE; each `c_a` comes from its issuer's own PE.
-The guarantees assume `TeamAdmitted d team issued`. -/
+A result citing §5.9 must assume or prove `RunAdmitted d team issued round l h`
+on its launch `l` and the run's history `h`; no theorem in this module assumes it yet. -/
 -- d waits on every team issuer: under `.ownRank` an acquire on k orders none of d's cells.
 def Call.plan (d : Call) (team : List Call) (issued : Issued) (round : TeamRound) : List Event :=
   team.flatMap (·.waits issued) ++ (⟨d.proxy, round, team.length⟩ : Barrier).events
@@ -115,6 +127,34 @@ structure Call.TeamAdmitted (d : Call) (team : List Call) (issued : Issued) : Pr
   member : d ∈ team
   distinct : (team.map (·.rank)).Nodup
   admitted : ∀ k ∈ team, k.Admitted issued
+
+/-- The events that program agent `a` issues in `h`, in order. -/
+def agentEvents (a : Agent) (h : List Occurrence) : List Event := h.filterMap fun
+  | .issued b x => if b = a then some x.event else none
+  | _ => none
+
+/-- Precondition (d), guard (B2) (owner decision of 2026-12-06, #1181). Only
+the agent's own program issues events as the agent. Until it has issued its
+rendezvous arrive, `b`'s barrier agent issues only the events of `plan`, in
+order and as their actor, and its segments access no cell. The plan ends with
+the rendezvous wait, so its first `length - 1` events end with the arrive.
+Occurrences after the arrive, such as a B3(b) release after the rendezvous
+wait, are not restricted. Events are counted from the start of `h`, so (d)
+constrains only the agent's first barrier call in `h`; `Call.RunAdmitted`
+therefore admits one arrive per agent. -/
+def Call.RunsPlanFirst (b : Call) (plan : List Event) (h : List Occurrence) : Prop :=
+  (∀ (i : Nat) a (e : Emission), h[i]? = some (Occurrence.issued a e) → e.actor = b.proxy → a = b.proxy) ∧
+  ∀ i x, h[i]? = some x → x.program? = some b.proxy →
+    (agentEvents b.proxy (h.take i)).length + 1 < plan.length →
+      match x with
+      | .issued _ e => e.actor = b.proxy ∧ plan[(agentEvents b.proxy (h.take i)).length]? = some e.event
+      | .segment _ r w => r = ∅ ∧ w = ∅
+      | .delivered .. => True
+
+/-- Precondition (d) for every member of the team, on the run's history `h`. -/
+def Call.TeamRunsPlanFirst (team : List Call) (issued : Issued) (round : TeamRound)
+    (h : List Occurrence) : Prop :=
+  ∀ k ∈ team, k.RunsPlanFirst (k.plan team issued round) h
 
 /-- The rendezvous waits for at least one arrival per phase. -/
 theorem Call.TeamAdmitted.length_pos {d : Call} {team : List Call} {issued : Issued}
@@ -151,6 +191,27 @@ theorem Call.Admitted.pairs_only_own_rank {d : Call} {issued : Issued} (h : d.Ad
 def counter (round : TeamRound) : Counter := .rendezvous (2 * round.key + 1)
 
 theorem counter_eq (b : Barrier) : counter b.round = b.counter := rfl
+
+/-- The barrier arrivals of agent `a` in `h`: its bumps, counted by actor as
+`RoundEdge` counts them, on any phase or rendezvous counter. -/
+def barrierArrivals (a : Agent) (h : List Occurrence) : Nat :=
+  (h.filterMap Occurrence.event?).countP fun ae => ae.1 = a &&
+    match ae.2.bump?.map (·.counter) with
+    | some (Counter.phase ..) | some (Counter.rendezvous ..) => Bool.true
+    | _ => Bool.false
+
+/-- The admission a result citing §5.9 must assume or prove (#1181); the §5.9
+sign package carries it. On launch `l` and the run's history `h`: the call
+team is admitted; every member runs its plan first (d); the rendezvous roster
+of the host counter is exactly the team's barrier agents; and each of them
+arrives at most once in `h` on any barrier counter, the host counter or
+another. Then the only `RoundEdge` that starts at a member is its plan's
+arrive on the host counter, which (d) guards. -/
+def Call.RunAdmitted {P : Type} (d : Call) (team : List Call) (issued : Issued) (round : TeamRound)
+    (l : Launch P) (h : List Occurrence) : Prop :=
+  d.TeamAdmitted team issued ∧ Call.TeamRunsPlanFirst team issued round h ∧
+    l.roster (counter round) = some (team.map (·.proxy)) ∧
+    ∀ k ∈ team, barrierArrivals k.proxy h ≤ 1
 
 /-- Host-barrier keys are disjoint from every device-barrier key. A device
 NVSHMEM barrier or sync of the invocation (`Shmem.Barrier`, also through
