@@ -236,7 +236,7 @@ else
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
                "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
-             "lake build tests.lean.equiv.CellJudgment"
+             "lake build tests.lean.equiv.CellJudgment tests.lean.equiv.FrozenLaws"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
              "lake build tests.lean.equiv.WrongSoftmax"
              "lake env lean tests/lean/equiv/WrongSoftmax.lean"
