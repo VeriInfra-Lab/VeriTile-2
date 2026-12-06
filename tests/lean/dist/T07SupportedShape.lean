@@ -1,4 +1,4 @@
-import bench.dist.tutorials.T07.Proofs.SupportedShape
+import bench.dist.tutorials.T07.Contract
 
 /-! K17 supported-shape clients and the committed ch reproducer. The original
 host omits local_world_size when launching K17, whose default is 8. Both the
@@ -210,3 +210,41 @@ theorem count_endpoints :
 #print_trust_assumptions default_eight
 end
 end VeriTile.Bench.T07.SupportedClient
+
+namespace VeriTile.Bench.T07.PersistentClient
+open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
+noncomputable section
+set_option maxRecDepth 60000
+set_option maxHeartbeats 800000
+
+private def kernel (k : Nat) := Geometry.sourceBody Bool.true 1282 512 k 1 2 128 256 64 8 6 1 2 (by decide)
+
+/-- Host M/N/K registers and the physical CTA's program ID on a six-CTA grid. -/
+private def entry (k pid : Nat) : BlockState :=
+  let view := (Concurrent.host 641 k).view (.cta ⟨1,[pid]⟩)
+  let geometry := {view with numPids := fun ax => if ax = 0 then 6 else 1}
+  (geometry.setReg "M" .int [] (Tile.scalar 1282)).setReg "N" .int [] (Tile.scalar 512)
+
+private def fullCount (k pid : Nat) : Option Nat :=
+  Persistent.launchIterations (kernel k) (entry k pid)
+
+/-- 22 tile IDs on six CTAs: at K=128, four CTAs receive four two-block
+tiles and two receive three. With K=0 there are no loop bindings. -/
+theorem counts : (List.range 6).map (fullCount 128) = [some 8,some 8,some 8,some 8,some 6,some 6] ∧
+    fullCount 0 1 = some 0 := by exact ⟨by rfl',by rfl'⟩
+
+/-- Tile 19 belongs to the fourth turn of CTA 1. Its eight actual bindings
+cover both K blocks of that turn and satisfy the accepted host's signed bound. -/
+theorem fourth_turn : fullCount 128 1 = some 8 ∧
+    2 * (19 / 6 + 1) ≤ 8 ∧ 8 < 2^31 ∧ ∃! p : Fin 6 × Nat, p.1.val + 6 * p.2 = 19 := by
+  have reached : fullCount 128 1 = some 8 := by rfl'
+  refine ⟨reached, ?_⟩
+  let sms : Fin (2^31) := ⟨6,by decide⟩
+  let t : Fin (Geometry.cdiv (2*641) 128 * Geometry.cdiv 512 256) := ⟨19,by decide⟩
+  exact Persistent.launch_owner_iterations (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (N:=512) (K:=128)
+    (bn:=256) (bk:=64) (sms:=sms) (value:=1) (by decide) t (entry 128 1) (by rfl') (by rfl') (by rfl') (by rfl') reached
+
+#axiomsClean counts
+#axiomsClean fourth_turn
+end
+end VeriTile.Bench.T07.PersistentClient
