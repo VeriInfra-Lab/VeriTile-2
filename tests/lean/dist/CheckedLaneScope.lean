@@ -408,15 +408,41 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
--- cr.6: a pure integer bitwise expression is not in the checked
--- pureScalar subset and requires a separating CTA barrier.
+-- cr.6: a pure shift is outside the checked pureScalar subset and
+-- requires a separating CTA barrier; unlike signed &, the arithmetic
+-- frontend itself can elaborate this shift.
 /-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature sig in triton {
-    x = 3 & 1
+    x = 3 << 1
     lanes(p)
+    __syncthreads()
+  }
+
+-- Supplemental cr.1: a launch-determined loop holding only the closer
+-- is refused by the pending-call path check as well.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    for i in range(0, 2):
+      __syncthreads()
+  }
+
+-- Supplemental cr.3: pin the lane-derived scalar assignment site, not
+-- only the separate threadIndexBinding check.
+/-- error: TritonDist: unsupported region control or lane-dependent CTA statement -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    u = t + 1
     __syncthreads()
   }
 
