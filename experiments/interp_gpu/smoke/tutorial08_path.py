@@ -1,11 +1,11 @@
 """Per-rank harness of the batch `t08-path-001`: which reduce-scatter path tutorial 08 takes.
 
-The owner's request (2026-12-05, decision list cq, item 2): run tutorial 08 of
-Triton-distributed 7908e4ea as its own instructions launch it,
-`bash ./scripts/launch.sh tutorials/08-overlapping-gemm-reduce-scatter.py`
-without arguments, and once on 2 logical nodes of 2 ranks; print
-`with_pynvml()`, `has_fullmesh_nvlink()` and the path actually taken; and check
-whether the ring path fails on the host when there are two nodes.
+The owner's request (2026-12-05, decision list cq, item 2), as revised by the
+owner's decision of 2026-12-06 (question 7, options (d) and (h1)): run tutorial
+08 of Triton-distributed 7908e4ea through its own launcher `scripts/launch.sh`
+on one node of 4 ranks (the main target), and on 2 logical nodes of 2 ranks;
+print `with_pynvml()`, `has_fullmesh_nvlink()` and the path actually taken; and
+check whether the ring path fails on the host when there are two nodes.
 
 Nothing of the pinned checkout is edited, and the harness has not run on the
 development host, which has no GPU. The tutorial file is found as
@@ -13,11 +13,16 @@ development host, which has no GPU. The tutorial file is found as
 executed whole as `__main__` (`runpy.run_path`), so its own program runs:
 the runtime start, the 16384 x 12288 x 49152 GEMM, the torch reference, 20 + 100
 calls of `gemm_rs_multi_node`, the `assert_close` check and the runtime stop
-(T08:461-536). With 6 ranks it stops early: T08:474 fixes M = 16384 and
-`create_reduce_scater_2d_ctx` asserts `max_M % world_size == 0` (RS:157), and
-16384 % 6 = 4, so every rank raises `AssertionError` at context creation
-(T08:495), after the runtime start and before any reduce-scatter. That
-assertion, with its exit code and traceback, is the result of the 6-rank test.
+(T08:461-536). The launch as written on the six-GPU node is not run: from the
+source it stops at RS:157 (`assert max_M % world_size == 0` with M = 16384 and
+16384 % 6 = 4), before any reduce-scatter (T08 REPORT, "Launch as written on
+six GPUs").
+
+With `launch["nvshmem_symmetric_size"]`, the harness first writes that value
+into `NVSHMEM_SYMMETRIC_SIZE` of its own process, before it imports
+`triton_dist`; NVSHMEM reads it when the tutorial starts the runtime (T08:472). This
+is the heap rerun of option (h1), not the tutorial as written: without it,
+`scripts/launch.sh:136` sets 1000000000.
 
 Before the tutorial runs, every rank prints the header line (environment,
 `with_pynvml()`) and the library's own `has_fullmesh_nvlink()`: the
@@ -55,10 +60,8 @@ the tutorial returns, the output `path` holds the same values:
 
 The last value is what `scripts/launch.sh:149` takes as `nproc_per_node`
 without the argument. gpurun's launcher `triton-dist` always passes
-`--nproc_per_node=<ranks>` (`scripts/gpurun/dist.py`), so the test of the
-tutorial's own launch sets `ranks` to the six GPUs of the node; the dev side
-reads the run as the launch without arguments only where this value equals
-`ranks` on every rank.
+`--nproc_per_node=<ranks>` (`scripts/gpurun/dist.py`), so no test of the batch
+is the launch without arguments.
 """
 from hashlib import sha256
 import os
@@ -86,6 +89,8 @@ def listed_gpus():
 
 
 def run(rank, ranks, inputs, outputs, launch):
+    if 'nvshmem_symmetric_size' in launch:  # NVSHMEM reads it when the tutorial starts it (T08:472)
+        os.environ['NVSHMEM_SYMMETRIC_SIZE'] = str(int(launch['nvshmem_symmetric_size']))
     from pathlib import Path
     import torch
     from triton_dist import nv_utils
@@ -102,11 +107,13 @@ def run(rank, ranks, inputs, outputs, launch):
     def say(text):
         print(f't08-path rank {rank}: {text}', flush=True)
 
-    # launch.sh:149/151 prefer ARNOLD_WORKER_GPU/NUM over the GPU count and the default of one node.
+    # launch.sh:149/151 prefer ARNOLD_WORKER_GPU/NUM over the GPU count and the default of one node;
+    # launch.sh:136/139 keep NVSHMEM_SYMMETRIC_SIZE and NVSHMEM_DISABLE_CUDA_VMM when they are already set.
     say(f'RANK={env[0]} WORLD_SIZE={env[1]} LOCAL_WORLD_SIZE={env[2]} with_pynvml()={bool(state["pynvml"])} '
         f'nvidia-smi --list-gpus={state["gpus"]} force_ring={force} '
         + ' '.join(f'{name}={os.environ.get(name, "<unset>")}'
-                   for name in ('ARNOLD_WORKER_GPU', 'ARNOLD_WORKER_NUM', 'CUDA_VISIBLE_DEVICES')))
+                   for name in ('ARNOLD_WORKER_GPU', 'ARNOLD_WORKER_NUM', 'CUDA_VISIBLE_DEVICES',
+                                'NVSHMEM_SYMMETRIC_SIZE', 'NVSHMEM_DISABLE_CUDA_VMM')))
     state['fullmesh'] = int(nv_utils.has_fullmesh_nvlink())  # the cached answer RS:807 will reuse
     say(f'library has_fullmesh_nvlink()={bool(state["fullmesh"])}')
 

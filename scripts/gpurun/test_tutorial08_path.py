@@ -45,6 +45,7 @@ from types import SimpleNamespace
 import triton_dist.kernels.nvidia.reduce_scatter as rs
 if __name__ == '__main__':
     world, local = int(os.environ['WORLD_SIZE']), int(os.environ['LOCAL_WORLD_SIZE'])
+    print('heap seen by the runtime start:', os.environ.get('NVSHMEM_SYMMETRIC_SIZE', '<unset>'))
     assert 16384 % world == 0
     ctx = SimpleNamespace(nnodes=world // local, local_world_size=local, world_size=world)
     for _ in range(3):
@@ -53,15 +54,19 @@ if __name__ == '__main__':
 
 
 class Batch(unittest.TestCase):
-    def test_three_dist_tests_on_six_gpus(self):
+    def test_one_node_and_two_logical_nodes_on_four_gpus_with_heap_reruns(self):
         batch = run.load_batch(BATCH)
-        self.assertEqual(batch['requires'], {'sm': 90, 'gpus': 6, 'nodes': 1, 'env': 'triton-dist'})
+        self.assertEqual(batch['requires'], {'sm': 90, 'gpus': 4, 'nodes': 1, 'env': 'triton-dist'})
         shape = {t['id']: (t['launcher'], t['ranks'], t.get('logical_nodes'), t['launch'], t['repeats'])
                  for t in batch['tests']}
+        heap = {'nvshmem_symmetric_size': 2000000000}
         self.assertEqual(shape, {
-            'default_launch/tutorial': ('triton-dist', 6, None, {}, 1),
+            'one_node/tutorial': ('triton-dist', 4, None, {}, 1),
             'logical_nodes/tutorial': ('triton-dist-logical-nodes', 4, 2, {}, 1),
-            'logical_nodes/forced_ring': ('triton-dist-logical-nodes', 4, 2, {'force_ring': True}, 1)})
+            'logical_nodes/forced_ring': ('triton-dist-logical-nodes', 4, 2, {'force_ring': True}, 1),
+            'one_node/tutorial_heap_2e9': ('triton-dist', 4, None, heap, 1),
+            'logical_nodes/tutorial_heap_2e9': ('triton-dist-logical-nodes', 4, 2, heap, 1),
+            'logical_nodes/forced_ring_heap_2e9': ('triton-dist-logical-nodes', 4, 2, {'force_ring': True, **heap}, 1)})
         for test in batch['tests']:
             self.assertEqual(test['entry'], 'experiments/interp_gpu/smoke/tutorial08_path.py::run')
             self.assertEqual(test['outputs'], [{'name': 'path', 'dtype': 'int32', 'shape': [10],
@@ -96,12 +101,23 @@ class Harness(unittest.TestCase):
                  mock.patch.object(t08, 'TUTORIAL_SHA256', sha256(tutorial.read_bytes()).hexdigest()), \
                  mock.patch.object(t08, 'RS_SHA256', sha256(library.read_bytes()).hexdigest()), \
                  mock.patch.object(t08, 'listed_gpus', return_value=6), contextlib.redirect_stdout(out):
+                os.environ.pop('NVSHMEM_SYMMETRIC_SIZE', None)  # launch.sh sets it later in a real rank
                 try:
                     t08.run(rank, world, {}, {'path': mock.MagicMock()}, launch)
                 except (AssertionError, AttributeError) as error:
                     return type(error), out.getvalue()
             (values,), _ = torch.tensor.call_args
             return values, out.getvalue()
+
+    def test_heap_rerun_sets_the_size_before_the_runtime_starts(self):
+        values, log = self.call(3, 4, 4, False, {'nvshmem_symmetric_size': 2000000000})
+        self.assertEqual(values, [3, 4, 4, 1, 0, 0, 0, 0, 3, 6])
+        self.assertIn('NVSHMEM_SYMMETRIC_SIZE=2000000000', log)
+        self.assertIn('heap seen by the runtime start: 2000000000', log)
+
+    def test_default_heap_is_left_to_the_launcher(self):
+        _, log = self.call(3, 4, 4, False, {})
+        self.assertIn('NVSHMEM_SYMMETRIC_SIZE=<unset>', log)
 
     def test_six_ranks_stop_at_the_context_assertion_after_printing_the_library_answer(self):
         result, log = self.call(5, 6, 6, False, {})
