@@ -107,9 +107,9 @@ def BarrierCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : 
     (h[r]? >>= Occurrence.event?) = some (a, .bump ⟨.rendezvous n, .add, 1, .shmem o⟩) ∧
     RoundEdge l h p r j
 
-/-- #819 Decision A (owner, 2026-12-05, decision list cl item 2; signed with the M6 round
-of #1091). A `quiet` completes the issuer's earlier transfers: "At the completion of
-nvshmem_quiet, the data has been copied into the dest array on the destination PE"
+/-- #819 Decision A (owner, 2026-12-05, decision list cl item 2; proposed for signature
+in the M6 round of #1091). A `quiet` completes the issuer's earlier transfers: "At the
+completion of nvshmem_quiet, the data has been copied into the dest array on the destination PE"
 (LIT-c06, E-NV2). The delivery at `i` of a transfer that `a` issued with its completion on
 `a`'s delivery count is counted by a wait at `q` on that count (`CountingEdge` without its
 `reach` bound, since the quiet itself completes the transfer wherever its destination

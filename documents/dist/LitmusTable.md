@@ -955,7 +955,7 @@ event of the whole block (decision D4, E-NV16).
 - **Mark.** Q. D2: the same under both readings; the reader is the
   destination. The model orders the load after the delivery under both
   readings through the quiet-completion edge of #819 Decision A
-  (`QuietCompletionEdge`, signed with the M6 round of #1091):
+  (`QuietCompletionEdge`, proposed for signature in the M6 round of #1091):
   `IssuerCompletionLitmus.c06_hb`.
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
   on a `delivered` counter; `bump` of a `word`; `wait`; `access load plain`.
