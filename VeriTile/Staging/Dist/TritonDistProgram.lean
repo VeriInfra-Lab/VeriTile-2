@@ -821,9 +821,12 @@ with atomic statements and no distributed call, running `agentProgram` from
 `(Body.ofKernel k).start` sequentially as its one CTA agent, firing each
 update by `Fire.update`, gives the result of upstream `exec k`, apart from the
 lifted registers, which are fresh for `k` (#755, #758). Proved so far: the
-one-lane step (`baseAtomic_fire_agrees`) and the atomic-free case
-(`agentProgram_ofKernel_noAtomic`). The case with atomics chains steps beyond
-the first and needs the cursor continuation of #752. -/
+one-lane step (`baseAtomic_fire_agrees`), the whole base atomic of any shape
+and mask under the identity lane order (`atomicLanes_fire_agrees`), and the
+atomic-free case (`agentProgram_ofKernel_noAtomic`). Open: chaining the
+steps of the cursor program through the cut code, lifted loops and lifted
+branches, and the register frame showing that the lifted registers change
+nothing else. -/
 
 /-- The atomic-free case of Q3 (a) condition 1 (#46). From the start of an
 atomic-free kernel, the one CTA agent takes one step: upstream `exec k` on the
@@ -944,7 +947,154 @@ theorem baseAtomic_fire_agrees {P : Type} {l : Launch P} {s : Machine} {args : L
   rw [l.cells.read_same, hcell, AtomicOp.apply_add]
   exact ⟨rfl, rfl⟩
 
+/-- The upstream fold of a base atomic, written on its evaluated operands. -/
+private theorem stepStmt_atomicAdd_fold {dtype : TileDType} {numeric : NumericDType dtype}
+    {shape : TileShape} {mem : MemAccess dtype shape} {value : Op dtype shape}
+    {mask : MaskOpt dtype shape} {state : BlockState} {values : Tile dtype shape}
+    {active : TileIndex shape → Bool} {cell : TileIndex shape → RegionName × Nat}
+    (hv : evalOp value state = some values) (ha : atomicActive state mask = some active)
+    (hc : atomicCell state mem = some cell) :
+    stepStmt (.atomicAdd numeric shape mem value mask) state =
+      some ((TileShape.allIndices shape).foldl (fun acc i =>
+        if active i then
+          acc.writeMemTyped dtype (cell i).1 (cell i).2
+            (numeric.add (acc.readMemValue dtype (cell i).1 (cell i).2) (values.data i))
+        else acc) state) := by
+  cases mem with
+  | blockPtr => simp [atomicCell] at hc
+  | region region off =>
+    simp only [atomicCell, Option.map_eq_some_iff] at hc
+    obtain ⟨offsets, ho, rfl⟩ := hc
+    cases mask <;> rw [stepStmt] <;> simp only [atomicActive, Option.map_eq_some_iff, Option.some.injEq] at ha <;>
+      (try obtain ⟨_, hm, rfl⟩ := ha) <;> simp [*]
+  | ptr ptr =>
+    simp only [atomicCell, Option.map_eq_some_iff] at hc
+    obtain ⟨ptrs, hp, rfl⟩ := hc
+    cases mask <;> rw [stepStmt] <;> simp only [atomicActive, Option.map_eq_some_iff, Option.some.injEq] at ha <;>
+      (try obtain ⟨_, hm, rfl⟩ := ha) <;> simp [*]
+
+/-- An update at a cell named by a CTA changes that one cell of the block
+state of the CTA (the cell writes of S1.5). -/
+private theorem block_put_address {P : Type} (l : Launch P) (σ : DistState) (c : Cta)
+    (n : RegionName) (i : Nat) (v : MemCell) :
+    (l.cells.put σ (ViewName.address (.cta c) n i) v).block c.rank c.pid =
+      { σ.block c.rank c.pid with mem := fun n' i' =>
+          if n' = n ∧ i' = i then v else (σ.block c.rank c.pid).mem n' i' } := by
+  have hlocal : { σ.block c.rank c.pid with
+      mem := (l.cells.put σ (ViewName.address (.cta c) n i) v).block c.rank c.pid |>.mem } =
+      (l.cells.put σ (ViewName.address (.cta c) n i) v).block c.rank c.pid :=
+    l.cells.local_frame σ _ v (.cta c)
+  rw [← hlocal]
+  dsimp only
+  congr 1
+  funext n' i'
+  change (l.cells.put σ _ v).cell (ViewName.address (.cta c) n' i') = _
+  by_cases h : n' = n ∧ i' = i
+  · obtain ⟨rfl, rfl⟩ := h
+    simp [l.cells.read_same]
+  · rw [l.cells.read_other _ _ _ _ ?_, if_neg h]
+    · rfl
+    intro heq
+    have hi : i' = i := congrArg Addr.offset heq
+    subst hi
+    exact h ⟨ViewName.address_injective (.cta c) i' heq, rfl⟩
+
+/-- A typed write changes one cell. -/
+private theorem writeMemTyped_eq (s : BlockState) (dtype : TileDType) (n : RegionName) (i : Nat)
+    (x : TileCarrier dtype) :
+    s.writeMemTyped dtype n i x = { s with mem := fun n' i' =>
+      if n' = n ∧ i' = i then (s.writeMemTyped dtype n i x).mem n i else s.mem n' i' } := by
+  cases dtype <;> simp only [BlockState.writeMemTyped, BlockState.writeMemAs] <;> congr 1
+
+/-- Fire each site event of `es` as its own group, in order (#46). Each lane
+of a base atomic is its own group (`visitNode`), so the sequential run fires
+its lanes one by one. -/
+inductive FireEach {P : Type} (l : Launch P) (a : Agent) : Machine → List SiteEvent → Machine → Prop
+  | nil (s : Machine) : FireEach l a s [] s
+  | cons {s : Machine} {e : SiteEvent} {mem : DistState} {pending : List Outstanding}
+      {v : Option MemCell} {es : List SiteEvent} {t : Machine}
+      (fire : Fire l s (e.emission a) mem pending v)
+      (rest : FireEach l a ⟨mem, s.history ++ [.issued a (e.emission a)], pending⟩ es t) :
+      FireEach l a s (e :: es) t
+
+/-- Updates always fire: a list of atomic site events has a sequential run
+from every machine. -/
+theorem FireEach.exists_of_atomic {P : Type} (l : Launch P) (a : Agent) :
+    ∀ {lanes : List SiteEvent}, (∀ e ∈ lanes, ∃ addr mode op, e = .atomic addr mode op) →
+      ∀ s, ∃ t, FireEach l a s lanes t
+  | [], _, s => ⟨s, .nil s⟩
+  | e :: es, h, s => by
+    obtain ⟨addr, mode, op, rfl⟩ := h e List.mem_cons_self
+    obtain ⟨t, ht⟩ := FireEach.exists_of_atomic l a (fun x hx => h x (List.mem_cons_of_mem _ hx)) _
+    exact ⟨t, .cons (.update _ _ _ _) ht⟩
+
+/-- The lanes of a base atomic, fired in order from machine `s`, fold the
+upstream lane writes over the block state of the CTA. -/
+private theorem fireEach_fold {P : Type} {l : Launch P} {args : LaunchArgs} {c : Cta}
+    (hagent : args.agent = .cta c) {dtype : TileDType} (numeric : NumericDType dtype)
+    {shape : TileShape} (values : Tile dtype shape) (active : TileIndex shape → Bool)
+    (cell : TileIndex shape → RegionName × Nat) :
+    ∀ (L : List (TileIndex shape)) {s t : Machine} {lanes : List SiteEvent},
+      (L.filter active).mapM (fun lane => do
+        let addr := ViewName.address args.agent (cell lane).1 (cell lane).2
+        guard (AccessibleAt args.symmetric args.agent addr)
+        return SiteEvent.atomic addr baseAtomicMode (.add numeric (values.data lane))) = some lanes →
+      FireEach l args.agent s lanes t →
+      t.mem.block c.rank c.pid = L.foldl (fun acc i =>
+        if active i then
+          acc.writeMemTyped dtype (cell i).1 (cell i).2
+            (numeric.add (acc.readMemValue dtype (cell i).1 (cell i).2) (values.data i))
+        else acc) (s.mem.block c.rank c.pid)
+  | [], s, t, lanes, hmap, hfire => by
+    simp only [List.filter_nil, List.mapM_nil, Option.pure_def, Option.some.injEq] at hmap
+    subst hmap
+    cases hfire
+    rfl
+  | i :: L, s, t, lanes, hmap, hfire => by
+    by_cases hi : active i
+    · simp only [List.filter_cons_of_pos hi, List.mapM_cons, Option.bind_eq_bind, Option.pure_def] at hmap
+      by_cases hacc : AccessibleAt args.symmetric args.agent
+          (ViewName.address args.agent (cell i).1 (cell i).2)
+      · simp only [hacc, guard_true, Option.pure_def, Option.bind_some, Option.bind_eq_some_iff,
+          Option.some.injEq] at hmap
+        obtain ⟨es, hes, rfl⟩ := hmap
+        cases hfire with
+        | cons fire rest =>
+          simp only [SiteEvent.emission, AtomicOp.toValue] at fire
+          cases fire
+          rw [fireEach_fold hagent numeric values active cell L hes rest, List.foldl_cons, if_pos hi]
+          congr 1
+          rw [hagent, block_put_address, writeMemTyped_eq, ← AtomicOp.apply_add]
+          rfl
+      · simp [hacc] at hmap
+    · simp only [List.filter_cons_of_neg hi] at hmap
+      simpa [hi] using fireEach_fold hagent numeric values active cell L hmap hfire
+
+/-- Upstream agreement for a whole base atomic (#46, generalising
+`baseAtomic_fire_agrees`). A base `Stmt.atomicAdd` of any shape and mask,
+issued by a CTA whose launch order is the identity at its site: firing its
+updates in order, each as its own event, from machine `s` to `t` gives the
+block state of the CTA that upstream `stepStmt` gives. Under another order,
+lanes that share a cell add in another order, which a rounded store can
+observe. -/
+theorem atomicLanes_fire_agrees {P : Type} {l : Launch P} {s t : Machine} {args : LaunchArgs}
+    {c : Cta} (hagent : args.agent = .cta c) {site : Nat} (horder : ∀ n, args.order site n = 1)
+    {dtype : TileDType} {numeric : NumericDType dtype} {shape : TileShape}
+    {mem : MemAccess dtype shape} {value : Op dtype shape} {mask : MaskOpt dtype shape}
+    {lanes : List SiteEvent}
+    (hlanes : atomicLanes args site numeric shape mem value mask (s.mem.block c.rank c.pid) =
+      some lanes)
+    (hfire : FireEach l args.agent s lanes t) :
+    stepStmt (.atomicAdd numeric shape mem value mask) (s.mem.block c.rank c.pid) =
+      some (t.mem.block c.rank c.pid) := by
+  rw [atomicLanes_identity horder] at hlanes
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hlanes
+  obtain ⟨values, hv, active, ha, cell, hc, hmap⟩ := hlanes
+  rw [stepStmt_atomicAdd_fold hv ha hc, fireEach_fold hagent numeric values active cell _ hmap hfire]
+
 #print axioms baseAtomic_fire_agrees
+#print axioms atomicLanes_fire_agrees
+#print axioms FireEach.exists_of_atomic
 #print axioms SiteEvent.emission_update
 #print axioms agentProgram_update_documented
 #print axioms projectFlat_update_documented
