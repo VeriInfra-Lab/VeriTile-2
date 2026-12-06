@@ -4,7 +4,7 @@ import VeriTile.Meta.StatementAudit
 /-! Concrete clients and one-token negative checks for #1207 (T04 K5 `ceil_div`
 and K7 `calc_gather_index._kernel`):
 - K5 client: instantiates `k5_ceil_div_nat_correct` on K6's default `BM = 16`.
-- K5 negative check: 1-token mutation `(a + b) // b` (omitting `- 1`) disagrees
+- K5 negative check: 1-token mutation `(a + b - 0) // b` disagrees
   with `(a + b - 1) / b` at `a = 16, b = 16` (`2 ≠ 1`).
 - K7 client: instantiates `k7_host_launch_correct` on a concrete 2-program grid
   (`ntokens = 3, topk = 2, BLOCK_SIZE = 4, gridSize = 2`) with a nontrivial
@@ -152,7 +152,7 @@ theorem k7_concrete_client :
       sFinal.mem "gather_index" 5 = MemCell.of .int 0 ∧
       sFinal.mem "gather_index" 6 = MemCell.of .int 99 ∧
       sFinal.mem "scatter_index" 0 = MemCell.of .int 5 := by
-  have h := k7_host_launch_correct "scatter_index" "gather_index"
+  have h := k7_host_launch_correct "scatter_index" "gather_index" (by decide)
     (BLOCK_SIZE := 4) (ntokens := 3) (topk := 2)
     (by omega) (by omega) (by omega) exPerm k7InitState
     (by simp [k7InitState, BlockState.setReg])

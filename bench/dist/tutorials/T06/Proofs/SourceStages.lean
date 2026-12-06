@@ -75,7 +75,7 @@ private theorem signed_word {x : Inputs} {value : Fin 4 → Fin 4 → Rat}
 For arbitrary input bits both rounds and all four K12 deliveries execute. For every
 permutation of the four final PID-0 writers, the four physical words are the quoted
 source folds. With finite, exact prefixes each equals the signed S7 destination value.
-The combined shared-scheduler embedding of the four native invocations is tracked in #818. -/
+The shared-scheduler embedding of the four native invocations is tracked in #721 under #160. -/
 theorem source_stages (tma : Bool) (x : Inputs) (w : CellWrites) (initial : DistState)
     (inputs : SerialCopy.initialized x initial) (z : SerialCopy.flagsZero initial) :
     ∃ a b c s, Execution tma x w initial a b c s ∧

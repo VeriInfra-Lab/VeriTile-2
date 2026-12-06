@@ -6,8 +6,9 @@ import VeriTile.Meta.StatementAudit
 - K5 (`VeriTile.Bench.T04.ceil_div`, `T04:78-79`): proven over the quoted helper
   expanded by `with_local_jit_helpers` (`ceil_div_is_local_helper`). For all
   nonnegative `a` and positive `b` (covering K6's loop bounds
-  `ceil_div(num_rows_cur_block, BM)` and K7's host grid), it evaluates to
-  `(a + b - 1) / b`.
+  `ceil_div(num_rows_cur_block, BM)` at `T04:198, 223`), it evaluates to
+  `(a + b - 1) / b`. (K7's host grid uses `triton.cdiv` at `T04:321`, covered
+  separately by `cdiv_covers`.)
 - K7 (`VeriTile.Bench.T04._kernel`, `T04:296-313`): grid-level
   (`Kernel.GridLaunchedOrdinary`) correctness over the complete quoted body for
   every host launch satisfying the T04 host premises (`T04:288-332, 473-486`).
@@ -51,9 +52,9 @@ theorem ceilDivCaller_uses_k5 :
           (Op.ref .int [] "b"))] :=
   ⟨ceil_div_is_local_helper, rfl⟩
 
-/-- K5 integer correctness: for every `a ≥ 0` and `b > 0` (covering all K6
-`ceil_div(num_rows_cur_block, BM)` call sites), executing the quoted helper
-expansion yields `(a + b - 1) / b`. No floating-point claim. -/
+/-- K5 integer correctness: for every `a ≥ 0` and `b > 0` (covering K6's
+`ceil_div(num_rows_cur_block, BM)` call sites at `T04:198, 223`), executing the
+quoted helper expansion yields `(a + b - 1) / b`. No floating-point claim. -/
 theorem k5_ceil_div_int_correct (a b : Int) (ha : 0 ≤ a) (hb : 0 < b) (s : BlockState)
     (hA : s.regs .int [] "a" = some (Tile.scalar a))
     (hB : s.regs .int [] "b" = some (Tile.scalar b)) :
@@ -461,9 +462,14 @@ For every host launch satisfying the T04 launch premises (`T04:288-332, 473-486`
 2. For every ordinary grid launch `sFinal`, every output cell `j < rowEnd - rowStart`
    holds `gatherIndexSpec sortedPos rowStart j _ = (sortedPos (rowStart + j)) / topk`.
 3. Every cell outside `gather_index[0 .. rowEnd - rowStart)` is unchanged.
+`_hDistinct : scatter_index ≠ gather_index` is not used by the proof: ordinary
+launches run every program on the initial memory and do not track reads, so the
+statement excludes aliased buffers, for which a real launch races (K7 programs
+store into cells other programs load).
 Real (dtype-erased) integer semantics; no floating-point claim. -/
 theorem k7_grid_correct
     (scatter_index gather_index : RegionName)
+    (_hDistinct : scatter_index ≠ gather_index)
     {BLOCK_SIZE ntokens topk rowStart rowEnd gridSize : Nat}
     (hTopk : 0 < topk)
     (hBlock : 0 < BLOCK_SIZE)
@@ -635,9 +641,14 @@ theorem cdiv_covers (N B : Nat) (hB : 0 < B) : N ≤ ((N + B - 1) / B) * B := by
 
 /-- Specialization of `k7_grid_correct` to the exact T04 host launch
 (`T04:321-331, 485-486`): `grid = (triton.cdiv(ntokens * topk, BLOCK_SIZE),)`,
-`row_start = 0`, `row_end = ntokens * topk`. -/
+`row_start = 0`, `row_end = ntokens * topk`.
+`_hDistinct : scatter_index ≠ gather_index` is not used by the proof: ordinary
+launches run every program on the initial memory and do not track reads, so the
+statement excludes aliased buffers, for which a real launch races (K7 programs
+store into cells other programs load). -/
 theorem k7_host_launch_correct
     (scatter_index gather_index : RegionName)
+    (_hDistinct : scatter_index ≠ gather_index)
     {BLOCK_SIZE ntokens topk : Nat}
     (hTopk : 0 < topk)
     (hBlock : 0 < BLOCK_SIZE)
@@ -659,7 +670,7 @@ theorem k7_host_launch_correct
         sFinal.mem gather_index j =
           MemCell.of .int ((gatherIndexSpec sortedPos 0 j (by omega) : Nat) : Int)) ∧
       (∀ r o, (r ≠ gather_index ∨ ntokens * topk ≤ o) → sFinal.mem r o = s.mem r o) := by
-  simpa using k7_grid_correct scatter_index gather_index hTopk hBlock (le_refl _) hI32
+  simpa using k7_grid_correct scatter_index gather_index _hDistinct hTopk hBlock (le_refl _) hI32
     (cdiv_covers (ntokens * topk) BLOCK_SIZE hBlock) sortedPos s
     hNtokens hTopkReg hRowStart hRowEndReg hScatter
 
