@@ -181,6 +181,7 @@ else
              "lake build tests.lean.dist.TritonDistFrontend"
              "lake build tests.lean.dist.K11CursorLaunch"
              "lake build tests.lean.dist.K11LocalSoundLaunch"
+             "lake build tests.lean.dist.K11BarrierSpec"
              "lake build tests.lean.dist.K15CursorLaunch"
              "lake build tests.lean.dist.TypedDistributedPointers"
              "lake build tests.lean.dist.TritonDistSignedIntegers"
@@ -205,6 +206,8 @@ else
              "lake build tests.lean.dist.ScopeCheck"
              "lake build tests.lean.TileLangSyntax"
              "lake env lean tests/lean/TileLangSyntax.lean"
+             "lake build tests.lean.FrozenTileLangSyntax"
+             "lake env lean tests/lean/FrozenTileLangSyntax.lean"
              "lake build tests.lean.TileLangManualAcceptance"
              "lake env lean tests/lean/TileLangManualAcceptance.lean"
              "python3 scripts/generate_tilelang_surface.py --check --check-accepted"
@@ -239,7 +242,7 @@ else
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
-               "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
+               "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment tests.lean.equiv.FrozenLaws"
              "lake env lean tests/lean/equiv/CellJudgment.lean"
@@ -314,6 +317,7 @@ else
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
+             "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta"
              "python3 bench/dist/tutorials/T03/check_sources.py"
              "python3 bench/dist/tutorials/T03/check_host_banks.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
