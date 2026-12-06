@@ -956,7 +956,9 @@ event of the whole block (decision D4, E-NV16).
   destination. The model orders the load after the delivery under both
   readings through the quiet-completion edge of #819 Decision A
   (`QuietCompletionEdge`, proposed for signature in the M6 round of #1091):
-  `IssuerCompletionLitmus.c06_hb`.
+  `IssuerCompletionLitmus.c06_hb`. The edge needs the quiet's waiter on the
+  issuer's PE ("matching issuer"); a wait on the issuer's delivery count by an
+  agent of another PE gives no edge (`foreign_quiet_no_edge`).
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
   on a `delivered` counter; `bump` of a `word`; `wait`; `access load plain`.
 

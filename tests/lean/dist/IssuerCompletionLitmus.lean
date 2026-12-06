@@ -10,8 +10,9 @@ cell's own rank (`barrier_observer`, `quiet_observer`), so D2 (E-NV15) is kept.
   `DataRace` under `.ownRank` (`c08_ownRank_races`), as the table expects.
 - LIT-c04 (no `quiet`) and LIT-c05 (`fence` only): a `DataRace` under every reach
   (`c04_races`, `c05_races`).
-- Source and position matching: the quiet edge covers only the transfer's destination
-  (`c06_source_no_edge`), and only a quiet after the delivery counts it
+- Source, issuer and position matching: the quiet edge covers only the transfer's
+  destination (`c06_source_no_edge`), the quiet's waiter must be on the issuer's PE
+  (`foreign_quiet_no_edge`), and only a quiet after the delivery counts it
   (`quiet_before_delivery_no_edge`). `CountingEdge` has no threshold condition: it counts
   by position, so with two deliveries before a `quiet` waiting for `≥ 1` the second also
   gets the edge (`threshold_one_counts_both`). This holds of `CountingEdge` since #47; a
@@ -126,7 +127,7 @@ theorem quiet_edge (l : Launch P) (h : History) (rd : Agent) (q : Addr)
     (sees : l.reach = .global ∨ d.space = .global rd.rankOf) : QuietCompletionEdge l h d 1 4 := by
   subst hh
   refine ⟨WC, tc, 0, 2, 3, WC, rd, _, rfl, by simp [tc], ⟨done, rfl, rfl⟩, ?_, by decide, rfl, rfl,
-    rfl, sees, .inr ⟨_, .word q, .shmem .release, rfl, rfl, ⟨by decide, fun k _ lo hi => by omega,
+    rfl, rfl, sees, .inr ⟨_, .word q, .shmem .release, rfl, rfl, ⟨by decide, fun k _ lo hi => by omega,
       by simp [Counter.IsBarrier]⟩, ⟨.word q, .shmem .release, .shmem .acquire, rfl, rfl, ?_⟩⟩⟩
   · refine ⟨WC, .complete tc, WC, .delivered WC, 1, .shmem .release, .ge, 1, .shmem .acquire,
       by decide, rfl, rfl, rfl, .inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
@@ -210,6 +211,29 @@ def s2 : Addr := ⟨.global 0, "buf2", 0⟩
 def d2 : Addr := ⟨.global 1, "buf2", 0⟩
 def t2 : Transfer := ⟨[s2], [d2], Bool.true, some done⟩
 
+/-- Issuer matching (#819 Decision A, "matching issuer"): a CTA of rank 1 waits on `WC`'s
+delivery count in place of `WC`'s `quiet`; the rest is LIT-c06. The waiter is not on the
+issuer's PE, so the delivery gets no quiet edge. -/
+def Q1 : Agent := .cta ⟨1, [0]⟩
+def Hforeign : History :=
+  [put, .delivered WC tc 0, .issued Q1 ⟨Q1, .wait (.delivered WC) .ge 1 (.shmem .acquire), .noValue⟩,
+   .issued Q1 ⟨Q1, .bump ⟨.word sig1, .set, 1, .shmem .release⟩, .noValue⟩, waitSig R1 sig1,
+   .segment R1 {d} ∅]
+
+theorem foreign_quiet_no_edge (l : Launch P) (p : Addr) (i j : Nat) :
+    ¬ QuietCompletionEdge l Hforeign p i j := by
+  rintro ⟨a, t, s, q, r, b, o, e, at_, -, -, count, -, prog, -, rank, -⟩
+  have bi := (List.getElem?_eq_some_iff.mp at_).1
+  simp [Hforeign] at bi
+  interval_cases i <;> simp [Hforeign, put, waitSig] at at_
+  obtain ⟨rfl, rfl, rfl⟩ := at_
+  obtain ⟨_, _, _, _, _, _, _, _, _, lt, _⟩ := count
+  obtain ⟨y, hy, ey⟩ := Option.bind_eq_some_iff.mp prog
+  have bq := (List.getElem?_eq_some_iff.mp hy).1
+  simp [Hforeign] at bq
+  interval_cases q <;> simp [Hforeign, waitSig] at hy <;> subst hy <;>
+    simp [Occurrence.program?] at ey <;> subst ey <;> simp [Q1, R1, WC, Agent.rankOf] at rank
+
 /-- No threshold condition: a quiet waiting for `≥ 1` comes after two deliveries, and the
 second (`t2`) also gets the edge, because `CountingEdge` counts by position. -/
 def Htwo : History :=
@@ -219,7 +243,7 @@ def Htwo : History :=
 theorem threshold_one_counts_both (l : Launch P) (hr : l.reach = .ownRank) :
     QuietCompletionEdge l Htwo d2 3 6 := by
   refine ⟨WC, t2, 1, 4, 5, WC, R1, _, rfl, by simp [t2], ⟨done, rfl, rfl⟩, ?_, by decide, rfl, rfl,
-    rfl, .inr rfl, .inr ⟨_, .word sig1, .shmem .release, rfl, rfl, ⟨by decide, fun k _ lo hi => by omega,
+    rfl, rfl, .inr rfl, .inr ⟨_, .word sig1, .shmem .release, rfl, rfl, ⟨by decide, fun k _ lo hi => by omega,
       by simp [Counter.IsBarrier]⟩, ⟨.word sig1, .shmem .release, .shmem .acquire, rfl, rfl, ?_⟩⟩⟩
   · refine ⟨WC, .complete t2, WC, .delivered WC, 1, .shmem .release, .ge, 1, .shmem .acquire,
       by decide, rfl, rfl, rfl, .inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
@@ -265,6 +289,7 @@ theorem b13_no_new_edge (l : Launch P) (p : Addr) (i j : Nat) :
 #axiomsClean c06_source_no_edge
 #axiomsClean quiet_before_delivery_no_edge
 #axiomsClean threshold_one_counts_both
+#axiomsClean foreign_quiet_no_edge
 #axiomsClean b13_no_new_edge
 
 end VeriTile.Tests.IssuerCompletionLitmus

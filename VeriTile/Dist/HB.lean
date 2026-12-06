@@ -113,7 +113,9 @@ completion of nvshmem_quiet, the data has been copied into the dest array on the
 (LIT-c06, E-NV2). The delivery at `i` of a transfer that `a` issued with its completion on
 `a`'s delivery count is counted by a wait at `q` on that count (`CountingEdge` without its
 `reach` bound, since the quiet itself completes the transfer wherever its destination
-lies). The waiting agent `b` releases later in its program order, at `r`, and `r`
+lies). The waiting agent `b` is on the issuer's PE (`b.rankOf = a.rankOf`: Decision A's
+"matching issuer"; a wait on `.delivered a` by an agent of another PE gives no edge). It
+releases later in its program order, at `r`, and `r`
 synchronizes with the acquire at `j` by `o` (a reads-from or a counting edge, as in
 `DirectHB`). The edge from the delivery to `j` holds only for the transfer's destination
 cells, and D2 applies at the observer: under `.ownRank`, `o` must be on the cell's rank
@@ -124,7 +126,7 @@ def QuietCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Pr
     (∃ c ∈ t.completion, c.counter = .delivered a) ∧
     CountingEdge { l with reach := .global } h p i q ∧ q < r ∧
     (h[q]? >>= Occurrence.program?) = some b ∧ (h[r]? >>= Occurrence.program?) = some b ∧
-    (h[j]? >>= Occurrence.event?) = some (o, e) ∧ (l.reach = .global ∨ p.space = .global o.rankOf) ∧
+    b.rankOf = a.rankOf ∧ (h[j]? >>= Occurrence.event?) = some (o, e) ∧ (l.reach = .global ∨ p.space = .global o.rankOf) ∧
     (CountingEdge l h p r j ∨ ∃ rel c m, (h[r]? >>= Occurrence.event?) = some rel ∧
       rel.2.releaseOf? = some (c, m) ∧ ReadsFrom h r j c ∧ SyncEdge l.reach p rel (o, e))
 
@@ -207,7 +209,7 @@ theorem QuietCompletionEdge.target {l : Launch P} {h : History} {p : Addr} {i j 
     (edge : QuietCompletionEdge l h p i j) :
     ∃ o e c m, (h[j]? >>= Occurrence.event?) = some (o, e) ∧ e.acquireOf? = some (c, m) ∧
       (l.reach = .global ∨ p.space = .global o.rankOf) := by
-  obtain ⟨_, _, _, _, r, _, o, e, _, _, _, _, _, _, _, at_, obs, pub⟩ := edge
+  obtain ⟨_, _, _, _, r, _, o, e, _, _, _, _, _, _, _, _, at_, obs, pub⟩ := edge
   rcases pub with ⟨_, _, _, _, _, _, _, _, _, _, _, _, dst, _⟩ | ⟨_, _, _, _, _, _, ⟨c, _, m, _, acq, _⟩⟩
   · rw [at_] at dst; cases dst
     exact ⟨_, _, _, _, at_, rfl, obs⟩
@@ -220,7 +222,7 @@ theorem QuietCompletionEdge.counted {l : Launch P} {h : History} {p : Addr} {i j
     ∃ a t s q b cmp n m, h[i]? = some (.delivered a t s) ∧ p ∈ t.dst ∧
       (∃ c ∈ t.completion, c.counter = .delivered a) ∧ i < q ∧ q < j ∧
       (h[q]? >>= Occurrence.event?) = some (b, .wait (.delivered a) cmp n m) := by
-  obtain ⟨a, t, s, q, r, _, _, _, at_, dst, ⟨c, hc, hcount⟩, count, qr, _, _, _, _, pub⟩ := edge
+  obtain ⟨a, t, s, q, r, _, _, _, at_, dst, ⟨c, hc, hcount⟩, count, qr, _, _, _, _, _, pub⟩ := edge
   have rj : r < j := by
     rcases pub with ⟨_, _, _, _, _, _, _, _, _, lt, _⟩ | ⟨_, _, _, _, _, ⟨lt, _⟩, _⟩ <;> exact lt
   obtain ⟨_, ev, b, c', _, _, cmp, n, m, lt, src, bump, wait, _⟩ := count
