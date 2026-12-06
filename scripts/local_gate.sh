@@ -280,7 +280,7 @@ else
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.Tutorial06Put tests.lean.dist.Tutorial06Shard"
              "lake build tests.lean.dist.Tutorial06Order"
-             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier"
+             "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier tests.lean.dist.HostBarrierPrefix"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
                "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.FaultPendingLifetime tests.lean.dist.BarrierDrainFalsePositive tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent tests.lean.dist.RosterPhaseLag tests.lean.dist.RankSegment"

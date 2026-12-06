@@ -1,4 +1,5 @@
 import VeriTile.Dist.Assumptions
+import VeriTile.Dist.Exec
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 
 /-! UNSIGNED lowering of rule (b′), `host_barrier_on_stream` (#721, T06:398),
@@ -16,6 +17,12 @@ The rule's preconditions and where they appear here:
 (c) only the target PE sees the update: the waits run on `d`'s proxy, and
     under `.ownRank` they pair only at `d`'s cells
     (`Call.Admitted.pairs_only_own_rank`). No other PE gets a visibility claim.
+    Under `.global` reach the rendezvous edge also orders a third PE's cells
+    (`tests/lean/dist/HostBarrierPrefix.lean`); that is a known gap (#1181);
+(d) before its rendezvous arrive each barrier agent runs only its plan
+    (`Call.RunsPlanFirst`, guard (B2), owner decision of 2026-12-06): the
+    rendezvous edge orders every `HB` predecessor of the arrive, so no B3(b)
+    mark, copy-engine write or plain store may precede the arrive on the agent.
 
 One dynamic call of `nvshmemx_barrier_on_stream(team, stream)` on PE `d` is
 lowered over the existing host history `StreamJoinOrder.HostStep` to a proxy
@@ -91,7 +98,8 @@ def Call.waits (k : Call) (issued : Issued) : List Event :=
 
 /-- The events of PE `d`'s barrier agent. `team` holds the same dynamic
 barrier's call on every team PE; each `c_a` comes from its issuer's own PE.
-The guarantees assume `TeamAdmitted d team issued`. -/
+The guarantees assume `TeamAdmitted d team issued` and, on the run's history,
+`TeamRunsPlanFirst team issued round`. -/
 -- d waits on every team issuer: under `.ownRank` an acquire on k orders none of d's cells.
 def Call.plan (d : Call) (team : List Call) (issued : Issued) (round : TeamRound) : List Event :=
   team.flatMap (·.waits issued) ++ (⟨d.proxy, round, team.length⟩ : Barrier).events
@@ -115,6 +123,30 @@ structure Call.TeamAdmitted (d : Call) (team : List Call) (issued : Issued) : Pr
   member : d ∈ team
   distinct : (team.map (·.rank)).Nodup
   admitted : ∀ k ∈ team, k.Admitted issued
+
+/-- The events that program agent `a` issues in `h`, in order. -/
+def agentEvents (a : Agent) (h : List Occurrence) : List Event := h.filterMap fun
+  | .issued b x => if b = a then some x.event else none
+  | _ => none
+
+/-- Precondition (d), guard (B2) (owner decision of 2026-12-06, #1181). Until
+it has issued its rendezvous arrive, `b`'s barrier agent issues only the events
+of `plan`, in order and as their actor, and its segments access no cell. The
+plan ends with the rendezvous wait, so its first `length - 1` events end with
+the arrive. Occurrences after the arrive, such as a B3(b) release after the
+rendezvous wait, are not restricted. -/
+def Call.RunsPlanFirst (b : Call) (plan : List Event) (h : List Occurrence) : Prop :=
+  ∀ i x, h[i]? = some x → x.program? = some b.proxy →
+    (agentEvents b.proxy (h.take i)).length + 1 < plan.length →
+      match x with
+      | .issued _ e => e.actor = b.proxy ∧ plan[(agentEvents b.proxy (h.take i)).length]? = some e.event
+      | .segment _ r w => r = ∅ ∧ w = ∅
+      | .delivered .. => True
+
+/-- Precondition (d) for every member of the team, on the run's history `h`. -/
+def Call.TeamRunsPlanFirst (team : List Call) (issued : Issued) (round : TeamRound)
+    (h : List Occurrence) : Prop :=
+  ∀ k ∈ team, k.RunsPlanFirst (k.plan team issued round) h
 
 /-- The rendezvous waits for at least one arrival per phase. -/
 theorem Call.TeamAdmitted.length_pos {d : Call} {team : List Call} {issued : Issued}

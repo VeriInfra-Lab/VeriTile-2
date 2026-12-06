@@ -1,0 +1,306 @@
+import VeriTile.Dist.HostBarrier
+import VeriTile.Dist.HB
+import VeriTile.Dist.CurrentStreamOrder.Source
+import VeriTile.Meta.StatementAudit
+
+/-! #1181, owner decision of 2026-12-06 (list cu: option (B), guard (B2)).
+
+§1–§2. Regression for the Lean probe of decision list cq. The rendezvous edge
+(`RoundEdge`, signed) orders every `HB` predecessor of an arrive. With a B3(b)
+mark whose acquire runs on the barrier agent, a copy-engine write before the
+mark's release reaches the peer's read through the rendezvous. That history is
+not admitted under precondition (d), `Call.RunsPlanFirst`. The same history
+without the mark's acquire is admitted and gives no such order.
+
+§3. Known gap, not fixed here: under `.global` reach the rendezvous edge
+orders a cell of a third PE, which precondition (c) does not allow.
+
+The histories are hand-built (precedent: `tests/lean/dist/HBRound.lean`); only
+`reach`, `roster` and the initial counts enter `HB`. -/
+
+namespace VeriTile.Tests.HostBarrierPrefix
+open VeriTile.Dist VeriTile.Dist.HostBarrier
+open VeriTile.Dist.CurrentStreamOrder (Action StreamId Use Bookkeeping)
+open VeriTile.Dist.StreamJoinOrder (HostStep)
+open VeriTile.Dist.Frontend.TritonDist.Shmem (TeamRound)
+
+/-! ## 1. The probe: two PEs, k = 0 and d = 1, cell `c` on d
+
+  0  ce  segment, writes c              -- RS:573 cudaMemcpyAsync
+  1  ce  B3(b) release mark on k's private word
+  2  bk  B3(b) acquire                  -- not a plan event: violates (d)
+  3  bk  rendezvous arrive
+  4  bd  rendezvous arrive
+  5  bd  rendezvous wait ge 2
+  6  bd  B3(b) release mark on d's private word (after the wait: allowed)
+  7  rd  B3(b) acquire
+  8  rd  segment, reads c               -- RS:612 ring_reduce -/
+
+def ce : Agent := .cta ⟨0,[5]⟩
+def bk : Agent := .cta ⟨0,[1]⟩
+def bd : Agent := .cta ⟨1,[1]⟩
+def rd : Agent := .cta ⟨1,[2]⟩
+
+def c : Addr := ⟨.global 1, "scatter", 0⟩
+def mk : Addr := ⟨.global 0, "b3b_k", 0⟩
+def md : Addr := ⟨.global 1, "b3b_d", 0⟩
+
+def copyAct : Action := ⟨ce, "RS:573.cudaMemcpyAsync", 0⟩
+def barK : Action := ⟨bk, "RS:608.barrier", 0⟩
+def barD : Action := ⟨bd, "RS:608.barrier", 0⟩
+def reduceAct : Action := ⟨rd, "RS:612.ring_reduce", 0⟩
+def useK : Use := ⟨⟨0,0⟩, copyAct, barK, 0, .queued ⟨0,0⟩ 1⟩
+def useD : Use := ⟨⟨1,0⟩, barD, reduceAct, 0, .queued ⟨1,0⟩ 1⟩
+def bookK : Bookkeeping := ⟨mk, {p | p.region ≠ "b3b_k"}, [ce]⟩
+def bookD : Bookkeeping := ⟨md, {p | p.region ≠ "b3b_d"}, [bd]⟩
+
+/-- Both marks have the shape of admitted B3(b) uses. -/
+theorem eligible : useK.Admitted ∧ bookK.Valid useK ∧ useD.Admitted ∧ bookD.Valid useD := by
+  refine ⟨⟨rfl,rfl,by decide,rfl,by decide⟩, ?_, ⟨rfl,rfl,by decide,rfl,by decide⟩, ?_⟩
+  · exact ⟨rfl, by simp [bookK,mk], by simp [bookK], by simp [bookK], by simp [bookK,useK,ce,Agent.rankOf]⟩
+  · exact ⟨rfl, by simp [bookD,md], by simp [bookD], by simp [bookD], by simp [bookD,useD,bd,Agent.rankOf]⟩
+
+private def step_ (s : StreamId) (a : Action) : HostStep := ⟨[(s, a)], none⟩
+def callK : Call := ⟨0, ⟨0,0⟩, "RS:608", [step_ ⟨0,0⟩ copyAct, step_ ⟨0,0⟩ barK], 1, bk⟩
+def callD : Call := ⟨1, ⟨1,0⟩, "RS:608", [step_ ⟨1,0⟩ barD], 0, bd⟩
+def team := [callK, callD]
+def none_ : Issued := fun _ => []
+def round : TeamRound := ⟨0, 1⟩
+
+def arrive : Event := .bump ⟨.rendezvous 1, .add, 1, .shmem .release⟩
+def rdv : Event := .wait (.rendezvous 1) .ge 2 (.shmem .acquire)
+
+/-- The copy is covered, but it issues no NVSHMEM transfer: the plan is the bare rendezvous. -/
+theorem plan_is_rendezvous :
+    copyAct ∈ callK.covered ∧ callK.plan team none_ round = [arrive, rdv] ∧
+      callD.plan team none_ round = [arrive, rdv] := by decide
+
+def iss (a : Agent) (e : Event) : Occurrence := .issued a ⟨a, e, .noValue⟩
+
+def hist : History :=
+  [.segment ce ∅ {c}, iss ce bookK.release, iss bk bookK.acquire,
+   iss bk arrive, iss bd arrive, iss bd rdv,
+   iss bd bookD.release, iss rd bookD.acquire, .segment rd {c} ∅]
+
+def launch (reach : ShmemReach) (w : CellWrites) : Launch Nat where
+  program _ := ⟨fun _ => ⟨bk,fun _ => none,fun _ => ∅,fun _ => ∅⟩, fun _ _ => .finish⟩
+  start _ := none
+  symm := fun _ => Bool.false
+  reach := reach
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster x := if x = .rendezvous 1 then some [bk, bd] else none
+  cells := w
+
+theorem po {l : Launch Nat} {h : History} {p : Addr} {i j : Nat} {x y : Occurrence} (a : Agent)
+    (hx : h[i]? = some x) (hy : h[j]? = some y) (lt : i < j) (px : x.program? = some a)
+    (py : y.program? = some a) : HB l h p i j := .single ⟨x, y, hx, hy, lt, Or.inl ⟨a, px, py⟩⟩
+
+/-- A B3(b) mark: the signed counting edge on a private word. -/
+theorem mark {l : Launch Nat} {h : History} (book : Bookkeeping) (rel acq : Agent) (i : Nat)
+    (one : book.participants.length = 1) (same : rel.rankOf = acq.rankOf)
+    (hx : h[i]? = some (iss rel book.release)) (hy : h[i+1]? = some (iss acq book.acquire)) :
+    HB l h c i (i+1) :=
+  CountingEdge.hb ⟨rel, book.release, acq, .word book.word, 1, .atomic .gpu .release, .ge, 1,
+    .atomic .gpu .acquire, Nat.lt_succ_self i, by simp [hx, iss, Occurrence.event?], rfl,
+    by simp [hy, iss, Occurrence.event?, Bookkeeping.acquire, one], Or.inl rfl,
+    by simp [Counter.IsBarrier], fun k _ a b _ => by omega,
+    by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, same]⟩
+
+theorem roundAt (w : CellWrites) : HB (launch .ownRank w) hist c 3 5 := by
+  refine .single ⟨iss bk arrive, iss bd rdv, rfl, rfl, by decide, Or.inr (Or.inl ?_)⟩
+  refine ⟨.rendezvous 1, bk, bd, .shmem .release, .shmem .acquire, [bk, bd], 1,
+    trivial, by simp [launch], by decide, by simp, by simp, rfl, by decide, by decide,
+    rfl, rfl, ?_, ?_, ?_⟩
+  · intro x hx ae hae b hb hc
+    simp [hist, List.take] at hx
+    rcases hx with rfl|rfl|rfl|rfl|rfl <;>
+      (simp only [iss, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+       first | exact absurd hae (by simp) | (subst hae; simp_all [Event.bump?, Bookkeeping.release, Bookkeeping.acquire, arrive, bookK] <;> (subst hb; simp at hc)))
+  · decide
+  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, c, bd, Agent.rankOf]
+
+/-- Unchanged by #1181 (the signed `HB` is not touched): in this history the
+copy-engine write reaches d's read through the rendezvous. -/
+theorem copy_write_hb_read (w : CellWrites) : HB (launch .ownRank w) hist c 0 8 :=
+  (po ce rfl rfl (by decide) rfl rfl)
+  |>.trans (mark bookK ce bk 1 rfl rfl rfl rfl)
+  |>.trans (po bk rfl rfl (by decide) rfl rfl)
+  |>.trans (roundAt w)
+  |>.trans (po bd rfl rfl (by decide) rfl rfl)
+  |>.trans (mark bookD bd rd 6 rfl rfl rfl rfl)
+  |>.trans (po rd rfl rfl (by decide) rfl rfl)
+
+/-- #1181 item 2. The history is not admitted: before its arrive, k's barrier
+agent issues the B3(b) acquire, which is not an event of its plan. -/
+theorem probe_rejected : ¬ Call.TeamRunsPlanFirst team none_ round hist := by
+  intro admitted
+  have k := admitted callK (by simp [team]) 2 _ rfl rfl (by rw [plan_is_rendezvous.2.1]; decide)
+  rw [plan_is_rendezvous.2.1] at k
+  exact absurd k.2 (by decide)
+
+/-! ### Control: the copy segment after ce's release mark. No `HB`, as before. -/
+
+def histLate : History :=
+  [iss ce bookK.release, iss bk bookK.acquire, .segment ce ∅ {c},
+   iss bk arrive, iss bd arrive, iss bd rdv,
+   iss bd bookD.release, iss rd bookD.acquire, .segment rd {c} ∅]
+
+/-- A segment with no later occurrence of its own agent has no outgoing `DirectHB`. -/
+theorem no_out {l : Launch P} {h : History} {p : Addr} {i : Nat} {a : Agent} {r w : Set Addr}
+    (at_ : h[i]? = some (.segment a r w))
+    (last : ∀ j y, i < j → h[j]? = some y → y.program? ≠ some a) :
+    ∀ j, ¬ DirectHB l h p i j := by
+  rintro j ⟨x, y, hx, hy, lt, po | round | del | sync | count⟩
+  all_goals rw [at_] at hx; cases hx
+  · obtain ⟨b, h1, h2⟩ := po
+    simp [Occurrence.program?] at h1; subst h1
+    exact last j y lt hy h2
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, src, _⟩ := round
+    simp [at_, Occurrence.event?] at src
+  · obtain ⟨_, _, bad, _⟩ := del; simp [Occurrence.event?] at bad
+  · obtain ⟨_, _, _, _, bad, _⟩ := sync; simp [Occurrence.event?] at bad
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
+    simp [at_, Occurrence.event?] at src
+
+theorem control_no_hb (w : CellWrites) : ¬ HB (launch .ownRank w) histLate c 2 8 := by
+  intro hb
+  obtain ⟨j, first, _⟩ := Relation.TransGen.head'_iff.mp hb
+  refine no_out (h := histLate) (i := 2) rfl ?_ j first
+  intro j y lt hy
+  match j, lt with
+  | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ =>
+    simp [histLate, iss] at hy; subst hy; simp [Occurrence.program?, ce, bk, bd, rd]
+  | n+9, _ => simp [histLate] at hy
+
+#axiomsClean eligible
+#axiomsClean plan_is_rendezvous
+#axiomsClean copy_write_hb_read
+#axiomsClean probe_rejected
+#axiomsClean control_no_hb
+
+/-! ## 2. The admitted history: the same run without the acquire on `bk`
+
+d's release mark after the rendezvous wait stays admitted. Nothing on `bk`
+observes ce's mark, so the copy-engine write reaches no later occurrence. -/
+
+def histAdmitted : History :=
+  [.segment ce ∅ {c}, iss ce bookK.release,
+   iss bk arrive, iss bd arrive, iss bd rdv,
+   iss bd bookD.release, iss rd bookD.acquire, .segment rd {c} ∅]
+
+theorem admitted_runs_plan_first : Call.TeamRunsPlanFirst team none_ round histAdmitted := by
+  intro k hk i x hx own
+  simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
+  have bound : i < 8 := (List.getElem?_eq_some_iff.mp hx).1
+  rcases hk with rfl | rfl <;> simp only [plan_is_rendezvous.2.1, plan_is_rendezvous.2.2] <;>
+    interval_cases i <;> simp [histAdmitted] at hx <;> subst hx <;>
+    simp [Occurrence.program?, iss, callK, callD, ce, bk, bd, rd] at own <;>
+    simp +decide [iss, bk, bd]
+
+/-- Out of ce's release mark only program order leaves, and ce has no later
+occurrence: no acquire of the private word or of any counter it bumps follows. -/
+private theorem mark_dead (w : CellWrites) : ∀ j, ¬ DirectHB (launch .ownRank w) histAdmitted c 1 j := by
+  rintro j ⟨x, y, hx, hy, lt, po | round | init | sync | count⟩
+  all_goals simp [histAdmitted, iss] at hx; subst hx
+  all_goals have bound : j < 8 := (List.getElem?_eq_some_iff.mp hy).1
+  · obtain ⟨a, pa, pb⟩ := po
+    simp [Occurrence.program?] at pa; subst pa
+    interval_cases j <;> simp [histAdmitted, iss] at hy <;> subst hy <;>
+      simp [Occurrence.program?, ce, bk, bd, rd] at pb
+  · obtain ⟨c', _, _, _, _, _, _, kind, _, _, _, _, _, _, _, src, _⟩ := round
+    simp [histAdmitted, iss, Occurrence.event?, Bookkeeping.release] at src
+    obtain ⟨-, rfl, -⟩ := src
+    exact kind
+  · obtain ⟨_, _, ev, _⟩ := init; simp [Occurrence.event?, Bookkeeping.release] at ev
+  · obtain ⟨e1, e2, _, _, ev1, ev2, _, _, c', m1, m2, rel, acq, _⟩ := sync
+    simp [Occurrence.event?] at ev1; subst ev1
+    simp [Event.releaseOf?, Bookkeeping.release] at rel
+    obtain ⟨rfl, -⟩ := rel
+    interval_cases j <;> simp [histAdmitted, iss] at hy <;> subst hy <;>
+      simp [Occurrence.event?] at ev2 <;> subst ev2 <;>
+      simp [Event.acquireOf?, arrive, rdv, Bookkeeping.acquire, Bookkeeping.release, bookK, bookD, mk, md] at acq
+  · obtain ⟨_, event, _, cnt, _, _, _, n, m', _, ev1, bump, ev2, _⟩ := count
+    simp [histAdmitted, iss, Occurrence.event?] at ev1; obtain ⟨rfl, rfl⟩ := ev1
+    simp [Event.bump?, Bookkeeping.release] at bump; obtain ⟨rfl, -, -⟩ := bump
+    interval_cases j <;>
+      simp [histAdmitted, iss, Occurrence.event?, arrive, rdv, Bookkeeping.acquire, Bookkeeping.release, bookK, bookD, mk, md] at ev2
+
+/-- On the admitted history the copy-engine write is `HB` before nothing beyond ce's own mark. -/
+theorem admitted_copy_unordered (w : CellWrites) : ¬ HB (launch .ownRank w) histAdmitted c 0 7 := by
+  have zero : ∀ j, DirectHB (launch .ownRank w) histAdmitted c 0 j → j = 1 := by
+    rintro j ⟨x, y, hx, hy, lt, po | round | init | sync | count⟩
+    all_goals simp [histAdmitted] at hx; subst hx
+    · obtain ⟨a, pa, pb⟩ := po
+      simp [Occurrence.program?] at pa; subst pa
+      have bound : j < 8 := (List.getElem?_eq_some_iff.mp hy).1
+      interval_cases j <;> simp [histAdmitted, iss] at hy <;> subst hy <;>
+        first | rfl | simp [Occurrence.program?, ce, bk, bd, rd] at pb
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, src, _⟩ := round
+      simp [histAdmitted, Occurrence.event?] at src
+    · obtain ⟨_, _, ev, _⟩ := init; simp [Occurrence.event?] at ev
+    · obtain ⟨_, _, _, _, ev, _⟩ := sync; simp [Occurrence.event?] at ev
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
+      simp [histAdmitted, Occurrence.event?] at src
+  intro hb
+  obtain ⟨j, first, rest⟩ := Relation.TransGen.head'_iff.mp hb
+  cases zero j first
+  rcases Relation.ReflTransGen.cases_head rest with eq | ⟨k, next, _⟩
+  · omega
+  · exact mark_dead w k next
+
+#axiomsClean admitted_runs_plan_first
+#axiomsClean admitted_copy_unordered
+
+/-! ## 3. Known gap: `.global` reach orders a third PE's cell (#1181 item 3)
+
+Barrier agents `bk` (PE 0) and `bd` (PE 1) run only their plans, so (d)
+holds. Under `.global` reach the rendezvous edge from `bk`'s arrive to `bd`'s
+wait still orders the cell `c2` of PE 2, which is neither party: PE 1's read
+of `c2` is `HB` after PE 0's arrive. Precondition (c) makes no claim for any
+PE but the target, and `Call.Admitted.pairs_only_own_rank` holds only under
+`.ownRank`. -/
+
+def c2 : Addr := ⟨.global 2, "scatter", 0⟩
+
+def histG : History := [iss bk arrive, iss bd arrive, iss bd rdv, .segment bd {c2} ∅]
+
+theorem global_admitted : Call.TeamRunsPlanFirst team none_ round histG := by
+  intro k hk i x hx own
+  simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
+  have bound : i < 4 := (List.getElem?_eq_some_iff.mp hx).1
+  rcases hk with rfl | rfl <;> simp only [plan_is_rendezvous.2.1, plan_is_rendezvous.2.2] <;>
+    interval_cases i <;> simp [histG] at hx <;> subst hx <;>
+    simp [Occurrence.program?, iss, callK, callD, bk, bd] at own <;>
+    simp +decide [iss, bk, bd]
+
+theorem roundG (w : CellWrites) : HB (launch .global w) histG c2 0 2 := by
+  refine .single ⟨iss bk arrive, iss bd rdv, rfl, rfl, by decide, Or.inr (Or.inl ?_)⟩
+  refine ⟨.rendezvous 1, bk, bd, .shmem .release, .shmem .acquire, [bk, bd], 1,
+    trivial, by simp [launch], by decide, by simp, by simp, rfl, by decide, by decide,
+    rfl, rfl, ?_, ?_, ?_⟩
+  · intro x hx ae hae b hb hc
+    simp [histG, List.take] at hx
+    rcases hx with rfl|rfl <;>
+      (simp only [iss, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+       subst hae; simp_all [Event.bump?, arrive])
+  · decide
+  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, launch]
+
+/-- #1181 item 3. Under `.global` reach, with (d) satisfied, PE 1's read of
+PE 2's cell `c2` is `HB` after PE 0's arrive; PE 2 is neither party. -/
+theorem global_orders_third_pe (w : CellWrites) :
+    c2.space ≠ .global bk.rankOf ∧ c2.space ≠ .global bd.rankOf ∧
+      HB (launch .global w) histG c2 0 3 :=
+  ⟨by decide, by decide, (roundG w).trans (po bd rfl rfl (by decide) rfl rfl)⟩
+
+/-- Under `.ownRank` the same arrive and wait do not pair at `c2`. -/
+theorem own_rank_excludes_third_pe :
+    ¬ Mode.Pairs .ownRank c2 bk bd (.shmem .release) (.shmem .acquire) := by
+  simp [Mode.Pairs, c2, bd, Agent.rankOf]
+
+#axiomsClean global_admitted
+#axiomsClean global_orders_third_pe
+#axiomsClean own_rank_excludes_third_pe
+
+end VeriTile.Tests.HostBarrierPrefix
