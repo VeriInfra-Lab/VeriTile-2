@@ -816,20 +816,21 @@ theorem projectPlain_step (c : Cta) (k : Kernel) (h : noAtomicStmts k.body = Boo
   apply propext
   exact exec_noSync_eq_exec c k _ (by simp) (inr_not_mem_stmts k.body) σ σ' next
 
-/-! Open obligation, Q3 (a) condition 1 of #696, owned by #46. For a kernel
-with atomic statements and no distributed call, running `agentProgram` from
-`(Body.ofKernel k).start` sequentially as its one CTA agent, firing each
-update by `Fire.update`, gives the result of upstream `exec k`, apart from the
-lifted registers, which are fresh for `k` (#755, #758). Proved so far: the
-one-lane step (`baseAtomic_fire_agrees`), the whole base atomic of any shape
-and mask under the identity lane order (`atomicLanes_fire_agrees`), the
-atomic-free case (`agentProgram_ofKernel_noAtomic`), and the cursor
-simulation: a sequential run from work `[.code nodes]` is upstream `stepStmts`
-of the nodes' read-back, through the cut code, lifted loops and lifted
-branches (`seqRun_readBack`), and the register frame: the read-back of the
-cut body of `k` agrees with upstream `exec k` except on the lifted registers
-(`Body.ofKernel_readBack_frame`, `exec_of_readBack`). Open: their composition
-for `(Body.ofKernel k).start`. -/
+/-! Obligation Q3 (a) condition 1 of #696, owned by #46, discharged in the
+soundness direction (F4). For a kernel with atomic statements and no
+distributed call, running `agentProgram` from `(Body.ofKernel k).start`
+sequentially as its one CTA agent, firing each update by `Fire.update`, gives
+the result of upstream `exec k`, apart from the lifted registers, which are
+fresh for `k` (#755, #758): `seqRun_ofKernel_exec`, under the identity launch
+order at every site. It composes the cursor simulation (`seqRun_readBack`,
+F2) with the register frame (`exec_of_readBack`, F3); the atomic legs rest on
+`atomicLanes_identity` and the lane fold of F1, and the atomic-free case is
+`agentProgram_ofKernel_noAtomic`. Not proved: the converse (a successful
+`exec k` has a run; it fails for `atomicRMW` and block-pointer atomics, which
+stay code and have no projection), other lane orders (false for the float
+dtypes), and that a scheduler `FireGroup` run maps to a `SeqRun`. A committed
+run with two fired updates is `loopAtomic_seqRun` in
+`tests/lean/dist/SegmentBridge.lean`. -/
 
 /-- The atomic-free case of Q3 (a) condition 1 (#46). From the start of an
 atomic-free kernel, the one CTA agent takes one step: upstream `exec k` on the
@@ -1285,8 +1286,89 @@ theorem seqRun_readBack {P : Type} {l : Launch P} {args : LaunchArgs} {c : Cta}
     cases rest
     exact run
 
+/-- Q3 (a) condition 1 of #696 with base atomics (#46, F4). For an upstream
+kernel `k`, which by its type has no distributed call and so no
+synchronization point, every sequential run of `agentProgram` from the start
+of its cut body, as a CTA whose launch order is the identity at every site,
+firing each update by `Fire`, is matched by upstream `exec k` on the block
+state of the CTA: `exec k` succeeds, and its result agrees with the block
+state after the run except on the lifted registers, which are fresh for `k`
+(`liftPrefix`). F2's `seqRun_readBack` composed with F3's `exec_of_readBack`.
+This is the soundness direction: the run is given. -/
+theorem seqRun_ofKernel_exec {P : Type} {l : Launch P} {args : LaunchArgs} {c : Cta}
+    (hagent : args.agent = .cta c) (horder : ∀ site n, args.order site n = 1) (k : Kernel)
+    {s t : Machine} (run : SeqRun l args (Body.ofKernel k).start s t) :
+    ∃ e, exec k (s.mem.block c.rank c.pid) = some e ∧
+      AgreeOff (liftPrefix k) e (t.mem.block c.rank c.pid) := by
+  obtain ⟨stmts, hread, -⟩ := Body.ofKernel_readBack_frame k
+  exact exec_of_readBack hread (seqRun_readBack hagent horder hread rfl rfl run)
+
+/-- A CTA's cursor with no pending load result takes a step whenever its cut
+prepares on the CTA's view: it writes the cut state back as the view, then
+finishes or issues the cut's group (#46, F4, for building runs). -/
+theorem agentProgram_step_of_prepare {args : LaunchArgs} {c : Cta} (hagent : args.agent = .cta c)
+    {pc : Cursor} (hret : pc.returned = none) {σ : DistState} (hranks : σ.numRanks = args.numRanks)
+    {cut : CutResult} (hprep : pc.prepare args (σ.view args.agent) = some cut) :
+    (agentProgram args).Step pc σ (σ.setView args.agent cut.evaluated.state)
+      (match cut.next with
+        | none => .finish
+        | some (group, rest) => .emitGroup (group.head.emission args.agent)
+            (group.tail.map (·.emission args.agent)) (rest.resume group)) := by
+  have hp : prepareIn args pc σ = some cut := by
+    have hcta : args.agent.cta?.isSome = Bool.true := by rw [hagent]; rfl
+    simp [prepareIn, hcta, hranks, hprep]
+  have henter : pc.enter (σ.view args.agent) = some (σ.view args.agent) := by
+    cases hi : pc.invalid
+    · simp [Cursor.enter, hret, hi]
+    · simp [Cursor.prepare, Cursor.enter, hi] at hprep
+  have hdist : enterDist args pc σ = some σ := by simp [enterDist, hret]
+  refine ⟨?_, ?_⟩
+  · simp only [agentProgram, hp, hdist, Option.bind_eq_bind, Option.bind_some,
+      Segment.ofStmts_run_view, Cursor.prepare_code_runs hprep henter, Option.map_some]
+  · simp only [agentProgram, hp, Option.bind_some]
+
+/-- The last step of a sequential run: the cut prepares and has no next group. -/
+theorem SeqRun.finish_of_prepare {P : Type} {l : Launch P} {args : LaunchArgs} {c : Cta}
+    (hagent : args.agent = .cta c) {pc : Cursor} (hret : pc.returned = none) {s : Machine}
+    (hranks : s.mem.numRanks = args.numRanks) {cut : CutResult}
+    (hprep : pc.prepare args (s.mem.view args.agent) = some cut) (hnext : cut.next = none) :
+    SeqRun l args pc s { s with mem := s.mem.setView args.agent cut.evaluated.state } := by
+  have step := agentProgram_step_of_prepare hagent hret hranks hprep
+  rw [hnext] at step
+  exact .finish step
+
+/-- An emit step of a sequential run: the cut prepares, its group is one atomic
+update that returns no lane to the continuation, and `Fire.update` fires it. -/
+theorem SeqRun.atomic_of_prepare {P : Type} {l : Launch P} {args : LaunchArgs} {c : Cta}
+    (hagent : args.agent = .cta c) {pc : Cursor} (hret : pc.returned = none) {s t : Machine}
+    (hranks : s.mem.numRanks = args.numRanks) {cut : CutResult}
+    (hprep : pc.prepare args (s.mem.view args.agent) = some cut)
+    {g : SiteGroup} {rest : Cursor} (hnext : cut.next = some (g, rest))
+    {addr : Addr} {mode : Mode} {op : AtomicOp} (hhead : g.head = .atomic addr mode op)
+    (htail : g.tail = []) (hread : g.readLane = none)
+    (run : SeqRun l args rest
+      ⟨l.cells.put (s.mem.setView args.agent cut.evaluated.state) addr
+          (op.apply ((s.mem.setView args.agent cut.evaluated.state).cell addr)),
+        s.history ++ [.issued args.agent (g.head.emission args.agent)], s.pending⟩ t) :
+    SeqRun l args pc s t := by
+  have step := agentProgram_step_of_prepare hagent hret hranks hprep
+  rw [hnext] at step
+  simp only [htail, List.map_nil] at step
+  have fire : Fire l { s with mem := s.mem.setView args.agent cut.evaluated.state }
+      (g.head.emission args.agent)
+      (l.cells.put (s.mem.setView args.agent cut.evaluated.state) addr
+        (op.apply ((s.mem.setView args.agent cut.evaluated.state).cell addr)))
+      s.pending (some ((s.mem.setView args.agent cut.evaluated.state).cell addr)) := by
+    rw [hhead]
+    exact .update _ _ _ _
+  exact .emit step fire (by rw [Cursor.resume_flat hread]; exact run)
+
 #print axioms laneAgreement_of_identity
 #print axioms seqRun_readBack
+#print axioms seqRun_ofKernel_exec
+#print axioms agentProgram_step_of_prepare
+#print axioms SeqRun.finish_of_prepare
+#print axioms SeqRun.atomic_of_prepare
 
 private theorem agent_within_self (a : Agent) : a.within a := by
   cases a with
