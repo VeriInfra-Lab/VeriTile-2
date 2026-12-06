@@ -330,7 +330,7 @@ private theorem directHB_stays_in_lane0 (L : Launch Cursor)
     (hi : i < 3) (hdirect : DirectHB L h p i j) : j < 3 := by
   obtain ⟨x, y, hx, hy, _, hcase⟩ := hdirect
   subst hh
-  rcases hcase with hpo | hround | hdeliver | hsync | hcount
+  rcases hcase with hpo | hround | hdeliver | hsync | hcount | hm6 | hquiet
   · obtain ⟨a, haX, haY⟩ := hpo
     have hownX : a = .thread cta 0 0 := by
       match i, hi, hx with
@@ -373,6 +373,12 @@ private theorem directHB_stays_in_lane0 (L : Launch Cursor)
       obtain ⟨_, rfl⟩ := hsrc
       simp [Event.bump?] at hbump
     | 2, _, hx => cases hx; simp [Occurrence.event?] at hsrc
+  · obtain ⟨_, _, _, hd⟩ := hm6.delivered
+    have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases this with rfl | rfl | rfl <;> simp at hd
+  · obtain ⟨_, _, _, hd⟩ := hquiet.delivered
+    have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases this with rfl | rfl | rfl <;> simp at hd
 
 private theorem race_hb_stays_in_lane0 (L : Launch Cursor)
     (hroster : ∀ c, L.roster c = none)
@@ -621,7 +627,7 @@ theorem frontend_lowered_shuffle_no_memory_ordering :
     · intro k p m _; exact not_inFlight_of_no_initiate (by
         intro x hx t
         simp [s1, s0, L, Launch.initial, Machine.trace, Occurrence.event?] at hx) p
-    · intro ⟨old, hold, _⟩; simp [s1, s0, L, Launch.initial] at hold
+    · rintro (⟨old, hold, _⟩ | ⟨_, old, hold, _⟩) <;> simp [s1, s0, L, Launch.initial] at hold
   have hstep2 : step L s1 (.agent a0)
       { mem := raceCellWrites.put s1.mem raceAddr ⟨.int, 7⟩
         history := s1.history ++ [.issued a0 raceStoreEm]
@@ -745,7 +751,7 @@ theorem frontend_lowered_shuffle_no_memory_ordering :
             simp [s4, s3, s2, s1, s0, L, Launch.initial, Machine.trace, Occurrence.event?, raceStoreEm] at hx
             rcases hx with ⟨rfl, rfl⟩
             simp) p
-    · intro ⟨old, hold, _⟩; simp [s4, s3, s2] at hold
+    · rintro (⟨old, hold, _⟩ | ⟨_, old, hold, _⟩) <;> simp [s4, s3, s2] at hold
   have hstep5 : step L s4 (.agent a1)
       { mem := s4.mem
         history := s4.history ++ [.issued a1 raceLoadEm]

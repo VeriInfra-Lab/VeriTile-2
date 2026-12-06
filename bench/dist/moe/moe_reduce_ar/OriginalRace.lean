@@ -220,7 +220,7 @@ private theorem orig_race_on_history (w : CellWrites) (h0 : History) :
       have h2 := HB.lt (Relation.TransGen.single last)
       omega
     | single e =>
-      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count | m6⟩ := e
+      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count | m6 | quiet⟩ := e
       all_goals rw [hi] at hx; rw [hj] at hy; injection hx with hx; injection hy with hy; subst x; subst y
       · obtain ⟨a, ha1, ha2⟩ := po
         simp [Occurrence.program?] at ha1 ha2
@@ -235,6 +235,8 @@ private theorem orig_race_on_history (w : CellWrites) (h0 : History) :
       · obtain ⟨_, _, _, _, _, _, _, _, _, _, hsrc, _⟩ := count
         simp [hi, Occurrence.event?] at hsrc
       · obtain ⟨_, _, _, del⟩ := m6.delivered
+        simp [hi, Occurrence.event?] at del
+      · obtain ⟨_, _, _, del⟩ := quiet.delivered
         simp [hi, Occurrence.event?] at del
   refine ⟨i, j, .segment (cta 0 1) ∅ {reduceCell 0 1},
           .segment (cta 1 1) {reduceCell 0 1, reduceCell 1 1} {outCell 1 1},

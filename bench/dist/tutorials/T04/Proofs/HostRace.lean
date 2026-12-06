@@ -20,7 +20,7 @@ private theorem unordered {P} (l : Launch P) (h : History) (p : Addr) {i a t sta
     have first := HB.lt prev
     omega
   | single edge =>
-    obtain ⟨x,y,ex,ey,_,po|round|issue|sync|count|m6⟩ := edge
+    obtain ⟨x,y,ex,ey,_,po|round|issue|sync|count|m6|quiet⟩ := edge
     all_goals rw [src] at ex; rw [dst] at ey; cases ex; cases ey
     · obtain ⟨_,e,_⟩ := po; cases e
     · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := round
@@ -30,6 +30,8 @@ private theorem unordered {P} (l : Launch P) (h : History) (p : Addr) {i a t sta
     · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
       simp [dst,Occurrence.event?] at bad
     · obtain ⟨_,_,_,_,bad,_⟩ := m6.target
+      simp [dst,Occurrence.event?] at bad
+    · obtain ⟨_,_,_,_,bad,_⟩ := quiet.target
       simp [dst,Occurrence.event?] at bad
 
 theorem adjacent_race {P} (l : Launch P) (h : History) (p : Addr) {i a t start b rs ws}

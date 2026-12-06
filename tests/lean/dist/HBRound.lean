@@ -37,7 +37,7 @@ theorem stale_no_edge (l : Launch P) (a b : Agent) (apart : a ≠ b) (c : Counte
     (barrier : c.IsBarrier) (rel acq : Mode) (p : Addr) :
     ¬ HB l (stale a b c rel acq) p 4 5 := by
   apply adjacent
-  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩
+  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩
   all_goals simp [stale] at hx hy; subst x; subst y
   · obtain ⟨_, h1, h2⟩ := po
     simp [arrive, waitFor, Occurrence.program?] at h1 h2
@@ -63,6 +63,8 @@ theorem stale_no_edge (l : Launch P) (a b : Agent) (apart : a ≠ b) (c : Counte
     exact ordinary barrier
   · obtain ⟨_, _, _, del⟩ := m6.delivered
     simp [stale, arrive, Occurrence.event?] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
+    simp [stale, arrive, Occurrence.event?] at del
 
 /-- The NVSHMEM PE barrier (`Shmem.Barrier.events`): rendezvous counter, shmem modes. -/
 theorem stale_rendezvous (l : Launch P) (id : Nat) (p : Addr) :
@@ -86,7 +88,7 @@ theorem behind_no_edge (l : Launch P) (a b : Agent) (apart : a ≠ b) (c : Count
     (barrier : c.IsBarrier) (rel acq : Mode) (p : Addr) :
     ¬ HB l (behind a b c rel acq) p 2 3 := by
   apply adjacent
-  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩
+  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩
   all_goals simp [behind] at hx hy; subst x; subst y
   · obtain ⟨_, h1, h2⟩ := po
     simp [arrive, waitFor, Occurrence.program?] at h1 h2
@@ -118,6 +120,8 @@ theorem behind_no_edge (l : Launch P) (a b : Agent) (apart : a ≠ b) (c : Count
     simp [Event.bump?] at bump; obtain ⟨rfl, -⟩ := bump
     exact ordinary barrier
   · obtain ⟨_, _, _, del⟩ := m6.delivered
+    simp [behind, arrive, Occurrence.event?] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
     simp [behind, arrive, Occurrence.event?] at del
 
 /-- A launch whose only roster is `[a, b]` on `c`, every counter starting at zero. -/
@@ -209,7 +213,7 @@ theorem store_ends (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a �
     ¬ HB l [signal a q .set, store b q (.atomic .sys .relaxed), observe reader q .eq 1] p 0 2 := by
   have no01 : ¬ HB l [signal a q .set, store b q (.atomic .sys .relaxed), observe reader q .eq 1] p 0 1 := by
     apply adjacent
-    rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩
+    rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩
     all_goals simp at hx hy; subst x; subst y
     · obtain ⟨_, h1, h2⟩ := po
       simp [signal, store, Occurrence.program?] at h1 h2
@@ -226,6 +230,8 @@ theorem store_ends (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a �
     · obtain ⟨_, edge⟩ := m6.round
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
       simp [store, Occurrence.event?] at dst
+    · obtain ⟨_, _, _, del⟩ := quiet.delivered
+      simp [signal] at del
   intro hb
   cases hb with
   | tail prev last =>
@@ -234,7 +240,7 @@ theorem store_ends (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a �
     obtain rfl : k = 1 := by omega
     exact no01 prev
   | single e =>
-    obtain ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩ := e
+    obtain ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩ := e
     all_goals simp at hx hy; subst x; subst y
     · obtain ⟨_, h1, h2⟩ := po
       simp [signal, observe, Occurrence.program?] at h1 h2
@@ -253,6 +259,8 @@ theorem store_ends (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar : a �
       simp [signal, Occurrence.event?] at src; obtain ⟨-, rfl⟩ := src
       simp [Event.bump?] at bump
     · obtain ⟨_, _, _, del⟩ := m6.delivered
+      simp [signal, Occurrence.event?] at del
+    · obtain ⟨_, _, _, del⟩ := quiet.delivered
       simp [signal, Occurrence.event?] at del
 
 /-- A plain read-modify-write is not atomic and ends the sequence too. -/
@@ -424,7 +432,7 @@ releases but does not acquire. -/
 theorem shmem_adds_unordered (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (q p : Addr) (cmp : Cmp) :
     ¬ HB l [shmemAdd a q, shmemAdd b q, shmemObserve reader q cmp] p 0 1 := by
   apply adjacent
-  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩
+  rintro ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩
   all_goals simp at hx hy; subst x; subst y
   · obtain ⟨_, h1, h2⟩ := po
     simp [shmemAdd, Occurrence.program?] at h1 h2
@@ -441,6 +449,8 @@ theorem shmem_adds_unordered (l : Launch P) (a b reader : Agent) (ab : a ≠ b) 
     simp [shmemAdd, Occurrence.event?] at dst
   · obtain ⟨_, _, _, del⟩ := m6.delivered
     simp [shmemAdd, Occurrence.event?] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
+    simp [shmemAdd, Occurrence.event?] at del
 
 /-- So on a shmem counter the D4 narrowing still acts at the `HB` level: a `ne`,
 `le` or `lt` wait after two NVSHMEM signal adds gets no edge from the earlier one. -/
@@ -456,7 +466,7 @@ theorem shmem_nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar
     obtain rfl : k = 1 := by omega
     exact no01 prev
   | single e =>
-    obtain ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩ := e
+    obtain ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩ := e
     all_goals simp at hx hy; subst x; subst y
     · obtain ⟨_, h1, h2⟩ := po
       simp [shmemAdd, shmemObserve, Occurrence.program?] at h1 h2
@@ -478,6 +488,8 @@ theorem shmem_nonGe_no_hb (l : Launch P) (a b reader : Agent) (ab : a ≠ b) (ar
       rcases counted with rfl | rfl | rfl
       exacts [notCounted.1 rfl, notCounted.2.1 rfl, notCounted.2.2 rfl]
     · obtain ⟨_, _, _, del⟩ := m6.delivered
+      simp [shmemAdd, shmemObserve, Occurrence.event?] at del
+    · obtain ⟨_, _, _, del⟩ := quiet.delivered
       simp [shmemAdd, shmemObserve, Occurrence.event?] at del
 
 /-- #55 D4 at the `HB` level (list bc, owner's answer (b)). Hand-built: the

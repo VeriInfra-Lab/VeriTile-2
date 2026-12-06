@@ -2,8 +2,7 @@ import VeriTile.Dist.Judgment
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 import tests.lean.dist.FetchAddObservation
 
-/-! The false positive of decision cp, option (a′), is removed by M6 (#1091, design
-prototype). The file keeps its name for the gate's module list; it no longer proves the
+/-! The false positive of decision cp, option (a′), is removed by M6 (#1091). The file keeps its name for the gate's module list; it no longer proves the
 false positive.
 
 A CTA issues `putmem_nbi_block` from its own shared memory, calls `barrier_all_block` and
@@ -213,7 +212,7 @@ theorem edge_to_peer_return (σ : DistState) : ∃ f, Run launch (launch.initial
       exact ⟨rfl, rfl⟩
   refine ⟨f, run, ?_⟩
   rw [hist]
-  exact ⟨edge, .single ⟨_, _, rfl, rfl, by decide, .inr (.inr (.inr (.inr (.inr edge))))⟩⟩
+  exact ⟨edge, .single ⟨_, _, rfl, rfl, by decide, .inr (.inr (.inr (.inr (.inr (.inl edge)))))⟩⟩
 
 #axiomsClean lower_put
 #axiomsClean lower_barrier

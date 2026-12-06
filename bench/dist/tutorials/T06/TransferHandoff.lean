@@ -177,7 +177,7 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
       have := HB.lt (Relation.TransGen.single last)
       omega
     | single edge =>
-      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | counting | m6⟩ := edge
+      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | counting | m6 | quiet⟩ := edge
       all_goals change some (.delivered writer packet 1) = some x at hx
       all_goals change some readOcc = some y at hy
       all_goals cases hx; cases hy
@@ -190,6 +190,8 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
         simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
       · obtain ⟨_,edge⟩ := m6.round
         obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
+        simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
+      · obtain ⟨_, _, _, _, dst, -, -⟩ := quiet.target
         simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
   exact ⟨2,3,.delivered writer packet 1,readOcc,remote,.store,.load,.plain,.plain,
     by decide,rfl,rfl,by change (AccessKind.store,remote,Mode.plain) ∈ [(.store,remote,.plain)]; simp,by simp [readOcc,Occurrence.access],Or.inl rfl,id,unord⟩

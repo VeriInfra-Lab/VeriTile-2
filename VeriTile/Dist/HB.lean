@@ -107,6 +107,27 @@ def BarrierCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : 
     (h[r]? >>= Occurrence.event?) = some (a, .bump ⟨.rendezvous n, .add, 1, .shmem o⟩) ∧
     RoundEdge l h p r j
 
+/-- #819 Decision A (owner, 2026-12-05, decision list cl item 2; signed with the M6 round
+of #1091). A `quiet` completes the issuer's earlier transfers: "At the completion of
+nvshmem_quiet, the data has been copied into the dest array on the destination PE"
+(LIT-c06, E-NV2). The delivery at `i` of a transfer that `a` issued with its completion on
+`a`'s delivery count is counted by a wait at `q` on that count (`CountingEdge` without its
+`reach` bound, since the quiet itself completes the transfer wherever its destination
+lies). The waiting agent `b` releases later in its program order, at `r`, and `r`
+synchronizes with the acquire at `j` by `o` (a reads-from or a counting edge, as in
+`DirectHB`). The edge from the delivery to `j` holds only for the transfer's destination
+cells, and D2 applies at the observer: under `.ownRank`, `o` must be on the cell's rank
+(E-NV2, E-NV15), so LIT-c08's third-rank reader still races. Under `.global` the counting,
+program-order and synchronization edges already give this order. -/
+def QuietCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
+  ∃ a t s q r b o e, h[i]? = some (.delivered a t s) ∧ p ∈ t.dst ∧
+    (∃ c ∈ t.completion, c.counter = .delivered a) ∧
+    CountingEdge { l with reach := .global } h p i q ∧ q < r ∧
+    (h[q]? >>= Occurrence.program?) = some b ∧ (h[r]? >>= Occurrence.program?) = some b ∧
+    (h[j]? >>= Occurrence.event?) = some (o, e) ∧ (l.reach = .global ∨ p.space = .global o.rankOf) ∧
+    (CountingEdge l h p r j ∨ ∃ rel c m, (h[r]? >>= Occurrence.event?) = some rel ∧
+      rel.2.releaseOf? = some (c, m) ∧ ReadsFrom h r j c ∧ SyncEdge l.reach p rel (o, e))
+
 def DirectHB (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
   ∃ x y, h[i]? = some x ∧ h[j]? = some y ∧ i < j ∧
     ((∃ a, x.program? = some a ∧ y.program? = some a) ∨
@@ -114,7 +135,7 @@ def DirectHB (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
       (∃ a t, x.event? = some (a,.initiate t) ∧ y = .delivered a t i) ∨
       (∃ a b c m, x.event? = some a ∧ y.event? = some b ∧ a.2.releaseOf? = some (c,m) ∧
         ReadsFrom h i j c ∧ SyncEdge l.reach p a b) ∨ CountingEdge l h p i j ∨
-      BarrierCompletionEdge l h p i j)
+      BarrierCompletionEdge l h p i j ∨ QuietCompletionEdge l h p i j)
 
 /-- S4.3/#49. Scope visibility is indexed by the cell throughout the chain. -/
 def HB (l : Launch P) (h : History) (p : Addr) := Relation.TransGen (DirectHB l h p)
@@ -163,6 +184,56 @@ theorem BarrierCompletionEdge.target {l : Launch P} {h : History} {p : Addr} {i 
   obtain ⟨_, _, _, _, _, _, _, _, _, c, _, b, _, m, _, k, kind, _, _, _, _, _, _, _, _, dst, _⟩ := edge
   refine ⟨b, c, _, m, dst, ?_⟩
   cases c <;> simp_all [Counter.IsBarrier]
+
+/-- The target of an M6 edge is a return from a PE barrier: a `ge` wait on a rendezvous
+counter (not a CTA phase counter). -/
+theorem BarrierCompletionEdge.rendezvous {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : BarrierCompletionEdge l h p i j) :
+    ∃ b n k m, (h[j]? >>= Occurrence.event?) = some (b, .wait (.rendezvous n) .ge k m) := by
+  obtain ⟨_, _, _, _, n, _, _, _, arr, c, _, b, _, m', _, k, _, _, _, _, _, _, _, _, src, dst, _⟩ := edge
+  rw [arr] at src
+  simp only [Option.some.injEq, Prod.mk.injEq, Event.bump.injEq, Bump.mk.injEq] at src
+  obtain ⟨-, rfl, -⟩ := src
+  exact ⟨b, n, _, m', dst⟩
+
+/-- The source of a quiet-completion edge is a delivery. -/
+theorem QuietCompletionEdge.delivered {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : QuietCompletionEdge l h p i j) : ∃ a t s, h[i]? = some (.delivered a t s) := by
+  obtain ⟨a, t, s, _, _, _, _, _, at_, _⟩ := edge
+  exact ⟨a, t, s, at_⟩
+
+/-- The target of a quiet-completion edge is an acquire, by an observer that D2 allows. -/
+theorem QuietCompletionEdge.target {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : QuietCompletionEdge l h p i j) :
+    ∃ o e c m, (h[j]? >>= Occurrence.event?) = some (o, e) ∧ e.acquireOf? = some (c, m) ∧
+      (l.reach = .global ∨ p.space = .global o.rankOf) := by
+  obtain ⟨_, _, _, _, r, _, o, e, _, _, _, _, _, _, _, at_, obs, pub⟩ := edge
+  rcases pub with ⟨_, _, _, _, _, _, _, _, _, _, _, _, dst, _⟩ | ⟨_, _, _, _, _, _, ⟨c, _, m, _, acq, _⟩⟩
+  · rw [at_] at dst; cases dst
+    exact ⟨_, _, _, _, at_, rfl, obs⟩
+  · exact ⟨o, e, c, m, at_, acq, obs⟩
+
+/-- A quiet-completion edge needs a later acquire of the issuer's delivery count (the
+quiet) that counts the delivery. -/
+theorem QuietCompletionEdge.counted {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (edge : QuietCompletionEdge l h p i j) :
+    ∃ a t s q b cmp n m, h[i]? = some (.delivered a t s) ∧ p ∈ t.dst ∧
+      (∃ c ∈ t.completion, c.counter = .delivered a) ∧ i < q ∧ q < j ∧
+      (h[q]? >>= Occurrence.event?) = some (b, .wait (.delivered a) cmp n m) := by
+  obtain ⟨a, t, s, q, r, _, _, _, at_, dst, ⟨c, hc, hcount⟩, count, qr, _, _, _, _, pub⟩ := edge
+  have rj : r < j := by
+    rcases pub with ⟨_, _, _, _, _, _, _, _, _, lt, _⟩ | ⟨_, _, _, _, _, ⟨lt, _⟩, _⟩ <;> exact lt
+  obtain ⟨_, ev, b, c', _, _, cmp, n, m, lt, src, bump, wait, _⟩ := count
+  rw [at_] at src
+  simp [Occurrence.event?] at src
+  obtain ⟨rfl, rfl⟩ := src
+  simp only [Event.bump?] at bump
+  have hc' := hc
+  rw [hc] at bump
+  cases bump
+  simp only at hcount
+  rw [hcount] at wait
+  exact ⟨a, t, s, q, b, cmp, n, m, at_, dst, ⟨_, hc', hcount⟩, lt, by omega, wait⟩
 
 def DataRace (l : Launch P) (h : History) : Prop :=
   ∃ i j x y p k k' m m', i < j ∧ h[i]? = some x ∧ h[j]? = some y ∧

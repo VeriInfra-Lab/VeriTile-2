@@ -129,7 +129,7 @@ private theorem noCross {P} (l : Launch P) (p : Addr) (u : MemCell → MemCell) 
       ∀ e, y.event? = some e → e.2 = addEvent ∨ e.2 = publish ∨ e.2 = poll mode := by
     interval_cases j <;> simp [fragment] at hy <;> subst y <;>
       simp [issue, worker, Occurrence.program?, Occurrence.event?]
-  rcases h with po | round | delivery | sync | count | m6
+  rcases h with po | round | delivery | sync | count | m6 | quiet
   · obtain ⟨a,h1,h2⟩ := po
     rw [source.1] at h1
     exact target.1 (h1 ▸ h2)
@@ -156,6 +156,9 @@ private theorem noCross {P} (l : Launch P) (p : Addr) (u : MemCell → MemCell) 
     rw [eq] at bumped
     contradiction
   · obtain ⟨_, _, _, del⟩ := m6.delivered
+    rw [hx] at del; cases del
+    simp [Occurrence.program?] at source
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
     rw [hx] at del; cases del
     simp [Occurrence.program?] at source
 

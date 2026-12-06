@@ -156,13 +156,17 @@ This grants no coverage of operations issued separately by sibling threads. -/
 def FenceCovers (caller issuer : Agent) : Prop :=
   caller = issuer ∨ ∃ c g t, caller = .thread c g t ∧ issuer = .cta c
 
-/-- M6 (#1091, design prototype, option P2 of decision list 20261206m6). A PE barrier
-arrival (`Shmem.Barrier.events`: a shmem-mode `add 1` on a rendezvous counter) is held
+/-- M6 (#1091; owner's decision of 2026-12-06 on decision list m6: option P2, recognition
+(i), merged into `PendingFence`). A PE barrier arrival (`Shmem.Barrier.events`: a
+shmem-mode `add 1` on a rendezvous counter) is held
 back while its own actor has a bound transfer pending. Every member's round-`k` return
 waits for all `k * n` arrivals, so it waits for the delivery of every member's bound
 transfers issued before that member's round-`k` arrival (E-NV13, `TritonDistSubset.md`
 M6). Only the caller's own transfers (D7): another agent's transfer does not hold the
-arrival back. An unbound transfer (W5) is never delivered, so it does not hold it back. -/
+arrival back. An unbound transfer (W5) is never delivered, so it does not hold it back.
+The arrival is recognized by its event alone, so the NVSHMEM `sync` family, which does not
+complete remote updates (E-NV14), must not be lowered to it
+(`tests/lean/dist/ShmemSyncGuard.lean`). -/
 @[simp] def PendingArrival (s : Machine) (x : Emission) : Prop :=
   (∃ n o, x.event = .bump ⟨.rendezvous n, .add, 1, .shmem o⟩) ∧
   ∃ old ∈ s.pending, old.owner = x.actor ∧ old.transfer.completion.isSome

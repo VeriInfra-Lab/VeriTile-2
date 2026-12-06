@@ -36,7 +36,7 @@ theorem early_read_races (l : Launch P) (a b : Agent) (src dst sig : Addr) :
     intro hb
     cases hb with
     | single e =>
-      obtain ⟨x, y, hx, hy, _, po | round | del | sync | count | m6⟩ := e
+      obtain ⟨x, y, hx, hy, _, po | round | del | sync | count | m6 | quiet⟩ := e
       all_goals simp [early] at hx hy; subst x; subst y
       · simp [Occurrence.program?] at po
       · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
@@ -49,6 +49,8 @@ theorem early_read_races (l : Launch P) (a b : Agent) (src dst sig : Addr) :
         simp [early, Occurrence.event?] at dst
       · obtain ⟨_, edge⟩ := m6.round
         obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
+        simp [early, Occurrence.event?] at dst
+      · obtain ⟨_, _, _, _, dst, -, -⟩ := quiet.target
         simp [early, Occurrence.event?] at dst
     | tail first last =>
       have := HB.lt first; have := HB.lt (Relation.TransGen.single last)

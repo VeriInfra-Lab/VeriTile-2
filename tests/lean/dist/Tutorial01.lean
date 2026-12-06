@@ -796,7 +796,7 @@ theorem no_pairs (reach : ShmemReach) (p : Addr) (m m' : Mode) (h : m' = gpuAcqu
 consumer's: the consumer acquires only with a gpu scope or plainly. -/
 theorem crossFree {p : Addr} {i j : Nat} (hi : i < 12) (hj : 12 ≤ j) :
     ¬ DirectHB (launch cmp input w) (H cmp input) p i j := by
-  rintro ⟨x, y, hx, hy, lt, po | round | delivery | sync | count | m6⟩
+  rintro ⟨x, y, hx, hy, lt, po | round | delivery | sync | count | m6 | quiet⟩
   all_goals
     have xP : x.program? = some producer ∧ ∀ e, x.event? = some e → e.1 = producer := by
       interval_cases i <;> simp [H] at hx <;> subst hx <;>
@@ -838,6 +838,9 @@ theorem crossFree {p : Addr} {i j : Nat} (hi : i < 12) (hj : 12 ≤ j) :
     rw [ha, hb] at pairs
     exact no_pairs _ _ _ _ (yb.2 c m' (by simp [Event.acquireOf?])) pairs
   · obtain ⟨_, _, _, del⟩ := m6.delivered
+    rw [hx] at del; cases del
+    simp [Occurrence.program?] at xP
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
     rw [hx] at del; cases del
     simp [Occurrence.program?] at xP
 

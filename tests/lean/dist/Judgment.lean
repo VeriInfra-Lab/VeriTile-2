@@ -269,7 +269,7 @@ def launch (w : CellWrites) (add : MemCell → MemCell → MemCell) : Launch Uni
 def occ (i : Nat) : Occurrence := .segment (cta i) {out, part i} {out}
 
 theorem noEdge (w : CellWrites) (add) : ¬ DirectHB (launch w add) [occ 0, occ 1] out 0 1 := by
-  rintro ⟨x, y, hx, hy, -, po | round | delivery | sync | count | m6⟩
+  rintro ⟨x, y, hx, hy, -, po | round | delivery | sync | count | m6 | quiet⟩
   all_goals
     obtain rfl : x = occ 0 := (Option.some.inj hx).symm
     obtain rfl : y = occ 1 := (Option.some.inj hy).symm
@@ -284,6 +284,8 @@ theorem noEdge (w : CellWrites) (add) : ¬ DirectHB (launch w add) [occ 0, occ 1
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
     cases src
   · obtain ⟨_, _, _, _, _, _, h, _⟩ := m6
+    cases h
+  · obtain ⟨_, _, _, h⟩ := quiet.delivered
     cases h
 
 /-- The schedule CTA 0, CTA 1 runs both segments; their accesses to `C[0]` race. -/

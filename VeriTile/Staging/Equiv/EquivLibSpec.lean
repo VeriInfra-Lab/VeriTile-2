@@ -1200,7 +1200,7 @@ namespace OverlapRegression
 private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes)) (edge : DirectHB l h p i j) :
     ∃ x, h[i]? = some x ∧ x.program? = some a := by
-  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count|m6⟩ := edge
+  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count|m6|quiet⟩ := edge
   all_goals rw [target] at hy; cases hy
   · obtain ⟨agent,px,py⟩ := po; cases py; exact ⟨x,hx,px⟩
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := round
@@ -1211,6 +1211,8 @@ private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     simp [target,Occurrence.event?] at bad
   · obtain ⟨_,edge⟩ := m6.round
     obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := edge
+    simp [target,Occurrence.event?] at atEnd
+  · obtain ⟨_, _, _, _, atEnd, -, -⟩ := quiet.target
     simp [target,Occurrence.event?] at atEnd
 
 private theorem firstTileNoHB {l : Launch P} {h : History} {p : Addr} {i j : Nat}

@@ -1,9 +1,10 @@
 import VeriTile.Dist.Judgment
 
-/-! M6 (#1091, design prototype): do the conclusions signed before M6 still hold after it?
+/-! M6 (#1091) and #819 Decision A: do the conclusions signed before them still hold after?
 
 `Old` restates the pre-M6 judgment of fork/main `7e49064e6`: `PendingFence` without its
-`PendingArrival` disjunct, and `DirectHB` without `BarrierCompletionEdge`. Segment and
+`PendingArrival` disjunct, and `DirectHB` without `BarrierCompletionEdge` and
+`QuietCompletionEdge`. Segment and
 delivery steps are unchanged by M6, so `Old.step` takes them from `step` (`other`; the
 memory function of `step.deliver` is private), and only its group firing uses the old
 premise. Every other definition is copied with `Old` names substituted.
@@ -12,7 +13,7 @@ Checked here, for every launch, initial state and spec:
 - `Run.toOld`: every run after M6 is a run before it (M6 adds no transition);
 - `fault_toOld`: every `Fault` after M6 is a `Fault` before it, because an arrival held
   back by `PendingArrival` is a `BlockedMember` (through `PendingFence`);
-- `dataRace_toOld`: every race after M6 is a race before it (the edge only adds order);
+- `dataRace_toOld`: every race after M6 is a race before it (the two edges only add order);
 - `implementsAll_carries`: `Old.ImplementsAll l s spec → ImplementsAll l s spec`;
 - `completes_carries`: an old race-free completing witness that is still a run gives
   `Completes`. `Completes` and `CanCompleteFromEveryPrefix` are not carried in general. -/

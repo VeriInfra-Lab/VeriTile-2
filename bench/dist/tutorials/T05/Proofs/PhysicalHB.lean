@@ -63,10 +63,17 @@ private theorem barrierEdge (l : Launch Nat) (h : History) (p : Addr) (i j : Nat
     BarrierCompletionEdge l (h.map syncOccurrence) p i j ↔ BarrierCompletionEdge l h p i j := by
   simp only [BarrierCompletionEdge,indexed,roundEdge]
   simp only [List.getElem?_map,Option.map_eq_some_iff,delivered,exists_eq_right]
+private theorem programIndexed (h : History) (i : Nat) :
+    ((h.map syncOccurrence)[i]? >>= Occurrence.program?) = (h[i]? >>= Occurrence.program?) := by
+  rw [List.getElem?_map]; cases h[i]? <;> simp [prog]
+private theorem quietEdge (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
+    QuietCompletionEdge l (h.map syncOccurrence) p i j ↔ QuietCompletionEdge l h p i j := by
+  simp only [QuietCompletionEdge,indexed,programIndexed,countingEdge,readsFrom]
+  simp only [List.getElem?_map,Option.map_eq_some_iff,delivered,exists_eq_right]
 private theorem direct (l : Launch Nat) (h : History) (p : Addr) (i j : Nat) :
     DirectHB l (h.map syncOccurrence) p i j ↔ DirectHB l h p i j := by
   simp only [DirectHB,List.getElem?_map,Option.map_eq_some_iff,
-    roundEdge,countingEdge,readsFrom,barrierEdge]
+    roundEdge,countingEdge,readsFrom,barrierEdge,quietEdge]
   constructor
   · rintro ⟨_,_,⟨x,hx,rfl⟩,⟨y,hy,rfl⟩,le,edge⟩
     exact ⟨x,y,hx,hy,le,by simpa only [prog,event,delivered] using edge⟩

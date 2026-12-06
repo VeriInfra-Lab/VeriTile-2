@@ -64,7 +64,7 @@ private theorem prefixRace (l : Launch P) : DataRace l prefixHistory := by
       have := HB.lt (Relation.TransGen.single last)
       omega
     | single e =>
-      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | count | m6⟩ := e
+      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | count | m6 | quiet⟩ := e
       all_goals simp [prefixHistory] at hx hy; subst x; subst y
       · simp [Occurrence.program?] at po
       · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := round
@@ -81,6 +81,10 @@ private theorem prefixRace (l : Launch P) : DataRace l prefixHistory := by
       · obtain ⟨_, edge⟩ := m6.round
         obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
         simp [prefixHistory, Occurrence.event?, submit] at dst
+      · obtain ⟨_, _, _, _, dst, acq, -⟩ := quiet.target
+        simp [prefixHistory, Occurrence.event?, submit] at dst
+        obtain ⟨-, rfl⟩ := dst
+        simp [Event.acquireOf?] at acq
   refine ⟨3,4,_,_,payload 0 0,.store,.load,.plain,.plain,by decide,rfl,rfl,?_,?_,
     Or.inl rfl,by simp [Mode.AtomicFor],unordered⟩
   · simp [Occurrence.access, Event.accesses, packet, transfer, chunk]

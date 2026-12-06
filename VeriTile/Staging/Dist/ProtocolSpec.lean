@@ -901,7 +901,7 @@ private theorem adjacentRace (h : History) (i : Nat)
   cases chain with
   | tail earlier last => have := hbIncreasing earlier; have := directIncreasing last; omega
   | single e =>
-    obtain ⟨_,_,hx,hy,_,po | barrier | delivery | sync | count | m6⟩ := e
+    obtain ⟨_,_,hx,hy,_,po | barrier | delivery | sync | count | m6 | quiet⟩ := e
     all_goals rw [left] at hx; rw [right] at hy; cases hx; cases hy
     · obtain ⟨a,ha,hb⟩ := po
       simp [Occurrence.program?] at ha hb
@@ -920,6 +920,8 @@ private theorem adjacentRace (h : History) (i : Nat)
     · obtain ⟨_, edge⟩ := m6.round
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
       simp [right, Occurrence.event?] at dst
+    · obtain ⟨_, _, _, del⟩ := quiet.delivered
+      simp [left, overwrite] at del
 
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 4000000 in

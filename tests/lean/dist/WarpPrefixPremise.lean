@@ -289,7 +289,7 @@ private def raceHistory : History :=
 
 private theorem directHB_stays_in_lane0 {w : CellWrites} {i j : Nat}
     (e : DirectHB (shuffleRaceLaunch w) raceHistory sharedCell i j) (hi : i ≤ 2) : j ≤ 2 := by
-  obtain ⟨x, y, hx, hy, hlt, po | round | delivery | sync | count | m6⟩ := e
+  obtain ⟨x, y, hx, hy, hlt, po | round | delivery | sync | count | m6 | quiet⟩ := e
   · obtain ⟨a, ha1, ha2⟩ := po
     have hjlt : j < 6 := by
       have := (List.getElem?_eq_some_iff.mp hy).1
@@ -324,6 +324,9 @@ private theorem directHB_stays_in_lane0 {w : CellWrites} {i j : Nat}
       (simp [raceHistory, Occurrence.event?, noOrderStep] at hsrc;
        try (rcases hsrc with ⟨_, rfl⟩; simp [Event.bump?] at hbump))
   · obtain ⟨_, _, _, del⟩ := m6.delivered
+    have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases this with rfl | rfl | rfl <;> simp [raceHistory] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
     have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
     rcases this with rfl | rfl | rfl <;> simp [raceHistory] at del
 

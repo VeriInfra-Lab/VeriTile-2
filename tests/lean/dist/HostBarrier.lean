@@ -231,7 +231,7 @@ private theorem no_hb_of_unobserved {P : Type} {l : Launch P} {h : History} {p :
     (no_arrival : ∀ (r : Nat) n o, (h[r]? >>= Occurrence.event?) ≠ some (a, .bump ⟨.rendezvous n, .add, 1, .shmem o⟩)) :
     ¬ HB l h p i j := by
   have direct : ∀ k, ¬ DirectHB l h p i k := by
-    rintro k ⟨x, y, hx, hy, _, po | round | init | sync | count | m6⟩
+    rintro k ⟨x, y, hx, hy, _, po | round | init | sync | count | m6 | quiet⟩
     all_goals rw [atI] at hx; cases hx
     · obtain ⟨_, bad, _⟩ := po
       simp [Occurrence.program?] at bad
@@ -255,6 +255,12 @@ private theorem no_hb_of_unobserved {P : Type} {l : Launch P} {h : History} {p :
     · obtain ⟨_, _, _, r, n, o, del, -, arr, -⟩ := m6
       rw [atI] at del; cases del
       exact no_arrival r n o arr
+    · obtain ⟨_, _, _, q, _, _, _, m, del, _, ⟨c, hc, hcount⟩, _, _, wait⟩ := quiet.counted
+      rw [atI] at del; cases del
+      obtain ⟨y', hy', ev⟩ := Option.bind_eq_some_iff.mp wait
+      have hb : b.counter = .delivered a := by
+        rw [bound] at hc; cases hc; exact hcount
+      exact unobserved q y' hy' _ ev m (by simp [Event.acquireOf?, hb])
   intro hb
   obtain ⟨k, first, _⟩ := Relation.TransGen.head'_iff.mp hb
   exact direct k first
