@@ -144,3 +144,9 @@ python3 bench/dist/tutorials/T04/check_sources.py
 lake build bench.dist.tutorials.T04.Kernels tests.lean.dist.Tutorial04HostRead
 python3 scripts/check_docs.py
 ```
+
+## Delivery of a full BF16 row at host geometry
+
+At `BM=16`, `BN=HIDDEN=128` and `act_pos=0`, the first dispatch and combine source cursors both issue a nonblocking transfer for one whole row. The [delivery theorem](Proofs/HostRow.lean) applies to either reciprocal CTA on two ranks. At any signed S4 delivery with the identified pending NBI and no issue-time snapshot, all 128 destination cells equal their corresponding source cells immediately before delivery. Every address outside that destination row keeps its previous value.
+
+The [public client](../../../../tests/lean/dist/Tutorial04HostRow.lean) takes the staged source cells from the compiled kernel prefix and initializes the peer destination to BF16 seven. It executes the selected issue and delivery. PE0/PID1 sends 9, 11 and 17 at columns 0, 1 and 127. PE1/PID0 sends 5, 13 and 17 at those columns. The next row's first cell remains seven in every case. This run starts at the transfer projection and ends at its delivery. The issuer quiet, peer wait, host observation and whole-grid completion at width 128 remain open.
