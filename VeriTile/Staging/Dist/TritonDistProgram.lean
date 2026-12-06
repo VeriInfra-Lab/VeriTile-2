@@ -1077,8 +1077,9 @@ private theorem fireEach_fold {P : Type} {l : Launch P} {args : LaunchArgs} {c :
 issued by a CTA whose launch order is the identity at its site: firing its
 updates in order, each as its own event, from machine `s` to `t` gives the
 block state of the CTA that upstream `stepStmt` gives. Under another order,
-lanes that share a cell add in another order, which a rounded store can
-observe. -/
+lanes that share a cell add in another order, and the result can differ
+because storing `⊥` (negative infinity) writes 0: with the cell at 1 and lanes
+`⊥` then 5 on that cell, index order leaves 5 and the swapped order leaves 0. -/
 theorem atomicLanes_fire_agrees {P : Type} {l : Launch P} {s t : Machine} {args : LaunchArgs}
     {c : Cta} (hagent : args.agent = .cta c) {site : Nat} (horder : ∀ n, args.order site n = 1)
     {dtype : TileDType} {numeric : NumericDType dtype} {shape : TileShape}
