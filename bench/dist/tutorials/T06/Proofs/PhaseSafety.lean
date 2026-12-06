@@ -216,11 +216,13 @@ private theorem keepScript {w extra l} (ext : PlanExtension w extra l) {a : Agen
       rw [seen]; exact prev
   | deliver => simpa [programEvents] using prev
 
-private theorem proxyPrefix {w extra l} (ext : PlanExtension w extra l) {ini : DistState} {cs f}
+/-- The executed proxy instructions are a prefix of its four delivery waits,
+arrival, return and any explicitly appended stream operations. -/
+theorem proxy_program_prefix {w extra l} (ext : PlanExtension w extra l) {ini : DistState} {cs f}
     (run : Run l (l.initial ini) cs f)
-    (owners : ∀ o ∈ f.history, ∀ a, o.program? = some a → o.owner = a) (r : Fin 4) :
-    f.trace.filter (fun y => decide (y.1 = proxy r)) <+:
-      (ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] ++ extra (proxy r)).map (proxy r, ·) := by
+    (r : Fin 4) :
+    programEvents f.history (proxy r) <+:
+      ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] ++ extra (proxy r) := by
   have act : Active (proxy r) 0 := ⟨by simp [proxy, Agent.rankOf], .inr (by simp [proxy, Agent.rankOf])⟩
   have code : events Bool.true (proxy r) = ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] := by
     rcases activeEvents act with ⟨iss, -⟩ | ⟨_, _, code⟩
@@ -245,6 +247,14 @@ private theorem proxyPrefix {w extra l} (ext : PlanExtension w extra l) {ini : D
     · exact ⟨n, pos.2⟩
     · obtain ⟨n, -, -, -, -, -, seen⟩ := pos; exact ⟨n, seen⟩
   obtain ⟨n, hn⟩ := taken
+  rw [hn, code]
+  exact List.take_prefix _ _
+
+private theorem proxyPrefix {w extra l} (ext : PlanExtension w extra l) {ini : DistState} {cs f}
+    (run : Run l (l.initial ini) cs f)
+    (owners : ∀ o ∈ f.history, ∀ a, o.program? = some a → o.owner = a) (r : Fin 4) :
+    f.trace.filter (fun y => decide (y.1 = proxy r)) <+:
+      (ranks.map waitFor ++ [WorldBarrier.arrive, waitAll] ++ extra (proxy r)).map (proxy r, ·) := by
   have del : ∀ a t st, Occurrence.delivered a t st ∈ f.history → a ≠ proxy r := by
     intro a t st ho eq
     subst eq
@@ -256,8 +266,8 @@ private theorem proxyPrefix {w extra l} (ext : PlanExtension w extra l) {ini : D
     · rw [init] at q; simp [OffBarrier] at q
     · rw [init] at pe; simp [ranks, waitFor, waitAll, WorldBarrier.arrive] at pe
   change (f.history.filterMap Occurrence.event?).filter _ <+: _
-  rw [traceLink (proxy r) f.history owners del, hn, code, List.map_take]
-  exact List.take_prefix _ _
+  rw [traceLink (proxy r) f.history owners del]
+  exact (proxy_program_prefix ext run r).map _
 
 /-- R-a, R-b and R-c on a proxy's whole plan: four delivery waits, one arrival
 and the GE4 wait after it. -/
