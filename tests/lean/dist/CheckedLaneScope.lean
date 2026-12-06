@@ -340,6 +340,86 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
+-- List cr (A′), owner decision 2026-12-05: one precise rejection per
+-- conservative acceptance limitation, not an expansion of the A14 clause.
+
+-- cr.1: even a launch-determined loop with a closer on every iteration
+-- is outside the checked CTA path planner.
+/-- error: TritonDist: checked region requires a supported launch-determined source path -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    for i in range(0, 2):
+      lanes(p)
+      __syncthreads()
+  }
+
+-- cr.2: the cooperative A9 exit must specialize to literal True, even
+-- when the actual expression is equivalent to True.
+/-- error: TritonDist: checked region grid exit requires cooperative A9 -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    barrier_on_this_grid(g, 1 == 1)
+  }
+
+-- cr.3: lane-derived scalar work between the call and its closer is
+-- not classified as an admissible scalar binding.
+/-- error: TritonDist: unsupported region control or lane-dependent CTA statement -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    t = tid(0)
+    __syncthreads()
+  }
+
+-- cr.4: the pre-existing A13 rule still rejects an unconsumed CTA
+-- separator before an ordinary explicit region.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    tl.store(q, 1)
+    __syncthreads()
+    with dl.simt_exec_region() as (t,n):
+      st(r + t, 1)
+    lanes(p)
+    __syncthreads()
+  }
+
+-- cr.5: a runtime-dependent branch that only binds scalar literals
+-- conservatively counts as CTA work before a checked call.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature runtimeScalarSig in triton {
+    if n == 1:
+      x = 1
+    else:
+      x = 2
+    lanes(p)
+    __syncthreads()
+  }
+
+-- cr.6: a pure integer bitwise expression is not in the checked
+-- pureScalar subset and requires a separating CTA barrier.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    x = 3 & 1
+    lanes(p)
+    __syncthreads()
+  }
+
 -- P2-shaped: after a genuine explicit region and validated disabled record,
 -- a lane call is immediately closed by the source CTA barrier.
 private def direct (p q r g buf : RegionName) : Body :=
