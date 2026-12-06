@@ -49,3 +49,12 @@ lake build bench.dist.tutorials.T01.Kernels
 The integration evidence uses the implementations in [#852](https://github.com/VeriInfra-Lab/VeriTile-2/issues/852) and [#853](https://github.com/VeriInfra-Lab/VeriTile-2/issues/853). Both are required in the base for the standard gate. A changed peer scope and a changed signal-pointer dtype independently fail the shared checker.
 
 The existing two-round producer and consumer excerpts verify selected distributed events. Full fixed-variant correctness and liveness across schedules belong to the subsequent proof. [Excerpt client](../../../../tests/lean/dist/TritonDistFrontend.lean#L920-L960) · [K-T01.2](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149)
+
+On the two-rank EQ fixture, the second successful consumer wait on slot four
+releases PE1/PID16. The scheduler's next selection executes its quoted load
+and store. Its history records exactly 128 PE1 queue reads and 128 PE1 output
+writes, at offsets 512–639. Each output reconstructs the FP32 value installed
+at the matching PE0 input address. Every other memory cell retains its value
+across this step. This fixture uses one constant per input rank. Subsequent
+retirement, arbitrary payloads and completion across schedules remain open.
+[Consumer source proof](Proofs/SecondCopy.lean) · [Boundary readback](../../../../tests/lean/dist/Tutorial01SecondCopy.lean)
