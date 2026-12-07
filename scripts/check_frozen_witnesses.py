@@ -61,6 +61,8 @@ VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 # (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), rejects runtime mutation
 # forms (#1215), and stale entries fail.
 PROP_PREMISE_EXEMPT = {
+    ('VeriTile.Bench.T05.BF16.source_ordered_launch', 'VeriTile.Bench.T05.BF16.PhysicalClient.tail_source_ordered'):
+        'tail_source_ordered carries exactly the four registered trust assumptions A3, A8, A12 and A15 that are premises of source_ordered_launch itself; they are opaque Props with no proof, so no witness can discharge them. Every other premise of the statement is discharged by the concrete 2x257x64 instance.',
     ('VeriTile.Dist.AgentProgram.ofBody_steps', 'VeriTile.Tests.SegmentSlicing.cannotSkipCut'):
         'cannotSkipCut is parameterized over any context with cuts ctx = some es.',
     ('VeriTile.Dist.CountingEdge.hb', 'VeriTile.Tests.Counting.counted'):
