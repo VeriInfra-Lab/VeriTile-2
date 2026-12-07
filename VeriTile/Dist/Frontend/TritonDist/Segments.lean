@@ -995,6 +995,20 @@ private def isCtaBarrier (raw : Syntax) : Bool :=
 private partial def hasCtaBarrier (raw : Syntax) : Bool :=
   !isSimtSyntax raw && (isCtaBarrier raw || raw.getArgs.any hasCtaBarrier)
 
+private def isTidSyntax (raw : Syntax) : Bool :=
+  if raw.isOfKind ``pendingExtraExpr then
+    match (⟨raw[0]⟩ : TSyntax `extraCallExpr) with
+    | `(extraCallExpr| tid($_:tritonExpr))
+    | `(extraCallExpr| tid(axis=$_:tritonExpr)) => Bool.true
+    | _ => Bool.false
+  else Bool.false
+
+private partial def hasTidOutsideSimt (raw : Syntax) : Bool :=
+  !isSimtSyntax raw && (isTidSyntax raw || raw.getArgs.any hasTidOutsideSimt)
+
+private def unsupportedTidMsg : String :=
+  "TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form"
+
 private def threadIndexBinding (stmt : TritonStmt) : Option Name := do
   let `(tritonStmt| $name:ident = $rhs:tritonExpr) := stmt | none
   let raw := (unparen rhs).raw
@@ -1037,6 +1051,21 @@ private def branchCondition? (raw : Syntax) : Option TritonExpr :=
   | `(tritonStmt| if $cond:tritonExpr { $_:tritonStmt* })
   | `(tritonStmt| if $cond:tritonExpr { $_:tritonStmt* } else { $_:tritonStmt* }) => some cond
   | _ => none
+
+private def isFlatNonControlStmt (raw : Syntax) : Bool :=
+  (branchCondition? raw).isNone &&
+  !raw.isOfKind ``extraSpinStmt &&
+  (raw.find? fun n => n.isAtom && (n.getAtomVal == "{" || n.getAtomVal == "return")).isNone
+
+/-- Pre-existing flat scalar-`tid(0)` form (e.g. `t = tid(0); st(p + t, 1)`):
+one top-level `tid(0)` binding, no other `tid(...)`, and no control flow.
+A `.cta` agent hits the top-level `tid(0)` unconditionally and fails projection. -/
+private def isStraightLineScalarTid (stmts : Array Syntax) : Bool :=
+  let tidBindings := stmts.filter fun raw => (threadIndexBinding ⟨raw⟩).isSome
+  tidBindings.size == 1 &&
+  stmts.all fun raw =>
+    isFlatNonControlStmt raw &&
+    ((threadIndexBinding ⟨raw⟩).isSome || !hasTidOutsideSimt raw)
 
 /-- Wait forms that require a CTA rendezvous when issued by thread zero (#860).
 Extend this predicate when another SHMEM wait form is admitted. -/
@@ -1377,7 +1406,7 @@ private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermEl
   return raw.setArgs (← raw.getArgs.mapM (expandCas root))
 
 private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {})
-    (dataControl := Bool.false) : TermElabM (Array Syntax × Array Syntax × RegionFlow) := do
+    (dataControl := Bool.false) (nested := Bool.false) : TermElabM (Array Syntax × Array Syntax × RegionFlow) := do
   let mut flow := incoming
   let mut cta := #[]
   let mut lanes := #[]
@@ -1407,10 +1436,14 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         regionLocals := (writes raw ++ flow.regionLocals).eraseDups }
       continue
     if let some name := threadIndexBinding ⟨raw⟩ then
+      if nested then
+        throwErrorAt raw "{unsupportedTidMsg}"
       lanes := lanes.push (← laneParam (mkIdentFrom raw name) "lane")
       flow := { flow with aliases := name :: flow.aliases.erase name, dataNames := flow.dataNames.erase name }
       continue
     if let some cond := branchCondition? raw then
+      if hasTidOutsideSimt cond.raw then
+        throwErrorAt raw "{unsupportedTidMsg}"
       if flow.regionLocals.any (usesName · cond.raw) then
         throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
       if let some index := flow.aliases.find? (usesName · cond.raw) then
@@ -1454,7 +1487,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       let isMemoryCondition := !scalarExpr cond
       if isMemoryCondition then flow := { flow with dirty := Bool.true }
       let data := dataControl || isMemoryCondition || flow.dataNames.any (usesName · cond.raw)
-      let branches ← (arms raw).mapM fun block => forkBlock block flow data
+      let branches ← (arms raw).mapM fun block => forkBlock block flow data Bool.true
       cta := cta.push (replaceArms raw (branches.map Prod.fst))
       if branches.any (fun b => !b.2.1.isEmpty) then
         lanes := lanes.push (replaceArms raw (branches.map (·.2.1)))
@@ -1470,6 +1503,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       flow := { flow with dirty := Bool.false }
       continue
     if let some (name,rhs) := pureBinding? raw then
+      if hasTidOutsideSimt rhs.raw then
+        throwErrorAt raw "{unsupportedTidMsg}"
       if flow.regionLocals.any (usesName · rhs.raw) then
         throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
       let dependent := flow.aliases.any (usesName · rhs.raw)
@@ -1481,6 +1516,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         aliases := if dependent then name :: flow.aliases.erase name else flow.aliases.erase name
         dataNames := if dataBound then name :: flow.dataNames.erase name else flow.dataNames.erase name}
       continue
+    if hasTidOutsideSimt raw then
+      throwErrorAt raw "{unsupportedTidMsg}"
     if flow.regionLocals.any (usesName · raw) then
       throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
     if (raw.find? isSimtSyntax).isSome || flow.aliases.any (usesName · raw) then
@@ -1547,6 +1584,7 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
   let (stmts, _) ← (stmts.mapM (m := StateT Nat TermElabM) fun (stmt : TritonStmt) => do
     return (⟨← expandCas nameRoot stmt.raw⟩ : TritonStmt)).run 0
   let storage ← sourceStorage stmts
+  let inferRegions := tritonDist.inferImplicitRegions.get (← getOptions)
   let regions := stmts.filterMap (regionSyntax? ·.raw)
   if regions.size != stmts.size then
     let raw ← liftMacroM <| stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
@@ -1559,11 +1597,13 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
         indices.any fun id => (usesName id cond.raw && (signalBody? id node).isNone)).isSome ||
       (stmt.find? fun node => (pureBinding? node).any fun (_,rhs) =>
         indices.any (usesName · rhs.raw)).isSome
-    if explicit || (tritonDist.inferImplicitRegions.get (← getOptions) && possibleImplicit) then
+    if explicit || (inferRegions && possibleImplicit) then
       for id in indices do
         if let .error message := checkElectedBarriers id raw then throwErrorAt stx "{message}"
       let (cta,lanes,flow) ← forkBlock raw
       if flow.visitedRegion then
+        if inferRegions && cta.any hasTidOutsideSimt then
+          throwErrorAt stx "{unsupportedTidMsg}"
         let c ← assembleBody stx nameRoot cta storage transform
         let l ← assembleBody stx nameRoot (trimReplay lanes).1 storage transform
         return ← ensureHasType expected (mkApp3 (mkConst ``Body.forRoles) c l (mkStrLit (nameRoot ++ "role")))
@@ -1582,8 +1622,16 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
     else
       let raw ← liftMacroM <| stmts.mapM fun stmt => Inference.normalizeControlFlow stmt.raw
       match threadZeroStatements raw with
-      | .ok (some marked) => pure (Sum.inl marked)
-      | .ok none => pure (Sum.inr raw)
+      | .ok (some marked) =>
+        -- Default-deny (#1213, list ec): reject any remaining unhandled `tid()` outside a SIMT region.
+        if inferRegions && marked.any hasTidOutsideSimt then
+          throwErrorAt stx "{unsupportedTidMsg}"
+        pure (Sum.inl marked)
+      | .ok none =>
+        -- Default-deny (#1213, list ec): only explicitly named `tid()` forms pass without opt-out.
+        if inferRegions && raw.any hasTidOutsideSimt && !isStraightLineScalarTid raw then
+          throwErrorAt stx "{unsupportedTidMsg}"
+        pure (Sum.inr raw)
       | .error msg =>
         if (stx.find? isSimtSyntax).isSome then
           throwErrorAt stx "TritonDist: a tid(0) == 0 branch in a kernel with a SIMT region requires the region fork (#840)"

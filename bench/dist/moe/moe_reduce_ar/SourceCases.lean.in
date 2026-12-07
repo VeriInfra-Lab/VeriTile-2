@@ -20,7 +20,7 @@ diagnostic:
 2. `moe_grouped_gemm_persistent_kernel` (`D5:130-197`): `tl.cdiv lhs: dtype mismatch`.
 3. `moe_gather_ar_grouped_gemm_kernel` (`D5:323-401`): `A_ptr.dtype.element_ty == tl.int8`
    triggers `<input>:20:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr` (#882).
-4. `moe_gather_ar_grouped_gemm_persistent_kernel` (`D5:405-482`): `tl.cdiv lhs: dtype mismatch`.
+4. `moe_gather_ar_grouped_gemm_persistent_kernel` (`D5:405-482`): `TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form` (#1213 default-deny guard catches loop-nested `thread_idx = tid(axis=0)` at line 254 before `tl.cdiv`).
 5. `reduce_topk_allreduce_kernel` (`D5:563-642`): `dtype=symm_reduce_buffer.dtype.element_ty`
    at `D5:637` triggers `<input>:48:58: expected tritonDType`. -/
 
