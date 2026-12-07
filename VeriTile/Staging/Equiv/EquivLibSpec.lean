@@ -1454,7 +1454,7 @@ namespace OverlapRegression
 private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes)) (edge : DirectHB l h p i j) :
     ∃ x, h[i]? = some x ∧ x.program? = some a := by
-  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count⟩ := edge
+  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count|m6|quiet⟩ := edge
   all_goals rw [target] at hy; cases hy
   · obtain ⟨agent,px,py⟩ := po; cases py; exact ⟨x,hx,px⟩
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := round
@@ -1463,6 +1463,11 @@ private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
   · obtain ⟨_,_,_,_,_,bad,_⟩ := rel; cases bad
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
+  · obtain ⟨_,edge⟩ := m6.round
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := edge
+    simp [target,Occurrence.event?] at atEnd
+  · obtain ⟨_, _, _, _, atEnd, -, -⟩ := quiet.target
+    simp [target,Occurrence.event?] at atEnd
 
 private theorem firstTileNoHB {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes))
@@ -1525,8 +1530,7 @@ theorem first_wait_removed :
         obtain ⟨t,ht,_⟩ := h
         change 0 < t.pending [] at ht
         simp [noPending] at ht
-      · rintro ⟨old,mem,_⟩
-        exact List.not_mem_nil mem
+      · rintro (⟨old,mem,_⟩ | ⟨_,old,mem,_⟩) <;> exact List.not_mem_nil mem
       · exact .store _ _ _ _
       · exact .nil _
   · apply step.segment (seg := cutB) (pc := 0) (mem := (chunk 0 7).apply w s') _ rfl rfl _ (by rfl)

@@ -156,15 +156,33 @@ This grants no coverage of operations issued separately by sibling threads. -/
 def FenceCovers (caller issuer : Agent) : Prop :=
   caller = issuer ∨ ∃ c g t, caller = .thread c g t ∧ issuer = .cta c
 
+/-- M6 (#1091; owner's decision of 2026-12-06 on decision list m6: option P2, recognition
+(i), merged into `PendingFence`). A PE barrier arrival (`Shmem.Barrier.events`: a
+shmem-mode `add 1` on a rendezvous counter) is held
+back while its own actor has a bound transfer pending. Every member's round-`k` return
+waits for all `k * n` arrivals, so it waits for the delivery of every member's bound
+transfers issued before that member's round-`k` arrival (E-NV13, `TritonDistSubset.md`
+M6). Only the caller's own transfers (D7): another agent's transfer does not hold the
+arrival back. An unbound transfer (W5) is never delivered, so it does not hold it back.
+The arrival is recognized by its event alone, so the NVSHMEM `sync` family, which does not
+complete remote updates (E-NV14), must not be lowered to it
+(`tests/lean/dist/ShmemSyncGuard.lean`). -/
+@[simp] def PendingArrival (s : Machine) (x : Emission) : Prop :=
+  (∃ n o, x.event = .bump ⟨.rendezvous n, .add, 1, .shmem o⟩) ∧
+  ∃ old ∈ s.pending, old.owner = x.actor ∧ old.transfer.completion.isSome
+
 /-- D1/D7: only eligible blocking puts to the signal PE are ordered. An
 unbound blocking put can therefore block a subsequent fenced signal forever
-under W5; a source promising liveness must supply a completion. -/
+under W5; a source promising liveness must supply a completion. M6 (#1091): a PE
+barrier arrival is held back in the same way by its caller's pending bound
+transfers (`PendingArrival`). -/
 def PendingFence (s : Machine) (x : Emission) : Prop :=
-  ∃ old ∈ s.pending, ∃ i mode b p r,
+  (∃ old ∈ s.pending, ∃ i mode b p r,
     old.transfer.nbi = false ∧ FenceCovers x.actor old.owner ∧ old.start < i ∧
     (s.history[i]? >>= Occurrence.event?) = some (x.actor,.fence (.shmem mode)) ∧
     x.event = .bump b ∧ b.counter = .word p ∧ (∃ order, b.mode = .shmem order) ∧
-    p.space = .global r ∧ ∃ dst ∈ old.transfer.dst, dst.space = .global r
+    p.space = .global r ∧ ∃ dst ∈ old.transfer.dst, dst.space = .global r) ∨
+  PendingArrival s x
 
 /-- Entire nonempty group is one scheduler choice. Earlier events in it are
 visible to its later events. Other programs cannot enter between them. -/

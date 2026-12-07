@@ -145,7 +145,8 @@ is refused atomically (`satisfied_prefix_then_pending_load`).
 
 Availability does not give a happens-before edge. If the actual delivery
 occurs before a conflicting physical read and the intervening history
-contains no event acquiring K12's issuer counter, `race_after_unobserved_delivery`
+contains no event acquiring K12's issuer counter (and, with M6 #1091, no
+PE-barrier arrival by the issuer), `race_after_unobserved_delivery`
 proves a data race. The public client instantiates this condition on the
 four-step residual execution. In the six-choice control
 `rendezvous_without_coverage`, PE 1 delivers at history index 2, PE 3

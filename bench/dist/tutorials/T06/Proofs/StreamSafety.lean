@@ -251,7 +251,7 @@ private theorem post_facts {w : CellWrites} {init : DistState} {pre : Schedule} 
   simp [published,w.read_same]
 
 
-open private inactiveFence wait_or_block from bench.dist.tutorials.T06.Proofs.PhaseSafety
+open private wait_or_block from bench.dist.tutorials.T06.Proofs.PhaseSafety
 
 private theorem post_no_fault {tma : Bool} {w : CellWrites} {init : DistState} {cs f}
     (run : Run (launch tma w) ((launch tma w).initial init) cs f)
@@ -300,11 +300,14 @@ private theorem post_no_fault {tma : Bool} {w : CellWrites} {init : DistState} {
         all_goals dsimp only at h; subst e; intro kind p mode mem; simp [waitFor,waitAll,WorldBarrier.arrive,Event.accesses,Bump.accesses] at mem
       have owned : ∀ y ∈ ([⟨a,e,.noValue⟩] : List Emission), y.actor.within a := by
         simpa using Tests.FetchAddObservation.own a
+      -- M6 (#1091): a proxy's arrival can wait for its own pending transfer; that member is blocked.
+      by_cases fence : PendingFence f.toMachine ⟨a,e,.noValue⟩
+      · exact unblocked ⟨owned,[],⟨a,e,.noValue⟩,[],f.toMachine,[],rfl,.nil _,acc,fun _ p _ _ => free p,Or.inl fence⟩
       have enabled {mem pending result}
           (fires : Fire (WorldBarrier.launch Bool.true w) f.toMachine ⟨a,e,.noValue⟩ mem pending result) : False := by
         have extended : Fire (launch tma w) f.toMachine ⟨a,e,.noValue⟩ mem pending result := by
           cases fires <;> constructor <;> assumption
-        exact disabled ⟨_,.fire atPC owned (.cons acc (fun _ p _ _ => free p) (inactiveFence a src _) extended (.nil _))⟩
+        exact disabled ⟨_,.fire atPC owned (.cons acc (fun _ p _ _ => free p) fence extended (.nil _))⟩
       have blocked {c n} (eq : e = .wait c .ge n (.shmem .acquire))
           (bad : ∃ old, f.count? (launch tma w).initialCount c = some old ∧ ¬ Cmp.ge.holds old n) : False := by
         obtain ⟨old,read,short⟩ := bad
