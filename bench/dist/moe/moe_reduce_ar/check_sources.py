@@ -80,7 +80,7 @@ EXPECTED_DIAGNOSTICS = [
     "<input>:18:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr",
     "tl.cdiv lhs: dtype mismatch",
     "<input>:20:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr",
-    "tl.cdiv lhs: dtype mismatch",
+    "TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form",
     "<input>:48:58: expected tritonDType",
 ]
 

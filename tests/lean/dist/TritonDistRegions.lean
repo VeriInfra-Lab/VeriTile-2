@@ -987,6 +987,86 @@ example (p : RegionName) : Body := triton {
   if t == 0 { libshmem_device.signal_op(p,tl.load(p),libshmem_device.NVSHMEM_SIGNAL_SET,1) }
 }
 
+-- #1213 (owner decision list ec): default-deny guard for unhandled `tid()` uses
+-- outside an explicit SIMT region or recognized A14 thread-0 form.
+
+-- Bypass 1a: inline `tid(0)` directly in a top-level branch condition.
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (counter barrier : RegionName) : Body := triton {
+  __syncthreads()
+  if tid(0) == 0 {
+    count = atomic_add(counter, 1, semantic="release", scope="gpu")
+    if count == 0 {
+      st(barrier, 1, semantic="release", scope="sys")
+    }
+  }
+}
+
+-- Bypass 1b: inline `tid(0)` directly in a branch condition inside a persistent loop (D4 shape).
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (counter barrier : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  num = tl.num_programs(0)
+  for i in range(pid, 8, num) {
+    __syncthreads()
+    if tid(0) == 0 {
+      count = atomic_add(counter, 1, semantic="release", scope="gpu")
+      if count == 0 {
+        st(barrier, 1, semantic="release", scope="sys")
+      }
+    }
+  }
+}
+
+-- Bypass 2a: `tid(0)` binding nested inside a loop (D5 persistent shape).
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (counter barrier : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  num = tl.num_programs(0)
+  for i in range(pid, 8, num) {
+    thread_idx = tid(axis=0)
+    __syncthreads()
+    if thread_idx == 0 {
+      count = atomic_add(counter, 1, semantic="release", scope="gpu")
+      if count == 0 {
+        atomic_add(barrier, 1, semantic="release", scope="sys")
+      }
+    }
+  }
+}
+
+-- Bypass 2b: `tid(0)` binding nested inside a branch arm.
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  if pid == 0 {
+    thread_idx = tid(0)
+    __syncthreads()
+    if thread_idx == 0 {
+      st(p, 1, scope="gpu", semantic="release")
+    }
+  }
+}
+
+-- Unhandled non-binding expression and non-zero axis outside a SIMT region.
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  x = tid(0) + 1
+  st(p + x, $((1 : Nat)))
+}
+
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  y = tid(1)
+  st(p + y, $((1 : Nat)))
+}
+
 -- #1195 (A13): CTA-level __syncthreads() is refused after (or before) a SIMT or implicit
 -- tid region, whether at top level or nested in a loop or branch.
 

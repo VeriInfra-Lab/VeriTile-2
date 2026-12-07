@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.bench.jit_correspondence import check_statement_function
 
 FILE = "moe_reduce_rs.py"
-SLICES = {"nonPersistentPublish": (240, 246), "persistentPublish": (322, 327),
+SLICES = {"nonPersistentPublish": (240, 246),
           "a2aReady": (583, 586), "a2aGridBarrier": (617, 617), "ringReady": (664, 667),
           "ringReceive": (685, 688), "ringPublish": (721, 727)}
 SYNC = {"atomic_add", "st", "__syncthreads", "dl.wait", "dl.consume_token", "libshmem_device.signal_wait_until",
@@ -212,24 +212,42 @@ def sig : CallSignature where
 
 
 def check_repair_controls(fixed):
-    """Elaborate the two full fixed functions at default A14 and follow the persistent tid guard."""
+    """Verify default-A14 refusal of both fixed producers and persistent election under E5 opt-out."""
     template = (HERE.parent / "ControlKernels.lean").read_text()
     header = 'import bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair\n' + template.split(
         "namespace " + PRODUCERS[0] + "\n", 1)[0]
     source = fixed.splitlines()
     roots = parse_roots(fixed)
     parts = [header]
+    directive = "set_option tritonDist.inferImplicitRegions false in"
     for name in PRODUCERS:
         section = template.split("namespace " + name + "\n", 1)[1].split("\nend " + name, 1)[0]
         preamble, quoted = section.split("] in triton {\n", 1)
         fn = roots[name]
         body = "\n".join(source[fn.body[0].lineno - 1:fn.end_lineno])
-        if name == PRODUCERS[0]:
-            directive = "set_option tritonDist.inferImplicitRegions false in"
-            assert preamble.count(directive) == 1
-            preamble = preamble.replace(directive, "/-- error: TritonDist: region requires launch-determined control -/\n#guard_msgs in")
+        assert preamble.count(directive) == 1, f"{name}: expected one {directive}"
         assert quoted.rstrip().endswith("}")
-        parts.extend(["namespace " + name, preamble + "] in triton {\n" + body + "\n}", "end " + name])
+        if name == PRODUCERS[0]:
+            guarded = preamble.replace(
+                directive,
+                "/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/\n#guard_msgs in",
+            )
+            parts.extend(["namespace " + name, guarded + "] in triton {\n" + body + "\n}", "end " + name])
+        else:
+            # Default A14 refuses the inline `if tid(0) == 0:` inside the persistent loop (#1213);
+            # the opted-out E5 declaration is used below for `persistentElection` only.
+            defs_before, kernel_after = preamble.split(directive, 1)
+            guarded_kernel = (
+                "/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/\n"
+                "#guard_msgs in"
+                + kernel_after.replace("\ndef kernel\n", "\nprivate def kernelDefaultA14\n", 1)
+            )
+            parts.extend([
+                "namespace " + name,
+                defs_before + guarded_kernel + "] in triton {\n" + body + "\n}",
+                directive + kernel_after + "] in triton {\n" + body + "\n}",
+                "end " + name,
+            ])
     parts.append("""
 private def fullPersistent := moe_gather_rs_grouped_gemm_persistent_kernel.kernel
   "a" "b" "c" "scale" "gather" "expert" "rows" "counter" "ready"
@@ -247,7 +265,7 @@ end VeriTile.Bench.MoE""")
         probe = Path(tmp) / "D4Repaired.lean"
         probe.write_text("\n".join(parts) + "\n")
         subprocess.run(["lake", "env", "lean", str(probe)], cwd=ROOT, check=True)
-    print("D4 fixed producers: nonpersistent A14 refusal and persistent lane 0/1/CTA verified.")
+    print("D4 fixed producers: default-A14 refusals (both producers) and E5 persistent lane 0/1/CTA verified.")
 
 
 def main():
@@ -260,7 +278,7 @@ def main():
     source = raw.decode()
     fixed = (HERE / "moe_reduce_rs_fixed.py").read_text().split("\n", 3)[3]
     kernels = check(source, fixed, (HERE / "Kernels.lean").read_text())
-    print("7 roots, 20 synchronization/token sites, 7 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
+    print("7 roots, 20 synchronization/token sites, 6 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
     if args.repair_controls:
         check_repair_controls(fixed)
     if args.whole:

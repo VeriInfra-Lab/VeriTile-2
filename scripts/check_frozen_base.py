@@ -167,9 +167,6 @@ def prop_premise_exempt(text, where, *, require_mapping_proxy=False):
         case ast.Call(func=ast.Attribute(value=ast.Name(id='types'), attr='MappingProxyType'),
                       args=[ast.Dict() as mapping], keywords=[]):
             pass
-        case ast.Call(func=ast.Name(id='MappingProxyType'),
-                      args=[ast.Dict() as mapping], keywords=[]):
-            pass
         case ast.Dict() as mapping if not require_mapping_proxy:
             pass
         case _:
@@ -267,7 +264,7 @@ def main():
             counts.append(f'{len(now_self)} SELF_WITNESSED name(s) (baseline introduced)')
         if has_prop_premise_exempt(shown.stdout):
             base_exempt = prop_premise_exempt(shown.stdout, base[:12], require_mapping_proxy=False)
-            now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=False)
+            now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=True)
             added_exempt = sorted(now_exempt - base_exempt)
             for stmt, wit in added_exempt:
                 token = f'{stmt}:{wit}'
@@ -276,7 +273,7 @@ def main():
                 (overridden if token in allowed else errors).append(line)
             counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s), {len(added_exempt)} new')
         elif has_prop_premise_exempt(wt_text):
-            now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=False)
+            now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=True)
             counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s) (baseline introduced)')
     for name in sorted(allowed - changed):
         errors.append(f'{OVERRIDE} names {name}, which did not change')

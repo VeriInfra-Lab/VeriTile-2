@@ -150,4 +150,29 @@ private def nested : ComputeKernel :=
     after = tl.program_id(axis=0)
   }
 
+-- #1213 (owner decision list ec, item 5): latent D5 persistent quotation
+-- (`bench/dist/moe/moe_reduce_ar/SourceCases.lean.in:254-260`, pinned D5:479-485).
+-- Once the GEMM parse gap in `moe_gather_ar_grouped_gemm_persistent_kernel` is
+-- closed, its loop-nested `thread_idx = tid(axis=0)` publication must be refused
+-- at default A14 rather than silently taking the ordinary CTA-program reading.
+private def d5PersistentTailSig : CallSignature where
+  pointers := [("counter_ptr", .i32), ("barrier_ptr", .i32)]
+  scalars := [("total_blocks", .integer), ("NUM_SMS", .integer), ("group_id", .integer),
+              ("num_block_m", .integer), ("tiles_n_this_group", .integer)]
+
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (counter_ptr barrier_ptr : RegionName) : Body :=
+  with_triton_signature d5PersistentTailSig in triton {
+    sm_id = tl.program_id(axis=0)
+    for pid in range(sm_id, total_blocks, NUM_SMS):
+        thread_idx = tid(axis=0)
+        __syncthreads()
+        if thread_idx == 0:
+            count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
+            if count == num_block_m * tiles_n_this_group - 1:
+                atomic_add(barrier_ptr + group_id, 1, semantic="release", scope="sys")
+                tl.store(counter_ptr + group_id, 0)
+  }
+
 end VeriTile.Tests.MoeReturn
