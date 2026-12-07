@@ -701,6 +701,7 @@ globs = [
   "tests.lean.dist.Tutorial06Put",
   "tests.lean.dist.Tutorial06Shard",
   "tests.lean.dist.Tutorial06ShardReaders",
+  "tests.lean.dist.Tutorial06FallbackBarrier",
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial06Correct",
