@@ -7,8 +7,8 @@ import VeriTile.Triton.Float.ReportedAdmission
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244)
 in this module. The user signed Reduction.reorder on 2026-12-04 (decision list bx);
-the other four remain unsigned candidates for the freeze. The four
-staged proof obligations belong to the linked implementation tickets.
+the other four remain unsigned candidates for the freeze. Fusion is proved (#240);
+the three remaining staged proof obligations belong to the linked implementation tickets.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
 accounts for read/write as well as write/write interference, and totality is
 required for every legal block order. Distributed results use both inclusions
@@ -79,10 +79,198 @@ def TwoPassOutput (R : RoundingModel) (producer consumer : AlgKernel) (g : Grid)
     runPartition R consumer (p := .grid g) second { s with mem := mid.mem } = some final ∧
     observe final.mem = out
 
-/-- #240. Elementwise→reduction is covered when all reduction operands come
-from the producer tile owned by this block. A reduction across producer blocks
-requires a different partition or a separate combining pass. Cross-block
-independence is supplied by `apart`. The evaluator for memory footprints uses trivial rounding. Reading the equivalence backwards gives splitting. -/
+namespace FusionProof
+
+/-- Memory `m` has done the blocks in `D`: untouched cells keep `M0`, written cells hold `E`. -/
+private def Inv {ι : Type} (w : ι → CellSet) (E : ι → Memory) (M0 : Memory) (D : ι → Prop) (m : Memory) : Prop :=
+  (∀ c, (∀ i, D i → c ∉ w i) → m c.1 c.2 = M0 c.1 c.2) ∧
+  (∀ i, D i → ∀ c ∈ w i, m c.1 c.2 = E i c.1 c.2)
+
+private theorem foldInv {ι : Type} (step : ι → Memory → Option Memory) (w : ι → CellSet)
+    (E : ι → Memory) (M0 : Memory)
+    (frame : ∀ i m f, step i m = some f → ∀ c ∉ w i, f c.1 c.2 = m c.1 c.2)
+    (total : ∀ i m, ∃ f, step i m = some f)
+    (wdisj : ∀ i j, i ≠ j → Disjoint (w i) (w j))
+    (good : ∀ (D : ι → Prop) j m, ¬ D j → Inv w E M0 D m → ∀ f, step j m = some f →
+      ∀ c ∈ w j, f c.1 c.2 = E j c.1 c.2) :
+    ∀ (l : List ι) (D : ι → Prop) m, l.Nodup → (∀ j ∈ l, ¬ D j) → Inv w E M0 D m →
+      ∃ f, l.foldlM (fun m i => step i m) m = some f ∧ Inv w E M0 (fun i => D i ∨ i ∈ l) f := by
+  intro l
+  induction l with
+  | nil =>
+    intro D m _ _ inv
+    exact ⟨m, rfl, by simpa using inv⟩
+  | cons j l ih =>
+    intro D m nd fresh inv
+    obtain ⟨f, hf⟩ := total j m
+    have nj : ¬ D j := fresh j (by simp)
+    have inv' : Inv w E M0 (fun i => D i ∨ i = j) f := by
+      refine ⟨fun c hc => ?_, fun i hi c hc => ?_⟩
+      · rw [frame j m f hf c (hc j (Or.inr rfl))]
+        exact inv.1 c (fun i hi => hc i (Or.inl hi))
+      · rcases hi with hi | rfl
+        · have ne : i ≠ j := fun e => nj (e ▸ hi)
+          rw [frame j m f hf c (Set.disjoint_left.mp (wdisj i j ne) hc)]
+          exact inv.2 i hi c hc
+        · exact good D i m nj inv f hf c hc
+    have nd' := List.nodup_cons.mp nd
+    obtain ⟨g, hg, invg⟩ := ih (fun i => D i ∨ i = j) f nd'.2
+      (fun k hk => by
+        rintro (hk' | rfl)
+        · exact fresh k (by simp [hk]) hk'
+        · exact nd'.1 hk) inv'
+    refine ⟨g, by simpa [hf] using hg, ?_⟩
+    have same : (fun i => (D i ∨ i = j) ∨ i ∈ l) = (fun i => D i ∨ i ∈ j :: l) := by
+      funext i; simp [or_assoc]
+    exact same ▸ invg
+
+private theorem frameOf {step : Memory → Option Memory} {r w : CellSet}
+    (h : LocalEffect step r w) {m f} (hf : step m = some f) : ∀ c ∉ w, f c.1 c.2 = m c.1 c.2 := by
+  obtain ⟨f', hf', fr⟩ := h.1 m
+  rw [hf] at hf'; cases hf'; exact fr
+
+/-- Two-pass and fused final memories coincide for all block orders. -/
+private theorem core {g : Grid} (P C : GridIndex g → Memory → Option Memory) (ra wa rb wb : GridIndex g → CellSet)
+    (hP : ∀ i, LocalEffect (P i) (ra i) (wa i)) (hC : ∀ i, LocalEffect (C i) (rb i) (wb i))
+    (apart : BlockIndependent (fun i => ra i ∪ rb i) (fun i => wa i ∪ wb i))
+    (M0 : Memory) (o1 o2 o3 : List (GridIndex g))
+    (n1 : o1.Nodup) (n2 : o2.Nodup) (n3 : o3.Nodup)
+    (a1 : ∀ i, i ∈ o1) (a2 : ∀ i, i ∈ o2) (a3 : ∀ i, i ∈ o3) :
+    ∃ mid X Y, o1.foldlM (fun m i => P i m) M0 = some mid ∧
+      o2.foldlM (fun m i => C i m) mid = some X ∧
+      o3.foldlM (fun m i => (P i m).bind (C i)) M0 = some Y ∧ X = Y := by
+  -- writes of block i avoid every access of block j ≠ i
+  have off : ∀ i j c, i ≠ j → c ∈ (ra j ∪ rb j) ∪ (wa j ∪ wb j) → c ∉ wa i ∪ wb i :=
+    fun i j c ne hc => Set.disjoint_right.mp (apart i j ne) hc
+  let A : GridIndex g → Memory := fun i => (P i M0).getD M0
+  have hA : ∀ i, P i M0 = some (A i) := fun i => by
+    obtain ⟨f, hf, _⟩ := (hP i).1 M0; simp [A, hf]
+  let B : GridIndex g → Memory := fun i => (C i (A i)).getD M0
+  have hB : ∀ i, C i (A i) = some (B i) := fun i => by
+    obtain ⟨f, hf, _⟩ := (hC i).1 (A i); simp [B, hf]
+  have totP : ∀ i m, ∃ f, P i m = some f := fun i m => let ⟨f, hf, _⟩ := (hP i).1 m; ⟨f, hf⟩
+  have totC : ∀ i m, ∃ f, C i m = some f := fun i m => let ⟨f, hf, _⟩ := (hC i).1 m; ⟨f, hf⟩
+  -- phase 1: producers from M0
+  obtain ⟨mid, hmid, I1⟩ := foldInv P wa A M0 (fun i m f hf => frameOf (hP i) hf) totP
+    (fun i j ne => Set.disjoint_of_subset_left (fun c hc => Or.inl hc) (apart i j ne) |>.mono_right
+      (fun c hc => Or.inr (Or.inl hc)))
+    (fun D j m nj inv f hf c hc => (hP j).2 m M0 f (A j) hf (hA j)
+      (fun c' hc' => inv.1 c' (fun i hi => by
+        have ne : i ≠ j := fun e => nj (e ▸ hi)
+        exact fun h => off i j c' ne (Or.inl (Or.inl hc')) (Or.inl h))) c hc)
+    o1 (fun _ => False) M0 n1 (by simp) ⟨fun _ _ => rfl, by simp⟩
+  have Mid1 : ∀ c, (∀ i, c ∉ wa i) → mid c.1 c.2 = M0 c.1 c.2 :=
+    fun c hc => I1.1 c (fun i _ => hc i)
+  have Mid2 : ∀ i, ∀ c ∈ wa i, mid c.1 c.2 = A i c.1 c.2 :=
+    fun i => I1.2 i (Or.inr (a1 i))
+  -- Consumer reads see the producer tile of their own block: other blocks write none of rb j.
+  have midView : ∀ j, ∀ c ∈ rb j, mid c.1 c.2 = A j c.1 c.2 := by
+    intro j c hc
+    by_cases hw : c ∈ wa j
+    · exact Mid2 j c hw
+    · rw [Mid1 c (fun i hi => if ne : i = j then hw (ne ▸ hi) else
+          off i j c ne (Or.inl (Or.inr hc)) (Or.inl hi)),
+        frameOf (hP j) (hA j) c hw]
+  -- phase 2: consumers from mid
+  obtain ⟨X, hX, I2⟩ := foldInv C wb B mid (fun i m f hf => frameOf (hC i) hf) totC
+    (fun i j ne => Set.disjoint_of_subset_left (fun c hc => Or.inr hc) (apart i j ne) |>.mono_right
+      (fun c hc => Or.inr (Or.inr hc)))
+    (fun D j m nj inv f hf c hc => (hC j).2 m (A j) f (B j) hf (hB j)
+      (fun c' hc' => by
+        rw [inv.1 c' (fun i hi => by
+          have ne : i ≠ j := fun e => nj (e ▸ hi)
+          exact fun h => off i j c' ne (Or.inl (Or.inr hc')) (Or.inr h))]
+        exact midView j c' hc') c hc)
+    o2 (fun _ => False) mid n2 (by simp) ⟨fun _ _ => rfl, by simp⟩
+  -- fused from M0
+  have frF : ∀ i m f, (P i m).bind (C i) = some f → ∀ c ∉ wa i ∪ wb i, f c.1 c.2 = m c.1 c.2 := by
+    intro i m f hf c hc
+    obtain ⟨p, hp⟩ := totP i m
+    rw [hp] at hf
+    simp only [Option.bind_some] at hf
+    rw [frameOf (hC i) hf c (fun h => hc (Or.inr h)), frameOf (hP i) hp c (fun h => hc (Or.inl h))]
+  obtain ⟨Y, hY, I3⟩ := foldInv (fun i m => (P i m).bind (C i)) (fun i => wa i ∪ wb i) B M0 frF
+    (fun i m => let ⟨p, hp⟩ := totP i m; let ⟨q, hq⟩ := totC i p; ⟨q, by simp [hp, hq]⟩)
+    (fun i j ne => (apart i j ne).mono_right (fun c hc => Or.inr hc))
+    (fun D j m nj inv f hf c hc => by
+      have fromM0 : ∀ c' ∈ (ra j ∪ rb j), m c'.1 c'.2 = M0 c'.1 c'.2 := fun c' hc' =>
+        inv.1 c' (fun i hi => by
+          have ne : i ≠ j := fun e => nj (e ▸ hi)
+          exact off i j c' ne (Or.inl hc'))
+      obtain ⟨p, hp⟩ := totP j m
+      change (P j m).bind (C j) = some f at hf
+      rw [hp] at hf
+      simp only [Option.bind_some] at hf
+      have pA : ∀ c ∈ wa j, p c.1 c.2 = A j c.1 c.2 :=
+        (hP j).2 m M0 p (A j) hp (hA j) (fun c' hc' => fromM0 c' (Or.inl hc'))
+      have pView : ∀ c ∈ rb j, p c.1 c.2 = A j c.1 c.2 := by
+        intro c' hc'
+        by_cases hw : c' ∈ wa j
+        · exact pA c' hw
+        · rw [frameOf (hP j) hp c' hw, frameOf (hP j) (hA j) c' hw, fromM0 c' (Or.inr hc')]
+      by_cases hb : c ∈ wb j
+      · exact (hC j).2 p (A j) f (B j) hf (hB j) pView c hb
+      · have ha : c ∈ wa j := hc.resolve_right hb
+        rw [frameOf (hC j) hf c hb, frameOf (hC j) (hB j) c hb, pA c ha])
+    o3 (fun _ => False) M0 n3 (by simp) ⟨fun _ _ => rfl, by simp⟩
+  refine ⟨mid, X, Y, hmid, hX, hY, ?_⟩
+  funext r o
+  let c : RegionName × Nat := (r, o)
+  show X c.1 c.2 = Y c.1 c.2
+  by_cases hw : ∃ i, c ∈ wa i ∪ wb i
+  · obtain ⟨i, hi⟩ := hw
+    rw [I3.2 i (Or.inr (a3 i)) c hi]
+    by_cases hb : c ∈ wb i
+    · exact I2.2 i (Or.inr (a2 i)) c hb
+    · have ha : c ∈ wa i := hi.resolve_right hb
+      rw [I2.1 c (fun j _ hj => if e : j = i then hb (e ▸ hj) else
+            off j i c e (Or.inr (Or.inl ha)) (Or.inr hj)),
+        Mid2 i c ha, frameOf (hC i) (hB i) c hb]
+  · push Not at hw
+    rw [I3.1 c (fun i _ => hw i), I2.1 c (fun i _ h => hw i (Or.inr h)),
+      Mid1 c (fun i h => hw i (Or.inl h))]
+
+private theorem runMem (R : RoundingModel) (k : AlgKernel) (s : BlockState) {g : Grid}
+    (l : List (GridIndex g)) (st : BlockState) :
+    (l.foldlM (m := Option) (fun prev i => execR R k ({ s with mem := prev.mem }.withGridIndex i)) st).map
+      (·.mem) = l.foldlM (fun m i => visit R k s i m) st.mem := by
+  induction l generalizing st with
+  | nil => rfl
+  | cons j l ih =>
+    simp only [List.foldlM_cons, visit]
+    cases h : execR R k ({ s with mem := st.mem }.withGridIndex j) with
+    | none => rfl
+    | some st' => simpa using ih st'
+
+private theorem runGrid (R : RoundingModel) (k : AlgKernel) (s : BlockState) {g : Grid}
+    (l : List (GridIndex g)) (nd : l.Nodup) (al : ∀ i, i ∈ l) :
+    (runPartition R k (.grid l nd al) s).map (·.mem) = l.foldlM (fun m i => visit R k s i m) s.mem :=
+  runMem R k s l s
+
+private theorem foldTotal {ι : Type} (step : ι → Memory → Option Memory) (total : ∀ i m, ∃ f, step i m = some f) :
+    ∀ (l : List ι) m, ∃ f, l.foldlM (fun m i => step i m) m = some f := by
+  intro l
+  induction l with
+  | nil => exact fun m => ⟨m, rfl⟩
+  | cons j l ih =>
+    intro m
+    obtain ⟨f, hf⟩ := total j m
+    obtain ⟨g, hg⟩ := ih f
+    exact ⟨g, by simp [hf, hg]⟩
+
+private theorem someOfMap {x : Option BlockState} {y : Memory} (h : x.map (·.mem) = some y) :
+    ∃ st, x = some st ∧ st.mem = y := by
+  cases x with
+  | none => cases h
+  | some st => exact ⟨st, rfl, Option.some.inj h⟩
+
+end FusionProof
+
+/-- #240. Elementwise→reduction is covered when each block's consumer reads only
+cells no other block writes: its own producer's tile and, for example, the
+original input or a scale shared with other blocks. `apart` supplies this, so a
+reduction across producer blocks requires a different partition or a separate
+combining pass. The evaluator for memory footprints uses trivial rounding. Reading the equivalence backwards gives splitting. -/
 theorem fusion (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : BlockState)
     (ra wa rb wb : GridIndex g → CellSet) (observe : Memory → O)
     (trivialRounding : R = .triv)
@@ -91,14 +279,83 @@ theorem fusion (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : Block
     (fusedAccess : ∀ i, AccessCover fused s i (ra i ∪ rb i) (wa i ∪ wb i))
     (producer : ∀ i, LocalEffect (visit R a s i) (ra i) (wa i))
     (consumer : ∀ i, LocalEffect (visit R b s i) (rb i) (wb i))
-    (onlyIntermediate : ∀ i, rb i ⊆ wa i)
     (apart : BlockIndependent (fun i => ra i ∪ rb i) (fun i => wa i ∪ wb i))
     (combine : ∀ (i : GridIndex g) m, visit R fused s i m =
       (visit R a s i m).bind (visit R b s i)) :
     AllOrders R a (.grid g) s ∧ (∀ m, AllOrders R b (.grid g) { s with mem := m }) ∧
     AllOrders R fused (.grid g) s ∧
     ∀ out, TwoPassOutput R a b g s observe out ↔ GridOutput R fused (.grid g) s observe out := by
-  sorry
+  have totA : ∀ i m, ∃ f, visit R a s i m = some f :=
+    fun i m => let ⟨f, hf, _⟩ := (producer i).1 m; ⟨f, hf⟩
+  have totB : ∀ i m, ∃ f, visit R b s i m = some f :=
+    fun i m => let ⟨f, hf, _⟩ := (consumer i).1 m; ⟨f, hf⟩
+  have totF : ∀ i m, ∃ f, visit R fused s i m = some f := fun i m => by
+    obtain ⟨p, hp⟩ := totA i m
+    obtain ⟨q, hq⟩ := totB i p
+    exact ⟨q, by rw [combine, hp]; exact hq⟩
+  have fusedFold : ∀ (l : List (GridIndex g)) m, l.foldlM (fun m i => visit R fused s i m) m =
+      l.foldlM (fun m i => (visit R a s i m).bind (visit R b s i)) m := by
+    intro l m; simp only [combine]
+  have bVisit : ∀ m, (fun mm (i : GridIndex g) => visit R b { s with mem := m } i mm) =
+      (fun mm i => visit R b s i mm) := fun _ => rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro order; cases order with
+    | grid l nd al =>
+      obtain ⟨f, hf⟩ := FusionProof.foldTotal _ totA l s.mem
+      obtain ⟨st, h, _⟩ := FusionProof.someOfMap ((FusionProof.runGrid R a s l nd al).trans hf)
+      exact ⟨st, h⟩
+  · intro m order; cases order with
+    | grid l nd al =>
+      obtain ⟨f, hf⟩ := FusionProof.foldTotal _ totB l m
+      have := FusionProof.runGrid R b { s with mem := m } l nd al
+      rw [bVisit] at this
+      obtain ⟨st, h, _⟩ := FusionProof.someOfMap (this.trans hf)
+      exact ⟨st, h⟩
+  · intro order; cases order with
+    | grid l nd al =>
+      obtain ⟨f, hf⟩ := FusionProof.foldTotal _ totF l s.mem
+      obtain ⟨st, h, _⟩ := FusionProof.someOfMap ((FusionProof.runGrid R fused s l nd al).trans hf)
+      exact ⟨st, h⟩
+  · intro out
+    constructor
+    · rintro ⟨first, second, mid, final, h1, h2, hobs⟩
+      cases first with | grid l1 n1 a1 =>
+      cases second with | grid l2 n2 a2 =>
+      obtain ⟨mid', X, Y, hm, hX, hY, eq⟩ :=
+        FusionProof.core (visit R a s) (visit R b s) ra wa rb wb producer consumer apart s.mem l1 l2 l1 n1 n2 n1 a1 a2 a1
+      have e1 := FusionProof.runGrid R a s l1 n1 a1
+      rw [h1, hm] at e1
+      have m1 : mid.mem = mid' := by simpa using e1
+      have e2 := FusionProof.runGrid R b { s with mem := mid.mem } l2 n2 a2
+      rw [bVisit, h2] at e2
+      have m2 : final.mem = X := by
+        have e2' : some final.mem = List.foldlM (fun mm i => visit R b s i mm) mid.mem l2 := e2
+        rw [m1, hX] at e2'; exact Option.some.inj e2'
+      have e3 := FusionProof.runGrid R fused s l1 n1 a1
+      rw [fusedFold, hY] at e3
+      obtain ⟨st, h, hst⟩ := FusionProof.someOfMap e3
+      refine ⟨.grid l1 n1 a1, st, h, ?_⟩
+      rw [hst, ← eq, ← m2]; exact hobs
+    · rintro ⟨order, final, h, hobs⟩
+      cases order with | grid l n al =>
+      obtain ⟨mid', X, Y, hm, hX, hY, eq⟩ :=
+        FusionProof.core (visit R a s) (visit R b s) ra wa rb wb producer consumer apart s.mem l l l n n n al al al
+      have e3 := FusionProof.runGrid R fused s l n al
+      rw [fusedFold, hY, h] at e3
+      have e1 := FusionProof.runGrid R a s l n al
+      rw [hm] at e1
+      obtain ⟨midSt, h1, hmid⟩ := FusionProof.someOfMap e1
+      have e2 := FusionProof.runGrid R b { s with mem := midSt.mem } l n al
+      rw [bVisit] at e2
+      have e2' : (runPartition R b (.grid l n al) { s with mem := midSt.mem }).map (·.mem) =
+          List.foldlM (fun mm i => visit R b s i mm) midSt.mem l := e2
+      subst hmid
+      rw [hX] at e2'
+      obtain ⟨finSt, h2, hfin⟩ := FusionProof.someOfMap e2'
+      refine ⟨.grid l n al, .grid l n al, midSt, finSt, h1, h2, ?_⟩
+      rw [hfin, eq, ← Option.some.inj e3]; exact hobs
+
+#axiomsClean fusion
 
 /-- The launch parameters are variables. Positivity is independent of divisibility. -/
 structure Config where
@@ -188,7 +445,6 @@ theorem fusionPremises (s : BlockState) :
     (∀ i : GridIndex one, AccessCover both s i (Set.univ ∪ Set.univ) (Set.univ ∪ Set.univ)) ∧
     (∀ i : GridIndex one, LocalEffect (visit .triv producer s i) Set.univ Set.univ) ∧
     (∀ i : GridIndex one, LocalEffect (visit .triv consumer s i) Set.univ Set.univ) ∧
-    (∀ _ : GridIndex one, (Set.univ : CellSet) ⊆ Set.univ) ∧
     BlockIndependent (fun _ : GridIndex one => Set.univ ∪ Set.univ)
       (fun _ => Set.univ ∪ Set.univ) ∧
     (∀ (i : GridIndex one) m, visit .triv both s i m =
@@ -197,7 +453,7 @@ theorem fusionPremises (s : BlockState) :
   refine ⟨FootprintModel.trivial, fun _ _ => ⟨Set.subset_univ _, Set.subset_univ _⟩,
     fun _ _ => ⟨Set.subset_univ _, Set.subset_univ _⟩, fun _ _ => by simp,
     fun i => unrestricted (fun m => ⟨_, visitProducer s i m⟩),
-    fun i => unrestricted (visitConsumer s i), fun _ => Set.Subset.rfl, independentOne _ _, ?_, ?_⟩
+    fun i => unrestricted (visitConsumer s i), independentOne _ _, ?_, ?_⟩
   · intro i m
     simp [visit, both, producer, consumer, setWord, copyWord, atZero, execR_triv, exec, stepStmts,
       stepStmt, BlockState.withGridIndex, BlockState.withPids, BlockState.withNumPids]
@@ -322,11 +578,9 @@ theorem premises (s : BlockState) :
     (∀ i, AccessCover both s i (laneCell "input" i ∪ laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i)) ∧
     (∀ i, LocalEffect (visit .triv producer s i) (laneCell "input" i) (laneCell "tmp" i)) ∧
     (∀ i, LocalEffect (visit .triv consumer s i) (laneCell "tmp" i) (laneCell "out" i)) ∧
-    (∀ i, laneCell "tmp" i ⊆ laneCell "tmp" i) ∧
     BlockIndependent (fun i => laneCell "input" i ∪ laneCell "tmp" i) (fun i => laneCell "tmp" i ∪ laneCell "out" i) ∧
     ∀ (i : GridIndex grid) m, visit .triv both s i m = (visit .triv producer s i m).bind (visit .triv consumer s i) := by
-  refine ⟨rfl, producerFoot s, consumerFoot s, ?_, ?_, ?_,
-    fun _ => Set.Subset.rfl, ?_, combined s⟩
+  refine ⟨rfl, producerFoot s, consumerFoot s, ?_, ?_, ?_, ?_, combined s⟩
   · simpa using bothFoot s
   · intro i
     rw [funext (saveExec s i)]
@@ -391,7 +645,7 @@ private def backward : BlockOrder (.grid grid) := .grid [idx 1,idx 0]
   (by simp [Ne.symm distinct]) (fun i => by simpa using (indices i).symm)
 
 /-- The public two-launch judgment produces the same three-cell observation as a
-legal fused launch on the same initial state, without invoking the draft fusion theorem. -/
+legal fused launch on the same initial state, without invoking the fusion theorem. -/
 theorem launchReadback (s : BlockState) :
     let expected := (MemCell.of .nat (loaded s.mem "input" 0 + 7), MemCell.of .nat (loaded s.mem "input" 1 + 7), s.mem "out" 2)
     TwoPassOutput .triv producer consumer grid s outputs expected ∧
@@ -415,15 +669,15 @@ theorem launchReadbackDistinct (s : BlockState) :
 #axiomsClean launchReadbackDistinct
 #axiomsClean launchReadback
 
-/-- Apply the draft fusion contract at every initial state and observable output. -/
+/-- Apply the fusion contract at every initial state and observable output. -/
 example (s : BlockState) (out : MemCell × MemCell × MemCell) :
     TwoPassOutput .triv producer consumer grid s outputs out ↔
       GridOutput .triv both (.grid grid) s outputs out := by
-  obtain ⟨model, saveAccess, copyAccess, bothAccess, saveLocal, copyLocal, handoff, apart, combine⟩ :=
+  obtain ⟨model, saveAccess, copyAccess, bothAccess, saveLocal, copyLocal, apart, combine⟩ :=
     premises s
   exact (fusion .triv producer consumer both grid s (laneCell "input") (laneCell "tmp")
     (laneCell "tmp") (laneCell "out") outputs
-    model saveAccess copyAccess bothAccess saveLocal copyLocal handoff apart combine).2.2.2 out
+    model saveAccess copyAccess bothAccess saveLocal copyLocal apart combine).2.2.2 out
 
 #axiomsClean premises
 #axiomsClean readback
