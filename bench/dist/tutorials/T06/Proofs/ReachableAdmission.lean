@@ -107,7 +107,7 @@ theorem reachable_admission {tma w init cs f} (r : Fin 4)
     (run : Run (launch tma w) ((launch tma w).initial init) cs f)
     (joins : ∀ k ∈ world Bool.true, ∀ u ∈ k.joins, Assumption.same_rank_stream_join_order u) :
     (call Bool.true r).RunAdmitted (world Bool.true) issued round (launch tma w) f.history := by
-  refine ⟨admitted r joins, ?_, rfl, ?_⟩
+  refine ⟨admitted r joins, ?_, rfl, rfl, ?_⟩
   · intro k hk; obtain ⟨q,rfl⟩ := of_mem hk; exact one_plan q run
   · intro k hk; obtain ⟨q,rfl⟩ := of_mem hk; exact at_most_one q run
 
