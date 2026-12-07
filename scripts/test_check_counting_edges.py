@@ -31,8 +31,14 @@ class CountingEdges(unittest.TestCase):
             (root / relative).write_text(text)
         return root
 
-    def problems(self, text, allowed=ALLOWED, name=FILE):
-        return check(self.tree({name: text}), allowed)
+    def problems(self, text, allowed=ALLOWED, name=FILE, extra=None):
+        return check(self.tree({name: text, **(extra or {})}), allowed)
+
+    def assertNew(self, construction):
+        """`construction`, as a new declaration after the listed one, fails as one unreviewed edge."""
+        problems = self.problems(EDGE + f"theorem added : HB l h p i j := by\n  {construction}\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertRegex(problems[0], r"^bench/.*:\d+: unreviewed \w+ counting edge in added$")
 
     def test_listed_construction_passes(self):
         self.assertEqual(self.problems(EDGE), [])
@@ -40,17 +46,46 @@ class CountingEdges(unittest.TestCase):
     def test_new_construction_fails(self):
         text = EDGE.replace("end VeriTile", MARKER + "end VeriTile")
         problems = self.problems(text)
-        self.assertEqual(len(problems), 2, problems)  # the `have` and the `CountingEdge.hb` on it
+        self.assertEqual(len(problems), 2, problems)  # the ascription and the `CountingEdge.hb` on it
         self.assertTrue(all("unreviewed" in p and "marker_edge" in p for p in problems), problems)
 
     def test_new_direct_disjunct_fails(self):
         text = EDGE + "theorem direct : DirectHB l h p i j := ⟨x,y,hx,hy,lt,Or.inr (Or.inr (Or.inr (Or.inr e)))⟩\n"
         self.assertEqual(self.problems(text), [f"{FILE}:6: unreviewed unclassified counting edge in direct"])
 
+    def test_new_forms_fail(self):
+        for construction in (
+                "exact .single ⟨x,y,hx,hy,lt,Or.inr <| Or.inr <| Or.inr <| Or.inr e⟩",
+                "exact .single ⟨x,y,hx,hy,lt,Or.inr $ Or.inr $ Or.inr $ Or.inr e⟩",
+                "right\n  right\n  right\n  right\n  exact e",
+                "right <;> right <;> right <;> right",
+                "iterate 4 right",
+                "right; iterate 3 right",
+                "apply Or.inr\n  apply Or.inr\n  apply Or.inr\n  apply Or.inr\n  exact e",
+                "refine .inr ?_\n  refine .inr ?_\n  refine .inr ?_\n  refine .inr ?_\n  exact e",
+                "exact Or.intro_right _ (Or.intro_right _ (Or.intro_right _ (Or.intro_right _ e)))",
+                "exact (show CountingEdge l h p i j from ⟨a,e,b,.word w,1,?_⟩).hb",
+                "exact (⟨a,e,b,.word w,1,?_⟩ : CountingEdge l h p i j).hb",
+                "exact @VeriTile.Dist.CountingEdge.hb _ l h p i j ⟨a,e,b,.word w,1,?_⟩"):
+            with self.subTest(construction=construction):
+                self.assertNew(construction)
+
+    def test_second_construction_in_listed_declaration_fails(self):
+        text = EDGE.replace("?_⟩\n", "?_⟩\n  apply CountingEdge.hb\n  exact ⟨a,e,b,.delivered a,1,?_⟩\n")
+        self.assertEqual(self.problems(text), [
+            f"{FILE}:3: unreviewed delivery counting edge in VeriTile.Bench.T99.delivered_edge"])
+
+    def test_ascribed_variable_counts_once(self):
+        listed = {(FILE, "marker_edge", "marker"): "test", **ALLOWED}
+        self.assertEqual(self.problems(EDGE + MARKER.replace("CountingEdge.hb e", "e.hb"), listed), [])
+
     def test_other_disjuncts_and_binders_pass(self):
         text = EDGE + ("theorem later : DirectHB l h p i j := ⟨x,y,hx,hy,lt,.inr (.inr (.inr (.inr (.inr e))))⟩\n"
                        "theorem use (edge : CountingEdge l h p i j) : True := trivial\n"
-                       "example : P := by right; right; right\n")
+                       "example : P := by right; right; right\n"
+                       "example : P := by iterate 5 right\n"
+                       "example : P := by apply Or.inr\n  apply Or.inr\n  apply Or.inr\n  apply Or.inr\n  apply Or.inr\n"
+                       "example : P := by rcases h with left|right <;> omega\n")
         self.assertEqual(self.problems(text), [])
 
     def test_comment_and_string_pass(self):
@@ -71,9 +106,16 @@ class CountingEdges(unittest.TestCase):
         self.assertEqual(self.problems("namespace VeriTile.Bench.T99\nend VeriTile.Bench.T99\n"), [
             f"{FILE}: allowlisted delivery counting edge in VeriTile.Bench.T99.delivered_edge not found"])
 
-    def test_tests_are_out_of_scope(self):
+    def test_unimported_tests_are_out_of_scope(self):
         self.assertEqual(self.problems(EDGE, {}, "tests/lean/dist/Edge.lean"), [])
-        self.assertEqual(self.problems(EDGE, {}, "bench/dist/tests/Edge.lean"), [])
+
+    def test_imported_tests_are_in_scope(self):
+        user = "import tests.lean.dist.Middle\n"
+        middle = "import Mathlib\nimport «tests».lean.dist.Edge\n"
+        problems = self.problems(user, {}, "bench/dist/User.lean",
+                                 {"tests/lean/dist/Middle.lean": middle, "tests/lean/dist/Edge.lean": EDGE})
+        self.assertEqual(problems, [
+            "tests/lean/dist/Edge.lean:3: unreviewed delivery counting edge in VeriTile.Bench.T99.delivered_edge"])
 
 
 if __name__ == "__main__":

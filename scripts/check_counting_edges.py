@@ -1,18 +1,29 @@
-"""Check that every direct `CountingEdge` construction outside tests is reviewed.
+"""Check that every direct `CountingEdge` construction in the benchmark and library is reviewed.
 
 A counting edge on a `.delivered` counter is the delivery-wait route: a wait on the
 issuer's delivery count orders the transfer's delivery before the waiter. One on a
 `.word` counter is a marker edge. The owner's §5.9 Q4 (b) decision (2026-12-07) fixes
 the reviewed sites: the six delivery and four marker edges of the §5.9 sign package §3,
 plus the other reviewed constructions listed below. A new one fails, and so does a
-listed one that is no longer found.
+listed one that is no longer found. The scan covers `bench/`, `VeriTile/` and the
+`tests/` modules they import, directly or transitively.
 
-shortcut: this is a text scan. A proof that builds the DirectHB disjunct by automation
-(`simp`, `aesop`, `decide`, a `tauto`-style search) without naming `CountingEdge`,
-`Or.inr` four times or `right` four times is not seen. Scanning the elaborated proof
-terms in Lean for `CountingEdge` constructions would close this.
+It sees `CountingEdge.hb` (also `@…CountingEdge.hb`), a non-binder `: CountingEdge` or
+`show CountingEdge` ascription (which also covers `(… : CountingEdge …).hb`), and the
+DirectHB disjunct reached by exactly four `Or.inr`/`.inr`/`Or.intro_right` (with
+`apply`/`refine`/`exact`, `<|`, `$`, `?_` between them) or four `right` (`;`, `<;>`,
+`iterate N right`). `e.hb` on a variable is not counted: an ascribed one is already
+counted once at its ascription, and other `.hb` dot calls cannot be told apart in text.
+
+shortcut: this is a text scan. It misses a wrapper lemma that takes `(e : CountingEdge …)`
+and uses `e.hb` while its callers pass `⟨…⟩`, `Or.inr ∘ …` chains, and automation such as
+`simp_all [DirectHB]`. Callers of an allowlisted generic lemma are not gated either
+(`sourceCompletion` is used in T08 `MeshHandoff.lean`, `streamEdge` in T05
+`BarrierSpec.lean`). Scanning the elaborated proof terms in Lean for `CountingEdge`
+constructions would close this.
 """
 from collections import Counter
+import functools
 from pathlib import Path
 import re
 import subprocess
@@ -42,19 +53,21 @@ ALLOWLIST = {
     ("bench/dist/tutorials/T04/Proofs/QuietRaceFree.lean", "VeriTile.Bench.T04.QuietRaceFree.quiet_edge",
      "delivery"): "T04 quiet completion; its delivery wait is under `.global` reach only",
     ("VeriTile/Dist/CurrentStreamOrder/Source.lean", "VeriTile.Dist.CurrentStreamOrder.sourceCompletion",
-     "marker"): "B3(b) library marker edge of the current-stream order",
+     "marker"): "B3(b) library marker edge of the current-stream order; its callers (T08 MeshHandoff) are not gated",
+    ("tests/lean/dist/Tutorial05Stream.lean", "VeriTile.Tests.T05Pilot.Stream.streamEdge", "marker"):
+        "generic T05 marker-edge lemma used by the K11 BarrierSpec proof; outside §5.9",
     ("bench/dist/tutorials/T05/Proofs/PhysicalHB.lean", "VeriTile.Bench.T05.Aligned.Physical.countingEdge",
      "unclassified"): "transport of an existing edge to the sync-mapped history; keeps its counter, makes no new edge",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
                   r"(theorem|lemma|def|abbrev|instance|example)\b\s*([\w.'?!]*)", re.M)
-INR = r"(?:Or\.inr|\.inr)\s*(?:\(|<\||\$)?\s*"
+INR = r"(?:(?:apply|refine|exact)\s+)?(?:Or\.inr|\.inr|Or\.intro_right(?:\s+_)?)\b\s*(?:\(|<\||\$|\?_)?[\s;·]*"
+RIGHT = r"(?:\biterate\s+\d+\s+)?(?<![.\w])right\b(?:[\s;·]|<;>)*"
 # DirectHB's fifth disjunct; maximal runs, so a longer run (a later disjunct) is not this one.
-ANCHORS = (re.compile(r"\bCountingEdge\.hb\b"),
-           re.compile(rf"(?:{INR})+"),
-           re.compile(r"\bright\b(?:[\s;·]*\bright\b)*"))
-ASCRIPTION = re.compile(r":\s*CountingEdge\b")
+ANCHORS = (re.compile(r"\bCountingEdge\.hb\b"), re.compile(rf"(?:{INR})+"), re.compile(rf"(?:{RIGHT})+"))
+ASCRIPTION = re.compile(r"(?::|\bshow)\s*CountingEdge\b")
+IMPORT = re.compile(r"^(?:(?:public|meta|private)\s+)*import\s+(.*)$", re.M)
 BINDER = re.compile(r"(?:[({⦃\[]|∀|∃|fun\b|λ)[\w'.\s]*$")
 COUNTER = re.compile(r"\.(delivered|word)\b")
 
@@ -62,10 +75,12 @@ COUNTER = re.compile(r"\.(delivered|word)\b")
 def constructions(code):
     """Offsets of direct constructions in masked Lean code."""
     yield from (m.start() for m in ANCHORS[0].finditer(code))
-    yield from (m.start() for m in ANCHORS[1].finditer(code) if m[0].count("inr") == 4)
-    yield from (m.start() for m in ANCHORS[2].finditer(code) if len(re.findall(r"\bright\b", m[0])) == 4)
-    # `have e : CountingEdge …` or a lemma whose result is one; binders only consume one.
-    yield from (m.start() for m in ASCRIPTION.finditer(code) if not BINDER.search(code[max(0, m.start() - 80):m.start()]))
+    yield from (m.start() for m in ANCHORS[1].finditer(code) if len(re.findall(r"inr|intro_right", m[0])) == 4)
+    yield from (m.start() for m in ANCHORS[2].finditer(code)
+                if sum(int(n or 1) for n in re.findall(r"(?:iterate\s+(\d+)\s+)?right\b", m[0])) == 4)
+    # `have e : CountingEdge …`, `show CountingEdge …` or a lemma whose result is one; binders only consume one.
+    yield from (m.start() for m in ASCRIPTION.finditer(code)
+                if m[0].startswith("show") or not BINDER.search(code[max(0, m.start() - 80):m.start()]))
 
 
 def kind(code, offset):
@@ -75,17 +90,31 @@ def kind(code, offset):
     return {"delivered": "delivery", "word": "marker"}[counter[1]] if counter else "unclassified"
 
 
+def scope(names, code):
+    """`bench/` and `VeriTile/` files and the `tests/` modules in their import closure."""
+    modules = {name[:-len(".lean")].replace("/", "."): name for name in names}
+    pending = [name for name in names if name.startswith(SCOPE)]
+    reached = set(pending)
+    while pending:
+        for line in IMPORT.findall(code(pending.pop())):
+            for module in line.replace("«", "").replace("»", "").split():
+                name = modules.get(module)
+                if name and name not in reached:
+                    reached.add(name)
+                    pending.append(name)
+    return {name for name in reached if name.startswith(SCOPE + ("tests/",))}
+
+
 def scan(root=ROOT):
     """Counter of (file, declaration, kind) with the first line of each key."""
     files = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.lean"], cwd=root,
     ).decode().split("\0")
+    names = [name for name in files if name and (root / name).is_file()]
+    masked = functools.cache(lambda name: lean_code_mask((root / name).read_text()))
     found, lines = Counter(), {}
-    for name in sorted(filter(None, files)):
-        path = root / name
-        if not name.startswith(SCOPE) or "tests" in Path(name).parts or not path.is_file():
-            continue
-        code = lean_code_mask(path.read_text())
+    for name in sorted(scope(names, masked)):
+        code = masked(name)
         decls = list(DECL.finditer(code))
         for offset in sorted(set(constructions(code))):
             before = [d for d in decls if d.start() <= offset]
