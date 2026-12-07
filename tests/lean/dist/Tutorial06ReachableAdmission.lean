@@ -46,7 +46,7 @@ example (tma : Bool) :
     ¬(call Bool.true 0).RunAdmitted (world Bool.true) issued round (FourStream.launch tma putCellWrites) h := by
   dsimp only
   intro adm
-  have lim := adm.2.2.2 (call Bool.true 0) (by simp [world,ranks])
+  have lim := adm.2.2.2.2 (call Bool.true 0) (by simp [world,ranks])
   exact (by decide : ¬2 ≤ 1) lim
 
 #axiomsClean four_fired_and_admitted

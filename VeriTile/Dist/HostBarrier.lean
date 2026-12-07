@@ -18,7 +18,8 @@ The rule's preconditions and where they appear here:
     under `.ownRank` they pair only at `d`'s cells
     (`Call.Admitted.pairs_only_own_rank`). No other PE gets a visibility claim.
     Under `.global` reach the rendezvous edge also orders a third PE's cells
-    (`tests/lean/dist/HostBarrierPrefix.lean`); that is a known gap (#1181);
+    (`tests/lean/dist/HostBarrierPrefix.lean`), so `Call.RunAdmitted` requires
+    the launch's `.ownRank` reach (#1181, owner decision of 2026-12-07);
 (d) before its rendezvous arrive each barrier agent runs only its plan
     (`Call.RunsPlanFirst`, guard (B2), owner decision of 2026-12-06): the
     rendezvous edge orders every `HB` predecessor of the arrive, so no B3(b)
@@ -205,15 +206,18 @@ def barrierArrivals (a : Agent) (h : List Occurrence) : Nat :=
 
 /-- The admission a result citing §5.9 must assume or prove (#1181); the §5.9
 sign package carries it. On launch `l` and the run's history `h`: the call
-team is admitted; every member runs its plan first (d); the rendezvous roster
-of the host counter is exactly the team's barrier agents; and each of them
+team is admitted; every member runs its plan first (d); the launch has
+`.ownRank` reach, so an edge into a member pairs only at its own rank's cells
+(precondition (c), `Call.Admitted.pairs_only_own_rank`; owner decision of
+2026-12-07, #1181); the rendezvous roster of the host counter is exactly the
+team's barrier agents; and each of them
 arrives at most once in `h` on any barrier counter, the host counter or
 another. Then the only `RoundEdge` that starts at a member is its plan's
 arrive on the host counter, which (d) guards. -/
 def Call.RunAdmitted {P : Type} (d : Call) (team : List Call) (issued : Issued) (round : TeamRound)
     (l : Launch P) (h : List Occurrence) : Prop :=
   d.TeamAdmitted team issued ∧ Call.TeamRunsPlanFirst team issued round h ∧
-    l.roster (counter round) = some (team.map (·.proxy)) ∧
+    l.reach = .ownRank ∧ l.roster (counter round) = some (team.map (·.proxy)) ∧
     ∀ k ∈ team, barrierArrivals k.proxy h ≤ 1
 
 /-- Host-barrier keys are disjoint from every device-barrier key. A device
