@@ -55,7 +55,7 @@ The proof composes the sixteen calls sequentially, starting each call from the p
 
 For four ranks and 128 threads, the [quoted K3 client](Proofs/WaitingCta.lean) reaches one A14 entry and the GE128 exit in each rank’s self CTA. It also extracts all 128 PE0/PID0 lane programs. Lanes 1, 2 and 3 each wait on their matching PE0 flag slot at EQ11. All 128 lanes contribute to the same private exit word.
 
-The [signed scheduling client](../../../../tests/lean/dist/T03WaitingCta.lean) executes the extracted groups. Its fixture sets the three peer words to 11 and the shared entry and exit words to zero. It produces 261 issued events, including all three acquires. The parent cannot return after 127 lane arrivals and returns after the 128th. A schedule retires all 129 actors, and each actor’s complete source-derived event sequence occurs in every completed schedule of this launch. Establishing the fixture's three publications in the same distributed execution, K4's larger CTA, physical signed host-word representation for the whole grid, global S7, and arbitrary-prefix progress remain open.
+The [signed scheduling client](../../../../tests/lean/dist/T03WaitingCta.lean) executes the extracted groups. Its fixture sets the three peer words to 11 and the shared entry and exit words to zero. It produces 261 issued events, including all three acquires. The parent cannot return after 127 lane arrivals and returns after the 128th. A schedule retires all 129 actors, and each actor’s complete source-derived event sequence occurs in every completed schedule of this launch. The [distributed client](../../../../tests/lean/dist/T03DistributedCta.lean) starts the same three flag slots at zero. It extracts the blocking put from each source PE’s PID0 CTA and delivers all three before running PE0’s waiting CTA. A single completed schedule retires all 132 actors. Its trace contains six sender events (three initiations and three completions) followed by the 261 waiting-CTA events. The client reads back distinct payload bytes 3–8 at PE0 and the final join count of 128. This is one feasible schedule for the PE0 destination at EQ11. The K3/K4 grid, physical signed host-word representation for the whole grid, global S7, cross-call overlap, and arbitrary-prefix progress remain open.
 
 ## Reproduction and scope
 
@@ -64,7 +64,7 @@ From the repository root run:
 ```bash
 python3 -B bench/dist/tutorials/T03/check_sources.py
 python3 -B bench/dist/tutorials/T03/check_host_banks.py
-lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta
+lake build bench.dist.tutorials.T03.Kernels tests.lean.dist.T03Initialization tests.lean.dist.Tutorial03AllCalls tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta
 python3 -B scripts/check_docs.py
 ```
 
