@@ -3,7 +3,9 @@
 
 A reviewer checks that the instance in the note is non-degenerate. The gate
 checks coverage, a tracked source, the declaring module, the declaration kind,
-its dependency on the claimed statement, absence of transitive sorryAx, absence
+its transitive dependency on the claimed statement within repo modules (indirect
+use through helper definitions and higher-level theorems is accepted: 27 signed
+rows rely on it in the real table; #1215), absence of transitive sorryAx, absence
 of unapproved Prop-typed premises or empty data binders (#1182), and reports
 data binders whose types it cannot show inhabited. Only `@[reducible]`
 definitions and `let` bindings are unfolded when inspecting witness binders, so
@@ -56,8 +58,11 @@ VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 # Witnessed signed rows whose witness theorem legitimately carries a Prop-typed premise
 # (census of documents/dist/FrozenWitnesses.tsv for #1182). Exact `(statement, witness theorem)`
 # pairs mapped to a non-empty reason; check_frozen_base.py treats this map as shrink-only
-# (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), and stale entries fail.
+# (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), rejects runtime mutation
+# forms (#1215), and stale entries fail.
 PROP_PREMISE_EXEMPT = {
+    ('VeriTile.Bench.T05.BF16.source_ordered_launch', 'VeriTile.Bench.T05.BF16.PhysicalClient.tail_source_ordered'):
+        'tail_source_ordered carries exactly the four registered trust assumptions A3, A8, A12 and A15 that are premises of source_ordered_launch itself; they are opaque Props with no proof, so no witness can discharge them. Every other premise of the statement is discharged by the concrete 2x257x64 instance.',
     ('VeriTile.Dist.AgentProgram.ofBody_steps', 'VeriTile.Tests.SegmentSlicing.cannotSkipCut'):
         'cannotSkipCut is parameterized over any context with cuts ctx = some es.',
     ('VeriTile.Dist.CountingEdge.hb', 'VeriTile.Tests.Counting.counted'):

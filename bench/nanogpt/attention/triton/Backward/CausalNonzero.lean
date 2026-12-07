@@ -3,7 +3,7 @@ import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Bench.NanoGPT.Attention.CausalNonzero
 open VeriTile.Triton VeriTile.Examples VeriTile.Examples.FA1Backward
-open VeriTile.Bench.NanoGPT.Attention.CausalEvents VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Bench.NanoGPT.Attention.CausalEvents VeriTile.Equiv.AtomicEvents
 open scoped BigOperators
 
 def ones : TileIndex [2,1] → ℝ := fun _ => 1

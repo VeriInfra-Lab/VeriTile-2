@@ -149,6 +149,20 @@ info: Trust assumptions used by usingA15:
 #guard_msgs in
 #print_trust_assumptions usingA15
 
+example : TrustAssumptions.cuda_warp_shuffle_premise.sourceOrRationale = "PrimitiveSources.md §7 A16" := rfl
+
+example : TrustAssumptions.cuda_warp_shuffle_premise.affectedKernels = ["K-M D2"] := rfl
+
+theorem usingA16 (h : Assumption.cuda_warp_shuffle_premise) :
+    Assumption.cuda_warp_shuffle_premise := h
+
+/--
+info: Trust assumptions used by usingA16:
+  cuda_warp_shuffle_premise (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA16
+
 theorem usingA2 (h : Assumption.notify_atomic_release) :
     Assumption.notify_atomic_release := h
 

@@ -1,7 +1,8 @@
 import VeriTile.Examples.FlashAttention1.Backward
-import bench.nanogpt.embedding.triton.Backward
+import VeriTile.Equiv.AtomicEvents
 import VeriTile.Triton.Memory.TraceProofs
 import VeriTile.Triton.Memory.Frame.Stmt
+import VeriTile.Meta.StatementAudit
 
 /-! Causal FA-1 backward, with events extracted from the actual program at
 each grid index. The grid has one program per key/value block. -/
@@ -9,7 +10,7 @@ each grid index. The grid has one program per key/value block. -/
 namespace VeriTile.Bench.NanoGPT.Attention.CausalEvents
 
 open VeriTile.Triton VeriTile.Examples VeriTile.Examples.FA1Backward
-open VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Equiv.AtomicEvents
 open scoped BigOperators
 
 structure Regions where

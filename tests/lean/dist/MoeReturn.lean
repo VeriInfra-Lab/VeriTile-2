@@ -1,5 +1,6 @@
 import bench.dist.moe.ControlKernels
 import bench.dist.moe.moe_reduce_rs.Kernels
+import bench.dist.moe.moe_reduce_ar.Kernels
 import VeriTile.Dist.Frontend.TritonExt.MoeControls
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
@@ -99,10 +100,24 @@ theorem nonPersistentPublishNoRegionRoster :
     let publish := Bench.MoeReduceRS.nonPersistentPublish counter flag
     publish.regionPrograms args count initial source other w valid inputs = none := rfl
 
+/-- A14 exception E3 (signed 2026-12-06): the terminal D5 counter publication
+has no launch-derived A14 roster. -/
+theorem d5NonPersistentPublishNoRegionRoster :
+    let publish := Bench.MoeReduceAR.nonPersistentPublish counter flag
+    publish.regionPrograms args count initial source other w valid inputs = none := rfl
+
+/-- A14 exception E4 (signed 2026-12-06, source correspondence only): the D5
+persistent-loop publication excerpt has no launch-derived A14 roster. -/
+theorem d5PersistentPublishNoRegionRoster :
+    let publish := Bench.MoeReduceAR.persistentPublish counter flag
+    publish.regionPrograms args count initial source other w valid inputs = none := rfl
+
 end
 
 #axiomsClean d4ProducerNoRegionRoster
 #axiomsClean nonPersistentPublishNoRegionRoster
+#axiomsClean d5NonPersistentPublishNoRegionRoster
+#axiomsClean d5PersistentPublishNoRegionRoster
 
 set_option maxRecDepth 16000 in
 /-- Neither the loaded-M D4 producer nor its final publication slice is a
