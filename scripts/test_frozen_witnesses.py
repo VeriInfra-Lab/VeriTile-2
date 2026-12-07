@@ -81,10 +81,10 @@ class WitnessGate(unittest.TestCase):
         script.write_text(text)
 
     def prop_exempt(self, entries=None):
-        """Replace PROP_PREMISE_EXEMPT in the copied gate with this dict."""
+        """Replace PROP_PREMISE_EXEMPT in the copied gate with this mapping."""
         entries = {} if entries is None else dict(entries)
         script = self.root / 'scripts/check_frozen_witnesses.py'
-        text, count = re.subn(r"^PROP_PREMISE_EXEMPT = \{.*?\}",
+        text, count = re.subn(r"^PROP_PREMISE_EXEMPT = (?:types\.MappingProxyType\(\{.*?\}\)|\{.*?\})",
                               lambda _: f"PROP_PREMISE_EXEMPT = {entries!r}",
                               script.read_text(), flags=re.S | re.M)
         self.assertEqual(count, 1)
@@ -195,14 +195,15 @@ class WitnessGate(unittest.TestCase):
         # An exempt statement cannot swap in a different degenerate witness.
         self.witnesses.write_text(HEADER + self.legacy + self.row.replace('Witness.oneTwo', 'Witness.deg_trans'))
         self.cli(False, f'{PROBE} (Witness.deg_rules): stale PROP_PREMISE_EXEMPT entry')
-        # Even when another statement legitimately uses Witness.deg_rules, PROBE with Witness.deg_trans is rejected.
+        # Even when another statement legitimately shares the EXACT SAME witness Witness.deg_rules,
+        # PROBE with Witness.deg_rules is still rejected (keyed by (statement, witness), #1215).
         self.statements.write_text(self.statements.read_text() + 'Witness.closed\tWitness\t-\tfixture\n')
         self.witnesses.write_text(
             HEADER + self.legacy +
-            self.row.replace('Witness.oneTwo', 'Witness.deg_trans') +
+            self.row.replace('Witness.oneTwo', 'Witness.deg_rules') +
             'Witness.closed\tWitness.deg_rules\tWitness\tOther row.\n')
         self.prop_exempt({('Witness.closed', 'Witness.deg_rules'): 'Other row exemption.'})
-        self.cli(False, f'{PROBE}: witness Witness.deg_trans has Prop-typed premise(s)')
+        self.cli(False, f'{PROBE}: witness Witness.deg_rules has Prop-typed premise(s)')
         # Restore fixture statements for remaining checks.
         self.statements.write_text(SIGNED + LEGACY + '\tWitness\t-\tfixture\n' + PROBE + '\tWitness\t-\tfixture\n')
         # Stale entry when the listed (statement, witness) has no Prop premise.
@@ -247,13 +248,21 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
                         'commit', '-qm', 'Base'], cwd=self.repo, check=True)
         subprocess.run(['git', 'checkout', '-qb', 'topic'], cwd=self.repo, check=True)
 
-    def write_witnesses_py(self, entries):
-        lines = ["PENDING = frozenset('''\n'''.split())\n"]
+    def write_witnesses_py(self, entries, *, mapping_proxy=True, trailing=''):
+        lines = ["import types\n", "PENDING = frozenset('''\n'''.split())\n"]
         if entries is not None:
-            lines.append('PROP_PREMISE_EXEMPT = {\n')
-            for (s, w), r in sorted(entries.items()):
-                lines.append(f'    ({s!r}, {w!r}): {r!r},\n')
-            lines.append('}\n')
+            if mapping_proxy:
+                lines.append('PROP_PREMISE_EXEMPT = types.MappingProxyType({\n')
+                for (s, w), r in sorted(entries.items()):
+                    lines.append(f'    ({s!r}, {w!r}): {r!r},\n')
+                lines.append('})\n')
+            else:
+                lines.append('PROP_PREMISE_EXEMPT = {\n')
+                for (s, w), r in sorted(entries.items()):
+                    lines.append(f'    ({s!r}, {w!r}): {r!r},\n')
+                lines.append('}\n')
+        if trailing:
+            lines.append(trailing)
         self.witnesses_py.write_text(''.join(lines))
 
     def run_base(self, override=None):
@@ -299,3 +308,35 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        # Both plain dict literal and types.MappingProxyType({...}) are accepted in step 1 (#1215).
+        base_entries = {('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'}
+        self.write_witnesses_py(base_entries, mapping_proxy=False)
+        proc = self.run_base()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('2 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
+        # Appending runtime item assignment fails both check_frozen_base (plain dict & proxy) and Python execution (#1215).
+        self.write_witnesses_py(base_entries, mapping_proxy=False, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        self.write_witnesses_py(base_entries, mapping_proxy=True, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        exec_proc = subprocess.run([sys.executable, str(self.witnesses_py)],
+                                   cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertNotEqual(exec_proc.returncode, 0, exec_proc.stdout)
+        self.assertIn('TypeError', exec_proc.stdout)
+        # Appending runtime .update() fails both check_frozen_base (plain dict & proxy) and Python execution (#1215).
+        self.write_witnesses_py(base_entries, mapping_proxy=False, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        self.write_witnesses_py(base_entries, mapping_proxy=True, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        exec_proc = subprocess.run([sys.executable, str(self.witnesses_py)],
+                                   cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertNotEqual(exec_proc.returncode, 0, exec_proc.stdout)
+        self.assertIn('AttributeError', exec_proc.stdout)
