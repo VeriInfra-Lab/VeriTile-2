@@ -45,9 +45,10 @@ namespace VeriTile.Bench.T06.Proofs.FallbackBarrier
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Tests.K15CursorLaunch VeriTile.Bench.T06.Fallback
 open private prepareLocal blockAgree_empty_of_sameLocal enterDist from VeriTile.Staging.Dist.TritonDistProgram
-open private k15Body k15Expected cuts from tests.lean.dist.TritonDistRegions
+open private k15Body k15Programs k15Expected cuts from tests.lean.dist.TritonDistRegions
 open private prepare_agree k15CursorLaunch_segment k15CursorLaunch_next blockAgree_trans
   fireGroup_frame nodesReadFree_of_bool from tests.lean.dist.K15CursorLaunch
+open private write setSubView_write from VeriTile.Dist.State
 open private bumpMem from VeriTile.Dist.Exec
 
 /-! ## Common addresses, agents, and two-round K15 emissions -/
@@ -1449,14 +1450,20 @@ structure K15CallerSegments where
 `post`. -/
 inductive K15TwoRoundState where
   | pre (r l : Fin 2)
-  | round1 (r l : Fin 2) (rem : Nat) (cursor : Cursor) (hrf : cursor.ReadFree)
+  | round1 (r l : Fin 2) (rem : Nat) (cursor : Cursor)
+      (hrf : cursor.ReadFree) (hvw : cursor.ValidWork (laneAgent r l))
   | mid (r l : Fin 2)
-  | round2 (r l : Fin 2) (rem : Nat) (cursor : Cursor) (hrf : cursor.ReadFree)
+  | round2 (r l : Fin 2) (rem : Nat) (cursor : Cursor)
+      (hrf : cursor.ReadFree) (hvw : cursor.ValidWork (laneAgent r l))
   | post (r l : Fin 2)
 
 private theorem k15Body2_readFree (r : Fin 2) :
     Nodes.ReadFree (k15Body "flag" r.val r.val 2 2).nodes := by
   fin_cases r <;> exact nodesReadFree_of_bool (by rfl)
+
+private theorem k15Body2_atomicCasModes (r : Fin 2) :
+    Nodes.atomicCasModes (k15Body "flag" r.val r.val 2 2).nodes = Bool.true := by
+  fin_cases r <;> rfl
 
 private def emptySeg (a : Agent) : Segment :=
   { agent := a, run := fun _ => none, reads := fun _ => ∅, writes := fun _ => ∅ }
@@ -1481,10 +1488,10 @@ private noncomputable def k15TwoRoundProgram (segs : K15CallerSegments) (a : Age
         { segment := fun
             | .pre _ _ => seqCallerAndEntry (segs.preSeg r l)
                 ((agentProgramLocal args).segment (k15Body "flag" r.val r.val 2 1).start)
-            | .round1 _ _ _ c _ => (agentProgramLocal args).segment c
+            | .round1 _ _ _ c _ _ => (agentProgramLocal args).segment c
             | .mid _ _ => seqCallerAndEntry (segs.midSeg r l)
                 ((agentProgramLocal args).segment (k15Body "flag" r.val r.val 2 2).start)
-            | .round2 _ _ _ c _ => (agentProgramLocal args).segment c
+            | .round2 _ _ _ c _ _ => (agentProgramLocal args).segment c
             | .post _ _ => segs.postSeg r l
           next := fun st σ => match st with
             | .pre _ _ =>
@@ -1492,42 +1499,54 @@ private noncomputable def k15TwoRoundProgram (segs : K15CallerSegments) (a : Age
                 | .finish => .finish
                 | .emitGroup hd tl k =>
                     .emitGroup hd tl fun vs =>
-                      .round1 r l 7 (k vs) (agentProgramLocal_next_readFree
-                        (Body.start_readFree (k15Body_readFree r)) hn vs)
-            | .round1 _ _ rem c hrf =>
-                match hn : (agentProgramLocal args).next c σ with
-                | .finish => .finish
-                | .emitGroup hd tl k =>
-                    .emitGroup hd tl fun vs =>
-                      if rem ≤ 1 then .mid r l
-                      else .round1 r l (rem - 1) (k vs) (agentProgramLocal_next_readFree hrf hn vs)
+                      .round1 r l 7 (k vs)
+                        (agentProgramLocal_next_readFree
+                          (Body.start_readFree (k15Body_readFree r)) hn vs)
+                        ((agentProgramLocal_next_validGroup
+                          (Body.start_validWork _ (k15Body_atomicCasModes r)) hn).2.2 vs)
+            | .round1 r' l' rem c hrf hvw =>
+                if hrl : r' = r ∧ l' = l then
+                  match hn : (agentProgramLocal args).next c σ with
+                  | .finish => .finish
+                  | .emitGroup hd tl k =>
+                      .emitGroup hd tl fun vs =>
+                        if rem ≤ 1 then .mid r l
+                        else .round1 r l (rem - 1) (k vs)
+                          (agentProgramLocal_next_readFree hrf hn vs)
+                          ((agentProgramLocal_next_validGroup (by rcases hrl with ⟨rfl, rfl⟩; exact hvw) hn).2.2 vs)
+                else .finish
             | .mid _ _ =>
                 match hn : (agentProgramLocal args).next (k15Body "flag" r.val r.val 2 2).start σ with
                 | .finish => .finish
                 | .emitGroup hd tl k =>
                     .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
-                      .round2 r l 7 (k vs) (agentProgramLocal_next_readFree
-                        (Body.start_readFree (k15Body2_readFree r)) hn vs)
-            | .round2 _ _ rem c hrf =>
-                match hn : (agentProgramLocal args).next c σ with
-                | .finish => .finish
-                | .emitGroup hd tl k =>
-                    .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
-                      if rem ≤ 1 then .post r l
-                      else .round2 r l (rem - 1) (k vs) (agentProgramLocal_next_readFree hrf hn vs)
+                      .round2 r l 7 (k vs)
+                        (agentProgramLocal_next_readFree
+                          (Body.start_readFree (k15Body2_readFree r)) hn vs)
+                        ((agentProgramLocal_next_validGroup
+                          (Body.start_validWork _ (k15Body2_atomicCasModes r)) hn).2.2 vs)
+            | .round2 r' l' rem c hrf hvw =>
+                if hrl : r' = r ∧ l' = l then
+                  match hn : (agentProgramLocal args).next c σ with
+                  | .finish => .finish
+                  | .emitGroup hd tl k =>
+                      .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
+                        if rem ≤ 1 then .post r l
+                        else .round2 r l (rem - 1) (k vs)
+                          (agentProgramLocal_next_readFree hrf hn vs)
+                          ((agentProgramLocal_next_validGroup (by rcases hrl with ⟨rfl, rfl⟩; exact hvw) hn).2.2 vs)
+                else .finish
             | .post _ _ => .finish }
       else
         { segment := fun _ => emptySeg a, next := fun _ _ => .finish }
   | _ => { segment := fun _ => emptySeg a, next := fun _ _ => .finish }
 
-/-- Two-round sequential K15 cursor launch (`#1208`):
+/-- Two-round sequential K15 cursor launch (`#1208`, `#1259`):
 keeps `#1066`'s exact scope (2 ranks, 1 CTA/rank, 2 active lanes/CTA, single node),
 running `preSeg` → K15 round 1 (`target = 1`, epoch 0) → `midSeg` →
-K15 round 2 (`target = 2`, epoch 1) → `postSeg`.
-
-Note: `k15TwoRoundLaunch` is a hand-written two-round launch with a hand-written
-roster; no `SoundLaunch (k15TwoRoundLaunch w segs)` is proved (`#1066`'s
-`k15CursorLaunch_sound` covers the single-round launch `k15CursorLaunch` only). -/
+K15 round 2 (`target = 2`, epoch 1) → `postSeg`, with both ranks' CTA phase rosters
+derived from `k15Programs` (matching `k15CursorLaunch`) and unconditional
+`SoundLaunch` proved by `k15TwoRoundLaunch_sound`. -/
 noncomputable def k15TwoRoundLaunch (w : CellWrites) (segs : K15CallerSegments) :
     Launch K15TwoRoundState where
   program := k15TwoRoundProgram segs
@@ -1540,8 +1559,8 @@ noncomputable def k15TwoRoundLaunch (w : CellWrites) (segs : K15CallerSegments) 
   gridRank _ := 1
   abstractInitial _ := 0
   roster c := match c with
-    | .phase ⟨0, [0]⟩ 0 | .phase ⟨0, [0]⟩ 1 => some [laneAgent 0 0, laneAgent 0 1]
-    | .phase ⟨1, [0]⟩ 0 | .phase ⟨1, [0]⟩ 1 => some [laneAgent 1 0, laneAgent 1 1]
+    | .phase ⟨0, [0]⟩ 0 | .phase ⟨0, [0]⟩ 1 => (k15Programs 0).map (List.map Prod.fst)
+    | .phase ⟨1, [0]⟩ 0 | .phase ⟨1, [0]⟩ 1 => (k15Programs 1).map (List.map Prod.fst)
     | _ => none
   cells := w
 
@@ -1549,7 +1568,11 @@ theorem k15TwoRoundLaunch_roster (w : CellWrites) (segs : K15CallerSegments)
     (r : Fin 2) (epoch : Fin 2) :
     (k15TwoRoundLaunch w segs).roster (phaseCounter r epoch.val) =
       some [laneAgent r 0, laneAgent r 1] := by
-  fin_cases r <;> fin_cases epoch <;> rfl
+  fin_cases r <;> fin_cases epoch
+  · exact k15CursorLaunch_roster w 0
+  · exact k15CursorLaunch_roster w 0
+  · exact k15CursorLaunch_roster w 1
+  · exact k15CursorLaunch_roster w 1
 
 /-- The 16 sequential emissions of lane `(r, l)` across round 1 (indices `0..7`,
 epoch `0`, `target = 1`) and round 2 (indices `8..15`, epoch `1`, `target = 2`). -/
@@ -1580,10 +1603,10 @@ private theorem k15TwoRoundLaunch_prog (w : CellWrites) (segs : K15CallerSegment
       (fun
         | .pre _ _ => seqCallerAndEntry (segs.preSeg r l)
             ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 1).start)
-        | .round1 _ _ _ c _ => (agentProgramLocal (k15LaneArgs r l)).segment c
+        | .round1 _ _ _ c _ _ => (agentProgramLocal (k15LaneArgs r l)).segment c
         | .mid _ _ => seqCallerAndEntry (segs.midSeg r l)
             ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 2).start)
-        | .round2 _ _ _ c _ => (agentProgramLocal (k15LaneArgs r l)).segment c
+        | .round2 _ _ _ c _ _ => (agentProgramLocal (k15LaneArgs r l)).segment c
         | .post _ _ => segs.postSeg r l) := by
   fin_cases r <;> fin_cases l <;> rfl
 
@@ -1594,19 +1617,24 @@ private theorem k15TwoRoundLaunch_next_pre (w : CellWrites) (segs : K15CallerSeg
       | .finish => .finish
       | .emitGroup hd tl k =>
           .emitGroup hd tl fun vs =>
-            .round1 r l 7 (k vs) (agentProgramLocal_next_readFree
-              (Body.start_readFree (k15Body_readFree r)) hn vs) := by
+            .round1 r l 7 (k vs)
+              (agentProgramLocal_next_readFree (Body.start_readFree (k15Body_readFree r)) hn vs)
+              ((agentProgramLocal_next_validGroup
+                (Body.start_validWork _ (k15Body_atomicCasModes r)) hn).2.2 vs) := by
   fin_cases r <;> fin_cases l <;> rfl
 
 private theorem k15TwoRoundLaunch_next_round1 (w : CellWrites) (segs : K15CallerSegments)
-    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree) (σ : DistState) :
-    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round1 r l rem c hrf) σ =
+    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree)
+    (hvw : c.ValidWork (laneAgent r l)) (σ : DistState) :
+    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round1 r l rem c hrf hvw) σ =
       match hn : (agentProgramLocal (k15LaneArgs r l)).next c σ with
       | .finish => .finish
       | .emitGroup hd tl k =>
           .emitGroup hd tl fun vs =>
             if rem ≤ 1 then .mid r l
-            else .round1 r l (rem - 1) (k vs) (agentProgramLocal_next_readFree hrf hn vs) := by
+            else .round1 r l (rem - 1) (k vs)
+              (agentProgramLocal_next_readFree hrf hn vs)
+              ((agentProgramLocal_next_validGroup hvw hn).2.2 vs) := by
   fin_cases r <;> fin_cases l <;> rfl
 
 private theorem k15TwoRoundLaunch_next_mid (w : CellWrites) (segs : K15CallerSegments)
@@ -1616,19 +1644,24 @@ private theorem k15TwoRoundLaunch_next_mid (w : CellWrites) (segs : K15CallerSeg
       | .finish => .finish
       | .emitGroup hd tl k =>
           .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
-            .round2 r l 7 (k vs) (agentProgramLocal_next_readFree
-              (Body.start_readFree (k15Body2_readFree r)) hn vs) := by
+            .round2 r l 7 (k vs)
+              (agentProgramLocal_next_readFree (Body.start_readFree (k15Body2_readFree r)) hn vs)
+              ((agentProgramLocal_next_validGroup
+                (Body.start_validWork _ (k15Body2_atomicCasModes r)) hn).2.2 vs) := by
   fin_cases r <;> fin_cases l <;> rfl
 
 private theorem k15TwoRoundLaunch_next_round2 (w : CellWrites) (segs : K15CallerSegments)
-    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree) (σ : DistState) :
-    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round2 r l rem c hrf) σ =
+    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree)
+    (hvw : c.ValidWork (laneAgent r l)) (σ : DistState) :
+    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round2 r l rem c hrf hvw) σ =
       match hn : (agentProgramLocal (k15LaneArgs r l)).next c σ with
       | .finish => .finish
       | .emitGroup hd tl k =>
           .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
             if rem ≤ 1 then .post r l
-            else .round2 r l (rem - 1) (k vs) (agentProgramLocal_next_readFree hrf hn vs) := by
+            else .round2 r l (rem - 1) (k vs)
+              (agentProgramLocal_next_readFree hrf hn vs)
+              ((agentProgramLocal_next_validGroup hvw hn).2.2 vs) := by
   fin_cases r <;> fin_cases l <;> rfl
 
 private theorem k15TwoRoundLaunch_next_post (w : CellWrites) (segs : K15CallerSegments)
@@ -1641,8 +1674,10 @@ private theorem k15TwoRoundLaunch_next_pre_emit (w : CellWrites) (segs : K15Call
     (hnext : (agentProgramLocal (k15LaneArgs r l)).next (k15Body "flag" r.val r.val 2 1).start σ =
       .emitGroup hd tl k) :
     ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.pre r l) σ =
-      .emitGroup hd tl fun vs => .round1 r l 7 (k vs) (agentProgramLocal_next_readFree
-        (Body.start_readFree (k15Body_readFree r)) hnext vs) := by
+      .emitGroup hd tl fun vs => .round1 r l 7 (k vs)
+        (agentProgramLocal_next_readFree (Body.start_readFree (k15Body_readFree r)) hnext vs)
+        ((agentProgramLocal_next_validGroup
+          (Body.start_validWork _ (k15Body_atomicCasModes r)) hnext).2.2 vs) := by
   rw [k15TwoRoundLaunch_next_pre]
   split
   · rename_i hn; rw [hnext] at hn; cases hn
@@ -1652,13 +1687,16 @@ private theorem k15TwoRoundLaunch_next_pre_emit (w : CellWrites) (segs : K15Call
     rfl
 
 private theorem k15TwoRoundLaunch_next_round1_emit (w : CellWrites) (segs : K15CallerSegments)
-    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree) (σ : DistState)
+    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree)
+    (hvw : c.ValidWork (laneAgent r l)) (σ : DistState)
     (hd : Emission) (tl : List Emission) (k : List (Option MemCell) → Cursor)
     (hnext : (agentProgramLocal (k15LaneArgs r l)).next c σ = .emitGroup hd tl k) :
-    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round1 r l rem c hrf) σ =
+    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round1 r l rem c hrf hvw) σ =
       .emitGroup hd tl fun vs =>
         if rem ≤ 1 then .mid r l
-        else .round1 r l (rem - 1) (k vs) (agentProgramLocal_next_readFree hrf hnext vs) := by
+        else .round1 r l (rem - 1) (k vs)
+          (agentProgramLocal_next_readFree hrf hnext vs)
+          ((agentProgramLocal_next_validGroup hvw hnext).2.2 vs) := by
   rw [k15TwoRoundLaunch_next_round1]
   split
   · rename_i hn; rw [hnext] at hn; cases hn
@@ -1673,8 +1711,10 @@ private theorem k15TwoRoundLaunch_next_mid_emit (w : CellWrites) (segs : K15Call
       .emitGroup hd tl k) :
     ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.mid r l) σ =
       .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
-        .round2 r l 7 (k vs) (agentProgramLocal_next_readFree
-          (Body.start_readFree (k15Body2_readFree r)) hnext vs) := by
+        .round2 r l 7 (k vs)
+          (agentProgramLocal_next_readFree (Body.start_readFree (k15Body2_readFree r)) hnext vs)
+          ((agentProgramLocal_next_validGroup
+            (Body.start_validWork _ (k15Body2_atomicCasModes r)) hnext).2.2 vs) := by
   rw [k15TwoRoundLaunch_next_mid]
   split
   · rename_i hn; rw [hnext] at hn; cases hn
@@ -1684,13 +1724,16 @@ private theorem k15TwoRoundLaunch_next_mid_emit (w : CellWrites) (segs : K15Call
     rfl
 
 private theorem k15TwoRoundLaunch_next_round2_emit (w : CellWrites) (segs : K15CallerSegments)
-    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree) (σ : DistState)
+    (r l : Fin 2) (rem : Nat) (c : Cursor) (hrf : c.ReadFree)
+    (hvw : c.ValidWork (laneAgent r l)) (σ : DistState)
     (hd : Emission) (tl : List Emission) (k : List (Option MemCell) → Cursor)
     (hnext : (agentProgramLocal (k15LaneArgs r l)).next c σ = .emitGroup hd tl k) :
-    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round2 r l rem c hrf) σ =
+    ((k15TwoRoundLaunch w segs).program (laneAgent r l)).next (.round2 r l rem c hrf hvw) σ =
       .emitGroup (qualifyPhaseEmission 1 hd) (tl.map (qualifyPhaseEmission 1)) fun vs =>
         if rem ≤ 1 then .post r l
-        else .round2 r l (rem - 1) (k vs) (agentProgramLocal_next_readFree hrf hnext vs) := by
+        else .round2 r l (rem - 1) (k vs)
+          (agentProgramLocal_next_readFree hrf hnext vs)
+          ((agentProgramLocal_next_validGroup hvw hnext).2.2 vs) := by
   rw [k15TwoRoundLaunch_next_round2]
   split
   · rename_i hn; rw [hnext] at hn; cases hn
@@ -1788,10 +1831,58 @@ private theorem agentProgramLocal_step_of_cuts {r l : Fin 2} {c : Cursor}
       exact ⟨prep.evaluated.state, n', hmemView ▸ agree',
         by rw [hres, ← hrestEq]; exact htail, by rw [hres]; exact htailA⟩
 
+/-- Occurrence `idx` in `final.history` was executed by `step.segment` from prefix
+configuration `cPre` to `cPost` along `sched`: the logged segment footprint is
+evaluated at the occurrence's actual memory `cPre.mem`, and `cPost.mem` agrees
+cell-for-cell with `callerSeg.run cPre.mem`. -/
+def SegmentAt {P : Type} (l : Launch P) (init : DistState) (sched : Schedule) (final : Config P)
+    (a : Agent) (callerSeg : Segment) (idx : Nat) : Prop :=
+  ∃ schedPre ch schedSuf cPre cPost,
+    sched = schedPre ++ ch :: schedSuf ∧
+    Run l (l.initial init) schedPre cPre ∧
+    step l cPre ch cPost ∧
+    Run l cPost schedSuf final ∧
+    cPre.history.length = idx ∧
+    final.history[idx]? = some (.segment a (callerSeg.reads cPre.mem) (callerSeg.writes cPre.mem)) ∧
+    ∃ σ₁, callerSeg.run cPre.mem = some σ₁ ∧ ∀ p, cPost.mem.cell p = σ₁.cell p
+
+private theorem run_snoc {P : Type} {l : Launch P} {a b c : Config P} {s : Schedule} {ch : Choice}
+    (hr : Run l a s b) (hs : step l b ch c) : Run l a (s ++ [ch]) c := by
+  induction hr with
+  | nil => exact .cons hs (.nil c)
+  | cons st _ ih => exact .cons st (ih hs)
+
+private theorem run_ind_snoc {P : Type} {l : Launch P} {c₀ : Config P}
+    (motive : Schedule → Config P → Prop)
+    (hbase : motive [] c₀)
+    (hstep : ∀ {sched c ch d}, Run l c₀ sched c → step l c ch d →
+      motive sched c → motive (sched ++ [ch]) d)
+    {sched : Schedule} {final : Config P} (hrun : Run l c₀ sched final) :
+    motive sched final := by
+  have go : ∀ {pre suf : Schedule} {a b : Config P},
+      Run l c₀ pre a → Run l a suf b → motive pre a → motive (pre ++ suf) b := by
+    intro pre suf a b hpre hsuf hm
+    induction hsuf generalizing pre with
+    | nil => simpa using hm
+    | cons hs _ ih =>
+        have hm' := hstep hpre hs hm
+        simpa [List.append_assoc] using ih (run_snoc hpre hs) hm'
+  simpa using go (.nil c₀) hrun hbase
+
+private theorem SegmentAt.snoc {P : Type} {l : Launch P} {init : DistState}
+    {sched : Schedule} {c d : Config P} {ch : Choice} {a : Agent} {callerSeg : Segment}
+    {idx : Nat} (hsat : SegmentAt l init sched c a callerSeg idx)
+    (hstep : step l c ch d)
+    (hhist : d.history[idx]? = c.history[idx]?) :
+    SegmentAt l init (sched ++ [ch]) d a callerSeg idx := by
+  obtain ⟨sPre, ch0, sSuf, cPre, cPost, hEq, hPre, hMid, hSuf, hLen, hGet, hRun⟩ := hsat
+  refine ⟨sPre, ch0, sSuf ++ [ch], cPre, cPost, by rw [hEq]; simp [List.append_assoc],
+    hPre, hMid, run_snoc hSuf hstep, hLen, hhist.trans hGet, hRun⟩
+
 /-- Run invariant for the two-round sequential K15 launch `k15TwoRoundLaunch w segs`
-from `FlagsInitZero init`. -/
+from `FlagsInitZero init` along prefix `sched`. -/
 private structure K15Run2Inv (w : CellWrites) (segs : K15CallerSegments)
-    (c : Config K15TwoRoundState) where
+    (init : DistState) (sched : Schedule) (c : Config K15TwoRoundState) where
   pendingEmpty : c.pending = []
   liveOnly : ∀ a, (c.pc a).isSome → ∃ r l : Fin 2, a = laneAgent r l
   fired : Fin 2 → Fin 2 → Nat
@@ -1807,28 +1898,28 @@ private structure K15Run2Inv (w : CellWrites) (segs : K15CallerSegments)
     (∃ (r l : Fin 2) (k : Fin (fired r l)), idx = pos r l k ∧
       x = .issued (laneAgent r l) (k15TwoEm r l ⟨k.val, by have := firedLe r l; omega⟩))
   preSegOk : ∀ r l, c.pc (laneAgent r l) ≠ some (.ready (.pre r l)) →
-    ∃ idx < c.history.length, ∃ σ,
-      c.history[idx]? = some (.segment (laneAgent r l) ((segs.preSeg r l).reads σ) ((segs.preSeg r l).writes σ)) ∧
+    ∃ idx < c.history.length,
+      SegmentAt (k15TwoRoundLaunch w segs) init sched c (laneAgent r l) (segs.preSeg r l) idx ∧
       (∀ h0 : 0 < fired r l, idx < pos r l ⟨0, h0⟩)
   midSegOk : ∀ r l, (8 < fired r l ∨ (fired r l = 8 ∧ c.pc (laneAgent r l) ≠ some (.ready (.mid r l)))) →
-    ∃ idx < c.history.length, ∃ σ,
-      c.history[idx]? = some (.segment (laneAgent r l) ((segs.midSeg r l).reads σ) ((segs.midSeg r l).writes σ)) ∧
+    ∃ idx < c.history.length,
+      SegmentAt (k15TwoRoundLaunch w segs) init sched c (laneAgent r l) (segs.midSeg r l) idx ∧
       (∀ h7 : 7 < fired r l, pos r l ⟨7, h7⟩ < idx) ∧
       (∀ h8 : 8 < fired r l, idx < pos r l ⟨8, h8⟩)
   postSegOk : ∀ r l, c.pc (laneAgent r l) = none →
-    ∃ idx < c.history.length, ∃ σ,
-      c.history[idx]? = some (.segment (laneAgent r l) ((segs.postSeg r l).reads σ) ((segs.postSeg r l).writes σ)) ∧
+    ∃ idx < c.history.length,
+      SegmentAt (k15TwoRoundLaunch w segs) init sched c (laneAgent r l) (segs.postSeg r l) idx ∧
       (∀ h15 : 15 < fired r l, pos r l ⟨15, h15⟩ < idx)
   pcSync : ∀ r l, match c.pc (laneAgent r l) with
     | none => fired r l = 16
     | some (.ready (.pre r' l')) => r' = r ∧ l' = l ∧ fired r l = 0
-    | some (.ready (.round1 r' l' rem cur _)) =>
+    | some (.ready (.round1 r' l' rem cur _ _)) =>
         r' = r ∧ l' = l ∧ 1 ≤ fired r l ∧ fired r l ≤ 7 ∧ rem = 8 - fired r l ∧
         ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
           cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 1 r l).drop (fired r l)) ∧
           cutsAssignOnly (k15LaneArgs r l) cur s₀ n = some Bool.true
     | some (.ready (.mid r' l')) => r' = r ∧ l' = l ∧ fired r l = 8
-    | some (.ready (.round2 r' l' rem cur _)) =>
+    | some (.ready (.round2 r' l' rem cur _ _)) =>
         r' = r ∧ l' = l ∧ 9 ≤ fired r l ∧ fired r l ≤ 15 ∧ rem = 16 - fired r l ∧
         ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
           cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 2 r l).drop (fired r l - 8)) ∧
@@ -1839,13 +1930,13 @@ private structure K15Run2Inv (w : CellWrites) (segs : K15CallerSegments)
         ∀ vs : List (Option MemCell), vs.length = 1 →
           match cont vs with
           | .pre _ _ => False
-          | .round1 r' l' rem cur _ =>
+          | .round1 r' l' rem cur _ _ =>
               r' = r ∧ l' = l ∧ fired r l ≤ 6 ∧ rem = 8 - (fired r l + 1) ∧
               ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
                 cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 1 r l).drop (fired r l + 1)) ∧
                 cutsAssignOnly (k15LaneArgs r l) cur s₀ n = some Bool.true
           | .mid r' l' => r' = r ∧ l' = l ∧ fired r l = 7
-          | .round2 r' l' rem cur _ =>
+          | .round2 r' l' rem cur _ _ =>
               r' = r ∧ l' = l ∧ 8 ≤ fired r l ∧ fired r l ≤ 14 ∧ rem = 16 - (fired r l + 1) ∧
               ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
                 cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 2 r l).drop (fired r l + 1 - 8)) ∧
@@ -1882,7 +1973,7 @@ private structure K15Run2Inv (w : CellWrites) (segs : K15CallerSegments)
 
 private theorem k15Run2Inv_initial (w : CellWrites) (segs : K15CallerSegments)
     (init : DistState) (hzero : FlagsInitZero init) :
-    Nonempty (K15Run2Inv w segs ((k15TwoRoundLaunch w segs).initial init)) := by
+    Nonempty (K15Run2Inv w segs init [] ((k15TwoRoundLaunch w segs).initial init)) := by
   refine ⟨
     { pendingEmpty := rfl
       liveOnly := by
@@ -1971,6 +2062,7 @@ private theorem k15Start_entry_step {r l : Fin 2} {target : Nat}
     {σ mem : DistState}
     (hrun : (seqCallerAndEntry seg
       ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 target).start)).run σ = some mem) :
+    (∃ σ₁, seg.run σ = some σ₁ ∧ ∀ p, mem.cell p = σ₁.cell p) ∧
     (∀ r' k, mem.cell (flagAddr r' k) = σ.cell (flagAddr r' k)) ∧
     (∀ r' l' : Fin 2, laneAgent r' l' ≠ laneAgent r l → DistState.SameLocal (laneAgent r' l') σ mem) ∧
     ∃ k, (agentProgramLocal (k15LaneArgs r l)).next (k15Body "flag" r.val r.val 2 target).start σ =
@@ -2045,7 +2137,7 @@ private theorem k15Start_entry_step {r l : Fin 2} {target : Nat}
     simp only [Option.map_some, Option.some.injEq] at hind
     rw [hk1Eq, show contσ.resume grpσ vs = contσ by simp [Cursor.resume, hrlσ],
       show cont1.resume grp1 vs = cont1 by simp [Cursor.resume, hrl1], hind]
-  refine ⟨fun r' k => ?_, fun r' l' hne => ?_, contσ.resume grpσ, hnextLocalσ, fun vs => ?_⟩
+  refine ⟨⟨mem₁, hrun1, hmemCell2⟩, fun r' k => ?_, fun r' l' hne => ?_, contσ.resume grpσ, hnextLocalσ, fun vs => ?_⟩
   · rw [hmemCell2]
     exact hsegSound.frame σ mem₁ hrun1 (flagAddr r' k) (hsegNoFlag σ r' k)
   · have hloc1 := (hsegSound.confined σ mem₁ hrun1).2 (laneAgent r' l')
@@ -2062,12 +2154,20 @@ private theorem k15TwoEm_qualify (r l : Fin 2) (k : Fin 8) :
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 3000000 in
 private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
+    {init : DistState} {sched : Schedule}
     {c d : Config K15TwoRoundState} {ch : Choice}
-    (hinv : Nonempty (K15Run2Inv w segs c)) (hs : step (k15TwoRoundLaunch w segs) c ch d) :
-    Nonempty (K15Run2Inv w segs d) := by
+    (hpreRun : Run (k15TwoRoundLaunch w segs) ((k15TwoRoundLaunch w segs).initial init) sched c)
+    (hinv : Nonempty (K15Run2Inv w segs init sched c)) (hs : step (k15TwoRoundLaunch w segs) c ch d) :
+    Nonempty (K15Run2Inv w segs init (sched ++ [ch]) d) := by
   obtain ⟨inv⟩ := hinv
   cases hs with
   | @segment a st seg mem atPC code owner access success =>
+      have hsSeg : step (k15TwoRoundLaunch w segs) c (.agent a)
+          { mem := mem
+            pc := Function.update c.pc a (((k15TwoRoundLaunch w segs).program a).next st c.mem).cursor
+            history := c.history ++ [.segment a (seg.reads c.mem) (seg.writes c.mem)]
+            pending := c.pending } :=
+        .segment atPC code owner access success
       obtain ⟨r₀, l₀, rfl⟩ := inv.liveOnly a (by simp [atPC])
       have hpc₀ := inv.pcSync r₀ l₀
       rw [atPC] at hpc₀
@@ -2084,13 +2184,13 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                ∀ vs : List (Option MemCell), vs.length = 1 →
                  match cont vs with
                  | .pre _ _ => False
-                 | .round1 r' l' rem cur _ =>
+                 | .round1 r' l' rem cur _ _ =>
                      r' = r₀ ∧ l' = l₀ ∧ inv.fired r₀ l₀ ≤ 6 ∧ rem = 8 - (inv.fired r₀ l₀ + 1) ∧
                      ∃ s₀ n, BlockAgree ∅ s₀ (mem.view (laneAgent r₀ l₀)) ∧
                        cuts (k15LaneArgs r₀ l₀) cur s₀ n = some ((k15RoundGroups 0 1 r₀ l₀).drop (inv.fired r₀ l₀ + 1)) ∧
                        cutsAssignOnly (k15LaneArgs r₀ l₀) cur s₀ n = some Bool.true
                  | .mid r' l' => r' = r₀ ∧ l' = l₀ ∧ inv.fired r₀ l₀ = 7
-                 | .round2 r' l' rem cur _ =>
+                 | .round2 r' l' rem cur _ _ =>
                      r' = r₀ ∧ l' = l₀ ∧ 8 ≤ inv.fired r₀ l₀ ∧ inv.fired r₀ l₀ ≤ 14 ∧ rem = 16 - (inv.fired r₀ l₀ + 1) ∧
                      ∃ s₀ n, BlockAgree ∅ s₀ (mem.view (laneAgent r₀ l₀)) ∧
                        cuts (k15LaneArgs r₀ l₀) cur s₀ n = some ((k15RoundGroups 0 2 r₀ l₀).drop (inv.fired r₀ l₀ + 1 - 8)) ∧
@@ -2101,14 +2201,14 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
             rcases hpc₀ with ⟨hr', hl', hf0⟩
             subst r'; subst l'
             rw [code, k15TwoRoundLaunch_prog] at success
-            obtain ⟨hfl, hloc, k, hnext, hcont⟩ := k15Start_entry_step (Or.inl rfl)
+            obtain ⟨_, hfl, hloc, k, hnext, hcont⟩ := k15Start_entry_step (Or.inl rfl)
               (segs.preSound r₀ l₀) (segs.preAgent r₀ l₀) (segs.preNoFlag r₀ l₀) success
             refine ⟨by rw [code, k15TwoRoundLaunch_prog]; exact segs.preNoFlag r₀ l₀ c.mem, hfl, hloc, ?_⟩
             rw [k15TwoRoundLaunch_next_pre_emit w segs r₀ l₀ c.mem _ _ _ hnext]
             dsimp only [Next.cursor]
             refine ⟨by omega, by simp [k15TwoEm, hf0], rfl, fun vs _ => ?_⟩
             exact ⟨rfl, rfl, by omega, by omega, by simpa [hf0] using hcont vs⟩
-        | round1 r' l' rem cur hrf =>
+        | round1 r' l' rem cur hrf hvw =>
             rcases hpc₀ with ⟨hr', hl', hlo, hhi, hrem, s₀, n, agree, hcut, hassign⟩
             subst r'; subst l'
             have hdrop : (k15RoundGroups 0 1 r₀ l₀).drop (inv.fired r₀ l₀) =
@@ -2127,7 +2227,7 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
             rw [code, k15TwoRoundLaunch_prog] at success
             obtain ⟨hcell, hloc, k, hnext, hcont⟩ := hstep mem success
             refine ⟨by rw [code, k15TwoRoundLaunch_prog]; simp [hwr], fun r' k' => hcell _, hloc, ?_⟩
-            rw [k15TwoRoundLaunch_next_round1_emit w segs r₀ l₀ rem cur hrf c.mem _ _ _ hnext]
+            rw [k15TwoRoundLaunch_next_round1_emit w segs r₀ l₀ rem cur hrf hvw c.mem _ _ _ hnext]
             dsimp only [Next.cursor]
             refine ⟨by omega, by simp [k15TwoEm, show inv.fired r₀ l₀ < 8 by omega], rfl, fun vs _ => ?_⟩
             by_cases h7 : inv.fired r₀ l₀ = 7
@@ -2141,7 +2241,7 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
             rcases hpc₀ with ⟨hr', hl', hf8⟩
             subst r'; subst l'
             rw [code, k15TwoRoundLaunch_prog] at success
-            obtain ⟨hfl, hloc, k, hnext, hcont⟩ := k15Start_entry_step (Or.inr rfl)
+            obtain ⟨_, hfl, hloc, k, hnext, hcont⟩ := k15Start_entry_step (Or.inr rfl)
               (segs.midSound r₀ l₀) (segs.midAgent r₀ l₀) (segs.midNoFlag r₀ l₀) success
             refine ⟨by rw [code, k15TwoRoundLaunch_prog]; exact segs.midNoFlag r₀ l₀ c.mem, hfl, hloc, ?_⟩
             rw [k15TwoRoundLaunch_next_mid_emit w segs r₀ l₀ c.mem _ _ _ hnext]
@@ -2150,7 +2250,7 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
             · simp only [k15TwoEm, hf8, show ¬ (8 < 8) by omega, ↓reduceDIte]
               exact k15TwoEm_qualify r₀ l₀ ⟨0, by omega⟩
             · exact ⟨trivial, trivial, by omega, by omega, by omega, by simpa [hf8] using hcont vs⟩
-        | round2 r' l' rem cur hrf =>
+        | round2 r' l' rem cur hrf hvw =>
             rcases hpc₀ with ⟨hr', hl', hlo, hhi, hrem, s₀, n, agree, hcut, hassign⟩
             subst r'; subst l'
             have hdrop : (k15RoundGroups 0 2 r₀ l₀).drop (inv.fired r₀ l₀ - 8) =
@@ -2171,7 +2271,7 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
             rw [code, k15TwoRoundLaunch_prog] at success
             obtain ⟨hcell, hloc, k, hnext, hcont⟩ := hstep mem success
             refine ⟨by rw [code, k15TwoRoundLaunch_prog]; simp [hwr], fun r' k' => hcell _, hloc, ?_⟩
-            rw [k15TwoRoundLaunch_next_round2_emit w segs r₀ l₀ rem cur hrf c.mem _ _ _ hnext]
+            rw [k15TwoRoundLaunch_next_round2_emit w segs r₀ l₀ rem cur hrf hvw c.mem _ _ _ hnext]
             simp only [List.map_nil, Next.cursor]
             refine ⟨by omega, ?_, trivial, fun vs _ => ?_⟩
             · simp only [k15TwoEm, show ¬ (inv.fired r₀ l₀ < 8) by omega, ↓reduceDIte]
@@ -2233,14 +2333,20 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                 have hseg : seg = seqCallerAndEntry (segs.preSeg r l)
                     ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 1).start) := by
                   rw [code, k15TwoRoundLaunch_prog]
-                refine ⟨c.history.length, by simp, c.mem, by simp [hseg, seqCallerAndEntry], ?_⟩
+                have hrunPre : ∃ σ₁, (segs.preSeg r l).run c.mem = some σ₁ ∧ ∀ p, mem.cell p = σ₁.cell p := by
+                  rw [hseg] at success
+                  exact (k15Start_entry_step (Or.inl rfl)
+                    (segs.preSound r l) (segs.preAgent r l) (segs.preNoFlag r l) success).1
+                refine ⟨c.history.length, by simp,
+                  ⟨sched, .agent (laneAgent r l), [], c, _, rfl, hpreRun, hsSeg, .nil _, rfl,
+                    by simp [hseg, seqCallerAndEntry], hrunPre⟩, ?_⟩
                 intro h0
                 rcases hpc₀ with ⟨-, -, hf0⟩; omega
-              · obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l hwas
-                exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, hlt0⟩
+              · obtain ⟨idx, hlt, hsat, hlt0⟩ := inv.preSegOk r l hwas
+                exact ⟨idx, by simp; omega, hsat.snoc hsSeg (List.getElem?_append_left hlt), hlt0⟩
             · simp only [Function.update_of_ne same] at hne
-              obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l hne
-              exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, hlt0⟩
+              obtain ⟨idx, hlt, hsat, hlt0⟩ := inv.preSegOk r l hne
+              exact ⟨idx, by simp; omega, hsat.snoc hsSeg (List.getElem?_append_left hlt), hlt0⟩
           midSegOk := by
             intro r l hcond
             by_cases same : laneAgent r l = laneAgent r₀ l₀
@@ -2250,7 +2356,13 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                 have hseg : seg = seqCallerAndEntry (segs.midSeg r l)
                     ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 2).start) := by
                   rw [code, k15TwoRoundLaunch_prog]
-                refine ⟨c.history.length, by simp, c.mem, by simp [hseg, seqCallerAndEntry],
+                have hrunMid : ∃ σ₁, (segs.midSeg r l).run c.mem = some σ₁ ∧ ∀ p, mem.cell p = σ₁.cell p := by
+                  rw [hseg] at success
+                  exact (k15Start_entry_step (Or.inr rfl)
+                    (segs.midSound r l) (segs.midAgent r l) (segs.midNoFlag r l) success).1
+                refine ⟨c.history.length, by simp,
+                  ⟨sched, .agent (laneAgent r l), [], c, _, rfl, hpreRun, hsSeg, .nil _, rfl,
+                    by simp [hseg, seqCallerAndEntry], hrunMid⟩,
                   fun h7 => inv.posLt r l ⟨7, h7⟩, ?_⟩
                 intro h8
                 rcases hpc₀ with ⟨-, -, hf8⟩; omega
@@ -2258,11 +2370,11 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                   rcases hcond with h | ⟨h8, _⟩
                   · exact Or.inl h
                   · exact Or.inr ⟨h8, hwas⟩
-                obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l hcond'
-                exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, h7, h8⟩
+                obtain ⟨idx, hlt, hsat, h7, h8⟩ := inv.midSegOk r l hcond'
+                exact ⟨idx, by simp; omega, hsat.snoc hsSeg (List.getElem?_append_left hlt), h7, h8⟩
             · simp only [Function.update_of_ne same] at hcond
-              obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l hcond
-              exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, h7, h8⟩
+              obtain ⟨idx, hlt, hsat, h7, h8⟩ := inv.midSegOk r l hcond
+              exact ⟨idx, by simp; omega, hsat.snoc hsSeg (List.getElem?_append_left hlt), h7, h8⟩
           postSegOk := by
             intro r l hnone
             by_cases same : laneAgent r l = laneAgent r₀ l₀
@@ -2270,7 +2382,9 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               by_cases hwas : c.pc (laneAgent r l) = some (.ready (.post r l))
               · rw [hwas] at atPC; cases atPC
                 have hseg : seg = segs.postSeg r l := by rw [code, k15TwoRoundLaunch_prog]
-                exact ⟨c.history.length, by simp, c.mem, by simp [hseg],
+                refine ⟨c.history.length, by simp,
+                  ⟨sched, .agent (laneAgent r l), [], c, _, rfl, hpreRun, hsSeg, .nil _, rfl,
+                    by simp [hseg], ⟨mem, hseg ▸ success, fun _ => rfl⟩⟩,
                   fun h15 => inv.posLt r l ⟨15, h15⟩⟩
               · exfalso
                 simp only [Function.update_self] at hnone
@@ -2281,18 +2395,18 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                 | pre _ _ =>
                     rw [hnone] at hnextSync
                     rcases hpc₀ with ⟨-, -, hf0⟩; omega
-                | round1 _ _ _ _ _ =>
+                | round1 _ _ _ _ _ _ =>
                     rw [hnone] at hnextSync
                     rcases hpc₀ with ⟨-, -, -, hhi, -⟩; omega
                 | mid _ _ =>
                     rw [hnone] at hnextSync
                     rcases hpc₀ with ⟨-, -, hf8⟩; omega
-                | round2 _ _ _ _ _ =>
+                | round2 _ _ _ _ _ _ =>
                     rw [hnone] at hnextSync
                     rcases hpc₀ with ⟨-, -, -, hhi, -⟩; omega
             · simp only [Function.update_of_ne same] at hnone
-              obtain ⟨idx, hlt, σ, hget, h15⟩ := inv.postSegOk r l hnone
-              exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, h15⟩
+              obtain ⟨idx, hlt, hsat, h15⟩ := inv.postSegOk r l hnone
+              exact ⟨idx, by simp; omega, hsat.snoc hsSeg (List.getElem?_append_left hlt), h15⟩
           pcSync := by
             intro r l
             by_cases same : laneAgent r l = laneAgent r₀ l₀
@@ -2313,11 +2427,11 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               · exact id
               · cases st' with
                 | pre _ _ => exact id
-                | round1 _ _ _ _ _ =>
+                | round1 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | mid _ _ => exact id
-                | round2 _ _ _ _ _ =>
+                | round2 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | post _ _ => exact id
@@ -2327,11 +2441,11 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                 revert hr
                 cases cont' vs with
                 | pre _ _ => exact id
-                | round1 _ _ _ _ _ =>
+                | round1 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | mid _ _ => exact id
-                | round2 _ _ _ _ _ =>
+                | round2 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | post _ _ => exact id
@@ -2346,7 +2460,13 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
           ld1r1Order := inv.ld1r1Order
           ld0r2Order := inv.ld0r2Order
           ld1r2Order := inv.ld1r2Order }⟩
-  | @fire a h t cont final values atPC _ events =>
+  | @fire a h t cont final values atPC owned events =>
+      have hsFire : step (k15TwoRoundLaunch w segs) c (.agent a)
+          { mem := final.mem
+            pc := Function.update c.pc a (some (.ready (cont values)))
+            history := final.history
+            pending := final.pending } :=
+        .fire atPC owned events
       obtain ⟨r₀, l₀, rfl⟩ := inv.liveOnly a (by simp [atPC])
       have hpc₀ := inv.pcSync r₀ l₀
       rw [atPC] at hpc₀
@@ -2626,8 +2746,9 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
                 rw [atPC]; intro h; cases h
               · simpa [Function.update_of_ne same] using hne
-            obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l hwas
-            refine ⟨idx, by rw [hhistLen]; omega, σ, by rw [hhist, List.getElem?_append_left hlt]; exact hget, fun h0 => ?_⟩
+            obtain ⟨idx, hlt, hsat, hlt0⟩ := inv.preSegOk r l hwas
+            refine ⟨idx, by rw [hhistLen]; omega,
+              hsat.snoc hsFire (by rw [hhist, List.getElem?_append_left hlt]), fun h0 => ?_⟩
             by_cases h0old : 0 < inv.fired r l
             · rw [hpos'Old r l ⟨0, h0old⟩ h0]; exact hlt0 h0old
             · have hrl : r = r₀ ∧ l = l₀ := by
@@ -2639,8 +2760,9 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
           midSegOk := by
             intro r l hcond
             by_cases hwas : 8 < inv.fired r l ∨ (inv.fired r l = 8 ∧ c.pc (laneAgent r l) ≠ some (.ready (.mid r l)))
-            · obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l hwas
-              refine ⟨idx, by rw [hhistLen]; omega, σ, by rw [hhist, List.getElem?_append_left hlt]; exact hget,
+            · obtain ⟨idx, hlt, hsat, h7, h8⟩ := inv.midSegOk r l hwas
+              refine ⟨idx, by rw [hhistLen]; omega,
+                hsat.snoc hsFire (by rw [hhist, List.getElem?_append_left hlt]),
                 fun h7' => ?_, fun h8' => ?_⟩
               · have h7old : 7 < inv.fired r l := by omega
                 rw [hpos'Old r l ⟨7, h7old⟩ h7']; exact h7 h7old
@@ -2665,9 +2787,9 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                   revert hneMid hr
                   cases cont [v] with
                   | pre _ _ => exact fun _ h => False.elim h
-                  | round1 _ _ _ _ _ => intro _ ⟨_, _, hle, _⟩; omega
+                  | round1 _ _ _ _ _ _ => intro _ ⟨_, _, hle, _⟩; omega
                   | mid r' l' => intro hne ⟨hr, hl, _⟩; exact hne (by rw [hr, hl])
-                  | round2 _ _ _ _ _ => intro _ ⟨_, _, hge, _⟩; omega
+                  | round2 _ _ _ _ _ _ => intro _ ⟨_, _, hge, _⟩; omega
                   | post _ _ => intro _ ⟨_, _, h15⟩; omega
               · have hne' : ¬ (r = r₀ ∧ l = l₀) := fun ⟨hr, hl⟩ => same (by subst hr; subst hl; rfl)
                 simp only [Function.update_of_ne same, fired', hne', ↓reduceIte] at hcond
@@ -2678,9 +2800,10 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               intro same; obtain ⟨rfl, rfl⟩ := laneAgent_inj same
               simp only [Function.update_self] at hnone; cases hnone
             simp only [Function.update_of_ne hne] at hnone
-            obtain ⟨idx, hlt, σ, hget, h15⟩ := inv.postSegOk r l hnone
+            obtain ⟨idx, hlt, hsat, h15⟩ := inv.postSegOk r l hnone
             have hne' : ¬ (r = r₀ ∧ l = l₀) := fun ⟨hr, hl⟩ => hne (by subst hr; subst hl; rfl)
-            refine ⟨idx, by rw [hhistLen]; omega, σ, by rw [hhist, List.getElem?_append_left hlt]; exact hget, fun h15' => ?_⟩
+            refine ⟨idx, by rw [hhistLen]; omega,
+              hsat.snoc hsFire (by rw [hhist, List.getElem?_append_left hlt]), fun h15' => ?_⟩
             have h15old : 15 < inv.fired r l := by simpa [fired', hne'] using h15'
             rw [hpos'Old r l ⟨15, h15old⟩ h15']; exact h15 h15old
           pcSync := by
@@ -2694,14 +2817,14 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               revert hr
               cases cont [v] with
               | pre _ _ => exact False.elim
-              | round1 _ _ _ _ _ =>
+              | round1 _ _ _ _ _ _ =>
                   intro ⟨h1, h2, h3, h4, s₁, m, ag, hc, ha⟩
                   rw [hfEq]
                   exact ⟨h1, h2, by omega, by omega, h4, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
               | mid _ _ =>
                   intro ⟨h1, h2, h7⟩
                   rw [hfEq]; exact ⟨h1, h2, by omega⟩
-              | round2 _ _ _ _ _ =>
+              | round2 _ _ _ _ _ _ =>
                   intro ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩
                   rw [hfEq]
                   exact ⟨h1, h2, by omega, by omega, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
@@ -2718,11 +2841,11 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               · exact id
               · cases st' with
                 | pre _ _ => exact id
-                | round1 _ _ _ _ _ =>
+                | round1 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | mid _ _ => exact id
-                | round2 _ _ _ _ _ =>
+                | round2 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | post _ _ => exact id
@@ -2732,11 +2855,11 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                 revert hr
                 cases cont' vs with
                 | pre _ _ => exact id
-                | round1 _ _ _ _ _ =>
+                | round1 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | mid _ _ => exact id
-                | round2 _ _ _ _ _ =>
+                | round2 _ _ _ _ _ _ =>
                     exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
                       ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
                 | post _ _ => exact id
@@ -2989,24 +3112,18 @@ private theorem k15Run2Inv_run {w : CellWrites} {segs : K15CallerSegments}
     {init : DistState} {sched : Schedule} {final : Config K15TwoRoundState}
     (hzero : FlagsInitZero init)
     (hrun : Run (k15TwoRoundLaunch w segs) ((k15TwoRoundLaunch w segs).initial init) sched final) :
-    Nonempty (K15Run2Inv w segs final) := by
-  have go : ∀ {c d : Config K15TwoRoundState} {cs},
-      Run (k15TwoRoundLaunch w segs) c cs d →
-      Nonempty (K15Run2Inv w segs c) → Nonempty (K15Run2Inv w segs d) := by
-    intro c d cs r
-    induction r with
-    | nil => exact id
-    | cons st _ ih => exact fun inv => ih (k15Run2Inv_step inv st)
-  exact go hrun (k15Run2Inv_initial w segs init hzero)
+    Nonempty (K15Run2Inv w segs init sched final) :=
+  run_ind_snoc (fun s c => Nonempty (K15Run2Inv w segs init s c))
+    (k15Run2Inv_initial w segs init hzero)
+    (fun hpre hs hinv => k15Run2Inv_step hpre hinv hs)
+    hrun
 
-/-- **Two-round sequential K15/K16 barrier HB theorem (`#1208`).**
+/-- **Two-round sequential K15/K16 barrier HB theorem (`#1208`, `#1259`).**
 Under the documented `2n = 4`-word zero-initialized flag precondition
 (`FlagsInitZero init`), on EVERY complete run of `k15TwoRoundLaunch w segs`
 (`preSeg` → K15 round 1 (`target = 1`, epoch 0) → `midSeg` → K15 round 2
-(`target = 2`, epoch 1) → `postSeg`):
-
-Note: `k15TwoRoundLaunch` is a hand-written two-round launch without a
-`SoundLaunch` proof (`#1066`'s `k15CursorLaunch_sound` covers `k15CursorLaunch`).
+(`target = 2`, epoch 1) → `postSeg`; unconditional `SoundLaunch` proved by
+`k15TwoRoundLaunch_sound`):
 
 1. All 4 flag words on both ranks finish at `2`.
 2. **History-tied round-1 and round-2 issued positions (`pos1`, `pos2`):**
@@ -3016,9 +3133,10 @@ Note: `k15TwoRoundLaunch` is a hand-written two-round launch without a
 3. **Bank-1 non-overtaking across rounds:** for every `r, l : Fin 2`,
    `pos1 l r 4 < pos1 r l 5 < pos2 l r 4 < pos2 r l 5` on the actual history
    positions of the bank-1 store and acquire events.
-4. **History-tied caller segment positions (`prePos`, `midPos`, `postPos`):**
-   each is a `.segment (laneAgent r l)` occurrence with the caller segment's
-   declared `(reads σ, writes σ)` footprint, bracketed as
+4. **Memory-tied caller segment occurrences (`prePos`, `midPos`, `postPos`):**
+   each satisfies `SegmentAt`, tying the `.segment (laneAgent r l)` footprint to
+   the occurrence's actual prefix memory `cPre.mem` along `sched` (and tying
+   `cPost.mem` cell-for-cell to `callerSeg.run cPre.mem`), bracketed as
    `prePos r l < pos1 r l 0`, `pos1 r l 7 < midPos r l < pos2 r l 0`, and
    `pos2 r l 7 < postPos r l`.
 5. **Universal round-1 and round-2 barrier HB:** for every `r₁ t₁ r₂ t₂ : Fin 2`,
@@ -3047,16 +3165,13 @@ theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
         pos2 l r ⟨4, by omega⟩ < pos2 r l ⟨5, by omega⟩) ∧
       (∀ r l,
         prePos r l < final.history.length ∧
-        (∃ σ, final.history[prePos r l]? =
-          some (.segment (laneAgent r l) ((segs.preSeg r l).reads σ) ((segs.preSeg r l).writes σ))) ∧
+        SegmentAt (k15TwoRoundLaunch w segs) init sched final (laneAgent r l) (segs.preSeg r l) (prePos r l) ∧
         prePos r l < pos1 r l ⟨0, by omega⟩ ∧
         midPos r l < final.history.length ∧
-        (∃ σ, final.history[midPos r l]? =
-          some (.segment (laneAgent r l) ((segs.midSeg r l).reads σ) ((segs.midSeg r l).writes σ))) ∧
+        SegmentAt (k15TwoRoundLaunch w segs) init sched final (laneAgent r l) (segs.midSeg r l) (midPos r l) ∧
         pos1 r l ⟨7, by omega⟩ < midPos r l ∧ midPos r l < pos2 r l ⟨0, by omega⟩ ∧
         postPos r l < final.history.length ∧
-        (∃ σ, final.history[postPos r l]? =
-          some (.segment (laneAgent r l) ((segs.postSeg r l).reads σ) ((segs.postSeg r l).writes σ))) ∧
+        SegmentAt (k15TwoRoundLaunch w segs) init sched final (laneAgent r l) (segs.postSeg r l) (postPos r l) ∧
         pos2 r l ⟨7, by omega⟩ < postPos r l) ∧
       (∀ r₁ t₁ r₂ t₂ : Fin 2, ∀ (p : Addr) (iBefore iAfter : Nat),
         iBefore ≤ pos1 r₁ t₁ ⟨2, by omega⟩ →
@@ -3104,26 +3219,23 @@ theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
     have hposCross : ∀ r l, pos1 r l ⟨7, by omega⟩ < pos2 r l ⟨0, by omega⟩ :=
       fun r l => inv.posMono r l _ _ (by dsimp; omega)
     have hpreEx : ∀ r l, ∃ idx < final.history.length,
-        (∃ σ, final.history[idx]? =
-          some (.segment (laneAgent r l) ((segs.preSeg r l).reads σ) ((segs.preSeg r l).writes σ))) ∧
+        SegmentAt (k15TwoRoundLaunch w segs) init sched final (laneAgent r l) (segs.preSeg r l) idx ∧
         idx < pos1 r l ⟨0, by omega⟩ := by
       intro r l
-      obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l (by rw [hcomp.1 (laneAgent r l)]; intro h; cases h)
-      exact ⟨idx, hlt, ⟨σ, hget⟩, hlt0 (by rw [hall16 r l]; omega)⟩
+      obtain ⟨idx, hlt, hsat, hlt0⟩ := inv.preSegOk r l (by rw [hcomp.1 (laneAgent r l)]; intro h; cases h)
+      exact ⟨idx, hlt, hsat, hlt0 (by rw [hall16 r l]; omega)⟩
     have hmidEx : ∀ r l, ∃ idx < final.history.length,
-        (∃ σ, final.history[idx]? =
-          some (.segment (laneAgent r l) ((segs.midSeg r l).reads σ) ((segs.midSeg r l).writes σ))) ∧
+        SegmentAt (k15TwoRoundLaunch w segs) init sched final (laneAgent r l) (segs.midSeg r l) idx ∧
         pos1 r l ⟨7, by omega⟩ < idx ∧ idx < pos2 r l ⟨0, by omega⟩ := by
       intro r l
-      obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l (Or.inl (by rw [hall16 r l]; omega))
-      exact ⟨idx, hlt, ⟨σ, hget⟩, h7 (by rw [hall16 r l]; omega), h8 (by rw [hall16 r l]; omega)⟩
+      obtain ⟨idx, hlt, hsat, h7, h8⟩ := inv.midSegOk r l (Or.inl (by rw [hall16 r l]; omega))
+      exact ⟨idx, hlt, hsat, h7 (by rw [hall16 r l]; omega), h8 (by rw [hall16 r l]; omega)⟩
     have hpostEx : ∀ r l, ∃ idx < final.history.length,
-        (∃ σ, final.history[idx]? =
-          some (.segment (laneAgent r l) ((segs.postSeg r l).reads σ) ((segs.postSeg r l).writes σ))) ∧
+        SegmentAt (k15TwoRoundLaunch w segs) init sched final (laneAgent r l) (segs.postSeg r l) idx ∧
         pos2 r l ⟨7, by omega⟩ < idx := by
       intro r l
-      obtain ⟨idx, hlt, σ, hget, h15⟩ := inv.postSegOk r l (hcomp.1 (laneAgent r l))
-      exact ⟨idx, hlt, ⟨σ, hget⟩, h15 (by rw [hall16 r l]; omega)⟩
+      obtain ⟨idx, hlt, hsat, h15⟩ := inv.postSegOk r l (hcomp.1 (laneAgent r l))
+      exact ⟨idx, hlt, hsat, h15 (by rw [hall16 r l]; omega)⟩
     let prePos : Fin 2 → Fin 2 → Nat := fun r l => (hpreEx r l).choose
     let midPos : Fin 2 → Fin 2 → Nat := fun r l => (hmidEx r l).choose
     let postPos : Fin 2 → Fin 2 → Nat := fun r l => (hpostEx r l).choose
@@ -3294,10 +3406,841 @@ theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
               rw [hkf] at hidx
               exact absurd hidx (Nat.ne_of_gt hlo)
 
+/-! ## Part 3: Unconditional `SoundLaunch` for `k15TwoRoundLaunch` (`#1259`) -/
+
+private theorem setView_setView {a : Agent} {c : Cta} (ha : a.cta? = some c)
+    (σ : DistState) (b₁ b₂ : BlockState) :
+    (σ.setView a b₁).setView a b₂ = σ.setView a b₂ := by
+  rw [DistState.setView_eq_setSubView, DistState.setView_eq_setSubView,
+    DistState.setView_eq_setSubView, setSubView_write ha, setSubView_write ha, setSubView_write ha]
+  cases σ with
+  | mk nr cell ctx =>
+      unfold write
+      dsimp only
+      congr 1
+      · funext p
+        by_cases hp : ViewName.Visible a p <;> simp [hp]
+      · funext t
+        by_cases ht : t = a
+        · subst ht; simp [Function.update]
+        · simp [Function.update, ht]
+
+private theorem emptySeg_footprintSound (a : Agent) : (emptySeg a).FootprintSound where
+  frame _ _ hrun := nomatch hrun
+  confined _ _ hrun := nomatch hrun
+  reads_determine _ _ _ _ := ⟨rfl, rfl, fun _ hrun => nomatch hrun⟩
+
+private theorem agentProgramLocal_segment_reads_empty (r l : Fin 2) {c : Cursor}
+    (hrf : c.ReadFree) (σ : DistState) :
+    ((agentProgramLocal (k15LaneArgs r l)).segment c).reads σ = ∅ := by
+  have hent : enterDist (k15LaneArgs r l) c σ = some σ := by simp [enterDist, hrf.1]
+  dsimp only [agentProgramLocal]
+  rw [hent]
+  cases hprep : prepareLocal (k15LaneArgs r l) c σ with
+  | none => rfl
+  | some prep =>
+      have hp : c.prepare (k15LaneArgs r l) (σ.view (laneAgent r l)) = some prep := hprep
+      have hreads := (Cursor.prepare_readFree hrf hp).1 (σ.view (laneAgent r l))
+      ext p
+      simp [Segment.ofStmts, k15LaneArgs, hreads]
+
+private theorem k15Start_entry_writes_empty (r l : Fin 2) {target : Nat}
+    (ht : target = 1 ∨ target = 2) (σ : DistState) :
+    ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 target).start).writes σ = ∅ := by
+  have hrf : (k15Body "flag" r.val r.val 2 target).start.ReadFree := by
+    rcases ht with rfl | rfl
+    · exact Body.start_readFree (k15Body_readFree r)
+    · exact Body.start_readFree (k15Body2_readFree r)
+  have hcuts : cuts (k15LaneArgs r l) (k15Body "flag" r.val r.val 2 target).start (σ.view (laneAgent r l)) 8 =
+      some (k15RoundGroups 0 target r l) ∧
+      cutsAssignOnly (k15LaneArgs r l) (k15Body "flag" r.val r.val 2 target).start (σ.view (laneAgent r l)) 8 =
+      some Bool.true := by
+    rcases ht with rfl | rfl
+    · exact k15Cuts_any_state_target1 r l _
+    · exact k15Cuts_any_state_target2 r l _
+  have hcons : k15RoundGroups 0 target r l =
+      (k15RoundEm 0 target r l ⟨0, by omega⟩, []) :: (k15RoundGroups 0 target r l).drop 1 := rfl
+  rw [hcons] at hcuts
+  exact (agentProgramLocal_step_of_cuts hrf (BlockState.AgreeOn.refl _ _) hcuts.1 hcuts.2).1
+
+/-- Composing a `FootprintSound` caller segment `s1` with a `FootprintSound`
+memory-free (register-only) entry segment `s2` on the same thread agent is
+`FootprintSound` with `s1`'s exact `(reads, writes)` footprint. -/
+private theorem seqCallerAndEntry_footprintSound {s1 s2 : Segment} {c : Cta}
+    (hs1 : s1.FootprintSound) (hs2 : s2.FootprintSound)
+    (hagent : s2.agent = s1.agent) (hcta : s1.agent.cta? = some c)
+    (hreads2 : ∀ σ, s2.reads σ = ∅) (hwrites2 : ∀ σ, s2.writes σ = ∅) :
+    (seqCallerAndEntry s1 s2).FootprintSound where
+  frame σ σ' hrun p hp := by
+    obtain ⟨σ₁, h1, h2⟩ := Option.bind_eq_some_iff.mp hrun
+    exact (hs2.frame σ₁ σ' h2 p (by rw [hwrites2]; simp)).trans (hs1.frame σ σ₁ h1 p hp)
+  confined σ σ' hrun := by
+    obtain ⟨σ₁, h1, h2⟩ := Option.bind_eq_some_iff.mp hrun
+    obtain ⟨⟨b₁, hb₁⟩, hloc₁⟩ := hs1.confined σ σ₁ h1
+    obtain ⟨⟨b₂, hb₂⟩, hloc₂⟩ := hs2.confined σ₁ σ' h2
+    rw [hagent] at hb₂ hloc₂
+    exact ⟨⟨b₂, by dsimp only [seqCallerAndEntry]; rw [hb₂, hb₁, setView_setView hcta]⟩,
+      fun a h1a h2a => sameLocal_trans (hloc₁ a h1a h2a) (hloc₂ a h1a h2a)⟩
+  reads_determine σ₁ σ₂ hagr hloc := by
+    obtain ⟨hr1, hw1, hrun1⟩ := hs1.reads_determine σ₁ σ₂ hagr hloc
+    refine ⟨hr1, hw1, fun σ₁' hbind => ?_⟩
+    obtain ⟨τ₁, ht1, ht1'⟩ := Option.bind_eq_some_iff.mp hbind
+    obtain ⟨τ₂, ht2, hagrτ, hlocτ⟩ := hrun1 τ₁ ht1
+    obtain ⟨_, _, hrun2⟩ := hs2.reads_determine τ₁ τ₂
+      (fun p hp => by rw [hreads2] at hp; exact False.elim hp)
+      (by rw [hagent]; exact hlocτ)
+    obtain ⟨σ₂', ht2', _, hloc'⟩ := hrun2 σ₁' ht1'
+    refine ⟨σ₂', by simp [seqCallerAndEntry, ht2, ht2'], ?_,
+      by dsimp only [seqCallerAndEntry]; rw [← hagent]; exact hloc'⟩
+    intro p hp
+    rw [hs2.frame τ₁ σ₁' ht1' p (by rw [hwrites2]; simp),
+        hs2.frame τ₂ σ₂' ht2' p (by rw [hwrites2]; simp)]
+    exact hagrτ p hp
+
+private theorem qualifyPhaseEmission_casGroup (epoch : Nat) {h : Emission} {t : List Emission}
+    (hcas : CASGroup h t) :
+    CASGroup (qualifyPhaseEmission epoch h) (t.map (qualifyPhaseEmission epoch)) := by
+  rcases hcas with rfl | ⟨a, p, expected, next, scope, rOrd, wOrd, rfl, rfl, hr, hw⟩
+  · exact .inl rfl
+  · exact .inr ⟨a, p, expected, next, scope, rOrd, wOrd, rfl, rfl, hr, hw⟩
+
+theorem k15TwoRoundLaunch_localNext (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ a, ((k15TwoRoundLaunch w segs).program a).NextLocal := by
+  intro a pc σ τ _ hlocal
+  cases a with
+  | thread c g lv =>
+      cases c with
+      | mk rv pid =>
+          cases pid with
+          | nil => rfl
+          | cons p ps =>
+              cases p with
+              | zero =>
+                  cases ps with
+                  | nil =>
+                      cases g with
+                      | zero =>
+                          dsimp only [k15TwoRoundLaunch, k15TwoRoundProgram] at hlocal ⊢
+                          split
+                          · rename_i h
+                            simp only [dif_pos h] at hlocal
+                            let r : Fin 2 := ⟨rv, h.1⟩
+                            let l : Fin 2 := ⟨lv, h.2⟩
+                            cases pc with
+                            | pre _ _ =>
+                                dsimp only [seqCallerAndEntry] at hlocal
+                                rw [segs.preAgent r l] at hlocal
+                                have hcongr := agentProgramLocal_next_congr_of_readFree
+                                  (k15LaneArgs_byteRangeRespects r l)
+                                  (Body.start_readFree (k15Body_readFree r)) hlocal
+                                dsimp only
+                                split
+                                · rename_i hn1
+                                  split
+                                  · rfl
+                                  · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                · rename_i h1 t1 k1 hn1
+                                  split
+                                  · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                  · rename_i h2 t2 k2 hn2
+                                    rw [hcongr, hn2, Next.emitGroup.injEq] at hn1
+                                    obtain ⟨rfl, rfl, rfl⟩ := hn1; rfl
+                            | round1 r' l' rem cur hrf hvw =>
+                                dsimp only at hlocal ⊢
+                                by_cases hrl : r' = r ∧ l' = l
+                                · rw [dif_pos hrl, dif_pos hrl]
+                                  have hcongr := agentProgramLocal_next_congr_of_readFree
+                                    (k15LaneArgs_byteRangeRespects r l) hrf hlocal
+                                  by_cases hrem : rem ≤ 1 <;> (
+                                    simp only [hrem, ↓reduceIte]
+                                    split
+                                    · rename_i hn1
+                                      split
+                                      · rfl
+                                      · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                    · rename_i h1 t1 k1 hn1
+                                      split
+                                      · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                      · rename_i h2 t2 k2 hn2
+                                        rw [hcongr, hn2, Next.emitGroup.injEq] at hn1
+                                        obtain ⟨rfl, rfl, rfl⟩ := hn1; rfl)
+                                · rw [dif_neg hrl, dif_neg hrl]
+                            | mid _ _ =>
+                                dsimp only [seqCallerAndEntry] at hlocal
+                                rw [segs.midAgent r l] at hlocal
+                                have hcongr := agentProgramLocal_next_congr_of_readFree
+                                  (k15LaneArgs_byteRangeRespects r l)
+                                  (Body.start_readFree (k15Body2_readFree r)) hlocal
+                                dsimp only
+                                split
+                                · rename_i hn1
+                                  split
+                                  · rfl
+                                  · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                · rename_i h1 t1 k1 hn1
+                                  split
+                                  · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                  · rename_i h2 t2 k2 hn2
+                                    rw [hcongr, hn2, Next.emitGroup.injEq] at hn1
+                                    obtain ⟨rfl, rfl, rfl⟩ := hn1; rfl
+                            | round2 r' l' rem cur hrf hvw =>
+                                dsimp only at hlocal ⊢
+                                by_cases hrl : r' = r ∧ l' = l
+                                · rw [dif_pos hrl, dif_pos hrl]
+                                  have hcongr := agentProgramLocal_next_congr_of_readFree
+                                    (k15LaneArgs_byteRangeRespects r l) hrf hlocal
+                                  by_cases hrem : rem ≤ 1 <;> (
+                                    simp only [hrem, ↓reduceIte]
+                                    split
+                                    · rename_i hn1
+                                      split
+                                      · rfl
+                                      · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                    · rename_i h1 t1 k1 hn1
+                                      split
+                                      · rename_i hn2; rw [hcongr] at hn1; rw [hn1] at hn2; cases hn2
+                                      · rename_i h2 t2 k2 hn2
+                                        rw [hcongr, hn2, Next.emitGroup.injEq] at hn1
+                                        obtain ⟨rfl, rfl, rfl⟩ := hn1; rfl)
+                                · rw [dif_neg hrl, dif_neg hrl]
+                            | post _ _ => rfl
+                          · rfl
+                      | succ _ => rfl
+                  | cons _ _ => rfl
+              | succ _ => rfl
+  | rank _ | cta _ | group _ _ => rfl
+
+theorem k15TwoRoundLaunch_footprints (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ a pc, (((k15TwoRoundLaunch w segs).program a).segment pc).FootprintSound := by
+  intro a pc
+  cases a with
+  | thread c g lv =>
+      cases c with
+      | mk rv pid =>
+          cases pid with
+          | nil => exact emptySeg_footprintSound _
+          | cons p ps =>
+              cases p with
+              | zero =>
+                  cases ps with
+                  | nil =>
+                      cases g with
+                      | zero =>
+                          dsimp only [k15TwoRoundLaunch, k15TwoRoundProgram]
+                          split
+                          · rename_i h
+                            let r : Fin 2 := ⟨rv, h.1⟩
+                            let l : Fin 2 := ⟨lv, h.2⟩
+                            cases pc with
+                            | pre _ _ =>
+                                exact seqCallerAndEntry_footprintSound (c := ⟨r.val, [0]⟩)
+                                  (segs.preSound r l)
+                                  (agentProgramLocal_segment_footprintSound_of_readFree
+                                    (c := ⟨r.val, [0]⟩) rfl (k15LaneArgs_byteRangeRespects r l)
+                                    (Body.start_readFree (k15Body_readFree r)))
+                                  (by rw [segs.preAgent r l]; rfl)
+                                  (by rw [segs.preAgent r l]; rfl)
+                                  (agentProgramLocal_segment_reads_empty r l
+                                    (Body.start_readFree (k15Body_readFree r)))
+                                  (k15Start_entry_writes_empty r l (Or.inl rfl))
+                            | round1 _ _ _ cur hrf _ =>
+                                exact agentProgramLocal_segment_footprintSound_of_readFree
+                                  (c := ⟨r.val, [0]⟩) rfl (k15LaneArgs_byteRangeRespects r l) hrf
+                            | mid _ _ =>
+                                exact seqCallerAndEntry_footprintSound (c := ⟨r.val, [0]⟩)
+                                  (segs.midSound r l)
+                                  (agentProgramLocal_segment_footprintSound_of_readFree
+                                    (c := ⟨r.val, [0]⟩) rfl (k15LaneArgs_byteRangeRespects r l)
+                                    (Body.start_readFree (k15Body2_readFree r)))
+                                  (by rw [segs.midAgent r l]; rfl)
+                                  (by rw [segs.midAgent r l]; rfl)
+                                  (agentProgramLocal_segment_reads_empty r l
+                                    (Body.start_readFree (k15Body2_readFree r)))
+                                  (k15Start_entry_writes_empty r l (Or.inr rfl))
+                            | round2 _ _ _ cur hrf _ =>
+                                exact agentProgramLocal_segment_footprintSound_of_readFree
+                                  (c := ⟨r.val, [0]⟩) rfl (k15LaneArgs_byteRangeRespects r l) hrf
+                            | post _ _ => exact segs.postSound r l
+                          · exact emptySeg_footprintSound _
+                      | succ _ => exact emptySeg_footprintSound _
+                  | cons _ _ => exact emptySeg_footprintSound _
+              | succ _ => exact emptySeg_footprintSound _
+  | rank _ | cta _ | group _ _ => exact emptySeg_footprintSound _
+
+theorem k15TwoRoundLaunch_pidLength (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ a c, ((k15TwoRoundLaunch w segs).start a).isSome → a.cta? = some c →
+      c.pid.length = (k15TwoRoundLaunch w segs).gridRank c.rank := by
+  intro a c hstart hcta
+  cases a with
+  | thread c' g lv =>
+      cases c' with
+      | mk rv pid =>
+          cases pid with
+          | nil => simp [k15TwoRoundLaunch] at hstart
+          | cons p ps =>
+              cases p with
+              | zero =>
+                  cases ps with
+                  | nil =>
+                      cases g with
+                      | zero =>
+                          simp only [Agent.cta?, Option.some.injEq] at hcta
+                          subst hcta; rfl
+                      | succ _ => simp [k15TwoRoundLaunch] at hstart
+                  | cons _ _ => simp [k15TwoRoundLaunch] at hstart
+              | succ _ => simp [k15TwoRoundLaunch] at hstart
+  | rank _ | cta _ | group _ _ => simp [k15TwoRoundLaunch] at hstart
+
+theorem k15TwoRoundLaunch_groups (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ a pc s h t k, ((k15TwoRoundLaunch w segs).program a).next pc s = .emitGroup h t k →
+      CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a := by
+  intro a pc s h t k hnext
+  cases a with
+  | thread c g lv =>
+      cases c with
+      | mk rv pid =>
+          cases pid with
+          | nil => cases hnext
+          | cons p ps =>
+              cases p with
+              | zero =>
+                  cases ps with
+                  | nil =>
+                      cases g with
+                      | zero =>
+                          dsimp only [k15TwoRoundLaunch, k15TwoRoundProgram] at hnext
+                          split at hnext
+                          · rename_i hrl0
+                            let r : Fin 2 := ⟨rv, hrl0.1⟩
+                            let l : Fin 2 := ⟨lv, hrl0.2⟩
+                            cases pc with
+                            | pre _ _ =>
+                                dsimp only at hnext
+                                split at hnext
+                                · cases hnext
+                                · rename_i hd tl k' hn
+                                  cases hnext
+                                  obtain ⟨hcas, hwithin, -⟩ := agentProgramLocal_next_validGroup
+                                    (Body.start_validWork _ (k15Body_atomicCasModes r)) hn
+                                  exact ⟨hcas, hwithin⟩
+                            | round1 r' l' rem cur hrf hvw =>
+                                dsimp only at hnext
+                                split at hnext
+                                · rename_i hrl
+                                  split at hnext
+                                  · cases hnext
+                                  · rename_i hd tl k' hn
+                                    cases hnext
+                                    obtain ⟨hcas, hwithin, -⟩ := agentProgramLocal_next_validGroup
+                                      (by rcases hrl with ⟨rfl, rfl⟩; exact hvw) hn
+                                    exact ⟨hcas, hwithin⟩
+                                · cases hnext
+                            | mid _ _ =>
+                                dsimp only at hnext
+                                split at hnext
+                                · cases hnext
+                                · rename_i hd tl k' hn
+                                  cases hnext
+                                  obtain ⟨hcas, hwithin, -⟩ := agentProgramLocal_next_validGroup
+                                    (Body.start_validWork _ (k15Body2_atomicCasModes r)) hn
+                                  refine ⟨qualifyPhaseEmission_casGroup 1 hcas, fun x hx => ?_⟩
+                                  rcases List.mem_cons.mp hx with rfl | hx
+                                  · exact hwithin hd (List.mem_cons_self ..)
+                                  · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+                                    exact hwithin y (List.mem_cons_of_mem _ hy)
+                            | round2 r' l' rem cur hrf hvw =>
+                                dsimp only at hnext
+                                split at hnext
+                                · rename_i hrl
+                                  split at hnext
+                                  · cases hnext
+                                  · rename_i hd tl k' hn
+                                    cases hnext
+                                    obtain ⟨hcas, hwithin, -⟩ := agentProgramLocal_next_validGroup
+                                      (by rcases hrl with ⟨rfl, rfl⟩; exact hvw) hn
+                                    refine ⟨qualifyPhaseEmission_casGroup 1 hcas, fun x hx => ?_⟩
+                                    rcases List.mem_cons.mp hx with rfl | hx
+                                    · exact hwithin hd (List.mem_cons_self ..)
+                                    · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+                                      exact hwithin y (List.mem_cons_of_mem _ hy)
+                                · cases hnext
+                            | post _ _ => cases hnext
+                          · cases hnext
+                      | succ _ => cases hnext
+                  | cons _ _ => cases hnext
+              | succ _ => cases hnext
+  | rank _ | cta _ | group _ _ => cases hnext
+
+private def K15TwoOwnerInv (c : Config K15TwoRoundState) : Prop :=
+  (∀ a, (c.pc a).isSome → ∃ r l : Fin 2, a = laneAgent r l) ∧
+  (∀ x ∈ c.history, ∀ a, x.program? = some a → x.owner = a)
+
+private theorem k15TwoRoundLaunch_start_lanes (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ a, ((k15TwoRoundLaunch w segs).start a).isSome → ∃ r l : Fin 2, a = laneAgent r l := by
+  intro a ha
+  cases a with
+  | thread c g lv =>
+      cases c with
+      | mk rv pid =>
+          cases pid with
+          | nil => simp [k15TwoRoundLaunch] at ha
+          | cons p ps =>
+              cases p with
+              | zero =>
+                  cases ps with
+                  | nil =>
+                      cases g with
+                      | zero =>
+                          dsimp only [k15TwoRoundLaunch] at ha
+                          split at ha
+                          · rename_i h; exact ⟨⟨rv, h.1⟩, ⟨lv, h.2⟩, rfl⟩
+                          · cases ha
+                      | succ _ => simp [k15TwoRoundLaunch] at ha
+                  | cons _ _ => simp [k15TwoRoundLaunch] at ha
+              | succ _ => simp [k15TwoRoundLaunch] at ha
+  | rank _ | cta _ | group _ _ => simp [k15TwoRoundLaunch] at ha
+
+private theorem k15TwoOwnerInv_initial (w : CellWrites) (segs : K15CallerSegments) (s : DistState) :
+    K15TwoOwnerInv ((k15TwoRoundLaunch w segs).initial s) :=
+  ⟨fun a ha => k15TwoRoundLaunch_start_lanes w segs a (by simpa [Launch.initial] using ha),
+   fun _ hx => nomatch hx⟩
+
+private theorem fireGroup_owner_two {w : CellWrites} {segs : K15CallerSegments}
+    {a : Agent} {m final : Machine} {es : List Emission} {vals : List (Option MemCell)}
+    (hthread : ∃ c g t, a = .thread c g t)
+    (howned : ∀ x ∈ es, x.actor.within a)
+    (hhist : ∀ x ∈ m.history, ∀ b, x.program? = some b → x.owner = b)
+    (hfg : FireGroup (k15TwoRoundLaunch w segs) a m es final vals) :
+    ∀ x ∈ final.history, ∀ b, x.program? = some b → x.owner = b := by
+  induction hfg with
+  | nil _ => exact hhist
+  | @cons s x mem pending v xs final vs _ _ _ _ _ ih =>
+      apply ih (fun y hy => howned y (List.mem_cons_of_mem _ hy))
+      intro occ hocc b hb
+      rcases List.mem_append.mp hocc with hpre | hnew
+      · exact hhist occ hpre b hb
+      · simp only [List.mem_singleton] at hnew
+        subst hnew
+        simp only [Occurrence.program?, Option.some.injEq] at hb
+        subst hb
+        obtain ⟨c, g, t, rfl⟩ := hthread
+        exact howned x (List.mem_cons_self ..)
+
+private theorem k15TwoOwnerInv_step {w : CellWrites} {segs : K15CallerSegments}
+    {c c' : Config K15TwoRoundState} {ch : Choice}
+    (hinv : K15TwoOwnerInv c) (hs : step (k15TwoRoundLaunch w segs) c ch c') :
+    K15TwoOwnerInv c' := by
+  obtain ⟨hdom, hhist⟩ := hinv
+  cases hs with
+  | @segment a _ _ _ atPC _ _ _ _ =>
+      obtain ⟨r, l, rfl⟩ := hdom a (by simp [atPC])
+      refine ⟨fun b hb => ?_, fun occ hocc b hb => ?_⟩
+      · by_cases hba : b = laneAgent r l
+        · exact ⟨r, l, hba⟩
+        · exact hdom b (by simpa [Function.update_of_ne hba] using hb)
+      · rcases List.mem_append.mp hocc with hpre | hnew
+        · exact hhist occ hpre b hb
+        · simp only [List.mem_singleton] at hnew; subst hnew
+          simp only [Occurrence.program?, Option.some.injEq] at hb; subst hb; rfl
+  | @fire a _ _ _ _ _ atPC howned hfg =>
+      obtain ⟨r, l, rfl⟩ := hdom a (by simp [atPC])
+      refine ⟨fun b hb => ?_, fireGroup_owner_two ⟨⟨r.val, [0]⟩, 0, l.val, rfl⟩ howned hhist hfg⟩
+      by_cases hba : b = laneAgent r l
+      · exact ⟨r, l, hba⟩
+      · exact hdom b (by simpa [Function.update_of_ne hba] using hb)
+  | deliver _ _ _ _ _ _ _ =>
+      refine ⟨hdom, fun occ hocc b hb => ?_⟩
+      rcases List.mem_append.mp hocc with hpre | hnew
+      · exact hhist occ hpre b hb
+      · simp only [List.mem_singleton] at hnew; subst hnew; cases hb
+
+theorem k15TwoRoundLaunch_run_owner (w : CellWrites) (segs : K15CallerSegments)
+    {s : DistState} {sched : Schedule} {f : Config K15TwoRoundState}
+    (hrun : Run (k15TwoRoundLaunch w segs) ((k15TwoRoundLaunch w segs).initial s) sched f) :
+    ∀ x ∈ f.history, ∀ a, x.program? = some a → x.owner = a := by
+  have go : ∀ {c d : Config K15TwoRoundState} {cs},
+      Run (k15TwoRoundLaunch w segs) c cs d → K15TwoOwnerInv c → K15TwoOwnerInv d := by
+    intro c d cs hr
+    induction hr with
+    | nil => exact id
+    | cons hs _ ih => exact fun hi => ih (k15TwoOwnerInv_step hi hs)
+  exact (go hrun (k15TwoOwnerInv_initial w segs s)).2
+
+theorem k15TwoRoundLaunch_nestedPath (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ s sched f, Run (k15TwoRoundLaunch w segs) ((k15TwoRoundLaunch w segs).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
+        x.owner.within y.owner ∨ y.owner.within x.owner := by
+  intro s sched f hrun x hx y hy a px py
+  have hx' := k15TwoRoundLaunch_run_owner w segs hrun x hx a px
+  have hy' := k15TwoRoundLaunch_run_owner w segs hrun y hy a py
+  left
+  rw [hx', hy']
+  cases a <;> simp [Agent.within, Agent.cta?, Agent.rankOf]
+
+theorem k15TwoRoundLaunch_uniqueThreadPath (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ s sched f, Run (k15TwoRoundLaunch w segs) ((k15TwoRoundLaunch w segs).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
+        y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b := by
+  intro s sched f hrun x hx y hy c g t ox oy a b px py
+  have hx' := k15TwoRoundLaunch_run_owner w segs hrun x hx a px
+  have hy' := k15TwoRoundLaunch_run_owner w segs hrun y hy b py
+  exact hx'.symm.trans (ox.trans (oy.symm.trans hy'))
+
+/-! ### `rosters` (#818 B) for `k15TwoRoundLaunch` from any initial `DistState` -/
+
+private def k15TwoExpected (r l : Fin 2) : List (Emission × List Emission) :=
+  k15RoundGroups 0 1 r l ++ k15RoundGroups 1 2 r l
+
+private def k15TwoGroupEntries (gs : List (Emission × List Emission)) : VeriTile.Dist.Trace :=
+  gs.flatMap fun g => (g.1 :: g.2).map fun x => (x.actor, x.event)
+
+private theorem k15TwoExpected_getElem? (r l : Fin 2) (j : Nat) (hj : j < 16) :
+    (k15TwoExpected r l)[j]? = some (k15TwoEm r l ⟨j, hj⟩, []) := by
+  interval_cases j <;> rfl
+
+private theorem k15TwoExpected_emission {r l : Fin 2} {g : Emission × List Emission}
+    (hg : g ∈ k15TwoExpected r l) :
+    ∀ x ∈ g.1 :: g.2, x.actor = laneAgent r l ∧ ∀ t, x.event ≠ .initiate t := by
+  simp only [k15TwoExpected, k15RoundGroups, List.cons_append, List.nil_append,
+    List.mem_cons, List.mem_nil_iff, or_false] at hg
+  rcases hg with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+
+private theorem k15TwoExpected_discipline (w : CellWrites) (segs : K15CallerSegments) (r l : Fin 2) :
+    RosterDiscipline (k15TwoRoundLaunch w segs) (k15TwoGroupEntries (k15TwoExpected r l)) := by
+  have roster0 := k15TwoRoundLaunch_roster w segs r ⟨0, by omega⟩
+  have roster1 := k15TwoRoundLaunch_roster w segs r ⟨1, by omega⟩
+  have mem : laneAgent r l ∈ [laneAgent r 0, laneAgent r 1] := by fin_cases l <;> simp
+  have nodup : [laneAgent r 0, laneAgent r 1].Nodup := by simp [laneAgent]
+  refine RosterDiscipline.of_entries fun i hi c barrier => ?_
+  simp only [k15TwoGroupEntries, k15TwoExpected, k15RoundGroups, List.flatMap_cons, List.flatMap_nil,
+    List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.append_nil,
+    List.length_cons, List.length_nil] at hi ⊢
+  interval_cases i <;>
+    simp only [List.getElem_cons_succ, List.getElem_cons_zero, List.take_succ_cons,
+      List.take_zero] <;>
+    refine ⟨fun b hb hc => ?_, fun cmp n m ms hw hr => ?_⟩
+  all_goals first
+    | (simp only [Event.bump?, reduceCtorEq] at hb; done)
+    | (simp only [Event.wait.injEq, reduceCtorEq] at hw; done)
+    | (simp only [Event.bump?, Option.some.injEq] at hb; subst hb; subst hc
+       simp [Counter.IsBarrier] at barrier; done)
+    | (simp only [Event.wait.injEq] at hw; obtain ⟨rfl, -⟩ := hw
+       simp [Counter.IsBarrier] at barrier; done)
+    | (simp only [Event.bump?, Option.some.injEq] at hb; subst hb; subst hc
+       first
+       | (refine ⟨_, _, roster0, nodup, rfl, mem, rfl, ?_⟩
+          first
+          | (left; simp [Trace.arrivals, Event.bump?, phaseCounter]; done)
+          | (right; exact ⟨.atomic .cta .acquire, by simp [Trace.arrivals, Event.bump?, phaseCounter]⟩))
+       | (refine ⟨_, _, roster1, nodup, rfl, mem, rfl, ?_⟩
+          first
+          | (left; simp [Trace.arrivals, Event.bump?, phaseCounter]; done)
+          | (right; exact ⟨.atomic .cta .acquire, by simp [Trace.arrivals, Event.bump?, phaseCounter]⟩)))
+    | (simp only [Event.wait.injEq] at hw; obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+       first
+       | (rw [roster0, Option.some.injEq] at hr; subst hr
+          refine ⟨mem, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?, phaseCounter])
+       | (rw [roster1, Option.some.injEq] at hr; subst hr
+          refine ⟨mem, rfl, ?_, ?_⟩ <;> simp [Trace.arrivals, Event.bump?, phaseCounter]))
+
+/-- Per-lane roster invariant for `k15TwoRoundLaunch w segs` from ANY initial `DistState`. -/
+private def K15TwoLaneRosterInv (r l : Fin 2) (c : Config K15TwoRoundState) : Prop :=
+  ∃ j, j ≤ 16 ∧
+    c.trace.filter (fun y => decide (y.1 = laneAgent r l)) =
+      k15TwoGroupEntries ((k15TwoExpected r l).take j) ∧
+    match c.pc (laneAgent r l) with
+    | none => j = 16
+    | some (.ready (.pre r' l')) => r' = r ∧ l' = l ∧ j = 0
+    | some (.ready (.round1 r' l' rem cur _ _)) =>
+        r' = r ∧ l' = l ∧ 1 ≤ j ∧ j ≤ 7 ∧ rem = 8 - j ∧
+        ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
+          cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 1 r l).drop j) ∧
+          cutsAssignOnly (k15LaneArgs r l) cur s₀ n = some Bool.true
+    | some (.ready (.mid r' l')) => r' = r ∧ l' = l ∧ j = 8
+    | some (.ready (.round2 r' l' rem cur _ _)) =>
+        r' = r ∧ l' = l ∧ 9 ≤ j ∧ j ≤ 15 ∧ rem = 16 - j ∧
+        ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
+          cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 2 r l).drop (j - 8)) ∧
+          cutsAssignOnly (k15LaneArgs r l) cur s₀ n = some Bool.true
+    | some (.ready (.post r' l')) => r' = r ∧ l' = l ∧ j = 16
+    | some (.waiting h t cont) =>
+        ∃ hlt : j < 16, h = k15TwoEm r l ⟨j, hlt⟩ ∧ t = [] ∧
+        ∀ vs : List (Option MemCell), vs.length = 1 →
+          match cont vs with
+          | .pre _ _ => False
+          | .round1 r' l' rem cur _ _ =>
+              r' = r ∧ l' = l ∧ j ≤ 6 ∧ rem = 8 - (j + 1) ∧
+              ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
+                cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 1 r l).drop (j + 1)) ∧
+                cutsAssignOnly (k15LaneArgs r l) cur s₀ n = some Bool.true
+          | .mid r' l' => r' = r ∧ l' = l ∧ j = 7
+          | .round2 r' l' rem cur _ _ =>
+              r' = r ∧ l' = l ∧ 8 ≤ j ∧ j ≤ 14 ∧ rem = 16 - (j + 1) ∧
+              ∃ s₀ n, BlockAgree ∅ s₀ (c.mem.view (laneAgent r l)) ∧
+                cuts (k15LaneArgs r l) cur s₀ n = some ((k15RoundGroups 0 2 r l).drop (j + 1 - 8)) ∧
+                cutsAssignOnly (k15LaneArgs r l) cur s₀ n = some Bool.true
+          | .post r' l' => r' = r ∧ l' = l ∧ j = 15
+
+private def K15TwoRosterInv (c : Config K15TwoRoundState) : Prop :=
+  c.pending = [] ∧
+  (∀ x, (c.pc x).isSome → ∃ r l : Fin 2, x = laneAgent r l) ∧
+  (∀ y ∈ c.trace, ∃ r l : Fin 2, y.1 = laneAgent r l) ∧
+  ∀ r l : Fin 2, K15TwoLaneRosterInv r l c
+
+private theorem K15TwoLaneRosterInv.frame {r l : Fin 2} {c c' : Config K15TwoRoundState}
+    (inv : K15TwoLaneRosterInv r l c)
+    (hpc : c'.pc (laneAgent r l) = c.pc (laneAgent r l))
+    (htr : c'.trace.filter (fun y => decide (y.1 = laneAgent r l)) =
+      c.trace.filter (fun y => decide (y.1 = laneAgent r l)))
+    (hbg : BlockAgree ∅ (c.mem.view (laneAgent r l)) (c'.mem.view (laneAgent r l))) :
+    K15TwoLaneRosterInv r l c' := by
+  obtain ⟨j, hjLe, hjTr, hjPc⟩ := inv
+  refine ⟨j, hjLe, htr.trans hjTr, ?_⟩
+  rw [hpc]
+  revert hjPc
+  rcases c.pc (laneAgent r l) with _ | st' | ⟨h', t', cont'⟩
+  · exact id
+  · cases st' with
+    | pre _ _ => exact id
+    | round1 _ _ _ _ _ _ =>
+        exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
+          ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
+    | mid _ _ => exact id
+    | round2 _ _ _ _ _ _ =>
+        exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
+          ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
+    | post _ _ => exact id
+  · intro ⟨hlt, hh, ht, hres⟩
+    refine ⟨hlt, hh, ht, fun vs hl => ?_⟩
+    have hr := hres vs hl
+    revert hr
+    cases cont' vs with
+    | pre _ _ => exact id
+    | round1 _ _ _ _ _ _ =>
+        exact fun ⟨h1, h2, h3, h4, s₁, m, ag, hc, ha⟩ =>
+          ⟨h1, h2, h3, h4, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
+    | mid _ _ => exact id
+    | round2 _ _ _ _ _ _ =>
+        exact fun ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩ =>
+          ⟨h1, h2, h3, h4, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
+    | post _ _ => exact id
+
+private theorem k15TwoRosterInv_initial (w : CellWrites) (segs : K15CallerSegments) (σ : DistState) :
+    K15TwoRosterInv ((k15TwoRoundLaunch w segs).initial σ) := by
+  refine ⟨rfl, fun x hx => k15TwoRoundLaunch_start_lanes w segs x (by simpa [Launch.initial] using hx),
+    fun y hy => by simp [Launch.initial, Machine.trace] at hy, fun r l => ⟨0, by omega, ?_, ?_⟩⟩
+  · simp [Launch.initial, Machine.trace, k15TwoGroupEntries]
+  · have hst : ((k15TwoRoundLaunch w segs).initial σ).pc (laneAgent r l) = some (.ready (.pre r l)) := by
+      fin_cases r <;> fin_cases l <;> rfl
+    rw [hst]; exact ⟨rfl, rfl, rfl⟩
+
+private theorem k15TwoRosterInv_step {w : CellWrites} {segs : K15CallerSegments}
+    {c c' : Config K15TwoRoundState} {ch : Choice}
+    (inv : K15TwoRosterInv c) (move : step (k15TwoRoundLaunch w segs) c ch c') :
+    K15TwoRosterInv c' := by
+  obtain ⟨pend, live, actors, lanes⟩ := inv
+  cases move with
+  | @segment a st seg mem atPC code owner _ success =>
+      obtain ⟨r₀, l₀, rfl⟩ := live a (by simp [atPC])
+      refine ⟨pend, fun x hx => ?_,
+        fun y hy => actors y (by simpa [Machine.trace, Occurrence.event?] using hy), fun r l => ?_⟩
+      · by_cases hxa : x = laneAgent r₀ l₀
+        · exact ⟨r₀, l₀, hxa⟩
+        · exact live x (by simpa [Function.update_of_ne hxa] using hx)
+      by_cases same : laneAgent r l = laneAgent r₀ l₀
+      · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+        obtain ⟨j, hjLe, hjTr, hpc₀⟩ := lanes r l
+        rw [atPC] at hpc₀
+        refine ⟨j, hjLe, by simpa [Machine.trace, Occurrence.event?] using hjTr, ?_⟩
+        simp only [Function.update_self]
+        cases st with
+        | pre r' l' =>
+            rcases hpc₀ with ⟨hr', hl', hf0⟩; subst r'; subst l'
+            rw [code, k15TwoRoundLaunch_prog] at success
+            obtain ⟨_, _, _, k, hnext, hcont⟩ := k15Start_entry_step (Or.inl rfl)
+              (segs.preSound r l) (segs.preAgent r l) (segs.preNoFlag r l) success
+            rw [k15TwoRoundLaunch_next_pre_emit w segs r l c.mem _ _ _ hnext]
+            dsimp only [Next.cursor]
+            refine ⟨by omega, by simp [k15TwoEm, hf0], rfl, fun vs _ => ?_⟩
+            exact ⟨rfl, rfl, by omega, by omega, by simpa [hf0] using hcont vs⟩
+        | round1 r' l' rem cur hrf hvw =>
+            rcases hpc₀ with ⟨hr', hl', hlo, hhi, hrem, s₀, n, agree, hcut, hassign⟩
+            subst r'; subst l'
+            have hdrop : (k15RoundGroups 0 1 r l).drop j =
+                (k15RoundEm 0 1 r l ⟨j, by omega⟩, []) :: (k15RoundGroups 0 1 r l).drop (j + 1) := by
+              have hlen : j < (k15RoundGroups 0 1 r l).length := by simp [k15RoundGroups]; omega
+              rw [List.drop_eq_getElem_cons hlen]
+              have ht0 : (k15RoundGroups 0 1 r l)[j].2 = [] := by
+                have hjl : j < 8 := by omega
+                interval_cases j <;> rfl
+              congr 1; exact Prod.ext rfl ht0
+            rw [hdrop] at hcut
+            obtain ⟨_, hstep⟩ := agentProgramLocal_step_of_cuts hrf agree hcut hassign
+            rw [code, k15TwoRoundLaunch_prog] at success
+            obtain ⟨_, _, k, hnext, hcont⟩ := hstep mem success
+            rw [k15TwoRoundLaunch_next_round1_emit w segs r l rem cur hrf hvw c.mem _ _ _ hnext]
+            dsimp only [Next.cursor]
+            refine ⟨by omega, by simp [k15TwoEm, show j < 8 by omega], rfl, fun vs _ => ?_⟩
+            by_cases h7 : j = 7
+            · have hrem1 : rem ≤ 1 := by omega
+              simp only [hrem1, ↓reduceIte]
+              exact ⟨trivial, trivial, h7⟩
+            · have hremGt : ¬ (rem ≤ 1) := by omega
+              simp only [hremGt, ↓reduceIte]
+              exact ⟨trivial, trivial, by omega, by omega, hcont vs⟩
+        | mid r' l' =>
+            rcases hpc₀ with ⟨hr', hl', hf8⟩; subst r'; subst l'
+            rw [code, k15TwoRoundLaunch_prog] at success
+            obtain ⟨_, _, _, k, hnext, hcont⟩ := k15Start_entry_step (Or.inr rfl)
+              (segs.midSound r l) (segs.midAgent r l) (segs.midNoFlag r l) success
+            rw [k15TwoRoundLaunch_next_mid_emit w segs r l c.mem _ _ _ hnext]
+            simp only [List.map_nil, Next.cursor]
+            refine ⟨by omega, ?_, trivial, fun vs _ => ?_⟩
+            · simp only [k15TwoEm, hf8, show ¬ (8 < 8) by omega, ↓reduceDIte]
+              exact k15TwoEm_qualify r l ⟨0, by omega⟩
+            · exact ⟨trivial, trivial, by omega, by omega, by omega, by simpa [hf8] using hcont vs⟩
+        | round2 r' l' rem cur hrf hvw =>
+            rcases hpc₀ with ⟨hr', hl', hlo, hhi, hrem, s₀, n, agree, hcut, hassign⟩
+            subst r'; subst l'
+            have hdrop : (k15RoundGroups 0 2 r l).drop (j - 8) =
+                (k15RoundEm 0 2 r l ⟨j - 8, by omega⟩, []) :: (k15RoundGroups 0 2 r l).drop (j + 1 - 8) := by
+              have hlen : j - 8 < (k15RoundGroups 0 2 r l).length := by simp [k15RoundGroups]; omega
+              rw [List.drop_eq_getElem_cons hlen]
+              have ht0 : (k15RoundGroups 0 2 r l)[j - 8].2 = [] := by
+                obtain ⟨m, hm⟩ : ∃ m, j - 8 = m := ⟨_, rfl⟩
+                have hml : m < 8 := by omega
+                simp only [hm]
+                interval_cases m <;> rfl
+              have hidxEq : j - 8 + 1 = j + 1 - 8 := by omega
+              rw [hidxEq]
+              congr 1; exact Prod.ext rfl ht0
+            rw [hdrop] at hcut
+            obtain ⟨_, hstep⟩ := agentProgramLocal_step_of_cuts hrf agree hcut hassign
+            rw [code, k15TwoRoundLaunch_prog] at success
+            obtain ⟨_, _, k, hnext, hcont⟩ := hstep mem success
+            rw [k15TwoRoundLaunch_next_round2_emit w segs r l rem cur hrf hvw c.mem _ _ _ hnext]
+            simp only [List.map_nil, Next.cursor]
+            refine ⟨by omega, ?_, trivial, fun vs _ => ?_⟩
+            · simp only [k15TwoEm, show ¬ (j < 8) by omega, ↓reduceDIte]
+              exact k15TwoEm_qualify r l ⟨j - 8, by omega⟩
+            · by_cases h15 : j = 15
+              · have hrem1 : rem ≤ 1 := by omega
+                simp only [hrem1, ↓reduceIte]
+                exact ⟨trivial, trivial, h15⟩
+              · have hremGt : ¬ (rem ≤ 1) := by omega
+                simp only [hremGt, ↓reduceIte]
+                exact ⟨trivial, trivial, by omega, by omega, by omega, hcont vs⟩
+        | post r' l' =>
+            rcases hpc₀ with ⟨hr', hl', hf16⟩; subst r'; subst l'
+            rw [k15TwoRoundLaunch_next_post]; simp [Next.cursor, hf16]
+      · obtain ⟨-, confined⟩ := (k15TwoRoundLaunch_footprints w segs (laneAgent r₀ l₀) st).confined
+          c.mem mem (code ▸ success)
+        have hloc := confined (laneAgent r l)
+          (by rw [← code, owner]; simpa [Agent.within] using same)
+          (by rw [← code, owner]; simpa [Agent.within] using Ne.symm same)
+        exact (lanes r l).frame (by simp [Function.update_of_ne same])
+          (by simp [Machine.trace, Occurrence.event?]) (blockAgree_empty_of_sameLocal hloc)
+  | @fire a h t cont final values atPC _ events =>
+      obtain ⟨r₀, l₀, rfl⟩ := live a (by simp [atPC])
+      obtain ⟨j₀, hj₀Le, htr₀, hpc₀⟩ := lanes r₀ l₀
+      rw [atPC] at hpc₀
+      obtain ⟨hjLt, rfl, rfl, resumes⟩ := hpc₀
+      have hj₀ : (k15TwoExpected r₀ l₀)[j₀]? = some (k15TwoEm r₀ l₀ ⟨j₀, hjLt⟩, []) :=
+        k15TwoExpected_getElem? r₀ l₀ j₀ hjLt
+      have expected := k15TwoExpected_emission (List.mem_of_getElem? hj₀)
+      obtain ⟨hh, hp, agree, hl⟩ := fireGroup_frame events fun x hx => (expected x hx).2
+      have trace : final.trace = c.trace ++ [((k15TwoEm r₀ l₀ ⟨j₀, hjLt⟩).actor, (k15TwoEm r₀ l₀ ⟨j₀, hjLt⟩).event)] := by
+        simp [Machine.trace, hh, Occurrence.event?]
+      have hact : (k15TwoEm r₀ l₀ ⟨j₀, hjLt⟩).actor = laneAgent r₀ l₀ := (expected _ (List.mem_cons_self ..)).1
+      refine ⟨hp.trans pend, fun x hx => ?_, fun y hy => ?_, fun r l => ?_⟩
+      · by_cases hxa : x = laneAgent r₀ l₀
+        · exact ⟨r₀, l₀, hxa⟩
+        · exact live x (by simpa [Function.update_of_ne hxa] using hx)
+      · change y ∈ final.trace at hy
+        rw [trace, List.mem_append] at hy
+        rcases hy with hy | hy
+        · exact actors y hy
+        · simp only [List.mem_singleton] at hy; subst hy; exact ⟨r₀, l₀, hact⟩
+      by_cases same : laneAgent r l = laneAgent r₀ l₀
+      · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+        refine ⟨j₀ + 1, by omega, ?_, ?_⟩
+        · change final.trace.filter _ = _
+          rw [trace, List.filter_append, htr₀, List.take_add_one, hj₀]
+          simp [k15TwoGroupEntries, hact]
+        · simp only [Function.update_self]
+          have hbg := agree (laneAgent r l)
+          have hr := resumes values (by simpa using hl)
+          revert hr
+          cases cont values with
+          | pre _ _ => exact False.elim
+          | round1 _ _ _ _ _ _ =>
+              intro ⟨h1, h2, h3, h4, s₁, m, ag, hc, ha⟩
+              exact ⟨h1, h2, by omega, by omega, h4, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
+          | mid _ _ =>
+              intro ⟨h1, h2, h7⟩
+              exact ⟨h1, h2, by omega⟩
+          | round2 _ _ _ _ _ _ =>
+              intro ⟨h1, h2, h3, h4, h5, s₁, m, ag, hc, ha⟩
+              exact ⟨h1, h2, by omega, by omega, h5, s₁, m, blockAgree_trans ag hbg, hc, ha⟩
+          | post _ _ =>
+              intro ⟨h1, h2, h15⟩
+              exact ⟨h1, h2, by omega⟩
+      · refine (lanes r l).frame (by simp [Function.update_of_ne same]) ?_ (agree _)
+        change final.trace.filter _ = _
+        have hne : decide ((k15TwoEm r₀ l₀ ⟨j₀, hjLt⟩).actor = laneAgent r l) = Bool.false :=
+          decide_eq_false (by rw [hact]; exact Ne.symm same)
+        rw [trace, List.filter_append]
+        simp [hne]
+  | @deliver pre post o =>
+      rename_i outstanding _ _ _ _ _ _
+      rw [pend] at outstanding
+      simp at outstanding
+
+theorem k15TwoRoundLaunch_rosters (w : CellWrites) (segs : K15CallerSegments) :
+    ∀ s sched f, Run (k15TwoRoundLaunch w segs) ((k15TwoRoundLaunch w segs).initial s) sched f →
+      RosterDiscipline (k15TwoRoundLaunch w segs) f.trace := by
+  intro s sched f run
+  have go : ∀ {c d : Config K15TwoRoundState} {cs},
+      Run (k15TwoRoundLaunch w segs) c cs d → K15TwoRosterInv c → K15TwoRosterInv d := by
+    intro c d cs hr
+    induction hr with
+    | nil => exact id
+    | cons first _ ih => exact fun inv => ih (k15TwoRosterInv_step inv first)
+  obtain ⟨-, -, actors, lanes⟩ := go run (k15TwoRosterInv_initial w segs s)
+  refine RosterDiscipline.of_actors fun x => ?_
+  by_cases hx : ∃ r l : Fin 2, x = laneAgent r l
+  · obtain ⟨r, l, rfl⟩ := hx
+    obtain ⟨j, -, htr, -⟩ := lanes r l
+    rw [htr]
+    refine (k15TwoExpected_discipline w segs r l).of_prefix
+      ⟨k15TwoGroupEntries ((k15TwoExpected r l).drop j), ?_⟩
+    rw [k15TwoGroupEntries, k15TwoGroupEntries, k15TwoGroupEntries,
+      ← List.flatMap_append, List.take_append_drop]
+  · rw [List.filter_eq_nil_iff.2 fun y hy hyx => hx (by
+      obtain ⟨r, l, e⟩ := actors y hy
+      exact ⟨r, l, (of_decide_eq_true hyx).symm.trans e⟩)]
+    exact RosterDiscipline.of_quiet (by simp)
+
+/-- Unconditional `SoundLaunch` for the two-round sequential K15 cursor launch
+`k15TwoRoundLaunch w segs` (`#1259`), for arbitrary `CellWrites` and arbitrary
+`K15CallerSegments`, including `FootprintSound` for `seqCallerAndEntry` and
+two-epoch `RosterDiscipline` (`#818 B`) over `k15Programs`-derived rosters. -/
+theorem k15TwoRoundLaunch_sound (w : CellWrites) (segs : K15CallerSegments) :
+    SoundLaunch (k15TwoRoundLaunch w segs) where
+  localNext := k15TwoRoundLaunch_localNext w segs
+  footprints := k15TwoRoundLaunch_footprints w segs
+  pidLength := k15TwoRoundLaunch_pidLength w segs
+  groups := k15TwoRoundLaunch_groups w segs
+  nestedPath := k15TwoRoundLaunch_nestedPath w segs
+  uniqueThreadPath := k15TwoRoundLaunch_uniqueThreadPath w segs
+  rosters := k15TwoRoundLaunch_rosters w segs
+
 #axiomsClean k15Cuts_eq_expected_target2
 #axiomsClean k15Round_flags_within_2n
 #axiomsClean k15Round_bank1_oob_host_n
 #axiomsClean k15CursorLaunch_barrier_hb
 #axiomsClean k15TwoRound_barrier_hb
+#axiomsClean k15TwoRoundLaunch_sound
 
 end VeriTile.Bench.T06.Proofs.FallbackBarrier
