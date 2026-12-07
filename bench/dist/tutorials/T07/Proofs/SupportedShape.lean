@@ -1,3 +1,5 @@
+import bench.dist.tutorials.T07.Proofs.GroupedIndex
+import VeriTile.Triton.Float.SignedCast
 import bench.dist.tutorials.T07.Proofs.Concurrent
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import Mathlib.Logic.Equiv.Fin.Rotate
@@ -352,6 +354,182 @@ theorem accepted_wait_coverage {w l rows bm rank : Nat} (accepts : hostAccepts w
   obtain ⟨rank_ok, local_pos, rows_pos, block_pos, domain⟩ := (hostAccepts_iff ..).mp accepts
   exact source_wait_coverage Bool.true domain (by omega) local_pos rows_pos block_pos
     ⟨rank, rank_ok⟩ N K bn bk group sms value col fit
+
+
+/-- The register view before advancing the K17 persistent tile ID. On the
+first turn the previous ID can be negative. -/
+def groupedEntry (rows cols group sms tile : Nat) : BlockState :=
+  slot (slot (slot default "num_pid_m" rows) "num_pid_in_group" (↑(group * cols : Nat)))
+    "tile_id" ((tile : Int) - sms)
+
+private theorem increment_word (rows cols group sms tile : Nat) :
+    evalOp (Op.intToSigned 32 (addi (vr "tile_id") (.constInt sms))) (groupedEntry rows cols group sms tile) =
+      some (Tile.scalar ((BitVec.ofInt 32 (tile:Int)).toInt)) := by
+  let s := groupedEntry rows cols group sms tile
+  have prev : evalOp (vr "tile_id") s = some (Tile.scalar ((tile:Int) - (sms:Int))) := by rfl'
+  have inc : evalOp (addi (vr "tile_id") (.constInt sms)) s = some (Tile.scalar (tile:Int)) := by
+    simp only [addi,evalOp,prev,bind,Option.bind_some,Tile.bop,Tile.scalar,NumericDType.add,Int.sub_add_cancel]
+  rw [eval_intToSigned,inc]
+  rfl
+
+/-- Execute the signed tile-ID increment at the first instruction in the
+source branch. Its input register contains the previous round's signed ID. -/
+def nextTileId (body : Body) (s : BlockState) : Option Int := do
+  let op ← (selectedCode body).head?
+  let out ← stepStmt op s
+  let x ← out.regs .int [] "tile_id"
+  return x.data PUnit.unit
+
+theorem signed_turn (fixed : Bool) (w l m bm r N K bn bk group sms value rows cols tile : Nat)
+    (fit : sms < 2^31) :
+    nextTileId (sourceBody fixed m N K r w bm bn bk group sms value l fit)
+      (groupedEntry rows cols group sms tile) = some ((BitVec.ofInt 32 (tile:Int)).toInt) := by
+  let s := groupedEntry rows cols group sms tile
+  let op := Op.intToSigned 32 (addi (vr "tile_id") (.constInt sms))
+  have quoted : (selectedCode (sourceBody fixed m N K r w bm bn bk group sms value l fit)).head? =
+      some (seti "tile_id" op) := by cases fixed <;> rfl
+  have val : evalOp op s = some (Tile.scalar ((BitVec.ofInt 32 (tile:Int)).toInt)) :=
+    increment_word rows cols group sms tile
+  change nextTileId _ s = _
+  unfold nextTileId
+  rw [quoted]
+  simp only [seti,stepStmt,val,bind,Option.bind_some,BlockState.setReg_same,pure,Tile.scalar]
+
+private def groupedOps (group sms : Nat) : List Stmt :=
+  [seti "tile_id" (Op.intToSigned 32 (addi (vr "tile_id") (.constInt sms))),
+   seti "group_id" (divi (vr "tile_id") (vr "num_pid_in_group")),
+   seti "first_pid_m" (muli (vr "group_id") (ni group)),
+   seti "group_size_m" (smallest (subi (vr "num_pid_m") (vr "first_pid_m")) (ni group)),
+   seti "pid_m" (addi (vr "first_pid_m") (modi (vr "tile_id") (vr "group_size_m"))),
+   seti "pid_n" (divi (modi (vr "tile_id") (vr "num_pid_in_group")) (vr "group_size_m"))]
+
+private def groupedPair (ss : List Stmt) (s : BlockState) : Option (Int × Int) := do
+  let out ← stepStmts ss s
+  let row ← out.regs .int [] "pid_m"
+  let col ← out.regs .int [] "pid_n"
+  return (row.data PUnit.unit,col.data PUnit.unit)
+
+/-- Run all six assignments from the tile-ID increment up to the row swizzle. -/
+def sourceGrouped (body : Body) := groupedPair ((selectedCode body).take 6)
+
+private theorem grouped_next (stmt : Stmt) (ss : List Stmt) (s t : BlockState) (out)
+    (h : stepStmt stmt s = some t) (tail : groupedPair ss t = out) :
+    groupedPair (stmt::ss) s = out := by simpa only [groupedPair,stepStmts,h] using tail
+
+theorem grouped_from_source (fixed : Bool) (w l m bm r N K bn bk group sms value rows cols tile : Nat)
+    (fit : sms < 2^31) (indexFits : tile < 2^31) (hc : 0 < cols) (hg : 0 < group)
+    (valid : tile < rows * cols) :
+    let pair := Grouped.coords rows cols group tile
+    sourceGrouped (sourceBody fixed m N K r w bm bn bk group sms value l fit)
+      (groupedEntry rows cols group sms tile) = some ((pair.1:Int),(pair.2:Int)) := by
+  let body := sourceBody fixed m N K r w bm bn bk group sms value l fit
+  have quoted : (selectedCode body).take 6 = groupedOps group sms := by cases fixed <;> rfl
+  let span := group*cols
+  let first := Grouped.firstRow cols group tile
+  let size := Grouped.height rows cols group tile
+  have inside := (Grouped.bounds hc hg valid).1
+  let s := groupedEntry rows cols group sms tile
+  let t := slot s "tile_id" tile
+  let u := slot t "group_id" (↑(tile / span : Nat))
+  let v := slot u "first_pid_m" first
+  have narrow : evalOp (Op.intToSigned 32 (addi (vr "tile_id") (.constInt sms))) s =
+      some (Tile.scalar (tile:Int)) := by
+    rw [show s = groupedEntry rows cols group sms tile from rfl,increment_word]
+    congr 2
+    apply BitVec.toInt_ofInt_eq_self (by decide) <;> norm_num
+    omega
+  have rem' : evalOp (subi (vr "num_pid_m") (vr "first_pid_m")) v = some (Tile.scalar ((rows-first:Nat):Int)) := by
+    have h := Nat.le_of_lt inside
+    rw [Int.natCast_sub h]
+    rfl'
+  have smallest' : evalOp (smallest (subi (vr "num_pid_m") (vr "first_pid_m")) (ni group)) v =
+      some (Tile.scalar (size:Int)) := by
+    simp only [smallest,evalOp,rem',literal,bind,Option.bind_some,Tile.scalar,Tile.select,Tile.cop,
+      ComparableDType.lt]
+    apply congrArg some
+    apply Tile.ext
+    intro i
+    change (if decide (((rows-first:Nat):Int) < (group:Int)) = Bool.true then ((rows-first:Nat):Int) else (group:Int)) =
+      ((min (rows-first) group : Nat):Int)
+    simp only [decide_eq_true_eq]
+    split <;> rename_i h
+    · rw [min_eq_left (by omega : rows-first ≤ group)]
+    · rw [min_eq_right (by omega : group ≤ rows-first)]
+  change groupedPair _ _ = _
+  rw [quoted,groupedOps]
+  apply grouped_next _ _ _ _ _ (nat_step s _ _ tile narrow)
+  apply grouped_next _ _ _ _ _ (nat_step t _ _ _ (eval_divi _ _ _ tile span (by rfl') (by rfl')))
+  apply grouped_next _ _ _ _ _ (nat_step u _ _ first (eval_muli _ _ _ (tile/span) group (by rfl') (literal _ _)))
+  apply grouped_next _ _ _ _ _ (nat_step v _ _ size smallest')
+  apply grouped_next _ _ _ _ _ (nat_step _ _ _ _ (eval_addi _ _ _ first (tile%size) (by rfl')
+    (eval_modi _ _ _ tile size (by rfl') (by rfl'))))
+  apply grouped_next _ _ _ _ _ (nat_step _ _ _ _ (eval_divi _ _ _ (tile%span) size
+    (eval_modi _ _ _ tile span (by rfl') (by rfl')) (by rfl')))
+  simp only [groupedPair,stepStmts,slot,BlockState.setReg_same,bind,Option.bind_some,pure]
+  rfl'
+
+/-- Over the repaired host's domain, the grouped source cut and the row-swizzle
+cut compose to a bijection onto all output tile coordinates. The launch metadata
+supplies a positive column grid/group. The tile count and hence every valid
+zero-based tile ID must fit signed int32. -/
+theorem accepted_grouped_tiles {w l rows bm rank : Nat} (accepts : hostAccepts w l rows bm rank = Bool.true)
+    (N K bn bk group sms value : Nat) (fit : sms < 2^31)
+    (hc : 0 < cdiv N bn) (hg : 0 < group) (countFits : cdiv (w*rows) bm * cdiv N bn < 2^31) :
+    let nr := cdiv (w*rows) bm
+    let nc := cdiv N bn
+    let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk group sms value l fit
+    ∃ grid : Fin (nr*nc) ≃ Fin nr × Fin nc, ∀ t : Fin (nr*nc),
+      ∃ pre : Fin nr,
+        sourceGrouped body (groupedEntry nr nc group sms t) = some ((pre.val:Int),((grid t).2.val:Int)) ∧
+        sourceSwizzle body (rowEntry w l rank pre nr (cdiv rows bm)) = some ((grid t).1.val:Int) := by
+  obtain ⟨rankOk,hl,hr,hb,domain⟩ := (hostAccepts_iff ..).mp accepts
+  obtain ⟨sw,hSw⟩ := source_permutation Bool.true domain (by omega) hl hr hb
+    ⟨rank,rankOk⟩ N K bn bk group sms value fit
+  obtain ⟨grid,arith⟩ := Grouped.permutation (rows := cdiv (w*rows) bm) hc hg
+  refine ⟨grid.trans (sw.prodCongr (Equiv.refl _)),fun t => ⟨(grid t).1,?_,(hSw (grid t).1).1⟩⟩
+  have src := grouped_from_source Bool.true w l (w*rows) bm rank N K bn bk group sms value
+    (cdiv (w*rows) bm) (cdiv N bn) t.val fit (by have := t.isLt; omega) hc hg t.isLt
+  rw [←arith t] at src
+  exact src
+
+/-- Natural-number geometry accepted by the repaired host, including cx after
+it obtains the GEMM SM budget. The source launch fixes GROUP_SIZE_M to 8. -/
+def launchAccepts (w l rows bm rank N K bn bk sms : Nat) : Bool :=
+  let M := w * rows
+  let tm := cdiv M bm
+  let tn := cdiv N bn
+  let tk := cdiv K bk
+  hostAccepts w l rows bm rank && decide (0 < bn ∧ 0 < bk ∧ 0 < sms ∧
+    max (max (M + bm) (N + bn)) (K + bk) ≤ 2^31 ∧
+    max (max (tm * tn) (8 * tn)) (tk * cdiv (tm * tn) sms) < 2^31)
+
+/-- Every guarded host geometry has the grouped-source permutation, including
+an empty column grid. The SM budget has the source quotation’s signed width. -/
+theorem accepted_launch_tiles {w l rows bm rank N K bn bk : Nat} {sms : Fin (2^31)}
+    (accepts : launchAccepts w l rows bm rank N K bn bk sms = Bool.true)
+    (value : Nat) :
+    let nr := cdiv (w*rows) bm
+    let nc := cdiv N bn
+    let body := sourceBody Bool.true (w*rows) N K rank w bm bn bk 8 sms value l sms.isLt
+    ∃ grid : Fin (nr*nc) ≃ Fin nr × Fin nc, ∀ t : Fin (nr*nc), ∃ pre : Fin nr,
+      sourceGrouped body (groupedEntry nr nc 8 sms t) = some ((pre.val:Int),((grid t).2.val:Int)) ∧
+      sourceSwizzle body (rowEntry w l rank pre nr (cdiv rows bm)) = some ((grid t).1.val:Int) := by
+  simp only [launchAccepts, Bool.and_eq_true, decide_eq_true_eq, max_lt_iff] at accepts
+  obtain ⟨shape, _, _, _, _, ⟨⟨count, _⟩, _⟩⟩ := accepts
+  by_cases hc : 0 < cdiv N bn
+  · exact accepted_grouped_tiles shape N K bn bk 8 sms value sms.isLt hc (by decide) count
+  · have noCol (x : Fin (cdiv N bn)) : False := by have := x.isLt; omega
+    have noTile (x : Fin (cdiv (w*rows) bm * cdiv N bn)) : False := by
+      have h : cdiv N bn = 0 := by omega
+      simpa [h] using x.isLt
+    exact ⟨⟨fun x => (noTile x).elim, fun p => (noCol p.2).elim,
+      fun x => (noTile x).elim, fun p => (noCol p.2).elim⟩, fun x => (noTile x).elim⟩
+
+#axiomsClean accepted_launch_tiles
+#print_trust_assumptions accepted_launch_tiles
+
+#axiomsClean accepted_grouped_tiles
+#print_trust_assumptions accepted_grouped_tiles
 
 #axiomsClean hostAccepts_iff
 #axiomsClean accepted_wait_coverage

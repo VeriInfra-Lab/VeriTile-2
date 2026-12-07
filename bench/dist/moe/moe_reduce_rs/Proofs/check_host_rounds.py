@@ -116,7 +116,34 @@ class Kernel:
                     return flag.cells[index] == waitValue
 
                 env.update(st=store, dl=SimpleNamespace(wait=wait))
-                self.rt.active.queue.append(lambda e=env: evaluate(expr, e))
+                if not producing:
+                    self.rt.active.queue.append(lambda e=env: evaluate(expr, e))
+                    continue
+
+                elected, = [n for n in ast.walk(node) if isinstance(n, ast.If) and n.body
+                            and isinstance(n.body[0], ast.Assign) and isinstance(n.body[0].value, ast.Call)
+                            and ast.unparse(n.body[0].value.func) == "atomic_add"]
+                suite = compile(ast.Module(elected.body, []), "<D4 elected producer>", "exec")
+                counter = bindings["counter_ptr"]
+
+                def add(address, value, *, semantic, scope):
+                    tensor, index = address
+                    assert tensor is counter and tensor.dtype == "i32" and scope == "gpu"
+                    assert semantic == self.rt.counter_order and value == 1
+                    old = tensor.cells[index]
+                    tensor.cells[index] += value
+                    self.rt.counter_reads.append((epoch, index, old))
+                    return old
+
+                def reset(address, value):
+                    tensor, index = address
+                    assert tensor is counter and value == 0 and tensor.cells[index] == 2
+                    tensor.cells[index] = value
+
+                # Supply two live tiles per chunk at the elected-branch boundary.
+                env.update(atomic_add=add, tl=SimpleNamespace(store=reset), num_block_m=2, tiles_n_this_group=1)
+                for _ in range(2):
+                    self.rt.active.queue.append(lambda e=env: exec(suite, {"__builtins__": {}}, e))
         return launch
 
 
@@ -125,7 +152,9 @@ def evaluate(node, bindings):
 
 
 class Runtime:
-    def __init__(self, mesh):
+    def __init__(self, mesh, fixed):
+        self.counter_order = "acq_rel" if fixed else "release"
+        self.counter_reads = []
         self.current, self.reduce = Stream(), Stream()
         self.active = self.current
         self.epoch = 0
@@ -166,7 +195,7 @@ class Runtime:
 
 
 def run(path, fixed, persistent, mesh, rank):
-    rt = Runtime(mesh)
+    rt = Runtime(mesh, fixed)
     create, invoke = rt.load(path)
     ctx = create(rank, 2, 2, 128, 128, 2, 2, "bf16", n_chunks_max=2)
     flag = ctx.gemm_done_flag
@@ -192,6 +221,9 @@ def run(path, fixed, persistent, mesh, rank):
     final = rt.reads[2:]
     assert final == ([(2, 0, 0, 0), (2, 0, 1, 2), (2, 1, 1, 2)] if fixed else early), final
     assert flag.writers == [2, 2]
+    assert rt.counter_reads == [(call, chunk, old)
+                                for call in (1, 2) for chunk in (0, 1) for old in (0, 1)]
+    assert ctx.gemm_counter.cells == [0, 0]
     producer = PRODUCE + ("_persistent_kernel" if persistent else "_kernel")
     consumer = (MESH if mesh else RING) + "_kernel"
     assert rt.launches == [producer, consumer] * 2
@@ -204,7 +236,8 @@ def main():
                 for rank in (0, 1):
                     run(HERE / name, fixed, persistent, mesh, rank)
     print("D4: 16 two-invocation host replays across two PEs; both producer variants and both consumer topologies; "
-          "original reads prior call's two ones; moved reset blocks until this call publishes.")
+          "original reads prior call's two ones; moved reset blocks until this call publishes; "
+          "both calls read 0 then 1 on each counter and plain-reset both to 0.")
 
 
 if __name__ == "__main__":

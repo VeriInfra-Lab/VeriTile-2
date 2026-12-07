@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:1-961
 # Licence: MIT
-# Changes: patched against the pinned source; move the per-launch ready reset before the consumer captures the producer prefix
+# Changes: patched against the pinned source; move the per-launch ready reset before stream capture and use acq_rel for both producer counters and the ring last-arriver counter
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -243,7 +243,7 @@ def moe_gather_rs_grouped_gemm_kernel(
     thread_idx = tid(axis=0)
     __syncthreads()
     if thread_idx == 0:
-        count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
+        count = atomic_add(counter_ptr + group_id, 1, semantic="acq_rel", scope="gpu")
         if count == num_block_m * tiles_n_this_group - 1:
             st(barrier_ptr + group_id, 1, semantic="release", scope="gpu")
             tl.store(counter_ptr + group_id, 0)  # reset counter
@@ -324,7 +324,7 @@ def moe_gather_rs_grouped_gemm_persistent_kernel(
 
         __syncthreads()
         if tid(0) == 0:
-            count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
+            count = atomic_add(counter_ptr + group_id, 1, semantic="acq_rel", scope="gpu")
             if count == num_block_m * tiles_n_this_group - 1:
                 st(barrier_ptr + group_id, 1, semantic="release", scope="sys")
                 tl.store(counter_ptr + group_id, 0)
@@ -723,7 +723,7 @@ def reduce_topk_reduce_scatter_ring_intra_node_kernel(
             # notify peer: warp specialization helps a lot here.
             __syncthreads()
             if thread_idx == 0:
-                value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="release")
+                value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="acq_rel")
                 if value == npid - 1:  # all done.
                     libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,
                                               libshmem_device.NVSHMEM_SIGNAL_SET, peer)
