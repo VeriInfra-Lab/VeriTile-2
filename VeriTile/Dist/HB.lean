@@ -107,8 +107,8 @@ def BarrierCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : 
     (h[r]? >>= Occurrence.event?) = some (a, .bump ⟨.rendezvous n, .add, 1, .shmem o⟩) ∧
     RoundEdge l h p r j
 
-/-- #819 Decision A (owner, 2026-12-05, decision list cl item 2; proposed for signature
-in the M6 round of #1091). A `quiet` completes the issuer's earlier transfers: "At the
+/-- #819 Decision A (owner, 2026-12-05, decision list cl item 2; signed by the owner in
+the M6 round of #1091 on 2026-12-07, decision list m6). A `quiet` completes the issuer's earlier transfers: "At the
 completion of nvshmem_quiet, the data has been copied into the dest array on the destination PE"
 (LIT-c06, E-NV2). The delivery at `i` of a transfer that `a` issued with its completion on
 `a`'s delivery count is counted by a wait at `q` on that count (`CountingEdge` without its
@@ -120,7 +120,11 @@ synchronizes with the acquire at `j` by `o` (a reads-from or a counting edge, as
 `DirectHB`). The edge from the delivery to `j` holds only for the transfer's destination
 cells, and D2 applies at the observer: under `.ownRank`, `o` must be on the cell's rank
 (E-NV2, E-NV15), so LIT-c08's third-rank reader still races. Under `.global` the counting,
-program-order and synchronization edges already give this order. -/
+program-order and synchronization edges already give this order. Scope limit (owner,
+2026-12-07, decision list m6, S3 (i)): the edge is narrower than Decision A's wording for two
+publication forms, a signalling put after the quiet and a barrier after the quiet before
+the publication; they get no edge here. This can only report a race that Decision A
+excludes, never hide one; an edge is added when a target row needs it. -/
 def QuietCompletionEdge (l : Launch P) (h : History) (p : Addr) (i j : Nat) : Prop :=
   ∃ a t s q r b o e, h[i]? = some (.delivered a t s) ∧ p ∈ t.dst ∧
     (∃ c ∈ t.completion, c.counter = .delivered a) ∧
