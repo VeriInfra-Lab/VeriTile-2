@@ -308,17 +308,21 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
-        # Both plain dict literal and types.MappingProxyType({...}) are accepted in step 1 (#1215).
+        # Plain dict literal in the working tree is refused in step 2 (#1215).
         base_entries = {('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'}
         self.write_witnesses_py(base_entries, mapping_proxy=False)
         proc = self.run_base()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertIn('2 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
-        # Appending runtime item assignment fails both check_frozen_base (plain dict & proxy) and Python execution (#1215).
-        self.write_witnesses_py(base_entries, mapping_proxy=False, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        # Bare `MappingProxyType({...})` (without `types.`) is also refused so only one spelling is accepted.
+        self.witnesses_py.write_text(
+            "from types import MappingProxyType\nPENDING = frozenset('''\n'''.split())\n"
+            "PROP_PREMISE_EXEMPT = MappingProxyType({('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'})\n"
+        )
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        # Appending runtime item assignment fails both check_frozen_base and Python execution (#1215).
         self.write_witnesses_py(base_entries, mapping_proxy=True, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
@@ -327,11 +331,7 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
                                    cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertNotEqual(exec_proc.returncode, 0, exec_proc.stdout)
         self.assertIn('TypeError', exec_proc.stdout)
-        # Appending runtime .update() fails both check_frozen_base (plain dict & proxy) and Python execution (#1215).
-        self.write_witnesses_py(base_entries, mapping_proxy=False, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
-        proc = self.run_base()
-        self.assertNotEqual(proc.returncode, 0, proc.stdout)
-        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        # Appending runtime .update() fails both check_frozen_base and Python execution (#1215).
         self.write_witnesses_py(base_entries, mapping_proxy=True, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
