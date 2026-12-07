@@ -38,13 +38,16 @@ open private K15Run1Inv k15Run1Inv_initial k15Run1Inv_step
   K15Run1Inv.pendingEmpty K15Run1Inv.liveOnly K15Run1Inv.fired K15Run1Inv.firedLe
   K15Run1Inv.posLt K15Run1Inv.posMono K15Run1Inv.posIssued K15Run1Inv.histClassify
   K15Run1Inv.pcSync K15Run1Inv.flag0Val K15Run1Inv.flag1Val K15Run1Inv.phaseVal
-  K15Run2Inv k15Run2Inv_initial k15Run2Inv_step laneAgent_inj
+  K15Run2Inv k15Run2Inv_initial k15Run2Inv_step k15Run2Inv_run laneAgent_inj
   K15Run2Inv.pendingEmpty K15Run2Inv.liveOnly K15Run2Inv.fired K15Run2Inv.firedLe
   K15Run2Inv.posLt K15Run2Inv.posMono K15Run2Inv.posIssued K15Run2Inv.histClassify
   K15Run2Inv.pcSync K15Run2Inv.flag0Val K15Run2Inv.flag1Val K15Run2Inv.phase0Val K15Run2Inv.phase1Val
+  K15Run2Inv.ld1r1Order K15Run2Inv.ld1r2Order
   k15TwoRoundLaunch_prog k15TwoRoundLaunch_next_pre_emit k15TwoRoundLaunch_next_round1_emit
   k15TwoRoundLaunch_next_mid_emit k15TwoRoundLaunch_next_round2_emit k15TwoRoundLaunch_next_post
   k15Cuts_any_state_target1 k15Cuts_any_state_target2 k15Body2_readFree seqCallerAndEntry
+  k15Start_entry_step agentProgramLocal_step_of_cuts fireGroup_singleton_inv fire_cell_eq_of_nonwriting
+  run_snoc run_ind_snoc
   from bench.dist.tutorials.T06.Proofs.FallbackBarrier
 
 /-! ## 1. Concrete zero-initialized state and payload caller segments -/
@@ -262,15 +265,21 @@ theorem k15_oneRound_concrete_hb (sched : Schedule) (final : Config K15State)
       (le_refl _) (by rw [(hiss 1 0 ⟨2, by omega⟩).2]; rfl)
       (le_refl _) (by rw [(hiss 0 1 ⟨7, by omega⟩).2]; rfl)
 
+/-- Unconditional `SoundLaunch` for the concrete two-round payload launch (`#1259`). -/
+theorem k15_twoRound_sound :
+    SoundLaunch (k15TwoRoundLaunch putCellWrites payloadSegs) :=
+  k15TwoRoundLaunch_sound putCellWrites payloadSegs
+
 /-- Concrete two-round client on `k15TwoRoundLaunch putCellWrites payloadSegs`
-(hand-written two-round launch without a `SoundLaunch` proof):
+(whose `SoundLaunch` is proved by `k15_twoRound_sound`):
 on every complete run from `k15ZeroInit`:
 - all `2n = 4` flag words on both ranks finish at `2`;
 - `pos1`/`pos2` are tied to the real round-1 and round-2 `.issued` occurrences in
   `final.history`, and bank-1 alternation holds across rounds
   (`pos1 l r 4 < pos1 r l 5 < pos2 l r 4 < pos2 r l 5`);
-- `prePos 0 0`, `midPos 1 1`, `postPos 0 0` are tied to the `.segment` occurrences
-  with the declared footprints of `prePayloadSeg 0 0` (`∅ / {payload1 0 0}`),
+- `prePos 0 0`, `midPos 1 1`, `postPos 0 0` are tied via `SegmentAt` to the real
+  prefix configurations along `sched` and their `.segment` occurrences with the
+  declared footprints of `prePayloadSeg 0 0` (`∅ / {payload1 0 0}`),
   `midPayloadSeg 1 1` (`{payload1 1 1} / {payload2 1 1}`), and
   `postPayloadSeg 0 0` (`{payload2 0 0} / ∅`), bracketed by rounds 1 and 2;
 - round 1 orders `prePos 0 0` happens-before `midPos 1 1` on `payload1 0 0`, and
@@ -287,11 +296,17 @@ theorem k15_twoRound_concrete_hb (sched : Schedule) (final : Config K15TwoRoundS
       (∀ r l, pos1 l r ⟨4, by omega⟩ < pos1 r l ⟨5, by omega⟩ ∧
         pos1 r l ⟨5, by omega⟩ < pos2 l r ⟨4, by omega⟩ ∧
         pos2 l r ⟨4, by omega⟩ < pos2 r l ⟨5, by omega⟩) ∧
-      (final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) ∧
+      (SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+          (laneAgent 0 0) (prePayloadSeg 0 0) (prePos 0 0) ∧
+        final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) ∧
         prePos 0 0 < pos1 0 0 ⟨0, by omega⟩) ∧
-      (final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) ∧
+      (SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+          (laneAgent 1 1) (midPayloadSeg 1 1) (midPos 1 1) ∧
+        final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) ∧
         pos1 1 1 ⟨7, by omega⟩ < midPos 1 1 ∧ midPos 1 1 < pos2 1 1 ⟨0, by omega⟩) ∧
-      (final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) ∧
+      (SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+          (laneAgent 0 0) (postPayloadSeg 0 0) (postPos 0 0) ∧
+        final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) ∧
         pos2 0 0 ⟨7, by omega⟩ < postPos 0 0) ∧
       HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload1 0 0)
         (prePos 0 0) (midPos 1 1) ∧
@@ -299,15 +314,21 @@ theorem k15_twoRound_concrete_hb (sched : Schedule) (final : Config K15TwoRoundS
         (midPos 1 1) (postPos 0 0) := by
   obtain ⟨hflags, prePos, midPos, postPos, pos1, pos2, hposIss, hposMono, _, hnonOver, hsegs, hhb1, hhb2⟩ :=
     k15TwoRound_barrier_hb putCellWrites payloadSegs k15ZeroInit k15ZeroInit_flagsZero sched final hrun hcomp
+  have hpreSat : SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+      (laneAgent 0 0) (prePayloadSeg 0 0) (prePos 0 0) := (hsegs 0 0).2.1
+  have hmidSat : SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+      (laneAgent 1 1) (midPayloadSeg 1 1) (midPos 1 1) := (hsegs 1 1).2.2.2.2.1
+  have hpostSat : SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+      (laneAgent 0 0) (postPayloadSeg 0 0) (postPos 0 0) := (hsegs 0 0).2.2.2.2.2.2.2.2.1
   have hpre00 : final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) := by
-    obtain ⟨_, ⟨_, h⟩, _⟩ := hsegs 0 0
-    simpa [payloadSegs, prePayloadSeg] using h
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, h, _⟩ := hpreSat
+    simpa [prePayloadSeg] using h
   have hmid11 : final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) := by
-    obtain ⟨_, _, _, _, ⟨_, h⟩, _⟩ := hsegs 1 1
-    simpa [payloadSegs, midPayloadSeg] using h
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, h, _⟩ := hmidSat
+    simpa [midPayloadSeg] using h
   have hpost00 : final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) := by
-    obtain ⟨_, _, _, _, _, _, _, _, ⟨_, h⟩, _⟩ := hsegs 0 0
-    simpa [payloadSegs, postPayloadSeg] using h
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, h, _⟩ := hpostSat
+    simpa [postPayloadSeg] using h
   have hpreLt : prePos 0 0 < pos1 0 0 ⟨0, by omega⟩ := (hsegs 0 0).2.2.1
   have hmidLt1 : pos1 1 1 ⟨7, by omega⟩ < midPos 1 1 := (hsegs 1 1).2.2.2.2.2.1
   have hmidLt2 : midPos 1 1 < pos2 1 1 ⟨0, by omega⟩ := (hsegs 1 1).2.2.2.2.2.2.1
@@ -316,7 +337,7 @@ theorem k15_twoRound_concrete_hb (sched : Schedule) (final : Config K15TwoRoundS
   have h02_2 : pos2 1 1 ⟨0, by omega⟩ < pos2 1 1 ⟨2, by omega⟩ := (hposMono 1 1 ⟨0, by omega⟩ ⟨2, by omega⟩ (by dsimp; omega)).2
   refine ⟨hflags, prePos, midPos, postPos, pos1, pos2,
     fun r l k => ⟨(hposIss r l k).2.1, (hposIss r l k).2.2.2⟩,
-    hnonOver, ⟨hpre00, hpreLt⟩, ⟨hmid11, hmidLt1, hmidLt2⟩, ⟨hpost00, hpostGt⟩, ?_, ?_⟩
+    hnonOver, ⟨hpreSat, hpre00, hpreLt⟩, ⟨hmidSat, hmid11, hmidLt1, hmidLt2⟩, ⟨hpostSat, hpost00, hpostGt⟩, ?_, ?_⟩
   · exact hhb1 0 0 1 1 (payload1 0 0) (prePos 0 0) (midPos 1 1)
       (by omega) (by rw [hpre00]; rfl) (le_of_lt hmidLt1) (by rw [hmid11]; rfl)
   · exact hhb2 1 1 0 0 (payload2 1 1) (midPos 1 1) (postPos 0 0)
@@ -852,8 +873,8 @@ theorem k15_oneRound_completes_concrete :
   obtain ⟨hflags, pos, hhb0, hhb1⟩ := k15_oneRound_concrete_hb _ f4 hrun hcomp
   exact ⟨_, f4, hrun, hcomp, hflags, pos, hhb0, hhb1⟩
 
-private theorem k15Run2Inv_fired_eq {c : Config K15TwoRoundState}
-    (inv : K15Run2Inv putCellWrites payloadSegs c) (r l : Fin 2) :
+private theorem k15Run2Inv_fired_eq {init : DistState} {s : Schedule} {c : Config K15TwoRoundState}
+    (inv : K15Run2Inv putCellWrites payloadSegs init s c) (r l : Fin 2) :
     (K15Run2Inv.fired inv) r l = issuedCount (laneAgent r l) c.history := by
   symm
   refine issuedCount_eq_of_pos ((K15Run2Inv.posLt inv) r l) ((K15Run2Inv.posMono inv) r l)
@@ -865,8 +886,8 @@ private theorem k15Run2Inv_fired_eq {c : Config K15TwoRoundState}
     obtain ⟨rfl, rfl⟩ := laneAgent_inj ha.symm
     exact ⟨k', hidx⟩
 
-private theorem k15Run2Inv_not_inFlight {c : Config K15TwoRoundState}
-    (inv : K15Run2Inv putCellWrites payloadSegs c) (p : Addr) :
+private theorem k15Run2Inv_not_inFlight {init : DistState} {s : Schedule} {c : Config K15TwoRoundState}
+    (inv : K15Run2Inv putCellWrites payloadSegs init s c) (p : Addr) :
     ¬ InFlight c.trace p := by
   apply not_inFlight_of_no_init
   intro x hx t heq
@@ -883,11 +904,13 @@ private theorem k15Run2Inv_not_inFlight {c : Config K15TwoRoundState}
     simp only [hj] at heq
     interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
 
-private theorem k15Run2_seg_step {c : Config K15TwoRoundState}
-    (inv : K15Run2Inv putCellWrites payloadSegs c)
+private theorem k15Run2_seg_step {s : Schedule} {c : Config K15TwoRoundState}
+    (hpre : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+      ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) s c)
+    (inv : K15Run2Inv putCellWrites payloadSegs k15ZeroInit s c)
     (r l : Fin 2) {st : K15TwoRoundState} (atPC : c.pc (laneAgent r l) = some (.ready st)) :
     ∃ d, step (k15TwoRoundLaunch putCellWrites payloadSegs) c (.agent (laneAgent r l)) d ∧
-      Nonempty (K15Run2Inv putCellWrites payloadSegs d) ∧
+      Nonempty (K15Run2Inv putCellWrites payloadSegs k15ZeroInit (s ++ [.agent (laneAgent r l)]) d) ∧
       (∀ a, a ≠ laneAgent r l → d.pc a = c.pc a) ∧
       ((K15Run2Inv.fired inv) r l < 16 → ∃ h t cont, d.pc (laneAgent r l) = some (.waiting h t cont)) ∧
       ((K15Run2Inv.fired inv) r l = 16 → d.pc (laneAgent r l) = none) ∧
@@ -925,7 +948,7 @@ private theorem k15Run2_seg_step {c : Config K15TwoRoundState}
         · dsimp only [seqCallerAndEntry, payloadSegs, prePayloadSeg, agentProgramLocal]
           rw [Option.bind_some, hpl, hent]
           simp [Segment.ofStmts, k15LaneArgs, runs]
-    | round1 r' l' rem cur hrf =>
+    | round1 r' l' rem cur hrf _ =>
         rcases hpc with ⟨hr', hl', _, _, _, s₀, n, agree, hcut, _⟩; subst r'; subst l'
         rw [k15TwoRoundLaunch_prog]
         have hprepEx : ∃ prep, cur.prepare (k15LaneArgs r l) s₀ = some prep := by
@@ -966,7 +989,7 @@ private theorem k15Run2_seg_step {c : Config K15TwoRoundState}
         · dsimp only [seqCallerAndEntry, payloadSegs, midPayloadSeg, agentProgramLocal]
           rw [Option.bind_some, hpl, hent]
           simp [Segment.ofStmts, k15LaneArgs, runs]
-    | round2 r' l' rem cur hrf =>
+    | round2 r' l' rem cur hrf _ =>
         rcases hpc with ⟨hr', hl', _, _, _, s₀, n, agree, hcut, _⟩; subst r'; subst l'
         rw [k15TwoRoundLaunch_prog]
         have hprepEx : ∃ prep, cur.prepare (k15LaneArgs r l) s₀ = some prep := by
@@ -995,7 +1018,7 @@ private theorem k15Run2_seg_step {c : Config K15TwoRoundState}
   obtain ⟨mem, hown, hacc, hrun⟩ := hsegRun
   have hst : step (k15TwoRoundLaunch putCellWrites payloadSegs) c (.agent (laneAgent r l)) _ :=
     step.segment atPC rfl hown (fun p hp => ⟨hacc p hp, k15Run2Inv_not_inFlight inv p⟩) hrun
-  obtain ⟨inv'⟩ := k15Run2Inv_step ⟨inv⟩ hst
+  obtain ⟨inv'⟩ := k15Run2Inv_step hpre ⟨inv⟩ hst
   refine ⟨_, hst, ⟨inv'⟩, fun a hne => Function.update_of_ne hne _ _, ?_, ?_,
     fun r' l' => issuedCount_append_segment _ _ _ _ _⟩
   · intro hlt
@@ -1026,8 +1049,10 @@ private theorem k15Run2_seg_step {c : Config K15TwoRoundState}
             obtain ⟨hlt', _, _, _⟩ := hpc'
             omega
 
-private theorem k15Run2_fire_step {c : Config K15TwoRoundState}
-    (inv : K15Run2Inv putCellWrites payloadSegs c)
+private theorem k15Run2_fire_step {s : Schedule} {c : Config K15TwoRoundState}
+    (hpre : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+      ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) s c)
+    (inv : K15Run2Inv putCellWrites payloadSegs k15ZeroInit s c)
     (r l : Fin 2) {h : Emission} {t : List Emission} {cont : List (Option MemCell) → K15TwoRoundState}
     (atPC : c.pc (laneAgent r l) = some (.waiting h t cont))
     (hen1 : (K15Run2Inv.fired inv) r l = 1 → 1 ≤ (K15Run2Inv.fired inv) l r ∧ (K15Run2Inv.fired inv) l r < 9)
@@ -1039,7 +1064,7 @@ private theorem k15Run2_fire_step {c : Config K15TwoRoundState}
     (hen13 : (K15Run2Inv.fired inv) r l = 13 → 13 ≤ (K15Run2Inv.fired inv) l r)
     (hen15 : (K15Run2Inv.fired inv) r l = 15 → ∀ u : Fin 2, 15 ≤ (K15Run2Inv.fired inv) r u) :
     ∃ d, step (k15TwoRoundLaunch putCellWrites payloadSegs) c (.agent (laneAgent r l)) d ∧
-      Nonempty (K15Run2Inv putCellWrites payloadSegs d) ∧
+      Nonempty (K15Run2Inv putCellWrites payloadSegs k15ZeroInit (s ++ [.agent (laneAgent r l)]) d) ∧
       (∀ a, a ≠ laneAgent r l → d.pc a = c.pc a) ∧
       (∃ st', d.pc (laneAgent r l) = some (.ready st')) ∧
       (∀ r' l', issuedCount (laneAgent r' l') d.history =
@@ -1130,7 +1155,7 @@ private theorem k15Run2_fire_step {c : Config K15TwoRoundState}
       (not_pendingFence_of_empty (K15Run2Inv.pendingEmpty inv)) hfire (FireGroup.nil _)
   have hst : step (k15TwoRoundLaunch putCellWrites payloadSegs) c (.agent (laneAgent r l)) _ :=
     step.fire atPC (by intro x hx; simp at hx; subst hx; rw [hact]; simp [Agent.within]) hfg
-  obtain ⟨inv'⟩ := k15Run2Inv_step ⟨inv⟩ hst
+  obtain ⟨inv'⟩ := k15Run2Inv_step hpre ⟨inv⟩ hst
   refine ⟨_, hst, ⟨inv'⟩, fun a hne => Function.update_of_ne hne _ _,
     ⟨cont [rv], Function.update_self _ _ _⟩, fun r' l' => ?_⟩
   rw [issuedCount_append_issued]
@@ -1155,37 +1180,50 @@ theorem k15_twoRound_completes_concrete :
         (∀ r l, pos1 l r ⟨4, by omega⟩ < pos1 r l ⟨5, by omega⟩ ∧
           pos1 r l ⟨5, by omega⟩ < pos2 l r ⟨4, by omega⟩ ∧
           pos2 l r ⟨4, by omega⟩ < pos2 r l ⟨5, by omega⟩) ∧
-        (final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) ∧
+        (SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+            (laneAgent 0 0) (prePayloadSeg 0 0) (prePos 0 0) ∧
+          final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) ∧
           prePos 0 0 < pos1 0 0 ⟨0, by omega⟩) ∧
-        (final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) ∧
+        (SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+            (laneAgent 1 1) (midPayloadSeg 1 1) (midPos 1 1) ∧
+          final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) ∧
           pos1 1 1 ⟨7, by omega⟩ < midPos 1 1 ∧ midPos 1 1 < pos2 1 1 ⟨0, by omega⟩) ∧
-        (final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) ∧
+        (SegmentAt (k15TwoRoundLaunch putCellWrites payloadSegs) k15ZeroInit sched final
+            (laneAgent 0 0) (postPayloadSeg 0 0) (postPos 0 0) ∧
+          final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) ∧
           pos2 0 0 ⟨7, by omega⟩ < postPos 0 0) ∧
         HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload1 0 0)
           (prePos 0 0) (midPos 1 1) ∧
         HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload2 1 1)
           (midPos 1 1) (postPos 0 0) := by
-  have hstepRound : ∀ (k : Nat), k < 16 → ∀ (c : Config K15TwoRoundState)
-      (inv : K15Run2Inv putCellWrites payloadSegs c),
+  have hstepRound : ∀ (k : Nat), k < 16 → ∀ (s0 : Schedule) (c : Config K15TwoRoundState)
+      (hpre0 : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+        ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) s0 c)
+      (inv : K15Run2Inv putCellWrites payloadSegs k15ZeroInit s0 c),
       (∀ r l : Fin 2, (K15Run2Inv.fired inv) r l = k ∧ ∃ st, c.pc (laneAgent r l) = some (.ready st)) →
-      ∃ s d, Run (k15TwoRoundLaunch putCellWrites payloadSegs) c s d ∧
-        ∃ inv' : K15Run2Inv putCellWrites payloadSegs d,
+      ∃ s' d, Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+        ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) s' d ∧
+        ∃ inv' : K15Run2Inv putCellWrites payloadSegs k15ZeroInit s' d,
           ∀ r l : Fin 2, (K15Run2Inv.fired inv') r l = k + 1 ∧ ∃ st, d.pc (laneAgent r l) = some (.ready st) := by
-    intro k hk c0 inv0 hall0
+    intro k hk s0 c0 hpre0 inv0 hall0
     obtain ⟨st00, hpc00⟩ := (hall0 0 0).2
-    obtain ⟨c1, hs1, ⟨inv1⟩, hoth1, hw1, _, hc1⟩ := k15Run2_seg_step inv0 0 0 hpc00
+    obtain ⟨c1, hs1, ⟨inv1⟩, hoth1, hw1, _, hc1⟩ := k15Run2_seg_step hpre0 inv0 0 0 hpc00
+    have hpre1 := run_snoc hpre0 hs1
     have h01 : ∃ st, c1.pc (laneAgent 0 1) = some (.ready st) := by
       rw [hoth1 _ (by decide)]; exact (hall0 0 1).2
     obtain ⟨st01, hpc01⟩ := h01
-    obtain ⟨c2, hs2, ⟨inv2⟩, hoth2, hw2, _, hc2⟩ := k15Run2_seg_step inv1 0 1 hpc01
+    obtain ⟨c2, hs2, ⟨inv2⟩, hoth2, hw2, _, hc2⟩ := k15Run2_seg_step hpre1 inv1 0 1 hpc01
+    have hpre2 := run_snoc hpre1 hs2
     have h10 : ∃ st, c2.pc (laneAgent 1 0) = some (.ready st) := by
       rw [hoth2 _ (by decide), hoth1 _ (by decide)]; exact (hall0 1 0).2
     obtain ⟨st10, hpc10⟩ := h10
-    obtain ⟨c3, hs3, ⟨inv3⟩, hoth3, hw3, _, hc3⟩ := k15Run2_seg_step inv2 1 0 hpc10
+    obtain ⟨c3, hs3, ⟨inv3⟩, hoth3, hw3, _, hc3⟩ := k15Run2_seg_step hpre2 inv2 1 0 hpc10
+    have hpre3 := run_snoc hpre2 hs3
     have h11 : ∃ st, c3.pc (laneAgent 1 1) = some (.ready st) := by
       rw [hoth3 _ (by decide), hoth2 _ (by decide), hoth1 _ (by decide)]; exact (hall0 1 1).2
     obtain ⟨st11, hpc11⟩ := h11
-    obtain ⟨c4, hs4, ⟨inv4⟩, hoth4, hw4, _, hc4⟩ := k15Run2_seg_step inv3 1 1 hpc11
+    obtain ⟨c4, hs4, ⟨inv4⟩, hoth4, hw4, _, hc4⟩ := k15Run2_seg_step hpre3 inv3 1 1 hpc11
+    have hpre4 := run_snoc hpre3 hs4
     have hf4 : ∀ r l : Fin 2, (K15Run2Inv.fired inv4) r l = k := fun r l => by
       rw [k15Run2Inv_fired_eq inv4, hc4, hc3, hc2, hc1, ← k15Run2Inv_fired_eq inv0, (hall0 r l).1]
     have hinv1f : (K15Run2Inv.fired inv1) 0 1 = k := by
@@ -1200,7 +1238,7 @@ theorem k15_twoRound_completes_concrete :
     obtain ⟨h11, t11, cont11, hw11⟩ := hw4 (by rw [hinv3f]; exact hk)
     have hpc4_00 : c4.pc (laneAgent 0 0) = some (.waiting h00 t00 cont00) := by
       rw [hoth4 _ (by decide), hoth3 _ (by decide), hoth2 _ (by decide)]; exact hw00
-    obtain ⟨c5, hs5, ⟨inv5⟩, hoth5, hr5, hc5⟩ := k15Run2_fire_step inv4 0 0 hpc4_00
+    obtain ⟨c5, hs5, ⟨inv5⟩, hoth5, hr5, hc5⟩ := k15Run2_fire_step hpre4 inv4 0 0 hpc4_00
       (by intro h; simp only [hf4] at h ⊢; omega)
       (by intro h u; simp only [hf4] at h ⊢; omega)
       (by intro h; simp only [hf4] at h ⊢; omega)
@@ -1209,6 +1247,7 @@ theorem k15_twoRound_completes_concrete :
       (by intro h u; simp only [hf4] at h ⊢; omega)
       (by intro h; simp only [hf4] at h ⊢; omega)
       (by intro h u; simp only [hf4] at h ⊢; omega)
+    have hpre5 := run_snoc hpre4 hs5
     have hf5 : ∀ r l : Fin 2, (K15Run2Inv.fired inv5) r l = k + if (0 : Fin 2) = r ∧ (0 : Fin 2) = l then 1 else 0 := fun r l => by
       rw [k15Run2Inv_fired_eq inv5, hc5, ← k15Run2Inv_fired_eq inv4, hf4]
     have hf5_01 : (K15Run2Inv.fired inv5) 0 1 = k := by simp [hf5]
@@ -1216,7 +1255,7 @@ theorem k15_twoRound_completes_concrete :
     have hf5_ge : ∀ r l, k ≤ (K15Run2Inv.fired inv5) r l := fun r l => by rw [hf5]; omega
     have hpc5_01 : c5.pc (laneAgent 0 1) = some (.waiting h01 t01 cont01) := by
       rw [hoth5 _ (by decide), hoth4 _ (by decide), hoth3 _ (by decide)]; exact hw01
-    obtain ⟨c6, hs6, ⟨inv6⟩, hoth6, hr6, hc6⟩ := k15Run2_fire_step inv5 0 1 hpc5_01
+    obtain ⟨c6, hs6, ⟨inv6⟩, hoth6, hr6, hc6⟩ := k15Run2_fire_step hpre5 inv5 0 1 hpc5_01
       (by intro h; rw [hf5_01] at h; rw [hf5_10]; omega)
       (by intro h u; rw [hf5_01] at h; have := hf5_ge 0 u; omega)
       (by intro h; rw [hf5_01] at h; rw [hf5_10]; omega)
@@ -1225,6 +1264,7 @@ theorem k15_twoRound_completes_concrete :
       (by intro h u; rw [hf5_01] at h; have := hf5_ge 0 u; omega)
       (by intro h; rw [hf5_01] at h; rw [hf5_10]; omega)
       (by intro h u; rw [hf5_01] at h; have := hf5_ge 0 u; omega)
+    have hpre6 := run_snoc hpre5 hs6
     have hf6 : ∀ r l : Fin 2, (K15Run2Inv.fired inv6) r l = k +
         (if (0 : Fin 2) = r ∧ (0 : Fin 2) = l then 1 else 0) +
         (if (0 : Fin 2) = r ∧ (1 : Fin 2) = l then 1 else 0) := fun r l => by
@@ -1234,7 +1274,7 @@ theorem k15_twoRound_completes_concrete :
     have hf6_ge : ∀ r l, k ≤ (K15Run2Inv.fired inv6) r l := fun r l => by rw [hf6]; omega
     have hpc6_10 : c6.pc (laneAgent 1 0) = some (.waiting h10 t10 cont10) := by
       rw [hoth6 _ (by decide), hoth5 _ (by decide), hoth4 _ (by decide)]; exact hw10
-    obtain ⟨c7, hs7, ⟨inv7⟩, hoth7, hr7, hc7⟩ := k15Run2_fire_step inv6 1 0 hpc6_10
+    obtain ⟨c7, hs7, ⟨inv7⟩, hoth7, hr7, hc7⟩ := k15Run2_fire_step hpre6 inv6 1 0 hpc6_10
       (by intro h; rw [hf6_10] at h; rw [hf6_01]; omega)
       (by intro h u; rw [hf6_10] at h; have := hf6_ge 1 u; omega)
       (by intro h; rw [hf6_10] at h; rw [hf6_01]; omega)
@@ -1243,6 +1283,7 @@ theorem k15_twoRound_completes_concrete :
       (by intro h u; rw [hf6_10] at h; have := hf6_ge 1 u; omega)
       (by intro h; rw [hf6_10] at h; rw [hf6_01]; omega)
       (by intro h u; rw [hf6_10] at h; have := hf6_ge 1 u; omega)
+    have hpre7 := run_snoc hpre6 hs7
     have hf7 : ∀ r l : Fin 2, (K15Run2Inv.fired inv7) r l = k +
         (if (0 : Fin 2) = r ∧ (0 : Fin 2) = l then 1 else 0) +
         (if (0 : Fin 2) = r ∧ (1 : Fin 2) = l then 1 else 0) +
@@ -1252,7 +1293,7 @@ theorem k15_twoRound_completes_concrete :
     have hf7_ge : ∀ r l, k ≤ (K15Run2Inv.fired inv7) r l := fun r l => by rw [hf7]; omega
     have hpc7_11 : c7.pc (laneAgent 1 1) = some (.waiting h11 t11 cont11) := by
       rw [hoth7 _ (by decide), hoth6 _ (by decide), hoth5 _ (by decide)]; exact hw11
-    obtain ⟨c8, hs8, ⟨inv8⟩, hoth8, hr8, hc8⟩ := k15Run2_fire_step inv7 1 1 hpc7_11
+    obtain ⟨c8, hs8, ⟨inv8⟩, hoth8, hr8, hc8⟩ := k15Run2_fire_step hpre7 inv7 1 1 hpc7_11
       (by intro h; rw [hf7_11] at h; omega)
       (by intro h u; rw [hf7_11] at h; have := hf7_ge 1 u; omega)
       (by intro h; rw [hf7_11] at h; omega)
@@ -1261,9 +1302,8 @@ theorem k15_twoRound_completes_concrete :
       (by intro h u; rw [hf7_11] at h; have := hf7_ge 1 u; omega)
       (by intro h; rw [hf7_11] at h; omega)
       (by intro h u; rw [hf7_11] at h; have := hf7_ge 1 u; omega)
-    refine ⟨_, c8,
-      .cons hs1 (.cons hs2 (.cons hs3 (.cons hs4 (.cons hs5 (.cons hs6 (.cons hs7 (.cons hs8 (.nil _)))))))),
-      inv8, fun r l => ?_⟩
+    have hpre8 := run_snoc hpre7 hs8
+    refine ⟨_, c8, hpre8, inv8, fun r l => ?_⟩
     constructor
     · rw [k15Run2Inv_fired_eq inv8, hc8, ← k15Run2Inv_fired_eq inv7, hf7]
       fin_cases r <;> fin_cases l <;> simp
@@ -1275,7 +1315,7 @@ theorem k15_twoRound_completes_concrete :
   have hreach : ∀ m ≤ 16, ∃ s d,
       Run (k15TwoRoundLaunch putCellWrites payloadSegs)
         ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) s d ∧
-      ∃ inv : K15Run2Inv putCellWrites payloadSegs d,
+      ∃ inv : K15Run2Inv putCellWrites payloadSegs k15ZeroInit s d,
         ∀ r l : Fin 2, (K15Run2Inv.fired inv) r l = m ∧ ∃ st, d.pc (laneAgent r l) = some (.ready st) := by
     intro m hm
     induction m with
@@ -1287,25 +1327,25 @@ theorem k15_twoRound_completes_concrete :
           fin_cases r <;> fin_cases l <;> rfl
     | succ m ih =>
         obtain ⟨s₁, d₁, hr₁, inv₁, hall₁⟩ := ih (by omega)
-        obtain ⟨s₂, d₂, hr₂, inv₂, hall₂⟩ := hstepRound m (by omega) d₁ inv₁ hall₁
-        exact ⟨s₁ ++ s₂, d₂, run_append hr₁ hr₂, inv₂, hall₂⟩
+        exact hstepRound m (by omega) s₁ d₁ hr₁ inv₁ hall₁
   obtain ⟨s16, d16, hr16, inv16, hall16⟩ := hreach 16 (le_refl _)
   obtain ⟨st00, hpc00⟩ := (hall16 0 0).2
-  obtain ⟨f1, hs1, ⟨invf1⟩, hoth1, _, hfin1, hc1⟩ := k15Run2_seg_step inv16 0 0 hpc00
+  obtain ⟨f1, hs1, ⟨invf1⟩, hoth1, _, hfin1, hc1⟩ := k15Run2_seg_step hr16 inv16 0 0 hpc00
+  have hrf1 := run_snoc hr16 hs1
   have hpc01 : ∃ st, f1.pc (laneAgent 0 1) = some (.ready st) := by rw [hoth1 _ (by decide)]; exact (hall16 0 1).2
   obtain ⟨st01, hpc01⟩ := hpc01
-  obtain ⟨f2, hs2, ⟨invf2⟩, hoth2, _, hfin2, hc2⟩ := k15Run2_seg_step invf1 0 1 hpc01
+  obtain ⟨f2, hs2, ⟨invf2⟩, hoth2, _, hfin2, hc2⟩ := k15Run2_seg_step hrf1 invf1 0 1 hpc01
+  have hrf2 := run_snoc hrf1 hs2
   have hpc10 : ∃ st, f2.pc (laneAgent 1 0) = some (.ready st) := by
     rw [hoth2 _ (by decide), hoth1 _ (by decide)]; exact (hall16 1 0).2
   obtain ⟨st10, hpc10⟩ := hpc10
-  obtain ⟨f3, hs3, ⟨invf3⟩, hoth3, _, hfin3, hc3⟩ := k15Run2_seg_step invf2 1 0 hpc10
+  obtain ⟨f3, hs3, ⟨invf3⟩, hoth3, _, hfin3, hc3⟩ := k15Run2_seg_step hrf2 invf2 1 0 hpc10
+  have hrf3 := run_snoc hrf2 hs3
   have hpc11 : ∃ st, f3.pc (laneAgent 1 1) = some (.ready st) := by
     rw [hoth3 _ (by decide), hoth2 _ (by decide), hoth1 _ (by decide)]; exact (hall16 1 1).2
   obtain ⟨st11, hpc11⟩ := hpc11
-  obtain ⟨f4, hs4, ⟨invf4⟩, hoth4, _, hfin4, _⟩ := k15Run2_seg_step invf3 1 1 hpc11
-  have hrun : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
-      ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) _ f4 :=
-    run_append hr16 (.cons hs1 (.cons hs2 (.cons hs3 (.cons hs4 (.nil _)))))
+  obtain ⟨f4, hs4, ⟨invf4⟩, hoth4, _, hfin4, _⟩ := k15Run2_seg_step hrf3 invf3 1 1 hpc11
+  have hrun := run_snoc hrf3 hs4
   have hcomp : Complete f4 := by
     refine ⟨fun a => ?_, fun o ho => by rw [(K15Run2Inv.pendingEmpty invf4)] at ho; simp at ho⟩
     by_cases hsome : (f4.pc a).isSome
@@ -1323,9 +1363,655 @@ theorem k15_twoRound_completes_concrete :
     k15_twoRound_concrete_hb _ f4 hrun hcomp
   exact ⟨_, f4, hrun, hcomp, hflags, prePos, midPos, postPos, pos1, pos2, hposIss, hnonOver, hpre, hmid, hpost, hhb1, hhb2⟩
 
+/-! ## 5. End-to-end two-round payload data-flow client (`#1259`) -/
+
+private theorem payload1_inj {r l r' l' : Fin 2} (h : payload1 r l = payload1 r' l') :
+    r = r' ∧ l = l' := by
+  unfold payload1 at h
+  injection h with hsp _ ho
+  injection hsp with hr
+  exact ⟨Fin.ext hr, Fin.ext ho⟩
+
+private theorem payload2_inj {r l r' l' : Fin 2} (h : payload2 r l = payload2 r' l') :
+    r = r' ∧ l = l' := by
+  unfold payload2 at h
+  injection h with hsp _ ho
+  injection hsp with hr
+  exact ⟨Fin.ext hr, Fin.ext ho⟩
+
+private theorem payload1_ne_payload2 (r l r' l' : Fin 2) :
+    payload1 r l ≠ payload2 r' l' := by
+  intro h; unfold payload1 payload2 at h; injection h with _ hreg; exact absurd hreg (by decide)
+
+/-- Payload value invariant along any reachable run of `k15TwoRoundLaunch putCellWrites payloadSegs`
+from `FlagsInitZero init`: once lane `(r, l)` leaves `.pre`, `payload1 r l` holds `10*r + l + 1`;
+once it leaves `.mid`, `payload2 r l` holds the peer `(l, r)`'s `prePayloadSeg` value `10*l + r + 1`. -/
+private def PayloadDataInv {init : DistState} {sched : Schedule} {c : Config K15TwoRoundState}
+    (inv : K15Run2Inv putCellWrites payloadSegs init sched c) : Prop :=
+  (∀ r l : Fin 2, c.pc (laneAgent r l) ≠ some (.ready (.pre r l)) →
+    c.mem.cell (payload1 r l) = .of .nat (10 * r.val + l.val + 1)) ∧
+  (∀ r l : Fin 2,
+    (8 < (K15Run2Inv.fired inv) r l ∨
+      ((K15Run2Inv.fired inv) r l = 8 ∧ c.pc (laneAgent r l) ≠ some (.ready (.mid r l)))) →
+    c.mem.cell (payload2 r l) = .of .nat (10 * l.val + r.val + 1))
+
+private theorem payloadDataInv_run {init : DistState} (hzero : FlagsInitZero init)
+    {sched : Schedule} {final : Config K15TwoRoundState}
+    (hrun : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+      ((k15TwoRoundLaunch putCellWrites payloadSegs).initial init) sched final) :
+    ∃ inv : K15Run2Inv putCellWrites payloadSegs init sched final, PayloadDataInv inv := by
+  refine run_ind_snoc
+    (fun s c => ∃ inv : K15Run2Inv putCellWrites payloadSegs init s c, PayloadDataInv inv)
+    ?_ ?_ hrun
+  · obtain ⟨inv0⟩ := k15Run2Inv_initial putCellWrites payloadSegs init hzero
+    refine ⟨inv0, fun r l hne => ?_, fun r l hcond => ?_⟩
+    · exfalso
+      have hst : ((k15TwoRoundLaunch putCellWrites payloadSegs).initial init).pc (laneAgent r l) =
+          some (.ready (.pre r l)) := by fin_cases r <;> fin_cases l <;> rfl
+      exact hne hst
+    · exfalso
+      have hpc0 := (K15Run2Inv.pcSync inv0) r l
+      have hst : ((k15TwoRoundLaunch putCellWrites payloadSegs).initial init).pc (laneAgent r l) =
+          some (.ready (.pre r l)) := by fin_cases r <;> fin_cases l <;> rfl
+      rw [hst] at hpc0
+      omega
+  · intro s c ch d hpre hs ⟨inv, hp1, hp2⟩
+    obtain ⟨inv'⟩ := k15Run2Inv_step hpre ⟨inv⟩ hs
+    refine ⟨inv', ?_, ?_⟩
+    · cases hs with
+      | @segment a st seg mem atPC code _ _ success =>
+          obtain ⟨r₀, l₀, rfl⟩ := (K15Run2Inv.liveOnly inv) a (by simp [atPC])
+          have hpc₀ := (K15Run2Inv.pcSync inv) r₀ l₀
+          rw [atPC] at hpc₀
+          intro r l hne
+          cases st with
+          | pre r' l' =>
+              rcases hpc₀ with ⟨hr', hl', _⟩; subst r'; subst l'
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨⟨σ₁, hrun1, hcell1⟩, _, _, _, _, _⟩ := k15Start_entry_step (Or.inl rfl)
+                (payloadSegs.preSound r₀ l₀) (payloadSegs.preAgent r₀ l₀) (payloadSegs.preNoFlag r₀ l₀) success
+              simp only [payloadSegs, prePayloadSeg, Option.some.injEq] at hrun1
+              subst hrun1
+              rw [hcell1]
+              by_cases hrl : r = r₀ ∧ l = l₀
+              · rcases hrl with ⟨rfl, rfl⟩; exact DistState.cell_putCell _ _ _
+              · have hneP : payload1 r l ≠ payload1 r₀ l₀ := fun h => hrl (payload1_inj h)
+                rw [DistState.cell_putCell_ne _ hneP]
+                have hneA : laneAgent r l ≠ laneAgent r₀ l₀ := fun h => hrl (laneAgent_inj h)
+                exact hp1 r l (by simpa [Function.update_of_ne hneA] using hne)
+          | round1 r' l' rem cur hrf _ =>
+              rcases hpc₀ with ⟨hr', hl', hlo, hhi, _, s₀, n, agree, hcut, hassign⟩; subst r'; subst l'
+              have hdrop : (k15RoundGroups 0 1 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀) =
+                  (k15RoundEm 0 1 r₀ l₀ ⟨(K15Run2Inv.fired inv) r₀ l₀, by omega⟩, []) ::
+                  (k15RoundGroups 0 1 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀ + 1) := by
+                have hlen : (K15Run2Inv.fired inv) r₀ l₀ < (k15RoundGroups 0 1 r₀ l₀).length := by
+                  simp [k15RoundGroups]; omega
+                rw [List.drop_eq_getElem_cons hlen]
+                have ht0 : (k15RoundGroups 0 1 r₀ l₀)[(K15Run2Inv.fired inv) r₀ l₀].2 = [] := by
+                  obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+                  have hjl : j < 8 := by omega
+                  simp only [hj]; interval_cases j <;> rfl
+                congr 1; exact Prod.ext rfl ht0
+              rw [hdrop] at hcut
+              obtain ⟨_, hstep⟩ := agentProgramLocal_step_of_cuts hrf agree hcut hassign
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨hcell, _, _, _, _⟩ := hstep mem success
+              rw [hcell]
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+                exact hp1 r l (by rw [atPC]; intro h; cases h)
+              · exact hp1 r l (by simpa [Function.update_of_ne same] using hne)
+          | mid r' l' =>
+              rcases hpc₀ with ⟨hr', hl', _⟩; subst r'; subst l'
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨⟨σ₁, hrun1, hcell1⟩, _, _, _, _, _⟩ := k15Start_entry_step (Or.inr rfl)
+                (payloadSegs.midSound r₀ l₀) (payloadSegs.midAgent r₀ l₀) (payloadSegs.midNoFlag r₀ l₀) success
+              simp only [payloadSegs, midPayloadSeg, Option.some.injEq] at hrun1
+              subst hrun1
+              rw [hcell1, DistState.cell_putCell_ne _ (payload1_ne_payload2 r l r₀ l₀)]
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+                exact hp1 r l (by rw [atPC]; intro h; cases h)
+              · exact hp1 r l (by simpa [Function.update_of_ne same] using hne)
+          | round2 r' l' rem cur hrf _ =>
+              rcases hpc₀ with ⟨hr', hl', hlo, hhi, _, s₀, n, agree, hcut, hassign⟩; subst r'; subst l'
+              have hdrop : (k15RoundGroups 0 2 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀ - 8) =
+                  (k15RoundEm 0 2 r₀ l₀ ⟨(K15Run2Inv.fired inv) r₀ l₀ - 8, by omega⟩, []) ::
+                  (k15RoundGroups 0 2 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀ + 1 - 8) := by
+                have hlen : (K15Run2Inv.fired inv) r₀ l₀ - 8 < (k15RoundGroups 0 2 r₀ l₀).length := by
+                  simp [k15RoundGroups]; omega
+                rw [List.drop_eq_getElem_cons hlen]
+                have ht0 : (k15RoundGroups 0 2 r₀ l₀)[(K15Run2Inv.fired inv) r₀ l₀ - 8].2 = [] := by
+                  obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ - 8 = j := ⟨_, rfl⟩
+                  have hjl : j < 8 := by omega
+                  simp only [hj]; interval_cases j <;> rfl
+                have hidxEq : (K15Run2Inv.fired inv) r₀ l₀ - 8 + 1 = (K15Run2Inv.fired inv) r₀ l₀ + 1 - 8 := by omega
+                rw [hidxEq]; congr 1; exact Prod.ext rfl ht0
+              rw [hdrop] at hcut
+              obtain ⟨_, hstep⟩ := agentProgramLocal_step_of_cuts hrf agree hcut hassign
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨hcell, _, _, _, _⟩ := hstep mem success
+              rw [hcell]
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+                exact hp1 r l (by rw [atPC]; intro h; cases h)
+              · exact hp1 r l (by simpa [Function.update_of_ne same] using hne)
+          | post r' l' =>
+              rcases hpc₀ with ⟨hr', hl', _⟩; subst r'; subst l'
+              rw [code, k15TwoRoundLaunch_prog] at success
+              simp only [payloadSegs, postPayloadSeg, Option.some.injEq] at success
+              subst success
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+                exact hp1 r l (by rw [atPC]; intro h; cases h)
+              · exact hp1 r l (by simpa [Function.update_of_ne same] using hne)
+      | @fire a h t cont final values atPC _ events =>
+          obtain ⟨r₀, l₀, rfl⟩ := (K15Run2Inv.liveOnly inv) a (by simp [atPC])
+          have hpc₀ := (K15Run2Inv.pcSync inv) r₀ l₀
+          rw [atPC] at hpc₀
+          obtain ⟨hfLt, rfl, rfl, _⟩ := hpc₀
+          obtain ⟨_, rfl, _, hfire⟩ := fireGroup_singleton_inv events
+          intro r l hne
+          have hcell : final.mem.cell (payload1 r l) = c.mem.cell (payload1 r l) := by
+            refine fire_cell_eq_of_nonwriting hfire ?_ ?_ ?_
+            · intro m heq
+              obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+              have hjl : j < 16 := by omega
+              simp only [hj] at heq
+              interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
+              all_goals exact flagAddr_ne_payload1 _ r l _ heq.1
+            · intro m heq
+              obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+              have hjl : j < 16 := by omega
+              simp only [hj] at heq
+              interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
+            · intro b heq hbw
+              obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+              have hjl : j < 16 := by omega
+              simp only [hj] at heq
+              interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
+              all_goals (subst heq; simp [phaseCounter] at hbw)
+          rw [hcell]
+          by_cases same : laneAgent r l = laneAgent r₀ l₀
+          · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+            exact hp1 r l (by rw [atPC]; intro h; cases h)
+          · exact hp1 r l (by simpa [Function.update_of_ne same] using hne)
+      | deliver _ _ _ _ _ _ _ =>
+          rename_i outstanding _ _ _ _ _ _
+          rw [K15Run2Inv.pendingEmpty inv] at outstanding; simp at outstanding
+    · cases hs with
+      | @segment a st seg mem atPC code _ _ success =>
+          obtain ⟨r₀, l₀, rfl⟩ := (K15Run2Inv.liveOnly inv) a (by simp [atPC])
+          have hpc₀ := (K15Run2Inv.pcSync inv) r₀ l₀
+          rw [atPC] at hpc₀
+          have hfiredEq : ∀ r l, (K15Run2Inv.fired inv') r l = (K15Run2Inv.fired inv) r l := by
+            intro r l
+            rw [k15Run2Inv_fired_eq inv', k15Run2Inv_fired_eq inv]
+            exact issuedCount_append_segment _ _ _ _ _
+          intro r l hcond
+          rw [hfiredEq] at hcond
+          cases st with
+          | pre r' l' =>
+              rcases hpc₀ with ⟨hr', hl', hf0⟩; subst r'; subst l'
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨⟨σ₁, hrun1, hcell1⟩, _, _, _, _, _⟩ := k15Start_entry_step (Or.inl rfl)
+                (payloadSegs.preSound r₀ l₀) (payloadSegs.preAgent r₀ l₀) (payloadSegs.preNoFlag r₀ l₀) success
+              simp only [payloadSegs, prePayloadSeg, Option.some.injEq] at hrun1
+              subst hrun1
+              rw [hcell1, DistState.cell_putCell_ne _ (Ne.symm (payload1_ne_payload2 r₀ l₀ r l))]
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same; omega
+              · exact hp2 r l (by simpa [Function.update_of_ne same] using hcond)
+          | round1 r' l' rem cur hrf _ =>
+              rcases hpc₀ with ⟨hr', hl', hlo, hhi, _, s₀, n, agree, hcut, hassign⟩; subst r'; subst l'
+              have hdrop : (k15RoundGroups 0 1 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀) =
+                  (k15RoundEm 0 1 r₀ l₀ ⟨(K15Run2Inv.fired inv) r₀ l₀, by omega⟩, []) ::
+                  (k15RoundGroups 0 1 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀ + 1) := by
+                have hlen : (K15Run2Inv.fired inv) r₀ l₀ < (k15RoundGroups 0 1 r₀ l₀).length := by
+                  simp [k15RoundGroups]; omega
+                rw [List.drop_eq_getElem_cons hlen]
+                have ht0 : (k15RoundGroups 0 1 r₀ l₀)[(K15Run2Inv.fired inv) r₀ l₀].2 = [] := by
+                  obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+                  have hjl : j < 8 := by omega
+                  simp only [hj]; interval_cases j <;> rfl
+                congr 1; exact Prod.ext rfl ht0
+              rw [hdrop] at hcut
+              obtain ⟨_, hstep⟩ := agentProgramLocal_step_of_cuts hrf agree hcut hassign
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨hcell, _, _, _, _⟩ := hstep mem success
+              rw [hcell]
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same; omega
+              · exact hp2 r l (by simpa [Function.update_of_ne same] using hcond)
+          | mid r' l' =>
+              rcases hpc₀ with ⟨hr', hl', hf8⟩; subst r'; subst l'
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨⟨σ₁, hrun1, hcell1⟩, _, _, _, _, _⟩ := k15Start_entry_step (Or.inr rfl)
+                (payloadSegs.midSound r₀ l₀) (payloadSegs.midAgent r₀ l₀) (payloadSegs.midNoFlag r₀ l₀) success
+              simp only [payloadSegs, midPayloadSeg, Option.some.injEq] at hrun1
+              subst hrun1
+              rw [hcell1]
+              by_cases hrl : r = r₀ ∧ l = l₀
+              · rcases hrl with ⟨rfl, rfl⟩
+                rw [DistState.cell_putCell]
+                obtain ⟨h5, _⟩ := (K15Run2Inv.ld1r1Order inv) r l (by omega)
+                have hnePre : c.pc (laneAgent l r) ≠ some (.ready (.pre l r)) := by
+                  intro hpreEq
+                  have hpcPeer := (K15Run2Inv.pcSync inv) l r
+                  rw [hpreEq] at hpcPeer; omega
+                exact hp1 l r hnePre
+              · have hneP : payload2 r l ≠ payload2 r₀ l₀ := fun h => hrl (payload2_inj h)
+                rw [DistState.cell_putCell_ne _ hneP]
+                have hneA : laneAgent r l ≠ laneAgent r₀ l₀ := fun h => hrl (laneAgent_inj h)
+                exact hp2 r l (by simpa [Function.update_of_ne hneA] using hcond)
+          | round2 r' l' rem cur hrf _ =>
+              rcases hpc₀ with ⟨hr', hl', hlo, hhi, _, s₀, n, agree, hcut, hassign⟩; subst r'; subst l'
+              have hdrop : (k15RoundGroups 0 2 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀ - 8) =
+                  (k15RoundEm 0 2 r₀ l₀ ⟨(K15Run2Inv.fired inv) r₀ l₀ - 8, by omega⟩, []) ::
+                  (k15RoundGroups 0 2 r₀ l₀).drop ((K15Run2Inv.fired inv) r₀ l₀ + 1 - 8) := by
+                have hlen : (K15Run2Inv.fired inv) r₀ l₀ - 8 < (k15RoundGroups 0 2 r₀ l₀).length := by
+                  simp [k15RoundGroups]; omega
+                rw [List.drop_eq_getElem_cons hlen]
+                have ht0 : (k15RoundGroups 0 2 r₀ l₀)[(K15Run2Inv.fired inv) r₀ l₀ - 8].2 = [] := by
+                  obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ - 8 = j := ⟨_, rfl⟩
+                  have hjl : j < 8 := by omega
+                  simp only [hj]; interval_cases j <;> rfl
+                have hidxEq : (K15Run2Inv.fired inv) r₀ l₀ - 8 + 1 = (K15Run2Inv.fired inv) r₀ l₀ + 1 - 8 := by omega
+                rw [hidxEq]; congr 1; exact Prod.ext rfl ht0
+              rw [hdrop] at hcut
+              obtain ⟨_, hstep⟩ := agentProgramLocal_step_of_cuts hrf agree hcut hassign
+              rw [code, k15TwoRoundLaunch_prog] at success
+              obtain ⟨hcell, _, _, _, _⟩ := hstep mem success
+              rw [hcell]
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+                exact hp2 r l (Or.inl (by omega))
+              · exact hp2 r l (by simpa [Function.update_of_ne same] using hcond)
+          | post r' l' =>
+              rcases hpc₀ with ⟨hr', hl', hf16⟩; subst r'; subst l'
+              rw [code, k15TwoRoundLaunch_prog] at success
+              simp only [payloadSegs, postPayloadSeg, Option.some.injEq] at success
+              subst success
+              by_cases same : laneAgent r l = laneAgent r₀ l₀
+              · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+                exact hp2 r l (Or.inl (by omega))
+              · exact hp2 r l (by simpa [Function.update_of_ne same] using hcond)
+      | @fire a h t cont final values atPC _ events =>
+          obtain ⟨r₀, l₀, rfl⟩ := (K15Run2Inv.liveOnly inv) a (by simp [atPC])
+          have hpc₀ := (K15Run2Inv.pcSync inv) r₀ l₀
+          rw [atPC] at hpc₀
+          obtain ⟨hfLt, rfl, rfl, resumes⟩ := hpc₀
+          obtain ⟨v, rfl, hhist, hfire⟩ := fireGroup_singleton_inv events
+          have hfiredEq : ∀ r l, (K15Run2Inv.fired inv') r l =
+              (K15Run2Inv.fired inv) r l + if r = r₀ ∧ l = l₀ then 1 else 0 := by
+            intro r l
+            rw [k15Run2Inv_fired_eq inv', k15Run2Inv_fired_eq inv, hhist, issuedCount_append_issued]
+            by_cases hrl : r = r₀ ∧ l = l₀
+            · rcases hrl with ⟨rfl, rfl⟩; simp
+            · have hne : laneAgent r₀ l₀ ≠ laneAgent r l := fun h => hrl (laneAgent_inj h.symm)
+              simp [hne, hrl]
+          intro r l hcond
+          have hcell : final.mem.cell (payload2 r l) = c.mem.cell (payload2 r l) := by
+            refine fire_cell_eq_of_nonwriting hfire ?_ ?_ ?_
+            · intro m heq
+              obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+              have hjl : j < 16 := by omega
+              simp only [hj] at heq
+              interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
+              all_goals exact flagAddr_ne_payload2 _ r l _ heq.1
+            · intro m heq
+              obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+              have hjl : j < 16 := by omega
+              simp only [hj] at heq
+              interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
+            · intro b heq hbw
+              obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired inv) r₀ l₀ = j := ⟨_, rfl⟩
+              have hjl : j < 16 := by omega
+              simp only [hj] at heq
+              interval_cases j <;> simp [k15TwoEm, k15RoundEm, k15RoundGroups] at heq
+              all_goals (subst heq; simp [phaseCounter] at hbw)
+          rw [hcell]
+          by_cases same : laneAgent r l = laneAgent r₀ l₀
+          · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
+            rw [hfiredEq] at hcond
+            simp only [and_self, ↓reduceIte, Function.update_self] at hcond
+            rcases hcond with hgt8 | ⟨h8, hneMid⟩
+            · by_cases h8old : (K15Run2Inv.fired inv) r l = 8
+              · exact hp2 r l (Or.inr ⟨h8old, by rw [atPC]; intro h; cases h⟩)
+              · exact hp2 r l (Or.inl (by omega))
+            · exfalso
+              have hf7 : (K15Run2Inv.fired inv) r l = 7 := by omega
+              have hr := resumes [v] rfl
+              revert hneMid hr
+              cases cont [v] with
+              | pre _ _ => exact fun _ h => False.elim h
+              | round1 _ _ _ _ _ _ => intro _ ⟨_, _, hle, _⟩; omega
+              | mid r' l' => intro hne ⟨hr, hl, _⟩; exact hne (by rw [hr, hl])
+              | round2 _ _ _ _ _ _ => intro _ ⟨_, _, hge, _⟩; omega
+              | post _ _ => intro _ ⟨_, _, h15⟩; omega
+          · have hne' : ¬ (r = r₀ ∧ l = l₀) := fun ⟨hr, hl⟩ => same (by subst hr; subst hl; rfl)
+            rw [hfiredEq] at hcond
+            simp only [hne', ↓reduceIte, Nat.add_zero, Function.update_of_ne same] at hcond
+            exact hp2 r l hcond
+      | deliver _ _ _ _ _ _ _ =>
+          rename_i outstanding _ _ _ _ _ _
+          rw [K15Run2Inv.pendingEmpty inv] at outstanding; simp at outstanding
+
+/-- Data-flow client (`#1259`, Deliverable 3): on EVERY complete run of
+`k15TwoRoundLaunch putCellWrites payloadSegs` from ANY `FlagsInitZero init`:
+1. In `final.mem`, every `payload1 r l` holds `10*r + l + 1` and every `payload2 r l`
+   holds the peer `(l, r)`'s `prePayloadSeg` value `10*l + r + 1`.
+2. For every lane `(r, l)`, at its actual `midPos r l` `SegmentAt` prefix
+   configuration `cMid → cMidPost` along `sched`, `midPayloadSeg r l` observes
+   peer `(l, r)`'s value `10*l + r + 1` in `cMid.mem.cell (payload1 l r)` and
+   writes it into `cMidPost.mem.cell (payload2 r l)`.
+3. For every lane `(r, l)`, at its actual `postPos r l` `SegmentAt` prefix
+   configuration `cPost` along `sched`, `postPayloadSeg r l` observes peer `(l, r)`'s
+   copied value `10*r + l + 1` in `cPost.mem.cell (payload2 l r)`. -/
+theorem k15_twoRound_payload_dataflow (init : DistState) (hzero : FlagsInitZero init)
+    (sched : Schedule) (final : Config K15TwoRoundState)
+    (hrun : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+      ((k15TwoRoundLaunch putCellWrites payloadSegs).initial init) sched final)
+    (hcomp : Complete final) :
+    (∀ r l : Fin 2,
+      final.mem.cell (payload1 r l) = .of .nat (10 * r.val + l.val + 1) ∧
+      final.mem.cell (payload2 r l) = .of .nat (10 * l.val + r.val + 1)) ∧
+    (∀ r l : Fin 2, ∃ midIdx postIdx,
+      (∃ sPre ch sSuf cMid cMidPost,
+        sched = sPre ++ ch :: sSuf ∧
+        Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+          ((k15TwoRoundLaunch putCellWrites payloadSegs).initial init) sPre cMid ∧
+        step (k15TwoRoundLaunch putCellWrites payloadSegs) cMid ch cMidPost ∧
+        Run (k15TwoRoundLaunch putCellWrites payloadSegs) cMidPost sSuf final ∧
+        cMid.history.length = midIdx ∧
+        final.history[midIdx]? = some (.segment (laneAgent r l) {payload1 l r} {payload2 r l}) ∧
+        cMid.mem.cell (payload1 l r) = .of .nat (10 * l.val + r.val + 1) ∧
+        cMidPost.mem.cell (payload2 r l) = .of .nat (10 * l.val + r.val + 1)) ∧
+      (∃ sPre ch sSuf cPost cPostAfter,
+        sched = sPre ++ ch :: sSuf ∧
+        Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+          ((k15TwoRoundLaunch putCellWrites payloadSegs).initial init) sPre cPost ∧
+        step (k15TwoRoundLaunch putCellWrites payloadSegs) cPost ch cPostAfter ∧
+        Run (k15TwoRoundLaunch putCellWrites payloadSegs) cPostAfter sSuf final ∧
+        cPost.history.length = postIdx ∧
+        final.history[postIdx]? = some (.segment (laneAgent r l) {payload2 l r} ∅) ∧
+        cPost.mem.cell (payload2 l r) = .of .nat (10 * r.val + l.val + 1))) := by
+  obtain ⟨invF, hp1F, hp2F⟩ := payloadDataInv_run hzero hrun
+  obtain ⟨_, prePos, midPos, postPos, _, _, _, _, _, _, hsegs, _, _⟩ :=
+    k15TwoRound_barrier_hb putCellWrites payloadSegs init hzero sched final hrun hcomp
+  constructor
+  · intro r l
+    have hpcNone := hcomp.1 (laneAgent r l)
+    have h16 : (K15Run2Inv.fired invF) r l = 16 := by
+      have h := (K15Run2Inv.pcSync invF) r l; rw [hpcNone] at h; exact h
+    exact ⟨hp1F r l (by rw [hpcNone]; intro h; cases h), hp2F r l (Or.inl (by omega))⟩
+  · intro r l
+    refine ⟨midPos r l, postPos r l, ?_, ?_⟩
+    · obtain ⟨sPre, ch, sSuf, cMid, cMidPost, hEq, hPre, hMid, hSuf, hLen, hGet, σ₁, hRun1, hCell1⟩ :=
+        (hsegs r l).2.2.2.2.1
+      obtain ⟨invMid, hp1Mid, _⟩ := payloadDataInv_run hzero hPre
+      have hMidGet : cMidPost.history[cMid.history.length]? =
+          some (.segment (laneAgent r l) {payload1 l r} {payload2 r l}) := by
+        have hlenPost : cMid.history.length < cMidPost.history.length := by
+          cases hMid with
+          | segment _ _ _ _ _ => simp
+          | fire _ _ hfg =>
+              cases hfg with
+              | cons _ _ _ _ rest =>
+                  have hmono : ∀ {a m f es vs}, FireGroup (k15TwoRoundLaunch putCellWrites payloadSegs) a m es f vs →
+                      m.history.length ≤ f.history.length := by
+                    intro a m f es vs g
+                    induction g with
+                    | nil => exact le_refl _
+                    | cons _ _ _ _ _ ih => exact le_trans (by simp) ih
+                  exact Nat.lt_of_lt_of_le (by simp) (hmono rest)
+          | deliver _ _ _ _ _ _ _ => simp
+        have hrunExt : ∀ {a b : Config K15TwoRoundState} {cs},
+            Run (k15TwoRoundLaunch putCellWrites payloadSegs) a cs b →
+            ∀ i < a.history.length, b.history[i]? = a.history[i]? := by
+          intro a b cs hr
+          induction hr with
+          | nil => intro i _; rfl
+          | cons st _ ih =>
+              intro i hi
+              have hstepExt : ∀ {x y : Config K15TwoRoundState} {ch'},
+                  step (k15TwoRoundLaunch putCellWrites payloadSegs) x ch' y →
+                  ∀ j < x.history.length, y.history[j]? = x.history[j]? ∧ x.history.length ≤ y.history.length := by
+                intro x y ch' hst j hj
+                cases hst with
+                | segment _ _ _ _ _ => exact ⟨List.getElem?_append_left hj, by simp⟩
+                | fire _ _ hfg =>
+                    have hfgExt : ∀ {a m f es vs}, FireGroup (k15TwoRoundLaunch putCellWrites payloadSegs) a m es f vs →
+                        ∀ j < m.history.length, f.history[j]? = m.history[j]? ∧ m.history.length ≤ f.history.length := by
+                      intro a m f es vs g
+                      induction g with
+                      | nil => intro j _; exact ⟨rfl, le_refl _⟩
+                      | cons _ _ _ _ _ ihg =>
+                          intro j hj
+                          have h1 := ihg j (by simp; omega)
+                          exact ⟨h1.1.trans (List.getElem?_append_left hj), le_trans (by simp) h1.2⟩
+                    exact hfgExt hfg j hj
+                | deliver _ _ _ _ _ _ _ => exact ⟨List.getElem?_append_left hj, by simp⟩
+              have h1 := hstepExt st i hi
+              exact (ih i (Nat.lt_of_lt_of_le hi h1.2)).trans h1.1
+        rw [← hrunExt hSuf _ hlenPost, hLen]
+        simpa [payloadSegs, midPayloadSeg] using hGet
+      have hIsMid : cMid.pc (laneAgent r l) = some (.ready (.mid r l)) := by
+        cases hMid with
+        | @segment a st seg mem atPC code _ _ _ =>
+            rw [List.getElem?_append_right (le_refl _)] at hMidGet
+            simp only [Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq,
+              Occurrence.segment.injEq] at hMidGet
+            obtain ⟨rfl, hRd, hWr⟩ := hMidGet
+            have hpcM := (K15Run2Inv.pcSync invMid) r l
+            rw [atPC] at hpcM
+            cases st with
+            | mid r' l' => rcases hpcM with ⟨hr', hl', _⟩; subst r'; subst l'; exact atPC
+            | pre r' l' =>
+                exfalso
+                rw [code, k15TwoRoundLaunch_prog] at hWr
+                simp only [seqCallerAndEntry, payloadSegs, prePayloadSeg] at hWr
+                have hmem : payload2 r l ∈ ({payload1 r l} : Set Addr) := hWr ▸ Set.mem_singleton _
+                exact payload1_ne_payload2 r l r l (Set.mem_singleton_iff.mp hmem).symm
+            | round1 r' l' rem cur hrf _ =>
+                exfalso
+                rcases hpcM with ⟨hr', hl', hlo, hhi, _, s₀, n, agree, hcut, hassign⟩; subst r'; subst l'
+                have hdrop : (k15RoundGroups 0 1 r l).drop ((K15Run2Inv.fired invMid) r l) =
+                    (k15RoundEm 0 1 r l ⟨(K15Run2Inv.fired invMid) r l, by omega⟩, []) ::
+                    (k15RoundGroups 0 1 r l).drop ((K15Run2Inv.fired invMid) r l + 1) := by
+                  have hlen : (K15Run2Inv.fired invMid) r l < (k15RoundGroups 0 1 r l).length := by
+                    simp [k15RoundGroups]; omega
+                  rw [List.drop_eq_getElem_cons hlen]
+                  have ht0 : (k15RoundGroups 0 1 r l)[(K15Run2Inv.fired invMid) r l].2 = [] := by
+                    obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired invMid) r l = j := ⟨_, rfl⟩
+                    have hjl : j < 8 := by omega
+                    simp only [hj]; interval_cases j <;> rfl
+                  congr 1; exact Prod.ext rfl ht0
+                rw [hdrop] at hcut
+                have hw0 := (agentProgramLocal_step_of_cuts hrf agree hcut hassign).1
+                rw [code, k15TwoRoundLaunch_prog, hw0] at hWr
+                have hmem : payload2 r l ∈ (∅ : Set Addr) := hWr ▸ Set.mem_singleton _
+                exact hmem
+            | round2 r' l' rem cur hrf _ =>
+                exfalso
+                rcases hpcM with ⟨hr', hl', hlo, hhi, _, s₀, n, agree, hcut, hassign⟩; subst r'; subst l'
+                have hdrop : (k15RoundGroups 0 2 r l).drop ((K15Run2Inv.fired invMid) r l - 8) =
+                    (k15RoundEm 0 2 r l ⟨(K15Run2Inv.fired invMid) r l - 8, by omega⟩, []) ::
+                    (k15RoundGroups 0 2 r l).drop ((K15Run2Inv.fired invMid) r l + 1 - 8) := by
+                  have hlen : (K15Run2Inv.fired invMid) r l - 8 < (k15RoundGroups 0 2 r l).length := by
+                    simp [k15RoundGroups]; omega
+                  rw [List.drop_eq_getElem_cons hlen]
+                  have ht0 : (k15RoundGroups 0 2 r l)[(K15Run2Inv.fired invMid) r l - 8].2 = [] := by
+                    obtain ⟨j, hj⟩ : ∃ j, (K15Run2Inv.fired invMid) r l - 8 = j := ⟨_, rfl⟩
+                    have hjl : j < 8 := by omega
+                    simp only [hj]; interval_cases j <;> rfl
+                  have hidxEq : (K15Run2Inv.fired invMid) r l - 8 + 1 = (K15Run2Inv.fired invMid) r l + 1 - 8 := by omega
+                  rw [hidxEq]; congr 1; exact Prod.ext rfl ht0
+                rw [hdrop] at hcut
+                have hw0 := (agentProgramLocal_step_of_cuts hrf agree hcut hassign).1
+                rw [code, k15TwoRoundLaunch_prog, hw0] at hWr
+                have hmem : payload2 r l ∈ (∅ : Set Addr) := hWr ▸ Set.mem_singleton _
+                exact hmem
+            | post r' l' =>
+                exfalso
+                rw [code, k15TwoRoundLaunch_prog] at hWr
+                have hmem : payload2 r l ∈ (payloadSegs.postSeg r l).writes cMid.mem := hWr ▸ Set.mem_singleton _
+                simp [payloadSegs, postPayloadSeg] at hmem
+        | @fire a _ _ _ _ _ atPC _ hfg =>
+            exfalso
+            obtain ⟨r₀, l₀, rfl⟩ := (K15Run2Inv.liveOnly invMid) a (by simp [atPC])
+            have hpc₀ := (K15Run2Inv.pcSync invMid) r₀ l₀
+            rw [atPC] at hpc₀
+            obtain ⟨_, rfl, rfl, _⟩ := hpc₀
+            obtain ⟨_, _, hhist, _⟩ := fireGroup_singleton_inv hfg
+            rw [hhist, List.getElem?_append_right (le_refl _)] at hMidGet
+            simp at hMidGet
+        | deliver _ _ _ _ _ _ _ =>
+            exfalso
+            rw [List.getElem?_append_right (le_refl _)] at hMidGet; simp at hMidGet
+      have hfMid : (K15Run2Inv.fired invMid) r l = 8 := by
+        have h := (K15Run2Inv.pcSync invMid) r l; rw [hIsMid] at h; exact h.2.2
+      obtain ⟨h5, _⟩ := (K15Run2Inv.ld1r1Order invMid) r l (by omega)
+      have hnePre : cMid.pc (laneAgent l r) ≠ some (.ready (.pre l r)) := by
+        intro hpreEq
+        have hpcPeer := (K15Run2Inv.pcSync invMid) l r
+        rw [hpreEq] at hpcPeer; omega
+      have hMidRead : cMid.mem.cell (payload1 l r) = .of .nat (10 * l.val + r.val + 1) :=
+        hp1Mid l r hnePre
+      simp only [payloadSegs, midPayloadSeg, Option.some.injEq] at hRun1
+      subst hRun1
+      have hMidWrite : cMidPost.mem.cell (payload2 r l) = .of .nat (10 * l.val + r.val + 1) := by
+        rw [hCell1, DistState.cell_putCell, hMidRead]
+      exact ⟨sPre, ch, sSuf, cMid, cMidPost, hEq, hPre, hMid, hSuf, hLen,
+        by simpa [payloadSegs, midPayloadSeg] using hGet, hMidRead, hMidWrite⟩
+    · obtain ⟨sPre, ch, sSuf, cPost, cPostAfter, hEq, hPre, hMid, hSuf, hLen, hGet, _, _, _⟩ :=
+        (hsegs r l).2.2.2.2.2.2.2.2.1
+      obtain ⟨invPost, _, hp2Post⟩ := payloadDataInv_run hzero hPre
+      have hPostGet : cPostAfter.history[cPost.history.length]? =
+          some (.segment (laneAgent r l) {payload2 l r} ∅) := by
+        have hlenPost : cPost.history.length < cPostAfter.history.length := by
+          cases hMid with
+          | segment _ _ _ _ _ => simp
+          | fire _ _ hfg =>
+              cases hfg with
+              | cons _ _ _ _ rest =>
+                  have hmono : ∀ {a m f es vs}, FireGroup (k15TwoRoundLaunch putCellWrites payloadSegs) a m es f vs →
+                      m.history.length ≤ f.history.length := by
+                    intro a m f es vs g
+                    induction g with
+                    | nil => exact le_refl _
+                    | cons _ _ _ _ _ ih => exact le_trans (by simp) ih
+                  exact Nat.lt_of_lt_of_le (by simp) (hmono rest)
+          | deliver _ _ _ _ _ _ _ => simp
+        have hrunExt : ∀ {a b : Config K15TwoRoundState} {cs},
+            Run (k15TwoRoundLaunch putCellWrites payloadSegs) a cs b →
+            ∀ i < a.history.length, b.history[i]? = a.history[i]? := by
+          intro a b cs hr
+          induction hr with
+          | nil => intro i _; rfl
+          | cons st _ ih =>
+              intro i hi
+              have hstepExt : ∀ {x y : Config K15TwoRoundState} {ch'},
+                  step (k15TwoRoundLaunch putCellWrites payloadSegs) x ch' y →
+                  ∀ j < x.history.length, y.history[j]? = x.history[j]? ∧ x.history.length ≤ y.history.length := by
+                intro x y ch' hst j hj
+                cases hst with
+                | segment _ _ _ _ _ => exact ⟨List.getElem?_append_left hj, by simp⟩
+                | fire _ _ hfg =>
+                    have hfgExt : ∀ {a m f es vs}, FireGroup (k15TwoRoundLaunch putCellWrites payloadSegs) a m es f vs →
+                        ∀ j < m.history.length, f.history[j]? = m.history[j]? ∧ m.history.length ≤ f.history.length := by
+                      intro a m f es vs g
+                      induction g with
+                      | nil => intro j _; exact ⟨rfl, le_refl _⟩
+                      | cons _ _ _ _ _ ihg =>
+                          intro j hj
+                          have h1 := ihg j (by simp; omega)
+                          exact ⟨h1.1.trans (List.getElem?_append_left hj), le_trans (by simp) h1.2⟩
+                    exact hfgExt hfg j hj
+                | deliver _ _ _ _ _ _ _ => exact ⟨List.getElem?_append_left hj, by simp⟩
+              have h1 := hstepExt st i hi
+              exact (ih i (Nat.lt_of_lt_of_le hi h1.2)).trans h1.1
+        rw [← hrunExt hSuf _ hlenPost, hLen]
+        simpa [payloadSegs, postPayloadSeg] using hGet
+      have hIsPost : cPost.pc (laneAgent r l) = some (.ready (.post r l)) := by
+        cases hMid with
+        | @segment a st seg mem atPC code _ _ _ =>
+            rw [List.getElem?_append_right (le_refl _)] at hPostGet
+            simp only [Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq,
+              Occurrence.segment.injEq] at hPostGet
+            obtain ⟨rfl, hRd, hWr⟩ := hPostGet
+            have hpcP := (K15Run2Inv.pcSync invPost) r l
+            rw [atPC] at hpcP
+            cases st with
+            | post r' l' => rcases hpcP with ⟨hr', hl', _⟩; subst r'; subst l'; exact atPC
+            | pre r' l' =>
+                exfalso
+                rw [code, k15TwoRoundLaunch_prog] at hRd
+                simp only [seqCallerAndEntry, payloadSegs, prePayloadSeg] at hRd
+                have hmem : payload2 l r ∈ (∅ : Set Addr) := hRd ▸ Set.mem_singleton _
+                exact hmem
+            | mid r' l' =>
+                exfalso
+                rw [code, k15TwoRoundLaunch_prog] at hRd
+                simp only [seqCallerAndEntry, payloadSegs, midPayloadSeg] at hRd
+                have hmem : payload2 l r ∈ ({payload1 l r} : Set Addr) := hRd ▸ Set.mem_singleton _
+                exact payload1_ne_payload2 l r l r (Set.mem_singleton_iff.mp hmem).symm
+            | round1 r' l' rem cur hrf _ =>
+                exfalso
+                rw [code, k15TwoRoundLaunch_prog] at hRd
+                have hr0 : ((agentProgramLocal (k15LaneArgs r l)).segment cur).reads cPost.mem = ∅ := by
+                  have hent : enterDist (k15LaneArgs r l) cur cPost.mem = some cPost.mem := by simp [enterDist, hrf.1]
+                  dsimp only [agentProgramLocal]; rw [hent]
+                  cases hprep : prepareLocal (k15LaneArgs r l) cur cPost.mem with
+                  | none => rfl
+                  | some prep =>
+                      have hp : cur.prepare (k15LaneArgs r l) (cPost.mem.view (laneAgent r l)) = some prep := hprep
+                      have hreads := (Cursor.prepare_readFree hrf hp).1 (cPost.mem.view (laneAgent r l))
+                      ext p; simp [Segment.ofStmts, k15LaneArgs, hreads]
+                rw [hr0] at hRd
+                have hmem : payload2 l r ∈ (∅ : Set Addr) := hRd ▸ Set.mem_singleton _
+                exact hmem
+            | round2 r' l' rem cur hrf _ =>
+                exfalso
+                rw [code, k15TwoRoundLaunch_prog] at hRd
+                have hr0 : ((agentProgramLocal (k15LaneArgs r l)).segment cur).reads cPost.mem = ∅ := by
+                  have hent : enterDist (k15LaneArgs r l) cur cPost.mem = some cPost.mem := by simp [enterDist, hrf.1]
+                  dsimp only [agentProgramLocal]; rw [hent]
+                  cases hprep : prepareLocal (k15LaneArgs r l) cur cPost.mem with
+                  | none => rfl
+                  | some prep =>
+                      have hp : cur.prepare (k15LaneArgs r l) (cPost.mem.view (laneAgent r l)) = some prep := hprep
+                      have hreads := (Cursor.prepare_readFree hrf hp).1 (cPost.mem.view (laneAgent r l))
+                      ext p; simp [Segment.ofStmts, k15LaneArgs, hreads]
+                rw [hr0] at hRd
+                have hmem : payload2 l r ∈ (∅ : Set Addr) := hRd ▸ Set.mem_singleton _
+                exact hmem
+        | @fire a _ _ _ _ _ atPC _ hfg =>
+            exfalso
+            obtain ⟨r₀, l₀, rfl⟩ := (K15Run2Inv.liveOnly invPost) a (by simp [atPC])
+            have hpc₀ := (K15Run2Inv.pcSync invPost) r₀ l₀
+            rw [atPC] at hpc₀
+            obtain ⟨_, rfl, rfl, _⟩ := hpc₀
+            obtain ⟨_, _, hhist, _⟩ := fireGroup_singleton_inv hfg
+            rw [hhist, List.getElem?_append_right (le_refl _)] at hPostGet
+            simp at hPostGet
+        | deliver _ _ _ _ _ _ _ =>
+            exfalso
+            rw [List.getElem?_append_right (le_refl _)] at hPostGet; simp at hPostGet
+      have hfPost : (K15Run2Inv.fired invPost) r l = 16 := by
+        have h := (K15Run2Inv.pcSync invPost) r l; rw [hIsPost] at h; exact h.2.2
+      obtain ⟨h13, _⟩ := (K15Run2Inv.ld1r2Order invPost) r l (by omega)
+      have hPostRead : cPost.mem.cell (payload2 l r) = .of .nat (10 * r.val + l.val + 1) :=
+        hp2Post l r (Or.inl (by omega))
+      exact ⟨sPre, ch, sSuf, cPost, cPostAfter, hEq, hPre, hMid, hSuf, hLen,
+        by simpa [payloadSegs, postPayloadSeg] using hGet, hPostRead⟩
+
+
 #axiomsClean k15ZeroInit_flagsZero
 #axiomsClean k15_oneRound_concrete_hb
+#axiomsClean k15_twoRound_sound
 #axiomsClean k15_twoRound_concrete_hb
+#axiomsClean k15_twoRound_payload_dataflow
 #axiomsClean k15_host_n_word_allocation_oob
 #axiomsClean k15_oneRound_completes_concrete
 #axiomsClean k15_twoRound_completes_concrete
