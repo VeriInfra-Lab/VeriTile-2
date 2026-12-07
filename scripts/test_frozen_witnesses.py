@@ -229,26 +229,34 @@ class WitnessGate(unittest.TestCase):
 class PropPremiseExemptShrinkOnly(unittest.TestCase):
     """Verify check_frozen_base.py treats PROP_PREMISE_EXEMPT as shrink-only (#1182)."""
 
-    def setUp(self):
+    def make_repo(self, base_entries, *, base_mapping_proxy=True):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.repo = Path(temp.name)
-        (self.repo / 'scripts').mkdir()
+        repo = Path(temp.name)
+        (repo / 'scripts').mkdir()
         for name in ('check_frozen_base.py', 'check_frozen_statements.py'):
-            shutil.copyfile(SCRIPTS / name, self.repo / 'scripts' / name)
-        ledger = self.repo / 'documents/dist'
+            shutil.copyfile(SCRIPTS / name, repo / 'scripts' / name)
+        ledger = repo / 'documents/dist'
         ledger.mkdir(parents=True)
         (ledger / 'FrozenStatements.tsv').write_text('statement\tmodule\tsha256\tsigned\n')
         (ledger / 'FrozenDefinitions.tsv').write_text('definition\tsha256\n')
-        self.witnesses_py = self.repo / 'scripts/check_frozen_witnesses.py'
-        self.write_witnesses_py({('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'})
-        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=self.repo, check=True)
-        subprocess.run(['git', 'add', '.'], cwd=self.repo, check=True)
+        witnesses_py = repo / 'scripts/check_frozen_witnesses.py'
+        self._write_witnesses_file(witnesses_py, base_entries, mapping_proxy=base_mapping_proxy)
+        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=repo, check=True)
+        subprocess.run(['git', 'add', '.'], cwd=repo, check=True)
         subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                        'commit', '-qm', 'Base'], cwd=self.repo, check=True)
-        subprocess.run(['git', 'checkout', '-qb', 'topic'], cwd=self.repo, check=True)
+                        'commit', '-qm', 'Base'], cwd=repo, check=True)
+        subprocess.run(['git', 'checkout', '-qb', 'topic'], cwd=repo, check=True)
+        return repo, witnesses_py
 
-    def write_witnesses_py(self, entries, *, mapping_proxy=True, trailing=''):
+    def setUp(self):
+        self.repo, self.witnesses_py = self.make_repo(
+            {('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'},
+            base_mapping_proxy=True,
+        )
+
+    @staticmethod
+    def _write_witnesses_file(path, entries, *, mapping_proxy=True, trailing=''):
         lines = ["import types\n", "PENDING = frozenset('''\n'''.split())\n"]
         if entries is not None:
             if mapping_proxy:
@@ -263,16 +271,20 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
                 lines.append('}\n')
         if trailing:
             lines.append(trailing)
-        self.witnesses_py.write_text(''.join(lines))
+        path.write_text(''.join(lines))
 
-    def run_base(self, override=None):
+    def write_witnesses_py(self, entries, *, mapping_proxy=True, trailing=''):
+        self._write_witnesses_file(self.witnesses_py, entries, mapping_proxy=mapping_proxy, trailing=trailing)
+
+    def run_base(self, override=None, *, repo=None):
+        target = self.repo if repo is None else repo
         env = dict(os.environ)
         env.pop('VERITILE_FROZEN_OVERRIDE', None)
         if override is not None:
             env['VERITILE_FROZEN_OVERRIDE'] = override
         return subprocess.run(
-            [sys.executable, 'scripts/check_frozen_base.py', '--main', 'main', '--repo', str(self.repo)],
-            cwd=self.repo, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            [sys.executable, 'scripts/check_frozen_base.py', '--main', 'main', '--repo', str(target)],
+            cwd=target, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def test_shrink_only_and_override(self):
         # Unchanged passes.
@@ -340,3 +352,161 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
                                    cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertNotEqual(exec_proc.returncode, 0, exec_proc.stdout)
         self.assertIn('AttributeError', exec_proc.stdout)
+
+    def test_baseline_introduced_requires_mapping_proxy(self):
+        """Pin M2 (#1264): introducing PROP_PREMISE_EXEMPT on a base without it requires MappingProxyType."""
+        repo, witnesses_py = self.make_repo(None)
+        entries = {('S.a', 'W.a'): 'Reason A.'}
+        # Plain dict literal must be rejected on the baseline-introduced path.
+        self._write_witnesses_file(witnesses_py, entries, mapping_proxy=False)
+        proc = self.run_base(repo=repo)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        # Wrapped in types.MappingProxyType passes and reports baseline introduction.
+        self._write_witnesses_file(witnesses_py, entries, mapping_proxy=True)
+        proc = self.run_base(repo=repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('1 PROP_PREMISE_EXEMPT entry(s) (baseline introduced)', proc.stdout)
+
+    def test_plain_dict_merge_base_accepted(self):
+        """Pin M5 (#1264): historical plain-dict merge bases are accepted while working tree requires MappingProxyType."""
+        base_entries = {('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'}
+        repo, witnesses_py = self.make_repo(base_entries, base_mapping_proxy=False)
+        # Wrapping the working tree in types.MappingProxyType passes against a plain-dict merge base.
+        self._write_witnesses_file(witnesses_py, base_entries, mapping_proxy=True)
+        proc = self.run_base(repo=repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('2 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
+        # Shrinking against the plain-dict merge base passes; adding fails closed.
+        self._write_witnesses_file(witnesses_py, {('S.a', 'W.a'): 'Reason A.'}, mapping_proxy=True)
+        proc = self.run_base(repo=repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('1 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
+        self._write_witnesses_file(
+            witnesses_py,
+            {('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.', ('S.c', 'W.c'): 'New.'},
+            mapping_proxy=True,
+        )
+        proc = self.run_base(repo=repo)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('PROP_PREMISE_EXEMPT: S.c:W.c: added since merge base', proc.stdout)
+
+    def test_non_types_qualifier_rejected(self):
+        """Pin M6 (#1264): `<name>.MappingProxyType({...})` with qualifier != `types` is rejected."""
+        self.witnesses_py.write_text(
+            "import types as x\nPENDING = frozenset('''\n'''.split())\n"
+            "PROP_PREMISE_EXEMPT = x.MappingProxyType({('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'})\n"
+        )
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+
+
+class SharedTrustAssumptionsGate(unittest.TestCase):
+    """Test #1251 (k10w option d): registered trust assumptions shared with the signed statement."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'scripts').mkdir()
+        for name in ('check_frozen_witnesses.py', 'check_frozen_statements.py'):
+            shutil.copyfile(SCRIPTS / name, self.root / 'scripts' / name)
+        script = self.root / 'scripts/check_frozen_witnesses.py'
+        text = script.read_text()
+        for name in ('PENDING', 'SELF_WITNESSED'):
+            text, count = re.subn(rf"^{name} = frozenset\((?:'''\n.*?'''\.split\(\)|\[.*?\])\)$",
+                                  f"{name} = frozenset([])", text, flags=re.S | re.M)
+            self.assertEqual(count, 1)
+        text, count = re.subn(r"^PROP_PREMISE_EXEMPT = (?:types\.MappingProxyType\(\{.*?\}\)|\{.*?\})",
+                              "PROP_PREMISE_EXEMPT = {}", text, flags=re.S | re.M)
+        self.assertEqual(count, 1)
+        script.write_text(text)
+
+        ledger = self.root / 'documents/dist'
+        ledger.mkdir(parents=True)
+        self.statements = ledger / 'FrozenStatements.tsv'
+        self.witnesses = ledger / 'FrozenWitnesses.tsv'
+        shutil.copyfile(SCRIPTS.parent / 'lean-toolchain', self.root / 'lean-toolchain')
+        (self.root / 'lakefile.toml').write_text(
+            'name = "test"\nversion = "0.1.0"\n'
+            '[[lean_lib]]\nname = "VeriTile"\nglobs = ["VeriTile.Dist.Assumptions"]\n'
+            '[[lean_lib]]\nname = "TrustFixture"\n'
+        )
+        assumptions = self.root / 'VeriTile/Dist/Assumptions.lean'
+        assumptions.parent.mkdir(parents=True)
+        assumptions.write_text(
+            'import Lean\n'
+            'namespace VeriTile.Dist\n'
+            'class Tag (α : Type) where\n'
+            '  tag : Nat\n'
+            'def tagA : Tag Nat := ⟨1⟩\n'
+            'def tagB : Tag Nat := ⟨2⟩\n'
+            'namespace Assumption\n'
+            'opaque reg_a : Prop\n'
+            'opaque reg_b : Prop\n'
+            'opaque reg_param {α : Type} [Tag α] (n : Nat) : Prop\n'
+            'opaque unreg_prop : Prop\n'
+            'end Assumption\n'
+            'namespace TrustAssumptions\n'
+            'def builtinTrustAssumptionDeclarations : Array (Lean.Name × Lean.Name) :=\n'
+            '  #[(``Assumption.reg_a, `reg_a),\n'
+            '    (``Assumption.reg_b, `reg_b),\n'
+            '    (``Assumption.reg_param, `reg_param)]\n'
+            'end TrustAssumptions\n'
+            'end VeriTile.Dist\n'
+        )
+        (self.root / 'TrustFixture.lean').write_text(
+            'import VeriTile.Dist.Assumptions\n'
+            'open VeriTile.Dist\n'
+            'namespace TrustFixture\n'
+            'theorem stmt_shared (a : List Nat) (h1 : Assumption.reg_a)\n'
+            '    (h2 : @Assumption.reg_param Nat tagA 1) : (a ++ []).length = a.length := by simp\n'
+            'theorem wit_shared (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1) :\n'
+            '    ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem wit_extra_reg (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1)\n'
+            '    (_h3 : Assumption.reg_b) : ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem wit_diff_arg (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1)\n'
+            '    (_h3 : @Assumption.reg_param Nat tagA 2) : ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem wit_diff_inst (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1)\n'
+            '    (_h3 : @Assumption.reg_param Nat tagB 1) : ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem stmt_unreg (h : Assumption.unreg_prop) : ([1] ++ []).length = 1 := by simp\n'
+            'theorem wit_unreg (h : Assumption.unreg_prop) : ([1] ++ []).length = 1 := stmt_unreg h\n'
+            'theorem stmt_quant (n : Nat) (_h : @Assumption.reg_param Nat tagA n) : ([1] ++ []).length = 1 := by simp\n'
+            'theorem wit_quant_inst (h : @Assumption.reg_param Nat tagA 1) : ([1] ++ []).length = 1 :=\n'
+            '  stmt_quant 1 h\n'
+            'end TrustFixture\n'
+        )
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run(['git', 'add', 'VeriTile/Dist/Assumptions.lean', 'TrustFixture.lean'], cwd=self.root, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit', '-qm', 'Add trust fixture'], cwd=self.root, check=True)
+
+    def run_pair(self, stmt, wit, expect_ok, diagnostic):
+        self.statements.write_text(SIGNED + f'{stmt}\tTrustFixture\t-\tfixture\n')
+        self.witnesses.write_text(HEADER + f'{stmt}\t{wit}\tTrustFixture\tConcrete fixture.\n')
+        proc = subprocess.run([sys.executable, 'scripts/check_frozen_witnesses.py'],
+                              cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(proc.returncode == 0, expect_ok, proc.stdout)
+        self.assertIn(diagnostic, proc.stdout)
+
+    def test_shared_registered_trust_assumptions(self):
+        # Positive: shared zero-ary and parameterized registered assumptions pass without PROP_PREMISE_EXEMPT.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_shared', True,
+                      '[trust-premise] TrustFixture.stmt_shared (TrustFixture.wit_shared)')
+        # Negative 1: Prop premise that is NOT a registered assumption (even when shared with statement).
+        self.run_pair('TrustFixture.stmt_unreg', 'TrustFixture.wit_unreg', False,
+                      'has Prop-typed premise(s)')
+        # Negative 2: registered assumption that the signed statement does not carry.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_extra_reg', False,
+                      'Assumption.reg_b')
+        # Negative 3a: registered assumption whose name matches but whose argument differs.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_diff_arg', False,
+                      'has Prop-typed premise(s)')
+        # Negative 3b: registered assumption whose name and argument match but whose instance differs.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_diff_inst', False,
+                      'has Prop-typed premise(s)')
+        # Negative 4: statement quantifies over `n` rather than carrying a closed premise; concrete instantiation fails.
+        self.run_pair('TrustFixture.stmt_quant', 'TrustFixture.wit_quant_inst', False,
+                      'has Prop-typed premise(s)')
+

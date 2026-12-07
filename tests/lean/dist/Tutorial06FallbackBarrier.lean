@@ -2005,11 +2005,27 @@ theorem k15_twoRound_payload_dataflow (init : DistState) (hzero : FlagsInitZero 
         by simpa [payloadSegs, postPayloadSeg] using hGet, hPostRead⟩
 
 
+/-- Non-vacuity corollary chaining `k15_twoRound_completes_concrete` into
+`k15_twoRound_payload_dataflow`: from `k15ZeroInit` (where `payload2 0 1` starts
+at `0`), there exists a complete run where every wait fires and `final.mem.cell
+(payload2 0 1) = .of .nat 11` (peer `(1, 0)`'s `prePayloadSeg` value). -/
+theorem k15_twoRound_payload_dataflow_concrete :
+    k15ZeroInit.cell (payload2 0 1) = .of .nat 0 ∧
+    ∃ sched final,
+      Run (k15TwoRoundLaunch putCellWrites payloadSegs)
+        ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) sched final ∧
+      Complete final ∧
+      final.mem.cell (payload2 0 1) = .of .nat 11 := by
+  obtain ⟨sched, final, hrun, hcomp, _⟩ := k15_twoRound_completes_concrete
+  exact ⟨rfl, sched, final, hrun, hcomp,
+    ((k15_twoRound_payload_dataflow k15ZeroInit k15ZeroInit_flagsZero sched final hrun hcomp).1 0 1).2⟩
+
 #axiomsClean k15ZeroInit_flagsZero
 #axiomsClean k15_oneRound_concrete_hb
 #axiomsClean k15_twoRound_sound
 #axiomsClean k15_twoRound_concrete_hb
 #axiomsClean k15_twoRound_payload_dataflow
+#axiomsClean k15_twoRound_payload_dataflow_concrete
 #axiomsClean k15_host_n_word_allocation_oob
 #axiomsClean k15_oneRound_completes_concrete
 #axiomsClean k15_twoRound_completes_concrete
