@@ -787,6 +787,7 @@ globs = [
   "tests.lean.dist.RosterPhaseLag",
   "tests.lean.dist.RankSegment",
   "tests.lean.dist.Tutorial05QuotedLaunch",
+  "tests.lean.dist.Tutorial05SourceOrderedRanks",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
