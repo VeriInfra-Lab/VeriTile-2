@@ -42,51 +42,6 @@ LEGACY_EXEMPTIBLE = {
 # delete a row when its witness lands (a listed row with a ledger row fails as stale),
 # and a signed row outside the ledger and this list fails, so growth needs a visible diff here.
 PENDING = frozenset('''
-VeriTile.Dist.Counter.ge_stable
-VeriTile.Dist.Counter.mono
-VeriTile.Dist.Scope.covers_mono
-VeriTile.Dist.Space.live_of_lifetime_kernel
-VeriTile.Dist.Space.not_live_local_of_thread_ended
-VeriTile.Dist.Space.not_live_of_cta_ended
-VeriTile.Dist.SyncEdge.covers
-VeriTile.Dist.SyncEdge.of_complete
-VeriTile.Dist.ThreadGuard.existsUnique_runs_tidEq
-VeriTile.Dist.TrustAssumption
-VeriTile.Dist.TrustAssumptionClass
-VeriTile.Dist.accessibleAt_of_symmAt
-VeriTile.Dist.accessible_barrier_iff
-VeriTile.Dist.accessible_fragment_iff
-VeriTile.Dist.accessible_global
-VeriTile.Dist.accessible_local_iff
-VeriTile.Dist.accessible_shared_iff
-VeriTile.Dist.accessible_tmem_iff
-VeriTile.Dist.conflict_complete
-VeriTile.Dist.conflict_of_atomic_of_shmem
-VeriTile.Dist.conflict_of_plain
-VeriTile.Dist.inFlight_of_initiate
-VeriTile.Dist.not_accessibleAt_of_remote_not_symm
-VeriTile.Dist.not_syncEdge_of_acquire_gpu
-VeriTile.Dist.not_syncEdge_of_plain
-VeriTile.Dist.scopeConsistent_crossRankGpu
-VeriTile.Dist.symmAt_eq_some_iff
-VeriTile.Dist.symmAt_self
-VeriTile.Dist.symmAt_symmAt
-VeriTile.TileLang.Argument
-VeriTile.TileLang.Binary
-VeriTile.TileLang.Definition
-VeriTile.TileLang.Index
-VeriTile.TileLang.JitOption
-VeriTile.TileLang.LayoutHelper
-VeriTile.TileLang.Mode
-VeriTile.TileLang.OptionKey
-VeriTile.TileLang.Parameter
-VeriTile.TileLang.Place
-VeriTile.TileLang.Procedure
-VeriTile.TileLang.Program
-VeriTile.TileLang.Statement
-VeriTile.TileLang.Value
-VeriTile.TileLang.syntacticCall_tileLang_closed
-VeriTile.TileLang.syntacticCall_tileLang_excluded
 '''.split())
 
 # Closed concrete instances that witness themselves: owner decision A1 of 2026-12-04

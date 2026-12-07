@@ -237,7 +237,7 @@ set_option maxHeartbeats 2000000 in
 At the checkpoint PE2 has already published on the next call's PE2→PE3
 word, while PE3 thread 2 is at its first arrival of the earlier call.
 All other memory is framed, including the signed payload in the external
-client. A single global S4 Run for the combined history remains #818. -/
+client. A single global S4 Run for the combined history remains open on #721 under #160. -/
 theorem overlap_framed (w : CellWrites) (init : DistState)
     (zero : ∀ d s, (init.cell (NativeSite.word d s)).readAs .nat = some 0) :
     ∃ mid f, RunCalls w (initial w init) overlapPrefix mid ∧ RunCalls w mid overlapTail f ∧
