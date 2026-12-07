@@ -996,7 +996,8 @@ private theorem k15Run1Inv_step {w : CellWrites} {c d : Config K15State} {ch : C
               obtain ⟨j, hj⟩ : ∃ j, inv.fired r l = j := ⟨_, rfl⟩
               have hjl : j < 8 := by omega
               simp only [hj] at hf0 heq
-              interval_cases j <;> (try contradiction) <;> simp [k15RoundEm, k15RoundGroups] at heq
+              interval_cases j <;> (try contradiction)
+              all_goals simp [k15RoundEm, k15RoundGroups] at heq
               obtain ⟨_, hi⟩ := flagAddr_inj heq.1; have := r.isLt; omega
             rw [hmemCellEq _ hno, inv.flag0Val r l]
             have hcond : (if inv.fired r l + 1 = 0 then 0 else 1) = (if inv.fired r l = 0 then 0 else 1) := by
@@ -1032,7 +1033,8 @@ private theorem k15Run1Inv_step {w : CellWrites} {c d : Config K15State} {ch : C
               obtain ⟨j, hj⟩ : ∃ j, inv.fired r l = j := ⟨_, rfl⟩
               have hjl : j < 8 := by omega
               simp only [hj] at hf4 heq
-              interval_cases j <;> (try contradiction) <;> simp [k15RoundEm, k15RoundGroups] at heq
+              interval_cases j <;> (try contradiction)
+              all_goals simp [k15RoundEm, k15RoundGroups] at heq
               obtain ⟨_, hi⟩ := flagAddr_inj heq.1; have := r.isLt; omega
             rw [hmemCellEq _ hno, inv.flag1Val r l]
             have hcond : (if inv.fired r l + 1 ≤ 4 then 0 else 1) = (if inv.fired r l ≤ 4 then 0 else 1) := by
@@ -1335,6 +1337,7 @@ theorem k15CursorLaunch_barrier_hb (w : CellWrites) (init : DistState)
     ∃ pos : Fin 2 → Fin 2 → Fin 8 → Nat,
       (∀ r l k, pos r l k < final.history.length ∧
         final.history[pos r l k]? = some (.issued (laneAgent r l) (k15RoundEm 0 1 r l k))) ∧
+      (∀ r l (k₁ k₂ : Fin 8), k₁.val < k₂.val → pos r l k₁ < pos r l k₂) ∧
       (∀ r₁ t₁ r₂ t₂ : Fin 2, ∀ p : Addr, ∀ iBefore iAfter : Nat,
         iBefore ≤ pos r₁ t₁ ⟨2, by omega⟩ →
         (final.history[iBefore]? >>= Occurrence.program?) = some (laneAgent r₁ t₁) →
@@ -1356,7 +1359,8 @@ theorem k15CursorLaunch_barrier_hb (w : CellWrites) (init : DistState)
     · simpa [hall8 1 r] using inv.flag1Val 1 r
   · let pos : Fin 2 → Fin 2 → Fin 8 → Nat :=
       fun r l k => inv.pos r l ⟨k.val, by rw [hall8 r l]; exact k.isLt⟩
-    refine ⟨pos, fun r l k => ⟨inv.posLt r l _, inv.posIssued r l _⟩, ?_⟩
+    refine ⟨pos, fun r l k => ⟨inv.posLt r l _, inv.posIssued r l _⟩,
+      fun r l k₁ k₂ hlt => inv.posMono r l _ _ hlt, ?_⟩
     intro r₁ t₁ r₂ t₂ p iBefore iAfter hiLe hiProg hjGe hjProg
     refine k15_five_hop_hb (epoch := 0) (target := 1)
       (fun r => k15CursorLaunch_roster w r)
@@ -1519,7 +1523,11 @@ private noncomputable def k15TwoRoundProgram (segs : K15CallerSegments) (a : Age
 /-- Two-round sequential K15 cursor launch (`#1208`):
 keeps `#1066`'s exact scope (2 ranks, 1 CTA/rank, 2 active lanes/CTA, single node),
 running `preSeg` → K15 round 1 (`target = 1`, epoch 0) → `midSeg` →
-K15 round 2 (`target = 2`, epoch 1) → `postSeg`. -/
+K15 round 2 (`target = 2`, epoch 1) → `postSeg`.
+
+Note: `k15TwoRoundLaunch` is a hand-written two-round launch with a hand-written
+roster; no `SoundLaunch (k15TwoRoundLaunch w segs)` is proved (`#1066`'s
+`k15CursorLaunch_sound` covers the single-round launch `k15CursorLaunch` only). -/
 noncomputable def k15TwoRoundLaunch (w : CellWrites) (segs : K15CallerSegments) :
     Launch K15TwoRoundState where
   program := k15TwoRoundProgram segs
@@ -1799,14 +1807,17 @@ private structure K15Run2Inv (w : CellWrites) (segs : K15CallerSegments)
     (∃ (r l : Fin 2) (k : Fin (fired r l)), idx = pos r l k ∧
       x = .issued (laneAgent r l) (k15TwoEm r l ⟨k.val, by have := firedLe r l; omega⟩))
   preSegOk : ∀ r l, c.pc (laneAgent r l) ≠ some (.ready (.pre r l)) →
-    ∃ idx < c.history.length, ∃ rd wr, c.history[idx]? = some (.segment (laneAgent r l) rd wr) ∧
+    ∃ idx < c.history.length, ∃ σ,
+      c.history[idx]? = some (.segment (laneAgent r l) ((segs.preSeg r l).reads σ) ((segs.preSeg r l).writes σ)) ∧
       (∀ h0 : 0 < fired r l, idx < pos r l ⟨0, h0⟩)
   midSegOk : ∀ r l, (8 < fired r l ∨ (fired r l = 8 ∧ c.pc (laneAgent r l) ≠ some (.ready (.mid r l)))) →
-    ∃ idx < c.history.length, ∃ rd wr, c.history[idx]? = some (.segment (laneAgent r l) rd wr) ∧
+    ∃ idx < c.history.length, ∃ σ,
+      c.history[idx]? = some (.segment (laneAgent r l) ((segs.midSeg r l).reads σ) ((segs.midSeg r l).writes σ)) ∧
       (∀ h7 : 7 < fired r l, pos r l ⟨7, h7⟩ < idx) ∧
       (∀ h8 : 8 < fired r l, idx < pos r l ⟨8, h8⟩)
   postSegOk : ∀ r l, c.pc (laneAgent r l) = none →
-    ∃ idx < c.history.length, ∃ rd wr, c.history[idx]? = some (.segment (laneAgent r l) rd wr) ∧
+    ∃ idx < c.history.length, ∃ σ,
+      c.history[idx]? = some (.segment (laneAgent r l) ((segs.postSeg r l).reads σ) ((segs.postSeg r l).writes σ)) ∧
       (∀ h15 : 15 < fired r l, pos r l ⟨15, h15⟩ < idx)
   pcSync : ∀ r l, match c.pc (laneAgent r l) with
     | none => fired r l = 16
@@ -2218,40 +2229,48 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
             by_cases same : laneAgent r l = laneAgent r₀ l₀
             · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
               by_cases hwas : c.pc (laneAgent r l) = some (.ready (.pre r l))
-              · refine ⟨c.history.length, by simp, seg.reads c.mem, seg.writes c.mem, by simp, ?_⟩
+              · rw [hwas] at atPC; cases atPC
+                have hseg : seg = seqCallerAndEntry (segs.preSeg r l)
+                    ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 1).start) := by
+                  rw [code, k15TwoRoundLaunch_prog]
+                refine ⟨c.history.length, by simp, c.mem, by simp [hseg, seqCallerAndEntry], ?_⟩
                 intro h0
-                rw [hwas] at atPC; cases atPC
                 rcases hpc₀ with ⟨-, -, hf0⟩; omega
-              · obtain ⟨idx, hlt, rd, wr, hget, hlt0⟩ := inv.preSegOk r l hwas
-                exact ⟨idx, by simp; omega, rd, wr, by rw [List.getElem?_append_left hlt]; exact hget, hlt0⟩
+              · obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l hwas
+                exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, hlt0⟩
             · simp only [Function.update_of_ne same] at hne
-              obtain ⟨idx, hlt, rd, wr, hget, hlt0⟩ := inv.preSegOk r l hne
-              exact ⟨idx, by simp; omega, rd, wr, by rw [List.getElem?_append_left hlt]; exact hget, hlt0⟩
+              obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l hne
+              exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, hlt0⟩
           midSegOk := by
             intro r l hcond
             by_cases same : laneAgent r l = laneAgent r₀ l₀
             · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
               by_cases hwas : c.pc (laneAgent r l) = some (.ready (.mid r l))
-              · refine ⟨c.history.length, by simp, seg.reads c.mem, seg.writes c.mem, by simp,
+              · rw [hwas] at atPC; cases atPC
+                have hseg : seg = seqCallerAndEntry (segs.midSeg r l)
+                    ((agentProgramLocal (k15LaneArgs r l)).segment (k15Body "flag" r.val r.val 2 2).start) := by
+                  rw [code, k15TwoRoundLaunch_prog]
+                refine ⟨c.history.length, by simp, c.mem, by simp [hseg, seqCallerAndEntry],
                   fun h7 => inv.posLt r l ⟨7, h7⟩, ?_⟩
                 intro h8
-                rw [hwas] at atPC; cases atPC
                 rcases hpc₀ with ⟨-, -, hf8⟩; omega
               · have hcond' : 8 < inv.fired r l ∨ (inv.fired r l = 8 ∧ c.pc (laneAgent r l) ≠ some (.ready (.mid r l))) := by
                   rcases hcond with h | ⟨h8, _⟩
                   · exact Or.inl h
                   · exact Or.inr ⟨h8, hwas⟩
-                obtain ⟨idx, hlt, rd, wr, hget, h7, h8⟩ := inv.midSegOk r l hcond'
-                exact ⟨idx, by simp; omega, rd, wr, by rw [List.getElem?_append_left hlt]; exact hget, h7, h8⟩
+                obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l hcond'
+                exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, h7, h8⟩
             · simp only [Function.update_of_ne same] at hcond
-              obtain ⟨idx, hlt, rd, wr, hget, h7, h8⟩ := inv.midSegOk r l hcond
-              exact ⟨idx, by simp; omega, rd, wr, by rw [List.getElem?_append_left hlt]; exact hget, h7, h8⟩
+              obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l hcond
+              exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, h7, h8⟩
           postSegOk := by
             intro r l hnone
             by_cases same : laneAgent r l = laneAgent r₀ l₀
             · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
               by_cases hwas : c.pc (laneAgent r l) = some (.ready (.post r l))
-              · exact ⟨c.history.length, by simp, seg.reads c.mem, seg.writes c.mem, by simp,
+              · rw [hwas] at atPC; cases atPC
+                have hseg : seg = segs.postSeg r l := by rw [code, k15TwoRoundLaunch_prog]
+                exact ⟨c.history.length, by simp, c.mem, by simp [hseg],
                   fun h15 => inv.posLt r l ⟨15, h15⟩⟩
               · exfalso
                 simp only [Function.update_self] at hnone
@@ -2272,8 +2291,8 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
                     rw [hnone] at hnextSync
                     rcases hpc₀ with ⟨-, -, -, hhi, -⟩; omega
             · simp only [Function.update_of_ne same] at hnone
-              obtain ⟨idx, hlt, rd, wr, hget, h15⟩ := inv.postSegOk r l hnone
-              exact ⟨idx, by simp; omega, rd, wr, by rw [List.getElem?_append_left hlt]; exact hget, h15⟩
+              obtain ⟨idx, hlt, σ, hget, h15⟩ := inv.postSegOk r l hnone
+              exact ⟨idx, by simp; omega, σ, by rw [List.getElem?_append_left hlt]; exact hget, h15⟩
           pcSync := by
             intro r l
             by_cases same : laneAgent r l = laneAgent r₀ l₀
@@ -2607,8 +2626,8 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               · obtain ⟨rfl, rfl⟩ := laneAgent_inj same
                 rw [atPC]; intro h; cases h
               · simpa [Function.update_of_ne same] using hne
-            obtain ⟨idx, hlt, rd, wr, hget, hlt0⟩ := inv.preSegOk r l hwas
-            refine ⟨idx, by rw [hhistLen]; omega, rd, wr, by rw [hhist, List.getElem?_append_left hlt]; exact hget, fun h0 => ?_⟩
+            obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l hwas
+            refine ⟨idx, by rw [hhistLen]; omega, σ, by rw [hhist, List.getElem?_append_left hlt]; exact hget, fun h0 => ?_⟩
             by_cases h0old : 0 < inv.fired r l
             · rw [hpos'Old r l ⟨0, h0old⟩ h0]; exact hlt0 h0old
             · have hrl : r = r₀ ∧ l = l₀ := by
@@ -2620,8 +2639,8 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
           midSegOk := by
             intro r l hcond
             by_cases hwas : 8 < inv.fired r l ∨ (inv.fired r l = 8 ∧ c.pc (laneAgent r l) ≠ some (.ready (.mid r l)))
-            · obtain ⟨idx, hlt, rd, wr, hget, h7, h8⟩ := inv.midSegOk r l hwas
-              refine ⟨idx, by rw [hhistLen]; omega, rd, wr, by rw [hhist, List.getElem?_append_left hlt]; exact hget,
+            · obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l hwas
+              refine ⟨idx, by rw [hhistLen]; omega, σ, by rw [hhist, List.getElem?_append_left hlt]; exact hget,
                 fun h7' => ?_, fun h8' => ?_⟩
               · have h7old : 7 < inv.fired r l := by omega
                 rw [hpos'Old r l ⟨7, h7old⟩ h7']; exact h7 h7old
@@ -2659,9 +2678,9 @@ private theorem k15Run2Inv_step {w : CellWrites} {segs : K15CallerSegments}
               intro same; obtain ⟨rfl, rfl⟩ := laneAgent_inj same
               simp only [Function.update_self] at hnone; cases hnone
             simp only [Function.update_of_ne hne] at hnone
-            obtain ⟨idx, hlt, rd, wr, hget, h15⟩ := inv.postSegOk r l hnone
+            obtain ⟨idx, hlt, σ, hget, h15⟩ := inv.postSegOk r l hnone
             have hne' : ¬ (r = r₀ ∧ l = l₀) := fun ⟨hr, hl⟩ => hne (by subst hr; subst hl; rfl)
-            refine ⟨idx, by rw [hhistLen]; omega, rd, wr, by rw [hhist, List.getElem?_append_left hlt]; exact hget, fun h15' => ?_⟩
+            refine ⟨idx, by rw [hhistLen]; omega, σ, by rw [hhist, List.getElem?_append_left hlt]; exact hget, fun h15' => ?_⟩
             have h15old : 15 < inv.fired r l := by simpa [fired', hne'] using h15'
             rw [hpos'Old r l ⟨15, h15old⟩ h15']; exact h15 h15old
           pcSync := by
@@ -2985,19 +3004,28 @@ Under the documented `2n = 4`-word zero-initialized flag precondition
 (`FlagsInitZero init`), on EVERY complete run of `k15TwoRoundLaunch w segs`
 (`preSeg` → K15 round 1 (`target = 1`, epoch 0) → `midSeg` → K15 round 2
 (`target = 2`, epoch 1) → `postSeg`):
+
+Note: `k15TwoRoundLaunch` is a hand-written two-round launch without a
+`SoundLaunch` proof (`#1066`'s `k15CursorLaunch_sound` covers `k15CursorLaunch`).
+
 1. All 4 flag words on both ranks finish at `2`.
-2. Every lane `(r, l)` executes its `preSeg` (`prePos r l`), all 8 round-1 K15/K16
-   groups (`pos1 r l 0 < … < pos1 r l 7`), its `midSeg` (`midPos r l`), all 8
-   round-2 K15/K16 groups (`pos2 r l 0 < … < pos2 r l 7`), and its `postSeg`
-   (`postPos r l`).
-3. Bank-1 non-overtaking holds across consecutive rounds: for every `r, l : Fin 2`,
-   `pos1 l r 4 < pos1 r l 5 < pos2 l r 4 < pos2 r l 5` (round 2's bank-1 write
-   cannot overtake round 1's bank-1 acquire because round 2's bank-0 wait
-   forces the peer past round 1's bank-1 CTA barrier).
-4. **Round-1 barrier HB:** for every `r₁ t₁ r₂ t₂ : Fin 2` and every `p : Addr`,
-   `HB (k15TwoRoundLaunch w segs) final.history p (prePos r₁ t₁) (midPos r₂ t₂)`.
-5. **Round-2 barrier HB:** for every `r₁ t₁ r₂ t₂ : Fin 2` and every `p : Addr`,
-   `HB (k15TwoRoundLaunch w segs) final.history p (midPos r₁ t₁) (postPos r₂ t₂)`. -/
+2. **History-tied round-1 and round-2 issued positions (`pos1`, `pos2`):**
+   every lane's 8 round-1 events (`k15RoundEm 0 1 r l k`) and 8 round-2 events
+   (`k15RoundEm 1 2 r l k`) occur in `final.history` in strict program order,
+   with `pos1 r l 7 < pos2 r l 0`.
+3. **Bank-1 non-overtaking across rounds:** for every `r, l : Fin 2`,
+   `pos1 l r 4 < pos1 r l 5 < pos2 l r 4 < pos2 r l 5` on the actual history
+   positions of the bank-1 store and acquire events.
+4. **History-tied caller segment positions (`prePos`, `midPos`, `postPos`):**
+   each is a `.segment (laneAgent r l)` occurrence with the caller segment's
+   declared `(reads σ, writes σ)` footprint, bracketed as
+   `prePos r l < pos1 r l 0`, `pos1 r l 7 < midPos r l < pos2 r l 0`, and
+   `pos2 r l 7 < postPos r l`.
+5. **Universal round-1 and round-2 barrier HB:** for every `r₁ t₁ r₂ t₂ : Fin 2`,
+   every `p : Addr`, and every `iBefore`/`iAfter` owned by the respective lanes
+   with `iBefore ≤ pos1 r₁ t₁ 2` and `pos1 r₂ t₂ 7 ≤ iAfter`,
+   `HB (k15TwoRoundLaunch w segs) final.history p iBefore iAfter`, and
+   analogously for round 2 with `pos2`. -/
 theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
     (init : DistState) (hzero : FlagsInitZero init)
     (sched : Schedule) (final : Config K15TwoRoundState)
@@ -3006,18 +3034,42 @@ theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
     (∀ r : Fin 2, ∀ k : Fin 4, (final.mem.cell (flagAddr r k.val)).readAs .nat = some 2) ∧
     ∃ (prePos midPos postPos : Fin 2 → Fin 2 → Nat)
       (pos1 pos2 : Fin 2 → Fin 2 → Fin 8 → Nat),
-      (∀ r l, prePos r l < final.history.length ∧
-        (final.history[prePos r l]? >>= Occurrence.program?) = some (laneAgent r l) ∧
-        midPos r l < final.history.length ∧
-        (final.history[midPos r l]? >>= Occurrence.program?) = some (laneAgent r l) ∧
-        postPos r l < final.history.length ∧
-        (final.history[postPos r l]? >>= Occurrence.program?) = some (laneAgent r l)) ∧
+      (∀ r l (k : Fin 8),
+        pos1 r l k < final.history.length ∧
+        final.history[pos1 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 0 1 r l k)) ∧
+        pos2 r l k < final.history.length ∧
+        final.history[pos2 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 1 2 r l k))) ∧
+      (∀ r l (k₁ k₂ : Fin 8), k₁.val < k₂.val →
+        pos1 r l k₁ < pos1 r l k₂ ∧ pos2 r l k₁ < pos2 r l k₂) ∧
+      (∀ r l, pos1 r l ⟨7, by omega⟩ < pos2 r l ⟨0, by omega⟩) ∧
       (∀ r l, pos1 l r ⟨4, by omega⟩ < pos1 r l ⟨5, by omega⟩ ∧
         pos1 r l ⟨5, by omega⟩ < pos2 l r ⟨4, by omega⟩ ∧
         pos2 l r ⟨4, by omega⟩ < pos2 r l ⟨5, by omega⟩) ∧
-      (∀ r₁ t₁ r₂ t₂ : Fin 2, ∀ p : Addr,
-        HB (k15TwoRoundLaunch w segs) final.history p (prePos r₁ t₁) (midPos r₂ t₂) ∧
-        HB (k15TwoRoundLaunch w segs) final.history p (midPos r₁ t₁) (postPos r₂ t₂)) := by
+      (∀ r l,
+        prePos r l < final.history.length ∧
+        (∃ σ, final.history[prePos r l]? =
+          some (.segment (laneAgent r l) ((segs.preSeg r l).reads σ) ((segs.preSeg r l).writes σ))) ∧
+        prePos r l < pos1 r l ⟨0, by omega⟩ ∧
+        midPos r l < final.history.length ∧
+        (∃ σ, final.history[midPos r l]? =
+          some (.segment (laneAgent r l) ((segs.midSeg r l).reads σ) ((segs.midSeg r l).writes σ))) ∧
+        pos1 r l ⟨7, by omega⟩ < midPos r l ∧ midPos r l < pos2 r l ⟨0, by omega⟩ ∧
+        postPos r l < final.history.length ∧
+        (∃ σ, final.history[postPos r l]? =
+          some (.segment (laneAgent r l) ((segs.postSeg r l).reads σ) ((segs.postSeg r l).writes σ))) ∧
+        pos2 r l ⟨7, by omega⟩ < postPos r l) ∧
+      (∀ r₁ t₁ r₂ t₂ : Fin 2, ∀ (p : Addr) (iBefore iAfter : Nat),
+        iBefore ≤ pos1 r₁ t₁ ⟨2, by omega⟩ →
+        (final.history[iBefore]? >>= Occurrence.program?) = some (laneAgent r₁ t₁) →
+        pos1 r₂ t₂ ⟨7, by omega⟩ ≤ iAfter →
+        (final.history[iAfter]? >>= Occurrence.program?) = some (laneAgent r₂ t₂) →
+        HB (k15TwoRoundLaunch w segs) final.history p iBefore iAfter) ∧
+      (∀ r₁ t₁ r₂ t₂ : Fin 2, ∀ (p : Addr) (iBefore iAfter : Nat),
+        iBefore ≤ pos2 r₁ t₁ ⟨2, by omega⟩ →
+        (final.history[iBefore]? >>= Occurrence.program?) = some (laneAgent r₁ t₁) →
+        pos2 r₂ t₂ ⟨7, by omega⟩ ≤ iAfter →
+        (final.history[iAfter]? >>= Occurrence.program?) = some (laneAgent r₂ t₂) →
+        HB (k15TwoRoundLaunch w segs) final.history p iBefore iAfter) := by
   obtain ⟨inv⟩ := k15Run2Inv_run hzero hrun
   have hall16 : ∀ r l : Fin 2, inv.fired r l = 16 := by
     intro r l
@@ -3035,24 +3087,43 @@ theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
       fun r l k => inv.pos r l ⟨k.val, by rw [hall16 r l]; exact Nat.lt_trans k.isLt (by omega)⟩
     let pos2 : Fin 2 → Fin 2 → Fin 8 → Nat :=
       fun r l k => inv.pos r l ⟨k.val + 8, by rw [hall16 r l]; omega⟩
+    have hposIss : ∀ r l (k : Fin 8),
+        pos1 r l k < final.history.length ∧
+        final.history[pos1 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 0 1 r l k)) ∧
+        pos2 r l k < final.history.length ∧
+        final.history[pos2 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 1 2 r l k)) := by
+      intro r l k
+      refine ⟨inv.posLt r l _, ?_, inv.posLt r l _, ?_⟩
+      · have h := inv.posIssued r l ⟨k.val, by rw [hall16 r l]; exact Nat.lt_trans k.isLt (by omega)⟩
+        simpa [k15TwoEm, k.isLt] using h
+      · have h := inv.posIssued r l ⟨k.val + 8, by rw [hall16 r l]; omega⟩
+        simpa [k15TwoEm, show ¬ (k.val + 8 < 8) by omega] using h
+    have hposMono : ∀ r l (k₁ k₂ : Fin 8), k₁.val < k₂.val →
+        pos1 r l k₁ < pos1 r l k₂ ∧ pos2 r l k₁ < pos2 r l k₂ :=
+      fun r l k₁ k₂ hlt => ⟨inv.posMono r l _ _ hlt, inv.posMono r l _ _ (by dsimp; omega)⟩
+    have hposCross : ∀ r l, pos1 r l ⟨7, by omega⟩ < pos2 r l ⟨0, by omega⟩ :=
+      fun r l => inv.posMono r l _ _ (by dsimp; omega)
     have hpreEx : ∀ r l, ∃ idx < final.history.length,
-        (final.history[idx]? >>= Occurrence.program?) = some (laneAgent r l) ∧
+        (∃ σ, final.history[idx]? =
+          some (.segment (laneAgent r l) ((segs.preSeg r l).reads σ) ((segs.preSeg r l).writes σ))) ∧
         idx < pos1 r l ⟨0, by omega⟩ := by
       intro r l
-      obtain ⟨idx, hlt, rd, wr, hget, hlt0⟩ := inv.preSegOk r l (by rw [hcomp.1 (laneAgent r l)]; intro h; cases h)
-      exact ⟨idx, hlt, by rw [hget]; rfl, hlt0 (by rw [hall16 r l]; omega)⟩
+      obtain ⟨idx, hlt, σ, hget, hlt0⟩ := inv.preSegOk r l (by rw [hcomp.1 (laneAgent r l)]; intro h; cases h)
+      exact ⟨idx, hlt, ⟨σ, hget⟩, hlt0 (by rw [hall16 r l]; omega)⟩
     have hmidEx : ∀ r l, ∃ idx < final.history.length,
-        (final.history[idx]? >>= Occurrence.program?) = some (laneAgent r l) ∧
+        (∃ σ, final.history[idx]? =
+          some (.segment (laneAgent r l) ((segs.midSeg r l).reads σ) ((segs.midSeg r l).writes σ))) ∧
         pos1 r l ⟨7, by omega⟩ < idx ∧ idx < pos2 r l ⟨0, by omega⟩ := by
       intro r l
-      obtain ⟨idx, hlt, rd, wr, hget, h7, h8⟩ := inv.midSegOk r l (Or.inl (by rw [hall16 r l]; omega))
-      exact ⟨idx, hlt, by rw [hget]; rfl, h7 (by rw [hall16 r l]; omega), h8 (by rw [hall16 r l]; omega)⟩
+      obtain ⟨idx, hlt, σ, hget, h7, h8⟩ := inv.midSegOk r l (Or.inl (by rw [hall16 r l]; omega))
+      exact ⟨idx, hlt, ⟨σ, hget⟩, h7 (by rw [hall16 r l]; omega), h8 (by rw [hall16 r l]; omega)⟩
     have hpostEx : ∀ r l, ∃ idx < final.history.length,
-        (final.history[idx]? >>= Occurrence.program?) = some (laneAgent r l) ∧
+        (∃ σ, final.history[idx]? =
+          some (.segment (laneAgent r l) ((segs.postSeg r l).reads σ) ((segs.postSeg r l).writes σ))) ∧
         pos2 r l ⟨7, by omega⟩ < idx := by
       intro r l
-      obtain ⟨idx, hlt, rd, wr, hget, h15⟩ := inv.postSegOk r l (hcomp.1 (laneAgent r l))
-      exact ⟨idx, hlt, by rw [hget]; rfl, h15 (by rw [hall16 r l]; omega)⟩
+      obtain ⟨idx, hlt, σ, hget, h15⟩ := inv.postSegOk r l (hcomp.1 (laneAgent r l))
+      exact ⟨idx, hlt, ⟨σ, hget⟩, h15 (by rw [hall16 r l]; omega)⟩
     let prePos : Fin 2 → Fin 2 → Nat := fun r l => (hpreEx r l).choose
     let midPos : Fin 2 → Fin 2 → Nat := fun r l => (hmidEx r l).choose
     let postPos : Fin 2 → Fin 2 → Nat := fun r l => (hpostEx r l).choose
@@ -3069,178 +3140,159 @@ theorem k15TwoRound_barrier_hb (w : CellWrites) (segs : K15CallerSegments)
         inv.posMono l r _ _ (by dsimp; omega)
       obtain ⟨_, h1213⟩ := inv.ld1r2Order r l (by rw [hall16 r l]; omega)
       exact ⟨h45, lt_trans h58 (lt_trans h89 h912), h1213⟩
-    refine ⟨prePos, midPos, postPos, pos1, pos2, ?_, hnonOver, ?_⟩
+    refine ⟨prePos, midPos, postPos, pos1, pos2, hposIss, hposMono, hposCross, hnonOver, ?_, ?_, ?_⟩
     · intro r l
-      exact ⟨(hpreEx r l).choose_spec.1, (hpreEx r l).choose_spec.2.1,
+      exact ⟨(hpreEx r l).choose_spec.1, (hpreEx r l).choose_spec.2.1, (hpreEx r l).choose_spec.2.2,
         (hmidEx r l).choose_spec.1, (hmidEx r l).choose_spec.2.1,
-        (hpostEx r l).choose_spec.1, (hpostEx r l).choose_spec.2.1⟩
-    · intro r₁ t₁ r₂ t₂ p
-      constructor
-      · -- Round 1 HB: `prePos r₁ t₁` → `midPos r₂ t₂`
-        have hpreLe : prePos r₁ t₁ ≤ pos1 r₁ t₁ ⟨2, by omega⟩ := by
-          have h0 := (hpreEx r₁ t₁).choose_spec.2.2
-          have h02 : pos1 r₁ t₁ ⟨0, by omega⟩ < pos1 r₁ t₁ ⟨2, by omega⟩ :=
-            inv.posMono r₁ t₁ _ _ (by dsimp; omega)
-          dsimp only [prePos]
-          omega
-        have hmidGe : pos1 r₂ t₂ ⟨7, by omega⟩ ≤ midPos r₂ t₂ :=
-          le_of_lt (hmidEx r₂ t₂).choose_spec.2.2.1
-        refine k15_five_hop_hb (epoch := 0) (target := 1)
-          (fun r => k15TwoRoundLaunch_roster w segs r ⟨0, by omega⟩)
-          (fun r => by simp [k15TwoRoundLaunch, Launch.initialCount, phaseCounter])
-          pos1 (fun r l k => inv.posLt r l _) (fun r l k₁ k₂ hlt => inv.posMono r l _ _ hlt)
-          (fun r l k => by
-            have h := inv.posIssued r l ⟨k.val, by rw [hall16 r l]; exact Nat.lt_trans k.isLt (by omega)⟩
-            simpa [k15TwoEm, k.isLt] using h)
-          ?honly1 ?hw01 ?hw11 ?hld11 ?hnow1
-          r₁ t₁ r₂ t₂ hpreLe (hpreEx r₁ t₁).choose_spec.2.1 hmidGe (hmidEx r₂ t₂).choose_spec.2.1
-        case honly1 =>
-          intro r idx hlt x hx ae hae b hb hc
-          rcases inv.histClassify idx hlt x hx with ⟨_, _, _, _, _, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
-          · simp [Occurrence.event?] at hae
-          · simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
-            have hkVal : k'.val < 16 := by rw [← hall16 r' l']; exact k'.isLt
-            have hkfEq : ∀ kf : Fin 16, k'.val = kf.val →
-                b ∈ (k15TwoEm r' l' kf).event.bump? →
-                ∃ l : Fin 2, (idx = pos1 r l ⟨2, by omega⟩ ∨ idx = pos1 r l ⟨6, by omega⟩) ∧
-                  ((k15TwoEm r' l' kf).actor, (k15TwoEm r' l' kf).event) =
-                    (laneAgent r l, .bump ⟨phaseCounter r 0, .add, 1, .atomic .cta .release⟩) := by
-              intro kf hkv hb'
-              fin_cases kf
-              all_goals first
-                | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'; done)
-                | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
-                   subst hb'
-                   simp [phaseCounter] at hc
-                   done)
-                | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
-                   subst hb'
-                   have hrr : r' = r := by
-                     unfold phaseCounter at hc; injection hc with hcta; injection hcta with hrv; exact Fin.ext hrv
-                   subst hrr
-                   refine ⟨l', ?_, by simp [k15TwoEm, k15RoundEm, k15RoundGroups]⟩
-                   first
-                   | (left; have heqk : k' = ⟨2, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx)
-                   | (right; have heqk : k' = ⟨6, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx))
-            exact hkfEq ⟨k'.val, hkVal⟩ rfl hb
-        case hw01 =>
-          intro r l t; obtain ⟨_, hlt⟩ := inv.wait0r1Order r l (by rw [hall16 r l]; omega) t; exact hlt
-        case hw11 =>
-          intro r l t; obtain ⟨_, hlt⟩ := inv.wait1r1Order r l (by rw [hall16 r l]; omega) t; exact hlt
-        case hld11 =>
-          intro r l; obtain ⟨_, hlt⟩ := inv.ld1r1Order r l (by rw [hall16 r l]; omega); exact hlt
-        case hnow1 =>
-          intro ra rb m x hlo hhi hm
-          have hmLt : m < final.history.length := (List.getElem?_eq_some_iff.mp hm).1
-          rcases inv.histClassify m hmLt x hm with ⟨_, _, _, _, hnoF, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
-          · exact segment_extendsRelease (hnoF rb (2 + ra.val))
-          · by_cases hk8 : k'.val < 8
-            · simp only [k15TwoEm, hk8, ↓reduceDIte]
-              apply k15Em_extendsRelease
-              · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
-              · intro hk4 heq
-                obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
-                have hrEq : ra = r' := Fin.ext (by omega)
-                subst hrEq; subst hlEq
-                have hkf : k' = ⟨4, by rw [hall16 ra rb]; omega⟩ := Fin.ext hk4
-                rw [hkf] at hidx
-                exact absurd hidx (Nat.ne_of_gt hlo)
-            · simp only [k15TwoEm, hk8, ↓reduceDIte]
-              apply k15Em_extendsRelease
-              · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
-              · intro hk4 heq
-                obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
-                have hrEq : ra = r' := Fin.ext (by omega)
-                subst hrEq; subst hlEq
-                have hk4' : k'.val - 8 = 4 := hk4
-                have hkf : k' = ⟨12, by rw [hall16 ra rb]; omega⟩ := Fin.ext (by dsimp; omega)
-                rw [hkf] at hidx
-                have hno := (hnonOver rb ra).2.1
-                have hidx2 : m = pos2 ra rb ⟨4, by omega⟩ := hidx
-                omega
-      · -- Round 2 HB: `midPos r₁ t₁` → `postPos r₂ t₂`
-        have hmidLe : midPos r₁ t₁ ≤ pos2 r₁ t₁ ⟨2, by omega⟩ := by
-          have h0 := (hmidEx r₁ t₁).choose_spec.2.2.2
-          have h02 : pos2 r₁ t₁ ⟨0, by omega⟩ < pos2 r₁ t₁ ⟨2, by omega⟩ :=
-            inv.posMono r₁ t₁ _ _ (by dsimp; omega)
-          dsimp only [midPos]
-          omega
-        have hpostGe : pos2 r₂ t₂ ⟨7, by omega⟩ ≤ postPos r₂ t₂ :=
-          le_of_lt (hpostEx r₂ t₂).choose_spec.2.2
-        refine k15_five_hop_hb (epoch := 1) (target := 2)
-          (fun r => k15TwoRoundLaunch_roster w segs r ⟨1, by omega⟩)
-          (fun r => by simp [k15TwoRoundLaunch, Launch.initialCount, phaseCounter])
-          pos2 (fun r l k => inv.posLt r l _) (fun r l k₁ k₂ hlt => inv.posMono r l _ _ (by dsimp; omega))
-          (fun r l k => by
-            have h := inv.posIssued r l ⟨k.val + 8, by rw [hall16 r l]; omega⟩
-            simpa [k15TwoEm, show ¬ (k.val + 8 < 8) by omega] using h)
-          ?honly2 ?hw02 ?hw12 ?hld12 ?hnow2
-          r₁ t₁ r₂ t₂ hmidLe (hmidEx r₁ t₁).choose_spec.2.1 hpostGe (hpostEx r₂ t₂).choose_spec.2.1
-        case honly2 =>
-          intro r idx hlt x hx ae hae b hb hc
-          rcases inv.histClassify idx hlt x hx with ⟨_, _, _, _, _, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
-          · simp [Occurrence.event?] at hae
-          · simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
-            have hkVal : k'.val < 16 := by rw [← hall16 r' l']; exact k'.isLt
-            have hkfEq : ∀ kf : Fin 16, k'.val = kf.val →
-                b ∈ (k15TwoEm r' l' kf).event.bump? →
-                ∃ l : Fin 2, (idx = pos2 r l ⟨2, by omega⟩ ∨ idx = pos2 r l ⟨6, by omega⟩) ∧
-                  ((k15TwoEm r' l' kf).actor, (k15TwoEm r' l' kf).event) =
-                    (laneAgent r l, .bump ⟨phaseCounter r 1, .add, 1, .atomic .cta .release⟩) := by
-              intro kf hkv hb'
-              fin_cases kf
-              all_goals first
-                | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'; done)
-                | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
-                   subst hb'
-                   simp [phaseCounter] at hc
-                   done)
-                | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
-                   subst hb'
-                   have hrr : r' = r := by
-                     unfold phaseCounter at hc; injection hc with hcta; injection hcta with hrv; exact Fin.ext hrv
-                   subst hrr
-                   refine ⟨l', ?_, by simp [k15TwoEm, k15RoundEm, k15RoundGroups]⟩
-                   first
-                   | (left; have heqk : k' = ⟨10, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx)
-                   | (right; have heqk : k' = ⟨14, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx))
-            exact hkfEq ⟨k'.val, hkVal⟩ rfl hb
-        case hw02 =>
-          intro r l t; obtain ⟨_, hlt⟩ := inv.wait0r2Order r l (by rw [hall16 r l]; omega) t; exact hlt
-        case hw12 =>
-          intro r l t; obtain ⟨_, hlt⟩ := inv.wait1r2Order r l (by rw [hall16 r l]) t; exact hlt
-        case hld12 =>
-          intro r l; obtain ⟨_, hlt⟩ := inv.ld1r2Order r l (by rw [hall16 r l]; omega); exact hlt
-        case hnow2 =>
-          intro ra rb m x hlo hhi hm
-          have hmLt : m < final.history.length := (List.getElem?_eq_some_iff.mp hm).1
-          rcases inv.histClassify m hmLt x hm with ⟨_, _, _, _, hnoF, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
-          · exact segment_extendsRelease (hnoF rb (2 + ra.val))
-          · by_cases hk8 : k'.val < 8
-            · simp only [k15TwoEm, hk8, ↓reduceDIte]
-              apply k15Em_extendsRelease
-              · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
-              · intro hk4 heq
-                obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
-                have hrEq : ra = r' := Fin.ext (by omega)
-                subst hrEq; subst hlEq
-                have hkf : k' = ⟨4, by rw [hall16 ra rb]; omega⟩ := Fin.ext hk4
-                rw [hkf] at hidx
-                have hlt412 : pos1 ra rb ⟨4, by omega⟩ < pos2 ra rb ⟨4, by omega⟩ :=
-                  inv.posMono ra rb _ _ (by dsimp; omega)
-                dsimp only [pos1, pos2] at hlt412 hlo ⊢
-                omega
-            · simp only [k15TwoEm, hk8, ↓reduceDIte]
-              apply k15Em_extendsRelease
-              · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
-              · intro hk4 heq
-                obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
-                have hrEq : ra = r' := Fin.ext (by omega)
-                subst hrEq; subst hlEq
-                have hk4' : k'.val - 8 = 4 := hk4
-                have hkf : k' = ⟨12, by rw [hall16 ra rb]; omega⟩ := Fin.ext (by dsimp; omega)
-                rw [hkf] at hidx
-                exact absurd hidx (Nat.ne_of_gt hlo)
+        (hmidEx r l).choose_spec.2.2.1, (hmidEx r l).choose_spec.2.2.2,
+        (hpostEx r l).choose_spec.1, (hpostEx r l).choose_spec.2.1, (hpostEx r l).choose_spec.2.2⟩
+    · -- Universal Round-1 HB
+      intro r₁ t₁ r₂ t₂ p iBefore iAfter hiLe hiProg hjGe hjProg
+      refine k15_five_hop_hb (epoch := 0) (target := 1)
+        (fun r => k15TwoRoundLaunch_roster w segs r ⟨0, by omega⟩)
+        (fun r => by simp [k15TwoRoundLaunch, Launch.initialCount, phaseCounter])
+        pos1 (fun r l k => (hposIss r l k).1) (fun r l k₁ k₂ hlt => (hposMono r l k₁ k₂ hlt).1)
+        (fun r l k => (hposIss r l k).2.1)
+        ?honly1 ?hw01 ?hw11 ?hld11 ?hnow1
+        r₁ t₁ r₂ t₂ hiLe hiProg hjGe hjProg
+      case honly1 =>
+        intro r idx hlt x hx ae hae b hb hc
+        rcases inv.histClassify idx hlt x hx with ⟨_, _, _, _, _, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
+        · simp [Occurrence.event?] at hae
+        · simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
+          have hkVal : k'.val < 16 := by rw [← hall16 r' l']; exact k'.isLt
+          have hkfEq : ∀ kf : Fin 16, k'.val = kf.val →
+              b ∈ (k15TwoEm r' l' kf).event.bump? →
+              ∃ l : Fin 2, (idx = pos1 r l ⟨2, by omega⟩ ∨ idx = pos1 r l ⟨6, by omega⟩) ∧
+                ((k15TwoEm r' l' kf).actor, (k15TwoEm r' l' kf).event) =
+                  (laneAgent r l, .bump ⟨phaseCounter r 0, .add, 1, .atomic .cta .release⟩) := by
+            intro kf hkv hb'
+            fin_cases kf
+            all_goals first
+              | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'; done)
+              | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
+                 subst hb'
+                 simp [phaseCounter] at hc
+                 done)
+              | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
+                 subst hb'
+                 have hrr : r' = r := by
+                   unfold phaseCounter at hc; injection hc with hcta; injection hcta with hrv; exact Fin.ext hrv
+                 subst hrr
+                 refine ⟨l', ?_, by simp [k15TwoEm, k15RoundEm, k15RoundGroups]⟩
+                 first
+                 | (left; have heqk : k' = ⟨2, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx)
+                 | (right; have heqk : k' = ⟨6, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx))
+          exact hkfEq ⟨k'.val, hkVal⟩ rfl hb
+      case hw01 =>
+        intro r l t; obtain ⟨_, hlt⟩ := inv.wait0r1Order r l (by rw [hall16 r l]; omega) t; exact hlt
+      case hw11 =>
+        intro r l t; obtain ⟨_, hlt⟩ := inv.wait1r1Order r l (by rw [hall16 r l]; omega) t; exact hlt
+      case hld11 =>
+        intro r l; obtain ⟨_, hlt⟩ := inv.ld1r1Order r l (by rw [hall16 r l]; omega); exact hlt
+      case hnow1 =>
+        intro ra rb m x hlo hhi hm
+        have hmLt : m < final.history.length := (List.getElem?_eq_some_iff.mp hm).1
+        rcases inv.histClassify m hmLt x hm with ⟨_, _, _, _, hnoF, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
+        · exact segment_extendsRelease (hnoF rb (2 + ra.val))
+        · by_cases hk8 : k'.val < 8
+          · simp only [k15TwoEm, hk8, ↓reduceDIte]
+            apply k15Em_extendsRelease
+            · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
+            · intro hk4 heq
+              obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
+              have hrEq : ra = r' := Fin.ext (by omega)
+              subst hrEq; subst hlEq
+              have hkf : k' = ⟨4, by rw [hall16 ra rb]; omega⟩ := Fin.ext hk4
+              rw [hkf] at hidx
+              exact absurd hidx (Nat.ne_of_gt hlo)
+          · simp only [k15TwoEm, hk8, ↓reduceDIte]
+            apply k15Em_extendsRelease
+            · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
+            · intro hk4 heq
+              obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
+              have hrEq : ra = r' := Fin.ext (by omega)
+              subst hrEq; subst hlEq
+              have hk4' : k'.val - 8 = 4 := hk4
+              have hkf : k' = ⟨12, by rw [hall16 ra rb]; omega⟩ := Fin.ext (by dsimp; omega)
+              rw [hkf] at hidx
+              have hno := (hnonOver rb ra).2.1
+              have hidx2 : m = pos2 ra rb ⟨4, by omega⟩ := hidx
+              omega
+    · -- Universal Round-2 HB
+      intro r₁ t₁ r₂ t₂ p iBefore iAfter hiLe hiProg hjGe hjProg
+      refine k15_five_hop_hb (epoch := 1) (target := 2)
+        (fun r => k15TwoRoundLaunch_roster w segs r ⟨1, by omega⟩)
+        (fun r => by simp [k15TwoRoundLaunch, Launch.initialCount, phaseCounter])
+        pos2 (fun r l k => (hposIss r l k).2.2.1) (fun r l k₁ k₂ hlt => (hposMono r l k₁ k₂ hlt).2)
+        (fun r l k => (hposIss r l k).2.2.2)
+        ?honly2 ?hw02 ?hw12 ?hld12 ?hnow2
+        r₁ t₁ r₂ t₂ hiLe hiProg hjGe hjProg
+      case honly2 =>
+        intro r idx hlt x hx ae hae b hb hc
+        rcases inv.histClassify idx hlt x hx with ⟨_, _, _, _, _, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
+        · simp [Occurrence.event?] at hae
+        · simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
+          have hkVal : k'.val < 16 := by rw [← hall16 r' l']; exact k'.isLt
+          have hkfEq : ∀ kf : Fin 16, k'.val = kf.val →
+              b ∈ (k15TwoEm r' l' kf).event.bump? →
+              ∃ l : Fin 2, (idx = pos2 r l ⟨2, by omega⟩ ∨ idx = pos2 r l ⟨6, by omega⟩) ∧
+                ((k15TwoEm r' l' kf).actor, (k15TwoEm r' l' kf).event) =
+                  (laneAgent r l, .bump ⟨phaseCounter r 1, .add, 1, .atomic .cta .release⟩) := by
+            intro kf hkv hb'
+            fin_cases kf
+            all_goals first
+              | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'; done)
+              | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
+                 subst hb'
+                 simp [phaseCounter] at hc
+                 done)
+              | (simp [k15TwoEm, k15RoundEm, k15RoundGroups, Event.bump?] at hb'
+                 subst hb'
+                 have hrr : r' = r := by
+                   unfold phaseCounter at hc; injection hc with hcta; injection hcta with hrv; exact Fin.ext hrv
+                 subst hrr
+                 refine ⟨l', ?_, by simp [k15TwoEm, k15RoundEm, k15RoundGroups]⟩
+                 first
+                 | (left; have heqk : k' = ⟨10, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx)
+                 | (right; have heqk : k' = ⟨14, by rw [hall16 r' l']; omega⟩ := Fin.ext hkv; rw [heqk] at hidx; exact hidx))
+          exact hkfEq ⟨k'.val, hkVal⟩ rfl hb
+      case hw02 =>
+        intro r l t; obtain ⟨_, hlt⟩ := inv.wait0r2Order r l (by rw [hall16 r l]; omega) t; exact hlt
+      case hw12 =>
+        intro r l t; obtain ⟨_, hlt⟩ := inv.wait1r2Order r l (by rw [hall16 r l]) t; exact hlt
+      case hld12 =>
+        intro r l; obtain ⟨_, hlt⟩ := inv.ld1r2Order r l (by rw [hall16 r l]; omega); exact hlt
+      case hnow2 =>
+        intro ra rb m x hlo hhi hm
+        have hmLt : m < final.history.length := (List.getElem?_eq_some_iff.mp hm).1
+        rcases inv.histClassify m hmLt x hm with ⟨_, _, _, _, hnoF, rfl⟩ | ⟨r', l', k', hidx, rfl⟩
+        · exact segment_extendsRelease (hnoF rb (2 + ra.val))
+        · by_cases hk8 : k'.val < 8
+          · simp only [k15TwoEm, hk8, ↓reduceDIte]
+            apply k15Em_extendsRelease
+            · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
+            · intro hk4 heq
+              obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
+              have hrEq : ra = r' := Fin.ext (by omega)
+              subst hrEq; subst hlEq
+              have hkf : k' = ⟨4, by rw [hall16 ra rb]; omega⟩ := Fin.ext hk4
+              rw [hkf] at hidx
+              have hlt412 : pos1 ra rb ⟨4, by omega⟩ < pos2 ra rb ⟨4, by omega⟩ :=
+                inv.posMono ra rb _ _ (by dsimp; omega)
+              dsimp only [pos1, pos2] at hlt412 hlo ⊢
+              omega
+          · simp only [k15TwoEm, hk8, ↓reduceDIte]
+            apply k15Em_extendsRelease
+            · intro _ heq; obtain ⟨_, hi⟩ := flagAddr_inj heq; have := r'.isLt; omega
+            · intro hk4 heq
+              obtain ⟨hlEq, hiEq⟩ := flagAddr_inj heq
+              have hrEq : ra = r' := Fin.ext (by omega)
+              subst hrEq; subst hlEq
+              have hk4' : k'.val - 8 = 4 := hk4
+              have hkf : k' = ⟨12, by rw [hall16 ra rb]; omega⟩ := Fin.ext (by dsimp; omega)
+              rw [hkf] at hidx
+              exact absurd hidx (Nat.ne_of_gt hlo)
 
 #axiomsClean k15Cuts_eq_expected_target2
 #axiomsClean k15Round_flags_within_2n

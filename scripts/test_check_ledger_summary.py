@@ -16,14 +16,12 @@ class LedgerSummary(unittest.TestCase):
         text = LEDGER.read_text()
         row = next(line for line in text.splitlines() if line.startswith('| K15 '))
         self.assertIn('| `provable as written` |', row)
-        summary_row = next(line for line in text.splitlines() if line.startswith('| Tutorials 01–08 |'))
-        not_started = int(summary_row.split('|')[-2].strip().split()[0])
         mutated = text.replace(row, row.replace('| `provable as written` |', '| `not started` |', 1))
         errors = check(mutated)
-        self.assertIn("Summary 'Tutorials 01–08' `provable as written`: states 3, rows give 2"
-                      ' (K11, K16)', errors)
-        self.assertTrue(any('names K11, K15, K16, rows give' in e for e in errors))
-        self.assertTrue(any(f'`not started`: states {not_started}, rows give {not_started + 1}' in e for e in errors))
+        self.assertIn("Summary 'Tutorials 01–08' `provable as written`: states 5, rows give 4"
+                      ' (K5, K7, K11, K16)', errors)
+        self.assertTrue(any('names K5, K7, K11, K15, K16, rows give' in e for e in errors))
+        self.assertTrue(any("`not started`: states 4, rows give 5" in e for e in errors))
         with tempfile.TemporaryDirectory() as temp:
             copy = Path(temp) / 'TargetLedger.md'
             copy.write_text(mutated)

@@ -252,7 +252,7 @@ theorem k15_oneRound_concrete_hb (sched : Schedule) (final : Config K15State)
         (pos 0 0 ⟨2, by omega⟩) (pos 1 1 ⟨7, by omega⟩) ∧
       HB (k15CursorLaunch putCellWrites) final.history (payload1 1 0)
         (pos 1 0 ⟨2, by omega⟩) (pos 0 1 ⟨7, by omega⟩) := by
-  obtain ⟨hflags, pos, hiss, hhb⟩ :=
+  obtain ⟨hflags, pos, hiss, _, hhb⟩ :=
     k15CursorLaunch_barrier_hb putCellWrites k15ZeroInit k15ZeroInit_flagsZero sched final hrun hcomp
   refine ⟨hflags, pos, ?_, ?_⟩
   · exact hhb 0 0 1 1 (payload1 0 0) (pos 0 0 ⟨2, by omega⟩) (pos 1 1 ⟨7, by omega⟩)
@@ -262,31 +262,65 @@ theorem k15_oneRound_concrete_hb (sched : Schedule) (final : Config K15State)
       (le_refl _) (by rw [(hiss 1 0 ⟨2, by omega⟩).2]; rfl)
       (le_refl _) (by rw [(hiss 0 1 ⟨7, by omega⟩).2]; rfl)
 
-/-- Concrete two-round client on `k15TwoRoundLaunch putCellWrites payloadSegs`:
+/-- Concrete two-round client on `k15TwoRoundLaunch putCellWrites payloadSegs`
+(hand-written two-round launch without a `SoundLaunch` proof):
 on every complete run from `k15ZeroInit`:
 - all `2n = 4` flag words on both ranks finish at `2`;
-- bank-1 alternation holds across rounds (`pos1 l r 4 < pos1 r l 5 < pos2 l r 4 < pos2 r l 5`);
-- round 1 orders rank 0 lane 0's `prePayloadSeg` (writing `payload1 0 0`)
-  happens-before rank 1 lane 1's `midPayloadSeg` (reading `payload1`);
-- round 2 orders rank 1 lane 1's `midPayloadSeg` (writing `payload2 1 1`)
-  happens-before rank 0 lane 0's `postPayloadSeg` (reading `payload2`). -/
+- `pos1`/`pos2` are tied to the real round-1 and round-2 `.issued` occurrences in
+  `final.history`, and bank-1 alternation holds across rounds
+  (`pos1 l r 4 < pos1 r l 5 < pos2 l r 4 < pos2 r l 5`);
+- `prePos 0 0`, `midPos 1 1`, `postPos 0 0` are tied to the `.segment` occurrences
+  with the declared footprints of `prePayloadSeg 0 0` (`∅ / {payload1 0 0}`),
+  `midPayloadSeg 1 1` (`{payload1 1 1} / {payload2 1 1}`), and
+  `postPayloadSeg 0 0` (`{payload2 0 0} / ∅`), bracketed by rounds 1 and 2;
+- round 1 orders `prePos 0 0` happens-before `midPos 1 1` on `payload1 0 0`, and
+  round 2 orders `midPos 1 1` happens-before `postPos 0 0` on `payload2 1 1`. -/
 theorem k15_twoRound_concrete_hb (sched : Schedule) (final : Config K15TwoRoundState)
     (hrun : Run (k15TwoRoundLaunch putCellWrites payloadSegs)
       ((k15TwoRoundLaunch putCellWrites payloadSegs).initial k15ZeroInit) sched final)
     (hcomp : Complete final) :
     (∀ r : Fin 2, ∀ k : Fin 4, (final.mem.cell (flagAddr r k.val)).readAs .nat = some 2) ∧
     ∃ (prePos midPos postPos : Fin 2 → Fin 2 → Nat) (pos1 pos2 : Fin 2 → Fin 2 → Fin 8 → Nat),
+      (∀ r l (k : Fin 8),
+        final.history[pos1 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 0 1 r l k)) ∧
+        final.history[pos2 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 1 2 r l k))) ∧
       (∀ r l, pos1 l r ⟨4, by omega⟩ < pos1 r l ⟨5, by omega⟩ ∧
         pos1 r l ⟨5, by omega⟩ < pos2 l r ⟨4, by omega⟩ ∧
         pos2 l r ⟨4, by omega⟩ < pos2 r l ⟨5, by omega⟩) ∧
+      (final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) ∧
+        prePos 0 0 < pos1 0 0 ⟨0, by omega⟩) ∧
+      (final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) ∧
+        pos1 1 1 ⟨7, by omega⟩ < midPos 1 1 ∧ midPos 1 1 < pos2 1 1 ⟨0, by omega⟩) ∧
+      (final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) ∧
+        pos2 0 0 ⟨7, by omega⟩ < postPos 0 0) ∧
       HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload1 0 0)
         (prePos 0 0) (midPos 1 1) ∧
       HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload2 1 1)
         (midPos 1 1) (postPos 0 0) := by
-  obtain ⟨hflags, prePos, midPos, postPos, pos1, pos2, _, hnonOver, hhb⟩ :=
+  obtain ⟨hflags, prePos, midPos, postPos, pos1, pos2, hposIss, hposMono, _, hnonOver, hsegs, hhb1, hhb2⟩ :=
     k15TwoRound_barrier_hb putCellWrites payloadSegs k15ZeroInit k15ZeroInit_flagsZero sched final hrun hcomp
-  exact ⟨hflags, prePos, midPos, postPos, pos1, pos2, hnonOver,
-    (hhb 0 0 1 1 (payload1 0 0)).1, (hhb 1 1 0 0 (payload2 1 1)).2⟩
+  have hpre00 : final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) := by
+    obtain ⟨_, ⟨_, h⟩, _⟩ := hsegs 0 0
+    simpa [payloadSegs, prePayloadSeg] using h
+  have hmid11 : final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) := by
+    obtain ⟨_, _, _, _, ⟨_, h⟩, _⟩ := hsegs 1 1
+    simpa [payloadSegs, midPayloadSeg] using h
+  have hpost00 : final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) := by
+    obtain ⟨_, _, _, _, _, _, _, _, ⟨_, h⟩, _⟩ := hsegs 0 0
+    simpa [payloadSegs, postPayloadSeg] using h
+  have hpreLt : prePos 0 0 < pos1 0 0 ⟨0, by omega⟩ := (hsegs 0 0).2.2.1
+  have hmidLt1 : pos1 1 1 ⟨7, by omega⟩ < midPos 1 1 := (hsegs 1 1).2.2.2.2.2.1
+  have hmidLt2 : midPos 1 1 < pos2 1 1 ⟨0, by omega⟩ := (hsegs 1 1).2.2.2.2.2.2.1
+  have hpostGt : pos2 0 0 ⟨7, by omega⟩ < postPos 0 0 := (hsegs 0 0).2.2.2.2.2.2.2.2.2
+  have h02_1 : pos1 0 0 ⟨0, by omega⟩ < pos1 0 0 ⟨2, by omega⟩ := (hposMono 0 0 ⟨0, by omega⟩ ⟨2, by omega⟩ (by dsimp; omega)).1
+  have h02_2 : pos2 1 1 ⟨0, by omega⟩ < pos2 1 1 ⟨2, by omega⟩ := (hposMono 1 1 ⟨0, by omega⟩ ⟨2, by omega⟩ (by dsimp; omega)).2
+  refine ⟨hflags, prePos, midPos, postPos, pos1, pos2,
+    fun r l k => ⟨(hposIss r l k).2.1, (hposIss r l k).2.2.2⟩,
+    hnonOver, ⟨hpre00, hpreLt⟩, ⟨hmid11, hmidLt1, hmidLt2⟩, ⟨hpost00, hpostGt⟩, ?_, ?_⟩
+  · exact hhb1 0 0 1 1 (payload1 0 0) (prePos 0 0) (midPos 1 1)
+      (by omega) (by rw [hpre00]; rfl) (le_of_lt hmidLt1) (by rw [hmid11]; rfl)
+  · exact hhb2 1 1 0 0 (payload2 1 1) (midPos 1 1) (postPos 0 0)
+      (by omega) (by rw [hmid11]; rfl) (le_of_lt hpostGt) (by rw [hpost00]; rfl)
 
 /-! ## 3. Negative check: T06 host `n`-word allocation reaches OOB bank-1 accesses -/
 
@@ -319,7 +353,7 @@ theorem k15_host_n_word_allocation_oob (sched : Schedule) (final : Config K15Sta
   constructor
   · obtain ⟨gs, hsrc, _, _, h24, h25, h44, h45⟩ := host_extent_client
     exact ⟨gs, hsrc, h24, h25, h44, h45⟩
-  · obtain ⟨_, pos, hiss, _⟩ :=
+  · obtain ⟨_, pos, hiss, _, _⟩ :=
       k15CursorLaunch_barrier_hb putCellWrites k15ZeroInit k15ZeroInit_flagsZero sched final hrun hcomp
     intro r l
     obtain ⟨h24, h25⟩ := k15Round_bank1_oob_host_n 0 1 r l
@@ -1058,8 +1092,8 @@ private theorem k15Run2_fire_step {c : Config K15TwoRoundState}
     · exact ⟨_, _, _, Fire.store _ _ _ _⟩
     · have hfl := (K15Run2Inv.flag0Val inv) l r
       have hlo := hen9 rfl
-      have hv : (if 9 ≤ (K15Run2Inv.fired inv) l r then 2 else if 1 ≤ (K15Run2Inv.fired inv) l r then 1 else 0) = 2 := by
-        split_ifs <;> omega
+      have hv : (if 9 ≤ (K15Run2Inv.fired inv) l r then 2 else if 1 ≤ (K15Run2Inv.fired inv) l r then 1 else 0) = 2 :=
+        if_pos hlo
       rw [hv] at hfl
       exact ⟨_, _, _, Fire.wait _ (.word (flagAddr r (0 + l.val))) .eq 2 (.atomic .sys .acquire) 2
         (by simpa [Machine.count?] using hfl) rfl⟩
@@ -1072,8 +1106,8 @@ private theorem k15Run2_fire_step {c : Config K15TwoRoundState}
     · exact ⟨_, _, _, Fire.store _ _ _ _⟩
     · have hfl := (K15Run2Inv.flag1Val inv) l r
       have hlo := hen13 rfl
-      have hv : (if 13 ≤ (K15Run2Inv.fired inv) l r then 2 else if 5 ≤ (K15Run2Inv.fired inv) l r then 1 else 0) = 2 := by
-        split_ifs <;> omega
+      have hv : (if 13 ≤ (K15Run2Inv.fired inv) l r then 2 else if 5 ≤ (K15Run2Inv.fired inv) l r then 1 else 0) = 2 :=
+        if_pos hlo
       rw [hv] at hfl
       exact ⟨_, _, _, Fire.wait _ (.word (flagAddr r (2 + l.val))) .eq 2 (.atomic .sys .acquire) 2
         (by simpa [Machine.count?] using hfl) rfl⟩
@@ -1115,9 +1149,18 @@ theorem k15_twoRound_completes_concrete :
       Complete final ∧
       (∀ r : Fin 2, ∀ k : Fin 4, (final.mem.cell (flagAddr r k.val)).readAs .nat = some 2) ∧
       ∃ (prePos midPos postPos : Fin 2 → Fin 2 → Nat) (pos1 pos2 : Fin 2 → Fin 2 → Fin 8 → Nat),
+        (∀ r l (k : Fin 8),
+          final.history[pos1 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 0 1 r l k)) ∧
+          final.history[pos2 r l k]? = some (.issued (laneAgent r l) (k15RoundEm 1 2 r l k))) ∧
         (∀ r l, pos1 l r ⟨4, by omega⟩ < pos1 r l ⟨5, by omega⟩ ∧
           pos1 r l ⟨5, by omega⟩ < pos2 l r ⟨4, by omega⟩ ∧
           pos2 l r ⟨4, by omega⟩ < pos2 r l ⟨5, by omega⟩) ∧
+        (final.history[prePos 0 0]? = some (.segment (laneAgent 0 0) ∅ {payload1 0 0}) ∧
+          prePos 0 0 < pos1 0 0 ⟨0, by omega⟩) ∧
+        (final.history[midPos 1 1]? = some (.segment (laneAgent 1 1) {payload1 1 1} {payload2 1 1}) ∧
+          pos1 1 1 ⟨7, by omega⟩ < midPos 1 1 ∧ midPos 1 1 < pos2 1 1 ⟨0, by omega⟩) ∧
+        (final.history[postPos 0 0]? = some (.segment (laneAgent 0 0) {payload2 0 0} ∅) ∧
+          pos2 0 0 ⟨7, by omega⟩ < postPos 0 0) ∧
         HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload1 0 0)
           (prePos 0 0) (midPos 1 1) ∧
         HB (k15TwoRoundLaunch putCellWrites payloadSegs) final.history (payload2 1 1)
@@ -1276,9 +1319,9 @@ theorem k15_twoRound_completes_concrete :
         exact hfin3 (by rw [k15Run2Inv_fired_eq invf2, hc2, hc1, ← k15Run2Inv_fired_eq inv16, (hall16 1 0).1])
       · exact hfin4 (by rw [k15Run2Inv_fired_eq invf3, hc3, hc2, hc1, ← k15Run2Inv_fired_eq inv16, (hall16 1 1).1])
     · exact Option.not_isSome_iff_eq_none.mp hsome
-  obtain ⟨hflags, prePos, midPos, postPos, pos1, pos2, hnonOver, hhb1, hhb2⟩ :=
+  obtain ⟨hflags, prePos, midPos, postPos, pos1, pos2, hposIss, hnonOver, hpre, hmid, hpost, hhb1, hhb2⟩ :=
     k15_twoRound_concrete_hb _ f4 hrun hcomp
-  exact ⟨_, f4, hrun, hcomp, hflags, prePos, midPos, postPos, pos1, pos2, hnonOver, hhb1, hhb2⟩
+  exact ⟨_, f4, hrun, hcomp, hflags, prePos, midPos, postPos, pos1, pos2, hposIss, hnonOver, hpre, hmid, hpost, hhb1, hhb2⟩
 
 #axiomsClean k15ZeroInit_flagsZero
 #axiomsClean k15_oneRound_concrete_hb

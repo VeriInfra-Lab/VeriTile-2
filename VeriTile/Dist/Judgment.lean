@@ -1,8 +1,9 @@
 /- S4.4. The judgment definitions moved from the signed staging modules under
 unchanged names. `AgentProgram.NextLocal`, `CASGroup` and `SoundLaunch` lie
-under the signed `step_comm` (#47). Decision list ax leaves `ImplementsAll`
-and `Completes` on the #50 signing track. The restated source bridge is
-UNSIGNED pending #820. Clients and counterexamples are in
+under the signed `step_comm` (#47). `ImplementsAll`, `Completes` and
+`CanCompleteFromEveryPrefix` are signed (decision list bv, #50; recorded by
+#1044). The restated source bridge and its definitions are signed (decision
+list bw, #820; recorded by #1211). Clients and counterexamples are in
 `tests/lean/dist/Judgment.lean` and `tests/lean/dist/JudgmentBridge.lean`. -/
 import VeriTile.Dist.HB
 import VeriTile.Triton.Concurrent.EventProgramIO
@@ -102,8 +103,8 @@ race-free schedule and does not exclude deadlock on other schedules. -/
 def Completes (l : Launch P) (s : DistState) : Prop :=
   ∃ sched final, Run l (l.initial s) sched final ∧ Complete final ∧ ¬ DataRace l final.history
 
-/-- UNSIGNED. To be signed with #50. Each reachable finite prefix admits a finite
-continuation to completion, including the empty prefix. -/
+/-- Signed (decision list bv, #50; recorded by #1044). Each reachable finite
+prefix admits a finite continuation to completion, including the empty prefix. -/
 def CanCompleteFromEveryPrefix (l : Launch P) (s : DistState) : Prop :=
   ∀ sched f, Run l (l.initial s) sched f →
     ∃ rest g, Run l f rest g ∧ Complete g
@@ -486,9 +487,10 @@ def SourceObservation.events (obs : SourceObservation S V) (source : S) (h : Lis
 @[simp] theorem SourceObservation.events_nil (obs : SourceObservation S V) (source : S) :
     obs.events source [] = some [] := rfl
 
-/-- UNSIGNED (#820). Input and output refer to the same physical layout. The
-source simulation is needed only on a completing run with no data race; the
-`Completes` witness supplies precisely that run and its race-freedom evidence. -/
+/-- Signed (decision list bw, #820; recorded by #1211). Input and output refer
+to the same physical layout. The source simulation is needed only on a
+completing run with no data race; the `Completes` witness supplies precisely
+that run and its race-freedom evidence. -/
 structure SourceRefinement {P : Type} (io : EventProgramIO S I O V) (backend : Backend V)
     (obs : SourceObservation S V) (initial : State V) (l : Launch P) (s : DistState) : Prop where
   input : (obs.memory io.source).Observes initial s initial
@@ -497,8 +499,9 @@ structure SourceRefinement {P : Type} (io : EventProgramIO S I O V) (backend : B
       (obs.memory io.source).Observes initial f.mem final ∧ program.Runs backend initial tape final ∧
       ∀ bounds, io.InBounds bounds → TapeSafe bounds tape
 
-/-- UNSIGNED (#820, list ax). A fixed history translation and a fixed view of
-physical memory connect the same distributed execution to `ImplementsOn`. -/
+/-- Signed (decision list bw, #820; recorded by #1211). A fixed history
+translation and a fixed view of physical memory connect the same distributed
+execution to `ImplementsOn`. -/
 theorem implementsAll_completes_implementsOn
     {S I O V P : Type} (io : EventProgramIO S I O V) (backend : Backend V)
     (obs : SourceObservation S V) (domain : io.Inputs → Prop) (formula : io.Inputs → io.Outputs)
