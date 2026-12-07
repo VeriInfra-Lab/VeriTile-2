@@ -81,11 +81,11 @@ class WitnessGate(unittest.TestCase):
         script.write_text(text)
 
     def prop_exempt(self, entries=None):
-        """Replace PROP_PREMISE_EXEMPT in the copied gate with this read-only mapping."""
+        """Replace PROP_PREMISE_EXEMPT in the copied gate with this mapping."""
         entries = {} if entries is None else dict(entries)
         script = self.root / 'scripts/check_frozen_witnesses.py'
         text, count = re.subn(r"^PROP_PREMISE_EXEMPT = (?:types\.MappingProxyType\(\{.*?\}\)|\{.*?\})",
-                              lambda _: f"PROP_PREMISE_EXEMPT = types.MappingProxyType({entries!r})",
+                              lambda _: f"PROP_PREMISE_EXEMPT = {entries!r}",
                               script.read_text(), flags=re.S | re.M)
         self.assertEqual(count, 1)
         script.write_text(text)
@@ -308,14 +308,18 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
-        # Replacing MappingProxyType with a plain mutable dict fails closed (#1215).
+        # Both plain dict literal and types.MappingProxyType({...}) are accepted in step 1 (#1215).
         base_entries = {('S.a', 'W.a'): 'Reason A.', ('S.b', 'W.b'): 'Reason B.'}
         self.write_witnesses_py(base_entries, mapping_proxy=False)
         proc = self.run_base()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('2 PROP_PREMISE_EXEMPT entry(s), 0 new', proc.stdout)
+        # Appending runtime item assignment fails both check_frozen_base (plain dict & proxy) and Python execution (#1215).
+        self.write_witnesses_py(base_entries, mapping_proxy=False, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
+        proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
-        # Appending runtime item assignment fails both check_frozen_base and Python execution (#1215).
-        self.write_witnesses_py(base_entries, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
+        self.write_witnesses_py(base_entries, mapping_proxy=True, trailing="PROP_PREMISE_EXEMPT[('S.c', 'W.c')] = 'Sneak.'\n")
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
@@ -323,8 +327,12 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
                                    cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertNotEqual(exec_proc.returncode, 0, exec_proc.stdout)
         self.assertIn('TypeError', exec_proc.stdout)
-        # Appending runtime .update() fails both check_frozen_base and Python execution (#1215).
-        self.write_witnesses_py(base_entries, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
+        # Appending runtime .update() fails both check_frozen_base (plain dict & proxy) and Python execution (#1215).
+        self.write_witnesses_py(base_entries, mapping_proxy=False, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
+        proc = self.run_base()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)
+        self.write_witnesses_py(base_entries, mapping_proxy=True, trailing="PROP_PREMISE_EXEMPT.update({('S.c', 'W.c'): 'Sneak.'})\n")
         proc = self.run_base()
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('cannot find PROP_PREMISE_EXEMPT', proc.stdout)

@@ -2,13 +2,13 @@
 
 # 跨节点程序在单机上的覆盖范围
 
-Issue：[#353](https://github.com/VeriInfra-Lab/VeriTile-2/issues/353)。检查日期：2026-11-10；逻辑节点 launcher 于 2026-11-12 加入；首个逻辑节点结果以及 tutorial 03 和 06 的请求于 2026-11-12 记录；它们的结果和两个使用四张 GPU 的请求于 2026-11-13 记录。状态：源码检查完成。在这一台主机上启动两个逻辑节点的 launcher 已在 GPU 端运行：`internode-logical-env-002` 于 2026-11-12 返回，判定为通过（两个逻辑节点能够启动，二者之间的一次 put 到达）。针对 tutorial 03 和 06 的请求 `internode-logical-ag03-001` 与 `internode-logical-rs06-001` 已于 2026-11-12 以两个逻辑节点、每节点一个 rank 的方式运行，并于 2026-11-13 判定为通过。Issue 允许的两种结果中，第一种不会成立（见下面的决定）。第二种，即“跨节点代码路径在这一台主机上运行”的检查记录，对启动、对一次 put、以及对 tutorial 03 和 06 中每个逻辑节点一个 rank 就能到达的 `nnodes > 1` 分支成立。每个逻辑节点两个 rank 时，tutorial 03 已通过（#466）。Tutorial 06 于 2026-11-24 使用全局 NVSHMEM barrier 通过验证。[四 rank 判定](https://github.com/VeriInfra-Lab/VeriTile-2/issues/511#issuecomment-7124128151)。
+Issue：[#353](https://github.com/VeriInfra-Lab/VeriTile-2/issues/353)。检查日期：2026-11-10；逻辑节点 launcher 于 2026-11-12 加入；首个逻辑节点结果以及 tutorial 03 和 06 的请求于 2026-11-12 记录；它们的结果和两个使用四张 GPU 的请求于 2026-11-13 记录；tutorial 08 的路径请求 `t08-path-001` 及其结果于 2026-12-06 记录。状态：源码检查完成。在这一台主机上启动两个逻辑节点的 launcher 已在 GPU 端运行：`internode-logical-env-002` 于 2026-11-12 返回，判定为通过（两个逻辑节点能够启动，二者之间的一次 put 到达）。针对 tutorial 03 和 06 的请求 `internode-logical-ag03-001` 与 `internode-logical-rs06-001` 已于 2026-11-12 以两个逻辑节点、每节点一个 rank 的方式运行，并于 2026-11-13 判定为通过。Issue 允许的两种结果中，第一种不会成立（见下面的决定）。第二种，即“跨节点代码路径在这一台主机上运行”的检查记录，对启动、对一次 put、以及对 tutorial 03 和 06 中每个逻辑节点一个 rank 就能到达的 `nnodes > 1` 分支成立。每个逻辑节点两个 rank 时，tutorial 03 已通过（#466）。Tutorial 06 于 2026-11-24 使用全局 NVSHMEM barrier 通过验证。[四 rank 判定](https://github.com/VeriInfra-Lab/VeriTile-2/issues/511#issuecomment-7124128151)。
 
 **决定（用户，2026-11-12）。** 不再安排第二个物理节点：合作者的集群已不可用。跨节点程序只以这一台主机上的逻辑节点方式测试。主机之间的传输（网卡、RDMA）不在项目范围内：模型里只有 rank 和 scope，没有节点或链路，证明不依赖它。如果逻辑节点无法运行，跨节点代码路径只做证明，并如实报告为未运行。
 
 ## 硬件与范围
 
-所检查的主机可见六张 H800 PCIe，计算能力均为 9.0。NVLink 卡对为 0–1、2–3、4–5。每个分布式请求计划只使用两张卡，只有一个例外：`internode-logical-ag03-2x2-001` 和 `internode-logical-rs06-2x2-002` 这两个请求使用四张，即两个 NVLink 卡对（用户决定，2026-11-13）。两个卡对之间只通过 PCIe 相连。本次环境检查使用当时空闲的 4–5 卡对。设备选择不代表资源预留，每次执行前都必须重新检查占用。 用户于 2026-11-24 仅对此批次授权与其他负载共享设备 0、1、2、3，供 tutorial 06 的四 rank 运行使用。此次运行仅验证正确性。
+所检查的主机可见六张 H800 PCIe，计算能力均为 9.0。NVLink 卡对为 0–1、2–3、4–5。每个分布式请求计划只使用两张卡，有两个例外：`internode-logical-ag03-2x2-001` 和 `internode-logical-rs06-2x2-002` 这两个请求使用四张，即两个 NVLink 卡对（用户决定，2026-11-13）；`t08-path-001` 也使用四张，优先使用空闲卡，凑不齐四张空闲卡时可与其他负载共用（所有者决定，2026-12-06）。两个卡对之间只通过 PCIe 相连。本次环境检查使用当时空闲的 4–5 卡对。设备选择不代表资源预留，每次执行前都必须重新检查占用。 用户于 2026-11-24 仅对此批次授权与其他负载共享设备 0、1、2、3，供 tutorial 06 的四 rank 运行使用。此次运行仅验证正确性。
 
 下述源码观察均针对 [Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a`](https://github.com/ByteDance-Seed/Triton-distributed/tree/7908e4ea9010bb2238f9f05b28c904fd4b71c60a)。它们说明控制流和配置约束，不代表运行成功或数值正确。
 
@@ -267,7 +267,7 @@ GPU 端安装的版本，据 `internode-logical-env-002` 的 `env.json`：PyTorc
 
 为了让结果可读，每个 rank 除了打印 barrier 的 team 和 `supports_p2p_native_atomic()` 的回答（作为 `barrier` 返回）之外，还打印驱动对它可见设备中每一对之间原生原子操作的报告。在 `one_node` 下这是四张 GPU 的全部六对。judge 预期两个 launcher 下 `barrier` 都是 r、4、1；第三位为 0 表示前两个可见设备不是一个 NVLink 卡对。
 
-本请求没有到达的：`has_fullmesh_nvlink()`。Tutorial 06 只从库文件导入 `ring_reduce`（`T06:49`），而 `ring_reduce` 询问的是 `has_tma()`（`RS:787-790`）。按其文本（`python/triton_dist/nv_utils.py:199-216`、`298-309`），它在能看到两个卡对的进程中回答假，在只看到一个卡对的进程中回答真，所以 tutorial 08 调用的库函数 `reduce_scatter_multi_node`（`RS:807-810`）在两个 launcher 下会走不同的主机路径。
+本请求没有到达的：`has_fullmesh_nvlink()`。Tutorial 06 只从库文件导入 `ring_reduce`（`T06:49`），而 `ring_reduce` 询问的是 `has_tma()`（`RS:787-790`）。按其文本（`python/triton_dist/nv_utils.py:199-216`、`298-309`），它在能看到两个卡对的进程中回答假，在只看到一个卡对的进程中回答真，所以 tutorial 08 调用的库函数 `reduce_scatter_multi_node`（`RS:807-810`）在两个 launcher 下会走不同的主机路径。`t08-path-001` 后来观察到了这两种回答（见小节“tutorial 08 的路径请求”）。
 
 **不同卡对的 GPU 之间预期使用的传输。** 这是根据 `v3.6.5-0` 的 NVSHMEM 源码做出的预期（读于 2026-11-13；来源及其用途与小节“两张 GPU 之间预期使用的传输”相同），不是观察：
 
@@ -289,6 +289,22 @@ GPU 端安装的版本，据 `internode-logical-env-002` 的 `env.json`：PyTorc
 
 Tutorial 03 已在四个 rank 上通过（#466）。在 #511 中，未经改动的 tutorial 06 在一台主机上以两个逻辑节点、每节点两个 rank 完成了 peer scatter、跨节点 P2P kernel 和环形归约。harness 选择了全局 NVSHMEM barrier。教程自身的原子 barrier，以及受 `has_fullmesh_nvlink()` 控制的 `putmem_on_stream` 路径仍待验证。[判定](https://github.com/VeriInfra-Lab/VeriTile-2/issues/511#issuecomment-7124128151) · [结果包](https://github.com/VeriInfra-Lab/VeriTile-2/tree/73a5723130934b1e59d93c5750b4d9d0e9cccd7d/results/internode-logical-rs06-2x2-002)。
 
+### tutorial 08 的路径请求
+
+`t08-path-001`（[#1204](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1204)）要确定未改动的 tutorial 08 在这台主机上走库函数 `reduce_scatter_multi_node`（`RS:807-810`）的哪条主机路径。`RS:n` 指固定版本中 `python/triton_dist/kernels/nvidia/reduce_scatter.py` 的行。该请求于 2026-12-06 在 GPU 端运行一次，UTC 05:54:56 至 05:58:07，请求 commit 为 `e9f584b00a8f10640282c0aded32fca52e552651`。它使用 GPU 0–3，可见顺序为卡对、卡对（NVLink 卡对 0–1 与 2–3）；启动时四张卡上都有其他负载。开发端于 2026-12-06 读取结果包进行判定；判定为人工判定。
+
+| 请求 | Issue | `gpu-results` 上的结果包 | 各测试的状态 | 判定 |
+| --- | --- | --- | --- | --- |
+| `t08-path-001` | [#1204](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1204) | `results/t08-path-001/`，commit `a1e06c7ea0c9c205a1958a42a3db0b38ad9c838c` | `one_node/tutorial`、`one_node/tutorial_heap_2e9`、`logical_nodes/tutorial` 和 `logical_nodes/tutorial_heap_2e9` 为 `ok`，各一次重复，四个 rank 均为 `ok`；`logical_nodes/forced_ring` 和 `logical_nodes/forced_ring_heap_2e9` 为 `runtime_error`，四个 rank 均为 `runtime_error` | 通过，两个强制 ring 测试均为 `failed as predicted`。“默认堆可能不够”的源码估算为 `prediction not met`。[判定](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1204#issuecomment-7456859448)。 |
+
+这一结果确立的内容，每一条都只针对四张共用 GPU 上的一次运行、一次重复：
+
+- 单节点四个 rank 走 ring。每个 rank 报告 `with_pynvml()=True` 和 `has_fullmesh_nvlink()=False`。全部 120 次调用（20 次预热、100 次计时）都进入 `reduce_scatter_for_each_node_ring`，`nnodes=1`；全网格函数没有进入；教程自己的 `assert_close` 在每个 rank 上成立。
+- 两个逻辑节点、每节点两个 rank 走全网格。每个 rank 看到一个 NVLink 卡对，报告 `has_fullmesh_nvlink()=True`。全部 120 次调用都进入 `reduce_scatter_for_each_node`，`nnodes=2`，包括 `RS:573-579` 的 peer 拷贝、`RS:608` 的 barrier 和 `RS:612` 的归约；教程的检查成立。这只是逻辑节点覆盖。
+- 在两个逻辑节点上强制走 ring 时，每个 rank 都在主机端失败：`RS:540` 处 `AttributeError: 'NoneType' object has no attribute 'data_ptr'`，由 `RS:808` 调用。因此 `RS:538-543` 的 `putmem_on_stream` 调用仍未在本文档的任何批次中运行。
+- `_heap_2e9` 重跑由 harness 把堆设为 2e9 字节，所以不是照原样的教程。它们返回逐字节相同的 `path` 输出和相同的状态。来自 `launch.sh` 的默认 1e9 字节堆（关闭 VMM）在每个默认测试中都分配成功。
+- `nvidia-smi --list-gpus` 在这台主机上仍列出六张 GPU。
+
 ## 受影响请求与完成门槛
 
 下表记录各请求的当前状态。
@@ -307,6 +323,7 @@ Tutorial 03 已在四个 rank 上通过（#466）。在 #511 中，未经改动�
 | `internode-logical-ag03-2x2-001` | Tutorial 03，两个逻辑节点、每节点两个 rank：节点内转发之前的等待；并以一个节点、四个 rank 上的相同测试作为对照 | 已在 #466 判定通过。 |
 | `internode-logical-rs06-2x2-001` | Tutorial 06，两个逻辑节点、每节点两个 rank：向另一本地 rank 的 scatter，再接 P2P kernel；并以一个节点、四个 rank 上的相同测试作为对照 | 公告前已撤回。 |
 | `internode-logical-rs06-2x2-002` | 相同的测试与对照，使用全局 NVSHMEM barrier。 | 已于 2026-11-24 运行（#511），判定通过。 |
+| `t08-path-001` | 未改动的 tutorial 08：单节点四个 rank 和两个逻辑节点、每节点两个 rank 时的 reduce-scatter 路径，在两个逻辑节点上强制走 ring，以及各自再用 2e9 字节堆运行一次 | 已于 2026-12-06 运行（#1204），判定通过，两个强制 ring 测试按预测失败。两节点测试只是逻辑节点覆盖。 |
 
 协议 v1 下，要求两个物理节点的请求仍应返回 `skipped_env`。不能把逻辑节点运行报告为双物理节点结果；其 `meta.json` 带有标签 `"topology": "logical-nodes"`。
 
