@@ -31,6 +31,11 @@ private def arg (typed : Bool) : LaunchArgs :=
     signalRegion := fun p => if typed && p.region == "ready" then some .int32 else none,
     waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
 
+private def arg64 (typed : Bool) : LaunchArgs :=
+  { agent := .cta ⟨0,[0]⟩, numRanks := 1, symmetric := fun _ => Bool.false,
+    signalRegion := fun p => if typed && p.region == "ready" then some .int64 else none,
+    waitReading := .eq, order := fun _ _ => Equiv.refl _, wholeCta := Bool.true }
+
 private def unsignedStore (ready : RegionName) : Body := triton {
   tl.region ready = tl.int32
   st(ready, $((1 : Nat)), scope="gpu", semantic="release")
@@ -55,8 +60,28 @@ private def oversizedStore (ready : RegionName) : Body := triton {
   st(ready, 2147483648, scope="gpu", semantic="release")
 }
 
+private def int64OneStore (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int64
+  st(ready, 1, scope="sys", semantic="release")
+}
+
+private def largestInt64Store (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int64
+  st(ready, 9223372036854775807, scope="sys", semantic="release")
+}
+
+private def oversizedInt64Store (ready : RegionName) : Body := triton {
+  tl.region ready = tl.int64
+  st(ready, 9223372036854775808, scope="sys", semantic="release")
+}
+
 private def firstStore (b : Body) (typed : Bool) : Option MemCell := do
   let cut ← b.start.prepare (arg typed) default
+  let (g, _) ← cut.next
+  g.head.store
+
+private def firstStore64 (b : Body) (typed : Bool) : Option MemCell := do
+  let cut ← b.start.prepare (arg64 typed) default
   let (g, _) ← cut.next
   g.head.store
 
@@ -86,10 +111,21 @@ theorem literal_range_guard :
     (firstStore (oversizedStore "ready") Bool.false).map Sigma.fst = some .real ∧
     firstStore (oversizedStore "ready") Bool.true = none := ⟨by rfl', by rfl', by rfl'⟩
 
+/-- Signed `int64` flag stores (`D5:617`, `NVSHMEM_SIGNAL_DTYPE`) accept bare
+integer literals below `2^63` and reject oversized literals at `2^63`. -/
+theorem int64_literal_range_guard :
+    firstStore64 (int64OneStore "ready") Bool.true = some (.of .nat 1) ∧
+    firstStore64 (largestInt64Store "ready") Bool.true = some (.of .nat 9223372036854775807) ∧
+    (firstStore64 (oversizedInt64Store "ready") Bool.false).map Sigma.fst = some .real ∧
+    firstStore64 (oversizedInt64Store "ready") Bool.true = none :=
+  ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
 #axiomsClean float_region_guard
 #axiomsClean literal_range_guard
+#axiomsClean int64_literal_range_guard
 #print_trust_assumptions float_region_guard
 #print_trust_assumptions literal_range_guard
+#print_trust_assumptions int64_literal_range_guard
 #axiomsClean release_and_readback
 #axiomsClean reset_backing
 #axiomsClean mistyped_rejected

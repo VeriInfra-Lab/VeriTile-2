@@ -1,13 +1,17 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py:47-56,395-401,476-482,591-594,616-624
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_ar.py:47-56,395-401,476-482,563-642
 -- Licence: MIT
--- Changes: transcribed to Lean; complete swizzle helper, typed launch signatures, and source synchronization slices
+-- Changes: transcribed to Lean; complete swizzle helper, typed launch signatures, source synchronization slices, and BF16/cooperative-specialized `reduce_topk_allreduce_kernel` body
 -- The excerpt signatures expose enclosing locals as scalar inputs. The offline audit traces
 -- both producer pointer signatures (`counter_ptr`, `barrier_ptr`) to `torch.int32` host
 -- allocations and traces `gemm_done_flag_ptr`, `grid_barrier_ptr`, and `topk_done_ptr`
 -- through `MoEReduceARContext.__post_init__` and `run_moe_reduce_ar`. `NVSHMEM_SIGNAL_DTYPE`
 -- is `torch.int64` in `triton_dist/utils.py:572` (transcribed manually as `.i64`).
 -- The swizzle binding omits Python's leading docstring and retains its six computational statements.
+-- `reduceTopkAllreduceBody` specializes `reduce_topk_allreduce_kernel` (`D5:563-642`) at the two
+-- host-fixed sites: `dtype=tl.bfloat16` (for `symm_reduce_buffer.dtype.element_ty`, `D5:637`) and
+-- `use_cooperative=True` (matching `run_moe_reduce_ar`, `D5:687`).
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonDist.TypedPointers
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Triton.DSL.CallSignature
@@ -142,6 +146,86 @@ def arPublishWaitBarrier (topk_done_ptr grid_barrier_ptr : RegionName) (use_coop
               pass
 
   barrier_on_this_grid(grid_barrier_ptr, use_cooperative=use_cooperative)
+}
+
+/-- Call signature for `reduceTopkAllreduceBody`, fixing `use_cooperative=True` as
+passed by `run_moe_reduce_ar` (`D5:687`) while retaining `reduceTopkAllreduceSignature`'s
+pointer and scalar ABI. -/
+def reduceTopkAllreduceCoopSig : CallSignature where
+  pointers := reduceTopkAllreduceSignature.pointers
+  scalars := reduceTopkAllreduceSignature.scalars
+  constexpr := ["TOPK", "BLOCK_SIZE_M", "BLOCK_SIZE_N"]
+
+/-- Complete `reduce_topk_allreduce_kernel` body (`D5:563-642`) with the two
+host-fixed specializations verified by `check_sources.py`:
+`dtype=tl.bfloat16` (for `symm_reduce_buffer.dtype.element_ty`, `D5:637`) and
+`use_cooperative=True` (matching `run_moe_reduce_ar`, `D5:687`). -/
+def reduceTopkAllreduceBody
+    (grouped_gemm_out_ptr symm_reduce_buffer symm_output_buffer
+     gemm_done_flag_ptr topk_done_ptr grid_barrier_ptr : RegionName)
+    (TOPK BLOCK_SIZE_M BLOCK_SIZE_N : Nat) : Body :=
+  with_triton_signature reduceTopkAllreduceCoopSig in triton {
+  pid = tl.program_id(axis=0)
+  npid = tl.num_programs(axis=0)
+  N_per_chunk = N // N_CHUNKS
+  N_per_chunk = tl.multiple_of(N_per_chunk, 16)
+  blocks_n_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)
+  blocks_m = tl.cdiv(ntokens, BLOCK_SIZE_M)
+
+  for n_chunk in tl.range(0, N_CHUNKS, step=1, loop_unroll_factor=1):
+      # Wait for GEMM completion of this chunk
+      token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope="gpu", semantic="acquire", waitValue=1)
+      offs_n_chunk = n_chunk * N_per_chunk * stride_n
+      input_this_chunk_ptr = dl.consume_token(grouped_gemm_out_ptr + offs_n_chunk, token)
+      reduced_topk_this_chunk_ptr = dl.consume_token(symm_reduce_buffer + offs_n_chunk, token)
+
+      # Local topk reduction for this chunk
+      for tile_id in range(pid, blocks_m * blocks_n_per_chunk, npid):
+          tid_m = tile_id // blocks_n_per_chunk
+          tid_n = tile_id % blocks_n_per_chunk
+
+          offs_m = tid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+          offs_n = tid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+
+          mask_m = offs_m < ntokens
+          mask_n = offs_n < N_per_chunk
+
+          reduced_vals = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+          for k in range(TOPK):
+              expert_offset = offs_m * TOPK + k
+              expert_vals = tl.load(input_this_chunk_ptr + expert_offset[:, None] * N + offs_n[None, :],
+                                    mask=mask_m[:, None] & mask_n[None, :])
+              reduced_vals += expert_vals
+          local_offset = offs_m[:, None] * N + offs_n[None, :]
+          tl.store(reduced_topk_this_chunk_ptr + local_offset, reduced_vals, mask=mask_m[:, None] & mask_n[None, :])
+
+      if pid == 0:
+          st(topk_done_ptr + n_chunk, 1, scope="sys", semantic="release")
+
+          for peer in range(num_ranks):
+              peer_topk_done_ptr = dl.symm_at(topk_done_ptr, peer)
+              while ld(peer_topk_done_ptr + n_chunk, scope="sys", semantic="acquire") != 1:
+                  pass
+
+      barrier_on_this_grid(grid_barrier_ptr, use_cooperative=True)
+      for tile_id in range(pid, blocks_m * blocks_n_per_chunk, npid):
+          tid_m = tile_id // blocks_n_per_chunk
+          tid_n = tile_id % blocks_n_per_chunk
+
+          offs_m = tid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+          offs_n = tid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+          mask_m = offs_m < ntokens
+          mask_n = offs_n < N_per_chunk
+          mask = mask_m[:, None] & mask_n[None, :]
+
+          offset = offs_m[:, None] * N + n_chunk * N_per_chunk + offs_n[None, :]
+
+          final_vals = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.bfloat16)
+          for r in range(num_ranks):
+              peer_ptr = dl.symm_at(symm_reduce_buffer, r)
+              peer_vals = tl.load(peer_ptr + offset, mask=mask, other=0.0)
+              final_vals += peer_vals
+          tl.store(symm_output_buffer + offset, final_vals, mask=mask)
 }
 
 end VeriTile.Bench.MoeReduceAR
