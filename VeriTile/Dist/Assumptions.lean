@@ -234,9 +234,10 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
 
 def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
-    ("PrimitiveSources.md A14, signed on #840. Same-CTA entry and exit handoffs " ++
-     "for explicit regions and source-checked implicit regions at 7908e4ea.")
-    ["D1 cp_from_recv_buf", "K3", "K4"]
+    ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
+     "(2026-12-06). Same-CTA entry and exit handoffs for explicit regions, " ++
+     "source-checked implicit regions and checked lane-source calls at 7908e4ea.")
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel"]
 
 def t05_host_scatter_copy : TrustAssumption :=
   semantic `t05_host_scatter_copy Assumption.t05_host_scatter_copy

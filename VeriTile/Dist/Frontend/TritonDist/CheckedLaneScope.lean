@@ -1,6 +1,6 @@
 import VeriTile.Dist.Frontend.TritonDist.Segments
 
-/-! Proposed checked lane-source call scope (ck(b), #1097).
+/-! Checked lane-source call scope (ck(b), #1097), the A14 lane-source call clause.
 This is a fork-side source check, not a new primitive or an extension of A13.
 It is used only by the explicit checked procedure adapter: the ordinary
 explicit and implicit region frontends retain their existing refusal rules.
@@ -8,7 +8,8 @@ The generated region names come from that adapter's fresh lexical bindings,
 not from a source spelling. Before that adapter emits any synthetic region,
 each reachable source path must provide the entry and closing evidence.
 
-The final unsigned clause is recorded at
+The clause, signed on 2026-12-06 (#183), is quoted in
+documents/dist/PrimitiveSources.md, A14; its source is
 https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097#issuecomment-7438974766 .
 The current checked source paths are straight-line and launch-determined
 branches (the two pinned D2 V1 scan scopes). Outer CTA loops containing a
@@ -20,7 +21,7 @@ refuses lane-derived scalar bindings between the call and closer, an
 unconsumed separating CTA barrier before an ordinary explicit region, and
 data-dependent branch work before a checked call unless a separator
 discharges that work. These are source acceptance limitations, not
-additional assumptions in the proposed clause.
+additional assumptions in the signed clause.
 -/
 namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL

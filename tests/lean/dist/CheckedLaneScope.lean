@@ -1,8 +1,9 @@
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
 import VeriTile.Meta.StatementAudit
 
-/-! Candidate ck(b) controls. The ordinary binder's existing refusal tests
-remain unchanged. These use the separately opted-in checked adapter. -/
+/-! Checked ck(b) controls (A14 lane-source call clause). The ordinary
+binder's existing refusal tests remain unchanged. These use the separately
+opted-in checked adapter. -/
 namespace VeriTile.Tests.CheckedLaneScope
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
