@@ -10,10 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 OPTION = "tritonDist.inferImplicitRegions"
 MOE = "bench/dist/moe/ControlKernels.lean"
 PUBLISH = "bench/dist/moe/moe_reduce_rs/Kernels.lean"
+PRODUCER = "bench/dist/moe/moe_reduce_rs/Proofs/Producer.lean"
+D4_CHECK = "bench/dist/moe/moe_reduce_rs/check_sources.py"
 AR_PUBLISH = "bench/dist/moe/moe_reduce_ar/Kernels.lean"
 NEGATIVES = "tests/lean/dist/TritonDistRegions.lean"
 EXPECTED = Counter({
     (MOE, "VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel"): 1,
+    # A14 exception E5 (owner decision list ec, 2026-12-07; E1's conditions):
+    # used only through `counterCut` in `Producer.lean`; verified mechanically below.
+    (MOE, "VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_persistent_kernel.kernel"): 1,
     (PUBLISH, "VeriTile.Bench.MoeReduceRS.nonPersistentPublish"): 1,
     # Source-correspondence-only D5 excerpts ending inside `if thread_idx == 0:`
     # with no closing `__syncthreads()`: `nonPersistentPublish` (D5:395-401) ends
@@ -25,6 +30,13 @@ EXPECTED = Counter({
     (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.persistentPublish"): 1,
     (NEGATIVES, "guarded rejection"): 2,
 })
+# Python files allowed to mention `tritonDist.inferImplicitRegions` (#1213, list ec):
+# the checker itself and D4's `check_repair_controls`, which tests both default-A14
+# refusals and E5 persistent thread election in Python-generated Lean.
+EXPECTED_PYTHON = {
+    "scripts/check_implicit_region_exceptions.py",
+    D4_CHECK,
+}
 # A14 exception E4 (signed 2026-12-06) is for source correspondence only: no Lean
 # module that can see it may use it. The check works per file: the module that
 # defines it and the test module that holds its `regionPrograms = none` theorem
@@ -34,6 +46,8 @@ EXPECTED = Counter({
 AR_MODULE = "bench.dist.moe.moe_reduce_ar.Kernels"
 PERSISTENT = "persistentPublish"
 PERSISTENT_ALLOWED = {AR_PUBLISH, "tests/lean/dist/MoeReturn.lean"}
+E5_KERNEL = "moe_gather_rs_grouped_gemm_persistent_kernel"
+E5_ALLOWED = {MOE, PRODUCER}
 
 
 def check(root=ROOT):
@@ -41,11 +55,10 @@ def check(root=ROOT):
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.lean"],
         cwd=root,
     ).decode().split("\0")
+    lean_files = [name for name in files if name and (root / name).is_file()]
     found = Counter()
-    for name in filter(None, files):
+    for name in lean_files:
         path = root / name
-        if not path.is_file():
-            continue
         raw = path.read_text()
         if OPTION not in raw:
             continue
@@ -63,8 +76,10 @@ def check(root=ROOT):
             found[name, key] += 1
     if found != EXPECTED:
         raise ValueError(f"unreviewed opt-outs {dict(found - EXPECTED)}, missing {dict(EXPECTED - found)}")
-    print("Four reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
-    check_no_persistent_consumer(root, [name for name in files if name and (root / name).is_file()])
+    print("Five reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
+    check_no_persistent_consumer(root, lean_files)
+    check_e5_countercut_only(root, lean_files)
+    check_python_generated_optouts(root)
 
 
 def check_no_persistent_consumer(root, files):
@@ -89,6 +104,79 @@ def check_no_persistent_consumer(root, files):
     if not any(re.search(r"\bMoeReduceAR\.persistentPublish\b", codes.get(n, "")) for n in PERSISTENT_ALLOWED):
         raise ValueError("E4 regionPrograms = none theorem not found")
     print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")
+
+
+def _top_level_decls(code):
+    """Split masked Lean code into `(decl_name, body_text)` pairs for top-level declarations."""
+    pattern = re.compile(
+        r"^(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
+        r"(?:def|abbrev|theorem|lemma|inductive|structure|class|instance|example)\s+([\w.']*)",
+        re.M,
+    )
+    matches = list(pattern.finditer(code))
+    result = []
+    for idx, m in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(code)
+        result.append((m[1], code[m.start():end]))
+    return result
+
+
+def check_e5_countercut_only(root, files):
+    """Verify A14 exception E5 is used only through `Producer.counterCut` and `MoeReduceRS.persistentPublish` is gone."""
+    # shortcut: checks only `bench/dist/moe/moe_reduce_rs/Kernels.lean` for `persistentPublish`.
+    rs_code = lean_code_mask((root / PUBLISH).read_text())
+    if re.search(r"\bpersistentPublish\b", rs_code):
+        raise ValueError(f"{PUBLISH} must not define persistentPublish (deleted per #1213)")
+    # shortcut: allows `ControlKernels.lean` whole (so an internal reuse there is not caught)
+    # and relies on regex declaration-boundary splitting inside `Producer.lean`.
+    other_users = []
+    for name in files:
+        if name in E5_ALLOWED:
+            continue
+        code = lean_code_mask((root / name).read_text())
+        if re.search(r"\b" + E5_KERNEL + r"\b", code):
+            other_users.append(name)
+    if other_users:
+        raise ValueError(f"{E5_KERNEL} (A14 exception E5) is counterCut-only; referenced in {sorted(other_users)}")
+    producer_code = lean_code_mask((root / PRODUCER).read_text())
+    decls = _top_level_decls(producer_code)
+    e5_decls = [d for d, body in decls if re.search(r"\b" + E5_KERNEL + r"\b", body)]
+    if e5_decls != ["root"]:
+        raise ValueError(f"{PRODUCER}: {E5_KERNEL} must appear only in `private def root`, found in {e5_decls}")
+    if not re.search(r"^private\s+def\s+root\b", producer_code, re.M):
+        raise ValueError(f"{PRODUCER}: `root` must remain private")
+    root_users = [d for d, body in decls if d != "root" and re.search(r"\broot\b", body)]
+    if root_users != ["counterCut"]:
+        raise ValueError(f"{PRODUCER}: `root` must be referenced only by `counterCut`, found in {root_users}")
+    print(f"MoE.D4.{E5_KERNEL}.kernel (E5) is referenced only via {PRODUCER}:counterCut.")
+
+
+def check_python_generated_optouts(root):
+    """Verify every Python script mentioning `tritonDist.inferImplicitRegions` is allowlisted."""
+    py_files = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py"],
+        cwd=root,
+    ).decode().split("\0")
+    found = set()
+    for name in py_files:
+        if not name:
+            continue
+        path = root / name
+        if not path.is_file():
+            continue
+        raw = path.read_text()
+        if OPTION in raw:
+            found.add(name)
+    if found != EXPECTED_PYTHON:
+        raise ValueError(
+            f"unreviewed Python {OPTION} references {sorted(found - EXPECTED_PYTHON)}, "
+            f"missing {sorted(EXPECTED_PYTHON - found)}"
+        )
+    d4_raw = (root / D4_CHECK).read_text()
+    matches = re.findall(r"set_option\s+" + re.escape(OPTION) + r"\s+false\s+in", d4_raw)
+    if len(matches) != 1 or "def check_repair_controls(" not in d4_raw:
+        raise ValueError(f"{D4_CHECK}: expected exactly one reviewed opt-out directive in check_repair_controls")
+    print(f"Python-generated {OPTION} allowlist matches ({D4_CHECK}:check_repair_controls).")
 
 
 if __name__ == "__main__":

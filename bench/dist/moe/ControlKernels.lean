@@ -135,6 +135,11 @@ private def BLOCK_SIZE_K : Nat := 64
 private def GROUP_SIZE_N : Nat := 4
 private def NUM_SMS : Nat := 64
 
+-- A14 exception E5 (owner decision list ec, 2026-12-07; E1's conditions): the
+-- persistent loop body ends in `if tid(0) == 0:` without a closing barrier.
+-- Retained in ordinary source IR solely for `counterCut` in `Producer.lean`;
+-- `scripts/check_implicit_region_exceptions.py` checks nothing else references it.
+set_option tritonDist.inferImplicitRegions false in
 def kernel
     (A_ptr B_ptr C_ptr A_scale_ptr gather_index_ptr
      expert_index_ptr M_ptr counter_ptr barrier_ptr : RegionName)

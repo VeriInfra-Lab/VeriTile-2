@@ -1,4 +1,4 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134,240-246,322-327,583-586,617,664-667,685-688,721-727
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134,240-246,583-586,617,664-667,685-688,721-727
 -- Licence: MIT
 -- Changes: transcribed to Lean; complete swizzle helper and source synchronization slices
 -- The excerpt signatures expose enclosing locals as scalar inputs. The offline audit traces
@@ -32,16 +32,6 @@ def nonPersistentPublish (counter_ptr barrier_ptr : RegionName) : Body :=
       if count == num_block_m * tiles_n_this_group - 1:
           st(barrier_ptr + group_id, 1, semantic="release", scope="gpu")
           tl.store(counter_ptr + group_id, 0)  # reset counter
-}
-
-def persistentPublish (counter_ptr barrier_ptr : RegionName) : Body :=
-  with_triton_signature producerSig in triton {
-  __syncthreads()
-  if tid(0) == 0:
-      count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
-      if count == num_block_m * tiles_n_this_group - 1:
-          st(barrier_ptr + group_id, 1, semantic="release", scope="sys")
-          tl.store(counter_ptr + group_id, 0)
 }
 
 def consumerSig : CallSignature where
