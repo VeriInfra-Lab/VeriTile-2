@@ -1628,7 +1628,21 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
           throwErrorAt stx "{unsupportedTidMsg}"
         pure (Sum.inl marked)
       | .ok none =>
-        -- Default-deny (#1213, list ec): only explicitly named `tid()` forms pass without opt-out.
+        -- Default-deny (#1213, list ec): under default A14 (`tritonDist.inferImplicitRegions = true`),
+        -- only these six explicitly named `tid()` forms pass:
+        -- (i) `tid(...)` inside an explicit `with dl.simt_exec_region()`;
+        -- (ii) top-level `x = tid(0)` / `x = tid(axis=0)` handled by A14 implicit-region `forkBlock`
+        --   (`flow.visitedRegion = true`; nested `threadIndexBinding` is rejected in ordinary branch
+        --   arms and loops, and unhandled `tid(...)` is rejected in conditions, pure bindings, and
+        --   CTA statements/loops);
+        -- (iii) single top-level `x = tid(0)` / `x = tid(axis=0)` handled by `threadZeroStatements`
+        --   leaving zero remaining `tid(...)`;
+        -- (iv) flat straight-line single top-level scalar `x = tid(0)` / `x = tid(axis=0)`
+        --   (`isStraightLineScalarTid`, where `.cta` unconditionally hits `tid(0)` and returns `none`);
+        -- (v) `tid(...)` (including a nested `u = tid(0)` binding) inside the arm of an A14-inferred
+        --   implicit region (emitted only into the lane program, never the CTA program);
+        -- (vi) the pinned disabled-profiler leader `is_leader=(tid(0) == 0)` (`Profiler.create(...,
+        --   ENABLE_PROFILING=False)`, validated and erased by `Profiler.lean` before body elaboration).
         if inferRegions && raw.any hasTidOutsideSimt && !isStraightLineScalarTid raw then
           throwErrorAt stx "{unsupportedTidMsg}"
         pure (Sum.inr raw)

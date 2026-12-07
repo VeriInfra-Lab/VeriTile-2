@@ -123,9 +123,12 @@ def _top_level_decls(code):
 
 def check_e5_countercut_only(root, files):
     """Verify A14 exception E5 is used only through `Producer.counterCut` and `MoeReduceRS.persistentPublish` is gone."""
+    # shortcut: checks only `bench/dist/moe/moe_reduce_rs/Kernels.lean` for `persistentPublish`.
     rs_code = lean_code_mask((root / PUBLISH).read_text())
     if re.search(r"\bpersistentPublish\b", rs_code):
         raise ValueError(f"{PUBLISH} must not define persistentPublish (deleted per #1213)")
+    # shortcut: allows `ControlKernels.lean` whole (so an internal reuse there is not caught)
+    # and relies on regex declaration-boundary splitting inside `Producer.lean`.
     other_users = []
     for name in files:
         if name in E5_ALLOWED:
