@@ -1,4 +1,5 @@
 import VeriTile.Equiv.SegmentCongruence
+import VeriTile.Equiv.AtomicEvents
 
 /-
 VeriTile.Equiv

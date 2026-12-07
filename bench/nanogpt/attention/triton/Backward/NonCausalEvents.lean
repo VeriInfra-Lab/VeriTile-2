@@ -14,7 +14,7 @@ their unique owner and preserved byte-for-byte by every other program. -/
 namespace VeriTile.Bench.NanoGPT.Attention.NonCausalEvents
 
 open VeriTile.Triton VeriTile.Examples VeriTile.Examples.FA1Backward
-open VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Equiv.AtomicEvents
 open VeriTile.Bench.NanoGPT.Attention.CausalEvents (Regions Tensors Inputs rowOff blockOff writes distinct unique_block)
 open scoped BigOperators
 
