@@ -1,5 +1,5 @@
 import tests.lean.GridComposition
-import bench.nanogpt.embedding.triton.Backward
+import VeriTile.Equiv.AtomicEvents
 import VeriTile.Meta.StatementAudit
 
 /-! Event-level restatement of #790 F5 (manifest row 30, and algebraic core of row 31):
@@ -21,7 +21,7 @@ import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.GridAtomicEvents
 open VeriTile.Triton VeriTile.Bench.Examples.GridComposition
-open VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Equiv.AtomicEvents
 open scoped BigOperators
 
 /-- Single atomic-add event emitted by PID `i` of `splitKAtomicAddKernel`. -/

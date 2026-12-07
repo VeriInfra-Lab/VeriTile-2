@@ -15,7 +15,7 @@ program preserves all five physical input tensors. -/
 namespace VeriTile.Bench.NanoGPT.Attention.FA2Events
 
 open VeriTile.Triton VeriTile.Examples VeriTile.Examples.FA1Backward
-open VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Equiv.AtomicEvents
 open VeriTile.Bench.NanoGPT.Attention.CausalEvents (Regions Tensors Inputs rowOff blockOff distinct)
 open scoped BigOperators
 
