@@ -340,3 +340,113 @@ class PropPremiseExemptShrinkOnly(unittest.TestCase):
                                    cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertNotEqual(exec_proc.returncode, 0, exec_proc.stdout)
         self.assertIn('AttributeError', exec_proc.stdout)
+
+
+class SharedTrustAssumptionsGate(unittest.TestCase):
+    """Test #1251 (k10w option d): registered trust assumptions shared with the signed statement."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'scripts').mkdir()
+        for name in ('check_frozen_witnesses.py', 'check_frozen_statements.py'):
+            shutil.copyfile(SCRIPTS / name, self.root / 'scripts' / name)
+        script = self.root / 'scripts/check_frozen_witnesses.py'
+        text = script.read_text()
+        for name in ('PENDING', 'SELF_WITNESSED'):
+            text, count = re.subn(rf"^{name} = frozenset\((?:'''\n.*?'''\.split\(\)|\[.*?\])\)$",
+                                  f"{name} = frozenset([])", text, flags=re.S | re.M)
+            self.assertEqual(count, 1)
+        text, count = re.subn(r"^PROP_PREMISE_EXEMPT = (?:types\.MappingProxyType\(\{.*?\}\)|\{.*?\})",
+                              "PROP_PREMISE_EXEMPT = {}", text, flags=re.S | re.M)
+        self.assertEqual(count, 1)
+        script.write_text(text)
+
+        ledger = self.root / 'documents/dist'
+        ledger.mkdir(parents=True)
+        self.statements = ledger / 'FrozenStatements.tsv'
+        self.witnesses = ledger / 'FrozenWitnesses.tsv'
+        shutil.copyfile(SCRIPTS.parent / 'lean-toolchain', self.root / 'lean-toolchain')
+        (self.root / 'lakefile.toml').write_text(
+            'name = "test"\nversion = "0.1.0"\n'
+            '[[lean_lib]]\nname = "VeriTile"\nglobs = ["VeriTile.Dist.Assumptions"]\n'
+            '[[lean_lib]]\nname = "TrustFixture"\n'
+        )
+        assumptions = self.root / 'VeriTile/Dist/Assumptions.lean'
+        assumptions.parent.mkdir(parents=True)
+        assumptions.write_text(
+            'import Lean\n'
+            'namespace VeriTile.Dist\n'
+            'class Tag (α : Type) where\n'
+            '  tag : Nat\n'
+            'def tagA : Tag Nat := ⟨1⟩\n'
+            'def tagB : Tag Nat := ⟨2⟩\n'
+            'namespace Assumption\n'
+            'opaque reg_a : Prop\n'
+            'opaque reg_b : Prop\n'
+            'opaque reg_param {α : Type} [Tag α] (n : Nat) : Prop\n'
+            'opaque unreg_prop : Prop\n'
+            'end Assumption\n'
+            'namespace TrustAssumptions\n'
+            'def builtinTrustAssumptionDeclarations : Array (Lean.Name × Lean.Name) :=\n'
+            '  #[(``Assumption.reg_a, `reg_a),\n'
+            '    (``Assumption.reg_b, `reg_b),\n'
+            '    (``Assumption.reg_param, `reg_param)]\n'
+            'end TrustAssumptions\n'
+            'end VeriTile.Dist\n'
+        )
+        (self.root / 'TrustFixture.lean').write_text(
+            'import VeriTile.Dist.Assumptions\n'
+            'open VeriTile.Dist\n'
+            'namespace TrustFixture\n'
+            'theorem stmt_shared (a : List Nat) (h1 : Assumption.reg_a)\n'
+            '    (h2 : @Assumption.reg_param Nat tagA 1) : (a ++ []).length = a.length := by simp\n'
+            'theorem wit_shared (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1) :\n'
+            '    ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem wit_extra_reg (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1)\n'
+            '    (_h3 : Assumption.reg_b) : ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem wit_diff_arg (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1)\n'
+            '    (_h3 : @Assumption.reg_param Nat tagA 2) : ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem wit_diff_inst (h1 : Assumption.reg_a) (h2 : @Assumption.reg_param Nat tagA 1)\n'
+            '    (_h3 : @Assumption.reg_param Nat tagB 1) : ([1] ++ []).length = 1 := stmt_shared [1] h1 h2\n'
+            'theorem stmt_unreg (h : Assumption.unreg_prop) : ([1] ++ []).length = 1 := by simp\n'
+            'theorem wit_unreg (h : Assumption.unreg_prop) : ([1] ++ []).length = 1 := stmt_unreg h\n'
+            'theorem stmt_quant (n : Nat) (_h : @Assumption.reg_param Nat tagA n) : ([1] ++ []).length = 1 := by simp\n'
+            'theorem wit_quant_inst (h : @Assumption.reg_param Nat tagA 1) : ([1] ++ []).length = 1 :=\n'
+            '  stmt_quant 1 h\n'
+            'end TrustFixture\n'
+        )
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run(['git', 'add', 'VeriTile/Dist/Assumptions.lean', 'TrustFixture.lean'], cwd=self.root, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        'commit', '-qm', 'Add trust fixture'], cwd=self.root, check=True)
+
+    def run_pair(self, stmt, wit, expect_ok, diagnostic):
+        self.statements.write_text(SIGNED + f'{stmt}\tTrustFixture\t-\tfixture\n')
+        self.witnesses.write_text(HEADER + f'{stmt}\t{wit}\tTrustFixture\tConcrete fixture.\n')
+        proc = subprocess.run([sys.executable, 'scripts/check_frozen_witnesses.py'],
+                              cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(proc.returncode == 0, expect_ok, proc.stdout)
+        self.assertIn(diagnostic, proc.stdout)
+
+    def test_shared_registered_trust_assumptions(self):
+        # Positive: shared zero-ary and parameterized registered assumptions pass without PROP_PREMISE_EXEMPT.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_shared', True,
+                      '[trust-premise] TrustFixture.stmt_shared (TrustFixture.wit_shared)')
+        # Negative 1: Prop premise that is NOT a registered assumption (even when shared with statement).
+        self.run_pair('TrustFixture.stmt_unreg', 'TrustFixture.wit_unreg', False,
+                      'has Prop-typed premise(s)')
+        # Negative 2: registered assumption that the signed statement does not carry.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_extra_reg', False,
+                      'Assumption.reg_b')
+        # Negative 3a: registered assumption whose name matches but whose argument differs.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_diff_arg', False,
+                      'has Prop-typed premise(s)')
+        # Negative 3b: registered assumption whose name and argument match but whose instance differs.
+        self.run_pair('TrustFixture.stmt_shared', 'TrustFixture.wit_diff_inst', False,
+                      'has Prop-typed premise(s)')
+        # Negative 4: statement quantifies over `n` rather than carrying a closed premise; concrete instantiation fails.
+        self.run_pair('TrustFixture.stmt_quant', 'TrustFixture.wit_quant_inst', False,
+                      'has Prop-typed premise(s)')
+
