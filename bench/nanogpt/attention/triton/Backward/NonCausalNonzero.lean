@@ -7,7 +7,7 @@ FA-1 backward (rows 144/158, #790 Q1(b)). -/
 namespace VeriTile.Bench.NanoGPT.Attention.NonCausalNonzero
 open VeriTile.Triton VeriTile.Examples VeriTile.Examples.FA1Backward
 open VeriTile.Bench.NanoGPT.Attention.CausalEvents (Regions Tensors Inputs rowOff)
-open VeriTile.Bench.NanoGPT.Attention.NonCausalEvents VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Bench.NanoGPT.Attention.NonCausalEvents VeriTile.Equiv.AtomicEvents
 open scoped BigOperators
 
 def ones : TileIndex [2, 1] → ℝ := fun _ => 1

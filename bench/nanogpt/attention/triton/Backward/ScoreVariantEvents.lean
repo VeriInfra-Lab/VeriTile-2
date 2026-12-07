@@ -14,7 +14,7 @@ computed traces match the score-variant block contribution. -/
 namespace VeriTile.Bench.NanoGPT.Attention.ScoreVariantEvents
 
 open VeriTile.Triton VeriTile.Examples VeriTile.Examples.FA1Backward VeriTile.Examples.FA1Score
-open VeriTile.Bench.NanoGPT.Embedding
+open VeriTile.Equiv.AtomicEvents
 open VeriTile.Bench.NanoGPT.Attention.CausalEvents (Tensors rowOff)
 open scoped BigOperators
 

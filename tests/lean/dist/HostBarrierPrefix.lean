@@ -12,8 +12,9 @@ mark's release reaches the peer's read through the rendezvous. That history is
 not admitted under precondition (d), `Call.RunsPlanFirst`. The same history
 without the mark's acquire is admitted and gives no such order.
 
-§3. Known gap, not fixed here: under `.global` reach the rendezvous edge
-orders a cell of a third PE, which precondition (c) does not allow.
+§3. Under `.global` reach the rendezvous edge orders a cell of a third PE,
+which precondition (c) does not allow; `Call.RunAdmitted` therefore requires
+`.ownRank` reach (owner decision of 2026-12-07), and `global_rejected` pins it.
 
 §5. Known gap, not guarded here: a copy-engine write reaches the peer through
 a plan's `.delivered` wait on a `Call.RunAdmitted` run, without the rendezvous.
@@ -339,7 +340,7 @@ theorem teamAdm : callD.TeamAdmitted team none_ := by
 /-- Positive witness: the admitted probe history is a `RunAdmitted` run. -/
 theorem runAdmitted_pos (w : CellWrites) :
     callD.RunAdmitted team none_ round (launch .ownRank w) histAdmitted := by
-  refine ⟨teamAdm, admitted_runs_plan_first, by simp [launch, counter, round, team, callK, callD], ?_⟩
+  refine ⟨teamAdm, admitted_runs_plan_first, rfl, by simp [launch, counter, round, team, callK, callD], ?_⟩
   intro k hk
   simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
   rcases hk with rfl | rfl <;> decide
@@ -390,7 +391,7 @@ theorem second_call_orders (w : CellWrites) : HB (launch .ownRank w) hist2 c 3 7
 
 theorem second_call_rejected (w : CellWrites) :
     ¬ callD.RunAdmitted team none_ round2 (launch .ownRank w) hist2 :=
-  fun h => absurd (h.2.2.2 callK (by simp [team])) (by decide)
+  fun h => absurd (h.2.2.2.2 callK (by simp [team])) (by decide)
 
 /-! ### A roster with agents outside the team
 
@@ -435,7 +436,7 @@ theorem roster_orders (w : CellWrites) : HB (launch4 w) hist4 c 0 6 :=
   (po x1 rfl rfl (by decide) rfl rfl) |>.trans (round4Edge w) |>.trans (po bd rfl rfl (by decide) rfl rfl)
 
 theorem roster_rejected (w : CellWrites) : ¬ callD.RunAdmitted team none_ round2 (launch4 w) hist4 :=
-  fun h => absurd h.2.2.1 (by simp [launch4, launch, counter, round2, team, callK, callD])
+  fun h => absurd h.2.2.2.1 (by simp [launch4, launch, counter, round2, team, callK, callD])
 
 #axiomsClean teamAdm
 #axiomsClean runAdmitted_pos
@@ -497,7 +498,7 @@ theorem other_counter_rejected (w : CellWrites) :
     (launch2 w).roster (counter round) = some (team.map (·.proxy)) ∧
       ¬ callD.RunAdmitted team none_ round (launch2 w) histO :=
   ⟨by simp [launch2, launch, counter, round, team, callK, callD],
-   fun h => absurd (h.2.2.2 callK (by simp [team])) (by decide)⟩
+   fun h => absurd (h.2.2.2.2 callK (by simp [team])) (by decide)⟩
 
 #axiomsClean histO_runs_plan_first
 #axiomsClean other_counter_orders
@@ -536,19 +537,20 @@ theorem phase_counter_rejected (w : CellWrites) :
     (launchP w).roster (counter round) = some (team.map (·.proxy)) ∧
       ¬ callD.RunAdmitted team none_ round (launchP w) histP :=
   ⟨by simp [launchP, launch, counter, round, team, callK, callD, phaseC],
-   fun h => absurd (h.2.2.2 callK (by simp [team])) (by decide)⟩
+   fun h => absurd (h.2.2.2.2 callK (by simp [team])) (by decide)⟩
 
 #axiomsClean phase_counter_orders
 #axiomsClean phase_counter_rejected
 
-/-! ## 3. Known gap: `.global` reach orders a third PE's cell (#1181 item 3)
+/-! ## 3. `.global` reach orders a third PE's cell (#1181 item 3)
 
 Barrier agents `bk` (PE 0) and `bd` (PE 1) run only their plans, so (d)
 holds. Under `.global` reach the rendezvous edge from `bk`'s arrive to `bd`'s
 wait still orders the cell `c2` of PE 2, which is neither party: PE 1's read
 of `c2` is `HB` after PE 0's arrive. Precondition (c) makes no claim for any
 PE but the target, and `Call.Admitted.pairs_only_own_rank` holds only under
-`.ownRank`. -/
+`.ownRank`. `Call.RunAdmitted` requires `.ownRank` reach (owner decision of
+2026-12-07), so this run is not admitted (`global_rejected`). -/
 
 def c2 : Addr := ⟨.global 2, "scatter", 0⟩
 
@@ -592,8 +594,13 @@ theorem own_rank_excludes_third_pe :
     ¬ Mode.Pairs .ownRank c2 bk bd (.shmem .release) (.shmem .acquire) := by
   simp [Mode.Pairs, c2, bd, Agent.rankOf]
 
+/-- The same history on the `.global` launch is not `RunAdmitted`: the reach conjunct fails. -/
+theorem global_rejected (w : CellWrites) : ¬ callD.RunAdmitted team none_ round (launch .global w) histG :=
+  fun h => absurd h.2.2.1 (by simp [launch])
+
 #axiomsClean global_admitted
 #axiomsClean global_orders_third_pe
+#axiomsClean global_rejected
 #axiomsClean own_rank_excludes_third_pe
 
 /-! ## 5. Known gap: the delivery-wait route (list cu addendum, 2026-12-06)
@@ -658,7 +665,7 @@ theorem histQ_runs_plan_first : Call.TeamRunsPlanFirst teamQ issuedQ round histQ
 
 theorem runAdmittedQ (w : CellWrites) :
     callD.RunAdmitted teamQ issuedQ round (launch .ownRank w) histQ := by
-  refine ⟨⟨by simp [teamQ], by decide, ?_⟩, histQ_runs_plan_first,
+  refine ⟨⟨by simp [teamQ], by decide, ?_⟩, histQ_runs_plan_first, rfl,
     by simp [launch, counter, round, teamQ, callQ, callD], ?_⟩
   · intro k hk
     simp only [teamQ, List.mem_cons, List.not_mem_nil, or_false] at hk

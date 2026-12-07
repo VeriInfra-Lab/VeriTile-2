@@ -1,4 +1,4 @@
-import VeriTile.Dist.Frontend.TritonExt.WarpPrefix
+import VeriTile.Dist.Frontend.TritonExt.WarpPremise
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 
 /-! Opt-in CUDA warp `shfl_up` premise for the 32-lane `WarpPrefix` helper
@@ -8,7 +8,9 @@ Default M7 lowering in `LanguageExtra.lean` / `Segments.lean` is unchanged:
 `__shfl_up_sync_i32`, `__shfl_sync_i32`, and `laneid` still lower to `.unspecified`
 (no projection, no event). This module provides an explicitly opted-in standalone
 specification and proof over `WarpPrefix.LoopRun` and `WarpPrefix.UnrollRun`
-(`WarpPrefix.sourceLoop`) with no model change:
+(`WarpPrefix.sourceLoop`) with no model change, reusing the canonical definitions
+of `WarpVec`, `warpStep`, `WarpUniformControl`, `CudaShflUpPremise`,
+`exactShflUp`, and `allActive` from `VeriTile.Dist.Frontend.TritonExt.WarpPremise`:
 
 - Every numerical theorem is universally quantified over the shuffle value
   parameter `oracle : Nat → WarpVec α → Fin 32 → α` and per-lane participation
@@ -29,41 +31,8 @@ namespace VeriTile.Dist.Frontend.TritonExt.WarpPrefixPremise
 open VeriTile.Dist.Frontend.TritonExt.WarpPrefix
 open scoped BigOperators
 
-/-- Per-lane value vector for one 32-lane CUDA warp. -/
-abbrev WarpVec (α : Type) := Fin 32 → α
-
-/-- Single iteration of `warp_prefix_sum_kernel` at stride `i`, parameterized by
-an arbitrary shuffle value oracle `oracle` and per-lane participation flag `active`. -/
-def warpStep {α : Type} [Add α]
-    (oracle : Nat → WarpVec α → Fin 32 → α)
-    (active : Nat → Fin 32 → Bool)
-    (i : Nat) (cur next : WarpVec α) : Prop :=
-  ∀ l : Fin 32,
-    next l =
-      if active i l then
-        if i ≤ l.val then cur l + oracle i cur l else cur l
-      else cur l
-
-/-- Explicit warp-uniform control-flow hypothesis: all 32 lanes of the warp
-participate in every shuffle iteration whose stride satisfies `i < bound`. -/
-def WarpUniformControl (bound : Int) (active : Nat → Fin 32 → Bool) : Prop :=
-  ∀ (i : Nat), (i : Int) < bound → ∀ l : Fin 32, active i l = Bool.true
-
-/-- Explicit CUDA `shfl_up` value premise (full mask `0xFFFFFFFF`, 32-lane warp):
-at every active stride `i < bound`, lane `l` receives `cur (l - i)` when `i ≤ l`,
-and `cur l` otherwise. -/
-def CudaShflUpPremise {α : Type} (bound : Int)
-    (oracle : Nat → WarpVec α → Fin 32 → α) : Prop :=
-  ∀ (i : Nat), (i : Int) < bound → ∀ (cur : WarpVec α) (l : Fin 32),
-    oracle i cur l =
-      if h : i ≤ l.val then cur ⟨l.val - i, by omega⟩ else cur l
-
-/-- Reference functional `shfl_up` oracle realizing `CudaShflUpPremise`. -/
-def exactShflUp {α : Type} : Nat → WarpVec α → Fin 32 → α :=
-  fun i cur l => if h : i ≤ l.val then cur ⟨l.val - i, by omega⟩ else cur l
-
-/-- Uniform all-active warp participation mask realizing `WarpUniformControl`. -/
-def allActive : Nat → Fin 32 → Bool := fun _ _ => Bool.true
+export VeriTile.Dist.Frontend.TritonExt.WarpPremise
+  (WarpVec warpStep WarpUniformControl CudaShflUpPremise exactShflUp allActive)
 
 theorem exactShflUp_satisfies_premise {α : Type} (bound : Int) :
     CudaShflUpPremise (α := α) bound exactShflUp := by
