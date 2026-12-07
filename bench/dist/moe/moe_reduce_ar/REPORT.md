@@ -43,7 +43,7 @@ All five complete verbatim kernel bodies (preserving every statement, cast, scop
 | `moe_grouped_gemm_kernel` (`60–126`) | Complete verbatim quotation in `SourceCases.lean.in` (22 top-level statements) rejects `A_ptr.dtype.element_ty == tl.int8` with `<input>:18:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr` ([#882](https://github.com/VeriInfra-Lab/VeriTile-2/issues/882)). |
 | `moe_grouped_gemm_persistent_kernel` (`130–197`) | Complete verbatim quotation in `SourceCases.lean.in` (6 top-level statements) rejects with `tl.cdiv lhs: dtype mismatch`. |
 | `moe_gather_ar_grouped_gemm_kernel` (`323–401`) | Complete verbatim quotation in `SourceCases.lean.in` (27 top-level statements) rejects `A_ptr.dtype.element_ty == tl.int8` with `<input>:20:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr` ([#882](https://github.com/VeriInfra-Lab/VeriTile-2/issues/882)). |
-| `moe_gather_ar_grouped_gemm_persistent_kernel` (`405–482`) | Complete verbatim quotation in `SourceCases.lean.in` (6 top-level statements) rejects with `tl.cdiv lhs: dtype mismatch`. |
+| `moe_gather_ar_grouped_gemm_persistent_kernel` (`405–482`) | Complete verbatim quotation in `SourceCases.lean.in` (6 top-level statements) rejects with `TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form` (#1213 default-deny guard catches loop-nested `thread_idx = tid(axis=0)` at `SourceCases.lean.in:254`). |
 | `reduce_topk_allreduce_kernel` (`563–642`) | Complete verbatim quotation in `SourceCases.lean.in` (7 top-level statements) parses through line `636` and rejects `dtype=symm_reduce_buffer.dtype.element_ty` (`637`) with `<input>:48:58: expected tritonDType`. |
 
 ## Reproduction and open scope
