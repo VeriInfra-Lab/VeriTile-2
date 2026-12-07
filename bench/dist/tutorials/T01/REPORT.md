@@ -50,8 +50,34 @@ The integration evidence uses the implementations in [#852](https://github.com/V
 
 The existing two-round producer and consumer excerpts verify selected distributed events. Full fixed-variant correctness and liveness across schedules belong to the subsequent proof. [Excerpt client](../../../../tests/lean/dist/TritonDistFrontend.lean#L920-L960) · [K-T01.2](https://github.com/VeriInfra-Lab/VeriTile-2/issues/149)
 
+## Output from physical signal observations
+
+For either wait reading, a classified role-local prefix whose physical signal for item `i` is at least `2*(i/32)+2` has already copied all 128 lanes from the predecessor PE, even if that slot has since been reused. Reading all 64 terminal words (128 on slots 0–8, 126 on slots 9–31 of each PE) certifies every output cell for arbitrary finite inputs. The public client discards the completion witness's internal cursor bounds and checks both ring directions with lane-dependent inputs. An interrupted execution reaches the first publication with 17 in the queue and −7 in the output. Universal classification of compiled S4 paths and terminal signal readback from `Complete` remain open. [Theorems](Proofs/PrefixExtension.lean) · [Client](../../../../tests/lean/dist/T01SignalPayload.lean)
+
 ## Appendix A word events in the two-slot prefix
 
 On the fixed two-rank EQ host, PE1/PID16 consumes item zero, retires slot zero and parks on slot four. PE0/PID4 then publishes item four, and the same consumer's EQ1 fires. The 38 scheduler choices issue seven physical word events. The projected Appendix A scripts derive the producer and consumer PID, slot and generation from the item. They account for all seven events in order, including the three SETs. Replaying the full trace with its phase waits finds exactly two publication/acquire pairs, one for each producer. The signed scope check covers each scalar in the PE1 queue tiles at offsets 0–127 and 512–639. Removing the second publication disables the last EQ1 even though the earlier slot still had a publication. [Proof](Proofs/TwoSlot.lean) · [Import client](../../../../tests/lean/dist/Tutorial01TwoSlot.lean)
 
-The run ends before the consumer stores item four. Its input lanes all carry the same value on each rank, so the run does not distinguish within-tile permutations. Later events, output of all completed schedules, and progress from arbitrary reachable prefixes remain open.
+This 38-choice run ends before the consumer stores item four. On the same schedule, choice 39 copies the tile to PE1's output and choice 48 retires slot four with SET2. [`SecondCopy.slot_four_output`](Proofs/SecondCopy.lean#L374) · [`SecondRetire.slot_four_retirement`](Proofs/SecondRetire.lean#L145)
+
+Each rank supplies a constant input, so these prefixes cannot distinguish within-tile permutations. Source events after choice 48, output of all completed schedules, and progress from arbitrary reachable prefixes remain open.
+
+On the two-rank EQ fixture, the second successful consumer wait on slot four
+releases PE1/PID16. The scheduler's next selection executes its quoted load
+and store. Its history records exactly 128 PE1 queue reads and 128 PE1 output
+writes, at offsets 512–639. Each output reconstructs the FP32 value installed
+at the matching PE0 input address. Every other memory cell retains its value
+across this step. This fixture uses one constant per input rank. The 48-choice
+prefix below reaches retirement. Arbitrary payloads and completion across schedules remain open.
+[Consumer source proof](Proofs/SecondCopy.lean) · [Boundary readback](../../../../tests/lean/dist/Tutorial01SecondCopy.lean)
+
+In the same fixed EQ launch, PE1/PID16 takes nine more choices after storing
+item four. The source second CTA phase accumulates two arrivals and its actual
+GE2 wait fires at two. The NVSHMEM fence and the system fence precede the
+system-release SET2 to PE1 slot four. This moves the physical word from one to
+two and preserves every other cell, including all 128 copied FP32 outputs.
+The final word meets the source-derived EQ2 threshold for the next use of this
+slot by item 36. The witness stops at SET2, before that producer runs. Across
+the 48 choices, all eight word events match the two complete Appendix A
+producer/consumer pairs on items zero and four.
+[Source retirement](Proofs/SecondRetire.lean) · [Reached witness and word projection](../../../../tests/lean/dist/Tutorial01SecondRetire.lean)

@@ -8,8 +8,8 @@ private def initial : DistState :=
   { DistState.single (entryState 0) with numRanks := 2, cell := fun p =>
     match p.space,p.region.name with
     | _,"signal" => .of .nat 0
-    | .global 0,"input" => .real (if p.offset < 4096 then 17 else 31)
-    | .global _,"input" => .real 53
+    | .global 0,"input" => .real (if p.offset % 128 = 127 then (if p.offset < 4096 then 17 else 31) else (p.offset : ℝ))
+    | .global _,"input" => .real (if p.offset % 128 = 127 then 53 else -(p.offset : ℝ))
     | _,_ => .real (-7) }
 
 private theorem zero (r : Fin 2) (pos : Fin slots) : (initial.cell (sig r pos)).readAs .nat = some 0 := by
@@ -39,30 +39,34 @@ theorem missing_publish (rd : DL.WaitReading) :
     cases rd <;> simp [waitCmp,Cmp.holds] at enabled
 
 
-/-- A complete role-local execution exists for the two-PE fixture for each
-D6 reading. Every such execution has these independently expected physical
-outputs after slot zero is reused, including in the opposite ring direction. -/
+/-- For each D6 reading, a complete role-local execution on two PEs checks
+all outputs from the final physical signal table. The expected readbacks
+distinguish reused slots, adjacent lanes, and opposite ring directions. -/
 theorem complete_readback (rd : DL.WaitReading) :
     let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
     ∃ t cs, Relation.ReflTransGen (GridStep l rd) (initial,fun _ => ⟨0,0⟩) (t,cs) ∧
       t.cell ⟨.global 1,"output",127⟩ = .real 17 ∧
       t.cell ⟨.global 1,"output",4223⟩ = .real 31 ∧
       t.cell ⟨.global 0,"output",259199⟩ = .real 53 ∧
-      (t.cell (sig 1 8)).readAs .nat = some 128 ∧ (t.cell (sig 0 9)).readAs .nat = some 126 := by
+      t.cell ⟨.global 1,"output",4097⟩ = .real 4097 ∧ t.cell ⟨.global 0,"output",4097⟩ = .real (-4097) ∧
+      (t.cell (sig 1 8)).readAs .nat = some 128 ∧ (t.cell (sig 0 9)).readAs .nat = some 126 ∧
+      OutputMatches 2 initial t := by
   let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
-  obtain ⟨t,cs,path,done,words⟩ := complete_protocol_witness l rd initial zero
-  have eqn := output_of_protocol l rd initial t cs zero input path done
-  refine ⟨t,cs,path,?_,?_,?_,words 1 ⟨8,by decide⟩,words 0 ⟨9,by decide⟩⟩
+  obtain ⟨t,cs,path,_,words⟩ := complete_protocol_witness l rd initial zero
+  have eqn := output_of_terminal_words l rd initial t cs zero input path words
+  refine ⟨t,cs,path,?_,?_,?_,?_,?_,words 1 ⟨8,by decide⟩,words 0 ⟨9,by decide⟩,eqn⟩
   · exact (eqn (⟨1,by decide⟩ : Fin 2) ⟨0,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
   · exact (eqn (⟨1,by decide⟩ : Fin 2) ⟨32,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
   · exact (eqn (⟨0,by decide⟩ : Fin 2) ⟨2024,by decide⟩ ⟨127,by decide⟩).trans (by rfl)
+  · exact (eqn (1 : Fin 2) ⟨32,by decide⟩ ⟨1,by decide⟩).trans (by norm_num [initial,PayloadTrace.inputAddr,tileWidth])
+  · exact (eqn (0 : Fin 2) ⟨32,by decide⟩ ⟨1,by decide⟩).trans (by norm_num [initial,PayloadTrace.inputAddr,tileWidth])
 
 #axiomsClean complete_readback
 
 private theorem interrupted {P} (l : Launch P) (rd : DL.WaitReading) (s q : DistState)
     (z : (s.cell (sig 1 0)).readAs .nat = some 0)
     (send : Output.sendPhysical 0 1 s 0 = some q) :
-    ∃ cs, Relation.ReflTransGen (GridStep l rd) (s,fun _ => ⟨0,0⟩) (q,cs) := by
+    ∃ cs, Relation.ReflTransGen (GridStep l rd) (s,fun _ => ⟨0,0⟩) (q,cs) ∧ cs (1,0) = ⟨2,0⟩ := by
   let d : Fin 2 := 1
   let p : Fin slots := ⟨0,by decide⟩
   let fresh : Grid := fun _ => ⟨0,0⟩
@@ -85,7 +89,35 @@ private theorem interrupted {P} (l : Launch P) (rd : DL.WaitReading) (s q : Dist
     GridStep.atSlot (s := s) (t := q) (cs := started) d p stepCopy
   have prefix_ : Relation.ReflTransGen (GridStep l rd) (s,fresh) (q,Function.update started (d,p.val) ⟨2,0⟩) :=
     (Relation.ReflTransGen.single park).tail next
-  exact ⟨_,prefix_⟩
+  exact ⟨_,prefix_,Function.update_self ..⟩
+
+/-- The producer has published one under either reading. The queue contains the
+peer's data but the output retains its sentinel until the consumer copies.
+This reachable protocol prefix rules out using the odd publication threshold. -/
+theorem publication_before_output (rd : DL.WaitReading) :
+    let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
+    ∃ t cs, Relation.ReflTransGen (GridStep l rd) (initial,fun _ => ⟨0,0⟩) (t,cs) ∧
+      (t.cell (sig 1 0)).readAs .nat = some 1 ∧
+      t.cell ⟨.global 1,"queue",127⟩ = .real 17 ∧ t.cell ⟨.global 1,"output",127⟩ = .real (-7) := by
+  let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
+  let d : Fin 2 := 1
+  let p : Fin slots := ⟨0,by decide⟩
+  obtain ⟨q,send,queue,_⟩ := missing_publish rd
+  obtain ⟨cs,pre,cursor⟩ := interrupted l rd initial q (zero 1 p) send
+  let t := l.cells.put q (sig d p) (.of .nat 1)
+  have pub : EventStep l rd d p (q,cs (d,p.val)) (t,⟨3,0⟩) := by
+    rw [show cs (d,p.val) = ⟨2,0⟩ from cursor]
+    apply EventStep.publish (c := (⟨2,0⟩ : Cursors)) (by decide)
+    exact ⟨[],[],[],none,Fire.bump _ _ 0 (by intro eqn; cases eqn)⟩
+  refine ⟨t,_,pre.tail (GridStep.atSlot (cs := cs) d p pub),?_,?_,?_⟩
+  · change ((l.cells.put q (sig d p) (.of .nat 1)).cell (sig d p)).readAs .nat = some 1
+    rw [l.cells.read_same]; rfl
+  · exact (l.cells.read_other q (sig d p) _ _ (by decide)).trans queue
+  · exact (l.cells.read_other q (sig d p) _ _ (by decide)).trans
+      ((PayloadTrace.send_frame send _ (fun _ eqn =>
+        (by decide : ("queue" : RegionName) ≠ "output") (congrArg Addr.region eqn))).trans (by rfl))
+
+#axiomsClean publication_before_output
 
 /-- An interrupted first producer has already written the queue, while the
 first consumer still cannot fire. Resume this same state and check the opposite
@@ -103,7 +135,7 @@ theorem resume_before_publish (rd : DL.WaitReading) :
       y.1.cell ⟨.global 0,"output",259199⟩ = .real 53 := by
   let l := Execution.hostLaunch rd ConsumerOutput.physicalWriter
   obtain ⟨q,send,word,blocked⟩ := missing_publish rd
-  obtain ⟨cs,prefix_⟩ := interrupted l rd initial q (zero 1 ⟨0,by decide⟩) send
+  obtain ⟨cs,prefix_,_⟩ := interrupted l rd initial q (zero 1 ⟨0,by decide⟩) send
   obtain ⟨y,extended,_,out⟩ := extend_protocol_prefix l rd initial _ zero input prefix_
   refine ⟨q,cs,y,prefix_,word,?_,blocked,extended,?_,?_,?_⟩
   · exact (PayloadTrace.send_frame send _ (by intro k eq; exact (by decide : ("queue" : RegionName) ≠ "output") (congrArg Addr.region eq))).trans (by rfl)
