@@ -31,10 +31,11 @@ private theorem varied_finiteInput (d : Fin 2) (i : PayloadTrace.Item) (k : Payl
   · exact ⟨((i.val * tileWidth + k.val + 1 : Nat) : ℝ), rfl⟩
 
 /-- Pinned two-rank host launch (`hostState` / `typedFixture`): for both `EQ` and `GE`,
-signed all-prefix progress holds and a committed whole-source S4 run reaches `Complete`
-with the exact terminal signal table (`128` on slot 8, `126` on slot 9 on both PEs),
-checked FP32 readback of the final lane (`11` on PE 1, `29` on PE 0), and non-trivial
-`SourceExit` witnesses for producer `(0, 0)` and consumer `(1, 16)`. -/
+signed all-prefix progress holds and a complete run exists (`host_completes`, derived from
+progress at the empty prefix) reaching `Complete` with the exact terminal signal table
+(`128` on slot 8, `126` on slot 9 on both PEs), checked FP32 readback of the final lane
+(`11` on PE 1, `29` on PE 0), and non-trivial `SourceExit` witnesses for producer `(0, 0)`
+and consumer `(1, 16)`. -/
 theorem host_whole_bridge_client (rd : DL.WaitReading) :
     CanCompleteFromEveryPrefix (hostLaunch rd physicalWriter) hostState ∧
     ∃ cs f,
@@ -60,9 +61,10 @@ theorem host_whole_bridge_client (rd : DL.WaitReading) :
 
 /-- Non-constant, lane-dependent, sign-flipped whole-source witness under both `EQ` and
 `GE`: discharges `CanCompleteFromEveryPrefix`, every `CanRetireCTA`, and
-`CanDrainAfterRoster`, and constructs a committed complete S4 run verifying distinct
-outputs across item 0, slot-0 reuse (item 32), and final item 2024 lane 127 on both PEs,
-alongside the terminal signal words and `SourceExit` instances. -/
+`CanDrainAfterRoster`, and shows a complete run exists (`host_completes`, derived from
+progress at the empty prefix) verifying distinct outputs across item 0, slot-0 reuse
+(item 32), and final item 2024 lane 127 on both PEs, alongside the terminal signal words
+and `SourceExit` instances. -/
 theorem varied_whole_bridge_client (rd : DL.WaitReading) :
     CanCompleteFromEveryPrefix (hostLaunch rd physicalWriter) variedFixture ∧
     (∀ q : CTA, CanRetireCTA rd variedFixture q) ∧
