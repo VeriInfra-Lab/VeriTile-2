@@ -5,18 +5,23 @@ import VeriTile.Meta.StatementAudit
 grid-launched surfaces (#790 Q1(b), F2: manifest rows 148–155).
 
 Covers:
-- Generic event-level full backward theorems (`dQ` all-schedules + `dK`/`dV`
-  owner readback & peer preservation) for rows 148, 150, 152, 154;
-- Concrete owner/tail-factored event-level theorems for all four concrete
-  boundary kernels (rows 149, 151, 153, 155), proving completion, exact `dQ`
-  accumulation under every permutation of computed atomic events, `dK`/`dV`
-  owner readback, and byte-for-byte peer preservation without
+- Generic event-level backward theorems for rows 148, 150, 152, 154 (for a
+  generic kernel `k`, only the `dQ` composition has event-level content; the
+  `dK`/`dV` conjuncts are per-program hypotheses passed through);
+- Concrete owner/tail-factored register-level event theorems for all four
+  concrete boundary kernels (rows 149, 151, 153, 155), proving completion,
+  exact `dQ` accumulation under every permutation of computed atomic events,
+  `dK`/`dV` owner readback, and byte-for-byte peer preservation without
   `GridLaunchedAtomic`, `hNoOrdinaryWrite`, or `hAtomicContrib`;
-- A concrete non-vacuous nonzero boundary instance (`S_q = 1, M = 2, D = 1,
-  Bk = 1, N = 2, qStart = 0`) executing all 39 statements of
-  `fa1BackwardAtomicDQBoundaryKernel` from physical memory, with active row 0
-  strictly positive (`exp 1 / (1 + exp 1)^2 > 0`), out-of-bounds row 1 masked
-  to `0`, and a negative check dropping block 1's trace. -/
+- Concrete non-vacuous nonzero satisfying instances executing all statements
+  from physical memory for all four concrete kernels:
+  - row 149 (`boundary_nonzero_instance`, `S_q = 1, M = 2, D = 1, Bk = 1, N = 2, qStart = 0`)
+    plus a negative check (`boundary_skip_last_block`);
+  - row 151 (`causalBoundary_nonzero_instance`, `S_q = 1, M = 2, D = 1, Bk = 1, N = 2, qStart = 0`);
+  - row 153 (`boundaryD_nonzero_instance`, `S_q = 1, M = 2, D = 1, Bd = 2, Bk = 1, N = 2, qStart = 0`,
+    exercising `Bd > D` head-dimension tail padding);
+  - row 155 (`causalBoundaryD_nonzero_instance`, `S_q = 1, M = 2, D = 1, Bd = 2, Bk = 1, N = 2, qStart = 0`,
+    exercising both causal/query masking and `Bd > D` head-dimension tail padding). -/
 
 namespace VeriTile.Bench.NanoGPT.Attention.BoundaryEvents
 
@@ -27,7 +32,9 @@ open scoped BigOperators
 
 /-! ## Generic event-level full backward theorems (rows 148, 150, 152, 154) -/
 
-/-- Generic event-level full boundary backward composition (row 148). -/
+/-- Generic event-level boundary backward composition (row 148; for a generic
+kernel `k`, only `dQ` has event-level content and `dK`/`dV` are per-program
+hypotheses passed through). -/
 theorem generic_boundary_backward_all_schedules
     {S_q D M B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart : Nat) (scale : ℝ)
@@ -73,7 +80,9 @@ theorem generic_boundary_backward_all_schedules
       (queryBoundaryVisible (S_q := S_q) (S_k := B * N) (M := M) qStart)
       x runs zero hBlock hDKBlock hDVBlock hPreserve
 
-/-- Generic event-level full causal-boundary backward composition (row 150). -/
+/-- Generic event-level causal-boundary backward composition (row 150; for a
+generic kernel `k`, only `dQ` has event-level content and `dK`/`dV` are
+per-program hypotheses passed through). -/
 theorem generic_causalBoundary_backward_all_schedules
     {S_q D M B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart : Nat) (scale : ℝ)
@@ -119,7 +128,9 @@ theorem generic_causalBoundary_backward_all_schedules
       (queryBoundaryCausalVisible (S_q := S_q) (S_k := B * N) (M := M) qStart)
       x runs zero hBlock hDKBlock hDVBlock hPreserve
 
-/-- Generic event-level full boundary D-tail backward composition (row 152). -/
+/-- Generic event-level boundary D-tail backward composition (row 152; for a
+generic kernel `k`, only `dQ` has event-level content and `dK`/`dV` are
+per-program hypotheses passed through). -/
 theorem generic_boundaryD_backward_all_schedules
     {S_q D Bd M B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart : Nat) (scale : ℝ)
@@ -165,7 +176,9 @@ theorem generic_boundaryD_backward_all_schedules
       (V := Examples.padHeadD (Bd := Bd) V) (dO := Examples.padHeadD (Bd := Bd) dO) (LSE := LSE)
       runs zero hBlock hDKBlock hDVBlock hPreserve
 
-/-- Generic event-level full causal-boundary D-tail backward composition (row 154). -/
+/-- Generic event-level causal-boundary D-tail backward composition (row 154;
+for a generic kernel `k`, only `dQ` has event-level content and `dK`/`dV` are
+per-program hypotheses passed through). -/
 theorem generic_causalBoundaryD_backward_all_schedules
     {S_q D Bd M B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart : Nat) (scale : ℝ)
@@ -1064,6 +1077,464 @@ theorem boundary_skip_last_block
       StreamingAccumulator.blockIndex, bQ, bKV, bLSE, bRow0, Fin.sum_univ_two, hexp_sub1]
     field_simp; ring
 
+/-! ## Concrete nonzero satisfying instances for rows 151, 153 (`Bd > D`), 155 (`Bd > D`) -/
+
+private def onesQ : TileIndex [1, 1] → ℝ := fun _ => 1
+private def onesKV : TileIndex [1 * 2, 1] → ℝ := fun _ => 1
+private def zeroLSE : Fin 1 → ℝ := fun _ => 0
+
+private def onesInit : BlockState where
+  mem r _ :=
+    if r = "Q" ∨ r = "K" ∨ r = "V" ∨ r = "dO" then MemCell.real 1
+    else MemCell.real 0
+  regs _ _ _ := none
+  pids _ := 0
+  numPids _ := 1
+  undef _ _ := 0
+
+private theorem onesInit_zero {C : Nat} (a : TileIndex [2, C]) :
+    onesInit.readMem "dQ" (rowOff a) = 0 := rfl
+
+private noncomputable def cbKernel : Kernel :=
+  (fa1BackwardAtomicDQCausalBoundaryKernel "Q" "K" "V" "dO" "LSE" "dQ" "dK" "dV"
+    1 2 1 1 2 0 1).toAlgKernel
+
+private noncomputable def cbPreState (b : Fin 2) : BlockState :=
+  (stepStmts (cbKernel.body.take 40) (onesInit.withGridIndex ((gridEquiv 2).symm b))).getD onesInit
+
+set_option maxHeartbeats 2000000 in
+set_option linter.unusedSimpArgs false in
+private theorem cbPrefix_eval (b : Fin 2) :
+    stepStmts (cbKernel.body.take 40) (onesInit.withGridIndex ((gridEquiv 2).symm b)) = some (cbPreState b) ∧
+    (cbPreState b).regs .nat [2, 1] "dq_ptrs" =
+      some (⟨Offset.rowMajor2D (rows := 2) (cols := 1) 0 1⟩ : Tile .nat [2, 1]) ∧
+    (cbPreState b).regs .bool [2, 1] "qd_mask" =
+      some ({ data := fun idx : TileIndex [2, 1] => decide (0 * 2 + idx.1.val < 1) } : Tile .bool [2, 1]) ∧
+    (cbPreState b).regs .real [2, 1] "dQ_part" =
+      some (Tile.ofReal (dQBlockContributionCausalBoundary (M := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1 b)) ∧
+    (cbPreState b).regs .nat [1, 1] "k_block_ptrs" =
+      some (⟨Offset.rowMajor2D (rows := 1) (cols := 1) (b.val * 1 * 1) 1⟩ : Tile .nat [1, 1]) ∧
+    (cbPreState b).regs .nat [1, 1] "v_block_ptrs" =
+      some (⟨Offset.rowMajor2D (rows := 1) (cols := 1) (b.val * 1 * 1) 1⟩ : Tile .nat [1, 1]) ∧
+    (cbPreState b).regs .real [1, 1] "dK_block" =
+      some (Tile.ofReal fun idx : TileIndex [1, 1] =>
+        (attentionBackwardRealCausalBoundary (M := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dK
+          (StreamingAccumulator.blockIndex 1 2 b.val b.isLt idx.1, idx.2.1, PUnit.unit)) ∧
+    (cbPreState b).regs .real [1, 1] "dV_block" =
+      some (Tile.ofReal fun idx : TileIndex [1, 1] =>
+        (attentionBackwardRealCausalBoundary (M := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dV
+          (StreamingAccumulator.blockIndex 1 2 b.val b.isLt idx.1, idx.2.1, PUnit.unit)) := by
+  have hsome_add : ∀ a b : ℝ,
+      (@HAdd.hAdd (WithBot ℝ) (WithBot ℝ) (WithBot ℝ) _ (some a) (some b)) = some (a + b) :=
+    fun _ _ => rfl
+  have hnsmul : ∀ (n : ℕ) (a : ℝ),
+      (@HSMul.hSMul ℕ (WithBot ℝ) (WithBot ℝ) _ n (some a)) = some (n • a) := by
+    intro n a
+    change n • ((a : ℝ) : WithBot ℝ) = ((n • a : ℝ) : WithBot ℝ)
+    exact (WithBot.coe_nsmul a n).symm
+  have hite_wb : ∀ {p : Prop} [Decidable p] (a b : ℝ),
+      (@ite (WithBot ℝ) p _ (some a) (some b)) = some (if p then a else b) := by
+    intro p _ a b; split_ifs <;> rfl
+  have hite_opt : ∀ {p : Prop} [Decidable p] (a b : ℝ),
+      (@ite (Option ℝ) p _ (some a) (some b)) = some (if p then a else b) := by
+    intro p _ a b; split_ifs <;> rfl
+  have hzero : (0.0 : ℝ) = 0 := by norm_num
+  fin_cases b
+  all_goals
+    simp [cbPreState, cbKernel, fa1BackwardAtomicDQCausalBoundaryKernel, ComputeKernel.toAlgKernel,
+      onesInit, BlockState.withGridIndex, gridEquiv, tokenGrid, GridIndex.toPids, stepStmts, stepStmt,
+      evalOp, Option.bind, BlockState.setReg, BlockState.readMem,
+      Offset.rowMajor2D, Offset.strided, TileShape.dropInsertedIndex, TileShape.insertAxisIndex,
+      NumericDType.add, NumericDType.mul, NumericDType.sub, Tile.bop, Tile.uop,
+      Tile.dot, Tile.transpose, Tile.expandDim, Tile.reduceSumDrop, Tile.ofReal,
+      Tile.vec, -Tile.scalar_eta, Tile.scalar]
+    repeat unfold evalOp
+    simp [Option.bind, BlockState.setReg, BlockState.readMem, GridIndex.toPids,
+      Offset.rowMajor2D, Offset.strided, TileShape.dropInsertedIndex, TileShape.insertAxisIndex,
+      NumericDType.add, NumericDType.mul, NumericDType.sub, Tile.bop, Tile.uop,
+      Tile.dot, Tile.transpose, Tile.expandDim, Tile.reduceSumDrop, Tile.ofReal,
+      Tile.vec, -Tile.scalar_eta, Tile.scalar]
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · funext ⟨i, j, ⟨⟩⟩; fin_cases i <;> fin_cases j <;> rfl
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i <;> fin_cases j <;>
+        (simp [dQBlockContributionCausalBoundary, dQBlockContributionMasked, dSMasked,
+          rowCorrectionMasked, probabilityMasked, probability, dP, StreamingAccumulator.scaledScore,
+          queryBoundaryCausalVisible, boundaryQBlock, boundaryDOBlock, boundaryLSEBlock,
+          StreamingAccumulator.blockIndex, onesQ, onesKV, zeroLSE,
+          WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two, hzero];
+         try (exact (Fin.sum_univ_two _).trans (by simp [hzero])))
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i; fin_cases j
+      simp [attentionBackwardRealCausalBoundary, attentionBackwardRealMasked, dSMasked,
+        rowCorrectionMasked, probabilityMasked, probability, dP, StreamingAccumulator.scaledScore,
+        queryBoundaryCausalVisible, boundaryQBlock, boundaryDOBlock, boundaryLSEBlock,
+        StreamingAccumulator.blockIndex, onesQ, onesKV, zeroLSE,
+        WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+        WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two, hzero]
+      try (congr 1; congr 1; congr 1; exact (Fin.sum_univ_two _).trans (by simp [hzero]))
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i; fin_cases j
+      simp [attentionBackwardRealCausalBoundary, attentionBackwardRealMasked, dSMasked,
+        rowCorrectionMasked, probabilityMasked, probability, dP, StreamingAccumulator.scaledScore,
+        queryBoundaryCausalVisible, boundaryQBlock, boundaryDOBlock, boundaryLSEBlock,
+        StreamingAccumulator.blockIndex, onesQ, onesKV, zeroLSE,
+        WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+        WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two, hzero]
+
+/-- Non-vacuous nonzero causal-boundary instance (row 151: `S_q = 1, M = 2,
+D = 1, Bk = 1, N = 2, qStart = 0`, `Q = K = V = dO = 1, LSE = 0`) executing all
+43 statements of `fa1BackwardAtomicDQCausalBoundaryKernel`: active row 0
+accumulates `exp 1 * (1 - exp 1) ≠ 0`, while out-of-bounds row 1 is masked to `0`. -/
+theorem causalBoundary_nonzero_instance :
+    ∃ runs : (i : GridIndex (tokenGrid 2)) → Kernel.ProgramRun cbKernel (tokenGrid 2) onesInit i,
+      (allEvents runs).atomicAddRealSum ("dQ", rowOff bRow0) ≠ 0 ∧
+      (∀ tr : Trace, tr.Perm (allEvents runs) →
+        tr.atomicAddRealSum ("dQ", rowOff bRow0) = Real.exp 1 * (1 - Real.exp 1) ∧
+        tr.atomicAddRealSum ("dQ", rowOff bRow1) = 0) := by
+  classical
+  have hPre : ∀ i : GridIndex (tokenGrid 2),
+      stepStmts (cbKernel.body.take 40) (onesInit.withGridIndex i) = some (cbPreState (tokenOf i)) := by
+    intro i
+    have hi : (gridEquiv 2).symm (tokenOf i) = i := (gridEquiv 2).symm_apply_apply i
+    simpa [hi] using (cbPrefix_eval (tokenOf i)).1
+  have hMain := causalBoundary_kernel_correct bRegions 0 1 onesInit onesQ onesKV onesKV onesQ zeroLSE
+    cbPreState hPre (fun b => (cbPrefix_eval b).2.1) (fun b => (cbPrefix_eval b).2.2.1)
+    (fun b => (cbPrefix_eval b).2.2.2.1) (fun b => (cbPrefix_eval b).2.2.2.2.1)
+    (fun b => (cbPrefix_eval b).2.2.2.2.2.1) (fun b => (cbPrefix_eval b).2.2.2.2.2.2.1)
+    (fun b => (cbPrefix_eval b).2.2.2.2.2.2.2)
+    (by decide) (by decide) (by decide) onesInit_zero
+  let runs := fun i => Classical.choice (hMain.1 i)
+  have hRow0Eq : (attentionBackwardRealCausalBoundary (M := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bRow0 =
+      Real.exp 1 * (1 - Real.exp 1) := by
+    simp [attentionBackwardRealCausalBoundary, attentionBackwardRealMasked, dSMasked,
+      rowCorrectionMasked, probabilityMasked, probability, dP, StreamingAccumulator.scaledScore,
+      queryBoundaryCausalVisible, boundaryQBlock, boundaryDOBlock, boundaryLSEBlock,
+      onesQ, onesKV, zeroLSE, bRow0, Fin.sum_univ_two]
+  have hRow1Eq : (attentionBackwardRealCausalBoundary (M := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bRow1 = 0 := by
+    simp [attentionBackwardRealCausalBoundary, attentionBackwardRealMasked, dSMasked,
+      probabilityMasked, queryBoundaryCausalVisible, bRow1]
+  have hne : Real.exp 1 * (1 - Real.exp 1) ≠ 0 := by
+    have hgt : (1 : ℝ) < Real.exp 1 := Real.one_lt_exp_iff.mpr one_pos
+    nlinarith
+  refine ⟨runs, ?_, fun tr hperm => ?_⟩
+  · have h0 := (hMain.2 runs).1 (allEvents runs) (List.Perm.refl _) bRow0
+    dsimp only [bRegions] at h0
+    rw [onesInit_zero bRow0, zero_add, hRow0Eq] at h0
+    exact fun hz => hne (h0.symm.trans hz)
+  · have h0 := (hMain.2 runs).1 tr hperm bRow0
+    have h1 := (hMain.2 runs).1 tr hperm bRow1
+    dsimp only [bRegions] at h0 h1
+    rw [onesInit_zero bRow0, zero_add, hRow0Eq] at h0
+    rw [onesInit_zero bRow1, zero_add, hRow1Eq] at h1
+    exact ⟨h0, h1⟩
+
+private def bdCell00 : TileIndex [2, 2] := (⟨0, by decide⟩, ⟨0, by decide⟩, PUnit.unit)
+private def bdCell01 : TileIndex [2, 2] := (⟨0, by decide⟩, ⟨1, by decide⟩, PUnit.unit)
+private def bdCell10 : TileIndex [2, 2] := (⟨1, by decide⟩, ⟨0, by decide⟩, PUnit.unit)
+private def bdCell11 : TileIndex [2, 2] := (⟨1, by decide⟩, ⟨1, by decide⟩, PUnit.unit)
+
+private noncomputable def bdKernel : Kernel :=
+  (fa1BackwardAtomicDQBoundaryDKernel "Q" "K" "V" "dO" "LSE" "dQ" "dK" "dV"
+    1 2 1 2 1 2 0 1).toAlgKernel
+
+private noncomputable def bdPreState (b : Fin 2) : BlockState :=
+  (stepStmts (bdKernel.body.take 40) (onesInit.withGridIndex ((gridEquiv 2).symm b))).getD onesInit
+
+set_option maxHeartbeats 2000000 in
+set_option linter.unusedSimpArgs false in
+private theorem bdPrefix_eval (b : Fin 2) :
+    stepStmts (bdKernel.body.take 40) (onesInit.withGridIndex ((gridEquiv 2).symm b)) = some (bdPreState b) ∧
+    (bdPreState b).regs .nat [2, 2] "dq_ptrs" =
+      some (⟨Offset.rowMajor2D (rows := 2) (cols := 2) 0 2⟩ : Tile .nat [2, 2]) ∧
+    (bdPreState b).regs .bool [2, 2] "qd_mask" =
+      some ({ data := fun idx : TileIndex [2, 2] => decide (0 * 2 + idx.1.val < 1 ∧ idx.2.1.val < 1) } :
+        Tile .bool [2, 2]) ∧
+    (bdPreState b).regs .real [2, 2] "dQ_part" =
+      some (Tile.ofReal (dQBlockContributionBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1 b)) ∧
+    (bdPreState b).regs .nat [1, 2] "k_block_out" =
+      some (⟨Offset.rowMajor2D (rows := 1) (cols := 2) (b.val * 1 * 2) 2⟩ : Tile .nat [1, 2]) ∧
+    (bdPreState b).regs .nat [1, 2] "v_block_out" =
+      some (⟨Offset.rowMajor2D (rows := 1) (cols := 2) (b.val * 1 * 2) 2⟩ : Tile .nat [1, 2]) ∧
+    (bdPreState b).regs .real [1, 2] "dK_block" =
+      some (Tile.ofReal fun idx : TileIndex [1, 2] =>
+        (attentionBackwardRealBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dK
+          (StreamingAccumulator.blockIndex 1 2 b.val b.isLt idx.1, idx.2.1, PUnit.unit)) ∧
+    (bdPreState b).regs .real [1, 2] "dV_block" =
+      some (Tile.ofReal fun idx : TileIndex [1, 2] =>
+        (attentionBackwardRealBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dV
+          (StreamingAccumulator.blockIndex 1 2 b.val b.isLt idx.1, idx.2.1, PUnit.unit)) := by
+  have hsome_add : ∀ a b : ℝ,
+      (@HAdd.hAdd (WithBot ℝ) (WithBot ℝ) (WithBot ℝ) _ (some a) (some b)) = some (a + b) :=
+    fun _ _ => rfl
+  have hnsmul : ∀ (n : ℕ) (a : ℝ),
+      (@HSMul.hSMul ℕ (WithBot ℝ) (WithBot ℝ) _ n (some a)) = some (n • a) := by
+    intro n a
+    change n • ((a : ℝ) : WithBot ℝ) = ((n • a : ℝ) : WithBot ℝ)
+    exact (WithBot.coe_nsmul a n).symm
+  have hite_wb : ∀ {p : Prop} [Decidable p] (a b : ℝ),
+      (@ite (WithBot ℝ) p _ (some a) (some b)) = some (if p then a else b) := by
+    intro p _ a b; split_ifs <;> rfl
+  have hite_opt : ∀ {p : Prop} [Decidable p] (a b : ℝ),
+      (@ite (Option ℝ) p _ (some a) (some b)) = some (if p then a else b) := by
+    intro p _ a b; split_ifs <;> rfl
+  fin_cases b
+  all_goals
+    simp [bdPreState, bdKernel, fa1BackwardAtomicDQBoundaryDKernel, ComputeKernel.toAlgKernel,
+      onesInit, BlockState.withGridIndex, gridEquiv, tokenGrid, GridIndex.toPids, stepStmts, stepStmt,
+      evalOp, Option.bind, BlockState.setReg, BlockState.readMem,
+      Offset.rowMajor2D, Offset.strided, TileShape.dropInsertedIndex, TileShape.insertAxisIndex,
+      NumericDType.add, NumericDType.mul, NumericDType.sub, Tile.bop, Tile.uop,
+      Tile.dot, Tile.transpose, Tile.expandDim, Tile.reduceSumDrop, Tile.ofReal,
+      Tile.vec, -Tile.scalar_eta, Tile.scalar]
+    repeat unfold evalOp
+    simp [Option.bind, BlockState.setReg, BlockState.readMem, GridIndex.toPids,
+      Offset.rowMajor2D, Offset.strided, TileShape.dropInsertedIndex, TileShape.insertAxisIndex,
+      NumericDType.add, NumericDType.mul, NumericDType.sub, Tile.bop, Tile.uop,
+      Tile.dot, Tile.transpose, Tile.expandDim, Tile.reduceSumDrop, Tile.ofReal,
+      Tile.vec, -Tile.scalar_eta, Tile.scalar]
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · funext ⟨i, j, ⟨⟩⟩; fin_cases i <;> fin_cases j <;> rfl
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i <;> fin_cases j <;>
+        (simp [dQBlockContributionBoundaryD, dQBlockContributionBoundary, dQBlockContributionMasked,
+          dSMasked, rowCorrectionMasked, probabilityMasked, probability, dP,
+          StreamingAccumulator.scaledScore, queryBoundaryVisible, boundaryQBlock, boundaryDOBlock,
+          boundaryLSEBlock, Examples.padHeadD, StreamingAccumulator.blockIndex, onesQ, onesKV, zeroLSE,
+          WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two];
+         try (exact (Fin.sum_univ_two _).trans (by simp; ring)))
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i; fin_cases j <;>
+        (simp [attentionBackwardRealBoundaryD, attentionBackwardRealBoundary,
+          attentionBackwardRealMasked, dSMasked, rowCorrectionMasked, probabilityMasked, probability,
+          dP, StreamingAccumulator.scaledScore, queryBoundaryVisible, boundaryQBlock, boundaryDOBlock,
+          boundaryLSEBlock, Examples.padHeadD, StreamingAccumulator.blockIndex, onesQ, onesKV, zeroLSE,
+          WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two];
+         try (congr 1; congr 1; congr 1; exact (Fin.sum_univ_two _).trans (by simp; ring)))
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i; fin_cases j <;>
+        simp [attentionBackwardRealBoundaryD, attentionBackwardRealBoundary,
+          attentionBackwardRealMasked, dSMasked, rowCorrectionMasked, probabilityMasked, probability,
+          dP, StreamingAccumulator.scaledScore, queryBoundaryVisible, boundaryQBlock, boundaryDOBlock,
+          boundaryLSEBlock, Examples.padHeadD, StreamingAccumulator.blockIndex, onesQ, onesKV, zeroLSE,
+          WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two]
+
+/-- Non-vacuous nonzero boundary D-tail instance with `Bd = 2 > D = 1` (row 153:
+`S_q = 1, M = 2, D = 1, Bd = 2, Bk = 1, N = 2, qStart = 0`, `Q = K = V = dO = 1, LSE = 0`)
+executing all 43 statements of `fa1BackwardAtomicDQBoundaryDKernel`: active cell `(0, 0)`
+accumulates `2 * exp 1 * (1 - 2 * exp 1) ≠ 0`, while the D-tail padded column `(0, 1)`
+and out-of-bounds query row `(1, 0), (1, 1)` are all masked to `0`. -/
+theorem boundaryD_nonzero_instance :
+    ∃ runs : (i : GridIndex (tokenGrid 2)) → Kernel.ProgramRun bdKernel (tokenGrid 2) onesInit i,
+      (allEvents runs).atomicAddRealSum ("dQ", rowOff bdCell00) ≠ 0 ∧
+      (∀ tr : Trace, tr.Perm (allEvents runs) →
+        tr.atomicAddRealSum ("dQ", rowOff bdCell00) = 2 * Real.exp 1 * (1 - 2 * Real.exp 1) ∧
+        tr.atomicAddRealSum ("dQ", rowOff bdCell01) = 0 ∧
+        tr.atomicAddRealSum ("dQ", rowOff bdCell10) = 0 ∧
+        tr.atomicAddRealSum ("dQ", rowOff bdCell11) = 0) := by
+  classical
+  have hPre : ∀ i : GridIndex (tokenGrid 2),
+      stepStmts (bdKernel.body.take 40) (onesInit.withGridIndex i) = some (bdPreState (tokenOf i)) := by
+    intro i
+    have hi : (gridEquiv 2).symm (tokenOf i) = i := (gridEquiv 2).symm_apply_apply i
+    simpa [hi] using (bdPrefix_eval (tokenOf i)).1
+  have hMain := boundaryD_kernel_correct (Bd := 2) bRegions 0 1 onesInit onesQ onesKV onesKV onesQ
+    zeroLSE bdPreState hPre (fun b => (bdPrefix_eval b).2.1) (fun b => (bdPrefix_eval b).2.2.1)
+    (fun b => (bdPrefix_eval b).2.2.2.1) (fun b => (bdPrefix_eval b).2.2.2.2.1)
+    (fun b => (bdPrefix_eval b).2.2.2.2.2.1) (fun b => (bdPrefix_eval b).2.2.2.2.2.2.1)
+    (fun b => (bdPrefix_eval b).2.2.2.2.2.2.2)
+    (by decide) (by decide) (by decide) onesInit_zero
+  let runs := fun i => Classical.choice (hMain.1 i)
+  have h00Eq : (attentionBackwardRealBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell00 =
+      2 * Real.exp 1 * (1 - 2 * Real.exp 1) := by
+    simp [attentionBackwardRealBoundaryD, attentionBackwardRealBoundary, attentionBackwardRealMasked,
+      dSMasked, rowCorrectionMasked, probabilityMasked, probability, dP,
+      StreamingAccumulator.scaledScore, queryBoundaryVisible, boundaryQBlock, boundaryDOBlock,
+      boundaryLSEBlock, Examples.padHeadD, onesQ, onesKV, zeroLSE, bdCell00]
+    ring
+  have h01Eq : (attentionBackwardRealBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell01 = 0 := by
+    simp [attentionBackwardRealBoundaryD, attentionBackwardRealBoundary, attentionBackwardRealMasked,
+      Examples.padHeadD, bdCell01]
+  have h10Eq : (attentionBackwardRealBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell10 = 0 := by
+    simp [attentionBackwardRealBoundaryD, attentionBackwardRealBoundary, attentionBackwardRealMasked,
+      dSMasked, probabilityMasked, queryBoundaryVisible, bdCell10]
+  have h11Eq : (attentionBackwardRealBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell11 = 0 := by
+    simp [attentionBackwardRealBoundaryD, attentionBackwardRealBoundary, attentionBackwardRealMasked,
+      Examples.padHeadD, bdCell11]
+  have hne : 2 * Real.exp 1 * (1 - 2 * Real.exp 1) ≠ 0 := by
+    have hgt : (1 : ℝ) < Real.exp 1 := Real.one_lt_exp_iff.mpr one_pos
+    nlinarith
+  refine ⟨runs, ?_, fun tr hperm => ?_⟩
+  · have h0 := (hMain.2 runs).1 (allEvents runs) (List.Perm.refl _) bdCell00
+    dsimp only [bRegions] at h0
+    rw [onesInit_zero bdCell00, zero_add, h00Eq] at h0
+    exact fun hz => hne (h0.symm.trans hz)
+  · have h00 := (hMain.2 runs).1 tr hperm bdCell00
+    have h01 := (hMain.2 runs).1 tr hperm bdCell01
+    have h10 := (hMain.2 runs).1 tr hperm bdCell10
+    have h11 := (hMain.2 runs).1 tr hperm bdCell11
+    dsimp only [bRegions] at h00 h01 h10 h11
+    rw [onesInit_zero bdCell00, zero_add, h00Eq] at h00
+    rw [onesInit_zero bdCell01, zero_add, h01Eq] at h01
+    rw [onesInit_zero bdCell10, zero_add, h10Eq] at h10
+    rw [onesInit_zero bdCell11, zero_add, h11Eq] at h11
+    exact ⟨h00, h01, h10, h11⟩
+
+private noncomputable def cbdKernel : Kernel :=
+  (fa1BackwardAtomicDQCausalBoundaryDKernel "Q" "K" "V" "dO" "LSE" "dQ" "dK" "dV"
+    1 2 1 2 1 2 0 1).toAlgKernel
+
+private noncomputable def cbdPreState (b : Fin 2) : BlockState :=
+  (stepStmts (cbdKernel.body.take 44) (onesInit.withGridIndex ((gridEquiv 2).symm b))).getD onesInit
+
+set_option maxHeartbeats 2000000 in
+set_option linter.unusedSimpArgs false in
+private theorem cbdPrefix_eval (b : Fin 2) :
+    stepStmts (cbdKernel.body.take 44) (onesInit.withGridIndex ((gridEquiv 2).symm b)) = some (cbdPreState b) ∧
+    (cbdPreState b).regs .nat [2, 2] "dq_ptrs" =
+      some (⟨Offset.rowMajor2D (rows := 2) (cols := 2) 0 2⟩ : Tile .nat [2, 2]) ∧
+    (cbdPreState b).regs .bool [2, 2] "qd_mask" =
+      some ({ data := fun idx : TileIndex [2, 2] => decide (0 * 2 + idx.1.val < 1 ∧ idx.2.1.val < 1) } :
+        Tile .bool [2, 2]) ∧
+    (cbdPreState b).regs .real [2, 2] "dQ_part" =
+      some (Tile.ofReal (dQBlockContributionCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1 b)) ∧
+    (cbdPreState b).regs .nat [1, 2] "k_block_out" =
+      some (⟨Offset.rowMajor2D (rows := 1) (cols := 2) (b.val * 1 * 2) 2⟩ : Tile .nat [1, 2]) ∧
+    (cbdPreState b).regs .nat [1, 2] "v_block_out" =
+      some (⟨Offset.rowMajor2D (rows := 1) (cols := 2) (b.val * 1 * 2) 2⟩ : Tile .nat [1, 2]) ∧
+    (cbdPreState b).regs .real [1, 2] "dK_block" =
+      some (Tile.ofReal fun idx : TileIndex [1, 2] =>
+        (attentionBackwardRealCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dK
+          (StreamingAccumulator.blockIndex 1 2 b.val b.isLt idx.1, idx.2.1, PUnit.unit)) ∧
+    (cbdPreState b).regs .real [1, 2] "dV_block" =
+      some (Tile.ofReal fun idx : TileIndex [1, 2] =>
+        (attentionBackwardRealCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dV
+          (StreamingAccumulator.blockIndex 1 2 b.val b.isLt idx.1, idx.2.1, PUnit.unit)) := by
+  have hsome_add : ∀ a b : ℝ,
+      (@HAdd.hAdd (WithBot ℝ) (WithBot ℝ) (WithBot ℝ) _ (some a) (some b)) = some (a + b) :=
+    fun _ _ => rfl
+  have hnsmul : ∀ (n : ℕ) (a : ℝ),
+      (@HSMul.hSMul ℕ (WithBot ℝ) (WithBot ℝ) _ n (some a)) = some (n • a) := by
+    intro n a
+    change n • ((a : ℝ) : WithBot ℝ) = ((n • a : ℝ) : WithBot ℝ)
+    exact (WithBot.coe_nsmul a n).symm
+  have hite_wb : ∀ {p : Prop} [Decidable p] (a b : ℝ),
+      (@ite (WithBot ℝ) p _ (some a) (some b)) = some (if p then a else b) := by
+    intro p _ a b; split_ifs <;> rfl
+  have hite_opt : ∀ {p : Prop} [Decidable p] (a b : ℝ),
+      (@ite (Option ℝ) p _ (some a) (some b)) = some (if p then a else b) := by
+    intro p _ a b; split_ifs <;> rfl
+  have hzero : (0.0 : ℝ) = 0 := by norm_num
+  fin_cases b
+  all_goals
+    simp [cbdPreState, cbdKernel, fa1BackwardAtomicDQCausalBoundaryDKernel, ComputeKernel.toAlgKernel,
+      onesInit, BlockState.withGridIndex, gridEquiv, tokenGrid, GridIndex.toPids, stepStmts, stepStmt,
+      evalOp, Option.bind, BlockState.setReg, BlockState.readMem,
+      Offset.rowMajor2D, Offset.strided, TileShape.dropInsertedIndex, TileShape.insertAxisIndex,
+      NumericDType.add, NumericDType.mul, NumericDType.sub, Tile.bop, Tile.uop,
+      Tile.dot, Tile.transpose, Tile.expandDim, Tile.reduceSumDrop, Tile.ofReal,
+      Tile.vec, -Tile.scalar_eta, Tile.scalar]
+    repeat unfold evalOp
+    simp [Option.bind, BlockState.setReg, BlockState.readMem, GridIndex.toPids,
+      Offset.rowMajor2D, Offset.strided, TileShape.dropInsertedIndex, TileShape.insertAxisIndex,
+      NumericDType.add, NumericDType.mul, NumericDType.sub, Tile.bop, Tile.uop,
+      Tile.dot, Tile.transpose, Tile.expandDim, Tile.reduceSumDrop, Tile.ofReal,
+      Tile.vec, -Tile.scalar_eta, Tile.scalar]
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · funext ⟨i, j, ⟨⟩⟩; fin_cases i <;> fin_cases j <;> rfl
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i <;> fin_cases j <;>
+        (simp [dQBlockContributionCausalBoundaryD, dQBlockContributionCausalBoundary,
+          dQBlockContributionMasked, dSMasked, rowCorrectionMasked, probabilityMasked, probability,
+          dP, StreamingAccumulator.scaledScore, queryBoundaryCausalVisible, boundaryQBlock,
+          boundaryDOBlock, boundaryLSEBlock, Examples.padHeadD, StreamingAccumulator.blockIndex,
+          onesQ, onesKV, zeroLSE, WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two, hzero];
+         try (exact (Fin.sum_univ_two _).trans (by simp [hzero])))
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i; fin_cases j <;>
+        (simp [attentionBackwardRealCausalBoundaryD, attentionBackwardRealCausalBoundary,
+          attentionBackwardRealMasked, dSMasked, rowCorrectionMasked, probabilityMasked, probability,
+          dP, StreamingAccumulator.scaledScore, queryBoundaryCausalVisible, boundaryQBlock,
+          boundaryDOBlock, boundaryLSEBlock, Examples.padHeadD, StreamingAccumulator.blockIndex,
+          onesQ, onesKV, zeroLSE, WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two, hzero];
+         try (congr 1; congr 1; congr 1; exact (Fin.sum_univ_two _).trans (by simp [hzero])))
+    · funext ⟨i, j, ⟨⟩⟩
+      fin_cases i; fin_cases j <;>
+        simp [attentionBackwardRealCausalBoundaryD, attentionBackwardRealCausalBoundary,
+          attentionBackwardRealMasked, dSMasked, rowCorrectionMasked, probabilityMasked, probability,
+          dP, StreamingAccumulator.scaledScore, queryBoundaryCausalVisible, boundaryQBlock,
+          boundaryDOBlock, boundaryLSEBlock, Examples.padHeadD, StreamingAccumulator.blockIndex,
+          onesQ, onesKV, zeroLSE, WithBot.realExp, Option.map₂, Option.map, hite_wb, hite_opt,
+          WithBot.sum_someTerm_eq_some, hsome_add, hnsmul, Fin.sum_univ_two, hzero]
+
+/-- Non-vacuous nonzero causal-boundary D-tail instance with `Bd = 2 > D = 1`
+(row 155: `S_q = 1, M = 2, D = 1, Bd = 2, Bk = 1, N = 2, qStart = 0`,
+`Q = K = V = dO = 1, LSE = 0`) executing all 47 statements of
+`fa1BackwardAtomicDQCausalBoundaryDKernel`: active cell `(0, 0)` accumulates
+`exp 1 * (1 - exp 1) ≠ 0`, while the D-tail padded column `(0, 1)` and
+out-of-bounds query row `(1, 0), (1, 1)` are all masked to `0`. -/
+theorem causalBoundaryD_nonzero_instance :
+    ∃ runs : (i : GridIndex (tokenGrid 2)) → Kernel.ProgramRun cbdKernel (tokenGrid 2) onesInit i,
+      (allEvents runs).atomicAddRealSum ("dQ", rowOff bdCell00) ≠ 0 ∧
+      (∀ tr : Trace, tr.Perm (allEvents runs) →
+        tr.atomicAddRealSum ("dQ", rowOff bdCell00) = Real.exp 1 * (1 - Real.exp 1) ∧
+        tr.atomicAddRealSum ("dQ", rowOff bdCell01) = 0 ∧
+        tr.atomicAddRealSum ("dQ", rowOff bdCell10) = 0 ∧
+        tr.atomicAddRealSum ("dQ", rowOff bdCell11) = 0) := by
+  classical
+  have hPre : ∀ i : GridIndex (tokenGrid 2),
+      stepStmts (cbdKernel.body.take 44) (onesInit.withGridIndex i) = some (cbdPreState (tokenOf i)) := by
+    intro i
+    have hi : (gridEquiv 2).symm (tokenOf i) = i := (gridEquiv 2).symm_apply_apply i
+    simpa [hi] using (cbdPrefix_eval (tokenOf i)).1
+  have hMain := causalBoundaryD_kernel_correct (Bd := 2) bRegions 0 1 onesInit onesQ onesKV onesKV
+    onesQ zeroLSE cbdPreState hPre (fun b => (cbdPrefix_eval b).2.1) (fun b => (cbdPrefix_eval b).2.2.1)
+    (fun b => (cbdPrefix_eval b).2.2.2.1) (fun b => (cbdPrefix_eval b).2.2.2.2.1)
+    (fun b => (cbdPrefix_eval b).2.2.2.2.2.1) (fun b => (cbdPrefix_eval b).2.2.2.2.2.2.1)
+    (fun b => (cbdPrefix_eval b).2.2.2.2.2.2.2)
+    (by decide) (by decide) (by decide) onesInit_zero
+  let runs := fun i => Classical.choice (hMain.1 i)
+  have h00Eq : (attentionBackwardRealCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell00 =
+      Real.exp 1 * (1 - Real.exp 1) := by
+    simp [attentionBackwardRealCausalBoundaryD, attentionBackwardRealCausalBoundary,
+      attentionBackwardRealMasked, dSMasked, rowCorrectionMasked, probabilityMasked, probability,
+      dP, StreamingAccumulator.scaledScore, queryBoundaryCausalVisible, boundaryQBlock,
+      boundaryDOBlock, boundaryLSEBlock, Examples.padHeadD, onesQ, onesKV, zeroLSE, bdCell00,
+      Fin.sum_univ_two]
+  have h01Eq : (attentionBackwardRealCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell01 = 0 := by
+    simp [attentionBackwardRealCausalBoundaryD, attentionBackwardRealCausalBoundary,
+      attentionBackwardRealMasked, Examples.padHeadD, bdCell01]
+  have h10Eq : (attentionBackwardRealCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell10 = 0 := by
+    simp [attentionBackwardRealCausalBoundaryD, attentionBackwardRealCausalBoundary,
+      attentionBackwardRealMasked, dSMasked, probabilityMasked, queryBoundaryCausalVisible, bdCell10]
+  have h11Eq : (attentionBackwardRealCausalBoundaryD (M := 2) (Bd := 2) 0 onesQ onesKV onesKV onesQ zeroLSE 1).dQ bdCell11 = 0 := by
+    simp [attentionBackwardRealCausalBoundaryD, attentionBackwardRealCausalBoundary,
+      attentionBackwardRealMasked, Examples.padHeadD, bdCell11]
+  have hne : Real.exp 1 * (1 - Real.exp 1) ≠ 0 := by
+    have hgt : (1 : ℝ) < Real.exp 1 := Real.one_lt_exp_iff.mpr one_pos
+    nlinarith
+  refine ⟨runs, ?_, fun tr hperm => ?_⟩
+  · have h0 := (hMain.2 runs).1 (allEvents runs) (List.Perm.refl _) bdCell00
+    dsimp only [bRegions] at h0
+    rw [onesInit_zero bdCell00, zero_add, h00Eq] at h0
+    exact fun hz => hne (h0.symm.trans hz)
+  · have h00 := (hMain.2 runs).1 tr hperm bdCell00
+    have h01 := (hMain.2 runs).1 tr hperm bdCell01
+    have h10 := (hMain.2 runs).1 tr hperm bdCell10
+    have h11 := (hMain.2 runs).1 tr hperm bdCell11
+    dsimp only [bRegions] at h00 h01 h10 h11
+    rw [onesInit_zero bdCell00, zero_add, h00Eq] at h00
+    rw [onesInit_zero bdCell01, zero_add, h01Eq] at h01
+    rw [onesInit_zero bdCell10, zero_add, h10Eq] at h10
+    rw [onesInit_zero bdCell11, zero_add, h11Eq] at h11
+    exact ⟨h00, h01, h10, h11⟩
+
 #axiomsClean generic_boundary_backward_all_schedules
 #axiomsClean generic_causalBoundary_backward_all_schedules
 #axiomsClean generic_boundaryD_backward_all_schedules
@@ -1074,5 +1545,8 @@ theorem boundary_skip_last_block
 #axiomsClean causalBoundaryD_kernel_correct
 #axiomsClean boundary_nonzero_instance
 #axiomsClean boundary_skip_last_block
+#axiomsClean causalBoundary_nonzero_instance
+#axiomsClean boundaryD_nonzero_instance
+#axiomsClean causalBoundaryD_nonzero_instance
 
 end VeriTile.Bench.NanoGPT.Attention.BoundaryEvents

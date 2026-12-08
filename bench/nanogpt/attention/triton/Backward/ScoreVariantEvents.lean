@@ -126,9 +126,9 @@ theorem alibiSlidingSoftcap_dq_all_schedules
       (softcapScoreGradOf softcap baseScore)
       x runs hBlock sched order a
 
-/-- Full generic event-level backward composition for any score variant
-(full row 122: `dQ` all-schedules plus `dK`/`dV` owner readback and peer
-preservation). -/
+/-- Generic event-level backward composition for any score variant (row 122).
+For a generic kernel `k`, only the `dQ` composition has event-level content;
+the `dK`/`dV` conjuncts are per-program hypotheses passed through. -/
 theorem scoreVariant_backward_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (visible : Fin M → Fin (B * N) → Bool)
@@ -171,7 +171,8 @@ theorem scoreVariant_backward_all_schedules
   rw [zero a, zero_add]
   exact scoreVariant_dq_all_schedules visible score scoreGrad x runs hBlock sched order a
 
-/-- Full generic event-level backward composition for ALiBi (full row 123). -/
+/-- Generic event-level backward composition for ALiBi (row 123; only `dQ` has
+event-level content, `dK`/`dV` are per-program hypotheses passed through). -/
 theorem alibi_backward_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart : Nat) (slope : ℝ) (x : Tensors M D B N)
@@ -214,7 +215,8 @@ theorem alibi_backward_all_schedules
       (alibiScore qStart slope x.q x.k x.scale) unitScoreGrad
       x runs zero hBlock hDKBlock hDVBlock hPreserve
 
-/-- Full generic event-level backward composition for sliding-window (full row 124). -/
+/-- Generic event-level backward composition for sliding-window (row 124; only
+`dQ` has event-level content, `dK`/`dV` are per-program hypotheses passed through). -/
 theorem slidingWindow_backward_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart window : Nat) (x : Tensors M D B N)
@@ -257,7 +259,8 @@ theorem slidingWindow_backward_all_schedules
       (dotScore x.q x.k x.scale) unitScoreGrad
       x runs zero hBlock hDKBlock hDVBlock hPreserve
 
-/-- Full generic event-level backward composition for softcap (full row 125). -/
+/-- Generic event-level backward composition for softcap (row 125; only `dQ` has
+event-level content, `dK`/`dV` are per-program hypotheses passed through). -/
 theorem softcap_backward_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (softcap : ℝ) (x : Tensors M D B N)
@@ -302,8 +305,9 @@ theorem softcap_backward_all_schedules
       (softcapScoreGrad softcap x.q x.k x.scale)
       x runs zero hBlock hDKBlock hDVBlock hPreserve
 
-/-- Full generic event-level backward composition for combined
-ALiBi + sliding-window + softcap (full row 126). -/
+/-- Generic event-level backward composition for combined
+ALiBi + sliding-window + softcap (row 126; only `dQ` has event-level content,
+`dK`/`dV` are per-program hypotheses passed through). -/
 theorem alibiSlidingSoftcap_backward_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (qStart window : Nat) (slope softcap : ℝ) (x : Tensors M D B N)

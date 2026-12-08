@@ -332,25 +332,11 @@ theorem noncausal_correct (r : Regions) (x : Tensors M D B N) (s : BlockState)
       other_owner_preserves r x s j (runs j) (tokenOf i) a diff r.dV (by grind)⟩
   · exact fun i => preserves_inputs r x s i (runs i) inputs apart
 
-/-- Concrete-kernel specialization of generic masked event-level `dQ` composition
-to `fa1BackwardAtomicDQKernel` (row 146). When `visible = fun _ _ => true`,
-`fa1_allVisible_masked_dq_all_schedules` below discharges `hBlock` directly from
-physical inputs with zero trace assumption. -/
-theorem fa1_masked_dq_all_schedules
-    {M D B N : Nat} (r : Regions) (visible : Fin M → Fin (B * N) → Bool)
-    (x : Tensors M D B N) (s : BlockState)
-    (runs : (i : GridIndex (tokenGrid N)) → Kernel.ProgramRun (kernel r x) (tokenGrid N) s i)
-    (hBlock : ∀ (i : GridIndex (tokenGrid N)) (a : TileIndex [M, D]),
-      (runs i).trace.atomicAddRealSum (r.dQ, rowOff a) =
-        dQBlockContributionMasked visible x.q x.k x.v x.dO x.lse x.scale (tokenOf i) a)
-    (sched : Trace) (order : sched.Perm (allEvents runs)) (a : TileIndex [M, D]) :
-    sched.atomicAddRealSum (r.dQ, rowOff a) =
-      (attentionBackwardRealMasked visible x.q x.k x.v x.dO x.lse x.scale).dQ a :=
-  generic_masked_dq_all_schedules visible x runs hBlock sched order a
-
 /-- Discharged all-visible instance of row 146 on `fa1BackwardAtomicDQKernel`:
-no `hBlock` hypothesis is needed because `trace_of_exec` extracts the exact
-block contributions from physical inputs. -/
+row 146 is restated non-vacuously only for the all-visible mask (because
+`fa1BackwardAtomicDQKernel` itself has no mask); no `hBlock` hypothesis is
+needed because `trace_of_exec` extracts the exact block contributions from
+physical inputs. -/
 theorem fa1_allVisible_masked_dq_all_schedules
     {M D B N : Nat} (r : Regions) (x : Tensors M D B N) (s : BlockState)
     (inputs : Inputs r x s)
@@ -365,9 +351,11 @@ theorem fa1_allVisible_masked_dq_all_schedules
   rw [hspec]
   exact dq_all_schedules r x s inputs runs sched order a
 
-/-- Full generic event-level arbitrary-mask backward composition (both `dQ` and
-`dK`/`dV` halves of row 147), replacing `gridLaunchedAtomic_masked_backward_correct`
-without `GridLaunchedAtomic` or `hNoOrdinaryWrite`. -/
+/-- Generic event-level arbitrary-mask backward composition (row 147), replacing
+`gridLaunchedAtomic_masked_backward_correct` without `GridLaunchedAtomic` or
+`hNoOrdinaryWrite`. For a generic kernel `k`, only the `dQ` composition has
+event-level content; the `dK`/`dV` conjuncts are per-program hypotheses
+(`hDKBlock`, `hDVBlock`, `hPreserve`) passed through. -/
 theorem generic_masked_backward_all_schedules
     {M D B N : Nat} {k : Kernel} {dQReg dKReg dVReg : RegionName} {s : BlockState}
     (visible : Fin M → Fin (B * N) → Bool)
@@ -412,7 +400,6 @@ theorem generic_masked_backward_all_schedules
 #axiomsClean generic_masked_dq_all_schedules
 #axiomsClean generic_masked_backward_all_schedules
 #axiomsClean generic_causal_dq_all_schedules
-#axiomsClean fa1_masked_dq_all_schedules
 #axiomsClean fa1_allVisible_masked_dq_all_schedules
 #axiomsClean noncausal_correct
 #axiomsClean destination_registers
