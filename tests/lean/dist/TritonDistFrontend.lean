@@ -660,14 +660,20 @@ theorem gridBarrierNonCooperative :
   rfl'
 
 -- T4: what stays unsupported has no projection: a thread agent (no
--- whole-CTA barrier) and a word with a declared signal reading.
-set_option maxRecDepth 8192 in
+-- whole-CTA barrier), a word with a declared signal reading, and (A13) the
+-- CTA program of a kernel with thread programs, which carries A14 handoff
+-- words. The last is driven with the same answers as T1.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
 theorem gridBarrierW4Unsupported :
     (nonCooperativeKeyword "grid").start.prepare
         { launchArgs (.thread ⟨0, [1]⟩ 0 0) with wholeCta := Bool.false, threadCount := 1 }
         (gridState 0) = none ∧
-    (nonCooperativeKeyword "flag").start.prepare (launchArgs gridCta) (gridState 0) = none := by
-  constructor <;> rfl'
+    (nonCooperativeKeyword "flag").start.prepare (launchArgs gridCta) (gridState 0) = none ∧
+    drive { launchArgs gridCta with
+        handoffWords := some ⟨Frontend.RegionHandoff.perCta, Frontend.RegionHandoff.perCta_separated⟩ }
+      12 (nonCooperativeKeyword "grid").start (gridState 0) w4Answers = none := by
+  refine ⟨by rfl', by rfl', by rfl'⟩
 
 #print axioms gridBarrierRounds
 #print axioms gridBarrierRequiresLaunch

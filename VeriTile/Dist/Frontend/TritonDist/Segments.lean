@@ -2624,6 +2624,8 @@ private def lowerW4 (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) : Option (Cursor × List Work) := do
   let .cta c := args.agent | none
   guard args.wholeCta
+  -- A13: a CTA with thread programs (A14 handoff words) has no CTA-level barrier.
+  guard args.handoffWords.isNone
   let addr ← w4Word args state site
   let phase := pc.ctaPhase + 1
   let barrier := (LanguageExtra.Barrier.events ⟨c, ⟨phase, 1⟩⟩).map singleton
@@ -2646,6 +2648,7 @@ private theorem lowerW4_cursor {args : LaunchArgs} {pc k : Cursor} {state : Bloc
   unfold lowerW4 at h
   split at h
   · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     split at h
     · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
@@ -3713,6 +3716,7 @@ private theorem lowerW4_work {args : LaunchArgs} {pc k : Cursor} {state : BlockS
   unfold lowerW4 at h
   split at h
   · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨addr, _, h⟩ := Option.bind_eq_some_iff.mp h
     split at h
     · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
