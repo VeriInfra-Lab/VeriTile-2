@@ -155,7 +155,7 @@ theorem no_out {l : Launch P} {h : History} {p : Addr} {i : Nat} {a : Agent} {r 
     (at_ : h[i]? = some (.segment a r w))
     (last : ∀ j y, i < j → h[j]? = some y → y.program? ≠ some a) :
     ∀ j, ¬ DirectHB l h p i j := by
-  rintro j ⟨x, y, hx, hy, lt, po | round | del | sync | count⟩
+  rintro j ⟨x, y, hx, hy, lt, po | round | del | sync | count | m6 | quiet⟩
   all_goals rw [at_] at hx; cases hx
   · obtain ⟨b, h1, h2⟩ := po
     simp [Occurrence.program?] at h1; subst h1
@@ -166,6 +166,8 @@ theorem no_out {l : Launch P} {h : History} {p : Addr} {i : Nat} {a : Agent} {r 
   · obtain ⟨_, _, _, _, bad, _⟩ := sync; simp [Occurrence.event?] at bad
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
     simp [at_, Occurrence.event?] at src
+  · obtain ⟨_, _, _, del⟩ := m6.delivered; rw [at_] at del; cases del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered; rw [at_] at del; cases del
 
 theorem control_no_hb (w : CellWrites) : ¬ HB (launch .ownRank w) histLate c 2 8 := by
   intro hb
@@ -209,7 +211,7 @@ theorem admitted_runs_plan_first : Call.TeamRunsPlanFirst team none_ round histA
 /-- Out of ce's release mark only program order leaves, and ce has no later
 occurrence: no acquire of the private word or of any counter it bumps follows. -/
 private theorem mark_dead (w : CellWrites) : ∀ j, ¬ DirectHB (launch .ownRank w) histAdmitted c 1 j := by
-  rintro j ⟨x, y, hx, hy, lt, po | round | init | sync | count⟩
+  rintro j ⟨x, y, hx, hy, lt, po | round | init | sync | count | m6 | quiet⟩
   all_goals simp [histAdmitted, iss] at hx; subst hx
   all_goals have bound : j < 8 := (List.getElem?_eq_some_iff.mp hy).1
   · obtain ⟨a, pa, pb⟩ := po
@@ -233,11 +235,13 @@ private theorem mark_dead (w : CellWrites) : ∀ j, ¬ DirectHB (launch .ownRank
     simp [Event.bump?, Bookkeeping.release] at bump; obtain ⟨rfl, -, -⟩ := bump
     interval_cases j <;>
       simp [histAdmitted, iss, Occurrence.event?, arrive, rdv, Bookkeeping.acquire, Bookkeeping.release, bookK, bookD, mk, md] at ev2
+  · obtain ⟨_, _, _, del⟩ := m6.delivered; simp [histAdmitted, iss] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered; simp [histAdmitted, iss] at del
 
 /-- On the admitted history the copy-engine write is `HB` before nothing beyond ce's own mark. -/
 theorem admitted_copy_unordered (w : CellWrites) : ¬ HB (launch .ownRank w) histAdmitted c 0 7 := by
   have zero : ∀ j, DirectHB (launch .ownRank w) histAdmitted c 0 j → j = 1 := by
-    rintro j ⟨x, y, hx, hy, lt, po | round | init | sync | count⟩
+    rintro j ⟨x, y, hx, hy, lt, po | round | init | sync | count | m6 | quiet⟩
     all_goals simp [histAdmitted] at hx; subst hx
     · obtain ⟨a, pa, pb⟩ := po
       simp [Occurrence.program?] at pa; subst pa
@@ -250,6 +254,8 @@ theorem admitted_copy_unordered (w : CellWrites) : ¬ HB (launch .ownRank w) his
     · obtain ⟨_, _, _, _, ev, _⟩ := sync; simp [Occurrence.event?] at ev
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
       simp [histAdmitted, Occurrence.event?] at src
+    · obtain ⟨_, _, _, del⟩ := m6.delivered; simp [histAdmitted] at del
+    · obtain ⟨_, _, _, del⟩ := quiet.delivered; simp [histAdmitted] at del
   intro hb
   obtain ⟨j, first, rest⟩ := Relation.TransGen.head'_iff.mp hb
   cases zero j first

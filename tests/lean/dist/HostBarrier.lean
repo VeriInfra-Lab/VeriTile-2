@@ -227,10 +227,11 @@ private theorem no_hb_of_unobserved {P : Type} {l : Launch P} {h : History} {p :
     {a : Agent} {t : Transfer} {s : Nat} {b : Bump}
     (atI : h[i]? = some (.delivered a t s)) (bound : t.completion = some b)
     (unobserved : ∀ (k : Nat) (y : Occurrence), h[k]? = some y → ∀ e ∈ y.event?, ∀ m : Mode,
-      e.2.acquireOf? ≠ some (b.counter, m)) :
+      e.2.acquireOf? ≠ some (b.counter, m))
+    (no_arrival : ∀ (r : Nat) n o, (h[r]? >>= Occurrence.event?) ≠ some (a, .bump ⟨.rendezvous n, .add, 1, .shmem o⟩)) :
     ¬ HB l h p i j := by
   have direct : ∀ k, ¬ DirectHB l h p i k := by
-    rintro k ⟨x, y, hx, hy, _, po | round | init | sync | count⟩
+    rintro k ⟨x, y, hx, hy, _, po | round | init | sync | count | m6 | quiet⟩
     all_goals rw [atI] at hx; cases hx
     · obtain ⟨_, bad, _⟩ := po
       simp [Occurrence.program?] at bad
@@ -251,6 +252,15 @@ private theorem no_hb_of_unobserved {P : Type} {l : Launch P} {h : History} {p :
       rw [hy] at hy'
       cases hy'
       exact unobserved k y hy _ ev2' m' (by simp [Event.acquireOf?, bump])
+    · obtain ⟨_, _, _, r, n, o, del, -, arr, -⟩ := m6
+      rw [atI] at del; cases del
+      exact no_arrival r n o arr
+    · obtain ⟨_, _, _, q, _, _, _, m, del, _, ⟨c, hc, hcount⟩, _, _, wait⟩ := quiet.counted
+      rw [atI] at del; cases del
+      obtain ⟨y', hy', ev⟩ := Option.bind_eq_some_iff.mp wait
+      have hb : b.counter = .delivered a := by
+        rw [bound] at hc; cases hc; exact hcount
+      exact unobserved q y' hy' _ ev m (by simp [Event.acquireOf?, hb])
   intro hb
   obtain ⟨k, first, _⟩ := Relation.TransGen.head'_iff.mp hb
   exact direct k first
@@ -315,12 +325,17 @@ theorem uncovered_race (w : CellWrites) (σ : DistState) :
   refine ⟨events_unjoined.2, _, final, run, ?_⟩
   rw [hist]
   have unordered : ¬ HB (launch Bool.false w) raceHistory T06Put.dst 2 9 := by
-    refine no_hb_of_unobserved (a := writer) (t := put) (s := 1) rfl rfl ?_
+    refine no_hb_of_unobserved (a := writer) (t := put) (s := 1) rfl rfl ?_ ?_
     intro k y hy e he m
     have : k < 10 := (List.getElem?_eq_some_iff.mp hy).1
     interval_cases k <;> simp [raceHistory] at hy <;> subst hy <;>
       simp [Occurrence.event?] at he <;> subst he <;>
       simp [Event.acquireOf?, bumpR, waitR]
+    intro r n o hr
+    obtain ⟨y, hy, he⟩ := Option.bind_eq_some_iff.mp hr
+    have : r < 10 := (List.getElem?_eq_some_iff.mp hy).1
+    interval_cases r <;> simp [raceHistory] at hy <;> subst hy <;>
+      simp [Occurrence.event?, bumpR, waitR] at he <;> simp_all [writer, proxy, T06Put.actor]
   refine ⟨2, 9, _, _, T06Put.dst, .store, .load, .plain, .plain, by decide, rfl, rfl, ?_, ?_,
     Or.inl rfl, by simp [Mode.AtomicFor], unordered⟩
   · simp [Occurrence.access, Event.accesses, putDst]

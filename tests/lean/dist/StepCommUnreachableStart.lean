@@ -114,13 +114,14 @@ theorem stepA : step launch junk (.agent a) afterA := by
       (Fire.bump a setP 0 (by intro h; cases h)) (.nil _))
     · intro k r m h; simp [Event.accesses] at h
     · intro k r m h; simp [Event.accesses] at h
-    · rintro ⟨_,_,_,_,_,_,_,_,_,_,_,ev,_⟩; cases ev
+    · rintro (⟨_,_,_,_,_,_,_,_,_,_,_,ev,_⟩ | ⟨⟨_,_,ev⟩,_⟩) <;> cases ev
     · intro k r m h
       simp [Event.accesses,Bump.accesses,SignalOp.kind] at h
       obtain ⟨rfl,rfl,rfl⟩ := h
       decide
     · intro k r m _; simp [junk,Machine.trace,Occurrence.event?,InFlight,Transfer.pending]
-    · rintro ⟨old,member,i,mode,bb,r,rk,_,_,lt,at_,_⟩
+    · rintro (⟨old,member,i,mode,bb,r,rk,_,_,lt,at_,_⟩ | ⟨⟨_,_,ev⟩,_⟩)
+      swap; · cases ev
       simp [junk] at member
       subst member
       cases i with
@@ -142,7 +143,7 @@ theorem stepAB : step launch afterA (.agent b) afterAB := by
     refine .cons ?_ ?_ ?_ (.fence b .plain) (.nil _)
     · intro k r m h; simp [Event.accesses] at h
     · intro k r m h; simp [Event.accesses] at h
-    · rintro ⟨_,_,_,_,_,_,_,_,_,_,_,ev,_⟩; cases ev
+    · rintro (⟨_,_,_,_,_,_,_,_,_,_,_,ev,_⟩ | ⟨⟨_,_,ev⟩,_⟩) <;> cases ev
   exact step.fire (l := launch) (s := afterA) ready
     (by intro x hx; simp at hx; subst hx; decide) group
 
@@ -181,7 +182,7 @@ theorem no_reverse : ¬ ∃ t, Run launch junk [.agent b,.agent a] t := by
               cases rest1 with
               | cons _ _ ordered _ _ =>
                 apply ordered
-                refine ⟨stale,?_,1,.relaxed,setP,p,0,rfl,Or.inl rfl,?_,?_,rfl,rfl,⟨_,rfl⟩,rfl,q,?_,rfl⟩
+                refine .inl ⟨stale,?_,1,.relaxed,setP,p,0,rfl,Or.inl rfl,?_,?_,rfl,rfl,⟨_,rfl⟩,rfl,q,?_,rfl⟩
                 · simp [junk]
                 · decide
                 · simp [junk,Occurrence.event?]

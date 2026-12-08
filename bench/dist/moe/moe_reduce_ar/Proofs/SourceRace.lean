@@ -3047,7 +3047,7 @@ private theorem fireOneStep {s : Config Cursor} {r p : Fin 2} {g : SiteGroup} {k
     (fun y hy => by simp at hy; subst hy; rw [hactor]; simp [cta, Agent.within, Agent.cta?, Agent.rankOf])
     (FireGroup.cons (by rw [hactor]; exact hacc)
       (fun _ q _ _ => no_inFlight_of_no_init hnoInit q)
-      (by rintro ⟨o, ho, _⟩; rw [hpend] at ho; cases ho)
+      (by rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> (rw [hpend] at ho; cases ho))
       hfire (FireGroup.nil _))
   simpa [hpend, Cursor.resume, hread] using hst
 
@@ -3589,14 +3589,16 @@ theorem source_missing_grid_barrier_race :
   have hpre_props : ∀ o ∈ hpre,
       o.program? ≠ some (cta 0 1) ∧
       (∀ ae ∈ o.event?, ae.2.releaseOf?.map Prod.fst ≠ some (.word ⟨.global 0, "gemm_done_flag_ptr", 0⟩)) ∧
-      (∀ ae ∈ o.event?, ae.2.bump?.map Bump.counter ≠ some (.word ⟨.global 0, "gemm_done_flag_ptr", 0⟩)) := by
+      (∀ ae ∈ o.event?, ae.2.bump?.map Bump.counter ≠ some (.word ⟨.global 0, "gemm_done_flag_ptr", 0⟩)) ∧
+      o.program?.isSome := by
     intro o ho
     simp only [hpre, s11, s10, s10a, s9, s9a, hhist8, s7, s7a, s6, s6a, s5, s5a, hhist4, hhist3,
       hhist2, hhist1, s0, Launch.initial, List.nil_append, List.append_assoc, List.mem_append,
       List.mem_cons, List.not_mem_nil, or_false, or_assoc] at ho
     rcases ho with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-      refine ⟨by simp [Occurrence.program?]; decide, fun ae hae => ?_, fun ae hae => ?_⟩ <;>
+      refine ⟨by simp [Occurrence.program?]; decide, fun ae hae => ?_, fun ae hae => ?_,
+        by simp [Occurrence.program?]⟩ <;>
       simp [Occurrence.event?, gWaitGemm, gStoreTopk, gPollTopk, gBumpGrid, gWaitGrid,
         SiteEvent.emission] at hae <;>
       subst hae <;> decide
@@ -3608,7 +3610,7 @@ theorem source_missing_grid_barrier_race :
     have hx_pre : x ∈ hpre := by
       rw [hfin_hist, List.getElem?_append_left (by omega)] at hx
       exact List.mem_of_getElem? hx
-    have ⟨hx_prog, hx_rel, hx_bump⟩ := hpre_props x hx_pre
+    have ⟨hx_prog, hx_rel, hx_bump, hx_some⟩ := hpre_props x hx_pre
     have hy_tail : y = .segment (cta 0 1) ∅ ∅ ∨
         y = .issued (cta 0 1) ((gWaitGemm 0).head.emission (cta 0 1)) ∨
         y = .segment (cta 0 1) rd01 {raceCell} := by
@@ -3619,7 +3621,7 @@ theorem source_missing_grid_barrier_race :
       · rw [h0] at hy; simp at hy; exact Or.inl hy.symm
       · rw [h1] at hy; simp at hy; exact Or.inr (Or.inl hy.symm)
       · rw [h2] at hy; simp at hy; exact Or.inr (Or.inr hy.symm)
-    rcases hkind with ⟨ag, hpx, hpy⟩ | hround | ⟨ag, t, _, hyd⟩ | ⟨ex, ey, c, m, hex, hey, hrel, _, hsync⟩ | hcnt
+    rcases hkind with ⟨ag, hpx, hpy⟩ | hround | ⟨ag, t, _, hyd⟩ | ⟨ex, ey, c, m, hex, hey, hrel, _, hsync⟩ | hcnt | hm6 | hquiet
     · rcases hy_tail with rfl | rfl | rfl <;>
         (simp [Occurrence.program?] at hpy; subst hpy; exact hx_prog hpx)
     · obtain ⟨c, _, _, _, _, _, _, hbar, _, _, _, _, _, _, _, _, hwait, _⟩ := hround
@@ -3645,6 +3647,11 @@ theorem source_missing_grid_barrier_race :
       injection hae with hae'
       rw [← hae'] at hEq
       exact hx_bump _ hEq (by simp [hbump])
+    -- M6 (#1091): both new edges start at a delivery, and every occurrence before 21 is a program occurrence.
+    · obtain ⟨_, _, _, hd⟩ := hm6.delivered
+      rw [hx] at hd; cases hd; simp [Occurrence.program?] at hx_some
+    · obtain ⟨_, _, _, hd⟩ := hquiet.delivered
+      rw [hx] at hd; cases hd; simp [Occurrence.program?] at hx_some
   have hno_hb : ¬ HB sourceLaunch sFinal.history raceCell 20 23 := by
     have hmono : ∀ a b, HB sourceLaunch sFinal.history raceCell a b → 21 ≤ b → 21 ≤ a := by
       intro a b h

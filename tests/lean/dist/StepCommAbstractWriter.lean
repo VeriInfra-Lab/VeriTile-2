@@ -204,7 +204,7 @@ private theorem storeStep (s : Config Bool)
       obtain ⟨rfl,rfl,rfl⟩ := access
       decide
     · intro k q m _; simp [nonblock,InFlight,Transfer.pending]
-    · intro h; obtain ⟨old,member,_⟩ := h; simp [pending] at member
+    · rintro (⟨old,member,_⟩ | ⟨_,old,member,_⟩) <;> simp [pending] at member
 
 private theorem aReady : opened.pc a = some (.ready Bool.false) := by
   simp [opened,Function.update,ab,root,Launch.initial,launch]

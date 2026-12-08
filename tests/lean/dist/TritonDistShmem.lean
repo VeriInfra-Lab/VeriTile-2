@@ -690,7 +690,7 @@ theorem signedAllocationFires :
       obtain ⟨tr,nonempty,_⟩ := inflight
       change 0 < tr.pending [] at nonempty
       simp [Transfer.pending] at nonempty
-    · rintro ⟨_,h,_⟩; exact List.not_mem_nil h
+    · rintro (⟨_,h,_⟩ | ⟨_,_,h,_⟩) <;> exact List.not_mem_nil h
     · exact fire
     · exact .nil _
   have checked : SignalRegion.checkEmission layout mid.mem event = .ok () := by

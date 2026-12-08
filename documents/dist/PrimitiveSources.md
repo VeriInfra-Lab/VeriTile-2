@@ -391,6 +391,35 @@ wording beside the version-of-record evidence.
   the calling PE until all PEs have called `nvshmem_barrier_all`". Before that
   it "ensures completion of all previously issued memory stores and remote
   memory updates". The team form does the same over a team. The team-barrier description further states: "nvshmem_barrier ensures that all previously issued stores and remote memory updates, including AMOs and RMA operations, done by any of the PEs in the active set are complete before returning. On systems with only NVLink, updates are globally visible, whereas on systems with both NVLink and InfiniBand, NVSHMEM only guarantees that updates to the memory of a given PE are visible to that PE."
+  **How the model expresses E-NV13** (owner's decision of 2026-12-06, item (d)). Two
+  lowerings carry it, with different scopes:
+  - *Device PE barrier, M6* (#1091; `libshmem_device.barrier_all_block`, the only PE
+    barrier a front end lowers). Only the calling agent's own transfers count (D7), and
+    the guarantee sits at the arrival, as in the `barrier_all` wording ("Before that"):
+    `PendingArrival` (a case of `PendingFence`, `Exec.lean`) holds the caller's
+    rendezvous arrival back while the caller has a bound transfer pending, and
+    `BarrierCompletionEdge` (`HB.lean`) orders each such delivery before every member's
+    return, with D2 checked at the returning member. Transfers of another block or warp,
+    and unbound (W5) transfers, are not covered and remain `Fault`s when they outlive
+    their space (`DeliveryPremises.md`). A caller whose own bound transfer can never be
+    delivered stops silently at its arrival; only `CanCompleteFromEveryPrefix` reports it
+    (`tests/lean/dist/M6SilentDeadlock.lean`).
+  - *Host on-stream barrier, §5.9* (`host_barrier_on_stream`, unsigned
+    `HostBarrier.lean`). The barrier's proxy CTA on each PE first waits, for each counted
+    issuing agent `a` of every team PE's covered prefix, on `.delivered a` with `.ge c_a`,
+    where `c_a` comes from the issuer's own PE (`Call.plan`), then runs the rendezvous.
+    The existing counting and rendezvous edges give the order, with D2 at the destination.
+    It covers every counted unsignalled transfer of every team PE, whatever agent issued
+    it, and its counts are supplied per launch. Its rendezvous is a PE-barrier event, so
+    `PendingArrival` applies to the proxy's arrival, but it never holds there, because the
+    proxy issues no transfers.
+  - *Ledger rows* (`TargetLedger.md`, by the barrier their sources call; no row cites a
+    result that uses M6 yet). M6: D3 `all_to_all_v_2d_inter_node_kernel` and D6
+    `_copy_and_reset_and_barrier_all_kernel`, which call `barrier_all_block`; the T08
+    intra-node ring kernels of `reduce_scatter_mesh_fixed.py` call it too but have no row
+    of their own. §5.9: K13 and K14 (T06:398), K20 (RS:608), K21 and the primary T08
+    launch (RS:828), K3 (the fixed T03 initialization), D1 (the fixed host) and D5
+    (`D5:673`), which call `nvshmem_barrier_all_on_stream`.
 - **E-NV14** (NV-COLL, `nvshmem_sync`, `nvshmem_sync_all`). It blocks until all
   PEs of the team have called it and "only ensures completion and visibility of
   previously issued memory stores and does not ensure completion of remote
@@ -2166,7 +2195,11 @@ frozen tables change. Tests: `tests/lean/dist/HBRound.lean`, `tests/lean/dist/Li
      delivery count (M1). `LitC03.delivery_no_edge` and
      `LitC03.delivery_unordered` prove that the delivery then starts no `HB`
      edge at all, for every history in which no occurrence after the delivery
-     acquires that count (no later `quiet`, which the idiom does not contain),
+     acquires that count (no later `quiet`, which the idiom does not contain;
+     #819 Decision A orders a delivery before a later synchronization only
+     through such a `quiet`, by an agent of the issuer's PE) and no later PE-barrier (rendezvous) wait (M6,
+     #1091: a PE-barrier return is ordered after the issuer's own earlier
+     deliveries; CTA phase counters and `__syncthreads` give no such edge),
      so every later access to the destination by another agent races with it. LIT-c03 is one instance. With a non-blocking
      put the idiom is moreover undefined behaviour under D1 (LIT-c05);
      Tutorial 04's K6 and the MoE cross-node all-to-all have that form, to be

@@ -5,7 +5,7 @@ and physical SET that marks slot four empty. -/
 namespace VeriTile.Bench.T01.Fixed.SecondRetire
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open Execution HostSignals ConsumerOutput Retirement SecondTurn SecondPublish SecondCopy
-open private Site Site.next Site.state Site.emitted site park_prepared fireOne fired noFence from bench.dist.tutorials.T01.Proofs.Retirement
+open private Site Site.next Site.state Site.emitted site park_prepared fireOne fired noFence safeFence from bench.dist.tutorials.T01.Proofs.Retirement
 open private arrival group barrierCut after_acquire copy_step from bench.dist.tutorials.T01.Proofs.SecondCopy
 open private prologueStmt prologue_empty from bench.dist.tutorials.T01.Proofs.Execution
 open private appendRun appendOne from bench.dist.tutorials.T01.Proofs.HandoffExecution
@@ -65,7 +65,7 @@ private structure View (s : Config Cursor) (base : DistState) (tr : VeriTile.Dis
 private theorem invisible {s : Config Cursor} {base tr b e k} (v : View s base tr b)
     (here : s.pc consumer0 = some (.waiting e [] k)) (who : e.actor = consumer0)
     (noCells : e.event.accesses = [])
-    (safe : ∀ (b : Bump) (p : Addr) (o : MemOrder), e.event = .bump b → b.counter = .word p → b.mode ≠ .shmem o)
+    (safe : safeFence e)
     (enabled : Fire l s.toMachine e s.mem s.pending none) :
     ∃ f, step l s (.agent consumer0) f ∧ View f base (tr ++ [(consumer0,e.event)]) b ∧
       f.pc consumer0 = some (.ready (k [none])) := by
@@ -79,7 +79,7 @@ private theorem visit {s : Config Cursor} {base tr b pc target e} (v : View s ba
     (here : s.pc consumer0 = some (.ready pc)) (valid : pc.invalid = Bool.false)
     (hit : site pc b = some target) (ev : Site.emitted target = e) (who : e.actor = consumer0)
     (noCells : e.event.accesses = [])
-    (safe : ∀ (b : Bump) (p : Addr) (o : MemOrder), e.event = .bump b → b.counter = .word p → b.mode ≠ .shmem o)
+    (safe : safeFence e)
     (enabled : ∀ m : Machine, m.trace = tr → Fire l m e m.mem m.pending none) :
     ∃ f, Run l s [.agent consumer0,.agent consumer0] f ∧ View f base (tr ++ [(consumer0,e.event)]) (Site.state target) ∧
       f.pc consumer0 = some (.ready (Site.next target)) := by
@@ -102,20 +102,20 @@ private theorem retire {s : Config Cursor} (v : View s s.mem acquired barrierCut
     ∃ f, Run l s (List.replicate 9 (.agent consumer0)) f ∧
       f.trace = s.trace ++ retirementEvents ∧ f.mem.cell peerWord = .of .nat 2 ∧
       ∀ p, p ≠ peerWord → f.mem.cell p = s.mem.cell p := by
-  obtain ⟨a,arr,av,apc⟩ := invisible v here rfl rfl (by intro _ _ _ eq; cases eq; simp) (by
+  obtain ⟨a,arr,av,apc⟩ := invisible v here rfl rfl ⟨(by intro _ _ _ eq; cases eq; simp), (by intro _ _ eq; cases eq)⟩ (by
     apply Fire.bump _ _ 1
     intro _
     change some (Counter.value l.initialCount s.trace _) = some 1
     rw [v.observed]; rfl')
   obtain ⟨w,wr,wv,wpc⟩ := visit av apc (by rfl') (target := waitSite) (by rfl') (e:=phase) (by rfl') rfl rfl
-    (by intro _ _ _ eq; cases eq) (by
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (by
       intro m tr; apply Fire.wait _ _ _ _ _ 2 _ (Nat.le_refl _)
       change some (Counter.value l.initialCount m.trace _) = some 2
       rw [tr]; rfl')
   obtain ⟨h,hr,hv,hpc⟩ := visit wv wpc (by rfl') (target:=shmemSite) (by rfl') (e:=shmem) (by rfl') rfl rfl
-    (by intro _ _ _ eq; cases eq) (fun _ _ => Fire.fence _ _)
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (fun _ _ => Fire.fence _ _)
   obtain ⟨y,yr,yv,ypc⟩ := visit hv hpc (by rfl') (target:=sysSite) (by rfl') (e:=sys) (by rfl') rfl rfl
-    (by intro _ _ _ eq; cases eq) (fun _ _ => Fire.fence _ _)
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (fun _ _ => Fire.fence _ _)
   obtain ⟨n,ns,npc,_,frame,_,ntr⟩ := park y (by rfl') ypc yv.geo yv.localView (v:=notifySite) (by rfl')
   have event : Site.emitted notifySite = notify := by rfl'
   rw [event] at npc
@@ -129,7 +129,7 @@ private theorem retire {s : Config Cursor} (v : View s s.mem acquired barrierCut
     intro kind p mode mem; change (kind,p,mode) ∈ [(_,peerWord,_)] at mem
     simp only [List.mem_singleton,Prod.mk.injEq] at mem; rw [mem.2.1]; exact ⟨trivial,Or.inl rfl⟩)
     (fun _ p _ _ => free p) (by
-      apply noFence; intro b p o eq; cases eq; simp) permitted
+      exact noFence ⟨(by intro b p o eq; cases eq; simp), (by intro _ _ eq; cases eq)⟩) permitted
   refine ⟨_,.cons arr (appendRun wr (appendRun hr (appendRun yr (.cons ns (.cons set (.nil _)))))),?_,?_,?_⟩
   · calc
       _ = n.trace ++ [(consumer0,notify.event)] := by simp [fired,Machine.trace,Occurrence.event?,notify]
