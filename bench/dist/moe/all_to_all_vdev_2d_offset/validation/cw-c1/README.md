@@ -42,3 +42,17 @@ correspondence and historical four exact bm refusals remain unchanged.
 
 The standard-stack trial and full gate are separately checked on the
 review head, with receipts in [draft #988](https://github.com/VeriInfra-Lab/VeriTile-2/pull/988).
+
+## Standard-stack targeted build receipt
+
+The source/proof commit `ffa05d6fb6d82465c86ba0b4d0f9dd737ebf9050`
+was built using the ordinary Lake configuration:
+`lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial`.
+Exit 0 (3448/3448 jobs); Kernels rebuilt in 3638 s, the trial in 87 s.
+All seven `#axiomsClean` checks passed with only
+`propext`, `Quot.sound`, `Classical.choice`.
+See [official build log](official-build.log),
+[times and exit](official-build-times-exit.txt), and [SHA256SUMS](SHA256SUMS).
+
+This evidence-only commit leaves the source, proof and gate commands
+unchanged. It is not a substitute for the complete gate receipt.
