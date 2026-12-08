@@ -29,10 +29,24 @@ Line numbers refer to the unmodified pinned file (`a8fd95c2e19825c694aec4eed9a62
 ## Fixed variant (`all_to_all_single_2d_fixed.py`)
 
 [all_to_all_single_2d_fixed.py](all_to_all_single_2d_fixed.py) keeps `get_element_at`, `all_to_all_single_2d_kernel`, and `cp_from_recv_buf` byte-identical in AST and repairs the host wrapper `all_to_all_single_2d`:
-1. Always issues `nvshmem_barrier_all_on_stream()` between `all_to_all_single_2d_kernel` and `cp_from_recv_buf` and sets `is_intra_node = False` (**`(I), unverified`**, conditional on the open `host_barrier_on_stream` NVLink-path decision in `PrimitiveSources.md`, list bh: intended to unify intra- and inter-node completion under D2 where `host_barrier_on_stream` applies).
+1. Always issues `nvshmem_barrier_all_on_stream()` between `all_to_all_single_2d_kernel` and `cp_from_recv_buf` and sets `is_intra_node = False` (**`(I), unverified`**, conditional on the open `host_barrier_on_stream` NVLink-path decision in `PrimitiveSources.md`, list bh: intended to unify intra- and inter-node completion under D2 where `host_barrier_on_stream` applies; skipping `is_intra_node = True` also avoids K11 `barrier_all_intra_node_atomic_cas_block`, whose verified scope in this repository is strictly single-round from zeroed flags).
 2. Adds a trailing `nvshmem_barrier_all_on_stream()` after `cp_from_recv_buf` before returning so consecutive calls cannot race on `recv_buf` or `send_buf`.
 
-Neither the original nor the repaired variant is proved here; whole-launch verification belongs to [#182](https://github.com/VeriInfra-Lab/VeriTile-2/issues/182).
+## Proof suite (`#182`, abstract model of the repaired variant)
+
+The public contract [Contract.lean](Contract.lean) (zero `open private`), its proof modules under [Proofs/](Proofs/), and the public client [D1AllToAllSingle2D.lean](../../../../tests/lean/dist/D1AllToAllSingle2D.lean) (zero `open private`) verify the repaired host wrapper on a single-stream per-rank S4 model (`num_sm = 1`, zero `CountingEdge`s, `#axiomsClean`, `#print_trust_assumptions: none`):
+
+- **Single-call correctness (`Contract.single_call_correct`, [Proofs/SingleCall.lean](Proofs/SingleCall.lean)):** for arbitrary `p : Params` (`0 < p.H`, `p.FitsCapacity`), arbitrary `reach : ShmemReach` (including `.ownRank`), arbitrary `w : CellWrites`, and arbitrary `init : DistState`, proves `SoundLaunch`, `DRF` (via M6 `BarrierCompletionEdge` + PO, zero `CountingEdge`s), fault freedom, `CanCompleteFromEveryPrefix`, `Completes`, and `ImplementsAll` against signed S7 `AllToAllV p.compactLayout` (on `"output"`) and `AllToAllV p.slottedLayout` (on `"recv_buf"`), plus exact physical cell equality and frame on untouched cells.
+- **Consecutive two-call context reuse (`Contract.two_call_reuse_correct`, [Proofs/TwoCallReuse.lean](Proofs/TwoCallReuse.lean)):** for arbitrary `tp : TwoParams` (`0 < tp.H`, `tp.p1.FitsCapacity`, `tp.p2.FitsCapacity`) sharing one `AllToAllSingle2DContext` (`send_buf` and `recv_buf`) across two consecutive calls with independent split matrices `count1` and `count2` (`reach = .global`), proves `SoundLaunch`, `DRF` (zero `CountingEdge`s), fault freedom, `CanCompleteFromEveryPrefix`, `Completes`, and `ImplementsAll` establishing signed S7 `AllToAllV` for both Call 1 (`"output1"`) and Call 2 (`"output2"`), reused `"recv_buf"` and `"send_buf"`, and frame.
+- **Source correspondence ([Proofs/SourceBridge.lean](Proofs/SourceBridge.lean)):** `sender_put_from_source` lowers the compiled `putmem_nbi_block` site of `Kernels.all_to_all_single_2d_kernel` via `Shmem.Call.lower` literally to `p.putTransfer s d` for every `p : Params` and `(s, d)`; `copy_inter_3x2_verified` reflects compiled `Kernels.cp_from_recv_buf_inter` (`IS_INTRA_NODE = False`) at `W = 3, M = 4, H = 2`; `repaired_copy_skips_k11` confirms verbatim `Kernels.cp_from_recv_buf` skips K11 when `IS_INTRA_NODE = False`.
+- **Signed §5.9 `HostBarrier` admission (`Contract.host_barrier_admitted`, [Proofs/HostBarrier.lean](Proofs/HostBarrier.lean)):** proves zero stream joins, full team admission (`midTeam_admitted`, `trailTeam_admitted`, carrying only the signed §5.9 semantic source `same_rank_stream_join_order`), exact lowering plan (`midCall_plan`, `Trust assumptions: none`), `.ownRank` pairing restriction (`midCall_pairs_only_own_rank`), fresh host rendezvous counter (`host_counter_disjoint`), and the unjoined-stream drop control (`unjoined_send_dropped`).
+- **Negative counterexamples (`Contract.missing_mid_barrier_defects`, `Contract.missing_trailing_barrier_defects`, [Proofs/Negatives.lean](Proofs/Negatives.lean)):** for arbitrary `reach : ShmemReach` (including `.global`) and arbitrary `w : CellWrites`, constructs complete S4 runs exhibiting both a concrete `DataRace` (`¬ DRF`) on rank 1's `recv_buf[0]` and violation of signed S7 `AllToAllV` when (1) the mid-call `nvshmem_barrier_all_on_stream()` is omitted (stale `0 ≠ 20`), or (2) both mid-barriers are kept while the trailing barrier between two consecutive calls is omitted (pinned Finding 2: Call 2 overwrites rank 1's `recv_buf[0]` to `40 ≠ 20` before rank 1 runs Call 1's `cp_from_recv_buf`).
+
+### Scope and abstractions
+- **No floating-point claim:** payload cells are observed via dtype-erased S3 real-valued BF16 projections (`Layout.tensor`); D1 performs pure BF16 copy/unpack with no floating-point arithmetic.
+- **Abstracted launch and segments:** models `num_sm = 1` (one stream-ordered agent `rankAgent r` per rank); `copyAllSeg` and `stageSendSeg` abstract the tiled `cp_from_recv_buf` and `send_buf.copy_` loops.
+- **Reach:** single-call DRF holds at every `reach` (including `.ownRank`); two-call reuse uses `reach = .global` for the cross-rank WAR reuse edge on `recv_buf` (while `send_buf` reuse orders at `.ownRank`).
+- **NVLink list-`bh` boundary:** `nvshmem_barrier_all_on_stream()` completion of prior `putmem_nbi_block` puts on `NVSHMEMI_JOB_GPU_LDST` runs remains subject to the open owner decision in `PrimitiveSources.md` (`host_barrier_on_stream`, list bh).
 
 ## Reproduction and scope
 
@@ -40,8 +54,18 @@ From the repository root run:
 
 ```bash
 python3 -B bench/dist/moe/all_to_all_single_2d/check_sources.py
-lake build bench.dist.moe.all_to_all_single_2d.Kernels
+lake build bench.dist.moe.all_to_all_single_2d.Kernels \
+  bench.dist.moe.all_to_all_single_2d.Proofs.Layout \
+  bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier \
+  bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge \
+  bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall \
+  bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
+  bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
+  bench.dist.moe.all_to_all_single_2d.Contract \
+  tests.lean.dist.D1AllToAllSingle2D
 python3 -B scripts/check_docs.py
+python3 -B scripts/check_counting_edges.py
+python3 -B scripts/check_ledger_summary.py
 ```
 
 `check_sources.py` verifies the pinned SHA-256, checks all compiled roots directly in `Kernels.lean` (`all_to_all_single_2d_kernel`, verbatim `cp_from_recv_buf`, folded `IS_INTRA_NODE=True` `cp_from_recv_buf_intra`, and folded `IS_INTRA_NODE=False` `cp_from_recv_buf_inter`) and their typed `CallSignature` contracts via `scripts/bench/jit_correspondence.py`, checks the barrier prefix and `get_element_at` helper, checks the exact host delta of `all_to_all_single_2d_fixed.py`, and runs five self-checking rejection controls (mutating the compiled send operand, the send payload dtype `bf16` → `fp16`, the compiled verbatim copy body, the compiled inter-node copy body, and dropping the host fix).
