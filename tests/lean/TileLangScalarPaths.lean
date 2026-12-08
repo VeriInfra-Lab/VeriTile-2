@@ -76,7 +76,7 @@ private def related (p : Program) (xs ds : List Int) (evaluated : List (Except S
 
 private def overflow : Except String Int := .error "signed int32 overflow"
 private def rejected : Except String (List Int) :=
-  .error "unavailable scalar operator or incompatible operand types (#86)"
+  .error "unavailable scalar operator or incompatible operand types (outside Program.lower; see Program.evalExprThread)"
 
 private def add : Program := tilelang {
   @tilelang.jit def add(X, D): {

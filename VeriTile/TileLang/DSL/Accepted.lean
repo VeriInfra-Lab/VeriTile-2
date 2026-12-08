@@ -112,6 +112,88 @@ private def fits (args : List Argument) (count : Nat) (keys : List Name := []) :
   return pos.length == count && actual.length == rest.length && actual.length == keys.length &&
     keys.all actual.contains
 
+/-- Binders of an admitted loop header: one per `T.Parallel` extent, one per
+`T.Persistent` domain entry, otherwise one. -/
+def loopBinders (iter : Name) (args : List Argument) : Nat :=
+  if iter == `T.Parallel then args.length else match iter, args with
+    | `T.Persistent, .pos (.list d) :: _ => d.length
+    | _, _ => 1
+
+/-- The pinned Python signature of a tile operator or annotation (A3.6, #88): every
+parameter in declaration order, how many leading ones are required, and how many
+leading ones admission accepts. The rest (`annotations`, `batch`, `mbar`, hardware
+hints) parse but are not admitted; in TileLang mode any other keyword fails to parse. -/
+structure TileSignature where
+  params : List Name
+  required : Nat
+  admitted : Nat
+
+/-- Signatures at tile-ai/tilelang@35850c06, from the binding the CUDA facade exports. -/
+def tileSignature? : Name → Option TileSignature
+  -- tilelang/cuda/language/copy_op.py L19; the keywords after `dst` are keyword-only.
+  | `T.copy => some ⟨[`src, `dst, `coalesced_width, `disable_tma, `eviction_policy,
+      `prefer_instruction, `annotations, `loop_layout], 2, 2⟩
+  -- tilelang/cuda/language/gemm_op.py L32
+  | `T.gemm => some ⟨[`A, `B, `C, `transpose_A, `transpose_B, `policy, `clear_accum, `mbar,
+      `annotations], 3, 7⟩
+  -- tilelang/cuda/language/reduce_op.py L24, L45, L61
+  | `T.reduce_max | `T.reduce_min | `T.reduce_absmax =>
+    some ⟨[`buffer, `out, `dim, `clear, `batch, `nan_propagate, `annotations], 2, 4⟩
+  -- tilelang/language/reduce_op.py L239, L271, L443
+  | `T.reduce_sum => some ⟨[`buffer, `out, `dim, `clear, `batch, `annotations], 2, 4⟩
+  | `T.reduce_abssum => some ⟨[`buffer, `out, `dim, `batch, `annotations], 2, 3⟩
+  | `T.finalize_reducer => some ⟨[`reducer, `dst, `batch, `annotations], 1, 2⟩
+  -- tilelang/language/scan_op.py L88
+  | `T.cumsum => some ⟨[`src, `dst, `dim, `reverse, `annotations], 1, 4⟩
+  -- tilelang/language/fill_op.py L11, L48
+  | `T.fill => some ⟨[`buffer, `value, `annotations], 2, 2⟩
+  | `T.clear => some ⟨[`buffer, `annotations], 1, 1⟩
+  -- tilelang/cuda/language/atomic.py L12; tilelang/language/atomic.py L39, L128
+  | `T.atomic_add => some ⟨[`dst, `value, `memory_order, `return_prev, `use_tma, `annotations], 2, 2⟩
+  | `T.atomic_max | `T.atomic_min => some ⟨[`dst, `value, `memory_order, `return_prev, `annotations], 2, 2⟩
+  -- tilelang/language/annotations.py L31, L69
+  | `T.use_swizzle => some ⟨[`panel_size, `order, `enable], 1, 3⟩
+  | `T.annotate_layout => some ⟨[`layout_map], 1, 1⟩
+  | _ => none
+
+/-- Pinned signatures of the synchronization calls (A3.7, #89, syntax only), at
+tile-ai/tilelang@35850c06: `tilelang/language/builtin.py` L457 `mbarrier_wait_parity`,
+L498 `mbarrier_arrive`, L516 `mbarrier_expect_tx`, L963 `sync_threads`, L973
+`named_barrier_arrive`; `tilelang/language/copy_op.py` L232 `tma_copy` (keywords after
+`dst` are keyword-only). Admission of `mbarrier_arrive`, `mbarrier_wait_parity` and
+`tma_copy` keeps its A3.1 forms; the table adds the parse check and elaboration. -/
+def syncSignature? : Name → Option TileSignature
+  | `T.mbarrier_wait_parity => some ⟨[`mbarrier, `parity], 2, 2⟩
+  | `T.mbarrier_arrive => some ⟨[`mbarrier, `cta_id], 1, 1⟩
+  | `T.mbarrier_expect_tx => some ⟨[`mbarrier, `tx], 2, 2⟩
+  | `T.sync_threads => some ⟨[`barrier_id, `arrive_count], 0, 2⟩
+  | `T.named_barrier_arrive => some ⟨[`barrier_id, `thread_count], 2, 2⟩
+  | `T.tma_copy => some ⟨[`src, `dst, `barrier, `cluster_mask, `leader_scope_threads,
+      `eviction_policy, `annotations], 2, 3⟩
+  | _ => none
+
+/-- Python binding restricted to the admitted parameters: positional operands first,
+then distinct keywords for later admitted parameters, with every required one bound. -/
+def TileSignature.binds (sig : TileSignature) (args : List Argument) : Bool :=
+  let pos := (args.takeWhile fun | .pos _ => true | _ => false).length
+  let rest := args.drop pos
+  let keys := rest.filterMap fun | .keyword k _ => some k | _ => none
+  let allowed := sig.params.take sig.admitted
+  keys.length == rest.length && keys.Nodup && pos ≤ allowed.length &&
+    keys.all (allowed.drop pos).contains && ((sig.params.take sig.required).drop pos).all keys.contains
+
+/-- TileScale keeps the fixed operator forms it had before #88: `tileSignature?` is pinned to
+TileLang, and the TileScale pin's signatures differ (`finalize_reducer(reducer, batch=1)`). -/
+private def tileScaleOp (n : Name) (args : List Argument) : Bool :=
+  match n with
+  | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
+  | `T.copy | `T.fill => fits args 2
+  | `T.atomic_add => fits args 2 || fits args 2 [`dst_pe]
+  | `T.reduce_sum => fits args 3 || fits args 2 [`dim]
+  | `T.reduce_max => fits args 2 [`dim, `clear]
+  | `T.gemm => [[], [`policy], [`transpose_A], [`transpose_B], [`transpose_B, `policy]].any (fun keys => fits args 3 keys)
+  | _ => false
+
 private inductive Context where | expression | statement | iterator | prelude
   deriving BEq, Inhabited
 
@@ -126,21 +208,24 @@ private abbrev Helpers := List LocalCall
 private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : Name) (args : List Argument) : Bool :=
   if ctx == .iterator then match n with
     | `T.Parallel => fits args 1 || fits args 2
-    | `T.Pipelined => fits args 1 [`num_stages] || fits args 2 [`num_stages]
-    | `range => fits args 1
+    | `T.Pipelined => fits args 1 || fits args 2 || fits args 1 [`num_stages] || fits args 2 [`num_stages]
+    -- A3.5 (#87): the remaining loop forms of `tilelang/language/loop.py` at the pin.
+    | `T.Serial | `T.serial | `range => fits args 1 || fits args 2 || fits args 3
+    | `T.Vectorized | `T.vectorized => fits args 1 || fits args 2
+    | `T.Persistent => (fits args 3 || fits args 4 || fits args 3 [`group_size]) &&
+        args.head?.any fun | .pos (.list d) => !d.isEmpty | _ => false
     | _ => false
   else if ctx == .statement then match n with
-    | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
-    | `T.copy | `T.fill | `T.atomic_add => fits args 2 ||
-        (mode == .tileScale && n == `T.atomic_add && fits args 2 [`dst_pe])
     | `T.tma_copy => fits args 2 [`barrier] ||
         (mode == .tileScale && fits args 2 [`barrier, `leader_thread_extent])
     | `T.mbarrier_arrive => fits args 0 [`mbarrier]
     | `T.mbarrier_wait_parity => fits args 0 [`mbarrier, `parity]
-    | `T.reduce_sum => fits args 3 || fits args 2 [`dim]
-    | `T.reduce_max => fits args 2 [`dim, `clear]
-    | `T.gemm => [[], [`policy], [`transpose_A], [`transpose_B], [`transpose_B, `policy]].any (fun keys => fits args 3 keys)
-    | _ => helpers.any fun h => h.asStatement && h.name == n && fits args h.arity
+    -- A3.7 (#89), syntax only: the whole-block barrier, or both `barrier_id` and
+    -- `arrive_count`; one operand alone has no documented reading.
+    | `T.sync_threads => (syncSignature? n).any (·.binds args) && (args.length == 0 || args.length == 2)
+    | `T.named_barrier_arrive | `T.mbarrier_expect_tx => (syncSignature? n).any (·.binds args)
+    | _ => (if mode == .tileLang then (tileSignature? n).any (·.binds args) else tileScaleOp n args) ||
+        helpers.any fun h => h.asStatement && h.name == n && fits args h.arity
   else if ctx == .prelude then match n with
     | `T.ceildiv | `T.min | `T.max | `T.empty => fits args 2
     | `math.ceil | `T.const => fits args 1
@@ -231,7 +316,7 @@ private def statementOK (m : Mode) (hs : Helpers) (insideKernel : Bool) : Statem
       a.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x) &&
       b.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x)
   | .loop bs iter args body => !body.isEmpty && bs.all sourceIdentifier && bs.Nodup &&
-      callAllowed m .iterator [] iter args && bs.length == (if iter == `T.Parallel then args.length else 1) &&
+      callAllowed m .iterator [] iter args && bs.length == loopBinders iter args &&
       args.all (argOK m .expression hs) && body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
   | .kernel .. => false
   | .role n body => !body.isEmpty && valueOK m .expression hs n &&

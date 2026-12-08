@@ -92,6 +92,11 @@ private def error? (p : Program) : Option String :=
 
 #guard error? (tilelang {
   @tilelang.jit def f(): {Y = T.empty([4], T.int32);
+    with T.Kernel(4, threads=1) as b: {Y[b, 0] = 1}; return Y}
+}) == some "tensor indexing requires a checked one-dimensional coordinate (outside Program.lower; see Program.evalExprThread)"
+
+#guard error? (tilelang {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
     with T.Kernel(4, threads=1) as b: {T.clear(Y)}; return Y}
 }) == some "T.clear needs an operator or synchronization contract (#85–#90)"
 
