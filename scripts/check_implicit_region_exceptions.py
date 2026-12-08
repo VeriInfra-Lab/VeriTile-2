@@ -120,62 +120,94 @@ def check_no_persistent_consumer(root, files):
     print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")
 
 
-_CMD_KEYWORDS = (
-    r"attribute|def|theorem|lemma|abbrev|instance|opaque|example|axiom|"
-    r"structure|inductive|class|notation|infix[lr]?|prefix|postfix|macro|"
-    r"macro_rules|syntax|elab|export|variable|universe|namespace|section|end|"
-    r"open|private|protected|noncomputable|local|scoped|set_option"
+# Exact comment-free, whitespace-normalized text pinned for each allowed E3/E5 segment (#1339, option B).
+# Any change to one of these four segments fails the check until its pin is updated in the same PR.
+PINNED_D5_RETURN_SEGMENT = (
+    "theorem d5NonPersistentPublishNoRegionRoster : "
+    "let publish := Bench.MoeReduceAR.nonPersistentPublish counter flag "
+    "publish.regionPrograms args count initial source other w valid inputs = none := rfl"
 )
-_INDENTED_CMD_RE = re.compile(rf"^[ \t]+(?:@\[|(?:{_CMD_KEYWORDS})\b)", re.M)
-_HEADER_EXTRA_CMD_RE = re.compile(rf"@\[|\b(?:{_CMD_KEYWORDS})\b")
+PINNED_D5_PRODUCER_SEGMENT = (
+    'private def counterCut : Option Body := do '
+    'let b := nonPersistentPublish "counter" "barrier" '
+    'let .branch _ yes [] ← b.nodes[4]? | none '
+    'return { b with nodes := yes }'
+)
+PINNED_E5_ROOT_SEGMENT = (
+    "private def root (persistent : Bool) : Body := "
+    "let build := if persistent then MoE.D4.moe_gather_rs_grouped_gemm_persistent_kernel.kernel "
+    "else MoE.D4.moe_gather_rs_grouped_gemm_kernel.kernel "
+    'build "a" "b" "c" "scale" "gather" "expert" "rows" "counter" "ready" '
+    "256 64 2 64 1 16384 256 1 256 1 (fun _ => 0)"
+)
+PINNED_E5_COUNTERCUT_SEGMENT = (
+    "def counterCut (persistent : Bool) : Option Body := do "
+    "let b := root persistent "
+    "let enclosing ← if persistent then do "
+    "let .loop _ _ tile ← b.nodes[1]? | none "
+    "pure tile "
+    "else do "
+    "let .branch _ tile [] ← b.nodes[3]? | none "
+    "pure tile "
+    "let .branch _ yes [] ← enclosing[if persistent then 4 else 5]? | none "
+    "return {b with nodes := yes}"
+)
 
 
-def _col0_segments(code):
-    """Split masked Lean code at every line starting in column 0 (`^\\S`).
-    Returns `(header_line, segment_text)` pairs covering every byte of `code`
-    so attributes (`@[...]`), `opaque`, `notation`, `open ... renaming`,
-    `variable`, and bare preamble lines cannot hide inside a preceding decl."""
-    starts = [m.start() for m in re.finditer(r"^\S", code, re.M)]
+def _normalize_ws(text):
+    return " ".join(text.split())
+
+
+def _col0_segments(masked_code, comment_free_code):
+    """Split Lean code at every line starting in column 0 (`^\\S`) in `masked_code`
+    (comments and string literals blanked while preserving exact byte offsets).
+    Returns `(header_line, masked_segment, comment_free_segment)` triples covering
+    every byte of the file."""
+    if len(masked_code) != len(comment_free_code):
+        raise ValueError("masked_code and comment_free_code length mismatch")
+    starts = [m.start() for m in re.finditer(r"^\S", masked_code, re.M)]
     segments = []
     if starts and starts[0] > 0:
-        segments.append(("", code[:starts[0]]))
-    elif not starts and code.strip():
-        segments.append(("", code))
+        segments.append(("", masked_code[:starts[0]], comment_free_code[:starts[0]]))
+    elif not starts and masked_code.strip():
+        segments.append(("", masked_code, comment_free_code))
     for idx, start in enumerate(starts):
-        end = starts[idx + 1] if idx + 1 < len(starts) else len(code)
-        seg = code[start:end]
-        header = seg.splitlines()[0] if seg else ""
-        segments.append((header, seg))
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(masked_code)
+        mseg = masked_code[start:end]
+        cseg = comment_free_code[start:end]
+        header = mseg.splitlines()[0] if mseg else ""
+        segments.append((header, mseg, cseg))
     return segments
 
 
-def _check_single_allowed_segment(code, token_pat, allowed_header_re, error_prefix, *, skip_header_re=None):
-    """Require every match of `token_pat` in `code` to fall inside one column-0
-    segment matching `allowed_header_re`, with no extra command keyword on the
-    header line and no indented command-keyword line inside the segment body."""
+def _check_single_allowed_segment(
+    masked_code,
+    comment_free_code,
+    token_pat,
+    pinned_segment,
+    error_prefix,
+    *,
+    skip_pinned=None,
+):
+    """Require every match of `token_pat` in `masked_code` to fall inside one
+    column-0 segment whose comment-free, whitespace-normalized text matches
+    `pinned_segment` exactly (excluding any segment matching `skip_pinned`)."""
+    expected = _normalize_ws(pinned_segment)
+    skip_norm = _normalize_ws(skip_pinned) if skip_pinned is not None else None
     matches = []
-    for header, seg in _col0_segments(code):
-        if skip_header_re is not None and skip_header_re.match(header):
+    for header, mseg, cseg in _col0_segments(masked_code, comment_free_code):
+        if skip_norm is not None and _normalize_ws(cseg) == skip_norm:
             continue
-        if token_pat.search(seg):
-            matches.append((header, seg))
+        if token_pat.search(mseg):
+            matches.append((header, cseg))
     headers = [h for h, _ in matches]
     if len(matches) != 1:
         raise ValueError(f"{error_prefix}, found in {headers}")
-    header, seg = matches[0]
-    m = allowed_header_re.match(header)
-    if not m:
-        raise ValueError(f"{error_prefix}, found in {headers}")
-    extra_hdr = _HEADER_EXTRA_CMD_RE.search(header[m.end():])
-    if extra_hdr:
+    header, cseg = matches[0]
+    if _normalize_ws(cseg) != expected:
         raise ValueError(
-            f"{error_prefix}: unexpected command `{extra_hdr.group(0)}` on header line {header!r}"
-        )
-    body = "\n".join(seg.splitlines()[1:])
-    indented = _INDENTED_CMD_RE.search(body)
-    if indented:
-        raise ValueError(
-            f"{error_prefix}: unexpected indented command `{indented.group(0).strip()}` inside segment"
+            f"{error_prefix}: pinned segment text mismatch (header {header!r}); "
+            f"update the pin in scripts/check_implicit_region_exceptions.py in the same PR"
         )
 
 
@@ -184,10 +216,11 @@ def check_d5_nonpersistent_countercut_only(root, files):
     seeing, codes = _seeing_module(root, files, AR_MODULE)
     # Remaining textual gap: `AR_PUBLISH` (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)
     # is allowed whole, so an alias or re-export defined inside `Kernels.lean` itself
-    # is not caught by this check. Inside `MoeReturn.lean` and `Producer.lean`, splitting
-    # at every column-0 line plus rejecting extra same-line or indented command keywords
-    # inside the allowed segment fails closed on attributes, `opaque`, `notation`,
-    # `open ... renaming`, indented decls, and same-line decls.
+    # is not caught by this check. Inside `MoeReturn.lean` and `Producer.lean`, this
+    # check splits at every column-0 line of the comment/string-masked file and pins
+    # the exact comment-free, whitespace-normalized text of the single allowed segment
+    # (`PINNED_D5_RETURN_SEGMENT` and `PINNED_D5_PRODUCER_SEGMENT`); any edit to an
+    # allowed segment fails until its pin is updated in the same PR (#1339).
     other_users = sorted(
         name for name in seeing - AR_NONPERSISTENT_ALLOWED
         if re.search(r"\b" + AR_NONPERSISTENT + r"\b", codes.get(name, ""))
@@ -206,18 +239,22 @@ def check_d5_nonpersistent_countercut_only(root, files):
     # Match both qualified `MoeReduceAR.nonPersistentPublish` and bare `nonPersistentPublish`,
     # while excluding D4's `MoeReduceRS.nonPersistentPublish`.
     d5_return_pat = re.compile(r"(?<!MoeReduceRS\.)\b" + AR_NONPERSISTENT + r"\b")
+    moe_return_comment_free = lean_code_mask((root / MOE_RETURN).read_text(), strings=False)
     _check_single_allowed_segment(
         codes[MOE_RETURN],
+        moe_return_comment_free,
         d5_return_pat,
-        re.compile(r"^theorem\s+d5NonPersistentPublishNoRegionRoster\b"),
+        PINNED_D5_RETURN_SEGMENT,
         f"{MOE_RETURN}: MoeReduceAR.{AR_NONPERSISTENT} must appear only in "
         f"`theorem d5NonPersistentPublishNoRegionRoster`",
     )
     if AR_PRODUCER in codes:
+        ar_producer_comment_free = lean_code_mask((root / AR_PRODUCER).read_text(), strings=False)
         _check_single_allowed_segment(
             codes[AR_PRODUCER],
+            ar_producer_comment_free,
             re.compile(r"\b" + AR_NONPERSISTENT + r"\b"),
-            re.compile(r"^private\s+def\s+counterCut\b"),
+            PINNED_D5_PRODUCER_SEGMENT,
             f"{AR_PRODUCER}: {AR_NONPERSISTENT} must appear only in `private def counterCut`",
         )
         print(
@@ -238,7 +275,9 @@ def check_e5_countercut_only(root, files):
     if re.search(r"\bpersistentPublish\b", rs_code):
         raise ValueError(f"{PUBLISH} must not define persistentPublish (deleted per #1213)")
     # shortcut: allows `ControlKernels.lean` whole (so an internal reuse there is not caught).
-    # Inside `Producer.lean`, uses the same column-0 + same-line/indented-command check as E3.
+    # Inside `Producer.lean`, splits at every column-0 line and pins the exact comment-free,
+    # whitespace-normalized text of `private def root` (`PINNED_E5_ROOT_SEGMENT`) and
+    # `def counterCut` (`PINNED_E5_COUNTERCUT_SEGMENT`) (#1339).
     other_users = []
     for name in files:
         if name in E5_ALLOWED:
@@ -248,20 +287,23 @@ def check_e5_countercut_only(root, files):
             other_users.append(name)
     if other_users:
         raise ValueError(f"{E5_KERNEL} (A14 exception E5) is counterCut-only; referenced in {sorted(other_users)}")
-    producer_code = lean_code_mask((root / PRODUCER).read_text())
-    root_header_re = re.compile(r"^private\s+def\s+root\b")
+    producer_raw = (root / PRODUCER).read_text()
+    producer_code = lean_code_mask(producer_raw)
+    producer_comment_free = lean_code_mask(producer_raw, strings=False)
     _check_single_allowed_segment(
         producer_code,
+        producer_comment_free,
         re.compile(r"\b" + E5_KERNEL + r"\b"),
-        root_header_re,
+        PINNED_E5_ROOT_SEGMENT,
         f"{PRODUCER}: {E5_KERNEL} must appear only in `private def root`",
     )
     _check_single_allowed_segment(
         producer_code,
+        producer_comment_free,
         re.compile(r"\broot\b"),
-        re.compile(r"^(?:private\s+)?def\s+counterCut\b"),
+        PINNED_E5_COUNTERCUT_SEGMENT,
         f"{PRODUCER}: `root` must be referenced only by `counterCut`",
-        skip_header_re=root_header_re,
+        skip_pinned=PINNED_E5_ROOT_SEGMENT,
     )
     print(f"MoE.D4.{E5_KERNEL}.kernel (E5) is referenced only via {PRODUCER}:counterCut.")
 
