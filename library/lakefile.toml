@@ -701,6 +701,7 @@ globs = [
   "tests.lean.dist.Tutorial06Put",
   "tests.lean.dist.Tutorial06Shard",
   "tests.lean.dist.Tutorial06ShardReaders",
+  "tests.lean.dist.Tutorial06FallbackBarrier",
   "tests.lean.dist.Tutorial06Order",
   "tests.lean.dist.Tutorial06Handoff",
   "tests.lean.dist.Tutorial06Correct",
@@ -756,6 +757,7 @@ globs = [
   "tests.lean.dist.RosterPhaseLag",
   "tests.lean.dist.RankSegment",
   "tests.lean.dist.Tutorial05QuotedLaunch",
+  "tests.lean.dist.Tutorial05SourceOrderedRanks",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own

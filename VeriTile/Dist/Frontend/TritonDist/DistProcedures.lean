@@ -8,7 +8,7 @@ import VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
 specifies the callee's ABI, constexpr defaults and whether each lane invokes
 its source. The default adapter permits a synthetic lane scope only for a single complete
 root invocation (apart from pure leading constexpr declarations). The separate
-explicit checked adapter is the proposed ck(b) call-site reading; a fragment
+explicit checked adapter is the signed ck(b) call-site reading (A14); a fragment
 must establish the entry and exit conditions on its source paths before it can
 obtain A14 handoffs. Actual explicit SIMT
 regions in a source procedure still pass through the existing region checks.
@@ -38,7 +38,7 @@ structure Binding where
   signature : CallSignature
   defaults : List (String × DefaultValue) := []
   /-- Each lane executes this source. The default adapter admits only a
-  complete root; the explicit checked adapter also requires the proposed
+  complete root; the explicit checked adapter also requires the signed
   ck(b) source-path evidence for a fragment. -/
   lane : Bool := Bool.false
 
@@ -448,8 +448,8 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
 
 scoped syntax (name := distProcedures) "with_dist_procedures " "[" tritonCallBinding,* "]" " in " term:lead : term
 
-/-- Explicit opt-in to the proposed ck(b) checked scope. Not part of the
-signed default reading; every fragment must pass the source path check. -/
+/-- Explicit opt-in to the ck(b) checked scope (A14 lane-source call clause,
+signed 2026-12-06); every fragment must pass the source path check. -/
 scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[" tritonCallBinding,* "]" " in " term:lead : term
 
 @[term_elab distProcedures, term_elab checkedDistProcedures] def elaborate : TermElab := fun wrapper expected => do

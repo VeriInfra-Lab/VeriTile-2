@@ -1,5 +1,6 @@
 import bench.dist.moe.ControlKernels
 import bench.dist.moe.moe_reduce_rs.Kernels
+import bench.dist.moe.moe_reduce_ar.Kernels
 import VeriTile.Dist.Frontend.TritonExt.MoeControls
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
@@ -99,10 +100,24 @@ theorem nonPersistentPublishNoRegionRoster :
     let publish := Bench.MoeReduceRS.nonPersistentPublish counter flag
     publish.regionPrograms args count initial source other w valid inputs = none := rfl
 
+/-- A14 exception E3 (signed 2026-12-06): the terminal D5 counter publication
+has no launch-derived A14 roster. -/
+theorem d5NonPersistentPublishNoRegionRoster :
+    let publish := Bench.MoeReduceAR.nonPersistentPublish counter flag
+    publish.regionPrograms args count initial source other w valid inputs = none := rfl
+
+/-- A14 exception E4 (signed 2026-12-06, source correspondence only): the D5
+persistent-loop publication excerpt has no launch-derived A14 roster. -/
+theorem d5PersistentPublishNoRegionRoster :
+    let publish := Bench.MoeReduceAR.persistentPublish counter flag
+    publish.regionPrograms args count initial source other w valid inputs = none := rfl
+
 end
 
 #axiomsClean d4ProducerNoRegionRoster
 #axiomsClean nonPersistentPublishNoRegionRoster
+#axiomsClean d5NonPersistentPublishNoRegionRoster
+#axiomsClean d5PersistentPublishNoRegionRoster
 
 set_option maxRecDepth 16000 in
 /-- Neither the loaded-M D4 producer nor its final publication slice is a
@@ -133,6 +148,31 @@ private def nested : ComputeKernel :=
       if i >= 1:
         return
     after = tl.program_id(axis=0)
+  }
+
+-- #1213 (owner decision list ec, item 5): latent D5 persistent quotation
+-- (`bench/dist/moe/moe_reduce_ar/SourceCases.lean.in:254-260`, pinned D5:479-485).
+-- Once the GEMM parse gap in `moe_gather_ar_grouped_gemm_persistent_kernel` is
+-- closed, its loop-nested `thread_idx = tid(axis=0)` publication must be refused
+-- at default A14 rather than silently taking the ordinary CTA-program reading.
+private def d5PersistentTailSig : CallSignature where
+  pointers := [("counter_ptr", .i32), ("barrier_ptr", .i32)]
+  scalars := [("total_blocks", .integer), ("NUM_SMS", .integer), ("group_id", .integer),
+              ("num_block_m", .integer), ("tiles_n_this_group", .integer)]
+
+/-- error: TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form -/
+#guard_msgs in
+example (counter_ptr barrier_ptr : RegionName) : Body :=
+  with_triton_signature d5PersistentTailSig in triton {
+    sm_id = tl.program_id(axis=0)
+    for pid in range(sm_id, total_blocks, NUM_SMS):
+        thread_idx = tid(axis=0)
+        __syncthreads()
+        if thread_idx == 0:
+            count = atomic_add(counter_ptr + group_id, 1, semantic="release", scope="gpu")
+            if count == num_block_m * tiles_n_this_group - 1:
+                atomic_add(barrier_ptr + group_id, 1, semantic="release", scope="sys")
+                tl.store(counter_ptr + group_id, 0)
   }
 
 end VeriTile.Tests.MoeReturn

@@ -64,6 +64,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_bench_staging_imports.py"
           "python3 scripts/check_import_paths.py"
           "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
+          "python3 scripts/check_counting_edges.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_counting_edges.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
@@ -154,6 +156,7 @@ else
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
              "python3 scripts/check_moe_control_sources.py"
              "python3 scripts/check_implicit_region_exceptions.py"
+             "python3 scripts/check_a14_lane_source_text.py"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
@@ -299,6 +302,7 @@ else
              "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.Tutorial06Put tests.lean.dist.Tutorial06Shard"
              "lake build bench.dist.tutorials.T06.Proofs.FlatShard bench.dist.tutorials.T06.Proofs.ShardReaders tests.lean.dist.Tutorial06ShardReaders"
+             "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrier tests.lean.dist.Tutorial06FallbackBarrier"
              "lake build tests.lean.dist.Tutorial06Order"
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier tests.lean.dist.HostBarrierPrefix"
              "lake build tests.lean.dist.StorePublication"
@@ -313,7 +317,7 @@ else
              "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair"
              "python3 -B bench/dist/moe/moe_reduce_rs/check_sources.py --repair-controls")
-  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace"
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol"
              "python3 bench/dist/moe/moe_reduce_ar/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
@@ -342,7 +346,7 @@ else
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
-             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment tests.lean.dist.Tutorial05QuotedLaunch"
+             "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment tests.lean.dist.Tutorial05QuotedLaunch tests.lean.dist.Tutorial05SourceOrderedRanks"
              "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
              "python3 bench/dist/tutorials/T05/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeRounds tests.lean.dist.Tutorial06NativeRounds")

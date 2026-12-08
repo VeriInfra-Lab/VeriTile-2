@@ -95,6 +95,9 @@ opaque simt_region_handoff : Prop
 /-- A15. Each T05 rank's host scatter loop acts as one serial copy agent per sender. -/
 opaque t05_host_scatter_copy : Prop
 
+/-- A16. Opt-in 1-D group-zero CUDA warp shuffle and lane-ID premise (PrimitiveSources.md §7 A16). -/
+opaque cuda_warp_shuffle_premise : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -234,15 +237,21 @@ def triton_cta_single_barrier_participant : TrustAssumption :=
 
 def simt_region_handoff : TrustAssumption :=
   semantic `simt_region_handoff Assumption.simt_region_handoff
-    ("PrimitiveSources.md A14, signed on #840. Same-CTA entry and exit handoffs " ++
-     "for explicit regions and source-checked implicit regions at 7908e4ea.")
-    ["D1 cp_from_recv_buf", "K3", "K4"]
+    ("PrimitiveSources.md A14, signed on #840; lane-source call clause signed on #183 " ++
+     "(2026-12-06). Same-CTA entry and exit handoffs for explicit regions, " ++
+     "source-checked implicit regions and checked lane-source calls at 7908e4ea.")
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel"]
 
 def t05_host_scatter_copy : TrustAssumption :=
   semantic `t05_host_scatter_copy Assumption.t05_host_scatter_copy
     ("PrimitiveSources.md §7 A15; Triton-distributed 7908e4ea, T05:171-200 host " ++
      "scatter loop represented as one copy segment per sender.")
     ["K10"]
+
+def cuda_warp_shuffle_premise : TrustAssumption :=
+  semantic `cuda_warp_shuffle_premise Assumption.cuda_warp_shuffle_premise
+    "PrimitiveSources.md §7 A16"
+    ["K-M D2"]
 
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
@@ -265,7 +274,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.typed_flag_bounded_count, ``typed_flag_bounded_count),
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant),
       (``Assumption.simt_region_handoff, ``simt_region_handoff),
-      (``Assumption.t05_host_scatter_copy, ``t05_host_scatter_copy)]
+      (``Assumption.t05_host_scatter_copy, ``t05_host_scatter_copy),
+      (``Assumption.cuda_warp_shuffle_premise, ``cuda_warp_shuffle_premise)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name

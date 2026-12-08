@@ -80,7 +80,7 @@ EXPECTED_DIAGNOSTICS = [
     "<input>:18:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr",
     "tl.cdiv lhs: dtype mismatch",
     "<input>:20:29: expected distributedCallExpr, extraCallExpr or profilerCallExpr",
-    "tl.cdiv lhs: dtype mismatch",
+    "TritonDist: unsupported tid() use outside a SIMT region or recognized A14 thread-0 form",
     "<input>:48:58: expected tritonDType",
 ]
 
@@ -232,6 +232,25 @@ def check_all(source, lean, fixture, run_lean=True):
         if nodes(body) != nodes("\n".join(lines[start - 1 : stop])):
             raise ValueError(f"synchronization slice {name} differs from pinned lines {start}-{stop}")
 
+    # Check compiled reduceTopkAllreduceBody in Kernels.lean against pinned
+    # reduce_topk_allreduce_kernel (modulo only the two host-fixed specializations:
+    # dtype=symm_reduce_buffer.dtype.element_ty -> dtype=tl.bfloat16 at pin line 637,
+    # and use_cooperative=use_cooperative -> use_cooperative=True matching D5:687).
+    ar_body_lean = lean.split("def reduceTopkAllreduceBody", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
+    ar_src_fn = kernels["reduce_topk_allreduce_kernel"]
+    ar_src_text = textwrap.dedent("\n".join(lines[ar_src_fn.body[0].lineno - 1 : ar_src_fn.end_lineno]))
+    if "dtype=symm_reduce_buffer.dtype.element_ty" not in ar_src_text:
+        raise ValueError("expected dtype=symm_reduce_buffer.dtype.element_ty in reduce_topk_allreduce_kernel")
+    if "use_cooperative=use_cooperative" not in ar_src_text:
+        raise ValueError("expected use_cooperative=use_cooperative in reduce_topk_allreduce_kernel")
+    ar_src_spec = ar_src_text.replace(
+        "dtype=symm_reduce_buffer.dtype.element_ty", "dtype=tl.bfloat16", 1
+    ).replace(
+        "use_cooperative=use_cooperative", "use_cooperative=True", 1
+    )
+    if nodes(ar_body_lean) != nodes(ar_src_spec):
+        raise ValueError("reduceTopkAllreduceBody in Kernels.lean differs from pinned reduce_topk_allreduce_kernel beyond the two documented specializations")
+
     # Check swizzle helper against shared SourceHelpers.swizzleN (omitting only the docstring).
     if "abbrev swizzle_2d_by_group_n := VeriTile.Dist.Frontend.TritonExt.SourceHelpers.swizzleN\n" not in lean:
         raise ValueError("Kernels.lean must bind swizzle_2d_by_group_n to SourceHelpers.swizzleN")
@@ -306,6 +325,10 @@ def run_negative_controls(source, lean, fixture):
             1,
         ),
         lean, fixture, run_lean=False))
+    # 6. Mutated compiled reduceTopkAllreduceBody in Kernels.lean.
+    rejects("mutated-compiled-ar-body", lambda: check_all(
+        source, lean.replace("final_vals += peer_vals", "final_vals -= peer_vals", 1),
+        fixture, run_lean=False))
 
 
 def main():
@@ -320,9 +343,10 @@ def main():
     total_sync = sum(len(v) for v in EXPECTED_SYNC.values())
     print(
         f"D5 moe_reduce_ar: 6 JIT roots, {total_sync} sync/token/symm_at sites, "
-        f"4 compiled slices, 6 swizzle statements (docstring omitted), "
+        f"4 compiled slices, 1 compiled complete consumer body (reduceTopkAllreduceBody), "
+        f"6 swizzle statements (docstring omitted), "
         f"5 complete verbatim bodies ({sum(stmt_counts.values())} top-level statements), "
-        f"host ABI/order, 5 exact frontend diagnostics, and 5 rejection controls verified."
+        f"host ABI/order, 5 exact frontend diagnostics, and 6 rejection controls verified."
     )
 
 

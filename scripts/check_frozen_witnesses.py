@@ -3,9 +3,13 @@
 
 A reviewer checks that the instance in the note is non-degenerate. The gate
 checks coverage, a tracked source, the declaring module, the declaration kind,
-its dependency on the claimed statement, absence of transitive sorryAx, absence
-of unapproved Prop-typed premises or empty data binders (#1182), and reports
-data binders whose types it cannot show inhabited. Only `@[reducible]`
+its transitive dependency on the claimed statement within repo modules (indirect
+use through helper definitions and higher-level theorems is accepted: 27 signed
+rows rely on it in the real table; #1215), absence of transitive sorryAx, absence
+of unapproved Prop-typed premises or empty data binders (#1182; registered trust
+assumptions from `VeriTile/Dist/Assumptions.lean` that the signed statement itself
+carries with identical arguments and instances pass without an exemption, #1251),
+and reports data binders whose types it cannot show inhabited. Only `@[reducible]`
 definitions and `let` bindings are unfolded when inspecting witness binders, so
 a premise hidden behind a plain `def` is not seen. Only signatures already in
 the coordinator's census at 1b27e5c27 can receive a reasoned exemption.
@@ -24,6 +28,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 
 from check_frozen_statements import ROOT, STATEMENTS, STATEMENT_HEADER, read
 
@@ -56,8 +61,9 @@ VeriTile.Bench.NanoGPT.CrossEntropy.wrong_ignoreIndex_differs
 # Witnessed signed rows whose witness theorem legitimately carries a Prop-typed premise
 # (census of documents/dist/FrozenWitnesses.tsv for #1182). Exact `(statement, witness theorem)`
 # pairs mapped to a non-empty reason; check_frozen_base.py treats this map as shrink-only
-# (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), and stale entries fail.
-PROP_PREMISE_EXEMPT = {
+# (growth requires owner approval via VERITILE_FROZEN_OVERRIDE), rejects runtime mutation
+# forms (#1215), and stale entries fail.
+PROP_PREMISE_EXEMPT = types.MappingProxyType({
     ('VeriTile.Dist.AgentProgram.ofBody_steps', 'VeriTile.Tests.SegmentSlicing.cannotSkipCut'):
         'cannotSkipCut is parameterized over any context with cuts ctx = some es.',
     ('VeriTile.Dist.CountingEdge.hb', 'VeriTile.Tests.Counting.counted'):
@@ -76,27 +82,78 @@ PROP_PREMISE_EXEMPT = {
         'appendixHandoffEdges quantifies over cmp in [.eq, .ge] to cover both wait readings.',
     ('VeriTile.Tests.ScopeCheckTutorial01.original_handoffs', 'VeriTile.Tests.FrozenScopeTutorial01.originalHandoffsUnsynchronized'):
         'originalHandoffsUnsynchronized quantifies over cmp in [.eq, .ge] to cover both wait readings.',
-}
+})
 
 LEAN = r'''
 open Lean Meta
 
+-- Extract closed top-level Prop binder domains whose head constant is a built-in
+-- registered trust assumption (`VeriTile/Dist/Assumptions.lean`). Unfolds only `let`
+-- and `@[reducible]` definitions, matching `inspectWitnessBinders`.
+private partial def collectRegisteredTrustPremises (registered : List Name) (e : Expr) :
+    MetaM (List Expr) := do
+  let e ← withTransparency .reducible (whnf e)
+  match e with
+  | .forallE n d b _ => do
+    let mut found : List Expr := []
+    if (← Meta.isProp d) then
+      let dRed ← withTransparency .reducible (whnf d)
+      if !dRed.hasFVar then
+        if let some fn := dRed.getAppFn.constName? then
+          if registered.contains fn then
+            found := [dRed]
+    let rest ← withLocalDeclD n d fun x =>
+      collectRegisteredTrustPremises registered (b.instantiate1 x)
+    pure (found ++ rest)
+  | _ => pure []
+
+-- Strict match for two closed registered trust-assumption premises:
+-- same head constant and universe levels, same arity, and every argument
+-- (including typeclass instances) definitionally equal at `.reducible` transparency
+-- (never unfolding plain `def`s).
+private def sameTrustPremise (a b : Expr) : MetaM Bool := do
+  if a.hasFVar || b.hasFVar then return Bool.false
+  let fnA := a.getAppFn
+  let fnB := b.getAppFn
+  let argsA := a.getAppArgs
+  let argsB := b.getAppArgs
+  if fnA != fnB || argsA.size != argsB.size then
+    return Bool.false
+  for i in [:argsA.size] do
+    unless ← withTransparency .reducible (isDefEq argsA[i]! argsB[i]!) do
+      return Bool.false
+  return Bool.true
+
+private def isSharedRegisteredTrust (registered : List Name) (stmtTrust : List Expr) (d : Expr) :
+    MetaM Bool := do
+  let dRed ← withTransparency .reducible (whnf d)
+  if dRed.hasFVar then return Bool.false
+  let some fn := dRed.getAppFn.constName? | return Bool.false
+  unless registered.contains fn do return Bool.false
+  for s in stmtTrust do
+    if ← sameTrustPremise dRed s then
+      return Bool.true
+  return Bool.false
+
 -- Inspect top-level binders of a witness theorem type (unfolding `let` and `@[reducible]`
 -- abbreviations only; plain `def`s and `Not`/`Ne` are not unfolded, so a premise hidden
 -- behind a plain `def` is not seen). Returns:
--- (Prop-typed premises, Empty/PEmpty data binders, data binders without a synthesized
--- `Nonempty` or `Inhabited` instance).
-private partial def inspectWitnessBinders (e : Expr) :
-    MetaM (List String × List String × List String) := do
+-- (unapproved Prop-typed premises, shared registered trust-assumption premises,
+-- Empty/PEmpty data binders, data binders without a synthesized `Nonempty` or `Inhabited` instance).
+private partial def inspectWitnessBinders (registered : List Name) (stmtTrust : List Expr) (e : Expr) :
+    MetaM (List String × List String × List String × List String) := do
   let e ← withTransparency .reducible (whnf e)
   match e with
   | .forallE n d b _ => do
     let isP ← Meta.isProp d
     let tyStr := toString (← ppExpr d)
     let entry := s!"{n} : {tyStr}"
+    let mut isSharedTrust := Bool.false
     let mut isEmptyType := Bool.false
     let mut isInhab := Bool.true
-    if !isP then
+    if isP then
+      isSharedTrust ← isSharedRegisteredTrust registered stmtTrust d
+    else
       let dRed ← withTransparency .reducible (whnf d)
       if dRed.isConstOf ``Empty || dRed.isConstOf ``PEmpty then
         isEmptyType := Bool.true
@@ -106,16 +163,20 @@ private partial def inspectWitnessBinders (e : Expr) :
           let hasInhab := (← synthInstance? (← mkAppM ``Inhabited #[d])).isSome
           pure (hasNonempty || hasInhab)
         catch _ => pure Bool.false
-    let (ps, es, ds) ← withLocalDeclD n d fun x => inspectWitnessBinders (b.instantiate1 x)
+    let (ps, ts, es, ds) ← withLocalDeclD n d fun x =>
+      inspectWitnessBinders registered stmtTrust (b.instantiate1 x)
     if isP then
-      pure (entry :: ps, es, ds)
+      if isSharedTrust then
+        pure (ps, entry :: ts, es, ds)
+      else
+        pure (entry :: ps, ts, es, ds)
     else if isEmptyType then
-      pure (ps, entry :: es, ds)
+      pure (ps, ts, entry :: es, ds)
     else if !isInhab then
-      pure (ps, es, entry :: ds)
+      pure (ps, ts, es, entry :: ds)
     else
-      pure (ps, es, ds)
-  | _ => pure ([], [], [])
+      pure (ps, ts, es, ds)
+  | _ => pure ([], [], [], [])
 
 -- Every binder of the statement as written (∀, ∃, fun, Σ, let) must range over a type with a
 -- `Finite` instance; definitions the statement mentions are not unfolded. A binder over a `Prop`
@@ -164,10 +225,16 @@ run_cmd do
       throwError "{name}: witness depends on sorryAx"
     unless usesStatement env signedName.toName owner [name] {} do
       throwError "{name}: compiled witness does not use {signedName}"
+    let some signedInfo := env.find? signedName.toName
+      | throwError "{signedName}: signed statement missing from environment"
     Elab.Command.liftTermElabM do
-      let (propPremises, emptyBinders, unprovedData) ← inspectWitnessBinders info.type
+      let stmtTrust ← collectRegisteredTrustPremises registeredTrustAssumptions signedInfo.type
+      let (propPremises, sharedTrust, emptyBinders, unprovedData) ←
+        inspectWitnessBinders registeredTrustAssumptions stmtTrust info.type
       unless emptyBinders.isEmpty do
         throwError "{signedName}: witness {name} binds empty type(s): {String.intercalate ", " emptyBinders}"
+      unless sharedTrust.isEmpty do
+        IO.println s!"[trust-premise] {signedName} ({name}): shared registered trust assumption(s): {String.intercalate "; " sharedTrust}"
       match propPremiseAllowed.lookup (signedName, theoremName) with
       | none =>
         unless propPremises.isEmpty do
@@ -236,7 +303,9 @@ def check(statements, witnesses, repo=ROOT):
             checks.add((statement, witness, module))
     if errors:
         raise ValueError('\n'.join(errors))
-    modules = sorted({module for _, _, module in checks} | {module for _, module in closed})
+    has_assumptions = (repo / 'VeriTile/Dist/Assumptions.lean').is_file()
+    modules = sorted({module for _, _, module in checks} | {module for _, module in closed}
+                     | ({'VeriTile.Dist.Assumptions'} if has_assumptions else set()))
     if modules:
         sources = [module.replace('.', '/') + '.lean' for module in modules]
         tracked = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', 'HEAD', '--', *sources],
@@ -249,6 +318,11 @@ def check(statements, witnesses, repo=ROOT):
         pairs = ', '.join('(' + ', '.join(json.dumps(field, ensure_ascii=False) for field in row) + ')'
                           for row in sorted(checks))
         program = 'import Lean\n' + ''.join(f'import {module}\n' for module in modules)
+        if has_assumptions:
+            program += ('private def registeredTrustAssumptions : List Lean.Name := '
+                        '(VeriTile.Dist.TrustAssumptions.builtinTrustAssumptionDeclarations.map Prod.fst).toList\n')
+        else:
+            program += 'private def registeredTrustAssumptions : List Lean.Name := []\n'
         program += f'private def witnessChecks : List (String × String × String) := [{pairs}]\n'
         program += ('private def propPremiseAllowed : List ((String × String) × String) := [' +
                     ', '.join(f'(({json.dumps(s, ensure_ascii=False)}, {json.dumps(w, ensure_ascii=False)}), '
