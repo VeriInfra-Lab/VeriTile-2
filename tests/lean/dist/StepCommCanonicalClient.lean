@@ -204,7 +204,7 @@ theorem storeA (s : Config Bool) (ready : s.pc a = some (.waiting emA [] (fun _ 
     · intro k q m _ ⟨t,lt,_⟩
       rw [Transfer.pending,List.countP_eq_zero.2 (by simpa using fun x hx => noInit x hx t)] at lt
       simp at lt
-    · intro h; obtain ⟨old,member,_⟩ := h; simp [pending] at member
+    · rintro (⟨old,member,_⟩ | ⟨_,old,member,_⟩) <;> simp [pending] at member
 
 theorem storeB (s : Config Bool) (ready : s.pc b = some (.waiting emB [] (fun _ => Bool.true)))
     (pending : s.pending = []) (noInit : ∀ x ∈ s.trace, ∀ t, x.2 ≠ .initiate t) :
@@ -219,7 +219,7 @@ theorem storeB (s : Config Bool) (ready : s.pc b = some (.waiting emB [] (fun _ 
     · intro k q m _ ⟨t,lt,_⟩
       rw [Transfer.pending,List.countP_eq_zero.2 (by simpa using fun x hx => noInit x hx t)] at lt
       simp at lt
-    · intro h; obtain ⟨old,member,_⟩ := h; simp [pending] at member
+    · rintro (⟨old,member,_⟩ | ⟨_,old,member,_⟩) <;> simp [pending] at member
 
 def final : Config Bool := stored (stored opened emA pA 7) emB pB 9
 

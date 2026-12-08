@@ -249,6 +249,7 @@ theorem publications_join (w : CellWrites) :
     simp [three,delivered,sent,Machine.trace,group,segOf,Occurrence.event?,start,Launch.initial,putTrace,actualEvents]
 
 #axiomsClean source_puts
+#print_trust_assumptions source_puts
 #axiomsClean publications_join
 #print_trust_assumptions publications_join
 end PeerPublication

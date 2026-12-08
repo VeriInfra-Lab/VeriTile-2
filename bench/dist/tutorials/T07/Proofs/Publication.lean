@@ -121,7 +121,7 @@ private theorem submit (grid : DirectGrid) (w : CellWrites) :
     · rintro k p m _ ⟨t,flight,_⟩
       change 0 < t.pending [] at flight
       simp [Transfer.pending] at flight
-    · rintro ⟨_,h,_⟩; exact List.not_mem_nil h
+    · rintro (⟨_,h,_⟩ | ⟨_,_,h,_⟩) <;> exact List.not_mem_nil h
     · exact Fire.initiate _ _ (by simp [packet,cells])
     · exact .nil _
 

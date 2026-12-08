@@ -2,10 +2,13 @@ import VeriTile.Dist.Assumptions
 import VeriTile.Dist.Exec
 import VeriTile.Dist.Frontend.TritonDist.Shmem
 
-/-! UNSIGNED lowering of rule (b′), `host_barrier_on_stream` (#721, T06:398),
+/-! Lowering of rule (b′), `host_barrier_on_stream` (#721, T06:398),
 `documents/dist/PrimitiveSources.md` §5.9. The rule is supported by a
-documentation example (E-NV29) and the implementation (decision of 2026-12-03);
-no signed statement depends on this module.
+documentation example (E-NV29) and the implementation (decision of 2026-12-03).
+Approved by the user on 2026-12-07 (answers Q1–Q5) and signed on 2026-12-08
+(§5.9 sign package; decision lists bh and cu) through the roots `Call.plan`,
+`Call.RunAdmitted`, `counter_disjoint` and `Call.Admitted.pairs_only_own_rank`
+in `FrozenStatements.tsv`.
 
 The rule's preconditions and where they appear here:
 (a) put and barrier on the same stream, put first: `Call.covered`, the barrier
@@ -24,8 +27,10 @@ The rule's preconditions and where they appear here:
     (`Call.RunsPlanFirst`, guard (B2), owner decision of 2026-12-06): the
     rendezvous edge orders every `HB` predecessor of the arrive, so no B3(b)
     mark, copy-engine write or plain store may precede the arrive on the agent.
-    (d) is stated, not derived: no theorem here assumes it. A result citing
-    §5.9 must assume or prove `Call.RunAdmitted`. It does not close the
+    (d) is stated, not derived: no theorem here assumes it. A result that
+    claims a happens-before order through a §5.9 plan must assume or prove
+    `Call.RunAdmitted` on its launch; a result that only computes or runs the
+    plan need not. It does not close the
     route through a `.delivered` wait: every `HB` predecessor of any write to
     a counted `.delivered a` is ordered (for example copy → B3(b) → put issue;
     `delivery_wait_orders_copy` in `tests/lean/dist/HostBarrierPrefix.lean`).
@@ -106,8 +111,9 @@ def Call.waits (k : Call) (issued : Issued) : List Event :=
 
 /-- The events of PE `d`'s barrier agent. `team` holds the same dynamic
 barrier's call on every team PE; each `c_a` comes from its issuer's own PE.
-A result citing §5.9 must assume or prove `RunAdmitted d team issued round l h`
-on its launch `l` and the run's history `h`; no theorem in this module assumes it yet. -/
+A result that claims a happens-before order through this plan must assume or
+prove `RunAdmitted d team issued round l h` on its launch `l` and the run's
+history `h`; no theorem in this module assumes it yet. -/
 -- d waits on every team issuer: under `.ownRank` an acquire on k orders none of d's cells.
 def Call.plan (d : Call) (team : List Call) (issued : Issued) (round : TeamRound) : List Event :=
   team.flatMap (·.waits issued) ++ (⟨d.proxy, round, team.length⟩ : Barrier).events
@@ -204,8 +210,9 @@ def barrierArrivals (a : Agent) (h : List Occurrence) : Nat :=
     | some (Counter.phase ..) | some (Counter.rendezvous ..) => Bool.true
     | _ => Bool.false
 
-/-- The admission a result citing §5.9 must assume or prove (#1181); the §5.9
-sign package carries it. On launch `l` and the run's history `h`: the call
+/-- The admission that a result claiming a happens-before order through a §5.9
+plan must assume or prove on its launch (#1181); the §5.9 sign package lists
+each cited result. On launch `l` and the run's history `h`: the call
 team is admitted; every member runs its plan first (d); the launch has
 `.ownRank` reach, so an edge into a member pairs only at its own rank's cells
 (precondition (c), `Call.Admitted.pairs_only_own_rank`; owner decision of

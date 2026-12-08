@@ -269,7 +269,7 @@ def launch (w : CellWrites) (add : MemCell → MemCell → MemCell) : Launch Uni
 def occ (i : Nat) : Occurrence := .segment (cta i) {out, part i} {out}
 
 theorem noEdge (w : CellWrites) (add) : ¬ DirectHB (launch w add) [occ 0, occ 1] out 0 1 := by
-  rintro ⟨x, y, hx, hy, -, po | round | delivery | sync | count⟩
+  rintro ⟨x, y, hx, hy, -, po | round | delivery | sync | count | m6 | quiet⟩
   all_goals
     obtain rfl : x = occ 0 := (Option.some.inj hx).symm
     obtain rfl : y = occ 1 := (Option.some.inj hy).symm
@@ -283,6 +283,10 @@ theorem noEdge (w : CellWrites) (add) : ¬ DirectHB (launch w add) [occ 0, occ 1
     cases h
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, src, _⟩ := count
     cases src
+  · obtain ⟨_, _, _, _, _, _, h, _⟩ := m6
+    cases h
+  · obtain ⟨_, _, _, h⟩ := quiet.delivered
+    cases h
 
 /-- The schedule CTA 0, CTA 1 runs both segments; their accesses to `C[0]` race. -/
 theorem race (w : CellWrites) (add) (σ : DistState) :
@@ -374,7 +378,7 @@ private theorem issueStep (s : Config Bool) (a : Agent)
   · refine .cons ?_ ?_ ?_ enabled (.nil _)
     · intro k p m h; by_cases ha : a = actor <;> simp [event,ha,Event.accesses,Bump.accesses] at h
     · intro k p m h; by_cases ha : a = actor <;> simp [event,ha,Event.accesses,Bump.accesses] at h
-    · rintro ⟨o,ho,_⟩; rw [clear_] at ho; cases ho
+    · rintro (⟨o,ho,_⟩ | ⟨_,o,ho,_⟩) <;> rw [clear_] at ho <;> cases ho
 
 def rendezvousStart := rendezvousLaunch.initial (DistState.single default)
 private def turn (s : Config Bool) (a : Agent) := stage (issue (stage s a false) a) a true
