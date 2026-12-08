@@ -155,6 +155,7 @@ else
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
              "python3 scripts/check_moe_control_sources.py"
              "python3 scripts/check_implicit_region_exceptions.py"
+             "python3 -B -m unittest discover -s scripts -p test_check_implicit_region_exceptions.py"
              "python3 scripts/check_a14_lane_source_text.py"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
