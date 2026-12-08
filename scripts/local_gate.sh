@@ -121,6 +121,7 @@ else
              "lake env lean tests/lean/dist/P2PBytes.lean"
              "lake build tests.lean.dist.TritonExtParsing"
              "lake build tests.lean.dist.TritonExtPointerOperands"
+             "lake build tests.lean.dist.TritonExtPayloadForms"
              "lake build tests.lean.dist.IndexQueueCells"
              "lake build tests.lean.dist.IndexQueueCellValues"
              "lake build tests.lean.dist.IndexQueueDispatchLoad"

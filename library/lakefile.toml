@@ -521,6 +521,7 @@ globs = [
   "tests.lean.InterpReflectBench",
   "tests.lean.dist.TritonExtParsing",
   "tests.lean.dist.TritonExtPointerOperands",
+  "tests.lean.dist.TritonExtPayloadForms",
   "tests.lean.dist.IndexQueueCells",
   "tests.lean.dist.IndexQueueCellValues",
   "tests.lean.dist.IndexQueueDispatchLoad",
