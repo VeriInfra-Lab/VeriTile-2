@@ -65,12 +65,13 @@ theorem fourStepsRace :
   obtain ⟨f,run,h⟩ := uncovered_trace FetchAddObservation.putCellWrites distinctPartials 3 7
     (by simp [distinctPartials]) (by simp [distinctPartials,show own ≠ src by decide])
   refine ⟨f,run,race_after_unobserved_delivery (i := 2) (j := 3) (ticket := 1)
-    (by rw [h]; rfl) (by rw [h]; rfl) ?_ (by decide) ?_⟩
+    (by rw [h]; rfl) (by rw [h]; rfl) ?_ (by decide) ?_ ?_⟩
   · simp [Occurrence.access]
   · intro k lo hi a e m atSite
     have eq : k = 3 := by omega
     subst k
     simp [h,Occurrence.event?] at atSite
+  · rw [h]; simp [Occurrence.event?]
 
 #axiomsClean fourStepsRace
 #print_trust_assumptions fourStepsRace
@@ -121,7 +122,7 @@ theorem satisfied_prefix_then_pending_load :
   refine ⟨f,run,copied,⟨_,.cons ?_ ?_ ?_ waits (.nil _)⟩,pending_blocks_load_after flight [_] []⟩
   · intro k p m atCell; cases atCell
   · intro k p m atCell; cases atCell
-  · rintro ⟨_,_,_,_,_,_,_,_,_,_,_,bad,_⟩; cases bad
+  · rintro (⟨_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ | ⟨⟨_,_,bad⟩,_⟩) <;> cases bad
 
 /-- Choosing the ready PE3 reader first consumes the stale destination zero
 and its local seven. On this schedule the issuer's first segment is still pending. -/
@@ -178,7 +179,7 @@ theorem rendezvous_without_coverage (s : DistState) (w : CellWrites)
     · refine .cons ?_ ?_ ?_ (Fire.bump reader _ 0 ?_) (.nil _)
       · intro k p m hm; cases hm
       · intro k p m hm; cases hm
-      · intro ⟨o,ho,_⟩; simp [parked,drained] at ho
+      · rintro (⟨o,ho,_⟩ | ⟨_,o,ho,_⟩) <;> simp [parked,drained] at ho
       · intro _; change some (Counter.value _ _ _) = _
         rw [show parked.trace = deliveredHistory.filterMap Occurrence.event? by simp [parked,Machine.trace,hist,Occurrence.event?]]
         rfl
@@ -200,10 +201,12 @@ theorem rendezvous_without_coverage (s : DistState) (w : CellWrites)
   · rw [result,w.read_same]; norm_num
   · apply race_after_unobserved_delivery (i := 2) (j := 5) (ticket := 1) (read := .segment reader {remote,own} {out})
       (by rw [log]; rfl) (by rw [log]; rfl) (by simp [Occurrence.access]) (by decide)
-    intro k lo hi a e m atSite
-    interval_cases k <;> simp [log,prefixHistory,deliveredHistory,Occurrence.event?,rendezvousArrival] at atSite
-    obtain ⟨_,rfl⟩ := atSite
-    simp [Event.acquireOf?]
+    · intro k lo hi a e m atSite
+      interval_cases k <;> simp [log,prefixHistory,deliveredHistory,Occurrence.event?,rendezvousArrival] at atSite
+      obtain ⟨_,rfl⟩ := atSite
+      simp [Event.acquireOf?]
+    · rw [log]; simp [prefixHistory,deliveredHistory,Occurrence.event?,rendezvousArrival]
+      exact ⟨fun _ _ _ h => (by cases h), (by decide)⟩
 #axiomsClean rendezvous_without_coverage
 #print_trust_assumptions rendezvous_without_coverage
 #print_trust_assumptions satisfied_prefix_then_pending_load
