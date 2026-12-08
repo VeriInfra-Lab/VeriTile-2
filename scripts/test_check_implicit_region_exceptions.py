@@ -173,10 +173,19 @@ class D5NonPersistentCounterCutTests(unittest.TestCase):
                 mod.check_d5_nonpersistent_countercut_only(root, files)
 
     def test_rejects_notation_and_public_shadow_countercut_in_producer(self):
+        # Put each bypass directly after `counterCut` (no trailing `def inspect`) so
+        # a keyword-only splitter cannot accidentally hide it inside a later decl.
+        bare_producer = (
+            "import bench.dist.moe.moe_reduce_ar.Kernels\n"
+            "open VeriTile.Bench.MoeReduceAR\n\n"
+            "private def counterCut : Unit :=\n"
+            "  nonPersistentPublish \"counter\" \"barrier\"\n"
+        )
         for bad_producer in [
-            VALID_PRODUCER + "\nnotation \"np\" => nonPersistentPublish\ndef leak := np \"c\" \"b\"\n",
-            VALID_PRODUCER + "\nopaque leak : Unit := nonPersistentPublish \"c\" \"b\"\n",
-            VALID_PRODUCER + "\nnamespace Shadow\ndef counterCut : Unit := nonPersistentPublish \"c\" \"b\"\nend Shadow\n",
+            bare_producer + "\nnotation \"np\" => nonPersistentPublish\ndef leak := np \"c\" \"b\"\n",
+            bare_producer + "\nlocal notation \"np\" => nonPersistentPublish\ndef leak := np \"c\" \"b\"\n",
+            bare_producer + "\nopaque leak : Unit := nonPersistentPublish \"c\" \"b\"\n",
+            bare_producer + "\nnamespace Shadow\ndef counterCut : Unit := nonPersistentPublish \"c\" \"b\"\nend Shadow\n",
         ]:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -187,6 +196,121 @@ class D5NonPersistentCounterCutTests(unittest.TestCase):
                 })
                 with self.assertRaisesRegex(ValueError, "private def counterCut"):
                     mod.check_d5_nonpersistent_countercut_only(root, files)
+
+    def test_rejects_indented_and_same_line_commands_in_producer_and_moereturn(self):
+        # Review mutations V, W, Y on Producer.lean and X on MoeReturn.lean:
+        for bad_producer in [
+            # V: indented `def` under `counterCut`
+            (
+                "import bench.dist.moe.moe_reduce_ar.Kernels\n"
+                "open VeriTile.Bench.MoeReduceAR\n\n"
+                "private def counterCut : Unit :=\n"
+                "  nonPersistentPublish \"counter\" \"barrier\"\n"
+                "  def leak : Unit := nonPersistentPublish \"c\" \"b\"\n"
+            ),
+            # W: indented `@[simp] theorem` under `counterCut`
+            (
+                "import bench.dist.moe.moe_reduce_ar.Kernels\n"
+                "open VeriTile.Bench.MoeReduceAR\n\n"
+                "private def counterCut : Unit :=\n"
+                "  nonPersistentPublish \"counter\" \"barrier\"\n"
+                "  @[simp] theorem leak : nonPersistentPublish \"c\" \"b\" = () := rfl\n"
+            ),
+            # Y: second `def` on `counterCut` header line
+            (
+                "import bench.dist.moe.moe_reduce_ar.Kernels\n"
+                "open VeriTile.Bench.MoeReduceAR\n\n"
+                "private def counterCut : Unit := () def leak := nonPersistentPublish \"c\" \"b\"\n"
+            ),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files = _write_tree(root, {
+                    mod.AR_PUBLISH: BASE_KERNELS,
+                    mod.MOE_RETURN: BASE_MOE_RETURN,
+                    mod.AR_PRODUCER: bad_producer,
+                })
+                with self.assertRaisesRegex(ValueError, "private def counterCut"):
+                    mod.check_d5_nonpersistent_countercut_only(root, files)
+
+        # X: indented `theorem` after `d5NonPersistentPublishNoRegionRoster` in MoeReturn.lean
+        bad_return = BASE_MOE_RETURN + (
+            "  theorem extra : True := by\n"
+            "    let _ := VeriTile.Bench.MoeReduceAR.nonPersistentPublish \"c\" \"b\"\n"
+            "    trivial\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = _write_tree(root, {
+                mod.AR_PUBLISH: BASE_KERNELS,
+                mod.MOE_RETURN: bad_return,
+            })
+            with self.assertRaisesRegex(ValueError, "d5NonPersistentPublishNoRegionRoster"):
+                mod.check_d5_nonpersistent_countercut_only(root, files)
+
+    def test_e5_col0_and_indented_same_line_checks(self):
+        base_rs_kernels = "namespace VeriTile.Bench.MoeReduceRS\ndef nonPersistentPublish := ()\nend VeriTile.Bench.MoeReduceRS\n"
+        base_control = f"def {mod.E5_KERNEL} := ()\n"
+        valid_d4_prod = (
+            f"private def root (p : Bool) : Unit :=\n"
+            f"  let _ := {mod.E5_KERNEL}\n"
+            f"  ()\n\n"
+            f"def counterCut (p : Bool) : Unit := root p\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = _write_tree(root, {
+                mod.PUBLISH: base_rs_kernels,
+                mod.MOE: base_control,
+                mod.PRODUCER: valid_d4_prod,
+            })
+            mod.check_e5_countercut_only(root, files)
+
+        for bad_d4_prod, expected in [
+            # Attribute theorem referencing E5 kernel directly after `root`
+            (
+                f"private def root (p : Bool) : Unit := {mod.E5_KERNEL}\n"
+                f"@[simp] theorem leak : {mod.E5_KERNEL} = () := rfl\n"
+                f"def counterCut (p : Bool) : Unit := root p\n",
+                "private def root",
+            ),
+            # Indented `def` under `root`
+            (
+                f"private def root (p : Bool) : Unit := {mod.E5_KERNEL}\n"
+                f"  def leak := {mod.E5_KERNEL}\n"
+                f"def counterCut (p : Bool) : Unit := root p\n",
+                "private def root",
+            ),
+            # Same-line second `def` on `counterCut` header line
+            (
+                f"private def root (p : Bool) : Unit := {mod.E5_KERNEL}\n"
+                f"def counterCut (p : Bool) : Unit := root p def leak := root true\n",
+                "counterCut",
+            ),
+            # Indented `theorem` under `counterCut` referencing `root`
+            (
+                f"private def root (p : Bool) : Unit := {mod.E5_KERNEL}\n"
+                f"def counterCut (p : Bool) : Unit := root p\n"
+                f"  theorem leak : root true = () := rfl\n",
+                "counterCut",
+            ),
+            # `notation` after `counterCut` aliasing `root`
+            (
+                f"private def root (p : Bool) : Unit := {mod.E5_KERNEL}\n"
+                f"def counterCut (p : Bool) : Unit := root p\n"
+                f"notation \"r0\" => root\n",
+                "counterCut",
+            ),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files = _write_tree(root, {
+                    mod.PUBLISH: base_rs_kernels,
+                    mod.MOE: base_control,
+                    mod.PRODUCER: bad_d4_prod,
+                })
+                with self.assertRaisesRegex(ValueError, expected):
+                    mod.check_e5_countercut_only(root, files)
 
     def test_rejects_extra_use_in_moereturn(self):
         bad_return = BASE_MOE_RETURN + (

@@ -120,6 +120,16 @@ def check_no_persistent_consumer(root, files):
     print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")
 
 
+_CMD_KEYWORDS = (
+    r"attribute|def|theorem|lemma|abbrev|instance|opaque|example|axiom|"
+    r"structure|inductive|class|notation|infix[lr]?|prefix|postfix|macro|"
+    r"macro_rules|syntax|elab|export|variable|universe|namespace|section|end|"
+    r"open|private|protected|noncomputable|local|scoped|set_option"
+)
+_INDENTED_CMD_RE = re.compile(rf"^[ \t]+(?:@\[|(?:{_CMD_KEYWORDS})\b)", re.M)
+_HEADER_EXTRA_CMD_RE = re.compile(rf"@\[|\b(?:{_CMD_KEYWORDS})\b")
+
+
 def _col0_segments(code):
     """Split masked Lean code at every line starting in column 0 (`^\\S`).
     Returns `(header_line, segment_text)` pairs covering every byte of `code`
@@ -139,13 +149,45 @@ def _col0_segments(code):
     return segments
 
 
+def _check_single_allowed_segment(code, token_pat, allowed_header_re, error_prefix, *, skip_header_re=None):
+    """Require every match of `token_pat` in `code` to fall inside one column-0
+    segment matching `allowed_header_re`, with no extra command keyword on the
+    header line and no indented command-keyword line inside the segment body."""
+    matches = []
+    for header, seg in _col0_segments(code):
+        if skip_header_re is not None and skip_header_re.match(header):
+            continue
+        if token_pat.search(seg):
+            matches.append((header, seg))
+    headers = [h for h, _ in matches]
+    if len(matches) != 1:
+        raise ValueError(f"{error_prefix}, found in {headers}")
+    header, seg = matches[0]
+    m = allowed_header_re.match(header)
+    if not m:
+        raise ValueError(f"{error_prefix}, found in {headers}")
+    extra_hdr = _HEADER_EXTRA_CMD_RE.search(header[m.end():])
+    if extra_hdr:
+        raise ValueError(
+            f"{error_prefix}: unexpected command `{extra_hdr.group(0)}` on header line {header!r}"
+        )
+    body = "\n".join(seg.splitlines()[1:])
+    indented = _INDENTED_CMD_RE.search(body)
+    if indented:
+        raise ValueError(
+            f"{error_prefix}: unexpected indented command `{indented.group(0).strip()}` inside segment"
+        )
+
+
 def check_d5_nonpersistent_countercut_only(root, files):
     """Verify D5 `MoeReduceAR.nonPersistentPublish` (E3, #1273) is used only via `Producer.counterCut` and `MoeReturn`'s `regionPrograms = none` theorem."""
     seeing, codes = _seeing_module(root, files, AR_MODULE)
     # Remaining textual gap: `AR_PUBLISH` (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)
     # is allowed whole, so an alias or re-export defined inside `Kernels.lean` itself
     # is not caught by this check. Inside `MoeReturn.lean` and `Producer.lean`, splitting
-    # at every column-0 line fails closed on attributes, `opaque`, `notation`, `open ... renaming`, etc.
+    # at every column-0 line plus rejecting extra same-line or indented command keywords
+    # inside the allowed segment fails closed on attributes, `opaque`, `notation`,
+    # `open ... renaming`, indented decls, and same-line decls.
     other_users = sorted(
         name for name in seeing - AR_NONPERSISTENT_ALLOWED
         if re.search(r"\b" + AR_NONPERSISTENT + r"\b", codes.get(name, ""))
@@ -164,26 +206,20 @@ def check_d5_nonpersistent_countercut_only(root, files):
     # Match both qualified `MoeReduceAR.nonPersistentPublish` and bare `nonPersistentPublish`,
     # while excluding D4's `MoeReduceRS.nonPersistentPublish`.
     d5_return_pat = re.compile(r"(?<!MoeReduceRS\.)\b" + AR_NONPERSISTENT + r"\b")
-    return_segs = [
-        header for header, seg in _col0_segments(codes[MOE_RETURN])
-        if d5_return_pat.search(seg)
-    ]
-    if len(return_segs) != 1 or not re.match(r"^theorem\s+d5NonPersistentPublishNoRegionRoster\b", return_segs[0]):
-        raise ValueError(
-            f"{MOE_RETURN}: MoeReduceAR.{AR_NONPERSISTENT} must appear only in "
-            f"`theorem d5NonPersistentPublishNoRegionRoster`, found in {return_segs}"
-        )
+    _check_single_allowed_segment(
+        codes[MOE_RETURN],
+        d5_return_pat,
+        re.compile(r"^theorem\s+d5NonPersistentPublishNoRegionRoster\b"),
+        f"{MOE_RETURN}: MoeReduceAR.{AR_NONPERSISTENT} must appear only in "
+        f"`theorem d5NonPersistentPublishNoRegionRoster`",
+    )
     if AR_PRODUCER in codes:
-        producer_code = codes[AR_PRODUCER]
-        prod_pat = re.compile(r"\b" + AR_NONPERSISTENT + r"\b")
-        prod_segs = [
-            header for header, seg in _col0_segments(producer_code)
-            if prod_pat.search(seg)
-        ]
-        if len(prod_segs) != 1 or not re.match(r"^private\s+def\s+counterCut\b", prod_segs[0]):
-            raise ValueError(
-                f"{AR_PRODUCER}: {AR_NONPERSISTENT} must appear only in `private def counterCut`, found in {prod_segs}"
-            )
+        _check_single_allowed_segment(
+            codes[AR_PRODUCER],
+            re.compile(r"\b" + AR_NONPERSISTENT + r"\b"),
+            re.compile(r"^private\s+def\s+counterCut\b"),
+            f"{AR_PRODUCER}: {AR_NONPERSISTENT} must appear only in `private def counterCut`",
+        )
         print(
             f"MoeReduceAR.{AR_NONPERSISTENT} (E3, #1273) is referenced only via "
             f"{AR_PRODUCER}:counterCut and {MOE_RETURN}:d5NonPersistentPublishNoRegionRoster."
@@ -195,29 +231,14 @@ def check_d5_nonpersistent_countercut_only(root, files):
         )
 
 
-def _top_level_decls(code):
-    """Split masked Lean code into `(decl_name, body_text)` pairs for top-level declarations."""
-    pattern = re.compile(
-        r"^(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
-        r"(?:def|abbrev|theorem|lemma|inductive|structure|class|instance|example)\s+([\w.']*)",
-        re.M,
-    )
-    matches = list(pattern.finditer(code))
-    result = []
-    for idx, m in enumerate(matches):
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(code)
-        result.append((m[1], code[m.start():end]))
-    return result
-
-
 def check_e5_countercut_only(root, files):
     """Verify A14 exception E5 is used only through `Producer.counterCut` and `MoeReduceRS.persistentPublish` is gone."""
     # shortcut: checks only `bench/dist/moe/moe_reduce_rs/Kernels.lean` for `persistentPublish`.
     rs_code = lean_code_mask((root / PUBLISH).read_text())
     if re.search(r"\bpersistentPublish\b", rs_code):
         raise ValueError(f"{PUBLISH} must not define persistentPublish (deleted per #1213)")
-    # shortcut: allows `ControlKernels.lean` whole (so an internal reuse there is not caught)
-    # and relies on regex declaration-boundary splitting inside `Producer.lean`.
+    # shortcut: allows `ControlKernels.lean` whole (so an internal reuse there is not caught).
+    # Inside `Producer.lean`, uses the same column-0 + same-line/indented-command check as E3.
     other_users = []
     for name in files:
         if name in E5_ALLOWED:
@@ -228,15 +249,20 @@ def check_e5_countercut_only(root, files):
     if other_users:
         raise ValueError(f"{E5_KERNEL} (A14 exception E5) is counterCut-only; referenced in {sorted(other_users)}")
     producer_code = lean_code_mask((root / PRODUCER).read_text())
-    decls = _top_level_decls(producer_code)
-    e5_decls = [d for d, body in decls if re.search(r"\b" + E5_KERNEL + r"\b", body)]
-    if e5_decls != ["root"]:
-        raise ValueError(f"{PRODUCER}: {E5_KERNEL} must appear only in `private def root`, found in {e5_decls}")
-    if not re.search(r"^private\s+def\s+root\b", producer_code, re.M):
-        raise ValueError(f"{PRODUCER}: `root` must remain private")
-    root_users = [d for d, body in decls if d != "root" and re.search(r"\broot\b", body)]
-    if root_users != ["counterCut"]:
-        raise ValueError(f"{PRODUCER}: `root` must be referenced only by `counterCut`, found in {root_users}")
+    root_header_re = re.compile(r"^private\s+def\s+root\b")
+    _check_single_allowed_segment(
+        producer_code,
+        re.compile(r"\b" + E5_KERNEL + r"\b"),
+        root_header_re,
+        f"{PRODUCER}: {E5_KERNEL} must appear only in `private def root`",
+    )
+    _check_single_allowed_segment(
+        producer_code,
+        re.compile(r"\broot\b"),
+        re.compile(r"^(?:private\s+)?def\s+counterCut\b"),
+        f"{PRODUCER}: `root` must be referenced only by `counterCut`",
+        skip_header_re=root_header_re,
+    )
     print(f"MoE.D4.{E5_KERNEL}.kernel (E5) is referenced only via {PRODUCER}:counterCut.")
 
 
