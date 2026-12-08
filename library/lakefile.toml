@@ -576,6 +576,7 @@ globs = [
   "tests.lean.dist.TritonDistLiftedNodes",
   "tests.lean.dist.TritonDistRegions",
   "tests.lean.dist.D4ReadyStore",
+  "tests.lean.dist.D5MoeReduceAR",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",

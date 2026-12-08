@@ -567,11 +567,11 @@ noncomputable def consProg (withPreBarrier : Bool) (r p : Fin 2) : AgentProgram 
         .emitGroup (consBarWaitEmit r p 2) [] fun _ =>
           if p = 0 then .consPublish else .consPostArrive
     | .consPublish, _ =>
-        .emitGroup (consPublishEmit r) [] fun _ => .consPoll0
+        if p = 0 then .emitGroup (consPublishEmit r) [] fun _ => .consPoll0 else .finish
     | .consPoll0, _ =>
-        .emitGroup (consPollEmit r 0) [] fun _ => .consPoll1
+        if p = 0 then .emitGroup (consPollEmit r 0) [] fun _ => .consPoll1 else .finish
     | .consPoll1, _ =>
-        .emitGroup (consPollEmit r 1) [] fun _ => .consPostArrive
+        if p = 0 then .emitGroup (consPollEmit r 1) [] fun _ => .consPostArrive else .finish
     | .consPostArrive, _ =>
         .emitGroup (consBarArriveEmit r p) [] fun _ => .consPostWait
     | .consPostWait, _ =>
@@ -688,11 +688,14 @@ theorem resetHostFlags_cleared {s : DistState}
     · simp only [resetHostFlags]
       rw [DistState.cell_putCell]
 
+theorem topkDone_writtenByD5 (r : Fin 2) : WrittenByD5 (topkDoneCell r.val) := by
+  fin_cases r <;> simp [WrittenByD5]
+
 theorem resetHostFlags_nonflag {s : DistState} {q : Addr}
     (hq : ¬ WrittenByD5 q) :
     (resetHostFlags s).cell q = s.cell q := by
-  have h1 : q ≠ topkDoneCell 1 := fun h => hq (.inr (.inr (.inr (.inr (.inl ⟨1, h⟩)))))
-  have h2 : q ≠ topkDoneCell 0 := fun h => hq (.inr (.inr (.inr (.inr (.inl ⟨0, h⟩)))))
+  have h1 : q ≠ topkDoneCell 1 := fun h => hq (h ▸ topkDone_writtenByD5 1)
+  have h2 : q ≠ topkDoneCell 0 := fun h => hq (h ▸ topkDone_writtenByD5 0)
   have h3 : q ≠ gemmDoneCell 1 := fun h => hq (.inr (.inr (.inl ⟨1, h⟩)))
   have h4 : q ≠ gemmDoneCell 0 := fun h => hq (.inr (.inr (.inl ⟨0, h⟩)))
   simp only [resetHostFlags]

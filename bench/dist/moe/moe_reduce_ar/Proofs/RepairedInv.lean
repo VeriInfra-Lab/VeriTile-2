@@ -226,6 +226,9 @@ structure D5InvAt (inp : Inputs) (reach : ShmemReach) (w : CellWrites)
   frame : ∀ q : Addr, ¬ WrittenByD5 q → s.mem.cell q = init.cell q
   -- History shape & barrier arrival counts
   histClass : ∀ i occ, s.history[i]? = some occ → OccClass g i occ
+  barVal : ∀ r : Fin 2,
+    Counter.value (repLaunch inp reach w).initialCount s.trace (gridBar r) =
+      consBarArrivals g.cSt r 0 + consBarArrivals g.cSt r 1
   barCount : ∀ r p : Fin 2,
     barArrivalsIn s.history s.history.length r (cons r p) = consBarArrivals g.cSt r p
   barOtherZero : ∀ r : Fin 2, ∀ a, a ≠ cons r 0 → a ≠ cons r 1 →
@@ -354,6 +357,8 @@ theorem d5InvAt_init (inp : Inputs) (reach : ShmemReach) (w : CellWrites)
   outVal _ _ h := by simp [initGhost] at h
   frame _ _ := rfl
   histClass i occ h := by simp [Launch.initial] at h
+  barVal r := by
+    fin_cases r <;> rfl
   barCount r p := by simp [Launch.initial, initGhost, barArrivalsIn, consBarArrivals]
   barOtherZero r a _ _ := by simp [Launch.initial, barArrivalsIn]
   atProdStore _ _ h := by simp [initGhost] at h
