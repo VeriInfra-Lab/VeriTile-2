@@ -1386,7 +1386,13 @@ private theorem payload_prepare (rd : DL.WaitReading) (q : CTA) {j : Nat} (_hj :
            ∀ p, mem'.cell p = t.cell p
        else
          ∃ t, Output.receivePhysical (destRank q).val s (itemOf q j) = some t ∧
-           ∀ p, mem'.cell p = t.cell p) := by
+           ∀ p, mem'.cell p = t.cell p) ∧
+      (if isProd q then
+         (∀ p, p ∈ seg.reads s → ∃ k : Fin 128, p = ⟨.global q.1.val, "input", itemOf q j * 128 + k.val⟩) ∧
+         (∀ p, p ∈ seg.writes s → ∃ k : Fin 128, p = ⟨.global (destRank q).val, "queue", itemOf q j % 32 * 128 + k.val⟩)
+       else
+         (∀ p, p ∈ seg.reads s → ∃ k : Fin 128, p = ⟨.global (destRank q).val, "queue", itemOf q j % 32 * 128 + k.val⟩) ∧
+         (∀ p, p ∈ seg.writes s → ∃ k : Fin 128, p = ⟨.global (destRank q).val, "output", itemOf q j * 128 + k.val⟩)) := by
   let l := hostLaunch rd physicalWriter
   let a := ctaAgent q
   let args := launchArgs rd 2 q.1.val q.2.val
@@ -1573,7 +1579,7 @@ private theorem payload_prepare (rd : DL.WaitReading) (q : CTA) {j : Nat} (_hj :
       dsimp only [afterCopy, copied]
       rw [hfold]
       simp [BlockState.setReg, hne]
-    refine ⟨mem', ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨mem', ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · change ((agentProgram args).segment pc).run s = some mem'
       simp only [agentProgram, hprepIn, henter, Option.bind_some, bind]
       rw [Segment.ofStmts_run_view]
@@ -1642,6 +1648,22 @@ private theorem payload_prepare (rd : DL.WaitReading) (q : CTA) {j : Nat} (_hj :
               ⟨.global ((q.1.val + 1) % 2), "queue", i % 32 * 128 + k.val⟩ :=
             ViewName.address_name (.cta (ctaOf q)) _ (ViewName.visible_global _ _ _ _)
           exact hhit k haddr.symm
+    · simp only [hp, ite_true, hdest]
+      refine ⟨?_, ?_⟩
+      · intro p hpR
+        change p ∈ ((agentProgram args).segment pc).reads s at hpR
+        simp only [agentProgram, hprepIn, henter, Segment.ofStmts] at hpR
+        obtain ⟨c, hc, rfl⟩ := hpR
+        change c ∈ (stmtsFoot (hdr ++ Output.send) b).1 at hc
+        rw [hfoot] at hc; obtain ⟨k, rfl⟩ := hc
+        exact ⟨k, (show ViewName.address a "input" (i * 128 + k.val) = ⟨.global q.1.val, "input", i * 128 + k.val⟩ from rfl)⟩
+      · intro p hpW
+        change p ∈ ((agentProgram args).segment pc).writes s at hpW
+        simp only [agentProgram, hprepIn, henter, Segment.ofStmts] at hpW
+        obtain ⟨c, hc, rfl⟩ := hpW
+        change c ∈ (stmtsFoot (hdr ++ Output.send) b).2 at hc
+        rw [hfoot] at hc; obtain ⟨k, rfl⟩ := hc
+        exact ⟨k, ViewName.address_name a (⟨.global ((q.1.val + 1) % 2), "queue", i % 32 * 128 + k.val⟩ : Addr) (ViewName.visible_global _ _ _ _)⟩
   · -- Consumer branch!
     have hhp : isProd q = Bool.false := by cases h : isProd q <;> simp_all
     have hge : ¬ (q.2.val < producers) := by simpa [isProd] using hhp
@@ -1775,7 +1797,7 @@ private theorem payload_prepare (rd : DL.WaitReading) (q : CTA) {j : Nat} (_hj :
       dsimp only [afterCopy, copied]
       rw [hfold]
       simp [BlockState.setReg, hne]
-    refine ⟨mem', ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨mem', ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · change ((agentProgram args).segment pc).run s = some mem'
       simp only [agentProgram, hprepIn, henter, Option.bind_some, bind]
       rw [Segment.ofStmts_run_view]
@@ -1838,6 +1860,22 @@ private theorem payload_prepare (rd : DL.WaitReading) (q : CTA) {j : Nat} (_hj :
           have haddr : ViewName.address (.cta (ctaOf q)) "output" (i * 128 + k.val) =
               ⟨.global q.1.val, "output", i * 128 + k.val⟩ := rfl
           exact hhit k haddr.symm
+    · simp only [hhp, Bool.false_eq_true, ite_false, hdest]
+      refine ⟨?_, ?_⟩
+      · intro p hpR
+        change p ∈ ((agentProgram args).segment pc).reads s at hpR
+        simp only [agentProgram, hprepIn, henter, Segment.ofStmts] at hpR
+        obtain ⟨c, hc, rfl⟩ := hpR
+        change c ∈ (stmtsFoot (hdr ++ Output.receive) b).1 at hc
+        rw [hfoot] at hc; obtain ⟨k, rfl⟩ := hc
+        exact ⟨k, (show ViewName.address a "queue" (i % 32 * 128 + k.val) = ⟨.global q.1.val, "queue", i % 32 * 128 + k.val⟩ from rfl)⟩
+      · intro p hpW
+        change p ∈ ((agentProgram args).segment pc).writes s at hpW
+        simp only [agentProgram, hprepIn, henter, Segment.ofStmts] at hpW
+        obtain ⟨c, hc, rfl⟩ := hpW
+        change c ∈ (stmtsFoot (hdr ++ Output.receive) b).2 at hc
+        rw [hfoot] at hc; obtain ⟨k, rfl⟩ := hc
+        exact ⟨k, (show ViewName.address a "output" (i * 128 + k.val) = ⟨.global q.1.val, "output", i * 128 + k.val⟩ from rfl)⟩
 
 /-- Segs 3, 4, 5 (Empty segments between barrier arrival, phase wait, shmem fence, and sys fence). -/
 private theorem arrReady_prepare (rd : DL.WaitReading) (q : CTA) (j : Nat) (b : BlockState) :
@@ -2572,7 +2610,7 @@ private theorem stateInv_step {rd initial s c t ph} (inv : StateInv rd initial s
       | waitReady =>
         have hpcEq : pc = curWaitReady q j := Dist.Cursor.ready.inj (Option.some.inj hatPC.symm)
         subst hpcEq
-        obtain ⟨mem', hrun, _, hnext, hlive', hnum', hctx', hphys⟩ := payload_prepare rd q hj s.mem inv.numRanks hlive
+        obtain ⟨mem', hrun, _, hnext, hlive', hnum', hctx', hphys, _⟩ := payload_prepare rd q hj s.mem inv.numRanks hlive
         subst hcode
         rw [hrun] at hok; cases hok
         have hgridStep : Relation.ReflTransGen (GridStep l rd) (initial, fun _ => ⟨0, 0⟩)
@@ -3073,7 +3111,7 @@ private theorem mk_pure_segment_step {rd initial s ph} (inv : StateInv rd initia
 /-- Any CTA in a non-done, non-`waitWait` phase can immediately take an S4 step. -/
 private theorem step_of_nonWait {rd initial s ph} (inv : StateInv rd initial s ph)
     (q : CTA) (hnd : ph q ≠ .done) (hnw : ∀ j, ph q ≠ .iter j .waitWait) :
-    ∃ c t, step (hostLaunch rd physicalWriter) s c t := by
+    ∃ t, step (hostLaunch rd physicalWriter) s (.agent (ctaAgent q)) t := by
   let l := hostLaunch rd physicalWriter
   obtain ⟨hval, hpcq, hregq⟩ := inv.ctas q
   cases hph : ph q with
@@ -3081,8 +3119,7 @@ private theorem step_of_nonWait {rd initial s ph} (inv : StateInv rd initial s p
   | entry =>
     rw [hph] at hpcq
     obtain ⟨evalState, code, hprep, hpure, _, _⟩ := entry_prepare rd q s.mem (by simpa [PhaseRegs, hph] using hregq)
-    obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (body 2 q.1.val).start hpcq rfl rfl evalState code _ hprep hpure
-    exact ⟨_, t, hst⟩
+    exact mk_pure_segment_step inv q (body 2 q.1.val).start hpcq rfl rfl evalState code _ hprep hpure
   | iter j kind =>
     have hj : j < iterCount q := by simpa [Phase.valid, hph] using hval
     have hlive : LiveRegs q j (s.mem.view (ctaAgent q)) := by simpa [PhaseRegs, hph] using hregq
@@ -3090,8 +3127,8 @@ private theorem step_of_nonWait {rd initial s ph} (inv : StateInv rd initial s p
     cases kind with
     | waitWait => exact False.elim (hnw j hph)
     | waitReady =>
-      obtain ⟨mem', hrun, hacc, _, _, _, _, _⟩ := payload_prepare rd q hj s.mem inv.numRanks hlive
-      refine ⟨.agent (ctaAgent q), _, step.segment hpcq rfl rfl (fun p hpMem => ⟨hacc p hpMem, not_inFlight_of_noInitiate inv.noInit p⟩) hrun⟩
+      obtain ⟨mem', hrun, hacc, _, _, _, _, _, _⟩ := payload_prepare rd q hj s.mem inv.numRanks hlive
+      exact ⟨_, step.segment hpcq rfl rfl (fun p hpMem => ⟨hacc p hpMem, not_inFlight_of_noInitiate inv.noInit p⟩) hrun⟩
     | arrWait =>
       have hcnt : s.toMachine.count? l.initialCount (.phase (ctaOf q) 0) = some j := by
         change some (Counter.value l.initialCount s.trace (.phase (ctaOf q) 0)) = some j
@@ -3100,12 +3137,10 @@ private theorem step_of_nonWait {rd initial s ph} (inv : StateInv rd initial s p
         Fire.bump (ctaAgent q) ⟨.phase (ctaOf q) 0, .add, 1, .atomic .cta .release⟩ j (fun _ => hcnt)
       have hacc : (arrEv q).event.AccessibleBy l.symm (ctaAgent q) := by
         simp [arrEv, Event.AccessibleBy, Event.accesses, Bump.accesses]
-      obtain ⟨t, hst⟩ := mk_fire_step inv q (arrEv q) (fun _ => curArrReady q j) hpcq rfl hacc hfire
-      exact ⟨_, t, hst⟩
+      exact mk_fire_step inv q (arrEv q) (fun _ => curArrReady q j) hpcq rfl hacc hfire
     | arrReady =>
       have hprep := arrReady_prepare rd q j (s.mem.view (ctaAgent q))
-      obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (curArrReady q j) hpcq rfl rfl _ [] _ hprep rfl
-      exact ⟨_, t, hst⟩
+      exact mk_pure_segment_step inv q (curArrReady q j) hpcq rfl rfl _ [] _ hprep rfl
     | phaseWait =>
       have hcnt : s.toMachine.count? l.initialCount (.phase (ctaOf q) 0) = some (j + 1) := by
         change some (Counter.value l.initialCount s.trace (.phase (ctaOf q) 0)) = some (j + 1)
@@ -3114,34 +3149,28 @@ private theorem step_of_nonWait {rd initial s ph} (inv : StateInv rd initial s p
         Fire.wait (ctaAgent q) (.phase (ctaOf q) 0) .ge (j + 1) (.atomic .cta .acquire) (j + 1) hcnt le_rfl
       have hacc : (phaseWaitEv q (j + 1)).event.AccessibleBy l.symm (ctaAgent q) := by
         simp [phaseWaitEv, Event.AccessibleBy, Event.accesses]
-      obtain ⟨t, hst⟩ := mk_fire_step inv q (phaseWaitEv q (j + 1)) (fun _ => curPhaseReady q j) hpcq rfl hacc hfire
-      exact ⟨_, t, hst⟩
+      exact mk_fire_step inv q (phaseWaitEv q (j + 1)) (fun _ => curPhaseReady q j) hpcq rfl hacc hfire
     | phaseReady =>
       have hprep := phaseReady_prepare rd q j (s.mem.view (ctaAgent q))
-      obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (curPhaseReady q j) hpcq rfl rfl _ [] _ hprep rfl
-      exact ⟨_, t, hst⟩
+      exact mk_pure_segment_step inv q (curPhaseReady q j) hpcq rfl rfl _ [] _ hprep rfl
     | shmemWait =>
       have hfire : Fire l s.toMachine (shmemEv q) s.mem s.pending none :=
         Fire.fence (ctaAgent q) (.shmem .release)
       have hacc : (shmemEv q).event.AccessibleBy l.symm (ctaAgent q) := by
         simp [shmemEv, Event.AccessibleBy, Event.accesses]
-      obtain ⟨t, hst⟩ := mk_fire_step inv q (shmemEv q) (fun _ => curShmemReady q j) hpcq rfl hacc hfire
-      exact ⟨_, t, hst⟩
+      exact mk_fire_step inv q (shmemEv q) (fun _ => curShmemReady q j) hpcq rfl hacc hfire
     | shmemReady =>
       have hprep := shmemReady_prepare rd q j (s.mem.view (ctaAgent q))
-      obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (curShmemReady q j) hpcq rfl rfl _ [] _ hprep rfl
-      exact ⟨_, t, hst⟩
+      exact mk_pure_segment_step inv q (curShmemReady q j) hpcq rfl rfl _ [] _ hprep rfl
     | sysWait =>
       have hfire : Fire l s.toMachine (sysEv q) s.mem s.pending none :=
         Fire.fence (ctaAgent q) .plain
       have hacc : (sysEv q).event.AccessibleBy l.symm (ctaAgent q) := by
         simp [sysEv, Event.AccessibleBy, Event.accesses]
-      obtain ⟨t, hst⟩ := mk_fire_step inv q (sysEv q) (fun _ => curSysReady q j) hpcq rfl hacc hfire
-      exact ⟨_, t, hst⟩
+      exact mk_fire_step inv q (sysEv q) (fun _ => curSysReady q j) hpcq rfl hacc hfire
     | sysReady =>
       obtain ⟨evalState, code, hprep, hpure, _, _⟩ := sysReady_prepare rd q hj (s.mem.view (ctaAgent q)) hlive
-      obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (curSysReady q j) hpcq rfl rfl evalState code _ hprep hpure
-      exact ⟨_, t, hst⟩
+      exact mk_pure_segment_step inv q (curSysReady q j) hpcq rfl rfl evalState code _ hprep hpure
     | setWait =>
       have hfire : Fire l s.toMachine (setEv q j)
           (s.mem.putCell (sig (destRank q) (itemOf q j % slots))
@@ -3155,17 +3184,14 @@ private theorem step_of_nonWait {rd initial s ph} (inv : StateInv rd initial s p
         refine ⟨trivial, Or.inr ?_⟩
         change (launchArgs rd 2 0 0).symmetric "signal" = Bool.true
         cases rd <;> rfl'
-      obtain ⟨t, hst⟩ := mk_fire_step inv q (setEv q j) (fun _ => curSetReady q j) hpcq rfl hacc hfire
-      exact ⟨_, t, hst⟩
+      exact mk_fire_step inv q (setEv q j) (fun _ => curSetReady q j) hpcq rfl hacc hfire
     | setReady =>
       by_cases hnextIter : j + 1 < iterCount q
       · obtain ⟨evalState, code, hprep, hpure, _, _⟩ := setReady_prepare_next rd q hnextIter (s.mem.view (ctaAgent q)) hlive
-        obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (curSetReady q j) hpcq rfl rfl evalState code _ hprep hpure
-        exact ⟨_, t, hst⟩
+        exact mk_pure_segment_step inv q (curSetReady q j) hpcq rfl rfl evalState code _ hprep hpure
       · have hlast : j + 1 = iterCount q := by omega
         have hprep := setReady_prepare_done rd q hlast (s.mem.view (ctaAgent q))
-        obtain ⟨t, hst⟩ := mk_pure_segment_step inv q (curSetReady q j) hpcq rfl rfl _ [] none hprep rfl
-        exact ⟨_, t, hst⟩
+        exact mk_pure_segment_step inv q (curSetReady q j) hpcq rfl rfl _ [] none hprep rfl
 
 /-- Predicate: turn `k < 2 * inputItems` on destination rank `d` has not yet passed its wait. -/
 private def UnfinishedTurn (d : Fin 2) (ph : CTA → Phase) (k : Nat) : Prop :=
@@ -3424,7 +3450,8 @@ private theorem complete_from_stateInv {rd initial} (hinit : HostInit initial) :
     have hstep : ∃ c s', step (hostLaunch rd physicalWriter) s c s' := by
       by_cases hnonW : ∃ q : CTA, ph q ≠ .done ∧ ∀ j, ph q ≠ .iter j .waitWait
       · obtain ⟨q, hnd, hnw⟩ := hnonW
-        exact step_of_nonWait inv q hnd hnw
+        obtain ⟨t, hst⟩ := step_of_nonWait inv q hnd hnw
+        exact ⟨.agent (ctaAgent q), t, hst⟩
       · push Not at hnonW
         obtain ⟨q0, hnd0⟩ := hexAct
         obtain ⟨j0, hj0⟩ := hnonW q0 hnd0
