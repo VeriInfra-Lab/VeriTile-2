@@ -7,8 +7,9 @@ import VeriTile.Triton.Float.ReportedAdmission
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244)
 in this module. The user signed Reduction.reorder on 2026-12-04 (decision list bx);
-the other four remain unsigned candidates for the freeze. Fusion is proved (#240);
-the three remaining staged proof obligations belong to the linked implementation tickets.
+the other four remain unsigned candidates for the freeze. Fusion (#240) and
+Chunked.overlap (#244) are proved; the two remaining staged proof obligations
+belong to the linked implementation tickets.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
 accounts for read/write as well as write/write interference, and totality is
 required for every legal block order. Distributed results use both inclusions
@@ -1299,17 +1300,1769 @@ structure Layout.Valid (q : Layout) (env : Launch P) (s : DistState) : Prop wher
     AccessibleAt env.symm (.cta q.publisher) p ∧ AccessibleAt env.symm (.cta q.receiver) p
   localCells : ∀ c ∈ q.chunks, ∀ p ∈ c.inputs ++ c.outputs, AccessibleAt env.symm (.cta q.receiver) p
 
+/-! ### Proof of `overlap` (#244)
+
+Both receivers are instances of `OverlapProof.Consumer`: cut `r` awaits chunk `r`, and
+every chunk is computed exactly once, after its wait. The invariant `OverlapProof.Inv`
+holds on every reachable configuration of either launch, from the actual initial state.
+It gives race freedom (each payload access is ordered by the flag's release/acquire
+edge), fault freedom (the publisher never blocks; an unset flag is a well-formed blocked
+wait) and a complete schedule (publish everything, then run the receiver). Every complete
+configuration holds the published words followed by all chunk computations in source
+order, independent of the consumer, which gives both inclusions of `DistEquiv`. -/
+
+namespace OverlapProof
+
+/-! ### Chunk effects on memory -/
+
+private def putAll (ws : List (Addr × MemCell)) (t : DistState) : DistState :=
+  ws.foldl (fun t pv => t.putCell pv.1 pv.2) t
+
+private theorem putAll_frame {ws : List (Addr × MemCell)} {p : Addr} (h : p ∉ ws.map Prod.fst)
+    (A : DistState) : (putAll ws A).cell p = A.cell p := by
+  induction ws generalizing A with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.mem_cons, not_or] at h
+    simp only [putAll, List.foldl_cons] at ih ⊢
+    rw [ih h.2]
+    exact DistState.cell_putCell_ne _ h.1 _
+
+private theorem putAll_cell (ws : List (Addr × MemCell)) (A B : DistState) (p : Addr) :
+    (putAll ws A).cell p = if p ∈ ws.map Prod.fst then (putAll ws B).cell p else A.cell p := by
+  induction ws generalizing A B with
+  | nil => simp [putAll]
+  | cons x xs ih =>
+    simp only [putAll, List.foldl_cons] at ih ⊢
+    rw [ih (A.putCell x.1 x.2) (B.putCell x.1 x.2)]
+    by_cases hx : p ∈ xs.map Prod.fst
+    · simp [hx]
+    · by_cases e : p = x.1
+      · subst e
+        have := putAll_frame hx (B.putCell x.1 x.2)
+        simp only [putAll] at this
+        simp [hx, this]
+      · simp [hx, e, DistState.cell_putCell_ne _ e]
+
+private theorem putAll_mem {ws : List (Addr × MemCell)} (nd : (ws.map Prod.fst).Nodup)
+    {pv : Addr × MemCell} (h : pv ∈ ws) (A : DistState) : (putAll ws A).cell pv.1 = pv.2 := by
+  induction ws generalizing A with
+  | nil => cases h
+  | cons x xs ih =>
+    simp only [List.map_cons, List.nodup_cons] at nd
+    rcases List.mem_cons.mp h with rfl | h
+    · have := putAll_frame nd.1 (A.putCell pv.1 pv.2)
+      simp only [putAll, List.foldl_cons] at this ⊢
+      rw [this]; simp
+    · have := ih nd.2 h (A.putCell x.1 x.2)
+      simpa only [putAll, List.foldl_cons] using this
+
+/-- The memory effect of one chunk under the canonical cell writer. -/
+private def applyC (c : Chunk) (t : DistState) : DistState := c.apply Examples.writes t
+
+private theorem apply_canon {w : CellWrites} (hw : w.put = DistState.putCell) (c : Chunk) :
+    c.apply w = applyC c := by
+  funext t
+  simp only [applyC, Chunk.apply, hw]
+  rfl
+
+private def foot (c : Chunk) : List Addr := c.payload.map Prod.fst ++ c.inputs ++ c.outputs
+
+private theorem applyC_eq (c : Chunk) (t : DistState) :
+    applyC c t = putAll (List.ofFn fun i : Fin c.outputs.length => (c.outputs[i],
+      c.value (c.payload.map (fun pv => t.cell pv.1)) (c.inputs.map t.cell)
+        (c.outputs.map t.cell) i)) t := rfl
+
+private theorem ofFn_fst (c : Chunk) (f : Fin c.outputs.length → MemCell) :
+    (List.ofFn fun i : Fin c.outputs.length => (c.outputs[i], f i)).map Prod.fst = c.outputs := by
+  rw [List.map_ofFn]
+  exact List.ofFn_getElem
+
+private theorem applyC_frame {c : Chunk} {p : Addr} (h : p ∉ c.outputs) (t : DistState) :
+    (applyC c t).cell p = t.cell p := by
+  rw [applyC_eq]; exact putAll_frame (by rwa [ofFn_fst]) t
+
+private theorem applyC_agree (c : Chunk) {A B : DistState} (agree : ∀ p ∈ foot c, A.cell p = B.cell p)
+    (p : Addr) : (applyC c A).cell p = if p ∈ c.outputs then (applyC c B).cell p else A.cell p := by
+  have vals : (c.payload.map (fun pv => A.cell pv.1)) = c.payload.map (fun pv => B.cell pv.1) ∧
+      c.inputs.map A.cell = c.inputs.map B.cell ∧ c.outputs.map A.cell = c.outputs.map B.cell := by
+    refine ⟨List.map_congr_left fun pv h => agree _ ?_, List.map_congr_left fun x h => agree _ ?_,
+      List.map_congr_left fun x h => agree _ ?_⟩
+    · simp only [foot, List.mem_append, List.mem_map]; exact .inl (.inl ⟨pv, h, rfl⟩)
+    · simp only [foot, List.mem_append]; exact .inl (.inr h)
+    · simp only [foot, List.mem_append]; exact .inr h
+  rw [applyC_eq, applyC_eq c B, vals.1, vals.2.1, vals.2.2, putAll_cell _ A B, ofFn_fst]
+
+private def applyAll (L : List Chunk) (t : DistState) : DistState := L.foldl (fun t c => applyC c t) t
+
+private theorem applyAll_frame (L : List Chunk) {p : Addr} (h : p ∉ L.flatMap Chunk.outputs)
+    (A : DistState) : (applyAll L A).cell p = A.cell p := by
+  induction L generalizing A with
+  | nil => rfl
+  | cons c cs ih =>
+    simp only [List.flatMap_cons, List.mem_append, not_or] at h
+    simp only [applyAll, List.foldl_cons] at ih ⊢
+    rw [ih h.2, applyC_frame h.1]
+
+private theorem applyAll_agree (L : List Chunk) {A B : DistState}
+    (agree : ∀ p ∈ L.flatMap foot, A.cell p = B.cell p) (p : Addr) :
+    (applyAll L A).cell p = if p ∈ L.flatMap Chunk.outputs then (applyAll L B).cell p else A.cell p := by
+  induction L generalizing A B with
+  | nil => simp [applyAll]
+  | cons c cs ih =>
+    have first := applyC_agree c (A := A) (B := B)
+      (fun p hp => agree p (List.mem_append_left _ hp))
+    have rest := ih (A := applyC c A) (B := applyC c B) (by
+      intro x hx
+      rw [first x]
+      split
+      · rfl
+      · rename_i hc
+        rw [applyC_frame hc]
+        exact agree x (List.mem_append_right _ hx))
+    simp only [applyAll, List.foldl_cons] at rest ⊢
+    rw [rest]
+    by_cases ho : p ∈ cs.flatMap Chunk.outputs
+    · simp [ho]
+    · have fr := applyAll_frame cs ho (applyC c B)
+      simp only [applyAll] at fr
+      by_cases hc : p ∈ c.outputs
+      · simp [ho, hc, first, fr]
+      · simp [ho, hc, first, List.flatMap_cons]
+
+/-! ### Address facts from `Layout.Valid` -/
+
+private def words (c : Chunk) : List Addr := c.flag :: c.payload.map Prod.fst
+
+private def Pub (cs : List Chunk) (p : Addr) : Prop := ∃ c ∈ cs, p ∈ words c
+
+private theorem sameChunk {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) {c d : Chunk}
+    (hc : c ∈ cs) (hd : d ∈ cs) {p : Addr} (pc : p ∈ words c) (pd : p ∈ words d) : c = d := by
+  by_contra ne
+  obtain ⟨-, pw⟩ := List.nodup_flatMap.mp fresh
+  exact (List.Pairwise.forall (fun _ _ h => h.symm) pw hc hd ne) pc pd
+
+private theorem wordsNodup {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) {c : Chunk}
+    (hc : c ∈ cs) : (words c).Nodup := (List.nodup_flatMap.mp fresh).1 c hc
+
+private theorem flag_not_payload {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) {c d : Chunk}
+    (hc : c ∈ cs) (hd : d ∈ cs) : c.flag ∉ d.payload.map Prod.fst := by
+  intro h
+  have := sameChunk fresh hc hd (by simp [words]) (List.mem_cons_of_mem _ h)
+  subst this
+  exact (List.nodup_cons.mp (wordsNodup fresh hc)).1 h
+
+private theorem payload_value {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) {c d : Chunk}
+    (hc : c ∈ cs) (hd : d ∈ cs) {pv pv' : Addr × MemCell} (h : pv ∈ c.payload) (h' : pv' ∈ d.payload)
+    (same : pv.1 = pv'.1) : c = d ∧ pv = pv' := by
+  have cd := sameChunk fresh hc hd (List.mem_cons_of_mem _ (List.mem_map_of_mem h))
+    (same ▸ List.mem_cons_of_mem _ (List.mem_map_of_mem h'))
+  subst cd
+  exact ⟨rfl, List.inj_on_of_nodup_map (List.nodup_cons.mp (wordsNodup fresh hc)).2 h h' same⟩
+
+/-! ### The publisher's items -/
+
+private abbrev Item := Addr × MemCell × Bool
+
+private def items (c : Chunk) : List Item :=
+  c.payload.map (fun pv => (pv.1, pv.2, Bool.false)) ++ [(c.flag, .of .nat 1, Bool.true)]
+
+private def itemCut : Item → Cut
+  | (p, v, Bool.false) => ⟨[], some (.access .store p .plain, .store v)⟩
+  | (p, _, Bool.true) => ⟨[], some (.bump ⟨.word p, .set, 1, .atomic .sys .release⟩, .noValue)⟩
+
+private def allItems (cs : List Chunk) : List Item := cs.flatMap items
+
+private theorem publish_eq (cs : List Chunk) : publish cs = (allItems cs).map itemCut := by
+  simp [publish, allItems, items, List.map_flatMap, itemCut, Function.comp_def]
+
+private theorem items_fst (c : Chunk) :
+    List.Perm ((items c).map Prod.fst) (words c) := by
+  simp only [items, words, List.map_append, List.map_map, List.map_cons, List.map_nil]
+  exact List.perm_append_singleton _ _ |>.trans (by rfl)
+
+private theorem allItems_nodup {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) :
+    ((allItems cs).map Prod.fst).Nodup := by
+  rw [allItems, List.map_flatMap]
+  exact (List.Perm.flatMap_left cs fun c _ => items_fst c).nodup_iff.mpr fresh
+
+
+private theorem allItems_nodup' {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) :
+    (allItems cs).Nodup := List.Nodup.of_map _ (allItems_nodup fresh)
+
+private theorem before_of_append {X Y Z : List Item} (hX : X = Y ++ Z) (nd : X.Nodup) {a b : Item}
+    (ha : a ∈ Y) (hb : b ∈ Z) {i j : Nat} {hi : i < X.length} {hj : j < X.length}
+    (ei : X[i] = a) (ej : X[j] = b) : i < j := by
+  subst hX
+  have disj := (List.nodup_append.mp nd).2.2
+  have iY : i < Y.length := by
+    by_contra ge
+    rw [List.getElem_append_right (by omega)] at ei
+    exact disj _ ha _ (ei ▸ List.getElem_mem ..) rfl
+  have jZ : Y.length ≤ j := by
+    by_contra lt
+    rw [List.getElem_append_left (by omega)] at ej
+    exact disj _ (ej ▸ List.getElem_mem ..) _ hb rfl
+  omega
+
+/-- In the publisher's item list, every payload item of a chunk precedes its flag item. -/
+private theorem item_order {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) {c : Chunk}
+    (hc : c ∈ cs) {pv : Addr × MemCell} (hpv : pv ∈ c.payload) {i j : Nat}
+    {hi : i < (allItems cs).length} {hj : j < (allItems cs).length}
+    (ei : (allItems cs)[i] = (pv.1, pv.2, Bool.false))
+    (ej : (allItems cs)[j] = (c.flag, .of .nat 1, Bool.true)) : i < j := by
+  obtain ⟨A, B, eq⟩ := List.append_of_mem hc
+  refine before_of_append (Y := A.flatMap items ++ c.payload.map (fun pv => (pv.1, pv.2, Bool.false)))
+    (Z := (c.flag, .of .nat 1, Bool.true) :: B.flatMap items) ?_ (allItems_nodup' fresh) ?_ ?_ ei ej
+  · simp [allItems, eq, items, List.flatMap_append]
+  · exact List.mem_append_right _ (List.mem_map_of_mem hpv)
+  · exact List.mem_cons_self ..
+
+private theorem item_cases {cs : List Chunk} {x : Item} (hx : x ∈ allItems cs) :
+    (∃ c ∈ cs, ∃ pv ∈ c.payload, x = (pv.1, pv.2, Bool.false)) ∨
+      ∃ c ∈ cs, x = (c.flag, .of .nat 1, Bool.true) := by
+  obtain ⟨c, hc, hx⟩ := List.mem_flatMap.mp hx
+  simp only [items, List.mem_append, List.mem_map, List.mem_singleton] at hx
+  rcases hx with ⟨pv, hpv, rfl⟩ | rfl
+  · exact .inl ⟨c, hc, pv, hpv, rfl⟩
+  · exact .inr ⟨c, hc, rfl⟩
+
+private theorem item_pub {cs : List Chunk} {x : Item} (hx : x ∈ allItems cs) : Pub cs x.1 := by
+  rcases item_cases hx with ⟨c, hc, pv, hpv, rfl⟩ | ⟨c, hc, rfl⟩
+  · exact ⟨c, hc, List.mem_cons_of_mem _ (List.mem_map_of_mem hpv)⟩
+  · exact ⟨c, hc, List.mem_cons_self ..⟩
+
+/-! ### Consumers -/
+
+private def waitIssue (c : Chunk) : Event × AccessValue :=
+  (.wait (.word c.flag) .eq 1 (.atomic .sys .acquire), .noValue)
+
+/-- A receiver cut list whose cut `r` awaits chunk `r` (the last cut awaits nothing), which
+computes every chunk exactly once in order, and computes a chunk only after awaiting it. -/
+private structure Consumer (cs : List Chunk) (C : List Cut) : Prop where
+  length : C.length = cs.length + 1
+  issue : ∀ r (h : r < C.length), C[r].issue = cs[r]?.map waitIssue
+  flat : C.flatMap Cut.compute = cs
+  before : ∀ r (h : r < C.length), ∀ c ∈ C[r].compute, ∃ r' < r, cs[r']? = some c
+
+private theorem eager_shape (b cs : List Chunk) :
+    (eager b cs).length = cs.length + 1 ∧
+    (∀ r (h : r < (eager b cs).length), (eager b cs)[r].issue = cs[r]?.map waitIssue) ∧
+    (eager b cs).flatMap Cut.compute = b ++ cs ∧
+    ∀ r (h : r < (eager b cs).length),
+      (eager b cs)[r].compute = if r = 0 then b else (cs[r-1]?).toList := by
+  induction cs generalizing b with
+  | nil =>
+    refine ⟨rfl, fun r h => ?_, by simp [eager], fun r h => ?_⟩
+    · have : r = 0 := by simp [eager] at h; omega
+      subst this; rfl
+    · have : r = 0 := by simp [eager] at h; omega
+      subst this; rfl
+  | cons c cs ih =>
+    obtain ⟨len, iss, flat, comp⟩ := ih [c]
+    refine ⟨by simp [eager, len], fun r h => ?_, by simp [eager, flat, awaitChunk], fun r h => ?_⟩
+    · cases r with
+      | zero => rfl
+      | succ r => simpa [eager] using iss r (by simpa [eager] using h)
+    · cases r with
+      | zero => rfl
+      | succ r =>
+        simp only [eager, List.getElem_cons_succ]
+        rw [comp r (by simpa [eager] using h)]
+        cases r <;> simp
+
+private theorem eager_consumer (cs : List Chunk) : Consumer cs (eager [] cs) := by
+  obtain ⟨len, iss, flat, comp⟩ := eager_shape [] cs
+  refine ⟨len, iss, by simpa using flat, fun r h c hc => ?_⟩
+  rw [comp r h] at hc
+  cases r with
+  | zero => simp at hc
+  | succ r =>
+    simp only [Nat.add_one_ne_zero, if_false, Nat.add_sub_cancel, Option.mem_toList] at hc
+    exact ⟨r, by omega, hc⟩
+
+private theorem delayed_consumer (cs : List Chunk) : Consumer cs (delayed cs) := by
+  refine ⟨by simp [delayed], fun r h => ?_, by simp [delayed, awaitChunk], fun r h c hc => ?_⟩
+  · simp only [delayed, List.length_append, List.length_map, List.length_singleton] at h
+    by_cases lt : r < cs.length
+    · simp only [delayed]
+      rw [List.getElem_append_left (by simpa using lt)]
+      simp [awaitChunk, waitIssue, List.getElem?_eq_getElem lt]
+    · obtain rfl : r = cs.length := by omega
+      simp [delayed, List.getElem_append_right]
+  · simp only [delayed, List.length_append, List.length_map, List.length_singleton] at h
+    by_cases lt : r < cs.length
+    · simp only [delayed] at hc
+      rw [List.getElem_append_left (by simpa using lt)] at hc
+      simp [awaitChunk] at hc
+    · obtain rfl : r = cs.length := by omega
+      simp [delayed, List.getElem_append_right] at hc
+      obtain ⟨r', h', e⟩ := List.mem_iff_getElem.mp hc
+      exact ⟨r', h', by simp [h', e]⟩
+
+/-! ### Program counters -/
+
+private def stg (xs : List Cut) (a : Agent) (n : Nat) : Option (Cursor Nat) :=
+  if n % 2 = 0 then some (.ready (n / 2))
+  else (xs[n / 2]? >>= Cut.issue).map fun ev => .waiting ⟨a, ev.1, ev.2⟩ [] (fun _ => n / 2 + 1)
+
+private theorem next_cursor (xs : List Cut) (w : CellWrites) (a : Agent) (i : Nat) (σ : DistState) :
+    ((program xs w a).next i σ).cursor = stg xs a (2 * i + 1) := by
+  have h1 : (2 * i + 1) % 2 = 1 := by omega
+  have h2 : (2 * i + 1) / 2 = i := by omega
+  simp only [stg, h1, h2, one_ne_zero, if_false, program]
+  cases h : xs[i]? >>= Cut.issue with
+  | none => simp [Next.cursor]
+  | some ev => simp [Next.cursor]
+
+private theorem stg_even (xs : List Cut) (a : Agent) (i : Nat) :
+    stg xs a (2 * i) = some (.ready i) := by
+  simp [stg]
+
+private theorem stg_ready {xs : List Cut} {a : Agent} {n pc : Nat}
+    (h : stg xs a n = some (.ready pc)) : n % 2 = 0 ∧ pc = n / 2 := by
+  unfold stg at h
+  split at h
+  · cases h; exact ⟨by assumption, rfl⟩
+  · cases e : xs[n / 2]? >>= Cut.issue <;> simp [e] at h
+
+private theorem stg_waiting {xs : List Cut} {a : Agent} {n : Nat} {h : Emission} {t k}
+    (e : stg xs a n = some (.waiting h t k)) : n % 2 = 1 ∧ ∃ ev, xs[n / 2]? >>= Cut.issue = some ev ∧
+      h = ⟨a, ev.1, ev.2⟩ ∧ t = [] ∧ k = fun _ => n / 2 + 1 := by
+  unfold stg at e
+  split at e
+  · cases e
+  · cases i : xs[n / 2]? >>= Cut.issue with
+    | none => simp [i] at e
+    | some ev =>
+      simp only [i, Option.map_some, Option.some.injEq, Cursor.waiting.injEq] at e
+      obtain ⟨rfl, rfl, rfl⟩ := e
+      exact ⟨by omega, ev, rfl, rfl, rfl, rfl⟩
+
+private theorem stg_none {xs : List Cut} {a : Agent} {n : Nat} (e : stg xs a n = none) :
+    n % 2 = 1 ∧ xs[n / 2]? >>= Cut.issue = none := by
+  unfold stg at e
+  split at e
+  · cases e
+  · cases i : xs[n / 2]? >>= Cut.issue with
+    | none => exact ⟨by omega, rfl⟩
+    | some ev => simp [i] at e
+
+
+/-! ### Occurrences of the chunked launch -/
+
+private def storeOcc (a : Agent) (pv : Addr × MemCell) : Occurrence :=
+  .issued a ⟨a, .access .store pv.1 .plain, .store pv.2⟩
+
+private def bumpOcc (a : Agent) (f : Addr) : Occurrence :=
+  .issued a ⟨a, .bump ⟨.word f, .set, 1, .atomic .sys .release⟩, .noValue⟩
+
+private def waitOcc (a : Agent) (f : Addr) : Occurrence :=
+  .issued a ⟨a, .wait (.word f) .eq 1 (.atomic .sys .acquire), .noValue⟩
+
+private def itemEm (a : Agent) : Item → Emission
+  | (p, v, Bool.false) => ⟨a, .access .store p .plain, .store v⟩
+  | (p, _, Bool.true) => ⟨a, .bump ⟨.word p, .set, 1, .atomic .sys .release⟩, .noValue⟩
+
+private theorem itemCut_issue (a : Agent) (x : Item) :
+    (itemCut x).issue = some ((itemEm a x).event, (itemEm a x).data) := by
+  obtain ⟨p, v, b⟩ := x; cases b <;> rfl
+
+private def segOcc (a : Agent) (b : Cut) : Occurrence :=
+  .segment a {p | ∃ c ∈ b.compute, p ∈ c.payload.map Prod.fst ++ c.inputs ++ c.outputs}
+    {p | ∃ c ∈ b.compute, p ∈ c.outputs}
+
+private theorem publish_compute {cs : List Chunk} {b : Cut} (h : b ∈ publish cs) : b.compute = [] := by
+  rw [publish_eq] at h
+  obtain ⟨x, -, rfl⟩ := List.mem_map.mp h
+  obtain ⟨p, v, bb⟩ := x; cases bb <;> rfl
+
+private def sStar (cs : List Chunk) (s : DistState) : DistState :=
+  putAll ((allItems cs).map fun x => (x.1, x.2.1)) s
+
+private def rcvMem (cs : List Chunk) (C : List Cut) (s : DistState) (m : Nat) : DistState :=
+  applyAll ((C.take m).flatMap Cut.compute) (sStar cs s)
+
+private def Cls (q : Layout) (C : List Cut) (o : Occurrence) : Prop :=
+  (∃ R W, o = .segment (.cta q.publisher) R W ∧ ∀ p, p ∉ R ∧ p ∉ W) ∨
+  (∃ c ∈ q.chunks, ∃ pv ∈ c.payload, o = storeOcc (.cta q.publisher) pv) ∨
+  (∃ c ∈ q.chunks, o = bumpOcc (.cta q.publisher) c.flag) ∨
+  (∃ b ∈ C, o = segOcc (.cta q.receiver) b) ∨
+  (∃ c ∈ q.chunks, o = waitOcc (.cta q.receiver) c.flag)
+
+/-- The invariant of every reachable configuration: `np` and `nr` count the steps the
+publisher and the receiver have taken. -/
+private structure Inv (q : Layout) (C : List Cut) (s : DistState) (t : Dist.Config Nat)
+    (np nr : Nat) : Prop where
+  pcP : t.pc (.cta q.publisher) = stg (publish q.chunks) (.cta q.publisher) np
+  pcR : t.pc (.cta q.receiver) = stg C (.cta q.receiver) nr
+  pcO : ∀ a, a ≠ .cta q.publisher → a ≠ .cta q.receiver → t.pc a = none
+  bP : np ≤ 2 * (allItems q.chunks).length + 1
+  bR : nr ≤ 2 * q.chunks.length + 1
+  pend : t.pending = []
+  cls : ∀ o ∈ t.history, Cls q C o
+  firedP : ∀ i (hi : i < (allItems q.chunks).length), i < np / 2 →
+    .issued (.cta q.publisher) (itemEm (.cta q.publisher) (allItems q.chunks)[i]) ∈ t.history
+  onlyP : ∀ x, .issued (.cta q.publisher) x ∈ t.history → ∃ i, ∃ hi : i < (allItems q.chunks).length,
+    i < np / 2 ∧ x = itemEm (.cta q.publisher) (allItems q.chunks)[i]
+  firedR : ∀ r c, r < nr / 2 → q.chunks[r]? = some c → waitOcc (.cta q.receiver) c.flag ∈ t.history
+  segWait : ∀ (y : Nat) R W, t.history[y]? = some (Occurrence.segment (.cta q.receiver) R W) → ∀ c ∈ q.chunks,
+    ∀ p ∈ c.payload.map Prod.fst, p ∈ R →
+      ∃ j < y, t.history[j]? = some (waitOcc (.cta q.receiver) c.flag)
+  waitBump : ∀ (j : Nat) f, t.history[j]? = some (waitOcc (.cta q.receiver) f) →
+    ∃ i < j, t.history[i]? = some (bumpOcc (.cta q.publisher) f)
+  storeFirst : ∀ (x i : Nat) c pv, c ∈ q.chunks → pv ∈ c.payload →
+    t.history[x]? = some (storeOcc (.cta q.publisher) pv) →
+    t.history[i]? = some (bumpOcc (.cta q.publisher) c.flag) → x < i
+  bumpOnce : ∀ (i i' : Nat) f, t.history[i]? = some (bumpOcc (.cta q.publisher) f) →
+    t.history[i']? = some (bumpOcc (.cta q.publisher) f) → i = i'
+  memFlag : ∀ c ∈ q.chunks, (bumpOcc (.cta q.publisher) c.flag ∈ t.history → t.mem.cell c.flag = .of .nat 1) ∧
+    (bumpOcc (.cta q.publisher) c.flag ∉ t.history → t.mem.cell c.flag = s.cell c.flag)
+  memPay : ∀ c ∈ q.chunks, ∀ pv ∈ c.payload, (storeOcc (.cta q.publisher) pv ∈ t.history → t.mem.cell pv.1 = pv.2) ∧
+    (storeOcc (.cta q.publisher) pv ∉ t.history → t.mem.cell pv.1 = s.cell pv.1)
+  memRest : ∀ p, ¬ Pub q.chunks p → t.mem.cell p = (rcvMem q.chunks C s ((nr + 1) / 2)).cell p
+
+private theorem sStar_frame {cs : List Chunk} {p : Addr} (h : ¬ Pub cs p) (s : DistState) :
+    (sStar cs s).cell p = s.cell p := by
+  apply putAll_frame
+  simp only [List.map_map, Function.comp_def]
+  intro mem
+  obtain ⟨x, hx, e⟩ := List.mem_map.mp mem
+  exact h (e ▸ item_pub hx)
+
+private theorem sStar_item {cs : List Chunk} (fresh : (cs.flatMap words).Nodup) {x : Item}
+    (hx : x ∈ allItems cs) (s : DistState) : (sStar cs s).cell x.1 = x.2.1 := by
+  have := putAll_mem (ws := (allItems cs).map fun x => (x.1, x.2.1)) (pv := (x.1, x.2.1))
+    (by simpa [List.map_map, Function.comp_def] using allItems_nodup fresh)
+    (List.mem_map_of_mem hx) s
+  exact this
+
+private theorem initial_inv {P : Type} (q : Layout) (env : Launch P) (C : List Cut) (s : DistState)
+    (ne : q.publisher ≠ q.receiver) :
+    Inv q C s ((q.launch env C).initial s) 0 0 := by
+  have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
+  refine ⟨?_, ?_, ?_, by omega, by omega, rfl, by simp [Launch.initial], fun _ _ h => by omega,
+    fun _ h => by simp [Launch.initial] at h, fun _ _ h => by omega,
+    fun _ _ _ h => by simp [Launch.initial] at h, fun _ _ h => by simp [Launch.initial] at h,
+    fun _ _ _ _ _ _ h => by simp [Launch.initial] at h, fun _ _ _ h => by simp [Launch.initial] at h,
+    fun _ _ => ⟨fun h => by simp [Launch.initial] at h, fun _ => rfl⟩,
+    fun _ _ _ _ => ⟨fun h => by simp [Launch.initial] at h, fun _ => rfl⟩, fun p hp => ?_⟩
+  · simp [Launch.initial, Layout.launch, stg]
+  · simp [Launch.initial, Layout.launch, stg]
+  · intro a h1 h2; simp [Launch.initial, Layout.launch, h1, h2]
+  · simp only [rcvMem, Nat.zero_add, Nat.reduceDiv, List.take_zero, List.flatMap_nil]
+    exact (sStar_frame hp s).symm
+
+
+/-! ### History extension -/
+
+private theorem get_snoc {h : List Occurrence} {o o' : Occurrence} {y : Nat}
+    (e : (h ++ [o])[y]? = some o') : (y < h.length ∧ h[y]? = some o') ∨ (y = h.length ∧ o' = o) := by
+  rw [List.getElem?_append] at e
+  split at e
+  · exact .inl ⟨by assumption, e⟩
+  · rename_i ge
+    rw [List.getElem?_singleton] at e
+    split at e
+    · cases e; exact .inr ⟨by omega, rfl⟩
+    · cases e
+
+private theorem lt_of_get {h : List Occurrence} {o : Occurrence} {y : Nat} (e : h[y]? = some o) :
+    y < h.length := (List.getElem?_eq_some_iff.mp e).1
+
+private theorem get_old {h : List Occurrence} {o o' : Occurrence} {y : Nat} (e : h[y]? = some o') :
+    (h ++ [o])[y]? = some o' := by
+  rw [List.getElem?_append_left (lt_of_get e)]; exact e
+
+private theorem get_new (h : List Occurrence) (o : Occurrence) : (h ++ [o])[h.length]? = some o := by
+  simp
+
+private theorem exists_get {h : List Occurrence} {o : Occurrence} (m : o ∈ h) : ∃ i : Nat, h[i]? = some o := by
+  obtain ⟨i, hi, e⟩ := List.mem_iff_getElem.mp m
+  exact ⟨i, by simp [hi, e]⟩
+
+/-- Facts preserved when a segment occurrence is appended. -/
+private theorem seg_issued {h : List Occurrence} {a b : Agent} {R W : Set Addr} {x : Emission} :
+    Occurrence.issued a x ∈ h ++ [.segment b R W] ↔ Occurrence.issued a x ∈ h := by
+  simp
+
+private theorem seg_waitBump {q : Layout} {h : List Occurrence} {a : Agent} {R W : Set Addr}
+    (old : ∀ (j : Nat) f, h[j]? = some (waitOcc (.cta q.receiver) f) →
+      ∃ i < j, h[i]? = some (bumpOcc (.cta q.publisher) f)) :
+    ∀ (j : Nat) f, (h ++ [.segment a R W])[j]? = some (waitOcc (.cta q.receiver) f) →
+      ∃ i < j, (h ++ [.segment a R W])[i]? = some (bumpOcc (.cta q.publisher) f) := by
+  intro j f e
+  rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+  · obtain ⟨i, lt, e'⟩ := old j f e; exact ⟨i, lt, get_old e'⟩
+  · cases e
+
+private theorem seg_storeFirst {q : Layout} {h : List Occurrence} {a : Agent} {R W : Set Addr}
+    (old : ∀ (x i : Nat) c pv, c ∈ q.chunks → pv ∈ c.payload →
+      h[x]? = some (storeOcc (.cta q.publisher) pv) → h[i]? = some (bumpOcc (.cta q.publisher) c.flag) → x < i) :
+    ∀ (x i : Nat) c pv, c ∈ q.chunks → pv ∈ c.payload →
+      (h ++ [.segment a R W])[x]? = some (storeOcc (.cta q.publisher) pv) →
+      (h ++ [.segment a R W])[i]? = some (bumpOcc (.cta q.publisher) c.flag) → x < i := by
+  intro x i c pv hc hpv ex ei
+  rcases get_snoc ex with ⟨_, ex⟩ | ⟨_, ex⟩
+  · rcases get_snoc ei with ⟨_, ei⟩ | ⟨_, ei⟩
+    · exact old x i c pv hc hpv ex ei
+    · cases ei
+  · cases ex
+
+private theorem seg_bumpOnce {q : Layout} {h : List Occurrence} {a : Agent} {R W : Set Addr}
+    (old : ∀ (i i' : Nat) f, h[i]? = some (bumpOcc (.cta q.publisher) f) →
+      h[i']? = some (bumpOcc (.cta q.publisher) f) → i = i') :
+    ∀ (i i' : Nat) f, (h ++ [.segment a R W])[i]? = some (bumpOcc (.cta q.publisher) f) →
+      (h ++ [.segment a R W])[i']? = some (bumpOcc (.cta q.publisher) f) → i = i' := by
+  intro i i' f e e'
+  rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+  · rcases get_snoc e' with ⟨_, e'⟩ | ⟨_, e'⟩
+    · exact old i i' f e e'
+    · cases e'
+  · cases e
+
+/-- The configuration after one step of agent `a`. -/
+private def extend (t : Dist.Config Nat) (m : DistState) (o : Occurrence) (a : Agent)
+    (c : Option (Cursor Nat)) : Dist.Config Nat :=
+  { t with mem := m, history := t.history ++ [o], pc := Function.update t.pc a c }
+
+@[simp] private theorem extend_mem (t : Dist.Config Nat) m o a c : (extend t m o a c).mem = m := rfl
+@[simp] private theorem extend_history (t : Dist.Config Nat) m o a c :
+    (extend t m o a c).history = t.history ++ [o] := rfl
+@[simp] private theorem extend_pc (t : Dist.Config Nat) m o a c :
+    (extend t m o a c).pc = Function.update t.pc a c := rfl
+@[simp] private theorem extend_pending (t : Dist.Config Nat) m o a c :
+    (extend t m o a c).pending = t.pending := rfl
+
+/-! ### The launch's programs -/
+
+section Launch
+variable {P : Type} {q : Layout} {env : Launch P} {C : List Cut} {s : DistState}
+
+private theorem prog_pub : (q.launch env C).program (.cta q.publisher) =
+    program (publish q.chunks) env.cells (.cta q.publisher) := by
+  simp [Layout.launch]
+
+private theorem prog_rcv (ne : q.publisher ≠ q.receiver) : (q.launch env C).program (.cta q.receiver) =
+    program C env.cells (.cta q.receiver) := by
+  simp [Layout.launch, Ne.symm ne]
+
+private theorem prog_other {a : Agent} (h1 : a ≠ .cta q.publisher) (h2 : a ≠ .cta q.receiver) :
+    (q.launch env C).program a = program [] env.cells a := by
+  simp [Layout.launch, h1, h2]
+
+private theorem pub_segment (pc : Nat) (σ : DistState) :
+    ((program (publish q.chunks) env.cells (.cta q.publisher)).segment pc).run σ = some σ ∧
+    (∀ p, p ∉ ((program (publish q.chunks) env.cells (.cta q.publisher)).segment pc).reads σ ∧
+      p ∉ ((program (publish q.chunks) env.cells (.cta q.publisher)).segment pc).writes σ) ∧
+    ((program (publish q.chunks) env.cells (.cta q.publisher)).segment pc).agent = .cta q.publisher := by
+  simp only [program]
+  cases e : (publish q.chunks)[pc]? with
+  | none => exact ⟨rfl, fun p => ⟨id, id⟩, rfl⟩
+  | some b =>
+    have comp := publish_compute (List.mem_of_getElem? e)
+    refine ⟨?_, fun p => ⟨?_, ?_⟩, rfl⟩ <;> simp [Cut.segment, comp]
+
+private theorem rcv_segment (hw : env.cells.put = DistState.putCell) {pc : Nat} (lt : pc < C.length)
+    (σ : DistState) :
+    (program C env.cells (.cta q.receiver)).segment pc = C[pc].segment env.cells (.cta q.receiver) ∧
+    (C[pc].segment env.cells (.cta q.receiver)).run σ = some (applyAll C[pc].compute σ) := by
+  refine ⟨by simp [program, List.getElem?_eq_getElem lt], ?_⟩
+  simp only [Cut.segment, applyAll, apply_canon hw]
+
+
+private theorem notPub_of_local (hv : q.Valid env s) {c : Chunk} (hc : c ∈ q.chunks) {p : Addr}
+    (hp : p ∈ c.outputs ∨ p ∈ c.inputs) : ¬ Pub q.chunks p := by
+  rintro ⟨d, hd, hw⟩
+  exact hv.separate c hc p (by simp only [List.mem_append]; exact hp) (List.mem_flatMap.mpr ⟨d, hd, hw⟩)
+
+private theorem compute_mem (hc : Consumer q.chunks C) {r : Nat} (hr : r < C.length) {c : Chunk}
+    (h : c ∈ C[r].compute) : c ∈ q.chunks := by
+  rw [← hc.flat]; exact List.mem_flatMap.mpr ⟨_, List.getElem_mem hr, h⟩
+
+private theorem taken_mem (hc : Consumer q.chunks C) (m : Nat) {c : Chunk}
+    (h : c ∈ (C.take m).flatMap Cut.compute) : c ∈ q.chunks := by
+  rw [← hc.flat]
+  obtain ⟨b, hb, h⟩ := List.mem_flatMap.mp h
+  exact List.mem_flatMap.mpr ⟨b, List.mem_of_mem_take hb, h⟩
+
+private theorem pub_not_output (hv : q.Valid env s) {L : List Chunk} (sub : ∀ c ∈ L, c ∈ q.chunks)
+    {p : Addr} (hp : Pub q.chunks p) : p ∉ L.flatMap Chunk.outputs := by
+  intro m
+  obtain ⟨c, hc, ho⟩ := List.mem_flatMap.mp m
+  exact notPub_of_local hv (sub c hc) (.inl ho) hp
+
+private theorem rcvMem_pub (hv : q.Valid env s) (hc : Consumer q.chunks C) (m : Nat) {p : Addr}
+    (hp : Pub q.chunks p) : (rcvMem q.chunks C s m).cell p = (sStar q.chunks s).cell p :=
+  applyAll_frame _ (pub_not_output hv (fun _ h => taken_mem hc m h) hp) _
+
+private theorem rcvMem_succ {m : Nat} (lt : m < C.length) :
+    rcvMem q.chunks C s (m + 1) = applyAll C[m].compute (rcvMem q.chunks C s m) := by
+  unfold rcvMem applyAll
+  rw [List.take_add_one, List.getElem?_eq_getElem lt]
+  simp only [Option.toList_some, List.flatMap_append, List.flatMap_cons, List.flatMap_nil,
+    List.append_nil, List.foldl_append]
+
+private theorem fresh_of (hv : q.Valid env s) : (q.chunks.flatMap words).Nodup := hv.fresh
+
+private theorem payload_item {c : Chunk} (hc : c ∈ q.chunks) {pv : Addr × MemCell} (h : pv ∈ c.payload) :
+    (pv.1, pv.2, Bool.false) ∈ allItems q.chunks :=
+  List.mem_flatMap.mpr ⟨c, hc, List.mem_append_left _
+    (List.mem_map_of_mem (f := fun pv : Addr × MemCell => (pv.1, pv.2, Bool.false)) h)⟩
+
+private theorem flag_item {c : Chunk} (hc : c ∈ q.chunks) :
+    (c.flag, MemCell.of .nat 1, Bool.true) ∈ allItems q.chunks :=
+  List.mem_flatMap.mpr ⟨c, hc, List.mem_append_right _ (List.mem_singleton_self _)⟩
+
+/-- An issued bump of the publisher is the flag item with that address. -/
+private theorem bump_item {x : Item} (hx : x ∈ allItems q.chunks) {f : Addr}
+    (e : itemEm (.cta q.publisher) x = ⟨.cta q.publisher,
+      .bump ⟨.word f, .set, 1, .atomic .sys .release⟩, .noValue⟩) :
+    x = (f, .of .nat 1, Bool.true) := by
+  rcases item_cases hx with ⟨d, hd, pv, hpv, rfl⟩ | ⟨d, hd, rfl⟩
+  · simp [itemEm] at e
+  · simp [itemEm] at e; rw [e]
+
+private theorem store_item {x : Item} {pv : Addr × MemCell}
+    (e : itemEm (.cta q.publisher) x = ⟨.cta q.publisher, .access .store pv.1 .plain, .store pv.2⟩) :
+    x = (pv.1, pv.2, Bool.false) := by
+  obtain ⟨p, v, b⟩ := x
+  cases b <;> simp [itemEm] at e
+  obtain ⟨rfl, rfl⟩ := e; rfl
+
+private theorem stores_of_bump (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr) {c : Chunk} (hc : c ∈ q.chunks)
+    (hb : bumpOcc (.cta q.publisher) c.flag ∈ t.history) :
+    ∀ pv ∈ c.payload, storeOcc (.cta q.publisher) pv ∈ t.history := by
+  intro pv hpv
+  obtain ⟨i, hi, lt, e⟩ := I.onlyP _ hb
+  have ei := bump_item (List.getElem_mem hi) e.symm
+  obtain ⟨k, hk, ek⟩ := List.mem_iff_getElem.mp (payload_item hc hpv)
+  have := item_order (fresh_of hv) hc hpv ek ei
+  have m := I.firedP k hk (by omega)
+  rw [ek] at m
+  exact m
+
+private theorem inv_pubSeg {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t np nr)
+    (ne : q.publisher ≠ q.receiver) (even : np % 2 = 0) {R W : Set Addr} (empty : ∀ p, p ∉ R ∧ p ∉ W) :
+    Inv q C s (extend t t.mem (.segment (.cta q.publisher) R W) (.cta q.publisher)
+      (stg (publish q.chunks) (.cta q.publisher) (np + 1))) (np + 1) nr := by
+  have hne : (Agent.cta q.receiver) ≠ .cta q.publisher := fun e => ne (Agent.cta.inj e).symm
+  have half : (np + 1) / 2 = np / 2 := by omega
+  refine ⟨by simp, by simp [Function.update_of_ne hne, I.pcR], fun a h1 h2 => by
+      simp [Function.update_of_ne h1, I.pcO a h1 h2], by have := I.bP; omega, I.bR, I.pend,
+    fun o ho => ?_, fun i hi lt => ?_, fun x hx => ?_, fun r c lt e => ?_, fun y R' W' e => ?_,
+    seg_waitBump I.waitBump, seg_storeFirst I.storeFirst, seg_bumpOnce I.bumpOnce,
+    fun c hc => ?_, fun c hc pv hpv => ?_, fun p hp => I.memRest p hp⟩
+  · rcases List.mem_append.mp ho with ho | ho
+    · exact I.cls o ho
+    · rw [List.mem_singleton.mp ho]; exact .inl ⟨R, W, rfl, empty⟩
+  · exact List.mem_append_left _ (I.firedP i hi (half ▸ lt))
+  · obtain ⟨i, hi, lt, e⟩ := I.onlyP x (seg_issued.mp hx); exact ⟨i, hi, half ▸ lt, e⟩
+  · exact List.mem_append_left _ (I.firedR r c lt e)
+  · rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+    · intro c hc p hp hR
+      obtain ⟨j, lt, ej⟩ := I.segWait y R' W' e c hc p hp hR
+      exact ⟨j, lt, get_old ej⟩
+    · simp only [Occurrence.segment.injEq] at e; exact absurd e.1 hne
+  · simpa only [bumpOcc, extend_history, extend_mem, seg_issued] using I.memFlag c hc
+  · simpa only [storeOcc, extend_history, extend_mem, seg_issued] using I.memPay c hc pv hpv
+
+private theorem inv_rcvSeg (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) (even : nr % 2 = 0) (lt : nr / 2 < C.length) :
+    Inv q C s (extend t (applyAll C[nr / 2].compute t.mem) (segOcc (.cta q.receiver) C[nr / 2])
+      (.cta q.receiver) (stg C (.cta q.receiver) (nr + 1))) np (nr + 1) := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
+  have half : (nr + 1) / 2 = nr / 2 := by omega
+  have half2 : (nr + 1 + 1) / 2 = nr / 2 + 1 := by omega
+  have sub : ∀ c ∈ C[nr / 2].compute, c ∈ q.chunks := fun c h => compute_mem hc lt h
+  have pubFrame : ∀ p, Pub q.chunks p → (applyAll C[nr / 2].compute t.mem).cell p = t.mem.cell p :=
+    fun p hp => applyAll_frame _ (pub_not_output hv sub hp) _
+  -- every computed chunk has been awaited, hence published
+  have awaited : ∀ c ∈ C[nr / 2].compute, ∃ j < t.history.length,
+      t.history[j]? = some (waitOcc (.cta q.receiver) c.flag) := by
+    intro c h
+    obtain ⟨r', lt', e⟩ := hc.before _ lt c h
+    obtain ⟨j, ej⟩ := exists_get (I.firedR r' c lt' e)
+    exact ⟨j, lt_of_get ej, ej⟩
+  have published : ∀ c ∈ C[nr / 2].compute, ∀ pv ∈ c.payload, t.mem.cell pv.1 = pv.2 := by
+    intro c h pv hpv
+    obtain ⟨j, -, ej⟩ := awaited c h
+    obtain ⟨i, -, ei⟩ := I.waitBump j _ ej
+    exact (I.memPay c (sub c h) pv hpv).1
+      (stores_of_bump hv I (sub c h) (List.mem_of_getElem? ei) pv hpv)
+  refine ⟨by simp [Function.update_of_ne hne, I.pcP], by simp, fun a h1 h2 => by
+      simp [Function.update_of_ne h2, I.pcO a h1 h2], I.bP, by have := I.bR; omega, I.pend,
+    fun o ho => ?_, fun i hi lt => List.mem_append_left _ (I.firedP i hi lt),
+    fun x hx => I.onlyP x (seg_issued.mp hx), fun r c lt e => ?_, fun y R' W' e => ?_,
+    seg_waitBump I.waitBump, seg_storeFirst I.storeFirst, seg_bumpOnce I.bumpOnce,
+    fun c hc' => ?_, fun c hc' pv hpv => ?_, fun p hp => ?_⟩
+  · rcases List.mem_append.mp ho with ho | ho
+    · exact I.cls o ho
+    · rw [List.mem_singleton.mp ho]; exact .inr (.inr (.inr (.inl ⟨_, List.getElem_mem lt, rfl⟩)))
+  · exact List.mem_append_left _ (I.firedR r c (half ▸ lt) e)
+  · rcases get_snoc e with ⟨_, e⟩ | ⟨ey, e⟩
+    · intro c hc' p hp hR
+      obtain ⟨j, lt, ej⟩ := I.segWait y R' W' e c hc' p hp hR
+      exact ⟨j, lt, get_old ej⟩
+    · intro c hc' p hp hR
+      simp only [segOcc, Occurrence.segment.injEq] at e
+      obtain ⟨-, rfl, -⟩ := e
+      obtain ⟨d, hd, hpd⟩ := hR
+      have dpay : p ∈ d.payload.map Prod.fst := by
+        simp only [List.mem_append] at hpd
+        rcases hpd with (h | h) | h
+        · exact h
+        · exact absurd ⟨c, hc', List.mem_cons_of_mem _ hp⟩ (notPub_of_local hv (sub d hd) (.inr h))
+        · exact absurd ⟨c, hc', List.mem_cons_of_mem _ hp⟩ (notPub_of_local hv (sub d hd) (.inl h))
+      have := sameChunk (fresh_of hv) (sub d hd) hc' (List.mem_cons_of_mem _ dpay)
+        (List.mem_cons_of_mem _ hp)
+      subst this
+      obtain ⟨j, lt, ej⟩ := awaited d hd
+      exact ⟨j, ey ▸ lt, get_old ej⟩
+  · have := I.memFlag c hc'
+    simp only [bumpOcc, segOcc, extend_history, extend_mem, seg_issued] at this ⊢
+    rw [pubFrame _ ⟨c, hc', List.mem_cons_self ..⟩]
+    exact this
+  · have := I.memPay c hc' pv hpv
+    simp only [storeOcc, segOcc, extend_history, extend_mem, seg_issued] at this ⊢
+    rw [pubFrame _ ⟨c, hc', List.mem_cons_of_mem _ (List.mem_map_of_mem hpv)⟩]
+    exact this
+  · simp only [half2, extend_mem]
+    rw [rcvMem_succ lt]
+    rw [applyAll_agree _ (A := t.mem) (B := rcvMem q.chunks C s (nr / 2)) ?_ p]
+    · split
+      · rfl
+      · rename_i ho
+        rw [applyAll_frame _ ho, ← half]; exact I.memRest p hp
+    · intro x hx
+      obtain ⟨c, hcc, hx⟩ := List.mem_flatMap.mp hx
+      simp only [foot, List.mem_append] at hx
+      rcases hx with (hx | hx) | hx
+      · obtain ⟨pv, hpv, rfl⟩ := List.mem_map.mp hx
+        rw [published c hcc pv hpv, rcvMem_pub hv hc _ ⟨c, sub c hcc,
+          List.mem_cons_of_mem _ (List.mem_map_of_mem hpv)⟩]
+        exact (sStar_item (fresh_of hv) (payload_item (sub c hcc) hpv) s).symm
+      · rw [← half]; exact I.memRest x (notPub_of_local hv (sub c hcc) (.inr hx))
+      · rw [← half]; exact I.memRest x (notPub_of_local hv (sub c hcc) (.inl hx))
+
+
+private theorem issued_other {h : List Occurrence} {a b : Agent} {x y : Emission} (ne : a ≠ b) :
+    Occurrence.issued a x ∈ h ++ [.issued b y] ↔ Occurrence.issued a x ∈ h := by
+  simp [ne]
+
+private theorem fire_one {l : Launch Nat} {a : Agent} {m : Machine} {x : Emission} {final : Machine}
+    {vals : List (Option MemCell)} (g : FireGroup l a m [x] final vals) :
+    ∃ mem pend v, Fire l m x mem pend v ∧ final = ⟨mem, m.history ++ [.issued a x], pend⟩ := by
+  cases g with
+  | cons _ _ _ fire rest => cases rest; exact ⟨_, _, _, fire, rfl⟩
+
+private theorem fire_item (hw : env.cells.put = DistState.putCell) {x : Item}
+    (hx : x ∈ allItems q.chunks) {m : Machine} {mem : DistState} {pend : List Outstanding}
+    {v : Option MemCell} (f : Fire (q.launch env C) m (itemEm (.cta q.publisher) x) mem pend v) :
+    mem = m.mem.putCell x.1 x.2.1 ∧ pend = m.pending := by
+  rcases item_cases hx with ⟨c, hc, pv, hpv, rfl⟩ | ⟨c, hc, rfl⟩
+  · cases f; exact ⟨by rw [← hw]; rfl, rfl⟩
+  · cases f; exact ⟨by rw [← hw]; rfl, rfl⟩
+
+private theorem pub_waiting {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t np nr)
+    {h : Emission} {tl : List Emission} {k : List (Option MemCell) → Nat}
+    (atPC : t.pc (.cta q.publisher) = some (.waiting h tl k)) :
+    np % 2 = 1 ∧ ∃ hi : np / 2 < (allItems q.chunks).length,
+      h = itemEm (.cta q.publisher) (allItems q.chunks)[np / 2] ∧ tl = [] ∧ k = fun _ => np / 2 + 1 := by
+  rw [I.pcP] at atPC
+  obtain ⟨odd, ev, e, rfl, rfl, rfl⟩ := stg_waiting atPC
+  refine ⟨odd, ?_⟩
+  rw [publish_eq, List.getElem?_map] at e
+  cases ex : (allItems q.chunks)[np / 2]? with
+  | none => simp [ex] at e
+  | some x =>
+    obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp ex
+    have e2 : (itemCut (allItems q.chunks)[np / 2]).issue = some ev := by simpa [ex] using e
+    rw [itemCut_issue (.cta q.publisher)] at e2
+    cases e2
+    refine ⟨hi, ?_, rfl, rfl⟩
+    obtain ⟨p, v, b⟩ := (allItems q.chunks)[np / 2]
+    cases b <;> rfl
+
+private theorem rcv_waiting (hc : Consumer q.chunks C) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr) {h : Emission} {tl : List Emission} {k : List (Option MemCell) → Nat}
+    (atPC : t.pc (.cta q.receiver) = some (.waiting h tl k)) :
+    nr % 2 = 1 ∧ ∃ c, q.chunks[nr / 2]? = some c ∧
+      h = ⟨.cta q.receiver, .wait (.word c.flag) .eq 1 (.atomic .sys .acquire), .noValue⟩ ∧ tl = [] ∧
+      k = fun _ => nr / 2 + 1 := by
+  rw [I.pcR] at atPC
+  obtain ⟨odd, ev, e, rfl, rfl, rfl⟩ := stg_waiting atPC
+  refine ⟨odd, ?_⟩
+  cases ec : C[nr / 2]? with
+  | none => simp [ec] at e
+  | some b =>
+    obtain ⟨hb, rfl⟩ := List.getElem?_eq_some_iff.mp ec
+    have e2 : C[nr / 2].issue = some ev := by simpa [ec] using e
+    rw [hc.issue _ hb] at e2
+    cases e' : q.chunks[nr / 2]? with
+    | none => simp [e'] at e2
+    | some c =>
+      simp only [e', Option.map_some, Option.some.injEq] at e2
+      subst e2
+      exact ⟨c, rfl, rfl, rfl, rfl⟩
+
+private theorem inv_pubFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr) (odd : np % 2 = 1) (hi : np / 2 < (allItems q.chunks).length) :
+    Inv q C s (extend t (t.mem.putCell (allItems q.chunks)[np / 2].1 (allItems q.chunks)[np / 2].2.1)
+      (.issued (.cta q.publisher) (itemEm (.cta q.publisher) (allItems q.chunks)[np / 2]))
+      (.cta q.publisher) (some (.ready (np / 2 + 1)))) (np + 1) nr := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have hne : (Agent.cta q.receiver) ≠ .cta q.publisher := fun e => ne (Agent.cta.inj e).symm
+  have fresh := fresh_of hv
+  have half : (np + 1) / 2 = np / 2 + 1 := by omega
+  set W := allItems q.chunks with hW
+  set x := W[np / 2] with hx
+  have xmem : x ∈ W := List.getElem_mem hi
+  set o : Occurrence := .issued (.cta q.publisher) (itemEm (.cta q.publisher) x) with ho
+  have notWait : ∀ f, o ≠ waitOcc (.cta q.receiver) f := by
+    intro f e; simp only [ho, waitOcc, Occurrence.issued.injEq] at e; exact hne e.1.symm
+  -- the item fired now has not fired before
+  have fresh_index : ∀ k (hk : k < W.length), k < np / 2 → W[k] ≠ x := by
+    intro k hk lt e
+    have := (List.Nodup.getElem_inj_iff (allItems_nodup' fresh)).mp (e.trans hx)
+    omega
+  have bumpNew : ∀ f, o = bumpOcc (.cta q.publisher) f → x = (f, .of .nat 1, Bool.true) := by
+    intro f e; simp only [ho, bumpOcc, Occurrence.issued.injEq] at e; exact bump_item xmem e.2
+  have storeNew : ∀ pv, o = storeOcc (.cta q.publisher) pv → x = (pv.1, pv.2, Bool.false) := by
+    intro pv e; simp only [ho, storeOcc, Occurrence.issued.injEq] at e; exact store_item e.2
+  have oldBump : ∀ f, bumpOcc (.cta q.publisher) f ∈ t.history →
+      ∃ k, ∃ hk : k < W.length, k < np / 2 ∧ W[k] = (f, .of .nat 1, Bool.true) := by
+    intro f m
+    obtain ⟨k, hk, lt, e⟩ := I.onlyP _ m
+    exact ⟨k, hk, lt, bump_item (List.getElem_mem hk) e.symm⟩
+  refine ⟨by simp [stg, half, show (np + 1) % 2 = 0 by omega],
+    by simp [Function.update_of_ne hne, I.pcR], fun a h1 h2 => by
+      simp [Function.update_of_ne h1, I.pcO a h1 h2], by have := I.bP; omega, I.bR, I.pend,
+    fun o' ho' => ?_, fun i hi' lt => ?_, fun x' hx' => ?_, fun r c lt e => ?_, fun y R W' e => ?_,
+    fun j f e => ?_, fun xi i c pv hc hpv ex ei => ?_, fun i i' f e e' => ?_,
+    fun c hc => ?_, fun c hc pv hpv => ?_, fun p hp => ?_⟩
+  · rcases List.mem_append.mp ho' with ho' | ho'
+    · exact I.cls o' ho'
+    · rw [List.mem_singleton.mp ho']
+      rcases item_cases xmem with ⟨c, hc, pv, hpv, e⟩ | ⟨c, hc, e⟩
+      · exact .inr (.inl ⟨c, hc, pv, hpv, by rw [ho, e]; rfl⟩)
+      · exact .inr (.inr (.inl ⟨c, hc, by rw [ho, e]; rfl⟩))
+  · simp only [extend_history]
+    rcases Nat.lt_or_ge i (np / 2) with lt' | ge
+    · exact List.mem_append_left _ (I.firedP i hi' lt')
+    · obtain rfl : i = np / 2 := by omega
+      exact List.mem_append_right _ (List.mem_singleton_self _)
+  · simp only [extend_history, List.mem_append, List.mem_singleton] at hx'
+    rcases hx' with hx' | hx'
+    · obtain ⟨i, hi', lt, e⟩ := I.onlyP x' hx'; exact ⟨i, hi', by omega, e⟩
+    · simp only [ho, Occurrence.issued.injEq] at hx'
+      exact ⟨np / 2, hi, by omega, hx'.2⟩
+  · exact List.mem_append_left _ (I.firedR r c lt e)
+  · rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+    · intro c hc p hp hR
+      obtain ⟨j, lt, ej⟩ := I.segWait y R W' e c hc p hp hR
+      exact ⟨j, lt, get_old ej⟩
+    · simp [ho] at e
+  · rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+    · obtain ⟨i, lt, ei⟩ := I.waitBump j f e; exact ⟨i, lt, get_old ei⟩
+    · exact absurd e.symm (notWait f)
+  · simp only [extend_history] at ex ei
+    rcases get_snoc ex with ⟨xlt, ex1⟩ | ⟨xeq, ex1⟩
+    · rcases get_snoc ei with ⟨_, ei1⟩ | ⟨ieq, _⟩
+      · exact I.storeFirst xi i c pv hc hpv ex1 ei1
+      · omega
+    · have xe := storeNew pv ex1.symm
+      rcases get_snoc ei with ⟨_, ei1⟩ | ⟨_, ei1⟩
+      · obtain ⟨k, hk, lt, ek⟩ := oldBump c.flag (List.mem_of_getElem? ei1)
+        have := item_order fresh hc hpv (hx.symm.trans xe) ek
+        omega
+      · rw [← ex1] at ei1; simp [storeOcc, bumpOcc] at ei1
+  · simp only [extend_history] at e e'
+    rcases get_snoc e with ⟨_, e1⟩ | ⟨ieq, e1⟩
+    · rcases get_snoc e' with ⟨_, e2⟩ | ⟨_, e2⟩
+      · exact I.bumpOnce i i' f e1 e2
+      · obtain ⟨k, hk, lt, ek⟩ := oldBump f (List.mem_of_getElem? e1)
+        exact absurd (ek.trans (bumpNew f e2.symm).symm) (fresh_index k hk lt)
+    · rcases get_snoc e' with ⟨_, e2⟩ | ⟨ieq', _⟩
+      · obtain ⟨k, hk, lt, ek⟩ := oldBump f (List.mem_of_getElem? e2)
+        exact absurd (ek.trans (bumpNew f e1.symm).symm) (fresh_index k hk lt)
+      · omega
+  · simp only [extend_history, extend_mem]
+    by_cases hf : x.1 = c.flag
+    · have xe : x = (c.flag, .of .nat 1, Bool.true) := by
+        rcases item_cases xmem with ⟨d, hd, pv, hpv, e⟩ | ⟨d, hd, e⟩
+        · rw [e] at hf
+          exact absurd (hf ▸ List.mem_map_of_mem hpv) (flag_not_payload fresh hc hd)
+        · rw [e] at hf ⊢; simp only at hf; rw [hf]
+      have oe : o = bumpOcc (.cta q.publisher) c.flag := by rw [ho, xe]; rfl
+      rw [xe]
+      exact ⟨fun _ => by simp, fun h => absurd (List.mem_append_right t.history (List.mem_singleton.mpr oe.symm)) h⟩
+    · rw [DistState.cell_putCell_ne _ (Ne.symm hf)]
+      have : bumpOcc (.cta q.publisher) c.flag ∈ t.history ++ [o] ↔
+          bumpOcc (.cta q.publisher) c.flag ∈ t.history := by
+        simp only [List.mem_append, List.mem_singleton, or_iff_left_iff_imp]
+        intro e; exact absurd (by rw [bumpNew c.flag e.symm]) hf
+      rw [this]; exact I.memFlag c hc
+  · simp only [extend_history, extend_mem]
+    by_cases hf : x.1 = pv.1
+    · have xe : x = (pv.1, pv.2, Bool.false) := by
+        rcases item_cases xmem with ⟨d, hd, pv', hpv', e⟩ | ⟨d, hd, e⟩
+        · rw [e] at hf ⊢
+          obtain ⟨-, rfl⟩ := payload_value fresh hd hc hpv' hpv hf
+          rfl
+        · rw [e] at hf
+          have hf' : d.flag = pv.1 := hf
+          exact absurd (by rw [hf']; exact List.mem_map_of_mem hpv) (flag_not_payload fresh hd hc)
+      have oe : o = storeOcc (.cta q.publisher) pv := by rw [ho, xe]; rfl
+      rw [xe]
+      exact ⟨fun _ => by simp, fun h => absurd (List.mem_append_right t.history (List.mem_singleton.mpr oe.symm)) h⟩
+    · rw [DistState.cell_putCell_ne _ (Ne.symm hf)]
+      have : storeOcc (.cta q.publisher) pv ∈ t.history ++ [o] ↔
+          storeOcc (.cta q.publisher) pv ∈ t.history := by
+        simp only [List.mem_append, List.mem_singleton, or_iff_left_iff_imp]
+        intro e; exact absurd (by rw [storeNew pv e.symm]) hf
+      rw [this]; exact I.memPay c hc pv hpv
+  · simp only [extend_mem]
+    rw [DistState.cell_putCell_ne _ (fun e => hp (by rw [e]; exact item_pub xmem))]
+    exact I.memRest p hp
+
+private theorem inv_rcvFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr) (odd : nr % 2 = 1) {c : Chunk} (ec : q.chunks[nr / 2]? = some c)
+    (bumped : bumpOcc (.cta q.publisher) c.flag ∈ t.history) :
+    Inv q C s (extend t t.mem (waitOcc (.cta q.receiver) c.flag) (.cta q.receiver)
+      (some (.ready (nr / 2 + 1)))) np (nr + 1) := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
+  have half : (nr + 1) / 2 = nr / 2 + 1 := by omega
+  have half2 : (nr + 1 + 1) / 2 = (nr + 1) / 2 := by omega
+  have hc : c ∈ q.chunks := List.mem_of_getElem? ec
+  have lt : nr / 2 < q.chunks.length := (List.getElem?_eq_some_iff.mp ec).1
+  refine ⟨by simp [Function.update_of_ne hne, I.pcP], by simp [stg, half, show (nr + 1) % 2 = 0 by omega],
+    fun a h1 h2 => by simp [Function.update_of_ne h2, I.pcO a h1 h2], I.bP, by omega, I.pend,
+    fun o' ho' => ?_, fun i hi lt => List.mem_append_left _ (I.firedP i hi lt),
+    fun x hx => I.onlyP x ((issued_other hne).mp hx), fun r c' lt e => ?_, fun y R W e => ?_,
+    fun j f e => ?_, fun xi i c' pv hc' hpv ex ei => ?_, fun i i' f e e' => ?_,
+    fun c' hc' => ?_, fun c' hc' pv hpv => ?_, fun p hp => ?_⟩
+  · rcases List.mem_append.mp ho' with ho' | ho'
+    · exact I.cls o' ho'
+    · rw [List.mem_singleton.mp ho']; exact .inr (.inr (.inr (.inr ⟨c, hc, rfl⟩)))
+  · simp only [extend_history]
+    rcases Nat.lt_or_ge r (nr / 2) with lt' | ge
+    · exact List.mem_append_left _ (I.firedR r c' lt' e)
+    · obtain rfl : r = nr / 2 := by omega
+      rw [ec] at e; cases e
+      exact List.mem_append_right _ (List.mem_singleton_self _)
+  · rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+    · intro c hc p hp hR
+      obtain ⟨j, lt, ej⟩ := I.segWait y R W e c hc p hp hR
+      exact ⟨j, lt, get_old ej⟩
+    · simp [waitOcc] at e
+  · simp only [extend_history] at e
+    rcases get_snoc e with ⟨_, e1⟩ | ⟨jeq, e1⟩
+    · obtain ⟨i, lt, ei⟩ := I.waitBump j f e1; exact ⟨i, lt, get_old ei⟩
+    · simp only [waitOcc, Occurrence.issued.injEq, Emission.mk.injEq, Event.wait.injEq,
+        Counter.word.injEq] at e1
+      obtain ⟨i, ei⟩ := exists_get bumped
+      refine ⟨i, jeq ▸ lt_of_get ei, ?_⟩
+      have : f = c.flag := by tauto
+      rw [this]; exact get_old ei
+  · rcases get_snoc ex with ⟨_, ex⟩ | ⟨_, ex⟩
+    · rcases get_snoc ei with ⟨_, ei⟩ | ⟨_, ei⟩
+      · exact I.storeFirst xi i c' pv hc' hpv ex ei
+      · simp [waitOcc, bumpOcc] at ei
+    · simp [waitOcc, storeOcc] at ex
+  · rcases get_snoc e with ⟨_, e⟩ | ⟨_, e⟩
+    · rcases get_snoc e' with ⟨_, e'⟩ | ⟨_, e'⟩
+      · exact I.bumpOnce i i' f e e'
+      · simp [waitOcc, bumpOcc] at e'
+    · simp [waitOcc, bumpOcc] at e
+  · simp only [extend_history, extend_mem, bumpOcc, waitOcc, issued_other hne]
+    exact I.memFlag c' hc'
+  · simp only [extend_history, extend_mem, storeOcc, waitOcc, issued_other hne]
+    exact I.memPay c' hc' pv hpv
+  · simp only [extend_mem, half2]; exact I.memRest p hp
+
+
+private theorem inv_step (hv : q.Valid env s) (hc : Consumer q.chunks C) {t t' : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) {ch : Choice} (st : step (q.launch env C) t ch t') :
+    ∃ np' nr', Inv q C s t' np' nr' ∧ np' + nr' = np + nr + 1 := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have hw := hv.canonicalWrites
+  cases st with
+  | @segment a pc seg mem atPC code owner access success =>
+    subst code
+    by_cases ha : a = .cta q.publisher
+    · subst ha
+      rw [I.pcP] at atPC
+      obtain ⟨even, rfl⟩ := stg_ready atPC
+      rw [prog_pub] at success ⊢
+      obtain ⟨run, empty, -⟩ := pub_segment (q := q) (env := env) (np / 2) t.mem
+      rw [run] at success; cases success
+      refine ⟨np + 1, nr, ?_, by omega⟩
+      show Inv q C s (extend t t.mem _ _ _) _ _
+      rw [next_cursor, show 2 * (np / 2) + 1 = np + 1 by omega]
+      exact inv_pubSeg I ne even empty
+    · by_cases hb : a = .cta q.receiver
+      · subst hb
+        rw [I.pcR] at atPC
+        obtain ⟨even, rfl⟩ := stg_ready atPC
+        have lt : nr / 2 < C.length := by have := I.bR; have := hc.length; omega
+        rw [prog_rcv ne] at success ⊢
+        obtain ⟨segEq, run⟩ := rcv_segment (q := q) hw lt t.mem
+        rw [segEq, run] at success; cases success
+        refine ⟨np, nr + 1, ?_, by omega⟩
+        show Inv q C s (extend t _ _ _ _) _ _
+        rw [next_cursor, show 2 * (nr / 2) + 1 = nr + 1 by omega, segEq]
+        exact inv_rcvSeg hv hc I even lt
+      · rw [I.pcO a ha hb] at atPC; cases atPC
+  | @fire a hd tl k final values atPC owned events =>
+    by_cases ha : a = .cta q.publisher
+    · subst ha
+      obtain ⟨odd, hi, rfl, rfl, rfl⟩ := pub_waiting I atPC
+      obtain ⟨mem, pend, v, fire, rfl⟩ := fire_one events
+      obtain ⟨rfl, rfl⟩ := fire_item hw (List.getElem_mem hi) fire
+      exact ⟨np + 1, nr, inv_pubFire hv I odd hi, by omega⟩
+    · by_cases hb : a = .cta q.receiver
+      · subst hb
+        obtain ⟨odd, c, ec, rfl, rfl, rfl⟩ := rcv_waiting hc I atPC
+        obtain ⟨mem, pend, v, fire, rfl⟩ := fire_one events
+        cases fire with
+        | wait _ _ _ _ _ old read enabled =>
+          have hcm : c ∈ q.chunks := List.mem_of_getElem? ec
+          have bumped : bumpOcc (.cta q.publisher) c.flag ∈ t.history := by
+            by_contra nb
+            change (t.mem.cell c.flag).readAs .nat = some old at read
+            rw [(I.memFlag c hcm).2 nb, hv.initial c hcm, MemCell.readAs_of_same] at read
+            cases read
+            exact absurd (show (0 : Nat) = 1 from enabled) (by decide)
+          exact ⟨np, nr + 1, inv_rcvFire hv I odd ec bumped, by omega⟩
+      · rw [I.pcO a ha hb] at atPC; cases atPC
+  | deliver outstanding =>
+    rw [I.pend] at outstanding
+    simp at outstanding
+
+private theorem run_inv (hv : q.Valid env s) (hc : Consumer q.chunks C) {t f : Dist.Config Nat}
+    {sched : Schedule} (run : Run (q.launch env C) t sched f) {np nr : Nat} (I : Inv q C s t np nr) :
+    ∃ np' nr', Inv q C s f np' nr' := by
+  induction run generalizing np nr with
+  | nil => exact ⟨np, nr, I⟩
+  | cons st _ ih =>
+    obtain ⟨np', nr', I', -⟩ := inv_step hv hc I st
+    exact ih I'
+
+
+/-! ### Race freedom -/
+
+private theorem seg_access {a : Agent} {R W : Set Addr} {p : Addr} {k : AccessKind} {m : Mode}
+    (h : (Occurrence.segment a R W).access p k m) :
+    (k = .load ∧ m = .plain ∧ p ∈ R) ∨ (k = .store ∧ m = .plain ∧ p ∈ W) := by
+  cases k <;> cases m <;> simp_all [Occurrence.access]
+
+private theorem atomicSys {A B : Agent} {m1 m2 : Mode} (h1 : ∃ o, m1 = .atomic .sys o)
+    (h2 : ∃ o, m2 = .atomic .sys o) : Mode.AtomicFor A B m1 m2 := by
+  obtain ⟨o, rfl⟩ := h1; obtain ⟨o', rfl⟩ := h2
+  exact ⟨trivial, trivial⟩
+
+private theorem poHB {l : Launch P} {h : History} {p : Addr} {i j : Nat} {x y : Occurrence} {a : Agent}
+    (hx : h[i]? = some x) (hy : h[j]? = some y) (lt : i < j) (px : x.program? = some a)
+    (py : y.program? = some a) : HB l h p i j :=
+  .single ⟨x, y, hx, hy, lt, .inl ⟨a, px, py⟩⟩
+
+private theorem cls_side {o : Occurrence} (h : Cls q C o) :
+    (o.program? = some (.cta q.publisher) ∧ ((∃ R W, o = .segment (.cta q.publisher) R W ∧ ∀ p, p ∉ R ∧ p ∉ W) ∨
+      (∃ c ∈ q.chunks, ∃ pv ∈ c.payload, o = storeOcc (.cta q.publisher) pv) ∨
+      (∃ c ∈ q.chunks, o = bumpOcc (.cta q.publisher) c.flag))) ∨
+    (o.program? = some (.cta q.receiver) ∧ ((∃ b ∈ C, o = segOcc (.cta q.receiver) b) ∨
+      (∃ c ∈ q.chunks, o = waitOcc (.cta q.receiver) c.flag))) := by
+  rcases h with ⟨R, W, rfl, e⟩ | ⟨c, hc, pv, hpv, rfl⟩ | ⟨c, hc, rfl⟩ | ⟨b, hb, rfl⟩ | ⟨c, hc, rfl⟩
+  · exact .inl ⟨rfl, .inl ⟨R, W, rfl, e⟩⟩
+  · exact .inl ⟨rfl, .inr (.inl ⟨c, hc, pv, hpv, rfl⟩)⟩
+  · exact .inl ⟨rfl, .inr (.inr ⟨c, hc, rfl⟩)⟩
+  · exact .inr ⟨rfl, .inl ⟨b, hb, rfl⟩⟩
+  · exact .inr ⟨rfl, .inr ⟨c, hc, rfl⟩⟩
+
+private theorem readsFrom_flag (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) {c : Chunk} (hcm : c ∈ q.chunks) {i j : Nat} (lt : i < j)
+    (hi : t.history[i]? = some (bumpOcc (.cta q.publisher) c.flag)) :
+    ReadsFrom t.history i j (.word c.flag) := by
+  refine ⟨lt, fun k x ik kj hk => ?_, by simp [Counter.IsBarrier]⟩
+  intro kind m acc w
+  have fpub : Pub q.chunks c.flag := ⟨c, hcm, List.mem_cons_self ..⟩
+  rcases I.cls x (List.mem_of_getElem? hk) with ⟨R, W, rfl, e⟩ | ⟨d, hd, pv, hpv, rfl⟩ |
+      ⟨d, hd, rfl⟩ | ⟨b, hb, rfl⟩ | ⟨d, hd, rfl⟩
+  · rcases seg_access acc with ⟨-, -, h⟩ | ⟨-, -, h⟩
+    · exact absurd h (e _).1
+    · exact absurd h (e _).2
+  · simp only [storeOcc, Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at acc
+    exact absurd (acc.2.1 ▸ List.mem_map_of_mem hpv) (flag_not_payload (fresh_of hv) hcm hd)
+  · simp only [bumpOcc, Occurrence.access, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at acc
+    have := I.bumpOnce i k c.flag hi (by rw [hk, acc.2.1])
+    omega
+  · rcases seg_access acc with ⟨rfl, -, -⟩ | ⟨-, -, h⟩
+    · cases w
+    · obtain ⟨d, hd, ho⟩ := h
+      obtain ⟨r, hr, rfl⟩ := List.mem_iff_getElem.mp hb
+      exact absurd fpub (notPub_of_local hv (compute_mem hc hr hd) (.inl ho))
+  · simp only [waitOcc, Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at acc
+    rw [acc.1] at w; cases w
+
+private theorem syncHB (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) {c : Chunk} (hcm : c ∈ q.chunks) {i j : Nat} (lt : i < j)
+    (hi : t.history[i]? = some (bumpOcc (.cta q.publisher) c.flag))
+    (hj : t.history[j]? = some (waitOcc (.cta q.receiver) c.flag)) (p : Addr) :
+    HB (q.launch env C) t.history p i j :=
+  .single ⟨_, _, hi, hj, lt, .inr (.inr (.inr (.inl ⟨_, _, .word c.flag, .atomic .sys .release, rfl, rfl,
+    rfl, readsFrom_flag hv hc I hcm lt hi, .word c.flag, _, _, rfl, rfl, rfl, rfl, trivial, trivial⟩)))⟩
+
+/-- A conflicting pair of a publisher occurrence and a receiver occurrence is ordered, publisher first. -/
+private theorem cross (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) {a b : Nat} {xo yo : Occurrence} {p : Addr}
+    {k k' : AccessKind} {m m' : Mode} (hx : t.history[a]? = some xo) (hy : t.history[b]? = some yo)
+    (px : xo.program? = some (.cta q.publisher)) (py : yo.program? = some (.cta q.receiver))
+    (ax : xo.access p k m) (ay : yo.access p k' m')
+    (nat : ¬ ((∃ o, m = .atomic .sys o) ∧ ∃ o, m' = .atomic .sys o)) :
+    a < b ∧ HB (q.launch env C) t.history p a b := by
+  have fresh := fresh_of hv
+  have hxo := ((cls_side (I.cls xo (List.mem_of_getElem? hx))).resolve_right fun h =>
+    hv.different (congrArg Cta.rank (Agent.cta.inj (Option.some.inj (px.symm.trans h.1))))).2
+  have hyo := ((cls_side (I.cls yo (List.mem_of_getElem? hy))).resolve_left fun h =>
+    hv.different (congrArg Cta.rank (Agent.cta.inj (Option.some.inj (h.1.symm.trans py))))).2
+  rcases hxo with ⟨R, W, rfl, e⟩ | ⟨c, hcm, pv, hpv, rfl⟩ | ⟨c, hcm, rfl⟩
+  · rcases seg_access ax with ⟨-, -, h⟩ | ⟨-, -, h⟩
+    · exact absurd h (e _).1
+    · exact absurd h (e _).2
+  · simp only [storeOcc, Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at ax
+    obtain ⟨-, rfl, -⟩ := ax
+    have ppub : Pub q.chunks pv.1 := ⟨c, hcm, List.mem_cons_of_mem _ (List.mem_map_of_mem hpv)⟩
+    rcases hyo with ⟨bc, hb, rfl⟩ | ⟨d, hd, rfl⟩
+    · obtain ⟨r, hr, rfl⟩ := List.mem_iff_getElem.mp hb
+      rcases seg_access ay with ⟨-, -, hR⟩ | ⟨-, -, hW⟩
+      · obtain ⟨j', j'b, ej'⟩ := I.segWait b _ _ hy c hcm pv.1 (List.mem_map_of_mem hpv) hR
+        obtain ⟨i', i'j', ei'⟩ := I.waitBump j' _ ej'
+        have ai' := I.storeFirst a i' c pv hcm hpv hx ei'
+        refine ⟨by omega, .trans (.trans (poHB hx ei' ai' rfl rfl) (syncHB hv hc I hcm i'j' ei' ej' _))
+          (poHB ej' hy j'b rfl rfl)⟩
+      · obtain ⟨d, hd, ho⟩ := hW
+        exact absurd ppub (notPub_of_local hv (compute_mem hc hr hd) (.inl ho))
+    · simp only [waitOcc, Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at ay
+      obtain ⟨-, e, -⟩ := ay
+      exact absurd (e ▸ List.mem_map_of_mem hpv) (flag_not_payload fresh hd hcm)
+  · simp only [bumpOcc, Occurrence.access, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at ax
+    obtain ⟨-, rfl, rfl⟩ := ax
+    have fpub : Pub q.chunks c.flag := ⟨c, hcm, List.mem_cons_self ..⟩
+    rcases hyo with ⟨bc, hb, rfl⟩ | ⟨d, hd, rfl⟩
+    · obtain ⟨r, hr, rfl⟩ := List.mem_iff_getElem.mp hb
+      rcases seg_access ay with ⟨-, -, ⟨d, hd, hR⟩⟩ | ⟨-, -, ⟨d, hd, hW⟩⟩
+      · have hdm := compute_mem hc hr hd
+        simp only [List.mem_append] at hR
+        rcases hR with (h | h) | h
+        · exact absurd h (flag_not_payload fresh hcm hdm)
+        · exact absurd fpub (notPub_of_local hv hdm (.inr h))
+        · exact absurd fpub (notPub_of_local hv hdm (.inl h))
+      · exact absurd fpub (notPub_of_local hv (compute_mem hc hr hd) (.inl hW))
+    · simp only [waitOcc, Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at ay
+      obtain ⟨-, -, rfl⟩ := ay
+      exact absurd ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩ nat
+
+private theorem noRace (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) : ¬ DataRace (q.launch env C) t.history := by
+  rintro ⟨i, j, x, y, p, k, k', m, m', lt, hx, hy, ax, ay, -, nat, nhb⟩
+  have notSys : ∀ {m1 m2 : Mode}, ¬ Mode.AtomicFor x.owner y.owner m m' →
+      (m1 = m ∧ m2 = m' ∨ m1 = m' ∧ m2 = m) → ¬ ((∃ o, m1 = .atomic .sys o) ∧ ∃ o, m2 = .atomic .sys o) := by
+    rintro m1 m2 nat (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩) ⟨h1, h2⟩
+    · exact nat (atomicSys h1 h2)
+    · exact nat (atomicSys h2 h1)
+  have sideOf : ∀ {o}, o ∈ t.history → o.program? = some (.cta q.publisher) ∨
+      o.program? = some (.cta q.receiver) := fun h =>
+    (cls_side (I.cls _ h)).elim (fun h => .inl h.1) (fun h => .inr h.1)
+  rcases sideOf (List.mem_of_getElem? hx) with px | px <;>
+    rcases sideOf (List.mem_of_getElem? hy) with py | py
+  · exact nhb (poHB hx hy lt px py)
+  · exact nhb (cross hv hc I hx hy px py ax ay (notSys nat (.inl ⟨rfl, rfl⟩))).2
+  · have := (cross hv hc I hy hx py px ay ax (notSys nat (.inr ⟨rfl, rfl⟩))).1
+    omega
+  · exact nhb (poHB hx hy lt px py)
+
+/-! ### Footprint soundness and `SoundLaunch` -/
+
+private theorem view_meta {σ τ : DistState} (n : τ.numRanks = σ.numRanks) (x : τ.context = σ.context)
+    (a : Agent) : τ.view a = { σ.view a with mem := (τ.view a).mem } := by
+  cases σ; cases τ; cases n; cases x; cases a <;> rfl
+
+private theorem sameLocal_meta {σ τ : DistState} (n : τ.numRanks = σ.numRanks)
+    (x : τ.context = σ.context) (a : Agent) : DistState.SameLocal a σ τ :=
+  (view_meta n x a).symm
+
+private theorem sameLocal_congr {a : Agent} {σ₁ σ₂ τ₁ τ₂ : DistState}
+    (h : DistState.SameLocal a σ₁ σ₂) (n₁ : τ₁.numRanks = σ₁.numRanks) (x₁ : τ₁.context = σ₁.context)
+    (n₂ : τ₂.numRanks = σ₂.numRanks) (x₂ : τ₂.context = σ₂.context) :
+    DistState.SameLocal a τ₁ τ₂ := by
+  unfold DistState.SameLocal at h ⊢
+  rw [view_meta n₁ x₁, view_meta n₂ x₂]
+  exact congrArg (fun b => { b with mem := (τ₂.view a).mem }) h
+
+private theorem stateExt {σ τ : DistState} (n : σ.numRanks = τ.numRanks) (c : σ.cell = τ.cell)
+    (x : σ.context = τ.context) : σ = τ := by
+  cases σ; cases τ; cases n; cases c; cases x; rfl
+
+/-- A state that differs from `σ` only in cells visible to CTA `c` is a write-back of `c`'s view. -/
+private theorem setView_meta {σ τ : DistState} (n : τ.numRanks = σ.numRanks)
+    (x : τ.context = σ.context) (c : Cta)
+    (outside : ∀ p, ¬ ViewName.Visible (.cta c) p → τ.cell p = σ.cell p) :
+    τ = σ.setView (.cta c) (τ.view (.cta c)) := by
+  have self := τ.setView_view (.cta c)
+  have cells : (σ.setView (.cta c) (τ.view (.cta c))).cell =
+      (τ.setView (.cta c) (τ.view (.cta c))).cell := by
+    funext p
+    rw [DistState.setView_eq_setSubView, DistState.setView_eq_setSubView]
+    by_cases hp : ViewName.Visible (.cta c) p
+    · rw [DistState.cell_setSubView_of_visible _ rfl _ _ hp,
+        DistState.cell_setSubView_of_visible _ rfl _ _ hp]
+    · rw [DistState.cell_setSubView_of_not_visible _ _ _ _ hp,
+        DistState.cell_setSubView_of_not_visible _ _ _ _ hp]
+      exact (outside p hp).symm
+  conv => lhs; rw [← self]
+  revert cells
+  cases σ; cases τ; cases n; cases x
+  intro cells
+  generalize DistState.view _ _ = b at cells ⊢
+  exact stateExt rfl cells.symm rfl
+
+private theorem putAll_meta (ws : List (Addr × MemCell)) (t : DistState) :
+    (putAll ws t).numRanks = t.numRanks ∧ (putAll ws t).context = t.context := by
+  induction ws generalizing t with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons x xs ih => exact ih (t.putCell x.1 x.2)
+
+private theorem applyAll_meta (L : List Chunk) (t : DistState) :
+    (applyAll L t).numRanks = t.numRanks ∧ (applyAll L t).context = t.context := by
+  induction L generalizing t with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons c cs ih =>
+    have one : (applyC c t).numRanks = t.numRanks ∧ (applyC c t).context = t.context := by
+      rw [applyC_eq]; exact putAll_meta _ _
+    exact ⟨(ih (applyC c t)).1.trans one.1, (ih (applyC c t)).2.trans one.2⟩
+
+private theorem cut_sound {w : CellWrites} (hw : w.put = DistState.putCell) (b : Cut) (c : Cta)
+    (vis : ∀ d ∈ b.compute, ∀ p ∈ d.outputs, ViewName.Visible (.cta c) p) :
+    (b.segment w (.cta c)).FootprintSound := by
+  have run : ∀ σ, (b.segment w (.cta c)).run σ = some (applyAll b.compute σ) := by
+    intro σ; simp only [Cut.segment, applyAll, apply_canon hw]
+  constructor
+  · intro σ σ' h p hp
+    rw [run] at h; cases h
+    exact applyAll_frame _ (fun m => hp (List.mem_flatMap.mp m)) σ
+  · intro σ σ' h
+    rw [run] at h; cases h
+    obtain ⟨n, x⟩ := applyAll_meta b.compute σ
+    refine ⟨⟨_, setView_meta n x c fun p np => applyAll_frame _ (fun m => ?_) σ⟩,
+      fun a _ _ => sameLocal_meta n x a⟩
+    obtain ⟨d, hd, ho⟩ := List.mem_flatMap.mp m
+    exact np (vis d hd p ho)
+  · intro σ₁ σ₂ agree loc
+    refine ⟨rfl, rfl, fun σ₁' h => ?_⟩
+    rw [run] at h; cases h
+    obtain ⟨n₁, x₁⟩ := applyAll_meta b.compute σ₁
+    obtain ⟨n₂, x₂⟩ := applyAll_meta b.compute σ₂
+    refine ⟨_, run σ₂, fun p hp => ?_, sameLocal_congr loc n₁ x₁ n₂ x₂⟩
+    have ag := applyAll_agree b.compute (A := σ₁) (B := σ₂) (fun p hp => agree p (by
+      obtain ⟨d, hd, hf⟩ := List.mem_flatMap.mp hp; exact ⟨d, hd, hf⟩)) p
+    rw [ag, if_pos (List.mem_flatMap.mpr hp)]
+
+private theorem idle_sound' (a : Agent) : (idleSegment a).FootprintSound := by
+  constructor
+  · intro s s' h p _
+    cases h
+    rfl
+  · intro s s' h
+    cases h
+    exact ⟨⟨s.view a, (s.setView_view a).symm⟩, fun _ _ _ => rfl⟩
+  · intro s t _ localEq
+    refine ⟨rfl, rfl, ?_⟩
+    intro u h
+    cases h
+    exact ⟨t, rfl, fun _ hp => False.elim hp, localEq⟩
+
+private theorem program_sound {w : CellWrites} (hw : w.put = DistState.putCell) (xs : List Cut) (c : Cta)
+    (vis : ∀ b ∈ xs, ∀ d ∈ b.compute, ∀ p ∈ d.outputs, ViewName.Visible (.cta c) p) (i : Nat) :
+    ((program xs w (.cta c)).segment i).FootprintSound := by
+  simp only [program]
+  split
+  · rename_i b e
+    exact cut_sound hw b c (vis b (List.mem_of_getElem? e))
+  · exact idle_sound' _
+
+private theorem withinSelf' (a : Agent) : a.within a := by
+  cases a <;> simp [Agent.within, Agent.cta?, Agent.rankOf]
+
+private theorem next_emit {xs : List Cut} {w : CellWrites} {a : Agent} {pc : Nat} {σ : DistState}
+    {h : Emission} {tl : List Emission} {k : List (Option MemCell) → Nat}
+    (hn : (program xs w a).next pc σ = .emitGroup h tl k) :
+    ∃ ev, xs[pc]? >>= Cut.issue = some ev ∧ h = ⟨a, ev.1, ev.2⟩ ∧ tl = [] := by
+  simp only [program] at hn
+  split at hn
+  · rename_i e v he; cases hn; exact ⟨(e, v), he, rfl, rfl⟩
+  · cases hn
+
+/-- The event shapes the launch can issue: plain payload stores, flag sets and flag waits. -/
+private theorem issue_shape (hc : Consumer q.chunks C) {xs : List Cut}
+    (hxs : xs = publish q.chunks ∨ xs = C ∨ xs = []) {pc : Nat} {ev : Event × AccessValue}
+    (h : xs[pc]? >>= Cut.issue = some ev) :
+    (∃ p v, ev = (.access .store p .plain, .store v)) ∨
+      ∃ f m, ev = (.bump ⟨.word f, .set, 1, m⟩, .noValue) ∨ ∃ cmp n, ev = (.wait (.word f) cmp n m, .noValue) := by
+  rcases hxs with rfl | hC | rfl
+  · rw [publish_eq] at h
+    cases e : ((allItems q.chunks).map itemCut)[pc]? with
+    | none => rw [e] at h; cases h
+    | some b =>
+      rw [e] at h
+      obtain ⟨x, -, rfl⟩ := List.mem_map.mp (List.mem_of_getElem? e)
+      obtain ⟨p, v, bb⟩ := x
+      cases bb <;> cases h
+      · exact .inl ⟨p, v, rfl⟩
+      · exact .inr ⟨p, _, .inl rfl⟩
+  · rw [hC] at h
+    cases e : C[pc]? with
+    | none => rw [e] at h; cases h
+    | some b =>
+      rw [e] at h
+      obtain ⟨lt, eb⟩ := List.getElem?_eq_some_iff.mp e
+      have := hc.issue pc lt
+      rw [eb] at this
+      change b.issue = some ev at h
+      rw [this] at h
+      cases ec : q.chunks[pc]? with
+      | none => rw [ec] at h; cases h
+      | some c =>
+        rw [ec] at h; cases h
+        exact .inr ⟨c.flag, _, .inr ⟨_, _, rfl⟩⟩
+  · simp at h
+
+private theorem launch_xs (a : Agent) : (q.launch env C).program a =
+    program (if a = .cta q.publisher then publish q.chunks else if a = .cta q.receiver then C else [])
+      env.cells a := rfl
+
+private theorem xs_cases (a : Agent) :
+    let xs := if a = .cta q.publisher then publish q.chunks else if a = .cta q.receiver then C else []
+    xs = publish q.chunks ∨ xs = C ∨ xs = [] := by
+  intro xs
+  by_cases h1 : a = .cta q.publisher
+  · exact .inl (if_pos h1)
+  · by_cases h2 : a = .cta q.receiver
+    · exact .inr (.inl (by simp only [xs, if_neg h1, if_pos h2]))
+    · exact .inr (.inr (by simp only [xs, if_neg h1, if_neg h2]))
+
+/-- Programs of the launch keep every occurrence on its owner's path. -/
+private def Loc (t : Dist.Config Nat) : Prop :=
+  (∀ a h tl k, t.pc a = some (.waiting h tl k) → h.actor = a ∧ tl = []) ∧
+    ∀ x ∈ t.history, ∀ a, x.program? = some a → x.owner = a
+
+private theorem loc_step {t t' : Dist.Config Nat} {ch : Choice} (L : Loc t)
+    (st : step (q.launch env C) t ch t') : Loc t' := by
+  obtain ⟨pcs, hist⟩ := L
+  cases st with
+  | @segment a pc seg mem atPC code owner access success =>
+    constructor
+    · intro b h tl k cur
+      by_cases e : b = a
+      · subst e
+        simp only [Function.update_self] at cur
+        rw [launch_xs, next_cursor] at cur
+        obtain ⟨-, ev, -, rfl, rfl, -⟩ := stg_waiting cur
+        exact ⟨rfl, rfl⟩
+      · exact pcs b h tl k (by simpa [Function.update_of_ne e] using cur)
+    · intro x hx b hb
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with hx | rfl
+      · exact hist x hx b hb
+      · exact Option.some.inj hb
+  | @fire a h tl k final values atPC owned events =>
+    obtain ⟨actor, rfl⟩ := pcs _ _ _ _ atPC
+    obtain ⟨mem, pend, v, -, rfl⟩ := fire_one events
+    constructor
+    · intro b h' tl' k' cur
+      by_cases e : b = a
+      · subst e; simp at cur
+      · exact pcs b h' tl' k' (by simpa [Function.update_of_ne e] using cur)
+    · intro x hx b hb
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with hx | rfl
+      · exact hist x hx b hb
+      · exact actor.trans (Option.some.inj hb)
+  | deliver =>
+    refine ⟨pcs, fun x hx b hb => ?_⟩
+    simp only [List.mem_append, List.mem_singleton] at hx
+    rcases hx with hx | rfl
+    · exact hist x hx b hb
+    · cases hb
+
+private theorem loc_run {s' : DistState} {sched : Schedule} {f : Dist.Config Nat}
+    (run : Run (q.launch env C) ((q.launch env C).initial s') sched f) : Loc f := by
+  have go : ∀ {u v : Dist.Config Nat} {cs}, Run (q.launch env C) u cs v → Loc u → Loc v := by
+    intro u v cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun L => ih (loc_step L first)
+  refine go run ⟨fun a h tl k e => ?_, fun _ hx => by cases hx⟩
+  change ((q.launch env C).start a).map Cursor.ready = some _ at e
+  cases hs : (q.launch env C).start a <;> simp [hs] at e
+
+private theorem sound (hv : q.Valid env s) (hc : Consumer q.chunks C) : SoundLaunch (q.launch env C) := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have hw := hv.canonicalWrites
+  constructor
+  · exact fun _ _ _ _ _ _ => rfl
+  · intro a pc
+    by_cases h1 : a = .cta q.publisher
+    · subst h1; rw [prog_pub]
+      exact program_sound hw _ _ (fun b hb d hd => by rw [publish_compute hb] at hd; cases hd) pc
+    · by_cases h2 : a = .cta q.receiver
+      · subst h2; rw [prog_rcv ne]
+        refine program_sound hw _ _ (fun b hb d hd p hp => hv.outputVisible d ?_ p hp) pc
+        rw [← hc.flat]; exact List.mem_flatMap.mpr ⟨b, hb, hd⟩
+      · rw [prog_other h1 h2]; simp only [program, List.getElem?_nil]; exact idle_sound' a
+  · intro a c st hca
+    change (if a = .cta q.publisher ∨ a = .cta q.receiver then some 0 else none).isSome = Bool.true at st
+    split at st
+    · rename_i h
+      rcases h with rfl | rfl <;> cases hca
+      · exact hv.dims.1
+      · exact hv.dims.2
+    · cases st
+  · intro a pc σ h tl k hn
+    rw [launch_xs] at hn
+    obtain ⟨ev, -, rfl, rfl⟩ := next_emit hn
+    refine ⟨.inl rfl, fun x hx => ?_⟩
+    rw [List.mem_singleton.mp hx]; exact withinSelf' a
+  · intro s' sched f run x hx y hy a px py
+    have hist := (loc_run run).2
+    rw [hist x hx a px, hist y hy a py]
+    exact .inl (withinSelf' a)
+  · intro s' sched f run x hx y hy c g t tx ty a b px py
+    have hist := (loc_run run).2
+    exact (hist x hx a px).symm.trans (tx.trans (ty.symm.trans (hist y hy b py)))
+  · refine Launch.BarrierFree.rosters fun x ⟨a, pc, σ, h, tl, k, hn, hx⟩ => ?_
+    rw [launch_xs] at hn
+    obtain ⟨ev, he, rfl, rfl⟩ := next_emit hn
+    rw [List.mem_singleton.mp hx]
+    rcases issue_shape hc (xs_cases a) he with ⟨p, v, rfl⟩ | ⟨f, m, rfl | ⟨cmp, n, rfl⟩⟩ <;>
+      refine ⟨fun b hb => ?_, fun c cmp n m hw => ?_, fun t b ht => ?_⟩ <;>
+      first
+        | (simp only [Event.bump?, reduceCtorEq] at hb; done)
+        | (simp only [Event.bump?, Option.some.injEq] at hb; subst hb; exact id)
+        | (simp only [reduceCtorEq] at hw; done)
+        | (simp only [Event.wait.injEq] at hw; obtain ⟨rfl, -⟩ := hw; exact fun h => h.elim)
+        | (simp only [reduceCtorEq] at ht)
+
+/-! ### Enabled steps and fault freedom -/
+
+private theorem trace_quiet {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t np nr) (p : Addr) :
+    ¬ InFlight t.trace p := by
+  rintro ⟨tr, pos, -⟩
+  have zero : t.trace.countP (fun x => x.2 = .initiate tr) = 0 := by
+    rw [List.countP_eq_zero]
+    intro x hx e
+    obtain ⟨o, ho, ex⟩ := List.mem_filterMap.mp hx
+    simp only [decide_eq_true_eq] at e
+    rcases I.cls o ho with ⟨R, W, rfl, -⟩ | ⟨c, -, pv, -, rfl⟩ | ⟨c, -, rfl⟩ | ⟨b, -, rfl⟩ | ⟨c, -, rfl⟩ <;>
+      simp only [Occurrence.event?, storeOcc, bumpOcc, waitOcc, segOcc, reduceCtorEq,
+        Option.some.injEq] at ex <;> subst ex <;> cases e
+  unfold Transfer.pending at pos
+  omega
+
+private theorem noFence {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t np nr) (x : Emission) :
+    ¬ PendingFence t.toMachine x := by
+  rintro (⟨old, ho, -⟩ | ⟨-, old, ho, -⟩) <;>
+    · change old ∈ t.pending at ho
+      rw [I.pend] at ho; cases ho
+
+private theorem fire_step {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t np nr) {a : Agent}
+    {x : Emission} {k : List (Option MemCell) → Nat} (hpc : t.pc a = some (.waiting x [] k))
+    (actor : x.actor = a) (acc : x.event.AccessibleBy (q.launch env C).symm x.actor)
+    {mem : DistState} {pend : List Outstanding} {v : Option MemCell}
+    (fire : Fire (q.launch env C) t.toMachine x mem pend v) :
+    ∃ t', step (q.launch env C) t (.agent a) t' :=
+  ⟨_, .fire hpc (fun y hy => by rw [List.mem_singleton.mp hy, actor]; exact withinSelf' a)
+    (.cons acc (fun _ p _ _ => trace_quiet I p) (noFence I x) fire (.nil _))⟩
+
+private theorem pub_step (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr) {cur : Cursor Nat} (hpc : t.pc (.cta q.publisher) = some cur) :
+    ∃ t', step (q.launch env C) t (.agent (.cta q.publisher)) t' := by
+  cases cur with
+  | ready pc =>
+    obtain ⟨run, empty, agent⟩ := pub_segment (q := q) (env := env) pc t.mem
+    refine ⟨_, .segment hpc rfl (by rw [prog_pub]; exact agent) (fun p hp => ?_)
+      (by rw [prog_pub]; exact run)⟩
+    rw [prog_pub] at hp
+    rcases (Set.mem_union _ _ _).mp hp with h | h
+    · exact absurd h (empty p).1
+    · exact absurd h (empty p).2
+  | waiting h tl k =>
+    obtain ⟨-, hi, rfl, rfl, rfl⟩ := pub_waiting I hpc
+    have hx := List.getElem_mem hi
+    rcases item_cases hx with ⟨c, hc, pv, hpv, ex⟩ | ⟨c, hc, ex⟩
+    · rw [ex] at hpc
+      refine fire_step I hpc rfl (fun kind p mode hm => ?_) (.store _ _ _ _)
+      simp only [itemEm, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+      obtain ⟨-, rfl, -⟩ := hm
+      exact (hv.shared c hc pv.1 (List.mem_cons_of_mem _ (List.mem_map_of_mem hpv))).2.1
+    · rw [ex] at hpc
+      refine fire_step I hpc rfl (fun kind p mode hm => ?_) (.bump _ _ 0 (fun h => by cases h))
+      simp only [itemEm, Event.accesses, Bump.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+      obtain ⟨-, rfl, -⟩ := hm
+      exact (hv.shared c hc c.flag (List.mem_cons_self ..)).2.1
+
+private theorem rcv_ready (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) {pc : Nat} (hpc : t.pc (.cta q.receiver) = some (.ready pc)) :
+    ∃ t', step (q.launch env C) t (.agent (.cta q.receiver)) t' := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have h2 := hpc
+  rw [I.pcR] at h2
+  obtain ⟨even, rfl⟩ := stg_ready h2
+  have lt : nr / 2 < C.length := by have := I.bR; have := hc.length; omega
+  obtain ⟨segEq, run⟩ := rcv_segment (q := q) hv.canonicalWrites lt t.mem
+  refine ⟨_, .segment hpc rfl (by rw [prog_rcv ne, segEq]; rfl) (fun p hp => ?_)
+    (by rw [prog_rcv ne, segEq]; exact run)⟩
+  rw [prog_rcv ne, segEq] at hp
+  refine ⟨?_, trace_quiet I p⟩
+  rcases (Set.mem_union _ _ _).mp hp with ⟨d, hd, hf⟩ | ⟨d, hd, ho⟩
+  · have dm := compute_mem hc lt hd
+    simp only [List.mem_append, List.mem_map] at hf
+    rcases hf with (⟨pv, hpv, rfl⟩ | hi) | ho
+    · exact (hv.shared d dm pv.1 (List.mem_cons_of_mem _ (List.mem_map_of_mem hpv))).2.2
+    · exact hv.localCells d dm p (List.mem_append_left _ hi)
+    · exact hv.localCells d dm p (List.mem_append_right _ ho)
+  · exact hv.localCells d (compute_mem hc lt hd) p (List.mem_append_right _ ho)
+
+/-- A waiting receiver either fires or is a well-formed blocked wait on an unset flag. -/
+private theorem rcv_wait (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) {h : Emission} {tl : List Emission}
+    {k : List (Option MemCell) → Nat} (hpc : t.pc (.cta q.receiver) = some (.waiting h tl k)) :
+    ((∃ c ∈ q.chunks, h.event = .wait (.word c.flag) .eq 1 (.atomic .sys .acquire) ∧
+        bumpOcc (.cta q.publisher) c.flag ∈ t.history) →
+      ∃ t', step (q.launch env C) t (.agent (.cta q.receiver)) t') ∧
+    ((∀ c ∈ q.chunks, h.event = .wait (.word c.flag) .eq 1 (.atomic .sys .acquire) →
+        bumpOcc (.cta q.publisher) c.flag ∉ t.history) →
+      (∀ x ∈ h :: tl, x.actor.within (.cta q.receiver)) ∧
+        BlockedGroup (q.launch env C) (.cta q.receiver) t.toMachine (h :: tl)) := by
+  obtain ⟨-, c, ec, rfl, rfl, rfl⟩ := rcv_waiting hc I hpc
+  have hcm := List.mem_of_getElem? ec
+  have acc : Event.AccessibleBy (q.launch env C).symm (.cta q.receiver)
+      (.wait (.word c.flag) .eq 1 (.atomic .sys .acquire)) := by
+    intro kind p mode hm
+    simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+    obtain ⟨-, rfl, -⟩ := hm
+    exact (hv.shared c hcm c.flag (List.mem_cons_self ..)).2.2
+  refine ⟨fun ⟨d, hdm, he, bumped⟩ => ?_, fun nb => ?_⟩
+  · simp only [Event.wait.injEq, Counter.word.injEq] at he
+    rw [← he.1] at bumped
+    refine fire_step I hpc rfl acc (.wait _ _ _ _ _ 1 ?_ rfl)
+    change (t.mem.cell c.flag).readAs .nat = some 1
+    rw [(I.memFlag c hcm).1 bumped, MemCell.readAs_of_same]
+  · have unset := nb c hcm rfl
+    refine ⟨fun x hx => by rw [List.mem_singleton.mp hx]; exact withinSelf' _,
+      [], _, [], t.toMachine, [], rfl, .nil _, acc, fun _ p _ _ => trace_quiet I p,
+      .inr ⟨_, _, _, _, 0, rfl, rfl, ?_, ?_⟩⟩
+    · change (t.mem.cell c.flag).readAs .nat = some 0
+      rw [(I.memFlag c hcm).2 unset, hv.initial c hcm, MemCell.readAs_of_same]
+    · show ¬ ((0 : Nat) = 1)
+      decide
+
+private theorem noFault (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) : ¬ Fault (q.launch env C) t := by
+  rintro (⟨a, cur, hpc, stuck, m⟩ | ⟨o, ho, -⟩)
+  · by_cases h1 : a = .cta q.publisher
+    · subst h1; exact stuck (pub_step hv I hpc)
+    · by_cases h2 : a = .cta q.receiver
+      · subst h2
+        cases cur with
+        | ready pc => exact stuck (rcv_ready hv hc I hpc)
+        | waiting h tl k =>
+          by_cases bumped : ∃ c ∈ q.chunks, h.event = .wait (.word c.flag) .eq 1 (.atomic .sys .acquire) ∧
+              bumpOcc (.cta q.publisher) c.flag ∈ t.history
+          · exact stuck ((rcv_wait hv hc I hpc).1 bumped)
+          · exact m ((rcv_wait hv hc I hpc).2 fun c hcm he hb => bumped ⟨c, hcm, he, hb⟩)
+      · rw [I.pcO a h1 h2] at hpc; cases hpc
+  · rw [I.pend] at ho; cases ho
+
+/-! ### Progress, completion and the final memory -/
+
+private theorem pub_issue {i : Nat} (hi : i < (allItems q.chunks).length) :
+    ∃ ev, (publish q.chunks)[i]? >>= Cut.issue = some ev := by
+  rw [publish_eq, List.getElem?_map, List.getElem?_eq_getElem hi]
+  obtain ⟨p, v, b⟩ := (allItems q.chunks)[i]
+  cases b
+  · exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+
+private theorem done_counts (hc : Consumer q.chunks C) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr) (done : Complete t) :
+    np = 2 * (allItems q.chunks).length + 1 ∧ nr = 2 * q.chunks.length + 1 := by
+  have p := done.1 (.cta q.publisher)
+  have r := done.1 (.cta q.receiver)
+  rw [I.pcP] at p
+  rw [I.pcR] at r
+  obtain ⟨op, ip⟩ := stg_none p
+  obtain ⟨orr, ir⟩ := stg_none r
+  have bp := I.bP
+  have br := I.bR
+  constructor
+  · by_contra ne
+    obtain ⟨ev, e⟩ := pub_issue (q := q) (i := np / 2) (by omega)
+    rw [e] at ip; cases ip
+  · by_contra ne
+    have lt : nr / 2 < C.length := by have := hc.length; omega
+    have hi := hc.issue (nr / 2) lt
+    rw [List.getElem?_eq_getElem lt] at ir
+    change C[nr / 2].issue = none at ir
+    rw [hi, List.getElem?_eq_getElem (by have := hc.length; omega)] at ir
+    cases ir
+
+/-- Every flag is set once the publisher has issued all its items. -/
+private theorem all_bumped {t : Dist.Config Nat} {nr : Nat}
+    (I : Inv q C s t (2 * (allItems q.chunks).length + 1) nr) {c : Chunk} (hc : c ∈ q.chunks) :
+    bumpOcc (.cta q.publisher) c.flag ∈ t.history := by
+  obtain ⟨i, hi, e⟩ := List.mem_iff_getElem.mp (flag_item hc)
+  have := I.firedP i hi (by omega)
+  rw [e] at this
+  exact this
+
+private theorem all_stored (hv : q.Valid env s) {t : Dist.Config Nat} {nr : Nat}
+    (I : Inv q C s t (2 * (allItems q.chunks).length + 1) nr) {c : Chunk} (hc : c ∈ q.chunks)
+    {pv : Addr × MemCell} (hpv : pv ∈ c.payload) : storeOcc (.cta q.publisher) pv ∈ t.history :=
+  stores_of_bump hv I hc (all_bumped I hc) pv hpv
+
+private theorem progress (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr)
+    (more : np + nr < 2 * (allItems q.chunks).length + 1 + (2 * q.chunks.length + 1)) :
+    ∃ ch t', step (q.launch env C) t ch t' := by
+  by_cases hp : np < 2 * (allItems q.chunks).length + 1
+  · have some : ∃ cur, t.pc (.cta q.publisher) = some cur := by
+      rw [I.pcP]
+      by_cases ev : np % 2 = 0
+      · exact ⟨_, by rw [stg, if_pos ev]⟩
+      · obtain ⟨e, he⟩ := pub_issue (q := q) (i := np / 2) (by omega)
+        exact ⟨_, by rw [stg, if_neg ev, he]; rfl⟩
+    obtain ⟨cur, hpc⟩ := some
+    exact ⟨_, pub_step hv I hpc⟩
+  · have np_eq : np = 2 * (allItems q.chunks).length + 1 := by have := I.bP; omega
+    subst np_eq
+    have hr : nr < 2 * q.chunks.length + 1 := by omega
+    by_cases ev : nr % 2 = 0
+    · exact ⟨_, rcv_ready hv hc I (pc := nr / 2) (by rw [I.pcR, stg, if_pos ev])⟩
+    · have lt : nr / 2 < C.length := by have := hc.length; omega
+      have lt' : nr / 2 < q.chunks.length := by omega
+      have hpc : t.pc (.cta q.receiver) = some (.waiting ⟨.cta q.receiver,
+          (waitIssue q.chunks[nr / 2]).1, (waitIssue q.chunks[nr / 2]).2⟩ [] fun _ => nr / 2 + 1) := by
+        rw [I.pcR]
+        simp only [stg, ev, if_false, List.getElem?_eq_getElem lt]
+        rw [show (some C[nr / 2] >>= Cut.issue) = C[nr / 2].issue from rfl, hc.issue _ lt,
+          List.getElem?_eq_getElem lt']
+        rfl
+      exact ⟨_, (rcv_wait hv hc I hpc).1 ⟨_, List.getElem_mem lt', rfl,
+        all_bumped I (List.getElem_mem lt')⟩⟩
+
+private theorem complete_of (hc : Consumer q.chunks C) {t : Dist.Config Nat} {np nr : Nat}
+    (I : Inv q C s t np nr)
+    (all : np + nr = 2 * (allItems q.chunks).length + 1 + (2 * q.chunks.length + 1)) : Complete t := by
+  have np_eq : np = 2 * (allItems q.chunks).length + 1 := by have := I.bP; have := I.bR; omega
+  have nr_eq : nr = 2 * q.chunks.length + 1 := by have := I.bP; have := I.bR; omega
+  refine ⟨fun a => ?_, fun o ho => by rw [I.pend] at ho; cases ho⟩
+  by_cases h1 : a = .cta q.publisher
+  · subst h1; rw [I.pcP, np_eq]
+    have : (2 * (allItems q.chunks).length + 1) / 2 = (allItems q.chunks).length := by omega
+    simp [stg, this, publish_eq]
+  · by_cases h2 : a = .cta q.receiver
+    · subst h2; rw [I.pcR, nr_eq]
+      have e : (2 * q.chunks.length + 1) / 2 = q.chunks.length := by omega
+      have lt : q.chunks.length < C.length := by have := hc.length; omega
+      simp only [stg, e, show (2 * q.chunks.length + 1) % 2 = 1 by omega, one_ne_zero, if_false,
+        List.getElem?_eq_getElem lt]
+      rw [show (some C[q.chunks.length] >>= Cut.issue) = C[q.chunks.length].issue from rfl, hc.issue _ lt,
+        List.getElem?_eq_none_iff.mpr (le_refl _)]
+      rfl
+    · exact I.pcO a h1 h2
+
+private theorem complete_from (hv : q.Valid env s) (hc : Consumer q.chunks C) :
+    ∀ n {t : Dist.Config Nat} {np nr : Nat}, Inv q C s t np nr →
+      2 * (allItems q.chunks).length + 1 + (2 * q.chunks.length + 1) = np + nr + n →
+      ∃ sched f, Run (q.launch env C) t sched f ∧ Complete f ∧ ∃ np' nr', Inv q C s f np' nr' := by
+  intro n
+  induction n with
+  | zero => exact fun I e => ⟨[], _, .nil _, complete_of hc I (by omega), _, _, I⟩
+  | succ n ih =>
+    intro t np nr I e
+    obtain ⟨ch, t', st⟩ := progress hv hc I (by omega)
+    obtain ⟨np', nr', I', sum⟩ := inv_step hv hc I st
+    obtain ⟨sched, f, run, done, rest⟩ := ih I' (by omega)
+    exact ⟨ch :: sched, f, .cons st run, done, rest⟩
+
+/-- The memory of a complete configuration: every chunk published and computed once. -/
+private theorem final_cells (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
+    {np nr : Nat} (I : Inv q C s t np nr) (done : Complete t) :
+    t.mem.cell = (applyAll q.chunks (sStar q.chunks s)).cell := by
+  obtain ⟨rfl, rfl⟩ := done_counts hc I done
+  funext p
+  by_cases hp : Pub q.chunks p
+  · rw [applyAll_frame _ (pub_not_output hv (fun _ h => h) hp)]
+    obtain ⟨c, hcm, hw⟩ := hp
+    rcases List.mem_cons.mp hw with rfl | hpay
+    · rw [(I.memFlag c hcm).1 (all_bumped I hcm)]
+      exact (sStar_item (fresh_of hv) (flag_item hcm) s).symm
+    · obtain ⟨pv, hpv, rfl⟩ := List.mem_map.mp hpay
+      rw [(I.memPay c hcm pv hpv).1 (all_stored hv I hcm hpv)]
+      exact (sStar_item (fresh_of hv) (payload_item hcm hpv) s).symm
+  · rw [I.memRest p hp, rcvMem, show (2 * q.chunks.length + 1 + 1) / 2 = C.length by
+      have := hc.length; omega, List.take_length, hc.flat]
+
+/-- The common result for any consumer: safe, completes, and every complete run ends
+with the same memory. -/
+private theorem consumer_correct (hv : q.Valid env s) (hc : Consumer q.chunks C) :
+    Safe (q.launch env C) s ∧ Completes (q.launch env C) s ∧
+      ∀ sched f, Run (q.launch env C) ((q.launch env C).initial s) sched f → Complete f →
+        f.mem.cell = (applyAll q.chunks (sStar q.chunks s)).cell := by
+  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have I0 := initial_inv q env C s ne
+  have reach : ∀ sched f, Run (q.launch env C) ((q.launch env C).initial s) sched f →
+      ∃ np nr, Inv q C s f np nr := fun _ _ run => run_inv hv hc run I0
+  refine ⟨⟨sound hv hc, fun sched f run => ?_, fun sched f run => ?_⟩, ?_, fun sched f run done => ?_⟩
+  · obtain ⟨np, nr, I⟩ := reach sched f run; exact noRace hv hc I
+  · obtain ⟨np, nr, I⟩ := reach sched f run; exact noFault hv hc I
+  · obtain ⟨sched, f, run, done, np, nr, I⟩ := complete_from hv hc (2 * (allItems q.chunks).length + 1 + (2 * q.chunks.length + 1)) I0
+      (by omega)
+    exact ⟨sched, f, run, done, noRace hv hc I⟩
+  · obtain ⟨np, nr, I⟩ := reach sched f run; exact final_cells hv hc I done
+
+end Launch
+
+end OverlapProof
+
 /-- #244. Moving the same deterministic chunk computations before future
 acquires preserves all complete outputs in both directions. The finite launch
 uses the actual release/acquire word events and the receiver reads the fired
 payloads from memory. Tutorial 07/08 clients must link their front ends and
-the concrete numerical fragment to this launch. -/
+the concrete numerical fragment to this launch. Known limitation: `Completes` is
+existential; it gives one complete race-free schedule per launch and does not
+exclude deadlock on other schedules (#236, condition 4). Proved (#244). -/
 theorem overlap (q : Layout) (env : Launch P) (s : DistState) (h : q.Valid env s)
     (observe : (Addr → MemCell) → O) :
     let x := q.launch env (eager [] q.chunks)
     let y := q.launch env (delayed q.chunks)
     Safe x s ∧ Completes x s ∧ Safe y s ∧ Completes y s ∧ DistEquiv x y s observe := by
-  sorry
+  intro x y
+  obtain ⟨sx, cx, fx⟩ := OverlapProof.consumer_correct h (OverlapProof.eager_consumer q.chunks)
+  obtain ⟨sy, cy, fy⟩ := OverlapProof.consumer_correct h (OverlapProof.delayed_consumer q.chunks)
+  refine ⟨sx, cx, sy, cy, fun out => ⟨fun ⟨_, f, run, done, e⟩ => ?_, fun ⟨_, f, run, done, e⟩ => ?_⟩⟩
+  · obtain ⟨sched, g, rg, dg, -⟩ := cy
+    exact ⟨sched, g, rg, dg, by rw [fy _ _ rg dg, ← fx _ _ run done, e]⟩
+  · obtain ⟨sched, g, rg, dg, -⟩ := cx
+    exact ⟨sched, g, rg, dg, by rw [fx _ _ rg dg, ← fy _ _ run done, e]⟩
+
+#axiomsClean overlap
 
 namespace Example
 def cells (i : Nat) : Addr := ⟨.global 1, "chunked", i⟩
