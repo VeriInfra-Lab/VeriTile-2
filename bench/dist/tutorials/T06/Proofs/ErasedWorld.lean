@@ -83,7 +83,7 @@ private theorem race (l : Launch Nat) (r : Fin 4) : DataRace l (history r) := by
       have := HB.lt (Relation.TransGen.single last)
       omega
     | single edge =>
-      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | counting⟩ := edge
+      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | counting | m6 | quiet⟩ := edge
       all_goals change some (.delivered (issuer r) (transfer r) 4) = some x at hx
       all_goals change some (FinalFour.occurrence (peer r)) = some y at hy
       all_goals cases hx; cases hy
@@ -94,6 +94,15 @@ private theorem race (l : Launch Nat) (r : Fin 4) : DataRace l (history r) := by
       · obtain ⟨_,_,_,_,_,bad,_⟩ := sync; cases bad
       · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := counting
         simp [history,FinalFour.occurrence,Occurrence.event?] at dst
+      -- M6 (#1091): the arrival would sit strictly between the delivery (ticket 4, at 5) and 6.
+      · obtain ⟨_,_,_,k,_,_,del,sk,arr,round⟩ := m6
+        obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,kj,_⟩ := round
+        have at5 : (history r)[5]? = some (.delivered (issuer r) (transfer r) 4) := rfl
+        rw [at5] at del; cases del
+        obtain rfl : k = 5 := by omega
+        rw [at5] at arr; simp [Occurrence.event?] at arr
+      · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,iq,qj,_⟩ := quiet.counted
+        omega
   refine ⟨5,6,_,_,p,.store,.load,.plain,.plain,by decide,rfl,rfl,?_,?_,Or.inl rfl,id,unord⟩
   · change (AccessKind.store, p, Mode.plain) ∈ (Event.complete (transfer r)).accesses
     fin_cases r <;> decide
@@ -147,7 +156,7 @@ def check (tma : Bool) (w : CellWrites) (init : DistState) (r : Fin 4) :
 
 /-- Under the fresh-marker and reader-input contract, every schedule of the
 closed `FourStream.launch` excludes this same physical history. Its world-barrier
-proxies implement the unsigned §5.9 lowering. The exclusion neither assumes nor
+proxies implement the §5.9 lowering. The exclusion neither assumes nor
 discharges `Call.RunAdmitted`. The erased race needs neither the lowering nor admission. -/
 theorem intact_excludes {tma : Bool} {w : CellWrites} {init : DistState} {v : Fin 4 → Word}
     (fresh : ∀ q, (init.cell (FourStream.marker q)).readAs .nat = some 0)

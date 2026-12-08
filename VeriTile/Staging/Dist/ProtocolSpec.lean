@@ -551,8 +551,7 @@ private def issue (env : Launch P) (body : Agent → Option (List Instr)) (s : P
   · apply step.fire (final := m) (values := [v]) cursor
     · simpa using owned
     · refine .cons accessible (fun _ p _ _ => s.free p) ?_ fire (.nil _)
-      rintro ⟨prior, member, _⟩
-      simp [s.pending] at member
+      rintro (⟨prior, member, _⟩ | ⟨_, prior, member, _⟩) <;> simp [s.pending] at member
 
 /-- Consume the actual program cursor, including the real load continuation.
 A bad guard, an inaccessible address, or an unexpected event rejects the replay. -/
@@ -902,7 +901,7 @@ private theorem adjacentRace (h : History) (i : Nat)
   cases chain with
   | tail earlier last => have := hbIncreasing earlier; have := directIncreasing last; omega
   | single e =>
-    obtain ⟨_,_,hx,hy,_,po | barrier | delivery | sync | count⟩ := e
+    obtain ⟨_,_,hx,hy,_,po | barrier | delivery | sync | count | m6 | quiet⟩ := e
     all_goals rw [left] at hx; rw [right] at hy; cases hx; cases hy
     · obtain ⟨a,ha,hb⟩ := po
       simp [Occurrence.program?] at ha hb
@@ -918,6 +917,11 @@ private theorem adjacentRace (h : History) (i : Nat)
         AccessKind.reads] at pair
     · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,obs,_⟩ := count
       simp [right, Occurrence.event?] at obs
+    · obtain ⟨_, edge⟩ := m6.round
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
+      simp [right, Occurrence.event?] at dst
+    · obtain ⟨_, _, _, del⟩ := quiet.delivered
+      simp [left, overwrite] at del
 
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 4000000 in

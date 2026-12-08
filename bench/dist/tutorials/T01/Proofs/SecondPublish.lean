@@ -8,7 +8,7 @@ namespace VeriTile.Bench.T01.Fixed.SecondPublish
 open Execution SourceProgress Generations ConsumerOutput HostSignals Retirement SecondTurn
 open private args entryCut from bench.dist.tutorials.T01.Proofs.SecondTurn
 open private prologueStmt prologue_empty from bench.dist.tutorials.T01.Proofs.Execution
-open private noFence from bench.dist.tutorials.T01.Proofs.Retirement
+open private noFence safeFence from bench.dist.tutorials.T01.Proofs.Retirement
 open private prepareIn enterDist from VeriTile.Staging.Dist.TritonDistProgram
 set_option maxRecDepth 75000
 set_option maxHeartbeats 1300000
@@ -390,7 +390,7 @@ private structure View (s : Config Cursor) (tr : VeriTile.Dist.Trace) (b : Block
 private theorem invisible {s : Config Cursor} {tr b trigger e k} (v : View s tr b trigger)
     (here : s.pc producer4 = some (.waiting e [] k)) (who : e.actor = producer4)
     (noCells : e.event.accesses = [])
-    (safe : ∀ (b : Bump) (p : Addr) (o : MemOrder), e.event = .bump b → b.counter = .word p → b.mode ≠ .shmem o)
+    (safe : safeFence e)
     (enabled : Fire l s.toMachine e s.mem s.pending none) :
     ∃ f, step l s (.agent producer4) f ∧ View f (tr ++ [(producer4,e.event)]) b trigger ∧
       f.pc producer4 = some (.ready (k [none])) := by
@@ -406,7 +406,7 @@ private theorem visit {s : Config Cursor} {tr b trigger pc target e} (v : View s
     (here : s.pc producer4 = some (.ready pc)) (valid : pc.invalid = Bool.false)
     (hit : site pc b = some target) (ev : target.emitted = e) (who : e.actor = producer4)
     (noCells : e.event.accesses = [])
-    (safe : ∀ (b : Bump) (p : Addr) (o : MemOrder), e.event = .bump b → b.counter = .word p → b.mode ≠ .shmem o)
+    (safe : safeFence e)
     (enabled : ∀ m : Machine, m.trace = tr → Fire l m e m.mem m.pending none) :
     ∃ f, Run l s [.agent producer4,.agent producer4] f ∧ View f (tr ++ [(producer4,e.event)]) target.state trigger ∧
       f.pc producer4 = some (.ready target.next) := by
@@ -429,20 +429,20 @@ private theorem publish_and_acquire {s : Config Cursor} {trigger} (v : View s up
       f.trace = afterPublishTrace ++ [(consumer0,firstWait .eq 1 4 1)] ∧
       (f.mem.cell peerWord).readAs .nat = some 1 ∧
       ∀ j : Fin 128, f.mem.cell ⟨.global 1,"queue",512+j.val⟩ = .real 11 := by
-  obtain ⟨a,aStep,av,apc⟩ := invisible v here rfl rfl (by intro _ _ _ eq; cases eq; simp) (by
+  obtain ⟨a,aStep,av,apc⟩ := invisible v here rfl rfl ⟨(by intro _ _ _ eq; cases eq; simp), (by intro _ _ eq; cases eq)⟩ (by
     apply Fire.bump _ _ 0
     intro _
     change some (Counter.value l.initialCount s.trace _) = some 0
     rw [v.observed]; rfl')
   obtain ⟨w,wr,wv,wpc⟩ := visit av apc (by rfl') (target := waitSite) (by rfl') (e:=phase) (by rfl') rfl rfl
-    (by intro _ _ _ eq; cases eq) (by
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (by
       intro m tr; apply Fire.wait _ _ _ _ _ 1 _ (Nat.le_refl _)
       change some (Counter.value l.initialCount m.trace _) = some 1
       rw [tr]; rfl')
   obtain ⟨h,hr,hv,hpc⟩ := visit wv wpc (by rfl') (target:=shmemSite) (by rfl') (e:=shmem) (by rfl') rfl rfl
-    (by intro _ _ _ eq; cases eq) (fun _ _ => Fire.fence _ _)
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (fun _ _ => Fire.fence _ _)
   obtain ⟨y,yr,yv,ypc⟩ := visit hv hpc (by rfl') (target:=sysSite) (by rfl') (e:=sys) (by rfl') rfl rfl
-    (by intro _ _ _ eq; cases eq) (fun _ _ => Fire.fence _ _)
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (fun _ _ => Fire.fence _ _)
   obtain ⟨n,ns,npc,_,frame,_,ntr,consumer⟩ := park y (by rfl') ypc yv.geo yv.agree (v:=notifySite) (by rfl')
   have event : notifySite.emitted = notify := by rfl'
   rw [event] at npc
@@ -456,7 +456,7 @@ private theorem publish_and_acquire {s : Config Cursor} {trigger} (v : View s up
     intro kind p mode mem; change (kind,p,mode) ∈ [(_,peerWord,_)] at mem
     simp only [List.mem_singleton,Prod.mk.injEq] at mem; rw [mem.2.1]; exact ⟨trivial,Or.inr rfl⟩)
     (fun _ p _ _ => free p) (by
-      apply noFence; intro b p o eq; cases eq; simp) set
+      exact noFence ⟨(by intro b p o eq; cases eq; simp), (by intro _ _ eq; cases eq)⟩) set
   let issued := fired n notify notifySite.next cell
   have count : (issued.mem.cell (signal 1 (position 9))).readAs .nat = some (threshold 9) := by
     change ((physicalWriter.put _ peerWord _).cell peerWord).readAs .nat = some 1

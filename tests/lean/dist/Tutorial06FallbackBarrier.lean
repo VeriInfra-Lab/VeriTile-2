@@ -400,9 +400,7 @@ private theorem not_inFlight_of_no_init {tr : Dist.Trace}
 
 private theorem not_pendingFence_of_empty {s : Machine} {x : Emission}
     (hp : s.pending = []) : ¬ PendingFence s x := by
-  rintro ⟨o, ho, _⟩
-  rw [hp] at ho
-  simp at ho
+  rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> (rw [hp] at ho; simp at ho)
 
 private theorem accessibleAt_ofStmts (r l : Fin 2) (code : List Stmt) (σ : DistState) (p : Addr)
     (hp : p ∈ (Segment.ofStmts (laneAgent r l) code).reads σ ∪

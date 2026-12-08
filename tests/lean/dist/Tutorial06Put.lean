@@ -76,7 +76,7 @@ private theorem issue (w : CellWrites) (s : DistState) :
     simp at h; obtain ⟨_,rfl,_⟩ := h; exact ⟨trivial,Or.inl rfl⟩
   · intro _ p _ _
     simp [opening, Machine.trace, Occurrence.event?, InFlight, Transfer.pending]
-  · intro ⟨o,mem,_⟩; simp [opening,Launch.initial] at mem
+  · rintro (⟨o,mem,_⟩ | ⟨_,o,mem,_⟩) <;> simp [opening,Launch.initial] at mem
   · exact Fire.initiate _ _ rfl
   · exact .nil _
 
