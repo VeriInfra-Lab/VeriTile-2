@@ -155,7 +155,7 @@ private theorem fire_at {l : Launch Nat} (s : Config Nat) (a : Agent) (e : Emiss
     (effect : Fire l s.toMachine e out s.pending v) : step l s (.agent a) (fired s a e next out) := by
   exact step.fire (k := fun _ => next) (values := [v]) on
     (by intro x xh; simp at xh; subst x; exact own)
-    (.cons accessible (fun _ p _ _ => free p) (fun ⟨tok,mem,_⟩ => by simp [empty] at mem) effect (.nil _))
+    (.cons accessible (fun _ p _ _ => free p) (by rintro (⟨tok,mem,_⟩ | ⟨_,tok,mem,_⟩) <;> simp [empty] at mem) effect (.nil _))
 
 private def ge (r : Fin 4) : Emission := ⟨proxy r,waitAll,.noValue⟩
 

@@ -52,7 +52,7 @@ private theorem fireStep (w : CellWrites) (s : Config Nat) (i : Nat)
   · intro k p m h; apply free
     simp [event,k12,Event.accesses] at h
     obtain ⟨_,rfl,_⟩ := h; simp [k12]
-  · rintro ⟨_,_,_,_,_,_,_,_,_,_,_,impossible,_⟩; cases impossible
+  · rintro (⟨_,_,_,_,_,_,_,_,_,_,_,impossible,_⟩ | ⟨⟨_,_,impossible⟩,_⟩) <;> cases impossible
   · exact Fire.initiate _ _ (by simp [k12])
   · exact .nil _
 

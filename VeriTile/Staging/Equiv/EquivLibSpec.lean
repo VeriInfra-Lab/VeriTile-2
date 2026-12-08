@@ -17,7 +17,9 @@ run on each side. Existential completion allows other schedules to deadlock.
 
 The two-block fusion witness uses separate temporary and output words. Both fused
 orders and the two-launch execution yield the corresponding input word plus seven and preserve an adjacent cell. A two-block alias
-changes the output, and a discarded load still participates in a conflict.
+changes the output. Separately, `cannot_drop_read` shows that a physical access cover
+(`AccessCover`) must count a discarded load, which then conflicts with another block's
+store; no statement here assumes such a cover.
 Tiling requires a nonempty window with each index covered once. Five real output
 cells exercise two full width-two CTAs and a partial final tile.
 The 3/2 boundary rejects a truncated grid.
@@ -40,16 +42,6 @@ abbrev CellSet := Set (RegionName × Nat)
 def visit (R : RoundingModel) (k : AlgKernel) (s : BlockState) {g : Grid}
     (i : GridIndex g) (m : Memory) : Option Memory :=
   (execR R k ({ s with mem := m }.withGridIndex i)).map (·.mem)
-
-/-- The statement-footprint evaluator follows the base expression and statement
-semantics, including data-dependent addresses and branches. The unsigned tiling
-statement selects `.triv` explicitly. -/
-def FootprintModel (R : RoundingModel) : Prop :=
-  (∀ {ty sh} (e : Op ty sh) t, evalOpR R e t = evalOp e t) ∧
-    ∀ st t, stepStmtR R st t = stepStmt st t
-
-theorem FootprintModel.trivial : FootprintModel .triv :=
-  ⟨fun e t => evalOpR_triv e t, fun st t => stepStmtR_triv st t⟩
 
 /-- Includes physical reads even when discarded and stores even when they
 overwrite a word with its old value. Memory is arbitrary at block entry. -/
@@ -367,13 +359,14 @@ structure Config where
 /-- The output window covers every logical index once, including a partial
 last tile. No other block may write that cell. The per-block result is
 measured on the actual initial memory; local effects and disjointness carry
-it to any preceding block order. -/
+it to any preceding block order. `reads`/`writes` are the semantic footprints given by
+`LocalEffect`, which ties them to the rounded run `visit R`; no physical-access cover
+(`AccessCover`) is assumed. -/
 structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
     (grid : Config → Grid) (s : BlockState) (out : RegionName) (n : Nat)
     (reference : Fin n → MemCell) where
   reads (c : Config) : GridIndex (grid c) → CellSet
   writes (c : Config) : GridIndex (grid c) → CellSet
-  accesses : ∀ c i, AccessCover (kernel c) s i (reads c i) (writes c i)
   effect : ∀ c i, LocalEffect (visit R (kernel c) s i) (reads c i) (writes c i)
   independent : ∀ c, BlockIndependent (reads c) (writes c)
   covers : ∀ c j, ∃ i, (out, j.val) ∈ writes c i ∧
@@ -381,19 +374,14 @@ structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
     ∀ f, visit R (kernel c) s i s.mem = some f → f out j.val = reference j
 
 /-- #241. The `Tiling` witness supplies block independence for both configurations.
-The statement-footprint evaluator uses trivial rounding. Both grids must succeed in every order and agree on all active output cells. -/
+`R` is arbitrary. Both grids must succeed in every order and agree on all active output cells. -/
 theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
     (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell)
-    (trivialRounding : R = .triv) (nonempty : 0 < n) (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
+    (nonempty : 0 < n) (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
     AllOrders R (kernel c) (.grid (grid c)) s ∧ AllOrders R (kernel d) (.grid (grid d)) s ∧
     GridEquiv R (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin n) => m out j.val) := by
   sorry
-
--- An importing client may supply exactly the advertised trivial-rounding premise for an arbitrary R.
-example (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
-    (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell) :=
-  (show (R = .triv) → _ from tiling R kernel grid s out n reference)
 
 namespace ExamplesGrid
 
@@ -457,7 +445,6 @@ def oneTile (s : BlockState) : Tiling .triv (fun _ => producer) (fun _ => one) s
     (fun _ => .of .nat 7) where
   reads := fun _ _ => Set.univ
   writes := fun _ _ => Set.univ
-  accesses := fun _ _ _ => ⟨Set.subset_univ _, Set.subset_univ _⟩
   effect := fun _ i => unrestricted (fun m => ⟨_, visitProducer s i m⟩)
   independent := fun _ => independentOne _ _
   covers := by
@@ -688,18 +675,6 @@ private theorem oneStep (s : BlockState) (b j : Nat) :
       funext r k
       by_cases hk : k = j <;> simp [paint, hk, on]
     simp [emit, stepStmt, maskEval, addrEval, on, unchanged]
-private theorem oneFoot (s : BlockState) (b j : Nat) :
-    stmtFoot (emit b j) s = (∅, cells b (s.pids 0) [j]) := by
-  apply Prod.ext
-  · simp [emit, offset, stmtFoot, memReads, opReads, maskReads]
-  · ext ⟨r,k⟩
-    by_cases on : s.pids 0 = j / b
-    · have loc : j / b * b + j % b = j := location rfl
-      simp [emit, stmtFoot, cells, accessCells, MaskOpt.Active, maskEval, addrEval, loc, on]
-      aesop
-    · simp [emit, stmtFoot, cells, accessCells, MaskOpt.Active, maskEval, addrEval, on]
-      rintro rfl rfl h
-      exact on h
 
 private theorem paint_cons (b p j : Nat) (js : List Nat) (m : Memory) :
     paint b p js (paint b p [j] m) = paint b p (j :: js) m := by
@@ -715,17 +690,6 @@ private theorem bodyStep (s : BlockState) (b : Nat) (js : List Nat) :
     simp [empty]
   | cons j js ih =>
     simp only [List.map_cons, stepStmts, oneStep, ih, paint_cons]
-
-private theorem bodyFoot (s : BlockState) (b : Nat) (js : List Nat) :
-    stmtsFoot (js.map (emit b)) s = (∅, cells b (s.pids 0) js) := by
-  induction js generalizing s with
-  | nil => simp [stmtsFoot, cells]
-  | cons j js ih =>
-    simp only [List.map_cons, stmtsFoot, oneFoot, oneStep, ih, Foot.seq, Set.empty_union]
-    congr 1
-    ext c
-    simp [cells]
-    tauto
 
 private def grid1d (n : Nat) : Grid := ⟨[n]⟩
 private def count (b : Nat) := 4 / b + 1
@@ -759,9 +723,6 @@ store addresses pid * blockSize + lane, and its mask selects the owning CTA. -/
 def tiles (s : BlockState) : Tiling .triv kernel grid s out 5 ref where
   reads := fun _ _ => ∅
   writes := writes
-  accesses := by
-    intro c i m
-    simp [kernel, bodyFoot, writes, BlockState.withGridIndex]
   effect := by
     intro c i
     constructor
@@ -810,7 +771,7 @@ theorem readback (s : BlockState) (m : Memory) :
 example (s : BlockState) (c d : Config) :
     GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin 5) => m out j.val) :=
-  (tiling .triv kernel grid s out 5 ref rfl (by decide) (tiles s) c d).2.2
+  (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
 
 #axiomsClean tiles
 #axiomsClean readback
@@ -1420,7 +1381,7 @@ namespace OverlapRegression
 private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes)) (edge : DirectHB l h p i j) :
     ∃ x, h[i]? = some x ∧ x.program? = some a := by
-  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count⟩ := edge
+  obtain ⟨x,y,hx,hy,lt,po|round|transfer|rel|count|m6|quiet⟩ := edge
   all_goals rw [target] at hy; cases hy
   · obtain ⟨agent,px,py⟩ := po; cases py; exact ⟨x,hx,px⟩
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := round
@@ -1429,6 +1390,11 @@ private theorem intoSegment {l : Launch P} {h : History} {p : Addr} {i j : Nat}
   · obtain ⟨_,_,_,_,_,bad,_⟩ := rel; cases bad
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
+  · obtain ⟨_,edge⟩ := m6.round
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,atEnd,_⟩ := edge
+    simp [target,Occurrence.event?] at atEnd
+  · obtain ⟨_, _, _, _, atEnd, -, -⟩ := quiet.target
+    simp [target,Occurrence.event?] at atEnd
 
 private theorem firstTileNoHB {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     (target : h[j]? = some (.segment a reads writes))
@@ -1491,8 +1457,7 @@ theorem first_wait_removed :
         obtain ⟨t,ht,_⟩ := h
         change 0 < t.pending [] at ht
         simp [noPending] at ht
-      · rintro ⟨old,mem,_⟩
-        exact List.not_mem_nil mem
+      · rintro (⟨old,mem,_⟩ | ⟨_,old,mem,_⟩) <;> exact List.not_mem_nil mem
       · exact .store _ _ _ _
       · exact .nil _
   · apply step.segment (seg := cutB) (pc := 0) (mem := (chunk 0 7).apply w s') _ rfl rfl _ (by rfl)

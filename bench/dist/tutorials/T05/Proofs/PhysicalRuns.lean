@@ -67,7 +67,7 @@ private theorem fences {s u : Machine} (maps : s.history.map erase = u.history.m
   have same (i : Nat) : (s.history[i]? >>= Occurrence.event?) = (u.history[i]? >>= Occurrence.event?) := by
     have eq := congrArg (fun z : History => z[i]? >>= Occurrence.event?) maps
     simpa [List.getElem?_map,Option.bind_map,Function.comp_def] using eq
-  simp only [PendingFence,pend,same]
+  simp only [PendingFence,PendingArrival,pend,same]
 
 private theorem shift_group {l g : Launch Nat} {a : Agent} {s f : Machine} {es vs}
     {R : Occurrence → Occurrence → Prop} (same : ∀ o, R o o)

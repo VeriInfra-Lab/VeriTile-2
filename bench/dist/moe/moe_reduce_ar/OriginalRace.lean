@@ -196,7 +196,7 @@ private theorem fireOneStep {P} (l : Launch P) (s : Config P) (a : Agent)
   apply step.fire atPC
   · intro y hy; simp at hy; subst y; rw [owned]; cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
   · exact FireGroup.cons acc avail
-      (by rintro ⟨o, ho, _⟩; simp [empty] at ho)
+      (by rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> simp [empty] at ho)
       fire
       (FireGroup.nil _)
 
@@ -220,7 +220,7 @@ private theorem orig_race_on_history (w : CellWrites) (h0 : History) :
       have h2 := HB.lt (Relation.TransGen.single last)
       omega
     | single e =>
-      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count⟩ := e
+      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count | m6 | quiet⟩ := e
       all_goals rw [hi] at hx; rw [hj] at hy; injection hx with hx; injection hy with hy; subst x; subst y
       · obtain ⟨a, ha1, ha2⟩ := po
         simp [Occurrence.program?] at ha1 ha2
@@ -234,6 +234,10 @@ private theorem orig_race_on_history (w : CellWrites) (h0 : History) :
         simp [Occurrence.event?] at hsrc
       · obtain ⟨_, _, _, _, _, _, _, _, _, _, hsrc, _⟩ := count
         simp [hi, Occurrence.event?] at hsrc
+      · obtain ⟨_, _, _, del⟩ := m6.delivered
+        simp [hi, Occurrence.event?] at del
+      · obtain ⟨_, _, _, del⟩ := quiet.delivered
+        simp [hi, Occurrence.event?] at del
   refine ⟨i, j, .segment (cta 0 1) ∅ {reduceCell 0 1},
           .segment (cta 1 1) {reduceCell 0 1, reduceCell 1 1} {outCell 1 1},
           reduceCell 0 1, .store, .load, .plain, .plain,
