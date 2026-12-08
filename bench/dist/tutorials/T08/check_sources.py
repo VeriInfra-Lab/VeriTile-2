@@ -1,4 +1,4 @@
-"""Check the pinned T08 source and its K19 publication-loop quotation."""
+"""Check the pinned T08 source, its K19 publication-loop quotation, and K21 add_continuous_kernel."""
 import argparse
 import ast
 import hashlib
@@ -75,6 +75,43 @@ def check_readers(checkout):
     ops = pinned_checkout(checkout, "python/triton_dist/kernels/nvidia/common_ops.py")
     wait, = calls(function(ops, "_wait_eq_cuda"), "cuda.cuStreamWaitValue64")
     assert ast.unparse(wait.args[1]) == "signal_tensor.data_ptr()"
+    check_k21_ast(rs)
+
+
+def pinned_reduce_scatter():
+    """Recover the exact pinned reduce_scatter.py bytes from reduce_scatter_mesh_fixed.py."""
+    source = (HERE / "reduce_scatter_mesh_fixed.py").read_text()
+    original = source.split("\n", 3)[3]
+    a = original.index("@triton_dist.jit\ndef wait_for_gemm_shard(")
+    b = original.index("def intra_node_scatter(", a)
+    original = (original[:a] + original[b:]).replace(
+        "    signal_bufs[rank % local_world_size].fill_(0)\n", "", 1
+    )
+    original = original.replace(
+        "            with torch.cuda.stream(stream):\n                wait_for_gemm_shard[(1, )](scatter_signal_buf_intra_node[remote_local_rank], num_warps=1)",
+        "            _wait_eq_cuda(scatter_signal_buf_intra_node[remote_local_rank], 1, stream)",
+    )
+    assert hashlib.sha256(original.encode()).hexdigest() == (
+        "3704556b50fe5341945b02b1ff28735fdea13e15f08c53f45d647ae9b89ee423"
+    ), "pinned reduce_scatter.py digest mismatch"
+    return ast.parse(original)
+
+
+def check_k21_ast(rs_tree):
+    """Compare pinned add_continuous_kernel (RS:182-191) against K21.lean's quotation."""
+    kernel = function(rs_tree, "add_continuous_kernel")
+    assert kernel.lineno == 182 and kernel.end_lineno == 191, (kernel.lineno, kernel.end_lineno)
+    assert [ast.unparse(d) for d in kernel.decorator_list] == ["triton.jit"]
+    assert [a.arg for a in kernel.args.args] == ["lhs_ptr", "rhs_ptr", "out_ptr", "N", "BLOCK_SIZE"]
+    assert ast.unparse(kernel.args.args[4].annotation) == "tl.constexpr"
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import quotation
+    k21_body = quotation((HERE / "K21.lean").read_text(), "addContinuous")[1]
+    assert [ast.dump(s) for s in kernel.body] == statements(k21_body), "K21 add_continuous_kernel body mismatch"
+
+
+def check_k21():
+    check_k21_ast(pinned_reduce_scatter())
 
 
 def check_producer_repair(raw):
@@ -171,12 +208,13 @@ def main():
     source = raw.decode()
     check_sources(source, (HERE / "Kernels.lean").read_text())
     check_producer_repair(raw)
+    check_k21()
     if args.checkout:
         check_readers(args.checkout)
     if args.whole:
         subprocess.run([sys.executable, str(HERE.parents[3] / "scripts/bench/probe_t08_k19.py"),
                         str(HERE / TUTORIAL)], check=True)
-    print("Pinned T08 producer, rank bindings and source-to-Lean publication loop match.")
+    print("Pinned T08 producer, rank bindings, K21 body and source-to-Lean publication loop match.")
 
 
 if __name__ == "__main__":

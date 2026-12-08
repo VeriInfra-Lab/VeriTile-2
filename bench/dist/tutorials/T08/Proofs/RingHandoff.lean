@@ -10,6 +10,9 @@ and negative early-start / stale-flag witnesses for the 36-actor single-node
 `N = 4` repaired ring (`putmem_signal_nbi_block` + NVSHMEM acquire + verbatim
 S3 `K21.segment`) under owner Q6 (a) (one call starting from cleared flags).
 
+Arithmetic note: S3 `bf16` cells store exact mathematical reals (dtype-erased S3
+semantics); no floating-point rounding claim is made.
+
 Every headline theorem passes `#axiomsClean` (standard base
 `[propext, Quot.sound, Classical.choice]`) with `Trust assumptions: none` and
 zero `CountingEdge`s.
@@ -176,8 +179,10 @@ theorem not_inFlight_of_xfer {w vals init st c} (inv : InvAt w vals init st c) {
 /-! ## Negative early-start impossibility theorems -/
 
 /-- Before both K19 producers on `(r, s)` have incremented `cntAddr r s` to 2,
-`inFlagAddr r s` stays 0, `waitInEmit r s` cannot fire, and `ring r` has not
-passed `waitIn` for `s`. -/
+`inFlagAddr r s` stays 0, `waitInEmit r s` cannot fire, `ring r` has not
+executed K21 for `s` (stages 1–3) nor initiated `ringTransfer r h` for `s`
+(stages 0–2, including stage 0 `s = segOf r 0`), and when `s = segOf r 0`,
+`ring r` has not advanced past stage 0's `waitIn` cursor. -/
 theorem no_early_ring_before_counter {w vals init sched final}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
     (run : Run (launch w vals) ((launch w vals).initial init) sched final)
@@ -190,7 +195,12 @@ theorem no_early_ring_before_counter {w vals init sched final}
         some (.segment (ring r)
           {inAddr r s Bool.false, inAddr r s Bool.true, redAddr r s Bool.false, redAddr r s Bool.true}
           (if k.val = 2 then {outAddr r Bool.false, outAddr r Bool.true}
-           else {redAddr r s Bool.false, redAddr r s Bool.true}))) := by
+           else {redAddr r s Bool.false, redAddr r s Bool.true}))) ∧
+    (∀ (h : Fin 3), segOf r ⟨h.val, by omega⟩ = s →
+      ∀ x ∈ final.history, x.event? ≠ some (ring r, .initiate (ringTransfer r h))) ∧
+    (segOf r ⟨0, by decide⟩ = s →
+      final.pc (ring r) = some (.ready (.ringWaitIn ⟨0, by decide⟩)) ∨
+      final.pc (ring r) = some (.waiting (waitInEmit r s) [] (fun _ => .ringPut0))) := by
   obtain ⟨st, inv⟩ := run_inv hClr hEnv run
   have hcntEq := inv.cntCell r s
   rw [hcntEq] at hcnt
@@ -204,7 +214,7 @@ theorem no_early_ring_before_counter {w vals init sched final}
     omega
   have hflag0 : final.mem.cell (inFlagAddr r s) = .of .nat 0 := by
     rw [inv.inFlagCell r s, inFlagVal_eq_zero_iff.mpr hnotPub]
-  refine ⟨hflag0, ?_, ?_⟩
+  refine ⟨hflag0, ?_, ?_, ?_, ?_⟩
   · rintro ⟨_, _, _, hfire⟩
     cases hfire with
     | wait _ _ _ _ _ old hread henabled =>
@@ -217,6 +227,44 @@ theorem no_early_ring_before_counter {w vals init sched final}
     have hwi : waitInDonePh ⟨k.val + 1, by omega⟩ ≤ (st.stR r).val := by
       fin_cases k <;> simp [waitInDonePh, k21DonePh] at hk21 ⊢ <;> omega
     exact hnotPub (inv.ringWaitIn r ⟨k.val + 1, by omega⟩ hwi)
+  · intro h hs x hx hEv
+    rw [← hs] at hnotPub
+    have hltW : (st.stR r).val < waitInDonePh ⟨h.val, by omega⟩ := by
+      by_contra hge
+      exact hnotPub (inv.ringWaitIn r ⟨h.val, by omega⟩ (Nat.le_of_not_lt hge))
+    have hltP : (st.stR r).val < putDonePh h := by
+      fin_cases h <;> simp [waitInDonePh, putDonePh] at hltW ⊢ <;> omega
+    have hnotSt : st.xfer r h = .notStarted := (inv.xferNotStarted r h).mp hltP
+    obtain ⟨j, hjLt, rfl⟩ := List.mem_iff_getElem.mp hx
+    have hj : final.history[j]? = some final.history[j] := List.getElem?_eq_getElem hjLt
+    rcases inv.histAllowed j final.history[j] hj with
+      ⟨_, _, _, hEq⟩ | ⟨_, _, _, hEq⟩ | ⟨_, _, _, hEq⟩ | ⟨_, _, _, hEq⟩ | ⟨_, hEq⟩ |
+      ⟨_, _, hEq⟩ | ⟨_, _, hEq⟩ | ⟨_, _, hEq⟩ | ⟨r2, h2, hEq⟩ | ⟨_, _, _, hEq⟩
+    · rw [hEq] at hEv; simp [Occurrence.event?] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?, prodRmwEmit] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?, prodSetEmit] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?, waitInEmit] at hEv
+    · rw [hEq] at hEv; simp [Occurrence.event?, waitRedEmit] at hEv
+    · rw [hEq] at hEv
+      simp only [Occurrence.event?, putEmit, Option.some.injEq, Prod.mk.injEq, Event.initiate.injEq] at hEv
+      obtain ⟨rfl, rfl⟩ := ringTransfer_inj' hEv.2
+      rw [hEq] at hj
+      rcases inv.uniqInit j r2 h2 hj with hinf | ⟨_, hdel⟩
+      · rw [hnotSt] at hinf; cases hinf
+      · rw [hnotSt] at hdel; cases hdel
+    · rw [hEq] at hEv; simp [Occurrence.event?] at hEv
+  · intro hs
+    rw [← hs] at hnotPub
+    have hltW : (st.stR r).val < waitInDonePh ⟨0, by decide⟩ := by
+      by_contra hge
+      exact hnotPub (inv.ringWaitIn r ⟨0, by decide⟩ (Nat.le_of_not_lt hge))
+    simp only [waitInDonePh] at hltW
+    rw [inv.pcRing r, ← hs]
+    generalize hstR : st.stR r = pR at hltW ⊢
+    fin_cases pR <;> simp [ringPC] at hltW ⊢
 
 /-- While `redFlagAddr r s = 0` (`s = segOf r (k + 1)`), `waitRedEmit r s` cannot
 fire and `ring r` has not executed its stage-`(k + 1)` K21 segment. -/
@@ -1001,9 +1049,10 @@ theorem ring_no_fault {w vals init sched final}
 /-- Column index helper (`false ↦ 0`, `true ↦ 1`) matching `colOff`. -/
 def colFin (q : Bool) : Fin 2 := if q then ⟨1, by decide⟩ else ⟨0, by decide⟩
 
-/-- On every completed schedule of `launch w vals`, every rank `r` holds its exact
-ring-ordered sum `(ringOrder r).eval (fun p => vals p r q)` in `outAddr r q`,
-and every untouched cell preserves `init.cell p`. -/
+/-- On every completed schedule of `launch w vals`, every rank `r` holds its
+ring-ordered real sum `(ringOrder r).eval (fun p => vals p r q)` in the S3
+`bf16` cell `outAddr r q` (dtype-erased S3 real semantics; no floating-point
+claim), and every untouched cell preserves `init.cell p`. -/
 theorem ring_post {w vals init sched final}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
     (run : Run (launch w vals) ((launch w vals).initial init) sched final)
@@ -1021,9 +1070,10 @@ theorem ring_post {w vals init sched final}
 
 /-- Direct signed S7 `gemmReduceScatter` theorem: when each producer `prod p s q`
 stores its local GEMM entry `gemm (A p) (B p) (finProdFinEquiv (s, 0), colFin q, ())`,
-every completed schedule of `launch w vals` produces the exact signed S7
+every completed schedule of `launch w vals` produces the signed S7 real-valued
 `gemmReduceScatter (fun r _ => ringOrder r) A B` (equal to the cross-rank sum of
-local matrix products by `ringOrder_covers`) on all 4 ranks and both columns. -/
+local matrix products by `ringOrder_covers`) in the S3 `bf16` output cells on all
+4 ranks and both columns (dtype-erased S3 real semantics; no floating-point claim). -/
 theorem ring_gemm_reduce_scatter {K : Nat} (w : CellWrites)
     (A : RankTensor 4 (TileIndex [4 * 1, K]))
     (B : RankTensor 4 (TileIndex [K, 2]))
@@ -1822,10 +1872,16 @@ theorem stale_inFlag_allows_early_ring (w : CellWrites) (vals : Fin 4 → Fin 4 
 #axiomsClean ring_completes
 #axiomsClean stale_inFlag_allows_early_ring
 
+#print_trust_assumptions no_early_ring_before_counter
+#print_trust_assumptions no_early_k21_before_delivery
+#print_trust_assumptions ring_hb
+#print_trust_assumptions ring_drf
+#print_trust_assumptions ring_no_fault
+#print_trust_assumptions ring_post
+#print_trust_assumptions ring_gemm_reduce_scatter
+#print_trust_assumptions ring_can_complete_from_every_prefix
 #print_trust_assumptions ring_implements_all
 #print_trust_assumptions ring_completes
-#print_trust_assumptions ring_can_complete_from_every_prefix
-#print_trust_assumptions ring_gemm_reduce_scatter
 #print_trust_assumptions stale_inFlag_allows_early_ring
 
 end

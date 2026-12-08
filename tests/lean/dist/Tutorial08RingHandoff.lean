@@ -12,14 +12,18 @@ non-zero contributions from every rank and both contraction lanes:
 
 - Verifies `SoundLaunch`, `DRF`, `noFault`, `ImplementsAll`, `Completes`, and
   `CanCompleteFromEveryPrefix` for the concrete launch.
-- Reads back all 8 final BF16 output cells (`outAddr r q`) on every completed
-  schedule, checking exact numeric sums (`266, 334, 386, 484, 506, 634, 626, 784`)
-  against signed S7 `gemmReduceScatter`, plus frame preservation on an untouched
-  neighbor cell (`42`).
+- Reads back all 8 final S3 `bf16` output cells (`outAddr r q`) on every completed
+  schedule, checking the S3 real-valued sums (`266, 334, 386, 484, 506, 634, 626, 784`)
+  against signed S7 `gemmReduceScatter` (no floating-point claim: S3 `bf16` cells
+  store exact mathematical reals under dtype-erased S3 semantics; e.g., `626` and
+  `634` are not BF16-representable because BF16 spacing is 4 in `[512, 1024)`),
+  plus frame preservation on an untouched neighbor cell (`42`).
 - Exhibits concrete cross-rank happens-before (`HB`) from rank `0`'s producer
   store to rank `3`'s final K21 output write on every completed schedule.
 - Instantiates the two early-start impossibility theorems (`no_early_ring_before_counter`,
-  `no_early_k21_before_delivery`) at the empty reachable prefix, and the
+  `no_early_k21_before_delivery`) both at the initial state and across all reachable
+  prefixes where rank `0`'s stage-0 counter is `< 2` (confirming `ringTransfer 0 0`
+  has not been initiated and `ring 0` has not passed stage 0's `waitIn`), plus the
   stale-flag negative witness (`stale_inFlag_allows_early_ring`) showing that a
   stale `inFlag = 1` lets `ring 0` copy pre-store sentinels `99` and `101` into
   rank `3`'s (`toRank 0`) reduction buffer before any producer CTA executes.
@@ -98,7 +102,8 @@ theorem cleanInit_k21Env : RingK21Env cleanInit := by
   · rfl
   · rfl
 
-/-- Exact numeric expected sum for each `(r : Fin 4, q : Bool)` on `(concreteA, concreteB)`. -/
+/-- Expected S3 real-valued sum for each `(r : Fin 4, q : Bool)` on `(concreteA, concreteB)`
+(dtype-erased S3 semantics; no floating-point rounding claim). -/
 def expectedOut (r : Fin 4) (q : Bool) : ℝ :=
   match r.val, q with
   | 0, Bool.false => 266
@@ -149,9 +154,9 @@ theorem concrete_ring_judgments :
   · rw [(hOut r q).2, concrete_sum_eq r q]
   · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
 
-/-- Concrete witness of a completed run whose 8 final BF16 output cells match
-the exact S7 sums (`266, 334, 386, 484, 506, 634, 626, 784`) and whose untouched
-neighbor stays `42`. -/
+/-- Concrete witness of a completed run whose 8 final S3 `bf16` output cells hold
+the S7 real-valued sums (`266, 334, 386, 484, 506, 634, 626, 784`, dtype-erased
+S3 real semantics; no floating-point claim) and whose untouched neighbor stays `42`. -/
 theorem concrete_completed_readback :
     ∃ sched final,
       Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial cleanInit) sched final ∧
@@ -194,6 +199,24 @@ theorem concrete_initial_blocked :
     (by rw [Launch.initial, cleanInit_cleared.redFlagZero])
   exact ⟨h1.2.1, h2.1⟩
 
+/-- Concrete stage-0 instantiation of `no_early_ring_before_counter` for `r = 0`,
+`s = segOf 0 0` across every reachable prefix where `cntAddr 0 (segOf 0 0) < 2`:
+`ring 0` has neither initiated `ringTransfer 0 0` in `final.history` nor advanced
+past stage 0's `waitIn` cursor. -/
+theorem concrete_stage0_no_early_initiate {sched final}
+    (run : Run (launch putCellWrites concreteVals)
+      ((launch putCellWrites concreteVals).initial cleanInit) sched final)
+    {n : Nat}
+    (hcnt : (final.mem.cell (cntAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩))).readAs .nat = some n)
+    (hlt : n < 2) :
+    (∀ x ∈ final.history,
+      x.event? ≠ some (ring ⟨0, by decide⟩, .initiate (ringTransfer ⟨0, by decide⟩ ⟨0, by decide⟩))) ∧
+    (final.pc (ring ⟨0, by decide⟩) = some (.ready (.ringWaitIn ⟨0, by decide⟩)) ∨
+     final.pc (ring ⟨0, by decide⟩) = some (.waiting (waitInEmit ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) [] (fun _ => .ringPut0))) := by
+  have h := no_early_ring_before_counter (w := putCellWrites) (vals := concreteVals)
+    cleanInit_cleared cleanInit_k21Env run ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) hcnt hlt
+  exact ⟨h.2.2.2.1 ⟨0, by decide⟩ rfl, h.2.2.2.2 rfl⟩
+
 /-- Concrete stale-flag negative state: `inFlagAddr 0 (segOf 0 0) = 1` and
 pre-store sentinels `99`, `101` in `inAddr 0 (segOf 0 0)`. -/
 def staleInit : DistState :=
@@ -228,10 +251,13 @@ theorem concrete_stale_flag_negative :
 #axiomsClean concrete_ring_judgments
 #axiomsClean concrete_completed_readback
 #axiomsClean concrete_initial_blocked
+#axiomsClean concrete_stage0_no_early_initiate
 #axiomsClean concrete_stale_flag_negative
 
 #print_trust_assumptions concrete_ring_judgments
 #print_trust_assumptions concrete_completed_readback
+#print_trust_assumptions concrete_initial_blocked
+#print_trust_assumptions concrete_stage0_no_early_initiate
 #print_trust_assumptions concrete_stale_flag_negative
 
 end

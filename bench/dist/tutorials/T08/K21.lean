@@ -1,4 +1,4 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py:185-196
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/reduce_scatter.py:182-191
 -- Licence: MIT
 -- Changes: transcribed verbatim to Lean with BF16 pointer ABI matching T08's ring reduction.
 import VeriTile.Dist.Frontend.TritonDist.Segments
@@ -17,8 +17,10 @@ def signature : CallSignature where
   scalars := [("N", .integer)]
   constexpr := ["BLOCK_SIZE"]
 
-/-- Verbatim K21 `add_continuous_kernel` (`reduce_scatter.py:185-196`) with T08's BF16 pointers.
-Elaborates as a pure `ComputeKernel` (zero synchronization or communication sites). -/
+/-- Verbatim K21 `add_continuous_kernel` (`reduce_scatter.py:182–191`, `def` at 182,
+body at 183–191) with T08's BF16 pointer ABI.
+Elaborates as a pure `ComputeKernel` (zero synchronization or communication sites).
+Note: S3 `bf16` cells store exact mathematical reals (dtype-erased S3 semantics; no floating-point claim). -/
 def addContinuous (lhs_ptr rhs_ptr out_ptr : RegionName) (BLOCK_SIZE : Nat) : ComputeKernel :=
   with_triton_signature signature in triton {
     pid = tl.program_id(axis=0)
