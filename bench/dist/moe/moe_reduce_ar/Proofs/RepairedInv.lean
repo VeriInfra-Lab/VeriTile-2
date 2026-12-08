@@ -288,37 +288,24 @@ structure D5InvAt (inp : Inputs) (reach : ShmemReach) (w : CellWrites)
     g.iConsAR r p < s.history.length ∧
     s.history[g.iConsAR r p]? =
       some (.segment (cons r p) {reduceCell 0 p.val, reduceCell 1 p.val} {outCell r.val p.val})
-  -- Cumulative happens-before edges (preserved automatically on history append!)
-  hbStoreToCnt : ∀ r k : Fin 2, 2 ≤ g.pSt r k → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iProdStore r k) (g.iProdCnt r k)
-  hbCntToLastCnt : ∀ r k₁ k₂ : Fin 2, 2 ≤ g.pSt r k₁ → 4 ≤ g.pSt r k₂ → k₁ ≠ k₂ → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iProdCnt r k₁) (g.iProdCnt r k₂)
-  hbLastCntToPub : ∀ r k : Fin 2, 6 ≤ g.pSt r k → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iProdCnt r k) (g.iProdPub r)
-  hbPubToReset : ∀ r k : Fin 2, g.pSt r k = 7 → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iProdPub r) (g.iProdReset r)
-  hbPubToGemmWait : ∀ r p : Fin 2, 2 ≤ g.cSt r p → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iProdPub r) (g.iConsGemmWait r p)
-  hbGemmWaitToLocalRed : ∀ r p : Fin 2, 3 ≤ g.cSt r p → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsGemmWait r p) (g.iConsLocalRed r p)
-  hbLocalRedToPreArr : ∀ r p : Fin 2, 4 ≤ g.cSt r p → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsLocalRed r p) (g.iConsPreArr r p)
-  hbPreArrToPreWait : ∀ r p₁ p₂ : Fin 2, 6 ≤ g.cSt r p₂ → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPreArr r p₁) (g.iConsPreWait r p₂)
-  hbPreWaitToPub : ∀ r : Fin 2, 8 ≤ g.cSt r 0 → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPreWait r 0) (g.iConsPub r)
-  hbPubToPoll0 : ∀ r : Fin 2, 10 ≤ g.cSt r 0 → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPub 0) (g.iConsPoll0 r)
-  hbPubToPoll1 : ∀ r : Fin 2, 12 ≤ g.cSt r 0 → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPub 1) (g.iConsPoll1 r)
-  hbPoll0ToPostArr0 : ∀ r : Fin 2, 14 ≤ g.cSt r 0 → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPoll0 r) (g.iConsPostArr r 0)
-  hbPoll1ToPostArr0 : ∀ r : Fin 2, 14 ≤ g.cSt r 0 → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPoll1 r) (g.iConsPostArr r 0)
-  hbPostArrToPostWait : ∀ r p₁ p₂ : Fin 2, 16 ≤ g.cSt r p₂ → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPostArr r p₁) (g.iConsPostWait r p₂)
-  hbPostWaitToAR : ∀ r p : Fin 2, 17 ≤ g.cSt r p → ∀ q : Addr,
-    HB (repLaunch inp reach w) s.history q (g.iConsPostWait r p) (g.iConsAR r p)
+  -- Strict history index orderings (preserved trivially on history append!)
+  ltStoreToCnt : ∀ r k : Fin 2, 2 ≤ g.pSt r k → g.iProdStore r k < g.iProdCnt r k
+  ltCntToLastCnt : ∀ r k₁ k₂ : Fin 2, 2 ≤ g.pSt r k₁ → 4 ≤ g.pSt r k₂ → k₁ ≠ k₂ →
+    g.iProdCnt r k₁ < g.iProdCnt r k₂
+  ltLastCntToPub : ∀ r k : Fin 2, 6 ≤ g.pSt r k → g.iProdCnt r k < g.iProdPub r
+  ltPubToReset : ∀ r k : Fin 2, g.pSt r k = 7 → g.iProdPub r < g.iProdReset r
+  ltPubToGemmWait : ∀ r p : Fin 2, 2 ≤ g.cSt r p → g.iProdPub r < g.iConsGemmWait r p
+  ltGemmWaitToLocalRed : ∀ r p : Fin 2, 3 ≤ g.cSt r p → g.iConsGemmWait r p < g.iConsLocalRed r p
+  ltLocalRedToPreArr : ∀ r p : Fin 2, 4 ≤ g.cSt r p → g.iConsLocalRed r p < g.iConsPreArr r p
+  ltPreArrToPreWait : ∀ r p₁ p₂ : Fin 2, 6 ≤ g.cSt r p₂ → g.iConsPreArr r p₁ < g.iConsPreWait r p₂
+  ltPreWaitToPub : ∀ r : Fin 2, 8 ≤ g.cSt r 0 → g.iConsPreWait r 0 < g.iConsPub r
+  ltPubToPoll0 : ∀ r : Fin 2, 10 ≤ g.cSt r 0 → g.iConsPub 0 < g.iConsPoll0 r
+  ltPubToPoll1 : ∀ r : Fin 2, 12 ≤ g.cSt r 0 → g.iConsPub 1 < g.iConsPoll1 r
+  ltPoll0ToPostArr0 : ∀ r : Fin 2, 14 ≤ g.cSt r 0 → g.iConsPoll0 r < g.iConsPostArr r 0
+  ltPoll1ToPostArr0 : ∀ r : Fin 2, 14 ≤ g.cSt r 0 → g.iConsPoll1 r < g.iConsPostArr r 0
+  ltPreArrToPostArr : ∀ r p : Fin 2, 14 ≤ g.cSt r p → g.iConsPreArr r p < g.iConsPostArr r p
+  ltPostArrToPostWait : ∀ r p₁ p₂ : Fin 2, 16 ≤ g.cSt r p₂ → g.iConsPostArr r p₁ < g.iConsPostWait r p₂
+  ltPostWaitToAR : ∀ r p : Fin 2, 17 ≤ g.cSt r p → g.iConsPostWait r p < g.iConsAR r p
 
 /-- Existential wrapper hiding the ghost witness. -/
 def D5Inv (inp : Inputs) (reach : ShmemReach) (w : CellWrites)
@@ -383,21 +370,22 @@ theorem d5InvAt_init (inp : Inputs) (reach : ShmemReach) (w : CellWrites)
   atConsPostArr _ _ h := by simp [initGhost] at h
   atConsPostWait _ _ h := by simp [initGhost] at h
   atConsAR _ _ h := by simp [initGhost] at h
-  hbStoreToCnt _ _ h := by simp [initGhost] at h
-  hbCntToLastCnt _ _ _ h := by simp [initGhost] at h
-  hbLastCntToPub _ _ h := by simp [initGhost] at h
-  hbPubToReset _ _ h := by simp [initGhost] at h
-  hbPubToGemmWait _ _ h := by simp [initGhost] at h
-  hbGemmWaitToLocalRed _ _ h := by simp [initGhost] at h
-  hbLocalRedToPreArr _ _ h := by simp [initGhost] at h
-  hbPreArrToPreWait _ _ _ h := by simp [initGhost] at h
-  hbPreWaitToPub _ h := by simp [initGhost] at h
-  hbPubToPoll0 _ h := by simp [initGhost] at h
-  hbPubToPoll1 _ h := by simp [initGhost] at h
-  hbPoll0ToPostArr0 _ h := by simp [initGhost] at h
-  hbPoll1ToPostArr0 _ h := by simp [initGhost] at h
-  hbPostArrToPostWait _ _ _ h := by simp [initGhost] at h
-  hbPostWaitToAR _ _ h := by simp [initGhost] at h
+  ltStoreToCnt _ _ h := by simp [initGhost] at h
+  ltCntToLastCnt _ _ _ h := by simp [initGhost] at h
+  ltLastCntToPub _ _ h := by simp [initGhost] at h
+  ltPubToReset _ _ h := by simp [initGhost] at h
+  ltPubToGemmWait _ _ h := by simp [initGhost] at h
+  ltGemmWaitToLocalRed _ _ h := by simp [initGhost] at h
+  ltLocalRedToPreArr _ _ h := by simp [initGhost] at h
+  ltPreArrToPreWait _ _ _ h := by simp [initGhost] at h
+  ltPreWaitToPub _ h := by simp [initGhost] at h
+  ltPubToPoll0 _ h := by simp [initGhost] at h
+  ltPubToPoll1 _ h := by simp [initGhost] at h
+  ltPoll0ToPostArr0 _ h := by simp [initGhost] at h
+  ltPoll1ToPostArr0 _ h := by simp [initGhost] at h
+  ltPreArrToPostArr _ _ h := by simp [initGhost] at h
+  ltPostArrToPostWait _ _ _ h := by simp [initGhost] at h
+  ltPostWaitToAR _ _ h := by simp [initGhost] at h
 
 theorem d5Inv_init (inp : Inputs) (reach : ShmemReach) (w : CellWrites)
     {init : DistState} (hinit : ClearedD5Flags init) :
