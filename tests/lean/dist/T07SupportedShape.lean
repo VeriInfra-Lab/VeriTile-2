@@ -289,5 +289,40 @@ theorem signed_edges :
 #axiomsClean source_words
 #axiomsClean signed_edges
 
+/-- The named host-domain swizzle shape bound rejects both single-node wrap
+counterexamples (`small_block_wrap` at BM=1 and `wide_rank_wrap` at BM=16). -/
+theorem swizzle_bound_excludes_wraps :
+    ¬ Geometry.swizzleShapeBound 2 2 (2^30 - 1) 1 ∧
+    ¬ Geometry.swizzleShapeBound (2^31 - 16) (2^31 - 16) 1 16 := by
+  exact ⟨by decide, by decide⟩
+
+/-- The swizzle shape bound admits valid single-node BM=1 geometries (BM=1 is
+not excluded by any frontend rule; no backend compilation claim is made) as well
+as standard single-node and multi-node launches, and equates the quoted swizzle
+to signed-width `swizzle32`. -/
+theorem swizzle_bound_examples :
+    Geometry.swizzleShapeBound 1 1 (2^31 - 1) 1 ∧
+    Geometry.swizzleShapeBound 2 2 (2^29) 1 ∧
+    Geometry.swizzleShapeBound 2 2 641 128 ∧
+    Geometry.swizzleShapeBound 6 2 256 128 ∧
+    Geometry.sourceSwizzle
+      (Geometry.sourceBody Bool.true (2 * 2^29) 256 64 1 2 1 256 64 8 132 1 2 (by decide))
+      (Geometry.rowEntry 2 2 1 (2^29 + 3) (2^30) (2^29)) =
+      some (Persistent.swizzle32 2 2 (2^29) 1 1 (2^29 + 3)) ∧
+    Geometry.sourceSwizzle
+      (Geometry.sourceBody Bool.true 1536 256 64 3 6 128 256 64 8 131 1 2 (by decide))
+      (Geometry.rowEntry 6 2 3 1 12 2) =
+      some (Persistent.swizzle32 6 2 256 128 3 1) := by
+  refine ⟨by decide, by decide, by decide, by decide, ?_, ?_⟩
+  · exact Persistent.source_swizzle32 Bool.true (w := 2) (l := 2) (rows := 2^29) (bm := 1)
+      (rank := 1) (n := 256) (k := 64) (bn := 256) (bk := 64) (group := 8) (v := 1)
+      (tile := 2^29 + 3) (sms := ⟨132, by decide⟩) (by decide) (by decide) (by decide)
+  · exact Persistent.source_swizzle32 Bool.true (w := 6) (l := 2) (rows := 256) (bm := 128)
+      (rank := 3) (n := 256) (k := 64) (bn := 256) (bk := 64) (group := 8) (v := 1)
+      (tile := 1) (sms := ⟨131, by decide⟩) (by decide) (by decide) (by decide)
+
+#axiomsClean swizzle_bound_excludes_wraps
+#axiomsClean swizzle_bound_examples
+
 end
 end VeriTile.Bench.T07.PersistentClient
