@@ -17,6 +17,8 @@ PREFIX = 'single_block_prefix_sum_kernel_scan_scan'
 EXCHANGE = 'exchange_split_offset_2d_intra_node'
 V1 = 'all_to_all_v_2d_kernel'
 V2 = 'all_to_all_v_2d_kernel_v2'
+CW = V1 + '_repaired_cw'
+BM = V1 + '_repaired'
 
 
 def profile(pointers, scalars, constexpr, payload=False):
@@ -129,6 +131,53 @@ def verify_specialization(quotation, name):
             'let profiling : Bool := Bool.false\n' in header,
             f'{name}: approved cooperative/profiling specialization differs')
 
+def helper_audit_view(quotation, name):
+    """Check the actual stored source and its one-call root, then give the
+    shared pasted-body checker a view with its reviewed signature. This view
+    is audit input only: compiled roots use the registered Binding directly."""
+    source_name, binding_name, lane = {
+        PREFIX: ('prefixSource', 'prefixBinding', True),
+        EXCHANGE: ('exchangeSource', 'exchangeBinding', False),
+    }[name]
+    signature, abi, order, defaults, *_ = ABIS[name]
+    params = ','.join(order.split())
+    constexpr = ','.join(abi['constexpr'])
+    source_header, source_body = lean_quotation(quotation, source_name, raw_python=True)
+    require(source_header.strip() ==
+            f'def {source_name} : SourceProcedure := with_dist_source in\n'
+            f'  with_triton_params ({params}) constexpr_args [{constexpr}] in triton',
+            f'{name}: stored source formal/constexpr bindings differ')
+    values = ', '.join(f'("{key}", .bool Bool.{str(value).lower()})' if isinstance(value, bool)
+                       else f'("{key}", .nat {value})' for key, value in defaults.items())
+    binding = (f'def {binding_name} : Binding where\n'
+               f'  source := {source_name}\n  signature := {signature}\n  lane := Bool.{str(lane).lower()}\n'
+               f'  defaults := [{values}]')
+    require(quotation.count(binding) == 1, f'{name}: stored source binding differs')
+    # Verify every root actual and lexical binding before checking the stored body.
+    root_header, root_body = lean_quotation(quotation, name, raw_python=True)
+    wrapper = 'with_dist_procedures' if lane else 'with_checked_dist_procedures'
+    bindings = f'{PREFIX} := prefixBinding'
+    if not lane:
+        bindings += f', {EXCHANGE} := exchangeBinding'
+    marker = f'  {wrapper} [{bindings}] in\n  with_triton_signature {signature} in triton'
+    require(root_header.strip().endswith(marker.strip()), f'{name}: root binding differs')
+    call = f'{name}({", ".join(order.split())})'
+    require(tree(ast.parse(dedent(root_body))) == tree(ast.parse(call)),
+            f'{name}: root actuals differ')
+    # Use the original root binders and direct checked body in the shared
+    # source matcher and in the independent pre-existing source replay.
+    audit_name = name + 'Audit'
+    view = root_header.split('  ' + wrapper, 1)[0].strip().replace('def ' + name, 'def ' + audit_name, 1)
+    return (view + f'\n  with_triton_signature {signature} in triton {{' + source_body + '}\n', audit_name)
+
+
+def registered_binding(quotation, name):
+    header, _ = lean_quotation(quotation, name, raw_python=True)
+    marker = (f'with_checked_dist_procedures [{PREFIX} := prefixBinding, '
+              f'{EXCHANGE} := exchangeBinding] in')
+    require(header.count(marker) == 1, f'{name}: lexical source bindings differ')
+
+
 def verify(source, quotation, *, pinned=True):
     if pinned:
         require(sha256(source.encode()).hexdigest() == PIN, 'D2 pinned source bytes differ')
@@ -147,10 +196,15 @@ def verify(source, quotation, *, pinned=True):
         expected = decorator if no_specialize is None else f'{decorator}(do_not_specialize={no_specialize!r})'
         require([tree(dec) for dec in function.decorator_list] == [tree(expression(expected))],
                 f'{name}: JIT decorator differs')
-        result = check(source, quotation, name, name, signature, abi)
+        if name in (PREFIX, EXCHANGE):
+            view, audit_name = helper_audit_view(quotation, name)
+            result = check(source, quotation + '\n' + view, name, audit_name, signature, abi)
+        else:
+            result = check(source, quotation, name, name, signature, abi)
         require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', f'{name}: {result}')
         if name in (V1, V2):
             verify_specialization(quotation, name)
+    registered_binding(quotation, V1)
     verify_launches(functions)
 
 
@@ -167,6 +221,55 @@ def verify_repair(source, repaired, quotation):
     require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', 'repaired V1 body/ABI differs')
     verify_specialization(quotation, V1 + '_repaired')
     verify_launches({fn.name: fn for fn in ast.parse(repaired).body if isinstance(fn, ast.FunctionDef)})
+
+
+def historical_bm(source):
+    call = ('        libshmem_device.getmem_nbi_block(recv_data + write_offset, '
+            'send_data + read_offset, chunk_size_bytes, peer)\n')
+    require(source.count(call) == 1, 'bm insertion point differs')
+    return source.replace(call, '        __syncthreads()\n' + call, 1)
+
+
+CW_OLD = '        tl.store(source_offset + task_id, local_off)  # write back\n'
+CW_NEW = ('    barrier_on_this_grid(grid_barrier, launch_cooperative_grid)\n'
+          '    for idx in range(pid, nsplits, num_pid):\n'
+          '        task_id = (idx + rr_shift) % nsplits\n'
+          '        tl.store(source_offset + task_id, tl.load(local_split_offset + task_id))\n')
+
+
+def verify_cw(source, repaired, quotation):
+    require(source.count(CW_OLD) == 1 and repaired == source.replace(CW_OLD, CW_NEW, 1),
+            'cw repair differs from the signed two-loop source delta')
+    signature, abi, *_ = ABIS[V1]
+    result = check(repaired, quotation, V1, CW, signature, abi)
+    require(result['status'] == 'PASS' and result['mode'] == 'pasted_body', 'cw V1 body/ABI differs')
+    verify_specialization(quotation, CW)
+    registered_binding(quotation, CW)
+    verify_launches({fn.name: fn for fn in ast.parse(repaired).body if isinstance(fn, ast.FunctionDef)})
+
+
+def cw_rejection_controls(source, repaired, quotation):
+    # Every mutation is checked independently in Python and in the compiled
+    # Lean quotation. Never accept a singleton CTA bypass or a loop writeback.
+    start = quotation.index('def ' + CW + '\n')
+    candidate = quotation[start:]
+    require(candidate.count(CW_NEW) == 1 and repaired.count(CW_NEW) == 1, 'cw source repair missing')
+    variants = [
+        CW_NEW.split('\n', 1)[1],
+        '    if num_pid != 1:\n    ' + CW_NEW,
+        CW_OLD + CW_NEW,
+        CW_NEW.replace('range(pid, nsplits, num_pid)', 'range(pid, nsplits)'),
+        CW_NEW.replace('(idx + rr_shift) % nsplits', 'idx'),
+        CW_NEW.replace('tl.load(local_split_offset + task_id)', 'local_off'),
+    ]
+    for variant in variants:
+        for py, lean in [(repaired.replace(CW_NEW, variant, 1), quotation),
+                         (repaired, quotation[:start] + candidate.replace(CW_NEW, variant, 1))]:
+            try:
+                verify_cw(source, py, lean)
+            except ValueError:
+                continue
+            raise AssertionError('cw repair mutation unexpectedly accepted')
 
 
 def repair_rejection_controls(source, repaired, quotation):
@@ -222,46 +325,25 @@ def verify_typed_tails(source, repaired, module):
                 [f'{n} := {n}' for n, _ in expected['scalars']], f'{name}: runtime bindings differ')
 
 
-def verify_elaboration(fixture):
-    """Check accepted source adapters and exact refusals on the merged frontend.
+def verify_elaboration(module, fixture):
+    """Replay every previous positive and exact refusal; add four cw positives.
+    Complete source bodies come from the correspondence-checked registered
+    module or (only for the historical bm refusal) the unsupported fixture."""
+    def client(text, name):
+        header, body = lean_quotation(text, name, raw_python=True)
+        return header.strip() + ' {' + body + '}\n'
 
-    Bind the source bodies from the *same* correspondence-checked quotation.
-    Only elaboration metadata changes; no Python statement is rewritten, removed
-    or moved. The merged checked A14 adapter is explicitly opted into; the
-    clause itself is still unsigned pending the committed P1/P2 evidence.
-    """
-    names = [PREFIX, EXCHANGE, V1, V1 + '_repaired', V2]
-    definitions = list(re.finditer(r'^def (\w+)\n', fixture, re.M))
-    require([m.group(1) for m in definitions] == names, 'complete fixture declarations changed')
-    end = fixture.index('end VeriTile.Bench.AllToAllVdev2DOffset')
-    clients = {m.group(1): fixture[m.start():definitions[i+1].start() if i+1 < len(definitions) else end]
-               for i, m in enumerate(definitions)}
-    header = fixture[:definitions[0].start()].replace(
-        'import VeriTile.Dist.Frontend.TritonExt.Profiler',
-        'import VeriTile.Dist.Frontend.TritonDist.DistProcedures\n'
-        'import VeriTile.Dist.Frontend.TritonExt.Profiler', 1)
+    clients = {name: client(module, name) for name in (V1, CW)}
+    clients[BM] = client(fixture, BM)
+    for name in (PREFIX, EXCHANGE):
+        view, audit_name = helper_audit_view(module, name)
+        clients[name] = view.replace('def ' + audit_name, 'def ' + name, 1)
+    header = fixture[:fixture.index('def ' + BM + '\n')]
     header += ('open VeriTile.Dist.Frontend.TritonDist.DistProcedures\n'
                'open VeriTile.Dist.Frontend.TritonDist.LaneSource\n'
                'open VeriTile.Dist.Frontend.TritonExt.PointerElementAlias\n'
                'set_option maxRecDepth 24000\nset_option maxHeartbeats 60000000\n')
     footer = '\nend VeriTile.Bench.AllToAllVdev2DOffset\n'
-
-    def bind_source(name, source_name, binding_name, lane):
-        signature, abi, order, defaults, *_ = ABIS[name]
-        params = ','.join(order.split())
-        constexpr = ','.join(abi['constexpr'])
-        # Preserve the unmodified raw body (including whitespace and comments).
-        body = clients[name].split('in triton {', 1)[1].rsplit('}', 1)[0]
-        values = ', '.join(f'("{k}", .bool Bool.{str(v).lower()})' if isinstance(v, bool)
-                           else f'("{k}", .nat {v})' for k, v in defaults.items())
-        return (f'def {source_name} : SourceProcedure := with_dist_source in\n'
-                f'  with_triton_params ({params}) constexpr_args [{constexpr}] in triton {{{body}}}\n'
-                f'def {binding_name} : Binding where\n'
-                f'  source := {source_name}\n  signature := {signature}\n'
-                f'  lane := Bool.{str(lane).lower()}\n  defaults := [{values}]\n')
-
-    prefix = bind_source(PREFIX, 'prefixSource', 'prefixBinding', True)
-    exchange = bind_source(EXCHANGE, 'exchangeSource', 'exchangeBinding', False)
 
     def invoke(client, signature, bindings):
         wrapper = ('  with_checked_dist_procedures [' +
@@ -279,9 +361,11 @@ def verify_elaboration(fixture):
                        for name, value in values.items())
         return client.replace(old, new, 1)
 
-    def replay(label, client, bindings='', diagnostic=None):
+    def replay(label, client, diagnostic=None):
+        # Fresh names because the actual full roots are now imported.
+        client = re.sub(r'^def (\w+)', r'def \1Probe', client, count=1)
         result = subprocess.run(['lake', 'env', 'lean', '--stdin'],
-                                input=header + bindings + client + footer, text=True,
+                                input=header + client + footer, text=True,
                                 cwd=HERE.parents[3], capture_output=True, check=False)
         messages = [line.split('error: ', 1)[1] for line in (result.stdout + result.stderr).splitlines()
                     if 'error: ' in line]
@@ -309,14 +393,16 @@ def verify_elaboration(fixture):
                 values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off, extra_barrier=extra_barrier)
                 label = f'{EXCHANGE} ({values})'
                 root = specialize(exchange_root, ['rank_in_row', 'has_input_off', 'extra_barrier'], values)
-                replay(label, root, prefix)
+                replay(label, root)
 
     # The checked adapter admits both actual V1 routes (P1, and P2 on the
     # computed-offset route) and their other Boolean combinations. The bm
     # repair is still refused: its added D2:291 CTA barrier is outside ck(b).
-    for name in (V1, V1 + '_repaired'):
-        root = invoke(clients[name], '(v1Signature payloadType)',
-                      [(PREFIX, 'prefixBinding'), (EXCHANGE, 'exchangeBinding')])
+    for name in (V1, BM, CW):
+        root = clients[name]
+        if name == BM:
+            root = invoke(root, '(v1Signature payloadType)',
+                          [(PREFIX, 'prefixBinding'), (EXCHANGE, 'exchangeBinding')])
         # Concrete BF16 payload for the per-route probes; the retained ABI and
         # quoted source remain polymorphic.
         root = root.replace('    (payloadType : SourceDType)\n', '', 1)
@@ -326,7 +412,7 @@ def verify_elaboration(fixture):
             for rank_in_row in (True, False):
                 values = dict(rank_in_row=rank_in_row, has_input_off=has_input_off)
                 replay(f'{name} ({values})', specialize(root, ['rank_in_row', 'has_input_off'], values),
-                       prefix + exchange, None if name == V1 else diagnostic)
+                       diagnostic if name == BM else None)
     # V2 is retained and audited for source/ABI correspondence but is explicitly
     # deferred from the typed #183/#1097 root inventory by decision cj (#1139).
 
@@ -340,14 +426,17 @@ def main():
     fixture = (HERE / 'SourceCases.lean.in').read_text()
     quotation = module + '\n' + fixture
     verify(source, quotation)
-    verify_repair(source, repaired, quotation)
+    bm = historical_bm(source)
+    verify_repair(source, bm, quotation)
+    verify_cw(source, repaired, quotation)
     rejection_controls(source, quotation)
-    repair_rejection_controls(source, repaired, quotation)
-    verify_typed_tails(source, repaired, module)
+    repair_rejection_controls(source, bm, quotation)
+    cw_rejection_controls(source, repaired, quotation)
+    verify_typed_tails(source, bm, module)
     if args.elaboration:
-        verify_elaboration(fixture)
-    print('D2: pinned bytes, 4/4 complete original bodies and 1 repaired V1 body, type profiles, exact launch ABIs (both V1 routes), 8 rejection controls.')
-    print('D2 typed ABI and BF16 source-tail correspondence passed; full-body positive and negative frontend probes are checked with --elaboration.')
+        verify_elaboration(module, fixture)
+    print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 20 rejection controls.')
+    print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 
 if __name__ == '__main__':

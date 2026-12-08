@@ -288,9 +288,11 @@ def all_to_all_v_2d_kernel(
         local_off = tl.load(local_split_offset + task_id)
         write_offset = tl.cast(local_off, tl.int64) * token_stride_i64
         peer = task_id % M if rank_in_row else task_id // M  # important: splits/offs are transposed, using `M` instead of `N` to compute peer
-        __syncthreads()
         libshmem_device.getmem_nbi_block(recv_data + write_offset, send_data + read_offset, chunk_size_bytes, peer)
-        tl.store(source_offset + task_id, local_off)  # write back
+    barrier_on_this_grid(grid_barrier, launch_cooperative_grid)
+    for idx in range(pid, nsplits, num_pid):
+        task_id = (idx + rr_shift) % nsplits
+        tl.store(source_offset + task_id, tl.load(local_split_offset + task_id))
     profiler = profiler.record(is_start=False, task_type=3)
 
 
