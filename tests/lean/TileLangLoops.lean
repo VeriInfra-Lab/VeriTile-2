@@ -35,7 +35,7 @@ private def upTo (i : Name) (stop : Value) : LoopRange := ⟨i, int 0, stop, int
 #guard (loops? fixture).map (·.map (·.schedule)) == some ([.serial, .serial, .serial, .vectorized,
   .vectorized, .parallel, .pipelined (id `k), .persistent (id `sm) (id `bx) (int 8)] : List LoopSchedule)
 
--- One half-open range per binder; Parallel and Persistent bind one name per extent.
+-- One (start, stop, step) range per binder; Parallel and Persistent bind one name per extent.
 #guard (loops? fixture).map (·.map (·.ranges)) == some [
   [upTo `i (int 4)], [⟨`i, int 0, int 8, int 2⟩], [⟨`i, int 2, int 6, int 1⟩], [upTo `i (int 4)],
   [upTo `i (int 4)], [upTo `i (int 4), upTo `j (int 8)], [upTo `ko (id `n)],
@@ -95,7 +95,7 @@ private def form? (bs : List Name) (iter : Name) (args : List Argument) : Bool :
 #guard !form? [`i, `j] `T.Parallel (pos 1)
 #guard !form? [`i] `T.Pipelined (pos 1 ++ [.keyword `order one])
 #guard form? [`i] `T.Pipelined (pos 2 ++ [.keyword `num_stages one])
--- `T.Pipelined(0, NT)` without `num_stages`, as in examples/linear_attention/example_retention_fwd.py:56.
+-- `T.Pipelined(0, NT)` without `num_stages`, as in examples/linear_attention/example_retention_fwd.py:55.
 #guard (loop [`i] `T.Pipelined (pos 2)).accepted
 #guard (Statement.loopForm (.loop [`i] `T.Pipelined (pos 2) [])).toOption.map (·.schedule) ==
   some (LoopSchedule.pipelined (int 0))
