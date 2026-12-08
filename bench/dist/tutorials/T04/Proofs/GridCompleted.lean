@@ -1714,12 +1714,21 @@ private theorem flag_not_inFlight {p : Params} {w : CellWrites} {init : DistStat
         obtain ⟨_, _, rfl⟩ := hdst
         simp at hreg
 
-private theorem not_pendingFence {p : Params} {w : CellWrites} {init : DistState} {cs f}
-    (run : Run (p.launch w) ((p.launch w).initial init) cs f) (x : Emission) :
+private theorem not_pendingFence {p : Params} {w : CellWrites} {init : DistState} {cs f} {a x}
+    (run : Run (p.launch w) ((p.launch w).initial init) cs f) (hx : x ∈ p.plan a) :
     ¬ PendingFence f.toMachine x := by
-  rintro ⟨o, ho, _, _, _, _, _, hnbi, _⟩
-  rcases (runTicketsAndDelivered run).1 o ho with ⟨q, _, htr, _⟩ | ⟨_, q, _, htr, _⟩
-  all_goals rw [htr] at hnbi; simp [dataTx, headerTx, Delivered.transfer] at hnbi
+  rintro (⟨o, ho, _, _, _, _, _, hnbi, _⟩ | ⟨⟨_, _, hev⟩, _⟩)
+  · rcases (runTicketsAndDelivered run).1 o ho with ⟨q, _, htr, _⟩ | ⟨_, q, _, htr, _⟩
+    all_goals rw [htr] at hnbi; simp [dataTx, headerTx, Delivered.transfer] at hnbi
+  · -- M6 (#1228): no plan emission is a PE-barrier arrival.
+    unfold plan at hx
+    cases hq : agentRoute p.W a with
+    | none => simp [hq] at hx
+    | some q =>
+      rw [hq] at hx
+      rcases emit_cases hx with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl
+      all_goals simp [arrive, atPhase, phaseOf, issue, fence, quietWait, notify, waitFor,
+        GridSignals.notify, GridSignals.waitFor] at hev
 
 /-- Every reachable configuration of `p.launch w` is fault-free when signal words start
 initialized as natural numbers. -/
@@ -1757,7 +1766,7 @@ theorem no_fault (p : Params) (cap : p.FitsCapacity) (width : 0 < p.H) (w : Cell
             dataTx, headerTx, Delivered.transfer] at hmem
           all_goals obtain ⟨_, rfl, _⟩ := hmem
           all_goals exact flag_not_inFlight run rfl
-      have hnoFence := not_pendingFence run x
+      have hnoFence := not_pendingFence run hin
       have canFire {mem' pend' ret} (hf : Fire (p.launch w) f.toMachine x mem' pend' ret) : False := by
         have grp : FireGroup (p.launch w) a f.toMachine [x]
             ⟨mem', f.history ++ [.issued a x], pend'⟩ [ret] :=
@@ -2487,7 +2496,7 @@ private theorem advance_one_to_wait {p : Params} (cap : p.FitsCapacity) (width :
                 dataTx, headerTx, Delivered.transfer] at hm
               all_goals obtain ⟨_, rfl, _⟩ := hm
               all_goals exact flag_not_inFlight run rfl
-            have hnoFence := not_pendingFence run x
+            have hnoFence := not_pendingFence run hin
             have hfire_exists : ∃ mem' pend' ret, Fire (p.launch w) u.toMachine x mem' pend' ret := by
               have hcl := emit_cases (by rwa [plan_owner] at hin)
               rcases hcl with rfl | rfl | rfl | ⟨_, rfl⟩ | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl
@@ -2689,7 +2698,7 @@ private theorem finish_one_from_notified {p : Params} (cap : p.FitsCapacity) (wi
     have grp : FireGroup (p.launch w) (Delivered.owner q) s.toMachine [p.waitFor q]
         ⟨s.mem, s.history ++ [.issued (Delivered.owner q) (p.waitFor q)], s.pending⟩
         [some (.of .nat p.roundCount)] :=
-      .cons hacc hnoInFlight (not_pendingFence hrun_s _) (.wait _ _ _ _ _ p.roundCount hread rfl) (.nil _)
+      .cons hacc hnoInFlight (not_pendingFence hrun_s hin) (.wait _ _ _ _ _ p.roundCount hread rfl) (.nil _)
     exact step.fire hpc (by simpa using hwithin) grp
   have carry_not {s v : Config Nat} {xs} (hr : Run (p.launch w) s xs v)
       (h : ∀ q' : Route p.W, Occurrence.issued (Delivered.owner q') (p.notify q') ∈ s.history) :
@@ -2881,7 +2890,7 @@ theorem unquiet_signal_before_delivery (p : Params) (hnoQ : p.withQuiet = Bool.f
         all_goals exact flag_not_inFlight hrun1 rfl
       have grp : FireGroup (p.launch w) (Delivered.owner r) sMid.toMachine [ev]
           ⟨mem', sMid.history ++ [.issued (Delivered.owner r) ev], pend'⟩ [ret] :=
-        .cons hacc hnoInFlight (not_pendingFence hrun1 _) hf (.nil _)
+        .cons hacc hnoInFlight (not_pendingFence hrun1 hin) hf (.nil _)
       have hst2 := step.fire (l := p.launch w) (s := sMid) (Function.update_self _ _ _)
         (by simpa using hwithin) grp
       refine ⟨_, .cons hst1 (.cons hst2 (.nil _)), ?_, rfl, rfl, by simp [sMid, List.append_assoc]⟩
@@ -3027,7 +3036,7 @@ theorem unquiet_signal_before_delivery (p : Params) (hnoQ : p.withQuiet = Bool.f
         [p.waitFor r]
         ⟨sMid.mem, sMid.history ++ [.issued (Delivered.owner r) (p.waitFor r)], sMid.pending⟩
         [some (.of .nat p.roundCount)] :=
-      .cons hacc hnoInFlight (not_pendingFence hrun1 _) (.wait _ _ _ _ _ p.roundCount hread rfl) (.nil _)
+      .cons hacc hnoInFlight (not_pendingFence hrun1 hin) (.wait _ _ _ _ _ p.roundCount hread rfl) (.nil _)
     have hst2 := step.fire (l := p.launch w) (s := sMid) (by change Function.update _ _ _ _ = _; exact Function.update_self _ _ _)
       (by simpa using hwithin) grp
     exact ⟨_, .cons hst1 (.cons hst2 (.nil _)), rfl, by simp [sMid, List.append_assoc]⟩
