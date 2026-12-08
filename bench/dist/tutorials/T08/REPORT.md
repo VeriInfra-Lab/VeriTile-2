@@ -27,7 +27,7 @@ The [two-PE coverage calculation](Proofs/RingReuse.lean) and the [general `N ≥
 
 The signed model has no T08 translation from the original CUDA peer copy and driver SET/EQ to the consumer’s payload. The approved signal-carrying block put and device wait address publication within a stage. The prior host reset still needs ordering before the next peer publication. This result uses no cumulative rendezvous edge for non-NVSHMEM writes (`fill_`, `cudaMemcpyAsync`, `cuStreamWriteValue`); the owner selected the B2 agent-prefix restriction in [#1181](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1181). It is implemented as precondition (d) in #1190 (signed with §5.9); not assumed here. Copy-engine writes require a named assumption.
 
-Scope (owner Q6 (a), #165): the single-call results of this report cover only one call that starts from cleared flags. The tutorial calls `gemm_rs_multi_node` 120 times (T08:509–512: `perf_func` runs 20 warm-up and 100 timed calls; the output checked at T08:518–521 is the last call’s); repeated calls are not claimed ([#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274)). The two-call coverage above is a calculation on the unsigned §5.9 lowering, not a repeated-call claim.
+Scope (owner Q6 (a), #165): the single-call results of this report cover only one call that starts from cleared flags. The tutorial calls `gemm_rs_multi_node` 120 times (T08:509–512: `perf_func` runs 20 warm-up and 100 timed calls; the output checked at T08:518–521 is the last call’s); repeated calls are not claimed ([#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274)). The two-call coverage above is a calculation on the §5.9 lowering, not a repeated-call claim.
 
 ## Original ring handoff to K21
 
