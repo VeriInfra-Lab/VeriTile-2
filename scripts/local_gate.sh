@@ -175,6 +175,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.HostSignals"
              "lake build bench.dist.tutorials.T01.Proofs.SourceProgress tests.lean.dist.Tutorial01SourceProgress bench.dist.tutorials.T01.Proofs.FirstWaitRun tests.lean.dist.T01FirstWaitRun"
              "lake build bench.dist.tutorials.T01.Proofs.SourceExit tests.lean.dist.T01SourceExit"
+             "lake build bench.dist.tutorials.T01.Proofs.WholeBridge tests.lean.dist.T01WholeBridge"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.SecondTurn"
              "lake build bench.dist.tutorials.T01.Proofs.SecondPublish"
