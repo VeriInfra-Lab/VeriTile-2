@@ -2250,7 +2250,7 @@ theorem combined_no_fault (w : CellWrites) (ambient : DistState)
     ¬ Fault (launch w) f := by
   obtain ⟨st, hi⟩ := run_inv hc run
   have hNoFlight := no_inFlight_of_inv hi
-  have hNoPend : ∀ x, ¬ PendingFence f.toMachine x := fun _ ⟨_, hm, _⟩ => by rw [hi.pendingEmpty] at hm; cases hm
+  have hNoPend : ∀ x, ¬ PendingFence f.toMachine x := by rintro _ (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> (rw [hi.pendingEmpty] at hm; cases hm)
   rintro (⟨a, cursor, hpc, hnoStep, hnotBlk⟩ | ⟨o, ho, _⟩)
   · by_cases ha0 : a = actor Bool.false
     · subst ha0
@@ -2532,7 +2532,7 @@ private theorem progress_step {w ambient values st s} (h : InvAt w ambient value
         apply FireGroup.cons
         · intro _ p _ hp; simp [rmw_event, update, Event.accesses] at hp; obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
         · intro _ p _ _; exact hNoFlight p
-        · intro ⟨_, hm, _⟩; rw [h.pendingEmpty] at hm; cases hm
+        · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> (rw [h.pendingEmpty] at hm; cases hm)
         · exact Fire.update (actor q) Overlap.counter (.atomic .gpu .acqRel) (transform (pidFor q) 0)
         · exact .nil _
       have hst := step.fire hpcq (by intro x hx; simp at hx; subst x; cases q <;> decide) hfg
@@ -2567,7 +2567,7 @@ private theorem progress_step {w ambient values st s} (h : InvAt w ambient value
         · intro _ p _ hp; simp [signal, Publication.set, Event.accesses, Bump.accesses] at hp
           obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
         · intro _ p _ _; exact hNoFlight p
-        · intro ⟨_, hm, _⟩; rw [h.pendingEmpty] at hm; cases hm
+        · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> (rw [h.pendingEmpty] at hm; cases hm)
         · exact Fire.bump (actor q) _ 0 (fun hx => by cases hx)
         · exact .nil _
       have hst := step.fire hpcq.2 (by intro x hx; simp at hx; subst x; cases q <;> decide) hfg
@@ -2632,7 +2632,7 @@ private theorem progress_step {w ambient values st s} (h : InvAt w ambient value
             apply FireGroup.cons
             · intro _ p _ hp; simp [waitEmit, acquire, Event.accesses] at hp; obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
             · intro _ p _ _; exact hNoFlight p
-            · intro ⟨_, hm, _⟩; rw [h.pendingEmpty] at hm; cases hm
+            · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> (rw [h.pendingEmpty] at hm; cases hm)
             · exact Fire.wait waiter (.word ready) .eq 1 (.atomic .gpu .acquire) 1 hReady1 rfl
             · exact .nil _
           have hst := step.fire hpcW (by intro x hx; simp at hx; subst x; decide) hfg
@@ -2658,7 +2658,7 @@ private theorem progress_step {w ambient values st s} (h : InvAt w ambient value
             · intro _ p _ hp; simp [relEmit, book, Bookkeeping.release, Event.accesses, Bump.accesses] at hp
               obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
             · intro _ p _ _; exact hNoFlight p
-            · intro ⟨_, hm, _⟩; rw [h.pendingEmpty] at hm; cases hm
+            · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> (rw [h.pendingEmpty] at hm; cases hm)
             · exact Fire.bump waiter _ 0 (fun _ => hMark0)
             · exact .nil _
           have hst := step.fire hpcW (by intro x hx; simp at hx; subst x; decide) hfg
@@ -2720,7 +2720,7 @@ private theorem progress_step {w ambient values st s} (h : InvAt w ambient value
             · intro _ p _ hp; simp [acqEmit, book, Bookkeeping.acquire, Event.accesses] at hp
               obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
             · intro _ p _ _; exact hNoFlight p
-            · intro ⟨_, hm, _⟩; rw [h.pendingEmpty] at hm; cases hm
+            · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> (rw [h.pendingEmpty] at hm; cases hm)
             · exact Fire.wait engine (.word privateWord) .ge 1 (.atomic .gpu .acquire) 1 hMark1 (Nat.le_refl _)
             · exact .nil _
           have hst := step.fire hpcE (by intro x hx; simp at hx; subst x; decide) hfg
@@ -2827,7 +2827,7 @@ theorem stale_flag_allows_early_read (w : CellWrites) (ambient : DistState)
     apply FireGroup.cons
     · intro _ p _ hp; simp [waitEmit, acquire, Event.accesses] at hp; obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
     · intro _ p _ _ ⟨t, hp, _⟩; simp [s1, s0, Launch.initial, Machine.trace, Occurrence.event?, Transfer.pending] at hp
-    · intro ⟨_, hm, _⟩; simp [s1, s0, Launch.initial] at hm
+    · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> simp [s1, s0, Launch.initial] at hm
     · exact Fire.wait waiter (.word ready) .eq 1 (.atomic .gpu .acquire) 1 hStaleReady rfl
     · exact .nil _
   have st3 : step l s2 (.agent waiter) s3 :=
@@ -2839,7 +2839,7 @@ theorem stale_flag_allows_early_read (w : CellWrites) (ambient : DistState)
       obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
     · intro _ p _ _ ⟨t, hp, _⟩
       simp [s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, waitEmit, acquire, Transfer.pending] at hp
-    · intro ⟨_, hm, _⟩; simp [s3, s2, s1, s0, Launch.initial] at hm
+    · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> simp [s3, s2, s1, s0, Launch.initial] at hm
     · exact Fire.bump waiter _ 0 (fun _ => hMark0)
     · exact .nil _
   have he4 : s4.pc engine = some (.ready .waitStream) := by
@@ -2854,7 +2854,7 @@ theorem stale_flag_allows_early_read (w : CellWrites) (ambient : DistState)
       obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
     · intro _ p _ _ ⟨t, hp, _⟩
       simp [s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, waitEmit, acquire, relEmit, book, Bookkeeping.release, Transfer.pending] at hp
-    · intro ⟨_, hm, _⟩; simp [s5, s4, s3, s2, s1, s0, Launch.initial] at hm
+    · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> simp [s5, s4, s3, s2, s1, s0, Launch.initial] at hm
     · exact Fire.wait engine (.word privateWord) .ge 1 (.atomic .gpu .acquire) 1 (by
         change ((w.put init privateWord (.of .nat 1)).cell privateWord).readAs .nat = some 1
         rw [w.read_same]; rfl) (Nat.le_refl _)
