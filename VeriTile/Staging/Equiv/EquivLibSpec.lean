@@ -28,9 +28,8 @@ Reduction requires a nonempty output. The identity schedule uses no rules
 and two distinct three-input FP32 kernels use the reported reassociation rule, as
 do two kernels whose programs each write two cells at a `pid`-dependent offset.
 The ring witness visits ten items over three nonempty stages and rejects
-stage modulus in an actual racing execution. Chunk overlap requires at least two
-nonempty packets on distinct ranks, and deleting the first wait races at its
-own payload word in three actual scheduler steps. -/
+stage modulus in an actual racing execution. In chunk overlap, deleting the
+first wait races at its own payload word in three actual scheduler steps. -/
 
 namespace VeriTile.Equiv.Optimization
 open Triton Dist
@@ -1213,7 +1212,7 @@ namespace Chunked
 
 /-- One message, a fresh publication word and a deterministic fragment of
 receiver computation. The function sees precisely the published words,
-immutable operands and current accumulators (in the documented order).
+input operands and current accumulators (in the documented order).
 Each result has one destination. It may depend on all three input vectors. -/
 structure Chunk where
   flag : Addr
@@ -1278,21 +1277,17 @@ def Layout.launch (q : Layout) (env : Launch P) (consumer : List Cut) : Launch N
   cells := env.cells
 
 /-- All published words are fresh across chunks. Private accumulator words
-may recur across fragments, but never alias an immutable or published word. -/
+may recur across fragments, but never alias a published word. -/
 structure Layout.Valid (q : Layout) (env : Launch P) (s : DistState) : Prop where
   /-- Segment confinement includes the complete launch state, beyond the
   read/write laws of an abstract event-cell implementation. -/
   canonicalWrites : env.cells.put = DistState.putCell
   different : q.publisher.rank ≠ q.receiver.rank
-  ranks : q.publisher.rank < s.numRanks ∧ q.receiver.rank < s.numRanks
   dims : q.publisher.pid.length = env.gridRank q.publisher.rank ∧
     q.receiver.pid.length = env.gridRank q.receiver.rank
-  multiple : 2 ≤ q.chunks.length
-  blocks : ∀ c ∈ q.chunks, c.payload ≠ [] ∧ c.outputs ≠ [] ∧ c.outputs.Nodup
   fresh : (q.chunks.flatMap (fun c => c.flag :: c.payload.map Prod.fst)).Nodup
   separate : ∀ c ∈ q.chunks, ∀ p ∈ c.outputs ++ c.inputs,
     p ∉ q.chunks.flatMap (fun d => d.flag :: d.payload.map Prod.fst)
-  immutable : ∀ c ∈ q.chunks, ∀ d ∈ q.chunks, ∀ p ∈ c.outputs, p ∉ d.inputs
   outputVisible : ∀ c ∈ q.chunks, ∀ p ∈ c.outputs, ViewName.Visible (.cta q.receiver) p
   initial : ∀ c ∈ q.chunks, s.cell c.flag = .of .nat 0
   shared : ∀ c ∈ q.chunks, ∀ p ∈ c.flag :: c.payload.map Prod.fst,
@@ -1357,8 +1352,10 @@ private theorem putAll_mem {ws : List (Addr × MemCell)} (nd : (ws.map Prod.fst)
     · have := ih nd.2 h (A.putCell x.1 x.2)
       simpa only [putAll, List.foldl_cons] using this
 
-/-- The memory effect of one chunk under the canonical cell writer. -/
-private def applyC (c : Chunk) (t : DistState) : DistState := c.apply Examples.writes t
+/-- The memory effect of one chunk, written with `DistState.putCell`. -/
+private def applyC (c : Chunk) (t : DistState) : DistState :=
+  putAll (List.ofFn fun i : Fin c.outputs.length => (c.outputs[i],
+    c.value (c.payload.map (fun pv => t.cell pv.1)) (c.inputs.map t.cell) (c.outputs.map t.cell) i)) t
 
 private theorem apply_canon {w : CellWrites} (hw : w.put = DistState.putCell) (c : Chunk) :
     c.apply w = applyC c := by
@@ -1683,12 +1680,13 @@ private def sStar (cs : List Chunk) (s : DistState) : DistState :=
 private def rcvMem (cs : List Chunk) (C : List Cut) (s : DistState) (m : Nat) : DistState :=
   applyAll ((C.take m).flatMap Cut.compute) (sStar cs s)
 
+/-- The publisher's occurrences, then the receiver's. -/
 private def Cls (q : Layout) (C : List Cut) (o : Occurrence) : Prop :=
-  (∃ R W, o = .segment (.cta q.publisher) R W ∧ ∀ p, p ∉ R ∧ p ∉ W) ∨
-  (∃ c ∈ q.chunks, ∃ pv ∈ c.payload, o = storeOcc (.cta q.publisher) pv) ∨
-  (∃ c ∈ q.chunks, o = bumpOcc (.cta q.publisher) c.flag) ∨
-  (∃ b ∈ C, o = segOcc (.cta q.receiver) b) ∨
-  (∃ c ∈ q.chunks, o = waitOcc (.cta q.receiver) c.flag)
+  ((∃ R W, o = .segment (.cta q.publisher) R W ∧ ∀ p, p ∉ R ∧ p ∉ W) ∨
+    (∃ c ∈ q.chunks, ∃ pv ∈ c.payload, o = storeOcc (.cta q.publisher) pv) ∨
+    (∃ c ∈ q.chunks, o = bumpOcc (.cta q.publisher) c.flag)) ∨
+  ((∃ b ∈ C, o = segOcc (.cta q.receiver) b) ∨
+    (∃ c ∈ q.chunks, o = waitOcc (.cta q.receiver) c.flag))
 
 /-- The invariant of every reachable configuration: `np` and `nr` count the steps the
 publisher and the receiver have taken. -/
@@ -1956,7 +1954,7 @@ private theorem inv_pubSeg {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t 
     fun c hc => ?_, fun c hc pv hpv => ?_, fun p hp => I.memRest p hp⟩
   · rcases List.mem_append.mp ho with ho | ho
     · exact I.cls o ho
-    · rw [List.mem_singleton.mp ho]; exact .inl ⟨R, W, rfl, empty⟩
+    · rw [List.mem_singleton.mp ho]; exact .inl (.inl ⟨R, W, rfl, empty⟩)
   · exact List.mem_append_left _ (I.firedP i hi (half ▸ lt))
   · obtain ⟨i, hi, lt, e⟩ := I.onlyP x (seg_issued.mp hx); exact ⟨i, hi, half ▸ lt, e⟩
   · exact List.mem_append_left _ (I.firedR r c lt e)
@@ -2000,7 +1998,7 @@ private theorem inv_rcvSeg (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : 
     fun c hc' => ?_, fun c hc' pv hpv => ?_, fun p hp => ?_⟩
   · rcases List.mem_append.mp ho with ho | ho
     · exact I.cls o ho
-    · rw [List.mem_singleton.mp ho]; exact .inr (.inr (.inr (.inl ⟨_, List.getElem_mem lt, rfl⟩)))
+    · rw [List.mem_singleton.mp ho]; exact .inr (.inl ⟨_, List.getElem_mem lt, rfl⟩)
   · exact List.mem_append_left _ (I.firedR r c (half ▸ lt) e)
   · rcases get_snoc e with ⟨_, e⟩ | ⟨ey, e⟩
     · intro c hc' p hp hR
@@ -2147,8 +2145,8 @@ private theorem inv_pubFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
     · exact I.cls o' ho'
     · rw [List.mem_singleton.mp ho']
       rcases item_cases xmem with ⟨c, hc, pv, hpv, e⟩ | ⟨c, hc, e⟩
-      · exact .inr (.inl ⟨c, hc, pv, hpv, by rw [ho, e]; rfl⟩)
-      · exact .inr (.inr (.inl ⟨c, hc, by rw [ho, e]; rfl⟩))
+      · exact .inl (.inr (.inl ⟨c, hc, pv, hpv, by rw [ho, e]; rfl⟩))
+      · exact .inl (.inr (.inr ⟨c, hc, by rw [ho, e]; rfl⟩))
   · simp only [extend_history]
     rcases Nat.lt_or_ge i (np / 2) with lt' | ge
     · exact List.mem_append_left _ (I.firedP i hi' lt')
@@ -2247,7 +2245,7 @@ private theorem inv_rcvFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
     fun c' hc' => ?_, fun c' hc' pv hpv => ?_, fun p hp => ?_⟩
   · rcases List.mem_append.mp ho' with ho' | ho'
     · exact I.cls o' ho'
-    · rw [List.mem_singleton.mp ho']; exact .inr (.inr (.inr (.inr ⟨c, hc, rfl⟩)))
+    · rw [List.mem_singleton.mp ho']; exact .inr (.inr ⟨c, hc, rfl⟩)
   · simp only [extend_history]
     rcases Nat.lt_or_ge r (nr / 2) with lt' | ge
     · exact List.mem_append_left _ (I.firedR r c' lt' e)
@@ -2376,7 +2374,7 @@ private theorem cls_side {o : Occurrence} (h : Cls q C o) :
       (∃ c ∈ q.chunks, o = bumpOcc (.cta q.publisher) c.flag))) ∨
     (o.program? = some (.cta q.receiver) ∧ ((∃ b ∈ C, o = segOcc (.cta q.receiver) b) ∨
       (∃ c ∈ q.chunks, o = waitOcc (.cta q.receiver) c.flag))) := by
-  rcases h with ⟨R, W, rfl, e⟩ | ⟨c, hc, pv, hpv, rfl⟩ | ⟨c, hc, rfl⟩ | ⟨b, hb, rfl⟩ | ⟨c, hc, rfl⟩
+  rcases h with (⟨R, W, rfl, e⟩ | ⟨c, hc, pv, hpv, rfl⟩ | ⟨c, hc, rfl⟩) | (⟨b, hb, rfl⟩ | ⟨c, hc, rfl⟩)
   · exact .inl ⟨rfl, .inl ⟨R, W, rfl, e⟩⟩
   · exact .inl ⟨rfl, .inr (.inl ⟨c, hc, pv, hpv, rfl⟩)⟩
   · exact .inl ⟨rfl, .inr (.inr ⟨c, hc, rfl⟩)⟩
@@ -2390,8 +2388,8 @@ private theorem readsFrom_flag (hv : q.Valid env s) (hc : Consumer q.chunks C) {
   refine ⟨lt, fun k x ik kj hk => ?_, by simp [Counter.IsBarrier]⟩
   intro kind m acc w
   have fpub : Pub q.chunks c.flag := ⟨c, hcm, List.mem_cons_self ..⟩
-  rcases I.cls x (List.mem_of_getElem? hk) with ⟨R, W, rfl, e⟩ | ⟨d, hd, pv, hpv, rfl⟩ |
-      ⟨d, hd, rfl⟩ | ⟨b, hb, rfl⟩ | ⟨d, hd, rfl⟩
+  rcases I.cls x (List.mem_of_getElem? hk) with (⟨R, W, rfl, e⟩ | ⟨d, hd, pv, hpv, rfl⟩ |
+      ⟨d, hd, rfl⟩) | (⟨b, hb, rfl⟩ | ⟨d, hd, rfl⟩)
   · rcases seg_access acc with ⟨-, -, h⟩ | ⟨-, -, h⟩
     · exact absurd h (e _).1
     · exact absurd h (e _).2
@@ -2768,7 +2766,7 @@ private theorem trace_quiet {t : Dist.Config Nat} {np nr : Nat} (I : Inv q C s t
     intro x hx e
     obtain ⟨o, ho, ex⟩ := List.mem_filterMap.mp hx
     simp only [decide_eq_true_eq] at e
-    rcases I.cls o ho with ⟨R, W, rfl, -⟩ | ⟨c, -, pv, -, rfl⟩ | ⟨c, -, rfl⟩ | ⟨b, -, rfl⟩ | ⟨c, -, rfl⟩ <;>
+    rcases I.cls o ho with (⟨R, W, rfl, -⟩ | ⟨c, -, pv, -, rfl⟩ | ⟨c, -, rfl⟩) | (⟨b, -, rfl⟩ | ⟨c, -, rfl⟩) <;>
       simp only [Occurrence.event?, storeOcc, bumpOcc, waitOcc, segOcc, reduceCtorEq,
         Option.some.injEq] at ex <;> subst ex <;> cases e
   unfold Transfer.pending at pos
@@ -3085,17 +3083,9 @@ theorem valid : layout.Valid environment Examples.exampleState := by
   · decide
   · decide
   · decide
-  · decide
-  · intro c hc
-    simp only [layout, List.mem_cons, List.not_mem_nil, or_false] at hc
-    rcases hc with rfl | rfl <;> simp [chunk]
-  · decide
   · intro c hc p hp
     simp only [layout, List.mem_cons, List.not_mem_nil, or_false] at hc
     rcases hc with rfl | rfl <;> simp [chunk] at hp <;> subst p <;> decide
-  · intro c hc d hd p hp
-    simp only [layout, List.mem_cons, List.not_mem_nil, or_false] at hd
-    rcases hd with rfl | rfl <;> simp [chunk]
   · intro c hc p hp
     simp only [layout, List.mem_cons, List.not_mem_nil, or_false] at hc
     rcases hc with rfl | rfl <;> simp [chunk] at hp <;> subst p <;> decide
