@@ -11,7 +11,9 @@ completion sets `data[4]` to 1. CTA `b` then stores 9 to a cell `q`. All steps r
 - `signalCollision`: with `q = data[4]`, the signal word, no reservations of the two
   choices are independent, and the two orders end with 1 and 9 in it.
 - `noTicket`: a ticket of no pending transfer has no reservation (the existence clause).
-- `ownerReserved`: the delivery reserves its owner, so it is never independent of `a`. -/
+- `ownerReserved`: the delivery reserves its owner, so it is never independent of `a`.
+- `diamond`: the diamond form `step_diamond_choices` on the store and the delivery, both
+  enabled at the same configuration. -/
 import VeriTile.Staging.Dist.StepCommDelivery
 import VeriTile.Dist.Roster
 import VeriTile.Meta.StatementAudit
@@ -423,7 +425,19 @@ theorem backwardOnly (t : Config Bool) (run : Run (launch pF) (opened pF) [.deli
           cases fire
           exact DistState.cell_putCell _ _ _
 
+/-- The diamond form: from the reachable configuration, the store and the delivery are both
+enabled; each stays enabled after the other, and the two ways round agree on memory and
+cursors. -/
+theorem diamond :
+    ∃ u v, step (launch pB) (stored pB (opened pB)) (.delivery 1) u ∧
+      step (launch pB) (delivered pB (opened pB)) (.agent b) v ∧ u.mem = v.mem ∧ u.pc = v.pc :=
+  step_diamond_choices (sound pB) (fun _ _ _ => rfl) (reach pB)
+    (storeStep pB _ (bWaits pB) (by decide) (avail pB (by decide) _ (onlyTr pB)) (storeNoFence pB _))
+    (deliverStep pB _ rfl) (resB pB) resD (reserveB pB) (reserveD pB) separate
+
 #axiomsClean VeriTile.Dist.step_comm_choices
+#axiomsClean VeriTile.Dist.step_diamond_choices
+#axiomsClean diamond
 #axiomsClean sound
 #axiomsClean reach
 #axiomsClean deliveryCommutes

@@ -728,6 +728,271 @@ theorem comm_delivery_delivery {l : Launch P}
       exact (congrFun dc2 z).trans (congrFun dc1 z).symm
   · rfl
 
+/-! ### Distinct tickets, and determinism of a delivery -/
+
+/-- Pending tickets are below the history length and pairwise distinct. -/
+def Tickets (s : Config P) : Prop :=
+  PendingStart s ∧ (s.pending.map Outstanding.start).Nodup
+
+theorem fireGroup_news_nodup {l : Launch P} {a : Agent} {m final : Machine} {es vs}
+    (g : FireGroup l a m es final vs) :
+    ∃ news, final.pending = news ++ m.pending ∧ (news.map Outstanding.start).Nodup ∧
+      ∀ o ∈ news, m.history.length ≤ o.start := by
+  induction g with
+  | nil => exact ⟨[], by simp, by simp, by simp⟩
+  | @cons s x mem pending v xs final vs access available ordered fire rest ih =>
+    obtain ⟨news, pend, nd, each⟩ := ih
+    simp only [List.length_append, List.length_singleton] at each
+    rcases fire_news fire with p0 | ⟨o, p0, _, _, st⟩
+    · exact ⟨news, by rw [pend, p0], nd, fun o h => by have := each o h; omega⟩
+    · refine ⟨news ++ [o], by rw [pend, p0]; simp, ?_, fun o' h => ?_⟩
+      · rw [List.map_append, List.nodup_append]
+        refine ⟨nd, by simp, fun x hx y hy e => ?_⟩
+        obtain ⟨o', ho', rfl⟩ := List.mem_map.1 hx
+        simp only [List.map_cons, List.map_nil, List.mem_singleton] at hy
+        have := each o' ho'; omega
+      · rcases List.mem_append.1 h with h | h
+        · have := each o' h; omega
+        · rw [List.mem_singleton.1 h]; omega
+
+theorem tickets_step {l : Launch P} {s u : Config P} {c : Choice}
+    (inv : Tickets s) (move : step l s c u) : Tickets u := by
+  refine ⟨pendingStart_step inv.1 move, ?_⟩
+  cases move with
+  | segment => exact inv.2
+  | @fire a h t k final values atPC owned events =>
+    obtain ⟨news, pend, nd, each⟩ := fireGroup_news_nodup events
+    change (final.pending.map Outstanding.start).Nodup
+    rw [pend, List.map_append, List.nodup_append]
+    refine ⟨nd, inv.2, fun x hx y hy e => ?_⟩
+    obtain ⟨o, ho, rfl⟩ := List.mem_map.1 hx
+    obtain ⟨o', ho', rfl⟩ := List.mem_map.1 hy
+    have := each o ho; have := inv.1 o' ho'; omega
+  | deliver outstanding =>
+    have nd := inv.2; rw [outstanding] at nd
+    exact nd.sublist ((List.Sublist.append_left (List.sublist_cons_self _ _) _).map _)
+
+theorem tickets_run {l : Launch P} {σ₀ : DistState} {pre : Schedule} {s : Config P}
+    (reach : Run l (l.initial σ₀) pre s) : Tickets s := by
+  have go : ∀ {u v : Config P} {cs}, Run l u cs v → Tickets u → Tickets v := by
+    intro u v cs run
+    induction run with
+    | nil => exact id
+    | cons move _ ih => exact fun inv => ih (tickets_step inv move)
+  exact go reach ⟨by intro o ho; simp [Launch.initial] at ho, by simp [Launch.initial]⟩
+
+theorem split_unique {α : Type} {pre post pre' post' : List α} {o : α}
+    (nd : (pre ++ o :: post).Nodup) (e : pre ++ o :: post = pre' ++ o :: post') :
+    pre = pre' ∧ post = post' := by
+  induction pre generalizing pre' with
+  | nil =>
+    cases pre' with
+    | nil => simp only [List.nil_append, List.cons.injEq] at e; exact ⟨rfl, e.2⟩
+    | cons z zs =>
+      simp only [List.nil_append, List.cons_append, List.cons.injEq] at e
+      obtain ⟨rfl, rfl⟩ := e
+      exact absurd (by simp) (List.nodup_cons.1 nd).1
+  | cons z zs ih =>
+    cases pre' with
+    | nil =>
+      simp only [List.nil_append, List.cons_append, List.cons.injEq] at e
+      obtain ⟨rfl, rfl⟩ := e
+      exact absurd (by simp) (List.nodup_cons.1 nd).1
+    | cons z' zs' =>
+      simp only [List.cons_append, List.cons.injEq] at e
+      obtain ⟨rfl, e⟩ := e
+      obtain ⟨h1, h2⟩ := ih (List.nodup_cons.1 nd).2 e
+      exact ⟨by rw [h1], h2⟩
+
+theorem bumpMem_set {w : CellWrites} {σ : DistState} {b : Bump} (set : b.op = .set) (old old' : Nat) :
+    bumpMem w σ b old = bumpMem w σ b old' := by
+  unfold bumpMem; split <;> simp [set, SignalOp.apply]
+
+/-- With distinct tickets, a step of a given choice is deterministic. -/
+theorem step_det {l : Launch P} {s u v : Config P} {c : Choice}
+    (nd : (s.pending.map Outstanding.start).Nodup) (m : step l s c u) (m' : step l s c v) : u = v := by
+  cases c with
+  | agent x => exact step_agent_det m m'
+  | delivery n =>
+  generalize h1 : Choice.delivery n = c at m
+  cases m with
+  | segment => cases h1
+  | fire => cases h1
+  | @deliver pre post o b old out bound counter _ _ _ _ =>
+  generalize h2 : Choice.delivery n = c at m'
+  cases m' with
+  | segment => cases h2
+  | fire => cases h2
+  | @deliver pre' post' o' b' old' out' bound' counter' _ _ _ _ =>
+  cases h1; injection h2 with st
+  have om : o ∈ s.pending := by rw [out]; simp
+  have om' : o' ∈ s.pending := by rw [out']; simp
+  cases List.inj_on_of_nodup_map nd om om' st
+  cases bound.symm.trans bound'
+  obtain ⟨rfl, rfl⟩ := split_unique (out ▸ nd.of_map _) (out.symm.trans out')
+  have mem : deliverMemory l.cells s.toMachine o b old = deliverMemory l.cells s.toMachine o b old' := by
+    cases op : b.op with
+    | add => cases Option.some.inj ((counter op).symm.trans (counter' op)); rfl
+    | set => unfold deliverMemory; exact bumpMem_set op _ _
+  rw [mem]
+
+/-! ### Persistence: an independent choice stays enabled -/
+
+theorem persist_aa {l : Launch P} (sound : SoundLaunch l)
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {s sx sy : Config P} {x y : Agent} {ra rb : Resources} (cas : CasCursors s)
+    (fx : step l s (.agent x) sx) (fy : step l s (.agent y) sy)
+    (ha : Reserves l s (.agent x) ra) (hb : Reserves l s (.agent y) rb) (apart : Independent ra rb) :
+    ∃ u, step l sx (.agent y) u := by
+  have xy : x ≠ y := fun e => (apart.1 x ha.1 y hb.1).1 (e ▸ within_refl x)
+  obtain ⟨frx, px⟩ := step_frame sound canonical fx ha cas
+  obtain ⟨occA, _, histA, _, evA, _⟩ := step_adds fx ha
+  have ofA : ∀ z ∈ occA.filterMap Occurrence.event?, z.1 ∈ ra.agents ∧
+      (∀ b, z.2.bump? = some b → b.counter ∈ ra.counters) ∧
+      (∀ t, z.2 = .initiate t → ∀ p ∈ t.dst, p ∈ ra.writes) ∧ ∀ t, z.2 ≠ .complete t := by
+    intro z hz
+    obtain ⟨o, ho, e⟩ := List.mem_filterMap.1 hz
+    exact evA o ho z.1 z.2 e
+  obtain ⟨u, g, -, -⟩ := step_transfer (T := sx) sound canonical fy hb cas
+    (by rw [px, Function.update_of_ne xy.symm])
+    (fun q hq => frx.2.2.1 q (fun hw => writes_apart apart hw hq)) (frx.2.2.2.2 y xy.symm)
+    (fun p hp E h => by
+      rw [adds_trace histA] at h
+      exact inFlight_of_inserted (fun z hz => (ofA z hz).2.2.2)
+        (fun z hz t e hd => writes_apart apart ((ofA z hz).2.2.1 t e p hd) hp) h)
+    (fun c hc _ E => by
+      rw [adds_trace histA, value_skip]
+      intro z hz b hb e
+      exact Set.disjoint_left.1 apart.2.2.2.1 ((ofA z hz).2.1 b hb) (e ▸ hc))
+    (fun e actor h => pendingFence_of_inserted (independent_symm apart) actor (step_adds fx ha) h)
+  exact ⟨u, g⟩
+
+theorem persist_ad {l : Launch P} (sound : SoundLaunch l)
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {s sx sd : Config P} {x : Agent} {n : Nat} {ra rd : Resources} (cas : CasCursors s)
+    (fx : step l s (.agent x) sx) (fd : step l s (.delivery n) sd)
+    (ha : Reserves l s (.agent x) ra) (hd : DeliveryReserves s n rd) (apart : Independent ra rd) :
+    ∃ u, step l sx (.delivery n) u := by
+  obtain ⟨oy, _⟩ := step_frame sound canonical fx ha cas
+  obtain ⟨news, pendT, newsP⟩ := step_news fx ha
+  obtain ⟨occA, _, histA, _, evA, _⟩ := step_adds fx ha
+  cases fd with
+  | @deliver pre post o b old outstanding bound counter ordered disjointSignal access free =>
+  have omem : o ∈ s.pending := by rw [outstanding]; simp
+  obtain ⟨oown, _, oacc, osrc, octr⟩ := hd.2 o omem rfl
+  obtain ⟨sigR, _⟩ := deliver_reads bound oacc osrc
+  have skipA : ∀ z ∈ occA.filterMap Occurrence.event?, ∀ b', z.2.bump? = some b' →
+      b'.counter ≠ b.counter := by
+    intro z hz b' hb' e
+    obtain ⟨o', ho', ev⟩ := List.mem_filterMap.1 hz
+    exact Set.disjoint_left.1 apart.2.2.2.1 ((evA o' ho' z.1 z.2 ev).2.1 b' hb') (e ▸ octr b bound)
+  have cnt : b.op = .add → sx.count? l.initialCount b.counter = s.count? l.initialCount b.counter :=
+    fun add => count_eq (fun p hp => oy.2.2.1 p (fun hw => writes_apart apart hw (.inl (sigR p add hp))))
+      (fun _ => by
+        rw [adds_trace histA, ← List.append_nil (s.trace ++ _), value_skip skipA, List.append_nil])
+  have tOut : sx.pending = (news ++ pre) ++ o :: post := by rw [pendT, outstanding]; simp
+  refine ⟨_, step.deliver tOut bound (fun add => (cnt add).trans (counter add)) ?_ disjointSignal access ?_⟩
+  · intro prior hp h
+    rcases List.mem_append.1 hp with hp | hp
+    · rcases List.mem_append.1 hp with hp | hp
+      · obtain ⟨_, _, ⟨c, _, _, cx, cy, _⟩, _⟩ := h
+        exact no_common_caller apart (newsP prior hp).1 oown cx cy
+      · exact ordered prior (List.mem_append_left _ hp) (fencedBefore_of_appended histA
+          (fun z hz c md ev => fenceCovers_apart apart ((evA z hz c _ ev).1) oown) h)
+    · exact ordered prior (List.mem_append_right _ hp) (fencedBefore_of_appended histA
+        (fun z hz c md ev => fenceCovers_apart apart ((evA z hz c _ ev).1) oown) h)
+  · intro k p m hk other ho hp
+    rcases List.mem_append.1 ho with ho | ho
+    · rcases List.mem_append.1 ho with ho | ho
+      · exact writes_apart apart ((newsP other ho).2.1 p hp) (kind_mem (oacc k p m hk))
+      · exact free k p m hk other (List.mem_append_left _ ho) hp
+    · exact free k p m hk other (List.mem_append_right _ ho) hp
+
+theorem persist_da {l : Launch P} (sound : SoundLaunch l)
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {s sx sd : Config P} {x : Agent} {n : Nat} {ra rd : Resources} (cas : CasCursors s)
+    (fx : step l s (.agent x) sx) (fd : step l s (.delivery n) sd)
+    (ha : Reserves l s (.agent x) ra) (hd : DeliveryReserves s n rd) (apart : Independent ra rd) :
+    ∃ v, step l sd (.agent x) v := by
+  cases fd with
+  | @deliver pre post o b old sOut bound counter ordered disjointSignal access free =>
+  have omem : o ∈ s.pending := by rw [sOut]; simp
+  obtain ⟨_, _, oacc, _, octr⟩ := hd.2 o omem rfl
+  have keysW := deliverKeys_sub (data := deliverData s.toMachine o) bound oacc
+  have keyOut : ∀ q, q ∈ ra.reads ∨ q ∈ ra.writes → q ∉ deliverKeys o (deliverData s.toMachine o) b :=
+    fun q hq hk => writes_apart (independent_symm apart) (keysW q hk) hq
+  obtain ⟨v, g, -, -⟩ := step_transfer (T := { s with
+      mem := deliverMemory l.cells s.toMachine o b old
+      pending := pre ++ post
+      history := s.history ++ [.delivered o.owner o.transfer o.start] }) sound canonical fx ha cas rfl
+    (fun q hq => deliver_other canonical _ _ _ _ (keyOut q hq))
+    (by rw [(deliver_frame canonical _ _ _ _).2])
+    (fun p _ E h => by rw [trace_deliver] at h; exact inFlight_drop_complete h)
+    (fun c hc _ E => by
+      rw [trace_deliver]
+      exact value_skip_complete (fun b' hb' e => by
+        cases bound.symm.trans hb'
+        exact Set.disjoint_left.1 apart.2.2.2.1 hc (e ▸ octr b bound)))
+    (fun e _ h => pendingFence_shrink (occs := [_]) rfl (delivered_not_fence o)
+      (fun z hz => by
+        change z ∈ pre ++ post at hz
+        rw [sOut]; rcases List.mem_append.1 hz with h | h <;> simp [h]) h)
+  exact ⟨v, g⟩
+
+theorem persist_dd {l : Launch P}
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {s s1 s2 : Config P} {n1 n2 : Nat} {r1 r2 : Resources}
+    (f1 : step l s (.delivery n1) s1) (f2 : step l s (.delivery n2) s2)
+    (h1 : DeliveryReserves s n1 r1) (h2 : DeliveryReserves s n2 r2) (apart : Independent r1 r2) :
+    ∃ u, step l s1 (.delivery n2) u := by
+  cases f1 with
+  | @deliver pre1 post1 o1 b1 old1 out1 bound1 counter1 ordered1 sig1 access1 free1 =>
+  cases f2 with
+  | @deliver pre2 post2 o2 b2 old2 out2 bound2 counter2 ordered2 sig2 access2 free2 =>
+  have m1 : o1 ∈ s.pending := by rw [out1]; simp
+  have m2 : o2 ∈ s.pending := by rw [out2]; simp
+  obtain ⟨own1, _, acc1, src1, ctr1⟩ := h1.2 o1 m1 rfl
+  obtain ⟨own2, _, acc2, src2, ctr2⟩ := h2.2 o2 m2 rfl
+  have keysW1 := deliverKeys_sub (data := deliverData s.toMachine o1) bound1 acc1
+  obtain ⟨sigR2, _⟩ := deliver_reads bound2 acc2 src2
+  have ne : o2 ≠ o1 := fun e => (apart.1 _ own1 _ own2).1 (e ▸ within_refl o2.owner)
+  have ctrNe : b1.counter ≠ b2.counter := fun e =>
+    Set.disjoint_left.1 apart.2.2.2.1 (ctr1 b1 bound1) (e ▸ ctr2 b2 bound2)
+  -- `o2` is still pending after `o1` is delivered
+  have perm1 : s.pending.Perm (o1 :: (pre1 ++ post1)) := by rw [out1]; exact List.perm_middle
+  have m2' : o2 ∈ pre1 ++ post1 := by
+    rcases List.mem_cons.1 (perm1.mem_iff.1 m2) with e | h
+    · exact absurd e ne
+    · exact h
+  obtain ⟨C, D, cdOut⟩ := List.append_of_mem m2'
+  have perm2 : (pre2 ++ post2).Perm (o1 :: (C ++ D)) := by
+    have a : s.pending.Perm (o2 :: (pre2 ++ post2)) := by rw [out2]; exact List.perm_middle
+    have b : s.pending.Perm (o2 :: o1 :: (C ++ D)) :=
+      perm1.trans ((List.Perm.cons _ (cdOut ▸ List.perm_middle)).trans (List.Perm.swap _ _ _))
+    exact (a.symm.trans b).cons_inv
+  have inCD : ∀ z ∈ C ++ D, z ∈ pre2 ++ post2 := fun z hz =>
+    perm2.mem_iff.2 (List.mem_cons_of_mem _ hz)
+  have tr1 : Machine.trace ⟨deliverMemory l.cells s.toMachine o1 b1 old1,
+      s.history ++ [.delivered o1.owner o1.transfer o1.start], pre1 ++ post1⟩ =
+      s.trace ++ [(o1.owner, .complete o1.transfer)] := trace_deliver _ _ _ _
+  refine ⟨_, step.deliver (s := { s with
+      mem := deliverMemory l.cells s.toMachine o1 b1 old1
+      pending := pre1 ++ post1
+      history := s.history ++ [.delivered o1.owner o1.transfer o1.start] })
+    (pre := C) (post := D) (o := o2) (b := b2) (old := old2) cdOut bound2 ?_ ?_ sig2 access2 ?_⟩
+  · intro add
+    refine (count_eq (fun p hp => deliver_other canonical _ _ _ _
+      (fun hk => writes_apart apart (keysW1 p hk) (.inl (sigR2 p add hp)))) (fun _ => ?_)).trans
+      (counter2 add)
+    show Counter.value _ (Machine.trace ⟨_, _, _⟩) _ = _
+    rw [tr1, ← List.append_nil (s.trace ++ _), value_skip_complete, List.append_nil]
+    intro b' hb' e; cases bound1.symm.trans hb'; exact ctrNe e
+  · intro prior hp h
+    exact ordered2 prior (inCD prior hp) (fencedBefore_of_appended (occs := [_]) rfl
+      (fun z hz c md ev => absurd ev (delivered_not_fence o1 z hz c md)) h)
+  · intro k p m hk other ho
+    exact free2 k p m hk other (inCD other ho)
+
 /-! ### C1 over every choice -/
 
 end StepComm
@@ -755,5 +1020,34 @@ theorem step_comm_choices {l : Launch P} (sound : SoundLaunch l)
     cases b with
     | agent y => exact comm_delivery_agent sound canonical cas f1 f2 hb ha (independent_symm apart)
     | delivery m => exact comm_delivery_delivery canonical f1 f2 ha hb apart
+
+open StepComm in
+/-- UNSIGNED candidate (#51): the diamond form of C1. Two independent choices that are both
+enabled at a reachable configuration stay enabled after each other, and the two ways
+round end in the same memory and cursors. -/
+theorem step_diamond_choices {l : Launch P} (sound : SoundLaunch l)
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {σ₀ : DistState} {pre : Schedule} {s sa sb : Config P} {a b : Choice}
+    (reach : Run l (l.initial σ₀) pre s) (fa : step l s a sa) (fb : step l s b sb)
+    (ra rb : Resources) (ha : ReservesAll l s a ra) (hb : ReservesAll l s b rb)
+    (apart : Independent ra rb) :
+    ∃ u v, step l sa b u ∧ step l sb a v ∧ u.mem = v.mem ∧ u.pc = v.pc := by
+  have cas := casCursors_run sound reach (casCursors_initial l σ₀)
+  obtain ⟨u, fu⟩ : ∃ u, step l sa b u := by
+    cases a with
+    | agent x =>
+      cases b with
+      | agent y => exact persist_aa sound canonical cas fa fb ha hb apart
+      | delivery n => exact persist_ad sound canonical cas fa fb ha hb apart
+    | delivery n =>
+      cases b with
+      | agent y => exact persist_da sound canonical cas fb fa hb ha (independent_symm apart)
+      | delivery m => exact persist_dd canonical fa fb ha hb apart
+  obtain ⟨sw, run, hm, hp⟩ := step_comm_choices sound canonical reach (.cons fa (.cons fu (.nil _)))
+    ra rb ha hb apart
+  obtain ⟨sb', g1, g2⟩ : ∃ sb', step l s b sb' ∧ step l sb' a sw := by
+    cases run with | cons m r => cases r with | cons m' r' => cases r'; exact ⟨_, m, m'⟩
+  cases step_det (tickets_run reach).2 g1 fb
+  exact ⟨u, sw, fu, g2, hm.symm, hp.symm⟩
 
 end VeriTile.Dist
