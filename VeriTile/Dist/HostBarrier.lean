@@ -5,9 +5,10 @@ import VeriTile.Dist.Frontend.TritonDist.Shmem
 /-! Lowering of rule (b′), `host_barrier_on_stream` (#721, T06:398),
 `documents/dist/PrimitiveSources.md` §5.9. The rule is supported by a
 documentation example (E-NV29) and the implementation (decision of 2026-12-03).
-Signed by the user on 2026-12-07 (§5.9 sign package; decision lists bh and cu)
-through the roots `Call.plan`, `Call.RunAdmitted`, `counter_disjoint` and
-`Call.Admitted.pairs_only_own_rank` in `FrozenStatements.tsv`.
+Approved by the user on 2026-12-07 (answers Q1–Q5) and signed on 2026-12-08
+(§5.9 sign package; decision lists bh and cu) through the roots `Call.plan`,
+`Call.RunAdmitted`, `counter_disjoint` and `Call.Admitted.pairs_only_own_rank`
+in `FrozenStatements.tsv`.
 
 The rule's preconditions and where they appear here:
 (a) put and barrier on the same stream, put first: `Call.covered`, the barrier

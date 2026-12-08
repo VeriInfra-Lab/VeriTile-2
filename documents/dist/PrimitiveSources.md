@@ -1064,8 +1064,9 @@ The callee docstrings are lower-ranked front-end evidence: [unsafe_barrier_on_th
 **Status: supported by a documentation example and the implementation**
 (decision of 2026-12-03, [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)).
 The example is E-NV29; the implementation reading is in the Basis field. The
-row is counted in sections 2 and 8. Signed by the user on 2026-12-07 (§5.9
-sign package; decision lists bh and cu): the table below, and the lowering
+row is counted in sections 2 and 8. Approved by the user on 2026-12-07 (answers
+Q1–Q5) and signed on 2026-12-08 (§5.9 sign package; decision lists bh and cu):
+the table below, and the lowering
 [`VeriTile/Dist/HostBarrier.lean`](../../VeriTile/Dist/HostBarrier.lean) through the
 roots `Call.plan`, `Call.RunAdmitted`, `counter_disjoint` and
 `Call.Admitted.pairs_only_own_rank` in `FrozenStatements.tsv`. Its
