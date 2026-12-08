@@ -688,6 +688,8 @@ globs = [
   "tests.lean.dist.T03Initialization",
   "tests.lean.dist.T03WaitingCta",
   "tests.lean.dist.T03DistributedCta",
+  "tests.lean.dist.Tutorial03K3Grid",
+  "tests.lean.dist.Tutorial03K4Grid",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
