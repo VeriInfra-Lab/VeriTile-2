@@ -485,6 +485,119 @@ theorem comm_agent_delivery {l : Launch P} (sound : SoundLaunch l)
   · show sw.pc = s1.pc
     rw [psw]; conv_rhs => rw [px]
 
+/-! ### A delivery, then an agent step -/
+
+theorem comm_delivery_agent {l : Launch P} (sound : SoundLaunch l)
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {s s1 final : Config P} {x : Agent} {n : Nat} {ra rd : Resources} (cas : CasCursors s)
+    (f1 : step l s (.delivery n) s1) (f2 : step l s1 (.agent x) final)
+    (ha : Reserves l s (.agent x) ra) (hd : DeliveryReserves s n rd) (apart : Independent ra rd) :
+    ∃ sw, Run l s [.agent x, .delivery n] sw ∧ sw.mem = final.mem ∧ sw.pc = final.pc := by
+  have xin : x ∈ ra.agents := ha.1
+  have cas1 := casCursors_step sound cas f1
+  cases f1 with
+  | @deliver pre post o b old outstanding bound counter ordered disjointSignal access free =>
+  have omem : o ∈ s.pending := by rw [outstanding]; simp
+  obtain ⟨oown, _, oacc, osrc, octr⟩ := hd.2 o omem rfl
+  have keysW := deliverKeys_sub (data := deliverData s.toMachine o) bound oacc
+  obtain ⟨sigR, dataEq⟩ := deliver_reads bound oacc osrc
+  have outA : ∀ q, q ∈ rd.reads ∨ q ∈ rd.writes → q ∉ ra.writes := fun q hq hw =>
+    writes_apart apart hw hq
+  have keyOut : ∀ q, q ∈ ra.reads ∨ q ∈ ra.writes → q ∉ deliverKeys o (deliverData s.toMachine o) b :=
+    fun q hq hk => writes_apart (independent_symm apart) (keysW q hk) hq
+  set s1 : Config P := { s with
+      mem := deliverMemory l.cells s.toMachine o b old
+      pending := pre ++ post
+      history := s.history ++ [.delivered o.owner o.transfer o.start] } with hs1
+  have cell1 : ∀ q, q ∈ ra.reads ∨ q ∈ ra.writes → s1.mem.cell q = s.mem.cell q :=
+    fun q hq => deliver_other canonical _ _ _ _ (keyOut q hq)
+  have ctx1 : s1.mem.context = s.mem.context := (deliver_frame canonical _ _ _ _).2
+  have tr1 : s1.trace = s.trace ++ [(o.owner, .complete o.transfer)] := trace_deliver _ _ _ _
+  have ha1 : Reserves l s1 (.agent x) ra :=
+    reserves_transfer sound ha f2 rfl (fun q hq => cell1 q (.inl hq)) (by rw [ctx1])
+  have noCov : ¬ FenceCovers x o.owner := fenceCovers_apart apart xin oown
+  obtain ⟨fz, pz⟩ := step_frame sound canonical f2 ha1 cas1
+  obtain ⟨t1, g1, oy, pt1⟩ := step_transfer (T := s) sound canonical f2 ha1 cas1 rfl
+    (fun q hq => (cell1 q hq).symm) (by rw [ctx1])
+    (fun p hp E h => by
+      rw [tr1]
+      exact inFlight_add_complete (fun hd => writes_apart (independent_symm apart)
+        ((oacc .store p .plain (by simp [Event.accesses, hd])).2 rfl) hp) h)
+    (fun c hc _ E => by
+      rw [tr1, value_skip_complete]
+      intro b' hb' e
+      cases bound.symm.trans hb'
+      exact Set.disjoint_left.1 apart.2.2.2.1 hc (e ▸ octr b bound))
+    (fun e actor h => pendingFence_drop (occs := [_]) rfl
+      (fun z hz => by
+        rw [outstanding] at hz
+        change z = o ∨ z ∈ pre ++ post
+        rcases List.mem_append.1 hz with h | h
+        · exact .inr (List.mem_append_left _ h)
+        · rcases List.mem_cons.1 h with h | h
+          · exact .inl h
+          · exact .inr (List.mem_append_right _ h))
+      (fenceCovers_apart apart actor oown) h)
+  -- now the delivery, from `t1`
+  obtain ⟨news, pendT, newsP⟩ := step_news g1 ha
+  obtain ⟨occA, _, histA, _, evA, _⟩ := step_adds g1 ha
+  have skipA : ∀ z ∈ occA.filterMap Occurrence.event?, ∀ b', z.2.bump? = some b' →
+      b'.counter ≠ b.counter := by
+    intro z hz b' hb' e
+    obtain ⟨o', ho', ev⟩ := List.mem_filterMap.1 hz
+    exact Set.disjoint_left.1 apart.2.2.2.1 ((evA o' ho' z.1 z.2 ev).2.1 b' hb') (e ▸ octr b bound)
+  have cnt : b.op = .add → t1.count? l.initialCount b.counter = s.count? l.initialCount b.counter :=
+    fun add => count_eq (fun p hp => oy.2.2.1 p (outA p (.inl (sigR p add hp)))) (fun _ => by
+      rw [adds_trace histA, ← List.append_nil (s.trace ++ _), value_skip skipA, List.append_nil])
+  have tOut : t1.pending = (news ++ pre) ++ o :: post := by rw [pendT, outstanding]; simp
+  have d2 : step l t1 (.delivery o.start) { t1 with
+      mem := deliverMemory l.cells t1.toMachine o b old
+      pending := (news ++ pre) ++ post
+      history := t1.history ++ [.delivered o.owner o.transfer o.start] } :=
+    step.deliver tOut bound (fun add => (cnt add).trans (counter add))
+      (fun prior hp h => by
+        rcases List.mem_append.1 hp with hp | hp
+        · rcases List.mem_append.1 hp with hp | hp
+          · obtain ⟨_, _, ⟨c, _, _, cx, cy, _⟩, _⟩ := h
+            exact no_common_caller apart (newsP prior hp).1 oown cx cy
+          · exact ordered prior (List.mem_append_left _ hp) (fencedBefore_of_appended histA
+              (fun z hz c md ev => fenceCovers_apart apart ((evA z hz c _ ev).1) oown) h)
+        · exact ordered prior (List.mem_append_right _ hp) (fencedBefore_of_appended histA
+            (fun z hz c md ev => fenceCovers_apart apart ((evA z hz c _ ev).1) oown) h))
+      disjointSignal access
+      (fun k p m hk other ho hp => by
+        rcases List.mem_append.1 ho with ho | ho
+        · rcases List.mem_append.1 ho with ho | ho
+          · exact writes_apart apart ((newsP other ho).2.1 p hp) (kind_mem (oacc k p m hk))
+          · exact free k p m hk other (List.mem_append_left _ ho) hp
+        · exact free k p m hk other (List.mem_append_right _ ho) hp)
+  refine ⟨_, .cons g1 (.cons d2 (.nil _)), ?_, ?_⟩
+  · obtain ⟨dn, dc⟩ := deliver_frame canonical s.toMachine o b old
+    obtain ⟨dnt, dct⟩ := deliver_frame canonical t1.toMachine o b old
+    have dataEqT : deliverData t1.toMachine o = deliverData s.toMachine o :=
+      dataEq _ _ (fun q hq => oy.2.2.1 q (outA q (.inl hq)))
+    apply distState_ext
+    · show (deliverMemory l.cells t1.toMachine o b old).numRanks = final.mem.numRanks
+      rw [dnt, oy.1, fz.1]; exact dn.symm
+    · intro q
+      show (deliverMemory l.cells t1.toMachine o b old).cell q = final.mem.cell q
+      by_cases qk : q ∈ deliverKeys o (deliverData s.toMachine o) b
+      · have qa : q ∉ ra.writes := fun h => keyOut q (.inr h) qk
+        rw [deliver_key canonical _ _ _ _ _ dataEqT (dataEqT ▸ qk), fz.2.2.1 q qa]
+      · rw [deliver_other canonical _ _ _ _ (dataEqT ▸ qk)]
+        by_cases qa : q ∈ ra.writes
+        · exact oy.2.1 q qa
+        · rw [oy.2.2.1 q qa, fz.2.2.1 q qa]
+          exact (deliver_other canonical _ _ _ _ qk).symm
+    · intro z
+      show (deliverMemory l.cells t1.toMachine o b old).context z = final.mem.context z
+      rw [dct]
+      by_cases zx : z = x
+      · subst zx; exact oy.2.2.2.1
+      · rw [oy.2.2.2.2 z zx, fz.2.2.2.2 z zx]; show _ = (deliverMemory _ _ _ _ _).context z; rw [dc]
+  · show t1.pc = final.pc
+    rw [pt1, pz, Function.update_self]
+
 end StepComm
 
 end VeriTile.Dist
