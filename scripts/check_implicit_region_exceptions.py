@@ -121,7 +121,7 @@ def check_no_persistent_consumer(root, files):
 
 
 # Exact comment-free, whitespace-normalized text pinned for each allowed E3/E5 segment (#1339, option B).
-# Any change to one of these four segments fails the check until its pin is updated in the same PR.
+# Any code change to one of these four segments (other than comments and whitespace) fails the check until its pin is updated in the same PR.
 PINNED_D5_RETURN_SEGMENT = (
     "theorem d5NonPersistentPublishNoRegionRoster : "
     "let publish := Bench.MoeReduceAR.nonPersistentPublish counter flag "
@@ -219,8 +219,8 @@ def check_d5_nonpersistent_countercut_only(root, files):
     # is not caught by this check. Inside `MoeReturn.lean` and `Producer.lean`, this
     # check splits at every column-0 line of the comment/string-masked file and pins
     # the exact comment-free, whitespace-normalized text of the single allowed segment
-    # (`PINNED_D5_RETURN_SEGMENT` and `PINNED_D5_PRODUCER_SEGMENT`); any edit to an
-    # allowed segment fails until its pin is updated in the same PR (#1339).
+    # (`PINNED_D5_RETURN_SEGMENT` and `PINNED_D5_PRODUCER_SEGMENT`); any code change (other than comments and
+    # whitespace) to an allowed segment fails until its pin is updated in the same PR (#1339).
     other_users = sorted(
         name for name in seeing - AR_NONPERSISTENT_ALLOWED
         if re.search(r"\b" + AR_NONPERSISTENT + r"\b", codes.get(name, ""))
