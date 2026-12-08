@@ -5,12 +5,14 @@ import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Dist.Frontend.TritonExt.PointerOperands
+import VeriTile.Dist.Frontend.TritonExt.PayloadForms
 
 /-! Not a compiled module. `check_sources.py` compares every body with the pinned
 tutorial and requires exactly the frontend diagnostics recorded in REPORT.md. -/
 namespace VeriTile.Bench.T04
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Dist.Frontend.TritonExt.Range VeriTile.Dist.Frontend.TritonExt.SourceHelpers
+open VeriTile.Dist.Frontend.TritonExt.PayloadForms
 open scoped VeriTile.Dist.Frontend.TritonDist
 
 def a2aSignature : CallSignature where
