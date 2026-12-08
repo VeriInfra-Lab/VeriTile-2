@@ -272,7 +272,7 @@ theorem stale_flag_allows_early_scatter (repair : Bool) (reach : ShmemReach) (w 
     rw [hHist4] at hx hy
     simp at hx hy
     subst hx hy
-    rcases hCases with ⟨a, hpx, hpy⟩ | hRound | ⟨a, t, hInit, _⟩ | ⟨a, b, c, m, hEvX, _⟩ | hCount
+    rcases hCases with ⟨a, hpx, hpy⟩ | hRound | ⟨a, t, hInit, _⟩ | ⟨a, b, c, m, hEvX, _⟩ | hCount | hBar | hQuiet
     · simp [Occurrence.program?] at hpx hpy
       exact prod_ne_cons 0 0 0 0 0 (hpy.trans hpx.symm)
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hAt, _⟩ := hRound
@@ -281,6 +281,10 @@ theorem stale_flag_allows_early_scatter (repair : Bool) (reach : ShmemReach) (w 
     · simp [Occurrence.event?] at hEvX
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, hAt, _⟩ := hCount
       rw [hHist4] at hAt; simp [Occurrence.event?] at hAt
+    · obtain ⟨_, _, _, _, _, _, hDel, _⟩ := hBar
+      rw [hHist4] at hDel; simp at hDel
+    · obtain ⟨_, _, _, _, _, _, _, _, hDel, _⟩ := hQuiet
+      rw [hHist4] at hDel; simp at hDel
 
 /-! ## Negative 2: Original `.release` counter ADD (`repair = Bool.false`, `:243`/`:324`) -/
 
@@ -514,7 +518,7 @@ theorem original_release_counter_not_drf (reach : ShmemReach) (w : CellWrites)
       rcases hiCases with rfl | rfl <;> simp at hx <;> subst hx <;> rfl
     have hpy : y.program? = some (prod 0 0 1) := by
       rcases hjCases with rfl | rfl | rfl | rfl | rfl <;> simp at hy <;> subst hy <;> rfl
-    rcases hCases with ⟨a, hpa, hpb⟩ | hRound | ⟨a, t, _, hDel⟩ | ⟨a, b, c, m, _, hEvY, _, _, hSync⟩ | hCount
+    rcases hCases with ⟨a, hpa, hpb⟩ | hRound | ⟨a, t, _, hDel⟩ | ⟨a, b, c, m, _, hEvY, _, _, hSync⟩ | hCount | hBar | hQuiet
     · rw [hpx] at hpa; rw [hpy] at hpb
       exact hP01 ((Option.some.inj hpb).trans (Option.some.inj hpa).symm)
     · -- RoundEdge requires y to be a .wait event
@@ -546,6 +550,14 @@ theorem original_release_counter_not_drf (reach : ShmemReach) (w : CellWrites)
       rw [hHist7] at hAtJ
       rcases hjCases with rfl | rfl | rfl | rfl | rfl <;>
         simp [Occurrence.event?, prodRmwEmit, prodSetEmit] at hAtJ
+    · -- BarrierCompletionEdge requires h[i]? = some (.delivered ...)
+      obtain ⟨_, _, _, _, _, _, hDel, _⟩ := hBar
+      rw [hHist7] at hDel
+      rcases hiCases with rfl | rfl <;> simp at hDel
+    · -- QuietCompletionEdge requires h[i]? = some (.delivered ...)
+      obtain ⟨_, _, _, _, _, _, _, _, hDel, _⟩ := hQuiet
+      rw [hHist7] at hDel
+      rcases hiCases with rfl | rfl <;> simp at hDel
   have hNoCrossHB : ∀ i j, HB l c7.history (cntAddr 0 0) i j → i < 2 → 2 ≤ j → False := by
     intro i j hHB
     induction hHB with
