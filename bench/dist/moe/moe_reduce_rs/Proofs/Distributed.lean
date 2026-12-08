@@ -7,9 +7,14 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-!
 # D4 (`moe_reduce_rs`) Full-Mesh Distributed Judgment, BF16 Exactness, and Two-Call Reuse (`#187`)
 
-Proves the complete all-schedules distributed judgment for the 14-actor repaired
-D4 full-mesh launch `launch Bool.true reach w vals` (decision `cs` GPU `acq_rel`
-counter repair + host `:945` before `:920` flag-clear ordering + K11 self-reset):
+Proves the complete all-schedules distributed judgment for the hand-built 14-actor
+repaired D4 full-mesh model `launch Bool.true reach w vals` (decision `cs` GPU
+`acq_rel` counter repair + K11 self-reset, taking `ClearedD4Flags s₀` as a
+precondition; the host `:945`-before-`:920` reset order is checked separately by
+`Proofs/check_host_rounds.py` on the basis of signed B3(b) stream-join clauses).
+`#print_trust_assumptions` prints `none` on these model theorems because the hand-built
+model takes its primitives as given; representing the source rests on registered
+assumptions A1 (a)/(b), A3 (b), A8, A9, and A14 (see `Contract.lean` and `REPORT.md`).
 
 1. `d4_drf`: Data-race freedom on every reachable prefix, including the plain
    counter reset (`tl.store(counter_ptr + group_id, 0)` at `:246`/`:327`).
@@ -17,16 +22,19 @@ counter repair + host `:945` before `:920` flag-clear ordering + K11 self-reset)
    every segment succeeds, every emission is accessible and not in-flight).
 3. `d4_can_complete_from_every_prefix`: Progress from every reachable prefix.
 4. `d4_post`, `d4_implements_all`, `d4_completes`, `d4_moe_reduce_rs`: Full
-   distributed judgment over every schedule, every `reach : ShmemReach`, every
-   `w : CellWrites`, and arbitrary real post-GEMM inputs `vals`, matching signed
-   `Reference.output`, restoring every `cntAddr` and `k11Addr` to `0`, and
-   preserving every non-D4 cell (tight frame).
+   distributed judgment on the 14-actor model over every schedule, every
+   `reach : ShmemReach`, every `w : CellWrites`, and arbitrary real post-GEMM inputs
+   `vals`, matching signed `Reference.output`, restoring every `cntAddr` and
+   `k11Addr` to `0`, and preserving every non-D4 cell (tight frame).
 5. `d4_bf16_exact_coordinate`: Explicit BF16 exactness corollary (decision `w B1 (a)`)
    linking `outAddr r col` to software nearest-even BF16 arithmetic.
-6. `d4_two_call_reuse`: Two consecutive invocations reusing the same symmetric
-   buffers (decision `bq Q3 (a)`): host clears only `flagAddr` and `gridFlagAddr`
-   before call 2, while call 1's own plain counter reset (`cntAddr = 0`) and K11
-   acquire-reset CAS (`k11Addr = 0`) re-establish `ClearedD4Flags` for call 2.
+6. `d4_two_call_reuse`: Model-level composition of two consecutive invocations
+   (`call 1 → resetHostFlags → call 2` from `Launch.initial`) under an assumed global
+   quiescent point between calls: clearing only `flagAddr` and `gridFlagAddr` via
+   `resetHostFlags` while relying on call 1's kernel self-resets (`cntAddr = 0`,
+   `k11Addr = 0`) re-establishes `ClearedD4Flags` for call 2. This is a model-level
+   composition and does not prove repeated-call correctness of the source (whose
+   inter-call cross-rank orderings correspond to `#1274`'s unsigned A17/A18).
 -/
 namespace VeriTile.Bench.MoeReduceRS.Distributed
 
@@ -1241,10 +1249,13 @@ theorem d4_completes (reach : ShmemReach) (w : CellWrites)
     d4_can_complete_from_every_prefix reach w vals s₀ hClr [] _ (.nil _)
   exact ⟨sched, final, hRun, hDone, d4_drf reach w vals s₀ hClr sched final hRun⟩
 
-/-- Main D4 (`moe_reduce_rs`) full-mesh distributed judgment theorem (`#187`):
-repaired 14-actor launch (`repair = Bool.true`, decision `cs` GPU `acq_rel` counter +
-host `:945` before `:920` cleared flags + K11 self-reset) satisfies `ImplementsAll`,
-`Completes`, and `CanCompleteFromEveryPrefix` for every `reach`, `w`, and `vals`. -/
+/-- Main D4 (`moe_reduce_rs`) 14-actor full-mesh model judgment (`#187`):
+for `launch Bool.true reach w vals` (decision `cs` GPU `acq_rel` counter + K11
+self-reset) under the precondition `ClearedD4Flags s₀` (the host `:945`-before-`:920`
+reset order is checked separately by `Proofs/check_host_rounds.py` using signed B3(b)
+stream-join clauses), proves `ImplementsAll`, `Completes`, and
+`CanCompleteFromEveryPrefix` for every `reach`, `w`, and `vals`. `#print_trust_assumptions`
+prints `none` on this model theorem; representing the source rests on A1, A3, A8, A9, A14. -/
 theorem d4_moe_reduce_rs (reach : ShmemReach) (w : CellWrites)
     (vals : Fin 2 → Fin 2 → Fin 2 → Fin 2 → ℝ) (s₀ : DistState)
     (hClr : ClearedD4Flags s₀) :
@@ -1287,11 +1298,12 @@ theorem d4_bf16_exact_coordinate {reach : ShmemReach} {w : CellWrites}
     (by simpa [hToken] using hRank)
   exact ⟨z, hz, by rw [hPost, ← hEq]⟩
 
-/-! ## 6. `d4_two_call_reuse`: Consecutive-call buffer reuse (`bq Q3 (a)`) -/
+/-! ## 6. `d4_two_call_reuse`: Model-level two-call composition -/
 
-/-- Host-side inter-call flag clear (`moe_reduce_rs` `:945`/`:946` before `:920`):
-zeroes ONLY `flagAddr r g` and `gridFlagAddr r g`, leaving `cntAddr r g` and
-`k11Addr d src` untouched so call 2 relies directly on call 1's kernel self-resets. -/
+/-- Model-level inter-call flag clear: zeroes `flagAddr r g` and `gridFlagAddr r g`,
+leaving `cntAddr r g` and `k11Addr d src` untouched so call 2 relies on call 1's
+model self-resets. Note: the pinned source never clears `grid_barrier`, and does clear
+`symm_barrier` at `:922` (omitted in this model); see `REPORT.md`. -/
 noncomputable def resetHostFlags (w : CellWrites) (s : DistState) : DistState :=
   let s1 := w.put (w.put (w.put (w.put s (flagAddr 0 0) (.of .nat 0))
     (flagAddr 0 1) (.of .nat 0)) (flagAddr 1 0) (.of .nat 0)) (flagAddr 1 1) (.of .nat 0)
@@ -1361,11 +1373,14 @@ theorem clearedD4Flags_resetHostFlags {w : CellWrites}
       (fun r' g' h => by have := congrArg Addr.region h; simp [k11Addr, gridFlagAddr] at this)]
     exact hPost₁.2.2.1 d src
 
-/-- Two-call reuse theorem (decision `bq Q3 (a)`): after any completed call 1 on `vals₁`,
-a host inter-call clear of ONLY `flagAddr` and `gridFlagAddr` (never resetting `cntAddr`
-or `k11Addr`) yields a state satisfying `ClearedD4Flags`, so a second invocation on any
-fresh `vals₂` satisfies the full D4 judgment (`ImplementsAll`, `Completes`,
-`CanCompleteFromEveryPrefix`) and preserves all non-D4 cells from `s₀`. -/
+/-- Model-level two-call composition (coordinator tier-A decision 1, option (A)):
+after any completed call 1 on `vals₁`, applying the pure state update `resetHostFlags`
+(clearing `flagAddr` and `gridFlagAddr`, leaving `cntAddr` and `k11Addr` to call 1's
+model self-resets) under an assumed global quiescent point re-establishes
+`ClearedD4Flags`, so a second model invocation from `Launch.initial` on fresh `vals₂`
+satisfies the model judgment and preserves non-D4 cells from `s₀`. Does not prove
+source-level repeated-call correctness across ranks (inter-call cross-rank orderings
+correspond to `#1274`'s unsigned A17/A18 read/write halves and §5.9's single-call scope). -/
 theorem d4_two_call_reuse (reach : ShmemReach) (w : CellWrites)
     (vals₁ vals₂ : Fin 2 → Fin 2 → Fin 2 → Fin 2 → ℝ) (s₀ : DistState)
     (hClr₀ : ClearedD4Flags s₀)

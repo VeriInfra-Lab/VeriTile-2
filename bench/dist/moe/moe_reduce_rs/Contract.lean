@@ -29,7 +29,27 @@ pipeline (`moe_reduce_rs_fixed.py`) for 2 ranks (`r : Fin 2`), 2 token chunks/gr
   to `0` for reuse per owner decision `bq Q3 (a)`), and sum both ranks' scattered subtotals
   from `symmAddr r 0/1 c` into `outAddr r c`.
 
-All proofs use zero `CountingEdge`s and zero trust assumptions (`Trust assumptions: none`).
+The model's proofs use zero `CountingEdge`s, and `#print_trust_assumptions` prints
+`none` on the hand-built model's theorems because the model takes its primitives as
+given; representing the pinned source rests on registered named assumptions A1 (a)/(b),
+A3 (b), A8, A9, and A14 (see `REPORT.md`).
+
+**Abstractions relative to the pinned source (`moe_reduce_rs.py` / `moe_reduce_rs_fixed.py`):**
+- No machine check ties `Contract.lean` to the pinned source (`check_sources.py` does not check it).
+- Post-GEMM scalar producer cut (`prodStoreSeg`); only the persistent producer's
+  system-release SET (`:326`) is modelled (the nonpersistent producer uses GPU release at `:245`).
+- The flag/counter index `g` serves as destination token row (`cons r g` writes only to peer `g`),
+  whereas in source `group_id` is an N-column group whose rows scatter to every peer (`:582-615`,
+  `peer = i // blocks_per_chunk_per_rank`).
+- The 16-CTA cooperative consumer grid (each CTA waiting on every chunk's flag in a loop)
+  becomes four single-wait actors (`cons r g`).
+- The source grid barrier (`:617`) is one int32 `grid_barrier` word per rank never reset by the
+  host; the model uses four per-`(r, g)` flags `gridFlagAddr r g`.
+- Only `pid == 0` runs K11 in source, and the post-kernel `torch.sum` (`:758`, separated by a
+  kernel boundary on the reduce stream) is merged into the K11 `reduce r` actor in program order.
+- The host prologue (`symm_barrier.zero_()` at `:922`, `nvshmem_barrier_all_on_stream` at `:923`,
+  `rs_counter.zero_()` at `:924`, and the stream joins) is not modelled; `ClearedD4Flags` stands
+  in for it as a precondition.
 -/
 
 namespace VeriTile.Bench.MoeReduceRS.Distributed
@@ -781,7 +801,7 @@ structure ClearedD4Flags (s : DistState) : Prop where
   gridFlagZero : ∀ r g : Fin 2, s.cell (gridFlagAddr r g) = .of .nat 0
   k11Zero : ∀ d src : Fin 2, s.cell (k11Addr d src) = .of .nat 0
 
-/-! ## `SoundLaunch` proof (zero trust assumptions) -/
+/-! ## `SoundLaunch` proof (hand-built model; `#print_trust_assumptions` prints `none`) -/
 
 private theorem actor_within_self (a : Agent) : a.within a := by
   cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]

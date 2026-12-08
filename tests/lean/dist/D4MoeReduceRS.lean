@@ -6,28 +6,33 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-!
 # D4 (`moe_reduce_rs`) Public Client (`#187`)
 
-Public client (no `open private`) instantiating the repaired 14-actor D4 full-mesh
-distributed launch (`launch Bool.true`), explicit software-BF16 exactness (`w B1 (a)`),
-consecutive-call buffer reuse (`bq Q3 (a)`), and both negative witnesses:
+Public client (no `open private`) instantiating the hand-built 14-actor D4 full-mesh
+model (`launch Bool.true`), explicit software-BF16 exactness (`w B1 (a)`), model-level
+two-call composition (`d4_two_call_reuse`, assuming an external quiescent point between
+calls; no source-level repeated-call claim), and both negative witnesses:
 
 1. `concrete_d4_judgments`: Instantiates `ImplementsAll`, `Completes`, and
-   `CanCompleteFromEveryPrefix` on the 2-rank × 2-group × 2-slot × 2-column fixture
-   matching `Reference.rows`, reading back exact `[[9, 19], [14, 9]]` at every
-   `outAddr r col`, verifying kernel self-reset `cntAddr = 0` and `k11Addr = 0`,
+   `CanCompleteFromEveryPrefix` from `ClearedD4Flags` on the 2-rank × 2-group × 2-slot ×
+   2-column fixture matching `Reference.rows`, reading back exact `[[9, 19], [14, 9]]` at
+   every `outAddr r col`, verifying model self-reset `cntAddr = 0` and `k11Addr = 0`,
    and preserving untouched neighbor cell `neighborAddr` (`42`).
 2. `concrete_d4_bf16_exact`: Instantiates `d4_bf16_exact_coordinate` on every
-   coordinate `(dst, col)` of the fixture, linking the completed distributed output
+   coordinate `(dst, col)` of the fixture, linking the completed model output
    cell `outAddr dst col` to exact software nearest-even BF16 arithmetic.
-3. `concrete_d4_two_call_reuse`: Runs call 1 on `vals₁` (`[[9, 19], [14, 9]]`),
-   clears ONLY `flagAddr` and `gridFlagAddr` via `resetHostFlags` (never resetting
-   `cntAddr` or `k11Addr`), and runs call 2 on fresh `vals₂` reading back
+3. `concrete_d4_two_call_reuse`: Model-level composition running call 1 on `vals₁`
+   (`[[9, 19], [14, 9]]`), applying `resetHostFlags` (clearing `flagAddr` and
+   `gridFlagAddr` while relying on call 1's `cntAddr`/`k11Addr` self-resets under an
+   assumed global quiescent point), and running call 2 on fresh `vals₂` reading back
    `[[13, 23], [18, 13]]` while keeping `neighborAddr = 42`.
-4. `concrete_d4_stale_flag_negative`: Unrepaired host `:920` before `:945`
-   (stale `flagAddr 0 0 = 1`) allows `cons 0 0` to scatter stale sentinels
+4. `concrete_d4_stale_flag_negative`: Stale `flagAddr 0 0 = 1` (modelling unrepaired
+   host `:920` before `:945`) allows `cons 0 0` to scatter stale sentinels
    `77 + 88 = 165` and `99 + 111 = 210` before any producer runs and breaks `DRF`.
 5. `concrete_d4_release_counter_negative`: Unrepaired `repair = Bool.false`
    (`:243`/`:324` GPU `.release` counter ADD) breaks `DRF` from the exact same
    cleared initial state `cleanInit`.
+
+`#print_trust_assumptions` prints `none` on these model theorems because the hand-built
+model takes its primitives as given; representing the source rests on A1, A3, A8, A9, A14.
 -/
 
 section
