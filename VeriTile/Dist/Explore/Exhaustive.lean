@@ -14,7 +14,7 @@ leaf is `unsupported` or `cutoff`, every complete `Run` is a `complete` leaf
 is reported as `unsupported`, not dropped. One optional reduction (`choose` with
 `reduce`, marked `reduced` in the report) follows only the first invisible move; it is
 sound, but that it keeps every final state is not proved (it would need
-`step_comm_choices` / `step_diamond_choices`, #51). -/
+`step_comm_choices` / `step_diamond_choices`, proposed for #51 in PR #1326 and not merged). -/
 import VeriTile.Dist.Exec
 import Lean.Data.Json
 
@@ -142,7 +142,7 @@ def invisible (s : Config P) (a : Agent) : Bool :=
 /-- The moves to follow. With `reduce`, the first invisible move alone when there is one:
 a sublist of `moves`, empty exactly when `moves` is (so sound), but not proved to keep every
 final state: that needs commuting the move with the other agents' steps
-(`step_comm_choices` / `step_diamond_choices`, #51).
+(`step_comm_choices` / `step_diamond_choices`, proposed for #51 in PR #1326 and not merged).
 Without `reduce`, all moves. -/
 def choose (reduce : Bool) (s : Config P) : List (Choice × Config P) :=
   if reduce then

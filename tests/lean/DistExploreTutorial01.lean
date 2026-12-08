@@ -164,6 +164,9 @@ def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
 
 -- A reduced report says so; an unreduced one does not.
 #guard (report (fixed .eq) true).reduced && !(report (fixed .eq)).reduced
+-- The JSON export carries the flag.
+#guard (report (fixed .eq) true).toJson.getObjValD "reduced" == Lean.Json.bool true &&
+  (report (fixed .eq)).toJson.getObjValD "reduced" == Lean.Json.bool false
 
 -- Negative control (reduced; unreduced the two roles interleave freely): without the
 -- consumer's wait it can read the queue before the producer's store.
