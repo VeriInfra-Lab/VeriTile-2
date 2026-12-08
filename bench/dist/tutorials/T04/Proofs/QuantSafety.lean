@@ -8,24 +8,29 @@ import VeriTile.Meta.StatementAudit
 decision c2 (a): no floating-point claims).
 
 `AccessesWithin ok body s` says that every cell the run of `body` from `s`
-reads or writes lies below its region's bound. The cells are
-`VeriTile.Dist.stmtsFoot`: it follows the actual run (the iterations executed,
-the state each statement runs in), counts only active lanes, and stops at a
-failing statement. Values are never inspected: the theorems hold whatever the
-loaded payloads and whatever the floating-point statements compute.
+reads or writes satisfies `ok`. The cells are `VeriTile.Dist.stmtsFoot`: it
+follows the actual run (the iterations executed, the state each statement runs
+in), counts only active lanes, and stops at a failing statement. Values are
+never inspected: the safety theorems hold whatever the loaded payloads are and
+whatever the floating-point statements compute.
 
-- `k9_memory_safe`: every program of K9 (`_dequant_kernel`, T04:375–408), for
-  every `m`, `N`, `FP8_GSIZE`, `BM` and program id, reads `input` below `m * N`
-  (FP8 cells, that is bytes: the host passes a BF16 `(m, N / 2)` tensor) and
+The pointer cast of `PayloadForms` gives K8's `out` and K9's `input` FP8 cells,
+so their offsets count bytes; the host's BF16 `(m, N / 2)` tensors hold `m * N`
+bytes. `m` is the row count the host passes; a program is any program id.
+
+- `dequant_memory_safe`: every program of K9 (`_dequant_kernel`, T04:375–408),
+  for every `m`, `N`, `FP8_GSIZE` and `BM`, reads `input` below `m * N` and
   `scales` below `m * (N / FP8_GSIZE)`, and writes `out` below `m * N`.
-- `k8_fixed_memory_safe`: the same for K8 with the row-bounded scale mask
-  (`_quant_kernel_fixed`): `t` and `out` below `m * N`, `out_scale` below
-  `m * (N / FP8_GSIZE)`.
-- `k8_original_stores_past_out_scale`: the pinned K8 (`_quant_kernel`) writes
-  `out_scale[m * (N / FP8_GSIZE)]` in the program holding row `m`, whenever
-  `m` is not a multiple of `BM` and `FP8_GSIZE ≤ N`; for the host launch of
-  T04:410–418 (`BM = 16`, `FP8_GSIZE = 128`) that is every `m` not a multiple
-  of 16 and every `N ≥ 128`. -/
+- `quant_fixed_memory_safe`: K8 with the row bound added to the scale mask
+  (`_quant_kernel_fixed`) reads `t` below `m * N` and writes `out` below `m * N`
+  and `out_scale` below `m * (N / FP8_GSIZE)`.
+- `quant_stores_past_out_scale`: the pinned K8 (`_quant_kernel`, T04:335–372)
+  writes `out_scale[m * (N / FP8_GSIZE)]` in program `m / BM` whenever
+  `0 < FP8_GSIZE ≤ N`; `program_launched` shows the grid `cdiv(m, BM)` runs that
+  program when `m` is not a multiple of `BM`, and `quant_host_stores_past_out_scale`
+  instantiates the host launch of T04:410–418 (`BM = 16`, `FP8_GSIZE = 128`):
+  every `m` not a multiple of 16, every `N ≥ 128`. `k8_pinned_not_safe` turns
+  it into the failure of the safety statement. -/
 
 namespace VeriTile.Bench.T04.Proofs.QuantSafety
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Bench.T04
@@ -184,6 +189,51 @@ theorem row_major_lt {row m n x : Nat} (hr : row < m) (hx : x < n) : row * n + x
   calc row * n + x < row * n + n := by omega
     _ = (row + 1) * n := by ring
     _ ≤ m * n := Nat.mul_le_mul_right n hr
+
+/-! ### Reaching a write -/
+
+theorem evalOp_castFloat_const_bf16 (x : ℝ) (s : BlockState) :
+    @evalOp .bf16 [] (Op.castFloat .real .bf16 (Op.const x)) s =
+      some ⟨fun i => FloatDType.real.cast .bf16 ((Tile.scalar (some x) : Tile .real []).data i)⟩ := by
+  unfold evalOp; unfold evalOp; rfl
+
+/-- K8's group scale evaluates whenever its group is non-empty (`0 < FP8_GSIZE`). -/
+theorem evalOp_scale_isSome {BM G : Nat} (hG : 0 < G) {s : BlockState} {g : Tile .bf16 [BM * 4, G]}
+    {f : Tile .real []} (hg : s.regs .bf16 [BM * 4, G] "group" = some g)
+    (hf : s.regs .real [] "FP8_MAX_INV" = some f) :
+    (@evalOp .real [BM * 4, 1] (.mul .real .scalarR
+        (.castFloat .real .real (.reduceMax 1 Bool.true
+          (.castFloat .bf16 .real (.absFloat .bf16 (.ref .bf16 [BM * 4, G] "group")))))
+        (.ref .real [] "FP8_MAX_INV")) s).isSome := by
+  have hax : 0 < TileShape.axisDim [BM * 4, G] 1 := hG
+  simp only [evalOp.eq_def]
+  simp [hg, hf, Tile.reduceMax, Tile.reduceMaxKeep, hax]
+  rfl
+
+theorem writes_head {st : Stmt} {rest : List Stmt} {s : BlockState} {c : BlockCell}
+    (hc : c ∈ (stmtFoot st s).2) : c ∈ (stmtsFoot (st :: rest) s).2 := by
+  rw [stmtsFoot]; cases h : stepStmt st s <;> simp [Foot.seq, hc]
+
+theorem writes_step {st : Stmt} {rest : List Stmt} {s : BlockState} {c : BlockCell}
+    (hsome : (stepStmt st s).isSome)
+    (h : ∀ s1, stepStmt st s = some s1 → c ∈ (stmtsFoot rest s1).2) : c ∈ (stmtsFoot (st :: rest) s).2 := by
+  obtain ⟨s1, hs1⟩ := Option.isSome_iff_exists.mp hsome
+  rw [stmtsFoot]; simp [hs1, Foot.seq, h s1 hs1]
+
+theorem writes_assign {d : TileDType} {sh : TileShape} {n : RegName} {e : Op d sh} {rest : List Stmt}
+    {s : BlockState} {c : BlockCell} (hsome : (evalOp e s).isSome)
+    (h : ∀ v, evalOp e s = some v → c ∈ (stmtsFoot rest (s.setReg n d sh v)).2) :
+    c ∈ (stmtsFoot (.assign d sh n e :: rest) s).2 := by
+  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp hsome
+  exact writes_step (by simp [stepStmt, hv]) (fun s1 hs1 => by
+    obtain ⟨v', hv', rfl⟩ := step_assign hs1
+    rw [hv] at hv'; cases hv'; exact h v hv)
+
+theorem writes_range {idx : RegName} {a n k : Nat} {body : List Stmt} {s : BlockState} {c : BlockCell}
+    (ha : a < n) (hk : k ≠ 0) (hc : c ∈ (stmtsFoot body (s.setReg idx .nat [] (Tile.scalar a))).2) :
+    c ∈ (stmtFoot (.forRangeDyn idx (.constNat a) (.constNat n) (.constNat k) body) s).2 := by
+  rw [stmtFoot]; simp only [Foot.seq_snd]; right
+  simp only [evalOp]; rw [rangeFoot]; simp [hk, ha, Foot.seq, hc]
 
 /-! ## K9 `_dequant_kernel` -/
 
@@ -560,6 +610,114 @@ theorem k8_fixed_memory_safe (s : BlockState) (hm : s.regs .int [] "m" = some (T
   all_goals first | rw [← hvi] | rw [← hvs] | rw [← hvo]
   all_goals simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex]
 
+/-- **The pinned K8 stores past `out_scale`.** Whenever `0 < FP8_GSIZE ≤ N`, program
+`m / BM` writes `out_scale[m * (N / FP8_GSIZE)]`, one past the `m * (N / FP8_GSIZE)` scales of
+`m` rows: the `[1, 4]` scale mask does not bound the rows, so row `m` (lane `m % BM` of that
+program) stores its first group scale in iteration 0. `program_launched` says the host grid
+`cdiv(m, BM)` launches that program whenever `m` is not a multiple of `BM`. -/
+theorem k8_pinned_stores_past_out_scale (s : BlockState)
+    (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) (hp : s.pids 0 = m / BM)
+    (hBM : 0 < BM) (hG : 0 < G) (hGN : G ≤ N) :
+    (outScale, m * (N / G)) ∈ (stmtsFoot (k8Body out outScale t N G BM (k8PinnedLoop N G BM)) s).2 := by
+  have hNG : 0 < N / G := Nat.div_pos hGN hG
+  unfold k8Body
+  refine writes_assign (by simp) (fun vp hvp => ?_)
+  refine writes_assign (by simp) (fun vf hvf => ?_)
+  refine writes_assign (by simp) (fun vr hvr => ?_)
+  refine writes_assign (by simp) (fun vc hvc => ?_)
+  refine writes_assign (by simp [evalOp, evalOp_col, evalOp_row]) (fun vi hvi => ?_)
+  refine writes_assign (by simp [evalOp, evalOp_col, evalOp_row]) (fun vo hvo => ?_)
+  refine writes_assign (by simp [evalOp, evalOp_col, evalOp_row]) (fun vs hvs => ?_)
+  refine writes_head (writes_range hNG (by decide) ?_)
+  unfold k8PinnedLoop k8Loop k8MaskPinned
+  refine writes_assign (by simp [evalOp, evalOp_col, evalOp_row, hm]) (fun gm hgm => ?_)
+  refine writes_assign (by simp [evalOp_row]) (fun sm hsm => ?_)
+  refine writes_assign (by simp [evalOp, evalOp_castFloat_const_bf16]) (fun l0 hl0 => ?_)
+  refine writes_assign (by simp [evalOp]) (fun g hg => ?_)
+  refine writes_assign (evalOp_scale_isSome hG (g := g) (f := vf) (by simp) (by simp)) (fun sc hsc => ?_)
+  refine writes_assign (by simp [evalOp.eq_def]) (fun q hq => ?_)
+  refine writes_step (by simp [stepStmt, evalOp]) (fun s1 hs1 => ?_)
+  have hreg := step_store_regs hs1
+  refine writes_head ?_
+  simp [stmtFoot, accessCells, MaskOpt.Active, hreg]
+  simp at hvp
+  subst hvp
+  simp at hvr
+  simp [evalOp, evalOp_col, evalOp_row, ← hvr] at hvs
+  simp [evalOp_row] at hsm
+  refine ⟨⟨m % BM, Nat.mod_lt _ hBM⟩, ⟨0, by decide⟩, (),
+    ⟨Tile.remap Broadcast.nil.consSame.consL.leftIndex sm, ?_, ?_⟩, ?_⟩
+  · simp only [evalOp.eq_def]; simp [hreg]
+  · rw [← hsm]; simp [tile_elementwise, Tile.remap, Broadcast.leftIndex, Broadcast.rightIndex, hNG]
+  · rw [← hvs]; simp [tile_elementwise, Broadcast.leftIndex, Broadcast.rightIndex, hp]
+    exact Or.inl (Nat.div_add_mod' m BM).symm
+
+/-- The grid `cdiv(m, BM)` launches program `m / BM` when `m` is not a multiple of `BM`. -/
+theorem program_launched {m BM : Nat} (hBM : 0 < BM) (hrow : m % BM ≠ 0) : m / BM < (m + BM - 1) / BM := by
+  rw [Nat.lt_iff_add_one_le, Nat.le_div_iff_mul_le hBM, Nat.add_mul, one_mul]
+  have := Nat.div_add_mod' m BM
+  omega
+
+/-- The pinned K8 is not memory safe: when `out_scale` is a region of its own, the run of
+program `m / BM` touches a cell outside `k8Ok`. -/
+theorem k8_pinned_not_safe (s : BlockState)
+    (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) (hp : s.pids 0 = m / BM)
+    (hBM : 0 < BM) (hG : 0 < G) (hGN : G ≤ N) (ht : outScale ≠ t) (ho : outScale ≠ out) :
+    ¬ AccessesWithin (k8Ok out outScale t N G m) (k8Body out outScale t N G BM (k8PinnedLoop N G BM)) s := by
+  intro h
+  have := h _ (Or.inr (k8_pinned_stores_past_out_scale out outScale t N G BM m s hm hp hBM hG hGN))
+  simp [k8Ok, ht, ho] at this
+
+/-- The host launch of T04:410–418 (`BM = 16`, `FP8_GSIZE = 128`): for every `m` not a multiple
+of 16 and every `N ≥ 128`, some launched program writes `out_scale[m * (N / 128)]`. -/
+theorem k8_pinned_host_stores_past_out_scale (hrow : m % 16 ≠ 0) (hN : 128 ≤ N) :
+    ∃ p < (m + 16 - 1) / 16, ∀ s : BlockState, s.regs .int [] "m" = some (Tile.scalar (m : Int)) →
+      s.pids 0 = p →
+      (outScale, m * (N / 128)) ∈ (stmtsFoot (k8Body out outScale t N 128 16 (k8PinnedLoop N 128 16)) s).2 :=
+  ⟨m / 16, program_launched (by decide) hrow, fun s hm hp =>
+    k8_pinned_stores_past_out_scale out outScale t N 128 16 m s hm hp (by decide) (by decide) hN⟩
+
 end K8
+
+/-! ## Headline theorems on the elaborated kernels -/
+
+theorem dequant_memory_safe (out input scales : RegionName) (N G BM m : Nat) (s : BlockState)
+    (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) :
+    AccessesWithin (k9Ok out input scales N G m) (_dequant_kernel out input scales N G BM).toAlgKernel.body s := by
+  rw [k9_body]; exact k9_memory_safe out input scales N G BM m s hm
+
+theorem quant_fixed_memory_safe (out outScale t : RegionName) (N G BM m : Nat) (s : BlockState)
+    (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) :
+    AccessesWithin (k8Ok out outScale t N G m) (_quant_kernel_fixed out outScale t N G BM).toAlgKernel.body s := by
+  rw [k8_fixed_body]; exact k8_fixed_memory_safe out outScale t N G BM m s hm
+
+theorem quant_stores_past_out_scale (out outScale t : RegionName) (N G BM m : Nat) (s : BlockState)
+    (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) (hp : s.pids 0 = m / BM)
+    (hBM : 0 < BM) (hG : 0 < G) (hGN : G ≤ N) :
+    (outScale, m * (N / G)) ∈ (stmtsFoot (_quant_kernel out outScale t N G BM).toAlgKernel.body s).2 := by
+  rw [k8_pinned_body]; exact k8_pinned_stores_past_out_scale out outScale t N G BM m s hm hp hBM hG hGN
+
+theorem quant_host_stores_past_out_scale (out outScale t : RegionName) (N m : Nat)
+    (hrow : m % 16 ≠ 0) (hN : 128 ≤ N) :
+    ∃ p < (m + 16 - 1) / 16, ∀ s : BlockState, s.regs .int [] "m" = some (Tile.scalar (m : Int)) →
+      s.pids 0 = p →
+      (outScale, m * (N / 128)) ∈ (stmtsFoot (_quant_kernel out outScale t N 128 16).toAlgKernel.body s).2 := by
+  rw [k8_pinned_body]; exact k8_pinned_host_stores_past_out_scale out outScale t N m hrow hN
+
+theorem quant_not_memory_safe (out outScale t : RegionName) (N G BM m : Nat) (s : BlockState)
+    (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) (hp : s.pids 0 = m / BM)
+    (hBM : 0 < BM) (hG : 0 < G) (hGN : G ≤ N) (ht : outScale ≠ t) (ho : outScale ≠ out) :
+    ¬ AccessesWithin (k8Ok out outScale t N G m) (_quant_kernel out outScale t N G BM).toAlgKernel.body s := by
+  rw [k8_pinned_body]; exact k8_pinned_not_safe out outScale t N G BM m s hm hp hBM hG hGN ht ho
+
+#axiomsClean k9_body
+#axiomsClean k8_pinned_body
+#axiomsClean k8_fixed_body
+#axiomsClean dequant_memory_safe
+#axiomsClean quant_fixed_memory_safe
+#axiomsClean quant_stores_past_out_scale
+#axiomsClean quant_host_stores_past_out_scale
+#axiomsClean quant_not_memory_safe
+#axiomsClean program_launched
 
 end VeriTile.Bench.T04.Proofs.QuantSafety
