@@ -248,6 +248,8 @@ else
              "lake env lean tests/lean/TileLangScalarPaths.lean"
              "lake build tests.lean.TileLangLoops"
              "lake env lean tests/lean/TileLangLoops.lean"
+             "lake build tests.lean.TileLangTileOps"
+             "lake env lean tests/lean/TileLangTileOps.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"

@@ -803,6 +803,7 @@ globs = [
   "tests.lean.TileLangExpr",
   "tests.lean.TileLangScalarPaths",
   "tests.lean.TileLangLoops",
+  "tests.lean.TileLangTileOps",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
