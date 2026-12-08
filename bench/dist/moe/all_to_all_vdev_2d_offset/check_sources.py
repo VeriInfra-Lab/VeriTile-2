@@ -143,9 +143,9 @@ def helper_audit_view(quotation, name):
     params = ','.join(order.split())
     constexpr = ','.join(abi['constexpr'])
     source_header, source_body = lean_quotation(quotation, source_name, raw_python=True)
-    require(source_header.strip() ==
-            f'def {source_name} : SourceProcedure := with_dist_source in\n'
-            f'  with_triton_params ({params}) constexpr_args [{constexpr}] in triton',
+    expected_header = (f'def {source_name} : SourceProcedure := with_dist_source in '
+                       f'with_triton_params ({params}) constexpr_args [{constexpr}] in triton')
+    require(source_header.split() == expected_header.split(),
             f'{name}: stored source formal/constexpr bindings differ')
     values = ', '.join(f'("{key}", .bool Bool.{str(value).lower()})' if isinstance(value, bool)
                        else f'("{key}", .nat {value})' for key, value in defaults.items())
@@ -283,6 +283,19 @@ def repair_rejection_controls(source, repaired, quotation):
         except ValueError:
             continue
         raise AssertionError('missing repair barrier was accepted')
+
+def constexpr_rejection_control(quotation):
+    expected = 'constexpr_args [num_warps,exclusive,MAJOR_ALIGN]'
+    swapped = 'constexpr_args [exclusive,num_warps,MAJOR_ALIGN]'
+    require(quotation.count(expected) == 1, 'prefix constexpr mutation no longer applies')
+    try:
+        helper_audit_view(quotation.replace(expected, swapped, 1), PREFIX)
+    except ValueError as error:
+        require(str(error) == f'{PREFIX}: stored source formal/constexpr bindings differ',
+                f'constexpr mutation rejected for wrong reason: {error}')
+        return
+    raise AssertionError('swapped constexpr order unexpectedly accepted')
+
 
 def rejection_controls(source, quotation):
     # Mutate the full-body quotation, ABI type, and original host launch separately.
@@ -430,12 +443,13 @@ def main():
     verify_repair(source, bm, quotation)
     verify_cw(source, repaired, quotation)
     rejection_controls(source, quotation)
+    constexpr_rejection_control(quotation)
     repair_rejection_controls(source, bm, quotation)
     cw_rejection_controls(source, repaired, quotation)
     verify_typed_tails(source, bm, module)
     if args.elaboration:
         verify_elaboration(module, fixture)
-    print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 20 rejection controls.')
+    print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 
