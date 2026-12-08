@@ -1,4 +1,5 @@
 import bench.dist.tutorials.T03.Proofs.HostRounds
+import VeriTile.Dist.HB
 /-! Physical memory on every completed schedule of the two K3 source roles
 selected in HostRounds. Each timing callback starts from the preceding
 callback's returned memory. -/
@@ -32,7 +33,9 @@ private theorem ctrl_mono {q a sent waited sent' waited' x} (h : Ctrl q a sent w
 private def PollSeen (q : Call) (h : List Occurrence) := (.issued receiver (poll q)) ∈ h
 private def Sent (q : Call) (init : DistState) (s : Machine) := s.pending ≠ [] ∨ Copied q init s.mem
 
-/-- The actual matching combined delivery occurs strictly before the receiver's EQ. -/
+/-- The actual matching combined delivery occurs strictly before the receiver's EQ.
+In `launch q w` the receiver issues `poll q` at most once per call (and exactly once
+in every completed run), so this split applies to the call's unique receiver EQ. -/
 def PublicationBeforePoll (q : Call) (history : List Occurrence) : Prop :=
   ∃ start pre mid post, history = pre ++ [.delivered sender (transfer q) start] ++
     mid ++ [.issued receiver (poll q)] ++ post
@@ -326,6 +329,398 @@ theorem all_selected_s7 (q : Call) (w : CellWrites) (s : DistState)
 #axiomsClean some_return
 #axiomsClean all_selected_s7
 #print_trust_assumptions all_returns
+
+/-! ### Unordered negative control (plain `putmem` + separate `SET`)
+
+Replacing K3's combined `putmem_signal_block` with a plain blocking data put
+(whose completion bumps only `.delivered sender`, not `flag q`) followed by an
+unordered `signal_op(..., NVSHMEM_SIGNAL_SET)` admits a completed S4 schedule
+from any initial state—including a stale flag—in which the receiver's `EQ`
+fires strictly before the plain data transfer is delivered. At that `EQ` point,
+the plain put is still pending and the destination bytes still hold their stale
+pre-put values (while a pre-delivery read is blocked as an in-flight access);
+once the data delivers and the receiver reads `byte q 1 0`, the completed
+history still exhibits a signed `DataRace`. -/
+
+/-- Plain blocking put for call `q`: copies the same two source bytes to PE1
+without attaching the signal write to its completion. -/
+def plainTransfer (q : Call) : Transfer :=
+  ⟨[byte q 0 0, byte q 0 1], [byte q 1 0, byte q 1 1], Bool.false,
+    some ⟨.delivered sender, .add, 1, .shmem .release⟩⟩
+
+/-- Sender's plain `putmem` initiation (no combined signal). -/
+def plainIssue (q : Call) : Emission := ⟨sender, .initiate (plainTransfer q), .noValue⟩
+
+/-- Sender's separate unordered `NVSHMEM_SIGNAL_SET` on `flag q` (no fence). -/
+def separateSignal (q : Call) : Emission := ⟨sender, .bump (setFlag q), .noValue⟩
+
+/-- Two-role variant of `launch q w` where the sender splits the combined
+put-signal into a plain `putmem` plus a separate unordered `SET`, and the
+receiver reads `byte q 1 0` in its post-`EQ` segment before retiring. -/
+def unorderedLaunch (q : Call) (w : CellWrites) : Launch Nat where
+  program a :=
+    { segment := fun pc =>
+        if a = receiver ∧ pc = 1 then
+          ⟨a, some, fun _ => {byte q 1 0}, fun _ => ∅⟩
+        else
+          ⟨a, some, fun _ => ∅, fun _ => ∅⟩
+      next := fun pc _ =>
+        if a = sender then
+          if pc = 0 then .emitGroup (plainIssue q) [] (fun _ => 1)
+          else if pc = 1 then .emitGroup (separateSignal q) [] (fun _ => 2)
+          else .finish
+        else if a = receiver then
+          if pc = 0 then .emitGroup (poll q) [] (fun _ => 1)
+          else .finish
+        else .finish }
+  start a := if a = sender ∨ a = receiver then some 0 else none
+  symm := fun _ => Bool.true
+  reach := .global
+  gridRank := fun _ => 1
+  abstractInitial := fun _ => 0
+  roster := fun _ => none
+  cells := w
+
+/-- The receiver's `EQ` occurs strictly before the plain data put's delivery. -/
+def PollBeforePlainDelivery (q : Call) (history : List Occurrence) : Prop :=
+  ∃ start pre mid post, history = pre ++ [.issued receiver (poll q)] ++
+    mid ++ [.delivered sender (plainTransfer q) start] ++ post
+
+/-- The plain data put's delivery occurs strictly before the receiver's `EQ`. -/
+def PlainDeliveryBeforePoll (q : Call) (history : List Occurrence) : Prop :=
+  ∃ start pre mid post, history = pre ++ [.delivered sender (plainTransfer q) start] ++
+    mid ++ [.issued receiver (poll q)] ++ post
+
+private def plainTicket (q : Call) (init : DistState) : Outstanding :=
+  ⟨sender, plainTransfer q, 1, some [init.cell (byte q 0 0), init.cell (byte q 0 1)]⟩
+
+private def uOpen (s : Config Nat) (a : Agent) (x : Emission) (pc : Nat) : Config Nat :=
+  { s with
+    history := s.history ++ [.segment a ∅ ∅]
+    pc := Function.update s.pc a (some (.waiting x [] (fun _ => pc + 1))) }
+
+private def uFired (s : Config Nat) (a : Agent) (x : Emission) (pc : Nat)
+    (m : DistState) (p : List Outstanding) : Config Nat :=
+  { s with
+    mem := m
+    pending := p
+    history := (uOpen s a x pc).history ++ [.issued a x]
+    pc := Function.update (uOpen s a x pc).pc a (some (.ready (pc + 1))) }
+
+private theorem uTurn {q w} {s : Config Nat} {a x pc m p ret}
+    (ready : s.pc a = some (.ready pc))
+    (emptySeg : ¬ (a = receiver ∧ pc = 1))
+    (nextEq : ((unorderedLaunch q w).program a).next pc s.mem = .emitGroup x [] (fun _ => pc + 1))
+    (owns : x.actor.within a)
+    (access : x.event.AccessibleBy (unorderedLaunch q w).symm x.actor)
+    (free : ∀ k b mode, (k, b, mode) ∈ x.event.accesses → ¬ InFlight (uOpen s a x pc).trace b)
+    (ordered : ¬ PendingFence (uOpen s a x pc).toMachine x)
+    (make : Fire (unorderedLaunch q w) (uOpen s a x pc).toMachine x m p ret) :
+    Run (unorderedLaunch q w) s [.agent a, .agent a] (uFired s a x pc m p) := by
+  refine .cons (t := uOpen s a x pc) ?_ (.cons ?_ (.nil _))
+  · have st := step.segment (l := unorderedLaunch q w) (s := s) (a := a) (pc := pc) (mem := s.mem)
+      ready rfl (by simp [unorderedLaunch, emptySeg]) (by simp [unorderedLaunch, emptySeg])
+      (by simp [unorderedLaunch, emptySeg])
+    rw [nextEq] at st
+    simpa [unorderedLaunch, emptySeg, uOpen, Next.cursor] using st
+  · exact .fire (h := x) (t := []) (k := fun _ => pc + 1) (values := [ret])
+      (by simp [uOpen]) (by simpa using owns) (.cons access free ordered make (.nil _))
+
+private theorem uAppend {l : Launch Nat} {s m t : Config Nat} {xs ys : Schedule}
+    (first : Run l s xs m) (second : Run l m ys t) : Run l s (xs ++ ys) t := by
+  induction first with
+  | nil => exact second
+  | cons one _ ih => exact .cons one (ih second)
+
+private theorem uFlagClear (q : Call) (tr : Trace)
+    (only : ∀ a t, (a, Event.initiate t) ∈ tr → flag q ∉ t.dst) : ¬ InFlight tr (flag q) := by
+  rintro ⟨t, pos, mem⟩
+  have zero : tr.countP (fun z => z.2 = .initiate t) = 0 :=
+    List.countP_eq_zero.mpr fun ⟨a, e⟩ hz isT => by
+      have same : e = .initiate t := by simpa using isT
+      subst e; exact only _ _ hz mem
+  simp [Transfer.pending, zero] at pos
+
+private theorem uAdjacentUnordered {P} (l : Launch P) (h : History) (p : Addr)
+    {i a t start b rs ws}
+    (src : h[i]? = some (.delivered a t start))
+    (dst : h[i + 1]? = some (.segment b rs ws)) :
+    ¬ HB l h p i (i + 1) := by
+  intro hb
+  cases hb with
+  | tail prev last =>
+    obtain ⟨_, _, _, _, lt, _⟩ := last
+    have first := HB.lt prev
+    omega
+  | single edge =>
+    obtain ⟨x, y, ex, ey, _, po | round | issue | sync | count | m6 | quiet⟩ := edge
+    all_goals rw [src] at ex; rw [dst] at ey; cases ex; cases ey
+    · obtain ⟨_, e, _⟩ := po; cases e
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bad, _⟩ := round
+      simp [src, Occurrence.event?] at bad
+    · obtain ⟨_, _, _, eq⟩ := issue; cases eq
+    · obtain ⟨_, _, _, _, _, eq, _⟩ := sync; cases eq
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, bad, _⟩ := count
+      simp [dst, Occurrence.event?] at bad
+    · obtain ⟨_, _, _, _, bad, _⟩ := m6.target
+      simp [dst, Occurrence.event?] at bad
+    · obtain ⟨_, _, _, _, bad, _⟩ := quiet.target
+      simp [dst, Occurrence.event?] at bad
+
+/-- Negative control for `publication_before_poll`: when K3's combined
+put-signal is split into a plain `putmem` plus a separate unordered `SET`,
+every call `q` and initial state `init` (including stale flags) admits a
+completed S4 schedule in which:
+1. At the intermediate state `mid` immediately after `EQ` fires, `plainTransfer q`
+   is still pending and `byte q 1 0` is in flight, both destination bytes still
+   hold their stale pre-put values from `init`, and the receiver's post-`EQ`
+   read segment cannot step before delivery.
+2. Continuing with delivery and both retirements reaches `Complete f`, where
+   `EQ` (index 5) strictly precedes plain delivery (index 6), violating both
+   `PublicationBeforePoll` and `PlainDeliveryBeforePoll`, and the adjacent
+   delivery write and post-`EQ` read of `byte q 1 0` form a signed `DataRace`. -/
+theorem unordered_completed_poll_before_delivery (q : Call) (w : CellWrites) (init : DistState) :
+    let l := unorderedLaunch q w
+    ∃ mid f,
+      Run l (l.initial init)
+        [.agent sender, .agent sender, .agent sender, .agent sender,
+          .agent receiver, .agent receiver] mid ∧
+      mid.history[5]? = some (.issued receiver (poll q)) ∧
+      mid.pending = [plainTicket q init] ∧
+      InFlight mid.trace (byte q 1 0) ∧
+      mid.mem.cell (flag q) = .of .nat q.count ∧
+      mid.mem.cell (byte q 1 0) = init.cell (byte q 1 0) ∧
+      mid.mem.cell (byte q 1 1) = init.cell (byte q 1 1) ∧
+      (¬ ∃ next, step l mid (.agent receiver) next) ∧
+      Run l mid [.delivery 1, .agent receiver, .agent sender] f ∧
+      Complete f ∧
+      f.history[5]? = some (.issued receiver (poll q)) ∧
+      f.history[6]? = some (.delivered sender (plainTransfer q) 1) ∧
+      PollBeforePlainDelivery q f.history ∧
+      ¬ PublicationBeforePoll q f.history ∧
+      ¬ PlainDeliveryBeforePoll q f.history ∧
+      DataRace l f.history ∧
+      (∀ i : Fin 2, f.mem.cell (byte q 1 i) = init.cell (byte q 0 i)) := by
+  dsimp only
+  let l := unorderedLaunch q w
+  let s0 := l.initial init
+  let s1 := uFired s0 sender (plainIssue q) 0 init [plainTicket q init]
+  let s2 := uFired s1 sender (separateSignal q) 1 (w.put init (flag q) (.of .nat q.count))
+    [plainTicket q init]
+  let mid := uFired s2 receiver (poll q) 0 s2.mem s2.pending
+  let eng : Bump := ⟨.delivered sender, .add, 1, .shmem .release⟩
+  let deliv : Config Nat :=
+    { mid with
+      mem := deliverMemory w mid.toMachine (plainTicket q init) eng 0
+      pending := []
+      history := mid.history ++ [.delivered sender (plainTransfer q) 1] }
+  let recvDone : Config Nat :=
+    { deliv with
+      history := deliv.history ++ [.segment receiver {byte q 1 0} ∅]
+      pc := Function.update deliv.pc receiver none }
+  let f : Config Nat :=
+    { recvDone with
+      history := recvDone.history ++ [.segment sender ∅ ∅]
+      pc := Function.update recvDone.pc sender none }
+  have r1 : Run l s0 [.agent sender, .agent sender] s1 := by
+    apply uTurn
+    · simp [s0, l, Launch.initial, unorderedLaunch]
+    · intro h; exact apart h.1
+    · simp [unorderedLaunch]
+    · rfl
+    · rintro k p m hp
+      simp [plainIssue, plainTransfer, Event.accesses] at hp
+      rcases hp with hp | hp <;> rcases hp with ⟨rfl, rfl, rfl⟩ <;> exact ⟨trivial, Or.inl rfl⟩
+    · simp [uOpen, s0, Launch.initial, Machine.trace, Occurrence.event?, InFlight, Transfer.pending]
+    · simp [PendingFence, uOpen, s0, Launch.initial]
+    · exact Fire.initiate _ _ rfl
+  have r2 : Run l s1 [.agent sender, .agent sender] s2 := by
+    apply uTurn
+    · simp [s1, uFired, uOpen]
+    · intro h; exact apart h.1
+    · simp [unorderedLaunch]
+    · rfl
+    · rintro k p m hp
+      change (k, p, m) ∈ [(_, flag q, _)] at hp
+      simp only [List.mem_singleton, Prod.mk.injEq] at hp
+      rw [hp.2.1]; exact ⟨trivial, Or.inr rfl⟩
+    · rintro k p m hp
+      change (k, p, m) ∈ [(_, flag q, _)] at hp
+      simp only [List.mem_singleton, Prod.mk.injEq] at hp
+      rw [hp.2.1]
+      apply uFlagClear
+      intro a t mem
+      simp [uOpen, s1, uFired, s0, Launch.initial, Machine.trace, Occurrence.event?,
+        plainIssue] at mem
+      obtain ⟨_, rfl⟩ := mem
+      simp [plainTransfer, (flag_other q 1 0).symm, (flag_other q 1 1).symm]
+    · rintro (⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩ | ⟨⟨_, _, ev⟩, _⟩)
+      swap
+      · cases ev -- M6 (#1228): the separate `SET` is a word bump, not a PE-barrier arrival.
+      cases i with
+      | zero => simp [uOpen, s1, uFired, s0, Launch.initial, Occurrence.event?] at atFence
+      | succ i => cases i with
+        | zero => simp [uOpen, s1, uFired, s0, Launch.initial, Occurrence.event?, plainIssue] at atFence
+        | succ i => cases i <;> simp [uOpen, s1, uFired, s0, Launch.initial, Occurrence.event?] at atFence
+    · exact Fire.bump _ _ 0 (by intro h; cases h)
+  have r3 : Run l s2 [.agent receiver, .agent receiver] mid := by
+    apply uTurn
+    · simp [s2, s1, uFired, uOpen, s0, l, Launch.initial, unorderedLaunch, Ne.symm apart]
+    · intro h; cases h.2
+    · simp [unorderedLaunch, Ne.symm apart]
+    · rfl
+    · rintro k p m hp
+      change (k, p, m) ∈ [(_, flag q, _)] at hp
+      simp only [List.mem_singleton, Prod.mk.injEq] at hp
+      rw [hp.2.1]; exact ⟨trivial, Or.inl rfl⟩
+    · rintro k p m hp
+      change (k, p, m) ∈ [(_, flag q, _)] at hp
+      simp only [List.mem_singleton, Prod.mk.injEq] at hp
+      rw [hp.2.1]
+      apply uFlagClear
+      intro a t mem
+      simp [uOpen, s2, s1, uFired, s0, Launch.initial, Machine.trace, Occurrence.event?,
+        plainIssue, separateSignal] at mem
+      obtain ⟨_, rfl⟩ := mem
+      simp [plainTransfer, (flag_other q 1 0).symm, (flag_other q 1 1).symm]
+    · simp [PendingFence, poll]
+    · apply Fire.wait receiver (.word (flag q)) .eq q.count (.shmem .acquire) q.count _ rfl
+      change ((w.put init (flag q) (.of .nat q.count)).cell (flag q)).readAs .nat = _
+      rw [w.read_same]; rfl
+  have midInFlight : InFlight mid.trace (byte q 1 0) := by
+    refine ⟨plainTransfer q, ?_, by simp [plainTransfer]⟩
+    simp [mid, s2, s1, uFired, uOpen, s0, Launch.initial, Machine.trace, Occurrence.event?,
+      plainIssue, separateSignal, poll, Transfer.pending]
+  have midBlocked : ¬ ∃ next, step l mid (.agent receiver) next := by
+    rintro ⟨next, st⟩
+    have atPC : mid.pc receiver = some (.ready 1) := by simp [mid, uFired, uOpen]
+    cases st with
+    | fire hpc _ _ => rw [atPC] at hpc; cases hpc
+    | segment hpc code _ access _ =>
+      rw [atPC] at hpc; cases hpc
+      subst code
+      have hmem : byte q 1 0 ∈
+          ((l.program receiver).segment 1).reads mid.mem ∪
+          ((l.program receiver).segment 1).writes mid.mem := by
+        simp [l, unorderedLaunch]
+      exact (access (byte q 1 0) hmem).2 midInFlight
+  have dStep : step l mid (.delivery 1) deliv := by
+    apply step.deliver (pre := []) (post := []) (o := plainTicket q init) (b := eng) (old := 0)
+    · rfl
+    · rfl
+    · intro _
+      change some (Counter.value l.initialCount mid.trace (.delivered sender)) = some 0
+      simp [l, unorderedLaunch, Launch.initialCount, mid, s2, s1, uFired, uOpen, s0,
+        Launch.initial, Machine.trace, Occurrence.event?, plainIssue, separateSignal, poll,
+        Counter.value, Event.bump?, setFlag]
+    · simp
+    · intro p hp; cases hp
+    · intro k p m hp
+      simp [plainTicket, plainTransfer, Event.accesses, Bump.accesses] at hp
+      rcases hp with hp | hp <;> rcases hp with ⟨rfl, rfl, rfl⟩ <;> exact ⟨trivial, Or.inr rfl⟩
+    · simp
+  have delivDrained : ¬ InFlight deliv.trace (byte q 1 0) := by
+    rintro ⟨t, pos, _⟩
+    by_cases eq : t = plainTransfer q
+    · subst eq
+      simp [deliv, mid, s2, s1, uFired, uOpen, s0, Launch.initial, Machine.trace,
+        Occurrence.event?, plainIssue, separateSignal, poll, Transfer.pending] at pos
+    · have zero : deliv.trace.countP (fun z => z.2 = .initiate t) = 0 := by
+        simp [deliv, mid, s2, s1, uFired, uOpen, s0, Launch.initial, Machine.trace,
+          Occurrence.event?, plainIssue, separateSignal, poll, Ne.symm eq]
+      simp [Transfer.pending, zero] at pos
+  have rRecv : step l deliv (.agent receiver) recvDone := by
+    have st := step.segment (l := l) (s := deliv) (a := receiver) (pc := 1) (mem := deliv.mem)
+      (by simp [deliv, mid, uFired, uOpen]) rfl (by simp [l, unorderedLaunch])
+      (by
+        intro p hp
+        have hp' : p = byte q 1 0 := by simpa [l, unorderedLaunch] using hp
+        subst hp'
+        exact ⟨⟨trivial, Or.inl rfl⟩, delivDrained⟩)
+      (by simp [l, unorderedLaunch])
+    simpa [l, unorderedLaunch, recvDone, Next.cursor, Ne.symm apart] using st
+  have rSend : step l recvDone (.agent sender) f := by
+    have st := step.segment (l := l) (s := recvDone) (a := sender) (pc := 2) (mem := recvDone.mem)
+      (by simp [recvDone, deliv, mid, s2, uFired, uOpen, apart]) rfl
+      (by simp [l, unorderedLaunch, apart])
+      (by simp [l, unorderedLaunch, apart])
+      (by simp [l, unorderedLaunch, apart])
+    simpa [l, unorderedLaunch, f, Next.cursor, apart] using st
+  have fHist : f.history =
+      [.segment sender ∅ ∅, .issued sender (plainIssue q),
+       .segment sender ∅ ∅, .issued sender (separateSignal q),
+       .segment receiver ∅ ∅, .issued receiver (poll q),
+       .delivered sender (plainTransfer q) 1,
+       .segment receiver {byte q 1 0} ∅,
+       .segment sender ∅ ∅] := by
+    simp [f, recvDone, deliv, mid, s2, s1, uFired, uOpen, s0, Launch.initial]
+  have fComplete : Complete f := by
+    refine ⟨?_, by simp [f, recvDone, deliv]⟩
+    intro a
+    by_cases hs : a = sender
+    · subst hs; simp [f]
+    · by_cases hr : a = receiver
+      · subst hr; simp [f, recvDone, hs]
+      · simp [f, recvDone, deliv, mid, s2, s1, uFired, uOpen, s0, l, Launch.initial,
+          unorderedLaunch, hs, hr]
+  have noCombinedBefore : ¬ PublicationBeforePoll q f.history := by
+    rintro ⟨start, pre, rest, post, hEq⟩
+    have hmem : Occurrence.delivered sender (transfer q) start ∈ f.history := by
+      rw [hEq]; simp
+    rw [fHist] at hmem
+    simp [transfer, plainTransfer, setFlag] at hmem
+  have noPlainBefore : ¬ PlainDeliveryBeforePoll q f.history := by
+    rintro ⟨start, pre, rest, post, hEq⟩
+    have hLen : pre.length + 1 + rest.length + 1 + post.length = 9 := by
+      have h := congrArg List.length hEq
+      rw [fHist] at h
+      simp at h
+      omega
+    have hDeliv : f.history[pre.length]? = some (.delivered sender (plainTransfer q) start) := by
+      rw [hEq]
+      simp
+    have hPoll : f.history[pre.length + 1 + rest.length]? = some (.issued receiver (poll q)) := by
+      rw [hEq]
+      have hpreLen : (pre ++ [Occurrence.delivered sender (plainTransfer q) start] ++ rest).length =
+          pre.length + 1 + rest.length := by simp; omega
+      rw [← hpreLen, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]
+      simp
+    have hDelivIdx : pre.length = 6 := by
+      rw [fHist] at hDeliv
+      have hlt : pre.length < 9 := by omega
+      interval_cases h : pre.length <;> simp at hDeliv ⊢
+    have hPollIdx : pre.length + 1 + rest.length = 5 := by
+      rw [fHist] at hPoll
+      have hlt : pre.length + 1 + rest.length < 9 := by omega
+      interval_cases h : (pre.length + 1 + rest.length) <;> simp [apart] at hPoll ⊢
+    omega
+  have fRace : DataRace l f.history := by
+    have h6 : f.history[6]? = some (.delivered sender (plainTransfer q) 1) := by rw [fHist]; rfl
+    have h7 : f.history[7]? = some (.segment receiver {byte q 1 0} ∅) := by rw [fHist]; rfl
+    refine ⟨6, 7, _, _, byte q 1 0, .store, .load, .plain, .plain, by omega, h6, h7, ?_,
+      Set.mem_singleton _, Or.inl rfl, by simp [Mode.AtomicFor],
+      uAdjacentUnordered l f.history (byte q 1 0) h6 h7⟩
+    change (_, _, _) ∈ (Event.complete (plainTransfer q)).accesses
+    simp [Event.accesses, plainTransfer]
+  have fCopied : ∀ i : Fin 2, f.mem.cell (byte q 1 i) = init.cell (byte q 0 i) := by
+    intro i
+    have diff : byte q 1 0 ≠ byte q 1 1 := by simp [byte]
+    fin_cases i <;>
+      simp [f, recvDone, deliv, deliverMemory, plainTicket, plainTransfer, eng, bumpMem,
+        w.read_same, w.read_other, diff]
+  refine ⟨mid, f, uAppend (uAppend r1 r2) r3,
+    by simp [mid, s2, s1, uFired, uOpen, s0, Launch.initial], rfl, midInFlight,
+    w.read_same _ _ _, w.read_other _ _ _ _ (flag_other q 1 0),
+    w.read_other _ _ _ _ (flag_other q 1 1), midBlocked,
+    .cons dStep (.cons rRecv (.cons rSend (.nil _))), fComplete,
+    by rw [fHist]; rfl, by rw [fHist]; rfl,
+    ⟨1, [.segment sender ∅ ∅, .issued sender (plainIssue q), .segment sender ∅ ∅,
+         .issued sender (separateSignal q), .segment receiver ∅ ∅], [],
+        [.segment receiver {byte q 1 0} ∅, .segment sender ∅ ∅], by simp [fHist]⟩,
+    noCombinedBefore, noPlainBefore, fRace, fCopied⟩
+
+#axiomsClean unordered_completed_poll_before_delivery
+#print_trust_assumptions unordered_completed_poll_before_delivery
 
 end
 end VeriTile.Bench.T03.HostRounds
