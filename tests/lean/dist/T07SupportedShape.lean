@@ -274,8 +274,9 @@ theorem source_words :
     (k:=128) (bn:=256) (bk:=64) (v:=1) (sms:=⟨6,by decide⟩) (by decide) (entry 128 1)
     hpid (by rfl') (by rfl') (by rfl') seen
 
-/-- The largest legal count survives signed multiplication and ceiling division.
-The zero-size branch also covers a block-size operand exactly at 2³¹. -/
+/-- The largest legal count (for which `Geometry.launchAccepts` holds) survives
+signed multiplication and ceiling division. The zero-size branch also covers the
+model edge of a block-size operand at 2³¹. -/
 theorem signed_edges :
     Persistent.prologue32 (2^31-1) 256 64 1 256 64 132 0 =
       (2147483647,1,1,2147483647,8,((2147483647/132+1 : Nat) : Int)) ∧
