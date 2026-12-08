@@ -453,7 +453,7 @@ private theorem uAdjacentUnordered {P} (l : Launch P) (h : History) (p : Addr)
     have first := HB.lt prev
     omega
   | single edge =>
-    obtain ⟨x, y, ex, ey, _, po | round | issue | sync | count⟩ := edge
+    obtain ⟨x, y, ex, ey, _, po | round | issue | sync | count | m6 | quiet⟩ := edge
     all_goals rw [src] at ex; rw [dst] at ey; cases ex; cases ey
     · obtain ⟨_, e, _⟩ := po; cases e
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bad, _⟩ := round
@@ -461,6 +461,10 @@ private theorem uAdjacentUnordered {P} (l : Launch P) (h : History) (p : Addr)
     · obtain ⟨_, _, _, eq⟩ := issue; cases eq
     · obtain ⟨_, _, _, _, _, eq, _⟩ := sync; cases eq
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, bad, _⟩ := count
+      simp [dst, Occurrence.event?] at bad
+    · obtain ⟨_, _, _, _, bad, _⟩ := m6.target
+      simp [dst, Occurrence.event?] at bad
+    · obtain ⟨_, _, _, _, bad, _⟩ := quiet.target
       simp [dst, Occurrence.event?] at bad
 
 /-- Negative control for `publication_before_poll`: when K3's combined
@@ -550,7 +554,9 @@ theorem unordered_completed_poll_before_delivery (q : Call) (w : CellWrites) (in
         plainIssue] at mem
       obtain ⟨_, rfl⟩ := mem
       simp [plainTransfer, (flag_other q 1 0).symm, (flag_other q 1 1).symm]
-    · rintro ⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩
+    · rintro (⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩ | ⟨⟨_, _, ev⟩, _⟩)
+      swap
+      · cases ev -- M6 (#1228): the separate `SET` is a word bump, not a PE-barrier arrival.
       cases i with
       | zero => simp [uOpen, s1, uFired, s0, Launch.initial, Occurrence.event?] at atFence
       | succ i => cases i with
