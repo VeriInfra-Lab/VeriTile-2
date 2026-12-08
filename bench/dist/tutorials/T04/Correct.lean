@@ -385,8 +385,9 @@ theorem hostReturn_join_blocks_before_cta_exit (p : GridParams) (reach : ShmemRe
   HostReturnGrid.join_blocks_before_cta_exit p reach w init hjoin0 d
 
 /-- B3(b) join-bookkeeping negative control 2: even with `withQuiet = true`, violating
-`InitializedJoinWords` with a stale `joinWord q.2 = p.W` allows `hostActor q.2` to fire
-`hostJoin` and execute `hostReadSegment` before any CTA exits, breaking `DRF` and `Safe`. -/
+`InitializedJoinWords` with a stale `joinWord q.2 = p.W` gives a run whose history contains
+`hostActor q.2`'s `hostReadSegment` and a delivery of `dataTx q` and has a signed `DataRace`, so
+`¬ DRF` and `¬ Safe`. -/
 theorem hostReturn_stale_join_allows_premature_host_read (p : GridParams) (reach : ShmemReach)
     (w : CellWrites) (init : DistState) (q : Delivered.Route p.W) (idx : Nat)
     (hidx : idx < p.layout.count q.1 q.2 * p.H)
