@@ -292,5 +292,300 @@ theorem launch_owner_iterations {w l rows bm rank N K bn bk value : Nat} {sms : 
 #axiomsClean launch_owner_iterations
 #print_trust_assumptions launch_owner_iterations
 
+private def w32 (x : Int) : Int := (BitVec.ofInt 32 x).toInt
+private theorem fits {x : Nat} (h : x < 2^31) : w32 x = (x:Int) := by
+  unfold w32
+  apply BitVec.toInt_ofInt_eq_self (by decide) <;> norm_num
+  omega
+private def ceil32 (v b : Nat) : Int :=
+  w32 ((w32 (w32 v + w32 (w32 b - 1))).tdiv (w32 b))
+private theorem ceil_guard {v b : Nat} (pos : 0 < b) (bound : v + b ≤ 2^31) :
+    ceil32 v b = (↑(Geometry.cdiv v b):Int) := by
+  by_cases huge : b = 2^31
+  · have : v = 0 := by omega
+    subst v; subst b; decide
+  have small : b < 2^31 := by omega
+  have vfit : v < 2^31 := by omega
+  have bm1 : ((b:Int)-1) = (↑(b-1:Nat):Int) := by omega
+  have sum : (v:Int)+(↑(b-1:Nat):Int) = (↑(v+b-1:Nat):Int) := by omega
+  unfold ceil32 Geometry.cdiv
+  rw [fits vfit, fits small, bm1, fits (x:=b-1) (by omega), sum,
+      fits (x:=v+b-1) (by omega), ← Int.ofNat_tdiv]
+  apply fits
+  have := Nat.div_le_self (v+b-1) b
+  omega
+
+/-- Signed-width evaluation of the scalar K17 prologue, in source order. Truncating
+division and remainder follow Triton's signed integer arithmetic. -/
+def prologue32 (m n k bm bn bk sms pid : Nat) : Int × Int × Int × Int × Int × Int :=
+  let nr := ceil32 m bm
+  let nc := ceil32 n bn
+  let nk := ceil32 k bk
+  let total := w32 (nr * nc)
+  let group := w32 (8 * nc)
+  let quotient := w32 (total.tdiv (w32 sms))
+  let extra := w32 pid < w32 (total.tmod (w32 sms))
+  let budget := if extra then w32 (quotient+1) else quotient
+  (nr,nc,nk,total,group,w32 (nk * budget))
+
+/-- The three ceiling divisions, tile product, group span and per-CTA K-block
+range computed at signed width equal their source-level natural-number values
+under the fixed host preflight and the physical CTA's grid bound. -/
+theorem prologue32_exact {w l rows bm rank n k bn bk : Nat} {sms : Fin (2^31)} {pid : Nat}
+    (accepted : Geometry.launchAccepts w l rows bm rank n k bn bk sms = Bool.true)
+    (launched : pid < sms.val) :
+    let nr := Geometry.cdiv (w*rows) bm
+    let nc := Geometry.cdiv n bn
+    let nk := Geometry.cdiv k bk
+    let total := nr*nc
+    prologue32 (w*rows) n k bm bn bk sms pid =
+      ((nr:Int),(nc:Int),(nk:Int),(total:Int),(↑(8*nc:Nat):Int),(↑(nk*(total/sms + if pid < total%sms then 1 else 0)):Int)) := by
+  let nr := Geometry.cdiv (w*rows) bm
+  let nc := Geometry.cdiv n bn
+  let nk := Geometry.cdiv k bk
+  let total := nr*nc
+  simp only [Geometry.launchAccepts,Bool.and_eq_true,decide_eq_true_eq,max_le_iff,max_lt_iff] at accepted
+  obtain ⟨host,nb,kb,sp,⟨⟨mbound,nbound⟩,kbound⟩,⟨tbound,gbound⟩,bbound⟩ := accepted
+  have mb := ((Geometry.hostAccepts_iff ..).mp host).2.2.2.1
+  have hq : total / sms.val < 2^31 := lt_of_le_of_lt (Nat.div_le_self ..) tbound
+  have hr : total % sms.val < 2^31 := lt_trans (Nat.mod_lt _ sp) sms.isLt
+  have hbudget := turns_le_ceiling (total:=total) (pid:=pid) sp
+  have rend : nk * turns total sms pid < 2^31 := lt_of_le_of_lt (Nat.mul_le_mul_left _ hbudget) bbound
+  have tfit : turns total sms pid < 2^31 := by
+    by_cases zero : total = 0
+    · simp [zero,turns]
+    have cle : Geometry.cdiv total sms ≤ total := by
+      apply (Nat.div_le_iff_le_mul_add_pred sp).mpr
+      have h := Nat.mul_le_mul_right total sp
+      simp only [Nat.one_mul] at h
+      omega
+    exact lt_of_le_of_lt (le_trans hbudget cle) tbound
+  change prologue32 (w*rows) n k bm bn bk sms pid =
+    ((nr:Int),(nc:Int),(nk:Int),(total:Int),(↑(8*nc:Nat):Int),(↑(nk*turns total sms pid):Int))
+  unfold prologue32
+  rw [ceil_guard mb mbound,ceil_guard nb nbound,ceil_guard kb kbound]
+  change (_,_,_,w32 ((nr:Int)*nc),w32 (8*(nc:Int)),_) = _
+  have product : w32 ((nr:Int)*nc) = (total:Int) := by
+    exact_mod_cast fits (x:=nr*nc) tbound
+  have span : w32 (8*(nc:Int)) = (↑(8*nc:Nat):Int) := by
+    exact_mod_cast fits (x:=8*nc) gbound
+  rw [product,span,fits sms.isLt,fits (lt_trans launched sms.isLt),← Int.ofNat_tdiv,← Int.ofNat_tmod,fits hq,fits hr]
+  have turn : (if (pid:Int) < (↑(total%sms.val:Nat):Int) then w32 ((↑(total/sms.val:Nat):Int)+1) else (↑(total/sms.val:Nat):Int)) = (↑(turns total sms pid):Int) := by
+    simp only [Int.ofNat_lt]
+    unfold turns at *
+    split <;> rename_i h
+    · simp only [h,if_true] at *
+      exact_mod_cast fits (x:=total/sms.val+1) tfit
+    · simp
+  rw [turn]
+  have word : w32 ((nk:Int)*(↑(turns total sms pid):Int)) = (↑(nk*turns total sms pid):Int) := by
+    exact_mod_cast fits (x:=nk*turns total sms pid) rend
+  rw [word]
+
+#axiomsClean prologue32_exact
+private def keep (reg : RegName) : Stmt → Bool
+  | .ifThen _ yes => yes.all (other reg)
+  | st => other reg st
+private theorem keptStep (st : Stmt) (s t : BlockState) (reg : RegName) {dtype : TileDType}
+    (checked : keep reg st = Bool.true) (one : stepStmt st s = some t) :
+    t.regs dtype [] reg = s.regs dtype [] reg := by
+  cases st <;> try contradiction
+  case assign d sh name e => exact assignFrame (.assign d sh name e) s t reg checked one
+  case ifThen c yes =>
+    rw [stepStmt] at one
+    cases val : evalOp c s with
+    | none => simp [val] at one
+    | some v =>
+      simp only [val, bind, Option.bind_some] at one
+      split at one
+      · exact frame yes s t reg checked one
+      · cases one; rfl
+private theorem kept (xs : List Stmt) (s t : BlockState) (reg : RegName) {dtype : TileDType}
+    (check : xs.all (keep reg) = Bool.true) (run : stepStmts xs s = some t) :
+    t.regs dtype [] reg = s.regs dtype [] reg := by
+  induction xs generalizing s with
+  | nil => simp only [stepStmts,Option.some.injEq] at run; subst t; rfl
+  | cons a rest ih =>
+    simp only [List.all_cons,Bool.and_eq_true] at check
+    rw [stepStmts] at run
+    cases h : stepStmt a s with
+    | none => simp [h] at run
+    | some v => exact (ih v check.2 (by simpa [h] using run)).trans (keptStep a s v reg check.1 h)
+/-- Read the five named K17 scalar registers and the length of its *actual*
+frontend loop range after executing the full quoted prelude. -/
+def observedValues (body : Body) (s : BlockState) : Option (Int × Int × Int × Int × Int × Int) := do
+  let [.code pre,.loop idx rng _] := body.nodes | none
+  let f ← pre.foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) s
+  let read (r : RegName) := (f.regs .int [] r).map fun x => x.data PUnit.unit
+  return (←read "num_pid_m",←read "num_pid_n",←read "k_tiles",←read "num_tiles",
+    ←read "num_pid_in_group",((←iterationBindings f idx rng).length:Int))
+
+/-- On the accepted host domain, signed-width replay of the K17 prologue equals
+all six observed source values. The input supplies host M/N/K and a physical
+program ID. No intermediate count is assumed. -/
+theorem source_prologue32 {w l rows bm rank n k bn bk v : Nat} {sms : Fin (2^31)}
+    (accepts : Geometry.launchAccepts w l rows bm rank n k bn bk sms = Bool.true)
+    (s : BlockState) (pid : s.pids 0 < sms.val)
+    (hm : s.regs .int [] "M" = some (Tile.scalar (↑(w*rows:Nat):Int)))
+    (hn : s.regs .int [] "N" = some (Tile.scalar (n:Int)))
+    (hk : s.regs .int [] "K" = some (Tile.scalar (k:Int))) {seen}
+    (ran : observedValues (sourceBody Bool.true (w*rows) n k rank w bm bn bk 8 sms v l sms.isLt) s = some seen) :
+    seen = prologue32 (w*rows) n k bm bn bk sms (s.pids 0) := by
+  let body := sourceBody Bool.true (w*rows) n k rank w bm bn bk 8 sms v l sms.isLt
+  let pre := getCode body
+  let nr := Geometry.cdiv (w*rows) bm
+  let nc := Geometry.cdiv n bn
+  let nk := Geometry.cdiv k bk
+  let total := nr*nc
+  have h := accepts
+  simp only [Geometry.launchAccepts,Bool.and_eq_true,decide_eq_true_eq] at h
+  have origin := firstFive s (w*rows) n k bm bn bk hm hn hk ((Geometry.hostAccepts_iff ..).mp h.1).2.2.2.1 h.2.1 h.2.2.1
+  let counted := countsState s nr nc nk
+  let prev := (pre.drop 5).take 16
+  let afterSpan := pre.drop 22
+  let span := seti "num_pid_in_group" (muli (ni 8) (vr "num_pid_n"))
+  have quoted : pre = countsOps bm bn bk ++ (prev ++ span :: afterSpan) := by rfl
+  let read (f : BlockState) (r : RegName) := (f.regs .int [] r).map fun x => x.data PUnit.unit
+  let pack (f : BlockState) := do
+    return (←read f "num_pid_m",←read f "num_pid_n",←read f "k_tiles",←read f "num_tiles",
+       ←read f "num_pid_in_group", ((←iterationBindings f "_" (.intRange first last stride)).length:Int))
+  change ((pre.foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) s).bind pack) = some seen at ran
+  rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3)] at ran
+  cases doneFull : stepStmts pre s with
+  | none => simp [doneFull] at ran
+  | some f =>
+    rw [doneFull] at ran
+    have path := doneFull
+    rw [quoted,stepStmts.append_some origin] at path
+    obtain ⟨mid,prior,rest⟩ := stepStmts.append_some_iff.mp path
+    have col : mid.regs .int [] "num_pid_n" = some (Tile.scalar (nc:Int)) :=
+      (kept prev counted mid "num_pid_n" (by rfl) prior).trans (by rfl')
+    have assign := nat_step mid "num_pid_in_group" _ (8*nc) (eval_muli (ni 8) (vr "num_pid_n") mid 8 nc
+      (literal mid 8) (by rw [vr,evalOp_ref]; exact col))
+    rw [stepStmts.cons_some assign] at rest
+    have group : f.regs .int [] "num_pid_in_group" = some (Tile.scalar (↑(8*nc:Nat):Int)) :=
+      (kept afterSpan _ f "num_pid_in_group" (by rfl) rest).trans (by rfl')
+    have tail : stepStmts (pre.drop 5) counted = some f := by
+      have eq : pre = countsOps bm bn bk ++ pre.drop 5 := by rfl
+      rw [eq,stepStmts.append_some origin] at doneFull
+      exact doneFull
+    have survive (r : RegName) (protect : (pre.drop 5).all (keep r) = Bool.true) :
+        f.regs .int [] r = counted.regs .int [] r := kept _ _ _ r protect tail
+    have row : f.regs .int [] "num_pid_m" = some (Tile.scalar (nr:Int)) :=
+       (survive _ (by rfl)).trans (by rfl')
+    have col' : f.regs .int [] "num_pid_n" = some (Tile.scalar (nc:Int)) :=
+       (survive _ (by rfl)).trans (by rfl')
+    have ks : f.regs .int [] "k_tiles" = some (Tile.scalar (nk:Int)) :=
+       (survive _ (by rfl)).trans (by rfl')
+    have num : f.regs .int [] "num_tiles" = some (Tile.scalar (total:Int)) :=
+       (survive _ (by rfl)).trans (by rfl')
+    cases hb : iterationBindings f "_" (.intRange first last stride) with
+    | none => simp [pack,read,row,col',ks,num,group,hb] at ran
+    | some xs =>
+      -- Recover the physical PID and the three derived inputs at the scalar cut.
+      have eq : pre = countsOps bm bn bk ++ (((pre.drop 5).take 5) ++ pre.drop 10) := by rfl
+      rw [eq,stepStmts.append_some origin] at doneFull
+      obtain ⟨cut,head,finish⟩ := stepStmts.append_some_iff.mp doneFull
+      have done : sourceIterations body cut = some xs.length := by
+        change ((pre.drop 10).foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) cut).bind _ = _
+        rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3),finish]
+        change (iterationBindings f "_" (.intRange first last stride)).bind _ = _
+        rw [hb]; rfl
+      have guard3 (r : RegName) {d : TileDType} (h : ((pre.drop 5).take 5).all (keep r) = Bool.true) :
+          cut.regs d [] r = counted.regs d [] r := kept _ _ _ r h head
+      have count := iterations_eq total (s.pids 0) nk sms.isLt cut
+        ((guard3 "num_tiles" (by rfl)).trans (by rfl')) ((guard3 "start_pid" (by rfl)).trans (by rfl'))
+        ((guard3 "k_tiles" (by rfl)).trans (by rfl')) done
+      simp only [pack,read,row,col',ks,num,group,hb,Option.map_some,bind,Option.bind_some,pure,Option.some.injEq] at ran
+      rw [← ran,prologue32_exact accepts pid]
+      rw [count]
+      rfl
+/-- From a successful `launchIterations` run of the full K17 prologue, recover all
+six observed scalar values without re-evaluating the descriptor prefix six times. -/
+theorem observedValues_of_launch {w l rows bm rank n k bn bk v : Nat} {sms : Fin (2^31)}
+    (accepts : Geometry.launchAccepts w l rows bm rank n k bn bk sms = Bool.true)
+    (s : BlockState)
+    (hm : s.regs .int [] "M" = some (Tile.scalar (↑(w*rows:Nat):Int)))
+    (hn : s.regs .int [] "N" = some (Tile.scalar (n:Int)))
+    (hk : s.regs .int [] "K" = some (Tile.scalar (k:Int))) {actual : Nat}
+    (ran : launchIterations (sourceBody Bool.true (w*rows) n k rank w bm bn bk 8 sms v l sms.isLt) s = some actual) :
+    let nr := Geometry.cdiv (w*rows) bm
+    let nc := Geometry.cdiv n bn
+    let nk := Geometry.cdiv k bk
+    observedValues (sourceBody Bool.true (w*rows) n k rank w bm bn bk 8 sms v l sms.isLt) s =
+      some ((nr:Int),(nc:Int),(nk:Int),(↑(nr*nc:Nat):Int),(↑(8*nc:Nat):Int),(actual:Int)) := by
+  let body := sourceBody Bool.true (w*rows) n k rank w bm bn bk 8 sms v l sms.isLt
+  let pre := getCode body
+  let nr := Geometry.cdiv (w*rows) bm
+  let nc := Geometry.cdiv n bn
+  let nk := Geometry.cdiv k bk
+  let total := nr*nc
+  have h := accepts
+  simp only [Geometry.launchAccepts,Bool.and_eq_true,decide_eq_true_eq] at h
+  have origin := firstFive s (w*rows) n k bm bn bk hm hn hk ((Geometry.hostAccepts_iff ..).mp h.1).2.2.2.1 h.2.1 h.2.2.1
+  let counted := countsState s nr nc nk
+  let prev := (pre.drop 5).take 16
+  let afterSpan := pre.drop 22
+  let span := seti "num_pid_in_group" (muli (ni 8) (vr "num_pid_n"))
+  have quoted : pre = countsOps bm bn bk ++ (prev ++ span :: afterSpan) := by rfl
+  change (((pre.take 10).foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) s).bind
+    (fun cut => ((pre.drop 10).foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) cut).bind
+      (fun f => (iterationBindings f "_" (.intRange first last stride)).bind
+        (fun xs => some xs.length)))) = some actual at ran
+  rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3)] at ran
+  cases hcut : stepStmts (pre.take 10) s with
+  | none => simp [hcut] at ran
+  | some cut =>
+    rw [hcut,Option.bind_some,Concurrent.fold_eq _ (Concurrent.stage_eq 3)] at ran
+    cases hfin : stepStmts (pre.drop 10) cut with
+    | none => simp [hfin] at ran
+    | some f =>
+      rw [hfin,Option.bind_some] at ran
+      cases hb : iterationBindings f "_" (.intRange first last stride) with
+      | none => simp [hb] at ran
+      | some xs =>
+        rw [hb] at ran
+        have hlen : xs.length = actual := Option.some.inj ran
+        have doneFull : stepStmts pre s = some f := by
+          have eq : pre = pre.take 10 ++ pre.drop 10 := (List.take_append_drop 10 pre).symm
+          rw [eq,stepStmts.append_some hcut]
+          exact hfin
+        have path := doneFull
+        rw [quoted,stepStmts.append_some origin] at path
+        obtain ⟨mid,prior,rest⟩ := stepStmts.append_some_iff.mp path
+        have col : mid.regs .int [] "num_pid_n" = some (Tile.scalar (nc:Int)) :=
+          (kept prev counted mid "num_pid_n" (by rfl) prior).trans (by rfl')
+        have assign := nat_step mid "num_pid_in_group" _ (8*nc) (eval_muli (ni 8) (vr "num_pid_n") mid 8 nc
+          (literal mid 8) (by rw [vr,evalOp_ref]; exact col))
+        rw [stepStmts.cons_some assign] at rest
+        have group : f.regs .int [] "num_pid_in_group" = some (Tile.scalar (↑(8*nc:Nat):Int)) :=
+          (kept afterSpan _ f "num_pid_in_group" (by rfl) rest).trans (by rfl')
+        have tail : stepStmts (pre.drop 5) counted = some f := by
+          have eq : pre = countsOps bm bn bk ++ pre.drop 5 := by rfl
+          rw [eq,stepStmts.append_some origin] at doneFull
+          exact doneFull
+        have survive (r : RegName) (protect : (pre.drop 5).all (keep r) = Bool.true) :
+            f.regs .int [] r = counted.regs .int [] r := kept _ _ _ r protect tail
+        have row : f.regs .int [] "num_pid_m" = some (Tile.scalar (nr:Int)) :=
+          (survive _ (by rfl)).trans (by rfl')
+        have col' : f.regs .int [] "num_pid_n" = some (Tile.scalar (nc:Int)) :=
+          (survive _ (by rfl)).trans (by rfl')
+        have ks : f.regs .int [] "k_tiles" = some (Tile.scalar (nk:Int)) :=
+          (survive _ (by rfl)).trans (by rfl')
+        have num : f.regs .int [] "num_tiles" = some (Tile.scalar (total:Int)) :=
+          (survive _ (by rfl)).trans (by rfl')
+        let read (t : BlockState) (r : RegName) := (t.regs .int [] r).map fun x => x.data PUnit.unit
+        let pack (t : BlockState) := do
+          return (←read t "num_pid_m",←read t "num_pid_n",←read t "k_tiles",←read t "num_tiles",
+            ←read t "num_pid_in_group",((←iterationBindings t "_" (.intRange first last stride)).length:Int))
+        change ((pre.foldlM (fun t cmd => Concurrent.evalStage 3 cmd t) s).bind pack) = _
+        rw [Concurrent.fold_eq _ (Concurrent.stage_eq 3),doneFull]
+        simp [pack,read,row,col',ks,num,group,hb,hlen,total,nr,nc,nk]
+
+#axiomsClean source_prologue32
+#axiomsClean observedValues_of_launch
+#print_trust_assumptions source_prologue32
+
+
 end
 end VeriTile.Bench.T07.Persistent
