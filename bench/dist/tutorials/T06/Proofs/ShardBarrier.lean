@@ -19,8 +19,10 @@ and any signed `CellWrites`:
 - All 4 §5.9 `HostBarrier` proxy CTAs (`proxy r pid`) execute `HostBarrier.Call.plan`
   for T06:398 (`GE1` on each `.delivered (Shard.sender k)` + M2 rendezvous `arrive`/`GE4`
   on `.rendezvous 1`), followed by the B3(b) same-rank current-stream marker release.
-- All 4 final K13/K14 reader CTAs (`ShardReaders.actor r pid`) acquire their rank's
-  private marker and execute `ShardReaders.segment tma r rows cols pid` (`ShardReaders.execute`).
+- One chosen final K13/K14 reader CTA per rank (`ShardReaders.actor r pid`, the same `pid`
+  on all four ranks; the rest of the K13 tile grid and the K14 16-CTA grid are not in
+  the launch) acquires its rank's
+  private marker and executes `ShardReaders.segment tma r rows cols pid` (`ShardReaders.execute`).
 - The launch uses strict `.ownRank` reach (matching §5.9 `Call.RunAdmitted`).
 
 All cross-agent happens-before edges in the DRF and safety proofs use signed
@@ -201,7 +203,7 @@ def script (rows cols pid : Nat) (a : Agent) : List Event :=
   else []
 
 /-- Single-scheduler arbitrary-shard launch combining all 4 K12 senders, all 4 §5.9
-host-barrier proxies, and all 4 selected K13/K14 final readers under `.ownRank` reach. -/
+host-barrier proxies, and one selected K13/K14 final reader CTA per rank (same `pid`) under `.ownRank` reach. -/
 def launch (tma : Bool) (rows cols pid : Nat) (w : CellWrites) : Launch Nat where
   program a :=
     ⟨fun pc =>
@@ -2891,7 +2893,7 @@ private theorem roundEdge_arrive_ge4 {tma rows cols pid w init s}
     · obtain ⟨ia2, lt2, hia2⟩ := inv.arrBeforeGe4 r i_g hig 2; exact harr_ge1 2 i_g ia2 lt2 hia2
     · obtain ⟨ia3, lt3, hia3⟩ := inv.arrBeforeGe4 r i_g hig 3; exact harr_ge1 3 i_g ia3 lt3 hia3
 
-/-- Unconditional cross-launch HB from the peer's K12 delivery to the destination's
+/-- Unconditional delivery-to-reader HB within one launch from the peer's K12 delivery to the destination's
 K13/K14 reader segment (`Trust assumptions: none`, zero new `CountingEdge`s). -/
 theorem delivery_hb_reader_unconditional {tma rows cols pid w init cs f}
     (fresh : ∀ r : Fin 4, (init.cell (marker r)).readAs .nat = some 0)
@@ -2944,7 +2946,7 @@ theorem delivery_hb_reader_unconditional {tma rows cols pid w init cs f}
 #axiomsClean delivery_hb_reader_unconditional
 #print_trust_assumptions delivery_hb_reader_unconditional
 
-/-- Source-facing cross-launch HB through the §5.9 `HostBarrier` (`GE1` → M2
+/-- Source-facing delivery-to-reader HB within one launch through the §5.9 `HostBarrier` (`GE1` → M2
 `RoundEdge` rendezvous → `GE4`) + same-rank B3(b) `CurrentStreamOrder.sourceCompletion`
 for `T06:398 → 405–406`, paired with §5.9 `Call.RunAdmitted` (zero new `CountingEdge`s). -/
 theorem delivery_hb_reader {tma rows cols pid w init cs f}
@@ -3016,7 +3018,7 @@ theorem delivery_hb_reader {tma rows cols pid w init cs f}
 #axiomsClean delivery_hb_reader
 #print_trust_assumptions delivery_hb_reader
 
-/-! ## 6. Signed S4 DRF, NoFault, CanCompleteFromEveryPrefix, Completes, and ImplementsAll -/
+/-! ## 6. Unsigned theorems over the signed S4 predicates: DRF, NoFault, CanCompleteFromEveryPrefix, Completes, and ImplementsAll -/
 
 private inductive AccessClass (tma : Bool) (rows cols pid : Nat)
     (o : Occurrence) (p : Addr) (k : AccessKind) (m : Mode) : Prop where
@@ -4072,7 +4074,7 @@ private theorem finish_reader {tma rows cols w init srcWords ownWords cs s}
       exact ⟨[.agent (ShardReaders.actor r pid), .agent (ShardReaders.actor r pid)], z2,
         .cons hst1 (.cons hst2 (.nil _)), hp2, hpc2, fun a hne => (hoth2 a hne).trans (hoth1 a hne), hd2, h72⟩
 
-/-- Signed deadlock freedom (`CanCompleteFromEveryPrefix`): every reachable prefix
+/-- Deadlock freedom (signed predicate `CanCompleteFromEveryPrefix`; unsigned theorem): every reachable prefix
 of the arbitrary-shard launch extends to a complete run (`Trust assumptions: none`). -/
 theorem shard_can_complete {tma rows cols w init srcWords ownWords}
     (u : Coordinate rows cols)
@@ -4271,7 +4273,7 @@ theorem shard_can_complete {tma rows cols w init srcWords ownWords}
 #axiomsClean shard_can_complete
 #print_trust_assumptions shard_can_complete
 
-/-- Signed `Completes` for the arbitrary-shard launch (`Trust assumptions: none`). -/
+/-- `Completes` (signed predicate; unsigned theorem) for the arbitrary-shard launch (`Trust assumptions: none`). -/
 theorem shard_completes {tma rows cols w init srcWords ownWords}
     (u : Coordinate rows cols)
     (valid : ValidInit rows cols init srcWords ownWords) :
@@ -4282,7 +4284,7 @@ theorem shard_completes {tma rows cols w init srcWords ownWords}
 #axiomsClean shard_completes
 #print_trust_assumptions shard_completes
 
-/-- Complete signed S4 judgment (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`)
+/-- Complete S4 judgment, an unsigned theorem over the signed S4 predicates (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`)
 for the arbitrary-shard K12 → §5.9 `HostBarrier` → K13/K14 launch: for every dispatch `tma`,
 every runtime shape `rows × cols`, every valid coordinate `u : Coordinate rows cols`, and
 every completed schedule, every coordinate `v` owned by `owner tma u` on every rank `r : Fin 4`
@@ -4346,7 +4348,7 @@ theorem shard_implements_all {tma rows cols w init srcWords ownWords}
 
 /-- Event script obtained from `ShardBarrier.script` by deleting ONLY the §5.9 world
 barrier (`T06:398`: `waitFor 0..3`, `arrive`, `waitAll`) from `proxy r pid`.
-All 4 K12 senders, all 4 K13/K14 final readers, and the B3(b) same-rank marker
+All 4 K12 senders, the chosen K13/K14 final reader CTA on each rank, and the B3(b) same-rank marker
 handoff (`release` / `acquire`) remain identical to `ShardBarrier.launch`. -/
 def erasedScript (rows cols pid : Nat) (a : Agent) : List Event :=
   if h : a.rankOf < 4 then

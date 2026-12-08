@@ -9,7 +9,7 @@ import tests.lean.dist.FetchAddObservation
    K13/K14 judgment on the concrete non-1-word `2 × 3` (6 BF16 words per rank)
    geometry for BOTH `tma = Bool.false` (K14) and `tma = Bool.true` (K13),
    including concrete rational readback at all 6 coordinates on all 4 ranks,
-   output framing at `output r 6`, §5.9 `Call.RunAdmitted` + cross-launch HB
+   output framing at `output r 6`, §5.9 `Call.RunAdmitted` + delivery-to-reader HB within one launch
    through `RoundEdge` and `CurrentStreamOrder.sourceCompletion`, and the
    barrier-deletion negative control (`erased_not_drf` / `intact_excludes_erased_race`).
 3. Instantiates a multi-tile TMA shard (`2 × 65`, `pid = 1 ≠ 0`) exercising
@@ -96,7 +96,7 @@ private theorem owner2x3_zero (tma : Bool) (v : Coordinate 2 3) :
   rcases v with ⟨i, j⟩
   cases tma <;> fin_cases i <;> fin_cases j <;> decide
 
-/-- Signed S4 judgment (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`)
+/-- S4 judgment, an unsigned theorem over the signed S4 predicates (`ImplementsAll ∧ CanCompleteFromEveryPrefix ∧ Completes`)
 on the concrete `2 × 3` (6-element) shard for BOTH `tma = false` (K14) and
 `tma = true` (K13): every completed run writes exact BF16 sums across all 6
 coordinates on all 4 ranks and preserves `output r 6 = word 31`. -/
@@ -139,7 +139,7 @@ theorem two_by_three_judgment (tma : Bool) :
 #axiomsClean two_by_three_judgment
 #print_trust_assumptions two_by_three_judgment
 
-/-- §5.9 `HostBarrier` admission + cross-launch HB through `RoundEdge` and
+/-- §5.9 `HostBarrier` admission + delivery-to-reader HB within one launch through `RoundEdge` and
 `CurrentStreamOrder.sourceCompletion` on the `2 × 3` geometry for both K14 and K13. -/
 theorem two_by_three_host_barrier_hb (tma : Bool)
     (joins : ∀ k ∈ ShardBarrier.world 0, ∀ u ∈ k.joins, Assumption.same_rank_stream_join_order u)
