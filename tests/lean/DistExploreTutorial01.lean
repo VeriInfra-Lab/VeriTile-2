@@ -138,7 +138,8 @@ def expected (inputs : Nat) : List Observation :=
   if inputs = 1 then [[("signal", some 2), ("queue", some 10), ("out0", some 10)]]
   else [[("signal", some 4), ("queue", some 11), ("out0", some 10), ("out1", some 11)]]
 
-/-- Every schedule was followed to its end and none left the supported fragment. -/
+/-- No followed schedule hit the step budget and none left the supported fragment (with
+the reduction only the chosen schedules are followed). -/
 def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
 
 #eval (report (original .eq)).toJson.compress
@@ -155,10 +156,14 @@ def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
   let r := report v true
   exhaustive r && r.finals == expected 1 && r.deadlocks.isEmpty && r.schedules < (report v).schedules
 
--- Two inputs reuse the slot (reduced; unreduced is 57,854 schedules per variant).
+-- Two inputs reuse the slot (reduced; unreduced, fixed `eq` has 57,854 complete schedules
+-- and the original variants 33,318).
 #guard (variants 2).all fun v =>
   let r := report v true
   exhaustive r && r.finals == expected 2 && r.deadlocks.isEmpty
+
+-- A reduced report says so; an unreduced one does not.
+#guard (report (fixed .eq) true).reduced && !(report (fixed .eq)).reduced
 
 -- Negative control (reduced; unreduced the two roles interleave freely): without the
 -- consumer's wait it can read the queue before the producer's store.

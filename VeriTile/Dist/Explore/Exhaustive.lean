@@ -11,8 +11,10 @@ trace and without an initiation in a waiting group (`supported`). There every `s
 listed (`moves_complete`), so a leaf that reports no move admits no `step`, and if no
 leaf is `unsupported` or `cutoff`, every complete `Run` is a `complete` leaf
 (`leaves_complete`). Delivery of transfers is outside this ticket: such a configuration
-is reported as `unsupported`, not dropped. No partial-order reduction (it would need
-`step_comm`, #51). -/
+is reported as `unsupported`, not dropped. One optional reduction (`choose` with
+`reduce`, marked `reduced` in the report) follows only the first invisible move; it is
+sound, but that it keeps every final state is not proved (it would need
+`step_comm_choices` / `step_diamond_choices`, #51). -/
 import VeriTile.Dist.Exec
 import Lean.Data.Json
 
@@ -139,7 +141,8 @@ def invisible (s : Config P) (a : Agent) : Bool :=
 
 /-- The moves to follow. With `reduce`, the first invisible move alone when there is one:
 a sublist of `moves`, empty exactly when `moves` is (so sound), but not proved to keep every
-final state: that needs commuting the move with the other agents' steps (`step_comm`, #51).
+final state: that needs commuting the move with the other agents' steps
+(`step_comm_choices` / `step_diamond_choices`, #51).
 Without `reduce`, all moves. -/
 def choose (reduce : Bool) (s : Config P) : List (Choice × Config P) :=
   if reduce then
@@ -161,7 +164,8 @@ inductive Status where
   | cutoff
   deriving DecidableEq, Repr
 
-/-- Every maximal schedule of at most `fuel` choices from `s`, with its end and status. -/
+/-- The maximal schedules of at most `fuel` choices from `s` through the moves `choose`
+follows (all moves without `reduce`), each with its end and status. -/
 def leaves {l : Launch P} (X : Explorable l) (reduce : Bool) (fuel : Nat) (s : Config P) :
     List (Schedule × Config P × Status) :=
   if !X.supported s then [([], s, .unsupported)] else
@@ -569,6 +573,8 @@ structure Report where
   deadlocks : List Schedule
   unsupported : Nat
   truncated : Bool
+  /-- Built with the reduction: `finals` is sound but not proved complete. -/
+  reduced : Bool
 
 def explore {l : Launch P} (X : Explorable l) (σ : DistState) (obs : List (String × Addr))
     (fuel : Nat) (reduce := false) : Report :=
@@ -580,7 +586,8 @@ def explore {l : Launch P} (X : Explorable l) (σ : DistState) (obs : List (Stri
     schedules := done.length
     deadlocks := (ls.filter (·.2.2 == .stuck)).map (·.1)
     unsupported := (ls.filter (·.2.2 == .unsupported)).length
-    truncated := ls.any (·.2.2 == .cutoff) }
+    truncated := ls.any (·.2.2 == .cutoff)
+    reduced := reduce }
 
 section Headline
 variable {l : Launch P}
@@ -639,6 +646,7 @@ def Report.toJson (r : Report) : Json :=
     ("schedules", r.schedules),
     ("deadlocks", Json.arr (r.deadlocks.map sched).toArray),
     ("unsupported", r.unsupported),
-    ("truncated", r.truncated)]
+    ("truncated", r.truncated),
+    ("reduced", r.reduced)]
 
 end VeriTile.Dist.Explore
