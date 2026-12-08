@@ -94,7 +94,16 @@ theorem host_key_disjoint (deviceKeys : List Nat) (key phase : Nat) (fresh : key
 /-- A device barrier on the host key's own number would collide. -/
 example : counter ⟨5, 1⟩ = (⟨.cta ⟨0, []⟩, ⟨5, 2⟩, 2⟩ : Barrier).counter := rfl
 
+/-- Closed instance (#834): host key 5 is outside the device keys `[0, 2]`, so
+its counter misses the device barrier on key 2 and the even rendezvous 6. -/
+theorem host_key_five_disjoint :
+    counter ⟨5, 1⟩ ≠ (⟨.cta ⟨0, []⟩, ⟨2, 1⟩, 2⟩ : Barrier).counter ∧
+      counter ⟨5, 1⟩ ≠ .rendezvous (2 * 3) :=
+  have h := counter_disjoint (deviceKeys := [0, 2]) (round := ⟨5, 1⟩) (by decide)
+  ⟨h.1 _ (by decide), h.2 3⟩
+
 #axiomsClean host_key_disjoint
+#axiomsClean host_key_five_disjoint
 
 /-! ## 3. A minimal launch: one unsignalled K12 put from PE 1 to PE 3
 

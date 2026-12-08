@@ -156,7 +156,7 @@ def check (tma : Bool) (w : CellWrites) (init : DistState) (r : Fin 4) :
 
 /-- Under the fresh-marker and reader-input contract, every schedule of the
 closed `FourStream.launch` excludes this same physical history. Its world-barrier
-proxies implement the unsigned §5.9 lowering. The exclusion neither assumes nor
+proxies implement the §5.9 lowering. The exclusion neither assumes nor
 discharges `Call.RunAdmitted`. The erased race needs neither the lowering nor admission. -/
 theorem intact_excludes {tma : Bool} {w : CellWrites} {init : DistState} {v : Fin 4 → Word}
     (fresh : ∀ q, (init.cell (FourStream.marker q)).readAs .nat = some 0)
