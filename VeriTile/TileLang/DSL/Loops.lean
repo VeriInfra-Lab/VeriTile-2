@@ -2,8 +2,8 @@ import VeriTile.TileLang.DSL.Accepted
 
 /-! A3.5 (#87). Typed loop forms of an admitted TileLang `for` statement.
 
-`Statement.loopForm` elaborates a loop header to one half-open range per binder and
-a schedule. The bounds and annotations stay source values: nothing is evaluated here,
+`Statement.loopForm` elaborates a loop header to one range (`start`, `stop`, `step`) per
+binder and a schedule. The bounds and annotations stay source values: nothing is evaluated here,
 so `T.Pipelined(n, num_stages=k)` keeps `k` symbolic. Signatures follow
 `tilelang/language/loop.py` at tile-ai/tilelang@35850c06: `serial`/`Serial` and
 Python `range` take `(start, stop, step)` with `stop` optional (L190, L298);
@@ -27,7 +27,9 @@ inductive LoopSchedule where
   | persistent (waveSize index groupSize : Value)
   deriving Repr, BEq, Inhabited
 
-/-- `binder` runs over `start, start + step, …` while below `stop`. -/
+/-- The source operands `start`, `stop` and `step` of one binder. What the step means (a
+negative step counts down; a zero step is a frontend error at the pin) is not modelled
+here and belongs to A5. -/
 structure LoopRange where
   binder : Name
   start : Value
@@ -68,7 +70,9 @@ private def extents (binders : List Name) (schedule : LoopSchedule) (body : List
 end LoopForm
 
 /-- Elaborate one `for` statement. Admission (`Program.accepted`) decides which headers
-reach here; this function rejects every other header on its own too. -/
+reach here. This function rejects headers outside the pinned loop signatures, but not
+every header that admission rejects: for example, it accepts a three-extent `T.Parallel`
+and duplicate binders. -/
 def Statement.loopForm : Statement → Except String LoopForm
   | .loop bs iter args body => do
     let pos := args.filterMap fun | .pos v => some v | _ => none
