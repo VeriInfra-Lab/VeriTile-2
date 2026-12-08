@@ -126,6 +126,17 @@ class CitationCheck(unittest.TestCase):
         self.assertRejects({"X.lean": user}, f"{ASSUMPTIONS}: VeriTile.Dist.Assumption.rpHidden cites",
                            "X.lean: VeriTile.Tests.rpUses cites", registry=registry)
 
+    def test_custom_hash_command_after_allowed_entry(self):
+        entry = "def t08_read_before_peer_write : Prop := T08PeerWrite.readOrdered\n"
+        user = HEADER + "theorem rpUses (h : Assumption.rpHid) : True := trivial\n"
+        for command in ("#Mk", "#k"):
+            with self.subTest(command=command):
+                registry = REGISTRY.replace(entry, entry + command + " rpHid := T08PeerWrite.readOrdered\n")
+                self.assertNotEqual(registry, REGISTRY)
+                line = registry.count("\n", 0, registry.index(command + " rpHid")) + 1
+                self.assertRejects({"X.lean": user}, f"{ASSUMPTIONS}: <line {line}: {command}> cites",
+                                   registry=registry)
+
     def test_stale_entry(self):
         registry = REGISTRY.replace("opaque readOrdered : Prop", "opaque readOrderedGone : Prop")
         self.assertRejects({}, "listed VeriTile.Dist.T08PeerWrite.readOrdered no longer cites", registry=registry)

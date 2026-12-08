@@ -42,9 +42,10 @@ SIGNED = {"### A17 `t08_reset_before_peer_write`":
 
 # A top-level command starts a line, after any indentation (Lean accepts an
 # indented declaration), with one of these; any other line (`|` arms, `where`,
-# `termination_by`, ...) continues the previous command. `#[` is an array literal.
+# `termination_by`, ...) continues the previous command. `#` plus a letter is a
+# command (custom ones like `#Mk` too); `#[` is an array literal.
 COMMAND = re.compile(
-    r"^[ \t]*(?:@\[|#[a-z_]{2,}|(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local|set_option|"
+    r"^[ \t]*(?:@\[|#[A-Za-z]|(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local|set_option|"
     r"def|abbrev|theorem|lemma|opaque|axiom|inductive|structure|class|instance|example|"
     r"namespace|section|end|open|export|variable|universe|notation|infix|infixl|infixr|prefix|postfix|"
     r"macro|macro_rules|syntax|elab|elab_rules|attribute|run_cmd|run_elab|run_meta|initialize|"
@@ -100,8 +101,10 @@ def citers(texts):
     # metaprograms, aliases created inside an allowed declaration, dot notation
     # on a type that no citer names, code inside interpolated strings (`s!`, `m!`,
     # `f!` are masked whole), and Python that builds a seed name (the Python scan
-    # matches the four seed names as exact substrings, in `*.py` files only);
-    # upgrade with the kernel-level check (first citing theorem).
+    # matches the four seed names as exact substrings, in `*.py` files only), and a
+    # custom keyword without `#` that expands to a declaration (a metaprogram);
+    # upgrade with the kernel-level check (first citing theorem), together with
+    # pinning the text of the six allowed entries.
     tracked, found, split = set(SEEDS), set(), {}
     while True:
         pattern, before = mention(tracked), len(tracked)
