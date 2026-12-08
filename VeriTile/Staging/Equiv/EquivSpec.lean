@@ -6,12 +6,12 @@ namespace VeriTile.Equiv
 open Triton Dist
 noncomputable section
 
-/-- Unsigned (#236): to be signed once Completes and DataRace are settled by #48 and #49.
+/-- Signed (V1 fs-4, #1249). Kept out of the V0.1 freeze (#236) until #48 and #49 settled `Completes` and `DataRace`; `Completes` was signed in list bv (PR #1044) and `DataRace` is a frozen definition under it.
 Used by: tests/lean/equiv/EquivSpecStubs; planned for #244. U3(b)'s stronger pairwise comparison, for the counterexample client. -/
 def PairwiseOutputs (x : Launch P) (y : Launch Q) (s : DistState) (observe : (Addr → MemCell) → O) : Prop :=
   ∀ a b, CompleteOutput x s observe a → CompleteOutput y s observe b → a = b
 
-/-- Unsigned (#236): to be signed once Completes and DataRace are settled by #48 and #49.
+/-- Signed (V1 fs-4, #1249). Kept out of the V0.1 freeze (#236) until #48 and #49 settled `Completes` and `DataRace`; `Completes` was signed in list bv (PR #1044) and `DataRace` is a frozen definition under it.
 Used by: tests/lean/equiv/EquivSpecStubs; planned for #244. When each launch can complete, universal pairwise
 agreement is precisely equal result sets with a unique output. Set equality
 makes the choice of the left set in the uniqueness clause immaterial. -/

@@ -654,6 +654,7 @@ globs = [
   "tests.lean.dist.Tutorial01SourceProgress",
   "tests.lean.dist.T01FirstWaitRun",
   "tests.lean.dist.T01SourceExit",
+  "tests.lean.dist.T01WholeBridge",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
@@ -739,6 +740,7 @@ globs = [
   "tests.lean.dist.Tutorial06ScatterCut",
   "tests.lean.dist.Tutorial06SourceStages",
   "tests.lean.dist.Tutorial06FourStream",
+  "tests.lean.dist.Tutorial06FullHost",
   "tests.lean.dist.Tutorial05NoStreamWait",
   "tests.lean.dist.Tutorial05Shadow",
   # Also run directly by the gate; built here so that its compiled axiom audit imports them.
