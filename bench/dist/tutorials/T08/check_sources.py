@@ -1,8 +1,9 @@
-"""Check the pinned T08 source, its K19 publication-loop quotation, and K21 add_continuous_kernel."""
+"""Check the pinned T08 source, its K19 publication-loop quotation, K21 add_continuous_kernel, and the repaired device ring source."""
 import argparse
 import ast
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 import sys
 import textwrap
@@ -11,6 +12,9 @@ HERE = Path(__file__).resolve().parent
 PIN = "7908e4ea9010bb2238f9f05b28c904fd4b71c60a"
 TUTORIAL = "08-overlapping-gemm-reduce-scatter.py"
 PRODUCER = "kernel_gemm_rs_producer_persistent"
+REPAIRED_RING_PY = "ring_reduce_scatter_repaired.py"
+REPAIRED_RING_LEAN = "K21RepairedRing.lean"
+REPAIRED_RING_KERNEL = "ring_reduce_scatter_fused_kernel"
 
 
 def statements(source):
@@ -198,6 +202,145 @@ def check_producer_orders(source):
     print("K19 producer repair: complete source, 4 CTAs on each of 2 PEs, all 24 whole-CTA orders per PE.")
 
 
+def _parse_lean_signature(lean_source):
+    """Extract `def signature : CallSignature where ...` pointer/scalar/constexpr lists."""
+    m = re.search(r"def signature : CallSignature where(.*?)(?=\n/--|\ndef )", lean_source, re.S)
+    assert m is not None, "missing CallSignature definition"
+    block = m.group(1)
+    ptrs = re.findall(r'\("([^"]+)",\s*(\.[a-zA-Z0-9_]+)\)', block.split("scalars :=", 1)[0])
+    scals = re.findall(r'\("([^"]+)",\s*(\.[a-zA-Z0-9_]+)\)', block.split("scalars :=", 1)[1].split("constexpr :=", 1)[0])
+    consts = re.findall(r'"([^"]+)"', block.split("constexpr :=", 1)[1])
+    return ptrs, scals, consts
+
+
+def verify_repaired_ring(py_source, lean_source):
+    """Verify verbatim AST, signature/ABI, and primitive correspondence for the repaired ring kernel."""
+    tree = ast.parse(py_source)
+    kernel = function(tree, REPAIRED_RING_KERNEL)
+    assert [ast.unparse(d) for d in kernel.decorator_list] == ["triton_dist.jit"], "decorator mismatch"
+    expected_params = [
+        "rank", "num_ranks", "input_ptr", "input_flag_ptr",
+        "symm_reduce_ptr", "symm_reduce_flag_ptr", "output_ptr", "N", "BLOCK_SIZE",
+    ]
+    assert [a.arg for a in kernel.args.args] == expected_params, "repaired ring parameter list mismatch"
+    assert ast.unparse(kernel.args.args[8].annotation) == "tl.constexpr", "BLOCK_SIZE must be tl.constexpr"
+
+    # Verify host wrapper launches single fused CTA grid = (1,) with matching argument order.
+    wrapper = function(tree, "reduce_scatter_ring_fused_op")
+    launch, = [
+        n for n in ast.walk(wrapper)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Subscript)
+        and ast.unparse(n.func.value) == REPAIRED_RING_KERNEL
+    ]
+    assert ast.dump(launch.func.slice) == ast.dump(ast.parse("(1,)", mode="eval").body), (
+        "host launch grid must be (1,)"
+    )
+    assert [ast.unparse(a) for a in launch.args] == [
+        "rank", "num_ranks", "input_tensor", "input_flag",
+        "symm_reduce_tensor", "symm_reduce_flag", "output", "elems_per_rank",
+    ], "host launch argument order mismatch"
+    assert [(kw.arg, ast.unparse(kw.value)) for kw in launch.keywords] == [("BLOCK_SIZE", "block_size")], (
+        "host launch BLOCK_SIZE keyword mismatch"
+    )
+
+    # Verify Lean CallSignature ABI matches the Python signature and BF16/int64 types.
+    ptrs, scals, consts = _parse_lean_signature(lean_source)
+    assert ptrs == [
+        ("input_ptr", ".bf16"),
+        ("input_flag_ptr", ".i64"),
+        ("symm_reduce_ptr", ".bf16"),
+        ("symm_reduce_flag_ptr", ".i64"),
+        ("output_ptr", ".bf16"),
+    ], f"CallSignature pointers mismatch: {ptrs}"
+    assert scals == [("rank", ".integer"), ("num_ranks", ".integer"), ("N", ".integer")], (
+        f"CallSignature scalars mismatch: {scals}"
+    )
+    assert consts == ["BLOCK_SIZE"], f"CallSignature constexpr mismatch: {consts}"
+    assert set(expected_params) == {n for n, _ in ptrs} | {n for n, _ in scals} | set(consts), (
+        "CallSignature/Python parameter set mismatch"
+    )
+
+    # Verify exact AST equality between Python kernel body and Lean `ringReduceScatterFused` quotation.
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import quotation
+    lean_body = quotation(lean_source, "ringReduceScatterFused")[1]
+    assert [ast.dump(s) for s in kernel.body] == statements(lean_body), (
+        "repaired ring Python/Lean AST mismatch"
+    )
+
+    # Verify exact required distributed synchronization & communication primitives.
+    exact(kernel, "dl.wait", [
+        'dl.wait(input_flag_ptr + segment, 1, scope="gpu", semantic="acquire", waitValue=1)',
+    ])
+    exact(kernel, "dl.consume_token", ["dl.consume_token(in_seg_ptr, token)"])
+    exact(kernel, "libshmem_device.signal_wait_until", [
+        "libshmem_device.signal_wait_until(symm_reduce_flag_ptr + segment, libshmem_device.NVSHMEM_CMP_EQ, 1)",
+    ])
+    exact(kernel, "__syncthreads", ["__syncthreads()"])
+    exact(kernel, "libshmem_device.putmem_signal_nbi_block", [
+        "libshmem_device.putmem_signal_nbi_block("
+        "red_seg_ptr, in_seg_ptr, N * 2, symm_reduce_flag_ptr + segment, 1, "
+        "libshmem_device.NVSHMEM_SIGNAL_SET, to_rank)",
+        "libshmem_device.putmem_signal_nbi_block("
+        "red_seg_ptr, red_seg_ptr, N * 2, symm_reduce_flag_ptr + segment, 1, "
+        "libshmem_device.NVSHMEM_SIGNAL_SET, to_rank)",
+    ])
+
+
+def check_repaired_ring():
+    """Verify repaired device ring source against K21RepairedRing.lean plus mutation rejection controls."""
+    py_source = (HERE / REPAIRED_RING_PY).read_text()
+    lean_source = (HERE / REPAIRED_RING_LEAN).read_text()
+    verify_repaired_ring(py_source, lean_source)
+
+    # Built-in mutation rejection controls (each must be rejected with AssertionError).
+    mutations = [
+        (
+            "drop dl.wait in Lean quotation",
+            py_source,
+            lean_source.replace(
+                '        token = dl.wait(input_flag_ptr + segment, 1, scope="gpu", semantic="acquire", waitValue=1)\n',
+                "",
+                1,
+            ),
+        ),
+        (
+            "weaken semantic=acquire to relaxed in both Python and Lean",
+            py_source.replace('semantic="acquire"', 'semantic="relaxed"', 1),
+            lean_source.replace('semantic="acquire"', 'semantic="relaxed"', 1),
+        ),
+        (
+            "change NVSHMEM_SIGNAL_SET to NVSHMEM_SIGNAL_ADD in both Python and Lean",
+            py_source.replace("NVSHMEM_SIGNAL_SET", "NVSHMEM_SIGNAL_ADD", 1),
+            lean_source.replace("NVSHMEM_SIGNAL_SET", "NVSHMEM_SIGNAL_ADD", 1),
+        ),
+        (
+            "alter putmem_signal_nbi_block peer argument to_rank -> rank in both Python and Lean",
+            py_source.replace("                to_rank,\n", "                rank,\n", 1),
+            lean_source.replace("                to_rank,\n", "                rank,\n", 1),
+        ),
+        (
+            "drop __syncthreads() in both Python and Lean",
+            py_source.replace("                __syncthreads()\n", "", 1),
+            lean_source.replace("                __syncthreads()\n", "", 1),
+        ),
+        (
+            "ABI mismatch: input_flag_ptr .i64 -> .i32 in Lean CallSignature",
+            py_source,
+            lean_source.replace('("input_flag_ptr", .i64)', '("input_flag_ptr", .i32)', 1),
+        ),
+    ]
+    for label, mut_py, mut_lean in mutations:
+        assert (mut_py != py_source) or (mut_lean != lean_source), f"no-op mutation: {label}"
+        rejected = False
+        try:
+            verify_repaired_ring(mut_py, mut_lean)
+        except (AssertionError, SyntaxError, ValueError):
+            rejected = True
+        assert rejected, f"mutation control NOT rejected: {label}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, help="inspect the pinned imported RS and host helpers")
@@ -209,12 +352,13 @@ def main():
     check_sources(source, (HERE / "Kernels.lean").read_text())
     check_producer_repair(raw)
     check_k21()
+    check_repaired_ring()
     if args.checkout:
         check_readers(args.checkout)
     if args.whole:
         subprocess.run([sys.executable, str(HERE.parents[3] / "scripts/bench/probe_t08_k19.py"),
                         str(HERE / TUTORIAL)], check=True)
-    print("Pinned T08 producer, rank bindings, K21 body and source-to-Lean publication loop match.")
+    print("Pinned T08 producer, rank bindings, K21 body, repaired device ring source (+ 6 mutation controls) and source-to-Lean publication loop match.")
 
 
 if __name__ == "__main__":
