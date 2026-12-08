@@ -120,11 +120,32 @@ def check_no_persistent_consumer(root, files):
     print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")
 
 
+def _col0_segments(code):
+    """Split masked Lean code at every line starting in column 0 (`^\\S`).
+    Returns `(header_line, segment_text)` pairs covering every byte of `code`
+    so attributes (`@[...]`), `opaque`, `notation`, `open ... renaming`,
+    `variable`, and bare preamble lines cannot hide inside a preceding decl."""
+    starts = [m.start() for m in re.finditer(r"^\S", code, re.M)]
+    segments = []
+    if starts and starts[0] > 0:
+        segments.append(("", code[:starts[0]]))
+    elif not starts and code.strip():
+        segments.append(("", code))
+    for idx, start in enumerate(starts):
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(code)
+        seg = code[start:end]
+        header = seg.splitlines()[0] if seg else ""
+        segments.append((header, seg))
+    return segments
+
+
 def check_d5_nonpersistent_countercut_only(root, files):
     """Verify D5 `MoeReduceAR.nonPersistentPublish` (E3, #1273) is used only via `Producer.counterCut` and `MoeReturn`'s `regionPrograms = none` theorem."""
     seeing, codes = _seeing_module(root, files, AR_MODULE)
-    # shortcut: allows `AR_PUBLISH` whole and relies on regex declaration-boundary
-    # splitting inside `MoeReturn.lean` and `Producer.lean`.
+    # Remaining textual gap: `AR_PUBLISH` (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)
+    # is allowed whole, so an alias or re-export defined inside `Kernels.lean` itself
+    # is not caught by this check. Inside `MoeReturn.lean` and `Producer.lean`, splitting
+    # at every column-0 line fails closed on attributes, `opaque`, `notation`, `open ... renaming`, etc.
     other_users = sorted(
         name for name in seeing - AR_NONPERSISTENT_ALLOWED
         if re.search(r"\b" + AR_NONPERSISTENT + r"\b", codes.get(name, ""))
@@ -140,26 +161,29 @@ def check_d5_nonpersistent_countercut_only(root, files):
         )
     if MOE_RETURN not in codes:
         raise ValueError(f"E3 regionPrograms = none module {MOE_RETURN} not found")
-    return_decls = _top_level_decls(codes[MOE_RETURN])
-    return_users = [
-        d for d, body in return_decls
-        if re.search(r"\bMoeReduceAR\." + AR_NONPERSISTENT + r"\b", body)
+    # Match both qualified `MoeReduceAR.nonPersistentPublish` and bare `nonPersistentPublish`,
+    # while excluding D4's `MoeReduceRS.nonPersistentPublish`.
+    d5_return_pat = re.compile(r"(?<!MoeReduceRS\.)\b" + AR_NONPERSISTENT + r"\b")
+    return_segs = [
+        header for header, seg in _col0_segments(codes[MOE_RETURN])
+        if d5_return_pat.search(seg)
     ]
-    if return_users != ["d5NonPersistentPublishNoRegionRoster"]:
+    if len(return_segs) != 1 or not re.match(r"^theorem\s+d5NonPersistentPublishNoRegionRoster\b", return_segs[0]):
         raise ValueError(
             f"{MOE_RETURN}: MoeReduceAR.{AR_NONPERSISTENT} must appear only in "
-            f"`d5NonPersistentPublishNoRegionRoster`, found in {return_users}"
+            f"`theorem d5NonPersistentPublishNoRegionRoster`, found in {return_segs}"
         )
     if AR_PRODUCER in codes:
         producer_code = codes[AR_PRODUCER]
-        decls = _top_level_decls(producer_code)
-        np_decls = [d for d, body in decls if re.search(r"\b" + AR_NONPERSISTENT + r"\b", body)]
-        if np_decls != ["counterCut"]:
+        prod_pat = re.compile(r"\b" + AR_NONPERSISTENT + r"\b")
+        prod_segs = [
+            header for header, seg in _col0_segments(producer_code)
+            if prod_pat.search(seg)
+        ]
+        if len(prod_segs) != 1 or not re.match(r"^private\s+def\s+counterCut\b", prod_segs[0]):
             raise ValueError(
-                f"{AR_PRODUCER}: {AR_NONPERSISTENT} must appear only in `private def counterCut`, found in {np_decls}"
+                f"{AR_PRODUCER}: {AR_NONPERSISTENT} must appear only in `private def counterCut`, found in {prod_segs}"
             )
-        if not re.search(r"^private\s+def\s+counterCut\b", producer_code, re.M):
-            raise ValueError(f"{AR_PRODUCER}: `counterCut` must remain private")
         print(
             f"MoeReduceAR.{AR_NONPERSISTENT} (E3, #1273) is referenced only via "
             f"{AR_PRODUCER}:counterCut and {MOE_RETURN}:d5NonPersistentPublishNoRegionRoster."
