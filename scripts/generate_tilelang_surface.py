@@ -240,6 +240,13 @@ TILE_OPS = {
     "finalize_reducer": "1 (reducer), then `dst`",
 }
 
+# A3.7 (#89) synchronization calls outside the nine-root census.
+SYNC_FORMS = {
+    "sync_threads": "No operand, or both `barrier_id` and `arrive_count`",
+    "named_barrier_arrive": "2 (barrier_id, thread_count)",
+    "mbarrier_expect_tx": "2 (mbarrier, tx)",
+}
+
 
 def encode(rows):
     text = io.StringIO()
@@ -353,6 +360,10 @@ def render(rows, admissions):
             reason = (f"{TILE_OPS[name]}, positional or keyword as in Python; a keyword outside the pinned "
                       "signature fails to parse. Statement position only. A3.6 (#88); tested by "
                       "`tests/lean/TileLangTileOps.lean`. See [Tile operators](../TileLangSubset.md#tile-operators).")
+        elif name in SYNC_FORMS:
+            reason = (f"{SYNC_FORMS[name]}, positional or keyword; a keyword outside the pinned signature "
+                      "fails to parse. Statement position only; syntax without S2 mapping. A3.7 (#89); tested by "
+                      "`tests/lean/TileLangSync.lean`. See [Synchronization syntax](../TileLangSubset.md#synchronization-syntax).")
         elif name in ("alloc_local", "alloc_var"):
             shape = ("2 positional operands, or 1 + `dtype`" if name == "alloc_local" else
                      "1 or 2 positional operands, or 1 + `init`; a string `init` and a `scope` fail admission")

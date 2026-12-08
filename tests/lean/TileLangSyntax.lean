@@ -162,9 +162,10 @@ run_cmd
       "Z = T.alloc_barrier(X)", "Z = T.log2(X)", "Z = math.ceil(X)", "Z = T.if_then_else(X,Y,X)"] do
     checkAdmission (eager primitive) true
     let mutated := (primitive.dropEnd 1).toString ++ ",unknown_kw=0)"
-    -- #88: a keyword outside a tile operator's pinned signature fails to parse.
+    -- #88, #89: a keyword outside a tile operator's or synchronization call's pinned
+    -- signature fails to parse.
     if ["T.clear(", "T.use_swizzle(", "T.annotate_layout(", "T.copy(", "T.fill(", "T.atomic_add(",
-        "T.reduce_", "T.gemm("].any (fun (p : String) => primitive.startsWith p) then
+        "T.reduce_", "T.gemm(", "T.mbarrier_"].any (fun (p : String) => primitive.startsWith p) then
       parseFails (eager mutated)
     else
       checkAdmission (eager mutated) false
