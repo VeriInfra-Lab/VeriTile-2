@@ -156,6 +156,22 @@ def tileSignature? : Name → Option TileSignature
   | `T.annotate_layout => some ⟨[`layout_map], 1, 1⟩
   | _ => none
 
+/-- Pinned signatures of the synchronization calls (A3.7, #89, syntax only), at
+tile-ai/tilelang@35850c06: `tilelang/language/builtin.py` L457 `mbarrier_wait_parity`,
+L498 `mbarrier_arrive`, L516 `mbarrier_expect_tx`, L963 `sync_threads`, L973
+`named_barrier_arrive`; `tilelang/language/copy_op.py` L232 `tma_copy` (keywords after
+`dst` are keyword-only). Admission of `mbarrier_arrive`, `mbarrier_wait_parity` and
+`tma_copy` keeps its A3.1 forms; the table adds the parse check and elaboration. -/
+def syncSignature? : Name → Option TileSignature
+  | `T.mbarrier_wait_parity => some ⟨[`mbarrier, `parity], 2, 2⟩
+  | `T.mbarrier_arrive => some ⟨[`mbarrier, `cta_id], 1, 1⟩
+  | `T.mbarrier_expect_tx => some ⟨[`mbarrier, `tx], 2, 2⟩
+  | `T.sync_threads => some ⟨[`barrier_id, `arrive_count], 0, 2⟩
+  | `T.named_barrier_arrive => some ⟨[`barrier_id, `thread_count], 2, 2⟩
+  | `T.tma_copy => some ⟨[`src, `dst, `barrier, `cluster_mask, `leader_scope_threads,
+      `eviction_policy, `annotations], 2, 3⟩
+  | _ => none
+
 /-- Python binding restricted to the admitted parameters: positional operands first,
 then distinct keywords for later admitted parameters, with every required one bound. -/
 def TileSignature.binds (sig : TileSignature) (args : List Argument) : Bool :=
@@ -204,6 +220,10 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
         (mode == .tileScale && fits args 2 [`barrier, `leader_thread_extent])
     | `T.mbarrier_arrive => fits args 0 [`mbarrier]
     | `T.mbarrier_wait_parity => fits args 0 [`mbarrier, `parity]
+    -- A3.7 (#89), syntax only: the whole-block barrier, or both `barrier_id` and
+    -- `arrive_count`; one operand alone has no documented reading.
+    | `T.sync_threads => (syncSignature? n).any (·.binds args) && (args.length == 0 || args.length == 2)
+    | `T.named_barrier_arrive | `T.mbarrier_expect_tx => (syncSignature? n).any (·.binds args)
     | _ => (if mode == .tileLang then (tileSignature? n).any (·.binds args) else tileScaleOp n args) ||
         helpers.any fun h => h.asStatement && h.name == n && fits args h.arity
   else if ctx == .prelude then match n with

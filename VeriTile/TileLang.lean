@@ -15,3 +15,4 @@ import VeriTile.TileLang.DSL.Alloc
 import VeriTile.TileLang.DSL.Expr
 import VeriTile.TileLang.DSL.Loops
 import VeriTile.TileLang.DSL.TileOps
+import VeriTile.TileLang.DSL.Sync
