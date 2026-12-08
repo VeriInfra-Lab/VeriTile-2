@@ -86,6 +86,7 @@ On PE1: sender 0 contributes 2 rows (compact rows 0–1), self-route sender 1 co
 1 row (compact row 2), and sender 2 contributes 3 rows (compact rows 3–5). -/
 theorem dispatch_3rank_host_width :
     let l := (dispP Bool.true).launch putCellWrites
+    l.reach = .global ∧
     ImplementsAll l dispInput (fun f =>
       AllToAllV (compact 3 1 counts)
         (tensor (H := 128) dispInput "src")
@@ -97,12 +98,12 @@ theorem dispatch_3rank_host_width :
       hostPacked 1 4 1 (headerRead f.mem) (tensor (n := 3) (H := 128) f.mem "dst") 1 (2, ⟨127, by decide⟩) = 43 ∧
       hostPacked 1 4 1 (headerRead f.mem) (tensor (n := 3) (H := 128) f.mem "dst") 1 (4, ⟨0, by decide⟩) = 53 ∧
       hostPacked 1 4 1 (headerRead f.mem) (tensor (n := 3) (H := 128) f.mem "dst") 1 (4, ⟨127, by decide⟩) = 59 := by
-  obtain ⟨hImpl, hComp, hEvery⟩ :=
+  obtain ⟨hReach, hImpl, hComp, hEvery⟩ :=
     dispatch_correct Bool.true 3 1 4 128 1 2 counts putCellWrites dispInput
       (cap_ok Bool.true) (by decide) (signals_ok Bool.true) headers_ok
   obtain ⟨cs, f, run, done_, noRace⟩ := hComp
   have hS7 := hImpl.2 cs f run done_
-  refine ⟨hImpl, ⟨cs, f, run, done_, noRace⟩, hEvery, cs, f, run, done_, noRace, ?_, ?_, ?_, ?_⟩
+  refine ⟨hReach, hImpl, ⟨cs, f, run, done_, noRace⟩, hEvery, cs, f, run, done_, noRace, ?_, ?_, ?_, ?_⟩
   · simpa [compact, rows, before, counts, tensor, dispInput] using
       hS7 1 1 0 (by decide) ⟨0, by decide⟩
   · simpa [compact, rows, before, counts, tensor, dispInput] using
@@ -134,6 +135,7 @@ theorem combine_and_roundtrip_3rank :
       let lC := (combP Bool.true).launch putCellWrites
       let initC := combInput fD.mem
       Run lD (lD.initial dispInput) csD fD ∧ Complete fD ∧ ¬ DataRace lD fD.history ∧
+      lC.reach = .global ∧
       ImplementsAll lC initC (fun g =>
         let L := HostLayout.combine 3 1 1 (headerRead fD.mem)
         L = (compact 3 1 counts).transpose ∧
@@ -146,11 +148,11 @@ theorem combine_and_roundtrip_3rank :
       tensor (n := 3) (H := 128) fC.mem "dst" 1 (0, ⟨127, by decide⟩) = 43 ∧
       tensor (n := 3) (H := 128) fC.mem "dst" 2 (2, ⟨0, by decide⟩) = 53 ∧
       tensor (n := 3) (H := 128) fC.mem "dst" 2 (2, ⟨127, by decide⟩) = 59 := by
-  obtain ⟨_, ⟨csD, fD, runD, doneD, noRaceD⟩, _⟩ :=
+  obtain ⟨_, _, ⟨csD, fD, runD, doneD, noRaceD⟩, _⟩ :=
     dispatch_correct Bool.true 3 1 4 128 1 2 counts putCellWrites dispInput
       (cap_ok Bool.true) (by decide) (signals_ok Bool.true) headers_ok
   have hinitC : (combP Bool.true).InitializedSignals (combInput fD.mem) := fun _ => ⟨2, rfl⟩
-  obtain ⟨hImplC, ⟨csC, fC, runC, doneC, noRaceC⟩, hEveryC⟩ :=
+  obtain ⟨hReachC, hImplC, ⟨csC, fC, runC, doneC, noRaceC⟩, hEveryC⟩ :=
     combine_correct Bool.true Bool.true 3 1 4 128 1 2 3 counts putCellWrites putCellWrites
       dispInput (combInput fD.mem) (by decide) (cap_ok Bool.true) (by decide) hinitC
       headers_ok runD doneD
@@ -161,7 +163,7 @@ theorem combine_and_roundtrip_3rank :
     roundTrip_correct Bool.true Bool.true 3 1 4 128 1 2 3 counts putCellWrites putCellWrites
       dispInput (combInput fD.mem) (by decide) (cap_ok Bool.true) (by decide) headers_ok
       runD doneD runC doneC hHandoff s d i hi j
-  refine ⟨csD, fD, csC, fC, runD, doneD, noRaceD, hImplC, hEveryC, runC, doneC, noRaceC, ?_, ?_, ?_, ?_⟩
+  refine ⟨csD, fD, csC, fC, runD, doneD, noRaceD, hReachC, hImplC, hEveryC, runC, doneC, noRaceC, ?_, ?_, ?_, ?_⟩
   · simpa [compact, before, counts, tensor, dispInput] using hRT 1 1 0 (by decide) ⟨0, by decide⟩
   · simpa [compact, before, counts, tensor, dispInput] using hRT 1 1 0 (by decide) ⟨127, by decide⟩
   · simpa [compact, before, counts, tensor, dispInput] using hRT 2 1 1 (by decide) ⟨0, by decide⟩
@@ -172,6 +174,10 @@ theorem combine_and_roundtrip_3rank :
 theorem source_correspondence_3rank :
     RoutedLaunch.issuedPut Bool.false Bool.false 3 1 4 128 16 128 1 2 1 (before (counts 2)) (fun _ => 0) =
       some ((dispP Bool.true).dataTx (2, 1)) ∧
+    RoutedLaunch.issuedPut Bool.true Bool.false 3 1 4 128 16 128 1 2 1
+      (fun k => if k ≤ 1 * 1 then 0 else rows 1 counts 1 2)
+      (fun k => before (counts k) (2 * 1)) =
+      some ((combP Bool.true).dataTx (2, 1)) ∧
     RoutedLaunch.issuedPut Bool.false Bool.true 3 1 4 128 16 128 1 2 1 (before (counts 2)) (fun _ => 0) =
       some ((dispP Bool.true).headerTx (2, 1)) ∧
     GridSignals.lowered Bool.false (2 : Fin 3) (1 : Fin 3) 1 2 =
@@ -181,6 +187,7 @@ theorem source_correspondence_3rank :
     (GridSignals.repaired Bool.false 3).putsBeforeQuiet = 2 ∧
     (GridSignals.repaired Bool.true 3).putsBeforeQuiet = 1 :=
   ⟨dispatch_put_from_source Bool.true 3 1 4 128 16 128 1 2 counts (2, 1),
+   combine_put_from_source Bool.true 3 1 4 128 16 128 1 3 counts (2, 1) (by decide),
    header_put_from_source Bool.true 3 1 4 128 16 128 1 2 counts (2, 1) (before (counts 2)) (fun _ => 0),
    (signals_and_threshold_from_source (dispP Bool.true) (2, 1) (by decide)).1,
    (signals_and_threshold_from_source (combP Bool.true) (1, 1) (by decide)).1,
