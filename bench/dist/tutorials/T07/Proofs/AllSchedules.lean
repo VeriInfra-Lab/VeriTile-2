@@ -16,10 +16,25 @@ named host-domain swizzle bound `Geometry.swizzleShapeBound`, this module builds
 - K17 repaired persistent GEMM consumer CTAs executing the quoted `repairedConsumer`
   body through `agentProgramLocal` and `PersistentTurns`'s `visitNode` per-turn cuts.
 
-Proves unconditional `SoundLaunch`, `DRF`, `¬ Fault`, exact all-schedules FP16
-AllGather-GEMM output (`ImplementsAll`), all-schedules 5-hop relay happens-before
-ordering (`t07_relay_hb`), `CanCompleteFromEveryPrefix`, and `Completes` with zero
-`CountingEdge`s and zero `TrustAssumption`s. -/
+**Modelling premises (fused-hop option (b)):**
+- The intra-node (`intraProgram`) and relay (`relayProgram`) hops are modelled as fused
+  release transfers (each `cudaMemcpyAsync` followed by `publish_ready`'s `signal_op(SET)`
+  is represented as one `.initiate` transfer with `.set value (.shmem .release)` completion).
+  This fused hop stands for the same-stream copy→signal and kernel→copy ordering registered
+  as `same_rank_current_stream_order` with T07 uses `t07CopyToSignal`, `t07ForwardToSignal`,
+  and `t07LocalCopyToSignal` (`documents/dist/PrimitiveSources.md` B3(b)), together with the
+  open remote-visibility question for copy-engine writes released by `signal_op` (which B3(b)
+  explicitly does not supply).
+- The local bootstrap copy + signal (`07:507–509`) is folded into `InitData`.
+- Each rank's sequential intra-node stream is modelled as independent per-pair agents.
+
+Proves `SoundLaunch`, `DRF`, `¬ Fault`, all-schedules AllGather-GEMM output (`ImplementsAll`,
+S3 real arithmetic, no rounding; tied to signed S7.1 `allGatherGemm` in `T07/Correct.lean`),
+all-schedules 5-hop relay happens-before ordering (`t07_relay_hb`), per-tile int32 swizzle
+agreement (`t07_swizzle32_exact`), `CanCompleteFromEveryPrefix`, `Completes`, and a
+missing-wait negative witness (`t07_skipWait_fails`) using zero `CountingEdge`s
+(`#print_trust_assumptions` reports `none` on the Lean model's theorems; the fused-hop
+modelling premise above remains outside `#print_trust_assumptions`). -/
 
 namespace VeriTile.Bench.T07.AllSchedules
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -608,7 +623,11 @@ def k18Program (src : Fin g.w) (i : Fin (g.n - 1)) : AgentProgram T07PC :=
       | .k18Start => .emitGroup ⟨a, .initiate (g.copyTransfer src.val src.val peer), .noValue⟩ [] (fun _ => .k18Done)
       | _ => .finish }
 
-/-- Direct intra-node copy stream program (`cp_engine_producer_all_gather_put` loop 1). -/
+/-- Direct intra-node copy stream program (`cp_engine_producer_all_gather_put` loop 1).
+Models `cudaMemcpyAsync` followed by `publish_ready`'s `signal_op(SET)` as a fused release
+transfer on an independent per-pair agent (standing for `same_rank_current_stream_order`
+use `t07CopyToSignal` in `PrimitiveSources.md` B3(b) plus the open remote-visibility
+question for copy-engine writes released by `signal_op`). -/
 def intraProgram (src dst : Fin g.w) : AgentProgram T07PC :=
   let a := g.intraAgent src dst
   { segment := fun pc => match pc with | .intraStart | .intraDone => noopSegment a | _ => failSegment a
@@ -618,7 +637,11 @@ def intraProgram (src dst : Fin g.w) : AgentProgram T07PC :=
       | _ => .finish }
 
 /-- Two-hop intra-node relay stream program (`cp_engine_producer_all_gather_put` loop 2:
-NVSHMEM acquire matching `await_forward`, then blocking intra-node copy with NVSHMEM release). -/
+NVSHMEM acquire matching `await_forward`, then a fused release transfer standing for
+`await_forward` → `cudaMemcpyAsync` → `publish_ready`'s `signal_op(SET)` on an independent
+per-pair agent, standing for `same_rank_current_stream_order` use `t07ForwardToSignal` in
+`PrimitiveSources.md` B3(b) plus the open remote-visibility question for copy-engine writes
+released by `signal_op`). -/
 def relayProgram (src dst : Fin g.w) : AgentProgram T07PC :=
   let relay := RelayOrder.relayRank g.n g.l g.posL dst src
   let a := g.relayAgent src dst
@@ -760,7 +783,14 @@ private theorem classifyAgent_eq_relay {a : Agent} {src dst : Fin g.w} {hn : src
   | rank _ | group _ _ | thread _ _ _ => simp only [classifyAgent] at hcls; cases hcls
 
 /-- The whole-launch T07 `Launch` combining K18, direct intra-node copy, 2-hop relay,
-and quoted K17 persistent GEMM consumers across all `n * l` ranks. -/
+and quoted K17 persistent GEMM consumers across all `n * l` ranks.
+
+Modelling premises: intra-node (`intraProgram`) and relay (`relayProgram`) hops are
+modelled as fused release transfers (standing for `same_rank_current_stream_order`
+with registered T07 uses `t07CopyToSignal`, `t07ForwardToSignal`, `t07LocalCopyToSignal`
+in `PrimitiveSources.md` B3(b), and the open remote-visibility question for copy-engine
+writes released by `signal_op`), local bootstrap (`07:507–509`) is folded into `InitData`,
+and each rank's sequential intra-node stream is represented as independent per-pair agents. -/
 def t07Launch (w : CellWrites) : Launch T07PC where
   program a :=
     match g.classifyAgent a with
@@ -1504,9 +1534,11 @@ theorem t07_soundLaunch (w : CellWrites) : SoundLaunch (g.t07Launch w) where
 /-! ### Section 3: Initial data contract and global inductive invariant -/
 
 /-- Host-prepared initial memory and CTA register state for `t07Launch`.
-Only local `A` shards, local `B` matrices, initial `ready` words (`value` on self,
-`0` on peers), and K17 CTA ABI registers (`M, N, K, pid`) are constrained; `C` and
-non-local `A` shards may hold arbitrary sentinel values. -/
+The local bootstrap copy + signal (`07:507–509`, registered T07 use `t07LocalCopyToSignal`
+in `PrimitiveSources.md` B3(b)) is folded into `InitData`: only local `A` shards, local `B`
+matrices, initial `ready` words (`value` on self, `0` on peers), and K17 CTA ABI registers
+(`M, N, K, pid`) are constrained; `C` and non-local `A` shards may hold arbitrary sentinel
+values. -/
 structure InitData (aIn bIn : Nat → Nat → Nat → ℝ) (init : DistState) : Prop where
   numRanks : init.numRanks = g.w
   localA : ∀ (r : Fin g.w) (row : Nat), row < g.rows → ∀ (k : Nat), k < g.K →
@@ -1549,9 +1581,10 @@ def K17TurnDoneAt (dst : Fin g.w) (pid : Fin g.activeCtas) (turn : Nat) (h : His
       q ≤ (g.shape dst).rankEnd ((g.shape dst).tileId pid.val turn) →
       ∃ iw < i, h[iw]? = some (Occurrence.issued (g.k17Agent dst pid) ⟨g.k17Agent dst pid, (g.shape dst).waitEvent q, .noValue⟩))
 
-/-- Classification of every single occurrence recorded in `s.history` (using an inductive
-rather than nested disjunctions so `check_counting_edges.py` sees zero `Or.inr` chains).
-Purely monotone under history extension (`HistKind.mono`). -/
+/-- Classification of every single occurrence recorded in `s.history` (using a named
+inductive rather than nested disjunctions so case analysis in the invariant and DRF
+proofs stays readable and self-documenting). Purely monotone under history extension
+(`HistKind.mono`). -/
 private inductive HistKind (g : GlobalShape) (h : History) (i : Nat) : Occurrence → Prop where
   | emptySeg (a : Agent) : HistKind g h i (.segment a ∅ ∅)
   | k17Gemm (dst : Fin g.w) (pid : Fin g.activeCtas) (turn : Nat) (rd wr : Set Addr)
@@ -4291,10 +4324,16 @@ theorem t07_no_fault (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {i
   intro sched final hrun
   exact g.inv_no_fault w (g.run_inv w (g.init_inv w hinit) hrun)
 
-/-- **Whole-launch all-schedules FP16 AllGather-GEMM output theorem (`ImplementsAll`)**:
-on every completed schedule from any `InitData` state, for every destination rank `dst`
-and every matrix coordinate `(r, c) ∈ [0, M) × [0, N)`, `C[dst][r, c]` holds the exact
-FP16 inner product `∑_{k=0}^{K-1} aIn (r / rows) (r % rows) k * bIn dst c k`. -/
+/-- **Whole-launch all-schedules AllGather-GEMM output theorem (`ImplementsAll`)**:
+on every completed schedule of `t07Launch` from any `InitData` state, for every destination
+rank `dst` and every matrix coordinate `(r, c) ∈ [0, M) × [0, N)`, `C[dst][r, c]` holds
+`expectedC aIn bIn dst r c`, i.e., `∑_{k=0}^{K-1} aIn (r / rows) (r % rows) k * bIn dst c k`
+in an FP16-tagged cell (S3 real arithmetic, no rounding; restated through signed S7.1
+`allGatherGemm` in `bench/dist/tutorials/T07/Correct.lean`). Subject to the fused-hop
+modelling premises documented on `t07Launch` (`same_rank_current_stream_order` T07 uses
+`t07CopyToSignal`, `t07ForwardToSignal`, `t07LocalCopyToSignal` in `PrimitiveSources.md`
+B3(b), open remote visibility of copy-engine writes released by `signal_op`, local bootstrap
+folded into `InitData`, and independent per-pair intra-node agents). -/
 theorem t07_implementsAll (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {init : DistState}
     (hinit : g.InitData aIn bIn init) :
     ImplementsAll (g.t07Launch w) init (fun final =>
@@ -4315,11 +4354,12 @@ theorem t07_implementsAll (w : CellWrites) {aIn bIn : Nat → Nat → Nat → �
     exact hcell
 
 /-- **Whole-launch all-schedules 5-hop relay happens-before theorem**:
-on every completed schedule, for every relayed pair `(dst, src)` (`src/l ≠ dst/l ∧ src%l ≠ dst%l`,
-relay rank `relay = relayRank n l posL dst src`) and every K17 tile `(pid, turn)` on `dst`
-that covers `src`, the full 5-hop relay chain
+on every completed schedule of `t07Launch`, for every relayed pair `(dst, src)`
+(`src/l ≠ dst/l ∧ src%l ≠ dst%l`, relay rank `relay = relayRank n l posL dst src`) and
+every K17 tile `(pid, turn)` on `dst` that covers `src`, the full 5-hop relay chain
 `K18 delivery (src → relay) → relay acquire → relay initiate → relay delivery (relay → dst) → K17 acquire → K17 GEMM segment`
-is ordered in `HB` for every address `p` (using zero `CountingEdge`s). -/
+is ordered in `HB` for every address `p` (using zero `CountingEdge`s; subject to the
+fused-hop modelling premises documented on `t07Launch`). -/
 theorem t07_relay_hb (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {init : DistState}
     (hinit : g.InitData aIn bIn init) {sched : Schedule} {final : Config T07PC}
     (hrun : Run (g.t07Launch w) ((g.t07Launch w).initial init) sched final) (hcomp : Complete final)
@@ -4500,11 +4540,12 @@ private theorem deliver_head (w : CellWrites) {aIn bIn : Nat → Nat → Nat →
 /-- Drain all currently pending transfers from any `Inv` state. -/
 private theorem drain_pending (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} :
     ∀ (n : Nat) (s : Config T07PC), Inv g aIn bIn s → s.pending.length = n →
-      ∃ sched f, Run (g.t07Launch w) s sched f ∧ Inv g aIn bIn f ∧ f.pending = [] := by
+      ∃ sched f, Run (g.t07Launch w) s sched f ∧ Inv g aIn bIn f ∧ f.pending = [] ∧
+        ∀ c ∈ sched, ∃ t, c = .delivery t := by
   intro n; induction n with
   | zero =>
     intro s inv hlen
-    exact ⟨[], s, .nil s, inv, List.eq_nil_of_length_eq_zero hlen⟩
+    exact ⟨[], s, .nil s, inv, List.eq_nil_of_length_eq_zero hlen, fun _ h => nomatch h⟩
   | succ m ih =>
     intro s inv hlen
     cases hp : s.pending with
@@ -4513,8 +4554,11 @@ private theorem drain_pending (w : CellWrites) {aIn bIn : Nat → Nat → Nat �
       obtain ⟨s1, hst, hpend1⟩ := g.deliver_head w inv hp
       have inv1 := g.step_inv w inv hst
       have hlen1 : s1.pending.length = m := by rw [hpend1]; simp [hp] at hlen; exact hlen
-      obtain ⟨sched, f, hrun, invf, hf⟩ := ih s1 inv1 hlen1
-      exact ⟨.delivery o.start :: sched, f, .cons hst hrun, invf, hf⟩
+      obtain ⟨sched, f, hrun, invf, hf, hch⟩ := ih s1 inv1 hlen1
+      exact ⟨.delivery o.start :: sched, f, .cons hst hrun, invf, hf, fun c hc => by
+        rcases List.mem_cons.mp hc with rfl | hm
+        · exact ⟨o.start, rfl⟩
+        · exact hch c hm⟩
 
 private theorem sliceWriter_of_directIntra {dst src : Fin g.w}
     (hp : RelayOrder.writerPath g.n g.l g.posL dst src = .directIntra) :
@@ -4532,7 +4576,8 @@ private theorem finish_direct_writer (w : CellWrites) {aIn bIn : Nat → Nat →
     (hdirect : RelayOrder.writerPath g.n g.l g.posL dst src = .directK18 ∨
       RelayOrder.writerPath g.n g.l g.posL dst src = .directIntra) :
     ∃ sched f, Run (g.t07Launch w) s sched f ∧ Inv g aIn bIn f ∧
-      f.pc (g.sliceWriter dst src) = none ∧ g.SliceDelivered dst src f.history := by
+      f.pc (g.sliceWriter dst src) = none ∧ g.SliceDelivered dst src f.history ∧
+      ∀ c ∈ sched, c = .agent (g.sliceWriter dst src) ∨ ∃ t, c = .delivery t := by
   -- Every non-`none` state of a direct writer is IMMEDIATELY enabled (no wait!), and takes ≤ 4 steps!
   have hstep_direct : ∀ (k : Nat) (u : Config T07PC), Inv g aIn bIn u →
       (match u.pc (g.sliceWriter dst src) with
@@ -4542,7 +4587,7 @@ private theorem finish_direct_writer (w : CellWrites) {aIn bIn : Nat → Nat →
         | some (.ready .k18Start) | some (.ready .intraStart) => 3
         | _ => 0) ≤ k →
       ∃ sched f, Run (g.t07Launch w) u sched f ∧ Inv g aIn bIn f ∧
-        f.pc (g.sliceWriter dst src) = none := by
+        f.pc (g.sliceWriter dst src) = none ∧ ∀ c ∈ sched, c = .agent (g.sliceWriter dst src) := by
     intro k; induction k with
     | zero =>
       intro u invu hk
@@ -4557,7 +4602,7 @@ private theorem finish_direct_writer (w : CellWrites) {aIn bIn : Nat → Nat →
         | afterInit hvp _ =>
           rw [hp] at hvp; rcases hvp with h1 | h2
           · simp [h1] at hk
-          · exact ⟨[], u, .nil u, invu, h2⟩
+          · exact ⟨[], u, .nil u, invu, h2, fun _ h => nomatch h⟩
       · cases hwc with
         | intraBefore hp' hpc' _ _ =>
           have hw := g.sliceWriter_of_directIntra hp
@@ -4568,11 +4613,11 @@ private theorem finish_direct_writer (w : CellWrites) {aIn bIn : Nat → Nat →
         | afterInit hvp _ =>
           rw [hp] at hvp; rcases hvp with h1 | h2
           · simp [h1] at hk
-          · exact ⟨[], u, .nil u, invu, h2⟩
+          · exact ⟨[], u, .nil u, invu, h2, fun _ h => nomatch h⟩
     | succ m ih =>
       intro u invu hk
       by_cases hdone : u.pc (g.sliceWriter dst src) = none
-      · exact ⟨[], u, .nil u, invu, hdone⟩
+      · exact ⟨[], u, .nil u, invu, hdone, fun _ h => nomatch h⟩
       · -- Not `none` → by `inv_no_fault` and the fact that direct writers never emit `.wait`, a step MUST exist!
         have hex : ∃ u1, step (g.t07Launch w) u (.agent (g.sliceWriter dst src)) u1 := by
           by_contra hno
@@ -4705,10 +4750,13 @@ private theorem finish_direct_writer (w : CellWrites) {aIn bIn : Nat → Nat →
                 rw [hp, hw] at hvp; rcases hvp with h1 | h2
                 · rw [hw, h1] at atPC; cases atPC
                 · rw [hw, h2] at atPC; cases atPC
-        obtain ⟨sched', f, hrun', invf, hdonef⟩ := ih u1 inv1 hm1
-        exact ⟨.agent (g.sliceWriter dst src) :: sched', f, .cons hst hrun', invf, hdonef⟩
-  obtain ⟨sched1, u1, hrun1, inv1, hpc1⟩ := hstep_direct 3 s inv (by split <;> omega)
-  obtain ⟨sched2, f, hrun2, inv2, hpend2⟩ := g.drain_pending w u1.pending.length u1 inv1 rfl
+        obtain ⟨sched', f, hrun', invf, hdonef, hch'⟩ := ih u1 inv1 hm1
+        exact ⟨.agent (g.sliceWriter dst src) :: sched', f, .cons hst hrun', invf, hdonef, fun c hc => by
+          rcases List.mem_cons.mp hc with rfl | hm
+          · rfl
+          · exact hch' c hm⟩
+  obtain ⟨sched1, u1, hrun1, inv1, hpc1, hch1⟩ := hstep_direct 3 s inv (by split <;> omega)
+  obtain ⟨sched2, f, hrun2, inv2, hpend2, hch2⟩ := g.drain_pending w u1.pending.length u1 inv1 rfl
   have hpc2 : f.pc (g.sliceWriter dst src) = none := by
     have go : ∀ {x y : Config T07PC} {cs}, Run (g.t07Launch w) x cs y → x.pc (g.sliceWriter dst src) = none →
         y.pc (g.sliceWriter dst src) = none := by
@@ -4744,7 +4792,10 @@ private theorem finish_direct_writer (w : CellWrites) {aIn bIn : Nat → Nat →
       rcases hst with ⟨⟨o, ho, _⟩, _⟩ | ⟨_, hdel⟩
       · rw [hpend2] at ho; cases ho
       · exact hdel
-  exact ⟨sched1 ++ sched2, f, catRun hrun1 hrun2, inv2, hpc2, hdeliv⟩
+  exact ⟨sched1 ++ sched2, f, catRun hrun1 hrun2, inv2, hpc2, hdeliv, fun c hc => by
+    rcases List.mem_append.mp hc with h1 | h2
+    · exact Or.inl (hch1 c h1)
+    · exact Or.inr (hch2 c h2)⟩
 
 /-- Helper: `FireGroup` only appends entries to `Machine.history`. -/
 private theorem fireGroup_history_append {l : Launch T07PC} {a : Agent} {s fin : Machine}
@@ -4775,7 +4826,8 @@ private theorem finish_relay_writer (w : CellWrites) {aIn bIn : Nat → Nat → 
     (hpath : RelayOrder.writerPath g.n g.l g.posL dst src = .relayed relay)
     (hhop1 : g.SliceDelivered relay src s.history) :
     ∃ sched f, Run (g.t07Launch w) s sched f ∧ Inv g aIn bIn f ∧
-      f.pc (g.sliceWriter dst src) = none ∧ g.SliceDelivered dst src f.history := by
+      f.pc (g.sliceWriter dst src) = none ∧ g.SliceDelivered dst src f.history ∧
+      ∀ c ∈ sched, c = .agent (g.relayAgent src dst) ∨ ∃ t, c = .delivery t := by
   have hspec := RelayOrder.writerPath_spec g.posL dst src g.sliceSize; rw [hpath] at hspec
   have hrel_ne_src : src ≠ relay := Ne.symm hspec.2.2.2.2.2.1
   have hw_eq : g.sliceWriter dst src = g.relayAgent src dst := g.sliceWriter_relayed hspec.1 hspec.2.1
@@ -4790,7 +4842,7 @@ private theorem finish_relay_writer (w : CellWrites) {aIn bIn : Nat → Nat → 
         | some (.ready .relayWait) => 5
         | _ => 0) ≤ k →
       ∃ sched f, Run (g.t07Launch w) u sched f ∧ Inv g aIn bIn f ∧
-        f.pc (g.relayAgent src dst) = none := by
+        f.pc (g.relayAgent src dst) = none ∧ ∀ c ∈ sched, c = .agent (g.relayAgent src dst) := by
     intro k; induction k with
     | zero =>
       intro u invu _ hk
@@ -4802,11 +4854,11 @@ private theorem finish_relay_writer (w : CellWrites) {aIn bIn : Nat → Nat → 
       | afterInit hvp _ =>
         rw [hpath, hw_eq] at hvp; rcases hvp with h1 | h2
         · simp [h1] at hk
-        · exact ⟨[], u, .nil u, invu, h2⟩
+        · exact ⟨[], u, .nil u, invu, h2, fun _ h => nomatch h⟩
     | succ m ih =>
       intro u invu hdel1 hk
       by_cases hdone : u.pc (g.relayAgent src dst) = none
-      · exact ⟨[], u, .nil u, invu, hdone⟩
+      · exact ⟨[], u, .nil u, invu, hdone, fun _ h => nomatch h⟩
       · have hex : ∃ u1, step (g.t07Launch w) u (.agent (g.relayAgent src dst)) u1 := by
           by_contra hno
           apply g.inv_no_fault w invu; left
@@ -4902,10 +4954,13 @@ private theorem finish_relay_writer (w : CellWrites) {aIn bIn : Nat → Nat → 
               rw [hpath, hw_eq] at hvp; rcases hvp with h1 | h2
               · rw [h1] at atPC; cases atPC
               · rw [h2] at atPC; cases atPC
-        obtain ⟨sched', f, hrun', invf, hdonef⟩ := ih u1 inv1 hdel1' hm1
-        exact ⟨.agent (g.relayAgent src dst) :: sched', f, .cons hst hrun', invf, hdonef⟩
-  obtain ⟨sched1, u1, hrun1, inv1, hpc1⟩ := hstep_relay 5 s inv hhop1 (by split <;> omega)
-  obtain ⟨sched2, f, hrun2, inv2, hpend2⟩ := g.drain_pending w u1.pending.length u1 inv1 rfl
+        obtain ⟨sched', f, hrun', invf, hdonef, hch'⟩ := ih u1 inv1 hdel1' hm1
+        exact ⟨.agent (g.relayAgent src dst) :: sched', f, .cons hst hrun', invf, hdonef, fun c hc => by
+          rcases List.mem_cons.mp hc with rfl | hm
+          · rfl
+          · exact hch' c hm⟩
+  obtain ⟨sched1, u1, hrun1, inv1, hpc1, hch1⟩ := hstep_relay 5 s inv hhop1 (by split <;> omega)
+  obtain ⟨sched2, f, hrun2, inv2, hpend2, hch2⟩ := g.drain_pending w u1.pending.length u1 inv1 rfl
   have hpc2 : f.pc (g.sliceWriter dst src) = none := by
     rw [hw_eq]
     have go : ∀ {x y : Config T07PC} {cs}, Run (g.t07Launch w) x cs y → x.pc (g.relayAgent src dst) = none →
@@ -4940,7 +4995,10 @@ private theorem finish_relay_writer (w : CellWrites) {aIn bIn : Nat → Nat → 
       rcases hst with ⟨⟨o, ho, _⟩, _⟩ | ⟨_, hdel⟩
       · rw [hpend2] at ho; cases ho
       · exact hdel
-  exact ⟨sched1 ++ sched2, f, catRun hrun1 hrun2, inv2, hpc2, hdeliv⟩
+  exact ⟨sched1 ++ sched2, f, catRun hrun1 hrun2, inv2, hpc2, hdeliv, fun c hc => by
+    rcases List.mem_append.mp hc with h1 | h2
+    · exact Or.inl (hch1 c h1)
+    · exact Or.inr (hch2 c h2)⟩
 
 /-- Helper: step a single K17 consumer CTA `(dst, pid)` to `pc = none`, once every
 slice `(dst, src)` is already published! -/
@@ -4948,7 +5006,7 @@ private theorem finish_k17_cta (w : CellWrites) {aIn bIn : Nat → Nat → Nat �
     {s : Config T07PC} (inv : Inv g aIn bIn s) (dst : Fin g.w) (pid : Fin g.activeCtas)
     (hallPub : ∀ src : Fin g.w, g.SlicePublished dst src s.history) :
     ∃ sched f, Run (g.t07Launch w) s sched f ∧ Inv g aIn bIn f ∧
-      f.pc (g.k17Agent dst pid) = none := by
+      f.pc (g.k17Agent dst pid) = none ∧ ∀ c ∈ sched, c = .agent (g.k17Agent dst pid) := by
   let cfg := g.shape dst
   let fuel : Config T07PC → Nat := fun u =>
     match u.pc (g.k17Agent dst pid) with
@@ -4967,7 +5025,8 @@ private theorem finish_k17_cta (w : CellWrites) {aIn bIn : Nat → Nat → Nat �
   have go : ∀ (k : Nat) (u : Config T07PC), Inv g aIn bIn u →
       (∀ src : Fin g.w, g.SlicePublished dst src u.history) →
       fuel u ≤ k →
-      ∃ sched f, Run (g.t07Launch w) u sched f ∧ Inv g aIn bIn f ∧ f.pc (g.k17Agent dst pid) = none := by
+      ∃ sched f, Run (g.t07Launch w) u sched f ∧ Inv g aIn bIn f ∧ f.pc (g.k17Agent dst pid) = none ∧
+        ∀ c ∈ sched, c = .agent (g.k17Agent dst pid) := by
     intro k; induction k with
     | zero =>
       intro u invu _ hk
@@ -4975,11 +5034,11 @@ private theorem finish_k17_cta (w : CellWrites) {aIn bIn : Nat → Nat → Nat �
       | atStart hp0 _ _ => simp [fuel, hp0] at hk
       | waitingAt _ _ _ _ _ hp0 _ _ _ _ => simp [fuel, hp0, Shape.waitEvent] at hk
       | readyAfterWait _ _ _ _ _ hp0 _ _ _ _ => simp [fuel, hp0] at hk
-      | retired hp0 _ => exact ⟨[], u, .nil u, invu, hp0⟩
+      | retired hp0 _ => exact ⟨[], u, .nil u, invu, hp0, fun _ h => nomatch h⟩
     | succ m ih =>
       intro u invu hpub hk
       by_cases hdone : u.pc (g.k17Agent dst pid) = none
-      · exact ⟨[], u, .nil u, invu, hdone⟩
+      · exact ⟨[], u, .nil u, invu, hdone, fun _ h => nomatch h⟩
       · have hex : ∃ u1, step (g.t07Launch w) u (.agent (g.k17Agent dst pid)) u1 := by
           by_contra hno
           apply g.inv_no_fault w invu; left
@@ -5069,8 +5128,11 @@ private theorem finish_k17_cta (w : CellWrites) {aIn bIn : Nat → Nat → Nat �
               rw [hp0] at atPC hk; cases Option.some.inj atPC
               simp only [fuel, Function.update_self, Shape.waitEvent] at hk ⊢
               omega
-        obtain ⟨sched', f, hrun', invf, hdonef⟩ := ih u1 inv1 hpub1 hdrop
-        exact ⟨.agent (g.k17Agent dst pid) :: sched', f, .cons hst hrun', invf, hdonef⟩
+        obtain ⟨sched', f, hrun', invf, hdonef, hch'⟩ := ih u1 inv1 hpub1 hdrop
+        exact ⟨.agent (g.k17Agent dst pid) :: sched', f, .cons hst hrun', invf, hdonef, fun c hc => by
+          rcases List.mem_cons.mp hc with rfl | hm
+          · rfl
+          · exact hch' c hm⟩
   exact go (fuel s) s inv hallPub (le_refl _)
 
 /-- Helper: preserve `pc a = none` across any `Run` once `a` has retired. -/
@@ -5098,23 +5160,28 @@ private theorem run_preserves_deliv {w : CellWrites} {s f : Config T07PC} {cs : 
   | nil _ => exact h0
   | cons st _ ih => exact ih (g.step_preserves_deliv st h0)
 
-/-- Helper: fold a list of tasks over `Run` while preserving `Inv` and an extra monotone invariant `J`,
-accumulating a monotone property `P`. -/
+/-- Helper: fold a list of tasks over `Run` while preserving `Inv`, a choice predicate `Allow`,
+and an extra monotone invariant `J`, accumulating a monotone property `P`. -/
 private theorem run_for_all {α : Type*} (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ}
-    (J : Config T07PC → Prop) (P : α → Config T07PC → Prop)
+    (Allow : Choice → Prop) (J : Config T07PC → Prop) (P : α → Config T07PC → Prop)
     (hJ : ∀ s f cs, Run (g.t07Launch w) s cs f → J s → J f)
     (hmono : ∀ x s f cs, Run (g.t07Launch w) s cs f → P x s → P x f)
-    (hstep : ∀ x s, Inv g aIn bIn s → J s → ∃ cs f, Run (g.t07Launch w) s cs f ∧ Inv g aIn bIn f ∧ P x f) :
+    (hstep : ∀ x s, Inv g aIn bIn s → J s →
+      ∃ cs f, Run (g.t07Launch w) s cs f ∧ Inv g aIn bIn f ∧ P x f ∧ ∀ c ∈ cs, Allow c) :
     ∀ (xs : List α) (s : Config T07PC), Inv g aIn bIn s → J s →
-      ∃ cs f, Run (g.t07Launch w) s cs f ∧ Inv g aIn bIn f ∧ J f ∧ ∀ x ∈ xs, P x f := by
+      ∃ cs f, Run (g.t07Launch w) s cs f ∧ Inv g aIn bIn f ∧ J f ∧ (∀ x ∈ xs, P x f) ∧
+        ∀ c ∈ cs, Allow c := by
   intro xs; induction xs with
-  | nil => intro s inv hj; exact ⟨[], s, .nil s, inv, hj, fun _ h => nomatch h⟩
+  | nil => intro s inv hj; exact ⟨[], s, .nil s, inv, hj, (fun _ h => nomatch h), (fun _ h => nomatch h)⟩
   | cons a rest ih =>
     intro s inv hj
-    obtain ⟨cs1, s1, hr1, inv1, hpa⟩ := hstep a s inv hj
+    obtain ⟨cs1, s1, hr1, inv1, hpa, ha1⟩ := hstep a s inv hj
     have hj1 := hJ s s1 cs1 hr1 hj
-    obtain ⟨cs2, f, hr2, invf, hjf, hprest⟩ := ih s1 inv1 hj1
-    refine ⟨cs1 ++ cs2, f, catRun hr1 hr2, invf, hjf, ?_⟩
+    obtain ⟨cs2, f, hr2, invf, hjf, hprest, ha2⟩ := ih s1 inv1 hj1
+    refine ⟨cs1 ++ cs2, f, catRun hr1 hr2, invf, hjf, ?_, fun c hc => by
+      rcases List.mem_append.mp hc with h1 | h2
+      · exact ha1 c h1
+      · exact ha2 c h2⟩
     intro x hx
     rcases List.mem_cons.mp hx with rfl | hmem
     · exact hmono x s1 f cs2 hr2 hpa
@@ -5143,7 +5210,7 @@ theorem t07_canCompleteFromEveryPrefix (w : CellWrites) {aIn bIn : Nat → Nat �
     (RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directK18 ∨
      RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directIntra) →
     u.pc (g.sliceWriter p.1 p.2) = none ∧ g.SliceDelivered p.1 p.2 u.history
-  obtain ⟨cs1, s1, hr1, inv1, _, hp1⟩ := g.run_for_all w (fun _ => True) P1
+  obtain ⟨cs1, s1, hr1, inv1, _, hp1, _⟩ := g.run_for_all w (fun _ => True) (fun _ => True) P1
     (fun _ _ _ _ _ => trivial)
     (fun p x y cs hr hpx hd => ⟨g.run_preserves_none hr (hpx hd).1, g.run_preserves_deliv hr (hpx hd).2⟩)
     (fun p u invu _ => by
@@ -5151,9 +5218,9 @@ theorem t07_canCompleteFromEveryPrefix (w : CellWrites) {aIn bIn : Nat → Nat �
           RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directIntra
       · have hne : p.2 ≠ p.1 := by
           intro h; rcases hd with h1 | h1 <;> (simp [RelayOrder.writerPath, h] at h1)
-        obtain ⟨cs, f, hr, invf, hpc, hdel⟩ := g.finish_direct_writer w invu hne hd
-        exact ⟨cs, f, hr, invf, fun _ => ⟨hpc, hdel⟩⟩
-      · exact ⟨[], u, .nil u, invu, fun h => False.elim (hd h)⟩)
+        obtain ⟨cs, f, hr, invf, hpc, hdel, _⟩ := g.finish_direct_writer w invu hne hd
+        exact ⟨cs, f, hr, invf, fun _ => ⟨hpc, hdel⟩, fun _ _ => trivial⟩
+      · exact ⟨[], u, .nil u, invu, fun h => False.elim (hd h), fun _ _ => trivial⟩)
     allPairs s inv0 trivial
   -- Phase 2: finish all relayed pairs (every K18 hop is delivered in `s1`, preserved monotonically)
   let J2 : Config T07PC → Prop := fun u =>
@@ -5162,13 +5229,13 @@ theorem t07_canCompleteFromEveryPrefix (w : CellWrites) {aIn bIn : Nat → Nat �
   let P2 : (Fin g.w × Fin g.w) → Config T07PC → Prop := fun p u =>
     ∀ rel, RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .relayed rel →
       u.pc (g.sliceWriter p.1 p.2) = none ∧ g.SliceDelivered p.1 p.2 u.history
-  obtain ⟨cs2, s2, hr2, inv2, hJ2_s2, hp2⟩ := g.run_for_all w J2 P2
+  obtain ⟨cs2, s2, hr2, inv2, hJ2_s2, hp2, _⟩ := g.run_for_all w (fun _ => True) J2 P2
     (fun x y cs hr hj d sr hd => ⟨g.run_preserves_none hr (hj d sr hd).1, g.run_preserves_deliv hr (hj d sr hd).2⟩)
     (fun p x y cs hr hpx rel hpath => ⟨g.run_preserves_none hr (hpx rel hpath).1, g.run_preserves_deliv hr (hpx rel hpath).2⟩)
     (fun p u invu hj => by
       cases hpath : RelayOrder.writerPath g.n g.l g.posL p.1 p.2 with
       | localBootstrap | directIntra | directK18 =>
-        exact ⟨[], u, .nil u, invu, fun _ h => by rw [hpath] at h; cases h⟩
+        exact ⟨[], u, .nil u, invu, (fun _ h => by rw [hpath] at h; cases h), (fun _ _ => trivial)⟩
       | relayed rel =>
         have hsp := RelayOrder.writerPath_spec g.posL p.1 p.2 g.sliceSize; rw [hpath] at hsp
         have hne : p.2 ≠ p.1 := fun h => hsp.1 (by rw [h])
@@ -5178,8 +5245,8 @@ theorem t07_canCompleteFromEveryPrefix (w : CellWrites) {aIn bIn : Nat → Nat �
           have hlc1 : p.2.val % g.l = rel.val % g.l := hsp.2.2.2.2.1.symm
           simp [RelayOrder.writerPath, hnd1, hlc1]; exact hne1
         have hhop1 : g.SliceDelivered rel p.2 u.history := (hj rel p.2 (Or.inl hrel_path)).2
-        obtain ⟨cs, f, hr, invf, hpc, hdel⟩ := g.finish_relay_writer w invu hne hpath hhop1
-        exact ⟨cs, f, hr, invf, fun r' hr' => by rw [hpath] at hr'; cases hr'; exact ⟨hpc, hdel⟩⟩)
+        obtain ⟨cs, f, hr, invf, hpc, hdel, _⟩ := g.finish_relay_writer w invu hne hpath hhop1
+        exact ⟨cs, f, hr, invf, fun r' hr' => by rw [hpath] at hr'; cases hr'; exact ⟨hpc, hdel⟩, fun _ _ => trivial⟩)
     allPairs s1 inv1 hJ2_s1
   -- Now EVERY slice `(dst, src)` is published AND every non-local slice writer has `pc = none`!
   let J3 : Config T07PC → Prop := fun u =>
@@ -5196,17 +5263,18 @@ theorem t07_canCompleteFromEveryPrefix (w : CellWrites) {aIn bIn : Nat → Nat �
   -- Phase 3: finish all K17 consumer CTAs
   let P3 : (Fin g.w × Fin g.activeCtas) → Config T07PC → Prop := fun dp u =>
     u.pc (g.k17Agent dp.1 dp.2) = none
-  obtain ⟨cs3, s3, hr3, inv3, hJ3_s3, hp3⟩ := g.run_for_all w J3 P3
+  obtain ⟨cs3, s3, hr3, inv3, hJ3_s3, hp3, _⟩ := g.run_for_all w (fun _ => True) J3 P3
     (fun x y cs hr hj d sr hne => ⟨g.run_preserves_none hr (hj d sr hne).1, g.run_preserves_deliv hr (hj d sr hne).2⟩)
     (fun dp x y cs hr hpc => g.run_preserves_none hr hpc)
     (fun dp u invu hj => by
       have hallPub : ∀ sr : Fin g.w, g.SlicePublished dp.1 sr u.history := fun sr =>
         if heq : sr = dp.1 then Or.inl heq else Or.inr (hj dp.1 sr heq).2
-      exact g.finish_k17_cta w invu dp.1 dp.2 hallPub)
+      obtain ⟨cs, f, hr, invf, hpc, _⟩ := g.finish_k17_cta w invu dp.1 dp.2 hallPub
+      exact ⟨cs, f, hr, invf, hpc, fun _ _ => trivial⟩)
     allK17 s2 inv2 hJ3_s2
   -- Phase 4: drain any remaining pending transfers (already empty, since every slice is delivered,
   -- but `drain_pending` handles it unconditionally!)
-  obtain ⟨cs4, final, hr4, inv4, hpend4⟩ := g.drain_pending w s3.pending.length s3 inv3 rfl
+  obtain ⟨cs4, final, hr4, inv4, hpend4, _⟩ := g.drain_pending w s3.pending.length s3 inv3 rfl
   have hrTotal : Run (g.t07Launch w) s (cs1 ++ cs2 ++ cs3 ++ cs4) final :=
     catRun (catRun (catRun hr1 hr2) hr3) hr4
   refine ⟨cs1 ++ cs2 ++ cs3 ++ cs4, final, hrTotal, ?_, fun o ho => by rw [hpend4] at ho; cases ho⟩
@@ -5245,6 +5313,23 @@ theorem t07_completes (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {
     g.t07_canCompleteFromEveryPrefix w hinit [] _ (.nil _)
   exact ⟨sched, final, hrun, hcomp, g.t07_drf w hinit sched final hrun⟩
 
+/-- **Int32 swizzle fit for every executed tile of `t07Launch`**:
+consumes `g.swizzleFit` (`Geometry.swizzleShapeBound`) and `g.accepts` (`Geometry.launchAccepts`)
+to prove that for every destination rank `dst`, every active CTA `pid < g.activeCtas`, and
+every assigned turn `turn < (g.shape dst).ctaTurns pid`, signed-width `Persistent.swizzle32`
+on the tile's pre-swizzle raw row equals the S3 unbounded-integer physical row
+`(g.shape dst).physRow ((g.shape dst).tileId pid turn)`. -/
+theorem t07_swizzle32_exact (dst : Fin g.w) (pid : Fin g.activeCtas) (turn : Nat)
+    (hturn : turn < (g.shape dst).ctaTurns pid.val) :
+    Persistent.swizzle32 g.w g.l g.rows g.bm dst.val
+        ((g.shape dst).rawRow ((g.shape dst).tileId pid.val turn)) =
+      ((g.shape dst).physRow ((g.shape dst).tileId pid.val turn) : Int) := by
+  have hlt : (g.shape dst).tileId pid.val turn < (g.shape dst).total :=
+    (g.shape dst).tile_lt_total pid.isLt hturn
+  have hraw : (g.shape dst).rawRow ((g.shape dst).tileId pid.val turn) < Geometry.cdiv (g.w * g.rows) g.bm :=
+    ((g.shape dst).tile_coverage hlt).1
+  exact Persistent.swizzle32_exact (g.accepts dst.val dst.isLt) g.swizzleFit hraw
+
 #axiomsClean t07_soundLaunch
 #axiomsClean t07_drf
 #axiomsClean t07_no_fault
@@ -5252,8 +5337,1300 @@ theorem t07_completes (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {
 #axiomsClean t07_relay_hb
 #axiomsClean t07_canCompleteFromEveryPrefix
 #axiomsClean t07_completes
+#axiomsClean t07_swizzle32_exact
 #print_trust_assumptions t07_implementsAll
 #print_trust_assumptions t07_relay_hb
+#print_trust_assumptions t07_swizzle32_exact
+
+/-! ### Section 7: Negative example — skipping a tile's `source_pe` wait fails (#163) -/
+
+/-- Negative K17 program variant for CTA `(dst0, pid0)`: identical to `k17Program` on every
+non-initial PC, but on `.k17Start` it skips waiting on its turn-0 `source_pe` ready word(s)
+and executes the quoted prologue + turn-0 GEMM segment directly (with `tile_ready = True`),
+advancing straight to turn 1's wait (or finishing if `ctaTurns pid0 ≤ 1`). -/
+def k17SkipFirstWaitProgram (dst0 : Fin g.w) (pid0 : Fin g.activeCtas) : AgentProgram T07PC :=
+  let cfg := g.shape dst0
+  let a := g.k17Agent dst0 pid0
+  let ap := agentProgramLocal (cfg.k17Args a)
+  let q0 := cfg.rankEnd (cfg.tileId pid0.val 0)
+  { segment := fun pc =>
+      match pc with
+      | .k17Start =>
+          { agent := a
+            run := fun σ =>
+              if g.k17StartGuard dst0 pid0.val (σ.view a) then
+                match (ap.segment cfg.body.start).run σ with
+                | some σ₁ => (ap.segment (cfg.resumedCursor pid0.val 0 q0)).run σ₁
+                | none => none
+              else none
+            reads := fun σ =>
+              if g.k17StartGuard dst0 pid0.val (σ.view a) then
+                match (ap.segment cfg.body.start).run σ with
+                | some σ₁ => (ap.segment (cfg.resumedCursor pid0.val 0 q0)).reads σ₁
+                | none => ∅
+              else ∅
+            writes := fun σ =>
+              if g.k17StartGuard dst0 pid0.val (σ.view a) then
+                match (ap.segment cfg.body.start).run σ with
+                | some σ₁ => (ap.segment (cfg.resumedCursor pid0.val 0 q0)).writes σ₁
+                | none => ∅
+              else ∅ }
+      | other => (g.k17Program dst0 pid0).segment other
+    next := fun pc σ =>
+      match pc with
+      | .k17Start =>
+          if g.k17StartGuard dst0 pid0.val (σ.view a) then
+            if 1 < cfg.ctaTurns pid0.val then
+              let nb := cfg.rankBeg (cfg.tileId pid0.val 1)
+              .emitGroup ⟨a, cfg.waitEvent nb, .noValue⟩ []
+                (fun vs => .k17Wait 1 nb (vs.head?.join))
+            else .finish
+          else .finish
+      | other => (g.k17Program dst0 pid0).next other σ }
+
+/-- Negative launch variant identical to `t07Launch` except that K17 CTA `(dst0, pid0)` skips
+its turn-0 `source_pe` wait (`k17SkipFirstWaitProgram`). -/
+def t07SkipWaitLaunch (w : CellWrites) (dst0 : Fin g.w) (pid0 : Fin g.activeCtas) : Launch T07PC :=
+  { g.t07Launch w with
+    program := fun a =>
+      if a = g.k17Agent dst0 pid0 then g.k17SkipFirstWaitProgram dst0 pid0
+      else (g.t07Launch w).program a }
+
+private def badTileSet (dst0 : Fin g.w) (pid0 : Fin g.activeCtas) : Set Addr :=
+  { p | p.space = .global dst0.val ∧ (p.region, p.offset) ∈ (g.shape dst0).tileWriteSet pid0.val }
+
+private def outProj (o : Outstanding) : Agent × Transfer × Option (List MemCell) :=
+  (o.owner, o.transfer, o.values)
+
+private theorem list_map_append_cons {α β : Type*} (f : α → β) {xs : List α} {pre post : List β} {b : β}
+    (h : xs.map f = pre ++ b :: post) :
+    ∃ pre' a' post', xs = pre' ++ a' :: post' ∧ pre'.map f = pre ∧ f a' = b ∧ post'.map f = post := by
+  induction pre generalizing xs with
+  | nil =>
+    cases xs with
+    | nil => simp at h
+    | cons a rest =>
+      simp only [List.map_cons, List.nil_append, List.cons.injEq] at h
+      exact ⟨[], a, rest, rfl, rfl, h.1, h.2⟩
+  | cons p ps ih =>
+    cases xs with
+    | nil => simp at h
+    | cons a rest =>
+      simp only [List.map_cons, List.cons_append, List.cons.injEq] at h
+      obtain ⟨pre', a', post', hxs, hpre, ha, hpost⟩ := ih h.2
+      exact ⟨a :: pre', a', post', by rw [hxs]; rfl, by simp [h.1, hpre], ha, hpost⟩
+
+private structure SimBad (g : GlobalShape) (dst0 : Fin g.w) (pid0 : Fin g.activeCtas)
+    (badCell : MemCell) (s1 u u' : Config T07PC) : Prop where
+  cells : ∀ p, p ∉ g.badTileSet dst0 pid0 → u'.mem.cell p = u.mem.cell p
+  sameLocal : ∀ c : Cta, Agent.cta c ≠ g.k17Agent dst0 pid0 → DistState.SameLocal (.cta c) u.mem u'.mem
+  pc : ∀ a, a ≠ g.k17Agent dst0 pid0 → u'.pc a = u.pc a
+  trace : u'.trace = u.trace
+  pending : u'.pending.map outProj = u.pending.map outProj
+  noFence : ∀ o ∈ u'.history, ∀ a m, o.event? ≠ some (a, .fence m)
+  cVal : u'.mem.cell (g.cCell dst0.val ((g.shape dst0).offM pid0.val) ((g.shape dst0).offN pid0.val)) = badCell
+  badLocal : DistState.SameLocal (g.k17Agent dst0 pid0) s1.mem u'.mem
+  badPC : u'.pc (g.k17Agent dst0 pid0) = s1.pc (g.k17Agent dst0 pid0)
+
+private theorem deliverMemory_sameLocal (w : CellWrites) (s : Machine) (o : Outstanding)
+    (b : Bump) (old : Nat) (a : Agent) :
+    DistState.SameLocal a s.mem (deliverMemory w s o b old) := by
+  have fold_sl : ∀ (xs : List (Addr × MemCell)) (st : DistState),
+      DistState.SameLocal a st (xs.foldl (fun acc (p, v) => w.put acc p v) st) := by
+    intro xs; induction xs with
+    | nil => intro st; rfl
+    | cons x rest ih =>
+      intro st; exact sameLocal_trans (w.local_frame st x.1 x.2 a) (ih (w.put st x.1 x.2))
+  unfold deliverMemory bumpMem
+  split
+  · exact sameLocal_trans (fold_sl _ s.mem) (w.local_frame _ _ _ a)
+  · exact fold_sl _ s.mem
+
+private theorem cta_not_within_of_ne {c₁ c₂ : Cta} (hne : Agent.cta c₁ ≠ Agent.cta c₂) :
+    ¬ Agent.within (.cta c₁) (.cta c₂) := by
+  intro h; simp [Agent.within, Agent.cta?] at h; exact hne (by rw [h])
+
+private theorem offN_lt_N (dst : Fin g.w) {t : Nat} (ht : t < g.total) :
+    (g.shape dst).offN t < g.N := by
+  have hcov := (g.shape dst).tile_coverage ht
+  have h1 : (g.shape dst).colTile t < Geometry.cdiv g.N g.bn := hcov.2.1
+  unfold Geometry.cdiv at h1
+  have h2 := (Nat.lt_div_iff_mul_lt g.posBN).mp h1
+  change (g.shape dst).colTile t * g.bn < g.N
+  have := g.posN; have := g.posBN; omega
+
+/-- Every step of `t07Launch` that does not step `badCta` simulates in `t07SkipWaitLaunch`. -/
+private theorem simBad_step (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ}
+    {dst0 : Fin g.w} {pid0 : Fin g.activeCtas} {badCell : MemCell} {s1 u u' v : Config T07PC}
+    {c : Choice} (inv : Inv g aIn bIn u) (hsim : SimBad g dst0 pid0 badCell s1 u u')
+    (hneC : c ≠ .agent (g.k17Agent dst0 pid0)) (hst : step (g.t07Launch w) u c v) :
+    ∃ c' v', step (g.t07SkipWaitLaunch w dst0 pid0) u' c' v' ∧
+      SimBad g dst0 pid0 badCell s1 v v' := by
+  let L := g.t07Launch w
+  let L' := g.t07SkipWaitLaunch w dst0 pid0
+  let badCta := g.k17Agent dst0 pid0
+  let r0 := (g.shape dst0).offM pid0.val
+  let c0 := (g.shape dst0).offN pid0.val
+  have hsymm : L'.symm = L.symm := rfl
+  have hinitCnt : L'.initialCount = L.initialCount := rfl
+  cases hst with
+  | @segment a pc seg mem atPC code owner access success =>
+    have hnea : a ≠ badCta := fun h => hneC (by rw [h])
+    have hprog : L'.program a = L.program a := by simp [L', L, t07SkipWaitLaunch, hnea, badCta]
+    -- Also note `a` must be a `.cta cA` (non-CTAs are idle and have `pc = none`),
+    -- and `seg.reads u.mem`, `seg.writes u.mem` are disjoint from `badTileSet dst0 pid0`.
+    have hctaAndDisj : (∃ cA : Cta, a = .cta cA) ∧
+        (∀ p ∈ seg.reads u.mem, p ∉ g.badTileSet dst0 pid0) ∧
+        (∀ p ∈ seg.writes u.mem, p ∉ g.badTileSet dst0 pid0) := by
+      cases hcls : g.classifyAgent a with
+      | idle =>
+        have hnone := inv.idlePC a hcls
+        rw [hnone] at atPC; cases atPC
+      | k18 src i =>
+        have ha := g.classifyAgent_eq_k18 hcls
+        refine ⟨⟨_, ha⟩, ?_, ?_⟩ <;> (
+          rw [code]; simp only [t07Launch, hcls, k18Program]
+          cases pc <;> simp [noopSegment, failSegment])
+      | intra src dst _ _ =>
+        have ha := g.classifyAgent_eq_intra hcls
+        refine ⟨⟨_, ha⟩, ?_, ?_⟩ <;> (
+          rw [code]; simp only [t07Launch, hcls, intraProgram]
+          cases pc <;> simp [noopSegment, failSegment])
+      | relay src dst _ _ =>
+        have ha := g.classifyAgent_eq_relay hcls
+        refine ⟨⟨_, ha⟩, ?_, ?_⟩ <;> (
+          rw [code]; simp only [t07Launch, hcls, relayProgram]
+          cases pc <;> simp [noopSegment, failSegment])
+      | k17 dst' pid' =>
+        have ha : a = g.k17Agent dst' pid' := g.classifyAgent_eq_k17 hcls
+        subst ha
+        refine ⟨⟨_, rfl⟩, ?_⟩
+        cases inv.k17Ctrl dst' pid' with
+        | waitingAt _ _ _ _ _ hp0 _ _ _ _ => rw [hp0] at atPC; cases atPC
+        | retired hp0 _ => rw [hp0] at atPC; cases atPC
+        | atStart hp0 hgd _ =>
+          rw [hp0] at atPC; cases Option.some.inj atPC
+          obtain ⟨cut, hprep, _, hcut_empty, _, _⟩ :=
+            (g.shape dst').prepare_start (a := g.k17Agent dst' pid') rfl rfl
+              (u.mem.view (g.k17Agent dst' pid')) pid'.val hgd.1 pid'.isLt hgd.2.1 hgd.2.2.1 hgd.2.2.2
+          have hprepLoc : prepareLocal ((g.shape dst').k17Args (g.k17Agent dst' pid')) (g.shape dst').body.start u.mem = some cut := by
+            simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+            exact hprep
+          have hed : enterDist ((g.shape dst').k17Args (g.k17Agent dst' pid')) (g.shape dst').body.start u.mem = some u.mem := rfl
+          have harg : ((g.shape dst').k17Args (g.k17Agent dst' pid')).agent = g.k17Agent dst' pid' := rfl
+          have hf := hcut_empty (u.mem.view (g.k17Agent dst' pid'))
+          have hrd : seg.reads u.mem = ∅ := by
+            rw [code]; simp only [t07Launch, hcls, k17Program, if_pos hgd, agentProgramLocal, hprepLoc, hed, harg]
+            ext p; simp [Segment.ofStmts, hf]
+          have hwr : seg.writes u.mem = ∅ := by
+            rw [code]; simp only [t07Launch, hcls, k17Program, if_pos hgd, agentProgramLocal, hprepLoc, hed, harg]
+            ext p; simp [Segment.ofStmts, hf]
+          rw [hrd, hwr]; exact ⟨(fun _ h => nomatch h), (fun _ h => nomatch h)⟩
+        | readyAfterWait turn' q' ht' _ hhi' hp0 hwr' _ _ _ =>
+          rw [hp0] at atPC; cases Option.some.inj atPC
+          have hgd : g.k17WaitGuard dst' pid'.val turn' q' (some (MemCell.of .nat g.value)) (u.mem.view (g.k17Agent dst' pid')) :=
+            ⟨ht', hhi', rfl, hwr'⟩
+          have harg : ((g.shape dst').k17Args (g.k17Agent dst' pid')).agent = g.k17Agent dst' pid' := rfl
+          by_cases hlt : q' < (g.shape dst').rankEnd ((g.shape dst').tileId pid'.val turn')
+          · obtain ⟨cut, hprep, _, hcut_empty, _, _⟩ :=
+              (g.shape dst').prepare_next_wait (a := g.k17Agent dst' pid') rfl rfl
+                (u.mem.view (g.k17Agent dst' pid')) pid'.val turn' q' pid'.isLt ht' hlt hwr'
+            have hprepLoc : prepareLocal ((g.shape dst').k17Args (g.k17Agent dst' pid'))
+                ((g.shape dst').resumedCursor pid'.val turn' q') u.mem = some cut := by
+              simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+              exact hprep
+            let sEnt := (u.mem.view (g.k17Agent dst' pid')).setReg "__triton_dist_site0_result" .nat [] (Tile.scalar g.value)
+            have hres_eq := resumedCursor_eq g dst' pid'.val turn' q'
+            have hent : ((g.shape dst').resumedCursor pid'.val turn' q').enter (u.mem.view (g.k17Agent dst' pid')) = some sEnt := by
+              rw [hres_eq]; unfold Cursor.enter
+              simp only [Shape.waitCursor, TileShape.product, List.range_one, List.mapM_cons, List.mapM_nil,
+                List.lookup, beq_self_eq_true, sEnt]; rfl
+            have hed : enterDist ((g.shape dst').k17Args (g.k17Agent dst' pid'))
+                ((g.shape dst').resumedCursor pid'.val turn' q') u.mem =
+                some (u.mem.setView (g.k17Agent dst' pid') sEnt) := by
+              have hretSome : ((g.shape dst').resumedCursor pid'.val turn' q').returned.isNone = Bool.false := by
+                rw [hres_eq]; rfl
+              dsimp only [enterDist, Shape.k17Args]
+              rw [hretSome]; simp [hent]
+            have hvs : (u.mem.setView (g.k17Agent dst' pid') sEnt).view (g.k17Agent dst' pid') = sEnt :=
+              view_setView_of_enter (c := ⟨dst'.val, [pid'.val, 2]⟩) rfl u.mem hent
+            have hf := hcut_empty sEnt
+            have hrd : seg.reads u.mem = ∅ := by
+              rw [code]; simp only [t07Launch, hcls, k17Program, if_pos hgd, agentProgramLocal, hprepLoc, hed, harg]
+              ext p; simp [Segment.ofStmts, hvs, hf]
+            have hwr : seg.writes u.mem = ∅ := by
+              rw [code]; simp only [t07Launch, hcls, k17Program, if_pos hgd, agentProgramLocal, hprepLoc, hed, harg]
+              ext p; simp [Segment.ofStmts, hvs, hf]
+            rw [hrd, hwr]; exact ⟨(fun _ h => nomatch h), (fun _ h => nomatch h)⟩
+          · have hqEq : q' = (g.shape dst').rankEnd ((g.shape dst').tileId pid'.val turn') := by omega
+            subst hqEq
+            obtain ⟨cut, hprep, hent, hfoot_rd, hfoot_wr, _, _, _⟩ :=
+              (g.shape dst').prepare_turn_finish (a := g.k17Agent dst' pid') rfl rfl
+                (u.mem.view (g.k17Agent dst' pid')) pid'.val turn' pid'.isLt ht' hwr'
+            have hprepLoc : prepareLocal ((g.shape dst').k17Args (g.k17Agent dst' pid'))
+                ((g.shape dst').resumedCursor pid'.val turn' ((g.shape dst').rankEnd ((g.shape dst').tileId pid'.val turn'))) u.mem = some cut := by
+              simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+              exact hprep
+            let sEnt := (u.mem.view (g.k17Agent dst' pid')).setReg "__triton_dist_site0_result" .nat [] (Tile.scalar g.value)
+            have hres_eq := resumedCursor_eq g dst' pid'.val turn' ((g.shape dst').rankEnd ((g.shape dst').tileId pid'.val turn'))
+            have hed : enterDist ((g.shape dst').k17Args (g.k17Agent dst' pid'))
+                ((g.shape dst').resumedCursor pid'.val turn' ((g.shape dst').rankEnd ((g.shape dst').tileId pid'.val turn'))) u.mem =
+                some (u.mem.setView (g.k17Agent dst' pid') sEnt) := by
+              have hretSome : ((g.shape dst').resumedCursor pid'.val turn' ((g.shape dst').rankEnd ((g.shape dst').tileId pid'.val turn'))).returned.isNone = Bool.false := by
+                rw [hres_eq]; rfl
+              dsimp only [enterDist, Shape.k17Args]
+              rw [hretSome]; simp only [Bool.false_eq_true, ↓reduceIte, bind, hent, Option.bind_some, pure, sEnt]; rfl
+            have hvs : (u.mem.setView (g.k17Agent dst' pid') sEnt).view (g.k17Agent dst' pid') = sEnt :=
+              view_setView_of_enter (c := ⟨dst'.val, [pid'.val, 2]⟩) rfl u.mem hent
+            constructor
+            · intro p hp hbad
+              rw [code] at hp
+              simp only [t07Launch, hcls, k17Program, if_pos hgd, agentProgramLocal, hprepLoc, hed, harg,
+                Segment.ofStmts, hvs] at hp
+              obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hp
+              have htrd := hfoot_rd hmem
+              have hplain : reg.name.toList.head? ≠ some '@' := by
+                rcases htrd with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide
+              rw [viewName_address_plain (g.k17Agent dst' pid') reg off hplain] at hbad
+              rcases htrd with ⟨hreg, _⟩ | ⟨hreg, _⟩
+              · exact (by decide : ("A" : RegionName) ≠ "C") (hreg.symm.trans hbad.2.1)
+              · exact (by decide : ("B" : RegionName) ≠ "C") (hreg.symm.trans hbad.2.1)
+            · intro p hp hbad
+              rw [code] at hp
+              simp only [t07Launch, hcls, k17Program, if_pos hgd, agentProgramLocal, hprepLoc, hed, harg,
+                Segment.ofStmts, hvs] at hp
+              obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hp
+              have htwr := hfoot_wr hmem
+              have hregC : reg = "C" := htwr.1
+              have hplain : reg.name.toList.head? ≠ some '@' := by rw [hregC]; decide
+              rw [viewName_address_plain (g.k17Agent dst' pid') reg off hplain] at hbad
+              have hdstEq : dst' = dst0 := Fin.ext (by have := hbad.1; simp [k17Agent, Agent.rankOf] at this; exact this)
+              subst hdstEq
+              have hpidNe : pid' ≠ pid0 := fun heq => hnea (by rw [heq])
+              have htNe : (g.shape dst').tileId pid'.val turn' ≠ pid0.val := by
+                intro heq
+                have hmod := congrArg (· % g.sms.val) heq
+                unfold Shape.tileId at hmod
+                have h1 : pid'.val < g.sms.val := lt_of_lt_of_le pid'.isLt (min_le_left ..)
+                have h2 : pid0.val < g.sms.val := lt_of_lt_of_le pid0.isLt (min_le_left ..)
+                change (pid'.val + turn' * g.sms.val) % g.sms.val = pid0.val % g.sms.val at hmod
+                rw [Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h1, Nat.mod_eq_of_lt h2] at hmod
+                exact hpidNe (Fin.ext hmod)
+              have ht1Lt : (g.shape dst').tileId pid'.val turn' < g.total :=
+                (g.shape dst').tile_lt_total pid'.isLt ht'
+              have ht0Lt : pid0.val < g.total := lt_of_lt_of_le pid0.isLt (min_le_right ..)
+              exact g.tileWriteSet_disjoint dst' ht1Lt ht0Lt htNe htwr hbad.2
+    obtain ⟨⟨cA, rfl⟩, hdisjR, hdisjW⟩ := hctaAndDisj
+    have hsound := (g.t07_soundLaunch w).footprints (.cta cA) pc
+    rw [← code] at hsound
+    have hag : DistState.AgreesOn (seg.reads u.mem) u.mem u'.mem := fun p hp =>
+      (hsim.cells p (hdisjR p hp)).symm
+    have hsl : DistState.SameLocal seg.agent u.mem u'.mem := by
+      rw [owner]; exact hsim.sameLocal cA hnea
+    obtain ⟨hrdEq, hwrEq, hrunDet⟩ := hsound.reads_determine u.mem u'.mem hag hsl
+    obtain ⟨mem', hrun', hagW, hsl'⟩ := hrunDet mem success
+    have hnextEq : (L'.program (.cta cA)).next pc u'.mem = (L.program (.cta cA)).next pc u.mem := by
+      rw [hprog]
+      have hnl := (g.t07_soundLaunch w).localNext (.cta cA) pc u.mem u'.mem
+      rw [← code] at hnl
+      exact (hnl hag hsl).symm
+    have hst' : step L' u' (.agent (.cta cA)) { u' with
+        mem := mem'
+        history := u'.history ++ [.segment (.cta cA) (seg.reads u'.mem) (seg.writes u'.mem)]
+        pc := Function.update u'.pc (.cta cA) (((L'.program (.cta cA)).next pc u'.mem).cursor) } :=
+      step.segment (by rw [hsim.pc (.cta cA) hnea]; exact atPC) (by rw [hprog, code]) owner
+        (fun p hp => by
+          rw [hrdEq, hwrEq] at hp
+          have ha0 := access p hp
+          rw [hsymm, hsim.trace]
+          exact ha0)
+        hrun'
+    refine ⟨.agent (.cta cA), _, hst', ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro p hnot
+      by_cases hpw : p ∈ seg.writes u.mem
+      · exact (hagW p hpw).symm
+      · rw [hsound.frame u'.mem mem' hrun' p (by rw [hwrEq]; exact hpw),
+            hsound.frame u.mem mem success p hpw, hsim.cells p hnot]
+    · intro cB hneb
+      by_cases hba : Agent.cta cB = Agent.cta cA
+      · rw [hba]; rw [owner] at hsl'; exact hsl'
+      · have hnw1 : ¬ Agent.within (.cta cB) seg.agent := by rw [owner]; exact cta_not_within_of_ne hba
+        have hnw2 : ¬ Agent.within seg.agent (.cta cB) := by rw [owner]; exact cta_not_within_of_ne (Ne.symm hba)
+        have h1 := (hsound.confined u.mem mem success).2 (.cta cB) hnw1 hnw2
+        have h2 := (hsound.confined u'.mem mem' hrun').2 (.cta cB) hnw1 hnw2
+        exact sameLocal_trans (sameLocal_symm' h1) (sameLocal_trans (hsim.sameLocal cB hneb) h2)
+    · intro b hneb
+      by_cases hba : b = .cta cA
+      · subst hba; dsimp only; rw [Function.update_self, Function.update_self, hnextEq]
+      · dsimp only; rw [Function.update_of_ne hba, Function.update_of_ne hba]; exact hsim.pc b hneb
+    · simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+        Occurrence.event?, List.append_nil]
+      exact hsim.trace
+    · exact hsim.pending
+    · intro o ho a0 m0
+      rcases List.mem_append.mp ho with h1 | h2
+      · exact hsim.noFence o h1 a0 m0
+      · simp only [List.mem_singleton] at h2; subst h2; simp [Occurrence.event?]
+    · have hnotin : g.cCell dst0.val r0 c0 ∉ seg.writes u'.mem := by
+        rw [hwrEq]
+        intro hmem
+        apply hdisjW _ hmem
+        have ht0Lt : pid0.val < g.total := lt_of_lt_of_le pid0.isLt (min_le_right ..)
+        have hcov0 := (g.shape dst0).tile_coverage ht0Lt
+        exact ⟨rfl, rfl, r0, c0, rfl, le_rfl, Nat.lt_add_of_pos_right g.posBM, hcov0.2.2.2.1, le_rfl,
+          Nat.lt_add_of_pos_right g.posBN, g.offN_lt_N dst0 ht0Lt⟩
+      rw [hsound.frame u'.mem mem' hrun' _ hnotin]
+      exact hsim.cVal
+    · have hnw1 : ¬ Agent.within badCta seg.agent := by rw [owner]; exact cta_not_within_of_ne (Ne.symm hnea)
+      have hnw2 : ¬ Agent.within seg.agent badCta := by rw [owner]; exact cta_not_within_of_ne hnea
+      have hconf := (hsound.confined u'.mem mem' hrun').2 badCta hnw1 hnw2
+      exact sameLocal_trans hsim.badLocal hconf
+    · dsimp only; rw [Function.update_of_ne (Ne.symm hnea)]; exact hsim.badPC
+  | @fire a h t k final0 values atPC owned events =>
+    have hnea : a ≠ badCta := fun h => hneC (by rw [h])
+    have hsingle : t = [] ∧
+        ((∃ p cmp n m, h.event = .wait (.word p) cmp n m ∧ p.region = "ready") ∨
+         (∃ tr, h.event = .initiate tr ∧ ∀ p ∈ tr.src, p.region = "A")) := by
+      cases hcls : g.classifyAgent a with
+      | idle => rw [inv.idlePC a hcls] at atPC; cases atPC
+      | k18 src i =>
+        have ha := g.classifyAgent_eq_k18 hcls; subst ha
+        let dst := g.k18Dst src i
+        have hne : src ≠ dst := by
+          have hav := Routing.avoids_home_node g.posL src i
+          intro heq; exact hav.1 (congrArg (fun x : Fin g.w => x.val / g.l) heq.symm)
+        have hpath := g.k18Dst_path src i
+        have hw := g.sliceWriter_k18 src i
+        cases inv.writerCtrl dst src hne with
+        | k18Before i' hp' hw' hpc' _ _ =>
+          have hi' : i' = i := by
+            have := hw'.symm.trans hw
+            simp [k18Agent] at this; exact Fin.ext this
+          subst hi'
+          rcases hpc' with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases Option.some.inj atPC
+            refine ⟨rfl, Or.inr ⟨_, rfl, fun p hp => ?_⟩⟩
+            have htr : g.sliceTransfer dst src = g.copyTransfer src.val src.val dst.val := by
+              unfold sliceTransfer; rw [hpath]
+            rw [htr] at hp; exact ((g.sliceCells_mem_iff ..).mp hp).2.1
+        | intraBefore hp' _ _ _ => rw [hpath] at hp'; cases hp'
+        | relayBeforeWait _ hp' _ _ _ => rw [hpath] at hp'; cases hp'
+        | relayBeforeCopy _ hp' _ _ _ _ _ => rw [hpath] at hp'; cases hp'
+        | afterInit hvp _ =>
+          rw [hpath, hw] at hvp; rcases hvp with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases atPC
+      | intra src dst hnode hne =>
+        have ha := g.classifyAgent_eq_intra hcls; subst ha
+        have hpath : RelayOrder.writerPath g.n g.l g.posL dst src = .directIntra := by
+          simp [RelayOrder.writerPath, hnode]; exact hne
+        have hw := g.sliceWriter_directIntra hnode hne
+        cases inv.writerCtrl dst src hne with
+        | intraBefore _ hpc' _ _ =>
+          rcases hpc' with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases Option.some.inj atPC
+            refine ⟨rfl, Or.inr ⟨_, rfl, fun p hp => ?_⟩⟩
+            have htr : g.sliceTransfer dst src = g.copyTransfer src.val src.val dst.val := by
+              unfold sliceTransfer; rw [hpath]
+            rw [htr] at hp; exact ((g.sliceCells_mem_iff ..).mp hp).2.1
+        | k18Before _ hp' _ _ _ _ => rw [hpath] at hp'; cases hp'
+        | relayBeforeWait _ hp' _ _ _ => rw [hpath] at hp'; cases hp'
+        | relayBeforeCopy _ hp' _ _ _ _ _ => rw [hpath] at hp'; cases hp'
+        | afterInit hvp _ =>
+          rw [hpath, hw] at hvp; rcases hvp with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases atPC
+      | relay src dst hnode hloc =>
+        have ha := g.classifyAgent_eq_relay hcls; subst ha
+        have hne : src ≠ dst := fun heq => hnode (by rw [heq])
+        have hpath : RelayOrder.writerPath g.n g.l g.posL dst src = .relayed (RelayOrder.relayRank g.n g.l g.posL dst src) := by
+          simp [RelayOrder.writerPath, hnode, hloc]; exact hne
+        have hw := g.sliceWriter_relayed hnode hloc
+        cases inv.writerCtrl dst src hne with
+        | relayBeforeWait r' hp' hpc' _ _ =>
+          rcases hpc' with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases Option.some.inj atPC
+            exact ⟨rfl, Or.inl ⟨_, _, _, _, rfl, rfl⟩⟩
+        | relayBeforeCopy r' hp' hpc' _ _ _ _ =>
+          rcases hpc' with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases Option.some.inj atPC
+            refine ⟨rfl, Or.inr ⟨_, rfl, fun p hp => ?_⟩⟩
+            have htr : g.sliceTransfer dst src = g.copyTransfer (RelayOrder.relayRank g.n g.l g.posL dst src).val src.val dst.val := by
+              unfold sliceTransfer; rw [hpath]
+            rw [htr] at hp; exact ((g.sliceCells_mem_iff ..).mp hp).2.1
+        | k18Before _ hp' _ _ _ _ => rw [hpath] at hp'; cases hp'
+        | intraBefore hp' _ _ _ => rw [hpath] at hp'; cases hp'
+        | afterInit hvp _ =>
+          rw [hpath, hw] at hvp; rcases hvp with h1 | h2
+          · rw [h1] at atPC; cases atPC
+          · rw [h2] at atPC; cases atPC
+      | k17 dst' pid' =>
+        have ha := g.classifyAgent_eq_k17 hcls; subst ha
+        cases inv.k17Ctrl dst' pid' with
+        | atStart hp0 _ _ => rw [hp0] at atPC; cases atPC
+        | readyAfterWait _ _ _ _ _ hp0 _ _ _ _ => rw [hp0] at atPC; cases atPC
+        | retired hp0 _ => rw [hp0] at atPC; cases atPC
+        | waitingAt _ q' _ _ _ hp0 _ _ _ _ =>
+          rw [hp0] at atPC; cases Option.some.inj atPC
+          exact ⟨rfl, Or.inl ⟨_, _, _, _, rfl, rfl⟩⟩
+    obtain ⟨rfl, hkind⟩ := hsingle
+    cases events with
+    | cons hacc havail hord hfire hrest =>
+      cases hrest
+      rcases hkind with ⟨p, cmp, n, m, hev, hreg⟩ | ⟨tr, hev, hsrc⟩
+      · cases hfire with
+        | wait a0 c0 cmp0 n0 m0 old0 hread henab =>
+          simp only [Event.wait.injEq] at hev
+          obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+          have hnotBad : p ∉ g.badTileSet dst0 pid0 := fun hb => (by decide : ("ready" : RegionName) ≠ "C") (hreg.symm.trans hb.2.1)
+          have hread' : u'.toMachine.count? L'.initialCount (.word p) = some old0 := by
+            change (u'.mem.cell p).readAs .nat = some old0
+            rw [hsim.cells p hnotBad]; exact hread
+          have hfg' : FireGroup L' a u'.toMachine [⟨a0, .wait (.word p) cmp0 n0 m0, .noValue⟩]
+              ⟨u'.mem, u'.history ++ [.issued a ⟨a0, .wait (.word p) cmp0 n0 m0, .noValue⟩], u'.pending⟩
+              [some (.of .nat old0)] :=
+            FireGroup.cons (by rw [hsymm]; exact hacc) (by rw [hsim.trace]; exact havail)
+              (not_pendingFence_of_wait rfl) (Fire.wait a0 (.word p) cmp0 n0 m0 old0 hread' henab)
+              (FireGroup.nil _)
+          refine ⟨.agent a, _, step.fire (by rw [hsim.pc a hnea]; exact atPC) owned hfg', ?_⟩
+          refine ⟨hsim.cells, hsim.sameLocal, fun b hneb => ?_, ?_, hsim.pending, ?_, hsim.cVal, hsim.badLocal, ?_⟩
+          · by_cases hba : b = a
+            · subst hba; simp [Function.update_self]
+            · simp [Function.update_of_ne hba, hsim.pc b hneb]
+          · simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+              Occurrence.event?]
+            exact congrArg (· ++ _) hsim.trace
+          · intro o ho a1 m1
+            rcases List.mem_append.mp ho with h1 | h2
+            · exact hsim.noFence o h1 a1 m1
+            · simp only [List.mem_singleton] at h2; subst h2; simp [Occurrence.event?]
+          · dsimp only; rw [Function.update_of_ne (Ne.symm hnea)]; exact hsim.badPC
+        | load _ _ _ | store _ _ _ _ | update _ _ _ _ | fence _ _ | bump _ _ _ _ | discardAdd _ _ _ _ _ _ | initiate _ _ _ =>
+          simp at hev
+      · cases hfire with
+        | initiate a0 tr0 hsz =>
+          simp only [Event.initiate.injEq] at hev; subst hev
+          have hmapEq : tr0.src.map u'.mem.cell = tr0.src.map u.mem.cell := by
+            apply List.map_congr_left
+            intro p hp
+            exact hsim.cells p (fun hb => (by decide : ("A" : RegionName) ≠ "C") ((hsrc p hp).symm.trans hb.2.1))
+          have hfg' : FireGroup L' a u'.toMachine [⟨a0, .initiate tr0, .noValue⟩]
+              ⟨u'.mem, u'.history ++ [.issued a ⟨a0, .initiate tr0, .noValue⟩],
+                ⟨a0, tr0, u'.history.length, if tr0.nbi then none else some (tr0.src.map u'.mem.cell)⟩ :: u'.pending⟩
+              [none] :=
+            FireGroup.cons (by rw [hsymm]; exact hacc) (by rw [hsim.trace]; exact havail)
+              (not_pendingFence_of_initiate rfl) (Fire.initiate a0 tr0 hsz)
+              (FireGroup.nil _)
+          refine ⟨.agent a, _, step.fire (by rw [hsim.pc a hnea]; exact atPC) owned hfg', ?_⟩
+          refine ⟨hsim.cells, hsim.sameLocal, fun b hneb => ?_, ?_, ?_, ?_, hsim.cVal, hsim.badLocal, ?_⟩
+          · by_cases hba : b = a
+            · subst hba; simp [Function.update_self]
+            · simp [Function.update_of_ne hba, hsim.pc b hneb]
+          · simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+              Occurrence.event?]
+            exact congrArg (· ++ _) hsim.trace
+          · simp only [List.map_cons, outProj, hmapEq, hsim.pending]
+          · intro o ho a1 m1
+            rcases List.mem_append.mp ho with h1 | h2
+            · exact hsim.noFence o h1 a1 m1
+            · simp only [List.mem_singleton] at h2; subst h2; simp [Occurrence.event?]
+          · dsimp only; rw [Function.update_of_ne (Ne.symm hnea)]; exact hsim.badPC
+        | load _ _ _ | store _ _ _ _ | update _ _ _ _ | fence _ _ | wait _ _ _ _ _ _ _ _ | bump _ _ _ _ | discardAdd _ _ _ _ _ _ =>
+          simp at hev
+  | @deliver pre post o b old outstanding bound counter ordered disjointSignal access free =>
+    have ho_mem : o ∈ u.pending := by rw [outstanding]; simp
+    obtain ⟨dst, src, hne, hown, htr, hvals, _, _, _⟩ := inv.pendingSpec o ho_mem
+    have hb_eq : b = ⟨.word (g.readyCell dst.val src.val), .set, g.value, .shmem .release⟩ := by
+      rw [htr, g.sliceTransfer_completion] at bound
+      exact (Option.some.inj bound).symm
+    subst hb_eq
+    have hpendMap : u'.pending.map outProj = pre.map outProj ++ outProj o :: post.map outProj := by
+      rw [hsim.pending, outstanding, List.map_append, List.map_cons]
+    obtain ⟨pre', o', post', hpend', hpreM, ho'M, hpostM⟩ := list_map_append_cons outProj hpendMap
+    have ho'Eq : o'.owner = o.owner ∧ o'.transfer = o.transfer ∧ o'.values = o.values := by
+      simp only [outProj, Prod.mk.injEq] at ho'M; exact ⟨ho'M.1, ho'M.2.1, ho'M.2.2⟩
+    have htr' : o'.transfer = g.sliceTransfer dst src := ho'Eq.2.1.trans htr
+    have hvals' : o'.values = some (g.slicePayload aIn src.val) := ho'Eq.2.2.trans hvals
+    have hord' : ∀ prior ∈ pre' ++ post', ¬ FencedBefore u'.toMachine prior o' := by
+      intro prior _ hfb
+      obtain ⟨_, _, ⟨caller, i, mode, _, _, _, _, hfi⟩, _⟩ := hfb
+      cases hget : u'.history[i]? with
+      | none => rw [hget] at hfi; cases hfi
+      | some occ =>
+        rw [hget] at hfi
+        exact hsim.noFence occ (List.mem_of_getElem? hget) caller (.shmem mode) hfi
+    have hfree' : ∀ k p m, (k, p, m) ∈ (Event.complete o'.transfer).accesses →
+        ∀ other ∈ pre' ++ post', p ∉ other.transfer.dst := by
+      intro k p m hm other hother
+      rw [ho'Eq.2.1] at hm
+      have hotherM : outProj other ∈ (pre ++ post).map outProj := by
+        rw [List.map_append, ← hpreM, ← hpostM, ← List.map_append]
+        exact List.mem_map_of_mem hother
+      obtain ⟨other0, ho0, heq0⟩ := List.mem_map.mp hotherM
+      have htr0 : other.transfer = other0.transfer := by
+        simp only [outProj, Prod.mk.injEq] at heq0; exact heq0.2.1.symm
+      rw [htr0]; exact free k p m hm other0 ho0
+    have hst' : step L' u' (.delivery o'.start) { u' with
+        mem := deliverMemory w u'.toMachine o' ⟨.word (g.readyCell dst.val src.val), .set, g.value, .shmem .release⟩ old
+        pending := pre' ++ post'
+        history := u'.history ++ [.delivered o'.owner o'.transfer o'.start] } :=
+      step.deliver hpend' (by rw [ho'Eq.2.1]; exact bound) (fun h => by cases h) hord'
+        (by rw [ho'Eq.2.1]; exact disjointSignal)
+        (by rw [hsymm, ho'Eq.1, ho'Eq.2.1]; exact access) hfree'
+    have hmemU' : ∀ p, (deliverMemory w u'.toMachine o' ⟨.word (g.readyCell dst.val src.val), .set, g.value, .shmem .release⟩ old).cell p =
+        if p = g.readyCell dst.val src.val then MemCell.of .nat g.value
+        else if p ∈ g.sliceCells dst.val src.val then
+          MemCell.of .fp16 (some (aIn src.val ((p.offset - src.val * g.sliceSize) / g.K) ((p.offset - src.val * g.sliceSize) % g.K)))
+        else u'.mem.cell p := by
+      intro p
+      have hdst : o'.transfer.dst = g.sliceCells dst.val src.val := by rw [htr', g.sliceTransfer_dst]
+      let copied := (List.range g.sliceSize).foldl
+        (fun (st : DistState) j => w.put st ⟨.global dst.val, "A", src.val * g.sliceSize + j⟩
+          (MemCell.of .fp16 (some (aIn src.val (j / g.K) (j % g.K))))) u'.mem
+      have hmeq : deliverMemory w u'.toMachine o' ⟨.word (g.readyCell dst.val src.val), .set, g.value, .shmem .release⟩ old =
+          w.put copied (g.readyCell dst.val src.val) (MemCell.of .nat g.value) := by
+        simp only [deliverMemory, hvals', hdst, sliceCells, slicePayload, bumpMem, SignalOp.apply,
+          Option.getD_some, copied, zipKeys, List.foldl_map]
+      rw [hmeq]
+      by_cases hpr : p = g.readyCell dst.val src.val
+      · subst hpr; simp [w.read_same]
+      · simp only [hpr, ite_false]
+        rw [w.read_other _ _ _ _ hpr]
+        by_cases hps : p ∈ g.sliceCells dst.val src.val
+        · simp only [hps, ite_true]
+          have hm := (g.sliceCells_mem_iff dst.val src.val p).mp hps
+          let j := p.offset - src.val * g.sliceSize
+          have hjLt : j < g.sliceSize := by
+            have hlo := hm.2.2.1; have hhi := hm.2.2.2; rw [Nat.add_mul, one_mul] at hhi; omega
+          have hpEq : p = ⟨.global dst.val, "A", src.val * g.sliceSize + j⟩ := by
+            dsimp only [j]
+            cases p with | mk sp reg off =>
+            simp only at hm ⊢
+            obtain ⟨rfl, rfl, hlo, _⟩ := hm; congr 1; omega
+          apply writes_hit (p := p)
+          · intro m _ heq
+            have hoff := congrArg Addr.offset heq; dsimp only at hoff
+            have hmEq : m = j := by
+              rw [hpEq] at hoff; dsimp only at hoff; omega
+            subst hmEq; rfl
+          · exact Or.inl ⟨j, List.mem_range.mpr hjLt, hpEq.symm⟩
+        · simp only [hps, ite_false]
+          apply writes_frame
+          intro j hj heq
+          apply hps
+          rw [heq]
+          exact (g.sliceCells_mem_iff dst.val src.val _).mpr ⟨rfl, rfl, Nat.le_add_right .., by
+            rw [Nat.add_mul, one_mul]; exact Nat.add_lt_add_left (List.mem_range.mp hj) _⟩
+    have hmemU : ∀ p, (deliverMemory w u.toMachine o ⟨.word (g.readyCell dst.val src.val), .set, g.value, .shmem .release⟩ old).cell p =
+        if p = g.readyCell dst.val src.val then MemCell.of .nat g.value
+        else if p ∈ g.sliceCells dst.val src.val then
+          MemCell.of .fp16 (some (aIn src.val ((p.offset - src.val * g.sliceSize) / g.K) ((p.offset - src.val * g.sliceSize) % g.K)))
+        else u.mem.cell p := by
+      intro p
+      have hdst : o.transfer.dst = g.sliceCells dst.val src.val := by rw [htr, g.sliceTransfer_dst]
+      let copied := (List.range g.sliceSize).foldl
+        (fun (st : DistState) j => w.put st ⟨.global dst.val, "A", src.val * g.sliceSize + j⟩
+          (MemCell.of .fp16 (some (aIn src.val (j / g.K) (j % g.K))))) u.mem
+      have hmeq : deliverMemory w u.toMachine o ⟨.word (g.readyCell dst.val src.val), .set, g.value, .shmem .release⟩ old =
+          w.put copied (g.readyCell dst.val src.val) (MemCell.of .nat g.value) := by
+        simp only [deliverMemory, hvals, hdst, sliceCells, slicePayload, bumpMem, SignalOp.apply,
+          Option.getD_some, copied, zipKeys, List.foldl_map]
+      rw [hmeq]
+      by_cases hpr : p = g.readyCell dst.val src.val
+      · subst hpr; simp [w.read_same]
+      · simp only [hpr, ite_false]
+        rw [w.read_other _ _ _ _ hpr]
+        by_cases hps : p ∈ g.sliceCells dst.val src.val
+        · simp only [hps, ite_true]
+          have hm := (g.sliceCells_mem_iff dst.val src.val p).mp hps
+          let j := p.offset - src.val * g.sliceSize
+          have hjLt : j < g.sliceSize := by
+            have hlo := hm.2.2.1; have hhi := hm.2.2.2; rw [Nat.add_mul, one_mul] at hhi; omega
+          have hpEq : p = ⟨.global dst.val, "A", src.val * g.sliceSize + j⟩ := by
+            dsimp only [j]
+            cases p with | mk sp reg off =>
+            simp only at hm ⊢
+            obtain ⟨rfl, rfl, hlo, _⟩ := hm; congr 1; omega
+          apply writes_hit (p := p)
+          · intro m _ heq
+            have hoff := congrArg Addr.offset heq; dsimp only at hoff
+            have hmEq : m = j := by
+              rw [hpEq] at hoff; dsimp only at hoff; omega
+            subst hmEq; rfl
+          · exact Or.inl ⟨j, List.mem_range.mpr hjLt, hpEq.symm⟩
+        · simp only [hps, ite_false]
+          apply writes_frame
+          intro j hj heq
+          apply hps
+          rw [heq]
+          exact (g.sliceCells_mem_iff dst.val src.val _).mpr ⟨rfl, rfl, Nat.le_add_right .., by
+            rw [Nat.add_mul, one_mul]; exact Nat.add_lt_add_left (List.mem_range.mp hj) _⟩
+    refine ⟨.delivery o'.start, _, hst', ?_⟩
+    refine ⟨?_, ?_, hsim.pc, ?_, ?_, ?_, ?_, ?_, hsim.badPC⟩
+    · intro p hnot
+      change (deliverMemory w u'.toMachine o' _ old).cell p = (deliverMemory w u.toMachine o _ old).cell p
+      rw [hmemU' p, hmemU p]
+      split_ifs <;> first | rfl | exact hsim.cells p hnot
+    · intro cA hnea
+      exact sameLocal_trans (sameLocal_symm' (deliverMemory_sameLocal w u.toMachine o _ old (.cta cA)))
+        (sameLocal_trans (hsim.sameLocal cA hnea) (deliverMemory_sameLocal w u'.toMachine o' _ old (.cta cA)))
+    · simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+        Occurrence.event?, ho'Eq.1, ho'Eq.2.1]
+      exact congrArg (· ++ _) hsim.trace
+    · rw [List.map_append, hpreM, hpostM, List.map_append]
+    · intro occ hocc a1 m1
+      rcases List.mem_append.mp hocc with h1 | h2
+      · exact hsim.noFence occ h1 a1 m1
+      · simp only [List.mem_singleton] at h2; subst h2; simp [Occurrence.event?]
+    · change (deliverMemory w u'.toMachine o' _ old).cell (g.cCell dst0.val r0 c0) = badCell
+      rw [hmemU']
+      have hneR : g.cCell dst0.val r0 c0 ≠ g.readyCell dst.val src.val := by
+        intro h; exact (by decide : ("C" : RegionName) ≠ "ready") (congrArg Addr.region h)
+      have hnotS : g.cCell dst0.val r0 c0 ∉ g.sliceCells dst.val src.val := by
+        intro h; exact (by decide : ("C" : RegionName) ≠ "A") ((g.sliceCells_mem_iff ..).mp h).2.1
+      rw [if_neg hneR, if_neg hnotS]; exact hsim.cVal
+    · exact sameLocal_trans hsim.badLocal (deliverMemory_sameLocal w u'.toMachine o' _ old badCta)
+
+private theorem simBad_run (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ}
+    {dst0 : Fin g.w} {pid0 : Fin g.activeCtas} {badCell : MemCell} {s1 : Config T07PC} :
+    ∀ {u u' v : Config T07PC} {cs : Schedule},
+      Inv g aIn bIn u → SimBad g dst0 pid0 badCell s1 u u' →
+      (∀ c ∈ cs, c ≠ .agent (g.k17Agent dst0 pid0)) →
+      Run (g.t07Launch w) u cs v →
+      ∃ cs' v', Run (g.t07SkipWaitLaunch w dst0 pid0) u' cs' v' ∧
+        SimBad g dst0 pid0 badCell s1 v v' := by
+  intro u u' v cs inv hsim hall hrun
+  induction hrun generalizing u' with
+  | nil _ => exact ⟨[], u', .nil u', hsim⟩
+  | cons st rest ih =>
+    have inv1 := g.step_inv w inv st
+    obtain ⟨c', u1', st', hsim1⟩ := g.simBad_step w inv hsim (hall _ (List.mem_cons_self ..)) st
+    obtain ⟨cs', v', hrun', hsimf⟩ := ih inv1 hsim1 (fun c hc => hall c (List.mem_cons_of_mem _ hc))
+    exact ⟨c' :: cs', v', .cons st' hrun', hsimf⟩
+
+/-- **Missing-wait negative theorem (#163 acceptance / B3)**:
+on `t07SkipWaitLaunch` (where K17 CTA `(dst0, pid0)` skips its turn-0 `source_pe` wait),
+starting from any valid `InitData` state whose initial `A` slice for turn 0 is backed by
+`aBad` (for instance, the non-local sentinel `55` before delivery), there exists a concrete
+**completed** schedule (`Complete final`) in which `C[dst0][offM pid0, offN pid0]` holds
+`gemmSum (aBad (offM pid0)) (bIn dst0 (offN pid0)) K` — which differs from
+`expectedC aIn bIn dst0 (offM pid0) (offN pid0)` whenever `aBad` differs from the true
+allgathered `aIn`! -/
+theorem t07_skipWait_fails (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {init : DistState}
+    (hinit : g.InitData aIn bIn init) (dst0 : Fin g.w) (pid0 : Fin g.activeCtas)
+    (aBad : Nat → Nat → ℝ)
+    (hbacked : (g.shape dst0).TileBacked pid0.val (init.view (g.k17Agent dst0 pid0)) aBad (bIn dst0.val)) :
+    ∃ sched final,
+      Run (g.t07SkipWaitLaunch w dst0 pid0) ((g.t07SkipWaitLaunch w dst0 pid0).initial init) sched final ∧
+      Complete final ∧
+      final.mem.cell (g.cCell dst0.val ((g.shape dst0).offM pid0.val) ((g.shape dst0).offN pid0.val)) =
+        MemCell.of .fp16 (some (gemmSum (aBad ((g.shape dst0).offM pid0.val))
+          (bIn dst0.val ((g.shape dst0).offN pid0.val)) g.K)) := by
+  let L := g.t07Launch w
+  let L' := g.t07SkipWaitLaunch w dst0 pid0
+  let badCta := g.k17Agent dst0 pid0
+  let cfg := g.shape dst0
+  let q0 := cfg.rankEnd (cfg.tileId pid0.val 0)
+  let r0 := cfg.offM pid0.val
+  let c0 := cfg.offN pid0.val
+  let badCell := MemCell.of .fp16 (some (gemmSum (aBad r0) (bIn dst0.val c0) g.K))
+  have ht0 : 0 < cfg.ctaTurns pid0.val := cfg.ctaTurns_pos pid0.isLt
+  have ht0Lt : pid0.val < g.total := lt_of_lt_of_le pid0.isLt (min_le_right ..)
+  have hcov0 := cfg.tile_coverage ht0Lt
+  have harg : ((g.shape dst0).k17Args (g.k17Agent dst0 pid0)).agent = g.k17Agent dst0 pid0 := rfl
+  -- Step 1: `badCta` skips turn 0's wait and executes turn 0's GEMM directly on `init` (reading `aBad`!)
+  have hgd0 : g.k17StartGuard dst0 pid0.val (init.view badCta) := hinit.k17Init dst0 pid0
+  obtain ⟨cut0, hprep0, hcut0_mem, _, hcut0_wr, _⟩ :=
+    cfg.prepare_start (a := badCta) rfl rfl (init.view badCta) pid0.val hgd0.1 pid0.isLt hgd0.2.1 hgd0.2.2.1 hgd0.2.2.2
+  have hprepLoc0 : prepareLocal ((g.shape dst0).k17Args (g.k17Agent dst0 pid0)) (g.shape dst0).body.start init = some cut0 := by
+    simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+    exact hprep0
+  have hed0 : enterDist ((g.shape dst0).k17Args (g.k17Agent dst0 pid0)) (g.shape dst0).body.start init = some init := rfl
+  have hcode0 := Cursor.prepare_code_runs hprep0 (show cfg.body.start.enter _ = some _ by rfl)
+  let σ₁ := init.setView badCta cut0.evaluated.state
+  have hseg0_run : ((agentProgramLocal ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))).segment (g.shape dst0).body.start).run init = some σ₁ := by
+    simp only [agentProgramLocal, hprepLoc0, hed0, harg, bind, Option.bind_some]
+    rw [Segment.ofStmts_run_view, hcode0]
+    rfl
+  have hσ1_cell : ∀ p, σ₁.cell p = init.cell p := fun p =>
+    cell_setView_of_same_mem (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl init hcut0_mem p
+  have hσ1_vw : σ₁.view badCta = cut0.evaluated.state :=
+    DistState.view_setView_after_stepStmts (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl init _ hcode0
+  have hσ1_sl : ∀ c : Cta, Agent.cta c ≠ badCta → DistState.SameLocal (.cta c) init σ₁ := fun c hne =>
+    DistState.sameLocal_setView_ne init hne _
+  obtain ⟨cut1, hprep1, hent1, hfoot1_rd, hfoot1_wr, _, hcut1_gemm, hcut1_next⟩ :=
+    cfg.prepare_turn_finish (a := badCta) rfl rfl (σ₁.view badCta) pid0.val 0 pid0.isLt ht0 (hσ1_vw ▸ hcut0_wr)
+  have hprepLoc1 : prepareLocal ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))
+      ((g.shape dst0).resumedCursor pid0.val 0 ((g.shape dst0).rankEnd ((g.shape dst0).tileId pid0.val 0))) σ₁ = some cut1 := by
+    simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+    exact hprep1
+  have ht0Eq : cfg.tileId pid0.val 0 = pid0.val := by simp [Shape.tileId]
+  let sEnt1 := (σ₁.view badCta).setReg "__triton_dist_site0_result" .nat [] (Tile.scalar g.value)
+  have hres1_eq := resumedCursor_eq g dst0 pid0.val 0 q0
+  have hed1 : enterDist ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))
+      ((g.shape dst0).resumedCursor pid0.val 0 ((g.shape dst0).rankEnd ((g.shape dst0).tileId pid0.val 0))) σ₁ =
+      some (σ₁.setView badCta sEnt1) := by
+    have hretSome : (cfg.resumedCursor pid0.val 0 q0).returned.isNone = Bool.false := by rw [hres1_eq]; rfl
+    dsimp only [enterDist, Shape.k17Args]
+    dsimp only [q0, cfg, badCta] at hretSome hent1 ⊢
+    rw [hretSome]; simp only [Bool.false_eq_true, ↓reduceIte, bind, hent1, Option.bind_some, pure, sEnt1, badCta]; rfl
+  have hvs1 : (σ₁.setView badCta sEnt1).view (g.k17Agent dst0 pid0) = sEnt1 :=
+    view_setView_of_enter (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl σ₁ hent1
+  have hcode1 : stepStmts cut1.evaluated.code sEnt1 = some cut1.evaluated.state :=
+    Cursor.prepare_code_runs hprep1 hent1
+  let σ₂ := (σ₁.setView badCta sEnt1).setView badCta cut1.evaluated.state
+  have hseg1_run : ((agentProgramLocal ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))).segment
+      ((g.shape dst0).resumedCursor pid0.val 0 ((g.shape dst0).rankEnd ((g.shape dst0).tileId pid0.val 0)))).run σ₁ = some σ₂ := by
+    simp only [agentProgramLocal, hprepLoc1, hed1, harg, bind, Option.bind_some]
+    rw [Segment.ofStmts_run_view, hvs1, hcode1]
+    rfl
+  have hσ2_vw : σ₂.view badCta = cut1.evaluated.state :=
+    DistState.view_setView_after_stepStmts (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl _ _ (by rw [hvs1]; exact hcode1)
+  have hseg1_wr_sub : ∀ p ∈ (Segment.ofStmts badCta cut1.evaluated.code).writes (σ₁.setView badCta sEnt1),
+      p ∈ g.badTileSet dst0 pid0 := by
+    intro p hp
+    simp only [Segment.ofStmts] at hp
+    obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hp
+    have hmem' : (reg, off) ∈ (stmtsFoot cut1.evaluated.code sEnt1).2 := by
+      change (reg, off) ∈ (stmtsFoot cut1.evaluated.code ((σ₁.setView badCta sEnt1).view (g.k17Agent dst0 pid0))).2 at hmem
+      rwa [hvs1] at hmem
+    have htw := hfoot1_wr hmem'
+    rw [ht0Eq] at htw
+    have hregC : reg = "C" := htw.1
+    have hplain : reg.name.toList.head? ≠ some '@' := by rw [hregC]; decide
+    rw [viewName_address_plain badCta reg off hplain]
+    exact ⟨rfl, htw⟩
+  have hσ2_cell : ∀ p, p ∉ g.badTileSet dst0 pid0 → σ₂.cell p = init.cell p := by
+    intro p hnot
+    have hnotWr : p ∉ (Segment.ofStmts badCta cut1.evaluated.code).writes (σ₁.setView badCta sEnt1) :=
+      fun hin => hnot (hseg1_wr_sub p hin)
+    have hrunStmts : (Segment.ofStmts badCta cut1.evaluated.code).run (σ₁.setView badCta sEnt1) = some σ₂ := by
+      rw [Segment.ofStmts_run_view, hvs1, hcode1]; rfl
+    exact ((Segment.ofStmts_footprintSound_of_cta (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl cut1.evaluated.code).frame _ _ hrunStmts p hnotWr).trans
+      ((cell_setView_of_same_mem (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl σ₁ (cursor_enter_preserves hent1).1 p).trans (hσ1_cell p))
+  have hσ2_cVal : σ₂.cell (g.cCell dst0.val r0 c0) = badCell := by
+    rw [cCell, cell_setView_plain (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl (r := dst0.val) rfl _ _ "C" _ (by decide)]
+    have htb : cfg.TileBacked (cfg.tileId pid0.val 0) (σ₁.view badCta) aBad (bIn dst0.val) := by
+      rw [ht0Eq]
+      have hmemEq : (σ₁.view badCta).mem = (init.view badCta).mem := by rw [hσ1_vw, hcut0_mem]
+      exact ⟨fun r hr1 hr2 hr3 k hk => by rw [hmemEq]; exact hbacked.1 r hr1 hr2 hr3 k hk,
+             fun c hc1 hc2 hc3 k hk => by rw [hmemEq]; exact hbacked.2 c hc1 hc2 hc3 k hk⟩
+    have hgemm := hcut1_gemm aBad (bIn dst0.val) htb ⟨0, g.posBM⟩ ⟨0, g.posBN⟩
+      (by rw [ht0Eq]; simpa [r0] using hcov0.2.2.2.1) (by rw [ht0Eq]; simpa [c0] using g.offN_lt_N dst0 ht0Lt)
+    simpa [r0, c0, badCell, ht0Eq] using hgemm
+  have hσ2_sl : ∀ c : Cta, Agent.cta c ≠ badCta → DistState.SameLocal (.cta c) init σ₂ := fun c hne =>
+    sameLocal_trans (hσ1_sl c hne)
+      (sameLocal_trans (DistState.sameLocal_setView_ne σ₁ hne sEnt1)
+        (DistState.sameLocal_setView_ne (σ₁.setView badCta sEnt1) hne cut1.evaluated.state))
+  have hacc1 : ∀ p, p ∈ ((L'.program badCta).segment .k17Start).reads init ∪ ((L'.program badCta).segment .k17Start).writes init →
+      AccessibleAt L'.symm badCta p ∧ ¬ InFlight (L'.initial init).trace p := by
+    intro p hp
+    have hnoInf : ¬ InFlight (L'.initial init).trace p := by
+      rintro ⟨t, ht, _⟩; simp [Launch.initial, Machine.trace, Transfer.pending] at ht
+    refine ⟨?_, hnoInf⟩
+    have hsegEq : (L'.program badCta).segment .k17Start = (g.k17SkipFirstWaitProgram dst0 pid0).segment .k17Start := by
+      simp [L', t07SkipWaitLaunch, badCta]
+    rw [hsegEq] at hp
+    rcases hp with hpr | hpw
+    · dsimp only [k17SkipFirstWaitProgram] at hpr
+      rw [if_pos hgd0, hseg0_run] at hpr
+      simp only [agentProgramLocal, hprepLoc1, hed1, harg, Segment.ofStmts, hvs1] at hpr
+      obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hpr
+      have htrd := hfoot1_rd hmem
+      have hplain : reg.name.toList.head? ≠ some '@' := by rcases htrd with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide
+      rw [viewName_address_plain badCta reg off hplain]
+      exact ⟨trivial, Or.inl rfl⟩
+    · dsimp only [k17SkipFirstWaitProgram] at hpw
+      rw [if_pos hgd0, hseg0_run] at hpw
+      simp only [agentProgramLocal, hprepLoc1, hed1, harg, Segment.ofStmts, hvs1] at hpw
+      obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hpw
+      have htwr := hfoot1_wr hmem
+      have hregC : reg = "C" := htwr.1
+      have hplain : reg.name.toList.head? ≠ some '@' := by rw [hregC]; decide
+      rw [viewName_address_plain badCta reg off hplain]
+      exact ⟨trivial, Or.inl rfl⟩
+  let s1 : Config T07PC :=
+    { (L'.initial init) with
+      mem := σ₂
+      history := [.segment badCta (((L'.program badCta).segment .k17Start).reads init)
+                    (((L'.program badCta).segment .k17Start).writes init)]
+      pc := Function.update (L'.initial init).pc badCta (((L'.program badCta).next .k17Start init).cursor) }
+  have hstep1_run : ((L'.program badCta).segment .k17Start).run init = some σ₂ := by
+    have hsegEq : (L'.program badCta).segment .k17Start = (g.k17SkipFirstWaitProgram dst0 pid0).segment .k17Start := by
+      simp [L', t07SkipWaitLaunch, badCta]
+    rw [hsegEq]
+    dsimp only [k17SkipFirstWaitProgram]
+    rw [if_pos hgd0, hseg0_run]
+    exact hseg1_run
+  have hstep1 : step L' (L'.initial init) (.agent badCta) s1 :=
+    step.segment (by simp [Launch.initial, L', t07SkipWaitLaunch, t07Launch, g.classify_k17, badCta])
+      rfl (by simp [L', t07SkipWaitLaunch, k17SkipFirstWaitProgram, badCta]) hacc1 hstep1_run
+  -- Step 2: Run all producers and all OTHER K17 CTAs in `t07Launch` (never stepping `badCta`!),
+  -- then lift that run into `t07SkipWaitLaunch` via `simBad_run`!
+  have inv0 := g.init_inv w hinit
+  have hsim0 : SimBad g dst0 pid0 badCell s1 (L.initial init) s1 := by
+    refine ⟨hσ2_cell, hσ2_sl, ?_, ?_, rfl, ?_, hσ2_cVal, rfl, rfl⟩
+    · intro a hnea
+      change Function.update (L'.initial init).pc badCta _ a = (L.initial init).pc a
+      rw [Function.update_of_ne hnea]; rfl
+    · simp [s1, Launch.initial, Machine.trace, Occurrence.event?]
+    · intro o ho a1 m1; simp only [s1, List.mem_singleton] at ho; subst ho; simp [Occurrence.event?]
+  let allPairs : List (Fin g.w × Fin g.w) :=
+    (List.finRange g.w).flatMap fun d => (List.finRange g.w).map fun sr => (d, sr)
+  have hallPairs : ∀ d sr : Fin g.w, (d, sr) ∈ allPairs := fun d sr =>
+    List.mem_flatMap.mpr ⟨d, List.mem_finRange d, List.mem_map.mpr ⟨sr, List.mem_finRange sr, rfl⟩⟩
+  let otherK17 : List (Fin g.w × Fin g.activeCtas) :=
+    ((List.finRange g.w).flatMap fun d => (List.finRange g.activeCtas).map fun p => (d, p)).filter
+      (fun dp => decide (dp ≠ (dst0, pid0)))
+  have hotherK17 : ∀ (d : Fin g.w) (p : Fin g.activeCtas), (d, p) ≠ (dst0, pid0) → (d, p) ∈ otherK17 := fun d p hne =>
+    List.mem_filter.mpr ⟨List.mem_flatMap.mpr ⟨d, List.mem_finRange d, List.mem_map.mpr ⟨p, List.mem_finRange p, rfl⟩⟩,
+      decide_eq_true hne⟩
+  let Allow : Choice → Prop := fun c => c ≠ .agent badCta
+  -- Phase 1: direct writers
+  let P1 : (Fin g.w × Fin g.w) → Config T07PC → Prop := fun p u =>
+    (RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directK18 ∨
+     RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directIntra) →
+    u.pc (g.sliceWriter p.1 p.2) = none ∧ g.SliceDelivered p.1 p.2 u.history
+  obtain ⟨cs1, u1, hr1, inv1, _, hp1, ha1⟩ := g.run_for_all w Allow (fun _ => True) P1
+    (fun _ _ _ _ _ => trivial)
+    (fun p x y cs hr hpx hd => ⟨g.run_preserves_none hr (hpx hd).1, g.run_preserves_deliv hr (hpx hd).2⟩)
+    (fun p u invu _ => by
+      by_cases hd : RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directK18 ∨
+          RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .directIntra
+      · have hne : p.2 ≠ p.1 := by
+          intro h; rcases hd with h1 | h1 <;> (simp [RelayOrder.writerPath, h] at h1)
+        obtain ⟨cs, f, hr, invf, hpc, hdel, hch⟩ := g.finish_direct_writer w invu hne hd
+        refine ⟨cs, f, hr, invf, fun _ => ⟨hpc, hdel⟩, fun c hc => ?_⟩
+        rcases hch c hc with rfl | ⟨t, rfl⟩
+        · intro heq; have hsw := Choice.agent.inj heq
+          rcases hd with h1 | h1
+          · obtain ⟨i, hi⟩ := g.sliceWriter_of_directK18 h1
+            rw [hi] at hsw; simp [k18Agent, badCta, k17Agent] at hsw
+          · rw [g.sliceWriter_of_directIntra h1] at hsw; simp [intraAgent, badCta, k17Agent] at hsw
+        · intro heq; cases heq
+      · exact ⟨[], u, .nil u, invu, (fun h => False.elim (hd h)), (fun _ h => nomatch h)⟩)
+    allPairs (L.initial init) inv0 trivial
+  -- Phase 2: relay writers
+  let J2 : Config T07PC → Prop := fun u => ∀ d sr : Fin g.w, P1 (d, sr) u
+  have hJ2_u1 : J2 u1 := fun d sr => hp1 (d, sr) (hallPairs d sr)
+  let P2 : (Fin g.w × Fin g.w) → Config T07PC → Prop := fun p u =>
+    ∀ rel, RelayOrder.writerPath g.n g.l g.posL p.1 p.2 = .relayed rel →
+      u.pc (g.sliceWriter p.1 p.2) = none ∧ g.SliceDelivered p.1 p.2 u.history
+  obtain ⟨cs2, u2, hr2, inv2, hJ2_u2, hp2, ha2⟩ := g.run_for_all w Allow J2 P2
+    (fun x y cs hr hj d sr hd => ⟨g.run_preserves_none hr (hj d sr hd).1, g.run_preserves_deliv hr (hj d sr hd).2⟩)
+    (fun p x y cs hr hpx rel hpath => ⟨g.run_preserves_none hr (hpx rel hpath).1, g.run_preserves_deliv hr (hpx rel hpath).2⟩)
+    (fun p u invu hj => by
+      cases hpath : RelayOrder.writerPath g.n g.l g.posL p.1 p.2 with
+      | localBootstrap | directIntra | directK18 =>
+        exact ⟨[], u, .nil u, invu, (fun _ h => by rw [hpath] at h; cases h), (fun _ h => nomatch h)⟩
+      | relayed rel =>
+        have hsp := RelayOrder.writerPath_spec g.posL p.1 p.2 g.sliceSize; rw [hpath] at hsp
+        have hne : p.2 ≠ p.1 := fun h => hsp.1 (by rw [h])
+        have hrel_path : RelayOrder.writerPath g.n g.l g.posL rel p.2 = .directK18 := by
+          have hne1 : p.2 ≠ rel := Ne.symm hsp.2.2.2.2.2.1
+          have hnd1 : p.2.val / g.l ≠ rel.val / g.l := by rw [hsp.2.2.2.1]; exact hsp.1
+          have hlc1 : p.2.val % g.l = rel.val % g.l := hsp.2.2.2.2.1.symm
+          simp [RelayOrder.writerPath, hnd1, hlc1]; exact hne1
+        have hhop1 : g.SliceDelivered rel p.2 u.history := (hj rel p.2 (Or.inl hrel_path)).2
+        obtain ⟨cs, f, hr, invf, hpc, hdel, hch⟩ := g.finish_relay_writer w invu hne hpath hhop1
+        refine ⟨cs, f, hr, invf, fun r' hr' => by rw [hpath] at hr'; cases hr'; exact ⟨hpc, hdel⟩, fun c hc => ?_⟩
+        rcases hch c hc with rfl | ⟨t, rfl⟩
+        · intro heq; have := Choice.agent.inj heq; simp [relayAgent, badCta, k17Agent] at this
+        · intro heq; cases heq)
+    allPairs u1 inv1 hJ2_u1
+  let J3 : Config T07PC → Prop := fun u =>
+    (∀ d sr : Fin g.w, sr ≠ d → u.pc (g.sliceWriter d sr) = none ∧ g.SliceDelivered d sr u.history)
+  have hJ3_u2 : J3 u2 := by
+    intro d sr hne
+    cases hpath : RelayOrder.writerPath g.n g.l g.posL d sr with
+    | localBootstrap =>
+      have hsp := RelayOrder.writerPath_spec g.posL d sr g.sliceSize; rw [hpath] at hsp
+      exact False.elim (hne hsp)
+    | directIntra => exact hJ2_u2 d sr (Or.inr hpath)
+    | directK18 => exact hJ2_u2 d sr (Or.inl hpath)
+    | relayed rel => exact hp2 (d, sr) (hallPairs d sr) rel hpath
+  -- Phase 3: finish all K17 CTAs OTHER than `(dst0, pid0)`
+  let P3 : (Fin g.w × Fin g.activeCtas) → Config T07PC → Prop := fun dp u =>
+    dp ≠ (dst0, pid0) → u.pc (g.k17Agent dp.1 dp.2) = none
+  obtain ⟨cs3, u3, hr3, inv3, hJ3_u3, hp3, ha3⟩ := g.run_for_all w Allow J3 P3
+    (fun x y cs hr hj d sr hne => ⟨g.run_preserves_none hr (hj d sr hne).1, g.run_preserves_deliv hr (hj d sr hne).2⟩)
+    (fun dp x y cs hr hpc hne => g.run_preserves_none hr (hpc hne))
+    (fun dp u invu hj => by
+      by_cases heqDP : dp = (dst0, pid0)
+      · exact ⟨[], u, .nil u, invu, (fun h => False.elim (h heqDP)), (fun _ h => nomatch h)⟩
+      · have hallPub : ∀ sr : Fin g.w, g.SlicePublished dp.1 sr u.history := fun sr =>
+          if heq : sr = dp.1 then Or.inl heq else Or.inr (hj dp.1 sr heq).2
+        obtain ⟨cs, f, hr, invf, hpc, hch⟩ := g.finish_k17_cta w invu dp.1 dp.2 hallPub
+        refine ⟨cs, f, hr, invf, (fun _ => hpc), fun c hc => ?_⟩
+        rw [hch c hc]; intro h; have := Choice.agent.inj h
+        simp [k17Agent, badCta] at this
+        exact heqDP (Prod.ext (Fin.ext this.1) (Fin.ext this.2)))
+    otherK17 u2 inv2 hJ3_u2
+  -- Phase 4: drain any pending transfers
+  obtain ⟨cs4, u4, hr4, inv4, hpend4, ha4⟩ := g.drain_pending w u3.pending.length u3 inv3 rfl
+  have hrRest : Run L (L.initial init) (cs1 ++ cs2 ++ cs3 ++ cs4) u4 :=
+    catRun (catRun (catRun hr1 hr2) hr3) hr4
+  have haRest : ∀ c ∈ cs1 ++ cs2 ++ cs3 ++ cs4, c ≠ .agent badCta := by
+    intro c hc
+    rcases List.mem_append.mp hc with h123 | h4
+    · rcases List.mem_append.mp h123 with h12 | h3
+      · rcases List.mem_append.mp h12 with h1 | h2
+        · exact ha1 c h1
+        · exact ha2 c h2
+      · exact ha3 c h3
+    · obtain ⟨t, rfl⟩ := ha4 c h4; intro h; cases h
+  obtain ⟨csRest', u4', hrRest', hsim4⟩ := g.simBad_run w inv0 hsim0 haRest hrRest
+  have hpend4' : u4'.pending = [] := by
+    have := hsim4.pending; rw [hpend4] at this; exact List.map_eq_nil_iff.mp this
+  have hothersNone : ∀ a ≠ badCta, u4'.pc a = none := by
+    intro a hnea
+    rw [hsim4.pc a hnea]
+    cases hcls : g.classifyAgent a with
+    | idle => exact inv4.idlePC a hcls
+    | k18 src i =>
+      have ha : a = g.k18Agent src i := g.classifyAgent_eq_k18 hcls; subst ha
+      let dst := g.k18Dst src i
+      have hne : src ≠ dst := by
+        have hav := Routing.avoids_home_node g.posL src i
+        intro heq; exact hav.1 (congrArg (fun x : Fin g.w => x.val / g.l) heq.symm)
+      rw [← g.sliceWriter_k18 src i]
+      exact g.run_preserves_none hr4 (hJ3_u3 dst src hne).1
+    | intra src dst hnode hne =>
+      have ha : a = g.intraAgent src dst := g.classifyAgent_eq_intra hcls; subst ha
+      rw [← g.sliceWriter_directIntra hnode hne]
+      exact g.run_preserves_none hr4 (hJ3_u3 dst src hne).1
+    | relay src dst hnode hloc =>
+      have ha : a = g.relayAgent src dst := g.classifyAgent_eq_relay hcls; subst ha
+      have hne : src ≠ dst := fun h => hnode (by rw [h])
+      rw [← g.sliceWriter_relayed hnode hloc]
+      exact g.run_preserves_none hr4 (hJ3_u3 dst src hne).1
+    | k17 dst pid =>
+      have ha : a = g.k17Agent dst pid := g.classifyAgent_eq_k17 hcls; subst ha
+      have hneDP : (dst, pid) ≠ (dst0, pid0) := fun h => hnea (by cases h; rfl)
+      exact g.run_preserves_none hr4 (hp3 (dst, pid) (hotherK17 dst pid hneDP) hneDP)
+  have hreadyAll : ∀ q : Fin g.w, u4'.mem.cell (g.readyCell dst0.val q.val) = MemCell.of .nat g.value := by
+    intro q
+    have hnotB : g.readyCell dst0.val q.val ∉ g.badTileSet dst0 pid0 := fun hb =>
+      (by decide : ("ready" : RegionName) ≠ "C") hb.2.1
+    rw [hsim4.cells _ hnotB]
+    by_cases heq : q = dst0
+    · subst heq; exact inv4.readySelf q
+    · exact ((inv4.sliceMem dst0 q heq).1 (g.run_preserves_deliv hr4 (hJ3_u3 dst0 q heq).2)).1
+  -- Step 3: Finish `badCta`'s remaining turns `1 .. cfg.ctaTurns pid0.val - 1` (if any),
+  -- preserving `cVal` because every remaining turn has `tileId pid0 turn ≠ pid0`!
+  have hfinishBad : ∀ (rem : Nat) (turn q : Nat) (st : Config T07PC),
+      1 ≤ turn → turn < cfg.ctaTurns pid0.val →
+      q ≤ cfg.rankEnd (cfg.tileId pid0.val turn) →
+      (cfg.ctaTurns pid0.val - turn) * (g.w + 2) + (g.w - q) ≤ rem →
+      st.pending = [] →
+      (∀ a ≠ badCta, st.pc a = none) →
+      (∀ q' : Fin g.w, st.mem.cell (g.readyCell dst0.val q'.val) = MemCell.of .nat g.value) →
+      (∀ p, ¬ InFlight st.trace p) →
+      st.mem.cell (g.cCell dst0.val r0 c0) = badCell →
+      cfg.WaitReady pid0.val turn (st.mem.view badCta) →
+      st.pc badCta = some (.waiting ⟨badCta, cfg.waitEvent q, .noValue⟩ []
+        (fun vs => .k17Wait turn q (vs.head?.join))) →
+      ∃ csF fin, Run L' st csF fin ∧ Complete fin ∧ fin.mem.cell (g.cCell dst0.val r0 c0) = badCell := by
+    intro rem; induction rem with
+    | zero =>
+      intro turn q st _ hturn _ hrem _ _ _ _ _ _ _
+      have : 0 < (cfg.ctaTurns pid0.val - turn) * (g.w + 2) := Nat.mul_pos (by omega) (by omega)
+      omega
+    | succ m ih =>
+      intro turn q st h1le hturn hqle hrem hpend hoth hrdy hnoInf hcV hwr hpc
+      have htLt : cfg.tileId pid0.val turn < g.total := cfg.tile_lt_total pid0.isLt hturn
+      have hcov := cfg.tile_coverage htLt
+      have hqLtW : q < g.w := lt_of_le_of_lt hqle hcov.2.2.2.2.2.1
+      have haccW : (cfg.waitEvent q).AccessibleBy L'.symm badCta := by
+        intro k p mode hm
+        simp only [Shape.waitEvent, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+        obtain ⟨_, rfl, _⟩ := hm
+        exact ⟨trivial, Or.inl rfl⟩
+      have hfgW : FireGroup L' badCta st.toMachine [⟨badCta, cfg.waitEvent q, .noValue⟩]
+          ⟨st.mem, st.history ++ [.issued badCta ⟨badCta, cfg.waitEvent q, .noValue⟩], st.pending⟩
+          [some (.of .nat g.value)] :=
+        FireGroup.cons haccW (fun _ p _ _ => hnoInf p)
+          (not_pendingFence_of_wait rfl)
+          (Fire.wait badCta (.word (g.readyCell dst0.val q)) .eq g.value (.shmem .acquire) g.value
+            (by change (st.mem.cell (g.readyCell dst0.val q)).readAs .nat = some g.value
+                rw [hrdy ⟨q, hqLtW⟩]; rfl)
+            rfl)
+          (FireGroup.nil _)
+      let st1 : Config T07PC :=
+        { st with
+          history := st.history ++ [.issued badCta ⟨badCta, cfg.waitEvent q, .noValue⟩]
+          pc := Function.update st.pc badCta (some (.ready (.k17Wait turn q (some (.of .nat g.value))))) }
+      have hstW : step L' st (.agent badCta) st1 :=
+        step.fire hpc (fun x hx => by simp at hx; subst hx; simp [Agent.within, badCta, k17Agent, Agent.cta?]) hfgW
+      have hnoInf1 : ∀ p, ¬ InFlight st1.trace p := by
+        intro p
+        have htr1 : st1.trace = st.trace ++ [(badCta, cfg.waitEvent q)] := by
+          simp [st1, Machine.trace, Occurrence.event?]
+        rintro ⟨tr, htrP, hp⟩
+        apply hnoInf p
+        refine ⟨tr, ?_, hp⟩
+        unfold Transfer.pending at htrP ⊢
+        rw [htr1, List.countP_append, List.countP_append] at htrP
+        simp only [List.countP_cons, List.countP_nil, Shape.waitEvent] at htrP
+        simpa using htrP
+      have hgdW : g.k17WaitGuard dst0 pid0.val turn q (some (.of .nat g.value)) (st1.mem.view badCta) :=
+        ⟨hturn, hqle, rfl, hwr⟩
+      have hseg_eq : (L'.program badCta).segment (.k17Wait turn q (some (.of .nat g.value))) =
+          (g.k17Program dst0 pid0).segment (.k17Wait turn q (some (.of .nat g.value))) := by
+        simp [L', t07SkipWaitLaunch, k17SkipFirstWaitProgram, badCta]
+      by_cases hqLt : q < cfg.rankEnd (cfg.tileId pid0.val turn)
+      · obtain ⟨cut, hprep, hcut_mem, hcut_empty, hcut_wr, _⟩ :=
+          cfg.prepare_next_wait (a := badCta) rfl rfl (st1.mem.view badCta) pid0.val turn q pid0.isLt hturn hqLt hwr
+        have hprepLoc : prepareLocal ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))
+            ((g.shape dst0).resumedCursor pid0.val turn q) st1.mem = some cut := by
+          simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+          exact hprep
+        let sEnt := (st1.mem.view badCta).setReg "__triton_dist_site0_result" .nat [] (Tile.scalar g.value)
+        have hres_eq := resumedCursor_eq g dst0 pid0.val turn q
+        have hent : ((g.shape dst0).resumedCursor pid0.val turn q).enter (st1.mem.view badCta) = some sEnt := by
+          rw [hres_eq]; unfold Cursor.enter
+          simp only [Shape.waitCursor, TileShape.product, List.range_one, List.mapM_cons, List.mapM_nil,
+            List.lookup, beq_self_eq_true, sEnt]; rfl
+        have hed : enterDist ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))
+            ((g.shape dst0).resumedCursor pid0.val turn q) st1.mem = some (st1.mem.setView badCta sEnt) := by
+          have hretSome : ((g.shape dst0).resumedCursor pid0.val turn q).returned.isNone = Bool.false := by rw [hres_eq]; rfl
+          dsimp only [enterDist, Shape.k17Args]
+          rw [hretSome]; simp [hent, badCta]
+        have hvs : (st1.mem.setView badCta sEnt).view (g.k17Agent dst0 pid0) = sEnt :=
+          view_setView_of_enter (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl st1.mem hent
+        have hcode := Cursor.prepare_code_runs hprep hent
+        let mem2 := (st1.mem.setView badCta sEnt).setView badCta cut.evaluated.state
+        have hrun2 : ((L'.program badCta).segment (.k17Wait turn q (some (.of .nat g.value)))).run st1.mem = some mem2 := by
+          rw [hseg_eq]; dsimp only [k17Program]; rw [if_pos hgdW]
+          simp only [agentProgramLocal, hprepLoc, hed, harg, bind, Option.bind_some]
+          rw [Segment.ofStmts_run_view, hvs, hcode]; rfl
+        have hf := hcut_empty sEnt
+        have hrd2 : ((L'.program badCta).segment (.k17Wait turn q (some (.of .nat g.value)))).reads st1.mem = ∅ := by
+          rw [hseg_eq]; dsimp only [k17Program]; rw [if_pos hgdW]
+          simp only [agentProgramLocal, hprepLoc, hed, harg]
+          ext p; simp [Segment.ofStmts, hvs, hf]
+        have hwr2 : ((L'.program badCta).segment (.k17Wait turn q (some (.of .nat g.value)))).writes st1.mem = ∅ := by
+          rw [hseg_eq]; dsimp only [k17Program]; rw [if_pos hgdW]
+          simp only [agentProgramLocal, hprepLoc, hed, harg]
+          ext p; simp [Segment.ofStmts, hvs, hf]
+        have hmem2_cell : ∀ p, mem2.cell p = st1.mem.cell p := fun p =>
+          (cell_setView_of_same_mem (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl _
+            (by rw [hvs, hcut_mem]; exact (cursor_enter_preserves hent).1.symm) p).trans
+            (cell_setView_of_same_mem (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl st1.mem (cursor_enter_preserves hent).1 p)
+        have hnxt : ((L'.program badCta).next (.k17Wait turn q (some (.of .nat g.value))) st1.mem).cursor =
+            some (.waiting ⟨badCta, cfg.waitEvent (q + 1), .noValue⟩ [] (fun vs => .k17Wait turn (q + 1) (vs.head?.join))) := by
+          have hpEq : L'.program badCta = g.k17SkipFirstWaitProgram dst0 pid0 := by simp [L', t07SkipWaitLaunch, badCta]
+          rw [hpEq]; dsimp only [k17SkipFirstWaitProgram, k17Program]
+          rw [if_pos hgdW, if_pos hqLt]; rfl
+        let st2 : Config T07PC :=
+          { st1 with
+            mem := mem2
+            history := st1.history ++ [.segment badCta
+              (((L'.program badCta).segment (.k17Wait turn q (some (.of .nat g.value)))).reads st1.mem)
+              (((L'.program badCta).segment (.k17Wait turn q (some (.of .nat g.value)))).writes st1.mem)]
+            pc := Function.update st1.pc badCta
+              (((L'.program badCta).next (.k17Wait turn q (some (.of .nat g.value))) st1.mem).cursor) }
+        have hstep : step L' st1 (.agent badCta) st2 :=
+          step.segment (by simp [st1, Function.update_self]) rfl (by rw [hseg_eq]; rfl)
+            (fun p hp => by rw [hrd2, hwr2] at hp; simp at hp) hrun2
+        have hwrNext : cfg.WaitReady pid0.val turn (mem2.view badCta) := by
+          rw [DistState.view_setView_after_stepStmts (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl _ _ (by rw [hvs]; exact hcode)]
+          exact hcut_wr
+        obtain ⟨csF, fin, hrunF, hcompF, hcVF⟩ := ih turn (q + 1) st2 h1le hturn (by omega)
+          (by omega) hpend
+          (fun a hnea => by
+            change Function.update (Function.update st.pc badCta _) badCta _ a = none
+            rw [Function.update_of_ne hnea, Function.update_of_ne hnea]; exact hoth a hnea)
+          (fun q' => by change mem2.cell _ = _; rw [hmem2_cell]; exact hrdy q')
+          (fun p => by
+            have htr2 : st2.trace = st1.trace := by simp [st2, Machine.trace, Occurrence.event?]
+            rw [htr2]; exact hnoInf1 p)
+          (by change mem2.cell _ = _; rw [hmem2_cell]; exact hcV) hwrNext
+          (by change Function.update st1.pc badCta _ badCta = _; rw [Function.update_self, hnxt])
+        exact ⟨.agent badCta :: .agent badCta :: csF, fin, .cons hstW (.cons hstep hrunF), hcompF, hcVF⟩
+      · have hqEq : q = cfg.rankEnd (cfg.tileId pid0.val turn) := by omega
+        subst hqEq
+        obtain ⟨cut, hprep, hent, hfoot_rd, hfoot_wr, _, _, hcut_next⟩ :=
+          cfg.prepare_turn_finish (a := badCta) rfl rfl (st1.mem.view badCta) pid0.val turn pid0.isLt hturn hwr
+        have hprepLoc : prepareLocal ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))
+            ((g.shape dst0).resumedCursor pid0.val turn ((g.shape dst0).rankEnd ((g.shape dst0).tileId pid0.val turn))) st1.mem = some cut := by
+          simp only [prepareLocal, Shape.k17Args, k17Agent, Agent.cta?, Option.isSome_some, guard, ite_true, bind]
+          exact hprep
+        let sEnt := (st1.mem.view badCta).setReg "__triton_dist_site0_result" .nat [] (Tile.scalar g.value)
+        have hres_eq := resumedCursor_eq g dst0 pid0.val turn (cfg.rankEnd (cfg.tileId pid0.val turn))
+        have hed : enterDist ((g.shape dst0).k17Args (g.k17Agent dst0 pid0))
+            ((g.shape dst0).resumedCursor pid0.val turn ((g.shape dst0).rankEnd ((g.shape dst0).tileId pid0.val turn))) st1.mem =
+            some (st1.mem.setView badCta sEnt) := by
+          have hretSome : (cfg.resumedCursor pid0.val turn (cfg.rankEnd (cfg.tileId pid0.val turn))).returned.isNone = Bool.false := by
+            rw [hres_eq]; rfl
+          dsimp only [enterDist, Shape.k17Args]
+          dsimp only [cfg, badCta] at hretSome hent ⊢
+          rw [hretSome]; simp only [Bool.false_eq_true, ↓reduceIte, bind, hent, Option.bind_some, pure, sEnt, badCta]; rfl
+        have hvs : (st1.mem.setView badCta sEnt).view (g.k17Agent dst0 pid0) = sEnt :=
+          view_setView_of_enter (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl st1.mem hent
+        have hcode : stepStmts cut.evaluated.code sEnt = some cut.evaluated.state :=
+          Cursor.prepare_code_runs hprep hent
+        let mem2 := (st1.mem.setView badCta sEnt).setView badCta cut.evaluated.state
+        have hrun2 : ((L'.program badCta).segment (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value)))).run st1.mem = some mem2 := by
+          rw [hseg_eq]; dsimp only [k17Program, cfg]; rw [if_pos hgdW]
+          simp only [agentProgramLocal, hprepLoc, hed, harg, bind, Option.bind_some]
+          rw [Segment.ofStmts_run_view, hvs, hcode]; rfl
+        have hacc2 : ∀ p, p ∈ ((L'.program badCta).segment (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value)))).reads st1.mem ∪
+            ((L'.program badCta).segment (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value)))).writes st1.mem →
+            AccessibleAt L'.symm badCta p ∧ ¬ InFlight st1.trace p := by
+          intro p hp
+          refine ⟨?_, hnoInf1 p⟩
+          rw [hseg_eq] at hp
+          rcases hp with hpr | hpw
+          · dsimp only [k17Program, cfg] at hpr; rw [if_pos hgdW] at hpr
+            simp only [agentProgramLocal, hprepLoc, hed, harg, Segment.ofStmts, hvs] at hpr
+            obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hpr
+            have htrd := hfoot_rd hmem
+            have hplain : reg.name.toList.head? ≠ some '@' := by rcases htrd with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide
+            rw [viewName_address_plain badCta reg off hplain]; exact ⟨trivial, Or.inl rfl⟩
+          · dsimp only [k17Program, cfg] at hpw; rw [if_pos hgdW] at hpw
+            simp only [agentProgramLocal, hprepLoc, hed, harg, Segment.ofStmts, hvs] at hpw
+            obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hpw
+            have htwr := hfoot_wr hmem
+            have hregC : reg = "C" := htwr.1
+            have hplain : reg.name.toList.head? ≠ some '@' := by rw [hregC]; decide
+            rw [viewName_address_plain badCta reg off hplain]; exact ⟨trivial, Or.inl rfl⟩
+        have hmem2_other : ∀ p, ¬ (p.space = .global dst0.val ∧ (p.region, p.offset) ∈ cfg.tileWriteSet (cfg.tileId pid0.val turn)) →
+            mem2.cell p = st1.mem.cell p := by
+          intro p hnot
+          have hnotWr : p ∉ (Segment.ofStmts badCta cut.evaluated.code).writes (st1.mem.setView badCta sEnt) := by
+            intro hin
+            simp only [Segment.ofStmts] at hin
+            obtain ⟨⟨reg, off⟩, hmem, rfl⟩ := hin
+            have hmem' : (reg, off) ∈ (stmtsFoot cut.evaluated.code sEnt).2 := by
+              change (reg, off) ∈ (stmtsFoot cut.evaluated.code ((st1.mem.setView badCta sEnt).view (g.k17Agent dst0 pid0))).2 at hmem
+              rwa [hvs] at hmem
+            have htw := hfoot_wr hmem'
+            have hregC : reg = "C" := htw.1
+            have hplain : reg.name.toList.head? ≠ some '@' := by rw [hregC]; decide
+            rw [viewName_address_plain badCta reg off hplain] at hnot
+            exact hnot ⟨rfl, htw⟩
+          have hrunStmts : (Segment.ofStmts badCta cut.evaluated.code).run (st1.mem.setView badCta sEnt) = some mem2 := by
+            rw [Segment.ofStmts_run_view, hvs, hcode]; rfl
+          exact ((Segment.ofStmts_footprintSound_of_cta (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl cut.evaluated.code).frame _ _ hrunStmts p hnotWr).trans
+            (cell_setView_of_same_mem (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl st1.mem (cursor_enter_preserves hent).1 p)
+        have hcV2 : mem2.cell (g.cCell dst0.val r0 c0) = badCell := by
+          rw [hmem2_other]; exact hcV
+          intro hmem
+          have htNe : cfg.tileId pid0.val turn ≠ pid0.val := by
+            unfold Shape.tileId
+            have h1 : 1 * cfg.sms.val ≤ turn * cfg.sms.val := Nat.mul_le_mul_right _ h1le
+            have h2 : 0 < cfg.sms.val := g.posSMS
+            omega
+          exact g.tileWriteSet_disjoint dst0 htLt ht0Lt htNe hmem.2
+            ⟨rfl, r0, c0, rfl, le_rfl, Nat.lt_add_of_pos_right g.posBM, hcov0.2.2.2.1, le_rfl,
+              Nat.lt_add_of_pos_right g.posBN, g.offN_lt_N dst0 ht0Lt⟩
+        have hrdy2 : ∀ q' : Fin g.w, mem2.cell (g.readyCell dst0.val q'.val) = MemCell.of .nat g.value := by
+          intro q'
+          rw [hmem2_other]; exact hrdy q'
+          intro hmem; exact (by decide : ("ready" : RegionName) ≠ "C") hmem.2.1
+        let st2 : Config T07PC :=
+          { st1 with
+            mem := mem2
+            history := st1.history ++ [.segment badCta
+              (((L'.program badCta).segment (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value)))).reads st1.mem)
+              (((L'.program badCta).segment (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value)))).writes st1.mem)]
+            pc := Function.update st1.pc badCta
+              (((L'.program badCta).next (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value))) st1.mem).cursor) }
+        have hstep : step L' st1 (.agent badCta) st2 :=
+          step.segment (by simp [st1, Function.update_self]) rfl (by rw [hseg_eq]; rfl) hacc2 hrun2
+        by_cases hnext : turn + 1 < cfg.ctaTurns pid0.val
+        · let nb := cfg.rankBeg (cfg.tileId pid0.val (turn + 1))
+          have hnxt : ((L'.program badCta).next (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value))) st1.mem).cursor =
+              some (.waiting ⟨badCta, cfg.waitEvent nb, .noValue⟩ [] (fun vs => .k17Wait (turn + 1) nb (vs.head?.join))) := by
+            have hpEq : L'.program badCta = g.k17SkipFirstWaitProgram dst0 pid0 := by simp [L', t07SkipWaitLaunch, badCta]
+            rw [hpEq]; dsimp only [k17SkipFirstWaitProgram, k17Program]
+            rw [if_pos hgdW, if_neg hqLt, if_pos hnext]; rfl
+          have hcn : cfg.WaitReady pid0.val (turn + 1) cut.evaluated.state ∧
+              cut.next = some (cfg.waitSiteGroup (cfg.rankBeg (cfg.tileId pid0.val (turn + 1))),
+                cfg.waitCursor pid0.val (turn + 1) (cfg.rankBeg (cfg.tileId pid0.val (turn + 1)))) := by
+            simpa [hnext] using hcut_next
+          have hwrNext : cfg.WaitReady pid0.val (turn + 1) (mem2.view badCta) := by
+            rw [DistState.view_setView_after_stepStmts (c := ⟨dst0.val, [pid0.val, 2]⟩) rfl _ _ (by rw [hvs]; exact hcode)]
+            exact hcn.1
+          have hcovN := cfg.tile_coverage (cfg.tile_lt_total pid0.isLt hnext)
+          have hsub : (cfg.ctaTurns pid0.val - turn) * (g.w + 2) =
+              (cfg.ctaTurns pid0.val - (turn + 1)) * (g.w + 2) + (g.w + 2) := by
+            have : cfg.ctaTurns pid0.val - turn = (cfg.ctaTurns pid0.val - (turn + 1)) + 1 := by omega
+            rw [this, Nat.add_mul, one_mul]
+          obtain ⟨csF, fin, hrunF, hcompF, hcVF⟩ := ih (turn + 1) nb st2 (by omega) hnext hcovN.2.2.2.2.1
+            (by omega) hpend
+            (fun a hnea => by
+              change Function.update (Function.update st.pc badCta _) badCta _ a = none
+              rw [Function.update_of_ne hnea, Function.update_of_ne hnea]; exact hoth a hnea)
+            hrdy2
+            (fun p => by
+              have htr2 : st2.trace = st1.trace := by simp [st2, Machine.trace, Occurrence.event?]
+              rw [htr2]; exact hnoInf1 p)
+            hcV2 hwrNext (by change Function.update st1.pc badCta _ badCta = _; rw [Function.update_self, hnxt])
+          exact ⟨.agent badCta :: .agent badCta :: csF, fin, .cons hstW (.cons hstep hrunF), hcompF, hcVF⟩
+        · have hnxt : ((L'.program badCta).next (.k17Wait turn (cfg.rankEnd (cfg.tileId pid0.val turn)) (some (.of .nat g.value))) st1.mem).cursor = none := by
+            have hpEq : L'.program badCta = g.k17SkipFirstWaitProgram dst0 pid0 := by simp [L', t07SkipWaitLaunch, badCta]
+            rw [hpEq]; dsimp only [k17SkipFirstWaitProgram, k17Program]
+            rw [if_pos hgdW, if_neg hqLt, if_neg hnext]; rfl
+          refine ⟨[.agent badCta, .agent badCta], st2, .cons hstW (.cons hstep (.nil _)), ?_, hcV2⟩
+          refine ⟨fun a => ?_, fun o ho => by rw [hpend] at ho; cases ho⟩
+          by_cases hba : a = badCta
+          · subst hba; change Function.update st1.pc badCta _ badCta = none; rw [Function.update_self, hnxt]
+          · change Function.update (Function.update st.pc badCta _) badCta _ a = none
+            rw [Function.update_of_ne hba, Function.update_of_ne hba]; exact hoth a hba
+  -- Dispatch on whether `badCta` has a turn 1 (`1 < cfg.ctaTurns pid0.val`) or already retired at Step 1!
+  by_cases hmore : 1 < cfg.ctaTurns pid0.val
+  · have hcov1 := cfg.tile_coverage (cfg.tile_lt_total pid0.isLt hmore)
+    have hcn1 : cfg.WaitReady pid0.val 1 cut1.evaluated.state ∧
+        cut1.next = some (cfg.waitSiteGroup (cfg.rankBeg (cfg.tileId pid0.val 1)),
+          cfg.waitCursor pid0.val 1 (cfg.rankBeg (cfg.tileId pid0.val 1))) := by
+      simpa [hmore] using hcut1_next
+    have hwr1 : cfg.WaitReady pid0.val 1 (u4'.mem.view badCta) := by
+      have h1 : cfg.WaitReady pid0.val 1 (s1.mem.view badCta) := by
+        change cfg.WaitReady pid0.val 1 (σ₂.view badCta)
+        rw [hσ2_vw]; exact hcn1.1
+      have hguard := (g.k17WaitGuard_of_sameLocal (dst := dst0) (pid := pid0.val) (turn := 1)
+        (q := cfg.rankBeg (cfg.tileId pid0.val 1)) (ret := some (.of .nat g.value)) hsim4.badLocal).mp
+        ⟨hmore, hcov1.2.2.2.2.1, rfl, h1⟩
+      exact hguard.2.2.2
+    have hpc1 : u4'.pc badCta = some (.waiting ⟨badCta, cfg.waitEvent (cfg.rankBeg (cfg.tileId pid0.val 1)), .noValue⟩ []
+        (fun vs => .k17Wait 1 (cfg.rankBeg (cfg.tileId pid0.val 1)) (vs.head?.join))) := by
+      rw [hsim4.badPC]
+      change Function.update (L'.initial init).pc badCta _ badCta = _
+      rw [Function.update_self]
+      have hpEq : L'.program badCta = g.k17SkipFirstWaitProgram dst0 pid0 := by simp [L', t07SkipWaitLaunch, badCta]
+      rw [hpEq]; dsimp only [k17SkipFirstWaitProgram]
+      rw [if_pos hgd0, if_pos hmore]; rfl
+    have hnoInf4 : ∀ p, ¬ InFlight u4'.trace p := by
+      intro p hinf
+      rw [hsim4.trace] at hinf
+      obtain ⟨tr, htrP, _⟩ := hinf
+      obtain ⟨o, ho, _⟩ := g.inFlight_mem_pending inv4 htrP
+      rw [hpend4] at ho; cases ho
+    obtain ⟨csF, fin, hrunF, hcompF, hcVF⟩ :=
+      hfinishBad ((cfg.ctaTurns pid0.val - 1) * (g.w + 2) + g.w) 1 (cfg.rankBeg (cfg.tileId pid0.val 1)) u4'
+        le_rfl hmore hcov1.2.2.2.2.1 (by omega) hpend4' hothersNone hreadyAll hnoInf4 hsim4.cVal hwr1 hpc1
+    exact ⟨.agent badCta :: (csRest' ++ csF), fin, .cons hstep1 (catRun hrRest' hrunF), hcompF, hcVF⟩
+  · refine ⟨.agent badCta :: csRest', u4', .cons hstep1 hrRest', ?_, hsim4.cVal⟩
+    refine ⟨fun a => ?_, fun o ho => by rw [hpend4'] at ho; cases ho⟩
+    by_cases hba : a = badCta
+    · subst hba
+      rw [hsim4.badPC]
+      change Function.update (L'.initial init).pc badCta _ badCta = none
+      rw [Function.update_self]
+      have hpEq : L'.program badCta = g.k17SkipFirstWaitProgram dst0 pid0 := by simp [L', t07SkipWaitLaunch, badCta]
+      rw [hpEq]; dsimp only [k17SkipFirstWaitProgram]
+      rw [if_pos hgd0, if_neg hmore]; rfl
+    · exact hothersNone a hba
+
+#axiomsClean t07_skipWait_fails
+#print_trust_assumptions t07_skipWait_fails
 
 end GlobalShape
 end
