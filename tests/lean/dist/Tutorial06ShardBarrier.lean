@@ -169,6 +169,139 @@ theorem two_by_three_host_barrier_hb (tma : Bool)
 #axiomsClean two_by_three_host_barrier_hb
 #print_trust_assumptions two_by_three_host_barrier_hb
 
+private theorem fireGroup_history_prefix {l : Launch Nat} {a : Agent} {es : List Emission}
+    {s final : Machine} {vs : List (Option MemCell)}
+    (fg : FireGroup l a s es final vs) :
+    ∀ x ∈ s.history, x ∈ final.history := by
+  induction fg with
+  | nil _ => intro x hx; exact hx
+  | cons _ _ _ _ _ ih =>
+    intro x hx
+    exact ih x (List.mem_append_left _ hx)
+
+private theorem completed_has_readerOcc (tma : Bool) (r : Fin 4) {cs f}
+    (run : Run (ShardBarrier.launch tma 2 3 0 FetchAddObservation.putCellWrites)
+      ((ShardBarrier.launch tma 2 3 0 FetchAddObservation.putCellWrites).initial init2x3) cs f)
+    (hdone : Complete f) :
+    ∃ readIdx : Nat, f.history[readIdx]? = some (ShardBarrier.readerOcc tma 2 3 0 r) := by
+  let l := ShardBarrier.launch tma 2 3 0 FetchAddObservation.putCellWrites
+  let a := ShardReaders.actor r 0
+  let n := (ShardBarrier.script 2 3 0 a).length
+  let Inv (s : Config Nat) : Prop :=
+    (∃ pc, s.pc a = some (.ready pc) ∧ pc ≤ n) ∨
+    (∃ pc e, s.pc a = some (.waiting e [] (fun _ => pc + 1)) ∧ pc < n) ∨
+    (s.pc a = none ∧ ShardBarrier.readerOcc tma 2 3 0 r ∈ s.history)
+  have hinv_step : ∀ {s t c}, Inv s → step l s c t → Inv t := by
+    intro s t c hi hs
+    cases hs with
+    | @segment b pc seg mem atPC code _ _ _ =>
+      by_cases hba : b = a
+      · subst hba
+        rcases hi with ⟨pc', hpc, hle⟩ | ⟨_, _, hpc, _⟩ | ⟨hpc, _⟩
+        · rw [atPC] at hpc
+          cases Option.some.inj hpc
+          by_cases hlt : pc < n
+          · right; left
+            have he : (ShardBarrier.script 2 3 0 a)[pc]? = some ((ShardBarrier.script 2 3 0 a)[pc]'hlt) :=
+              List.getElem?_eq_getElem hlt
+            refine ⟨pc, ⟨a, (ShardBarrier.script 2 3 0 a)[pc]'hlt, .noValue⟩, ?_, hlt⟩
+            simp [l, ShardBarrier.launch, he, Next.cursor, Function.update]
+          · have heq : pc = n := Nat.le_antisymm hle (Nat.not_lt.mp hlt)
+            subst heq
+            right; right
+            have hnone : (ShardBarrier.script 2 3 0 a)[n]? = none :=
+              List.getElem?_eq_none (Nat.le_refl _)
+            have hrk : a.rankOf = r.val := rfl
+            have hseg : seg = ShardReaders.segment tma r 2 3 0 := by
+              rw [code]
+              simp only [l, ShardBarrier.launch, hrk, r.isLt, ↓reduceDIte, a, n, and_self, ↓reduceIte]
+            refine ⟨by simp [l, ShardBarrier.launch, hnone, Next.cursor, Function.update], ?_⟩
+            rw [hseg]
+            exact List.mem_append_right _ (List.mem_singleton_self _)
+        · rw [atPC] at hpc; cases hpc
+        · rw [atPC] at hpc; cases hpc
+      · have hpc_eq : Function.update s.pc b (((l.program b).next pc s.mem).cursor) a = s.pc a :=
+          Function.update_of_ne (Ne.symm hba) _ _
+        rcases hi with ⟨pc', hpc, hle⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, hmem⟩
+        · left; exact ⟨pc', by simpa [hpc_eq] using hpc, hle⟩
+        · right; left; exact ⟨pc', e', by simpa [hpc_eq] using hpc, hlt⟩
+        · right; right; exact ⟨by simpa [hpc_eq] using hpc, List.mem_append_left _ hmem⟩
+    | @fire b h t_ k final values atPC _ events =>
+      by_cases hba : b = a
+      · subst hba
+        rcases hi with ⟨_, hpc, _⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, _⟩
+        · rw [atPC] at hpc; cases hpc
+        · rw [atPC] at hpc
+          cases Option.some.inj hpc
+          left
+          exact ⟨pc' + 1, by simp [Function.update], hlt⟩
+        · rw [atPC] at hpc; cases hpc
+      · have hpc_eq : Function.update s.pc b (some (.ready (k values))) a = s.pc a :=
+          Function.update_of_ne (Ne.symm hba) _ _
+        rcases hi with ⟨pc', hpc, hle⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, hmem⟩
+        · left; exact ⟨pc', by simpa [hpc_eq] using hpc, hle⟩
+        · right; left; exact ⟨pc', e', by simpa [hpc_eq] using hpc, hlt⟩
+        · right; right; exact ⟨by simpa [hpc_eq] using hpc, fireGroup_history_prefix events _ hmem⟩
+    | deliver _ _ _ _ _ _ _ =>
+      rcases hi with ⟨pc', hpc, hle⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, hmem⟩
+      · left; exact ⟨pc', hpc, hle⟩
+      · right; left; exact ⟨pc', e', hpc, hlt⟩
+      · right; right; exact ⟨hpc, List.mem_append_left _ hmem⟩
+  have hinv_init : Inv (l.initial init2x3) := by
+    left
+    refine ⟨0, ?_, Nat.zero_le _⟩
+    have hact : ShardBarrier.isActive 0 a = Bool.true := by
+      fin_cases r <;> rfl
+    simp [Launch.initial, l, ShardBarrier.launch, hact]
+  have hinv_run : ∀ {s u sched}, Inv s → Run l s sched u → Inv u := by
+    intro s u sched hi hrun
+    induction hrun with
+    | nil _ => exact hi
+    | cons hs _ ih => exact ih (hinv_step hi hs)
+  rcases hinv_run hinv_init run with ⟨_, hpc, _⟩ | ⟨_, _, hpc, _⟩ | ⟨_, hmem⟩
+  · rw [hdone.1 a] at hpc; cases hpc
+  · rw [hdone.1 a] at hpc; cases hpc
+  · obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp hmem
+    exact ⟨i, by rw [List.getElem?_eq_getElem hi, heq]⟩
+
+/-- F1 (#160 / #1344 review follow-up): exhibits a concrete completed `2 × 3` run
+(for both K14 and K13) in which every rank `r : Fin 4` executes
+`ShardBarrier.readerOcc tma 2 3 0 r` at an explicit index `readIdx`, with §5.9
+`Call.RunAdmitted` and delivery-to-reader `HB` from peer K12 delivery for every
+coordinate `v : Coordinate 2 3` on that concrete completed history. -/
+theorem two_by_three_completed_host_barrier_hb (tma : Bool)
+    (joins : ∀ k ∈ ShardBarrier.world 0, ∀ u ∈ k.joins, Assumption.same_rank_stream_join_order u)
+    (streamOrder : ∀ r : Fin 4, Assumption.same_rank_current_stream_order (ShardBarrier.barrierToReduceUse r 0)) :
+    let w := FetchAddObservation.putCellWrites
+    let l := ShardBarrier.launch tma 2 3 0 w
+    ∃ cs f,
+      Run l (l.initial init2x3) cs f ∧
+      Complete f ∧
+      ¬ DataRace l f.history ∧
+      ∀ r : Fin 4,
+        (ShardBarrier.call 0 r.val).RunAdmitted (ShardBarrier.world 0) WorldBarrier.issued WorldBarrier.round
+          l f.history ∧
+        ∃ readIdx,
+          f.history[readIdx]? = some (ShardBarrier.readerOcc tma 2 3 0 r) ∧
+          ∀ v : Coordinate 2 3,
+            ∃ delIdx start,
+              delIdx < readIdx ∧
+              f.history[delIdx]? = some (.delivered (Shard.sender (peer r)) (Shard.packet (peer r) 6) start) ∧
+              HB l f.history (Shard.dest (peer r) 6 (index v)) delIdx readIdx := by
+  dsimp only
+  let u : Coordinate 2 3 := (0, 0)
+  have hu : owner tma u = 0 := owner2x3_zero tma u
+  have hcomp := ShardBarrier.shard_completes (tma := tma) (w := FetchAddObservation.putCellWrites) u valid_init2x3
+  rw [hu] at hcomp
+  obtain ⟨cs, f, run, hdone, hnoRace⟩ := hcomp
+  refine ⟨cs, f, run, hdone, hnoRace, fun r => ?_⟩
+  obtain ⟨hadm, hhb⟩ := two_by_three_host_barrier_hb tma joins streamOrder run r
+  obtain ⟨readIdx, hread⟩ := completed_has_readerOcc tma r run hdone
+  exact ⟨hadm, readIdx, hread, fun v => hhb v hread⟩
+
+#axiomsClean two_by_three_completed_host_barrier_hb
+#print_trust_assumptions two_by_three_completed_host_barrier_hb
+
 /-- Negative control on the exact same `2 × 3` geometry: deleting ONLY T06:398
 (§5.9 world barrier) breaks signed `DRF` with an adjacent peer-delivery/reader
 `DataRace`, whereas intact `ShardBarrier.launch` excludes that history. -/
