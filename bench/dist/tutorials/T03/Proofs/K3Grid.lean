@@ -177,8 +177,11 @@ theorem source_k3_wait_lanes_4 (r t : Fin 4) :
       (k3State r r) 12 = some (k3LaneEvents r t.val) := by
   fin_cases r <;> fin_cases t <;> rfl'
 
-/-- All 16 peer/self K3 waiting lanes (`4 ranks × lanes 0..3`) at pinned `threadCount = 128`
-match `k3LaneEvents` (reusing `Waiting.peer_lanes`). -/
+/-- All 16 peer/self K3 waiting lanes (`4 ranks × lanes 0..3`, `t : Fin 4`) at pinned
+`threadCount = 128` match `k3LaneEvents` (reusing `Waiting.peer_lanes`). Combined with
+`source_k3_senders_128` (12), `source_k3_wait_parents_128` (4), and `WaitingCta.source_lanes`
+(PE0 lanes `4..127`), source extraction at `128` threads covers 156 of 528 actors; lanes
+`4..127` on PEs 1–3 are not extracted. -/
 theorem source_k3_wait_lanes_128 (r t : Fin 4) :
     Waiting.stream r t.val = some ((k3LaneEvents r t.val).map (SiteEvent.mk · none)) := by
   rw [Waiting.peer_lanes]
@@ -2294,28 +2297,44 @@ private theorem k3_no_inFlight_nonRemote {numThreads : Nat} {init : DistState} {
   simp [Transfer.pending, hzero] at hpos
 
 private theorem k3_no_pendingFence {numThreads : Nat} {init : DistState} {s : Config Nat}
-    (inv : K3Inv numThreads init s) (x : Emission) :
+    {a : Agent} {evs : List Event}
+    (inv : K3Inv numThreads init s) (hA : k3Events numThreads a = some evs)
+    {x : Emission} (hx : x.event ∈ evs) :
     ¬ PendingFence s.toMachine x := by
-  rintro ⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩
-  obtain ⟨occ, hocc, hev⟩ := Option.bind_eq_some_iff.mp atFence
-  rcases inv.histShape i occ hocc with ⟨_, rfl, _⟩ | ⟨a', evs, idx, ev', hA, _, hget, _, rfl⟩ | ⟨_, _, _, _, rfl⟩
-  · simp [Occurrence.event?] at hev
-  · simp [Occurrence.event?] at hev
-    obtain ⟨_, hfe⟩ := hev
-    have hmemE : Event.fence (.shmem mode) ∈ evs := hfe ▸ List.mem_of_getElem? hget
+  rintro (⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩ | ⟨⟨_, _, harr⟩, _⟩)
+  · obtain ⟨occ, hocc, hev⟩ := Option.bind_eq_some_iff.mp atFence
+    rcases inv.histShape i occ hocc with ⟨_, rfl, _⟩ | ⟨a', evs', idx, ev', hA', _, hget, _, rfl⟩ | ⟨_, _, _, _, rfl⟩
+    · simp [Occurrence.event?] at hev
+    · simp [Occurrence.event?] at hev
+      obtain ⟨_, hfe⟩ := hev
+      have hmemE : Event.fence (.shmem mode) ∈ evs' := hfe ▸ List.mem_of_getElem? hget
+      cases k3Role_of_some hA' with
+      | sender _ _ _ => simp at hmemE
+      | parent _ => simp [k3ParentEvents, ctaEntry, ctaExit] at hmemE
+      | lane _ _ _ =>
+        unfold k3LaneEvents at hmemE
+        simp only [List.mem_append, List.mem_singleton] at hmemE
+        rcases hmemE with (h1 | hmid) | h2
+        · simp [threadEntry] at h1
+        · split at hmid
+          · simp [k3Poll] at hmid
+          · simp at hmid
+        · simp [threadExit] at h2
+    · simp [Occurrence.event?] at hev
+  · -- M6 (#1228): no K3 event is a PE-barrier rendezvous arrival.
+    rw [harr] at hx
     cases k3Role_of_some hA with
-    | sender _ _ _ => simp at hmemE
-    | parent _ => simp [k3ParentEvents, ctaEntry, ctaExit] at hmemE
+    | sender _ _ _ => simp at hx
+    | parent _ => simp [k3ParentEvents, ctaEntry, ctaExit] at hx
     | lane _ _ _ =>
-      unfold k3LaneEvents at hmemE
-      simp only [List.mem_append, List.mem_singleton] at hmemE
-      rcases hmemE with (h1 | hmid) | h2
+      unfold k3LaneEvents at hx
+      simp only [List.mem_append, List.mem_singleton] at hx
+      rcases hx with (h1 | hmid) | h2
       · simp [threadEntry] at h1
       · split at hmid
         · simp [k3Poll] at hmid
         · simp at hmid
       · simp [threadExit] at h2
-  · simp [Occurrence.event?] at hev
 
 private theorem k3_event_accessible {numThreads : Nat} {a : Agent} {evs : List Event}
     (hA : k3Events numThreads a = some evs) {ev : Event} (hev : ev ∈ evs) :
@@ -2420,7 +2439,7 @@ theorem k3_noFault (numThreads : Nat) (hT : 4 ≤ numThreads) (reach : ShmemReac
       have hacc : ev.AccessibleBy l.symm a := k3_event_accessible hA hevMem
       have hfree : ∀ k p m, (k, p, m) ∈ ev.accesses → ¬ InFlight f.trace p :=
         k3_event_free inv hA hevMem
-      have hord : ¬ PendingFence f.toMachine ⟨a, ev, .noValue⟩ := k3_no_pendingFence inv _
+      have hord : ¬ PendingFence f.toMachine ⟨a, ev, .noValue⟩ := k3_no_pendingFence inv hA hevMem
       have hown : a.within a := by cases a <;> simp [Agent.within, Agent.cta?, Agent.rankOf]
       have hblockedOfWait : ∀ (p : Addr) (cmp : Cmp) (target : Nat) (mode : Mode) (old : Nat),
           ev = .wait (.word p) cmp target mode →
@@ -2835,7 +2854,7 @@ private theorem k3_retire_sender {numThreads : Nat}
     intro s0 inv0 hpc0
     have st1 := step.fire (l := k3Launch numThreads reach w) hpc0 (by simpa using hown)
       (.cons (k3_event_accessible hA (by simp)) (k3_event_free inv0 hA (by simp))
-        (k3_no_pendingFence inv0 _) (Fire.initiate a (k3Put src dst) rfl) (.nil _))
+        (k3_no_pendingFence inv0 hA (by simp)) (Fire.initiate a (k3Put src dst) rfl) (.nil _))
     have inv1 := k3_step_inv hinit inv0 st1
     obtain ⟨cs2, u2, r2, inv2, hpc2, hoth2⟩ := retireFromReady1 _ inv1 (by simp)
     exact ⟨.agent a :: cs2, u2, .cons st1 r2, inv2, hpc2,
@@ -2882,7 +2901,7 @@ private theorem k3_parent_enter {numThreads : Nat}
     have st1 := step.fire (l := k3Launch numThreads reach w) hpc0 (by simpa using hown)
       (.cons (k3_event_accessible hA (by simp [k3ParentEvents]))
         (k3_event_free inv0 hA (by simp [k3ParentEvents]))
-        (k3_no_pendingFence inv0 _)
+        (k3_no_pendingFence inv0 hA (by simp [k3ParentEvents]))
         (Fire.bump a _ _ (fun _ => by simpa [Machine.count?, ctaEntry] using hread)) (.nil _))
     refine ⟨[.agent a], _, .cons st1 (.nil _), k3_step_inv hinit inv0 st1,
       by simp [stepCount, a], fun b hne => by simp [a, Function.update_of_ne hne]⟩
@@ -2940,7 +2959,7 @@ private theorem k3_retire_lane {numThreads : Nat}
     have hevM : ev ∈ k3LaneEvents r t := List.mem_of_getElem? hget0
     have hacc := k3_event_accessible hA hevM
     have hfree := k3_event_free inv0 hA hevM
-    have hord := k3_no_pendingFence inv0 ⟨a, ev, .noValue⟩
+    have hord := k3_no_pendingFence inv0 hA (x := ⟨a, ev, .noValue⟩) hevM
     unfold k3LaneEvents at hevM
     simp only [List.mem_append, List.mem_singleton] at hevM
     rcases hevM with (rfl | hmid) | rfl
@@ -3059,7 +3078,7 @@ private theorem k3_retire_parent {numThreads : Nat}
     have st1 := step.fire (l := k3Launch numThreads reach w) hpc0 (by simpa using hown)
       (.cons (k3_event_accessible hA (by simp [k3ParentEvents]))
         (k3_event_free inv0 hA (by simp [k3ParentEvents]))
-        (k3_no_pendingFence inv0 _)
+        (k3_no_pendingFence inv0 hA (by simp [k3ParentEvents]))
         (Fire.wait a _ _ _ _ numThreads (by simpa [Machine.count?, ctaExit] using hread)
           (by change 1 * numThreads ≤ numThreads; omega)) (.nil _))
     have inv1 := k3_step_inv hinit inv0 st1

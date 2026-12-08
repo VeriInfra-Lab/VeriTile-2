@@ -3,9 +3,12 @@ import bench.dist.tutorials.T02.Correct
 
 /-! Concrete 4-rank × 2-byte client for the full K3 grid (`K3Grid.lean`).
 Exercises all 12 peer sender CTAs + 4 waiting parent CTAs + waiting lanes in one
-`Dist.Launch` at both `numThreads = 4` (100% actor-for-actor source-extracted)
-and K3's pinned `numThreads = 128` (528 actors), under both `.global` and
-`.ownRank` NVSHMEM visibility. -/
+`Dist.Launch` at both `numThreads = 4` (32/32 actors individually source-extracted
+by `source_k3_every_actor_4`) and K3's pinned `numThreads = 128` (528 actors in
+the launch; source extraction covers 156/528 actors: all 12 senders, all 4 parents,
+lanes `0..3` on every rank via `source_k3_wait_lanes_128`, and PE0's lanes `4..127`
+via `WaitingCta.source_lanes`), under both `.global` and `.ownRank` NVSHMEM
+visibility. -/
 
 namespace VeriTile.Tests.Tutorial03K3Grid
 open VeriTile VeriTile.Triton VeriTile.Dist

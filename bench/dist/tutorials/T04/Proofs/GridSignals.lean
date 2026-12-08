@@ -291,7 +291,7 @@ theorem signed_pair {W} (b n : Nat) (s p : Fin W) (w : CellWrites) (mem : DistSt
       obtain ⟨rfl,rfl,rfl⟩ := h
       exact ⟨trivial,Or.inr rfl⟩
     · rintro _ _ _ _ ⟨tx,pos,_⟩; change tx.pending [] > 0 at pos; simp [Transfer.pending] at pos
-    · rintro ⟨_,bad,_⟩; exact List.not_mem_nil bad
+    · rintro (⟨_,bad,_⟩ | ⟨_,_,bad,_⟩) <;> exact List.not_mem_nil bad
     · exact Fire.bump _ _ 0 (by intro h; cases h)
     · exact .nil _
   · by_cases diag : s = p
@@ -316,7 +316,7 @@ theorem signed_pair {W} (b n : Nat) (s p : Fin W) (w : CellWrites) (mem : DistSt
     · rintro _ _ _ _ ⟨tx,pos,_⟩
       change tx.pending [(elected s p,(notify b n s p).event)] > 0 at pos
       simp [Transfer.pending,notify] at pos
-    · rintro ⟨_,bad,_⟩; exact List.not_mem_nil bad
+    · rintro (⟨_,bad,_⟩ | ⟨_,_,bad,_⟩) <;> exact List.not_mem_nil bad
     · apply Fire.wait (old:=n)
       · change ((w.put mem (word b s p) (.of .nat n)).cell _).readAs .nat = some n
         rw [w.read_same]; rfl

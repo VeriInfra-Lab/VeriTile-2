@@ -7,7 +7,9 @@ put CTAs + 4 intra-node relay CTAs (with thread-0 `EQ 11` wait + CTA `__syncthre
 phase barrier + blocking put) + 4 waiting parent CTAs + waiting lanes in ONE `Dist.Launch`,
 at both `numThreads = 4` (32/32 actors individually source-extracted by
 `source_k4_every_actor_4`) and K4's pinned `numThreads = 1024` (`num_warps = 32`,
-4112 actors), under both `.global` and `.ownRank` NVSHMEM visibility. -/
+4112 actors in the launch; source extraction covers 33/4112 actors: all 16 CTAs,
+lanes `0..3` on every rank via `source_k4_wait_lanes_1024`, and PE3 lane 1023 via
+`Waiting.k4_high_lane`), under both `.global` and `.ownRank` NVSHMEM visibility. -/
 
 namespace VeriTile.Tests.Tutorial03K4Grid
 open VeriTile VeriTile.Triton VeriTile.Dist

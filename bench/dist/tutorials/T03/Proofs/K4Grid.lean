@@ -344,8 +344,11 @@ theorem source_k4_wait_lanes_4 (r t : Fin 4) :
       (k4State r r) 12 = some (k4LaneEmissions r t.val) := by
   fin_cases r <;> fin_cases t <;> rfl'
 
-/-- All 16 peer/self K4 waiting lanes (`4 ranks × lanes 0..3`) at pinned `threadCount = 1024`
-match `k4LaneEvents` (reusing `Waiting.k4_peer_lanes`). -/
+/-- All 16 peer/self K4 waiting lanes (`4 ranks × lanes 0..3`, `t : Fin 4`) at pinned
+`threadCount = 1024` match `k4LaneEvents` (reusing `Waiting.k4_peer_lanes`). Combined with
+the 16 extracted CTAs (`source_k4_{crossnode,direct,relay,wait_parents}_1024`) and
+`Waiting.k4_high_lane` (PE3 lane 1023), source extraction at `1024` threads covers 33 of
+4112 actors; the remaining high lanes on PEs 0–3 are not extracted. -/
 theorem source_k4_wait_lanes_1024 (r t : Fin 4) :
     Waiting.k4stream r t.val = some ((k4LaneEvents r t.val).map (SiteEvent.mk · none)) := by
   rw [Waiting.k4_peer_lanes]
@@ -3602,33 +3605,53 @@ private theorem k4_event_free {numThreads : Nat} {reach : ShmemReach} {w : CellW
       rcases hdst with h | h <;> exact byte_ne_exit _ _ _ h.symm
 
 private theorem k4_no_pendingFence {numThreads : Nat} {reach : ShmemReach} {w : CellWrites}
-    {init : DistState} {s : Config Nat} (inv : K4Inv numThreads reach w init s) (em : Emission) :
+    {init : DistState} {s : Config Nat} {a : Agent} {ems : List Emission}
+    (inv : K4Inv numThreads reach w init s) (hA : k4Emissions numThreads a = some ems)
+    {em : Emission} (hem : em ∈ ems) :
     ¬ PendingFence s.toMachine em := by
-  rintro ⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩
-  obtain ⟨occ, hocc, hev⟩ := Option.bind_eq_some_iff.mp atFence
-  rcases inv.histShape i occ hocc with ⟨_, rfl, _⟩ | ⟨b, emsB, k, em', hB, _, hgb, _, rfl⟩ | ⟨_, _, _, _, rfl⟩
-  · simp [Occurrence.event?] at hev
-  · simp [Occurrence.event?] at hev
-    obtain ⟨_, hfe⟩ := hev
-    have hemM := List.mem_of_getElem? hgb
-    cases k4Role_of_some hB with
-    | nbi r => simp at hemM; rw [hemM] at hfe; cases hfe
-    | direct r => simp at hemM; rw [hemM] at hfe; cases hfe
+  rintro (⟨_, _, i, mode, _, _, _, _, _, _, atFence, _⟩ | ⟨⟨_, _, harr⟩, _⟩)
+  · obtain ⟨occ, hocc, hev⟩ := Option.bind_eq_some_iff.mp atFence
+    rcases inv.histShape i occ hocc with ⟨_, rfl, _⟩ | ⟨b, emsB, k, em', hB, _, hgb, _, rfl⟩ | ⟨_, _, _, _, rfl⟩
+    · simp [Occurrence.event?] at hev
+    · simp [Occurrence.event?] at hev
+      obtain ⟨_, hfe⟩ := hev
+      have hemM := List.mem_of_getElem? hgb
+      cases k4Role_of_some hB with
+      | nbi r => simp at hemM; rw [hemM] at hfe; cases hfe
+      | direct r => simp at hemM; rw [hemM] at hfe; cases hfe
+      | relay r =>
+        simp [k4RelayEmissions] at hemM
+        rcases hemM with rfl | rfl | rfl | rfl <;> simp [k4Poll, relayArrEvent, relayBarEvent] at hfe
+      | parent r =>
+        simp [k4ParentEmissions] at hemM
+        rcases hemM with rfl | rfl <;> simp [ctaEntry, ctaExit] at hfe
+      | lane r t _ =>
+        obtain ⟨ev, hevL, rfl⟩ := List.mem_map.mp hemM
+        simp at hfe; subst hfe
+        unfold k4LaneEvents at hevL; simp only [List.mem_append, List.mem_singleton] at hevL
+        rcases hevL with (h1 | hmid) | h2
+        · simp [threadEntry] at h1
+        · split at hmid <;> simp [k4Poll] at hmid
+        · simp [threadExit] at h2
+    · simp [Occurrence.event?] at hev
+  · -- M6 (#1228): no K4 emission is a PE-barrier rendezvous arrival.
+    cases k4Role_of_some hA with
+    | nbi r => simp at hem; rw [hem] at harr; cases harr
+    | direct r => simp at hem; rw [hem] at harr; cases harr
     | relay r =>
-      simp [k4RelayEmissions] at hemM
-      rcases hemM with rfl | rfl | rfl | rfl <;> simp [k4Poll, relayArrEvent, relayBarEvent] at hfe
+      simp [k4RelayEmissions] at hem
+      rcases hem with rfl | rfl | rfl | rfl <;> simp [k4Poll, relayArrEvent, relayBarEvent, relayPhase] at harr
     | parent r =>
-      simp [k4ParentEmissions] at hemM
-      rcases hemM with rfl | rfl <;> simp [ctaEntry, ctaExit] at hfe
+      simp [k4ParentEmissions] at hem
+      rcases hem with rfl | rfl <;> simp [ctaEntry, ctaExit] at harr
     | lane r t _ =>
-      obtain ⟨ev, hevL, rfl⟩ := List.mem_map.mp hemM
-      simp at hfe; subst hfe
+      obtain ⟨ev, hevL, rfl⟩ := List.mem_map.mp hem
+      simp at harr; subst harr
       unfold k4LaneEvents at hevL; simp only [List.mem_append, List.mem_singleton] at hevL
       rcases hevL with (h1 | hmid) | h2
       · simp [threadEntry] at h1
       · split at hmid <;> simp [k4Poll] at hmid
       · simp [threadExit] at h2
-  · simp [Occurrence.event?] at hev
 
 /-- Helper: `ReadsFrom` on `signalAt j.dst j.seg` from the unique delivery of `j` to any later index `i2`. -/
 private theorem k4_readsFrom_flag {numThreads : Nat} {reach : ShmemReach} {w : CellWrites}
@@ -4071,7 +4094,7 @@ theorem k4_noFault (numThreads : Nat) (hT : 4 ≤ numThreads)
       have hacc : em'.event.AccessibleBy l.symm em'.actor := k4_event_accessible hA hemMem
       have hfree : ∀ k p m, (k, p, m) ∈ em'.event.accesses → ¬ InFlight f.trace p :=
         k4_event_free inv hA hget (by omega)
-      have hord : ¬ PendingFence f.toMachine em' := k4_no_pendingFence inv em'
+      have hord : ¬ PendingFence f.toMachine em' := k4_no_pendingFence inv hA hemMem
       have hown : ∀ x ∈ [em'], x.actor.within a := fun x hx => by
         simp at hx; subst hx; exact (k4_actor_within hA hemMem).1
       have hblockedOfWait : ∀ (p : Addr) (cmp : Cmp) (target : Nat) (mode : Mode) (old : Nat),
@@ -4877,7 +4900,7 @@ private theorem k4_retire_oneStep_sender {numThreads : Nat} {reach : ShmemReach}
     have st1 := step.fire (l := k4Launch numThreads reach w) hpc0 (by simpa using hown)
       (.cons (k4_event_accessible hA (by simp))
         (k4_event_free inv0 hA (n := 0) (by simp) (by simp [stepCount, hpc0]))
-        (k4_no_pendingFence inv0 _) (Fire.initiate a tr hsizes) (.nil _))
+        (k4_no_pendingFence inv0 hA (by simp)) (Fire.initiate a tr hsizes) (.nil _))
     have inv1 := k4_step_inv hinit inv0 st1
     obtain ⟨cs2, u2, r2, inv2, hpc2, hoth2⟩ := retireFromReady1 _ inv1 (by simp)
     exact ⟨.agent a :: cs2, u2, .cons st1 r2, inv2, hpc2,
@@ -4929,7 +4952,7 @@ private theorem k4_retire_relay {numThreads : Nat} {reach : ShmemReach} {w : Cel
       simp at hx; subst hx; exact (k4_actor_within hA (List.mem_of_getElem? hget0)).1
     have hacc := @k4_event_accessible numThreads reach w _ _ hA _ (List.mem_of_getElem? hget0)
     have hfree := k4_event_free inv0 hA hget0 (by simp [stepCount, hpc0])
-    have hord := k4_no_pendingFence inv0 em
+    have hord := k4_no_pendingFence inv0 hA (List.mem_of_getElem? hget0)
     have hn4 : n = 0 ∨ n = 1 ∨ n = 2 ∨ n = 3 := by
       have := (List.getElem?_eq_some_iff.mp hget0).1; simp [k4RelayEmissions] at this; omega
     rcases hn4 with rfl | rfl | rfl | rfl
@@ -5022,7 +5045,7 @@ private theorem k4_parent_enter {numThreads : Nat} {reach : ShmemReach} {w : Cel
     have st1 := step.fire (l := k4Launch numThreads reach w) hpc0 (by simpa using hown)
       (.cons (k4_event_accessible hA (by simp [k4ParentEmissions, a]))
         (k4_event_free inv0 hA (n := 0) (by simp [k4ParentEmissions, a]) (by simp [stepCount, hpc0]))
-        (k4_no_pendingFence inv0 _)
+        (k4_no_pendingFence inv0 hA (by simp [k4ParentEmissions, a]))
         (Fire.bump a _ _ (fun _ => by simpa [Machine.count?, ctaEntry] using hread)) (.nil _))
     refine ⟨[.agent a], _, .cons st1 (.nil _), k4_step_inv hinit inv0 st1,
       by simp [stepCount, a], fun b hne => by simp [a, Function.update_of_ne hne]⟩
@@ -5077,7 +5100,7 @@ private theorem k4_retire_lane {numThreads : Nat} {reach : ShmemReach} {w : Cell
     have hemM := List.mem_of_getElem? hget0
     have hacc := @k4_event_accessible numThreads reach w _ _ hA _ hemM
     have hfree := k4_event_free inv0 hA hget0 (by simp [stepCount, hpc0])
-    have hord := k4_no_pendingFence inv0 em
+    have hord := k4_no_pendingFence inv0 hA hemM
     obtain ⟨ev, hevM, rfl⟩ := List.mem_map.mp hemM
     unfold k4LaneEvents at hevM; simp only [List.mem_append, List.mem_singleton] at hevM
     rcases hevM with (rfl | hmid) | rfl
@@ -5191,7 +5214,7 @@ private theorem k4_retire_parent {numThreads : Nat} {reach : ShmemReach} {w : Ce
     have st1 := step.fire (l := k4Launch numThreads reach w) hpc0 (by simpa using hown)
       (.cons (k4_event_accessible hA (by simp [k4ParentEmissions, a]))
         (k4_event_free inv0 hA (n := 1) (by simp [k4ParentEmissions, a]) (by simp [stepCount, hpc0]))
-        (k4_no_pendingFence inv0 _)
+        (k4_no_pendingFence inv0 hA (by simp [k4ParentEmissions, a]))
         (Fire.wait a _ _ _ _ numThreads (by simpa [Machine.count?, ctaExit] using hread)
           (by change 1 * numThreads ≤ numThreads; omega)) (.nil _))
     have inv1 := k4_step_inv hinit inv0 st1

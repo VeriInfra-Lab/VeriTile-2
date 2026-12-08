@@ -289,7 +289,7 @@ private def raceHistory : History :=
 
 private theorem directHB_stays_in_lane0 {w : CellWrites} {i j : Nat}
     (e : DirectHB (shuffleRaceLaunch w) raceHistory sharedCell i j) (hi : i ≤ 2) : j ≤ 2 := by
-  obtain ⟨x, y, hx, hy, hlt, po | round | delivery | sync | count⟩ := e
+  obtain ⟨x, y, hx, hy, hlt, po | round | delivery | sync | count | m6 | quiet⟩ := e
   · obtain ⟨a, ha1, ha2⟩ := po
     have hjlt : j < 6 := by
       have := (List.getElem?_eq_some_iff.mp hy).1
@@ -323,6 +323,12 @@ private theorem directHB_stays_in_lane0 {w : CellWrites} {i j : Nat}
     rcases this with rfl | rfl | rfl <;>
       (simp [raceHistory, Occurrence.event?, noOrderStep] at hsrc;
        try (rcases hsrc with ⟨_, rfl⟩; simp [Event.bump?] at hbump))
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases this with rfl | rfl | rfl <;> simp [raceHistory] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
+    have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases this with rfl | rfl | rfl <;> simp [raceHistory] at del
 
 private theorem hb_stays_in_lane0 {w : CellWrites} {i j : Nat}
     (h : HB (shuffleRaceLaunch w) raceHistory sharedCell i j) (hi : i ≤ 2) : j ≤ 2 := by
@@ -360,7 +366,7 @@ theorem shuffle_no_memory_ordering_race (w : CellWrites) (mem : DistState) :
     · exact FireGroup.cons
         (by intro k p m h; simp [noOrderStep, Event.accesses] at h)
         (by intro k p m h; simp [noOrderStep, Event.accesses] at h)
-        (by rintro ⟨o, ho, _⟩; simp [s1, s0, l, Launch.initial] at ho)
+        (by rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> simp [s1, s0, l, Launch.initial] at ho)
         (Fire.fence _ _)
         (FireGroup.nil _)
   -- Step 3: lane 0 explicit zero-footprint shuffle segment.
@@ -389,7 +395,7 @@ theorem shuffle_no_memory_ordering_race (w : CellWrites) (mem : DistState) :
     · exact FireGroup.cons
         (by intro k p m h; simp [noOrderStep, Event.accesses] at h)
         (by intro k p m h; simp [noOrderStep, Event.accesses] at h)
-        (by rintro ⟨o, ho, _⟩; simp [s4, s3, s2, s1, s0, l, Launch.initial] at ho)
+        (by rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> simp [s4, s3, s2, s1, s0, l, Launch.initial] at ho)
         (Fire.fence _ _)
         (FireGroup.nil _)
   -- Step 6: lane 1 plain load of sharedCell.

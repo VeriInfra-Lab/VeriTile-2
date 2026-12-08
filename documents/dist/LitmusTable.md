@@ -811,7 +811,10 @@ item that holds the quotation.
 - **Mark.** D2 for rank 2; Q for rank 1.
 - **Events.** `access store plain` to memory of rank 1 by an agent of rank 0;
   `bump` and `wait` on a `rendezvous` counter in mode `shmem`; `access load
-  plain` twice. Lemma `SyncEdge.shmem_ownRank`.
+  plain` twice. Lemma `SyncEdge.shmem_ownRank`. The history has no delivery, so
+  neither M6 edge nor the quiet-completion edge occurs in it
+  (`IssuerCompletionLitmus.b13_no_new_edge`); were the store a put, the M6 edge
+  would still reach rank 2 only under `global` (`barrier_observer`).
 
 ### 5.3 Pattern (c): asynchronous transfer
 
@@ -950,10 +953,16 @@ event of the whole block (decision D4, E-NV16).
   calling", and visibility holds at least "at the destination PE". E-NV11 and
   L-NV5 for the reader.
 - **Mark.** Q. D2: the same under both readings; the reader is the
-  destination. The model does not yet have this edge under reading `ownRank`:
-  there the issuer's `quiet` completion does not order the reader's load in
-  `HB`. Tracked by #819 (Decision A, to be re-signed with the M6 round of
-  #1091).
+  destination. The model orders the load after the delivery under both
+  readings through the quiet-completion edge of #819 Decision A
+  (`QuietCompletionEdge`, signed in the M6 round of #1091 on 2026-12-07):
+  `IssuerCompletionLitmus.c06_hb`. The edge needs the quiet's waiter on the
+  issuer's PE ("matching issuer"); a wait on the issuer's delivery count by an
+  agent of another PE gives no edge (`foreign_quiet_no_edge`). Recorded scope
+  limit (owner, 2026-12-07, decision list m6, S3 (i)): publishing with a
+  signalling put after the quiet, or passing a barrier after the quiet before
+  publishing, gets no quiet-completion edge, so the model may report a race
+  there that Decision A excludes.
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
   on a `delivered` counter; `bump` of a `word`; `wait`; `access load plain`.
 
@@ -994,7 +1003,9 @@ event of the whole block (decision D4, E-NV16).
   source and destination PEs".
 - **Mark.** D2.
 - **Events.** As LIT-c06, with an `access load plain` of memory of rank 1 by
-  an agent of rank 2. Lemma `SyncEdge.shmem_ownRank`.
+  an agent of rank 2. Lemma `SyncEdge.shmem_ownRank`. The quiet-completion edge
+  keeps D2 at its observer: `IssuerCompletionLitmus.c08_global` (ordered) and
+  `c08_ownRank_races` (a `DataRace` under `ownRank`).
 
 #### LIT-c09. Remote TMA store, store wait, flag
 
