@@ -138,6 +138,9 @@ def WrittenByRing (p : Addr) : Prop :=
   (∃ r s, p = inFlagAddr r s) ∨
   (∃ r s, p = redFlagAddr r s)
 
+theorem written_inFlag (r s : Fin 4) : WrittenByRing (inFlagAddr r s) := by
+  simp [WrittenByRing]
+
 /-! ## Discrete phase abstraction -/
 
 /-- State of one of the 12 NBI ring transfers `(r : Fin 4, h : Fin 3)`. -/
@@ -266,70 +269,81 @@ def cntCount (st : InvState) (r s : Fin 4) : Nat :=
 
 /-! ## History HB helpers -/
 
-/-- `HB` preserved under appending a suffix to `History`. -/
-theorem directHB_append {P} {l : Launch P} {h extra : History} {p : Addr} {i j : Nat}
-    (he : DirectHB l h p i j) : DirectHB l (h ++ extra) p i j := by
-  obtain ⟨x, y, hi, hj, hlt, body⟩ := he
-  have hi' : (h ++ extra)[i]? = some x := by
-    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hi).1]; exact hi
-  have hj' : (h ++ extra)[j]? = some y := by
-    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hj).1]; exact hj
-  have hltH : j < h.length := (List.getElem?_eq_some_iff.mp hj).1
-  refine ⟨x, y, hi', hj', hlt, ?_⟩
-  rcases body with hpo | hro | hdel | hrf | hcnt
-  · exact Or.inl hpo
-  · rcases hro with ⟨c, a, b, m, m', mems, k, hbar, hros, hnd, ha, hb, hinit, hk, _, he1, he2, hpre, harr, hpairs⟩
-    refine Or.inr (Or.inl ⟨c, a, b, m, m', mems, k, hbar, hros, hnd, ha, hb, hinit, hk, hlt, ?_, ?_, ?_, ?_, hpairs⟩)
-    · rw [List.getElem?_append_left (Nat.lt_trans hlt hltH)]; exact he1
-    · rw [List.getElem?_append_left hltH]; exact he2
-    · rw [List.take_append_of_le_length (Nat.le_of_lt hltH)]; exact hpre
-    · dsimp only
-      rw [List.take_append_of_le_length (by omega : i + 1 ≤ h.length),
-          List.take_append_of_le_length (Nat.le_of_lt hltH)]
-      exact harr
-  · exact Or.inr (Or.inr (Or.inl hdel))
-  · rcases hrf with ⟨a, b, c, m, ex, ey, hrel, ⟨_, hmid, hnb⟩, hsync⟩
-    refine Or.inr (Or.inr (Or.inr (Or.inl ⟨a, b, c, m, ex, ey, hrel, ⟨hlt, ?_, hnb⟩, hsync⟩)))
-    intro k z h1 h2 hk
-    rw [List.getElem?_append_left (Nat.lt_trans h2 hltH)] at hk
-    exact hmid k z h1 h2 hk
-  · rcases hcnt with ⟨a, ev, b, c, amt, m, cmp, n, m', _, he1, hbp, he2, hcmp, hnb, hmid, hpairs⟩
-    refine Or.inr (Or.inr (Or.inr (Or.inr ⟨a, ev, b, c, amt, m, cmp, n, m', hlt, ?_, hbp, ?_, hcmp, hnb, ?_, hpairs⟩)))
-    · rw [List.getElem?_append_left (Nat.lt_trans hlt hltH)]; exact he1
-    · rw [List.getElem?_append_left hltH]; exact he2
+/-- Prefix-stable, counting-edge-free subset of `HB` built solely from
+program order, transfer delivery, and release/acquire reads-from (`SyncEdge`).
+Embeds into signed `HB` via `RingHB.toHB` and never depends on `CountingEdge`
+or extra `DirectHB` disjuncts. -/
+inductive RingHB {P} (l : Launch P) (h : History) (p : Addr) : Nat → Nat → Prop where
+  | po {i j : Nat} {a : Agent} {x y : Occurrence}
+      (hi : h[i]? = some x) (hj : h[j]? = some y) (hlt : i < j)
+      (hx : x.program? = some a) (hy : y.program? = some a) :
+      RingHB l h p i j
+  | deliv {i j : Nat} {a : Agent} {t : Transfer} {x : Occurrence}
+      (hi : h[i]? = some x) (hj : h[j]? = some (.delivered a t i)) (hlt : i < j)
+      (hx : x.event? = some (a, .initiate t)) :
+      RingHB l h p i j
+  | rf {i j : Nat} {rel acq : Agent × Event} {c : Counter} {m : Mode}
+      (edge : SyncEdge l.reach p rel acq)
+      (atRel : (h[i]? >>= Occurrence.event?) = some rel)
+      (atAcq : (h[j]? >>= Occurrence.event?) = some acq)
+      (released : rel.2.releaseOf? = some (c, m)) (source : ReadsFrom h i j c) :
+      RingHB l h p i j
+  | trans {i j k : Nat} : RingHB l h p i j → RingHB l h p j k → RingHB l h p i k
+
+/-- Embed `RingHB` into the signed `VeriTile.Dist.HB` relation. -/
+theorem RingHB.toHB {P} {l : Launch P} {h : History} {p : Addr} {i j : Nat}
+    (e : RingHB l h p i j) : HB l h p i j := by
+  induction e with
+  | po hi hj hlt hx hy => exact .single ⟨_, _, hi, hj, hlt, Or.inl ⟨_, hx, hy⟩⟩
+  | deliv hi hj hlt hx => exact .single ⟨_, _, hi, hj, hlt, Or.inr (Or.inr (Or.inl ⟨_, _, hx, rfl⟩))⟩
+  | rf edge atRel atAcq released source => exact SyncEdge.hb_of_readsFrom edge atRel atAcq released source
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+/-- `RingHB` preserved under appending a suffix to `History`. -/
+theorem hb_append {P} {l : Launch P} {h extra : History} {p : Addr} {i j : Nat}
+    (he : RingHB l h p i j) : RingHB l (h ++ extra) p i j := by
+  induction he with
+  | po hi hj hlt hx hy =>
+    exact .po (by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hi).1]; exact hi)
+      (by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hj).1]; exact hj) hlt hx hy
+  | deliv hi hj hlt hx =>
+    exact .deliv (by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hi).1]; exact hi)
+      (by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hj).1]; exact hj) hlt hx
+  | rf edge atRel atAcq released source =>
+    obtain ⟨x, hx, ex⟩ := Option.bind_eq_some_iff.mp atRel
+    obtain ⟨y, hy, ey⟩ := Option.bind_eq_some_iff.mp atAcq
+    have hltH : _ < h.length := (List.getElem?_eq_some_iff.mp hy).1
+    refine .rf edge ?_ ?_ released ⟨source.1, ?_, source.2.2⟩
+    · rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hx).1, hx]; exact ex
+    · rw [List.getElem?_append_left hltH, hy]; exact ey
     · intro k z h1 h2 hk
       rw [List.getElem?_append_left (Nat.lt_trans h2 hltH)] at hk
-      exact hmid k z h1 h2 hk
+      exact source.2.1 k z h1 h2 hk
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
-theorem hb_append {P} {l : Launch P} {h extra : History} {p : Addr} {i j : Nat}
-    (he : HB l h p i j) : HB l (h ++ extra) p i j := by
-  induction he with
-  | single e => exact .single (directHB_append e)
-  | tail _ e ih => exact .tail ih (directHB_append e)
-
-/-- Program-order `HB` step for any cell `p`. -/
+/-- Program-order `RingHB` step for any cell `p`. -/
 theorem hb_of_programOrder {P} {l : Launch P} {h : History} {p : Addr} {i j : Nat} {a : Agent}
     {x y : Occurrence} (hi : h[i]? = some x) (hj : h[j]? = some y) (hlt : i < j)
     (hx : x.program? = some a) (hy : y.program? = some a) :
-    HB l h p i j :=
-  .single ⟨x, y, hi, hj, hlt, Or.inl ⟨a, hx, hy⟩⟩
+    RingHB l h p i j :=
+  .po hi hj hlt hx hy
 
-/-- Initiation-to-delivery `HB` step for any cell `p`. -/
+/-- Initiation-to-delivery `RingHB` step for any cell `p`. -/
 theorem hb_of_delivery {P} {l : Launch P} {h : History} {p : Addr} {i j : Nat} {a : Agent}
     {t : Transfer} {x : Occurrence} (hi : h[i]? = some x)
     (hj : h[j]? = some (.delivered a t i)) (hlt : i < j)
     (hx : x.event? = some (a, .initiate t)) :
-    HB l h p i j :=
-  .single ⟨x, .delivered a t i, hi, hj, hlt, Or.inr (Or.inr (Or.inl ⟨a, t, hx, rfl⟩))⟩
+    RingHB l h p i j :=
+  .deliv hi hj hlt hx
 
-/-- Both producer CTAs on `(r, s)` have stored and are `HB`-before index `j` for every cell `p`. -/
+/-- Both producer CTAs on `(r, s)` have stored and are `RingHB`-before index `j` for every cell `p`. -/
 def HBFromBothProds (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ)
     (h : History) (r s : Fin 4) (j : Nat) : Prop :=
   ∀ q : Bool, ∃ i : Nat,
     h[i]? = some (.segment (prod r s q) ∅ {inAddr r s q}) ∧
-    ∀ p : Addr, HB (launch w vals) h p i j
+    ∀ p : Addr, RingHB (launch w vals) h p i j
 
-/-- Every producer CTA on `(rankOf s m, s)` for all stages `m ≤ k` is `HB`-before index `j`. -/
+/-- Every producer CTA on `(rankOf s m, s)` for all stages `m ≤ k` is `RingHB`-before index `j`. -/
 def HBFromRingPrefix (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ)
     (h : History) (s : Fin 4) (k : Fin 4) (j : Nat) : Prop :=
   ∀ m : Fin 4, m.val ≤ k.val → HBFromBothProds w vals h (rankOf s m) s j
@@ -349,7 +363,7 @@ theorem hbFromRingPrefix_append {w vals h extra s k j}
 
 theorem hbFromBothProds_trans {w vals h r s j1 j2}
     (hb : HBFromBothProds w vals h r s j1)
-    (hstep : ∀ p : Addr, HB (launch w vals) h p j1 j2) :
+    (hstep : ∀ p : Addr, RingHB (launch w vals) h p j1 j2) :
     HBFromBothProds w vals h r s j2 := by
   intro q
   obtain ⟨i, hi, hHB⟩ := hb q
@@ -357,7 +371,7 @@ theorem hbFromBothProds_trans {w vals h r s j1 j2}
 
 theorem hbFromRingPrefix_trans {w vals h s k j1 j2}
     (hb : HBFromRingPrefix w vals h s k j1)
-    (hstep : ∀ p : Addr, HB (launch w vals) h p j1 j2) :
+    (hstep : ∀ p : Addr, RingHB (launch w vals) h p j1 j2) :
     HBFromRingPrefix w vals h s k j2 :=
   fun m hm => hbFromBothProds_trans (hb m hm) hstep
 
@@ -379,6 +393,9 @@ def AllowedOcc (occ : Occurrence) : Prop :=
   (∃ (r : Fin 4) (k : Fin 3), occ = .issued (ring r) (waitRedEmit r (segOf r ⟨k.val + 1, by omega⟩))) ∨
   (∃ (r : Fin 4) (h : Fin 3), occ = .issued (ring r) (putEmit r h)) ∨
   (∃ (r : Fin 4) (h : Fin 3) (stIdx : Nat), occ = .delivered (ring r) (ringTransfer r h) stIdx)
+
+theorem allowed_ringIdle (r : Fin 4) : AllowedOcc (.segment (ring r) ∅ ∅) := by
+  simp [AllowedOcc]
 
 /-! ## Complete reachable-prefix invariant `InvAt` -/
 
@@ -441,7 +458,7 @@ structure InvAt (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ)
   histProdRmw : ∀ r s q, prodRmwed st r s q →
     ∃ j : Nat, c.history[j]? = some (.issued (prod r s q) (prodRmwEmit r s q)) ∧
       ∃ i : Nat, c.history[i]? = some (.segment (prod r s q) ∅ {inAddr r s q}) ∧
-        ∀ p : Addr, HB (launch w vals) c.history p i j
+        ∀ p : Addr, RingHB (launch w vals) c.history p i j
   /-- Winner RMW is HB-after BOTH producers' stores. -/
   histWinnerRmw : ∀ r s q, st.winner r s = some q →
     ∃ j : Nat, c.history[j]? = some (.issued (prod r s q) (prodRmwEmit r s q)) ∧
@@ -460,7 +477,7 @@ structure InvAt (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ)
       st.xfer (fromRank r) k = .delivered sIdx dIdx ∧
       c.history[dIdx]? = some (.delivered (ring (fromRank r)) (ringTransfer (fromRank r) k) sIdx) ∧
       c.history[j]? = some (.issued (ring r) (waitRedEmit r (segOf r ⟨k.val + 1, by omega⟩))) ∧
-      (∀ p : Addr, HB (launch w vals) c.history p dIdx j) ∧
+      (∀ p : Addr, RingHB (launch w vals) c.history p dIdx j) ∧
       HBFromRingPrefix w vals c.history (segOf r ⟨k.val + 1, by omega⟩) ⟨k.val, by omega⟩ j
   /-- Ring K21 segment is HB-after incoming delivery, `waitIn`, `waitRed`, and the extended prefix. -/
   histK21 : ∀ (r : Fin 4) (k : Fin 3), k21DonePh k ≤ (st.stR r).val →
@@ -471,7 +488,7 @@ structure InvAt (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ)
       st.xfer (fromRank r) k = .delivered sIdx dIdx ∧
       c.history[j]? = some (.segment (ring r) {inAddr r s Bool.false, inAddr r s Bool.true,
         redAddr r s Bool.false, redAddr r s Bool.true} outR) ∧
-      (∀ p : Addr, HB (launch w vals) c.history p dIdx j) ∧
+      (∀ p : Addr, RingHB (launch w vals) c.history p dIdx j) ∧
       HBFromRingPrefix w vals c.history s ⟨k.val + 1, by omega⟩ j
   /-- Every initiated transfer (`inFlight` or `delivered`) has its initiation at `sIdx`,
   HB-after stage `h`'s producer/K21 prefix (and stage `h`'s K21 when `h ≥ 1`). -/
@@ -485,12 +502,12 @@ structure InvAt (w : CellWrites) (vals : Fin 4 → Fin 4 → Bool → ℝ)
         c.history[jK]? = some (.segment (ring r) {inAddr r s Bool.false, inAddr r s Bool.true,
           redAddr r s Bool.false, redAddr r s Bool.true}
           {redAddr r s Bool.false, redAddr r s Bool.true}) ∧
-        ∀ p : Addr, HB (launch w vals) c.history p jK sIdx)
+        ∀ p : Addr, RingHB (launch w vals) c.history p jK sIdx)
   /-- Every delivered transfer has its delivery at `dIdx`, HB-after `sIdx`. -/
   histXferDeliv : ∀ (r : Fin 4) (h : Fin 3) (sIdx dIdx : Nat),
     st.xfer r h = .delivered sIdx dIdx →
     c.history[dIdx]? = some (.delivered (ring r) (ringTransfer r h) sIdx) ∧
-    (∀ p : Addr, HB (launch w vals) c.history p sIdx dIdx) ∧
+    (∀ p : Addr, RingHB (launch w vals) c.history p sIdx dIdx) ∧
     HBFromRingPrefix w vals c.history (segOf r ⟨h.val, by omega⟩) ⟨h.val, by omega⟩ dIdx
   /-- Uniqueness of key history occurrences (for DRF without case explosion). -/
   uniqProdStore : ∀ (j : Nat) r s q,

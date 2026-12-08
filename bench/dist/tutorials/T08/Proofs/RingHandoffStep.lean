@@ -774,7 +774,7 @@ private theorem inv_step_prod_fire {w vals init st c} (inv : InvAt w vals init s
       have hiSelfLt : iSelf < c.history.length := (List.getElem?_eq_some_iff.mp hiSelf).1
       have hiSelf' : hNew[iSelf]? = some (.segment (prod r0 s0 q0) ∅ {inAddr r0 s0 q0}) := by
         rw [List.getElem?_append_left hiSelfLt]; exact hiSelf
-      have hhbSelf : ∀ p : Addr, HB (launch w vals) hNew p iSelf c.history.length := fun p =>
+      have hhbSelf : ∀ p : Addr, RingHB (launch w vals) hNew p iSelf c.history.length := fun p =>
         hb_of_programOrder hiSelf' hjNew hiSelfLt rfl rfl
       obtain ⟨jOth, hjOth, iOth, hiOth, hhbOth⟩ := inv.histProdRmw r0 s0 (!q0) (by simpa [prodRmwed] using hoth2)
       have hjOthLt : jOth < c.history.length := (List.getElem?_eq_some_iff.mp hjOth).1
@@ -782,7 +782,7 @@ private theorem inv_step_prod_fire {w vals init st c} (inv : InvAt w vals init s
         rw [List.getElem?_append_left hjOthLt]; exact hjOth
       have hiOth' : hNew[iOth]? = some (.segment (prod r0 s0 (!q0)) ∅ {inAddr r0 s0 (!q0)}) := by
         rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hiOth).1]; exact hiOth
-      have hhbOthToNew : ∀ p : Addr, HB (launch w vals) hNew p jOth c.history.length := by
+      have hhbOthToNew : ∀ p : Addr, RingHB (launch w vals) hNew p jOth c.history.length := by
         intro p
         have hsync : SyncEdge (launch w vals).reach p
             (prod r0 s0 (!q0), (prodRmwEmit r0 s0 (!q0)).event)
@@ -794,7 +794,7 @@ private theorem inv_step_prod_fire {w vals init st c} (inv : InvAt w vals init s
           intro k x _ h2 hk
           rw [List.getElem?_append_left h2] at hk
           exact allowed_extendsRelease_cnt (inv.histAllowed k x hk)
-        exact SyncEdge.hb_of_readsFrom hsync
+        exact RingHB.rf hsync
           (by simp [hjOth', Occurrence.event?, prodRmwEmit])
           (by simp [hjNew, Occurrence.event?, prodRmwEmit])
           rfl hrf
@@ -1014,7 +1014,7 @@ private theorem inv_step_prod_fire {w vals init st c} (inv : InvAt w vals init s
       have hiSelfLt : iSelf < c.history.length := (List.getElem?_eq_some_iff.mp hiSelf).1
       have hiSelf' : hNew[iSelf]? = some (.segment (prod r0 s0 q0) ∅ {inAddr r0 s0 q0}) := by
         rw [List.getElem?_append_left hiSelfLt]; exact hiSelf
-      have hhbSelf : ∀ p : Addr, HB (launch w vals) hNew p iSelf c.history.length := fun p =>
+      have hhbSelf : ∀ p : Addr, RingHB (launch w vals) hNew p iSelf c.history.length := fun p =>
         hb_of_programOrder hiSelf' hjNew hiSelfLt rfl rfl
       refine ⟨st', {
         pcProd := fun r s q => by
@@ -1303,7 +1303,7 @@ private theorem inv_step_prod_fire {w vals init st c} (inv : InvAt w vals init s
         rw [w.read_other _ _ _ _ (outAddr_ne_inFlagAddr r r0 s0 q)]
         exact inv.outCell r q hle
       frameCell := fun p hnw => by
-        have hne : p ≠ inFlagAddr r0 s0 := fun heq => hnw (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r0, s0, heq⟩)))))
+        have hne : p ≠ inFlagAddr r0 s0 := fun heq => hnw (heq ▸ written_inFlag r0 s0)
         change (w.put c.mem (inFlagAddr r0 s0) (.of .nat 1)).cell p = _
         rw [w.read_other _ _ _ _ hne]; exact inv.frameCell p hnw
       k21Env := by
@@ -1492,7 +1492,7 @@ private theorem inv_step_ring_idle {w vals init st c} (inv : InvAt w vals init s
     histAllowed := fun j occ hj => by
       rcases getElem?_append_singleton hj with ⟨_, h0⟩ | ⟨_, rfl⟩
       · exact inv.histAllowed j occ h0
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r0, rfl⟩))))
+      · exact allowed_ringIdle r0
     histProdStore := fun r s q hst => by
       obtain ⟨i, hi⟩ := inv.histProdStore r s q hst
       exact ⟨i, by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hi).1]; exact hi⟩
@@ -1696,7 +1696,7 @@ private theorem inv_step_ring_k21 {w vals init st c} (inv : InvAt w vals init st
   have hjWRLt : jWR < c.history.length := (List.getElem?_eq_some_iff.mp hjWR).1
   have hjWR' : hNew[jWR]? = some (.issued (ring r0) (waitRedEmit r0 s0)) := by
     rw [List.getElem?_append_left hjWRLt]; exact hjWR
-  have hhbDelK21 : ∀ p : Addr, HB (launch w vals) hNew p dIdx0 c.history.length := fun p =>
+  have hhbDelK21 : ∀ p : Addr, RingHB (launch w vals) hNew p dIdx0 c.history.length := fun p =>
     (hb_append (hhbDelWR p)).trans (hb_of_programOrder hjWR' hjNew hjWRLt rfl rfl)
   have hhbPrefix : HBFromRingPrefix w vals hNew s0 ⟨k0.val + 1, by omega⟩ c.history.length := by
     intro m hm
@@ -2149,7 +2149,7 @@ private theorem inv_step_ring_waitIn {w vals init st c} (inv : InvAt w vals init
             (ring r0, (waitInEmit r0 (segOf r0 k0)).event) :=
           ⟨.word (inFlagAddr r0 (segOf r0 k0)), .atomic .gpu .release, .atomic .gpu .acquire,
             rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
-        exact SyncEdge.hb_of_readsFrom hsync
+        exact RingHB.rf hsync
           (by rw [hjSet']; rfl)
           (by rw [hjNew]; rfl)
           rfl hrf)
@@ -2340,7 +2340,7 @@ private theorem inv_step_ring_put {w vals init st c} (inv : InvAt w vals init st
           hNew[jK]? = some (.segment (ring r0) {inAddr r0 s Bool.false, inAddr r0 s Bool.true,
             redAddr r0 s Bool.false, redAddr r0 s Bool.true}
             {redAddr r0 s Bool.false, redAddr r0 s Bool.true}) ∧
-          ∀ p : Addr, HB (launch w vals) hNew p jK c.history.length) := by
+          ∀ p : Addr, RingHB (launch w vals) hNew p jK c.history.length) := by
     fin_cases h0 <;> dsimp at hp1 hp01
     · obtain ⟨jWI, hjWI, hhbWI⟩ := inv.histWaitIn r0 ⟨0, by decide⟩ (by have h4 : p1.val = 4 := hp1; rw [hp0]; simp only [waitInDonePh]; omega)
       have hjWILt : jWI < c.history.length := (List.getElem?_eq_some_iff.mp hjWI).1
@@ -2609,7 +2609,7 @@ private theorem inv_step_ring_waitRed {w vals init st c} (inv : InvAt w vals ini
         rw [List.getElem?_append_left hdLt]; exact hd
       have hjNew : hNew[c.history.length]? =
           some (.issued (ring r0) (waitRedEmit r0 (segOf r0 ⟨k0.val + 1, by omega⟩))) := by simp [hNew]
-      have hhbDelWR : ∀ p : Addr, HB (launch w vals) hNew p dIdx c.history.length := by
+      have hhbDelWR : ∀ p : Addr, RingHB (launch w vals) hNew p dIdx c.history.length := by
         intro p
         have hsync : SyncEdge (launch w vals).reach p
             (ring (fromRank r0), Event.complete (ringTransfer (fromRank r0) k0))
@@ -2626,7 +2626,7 @@ private theorem inv_step_ring_waitRed {w vals init st c} (inv : InvAt w vals ini
           subst heq
           have hEq := inv.uniqDeliv k sI' (fromRank r0) k0 hk
           rw [hxf] at hEq; cases hEq; omega
-        exact SyncEdge.hb_of_readsFrom hsync
+        exact RingHB.rf hsync
           (by rw [hd']; rfl)
           (by rw [hjNew]; rfl)
           (by simp only [Event.releaseOf?, ringTransfer, toRank_fromRank, segOf_fromRank]; rfl)
@@ -2918,7 +2918,7 @@ private theorem inv_step_deliver {w vals init st c} (inv : InvAt w vals init st 
     rw [List.getElem?_append_left hsLt]; exact hsInit
   have hdNew : hNew[c.history.length]? = some (.delivered (ring r0) (ringTransfer r0 h0) sIdx) := by
     dsimp only [hNew]; rw [List.getElem?_append_right (le_refl _)]; simp
-  have hhbDel : ∀ p : Addr, HB (launch w vals) hNew p sIdx c.history.length := fun p =>
+  have hhbDel : ∀ p : Addr, RingHB (launch w vals) hNew p sIdx c.history.length := fun p =>
     hb_of_delivery hsInit' hdNew hsLt rfl
   have hhbDelPre : HBFromRingPrefix w vals hNew s0 ⟨h0.val, by omega⟩ c.history.length :=
     hbFromRingPrefix_trans (hbFromRingPrefix_append hhbInit) hhbDel
