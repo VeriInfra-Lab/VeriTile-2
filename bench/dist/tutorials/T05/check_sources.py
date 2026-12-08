@@ -1,5 +1,6 @@
-"""Check both pinned T05 kernels, their host specialization and the allocation repair."""
+"""Check both pinned T05 kernels, their host specialization, the host copies and K10 launch, and the allocation repair."""
 import ast
+from contextlib import contextmanager
 from hashlib import sha256
 from inspect import cleandoc
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from textwrap import dedent
 from types import SimpleNamespace
+from typing import List, Optional
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[3]))
@@ -86,23 +88,204 @@ example (n : Nat) (r : Fin n) :
     return threads
 
 
-def run_host(source, dtype):
-    f = function(source, 'reduce_scatter_intra_node')
-    calls, stream = [], object()
+class Log(list):
+    stream = None  # the stream selected by `with torch.cuda.stream(...)`; None outside it
+
+
+class Rows:
+    """Row-major 2-D view of one rank's region: rows [first, first + rows) of `cols` columns."""
+    def __init__(self, log, region, rank, rows, cols, first=0, dtype=None):
+        self.log, self.region, self.rank, self.rows, self.cols, self.first = log, region, rank, rows, cols, first
+        self.dtype, self.device = dtype, 'unit-test'
+
+    @property
+    def shape(self):
+        return (self.rows, self.cols)
+
+    def __getitem__(self, key):
+        rows, cols = key
+        if cols != slice(None) or rows.step is not None or not 0 <= rows.start <= rows.stop <= self.rows:
+            raise ValueError(f'unexpected view {key} of {self.region}')
+        return Rows(self.log, self.region, self.rank, rows.stop - rows.start, self.cols, self.first + rows.start)
+
+    def copy_(self, other):
+        if self.shape != other.shape:
+            raise ValueError('copy_ between different shapes')
+        self.log.append(('copy', self, other, self.log.stream))
+
+    def cells(self):
+        return [(self.rank, self.region, (self.first + i) * self.cols + j)
+                for i in range(self.rows) for j in range(self.cols)]
+
+
+class Kernel:
+    def __init__(self, log):
+        self.log = log
+
+    def __getitem__(self, grid):
+        return lambda *args, **kw: self.log.append(('launch', grid, args, kw, self.log.stream))
+
+
+HOST = ['reduce_scatter_intra_node', 'intra_node_scatter', 'ring_reduce']
+
+
+def load_host(source, log, rank):
+    """Execute the three pinned host functions; stub torch, triton, K10 and K11, and record each call."""
+    @contextmanager
+    def on(stream):
+        old, log.stream = log.stream, stream
+        try:
+            yield
+        finally:
+            log.stream = old
     def empty(shape, **kw):
-        calls.append(('allocate', shape, kw['dtype']))
-        return object()
-    barrier = { (1,): lambda *args: calls.append(('barrier', args)) }
-    env = dict(requires_p2p_native_atomic=lambda f: f,
-               torch=SimpleNamespace(cuda=SimpleNamespace(current_stream=lambda: stream), empty=empty),
-               intra_node_scatter=lambda *args: calls.append(('scatter', args)),
-               barrier_all_intra_node_atomic_cas_block=barrier,
-               ring_reduce=lambda *args: calls.append(('reduce', args)))
-    exec(compile(ast.Module(body=[f], type_ignores=[]), 'T05-pinned-host', 'exec'), env)
-    inp, bufs, flag = SimpleNamespace(shape=(6,8), dtype=dtype, device='unit-test'), [object(),object()], object()
-    output = env[f.name](inp, bufs, flag, 1, 2)
-    assert calls == [('allocate', (3,8), dtype), ('scatter', (inp, bufs, 1, stream)),
-                     ('barrier', (1,1,2,flag)), ('reduce', (bufs[1],output,1,2,stream))]
+        log.append(('allocate', shape, kw['dtype']))
+        return Rows(log, 'output', rank, *shape)
+    env = dict(requires_p2p_native_atomic=lambda f: f, List=List, Optional=Optional,
+               torch=SimpleNamespace(cuda=SimpleNamespace(current_stream=lambda: log.base, stream=on),
+                                     empty=empty, Tensor=object),
+               triton=SimpleNamespace(cdiv=lambda a, b: -(-a // b), set_allocator=lambda f: log.append(('allocator',))),
+               kernel_ring_reduce=Kernel(log),
+               barrier_all_intra_node_atomic_cas_block={(1,): lambda *args: log.append(('barrier', args))})
+    exec(compile(ast.Module(body=[function(source, n) for n in HOST], type_ignores=[]), 'T05-pinned-host', 'exec'), env)
+    for name in HOST[1:]:  # record the call, then run the pinned body
+        env[name] = (lambda real, tag: lambda *args: (log.append((tag, args)), real(*args))[1])(
+            env[name], name.split('_')[-1])
+    return env
+
+
+def run_host(source, dtype, n=2, rows=3, cols=8, rank=1):
+    """Run the pinned host on one rank; return its copies (cell lists), its K10 launch and its output."""
+    log = Log()
+    log.base = object()
+    env = load_host(source, log, rank)
+    inp = Rows(log, 'input', rank, n * rows, cols, dtype=dtype)
+    bufs = [Rows(log, 'scatter', q, n * rows, cols) for q in range(n)]
+    flag = object()
+    output = env['reduce_scatter_intra_node'](inp, bufs, flag, rank, n)
+    kinds = [entry[0] for entry in log]
+    if kinds != ['allocate', 'scatter'] + ['copy'] * n + ['barrier', 'reduce', 'allocator', 'launch']:
+        raise ValueError(f'T05 host call sequence changed: {kinds}')
+    if (log[:2] != [('allocate', (rows, cols), dtype), ('scatter', (inp, bufs, rank, log.base))] or
+            log[2 + n:4 + n] != [('barrier', (rank, rank, n, flag)), ('reduce', (bufs[rank], output, rank, n, log.base))]):
+        raise ValueError('T05 host call arguments changed')
+    copies = log[2:2 + n]
+    if any(entry[3] is not log.base for entry in copies) or log[-1][4] is not log.base:
+        raise ValueError('a T05 copy or the K10 launch left the current stream')
+    return [(d.cells(), s.cells()) for _, d, s, _ in copies], log[-1], output
+
+
+def lean_launch(kernels, segment):
+    """`ringAt`'s parameter names and the arguments `SourceSegment.statements` passes to it."""
+    params = re.findall(r'^def ringAt \(c_ptr out_ptr : RegionName\) \(([\w ]+) : Nat\) : ComputeKernel :=$',
+                        kernels, re.M)
+    calls = re.findall(r'^  let \.mk _ _ code := ringAt (.*)$', segment, re.M)
+    if len(params) != 1 or len(calls) != 1:
+        raise ValueError('ringAt signature or SourceSegment.statements call changed')
+    return ['c_ptr', 'out_ptr'] + params[0].split(), calls[0].split()
+
+
+# Every rank's copies in HOSTS are compared cell by cell; GRIDS add tile-boundary shapes for the K10 launch.
+HOSTS = [(2, 3, 2), (3, 2, 3), (4, 1, 2)]
+GRIDS = [(2, 256, 64), (2, 257, 65), (3, 300, 130)]
+
+
+def lean_host_model():
+    """Evaluate the Lean host copies (`hostCopy_at`: scatterSlot ← inputSlot) and the K10 grid `Whole.tiles`."""
+    copies = ', '.join(f'model {n} {r} {c} {src}' for n, r, c in HOSTS for src in range(n))
+    tiles = ', '.join(f'Whole.tiles {r} {c}' for _, r, c in HOSTS + GRIDS)
+    client = f"""import tests.lean.dist.Tutorial05Whole
+open VeriTile.Dist VeriTile.Tests.T05Pilot
+def rankOf (a : Addr) : Int := match a.space with | .global r => r | _ => -1
+def regionOf (a : Addr) : String :=
+  if a.region = "scatter" then "scatter" else if a.region = "input" then "input" else "other"
+def model (n rows cols src : Nat) : List ((Int × String × Nat) × (Int × String × Nat)) :=
+  if h : src < n then
+    (List.finRange n).flatMap fun peer => (List.finRange rows).flatMap fun i => (List.finRange cols).map fun j =>
+      let d := scatterSlot peer ⟨src, h⟩ i j
+      let s := inputSlot ⟨src, h⟩ peer i j
+      ((rankOf d, regionOf d, d.offset), (rankOf s, regionOf s, s.offset))
+  else []
+#eval ([{copies}], [{tiles}])
+"""
+    out = subprocess.run(['lake', 'env', 'lean', '--stdin'], input=client, text=True, capture_output=True,
+                         cwd=HERE.parents[3], check=True).stdout
+    copies, tiles = ast.literal_eval(out)
+    return copies, dict(zip([(r, c) for _, r, c in HOSTS + GRIDS], tiles))
+
+
+def check_host_calls(source, model, launch):
+    """Compare intra_node_scatter's copies and ring_reduce's K10 launch with the Lean launch model."""
+    copies, tiles = iter(model[0]), model[1]
+    names = [a.arg for a in function(source, K10).args.args]
+    for n, rows, cols in HOSTS + GRIDS:
+        for rank in range(n):
+            done, (_, grid, args, kw, _), output = run_host(source, object(), n, rows, cols, rank)
+            # Lean prints each ((rank, region, offset), (rank, region, offset)) pair as ((r, g, o), r, g, o).
+            if (n, rows, cols) in HOSTS and sorted((*d, *s) for ds, ss in done for d, s in zip(ds, ss)) != sorted(
+                    (*e[0], *e[1:]) for e in next(copies)):
+                raise ValueError(f'T05:192–200 copies differ from hostCopySeg at {(n, rows, cols, rank)}')
+            if len(args) > len(names) or set(kw) - {'num_warps'} - set(names[len(args):]):
+                raise ValueError('K10 launch passes unexpected arguments')
+            meta = dict(zip(names, args)) | kw
+            if grid(meta) != (tiles[rows, cols],):
+                raise ValueError(f'K10 grid {grid(meta)} differs from Whole.tiles {rows} {cols}')
+            env = {'"scatter"': 'scatter', '"output"': 'output', 'rows': rows, 'cols': cols, 'rank': rank, 'n': n}
+            for name, arg in zip(*launch):
+                value = meta[name]
+                if isinstance(value, Rows):
+                    if (value.rank, value.first) != (rank, 0) or name == 'out_ptr' and value is not output:
+                        raise ValueError(f'K10 {name} is not the rank-local base of its region')
+                    value = value.region
+                if value != (env[arg] if arg in env else int(arg)):
+                    raise ValueError(f'K10 argument {name} = {value} differs from ringAt {arg}')
+    if next(copies, None) is not None:
+        raise ValueError('unused Lean host copies')
+
+
+def check_divisibility(source):
+    """ring_reduce's assert (T05:135) rejects every shape outside the model: M = n·rows rows, rows output rows."""
+    for n, total, out in [(2, 7, 3), (3, 7, 2), (2, 6, 4), (2, 6, 2)]:
+        log = Log()
+        try:
+            load_host(source, log, 0)['ring_reduce'](
+                Rows(log, 'scatter', 0, total, 4), Rows(log, 'output', 0, out, 4), 0, n, object())
+        except AssertionError:
+            continue
+        raise ValueError(f'ring_reduce accepted {total} rows for {n} ranks into {out} output rows')
+
+
+# Each rewrites the pinned host once; check_host_calls or check_divisibility must reject it.
+MUTATIONS = [
+    ('destination rank', 'scatter_bufs_intra_node[remote_local_rank][', 'scatter_bufs_intra_node[local_rank]['),
+    ('destination row slice', 'local_rank * M_per_rank:(local_rank + 1) * M_per_rank, :]',
+     'remote_local_rank * M_per_rank:(remote_local_rank + 1) * M_per_rank, :]'),
+    ('source row slice', 'input_intra_node[remote_local_rank *\n' + ' ' * 41 + 'M_per_rank:(remote_local_rank + 1) *',
+     'input_intra_node[local_rank *\n' + ' ' * 41 + 'M_per_rank:(local_rank + 1) *'),
+    ('peer rotation', '(local_rank + i + 1) % local_world_size', '(local_rank + 1) % local_world_size'),
+    ('grid expression', 'triton.cdiv(N, META["BLOCK_SIZE_N"]), )', 'triton.cdiv(N, META["BLOCK_SIZE_M"]), )'),
+    ('launch argument order', 'begin_idx,\n                num_splits,\n                BLOCK_SIZE_M=256,\n                BLOCK_SIZE_N=64,',
+     'num_splits,\n                begin_idx,\n                BLOCK_SIZE_M=256,\n                BLOCK_SIZE_N=64,'),
+    ('launch tile width', 'BLOCK_SIZE_N=64,\n                num_warps=4', 'BLOCK_SIZE_N=128,\n                num_warps=4'),
+    ('launch row count', 'output,\n                M_per_split,\n                N,\n                begin_idx,\n                num_splits,\n                BLOCK_SIZE_M=256,\n                BLOCK_SIZE_N=64,',
+     'output,\n                total_M,\n                N,\n                begin_idx,\n                num_splits,\n                BLOCK_SIZE_M=256,\n                BLOCK_SIZE_N=64,'),
+    ('output-rows assert', 'assert output.shape[0] == M_per_split and', 'assert'),
+    ('divisibility assert', ' and total_M % num_splits == 0', ''),
+]
+
+
+def check_mutations(source, model, launch):
+    for label, old, new in MUTATIONS:
+        if source.count(old) != 1:
+            raise ValueError(f'mutation anchor changed: {label}')
+        mutant = source.replace(old, new)
+        try:
+            check_host_calls(mutant, model, launch)
+            check_divisibility(mutant)
+        except (ValueError, AssertionError):
+            continue
+        raise ValueError(f'the {label} mutation was not rejected')
+    return len(MUTATIONS)
 
 
 def main():
@@ -140,9 +323,16 @@ def main():
     else:
         raise ValueError('original host unexpectedly returned without a script-level dtype')
     run_host(fixed, object())
+    model = lean_host_model()
+    launch = lean_launch(lean, (HERE/'Proofs/SourceSegment.lean').read_text())
+    check_host_calls(fixed, model, launch)
+    check_divisibility(fixed)
+    mutants = check_mutations(fixed, model, launch)
     threads = check_k11_roster(helper)
     print(f'T05 passed: three complete body/ABI checks, both compiled specializations, '
-          f'original/fixed host controls, and the K11 AOT/source roster ({threads} threads).')
+          f'original/fixed host controls, host copies and K10 launch against hostCopySeg/Whole.tiles/ringAt '
+          f'({len(HOSTS)} copy shapes, {len(HOSTS + GRIDS)} grid shapes, all ranks), the T05:135 asserts, '
+          f'{mutants}/{mutants} host mutations rejected, and the K11 AOT/source roster ({threads} threads).')
 
 
 if __name__ == '__main__':

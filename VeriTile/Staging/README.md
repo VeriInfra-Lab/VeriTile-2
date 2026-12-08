@@ -62,7 +62,13 @@ never replaces a fingerprint that is already recorded:
 - in `documents/dist/FrozenDefinitions.tsv`, one fingerprint for every constant
   of this repository that the statement depends on: its kind, its type and,
   for a definition, its body. The search follows types, definition bodies and
-  constructors, not proofs, and stops at Lean core and Mathlib.
+  constructors, not proofs, and stops at Lean core and Mathlib. Constants that
+  Lean generates (matchers, sparse eliminators, and `_proof_N`/`_aux_N`
+  theorems) take no row: a row that references one hashes its content instead
+  of its name (its full content for a matcher or sparse eliminator, its type for
+  a theorem), so renumbering or moving them changes no row. A private constant
+  is recorded as `_private._.0.<name>`, without its module; two different
+  private constants with one name fail the check.
 
 ## When the check fails
 
