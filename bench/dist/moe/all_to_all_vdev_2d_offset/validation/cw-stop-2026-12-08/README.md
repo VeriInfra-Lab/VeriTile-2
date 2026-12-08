@@ -44,3 +44,5 @@ attribution text (including normalizing the `Kernels.lean` Changes
 comment to the registered header convention). No executable source or
 proof logic is changed after the exact checked head. The documentation
 and ledger-summary checks passed; no trial rerun or full gate was attempted.
+
+The subsequent owner [c1 decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/183#issuecomment-7513282102) authorizes a lower-reduction trial of the same root. See [the c1 checkpoint](../cw-c1/README.md). This archived failure remains unchanged.

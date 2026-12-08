@@ -322,7 +322,8 @@ else
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
-             "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration")
+             "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
+             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels"
              "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels"
