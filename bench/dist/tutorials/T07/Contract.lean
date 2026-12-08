@@ -586,6 +586,236 @@ theorem observedValues_of_launch {w l rows bm rank n k bn bk v : Nat} {sms : Fin
 #axiomsClean observedValues_of_launch
 #print_trust_assumptions source_prologue32
 
+/-- Signed-width (int32) evaluation of K17's row swizzle in source order, covering
+both the single-node (`alpha = 0`, `beta = 0`) and multi-node branches. -/
+def swizzle32 (w l rows bm rank tile : Nat) : Int :=
+  let nr := ceil32 (w * rows) bm
+  let per := ceil32 rows bm
+  let nnodes := w32 ((w32 w).tdiv (w32 l))
+  let nodeId := w32 ((w32 rank).tdiv (w32 l))
+  if nnodes = 1 then
+    let xored := (BitVec.ofInt 32 (w32 rank) ^^^ BitVec.ofInt 32 0).toInt
+    let added := w32 (xored + 0)
+    let shift := w32 (w32 (added.tmod (w32 w)) * per)
+    w32 ((w32 (w32 tile + shift)).tmod nr)
+  else
+    let mRank := w32 ((w32 tile).tdiv per)
+    let intra := w32 (w32 tile - w32 (mRank * per))
+    let mNode := w32 (mRank.tdiv (w32 l))
+    let mLocal := w32 (mRank.tmod (w32 l))
+    let swNode := w32 ((w32 (mNode + nodeId)).tmod nnodes)
+    let swLocal := w32 ((w32 (mLocal + w32 rank)).tmod (w32 l))
+    let swRank := w32 (w32 (swNode * w32 l) + swLocal)
+    w32 (w32 (swRank * per) + intra)
+
+private theorem cdiv_le_self_of_pos {a b : Nat} (ha : 0 < a) (hb : 0 < b) : Geometry.cdiv a b ≤ a := by
+  unfold Geometry.cdiv
+  apply (Nat.div_le_iff_le_mul_add_pred hb).mpr
+  have h := Nat.mul_le_mul_right a hb
+  simp only [Nat.one_mul] at h
+  omega
+
+private theorem cdiv_dvd_eq {a b : Nat} (hb : 0 < b) (h : b ∣ a) : Geometry.cdiv a b = a / b := by
+  obtain ⟨q, rfl⟩ := h
+  have eq : b * q + b - 1 = (b - 1) + b * q := by omega
+  rw [Geometry.cdiv, eq, Nat.add_mul_div_left _ _ hb, Nat.mul_div_cancel_left _ hb,
+    Nat.div_eq_of_lt (by omega : b - 1 < b), Nat.zero_add]
+
+/-- Under the approved host preflight (`Geometry.launchAccepts`) and the named
+host-domain swizzle shape restriction (`Geometry.swizzleShapeBound`), every
+int32 operation in K17's row swizzle agrees with `Geometry.swizzle`. -/
+theorem swizzle32_exact {w l rows bm rank n k bn bk : Nat} {sms : Fin (2^31)} {tile : Nat}
+    (accepted : Geometry.launchAccepts w l rows bm rank n k bn bk sms = Bool.true)
+    (swBound : Geometry.swizzleShapeBound w l rows bm)
+    (tileLt : tile < Geometry.cdiv (w * rows) bm) :
+    swizzle32 w l rows bm rank tile = (Geometry.swizzle w l rows bm rank tile : Int) := by
+  simp only [Geometry.launchAccepts, Bool.and_eq_true, decide_eq_true_eq, max_le_iff, max_lt_iff] at accepted
+  obtain ⟨host, _, _, _, ⟨⟨mbound, _⟩, _⟩, _, _⟩ := accepted
+  obtain ⟨hrank, hl, hr, hb, domain⟩ := (Geometry.hostAccepts_iff ..).mp host
+  have hw : 0 < w := by omega
+  have hwrows : w * rows < 2^31 := by omega
+  have hw_le_wr : w ≤ w * rows := by
+    have := Nat.mul_le_mul_left w hr
+    omega
+  have hr_le_wr : rows ≤ w * rows := by
+    have := Nat.mul_le_mul_right rows hw
+    omega
+  have hwfit : w < 2^31 := lt_of_le_of_lt hw_le_wr hwrows
+  have hl_le_w : l ≤ w := by
+    rcases domain with rfl | h
+    · exact le_rfl
+    · exact Nat.le_of_dvd hw h.2
+  have hlfit : l < 2^31 := lt_of_le_of_lt hl_le_w hwfit
+  have hrankfit : rank < 2^31 := lt_trans hrank hwfit
+  have hrb : rows + bm ≤ 2^31 := by omega
+  have hnr_pos : 0 < Geometry.cdiv (w * rows) bm := by
+    unfold Geometry.cdiv
+    exact (Nat.le_div_iff_mul_le hb).mpr (by have := Nat.mul_pos hw hr; omega)
+  have hnr_fit : Geometry.cdiv (w * rows) bm < 2^31 :=
+    lt_of_le_of_lt (cdiv_le_self_of_pos (Nat.mul_pos hw hr) hb) hwrows
+  have hper_pos : 0 < Geometry.cdiv rows bm := by
+    unfold Geometry.cdiv
+    exact (Nat.le_div_iff_mul_le hb).mpr (by omega)
+  have hper_fit : Geometry.cdiv rows bm < 2^31 :=
+    lt_of_le_of_lt (cdiv_le_self_of_pos hr hb) (lt_of_le_of_lt hr_le_wr hwrows)
+  have htile_fit : tile < 2^31 := lt_trans tileLt hnr_fit
+  have hnn_fit : w / l < 2^31 := lt_of_le_of_lt (Nat.div_le_self w l) hwfit
+  have hnid_fit : rank / l < 2^31 := lt_of_le_of_lt (Nat.div_le_self rank l) hrankfit
+  unfold swizzle32 Geometry.swizzle
+  rw [ceil_guard hb mbound, ceil_guard hb hrb, fits hwfit, fits hlfit, fits hrankfit, fits htile_fit,
+    ← Int.ofNat_tdiv, ← Int.ofNat_tdiv, fits hnn_fit, fits hnid_fit]
+  by_cases single : w / l = 1
+  · have hwl : w = l := by
+      rcases domain with h | h
+      · exact h
+      · have := Nat.div_mul_cancel h.2
+        rw [single, one_mul] at this
+        exact this.symm
+    have hsb : Geometry.singleNodeSwizzleBound w rows bm := by
+      simpa [Geometry.swizzleShapeBound, hwl] using swBound
+    have hsum_fit : tile + (rank % w) * Geometry.cdiv rows bm < 2^31 :=
+      (Geometry.singleNodeSwizzleBound_iff hw hr hb).mp hsb rank hrank tile tileLt
+    have hshift_fit : (rank % w) * Geometry.cdiv rows bm < 2^31 := by omega
+    have hmod_fit : rank % w < 2^31 := lt_trans (Nat.mod_lt rank hw) hwfit
+    have hres_fit : (tile + (rank % w) * Geometry.cdiv rows bm) % Geometry.cdiv (w * rows) bm < 2^31 :=
+      lt_trans (Nat.mod_lt _ hnr_pos) hnr_fit
+    simp only [single, Int.natCast_one, if_true]
+    have hxor : (BitVec.ofInt 32 (rank : Int) ^^^ BitVec.ofInt 32 0).toInt = (rank : Int) := by
+      have hz : BitVec.ofInt 32 0 = 0#32 := rfl
+      rw [hz, BitVec.xor_zero]
+      exact fits hrankfit
+    rw [hxor, add_zero, fits hrankfit, ← Int.ofNat_tmod, fits hmod_fit]
+    have hmul : w32 ((↑(rank % w) : Int) * ↑(Geometry.cdiv rows bm)) =
+        (↑((rank % w) * Geometry.cdiv rows bm) : Int) := by
+      exact_mod_cast fits hshift_fit
+    rw [hmul]
+    have hadd : w32 ((tile : Int) + ↑((rank % w) * Geometry.cdiv rows bm)) =
+        (↑(tile + (rank % w) * Geometry.cdiv rows bm) : Int) := by
+      exact_mod_cast fits hsum_fit
+    rw [hadd, ← Int.ofNat_tmod, fits hres_fit]
+  · have hne : w ≠ l := by
+      intro h; subst h; exact single (Nat.div_self hl)
+    obtain ⟨hbm_dvd, hl_dvd⟩ : bm ∣ rows ∧ l ∣ w := by
+      rcases domain with h | h
+      · exact False.elim (hne h)
+      · exact h
+    have hmb : max (2 * (w / l)) (w + l) ≤ 2^31 + 1 := by
+      simpa [Geometry.swizzleShapeBound, hne] using swBound
+    rw [max_le_iff] at hmb
+    have hcount : Geometry.cdiv (w * rows) bm = w * Geometry.cdiv rows bm := by
+      rw [cdiv_dvd_eq hb (dvd_mul_of_dvd_right hbm_dvd w), Nat.mul_div_assoc w hbm_dvd, cdiv_dvd_eq hb hbm_dvd]
+    have hnn_pos : 0 < w / l := Nat.div_pos (Nat.le_of_dvd hw hl_dvd) hl
+    have hmRank_lt : tile / Geometry.cdiv rows bm < w := by
+      rw [hcount] at tileLt
+      exact (Nat.div_lt_iff_lt_mul hper_pos).mpr (by simpa [Nat.mul_comm] using tileLt)
+    have hmRank_fit : tile / Geometry.cdiv rows bm < 2^31 := lt_trans hmRank_lt hwfit
+    have hmRank_mul_le : tile / Geometry.cdiv rows bm * Geometry.cdiv rows bm ≤ tile :=
+      by rw [Nat.mul_comm]; exact Nat.mul_div_le tile _
+    have hmRank_mul_fit : tile / Geometry.cdiv rows bm * Geometry.cdiv rows bm < 2^31 :=
+      lt_of_le_of_lt hmRank_mul_le htile_fit
+    have hintra_fit : tile % Geometry.cdiv rows bm < 2^31 :=
+      lt_trans (Nat.mod_lt tile hper_pos) hper_fit
+    have hmNode_lt : tile / Geometry.cdiv rows bm / l < w / l := by
+      apply (Nat.div_lt_iff_lt_mul hl).mpr
+      rwa [Nat.div_mul_cancel hl_dvd]
+    have hnid_lt : rank / l < w / l := by
+      apply (Nat.div_lt_iff_lt_mul hl).mpr
+      rwa [Nat.div_mul_cancel hl_dvd]
+    have hmNode_fit : tile / Geometry.cdiv rows bm / l < 2^31 := lt_trans hmNode_lt hnn_fit
+    have hmLocal_lt : tile / Geometry.cdiv rows bm % l < l := Nat.mod_lt _ hl
+    have hmLocal_fit : tile / Geometry.cdiv rows bm % l < 2^31 := lt_trans hmLocal_lt hlfit
+    have hnodeSum_fit : tile / Geometry.cdiv rows bm / l + rank / l < 2^31 := by omega
+    have hswNode_lt : (tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) < w / l :=
+      Nat.mod_lt _ hnn_pos
+    have hswNode_fit : (tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) < 2^31 :=
+      lt_trans hswNode_lt hnn_fit
+    have hlocalSum_fit : tile / Geometry.cdiv rows bm % l + rank < 2^31 := by omega
+    have hswLocal_lt : (tile / Geometry.cdiv rows bm % l + rank) % l < l := Nat.mod_lt _ hl
+    have hswLocal_fit : (tile / Geometry.cdiv rows bm % l + rank) % l < 2^31 :=
+      lt_trans hswLocal_lt hlfit
+    have hswRank_lt : (tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+        (tile / Geometry.cdiv rows bm % l + rank) % l < w := by
+      have h1 : (tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) + 1 ≤ w / l := hswNode_lt
+      have h2 := Nat.mul_le_mul_right l h1
+      rw [Nat.div_mul_cancel hl_dvd, Nat.add_mul, one_mul] at h2
+      omega
+    have hswRank_fit : (tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+        (tile / Geometry.cdiv rows bm % l + rank) % l < 2^31 := lt_trans hswRank_lt hwfit
+    have hswNodeMul_fit : (tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l < 2^31 := by omega
+    have hfinal_lt : ((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+        (tile / Geometry.cdiv rows bm % l + rank) % l) * Geometry.cdiv rows bm +
+        tile % Geometry.cdiv rows bm < Geometry.cdiv (w * rows) bm := by
+      rw [hcount]
+      have h1 : ((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+          (tile / Geometry.cdiv rows bm % l + rank) % l) + 1 ≤ w := hswRank_lt
+      have h2 := Nat.mul_le_mul_right (Geometry.cdiv rows bm) h1
+      rw [Nat.add_mul, one_mul] at h2
+      have h3 := Nat.mod_lt tile hper_pos
+      omega
+    have hfinal_fit : ((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+        (tile / Geometry.cdiv rows bm % l + rank) % l) * Geometry.cdiv rows bm +
+        tile % Geometry.cdiv rows bm < 2^31 := lt_trans hfinal_lt hnr_fit
+    have hswRankMul_fit : ((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+        (tile / Geometry.cdiv rows bm % l + rank) % l) * Geometry.cdiv rows bm < 2^31 := by omega
+    have hcond : ((w / l : Nat) : Int) ≠ 1 := by exact_mod_cast single
+    simp only [hcond, single, if_false]
+    rw [← Int.ofNat_tdiv, fits hmRank_fit]
+    have hmul1 : w32 ((↑(tile / Geometry.cdiv rows bm) : Int) * ↑(Geometry.cdiv rows bm)) =
+        (↑(tile / Geometry.cdiv rows bm * Geometry.cdiv rows bm) : Int) := by
+      exact_mod_cast fits hmRank_mul_fit
+    rw [hmul1]
+    have hsub : w32 ((tile : Int) - ↑(tile / Geometry.cdiv rows bm * Geometry.cdiv rows bm)) =
+        (↑(tile % Geometry.cdiv rows bm) : Int) := by
+      have heq : (tile : Int) - ↑(tile / Geometry.cdiv rows bm * Geometry.cdiv rows bm) =
+          (↑(tile % Geometry.cdiv rows bm) : Int) := by
+        have := Nat.div_add_mod tile (Geometry.cdiv rows bm)
+        have hcomm : Geometry.cdiv rows bm * (tile / Geometry.cdiv rows bm) =
+            tile / Geometry.cdiv rows bm * Geometry.cdiv rows bm := Nat.mul_comm _ _
+        omega
+      rw [heq]
+      exact fits hintra_fit
+    rw [hsub, ← Int.ofNat_tdiv, ← Int.ofNat_tmod, fits hmNode_fit, fits hmLocal_fit]
+    have hadd1 : w32 ((↑(tile / Geometry.cdiv rows bm / l) : Int) + ↑(rank / l)) =
+        (↑(tile / Geometry.cdiv rows bm / l + rank / l) : Int) := by
+      exact_mod_cast fits hnodeSum_fit
+    have hadd2 : w32 ((↑(tile / Geometry.cdiv rows bm % l) : Int) + (rank : Int)) =
+        (↑(tile / Geometry.cdiv rows bm % l + rank) : Int) := by
+      exact_mod_cast fits hlocalSum_fit
+    rw [hadd1, hadd2, ← Int.ofNat_tmod, ← Int.ofNat_tmod, fits hswNode_fit, fits hswLocal_fit]
+    have hmul2 : w32 ((↑((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l)) : Int) * (l : Int)) =
+        (↑((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l) : Int) := by
+      exact_mod_cast fits hswNodeMul_fit
+    rw [hmul2]
+    have hadd3 : w32 ((↑((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l) : Int) +
+        ↑((tile / Geometry.cdiv rows bm % l + rank) % l)) =
+        (↑((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+          (tile / Geometry.cdiv rows bm % l + rank) % l) : Int) := by
+      exact_mod_cast fits hswRank_fit
+    rw [hadd3]
+    have hmul3 : w32 ((↑((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+        (tile / Geometry.cdiv rows bm % l + rank) % l) : Int) * ↑(Geometry.cdiv rows bm)) =
+        (↑(((tile / Geometry.cdiv rows bm / l + rank / l) % (w / l) * l +
+          (tile / Geometry.cdiv rows bm % l + rank) % l) * Geometry.cdiv rows bm) : Int) := by
+      exact_mod_cast fits hswRankMul_fit
+    rw [hmul3]
+    exact_mod_cast fits hfinal_fit
+
+/-- Under `Geometry.launchAccepts` and `Geometry.swizzleShapeBound`, executing the
+quoted K17 swizzle statement at `rowEntry` agrees with signed-width `swizzle32`. -/
+theorem source_swizzle32 (fixed : Bool) {w l rows bm rank n k bn bk group v tile : Nat}
+    {sms : Fin (2^31)}
+    (accepted : Geometry.launchAccepts w l rows bm rank n k bn bk sms = Bool.true)
+    (swBound : Geometry.swizzleShapeBound w l rows bm)
+    (tileLt : tile < Geometry.cdiv (w * rows) bm) :
+    Geometry.sourceSwizzle (sourceBody fixed (w * rows) n k rank w bm bn bk group sms v l sms.isLt)
+      (Geometry.rowEntry w l rank tile (Geometry.cdiv (w * rows) bm) (Geometry.cdiv rows bm)) =
+      some (swizzle32 w l rows bm rank tile) := by
+  rw [Geometry.source_row, swizzle32_exact accepted swBound tileLt]
+
+#axiomsClean swizzle32_exact
+#axiomsClean source_swizzle32
+#print_trust_assumptions source_swizzle32
+
 
 end
 end VeriTile.Bench.T07.Persistent

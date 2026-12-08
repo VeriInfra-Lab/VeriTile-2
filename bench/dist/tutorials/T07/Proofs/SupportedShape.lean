@@ -525,6 +525,79 @@ theorem accepted_launch_tiles {w l rows bm rank N K bn bk : Nat} {sms : Fin (2^3
     exact ⟨⟨fun x => (noTile x).elim, fun p => (noCol p.2).elim,
       fun x => (noTile x).elim, fun p => (noCol p.2).elim⟩, fun x => (noTile x).elim⟩
 
+/-- Named host-domain shape restriction for single-node K17 swizzle int32 arithmetic.
+It depends only on the launch shape `(w, rows, bm)` and is the weakest shape bound
+ensuring every `rank < w` and `pid_m < cdiv (w * rows) bm` keeps the single-node
+swizzle sum `pid_m + (rank % w) * cdiv rows bm` strictly below `2^31`. -/
+def singleNodeSwizzleBound (w rows bm : Nat) : Prop :=
+  cdiv (w * rows) bm + (w - 1) * cdiv rows bm ≤ 2^31
+
+instance (w rows bm : Nat) : Decidable (singleNodeSwizzleBound w rows bm) :=
+  inferInstanceAs (Decidable (_ ≤ _))
+
+/-- Named host-domain shape restriction covering int32 arithmetic in both branches
+of K17's row swizzle. Single-node launches require `singleNodeSwizzleBound`;
+multi-node launches require `max (2 * (w / l)) (w + l) ≤ 2^31 + 1` (automatic
+whenever `2 ≤ rows` under `launchAccepts`). -/
+def swizzleShapeBound (w l rows bm : Nat) : Prop :=
+  if w = l then singleNodeSwizzleBound w rows bm
+  else max (2 * (w / l)) (w + l) ≤ 2^31 + 1
+
+instance (w l rows bm : Nat) : Decidable (swizzleShapeBound w l rows bm) :=
+  inferInstanceAs (Decidable (if w = l then singleNodeSwizzleBound w rows bm else max (2 * (w / l)) (w + l) ≤ 2^31 + 1))
+
+/-- `singleNodeSwizzleBound` is equivalent to every single-node swizzle sum fitting
+strictly below `2^31`, across all valid ranks and pre-swizzle row tiles. -/
+theorem singleNodeSwizzleBound_iff {w rows bm : Nat} (hw : 0 < w) (hr : 0 < rows) (hb : 0 < bm) :
+    singleNodeSwizzleBound w rows bm ↔
+      ∀ rank < w, ∀ tile < cdiv (w * rows) bm, tile + (rank % w) * cdiv rows bm < 2^31 := by
+  have hpos : 0 < cdiv (w * rows) bm := positive_cdiv (Nat.mul_pos hw hr) hb
+  constructor
+  · intro bound rank hrank tile htile
+    have hmod : rank % w = rank := Nat.mod_eq_of_lt hrank
+    have hmul : (rank % w) * cdiv rows bm ≤ (w - 1) * cdiv rows bm := by
+      rw [hmod]
+      exact Nat.mul_le_mul_right _ (by omega)
+    unfold singleNodeSwizzleBound at bound
+    omega
+  · intro h
+    have hmax := h (w - 1) (by omega) (cdiv (w * rows) bm - 1) (by omega)
+    have hmod : (w - 1) % w = w - 1 := Nat.mod_eq_of_lt (by omega)
+    rw [hmod] at hmax
+    unfold singleNodeSwizzleBound
+    omega
+
+/-- Any accepted multi-node geometry with at least two rows per rank automatically
+satisfies `swizzleShapeBound`. -/
+theorem multiNode_swizzleShapeBound_of_two_rows {w l rows bm rank N K bn bk : Nat} {sms : Fin (2^31)}
+    (accepts : launchAccepts w l rows bm rank N K bn bk sms = Bool.true)
+    (multi : w ≠ l) (twoRows : 2 ≤ rows) :
+    swizzleShapeBound w l rows bm := by
+  simp only [launchAccepts, Bool.and_eq_true, decide_eq_true_eq, max_le_iff] at accepts
+  obtain ⟨host, _, _, _, ⟨⟨mbound, _⟩, _⟩, _⟩ := accepts
+  obtain ⟨_, hl, _, hb, domain⟩ := (hostAccepts_iff ..).mp host
+  have hdiv : l ∣ w := by
+    rcases domain with h | h
+    · exact False.elim (multi h)
+    · exact h.2
+  have hnn : 2 ≤ w / l := by
+    obtain ⟨q, rfl⟩ := hdiv
+    have hq : q ≠ 0 := by intro h; subst h; simp at *
+    have hq1 : q ≠ 1 := by intro h; subst h; simp at multi
+    rw [Nat.mul_div_cancel_left _ hl]
+    omega
+  have hl_le : 2 * l ≤ w := by
+    have := Nat.mul_le_mul_right l hnn
+    rwa [Nat.div_mul_cancel hdiv] at this
+  have hw2 : 2 * w ≤ w * rows := by
+    have := Nat.mul_le_mul_left w twoRows
+    omega
+  have hnn_le : w / l ≤ w := Nat.div_le_self w l
+  simp only [swizzleShapeBound, if_neg multi, max_le_iff]
+  omega
+
+#axiomsClean singleNodeSwizzleBound_iff
+#axiomsClean multiNode_swizzleShapeBound_of_two_rows
 #axiomsClean accepted_launch_tiles
 #print_trust_assumptions accepted_launch_tiles
 
