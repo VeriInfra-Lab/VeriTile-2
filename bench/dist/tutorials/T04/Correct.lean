@@ -6,14 +6,15 @@ import bench.dist.tutorials.T04.Proofs.QuietRaceFree
 
 Covers both the CTA-only communication projection (`dispatch_correct`, `combine_correct`,
 `roundTrip_correct`, `quiet_orders_issuer`, `unquiet_allows_early_signal`,
-`host_read_race_separation`) AND the single-scheduler full-grid host-return launch
+`host_read_race_separation`) and the single-scheduler full-grid host-return launch
 (`hostReturn_dispatch_correct`, `hostReturn_combine_correct`, `hostReturn_roundTrip_correct`,
 `hostReturn_unquiet_data_race`, `hostReturn_unquiet_header_race`) combining all `W × W` CTAs
 (data + header NBI puts, fences, representative thread-0 issuer quiets, CTA barriers, `SET`/`EQ`,
 rank-local GPU-scope exit rendezvous) and all `W` explicit host-return observation actors
 (`hostActor d = .rank d.val`, reading all delivered payload + dispatch header cells in
-`hostReadSet`) in ONE `Dist.Launch` under arbitrary `reach : ShmemReach` (BOTH strict `.ownRank`
-and `.global`), with ZERO `CountingEdge`s and `Trust assumptions: none`:
+`hostReadSet`) in one `Dist.Launch` per phase under arbitrary `reach : ShmemReach` (both strict
+`.ownRank` and `.global`), with no direct `CountingEdge` HB step (the delivery-to-quiet wait
+enters only through the signed M6 `QuietCompletionEdge`, #819 Decision A):
 
 - `hostReturn_dispatch_correct` / `hostReturn_combine_correct` / `hostReturn_roundTrip_correct`:
   with `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, and `FreshSignals`, proves
@@ -21,7 +22,7 @@ and `.global`), with ZERO `CountingEdge`s and `Trust assumptions: none`:
   NBI delivery and every host-return read via signed M6 `QuietCompletionEdge`, and `noFault`),
   `Completes`, `CanCompleteFromEveryPrefix`, and that every completed run executes every rank's
   non-empty `hostReadSegment`.
-- `hostReturn_unquiet_data_race` / `hostReturn_unquiet_header_race`: on the EXACT SAME
+- `hostReturn_unquiet_data_race` / `hostReturn_unquiet_header_race`: on the same
   single-scheduler full-grid host-return launch with `withQuiet = false`, proves concrete
   reachable post-`EQ`/post-`hostJoin` `Fault` + stale pre-delivery cell + signed `DataRace`
   (`¬ DRF`, `¬ Safe`) persisting into a `Complete` execution, for any active payload route
@@ -181,8 +182,10 @@ theorem host_read_race_separation (d : Bool) (w : CellWrites) (init : DistState)
   exact ⟨g, rfl, ⟨cs, mid, copied, final, run, last, deliv, read_, race⟩,
     QuietRaceFree.history_no_race _ rfl d _⟩
 
-/-- Single-scheduler full-grid dispatch correctness WITH explicit per-rank host-return observation
-under arbitrary `reach : ShmemReach` (BOTH strict `.ownRank` and `.global`, ZERO `CountingEdge`s):
+/-- Single-scheduler full-grid dispatch correctness with explicit per-rank host-return observation
+under arbitrary `reach : ShmemReach` (both strict `.ownRank` and `.global`, no direct
+`CountingEdge` HB step — the delivery-to-quiet wait enters only through the signed M6
+`QuietCompletionEdge`):
 with `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, `FreshSignals`, and `HeaderInput`,
 every reachable schedule is `SoundLaunch`, `DRF` (including all host-return reads against all NBI
 data and header deliveries via signed M6 `QuietCompletionEdge`), and fault-free (`noFault`); every
@@ -212,8 +215,9 @@ theorem hostReturn_dispatch_correct (W e M H bank roundCount : Nat)
     HostReturnGrid.completes p rfl cap width reach w init hfresh,
     HostReturnGrid.can_complete_from_every_prefix p cap width reach w init⟩
 
-/-- Single-scheduler full-grid combine correctness WITH explicit per-rank host-return observation
-under arbitrary `reach : ShmemReach` (BOTH `.ownRank` and `.global`, ZERO `CountingEdge`s),
+/-- Single-scheduler full-grid combine correctness with explicit per-rank host-return observation
+under arbitrary `reach : ShmemReach` (both `.ownRank` and `.global`, no direct `CountingEdge` HB
+step — the delivery-to-quiet wait enters only through the signed M6 `QuietCompletionEdge`),
 given any completed dispatch run of the host-return launch. -/
 theorem hostReturn_combine_correct (W e M H bank rcD rcC : Nat)
     (count : Nat → Nat → Nat) (reachD reachC : ShmemReach) (wD wC : CellWrites)
@@ -283,10 +287,10 @@ theorem hostReturn_roundTrip_correct (W e M H bank rcD rcC : Nat)
     rfl rfl rfl rfl rfl rfl rfl rfl ep cap width reachD reachC wD wC initD initC staged
     runD doneD runC doneC handoff s d i hi j
 
-/-- Full-grid missing-quiet negative on ANY active payload route `q = (s, d)` of `hostReturnLaunch`
+/-- Full-grid missing-quiet negative on any active payload route `q = (s, d)` of `hostReturnLaunch`
 (`withQuiet = false`, both dispatch and combine, arbitrary `reach : ShmemReach`): dropping the
-issuer quiet breaks BOTH `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin` `Fault` with stale
-pre-delivery payload cell AND a signed `DataRace` persisting in a `Complete` execution. -/
+issuer quiet breaks both `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin` `Fault` with stale
+pre-delivery payload cell and a signed `DataRace` persisting in a `Complete` execution. -/
 theorem hostReturn_unquiet_data_race (p : GridParams) (hnoQ : p.withQuiet = Bool.false)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites)
     (init : DistState) (q : Delivered.Route p.W) (idx : Nat)
@@ -310,10 +314,10 @@ theorem hostReturn_unquiet_data_race (p : GridParams) (hnoQ : p.withQuiet = Bool
     ¬ Safe (hostReturnLaunch p reach w) init :=
   HostReturnGrid.unquiet_data_race_and_fault p hnoQ cap width reach w init q idx hidx
 
-/-- Full-grid missing-quiet negative on ANY dispatch split-header route `q = (s, d)` of
+/-- Full-grid missing-quiet negative on any dispatch split-header route `q = (s, d)` of
 `hostReturnLaunch` (`withQuiet = false`, even when `layout.count s d = 0`, arbitrary `reach`):
-dropping the issuer quiet breaks BOTH `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin`
-`Fault` with stale pre-delivery header cell AND a signed `DataRace` persisting in a `Complete`
+dropping the issuer quiet breaks both `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin`
+`Fault` with stale pre-delivery header cell and a signed `DataRace` persisting in a `Complete`
 execution. -/
 theorem hostReturn_unquiet_header_race (p : GridParams) (hcomb : p.combine = Bool.false)
     (hnoQ : p.withQuiet = Bool.false)

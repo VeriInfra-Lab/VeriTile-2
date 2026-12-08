@@ -4,11 +4,12 @@ import Mathlib.Tactic.FinCases
 import Mathlib.Tactic.IntervalCases
 
 /-! Concrete 3-rank, host-width (`H = 128`, `W = 3`, `e = 1`, `M = 4`, `bank = 1`,
-`BM = 16`, `BN = 128`) public client (NO `open private`) for Tutorial 04's single-scheduler
+`BM = 16`, `BN = 128`) public client (no `open private`) for Tutorial 04's single-scheduler
 full-grid host-return proof (`HostReturnGrid`, `Contract`, `Correct`).
 
-Exercises BOTH `ShmemReach.ownRank` (strict E-NV2/E-NV15 reach) and `ShmemReach.global` with
-ZERO `CountingEdge`s and `Trust assumptions: none`:
+Exercises both `ShmemReach.ownRank` (strict E-NV2/E-NV15 reach) and `ShmemReach.global` with
+no direct `CountingEdge` HB step (the delivery-to-quiet wait enters only through the signed M6
+`QuietCompletionEdge`, #819 Decision A):
 - Full-grid `hostReturn_dispatch_correct` (`SET2`/`EQ2`): `ImplementsAll` against signed S7
   `AllToAllV (compact 3 1 counts)`, explicit non-empty `hostReadSegment` executed on all 3 ranks
   in the same scheduler history, `DRF` across all NBI deliveries and host-return reads (via M6
@@ -19,7 +20,7 @@ ZERO `CountingEdge`s and `Trust assumptions: none`:
   round-trip restoration of `41`/`43` (PE1 row 0) and `53`/`59` (PE2 row 2).
 - Direct source correspondence (`dispatch_put_from_source`, `combine_put_from_source`,
   `header_put_from_source`, `signals_and_threshold_from_source`) at host width `H = 128`.
-- Full-grid missing-quiet negatives (`withQuiet = false`) on the EXACT SAME host-return launch:
+- Full-grid missing-quiet negatives (`withQuiet = false`) on the same host-return launch:
   1. Dispatch payload route `(2, 1)` col 127: post-`EQ`/post-`hostJoin` `Fault`, stale sentinel
      `bf16 7` (instead of `59`), `¬ DRF`, `¬ Safe`, and signed `DataRace` in a `Complete` run.
   2. Dispatch split-header route `(0, 2)` (empty payload `count = 0`): post-`EQ`/post-`hostJoin`

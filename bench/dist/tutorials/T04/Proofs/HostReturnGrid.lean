@@ -2,11 +2,11 @@ import bench.dist.tutorials.T04.Proofs.GridCompleted
 import bench.dist.tutorials.T04.Proofs.HostRace
 
 /-! Single-scheduler full-grid (`W × W`, host width `H`) launch for repaired K6
-(`all_to_all_dispatch_repaired` and `all_to_all_combine_repaired`) WITH explicit per-rank
-host-return observation actors (`Agent.rank d.val`) in the SAME `Dist.Launch`.
+(`all_to_all_dispatch_repaired` and `all_to_all_combine_repaired`) with explicit per-rank
+host-return observation actors (`Agent.rank d.val`) in the same `Dist.Launch`.
 
-Combines in ONE `Dist.Launch` (parameterized by `reach : ShmemReach`, so every theorem holds
-under BOTH strict `.ownRank` reach and `.global` reach):
+Combines in one `Dist.Launch` (parameterized by `reach : ShmemReach`, so every theorem holds
+under both strict `.ownRank` reach and `.global` reach):
 - All `W × W` kernel CTAs (`Delivered.owner q`), executing the entry CTA barrier, data put,
   optional dispatch header put, NVSHMEM fence, optional b1 issuer quiet (`withQuiet`), exit CTA
   barrier, thread-0 `SET`, thread-0 `EQ`, and a GPU-scope kernel-exit arrival (`ctaExit q`) on
@@ -14,25 +14,32 @@ under BOTH strict `.ownRank` reach and `.global` reach):
 - All `W` explicit host-return reader actors (`Agent.rank d.val`), synchronizing with all `W`
   CTAs on rank `d` via `.rendezvous d.val` (`.atomic .gpu .release`/`.acquire`, threshold `W + 1`)
   and then executing a non-empty host-return read segment (`hostReadSegment`) whose declared read
-  footprint covers EVERY delivered BF16 payload cell (all `W` senders, all `H` columns) and (in
-  dispatch) EVERY delivered int32 split-header cell arriving on rank `d`.
+  footprint covers every delivered BF16 payload cell (all `W` senders, all `H` columns) and (in
+  dispatch) every delivered int32 split-header cell arriving on rank `d`.
 
-Proves (for arbitrary `W, e, M, H > 0, bank, roundCount, count` and ANY `reach : ShmemReach`,
-with ZERO `CountingEdge`s and `Trust assumptions: none`):
+The host join encodes the B3(b) same-rank stream order from the K6 launch to the host reads at
+`T04:582–598` and `626–633` as a launch-level roster; it is not a registered B3(b) use, and the
+trust report does not list it.
+
+Proves (for arbitrary `W, e, M, H > 0, bank, roundCount, count` and any `reach : ShmemReach`,
+with no direct `CountingEdge` HB step — the delivery-to-quiet wait enters only through the signed
+M6 `QuietCompletionEdge` (#819 Decision A) — and `Trust assumptions: none` for the Lean kernel
+trust report):
 1. `sound_launch`: unconditional `SoundLaunch` (all 7 fields including M2 `RosterDiscipline` for
    both CTA `.phase` and rank-local `.rendezvous` rosters, and `FootprintSound` for the non-empty
    host-return read segments).
-2. With `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, and `FreshSignals`:
+2. With `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, and `FreshSignals` (note that
+   `can_complete_from_every_prefix` needs neither `withQuiet` nor `FreshSignals`):
    - `delivery_hb_host_read`: every NBI data or header delivery happens-before the destination
      rank's host-return read via signed M6 `QuietCompletionEdge` → PO → `RoundEdge` → PO.
    - `drf`: full-grid `DRF` including all host-return reads against all NBI deliveries across
      every reachable schedule.
    - `no_fault`, `safe`, `can_complete_from_every_prefix`, `completes`.
    - `implements_all_dispatch`, `implements_all_combine`, `completed_roundTrip` against signed
-     S7 `AllToAllV`, WITH explicit host-return observation on every rank `d : Fin W` in the same
-     scheduler history, plus `host_return_values` at the exact per-rank host-return point even
-     before other ranks finish.
-3. Full-grid missing-quiet negative (`withQuiet = false`, on the EXACT SAME `launch`!):
+     S7 `AllToAllV`, with explicit host-return observation on every rank `d : Fin W` in the same
+     scheduler history, plus `host_join_implies_delivered` at the exact per-rank host-return point
+     even before other ranks finish.
+3. Full-grid missing-quiet negative (`withQuiet = false`, on the same `launch`):
    - `unquiet_data_race_and_fault` (for any route `q = (s, d)` with `0 < layout.count s d`, both
      dispatch and combine) and `unquiet_header_race_and_fault` (for any route `q = (s, d)` in
      dispatch, even when payload count is 0): exhibits a reachable post-`EQ`/post-`hostJoin` cut
@@ -2718,7 +2725,7 @@ theorem sound_launch (p : Params) (reach : ShmemReach) (w : CellWrites) :
     exact (prog_of_thread x hx hxo a hpx).trans (prog_of_thread y hy hyo b hpy).symm
   rosters s sched f run := roster_discipline run
 
-/-! ### Happens-before from every NBI delivery to the destination host-return read (ZERO `CountingEdge`s, works under BOTH `.ownRank` and `.global`!) -/
+/-! ### Happens-before from every NBI delivery to the destination host-return read (via signed M6 `QuietCompletionEdge`, works under both `.ownRank` and `.global`) -/
 
 private theorem countP_ge_two_of_indices {α : Type} {xs : List α} {pred : α → Bool}
     {i j : Nat} {x y : α} (hij : i < j) (hi : xs[i]? = some x) (hj : xs[j]? = some y)
@@ -2831,9 +2838,10 @@ private theorem notify_unique_index {p : Params} {reach : ShmemReach} {w : CellW
   omega
 
 /-- Signed M6 `QuietCompletionEdge` + PO + `RoundEdge` + PO: with `withQuiet = true` and
-`FreshSignals`, EVERY NBI data or header delivery `(s, d)` happens-before rank `d`'s host-return
-read segment on EVERY destination cell `addr ∈ t.dst`, under BOTH `.ownRank` AND `.global` reach,
-with ZERO `CountingEdge`s! -/
+`FreshSignals`, every NBI data or header delivery `(s, d)` happens-before rank `d`'s host-return
+read segment on every destination cell `addr ∈ t.dst`, under both `.ownRank` and `.global` reach
+(no direct `CountingEdge` HB step; the delivery-to-quiet wait enters only through the signed M6
+`QuietCompletionEdge`). -/
 theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
     (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites)
     (init : DistState) (hfresh : FreshSignals p init) {cs f}
@@ -2875,7 +2883,7 @@ theorem delivery_hb_host_read (p : Params) (hqw : p.withQuiet = Bool.true)
       obtain ⟨_, _, rfl⟩ := haddr; rfl
     · simp [Params.headerTx, Delivered.transfer, Delivered.dest, List.mem_map] at haddr
       obtain ⟨_, _, rfl⟩ := haddr; rfl
-  -- Hop 1: `dIdx → wIdx` via signed M6 `QuietCompletionEdge` (7th disjunct of `DirectHB`, ZERO `CountingEdge.hb`!).
+  -- Hop 1: `dIdx → wIdx` via signed M6 `QuietCompletionEdge` (7th disjunct of `DirectHB`, no direct `CountingEdge` HB step).
   have hcomp_bump : t.completion = some ⟨.delivered (Delivered.owner (s, d)), .add, 1, .shmem .release⟩ := by
     rcases htx with rfl | ⟨_, rfl⟩ <;> rfl
   have hreadsFrom : ReadsFrom f.history rIdx wIdx (.word (GridSignals.word p.bank s d)) := by
