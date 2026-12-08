@@ -243,5 +243,30 @@ class ContentShards(Tree):
                     f'VeriTile.Probe.c give it two different digests'):
                 self.fingerprints(jobs)
 
+    def conflict(self, first, second, kinds, texts, message):
+        """Statement a reaches `first` and b only `second`, so no single program of the split sees both."""
+        self.KINDS = {**self.KINDS, first: kinds, second: kinds}
+        self.TEXTS = {**self.TEXTS, first: texts[0], second: texts[1], 'VeriTile.Probe.only_b': 'def : b'}
+        self.REACH = {**self.REACH, 'VeriTile.Probe.a': (*self.REACH['VeriTile.Probe.a'], first),
+                      'VeriTile.Probe.b': ('VeriTile.Probe.only_b', second)}
+        for jobs in (1, 3):
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(ValueError, message):
+                self.fingerprints(jobs)
+        self.assertEqual(len(self.programs), 4)  # the serial program, then one per statement
+
+    def test_private_key_collision_across_programs_fails(self):
+        # Same content, so the merge of digests by name cannot catch it: only the run-wide owners map does.
+        self.conflict(self.SECRET, '_private.VeriTile.Other.0.VeriTile.Probe.secret',
+                      (None, 'VeriTile.Probe.secret', []), ('def : Nat := 1', 'def : Nat := 1'),
+                      '^conflicting private names for _private._.0.VeriTile.Probe.secret: ')
+
+    def test_private_auxiliaries_with_one_suffix_across_programs_fail(self):
+        # Auxiliaries take no row, so only the run-wide private_aux map sees the two contents.
+        self.conflict('_private.VeriTile.Probe.0.VeriTile.Probe.f.match_1',
+                      '_private.VeriTile.Other.0.VeriTile.Probe.f.match_1',
+                      ('matcher', 'VeriTile.Probe.f.match_1', ['u']), ('def : M := m', 'def : M := n'),
+                      '^conflicting private auxiliary content for VeriTile.Probe.f.match_1: ')
+
+
 if __name__ == '__main__':
     unittest.main()
