@@ -3,7 +3,8 @@ import bench.dist.tutorials.T08.Proofs.MeshPublication
 /-! Single combined four-actor S4 launch for Tutorial 08 (`K19` repaired producer +
 repaired `RS:570` device wait + `RS:573` local copy-engine proxy on PE 0), under
 owner decision Q6(a) (one call starting from cleared `counter`, `ready`, and
-`mesh_stream_completion` flags).
+`mesh_stream_completion` flags). Repeated calls (the tutorial calls the kernel
+120 times) are not covered; see #1274.
 
 Closes the split-launch gap between `ProducerRun` and `MeshHandoff`:
 - All four actors (`actor false`, `actor true`, `waiter`, `engine`) execute
@@ -2825,7 +2826,7 @@ theorem stale_flag_allows_early_read (w : CellWrites) (ambient : DistState)
     refine step.fire (values := [some (.of .nat 1)]) hp1 (by intro x hx; simp at hx; subst x; decide) ?_
     apply FireGroup.cons
     · intro _ p _ hp; simp [waitEmit, acquire, Event.accesses] at hp; obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
-    · intro _ p _ _; intro ⟨t, hp, _⟩; simp [s1, s0, Launch.initial, Machine.trace, Occurrence.event?, Transfer.pending] at hp
+    · intro _ p _ _ ⟨t, hp, _⟩; simp [s1, s0, Launch.initial, Machine.trace, Occurrence.event?, Transfer.pending] at hp
     · intro ⟨_, hm, _⟩; simp [s1, s0, Launch.initial] at hm
     · exact Fire.wait waiter (.word ready) .eq 1 (.atomic .gpu .acquire) 1 hStaleReady rfl
     · exact .nil _
@@ -2836,7 +2837,7 @@ theorem stale_flag_allows_early_read (w : CellWrites) (ambient : DistState)
     apply FireGroup.cons
     · intro _ p _ hp; simp [relEmit, book, Bookkeeping.release, Event.accesses, Bump.accesses] at hp
       obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
-    · intro _ p _ _; intro ⟨t, hp, _⟩
+    · intro _ p _ _ ⟨t, hp, _⟩
       simp [s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, waitEmit, acquire, Transfer.pending] at hp
     · intro ⟨_, hm, _⟩; simp [s3, s2, s1, s0, Launch.initial] at hm
     · exact Fire.bump waiter _ 0 (fun _ => hMark0)
@@ -2851,7 +2852,7 @@ theorem stale_flag_allows_early_read (w : CellWrites) (ambient : DistState)
     apply FireGroup.cons
     · intro _ p _ hp; simp [acqEmit, book, Bookkeeping.acquire, Event.accesses] at hp
       obtain ⟨_, rfl, _⟩ := hp; exact ⟨trivial, Or.inl rfl⟩
-    · intro _ p _ _; intro ⟨t, hp, _⟩
+    · intro _ p _ _ ⟨t, hp, _⟩
       simp [s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, waitEmit, acquire, relEmit, book, Bookkeeping.release, Transfer.pending] at hp
     · intro ⟨_, hm, _⟩; simp [s5, s4, s3, s2, s1, s0, Launch.initial] at hm
     · exact Fire.wait engine (.word privateWord) .ge 1 (.atomic .gpu .acquire) 1 (by
