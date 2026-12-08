@@ -22,7 +22,7 @@ an S1 space (`VeriTile/Dist/Space.lean`). The scopes are those of the pinned
 | `T.alloc_var` | `local.var`, one element | `local c t` (inferred from the scope) | thread |
 
 `T.alloc_tmem` stays excluded (user decision p, P2) and `T.alloc_reducer` is
-deferred to #88 (coordinator decisions Q1 and Q2 on #85).
+deferred to #1323 (coordinator decisions Q1 and Q2 on #85; #88 option (b)).
 
 Both functions fail closed. An allocation that is not a top-level statement
 `name = T.alloc_…(…)` of the launch body (in the prelude, a macro, a loop, a

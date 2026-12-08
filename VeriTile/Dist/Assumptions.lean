@@ -25,6 +25,21 @@ structure TrustAssumption where
 
 open Lean
 
+/-! Guards of A17 and A18 (#1274, signed 2026-12-08), reported as trust
+components of their owners. Opaque pending the use record and the
+bookkeeping pair of their event interface, fixed with the first citing
+theorem. `scripts/check_assumption_citers.py` allows only the owner-signed
+declarations to mention them. -/
+namespace T08PeerWrite
+
+/-- A17 guard. -/
+opaque resetOrdered : Prop
+
+/-- A18 guard. -/
+opaque readOrdered : Prop
+
+end T08PeerWrite
+
 namespace Assumption
 
 /- Opaque propositions reserve the names until the source and trace
@@ -97,6 +112,12 @@ opaque t05_host_scatter_copy : Prop
 
 /-- A16. Opt-in 1-D group-zero CUDA warp shuffle and lane-ID premise (PrimitiveSources.md §7 A16). -/
 opaque cuda_warp_shuffle_premise : Prop
+
+/-- A17, T08 single-node ring: own reset and K21 writes before the successor's next-call writes (PrimitiveSources.md §7 A17). -/
+def t08_reset_before_peer_write : Prop := T08PeerWrite.resetOrdered
+
+/-- A18, T08 one node: own `scatter_bufs` reads before a peer's next-call writes (PrimitiveSources.md §7 A18). -/
+def t08_read_before_peer_write : Prop := T08PeerWrite.readOrdered
 
 end Assumption
 
@@ -253,6 +274,16 @@ def cuda_warp_shuffle_premise : TrustAssumption :=
     "PrimitiveSources.md §7 A16"
     ["K-M D2"]
 
+def t08_reset_before_peer_write : TrustAssumption :=
+  semantic `t08_reset_before_peer_write Assumption.t08_reset_before_peer_write
+    "PrimitiveSources.md §7 A17"
+    ["Triton-distributed tutorial 08"]
+
+def t08_read_before_peer_write : TrustAssumption :=
+  semantic `t08_read_before_peer_write Assumption.t08_read_before_peer_write
+    "PrimitiveSources.md §7 A18"
+    ["Triton-distributed tutorial 08"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -275,13 +306,17 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.triton_cta_single_barrier_participant, ``triton_cta_single_barrier_participant),
       (``Assumption.simt_region_handoff, ``simt_region_handoff),
       (``Assumption.t05_host_scatter_copy, ``t05_host_scatter_copy),
-      (``Assumption.cuda_warp_shuffle_premise, ``cuda_warp_shuffle_premise)]
+      (``Assumption.cuda_warp_shuffle_premise, ``cuda_warp_shuffle_premise),
+      (``Assumption.t08_reset_before_peer_write, ``t08_reset_before_peer_write),
+      (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name
 even when the enclosing proposition is not mentioned. -/
 def builtinTrustAssumptionComponents : Array (Name × Name) :=
-  #[ (``Assumption.same_rank_current_stream_order, ``CurrentStreamOrder.ordered) ]
+  #[ (``Assumption.same_rank_current_stream_order, ``CurrentStreamOrder.ordered),
+     (``Assumption.t08_reset_before_peer_write, ``T08PeerWrite.resetOrdered),
+     (``Assumption.t08_read_before_peer_write, ``T08PeerWrite.readOrdered) ]
 
 end TrustAssumptions
 end VeriTile.Dist
