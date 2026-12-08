@@ -20,13 +20,17 @@ the signed M6 `QuietCompletionEdge`, #819 Decision A, and the CTA-exit-to-host-j
 through `CurrentStreamOrder.sourceCompletion`, so `#print_trust_assumptions` reports
 `same_rank_current_stream_order (semantic source)`):
 
-- `hostReturn_dispatch_correct` / `hostReturn_combine_correct` / `hostReturn_roundTrip_correct`:
+- `hostReturn_dispatch_correct` / `hostReturn_combine_correct`:
   with `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, `FreshSignals`,
   `InitializedJoinWords`, and per-rank B3(b) `same_rank_current_stream_order`, proves
   `ImplementsAll` against signed S7 `AllToAllV` (including `SoundLaunch`, `DRF` across every
   NBI delivery and every host-return read via signed M6 `QuietCompletionEdge` and B3(b)
   `CurrentStreamOrder.sourceCompletion`, and `noFault`), `Completes`, `CanCompleteFromEveryPrefix`,
-  and that every completed run executes every rank's non-empty `hostReadSegment`.
+  and that every completed run executes every rank's non-empty `hostReadSegment` (reporting
+  `same_rank_current_stream_order (semantic source)` in `#print_trust_assumptions`).
+- `hostReturn_roundTrip_correct`: composes any completed dispatch run with any completed combine
+  run algebraically to restore every routed row `(s, d, i, j)` across all `W × W` routes and all
+  `H` columns (does not assert `DRF` or `HB`, so it needs no B3(b) premise).
 - `hostReturn_unquiet_data_race` / `hostReturn_unquiet_header_race`: on the same
   single-scheduler full-grid host-return launch with `withQuiet = false`, proves concrete
   reachable post-`EQ`/post-`hostJoin` `Fault` + stale pre-delivery cell + signed `DataRace`
