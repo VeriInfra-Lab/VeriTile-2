@@ -1,4 +1,5 @@
-/- C1 (#51), second counterexample to the signed `step_comm`: an unreachable start.
+/- C1 (#51), second counterexample to the former C1 `step_comm` (restated here as
+`FormerStepComm`): an unreachable start.
 
 The client below is copied verbatim from the user's probe of 2026-12-01. Its
 launch uses the canonical `putCell` writer, but the start configuration `junk`
@@ -222,8 +223,15 @@ theorem optionA_false : ¬ StepCommA := fun h =>
   let ⟨t,run,_⟩ := h sound launch_canonical forward resA resB reserveA reserveB separate
   no_reverse ⟨t,run⟩
 
-/-- The same witness refutes the signed statement itself, with a canonical writer. -/
-theorem signed_false_canonical_writer : ¬ (type_of% @VeriTile.Dist.step_comm) := fun h =>
+/-- The former C1 statement `VeriTile.Dist.step_comm` (signed 2026-11-25, unsigned in the
+bv package of 2026-12-05, deleted by #51 decision D3 (a)), restated verbatim. -/
+def FormerStepComm : Prop := ∀ {P : Type} {l : Launch P}, SoundLaunch l →
+  ∀ {s final : Config P} {a b : Choice}, Run l s [a,b] final → ∀ (ra rb : Resources),
+  Reserves l s a ra → Reserves l s b rb → Independent ra rb →
+  ∃ swapped, Run l s [b,a] swapped ∧ swapped.mem = final.mem ∧ swapped.pc = final.pc
+
+/-- The same witness refutes the former C1 itself, with a canonical writer. -/
+theorem signed_false_canonical_writer : ¬ FormerStepComm := fun h =>
   let ⟨t,run,_⟩ := h sound forward resA resB reserveA reserveB separate
   no_reverse ⟨t,run⟩
 
@@ -234,14 +242,6 @@ theorem any_observation_variant_false :
       ∀ {s final : Config P} {a b : Choice}, Run l s [a,b] final → ∀ (ra rb : Resources),
       Reserves l s a ra → Reserves l s b rb → Independent ra rb → ∃ swapped, Run l s [b,a] swapped) :=
   fun h => no_reverse (h sound launch_canonical forward resA resB reserveA reserveB separate)
-
-open Lean Elab Meta in
-#eval show MetaM Unit from do
-  let c ← getConstInfo ``VeriTile.Dist.step_comm
-  let t ← getConstInfo ``AJFence.signed_false_canonical_writer
-  match t.type with
-  | .app (.const ``Not _) x => logInfo m!"negated proposition is syntactically the constant's type: {x == c.type}"
-  | _ => logInfo m!"unexpected shape {t.type}"
 
 #print axioms any_observation_variant_false
 #print axioms reserveA

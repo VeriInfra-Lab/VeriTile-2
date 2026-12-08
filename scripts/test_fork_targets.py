@@ -382,7 +382,7 @@ class ForkTargetGates(unittest.TestCase):
 
     def test_compiled_audit_exempts_an_allowlisted_staging_sorry(self):
         module, _ = self.compiled_fixture('tests/lean', 'import VeriTile.Staging.Dist.JudgmentSpec\n'
-                                          'theorem usesStub : True := have _stub := @VeriTile.Dist.step_comm; trivial\n')
+                                          'theorem usesStub : True := have _stub := @VeriTile.Dist.detRaceFree_complete_eq_canonical; trivial\n')
         accepted = run('check_test_sorry.py', '--compiled', module)
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         with tempfile.NamedTemporaryFile('w', suffix='.txt') as empty:
