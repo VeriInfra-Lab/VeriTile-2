@@ -106,9 +106,25 @@ class CitationCheck(unittest.TestCase):
 
     def test_comments_strings_and_name_literals_are_not_citations(self):
         text = (HEADER + "-- Assumption.t08_reset_before_peer_write\n/-- resetOrdered -/\n"
-                "def n : List Lean.Name := [``Assumption.t08_read_before_peer_write, `resetOrdered]\n"
+                "def n : List Lean.Name := [`Assumption.t08_read_before_peer_write, `resetOrdered]\n"
                 "def s : String := \"readOrdered\"\n")
         self.assertEqual(run({"X.lean": text}), [])
+
+    def test_double_backtick_is_a_reference_outside_registry_arrays(self):
+        # D1 option C: ``n resolves to a constant; only the two registry arrays list it as data.
+        self.assertIn("``T08PeerWrite.resetOrdered", REGISTRY)
+        elab = HEADER + "elab \"rpSneak\" : term => return Lean.mkConst ``VeriTile.Dist.T08PeerWrite.resetOrdered\n"
+        self.assertRejects({"X.lean": elab}, "X.lean: <line 5: elab>")
+        named = HEADER + "def k : Lean.Name := ``Assumption.t08_read_before_peer_write\n"
+        self.assertRejects({"X.lean": named}, "X.lean: VeriTile.Tests.k cites")
+
+    def test_indented_declaration_after_allowed_entry(self):
+        entry = "def t08_read_before_peer_write : Prop := T08PeerWrite.readOrdered\n"
+        registry = REGISTRY.replace(entry, entry + "  def rpHidden : Prop := T08PeerWrite.readOrdered\n")
+        self.assertNotEqual(registry, REGISTRY)
+        user = HEADER + "theorem rpUses (h : Assumption.rpHidden) : True := trivial\n"
+        self.assertRejects({"X.lean": user}, f"{ASSUMPTIONS}: VeriTile.Dist.Assumption.rpHidden cites",
+                           "X.lean: VeriTile.Tests.rpUses cites", registry=registry)
 
     def test_stale_entry(self):
         registry = REGISTRY.replace("opaque readOrdered : Prop", "opaque readOrderedGone : Prop")

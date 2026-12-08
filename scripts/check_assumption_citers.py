@@ -40,10 +40,11 @@ SIGNED = {"### A17 `t08_reset_before_peer_write`":
           "### A18 `t08_read_before_peer_write`":
               "36062209601678021a70ec9a0b31988acd39d173f73c44de21075e55ec4de3c4"}
 
-# A top-level command starts in column 0 with one of these; any other column-0
-# line (`|` arms, `where`, `termination_by`, ...) continues the previous command.
+# A top-level command starts a line, after any indentation (Lean accepts an
+# indented declaration), with one of these; any other line (`|` arms, `where`,
+# `termination_by`, ...) continues the previous command. `#[` is an array literal.
 COMMAND = re.compile(
-    r"^(?:@\[|#|(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local|set_option|"
+    r"^[ \t]*(?:@\[|#[a-z_]{2,}|(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local|set_option|"
     r"def|abbrev|theorem|lemma|opaque|axiom|inductive|structure|class|instance|example|"
     r"namespace|section|end|open|export|variable|universe|notation|infix|infixl|infixr|prefix|postfix|"
     r"macro|macro_rules|syntax|elab|elab_rules|attribute|run_cmd|run_elab|run_meta|initialize|"
@@ -54,8 +55,18 @@ DECLARATION = re.compile(
     r"(?:(?:private|protected|noncomputable|partial|unsafe|nonrec)\s+)*"
     r"(def|abbrev|theorem|lemma|opaque|axiom|inductive|structure|class(?:\s+inductive)?|instance|example)\b"
     r"(?:\s*\(priority\s*:=[^)]*\))?\s*([^\s:({\[⦃]*)")
-# Name literals (`n, ``n) are data, not constant references.
-NAME_LITERAL = re.compile(r"`{1,2}[\w.'«»]+")
+# `n is plain `Name` data; ``n is a resolved constant reference (decision D1, option C),
+# except inside the two registry arrays, which list the assumptions as data.
+NAME_LITERAL = re.compile(r"(?<!`)`[\w.'«»]+")
+CONSTANT_LITERAL = re.compile(r"``[\w.'«»]+")
+REGISTRY_ARRAYS = frozenset({
+    (ASSUMPTIONS, "VeriTile.Dist.TrustAssumptions.builtinTrustAssumptionDeclarations"),
+    (ASSUMPTIONS, "VeriTile.Dist.TrustAssumptions.builtinTrustAssumptionComponents"),
+})
+
+
+def blank(match):
+    return " " * len(match[0])
 
 
 def commands(code):
@@ -65,7 +76,7 @@ def commands(code):
         starts.insert(0, 0)
     for begin, end in zip(starts, starts[1:] + [len(code)]):
         text = code[begin:end]
-        header = DECLARATION.match(text)
+        header = DECLARATION.match(text.lstrip())
         name = None
         if header and header[2] and header[1] != "example":
             local = header[2].rstrip(".")
@@ -86,8 +97,11 @@ def citers(texts):
     """
     # shortcut: tracks by last name component and text, so it over-approximates (a
     # common last component makes many files citers) and misses names built by
-    # metaprograms, aliases created inside an allowed declaration, and dot notation
-    # on a type that no citer names; upgrade with the kernel-level check (first citing theorem).
+    # metaprograms, aliases created inside an allowed declaration, dot notation
+    # on a type that no citer names, code inside interpolated strings (`s!`, `m!`,
+    # `f!` are masked whole), and Python that builds a seed name (the Python scan
+    # matches the four seed names as exact substrings, in `*.py` files only);
+    # upgrade with the kernel-level check (first citing theorem).
     tracked, found, split = set(SEEDS), set(), {}
     while True:
         pattern, before = mention(tracked), len(tracked)
@@ -95,8 +109,9 @@ def citers(texts):
             if not pattern.search(raw):
                 continue
             if name not in split:
-                split[name] = list(commands(NAME_LITERAL.sub(
-                    lambda m: " " * len(m[0]), lean_code_mask(raw))))
+                split[name] = [(line, decl, CONSTANT_LITERAL.sub(blank, text)
+                                if (name, decl) in REGISTRY_ARRAYS else text)
+                               for line, decl, text in commands(NAME_LITERAL.sub(blank, lean_code_mask(raw)))]
             for line, decl, text in split[name]:
                 if pattern.search(text):
                     found.add((name, decl or f"<line {line}: {text.split(None, 1)[0]}>"))
