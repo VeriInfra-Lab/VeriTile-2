@@ -494,8 +494,8 @@ theorem launch_no_fault (w : CellWrites) (s : DistState) {f : Config (Option (Jo
       exact ⟨trivial, Or.inl rfl⟩
     · intro k p m h
       exact input_available inv j (issued_shape j h).2
-    · rintro ⟨old,mem,i,mode,b,p,r,_,_,_,_,impossible,_⟩
-      cases impossible
+    · rintro (⟨old,mem,i,mode,b,p,r,_,_,_,_,impossible,_⟩ | ⟨⟨_,_,impossible⟩,_⟩) <;>
+        simp [Job.emission] at impossible
 
 #axiomsClean launch_sound
 #axiomsClean launch_no_fault

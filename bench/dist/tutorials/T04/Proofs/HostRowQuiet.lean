@@ -60,7 +60,7 @@ private theorem toQuiet (w : CellWrites) (m : DistState) :
     apply FireGroup.cons
     · intro k p a h; simp [submit,HostRow.packet,Repaired.dataPut,Event.accesses] at h
     · intro k p a h; simp [submit,HostRow.packet,Repaired.dataPut,Event.accesses] at h
-    · rintro ⟨_,bad,_⟩; exact List.not_mem_nil bad
+    · rintro (⟨_,bad,_⟩ | ⟨_,_,bad,_⟩) <;> exact List.not_mem_nil bad
     · exact .initiate _ _ (by simp [HostRow.packet,Repaired.dataPut])
     · exact .nil _
   · have h := step.segment (l := launch w) (s := issued w m) (a := writer) (pc := 1)
@@ -117,8 +117,8 @@ private theorem quiet_memory {P} {l : Launch P} {m f vs xs}
     cases event
     exact ih (fun x hx => members x (by simp [hx]))
 
-/-- In any signed run containing the matching first-combine delivery immediately
-followed by its 512 issuer waits, the entire row after those waits is the row
+/-- For a signed delivery step of the matching first combine followed directly by
+the 512-wait fire group, the entire row after those waits is the row
 sampled at delivery. Other tickets may still be pending in the enclosing launch. -/
 theorem after_delivery {P} {l : Launch P} {s t : Config P} {q vs} (id : Nat)
     (belongs : ∀ o ∈ s.pending, o.start = id → o.transfer = send ∧ o.values = none)
