@@ -345,6 +345,18 @@ theorem runAdmitted_pos (w : CellWrites) :
   simp only [team, List.mem_cons, List.not_mem_nil, or_false] at hk
   rcases hk with rfl | rfl <;> decide
 
+/-- Precondition (c) on the admitted team (#834): `bk`'s arrive pairs with d's
+rendezvous wait under `.ownRank` at d's cell `c`, and `pairs_only_own_rank`
+places `c` on d's rank. -/
+theorem own_rank_pair_at_d :
+    Mode.Pairs .ownRank c bk callD.proxy (.shmem .release) (.shmem .acquire) ∧
+      c.space = .global callD.rank :=
+  have pairs : Mode.Pairs .ownRank c bk callD.proxy (.shmem .release) (.shmem .acquire) := by
+    simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, c, callD, bd, Agent.rankOf]
+  ⟨pairs, (teamAdm.admitted callD (by simp [team])).pairs_only_own_rank pairs⟩
+
+#axiomsClean own_rank_pair_at_d
+
 /-! ### A second arrive on the same agent, after a write by `bk`
 
 The plan prefix `[arrive]` is met by the first arrive, so (d) holds, but the
