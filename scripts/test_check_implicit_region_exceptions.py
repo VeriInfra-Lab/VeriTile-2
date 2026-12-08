@@ -133,13 +133,94 @@ class D5NonPersistentCounterCutTests(unittest.TestCase):
                 mod.MOE_RETURN: BASE_MOE_RETURN,
                 mod.AR_PRODUCER: public_producer,
             })
-            with self.assertRaisesRegex(ValueError, "must remain private"):
+            with self.assertRaisesRegex(ValueError, "private def counterCut"):
                 mod.check_d5_nonpersistent_countercut_only(root, files)
+
+    def test_rejects_attr_theorem_after_countercut_in_producer(self):
+        bad_producer = (
+            "import bench.dist.moe.moe_reduce_ar.Kernels\n"
+            "open VeriTile.Bench.MoeReduceAR\n\n"
+            "private def counterCut : Unit :=\n"
+            "  nonPersistentPublish \"counter\" \"barrier\"\n\n"
+            "@[simp] theorem leak : nonPersistentPublish \"c\" \"b\" = () := rfl\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = _write_tree(root, {
+                mod.AR_PUBLISH: BASE_KERNELS,
+                mod.MOE_RETURN: BASE_MOE_RETURN,
+                mod.AR_PRODUCER: bad_producer,
+            })
+            with self.assertRaisesRegex(ValueError, "private def counterCut"):
+                mod.check_d5_nonpersistent_countercut_only(root, files)
+
+    def test_rejects_open_renaming_in_producer_preamble(self):
+        bad_producer = (
+            "import bench.dist.moe.moe_reduce_ar.Kernels\n"
+            "open VeriTile.Bench.MoeReduceAR renaming nonPersistentPublish → np\n\n"
+            "private def counterCut : Unit :=\n"
+            "  VeriTile.Bench.MoeReduceAR.nonPersistentPublish \"counter\" \"barrier\"\n\n"
+            "def leak : Unit := np \"c\" \"b\"\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = _write_tree(root, {
+                mod.AR_PUBLISH: BASE_KERNELS,
+                mod.MOE_RETURN: BASE_MOE_RETURN,
+                mod.AR_PRODUCER: bad_producer,
+            })
+            with self.assertRaisesRegex(ValueError, "private def counterCut"):
+                mod.check_d5_nonpersistent_countercut_only(root, files)
+
+    def test_rejects_notation_and_public_shadow_countercut_in_producer(self):
+        for bad_producer in [
+            VALID_PRODUCER + "\nnotation \"np\" => nonPersistentPublish\ndef leak := np \"c\" \"b\"\n",
+            VALID_PRODUCER + "\nopaque leak : Unit := nonPersistentPublish \"c\" \"b\"\n",
+            VALID_PRODUCER + "\nnamespace Shadow\ndef counterCut : Unit := nonPersistentPublish \"c\" \"b\"\nend Shadow\n",
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                files = _write_tree(root, {
+                    mod.AR_PUBLISH: BASE_KERNELS,
+                    mod.MOE_RETURN: BASE_MOE_RETURN,
+                    mod.AR_PRODUCER: bad_producer,
+                })
+                with self.assertRaisesRegex(ValueError, "private def counterCut"):
+                    mod.check_d5_nonpersistent_countercut_only(root, files)
 
     def test_rejects_extra_use_in_moereturn(self):
         bad_return = BASE_MOE_RETURN + (
             "\ntheorem extra : True := by\n"
             "  let _ := VeriTile.Bench.MoeReduceAR.nonPersistentPublish \"c\" \"b\"\n"
+            "  trivial\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = _write_tree(root, {
+                mod.AR_PUBLISH: BASE_KERNELS,
+                mod.MOE_RETURN: bad_return,
+            })
+            with self.assertRaisesRegex(ValueError, "d5NonPersistentPublishNoRegionRoster"):
+                mod.check_d5_nonpersistent_countercut_only(root, files)
+
+    def test_rejects_bare_use_in_moereturn_while_allowing_d4(self):
+        ok_return = BASE_MOE_RETURN + (
+            "\ntheorem d4Use : True := by\n"
+            "  let _ := VeriTile.Bench.MoeReduceRS.nonPersistentPublish \"c\" \"b\"\n"
+            "  trivial\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = _write_tree(root, {
+                mod.AR_PUBLISH: BASE_KERNELS,
+                mod.MOE_RETURN: ok_return,
+            })
+            mod.check_d5_nonpersistent_countercut_only(root, files)
+
+        bad_return = ok_return + (
+            "\nopen VeriTile.Bench.MoeReduceAR\n"
+            "theorem bareLeak : True := by\n"
+            "  let _ := nonPersistentPublish \"c\" \"b\"\n"
             "  trivial\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
