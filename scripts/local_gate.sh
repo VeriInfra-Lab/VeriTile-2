@@ -174,6 +174,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.ConsumerOutput"
              "lake build bench.dist.tutorials.T01.Proofs.HostSignals"
              "lake build bench.dist.tutorials.T01.Proofs.SourceProgress tests.lean.dist.Tutorial01SourceProgress bench.dist.tutorials.T01.Proofs.FirstWaitRun tests.lean.dist.T01FirstWaitRun"
+             "lake build bench.dist.tutorials.T01.Proofs.SourceExit tests.lean.dist.T01SourceExit"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.SecondTurn"
              "lake build bench.dist.tutorials.T01.Proofs.SecondPublish"
@@ -311,7 +312,7 @@ else
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "python3 -B bench/nanogpt/embedding/triton/test_source.py -v"
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness"
-             "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events")
+             "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events bench.nanogpt.attention.triton.Backward.BoundaryEvents")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels bench.dist.moe.moe_reduce_rs.Proofs.Producer bench.dist.moe.moe_reduce_rs.Proofs.Reference tests.lean.dist.D4ReadyStore"
              "python3 bench/dist/moe/moe_reduce_rs/check_sources.py"
              "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py")
@@ -329,7 +330,7 @@ else
              "python3 bench/dist/tutorials/T02/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
-             "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta"
+             "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
              "python3 bench/dist/tutorials/T03/check_sources.py"
              "python3 bench/dist/tutorials/T03/check_host_banks.py")
   commands+=("lake build bench.dist.tutorials.T04.Kernels"
@@ -341,6 +342,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow bench.dist.tutorials.T04.Proofs.HostRowQuiet tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "lake build bench.dist.tutorials.T04.Proofs.LocalHelpers tests.lean.dist.Tutorial04LocalHelpers"
+             "lake build bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"

@@ -42,6 +42,30 @@ theorem last_stale (f : DistState) (earlier : Calls writer fixture (hostCalls.ta
   rintro ⟨_,_,_,fire_⟩
   exact stale_blocks (.timing 12) writer f (by rw [old]; decide) fire_
 
+/-- Use the published theorem on the terminal callback of the actual two-bank
+fixture. Its old physical flag is 24, and a complete run exists from that state. -/
+theorem last_ordered {s} (earlier : Calls writer fixture (hostCalls.take 15) s) :
+    ∃ f, Completed (.timing 12) writer s f ∧ PublicationBeforePoll (.timing 12) f.history := by
+  obtain ⟨f,finished,_,_⟩ := complete_call (.timing 12) writer s
+  refine ⟨f,finished,publication_before_poll _ _ _ ?_ finished.1 finished.2.1⟩
+  rw [(last_stale s earlier).1]
+  decide
+
+/-- If the receiver finds the expected value at entry, the signed wait itself
+can fire on empty history, before any publication. -/
+theorem preset_eq_fires (q : Call) :
+    let s := writer.put fixture (flag q) (.of .nat q.count)
+    Fire (launch q writer) ((launch q writer).initial s).toMachine (poll q) s []
+      (some (.of .nat q.count)) := by
+  apply Fire.wait receiver (.word (flag q)) .eq q.count (.shmem .acquire) q.count _ rfl
+  change ((writer.put fixture (flag q) _).cell (flag q)).readAs .nat = _
+  rw [writer.read_same]
+  rfl
+
+#axiomsClean last_ordered
+#axiomsClean preset_eq_fires
+#print_trust_assumptions last_ordered
+
 /-- The final callback starts with whatever the prior fifteen completed
 schedules returned. Its two sampled outputs equal the signed all-gather
 of buf1, which differs from the first call's reference at PE0. -/
