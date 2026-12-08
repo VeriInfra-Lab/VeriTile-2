@@ -46,7 +46,7 @@ private theorem previous {l : Launch P} {h : History} {p i j a reads writes}
   obtain ⟨x,y,hx,hy,_,cases⟩ := edge
   have e := Option.some.inj (hy.symm.trans target)
   subst y
-  rcases cases with po | round | delivered | sync | count
+  rcases cases with po | round | delivered | sync | count | m6 | quiet
   · obtain ⟨_,mx,my⟩ := po
     cases Option.some.inj my
     exact ⟨x,hx,mx⟩
@@ -58,6 +58,11 @@ private theorem previous {l : Launch P} {h : History} {p i j a reads writes}
     cases bad
   · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,bad,_⟩ := count
     simp [target,Occurrence.event?] at bad
+  · obtain ⟨_, edge⟩ := m6.round
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
+    simp [target,Occurrence.event?] at dst
+  · obtain ⟨_, _, _, _, dst, -, -⟩ := quiet.target
+    simp [target,Occurrence.event?] at dst
 
 private theorem deleted (l : Launch P) {src dst : Agent} (different : src ≠ dst)
     (first : Occurrence) (owner : first.program? = some src) (release : Event) :

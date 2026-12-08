@@ -52,8 +52,9 @@ private theorem start_job (w : CellWrites) (f : Config (Option (Job n))) (j : Jo
     apply available (m := (opened f j width).toMachine)
     intro t
     simpa [Machine.trace, opened, Occurrence.event?] using bal t
-  · rintro ⟨o,h,_⟩
+  · rintro (⟨o,h,_⟩ | ⟨⟨_, _, ev⟩, _⟩)
     simp [opened,empty] at h
+    all_goals first | (cases ev; done) | (simp_all; done)
   · exact Fire.initiate _ _ (by simp [transfer,chunk])
   · simpa [opened, issued, token, Job.emission, transfer, empty, List.append_assoc]
       using (FireGroup.nil (l := launch n width w) (program := j.owner) (issued f j width).toMachine)

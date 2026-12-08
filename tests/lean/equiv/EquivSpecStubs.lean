@@ -339,6 +339,14 @@ theorem safe_distinct_outputs (w : CellWrites) (s : DistState)
   have self : DistEquiv (launch w) (launch w) s (· (slotOf first)) := fun _ => Iff.rfl
   exact ⟨safe,comp,self,fun unique =>
     ne ((pairwise_iff_distEquiv_unique _ _ _ _ comp comp).mpr ⟨self,unique⟩)⟩
+
+/-- Closed instance of `safe_distinct_outputs` (fs-4, #1249): `pairwise_iff_distEquiv_unique` applied with both
+`Completes` premises discharged on the counter-zero state of the physical writer. -/
+theorem zero_distinct_outputs :
+    Safe (launch putCellWrites) zeroState ∧ Completes (launch putCellWrites) zeroState ∧
+      DistEquiv (launch putCellWrites) (launch putCellWrites) zeroState (· (slotOf first)) ∧
+      ¬ ∃! out, CompleteOutput (launch putCellWrites) zeroState (· (slotOf first)) out :=
+  safe_distinct_outputs _ _ (by simp [zeroState])
 end FetchWitness
 
 /-- Two distinct event-free launches compute the same memory observation. -/
@@ -351,6 +359,26 @@ theorem distDistinct (w : CellWrites) :
   intro out
   rw [oneActorOutputs w (stepInc initial),oneActorOutputs w hf]
   exact ((singleWhen (stepInc initial) readOut).symm.trans (gridPositive out)).trans (singleWhen hf readOut)
+
+/-- fs-4 (#1249): `PairwiseOutputs` holds for two distinct single-segment programs that each have a complete
+output and share it, and fails for the safe, completing fetch-add self-pair. -/
+theorem pairwiseBothWays :
+    (∃ out, CompleteOutput (singleLaunch FetchAddObservation.putCellWrites .triv inc initial) (singleInitial initial)
+        (fun cells => readOut (rankZeroMemory cells)) out) ∧
+    (∃ out, CompleteOutput (singleLaunch FetchAddObservation.putCellWrites .triv fixedOrderWriter initial)
+        (singleInitial initial) (fun cells => readOut (rankZeroMemory cells)) out) ∧
+    PairwiseOutputs (singleLaunch FetchAddObservation.putCellWrites .triv inc initial)
+        (singleLaunch FetchAddObservation.putCellWrites .triv fixedOrderWriter initial)
+        (singleInitial initial) (fun cells => readOut (rankZeroMemory cells)) ∧
+    ¬ PairwiseOutputs (FetchAddObservation.launch FetchAddObservation.putCellWrites)
+        (FetchAddObservation.launch FetchAddObservation.putCellWrites) FetchAddObservation.zeroState
+        (· (FetchAddObservation.slotOf FetchAddObservation.first)) := by
+  refine ⟨⟨_,(oneActorOutputs _ (stepInc initial) readOut).mpr rfl⟩,
+    ⟨_,(distDistinct _ _).mp ((oneActorOutputs _ (stepInc initial) readOut).mpr rfl)⟩,fun a b ha hb => ?_,
+    (FetchWitness.safe_complete_not_pairwise _ _ (by simp [FetchAddObservation.zeroState])).2.2⟩
+  have hb' := (distDistinct _ b).mpr hb
+  exact ((oneActorOutputs _ (stepInc initial) readOut).mp ha).symm.trans
+    ((oneActorOutputs _ (stepInc initial) readOut).mp hb')
 
 section Laws
 variable (R : RoundingModel) (k l m : AlgKernel) (i j t : Partition)
@@ -397,5 +425,7 @@ end Laws
 #print axioms dist_single_rules
 #print axioms FetchWitness.safe_complete_not_pairwise
 #print axioms FetchWitness.safe_distinct_outputs
+#print axioms FetchWitness.zero_distinct_outputs
+#print axioms pairwiseBothWays
 end
 end VeriTile.Tests.EquivSpecStubs

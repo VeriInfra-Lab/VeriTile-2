@@ -160,10 +160,12 @@ private theorem fireOne {s : Config PC} {e : Emission} {k : List (Option MemCell
   · exact .cons accessible free order allowed (.nil _)
 
 private def safeFence (e : Emission) : Prop :=
-  ∀ (b : Bump) (p : Addr) (o : MemOrder), e.event = .bump b → b.counter = .word p → b.mode ≠ .shmem o
+  (∀ (b : Bump) (p : Addr) (o : MemOrder), e.event = .bump b → b.counter = .word p → b.mode ≠ .shmem o) ∧
+  ∀ n o, e.event ≠ .bump ⟨.rendezvous n, .add, 1, .shmem o⟩
 private theorem noFence {s : Machine} {e : Emission} (safe : safeFence e) : ¬ PendingFence s e := by
-  rintro ⟨old,inPending,i,mode,b,p,r,blocking,covers,earlier,marker,eq,word,⟨o,md⟩,_⟩
-  exact safe b p o eq word md
+  rintro (⟨old,inPending,i,mode,b,p,r,blocking,covers,earlier,marker,eq,word,⟨o,md⟩,_⟩ | ⟨⟨n,o,ev⟩,_⟩)
+  · exact safe.1 b p o eq word md
+  · exact safe.2 n o ev
 
 private theorem invisible {n tr b} {s : Config PC} {e : Emission} {k} (cut : Cut s n tr b)
     (here : s.pc consumer0 = some (.waiting e [] k)) (who : e.actor = consumer0)
@@ -195,7 +197,7 @@ private theorem after_arrival :
   have c : Cut s 3 baseTrace afterStore := ⟨run,tr,mem ▸ output_view,mem ▸ (by rfl'),fun a => by rw [mem]⟩
   have here : s.pc consumer0 = some (.waiting arrived [] resume) := by
     rw [pc]; change ((l.program consumer0).next cursor consumerMemory).cursor = _; rw [firstNext]; rfl
-  apply invisible c here rfl rfl (by intro _ _ _ eq; cases eq; simp)
+  apply invisible c here rfl rfl ⟨(by intro _ _ _ eq; cases eq; simp), (by intro _ _ eq; cases eq)⟩
   apply Fire.bump _ _ 0
   intro _
   change some (Counter.value l.initialCount s.trace _) = some 0
@@ -207,14 +209,14 @@ private theorem after_fences :
       f.pc consumer0 = some (.ready sysSite.next) := by
   obtain ⟨s,c,pc⟩ := after_arrival
   obtain ⟨t,d,tc⟩ := visit c pc (by rfl') (v := waitSite) (by rfl') emitted.1 rfl rfl
-    (by intro _ _ _ eq; cases eq) (by
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (by
       intro m tr; apply Fire.wait _ _ _ _ _ 1 _ (Nat.le_refl _)
       change some (Counter.value l.initialCount m.trace _) = some 1
       rw [tr]; rfl')
   obtain ⟨u,h,uc⟩ := visit d tc (by rfl') (v := shmemSite) (by rfl') emitted.2.1 rfl rfl
-    (by intro _ _ _ eq; cases eq) (fun _ _ => Fire.fence _ _)
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (fun _ _ => Fire.fence _ _)
   obtain ⟨f,last,fc⟩ := visit h uc (by rfl') (v := sysSite) (by rfl') emitted.2.2.1 rfl rfl
-    (by intro _ _ _ eq; cases eq) (fun _ _ => Fire.fence _ _)
+    ⟨(by intro _ _ _ eq; cases eq), (by intro _ _ eq; cases eq)⟩ (fun _ _ => Fire.fence _ _)
   exact ⟨f,by simpa only [List.append_assoc,List.cons_append,List.nil_append] using last,fc⟩
 
 /-- Twelve real producer choices followed by twelve real consumer choices. -/
@@ -262,7 +264,7 @@ private theorem retired_cursor :
           (producer0,.fence (.shmem .release)),(producer0,.fence .plain),(producer0,producerRelease.event)] := by rfl'
     simp [InFlight,Transfer.pending,baseTrace,original,firstWait,arrived,phaseWait,shmemFence,sysFence,producerRelease]
   have fire := fireOne queued rfl permitted (fun _ a _ _ => noneFlying a)
-    (noFence (by intro _ _ _ eq; cases eq; simp))
+    (noFence ⟨(by intro _ _ _ eq; cases eq; simp), (by intro _ _ eq; cases eq)⟩)
     (m := out) (Fire.bump _ _ 0 (by intro eq; cases eq))
   refine ⟨_,advance (advance c.run step) fire,?_,?_,pr,?_,?_,?_,?_,?_⟩
   · calc
