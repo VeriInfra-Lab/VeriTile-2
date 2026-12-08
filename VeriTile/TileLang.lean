@@ -13,3 +13,4 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Alloc
 import VeriTile.TileLang.DSL.Expr
+import VeriTile.TileLang.DSL.Loops

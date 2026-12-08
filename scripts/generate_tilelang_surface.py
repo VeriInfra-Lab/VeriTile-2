@@ -220,6 +220,16 @@ class Sources:
         return rows
 
 
+# A3.5 (#87) loop forms outside the nine-root census and their admitted shapes.
+LOOP_FORMS = {
+    "Serial": "1, 2 or 3 positional operands (`start, stop, step`)",
+    "serial": "1, 2 or 3 positional operands (`start, stop, step`)",
+    "Vectorized": "1 or 2 positional operands (`start, stop`)",
+    "vectorized": "1 or 2 positional operands (`start, stop`)",
+    "Persistent": "a non-empty domain list, `wave_size` and `index`, optionally + `group_size` (positional or keyword)",
+}
+
+
 def encode(rows):
     text = io.StringIO()
     writer = csv.writer(text, delimiter="\t", lineterminator="\n")
@@ -323,6 +333,11 @@ def render(rows, admissions):
                       "static preludes, parameter defaults, tensor-annotation operands including `prim_func` tensor "
                       "parameters, static assert and branch conditions, and operands nested in prelude calls. "
                       "Coordinator decision Q1 (a) on #84; tested by `tests/lean/TileLangParams.lean`.")
+        elif name in LOOP_FORMS:
+            reason = (f"{LOOP_FORMS[name]}. Iterator position only; one binder"
+                      f"{' per domain entry' if name == 'Persistent' else ''}. "
+                      "A3.5 (#87); tested by `tests/lean/TileLangLoops.lean`. "
+                      "See [Loop forms](../TileLangSubset.md#loop-forms).")
         elif name in ("alloc_local", "alloc_var"):
             shape = ("2 positional operands, or 1 + `dtype`" if name == "alloc_local" else
                      "1 or 2 positional operands, or 1 + `init`; a string `init` and a `scope` fail admission")

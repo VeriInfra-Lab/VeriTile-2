@@ -112,6 +112,13 @@ private def fits (args : List Argument) (count : Nat) (keys : List Name := []) :
   return pos.length == count && actual.length == rest.length && actual.length == keys.length &&
     keys.all actual.contains
 
+/-- Binders of an admitted loop header: one per `T.Parallel` extent, one per
+`T.Persistent` domain entry, otherwise one. -/
+def loopBinders (iter : Name) (args : List Argument) : Nat :=
+  if iter == `T.Parallel then args.length else match iter, args with
+    | `T.Persistent, .pos (.list d) :: _ => d.length
+    | _, _ => 1
+
 private inductive Context where | expression | statement | iterator | prelude
   deriving BEq, Inhabited
 
@@ -126,8 +133,12 @@ private abbrev Helpers := List LocalCall
 private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : Name) (args : List Argument) : Bool :=
   if ctx == .iterator then match n with
     | `T.Parallel => fits args 1 || fits args 2
-    | `T.Pipelined => fits args 1 [`num_stages] || fits args 2 [`num_stages]
-    | `range => fits args 1
+    | `T.Pipelined => fits args 1 || fits args 2 || fits args 1 [`num_stages] || fits args 2 [`num_stages]
+    -- A3.5 (#87): the remaining loop forms of `tilelang/language/loop.py` at the pin.
+    | `T.Serial | `T.serial | `range => fits args 1 || fits args 2 || fits args 3
+    | `T.Vectorized | `T.vectorized => fits args 1 || fits args 2
+    | `T.Persistent => (fits args 3 || fits args 4 || fits args 3 [`group_size]) &&
+        args.head?.any fun | .pos (.list d) => !d.isEmpty | _ => false
     | _ => false
   else if ctx == .statement then match n with
     | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
@@ -231,7 +242,7 @@ private def statementOK (m : Mode) (hs : Helpers) (insideKernel : Bool) : Statem
       a.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x) &&
       b.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x)
   | .loop bs iter args body => !body.isEmpty && bs.all sourceIdentifier && bs.Nodup &&
-      callAllowed m .iterator [] iter args && bs.length == (if iter == `T.Parallel then args.length else 1) &&
+      callAllowed m .iterator [] iter args && bs.length == loopBinders iter args &&
       args.all (argOK m .expression hs) && body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
   | .kernel .. => false
   | .role n body => !body.isEmpty && valueOK m .expression hs n &&
