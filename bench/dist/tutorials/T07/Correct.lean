@@ -10,10 +10,12 @@ collective specification `VeriTile.Dist.allGatherGemm` (`allGatherGemm_eq`,
 **Modelling premises (fused-hop option (b)):**
 Inherits `GlobalShape.t07Launch`'s modelling premises from `Proofs/AllSchedules.lean`:
 - Intra-node (`intraProgram`) and relay (`relayProgram`) hops are modelled as fused release
-  transfers (standing for `same_rank_current_stream_order` with registered T07 uses
-  `t07CopyToSignal`, `t07ForwardToSignal`, `t07LocalCopyToSignal` in
-  `documents/dist/PrimitiveSources.md` B3(b), plus the open remote-visibility question for
-  copy-engine writes released by `signal_op`).
+  transfers: the copy→signal order stands for the three registered `same_rank_current_stream_order`
+  T07 uses (`t07CopyToSignal_checked`, `t07ForwardToSignal_checked`, and
+  `t07LocalCopyToSignal_checked` in `documents/dist/PrimitiveSources.md` B3(b)), plus the open
+  remote-visibility question for copy-engine writes released by `signal_op`, while the relay's
+  same-stream `await_forward` → copy order is a further modelling premise with no registered
+  B3(b) use row.
 - The local bootstrap copy + signal (`07:507–509`) is folded into `InitData`.
 - Each rank's sequential intra-node stream is modelled as independent per-pair agents.
 `#print_trust_assumptions` reports `none` on the Lean model's theorems; these modelling
@@ -59,10 +61,12 @@ theorem expectedC_eq_allGatherGemm (g : GlobalShape) (aIn bIn : Nat → Nat → 
 on every completed schedule of `g.t07Launch w` from any `InitData` state, every in-bounds
 output cell `C[dst][r, c]` holds the signed S7.1 `allGatherGemm` value in an FP16-tagged
 cell (S3 real arithmetic, no rounding). Subject to the fused-hop modelling premises
-documented on `GlobalShape.t07Launch` (`same_rank_current_stream_order` T07 uses
-`t07CopyToSignal`, `t07ForwardToSignal`, `t07LocalCopyToSignal` in `PrimitiveSources.md`
-B3(b), open remote visibility of copy-engine writes released by `signal_op`, local bootstrap
-folded into `InitData`, and independent per-pair intra-node agents). -/
+documented on `GlobalShape.t07Launch` (copy→signal standing for registered
+`same_rank_current_stream_order` T07 uses `t07CopyToSignal_checked`,
+`t07ForwardToSignal_checked`, `t07LocalCopyToSignal_checked` in `PrimitiveSources.md`
+B3(b), the relay's unregistered same-stream `await_forward` → copy order as a further
+modelling premise, open remote visibility of copy-engine writes released by `signal_op`,
+local bootstrap folded into `InitData`, and independent per-pair intra-node agents). -/
 theorem t07_implementsAll (g : GlobalShape) (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ}
     {init : DistState} (hinit : g.InitData aIn bIn init) :
     ImplementsAll (g.t07Launch w) init (fun final =>

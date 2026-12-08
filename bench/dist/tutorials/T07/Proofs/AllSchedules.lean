@@ -20,11 +20,12 @@ named host-domain swizzle bound `Geometry.swizzleShapeBound`, this module builds
 - The intra-node (`intraProgram`) and relay (`relayProgram`) hops are modelled as fused
   release transfers (each `cudaMemcpyAsync` followed by `publish_ready`'s `signal_op(SET)`
   is represented as one `.initiate` transfer with `.set value (.shmem .release)` completion).
-  This fused hop stands for the same-stream copy→signal and kernel→copy ordering registered
-  as `same_rank_current_stream_order` with T07 uses `t07CopyToSignal`, `t07ForwardToSignal`,
-  and `t07LocalCopyToSignal` (`documents/dist/PrimitiveSources.md` B3(b)), together with the
-  open remote-visibility question for copy-engine writes released by `signal_op` (which B3(b)
-  explicitly does not supply).
+  The same-stream copy→signal order stands for the three registered `same_rank_current_stream_order`
+  T07 uses (`t07CopyToSignal_checked`, `t07ForwardToSignal_checked`, and
+  `t07LocalCopyToSignal_checked` in `documents/dist/PrimitiveSources.md` B3(b)), together with
+  the open remote-visibility question for copy-engine writes released by `signal_op` (which B3(b)
+  explicitly does not supply). The relay's same-stream `await_forward` → copy order (built into
+  `relayProgram`'s program order) is a further modelling premise with no registered B3(b) use row.
 - The local bootstrap copy + signal (`07:507–509`) is folded into `InitData`.
 - Each rank's sequential intra-node stream is modelled as independent per-pair agents.
 
@@ -625,9 +626,9 @@ def k18Program (src : Fin g.w) (i : Fin (g.n - 1)) : AgentProgram T07PC :=
 
 /-- Direct intra-node copy stream program (`cp_engine_producer_all_gather_put` loop 1).
 Models `cudaMemcpyAsync` followed by `publish_ready`'s `signal_op(SET)` as a fused release
-transfer on an independent per-pair agent (standing for `same_rank_current_stream_order`
-use `t07CopyToSignal` in `PrimitiveSources.md` B3(b) plus the open remote-visibility
-question for copy-engine writes released by `signal_op`). -/
+transfer on an independent per-pair agent (the copy→signal order stands for registered
+`same_rank_current_stream_order` use `t07CopyToSignal_checked` in `PrimitiveSources.md` B3(b),
+plus the open remote-visibility question for copy-engine writes released by `signal_op`). -/
 def intraProgram (src dst : Fin g.w) : AgentProgram T07PC :=
   let a := g.intraAgent src dst
   { segment := fun pc => match pc with | .intraStart | .intraDone => noopSegment a | _ => failSegment a
@@ -637,11 +638,12 @@ def intraProgram (src dst : Fin g.w) : AgentProgram T07PC :=
       | _ => .finish }
 
 /-- Two-hop intra-node relay stream program (`cp_engine_producer_all_gather_put` loop 2:
-NVSHMEM acquire matching `await_forward`, then a fused release transfer standing for
-`await_forward` → `cudaMemcpyAsync` → `publish_ready`'s `signal_op(SET)` on an independent
-per-pair agent, standing for `same_rank_current_stream_order` use `t07ForwardToSignal` in
-`PrimitiveSources.md` B3(b) plus the open remote-visibility question for copy-engine writes
-released by `signal_op`). -/
+NVSHMEM acquire matching `await_forward`, then a fused release transfer on an independent
+per-pair agent). Its copy→signal order stands for registered `same_rank_current_stream_order`
+use `t07ForwardToSignal_checked` in `PrimitiveSources.md` B3(b) (plus the open remote-visibility
+question for copy-engine writes released by `signal_op`); the relay's same-stream
+`await_forward` → copy order built into this program is a further modelling premise with no
+registered B3(b) use row. -/
 def relayProgram (src dst : Fin g.w) : AgentProgram T07PC :=
   let relay := RelayOrder.relayRank g.n g.l g.posL dst src
   let a := g.relayAgent src dst
@@ -786,11 +788,14 @@ private theorem classifyAgent_eq_relay {a : Agent} {src dst : Fin g.w} {hn : src
 and quoted K17 persistent GEMM consumers across all `n * l` ranks.
 
 Modelling premises: intra-node (`intraProgram`) and relay (`relayProgram`) hops are
-modelled as fused release transfers (standing for `same_rank_current_stream_order`
-with registered T07 uses `t07CopyToSignal`, `t07ForwardToSignal`, `t07LocalCopyToSignal`
-in `PrimitiveSources.md` B3(b), and the open remote-visibility question for copy-engine
-writes released by `signal_op`), local bootstrap (`07:507–509`) is folded into `InitData`,
-and each rank's sequential intra-node stream is represented as independent per-pair agents. -/
+modelled as fused release transfers (the copy→signal order stands for the three registered
+`same_rank_current_stream_order` T07 uses `t07CopyToSignal_checked`,
+`t07ForwardToSignal_checked`, and `t07LocalCopyToSignal_checked` in `PrimitiveSources.md`
+B3(b), plus the open remote-visibility question for copy-engine writes released by
+`signal_op`, while the relay's same-stream `await_forward` → copy order is a further
+modelling premise with no registered B3(b) use row), local bootstrap (`07:507–509`) is
+folded into `InitData`, and each rank's sequential intra-node stream is represented as
+independent per-pair agents. -/
 def t07Launch (w : CellWrites) : Launch T07PC where
   program a :=
     match g.classifyAgent a with
@@ -1534,7 +1539,7 @@ theorem t07_soundLaunch (w : CellWrites) : SoundLaunch (g.t07Launch w) where
 /-! ### Section 3: Initial data contract and global inductive invariant -/
 
 /-- Host-prepared initial memory and CTA register state for `t07Launch`.
-The local bootstrap copy + signal (`07:507–509`, registered T07 use `t07LocalCopyToSignal`
+The local bootstrap copy + signal (`07:507–509`, registered T07 copy→signal use `t07LocalCopyToSignal_checked`
 in `PrimitiveSources.md` B3(b)) is folded into `InitData`: only local `A` shards, local `B`
 matrices, initial `ready` words (`value` on self, `0` on peers), and K17 CTA ABI registers
 (`M, N, K, pid`) are constrained; `C` and non-local `A` shards may hold arbitrary sentinel
@@ -4331,9 +4336,11 @@ rank `dst` and every matrix coordinate `(r, c) ∈ [0, M) × [0, N)`, `C[dst][r,
 in an FP16-tagged cell (S3 real arithmetic, no rounding; restated through signed S7.1
 `allGatherGemm` in `bench/dist/tutorials/T07/Correct.lean`). Subject to the fused-hop
 modelling premises documented on `t07Launch` (`same_rank_current_stream_order` T07 uses
-`t07CopyToSignal`, `t07ForwardToSignal`, `t07LocalCopyToSignal` in `PrimitiveSources.md`
-B3(b), open remote visibility of copy-engine writes released by `signal_op`, local bootstrap
-folded into `InitData`, and independent per-pair intra-node agents). -/
+`t07CopyToSignal_checked`, `t07ForwardToSignal_checked`, `t07LocalCopyToSignal_checked` in
+`PrimitiveSources.md` B3(b) for copy→signal, the relay's unregistered same-stream
+`await_forward` → copy order as a further modelling premise, open remote visibility of
+copy-engine writes released by `signal_op`, local bootstrap folded into `InitData`, and
+independent per-pair intra-node agents). -/
 theorem t07_implementsAll (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {init : DistState}
     (hinit : g.InitData aIn bIn init) :
     ImplementsAll (g.t07Launch w) init (fun final =>
