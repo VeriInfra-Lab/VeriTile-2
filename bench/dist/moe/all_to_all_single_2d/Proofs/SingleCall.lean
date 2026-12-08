@@ -14,10 +14,12 @@ arbitrary `w : CellWrites`, and arbitrary `init : DistState`:
 3. Local unpack `cp_from_recv_buf` (`IS_INTRA_NODE = False`) via `copyAllSeg r "output"`;
 4. Trailing `nvshmem_barrier_all_on_stream()` (round 2 on the same rendezvous counter).
 
+M6 stand-in: the correctness theorems represent the host `nvshmem_barrier_all_on_stream()` by the M6 device-barrier lowering on `rankAgent r` (`num_sm = 1`); the signed text (owner decision of 2026-12-06, item (d), under E-NV13 in `PrimitiveSources.md`) assigns D1's fixed host to §5.9; the §5.9 facts in `HostBarrier.lean` are separate and are not used by the correctness theorems (follow-up #1331).
+
 Proves over every reachable prefix and every completed schedule, with zero `CountingEdge`s
 (`#print_trust_assumptions`: `none` on these abstract-model theorems; representing the source
-rests on `host_barrier_on_stream` (open list-`bh` NVLink decision), NVSHMEM `putmem_nbi_block`
-(M1), and same-rank CUDA current-stream order B3(b), encoded here as program order of
+rests on `host_barrier_on_stream` (no claim on direct load/store runs: owner decision of
+2026-12-04, list `bh`, option (ii)), NVSHMEM `putmem_nbi_block` (M1), and same-rank CUDA current-stream order B3(b), encoded here as program order of
 `rankAgent r`):
 - `sound`: `SoundLaunch (launch p reach w)`
 - `drf`: `DRF (launch p reach w) init` (holds at BOTH `.ownRank` and `.global`)

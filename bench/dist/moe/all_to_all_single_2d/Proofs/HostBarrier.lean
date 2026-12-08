@@ -15,14 +15,22 @@ single default CUDA stream `⟨r, 0⟩` with zero cross-stream joins:
 - `D1:204`: trailing `nvshmem_barrier_all_on_stream()`
 
 Because there are zero cross-stream joins (`Call.joins = []`), `Call.Admitted` and
-`Call.TeamAdmitted` hold vacuously on the join list (note that `#print_trust_assumptions`
-syntactically reports `same_rank_stream_join_order (semantic source)` on `TeamAdmitted`
-because `Call.Admitted`'s structure type references `StreamJoinOrder.Admitted`, while
-`midCall_plan` prints `Trust assumptions: none`).
+`Call.TeamAdmitted` hold vacuously on the join list (`#print_trust_assumptions` prints B3(b)
+`same_rank_stream_join_order` on `TeamAdmitted`, vacuous with zero joins, because
+`Call.Admitted`'s `joins` field quantifies over it, while `midCall_plan` prints
+`Trust assumptions: none`).
 
-Scope note (`PrimitiveSources.md`, list `bh`): §5.9 makes no claim for direct load/store
-connectivity (`NVSHMEMI_JOB_GPU_LDST` / `NVSHMEMI_JOB_GPU_LDST_ATOMICS`); that
-NVLink-path decision remains an open owner decision outside this proof. -/
+Only `Call.Admitted` and `Call.TeamAdmitted` (host-history conditions) are proved, not
+`Call.RunAdmitted`: both calls use the same proxy `.cta ⟨r, [1]⟩` in one host history, and
+`RunAdmitted` allows one arrive per barrier agent in a history. These facts are not used by
+the correctness theorems: `SingleCall.launch` and `TwoCallReuse.launch` represent the host
+barrier by the M6 device-barrier lowering on `rankAgent r` (follow-up #1331).
+
+Scope note (`PrimitiveSources.md`, list `bh`): the owner decided on 2026-12-04 (list `bh`,
+option (ii)) that §5.9 makes no claim for direct load/store connectivity
+(`NVSHMEMI_JOB_GPU_LDST` / `NVSHMEMI_JOB_GPU_LDST_ATOMICS`). The repaired wrapper forces
+`is_intra_node = False` on single-node NVLink runs as well, so on those runs this gives no
+source-level claim. -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.HostBarrier
 open VeriTile.Dist VeriTile.Dist.HostBarrier

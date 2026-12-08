@@ -8,15 +8,17 @@ Exercises every public theorem of `bench.dist.moe.all_to_all_single_2d.Contract`
 1. **3-rank non-uniform single-call at `.ownRank` reach** (`W = 3, M = 4, H = 2`, asymmetric
    split matrix with empty routes, diagonal self-route, and multi-row routes): concrete nonzero
    BF16 readbacks on `"output"`, signed S7 `AllToAllV`, and exterior sentinel frame.
-2. **2-rank consecutive two-call reuse with distinct split matrices** (`W = 2, M = 3, H = 2`;
+2. **2-rank consecutive two-call reuse with distinct split matrices** (model-level composition) (`W = 2, M = 3, H = 2`;
    Call 1 `[[1, 2], [3, 0]]`, Call 2 `[[2, 1], [0, 3]]`): concrete nonzero BF16 readbacks on
    BOTH Call-1 `"output1"` and Call-2 `"output2"`, reused `"recv_buf"` and `"send_buf"`, and
    exterior sentinel frame.
 3. **Direct source correspondence**: compiled `Kernels.all_to_all_single_2d_kernel`
    `putmem_nbi_block` lowering for every route of the 3-rank geometry, `cp_from_recv_buf_inter`
    3×2 projection, and `IS_INTRA_NODE = False` skip of K11.
-4. **Signed §5.9 `HostBarrier` admission** at `W = 3` (0 stream joins, `TeamAdmitted` for
-   both mid-call and trailing barriers, exact lowering plan, unjoined-stream drop control).
+4. **§5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved)** at
+   `W = 3` (0 stream joins, `TeamAdmitted` for both mid-call and trailing barriers, exact
+   lowering plan, unjoined-stream drop control; the trust report prints B3(b)
+   `same_rank_stream_join_order`, vacuous with zero joins).
 5. **Both negative defect counterexamples** instantiated at `.global` reach with
    `putCellWrites`: missing mid-barrier (`DataRace` + stale `0 ≠ 20` violating S7 `AllToAllV`)
    and missing trailing barrier on two consecutive calls (pinned `all_to_all_single_2d.py`
@@ -203,7 +205,7 @@ theorem two_call_reuse_2rank_client :
       (fun _ _ _ _ _ _ h => by have := congrArg Addr.region h; simp [regAddr] at this)
     simpa [initTwo] using hsent
 
-/-! ## 3. Source correspondence & §5.9 `HostBarrier` client -/
+/-! ## 3. Source correspondence & §5.9 `Call.TeamAdmitted` client -/
 
 theorem source_and_host_barrier_client :
     (∀ s d : Fin 3,

@@ -10,8 +10,9 @@ import bench.dist.moe.all_to_all_single_2d.Proofs.Negatives
 
 Packages the complete S4 + S7 verification suite for the repaired host wrapper
 `all_to_all_single_2d_fixed.py` (`D1:174-205`, device kernels byte-identical to the pin)
-together with source correspondence, signed §5.9 `HostBarrier` admission, consecutive
-two-call context reuse, and two negative defect counterexamples:
+together with source correspondence, the §5.9 `Call.TeamAdmitted` host-history conditions
+(`Call.RunAdmitted` not proved), a model-level composition of two consecutive calls, and two
+negative defect counterexamples:
 
 1. **Single-call correctness (`single_call_correct`)**: for arbitrary `p : Params`
    (`0 < p.H`, `p.FitsCapacity`), arbitrary `reach : ShmemReach` (including `.ownRank`),
@@ -26,21 +27,28 @@ two-call context reuse, and two negative defect counterexamples:
    independent split matrices `count1` and `count2` (`reach = .global`), proves `SoundLaunch`,
    `DRF` (zero `CountingEdge`s), fault freedom, `CanCompleteFromEveryPrefix`, `Completes`,
    and `ImplementsAll` establishing signed S7 `AllToAllV` for both Call 1 (`"output1"`) and
-   Call 2 (`"output2"`), reused `"recv_buf"` and `"send_buf"`, and frame.
+   Call 2 (`"output2"`), reused `"recv_buf"` and `"send_buf"`, and frame. This is a
+   composition at the model level: the inter-call order is assumed through `rankAgent` program
+   order and the `.global` rendezvous edge of the trailing barrier, and is not proved for the
+   source (see the scope list below).
 3. **Source correspondence (`sender_put_from_source`, `copy_inter_3x2_verified`,
-   `repaired_copy_skips_k11`)**: ties `p.putTransfer s d` literally to the compiled
-   `putmem_nbi_block` site of `Kernels.all_to_all_single_2d_kernel` via `Shmem.Call.lower`,
-   checks compiled `Kernels.cp_from_recv_buf_inter` (`IS_INTRA_NODE = False`) reflection and
-   concrete 3×2 execution, and verifies that verbatim `Kernels.cp_from_recv_buf` skips K11
+   `repaired_copy_skips_k11`)**: lowers the compiled `putmem_nbi_block` site of
+   `Kernels.all_to_all_single_2d_kernel` via `Shmem.Call.lower` to `p.putTransfer s d`, with
+   operand values supplied per route by `routeShmemContext` (this fixes the call kind and the
+   lowering function; the operands are not derived from the kernel arithmetic at `D1:58–66`),
+   states that compiled `Kernels.cp_from_recv_buf_inter` (`IS_INTRA_NODE = False`) projects
+   and targets `"output"` at 3×2 (the `[1, 3, 2]` execution comparison is a `#guard` check, not
+   part of the theorem), and verifies that verbatim `Kernels.cp_from_recv_buf` skips K11
    when `IS_INTRA_NODE = False`.
-4. **Standalone signed §5.9 `HostBarrier` admission (`host_barrier_admitted`)**: proves zero
-   stream joins for both the mid-call (`D1:184`) and trailing (`D1:204`)
-   `nvshmem_barrier_all_on_stream()` calls on proxy `.cta ⟨r, [1]⟩`, full `TeamAdmitted`
-   (carrying syntactically only the signed §5.9 semantic source `same_rank_stream_join_order`),
-   exact lowering plan (`Trust assumptions: none`), `.ownRank` pairing bound, fresh host
-   rendezvous counter, and unjoined-stream drop control. Note that `SingleCall.launch` and
-   `TwoCallReuse.launch` lower each barrier directly on `rankAgent r = .cta ⟨r, [0]⟩` via M6
-   `PendingArrival` + `BarrierCompletionEdge` rather than via the separate proxy CTA.
+4. **§5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved)
+   (`host_barrier_admitted`)**: proves zero stream joins for both the mid-call (`D1:184`) and
+   trailing (`D1:204`) `nvshmem_barrier_all_on_stream()` calls on proxy `.cta ⟨r, [1]⟩`,
+   `TeamAdmitted` for both (the trust report prints B3(b) `same_rank_stream_join_order`, vacuous
+   with zero joins), exact lowering plan (`Trust assumptions: none`), `.ownRank` pairing bound,
+   fresh host rendezvous counter, and unjoined-stream drop control. These facts are not used by
+   the correctness theorems: `SingleCall.launch` and `TwoCallReuse.launch` lower each barrier
+   directly on `rankAgent r = .cta ⟨r, [0]⟩` via M6 `PendingArrival` + `BarrierCompletionEdge`
+   rather than via the proxy CTA (see the scope list below).
 5. **Negative counterexamples (`missing_mid_barrier_defects`,
    `missing_trailing_barrier_defects`)**: for arbitrary `reach : ShmemReach` (including
    `.global`) and arbitrary `w : CellWrites`, constructs complete S4 runs exhibiting both
@@ -57,19 +65,30 @@ two-call context reuse, and two negative defect counterexamples:
   abstract the tiled `cp_from_recv_buf` and `send_buf.copy_` loops (while `SourceBridge` ties
   `putTransfer` to compiled `all_to_all_single_2d_kernel` and reflects `cp_from_recv_buf_inter`
   at 3×2).
+- **M6 stand-in for the host barrier**: the correctness theorems represent the host `nvshmem_barrier_all_on_stream()` by the M6 device-barrier lowering on `rankAgent r` (`num_sm = 1`); the signed text (owner decision of 2026-12-06, item (d), under E-NV13 in `PrimitiveSources.md`) assigns D1's fixed host to §5.9; the §5.9 facts in `HostBarrier.lean` are separate and are not used by the correctness theorems (follow-up #1331).
 - **Source-level assumptions**: `#print_trust_assumptions` prints `none` on the S4/S7 model
   theorems because the hand-built launch takes its primitives as given. Representing the source
-  rests on `host_barrier_on_stream` (conditional on the open list-`bh` owner decision below),
+  rests on `host_barrier_on_stream` (no claim on direct load/store runs; see below),
   NVSHMEM `putmem_nbi_block` (M1), and same-rank CUDA current-stream order **B3(b)** (encoded
   as sequential program order of `rankAgent r` in `SingleCall`/`TwoCallReuse`; not a registered
   B3(b) use in `PrimitiveSources.md`, and not listed in the trust report).
 - **Reach boundary**: single-call DRF holds for every `reach` (including `.ownRank`);
   two-call reuse fixes `reach = .global` for the cross-rank WAR edge on reused `recv_buf`
-  (while `send_buf` reuse orders even at `.ownRank`).
-- **NVLink list-`bh` conditional boundary**: `nvshmem_barrier_all_on_stream()` completion of
-  prior `putmem_nbi_block` puts on `NVSHMEMI_JOB_GPU_LDST` (NVLink direct load/store) runs
-  is subject to the open owner decision in `documents/dist/PrimitiveSources.md`
-  (`host_barrier_on_stream`, list `bh`).
+  (while `send_buf` reuse is ordered by the mid barrier's completion of the caller's own puts,
+  round 1, even at `.ownRank`).
+- **Two-call reuse is model-level**: the order of rank `d`'s call-1 `recv_buf` reads before a
+  peer's call-2 put is assumed, through `rankAgent` program order and the `.global` rendezvous
+  edge of the trailing barrier. The signed §5.9 row declines this order ("Ordering of earlier
+  stream work's reads before a peer's later write (reuse of a buffer after the barrier) ...
+  needs its own named assumption"), and admits only `.ownRank`; a D1 read-before-peer-write
+  assumption of the A18 kind would be needed and does not exist. No source-level buffer reuse
+  is claimed.
+- **NVLink direct load/store runs (list `bh`, decided)**: the owner decided on 2026-12-04
+  (list `bh`, option (ii); signed §5.9 record in `documents/dist/PrimitiveSources.md`) that
+  `host_barrier_on_stream` makes no claim for `NVSHMEMI_JOB_GPU_LDST` or
+  `NVSHMEMI_JOB_GPU_LDST_ATOMICS` runs. The repaired wrapper forces `is_intra_node = False` on
+  single-node NVLink runs as well, so on those runs this representation gives no source-level
+  claim.
 - **K11 single-round scope**: the repaired host wrapper unconditionally sets
   `is_intra_node = False`, skipping K11 (`barrier_all_intra_node_atomic_cas_block`) and
   synchronizing via `nvshmem_barrier_all_on_stream()`; K11's verified scope in this repository
@@ -115,11 +134,15 @@ theorem single_call_correct (p : Params) (cap : p.FitsCapacity) (width : 0 < p.H
 
 /-- Complete S4 + S7 correctness bundle for consecutive two-call reuse of one
 `AllToAllSingle2DContext` (`send_buf` and `recv_buf`) with independent split matrices
-`count1` and `count2`, proving that the trailing `nvshmem_barrier_all_on_stream()` in
-`all_to_all_single_2d_fixed.py` prevents both `recv_buf` and `send_buf` reuse races and
-delivers signed S7 `AllToAllV` for both Call 1 and Call 2 over every completed schedule
-(`reach = .global`; zero `CountingEdge`s; `#print_trust_assumptions`: `none` on this
-abstract-model theorem; see module docstring for source-level premises). -/
+`count1` and `count2`: a composition at the model level, delivering signed S7 `AllToAllV` for
+both Call 1 and Call 2 over every completed schedule (`reach = .global`; zero `CountingEdge`s;
+`#print_trust_assumptions`: `none` on this abstract-model theorem). The inter-call order is
+assumed, through `rankAgent` program order and the `.global` rendezvous edge of the trailing
+barrier (M6 stand-in for `nvshmem_barrier_all_on_stream()`), and is not proved for the source:
+the signed §5.9 non-claims leave a call's reads before a peer's later write to a named
+assumption, and no D1 read-before-peer-write assumption (A18 kind) exists. `send_buf` reuse is
+ordered by the mid barrier (round 1), not by the trailing barrier. See the module docstring for
+source-level premises. -/
 theorem two_call_reuse_correct (tp : TwoCallParams)
     (cap1 : tp.p1.FitsCapacity) (cap2 : tp.p2.FitsCapacity) (width : 0 < tp.H)
     (w : CellWrites) (init : DistState) :
@@ -143,7 +166,9 @@ theorem two_call_reuse_correct (tp : TwoCallParams)
 
 /-- Direct lowering of the compiled `putmem_nbi_block` site in
 `Kernels.all_to_all_single_2d_kernel` to `p.putTransfer s d` for every `p : Params` and
-route `(s, d)`. -/
+route `(s, d)`, with operand values (PE `d`, byte count `count·H·2`, source and destination
+cell ranges) supplied per route by `routeShmemContext`; the operands are not derived from the
+kernel arithmetic at `D1:58–66`. -/
 theorem sender_put_from_source (p : Params) (s d : Fin p.W) :
     (SourceBridge.senderPutCall s.val p.W p.M p.H 2).bind
       (Frontend.TritonDist.Shmem.Call.lower (SourceBridge.routeShmemContext p s d)) =
@@ -151,7 +176,8 @@ theorem sender_put_from_source (p : Params) (s d : Fin p.W) :
   SourceBridge.sender_put_lowers_to_putTransfer p s d
 
 /-- Compiled `Kernels.cp_from_recv_buf_inter` (`IS_INTRA_NODE = False`) projects cleanly
-to `Algorithm` and targets `"output"` at the 3×2 host-unpack geometry. -/
+to `Algorithm` and targets `"output"` at the 3×2 host-unpack geometry (the `[1, 3, 2]`
+execution comparison in `SourceBridge.lean` is a `#guard` check, not part of this theorem). -/
 theorem copy_inter_3x2_verified :
     (SourceBridge.copyInter3x2.toAlgorithm?).isOk = Bool.true ∧
     SourceBridge.copyInter3x2.outputs = ["output"] :=
@@ -171,12 +197,14 @@ theorem repaired_copy_skips_k11 :
      | _, _ => Bool.false) = Bool.true :=
   SourceBridge.copy_verbatim_skips_k11_when_false
 
-/-! ## 4. Signed §5.9 `HostBarrier` admission (zero joins; signed `same_rank_stream_join_order`) -/
+/-! ## 4. §5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved) -/
 
-/-- Complete §5.9 `HostBarrier` admission for the single-stream repaired host wrapper
-(`all_to_all_single_2d_fixed.py`, `D1:177-204`): zero stream joins, full team admission for
-both mid-call and trailing barriers (carrying only the signed §5.9 semantic source
-`same_rank_stream_join_order`), exact lowering plan, and unjoined-stream negative control. -/
+/-- §5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved) for the
+single-stream repaired host wrapper (`all_to_all_single_2d_fixed.py`, `D1:177-204`): zero
+stream joins, `TeamAdmitted` for both mid-call and trailing barriers (the trust report prints
+B3(b) `same_rank_stream_join_order`, vacuous with zero joins), exact lowering plan, and
+unjoined-stream negative control. Not used by `single_call_correct` or
+`two_call_reuse_correct`, which use the M6 stand-in. -/
 theorem host_barrier_admitted (W r : Nat) (hr : r < W) :
     (HostBarrier.midCall r 0).joins = [] ∧
     (HostBarrier.trailCall r 0).joins = [] ∧

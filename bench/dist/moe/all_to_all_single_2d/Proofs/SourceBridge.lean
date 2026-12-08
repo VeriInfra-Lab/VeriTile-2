@@ -18,7 +18,10 @@ Establishes:
    or signal).
 2. Exact `Shmem.Call.lower` correspondence: evaluating that extracted compiled
    `putmem_nbi_block` site at route `(s, d)` of any `p : Params` produces
-   `some (.transfer ⟨rankAgent s, p.putTransfer s d, Bool.false⟩)`.
+   `some (.transfer ⟨rankAgent s, p.putTransfer s d, Bool.false⟩)`, with operand values
+   (PE `d`, byte count `count·H·2`, source and destination cell ranges) supplied per route by
+   `routeShmemContext`. This fixes the call kind and the lowering function; it does not derive
+   the operands from the kernel's split-cumsum and `get_element_at` arithmetic (`D1:58–66`).
 3. Verbatim `cp_from_recv_buf` (`D1:76-112`) vs folded inter-node
    `cp_from_recv_buf_inter` (`IS_INTRA_NODE = False`): the repaired host wrapper
    (`all_to_all_single_2d_fixed.py:183-204`) sets `IS_INTRA_NODE = False`, skipping
@@ -28,7 +31,9 @@ Establishes:
    `cp_from_recv_buf_inter`.
 4. Concrete reflected execution of compiled `cp_from_recv_buf_inter` on unequal
    3-rank splits `[1, 3, 2]` (`MAX_M = 4, HIDDEN_DIM = 2, BLOCK_SIZE_M = 2, BLOCK_SIZE = 2`)
-   matching `Params.recvOffset` and `Params.copyAllState` on all 3 CTAs. -/
+   matching `Params.recvOffset` and `Params.copyAllState` on all 3 CTAs. These are `#guard`
+   checks, not part of a theorem (`copyInter3x2_projects` and `copyInter3x2_outputs` state
+   only the projection and the outputs). -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.SourceBridge
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist VeriTile.Interp
@@ -127,8 +132,8 @@ private theorem all_local_recv (p : Params) (s : Fin p.W) (ks : List Nat) :
 
 /-- Direct source correspondence for `all_to_all_single_2d_kernel`: lowering the
 compiled `putmem_nbi_block` site extracted from `Kernels.all_to_all_single_2d_kernel`
-under `routeShmemContext p s d` produces `p.putTransfer s d` literally for every
-`p : Params` and every route `(s, d)`. -/
+under `routeShmemContext p s d` produces `p.putTransfer s d` for every `p : Params` and
+every route `(s, d)`; `routeShmemContext` supplies the operand values per route. -/
 theorem sender_put_lowers_to_putTransfer (p : Params) (s d : Fin p.W) :
     (senderPutCall s.val p.W p.M p.H 2).bind (Shmem.Call.lower (routeShmemContext p s d)) =
       some (.transfer ⟨rankAgent s, p.putTransfer s d, Bool.false⟩) := by

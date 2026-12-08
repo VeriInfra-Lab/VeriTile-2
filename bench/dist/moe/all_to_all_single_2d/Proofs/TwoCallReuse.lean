@@ -15,6 +15,16 @@ at `reach = .global`:
   overwriting `send_buf`) → `W` puts (`send_buf → recv_buf`, overwriting `recv_buf`) →
   mid-barrier (round 3) → `copyAllSeg p2 r "output2"` → trailing barrier (round 4) → done.
 
+This is a composition at the model level, not a source result. The inter-call order (rank
+`d`'s call-1 `recv_buf` reads before a peer's call-2 put) is assumed, through `rankAgent`
+program order and the `.global` rendezvous edge of the trailing barrier. The signed §5.9 row
+declines this order (its non-claims: reuse of a buffer after the barrier "needs its own named
+assumption") and admits only `.ownRank`; a D1 read-before-peer-write assumption of the A18 kind
+would be needed and does not exist. `send_buf` reuse is ordered by the mid barrier (round 1),
+not by the trailing barrier.
+
+M6 stand-in: the correctness theorems represent the host `nvshmem_barrier_all_on_stream()` by the M6 device-barrier lowering on `rankAgent r` (`num_sm = 1`); the signed text (owner decision of 2026-12-06, item (d), under E-NV13 in `PrimitiveSources.md`) assigns D1's fixed host to §5.9; the §5.9 facts in `HostBarrier.lean` are separate and are not used by the correctness theorems (follow-up #1331).
+
 Scope honesty on `reach`:
 - Single-call D1 (`SingleCall.drf`) holds at BOTH `.ownRank` and `.global` because every RAW
   conflict on `recv_buf[d]` is observed by the destination rank `d` itself.
@@ -27,7 +37,8 @@ Scope honesty on `reach`:
 - Uses zero `CountingEdge`s (only M6 `BarrierCompletionEdge`, `RoundEdge`, transfer
   initiation-to-delivery, and program order). `#print_trust_assumptions` prints `none` on these
   abstract-model theorems because the hand-built launch takes its primitives as given;
-  representing the source rests on `host_barrier_on_stream` (open list-`bh` NVLink decision),
+  representing the source rests on `host_barrier_on_stream` (no claim on direct load/store
+  runs: owner decision of 2026-12-04, list `bh`, option (ii)),
   NVSHMEM `putmem_nbi_block` (M1), and same-rank CUDA current-stream order B3(b), encoded here
   as program order of `rankAgent r`. -/
 
