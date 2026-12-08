@@ -429,7 +429,7 @@ def dtypeOf : Value → Except String DType
 def dim (dims : List (Name × DType)) : Value → Except String Dim
   | .integer n => .ok (.static n)
   | .ident n => if (dims.lookup n).isSome then .ok (.dynamic n) else .error s!"dimension {n} is not bound"
-  | _ => .error "a dimension expression requires #86"
+  | _ => .error "a dimension expression requires #1297"
 
 def shapeDims (dims : List (Name × DType)) : List Value → Except String (List Dim)
   | [] => .ok []

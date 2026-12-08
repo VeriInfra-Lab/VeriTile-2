@@ -32,8 +32,9 @@ private inductive Scalar where
 
 private abbrev Registers := List (Name × TileDType)
 
--- Establish every access in bounds in the declared launch. Reject other
--- indices until #86 can carry their dynamic bounds obligations.
+-- Establish every access in bounds in the declared launch. Other indices are
+-- outside this one-dimensional int32 bridge; `Program.evalExprThread` evaluates
+-- multi-dimensional indices with their bounds checks.
 private def offset (ctx : Context) (buffer : Name) (coords : List Index) : Except String (Op .nat []) := do
   let some extent := ctx.buffers.lookup buffer | throw s!"unknown int32 tensor {buffer}"
   match coords with
@@ -43,7 +44,7 @@ private def offset (ctx : Context) (buffer : Name) (coords : List Index) : Excep
   | [.atIndex (.integer i)] =>
     unless i < extent do throw "tensor index is outside its extent"
     return .constNat i
-  | _ => throw "tensor indexing requires a checked one-dimensional coordinate (#86)"
+  | _ => throw "tensor indexing requires a checked one-dimensional coordinate (outside Program.lower; see Program.evalExprThread)"
 
 private def scalar (ctx : Context) (regs : Registers) : Value → Except String Scalar
   | .integer n => do
@@ -69,7 +70,7 @@ private def scalar (ctx : Context) (regs : Registers) : Value → Except String 
     | .mul, .integer a, .integer b => return .integer (.intToSigned 32 (.mul .int .nil a b))
     | .lt, .integer a, .integer b => return .boolean (.lt .int .nil a b)
     | .eq, .integer a, .integer b => return .boolean (.eq .int .nil a b)
-    | _, _, _ => throw "unavailable scalar operator or incompatible operand types (#86)"
+    | _, _, _ => throw "unavailable scalar operator or incompatible operand types (outside Program.lower; see Program.evalExprThread)"
   | _ => throw "value needs a TileLang expression or operator contract (#85–#89)"
 
 mutual
