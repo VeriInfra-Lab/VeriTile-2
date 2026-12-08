@@ -4,8 +4,11 @@
     "Kernel",
     "Layout",
     "Parallel",
+    "Persistent",
     "Pipelined",
+    "Serial",
     "Tensor",
+    "Vectorized",
     "alloc_barrier",
     "alloc_fragment",
     "alloc_local",
@@ -40,8 +43,10 @@
     "prim_func",
     "reduce_max",
     "reduce_sum",
+    "serial",
     "tma_copy",
     "use_swizzle",
+    "vectorized",
     "ws"
   ],
   "never": [

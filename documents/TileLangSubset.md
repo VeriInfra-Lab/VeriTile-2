@@ -45,7 +45,7 @@ Decimal AST nodes retain their spelling. Admission recognizes an unsigned intege
 
 ## Name × arguments × status
 
-The generated call matrix inventories all 717 distinct exports of the pinned CUDA `tilelang.language.__all__`, including names re-exported by the pinned TVM gitlink. A live Lean client exercises the typed admission decision for every export in expression, statement, iterator and prelude positions, and checks specialized forms for launches, annotations and transfers. The matrix records 43 partially admitted names, 647 with no admitted call and 27 explicitly excluded names. Two coordinator decisions added admissions after A3.1: `T.dynamic` (#84) and the thread-local allocations `T.alloc_local` and `T.alloc_var` (#85, see [Kernel context and allocations](#kernel-context-and-allocations)). `T.dynamic` takes one positional operand, optionally with a `dtype` keyword, and is admitted only in admission's prelude context. That context covers the outer, factory and `prim_func` static preludes, parameter defaults, tensor-annotation operands (including `prim_func` tensor parameters), static assert and branch conditions, and operands nested in other prelude calls. As with `T.const`, the operand can be any admitted value, so `T.dynamic(5, dtype=7)` is admitted. It is rejected everywhere else, including kernel, statement and iterator positions and a direct function's return value ([coordinator decision Q1 (a), tier A](https://github.com/VeriInfra-Lab/VeriTile-2/issues/84#issuecomment-7284845896)). A second client exercises typed objects constructed directly. Run `python3 scripts/generate_tilelang_surface.py --check --check-accepted` to compare the live results with the pinned matrix. `exportedNames` in `VeriTile/TileLang/DSL/Exports.lean` is generated from the same facts and is a recorded definition under the signed exclusion theorems. When the TileLang pin is bumped, the coordinator does not accept a change of `exportedNames` with `--accept-definitions`. The change goes to the user for re-signing, with the added and removed exports and the result of rerunning the instruction scan described under [Explicit exclusions](#explicit-exclusions). [Live classifier](../tests/lean/TileLangAcceptanceSurface.lean) · [Hand-constructed clients](../tests/lean/TileLangManualAcceptance.lean)
+The generated call matrix inventories all 717 distinct exports of the pinned CUDA `tilelang.language.__all__`, including names re-exported by the pinned TVM gitlink. A live Lean client exercises the typed admission decision for every export in expression, statement, iterator and prelude positions, and checks specialized forms for launches, annotations and transfers. The matrix records 48 partially admitted names, 642 with no admitted call and 27 explicitly excluded names. Two coordinator decisions added admissions after A3.1: `T.dynamic` (#84) and the thread-local allocations `T.alloc_local` and `T.alloc_var` (#85, see [Kernel context and allocations](#kernel-context-and-allocations)). A3.5 (#87) added the loop forms `T.Serial`, `T.serial`, `T.Vectorized`, `T.vectorized` and `T.Persistent` (see [Loop forms](#loop-forms)). `T.dynamic` takes one positional operand, optionally with a `dtype` keyword, and is admitted only in admission's prelude context. That context covers the outer, factory and `prim_func` static preludes, parameter defaults, tensor-annotation operands (including `prim_func` tensor parameters), static assert and branch conditions, and operands nested in other prelude calls. As with `T.const`, the operand can be any admitted value, so `T.dynamic(5, dtype=7)` is admitted. It is rejected everywhere else, including kernel, statement and iterator positions and a direct function's return value ([coordinator decision Q1 (a), tier A](https://github.com/VeriInfra-Lab/VeriTile-2/issues/84#issuecomment-7284845896)). A second client exercises typed objects constructed directly. Run `python3 scripts/generate_tilelang_surface.py --check --check-accepted` to compare the live results with the pinned matrix. `exportedNames` in `VeriTile/TileLang/DSL/Exports.lean` is generated from the same facts and is a recorded definition under the signed exclusion theorems. When the TileLang pin is bumped, the coordinator does not accept a change of `exportedNames` with `--accept-definitions`. The change goes to the user for re-signing, with the added and removed exports and the result of rerunning the instruction scan described under [Explicit exclusions](#explicit-exclusions). [Live classifier](../tests/lean/TileLangAcceptanceSurface.lean) · [Hand-constructed clients](../tests/lean/TileLangManualAcceptance.lean)
 
 Each row identifies the basis and admitted shape. The table below gives shorthand for the observed pairs in the nine-root census. Numbers count positional operands; keywords are required in each stated alternative, may change order, and cannot repeat. A cited root witnesses the occurrence even when its outer form independently fails admission. [Complete call matrix](generated/TileLangCallMatrix.md) · [Census](census/MinimalSyntax.md#tilelang) · [Complete public roots](../tests/lean/TileLangPinnedRoots.lean)
 
@@ -59,7 +59,7 @@ Each row identifies the basis and admitted shape. The table below gives shorthan
 | `T.alloc_shared` | 2 or 1 + `dtype` | 7 | accepted | 1 |
 | `T.gemm` | 3, optionally + `transpose_A`, `transpose_B`, `policy`, or both `transpose_B, policy` | 7 | accepted | 1 |
 | `T.Parallel` | 1 or 2 | 6 | accepted | 1 |
-| `T.Pipelined` | 1 or 2 + `num_stages` in either case | 6 | accepted | 1 |
+| `T.Pipelined` | 1 or 2, optionally + `num_stages` | 6 | accepted | 1 |
 | `T.clear` | 1 | 6 | accepted | 2 |
 | `T.exp2` | 1 | 5 | accepted | 1 |
 | `T.const` | 1 | 4 | accepted | 6 |
@@ -67,7 +67,7 @@ Each row identifies the basis and admitted shape. The table below gives shorthan
 | `T.max` | 2 | 3 | accepted | 1 |
 | `T.reduce_sum` | 3 or 2 + `dim` | 3 | accepted | 1 |
 | `(local function: undecorated)` | 1; `make_dq_layout(dQ)` | 2 | accepted with the original top-level declaration | 3–4 |
-| `range` | 1 | 2 | accepted | 2 |
+| `range` | 1, 2 or 3 | 2 | accepted | 2 |
 | `T.Layout` | 2; the second operand is a coordinate lambda | 2 | accepted | 3 |
 | `T.annotate_layout` | 1 | 2 | accepted | 3 |
 | `T.empty` | 2 | 2 | accepted | 8 |
@@ -91,7 +91,7 @@ Each row identifies the basis and admitted shape. The table below gives shorthan
 | `Expr` | A listed effectful call or a declared local macro as a statement | 9 | `operation` |
 | `With` | `T.Kernel` with one name or a coordinate tuple; `T.ws(role)` | 9 | `kernel`, `grid`, `role` |
 | `Assign` | Name, name tuple, or subscript followed by `=` and an expression | 8 | `binding` |
-| `For` | One binder per `T.Parallel` dimension, one binder for `T.Pipelined` or `range` | 8 | `loop` |
+| `For` | One binder per `T.Parallel` dimension or `T.Persistent` domain entry, one binder for the other [loop forms](#loop-forms) | 8 | `loop` |
 | `AnnAssign` | Named `T.Tensor` annotation | 4 | `tensorStmt` |
 | `If` | Runtime or captured condition in the kernel, static branch in the factory, optional else suite | 4 | `branch`, `staticBranch` |
 | `Return` | Expression in a kernel or helper; the declared prim_func in a factory | 4 | `returnStmt`, `factory` |
@@ -220,6 +220,20 @@ Both functions fail closed: the following are errors and never acquire another m
 Neither function decides admission.
 
 `Allocation.read σ running reader a c t offset` reads cell `offset` of the allocation for thread `t` of CTA `c` from the S1 state `DistState`. If the space is not live for the given running threads (`Space.live`), the read fails with `notLive`. If `reader` may not access it, the read fails with `notAccessible`. Otherwise it returns `σ.cell` at the allocation's address. `Allocation.read_eq_ok_iff` states this; `Allocation.read_not_live` states the lifetime failure. The running threads are a parameter: #90's segment projection supplies them. The Dist step relation has no liveness premise; there a pending transfer into a space that is not live is a `Fault` ([#799](https://github.com/VeriInfra-Lab/VeriTile-2/issues/799), [DeliveryPremises.md](dist/DeliveryPremises.md)). [Allocations](../VeriTile/TileLang/DSL/Alloc.lean) · [Public client](../tests/lean/TileLangAlloc.lean)
+
+## Loop forms
+
+A3.5 ([#87](https://github.com/VeriInfra-Lab/VeriTile-2/issues/87)) admits these loop headers in iterator position, following [`tilelang/language/loop.py`](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/tilelang/language/loop.py) at the pin. Operands are positional unless a keyword is named.
+
+| Header | Operands | Binders |
+| --- | --- | --- |
+| `T.Serial`, `T.serial`, Python `range` | `stop`, `start, stop` or `start, stop, step` | 1 |
+| `T.Vectorized`, `T.vectorized` | `stop` or `start, stop` | 1 |
+| `T.Parallel` | 1 or 2 extents | one per extent |
+| `T.Pipelined` | `stop` or `start, stop`, optionally with `num_stages` (default 0, as at the pin) | 1 |
+| `T.Persistent` | a non-empty domain list, `wave_size`, `index`, and optionally `group_size` (positional or keyword) | one per domain entry |
+
+Other keywords, such as `annotations`, `order`, `stage`, `coalesced_width` and `loop_layout`, fail admission. `T.Unroll` and `T.unroll` stay unadmitted. `Statement.loopForm` elaborates an admitted header to a `LoopForm`: a schedule and one range (`start`, `stop`, `step`) per binder. Bounds and annotations stay source values. The step's meaning (a negative step counts down; a zero step is an error of the pinned frontend) is not modelled here and belongs to A5 ([coordinator decision D1 (a), tier A](https://github.com/VeriInfra-Lab/VeriTile-2/issues/87#issuecomment-7525571723)). `T.Pipelined(n, num_stages=k)` therefore keeps `k` as the name `k`. `Program.loops` lists the loop forms of an admitted program. `LoopForm.parallelObligation?` is the hook on which A5.7 ([#101](https://github.com/VeriInfra-Lab/VeriTile-2/issues/101)) states non-interference; only `T.Parallel` loops carry it. `T.Pipelined` and `T.Persistent` keep `num_stages`, `wave_size`, `index` and `group_size` as markers for A5.8 ([#102](https://github.com/VeriInfra-Lab/VeriTile-2/issues/102)). `LoopForm.erasePipelining` replaces a pipelined schedule by a serial one over the same ranges and body. Persistent loops are not erased here, because one block's persistent loop does not visit the whole domain. The theorems that erasure preserves meaning belong to A5.8. `Program.evalExprThread` rejects every loop; `Program.lower` lowers only `range` with one literal operand. [Loop forms](../VeriTile/TileLang/DSL/Loops.lean) · [Tests](../tests/lean/TileLangLoops.lean)
 
 ## Lowering and asynchronous transfers
 

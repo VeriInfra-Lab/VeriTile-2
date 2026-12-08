@@ -48,6 +48,8 @@ private def forms (field : String) : Bool := Id.run do
     | "empty" => (direct [binding one]).accepted
     | "Tensor" => (direct [binding one] [.annotate `A (.list [one]) (.ident `T.float32)]).accepted
     | "ws" => (direct [.role one [binding one]]).accepted
+    -- A3.5 (#87): one binder per domain entry, so the uniform one-binder probe cannot reach it.
+    | "Persistent" => (direct [.loop [`x, `y] n [.pos (.list [one, one]), .pos one, .pos one] [binding one]]).accepted
     | "Layout" => (direct [binding (.layout (.list [one]) [`i] (.ident `i))]).accepted
     | "prim_func" => (factory `outer).accepted
     | "macro" => (factory `outer [⟨`work, [], [binding one]⟩]).accepted
