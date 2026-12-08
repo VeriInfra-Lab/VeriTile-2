@@ -2,18 +2,19 @@
 exploration of the S4 `step` (`VeriTile/Dist/Explore/Exhaustive.lean`).
 
 Instance: the one-channel hand transcription of `tests/lean/dist/Tutorial01.lean` (one
-producer CTA on rank 0, one consumer CTA on rank 1, one queue slot, two inputs), with
-the consumer storing what it loads into `output[q]` (T01:136) so that the final state
-shows what was received. Original (T01): `gpu`-scoped waits. Fixed (Appendix A): `sys`-scoped
-waits and an extra `__fence("acq_rel", "sys")` before each notify; `consume_token` has no
-event. Both D6 readings of `dl.wait` (`eq`, `ge`) are run.
+producer CTA on rank 0, one consumer CTA on rank 1, one queue slot), with the consumer
+storing what it loads into `output[q]` (T01:136) so that the final state shows what was
+received. Original (T01): `gpu`-scoped waits. Fixed (Appendix A): `sys`-scoped waits and an
+extra `__fence("acq_rel", "sys")` before each notify; `consume_token` has no event. Both D6
+readings of `dl.wait` (`eq`, `ge`) are run. One input is explored without the reduction, so
+`explore_complete` applies; two inputs (the slot reused) only with it.
 
 Under `step` (interleaving, one value per cell) scope does not change outcomes: both
-variants have the one final state `out0 = in0, out1 = in1`. The original's defect is a
-race (`not_detRaceFree` in `tests/lean/dist/Tutorial01.lean`), not a final state.
-Negative controls: without the consumer's wait the explorer finds stale-read final
-states; with a wait threshold nobody writes it finds no complete schedule and reports
-deadlocked prefixes. -/
+variants have the one final state `out_q = in_q`. The original's defect is a race
+(`not_detRaceFree` in `tests/lean/dist/Tutorial01.lean`), not a final state.
+Negative controls: without the consumer's wait the explorer finds a stale-read final
+state; with a wait threshold nobody writes it finds no complete schedule and reports
+deadlocked prefixes; without a symmetric heap the producer's first group is a fault. -/
 import VeriTile.Dist.Explore.Exhaustive
 import VeriTile.Meta.StatementAudit
 
@@ -40,6 +41,8 @@ structure Variant where
   consumerWaits : Bool := true
   /-- Negative control: the consumer's wait threshold for round `q`. -/
   consumerTarget : Nat → Nat := fun q => 2 * q + 1
+  /-- Negative control: `false` makes the peer's queue and signal inaccessible. -/
+  symmetric : Bool := true
 
 /-- One source event; the argument is the last value the agent loaded. -/
 abbrev Step := Option MemCell → Emission
@@ -95,7 +98,7 @@ def writes : CellWrites where
 def launch (v : Variant) : Launch PC where
   program := program v
   start a := if a = producer ∨ a = consumer then some (0, none) else none
-  symm _ := true
+  symm _ := v.symmetric
   reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
@@ -169,6 +172,12 @@ def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
 #guard [false, true].all fun reduce =>
   let r := report { fixed .eq with consumerTarget := fun _ => 99 } reduce
   exhaustive r && r.finals.isEmpty && r.schedules == 0 && !r.deadlocks.isEmpty
+
+-- Negative control: without a symmetric heap the producer may not touch the peer's
+-- signal, so its first group has no move (a fault, reported with the deadlocks).
+#guard
+  let r := report { fixed .eq with symmetric := false }
+  exhaustive r && r.finals.isEmpty && !r.deadlocks.isEmpty
 
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_sound
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_complete
