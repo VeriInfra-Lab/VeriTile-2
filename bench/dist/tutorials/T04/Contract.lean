@@ -1,13 +1,20 @@
 import bench.dist.tutorials.T04.Proofs.GridCompleted
+import bench.dist.tutorials.T04.Proofs.HostReturnGrid
 
 /-! Public contract surface for Tutorial 04 (`all_to_all_kernel`, K6) variable-length
 all-to-all across arbitrary `W × W` grids.
 
-Exposes the parameterized communication-projection launch (`Params`, `Params.launch`),
-its capacity and signal-initialization preconditions (`FitsCapacity`, `InitializedSignals`),
-the source-staged split-header invariant (`HeaderInput`), and the direct source-correspondence
-theorems connecting `Params.dataTx`, `Params.headerTx`, `Params.notify`, `Params.waitFor`, and
-`Params.putsThreshold` to the compiled repaired BF16 K6 quotations in `Kernels.lean`. -/
+Exposes:
+- The parameterized communication-projection launch (`GridParams`, `Params.launch`) and the
+  single-scheduler full-grid host-return launch (`hostReturnLaunch`, combining all `W × W`
+  repaired K6 CTAs and all `W` per-rank host-return reader actors `hostActor d = .rank d.val`
+  with non-empty read footprint `hostReadSet` under arbitrary `reach : ShmemReach`, including
+  strict `.ownRank` and `.global`).
+- Capacity and signal preconditions (`FitsCapacity`, `InitializedSignals`, `FreshSignals`).
+- The source-staged split-header invariant (`HeaderInput`).
+- Direct source-correspondence theorems connecting `Params.dataTx`, `Params.headerTx`,
+  `Params.notify`, `Params.waitFor`, and `Params.putsThreshold` to the compiled repaired BF16 K6
+  quotations in `Kernels.lean`. -/
 
 namespace VeriTile.Bench.T04
 open VeriTile.Dist
@@ -16,6 +23,11 @@ abbrev GridParams := GridCompleted.Params
 abbrev HeaderInput := Delivered.HeaderInput
 abbrev FitsCapacity := GridCompleted.Params.FitsCapacity
 abbrev InitializedSignals := GridCompleted.Params.InitializedSignals
+abbrev FreshSignals := HostReturnGrid.FreshSignals
+abbrev hostReturnLaunch := HostReturnGrid.launch
+abbrev hostActor := @HostReturnGrid.hostActor
+abbrev hostJoin := HostReturnGrid.hostJoin
+abbrev hostReadSet := HostReturnGrid.hostReadSet
 
 /-- Dispatch parameters for a `W`-rank grid with `e` experts per rank, slot capacity `M`,
 payload width `H`, buffer half `bank`, round signal `roundCount`, and per-rank expert counts. -/

@@ -20,12 +20,15 @@ EXPECTED = Counter({
     # used only through `counterCut` in `Producer.lean`; verified mechanically below.
     (MOE, "VeriTile.Bench.MoE.D4.moe_gather_rs_grouped_gemm_persistent_kernel.kernel"): 1,
     (PUBLISH, "VeriTile.Bench.MoeReduceRS.nonPersistentPublish"): 1,
-    # Source-correspondence-only D5 excerpts ending inside `if thread_idx == 0:`
-    # with no closing `__syncthreads()`: `nonPersistentPublish` (D5:395-401) ends
-    # its kernel, whereas `persistentPublish` (D5:476-482) closes the persistent
-    # loop body at D5:438 so only the excerpt is terminal (next iteration loads
-    # 443/446 and the C store 474 follow thread 0's branch with no `__syncthreads`).
-    # A proof over the persistent loop must not reuse this ordinary reading.
+    # D5 excerpts ending inside `if thread_idx == 0:` with no closing `__syncthreads()`:
+    # - `nonPersistentPublish` (D5:395-401, A14 exception E3, extended on E5-style
+    #   conditions by owner decision list d5-optout option B, 2026-12-08, #1273) ends
+    #   its kernel; used only through `private def counterCut` in D5 `Producer.lean`
+    #   (plus `d5NonPersistentPublishNoRegionRoster` in `MoeReturn.lean`), checked below.
+    # - `persistentPublish` (D5:476-482, A14 exception E4) closes the persistent loop
+    #   body at D5:438 so only the excerpt is terminal (next iteration loads 443/446
+    #   and the C store 474 follow thread 0's branch with no `__syncthreads`); source
+    #   correspondence only. A proof over the persistent loop must not reuse it.
     (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.nonPersistentPublish"): 1,
     (AR_PUBLISH, "VeriTile.Bench.MoeReduceAR.persistentPublish"): 1,
     (NEGATIVES, "guarded rejection"): 2,
@@ -44,8 +47,12 @@ EXPECTED_PYTHON = {
 # Conservative elsewhere: a bare `persistentPublish` token in any module
 # importing the D5 kernels counts as a use.
 AR_MODULE = "bench.dist.moe.moe_reduce_ar.Kernels"
+AR_PRODUCER = "bench/dist/moe/moe_reduce_ar/Proofs/Producer.lean"
+MOE_RETURN = "tests/lean/dist/MoeReturn.lean"
 PERSISTENT = "persistentPublish"
-PERSISTENT_ALLOWED = {AR_PUBLISH, "tests/lean/dist/MoeReturn.lean"}
+PERSISTENT_ALLOWED = {AR_PUBLISH, MOE_RETURN}
+AR_NONPERSISTENT = "nonPersistentPublish"
+AR_NONPERSISTENT_ALLOWED = {AR_PUBLISH, MOE_RETURN, AR_PRODUCER}
 E5_KERNEL = "moe_gather_rs_grouped_gemm_persistent_kernel"
 E5_ALLOWED = {MOE, PRODUCER}
 
@@ -78,24 +85,31 @@ def check(root=ROOT):
         raise ValueError(f"unreviewed opt-outs {dict(found - EXPECTED)}, missing {dict(EXPECTED - found)}")
     print("Five reviewed ordinary MoE declarations and two rejection clients match the allowlist.")
     check_no_persistent_consumer(root, lean_files)
+    check_d5_nonpersistent_countercut_only(root, lean_files)
     check_e5_countercut_only(root, lean_files)
     check_python_generated_optouts(root)
 
 
-def check_no_persistent_consumer(root, files):
+def _seeing_module(root, files, target_module):
+    """Return `(seeing, codes)` for files that transitively import `target_module`."""
     modules, imports, codes = {}, {}, {}
     for name in files:
         code = lean_code_mask((root / name).read_text())
         modules[".".join(Path(name).with_suffix("").parts)] = name
         imports[name] = {m for line in re.findall(r"^import\s+(.*)$", code, re.M) for m in line.split()}
         codes[name] = code
-    seeing = {name for name in files if AR_MODULE in imports[name]}
+    seeing = {name for name in files if target_module in imports[name]}
     while True:
         more = {name for name in files
                 if any(modules.get(m) in seeing for m in imports[name])} - seeing
         if not more:
             break
         seeing |= more
+    return seeing, codes
+
+
+def check_no_persistent_consumer(root, files):
+    seeing, codes = _seeing_module(root, files, AR_MODULE)
     users = sorted(name for name in seeing - PERSISTENT_ALLOWED
                    if re.search(r"\b" + PERSISTENT + r"\b", codes.get(name, "")))
     if users:
@@ -104,6 +118,81 @@ def check_no_persistent_consumer(root, files):
     if not any(re.search(r"\bMoeReduceAR\.persistentPublish\b", codes.get(n, "")) for n in PERSISTENT_ALLOWED):
         raise ValueError("E4 regionPrograms = none theorem not found")
     print(f"MoeReduceAR.{PERSISTENT} (E4) has no consumer outside {sorted(PERSISTENT_ALLOWED)}.")
+
+
+def _col0_segments(code):
+    """Split masked Lean code at every line starting in column 0 (`^\\S`).
+    Returns `(header_line, segment_text)` pairs covering every byte of `code`
+    so attributes (`@[...]`), `opaque`, `notation`, `open ... renaming`,
+    `variable`, and bare preamble lines cannot hide inside a preceding decl."""
+    starts = [m.start() for m in re.finditer(r"^\S", code, re.M)]
+    segments = []
+    if starts and starts[0] > 0:
+        segments.append(("", code[:starts[0]]))
+    elif not starts and code.strip():
+        segments.append(("", code))
+    for idx, start in enumerate(starts):
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(code)
+        seg = code[start:end]
+        header = seg.splitlines()[0] if seg else ""
+        segments.append((header, seg))
+    return segments
+
+
+def check_d5_nonpersistent_countercut_only(root, files):
+    """Verify D5 `MoeReduceAR.nonPersistentPublish` (E3, #1273) is used only via `Producer.counterCut` and `MoeReturn`'s `regionPrograms = none` theorem."""
+    seeing, codes = _seeing_module(root, files, AR_MODULE)
+    # Remaining textual gap: `AR_PUBLISH` (`bench/dist/moe/moe_reduce_ar/Kernels.lean`)
+    # is allowed whole, so an alias or re-export defined inside `Kernels.lean` itself
+    # is not caught by this check. Inside `MoeReturn.lean` and `Producer.lean`, splitting
+    # at every column-0 line fails closed on attributes, `opaque`, `notation`, `open ... renaming`, etc.
+    other_users = sorted(
+        name for name in seeing - AR_NONPERSISTENT_ALLOWED
+        if re.search(r"\b" + AR_NONPERSISTENT + r"\b", codes.get(name, ""))
+    )
+    qualified_other = sorted(
+        name for name in set(files) - AR_NONPERSISTENT_ALLOWED
+        if re.search(r"\bMoeReduceAR\." + AR_NONPERSISTENT + r"\b", codes.get(name, ""))
+    )
+    bad = sorted(set(other_users) | set(qualified_other))
+    if bad:
+        raise ValueError(
+            f"MoeReduceAR.{AR_NONPERSISTENT} (A14 exception E3, #1273) is counterCut-only; referenced in {bad}"
+        )
+    if MOE_RETURN not in codes:
+        raise ValueError(f"E3 regionPrograms = none module {MOE_RETURN} not found")
+    # Match both qualified `MoeReduceAR.nonPersistentPublish` and bare `nonPersistentPublish`,
+    # while excluding D4's `MoeReduceRS.nonPersistentPublish`.
+    d5_return_pat = re.compile(r"(?<!MoeReduceRS\.)\b" + AR_NONPERSISTENT + r"\b")
+    return_segs = [
+        header for header, seg in _col0_segments(codes[MOE_RETURN])
+        if d5_return_pat.search(seg)
+    ]
+    if len(return_segs) != 1 or not re.match(r"^theorem\s+d5NonPersistentPublishNoRegionRoster\b", return_segs[0]):
+        raise ValueError(
+            f"{MOE_RETURN}: MoeReduceAR.{AR_NONPERSISTENT} must appear only in "
+            f"`theorem d5NonPersistentPublishNoRegionRoster`, found in {return_segs}"
+        )
+    if AR_PRODUCER in codes:
+        producer_code = codes[AR_PRODUCER]
+        prod_pat = re.compile(r"\b" + AR_NONPERSISTENT + r"\b")
+        prod_segs = [
+            header for header, seg in _col0_segments(producer_code)
+            if prod_pat.search(seg)
+        ]
+        if len(prod_segs) != 1 or not re.match(r"^private\s+def\s+counterCut\b", prod_segs[0]):
+            raise ValueError(
+                f"{AR_PRODUCER}: {AR_NONPERSISTENT} must appear only in `private def counterCut`, found in {prod_segs}"
+            )
+        print(
+            f"MoeReduceAR.{AR_NONPERSISTENT} (E3, #1273) is referenced only via "
+            f"{AR_PRODUCER}:counterCut and {MOE_RETURN}:d5NonPersistentPublishNoRegionRoster."
+        )
+    else:
+        print(
+            f"MoeReduceAR.{AR_NONPERSISTENT} (E3, #1273) has no consumer outside "
+            f"{AR_PUBLISH} and {MOE_RETURN}:d5NonPersistentPublishNoRegionRoster ({AR_PRODUCER} not yet present)."
+        )
 
 
 def _top_level_decls(code):
