@@ -3125,6 +3125,27 @@ theorem overlapPremises :
     (((y.program a).segment 2).run initialized).map (fun s => (s.cell (cells 4)).readAs .nat) =
       some (some 18) := ⟨valid, rfl, rfl, rfl⟩
 
+/-- #244 non-vacuity. `overlap` applies to this layout: both launches are safe and
+complete, and both attain the accumulator value 18 = 7 + 11 at the end of a real
+complete schedule. The delayed launch's output is obtained through `DistEquiv`. -/
+theorem overlapWitness :
+    let x := layout.launch environment (eager [] layout.chunks)
+    let y := layout.launch environment (delayed layout.chunks)
+    let read := fun m : Addr → MemCell => (m (cells 4)).readAs .nat
+    Safe x Examples.exampleState ∧ Completes x Examples.exampleState ∧
+      Safe y Examples.exampleState ∧ Completes y Examples.exampleState ∧
+      CompleteOutput x Examples.exampleState read (some 18) ∧
+      CompleteOutput y Examples.exampleState read (some 18) := by
+  intro x y read
+  obtain ⟨sx, cx, sy, cy, eq⟩ := overlap layout environment Examples.exampleState valid read
+  obtain ⟨-, -, final⟩ := OverlapProof.consumer_correct valid (OverlapProof.eager_consumer layout.chunks)
+  obtain ⟨sched, f, run, done, quiet⟩ := cx
+  have out : CompleteOutput x Examples.exampleState read (some 18) :=
+    ⟨sched, f, run, done, by simp only [read]; rw [final _ _ run done]; rfl⟩
+  exact ⟨sx, ⟨sched, f, run, done, quiet⟩, sy, cy, out, (eq _).mp out⟩
+
+#axiomsClean overlapWitness
+
 end Example
 
 /- With a first receiver segment no foreign program can already have an HB
@@ -3235,6 +3256,16 @@ theorem first_wait_removed :
     · apply firstTileNoHB (a := b) (reads := cutB.reads s') (writes := cutB.writes s') rfl
       intro i lt x h
       interval_cases i <;> cases h <;> decide
+
+/-- #244 negative example. Removing the first chunk's wait from the overlapped
+receiver leaves every premise of `overlap` in place (`Example.valid`) and fails
+through an actual race, so the launch is not `Safe`. -/
+theorem first_wait_unsafe : Example.layout.Valid (Examples.exampleEnv w) s ∧ ¬ Safe l s := by
+  refine ⟨Example.valid, fun ⟨_, drf, _⟩ => ?_⟩
+  obtain ⟨final, run, race⟩ := first_wait_removed
+  exact drf _ _ run race
+
+#axiomsClean first_wait_unsafe
 
 end OverlapRegression
 
