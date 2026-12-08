@@ -598,6 +598,162 @@ theorem comm_delivery_agent {l : Launch P} (sound : SoundLaunch l)
   · show t1.pc = final.pc
     rw [pt1, pz, Function.update_self]
 
+/-! ### Two deliveries -/
+
+theorem comm_delivery_delivery {l : Launch P}
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {s s1 final : Config P} {n1 n2 : Nat} {r1 r2 : Resources}
+    (f1 : step l s (.delivery n1) s1) (f2 : step l s1 (.delivery n2) final)
+    (h1 : DeliveryReserves s n1 r1) (h2 : DeliveryReserves s n2 r2) (apart : Independent r1 r2) :
+    ∃ sw, Run l s [.delivery n2, .delivery n1] sw ∧ sw.mem = final.mem ∧ sw.pc = final.pc := by
+  cases f1 with
+  | @deliver pre1 post1 o1 b1 old1 out1 bound1 counter1 ordered1 sig1 access1 free1 =>
+  set s1 : Config P := { s with
+      mem := deliverMemory l.cells s.toMachine o1 b1 old1
+      pending := pre1 ++ post1
+      history := s.history ++ [.delivered o1.owner o1.transfer o1.start] } with hs1
+  cases f2 with
+  | @deliver pre2 post2 o2 b2 old2 out2 bound2 counter2 ordered2 sig2 access2 free2 =>
+  change pre1 ++ post1 = pre2 ++ o2 :: post2 at out2
+  have m1 : o1 ∈ s.pending := by rw [out1]; simp
+  have m2 : o2 ∈ s.pending := by
+    have : o2 ∈ pre1 ++ post1 := by rw [out2]; simp
+    rw [out1]; rcases List.mem_append.1 this with h | h <;> simp [h]
+  obtain ⟨own1, _, acc1, src1, ctr1⟩ := h1.2 o1 m1 rfl
+  obtain ⟨own2, _, acc2, src2, ctr2⟩ := h2.2 o2 m2 rfl
+  have keysW1 := deliverKeys_sub (data := deliverData s.toMachine o1) bound1 acc1
+  have keysW2 := deliverKeys_sub (data := deliverData s.toMachine o2) bound2 acc2
+  obtain ⟨sigR1, dataEq1⟩ := deliver_reads bound1 acc1 src1
+  obtain ⟨sigR2, dataEq2⟩ := deliver_reads bound2 acc2 src2
+  have out12 : ∀ q, q ∈ r2.reads ∨ q ∈ r2.writes → q ∉ deliverKeys o1 (deliverData s.toMachine o1) b1 :=
+    fun q hq hk => writes_apart apart (keysW1 q hk) hq
+  have out21 : ∀ q, q ∈ r1.reads ∨ q ∈ r1.writes → q ∉ deliverKeys o2 (deliverData s.toMachine o2) b2 :=
+    fun q hq hk => writes_apart (independent_symm apart) (keysW2 q hk) hq
+  have ctrNe : b1.counter ≠ b2.counter := fun e =>
+    Set.disjoint_left.1 apart.2.2.2.1 (ctr1 b1 bound1) (e ▸ ctr2 b2 bound2)
+  -- pending lists, up to permutation
+  have perm1 : s.pending.Perm (o1 :: o2 :: (pre2 ++ post2)) := by
+    rw [out1]; refine List.perm_middle.trans (List.Perm.cons _ ?_)
+    rw [out2]; exact List.perm_middle
+  obtain ⟨A, B, sOut⟩ := List.append_of_mem m2
+  have permAB : (A ++ B).Perm (o1 :: (pre2 ++ post2)) := by
+    have := (sOut ▸ perm1 : (A ++ o2 :: B).Perm _)
+    exact (List.perm_middle.symm.trans (this.trans (List.Perm.swap _ _ _))).cons_inv
+  have inAB : ∀ z ∈ A ++ B, z = o1 ∨ z ∈ pre2 ++ post2 := fun z hz => by
+    simpa using permAB.mem_iff.1 hz
+  obtain ⟨C, D, abOut⟩ := List.append_of_mem (permAB.mem_iff.2 List.mem_cons_self)
+  have inCD : ∀ z ∈ C ++ D, z ∈ pre2 ++ post2 := fun z hz =>
+    ((List.perm_middle.symm.trans (abOut ▸ permAB)).cons_inv).mem_iff.1 hz
+  have sub21 : ∀ z ∈ pre2 ++ post2, z ∈ pre1 ++ post1 := fun z hz => by
+    rw [out2]; rcases List.mem_append.1 hz with h | h <;> simp [h]
+  have tr1 : s1.trace = s.trace ++ [(o1.owner, .complete o1.transfer)] := trace_deliver _ _ _ _
+  -- the second delivery first, from `s`
+  have cnt2 : b2.op = .add → s1.count? l.initialCount b2.counter = s.count? l.initialCount b2.counter :=
+    fun add => count_eq (fun p hp => deliver_other canonical _ _ _ _ (out12 p (.inl (sigR2 p add hp))))
+      (fun _ => by
+        rw [tr1, ← List.append_nil (s.trace ++ _), value_skip_complete, List.append_nil]
+        intro b' hb' e; cases bound1.symm.trans hb'; exact ctrNe e)
+  have d2 : step l s (.delivery o2.start) { s with
+      mem := deliverMemory l.cells s.toMachine o2 b2 old2
+      pending := A ++ B
+      history := s.history ++ [.delivered o2.owner o2.transfer o2.start] } :=
+    step.deliver sOut bound2 (fun add => (cnt2 add).symm.trans (counter2 add))
+      (fun prior hp h => by
+        rcases inAB prior hp with rfl | hp
+        · obtain ⟨_, _, ⟨c, _, _, cx, cy, _⟩, _⟩ := h
+          exact no_common_caller apart own1 own2 cx cy
+        · exact ordered2 prior hp (fencedBefore_mono (occs := [_]) rfl h))
+      sig2 access2
+      (fun k p m hk other ho hp => by
+        rcases inAB other ho with rfl | ho
+        · exact writes_apart apart ((acc1 .store p .plain (by simp [Event.accesses, hp])).2 rfl)
+            (kind_mem (acc2 k p m hk))
+        · exact free2 k p m hk other ho hp)
+  set t1 : Config P := { s with
+      mem := deliverMemory l.cells s.toMachine o2 b2 old2
+      pending := A ++ B
+      history := s.history ++ [.delivered o2.owner o2.transfer o2.start] } with ht1
+  have trT : t1.trace = s.trace ++ [(o2.owner, .complete o2.transfer)] := trace_deliver _ _ _ _
+  have cnt1 : b1.op = .add → t1.count? l.initialCount b1.counter = s.count? l.initialCount b1.counter :=
+    fun add => count_eq (fun p hp => deliver_other canonical _ _ _ _ (out21 p (.inl (sigR1 p add hp))))
+      (fun _ => by
+        rw [trT, ← List.append_nil (s.trace ++ _), value_skip_complete, List.append_nil]
+        intro b' hb' e; cases bound2.symm.trans hb'; exact ctrNe e.symm)
+  have d1 : step l t1 (.delivery o1.start) { t1 with
+      mem := deliverMemory l.cells t1.toMachine o1 b1 old1
+      pending := C ++ D
+      history := t1.history ++ [.delivered o1.owner o1.transfer o1.start] } :=
+    step.deliver abOut bound1 (fun add => (cnt1 add).trans (counter1 add))
+      (fun prior hp h => ordered1 prior (sub21 prior (inCD prior hp))
+        (fencedBefore_of_appended (occs := [_]) rfl
+          (fun z hz c md ev => absurd ev (delivered_not_fence o2 z hz c md)) h))
+      sig1 access1
+      (fun k p m hk other ho hp => free1 k p m hk other (sub21 other (inCD other ho)) hp)
+  refine ⟨_, .cons d2 (.cons d1 (.nil _)), ?_, ?_⟩
+  · obtain ⟨dn1, dc1⟩ := deliver_frame canonical s.toMachine o1 b1 old1
+    obtain ⟨dn2, dc2⟩ := deliver_frame canonical s.toMachine o2 b2 old2
+    have dataT1 : deliverData t1.toMachine o1 = deliverData s.toMachine o1 :=
+      dataEq1 _ _ (fun q hq => deliver_other canonical _ _ _ _ (out21 q (.inl hq)))
+    have dataS2 : deliverData s1.toMachine o2 = deliverData s.toMachine o2 :=
+      dataEq2 _ _ (fun q hq => deliver_other canonical _ _ _ _ (out12 q (.inl hq)))
+    apply distState_ext
+    · show (deliverMemory l.cells t1.toMachine o1 b1 old1).numRanks =
+        (deliverMemory l.cells s1.toMachine o2 b2 old2).numRanks
+      rw [(deliver_frame canonical t1.toMachine o1 b1 old1).1,
+        (deliver_frame canonical s1.toMachine o2 b2 old2).1]
+      exact dn2.trans dn1.symm
+    · intro q
+      show (deliverMemory l.cells t1.toMachine o1 b1 old1).cell q =
+        (deliverMemory l.cells s1.toMachine o2 b2 old2).cell q
+      by_cases k1 : q ∈ deliverKeys o1 (deliverData s.toMachine o1) b1
+      · have k2 : q ∉ deliverKeys o2 (deliverData s.toMachine o2) b2 :=
+          out21 q (.inr (keysW1 q k1))
+        exact (deliver_key canonical t1.toMachine s.toMachine o1 b1 old1 dataT1
+          (by rw [dataT1]; exact k1)).trans
+          (deliver_other canonical s1.toMachine o2 b2 old2 (by rw [dataS2]; exact k2)).symm
+      · have k1' : q ∉ deliverKeys o1 (deliverData t1.toMachine o1) b1 := by rw [dataT1]; exact k1
+        by_cases k2 : q ∈ deliverKeys o2 (deliverData s.toMachine o2) b2
+        · exact (deliver_other canonical t1.toMachine o1 b1 old1 k1').trans
+            (deliver_key canonical s.toMachine s1.toMachine o2 b2 old2 dataS2.symm k2)
+        · have k2' : q ∉ deliverKeys o2 (deliverData s1.toMachine o2) b2 := by rw [dataS2]; exact k2
+          exact ((deliver_other canonical t1.toMachine o1 b1 old1 k1').trans
+            (deliver_other canonical s.toMachine o2 b2 old2 k2)).trans
+            ((deliver_other canonical s1.toMachine o2 b2 old2 k2').trans
+              (deliver_other canonical s.toMachine o1 b1 old1 k1)).symm
+    · intro z
+      show (deliverMemory l.cells t1.toMachine o1 b1 old1).context z =
+        (deliverMemory l.cells s1.toMachine o2 b2 old2).context z
+      rw [(deliver_frame canonical t1.toMachine o1 b1 old1).2,
+        (deliver_frame canonical s1.toMachine o2 b2 old2).2]
+      exact (congrFun dc2 z).trans (congrFun dc1 z).symm
+  · rfl
+
+/-! ### C1 over every choice -/
+
 end StepComm
+
+open StepComm in
+/-- UNSIGNED candidate (#51): C1 over every pair of choices, with a delivery reserved by
+`DeliveryReserves`. The agent/agent case is the signed `step_comm_canonical_reachable`. -/
+theorem step_comm_choices {l : Launch P} (sound : SoundLaunch l)
+    (canonical : ∀ s p v, l.cells.put s p v = s.putCell p v)
+    {σ₀ : DistState} {pre : Schedule} {s final : Config P} {a b : Choice}
+    (reach : Run l (l.initial σ₀) pre s)
+    (first : Run l s [a,b] final) (ra rb : Resources) (ha : ReservesAll l s a ra)
+    (hb : ReservesAll l s b rb) (apart : Independent ra rb) :
+    ∃ swapped, Run l s [b,a] swapped ∧ swapped.mem = final.mem ∧ swapped.pc = final.pc := by
+  obtain ⟨s1, f1, f2⟩ : ∃ s1, step l s a s1 ∧ step l s1 b final := by
+    cases first with | cons m r => cases r with | cons m' r' => cases r'; exact ⟨_, m, m'⟩
+  have cas := casCursors_run sound reach (casCursors_initial l σ₀)
+  cases a with
+  | agent x =>
+    cases b with
+    | agent y => exact step_comm_canonical_reachable sound canonical reach first ra rb ha hb apart
+    | delivery n =>
+      exact comm_agent_delivery sound canonical (pendingStart_run reach) cas f1 f2 ha hb apart
+  | delivery n =>
+    cases b with
+    | agent y => exact comm_delivery_agent sound canonical cas f1 f2 hb ha (independent_symm apart)
+    | delivery m => exact comm_delivery_delivery canonical f1 f2 ha hb apart
 
 end VeriTile.Dist
