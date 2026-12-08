@@ -1,4 +1,4 @@
-# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:90,143-180,233-276,572-633
+# Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/04-deepseek-infer-all2all.py:90,143-180,233-276,357,395-396,572-633
 # Licence: MIT
 # Changes: rewritten as a minimal example; compare the host expressions and BF16 control flow against the pinned tutorial; add mutation controls.
 """Check the pinned T04 kernels: complete bodies, folded K6 launches and their repairs, frontend diagnostics and host launches."""
@@ -44,12 +44,13 @@ PUT = 233  # the first block put; every store of the folded launches precedes it
 FENCE = 261  # libshmem_device.fence(), the last CTA event before thread 0's release (T04:262-270)
 # Exact frontend diagnostics of SourceCases.lean.in, one per definition, in file order.
 DIAGNOSTICS = [
-    '<input>:40:38: expected tritonDType',  # K6 complete: T04:192 pointer cast to FP8
+    'TritonExt PayloadForms: a pointer cast is accepted only of a pointer parameter',  # K6 complete: T04:192 casts the computed data_src_ptr
     'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # K6 dispatch folded, the rejected source program (decision list bm): T04:262-270 release (Q5(d))
     'TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access',  # K6 combine folded, the rejected source program (decision list bm)
-    "<input>:3:14: expected 'tl.max(', distributedCallExpr, extraCallExpr or profilerCallExpr",  # K8: T04:344
-    '<input>:7:28: expected tritonDType',  # K9: T04:387 pointer cast to FP8
-]
+]  # K8 and K9 elaborate through the opt-in PayloadForms module (#1290)
+QUANT = ('_quant_kernel', '_dequant_kernel')
+SCALE_MASK = 357  # K8's scale mask; K9 writes the row-bounded form at T04:395-396
+K9_SCALE_MASK = 395
 
 
 def function(module, name):
@@ -128,6 +129,31 @@ def check_bodies(original, module, fixture, kernels, abi=ABI, folded=FOLDED):
                     + kept[at[0] + 1:])
         require(check(as_source(k6, repaired), kernels, A2A, definition + '_repaired', *abi[A2A]))
     require(check_statement_function(original, kernels, 'ceil_div', 'ceil_div'))
+
+
+def scale_mask(fn, line):
+    found = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and n.lineno == line
+             and [ast.unparse(t) for t in n.targets] == ['scale_mask']]
+    if len(found) != 1:
+        raise ValueError(f'{fn.name}: T04:{line} is no longer the scale mask')
+    return found[0]
+
+
+def check_quant(original, module, quant):
+    """K8 and K9 complete, and K8 fixed: the pinned K8 with K9's row-bounded scale mask (#1290)."""
+    for name in QUANT:
+        require(check(original, quant, name, name, *ABI[name]))
+    k8 = function(module, '_quant_kernel')
+    bare = scale_mask(k8, SCALE_MASK)
+    bounded = scale_mask(function(module, '_dequant_kernel'), K9_SCALE_MASK)
+    if ast.unparse(bare.value) != 'tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i':
+        raise ValueError('K8 scale mask changed')
+    if ast.unparse(bounded.value) != 'off_m[:, None] < m and tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i':
+        raise ValueError('K9 scale mask changed')
+    fixed = copy.deepcopy(k8)
+    target = scale_mask(fixed, SCALE_MASK)
+    target.value = copy.deepcopy(bounded.value)
+    require(check(as_source(fixed), quant, '_quant_kernel', '_quant_kernel_fixed', *ABI['_quant_kernel']))
 
 
 def check_quiet_bodies(kernels, quiet_bodies):
@@ -267,6 +293,17 @@ def main():
     fixture = (HERE / 'SourceCases.lean.in').read_text()
     kernels = (HERE / 'Kernels.lean').read_text()
     check_bodies(original, module, fixture, kernels)
+    quant = (HERE / 'QuantKernels.lean').read_text()
+    check_quant(original, module, quant)
+    bounded = "        scale_mask = off_m[:, None] < m and (tl.arange(\n            0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i)\n"
+    bare = "        scale_mask = tl.arange(0, UNROLL_FACTOR)[None, :] < NUM_GROUPS - i\n"
+    cut = quant.index('def _quant_kernel_fixed')
+    rejects('K8 fixed without the row bound', lambda: check_quant(
+        original, module, quant[:cut] + quant[cut:].replace(bounded, bare, 1)))
+    rejects('K8 fixed bounds the group mask instead', lambda: check_quant(
+        original, module, quant[:cut] + quant[cut:].replace('< m and (off_n', '< m - 1 and (off_n', 1)))
+    rejects('K9 scale mask without the row bound', lambda: check_quant(
+        original, module, quant[:quant.rindex(bounded)] + bare + quant[quant.rindex(bounded) + len(bounded):]))
     quiet_bodies = (HERE / 'Proofs' / 'IssuerQuiet.lean').read_text()
     check_quiet_bodies(kernels, quiet_bodies)
     quiet = '    libshmem_device.quiet()\n'
@@ -310,8 +347,8 @@ def main():
     rejects('repair in the source', lambda: check_bodies(
         original, module, fixture[:last] + barrier + fixture[last + len('    libshmem_device.fence()\n'):], kernels))
     check_diagnostics(fixture)
-    print('T04 passed: 4 complete body/ABI checks, the compiled K7, 2 folded K6 launches as rejected source '
-          'programs and their compiled repaired launches, K5, 5 host launches, 9 original rejection controls, both b1 source splices, 6 b1/host rejection controls, the BF16 host read points and '
+    print('T04 passed: 4 complete body/ABI checks, the compiled K7, K8, K8 fixed and K9, 2 folded K6 launches as rejected source '
+          'programs and their compiled repaired launches, K5, 5 host launches, 9 original and 3 K8/K9 rejection controls, both b1 source splices, 6 b1/host rejection controls, the BF16 host read points and '
           f'{len(DIAGNOSTICS)} exact frontend diagnostics.')
 
 

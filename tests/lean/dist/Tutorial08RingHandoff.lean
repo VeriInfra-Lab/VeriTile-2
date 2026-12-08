@@ -1,0 +1,264 @@
+import bench.dist.tutorials.T08.Proofs.RingHandoff
+import tests.lean.dist.FetchAddObservation
+
+/-!
+# Tutorial 08: Single-Node `N = 4` Repaired Ring Client
+
+Public client (no `open private`) instantiating the 36-actor `N = 4` repaired
+ring handoff (`putmem_signal_nbi_block` + NVSHMEM acquire + verbatim S3 K21
+`add_continuous_kernel`, one call starting from cleared flags per owner Q6 (a))
+on a concrete 4-rank × 4-row × 2-column GEMM fixture (`K = 2`) with distinct
+non-zero contributions from every rank and both contraction lanes:
+
+- Verifies `SoundLaunch`, `DRF`, `noFault`, `ImplementsAll`, `Completes`, and
+  `CanCompleteFromEveryPrefix` for the concrete launch.
+- Reads back all 8 final S3 `bf16` output cells (`outAddr r q`) on every completed
+  schedule, checking the S3 real-valued sums (`266, 334, 386, 484, 506, 634, 626, 784`)
+  against signed S7 `gemmReduceScatter` (no floating-point claim: S3 `bf16` cells
+  store exact mathematical reals under dtype-erased S3 semantics; e.g., `626` and
+  `634` are not BF16-representable because BF16 spacing is 4 in `[512, 1024)`),
+  plus frame preservation on an untouched neighbor cell (`42`).
+- Exhibits concrete cross-rank happens-before (`HB`) from rank `0`'s producer
+  store to rank `3`'s final K21 output write on every completed schedule.
+- Instantiates the two early-start impossibility theorems (`no_early_ring_before_counter`,
+  `no_early_k21_before_delivery`) both at the initial state and across all reachable
+  prefixes where rank `0`'s stage-0 counter is `< 2` (confirming `ringTransfer 0 0`
+  has not been initiated and `ring 0` has not passed stage 0's `waitIn`), plus the
+  stale-flag negative witness (`stale_inFlag_allows_early_ring`) showing that a
+  stale `inFlag = 1` lets `ring 0` copy pre-store sentinels `99` and `101` into
+  rank `3`'s (`toRank 0`) reduction buffer before any producer CTA executes.
+-/
+
+namespace VeriTile.Tests.T08RingHandoff
+
+open VeriTile VeriTile.Triton VeriTile.Dist
+open VeriTile.Bench.T08 VeriTile.Bench.T08.RingHandoff
+open VeriTile.Tests.FetchAddObservation (putCellWrites)
+
+noncomputable section
+
+/-- Concrete 4-rank LHS tensor `A` of shape `[4 * 1, 2]`:
+`A p (r, k) = (p + 1) * (r + 2) + k`. -/
+def concreteA : RankTensor 4 (TileIndex [4 * 1, 2]) := fun p idx =>
+  let r : Fin 4 := (finProdFinEquiv.symm idx.1).1
+  let k : Fin 2 := idx.2.1
+  (((p.val + 1) * (r.val + 2) + k.val : Nat) : ℝ)
+
+/-- Concrete 4-rank RHS tensor `B` of shape `[2, 2]`:
+`B p (k, c) = (p + 1) + (k + 1) * (c + 2)`. -/
+def concreteB : RankTensor 4 (TileIndex [2, 2]) := fun p idx =>
+  let k : Fin 2 := idx.1
+  let c : Fin 2 := idx.2.1
+  (((p.val + 1) + (k.val + 1) * (c.val + 2) : Nat) : ℝ)
+
+/-- Producer post-GEMM shard values derived from `concreteA` and `concreteB`. -/
+def concreteVals : Fin 4 → Fin 4 → Bool → ℝ :=
+  fun p s q => gemm (concreteA p) (concreteB p) (finProdFinEquiv (s, ⟨0, by decide⟩), colFin q, PUnit.unit)
+
+/-- Untouched neighbor cell outside `WrittenByRing`. -/
+def neighborAddr : Addr := ⟨.global 0, "untouched_guard", 7⟩
+
+theorem neighbor_not_written : ¬ WrittenByRing neighborAddr := by
+  rintro (⟨r, s, q, h⟩ | ⟨r, s, q, h⟩ | ⟨r, q, h⟩ | ⟨r, s, h⟩ | ⟨r, s, h⟩ | ⟨r, s, h⟩)
+  · have hr := congrArg Addr.region h; fin_cases s <;> simp [neighborAddr, inAddr, inReg] at hr
+  · have hr := congrArg Addr.region h; fin_cases s <;> simp [neighborAddr, redAddr, redReg] at hr
+  · have hr := congrArg Addr.region h; simp [neighborAddr, outAddr, outReg] at hr
+  · have hr := congrArg Addr.region h; simp [neighborAddr, cntAddr] at hr
+  · have hr := congrArg Addr.region h; simp [neighborAddr, inFlagAddr] at hr
+  · have hr := congrArg Addr.region h; simp [neighborAddr, redFlagAddr] at hr
+
+/-- Ring K21 CTA context (`num_pid = 1`, scalar int register `N = 2`). -/
+def ringCtx : AgentContext where
+  regs := fun dt sh name =>
+    if h1 : dt = .int then
+      if h2 : sh = [] then
+        if name = "N" then some (h1 ▸ h2 ▸ Tile.scalar (2 : Int)) else none
+      else none
+    else none
+  undef := fun _ _ => 0
+  numPids := fun _ => 1
+
+/-- Clean initial state: all counters and both flag halves cleared to `0`,
+K21 launch registers initialized on all 4 ranks, and `neighborAddr = 42`. -/
+def cleanInit : DistState where
+  numRanks := 4
+  cell := fun p =>
+    if p = neighborAddr then .of .nat 42
+    else .of .nat 0
+  context := fun _ => ringCtx
+
+theorem cleanInit_cleared : ClearedRingFlags cleanInit := by
+  refine ⟨fun r s => ?_, fun r s => ?_, fun r s => ?_⟩
+  · have hne : cntAddr r s ≠ neighborAddr := fun h => neighbor_not_written (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, s, h.symm⟩))))
+    simp [cleanInit, hne]
+  · have hne : inFlagAddr r s ≠ neighborAddr := fun h => neighbor_not_written (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, s, h.symm⟩)))))
+    simp [cleanInit, hne]
+  · have hne : redFlagAddr r s ≠ neighborAddr := fun h => neighbor_not_written (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨r, s, h.symm⟩)))))
+    simp [cleanInit, hne]
+
+theorem cleanInit_k21Env : RingK21Env cleanInit := by
+  refine ⟨fun r => ?_, fun r => ?_, fun r => ?_⟩
+  · rfl
+  · rfl
+  · rfl
+
+/-- Expected S3 real-valued sum for each `(r : Fin 4, q : Bool)` on `(concreteA, concreteB)`
+(dtype-erased S3 semantics; no floating-point rounding claim). -/
+def expectedOut (r : Fin 4) (q : Bool) : ℝ :=
+  match r.val, q with
+  | 0, Bool.false => 266
+  | 0, Bool.true  => 334
+  | 1, Bool.false => 386
+  | 1, Bool.true  => 484
+  | 2, Bool.false => 506
+  | 2, Bool.true  => 634
+  | _, Bool.false => 626
+  | _, Bool.true  => 784
+
+private theorem concrete_sum_eq (r : Fin 4) (q : Bool) :
+    (∑ p : Fin 4, ∑ k : Fin 2,
+      concreteA p (finProdFinEquiv (r, ⟨0, by decide⟩), k, PUnit.unit) *
+        concreteB p (k, colFin q, PUnit.unit)) = expectedOut r q := by
+  fin_cases r <;> cases q <;>
+    simp [Fin.sum_univ_four, Fin.sum_univ_two, concreteA, concreteB, colFin, expectedOut] <;>
+    norm_num
+
+/-- Concrete full distributed judgment (`ImplementsAll`, `Completes`, and
+`CanCompleteFromEveryPrefix`) for the 4-rank × 2-column fixture. -/
+theorem concrete_ring_judgments :
+    ImplementsAll (launch putCellWrites concreteVals) cleanInit
+      (fun f =>
+        (∀ (r : Fin 4) (q : Bool),
+          f.mem.cell (outAddr r q) = .of .bf16 (some (expectedOut r q))) ∧
+        f.mem.cell neighborAddr = .of .nat 42 ∧
+        (∃ (iProd iOut : Nat), iProd < iOut ∧
+          f.history[iProd]? = some (.segment (prod ⟨0, by decide⟩ ⟨3, by decide⟩ Bool.false) ∅
+            {inAddr ⟨0, by decide⟩ ⟨3, by decide⟩ Bool.false}) ∧
+          f.history[iOut]? = some (.segment (ring ⟨3, by decide⟩)
+            {inAddr ⟨3, by decide⟩ ⟨3, by decide⟩ Bool.false,
+             inAddr ⟨3, by decide⟩ ⟨3, by decide⟩ Bool.true,
+             redAddr ⟨3, by decide⟩ ⟨3, by decide⟩ Bool.false,
+             redAddr ⟨3, by decide⟩ ⟨3, by decide⟩ Bool.true}
+            {outAddr ⟨3, by decide⟩ Bool.false, outAddr ⟨3, by decide⟩ Bool.true}) ∧
+          ∀ p : Addr, HB (launch putCellWrites concreteVals) f.history p iProd iOut)) ∧
+    Completes (launch putCellWrites concreteVals) cleanInit ∧
+    CanCompleteFromEveryPrefix (launch putCellWrites concreteVals) cleanInit := by
+  have hImp := ring_implements_all (w := putCellWrites) (vals := concreteVals) cleanInit_cleared cleanInit_k21Env
+  refine ⟨⟨hImp.1, fun sched final run done_ => ?_⟩,
+    ring_completes cleanInit_cleared cleanInit_k21Env,
+    ring_can_complete_from_every_prefix cleanInit_cleared cleanInit_k21Env⟩
+  obtain ⟨hOut, hFrame⟩ := ring_gemm_reduce_scatter putCellWrites concreteA concreteB cleanInit
+    cleanInit_cleared cleanInit_k21Env run done_
+  have hHB := ring_hb cleanInit_cleared cleanInit_k21Env run done_ ⟨3, by decide⟩ ⟨0, by decide⟩ Bool.false
+  refine ⟨fun r q => ?_, ?_, hHB⟩
+  · rw [(hOut r q).2, concrete_sum_eq r q]
+  · rw [hFrame neighborAddr neighbor_not_written]; simp [cleanInit]
+
+/-- Concrete witness of a completed run whose 8 final S3 `bf16` output cells hold
+the S7 real-valued sums (`266, 334, 386, 484, 506, 634, 626, 784`, dtype-erased
+S3 real semantics; no floating-point claim) and whose untouched neighbor stays `42`. -/
+theorem concrete_completed_readback :
+    ∃ sched final,
+      Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial cleanInit) sched final ∧
+      Complete final ∧
+      final.mem.cell (outAddr ⟨0, by decide⟩ Bool.false) = .of .bf16 (some 266) ∧
+      final.mem.cell (outAddr ⟨0, by decide⟩ Bool.true)  = .of .bf16 (some 334) ∧
+      final.mem.cell (outAddr ⟨1, by decide⟩ Bool.false) = .of .bf16 (some 386) ∧
+      final.mem.cell (outAddr ⟨1, by decide⟩ Bool.true)  = .of .bf16 (some 484) ∧
+      final.mem.cell (outAddr ⟨2, by decide⟩ Bool.false) = .of .bf16 (some 506) ∧
+      final.mem.cell (outAddr ⟨2, by decide⟩ Bool.true)  = .of .bf16 (some 634) ∧
+      final.mem.cell (outAddr ⟨3, by decide⟩ Bool.false) = .of .bf16 (some 626) ∧
+      final.mem.cell (outAddr ⟨3, by decide⟩ Bool.true)  = .of .bf16 (some 784) ∧
+      final.mem.cell neighborAddr = .of .nat 42 := by
+  obtain ⟨hImp, ⟨sched, final, run, done_, _⟩, _⟩ := concrete_ring_judgments
+  obtain ⟨hOut, hFrame, _⟩ := hImp.2 sched final run done_
+  exact ⟨sched, final, run, done_,
+    by simpa [expectedOut] using hOut ⟨0, by decide⟩ Bool.false,
+    by simpa [expectedOut] using hOut ⟨0, by decide⟩ Bool.true,
+    by simpa [expectedOut] using hOut ⟨1, by decide⟩ Bool.false,
+    by simpa [expectedOut] using hOut ⟨1, by decide⟩ Bool.true,
+    by simpa [expectedOut] using hOut ⟨2, by decide⟩ Bool.false,
+    by simpa [expectedOut] using hOut ⟨2, by decide⟩ Bool.true,
+    by simpa [expectedOut] using hOut ⟨3, by decide⟩ Bool.false,
+    by simpa [expectedOut] using hOut ⟨3, by decide⟩ Bool.true,
+    hFrame⟩
+
+/-- Concrete early-start impossibility at the initial cleared state: neither
+`waitInEmit` nor `waitRedEmit` can fire before counter publication / ring delivery. -/
+theorem concrete_initial_blocked :
+    let c0 := (launch putCellWrites concreteVals).initial cleanInit
+    (¬ ∃ mem' pend' v, Fire (launch putCellWrites concreteVals) c0.toMachine
+      (waitInEmit ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) mem' pend' v) ∧
+    (¬ ∃ mem' pend' v, Fire (launch putCellWrites concreteVals) c0.toMachine
+      (waitRedEmit ⟨1, by decide⟩ (segOf ⟨1, by decide⟩ ⟨1, by decide⟩)) mem' pend' v) := by
+  have h1 := no_early_ring_before_counter (w := putCellWrites) (vals := concreteVals)
+    cleanInit_cleared cleanInit_k21Env (.nil _) ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)
+    (n := 0) (by rw [Launch.initial, cleanInit_cleared.cntZero]; rfl) (by decide)
+  have h2 := no_early_k21_before_delivery (w := putCellWrites) (vals := concreteVals)
+    cleanInit_cleared cleanInit_k21Env (.nil _) ⟨1, by decide⟩ ⟨0, by decide⟩
+    (by rw [Launch.initial, cleanInit_cleared.redFlagZero])
+  exact ⟨h1.2.1, h2.1⟩
+
+/-- Concrete stage-0 instantiation of `no_early_ring_before_counter` for `r = 0`,
+`s = segOf 0 0` across every reachable prefix where `cntAddr 0 (segOf 0 0) < 2`:
+`ring 0` has neither initiated `ringTransfer 0 0` in `final.history` nor advanced
+past stage 0's `waitIn` cursor. -/
+theorem concrete_stage0_no_early_initiate {sched final}
+    (run : Run (launch putCellWrites concreteVals)
+      ((launch putCellWrites concreteVals).initial cleanInit) sched final)
+    {n : Nat}
+    (hcnt : (final.mem.cell (cntAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩))).readAs .nat = some n)
+    (hlt : n < 2) :
+    (∀ x ∈ final.history,
+      x.event? ≠ some (ring ⟨0, by decide⟩, .initiate (ringTransfer ⟨0, by decide⟩ ⟨0, by decide⟩))) ∧
+    (final.pc (ring ⟨0, by decide⟩) = some (.ready (.ringWaitIn ⟨0, by decide⟩)) ∨
+     final.pc (ring ⟨0, by decide⟩) = some (.waiting (waitInEmit ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) [] (fun _ => .ringPut0))) := by
+  have h := no_early_ring_before_counter (w := putCellWrites) (vals := concreteVals)
+    cleanInit_cleared cleanInit_k21Env run ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) hcnt hlt
+  exact ⟨h.2.2.2.1 ⟨0, by decide⟩ rfl, h.2.2.2.2 rfl⟩
+
+/-- Concrete stale-flag negative state: `inFlagAddr 0 (segOf 0 0) = 1` and
+pre-store sentinels `99`, `101` in `inAddr 0 (segOf 0 0)`. -/
+def staleInit : DistState :=
+  let s0 := segOf ⟨0, by decide⟩ ⟨0, by decide⟩
+  (((cleanInit.putCell (inFlagAddr ⟨0, by decide⟩ s0) (.of .nat 1))
+    |>.putCell (inAddr ⟨0, by decide⟩ s0 Bool.false) (.of .bf16 (some 99)))
+    |>.putCell (inAddr ⟨0, by decide⟩ s0 Bool.true) (.of .bf16 (some 101)))
+
+/-- Concrete negative witness: violating `ClearedRingFlags` with a stale `inFlag = 1`
+allows `ring 0` to forward pre-store sentinels `99` and `101` to rank `3` (`toRank 0`)
+before any producer CTA steps. -/
+theorem concrete_stale_flag_negative :
+    ∃ sched final,
+      Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial staleInit) sched final ∧
+      (∀ r s q, final.pc (prod r s q) = some (.ready .prodStore)) ∧
+      final.mem.cell (redAddr ⟨3, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) Bool.false) = .of .bf16 (some 99) ∧
+      final.mem.cell (redAddr ⟨3, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) Bool.true) = .of .bf16 (some 101) ∧
+      final.mem.cell (redFlagAddr ⟨3, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) = .of .nat 1 := by
+  have hFlag : staleInit.cell (inFlagAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) = .of .nat 1 := by
+    dsimp only [staleInit, DistState.putCell]
+    rw [Function.update_of_ne (fun h => inAddr_ne_inFlagAddr _ _ _ _ _ h.symm),
+        Function.update_of_ne (fun h => inAddr_ne_inFlagAddr _ _ _ _ _ h.symm),
+        Function.update_self]
+  have hS0 : staleInit.cell (inAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) Bool.false) = .of .bf16 (some 99) := by
+    dsimp only [staleInit, DistState.putCell]
+    rw [Function.update_of_ne (fun h => by cases (inAddr_inj h).2.2), Function.update_self]
+  have hS1 : staleInit.cell (inAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) Bool.true) = .of .bf16 (some 101) := by
+    dsimp only [staleInit, DistState.putCell]
+    exact Function.update_self _ _ _
+  exact stale_inFlag_allows_early_ring putCellWrites concreteVals staleInit 99 101 hFlag hS0 hS1
+
+#axiomsClean concrete_ring_judgments
+#axiomsClean concrete_completed_readback
+#axiomsClean concrete_initial_blocked
+#axiomsClean concrete_stage0_no_early_initiate
+#axiomsClean concrete_stale_flag_negative
+
+#print_trust_assumptions concrete_ring_judgments
+#print_trust_assumptions concrete_completed_readback
+#print_trust_assumptions concrete_initial_blocked
+#print_trust_assumptions concrete_stage0_no_early_initiate
+#print_trust_assumptions concrete_stale_flag_negative
+
+end
+end VeriTile.Tests.T08RingHandoff
