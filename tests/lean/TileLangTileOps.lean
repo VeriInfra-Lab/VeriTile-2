@@ -132,4 +132,37 @@ run_cmd
   -- `T.alloc_reducer` stays an unadmitted allocation (#1323).
   checkAdmission "R = T.alloc_reducer([1], T.float32, op=\"sum\")" false
 
+-- #1329 review B1: TileScale keeps its pre-#88 operator forms. The TileScale pin's
+-- `finalize_reducer(reducer, batch=1)` has no `dst`, so neither call below may bind `dst`.
+private def checkScale (body : String) (expected : Bool) : Elab.Command.CommandElabM Unit := do
+  let code := "#guard (" ++ (eager body).replace "tilelang {" "tilescale {" ++ ").accepted == " ++
+    toString expected
+  match Parser.runParserCategory (← getEnv) `command code with
+  | .ok stx => Elab.Command.elabCommand stx
+  | .error e => throwError "expected a quoted typed program: {e}: {body}"
+
+run_cmd
+  checkScale "T.finalize_reducer(X, dst=Y)" false
+  checkScale "T.finalize_reducer(X, 4)" false
+  checkAdmission "T.finalize_reducer(X, 4)" true
+  checkScale "T.gemm(A, B, C, clear_accum=True)" false
+  for body in ["T.clear(X)", "T.copy(X, Y)", "T.atomic_add(X, Y, dst_pe=b)",
+      "T.gemm(A, B, C, transpose_B=True, policy=P)"] do
+    checkScale body true
+
+/-- An admitted TileScale program: `Program.tileOps` refuses it instead of reading it with
+the TileLang signatures. -/
+private def scaleProgram : Program := tilescale {
+  @tilelang.jit def f(X, Y): {
+    Out = T.empty([1], T.float32);
+    with T.Kernel(1, threads=32) as b: {T.clear(X)};
+    return Out
+  }
+}
+
+#guard scaleProgram.accepted
+#guard match scaleProgram.tileOps with
+  | .error e => e == "tile-operator contracts follow the TileLang pin; TileScale programs are not elaborated"
+  | .ok _ => false
+
 end TileLangTileOpsTests

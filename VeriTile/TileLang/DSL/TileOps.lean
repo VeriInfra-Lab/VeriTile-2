@@ -26,8 +26,8 @@ def TileOpCall.erasable (c : TileOpCall) : Bool :=
 def TileOpCall.operand? (c : TileOpCall) (param : Name) : Option Value :=
   (c.operands.lookup param).join
 
-/-- Bind an admitted tile-operator statement. Every call that admission rejects is
-rejected here too. -/
+/-- Bind a TileLang tile-operator statement to its pinned signature. It rejects every operand
+list that does not bind; position, mode and helper shadowing are admission's checks. -/
 def Statement.tileOp : Statement → Except String TileOpCall
   | .invoke n args => do
     let some sig := tileSignature? n | throw s!"{n} is not a tile operator"
@@ -51,6 +51,7 @@ decreasing_by all_goals decreasing_tactic
 /-- The contract calls of an admitted program, in source order: the outer function,
 then each macro, then the `prim_func`. -/
 def Program.tileOps (p : Program) : Except String (List TileOpCall) := do
+  unless p.mode == .tileLang do throw "tile-operator contracts follow the TileLang pin; TileScale programs are not elaborated"
   unless p.accepted do throw "program outside the admitted TileLang syntax"
   let procs := match p.definition with
     | .direct f => [f]
