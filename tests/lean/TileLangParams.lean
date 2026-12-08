@@ -200,7 +200,7 @@ private def gemmArgs : Bindings := [(`num_stages, i 2), (`block_M, i 64), (`bloc
     with T.Kernel(1) as b: {T.clear(X)};
     return X
   }
-}).bind [(`w, i 4)]) == some "a dimension expression requires #86"
+}).bind [(`w, i 4)]) == some "a dimension expression requires #1297"
 #guard signatureError? ((tilelang {
   @tilelang.jit def f(X, w): {
     X: T.Tensor([L, w], T.float32);

@@ -220,6 +220,34 @@ class Sources:
         return rows
 
 
+# A3.5 (#87) loop forms outside the nine-root census and their admitted shapes.
+LOOP_FORMS = {
+    "Serial": "1, 2 or 3 positional operands (`start, stop, step`)",
+    "serial": "1, 2 or 3 positional operands (`start, stop, step`)",
+    "Vectorized": "1 or 2 positional operands (`start, stop`)",
+    "vectorized": "1 or 2 positional operands (`start, stop`)",
+    "Persistent": "a non-empty domain list, `wave_size` and `index`, optionally + `group_size` (positional or keyword)",
+}
+
+# A3.6 (#88) tile operators outside the nine-root census and their admitted parameters.
+TILE_OPS = {
+    "reduce_min": "2 (buffer, out), then `dim`, `clear`",
+    "reduce_absmax": "2 (buffer, out), then `dim`, `clear`",
+    "reduce_abssum": "2 (buffer, out), then `dim`",
+    "cumsum": "1 (src), then `dst`, `dim`, `reverse`",
+    "atomic_max": "2 (dst, value)",
+    "atomic_min": "2 (dst, value)",
+    "finalize_reducer": "1 (reducer), then `dst`",
+}
+
+# A3.7 (#89) synchronization calls outside the nine-root census.
+SYNC_FORMS = {
+    "sync_threads": "No operand, or both `barrier_id` and `arrive_count`",
+    "named_barrier_arrive": "2 (barrier_id, thread_count)",
+    "mbarrier_expect_tx": "2 (mbarrier, tx)",
+}
+
+
 def encode(rows):
     text = io.StringIO()
     writer = csv.writer(text, delimiter="\t", lineterminator="\n")
@@ -323,6 +351,19 @@ def render(rows, admissions):
                       "static preludes, parameter defaults, tensor-annotation operands including `prim_func` tensor "
                       "parameters, static assert and branch conditions, and operands nested in prelude calls. "
                       "Coordinator decision Q1 (a) on #84; tested by `tests/lean/TileLangParams.lean`.")
+        elif name in LOOP_FORMS:
+            reason = (f"{LOOP_FORMS[name]}. Iterator position only; one binder"
+                      f"{' per domain entry' if name == 'Persistent' else ''}. "
+                      "A3.5 (#87); tested by `tests/lean/TileLangLoops.lean`. "
+                      "See [Loop forms](../TileLangSubset.md#loop-forms).")
+        elif name in TILE_OPS:
+            reason = (f"{TILE_OPS[name]}, positional or keyword as in Python; a keyword outside the pinned "
+                      "signature fails to parse. Statement position only. A3.6 (#88); tested by "
+                      "`tests/lean/TileLangTileOps.lean`. See [Tile operators](../TileLangSubset.md#tile-operators).")
+        elif name in SYNC_FORMS:
+            reason = (f"{SYNC_FORMS[name]}, positional or keyword; a keyword outside the pinned signature "
+                      "fails to parse. Statement position only; syntax without S2 mapping. A3.7 (#89); tested by "
+                      "`tests/lean/TileLangSync.lean`. See [Synchronization syntax](../TileLangSubset.md#synchronization-syntax).")
         elif name in ("alloc_local", "alloc_var"):
             shape = ("2 positional operands, or 1 + `dtype`" if name == "alloc_local" else
                      "1 or 2 positional operands, or 1 + `init`; a string `init` and a `scope` fail admission")
