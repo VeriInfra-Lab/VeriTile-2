@@ -80,7 +80,7 @@ theorem fg : FireGroup (launch sig) actor (c1 sig σ).toMachine [putOf sig actor
   refine .cons ?_ ?_ ?_ ?_ (.nil _)
   · intro k p m h; simp [putOf, t, Event.accesses] at h
   · intro k p m h; simp [putOf, t, Event.accesses] at h
-  · rintro ⟨o, ho, _⟩; simp [c1, Launch.initial] at ho
+  · rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> simp [c1, Launch.initial] at ho
   · have := Fire.initiate (l := launch sig) (s := (c1 sig σ).toMachine) actor (t sig) rfl
     simpa [m2, c1, Launch.initial, t] using this
 

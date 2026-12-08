@@ -102,7 +102,7 @@ private theorem issue (b : Bool) (w : CellWrites) (s : DistState) (readerEvent :
     simp at h; obtain ⟨_,rfl,_⟩ := h; exact ⟨trivial,Or.inl rfl⟩
   · intro _ p _ _
     simp [opening, Machine.trace, Occurrence.event?, InFlight, Transfer.pending]
-  · intro ⟨o,mem,_⟩; simp [opening,Launch.initial] at mem
+  · rintro (⟨o,mem,_⟩ | ⟨_,o,mem,_⟩) <;> simp [opening,Launch.initial] at mem
   · exact Fire.initiate _ _ rfl
   · exact .nil _
 
@@ -177,7 +177,7 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
       have := HB.lt (Relation.TransGen.single last)
       omega
     | single edge =>
-      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | counting⟩ := edge
+      obtain ⟨x,y,hx,hy,_,po | round | delivery | sync | counting | m6 | quiet⟩ := edge
       all_goals change some (.delivered writer packet 1) = some x at hx
       all_goals change some readOcc = some y at hy
       all_goals cases hx; cases hy
@@ -187,6 +187,11 @@ private theorem noCoverageRace (l : Launch Bool) : DataRace l (deliveredHistory 
       · obtain ⟨_,_,_,bad⟩ := delivery; cases bad
       · obtain ⟨_,_,_,_,_,bad,_⟩ := sync; cases bad
       · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := counting
+        simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
+      · obtain ⟨_,edge⟩ := m6.round
+        obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,dst,_⟩ := edge
+        simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
+      · obtain ⟨_, _, _, _, dst, -, -⟩ := quiet.target
         simp [h,deliveredHistory,readOcc,Occurrence.event?] at dst
   exact ⟨2,3,.delivered writer packet 1,readOcc,remote,.store,.load,.plain,.plain,
     by decide,rfl,rfl,by change (AccessKind.store,remote,Mode.plain) ∈ [(.store,remote,.plain)]; simp,by simp [readOcc,Occurrence.access],Or.inl rfl,id,unord⟩
@@ -255,7 +260,7 @@ private theorem observeDelivery (w : CellWrites) (s : Config Bool)
   apply FireGroup.cons
   · intro k p m mem; simp [completion,Event.accesses] at mem
   · intro k p m mem; simp [completion,Event.accesses] at mem
-  · intro ⟨o,ho,_⟩; simp [opened,empty] at ho
+  · rintro (⟨o,ho,_⟩ | ⟨_,o,ho,_⟩) <;> simp [opened,empty] at ho
   · apply Fire.wait reader (.delivered writer) .ge 1 (.shmem .acquire) 1 _ (by decide : 1 ≤ 1)
     simpa [opened,Machine.count?,Machine.trace,idleRead,Occurrence.event?] using next
   · exact .nil _
