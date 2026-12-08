@@ -15,8 +15,10 @@ single default CUDA stream `⟨r, 0⟩` with zero cross-stream joins:
 - `D1:204`: trailing `nvshmem_barrier_all_on_stream()`
 
 Because there are zero cross-stream joins (`Call.joins = []`), `Call.Admitted` and
-`Call.TeamAdmitted` hold with **zero** `Assumption.same_rank_stream_join_order` premises
-(`#print_trust_assumptions`: `none`).
+`Call.TeamAdmitted` hold vacuously on the join list (note that `#print_trust_assumptions`
+syntactically reports `same_rank_stream_join_order (semantic source)` on `TeamAdmitted`
+because `Call.Admitted`'s structure type references `StreamJoinOrder.Admitted`, while
+`midCall_plan` prints `Trust assumptions: none`).
 
 Scope note (`PrimitiveSources.md`, list `bh`): §5.9 makes no claim for direct load/store
 connectivity (`NVSHMEMI_JOB_GPU_LDST` / `NVSHMEMI_JOB_GPU_LDST_ATOMICS`); that
@@ -122,8 +124,8 @@ theorem midCall_admitted (W r : Nat) : (midCall r 0).Admitted (d1Issued W) where
       subst he; intro h
       simp [midCall, proxy] at h
 
-/-- Exact §5.9 `Call.TeamAdmitted` for the mid-call barrier across all `W` ranks (`r < W`),
-with zero trust assumptions. -/
+/-- Exact §5.9 `Call.TeamAdmitted` for the mid-call barrier across all `W` ranks (`r < W`)
+with `joins = []`. -/
 theorem midTeam_admitted (W r : Nat) (hr : r < W) :
     (midCall r 0).TeamAdmitted (midTeam W 0) (d1Issued W) where
   member := List.mem_map.mpr ⟨r, List.mem_range.mpr hr, rfl⟩

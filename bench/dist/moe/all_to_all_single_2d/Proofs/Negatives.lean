@@ -29,7 +29,7 @@ using the same `Layout` primitives (`putTransfer`, `copyAllSeg`, `stageSendSeg`,
    `recv_buf[0]` AND corrupted Call-1 output (`output1[0] = 40 ≠ 20`) refuting signed S7
    `AllToAllV`.
 
-Zero `CountingEdge`s, zero `sorry`, zero trust assumptions. -/
+Zero `CountingEdge`s, zero `sorry`, `#print_trust_assumptions`: `none`. -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.Negatives
 open VeriTile.Dist VeriTile.Triton VeriTile.Bench.MoeAllToAllSingle2D.Layout

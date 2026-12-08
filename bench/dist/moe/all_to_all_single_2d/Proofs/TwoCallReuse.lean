@@ -24,8 +24,12 @@ Scope honesty on `reach`:
   `Mode.Pairs`, the round-2 `RoundEdge` observer `b = rankAgent s` (`s ≠ d`) on cell
   `p ∈ .global d` requires `reach = .global`. (Call-1 `send_buf` reuse by `stageSend(s)` is
   ordered even at `.ownRank` via round-1 `BarrierCompletionEdge` on `s` itself.)
-- Uses zero `CountingEdge`s and zero trust assumptions (only M6 `BarrierCompletionEdge`,
-  `RoundEdge`, transfer initiation-to-delivery, and program order). -/
+- Uses zero `CountingEdge`s (only M6 `BarrierCompletionEdge`, `RoundEdge`, transfer
+  initiation-to-delivery, and program order). `#print_trust_assumptions` prints `none` on these
+  abstract-model theorems because the hand-built launch takes its primitives as given;
+  representing the source rests on `host_barrier_on_stream` (open list-`bh` NVLink decision),
+  NVSHMEM `putmem_nbi_block` (M1), and same-rank CUDA current-stream order B3(b), encoded here
+  as program order of `rankAgent r`. -/
 
 namespace VeriTile.Bench.MoeAllToAllSingle2D.TwoCallReuse
 open VeriTile.Dist VeriTile.Triton VeriTile.Bench.MoeAllToAllSingle2D.Layout

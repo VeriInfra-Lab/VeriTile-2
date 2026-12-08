@@ -14,8 +14,11 @@ arbitrary `w : CellWrites`, and arbitrary `init : DistState`:
 3. Local unpack `cp_from_recv_buf` (`IS_INTRA_NODE = False`) via `copyAllSeg r "output"`;
 4. Trailing `nvshmem_barrier_all_on_stream()` (round 2 on the same rendezvous counter).
 
-Proves over EVERY reachable prefix and EVERY completed schedule, with zero `CountingEdge`s
-and zero trust assumptions:
+Proves over every reachable prefix and every completed schedule, with zero `CountingEdge`s
+(`#print_trust_assumptions`: `none` on these abstract-model theorems; representing the source
+rests on `host_barrier_on_stream` (open list-`bh` NVLink decision), NVSHMEM `putmem_nbi_block`
+(M1), and same-rank CUDA current-stream order B3(b), encoded here as program order of
+`rankAgent r`):
 - `sound`: `SoundLaunch (launch p reach w)`
 - `drf`: `DRF (launch p reach w) init` (holds at BOTH `.ownRank` and `.global`)
 - `no_fault`: `∀ sched f, Run ... f → ¬ Fault ... f`
