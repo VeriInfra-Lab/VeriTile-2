@@ -1,5 +1,5 @@
 """The frozen check against a concurrent `lake build` that deletes .olean files (#1003),
-and split across Lean processes (#969).
+and split across Lean processes (#969) with content references resolved per program (#669).
 
 Lake and Lean are replaced by canned output, so the tests exercise the
 snapshot taken before the fingerprint program reads the .olean files and the
@@ -109,7 +109,7 @@ class Shards(Tree):
             return subprocess.CompletedProcess(command, 0, '', '')
         program = Path(command[-1]).read_text()
         self.programs.append(program)
-        signed = next(line for line in program.splitlines() if line.startswith('#frozenStatements ['))
+        signed = next(line for line in program.splitlines() if line.startswith('#frozenStatements '))
         out = ''
         for name in self.NAMES:
             if f'"{name}"' in signed:
@@ -149,6 +149,123 @@ class Shards(Tree):
                 self.assertTrue(report.startswith('fingerprint program' +
                                                   ('' if jobs == 1 else f' for {self.killed} (return code -9)') +
                                                   ' did not elaborate:\n'), report)
+
+
+
+class ContentShards(Tree):
+    """Private and auxiliary references, numbered differently in every program (#669).
+
+    Each program numbers the referenced private and auxiliary constants it reaches in name
+    order, so the private helper is reference 1 for a, 0 for b and 2 for c and the serial
+    program: a marker index means a different constant in each program."""
+    MATCH = 'VeriTile.Probe.helper.match_1'
+    SECRET = '_private.VeriTile.Probe.0.VeriTile.Probe.secret'
+    PROOF = 'VeriTile.Probe.only_c._proof_1'
+    REACH = {'VeriTile.Probe.a': (DEFINITION, MATCH, SECRET),
+             'VeriTile.Probe.b': ('VeriTile.Probe.only_b', SECRET),
+             'VeriTile.Probe.c': (DEFINITION, MATCH, SECRET, 'VeriTile.Probe.only_c', PROOF)}
+    KINDS = {MATCH: ('matcher', None, ['u']), SECRET: (None, 'VeriTile.Probe.secret', []),
+             PROOF: ('theorem', None, [])}
+    TEXTS = {DEFINITION: 'def : {MATCH} {SECRET}', MATCH: 'def : M := m', SECRET: 'def : Nat := 1',
+             'VeriTile.Probe.only_b': 'def : {SECRET}', 'VeriTile.Probe.only_c': 'def : {PROOF} {SECRET}',
+             PROOF: 'theorem : T'}
+    NAMES = Shards.NAMES
+    report = Shards.report
+
+    def setUp(self):
+        super().setUp()
+        self.programs = []
+        self.drift = None  # this statement's program prints another text for the shared helper
+        self.tsv.write_text('statement\tmodule\tsha256\tsigned\n' + ''.join(
+            f'{name}\t{CLOSURE}\t{sha("old")}\ttest\n' for name in self.NAMES))
+        self.definitions.write_text(f'definition\tsha256\n{DEFINITION}\t{sha("old")}\n{self.MATCH}\t{sha("old")}\n')
+
+    def lake(self, command, **kwargs):
+        if command[:2] != ['lake', 'env']:
+            return subprocess.CompletedProcess(command, 0, '', '')
+        program = Path(command[-1]).read_text()
+        self.programs.append(program)
+        signed = next(line for line in program.splitlines() if line.startswith('#frozenStatements content ['))
+        names = [name for name in self.NAMES if f'"{name}"' in signed]
+        closure = sorted({c for name in names for c in self.REACH[name]})
+        index = {c: str(i) for i, c in enumerate(c for c in closure if c in self.KINDS)}
+        refs = {'MATCH': self.MATCH, 'SECRET': self.SECRET, 'PROOF': self.PROOF}
+        mark = {key: '\ue000' + index.get(name, '?') + ';' for key, name in refs.items()}
+        out = ''
+        for name in names:
+            out += f'S\t{name}\t{CLOSURE}\t{name} ' + mark['SECRET'] + '\n'
+            out += ''.join(f'M\t{name}\t{c}\n' for c in self.REACH[name])
+        for c in closure:
+            if c in self.KINDS:
+                out += f'K\t{c}\t{index[c]}\t{json.dumps(list(self.KINDS[c]))}\n'
+        for c in closure:
+            text = self.TEXTS[c] + (' drift' if c == DEFINITION and f'"{self.drift}"' in signed else '')
+            out += f'D\t{c}\t' + text.format(**mark) + '\n'
+        if program.endswith('#frozenOutputHashes\n'):
+            out += f'H\t{CLOSURE}\t{self.olean(CLOSURE)}\t1\n'
+        return subprocess.CompletedProcess(command, 0, out, '')
+
+    def fingerprints(self, jobs):
+        rows = [(name, CLOSURE, '-', 'test') for name in self.NAMES]
+        with mock.patch.object(frozen, 'ROOT', self.root), \
+                mock.patch.object(frozen.subprocess, 'run', side_effect=self.lake):
+            return frozen.elaborate(rows, jobs)
+
+    def test_content_report_does_not_depend_on_the_split(self):
+        serial, report = self.fingerprints(1), self.report(1)
+        statements, definitions, users = serial
+        self.assertEqual(sorted(definitions), [DEFINITION, 'VeriTile.Probe.only_b', 'VeriTile.Probe.only_c',
+                                               '_private._.0.VeriTile.Probe.secret'])
+        self.assertEqual(sorted(users['_private._.0.VeriTile.Probe.secret']), self.NAMES)
+        self.assertEqual(len({digest for _, digest in statements.values()}), 3)
+        self.assertIn(f'{self.MATCH}: recorded, but no signed statement depends on it any more', report)
+        self.assertIn('_private._.0.VeriTile.Probe.secret: not recorded, and now under ' + ', '.join(self.NAMES),
+                      report)
+        self.assertIn('VeriTile.Probe.b: statement changed since sign-off', report)
+        self.definitions.write_text('definition\tsha256\n' + ''.join(
+            f'{name}\t{digest}\n' for name, digest in sorted(definitions.items())) + f'{self.MATCH}\t{sha("old")}\n')
+        report = self.report(1)
+        for jobs in (2, 3, 8):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.report(jobs), report)
+                self.assertEqual(len(self.programs), 3)
+                found = self.fingerprints(jobs)
+                self.assertEqual(found[:2], serial[:2])
+                self.assertEqual({k: sorted(v) for k, v in found[2].items()},
+                                 {k: sorted(v) for k, v in users.items()})
+
+    def test_two_digests_for_one_definition_fail(self):
+        self.drift = self.NAMES[-1]
+        self.assertEqual(len(self.fingerprints(1)), 3)  # one program: one text per definition
+        for jobs in (3, 8):
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(
+                    ValueError, f'^{DEFINITION}: the fingerprint programs for VeriTile.Probe.a and '
+                    f'VeriTile.Probe.c give it two different digests'):
+                self.fingerprints(jobs)
+
+    def conflict(self, first, second, kinds, texts, message):
+        """Statement a reaches `first` and b only `second`, so no single program of the split sees both."""
+        self.KINDS = {**self.KINDS, first: kinds, second: kinds}
+        self.TEXTS = {**self.TEXTS, first: texts[0], second: texts[1], 'VeriTile.Probe.only_b': 'def : b'}
+        self.REACH = {**self.REACH, 'VeriTile.Probe.a': (*self.REACH['VeriTile.Probe.a'], first),
+                      'VeriTile.Probe.b': ('VeriTile.Probe.only_b', second)}
+        for jobs in (1, 3):
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(ValueError, message):
+                self.fingerprints(jobs)
+        self.assertEqual(len(self.programs), 4)  # the serial program, then one per statement
+
+    def test_private_key_collision_across_programs_fails(self):
+        # Same content, so the merge of digests by name cannot catch it: only the run-wide owners map does.
+        self.conflict(self.SECRET, '_private.VeriTile.Other.0.VeriTile.Probe.secret',
+                      (None, 'VeriTile.Probe.secret', []), ('def : Nat := 1', 'def : Nat := 1'),
+                      '^conflicting private names for _private._.0.VeriTile.Probe.secret: ')
+
+    def test_private_auxiliaries_with_one_suffix_across_programs_fail(self):
+        # Auxiliaries take no row, so only the run-wide private_aux map sees the two contents.
+        self.conflict('_private.VeriTile.Probe.0.VeriTile.Probe.f.match_1',
+                      '_private.VeriTile.Other.0.VeriTile.Probe.f.match_1',
+                      ('matcher', 'VeriTile.Probe.f.match_1', ['u']), ('def : M := m', 'def : M := n'),
+                      '^conflicting private auxiliary content for VeriTile.Probe.f.match_1: ')
 
 
 if __name__ == '__main__':
