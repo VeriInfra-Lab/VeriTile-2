@@ -22,7 +22,7 @@ and every other use of the four forms is refused with the reason below.
 4. **`tl.load(p, mask, other)`** (T04:358, 397, 399) with a numeral `other` is
    `tl.load(p, mask=mask, other=other)`.
 5. **A product of natural constexprs** (numerals or names) as a `tl.arange`
-   endpoint or a `tl.reshape` entry (T04:348, 359, 365, 386, 398, 402) becomes
+   endpoint or a `tl.reshape` entry (T04:348, 359, 364, 386, 398, 400, 403) becomes
    the Lean natural it denotes. Runtime names stay refused.
 
 Sources (accessed 2026-12-08):
@@ -162,7 +162,7 @@ private partial def occurrences (n : Name) (raw : Syntax) : Nat :=
   (if raw.isIdent && raw.getId.eraseMacroScopes == n then 1 else 0) +
     raw.getArgs.foldl (fun k a => k + occurrences n a) 0
 
-@[term_elab VeriTile.Triton.DSL.CallSignature.withSignature]
+@[scoped term_elab VeriTile.Triton.DSL.CallSignature.withSignature]
 def elaborate : TermElab := fun stx expected => do
   let profile ← instantiateMVars (← elabTermEnsuringType stx[1] (mkConst ``VeriTile.Triton.CallSignature))
   let entries ← (← listValues (← mkAppM ``VeriTile.Triton.CallSignature.pointers #[profile])).mapM fun v => do

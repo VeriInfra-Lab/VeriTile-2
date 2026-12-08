@@ -142,3 +142,21 @@ example (x y : RegionName) (N U : Nat) : ComputeKernel := with_triton_signature 
   }
 
 end VeriTile.Tests.Dist.TritonExtPayloadForms
+
+/-! ## Imported but not opened: the elaborator is scoped, so nothing changes -/
+
+namespace VeriTile.Tests.Dist.TritonExtPayloadFormsClosed
+open VeriTile Triton
+
+private def sig : CallSignature where
+  pointers := [("x", .bf16), ("y", .bf16)]
+  constexpr := ["N", "U"]
+
+-- The natural-constexpr product form applies only after `open … PayloadForms`.
+/-- error: tl.arange(start, end) end: each entry must be a numeric literal or `$(t)` antiquote -/
+#guard_msgs in
+example (x y : RegionName) (N U : Nat) : ComputeKernel := with_triton_signature sig in triton {
+    tl.store(y + tl.arange(0, U * N), tl.load(x + tl.arange(0, U * N)))
+  }
+
+end VeriTile.Tests.Dist.TritonExtPayloadFormsClosed
