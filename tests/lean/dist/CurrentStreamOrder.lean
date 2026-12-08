@@ -282,6 +282,96 @@ theorem t01ResetToK1_checked (r : Rank) (s t : StreamId) (i j : Nat)
   apply checked
   simp [t01ResetToK1, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
+def t04DispatchToHost (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "T04:552-569" "T04:582-598" s t i j
+
+theorem t04DispatchToHost_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t04DispatchToHost r s t i j) := by
+  apply checked
+  simp [t04DispatchToHost, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t04CombineToHost (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "T04:607-625" "T04:626-633" s t i j
+
+theorem t04CombineToHost_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t04CombineToHost r s t i j) := by
+  apply checked
+  simp [t04CombineToHost, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t04JoinWord (r : Rank) : Addr := ⟨.global r, "t04_host_join", 0⟩
+
+def t04JoinBook (W : Nat) (r : Rank) (reserved : Set Addr) : Bookkeeping :=
+  ⟨t04JoinWord r, reserved, (List.finRange W).map (fun pid => .cta ⟨r, [pid.val]⟩)⟩
+
+theorem t04DispatchJoin_valid (W : Nat) (hW : 0 < W) (r : Rank) (s t : StreamId) (i j : Nat)
+    (reserved : Set Addr) (hr : s.rank = r) (fresh : t04JoinWord r ∉ reserved) :
+    (t04JoinBook W r reserved).Valid (t04DispatchToHost r s t i j) := by
+  refine ⟨by simp [t04JoinBook, t04JoinWord, t04DispatchToHost, queuedUse, hr],
+    fresh, ?_, ?_, ?_⟩
+  · exact (List.nodup_finRange W).map (fun _ _ h => Fin.ext (by
+      have := congrArg (fun a => match a with | .cta c => c.pid.head? | _ => none) h
+      simpa using this))
+  · intro hempty
+    have hmem : Agent.cta ⟨r, [0]⟩ ∈ (t04JoinBook W r reserved).participants :=
+      List.mem_map.mpr ⟨⟨0, hW⟩, List.mem_finRange _, rfl⟩
+    rw [hempty] at hmem
+    cases hmem
+  · intro a ha
+    obtain ⟨pid, _, rfl⟩ := List.mem_map.mp ha
+    simp [Agent.rankOf, t04DispatchToHost, queuedUse, hr]
+
+theorem t04CombineJoin_valid (W : Nat) (hW : 0 < W) (r : Rank) (s t : StreamId) (i j : Nat)
+    (reserved : Set Addr) (hr : s.rank = r) (fresh : t04JoinWord r ∉ reserved) :
+    (t04JoinBook W r reserved).Valid (t04CombineToHost r s t i j) := by
+  refine ⟨by simp [t04JoinBook, t04JoinWord, t04CombineToHost, queuedUse, hr],
+    fresh, ?_, ?_, ?_⟩
+  · exact (List.nodup_finRange W).map (fun _ _ h => Fin.ext (by
+      have := congrArg (fun a => match a with | .cta c => c.pid.head? | _ => none) h
+      simpa using this))
+  · intro hempty
+    have hmem : Agent.cta ⟨r, [0]⟩ ∈ (t04JoinBook W r reserved).participants :=
+      List.mem_map.mpr ⟨⟨0, hW⟩, List.mem_finRange _, rfl⟩
+    rw [hempty] at hmem
+    cases hmem
+  · intro a ha
+    obtain ⟨pid, _, rfl⟩ := List.mem_map.mp ha
+    simp [Agent.rankOf, t04CombineToHost, queuedUse, hr]
+
+theorem t04Join_count (W : Nat) (r : Rank) (reserved : Set Addr) :
+    (t04JoinBook W r reserved).acquire =
+      .wait (.word (t04JoinWord r)) .ge W (.atomic .gpu .acquire) := by
+  simp [t04JoinBook, Bookkeeping.acquire]
+
+theorem t04DispatchSourcePlan (W : Nat) (hW : 0 < W) (r : Rank) (s t : StreamId) (i j : Nat)
+    (reserved : Set Addr) (fresh : t04JoinWord r ∉ reserved)
+    (order : Assumption.same_rank_current_stream_order (t04DispatchToHost r s t i j)) :
+    SourceHandoff (t04DispatchToHost r s t i j) (t04JoinBook W r reserved)
+      ((t04JoinBook W r reserved).plan (t04DispatchToHost r s t i j)) :=
+  .pinned order (t04DispatchJoin_valid W hW r s t i j reserved order.1.1.symm fresh)
+
+theorem t04CombineSourcePlan (W : Nat) (hW : 0 < W) (r : Rank) (s t : StreamId) (i j : Nat)
+    (reserved : Set Addr) (fresh : t04JoinWord r ∉ reserved)
+    (order : Assumption.same_rank_current_stream_order (t04CombineToHost r s t i j)) :
+    SourceHandoff (t04CombineToHost r s t i j) (t04JoinBook W r reserved)
+      ((t04JoinBook W r reserved).plan (t04CombineToHost r s t i j)) :=
+  .pinned order (t04CombineJoin_valid W hW r s t i j reserved order.1.1.symm fresh)
+
+/--
+info: Trust assumptions used by t04DispatchSourcePlan:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions t04DispatchSourcePlan
+
+/--
+info: Trust assumptions used by t04CombineSourcePlan:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions t04CombineSourcePlan
+
 def d1LaunchToCopy (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.rank r) (Agent.rank r) "D1:177-179" "D1:189-199" s t i j
 
@@ -733,6 +823,13 @@ theorem t05BypassLosesEdge (w : CellWrites) (s : DistState) :
 #axiomsClean t07LocalCopyToSignal_checked
 #axiomsClean t08ReduceToHostConsumer_checked
 #axiomsClean t01ResetToK1_checked
+#axiomsClean t04DispatchToHost_checked
+#axiomsClean t04CombineToHost_checked
+#axiomsClean t04DispatchJoin_valid
+#axiomsClean t04CombineJoin_valid
+#axiomsClean t04Join_count
+#axiomsClean t04DispatchSourcePlan
+#axiomsClean t04CombineSourcePlan
 #axiomsClean d1LaunchToCopy_checked
 #axiomsClean d6FullMeshPush_checked
 #axiomsClean d6FullMeshPull_checked
