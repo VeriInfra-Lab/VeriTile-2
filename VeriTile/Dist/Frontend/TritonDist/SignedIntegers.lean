@@ -48,6 +48,8 @@ private structure Facts where
   pointers : List Name := []
   /-- Known signed int32 pointer roots on this path, including unrebound aliases. -/
   int32Pointers : List Name := []
+  /-- Known signed int64 pointer roots on this path, including unrebound aliases. -/
+  int64Pointers : List Name := []
   /-- Active `for ... in range(...)` induction variables not yet reassigned on this path (#1094). -/
   loopVars : List Name := []
   /-- `(x, b)` records that an active loop variable `x` satisfies `x ≥ b` on this guarded branch
@@ -128,9 +130,11 @@ private def weakOffset (rhs : Operand) : Bool :=
   | _ => Bool.false
 
 open scoped VeriTile.Dist.Frontend.TritonDist in
-/-- A bare Python integer below 2^31 is a signed int32 in a language_extra
-store to an int32 pointer. Leave explicit payloads for the signed-storage check. -/
-private def signedStoreLiteral (roots : List Name) (s : Syntax) : TermElabM Syntax := do
+/-- A bare Python integer below `2^31` (for `int32` pointers) or `2^63` (for
+`int64` pointers) is a signed integer in a `language_extra` store to a signed
+flag pointer. Leave explicit payloads and oversized literals for the
+signed-storage check. -/
+private def signedStoreLiteral (int32Roots int64Roots : List Name) (s : Syntax) : TermElabM Syntax := do
   let operands := match (⟨s⟩ : TSyntax `extraCallStmt) with
     | `(extraCallStmt| st($p:tritonExpr, $v:tritonExpr))
     | `(extraCallStmt| st($p:tritonExpr, $v:tritonExpr, scope=$_:tritonExpr, semantic=$_:tritonExpr))
@@ -139,7 +143,10 @@ private def signedStoreLiteral (roots : List Name) (s : Syntax) : TermElabM Synt
     | _ => none
   let some (p, v) := operands | return s
   let `(tritonExpr| $n:num) := v | return s
-  unless pointerRooted roots p && n.getNat < 2^31 do return s
+  let inRange :=
+    (pointerRooted int32Roots p && n.getNat < 2^31) ||
+    (pointerRooted int64Roots p && n.getNat < 2^63)
+  unless inRange do return s
   let signed ← `(($n:num : Int))
   let typed ← `(tritonExpr| $($signed:term))
   return s.setArgs (s.getArgs.map fun arg => if arg == v.raw then typed.raw else arg)
@@ -191,7 +198,7 @@ private partial def expression (facts : Facts) (s : Syntax) : TermElabM Syntax :
         let id := mkIdentFrom lhs name
         if (← observing? (withoutErrToSorry <| elabTermEnsuringType id (mkConst ``Nat))).isSome then
           return lhs.raw
-  return ← signedStoreLiteral facts.int32Pointers rebuilt
+  return ← signedStoreLiteral facts.int32Pointers facts.int64Pointers rebuilt
 
 /-- Visit only containers that carry algorithm syntax. In particular, a Nat
 literal or a shape in the same statement need not be reduced or inspected. -/
@@ -242,6 +249,7 @@ private def invalidate (facts : Facts) (names : List Name) : Facts :=
     atLeast := facts.atLeast.filter fun (x, c) => !names.contains x && !names.contains c
     pointers := facts.pointers.filter (!names.contains ·)
     int32Pointers := facts.int32Pointers.filter (!names.contains ·)
+    int64Pointers := facts.int64Pointers.filter (!names.contains ·)
     loopVars := facts.loopVars.filter (!names.contains ·)
     loopLower := facts.loopLower.filter fun (x, _) => !names.contains x }
 
@@ -270,13 +278,18 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     return (s.setArgs (alts.map Prod.fst), alts[0]!.2)
   if let `(tritonStmt| tl.region $i:ident = $d:tritonDType $[, $is:ident = $ds:tritonDType]*) := s then
     let declared := (#[i] ++ is).zip (#[d] ++ ds)
-    let signed := declared.toList.filterMap fun (id, dtype) =>
+    let signed32 := declared.toList.filterMap fun (id, dtype) =>
       match dtype with
       | `(tritonDType| tl.int32) => some id.getId.eraseMacroScopes
       | _ => none
+    let signed64 := declared.toList.filterMap fun (id, dtype) =>
+      match dtype with
+      | `(tritonDType| tl.int64) => some id.getId.eraseMacroScopes
+      | _ => none
     return (s, { facts with
       pointers := ((#[i] ++ is).toList.map (·.getId.eraseMacroScopes) ++ facts.pointers).eraseDups
-      int32Pointers := (signed ++ facts.int32Pointers).eraseDups })
+      int32Pointers := (signed32 ++ facts.int32Pointers).eraseDups
+      int64Pointers := (signed64 ++ facts.int64Pointers).eraseDups })
   if let `(tritonStmt| $dst:ident = $rhs:tritonExpr) := s then
     let name := dst.getId.eraseMacroScopes
     let pointer := pointerRooted facts.pointers rhs
@@ -290,6 +303,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
     let next : Facts := { facts with
       pointers := (if pointer then [name] else []) ++ facts.pointers.filter (· != name)
       int32Pointers := (if pointerRooted facts.int32Pointers rhs then [name] else []) ++ facts.int32Pointers.erase name
+      int64Pointers := (if pointerRooted facts.int64Pointers rhs then [name] else []) ++ facts.int64Pointers.erase name
       indices := (if index then [name] else []) ++ facts.indices.erase name
       uncertain := (if uncertain then [name] else []) ++ facts.uncertain.erase name
       written := name :: facts.written

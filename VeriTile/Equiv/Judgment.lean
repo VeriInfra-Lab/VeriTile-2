@@ -308,9 +308,6 @@ def BlocksIndependent (R : RoundingModel) (k : AlgKernel) (s : BlockState) : Par
   | .grid g => ∃ frame : GridAccessFrame R k g s, ∀ i j, i ≠ j →
       Disjoint (frame.writes i) (frame.reads j ∪ frame.writes j)
 
-def EveryOrderSucceeds (R : RoundingModel) (k : AlgKernel) (s : BlockState) (p : Partition) : Prop :=
-  ∀ order : BlockOrder p, ∃ f, runPartition R k order s = some f
-
 /- Both observations distinguish actual successful kernels that differ only in
 the value stored at output offset zero. The distributed test runs the public
 one-actor embedding through a complete schedule. -/
