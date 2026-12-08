@@ -7,12 +7,12 @@ open Triton Dist
 noncomputable section
 
 /-- Unsigned (#236): to be signed once Completes and DataRace are settled by #48 and #49.
-Used by: #244. U3(b)'s stronger pairwise comparison, for the counterexample client. -/
+Used by: tests/lean/equiv/EquivSpecStubs; planned for #244. U3(b)'s stronger pairwise comparison, for the counterexample client. -/
 def PairwiseOutputs (x : Launch P) (y : Launch Q) (s : DistState) (observe : (Addr → MemCell) → O) : Prop :=
   ∀ a b, CompleteOutput x s observe a → CompleteOutput y s observe b → a = b
 
 /-- Unsigned (#236): to be signed once Completes and DataRace are settled by #48 and #49.
-Used by: #244. When each launch can complete, universal pairwise
+Used by: tests/lean/equiv/EquivSpecStubs; planned for #244. When each launch can complete, universal pairwise
 agreement is precisely equal result sets with a unique output. Set equality
 makes the choice of the left set in the uniqueness clause immaterial. -/
 theorem pairwise_iff_distEquiv_unique (x : Launch P) (y : Launch Q) (s : DistState)
