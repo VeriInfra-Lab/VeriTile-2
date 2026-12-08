@@ -119,6 +119,53 @@ def loopBinders (iter : Name) (args : List Argument) : Nat :=
     | `T.Persistent, .pos (.list d) :: _ => d.length
     | _, _ => 1
 
+/-- The pinned Python signature of a tile operator or annotation (A3.6, #88): every
+parameter in declaration order, how many leading ones are required, and how many
+leading ones admission accepts. The rest (`annotations`, `batch`, `mbar`, hardware
+hints) parse but are not admitted; in TileLang mode any other keyword fails to parse. -/
+structure TileSignature where
+  params : List Name
+  required : Nat
+  admitted : Nat
+
+/-- Signatures at tile-ai/tilelang@35850c06, from the binding the CUDA facade exports. -/
+def tileSignature? : Name → Option TileSignature
+  -- tilelang/cuda/language/copy_op.py L19; the keywords after `dst` are keyword-only.
+  | `T.copy => some ⟨[`src, `dst, `coalesced_width, `disable_tma, `eviction_policy,
+      `prefer_instruction, `annotations, `loop_layout], 2, 2⟩
+  -- tilelang/cuda/language/gemm_op.py L32
+  | `T.gemm => some ⟨[`A, `B, `C, `transpose_A, `transpose_B, `policy, `clear_accum, `mbar,
+      `annotations], 3, 7⟩
+  -- tilelang/cuda/language/reduce_op.py L24, L45, L61
+  | `T.reduce_max | `T.reduce_min | `T.reduce_absmax =>
+    some ⟨[`buffer, `out, `dim, `clear, `batch, `nan_propagate, `annotations], 2, 4⟩
+  -- tilelang/language/reduce_op.py L239, L271, L443
+  | `T.reduce_sum => some ⟨[`buffer, `out, `dim, `clear, `batch, `annotations], 2, 4⟩
+  | `T.reduce_abssum => some ⟨[`buffer, `out, `dim, `batch, `annotations], 2, 3⟩
+  | `T.finalize_reducer => some ⟨[`reducer, `dst, `batch, `annotations], 1, 2⟩
+  -- tilelang/language/scan_op.py L88
+  | `T.cumsum => some ⟨[`src, `dst, `dim, `reverse, `annotations], 1, 4⟩
+  -- tilelang/language/fill_op.py L11, L48
+  | `T.fill => some ⟨[`buffer, `value, `annotations], 2, 2⟩
+  | `T.clear => some ⟨[`buffer, `annotations], 1, 1⟩
+  -- tilelang/cuda/language/atomic.py L12; tilelang/language/atomic.py L39, L128
+  | `T.atomic_add => some ⟨[`dst, `value, `memory_order, `return_prev, `use_tma, `annotations], 2, 2⟩
+  | `T.atomic_max | `T.atomic_min => some ⟨[`dst, `value, `memory_order, `return_prev, `annotations], 2, 2⟩
+  -- tilelang/language/annotations.py L31, L69
+  | `T.use_swizzle => some ⟨[`panel_size, `order, `enable], 1, 3⟩
+  | `T.annotate_layout => some ⟨[`layout_map], 1, 1⟩
+  | _ => none
+
+/-- Python binding restricted to the admitted parameters: positional operands first,
+then distinct keywords for later admitted parameters, with every required one bound. -/
+def TileSignature.binds (sig : TileSignature) (args : List Argument) : Bool :=
+  let pos := (args.takeWhile fun | .pos _ => true | _ => false).length
+  let rest := args.drop pos
+  let keys := rest.filterMap fun | .keyword k _ => some k | _ => none
+  let allowed := sig.params.take sig.admitted
+  keys.length == rest.length && keys.Nodup && pos ≤ allowed.length &&
+    keys.all (allowed.drop pos).contains && ((sig.params.take sig.required).drop pos).all keys.contains
+
 private inductive Context where | expression | statement | iterator | prelude
   deriving BEq, Inhabited
 
@@ -141,17 +188,13 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
         args.head?.any fun | .pos (.list d) => !d.isEmpty | _ => false
     | _ => false
   else if ctx == .statement then match n with
-    | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
-    | `T.copy | `T.fill | `T.atomic_add => fits args 2 ||
-        (mode == .tileScale && n == `T.atomic_add && fits args 2 [`dst_pe])
+    | `T.atomic_add => (tileSignature? n).any (·.binds args) || (mode == .tileScale && fits args 2 [`dst_pe])
     | `T.tma_copy => fits args 2 [`barrier] ||
         (mode == .tileScale && fits args 2 [`barrier, `leader_thread_extent])
     | `T.mbarrier_arrive => fits args 0 [`mbarrier]
     | `T.mbarrier_wait_parity => fits args 0 [`mbarrier, `parity]
-    | `T.reduce_sum => fits args 3 || fits args 2 [`dim]
-    | `T.reduce_max => fits args 2 [`dim, `clear]
-    | `T.gemm => [[], [`policy], [`transpose_A], [`transpose_B], [`transpose_B, `policy]].any (fun keys => fits args 3 keys)
-    | _ => helpers.any fun h => h.asStatement && h.name == n && fits args h.arity
+    | _ => (tileSignature? n).any (·.binds args) ||
+        helpers.any fun h => h.asStatement && h.name == n && fits args h.arity
   else if ctx == .prelude then match n with
     | `T.ceildiv | `T.min | `T.max | `T.empty => fits args 2
     | `math.ceil | `T.const => fits args 1
