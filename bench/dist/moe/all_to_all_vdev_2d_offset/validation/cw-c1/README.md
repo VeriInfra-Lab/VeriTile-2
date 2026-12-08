@@ -56,3 +56,16 @@ See [official build log](official-build.log),
 
 This evidence-only commit leaves the source, proof and gate commands
 unchanged. It is not a substitute for the complete gate receipt.
+
+The first full-gate attempt at `92b58d9d197ff2c0482eb6ddd74b24da8d3b0c9c`
+reported the ledger regression `test_removed_row_and_unknown_value_fail`:
+that test intentionally uses D2's existing `not started` value as the
+mutation anchor, so the proposed draft-only ledger result/connection
+promotion was premature. It was interrupted (exit 130, 41 recorded steps,
+one recorded failure) before full completion; [partial
+log](gate-first-interrupted.log). The draft now leaves those two ledger
+classification fields and summary counts unchanged, records the new
+structural evidence and A9 requirement in the notes, and leaves the
+shared test untouched. Neither proof nor source nor gate command changed.
+
+The displayed partial log strips trailing horizontal whitespace only; original log SHA256: `23643f8d9633401d934fa343670722e2dc15d4a44b49c2735b4b041fa9394898`.
