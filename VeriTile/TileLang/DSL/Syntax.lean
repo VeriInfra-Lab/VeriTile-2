@@ -292,9 +292,11 @@ private def validateUnit (m : Mode) : Parser := {
       return state.mkUnexpectedError s!"outside the {repr m} call grammar: {bad[0].getId}"
     if let some bad := u.find? fun n => n.isOfKind ``valueExpr && !valueSpelling m n[0].getId then
       return state.mkUnexpectedError s!"outside the {repr m} value grammar: {bad[0].getId}"
-    -- #88: in TileLang mode every keyword of a tile-operator call names a pinned parameter.
+    -- #88, #89: in TileLang mode every keyword of a tile-operator or synchronization call
+    -- names a pinned parameter.
     if let some bad := u.find? fun n => m == .tileLang &&
-        [``operation, ``primitive].contains n.getKind && (tileSignature? n[0].getId).any fun sig =>
+        [``operation, ``primitive].contains n.getKind &&
+        (tileSignature? n[0].getId <|> syncSignature? n[0].getId).any fun sig =>
           n[2].getSepArgs.any fun a => a.isOfKind ``kw && !sig.params.contains a[0].getId then
       return state.mkUnexpectedError s!"unknown keyword for {bad[0].getId}"
     if let .error e := readUnit m u then return state.mkUnexpectedError e
