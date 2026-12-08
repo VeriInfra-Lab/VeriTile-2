@@ -447,12 +447,23 @@ class SharedTrustAssumptionsGate(unittest.TestCase):
             'opaque reg_b : Prop\n'
             'opaque reg_param {α : Type} [Tag α] (n : Nat) : Prop\n'
             'opaque unreg_prop : Prop\n'
+            # K10's four opaque assumptions (A3, A8, A12, A15) and a registered plain `def` (#1272).
+            'opaque spin_wait_one_blocking_event : Prop\n'
+            'opaque p2p_native_atomic_supported : Prop\n'
+            'opaque t05_current_stream_order : Prop\n'
+            'opaque t05_host_scatter_copy : Prop\n'
+            'def same_rank_current_stream_order (n : Nat) : Prop := n = n\n'
             'end Assumption\n'
             'namespace TrustAssumptions\n'
             'def builtinTrustAssumptionDeclarations : Array (Lean.Name × Lean.Name) :=\n'
             '  #[(``Assumption.reg_a, `reg_a),\n'
             '    (``Assumption.reg_b, `reg_b),\n'
-            '    (``Assumption.reg_param, `reg_param)]\n'
+            '    (``Assumption.reg_param, `reg_param),\n'
+            '    (``Assumption.spin_wait_one_blocking_event, `spin_wait_one_blocking_event),\n'
+            '    (``Assumption.p2p_native_atomic_supported, `p2p_native_atomic_supported),\n'
+            '    (``Assumption.t05_current_stream_order, `t05_current_stream_order),\n'
+            '    (``Assumption.t05_host_scatter_copy, `t05_host_scatter_copy),\n'
+            '    (``Assumption.same_rank_current_stream_order, `same_rank_current_stream_order)]\n'
             'end TrustAssumptions\n'
             'end VeriTile.Dist\n'
         )
@@ -475,6 +486,17 @@ class SharedTrustAssumptionsGate(unittest.TestCase):
             'theorem stmt_quant (n : Nat) (_h : @Assumption.reg_param Nat tagA n) : ([1] ++ []).length = 1 := by simp\n'
             'theorem wit_quant_inst (h : @Assumption.reg_param Nat tagA 1) : ([1] ++ []).length = 1 :=\n'
             '  stmt_quant 1 h\n'
+            'theorem stmt_k10 (spin : Assumption.spin_wait_one_blocking_event)\n'
+            '    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order)\n'
+            '    (copy : Assumption.t05_host_scatter_copy) (a : List Nat) : (a ++ []).length = a.length := by simp\n'
+            'theorem wit_k10 (spin : Assumption.spin_wait_one_blocking_event)\n'
+            '    (peer : Assumption.p2p_native_atomic_supported) (stream : Assumption.t05_current_stream_order)\n'
+            '    (copy : Assumption.t05_host_scatter_copy) : ([1] ++ []).length = 1 :=\n'
+            '  stmt_k10 spin peer stream copy [1]\n'
+            'theorem stmt_def (h : Assumption.same_rank_current_stream_order 1) (a : List Nat) :\n'
+            '    (a ++ []).length = a.length := by simp\n'
+            'theorem wit_def (h : Assumption.same_rank_current_stream_order 1) : ([1] ++ []).length = 1 :=\n'
+            '  stmt_def h [1]\n'
             'end TrustFixture\n'
         )
         subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
@@ -510,3 +532,10 @@ class SharedTrustAssumptionsGate(unittest.TestCase):
         self.run_pair('TrustFixture.stmt_quant', 'TrustFixture.wit_quant_inst', False,
                       'has Prop-typed premise(s)')
 
+    def test_opaque_head_required(self):
+        # #1272 positive: K10's four shared opaque assumptions (A3, A8, A12, A15) pass as trust premises.
+        self.run_pair('TrustFixture.stmt_k10', 'TrustFixture.wit_k10', True,
+                      '[trust-premise] TrustFixture.stmt_k10 (TrustFixture.wit_k10)')
+        # #1272 negative: a registered plain `def` shared with the statement is refused like an unregistered premise.
+        self.run_pair('TrustFixture.stmt_def', 'TrustFixture.wit_def', False,
+                      'has Prop-typed premise(s): h : VeriTile.Dist.Assumption.same_rank_current_stream_order 1')

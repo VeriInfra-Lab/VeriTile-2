@@ -83,7 +83,7 @@ private theorem putRun (w : CellWrites) (init : DistState) (s : Config Nat) (r :
       obtain ⟨_,rfl,_⟩ := hp
       exact ⟨trivial,Or.inl rfl⟩
     · exact fun _ p _ _ => clear atM noPend p
-    · rintro ⟨o,ho,_⟩; simp [m,parked,noPend] at ho
+    · rintro (⟨o,ho,_⟩ | ⟨_,o,ho,_⟩) <;> simp [m,parked,noPend] at ho
     · have h := Fire.initiate (l := launch Bool.true w) (s := m.toMachine) a (transfer r)
           (by simp [(fields r).1,(fields r).2.1])
       simpa [tok,m,parked,e,emit,(fields r).1,(fields r).2.2.1,noPend] using h
@@ -121,7 +121,7 @@ private theorem syncRun {joined : Bool} (w : CellWrites) (s : Config Nat) (r pc 
       simp at hx; subst x; simp [emit,a,proxy,Agent.within,Agent.cta?])
     (.cons (fun _ _ _ h => by simp [emit,noAccess] at h)
       (fun _ _ _ h => by simp [emit,noAccess] at h)
-      (fun ⟨o,ho,_⟩ => by simp [m,parked,empty] at ho) fire (.nil _))
+      (by rintro (⟨o,ho,_⟩ | ⟨_,o,ho,_⟩) <;> simp [m,parked,empty] at ho) fire (.nil _))
   apply Run.cons _ (.nil _)
   simpa [synced,m,parked,a,Function.update_idem] using step1
 

@@ -246,5 +246,48 @@ theorem fourth_turn : fullCount 128 1 = some 8 ∧
 
 #axiomsClean counts
 #axiomsClean fourth_turn
+private noncomputable def observed (w rows bm rank row : Nat) : Option Int :=
+  let body := Geometry.sourceBody Bool.true (w*rows) 256 64 rank w bm 256 64 8 132 1 w (by decide)
+  Geometry.sourceSwizzle body (Geometry.rowEntry w w rank row (Geometry.cdiv (w*rows) bm) (Geometry.cdiv rows bm))
+theorem small_block_wrap : Geometry.launchAccepts 2 2 (2^30-1) 1 1 256 64 256 64 132 = Bool.true ∧
+    observed 2 (2^30-1) 1 1 (2^30+1) = some 2 ∧
+    (BitVec.ofNat 32 ((2^30+1)+(2^30-1))).toInt = -2147483648 := by exact ⟨by decide,by unfold observed; rw [Geometry.source_row]; decide,by decide⟩
+theorem wide_rank_wrap : Geometry.launchAccepts (2^31-16) (2^31-16) 1 16 (2^31-17) 256 64 256 64 132 = Bool.true ∧
+    observed (2^31-16) 1 16 (2^31-17) 17 = some 16 ∧
+    (BitVec.ofNat 32 (17+(2^31-17)*1)).toInt = -2147483648 := by exact ⟨by decide,by unfold observed; rw [Geometry.source_row]; decide,by decide⟩
+
+/-- Read all six values from the full K17 source for the fourth-turn fixture,
+then instantiate the signed-width theorem on that same physical entry. -/
+theorem source_words :
+    Persistent.observedValues (kernel 128) (entry 128 1) = some (11,2,2,22,16,8) ∧
+    (11,2,2,22,16,8) = Persistent.prologue32 1282 512 128 128 256 64 6 1 := by
+  have reached : fullCount 128 1 = some 8 := by rfl'
+  have seen : Persistent.observedValues (kernel 128) (entry 128 1) = some (11,2,2,22,16,8) :=
+    Persistent.observedValues_of_launch (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (n:=512)
+      (k:=128) (bn:=256) (bk:=64) (v:=1) (sms:=⟨6,by decide⟩) (by decide) (entry 128 1)
+      (by rfl') (by rfl') (by rfl') reached
+  refine ⟨seen,?_⟩
+  have hpid : (entry 128 1).pids 0 < 6 := by
+    have : (entry 128 1).pids 0 = 1 := by rfl'
+    omega
+  exact Persistent.source_prologue32 (w:=2) (l:=2) (rows:=641) (bm:=128) (rank:=1) (n:=512)
+    (k:=128) (bn:=256) (bk:=64) (v:=1) (sms:=⟨6,by decide⟩) (by decide) (entry 128 1)
+    hpid (by rfl') (by rfl') (by rfl') seen
+
+/-- The largest legal count (for which `Geometry.launchAccepts` holds) survives
+signed multiplication and ceiling division. The zero-size branch also covers the
+model edge of a block-size operand at 2³¹. -/
+theorem signed_edges :
+    Persistent.prologue32 (2^31-1) 256 64 1 256 64 132 0 =
+      (2147483647,1,1,2147483647,8,((2147483647/132+1 : Nat) : Int)) ∧
+    Geometry.launchAccepts 1 1 16 16 0 0 0 (2^31) (2^31) 4 = Bool.true ∧
+    Persistent.prologue32 16 0 0 16 (2^31) (2^31) 4 0 = (1,0,0,0,0,0) := by
+  exact ⟨by decide,by decide,by decide⟩
+
+#axiomsClean small_block_wrap
+#axiomsClean wide_rank_wrap
+#axiomsClean source_words
+#axiomsClean signed_edges
+
 end
 end VeriTile.Bench.T07.PersistentClient
