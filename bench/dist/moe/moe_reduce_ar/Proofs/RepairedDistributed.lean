@@ -8,7 +8,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 Proves the complete all-schedules distributed judgment for the hand-built 8-actor
 repaired D5 model `repLaunch inp reach w := d5Launch true true inp reach w` (GPU
 `acq_rel` producer counter repair + pre-publish single-counter 2-phase
-`barrier_on_this_grid` lowering, taking `ClearedD5Flags init` as a precondition):
+`barrier_on_this_grid` model, modelled after the frontend's lowering and not derived from it,
+taking `ClearedD5Flags init` as a precondition that is not proved; see `Contract.ClearedD5Flags`):
 
 1. `d5_drf`: Data-race freedom on every reachable prefix (including plain counter
    reset `D5:401`, producer-to-consumer `grouped_gemm_out`, and cross-PE
@@ -23,8 +24,11 @@ repaired D5 model `repLaunch inp reach w := d5Launch true true inp reach w` (GPU
 5. `d5_bf16_exact_coordinate`: Explicit software nearest-even BF16 exactness under
    intermediate-sum representability (`w, B1 (a)`). No hardware floating-point claim.
 6. `d5_two_call_reuse`: Model-level two-call composition (`call 1 → resetHostFlags → call 2`
-   from `Launch.initial`) assuming an external global quiescent point between calls;
-   makes **no source-level repeated-call or cross-rank reuse claim** (`§5.9`, `#1274` A17/A18).
+   from `Launch.initial`) at an assumed global quiescent point between calls. The inter-call
+   orders it assumes (read-before-peer-write on `symm_reduce_buffer`, the peer's poll before
+   the host zero at `D5:672`, and that zero visible to the peer's next poll) are not proved,
+   and no registered assumption covers them for D5. It makes **no source-level repeated-call
+   or cross-rank reuse claim**.
 
 `#print_trust_assumptions` prints `none` on these model theorems because the hand-built
 model takes its primitives as given; representing the pinned source rests on registered
@@ -1413,8 +1417,17 @@ theorem d5_bf16_exact_coordinate
 /-- Model-level two-call composition (`call 1 → resetHostFlags → call 2`): assumes an
 external global quiescent point between calls where `resetHostFlags` clears `gemm_done_flag`
 and `topk_done_ptr` while call 1's kernel reset (`gemm_counter = 0`) persists.
-This is a model-level composition only and makes NO source-level cross-rank reuse claim
-(`§5.9`, `#1274` A17/A18). -/
+The composition assumes, and does not prove, these inter-call orders of the source:
+(a) each rank's call-1 allreduce reads of the peer's `symm_reduce_buffer` (`D5:640`) happen
+before the peer's call-2 local-reduce writes (`D5:614`), the read-before-peer-write order
+that the signed §5.9 non-claim leaves to its own named assumption;
+(b) the peer's call-1 polls of this rank's `topk_done_flag` (`D5:619-622`) happen before
+this rank's call-2 host zero (`D5:672`);
+(c) that host zero is visible to the peer's call-2 poll, so that no stale `1` from call 1
+releases the peer early.
+No registered assumption covers these orders for D5: an assumption of the A18 kind would be
+needed and does not exist. This is a model-level composition only and makes NO source-level
+repeated-call or cross-rank reuse claim. -/
 theorem d5_two_call_reuse
     (inp₁ inp₂ : Inputs) (reach : ShmemReach) (w : CellWrites)
     {init : DistState} (hinit : ClearedD5Flags init)

@@ -20,8 +20,9 @@ under `withPreBarrier = false`) in a single `Dist.Launch` on a fixed 2-rank ×
   followed by the plain `tl.store(gemm_counter + 0, 0)` reset.
 - 4 consumer CTAs (`cons r p`, `r p : Fin 2`, 1-D grid coordinate `[2 + p.val]`):
   wait on `gemm_done_flag[0] == 1` (`GPU .acquire`), sum both local expert slots into
-  `symm_reduce_buffer[p]`, synchronize via the frontend's single-counter
-  `barrier_on_this_grid` lowering (`gridBar r := .rendezvous r.val`, `.gpu .release`
+  `symm_reduce_buffer[p]`, synchronize via a single-counter `barrier_on_this_grid`
+  model, hand-written after the frontend's `Call.gridBarrier` lowering and not derived
+  from it (`gridBar r := .rendezvous r.val`, `.gpu .release`
   `+1` bump and `.gpu .acquire` `≥ phase * 2` wait: phase 1 `≥ 2` pre-publish when
   `withPreBarrier = true`, phase 2 `≥ 4` post-poll when `withPreBarrier = true` or
   phase 1 `≥ 2` when `withPreBarrier = false`), have `cons r 0` publish
@@ -32,7 +33,40 @@ under `withPreBarrier = false`) in a single `Dist.Launch` on a fixed 2-rank ×
 Payload cells use dtype-erased S3 reals (`MemCell.real`); software-BF16 exactness
 connects through `Reference.exact_bf16_coordinate` under explicit intermediate-sum
 representability hypotheses (`w, B1 (a)`). No hardware floating-point rounding claim
-is made. -/
+is made.
+
+**Precondition.** `ClearedD5Flags` is taken as a hypothesis and is not proved. At source
+level it rests on the host prologue `D5:670-674`: the zeroing at `D5:670-672`, the §5.9 host
+barrier `nvshmem_barrier_all_on_stream` at `D5:673`, and the B3(b) stream join
+`reduce_stream.wait_stream` at `D5:674`.
+
+**Abstractions.** This is a hand-built abstract model. No machine check ties it to the pinned
+source (`check_sources.py` does not read this file).
+- 2 ranks × 2 producer CTAs × 2 consumer CTAs, 1 token, 1 chunk, 2 columns, instead of
+  `NUM_COMM_SM = 32` consumer CTAs and the multi-chunk loops of `run_moe_reduce_ar`.
+- Segments are real-valued cell actions that abstract `tl.dot`, routing, `consume_token`,
+  and the `fp32` local / BF16 cross-rank accumulation (`D5:607-614`, `D5:637-641`).
+- The producer GEMM kernel (compute stream) and `reduce_topk_allreduce_kernel` (reduce
+  stream, cooperative grid) are two launches on two streams. The model merges them into one
+  `Dist.Launch`, whose grid-barrier roster holds only the consumer CTAs.
+- Only the non-persistent producer (`D5:395-401`, the `persistent=False` default) is
+  modelled; the persistent producer (`D5:476-482`, E4) is not.
+- The source has one `grid_barrier` word per rank, which the host never resets. The model
+  uses a fresh `.rendezvous r` counter per call.
+
+**Source assumptions.** `#print_trust_assumptions` prints `none` on the model's theorems
+because the model takes its primitives as given. Representing the pinned source rests on:
+- A1 (a)/(b): the scope and semantic vocabulary of `atomic_add`, `st`, `ld` and `dl.wait`;
+- A3 (b): the `dl.wait` at `D5:591` and the `while ld(...) != 1` poll at `D5:619-622`, each
+  taken as one blocking event;
+- A8: system-scope atomics on peer memory;
+- A9: `barrier_on_this_grid` in a cooperative launch, as a rendezvous of the launch's CTAs;
+- A14: each producer CTA taken as one whole-CTA agent across
+  `__syncthreads(); if thread_idx == 0:` (`D5:395-397`), under exception E3.
+
+**Open at source level.** The compiled-body connection of a repaired kernel, 32-CTA and
+multi-chunk geometry, repeated-call reuse (see `d5_two_call_reuse`), completion of arbitrary
+distributed schedules, and physical GPU execution. -/
 
 namespace VeriTile.Bench.MoeReduceAR.Contract
 open VeriTile.Triton VeriTile.Dist
@@ -72,8 +106,10 @@ def prod (r k : Fin 2) : Agent := .cta ⟨r.val, [k.val]⟩
 def cons (r p : Fin 2) : Agent := .cta ⟨r.val, [2 + p.val]⟩
 
 /-- Single per-rank rendezvous counter for `barrier_on_this_grid` on rank `r`
-(phase 1 threshold `2`, phase 2 threshold `4`), matching the frontend's
-single-counter `.release`/`.acquire` `phase * participants` lowering. -/
+(phase 1 threshold `2`, phase 2 threshold `4`), modelled after (hand-written, not derived
+from) the frontend's single-counter `.release`/`.acquire` `phase * participants` lowering of
+`Call.gridBarrier`, which uses `Counter.rendezvous (2 * key)` with participants from
+`cooperativeGrid`. -/
 def gridBar (r : Fin 2) : Counter := .rendezvous r.val
 
 /-- Program counter for the 8-actor D5 launch. -/
@@ -103,16 +139,22 @@ noncomputable def readReal (c : MemCell) : ℝ :=
   simp [readReal, MemCell.real]
 
 /-- Initial flag precondition: `gemm_counter`, `gemm_done_flag`, and `topk_done_ptr`
-start at `0` on both ranks (established by `run_moe_reduce_ar` at `D5:670-674`). -/
+start at `0` on both ranks. The theorems take it as a hypothesis; it is not proved. At source
+level it rests on the host zeroing at `D5:670-672`, `nvshmem_barrier_all_on_stream` at
+`D5:673` (a §5.9 host barrier; §5.9 admits one call per history), and
+`reduce_stream.wait_stream` at `D5:674` (B3(b) stream join). The model proves none of these. -/
 def ClearedD5Flags (s : DistState) : Prop :=
   ∀ r : Fin 2,
     s.cell (cntCell r.val) = .of .nat 0 ∧
     s.cell (gemmDoneCell r.val) = .of .nat 0 ∧
     s.cell (topkDoneCell r.val) = .of .nat 0
 
-/-- Host-side flag reset between consecutive calls (`D5:671-672`): clears
-`gemm_done_flag` and `topk_done_ptr` on both ranks while leaving `gemm_counter`
-untouched (relying on call 1's kernel reset `:401`) and preserving all non-flag cells. -/
+/-- Model of the host-side flag reset between consecutive calls (`D5:671-672`): clears
+`gemm_done_flag` and `topk_done_ptr` on both ranks and preserves all other cells. The source
+also zeroes `gemm_counter` at `D5:670`; the model omits that write and relies instead on
+call 1's kernel reset (`D5:401`), which `d5_post` proves leaves `gemm_counter = 0`. The reset
+is a pure state update at an assumed global quiescent point; `d5_two_call_reuse` lists the
+inter-call orders this assumes. -/
 noncomputable def resetHostFlags (s : DistState) : DistState :=
   let s1 := (s.putCell (gemmDoneCell 0) (.of .nat 0)).putCell (gemmDoneCell 1) (.of .nat 0)
   (s1.putCell (topkDoneCell 0) (.of .nat 0)).putCell (topkDoneCell 1) (.of .nat 0)

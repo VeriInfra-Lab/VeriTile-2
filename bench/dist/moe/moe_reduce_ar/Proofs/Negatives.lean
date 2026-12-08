@@ -15,7 +15,7 @@ Two committed negative theorems on the same 8-actor `d5Launch` used by the repai
    refuting `DRF` and hence `ImplementsAll` for every postcondition.
 
 2. **Missing pre-publish grid barrier (`repairCounter = true`, `withPreBarrier = false`,
-   matching `D5:616-629` where CTA 0 publishes `topkDoneCell r` without waiting for CTA 1's
+   matching `D5:616-624` where CTA 0 publishes `topkDoneCell r` without waiting for CTA 1's
    `consLocalReduceSeg`):**
    `no_pre_barrier_race_and_wrong_output` constructs an explicit **completed** run of
    `d5Launch true false inp reach w` from any `ClearedD5Flags` state in which:
@@ -500,7 +500,7 @@ theorem unrepaired_counter_not_implementsAll (inp : Inputs) (reach : ShmemReach)
 
 /-! ### Negative 2: Missing pre-publish grid barrier (`withPreBarrier = false`) -/
 
-/-- Under `withPreBarrier = false` (matching `D5:616-629` where CTA 0 publishes `topkDoneCell r`
+/-- Under `withPreBarrier = false` (matching `D5:616-624` where CTA 0 publishes `topkDoneCell r`
 without a pre-publish grid barrier waiting for CTA 1's `consLocalReduceSeg`), the 8-actor launch
 `d5Launch true false inp reach w` admits an explicit **completed** run from any `ClearedD5Flags`
 state in which:

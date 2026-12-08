@@ -29,7 +29,7 @@ Exercises only public exports (zero `open private`) of `Contract`, `RepairedSoun
    - `d5_neg_unrepaired_counter_not_drf`: refutes `DRF` (and `ImplementsAll`) when
      `repairCounter = false` (original `D5:398` release-only `atomic_add`).
    - `d5_neg_no_pre_barrier_not_drf`: refutes `DRF` when `withPreBarrier = false`
-     (original `D5:616-629` missing pre-publish grid barrier).
+     (original `D5:616-624` missing pre-publish grid barrier).
    - `d5_neg_no_pre_barrier_wrong_output`: exhibits an explicit completed run when
      `withPreBarrier = false` whose `outCell 1 1` equals `99 + 12 = 111 ≠ 19`. -/
 
