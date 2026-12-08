@@ -7,8 +7,9 @@ its transitive dependency on the claimed statement within repo modules (indirect
 use through helper definitions and higher-level theorems is accepted: 27 signed
 rows rely on it in the real table; #1215), absence of transitive sorryAx, absence
 of unapproved Prop-typed premises or empty data binders (#1182; registered trust
-assumptions from `VeriTile/Dist/Assumptions.lean` that the signed statement itself
-carries with identical arguments and instances pass without an exemption, #1251),
+assumptions from `VeriTile/Dist/Assumptions.lean` whose head constant is `opaque` and
+that the signed statement itself carries with identical arguments and instances pass
+without an exemption, #1251, #1272),
 and reports data binders whose types it cannot show inhabited. Only `@[reducible]`
 definitions and `let` bindings are unfolded when inspecting witness binders, so
 a premise hidden behind a plain `def` is not seen. Only signatures already in
@@ -130,6 +131,8 @@ private def isSharedRegisteredTrust (registered : List Name) (stmtTrust : List E
   if dRed.hasFVar then return Bool.false
   let some fn := dRed.getAppFn.constName? | return Bool.false
   unless registered.contains fn do return Bool.false
+  -- A registered plain `def` can be provable for some arguments, so only an `opaque` head passes (#1272).
+  let .opaqueInfo _ ← getConstInfo fn | return Bool.false
   for s in stmtTrust do
     if ← sameTrustPremise dRed s then
       return Bool.true
