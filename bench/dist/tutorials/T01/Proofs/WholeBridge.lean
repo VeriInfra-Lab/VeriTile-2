@@ -3051,7 +3051,7 @@ private theorem mk_fire_step {rd initial s ph} (inv : StateInv rd initial s ph)
     rw [hact]; rfl
   · apply FireGroup.cons (hact ▸ hacc)
     · intro _ p _ _; exact not_inFlight_of_noInitiate inv.noInit p
-    · rintro ⟨old, hold, _⟩; rw [inv.pending] at hold; cases hold
+    · rintro (⟨old, hold, _⟩ | ⟨_, old, hold, _⟩) <;> (rw [inv.pending] at hold; cases hold)
     · exact hfire
     · exact FireGroup.nil _
 
