@@ -59,7 +59,8 @@ private def ws (n : Nat) : Option Value := some (int n)
 
 #guard barrierpipe.accepted
 
--- The parity stays the source expression `ko // num_stages % num_stages ^ 1`, unevaluated.
+-- The pinned parity `((ko // num_stages) % num_stages) ^ 1` (line 30; the transcription drops
+-- the redundant parentheses) stays a source expression, unevaluated.
 private def parity : Value := .binary .mod (.binary .floorDiv (id `ko) (id `num_stages)) (id `num_stages)
 #guard ((steps? barrierpipe).bind (·[0]?)) ==
   some (ws 1, .mbarrierWaitParity (mbar (.binary .add slot (id `num_stages))) (.binary .xor parity (int 1)))
@@ -94,6 +95,23 @@ private def calls : Program := tilelang {
   (none, .namedBarrier (int 2) (int 128)), (none, .namedArrive (int 1) (int 128)),
   (none, .mbarrierExpectTx (.index `B [.atIndex (int 0)]) (int 4096)),
   (none, .mbarrierExpectTx (.index `B [.atIndex (int 1)]) (id `n))]
+
+-- Nested roles: a call takes the innermost enclosing `T.ws` role, not the outermost.
+private def nested : Program := tilelang {
+  @tilelang.jit def nested(X, Y): {
+    Out = T.empty([1], T.float32);
+    with T.Kernel(1, threads=256) as b: {
+      with T.ws(1): {
+        T.sync_threads();
+        with T.ws(0): {
+          T.sync_threads()
+        }
+      }
+    }; return Out
+  }
+}
+#guard nested.accepted
+#guard steps? nested == some [(ws 1, .blockBarrier), (ws 0, .blockBarrier)]
 
 /-! Parse failures and admission limits. -/
 

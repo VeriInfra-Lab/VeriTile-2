@@ -265,7 +265,7 @@ The first part of A3.7 ([#89](https://github.com/VeriInfra-Lab/VeriTile-2/issues
 | `T.named_barrier_arrive` | `barrier_id`, `thread_count` |
 | `T.mbarrier_expect_tx` | `mbarrier`, `tx` |
 
-`T.mbarrier_arrive`, `T.mbarrier_wait_parity` and `T.tma_copy` keep their A3.1 forms and static TMA checks (see [Lowering and asynchronous transfers](#lowering-and-asynchronous-transfers)). In TileLang mode, a keyword that names no parameter of the pinned signature of these six calls is a parse failure. `Statement.syncOp` reads a call into a `SyncOp`. Its operands stay source values, so the parity `ko // num_stages % num_stages ^ 1` of `example_warp_specialize_gemm_barrierpipe_stage2.py` is kept symbolic. `Program.syncSteps` pairs each call with the operand of the innermost enclosing `T.ws(…)` role. [Synchronization](../VeriTile/TileLang/DSL/Sync.lean) · [Tests](../tests/lean/TileLangSync.lean)
+`T.mbarrier_arrive`, `T.mbarrier_wait_parity` and `T.tma_copy` keep their A3.1 forms and static TMA checks (see [Lowering and asynchronous transfers](#lowering-and-asynchronous-transfers)). In TileLang mode, a keyword that names no parameter of the pinned signature of these six calls is a parse failure. `Statement.syncOp` reads a call into a `SyncOp`. Its operands stay source values, so the parity `((ko // num_stages) % num_stages) ^ 1` at line 30 of `example_warp_specialize_gemm_barrierpipe_stage2.py` is kept symbolic. The census transcription drops its redundant parentheses; the AST is the same. `Program.syncSteps` pairs each call with the operand of the innermost enclosing `T.ws(…)` role. [Synchronization](../VeriTile/TileLang/DSL/Sync.lean) · [Tests](../tests/lean/TileLangSync.lean)
 
 ## Lowering and asynchronous transfers
 

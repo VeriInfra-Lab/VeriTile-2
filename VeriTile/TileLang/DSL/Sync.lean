@@ -3,27 +3,31 @@ import VeriTile.TileLang.DSL.Accepted
 /-! A3.7 (#89), first part: synchronization syntax and its typed elaboration only.
 
 `Statement.syncOp` reads an admitted synchronization call into a `SyncOp` whose operands
-stay source values, so a parity such as `ko // num_stages % num_stages ^ 1` is kept
+stay source values, so the pinned parity `((ko // num_stages) % num_stages) ^ 1` is kept
 symbolic. `Program.syncSteps` lists the calls of an admitted program with the
 `T.ws(…)` role that encloses each one.
 
 Nothing here maps a call to S2 events or gives it a meaning. The mapping, the phase
 object of `T.sync_threads()` and the rows they need wait for the owner's decision on
-#89 (Q1, Q2). Signatures come from `syncSignature?`. -/
+#89 (Q1, Q2). Each constructor names a source form and its operands only. Signatures come
+from `syncSignature?`. -/
 namespace VeriTile.TileLang
 open Lean
 
 inductive SyncOp where
-  /-- `T.sync_threads()`: the whole-block barrier. -/
+  /-- `T.sync_threads()`, with no operand. -/
   | blockBarrier
-  /-- `T.sync_threads(barrier_id, arrive_count)`: arrive at and wait on a named barrier. -/
+  /-- `T.sync_threads(barrier_id, arrive_count)`, with both operands. -/
   | namedBarrier (id count : Value)
-  /-- `T.named_barrier_arrive(barrier_id, thread_count)`: arrive without waiting. -/
+  /-- `T.named_barrier_arrive(barrier_id, thread_count)`. -/
   | namedArrive (id count : Value)
+  /-- `T.mbarrier_arrive(mbarrier)`. -/
   | mbarrierArrive (barrier : Value)
+  /-- `T.mbarrier_expect_tx(mbarrier, tx)`. -/
   | mbarrierExpectTx (barrier tx : Value)
+  /-- `T.mbarrier_wait_parity(mbarrier, parity)`. -/
   | mbarrierWaitParity (barrier parity : Value)
-  /-- `T.tma_copy(src, dst, barrier=…)`: the copy completes on `barrier`. -/
+  /-- `T.tma_copy(src, dst, barrier=…)`: the source, destination and barrier operands. -/
   | tmaCopy (src dst barrier : Value)
   deriving Repr, BEq, Inhabited
 
@@ -39,6 +43,7 @@ not covered). Whether the form is admitted is `Program.accepted`'s question. -/
 def Statement.syncOp : Statement → Except String SyncOp
   | .invoke n args => do
     let some sig := syncSignature? n | throw s!"{n} is not a synchronization call"
+    -- `tma_copy`'s `barrier` is keyword-only at the pin; only admission enforces that.
     let covered := sig.params.take sig.admitted
     unless (TileSignature.mk covered sig.required covered.length).binds args do
       throw s!"{n}: operands do not bind {covered}"
