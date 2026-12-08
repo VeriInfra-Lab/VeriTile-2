@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset.py:44-53,146-156,203-220,291-292,297-309,545-565,593-614,678-695
 -- Licence: MIT
--- Changes: transcribed complete V1 and source helpers; cw variant splits get and writeback loops with an unconditional cooperative grid barrier.
+-- Changes: transcribed to Lean; complete V1 and source helpers; cw variant splits get and writeback loops with an unconditional cooperative grid barrier.
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
 import VeriTile.Dist.Frontend.TritonExt.Profiler
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
