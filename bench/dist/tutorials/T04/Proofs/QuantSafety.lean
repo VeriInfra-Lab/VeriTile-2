@@ -15,8 +15,11 @@ never inspected: the safety theorems hold whatever the loaded payloads are and
 whatever the floating-point statements compute.
 
 The pointer cast of `PayloadForms` gives K8's `out` and K9's `input` FP8 cells,
-so their offsets count bytes; the host's BF16 `(m, N / 2)` tensors hold `m * N`
-bytes. `m` is the row count the host passes; a program is any program id.
+so their offsets count bytes. K9's host passes `N * 2` (T04:427), so its BF16
+input is `m * N` bytes. For K8, for even `N` (every T04 launch), the host's BF16
+`(m, N / 2)` tensor is `m * N` bytes; for odd `N` the host allocates
+`m * (N - 1)` bytes (`N // 2`, T04:414), and `quant_fixed_memory_safe` does not
+cover that case: even the fixed K8 writes `out` up to byte `m * N - 1`. `m` is the row count the host passes; a program is any program id.
 
 - `dequant_memory_safe`: every program of K9 (`_dequant_kernel`, T04:375–408),
   for every `m`, `N`, `FP8_GSIZE` and `BM`, reads `input` below `m * N` and
@@ -24,7 +27,7 @@ bytes. `m` is the row count the host passes; a program is any program id.
 - `quant_fixed_memory_safe`: K8 with the row bound added to the scale mask
   (`_quant_kernel_fixed`) reads `t` below `m * N` and writes `out` below `m * N`
   and `out_scale` below `m * (N / FP8_GSIZE)`.
-- `quant_stores_past_out_scale`: the pinned K8 (`_quant_kernel`, T04:335–372)
+- `quant_stores_past_out_scale`: the pinned K8 (`_quant_kernel`, T04:336–372)
   writes `out_scale[m * (N / FP8_GSIZE)]` in program `m / BM` whenever
   `0 < FP8_GSIZE ≤ N`; `program_launched` shows the grid `cdiv(m, BM)` runs that
   program when `m` is not a multiple of `BM`, and `quant_host_stores_past_out_scale`
