@@ -310,7 +310,7 @@ else
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "python3 -B bench/nanogpt/embedding/triton/test_source.py -v"
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness"
-             "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events")
+             "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events bench.nanogpt.attention.triton.Backward.BoundaryEvents")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels bench.dist.moe.moe_reduce_rs.Proofs.Producer bench.dist.moe.moe_reduce_rs.Proofs.Reference tests.lean.dist.D4ReadyStore"
              "python3 bench/dist/moe/moe_reduce_rs/check_sources.py"
              "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py")
