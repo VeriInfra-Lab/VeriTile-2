@@ -1421,15 +1421,6 @@ theorem hostLaunch_not_soundLaunch (rd : DL.WaitReading) (w : CellWrites) :
         rw [hat0] at hatPC; cases hatPC
   exact hσ (heq.trans hτ)
 
-#axiomsClean hostLaunch_noFault
-#axiomsClean hostLaunch_drf
-#axiomsClean hostLaunch_completes
-#axiomsClean hostLaunch_not_soundLaunch
-#print_trust_assumptions hostLaunch_noFault
-#print_trust_assumptions hostLaunch_drf
-#print_trust_assumptions hostLaunch_completes
-#print_trust_assumptions hostLaunch_not_soundLaunch
-
 /-! ## Section 4: Reachable-cursor `agentProgramLocal` launch and unconditional `SoundLaunch` -/
 
 /-- Agreement on all non-payload registers, program IDs, and undefined flags; the payload
@@ -2628,8 +2619,9 @@ noncomputable def hostLocalProgram (rd : DL.WaitReading) (a : Agent) :
         else .finish }
 
 /-- Reachable-cursor `agentProgramLocal` launch of the compiled 40-CTA two-rank fixed T01
-kernel (`producer_consumer_kernel_fixed`). Identical in every run with `numRanks = 2` to
-`hostLaunch rd w`, while unconditionally satisfying `SoundLaunch` (all 7 fields). -/
+kernel (`producer_consumer_kernel_fixed`). Lockstep-equivalent to `hostLaunch rd physicalWriter`
+on every run from a `HostInit` state (`hostLocal_sim_forward`), while unconditionally satisfying
+`SoundLaunch` (all 7 fields). -/
 noncomputable def hostLocalLaunch (rd : DL.WaitReading) (w : CellWrites) :
     Launch (T01LocalState rd) where
   program := hostLocalProgram rd
@@ -3670,6 +3662,7 @@ theorem host_local_judgment (rd : DL.WaitReading) :
 #print_trust_assumptions hostLaunch_noFault
 #print_trust_assumptions hostLaunch_drf
 #print_trust_assumptions hostLaunch_completes
+#print_trust_assumptions hostLaunch_not_soundLaunch
 #print_trust_assumptions hostLocalLaunch_sound
 #print_trust_assumptions hostLocal_judgment
 #print_trust_assumptions host_local_judgment
