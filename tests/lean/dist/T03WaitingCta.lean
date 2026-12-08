@@ -87,12 +87,33 @@ def Turn.enabled (t : Turn) (m : Clock) : Bool :=
     | .join => decide (128 ≤ m.exit)
     | _ => Bool.true
 
+/-- Initiations and deliveries in an earlier prefix are permitted once their
+counts balance. The waiting CTA itself never initiates a transfer. -/
+def Drained (h : History) : Prop := ∀ t : Transfer,
+  (h.filterMap Occurrence.event?).countP (fun e => e.2 = .initiate t) ≤
+  (h.filterMap Occurrence.event?).countP (fun e => e.2 = .complete t)
+
+private theorem drained_free {h : History} (drained : Drained h) (p : Addr) :
+    ¬ InFlight (h.filterMap Occurrence.event?) p := by
+  rintro ⟨t,pending,_⟩
+  simp [Transfer.pending,Nat.sub_eq_zero_of_le (drained t)] at pending
+
+private theorem drained_append {h ys : History} (drained : Drained h) (quiet : Quiet ys) :
+    Drained (h ++ ys) := by
+  intro t
+  have zero : (ys.filterMap Occurrence.event?).countP (fun e => e.2 = .initiate t) = 0 := by
+    rw [List.countP_eq_zero]
+    intro e he
+    simpa using quiet e he t
+  simp only [List.filterMap_append,List.countP_append,zero,Nat.add_zero]
+  exact Nat.le_trans (drained t) (Nat.le_add_right _ _)
+
 def Align (m : Clock) (s : Config Nat) : Prop :=
   (∀ i ≤ 128, s.pc (actor i) = some (.ready (m.pc i))) ∧
   (s.mem.cell (perCta.entry cta)).readAs .nat = some m.entry ∧
   (s.mem.cell (perCta.exit cta)).readAs .nat = some m.exit ∧
   (∀ i : Fin 3, (s.mem.cell (flag (i.val+1))).readAs .nat = some 11) ∧
-  Quiet s.history ∧ s.pending = []
+  Drained s.history ∧ s.pending = []
 
 private def after (s : Config Nat) (t : Turn) (m : DistState) : Config Nat :=
   let a := actor t.id
@@ -102,26 +123,30 @@ private def after (s : Config Nat) (t : Turn) (m : DistState) : Config Nat :=
     pc := Function.update s.pc a (some (.ready (t.before+1)))}
 
 /-- Source groups here are singletons, including the shared-word accesses. -/
-private theorem turn (w : CellWrites) {s : Config Nat} {t : Turn} {mem v}
+private theorem turn {script : Agent → Option (List Group)} (w : CellWrites)
+    (agrees : ∀ i ≤ 128, script (actor i) = program (actor i)) {s : Config Nat} {t : Turn} {mem v}
     (ready : s.pc (actor t.id) = some (.ready t.before))
     (access : t.event.AccessibleBy (fun _ => Bool.true) (actor t.id))
-    (quiet : Quiet s.history) (empty : s.pending = [])
-    (fire : Fire (lineLaunch program w) ⟨s.mem,s.history++[segOf (actor t.id)],s.pending⟩
+    (quiet : Drained s.history) (empty : s.pending = [])
+    (fire : Fire (lineLaunch script w) ⟨s.mem,s.history++[segOf (actor t.id)],s.pending⟩
       (group (actor t.id) t.event).1 mem s.pending v) :
-    Run (lineLaunch program w) s [.agent (actor t.id),.agent (actor t.id)] (after s t mem) := by
+    Run (lineLaunch script w) s [.agent (actor t.id),.agent (actor t.id)] (after s t mem) := by
   let a := actor t.id
   let x := (group a t.event).1
   obtain ⟨gs,hs,hg⟩ := Option.bind_eq_some_iff.mp (emission t)
-  have opened := line_seg_step (script := program) (w := w) ready
-  have hp : (Function.update s.pc a ((lineNext ((program a).getD []) t.before).cursor)) a =
-      some (.waiting x [] (fun _ => t.before+1)) := by simp [a,x,hs,lineNext,hg,Next.cursor,group]
-  have q := quiet_snoc (y := segOf a) quiet (by simp [segOf,Occurrence.event?])
-  have fired : FireGroup (lineLaunch program w) a ⟨s.mem,s.history++[segOf a],s.pending⟩ [x]
+  have hsScript : script a = some gs := (agrees t.id (bound t)).trans hs
+  have opened := line_seg_step (script := script) (w := w) ready
+  have hp : (Function.update s.pc a ((lineNext ((script a).getD []) t.before).cursor)) a =
+      some (.waiting x [] (fun _ => t.before+1)) := by
+    simp [x,hsScript,lineNext,hg,Next.cursor,group]
+    rfl
+  have q := drained_append (ys := [segOf a]) quiet (by simp [Quiet,segOf,Occurrence.event?])
+  have fired : FireGroup (lineLaunch script w) a ⟨s.mem,s.history++[segOf a],s.pending⟩ [x]
       ⟨mem,(s.history++[segOf a])++[.issued a x],s.pending⟩ [v] :=
-    .cons access (fun _ p _ _ => quiet_free q p) (by simp [PendingFence,empty]) fire (.nil _)
-  have st := line_fire_step (script := program) (w := w)
+    .cons access (fun _ p _ _ => drained_free q p) (by simp [PendingFence,empty]) fire (.nil _)
+  have st := line_fire_step (script := script) (w := w)
     (s := ⟨⟨s.mem,s.history++[segOf a],s.pending⟩,
-      Function.update s.pc a ((lineNext ((program a).getD []) t.before).cursor)⟩) hp
+      Function.update s.pc a ((lineNext ((script a).getD []) t.before).cursor)⟩) hp
     (by simpa [a,x,group] using self t) fired
   convert Run.cons opened (.cons st (.nil _)) using 1
   simp [after,x,a,Function.update_idem]
@@ -140,16 +165,23 @@ private def Turn.change (t : Turn) (w : CellWrites) (m : Clock) (s : DistState) 
   | .leave _ => w.put s (perCta.exit cta) (.of .nat (m.exit+1))
   | _ => s
 
-private theorem certified_turn (w : CellWrites) (m : Clock) (s : Config Nat) (t : Turn)
+/-- Waiting turns write only the two rendezvous counters and advance only
+participating actors. This includes programs added by a distributed client. -/
+structure WaitFrame (s t : Config Nat) : Prop where
+  cells : ∀ p, p ≠ perCta.entry cta → p ≠ perCta.exit cta → t.mem.cell p = s.mem.cell p
+  others : ∀ a, (∀ i ≤ 128, a ≠ actor i) → t.pc a = s.pc a
+
+private theorem certified_turn {script : Agent → Option (List Group)} (w : CellWrites)
+    (agrees : ∀ i ≤ 128, script (actor i) = program (actor i)) (m : Clock) (s : Config Nat) (t : Turn)
     (aligned : Align m s) (ok : t.enabled m = Bool.true) :
-    ∃ u, Run (lineLaunch program w) s [.agent (actor t.id),.agent (actor t.id)] u ∧
-      Align (t.advance m) u ∧ u.trace = s.trace ++ [(actor t.id,t.event)] := by
+    ∃ u, Run (lineLaunch script w) s [.agent (actor t.id),.agent (actor t.id)] u ∧
+      Align (t.advance m) u ∧ WaitFrame s u ∧ u.trace = s.trace ++ [(actor t.id,t.event)] := by
   obtain ⟨pos,entry,exit_,words,quiet,clear⟩ := aligned
   have ctl := (Bool.and_eq_true_iff.mp ok).1
   have ready : s.pc (actor t.id) = some (.ready t.before) := by
     rw [pos _ (bound t),of_decide_eq_true ctl]
   let m' := t.change w m s.mem
-  have fired : ∃ ret, Fire (lineLaunch program w) ⟨s.mem,s.history++[segOf (actor t.id)],s.pending⟩
+  have fired : ∃ ret, Fire (lineLaunch script w) ⟨s.mem,s.history++[segOf (actor t.id)],s.pending⟩
       (group (actor t.id) t.event).1 m' s.pending ret := by
     cases t with
     | publish => exact ⟨_,.bump _ _ m.entry (fun _ => entry)⟩
@@ -158,7 +190,7 @@ private theorem certified_turn (w : CellWrites) (m : Clock) (s : Config Nat) (t 
     | leave i => exact ⟨_,.bump _ _ m.exit (fun _ => exit_)⟩
     | join => exact ⟨_,.wait _ _ _ _ _ m.exit exit_ (show 128 ≤ m.exit from of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2)⟩
   obtain ⟨ret,fire⟩ := fired
-  refine ⟨_,turn w ready (accessible t) quiet clear fire, ⟨?_,?_,?_,?_,?_,clear⟩,?_⟩
+  refine ⟨_,turn w agrees ready (accessible t) quiet clear fire, ⟨?_,?_,?_,?_,?_,clear⟩,?_,?_⟩
   · intro i hi
     by_cases eq : i=t.id
     · subst i; simp [after,Turn.advance]
@@ -173,9 +205,12 @@ private theorem certified_turn (w : CellWrites) (m : Clock) (s : Config Nat) (t 
   · intro i
     cases t <;> simp only [after,m',Turn.change]
     all_goals first | exact words i | rw [w.read_other _ _ _ _ (by intro h; cases h)]; exact words i
-  · apply quiet_append quiet
+  · apply drained_append quiet
     simp [Quiet,segOf,Occurrence.event?,group]
     cases t <;> intro tr h <;> cases h
+  · constructor
+    · intro p ne nx; cases t <;> simp [after,m',Turn.change,w.read_other,ne,nx]
+    · intro a absent; exact Function.update_of_ne (absent t.id (bound t)) _ _
   · simp [after,Machine.trace,segOf,Occurrence.event?,group]
 
 def turns (xs : List Turn) : Schedule :=
@@ -186,16 +221,19 @@ def check : List Turn → Clock → Bool
   | t::ts,m => t.enabled m && check ts (t.advance m)
 def outcome (xs : List Turn) (m : Clock) := xs.foldl (fun a t => t.advance a) m
 
-private theorem replay (w : CellWrites) (xs : List Turn) (m : Clock) (s : Config Nat)
+theorem replayWith {script : Agent → Option (List Group)} (w : CellWrites)
+    (agrees : ∀ i ≤ 128, script (actor i) = program (actor i)) (xs : List Turn) (m : Clock) (s : Config Nat)
     (aligned : Align m s) (ok : check xs m = Bool.true) :
-    ∃ u, Run (lineLaunch program w) s (turns xs) u ∧ Align (outcome xs m) u ∧
-      u.trace = s.trace ++ actualEvents xs := by
+    ∃ u, Run (lineLaunch script w) s (turns xs) u ∧ Align (outcome xs m) u ∧
+      WaitFrame s u ∧ u.trace = s.trace ++ actualEvents xs := by
   induction xs generalizing m s with
-  | nil => exact ⟨s,.nil _,aligned,by simp [actualEvents]⟩
+  | nil => exact ⟨s,.nil _,aligned,⟨fun _ _ _ => rfl,fun _ _ => rfl⟩,by simp [actualEvents]⟩
   | cons x xs ih =>
-    obtain ⟨t,st,a,events⟩ := certified_turn w m s x aligned (Bool.and_eq_true_iff.mp ok).1
-    obtain ⟨u,rt,b,tr⟩ := ih _ _ a (Bool.and_eq_true_iff.mp ok).2
-    exact ⟨u,appendRuns' st rt,b,by simpa [events,actualEvents] using tr⟩
+    obtain ⟨t,st,a,fr,events⟩ := certified_turn w agrees m s x aligned (Bool.and_eq_true_iff.mp ok).1
+    obtain ⟨u,rt,b,fr2,tr⟩ := ih _ _ a (Bool.and_eq_true_iff.mp ok).2
+    exact ⟨u,appendRuns' st rt,b,⟨fun p ne nx => (fr2.cells p ne nx).trans (fr.cells p ne nx),
+      fun a non => (fr2.others a non).trans (fr.others a non)⟩,by simpa [events,actualEvents] using tr⟩
+
 
 def laneRun (i : Fin 128) : List Turn := [.enter i] ++
   (if h : 0 < i.val ∧ i.val < 4 then [.peer ⟨i.val-1, by omega⟩] else []) ++ [.leave i]
@@ -213,7 +251,7 @@ def fixture : DistState where
   context _ := ⟨(default : BlockState).regs,(default : BlockState).undef,(default : BlockState).numPids⟩
 
 private theorem initial (w : CellWrites) : Align Clock.begin ((lineLaunch program w).initial fixture) := by
-  refine ⟨?_,rfl,rfl,?_,by simp [Quiet,Launch.initial],rfl⟩
+  refine ⟨?_,rfl,rfl,?_,by simp [Drained,Launch.initial],rfl⟩
   · intro i hi; simp [Launch.initial,lineLaunch,program,inverse hi,Clock.begin]
   · intro i; fin_cases i <;> rfl
 
@@ -228,8 +266,8 @@ theorem whole_cta_joins (w : CellWrites) :
       Run (lineLaunch program w) m (turns endTurns) f ∧
       (f.mem.cell (perCta.exit cta)).readAs .nat = some 128 ∧
       f.trace = actualEvents (beforeLast ++ endTurns) := by
-  obtain ⟨m,r,a,tr⟩ := replay w beforeLast _ _ (initial w) controls.1
-  obtain ⟨f,r',b,tr'⟩ := replay w endTurns _ _ a controls.2.2.1
+  obtain ⟨m,r,a,_,tr⟩ := replayWith (script := program) w (fun _ _ => rfl) beforeLast _ _ (initial w) controls.1
+  obtain ⟨f,r',b,_,tr'⟩ := replayWith (script := program) w (fun _ _ => rfl) endTurns _ _ a controls.2.2.1
   have word := a.2.2.1.trans (congrArg some controls.2.1)
   refine ⟨m,f,r,word,?_,r',b.2.2.1.trans (congrArg some controls.2.2.2),?_⟩
   · rintro ⟨_,_,_,fire⟩
@@ -307,32 +345,28 @@ private theorem inverse_some {a : Agent} {i : Nat} (h : identity a = some i) :
       · cases h
 
 open scoped Classical in
-private theorem retireList (w : CellWrites) (ids : List (Fin 129)) (s : Config Nat)
-    (distinct : ids.Nodup)
-    (ready : ∀ i ∈ ids, s.pc (actor i) = some (.ready (events i).length)) :
-    ∃ f, Run (lineLaunch program w) s (ids.map (fun i => Choice.agent (actor i))) f ∧
+theorem retireActors {script : Agent → Option (List Group)} (w : CellWrites) (actors : List Agent)
+    (s : Config Nat) (distinct : actors.Nodup)
+    (ready : ∀ a ∈ actors, ∃ gs, script a = some gs ∧ s.pc a = some (.ready gs.length)) :
+    ∃ f, Run (lineLaunch script w) s (actors.map Choice.agent) f ∧
       f.pending = s.pending ∧ f.trace = s.trace ∧ f.mem = s.mem ∧
-      ∀ a, f.pc a = if ∃ i ∈ ids, a = actor i then none else s.pc a := by
+      ∀ a, f.pc a = if a ∈ actors then none else s.pc a := by
   classical
-  induction ids generalizing s with
+  induction actors generalizing s with
   | nil => exact ⟨s,.nil _,rfl,rfl,rfl,by simp⟩
-  | cons i ids ih =>
+  | cons a actors ih =>
     obtain ⟨notMem,nodup⟩ := List.nodup_cons.mp distinct
-    have gs : program (actor i) = some ((events i).map (group (actor i))) := by
-      simp [program,inverse (show i.val ≤ 128 by omega)]
-    obtain ⟨t,rr,b⟩ := finishE (w := w) (ready i (by simp)) gs (by simp)
-    have notSame (j : Fin 129) (hj : j ∈ ids) : actor j ≠ actor i := by
-      intro eq
-      have ej := (inverse (show j.val ≤ 128 by omega)).symm.trans
-        ((congrArg identity eq).trans (inverse (show i.val ≤128 by omega)))
-      exact notMem (Fin.ext (Option.some.inj ej) ▸ hj)
-    obtain ⟨f,rr',p,tr,m,pc⟩ := ih t nodup (fun j hj => by
-      rw [b.pc,Function.update_of_ne (notSame j hj)]; exact ready j (by simp [hj]))
+    obtain ⟨gs,script_,pos⟩ := ready a (by simp)
+    obtain ⟨t,rr,b⟩ := finishE (w := w) pos script_ (by simp)
+    obtain ⟨f,rr',p,tr,m,pc⟩ := ih t nodup (by
+      intro j hj
+      obtain ⟨js,hjs,hpc⟩ := ready j (by simp [hj])
+      exact ⟨js,hjs,by rw [b.pc,Function.update_of_ne (show j ≠ a by rintro rfl; exact notMem hj),hpc]⟩)
     refine ⟨f,appendRuns' rr rr',p.trans b.pending,?_,m.trans b.mem,?_⟩
     · rw [tr]; simp [Machine.trace,b.history,segOf,Occurrence.event?]
-    · intro a; rw [pc,b.pc]
-      by_cases eq : a=actor i
-      · subst a; simp
+    · intro j; rw [pc,b.pc]
+      by_cases eq : j=a
+      · subst j; simp [notMem]
       · simp [eq]
 
 private theorem finalPC (i : Fin 129) :
@@ -346,21 +380,27 @@ theorem completed (w : CellWrites) :
       f.trace = actualEvents (beforeLast ++ endTurns) ∧
       (f.mem.cell (perCta.exit cta)).readAs .nat = some 128 := by
   classical
-  obtain ⟨m,r,am,tr⟩ := replay w beforeLast _ _ (initial w) controls.1
-  obtain ⟨f,r',af,tr'⟩ := replay w endTurns _ _ am controls.2.2.1
-  obtain ⟨g,fin,pend,events_,gm,pc⟩ := retireList w (List.finRange 129) f
-    (List.nodup_finRange 129) (fun i _ => by rw [af.1 _ (by omega),finalPC i])
+  obtain ⟨m,r,am,_,tr⟩ := replayWith (script := program) w (fun _ _ => rfl) beforeLast _ _ (initial w) controls.1
+  obtain ⟨f,r',af,_,tr'⟩ := replayWith (script := program) w (fun _ _ => rfl) endTurns _ _ am controls.2.2.1
+  let roster := (List.finRange 129).map (fun i => actor i)
+  have info (j) : j ∈ roster ↔ ∃ i : Fin 129, j = actor i := by simp [roster,eq_comm]
+  obtain ⟨g,fin,pend,events_,gm,pc⟩ := retireActors (script := program) w roster f (by decide) (by
+    intro j hj
+    obtain ⟨i,rfl⟩ := (info j).mp hj
+    refine ⟨(events i).map (group (actor i)),?_,?_⟩
+    · simp [program,inverse (i := i.val) (by omega)]
+    · simp [af.1 i (by omega),finalPC i])
   have chain := appendRuns' r r'
   refine ⟨_,g,appendRuns' chain fin,⟨?_,by rw [pend,af.2.2.2.2.2]; simp⟩,?_,?_⟩
   · intro a
     cases h : identity a with
     | none =>
-      have np : ¬ ∃ i ∈ List.finRange 129, a = actor i := by
-        rintro ⟨i,_,rfl⟩; rw [inverse (show i.val ≤128 by omega)] at h; cases h
+      have np : a ∉ roster := by
+        rw [info]; rintro ⟨i,rfl⟩; rw [inverse (show i.val ≤128 by omega)] at h; cases h
       rw [pc,if_neg np]; exact inactive chain h
     | some n =>
       obtain ⟨le,eq⟩ := inverse_some h
-      exact (pc a).trans (if_pos ⟨⟨n,by omega⟩,List.mem_finRange _,eq⟩)
+      exact (pc a).trans (if_pos ((info a).mpr ⟨⟨n,by omega⟩,eq⟩))
   · rw [events_,tr',tr]; simp [actualEvents,Machine.trace,Launch.initial]
   · rw [gm,af.2.2.1,controls.2.2.2]
 

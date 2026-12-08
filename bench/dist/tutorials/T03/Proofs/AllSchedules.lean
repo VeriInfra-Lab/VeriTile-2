@@ -32,16 +32,46 @@ private theorem ctrl_mono {q a sent waited sent' waited' x} (h : Ctrl q a sent w
 private def PollSeen (q : Call) (h : List Occurrence) := (.issued receiver (poll q)) ∈ h
 private def Sent (q : Call) (init : DistState) (s : Machine) := s.pending ≠ [] ∨ Copied q init s.mem
 
+/-- The actual matching combined delivery occurs strictly before the receiver's EQ. -/
+def PublicationBeforePoll (q : Call) (history : List Occurrence) : Prop :=
+  ∃ start pre mid post, history = pre ++ [.delivered sender (transfer q) start] ++
+    mid ++ [.issued receiver (poll q)] ++ post
+
+private theorem order_append {q h} (ok : PublicationBeforePoll q h) (tail : List Occurrence) :
+    PublicationBeforePoll q (h ++ tail) := by
+  obtain ⟨start,pre,mid,post,rfl⟩ := ok
+  exact ⟨start,pre,mid,post ++ tail,by simp [List.append_assoc]⟩
+
+private def Published (q : Call) (h : List Occurrence) :=
+  ∃ start, Occurrence.delivered sender (transfer q) start ∈ h
+
+private theorem published_append {q h} (ok : Published q h) (tail : List Occurrence) :
+    Published q (h ++ tail) := by
+  obtain ⟨start,hit⟩ := ok
+  exact ⟨start,List.mem_append_left _ hit⟩
+
+private theorem order_other {q h e} (ne : e ≠ .issued receiver (poll q))
+    (old : PollSeen q h → PublicationBeforePoll q h) :
+    PollSeen q (h ++ [e]) → PublicationBeforePoll q (h ++ [e]) := by
+  intro hit
+  have before : PollSeen q h := by simpa [PollSeen,Ne.symm ne] using hit
+  exact order_append (old before) _
+
 private structure Inv (q : Call) (init : DistState) (s : Config Nat) : Prop where
   frame : ∀ p, p ≠ flag q → p ≠ byte q 1 0 → p ≠ byte q 1 1 → s.mem.cell p = init.cell p
   snapshot : ∀ o ∈ s.pending, o.transfer = transfer q ∧
     o.values = some [init.cell (byte q 0 0), init.cell (byte q 0 1)]
+  owners : ∀ o ∈ s.pending, o.owner = sender
+  flagOrigin : s.mem.cell (flag q) = init.cell (flag q) ∨ Published q s.history
+  order : (init.cell (flag q)).readAs .nat ≠ some q.count →
+    PollSeen q s.history → PublicationBeforePoll q s.history
   roles : ∀ a, Ctrl q a (Sent q init s.toMachine) (PollSeen q s.history) (s.pc a)
 
 private theorem apart : sender ≠ receiver := by decide
 private theorem init_ok (q : Call) (w : CellWrites) (init : DistState) :
     Inv q init ((launch q w).initial init) := by
-  refine ⟨fun _ _ _ _ => rfl, by simp [Launch.initial], ?_⟩
+  refine ⟨fun _ _ _ _ => rfl, by simp [Launch.initial], by simp [Launch.initial], Or.inl rfl,
+    by simp [PollSeen,Launch.initial], ?_⟩
   intro a
   by_cases hs : a=sender <;> by_cases hr : a=receiver <;>
     simp_all [Launch.initial,launch,Ctrl,Active]
@@ -54,7 +84,8 @@ private theorem on_segment {q init w} {s : Config Nat} (ok : Inv q init s)
     Inv q init {s with
         history := s.history ++ [.segment a ∅ ∅],
         pc := Function.update s.pc a (((launch q w).program a).next n s.mem).cursor} := by
-  refine ⟨ok.frame, ok.snapshot, ?_⟩
+  refine ⟨ok.frame, ok.snapshot, ok.owners, ok.flagOrigin.imp_right (published_append · _),
+    fun fresh => order_other (by intro h; cases h) (ok.order fresh), ?_⟩
   intro b
   by_cases same : b=a
   · subst b
@@ -72,16 +103,21 @@ private theorem on_segment {q init w} {s : Config Nat} (ok : Inv q init s)
 
 private theorem on_issue {q init} {s : Config Nat} (ok : Inv q init s)
     (o : Outstanding)
-    (ident : o.transfer = transfer q)
+    (owner : o.owner = sender) (ident : o.transfer = transfer q)
     (snap : o.values = some [init.cell (byte q 0 0), init.cell (byte q 0 1)]) :
     Inv q init {s with
       pending := o :: s.pending, history := s.history ++ [.issued sender (issue q)],
       pc := Function.update s.pc sender (some (.ready 1))} := by
-  refine ⟨ok.frame, ?_, ?_⟩
+  refine ⟨ok.frame, ?_, ?_, ok.flagOrigin.imp_right (published_append · _),
+    fun fresh => order_other (by intro h; cases h) (ok.order fresh), ?_⟩
   · intro u member
     rcases List.mem_cons.mp member with rfl | old
     · exact ⟨ident,snap⟩
     · exact ok.snapshot _ old
+  · intro u member
+    rcases List.mem_cons.mp member with rfl | old
+    · exact owner
+    · exact ok.owners _ old
   · intro a
     by_cases hs : a = sender
     · subst a
@@ -90,11 +126,17 @@ private theorem on_issue {q init} {s : Config Nat} (ok : Inv q init s)
       rw [Function.update_of_ne hs]
       exact ctrl_mono (ok.roles _) (fun _ => Or.inl (List.cons_ne_nil _ _)) poll_later
 
-private theorem on_wait {q init} {s : Config Nat} (ok : Inv q init s) :
+private theorem on_wait {q init} {s : Config Nat} (ok : Inv q init s)
+    (match_ : (s.mem.cell (flag q)).readAs .nat = some q.count) :
     Inv q init {s with
         history := s.history ++ [.issued receiver (poll q)],
         pc := Function.update s.pc receiver (some (.ready 1))} := by
-  refine ⟨ok.frame,ok.snapshot,?_⟩
+  refine ⟨ok.frame,ok.snapshot,ok.owners,ok.flagOrigin.imp_right (published_append · _),?_,?_⟩
+  · intro fresh _
+    obtain same | ⟨start,hit⟩ := ok.flagOrigin
+    · exact (fresh (same ▸ match_)).elim
+    · obtain ⟨pre,post,hist⟩ := List.append_of_mem hit
+      exact ⟨start,pre,post,[],by simp [hist,List.append_assoc]⟩
   intro a
   by_cases h : a = receiver
   · subst a
@@ -128,13 +170,16 @@ private theorem delivered_ok {q init w} {s : Config Nat} (ok : Inv q init s)
       w.read_same,w.read_other,flag_other,different]
   have flag_ : (deliverMemory w s.toMachine o (setFlag q) old).cell (flag q) = .of .nat q.count := by
     simp [deliverMemory,setFlag,bumpMem,w.read_same,SignalOp.apply]
-  refine ⟨?_,?_,?_⟩
+  have kept {u : Outstanding} (h : u ∈ pre ++ post) : u ∈ s.pending := by
+    rw [contents]
+    simpa only [List.mem_append,List.mem_cons] using
+      (List.mem_append.mp h).imp_right (Or.inr (a := u = o))
+  refine ⟨?_,fun u h => ok.snapshot u (kept h),fun u h => ok.owners u (kept h),
+    Or.inr ⟨o.start,by simp [ok.owners o member,what]⟩,
+    fun fresh => order_other (by intro h; cases h) (ok.order fresh),?_⟩
   · intro p noFlag no0 no1
     simpa [deliverMemory,what,saved,transfer,setFlag,bumpMem,w.read_other,noFlag,no0,no1] using
       ok.frame p noFlag no0 no1
-  · intro other h
-    exact ok.snapshot _ (by rw [contents]; simpa only [List.mem_append,List.mem_cons] using
-      (List.mem_append.mp h).imp_right (Or.inr (a := other = o)))
   · intro a
     exact ctrl_mono (ok.roles a) (fun _ => Or.inr ⟨dest,flag_⟩) poll_later
 
@@ -158,12 +203,35 @@ private theorem preserved {q init w} {s f : Config Nat} {c : Choice}
       · subst a
         simp only [action] at fired_
         cases fired_
-        apply on_issue ok _ rfl
+        apply on_issue ok _ rfl rfl
         simp [transfer, source_frame ok]
       · subst a
         simp only [action, if_neg (Ne.symm apart)] at fired_
-        cases fired_
-        exact on_wait ok
+        cases fired_ with
+        | wait _ _ _ _ _ old read enabled =>
+          exact on_wait ok (read.trans (congrArg some enabled))
+
+private theorem run_inv {q w init cs f}
+    (run : Run (launch q w) ((launch q w).initial init) cs f) : Inv q init f := by
+  have invRun {s1 s2 cs} (h : Inv q init s1) (run_ : Run (launch q w) s1 cs s2) : Inv q init s2 := by
+    induction run_ with
+    | nil => exact h
+    | cons step _ ih => exact ih (preserved h step)
+  exact invRun (init_ok q w init) run
+
+/-- In every completed two-role K3 call that starts with a nonmatching flag, the
+receiver fires its source EQ strictly after the matching sender's combined delivery. -/
+theorem publication_before_poll (q : Call) (w : CellWrites) (init : DistState) {cs f}
+    (stale : (init.cell (flag q)).readAs .nat ≠ some q.count)
+    (run : Run (launch q w) ((launch q w).initial init) cs f) (done_ : Complete f) :
+    PublicationBeforePoll q f.history := by
+  have ok := run_inv run
+  have retired := ok.roles receiver
+  rw [done_.1 receiver] at retired
+  exact ok.order stale (retired.2 rfl)
+
+#axiomsClean publication_before_poll
+#print_trust_assumptions publication_before_poll
 
 /-- On every completed two-role schedule, the actual combined delivery sets
 the selected physical flag and puts both owner bytes at PE1, the receiver
@@ -173,11 +241,7 @@ theorem all_completed (q : Call) (w : CellWrites) (init : DistState) {cs f}
     (∀ i : Fin 2, f.mem.cell (byte q 1 i) = init.cell (byte q 0 i)) ∧
     f.mem.cell (flag q) = .of .nat q.count ∧ (.issued receiver (poll q)) ∈ f.history ∧
     ∀ p, p ≠ flag q → p ≠ byte q 1 0 → p ≠ byte q 1 1 → f.mem.cell p = init.cell p := by
-  have invRun {s1 s2 cs} (h : Inv q init s1) (run_ : Run (launch q w) s1 cs s2) : Inv q init s2 := by
-    induction run_ with
-    | nil => exact h
-    | cons step _ ih => exact ih (preserved h step)
-  have ok := invRun (init_ok q w init) run
+  have ok := run_inv run
   have sender_ := ok.roles sender
   have receiver_ := ok.roles receiver
   rw [done_.1 sender] at sender_
