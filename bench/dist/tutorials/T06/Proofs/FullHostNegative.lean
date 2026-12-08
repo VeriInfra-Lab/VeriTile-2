@@ -70,14 +70,18 @@ private theorem not_pendingFence_of_empty {s : Machine} (hp : s.pending = []) (e
   simp [PendingFence, hp]
 
 private theorem not_pendingFence_of_no_shmem {s : Machine} {em : Emission}
-    (hno : ∀ o ∈ s.history, ∀ caller mo, o.event? ≠ some (caller, .fence (.shmem mo))) :
+    (hno : ∀ o ∈ s.history, ∀ caller mo, o.event? ≠ some (caller, .fence (.shmem mo)))
+    (hnr : ∀ n mo, em.event ≠ .bump ⟨.rendezvous n, .add, 1, .shmem mo⟩) :
     ¬ PendingFence s em := by
   have hno' : ∀ (i : Nat) (mo : MemOrder),
       (s.history[i]?.bind Occurrence.event? = some (em.actor, .fence (.shmem mo))) = False := by
     intro i mo; refine eq_false fun h => ?_
     obtain ⟨o, ho, hev⟩ := Option.bind_eq_some_iff.mp h
     exact hno o (List.mem_of_getElem? ho) _ _ hev
-  simp [PendingFence, hno']
+  have hnr' : ∀ (n : Nat) (mo : MemOrder),
+      (em.event = .bump ⟨.rendezvous n, .add, 1, .shmem mo⟩) = False :=
+    fun n mo => eq_false (hnr n mo)
+  simp [PendingFence, hno', hnr']
 
 private theorem agent_within_self' (a : Agent) : a.within a := by
   cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
@@ -189,7 +193,7 @@ private theorem no_hb_into_fresh_segment {l : Launch Nat} {h : History} {p : Add
     obtain ⟨x, y, hx, hy, lt, hcase⟩ := hdirect
     have hyEq : y = .segment a rd wr := Option.some.inj (hy.symm.trans hj)
     subst hyEq
-    rcases hcase with ⟨a', hpx, hpy⟩ | hround | ⟨_, _, _, hdel⟩ | ⟨_, _, _, _, _, hyev, _⟩ | hcnt
+    rcases hcase with ⟨a', hpx, hpy⟩ | hround | ⟨_, _, _, hdel⟩ | ⟨_, _, _, _, _, hyev, _⟩ | hcnt | hbar | hquiet
     · have haEq : a = a' := Option.some.inj hpy; subst haEq
       exact hfresh _ x lt hx hpx
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hyev, _⟩ := hround
@@ -197,6 +201,11 @@ private theorem no_hb_into_fresh_segment {l : Launch Nat} {h : History} {p : Add
     · cases hdel
     · simp [Occurrence.event?] at hyev
     · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, hyev, _⟩ := hcnt
+      rw [hy] at hyev; simp [Occurrence.event?] at hyev
+    · obtain ⟨_, _, _, _, _, _, _, _, _, hround⟩ := hbar
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hyev, _⟩ := hround
+      rw [hy] at hyev; simp [Occurrence.event?] at hyev
+    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hyev, _⟩ := hquiet
       rw [hy] at hyev; simp [Occurrence.event?] at hyev
 
 /-! ## 2. Counterexample 1: Removing ONE K11 round-0 acquire wait on full host transcription -/
@@ -1090,7 +1099,7 @@ private theorem eraseWorldBarrier_hb_same_node {tma w} {h : History} {p : Addr} 
     subst ex ey
     have hokx := hok x (List.mem_of_getElem? hu)
     have hoky := hok y (List.mem_of_getElem? hv)
-    rcases hcase with ⟨a, hpx, hpy⟩ | hround | ⟨a, t, hix, hdy⟩ | ⟨ax, ay, c, m, hex, hey, hrel, _, hsync⟩ | hcnt
+    rcases hcase with ⟨a, hpx, hpy⟩ | hround | ⟨a, t, hix, hdy⟩ | ⟨ax, ay, c, m, hex, hey, hrel, _, hsync⟩ | hcnt | hbar | hquiet
     · -- Program order
       have hox : x.owner.rankOf = a.rankOf := by
         cases x with
@@ -1265,6 +1274,38 @@ private theorem eraseWorldBarrier_hb_same_node {tma w} {h : History} {p : Addr} 
               obtain ⟨n₁, d₁, s₁, hc1, hr1'⟩ := hn1
               obtain ⟨n₂, d₂, s₂, hc2, hr2'⟩ := hn2
               rw [hr1', hr2']; exact flag_node_eq (Counter.word.inj (hc1.symm.trans hc2))
+    · -- BarrierCompletionEdge: no `.rendezvous` arrival exists in `eraseWorldBarrier`
+      obtain ⟨a, t, s, r, n, mo, _, _, hrev, _⟩ := hbar
+      obtain ⟨occ, hocc, hev⟩ := Option.bind_eq_some_iff.mp hrev
+      have hokr := hok occ (List.mem_of_getElem? hocc)
+      cases occ with
+      | segment _ _ _ => simp [Occurrence.event?] at hev
+      | delivered _ tr _ => simp [Occurrence.event?] at hev
+      | issued _ em =>
+        simp [Occurrence.event?] at hev
+        exact absurd rfl (hokr.2.2.1 ⟨.rendezvous n, .add, 1, .shmem mo⟩ (by simp [hev.2, Event.bump?]) n)
+    · -- QuietCompletionEdge: no `.shmem` wait exists in `eraseWorldBarrier`
+      obtain ⟨a, t, s, q, r, b, o, e, hdu, _, _, hcnt_q, _, _, _, _, _, _, _⟩ := hquiet
+      obtain ⟨a', ev', b', c', amt', m₁, cmp', n', m₂, _, hsrc', hbump', hdst', _, _, _, hpairs'⟩ := hcnt_q
+      rw [hdu] at hsrc'; simp [Occurrence.event?] at hsrc'
+      have hxEq : x = .delivered a t s := Option.some.inj (hu.symm.trans hdu)
+      subst hxEq
+      obtain ⟨q', _, rfl⟩ := hokx
+      rw [← hsrc'.2] at hbump'
+      simp [Event.bump?, transfer_completion] at hbump'
+      obtain ⟨_, _, hm₁⟩ := hbump'
+      subst hm₁
+      cases m₂ with
+      | plain | atomic _ _ => exact False.elim hpairs'
+      | shmem mo₂ =>
+        obtain ⟨occ, hocc, hev⟩ := Option.bind_eq_some_iff.mp hdst'
+        have hokq := hok occ (List.mem_of_getElem? hocc)
+        cases occ with
+        | segment _ _ _ => simp [Occurrence.event?] at hev
+        | delivered _ _ _ => simp [Occurrence.event?] at hev
+        | issued _ em =>
+          simp [Occurrence.event?] at hev
+          exact False.elim (hokq.2.2.2.2.2.1 c' cmp' n' mo₂ hev.2)
   induction hhb with
   | single d => exact fun x y hx hy => hdir d hx hy
   | tail _ d ih =>
@@ -1291,9 +1332,13 @@ private theorem wbInv_init (tma : Bool) (w : CellWrites) (init : DistState) :
    fun _ h => by simp [Launch.initial] at h,
    by simp [Launch.initial]⟩
 
-private theorem wbInv_not_pendingFence {s : Config Nat} (h : WBInv s) (em : Emission) :
+private theorem wbInv_not_pendingFence {s : Config Nat} (h : WBInv s) (em : Emission)
+    (hnr : ∀ n mo, em.event ≠ .bump ⟨.rendezvous n, .add, 1, .shmem mo⟩ := by
+      intro _ _; simp [acqEm, relEm, k11Arrive, k11Wait, k11Send, k11SendSetEm, k11RecvWaitEm,
+        k11RecvSetEm, FourStream.release, FourStream.acquire, FourStream.book,
+        CurrentStreamOrder.Bookkeeping.release, CurrentStreamOrder.Bookkeeping.acquire]) :
     ¬ PendingFence s.toMachine em :=
-  not_pendingFence_of_no_shmem h.noShmem
+  not_pendingFence_of_no_shmem h.noShmem hnr
 
 private theorem wbInv_not_inFlight {s : Config Nat} (h : WBInv s) {p : Addr}
     (hnp : ∀ o ∈ s.pending, p ∉ o.transfer.dst) : ¬ InFlight s.trace p := by

@@ -171,7 +171,7 @@ theorem cross_rank_edge {i j : Nat} {x y : Occurrence}
     simp only [Occurrence.program?,Occurrence.owner,Option.some.injEq] at px py
     exact ⟨r,t,congrArg (fun a => Occurrence.issued a (s1 r t)) px,
       congrArg (fun b => Occurrence.issued b (w1 t r)) py⟩
-  obtain ⟨x',y',xi,yj,_,po|round|delivery|rf|count⟩ := edge
+  obtain ⟨x',y',xi,yj,_,po|round|delivery|rf|count|m6|quiet⟩ := edge
   all_goals rw [left] at xi; rw [right] at yj; cases xi; cases yj
   · obtain ⟨a,xa,ya⟩ := po
     exact False.elim (distinct (congrArg Agent.rankOf (Option.some.inj (px.symm.trans (xa.trans (ya.symm.trans py))))))
@@ -187,6 +187,12 @@ theorem cross_rank_edge {i j : Nat} {x y : Occurrence}
     rw [left] at ae
     rw [right] at be
     exact sync ae be ⟨c,m,m',bumpRelease bump,rfl,modes⟩
+  · obtain ⟨_,_,_,del⟩ := m6.delivered
+    rw [left] at del; cases del
+    simp [Occurrence.program?, Occurrence.owner] at px
+  · obtain ⟨_,_,_,del⟩ := quiet.delivered
+    rw [left] at del; cases del
+    simp [Occurrence.program?, Occurrence.owner] at px
 
 #print axioms cross_rank_edge
 #print axioms reached_segments_disjoint

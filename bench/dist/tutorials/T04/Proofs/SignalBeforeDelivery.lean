@@ -201,11 +201,12 @@ private theorem announceTurn (d : Bool) (w : CellWrites) (s : DistState) :
   · apply flagFree (by intro k p m hit; exact (by simpa [notify,Event.accesses,Bump.accesses,SignalOp.kind] using hit : _ ∧ _ ∧ _).2.1)
     cases d <;> simp [Machine.trace,opening,fired,secondReturn,secondArrival,fenced,firstReturn,firstArrival,localStep,beforeFence,snapshot,Launch.initial,Occurrence.event?,issue,
       dataPut,headerPut,fence,arrive,atPhase,phase,addr,flag]
-  · rintro ⟨old,mem,_,_,_,_,_,blocking,_⟩
+  · rintro (⟨old,mem,_,_,_,_,_,blocking,_⟩ | ⟨⟨_, _, ev⟩, _⟩)
     cases d <;>
       simp [opening,secondReturn,secondArrival,fenced,firstReturn,firstArrival,
         localStep,beforeFence,snapshot,fired,Launch.initial] at mem <;>
       rcases mem with rfl | rfl <;> cases blocking
+    all_goals first | (cases ev; done) | (simp_all; done)
   · cases d <;> exact Fire.bump _ _ 0 (by intro h; cases h)
 
 private theorem waitTurn (d : Bool) (w : CellWrites) (s : DistState) :

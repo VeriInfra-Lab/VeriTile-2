@@ -153,13 +153,26 @@ theorem emKind_not_p2p {a em} (hk : EmKind a em) {k p m} (hacc : (k, p, m) ∈ e
   | worldArrive _ _ he => subst he; simp [WorldBarrier.arrive, Event.accesses, Bump.accesses] at hacc
   | worldWait _ _ he => subst he; simp [waitAll, Event.accesses] at hacc
 
-theorem emKind_not_pendingFence {a em} (hk : EmKind a em) (s : Machine) :
+theorem inv_no_proxy_pending {tma x w s} (inv : Inv tma x w s) :
+    ∀ o ∈ s.pending, ∀ r, o.owner ≠ WorldBarrier.proxy r := by
+  intro o ho r hEq
+  obtain ⟨q, hq, _⟩ := inv.pendInfo o ho
+  rw [hq] at hEq
+  simp [WorldBarrier.issuer, WorldBarrier.proxy] at hEq
+
+theorem emKind_not_pendingFence {a em} (hk : EmKind a em) (s : Machine)
+    (hnp : ∀ o ∈ s.pending, ∀ r, o.owner ≠ WorldBarrier.proxy r) :
     ¬ PendingFence s em := by
   cases hk with
   | markerRel _ _ _ _ _ he | k11SendSet _ _ _ _ _ he | k11RecvSet _ _ _ _ _ he =>
     subst he; simp [PendingFence, relEm, k11SendSetEm, k11RecvSetEm]
-  | phaseArrive _ _ _ _ he | worldArrive _ _ he =>
-    subst he; simp [PendingFence, k11Arrive, WorldBarrier.arrive]
+  | phaseArrive _ _ _ _ he =>
+    subst he; simp [PendingFence, k11Arrive]
+  | worldArrive r _ he =>
+    subst he
+    simp [PendingFence, WorldBarrier.arrive]
+    intro old hold hown
+    exact absurd hown (hnp old hold r)
   | markerAcq _ _ _ _ _ _ he | k11SendWait _ _ _ _ _ he | k11RecvWait _ _ _ _ _ he
   | phaseWait _ _ _ _ he | fenceGpu _ _ he | k12Init _ _ he | waitDel _ _ _ he | worldWait _ _ he =>
     subst he; simp [PendingFence, acqEm, k11Send, k11RecvWaitEm, k11Wait, waitFor, waitAll]
@@ -3141,7 +3154,7 @@ theorem inv_waiting_enabled_or_blocked {tma x w s} (inv : Inv tma x w s)
     have hacc1 : h.event.AccessibleBy (launch tma w).symm h.actor := emKind_accessible hhk
     have hfree1 : ∀ k' p m, (k', p, m) ∈ h.event.accesses → ¬ InFlight s.trace p :=
       fun _ _ _ hm => inv.not_inFlight_non_p2p (emKind_not_p2p hhk hm)
-    have hord1 : ¬ PendingFence s.toMachine h := emKind_not_pendingFence hhk s.toMachine
+    have hord1 : ¬ PendingFence s.toMachine h := emKind_not_pendingFence hhk s.toMachine (inv_no_proxy_pending inv)
     have htail : t = [] ∨ (∃ n dst src e, h = (k11Send (rankAt n src) e dst).1 ∧ t = [k11SendSetEm n dst src e]) ∨
         (∃ n dst src e, h = k11RecvWaitEm n dst src e ∧ t = [k11RecvSetEm n dst src e]) := by
       cases rl with
@@ -3252,7 +3265,7 @@ theorem inv_waiting_enabled_or_blocked {tma x w s} (inv : Inv tma x w s)
             simp [List.countP_append, k11Send] at hpend; omega
           exact inv.not_inFlight_non_p2p hpne ⟨tr, hpend0, hdst⟩
         have hord2 : ¬ PendingFence ⟨s.mem, s.history ++ [.issued (agentOf rl) (k11Send (rankAt n src) e dst).1], s.pending⟩ (k11SendSetEm n dst src e) :=
-          emKind_not_pendingFence hhk2 _
+          emKind_not_pendingFence hhk2 _ (inv_no_proxy_pending inv)
         have hfire1 : Fire (launch tma w) s.toMachine (k11Send (rankAt n src) e dst).1 s.mem s.pending (some (.of .nat v)) := by
           rw [hfv']; exact .wait _ _ _ _ _ v hv hen
         have hfire2 : Fire (launch tma w) ⟨s.mem, s.history ++ [.issued (agentOf rl) (k11Send (rankAt n src) e dst).1], s.pending⟩
@@ -3284,7 +3297,7 @@ theorem inv_waiting_enabled_or_blocked {tma x w s} (inv : Inv tma x w s)
             simp [List.countP_append, k11RecvWaitEm] at hpend; omega
           exact inv.not_inFlight_non_p2p hpne ⟨tr, hpend0, hdst⟩
         have hord2 : ¬ PendingFence ⟨s.mem, s.history ++ [.issued (agentOf rl) (k11RecvWaitEm n dst src e)], s.pending⟩ (k11RecvSetEm n dst src e) :=
-          emKind_not_pendingFence hhk2 _
+          emKind_not_pendingFence hhk2 _ (inv_no_proxy_pending inv)
         have hfire1 : Fire (launch tma w) s.toMachine (k11RecvWaitEm n dst src e) s.mem s.pending (some (.of .nat v)) :=
           .wait _ _ _ _ _ v hv hen
         have hfire2 : Fire (launch tma w) ⟨s.mem, s.history ++ [.issued (agentOf rl) (k11RecvWaitEm n dst src e)], s.pending⟩

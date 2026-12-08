@@ -85,7 +85,7 @@ private theorem execution (c r : Bool) (w : CellWrites) (initial : DistState) :
     apply FireGroup.cons
     · intro k p m h; simp [issue,packet,Repaired.dataPut,Event.accesses] at h
     · intro k p m h; simp [issue,packet,Repaired.dataPut,Event.accesses] at h
-    · rintro ⟨_,impossible,_⟩; exact List.not_mem_nil impossible
+    · rintro (⟨_,impossible,_⟩ | ⟨_,_,impossible,_⟩) <;> exact List.not_mem_nil impossible
     · exact Fire.initiate _ _ (by simp [packet,Repaired.dataPut])
     · exact .nil _
   · apply step.deliver (pre:=[]) (post:=[]) (o:=ticket c r) (old:=0)

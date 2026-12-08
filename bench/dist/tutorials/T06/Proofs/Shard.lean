@@ -118,7 +118,7 @@ private theorem issue (w : CellWrites) (s : DistState) (r : Fin 4) (size : Nat) 
     exact ⟨trivial,Or.inl rfl⟩
   · intro _ p _ _
     simp [opening, Machine.trace, Occurrence.event?, InFlight, Transfer.pending]
-  · intro ⟨o,mem,_⟩; simp [opening,Launch.initial] at mem
+  · rintro (⟨o,mem,_⟩ | ⟨_,o,mem,_⟩) <;> simp [opening,Launch.initial] at mem
   · exact snapshot _ _ r size
   · exact .nil _
 

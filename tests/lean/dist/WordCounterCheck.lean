@@ -173,7 +173,7 @@ theorem historyEq (w : CellWrites) (s : DistState) : (afterB w s).history = H :=
 another program's later occurrence. -/
 theorem noEdgeFromWait (w : CellWrites) (p : Addr) (k : Nat) :
     ¬ DirectHB (launch w) H p 3 k := by
-  rintro ⟨x, y, hx, hy, lt, po | round | delivery | sync | count⟩
+  rintro ⟨x, y, hx, hy, lt, po | round | delivery | sync | count | m6 | quiet⟩
   all_goals
     have hk : k = 4 ∨ k = 5 := by
       have bound := (List.getElem?_eq_some_iff.mp hy).1
@@ -195,6 +195,10 @@ theorem noEdgeFromWait (w : CellWrites) (p : Addr) (k : Nat) :
     simp [H, Occurrence.event?] at src
     obtain ⟨_, rfl⟩ := src
     simp [waitEvent, Event.bump?] at bump
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    simp [H, Occurrence.event?] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
+    simp [H, Occurrence.event?] at del
 
 theorem race (w : CellWrites) : UnorderedAtomicRace (launch w) H := by
   refine ⟨3, 5, .issued observer (waitEvent observer), .issued adderB (addEvent adderB), flag,
@@ -257,7 +261,7 @@ theorem two_rounds_unordered {P : Type} (l : Launch P) (producer consumer : Agen
     cases path with
     | tail prev last => have := hb_lt prev; have := direct_lt last; omega
     | single edge =>
-      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count⟩ := edge
+      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count | m6 | quiet⟩ := edge
       all_goals simp at hx hy; subst x; subst y
       · simp [add, waitGe, Occurrence.program?] at po
         exact apart po
@@ -273,6 +277,10 @@ theorem two_rounds_unordered {P : Type} (l : Launch P) (producer consumer : Agen
         simp [waitGe, Occurrence.event?] at src
         obtain ⟨_, rfl⟩ := src
         simp [Event.bump?] at bump
+      · obtain ⟨_, _, _, del⟩ := m6.delivered
+        simp [waitGe, Occurrence.event?] at del
+      · obtain ⟨_, _, _, del⟩ := quiet.delivered
+        simp [waitGe, Occurrence.event?] at del
   · rintro ⟨discarded, _⟩
     simp [waitGe, Occurrence.discardedAddAt] at discarded
 
@@ -302,7 +310,7 @@ theorem tail_republished_unordered {P : Type} (l : Launch P) (producer consumer 
     cases path with
     | tail prev last => have := hb_lt prev; have := direct_lt last; omega
     | single edge =>
-      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count⟩ := edge
+      obtain ⟨x, y, hx, hy, _, po | round | delivery | sync | count | m6 | quiet⟩ := edge
       all_goals simp at hx hy; subst x; subst y
       · simp [publish, readTail, Occurrence.program?] at po
         exact apart po
@@ -318,6 +326,10 @@ theorem tail_republished_unordered {P : Type} (l : Launch P) (producer consumer 
         simp [readTail, Occurrence.event?] at src
         obtain ⟨_, rfl⟩ := src
         simp [Event.bump?] at bump
+      · obtain ⟨_, _, _, del⟩ := m6.delivered
+        simp [readTail, Occurrence.event?] at del
+      · obtain ⟨_, _, _, del⟩ := quiet.delivered
+        simp [readTail, Occurrence.event?] at del
   · rintro ⟨discarded, _⟩
     simp [readTail, Occurrence.discardedAddAt] at discarded
 

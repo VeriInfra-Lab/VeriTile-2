@@ -1468,16 +1468,20 @@ private theorem no_shmem_fence_of_inv {tma x w s} (inv : Inv tma x w s) :
   · cases hq
 
 private theorem not_pendingFence_of_no_fence {m' : Machine} {em : Emission}
-    (hno : ∀ o ∈ m'.history, ∀ caller mo, o.event? ≠ some (caller, .fence (.shmem mo))) :
+    (hno : ∀ o ∈ m'.history, ∀ caller mo, o.event? ≠ some (caller, .fence (.shmem mo)))
+    (hnr : ∀ n mo, em.event ≠ .bump ⟨.rendezvous n, .add, 1, .shmem mo⟩) :
     ¬ PendingFence m' em := by
   have hno' : ∀ (i : Nat) (mo : MemOrder),
       (m'.history[i]?.bind Occurrence.event? = some (em.actor, .fence (.shmem mo))) = False := by
     intro i mo; refine eq_false fun h => ?_
     obtain ⟨occ, hocc, hev'⟩ := Option.bind_eq_some_iff.mp h
     exact hno occ (List.mem_of_getElem? hocc) _ _ hev'
-  simp [PendingFence, hno']
+  have hnr' : ∀ (n : Nat) (mo : MemOrder),
+      (em.event = .bump ⟨.rendezvous n, .add, 1, .shmem mo⟩) = False :=
+    fun n mo => eq_false (hnr n mo)
+  simp [PendingFence, hno', hnr']
 
-private theorem not_blocked_single_nonwait {tma x w s} (_inv : Inv tma x w s)
+private theorem not_blocked_single_nonwait {tma x w s} (inv : Inv tma x w s)
     {rl : Role} {pc : Nat} {h : Emission}
     (hg : (roleGroups rl)[pc]? = some (h, []))
     (hnw : ∀ c cmp n m, h.event ≠ .wait c cmp n m) :
@@ -1486,7 +1490,7 @@ private theorem not_blocked_single_nonwait {tma x w s} (_inv : Inv tma x w s)
   · cases pre with
     | nil =>
       cases hsplit; cases hfg
-      exact emKind_not_pendingFence (roleGroups_emKind hg (List.mem_cons_self ..)) s.toMachine hpf
+      exact emKind_not_pendingFence (roleGroups_emKind hg (List.mem_cons_self ..)) s.toMachine (inv_no_proxy_pending inv) hpf
     | cons _ ps => have hlen := congrArg List.length hsplit; simp at hlen
   · cases pre with
     | nil => cases hsplit; exact hnw c cmp n m hev
@@ -1501,7 +1505,9 @@ private theorem not_blocked_single_wait {tma x w s} (inv : Inv tma x w s)
   have _ := pc
   rintro ⟨pre, x', post, mid, vs, hsplit, hfg, _, _, hpf | ⟨c', cmp', n', m', actual, _, hev', hcnt', hnot⟩⟩
   · cases pre with
-    | nil => cases hsplit; cases hfg; exact not_pendingFence_of_no_fence (no_shmem_fence_of_inv inv) hpf
+    | nil =>
+      cases hsplit; cases hfg
+      exact not_pendingFence_of_no_fence (no_shmem_fence_of_inv inv) (fun _ _ heq => by rw [hev] at heq; cases heq) hpf
     | cons _ ps => have hlen := congrArg List.length hsplit; simp at hlen
   · cases pre with
     | nil =>
@@ -1515,18 +1521,21 @@ private theorem not_blocked_pair_wait_bump {tma x w s} (inv : Inv tma x w s)
     {a : Agent} {h₁ h₂ : Emission} {c : Counter} {cmp : Cmp} {n : Nat} {m : Mode} {v : Nat}
     (hev₁ : h₁.event = .wait c cmp n m)
     (hnw₂ : ∀ c' cmp' n' m', h₂.event ≠ .wait c' cmp' n' m')
+    (hnr₂ : ∀ n' mo', h₂.event ≠ .bump ⟨.rendezvous n', .add, 1, .shmem mo'⟩)
     (hcnt : s.toMachine.count? (launch tma w).initialCount c = some v)
     (hen : cmp.holds v n) :
     ¬ BlockedGroup (launch tma w) a s.toMachine [h₁, h₂] := by
   rintro ⟨pre, x', post, mid, vs, hsplit, hfg, _, _, hpf | ⟨c', cmp', n', m', actual, _, hev', hcnt', hnot⟩⟩
   · cases pre with
-    | nil => cases hsplit; cases hfg; exact not_pendingFence_of_no_fence (no_shmem_fence_of_inv inv) hpf
+    | nil =>
+      cases hsplit; cases hfg
+      exact not_pendingFence_of_no_fence (no_shmem_fence_of_inv inv) (fun _ _ heq => by rw [hev₁] at heq; cases heq) hpf
     | cons p₁ ps =>
       cases ps with
       | nil =>
         cases hsplit
         have hhist := fireGroup_history hfg
-        apply not_pendingFence_of_no_fence _ hpf
+        apply not_pendingFence_of_no_fence _ hnr₂ hpf
         intro occ hocc caller mo hev'
         rw [hhist] at hocc
         rcases List.mem_append.mp hocc with hOld | hNew
@@ -1627,7 +1636,8 @@ private theorem inv_progress {tma x w s} (ex : ExtraInv tma x w s) (hnc : ¬ Com
           obtain ⟨next, hst'⟩ := fire_of_not_blocked inv hst hg'
             (not_blocked_pair_wait_bump inv (c := .word (NativeWorld.flag n dst src)) (cmp := .eq) (n := 0)
               (m := .atomic .sys .relaxed) (v := 0) rfl
-              (fun _ _ _ _ h' => by simp [k11SendSetEm] at h') hval0 rfl)
+              (fun _ _ _ _ h' => by simp [k11SendSetEm] at h')
+              (fun _ _ h' => by simp [k11SendSetEm] at h') hval0 rfl)
           exact ⟨_, next, hst'⟩
         have hall5 : ∀ r t, t.val < 2 → 5 ≤ stageOf s (.k11 r e t) := by
           intro r t hu; have := hodd (.k11 r e t); have := hall3 r t
@@ -1662,7 +1672,8 @@ private theorem inv_progress {tma x w s} (ex : ExtraInv tma x w s) (hnc : ¬ Com
             rw [← h1eq, ← h2eq]; exact hg
           obtain ⟨next, hst'⟩ := fire_of_not_blocked inv hst hg'
             (not_blocked_pair_wait_bump inv (v := 1) rfl
-              (fun _ _ _ _ h' => by simp [k11RecvSetEm] at h') hval1 rfl)
+              (fun _ _ _ _ h' => by simp [k11RecvSetEm] at h')
+              (fun _ _ h' => by simp [k11RecvSetEm] at h') hval1 rfl)
           exact ⟨_, next, hst'⟩
         have hallArr : ∀ r t, (if t.val < 2 then 7 else 3) ≤ stageOf s (.k11 r e t) := by
           intro r t; have := hodd (.k11 r e t); have := hall3 r t

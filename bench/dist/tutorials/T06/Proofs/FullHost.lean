@@ -7,7 +7,7 @@ two-local-rank, one-BF16-word-per-shard geometry (#160 / #721).
 Unlike the staged `SourceStages.source_model`, every host copy, both 128-thread
 native K11 barrier rounds on both nodes, both quoted local reduction calls, all
 four K12 puts and asynchronous deliveries, the iteration-1 local copies, the
-world-barrier proxies (T06:398, unsigned §5.9 lowering), and all four quoted
+world-barrier proxies (T06:398, §5.9 lowering), and all four quoted
 final K13/K14 readers execute concurrently inside one `Launch Nat`.
 
 This module defines `FullHost.launch`, connects its segments and K11 groups to

@@ -2636,7 +2636,7 @@ private theorem fireStep_of_waiting {w : CellWrites} {s : Config PC} (hinv : Rep
   apply step.fire atPC
   · intro y hy; simp at hy; subst y; rw [hown]; simp [cta, Agent.within, Agent.cta?, Agent.rankOf]
   · exact FireGroup.cons hacc (fun _ q _ _ => no_inFlight_of_inv hinv q)
-      (by rintro ⟨o, ho, _⟩; rw [hinv.pending_nil] at ho; cases ho)
+      (by rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> (rw [hinv.pending_nil] at ho; cases ho))
       hfire (FireGroup.nil _)
 
 /-- Concrete non-vacuity witness: from every `init` with `FlagsZero init`,

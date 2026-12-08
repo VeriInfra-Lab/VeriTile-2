@@ -65,6 +65,78 @@ theorem preset_eq_fires (q : Call) :
 #axiomsClean last_ordered
 #axiomsClean preset_eq_fires
 #print_trust_assumptions last_ordered
+#print_trust_assumptions preset_eq_fires
+
+/-- Concrete negative control at call 1 (EQ11, initial flag 0 ≠ 11, destination
+sentinels 90 vs PE0 source bytes 1, 2): splitting the combined put-signal into
+a plain `putmem` plus a separate unordered `SET` admits a completed S4 schedule
+where `EQ11` fires at index 5 while the plain put is still pending and PE1's
+destination bytes still hold 90, before delivery at index 6; attempting the
+receiver's post-`EQ` read before delivery cannot step, and completing the read
+after delivery produces a signed `DataRace` with `¬ PublicationBeforePoll` and
+`¬ PlainDeliveryBeforePoll`. -/
+theorem first_unordered_negative :
+    let l := unorderedLaunch .first writer
+    (fixture.cell (flag .first)).readAs .nat = some 0 ∧
+    ∃ mid f,
+      Run l (l.initial fixture)
+        [.agent sender, .agent sender, .agent sender, .agent sender,
+          .agent receiver, .agent receiver] mid ∧
+      mid.history[5]? = some (.issued receiver (poll .first)) ∧
+      InFlight mid.trace (byte .first 1 0) ∧
+      (mid.mem.cell (flag .first)).readAs .nat = some 11 ∧
+      (mid.mem.cell (byte .first 1 0)).readAs .int = some 90 ∧
+      (mid.mem.cell (byte .first 1 1)).readAs .int = some 90 ∧
+      (¬ ∃ next, step l mid (.agent receiver) next) ∧
+      Run l mid [.delivery 1, .agent receiver, .agent sender] f ∧
+      Complete f ∧
+      f.history[5]? = some (.issued receiver (poll .first)) ∧
+      f.history[6]? = some (.delivered sender (plainTransfer .first) 1) ∧
+      PollBeforePlainDelivery .first f.history ∧
+      ¬ PublicationBeforePoll .first f.history ∧
+      ¬ PlainDeliveryBeforePoll .first f.history ∧
+      DataRace l f.history ∧
+      (f.mem.cell (byte .first 1 0)).readAs .int = some 1 ∧
+      (f.mem.cell (byte .first 1 1)).readAs .int = some 2 := by
+  dsimp only
+  obtain ⟨mid, f, rMid, hMidEq, _, hInf, hMidFlag, hMid0, hMid1, hBlk,
+    rRest, hComp, hEq, hDel, hBefore, hNoComb, hNoPlain, hRace, hCopied⟩ :=
+    unordered_completed_poll_before_delivery .first writer fixture
+  refine ⟨rfl, mid, f, rMid, hMidEq, hInf, by rw [hMidFlag]; rfl,
+    by rw [hMid0]; rfl, by rw [hMid1]; rfl, hBlk, rRest, hComp, hEq, hDel,
+    hBefore, hNoComb, hNoPlain, hRace,
+    by rw [hCopied ⟨0, by decide⟩]; rfl, by rw [hCopied ⟨1, by decide⟩]; rfl⟩
+
+/-- Concrete negative control on the exact post-15-call state of `last_ordered`
+(EQ26, reused flag 24 ≠ 26): replacing the combined put-signal by plain `putmem`
+plus separate `SET` reverses the ordering proved in `last_ordered` on a
+completed schedule and introduces a signed `DataRace`. -/
+theorem last_unordered_negative {s} (earlier : Calls writer fixture (hostCalls.take 15) s) :
+    let l := unorderedLaunch (.timing 12) writer
+    (s.cell (flag (.timing 12))).readAs .nat = some 24 ∧
+    ∃ mid f,
+      Run l (l.initial s)
+        [.agent sender, .agent sender, .agent sender, .agent sender,
+          .agent receiver, .agent receiver] mid ∧
+      InFlight mid.trace (byte (.timing 12) 1 0) ∧
+      (¬ ∃ next, step l mid (.agent receiver) next) ∧
+      Run l mid [.delivery 1, .agent receiver, .agent sender] f ∧
+      Complete f ∧
+      PollBeforePlainDelivery (.timing 12) f.history ∧
+      ¬ PublicationBeforePoll (.timing 12) f.history ∧
+      ¬ PlainDeliveryBeforePoll (.timing 12) f.history ∧
+      DataRace l f.history := by
+  dsimp only
+  obtain ⟨mid, f, rMid, _, _, hInf, _, _, _, hBlk,
+    rRest, hComp, _, _, hBefore, hNoComb, hNoPlain, hRace, _⟩ :=
+    unordered_completed_poll_before_delivery (.timing 12) writer s
+  exact ⟨(last_stale s earlier).1, mid, f, rMid, hInf, hBlk, rRest, hComp,
+    hBefore, hNoComb, hNoPlain, hRace⟩
+
+#axiomsClean first_unordered_negative
+#axiomsClean last_unordered_negative
+#print_trust_assumptions first_unordered_negative
+#print_trust_assumptions last_unordered_negative
 
 /-- The final callback starts with whatever the prior fifteen completed
 schedules returned. Its two sampled outputs equal the signed all-gather
