@@ -42,8 +42,8 @@ def visit (R : RoundingModel) (k : AlgKernel) (s : BlockState) {g : Grid}
   (execR R k ({ s with mem := m }.withGridIndex i)).map (·.mem)
 
 /-- The statement-footprint evaluator follows the base expression and statement
-semantics, including data-dependent addresses and branches. The unsigned fusion and
-tiling statements select `.triv` explicitly. -/
+semantics, including data-dependent addresses and branches. The unsigned tiling
+statement selects `.triv` explicitly. -/
 def FootprintModel (R : RoundingModel) : Prop :=
   (∀ {ty sh} (e : Op ty sh) t, evalOpR R e t = evalOp e t) ∧
     ∀ st t, stepStmtR R st t = stepStmt st t
@@ -270,13 +270,11 @@ end FusionProof
 cells no other block writes: its own producer's tile and, for example, the
 original input or a scale shared with other blocks. `apart` supplies this, so a
 reduction across producer blocks requires a different partition or a separate
-combining pass. The evaluator for memory footprints uses trivial rounding. Reading the equivalence backwards gives splitting. -/
+combining pass. `ra`/`wa`/`rb`/`wb` are the semantic footprints given by `LocalEffect`,
+which ties them to the rounded run `visit R`; no physical-access cover (`AccessCover`) is
+assumed, so `R` is arbitrary. Reading the equivalence backwards gives splitting. -/
 theorem fusion (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : BlockState)
     (ra wa rb wb : GridIndex g → CellSet) (observe : Memory → O)
-    (trivialRounding : R = .triv)
-    (producerAccess : ∀ i, AccessCover a s i (ra i) (wa i))
-    (consumerAccess : ∀ i, AccessCover b s i (rb i) (wb i))
-    (fusedAccess : ∀ i, AccessCover fused s i (ra i ∪ rb i) (wa i ∪ wb i))
     (producer : ∀ i, LocalEffect (visit R a s i) (ra i) (wa i))
     (consumer : ∀ i, LocalEffect (visit R b s i) (rb i) (wb i))
     (apart : BlockIndependent (fun i => ra i ∪ rb i) (fun i => wa i ∪ wb i))
@@ -393,9 +391,6 @@ theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Confi
   sorry
 
 -- An importing client may supply exactly the advertised trivial-rounding premise for an arbitrary R.
-example (R : RoundingModel) (a b fused : AlgKernel) (g : Grid) (s : BlockState)
-    (ra wa rb wb : GridIndex g → CellSet) (observe : Memory → Nat) :=
-  (show (R = .triv) → _ from fusion R a b fused g s ra wa rb wb observe)
 example (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
     (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell) :=
   (show (R = .triv) → _ from tiling R kernel grid s out n reference)
@@ -439,10 +434,6 @@ private theorem unrestricted {step : Memory → Option Memory} (total : ∀ m, �
 /-- Actual producer-store/consumer-load fusion with an observable payload.
 The single-block witness can use conservative universal footprints. -/
 theorem fusionPremises (s : BlockState) :
-    FootprintModel .triv ∧
-    (∀ i : GridIndex one, AccessCover producer s i Set.univ Set.univ) ∧
-    (∀ i : GridIndex one, AccessCover consumer s i Set.univ Set.univ) ∧
-    (∀ i : GridIndex one, AccessCover both s i (Set.univ ∪ Set.univ) (Set.univ ∪ Set.univ)) ∧
     (∀ i : GridIndex one, LocalEffect (visit .triv producer s i) Set.univ Set.univ) ∧
     (∀ i : GridIndex one, LocalEffect (visit .triv consumer s i) Set.univ Set.univ) ∧
     BlockIndependent (fun _ : GridIndex one => Set.univ ∪ Set.univ)
@@ -450,9 +441,7 @@ theorem fusionPremises (s : BlockState) :
     (∀ (i : GridIndex one) m, visit .triv both s i m =
       (visit .triv producer s i m).bind (visit .triv consumer s i)) ∧
     ((visit .triv both s only s.mem).map fun m => (m dest 0).readAs .nat) = some (some 7) := by
-  refine ⟨FootprintModel.trivial, fun _ _ => ⟨Set.subset_univ _, Set.subset_univ _⟩,
-    fun _ _ => ⟨Set.subset_univ _, Set.subset_univ _⟩, fun _ _ => by simp,
-    fun i => unrestricted (fun m => ⟨_, visitProducer s i m⟩),
+  refine ⟨fun i => unrestricted (fun m => ⟨_, visitProducer s i m⟩),
     fun i => unrestricted (visitConsumer s i), independentOne _ _, ?_, ?_⟩
   · intro i m
     simp [visit, both, producer, consumer, setWord, copyWord, atZero, execR_triv, exec, stepStmts,
@@ -510,23 +499,6 @@ private theorem pid_injective {i j : GridIndex grid} (eq : pid i = pid j) : i = 
   apply Fin.ext
   simpa [pid, GridIndex.toPids, grid, Grid.rank] using eq
 
-private theorem producerFoot (s : BlockState) (i : GridIndex grid) :
-    AccessCover producer s i (laneCell "input" i) (laneCell "tmp" i) := by
-  intro m
-  simp [producer, save, actuallyAt, laneCell, pid, stmtFoot,
-    memReads, opReads, maskReads, accessCells, MaskOpt.Active, BlockState.withGridIndex]
-
-private theorem consumerFoot (s : BlockState) (i : GridIndex grid) :
-    AccessCover consumer s i (laneCell "tmp" i) (laneCell "out" i) := by
-  intro m
-  simp [consumer, copy, actuallyAt, laneCell, pid, stmtFoot,
-    memReads, opReads, maskReads, accessCells, MaskOpt.Active, BlockState.withGridIndex]
-
-private theorem bothFoot (s : BlockState) (i : GridIndex grid) :
-    AccessCover both s i (laneCell "input" i ∪ laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i) := by
-  intro m
-  simp [both, save, copy, actuallyAt, laneCell, pid, stmtsFoot, stmtFoot, Foot.seq,
-    memReads, opReads, maskReads, accessCells, MaskOpt.Active, stepStmt, BlockState.withGridIndex]
 private def store (m : Memory) (r : RegionName) (p v : Nat) : Memory := fun k j =>
   if k = r ∧ j = p then .of .nat v else m k j
 
@@ -572,16 +544,11 @@ private theorem storeEffect (i : GridIndex grid) (r : RegionName) (reads : CellS
 /-- The producer reads its input cell and writes only its own temporary. The consumer
 reads that temporary and writes only its own output. -/
 theorem premises (s : BlockState) :
-    (.triv : RoundingModel) = .triv ∧
-    (∀ i, AccessCover producer s i (laneCell "input" i) (laneCell "tmp" i)) ∧
-    (∀ i, AccessCover consumer s i (laneCell "tmp" i) (laneCell "out" i)) ∧
-    (∀ i, AccessCover both s i (laneCell "input" i ∪ laneCell "tmp" i) (laneCell "tmp" i ∪ laneCell "out" i)) ∧
     (∀ i, LocalEffect (visit .triv producer s i) (laneCell "input" i) (laneCell "tmp" i)) ∧
     (∀ i, LocalEffect (visit .triv consumer s i) (laneCell "tmp" i) (laneCell "out" i)) ∧
     BlockIndependent (fun i => laneCell "input" i ∪ laneCell "tmp" i) (fun i => laneCell "tmp" i ∪ laneCell "out" i) ∧
     ∀ (i : GridIndex grid) m, visit .triv both s i m = (visit .triv producer s i m).bind (visit .triv consumer s i) := by
-  refine ⟨rfl, producerFoot s, consumerFoot s, ?_, ?_, ?_, ?_, combined s⟩
-  · simpa using bothFoot s
+  refine ⟨?_, ?_, ?_, combined s⟩
   · intro i
     rw [funext (saveExec s i)]
     apply storeEffect
@@ -673,11 +640,10 @@ theorem launchReadbackDistinct (s : BlockState) :
 example (s : BlockState) (out : MemCell × MemCell × MemCell) :
     TwoPassOutput .triv producer consumer grid s outputs out ↔
       GridOutput .triv both (.grid grid) s outputs out := by
-  obtain ⟨model, saveAccess, copyAccess, bothAccess, saveLocal, copyLocal, apart, combine⟩ :=
-    premises s
+  obtain ⟨saveLocal, copyLocal, apart, combine⟩ := premises s
   exact (fusion .triv producer consumer both grid s (laneCell "input") (laneCell "tmp")
     (laneCell "tmp") (laneCell "out") outputs
-    model saveAccess copyAccess bothAccess saveLocal copyLocal apart combine).2.2.2 out
+    saveLocal copyLocal apart combine).2.2.2 out
 
 #axiomsClean premises
 #axiomsClean readback
