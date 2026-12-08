@@ -290,6 +290,21 @@ private def LegalOcc (o : Occurrence) : Prop :=
   (∃ r p : Fin 2, o = .issued (cta r p) (arrivePostEmit r p)) ∨
   (∃ r p : Fin 2, o = .issued (cta r p) (waitPostEmit r p))
 
+private theorem legalOcc_issued_1 {o : Occurrence}
+    (h : (∃ r p : Fin 2, o = .issued (cta r p) (arrivePreEmit r p)) ∨
+         (∃ r p : Fin 2, o = .issued (cta r p) (waitPreEmit r p)) ∨
+         (∃ r : Fin 2, o = .issued (cta r 0) (publishEmit r)) ∨
+         (∃ r peer : Fin 2, o = .issued (cta r 0) (pollEmit r peer)) ∨
+         (∃ r p : Fin 2, o = .issued (cta r p) (arrivePostEmit r p)) ∨
+         (∃ r p : Fin 2, o = .issued (cta r p) (waitPostEmit r p))) : LegalOcc o :=
+  Or.inr (Or.inr (Or.inr h))
+
+private theorem legalOcc_issued_2 {o : Occurrence}
+    (h : (∃ r peer : Fin 2, o = .issued (cta r 0) (pollEmit r peer)) ∨
+         (∃ r p : Fin 2, o = .issued (cta r p) (arrivePostEmit r p)) ∨
+         (∃ r p : Fin 2, o = .issued (cta r p) (waitPostEmit r p))) : LegalOcc o :=
+  legalOcc_issued_1 (Or.inr (Or.inr (Or.inr h)))
+
 /-- Main invariant over all runs of `repairedLaunch w` from any `init` satisfying
 `FlagsZero init`. -/
 private structure RepInv (s : Config PC) : Prop where
@@ -1077,13 +1092,13 @@ private theorem inv_step {w : CellWrites} {s t : Config PC} {c : Choice}
     have hocc_legal : LegalOcc (.issued (cta r p) h) := by
       rcases hfire_cases with ⟨_, rfl, _, _⟩ | ⟨_, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ |
         ⟨_, rfl, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ | ⟨_, rfl, _, _⟩ | ⟨_, rfl, _, _⟩
-      · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨r, p, rfl⟩)))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, p, rfl⟩))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, rfl⟩)))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, 0, rfl⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, 1, rfl⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, p, rfl⟩)))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨r, p, rfl⟩)))))))
+      · exact legalOcc_issued_1 (Or.inl ⟨r, p, rfl⟩)
+      · exact legalOcc_issued_1 (Or.inr (Or.inl ⟨r, p, rfl⟩))
+      · exact legalOcc_issued_1 (Or.inr (Or.inr (Or.inl ⟨r, rfl⟩)))
+      · exact legalOcc_issued_2 (Or.inl ⟨r, 0, rfl⟩)
+      · exact legalOcc_issued_2 (Or.inl ⟨r, 1, rfl⟩)
+      · exact legalOcc_issued_2 (Or.inr (Or.inl ⟨r, p, rfl⟩))
+      · exact legalOcc_issued_2 (Or.inr (Or.inr ⟨r, p, rfl⟩))
     have hstage_eq : ∀ r' p' : Fin 2, ∀ m,
         AtStage r' p' (Function.update s.pc (cta r p) (some (.ready (k [v]))) (cta r' p')) m →
         (r = r' ∧ p = p' ∧ m = nNext) ∨ ((r' ≠ r ∨ p' ≠ p) ∧ AtStage r' p' (s.pc (cta r' p')) m) := by
@@ -1433,9 +1448,8 @@ private theorem inv_step {w : CellWrites} {s t : Config PC} {c : Choice}
           · by_cases hn11 : n = 11
             · subst hn11
               have hh : h = arrivePostEmit r p := by
-                rcases hfire_cases with ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩ | ⟨_, rfl, _, _⟩ | ⟨h', _⟩
-                case inr.inr.inr.inr.inr.inl => rfl
-                all_goals omega
+                rcases hfire_cases with ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩ | ⟨h', _⟩ | ⟨_, rfl, _, _⟩ | ⟨h', _⟩ <;>
+                first | rfl | omega
               refine ⟨fun h' => by simp [nNext] at h', fun _ => ?_⟩
               refine ⟨s.history.length, by simp [hh], fun hp0 peer => ?_, fun j hj => ?_⟩
               · subst hp0
@@ -1447,19 +1461,18 @@ private theorem inv_step {w : CellWrites} {s t : Config PC} {c : Choice}
                 · rfl
             · have hne_em : h ≠ arrivePostEmit r p := by
                 rcases hfire_cases with ⟨_, rfl, _, _⟩ | ⟨_, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ |
-                  ⟨_, rfl, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ | ⟨h', _⟩ | ⟨_, rfl, _, _⟩
-                case inr.inr.inr.inr.inr.inl => exact absurd h' hn11
-                all_goals intro heq; simp [arrivePreEmit, waitPreEmit, publishEmit, pollEmit,
-                  arrivePostEmit, waitPostEmit, preBarrier, postBarrier] at heq
+                  ⟨_, rfl, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ | ⟨h', _⟩ | ⟨_, rfl, _, _⟩ <;>
+                first
+                | exact absurd h' hn11
+                | (intro heq; simp [arrivePreEmit, waitPreEmit, publishEmit, pollEmit,
+                    arrivePostEmit, waitPostEmit, preBarrier, postBarrier] at heq)
               have hprev_ap := hinv.arrivePost_at r p n hn_at
               have hle_iff : nNext ≤ 11 ↔ n ≤ 11 := by
-                rcases hfire_cases with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨h', _⟩ | ⟨rfl, _⟩
-                case inr.inr.inr.inr.inr.inl => exact absurd h' hn11
-                all_goals simp [nNext]; try split <;> omega
+                rcases hfire_cases with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨h', _⟩ | ⟨rfl, _⟩ <;>
+                first | exact absurd h' hn11 | (simp [nNext]; try split <;> omega)
               have hge_iff : 12 ≤ nNext ↔ 12 ≤ n := by
-                rcases hfire_cases with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨h', _⟩ | ⟨rfl, _⟩
-                case inr.inr.inr.inr.inr.inl => exact absurd h' hn11
-                all_goals simp [nNext]; try split <;> omega
+                rcases hfire_cases with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨h', _⟩ | ⟨rfl, _⟩ <;>
+                first | exact absurd h' hn11 | (simp [nNext]; try split <;> omega)
               refine ⟨fun h' i hi => ?_, fun h' => ?_⟩
               · rcases getElem?_append_singleton_eq hi with ⟨_, ha⟩ | ⟨_, hb⟩
                 · exact hprev_ap.1 (hle_iff.mp h') i ha
@@ -1836,13 +1849,13 @@ private theorem baseInv_step {w : CellWrites} {s t : Config PC} {c : Choice}
     have hocc_legal : LegalOcc (.issued (cta r p) h) := by
       rcases hfire_cases with ⟨_, rfl, _, _⟩ | ⟨_, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ |
         ⟨_, rfl, rfl, _, _⟩ | ⟨_, rfl, rfl, _, _⟩ | ⟨_, rfl, _, _⟩ | ⟨_, rfl, _, _⟩
-      · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨r, p, rfl⟩)))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, p, rfl⟩))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, rfl⟩)))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, 0, rfl⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, 1, rfl⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, p, rfl⟩)))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨r, p, rfl⟩)))))))
+      · exact legalOcc_issued_1 (Or.inl ⟨r, p, rfl⟩)
+      · exact legalOcc_issued_1 (Or.inr (Or.inl ⟨r, p, rfl⟩))
+      · exact legalOcc_issued_1 (Or.inr (Or.inr (Or.inl ⟨r, rfl⟩)))
+      · exact legalOcc_issued_2 (Or.inl ⟨r, 0, rfl⟩)
+      · exact legalOcc_issued_2 (Or.inl ⟨r, 1, rfl⟩)
+      · exact legalOcc_issued_2 (Or.inr (Or.inl ⟨r, p, rfl⟩))
+      · exact legalOcc_issued_2 (Or.inr (Or.inr ⟨r, p, rfl⟩))
     have htr : (s.history ++ [Occurrence.issued (cta r p) h]).filterMap Occurrence.event? =
         s.trace ++ [(h.actor, h.event)] := by
       simp [Machine.trace, List.filterMap_append, Occurrence.event?]
