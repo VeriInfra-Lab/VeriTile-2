@@ -33,7 +33,7 @@ def PhaseState.updR (ph : PhaseState) (r : Fin 2) (p : RedPhase) : PhaseState wh
   stC := ph.stC
   stR r' := if r' = r then p else ph.stR r'
 
-private theorem getElem?_append_single {α : Type} (l : List α) (x y : α) (i : Nat) :
+theorem getElem?_append_single {α : Type} (l : List α) (x y : α) (i : Nat) :
     (l ++ [x])[i]? = some y ↔ (i < l.length ∧ l[i]? = some y) ∨ (i = l.length ∧ y = x) := by
   by_cases hlt : i < l.length
   · rw [List.getElem?_append_left hlt]
@@ -49,7 +49,7 @@ private theorem getElem?_append_single {α : Type} (l : List α) (x y : α) (i :
       · intro h; cases h
       · rintro (⟨h1, _⟩ | ⟨h2, _⟩) <;> omega
 
-private theorem getElem?_append_two {α : Type} (l : List α) (x y z : α) (i : Nat) :
+theorem getElem?_append_two {α : Type} (l : List α) (x y z : α) (i : Nat) :
     (l ++ [x, y])[i]? = some z ↔
       (i < l.length ∧ l[i]? = some z) ∨ (i = l.length ∧ z = x) ∨ (i = l.length + 1 ∧ z = y) := by
   have heq : l ++ [x, y] = (l ++ [x]) ++ [y] := by simp [List.append_assoc]
@@ -67,20 +67,20 @@ private theorem getElem?_append_two {α : Type} (l : List α) (x y z : α) (i : 
     · exact Or.inl ⟨by omega, (getElem?_append_single l x z i).mpr (Or.inr ⟨ha, hb⟩)⟩
     · exact Or.inr ⟨ha, hb⟩
 
-private theorem getElem?_at_append_left_of_some {α : Type} {l extra : List α} {i : Nat} {x : α}
+theorem getElem?_at_append_left_of_some {α : Type} {l extra : List α} {i : Nat} {x : α}
     (h : l[i]? = some x) : (l ++ extra)[i]? = some x := by
   have hlt : i < l.length := (List.getElem?_eq_some_iff.mp h).1
   rw [List.getElem?_append_left hlt]; exact h
 
-private theorem getElem?_at_len {α : Type} (l : List α) (x : α) :
+theorem getElem?_at_len {α : Type} (l : List α) (x : α) :
     (l ++ [x])[l.length]? = some x := by
   simp
 
-private theorem getElem?_at_len_two0 {α : Type} (l : List α) (x y : α) :
+theorem getElem?_at_len_two0 {α : Type} (l : List α) (x y : α) :
     (l ++ [x, y])[l.length]? = some x := by
   rw [List.getElem?_append_right (Nat.le_refl _)]; simp
 
-private theorem getElem?_at_len_two1 {α : Type} (l : List α) (x y : α) :
+theorem getElem?_at_len_two1 {α : Type} (l : List α) (x y : α) :
     (l ++ [x, y])[l.length + 1]? = some y := by
   rw [List.getElem?_append_right (Nat.le_succ _)]; simp
 
@@ -291,16 +291,16 @@ private theorem inv_of_idle_segment {vals s₀ ph ph' c a cur'}
 
 /-! ## Small phase-consequence lemmas -/
 
-private theorem postSet_implies_winner {p : ProdPhase} (h : p.isPostSet = true) : p.isWinner = true := by
+theorem postSet_implies_winner {p : ProdPhase} (h : p.isPostSet = true) : p.isWinner = true := by
   cases p <;> simp [ProdPhase.isPostSet, ProdPhase.isWinner] at h ⊢
 
-private theorem winner_implies_postRmw {p : ProdPhase} (h : p.isWinner = true) : p.isPostRmw = true := by
+theorem winner_implies_postRmw {p : ProdPhase} (h : p.isWinner = true) : p.isPostRmw = true := by
   cases p <;> simp [ProdPhase.isWinner, ProdPhase.isPostRmw] at h ⊢
 
-private theorem loser_implies_postRmw {p : ProdPhase} (h : p.isLoser = true) : p.isPostRmw = true := by
+theorem loser_implies_postRmw {p : ProdPhase} (h : p.isLoser = true) : p.isPostRmw = true := by
   cases p <;> simp [ProdPhase.isLoser, ProdPhase.isPostRmw] at h ⊢
 
-private theorem postRmw_implies_postStore {p : ProdPhase} (h : p.isPostRmw = true) : p.isPostStore = true := by
+theorem postRmw_implies_postStore {p : ProdPhase} (h : p.isPostRmw = true) : p.isPostStore = true := by
   cases p <;> simp [ProdPhase.isPostRmw, ProdPhase.isPostStore] at h ⊢
 
 private theorem postSet_both_postStore {vals s₀ ph c r g} (hInv : InvAt vals s₀ ph c)
@@ -349,11 +349,11 @@ private theorem not_postWait_implies_not_postScatter {p : ConsPhase} (h : p.isPo
     p.isPostScatter = false := by
   cases p <;> simp [ConsPhase.isPostWait, ConsPhase.isPostScatter] at h ⊢
 
-private theorem postSig_implies_postScatter {p : ConsPhase} (h : p.isPostSig = true) :
+theorem postSig_implies_postScatter {p : ConsPhase} (h : p.isPostSig = true) :
     p.isPostScatter = true := by
   cases p <;> simp [ConsPhase.isPostSig, ConsPhase.isPostScatter] at h ⊢
 
-private theorem postK11Rel_implies_postGrid {p : RedPhase} (h : p.isPostK11Rel = true) :
+theorem postK11Rel_implies_postGrid {p : RedPhase} (h : p.isPostK11Rel = true) :
     p.isPostGrid0 = true ∧ p.isPostGrid1 = true := by
   cases p <;> simp [RedPhase.isPostK11Rel, RedPhase.isPostGrid0, RedPhase.isPostGrid1] at h ⊢
 
@@ -419,7 +419,7 @@ private theorem occ_atScatter_implies_postScatter {vals s₀ ph c i r g} (hInv :
     exact (cons_ne_red _ _ _ (congrArg Occurrence.owner hx)).elim
   | _ => cases hx
 
-private theorem occ_atRmw_implies_postRmw {vals s₀ ph c i r g s} (hInv : InvAt vals s₀ ph c)
+theorem occ_atRmw_implies_postRmw {vals s₀ ph c i r g s} (hInv : InvAt vals s₀ ph c)
     (h : atRmw c.history i r g s) : (ph.stP r g s).isPostRmw = true := by
   unfold atRmw at h
   generalize hx : Occurrence.issued (prod r g s) (prodRmwEmit Bool.true r g s) = x at h
@@ -452,7 +452,7 @@ private theorem occ_atRmw_implies_postRmw {vals s₀ ph c i r g s} (hInv : InvAt
     exact (prod_ne_red _ _ _ _ ha).elim
   | _ => cases hx
 
-private theorem occ_atSet_implies_postSet {vals s₀ ph c i r g s} (hInv : InvAt vals s₀ ph c)
+theorem occ_atSet_implies_postSet {vals s₀ ph c i r g s} (hInv : InvAt vals s₀ ph c)
     (h : atSet c.history i r g s) : (ph.stP r g s).isPostSet = true := by
   unfold atSet at h
   generalize hx : Occurrence.issued (prod r g s) (prodSetEmit r g s) = x at h
@@ -478,7 +478,7 @@ private theorem occ_atSet_implies_postSet {vals s₀ ph c i r g s} (hInv : InvAt
     exact (prod_ne_red _ _ _ _ (Option.some.inj (congrArg Occurrence.program? hx))).elim
   | _ => cases hx
 
-private theorem occ_atReset_implies_done {vals s₀ ph c i r g s} (hInv : InvAt vals s₀ ph c)
+theorem occ_atReset_implies_done {vals s₀ ph c i r g s} (hInv : InvAt vals s₀ ph c)
     (h : atReset c.history i r g s) : ph.stP r g s = .p7_winDone := by
   unfold atReset at h
   generalize hx : Occurrence.segment (prod r g s) ∅ {cntAddr r g} = x at h
@@ -502,7 +502,7 @@ private theorem occ_atReset_implies_done {vals s₀ ph c i r g s} (hInv : InvAt 
     exact (prod_ne_red _ _ _ _ (congrArg Occurrence.owner hx)).elim
   | _ => cases hx
 
-private theorem occ_atGridSig_implies_postSig {vals s₀ ph c i r g} (hInv : InvAt vals s₀ ph c)
+theorem occ_atGridSig_implies_postSig {vals s₀ ph c i r g} (hInv : InvAt vals s₀ ph c)
     (h : atGridSig c.history i r g) : (ph.stC r g).isPostSig = true := by
   unfold atGridSig at h
   generalize hx : Occurrence.issued (cons r g) (gridSigEmit r g) = x at h
@@ -527,7 +527,7 @@ private theorem occ_atGridSig_implies_postSig {vals s₀ ph c i r g} (hInv : Inv
     exact (cons_ne_red _ _ _ (Option.some.inj (congrArg Occurrence.program? hx))).elim
   | _ => cases hx
 
-private theorem occ_atK11RelSet_implies_postK11Rel {vals s₀ ph c i r} (hInv : InvAt vals s₀ ph c)
+theorem occ_atK11RelSet_implies_postK11Rel {vals s₀ ph c i r} (hInv : InvAt vals s₀ ph c)
     (h : atK11RelSet c.history i r) : (ph.stR r).isPostK11Rel = true := by
   unfold atK11RelSet at h
   generalize hx : Occurrence.issued (reduce r) (k11RelSet r) = x at h
@@ -572,7 +572,7 @@ private theorem occ_atRedSum_implies_done {vals s₀ ph c i r} (hInv : InvAt val
 
 /-! ## Helper: `Fire` inversion for our 7 emission shapes -/
 
-private theorem fire_rmw_inv {reach w vals s r g s' mem pending v}
+theorem fire_rmw_inv {reach w vals s r g s' mem pending v}
     (hF : Fire (launch Bool.true reach w vals) s (prodRmwEmit Bool.true r g s') mem pending v)
     (hPend : s.pending = []) :
     pending = [] ∧ v = some (s.mem.cell (cntAddr r g)) ∧
@@ -580,7 +580,7 @@ private theorem fire_rmw_inv {reach w vals s r g s' mem pending v}
   cases hF
   exact ⟨hPend, rfl, rfl⟩
 
-private theorem fire_bump_set_inv {reach w vals s a addr n m mem pending v}
+theorem fire_bump_set_inv {reach w vals s a addr n m mem pending v}
     (hF : Fire (launch Bool.true reach w vals) s
       ⟨a, .bump ⟨.word addr, .set, n, m⟩, .noValue⟩ mem pending v)
     (hPend : s.pending = []) :
@@ -588,7 +588,7 @@ private theorem fire_bump_set_inv {reach w vals s a addr n m mem pending v}
   cases hF
   exact ⟨hPend, rfl, rfl⟩
 
-private theorem fire_wait_eq_inv {reach w vals s a addr n m mem pending v}
+theorem fire_wait_eq_inv {reach w vals s a addr n m mem pending v}
     (hF : Fire (launch Bool.true reach w vals) s
       ⟨a, .wait (.word addr) .eq n m, .noValue⟩ mem pending v)
     (hPend : s.pending = []) :
@@ -600,7 +600,7 @@ private theorem fire_wait_eq_inv {reach w vals s a addr n m mem pending v}
     subst hok
     exact ⟨hPend, rfl, hread⟩
 
-private theorem fireGroup_single_inv {reach w vals a m0 e mFinal vs}
+theorem fireGroup_single_inv {reach w vals a m0 e mFinal vs}
     (hG : FireGroup (launch Bool.true reach w vals) a m0 [e] mFinal vs) :
     ∃ mem pending v,
       Fire (launch Bool.true reach w vals) m0 e mem pending v ∧
@@ -611,7 +611,7 @@ private theorem fireGroup_single_inv {reach w vals a m0 e mFinal vs}
     cases hRest with
     | nil _ => exact ⟨_, _, _, hF, rfl, rfl⟩
 
-private theorem fireGroup_pair_inv {reach w vals a m0 e1 e2 mFinal vs}
+theorem fireGroup_pair_inv {reach w vals a m0 e1 e2 mFinal vs}
     (hG : FireGroup (launch Bool.true reach w vals) a m0 [e1, e2] mFinal vs) :
     ∃ mem1 p1 v1 mem2 p2 v2,
       Fire (launch Bool.true reach w vals) m0 e1 mem1 p1 v1 ∧
@@ -636,17 +636,17 @@ private theorem or7_6 {P1 P2 P3 P4 P5 P6 P7 : Prop} (h : P6) : P1 ∨ P2 ∨ P3 
 private theorem or7_7 {P1 P2 P3 P4 P5 P6 P7 : Prop} (h : P7) : P1 ∨ P2 ∨ P3 ∨ P4 ∨ P5 ∨ P6 ∨ P7 := by tauto
 
 private theorem isD4_gemm (r g s c : Fin 2) : IsD4Cell (gemmAddr r g s c) := or7_1 ⟨r, g, s, c, rfl⟩
-private theorem isD4_cnt (r g : Fin 2) : IsD4Cell (cntAddr r g) := or7_2 ⟨r, g, rfl⟩
-private theorem isD4_flag (r g : Fin 2) : IsD4Cell (flagAddr r g) := or7_3 ⟨r, g, rfl⟩
-private theorem isD4_symm (d src c : Fin 2) : IsD4Cell (symmAddr d src c) := or7_4 ⟨d, src, c, rfl⟩
-private theorem isD4_gridFlag (r g : Fin 2) : IsD4Cell (gridFlagAddr r g) := or7_5 ⟨r, g, rfl⟩
-private theorem isD4_k11 (d src : Fin 2) : IsD4Cell (k11Addr d src) := or7_6 ⟨d, src, rfl⟩
-private theorem isD4_out (r c : Fin 2) : IsD4Cell (outAddr r c) := or7_7 ⟨r, c, rfl⟩
+theorem isD4_cnt (r g : Fin 2) : IsD4Cell (cntAddr r g) := or7_2 ⟨r, g, rfl⟩
+theorem isD4_flag (r g : Fin 2) : IsD4Cell (flagAddr r g) := or7_3 ⟨r, g, rfl⟩
+theorem isD4_symm (d src c : Fin 2) : IsD4Cell (symmAddr d src c) := or7_4 ⟨d, src, c, rfl⟩
+theorem isD4_gridFlag (r g : Fin 2) : IsD4Cell (gridFlagAddr r g) := or7_5 ⟨r, g, rfl⟩
+theorem isD4_k11 (d src : Fin 2) : IsD4Cell (k11Addr d src) := or7_6 ⟨d, src, rfl⟩
+theorem isD4_out (r c : Fin 2) : IsD4Cell (outAddr r c) := or7_7 ⟨r, c, rfl⟩
 
-private theorem otherFin_of_ne {a b : Fin 2} (h : a ≠ b) : otherFin b = a := by
+theorem otherFin_of_ne {a b : Fin 2} (h : a ≠ b) : otherFin b = a := by
   fin_cases a <;> fin_cases b <;> simp_all [otherFin]
 
-private theorem otherRank_of_ne {a b : Fin 2} (h : a ≠ b) : otherRank b = a := by
+theorem otherRank_of_ne {a b : Fin 2} (h : a ≠ b) : otherRank b = a := by
   fin_cases a <;> fin_cases b <;> simp_all [otherRank]
 
 /-! ## Non-idle segment transitions -/
