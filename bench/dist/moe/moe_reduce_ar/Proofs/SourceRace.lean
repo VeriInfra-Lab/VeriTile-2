@@ -1326,7 +1326,7 @@ private theorem arStore_exec (vFinal : Tile .bf16 [1, 1]) (s : BlockState)
 open private DistState.write DistState.project ViewName.unpack ViewName.spaceAt ViewName.ctaSpace ViewName.splitPrefix ViewName.joinPrefix from VeriTile.Dist.State
 open private Advance Advance.more Advance.cut visitWork visitNodes visitNode visitSite visitIterations Prefix.run lowerSite
   lowerDL lowerExtra threadCoord CallSite.operandType CallSite.checkedReading operandName readOperand pointerAddr operandAddress operandValue
-  operandNat scalarAddress iterationBindings intReg natReg noAtomicStmt from VeriTile.Dist.Frontend.TritonDist.Segments
+  operandNat scalarAddress iterationBindings intReg natReg noAtomicStmt gridFlag from VeriTile.Dist.Frontend.TritonDist.Segments
 open private prepareIn enterDist from VeriTile.Staging.Dist.TritonDistProgram
 
 private theorem prepare_enter_eq (r p : Fin 2) (k : Cursor)
@@ -1379,12 +1379,17 @@ private theorem lowerSite_dl_congr {args : LaunchArgs} {pc : Cursor} {s t : Bloc
 
 private theorem lowerSite_gridBarrier_congr {args : LaunchArgs} {pc : Cursor} {s t : BlockState}
     {site : CallSite} {flag : Lean.Syntax} (hc : site.call = .gridBarrier flag)
+    (hpoll : pc.gridPoll = Bool.false)
+    (htrue : ∀ r, CallSite.operandType site flag = some r → s.regs .bool [] r.name = some (Tile.scalar Bool.true))
     (h : ∀ r, CallSite.operandType site flag = some r → s.regs .bool [] r.name = t.regs .bool [] r.name) :
     lowerSite args pc s site = lowerSite args pc t site := by
   unfold lowerSite; rw [hc]; dsimp only
   cases ho : CallSite.operandType site flag with
-  | none => rfl
-  | some r => simp only [bind, Option.bind, h r ho]
+  | none => simp [gridFlag, ho, hpoll]
+  | some r =>
+    have hs := htrue r ho
+    have ht := (h r ho).symm.trans hs
+    simp [gridFlag, ho, hpoll, hs, ht]
 
 private theorem lowerSite_extra_congr {args : LaunchArgs} {pc : Cursor} {s t : BlockState}
     {site : CallSite} {c : LanguageExtra.Call}
@@ -2045,7 +2050,12 @@ private theorem cut1_prepare_p1 (r : Fin 2) (s : BlockState) (hc : CoreRegs 1 s)
         refine ⟨s6, by simp [List.getElem!_eq_getElem?_getD, hn], ?_⟩
         have hs : s6 = (match (loopBody[9]? : Option Node) with | some (.site x) => x | _ => s6) := by simp [hn]
         rw [lowerSite_gridBarrier_congr (t := t) (flag := match s6.call with | .gridBarrier f => f | _ => .missing)
-          (by rw [hs]; rfl')
+          (by rw [hs]; rfl') rfl
+          (fun reg hreg => by
+            have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
+                some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
+            rw [hflag] at hreg; injection hreg with hr; subst hr
+            exact ha1)
           (fun reg hreg => by
             have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
                 some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
@@ -2583,7 +2593,12 @@ private theorem cut4_prepare_10 (s : BlockState) :
         refine ⟨s6, by simp [List.getElem!_eq_getElem?_getD, hn], ?_⟩
         have hs : s6 = (match (loopBody[9]? : Option Node) with | some (.site x) => x | _ => s6) := by simp [hn]
         rw [lowerSite_gridBarrier_congr (t := t) (flag := match s6.call with | .gridBarrier f => f | _ => .missing)
-          (by rw [hs]; rfl')
+          (by rw [hs]; rfl') rfl
+          (fun reg hreg => by
+            have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
+                some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
+            rw [hflag] at hreg; injection hreg with hr; subst hr
+            exact ha1)
           (fun reg hreg => by
             have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
                 some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
