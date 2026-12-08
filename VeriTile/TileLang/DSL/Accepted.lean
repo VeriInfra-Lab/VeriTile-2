@@ -182,6 +182,18 @@ def TileSignature.binds (sig : TileSignature) (args : List Argument) : Bool :=
   keys.length == rest.length && keys.Nodup && pos ≤ allowed.length &&
     keys.all (allowed.drop pos).contains && ((sig.params.take sig.required).drop pos).all keys.contains
 
+/-- TileScale keeps the fixed operator forms it had before #88: `tileSignature?` is pinned to
+TileLang, and the TileScale pin's signatures differ (`finalize_reducer(reducer, batch=1)`). -/
+private def tileScaleOp (n : Name) (args : List Argument) : Bool :=
+  match n with
+  | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
+  | `T.copy | `T.fill => fits args 2
+  | `T.atomic_add => fits args 2 || fits args 2 [`dst_pe]
+  | `T.reduce_sum => fits args 3 || fits args 2 [`dim]
+  | `T.reduce_max => fits args 2 [`dim, `clear]
+  | `T.gemm => [[], [`policy], [`transpose_A], [`transpose_B], [`transpose_B, `policy]].any (fun keys => fits args 3 keys)
+  | _ => false
+
 private inductive Context where | expression | statement | iterator | prelude
   deriving BEq, Inhabited
 
@@ -204,7 +216,6 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
         args.head?.any fun | .pos (.list d) => !d.isEmpty | _ => false
     | _ => false
   else if ctx == .statement then match n with
-    | `T.atomic_add => (tileSignature? n).any (·.binds args) || (mode == .tileScale && fits args 2 [`dst_pe])
     | `T.tma_copy => fits args 2 [`barrier] ||
         (mode == .tileScale && fits args 2 [`barrier, `leader_thread_extent])
     | `T.mbarrier_arrive => fits args 0 [`mbarrier]
@@ -213,7 +224,7 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     -- `arrive_count`; one operand alone has no documented reading.
     | `T.sync_threads => (syncSignature? n).any (·.binds args) && (args.length == 0 || args.length == 2)
     | `T.named_barrier_arrive | `T.mbarrier_expect_tx => (syncSignature? n).any (·.binds args)
-    | _ => (tileSignature? n).any (·.binds args) ||
+    | _ => (if mode == .tileLang then (tileSignature? n).any (·.binds args) else tileScaleOp n args) ||
         helpers.any fun h => h.asStatement && h.name == n && fits args h.arity
   else if ctx == .prelude then match n with
     | `T.ceildiv | `T.min | `T.max | `T.empty => fits args 2
