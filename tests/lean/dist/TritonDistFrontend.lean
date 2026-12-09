@@ -556,16 +556,15 @@ private def cooperativeBarrier (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, true)
 }
 
-/-- error: barrier_on_this_grid: non-cooperative W4 body is not supported (#800) -/
-#guard_msgs in
+-- W4 (#800): a false flag lowers the body of `unsafe_barrier_on_this_grid`.
 private def nonCooperativeKeyword (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, use_cooperative=false)
+  __syncthreads()
 }
 
-/-- error: barrier_on_this_grid: non-cooperative W4 body is not supported (#800) -/
-#guard_msgs in
 private def nonCooperativePositional (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, false)
+  __syncthreads()
 }
 
 private def nonCooperativeBarrier (p : RegionName) : Body := triton {
@@ -591,15 +590,97 @@ set_option maxRecDepth 8192 in
 theorem gridBarrierRequiresLaunch :
     projectFlat (launchArgs gridCta) 4 (cooperativeBarrier "grid").start default = none := by rfl'
 
--- A false flag still forbids A9 when it is discovered only at projection
--- and the launch supplies cooperative metadata.
-set_option maxRecDepth 8192 in
+/-- Run the cursor, answering its reads in order; the emissions it issues. -/
+private noncomputable def drive (args : LaunchArgs) :
+    Nat → Cursor → BlockState → List MemCell → Option (List Emission)
+  | 0, _, _, _ => none
+  | fuel + 1, pc, state, answers => do
+    let cut ← pc.prepare args state
+    match cut.next with
+    | none => return []
+    | some (g, rest) =>
+      let e := g.head.emission args.agent
+      match g.readLane, answers with
+      | none, _ => return e :: (← drive args fuel (rest.resume g []) cut.evaluated.state answers)
+      | some _, v :: more => return e :: (← drive args fuel (rest.resume g [some v]) cut.evaluated.state more)
+      | some _, [] => none
+
+/-- Two CTAs along axis 0; `pid` is this CTA's program id. -/
+private def gridState (pid : Nat) : BlockState :=
+  { (default : BlockState) with
+    pids := (fun a => if a = 0 then pid else 0)
+    numPids := (fun a => if a = 0 then 2 else 1) }
+
+private def gridWord : Addr := ViewName.address gridCta "grid" 0
+
+/-- The W4 body (L61–L85) with the given addend and number of loads, then the
+caller's own `__syncthreads()`. -/
+private def w4Events (nb loads : Nat) : List Emission :=
+  [⟨gridCta, .bump ⟨.phase ⟨0, [1]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
+   ⟨gridCta, .wait (.phase ⟨0, [1]⟩ 0) .ge 1 (.atomic .cta .acquire), .noValue⟩,
+   ⟨gridCta, .access .update gridWord (.atomic .gpu .release), (AtomicOp.add .nat nb).toValue⟩] ++
+  List.replicate loads ⟨gridCta, .access .load gridWord .plain, .noValue⟩ ++
+  [⟨gridCta, .bump ⟨.phase ⟨0, [1]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
+   ⟨gridCta, .wait (.phase ⟨0, [1]⟩ 0) .ge 2 (.atomic .cta .acquire), .noValue⟩,
+   ⟨gridCta, .bump ⟨.phase ⟨0, [1]⟩ 0, .add, 1, .atomic .cta .release⟩, .noValue⟩,
+   ⟨gridCta, .wait (.phase ⟨0, [1]⟩ 0) .ge 3 (.atomic .cta .acquire), .noValue⟩]
+
+/-- The update returns 0; the first load keeps bit 31 and the second flips it. -/
+private def w4Answers : List MemCell := [.of .nat 0, .of .nat 1, .of .nat (2 ^ 31)]
+
+-- T1: both spellings of a literal false flag project to the W4 body. The
+-- master polls until bit 31 differs, then the closing barrier precedes the
+-- caller's next statement (T5).
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
+theorem gridBarrierW4 :
+    drive (launchArgs gridCta) 12 (nonCooperativeKeyword "grid").start (gridState 0) w4Answers =
+      some (w4Events (2 ^ 31 - 1) 2) ∧
+    drive (launchArgs gridCta) 12 (nonCooperativePositional "grid").start (gridState 0) w4Answers =
+      some (w4Events (2 ^ 31 - 1) 2) := by
+  constructor <;> rfl'
+
+-- T2: the GPU master adds `0x80000000 − (expected − 1)`, every other CTA one.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
+theorem gridBarrierW4Addend :
+    drive (launchArgs gridCta) 12 (nonCooperativeKeyword "grid").start (gridState 1) w4Answers =
+      some (w4Events 1 2) ∧
+    w4Addend (gridState 0).pids (gridState 0).numPids = some (2 ^ 31 - 1) ∧
+    w4Addend (gridState 1).pids (gridState 1).numPids = some 1 := by
+  refine ⟨by rfl', by decide, by decide⟩
+
+-- A false flag discovered only at projection still forbids A9, even when the
+-- launch supplies cooperative metadata: no rendezvous counter, only the body.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
 theorem gridBarrierNonCooperative :
-    projectFlat cooperativeArgs 2 (nonCooperativeBarrier "grid").start default = none := by rfl'
+    drive cooperativeArgs 12 (nonCooperativeBarrier "grid").start (gridState 0) w4Answers =
+      some ((w4Events (2 ^ 31 - 1) 2).take 7) := by
+  rfl'
+
+-- T4: what stays unsupported has no projection: a thread agent (no
+-- whole-CTA barrier), a word with a declared signal reading, and (A13) the
+-- CTA program of a kernel with thread programs, which carries A14 handoff
+-- words. The last is driven with the same answers as T1.
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 4000000 in
+theorem gridBarrierW4Unsupported :
+    (nonCooperativeKeyword "grid").start.prepare
+        { launchArgs (.thread ⟨0, [1]⟩ 0 0) with wholeCta := Bool.false, threadCount := 1 }
+        (gridState 0) = none ∧
+    (nonCooperativeKeyword "flag").start.prepare (launchArgs gridCta) (gridState 0) = none ∧
+    drive { launchArgs gridCta with
+        handoffWords := some ⟨Frontend.RegionHandoff.perCta, Frontend.RegionHandoff.perCta_separated⟩ }
+      12 (nonCooperativeKeyword "grid").start (gridState 0) w4Answers = none := by
+  refine ⟨by rfl', by rfl', by rfl'⟩
 
 #print axioms gridBarrierRounds
 #print axioms gridBarrierRequiresLaunch
-#print axioms gridBarrierNonCooperative
+#axiomsClean gridBarrierW4
+#axiomsClean gridBarrierW4Addend
+#axiomsClean gridBarrierNonCooperative
+#axiomsClean gridBarrierW4Unsupported
 
 private def twoFences : Body := triton {
   libshmem_device.fence()
