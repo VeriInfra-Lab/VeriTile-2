@@ -20,7 +20,12 @@ Not claimed: a meaning for TileLang statements. The iteration meanings are
 parameters; `Parallel.cellMap` is the segment of one element-wise iteration
 (`dst = f src`), on which `Parallel.cellwise_obligation` discharges the
 obligation. Iterations are interleaved at segment granularity, as S3 slices
-code between synchronization points. Statements unsigned (`sign-off` ticket).
+code between synchronization points. The conclusions are whole-state
+equalities, so when two iterations run as the same agent (threads repeat),
+their meanings must leave registers unchanged (`KeepsLocal`); a future A5
+statement semantics has to give such iteration meanings. No lemma yet links a
+thread running its assigned iterations as one segment to `runAll` over those
+iterations. Statements unsigned (`sign-off` ticket).
 -/
 import VeriTile.Dist.Segment
 import VeriTile.Dist.Slice
@@ -32,12 +37,12 @@ open VeriTile.Triton (BlockState MemCell)
 
 namespace Parallel
 
-/-- Run segments one after another; `none` at the first failed run. -/
+/-- Unsigned. Run segments one after another; `none` at the first failed run. -/
 def runAll : List Segment → DistState → Option DistState
   | [], σ => some σ
   | s :: rest, σ => (s.run σ).bind (runAll rest)
 
-/-- A run changes memory only: every agent keeps its registers, launch
+/-- Unsigned. A run changes memory only: every agent keeps its registers, launch
 metadata and undefined-value oracle. -/
 def KeepsLocal (seg : Segment) : Prop :=
   ∀ σ σ', seg.run σ = some σ' → σ' = { σ with cell := σ'.cell }
@@ -178,7 +183,8 @@ private theorem transport {x y : Segment} (hx : x.FootprintSound) (hy : y.Footpr
     rw [hn] at hτ
     cases hτ
 
-/-- Two non-interfering segments commute, failure included. -/
+/-- Unsigned. Proved by A5.7. Two non-interfering segments commute, failure
+included. -/
 theorem commute {x y : Segment} (hx : x.FootprintSound) (hy : y.FootprintSound) {σ : DistState}
     (hxy : Disjoint (x.writes σ) (y.reads σ ∪ y.writes σ))
     (hyx : Disjoint (y.writes σ) (x.reads σ ∪ x.writes σ))
@@ -321,7 +327,7 @@ theorem runAll_threads {ι : Type} (body : Agent → ι → Segment) (assign : �
 
 /-! ## Element-wise iterations -/
 
-/-- The segment of one element-wise iteration run by agent `a`: the cell `dst`
+/-- Unsigned. The segment of one element-wise iteration run by agent `a`: the cell `dst`
 receives `f` of the cell `src`. -/
 def cellMap (a : Agent) (src dst : Addr) (f : MemCell → MemCell) : Segment where
   agent := a
@@ -352,14 +358,15 @@ private theorem setView_putCell {a : Agent} {c : Cta} (ha : a.cta? = some c) {ds
       exact (DistState.cell_putCell_ne σ hne v).symm
   · exact (context_setView_cell σ a _ _).symm
 
+/-- Unsigned. Proved by A5.7. An element-wise iteration changes memory only. -/
 theorem cellMap_keepsLocal (a : Agent) (src dst : Addr) (f : MemCell → MemCell) :
     KeepsLocal (cellMap a src dst f) := by
   intro σ σ' h
   cases h
   rfl
 
-/-- An element-wise iteration of a CTA, group or thread that sees `dst` has
-sound footprints. -/
+/-- Unsigned. Proved by A5.7. An element-wise iteration of a CTA, group or
+thread that sees `dst` has sound footprints. -/
 theorem cellMap_footprintSound {a : Agent} {c : Cta} (ha : a.cta? = some c) (src : Addr)
     {dst : Addr} (hv : ViewName.Visible a dst) (f : MemCell → MemCell) :
     (cellMap a src dst f).FootprintSound where
@@ -403,7 +410,7 @@ end Parallel
 
 /-! ## The `T.Parallel` hook -/
 
-/-- The iteration space of a `T.Parallel` hook whose extents are integer
+/-- Unsigned. The iteration space of a `T.Parallel` hook whose extents are integer
 literals, in source order: row-major, the last binder fastest. `none` when an
 extent is not a literal. -/
 def ParallelObligation.iterations (o : ParallelObligation) : Option (List (List Nat)) :=
