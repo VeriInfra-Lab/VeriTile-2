@@ -32,6 +32,7 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 -B -m unittest scripts.test_local_gate_report"
           "python3 scripts/check_ledger_summary.py"
           "python3 -B -m unittest discover -s scripts -p test_check_ledger_summary.py"
           "python3 scripts/census/check_pointer_roots.py --tables"
@@ -565,6 +566,9 @@ report() {
     fi
     if [ "$code" != 0 ]; then
       failed=$((failed + 1))
+      # The tail can miss an earlier error, so first its distinct error: lines (#1299).
+      awk '/error:/ && !seen[$0]++ && ++n <= 40; END { if (n > 40) print "… " n - 40 " more" }' \
+        "$log/$next.log" | sed 's/^/    /'
       tail -n 20 "$log/$next.log" | sed 's/^/    /'
     fi
     next=$((next + 1))
