@@ -8,15 +8,21 @@ import bench.dist.moe.all_to_all_single_2d.Proofs.Layout
 /-! Signed §5.9 `HostBarrier` lowering and B3(b) `CurrentStreamOrder` stream handoff for
 single-call repaired MoE D1 (`all_to_all_single_2d_fixed.py`, `D1:177-204`, `#182`, `#1331`).
 
+`D1:n` in this module is line `n` of `all_to_all_single_2d_fixed.py`. The registered §7 D1 row
+and `midStreamUse` spell the handoff sites `all_to_all_single_2d_fixed.py:184` and
+`all_to_all_single_2d_fixed.py:188-203` (the whole `cp_from_recv_buf` launch); the host-history
+labels `"D1:184"` and `"D1:188"` below are model labels, not tied to those strings.
+
 In `all_to_all_single_2d_fixed.py`, every rank `r < W` submits all actions on its single
 default CUDA stream `⟨r, 0⟩` with zero cross-stream joins:
 - `D1:177`: `ctx.send_buf[:...].data.copy_(input_tensor)`
-- `D1:180`: `all_to_all_single_2d_kernel` (modeled at `num_sm = W`: each sender CTA
-  `sendAgent r d = .cta ⟨r, [3 + d]⟩` for `d < W` issues `1` NBI put to peer `d`, matching
-  `D1:54` `for tgt_rank in range(pid, WORLD_SIZE, npid)` at `grid = (WORLD_SIZE,)`)
+- `D1:180`: `all_to_all_single_2d_kernel` (modeled at the caller argument `num_sm = W` of
+  `grid = (num_sm, )` at `D1:179`: the loop `for tgt_rank in range(pid, WORLD_SIZE, npid)` at
+  `D1:62` gives each sender CTA `sendAgent r d = .cta ⟨r, [3 + d]⟩` for `d < W` one target, so
+  it issues `1` NBI put to peer `d`)
 - `D1:184`: mid-call `nvshmem_barrier_all_on_stream()` (with `is_intra_node = False` at `D1:183`),
   lowered to proxy `midProxy r = .cta ⟨r, [1]⟩` on `midRound = ⟨0, 1⟩` (`.rendezvous 1`)
-- `D1:188`: `cp_from_recv_buf(..., IS_INTRA_NODE = False)` on `copyAgent r = .cta ⟨r, [0]⟩`
+- `D1:188-203`: `cp_from_recv_buf(..., IS_INTRA_NODE = False)` on `copyAgent r = .cta ⟨r, [0]⟩`
   (0 NVSHMEM puts), ordered after `D1:184` via a B3(b) `CurrentStreamOrder` private marker
   word `midMarker r` released by `midProxy r` after its `.rendezvous 1` wait
 - `D1:204`: trailing `nvshmem_barrier_all_on_stream()`, lowered to distinct proxy
@@ -47,7 +53,7 @@ open VeriTile.Bench.MoeAllToAllSingle2D.Layout
 def copyAgent (r : Nat) : Agent := .cta ⟨r, [0]⟩
 
 /-- Sender CTA `[3 + d]` on rank `r` issuing the single unsignalled put to peer `d`
-(`num_sm = W`, `D1:54` `for tgt_rank in range(pid, WORLD_SIZE, npid)`). Uses 1-D PIDs so
+(`num_sm = W`; the loop `for tgt_rank in range(pid, WORLD_SIZE, npid)` at `D1:62`). Uses 1-D PIDs so
 every active CTA in `SingleCall.launch` satisfies `SoundLaunch.pidLength` (`gridRank _ = 1`). -/
 def sendAgent (r d : Nat) : Agent := .cta ⟨r, [3 + d]⟩
 
@@ -140,10 +146,10 @@ def midRound : TeamRound := ⟨0, 1⟩
 /-- Key 1 → `.rendezvous 3` for `D1:204` (distinct from `midRound`). -/
 def trailRound : TeamRound := ⟨1, 1⟩
 
-/-! ## B3(b) `CurrentStreamOrder` private-marker handoff (`D1:184 → D1:188`) -/
+/-! ## B3(b) `CurrentStreamOrder` private-marker handoff (`D1:184 → D1:188-203`) -/
 
 /-- Private rank-local B3(b) completion/start marker word ordering `D1:184` (`midProxy r`,
-after its `.rendezvous 1` wait) before `D1:188` (`copyAgent r`, `cp_from_recv_buf`). -/
+after its `.rendezvous 1` wait) before `D1:188-203` (`copyAgent r`, the `cp_from_recv_buf` launch). -/
 def midMarker (r : Nat) : Addr := ⟨.global r, "D1.mid.stream", 0⟩
 
 /-- Same-rank current-stream handoff `all_to_all_single_2d_fixed.py:184 → 188-203` on rank `r`'s

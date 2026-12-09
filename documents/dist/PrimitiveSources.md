@@ -1567,7 +1567,8 @@ two uses of this generalization.
 #### Uses of the general entry
 
 Source links are to the pinned Triton-distributed revision
-`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`. Each row is one
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, except the D1 repaired-wrapper
+row, which cites the repository's `all_to_all_single_2d_fixed.py`. Each row is one
 handoff site in the indicated selected source path. Rank `r` is the
 rank executing/submitting both actions, **not** the owner of a peer pointer.
 The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)

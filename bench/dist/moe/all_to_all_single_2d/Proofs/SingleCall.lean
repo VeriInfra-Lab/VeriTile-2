@@ -12,8 +12,9 @@ import bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier
 Models each rank `r : Fin p.W` on arbitrary `p : Params` (`0 < p.H`, `p.FitsCapacity`),
 arbitrary `w : CellWrites`, and arbitrary `init : DistState` (with `FreshMidMarkers p.W init`
 for the private B3(b) bookkeeping words):
-1. `all_to_all_single_2d_kernel` (`D1:180`, modeled at `num_sm = W`, matching `D1:54`
-   `for tgt_rank in range(pid, WORLD_SIZE, npid)` at `grid = (WORLD_SIZE,)`): `W` distinct
+1. `all_to_all_single_2d_kernel` (`D1:180`, modeled at the caller argument `num_sm = W` of
+   `grid = (num_sm, )` at `D1:179`; the loop `for tgt_rank in range(pid, WORLD_SIZE, npid)` at
+   `D1:62` then gives each CTA one target): `W` distinct
    1-D sender CTAs `sendAgent r d = .cta ⟨r, [3 + d]⟩` (`d : Fin p.W`), each issuing one
    unsignalled `putmem_nbi_block` transfer `sendTransfer p r d` completing on
    `.delivered (sendAgent r d)`.
@@ -184,7 +185,7 @@ theorem midProxyOf_inj {W : Nat} {r₁ r₂ : Fin W} (h : midProxyOf r₁ = midP
 theorem trailProxyOf_inj {W : Nat} {r₁ r₂ : Fin W} (h : trailProxyOf r₁ = trailProxyOf r₂) : r₁ = r₂ :=
   Fin.ext (HostBarrier.trailProxy_inj h)
 
-/-- Per-sender-CTA unsignalled put transfer (`num_sm = W`, `D1:54`): identical source and
+/-- Per-sender-CTA unsignalled put transfer (`num_sm = W`, loop at `D1:62`): identical source and
 destination cells to `p.putTransfer s d`, completing on `.delivered (sendAgentOf s d)`. -/
 def sendTransfer (p : Params) (s d : Fin p.W) : Transfer :=
   let keys := List.range (p.count s d * p.H)

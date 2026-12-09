@@ -21,10 +21,13 @@ consecutive calls, and two negative defect counterexamples:
    `HostBarrier` with **distinct proxies** for `D1:184` (`midProxy r = .cta ⟨r, [1]⟩`,
    `midRound` key 0 → `.rendezvous 1`) and `D1:204` (`trailProxy r = .cta ⟨r, [2]⟩`,
    `trailRound` key 1 → `.rendezvous 3`), `num_sm = W` sender CTAs (`sendAgent r d = .cta ⟨r, [3 + d]⟩`,
-   1 NBI put per sender CTA matching `D1:54` at `grid = (WORLD_SIZE,)`), and B3(b)
+   1 NBI put per sender CTA: `grid = (num_sm, )` at fixed `D1:179` with the caller argument
+   `num_sm = W`, so the loop at fixed `D1:62` gives each CTA one target), and B3(b)
    `CurrentStreamOrder.sourceCompletion` (`same_rank_current_stream_order`) on `midProxy r → copyAgent r`
    (`D1:184 → D1:188`), proves `l.reach = .ownRank`, `SoundLaunch` (M2 `RosterDiscipline` on both
-   `.rendezvous 1` and `.rendezvous 3`), `DRF` (zero new `CountingEdge`s), fault freedom,
+   `.rendezvous 1` and `.rendezvous 3`), `DRF` (zero new `CountingEdge`s: the private-word
+   counting edge of the B3(b) handoff is built inside the guarded
+   `CurrentStreamOrder.sourceCompletion`), fault freedom,
    signed §5.9 `Call.RunAdmitted` for BOTH `midCall` (`D1:184`) and `trailCall` (`D1:204`) on
    every reachable run, `CanCompleteFromEveryPrefix`, `Completes`, and `ImplementsAll` against
    signed S7 `AllToAllV p.compactLayout` (on `"output"`) and `AllToAllV p.slottedLayout` (on
@@ -73,13 +76,18 @@ consecutive calls, and two negative defect counterexamples:
 - **No floating-point claim**: payload values are observed via dtype-erased S3 real-valued
   BF16 cell projections (`tensor`); D1 performs pure BF16 copy/unpack with no FP arithmetic.
 - **Abstracted launches (`no, abstract model`)**:
-  - `SingleCall.launch` models `all_to_all_single_2d_kernel` (`D1:180`) at `num_sm = W`
-    (matching `D1:54` `for tgt_rank in range(pid, WORLD_SIZE, npid)` at `grid = (WORLD_SIZE,)`):
+  - `SingleCall.launch` models `all_to_all_single_2d_kernel` (`D1:180`) at the caller argument
+    `num_sm = W` (`grid = (num_sm, )`, fixed `D1:179`; the loop
+    `for tgt_rank in range(pid, WORLD_SIZE, npid)` at fixed `D1:62` then gives each CTA one target):
     each rank launches `W` sender CTAs (`sendAgent r d = .cta ⟨r, [3 + d]⟩`, `1` NBI put per CTA),
     one unpack agent (`copyAgent r = .cta ⟨r, [0]⟩`), and two distinct §5.9 barrier proxies
     (`midProxy r = .cta ⟨r, [1]⟩` for `D1:184` and `trailProxy r = .cta ⟨r, [2]⟩` for `D1:204`),
-    with `copyAllSeg` abstracting the tiled `cp_from_recv_buf` loop. General `num_sm < W`
-    (multiple NBI puts per sender CTA on one `.delivered` counter) is not modeled.
+    with `copyAllSeg` abstracting the tiled `cp_from_recv_buf` loop. General `num_sm ≠ W`
+    (for `num_sm < W`, several NBI puts per sender CTA on one `.delivered` counter) is not modeled.
+  - In `SingleCall`, `trailProxy r` is not stream-ordered after `copyAgent r` (no
+    `D1:188 → D1:204` handoff): the trailing barrier only demonstrates `Call.RunAdmitted` and
+    orders no access. `Post`'s frame excludes the model-private `midMarker` words.
+    `send_buf.copy_` (fixed `D1:177`) is not modeled: `send_buf` is read from `init`.
   - `TwoCallReuse.launch` remains a model-level composition at `num_sm = 1` using the M6
     device-barrier stand-in (`PendingArrival` + `BarrierCompletionEdge`) on `rankAgent r`
     with `copyAllSeg` and `stageSendSeg` abstracting the tiled loops.
@@ -90,6 +98,10 @@ consecutive calls, and two negative defect counterexamples:
     `same_rank_stream_join_order (semantic source)` (from `Call.TeamAdmitted`, vacuous with
     zero joins). Representing the source additionally rests on signed §5.9 `host_barrier_on_stream`
     (no claim on direct load/store runs; see below) and NVSHMEM `putmem_nbi_block` (M1).
+    The `D1:184 → D1:188` use is registered as the D1 use row
+    `all_to_all_single_2d_fixed.py:184 → 188–203` of `same_rank_current_stream_order` in
+    `PrimitiveSources.md` §7, checked by `d1BarrierToCopy_checked`; `midStreamUse_checked`
+    ties `HostBarrier.midStreamUse` to that client.
   - On `two_call_reuse_correct`, `#print_trust_assumptions` prints `none` because that
     model-level launch still uses the M6 stand-in and encodes current-stream order as `rankAgent r`
     program order.
