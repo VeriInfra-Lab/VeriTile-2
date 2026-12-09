@@ -65,6 +65,7 @@ DERIVED_SOURCES = {
                                                      'SourceCases.lean.in'),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/moe_reduce_ar': ('moe_reduce_ar.py', 'Kernels.lean', 'SourceCases.lean.in'),
+    'bench/nanogpt/allreduce/triton_dist': ('allreduce.py', 'Contract.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
                                               'SourceCases.lean.in', 'Kernels.lean'),
