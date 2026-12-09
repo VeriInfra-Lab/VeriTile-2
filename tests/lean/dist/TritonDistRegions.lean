@@ -1158,6 +1158,59 @@ example (p : RegionName) : Body := triton {
   }
 }
 
+-- #974 (#1328 / A13 follow-up): a literal false `barrier_on_this_grid` (positional or
+-- keyword, before or after a SIMT or implicit thread region, or nested in control flow)
+-- is refused at elaboration time beside #1195; runtime-flag callers and cooperative
+-- `true` callers must still elaborate.
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, false)
+}
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  barrier_on_this_grid(p, use_cooperative=false)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+}
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  if pid == 0 {
+    for i in range(2) {
+      barrier_on_this_grid(p, false)
+    }
+  }
+}
+
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  t = tid(0)
+  if t < 2 { st(p + t, 1) }
+  __syncthreads()
+  barrier_on_this_grid(p, use_cooperative=false)
+}
+
+-- Positive controls (#974): runtime-flag and cooperative-true callers in a SIMT-region
+-- kernel are not refused at elaboration time.
+example (p : RegionName) : Body := triton {
+  cooperative = false
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, use_cooperative=cooperative)
+}
+
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, true)
+}
+
 #axiomsClean d1Projected
 #axiomsClean k3k4Waiting
 
@@ -1422,13 +1475,16 @@ theorem secondRound :
       .fence (.shmem .release),Frontend.RegionHandoff.threadExit perCta c] := by
   exact ⟨by rfl',by rfl'⟩
 
-/-! A13 against W4 (#800): a CTA with thread programs cannot use the CTA-level
-barriers of the non-cooperative grid barrier body. -/
+/-! A13 against W4 (#800, #974): a CTA with thread programs cannot use the CTA-level
+barriers of the non-cooperative grid barrier body. A literal false flag is refused at
+elaboration time above; a runtime-flag caller still elaborates and fails closed in
+`lowerW4` at projection time. -/
 
 private def w4AfterRegion (p : RegionName) : Body := triton {
   pid = tl.program_id(0)
+  cooperative = false
   with dl.simt_exec_region() as (t,n) { libshmem_device.fence() }
-  barrier_on_this_grid(p, false)
+  barrier_on_this_grid(p, cooperative)
 }
 
 /-- The events a cursor issues, until it finishes (`some true`), has no

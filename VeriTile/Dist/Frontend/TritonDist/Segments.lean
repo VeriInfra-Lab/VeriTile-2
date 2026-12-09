@@ -993,6 +993,26 @@ private def isCtaBarrier (raw : Syntax) : Bool :=
 private partial def hasCtaBarrier (raw : Syntax) : Bool :=
   !isSimtSyntax raw && (isCtaBarrier raw || raw.getArgs.any hasCtaBarrier)
 
+private def isLiteralFalseExpr (e : TritonExpr) : Bool :=
+  match unparen e with
+  | `(tritonExpr| false) => Bool.true
+  | `(tritonExpr| $id:ident) => id.getId.eraseMacroScopes == `False
+  | _ => Bool.false
+
+private def isLiteralFalseGridBarrier (raw : Syntax) : Bool :=
+  if raw.isOfKind ``commonStmt then
+    match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
+    | `(commonCallStmt| barrier_on_this_grid($_:tritonExpr, $flag:tritonExpr))
+    | `(commonCallStmt| barrier_on_this_grid($_:tritonExpr, use_cooperative=$flag:tritonExpr)) =>
+      isLiteralFalseExpr flag
+    | _ => Bool.false
+  else Bool.false
+
+private partial def findLiteralFalseGridBarrier? (raw : Syntax) : Option Syntax :=
+  if isSimtSyntax raw then none
+  else if isLiteralFalseGridBarrier raw then some raw
+  else raw.getArgs.findSome? findLiteralFalseGridBarrier?
+
 private def isTidSyntax (raw : Syntax) : Bool :=
   if raw.isOfKind ``pendingExtraExpr then
     match (⟨raw[0]⟩ : TSyntax `extraCallExpr) with
@@ -1600,6 +1620,11 @@ def elaborateBodyWithStatements (transform : Expr → TermElabM Expr) : TermElab
         if let .error message := checkElectedBarriers id raw then throwErrorAt stx "{message}"
       let (cta,lanes,flow) ← forkBlock raw
       if flow.visitedRegion then
+        -- #974 (#1328 / A13 follow-up): refuse literal non-cooperative W4 barriers in
+        -- kernels with SIMT or implicit thread regions at elaboration time, beside #1195;
+        -- runtime-flag callers are not hit here and still fail closed in `lowerW4`.
+        if let some site := cta.findSome? findLiteralFalseGridBarrier? then
+          throwErrorAt site "TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent"
         if inferRegions && cta.any hasTidOutsideSimt then
           throwErrorAt stx "{unsupportedTidMsg}"
         let c ← assembleBody stx nameRoot cta storage transform
