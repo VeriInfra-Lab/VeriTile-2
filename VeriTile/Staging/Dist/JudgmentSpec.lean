@@ -23,7 +23,11 @@ restricted to configurations reachable from `l.initial σ₀` (decision 一 (a) 
 2026-11-25), and re-accepts the definitions `Fire.wait` and `Fire.bump` under
 `step_comm` with fix (a): a phase, rendezvous or delivery counter returns no
 count. C3 `detRaceFree_complete_eq_canonical` stays UNSIGNED, with `sorry`.
-Everything else in this file is a candidate
+The C1 stub `step_comm` left the signed table in the bv package (2026-12-05),
+replaced by the proved `step_comm_canonical_reachable` (StepComm.lean). It was
+false and is deleted (#51, decision D3 (a) of 2026-12-08); the two refutations
+restate it locally (tests/lean/dist/StepCommAbstractWriter.lean and
+StepCommUnreachableStart.lean). Everything else in this file is a candidate
 statement to review, not a certificate. The five source/control comparisons are in
 tests/lean/dist/JudgmentVariants.lean. -/
 import VeriTile.Staging.Dist.SegmentSpec
@@ -82,13 +86,6 @@ def Reserves (l : Launch P) (s : Config P) (c : Choice) (r : Resources) : Prop :
       (∀ q cmp v m, x.event = .wait q cmp v m → q ∈ r.counters) ∧
       (∀ tr, x.event = .initiate tr → tr ∈ r.transfers ∧ ∀ p ∈ tr.dst, p ∈ r.writes)
   | .delivery _ => False -- S4.9 must also account for the identity of an outstanding delivery.
-
-/-- Signed (#47), statement only; the proof is owed by #51. C1, S4.5/#51. Histories record the swapped order, so the
-equality asserted is on memory and continuations. -/
-theorem step_comm {l : Launch P} (sound : SoundLaunch l) {s final : Config P} {a b : Choice}
-    (first : Run l s [a,b] final) (ra rb : Resources) (ha : Reserves l s a ra)
-    (hb : Reserves l s b rb) (apart : Independent ra rb) :
-    ∃ swapped, Run l s [b,a] swapped ∧ swapped.mem = final.mem ∧ swapped.pc = final.pc := sorry
 
 /-- C3 obstruction. Both scoped atomic sets are race-free with respect to
 each other, but swapping them changes the final counter. -/
