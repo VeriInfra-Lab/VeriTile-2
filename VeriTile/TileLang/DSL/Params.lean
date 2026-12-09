@@ -392,10 +392,15 @@ inductive DType where
   | float16 | float32 | bfloat16 | int32 | int64 | bool
   deriving Repr, DecidableEq, BEq
 
-/-- One tensor dimension: a literal or bound value, or a symbolic dimension. -/
+/-- One tensor dimension: a literal or bound value, a symbolic dimension, or
+`+`, `*`, `//` or ceiling division with a symbolic operand (#1297). -/
 inductive Dim where
   | static (n : Nat)
   | dynamic (name : Name)
+  | add (a b : Dim)
+  | mul (a b : Dim)
+  | floorDiv (a b : Dim)
+  | ceilDiv (a b : Dim)
   deriving Repr, DecidableEq, BEq
 
 structure TensorSig where
@@ -426,10 +431,37 @@ def dtypeOf : Value → Except String DType
   | .ident (.str `T s) | .string s => dtypeNamed s
   | _ => .error "dtype must be a bound dtype value"
 
+/-- One operator of a dimension expression. Static operands are evaluated with
+the int32 scalar evaluator's guard (`signed int32 overflow`, `integer division
+by zero`); a symbolic operand keeps the expression symbolic. -/
+def arith (op : Nat → Nat → Nat) (symbolic : Dim → Dim → Dim) (division : Bool) (a b : Dim) :
+    Except String Dim := do
+  if division && b == .static 0 then throw "integer division by zero"
+  for d in [a, b] do
+    if let .static n := d then unless n < 2^31 do throw "signed int32 overflow"
+  match a, b with
+  | .static x, .static y =>
+    unless op x y < 2^31 do throw "signed int32 overflow"
+    return .static (op x y)
+  | _, _ => return symbolic a b
+
+def ceilDiv (x y : Nat) : Nat := (x + y - 1) / y
+
+/-- A shape entry: a literal, a declared dimension, or `+`, `*`, `//`,
+`T.ceildiv` over them. `math.ceil(a / b)` is ceiling division of static
+operands, exact for int32 operands as Python's float quotient is (#1297). -/
 def dim (dims : List (Name × DType)) : Value → Except String Dim
   | .integer n => .ok (.static n)
   | .ident n => if (dims.lookup n).isSome then .ok (.dynamic n) else .error s!"dimension {n} is not bound"
-  | _ => .error "a dimension expression requires #1297"
+  | .binary .add x y => do arith (· + ·) .add false (← dim dims x) (← dim dims y)
+  | .binary .mul x y => do arith (· * ·) .mul false (← dim dims x) (← dim dims y)
+  | .binary .floorDiv x y => do arith (· / ·) .floorDiv true (← dim dims x) (← dim dims y)
+  | .call `T.ceildiv [.pos x, .pos y] => do arith ceilDiv .ceilDiv true (← dim dims x) (← dim dims y)
+  | .call `math.ceil [.pos (.binary .div x y)] => do
+    match ← dim dims x, ← dim dims y with
+    | a@(.static _), b@(.static _) => arith ceilDiv .ceilDiv true a b
+    | _, _ => throw "math.ceil needs static operands"
+  | _ => .error "a dimension expression admits only +, *, //, T.ceildiv and math.ceil(a / b)"
 
 def shapeDims (dims : List (Name × DType)) : List Value → Except String (List Dim)
   | [] => .ok []
