@@ -6,14 +6,15 @@ One producer CTA on rank 0 puts `src` (rank 0) into `data` (rank 1); one consume
 rank 1 loads `data` and stores what it read into `out`. Each source event is its own group.
 
 - Put with signal (`putmem_signal`): with the consumer's signal wait the one final state is
-  `out = 42`; without the wait it may also load `data` before the put (`out = 0`), never
-  while the put is in flight.
+  `out = 42`; without the wait it may also load `data` before the put (`out = 0`).
 - A put with no completion (W5) is never delivered: the waiting consumer deadlocks.
 - A non-blocking put reads its source on delivery: overwriting the source after the
   initiation is visible only for `nbi`.
 - A shmem fence holds back a later shmem signal to the same rank until the put is
   delivered (`PendingFence`), and orders the delivery of two blocking puts to one rank
-  (`FencedBefore`); an atomic fence in the same place does neither. -/
+  (`FencedBefore`); an atomic fence in the same place does neither. With the atomic fence the
+  consumer can see the signal before the delivery, and only `InFlight` keeps its load of
+  `data` from reading the old 0. -/
 import VeriTile.Dist.Explore.Exhaustive
 import VeriTile.Dist.Explore.Sample
 import VeriTile.Dist.Explore.Trace
@@ -124,7 +125,8 @@ def final (signal d o : Nat) : Observation := [("signal", some signal), ("data",
   let r := report (putSignal {})
   !r.truncated && r.finals == [final 1 42 42] && r.deadlocks.isEmpty && r.schedules > 1
 
--- Negative control: without the wait the consumer may load before the put, never during it.
+-- Negative control: without the wait the consumer may load before or after the put. (A load
+-- during the flight would also read 0; the in-flight block is tested with the fences below.)
 #guard
   let r := report (putSignal { waits := false })
   !r.truncated && r.finals.length == 2 && r.finals.contains (final 1 42 42) &&
@@ -163,6 +165,11 @@ def producerMovesBeforeDelivery (cs : Schedule) : Nat :=
     (report (fencedSignal true)).finals == [final 1 42 42]
 -- An atomic fence does not hold the signal back.
 #guard (completed (fencedSignal false)).any (producerMovesBeforeDelivery · > 5)
+-- `InFlight`: a consumer that sees the signal before the delivery still cannot load `data`
+-- until the delivery, so it never reads the old 0.
+#guard
+  let r := report (fencedSignal false)
+  !r.truncated && r.finals == [final 1 42 42] && r.deadlocks.isEmpty
 
 /-- Two blocking puts to one rank with a fence between them. -/
 def fencedPuts (shmem : Bool) (a : Agent) : List Step :=
