@@ -87,7 +87,7 @@ On the fixed two-rank EQ host, PE1/PID16 consumes item zero, retires slot zero a
 
 This 38-choice run ends before the consumer stores item four. On the same schedule, choice 39 copies the tile to PE1's output and choice 48 retires slot four with SET2. [`SecondCopy.slot_four_output`](Proofs/SecondCopy.lean#L374) · [`SecondRetire.slot_four_retirement`](Proofs/SecondRetire.lean#L145)
 
-Each rank supplies a constant input, so these prefixes cannot distinguish within-tile permutations. Output of all completed schedules and progress from every reachable prefix are proved in [WholeBridge.lean](Proofs/WholeBridge.lean). Matching source events after choice 48 to the Appendix A scripts is a retained limitation (scope limits above).
+Each rank supplies a constant input, so these prefixes cannot distinguish within-tile permutations. Output of all completed schedules and progress from every reachable prefix are proved in [WholeBridge.lean](Proofs/WholeBridge.lean). Source events after choice 48 match the Appendix A scripts per entry (per CTA and per slot, not as one global interleaved sequence), as proved in [WholeAppendixCorrespondence.lean](Proofs/WholeAppendixCorrespondence.lean) (section above).
 
 On the two-rank EQ fixture, the second successful consumer wait on slot four
 releases PE1/PID16. The scheduler's next selection executes its quoted load
