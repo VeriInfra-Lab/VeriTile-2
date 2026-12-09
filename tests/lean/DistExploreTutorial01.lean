@@ -138,9 +138,9 @@ def expected (inputs : Nat) : List Observation :=
   if inputs = 1 then [[("signal", some 2), ("queue", some 10), ("out0", some 10)]]
   else [[("signal", some 4), ("queue", some 11), ("out0", some 10), ("out1", some 11)]]
 
-/-- No followed schedule hit the step budget and none left the supported fragment (with
-the reduction only the chosen schedules are followed). -/
-def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
+/-- No followed schedule hit the step budget (with the reduction only the chosen schedules
+are followed). -/
+def exhaustive (r : Report) : Bool := !r.truncated
 
 #eval (report (original .eq)).toJson.compress
 #eval (report { fixed .eq with inputs := 2 } true).toJson.compress

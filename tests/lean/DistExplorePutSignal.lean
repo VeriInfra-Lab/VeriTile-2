@@ -1,0 +1,198 @@
+/- C-I2.1 follow-up (#1338). Put/signal litmus programs under the exhaustive explorer
+(`VeriTile/Dist/Explore/Exhaustive.lean`), which now lists the delivery of pending
+transfers (`step.deliver`).
+
+One producer CTA on rank 0 puts `src` (rank 0) into `data` (rank 1); one consumer CTA on
+rank 1 loads `data` and stores what it read into `out`. Each source event is its own group.
+
+- Put with signal (`putmem_signal`): with the consumer's signal wait the one final state is
+  `out = 42`; without the wait it may also load `data` before the put (`out = 0`), never
+  while the put is in flight.
+- A put with no completion (W5) is never delivered: the waiting consumer deadlocks.
+- A non-blocking put reads its source on delivery: overwriting the source after the
+  initiation is visible only for `nbi`.
+- A shmem fence holds back a later shmem signal to the same rank until the put is
+  delivered (`PendingFence`), and orders the delivery of two blocking puts to one rank
+  (`FencedBefore`); an atomic fence in the same place does neither. -/
+import VeriTile.Dist.Explore.Exhaustive
+import VeriTile.Dist.Meta.PrintTrustAssumptions
+import VeriTile.Meta.StatementAudit
+
+namespace VeriTile.Tests.DistExplorePutSignal
+open VeriTile.Dist VeriTile.Dist.Explore
+open VeriTile.Triton (MemCell)
+
+def prodCta : Cta := ⟨0, [0]⟩
+def consCta : Cta := ⟨1, [16]⟩
+def producer : Agent := .cta prodCta
+def consumer : Agent := .cta consCta
+def src : Addr := ⟨.global 0, "src", 0⟩
+def src2 : Addr := ⟨.global 0, "src", 1⟩
+def data : Addr := ⟨.global 1, "data", 0⟩
+def data2 : Addr := ⟨.global 1, "data", 1⟩
+def sig : Addr := ⟨.global 1, "signal", 0⟩
+def out : Addr := ⟨.global 1, "output", 0⟩
+
+/-- One source event; the argument is the last value the agent loaded. -/
+abbrev Step := Option MemCell → Emission
+
+def setSignal : Bump := ⟨.word sig, .set, 1, .shmem .release⟩
+def quiet : Bump := ⟨.delivered producer, .add, 1, .shmem .release⟩
+def put (s d : Addr) (nbi : Bool) (b : Option Bump) : Step :=
+  fun _ => ⟨producer, .initiate ⟨[s], [d], nbi, b⟩, .noValue⟩
+def waitSignal : Step := fun _ => ⟨consumer, .wait (.word sig) .ge 1 (.atomic .sys .acquire), .noValue⟩
+def loadData : Step := fun _ => ⟨consumer, .access .load data .plain, .noValue⟩
+def storeOut : Step :=
+  fun v => ⟨consumer, .access .store out .plain, .store (v.getD (.of .nat 0))⟩
+def fence (shmem : Bool) : Step :=
+  fun _ => ⟨producer, .fence (if shmem then .shmem .release else .atomic .sys .release), .noValue⟩
+
+/-- Program state: the index of the next event and the last loaded value. -/
+abbrev PC := Nat × Option MemCell
+
+def program (script : Agent → List Step) (a : Agent) : AgentProgram PC where
+  segment _ := ⟨a, some, fun _ => ∅, fun _ => ∅⟩
+  next pc _ := match (script a)[pc.1]? with
+    | some e => .emitGroup (e pc.2) [] fun vs => (pc.1 + 1, match vs with | [some x] => some x | _ => pc.2)
+    | none => .finish
+
+def writes : CellWrites where
+  put := DistState.putCell
+  read_same := DistState.cell_putCell
+  read_other s _ _ v h := DistState.cell_putCell_ne s h v
+  local_frame s p v a := by
+    unfold DistState.SameLocal DistState.view
+    cases a <;> rfl
+  commute s _ _ u v h := DistState.putCell_commute s h u v
+
+def launch (script : Agent → List Step) : Launch PC where
+  program := program script
+  start a := if a = producer ∨ a = consumer then some (0, none) else none
+  symm _ := true
+  reach := .global
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster _ := none
+  cells := writes
+
+def explorable (script : Agent → List Step) : Explorable (launch script) where
+  agents := [producer, consumer]
+  starts a h := by
+    by_cases e : a = producer ∨ a = consumer
+    · rcases e with rfl | rfl <;> simp
+    · simp [launch, e] at h
+  footprint _ _ _ := []
+  footprint_iff _ _ _ _ := by simp [launch, program]
+
+def initial : DistState :=
+  let cells : List (Addr × Nat) := [(src, 42), (src2, 43), (data, 0), (data2, 0), (sig, 0), (out, 99)]
+  cells.foldl (fun s c => s.putCell c.1 (.of .nat c.2)) (DistState.single default)
+
+def obs : List (String × Addr) := [("signal", sig), ("data", data), ("out", out)]
+
+def fuel : Nat := 40
+
+def report (script : Agent → List Step) : Report :=
+  explore (explorable script) initial obs fuel
+
+/-- The schedules of the complete leaves. -/
+def completed (script : Agent → List Step) : List Schedule :=
+  (leaves (explorable script) false fuel ((launch script).initial initial)).filterMap fun r =>
+    if r.2.2 == .complete then some r.1 else none
+
+structure Variant where
+  waits : Bool := true
+  nbi : Bool := false
+  bound : Bool := true
+  /-- The producer stores 7 to `src` after initiating the put. -/
+  overwrite : Bool := false
+
+def putSignal (v : Variant) (a : Agent) : List Step :=
+  if a = producer then
+    put src data v.nbi (if v.bound then some setSignal else none) ::
+      if v.overwrite then [fun _ => ⟨producer, .access .store src .plain, .store (.of .nat 7)⟩] else []
+  else if a = consumer then (if v.waits then [waitSignal] else []) ++ [loadData, storeOut]
+  else []
+
+def final (signal d o : Nat) : Observation := [("signal", some signal), ("data", some d), ("out", some o)]
+
+-- Put with signal: the one final state, all schedules explored (`explore_complete` applies).
+#eval (report (putSignal {})).toJson.compress
+#guard
+  let r := report (putSignal {})
+  !r.truncated && r.finals == [final 1 42 42] && r.deadlocks.isEmpty && r.schedules > 1
+
+-- Negative control: without the wait the consumer may load before the put, never during it.
+#guard
+  let r := report (putSignal { waits := false })
+  !r.truncated && r.finals.length == 2 && r.finals.contains (final 1 42 42) &&
+    r.finals.contains (final 1 42 0) && r.deadlocks.isEmpty
+
+-- W5: a put without completion is never delivered; the waiting consumer deadlocks.
+#guard
+  let r := report (putSignal { bound := false })
+  !r.truncated && r.finals.isEmpty && !r.deadlocks.isEmpty
+
+-- A blocking put snapshots its source; a non-blocking one reads it on delivery.
+#guard
+  let r := report (putSignal { overwrite := true })
+  !r.truncated && r.finals == [final 1 42 42]
+#guard
+  let r := report (putSignal { overwrite := true, nbi := true })
+  !r.truncated && r.finals.length == 2 && r.finals.contains (final 1 42 42) &&
+    r.finals.contains (final 1 7 7)
+
+/-- Put, fence, then a shmem signal to the same rank. -/
+def fencedSignal (shmem : Bool) (a : Agent) : List Step :=
+  if a = producer then
+    [put src data false (some quiet), fence shmem, fun _ => ⟨producer, .bump setSignal, .noValue⟩]
+  else if a = consumer then [waitSignal, loadData, storeOut]
+  else []
+
+/-- Producer moves before the first delivery. Its signal group is its sixth move. -/
+def producerMovesBeforeDelivery (cs : Schedule) : Nat :=
+  ((cs.takeWhile fun c => match c with | .delivery _ => false | _ => true).filter fun c =>
+    match c with | .agent a => a == producer | _ => false).length
+
+-- `PendingFence`: after a shmem fence the signal waits for the put's delivery.
+#guard
+  let cs := completed (fencedSignal true)
+  !cs.isEmpty && cs.all (producerMovesBeforeDelivery · ≤ 5) &&
+    (report (fencedSignal true)).finals == [final 1 42 42]
+-- An atomic fence does not hold the signal back.
+#guard (completed (fencedSignal false)).any (producerMovesBeforeDelivery · > 5)
+
+/-- Two blocking puts to one rank with a fence between them. -/
+def fencedPuts (shmem : Bool) (a : Agent) : List Step :=
+  if a = producer then [put src data false (some quiet), fence shmem, put src2 data2 false (some quiet)]
+  else []
+
+def tickets (cs : Schedule) : List Nat :=
+  cs.filterMap fun c => match c with | .delivery n => some n | _ => none
+
+def ascending : List Nat → Bool
+  | [a, b] => a < b
+  | _ => false
+
+-- `FencedBefore`: after a shmem fence the puts are delivered in order.
+#guard
+  let cs := completed (fencedPuts true)
+  !cs.isEmpty && cs.all (ascending ∘ tickets)
+-- An atomic fence does not order them.
+#guard
+  let cs := completed (fencedPuts false)
+  cs.any (ascending ∘ tickets) && cs.any fun c => !ascending (tickets c)
+
+#axiomsClean VeriTile.Dist.Explore.deliverC_sound
+#axiomsClean VeriTile.Dist.Explore.deliverC_complete
+#axiomsClean VeriTile.Dist.Explore.pendingFenceB_iff
+#axiomsClean VeriTile.Dist.Explore.fencedBeforeB_iff
+#axiomsClean VeriTile.Dist.Explore.inFlightB_iff
+#axiomsClean VeriTile.Dist.Explore.Explorable.moves_sound
+#axiomsClean VeriTile.Dist.Explore.Explorable.moves_complete
+#axiomsClean VeriTile.Dist.Explore.explore_sound
+#axiomsClean VeriTile.Dist.Explore.explore_complete
+#print_trust_assumptions VeriTile.Dist.Explore.Explorable.moves_complete
+#print_trust_assumptions VeriTile.Dist.Explore.explore_complete
+
+end VeriTile.Tests.DistExplorePutSignal
