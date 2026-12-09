@@ -349,6 +349,7 @@ theorem t08ResetToNextMeshWait_checked (r : Rank) (s t : StreamId) (i j : Nat)
     Checked (t08ResetToNextMeshWait r s t i j) := by
   apply checked
   simp [t08ResetToNextMeshWait, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
 def t01ResetToK1 (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.rank r) (Agent.rank r) "T01:188" "T01:191-204" s t i j
 
