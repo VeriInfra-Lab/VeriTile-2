@@ -22,7 +22,8 @@ shared-read variant (`FusionPair.sharedFusion`) has both consumers read one scal
 outside every producer write set and applies `fusion`. A two-block alias
 changes the output; `AliasFusion` shows that every premise but `apart` holds there and
 that no fused order reaches the two-pass output. `Softmax` applies `fusion` to naive
-(two-launch) versus fused softmax over two rows and reads back textbook softmax. Separately, `cannot_drop_read` shows that a physical access cover
+(two-launch) versus fused softmax over two rows and reads back textbook softmax; the
+fused launch still stores the intermediate `e`, so keeping it on chip is not covered. Separately, `cannot_drop_read` shows that a physical access cover
 (`AccessCover`) must count a discarded load, which then conflicts with another block's
 store; no statement here assumes such a cover.
 Tiling requires a nonempty window with each index covered once. Five real output
@@ -1056,8 +1057,9 @@ end AliasFusion
 row per block. The naive program is two launches: `numerator` takes the row
 maximum and stores `exp (x - max)` to `e` (elementwise after a row maximum), and
 `normalize` sums the row of `e` and divides (the following reduction). The fused
-launch runs both bodies in one block visit; it still stores `e`, because `fusion`
-compares whole memories per visit. The real-valued `.triv` model is used. -/
+launch runs both bodies in one block visit; it still stores `e`, because the
+`combine` premise of `fusion` compares whole memories per visit (the conclusion
+compares only the observation). The real-valued `.triv` model is used. -/
 namespace Softmax
 
 private abbrev grid := FusionPair.grid
