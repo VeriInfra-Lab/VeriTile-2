@@ -78,7 +78,8 @@ the calls are still rejected.
 | --- | --- | --- |
 | `get_rank`, `get_num_ranks` | `get_rank_eq_dl`, `get_num_ranks_eq_dl` | `dl.rank`, `dl.num_ranks`. Both rows emit no event. |
 | `put_block`, `get_block`, `put_warp`, `get_warp` | `copy_lane_eq_ld_st` | Each lane is the plain `ld` of the source cell followed by the plain `st` of the destination cell (`Rows.LanguageExtra`). The peer address comes from `dl.symm_at`, which emits no event. |
-| `wait_eq`, `wait_ge` with `ACQUIRE` | `wait_eq_dl` | The single observation of a one-word `dl.wait` under the equality or greater-or-equal reading, at the same scope. The returned token is not compared. |
+| `wait_eq`, `wait_ge` with `ACQUIRE` | `wait_eq_dl` | The single observation of a one-word `dl.wait` under the equality or greater-or-equal reading respectively, at the same scope. The returned token is not compared. |
+| `wait_eq`, `wait_ge` with `VOLATILE` | none | None. The wait is a poll by plain loads (W1), and every `dl.wait` observation is atomic. |
 | `wait_ne`, `wait_gt`, `wait_le`, `wait_lt` | `wait_other_no_dl` | None. No observation of any `dl.wait` equals theirs. |
 | `sync_blocks`, `barrier_blocks` | listed in `noCounterpart` | None, as in the first table. |
 
@@ -86,7 +87,7 @@ the calls are still rejected.
 and accepts `SYS` or `GPU` and `ACQUIRE` or `VOLATILE`. `ACQUIRE` is an atomic
 acquire at that scope under A1, clause (c). `VOLATILE` is a poll by plain
 loads (W1), as for `ld` in [Scale/Mem.lean](../../VeriTile/TileLang/Scale/Mem.lean).
-Any other string produces no event.
+Any other string rejects the call (`lowerWait` returns `none`), as the API pin raises `ValueError` (`sync.py:35`).
 
 ## Distributed MoE ports
 
