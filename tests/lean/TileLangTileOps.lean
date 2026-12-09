@@ -129,8 +129,9 @@ run_cmd
   for body in ["T.gemm(A, B, C=Z)", "T.gemm(A, B, C, True, True, P, True)",
       "T.gemm(A_shared, B_shared, C_local, transpose_A=True, transpose_B=True, clear_accum=True)"] do
     checkAdmission body true
-  -- `T.alloc_reducer` stays an unadmitted allocation (#1323).
-  checkAdmission "R = T.alloc_reducer([1], T.float32, op=\"sum\")" false
+  -- #1323: `T.alloc_reducer` is a top-level launch allocation, with keyword-only literals.
+  checkAdmission "R = T.alloc_reducer([1], T.float32, op=\"sum\")" true
+  checkAdmission "R = T.alloc_reducer([1], T.float32, \"sum\")" false
 
 -- #1329 review B1: TileScale keeps its pre-#88 operator forms. The TileScale pin's
 -- `finalize_reducer(reducer, batch=1)` has no `dst`, so neither call below may bind `dst`.
