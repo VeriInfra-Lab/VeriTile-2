@@ -493,6 +493,7 @@ globs = [
   "tests.lean.equiv.EquivSpecStubs",
   "tests.lean.equiv.JudgmentClients",
   "tests.lean.equiv.SegmentCongruence",
+  "tests.lean.equiv.GridTiles",
   "tests.lean.equiv.CrossFrontendSegments",
   "tests.lean.equiv.JudgmentBlindNat",
   "tests.lean.equiv.FrozenSingle",
@@ -550,6 +551,7 @@ globs = [
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D1AllToAllSingle2D",
   "tests.lean.dist.D2RepeatedK11",
+  "tests.lean.dist.D2V2FiniteLoopAdapter",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.ProcedureHelpers",
@@ -588,6 +590,7 @@ globs = [
   "tests.lean.dist.Exec",
   "tests.lean.Dist.EventInstances",
   "tests.lean.DistExploreTutorial01",
+  "tests.lean.DistExplorePutSignal",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
   "tests.lean.dist.TrustAssumptions",
@@ -624,6 +627,7 @@ globs = [
   "tests.lean.dist.HB",
   "tests.lean.dist.HBAsyncRegression",
   "tests.lean.dist.HBRound",
+  "tests.lean.dist.PhaseBarrier",
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
   "tests.lean.dist.StorePublication",
@@ -632,6 +636,7 @@ globs = [
   "tests.lean.dist.Judgment",
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FaultPendingLifetime",
+  "tests.lean.Dist.Protocol.OneShotFlag",
   "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",
@@ -663,6 +668,7 @@ globs = [
   "tests.lean.dist.T01SourceExit",
   "tests.lean.dist.T01WholeBridge",
   "tests.lean.dist.T01WholeJudgment",
+  "tests.lean.dist.T01WholeAppendixCorrespondence",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
@@ -777,7 +783,9 @@ globs = [
   "tests.lean.TileLangLoops",
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangSync",
+  "tests.lean.TileLangErase",
   "tests.lean.tilelang.ScaleMem",
+  "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.GridAtomicVacuity",
   "tests.lean.dist.Tutorial05Aligned",
   "tests.lean.dist.Tutorial05PhysicalCompletion",
@@ -786,6 +794,7 @@ globs = [
   "tests.lean.dist.RankSegment",
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
+  "tests.lean.Dist.Protocol.AtomicAccumulate",
 ]
 
 # Fork targets for the async and distributed line. Each main target has its own
@@ -895,8 +904,17 @@ name = "NanoGPTGradClip"
 globs = ["bench.nanogpt.grad_clip.+"]
 
 [[lean_lib]]
+name = "NanoGPTAllReduceTritonDist"
+globs = ["bench.nanogpt.allreduce.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyC1"
+globs = ["tests.interp.FamilyC1"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]

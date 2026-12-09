@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "triton_attention",
+    "lean": "VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.forwardTypedKernel",
+    "source": "bench/tritonbench_g/triton_attention/triton_attention.py::_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "BLOCK_DMODEL": 2,
+    "BLOCK_N": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "L",
+      "buffer": "L"
+    },
+    {
+      "parameter": "M",
+      "buffer": "M"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "stride_qz",
+      "value": 16
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 8
+    },
+    {
+      "parameter": "stride_qm",
+      "value": 2
+    },
+    {
+      "parameter": "stride_qk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kz",
+      "value": 16
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 8
+    },
+    {
+      "parameter": "stride_kn",
+      "value": 2
+    },
+    {
+      "parameter": "stride_kk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vz",
+      "value": 16
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 8
+    },
+    {
+      "parameter": "stride_vk",
+      "value": 2
+    },
+    {
+      "parameter": "stride_vn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_oz",
+      "value": 16
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 8
+    },
+    {
+      "parameter": "stride_om",
+      "value": 2
+    },
+    {
+      "parameter": "stride_on",
+      "value": 1
+    },
+    {
+      "parameter": "Z",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "N_CTX",
+      "value": 4
+    },
+    {
+      "parameter": "D0",
+      "value": 8
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/triton_attention-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/triton_attention-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/triton_attention-in-V.tensor"
+        }
+      },
+      "expected": {
+        "L": "tests/interp/fixtures/family_c1/triton_attention-out-L.tensor",
+        "M": "tests/interp/fixtures/family_c1/triton_attention-out-M.tensor",
+        "Out": "tests/interp/fixtures/family_c1/triton_attention-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "L",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4
+      ]
+    },
+    {
+      "name": "M",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        4
+      ]
+    },
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        2
+      ]
+    }
+  ]
+}
