@@ -62,6 +62,7 @@ of its rank. `visible` is the caller's choice of release and acquire modes that
 pair at the flag and at the reader's replica. -/
 structure Valid (m : MultimemStore) (l : Launch P) (s : DistState) : Prop where
   oneRole : m.writer ∉ m.readers
+  /-- Fixes what a replica is (each reader's copy is on its rank); the proof does not use it. -/
   onRank : ∀ a ∈ m.readers, (m.replica a).space = .global a.rankOf
   separate : (m.sequentialWrites.map Prod.fst).Nodup
   initiallyClear : s.cell m.flag = .of .nat 0
@@ -1282,7 +1283,7 @@ theorem body_barrierFree {m : MultimemStore} {a : Agent} {entry : List Instr}
     cases hb
     simp [BarrierFreeCode, readerCode, wait, touchesBarrier, barrierCounter]
 
-/-- S6.6/#65. A multimem store reaches every reader's copy. The writer's
+/-- UNSIGNED. S6.6/#65. A multimem store reaches every reader's copy. The writer's
 multimem store (one plain store per replica, W1) and its release write of the
 flag, followed by each reader's acquire wait and copy of its own replica, form
 a sound, race-free, fault-free launch with a completing schedule. On every
