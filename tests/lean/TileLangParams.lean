@@ -204,6 +204,22 @@ private def gemmArgs : Bindings := [(`num_stages, i 2), (`block_M, i 64), (`bloc
 }).bind [(`w, i 4)] |>.bind Program.signature) ==
   .ok ⟨`f, [(`M, .int32)], [⟨`X, [.mul (.dynamic `M) (.static 4),
     .add (.ceilDiv (.dynamic `M) (.static 4)) (.static 1)], .float32⟩], []⟩
+-- A scalar `T.Tensor` shape is a one-dimensional shape, as in the pinned `TensorProxy`;
+-- `T.empty` keeps requiring a list or tuple.
+#guard ((tilelang {
+  @tilelang.jit def f(X, w): {
+    X: T.Tensor(w * 2, T.float32);
+    with T.Kernel(1) as b: {T.clear(X)};
+    return X
+  }
+}).bind [(`w, i 4)] |>.bind Program.signature) == .ok ⟨`f, [], [⟨`X, [.static 8], .float32⟩], []⟩
+#guard signatureError? ((tilelang {
+  @tilelang.jit def f(w): {
+    C = T.empty(w, T.float32);
+    with T.Kernel(1) as b: {T.clear(C)};
+    return C
+  }
+}).bind [(`w, i 4)]) == some "a tensor shape must be a list or tuple"
 private def dimOf (x : Value) : Except String Dim := Params.dim [(`M, .int32)] x
 private def bin (op : Binary) (x y : Value) : Value := .binary op x y
 private def ceil (x y : Value) : Value := .call `math.ceil [.pos (bin .div x y)]

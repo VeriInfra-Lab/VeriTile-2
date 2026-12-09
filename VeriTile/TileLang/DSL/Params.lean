@@ -520,12 +520,18 @@ def tensors (dims : List (Name × DType)) : List (Name × Value × Value) → Ex
   | [] => .ok []
   | (n, s, d) :: ts => return (← tensor dims n s d) :: (← tensors dims ts)
 
+/-- `T.Tensor(n, dtype)` with a scalar shape means `(n,)`, as in the pinned
+`TensorProxy.__call__` (the `fusedmoe` roots use it). `T.empty` differs and keeps its form. -/
+def annotatedShape : Value → Value
+  | s@(.list _) | s@(.tuple _) => s
+  | s => .tuple [s]
+
 def parameterTensors (dims : List (Name × DType)) (annotations : List (Name × Value × Value)) :
     List Parameter → Except String (List TensorSig)
   | [] => .ok []
-  | .tensor n s d :: ps => return (← tensor dims n s d) :: (← parameterTensors dims annotations ps)
+  | .tensor n s d :: ps => return (← tensor dims n (annotatedShape s) d) :: (← parameterTensors dims annotations ps)
   | .required n :: ps => match annotations.lookup n with
-    | some (s, d) => return (← tensor dims n s d) :: (← parameterTensors dims annotations ps)
+    | some (s, d) => return (← tensor dims n (annotatedShape s) d) :: (← parameterTensors dims annotations ps)
     | none => .error s!"outer parameter {n} is not bound"
   | .optional n _ :: _ => .error s!"outer parameter {n} is not bound"
 
