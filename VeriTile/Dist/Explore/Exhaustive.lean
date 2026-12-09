@@ -13,7 +13,11 @@ Every `step` is listed (`moves_complete`), so a leaf that reports no move admits
 (`leaves_complete`). One optional reduction (`choose` with
 `reduce`, marked `reduced` in the report) follows only the first invisible move; it is
 sound, but that it keeps every final state is not proved (it would need
-`step_comm_choices` / `step_diamond_choices`, proposed for #51 in PR #1326 and not merged). -/
+`step_comm_choices` / `step_diamond_choices`, proposed for #51 in PR #1326 and not merged).
+With transfers it is not proved even for transfer-free fragments of a run: a shmem fence fired
+early can create a `FencedBefore` between two deliveries, which is why a fence group counts as
+invisible only while no transfer is pending (review of #1406; regression litmus in
+`tests/lean/DistExplorePutSignal.lean`). -/
 import VeriTile.Dist.Exec
 import Lean.Data.Json
 
@@ -232,11 +236,15 @@ def done (s : Config P) : Bool :=
   X.agents.all (fun a => (s.pc a).isNone) && s.pending.all (fun o => o.transfer.completion.isNone)
 
 /-- A move that changes neither memory nor the trace's counters: a segment with an empty
-footprint, or a group of fences only. -/
+footprint, or a group of fences only while no transfer is pending. A shmem fence between the
+initiations of two transfers orders their delivery (`FencedBefore`), so firing it early can
+lose a final state (a thread's fence covers its CTA's puts). With no transfer pending, every
+earlier transfer is delivered; that the fence then commutes is plausible but not proved. -/
 def invisible (s : Config P) (a : Agent) : Bool :=
   match s.pc a with
   | some (.ready pc) => (X.footprint a pc s.mem).isEmpty
-  | some (.waiting h t _) => (h :: t).all fun x => match x.event with | .fence _ => true | _ => false
+  | some (.waiting h t _) =>
+    s.pending.isEmpty && (h :: t).all fun x => match x.event with | .fence _ => true | _ => false
   | none => false
 
 /-- The moves to follow. With `reduce`, the first invisible move alone when there is one:
@@ -834,7 +842,8 @@ structure Report where
   /-- Maximal schedules that end with no move and not complete. -/
   deadlocks : List Schedule
   truncated : Bool
-  /-- Built with the reduction: `finals` is sound but not proved complete. -/
+  /-- Built with the reduction: `finals` is sound but not proved complete (in particular
+  not with transfers). -/
   reduced : Bool
 
 def explore {l : Launch P} (X : Explorable l) (σ : DistState) (obs : List (String × Addr))

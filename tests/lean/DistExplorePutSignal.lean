@@ -28,6 +28,8 @@ open VeriTile.Triton (MemCell)
 def prodCta : Cta := ⟨0, [0]⟩
 def consCta : Cta := ⟨1, [16]⟩
 def producer : Agent := .cta prodCta
+/-- A thread of the producer's CTA; started only when its script is not empty. -/
+def thread : Agent := .thread prodCta 0 0
 def consumer : Agent := .cta consCta
 def src : Addr := ⟨.global 0, "src", 0⟩
 def src2 : Addr := ⟨.global 0, "src", 1⟩
@@ -35,6 +37,8 @@ def data : Addr := ⟨.global 1, "data", 0⟩
 def data2 : Addr := ⟨.global 1, "data", 1⟩
 def sig : Addr := ⟨.global 1, "signal", 0⟩
 def out : Addr := ⟨.global 1, "output", 0⟩
+def flag1 : Addr := ⟨.global 0, "flag", 0⟩
+def flag2 : Addr := ⟨.global 0, "flag", 1⟩
 
 /-- One source event; the argument is the last value the agent loaded. -/
 abbrev Step := Option MemCell → Emission
@@ -70,7 +74,8 @@ def writes : CellWrites where
 
 def launch (script : Agent → List Step) : Launch PC where
   program := program script
-  start a := if a = producer ∨ a = consumer then some (0, none) else none
+  start a := if a = producer ∨ a = consumer ∨ (a = thread ∧ !(script thread).isEmpty) then
+    some (0, none) else none
   symm _ := true
   reach := .global
   gridRank _ := 1
@@ -79,24 +84,25 @@ def launch (script : Agent → List Step) : Launch PC where
   cells := writes
 
 def explorable (script : Agent → List Step) : Explorable (launch script) where
-  agents := [producer, consumer]
+  agents := [producer, consumer, thread]
   starts a h := by
-    by_cases e : a = producer ∨ a = consumer
-    · rcases e with rfl | rfl <;> simp
-    · simp [launch, e] at h
+    by_cases e : a = producer ∨ a = consumer ∨ (a = thread ∧ !(script thread).isEmpty)
+    · rcases e with rfl | rfl | ⟨rfl, -⟩ <;> simp
+    · simp only [launch, e, if_false] at h; simp at h
   footprint _ _ _ := []
   footprint_iff _ _ _ _ := by simp [launch, program]
 
 def initial : DistState :=
-  let cells : List (Addr × Nat) := [(src, 42), (src2, 43), (data, 0), (data2, 0), (sig, 0), (out, 99)]
+  let cells : List (Addr × Nat) :=
+    [(src, 42), (src2, 43), (data, 0), (data2, 0), (sig, 0), (out, 99), (flag1, 0), (flag2, 0)]
   cells.foldl (fun s c => s.putCell c.1 (.of .nat c.2)) (DistState.single default)
 
 def obs : List (String × Addr) := [("signal", sig), ("data", data), ("out", out)]
 
 def fuel : Nat := 40
 
-def report (script : Agent → List Step) : Report :=
-  explore (explorable script) initial obs fuel
+def report (script : Agent → List Step) (reduce := false) : Report :=
+  explore (explorable script) initial obs fuel reduce
 
 /-- The schedules of the complete leaves. -/
 def completed (script : Agent → List Step) : List Schedule :=
@@ -191,6 +197,31 @@ def ascending : List Nat → Bool
 #guard
   let cs := completed (fencedPuts false)
   cs.any (ascending ∘ tickets) && cs.any fun c => !ascending (tickets c)
+
+/-- Review of #1406: puts `x` (signal := 1) then `y` (signal := 2) by the CTA; a thread of
+the CTA fences (shmem), and a flag handshake makes the fence come after `x` starts and `y`
+start after the thread's store of `flag2`. The fence then falls between `x` and `y` only in
+some schedules, so both delivery orders, and `signal ∈ {1, 2}`, are reachable. -/
+def handshake (a : Agent) : List Step :=
+  let setTo (n : Nat) : Bump := ⟨.word sig, .set, n, .shmem .release⟩
+  let store (b : Agent) (p : Addr) : Step := fun _ => ⟨b, .access .store p .plain, .store (.of .nat 1)⟩
+  let waitOn (b : Agent) (p : Addr) : Step :=
+    fun _ => ⟨b, .wait (.word p) .ge 1 (.atomic .sys .acquire), .noValue⟩
+  if a = producer then
+    [put src data false (some (setTo 1)), store producer flag1, waitOn producer flag2,
+      put src2 data2 false (some (setTo 2))]
+  else if a = thread then
+    [waitOn thread flag1, store thread flag2, fun _ => ⟨thread, .fence (.shmem .release), .noValue⟩]
+  else []
+
+-- The reduction keeps both final states: a fence group is not invisible while a transfer is
+-- pending (without that, the reduced search fires the fence at once and reports only 2).
+#guard
+  let u := report handshake
+  let r := report handshake true
+  !u.truncated && !r.truncated && r.reduced && u.finals.length == 2 &&
+    u.finals.contains (final 1 42 99) && u.finals.contains (final 2 42 99) &&
+    r.finals.length == 2 && u.finals.all r.finals.contains
 
 -- C-I2.2 (#141): seeded sampling and the trace printer.
 def sampledOutcomes (script : Agent → List Step) (seed count : Nat) : List Observation :=
