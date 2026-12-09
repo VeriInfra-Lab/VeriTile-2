@@ -77,14 +77,15 @@ private def dot {m k n : Nat} : (batch : TileShape) →
     dot tail (fun j => a (h,j)) (fun j => b (h,j)) (fun j => acc (h,j)) i
 
 -- Casts are exact on this carrier, so an `out_dtype` only has to name the dot's
--- floating result channel (`out` for a typed dot; FP32/FP16/BF16 otherwise).
+-- floating result channel: `out` for a typed dot, otherwise FP32 or FP16, the float
+-- `out_dtype` values Triton's `semantic.dot` accepts (it rejects BF16).
 private def ieeeDot (o : DotOptions) (out : Option FloatDType := none) : Bool :=
   (o.inputPrecision.isNone || o.inputPrecision == some "ieee") &&
   o.allowTF32 != some true && o.maxNumImpreciseAcc.isNone &&
   match o.outDType, out with
   | none, _ => true
   | some d, some f => d == f.toTileDType
-  | some d, none => d == .fp32 || d == .fp16 || d == .bf16
+  | some d, none => d == .fp32 || d == .fp16
 
 /-- Host binary64 approximation. All floating channels use the same precision.
 Reductions accumulate in ascending lane order. Optional operations outside
@@ -133,6 +134,11 @@ def algebra : CAlgebra Float where
     (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).map
     (fun v => Structural.toFloat .fp16 (v (0, 0, ())))) == some (6 : Float)
 #guard (algebra.dotTyped none .fp16 .fp16 .fp32 { outDType := some .fp16 } (batch := [])
+    (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).isNone
+-- An untyped dot accepts an FP16 `out_dtype` but not BF16, which Triton rejects.
+#guard (algebra.dotWithOptions none { outDType := some .fp16 } (batch := [])
+    (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).isSome
+#guard (algebra.dotWithOptions none { outDType := some .bf16 } (batch := [])
     (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).isNone
 
 /-- Direct BF16 encoding of a host value, including the sign of zero. -/
