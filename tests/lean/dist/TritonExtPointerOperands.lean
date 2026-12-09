@@ -99,7 +99,8 @@ example (idx out : RegionName) (N : Nat) : ComputeKernel :=
     tl.store(out - start, i)
   }
 
-/-! Tutorial 04 forms that stay refused (#993; reasons in `documents/dist/TritonDistSubset.md`). -/
+/-! Tutorial 04 forms that stay refused without the opt-in `PayloadForms` module (#993, #1290;
+reasons and the accepted K8/K9 shapes in `documents/dist/TritonDistSubset.md`). -/
 private def fp8Sig : CallSignature where
   pointers := [("x", .bf16), ("y", .bf16)]
   scalars := [("m", .integer)]

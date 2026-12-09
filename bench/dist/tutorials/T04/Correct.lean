@@ -1,0 +1,370 @@
+import bench.dist.tutorials.T04.Contract
+import bench.dist.tutorials.T04.Proofs.HostRace
+import bench.dist.tutorials.T04.Proofs.QuietRaceFree
+
+/-! Top-level correctness theorems for Tutorial 04 (`all_to_all_kernel`, K6).
+
+Covers both the CTA-only communication projection (`dispatch_correct`, `combine_correct`,
+`roundTrip_correct`, `quiet_orders_issuer`, `unquiet_allows_early_signal`,
+`host_read_race_separation`) and the single-scheduler full-grid host-return launch
+(`hostReturn_dispatch_correct`, `hostReturn_combine_correct`, `hostReturn_roundTrip_correct`,
+`hostReturn_unquiet_data_race`, `hostReturn_unquiet_header_race`) combining all `W × W` CTAs
+(data + header NBI puts, fences, representative thread-0 issuer quiets, CTA barriers, `SET`/`EQ`,
+rank-local GPU-scope exit rendezvous) and all `W` explicit host-return observation actors
+(`hostActor d = .rank d.val`, reading all delivered payload + dispatch header cells in
+`hostReadSet`) in one `Dist.Launch` per phase under arbitrary `reach : ShmemReach` (both strict
+`.ownRank` and `.global`), with no direct `CountingEdge` HB step (the delivery-to-quiet wait
+enters only through the signed M6 `QuietCompletionEdge`, #819 Decision A):
+
+- `hostReturn_dispatch_correct` / `hostReturn_combine_correct` / `hostReturn_roundTrip_correct`:
+  with `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, and `FreshSignals`, proves
+  `ImplementsAll` against signed S7 `AllToAllV` (including `SoundLaunch`, `DRF` across every
+  NBI delivery and every host-return read via signed M6 `QuietCompletionEdge`, and `noFault`),
+  `Completes`, `CanCompleteFromEveryPrefix`, and that every completed run executes every rank's
+  non-empty `hostReadSegment`.
+- `hostReturn_unquiet_data_race` / `hostReturn_unquiet_header_race`: on the same
+  single-scheduler full-grid host-return launch with `withQuiet = false`, proves concrete
+  reachable post-`EQ`/post-`hostJoin` `Fault` + stale pre-delivery cell + signed `DataRace`
+  (`¬ DRF`, `¬ Safe`) persisting into a `Complete` execution, for any active payload route
+  (dispatch or combine) and any dispatch split-header route (even when payload count is 0).
+- `dispatch_correct`, `combine_correct`, `roundTrip_correct`: CTA-only communication projection
+  at `.global` reach (retained unchanged; note that because no read follows `EQ` in the CTA-only
+  projection, those CTA-only theorems hold for `withQuiet = false` too, whereas the full-grid
+  host-return launch above closes that exact gap). -/
+
+namespace VeriTile.Bench.T04
+open VeriTile.Dist
+
+/-- Full-grid dispatch correctness at `.global` reach: every completed schedule yields the S7
+variable-length all-to-all result under host packing from the delivered int32 headers, all
+reachable schedules are `SoundLaunch`, `DRF`, and fault-free, a race-free completing schedule
+exists (`Completes`), and every reachable prefix can complete (`CanCompleteFromEveryPrefix`).
+Note: `dispatch_correct`, `drf`, and the completion theorems hold for `withQuiet = false` too
+because no read follows `EQ` in the communication projection, so they cannot detect a missing
+quiet (the missing-quiet negative remains the two-rank host-read `DataRace` in
+`host_read_race_separation`). -/
+theorem dispatch_correct (withQuiet : Bool) (W e M H bank roundCount : Nat)
+    (count : Nat → Nat → Nat) (w : CellWrites) (init : DistState)
+    (cap : (dispatchParams withQuiet W e M H bank roundCount count).FitsCapacity)
+    (width : 0 < H)
+    (hinit : (dispatchParams withQuiet W e M H bank roundCount count).InitializedSignals init)
+    (staged : HeaderInput W e count init) :
+    let l := (dispatchParams withQuiet W e M H bank roundCount count).launch w
+    l.reach = .global ∧
+    ImplementsAll l init (fun f =>
+      AllToAllV (HostLayout.compact W e count)
+        (Delivered.tensor (H := H) init "src")
+        (HostLayout.hostPacked e M bank (Delivered.headerRead f.mem) (Delivered.tensor f.mem "dst"))) ∧
+    Completes l init ∧
+    CanCompleteFromEveryPrefix l init :=
+  ⟨rfl,
+   GridCompleted.Params.implements_all_dispatch _ rfl cap width w init hinit staged,
+   GridCompleted.Params.completes _ cap width w init,
+   GridCompleted.Params.can_complete_from_every_prefix _ cap width w init⟩
+
+/-- Full-grid combine correctness at `.global` reach given any completed dispatch run: the combine
+layout read from the delivered int32 headers equals `(HostLayout.compact W e count).transpose`,
+every completed combine schedule yields the transposed S7 `AllToAllV` result, and the launch
+satisfies `ImplementsAll`, `Completes`, and `CanCompleteFromEveryPrefix`.
+Note: `combine_correct`, `drf`, and the completion theorems hold for `withQuiet = false` too
+because no read follows `EQ` in the communication projection, so they cannot detect a missing
+quiet (the missing-quiet negative remains the two-rank host-read `DataRace` in
+`host_read_race_separation`). -/
+theorem combine_correct (quietD quietC : Bool) (W e M H bank rcD rcC : Nat)
+    (count : Nat → Nat → Nat) (wD wC : CellWrites) (initD initC : DistState)
+    (ep : 0 < e)
+    (cap : (dispatchParams quietD W e M H bank rcD count).FitsCapacity)
+    (width : 0 < H)
+    (hinitC : (combineParams quietC W e M H bank rcC count).InitializedSignals initC)
+    (staged : HeaderInput W e count initD)
+    {csD fD}
+    (runD : Run ((dispatchParams quietD W e M H bank rcD count).launch wD)
+      (((dispatchParams quietD W e M H bank rcD count).launch wD).initial initD) csD fD)
+    (doneD : Complete fD) :
+    let lC := (combineParams quietC W e M H bank rcC count).launch wC
+    lC.reach = .global ∧
+    ImplementsAll lC initC (fun fC =>
+      let L := HostLayout.combine W e bank (Delivered.headerRead fD.mem)
+      L = (HostLayout.compact W e count).transpose ∧
+      AllToAllV L
+        (HostLayout.hostPacked e M bank (Delivered.headerRead fD.mem)
+          (Delivered.tensor (H := H) initC "src"))
+        (Delivered.tensor (H := H) fC.mem "dst")) ∧
+    Completes lC initC ∧
+    CanCompleteFromEveryPrefix lC initC := by
+  have capC : (combineParams quietC W e M H bank rcC count).FitsCapacity := cap
+  exact ⟨rfl,
+    GridCompleted.Params.implements_all_combine
+      (dispatchParams quietD W e M H bank rcD count)
+      (combineParams quietC W e M H bank rcC count)
+      rfl rfl rfl rfl rfl rfl rfl rfl ep cap width wD wC initD initC hinitC staged runD doneD,
+    GridCompleted.Params.completes _ capC width wC initC,
+    GridCompleted.Params.can_complete_from_every_prefix _ capC width wC initC⟩
+
+/-- Full-grid round-trip correctness: composing any completed dispatch run with any completed
+combine run whose staged source matches the dispatch receive buffer returns every routed row
+`(s, d, i, j)` to rank `s`'s original expert-sorted position.
+Note: `roundTrip_correct` holds for `quietD = false` / `quietC = false` too because no read
+follows `EQ` in the communication projection, so it cannot detect a missing quiet (the
+missing-quiet negative remains the two-rank host-read `DataRace` in `host_read_race_separation`). -/
+theorem roundTrip_correct (quietD quietC : Bool) (W e M H bank rcD rcC : Nat)
+    (count : Nat → Nat → Nat) (wD wC : CellWrites) (initD initC : DistState)
+    (ep : 0 < e)
+    (cap : (dispatchParams quietD W e M H bank rcD count).FitsCapacity)
+    (width : 0 < H)
+    (staged : HeaderInput W e count initD)
+    {csD fD csC fC}
+    (runD : Run ((dispatchParams quietD W e M H bank rcD count).launch wD)
+      (((dispatchParams quietD W e M H bank rcD count).launch wD).initial initD) csD fD)
+    (doneD : Complete fD)
+    (runC : Run ((combineParams quietC W e M H bank rcC count).launch wC)
+      (((combineParams quietC W e M H bank rcC count).launch wC).initial initC) csC fC)
+    (doneC : Complete fC)
+    (handoff : Delivered.tensor (n := W) (H := H) initC "src" =
+      Delivered.tensor (n := W) (H := H) fD.mem "dst")
+    (s d : Fin W) (i : Nat) (hi : i < HostLayout.rows e count s d) (j : Fin H) :
+    Delivered.tensor (n := W) (H := H) fC.mem "dst" s
+        ((HostLayout.compact W e count).sendOffset s d + i, j) =
+      Delivered.tensor (n := W) (H := H) initD "src" s
+        ((HostLayout.compact W e count).sendOffset s d + i, j) :=
+  GridCompleted.Params.completed_roundTrip
+    (dispatchParams quietD W e M H bank rcD count)
+    (combineParams quietC W e M H bank rcC count)
+    rfl rfl rfl rfl rfl rfl rfl rfl ep cap width wD wC initD initC staged
+    runD doneD runC doneC handoff s d i hi j
+
+/-- Full-grid issuer-quiet ordering (`withQuiet = true`): no CTA can fire its issuer quiet
+while any of its transfers remain pending, and once a CTA fires `SET`, all of its transfers
+have already delivered with none left pending. -/
+theorem quiet_orders_issuer (p : GridParams) (hqw : p.withQuiet = Bool.true)
+    (w : CellWrites) (init : DistState) {cs f}
+    (run : Run (p.launch w) ((p.launch w).initial init) cs f) (q : Delivered.Route p.W) :
+    (∀ k, f.pc (Delivered.owner q) = some (.waiting (p.quietWait q) [] k) →
+      (∃ o ∈ f.pending, o.owner = Delivered.owner q) →
+      ¬ ∃ f', step (p.launch w) f (.agent (Delivered.owner q)) f') ∧
+    (Occurrence.issued (Delivered.owner q) (p.notify q) ∈ f.history →
+      (∃ a, (a, Event.complete (p.dataTx q)) ∈ f.trace) ∧
+      (p.combine = Bool.false → ∃ a, (a, Event.complete (p.headerTx q)) ∈ f.trace) ∧
+      (∀ o ∈ f.pending, o.owner ≠ Delivered.owner q)) :=
+  ⟨fun _ atQ pend => GridCompleted.Params.quiet_blocks_while_pending p hqw w init run q atQ pend,
+   fun hnot => GridCompleted.Params.quiet_drains_before_notify p hqw w init run q hnot⟩
+
+/-- Negative example across arbitrary `W × W` grids: without issuer quiet (`withQuiet = false`),
+for every route `q` there exists a reachable schedule where CTA `q` fires `SET` and reciprocal
+CTA `(q.2, q.1)` completes its `EQ` wait while `dataTx q` is still pending (undelivered). -/
+theorem unquiet_allows_early_signal (p : GridParams) (hnoQ : p.withQuiet = Bool.false)
+    (w : CellWrites) (init : DistState) (q : Delivered.Route p.W) :
+    ∃ cs f, Run (p.launch w) ((p.launch w).initial init) cs f ∧
+      Occurrence.issued (Delivered.owner q) (p.notify q) ∈ f.history ∧
+      Occurrence.issued (Delivered.owner (q.2, q.1)) (p.waitFor (q.2, q.1)) ∈ f.history ∧
+      ∃ o ∈ f.pending, o.owner = Delivered.owner q ∧ o.transfer = p.dataTx q :=
+  GridCompleted.Params.unquiet_signal_before_delivery p hnoQ w init q
+
+/-- Physical host-read race separation on the two-rank PE0→PE1 route at global reach:
+removing the issuer quiet admits a signed `DataRace` between delivery and the subsequent
+host read (`HostRace.no_quiet_race`), whereas keeping the 512-caller issuer quiet yields
+a race-free staged quiet history (its reachable prefix is checked in
+`tests/lean/dist/Tutorial04HostRead.lean`) (`QuietRaceFree.history_no_race`). -/
+theorem host_read_race_separation (d : Bool) (w : CellWrites) (init : DistState) (i : Fin 2) :
+    let l := SignalBeforeDelivery.launch d w
+    let p := SignalBeforeDelivery.addr 1 "dst" ((if d then 0 else 6) + i.val)
+    l.reach = .global ∧ (HostReadPoint.hostLaunch w p).reach = .global ∧
+    (∃ cs mid copied final, Run l (l.initial init) cs mid ∧
+      mid.history.getLast? = some (.issued SignalBeforeDelivery.reader SignalBeforeDelivery.poll) ∧
+      step l mid (.delivery 5) copied ∧
+      step (HostReadPoint.hostLaunch w p) (HostReadPoint.attach w p copied.toMachine)
+        (.agent HostReadPoint.proxy) final ∧
+      DataRace (HostReadPoint.hostLaunch w p) final.history) ∧
+    ¬ DataRace (HostReadPoint.hostLaunch w p) (QuietRaceFree.history d p) := by
+  dsimp only
+  obtain ⟨g, cs, mid, copied, final, run, last, deliv, read_, _, _, race⟩ :=
+    HostRace.no_quiet_race d w init i
+  exact ⟨g, rfl, ⟨cs, mid, copied, final, run, last, deliv, read_, race⟩,
+    QuietRaceFree.history_no_race _ rfl d _⟩
+
+/-- Single-scheduler full-grid dispatch correctness with explicit per-rank host-return observation
+under arbitrary `reach : ShmemReach` (both strict `.ownRank` and `.global`, no direct
+`CountingEdge` HB step — the delivery-to-quiet wait enters only through the signed M6
+`QuietCompletionEdge`):
+with `withQuiet = true`, `FitsCapacity`, `InitializedSignals`, `FreshSignals`, and `HeaderInput`,
+every reachable schedule is `SoundLaunch`, `DRF` (including all host-return reads against all NBI
+data and header deliveries via signed M6 `QuietCompletionEdge`), and fault-free (`noFault`); every
+completed run executes every rank's non-empty `hostReadSegment` and yields the signed S7
+`AllToAllV (HostLayout.compact W e count)` result; a race-free completing run exists (`Completes`),
+and every reachable prefix extends to completion (`CanCompleteFromEveryPrefix`). -/
+theorem hostReturn_dispatch_correct (W e M H bank roundCount : Nat)
+    (count : Nat → Nat → Nat) (reach : ShmemReach) (w : CellWrites) (init : DistState)
+    (cap : (dispatchParams Bool.true W e M H bank roundCount count).FitsCapacity)
+    (width : 0 < H)
+    (hinit : (dispatchParams Bool.true W e M H bank roundCount count).InitializedSignals init)
+    (hfresh : FreshSignals (dispatchParams Bool.true W e M H bank roundCount count) init)
+    (staged : HeaderInput W e count init) :
+    let p := dispatchParams Bool.true W e M H bank roundCount count
+    let l := hostReturnLaunch p reach w
+    l.reach = reach ∧
+    ImplementsAll l init (fun f =>
+      (∀ d : Fin W, Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history) ∧
+      AllToAllV (HostLayout.compact W e count)
+        (Delivered.tensor (H := H) init "src")
+        (HostLayout.hostPacked e M bank (Delivered.headerRead f.mem) (Delivered.tensor f.mem "dst"))) ∧
+    Completes l init ∧
+    CanCompleteFromEveryPrefix l init := by
+  let p := dispatchParams Bool.true W e M H bank roundCount count
+  refine ⟨rfl,
+    HostReturnGrid.implements_all_dispatch p rfl rfl cap width reach w init hinit hfresh staged,
+    HostReturnGrid.completes p rfl cap width reach w init hfresh,
+    HostReturnGrid.can_complete_from_every_prefix p cap width reach w init⟩
+
+/-- Single-scheduler full-grid combine correctness with explicit per-rank host-return observation
+under arbitrary `reach : ShmemReach` (both `.ownRank` and `.global`, no direct `CountingEdge` HB
+step — the delivery-to-quiet wait enters only through the signed M6 `QuietCompletionEdge`),
+given any completed dispatch run of the host-return launch. -/
+theorem hostReturn_combine_correct (W e M H bank rcD rcC : Nat)
+    (count : Nat → Nat → Nat) (reachD reachC : ShmemReach) (wD wC : CellWrites)
+    (initD initC : DistState)
+    (ep : 0 < e)
+    (cap : (dispatchParams Bool.true W e M H bank rcD count).FitsCapacity)
+    (width : 0 < H)
+    (hinitC : (combineParams Bool.true W e M H bank rcC count).InitializedSignals initC)
+    (hfreshC : FreshSignals (combineParams Bool.true W e M H bank rcC count) initC)
+    (staged : HeaderInput W e count initD)
+    {csD fD}
+    (runD : Run (hostReturnLaunch (dispatchParams Bool.true W e M H bank rcD count) reachD wD)
+      ((hostReturnLaunch (dispatchParams Bool.true W e M H bank rcD count) reachD wD).initial initD)
+      csD fD)
+    (doneD : Complete fD) :
+    let pC := combineParams Bool.true W e M H bank rcC count
+    let lC := hostReturnLaunch pC reachC wC
+    lC.reach = reachC ∧
+    ImplementsAll lC initC (fun fC =>
+      (∀ d : Fin W, Occurrence.segment (hostActor d) (hostReadSet pC d) ∅ ∈ fC.history) ∧
+      let L := HostLayout.combine W e bank (Delivered.headerRead fD.mem)
+      L = (HostLayout.compact W e count).transpose ∧
+      AllToAllV L
+        (HostLayout.hostPacked e M bank (Delivered.headerRead fD.mem)
+          (Delivered.tensor (H := H) initC "src"))
+        (Delivered.tensor (H := H) fC.mem "dst")) ∧
+    Completes lC initC ∧
+    CanCompleteFromEveryPrefix lC initC := by
+  let pD := dispatchParams Bool.true W e M H bank rcD count
+  let pC := combineParams Bool.true W e M H bank rcC count
+  have capC : pC.FitsCapacity := cap
+  refine ⟨rfl,
+    HostReturnGrid.implements_all_combine pD pC rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      ep cap width reachD reachC wD wC initD initC hinitC hfreshC staged runD doneD,
+    HostReturnGrid.completes pC rfl capC width reachC wC initC hfreshC,
+    HostReturnGrid.can_complete_from_every_prefix pC capC width reachC wC initC⟩
+
+/-- Single-scheduler full-grid host-return round-trip correctness: composing any completed dispatch
+run with any completed combine run of `hostReturnLaunch` restores every routed row `(s, d, i, j)`
+to rank `s`'s original expert-sorted position across all `W × W` routes and all `H` columns. -/
+theorem hostReturn_roundTrip_correct (W e M H bank rcD rcC : Nat)
+    (count : Nat → Nat → Nat) (reachD reachC : ShmemReach) (wD wC : CellWrites)
+    (initD initC : DistState)
+    (ep : 0 < e)
+    (cap : (dispatchParams Bool.true W e M H bank rcD count).FitsCapacity)
+    (width : 0 < H)
+    (staged : HeaderInput W e count initD)
+    {csD fD csC fC}
+    (runD : Run (hostReturnLaunch (dispatchParams Bool.true W e M H bank rcD count) reachD wD)
+      ((hostReturnLaunch (dispatchParams Bool.true W e M H bank rcD count) reachD wD).initial initD)
+      csD fD)
+    (doneD : Complete fD)
+    (runC : Run (hostReturnLaunch (combineParams Bool.true W e M H bank rcC count) reachC wC)
+      ((hostReturnLaunch (combineParams Bool.true W e M H bank rcC count) reachC wC).initial initC)
+      csC fC)
+    (doneC : Complete fC)
+    (handoff : Delivered.tensor (n := W) (H := H) initC "src" =
+      Delivered.tensor (n := W) (H := H) fD.mem "dst")
+    (s d : Fin W) (i : Nat) (hi : i < HostLayout.rows e count s d) (j : Fin H) :
+    Delivered.tensor (n := W) (H := H) fC.mem "dst" s
+        ((HostLayout.compact W e count).sendOffset s d + i, j) =
+      Delivered.tensor (n := W) (H := H) initD "src" s
+        ((HostLayout.compact W e count).sendOffset s d + i, j) :=
+  HostReturnGrid.completed_roundTrip
+    (dispatchParams Bool.true W e M H bank rcD count)
+    (combineParams Bool.true W e M H bank rcC count)
+    rfl rfl rfl rfl rfl rfl rfl rfl ep cap width reachD reachC wD wC initD initC staged
+    runD doneD runC doneC handoff s d i hi j
+
+/-- Full-grid missing-quiet negative on any active payload route `q = (s, d)` of `hostReturnLaunch`
+(`withQuiet = false`, both dispatch and combine, arbitrary `reach : ShmemReach`): dropping the
+issuer quiet breaks both `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin` `Fault` with stale
+pre-delivery payload cell and a signed `DataRace` persisting in a `Complete` execution. -/
+theorem hostReturn_unquiet_data_race (p : GridParams) (hnoQ : p.withQuiet = Bool.false)
+    (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites)
+    (init : DistState) (q : Delivered.Route p.W) (idx : Nat)
+    (hidx : idx < p.layout.count q.1 q.2 * p.H) :
+    (∃ csMid mid o,
+      Run (hostReturnLaunch p reach w) ((hostReturnLaunch p reach w).initial init) csMid mid ∧
+      mid.pc (hostActor q.2) = some (.ready 2) ∧
+      Occurrence.issued (hostActor q.2) (hostJoin p.W q.2) ∈ mid.history ∧
+      o ∈ mid.pending ∧ o.owner = Delivered.owner q ∧ o.transfer = p.dataTx q ∧
+      InFlight mid.trace (Delivered.dest Delivered.payload p.layout p.H p.dstBase q idx) ∧
+      mid.mem.cell (Delivered.dest Delivered.payload p.layout p.H p.dstBase q idx) =
+        init.cell (Delivered.dest Delivered.payload p.layout p.H p.dstBase q idx) ∧
+      Fault (hostReturnLaunch p reach w) mid ∧
+      ∃ copied raced,
+        step (hostReturnLaunch p reach w) mid (.delivery o.start) copied ∧
+        step (hostReturnLaunch p reach w) copied (.agent (hostActor q.2)) raced ∧
+        DataRace (hostReturnLaunch p reach w) raced.history ∧
+        ∃ csDone done_, Run (hostReturnLaunch p reach w) raced csDone done_ ∧
+          Complete done_ ∧ DataRace (hostReturnLaunch p reach w) done_.history) ∧
+    ¬ DRF (hostReturnLaunch p reach w) init ∧
+    ¬ Safe (hostReturnLaunch p reach w) init :=
+  HostReturnGrid.unquiet_data_race_and_fault p hnoQ cap width reach w init q idx hidx
+
+/-- Full-grid missing-quiet negative on any dispatch split-header route `q = (s, d)` of
+`hostReturnLaunch` (`withQuiet = false`, even when `layout.count s d = 0`, arbitrary `reach`):
+dropping the issuer quiet breaks both `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin`
+`Fault` with stale pre-delivery header cell and a signed `DataRace` persisting in a `Complete`
+execution. -/
+theorem hostReturn_unquiet_header_race (p : GridParams) (hcomb : p.combine = Bool.false)
+    (hnoQ : p.withQuiet = Bool.false)
+    (cap : p.FitsCapacity) (width : 0 < p.H) (reach : ShmemReach) (w : CellWrites)
+    (init : DistState) (q : Delivered.Route p.W) (idx : Nat) (hidx : idx < p.e + 1) :
+    (∃ csMid mid o,
+      Run (hostReturnLaunch p reach w) ((hostReturnLaunch p reach w).initial init) csMid mid ∧
+      mid.pc (hostActor q.2) = some (.ready 2) ∧
+      Occurrence.issued (hostActor q.2) (hostJoin p.W q.2) ∈ mid.history ∧
+      o ∈ mid.pending ∧ o.owner = Delivered.owner q ∧ o.transfer = p.headerTx q ∧
+      InFlight mid.trace (Delivered.dest Delivered.headers (Delivered.headerLayout p.W p.e) 1
+        (p.bank * (p.W * p.e + p.W)) q idx) ∧
+      mid.mem.cell (Delivered.dest Delivered.headers (Delivered.headerLayout p.W p.e) 1
+        (p.bank * (p.W * p.e + p.W)) q idx) =
+        init.cell (Delivered.dest Delivered.headers (Delivered.headerLayout p.W p.e) 1
+        (p.bank * (p.W * p.e + p.W)) q idx) ∧
+      Fault (hostReturnLaunch p reach w) mid ∧
+      ∃ copied raced,
+        step (hostReturnLaunch p reach w) mid (.delivery o.start) copied ∧
+        step (hostReturnLaunch p reach w) copied (.agent (hostActor q.2)) raced ∧
+        DataRace (hostReturnLaunch p reach w) raced.history ∧
+        ∃ csDone done_, Run (hostReturnLaunch p reach w) raced csDone done_ ∧
+          Complete done_ ∧ DataRace (hostReturnLaunch p reach w) done_.history) ∧
+    ¬ DRF (hostReturnLaunch p reach w) init ∧
+    ¬ Safe (hostReturnLaunch p reach w) init :=
+  HostReturnGrid.unquiet_header_race_and_fault p hcomb hnoQ cap width reach w init q idx hidx
+
+#axiomsClean dispatch_correct
+#axiomsClean combine_correct
+#axiomsClean roundTrip_correct
+#axiomsClean quiet_orders_issuer
+#axiomsClean unquiet_allows_early_signal
+#axiomsClean host_read_race_separation
+#axiomsClean hostReturn_dispatch_correct
+#axiomsClean hostReturn_combine_correct
+#axiomsClean hostReturn_roundTrip_correct
+#axiomsClean hostReturn_unquiet_data_race
+#axiomsClean hostReturn_unquiet_header_race
+#print_trust_assumptions dispatch_correct
+#print_trust_assumptions combine_correct
+#print_trust_assumptions roundTrip_correct
+#print_trust_assumptions quiet_orders_issuer
+#print_trust_assumptions unquiet_allows_early_signal
+#print_trust_assumptions host_read_race_separation
+#print_trust_assumptions hostReturn_dispatch_correct
+#print_trust_assumptions hostReturn_combine_correct
+#print_trust_assumptions hostReturn_roundTrip_correct
+#print_trust_assumptions hostReturn_unquiet_data_race
+#print_trust_assumptions hostReturn_unquiet_header_race
+end VeriTile.Bench.T04

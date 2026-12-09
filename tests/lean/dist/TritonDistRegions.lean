@@ -1422,8 +1422,48 @@ theorem secondRound :
       .fence (.shmem .release),Frontend.RegionHandoff.threadExit perCta c] := by
   exact ⟨by rfl',by rfl'⟩
 
+/-! A13 against W4 (#800): a CTA with thread programs cannot use the CTA-level
+barriers of the non-cooperative grid barrier body. -/
+
+private def w4AfterRegion (p : RegionName) : Body := triton {
+  pid = tl.program_id(0)
+  with dl.simt_exec_region() as (t,n) { libshmem_device.fence() }
+  barrier_on_this_grid(p, false)
+}
+
+/-- The events a cursor issues, until it finishes (`some true`), has no
+projection (`some false`) or runs out of fuel (`none`). -/
+private noncomputable def issued (args : LaunchArgs) :
+    Nat → Cursor → BlockState → List Event × Option Bool
+  | 0, _, _ => ([], none)
+  | fuel + 1, pc, state =>
+    match pc.prepare args state with
+    | none => ([], some Bool.false)
+    | some cut =>
+      match cut.next with
+      | none => ([], some Bool.true)
+      | some (g, rest) =>
+        let (es, r) := issued args fuel (rest.resume g []) cut.evaluated.state
+        (g.head.event :: es, r)
+
+set_option maxRecDepth 16000 in
+set_option maxHeartbeats 3000000 in
+/-- The CTA program that `regionPrograms` builds, with real A14 handoff words,
+issues its entry and exit handoffs and then has no projection at the W4 site. -/
+theorem w4RegionKernelUnprojected :
+    let c : Cta := ⟨0,[1]⟩
+    let body := w4AfterRegion "grid"
+    ((body.regionPrograms (roleArgs c) 2 initial globalCells ∅ perCta wordsValid
+        (fun _ _ _ _ => ⟨rfl,rfl⟩)).bind (·.head?)).map
+      (fun args => (args.agent, issued args 8 body.start
+        { (default : BlockState) with pids := DistState.programIds c.pid })) =
+      some (.cta c, ([Frontend.RegionHandoff.ctaEntry perCta c,
+        Frontend.RegionHandoff.ctaExit perCta c 1 2], some Bool.false)) := by
+  rfl'
+
 #axiomsClean actualRosters
 #axiomsClean secondRound
+#axiomsClean w4RegionKernelUnprojected
 #axiomsClean regionEvent_sameCta
 
 namespace K4Run

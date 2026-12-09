@@ -61,7 +61,7 @@ theorem no_hb_after_quiet {P : Type} (l : Launch P) (h : History) (p : Addr) (i 
     rcases Relation.reflTransGen_iff_eq_or_transGen.mp rest with eq | later
     · exact le_of_eq eq.symm
     · exact le_of_lt (hb_lt later)
-  obtain ⟨x, y, hx, hy, lt, po | round | delivery | sync | count⟩ := edge
+  obtain ⟨x, y, hx, hy, lt, po | round | delivery | sync | count | m6 | quiet⟩ := edge
   all_goals
     rw [here] at hx
     obtain rfl := Option.some.inj hx
@@ -84,6 +84,10 @@ theorem no_hb_after_quiet {P : Type} (l : Launch P) (h : History) (p : Addr) (i 
     simp [here, Occurrence.event?] at src
     obtain ⟨_, rfl⟩ := src
     simp [quiet.2.1] at bump
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    simp [here, Occurrence.event?] at del
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
+    simp [here, Occurrence.event?] at del
 
 /-- A load or a wait of a word by `prog`, then an atomic write of the same
 word by another program before `prog` runs again: an unordered atomic pair. -/
@@ -137,7 +141,7 @@ def MuteOcc (x : Occurrence) : Prop := ∀ a e, x.event? = some (a, e) → Mute 
 theorem mute_edge {P : Type} {l : Launch P} {h : History} {p : Addr} {m k : Nat} {prog : Agent}
     {x : Occurrence} (hx : h[m]? = some x) (mine : x.program? = some prog) (mute : MuteOcc x)
     (edge : DirectHB l h p m k) : ∃ y, h[k]? = some y ∧ y.program? = some prog := by
-  obtain ⟨x', y, hx', hy, lt, po | round | delivery | sync | count⟩ := edge
+  obtain ⟨x', y, hx', hy, lt, po | round | delivery | sync | count | m6 | quiet⟩ := edge
   all_goals
     rw [hx] at hx'
     obtain rfl := Option.some.inj hx'
@@ -157,6 +161,12 @@ theorem mute_edge {P : Type} {l : Launch P} {h : History} {p : Addr} {m k : Nat}
     simp [hx] at src
     have := (mute a ev src).2.1
     simp [this] at bump
+  · obtain ⟨_, _, _, del⟩ := m6.delivered
+    rw [hx] at del; cases del
+    simp [Occurrence.program?] at mine
+  · obtain ⟨_, _, _, del⟩ := quiet.delivered
+    rw [hx] at del; cases del
+    simp [Occurrence.program?] at mine
 
 /-- From an occurrence of `prog`, happens-before cannot leave `prog` while all
 its occurrences up to the target are mute. -/

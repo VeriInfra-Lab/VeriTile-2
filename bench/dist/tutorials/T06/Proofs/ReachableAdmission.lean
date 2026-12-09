@@ -2,7 +2,7 @@ import bench.dist.tutorials.T06.Proofs.FourJudgment
 import bench.dist.tutorials.T06.Proofs.StreamSafety
 
 /-! `Call.RunAdmitted` on every reachable history of the three T06 launches
-whose barrier proxies run the unsigned §5.9 plan: `WorldBarrier.launch`,
+whose barrier proxies run the §5.9 plan: `WorldBarrier.launch`,
 `ReturnToReader.launch` and `FourStream.launch`. Each extends the phase launch
 by quiet events only (`PlanExtension`), and its proxies' segments access no cell. -/
 
@@ -131,7 +131,7 @@ private theorem admission_of {w extra l} (ext : PlanExtension w extra l) {init c
 
 /-- On every reachable prefix of the four-rank phase launch `WorldBarrier.launch`
 (the K12 puts and the four proxies, cited by `BarrierOrder`, `BarrierSweep` and
-`WorldRun`), the unsigned §5.9 team follows its plan and each proxy arrives at
+`WorldRun`), the §5.9 team follows its plan and each proxy arrives at
 most once. The registered B3(b) joins supply the host-side part of admission. -/
 theorem reachable_admission {w init cs f} (r : Fin 4)
     (run : Run (launch Bool.true w) ((launch Bool.true w).initial init) cs f)
@@ -150,7 +150,7 @@ open VeriTile.Dist VeriTile.Dist.HostBarrier WorldBarrier
 open private extended all_paths from bench.dist.tutorials.T06.Proofs.StreamSafety
 
 /-- On every reachable prefix of the PE3 return-to-reader launch, for either
-final reader, the unsigned §5.9 team follows its plan and each proxy arrives at
+final reader, the §5.9 team follows its plan and each proxy arrives at
 most once; the barrier proxy's marker release after its GE4 wait is on no
 barrier counter. The registered B3(b) joins supply the host-side part. -/
 theorem reachable_admission {tma w init cs f} (r : Fin 4)
@@ -174,7 +174,7 @@ open private all_paths extended from bench.dist.tutorials.T06.Proofs.FourSafety
 open private proxyRole from bench.dist.tutorials.T06.Proofs.FourStream
 
 /-- On every reachable prefix of the four-rank, one-word K12-to-reader
-launch, the unsigned §5.9 team follows its plan and each proxy arrives at
+launch, the §5.9 team follows its plan and each proxy arrives at
 most once. The repaired host's registered B3(b) joins supply the host-side
 part of admission. The earlier K11 invocations are separate launches. -/
 theorem reachable_admission {tma w init cs f} (r : Fin 4)

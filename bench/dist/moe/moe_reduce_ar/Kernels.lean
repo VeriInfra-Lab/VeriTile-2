@@ -87,9 +87,10 @@ def producerPublishSig : CallSignature where
   scalars := [("group_id", .integer), ("num_block_m", .integer), ("tiles_n_this_group", .integer)]
 
 -- Counter-publication excerpts with no closing `__syncthreads()`: `nonPersistentPublish`
--- ends its kernel (`D5:395-401`), while `persistentPublish` (`D5:476-482`) closes the
--- persistent loop body (`D5:438`) so only the excerpt is terminal. Keep the ordinary IR
--- for source correspondence only; a proof over the persistent loop must not reuse it.
+-- ends its kernel (`D5:395-401`, A14 exception E3 extended on E5-style `counterCut`-only
+-- conditions under `#1273`), while `persistentPublish` (`D5:476-482`, A14 exception E4)
+-- closes the persistent loop body (`D5:438`) so only the excerpt is terminal; E4 remains
+-- source correspondence only and a proof over the persistent loop must not reuse it.
 set_option tritonDist.inferImplicitRegions false in
 def nonPersistentPublish (counter_ptr barrier_ptr : RegionName) : Body :=
   with_triton_signature producerPublishSig in triton {

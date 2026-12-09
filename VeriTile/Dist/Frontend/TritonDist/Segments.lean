@@ -652,8 +652,6 @@ private def quoteComposedCall (raw : Syntax) (operand : QuoteOperand) :
     match (⟨raw[0]⟩ : TSyntax `commonCallStmt) with
     | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, $flag:tritonExpr))
     | `(commonCallStmt| barrier_on_this_grid($p:tritonExpr, use_cooperative=$flag:tritonExpr)) =>
-      if let `(tritonExpr| false) := flag then
-        throwErrorAt flag "barrier_on_this_grid: non-cooperative W4 body is not supported (#800)"
       discard (operand .address p)
       let flag ← operand .value flag
       return ← `(Call.gridBarrier $flag)
@@ -1956,6 +1954,8 @@ structure Cursor where
   wholeSimt : Bool := Bool.false
   /-- Dynamic occurrence counter for opt-in warp-premise calls (`laneid`, shuffles). -/
   warpStep : Nat := 0
+  /-- Inside the poll loop of a W4 grid barrier (#800). -/
+  gridPoll : Bool := Bool.false
 
 def Body.start (body : Body) : Cursor :=
   { work := [.code body.nodes], wholeSimt := body.wholeSimt }
@@ -2570,6 +2570,100 @@ theorem regionEvent_sameCta {w : RegionHandoff.Words} {sep : w.Separated}
   obtain ⟨_, ac, bc⟩ := RegionHandoff.sameCta_of_shared_access sep accessA accessB
   exact ⟨ma.val.1, by simpa only [ma.property] using ac, by simpa only [mb.property] using bc⟩
 
+/-! ### W4: the non-cooperative grid barrier (#800)
+
+Outside a cooperative launch, `barrier_on_this_grid(ptr, False)` calls
+`unsafe_barrier_on_this_grid(ptr)` (nvidia `common_ops.py` L138–L142 at TD
+`7908e4ea`), and W4 gives the call the meaning of that body (L61–L85):
+1. `__syncthreads()` (L65);
+2. the CTA master adds `nb` to the `uint32` word with
+   `atomic_add(scope="gpu", semantic="release")` (L76, A1(b)) and keeps the
+   old value; `nb` is `0x80000000 − (expected − 1)` on the GPU master and `1`
+   elsewhere, with `expected` the product of `tl.num_programs` (L66–L75);
+3. the master reads the word with `ld_acquire` (W1: a plain load) until bit
+   31 of `old ^ current` is set (L80–L83);
+4. `__syncthreads()` (L85).
+Under A13 the whole CTA is one agent, so the CTA issues the master's update
+and loads; the update stays an `AtomicOp` site event of the CTA (#696). The
+word holds `nat` cells: bit 31 of a sum depends only on its value modulo
+`2^32`, so the poll agrees with the `uint32` reading. Each poll iteration
+emits one load; the site re-enters itself as cursor work. -/
+
+private def w4Old (site : CallSite) : ResultRegister := ⟨s!"w4#old{site.id}", .nat, []⟩
+private def w4Cur (site : CallSite) : ResultRegister := ⟨s!"w4#cur{site.id}", .nat, []⟩
+
+/-- `0x80000000`, the bit the poll compares (L82). -/
+def w4HighBit : Nat := 2 ^ 31
+
+/-- The master's addend (L66–L75). The GPU master has every program id zero. -/
+def w4Addend (pids numPids : Nat → Nat) : Option Nat := do
+  let expected := numPids 0 * numPids 1 * numPids 2
+  guard (0 < expected && expected ≤ w4HighBit)
+  return if pids 0 + pids 1 + pids 2 = 0 then w4HighBit - (expected - 1) else 1
+
+/-- L82: the master keeps polling while bit 31 of `old ^ current` is clear. -/
+def w4Polling (old current : Nat) : Bool := (old ^^^ current) &&& w4HighBit == 0
+
+/-- The scalar barrier word. A word with a declared signal-storage reading is
+refused: the update is a `nat` add, not a typed flag update. -/
+private def w4Word (args : LaunchArgs) (state : BlockState) (site : CallSite) : Option Addr := do
+  let reg ← site.operandTypes.find? (·.dtype == .ptr)
+  guard reg.shape.isEmpty
+  let addr ← pointerAddr args.agent (← readOperand state reg 0)
+  guard (AccessibleAt args.symmetric args.agent addr)
+  guard (args.signalRegion addr).isNone
+  return addr
+
+private def w4Load (site : CallSite) (addr : Addr) : Work :=
+  .emit { head := .mk (.access .load addr .plain) none
+          readLane := some ⟨w4Cur site, 0, Bool.true, none⟩ }
+
+/-- On first entry: the opening barrier, the update and the first load. In
+the poll: another load, or the closing barrier once bit 31 differs. -/
+private def lowerW4 (args : LaunchArgs) (pc : Cursor) (state : BlockState)
+    (site : CallSite) : Option (Cursor × List Work) := do
+  let .cta c := args.agent | none
+  guard args.wholeCta
+  -- A13: a CTA with thread programs (A14 handoff words) has no CTA-level barrier.
+  guard args.handoffWords.isNone
+  let addr ← w4Word args state site
+  let phase := pc.ctaPhase + 1
+  let barrier := (LanguageExtra.Barrier.events ⟨c, ⟨phase, 1⟩⟩).map singleton
+  if pc.gridPoll then do
+    let old ← natReg state (w4Old site).name
+    let current ← natReg state (w4Cur site).name
+    if w4Polling old current then pure (pc, [w4Load site addr, .code [.site site]])
+    else pure ({ pc with ctaPhase := phase, gridPoll := Bool.false }, barrier)
+  else do
+    let nb ← w4Addend state.pids state.numPids
+    pure ({ pc with ctaPhase := phase, gridPoll := Bool.true }, barrier ++
+      [.emit { head := .atomic addr (.atomic .gpu .release) (.add .nat nb)
+               readLane := some ⟨w4Old site, 0, Bool.true, none⟩ },
+       w4Load site addr, .code [.site site]])
+
+/-- `lowerW4` keeps the pending work and the returned register. -/
+private theorem lowerW4_cursor {args : LaunchArgs} {pc k : Cursor} {state : BlockState}
+    {site : CallSite} {work : List Work} (h : lowerW4 args pc state site = some (k, work)) :
+    k.work = pc.work ∧ k.returned = pc.returned := by
+  unfold lowerW4 at h
+  split at h
+  · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      split at h <;> cases h <;> exact ⟨rfl, rfl⟩
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; exact ⟨rfl, rfl⟩
+  · cases h
+
+
+/-- The value of the `use_cooperative` operand. -/
+private def gridFlag (state : BlockState) (site : CallSite) (flag : Syntax) : Option Bool := do
+  let reg ← site.operandType flag
+  return (← state.regs .bool [] reg.name).data PUnit.unit
+
 private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) : Option (Cursor × List Work) :=
   match site.call with
@@ -2593,12 +2687,13 @@ private def lowerSite (args : LaunchArgs) (pc : Cursor) (state : BlockState)
       let n := if width then args.threadCount else t
       return [writeCode (← scalarResult site n)]).map fun work => (pc, work)
   | .gridBarrier flag =>
+    -- W4 supplies no grid rendezvous: a false flag lowers the helper body.
+    if pc.gridPoll || gridFlag state site flag == some Bool.false then
+      lowerW4 args pc state site else
     let phase := pc.gridPhase + 1
     (do
       let reg ← site.operandType flag
       let value ← state.regs .bool [] reg.name
-      -- W4 supplies no grid rendezvous. The fallback helper's runtime polling
-      -- loop has no projection through the current frontend.
       guard (value.data PUnit.unit)
       let .cta _ := args.agent | none
       guard args.wholeCta
@@ -2672,8 +2767,11 @@ private theorem lowerSite_congr {args : LaunchArgs} {pc : Cursor} {site : CallSi
       scalarAddress s site { args with agent := agent } = scalarAddress t site { args with agent := agent } := by
     funext src
     simp only [scalarAddress, operandAddress, value]
+  have pids : s.pids = t.pids := agree.pids
+  have numPids : s.numPids = t.numPids := agree.numPids
   cases h : site.call <;> simp only [lowerSite, h, lowerDL, lowerShmem, lowerExtra,
-    bytesHere, bytes, natOperand, nv, value, address, scalar, scalarAt, regs]
+    bytesHere, bytes, natOperand, nv, value, address, scalar, scalarAt, regs,
+    lowerW4, w4Word, gridFlag, natReg, readOperand, pids, numPids]
 
 #print axioms lowerSite_congr
 
@@ -2982,9 +3080,11 @@ private theorem lowerSite_returned {args pc state site k work}
   · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
     cases result
     rfl
-  · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
-    cases result
-    rfl
+  · split at h
+    · exact (lowerW4_cursor h).2
+    · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
+      cases result
+      rfl
 
   · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
     cases result; rfl
@@ -3603,6 +3703,42 @@ private theorem mapM_option_mem {α β : Type} {f : α → Option β} {xs : List
     · obtain ⟨x', hx', hfx'⟩ := ih hys' hy'
       exact ⟨x', List.mem_cons_of_mem _ hx', hfx'⟩
 
+/-- Every work item of `lowerW4` is well formed (#828): singletons, the update
+and loads of the CTA itself, and the site's own re-entry. -/
+private theorem lowerW4_work {args : LaunchArgs} {pc k : Cursor} {state : BlockState}
+    {site : CallSite} {work : List Work} (h : lowerW4 args pc state site = some (k, work)) :
+    ∀ w ∈ work, w = .code [.site site] ∨ ∃ g : SiteGroup, w = .emit g ∧ g.tail = [] ∧
+      (g.head.withinAgent args.agent) := by
+  have load (addr : Addr) : ∃ g : SiteGroup, w4Load site addr = .emit g ∧ g.tail = [] ∧
+      g.head.withinAgent args.agent := ⟨_, rfl, rfl, trivial⟩
+  have bar (e : Event) : ∃ g : SiteGroup, singleton e = .emit g ∧ g.tail = [] ∧
+      g.head.withinAgent args.agent := ⟨_, rfl, rfl, trivial⟩
+  unfold lowerW4 at h
+  split at h
+  · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨addr, _, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      split at h <;> cases h <;> intro w hw
+      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+        rcases hw with rfl | rfl
+        · exact .inr (load addr)
+        · exact .inl rfl
+      · obtain ⟨e, _, rfl⟩ := List.mem_map.mp hw
+        exact .inr (bar e)
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+      cases h; intro w hw
+      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with hw | rfl | rfl | rfl
+      · obtain ⟨e, _, rfl⟩ := List.mem_map.mp hw
+        exact .inr (bar e)
+      · exact .inr ⟨_, rfl, rfl, trivial⟩
+      · exact .inr (load addr)
+      · exact .inl rfl
+  · cases h
+
 private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {state : BlockState}
     {site : CallSite} {work : List Work}
     (hmode : Call.atomicCasModes site.call = Bool.true)
@@ -3746,6 +3882,12 @@ private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {stat
         cases hws; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact writeCode_valid _ _⟩
   | gridBarrier _ =>
     simp only [hc] at h
+    split at h
+    · refine ⟨(lowerW4_cursor h).1, fun w hw => ?_⟩
+      rcases lowerW4_work h w hw with rfl | ⟨g, rfl, tl, within⟩
+      · show Nodes.atomicCasModes [.site site] = Bool.true
+        simp [Nodes.atomicCasModes, Node.atomicCasModes, Call.atomicCasModes, hc]
+      · exact ⟨.inl tl, within, by simp [tl]⟩
     obtain ⟨ws, hws, hpair⟩ := Option.map_eq_some_iff.mp h
     cases hpair
     obtain ⟨_, _, hws⟩ := Option.bind_eq_some_iff.mp hws

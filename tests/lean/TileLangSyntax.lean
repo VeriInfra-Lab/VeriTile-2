@@ -79,7 +79,7 @@ run_cmd
     (direct.replace "@tilelang.jit" "@tilelang.jit(pass_configs={\"tl.disable_warp_specialized\": True})",
       direct.replace "@tilelang.jit" "@tilelang.jit(pass_configs={\"unlisted\": True})"),
     (eager "T.gemm(X, Y, X, policy=a)", eager "T.gemm(X, Y, X, policy=a, policy=b)"),
-    (eager "T.gemm(X, Y, X, policy=a)", eager "T.gemm(X, Y, X, other=a)"),
+    (eager "T.gemm(X, Y, X, policy=a)", eager "T.gemm(X, Y, X, mbar=a)"),
     (eager "T.copy(X, Y)", eager "T.copy(X, Y, 1)"),
     (eager "T.mbarrier_arrive(mbarrier=X)", eager "T.mbarrier_arrive(mbarrier=X, X)"),
     (eager "T.copy(X, Y)", eager "T.copy(X, unknown(Y))"),
@@ -162,7 +162,13 @@ run_cmd
       "Z = T.alloc_barrier(X)", "Z = T.log2(X)", "Z = math.ceil(X)", "Z = T.if_then_else(X,Y,X)"] do
     checkAdmission (eager primitive) true
     let mutated := (primitive.dropEnd 1).toString ++ ",unknown_kw=0)"
-    checkAdmission (eager mutated) false
+    -- #88, #89: a keyword outside a tile operator's or synchronization call's pinned
+    -- signature fails to parse.
+    if ["T.clear(", "T.use_swizzle(", "T.annotate_layout(", "T.copy(", "T.fill(", "T.atomic_add(",
+        "T.reduce_", "T.gemm(", "T.mbarrier_"].any (fun (p : String) => primitive.startsWith p) then
+      parseFails (eager mutated)
+    else
+      checkAdmission (eager mutated) false
   -- #1022: `T.empty` only as a top-level prelude statement; in the kernel `T.Arg` fails.
   checkAdmission (eager "Z = T.empty([1],T.float16)") false
   checkAdmission (eager "T.clear(X)") true

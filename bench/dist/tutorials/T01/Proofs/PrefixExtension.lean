@@ -157,8 +157,10 @@ theorem output_at_retired_word {P} (l : Launch P) (rd : DL.WaitReading) (s t : D
   rcases order with even | odd <;> omega
 
 /-- A complete physical signal table certifies every output cell on both PEs
-for any classified protocol path. Slots 0–8 retire 64 generations and slots
-9–31 retire 63. The caller observes the table without inspecting role cursors. -/
+for any role-local `GridStep` path (with any `Launch` parameter). Slots 0–8 retire 64 generations and slots
+9–31 retire 63. The caller observes the table without inspecting role cursors.
+The refinement of the fixed T01 host launch (`hostLaunch rd physicalWriter`) into `GridStep` and terminal table from `Complete`
+are proved separately in `WholeBridge.lean`. -/
 theorem output_of_terminal_words {P} (l : Launch P) (rd : DL.WaitReading) (s t : DistState) (cs : Grid)
     (zero : ∀ (d : Fin 2) (p : Fin slots), (s.cell (sig d p)).readAs .nat = some 0)
     (finiteInput : ∀ (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTrace.Lane),

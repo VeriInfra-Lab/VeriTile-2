@@ -1326,7 +1326,7 @@ private theorem arStore_exec (vFinal : Tile .bf16 [1, 1]) (s : BlockState)
 open private DistState.write DistState.project ViewName.unpack ViewName.spaceAt ViewName.ctaSpace ViewName.splitPrefix ViewName.joinPrefix from VeriTile.Dist.State
 open private Advance Advance.more Advance.cut visitWork visitNodes visitNode visitSite visitIterations Prefix.run lowerSite
   lowerDL lowerExtra threadCoord CallSite.operandType CallSite.checkedReading operandName readOperand pointerAddr operandAddress operandValue
-  operandNat scalarAddress iterationBindings intReg natReg noAtomicStmt from VeriTile.Dist.Frontend.TritonDist.Segments
+  operandNat scalarAddress iterationBindings intReg natReg noAtomicStmt gridFlag from VeriTile.Dist.Frontend.TritonDist.Segments
 open private prepareIn enterDist from VeriTile.Staging.Dist.TritonDistProgram
 
 private theorem prepare_enter_eq (r p : Fin 2) (k : Cursor)
@@ -1379,12 +1379,17 @@ private theorem lowerSite_dl_congr {args : LaunchArgs} {pc : Cursor} {s t : Bloc
 
 private theorem lowerSite_gridBarrier_congr {args : LaunchArgs} {pc : Cursor} {s t : BlockState}
     {site : CallSite} {flag : Lean.Syntax} (hc : site.call = .gridBarrier flag)
+    (hpoll : pc.gridPoll = Bool.false)
+    (htrue : ∀ r, CallSite.operandType site flag = some r → s.regs .bool [] r.name = some (Tile.scalar Bool.true))
     (h : ∀ r, CallSite.operandType site flag = some r → s.regs .bool [] r.name = t.regs .bool [] r.name) :
     lowerSite args pc s site = lowerSite args pc t site := by
   unfold lowerSite; rw [hc]; dsimp only
   cases ho : CallSite.operandType site flag with
-  | none => rfl
-  | some r => simp only [bind, Option.bind, h r ho]
+  | none => simp [gridFlag, ho, hpoll]
+  | some r =>
+    have hs := htrue r ho
+    have ht := (h r ho).symm.trans hs
+    simp [gridFlag, ho, hpoll, hs, ht]
 
 private theorem lowerSite_extra_congr {args : LaunchArgs} {pc : Cursor} {s t : BlockState}
     {site : CallSite} {c : LanguageExtra.Call}
@@ -2045,7 +2050,12 @@ private theorem cut1_prepare_p1 (r : Fin 2) (s : BlockState) (hc : CoreRegs 1 s)
         refine ⟨s6, by simp [List.getElem!_eq_getElem?_getD, hn], ?_⟩
         have hs : s6 = (match (loopBody[9]? : Option Node) with | some (.site x) => x | _ => s6) := by simp [hn]
         rw [lowerSite_gridBarrier_congr (t := t) (flag := match s6.call with | .gridBarrier f => f | _ => .missing)
-          (by rw [hs]; rfl')
+          (by rw [hs]; rfl') rfl
+          (fun reg hreg => by
+            have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
+                some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
+            rw [hflag] at hreg; injection hreg with hr; subst hr
+            exact ha1)
           (fun reg hreg => by
             have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
                 some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
@@ -2583,7 +2593,12 @@ private theorem cut4_prepare_10 (s : BlockState) :
         refine ⟨s6, by simp [List.getElem!_eq_getElem?_getD, hn], ?_⟩
         have hs : s6 = (match (loopBody[9]? : Option Node) with | some (.site x) => x | _ => s6) := by simp [hn]
         rw [lowerSite_gridBarrier_congr (t := t) (flag := match s6.call with | .gridBarrier f => f | _ => .missing)
-          (by rw [hs]; rfl')
+          (by rw [hs]; rfl') rfl
+          (fun reg hreg => by
+            have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
+                some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
+            rw [hflag] at hreg; injection hreg with hr; subst hr
+            exact ha1)
           (fun reg hreg => by
             have hflag : CallSite.operandType s6 (match s6.call with | .gridBarrier f => f | _ => .missing) =
                 some ⟨"__triton_dist_site6_arg1", .bool, []⟩ := by rw [hs]; rfl'
@@ -3047,7 +3062,7 @@ private theorem fireOneStep {s : Config Cursor} {r p : Fin 2} {g : SiteGroup} {k
     (fun y hy => by simp at hy; subst hy; rw [hactor]; simp [cta, Agent.within, Agent.cta?, Agent.rankOf])
     (FireGroup.cons (by rw [hactor]; exact hacc)
       (fun _ q _ _ => no_inFlight_of_no_init hnoInit q)
-      (by rintro ⟨o, ho, _⟩; rw [hpend] at ho; cases ho)
+      (by rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> (rw [hpend] at ho; cases ho))
       hfire (FireGroup.nil _))
   simpa [hpend, Cursor.resume, hread] using hst
 
@@ -3589,14 +3604,16 @@ theorem source_missing_grid_barrier_race :
   have hpre_props : ∀ o ∈ hpre,
       o.program? ≠ some (cta 0 1) ∧
       (∀ ae ∈ o.event?, ae.2.releaseOf?.map Prod.fst ≠ some (.word ⟨.global 0, "gemm_done_flag_ptr", 0⟩)) ∧
-      (∀ ae ∈ o.event?, ae.2.bump?.map Bump.counter ≠ some (.word ⟨.global 0, "gemm_done_flag_ptr", 0⟩)) := by
+      (∀ ae ∈ o.event?, ae.2.bump?.map Bump.counter ≠ some (.word ⟨.global 0, "gemm_done_flag_ptr", 0⟩)) ∧
+      o.program?.isSome := by
     intro o ho
     simp only [hpre, s11, s10, s10a, s9, s9a, hhist8, s7, s7a, s6, s6a, s5, s5a, hhist4, hhist3,
       hhist2, hhist1, s0, Launch.initial, List.nil_append, List.append_assoc, List.mem_append,
       List.mem_cons, List.not_mem_nil, or_false, or_assoc] at ho
     rcases ho with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-      refine ⟨by simp [Occurrence.program?]; decide, fun ae hae => ?_, fun ae hae => ?_⟩ <;>
+      refine ⟨by simp [Occurrence.program?]; decide, fun ae hae => ?_, fun ae hae => ?_,
+        by simp [Occurrence.program?]⟩ <;>
       simp [Occurrence.event?, gWaitGemm, gStoreTopk, gPollTopk, gBumpGrid, gWaitGrid,
         SiteEvent.emission] at hae <;>
       subst hae <;> decide
@@ -3608,7 +3625,7 @@ theorem source_missing_grid_barrier_race :
     have hx_pre : x ∈ hpre := by
       rw [hfin_hist, List.getElem?_append_left (by omega)] at hx
       exact List.mem_of_getElem? hx
-    have ⟨hx_prog, hx_rel, hx_bump⟩ := hpre_props x hx_pre
+    have ⟨hx_prog, hx_rel, hx_bump, hx_some⟩ := hpre_props x hx_pre
     have hy_tail : y = .segment (cta 0 1) ∅ ∅ ∨
         y = .issued (cta 0 1) ((gWaitGemm 0).head.emission (cta 0 1)) ∨
         y = .segment (cta 0 1) rd01 {raceCell} := by
@@ -3619,7 +3636,7 @@ theorem source_missing_grid_barrier_race :
       · rw [h0] at hy; simp at hy; exact Or.inl hy.symm
       · rw [h1] at hy; simp at hy; exact Or.inr (Or.inl hy.symm)
       · rw [h2] at hy; simp at hy; exact Or.inr (Or.inr hy.symm)
-    rcases hkind with ⟨ag, hpx, hpy⟩ | hround | ⟨ag, t, _, hyd⟩ | ⟨ex, ey, c, m, hex, hey, hrel, _, hsync⟩ | hcnt
+    rcases hkind with ⟨ag, hpx, hpy⟩ | hround | ⟨ag, t, _, hyd⟩ | ⟨ex, ey, c, m, hex, hey, hrel, _, hsync⟩ | hcnt | hm6 | hquiet
     · rcases hy_tail with rfl | rfl | rfl <;>
         (simp [Occurrence.program?] at hpy; subst hpy; exact hx_prog hpx)
     · obtain ⟨c, _, _, _, _, _, _, hbar, _, _, _, _, _, _, _, _, hwait, _⟩ := hround
@@ -3645,6 +3662,11 @@ theorem source_missing_grid_barrier_race :
       injection hae with hae'
       rw [← hae'] at hEq
       exact hx_bump _ hEq (by simp [hbump])
+    -- M6 (#1091): both new edges start at a delivery, and every occurrence before 21 is a program occurrence.
+    · obtain ⟨_, _, _, hd⟩ := hm6.delivered
+      rw [hx] at hd; cases hd; simp [Occurrence.program?] at hx_some
+    · obtain ⟨_, _, _, hd⟩ := hquiet.delivered
+      rw [hx] at hd; cases hd; simp [Occurrence.program?] at hx_some
   have hno_hb : ¬ HB sourceLaunch sFinal.history raceCell 20 23 := by
     have hmono : ∀ a b, HB sourceLaunch sFinal.history raceCell a b → 21 ≤ b → 21 ≤ a := by
       intro a b h
