@@ -261,6 +261,8 @@ else
              "lake env lean tests/lean/TileLangSync.lean"
              "lake build tests.lean.TileLangErase"
              "lake env lean tests/lean/TileLangErase.lean"
+             "lake build tests.lean.TileLangParallel"
+             "lake env lean tests/lean/TileLangParallel.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"

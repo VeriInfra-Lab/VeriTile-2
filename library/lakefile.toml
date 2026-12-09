@@ -784,6 +784,7 @@ globs = [
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangErase",
+  "tests.lean.TileLangParallel",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.GridAtomicVacuity",
