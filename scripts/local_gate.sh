@@ -97,6 +97,7 @@ else
              "python3 scripts/check_fork_target.py VeriTileEquiv --replay"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -183,6 +184,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SourceExit tests.lean.dist.T01SourceExit"
              "lake build bench.dist.tutorials.T01.Proofs.WholeBridge tests.lean.dist.T01WholeBridge"
              "lake build bench.dist.tutorials.T01.Proofs.WholeJudgment tests.lean.dist.T01WholeJudgment"
+             "lake build bench.dist.tutorials.T01.Proofs.WholeAppendixCorrespondence tests.lean.dist.T01WholeAppendixCorrespondence"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.SecondTurn"
              "lake build bench.dist.tutorials.T01.Proofs.SecondPublish"
@@ -421,6 +423,8 @@ else
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
   commands+=("lake build NanoGPTGradClip"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
+  commands+=("lake build NanoGPTAllReduceTritonDist"
+             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test")
   commands+=("lake build NanoGPTCrossEntropy"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
@@ -504,6 +508,7 @@ concurrent() {
     "bash tests/interp/run_regression.sh"|"bash tests/interp/run_family_a1.sh"|\
     "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
     *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;

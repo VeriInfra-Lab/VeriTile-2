@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "flash_decode2_phi",
+    "lean": "VeriTile.Bench.Repairs.FlashDecode2.phiKernel",
+    "source": "bench/tritonbench_g/flash_decode2_phi/flash_decode2_phi.py::_fwd_kernel_flash_decode_stage2"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SEQ": 2,
+    "BLOCK_DMODEL": 4
+  },
+  "arguments": [
+    {
+      "parameter": "B_Seqlen",
+      "buffer": "L"
+    },
+    {
+      "parameter": "Mid_O",
+      "buffer": "M"
+    },
+    {
+      "parameter": "Mid_O_LogExpSum",
+      "buffer": "E"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "O"
+    },
+    {
+      "parameter": "stride_mid_ob",
+      "value": 18
+    },
+    {
+      "parameter": "stride_mid_oh",
+      "value": 9
+    },
+    {
+      "parameter": "stride_mid_os",
+      "value": 3
+    },
+    {
+      "parameter": "stride_mid_od",
+      "value": 1
+    },
+    {
+      "parameter": "stride_mid_o_eb",
+      "value": 6
+    },
+    {
+      "parameter": "stride_mid_o_eh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_mid_o_es",
+      "value": 1
+    },
+    {
+      "parameter": "stride_obs",
+      "value": 6
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_od",
+      "value": 1
+    },
+    {
+      "parameter": "head_dim",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "L": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/flash_decode2_phi-in-L.tensor"
+        },
+        "M": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/flash_decode2_phi-in-M.tensor"
+        },
+        "E": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/flash_decode2_phi-in-E.tensor"
+        }
+      },
+      "expected": {
+        "O": "tests/interp/fixtures/family_c1/flash_decode2_phi-out-O.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "O",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        3
+      ]
+    }
+  ]
+}
