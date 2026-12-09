@@ -8,7 +8,7 @@ of its pinned signature (`tileSignature?`). The operands stay source values. A p
 source leaves out is `none`: its pinned default is part of the contract, whose meaning the A5
 tickets supply. `T.annotate_layout` and `T.use_swizzle` elaborate the same way and are marked
 erasable; the theorem that erasing them preserves meaning is A5.8's (#102).
-`T.alloc_reducer` is an allocation, not a call here; its admission is #1323. -/
+`T.alloc_reducer` is an allocation, not a call here: `Program.allocations` reads it (#1323). -/
 namespace VeriTile.TileLang
 open Lean
 
