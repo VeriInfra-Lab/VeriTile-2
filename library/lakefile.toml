@@ -636,6 +636,7 @@ globs = [
   "tests.lean.dist.Judgment",
   "tests.lean.dist.FaultPendingAccess",
   "tests.lean.dist.FaultPendingLifetime",
+  "tests.lean.Dist.Protocol.OneShotFlag",
   "tests.lean.dist.BarrierDrainFalsePositive",
   "tests.lean.dist.M6Carryover",
   "tests.lean.dist.M6SilentDeadlock",

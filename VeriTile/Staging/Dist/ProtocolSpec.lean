@@ -1054,14 +1054,12 @@ structure Valid (f : OneShotFlag) (l : Launch P) (s : DistState) : Prop where
   readerAccess : ∀ a ∈ f.readers, ∀ p ∈ f.flag :: (f.chunk ++ f.receipts a).map Prod.fst,
     AccessibleAt l.symm a p
   visible : ∀ a ∈ f.readers, ∀ p ∈ f.chunk.map Prod.fst, Mode.Pairs l.reach p f.writer a f.release f.acquire
-
-/-- UNSIGNED. S6.3/#62. Each reader observes the published chunk. The single flag
-write or completion separates its producer's stores from the reader's copies. -/
-theorem oneShotFlag_correct (f : OneShotFlag) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
-    (valid : f.Valid l s) (program : Realizes l f.body) :
-    Outcome l s (fun final => final =
-      f.sequentialWrites.foldl (fun mem pv => l.cells.put mem pv.1 pv.2) s) := by
-  sorry
+  /-- The staging cells of an NBI put are global memory, so its completion can still
+  read them after its writer has returned (S6.3/#62). A blocking put reads its
+  staging cells at initiation, while the writer runs, so they may lie in any space
+  the writer can access. -/
+  stagedGlobal : ∀ source, f.publish = .put source true →
+    ∀ p ∈ f.staged.map Prod.fst, ∃ r, p.space = .global r
 
 end OneShotFlag
 
@@ -1133,41 +1131,6 @@ def flagExample (viaPut : Bool) : OneShotFlag where
   publish := if viaPut then .put (fun p => ⟨.global 0, "staging", p.offset⟩) true else .direct
   release := if viaPut then .shmem .release else .atomic .sys .release
   acquire := if viaPut then .shmem .acquire else .atomic .sys .acquire
-
-private abbrev flagLaunch (viaPut : Bool) := launch (exampleEnv writes) (flagExample viaPut).body
-
-private theorem flagValid (viaPut : Bool) : (flagExample viaPut).Valid (flagLaunch viaPut) exampleState := by
-  constructor
-  · cases viaPut <;> decide
-  · cases viaPut <;> decide
-  · cases viaPut <;> decide
-  · intro h; cases h
-  · cases viaPut <;> decide
-  · rfl
-  · cases viaPut <;> decide
-  · cases viaPut <;> decide
-  · intro _ _ _ _
-    cases viaPut
-    · exact ⟨rfl, rfl, trivial, trivial⟩
-    · exact ⟨rfl, rfl, Or.inl rfl⟩
-
-example (viaPut : Bool) : Outcome (flagLaunch viaPut) exampleState (fun final => final =
-    (flagExample viaPut).sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState) :=
-  (flagExample viaPut).oneShotFlag_correct _ _ (launch_sound _ _ (by
-    intro a c active hc
-    simp only [OneShotFlag.body] at active
-    split at active
-    · rename_i he; subst a; cases hc
-    · split at active
-      · rename_i hm; simp [flagExample] at hm; subst a; cases hc
-      · cases active) (launch_rosters _ _ (by
-    intro a entry active
-    simp only [OneShotFlag.body] at active
-    split at active
-    · cases active; cases viaPut <;> rfl
-    · split at active
-      · cases active; cases viaPut <;> rfl
-      · cases active))) (flagValid viaPut) (launch_realizes _ _)
 
 example (viaPut : Bool) : (((flagExample viaPut).sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2)
     exampleState).cell (syncCell 4)).readAs .nat = some 47 := by cases viaPut <;> rfl

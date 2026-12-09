@@ -211,6 +211,7 @@ else
              "lake build tests.lean.dist.MoEToken"
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
+             "lake build tests.lean.Dist.Protocol.OneShotFlag"
              "lake build tests.lean.Dist.EventInstances"
              "lake env lean tests/lean/Dist/EventInstances.lean"
              "lake build tests.lean.DistExploreTutorial01"
