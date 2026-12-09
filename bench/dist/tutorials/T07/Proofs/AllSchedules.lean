@@ -12,7 +12,9 @@ named host-domain swizzle bound `Geometry.swizzleShapeBound`, this module builds
 `t07Launch`:
 - K18 inter-node producers (`nvshmem_device_producer_p2p_put_block_kernel`, E-NV8),
 - Intra-node direct producers (`put_segment_signal` in `cp_engine_producer_all_gather_put`
-  loop 1, E-NV8 `putmem_signal_block`, lowered verbatim in `RelayOrder.put_segment_signal_prepare`),
+  loop 1, E-NV8 `putmem_signal_block`, lowered verbatim in `RelayOrder.put_segment_signal_prepare`;
+  the client `tests/lean/dist/T07AllSchedules.lean` proves `putSegmentTransfer_eq_copyTransfer`,
+  equating that lowering with the launch's `copyTransfer`),
 - Intra-node two-hop relay waiters (`await_forward` in loop 2, E-NV11, lowered verbatim in
   `RelayOrder.await_forward_prepare`) and separate relay putters (`put_segment_signal` in
   loop 2, E-NV8 `putmem_signal_block`), connected on rank `relay`'s `intranode_ag_stream`
@@ -22,7 +24,9 @@ named host-domain swizzle bound `Geometry.swizzleShapeBound`, this module builds
 
 **Modelling premises & trust assumptions:**
 - Intra-node and relay data+signal transfers are single E-NV8 `putmem_signal_block` operations
-  (no undocumented cross-engine `cudaMemcpyAsync` → `nvshmemx_signal_op` visibility premise).
+  (no undocumented cross-engine visibility premise for a `cudaMemcpyAsync` followed by a
+  separate signal: host `set_signal` in the pinned original, `nvshmemx_signal_op` in the
+  earlier repaired listing).
 - The remaining same-rank, same-stream relay ordering (`await_forward` → `put_segment_signal`
   on `intranode_ag_stream`, registered as `t07AwaitToPut_checked` in
   `documents/dist/PrimitiveSources.md` B3(b)) is wired explicitly through signed B3(b)
@@ -692,7 +696,8 @@ def k18Program (src : Fin g.w) (i : Fin (g.n - 1)) : AgentProgram T07PC :=
 /-- Direct intra-node producer CTA program (`put_segment_signal` in
 `cp_engine_producer_all_gather_put` loop 1, lines 358–366): a single E-NV8
 `putmem_signal_block` transfer bundling payload delivery and `.shmem .release` signal
-(lowered verbatim from the quoted kernel in `RelayOrder.put_segment_signal_prepare`). -/
+(lowered verbatim from the quoted kernel in `RelayOrder.put_segment_signal_prepare`; equated
+with `g.copyTransfer` by `putSegmentTransfer_eq_copyTransfer` in the `T07AllSchedules` client). -/
 def intraProgram (src dst : Fin g.w) : AgentProgram T07PC :=
   let a := g.intraAgent src dst
   { segment := fun pc => match pc with | .intraStart | .intraDone => noopSegment a | _ => failSegment a
@@ -1684,8 +1689,9 @@ theorem t07_soundLaunch (w : CellWrites) : SoundLaunch (g.t07Launch w) where
 
 /-- Host-prepared initial memory and CTA register state for `t07Launch`.
 The local-only bootstrap copy + signal (`07-overlapping-allgather-gemm-fixed.py:544–545`,
-same rank `r` to rank `r`, registered as `t07LocalCopyToSignal_checked` in `PrimitiveSources.md`
-B3(b)) is folded into `InitData`: local `A` shards, local `B` matrices, initial `ready` words
+same rank `r` to rank `r`) is folded into `InitData`; no theorem instantiates a B3(b) use for it
+(`t07LocalCopyToSignal_checked` registers the pinned original's `T07:507 → 508–509` host
+`set_signal` site, not this one): local `A` shards, local `B` matrices, initial `ready` words
 (`value` on self, `0` on peers), fresh B3(b) relay stream-order bookkeeping words (`0`), and
 K17 CTA ABI registers (`M, N, K, pid`) are constrained; `C` and non-local `A` shards may hold
 arbitrary sentinel values. -/
@@ -5198,7 +5204,9 @@ in an FP16-tagged cell (S3 real arithmetic, no rounding; restated through signed
 
 Every intra-node and relay hop in the repaired Python (`07-overlapping-allgather-gemm-fixed.py`)
 is a single `put_segment_signal` (`libshmem_device.putmem_signal_block`, signed E-NV8), so no
-undocumented cross-engine `cudaMemcpyAsync` → `nvshmemx_signal_op` visibility premise is needed.
+undocumented cross-engine visibility premise for a `cudaMemcpyAsync` followed by a separate
+signal (host `set_signal` in the pinned original, `nvshmemx_signal_op` in the earlier repaired
+listing) is needed.
 The remaining same-rank stream ordering (`await_forward` → `put_segment_signal` on
 `intranode_ag_stream`, `07-overlapping-allgather-gemm-fixed.py:372 → 379–387`, registered as
 `t07AwaitToPut_checked` in `PrimitiveSources.md` B3(b)) is wired directly through the signed

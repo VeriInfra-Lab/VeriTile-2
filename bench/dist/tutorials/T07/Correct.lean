@@ -10,17 +10,19 @@ S7.1 collective specification `VeriTile.Dist.allGatherGemm` (`allGatherGemm_eq`,
 **Synchronization & modelling notes (Option (a2)):**
 - Every intra-node (`intraProgram`) and relay (`relayPutProgram`) hop in the repaired Python
   (`07-overlapping-allgather-gemm-fixed.py`) is a single `put_segment_signal` call
-  (`libshmem_device.putmem_signal_block`, covered by signed E-NV8), eliminating the original
-  variant's split `cudaMemcpyAsync` + `nvshmemx_signal_op` cross-engine visibility gap (which
-  NVSHMEM 3.6.5 does not document).
+  (`libshmem_device.putmem_signal_block`, covered by signed E-NV8), eliminating the cross-engine
+  visibility gap of split copy-then-signal hops (`cudaMemcpyAsync` followed by host `set_signal`
+  in the pinned original, or by `nvshmemx_signal_op` in the earlier repaired listing), which
+  NVSHMEM 3.6.5 does not document.
 - The remaining same-rank stream ordering on the relay path (`await_forward` → `put_segment_signal`
   on `intranode_ag_stream`, `07-overlapping-allgather-gemm-fixed.py:372 → 379–387`, registered as
   `t07AwaitToPut_checked` in `documents/dist/PrimitiveSources.md` B3(b)) is wired directly through
   signed B3(b) (`order : g.RelayStreamOrder`, i.e., `Assumption.same_rank_current_stream_order`)
   and reported by `#print_trust_assumptions`.
 - The local-only bootstrap copy + signal (`07-overlapping-allgather-gemm-fixed.py:544–545`,
-  same rank `r` to rank `r`, registered as `t07LocalCopyToSignal_checked`) is folded into
-  `InitData`.
+  same rank `r` to rank `r`) is folded into `InitData`; no theorem instantiates a B3(b) use
+  for it (`t07LocalCopyToSignal_checked` registers the pinned original's `T07:507 → 508–509`
+  host `set_signal` site, not this one).
 - Each rank's sequential intra-node stream is modelled as independent per-pair agents. -/
 
 namespace VeriTile.Bench.T07

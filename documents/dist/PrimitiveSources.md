@@ -1567,7 +1567,8 @@ two uses of this generalization.
 #### Uses of the general entry
 
 Source links are to the pinned Triton-distributed revision
-`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`. Each row is one
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, except the T07 (fixed) repaired-listing
+row, which cites the repository's `07-overlapping-allgather-gemm-fixed.py`. Each row is one
 handoff site in the indicated selected source path. Rank `r` is the
 rank executing/submitting both actions, **not** the owner of a peer pointer.
 The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)
@@ -1590,7 +1591,7 @@ actual required local agent roster.
 | T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
 | T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
 | T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
-| T07 (fixed) | [07-overlapping-allgather-gemm-fixed.py:372 → 379–387](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py#L372-L387); `await_forward` → `put_segment_signal` | `r` (issuer) | `intranode_ag_stream` | Repaired relay path; `await_forward` acquires K18's signal (E-NV11) and `put_segment_signal` bundles payload + signal via `putmem_signal_block` (E-NV8); same-stream order only | `t07AwaitToPut_checked` |
+| T07 (fixed) | [07-overlapping-allgather-gemm-fixed.py:372 → 379–387](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py#L372-L387); `await_forward` → `put_segment_signal` | `r` (issuer) | `intranode_ag_stream` | Repaired relay path; `await_forward` acquires K18's signal (E-NV11) and `put_segment_signal` bundles payload + signal via `putmem_signal_block` (E-NV8); same-stream order only; `relayStreamUse_eq_t07AwaitToPut` ties this use to the proof's | `t07AwaitToPut_checked` |
 | T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r's synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
 | T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
@@ -1608,12 +1609,16 @@ the current-stream entry supplies none of them. They use the separate
 for the context-construction failure and separate open translation obligations.
 The T07 original host writers require the independently reviewed repaired signal path
 (W2/I6, §10 item 2); the original host call/import does not itself establish
-a matching atomic peer signal, and the split `cudaMemcpyAsync` + `nvshmemx_signal_op`
-pattern depends on a cross-engine remote visibility guarantee that NVSHMEM 3.6.5 does not
-document. The repaired [07-overlapping-allgather-gemm-fixed.py](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py) replaces both remote intra-node copy + signal
+a matching atomic peer signal, and the split copy-then-signal pattern (`cudaMemcpyAsync`
+followed by a separate signal: host `set_signal` in the pinned original, `nvshmemx_signal_op`
+in the earlier repaired listing) depends on a cross-engine remote visibility guarantee that
+NVSHMEM 3.6.5 does not document. The repaired [07-overlapping-allgather-gemm-fixed.py](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py) replaces both remote intra-node copy + signal
 pairs with a single `put_segment_signal` (`putmem_signal_block`, E-NV8), leaving only the
-standard B3(b) same-stream `await_forward` → `put_segment_signal` relay use (`t07AwaitToPut_checked`)
-and local-only bootstrap (`t07LocalCopyToSignal_checked`). D6's selected helpers are reached by
+standard B3(b) same-stream `await_forward` → `put_segment_signal` relay use (`t07AwaitToPut_checked`;
+`relayStreamUse_eq_t07AwaitToPut` shows it is the use the proof assumes). Its local-only bootstrap
+copy + signal (544–545) is folded into the proof's initial state; no theorem instantiates a B3(b)
+use for it, and the `t07LocalCopyToSignal_checked` row above covers the pinned original's 507–509
+site, not this one. D6's selected helpers are reached by
 [the actual dispatcher](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L424-L448); the separate
 [host setup helper at 320–327](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L320-L327) is not the active
 Triton setup at 428 and is not counted as an active row. D6 host-writer
