@@ -58,26 +58,37 @@ def tensor(dtype, shape, data):
     return Tensor(dtype, tuple(shape), struct.pack(f"<{len(data)}{code}", *data)).to_bytes()
 
 
-def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier):
-    """One spec with one input class. `inputs` and `outputs` map a port to
-    (dtype, shape, values); an in-place port appears in both."""
+def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier,
+         name=None, classes=()):
+    """One spec. `inputs` and `outputs` map a port to (dtype, shape, values) for the
+    `boundary` input class; an in-place port appears in both. `classes` adds further
+    (class, inputs, outputs) input classes. A `name` other than the task registers a
+    schedule of the task under `SPECS/schedules/<name>.json`."""
     files = {}
+    name = name or task
 
-    def files_for(ports, role):
+    def files_for(prefix, ports, role):
         descriptors = {}
         for port, (dtype, shape, data) in ports.items():
-            path = HERE / f"{task}-{role}-{port}.tensor"
+            path = HERE / f"{prefix}-{role}-{port}.tensor"
             files[path] = tensor(dtype, shape, data)
             descriptors[port] = {"dtype": dtype, "shape": shape,
                                  "file": path.relative_to(ROOT).as_posix()}
         return descriptors
 
-    input_desc = files_for(inputs, "in")
-    output_desc = files_for(outputs, "out")
+    input_classes = []
+    for cls, ins, outs in [("boundary", inputs, outputs), *classes]:
+        prefix = name if cls == "boundary" else f"{name}-{cls}"
+        output_desc = files_for(prefix, outs, "out")
+        input_classes.append({
+            "class": cls,
+            "inputs": files_for(prefix, ins, "in"),
+            "expected": {port: desc["file"] for port, desc in output_desc.items()},
+        })
     spec = {
         "version": 1,
         "kernel": {
-            "name": task,
+            "name": name,
             "lean": declaration,
             "source": f"bench/tritonbench_g/{task}/{task}.py::{function}",
         },
@@ -89,17 +100,14 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, ca
             else {"parameter": arg[0], "value": arg[1]}
             for arg in args
         ],
-        "input_classes": [{
-            "class": "boundary",
-            "inputs": input_desc,
-            "expected": {name: desc["file"] for name, desc in output_desc.items()},
-        }],
+        "input_classes": input_classes,
         "output_buffers": [
-            {"name": name, "dtype": desc["dtype"], "shape": desc["shape"]}
-            for name, desc in output_desc.items()
+            {"name": port, "dtype": desc[0], "shape": desc[1]}
+            for port, desc in outputs.items()
         ],
     }
-    files[SPECS / f"{task}.json"] = (json.dumps(spec, indent=2) + "\n").encode()
+    path = SPECS / f"{task}.json" if name == task else SPECS / "schedules" / f"{name}.json"
+    files[path] = (json.dumps(spec, indent=2) + "\n").encode()
     return files
 
 
@@ -1369,7 +1377,219 @@ def spinning_lock_reduction():
         "binary64")
 
 
-TASKS = [chunk_bwd_dqkg, chunk_delta_fwd, chunk_gate_recurrence, chunk_gated_attention, chunk_gla_fwd, chunk_gla_simple, chunk_linear_attn, chunk_retention, chunk_retention_ops, diag_ssm_triton, fast_rope_embedding, fused_recurrent_delta, fused_recurrent_hgrn, fused_recurrent_retention, fused_rotary_embedding, fused_rwkv6_kernel, rbe_triton_transform, rope_backward_transform, rope_embedding, rope_transform, rotary_emb, rotary_emb_nopad, rotary_transform, rotary_transform_ops, spinning_lock_reduction]
+
+def spinning_lock_program(pid, k, sms, m, n, bn, lanes, mem):
+    """One program of `spinning_lock_kernel` as a coroutine: each `yield` ends one
+    sequentially consistent step (a control decision, one lane load-add, one lane store,
+    the barrier, the CAS poll or the lock exchange). Producers (PHASE 1) are the programs
+    with pid % k != 0, reducers (PHASE 2) those with pid % k == 0. `mem` holds P, C (as
+    binary64 values, rounded to FP32 when written back) and the lock words."""
+    acc = [0.0] * lanes  # tl.zeros, kept across all nine rounds
+    for _ in range(1, 10):
+        yield  # branch on the role
+        if pid % k == 0:
+            nxt = pid + 1
+            while True:
+                yield  # loop test
+                if not (nxt < pid + k and nxt < sms):
+                    break
+                while True:
+                    ready = mem["locks"][nxt] == 1  # atomic_cas(locks + next_pid, 1, 1)
+                    yield
+                    if ready:
+                        break
+                for lane in range(lanes):
+                    acc[lane] += mem["P"][nxt * lanes + lane]
+                    yield
+                yield  # next_pid += 1
+                nxt += 1
+        else:
+            for lane in range(lanes):
+                mem["P"][pid * lanes + lane] = acc[lane]
+                yield
+            yield  # tl.debug_barrier()
+            mem["locks"][pid] = 1  # atomic_xchg(locks + pid, 1)
+            yield
+        for lane in range(lanes):
+            row, col = lane // bn, pid * bn + lane % bn
+            if row < m and col < n:
+                mem["C"][row * n + col] = acc[lane]
+            yield
+        yield  # end of the round
+    yield  # range exhausted
+
+
+def spinning_lock_schedule(order, partials, output, locks):
+    """Run both launches of `spinning_lock_kernel` on one shared memory under the named
+    schedule. `round_robin` gives every program one step in turn (pid 0 to 5), interleaving
+    producers and reducers. `reducers_first` gives each reducer `budget` steps, then each
+    producer, then each reducer again. `budget` bounds one program's steps when no poll
+    fails (the Lean entry uses the same bound)."""
+    sms, k, m, n, bm, bn = 6, 3, 3, 11, 2, 2
+    lanes = bm * bn
+    budget = 10 * (8 + (k + 2) * (lanes + 4) + 2 * lanes)
+    mem = {"P": list(partials), "C": list(output), "locks": list(locks)}
+    programs = {pid: spinning_lock_program(pid, k, sms, m, n, bn, lanes, mem) for pid in range(sms)}
+    done = set()
+
+    def step(pid):
+        if pid not in done:
+            try:
+                next(programs[pid])
+            except StopIteration:
+                done.add(pid)
+
+    reducers = [pid for pid in range(sms) if pid % k == 0]
+    producers = [pid for pid in range(sms) if pid % k]
+    if order == "round_robin":
+        schedule = [pid for _ in range(budget) for pid in range(sms)]
+    else:
+        schedule = [pid for group in (reducers, producers, reducers)
+                    for pid in group for _ in range(budget)]
+    for pid in schedule:
+        step(pid)
+    for pid in range(sms):  # a finished program takes one more step to report it
+        step(pid)
+    assert done == set(range(sms)), f"{order}: programs did not finish"
+    return [f32(v) for v in mem["P"]], [f32(v) for v in mem["C"]], mem["locks"]
+
+
+def spinning_lock_schedules():
+    """Two schedules that drop the wrapper's same-stream order between the PHASE 1 and
+    PHASE 2 launches, so producers and reducers interleave. Input classes:
+    `boundary` is the task's fixture (no lock ready, so every reducer waits for its
+    producers and reads their zero tiles: the result equals the sequential one);
+    `special` starts with stale ready locks 1, 2 and 4 over nonzero P tiles. That state is
+    outside the wrapper's input guard (a ready lock must name a +0 tile) and is the only
+    way a reducer can read nonzero partials, since producers publish their zero accumulator;
+    reducers then add those values in binary64 across the nine rounds."""
+    sms, group, m, n, bm, bn = 6, 3, 3, 11, 2, 2
+    lanes = bm * bn
+    partials = values(sms * lanes, 11)
+    output = values(m * n, 12)
+    fresh = [0] * sms
+    stale = [0, 1, 1, 0, 1, 0]
+    files = {}
+    for order in ("round_robin", "reducers_first"):
+        classes = []
+        for cls, locks in (("boundary", fresh), ("special", stale)):
+            out_p, out_c, out_locks = spinning_lock_schedule(order, partials, output, locks)
+            classes.append((cls,
+                            {"P": ("fp32", [sms * lanes], partials), "C": ("fp32", [m, n], output),
+                             "locks": ("int32", [sms], locks)},
+                            {"P": ("fp32", [sms * lanes], out_p), "C": ("fp32", [m, n], out_c),
+                             "locks": ("int32", [sms], out_locks)}))
+        (_, inputs, outputs), *rest = classes
+        files |= case(
+            "spinning_lock_reduction", "spinning_lock_kernel",
+            "VeriTile.Bench.Repairs.SpinningLock.reductionSource",
+            [sms],
+            {"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "P_NEG": 0, "C_NEG": 0, "LOCK_NEG": 0},
+            ["P", "C", "locks", ["num_sms", sms], ["k", group], ["M", m], ["N", n],
+             ["stride_cm", n], ["stride_cn", 1]],
+            inputs, outputs, "binary64", name=f"spinning_lock_reduction_{order}", classes=rest)
+    return files
+
+
+def f16(value):
+    return struct.unpack("<e", struct.pack("<e", value))[0]
+
+
+def streamk_matmul():
+    """The host `matmul._call` with two_tiles = True and 4 stream-K programs on
+    M, N, K = 10, 9, 40 and BLK_M, BLK_N, BLK_K = 4, 4, 16 (GROUP_M = 8): 9 tiles of 3
+    K-iterations, 5 of them stream-K tiles and 4 blocking tiles. The three launches run in
+    host order (`first_wave`, `reduce_streamk`, `full_tiles`), each program to completion in
+    ascending order. Programs 0 and 1 end in a nonterminal chunk, so tiles 1 and 2 receive a
+    partial tile through `tl.atomic_add`. binary64 carrier: `acc += tl.dot(a, b)` adds the
+    K-ascending binary64 dot; each store to C or partials rounds once to FP32; `full_tiles`
+    rounds its accumulator to FP16 before the store."""
+    M, N, K = 10, 9, 40
+    BM, BN, BK, GROUP_M = 4, 4, 16, 8
+    programs = 4
+    a = values(M * K, 61)
+    b = values(K * N, 62)
+    c = values(M * N, 63)
+    partials = values(programs * BM * BN, 64)
+    a_in, c_in, p_in = list(a), list(c), list(partials)
+
+    # host plan (matmul._call)
+    cdiv = lambda x, y: (x + y - 1) // y
+    blocks_m, blocks_n, iters = cdiv(M, BM), cdiv(N, BN), cdiv(K, BK)
+    tiles = blocks_m * blocks_n
+    stream_tiles = tiles % programs
+    if tiles - stream_tiles > programs:  # two_tiles
+        stream_tiles += programs
+    full_iters, partial_iters = divmod(stream_tiles * iters, programs)
+
+    def tile_origin(tile):  # swizzle_tile
+        width = GROUP_M * blocks_n
+        group = tile // width
+        size = min(blocks_m - group * GROUP_M, GROUP_M)
+        return (group * GROUP_M + tile % size) * BM, ((tile % width) // size) * BN
+
+    def chunk(tile, lo, hi):
+        r0, c0 = tile_origin(tile)
+        acc = [[0.0] * BN for _ in range(BM)]
+        for it in range(lo, hi):
+            for i in range(BM):
+                for j in range(BN):
+                    dot = 0.0
+                    for x in range(BK):
+                        kk = (it % iters) * BK + x
+                        av = a[(r0 + i) * K + kk] if r0 + i < M and kk < K else 0.0
+                        bv = b[kk * N + c0 + j] if kk < K and c0 + j < N else 0.0
+                        dot += av * bv
+                    acc[i][j] += dot
+        return r0, c0, acc
+
+    def store_c(r0, c0, acc, cast=f32):
+        for i in range(BM):
+            for j in range(BN):
+                if r0 + i < M and c0 + j < N:
+                    c[(r0 + i) * N + c0 + j] = f32(cast(acc[i][j]))
+
+    edge = lambda pid: pid * full_iters + min(pid, partial_iters)
+    for pid in range(programs):  # first_wave
+        start, last = edge(pid), edge(pid + 1)
+        while start < last:
+            end = min(start + iters - start % iters, last)
+            r0, c0, acc = chunk(start // iters, start, end)
+            if end % iters == 0:
+                store_c(r0, c0, acc)
+            else:
+                partials[pid * BM * BN:(pid + 1) * BM * BN] = [f32(v) for row in acc for v in row]
+            start = end
+    for tile in range(stream_tiles):  # reduce_streamk
+        r0, c0 = tile_origin(tile)
+        for pid in range(programs):
+            begin, end = edge(pid), edge(pid + 1)
+            if begin < end and end % iters and end // iters == tile:
+                for i in range(BM):
+                    for j in range(BN):
+                        if r0 + i < M and c0 + j < N:
+                            at = (r0 + i) * N + c0 + j
+                            c[at] = f32(c[at] + partials[pid * BM * BN + i * BN + j])
+    for pid in range(tiles - stream_tiles):  # full_tiles
+        r0, c0, acc = chunk(pid + stream_tiles, 0, iters)
+        store_c(r0, c0, acc, f16)
+    assert a == a_in
+    return case(
+        "streamk_matmul", "first_wave",
+        "VeriTile.Bench.Repairs.StreamK.TileChecked.first_waveSource",
+        [programs],
+        {"BLOCK_M": BM, "BLOCK_N": BN, "BLOCK_K": BK, "GROUP_M": GROUP_M},
+        ["A", "B", "C", ["M", M], ["N", N], ["K", K], "partials", ["stride_am", K],
+         ["stride_ak", 1], ["stride_bk", N], ["stride_bn", 1], ["stride_cm", N], ["stride_cn", 1],
+         ["total_full_tiles_streamk", full_iters], ["total_partial_tiles_streamk", partial_iters],
+         ["iters_per_tile", iters]],
+        {"A": ("fp32", [M, K], a), "B": ("fp32", [K, N], b), "C": ("fp32", [M, N], c_in),
+         "partials": ("fp32", [programs, BM, BN], p_in)},
+        {"C": ("fp32", [M, N], c), "partials": ("fp32", [programs, BM, BN], partials)},
+        "binary64")
+
+TASKS = [chunk_bwd_dqkg, chunk_delta_fwd, chunk_gate_recurrence, chunk_gated_attention, chunk_gla_fwd, chunk_gla_simple, chunk_linear_attn, chunk_retention, chunk_retention_ops, diag_ssm_triton, fast_rope_embedding, fused_recurrent_delta, fused_recurrent_hgrn, fused_recurrent_retention, fused_rotary_embedding, fused_rwkv6_kernel, rbe_triton_transform, rope_backward_transform, rope_embedding, rope_transform, rotary_emb, rotary_emb_nopad, rotary_transform, rotary_transform_ops, spinning_lock_reduction,
+         spinning_lock_schedules, streamk_matmul]
 
 
 def main():
@@ -1387,7 +1607,8 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(expected)
     if check:
-        stray = {p for p in HERE.glob("*.tensor")} | set(SPECS.glob("*.json"))
+        stray = ({p for p in HERE.glob("*.tensor")} | set(SPECS.glob("*.json"))
+                 | set(SPECS.glob("schedules/*.json")))
         if extra := sorted(str(p.relative_to(ROOT)) for p in stray - fixtures.keys()):
             parser.exit(1, f"fixtures not produced by the generator: {extra}\n")
 

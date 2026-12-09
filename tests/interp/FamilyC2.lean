@@ -1,7 +1,10 @@
 /- Family C2 (recurrent, chunked sequence, rotary and concurrent tasks) interpreter registry
 for I10.7 (#136). Each runnable task registers one launch of its primary source kernel. The
 launch settings are written once, as a `Settings` value; the reflected kernel reads its
-arguments from that value, and the entry rejects a launch whose grid or settings differ. -/
+arguments from that value, and the entry rejects a launch whose grid or settings differ.
+The two control-source tasks (`spinning_lock_reduction`, `streamk_matmul`) run executors of
+their pinned source lowerings; `spinning_lock_reduction` also registers two further
+schedules of the same launch (#1395). -/
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Run.FileProgram
 import bench.tritonbench_g.chunk_bwd_dqkg.Kernels
@@ -29,6 +32,7 @@ import bench.tritonbench_g.rotary_emb_nopad.Kernels
 import bench.tritonbench_g.rotary_transform.Kernels
 import bench.tritonbench_g.rotary_transform_ops.Kernels
 import bench.tritonbench_g.spinning_lock_reduction.Kernels
+import bench.tritonbench_g.streamk_matmul.Kernels
 
 namespace VeriTile.Interp.Run.FamilyC2
 
@@ -764,10 +768,18 @@ private def rotaryTransformOpsEntry := fixedEntry rotaryTransformOps.mirror [2, 
 
 /-! The pinned spinning-lock mirror is a control-source program (`reductionSource`), not a
 `ComputeKernel`, so it is not reflected. This entry runs its checked lowering
-(`SpinningLock.runKernel`) on one sequential schedule: the wrapper's two same-stream launches
-(`PHASE` 1, then 2), each program run to completion in ascending program order. Partials,
-output and accumulator are binary64 floats; locks are exact signed 32-bit words. Other
-interleavings are the concurrent line's concern. -/
+(`SpinningLock.runKernel`). Partials, output and accumulator are binary64 floats; locks are
+exact signed 32-bit words. Three schedules are registered (#1395):
+
+* `spinning_lock_reduction` (`sequential`): the wrapper's two same-stream launches (`PHASE` 1,
+  then 2), each program run to completion in ascending program order.
+* `spinning_lock_reduction_round_robin`: both launches overlap; every program takes one step
+  in turn, pid 0 to `num_sms - 1`, so producers and reducers interleave step by step.
+* `spinning_lock_reduction_reducers_first`: both launches overlap; each reducer takes
+  `stepBudget` steps, then each producer, then each reducer again.
+
+The overlapping schedules drop the wrapper's same-stream order; they test the lock handshake
+itself. A step is one event of the source controller (`SourceReader.stepPlan`). -/
 
 section SpinningLock
 open VeriTile.Bench.TritonBenchG.SpinningLock
@@ -798,12 +810,15 @@ private def packWords (words : List Nat) : ByteArray := Id.run do
     for j in [:4] do bytes := bytes.push (w >>> (8 * j)).toUInt8
   return bytes
 
+/-- An upper bound on the steps one program takes when none of its polls fails. -/
+private def stepBudget (h : HostArgs) : Nat :=
+  10 * (8 + (h.groupK + 2) * (h.bm * h.bn + 4) + 2 * h.bm * h.bn)
+
 /-- Run every program of one launch to completion, one after another. A program that
-does not finish within `fuel` steps (a poll that can never succeed) fails the launch. -/
+does not finish within `stepBudget` steps (a poll that can never succeed) fails the launch. -/
 private def sequentialStage (h : HostArgs) (stage : Phased.Stage) (mem : Memory Float) :
     Except String (Memory Float) := do
-  let fuel := 10 * (8 + (h.groupK + 2) * (h.bm * h.bn + 4) + 2 * h.bm * h.bn)
-  let schedule := (List.range h.numSms).flatMap (List.replicate fuel)
+  let schedule := (List.range h.numSms).flatMap (List.replicate (stepBudget h))
   let some (_, final) := runKernel ⟨0, (· + ·)⟩ h stage schedule mem
     | throw "spinning_lock_kernel: source lowering or static assertion failed"
   for p in List.range h.numSms do
@@ -811,7 +826,37 @@ private def sequentialStage (h : HostArgs) (stage : Phased.Stage) (mem : Memory 
       throw s!"spinning_lock_kernel: program {p} did not finish in its sequential turn"
   return final.values.mem
 
-private def spinningLockEntry : FileEntry where
+private def sequential (h : HostArgs) (mem : Memory Float) : Except String (Memory Float) := do
+  sequentialStage h .consumers (← sequentialStage h .producers mem)
+
+/-- Run both launches on one shared memory, one step of program `p` per schedule entry. A
+program is selected by exactly one launch (producers by `PHASE` 1, reducers by 2), so each
+step runs the source plan of that launch on the shared state. Every program must finish. -/
+private def overlapped (schedule : HostArgs → List Nat) (h : HostArgs) (mem : Memory Float) :
+    Except String (Memory Float) := do
+  let some plan := SourceReader.compile kernel
+    | throw "spinning_lock_kernel: source lowering failed"
+  unless [Phased.Stage.producers, .consumers].all
+      (fun stage => SourceReader.evalB h stage 0 0 0 plan.assertion) do
+    throw "spinning_lock_kernel: static assertion failed"
+  let b : Backend Float := ⟨0, (· + ·)⟩
+  let stage (p : Nat) : Phased.Stage := if Phased.selected h .consumers p then .consumers else .producers
+  let final := (schedule h).foldl (fun s p => (SourceReader.runPlan b plan h (stage p) [p] s).2)
+    (SourceReader.initialPlan b plan mem)
+  for p in List.range h.numSms do
+    unless (final.pc p).phase == .done do
+      throw s!"spinning_lock_kernel: program {p} did not finish under this schedule"
+  return final.values.mem
+
+private def roundRobin (h : HostArgs) : List Nat :=
+  (List.range (stepBudget h)).flatMap fun _ => List.range h.numSms
+
+private def reducersFirst (h : HostArgs) : List Nat :=
+  let (reducers, producers) := (List.range h.numSms).partition (Phased.selected h .consumers)
+  [reducers, producers, reducers].flatMap (·.flatMap (List.replicate (stepBudget h)))
+
+private def spinningLockEntry
+    (execute : HostArgs → Memory Float → Except String (Memory Float)) : FileEntry where
   inputs := ["P", "C", "locks"]
   outputs := ["P", "C", "locks"]
   carrier := "binary64"
@@ -831,8 +876,7 @@ private def spinningLockEntry : FileEntry where
       { partials := fp32At P, output := fp32At C
         locks := fun i =>
           if 0 ≤ i && i.toNat < h.numSms then BitVec.ofNat 32 (wordAt locks i.toNat) else 0 }
-    let mem ← sequentialStage h .producers initial
-    let mem ← sequentialStage h .consumers mem
+    let mem ← execute h initial
     let floats (count : Nat) (f : Int → Float) :=
       packWords ((List.range count).map fun i => (f i).toFloat32.toBits.toNat)
     return [⟨.fp32, P.shape, floats (h.numSms * h.bm * h.bn) mem.partials⟩,
@@ -840,6 +884,275 @@ private def spinningLockEntry : FileEntry where
       ⟨.int32, locks.shape, packWords ((List.range h.numSms).map fun i => (mem.locks i).toNat)⟩]
 
 end SpinningLock
+
+/-! ### streamk_matmul -/
+
+/-! The pinned stream-K mirror is three control-source launches (`first_waveSource`,
+`reduce_streamkSource`, `full_tilesSource`, with the `mac_loop` and tile-mapping helpers)
+that `SourceAdapter.decodeSources` lowers to a `Reader.Program`, not a `ComputeKernel`. This
+entry executes that decoded program: every integer, pointer, mask, loop bound and branch is
+evaluated from the decoded expressions. It runs the host `matmul._call` on one sequential
+schedule: `first_wave`, `reduce_streamk`, then `full_tiles`, each program to completion in
+ascending program order. The spec names `first_wave`, the first launch, and follows its
+arguments; the other launches' arguments are the host's, derived from them. Values are
+binary64: `acc += tl.dot(a, b)` adds the K-ascending binary64 dot, every store to C or
+partials rounds once to FP32 (both are FP32 buffers), and `full_tiles` rounds its
+accumulator to FP16 (`acc.to(tl.float16)`) before the store. -/
+
+section StreamK
+open VeriTile.Bench.Repairs.StreamK.TileChecked
+open VeriTile.Bench.Repairs.StreamK.TileChecked.Reader
+
+/-- `Test.eval` is a `Prop`; this is its Boolean reading. -/
+private def testB (env : Reader.Env) (l : Lanes) : Reader.Test → Bool
+  | .eq a b => a.eval env l == b.eval env l
+  | .ne a b => a.eval env l != b.eval env l
+  | .lt a b => a.eval env l < b.eval env l
+  | .gt a b => b.eval env l < a.eval env l
+  | .and a b => testB env l a && testB env l b
+  | .variable name => env name != 0
+
+/-- Integer registers, held in a strict table: closure chains of `Reader.put` would
+re-evaluate a bound expression at every lookup. A register the source never bound reads
+as `missingSetting`. -/
+private abbrev Regs := Std.HashMap String Nat
+
+private def Regs.env (t : Regs) : Reader.Env := fun key => t.getD key missingSetting
+
+private def Regs.bind (t : Regs) (name : String) (e : Reader.Expr) (l : Lanes) : Regs :=
+  t.insert name (e.eval t.env l)
+
+private def Regs.test (t : Regs) (l : Lanes) (c : Reader.Test) : Bool := testB t.env l c
+
+/-- Round to binary16, to nearest with ties to even; overflow gives infinity. -/
+private def toHalf (x : Float) : Float :=
+  if x.isNaN || x.isInf || x == 0 then x else
+    let q : Int := max (x.abs.frExp.2 - 11) (-24)
+    let y := x.abs.scaleB (-q)
+    let f := y.floor
+    let r := if y - f > 0.5 || (y - f == 0.5 && (f / 2).floor * 2 != f) then f + 1 else f
+    let v := if r.scaleB q > 65504 then 1 / 0 else r.scaleB q
+    if x < 0 then -v else v
+
+#guard toHalf 1 == 1 && toHalf (1 + Float.scaleB 1 (-11)) == 1 &&
+  toHalf (1 + Float.scaleB 3 (-11)) == 1 + Float.scaleB 1 (-9) && toHalf (-65519) == -65504 &&
+  toHalf 65520 == 1 / 0 && toHalf (Float.scaleB 1 (-25)) == 0 &&
+  toHalf (Float.scaleB 3 (-26)) == Float.scaleB 1 (-24)
+
+/-- The four buffers; a pointer is a buffer name with an element offset per lane. -/
+private structure StreamKMemory where
+  a : Array Float
+  b : Array Float
+  c : Array Float
+  partials : Array Float
+
+private abbrev StreamKPointer := String × (Lanes → Nat)
+
+private def StreamKMemory.read (m : StreamKMemory) (p : StreamKPointer) (l : Lanes) :
+    Except String Float := do
+  let buffer ← match p.1 with
+    | "A" => pure m.a | "B" => pure m.b | "C" => pure m.c | "partials" => pure m.partials
+    | other => throw s!"stream-K: no buffer {other}"
+  let some v := buffer[p.2 l]? | throw s!"stream-K: read of {p.1}[{p.2 l}] out of bounds"
+  return v
+
+/-- C and partials are FP32 buffers: a store rounds once. -/
+private def StreamKMemory.write (m : StreamKMemory) (p : StreamKPointer) (l : Lanes) (v : Float) :
+    Except String StreamKMemory := do
+  let i := p.2 l
+  let v := v.toFloat32.toFloat
+  match p.1 with
+  | "C" => if i < m.c.size then return { m with c := m.c.set! i v }
+  | "partials" => if i < m.partials.size then return { m with partials := m.partials.set! i v }
+  | _ => pure ()
+  throw s!"stream-K: store to {p.1}[{i}] is not a C or partials element"
+
+/-- Pointer registers; the kernel arguments start at offset 0 of their buffer. -/
+private def argumentPointers (name : String) : Option StreamKPointer :=
+  if ["A", "B", "C", "partials"].contains name then some (name, fun _ => 0) else none
+
+private def pointerAt (pointers : String → Option StreamKPointer) (env : Lanes → Regs) :
+    Reader.Pointer → Except String StreamKPointer
+  | .variable name => match pointers name with
+    | some p => .ok p
+    | none => .error s!"stream-K: unbound pointer {name}"
+  | .offset p e => do
+    let (buffer, offset) ← pointerAt pointers env p
+    return (buffer, fun l => offset l + e.eval (env l).env l)
+
+private def setPointer (pointers : String → Option StreamKPointer) (name : String)
+    (p : StreamKPointer) : String → Option StreamKPointer :=
+  fun key => if key == name then some p else pointers key
+
+/-- Bind an integer register, evaluated per lane. -/
+private def bindLane (env : Lanes → Regs) (name : String) (e : Reader.Expr) : Lanes → Regs :=
+  fun l => (env l).bind name e l
+
+/-- `swizzle_tile` or `linear_tile`, chosen by the decoded `GROUP_M > 0` test. The helper's
+locals stay in its own table; the caller receives only `pid_m` and `pid_n`. -/
+private def tileOrigin (g : Reader.Geometry) (env : Regs) (l : Lanes) : Regs :=
+  let mapping := if env.test l g.condition then g.swizzle else g.linear
+  let helper := mapping.prepare.foldl (fun h (name, e) => h.bind name e l)
+    (env.bind "tile_id" g.tile l)
+  (env.insert "pid_m" (mapping.m.eval helper.env l)).insert "pid_n" (mapping.n.eval helper.env l)
+
+/-- The shared tile body of `mac_loop` and `full_tiles`: tile mapping, lane registers,
+input pointers, the zero accumulator and the K loop of masked loads and
+`acc += tl.dot(a, b)`. Returns the lane environment and the row-major accumulator. -/
+private def runTile (t : Reader.Tile) (env : Regs) (pid bm bn bk : Nat) (mem : StreamKMemory) :
+    Except String ((Lanes → Regs) × Array Float) := do
+  let lane (i j x : Nat) : Lanes := { pid := pid, m := i, n := j, k := x }
+  let mapped := tileOrigin t.geometry env (lane 0 0 0)
+  let env := bindLane (bindLane (bindLane (bindLane (bindLane (fun _ => mapped) "rm" t.rm)
+    "rn" t.rn) "rk" t.rk) "step_a" t.stepA) "step_b" t.stepB
+  let l0 := lane 0 0 0
+  unless (t.zeroM.eval (env l0).env l0, t.zeroN.eval (env l0).env l0) == (bm, bn) do
+    throw "stream-K: accumulator shape differs from the block"
+  let mut pointers := setPointer argumentPointers "A" (← pointerAt argumentPointers env t.pointerA)
+  pointers := setPointer pointers "B" (← pointerAt pointers env t.pointerB)
+  let mut acc := Array.replicate (bm * bn) (0 : Float)
+  let loop := t.loop
+  for it in [loop.lo.eval (env l0).env l0 : loop.hi.eval (env l0).env l0] do
+    let iterEnv := bindLane (fun l => (env l).insert loop.index it) "kk" loop.kk
+    let left ← pointerAt pointers iterEnv loop.left
+    let right ← pointerAt pointers iterEnv loop.right
+    let mut next := acc
+    for i in [:bm] do
+      for j in [:bn] do
+        let mut dot : Float := 0
+        for x in [:bk] do
+          let l := lane i j x
+          let regs := iterEnv l
+          let a ← if regs.test l loop.maskA then mem.read left l else pure 0
+          let b ← if regs.test l loop.maskB then mem.read right l else pure 0
+          dot := dot + a * b
+        next := next.set! (i * bn + j) (acc[i * bn + j]! + dot)
+    acc := next
+    let advancedA ← pointerAt pointers iterEnv loop.advanceA
+    let advancedB ← pointerAt pointers iterEnv loop.advanceB
+    pointers := setPointer (setPointer pointers "A" advancedA) "B" advancedB
+  return (env, acc)
+
+/-- Store a row-major tile accumulator through a lane pointer, where `mask` holds. -/
+private def storeTile (mem : StreamKMemory) (env : Lanes → Regs) (target : StreamKPointer)
+    (mask : Option Reader.Test) (acc : Array Float) (pid bm bn : Nat) : Except String StreamKMemory := do
+  let mut mem := mem
+  for i in [:bm] do
+    for j in [:bn] do
+      let l : Lanes := { pid := pid, m := i, n := j }
+      if mask.all ((env l).test l) then mem ← mem.write target l acc[i * bn + j]!
+  return mem
+
+/-- `mac_loop`: the terminal chunk stores its tile to C under the mask; any other chunk
+stores its whole accumulator to the program's partials tile. -/
+private def runMac (mac : Reader.Mac) (env : Regs) (pid bm bn bk : Nat) (mem : StreamKMemory) :
+    Except String StreamKMemory := do
+  let l0 : Lanes := { pid := pid }
+  let (laneEnv, acc) ← runTile mac.core (env.bind "tile_id" mac.tile l0) pid bm bn bk mem
+  if (laneEnv l0).test l0 mac.terminal then
+    storeTile mem laneEnv (← pointerAt argumentPointers laneEnv mac.output) (some mac.mask) acc pid bm bn
+  else
+    let laneEnv := bindLane laneEnv "slots" mac.slots
+    storeTile mem laneEnv (← pointerAt argumentPointers laneEnv mac.scratch) none acc pid bm bn
+
+/-- One `first_wave` program: its chunk loop calls `mac_loop` with `program := pid`. -/
+private def runFirst (prog : Reader.Program) (base : Regs) (pid bm bn bk : Nat) (mem : StreamKMemory) :
+    Except String StreamKMemory := do
+  let f := prog.first
+  let l0 : Lanes := { pid := pid }
+  let mut env := base.bind "pid" f.pid l0 |>.bind "start_iter" f.start l0 |>.bind "last_iter" f.stop l0
+  let mut mem := mem
+  -- the loop advances `start_iter` by at least one per chunk while it runs
+  for _ in [:env.env "last_iter" - env.env "start_iter" + 1] do
+    if env.test l0 f.condition then
+      env := env.bind "end_iter" f.finish l0
+      let macEnv := base.insert "program" (env.env "pid") |>.insert "start_iter" (env.env "start_iter")
+        |>.insert "end_iter" (env.env "end_iter")
+      mem ← runMac prog.mac macEnv pid bm bn bk mem
+      env := env.bind "start_iter" f.advance l0
+  if env.test l0 f.condition then throw s!"stream-K: first_wave program {pid} did not finish"
+  return mem
+
+/-- One `reduce_streamk` program (one stream-K tile): every program whose last chunk is a
+nonterminal chunk of this tile adds its partials tile to C with `tl.atomic_add`. -/
+private def runReduce (r : Reader.Reduce) (base : Regs) (pid bm bn : Nat) (mem : StreamKMemory) :
+    Except String StreamKMemory := do
+  let l0 : Lanes := { pid := pid }
+  let env := tileOrigin r.geometry (base.bind "tile_id" r.tile l0) l0
+  let env := bindLane (bindLane (bindLane (fun _ => env) "rm" r.rm) "rn" r.rn) "offsets" r.offsets
+  let env : Lanes → Regs := fun l => let t := env l; t.insert "mask" (if t.test l r.mask then 1 else 0)
+  let mut mem := mem
+  for program in [r.lo.eval (env l0).env l0 : r.hi.eval (env l0).env l0] do
+    let programEnv := bindLane (bindLane (bindLane (fun l => (env l).insert r.index program)
+      "pid" r.pid) "begin" r.begin) "end" r.finish
+    if (programEnv l0).test l0 r.condition then
+      let laneEnv := bindLane programEnv "slots" r.slots
+      let source ← pointerAt argumentPointers laneEnv r.load
+      let target ← pointerAt argumentPointers laneEnv r.output
+      for i in [:bm] do
+        for j in [:bn] do
+          let l : Lanes := { pid := pid, m := i, n := j }
+          let contribution ← mem.read source l
+          if (laneEnv l).test l r.atomicMask then
+            mem ← mem.write target l ((← mem.read target l) + contribution)
+  return mem
+
+/-- One `full_tiles` program: a whole tile from K = 0, rounded to FP16, stored to C. -/
+private def runFull (tile : Reader.Full) (base : Regs) (pid bm bn bk : Nat) (mem : StreamKMemory) :
+    Except String StreamKMemory := do
+  let l0 : Lanes := { pid := pid }
+  let (laneEnv, acc) ← runTile tile.core (base.bind "tile_id" tile.tile l0) pid bm bn bk mem
+  let laneEnv := bindLane (bindLane laneEnv "rm" tile.rematM) "rn" tile.rematN
+  storeTile mem laneEnv (← pointerAt argumentPointers laneEnv tile.output) (some tile.mask)
+    (acc.map toHalf) pid bm bn
+
+private def streamKSettings : Settings :=
+  { constants := [("BLOCK_M", 4), ("BLOCK_N", 4), ("BLOCK_K", 16), ("GROUP_M", 8)]
+    scalars := [("M", 10), ("N", 9), ("K", 40), ("stride_am", 40), ("stride_ak", 1),
+      ("stride_bk", 9), ("stride_bn", 1), ("stride_cm", 9), ("stride_cn", 1),
+      ("total_full_tiles_streamk", 3), ("total_partial_tiles_streamk", 3),
+      ("iters_per_tile", 3)] }
+
+private def streamKEntry : FileEntry where
+  inputs := ["A", "B", "C", "partials"]
+  outputs := ["C", "partials"]
+  carrier := "binary64"
+  run actual grid ts := do
+    let settings := streamKSettings
+    actual.check (settings.constants.map Prod.fst) (settings.scalars.map Prod.fst)
+    unless grid == [4] &&
+        settings.constants.all (fun (key, value) => actual.constants.lookup key == some value) &&
+        settings.scalars.all (fun (key, value) => actual.scalars.lookup key == some value) do
+      throw "grid or launch parameters do not match the registered specialization"
+    let some prog := Reader.compile VeriTile.Bench.Repairs.StreamK.TileChecked.kernels | throw "stream-K: the decoded sources do not compile"
+    let s := settings.const
+    let v := settings.scalar
+    let (bm, bn, bk, programs, iters) := (s "BLOCK_M", s "BLOCK_N", s "BLOCK_K", 4, v "iters_per_tile")
+    let [A, B, C, P] := ts | throw "expected A, B, C and partials"
+    checkInput A .fp32 [v "M", v "K"]
+    checkInput B .fp32 [v "K", v "N"]
+    checkInput C .fp32 [v "M", v "N"]
+    checkInput P .fp32 [programs, bm, bn]
+    -- host plan of `matmul._call`, recovered from the first_wave arguments
+    let streamIters := v "total_full_tiles_streamk" * programs + v "total_partial_tiles_streamk"
+    let tiles := (v "M" + bm - 1) / bm * ((v "N" + bn - 1) / bn)
+    unless iters > 0 && streamIters % iters == 0 && streamIters / iters ≤ tiles do
+      throw "stream-K: first_wave arguments are not a host plan"
+    let streamTiles := streamIters / iters
+    let base : Regs := (settings.constants ++ settings.scalars).foldl
+      (fun t (key, _) => t.insert key (lookupNat (settings.constants ++ settings.scalars) key))
+      (Std.HashMap.ofList [("total_tiles_streamk", streamTiles), ("total_programs_streamk", programs)])
+    let floats (t : Tensor) := (Array.range (elementCount t.shape)).map fun (i : Nat) => fp32At t i
+    let mut mem : StreamKMemory := ⟨floats A, floats B, floats C, floats P⟩
+    if v "M" != 0 && v "N" != 0 then
+      if streamTiles > 0 then
+        for pid in [:programs] do mem ← runFirst prog base pid bm bn bk mem
+        for pid in [:streamTiles] do mem ← runReduce prog.reduce base pid bm bn mem
+      for pid in [:tiles - streamTiles] do mem ← runFull prog.«full» base pid bm bn bk mem
+    let pack (xs : Array Float) := packWords (xs.toList.map (·.toFloat32.toBits.toNat))
+    return [⟨.fp32, C.shape, pack mem.c⟩, ⟨.fp32, P.shape, pack mem.partials⟩]
+
+end StreamK
 
 /-- Every runnable Family C2 task, with the Lean source declaration its spec names. -/
 def entries : List (String × String × FileEntry) :=
@@ -917,6 +1230,15 @@ def entries : List (String × String × FileEntry) :=
     rotaryTransformOpsEntry),
    ("spinning_lock_reduction",
     "VeriTile.Bench.Repairs.SpinningLock.reductionSource",
-    spinningLockEntry)]
+    spinningLockEntry sequential),
+   ("spinning_lock_reduction_round_robin",
+    "VeriTile.Bench.Repairs.SpinningLock.reductionSource",
+    spinningLockEntry (overlapped roundRobin)),
+   ("spinning_lock_reduction_reducers_first",
+    "VeriTile.Bench.Repairs.SpinningLock.reductionSource",
+    spinningLockEntry (overlapped reducersFirst)),
+   ("streamk_matmul",
+    "VeriTile.Bench.Repairs.StreamK.TileChecked.first_waveSource",
+    streamKEntry)]
 
 end VeriTile.Interp.Run.FamilyC2
