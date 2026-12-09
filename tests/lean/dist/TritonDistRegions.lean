@@ -1198,6 +1198,14 @@ example (p : RegionName) : Body := triton {
   barrier_on_this_grid(p, use_cooperative=false)
 }
 
+-- #974 T2 (#1354 review): Python-spelled capitalized `False` flag is also refused.
+/-- error: TritonDist: non-cooperative barrier_on_this_grid requires a whole-CTA agent -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  with dl.simt_exec_region() as (t,n) { st(p + t, 1) }
+  barrier_on_this_grid(p, use_cooperative=False)
+}
+
 -- Positive controls (#974): runtime-flag and cooperative-true callers in a SIMT-region
 -- kernel are not refused at elaboration time.
 example (p : RegionName) : Body := triton {
