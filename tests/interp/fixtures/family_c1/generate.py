@@ -4,6 +4,11 @@ Each reference transcribes the selected kernel's arithmetic order in Python.
 `R` is the carrier's rounding: `f32` after every FP32 operation for
 `source-rounded`, the identity (binary64 arithmetic) for `binary64`. Results
 are stored as FP32, which rounds binary64 values once.
+
+The binary64 carrier treats FP16/BF16 casts as exact, so the `flash_attn` and
+`triton_attention` fixtures do not reproduce GPU FP16 rounding.
+
+Needs Python 3.11 or later (`math.exp2`).
 """
 
 import argparse

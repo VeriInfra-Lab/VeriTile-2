@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
 """Check the deterministic fixtures and run Family C1 through veritile-run."""
