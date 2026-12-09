@@ -1567,8 +1567,9 @@ two uses of this generalization.
 #### Uses of the general entry
 
 Source links are to the pinned Triton-distributed revision
-`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, except the T07 (fixed) repaired-listing
-row, which cites the repository's `07-overlapping-allgather-gemm-fixed.py`. Each row is one
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, except the D1 repaired-wrapper
+row and the T07 (fixed) repaired-listing row, which cite the repository's
+`all_to_all_single_2d_fixed.py` and `07-overlapping-allgather-gemm-fixed.py`. Each row is one
 handoff site in the indicated selected source path. Rank `r` is the
 rank executing/submitting both actions, **not** the owner of a peer pointer.
 The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)
@@ -1595,6 +1596,7 @@ actual required local agent roster.
 | T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r's synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
 | T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
+| D1 | [all_to_all_single_2d_fixed.py:184 → 188–203](../../bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d_fixed.py#L184-L203); host world-barrier completion → `cp_from_recv_buf` launch | `r` (issuer) | actual current stream | Repaired wrapper (`is_intra_node = False`); §5.9 barrier semantics independent; completion roster = the rank's barrier proxy | `d1BarrierToCopy_checked` |
 | D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
 | D6 | [AG:123 → 124](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L123-L124); full-mesh pull copy → signal | `r` (issuer) | `stream` | Selected full-mesh pull helper; host writer | `d6FullMeshPull_checked` |
 | D6 | [AG:155 → 156](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L155-L156); 1D ring copy → signal | `r` (issuer) | `stream` | Selected ring-push helper; host writer | `d6RingPush1D_checked` |
