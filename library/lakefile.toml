@@ -784,6 +784,7 @@ globs = [
   "tests.lean.dist.Tutorial05PhysicalJudgment",
   "tests.lean.dist.RosterPhaseLag",
   "tests.lean.dist.RankSegment",
+  "tests.lean.dist.Multimem",
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
 ]
