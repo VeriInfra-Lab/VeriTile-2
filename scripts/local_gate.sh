@@ -360,7 +360,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow bench.dist.tutorials.T04.Proofs.HostRowQuiet tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "lake build bench.dist.tutorials.T04.Proofs.LocalHelpers tests.lean.dist.Tutorial04LocalHelpers"
-             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch"
+             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch bench.dist.tutorials.T04.Proofs.WholePath"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
