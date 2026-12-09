@@ -423,6 +423,8 @@ else
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
   commands+=("lake build NanoGPTGradClip"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
+  commands+=("lake build NanoGPTAllReduceTritonDist"
+             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test")
   commands+=("lake build NanoGPTCrossEntropy"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
