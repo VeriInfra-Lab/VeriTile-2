@@ -14,7 +14,14 @@ This part supplies the pieces the path proof is built from; it does not yet prov
   active index aimed at it. This covers the 16 × 128 copy without unrolling it.
 - `atMostOne`: a statement evaluator equal to `stepStmt` that keeps the masked copy store
   lazy in memory and takes the zero- and one-iteration cases of the copy loop from the
-  signed loop equations (at `BM = 16` and at most 16 rows). -/
+  signed loop equations (at `BM = 16` and at most 16 rows).
+- `stage_exists`: from every entry state with `m_st ≤ 4` and at most four rows, for any
+  bank, count, return offset, payload and register file, the first code segment runs.
+- `first_cut` (private): the cursor's first preparation is that segment followed by the
+  remaining nodes, the form the per-cut path proof starts from.
+- `kernel_rfl`: closes `a = b` with `Eq.refl a` and leaves the definitional check to the
+  kernel, which evaluates these source runs with symbolic payload, bank and count in
+  seconds; the elaborator's own check (`rfl'`) did not finish. -/
 
 namespace VeriTile.Bench.T04.WholePath
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -188,10 +195,59 @@ private noncomputable def walk (cfg : LaunchArgs) : Nat → Cursor → BlockStat
 
 private def firstCode (k : Body) : List Stmt := match k.nodes with | .code ss :: _ => ss | _ => []
 
+open Lean Elab Tactic Meta in
+/-- Close `a = b` with `Eq.refl a` and leave the definitional check to the kernel. The
+elaborator's own check unfolds these source runs far more slowly than the kernel. -/
+elab "kernel_rfl" : tactic => liftMetaTactic fun g => do
+  let some (_, a, _) := (← whnfR (← g.getType)).eq? | throwError "kernel_rfl: not an equality"
+  g.assign (← mkEqRefl a)
+  return []
+
+/-- The first code segment of CTA `q`: local prologue, header staging and copy loop. -/
+private def code (c : Bool) := firstCode (WholeLaunch.body c 2)
+
+/-- The first code segment runs from every entry state with at most four rows starting at
+row four or below, for any bank, count, return offset, payload and register file. -/
+theorem stage_exists (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    (flatRun atMostOne (code c) (entry c q bank count mst rows recv b)).isSome = Bool.true := by
+  obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
+  interval_cases s <;> interval_cases p <;> interval_cases mst <;> interval_cases rows <;> cases c <;>
+    kernel_rfl
+
+open private Prefix.run visitWork visitNodes visitNode from VeriTile.Dist.Frontend.TritonDist.Segments
+private noncomputable def tailCut (c : Bool) (q : Route 2) (s : BlockState) :=
+  visitWork (WholeLaunch.args q) [.code ((WholeLaunch.body c 2).nodes.drop 1)] ⟨s,code c⟩
+    { (WholeLaunch.body c 2).start with work := [], returned := none }
+
+/-- The first cut of CTA `q` is the first code segment followed by the remaining nodes. -/
+private theorem first_cut (c : Bool) (q : Route 2) (e s : BlockState)
+    (ok : flatRun atMostOne (code c) e = some s) :
+    (WholeLaunch.body c 2).start.prepare (WholeLaunch.args q) e = tailCut c q s := by
+  have nodes : (WholeLaunch.body c 2).nodes = .code (code c) :: (WholeLaunch.body c 2).nodes.drop 1 := by
+    cases c <;> kernel_rfl
+  have simt : (WholeLaunch.body c 2).start.wholeSimt = Bool.false := by cases c <;> kernel_rfl
+  have valid : ((WholeLaunch.args q).agent.cta?.isSome &&
+      decide ((WholeLaunch.args q).agent.rankOf < (WholeLaunch.args q).numRanks)) = Bool.true := by
+    obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
+    interval_cases s <;> interval_cases p <;> kernel_rfl
+  have clean : noAtomicStmts (code c) = Bool.true := by cases c <;> kernel_rfl
+  have enter : (WholeLaunch.body c 2).start.enter e = some e := by cases c <;> rfl
+  have steps : stepStmts (code c) e = some s := by rw [←flatRun_eq atMostOne_eq]; exact ok
+  have first : Prefix.run ⟨e,[]⟩ (code c) = some ⟨s,code c⟩ := by
+    simp [Prefix.run,clean,stepPrefixCode_eq,steps]
+  unfold Cursor.prepare
+  simp only [simt,Bool.not_false,Bool.true_or,Bool.and_true,enter,valid,guard,ite_true,bind,pure,Option.bind_some]
+  have work : (WholeLaunch.body c 2).start.work = [.code (.code (code c) :: (WholeLaunch.body c 2).nodes.drop 1)] :=
+    congrArg (fun ns => [Work.code ns]) nodes
+  conv => lhs; rw [work]
+  simp only [visitWork,visitNodes,visitNode,first,bind,pure,Option.bind_some,tailCut,simt]
+
 #axiomsClean writeMemTyped_mem
 #axiomsClean fold_mem
 #axiomsClean fold_hit
 #axiomsClean fold_frame
 #axiomsClean fold_fields
+#axiomsClean stage_exists
 end
 end VeriTile.Bench.T04.WholePath
