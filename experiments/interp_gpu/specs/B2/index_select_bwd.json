@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "index_select_bwd",
+    "lean": "VeriTile.Bench.Repairs.IndexSelectBwd.sourceKernel",
+    "source": "bench/tritonbench_g/index_select_bwd/index_select_bwd.py::index_select_cat_bwd_repaired_kernel"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "grad_source_ptr",
+      "buffer": "grad_source_ptr"
+    },
+    {
+      "parameter": "grad_output_ptr",
+      "buffer": "grad_output_ptr"
+    },
+    {
+      "parameter": "count",
+      "value": 3
+    },
+    {
+      "parameter": "stride",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "grad_source_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b2/index_select_bwd-in-grad_source_ptr.tensor"
+        },
+        "grad_output_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/index_select_bwd-in-grad_output_ptr.tensor"
+        }
+      },
+      "expected": {
+        "grad_source_ptr": "tests/interp/fixtures/family_b2/index_select_bwd-out-grad_source_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "grad_source_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5
+      ]
+    }
+  ]
+}

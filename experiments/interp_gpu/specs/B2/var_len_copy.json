@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "var_len_copy",
+    "lean": "VeriTile.Bench.Repairs.VarLenCopy.Source.bodyKernel",
+    "source": "bench/tritonbench_g/var_len_copy/var_len_copy.py::var_len_copy_kernel_triton_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "source-rounded"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "old_a_start",
+      "buffer": "old_a_start"
+    },
+    {
+      "parameter": "old_a_len",
+      "buffer": "old_a_len"
+    },
+    {
+      "parameter": "old_a_location",
+      "buffer": "old_a_location"
+    },
+    {
+      "parameter": "new_a_start",
+      "buffer": "new_a_start"
+    },
+    {
+      "parameter": "new_a_location",
+      "buffer": "new_a_location"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "old_a_start": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/var_len_copy-in-old_a_start.tensor"
+        },
+        "old_a_len": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/var_len_copy-in-old_a_len.tensor"
+        },
+        "old_a_location": {
+          "dtype": "fp32",
+          "shape": [
+            7
+          ],
+          "file": "tests/interp/fixtures/family_b2/var_len_copy-in-old_a_location.tensor"
+        },
+        "new_a_start": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b2/var_len_copy-in-new_a_start.tensor"
+        },
+        "new_a_location": {
+          "dtype": "fp32",
+          "shape": [
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b2/var_len_copy-in-new_a_location.tensor"
+        }
+      },
+      "expected": {
+        "new_a_location": "tests/interp/fixtures/family_b2/var_len_copy-out-new_a_location.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "new_a_location",
+      "dtype": "fp32",
+      "shape": [
+        8
+      ]
+    }
+  ]
+}
