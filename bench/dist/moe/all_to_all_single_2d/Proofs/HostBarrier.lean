@@ -146,18 +146,16 @@ def trailRound : TeamRound := ⟨1, 1⟩
 after its `.rendezvous 1` wait) before `D1:188` (`copyAgent r`, `cp_from_recv_buf`). -/
 def midMarker (r : Nat) : Addr := ⟨.global r, "D1.mid.stream", 0⟩
 
-/-- Same-rank current-stream handoff `D1:184 → D1:188` on rank `r`'s default stream `⟨r, 0⟩`. -/
+/-- Same-rank current-stream handoff `all_to_all_single_2d_fixed.py:184 → 188-198` on rank `r`'s
+default stream `⟨r, 0⟩`. -/
 def midStreamUse (r : Nat) : CurrentStreamOrder.Use :=
-  ⟨⟨r, 0⟩, ⟨midProxy r, "D1:184", 1⟩, ⟨copyAgent r, "D1:188", 1⟩, 2, .queued ⟨r, 0⟩ 3⟩
+  ⟨⟨r, 0⟩, ⟨midProxy r, "all_to_all_single_2d_fixed.py:184", 1⟩,
+    ⟨copyAgent r, "all_to_all_single_2d_fixed.py:188-198", 1⟩, 2, .queued ⟨r, 0⟩ 3⟩
 
 /-- Bookkeeping word and sole completion participant `[midProxy r]` for `midStreamUse r`. -/
 def midBook (r : Nat) (reserved : Set Addr := {q | q.region ≠ "D1.mid.stream"}) :
     CurrentStreamOrder.Bookkeeping :=
   ⟨midMarker r, reserved, [midProxy r]⟩
-
-theorem midStreamUse_admitted (r : Nat) : (midStreamUse r).Admitted := by
-  refine ⟨rfl, rfl, ?_, rfl, by simp [midStreamUse]⟩
-  simp [midStreamUse]
 
 /-- Under B3(b) `same_rank_current_stream_order`, `midBook r` selects the exact private marker
 plan `[midProxy r ↦ release]` / `copyAgent r ↦ acquire` on `midMarker r`. -/

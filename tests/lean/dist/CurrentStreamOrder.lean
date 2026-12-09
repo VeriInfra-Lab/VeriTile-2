@@ -291,6 +291,45 @@ theorem d1LaunchToCopy_checked (r : Rank) (s t : StreamId) (i j : Nat)
   apply checked
   simp [d1LaunchToCopy, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
+def d1BarrierToCopy (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.cta ⟨r, [1]⟩) (Agent.cta ⟨r, [0]⟩)
+    "all_to_all_single_2d_fixed.py:184" "all_to_all_single_2d_fixed.py:188-198" s t i j
+
+theorem d1BarrierToCopy_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (d1BarrierToCopy r s t i j) := by
+  apply checked
+  simp [d1BarrierToCopy, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def d1BarrierToCopyWord (r : Rank) : Addr := ⟨.global r, "D1.mid.stream", 0⟩
+
+def d1BarrierToCopyBook (r : Rank) (reserved : Set Addr) : Bookkeeping :=
+  ⟨d1BarrierToCopyWord r, reserved, [Agent.cta ⟨r, [1]⟩]⟩
+
+theorem d1BarrierToCopyBook_valid (r : Rank) (s t : StreamId) (i j : Nat)
+    (reserved : Set Addr) (hr : s.rank = r) (fresh : d1BarrierToCopyWord r ∉ reserved) :
+    (d1BarrierToCopyBook r reserved).Valid (d1BarrierToCopy r s t i j) := by
+  refine ⟨by simp [d1BarrierToCopyBook, d1BarrierToCopyWord, d1BarrierToCopy, queuedUse, hr],
+    fresh, by simp [d1BarrierToCopyBook], by simp [d1BarrierToCopyBook], ?_⟩
+  intro a ha
+  simp [d1BarrierToCopyBook] at ha
+  subst ha
+  simp [Agent.rankOf, d1BarrierToCopy, queuedUse, hr]
+
+theorem d1BarrierToCopySourcePlan (r : Rank) (s t : StreamId) (i j : Nat)
+    (reserved : Set Addr) (fresh : d1BarrierToCopyWord r ∉ reserved)
+    (order : Assumption.same_rank_current_stream_order (d1BarrierToCopy r s t i j)) :
+    SourceHandoff (d1BarrierToCopy r s t i j) (d1BarrierToCopyBook r reserved)
+      ((d1BarrierToCopyBook r reserved).plan (d1BarrierToCopy r s t i j)) :=
+  .pinned order (d1BarrierToCopyBook_valid r s t i j reserved order.1.1.symm fresh)
+
+/--
+info: Trust assumptions used by d1BarrierToCopySourcePlan:
+  same_rank_current_stream_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions d1BarrierToCopySourcePlan
+
 def d6FullMeshPush (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.rank r) (Agent.rank r) "AG:96" "AG:97" s t i j
 
@@ -734,6 +773,9 @@ theorem t05BypassLosesEdge (w : CellWrites) (s : DistState) :
 #axiomsClean t08ReduceToHostConsumer_checked
 #axiomsClean t01ResetToK1_checked
 #axiomsClean d1LaunchToCopy_checked
+#axiomsClean d1BarrierToCopy_checked
+#axiomsClean d1BarrierToCopyBook_valid
+#axiomsClean d1BarrierToCopySourcePlan
 #axiomsClean d6FullMeshPush_checked
 #axiomsClean d6FullMeshPull_checked
 #axiomsClean d6RingPush1D_checked
