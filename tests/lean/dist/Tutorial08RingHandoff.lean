@@ -23,7 +23,9 @@ non-zero contributions from every rank and both contraction lanes:
 - Instantiates the two early-start impossibility theorems (`no_early_ring_before_counter`,
   `no_early_k21_before_delivery`) both at the initial state and across all reachable
   prefixes where rank `0`'s stage-0 counter is `< 2` (confirming `ringTransfer 0 0`
-  has not been initiated and `ring 0` has not passed stage 0's `waitIn`), plus the
+  has not been initiated and `ring 0` has not passed stage 0's `waitIn`), and on a
+  concrete two-step run where one producer has added and that counter reads `1`
+  (`concrete_counter1_blocked`), plus the
   stale-flag negative witness (`stale_inFlag_allows_early_ring`) showing that a
   stale `inFlag = 1` lets `ring 0` copy pre-store sentinels `99` and `101` into
   rank `3`'s (`toRank 0`) reduction buffer before any producer CTA executes.
@@ -217,6 +219,86 @@ theorem concrete_stage0_no_early_initiate {sched final}
     cleanInit_cleared cleanInit_k21Env run ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩) hcnt hlt
   exact ⟨h.2.2.2.1 ⟨0, by decide⟩ rfl, h.2.2.2.2 rfl⟩
 
+private theorem accessibleAt_own_rank (a : Agent) (p : Addr) (hr : p.space = .global a.rankOf) :
+    AccessibleAt isSymm a p :=
+  ⟨by rw [hr]; trivial, by rw [hr]; exact Or.inl rfl⟩
+
+private theorem agent_within_self (a : Agent) : a.within a := by
+  cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
+
+/-- Closed counter-1 witness for `no_early_ring_before_counter`: on a concrete two-step run
+from `cleanInit`, producer `prod 0 (segOf 0 0) false` runs its store and its `acq_rel` add, so
+`cntAddr 0 (segOf 0 0)` reads `1`. The root with `n = 1` then gives that the ready word is still
+`0`, `waitInEmit 0 (segOf 0 0)` cannot fire, and `ring 0` has not left stage 0's wait. Unlike
+`concrete_initial_blocked` (counter `0`), here one producer has already added. -/
+theorem concrete_counter1_blocked :
+    ∃ sched final,
+      Run (launch putCellWrites concreteVals) ((launch putCellWrites concreteVals).initial cleanInit) sched final ∧
+      final.mem.cell (cntAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) = .of .nat 1 ∧
+      final.mem.cell (inFlagAddr ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) = .of .nat 0 ∧
+      (¬ ∃ mem' pend' v, Fire (launch putCellWrites concreteVals) final.toMachine
+        (waitInEmit ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) mem' pend' v) ∧
+      (final.pc (ring ⟨0, by decide⟩) = some (.ready (.ringWaitIn ⟨0, by decide⟩)) ∨
+       final.pc (ring ⟨0, by decide⟩) = some (.waiting (waitInEmit ⟨0, by decide⟩ (segOf ⟨0, by decide⟩ ⟨0, by decide⟩)) [] (fun _ => .ringPut0))) := by
+  let r0 : Fin 4 := ⟨0, by decide⟩
+  let s0 : Fin 4 := segOf r0 ⟨0, by decide⟩
+  let a : Agent := prod r0 s0 Bool.false
+  let seg := prodStoreSeg r0 s0 Bool.false (concreteVals r0 s0 Bool.false)
+  let c0 := (launch putCellWrites concreteVals).initial cleanInit
+  obtain ⟨σ1, hrun, hreads, hwrites, _, hframe, _⟩ :=
+    prodStoreSeg_run r0 s0 Bool.false (concreteVals r0 s0 Bool.false) cleanInit
+  have hpc0 : c0.pc a = some (.ready .prodStore) := by
+    simp [c0, a, Launch.initial, launch_start_prod]
+  -- Step 1: the producer's store segment.
+  let c1 : Config PC := { c0 with
+    mem := σ1
+    history := c0.history ++ [.segment a (seg.reads c0.mem) (seg.writes c0.mem)]
+    pc := Function.update c0.pc a (some (.waiting (prodRmwEmit r0 s0 Bool.false) [] prodAfterRmw)) }
+  have stp1 : step (launch putCellWrites concreteVals) c0 (.agent a) c1 :=
+    step.segment (l := launch putCellWrites concreteVals) hpc0 (by rw [launch_prog_prod]; rfl) rfl
+      (fun p hp => by
+        change p ∈ seg.reads cleanInit ∪ seg.writes cleanInit at hp
+        rw [hreads, hwrites] at hp
+        simp only [Set.empty_union, Set.mem_singleton_iff] at hp
+        subst hp
+        refine ⟨accessibleAt_own_rank _ _ rfl, ?_⟩
+        rintro ⟨t, hpos, _⟩
+        simp [c0, Launch.initial, Machine.trace, Transfer.pending] at hpos)
+      hrun
+  -- Step 2: the producer's `acq_rel` add on `cntAddr 0 s0` (old value `0`, new value `1`).
+  let cnt := cntAddr r0 s0
+  let c2 : Config PC := { c1 with
+    mem := putCellWrites.put σ1 cnt (addOne (σ1.cell cnt))
+    history := c1.history ++ [.issued a (prodRmwEmit r0 s0 Bool.false)]
+    pc := Function.update c1.pc a (some (.ready (prodAfterRmw [some (σ1.cell cnt)]))) }
+  have hpc1 : c1.pc a = some (.waiting (prodRmwEmit r0 s0 Bool.false) [] prodAfterRmw) := by
+    simp [c1]
+  have hnotInF1 : ∀ p, ¬ InFlight c1.trace p := by
+    intro p ⟨t, hpos, _⟩
+    simp [c1, c0, Launch.initial, Machine.trace, Transfer.pending, Occurrence.event?] at hpos
+  have stp2 : step (launch putCellWrites concreteVals) c1 (.agent a) c2 :=
+    step.fire (l := launch putCellWrites concreteVals) hpc1
+      (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
+      (.cons (fun _ p _ hm => by
+          simp [prodRmwEmit, Event.accesses] at hm
+          obtain ⟨_, rfl, _⟩ := hm
+          exact accessibleAt_own_rank _ _ rfl)
+        (fun _ p _ _ => hnotInF1 p)
+        (by simp [PendingFence, prodRmwEmit])
+        (Fire.update a cnt (.atomic .gpu .acqRel) addOne)
+        (.nil _))
+  have hcnt1 : c2.mem.cell cnt = .of .nat 1 := by
+    have h0 : σ1.cell cnt = .of .nat 0 := by
+      rw [hframe cnt (fun h => inAddr_ne_cntAddr _ _ _ _ _ h.symm)]
+      exact cleanInit_cleared.cntZero r0 s0
+    change (putCellWrites.put σ1 cnt (addOne (σ1.cell cnt))).cell cnt = _
+    rw [putCellWrites.read_same, h0]; rfl
+  have run : Run (launch putCellWrites concreteVals) c0 [.agent a, .agent a] c2 :=
+    .cons stp1 (.cons stp2 (.nil _))
+  have h := no_early_ring_before_counter (w := putCellWrites) (vals := concreteVals)
+    cleanInit_cleared cleanInit_k21Env run r0 s0 (n := 1) (by rw [hcnt1]; rfl) (by decide)
+  exact ⟨_, c2, run, hcnt1, h.1, h.2.1, h.2.2.2.2 rfl⟩
+
 /-- Concrete stale-flag negative state: `inFlagAddr 0 (segOf 0 0) = 1` and
 pre-store sentinels `99`, `101` in `inAddr 0 (segOf 0 0)`. -/
 def staleInit : DistState :=
@@ -252,12 +334,14 @@ theorem concrete_stale_flag_negative :
 #axiomsClean concrete_completed_readback
 #axiomsClean concrete_initial_blocked
 #axiomsClean concrete_stage0_no_early_initiate
+#axiomsClean concrete_counter1_blocked
 #axiomsClean concrete_stale_flag_negative
 
 #print_trust_assumptions concrete_ring_judgments
 #print_trust_assumptions concrete_completed_readback
 #print_trust_assumptions concrete_initial_blocked
 #print_trust_assumptions concrete_stage0_no_early_initiate
+#print_trust_assumptions concrete_counter1_blocked
 #print_trust_assumptions concrete_stale_flag_negative
 
 end
