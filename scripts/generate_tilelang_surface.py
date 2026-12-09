@@ -372,6 +372,11 @@ def render(rows, admissions):
             reason = (f"{shape}. Only as a top-level statement `name = T.{name}(…)` of the `with T.Kernel` body; "
                       "nested in a loop, branch, role, macro, prelude or operand it fails admission. "
                       "Coordinator decision Q2 (a′) on #85; tested by `tests/lean/TileLangAlloc.lean`.")
+        elif name == "alloc_reducer":
+            reason = ("2 positional operands (shape, dtype), optionally + `op` and `replication`, each a string literal "
+                      "of the pinned values; TileLang mode only. Only as a top-level statement `name = T.alloc_reducer(…)` "
+                      "of the `with T.Kernel` body; nested in a loop, branch, role, macro, prelude or operand it fails "
+                      "admission. #1323; tested by `tests/lean/TileLangAlloc.lean`.")
         elif name == "GemmWarpPolicy":
             reason = "Only the policy value `T.GemmWarpPolicy.FullRow`."
         elif kind == "dtype" or name in ("float16", "float32", "bfloat16", "int32", "int64", "bool"):
