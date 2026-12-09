@@ -36,7 +36,8 @@ namespace Ops
 /-- UNSIGNED. The contract of one tile-operator call. `agent` runs the call;
 `pre σ` is its precondition in the state `σ` it starts in; `reads σ` and `writes σ` are
 the cells it may read and may write; `effect σ` is the state it ends in when `pre σ` holds.
-The precondition is decidable so that the execution rule is executable. -/
+The precondition is decidable so that the execution rule is a plain `if`; the rule is
+executable when the decidability instance and `effect` are. -/
 structure Contract where
   agent : Agent
   pre : DistState → Prop
@@ -112,6 +113,13 @@ theorem _root_.VeriTile.TileLang.TileOpCall.run_of_build {lib : Library} {c : Ti
     (σ : DistState) : c.run lib agent names σ = k.run σ := by
   simp [TileOpCall.run, h, hk]
 
+/-- A call whose operands do not resolve fails execution. -/
+theorem _root_.VeriTile.TileLang.TileOpCall.run_of_build_error {lib : Library} {c : TileOpCall}
+    {build : Builder} (h : lib c.contract = some build) {agent : Agent}
+    {names : List (Name × Expr.Scalar)} {e : String} (he : build agent names c = .error e)
+    (σ : DistState) : c.run lib agent names σ = none := by
+  simp [TileOpCall.run, h, he]
+
 /-! ## Toy operators
 
 The negative example of the acceptance: a toy operator with a false precondition fails
@@ -128,10 +136,12 @@ def never (a : Agent) : Contract :=
 def skip (a : Agent) : Contract :=
   { agent := a, pre := fun _ => True, reads := fun _ => ∅, writes := fun _ => ∅, effect := id }
 
-/-- `Toy.never` for the export `Toy.never` and `Toy.skip` for `Toy.skip`. -/
+/-- `Toy.never` for the export `Toy.never`, `Toy.skip` for `Toy.skip`, and a builder that
+never resolves its operands for `Toy.unresolved`. -/
 def library : Library
   | `Toy.never => some fun a _ _ => .ok (never a)
   | `Toy.skip => some fun a _ _ => .ok (skip a)
+  | `Toy.unresolved => some fun _ _ _ => .error "unresolved operand"
   | _ => none
 
 theorem never_fails (a : Agent) (σ : DistState) : (never a).run σ = none :=
@@ -146,6 +156,11 @@ theorem call_skip_succeeds (a : Agent) (names : List (Name × Expr.Scalar))
     (ops : List (Name × Option Value)) (σ : DistState) :
     TileOpCall.run library a names ⟨`Toy.skip, ops⟩ σ = some σ :=
   (TileOpCall.run_of_build rfl rfl σ).trans ((skip a).run_eq_some_of_pre trivial)
+
+theorem call_unresolved_fails (a : Agent) (names : List (Name × Expr.Scalar))
+    (ops : List (Name × Option Value)) (σ : DistState) :
+    TileOpCall.run library a names ⟨`Toy.unresolved, ops⟩ σ = none :=
+  TileOpCall.run_of_build_error rfl rfl σ
 
 theorem call_unknown_fails (a : Agent) (names : List (Name × Expr.Scalar))
     (ops : List (Name × Option Value)) (σ : DistState) :

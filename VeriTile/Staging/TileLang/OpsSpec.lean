@@ -45,7 +45,9 @@ theorem copyContract_overlap_fails (agent : Agent) {src dst : Expr.Region}
     (copyContract agent src dst).run σ = none := sorry
 
 /-- UNSIGNED. A5.2 (#96). A fragment-to-fragment copy whose regions have different layouts
-(axes) fails until A5.4 (#98) reports. -/
+(axes) fails until A5.4 (#98) reports. The model has no thread layout of a fragment: its
+layout here is the region's axes, so a fragment copy with equal axes is admitted on the
+logical model, and A5.4's GPU batch decides thread-layout differences. -/
 theorem copyContract_fragment_layout_fails (agent : Agent) {src dst : Expr.Region} {c c' : Cta}
     (hs : src.base.space = .fragment c) (hd : dst.base.space = .fragment c')
     (h : src.axes ≠ dst.axes) (σ : DistState) :
@@ -105,7 +107,8 @@ theorem gemmContract_space_fails (support : GemmSupport) (agent : Agent) {A B C 
 
 /-! ## A5.5 (#99): reduce, cumsum, clear and fill -/
 
-/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The admitted reductions. -/
+/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The admitted reductions.
+`absmax` is beyond #99's list because A3.6 (#88) admits `T.reduce_absmax`. -/
 inductive ReduceKind where
   | sum | max | min | abssum | absmax
   deriving DecidableEq, Repr
@@ -146,7 +149,7 @@ theorem clearContract_sound (agent : Agent) (buffer : Expr.Region) :
 
 /-- UNSIGNED. A5.5 (#99). A reduction whose output shape is neither the input shape without
 `dim` nor the input shape with `dim` set to 1 fails (pinned `tilelang/language/reduce_op.py`
-L71–79). -/
+L74–75), for `dim` below the rank; the builder normalises a negative `dim` (L13–16). -/
 theorem reduceContract_shape_fails (kind : ReduceKind) (agent : Agent) {src dst : Expr.Region}
     {dim : Nat} (clear : Bool)
     (h₁ : dst.axes.map (·.extent) ≠ (src.axes.map (·.extent)).eraseIdx dim)
@@ -157,5 +160,11 @@ theorem reduceContract_shape_fails (kind : ReduceKind) (agent : Agent) {src dst 
 theorem fillContract_read (agent : Agent) {buffer : Expr.Region} {value : MemCell}
     {σ σ' : DistState} (h : (fillContract agent buffer value).run σ = some σ')
     {p : Addr} (hp : p ∈ buffer.cells) : σ'.cell p = value := sorry
+
+/-- UNSIGNED. A5.5 (#99). After a clear, every cell of the buffer holds the zero of its dtype
+(`BlockState.defaultCarrier`: 0, `false` for `bool`). -/
+theorem clearContract_read (agent : Agent) {buffer : Expr.Region} {σ σ' : DistState}
+    (h : (clearContract agent buffer).run σ = some σ') {p : Addr} (hp : p ∈ buffer.cells) :
+    σ'.cell p = MemCell.of buffer.dtype (BlockState.defaultCarrier buffer.dtype) := sorry
 
 end VeriTile.TileLang.Ops
