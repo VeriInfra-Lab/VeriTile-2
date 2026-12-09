@@ -18,8 +18,13 @@ of output sets, safety on every reachable prefix and existence of a complete
 run on each side. Existential completion allows other schedules to deadlock.
 
 The two-block fusion witness uses separate temporary and output words. Both fused
-orders and the two-launch execution yield the corresponding input word plus seven and preserve an adjacent cell. A two-block alias
-changes the output. Separately, `cannot_drop_read` shows that a physical access cover
+orders and the two-launch execution yield the corresponding input word plus seven and preserve an adjacent cell. A
+shared-read variant (`FusionPair.sharedFusion`) has both consumers read one scale cell
+outside every producer write set and applies `fusion`. A two-block alias
+changes the output; `AliasFusion` shows that every premise but `apart` holds there and
+that no fused order reaches the two-pass output. `Softmax` applies `fusion` to naive
+(two-launch) versus fused softmax over two rows and reads back textbook softmax; the
+fused launch still stores the intermediate `e`, so keeping it on chip is not covered. Separately, `cannot_drop_read` shows that a physical access cover
 (`AccessCover`) must count a discarded load, which then conflicts with another block's
 store; no statement here assumes such a cover.
 Tiling requires a nonempty window with each index covered once. Five real output
@@ -693,6 +698,93 @@ example (s : BlockState) (out : MemCell × MemCell × MemCell) :
 #axiomsClean premises
 #axiomsClean readback
 
+/-! Shared read. Both consumers read `scale[0]` as well as their own temporary, so
+the consumer read set is not contained in the producer write set (the premise
+dropped by fs-B1 would exclude this instance). -/
+
+private def scaleAt : MemAccess .nat [] := .region "scale" (.constNat 0)
+private def addScale : Stmt := .store .nat [] (actuallyAt "out")
+  (.add .nat .nil (.load .nat (actuallyAt "tmp") .none) (.load .nat scaleAt .none)) .none
+private def scaleConsumer : AlgKernel := ⟨["tmp", "scale"], ["out"], [addScale]⟩
+private def scaleBoth : AlgKernel := ⟨["input", "scale"], ["tmp", "out"], [save, addScale]⟩
+private def scaleReads (i : GridIndex grid) : CellSet := laneCell "tmp" i ∪ {((("scale" : RegionName), 0))}
+
+private theorem addScaleExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv scaleConsumer s i m =
+      some (store m "out" (pid i) (loaded m "tmp" (pid i) + loaded m "scale" 0)) := by
+  simp [visit, scaleConsumer, addScale, actuallyAt, scaleAt, loaded, pid, execR_triv, exec,
+    stepStmts, stepStmt, BlockState.withGridIndex, BlockState.writeMemTyped]
+  rfl
+
+private theorem scaleCombined (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv scaleBoth s i m =
+      (visit .triv producer s i m).bind (visit .triv scaleConsumer s i) := by
+  simp [visit, scaleBoth, producer, scaleConsumer, addScale, save, actuallyAt, scaleAt, execR_triv,
+    exec, stepStmts, stepStmt, BlockState.withGridIndex, BlockState.withPids,
+    BlockState.withNumPids, BlockState.writeMemTyped, BlockState.readMemValue,
+    BlockState.readMemTyped]
+
+/-- Every premise of `fusion` for the shared-read pair. The two consumers read the
+same `scale[0]`, which no block writes. -/
+theorem sharedPremises (s : BlockState) :
+    (∀ i, LocalEffect (visit .triv producer s i) (laneCell "input" i) (laneCell "tmp" i)) ∧
+    (∀ i, LocalEffect (visit .triv scaleConsumer s i) (scaleReads i) (laneCell "out" i)) ∧
+    BlockIndependent (fun i => laneCell "input" i ∪ scaleReads i)
+      (fun i => laneCell "tmp" i ∪ laneCell "out" i) ∧
+    ∀ (i : GridIndex grid) m, visit .triv scaleBoth s i m =
+      (visit .triv producer s i m).bind (visit .triv scaleConsumer s i) := by
+  refine ⟨(premises s).1, ?_, ?_, scaleCombined s⟩
+  · intro i
+    rw [funext (addScaleExec s i)]
+    apply storeEffect
+    intro m n h
+    unfold loaded
+    rw [h (("tmp" : RegionName), pid i) (by simp [scaleReads, laneCell]),
+      h (("scale" : RegionName), 0) (by simp [scaleReads])]
+  · intro i j ne
+    have diff : pid i ≠ pid j := fun eq => ne (pid_injective eq)
+    apply Set.disjoint_left.mpr
+    intro p hp hq
+    simp only [scaleReads, laneCell, Set.mem_union, Set.mem_singleton_iff] at hp hq
+    rcases hp with rfl | rfl <;> rcases hq with h | h | h <;> simp_all
+
+/-- The removed premise `rb i ⊆ wa i` fails here: `scale[0]` is read but not produced. -/
+theorem sharedNotIntermediate (i : GridIndex grid) : ¬ scaleReads i ⊆ laneCell "tmp" i := by
+  intro h
+  have := h (show (("scale" : RegionName), 0) ∈ scaleReads i by simp [scaleReads])
+  simp [laneCell] at this
+
+/-- `fusion` applied to the shared-read pair at every initial state and output. -/
+theorem sharedFusion (s : BlockState) (out : MemCell × MemCell × MemCell) :
+    TwoPassOutput .triv producer scaleConsumer grid s outputs out ↔
+      GridOutput .triv scaleBoth (.grid grid) s outputs out := by
+  obtain ⟨saveLocal, scaleLocal, apart, combine⟩ := sharedPremises s
+  exact (fusion .triv producer scaleConsumer scaleBoth grid s (laneCell "input") (laneCell "tmp")
+    scaleReads (laneCell "out") outputs saveLocal scaleLocal apart combine).2.2.2 out
+
+/-- Inputs 11 and 29 with scale 5: the two-pass launch reads back 23 and 41 and keeps
+the adjacent output cell, and the fused launch reaches the same observation through
+`sharedFusion`. -/
+theorem sharedReadback (s : BlockState) :
+    let seeded := {s with mem := store (store (store s.mem "input" 0 11) "input" 1 29) "scale" 0 5}
+    let expected := (MemCell.of .nat 23, MemCell.of .nat 41, s.mem "out" 2)
+    TwoPassOutput .triv producer scaleConsumer grid seeded outputs expected ∧
+      GridOutput .triv scaleBoth (.grid grid) seeded outputs expected := by
+  intro seeded expected
+  have two : TwoPassOutput .triv producer scaleConsumer grid seeded outputs expected := by
+    let mid := (runPartition .triv producer forward seeded).getD seeded
+    let final := (runPartition .triv scaleConsumer backward {seeded with mem := mid.mem}).getD seeded
+    refine ⟨forward, backward, mid, final, ?_, ?_, ?_⟩ <;>
+      simp [seeded, expected, mid, final, forward, backward, runPartition, List.foldlM, execR_triv,
+        producer, scaleConsumer, save, addScale, actuallyAt, scaleAt, exec, stepStmts, stepStmt] <;>
+      rfl
+  exact ⟨two, (sharedFusion seeded expected).mp two⟩
+
+#axiomsClean sharedPremises
+#axiomsClean sharedNotIntermediate
+#axiomsClean sharedFusion
+#axiomsClean sharedReadback
+
 end FusionPair
 
 namespace FiveCellTiling
@@ -990,6 +1082,273 @@ theorem aliasChangesOutput :
     stepStmts, stepStmt] <;> rfl
 
 end ReadWriteAlias
+
+/-! #240 negative example: fusion across an aliasing store. Both blocks store 7 to
+`out[0]` and then increment it. Every premise of `fusion` except `apart` holds, and
+the conclusion fails: the two-pass launch reads back 9, while every fused order
+reads back 8. So `apart` cannot be dropped, and through `fusion` it is refuted for
+these footprints. -/
+namespace AliasFusion
+
+private abbrev grid := FusionPair.grid
+private def overwrite := ReadWriteAlias.overwrite
+private def increment := ReadWriteAlias.increment
+private def fused : AlgKernel := ⟨["out"], ["out"], overwrite.body ++ increment.body⟩
+private def cell0 (_ : GridIndex grid) : CellSet := {((("out" : RegionName), 0))}
+private def obs (m : Memory) : Option Nat := (m "out" 0).readAs .nat
+
+private theorem overwriteExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv overwrite s i m = some (FusionPair.store m "out" 0 7) := by
+  simp [visit, overwrite, ReadWriteAlias.overwrite, ReadWriteAlias.out,
+    execR_triv, exec, stepStmts, stepStmt, BlockState.withGridIndex, BlockState.writeMemTyped]
+  rfl
+
+private theorem incrementExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv increment s i m =
+      some (FusionPair.store m "out" 0 (FusionPair.loaded m "out" 0 + 1)) := by
+  simp [visit, increment, ReadWriteAlias.increment, ReadWriteAlias.out,
+    FusionPair.loaded, execR_triv, exec, stepStmts, stepStmt, BlockState.withGridIndex,
+    BlockState.writeMemTyped]
+  rfl
+
+private theorem combined (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv fused s i m = (visit .triv overwrite s i m).bind (visit .triv increment s i) := by
+  simp [visit, fused, overwrite, increment, ReadWriteAlias.overwrite, ReadWriteAlias.increment,
+    ReadWriteAlias.out, execR_triv, exec, stepStmts, stepStmt, BlockState.withGridIndex,
+    BlockState.withPids, BlockState.withNumPids, BlockState.writeMemTyped,
+    BlockState.readMemValue, BlockState.readMemTyped]
+
+private theorem fusedObs (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    ∃ f, visit .triv fused s i m = some f ∧ obs f = some 8 := by
+  rw [combined, overwriteExec]
+  simp only [Option.bind_some]
+  rw [incrementExec]
+  exact ⟨_, rfl, by simp [obs, FusionPair.store, FusionPair.loaded]⟩
+
+private theorem foldEight (s : BlockState) :
+    ∀ (l : List (GridIndex grid)) (m f : Memory), l ≠ [] →
+      l.foldlM (fun m i => visit .triv fused s i m) m = some f → obs f = some 8 := by
+  intro l
+  induction l with
+  | nil => intro _ _ ne; exact absurd rfl ne
+  | cons i t ih =>
+    intro m f _ h
+    obtain ⟨m', hm', o⟩ := fusedObs s i m
+    rw [List.foldlM_cons, hm'] at h
+    change List.foldlM _ m' t = some f at h
+    cases t with
+    | nil => cases h; exact o
+    | cons j t' => exact ih m' f (List.cons_ne_nil _ _) h
+
+private theorem storeCell0 {i : GridIndex grid} (reads : CellSet) (value : Memory → Nat)
+    (stable : ∀ m n, (∀ c ∈ reads, m c.1 c.2 = n c.1 c.2) → value m = value n) :
+    LocalEffect (fun m => some (FusionPair.store m "out" 0 (value m))) reads (cell0 i) := by
+  constructor
+  · intro m
+    refine ⟨_, rfl, ?_⟩
+    rintro ⟨k, j⟩ off
+    have h : ¬ (k = "out" ∧ j = 0) := by simpa [cell0] using off
+    simp [FusionPair.store, h]
+  · intro m n f t hf ht agree c hc
+    cases hf
+    cases ht
+    obtain rfl : c = (("out" : RegionName), 0) := hc
+    simp [FusionPair.store, stable m n agree]
+
+/-- All premises of `fusion` but `apart` hold for the aliasing pair, the two-pass
+launch reads back 9, and no fused order reads back 9. -/
+theorem aliasBreaksFusion (s : BlockState) :
+    (∀ i, LocalEffect (visit .triv overwrite s i) ∅ (cell0 i)) ∧
+    (∀ i, LocalEffect (visit .triv increment s i) (cell0 i) (cell0 i)) ∧
+    (∀ (i : GridIndex grid) m, visit .triv fused s i m =
+      (visit .triv overwrite s i m).bind (visit .triv increment s i)) ∧
+    TwoPassOutput .triv overwrite increment grid s obs (some 9) ∧
+    ¬ GridOutput .triv fused (.grid grid) s obs (some 9) := by
+  refine ⟨fun i => ?_, fun i => ?_, combined s, ?_, ?_⟩
+  · rw [funext (overwriteExec s i)]
+    exact storeCell0 ∅ (fun _ => 7) (fun _ _ _ => rfl)
+  · rw [funext (incrementExec s i)]
+    apply storeCell0
+    intro m n h
+    unfold FusionPair.loaded
+    rw [h (("out" : RegionName), 0) (by simp [cell0])]
+  · let mid := (runPartition .triv overwrite FusionPair.forward s).getD s
+    let final := (runPartition .triv increment FusionPair.forward {s with mem := mid.mem}).getD s
+    refine ⟨FusionPair.forward, FusionPair.forward, mid, final, ?_, ?_, ?_⟩ <;>
+      simp [mid, final, FusionPair.forward, runPartition, List.foldlM, execR_triv, overwrite,
+        increment, ReadWriteAlias.overwrite, ReadWriteAlias.increment, ReadWriteAlias.out, obs,
+        exec, stepStmts, stepStmt] <;> rfl
+  · rintro ⟨order, final, h, hobs⟩
+    cases order with
+    | grid l nd al =>
+      have e := FusionProof.runGrid .triv fused s l nd al
+      rw [h] at e
+      have ne : l ≠ [] := fun eq => by have := al (FusionPair.idx 0); rw [eq] at this; cases this
+      have := foldEight s l s.mem final.mem ne (by simpa using e.symm)
+      rw [this] at hobs
+      cases hobs
+
+/-- Through `fusion`, block independence fails for these footprints. -/
+theorem aliasNotIndependent :
+    ¬ BlockIndependent (fun i : GridIndex grid => (∅ : CellSet) ∪ cell0 i)
+      (fun i => cell0 i ∪ cell0 i) := by
+  intro apart
+  obtain ⟨wLocal, iLocal, combine, two, notFused⟩ := aliasBreaksFusion default
+  exact notFused ((fusion .triv overwrite increment fused grid default (fun _ => ∅) cell0 cell0
+    cell0 obs wLocal iLocal apart combine).2.2.2 (some 9) |>.mp two)
+
+#axiomsClean aliasBreaksFusion
+#axiomsClean aliasNotIndependent
+
+end AliasFusion
+
+/-! #240 worked example: naive versus fused softmax over two rows of width two, one
+row per block. The naive program is two launches: `numerator` takes the row
+maximum and stores `exp (x - max)` to `e` (elementwise after a row maximum), and
+`normalize` sums the row of `e` and divides (the following reduction). The fused
+launch runs both bodies in one block visit; it still stores `e`, because the
+`combine` premise of `fusion` compares whole memories per visit (the conclusion
+compares only the observation). The real-valued `.triv` model is used. -/
+namespace Softmax
+
+private abbrev grid := FusionPair.grid
+private def pid (i : GridIndex grid) := i.toPids 0
+private def col (j : Nat) : Op .nat [] :=
+  .add .nat .nil (.mul .nat .nil (.programId 0) (.constNat 2)) (.constNat j)
+private def ld (r : RegionName) (j : Nat) : Op .real [] := .load .real (.region r (col j)) .none
+private def rowMax : Stmt := .assign .real [] "m" (.max2 .nil (ld "x" 0) (ld "x" 1))
+private def num (j : Nat) : Stmt :=
+  .store .real [] (.region "e" (col j)) (.exp (.sub .real .nil (ld "x" j) (.ref .real [] "m"))) .none
+private def rowSum : Stmt := .assign .real [] "s" (.add .real .nil (ld "e" 0) (ld "e" 1))
+private def norm (j : Nat) : Stmt :=
+  .store .real [] (.region "out" (col j)) (.div .real .nil (ld "e" j) (.ref .real [] "s")) .none
+private def numerator : AlgKernel := ⟨["x"], ["e"], [rowMax, num 0, num 1]⟩
+private def normalize : AlgKernel := ⟨["e"], ["out"], [rowSum, norm 0, norm 1]⟩
+private def fused : AlgKernel := ⟨["x"], ["e", "out"], numerator.body ++ normalize.body⟩
+
+private def put (m : Memory) (r : RegionName) (o : Nat) (v : ℝ) : Memory := fun k j =>
+  if k = r ∧ j = o then MemCell.real v else m k j
+private def rd (m : Memory) (r : RegionName) (o : Nat) : ℝ :=
+  match (m r o).readAs .real with
+  | some (some v) => v
+  | _ => 0
+/-- Stores `f a b` and `g a b` at row `p` of `dst`, where `a`, `b` is row `p` of `src`. -/
+private def rowOp (src dst : RegionName) (f g : ℝ → ℝ → ℝ) (m : Memory) (p : Nat) : Memory :=
+  let a := rd m src (p*2); let b := rd m src (p*2+1)
+  put (put m dst (p*2) (f a b)) dst (p*2+1) (g a b)
+private def numMem := rowOp "x" "e" (fun a b => Real.exp (a - max a b)) (fun a b => Real.exp (b - max a b))
+private def normMem := rowOp "e" "out" (fun a b => a / (a + b)) (fun a b => b / (a + b))
+private def row (r : RegionName) (i : GridIndex grid) : CellSet := {(r, pid i*2), (r, pid i*2+1)}
+
+private theorem numExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv numerator s i m = some (numMem m (pid i)) := by
+  simp [visit, numerator, rowMax, num, ld, col, execR_triv, exec, stepStmts, stepStmt,
+    BlockState.withGridIndex, BlockState.writeMemTyped]
+  rfl
+
+private theorem normExec (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv normalize s i m = some (normMem m (pid i)) := by
+  simp [visit, normalize, rowSum, norm, ld, col, execR_triv, exec, stepStmts, stepStmt,
+    BlockState.withGridIndex, BlockState.writeMemTyped]
+  rfl
+
+private theorem combined (s : BlockState) (i : GridIndex grid) (m : Memory) :
+    visit .triv fused s i m = (visit .triv numerator s i m).bind (visit .triv normalize s i) := by
+  simp [visit, fused, numerator, normalize, rowMax, num, rowSum, norm, ld, col, execR_triv, exec,
+    stepStmts, stepStmt, BlockState.withGridIndex, BlockState.withPids, BlockState.withNumPids,
+    BlockState.writeMemTyped, BlockState.readMemValue,
+    BlockState.readMem, BlockState.writeMem, BlockState.setReg]
+
+private theorem rowEffect (i : GridIndex grid) (src dst : RegionName) (f g : ℝ → ℝ → ℝ) :
+    LocalEffect (fun m => some (rowOp src dst f g m (pid i))) (row src i) (row dst i) := by
+  constructor
+  · intro m
+    refine ⟨_, rfl, ?_⟩
+    rintro ⟨k, j⟩ off
+    have h0 : ¬ (k = dst ∧ j = pid i*2) := fun h => off (by rw [h.1, h.2]; exact Or.inl rfl)
+    have h1 : ¬ (k = dst ∧ j = pid i*2+1) := fun h => off (by rw [h.1, h.2]; exact Or.inr rfl)
+    simp [rowOp, put, h0, h1]
+  · intro m n f' t hf ht agree c hc
+    cases hf
+    cases ht
+    have a0 := agree (src, pid i*2) (Or.inl rfl)
+    have a1 := agree (src, pid i*2+1) (Or.inr rfl)
+    simp only [rowOp, rd, a0, a1]
+    rcases hc with rfl | rfl <;> simp [put]
+
+private theorem rowIdx {r : RegionName} {i : GridIndex grid} {c : RegionName × Nat}
+    (h : c ∈ row r i) : c.2 / 2 = pid i := by
+  rcases (h : c = (r, pid i*2) ∨ c = (r, pid i*2+1)) with rfl | rfl <;> dsimp only <;> omega
+
+/-- Every premise of `fusion` for naive versus fused softmax. -/
+theorem premises (s : BlockState) :
+    (∀ i, LocalEffect (visit .triv numerator s i) (row "x" i) (row "e" i)) ∧
+    (∀ i, LocalEffect (visit .triv normalize s i) (row "e" i) (row "out" i)) ∧
+    BlockIndependent (fun i => row "x" i ∪ row "e" i) (fun i => row "e" i ∪ row "out" i) ∧
+    ∀ (i : GridIndex grid) m, visit .triv fused s i m =
+      (visit .triv numerator s i m).bind (visit .triv normalize s i) := by
+  refine ⟨fun i => ?_, fun i => ?_, ?_, combined s⟩
+  · rw [funext (numExec s i)]; exact rowEffect i _ _ _ _
+  · rw [funext (normExec s i)]; exact rowEffect i _ _ _ _
+  · intro i j ne
+    have diff : pid i ≠ pid j := fun eq => ne (FusionPair.pid_injective eq)
+    apply Set.disjoint_left.mpr
+    intro p hp hq
+    have l : p.2 / 2 = pid i := by rcases hp with h | h <;> exact rowIdx h
+    have r : p.2 / 2 = pid j := by rcases hq with (h | h) | (h | h) <;> exact rowIdx h
+    exact diff (l.symm.trans r)
+
+private def outputs (m : Memory) : ℝ × ℝ × ℝ × ℝ :=
+  (rd m "out" 0, rd m "out" 1, rd m "out" 2, rd m "out" 3)
+
+/-- `fusion` applied to naive and fused softmax at every initial state and output. -/
+theorem softmaxFusion (s : BlockState) (out : ℝ × ℝ × ℝ × ℝ) :
+    TwoPassOutput .triv numerator normalize grid s outputs out ↔
+      GridOutput .triv fused (.grid grid) s outputs out := by
+  obtain ⟨numLocal, normLocal, apart, combine⟩ := premises s
+  exact (fusion .triv numerator normalize fused grid s (row "x") (row "e") (row "e") (row "out")
+    outputs numLocal normLocal apart combine).2.2.2 out
+
+/-- Subtracting the row maximum does not change softmax. -/
+theorem shifted (a b c : ℝ) :
+    Real.exp (c - max a b) / (Real.exp (a - max a b) + Real.exp (b - max a b)) =
+      Real.exp c / (Real.exp a + Real.exp b) := by
+  rw [Real.exp_sub, Real.exp_sub, Real.exp_sub, ← add_div,
+    div_div_div_cancel_right₀ (Real.exp_pos _).ne']
+
+/-- The textbook softmax of the two rows of `x` in `m`. -/
+def expected (m : Memory) : ℝ × ℝ × ℝ × ℝ :=
+  let x := rd m "x"
+  (Real.exp (x 0) / (Real.exp (x 0) + Real.exp (x 1)),
+   Real.exp (x 1) / (Real.exp (x 0) + Real.exp (x 1)),
+   Real.exp (x 2) / (Real.exp (x 2) + Real.exp (x 3)),
+   Real.exp (x 3) / (Real.exp (x 2) + Real.exp (x 3)))
+
+/-- The fused launch reads back the textbook softmax of both rows, and so, through
+`softmaxFusion`, does the naive two-launch program. -/
+theorem softmaxReadback (s : BlockState) :
+    GridOutput .triv fused (.grid grid) s outputs (expected s.mem) ∧
+      TwoPassOutput .triv numerator normalize grid s outputs (expected s.mem) := by
+  have fusedExec : ∀ i m, visit .triv fused s i m = some (normMem (numMem m (pid i)) (pid i)) := by
+    intro i m
+    rw [combined, numExec, Option.bind_some, normExec]
+  have run := FusionProof.runGrid .triv fused s [FusionPair.idx 0, FusionPair.idx 1]
+    (by simp [FusionPair.distinct]) (fun i => by simpa using FusionPair.indices i)
+  simp only [List.foldlM_cons, List.foldlM_nil, fusedExec] at run
+  obtain ⟨final, h, hmem⟩ := FusionProof.someOfMap run
+  have grid' : GridOutput .triv fused (.grid grid) s outputs (expected s.mem) := by
+    refine ⟨_, final, h, ?_⟩
+    rw [hmem]
+    simp [outputs, expected, normMem, numMem, rowOp, put, rd, pid, FusionPair.idx,
+      GridIndex.toPids, Grid.rank, FusionPair.grid, shifted, MemCell.real]
+  exact ⟨grid', (softmaxFusion s _).mpr grid'⟩
+
+#axiomsClean premises
+#axiomsClean softmaxFusion
+#axiomsClean shifted
+#axiomsClean softmaxReadback
+
+end Softmax
 
 
 namespace Reduction

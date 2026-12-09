@@ -261,6 +261,8 @@ else
              "lake env lean tests/lean/TileLangSync.lean"
              "lake build tests.lean.TileLangErase"
              "lake env lean tests/lean/TileLangErase.lean"
+             "lake build tests.lean.TileLangParallel"
+             "lake env lean tests/lean/TileLangParallel.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
@@ -436,6 +438,8 @@ else
              "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test")
   commands+=("lake build NanoGPTCrossEntropy"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
+  commands+=("lake build NanoGPTGenerateTopK"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do

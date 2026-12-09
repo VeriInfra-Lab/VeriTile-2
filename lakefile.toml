@@ -815,6 +815,7 @@ globs = [
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangErase",
+  "tests.lean.TileLangParallel",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.GridAtomicVacuity",
@@ -937,6 +938,10 @@ globs = ["bench.nanogpt.grad_clip.+"]
 [[lean_lib]]
 name = "NanoGPTAllReduceTritonDist"
 globs = ["bench.nanogpt.allreduce.+"]
+
+[[lean_lib]]
+name = "NanoGPTGenerateTopK"
+globs = ["bench.nanogpt.generate.topk.+"]
 
 [[lean_lib]]
 name = "InterpFamilyA2"
