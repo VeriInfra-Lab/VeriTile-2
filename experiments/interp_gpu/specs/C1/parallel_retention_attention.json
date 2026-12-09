@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "parallel_retention_attention",
+    "lean": "VeriTile.Bench.Repairs.ParallelRetentionAttention.Kernel.forwardPastedKernel",
+    "source": "bench/tritonbench_g/parallel_retention_attention/parallel_retention_attention.py::parallel_retention_fwd_kernel"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BTL": 4,
+    "BTS": 2,
+    "BK": 2,
+    "BV": 2,
+    "DK": 2,
+    "DV": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 12
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 12
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 6
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_retention_attention-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_retention_attention-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_retention_attention-in-v.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c1/parallel_retention_attention-out-o.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        6,
+        2
+      ]
+    }
+  ]
+}
