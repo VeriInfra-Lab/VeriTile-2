@@ -581,6 +581,7 @@ globs = [
   "tests.lean.dist.LaneSource",
   "tests.lean.dist.D1AllToAllSingle2D",
   "tests.lean.dist.D2RepeatedK11",
+  "tests.lean.dist.D2V2FiniteLoopAdapter",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.ProcedureHelpers",
