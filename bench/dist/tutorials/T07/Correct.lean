@@ -2,24 +2,26 @@ import bench.dist.tutorials.T07.Proofs.AllSchedules
 import VeriTile.Dist.Spec.ReduceScatter
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! Top-level correctness statement for Tutorial 07 (repaired single-family NVSHMEM variant),
-tying `AllSchedules.GlobalShape.expectedC` and `t07_implementsAll` to the signed S7.1
-collective specification `VeriTile.Dist.allGatherGemm` (`allGatherGemm_eq`,
+/-! Top-level correctness statement for Tutorial 07 (repaired single-family NVSHMEM variant,
+Option (a2)), tying `AllSchedules.GlobalShape.expectedC` and `t07_implementsAll` to the signed
+S7.1 collective specification `VeriTile.Dist.allGatherGemm` (`allGatherGemm_eq`,
 `allGatherGemm_apply`) in S3 real arithmetic (no floating-point rounding).
 
-**Modelling premises (fused-hop option (b)):**
-Inherits `GlobalShape.t07Launch`'s modelling premises from `Proofs/AllSchedules.lean`:
-- Intra-node (`intraProgram`) and relay (`relayProgram`) hops are modelled as fused release
-  transfers: the copy→signal order stands for the three registered `same_rank_current_stream_order`
-  T07 uses (`t07CopyToSignal_checked`, `t07ForwardToSignal_checked`, and
-  `t07LocalCopyToSignal_checked` in `documents/dist/PrimitiveSources.md` B3(b)), plus the open
-  remote-visibility question for copy-engine writes released by `signal_op`, while the relay's
-  same-stream `await_forward` → copy order is a further modelling premise with no registered
-  B3(b) use row.
-- The local bootstrap copy + signal (`07:507–509`) is folded into `InitData`.
-- Each rank's sequential intra-node stream is modelled as independent per-pair agents.
-`#print_trust_assumptions` reports `none` on the Lean model's theorems; these modelling
-premises remain outside `#print_trust_assumptions`. -/
+**Synchronization & modelling notes (Option (a2)):**
+- Every intra-node (`intraProgram`) and relay (`relayPutProgram`) hop in the repaired Python
+  (`07-overlapping-allgather-gemm-fixed.py`) is a single `put_segment_signal` call
+  (`libshmem_device.putmem_signal_block`, covered by signed E-NV8), eliminating the original
+  variant's split `cudaMemcpyAsync` + `nvshmemx_signal_op` cross-engine visibility gap (which
+  NVSHMEM 3.6.5 does not document).
+- The remaining same-rank stream ordering on the relay path (`await_forward` → `put_segment_signal`
+  on `intranode_ag_stream`, `07-overlapping-allgather-gemm-fixed.py:372 → 379–387`, registered as
+  `t07AwaitToPut_checked` in `documents/dist/PrimitiveSources.md` B3(b)) is wired directly through
+  signed B3(b) (`order : g.RelayStreamOrder`, i.e., `Assumption.same_rank_current_stream_order`)
+  and reported by `#print_trust_assumptions`.
+- The local-only bootstrap copy + signal (`07-overlapping-allgather-gemm-fixed.py:544–545`,
+  same rank `r` to rank `r`, registered as `t07LocalCopyToSignal_checked`) is folded into
+  `InitData`.
+- Each rank's sequential intra-node stream is modelled as independent per-pair agents. -/
 
 namespace VeriTile.Bench.T07
 open VeriTile VeriTile.Triton VeriTile.Dist
@@ -60,15 +62,13 @@ theorem expectedC_eq_allGatherGemm (g : GlobalShape) (aIn bIn : Nat → Nat → 
 /-- **Whole-launch all-schedules `ImplementsAll` against signed S7.1 `allGatherGemm`**:
 on every completed schedule of `g.t07Launch w` from any `InitData` state, every in-bounds
 output cell `C[dst][r, c]` holds the signed S7.1 `allGatherGemm` value in an FP16-tagged
-cell (S3 real arithmetic, no rounding). Subject to the fused-hop modelling premises
-documented on `GlobalShape.t07Launch` (copy→signal standing for registered
-`same_rank_current_stream_order` T07 uses `t07CopyToSignal_checked`,
-`t07ForwardToSignal_checked`, `t07LocalCopyToSignal_checked` in `PrimitiveSources.md`
-B3(b), the relay's unregistered same-stream `await_forward` → copy order as a further
-modelling premise, open remote visibility of copy-engine writes released by `signal_op`,
-local bootstrap folded into `InitData`, and independent per-pair intra-node agents). -/
+cell (S3 real arithmetic, no rounding). Every remote intra-node and relay hop is a single
+E-NV8 `put_segment_signal` (`putmem_signal_block`); the relay's same-stream
+`await_forward` → `put_segment_signal` order is wired via signed B3(b)
+`order : g.RelayStreamOrder` (`Assumption.same_rank_current_stream_order`, reported by
+`#print_trust_assumptions`). -/
 theorem t07_implementsAll (g : GlobalShape) (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ}
-    {init : DistState} (hinit : g.InitData aIn bIn init) :
+    {init : DistState} (hinit : g.InitData aIn bIn init) (order : g.RelayStreamOrder) :
     ImplementsAll (g.t07Launch w) init (fun final =>
       ∀ (dst : Fin g.w) (r c : Nat) (hr : r < g.M) (hc : c < g.N),
         final.mem.cell (g.cCell dst.val r c) =
@@ -77,7 +77,7 @@ theorem t07_implementsAll (g : GlobalShape) (w : CellWrites) {aIn bIn : Nat → 
               (⟨r / g.rows, (Nat.div_lt_iff_lt_mul g.posRows).mpr (by simpa [GlobalShape.M, Nat.mul_comm] using hr)⟩,
                ⟨r % g.rows, Nat.mod_lt r g.posRows⟩),
              ⟨c, hc⟩, PUnit.unit)))) := by
-  obtain ⟨hsafe, hpost⟩ := g.t07_implementsAll w hinit
+  obtain ⟨hsafe, hpost⟩ := g.t07_implementsAll w hinit order
   refine ⟨hsafe, fun sched final hrun hcomp dst r c hr hc => ?_⟩
   rw [← expectedC_eq_allGatherGemm g aIn bIn dst r c hr hc]
   exact hpost sched final hrun hcomp dst r c hr hc
