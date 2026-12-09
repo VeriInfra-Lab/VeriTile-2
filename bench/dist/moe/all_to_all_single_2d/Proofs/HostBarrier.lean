@@ -149,8 +149,8 @@ def midMarker (r : Nat) : Addr := ⟨.global r, "D1.mid.stream", 0⟩
 /-- Same-rank current-stream handoff `all_to_all_single_2d_fixed.py:184 → 188-203` on rank `r`'s
 default stream `⟨r, 0⟩`. -/
 def midStreamUse (r : Nat) : CurrentStreamOrder.Use :=
-  ⟨⟨r, 0⟩, ⟨midProxy r, "all_to_all_single_2d_fixed.py:184", 1⟩,
-    ⟨copyAgent r, "all_to_all_single_2d_fixed.py:188-203", 1⟩, 2, .queued ⟨r, 0⟩ 3⟩
+  ⟨⟨r, 0⟩, ⟨midProxy r, "all_to_all_single_2d_fixed.py:184", 0⟩,
+    ⟨copyAgent r, "all_to_all_single_2d_fixed.py:188-203", 0⟩, 2, .queued ⟨r, 0⟩ 3⟩
 
 /-- Bookkeeping word and sole completion participant `[midProxy r]` for `midStreamUse r`. -/
 def midBook (r : Nat) (reserved : Set Addr := {q | q.region ≠ "D1.mid.stream"}) :

@@ -1,4 +1,5 @@
 import bench.dist.moe.all_to_all_single_2d.Contract
+import tests.lean.dist.CurrentStreamOrder
 import tests.lean.dist.FetchAddObservation
 import Mathlib.Tactic.FinCases
 
@@ -274,15 +275,29 @@ theorem missing_trailing_barrier_global_client :
     ¬ DRF (NoTrailLaunch .global putCellWrites) Negatives.negInit :=
   missing_trailing_barrier_defects .global putCellWrites
 
+theorem midStreamUse_eq_d1BarrierToCopy (r : Nat) :
+    HostBarrier.midStreamUse r =
+      VeriTile.Tests.CurrentStreamOrder.d1BarrierToCopy r ⟨r, 0⟩ ⟨r, 0⟩ 2 3 :=
+  rfl
+
+theorem midStreamUse_checked (r : Nat) :
+    VeriTile.Tests.CurrentStreamOrder.Checked (HostBarrier.midStreamUse r) := by
+  rw [midStreamUse_eq_d1BarrierToCopy]
+  exact VeriTile.Tests.CurrentStreamOrder.d1BarrierToCopy_checked r ⟨r, 0⟩ ⟨r, 0⟩ 2 3
+    rfl rfl (by decide)
+
 #axiomsClean single_call_3rank_ownRank_client
 #axiomsClean two_call_reuse_2rank_client
 #axiomsClean source_and_host_barrier_client
 #axiomsClean missing_mid_barrier_global_client
 #axiomsClean missing_trailing_barrier_global_client
+#axiomsClean midStreamUse_eq_d1BarrierToCopy
+#axiomsClean midStreamUse_checked
 #print_trust_assumptions single_call_3rank_ownRank_client
 #print_trust_assumptions two_call_reuse_2rank_client
 #print_trust_assumptions source_and_host_barrier_client
 #print_trust_assumptions missing_mid_barrier_global_client
 #print_trust_assumptions missing_trailing_barrier_global_client
+#print_trust_assumptions midStreamUse_checked
 
 end VeriTile.Tests.D1AllToAllSingle2D
