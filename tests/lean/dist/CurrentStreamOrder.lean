@@ -251,16 +251,17 @@ theorem t07LocalCopyToSignal_checked (r : Rank) (s t : StreamId) (i j : Nat)
   apply checked
   simp [t07LocalCopyToSignal, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
-def t07AwaitToPut (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
-  queuedUse (Agent.rank r) (Agent.rank r)
-    "07-overlapping-allgather-gemm-fixed.py:372"
-    "07-overlapping-allgather-gemm-fixed.py:379-387" s t i j
+def t07AwaitToPut (r idx : Nat) (s t : StreamId) (i j : Nat) : Use :=
+  ⟨s,
+   ⟨.cta ⟨r, [idx, 3]⟩, "07-overlapping-allgather-gemm-fixed.py:372", idx⟩,
+   ⟨.cta ⟨r, [idx, 4]⟩, "07-overlapping-allgather-gemm-fixed.py:379-387", idx⟩,
+   i, .queued t j⟩
 
-theorem t07AwaitToPut_checked (r : Rank) (s t : StreamId) (i j : Nat)
+theorem t07AwaitToPut_checked (r idx : Nat) (s t : StreamId) (i j : Nat)
     (hr : s.rank = r) (hs : t = s) (ho : i < j) :
-    Checked (t07AwaitToPut r s t i j) := by
+    Checked (t07AwaitToPut r idx s t i j) := by
   apply checked
-  simp [t07AwaitToPut, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+  simp [t07AwaitToPut, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
 def t07AwaitToPutWord (r : Rank) (idx : Nat) : Addr :=
   ⟨.global r, "t07_relay_stream", idx⟩
@@ -270,19 +271,19 @@ def t07AwaitToPutBook (r : Rank) (idx : Nat) (reserved : Set Addr) : Bookkeeping
 
 theorem t07AwaitToPutBook_valid (r : Rank) (idx : Nat) (s t : StreamId) (i j : Nat)
     (reserved : Set Addr) (hr : s.rank = r) (fresh : t07AwaitToPutWord r idx ∉ reserved) :
-    (t07AwaitToPutBook r idx reserved).Valid (t07AwaitToPut r s t i j) := by
-  refine ⟨by simp [t07AwaitToPutBook, t07AwaitToPutWord, t07AwaitToPut, queuedUse, hr],
+    (t07AwaitToPutBook r idx reserved).Valid (t07AwaitToPut r idx s t i j) := by
+  refine ⟨by simp [t07AwaitToPutBook, t07AwaitToPutWord, t07AwaitToPut, hr],
     fresh, by simp [t07AwaitToPutBook], by simp [t07AwaitToPutBook], ?_⟩
   intro a ha
   simp [t07AwaitToPutBook] at ha
   subst ha
-  simp [Agent.rankOf, t07AwaitToPut, queuedUse, hr]
+  simp [Agent.rankOf, t07AwaitToPut, hr]
 
 theorem t07AwaitToPutSourcePlan (r : Rank) (idx : Nat) (s t : StreamId) (i j : Nat)
     (reserved : Set Addr) (fresh : t07AwaitToPutWord r idx ∉ reserved)
-    (order : Assumption.same_rank_current_stream_order (t07AwaitToPut r s t i j)) :
-    SourceHandoff (t07AwaitToPut r s t i j) (t07AwaitToPutBook r idx reserved)
-      ((t07AwaitToPutBook r idx reserved).plan (t07AwaitToPut r s t i j)) :=
+    (order : Assumption.same_rank_current_stream_order (t07AwaitToPut r idx s t i j)) :
+    SourceHandoff (t07AwaitToPut r idx s t i j) (t07AwaitToPutBook r idx reserved)
+      ((t07AwaitToPutBook r idx reserved).plan (t07AwaitToPut r idx s t i j)) :=
   .pinned order (t07AwaitToPutBook_valid r idx s t i j reserved order.1.1.symm fresh)
 
 /--

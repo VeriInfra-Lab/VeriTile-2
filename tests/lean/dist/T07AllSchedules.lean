@@ -1,5 +1,6 @@
 import bench.dist.tutorials.T07.Correct
 import bench.dist.tutorials.T02.Correct
+import tests.lean.dist.CurrentStreamOrder
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! External client instantiating T07's whole-launch all-schedules theorems (Option (a2)):
@@ -386,6 +387,25 @@ theorem quoted_put_segment_signal_example :
       (by simp [s, BlockState.setReg])
   exact ⟨cut, h1, h2, h3, h4⟩
 
+theorem relayStreamUse_eq_t07AwaitToPut (g : GlobalShape) (src dst : Fin g.w) :
+    g.relayStreamUse src dst =
+      VeriTile.Tests.CurrentStreamOrder.t07AwaitToPut
+        (RelayOrder.relayRank g.n g.l g.posL dst src).val
+        (src.val * g.w + dst.val)
+        ⟨(RelayOrder.relayRank g.n g.l g.posL dst src).val, 0⟩
+        ⟨(RelayOrder.relayRank g.n g.l g.posL dst src).val, 0⟩ 0 1 :=
+  rfl
+
+theorem relayStreamUse_checked (g : GlobalShape) (src dst : Fin g.w) :
+    VeriTile.Tests.CurrentStreamOrder.Checked (g.relayStreamUse src dst) := by
+  rw [relayStreamUse_eq_t07AwaitToPut]
+  exact VeriTile.Tests.CurrentStreamOrder.t07AwaitToPut_checked _ _ _ _ 0 1 rfl rfl (by decide)
+
+theorem putSegmentTransfer_eq_copyTransfer (g : GlobalShape) (fromR src dst : Nat) :
+    RelayOrder.putSegmentTransfer "A" "ready" fromR src dst g.sliceSize g.value =
+      g.copyTransfer fromR src dst :=
+  rfl
+
 #axiomsClean multiNode_implementsAll
 #axiomsClean multiNode_swizzle32_exact
 #axiomsClean multiNode_completes
@@ -398,12 +418,17 @@ theorem quoted_put_segment_signal_example :
 #axiomsClean multiNode_skipWait_fails
 #axiomsClean quoted_await_forward_example
 #axiomsClean quoted_put_segment_signal_example
+#axiomsClean relayStreamUse_eq_t07AwaitToPut
+#axiomsClean relayStreamUse_checked
+#axiomsClean putSegmentTransfer_eq_copyTransfer
 #print_trust_assumptions multiNode_implementsAll
 #print_trust_assumptions multiNode_relay_hb_0_to_3
 #print_trust_assumptions straddle_implementsAll
 #print_trust_assumptions multiNode_swizzle32_exact
 #print_trust_assumptions multiNode_skipWait_fails
 #print_trust_assumptions quoted_put_segment_signal_example
+#print_trust_assumptions relayStreamUse_checked
+#print_trust_assumptions putSegmentTransfer_eq_copyTransfer
 
 end
 end VeriTile.Tests.Dist.T07AllSchedules
