@@ -184,13 +184,13 @@ def check_source_header(source, path, record):
 
 def derived_sources(root):
     with (root / BENCHMARK_ASSIGNMENT).open(newline='') as manifest:
-        a2_sources = {
+        family_sources = {
             f'bench/tritonbench_g/{row["task"]}': (
-                'Kernels.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
+                'Kernels.lean', 'Contract.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
             for row in csv.DictReader(manifest, delimiter='\t')
-            if row['family'] == 'A2'
+            if row['family'] in ('A2', 'B1')
         }
-    return DERIVED_SOURCES | a2_sources
+    return DERIVED_SOURCES | family_sources
 
 
 def check_attribution(root):
