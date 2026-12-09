@@ -808,7 +808,12 @@ programming guide are used (section 1).
 - **E-TL4** (TL-COPY, lines 232–283). `tma_copy(src, dst, *, barrier=None,
   cluster_mask=None, leader_scope_threads=None, …)`: "TMA copy with
   user-managed synchronization. For **loads** (global -> shared): issues
-  expect_tx + tma_load (no wait)." `barrier`: "Required for loads (global ->
+  expect_tx + tma_load (no wait). Unlike T.copy() which emits a full
+  synchronous TMA sequence (arrive + load + wait), T.tma_copy() emits only the
+  producer part (expect_tx + tma_load)." (lines 244–246). The call thus adds an
+  expected transaction count and a load, and no arrival; A19 reads the load's
+  bytes as counted in the phase and the call as no arrival, so the arrive count
+  of root 9's full barriers stays 128. `barrier`: "Required for loads (global ->
   shared). Not needed for stores. The TMA load will arrive at this barrier with
   expected byte count. The user must wait on the same barrier via
   T.mbarrier_wait_parity()." `leader_scope_threads`: "Number of threads in
@@ -1157,8 +1162,9 @@ and Q2 (a)). The rows read the calls that `Statement.syncOp`
 (`VeriTile/TileLang/DSL/Sync.lean`) parses. Their Lean instance table is
 `VeriTile/Staging/Dist/TileLangSyncSpec.lean`, separate from the table of
 sections 5.1 to 5.8 and outside the counts of sections 2 and 8 until the owner
-signs. Every row is at TileLang `35850c06` and cites only TileLang
-documentation (TL-INSTR) and docstrings at the pinned commit; no row cites PTX.
+signs. Every row is at TileLang `35850c06` and cites TileLang documentation
+(TL-INSTR) and docstrings at the pinned commit and, through D8, the CUDA
+Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
 
 | Primitive | Pattern | Evidence | Source | Treatment | Note |
 | --- | --- | --- | --- | --- | --- |
@@ -1166,9 +1172,9 @@ documentation (TL-INSTR) and docstrings at the pinned commit; no row cites PTX.
 | `mbarrier_expect_tx` | b | E-TL2 (docstring at the pinned commit), E-TL7 | TL-BUILTIN, TL-INSTR | named assumption (A19) | Clause (a): no event; the count is part of the weight of every phase |
 | `mbarrier_wait_parity` | b | E-TL3 (docstring at the pinned commit), E-TL7 | TL-BUILTIN, TL-INSTR | named assumption (A19) | Clause (a): the parity names the phase that the caller has reached; an acquire at CTA scope. The parity operand stays a source expression until the caller evaluates it |
 | `tma_copy` | c | E-TL4 (docstring at the pinned commit) | TL-COPY | named assumption (A19) | Row for the load with `barrier=`. Clause (a): one transfer per call of the role, completed by adding its byte count to the mbarrier. A store, `cluster_mask` and the TileScale `src_pe`/`dst_pe` of 5.5 are not read here |
-| `sync_threads` | b | E-TL5, E-TL6 (docstring at the pinned commit) | TL-INSTR, TL-BUILTIN | documented | Without operands: D8, the guide names `__syncthreads()`; the phase object is `blockPhaseId named W` with W the warp count of the launch (Q1 (a)). With both operands: A19, clause (b) |
+| `sync_threads` | b | E-TL5, E-TL6 (docstring at the pinned commit), E-CU7 | TL-INSTR, TL-BUILTIN, CU-PG | documented | Without operands: D8, the guide names `__syncthreads()`; the phase object is `blockPhaseId named W` with W the warp count of the launch (Q1 (a)). With both operands: A19, clause (b) |
 | `named_barrier_arrive` | b | E-TL6 (docstring at the pinned commit) | TL-BUILTIN | named assumption (A19) | Clause (b): the arrival of a named barrier, without its wait. The docstring explains the call by an instruction and gives the row nothing |
-| `ws` | none | E-TL8 (docstring at the pinned commit) | TL-WS | documented | `T.ws(0)` and `T.ws(1)` select the threads with linear index below 128 and from 128 to 255. Other roles, `-1` and several operands are not read |
+| `ws` | none | E-TL8 (docstring at the pinned commit) | TL-WS | documented | `T.ws(0)` and `T.ws(1)` select the threads with `tx` below 128 and with `tx` from 128 to 255, as the docstring writes it, for a one-dimensional block (root 9 has `threads=256`). Other roles, `-1`, several operands and blocks of more than one dimension are not read |
 
 ## 6. Inferences and decisions that apply to many rows
 
@@ -2110,7 +2116,7 @@ In plain words ("对端先读、本端后写", seen from the writer): rank r's r
 
 **UNSIGNED** (#1362, A3.7 step 2 of #89; owner decision Q2 (a) of 2026-12-09).
 The entry, the rows of section 5.10 and their Lean statements wait for the
-owner's signature. `TL:L` below is line L of the pinned example
+owner's signature. `R9:L` below is line L of the pinned example
 `TL:examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py`
 (TileLang census root 9).
 
@@ -2128,7 +2134,7 @@ use `id`, as A4 and A5 (b) read the TileScale form.
 | Status | UNSIGNED. Proposed by #1362; not in the built-in registry of `VeriTile/Dist/Assumptions.lean`. For the trust report it is registered by the `trust_assumption` attribute in `VeriTile/Staging/Dist/TileLangSyncSpec.lean` only |
 | Statement | In kernel code of TileLang at `35850c06875bcc84751417982bf7b4d662bafdbc`, inside one thread block. (a) **mbarrier.** An element `b` of a `T.alloc_barrier` allocation with arrive count N goes through phases 0, 1, 2, …. Let X be the transaction count that each phase of `b` expects: the `tx` operands of the `T.mbarrier_expect_tx` calls on `b` in that phase plus the byte count of each `T.tma_copy(…, barrier=b)` load issued in it, the same X for every phase. Phase k completes once N arrivals and loads with X bytes in total have been counted in it. Each call of `T.mbarrier_arrive(b)` is one arrival of the calling thread. A `T.tma_copy(…, barrier=b)` load is issued once by the threads that reach the call together (the leader election of E-TL4); it completes by writing its destination and counting its byte count in the phase. `T.mbarrier_wait_parity(b, p)` stands for the phase k with k mod 2 = p that the calling thread has reached, k = −1 standing for no phase (the call then returns at once); it returns only after phase k has completed. Every access that a thread performs before an arrival counted in phase k, and every write of a load counted in phase k, happens before every access that a thread performs after its wait for phase k returns; the order is the happens-before of the CUDA C++ memory model (E-CU2). (b) **Named barriers.** `T.sync_threads(id, count)` with both operands and `T.named_barrier_arrive(id, count)` form one barrier of the `count` threads of the block that call either of them with that `id`: the k-th call of `T.sync_threads(id, count)` of a thread returns only after each of these `count` threads has made its k-th call with that `id`, and `T.named_barrier_arrive` returns without waiting. Every access that a participant performs before its k-th call happens before every access that a participant performs after it returns from its k-th call of `T.sync_threads(id, count)`. Nothing is assumed: when an arrival or a load of a later phase is counted before phase k completes; for a wait that lags its barrier by two or more phases; for a phase whose arrivals or bytes differ from N and X; for `T.mbarrier_arrive` with `cta_id`, `T.mbarrier_arrive_expect_tx`, `T.barrier_arrive`, `T.barrier_wait`, a `tma_copy` with `cluster_mask` and a `tma_copy` store; for a named barrier whose number of calling threads with that `id` is not `count`, for two counts with one `id`, and for one operand |
 | Source or rationale | E-TL1 to E-TL3: the docstrings say only "Arrive at memory barrier.", "Set expected transaction count for memory barrier." and "Wait for memory barrier parity condition."; the example in the docstring of `mbarrier_wait_parity` pairs an arrival after a copy with a wait before the use ("Producer signals data ready", "Consumer waits for producer data") and states no memory order. E-TL4: the load "will arrive at this barrier with expected byte count. The user must wait on the same barrier via T.mbarrier_wait_parity()". E-TL6: `sync_threads` has "Synchronize all threads in a block." for every form, and `named_barrier_arrive` explains itself by `bar.arrive`, which gives the row nothing (section 1, Docstrings). Why the kernel needs (a): in root 9 the consumer role reads the shared tiles that the producer's two loads write, and the producer reuses a stage only after the consumer's arrival on the other barrier of the pair; without (a) both are races (an inference; nothing was run). No TileLang kernel in scope calls a named barrier; (b) gives the syntax admitted by #89 a reading |
-| Affected kernels | TileLang root 9, `example_warp_specialize_gemm_barrierpipe_stage2.py` (`matmul`), clause (a): the waits at `TL:30` and `TL:43`, the loads at `TL:31–40`, the arrivals at `TL:41` and `TL:45`. No kernel in scope for clause (b) |
+| Affected kernels | TileLang root 9, `example_warp_specialize_gemm_barrierpipe_stage2.py` (`matmul`), clause (a): the waits at `R9:30` and `R9:43`, the loads at `R9:31–40`, the arrivals at `R9:41` and `R9:45`. No kernel in scope for clause (b) |
 | Beyond documentation | (a) The phase and transaction-count protocol, the phase that a parity operand names, and that the mbarrier orders memory. (b) That the operands restrict a named barrier to `count` threads, against "all threads in a block", and that it orders memory |
 | Event interface | (a) The mbarrier is `Counter.word b`, with `b` in the barrier space of the CTA. An arrival is `Event.bump` (add 1, `atomic cta release`). A load is a transfer of the role whose completion adds its byte count to the word (`atomic cta release`). `T.mbarrier_expect_tx` has no event; its count is part of the per-phase weight N + X. The wait for phase k is `Event.wait (.word b) .ge ((k+1)·(N+X))` with `atomic cta acquire`. (b) `tileNamedBarrier` on `Counter.phase c id`, as for A4 and A5 (b); `T.named_barrier_arrive` is its arrival only. Lean: `Primitive.TileLangSync.underReading`, whose premise is this entry |
 
