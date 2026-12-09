@@ -17,3 +17,4 @@ import VeriTile.TileLang.DSL.Loops
 import VeriTile.TileLang.DSL.TileOps
 import VeriTile.TileLang.DSL.Sync
 import VeriTile.TileLang.Erase
+import VeriTile.TileLang.Ops.Contract
