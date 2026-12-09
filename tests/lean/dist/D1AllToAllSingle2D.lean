@@ -1,24 +1,29 @@
 import bench.dist.moe.all_to_all_single_2d.Contract
+import tests.lean.dist.CurrentStreamOrder
 import tests.lean.dist.FetchAddObservation
 import Mathlib.Tactic.FinCases
 
-/-! Public client for MoE D1 (`all_to_all_single_2d`, `#182`). Zero `open private`.
+/-! Public client for MoE D1 (`all_to_all_single_2d`, `#182`, `#1331`). Zero `open private`.
 
 Exercises every public theorem of `bench.dist.moe.all_to_all_single_2d.Contract`:
-1. **3-rank non-uniform single-call at `.ownRank` reach** (`W = 3, M = 4, H = 2`, asymmetric
-   split matrix with empty routes, diagonal self-route, and multi-row routes): concrete nonzero
-   BF16 readbacks on `"output"`, signed S7 `AllToAllV`, and exterior sentinel frame.
-2. **2-rank consecutive two-call reuse with distinct split matrices** (model-level composition) (`W = 2, M = 3, H = 2`;
-   Call 1 `[[1, 2], [3, 0]]`, Call 2 `[[2, 1], [0, 3]]`): concrete nonzero BF16 readbacks on
-   BOTH Call-1 `"output1"` and Call-2 `"output2"`, reused `"recv_buf"` and `"send_buf"`, and
-   exterior sentinel frame.
+1. **3-rank non-uniform single-call at `.ownRank` reach via signed §5.9 `HostBarrier`**
+   (`W = 3, M = 4, H = 2`, `num_sm = W`, asymmetric split matrix with empty routes, diagonal
+   self-route, and multi-row routes): `l.reach = .ownRank`, `SoundLaunch`, `DRF` (zero new
+   `CountingEdge`s), `CanCompleteFromEveryPrefix`, `ImplementsAll`, signed §5.9
+   `Call.RunAdmitted` for BOTH `midCall` (`D1:184`, `midProxy = .cta ⟨r, [1]⟩`, `.rendezvous 1`)
+   and `trailCall` (`D1:204`, `trailProxy = .cta ⟨r, [2]⟩`, `.rendezvous 3`), concrete nonzero
+   BF16 readbacks on `"output"`, signed S7 `AllToAllV`, exterior sentinel frame, and B3(b)
+   trust reporting (`same_rank_current_stream_order` + `same_rank_stream_join_order`).
+2. **2-rank consecutive two-call reuse with distinct split matrices** (model-level composition,
+   M6 stand-in) (`W = 2, M = 3, H = 2`; Call 1 `[[1, 2], [3, 0]]`, Call 2 `[[2, 1], [0, 3]]`):
+   concrete nonzero BF16 readbacks on BOTH Call-1 `"output1"` and Call-2 `"output2"`, reused
+   `"recv_buf"` and `"send_buf"`, and exterior sentinel frame.
 3. **Direct source correspondence**: compiled `Kernels.all_to_all_single_2d_kernel`
    `putmem_nbi_block` lowering for every route of the 3-rank geometry, `cp_from_recv_buf_inter`
    3×2 projection, and `IS_INTRA_NODE = False` skip of K11.
-4. **§5.9 `Call.TeamAdmitted` (host-history conditions; `Call.RunAdmitted` not proved)** at
-   `W = 3` (0 stream joins, `TeamAdmitted` for both mid-call and trailing barriers, exact
-   lowering plan, unjoined-stream drop control; the trust report prints B3(b)
-   `same_rank_stream_join_order`, vacuous with zero joins).
+4. **§5.9 `HostBarrier` host-history admission & plans** at `W = 3` (0 stream joins,
+   `TeamAdmitted` for both mid-call and trailing barriers, distinct `.rendezvous 1` / `.rendezvous 3`
+   plans, unjoined-stream drop control).
 5. **Both negative defect counterexamples** instantiated at `.global` reach with
    `putCellWrites`: missing mid-barrier (`DataRace` + stale `0 ≠ 20` violating S7 `AllToAllV`)
    and missing trailing barrier on two consecutive calls (pinned `all_to_all_single_2d.py`
@@ -62,20 +67,34 @@ private noncomputable def init3 : DistState :=
       -- PE2 row 2 (second row sent to PE1, offset 4..5): [53, 59]
       | .global 2, { name := "send_buf" }, 4 => .of .bf16 (some 53)
       | .global 2, { name := "send_buf" }, 5 => .of .bf16 (some 59)
+      -- Private B3(b) bookkeeping words for `midProxy r → copyAgent r` start at 0
+      | .global _, { name := "D1.mid.stream" }, 0 => .of .nat 0
       -- Exterior sentinel region
       | .global 1, { name := "sentinel" }, 0 => .of .bf16 (some 97)
       | _, _, _ => .of .bf16 (some 7) }
 
-/-- Full 3-rank non-uniform single-call client at `.ownRank` reach, checking signed S7
-`AllToAllV`, concrete nonzero BF16 readbacks across sender 0 / self-route sender 1 / sender 2,
-and exterior sentinel preservation. -/
-theorem single_call_3rank_ownRank_client :
-    let l := SingleCallLaunch p3 .ownRank putCellWrites
+private theorem init3_fresh : SingleCallFreshMidMarkers 3 init3 := by
+  intro r; fin_cases r <;> rfl
+
+/-- Full 3-rank non-uniform single-call client at `.ownRank` reach via signed §5.9
+`HostBarrier`, checking `l.reach = .ownRank`, `SoundLaunch`, `DRF`, `CanCompleteFromEveryPrefix`,
+`ImplementsAll`, proved `Call.RunAdmitted` for BOTH `midCall` (`D1:184`) and `trailCall`
+(`D1:204`), concrete nonzero BF16 readbacks across sender 0 / self-route sender 1 / sender 2,
+and exterior sentinel preservation. `#print_trust_assumptions` reports both B3(b) uses. -/
+theorem single_call_3rank_ownRank_client
+    (hOrder : ∀ r : Fin 3, Assumption.same_rank_current_stream_order (HostBarrier.midStreamUse r.val)) :
+    let l := SingleCallLaunch p3 putCellWrites
+    l.reach = .ownRank ∧
     SoundLaunch l ∧
     DRF l init3 ∧
     CanCompleteFromEveryPrefix l init3 ∧
     ImplementsAll l init3 (SingleCallPost p3 init3) ∧
     ∃ cs f, Run l (l.initial init3) cs f ∧ Complete f ∧ ¬ DataRace l f.history ∧
+      (∀ r : Fin 3,
+        (HostBarrier.midCall r.val 0).RunAdmitted (HostBarrier.midTeam 3 0)
+          (HostBarrier.d1Issued 3) HostBarrier.midRound l f.history ∧
+        (HostBarrier.trailCall r.val 0).RunAdmitted (HostBarrier.trailTeam 3 0)
+          (HostBarrier.d1Issued 3) HostBarrier.trailRound l f.history) ∧
       tensor (W := 3) (H := 2) f.mem "output" ⟨1, by decide⟩ (0, ⟨0, by decide⟩) = 17 ∧
       tensor (W := 3) (H := 2) f.mem "output" ⟨1, by decide⟩ (0, ⟨1, by decide⟩) = 19 ∧
       tensor (W := 3) (H := 2) f.mem "output" ⟨1, by decide⟩ (2, ⟨0, by decide⟩) = 41 ∧
@@ -83,11 +102,12 @@ theorem single_call_3rank_ownRank_client :
       tensor (W := 3) (H := 2) f.mem "output" ⟨1, by decide⟩ (4, ⟨0, by decide⟩) = 53 ∧
       tensor (W := 3) (H := 2) f.mem "output" ⟨1, by decide⟩ (4, ⟨1, by decide⟩) = 59 ∧
       f.mem.cell ⟨.global 1, "sentinel", 0⟩ = .of .bf16 (some 97) := by
-  obtain ⟨hSound, hDrf, _, hEvery, hComp, hImpl⟩ :=
-    single_call_correct p3 p3_cap (by decide) .ownRank putCellWrites init3
+  obtain ⟨hReach, hSound, hDrf, _, hRunAdm, hEvery, hComp, hImpl⟩ :=
+    single_call_correct p3 p3_cap (by decide) putCellWrites init3 init3_fresh hOrder
   obtain ⟨cs, f, hrun, hdone, hnoRace⟩ := hComp
   obtain ⟨hS7, _, _, _, hFrame⟩ := hImpl.2 cs f hrun hdone
-  refine ⟨hSound, hDrf, hEvery, hImpl, cs, f, hrun, hdone, hnoRace, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨hReach, hSound, hDrf, hEvery, hImpl, cs, f, hrun, hdone, hnoRace,
+    hRunAdm cs f hrun, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simpa [Params.compactLayout, Params.sendOffset, Params.recvOffset, prefixSum, p3, counts3,
       tensor, init3] using hS7 ⟨0, by decide⟩ ⟨1, by decide⟩ 0 (by decide) ⟨0, by decide⟩
   · simpa [Params.compactLayout, Params.sendOffset, Params.recvOffset, prefixSum, p3, counts3,
@@ -103,6 +123,7 @@ theorem single_call_3rank_ownRank_client :
   · have hsent := hFrame ⟨.global 1, "sentinel", 0⟩
       (fun _ _ _ _ h => by have := congrArg Addr.region h; simp [Params.recvCell, recvAddr] at this)
       (fun _ _ _ _ _ _ h => by have := congrArg Addr.region h; simp [outAddr] at this)
+      (fun _ h => by have := congrArg Addr.region h; simp [HostBarrier.midMarker] at this)
     simpa [init3] using hsent
 
 /-! ## 2. 2-rank consecutive two-call reuse client with distinct split matrices -/
@@ -218,11 +239,13 @@ theorem source_and_host_barrier_client :
     (HostBarrier.trailCall 1 0).joins = [] ∧
     (HostBarrier.midCall 1 0).TeamAdmitted (HostBarrier.midTeam 3 0) (HostBarrier.d1Issued 3) ∧
     (HostBarrier.trailCall 1 0).TeamAdmitted (HostBarrier.trailTeam 3 0) (HostBarrier.d1Issued 3) ∧
+    VeriTile.Dist.HostBarrier.counter HostBarrier.midRound ≠
+      VeriTile.Dist.HostBarrier.counter HostBarrier.trailRound ∧
     HostBarrier.action 1 "D1:180" ∉ (HostBarrier.midCall 1 1).covered ∧
     (HostBarrier.midTeam 3 1).flatMap (fun k => k.waits (HostBarrier.d1Issued 3)) = [] := by
-  obtain ⟨hj1, hj2, hm, ht, _, hunj1, hunj2⟩ := host_barrier_admitted 3 1 (by decide)
+  obtain ⟨hj1, hj2, hm, ht, _, _, hne, hunj1, hunj2⟩ := host_barrier_admitted 3 1 (by decide)
   obtain ⟨hproj, hout⟩ := copy_inter_3x2_verified
-  exact ⟨fun s d => sender_put_from_source p3 s d, hproj, hout, hj1, hj2, hm, ht, hunj1, hunj2⟩
+  exact ⟨fun s d => sender_put_from_source p3 s d, hproj, hout, hj1, hj2, hm, ht, hne, hunj1, hunj2⟩
 
 /-! ## 4. Negative defect clients (at `.global` reach) -/
 
@@ -252,15 +275,29 @@ theorem missing_trailing_barrier_global_client :
     ¬ DRF (NoTrailLaunch .global putCellWrites) Negatives.negInit :=
   missing_trailing_barrier_defects .global putCellWrites
 
+theorem midStreamUse_eq_d1BarrierToCopy (r : Nat) :
+    HostBarrier.midStreamUse r =
+      VeriTile.Tests.CurrentStreamOrder.d1BarrierToCopy r ⟨r, 0⟩ ⟨r, 0⟩ 2 3 :=
+  rfl
+
+theorem midStreamUse_checked (r : Nat) :
+    VeriTile.Tests.CurrentStreamOrder.Checked (HostBarrier.midStreamUse r) := by
+  rw [midStreamUse_eq_d1BarrierToCopy]
+  exact VeriTile.Tests.CurrentStreamOrder.d1BarrierToCopy_checked r ⟨r, 0⟩ ⟨r, 0⟩ 2 3
+    rfl rfl (by decide)
+
 #axiomsClean single_call_3rank_ownRank_client
 #axiomsClean two_call_reuse_2rank_client
 #axiomsClean source_and_host_barrier_client
 #axiomsClean missing_mid_barrier_global_client
 #axiomsClean missing_trailing_barrier_global_client
+#axiomsClean midStreamUse_eq_d1BarrierToCopy
+#axiomsClean midStreamUse_checked
 #print_trust_assumptions single_call_3rank_ownRank_client
 #print_trust_assumptions two_call_reuse_2rank_client
 #print_trust_assumptions source_and_host_barrier_client
 #print_trust_assumptions missing_mid_barrier_global_client
 #print_trust_assumptions missing_trailing_barrier_global_client
+#print_trust_assumptions midStreamUse_checked
 
 end VeriTile.Tests.D1AllToAllSingle2D
