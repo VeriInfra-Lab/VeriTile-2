@@ -293,7 +293,7 @@ theorem d1LaunchToCopy_checked (r : Rank) (s t : StreamId) (i j : Nat)
 
 def d1BarrierToCopy (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.cta ⟨r, [1]⟩) (Agent.cta ⟨r, [0]⟩)
-    "all_to_all_single_2d_fixed.py:184" "all_to_all_single_2d_fixed.py:188-198" s t i j
+    "all_to_all_single_2d_fixed.py:184" "all_to_all_single_2d_fixed.py:188-203" s t i j
 
 theorem d1BarrierToCopy_checked (r : Rank) (s t : StreamId) (i j : Nat)
     (hr : s.rank = r) (hs : t = s) (ho : i < j) :
