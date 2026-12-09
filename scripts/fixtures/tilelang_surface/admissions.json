@@ -12,6 +12,7 @@
     "alloc_barrier",
     "alloc_fragment",
     "alloc_local",
+    "alloc_reducer",
     "alloc_shared",
     "alloc_var",
     "annotate_layout",

@@ -159,7 +159,7 @@ example : ({ direct [alloc `T.alloc_var [.pos one]] with mode := .tileScale } : 
   decide +kernel
 example : ({ direct [alloc `T.alloc_local [.pos one, .pos one]] with mode := .tileScale } : Program).accepted = true := by
   decide +kernel
--- Single-change negatives: nesting, arity, keywords, a string scope or init, the deferred reducer.
+-- Single-change negatives: nesting, arity, keywords, a string scope or init.
 example : (direct [.loop [`i] `range [.pos one] [alloc `T.alloc_local [.pos one, .pos one]]]).accepted = false := by decide +kernel
 example : (direct [.branch (.ident `c) [alloc `T.alloc_var [.pos one]] []]).accepted = false := by decide +kernel
 example : (direct [.role one [alloc `T.alloc_var [.pos one]]]).accepted = false := by decide +kernel
@@ -172,7 +172,6 @@ example : (direct [alloc `T.alloc_var [.pos one, .pos one, .pos one]]).accepted 
 example : (direct [alloc `T.alloc_var [.pos one, .pos (.string "local.var")]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos one, .keyword `init (.string "local.var")]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos one, .keyword `scope (.string "local.var")]]).accepted = false := by decide +kernel
-example : (direct [alloc `T.alloc_reducer [.pos one, .pos one]]).accepted = false := by decide +kernel
 -- In a macro body or the static prelude, with an unadmitted operand, or with a keyword as target.
 example : (⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [], [alloc `T.alloc_var [.pos one]]⟩]
     ⟨`inner, [], [launch [.invoke `work []]]⟩ `inner⟩ : Program).accepted = false := by decide +kernel
@@ -183,7 +182,6 @@ example : (⟨.tileLang, [], some [], .direct ⟨`outer, [],
 example : (direct [alloc `T.alloc_var [.pos (.call `T.sqrt [.pos one])]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos (.call `T.exp2 [.pos one])]]).accepted = true := by decide +kernel
 example : (direct [.assign (.variable `if) (.call `T.alloc_var [.pos one])]).accepted = false := by decide +kernel
-example : (direct [alloc `T.alloc_reducer [.pos one, .pos one, .keyword `op (.string "sum")]]).accepted = false := by decide +kernel
 
 /-! ## Fail-closed allocation reading -/
 
@@ -220,8 +218,7 @@ example : allocs (direct [alloc `T.alloc_var [.pos one], .loop [`x] `range [.pos
 example : allocs (direct [alloc `T.alloc_var [.pos one], alloc `T.alloc_local [.pos one, .pos one]]) = false := by
   decide +kernel
 example : allocs (direct [.assign (.variable `b) (.call `T.alloc_var [.pos one])]) = false := by decide +kernel
--- An unknown or deferred form, a string initializer after binding, a TileScale scope.
-example : allocs (direct [alloc `T.alloc_reducer [.pos one, .pos one]]) = false := by decide +kernel
+-- An unknown or excluded form, a string initializer after binding, a TileScale scope.
 example : allocs (direct [alloc `T.alloc_tmem [.pos one, .pos one]]) = false := by decide +kernel
 example : allocs (direct [alloc `T.alloc_var [.pos one, .pos (.string "local.var")]]) = false := by decide +kernel
 -- Each form keeps its exact operand shape after admission.
@@ -269,6 +266,85 @@ example : allocs (scopedShared .tileScale "shared.dyn") = true := by decide +ker
 example : allocs (scopedShared .tileScale "local") = false := by decide +kernel
 example : allocs (scopedShared .tileLang "shared") = false := by decide +kernel
 
+/-! ## Reducer allocation (#1323) -/
+
+private def reducer (keys : List Argument) : Statement := alloc `T.alloc_reducer ([.pos one, .pos one] ++ keys)
+private def op (s : String) : Argument := .keyword `op (.string s)
+private def rep (s : String) : Argument := .keyword `replication (.string s)
+-- `Value` has no decidable equality; compare the recorded `op` and `replication`, and that
+-- the shape and dtype are the source operands.
+private def readReducer (p : Program) : Option (String × Option String) :=
+  match p.allocations with
+  | .ok [⟨_, .reducer (.integer 1) (.integer 1) op rep⟩] => some (op, rep)
+  | _ => none
+-- Admitted at the top of the launch body, with `op`, `replication`, both, or neither.
+example : (direct [reducer [op "max"]]).accepted = true := by decide +kernel
+example : (direct [reducer []]).accepted = true := by decide +kernel
+example : (direct [reducer [rep "all"]]).accepted = true := by decide +kernel
+example : (direct [reducer [rep "none", op "min"]]).accepted = true := by decide +kernel
+example : (direct [reducer [op "bitxor"]]).accepted = true := by decide +kernel
+-- `Program.allocations` records `op` (default `"sum"`) and `replication`.
+example : readReducer (direct [reducer [op "max"]]) = some ("max", none) := by decide +kernel
+example : readReducer (direct [reducer []]) = some ("sum", none) := by decide +kernel
+example : readReducer (direct [reducer [rep "none", op "min"]]) = some ("min", some "none") := by
+  decide +kernel
+-- Nested in a loop, a branch or another operand.
+example : (direct [.loop [`i] `range [.pos one] [reducer [op "sum"]]]).accepted = false := by decide +kernel
+example : (direct [.branch (.ident `c) [reducer [op "sum"]] []]).accepted = false := by decide +kernel
+example : (direct [.assign (.variable `x) (.list [.call `T.alloc_reducer [.pos one, .pos one]])]).accepted = false := by
+  decide +kernel
+example : allocs (direct [.loop [`i] `range [.pos one] [reducer [op "sum"]]]) = false := by decide +kernel
+-- An unknown keyword, and `op` repeated.
+example : (direct [reducer [.keyword `scope (.string "local.reducer")]]).accepted = false := by decide +kernel
+example : (direct [reducer [op "sum", op "sum"]]).accepted = false := by decide +kernel
+example : allocs (direct [reducer [.keyword `scope (.string "local.reducer")]]) = false := by decide +kernel
+-- String operands outside the pinned literals: `op` positional, an unknown `op` or
+-- `replication`, a bitwise `op` with the legacy `replication`, and `op` not a literal.
+example : (direct [alloc `T.alloc_reducer [.pos one, .pos one, .pos (.string "sum")]]).accepted = false := by
+  decide +kernel
+example : (direct [reducer [op "prod"]]).accepted = false := by decide +kernel
+example : (direct [reducer [rep "some"]]).accepted = false := by decide +kernel
+example : (direct [reducer [op "bitand", rep "all"]]).accepted = false := by decide +kernel
+example : (direct [reducer [.keyword `op (.ident `o)]]).accepted = false := by decide +kernel
+example : allocs (direct [reducer [op "prod"]]) = false := by decide +kernel
+-- TileLang mode only: the TileScale pin's reducer is a different fragment buffer.
+example : ({ direct [reducer [op "sum"]] with mode := .tileScale } : Program).accepted = false := by decide +kernel
+example : allocs ({ direct [reducer [op "sum"]] with mode := .tileScale } : Program) = false := by decide +kernel
+
+/-- A reducer lives in its CTA's fragment space. -/
+theorem reducer_space (c : Cta) (t : Nat) :
+    (AllocForm.reducer one one "sum" none).space c t = .fragment c ∧
+    (AllocForm.reducer one one "sum" none).lifetime = .cta := ⟨rfl, rfl⟩
+
+/-! ### Linked to `T.finalize_reducer` (#88) -/
+
+private def withFinalize (body : List Statement) : Program :=
+  ⟨.tileLang, [], some [], .direct ⟨`outer, [], [empty, launch body, .ret (.ident `Z)]⟩⟩
+private def finalize (r : Name) (dst : List Argument := []) : Statement :=
+  .invoke `T.finalize_reducer (.pos (.ident r) :: dst)
+private def links (p : Program) : Option (List (Name × Option String × Option Name)) :=
+  match p.reducerFinalizations with
+  | .ok xs => some (xs.map fun (a, c) =>
+    (a.name, (match a.form with | .reducer _ _ op _ => some op | _ => none),
+      match c.operand? `dst with | some (.ident d) => some d | _ => none))
+  | .error _ => none
+private def linked : Program := withFinalize [reducer [op "max"], .assign (.variable `d) one,
+  .loop [`i] `range [.pos one] [finalize `x [.pos (.ident `d)]]]
+example : linked.accepted = true := by decide +kernel
+example : links linked = some [(`x, some "max", some `d)] := by decide +kernel
+-- Admitted programs whose finalize is not linked: a name that is not a reducer allocation, an
+-- operand that is not a name, and a finalize in a macro body.
+private def unlinked : List Program := [
+  withFinalize [reducer [], finalize `y],
+  withFinalize [alloc `T.alloc_fragment [.pos one, .pos one], finalize `x],
+  withFinalize [reducer [], .invoke `T.finalize_reducer [.pos one]],
+  ⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [.required `r], [finalize `r]⟩]
+    ⟨`inner, [], [launch [reducer [], .invoke `work [.pos (.ident `x)]]]⟩ `inner⟩]
+example : unlinked.map (·.accepted) = [true, true, true, true] := by decide +kernel
+example : unlinked.all (links · |>.isNone) = true := by decide +kernel
+example : links (withFinalize [reducer [], finalize `x]) = some [(`x, some "sum", none)] := by
+  decide +kernel
+
 /-! ## Thread extents -/
 
 private def threads (x : Value) : Program :=
@@ -292,5 +368,6 @@ example : (threads (.list [])).kernelContext.isOk = false := by decide +kernel
 #print axioms root2_allocations
 #print axioms root9_context
 #print axioms root9_allocations
+#print axioms reducer_space
 
 end TileLangAllocTests

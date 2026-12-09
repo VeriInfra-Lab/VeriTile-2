@@ -16,6 +16,8 @@ variants have the one final state `out_q = in_q`. The original's defect is a rac
 Negative controls: without the consumer's wait the explorer finds a stale-read final
 state; with a wait threshold nobody writes it finds no complete schedule and reports
 deadlocked prefixes; without a symmetric heap the producer's first group is a fault. -/
+import VeriTile.Dist.Explore.Exhaustive
+import VeriTile.Dist.Explore.Sample
 import VeriTile.Dist.Explore.Reduce
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
@@ -189,6 +191,24 @@ def exhaustive (r : Report) : Bool := !r.truncated
 #guard
   let r := report { fixed .eq with symmetric := false }
   exhaustive r && r.finals.isEmpty && !r.deadlocks.isEmpty
+
+-- C-I2.2 (#141): seeded sampling (`VeriTile/Dist/Explore/Sample.lean`).
+def sampled (v : Variant) (seed count : Nat) : List (List String) :=
+  (samples (explorable v) (initial v.inputs) (32 * v.inputs + 2) seed count).map (·.1.map choiceLabel)
+def sampledOutcomes (v : Variant) (seed count : Nat) : List Observation :=
+  sampledFinals (explorable v) (initial v.inputs) (obs v.inputs) (32 * v.inputs + 2) seed count
+
+-- The same seed draws the same schedules; another seed, and the next draw of one seed,
+-- draw others.
+#guard sampled (fixed .eq) 7 20 == sampled (fixed .eq) 7 20 &&
+  sampled (fixed .eq) 7 20 != sampled (fixed .eq) 8 20 &&
+  (sampled (fixed .eq) 7 20).eraseDups.length > 1
+-- One input: the sampled final states are the exhaustive ones (a subset by
+-- `sampledFinals_sub`, here all of them).
+#guard (variants 1).all fun v => sampledOutcomes v 1 20 == (report v).finals
+-- Two inputs through the one slot, unreduced, where the exhaustive search has tens of
+-- thousands of complete schedules: the complete sampled schedules end in the one final state.
+#guard (variants 2).all fun v => sampledOutcomes v 3 20 == expected 2
 
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_sound
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_complete
