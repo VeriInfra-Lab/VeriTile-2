@@ -418,6 +418,35 @@ error: trust metadata 'VeriTile.Tests.TrustAssumptions.mismatchedMetadata' does 
 #guard_msgs (error) in
 attribute [trust_assumption mismatchedMetadata] falseFixture
 
+-- #1301: every opaque guard of a defined registry entry must be listed as one
+-- of its components, or a theorem using only the guard would print `none`.
+-- The fixture reuses an existing opaque guard rather than declaring a new one.
+def guardedFixture (u : CurrentStreamOrder.Use) : Prop := True ∧ CurrentStreamOrder.ordered u
+
+def builtinOwners : Array Lean.Name := TrustAssumptions.builtinTrustAssumptionDeclarations.map Prod.fst
+
+/-- The built-in components with the B3(b) join guard left out. -/
+def withoutJoinGuard : Array (Lean.Name × Lean.Name) :=
+  TrustAssumptions.builtinTrustAssumptionComponents.filter (·.2 != ``StreamJoinOrder.ordered)
+
+/--
+error: guard 'VeriTile.Dist.CurrentStreamOrder.ordered' of trust assumption 'VeriTile.Tests.TrustAssumptions.guardedFixture' is not a registered component
+-/
+#guard_msgs (error) in
+run_meta checkGuardsAreComponents #[``guardedFixture] #[]
+
+#guard_msgs in
+run_meta checkGuardsAreComponents #[``guardedFixture] #[(``guardedFixture, ``CurrentStreamOrder.ordered)]
+
+#guard_msgs in
+run_meta checkGuardsAreComponents builtinOwners TrustAssumptions.builtinTrustAssumptionComponents
+
+/--
+error: guard 'VeriTile.Dist.StreamJoinOrder.ordered' of trust assumption 'VeriTile.Dist.Assumption.same_rank_stream_join_order' is not a registered component
+-/
+#guard_msgs (error) in
+run_meta checkGuardsAreComponents builtinOwners withoutJoinGuard
+
 #axiomsClean usingA2AndA9
 #axiomsClean usingTranslation
 

@@ -98,6 +98,7 @@ else
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -184,6 +185,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SourceExit tests.lean.dist.T01SourceExit"
              "lake build bench.dist.tutorials.T01.Proofs.WholeBridge tests.lean.dist.T01WholeBridge"
              "lake build bench.dist.tutorials.T01.Proofs.WholeJudgment tests.lean.dist.T01WholeJudgment"
+             "lake build bench.dist.tutorials.T01.Proofs.WholeAppendixCorrespondence tests.lean.dist.T01WholeAppendixCorrespondence"
              "lake build bench.dist.tutorials.T01.Proofs.Retirement"
              "lake build bench.dist.tutorials.T01.Proofs.SecondTurn"
              "lake build bench.dist.tutorials.T01.Proofs.SecondPublish"
@@ -210,9 +212,11 @@ else
              "lake build tests.lean.dist.MoEToken"
              "lake build tests.lean.dist.SegmentBridge"
              "lake build tests.lean.dist.Exec"
+             "lake build tests.lean.Dist.Protocol.OneShotFlag"
              "lake build tests.lean.Dist.EventInstances"
              "lake env lean tests/lean/Dist/EventInstances.lean"
              "lake build tests.lean.DistExploreTutorial01"
+             "lake build tests.lean.DistExplorePutSignal"
              "lake build tests.lean.dist.SegmentFootprint"
              "lake build tests.lean.dist.OfStmtsIndependent"
              "python3 scripts/check_trust_kernel_labels.py"
@@ -256,7 +260,10 @@ else
              "lake env lean tests/lean/TileLangTileOps.lean"
              "lake build tests.lean.TileLangSync"
              "lake env lean tests/lean/TileLangSync.lean"
+             "lake build tests.lean.TileLangErase"
+             "lake env lean tests/lean/TileLangErase.lean"
              "lake build tests.lean.tilelang.ScaleMem"
+             "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
              "lake env lean tests/lean/GridAtomicVacuity.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
@@ -264,9 +271,11 @@ else
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
              "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
-             "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments"
+             "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
+             "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
              "lake env lean tests/lean/equiv/JudgmentClients.lean"
+             "lake env lean tests/lean/equiv/GridTiles.lean"
              "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
                "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenDist tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
@@ -297,6 +306,7 @@ else
              "lake build tests.lean.dist.HB"
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.HBRound"
+             "lake build tests.lean.dist.PhaseBarrier"
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
              "lake build tests.lean.dist.Tutorial01"
@@ -342,7 +352,7 @@ else
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
              "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
-             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial")
+             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter tests.lean.dist.D2V2FiniteLoopAdapter")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels"
              "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D"
@@ -415,13 +425,16 @@ else
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
   commands+=("lake build NanoGPTCausalForward"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check"
-             "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py")
+             "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Backward --check")
   commands+=("lake build NanoGPTGELU"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
   commands+=("lake build NanoGPTLinear"
              "python3 -B bench/nanogpt/linear/triton/test_source.py")
   commands+=("lake build NanoGPTGradClip"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
+  commands+=("lake build NanoGPTAllReduceTritonDist"
+             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test")
   commands+=("lake build NanoGPTCrossEntropy"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
@@ -506,6 +519,7 @@ concurrent() {
     "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
     *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;
