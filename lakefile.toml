@@ -621,6 +621,7 @@ globs = [
   "tests.lean.dist.Exec",
   "tests.lean.Dist.EventInstances",
   "tests.lean.DistExploreTutorial01",
+  "tests.lean.DistExplorePutSignal",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
   "tests.lean.dist.TrustAssumptions",
