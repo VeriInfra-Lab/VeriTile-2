@@ -13,7 +13,11 @@ edge is the only edge from the delivery to `R1` (`IssuerCompletionLitmus`, LIT-c
 - `run`: the schedule that delivers the put before the quiet completes with nothing pending
   and has the history `H`.
 - `quiet_edge_on_run`: on that run's history, `QuietCompletionEdge` holds from the delivery
-  (index 2) to `R1`'s wait (index 9), and so does `HB` at the destination cell `d`. -/
+  (index 2) to `R1`'s wait (index 9), and so does `HB` at the destination cell `d`.
+
+The run stops at `R1`'s wait: its final segment reads nothing, so the load of `d` in `Hc06`
+is not on the run. This module shows the edge and `HB` up to the wait; the step from the wait
+to the load is program order, as in the last step of `c06_hb`. -/
 
 namespace VeriTile.Tests.LitC06Run
 open VeriTile.Dist

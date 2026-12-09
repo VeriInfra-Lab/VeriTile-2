@@ -71,7 +71,9 @@ It also reads the shmem rows table `Rows.Shmem.rows` itself (#1307): it instanti
 row for each issuer kind and fails if a row outside `arrivalAllowed` issues that event. The
 allowed rows are the PE barrier rows, whose arrival `PendingArrival` is for, and the six
 `sync` rows, which the table gives the same event and the scan above keeps out of every
-front end. A new row lowering `sync` (or anything else) to that event fails here. -/
+front end. A new row of `Rows.Shmem.rows` that issues that event under a name not on the
+list (for example a new `sync` row) fails here; rows are matched by source name, which is
+unique in the table today. -/
 
 namespace VeriTile.Tests.ShmemSyncGuard
 open Lean Elab Command
@@ -130,7 +132,11 @@ def emitted : Instance → List Event
   | _ => []
 
 /-- The source names of the rows of `Rows.Shmem.rows` that issue `arrival` for some issuer
-kind (a thread, a CTA, a warp; collectives called uniformly). -/
+kind (a thread, a CTA, a warp; collectives called uniformly). Each kind gets one fixed
+argument record (`epoch = count = 1`, one cell); every row of the table instantiates under
+it, and in today's table only `instantiateRound` builds a rendezvous counter, whose event
+shape does not depend on the arguments. A row that issued the event only for other
+arguments would escape this scan. -/
 def arrivalRows : List String :=
   let w : Addr := ⟨.global 0, "w", 0⟩
   let c : Cta := ⟨0, [0]⟩
