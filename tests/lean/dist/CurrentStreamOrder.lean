@@ -315,6 +315,83 @@ theorem t08ReduceToHostConsumer_checked (r : Rank) (s : StreamId) (i : Nat)
   have distinct : ("T08:422-423", (0 : Nat)) ≠ ("T08:519-522", 0) := by decide
   exact ⟨hr.symm, hr.symm, distinct, coverage⟩
 
+/-! #1274: repeated-call handoffs of the T08 K19 counter (current stream) and
+ready words (`rs_stream`). Each row orders two actions of one rank on one
+stream; the queued position `j` is the later call's submission. They order
+nothing a peer writes into rank r's ring flags or scatter buffers. -/
+
+def t08JoinRecordToK19 (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "T08:391" "T08:403-415" s t i j
+
+theorem t08JoinRecordToK19_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08JoinRecordToK19 r s t i j) := by
+  apply checked
+  simp [t08JoinRecordToK19, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08ZeroFillToK19 (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "T08:394-396" "T08:403-415" s t i j
+
+theorem t08ZeroFillToK19_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08ZeroFillToK19 r s t i j) := by
+  apply checked
+  simp [t08ZeroFillToK19, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08K19ToNextZeroFill (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "T08:403-415" "T08:394-396" s t i j
+
+theorem t08K19ToNextZeroFill_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08K19ToNextZeroFill r s t i j) := by
+  apply checked
+  simp [t08K19ToNextZeroFill, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08StartEventToK19 (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "PU:363" "T08:403-415" s t i j
+
+theorem t08StartEventToK19_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08StartEventToK19 r s t i j) := by
+  apply checked
+  simp [t08StartEventToK19, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08RingWaitToReset (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "RS:268" "RS:830" s t i j
+
+theorem t08RingWaitToReset_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08RingWaitToReset r s t i j) := by
+  apply checked
+  simp [t08RingWaitToReset, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08MeshWaitToReset (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "RS:570" "RS:830" s t i j
+
+theorem t08MeshWaitToReset_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08MeshWaitToReset r s t i j) := by
+  apply checked
+  simp [t08MeshWaitToReset, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08ResetToNextRingWait (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "RS:830" "RS:268" s t i j
+
+theorem t08ResetToNextRingWait_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08ResetToNextRingWait r s t i j) := by
+  apply checked
+  simp [t08ResetToNextRingWait, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
+def t08ResetToNextMeshWait (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r) "RS:830" "RS:570" s t i j
+
+theorem t08ResetToNextMeshWait_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t08ResetToNextMeshWait r s t i j) := by
+  apply checked
+  simp [t08ResetToNextMeshWait, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
 def t01ResetToK1 (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.rank r) (Agent.rank r) "T01:188" "T01:191-204" s t i j
 
@@ -529,6 +606,11 @@ theorem d6FullMeshInterNodeForward_checked (r : Rank) (s t : StreamId) (i j : Na
 supply an edge. The host consumer needs actual prefix coverage. -/
 
 def testStream (r id : Nat) : StreamId := ⟨r, id⟩
+
+/-- A concrete T08 instance: call i's reset at submission 0, call i+1's ring
+wait at submission 1, both on rank 0's `rs_stream`. -/
+example : Checked (t08ResetToNextRingWait 0 (testStream 0 1) (testStream 0 1) 0 1) :=
+  t08ResetToNextRingWait_checked 0 _ _ 0 1 rfl rfl (by decide)
 
 theorem differentRank (r : Rank) :
     ¬ (queuedUse (.rank r) (.rank (r+1)) "A" "B" (testStream r 0)
@@ -906,6 +988,14 @@ theorem t05BypassLosesEdge (w : CellWrites) (s : DistState) :
 #axiomsClean t07AwaitToPutBook_valid
 #axiomsClean t07AwaitToPutSourcePlan
 #axiomsClean t08ReduceToHostConsumer_checked
+#axiomsClean t08JoinRecordToK19_checked
+#axiomsClean t08ZeroFillToK19_checked
+#axiomsClean t08K19ToNextZeroFill_checked
+#axiomsClean t08StartEventToK19_checked
+#axiomsClean t08RingWaitToReset_checked
+#axiomsClean t08MeshWaitToReset_checked
+#axiomsClean t08ResetToNextRingWait_checked
+#axiomsClean t08ResetToNextMeshWait_checked
 #axiomsClean t01ResetToK1_checked
 #axiomsClean t04DispatchToHost_checked
 #axiomsClean t04CombineToHost_checked
