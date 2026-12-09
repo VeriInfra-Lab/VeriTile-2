@@ -4,9 +4,9 @@
 import bench.dist.tutorials.T04.Proofs.WholeLaunch
 import bench.dist.tutorials.T04.Proofs.RepairedSource
 
-/-! Per-CTA source path of the whole lowered K6 launch (#1373, step 2), first part.
+/-! Per-CTA source path of the whole lowered K6 launch (#1373, step 2).
 
-This part supplies the pieces the path proof is built from; it does not yet prove the path.
+Pieces of the path proof:
 - `entry`: the entry block state of CTA `q` at `W = 2`, over any block state, with the
   launch registers, the PIDs and the cumsum and return-offset cells of its route.
 - The store fold over tile indices (`fold_mem`, `fold_hit`, `fold_frame`, `fold_fields`):
@@ -17,15 +17,31 @@ This part supplies the pieces the path proof is built from; it does not yet prov
   signed loop equations (at `BM = 16` and at most 16 rows).
 - `stage_exists`: from every entry state with `m_st ≤ 4` and at most four rows, for any
   bank, count, return offset, payload and register file, the first code segment runs.
-- `first_cut` (private): the cursor's first preparation is that segment followed by the
-  remaining nodes, the form the per-cut path proof starts from.
 - `kernel_rfl`: closes `a = b` with `Eq.refl a` and leaves the definitional check to the
   kernel, which evaluates these source runs with symbolic payload, bank and count in
-  seconds; the elaborator's own check (`rfl'`) did not finish. -/
+  seconds; the elaborator's own check (`rfl'`) did not finish.
+
+The path itself (`walkTo`, one singleton event per cut):
+- `source_path`: from every such entry state with a count below `2^64`, the signed cursor
+  emits exactly `sourceEvents` (the entry barrier, the data put, the dispatch header put,
+  the fence, the exit barrier, the elected `SET` and `EQ`) and then finishes. The cuts up
+  to the exit barrier are kernel-checked in all 200 cases. The `SET` and `EQ` cuts go
+  through `lowerShmem` and `nvSignalOperand` by `simp`, because the kernel cannot decide
+  the 64-bit range check for a symbolic count.
+- `source_emissions`, `source_plan`: with the tier-A cumsum inputs (`mstOf`, `rowsOf`,
+  `recvOf`), the emissions are exactly `GridCompleted.Params.ctaCode` at the launch
+  geometry without the quiet: the data put is `Params.dataTx`, the header put
+  `Params.headerTx`, the `SET` and `EQ` are `GridSignals.notify`/`waitFor`. `FitsCapacity`
+  gives the bounds `m_st ≤ 4` and rows `≤ 4`.
+
+Not yet here: the staging memory and footprint of the first segment, and the lift of
+block states to `DistState` views (the rest of step 2). -/
 
 namespace VeriTile.Bench.T04.WholePath
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open Delivered (Route)
+open GridCompleted (Params)
+open HostLayout (before rows)
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4500000
 noncomputable section
@@ -183,16 +199,6 @@ private theorem atMostOne_eq (st : Stmt) (s : BlockState) : atMostOne st s = ste
       next => rfl
   next => exact lazyStep_eq _ _
 
-/-- Walk `n` source cuts from a cursor and block state, returning each cut's singleton
-event. The last cursor is not prepared. -/
-private noncomputable def walk (cfg : LaunchArgs) : Nat → Cursor → BlockState → Option (List SiteEvent)
- | 0,_,_ => some []
- | n+1,k,s => do
-   let c ← k.prepare cfg s
-   let (g,k') ← c.next
-   guard (g.tail.isEmpty && g.readLane.isNone)
-   return g.head :: (← walk cfg n (k'.resume g []) c.evaluated.state)
-
 private def firstCode (k : Body) : List Stmt := match k.nodes with | .code ss :: _ => ss | _ => []
 
 open Lean Elab Tactic Meta in
@@ -243,11 +249,368 @@ private theorem first_cut (c : Bool) (q : Route 2) (e s : BlockState)
   conv => lhs; rw [work]
   simp only [visitWork,visitNodes,visitNode,first,bind,pure,Option.bind_some,tailCut,simt]
 
+
+open private lowerSite lowerShmem nvSignalOperand readOperand CallSite.operandType visitSite
+  from VeriTile.Dist.Frontend.TritonDist.Segments
+
+/-! ### The source path, cut by cut -/
+
+/-- Walk `n` source cuts from a cursor and block state. Each cut must be one singleton
+event with no read lane. Returns the events, the resumed cursor and the block state
+before the next preparation. -/
+def walkTo (cfg : LaunchArgs) : Nat → Cursor → BlockState → Option (List SiteEvent × Cursor × BlockState)
+ | 0,k,s => some ([],k,s)
+ | n+1,k,s => do
+   let c ← k.prepare cfg s
+   let (g,k') ← c.next
+   guard (g.tail.isEmpty && g.readLane.isNone)
+   let (es,k'',s'') ← walkTo cfg n (k'.resume g []) c.evaluated.state
+   return (g.head :: es, k'', s'')
+
+private theorem walkTo_add (cfg : LaunchArgs) (m n : Nat) : ∀ k s, walkTo cfg (m + n) k s =
+    (walkTo cfg m k s).bind fun r => (walkTo cfg n r.2.1 r.2.2).map fun r' => (r.1 ++ r'.1, r'.2) := by
+  induction m with
+  | zero =>
+    intro k s
+    rw [Nat.zero_add]
+    simp only [walkTo, Option.bind_some]
+    cases walkTo cfg n k s <;> rfl
+  | succ m ih =>
+    intro k s
+    rw [Nat.succ_add, walkTo, walkTo]
+    cases k.prepare cfg s with
+    | none => rfl
+    | some c =>
+      simp only [bind, Option.bind_some]
+      cases c.next with
+      | none => rfl
+      | some gk =>
+        obtain ⟨g,k'⟩ := gk
+        simp only [Option.bind_some]
+        cases (g.tail.isEmpty && g.readLane.isNone) <;> simp [guard, ih, Option.bind_assoc]
+        cases walkTo cfg m (k'.resume g []) c.evaluated.state <;> simp
+        cases walkTo cfg n _ _ <;> simp
+
+/-- A cut's event, with no store. -/
+def ev (e : Event) : SiteEvent := .mk e none
+
+/-- The data put of CTA `q`, with each address in the IR's own arithmetic. -/
+def dataIR (combine : Bool) (q : Route 2) (bank mst rows recv : Nat) : Transfer :=
+  let src := if combine then 0 + ((bank:Int)*2*4*128 + ((q.2.val*4*128 : Nat) : Int)).toNat + 0 else mst*128
+  let dst := if combine then 0 + ((recv:Int)*128).toNat + 0 else 0 + ((bank:Int)*2*4*128 + (q.1.val:Int)*4*128).toNat + 0
+  ⟨RoutedLaunch.cells q.1.val "src" src (rows*128), RoutedLaunch.cells q.2.val "dst" dst (rows*128), Bool.true,
+   some ⟨.delivered (Delivered.owner q),.add,1,.shmem .release⟩⟩
+
+/-- The dispatch header put of CTA `q`, in the IR's own arithmetic. -/
+def headerIR (q : Route 2) (bank : Nat) : Transfer :=
+  ⟨RoutedLaunch.cells q.1.val "splits_src" (q.2.val*2) 2,
+   RoutedLaunch.cells q.2.val "splits_dst" (0 + ((bank:Int)*4 + (q.1.val:Int)*2).toNat + 0) 2, Bool.true,
+   some ⟨.delivered (Delivered.owner q),.add,1,.shmem .release⟩⟩
+
+/-- The two events of the `n`-th CTA barrier of CTA `q`. -/
+def barrierEvents (q : Route 2) (n : Nat) : List SiteEvent :=
+  [ev (GridCompleted.Params.arrive q).event, ev (GridCompleted.Params.atPhase q n).event]
+
+/-- The events of CTA `q` before its `SET`: the two barriers around the puts and the fence. -/
+def beforeSet (combine : Bool) (q : Route 2) (bank mst rows recv : Nat) : List SiteEvent :=
+  barrierEvents q 1 ++ [ev (.initiate (dataIR combine q bank mst rows recv))] ++
+  (if combine then [] else [ev (.initiate (headerIR q bank))]) ++
+  [ev (.fence (.shmem .release))] ++ barrierEvents q 2
+
+/-- The elected `SET` of CTA `q`, in the IR's own arithmetic. -/
+def setEvent (q : Route 2) (bank count : Nat) : SiteEvent :=
+  .threadZero (GridCompleted.Params.ctaOf q)
+    (.bump ⟨.word ⟨.global q.2.val, "flag", 0 + ((bank:Int)*2 + (q.1.val:Int)).toNat + 0⟩, .set, count, .shmem .release⟩)
+
+/-- The elected `EQ` of CTA `q`, in the IR's own arithmetic. -/
+def eqEvent (q : Route 2) (bank count : Nat) : SiteEvent :=
+  .threadZero (GridCompleted.Params.ctaOf q)
+    (.wait (.word ⟨.global q.1.val, "flag", 0 + ((bank:Int)*2 + ((q.2.val:Nat):Int)).toNat⟩) .eq count (.shmem .acquire))
+
+/-- Every event of CTA `q`, in source order. -/
+def sourceEvents (combine : Bool) (q : Route 2) (bank count mst rows recv : Nat) : List SiteEvent :=
+  beforeSet combine q bank mst rows recv ++ [setEvent q bank count, eqEvent q bank count]
+
+/-- The cursor after the exit barrier: the `SET` and `EQ` code and sites remain. -/
+def tailNodes (combine : Bool) : List Node := (WholeLaunch.body combine 2).nodes.drop (if combine then 6 else 8)
+
+def afterBarrier (combine : Bool) : Cursor :=
+  { (WholeLaunch.body combine 2).start with work := [.code (tailNodes combine)], ctaPhase := 2 }
+
+/-- The cursor after the `EQ`: nothing remains. -/
+def finished : Cursor := { work := [.code []], ctaPhase := 2 }
+
+private def tailCode (c : Bool) (i : Nat) : List Stmt := match (tailNodes c)[i]? with
+  | some (.code ss) => ss | _ => []
+private def tailSite (c : Bool) (i : Nat) : CallSite := match (tailNodes c)[i]? with
+  | some (.site s) => s | _ => ⟨0, .shmem .fence, [], none, none, [], none, Bool.false, []⟩
+private def tzCall (c : Bool) (i : Nat) : Shmem.Call := match (tailSite c i).call with
+  | .shmemThreadZero x => x | _ => .fence
+private def setWord (c : Bool) : Lean.Syntax := match tzCall c 1 with | .signalOp w _ _ _ => w | _ => .missing
+private def setValue (c : Bool) : Lean.Syntax := match tzCall c 1 with | .signalOp _ v _ _ => v | _ => .missing
+private def setPe (c : Bool) : Lean.Syntax := match tzCall c 1 with | .signalOp _ _ p _ => p | _ => .missing
+private def eqWord (c : Bool) : Lean.Syntax := match tzCall c 3 with | .signalWait w _ _ => w | _ => .missing
+private def eqValue (c : Bool) : Lean.Syntax := match tzCall c 3 with | .signalWait _ v _ => v | _ => .missing
+private def setArg (c : Bool) (i : Nat) : RegName :=
+  (if c then "__triton_dist_site4_arg" else "__triton_dist_site5_arg") ++ toString i
+private def eqArg (c : Bool) (i : Nat) : RegName :=
+  (if c then "__triton_dist_site5_arg" else "__triton_dist_site6_arg") ++ toString i
+
+/-- The block state after the `SET` argument code. -/
+private def setRegs (c : Bool) (q : Route 2) (bank count : Nat) (s : BlockState) : BlockState :=
+  ((s.setReg (setArg c 0) .ptr [] (Tile.scalar (dtype := .ptr)
+      (("flag" : RegionName), 0 + ((bank:Int)*2 + (q.1.val:Int)).toNat + 0))).setReg
+    (setArg c 1) .int [] (Tile.scalar (dtype := .int) (count : Int))).setReg
+    (setArg c 2) .nat [] (Tile.scalar (dtype := .nat) q.2.val)
+
+/-- The block state after the `EQ` argument code. -/
+private def eqRegs (c : Bool) (q : Route 2) (bank count : Nat) (s : BlockState) : BlockState :=
+  (s.setReg (eqArg c 0) .ptr [] (Tile.scalar (dtype := .ptr)
+      (("flag" : RegionName), 0 + ((bank:Int)*2 + ((q.2.val : Nat):Int)).toNat))).setReg
+    (eqArg c 1) .int [] (Tile.scalar (dtype := .int) (count : Int))
+
+private theorem tail_nodes (c : Bool) : tailNodes c =
+    [.code (tailCode c 0), .site (tailSite c 1), .code (tailCode c 2), .site (tailSite c 3)] := by
+  cases c <;> rfl
+
+private theorem nvOperand_toNat {val : Nat} (hval : val < 2^64) :
+    (do return (← Frontend.SignalRegion.nvOperand (val : Int)).toNat) = some val := by
+  unfold Frontend.SignalRegion.nvOperand
+  have h1 : (-(2^63 : Int) ≤ (val : Int) && (val : Int) < 2^64) = Bool.true := by
+    simp only [Bool.and_eq_true, decide_eq_true_eq]; omega
+  rw [h1]
+  simp only [guard, ite_true, bind, Option.bind_some, pure, BitVec.ofInt_natCast, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hval]
+
+/-- The frontend's signal-value operand of a register holding `val < 2^64` is `val`.
+The kernel cannot decide the range check for a symbolic count, so this step is by `simp`. -/
+private theorem nvSignalOperand_int (s : BlockState) (site : CallSite) (syn : Lean.Syntax)
+    (name : RegName) {val : Nat} (hval : val < 2^64)
+    (htype : CallSite.operandType site syn = some ⟨name, .int, []⟩)
+    (hreg : s.regs .int [] name = some (Tile.scalar (val : Int))) :
+    nvSignalOperand s site syn = some val := by
+  have hro : readOperand s ⟨name, .int, []⟩ 0 = some ⟨.int, (val : Int)⟩ := by
+    unfold readOperand; rw [hreg]; rfl
+  have hgen (f : Int → Option Nat) :
+      (do
+        guard ([] : TileShape).isEmpty
+        let v ← readOperand s ⟨name, .int, []⟩ 0
+        let i : Int ← match v with
+          | ⟨.int, i⟩ => some i
+          | ⟨.nat, n⟩ => some (Int.ofNat n)
+          | _ => none
+        f i) = f (val : Int) := by
+    rw [hro]; rfl
+  unfold nvSignalOperand
+  rw [htype]
+  exact (hgen (fun i => do return (← Frontend.SignalRegion.nvOperand i).toNat)).trans
+    (nvOperand_toNat hval)
+
+/-- The `SET` site lowers through `lowerShmem` to the elected bump on the peer's word. -/
+private theorem set_lowered (c : Bool) (q : Route 2) (bank count : Nat) (bound : count < 2^64)
+    (pc : Cursor) (s : BlockState) :
+    lowerSite (WholeLaunch.args q) pc (setRegs c q bank count s) (tailSite c 1) =
+      some (pc, [Work.emit ⟨setEvent q bank count, [], none⟩]) := by
+  have call : (tailSite c 1).call = .shmemThreadZero (.signalOp (setWord c) (setValue c) (setPe c) .set) := by
+    cases c <;> rfl
+  have nv : nvSignalOperand (setRegs c q bank count s) (tailSite c 1) (setValue c) = some count :=
+    nvSignalOperand_int _ _ _ (setArg c 1) bound (by cases c <;> rfl) (by cases c <;> kernel_rfl)
+  unfold lowerSite
+  rw [call]
+  simp only [lowerShmem, Shmem.Call.lower, Option.getD_some, nv]
+  obtain ⟨⟨x,hx⟩,⟨y,hy⟩⟩ := q
+  interval_cases x <;> interval_cases y <;> cases c <;> kernel_rfl
+
+/-- The `EQ` site lowers through `lowerShmem` to the elected wait on the CTA's own word. -/
+private theorem eq_lowered (c : Bool) (q : Route 2) (bank count : Nat) (bound : count < 2^64)
+    (pc : Cursor) (s : BlockState) :
+    lowerSite (WholeLaunch.args q) pc (eqRegs c q bank count s) (tailSite c 3) =
+      some (pc, [Work.emit ⟨eqEvent q bank count, [], none⟩]) := by
+  have call : (tailSite c 3).call = .shmemThreadZero (.signalWait (eqWord c) (eqValue c) .eq) := by
+    cases c <;> rfl
+  have nv : nvSignalOperand (eqRegs c q bank count s) (tailSite c 3) (eqValue c) = some count :=
+    nvSignalOperand_int _ _ _ (eqArg c 1) bound (by cases c <;> rfl) (by cases c <;> kernel_rfl)
+  unfold lowerSite
+  rw [call]
+  simp only [lowerShmem, Shmem.Call.lower, Option.getD_some, nv]
+  obtain ⟨⟨x,hx⟩,⟨y,hy⟩⟩ := q
+  interval_cases x <;> interval_cases y <;> cases c <;> kernel_rfl
+
+private theorem valid_agent (q : Route 2) : ((WholeLaunch.args q).agent.cta?.isSome &&
+    decide ((WholeLaunch.args q).agent.rankOf < (WholeLaunch.args q).numRanks)) = Bool.true := by
+  obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
+  interval_cases s <;> interval_cases p <;> kernel_rfl
+
+/-- From the exit barrier, the cursor emits the `SET` and then the `EQ`, given the two
+argument segments' register effects. -/
+private theorem tail_walk (c : Bool) (q : Route 2) (bank count : Nat) (bound : count < 2^64) (S : BlockState)
+    (h5 : stepPrefixCode (tailCode c 0) S = some (setRegs c q bank count S))
+    (h6 : stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
+      some (eqRegs c q bank count (setRegs c q bank count S))) :
+    walkTo (WholeLaunch.args q) 2 (afterBarrier c) S =
+      some ([setEvent q bank count, eqEvent q bank count], finished,
+        eqRegs c q bank count (setRegs c q bank count S)) := by
+  have simt : (WholeLaunch.body c 2).wholeSimt = Bool.false := by cases c <;> rfl
+  have na0 : noAtomicStmts (tailCode c 0) = Bool.true := by cases c <;> rfl
+  have na2 : noAtomicStmts (tailCode c 2) = Bool.true := by cases c <;> rfl
+  simp only [walkTo, Cursor.prepare, afterBarrier, Body.start, simt, tail_nodes, Bool.not_false, Bool.true_or,
+    valid_agent, guard, ite_true, Cursor.enter, bind, pure, Option.bind_some, visitWork, visitNodes, visitNode,
+    Prefix.run, na0, na2, h5, set_lowered c q bank count bound, visitSite, Cursor.resume, List.isEmpty_nil,
+    Option.isNone_none, Bool.and_self, List.nil_append, List.append_nil, h6, eq_lowered c q bank count bound,
+    finished]
+
+/-- After the `EQ`, preparation finds no further event and runs no code. -/
+theorem finished_prepare (q : Route 2) (s : BlockState) :
+    finished.prepare (WholeLaunch.args q) s = some ⟨⟨s, []⟩, none⟩ := by
+  simp only [Cursor.prepare, finished, valid_agent, Bool.not_false, Bool.true_or, guard,
+    ite_true, Cursor.enter, bind, pure, Option.bind_some, visitWork, visitNodes, Bool.and_self]
+
+private theorem exists_get {α β : Type} {x : Option (α × β × BlockState)} {a : α} {k : β}
+    (P : BlockState → Prop) (h : x.isSome = Bool.true) (eq : x = some (a, k, (x.get h).2.2))
+    (p : P (x.get h).2.2) : ∃ S, x = some (a, k, S) ∧ P S := ⟨_, eq, p⟩
+
+/-- The cuts up to the exit barrier, and the register effects of the `SET` and `EQ`
+argument code, from every entry state with `m_st ≤ 4` and at most four rows
+(200 kernel-checked cases). -/
+private theorem before_cuts (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) :
+    ∃ S, walkTo (WholeLaunch.args q) ((if c then 5 else 6) + 1) (WholeLaunch.body c 2).start
+        (entry c q bank count mst rows recv b) = some (beforeSet c q bank mst rows recv, afterBarrier c, S) ∧
+      (stepPrefixCode (tailCode c 0) S = some (setRegs c q bank count S) ∧
+       stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
+         some (eqRegs c q bank count (setRegs c q bank count S))) := by
+  have ok := stage_exists c q bank count mst rows recv b hm hr
+  rw [walkTo.eq_2, first_cut c q _ _ (Option.some_get ok).symm]
+  obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
+  interval_cases s <;> interval_cases p <;> interval_cases mst <;> interval_cases rows <;> cases c <;>
+    exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
+
+/-- **Per-CTA source path.** From every entry state with `m_st ≤ 4`, at most four rows and
+a count below `2^64`, the cursor emits exactly `sourceEvents` (seven events before the
+`SET` in dispatch, six in combine), each as its own cut, and then finishes. -/
+theorem source_path (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
+    (hm : mst ≤ 4) (hr : rows ≤ 4) (bound : count < 2^64) :
+    ∃ S, walkTo (WholeLaunch.args q) ((if c then 6 else 7) + 2) (WholeLaunch.body c 2).start
+        (entry c q bank count mst rows recv b) = some (sourceEvents c q bank count mst rows recv, finished, S) ∧
+      finished.prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
+  obtain ⟨S, cuts, h5, h6⟩ := before_cuts c q bank count mst rows recv b hm hr
+  refine ⟨eqRegs c q bank count (setRegs c q bank count S), ?_, finished_prepare q _⟩
+  have seven : (if c then 6 else 7) = (if c then 5 else 6) + 1 := by cases c <;> rfl
+  rw [walkTo_add, seven, cuts]
+  simp only [Option.bind_some, tail_walk c q bank count bound S h5 h6, Option.map_some]
+  rfl
+
+/-! ### The path against the projection's CTA plan -/
+
+/-- The whole launch's geometry as `GridCompleted.Params`, without the b1 quiet: the
+launch splices that quiet at the visited fence, outside the cursor. -/
+def geom (combine : Bool) (bank roundCount : Nat) (count : Nat → Nat → Nat) : Params :=
+  ⟨combine, Bool.false, 2, 1, 4, 128, bank, roundCount, count⟩
+
+/-- Coordinator decision (tier A): the cumsum value CTA `q` reads at `sum[pid]`. Dispatch
+reads its rank's expert prefix, `before (count s) p`; combine reads the prefix of the rows
+its rank received, `before (rows · s) p`. -/
+def mstOf (combine : Bool) (count : Nat → Nat → Nat) (q : Route 2) : Nat :=
+  if combine then before (fun k => rows 1 count k q.1) q.2.val else before (count q.1) (q.2.val*1)
+
+/-- The rows CTA `q` copies and sends: `sum[pid+1] - sum[pid]`. -/
+def rowsOf (combine : Bool) (count : Nat → Nat → Nat) (q : Route 2) : Nat :=
+  if combine then rows 1 count q.2 q.1 else rows 1 count q.1 q.2
+
+/-- The return offset combine CTA `q` reads at `recv[pid]`: where its peer's dispatch read
+the rows it sent to `q.1`. -/
+def recvOf (count : Nat → Nat → Nat) (q : Route 2) : Nat := before (count q.2) (q.1.val*1)
+
+/-- `FitsCapacity` gives both bounds `source_path` needs. -/
+theorem inputs_fit (c : Bool) (bank roundCount : Nat) (count : Nat → Nat → Nat)
+    (fits : (geom c bank roundCount count).FitsCapacity) (q : Route 2) :
+    mstOf c count q ≤ 4 ∧ rowsOf c count q ≤ 4 := by
+  have fit (s d : Fin 2) : rows 1 count s d ≤ 4 := fits s d
+  obtain ⟨s, ⟨p,hp⟩⟩ := q
+  have m0 := fit s 0
+  have m1 := fit 0 s
+  refine ⟨?_, ?_⟩
+  · interval_cases p <;> cases c
+    · simp [mstOf, before]
+    · simp [mstOf, before]
+    · simpa [mstOf, rows, before] using m0
+    · simpa [mstOf, before] using m1
+  · cases c
+    · exact fit s ⟨p,hp⟩
+    · exact fit ⟨p,hp⟩ s
+
+private theorem toNat_eq {i : Int} {x : Nat} (h : i = x) : i.toNat = x := by subst h; rfl
+
+theorem dataIR_eq (c : Bool) (q : Route 2) (bank mst rows recv : Nat) :
+    dataIR c q bank mst rows recv = RoutedLaunch.dataTransfer c 2 4 128 bank mst rows recv q.1 q.2 := by
+  have d : 0 + ((bank:Int)*2*4*128 + (q.1.val:Int)*4*128).toNat + 0 = (bank*2*4 + q.1.val*4)*128 := by
+    rw [toNat_eq (x := (bank*2*4 + q.1.val*4)*128) (by push_cast; ring)]; omega
+  have s : 0 + ((bank:Int)*2*4*128 + ((q.2.val*4*128 : Nat) : Int)).toNat + 0 = (bank*2*4 + q.2.val*4)*128 := by
+    rw [toNat_eq (x := (bank*2*4 + q.2.val*4)*128) (by push_cast; ring)]; omega
+  have r : 0 + ((recv:Int)*128).toNat + 0 = recv*128 := by
+    rw [toNat_eq (x := recv*128) (by push_cast; ring)]; omega
+  cases c <;> simp only [dataIR, RoutedLaunch.dataTransfer, d, s, r, Bool.false_eq_true, ite_true, ite_false] <;> rfl
+
+theorem headerIR_eq (q : Route 2) (bank : Nat) :
+    headerIR q bank = RoutedLaunch.headerTransfer 2 1 bank q.1 q.2 := by
+  have d : 0 + ((bank:Int)*4 + (q.1.val:Int)*2).toNat + 0 = bank*(2*1+2) + q.1.val*(1+1) := by
+    rw [toNat_eq (x := bank*(2*1+2) + q.1.val*(1+1)) (by push_cast; ring)]; omega
+  simp only [headerIR, RoutedLaunch.headerTransfer, d]
+  rfl
+
+private theorem word_eq (bank : Nat) (x : Fin 2) :
+    0 + ((bank:Int)*2 + (x.val:Int)).toNat + 0 = bank*2 + x.val := by
+  rw [toNat_eq (x := bank*2 + x.val) (by push_cast; ring)]; omega
+
+/-- **The path is the projection's CTA plan.** With the tier-A inputs, the emissions of
+`sourceEvents` are exactly `GridCompleted.Params.ctaCode` of the launch geometry without
+the quiet: its data put is `Params.dataTx`, its header put `Params.headerTx`, and its `SET`
+and `EQ` are `GridSignals.notify` and `GridSignals.waitFor`. -/
+theorem source_emissions (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Nat → Nat → Nat) :
+    (sourceEvents c q bank roundCount (mstOf c count q) (rowsOf c count q) (recvOf count q)).map
+      (·.emission (Delivered.owner q)) = (geom c bank roundCount count).ctaCode q := by
+  have data : dataIR c q bank (mstOf c count q) (rowsOf c count q) (recvOf count q) =
+      (geom c bank roundCount count).dataTx q := by
+    rw [dataIR_eq]
+    cases c
+    · exact (Delivered.dispatch_definition 2 1 4 128 bank count q).symm
+    · exact (Delivered.combine_definition 2 1 4 128 bank count q).symm
+  have header : headerIR q bank = (geom c bank roundCount count).headerTx q := by
+    rw [headerIR_eq]; exact (Delivered.header_definition 2 1 bank q).symm
+  have setW := word_eq bank q.1
+  have eqW : 0 + ((bank:Int)*2 + ((q.2.val:Nat):Int)).toNat = bank*2 + q.2.val := by
+    have := word_eq bank q.2; omega
+  cases c <;> simp only [sourceEvents, beforeSet, barrierEvents, setEvent, eqEvent, data, header, setW, eqW,
+    GridCompleted.Params.ctaCode, List.map_cons, List.map_nil, Bool.false_eq_true, ite_true,
+    ite_false, List.append_nil, List.cons_append, List.nil_append] <;> rfl
+
+/-- **Per-CTA path at the projection's inputs.** For every route, bank, payload, register
+file and `count` with `FitsCapacity` and a round count below `2^64`, the cursor of CTA `q`
+emits the projection's CTA plan (without the quiet) one event per cut, then finishes. -/
+theorem source_plan (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Nat → Nat → Nat)
+    (fits : (geom c bank roundCount count).FitsCapacity) (bound : roundCount < 2^64) (b : BlockState) :
+    ∃ evs S, walkTo (WholeLaunch.args q) ((if c then 6 else 7) + 2) (WholeLaunch.body c 2).start
+        (entry c q bank roundCount (mstOf c count q) (rowsOf c count q) (recvOf count q) b) =
+        some (evs, finished, S) ∧
+      evs.map (·.emission (Delivered.owner q)) = (geom c bank roundCount count).ctaCode q ∧
+      finished.prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
+  obtain ⟨hm, hr⟩ := inputs_fit c bank roundCount count fits q
+  obtain ⟨S, run, done⟩ := source_path c q bank roundCount _ _ (recvOf count q) b hm hr bound
+  exact ⟨_, S, run, source_emissions c q bank roundCount count, done⟩
+
 #axiomsClean writeMemTyped_mem
 #axiomsClean fold_mem
 #axiomsClean fold_hit
 #axiomsClean fold_frame
 #axiomsClean fold_fields
 #axiomsClean stage_exists
+#axiomsClean finished_prepare
+#axiomsClean source_path
+#axiomsClean inputs_fit
+#axiomsClean dataIR_eq
+#axiomsClean headerIR_eq
+#axiomsClean source_emissions
+#axiomsClean source_plan
+#print_trust_assumptions source_plan
 end
 end VeriTile.Bench.T04.WholePath
