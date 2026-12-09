@@ -779,7 +779,10 @@ exact signed 32-bit words. Three schedules are registered (#1395):
   `stepBudget` steps, then each producer, then each reducer again.
 
 The overlapping schedules drop the wrapper's same-stream order; they test the lock handshake
-itself. A step is one event of the source controller (`SourceReader.stepPlan`). -/
+itself. A step is one event of the source controller (`SourceReader.stepPlan`). Their specs add
+a `special` input class with locks 1, 2 and 4 ready at launch over nonzero P tiles: that state
+is outside the wrapper's input guard (a ready lock must name a +0 tile) and exercises the
+kernel launches directly. Only `reducers_first` turns it into nonzero sums. -/
 
 section SpinningLock
 open VeriTile.Bench.TritonBenchG.SpinningLock
@@ -897,7 +900,8 @@ ascending program order. The spec names `first_wave`, the first launch, and foll
 arguments; the other launches' arguments are the host's, derived from them. Values are
 binary64: `acc += tl.dot(a, b)` adds the K-ascending binary64 dot, every store to C or
 partials rounds once to FP32 (both are FP32 buffers), and `full_tiles` rounds its
-accumulator to FP16 (`acc.to(tl.float16)`) before the store. -/
+accumulator to FP16 (`acc.to(tl.float16)`) before the store. The TF32 `tl.dot` of the hardware
+default and of the vendored `Source` model (`mma8`) is not modelled. -/
 
 section StreamK
 open VeriTile.Bench.Repairs.StreamK.TileChecked
