@@ -878,7 +878,10 @@ theorem sameLeaves_sound (leaves : List (Option (Fin n))) (rules : Spec.Assumpti
 namespace SixLanes
 
 /-- The signed bridge on the six-lane fragment: a derivation from the reported
-rule gives both single-program V0 judgments, under any rounding model. -/
+rule gives both single-program V0 judgments, under any rounding model. The
+derivation is not used: `same` already gives the conclusion through `treeEquiv`
+and `grid_single_io` / `dist_single_io`. Rule-table soundness on a fragment with
+V0-inequivalent members is not established here. -/
 theorem single_rules (R : RoundingModel) (w : CellWrites) {t : ReductionTree 6}
     (same : t.leaves = loop.leaves)
     (derivation : Spec.Equiv (treeIO loop) (treeIO t) [reportedRule]) :
