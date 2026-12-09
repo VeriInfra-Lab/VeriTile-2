@@ -111,8 +111,8 @@ whether the producer has arrived in the current full phase, the copy in flight
   pp : ProducerPc
   j : Nat
   cp : ConsumerPc
-  full : Fin ns → Nat
-  empty : Fin ns → Nat
+  fullBar : Fin ns → Nat
+  emptyBar : Fin ns → Nat
   arrived : Fin ns → Bool
   pending : Fin ns → Option Nat
   tag : Fin ns → Option Nat
@@ -128,7 +128,7 @@ def init : State k.stages :=
 /-- One step of the producer, the consumer, the copy engine or a barrier. -/
 inductive Step : State k.stages → State k.stages → Prop
   | producerWait (s : State k.stages) : s.pp = .wait → s.i < k.iters →
-      k.reading.passes (s.empty (k.slot s.i)) (k.emptyParity s.i) →
+      k.reading.passes (s.emptyBar (k.slot s.i)) (k.emptyParity s.i) →
       Step s { s with pp := .issue }
   | producerIssue (s : State k.stages) : s.pp = .issue →
       Step s { s with pp := .arrive, pending := Function.update s.pending (k.slot s.i) (some s.i) }
@@ -141,14 +141,14 @@ inductive Step : State k.stages → State k.stages → Prop
   | complete (s : State k.stages) (b : Fin k.stages) : s.arrived b = true → s.pending b = none →
       Step s { s with
         arrived := Function.update s.arrived b false,
-        full := Function.update s.full b (s.full b + 1) }
+        fullBar := Function.update s.fullBar b (s.fullBar b + 1) }
   | consumerWait (s : State k.stages) : s.cp = .wait → s.j < k.iters →
-      k.reading.passes (s.full (k.slot s.j)) (k.fullParity s.j) →
+      k.reading.passes (s.fullBar (k.slot s.j)) (k.fullParity s.j) →
       Step s { s with cp := .read }
   | consumerRelease (s : State k.stages) : s.cp = .read →
       Step s { s with
         cp := .wait, j := s.j + 1,
-        empty := Function.update s.empty (k.slot s.j) (s.empty (k.slot s.j) + 1) }
+        emptyBar := Function.update s.emptyBar (k.slot s.j) (s.emptyBar (k.slot s.j) + 1) }
 
 /-- The states of some schedule from `init`. -/
 inductive Reachable : State k.stages → Prop
@@ -170,8 +170,8 @@ def NoPrematureOverwrite (s : State k.stages) : Prop :=
 completed-phase count has the other bit than the epoch `ko / num_stages`, an
 empty wait only when it has the same bit. -/
 structure Sound : Prop where
-  full : ∀ ko c, k.reading.passes c (k.fullParity ko) → c % 2 ≠ ko / k.stages % 2
-  empty : ∀ ko c, k.reading.passes c (k.emptyParity ko) → c % 2 = ko / k.stages % 2
+  fullWait : ∀ ko c, k.reading.passes c (k.fullParity ko) → c % 2 ≠ ko / k.stages % 2
+  emptyWait : ∀ ko c, k.reading.passes c (k.emptyParity ko) → c % 2 = ko / k.stages % 2
 
 end Kernel
 
@@ -246,17 +246,17 @@ no copy in flight the slot holds the latest issued use. While the producer is
 past its empty wait, every earlier use of its slot is released; while the
 consumer reads, the full phase of its use has completed. -/
 structure Inv (s : State k.stages) : Prop where
-  empty_eq : ∀ b, s.empty b = uses k.stages s.j b
-  full_arrived : ∀ b, s.full b + (if s.arrived b then 1 else 0) = uses k.stages s.i b
-  released_le : ∀ b, s.empty b ≤ s.full b
-  issued_le : ∀ b, uses k.stages (issued s) b ≤ s.empty b + 1
+  empty_eq : ∀ b, s.emptyBar b = uses k.stages s.j b
+  full_arrived : ∀ b, s.fullBar b + (if s.arrived b then 1 else 0) = uses k.stages s.i b
+  released_le : ∀ b, s.emptyBar b ≤ s.fullBar b
+  issued_le : ∀ b, uses k.stages (issued s) b ≤ s.emptyBar b + 1
   pending_last : ∀ b x, s.pending b = some x →
     k.slot x = b ∧ uses k.stages (issued s) b = x / k.stages + 1 ∧
-      s.full b < uses k.stages (issued s) b
+      s.fullBar b < uses k.stages (issued s) b
   landed : ∀ b, s.pending b = none → uses k.stages (issued s) b = 0 ∨
     s.tag b = some (b.val + (uses k.stages (issued s) b - 1) * k.stages)
-  claimed : s.pp ≠ .wait → s.empty (k.slot s.i) = uses k.stages s.i (k.slot s.i)
-  reading : s.cp = .read → s.full (k.slot s.j) = uses k.stages s.j (k.slot s.j) + 1
+  claimed : s.pp ≠ .wait → s.emptyBar (k.slot s.i) = uses k.stages s.i (k.slot s.i)
+  reading : s.cp = .read → s.fullBar (k.slot s.j) = uses k.stages s.j (k.slot s.j) + 1
 
 theorem inv_init : Inv k.init := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
@@ -269,7 +269,7 @@ theorem uses_i_le_issued (s : State k.stages) (b : Fin k.stages) :
   · exact Nat.le_refl _
 
 theorem full_le_issued {s : State k.stages} (inv : Inv s) (b : Fin k.stages) :
-    s.full b ≤ uses k.stages (issued s) b := by
+    s.fullBar b ≤ uses k.stages (issued s) b := by
   have := inv.full_arrived b; have := uses_i_le_issued s b; omega
 
 theorem slot_val (x : Nat) : (k.slot x).val = x % k.stages := rfl
@@ -286,13 +286,13 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
     · intro b x h; rw [hiss, ← hiss0]; exact inv.pending_last b x h
     · intro b h; rw [hiss, ← hiss0]; exact inv.landed b h
     · intro _
-      have e := hk.empty _ _ hpass
+      have e := hk.emptyWait _ _ hpass
       have h1 := inv.released_le (k.slot s.i)
       have h2 := full_le_issued inv (k.slot s.i)
       have h3 := inv.issued_le (k.slot s.i)
       have hu := uses_slot (ns := k.stages) s.i (k.slot s.i) rfl
       rw [hiss0] at h2 h3
-      show s.empty (k.slot s.i) = uses k.stages s.i (k.slot s.i)
+      show s.emptyBar (k.slot s.i) = uses k.stages s.i (k.slot s.i)
       omega
   | producerIssue hpp =>
     have hiss : issued { s with
@@ -333,7 +333,7 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
     have hcl := inv.claimed (by simp [hpp])
     refine ⟨inv.empty_eq, ?_, inv.released_le, ?_, ?_, ?_, ?_, ?_⟩
     · intro b
-      show s.full b + (if Function.update s.arrived (k.slot s.i) true b then 1 else 0) =
+      show s.fullBar b + (if Function.update s.arrived (k.slot s.i) true b then 1 else 0) =
         uses k.stages (s.i + 1) b
       rw [uses_succ hpos, Function.update_apply]
       have hfa := inv.full_arrived b
@@ -375,18 +375,18 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
   | complete b harr hpend =>
     have hiss : issued { s with
         arrived := Function.update s.arrived b false,
-        full := Function.update s.full b (s.full b + 1) } = issued s := rfl
+        fullBar := Function.update s.fullBar b (s.fullBar b + 1) } = issued s := rfl
     refine ⟨inv.empty_eq, ?_, ?_, ?_, ?_, ?_, inv.claimed, ?_⟩
     · intro b'
       have := inv.full_arrived b'
-      show Function.update s.full b (s.full b + 1) b' +
+      show Function.update s.fullBar b (s.fullBar b + 1) b' +
         (if Function.update s.arrived b false b' = true then 1 else 0) = _
       by_cases hb : b' = b
       · subst hb; rw [harr] at this; simp at this ⊢; omega
       · simp only [Function.update_apply, if_neg hb]; exact this
     · intro b'
       have := inv.released_le b'
-      show _ ≤ Function.update s.full b (s.full b + 1) b'
+      show _ ≤ Function.update s.fullBar b (s.fullBar b + 1) b'
       by_cases hb : b' = b
       · subst hb; simp; omega
       · simp only [Function.update_apply, if_neg hb]; exact this
@@ -400,7 +400,7 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
     · intro b' h; rw [hiss]; exact inv.landed b' h
     · intro hcp
       have hr := inv.reading hcp
-      show Function.update s.full b (s.full b + 1) (k.slot s.j) = _
+      show Function.update s.fullBar b (s.fullBar b + 1) (k.slot s.j) = _
       rw [Function.update_apply]; split_ifs with hb
       · subst hb
         have h1 := inv.full_arrived (k.slot s.j)
@@ -413,23 +413,23 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
     refine ⟨inv.empty_eq, inv.full_arrived, inv.released_le, inv.issued_le, inv.pending_last,
       inv.landed, inv.claimed, ?_⟩
     intro _
-    have f := hk.full _ _ hpass
+    have f := hk.fullWait _ _ hpass
     have h1 := inv.released_le (k.slot s.j)
     have h2 := full_le_issued inv (k.slot s.j)
     have h3 := inv.issued_le (k.slot s.j)
     have h4 := inv.empty_eq (k.slot s.j)
     have hu := uses_slot (ns := k.stages) s.j (k.slot s.j) rfl
-    show s.full (k.slot s.j) = uses k.stages s.j (k.slot s.j) + 1
+    show s.fullBar (k.slot s.j) = uses k.stages s.j (k.slot s.j) + 1
     omega
   | consumerRelease hcp =>
     have hiss : issued { s with
         cp := .wait, j := s.j + 1,
-        empty := Function.update s.empty (k.slot s.j) (s.empty (k.slot s.j) + 1) } =
+        emptyBar := Function.update s.emptyBar (k.slot s.j) (s.emptyBar (k.slot s.j) + 1) } =
         issued s := rfl
     have hr := inv.reading hcp
     refine ⟨?_, inv.full_arrived, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro b
-      show Function.update s.empty (k.slot s.j) _ b = uses k.stages (s.j + 1) b
+      show Function.update s.emptyBar (k.slot s.j) _ b = uses k.stages (s.j + 1) b
       rw [uses_succ hpos, Function.update_apply, ← inv.empty_eq b]
       split_ifs with h1 h2 h2
       · subst h1; rfl
@@ -437,12 +437,12 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
       · exact absurd (Fin.ext (by rw [slot_val]; omega)) h1
       · rfl
     · intro b
-      show Function.update s.empty (k.slot s.j) _ b ≤ s.full b
+      show Function.update s.emptyBar (k.slot s.j) _ b ≤ s.fullBar b
       rw [Function.update_apply]; split_ifs with h1
       · subst h1; rw [inv.empty_eq]; omega
       · exact inv.released_le b
     · intro b
-      show _ ≤ Function.update s.empty (k.slot s.j) _ b + 1
+      show _ ≤ Function.update s.emptyBar (k.slot s.j) _ b + 1
       rw [hiss, Function.update_apply]
       have := inv.issued_le b
       split_ifs with h1
@@ -452,7 +452,7 @@ theorem inv_step (hk : k.Sound) {s t : State k.stages} (inv : Inv s) (step : k.S
     · intro b h; rw [hiss]; exact inv.landed b h
     · intro hpp
       have hcl := inv.claimed hpp
-      show Function.update s.empty (k.slot s.j) _ (k.slot s.i) = _
+      show Function.update s.emptyBar (k.slot s.j) _ (k.slot s.i) = _
       rw [Function.update_apply]; split_ifs with h1
       · exfalso
         have h2 := inv.full_arrived (k.slot s.i)
@@ -472,7 +472,7 @@ and the full barrier of each slot is never more than one phase ahead of its
 releases, so a parity wait never meets a phase two ahead. -/
 theorem sound_safe (hk : k.Sound) {s : State k.stages} (h : k.Reachable s) :
     k.NoPrematureRead s ∧ k.NoPrematureOverwrite s ∧
-      ∀ b, s.empty b ≤ s.full b ∧ s.full b ≤ s.empty b + 1 := by
+      ∀ b, s.emptyBar b ≤ s.fullBar b ∧ s.fullBar b ≤ s.emptyBar b + 1 := by
   have inv := inv_reachable hk h
   have hpos := k.stages_pos
   refine ⟨?_, ?_, fun b => ⟨inv.released_le b, ?_⟩⟩
@@ -501,7 +501,7 @@ for iteration `i`, the empty barrier of slot `i % num_stages` has completed
 `i / num_stages - 1` or `i / num_stages` phases. -/
 theorem sound_producer_lag (hk : k.Sound) {s : State k.stages} (h : k.Reachable s)
     (hw : s.pp = .wait) :
-    s.i / k.stages ≤ s.empty (k.slot s.i) + 1 ∧ s.empty (k.slot s.i) ≤ s.i / k.stages := by
+    s.i / k.stages ≤ s.emptyBar (k.slot s.i) + 1 ∧ s.emptyBar (k.slot s.i) ≤ s.i / k.stages := by
   have inv := inv_reachable hk h
   have hiss : issued s = s.i := by simp [issued, hw]
   have hu := uses_slot (ns := k.stages) s.i (k.slot s.i) rfl
@@ -561,8 +561,8 @@ def seqState (m : Nat) : State k.stages where
   pp := .wait
   j := m
   cp := .wait
-  full := uses k.stages m
-  empty := uses k.stages m
+  fullBar := uses k.stages m
+  emptyBar := uses k.stages m
   arrived := fun _ => false
   pending := fun _ => none
   tag b := if uses k.stages m b = 0 then none
