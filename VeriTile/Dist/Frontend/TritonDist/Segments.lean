@@ -1740,6 +1740,7 @@ private def copyKindUsesWarp : Shmem.CopyKind → Bool
 private def shmemCallUsesWarp : Shmem.Call → Bool
   | .barrier => Bool.false
   | .fence => Bool.false
+  | .quiet => Bool.false
   | .copy kind .. => copyKindUsesWarp kind
   | .signalOp .. => Bool.false
   | .signalWait .. => Bool.false
@@ -1972,6 +1973,7 @@ structure Cursor where
   ctaPhase : Nat := 0
   gridPhase : Nat := 0
   teamPhase : Nat := 0
+  deliveredCount : Nat := 0
   waits : List Nat := []
   readLanes : List (Nat × MemCell) := []
   returned : Option (ResultRegister × List (Nat × MemCell)) := none
@@ -2133,6 +2135,21 @@ private def shmemEventWork (resolveBytes : Syntax → Nat → Option (List Addr)
   guard (resolveBytes source 8 == some [p])
   return .emit { head := .mk e none, readLane := some ⟨dest, 0, Bool.true, none⟩ }
 
+private def Cursor.recordTransfer (pc : Cursor) (t : Transfer) : Cursor :=
+  match t.completion with
+  | some ⟨.delivered _, .add, n, _⟩ => { pc with deliveredCount := pc.deliveredCount + n }
+  | _ => pc
+
+@[simp] private theorem Cursor.recordTransfer_returned (pc : Cursor) (t : Transfer) :
+    (pc.recordTransfer t).returned = pc.returned := by
+  unfold Cursor.recordTransfer
+  split <;> rfl
+
+@[simp] private theorem Cursor.recordTransfer_work (pc : Cursor) (t : Transfer) :
+    (pc.recordTransfer t).work = pc.work := by
+  unfold Cursor.recordTransfer
+  split <;> rfl
+
 private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : Shmem.Call) : Option (Cursor × List Work) := do
   let phase := pc.teamPhase + 1
@@ -2141,14 +2158,14 @@ private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     evalNat := operandNat state site, evalSignalValue := some (nvSignalOperand state site), signalRegion := fun p => (site.checkedReading args.signalRegion p).join
     evalByteRange := bytesAt state site args
     evalSignalWord := scalarAddress state site args, collectiveReady := args.collectiveReady
-    teamRound := some ⟨args.teamKey, phase⟩ }
+    teamRound := some ⟨args.teamKey, phase⟩, deliveredTarget := pc.deliveredCount }
   match ← call.lower ctx with
   | .event e => return (pc, [← shmemEventWork (bytesAt state site args) site call e])
   | .transfer t =>
     -- Blocking-get completion is a scheduler delivery, not an agent emission
     -- in the current S4 interface. Keep that path unprojected.
     guard (!t.completesInCall)
-    return (pc, [singleton (.initiate t.transfer)])
+    return (pc.recordTransfer t.transfer, [singleton (.initiate t.transfer)])
   | .barrier b => return ({ pc with teamPhase := phase }, b.events.map singleton)
 
 private def isIntElement : TileDType → Bool
@@ -3076,7 +3093,7 @@ private theorem lowerSite_returned {args pc state site k work}
     cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
   · unfold lowerShmem at h
     obtain ⟨plan,_,h⟩ := Option.bind_eq_some_iff.mp h
-    cases plan <;> repeat' first | (cases h <;> rfl) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
+    cases plan <;> repeat' first | (cases h <;> simp) | (obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h)
   · obtain ⟨_, _, result⟩ := Option.map_eq_some_iff.mp h
     cases result
     rfl
@@ -3818,7 +3835,7 @@ private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {stat
       · cases hw0; exact singleton_valid _ _
     | transfer t =>
       obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
-      cases h; exact ⟨rfl, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+      cases h; exact ⟨Cursor.recordTransfer_work _ _, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
     | barrier b =>
       cases h; refine ⟨rfl, fun w hw => ?_⟩
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw

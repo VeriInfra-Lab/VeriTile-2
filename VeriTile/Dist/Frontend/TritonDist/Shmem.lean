@@ -20,6 +20,7 @@ inductive CopyKind where
 inductive Call where
   | barrier
   | fence
+  | quiet
   | copy (kind : CopyKind) (dst src bytes pe : Syntax)
   | signalOp (word value pe : Syntax) (op : SignalOp)
   | signalWait (word value : Syntax) (cmp : Cmp)
@@ -45,6 +46,9 @@ structure Context where
   /-- Scalar conversion performed by the actual uint64 binding. -/
   evalSignalValue : Option (Syntax → Option Nat) := none
   signalRegion : Addr → Option SignalRegion.Reading := fun _ => none
+  /-- Cumulative count of earlier unsignalled transfers issued by `issuer` whose
+  completions bump `.delivered issuer`. Signalling puts are covered separately. -/
+  deliveredTarget : Nat := 0
 
 /-- One transfer issued by the collective agent (D4). Only blocking gets
 return with their matching completion in the initiation step (M1, E-NV6). -/
@@ -144,6 +148,7 @@ are obligations of the caller's execution relation. -/
 def Call.lower (ctx : Context) : Call → Option Result
   | .copy kind dst src bytes pe => (lowerCopy ctx kind dst src bytes pe).map Result.transfer
   | .fence => some (.event (.fence (.shmem .release)))
+  | .quiet => some (.event (.wait (.delivered ctx.issuer) .ge ctx.deliveredTarget (.shmem .acquire)))
   | .barrier => do
     guard (isBlock ctx.issuer && ctx.collectiveReady .barrier)
     let round ← ctx.teamRound
@@ -216,6 +221,7 @@ def quoteCall (operand : QuoteOperand) (st : TSyntax `shmemCallStmt) : TermElabM
   match st with
   | `(shmemCallStmt| libshmem_device.barrier_all_block()) => `(Call.barrier)
   | `(shmemCallStmt| libshmem_device.fence()) => `(Call.fence)
+  | `(shmemCallStmt| libshmem_device.quiet()) => `(Call.quiet)
   | `(shmemCallStmt| libshmem_device.getmem_block(
       $dst:shmemPtr, $src:shmemPtr, $bytes:tritonExpr, $pe:tritonExpr)) => do
     quoteCopy operand dst src bytes pe `(CopyKind.get Bool.false)
