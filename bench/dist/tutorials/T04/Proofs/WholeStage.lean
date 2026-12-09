@@ -22,8 +22,10 @@ shadow's lists.
 - `stage_rows`: the dispatch staging copies each `send` row cell to the `src` cell at the
   same offset.
 
-Not here: the combine copy's cell values. Its `src` base is symbolic in the bank, so the
-kernel does not decide where each lane lands. -/
+- `copyFold`, `copyFold_hit`: the combine copy as a store fold, and the value of each copied
+  cell in it. The combine copy's `src` base is symbolic in the bank, so the kernel does not
+  decide where each lane lands. `WholeStageCopy` compares the combine staging with this fold
+  per case and proves the combine copy's cell values (`stage_rows_combine`). -/
 
 namespace VeriTile.Bench.T04.WholeStage
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
