@@ -370,7 +370,9 @@ theorem while_lowerForRangeDyn_of_unrolled
 def bsearchFuel (d : Nat) : Nat :=
   if d = 0 then 0 else Nat.log2 d + 1
 
-/-- Fixed int32 split-count cap for `D2:426`: `⌊log2 nsplits⌋ + 1 ≤ 31` for `0 < nsplits < 2 ^ 31`. -/
+/-- Fixed int32 split-count cap for `D2:426`: `⌊log2 nsplits⌋ + 1 ≤ 31` for `0 < nsplits < 2 ^ 31`.
+The model uses unbounded `Nat`; Triton's int32 `left + right` can overflow for
+nsplits > 2^30, which is outside this model (see the report's unbounded-integer caveat). -/
 def bsearchFixedCap : Nat := 31
 
 theorem bsearchFuel_zero : bsearchFuel 0 = 0 := rfl
@@ -926,10 +928,14 @@ while cur_token_pos < end_token and curr_task_idx < nsplits:
     curr_task_idx += 1
 ```
 All scalar arithmetic, loads, guards, pointer-offset/byte-count computations,
-peer routing, and cursor updates are faithfully expressed in signed `VeriTile.Triton.Stmt`.
-The nonblocking `getmem_nbi_block` emission is tracked separately via `CursorGetMemCall`
-without modifying any signed `VeriTile/` definition; NBI completion remains an open
-#184 obligation. -/
+peer routing, and cursor updates are expressed in signed `VeriTile.Triton.Stmt` over
+unbounded integers (`tl.cast` to int64 omitted).
+The lowered `Stmt` does not contain the `getmem_nbi_block` call, because signed
+`Triton.Stmt` has no NBI get; its descriptors are a fork-side model
+(`CursorGetMemCall`, `cursorIterCall?`), tracked without modifying any signed
+`VeriTile/` definition. The omitted call writes only `output`, which is assumed
+disjoint from `symm_splits_workspace` and `output_splits`, so it cannot change the
+loop's control. NBI completion remains an open #184 obligation. -/
 def cursorWhile
     (storeOffsetRegion : Region .int) (storeOffsetBase : Nat)
     (outputSplitsRegion : Region .int)
@@ -1707,10 +1713,14 @@ private theorem cursorFuelTrace_of_done
     · exact ih
 
 /-- **Headline Theorem (Transfer-trace equivalence for `D2:436–456`):**
-Under `fuel ≥ nsplits - currTask₀`, the lowered fuel-bounded execution emits the
-EXACT same sequence of `getmem_nbi_block` descriptors as the unbounded fork-side
-`while` loop, with at most `nsplits - currTask₀` transfers and zero spurious
-transfers after loop termination. -/
+Under `fuel ≥ nsplits - currTask₀`, the fork-side model of `getmem_nbi_block`
+descriptors (`cursorIterCall?`) gives the same descriptor sequence for the unbounded
+`while` loop and for its fuel-bounded unfolding, with at most `nsplits - currTask₀`
+descriptors and none after loop termination. The lowered `Stmt` itself does not
+contain the call (signed `Triton.Stmt` has no NBI get); `cursor_step_exact` ties each
+descriptor to the registers the lowered body writes. The omitted call writes only
+`output`, which is assumed disjoint from `symm_splits_workspace` and `output_splits`,
+so it cannot change the loop's control. -/
 theorem cursor_trace_equiv
     (storeOffsetRegion : Region .int) (storeOffsetBase : Nat)
     (outputSplitsRegion : Region .int)
@@ -2012,6 +2022,9 @@ theorem v2LoopsPipeline_equiv
 /-- Explicit refusal diagnostics returned by the fork-side D2 V2 finite-loop adapter. -/
 inductive AdapterError where
   | zeroSplits
+  /-- `nsplits ≥ 2 ^ 31` under the fixed 31-step cap. The model uses unbounded `Nat`;
+    Triton's int32 `left + right` can overflow for nsplits > 2^30, which is outside
+    this model (see the report's unbounded-integer caveat). -/
   | splitsExceedInt32Cap (nsplits : Nat)
   | insufficientBinarySearchFuel (nsplits required supplied : Nat)
   | insufficientCursorFuel (currTaskIdx nsplits required supplied : Nat)

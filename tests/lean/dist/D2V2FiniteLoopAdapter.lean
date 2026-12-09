@@ -184,8 +184,8 @@ private theorem samplePipeline_regs :
 /-- On the concrete sparse 4-split input (`rank_in_row = true` and `false`):
 - Both static (`fuel = 4`) and dynamic (`Stmt.forRangeDyn`) cursor adapters admit
   and agree identically (modulo `freshFuel`) with `WhileLoop.BigStep`.
-- The transfer-descriptor trace skips sparse split 1 (`output_splits[1] = 0`) and
-  emits at most `4` descriptors matching `CursorWhileTrace` identically. -/
+- The transfer-descriptor trace emits at most `4` descriptors matching
+  `CursorWhileTrace` identically. -/
 theorem concrete_cursor_both_routes_equiv (rankInRow : Bool) :
     ∃ stmtStatic stmtDyn sEnd sFor sDyn calls sTraceEnd,
       lowerV2WhileAdapter (.v2Cursor storeReg 4 outSplitsReg storeReg 8 rankInRow 2)
