@@ -3013,9 +3013,9 @@ theorem complete_terminal_words (rd : DL.WaitReading) {initial : DistState} (hin
   rw [← hw]
   exact hread
 
-/-- Whole-source output correctness: every completed S4 run of the fixed T01 launch from
-any admissible finite-input host state produces `OutputMatches 2 initial f.mem` under
-either `EQ` or `GE`. -/
+/-- Signed (K-T01.2, #149). Whole-source output correctness: every completed S4 run of the
+fixed T01 launch from any admissible finite-input host state produces
+`OutputMatches 2 initial f.mem` under either `EQ` or `GE`. -/
 theorem complete_output_matches (rd : DL.WaitReading) {initial : DistState} (hinit : HostInit initial)
     (finiteInput : ∀ (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTrace.Lane),
       ∃ v : ℝ, initial.cell (PayloadTrace.inputAddr d i k) = .real v)
@@ -3033,7 +3033,8 @@ theorem finiteInput_hostState (d : Fin 2) (i : PayloadTrace.Item) (k : PayloadTr
   · exact ⟨29, rfl⟩
   · exact ⟨11, rfl⟩
 
-/-- Whole-source output correctness specialized to the pinned two-rank `hostState`. -/
+/-- Signed (K-T01.2, #149). Whole-source output correctness specialized to the pinned
+two-rank `hostState`. -/
 theorem host_complete_output_matches (rd : DL.WaitReading) {cs : Schedule} {f : Config Cursor}
     (run : Run (hostLaunch rd physicalWriter) ((hostLaunch rd physicalWriter).initial hostState) cs f)
     (hcomp : Complete f) :
@@ -3466,8 +3467,9 @@ private theorem complete_from_stateInv {rd initial} (hinit : HostInit initial) :
     obtain ⟨rest, t, hrun, hcomp⟩ := ih s' ph' inv' hrem'
     exact ⟨c :: rest, t, .cons hst hrun, hcomp⟩
 
-/-- Signed T01 all-prefix progress: from every reachable prefix of `hostLaunch rd physicalWriter`
-started at any admissible host state, a finite S4 continuation reaches `Complete`. -/
+/-- Signed (K-T01.2, #149): T01 all-prefix progress. From every reachable prefix of
+`hostLaunch rd physicalWriter` started at any admissible host state, a finite S4 continuation
+reaches `Complete`. -/
 theorem canComplete_of_hostInit (rd : DL.WaitReading) {initial : DistState} (hinit : HostInit initial) :
     CanCompleteFromEveryPrefix (hostLaunch rd physicalWriter) initial := by
   intro pre s hpre
@@ -3483,7 +3485,8 @@ theorem canDrainAfterRoster_of_hostInit (rd : DL.WaitReading) {initial : DistSta
     CanDrainAfterRoster rd initial :=
   ((canComplete_iff_roster rd initial).mp (canComplete_of_hostInit rd hinit)).2
 
-/-- Signed T01 all-prefix progress specialized to the pinned two-rank `hostState`. -/
+/-- All-prefix progress (the signed `CanCompleteFromEveryPrefix`) specialized to the pinned
+two-rank `hostState`; a corollary of the signed `canComplete_of_hostInit`, not a signed row. -/
 theorem host_canComplete (rd : DL.WaitReading) :
     CanCompleteFromEveryPrefix (hostLaunch rd physicalWriter) hostState :=
   canComplete_of_hostInit rd hostInit_hostState
