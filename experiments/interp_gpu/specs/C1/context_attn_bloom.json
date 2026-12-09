@@ -1,0 +1,208 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "context_attn_bloom",
+    "lean": "VeriTile.Bench.Repairs.ContextAttnBloomSource.originalKernel",
+    "source": "bench/tritonbench_g/context_attn_bloom/context_attn_bloom.py::_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "head_dim": 3,
+    "BLOCK_M": 2,
+    "BLOCK_DMODEL": 4,
+    "BLOCK_N": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "B_Start_Loc",
+      "buffer": "B_Start_Loc"
+    },
+    {
+      "parameter": "B_Seqlen",
+      "buffer": "B_Seqlen"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "Req_to_tokens",
+      "buffer": "Req_to_tokens"
+    },
+    {
+      "parameter": "B_req_idx",
+      "buffer": "B_req_idx"
+    },
+    {
+      "parameter": "stride_qbs",
+      "value": 6
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_qd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kbs",
+      "value": 3
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_vbs",
+      "value": 3
+    },
+    {
+      "parameter": "stride_vh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_vd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_obs",
+      "value": 6
+    },
+    {
+      "parameter": "stride_oh",
+      "value": 3
+    },
+    {
+      "parameter": "stride_od",
+      "value": 1
+    },
+    {
+      "parameter": "stride_req_to_tokens_b",
+      "value": 5
+    },
+    {
+      "parameter": "stride_req_to_tokens_s",
+      "value": 1
+    },
+    {
+      "parameter": "kv_group_num",
+      "value": 2
+    },
+    {
+      "parameter": "b_prompt_cache_len",
+      "buffer": "b_prompt_cache_len"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            6,
+            2,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            8,
+            1,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            8,
+            1,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-V.tensor"
+        },
+        "B_Start_Loc": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-B_Start_Loc.tensor"
+        },
+        "B_Seqlen": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-B_Seqlen.tensor"
+        },
+        "Req_to_tokens": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-Req_to_tokens.tensor"
+        },
+        "B_req_idx": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-B_req_idx.tensor"
+        },
+        "b_prompt_cache_len": {
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/context_attn_bloom-in-b_prompt_cache_len.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_c1/context_attn_bloom-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        6,
+        2,
+        3
+      ]
+    }
+  ]
+}
