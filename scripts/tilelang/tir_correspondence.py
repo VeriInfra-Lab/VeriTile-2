@@ -8,7 +8,8 @@ The comparison covers the launch domain, buffer names/scopes/shapes, ordered til
 operations, their buffer operands and region start indices, and nested serial loop
 bounds. Starts are affine forms over the launch indices (blockIdx.x/y/z, named by tag)
 and serial loop counters (loop0, loop1, ... by depth). GEMM transpose flags, tile
-dimensions, warp policy, accumulator mode, barrier and output coordinates are compared.
+dimensions, warp policy, accumulator mode, barrier and output coordinates are compared
+with the comparer defaults in MODEL (tile dimensions from the operand shapes).
 The exclusion list (export_tir.EXCLUSIONS) names what is not observed.
 Unknown statement forms are rejected. Program.signature supplies the symbolic dimensions
 and tensor shapes; Python instantiates the symbolic extents with the artifact's M/N/K.
@@ -37,7 +38,12 @@ MODEL = ["GEMM scalar slots: transpose flags, policy, clear_accum, mbar and C_ro
          "are comparer defaults; M/N/K are read from the operand buffer shapes",
          "T.ceildiv is evaluated by the comparer for grid and loop extents",
          "global M/N/K extents are the artifact's dimension values",
-         "T.clear is modeled as a fill with 0.0"]
+         "T.clear is modeled as a fill with 0.0",
+         "buffer scopes: T.alloc_shared is shared.dyn, T.alloc_fragment is local.fragment, "
+         "T.alloc_local is local, T.empty and annotated parameters are global",
+         "launch: threads=n is read as threadIdx (n, 1, 1) with n = 128 when absent, and "
+         "kernel binders map in grid order to blockIdx.x/y/z",
+         "a whole-buffer operand starts at zero in every dimension"]
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9']*(\.[A-Za-z_][A-Za-z_0-9']*)*")
 
 
@@ -116,7 +122,11 @@ def lean_index(node, dims, env):
         return {"": data["n"]}
     if kind == "ident":
         name = data["id"]
-        return {env[name]: 1} if name in env else {"": dims[name]}
+        if name in env:
+            return {env[name]: 1}
+        if name in dims:
+            return {"": dims[name]}
+        raise ValueError(f"unbound index variable {name}")
     if kind == "binary" and data["op"] in ("add", "sub", "mul"):
         return exporter.combine(data["op"], lean_index(data["x"], dims, env),
                                 lean_index(data["y"], dims, env))

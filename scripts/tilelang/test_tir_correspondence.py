@@ -27,10 +27,10 @@ import unittest
 
 if __package__:
     from .export_tir import EXCLUSIONS, PIN, TVM_PIN
-    from .tir_correspondence import FIXTURE, ROOT
+    from .tir_correspondence import FIXTURE, ROOT, lean_buffer
 else:
     from export_tir import EXCLUSIONS, PIN, TVM_PIN
-    from tir_correspondence import FIXTURE, ROOT
+    from tir_correspondence import FIXTURE, ROOT, lean_buffer
 
 CHECKOUT = None
 
@@ -80,6 +80,42 @@ def wrongColumn := alter fun body => body.map fun
 #guard swapReads != PinnedRoots.programs[7]!
 #guard wrongColumn != PinnedRoots.programs[7]!
 """
+
+
+def ident(name):
+    return {"ident": {"id": name}}
+
+
+def mul(x, y):
+    return {"binary": {"op": "mul", "x": x, "y": y}}
+
+
+class LeanStarts(unittest.TestCase):
+    """Offline start extraction on hand-built Lean JSON nodes (no Lean build)."""
+    buffers = {"C": ["global", [81, 65]]}
+    env = {"bx": "blockIdx.x", "by": "blockIdx.y"}
+
+    def starts(self, *coords):
+        node = {"index": {"buffer": "C", "coords": list(coords)}}
+        return lean_buffer(node, self.buffers, {"M": 81}, self.env)
+
+    def test_affine_starts(self):
+        at = lambda v: {"atIndex": {"value": v}}
+        self.assertEqual(self.starts(at(mul(ident("by"), {"integer": {"n": 16}})),
+                                     at(mul({"integer": {"n": 32}}, ident("bx")))),
+                         ["C", ["16*blockIdx.y", "32*blockIdx.x"]])
+        self.assertEqual(lean_buffer(ident("C"), self.buffers, {}, {}), ["C", ["0", "0"]])
+
+    def test_rejections(self):
+        at = lambda v: {"atIndex": {"value": v}}
+        cases = {"non-affine": at(mul(ident("bx"), ident("by"))),
+                 "unsupported region start": at({"binary": {"op": "floorDiv", "x": ident("bx"),
+                                                            "y": {"integer": {"n": 2}}}}),
+                 "unbound index variable tx": at(ident("tx")),
+                 "unsupported region coordinate": {"slice": {"start": None, "stop": None}}}
+        for message, coord in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.starts(coord)
 
 
 class Correspondence(unittest.TestCase):

@@ -23,8 +23,9 @@ DIMS = {"M": 81, "N": 65, "K": 37}
 BLOCKS = {"block_M": 16, "block_N": 32, "block_K": 8}
 EXCLUSIONS = ["random-number semantics", "dtype-only differences",
               "tensor element values and numerical results",
-              "region extents and access modes", "buffer strides",
-              "scheduling annotations: loop num_stages and T.Pipelined versus T.serial, "
+              "region extents and access modes",
+              "buffer strides, element offsets, alignment and other buffer fields",
+              "scheduling annotations: loop annotations (including num_stages) and T.Pipelined versus T.serial, "
               "block reads/writes and attributes other than tl.launch_threads, function attributes"]
 
 
