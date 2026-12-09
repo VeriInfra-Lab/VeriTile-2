@@ -2,18 +2,19 @@
 without transfers.
 
 `Explorable.choose` with `reduce` follows only the first invisible move of a configuration:
-an empty-footprint segment, or a group of fences only. `explore_reduce_complete` proves
-that this loses no final state: if the reduced report is not truncated, the observation of
-every complete `Run` from the launch is one of its `finals`. Four premises on the launch
+an empty-footprint segment, or a group of fences only while no transfer is pending.
+`explore_reduce_complete` proves that this loses no final state: if the reduced report is
+not truncated, the observation of every complete `Run` from the launch is one of its `finals`.
+Four premises on the launch
 (`ReduceSound`): every segment is `Segment.FootprintSound` and every program is
 `AgentProgram.NextLocal` (two fields of `SoundLaunch`), the launch writes cells with the
 canonical `putCell` (a premise of the signed C1, `step_comm_canonical_reachable`), and no
 group initiates a transfer (`noInitiation`).
 
-Not proved for launches that initiate transfers. There a group of fences is not invisible
-in general: its position in the history decides `PendingFence` and `FencedBefore` for
-transfers initiated before and after it, so moving it first may change which deliveries
-and signals can follow.
+Not proved for launches that initiate transfers (part 2 of #1337). There the position of a
+fence in the history decides `PendingFence` and `FencedBefore` for transfers initiated before
+and after it; firing a fence group first while a transfer was pending lost a final state
+(review of #1406), so a fence group counts as invisible only while nothing is pending.
 
 Proof outline. Without transfers (`TransferFree`: no pending transfer, no initiation) a
 `step` is a move of `move0`, which is `move` without the `InFlight` and `PendingFence`
@@ -667,7 +668,7 @@ and stays invisible. -/
 theorem move_comm (H : ReduceSound l) {s sa sb : Config P} {a b : Agent} (ne : a ≠ b)
     (inv : X.invisible s a = true) (ma : X.move0 s a = some sa) (mb : X.move0 s b = some sb) :
     ∃ u v, X.move0 sa b = some u ∧ X.move0 sb a = some v ∧ Same u v ∧ X.invisible sb a = true := by
-  obtain ⟨⟨-, bctx, bpc, -⟩, -⟩ := X.move_ctx H s.mem.context (t := s) rfl rfl rfl rfl rfl mb
+  obtain ⟨⟨-, bctx, bpc, bpend⟩, -⟩ := X.move_ctx H s.mem.context (t := s) rfl rfl rfl rfl rfl mb
   have pcA : sb.pc a = s.pc a := by rw [bpc, Function.update_of_ne ne]
   unfold invisible at inv
   split at inv
@@ -701,6 +702,8 @@ theorem move_comm (H : ReduceSound l) {s sa sb : Config P} {a b : Agent} (ne : a
       simp
     · unfold invisible; rw [pcA, atS]; exact emptyB
   · rename_i h tl k atS
+    rw [Bool.and_eq_true] at inv
+    obtain ⟨pe, inv⟩ := inv
     have fences := fences_of_all inv
     obtain ⟨vs, hsa, mva⟩ := X.move_fences atS fences ma
     subst hsa
@@ -727,7 +730,7 @@ theorem move_comm (H : ReduceSound l) {s sa sb : Config P} {a b : Agent} (ne : a
     · simp only [Machine.trace, uh, sh, List.filterMap_append, List.append_assoc,
         List.filter_append, fences_filter fences]
       simp
-    · unfold invisible; rw [pcA, atS]; exact inv
+    · unfold invisible; rw [pcA, atS]; simp only [bpend, pe, inv, Bool.and_self]
   · contradiction
 
 end Explorable

@@ -13,8 +13,11 @@ Every `step` is listed (`moves_complete`), so a leaf that reports no move admits
 (`leaves_complete`). One optional reduction (`choose` with
 `reduce`, marked `reduced` in the report) follows only the first invisible move; it is
 sound, and it keeps every final state of a launch that meets `ReduceSound`, which excludes
-transfers (`explore_reduce_complete`, `VeriTile/Dist/Explore/Reduce.lean`, #1337); with
-transfers that it keeps every final state is not proved. -/
+transfers (`explore_reduce_complete`, `VeriTile/Dist/Explore/Reduce.lean`, #1337).
+With transfers it is not proved even for transfer-free fragments of a run: a shmem fence fired
+early can create a `FencedBefore` between two deliveries, which is why a fence group counts as
+invisible only while no transfer is pending (review of #1406; regression litmus in
+`tests/lean/DistExplorePutSignal.lean`). -/
 import VeriTile.Dist.Exec
 import Lean.Data.Json
 
@@ -233,11 +236,15 @@ def done (s : Config P) : Bool :=
   X.agents.all (fun a => (s.pc a).isNone) && s.pending.all (fun o => o.transfer.completion.isNone)
 
 /-- A move that changes neither memory nor the trace's counters: a segment with an empty
-footprint, or a group of fences only. -/
+footprint, or a group of fences only while no transfer is pending. A shmem fence between the
+initiations of two transfers orders their delivery (`FencedBefore`), so firing it early can
+lose a final state (a thread's fence covers its CTA's puts). With no transfer pending, every
+earlier transfer is delivered; that the fence then commutes is plausible but not proved. -/
 def invisible (s : Config P) (a : Agent) : Bool :=
   match s.pc a with
   | some (.ready pc) => (X.footprint a pc s.mem).isEmpty
-  | some (.waiting h t _) => (h :: t).all fun x => match x.event with | .fence _ => true | _ => false
+  | some (.waiting h t _) =>
+    s.pending.isEmpty && (h :: t).all fun x => match x.event with | .fence _ => true | _ => false
   | none => false
 
 /-- The moves to follow. With `reduce`, the first invisible move alone when there is one:
@@ -836,7 +843,7 @@ structure Report where
   deadlocks : List Schedule
   truncated : Bool
   /-- Built with the reduction: `finals` is sound, and complete when the launch meets
-  `ReduceSound` (`explore_reduce_complete`). -/
+  `ReduceSound` (`explore_reduce_complete`); not proved complete with transfers. -/
   reduced : Bool
 
 def explore {l : Launch P} (X : Explorable l) (σ : DistState) (obs : List (String × Addr))
