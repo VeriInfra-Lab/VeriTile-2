@@ -49,8 +49,8 @@ Proves (for arbitrary `W, e, M, H > 0, bank, roundCount, count` and any `reach :
      read producing a signed `DataRace` (`¬ DRF`, `¬ Safe`) persisting into a `Complete` run.
    - Join bookkeeping controls: `join_blocks_before_cta_exit` (at initial `joinWord = 0`,
      `hostJoin` blocks before CTAs exit) and `stale_join_allows_premature_host_read` (even with
-     `withQuiet = true`, a stale `joinWord = W` lets the host read execute before CTA delivery,
-     yielding a signed `DataRace`, `¬ DRF`, `¬ Safe`). -/
+     `withQuiet = true`, a stale `joinWord = W` gives a run containing the host read and a delivery
+     of `dataTx q` with a signed `DataRace`, `¬ DRF`, `¬ Safe`). -/
 
 namespace VeriTile.Bench.T04.HostReturnGrid
 open VeriTile.Triton VeriTile.Dist
@@ -5560,9 +5560,8 @@ theorem join_blocks_before_cta_exit (p : Params) (reach : ShmemReach) (w : CellW
 
 /-- Negative control 2 on B3(b) join bookkeeping: even with `withQuiet = true`, if the initial-zero
 bookkeeping precondition is violated by a stale `(init.cell (joinWord q.2)).readAs .nat = some p.W`,
-`hostActor q.2` fires `hostJoin` and executes `hostReadSegment` BEFORE any CTA on rank `q.2` even
-runs, observing stale memory while CTA `q` later delivers `dataTx q`, producing a concrete signed
-`DataRace`, `¬ DRF`, and `¬ Safe`. -/
+some run's history contains `hostActor q.2`'s `hostReadSegment` and a delivery of `dataTx q` and has
+a signed `DataRace`; hence `¬ DRF` and `¬ Safe`. -/
 theorem stale_join_allows_premature_host_read (p : Params) (reach : ShmemReach) (w : CellWrites)
     (init : DistState) (q : Route p.W) (idx : Nat) (hidx : idx < p.layout.count q.1 q.2 * p.H)
     (hstaleJoin : (init.cell (joinWord q.2)).readAs .nat = some p.W) :
