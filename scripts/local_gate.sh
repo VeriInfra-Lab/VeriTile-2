@@ -32,6 +32,7 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 -B -m unittest scripts.test_local_gate_report"
           "python3 scripts/check_ledger_summary.py"
           "python3 -B -m unittest discover -s scripts -p test_check_ledger_summary.py"
           "python3 scripts/census/check_pointer_roots.py --tables"
@@ -210,6 +211,7 @@ else
              "lake build tests.lean.dist.Exec"
              "lake build tests.lean.Dist.EventInstances"
              "lake env lean tests/lean/Dist/EventInstances.lean"
+             "lake build tests.lean.DistExploreTutorial01"
              "lake build tests.lean.dist.SegmentFootprint"
              "lake build tests.lean.dist.OfStmtsIndependent"
              "python3 scripts/check_trust_kernel_labels.py"
@@ -259,6 +261,7 @@ else
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
+             "lake build tests.lean.dist.StepCommDelivery"
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments"
              "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
@@ -294,7 +297,7 @@ else
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.HBRound"
              "lake build tests.lean.dist.LitC03"
-             "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard"
+             "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
              "lake build tests.lean.dist.Tutorial01"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
              "lake build tests.lean.dist.FrozenScopeTutorial01"
@@ -565,6 +568,9 @@ report() {
     fi
     if [ "$code" != 0 ]; then
       failed=$((failed + 1))
+      # The tail can miss an earlier error, so first its distinct error: lines (#1299).
+      awk '/error:/ && !seen[$0]++ && ++n <= 40; END { if (n > 40) print "… " n - 40 " more" }' \
+        "$log/$next.log" | sed 's/^/    /'
       tail -n 20 "$log/$next.log" | sed 's/^/    /'
     fi
     next=$((next + 1))
