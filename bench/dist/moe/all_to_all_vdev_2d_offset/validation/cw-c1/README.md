@@ -29,7 +29,9 @@ ordinary node's phase classification. The public path interpretation
 proves every enumerated CTA path has the get-only loop, unconditional
 grid site and separate store-bearing loop suffix, and proves the
 existence of such a syntactic path. The actual original root is a
-negative (mixed get/store loop); noncooperative mode is excluded.
+negative (mixed get/store loop); the structural checker gives no result
+without the cooperative premise. The actual root specialization is
+checked separately by `check_sources.py`.
 
 The statements quantify the real compiled root's 15 payload types,
 four rank/offset flag combinations, arbitrary ABI region names and
