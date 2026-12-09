@@ -18,7 +18,8 @@ private def documentRows (text : String) : List (Nat × String × String × Bool
     if line.startsWith "## " then sectionId := 0
     if line.startsWith "### 5." then
       sectionId := ((line.drop 6).takeWhile Char.isDigit).toString.toNat?.getD 0
-    if sectionId > 0 && line.startsWith "| `" then
+    -- §5.10 (base TileLang, UNSIGNED #1362) has its own table in staging.
+    if sectionId > 0 && sectionId < 10 && line.startsWith "| `" then
       let cols := (line.splitOn "|").map String.trimAscii
       let name := ((cols[1]!).drop 1).dropEnd 1
       result := result.push (sectionId, name.toString, cols[2]!.toString,
@@ -77,7 +78,7 @@ private def checkWeakRows : IO Unit := do
     if line.startsWith "## " then sectionId := 0
     if line.startsWith "### 5." then
       sectionId := ((line.drop 6).takeWhile Char.isDigit).toString.toNat?.getD 0
-    unless sectionId > 0 && line.startsWith "| `" do continue
+    unless sectionId > 0 && sectionId < 10 && line.startsWith "| `" do continue
     let cols := (line.splitOn "|").map (fun t => t.trimAscii.toString)
     let name := ((cols[1]!).drop 1 |>.dropEnd 1).toString
     let some row := lookup sectionId name | throw <| IO.userError s!"missing {name}"
