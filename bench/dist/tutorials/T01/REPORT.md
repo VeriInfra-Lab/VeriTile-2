@@ -79,7 +79,7 @@ For the signed progress property, it is sufficient and necessary that every reac
 
 - **Race B** (`original_signal_race`, twelve choices): the SET (T01:109-116) and the wait (T01:126-133) are not ordered by happens-before and are not atomic for each other.
 - **Race A** (`original_queue_race`, thirteen choices): the producer's plain store of PE1 `queue[0]` (T01:102-104) and the consumer's plain load of it (T01:135) are not ordered.
-- Hence `originalHostLaunch_not_drf`, `originalHostLaunch_not_detRaceFree` and `originalHostLaunch_not_safe`. With `hostLaunch_drf` this is a positive/negative pair on the same geometry and initial state.
+- Hence `originalHostLaunch_not_drf` and `originalHostLaunch_not_safe`, and `originalHostLaunch_not_detRaceFree` in the [public client](../../../../tests/lean/dist/T01OriginalRace.lean). With `hostLaunch_drf` this is a positive/negative pair on the same geometry and initial state.
 
 **Scope of the result.** The races follow from the model's scope reading (E-CU2): a `gpu` scope covers no pair of agents on different ranks, so the consumer's acquires pair with no release of the producer. The no-order lemma (`first_stays`) uses only that fact, the singleton CTA rosters and the absence of deliveries. In the model only Appendix A change 1 (`gpu` to `sys` waits) restores the edge, since `__fence` gives no synchronization edge (W2) and the token dependency of change 3 is not an HB edge. The result therefore shows that the judgment detects the scope defect; it does not separate defects 2 and 3 and makes no hardware claim. It covers `hostState` under EQ only; GE is a follow-up. The statements are unsigned.
 

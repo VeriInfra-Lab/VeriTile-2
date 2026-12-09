@@ -694,6 +694,7 @@ globs = [
   "tests.lean.dist.T01SourceExit",
   "tests.lean.dist.T01WholeBridge",
   "tests.lean.dist.T01WholeJudgment",
+  "tests.lean.dist.T01OriginalRace",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",

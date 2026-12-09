@@ -1,5 +1,4 @@
 import bench.dist.tutorials.T01.Proofs.OriginalLaunch
-import VeriTile.Staging.Dist.JudgmentSpec
 /-! Races on the compiled original T01 launch under equality waits (#1375).
 
 On `originalHostLaunch .eq physicalWriter` from `hostState` (the geometry and
@@ -12,7 +11,8 @@ races between PE0 CTA0 and PE1 CTA16:
 * race A, after thirteen choices: the producer's plain store of the PE1 queue
   tile (T01:102-104) and the consumer's plain load of it (T01:135).
 
-Hence the launch is not `DRF`, not `DetRaceFree` and not `Safe`.
+Hence the launch is neither `DRF` nor `Safe`; `tests/lean/dist/T01OriginalRace.lean`
+adds `¬ DetRaceFree` (a staging definition, which bench/ may not import).
 
 Scope of the result. The races come from the model's scope reading (E-CU2):
 a `gpu` scope covers no pair of agents on different ranks, so the consumer's
@@ -213,17 +213,12 @@ of `hostLaunch_drf`. -/
 theorem originalHostLaunch_not_drf : ¬ DRF (originalHostLaunch .eq physicalWriter) hostState :=
   fun drf => drf _ _ runB race_signal
 
-theorem originalHostLaunch_not_detRaceFree :
-    ¬ DetRaceFree (originalHostLaunch .eq physicalWriter) hostState :=
-  fun det => originalHostLaunch_not_drf det.1
-
 theorem originalHostLaunch_not_safe : ¬ Safe (originalHostLaunch .eq physicalWriter) hostState :=
   fun safe => originalHostLaunch_not_drf safe.2.1
 
 #axiomsClean original_signal_race
 #axiomsClean original_queue_race
 #axiomsClean originalHostLaunch_not_drf
-#axiomsClean originalHostLaunch_not_detRaceFree
 #axiomsClean originalHostLaunch_not_safe
 #print_trust_assumptions originalHostLaunch_not_drf
 #print_trust_assumptions original_queue_race
