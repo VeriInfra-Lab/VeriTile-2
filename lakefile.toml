@@ -930,3 +930,7 @@ moreLeancArgs = ["-O0"]
 [[lean_lib]]
 name = "MoEAllToAllInterNode"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
+
+[[lean_lib]]
+name = "MoEAllToAllVdev2DOffset"
+globs = ["bench.dist.moe.all_to_all_vdev_2d_offset.+"]

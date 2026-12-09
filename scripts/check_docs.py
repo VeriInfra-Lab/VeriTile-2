@@ -66,6 +66,8 @@ DERIVED_SOURCES = {
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/moe_reduce_ar': ('moe_reduce_ar.py', 'Kernels.lean', 'SourceCases.lean.in'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
+    'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
+                                              'SourceCases.lean.in', 'Kernels.lean'),
     'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
                                 'Kernels.lean', 'SourceCases.lean'),
     'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in',
@@ -143,7 +145,10 @@ def attribution_records(notices, errors):
 def check_source_header(source, path, record):
     section, licence, sites = record
     if (path.parent == FROZEN_FP4
-            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T03'), Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05'), Path('bench/dist/moe/all_to_all_single_2d')}
+            or (path.parent in {Path('bench/dist/tutorials/T01'), Path('bench/dist/tutorials/T03'),
+                                Path('bench/dist/tutorials/T04'), Path('bench/dist/tutorials/T05'),
+                                Path('bench/dist/moe/all_to_all_vdev_2d_offset'),
+                                Path('bench/dist/moe/all_to_all_single_2d')}
                 and path.suffix == '.py' and path.name != 'check_sources.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')

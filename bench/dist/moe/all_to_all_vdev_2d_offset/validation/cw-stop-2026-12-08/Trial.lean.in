@@ -1,0 +1,94 @@
+import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
+
+namespace VeriTile.Bench.AllToAllVdev2DOffset
+
+open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
+
+set_option maxRecDepth 24000
+set_option maxHeartbeats 60000000
+
+mutual
+private def hasStore : Stmt → Bool
+  | .store .. => true
+  | .forLoop _ _ body | .forRange _ _ _ _ body | .forRangeDyn _ _ _ _ body
+  | .forRangeInt _ _ _ _ body | .ifThen _ body => hasStores body
+  | .ifThenElse _ a b => hasStores a || hasStores b
+  | _ => false
+
+private def hasStores : List Stmt → Bool
+  | [] => false
+  | s :: ss => hasStore s || hasStores ss
+end
+
+private def isGet : Node → Bool
+  | .site s => match s.call with
+    | .shmem (.copy (.get Bool.true) ..) => true
+    | _ => false
+  | _ => false
+
+private def allowedGetLoopNode : Node → Bool
+  | .code stmts => !hasStores stmts
+  | n => isGet n
+
+private def codePhase : Stmt → List String
+  | .forLoop _ _ body | .forRange _ _ _ _ body | .forRangeDyn _ _ _ _ body
+  | .forRangeInt _ _ _ _ body =>
+    if hasStores body then ["writeback-loop"] else ["other-loop"]
+  | .assign .. => []
+  | _ => ["unexpected-statement"]
+
+private def phase : Node → List String
+  | .loop _ _ body =>
+    if (body.filter isGet).length == 1 && body.all allowedGetLoopNode then ["get-loop"]
+    else ["other-loop"]
+  | .site s => match s.call with
+    | .gridBarrier _ => ["grid"]
+    | _ => ["other-site"]
+  | .code stmts => stmts.flatMap codePhase
+  | _ => ["other-node"]
+
+/-- Inspect the actual CTA branch of the checked mixed-region Body, ignoring
+the prologue before the payload loop. The get loop has exactly one static
+block-get site and no ordinary stores. The grid cut and the ordinary store
+loop are separate top-level nodes, not inside the PID-dependent get loop.
+The flag selects the cooperative specialization: this is not a proof of
+runtime participation, NBI completion, or output correctness. -/
+def cwPhaseShape (launch_cooperative_grid : Bool) (body : Body) : Bool :=
+  launch_cooperative_grid &&
+    match body.nodes with
+    | [.site selector, .branch _ _ cta] =>
+      match selector.call with
+      | .selectRole _ =>
+        ((cta.flatMap phase).dropWhile (· != "get-loop")) ==
+          ["get-loop", "grid", "writeback-loop"]
+      | _ => false
+    | _ => false
+
+/-- Structural trial over the registered V1 cw root: both Boolean routes,
+arbitrary ABI region names, and symbolic launch geometry/stride. The
+payload specialization is BF16; the compiled root itself is polymorphic.
+No semantic A9 conclusion is made without its signed launch premises. -/
+theorem cw_trial_phases
+    (launch_cooperative_grid : Bool) (hcoop : launch_cooperative_grid = true)
+    (profiler inSplits outSplits localOff partial signal recv send : RegionName)
+    (stride experts align warps : Nat) (rankInRow hasInputOff : Bool) :
+    cwPhaseShape launch_cooperative_grid
+      (all_to_all_v_2d_kernel_repaired_cw .bf16 profiler inSplits outSplits localOff partial signal
+        recv send stride experts align warps rankInRow hasInputOff) = true := by
+  subst launch_cooperative_grid
+  cases rankInRow <;> cases hasInputOff <;> rfl'
+
+/-- Negative control: the original source has its metadata store in the
+get loop and does not pass the repaired CTA phase-shape test. -/
+theorem original_not_cw_phases
+    (profiler inSplits outSplits localOff partial signal recv send : RegionName)
+    (stride experts align warps : Nat) (rankInRow hasInputOff : Bool) :
+    cwPhaseShape true
+      (all_to_all_v_2d_kernel .bf16 profiler inSplits outSplits localOff partial signal
+        recv send stride experts align warps rankInRow hasInputOff) = false := by
+  cases rankInRow <;> cases hasInputOff <;> rfl'
+
+#axiomsClean cw_trial_phases
+#axiomsClean original_not_cw_phases
+
+end VeriTile.Bench.AllToAllVdev2DOffset
