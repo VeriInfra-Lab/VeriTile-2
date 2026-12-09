@@ -362,14 +362,36 @@ def Value.anyMentionsString : List Value → Bool
   | x :: xs => x.mentionsString || Value.anyMentionsString xs
 end
 
+/-- #1323: the `op` and optional `replication` of `T.alloc_reducer(shape, dtype, op=…,
+replication=…)` at tile-ai/tilelang@35850c06 (`tilelang/language/allocate.py` L291–352).
+Both are keyword-only string literals here: `op` one of the pinned `ReducerOp` values,
+default `"sum"`; `replication` the legacy v1 knob `"all"` or `"none"`, which the pin
+allows only with `sum`, `max` and `min`. -/
+def reducerKeywords? : List Argument → Option (String × Option String)
+  | .pos _ :: .pos _ :: keys => do
+    let literal (k : Name) : Option (Option String) :=
+      match keys.filter (fun | .keyword k' _ => k' == k | _ => false) with
+      | [] => some none
+      | [.keyword _ (.string s)] => some (some s)
+      | _ => none
+    let op := (← literal `op).getD "sum"
+    let rep ← literal `replication
+    guard <| keys.all fun | .keyword k _ => k == `op || k == `replication | _ => false
+    guard <| ["sum", "max", "min", "bitand", "bitor", "bitxor"].contains op
+    guard <| rep.all fun r => (r == "all" || r == "none") && ["sum", "max", "min"].contains op
+    return (op, rep)
+  | _ => none
+
 /-- Coordinator decision Q2 (a′) on #85 (tier A): `T.alloc_local` and `T.alloc_var`
-only as a top-level statement `name = T.alloc_…(…)` of the launch body. -/
+only as a top-level statement `name = T.alloc_…(…)` of the launch body; #1323 adds
+`T.alloc_reducer` in TileLang mode, whose pin is the one `reducerKeywords?` cites. -/
 private def topAllocationOK (m : Mode) (hs : Helpers) : Statement → Bool
   | .assign (.variable n) (.call c args) => sourceIdentifier n && args.all (argOK m .expression hs) &&
     match c with
     | `T.alloc_local => fits args 2 || fits args 1 [`dtype]
     | `T.alloc_var => (fits args 1 || fits args 2 || fits args 1 [`init]) &&
         (args.drop 1).all fun | .pos v | .keyword _ v => !v.mentionsString
+    | `T.alloc_reducer => m == .tileLang && (reducerKeywords? args).isSome
     | _ => false
   | _ => false
 

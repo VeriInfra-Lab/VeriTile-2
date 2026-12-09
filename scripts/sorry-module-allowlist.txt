@@ -8,3 +8,4 @@
 VeriTile/Staging/Dist/JudgmentSpec.lean	unsigned C3 detRaceFree_complete_eq_canonical (#54)
 VeriTile/Staging/Dist/ProtocolSpec.lean	four unsigned protocol statements whose proofs are reserved for #61-#64
 VeriTile/Staging/Equiv/EquivLibSpec.lean	unsigned V1.1 candidates (#237); the staged proof obligations belong to the linked implementation tickets
+VeriTile/Staging/TileLang/OpsSpec.lean	unsigned A5.1 contract statements (#95); the stubs belong to A5.2, A5.3 and A5.5 (#96, #97, #99)
