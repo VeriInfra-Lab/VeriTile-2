@@ -1567,7 +1567,8 @@ two uses of this generalization.
 #### Uses of the general entry
 
 Source links are to the pinned Triton-distributed revision
-`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`. Each row is one
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, except the D1 repaired-wrapper
+row, which cites the repository's `all_to_all_single_2d_fixed.py`. Each row is one
 handoff site in the indicated selected source path. Rank `r` is the
 rank executing/submitting both actions, **not** the owner of a peer pointer.
 The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)
@@ -1595,6 +1596,7 @@ actual required local agent roster.
 | T04 | [T04:552–569 → 582–598](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/04-deepseek-infer-all2all.py#L552-L598); K6 dispatch launch → host post-process (split-count & concat reads) | `r` (issuer) | actual current stream | Same-stream submission; every K6 CTA on rank `r` contributes to the checked count | `t04DispatchToHost_checked` |
 | T04 | [T04:607–625 → 626–633](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/04-deepseek-infer-all2all.py#L607-L633); K6 combine launch → host slice & comparison read | `r` (issuer) | actual current stream | Same-stream submission; every K6 CTA on rank `r` contributes to the checked count | `t04CombineToHost_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
+| D1 | [all_to_all_single_2d_fixed.py:184 → 188–203](../../bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d_fixed.py#L184-L203); host world-barrier completion → `cp_from_recv_buf` launch | `r` (issuer) | actual current stream | Repaired wrapper (`is_intra_node = False`); §5.9 barrier semantics independent; completion roster = the rank's barrier proxy | `d1BarrierToCopy_checked` |
 | D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
 | D6 | [AG:123 → 124](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L123-L124); full-mesh pull copy → signal | `r` (issuer) | `stream` | Selected full-mesh pull helper; host writer | `d6FullMeshPull_checked` |
 | D6 | [AG:155 → 156](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L155-L156); 1D ring copy → signal | `r` (issuer) | `stream` | Selected ring-push helper; host writer | `d6RingPush1D_checked` |
