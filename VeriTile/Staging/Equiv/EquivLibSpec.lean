@@ -29,8 +29,8 @@ fused launch still stores the intermediate `e`, so keeping it on chip is not cov
 store; no statement here assumes such a cover.
 Tiling requires a nonempty window with each index covered once. Five real output
 cells exercise two full width-two CTAs and a partial final tile.
-The 3/2 boundary rejects a truncated grid. A floor-divided grid, correct only when
-the block size divides five, admits no `Tiling` and changes the output at block size 2.
+The 3/2 boundary rejects a truncated grid. A floor-divided grid is equivalent when the
+block size divides five and changes the output at every other block size; it admits no `Tiling`.
 Reduction requires a nonempty output. The identity schedule uses no rules
 and two distinct three-input FP32 kernels use the reported reassociation rule, as
 do two kernels whose programs each write two cells at a `pid`-dependent offset.
@@ -925,8 +925,9 @@ example (s : BlockState) (c d : Config) :
 
 private def window (m : Memory) (j : Fin 5) := m out j.val
 
-/-- Non-vacuous instance: for every block size, stage count and warp count, every legal
-order succeeds and reads back 7, 8, 9, 10, 11, so the outputs `tiling` compares are attained. -/
+/-- Non-vacuous instance: for every block size, stage count and warp count, the canonical
+order succeeds and reads back 7, 8, 9, 10, 11, so the outputs `tiling` compares are attained.
+`Tiling.allOrders` and `Tiling.output` give the same for every legal order. -/
 theorem attained (s : BlockState) (c : Config) :
     GridOutput .triv (kernel c) (.grid (grid c)) s window (fun j => .of .nat (j.val + 7)) := by
   let order : BlockOrder (.grid (grid c)) := .grid (Finset.univ : Finset (GridIndex (grid c))).toList
@@ -935,7 +936,7 @@ theorem attained (s : BlockState) (c : Config) :
   exact ⟨order, fin, run, funext ((tiles s).output c order run)⟩
 
 /-! Negative example: floor division launches `5 / blockSize` CTAs, which is correct only when
-the block size divides 5. At block size 2 the two CTAs never write cell 4. -/
+the block size divides 5. At any other block size no CTA owns cell 4, which is never written. -/
 
 private def floorGrid (c : Config) := grid1d (5 / c.blockSize)
 
@@ -969,11 +970,17 @@ private theorem keeps (s : BlockState) (c : Config) {g : Grid} (cell : Nat)
 
 private def zeros : BlockState := { (default : BlockState) with mem := fun _ _ => .of .nat 0 }
 
-private theorem floor_cell4 (i : GridIndex (floorGrid two)) : i.toPids 0 ≠ 4 / two.blockSize := by
-  have := pid_lt i
-  change i.toPids 0 < 2 at this
-  change i.toPids 0 ≠ 2
-  omega
+/-- Floor division loses a CTA exactly when the block size does not divide 5. -/
+private theorem floor_eq {b : Nat} (nd : ¬ b ∣ 5) : 5 / b = 4 / b := by
+  by_cases big : 5 < b
+  · rw [Nat.div_eq_of_lt big, Nat.div_eq_of_lt (by omega)]
+  · interval_cases b <;> omega
+
+private theorem floor_cell4 (d : Config) (nd : ¬ d.blockSize ∣ 5) (i : GridIndex (floorGrid d)) :
+    i.toPids 0 ≠ 4 / d.blockSize := by
+  have lt : i.toPids 0 < 5 / d.blockSize := pid_lt i
+  rw [floor_eq nd] at lt
+  exact Nat.ne_of_lt lt
 
 private theorem eleven_ne_zero : MemCell.of .nat 11 ≠ MemCell.of .nat 0 := fun h => by
   have := congrArg (MemCell.readAs · .nat) h
@@ -987,20 +994,21 @@ theorem floor_not_tiling : ¬ Nonempty (Tiling .triv kernel floorGrid zeros out 
   have := val _ (run zeros two i zeros.mem)
   simp only [paint] at this
   split_ifs at this with own
-  · exact floor_cell4 i own.2.2
+  · exact floor_cell4 two (by decide) i own.2.2
   · exact eleven_ne_zero this.symm
 
-/-- The floor-divided launch at block size 2 is not equivalent to the tiled launch at any
-configuration: on zeroed memory it reads back 0 at cell 4, the tiled launch 11. -/
-theorem floor_not_equiv (c : Config) :
-    ¬ GridEquiv .triv (kernel c) (kernel two) (.grid (grid c)) (.grid (floorGrid two)) zeros window := by
+/-- At every block size that does not divide 5, the floor-divided launch is not equivalent
+to the tiled launch at any configuration: on zeroed memory it reads back 0 at cell 4, the
+tiled launch 11. -/
+theorem floor_not_equiv (c d : Config) (nd : ¬ d.blockSize ∣ 5) :
+    ¬ GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (floorGrid d)) zeros window := by
   intro equiv
-  let l := (Finset.univ : Finset (GridIndex (floorGrid two))).toList
-  let order : BlockOrder (.grid (floorGrid two)) :=
+  let l := (Finset.univ : Finset (GridIndex (floorGrid d))).toList
+  let order : BlockOrder (.grid (floorGrid d)) :=
     .grid l (Finset.nodup_toList _) (fun i => Finset.mem_toList.mpr (Finset.mem_univ i))
-  obtain ⟨f, hf, kept⟩ := keeps zeros two 4 floor_cell4 l zeros.mem
+  obtain ⟨f, hf, kept⟩ := keeps zeros d 4 (floor_cell4 d nd) l zeros.mem
   obtain ⟨fin, ran, rfl⟩ := FusionProof.someOfMap
-    ((FusionProof.runGrid .triv (kernel two) zeros l (Finset.nodup_toList _)
+    ((FusionProof.runGrid .triv (kernel d) zeros l (Finset.nodup_toList _)
       (fun i => Finset.mem_toList.mpr (Finset.mem_univ i))).trans hf)
   obtain ⟨order', fin', ran', same⟩ := (equiv _).mpr ⟨order, fin, ran, rfl⟩
   have tiled : fin'.mem out 4 = ref ⟨4, by decide⟩ := (tiles zeros).output c order' ran' ⟨4, by decide⟩
