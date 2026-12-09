@@ -21,10 +21,12 @@ Pieces of the path proof:
   kernel, which evaluates these source runs with symbolic payload, bank and count in
   seconds; the elaborator's own check (`rfl'`) did not finish.
 
-The path itself (`walkTo`, one singleton event per cut):
+The path itself (`walkTo`, one singleton event per cut; `walkSrc`, the staging cut and
+then cuts whose code is register-only, checked by `registerStmt` with `register_foot`):
 - `source_path`: from every such entry state with a count below `2^64`, the signed cursor
   emits exactly `sourceEvents` (the entry barrier, the data put, the dispatch header put,
-  the fence, the exit barrier, the elected `SET` and `EQ`) and then finishes. The cuts up
+  the fence, the exit barrier, the elected `SET` and `EQ`) and then finishes. Every cut
+  after the first runs register-only code. The cuts up
   to the exit barrier are kernel-checked in all 200 cases. The `SET` and `EQ` cuts go
   through `lowerShmem` and `nvSignalOperand` by `simp`, because the kernel cannot decide
   the 64-bit range check for a symbolic count.
@@ -34,8 +36,8 @@ The path itself (`walkTo`, one singleton event per cut):
   `Params.headerTx`, the `SET` and `EQ` are `GridSignals.notify`/`waitFor`. `FitsCapacity`
   gives the bounds `m_st ≤ 4` and rows `≤ 4`.
 
-Not yet here: the staging memory and footprint of the first segment, and the lift of
-block states to `DistState` views (the rest of step 2). -/
+`WholeView` lifts this walk to the distributed state. Not yet here: the staging memory
+and footprint of the first segment. -/
 
 namespace VeriTile.Bench.T04.WholePath
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -253,28 +255,71 @@ private theorem first_cut (c : Bool) (q : Route 2) (e s : BlockState)
 open private lowerSite lowerShmem nvSignalOperand readOperand CallSite.operandType visitSite
   from VeriTile.Dist.Frontend.TritonDist.Segments
 
+/-! ### Register-only code
+
+The check and its lemma follow the T01 prologue check (`T01/Proofs/Execution.lean`). -/
+
+/-- Operands that read only registers, program ids and constants. Any other operand fails
+the check. -/
+def registerOp : Op d sh → Bool
+  | .constNat _ | .constInt _ | .ref .. | .programId _ | .ptrBase _ | .arange _ => Bool.true
+  | .full _ a | .castNatToInt a | .castIntToNat a => registerOp a
+  | .ptrAdd _ a b | .add _ _ a b | .sub _ _ a b | .mul _ _ a b
+  | .floorDiv _ _ a b | .lt _ _ a b | .mod _ _ a b => registerOp a && registerOp b
+  | .where c a b => registerOp c && registerOp a && registerOp b
+  | _ => Bool.false
+
+theorem registerOp_reads (o : Op d sh) (h : registerOp o = Bool.true) (s : BlockState) :
+    opReads o s = ∅ := by
+  fun_induction registerOp <;> simp_all [opReads]
+
+/-- Register assignments whose operand passes `registerOp`. -/
+def registerStmt : Stmt → Bool
+  | .assign _ _ _ op => registerOp op
+  | _ => Bool.false
+
+/-- Register-only code reads and writes no memory cell, from any block state. -/
+theorem register_foot (code : List Stmt) (h : code.all registerStmt = Bool.true) :
+    ∀ s, stmtsFoot code s = (∅, ∅) := by
+  induction code with
+  | nil => intro s; rw [stmtsFoot]
+  | cons st rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    intro s
+    have first : stmtFoot st s = (∅, ∅) := by
+      cases st <;> simp_all [registerStmt, stmtFoot, registerOp_reads]
+    rw [stmtsFoot, first]
+    cases stepStmt st s <;> simp [ih h.2, Foot.seq]
+
 /-! ### The source path, cut by cut -/
 
 /-- Walk `n` source cuts from a cursor and block state. Each cut must be one singleton
-event with no read lane. Returns the events, the resumed cursor and the block state
-before the next preparation. -/
-def walkTo (cfg : LaunchArgs) : Nat → Cursor → BlockState → Option (List SiteEvent × Cursor × BlockState)
+event with no read lane, and with `free` its code must be register-only. Returns the
+events, the resumed cursor and the block state before the next preparation. -/
+def walkTo (cfg : LaunchArgs) (free : Bool) : Nat → Cursor → BlockState →
+    Option (List SiteEvent × Cursor × BlockState)
  | 0,k,s => some ([],k,s)
  | n+1,k,s => do
    let c ← k.prepare cfg s
    let (g,k') ← c.next
-   guard (g.tail.isEmpty && g.readLane.isNone)
-   let (es,k'',s'') ← walkTo cfg n (k'.resume g []) c.evaluated.state
+   guard (g.tail.isEmpty && g.readLane.isNone && (!free || c.evaluated.code.all registerStmt))
+   let (es,k'',s'') ← walkTo cfg free n (k'.resume g []) c.evaluated.state
    return (g.head :: es, k'', s'')
 
-private theorem walkTo_add (cfg : LaunchArgs) (m n : Nat) : ∀ k s, walkTo cfg (m + n) k s =
-    (walkTo cfg m k s).bind fun r => (walkTo cfg n r.2.1 r.2.2).map fun r' => (r.1 ++ r'.1, r'.2) := by
+/-- The source walk: the staging cut, then `n` register-only cuts. -/
+def walkSrc (cfg : LaunchArgs) (n : Nat) (k : Cursor) (s : BlockState) :
+    Option (List SiteEvent × Cursor × BlockState) :=
+  (walkTo cfg Bool.false (0 + 1) k s).bind fun r =>
+    (walkTo cfg Bool.true n r.2.1 r.2.2).map fun r' => (r.1 ++ r'.1, r'.2)
+
+theorem walkTo_add (cfg : LaunchArgs) (free : Bool) (m n : Nat) : ∀ k s, walkTo cfg free (m + n) k s =
+    (walkTo cfg free m k s).bind fun r => (walkTo cfg free n r.2.1 r.2.2).map fun r' => (r.1 ++ r'.1, r'.2) := by
   induction m with
   | zero =>
     intro k s
     rw [Nat.zero_add]
     simp only [walkTo, Option.bind_some]
-    cases walkTo cfg n k s <;> rfl
+    cases walkTo cfg free n k s <;> rfl
   | succ m ih =>
     intro k s
     rw [Nat.succ_add, walkTo, walkTo]
@@ -287,9 +332,23 @@ private theorem walkTo_add (cfg : LaunchArgs) (m n : Nat) : ∀ k s, walkTo cfg 
       | some gk =>
         obtain ⟨g,k'⟩ := gk
         simp only [Option.bind_some]
-        cases (g.tail.isEmpty && g.readLane.isNone) <;> simp [guard, ih, Option.bind_assoc]
-        cases walkTo cfg m (k'.resume g []) c.evaluated.state <;> simp
-        cases walkTo cfg n _ _ <;> simp
+        cases (g.tail.isEmpty && g.readLane.isNone && (!free || c.evaluated.code.all registerStmt)) <;>
+          simp [guard, ih, Option.bind_assoc]
+        cases walkTo cfg free m (k'.resume g []) c.evaluated.state <;> simp
+        cases walkTo cfg free n _ _ <;> simp
+
+theorem walkSrc_add (cfg : LaunchArgs) (m n : Nat) (k : Cursor) (s : BlockState) : walkSrc cfg (m + n) k s =
+    (walkSrc cfg m k s).bind fun r => (walkTo cfg Bool.true n r.2.1 r.2.2).map fun r' => (r.1 ++ r'.1, r'.2) := by
+  unfold walkSrc
+  cases walkTo cfg Bool.false (0 + 1) k s with
+  | none => rfl
+  | some r =>
+    simp only [Option.bind_some, walkTo_add]
+    cases walkTo cfg Bool.true m r.2.1 r.2.2 with
+    | none => rfl
+    | some r' =>
+      simp only [Option.bind_some, Option.map_some]
+      cases walkTo cfg Bool.true n r'.2.1 r'.2.2 <;> simp
 
 /-- A cut's event, with no store. -/
 def ev (e : Event) : SiteEvent := .mk e none
@@ -447,13 +506,15 @@ private theorem tail_walk (c : Bool) (q : Route 2) (bank count : Nat) (bound : c
     (h5 : stepPrefixCode (tailCode c 0) S = some (setRegs c q bank count S))
     (h6 : stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
       some (eqRegs c q bank count (setRegs c q bank count S))) :
-    walkTo (WholeLaunch.args q) 2 (afterBarrier c) S =
+    walkTo (WholeLaunch.args q) Bool.true 2 (afterBarrier c) S =
       some ([setEvent q bank count, eqEvent q bank count], finished,
         eqRegs c q bank count (setRegs c q bank count S)) := by
   have simt : (WholeLaunch.body c 2).wholeSimt = Bool.false := by cases c <;> rfl
   have na0 : noAtomicStmts (tailCode c 0) = Bool.true := by cases c <;> rfl
   have na2 : noAtomicStmts (tailCode c 2) = Bool.true := by cases c <;> rfl
-  simp only [walkTo, Cursor.prepare, afterBarrier, Body.start, simt, tail_nodes, Bool.not_false, Bool.true_or,
+  have r0 : (tailCode c 0).all registerStmt = Bool.true := by cases c <;> rfl
+  have r2 : (tailCode c 2).all registerStmt = Bool.true := by cases c <;> rfl
+  simp only [walkTo, r0, r2, Bool.not_true, Bool.false_or, Cursor.prepare, afterBarrier, Body.start, simt, tail_nodes, Bool.not_false, Bool.true_or,
     valid_agent, guard, ite_true, Cursor.enter, bind, pure, Option.bind_some, visitWork, visitNodes, visitNode,
     Prefix.run, na0, na2, h5, set_lowered c q bank count bound, visitSite, Cursor.resume, List.isEmpty_nil,
     Option.isNone_none, Bool.and_self, List.nil_append, List.append_nil, h6, eq_lowered c q bank count bound,
@@ -471,32 +532,32 @@ private theorem exists_get {α β : Type} {x : Option (α × β × BlockState)} 
 
 /-- The cuts up to the exit barrier, and the register effects of the `SET` and `EQ`
 argument code, from every entry state with `m_st ≤ 4` and at most four rows
-(200 kernel-checked cases). -/
+(200 kernel-checked cases). Every cut after the first runs register-only code. -/
 private theorem before_cuts (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
     (hm : mst ≤ 4) (hr : rows ≤ 4) :
-    ∃ S, walkTo (WholeLaunch.args q) ((if c then 5 else 6) + 1) (WholeLaunch.body c 2).start
+    ∃ S, walkSrc (WholeLaunch.args q) (if c then 5 else 6) (WholeLaunch.body c 2).start
         (entry c q bank count mst rows recv b) = some (beforeSet c q bank mst rows recv, afterBarrier c, S) ∧
       (stepPrefixCode (tailCode c 0) S = some (setRegs c q bank count S) ∧
        stepPrefixCode (tailCode c 2) (setRegs c q bank count S) =
          some (eqRegs c q bank count (setRegs c q bank count S))) := by
   have ok := stage_exists c q bank count mst rows recv b hm hr
-  rw [walkTo.eq_2, first_cut c q _ _ (Option.some_get ok).symm]
+  rw [walkSrc, walkTo.eq_2, first_cut c q _ _ (Option.some_get ok).symm]
   obtain ⟨⟨s,hs⟩,⟨p,hp⟩⟩ := q
   interval_cases s <;> interval_cases p <;> interval_cases mst <;> interval_cases rows <;> cases c <;>
     exact exists_get _ (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- **Per-CTA source path.** From every entry state with `m_st ≤ 4`, at most four rows and
 a count below `2^64`, the cursor emits exactly `sourceEvents` (seven events before the
-`SET` in dispatch, six in combine), each as its own cut, and then finishes. -/
+`SET` in dispatch, six in combine), each as its own cut, and then finishes. Every cut
+after the first runs register-only code. -/
 theorem source_path (c : Bool) (q : Route 2) (bank count mst rows recv : Nat) (b : BlockState)
     (hm : mst ≤ 4) (hr : rows ≤ 4) (bound : count < 2^64) :
-    ∃ S, walkTo (WholeLaunch.args q) ((if c then 6 else 7) + 2) (WholeLaunch.body c 2).start
+    ∃ S, walkSrc (WholeLaunch.args q) ((if c then 5 else 6) + 2) (WholeLaunch.body c 2).start
         (entry c q bank count mst rows recv b) = some (sourceEvents c q bank count mst rows recv, finished, S) ∧
       finished.prepare (WholeLaunch.args q) S = some ⟨⟨S, []⟩, none⟩ := by
   obtain ⟨S, cuts, h5, h6⟩ := before_cuts c q bank count mst rows recv b hm hr
   refine ⟨eqRegs c q bank count (setRegs c q bank count S), ?_, finished_prepare q _⟩
-  have seven : (if c then 6 else 7) = (if c then 5 else 6) + 1 := by cases c <;> rfl
-  rw [walkTo_add, seven, cuts]
+  rw [walkSrc_add, cuts]
   simp only [Option.bind_some, tail_walk c q bank count bound S h5 h6, Option.map_some]
   rfl
 
@@ -589,7 +650,7 @@ file and `count` with `FitsCapacity` and a round count below `2^64`, the cursor 
 emits the projection's CTA plan (without the quiet) one event per cut, then finishes. -/
 theorem source_plan (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Nat → Nat → Nat)
     (fits : (geom c bank roundCount count).FitsCapacity) (bound : roundCount < 2^64) (b : BlockState) :
-    ∃ evs S, walkTo (WholeLaunch.args q) ((if c then 6 else 7) + 2) (WholeLaunch.body c 2).start
+    ∃ evs S, walkSrc (WholeLaunch.args q) ((if c then 5 else 6) + 2) (WholeLaunch.body c 2).start
         (entry c q bank roundCount (mstOf c count q) (rowsOf c count q) (recvOf count q) b) =
         some (evs, finished, S) ∧
       evs.map (·.emission (Delivered.owner q)) = (geom c bank roundCount count).ctaCode q ∧
@@ -604,6 +665,10 @@ theorem source_plan (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Na
 #axiomsClean fold_frame
 #axiomsClean fold_fields
 #axiomsClean stage_exists
+#axiomsClean registerOp_reads
+#axiomsClean register_foot
+#axiomsClean walkTo_add
+#axiomsClean walkSrc_add
 #axiomsClean finished_prepare
 #axiomsClean source_path
 #axiomsClean inputs_fit
