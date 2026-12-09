@@ -251,6 +251,17 @@ theorem t07LocalCopyToSignal_checked (r : Rank) (s t : StreamId) (i j : Nat)
   apply checked
   simp [t07LocalCopyToSignal, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
+def t07AwaitToPut (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (Agent.rank r) (Agent.rank r)
+    "07-overlapping-allgather-gemm-fixed.py:372"
+    "07-overlapping-allgather-gemm-fixed.py:379-387" s t i j
+
+theorem t07AwaitToPut_checked (r : Rank) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t07AwaitToPut r s t i j) := by
+  apply checked
+  simp [t07AwaitToPut, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
 /-- T08 uses the successful device-wide host synchronization at 515, not
 the queued cross-stream wait at 424 or the return at 426. The recorded host
 history must establish the actual submission, call, return and consumer. -/
@@ -731,6 +742,7 @@ theorem t05BypassLosesEdge (w : CellWrites) (s : DistState) :
 #axiomsClean t07CopyToSignal_checked
 #axiomsClean t07ForwardToSignal_checked
 #axiomsClean t07LocalCopyToSignal_checked
+#axiomsClean t07AwaitToPut_checked
 #axiomsClean t08ReduceToHostConsumer_checked
 #axiomsClean t01ResetToK1_checked
 #axiomsClean d1LaunchToCopy_checked
