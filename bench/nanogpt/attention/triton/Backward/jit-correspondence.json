@@ -1,0 +1,73 @@
+[
+  {
+    "python": "bench/nanogpt/attention/triton/Backward/kernels.py",
+    "lean": "bench/nanogpt/attention/triton/Backward/Kernels.lean",
+    "python_function": "causal_backward",
+    "lean_definition": "causal_backward",
+    "signature_definition": "signature",
+    "expected_signature": {
+      "pointers": [
+        [
+          "qReg",
+          "fp32"
+        ],
+        [
+          "kReg",
+          "fp32"
+        ],
+        [
+          "vReg",
+          "fp32"
+        ],
+        [
+          "dOReg",
+          "fp32"
+        ],
+        [
+          "lseReg",
+          "fp32"
+        ],
+        [
+          "dQReg",
+          "fp32"
+        ],
+        [
+          "dKReg",
+          "fp32"
+        ],
+        [
+          "dVReg",
+          "fp32"
+        ]
+      ],
+      "scalars": [
+        [
+          "scale",
+          "fp32"
+        ]
+      ],
+      "constexpr": [
+        "M",
+        "D",
+        "Bk",
+        "N_CTX"
+      ],
+      "readPorts": [
+        "qReg",
+        "kReg",
+        "vReg",
+        "dOReg",
+        "lseReg",
+        "dQReg"
+      ],
+      "writePorts": [
+        "dQReg",
+        "dKReg",
+        "dVReg"
+      ]
+    },
+    "expected_call_bindings": {
+      "scale": "scale"
+    }
+  }
+]
