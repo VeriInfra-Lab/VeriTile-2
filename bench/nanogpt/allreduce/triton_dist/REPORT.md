@@ -8,7 +8,7 @@ Ticket [#220](https://github.com/VeriInfra-Lab/VeriTile-2/issues/220). Pinned so
 
 nanoGPT wraps the model in `DDP`, which averages gradients over ranks ([KernelMap part 10](../../../../documents/nanogpt/KernelMap.md#10-ddp-gradient-allreduce)). `all_reduce` (`AR:1130-1209`) returns the **sum**; the division by the world size is not in this file. [Contract.lean](Contract.lean) transcribes the reduction order of `kernel_ring_reduce_non_tma` (`RS:639-662`) as a signed S7.3 `ReduceOrder` and proves:
 
-- `ringOrder_leaves`: rank `r` of `n` adds segments `(i + r + 1) % n` for `i = 0, …, n − 1`, starting from segment `(r + 1) % n` without a leading zero (`RS:650-658`);
+- `ringOrder_leaves`: rank `r` of `n` adds segments `(i + r + 1) % n` for `i = 0, …, n − 1`, starting from segment `(r + 1) % n` without a leading zero (`RS:651-659`);
 - `ringOrder_covers`: that order visits every rank exactly once;
 - `ring_allReduce_eq_sum`: with that order on every rank and element, the S7.3 `allReduce` is the sum over ranks;
 - `ddpMean_eq`: the DDP target `ddpMean` (the sum divided by `n`) is `(∑ q, x q i) / n`.
@@ -21,7 +21,7 @@ All four are `#axiomsClean`; `#print_trust_assumptions` prints `none` for the la
 
 | Method | Host wrapper | Kernel | Data path |
 | --- | --- | --- | --- |
-| `OneShot` | `AR:686-731` | `allreduce_one_shot_push_intra_node_kernel` `AR:334-384` | every rank puts its input into slot `rank` of every peer's symmetric buffer (self included), waits for all `world_size` signals, then `kernel_ring_reduce_non_tma` with `begin_idx = rank` |
+| `OneShot` | `AR:686-731` | `allreduce_one_shot_push_intra_node_kernel` `AR:333-384` | every rank puts its input into slot `rank` of every peer's symmetric buffer (self included), waits for all `world_size` signals, then `kernel_ring_reduce_non_tma` with `begin_idx = rank` |
 | `OneShot_TMA` | `AR:798-845` | `allreduce_one_shot_tma_push_intra_node_kernel` `AR:388-444` | as `OneShot`, with `putmem_signal_nbi_block` and `kernel_ring_reduce_tma` |
 | `TwoShot` | `AR:734-795` | `allreduce_two_shot_push_intra_node_kernel` `AR:448-525` | scatter of chunk `peer` to `peer`, local ring reduce of the own chunk, allgather of the reduced chunks, copy to `out_ptr` |
 | `TwoShot_Multimem_ST` | `AR:1031-1099` (deprecated) | `allreduce_two_shot_multimem_st_intra_node_kernel` `AR:529-598` | scatter by put, per-tile reduction, broadcast by `multimem_st_b64` |

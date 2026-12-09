@@ -11,7 +11,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 input into the symmetric buffer and then calls `kernel_ring_reduce_non_tma`
 (`RS:639-662`) with `begin_idx = rank` and `NUM_SPLITS = world_size`. That helper
 loads segment `(rank + 1) % n` and then adds segments `(i + rank + 1) % n` for
-`i = 1, …, n - 1` (`RS:650-658`). `ringOrder` is that order as a signed S7.3
+`i = 1, …, n - 1` (`RS:651-659`). `ringOrder` is that order as a signed S7.3
 `ReduceOrder`, and `ring_allReduce_eq_sum` shows that it gives the S7.3 sum on every
 rank. DDP divides that sum by the world size (`ddpMean`); the division is not in
 `allreduce.py`.
@@ -23,12 +23,12 @@ namespace VeriTile.Bench.NanoGPT.AllReduceTritonDist
 open VeriTile.Dist
 open scoped BigOperators
 
-/-- Segment `(i + begin_idx + 1) % NUM_SPLITS` at ring step `i` (`RS:650`, `RS:656`). -/
+/-- Segment `(i + begin_idx + 1) % NUM_SPLITS` at ring step `i` (`RS:651`, `RS:656`). -/
 def ringSegment (n : Nat) (r : Fin n) (i : Nat) : Fin n :=
   ⟨(i + r.val + 1) % n, Nat.mod_lt _ (Nat.lt_of_le_of_lt (Nat.zero_le _) r.isLt)⟩
 
 /-- `accum = load(segment 0)`, then `accum += load(segment i)` for
-`i in range(1, NUM_SPLITS)` (`RS:651-658`). There is no leading zero. -/
+`i in range(1, NUM_SPLITS)` (`RS:651-659`). There is no leading zero. -/
 def ringOrder (n : Nat) (r : Fin n) : ReduceOrder (Fin n) :=
   (List.range' 1 (n - 1)).foldl (fun acc i => .add acc (.input (ringSegment n r i)))
     (.input (ringSegment n r 0))
