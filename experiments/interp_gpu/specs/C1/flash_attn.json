@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "flash_attn",
+    "lean": "VeriTile.Bench.Repairs.FlashAttn.ActualSource.bodyKernel",
+    "source": "bench/tritonbench_g/flash_attn/flash_attn.py::_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 2,
+    "DIM": 2,
+    "BLOCK_N": 2,
+    "IS_CAUSAL": 1
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "V",
+      "buffer": "V"
+    },
+    {
+      "parameter": "sm_scale",
+      "value": 0.5
+    },
+    {
+      "parameter": "L",
+      "buffer": "L"
+    },
+    {
+      "parameter": "O",
+      "buffer": "O"
+    },
+    {
+      "parameter": "stride_q_bs",
+      "value": 12
+    },
+    {
+      "parameter": "stride_q_head",
+      "value": 6
+    },
+    {
+      "parameter": "stride_q_seqlen",
+      "value": 2
+    },
+    {
+      "parameter": "stride_q_dim",
+      "value": 1
+    },
+    {
+      "parameter": "stride_k_bs",
+      "value": 12
+    },
+    {
+      "parameter": "stride_k_head",
+      "value": 6
+    },
+    {
+      "parameter": "stride_k_seqlen",
+      "value": 2
+    },
+    {
+      "parameter": "stride_k_dim",
+      "value": 1
+    },
+    {
+      "parameter": "stride_v_bs",
+      "value": 12
+    },
+    {
+      "parameter": "stride_v_head",
+      "value": 6
+    },
+    {
+      "parameter": "stride_v_seqlen",
+      "value": 2
+    },
+    {
+      "parameter": "stride_v_dim",
+      "value": 1
+    },
+    {
+      "parameter": "stride_o_bs",
+      "value": 12
+    },
+    {
+      "parameter": "stride_o_head",
+      "value": 6
+    },
+    {
+      "parameter": "stride_o_seqlen",
+      "value": 2
+    },
+    {
+      "parameter": "stride_o_dim",
+      "value": 1
+    },
+    {
+      "parameter": "BS",
+      "value": 1
+    },
+    {
+      "parameter": "HEAD",
+      "value": 2
+    },
+    {
+      "parameter": "SEQLEN",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/flash_attn-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/flash_attn-in-K.tensor"
+        },
+        "V": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/flash_attn-in-V.tensor"
+        }
+      },
+      "expected": {
+        "L": "tests/interp/fixtures/family_c1/flash_attn-out-L.tensor",
+        "O": "tests/interp/fixtures/family_c1/flash_attn-out-O.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "L",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "O",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        2
+      ]
+    }
+  ]
+}

@@ -8,6 +8,20 @@ import bench.tritonbench_g.token_attn_llama2.Kernels
 import bench.tritonbench_g.token_attn_mistral.Kernels
 import bench.tritonbench_g.token_attn_reduceV.Kernels
 import bench.tritonbench_g.softmax_reducev.Kernels
+import bench.tritonbench_g.context_attn_nopad.Kernels
+import bench.tritonbench_g.context_attn_bloom.Kernels
+import bench.tritonbench_g.context_attn_fwd.Kernels
+import bench.tritonbench_g.context_attn_llama.Kernels
+import bench.tritonbench_g.context_attn_mistral.Kernels
+import bench.tritonbench_g.attention_fwd_triton1.Kernels
+import bench.tritonbench_g.attention_score.Kernels
+import bench.tritonbench_g.flash_attn.Kernels
+import bench.tritonbench_g.triton_attention.Kernels
+import bench.tritonbench_g.attention_fwd_triton3.Kernels
+import bench.tritonbench_g.block_sparse_attn.Kernels
+import bench.tritonbench_g.lightning_attention.Kernels
+import bench.tritonbench_g.parallel_attention.Kernels
+import bench.tritonbench_g.parallel_retention_attention.Kernels
 
 namespace VeriTile.Interp.Run.FamilyC1
 
@@ -171,6 +185,393 @@ private def softmaxReduceVEntry := fixedEntry softmaxReduceV.mirror [2, 2]
     (scalarNat s "stride_b_loc_s") (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_N")
     (scalarInt s "other_kv_index")
 
+/-! ### Context (prefill) attention -/
+
+noncomputable def contextAttnNopad : ComputeKernel :=
+  VeriTile.Bench.Repairs.ContextAttnNopad.originalKernel .fp32 "Q" "K" "V" (1 / 2)
+    "B_Start_Loc" "B_Seqlen" "Out" 8 4 1 8 4 1 8 4 1 8 4 1 2 4 2
+
+reflect_kernel contextAttnNopad
+
+private def contextAttnNopadEntry := fixedEntry contextAttnNopad.mirror [2, 2, 2]
+  { constants := [("BLOCK_M", 2), ("BLOCK_DMODEL", 4), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qbs", 8), ("stride_qh", 4), ("stride_qd", 1),
+      ("stride_kbs", 8), ("stride_kh", 4), ("stride_kd", 1), ("stride_vbs", 8), ("stride_vh", 4),
+      ("stride_vd", 1), ("stride_obs", 8), ("stride_oh", 4), ("stride_od", 1)] }
+  [⟨"Q", .fp32, [7, 2, 4], none⟩, ⟨"K", .fp32, [7, 2, 4], none⟩, ⟨"V", .fp32, [7, 2, 4], none⟩,
+    ⟨"B_Start_Loc", .int32, [2], none⟩, ⟨"B_Seqlen", .int32, [2], none⟩]
+  [⟨"Out", .fp32, [7, 2, 4], none⟩]
+
+#guard entry_matches% contextAttnNopad contextAttnNopadEntry with s =>
+  VeriTile.Bench.Repairs.ContextAttnNopad.originalKernel .fp32 "Q" "K" "V" (scalarReal s "sm_scale")
+    "B_Start_Loc" "B_Seqlen" "Out" (scalarNat s "stride_qbs") (scalarNat s "stride_qh")
+    (scalarNat s "stride_qd") (scalarNat s "stride_kbs") (scalarNat s "stride_kh")
+    (scalarNat s "stride_kd") (scalarNat s "stride_vbs") (scalarNat s "stride_vh")
+    (scalarNat s "stride_vd") (scalarNat s "stride_obs") (scalarNat s "stride_oh")
+    (scalarNat s "stride_od") (constNat s "BLOCK_M") (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_N")
+
+noncomputable def contextAttnBloom : ComputeKernel :=
+  VeriTile.Bench.Repairs.ContextAttnBloomSource.originalKernel .fp32 "Q" "K" "V" (1 / 2)
+    "B_Start_Loc" "B_Seqlen" "Out" "Req_to_tokens" "B_req_idx"
+    6 3 1 3 3 1 3 3 1 6 3 1 5 1 2 "b_prompt_cache_len" 3 2 4 2
+
+reflect_kernel contextAttnBloom
+
+private def contextAttnBloomEntry := fixedEntry contextAttnBloom.mirror [2, 2, 2]
+  { constants := [("head_dim", 3), ("BLOCK_M", 2), ("BLOCK_DMODEL", 4), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qbs", 6), ("stride_qh", 3), ("stride_qd", 1),
+      ("stride_kbs", 3), ("stride_kh", 3), ("stride_kd", 1), ("stride_vbs", 3), ("stride_vh", 3),
+      ("stride_vd", 1), ("stride_obs", 6), ("stride_oh", 3), ("stride_od", 1),
+      ("stride_req_to_tokens_b", 5), ("stride_req_to_tokens_s", 1), ("kv_group_num", 2)] }
+  [⟨"Q", .fp32, [6, 2, 3], none⟩, ⟨"K", .fp32, [8, 1, 3], none⟩, ⟨"V", .fp32, [8, 1, 3], none⟩,
+    ⟨"B_Start_Loc", .int32, [2], none⟩, ⟨"B_Seqlen", .int32, [2], none⟩,
+    ⟨"Req_to_tokens", .int32, [2, 5], none⟩, ⟨"B_req_idx", .int32, [2], none⟩,
+    ⟨"b_prompt_cache_len", .int32, [2], none⟩]
+  [⟨"Out", .fp32, [6, 2, 3], none⟩]
+
+#guard entry_matches% contextAttnBloom contextAttnBloomEntry with s =>
+  VeriTile.Bench.Repairs.ContextAttnBloomSource.originalKernel .fp32 "Q" "K" "V"
+    (scalarReal s "sm_scale") "B_Start_Loc" "B_Seqlen" "Out" "Req_to_tokens" "B_req_idx"
+    (scalarNat s "stride_qbs") (scalarNat s "stride_qh") (scalarNat s "stride_qd")
+    (scalarNat s "stride_kbs") (scalarNat s "stride_kh") (scalarNat s "stride_kd")
+    (scalarNat s "stride_vbs") (scalarNat s "stride_vh") (scalarNat s "stride_vd")
+    (scalarNat s "stride_obs") (scalarNat s "stride_oh") (scalarNat s "stride_od")
+    (scalarNat s "stride_req_to_tokens_b") (scalarNat s "stride_req_to_tokens_s")
+    (scalarNat s "kv_group_num") "b_prompt_cache_len" (constNat s "head_dim")
+    (constNat s "BLOCK_M") (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_N")
+
+noncomputable def contextAttnFwd : ComputeKernel :=
+  VeriTile.Bench.Repairs.ContextAttnFwd.originalKernel .fp32 "Q" "K" "V" (1 / 2) "Out"
+    "B_Start_Loc" "B_Seqlen" "b_prompt_cache_len" 8 4 1 20 20 4 1 20 20 4 1 8 4 1 2 2 4 2 2
+
+reflect_kernel contextAttnFwd
+
+private def contextAttnFwdEntry := fixedEntry contextAttnFwd.mirror [2, 4, 1]
+  { constants := [("H", 2), ("BLOCK_DMODEL", 4), ("BLOCK_M", 2), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qbs", 8), ("stride_qh", 4), ("stride_qd", 1),
+      ("stride_kb", 20), ("stride_kh", 20), ("stride_ks", 4), ("stride_kd", 1), ("stride_vb", 20),
+      ("stride_vh", 20), ("stride_vs", 4), ("stride_vd", 1), ("stride_obs", 8), ("stride_oh", 4),
+      ("stride_od", 1), ("kv_group_num", 2)] }
+  [⟨"Q", .fp32, [5, 2, 4], none⟩, ⟨"K", .fp32, [2, 1, 5, 4], none⟩, ⟨"V", .fp32, [2, 1, 5, 4], none⟩,
+    ⟨"B_Start_Loc", .int32, [2], none⟩, ⟨"B_Seqlen", .int32, [2], none⟩,
+    ⟨"b_prompt_cache_len", .int32, [2], none⟩]
+  [⟨"Out", .fp32, [5, 2, 4], none⟩]
+
+#guard entry_matches% contextAttnFwd contextAttnFwdEntry with s =>
+  VeriTile.Bench.Repairs.ContextAttnFwd.originalKernel .fp32 "Q" "K" "V" (scalarReal s "sm_scale")
+    "Out" "B_Start_Loc" "B_Seqlen" "b_prompt_cache_len" (scalarNat s "stride_qbs")
+    (scalarNat s "stride_qh") (scalarNat s "stride_qd") (scalarNat s "stride_kb")
+    (scalarNat s "stride_kh") (scalarNat s "stride_ks") (scalarNat s "stride_kd")
+    (scalarNat s "stride_vb") (scalarNat s "stride_vh") (scalarNat s "stride_vs")
+    (scalarNat s "stride_vd") (scalarNat s "stride_obs") (scalarNat s "stride_oh")
+    (scalarNat s "stride_od") (scalarNat s "kv_group_num") (constNat s "H")
+    (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_M") (constNat s "BLOCK_N")
+
+noncomputable def contextAttnLlama : ComputeKernel :=
+  VeriTile.Bench.Repairs.ContextAttnLlama.originalKernel .fp32 "Q" "K" "V" (1 / 2) "Out"
+    "B_Start_Loc" "B_Seqlen" "Req_to_tokens" "B_req_idx" "b_prompt_cache_len"
+    8 4 1 4 4 1 4 4 1 8 4 1 5 1 2 2 4 2 2
+
+reflect_kernel contextAttnLlama
+
+private def contextAttnLlamaEntry := fixedEntry contextAttnLlama.mirror [2, 4, 1]
+  { constants := [("H", 2), ("BLOCK_DMODEL", 4), ("BLOCK_M", 2), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qbs", 8), ("stride_qh", 4), ("stride_qd", 1),
+      ("stride_kbs", 4), ("stride_kh", 4), ("stride_kd", 1), ("stride_vbs", 4), ("stride_vh", 4),
+      ("stride_vd", 1), ("stride_obs", 8), ("stride_oh", 4), ("stride_od", 1),
+      ("stride_req_to_tokens_b", 5), ("stride_req_to_tokens_s", 1), ("kv_group_num", 2)] }
+  [⟨"Q", .fp32, [5, 2, 4], none⟩, ⟨"K", .fp32, [8, 1, 4], none⟩, ⟨"V", .fp32, [8, 1, 4], none⟩,
+    ⟨"B_Start_Loc", .int32, [2], none⟩, ⟨"B_Seqlen", .int32, [2], none⟩,
+    ⟨"Req_to_tokens", .int32, [2, 5], none⟩, ⟨"B_req_idx", .int32, [2], none⟩,
+    ⟨"b_prompt_cache_len", .int32, [2], none⟩]
+  [⟨"Out", .fp32, [5, 2, 4], none⟩]
+
+#guard entry_matches% contextAttnLlama contextAttnLlamaEntry with s =>
+  VeriTile.Bench.Repairs.ContextAttnLlama.originalKernel .fp32 "Q" "K" "V" (scalarReal s "sm_scale")
+    "Out" "B_Start_Loc" "B_Seqlen" "Req_to_tokens" "B_req_idx" "b_prompt_cache_len"
+    (scalarNat s "stride_qbs") (scalarNat s "stride_qh") (scalarNat s "stride_qd")
+    (scalarNat s "stride_kbs") (scalarNat s "stride_kh") (scalarNat s "stride_kd")
+    (scalarNat s "stride_vbs") (scalarNat s "stride_vh") (scalarNat s "stride_vd")
+    (scalarNat s "stride_obs") (scalarNat s "stride_oh") (scalarNat s "stride_od")
+    (scalarNat s "stride_req_to_tokens_b") (scalarNat s "stride_req_to_tokens_s")
+    (scalarNat s "kv_group_num") (constNat s "H") (constNat s "BLOCK_DMODEL")
+    (constNat s "BLOCK_M") (constNat s "BLOCK_N")
+
+noncomputable def contextAttnMistral : ComputeKernel :=
+  VeriTile.Bench.Repairs.ContextAttnMistralKernel.originalKernel .fp32 "Q" "K" "V" (1 / 2)
+    "B_Start_Loc" "B_Seqlen" "Out" 8 4 1 4 4 1 4 4 1 8 4 1 2 2 2 4 2
+
+reflect_kernel contextAttnMistral
+
+private def contextAttnMistralEntry := fixedEntry contextAttnMistral.mirror [2, 2, 2]
+  { constants := [("BLOCK_M", 2), ("BLOCK_DMODEL", 4), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qbs", 8), ("stride_qh", 4), ("stride_qd", 1),
+      ("stride_kbs", 4), ("stride_kh", 4), ("stride_kd", 1), ("stride_vbs", 4), ("stride_vh", 4),
+      ("stride_vd", 1), ("stride_obs", 8), ("stride_oh", 4), ("stride_od", 1),
+      ("kv_group_num", 2), ("sliding_window", 2)] }
+  [⟨"Q", .fp32, [7, 2, 4], none⟩, ⟨"K", .fp32, [7, 1, 4], none⟩, ⟨"V", .fp32, [7, 1, 4], none⟩,
+    ⟨"B_Start_Loc", .int32, [2], none⟩, ⟨"B_Seqlen", .int32, [2], none⟩]
+  [⟨"Out", .fp32, [7, 2, 4], none⟩]
+
+#guard entry_matches% contextAttnMistral contextAttnMistralEntry with s =>
+  VeriTile.Bench.Repairs.ContextAttnMistralKernel.originalKernel .fp32 "Q" "K" "V"
+    (scalarReal s "sm_scale") "B_Start_Loc" "B_Seqlen" "Out" (scalarNat s "stride_qbs")
+    (scalarNat s "stride_qh") (scalarNat s "stride_qd") (scalarNat s "stride_kbs")
+    (scalarNat s "stride_kh") (scalarNat s "stride_kd") (scalarNat s "stride_vbs")
+    (scalarNat s "stride_vh") (scalarNat s "stride_vd") (scalarNat s "stride_obs")
+    (scalarNat s "stride_oh") (scalarNat s "stride_od") (scalarNat s "kv_group_num")
+    (scalarInt s "sliding_window") (constNat s "BLOCK_M") (constNat s "BLOCK_DMODEL")
+    (constNat s "BLOCK_N")
+
+/-! ### Chunked linear attention and attention scores -/
+
+noncomputable def attentionFwdTriton1 : ComputeKernel :=
+  VeriTile.Bench.Repairs.AttentionFwdTriton1TileChecked.runtimeKernel "q" "k" "v" "h" "o"
+    6 2 1 8 2 3 (1 / 2) 2 2 2 Bool.true Bool.true
+
+reflect_kernel attentionFwdTriton1
+
+private def attentionFwdTriton1Entry := fixedEntry attentionFwdTriton1.mirror [2]
+  { constants := [("BT", 2), ("BD", 2), ("NT", 2), ("STORE", 1), ("IFCOND", 1)]
+    scalars := [("s_qh", 6), ("s_qt", 2), ("s_qd", 1), ("s_hh", 8), ("s_ht", 2), ("T", 3),
+      ("scale", 0.5)] }
+  [⟨"q", .fp32, [2, 3, 2], none⟩, ⟨"k", .fp32, [2, 3, 2], none⟩, ⟨"v", .fp32, [2, 3, 2], none⟩]
+  [⟨"h", .fp32, [2, 4, 2], none⟩, ⟨"o", .fp32, [2, 3, 2], none⟩]
+
+#guard entry_matches% attentionFwdTriton1 attentionFwdTriton1Entry with s =>
+  VeriTile.Bench.Repairs.AttentionFwdTriton1TileChecked.runtimeKernel "q" "k" "v" "h" "o"
+    (scalarNat s "s_qh") (scalarNat s "s_qt") (scalarNat s "s_qd") (scalarNat s "s_hh")
+    (scalarNat s "s_ht") (scalarNat s "T") (scalarReal s "scale") (constNat s "BT")
+    (constNat s "BD") (constNat s "NT") (constBool s "STORE") (constBool s "IFCOND")
+
+/-- `sm_scale` is a runtime FP32 register of the pasted body; `bindScalars` supplies it. -/
+noncomputable def attentionScore : ComputeKernel :=
+  VeriTile.Bench.Repairs.AttentionScoreTileChecked.Reused.TypedSource.originalKernel
+    "Q" "K" "M" "Out" 12 6 2 1 6 6 2 1 6 3 1 1 2 1 3 4 3 2 2 2 1 2 (1 / 2)
+    Bool.true Bool.false Bool.false Bool.false rfl
+
+reflect_kernel attentionScore
+
+private def attentionScoreEntry :=
+  fixedEntry (bindScalars attentionScore.mirror [] [("sm_scale", 0.5)]) [2, 2]
+  { constants := [("SLIDING_WINDOW", 1), ("COMPLEMENT_SLIDING_WINDOW", 0), ("IS_EVEN_M", 0),
+      ("IS_EVEN_N", 0), ("BLOCK_M", 2), ("BLOCK_DMODEL", 2), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qz", 12), ("stride_qh", 6), ("stride_qm", 2),
+      ("stride_qk", 1), ("stride_kz", 6), ("stride_kh", 6), ("stride_kn", 2), ("stride_kk", 1),
+      ("stride_oz", 6), ("stride_oh", 3), ("stride_on", 1), ("Z", 1), ("H", 2), ("H_KV", 1),
+      ("N_CTX", 3), ("ROUND_CTX", 4), ("NKV_CTX", 3), ("sliding_window_offset", 1),
+      ("sliding_window_size", 2)] }
+  [⟨"Q", .fp32, [1, 2, 3, 2], none⟩, ⟨"K", .fp32, [1, 1, 3, 2], none⟩, ⟨"M", .fp32, [2, 4], none⟩]
+  [⟨"Out", .fp32, [1, 2, 3], none⟩]
+
+#guard entry_matches% attentionScore attentionScoreEntry with s =>
+  VeriTile.Bench.Repairs.AttentionScoreTileChecked.Reused.TypedSource.originalKernel
+    "Q" "K" "M" "Out" (scalarNat s "stride_qz") (scalarNat s "stride_qh") (scalarNat s "stride_qm")
+    (scalarNat s "stride_qk") (scalarNat s "stride_kz") (scalarNat s "stride_kh")
+    (scalarNat s "stride_kn") (scalarNat s "stride_kk") (scalarNat s "stride_oz")
+    (scalarNat s "stride_oh") (scalarNat s "stride_on") (scalarNat s "Z") (scalarNat s "H")
+    (scalarNat s "H_KV") (scalarNat s "N_CTX") (scalarNat s "ROUND_CTX") (scalarNat s "NKV_CTX")
+    (constNat s "BLOCK_M") (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_N")
+    (scalarInt s "sliding_window_offset") (scalarInt s "sliding_window_size")
+    (scalarReal s "sm_scale") (constBool s "SLIDING_WINDOW")
+    (constBool s "COMPLEMENT_SLIDING_WINDOW") (constBool s "IS_EVEN_M") (constBool s "IS_EVEN_N") rfl
+/-! ### Flash attention forward kernels -/
+
+/-- `sm_scale` is a runtime FP32 register of the body; `bindScalars` supplies it. -/
+noncomputable def flashAttn : ComputeKernel :=
+  VeriTile.Bench.Repairs.FlashAttn.ActualSource.bodyKernel "Q" "K" "V" "L" "O"
+    12 6 2 1 12 6 2 1 12 6 2 1 12 6 2 1 1 2 3 2 2 2 Bool.true
+
+reflect_kernel flashAttn
+
+private def flashAttnEntry :=
+  fixedEntry (bindScalars flashAttn.mirror [] [("sm_scale", 0.5)]) [2, 2, 1]
+  { constants := [("BLOCK_M", 2), ("DIM", 2), ("BLOCK_N", 2), ("IS_CAUSAL", 1)]
+    scalars := [("sm_scale", 0.5), ("stride_q_bs", 12), ("stride_q_head", 6),
+      ("stride_q_seqlen", 2), ("stride_q_dim", 1), ("stride_k_bs", 12), ("stride_k_head", 6),
+      ("stride_k_seqlen", 2), ("stride_k_dim", 1), ("stride_v_bs", 12), ("stride_v_head", 6),
+      ("stride_v_seqlen", 2), ("stride_v_dim", 1), ("stride_o_bs", 12), ("stride_o_head", 6),
+      ("stride_o_seqlen", 2), ("stride_o_dim", 1), ("BS", 1), ("HEAD", 2), ("SEQLEN", 3)] }
+  [⟨"Q", .fp32, [1, 2, 3, 2], none⟩, ⟨"K", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"V", .fp32, [1, 2, 3, 2], none⟩]
+  [⟨"L", .fp32, [2, 3], none⟩, ⟨"O", .fp32, [1, 2, 3, 2], none⟩]
+
+#guard entry_matches% flashAttn flashAttnEntry with s =>
+  VeriTile.Bench.Repairs.FlashAttn.ActualSource.bodyKernel "Q" "K" "V" "L" "O"
+    (scalarNat s "stride_q_bs") (scalarNat s "stride_q_head") (scalarNat s "stride_q_seqlen")
+    (scalarNat s "stride_q_dim") (scalarNat s "stride_k_bs") (scalarNat s "stride_k_head")
+    (scalarNat s "stride_k_seqlen") (scalarNat s "stride_k_dim") (scalarNat s "stride_v_bs")
+    (scalarNat s "stride_v_head") (scalarNat s "stride_v_seqlen") (scalarNat s "stride_v_dim")
+    (scalarNat s "stride_o_bs") (scalarNat s "stride_o_head") (scalarNat s "stride_o_seqlen")
+    (scalarNat s "stride_o_dim") (scalarNat s "BS") (scalarNat s "HEAD") (scalarNat s "SEQLEN")
+    (constNat s "BLOCK_M") (constNat s "DIM") (constNat s "BLOCK_N") (constBool s "IS_CAUSAL")
+
+noncomputable def tritonAttention : ComputeKernel :=
+  VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.forwardTypedKernel .fp32 .fp32
+    "Q" "K" "V" "L" "M" "Out" (1 / 2) 16 8 2 1 16 8 2 1 16 8 2 1 16 8 2 1 1 2 4 8 2 2 2
+
+reflect_kernel tritonAttention
+
+private def tritonAttentionEntry := fixedEntry tritonAttention.mirror [2, 2, 1]
+  { constants := [("BLOCK_M", 2), ("BLOCK_DMODEL", 2), ("BLOCK_N", 2)]
+    scalars := [("sm_scale", 0.5), ("stride_qz", 16), ("stride_qh", 8), ("stride_qm", 2),
+      ("stride_qk", 1), ("stride_kz", 16), ("stride_kh", 8), ("stride_kn", 2), ("stride_kk", 1),
+      ("stride_vz", 16), ("stride_vh", 8), ("stride_vk", 2), ("stride_vn", 1), ("stride_oz", 16),
+      ("stride_oh", 8), ("stride_om", 2), ("stride_on", 1), ("Z", 1), ("H", 2), ("N_CTX", 4),
+      ("D0", 8)] }
+  [⟨"Q", .fp32, [1, 2, 4, 2], none⟩, ⟨"K", .fp32, [1, 2, 4, 2], none⟩,
+    ⟨"V", .fp32, [1, 2, 4, 2], none⟩]
+  [⟨"L", .fp32, [2, 4], none⟩, ⟨"M", .fp32, [2, 4], none⟩, ⟨"Out", .fp32, [1, 2, 4, 2], none⟩]
+
+#guard entry_matches% tritonAttention tritonAttentionEntry with s =>
+  VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.forwardTypedKernel .fp32 .fp32
+    "Q" "K" "V" "L" "M" "Out" (scalarReal s "sm_scale") (scalarNat s "stride_qz")
+    (scalarNat s "stride_qh") (scalarNat s "stride_qm") (scalarNat s "stride_qk")
+    (scalarNat s "stride_kz") (scalarNat s "stride_kh") (scalarNat s "stride_kn")
+    (scalarNat s "stride_kk") (scalarNat s "stride_vz") (scalarNat s "stride_vh")
+    (scalarNat s "stride_vk") (scalarNat s "stride_vn") (scalarNat s "stride_oz")
+    (scalarNat s "stride_oh") (scalarNat s "stride_om") (scalarNat s "stride_on") (scalarNat s "Z")
+    (scalarNat s "H") (scalarNat s "N_CTX") (scalarNat s "D0") (constNat s "BLOCK_M")
+    (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_N")
+
+noncomputable def attentionFwdTriton3 : ComputeKernel :=
+  VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast.sourceKernel "Q" "K" "V" "M" "Out" "L" (1 / 2)
+    12 6 2 1 6 6 2 1 6 6 2 1 16 8 2 1 1 2 1 3 4 3 0 0 2 2 2
+    Bool.false Bool.false Bool.true Bool.true Bool.false Bool.false
+
+reflect_kernel attentionFwdTriton3
+
+-- END and INIT launch: `L` is neither read nor written, so it is passed as an input buffer.
+private def attentionFwdTriton3Entry := fixedEntry attentionFwdTriton3.mirror [2, 2]
+  { constants := [("IS_EVEN_M", 0), ("IS_EVEN_N", 0), ("BLOCK_M", 2), ("BLOCK_DMODEL", 2),
+      ("BLOCK_N", 2), ("END", 1), ("INIT", 1), ("SLIDING_WINDOW", 0),
+      ("COMPLEMENT_SLIDING_WINDOW", 0)]
+    scalars := [("sm_scale", 0.5), ("stride_qz", 12), ("stride_qh", 6), ("stride_qm", 2),
+      ("stride_qk", 1), ("stride_kz", 6), ("stride_kh", 6), ("stride_kn", 2), ("stride_kk", 1),
+      ("stride_vz", 6), ("stride_vh", 6), ("stride_vk", 2), ("stride_vn", 1), ("stride_oz", 16),
+      ("stride_oh", 8), ("stride_om", 2), ("stride_on", 1), ("Z", 1), ("H", 2), ("H_KV", 1),
+      ("N_CTX", 3), ("ROUND_CTX", 4), ("NKV_CTX", 3), ("sliding_window_offset", 0),
+      ("sliding_window_size", 0)] }
+  [⟨"Q", .fp32, [1, 2, 3, 2], none⟩, ⟨"K", .fp32, [1, 1, 3, 2], none⟩,
+    ⟨"V", .fp32, [1, 1, 3, 2], none⟩, ⟨"L", .fp32, [2, 4], none⟩]
+  [⟨"M", .fp32, [2, 4], none⟩, ⟨"Out", .fp32, [1, 2, 4, 2], none⟩]
+
+#guard entry_matches% attentionFwdTriton3 attentionFwdTriton3Entry with s =>
+  VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast.sourceKernel "Q" "K" "V" "M" "Out" "L"
+    (scalarReal s "sm_scale") (scalarNat s "stride_qz") (scalarNat s "stride_qh")
+    (scalarNat s "stride_qm") (scalarNat s "stride_qk") (scalarNat s "stride_kz")
+    (scalarNat s "stride_kh") (scalarNat s "stride_kn") (scalarNat s "stride_kk")
+    (scalarNat s "stride_vz") (scalarNat s "stride_vh") (scalarNat s "stride_vk")
+    (scalarNat s "stride_vn") (scalarNat s "stride_oz") (scalarNat s "stride_oh")
+    (scalarNat s "stride_om") (scalarNat s "stride_on") (scalarNat s "Z") (scalarNat s "H")
+    (scalarNat s "H_KV") (scalarNat s "N_CTX") (scalarNat s "ROUND_CTX") (scalarNat s "NKV_CTX")
+    (scalarInt s "sliding_window_offset") (scalarInt s "sliding_window_size")
+    (constNat s "BLOCK_M") (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_N")
+    (constBool s "IS_EVEN_M") (constBool s "IS_EVEN_N") (constBool s "END") (constBool s "INIT")
+    (constBool s "SLIDING_WINDOW") (constBool s "COMPLEMENT_SLIDING_WINDOW")
+
+/-! ### Sparse attention -/
+
+/-- `softmax_scale` is a runtime FP32 register of the body; `bindScalars` supplies it. -/
+noncomputable def blockSparseAttn : ComputeKernel :=
+  VeriTile.Bench.Repairs.BlockSparseAttn.KernelOnly.originalKernel "out" "Q" "K" "V"
+    "layout_csr_row_indices" "layout_csr_col_indices" 4 6 2 40 20 4 1 20 20 4 1 20 20 4 1
+    40 20 4 2 1 5 2 2 2 2 Bool.false Bool.false
+
+reflect_kernel blockSparseAttn
+
+private def blockSparseAttnEntry :=
+  fixedEntry (bindScalars blockSparseAttn.mirror [] [("softmax_scale", 0.5)]) [3, 2, 2]
+  { constants := [("BLOCK_M", 2), ("EVEN_M", 0), ("BLOCK_N", 2), ("EVEN_N", 0), ("BLOCK_D", 2),
+      ("NUM_D_BLOCKS", 2)]
+    scalars := [("layout_csr_row_stride_h", 4), ("layout_csr_col_stride_h", 6), ("num_layout", 2),
+      ("softmax_scale", 0.5), ("stride_qb", 40), ("stride_qh", 20), ("stride_qm", 4),
+      ("stride_qd", 1), ("stride_kb", 20), ("stride_kh", 20), ("stride_kn", 4), ("stride_kd", 1),
+      ("stride_vb", 20), ("stride_vh", 20), ("stride_vn", 4), ("stride_vd", 1), ("stride_ob", 40),
+      ("stride_oh", 20), ("stride_om", 4), ("num_heads", 2), ("num_kv_heads", 1),
+      ("total_seq_len", 5)] }
+  [⟨"Q", .fp32, [1, 2, 5, 4], none⟩, ⟨"K", .fp32, [1, 1, 5, 4], none⟩,
+    ⟨"V", .fp32, [1, 1, 5, 4], none⟩, ⟨"layout_csr_row_indices", .int32, [2, 4], none⟩,
+    ⟨"layout_csr_col_indices", .int32, [2, 6], none⟩]
+  [⟨"out", .fp32, [1, 2, 5, 4], none⟩]
+
+#guard entry_matches% blockSparseAttn blockSparseAttnEntry with s =>
+  VeriTile.Bench.Repairs.BlockSparseAttn.KernelOnly.originalKernel "out" "Q" "K" "V"
+    "layout_csr_row_indices" "layout_csr_col_indices" (scalarNat s "layout_csr_row_stride_h")
+    (scalarNat s "layout_csr_col_stride_h") (scalarNat s "num_layout") (scalarNat s "stride_qb")
+    (scalarNat s "stride_qh") (scalarNat s "stride_qm") (scalarNat s "stride_qd")
+    (scalarNat s "stride_kb") (scalarNat s "stride_kh") (scalarNat s "stride_kn")
+    (scalarNat s "stride_kd") (scalarNat s "stride_vb") (scalarNat s "stride_vh")
+    (scalarNat s "stride_vn") (scalarNat s "stride_vd") (scalarNat s "stride_ob")
+    (scalarNat s "stride_oh") (scalarNat s "stride_om") (scalarNat s "num_heads")
+    (scalarNat s "num_kv_heads") (scalarNat s "total_seq_len") (constNat s "BLOCK_M")
+    (constNat s "BLOCK_N") (constNat s "BLOCK_D") (constNat s "NUM_D_BLOCKS")
+    (constBool s "EVEN_M") (constBool s "EVEN_N")
+
+/-! ### Linear and parallel attention forward kernels -/
+
+noncomputable def lightningAttention : ComputeKernel :=
+  VeriTile.Bench.Repairs.LightningAttention.KernelOnly.forwardKernel
+    { B := 1, H := 2, N := 3, D := 2, E := 4, BT := 2, BM := 2, NT := 2, CB := 1, NC := 2 }
+
+reflect_kernel lightningAttention
+
+private def lightningAttentionEntry := fixedEntry lightningAttention.mirror [2, 2]
+  { constants := [("b", 1), ("h", 2), ("n", 3), ("d", 2), ("e", 4), ("BLOCK", 2),
+      ("NUM_BLOCK", 2), ("BLOCK_MODEL", 2)] }
+  [⟨"query", .fp32, [1, 2, 3, 2], none⟩, ⟨"key", .fp32, [1, 2, 3, 2], none⟩,
+    ⟨"value", .fp32, [1, 2, 3, 4], none⟩]
+  [⟨"output", .fp32, [1, 2, 3, 4], none⟩]
+
+-- The forward body does not read `CB`/`NC` (backward chunking); they keep the fixed values.
+#guard entry_matches% lightningAttention lightningAttentionEntry with s =>
+  VeriTile.Bench.Repairs.LightningAttention.KernelOnly.forwardKernel
+    { B := constNat s "b", H := constNat s "h", N := constNat s "n", D := constNat s "d",
+      E := constNat s "e", BT := constNat s "BLOCK", BM := constNat s "BLOCK_MODEL",
+      NT := constNat s "NUM_BLOCK", CB := 1, NC := 2 }
+
+noncomputable def parallelAttention : ComputeKernel :=
+  VeriTile.Bench.Repairs.ParallelAttentionKernel.forwardPastedKernel "q" "k" "v" "o" "z"
+    12 2 1 12 2 1 1 2 6 (1 / 2) 2 2 4 2 2 2
+
+reflect_kernel parallelAttention
+
+private def parallelAttentionEntry := fixedEntry parallelAttention.mirror [1, 2, 2]
+  { constants := [("K", 2), ("V", 2), ("BTL", 4), ("BTS", 2), ("BK", 2), ("BV", 2)]
+    scalars := [("s_qk_h", 12), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 12), ("s_vo_t", 2),
+      ("s_vo_d", 1), ("scale", 0.5), ("B", 1), ("H", 2), ("T", 6)] }
+  [⟨"q", .fp32, [1, 2, 6, 2], none⟩, ⟨"k", .fp32, [1, 2, 6, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 6, 2], none⟩]
+  [⟨"o", .fp32, [1, 1, 2, 6, 2], none⟩, ⟨"z", .fp32, [1, 1, 2, 6], none⟩]
+
+#guard entry_matches% parallelAttention parallelAttentionEntry with s =>
+  VeriTile.Bench.Repairs.ParallelAttentionKernel.forwardPastedKernel "q" "k" "v" "o" "z"
+    (scalarNat s "s_qk_h") (scalarNat s "s_qk_t") (scalarNat s "s_qk_d") (scalarNat s "s_vo_h")
+    (scalarNat s "s_vo_t") (scalarNat s "s_vo_d") (scalarNat s "B") (scalarNat s "H")
+    (scalarNat s "T") (scalarReal s "scale") (constNat s "K") (constNat s "V") (constNat s "BTL")
+    (constNat s "BTS") (constNat s "BK") (constNat s "BV")
+
+noncomputable def parallelRetention : ComputeKernel :=
+  VeriTile.Bench.Repairs.ParallelRetentionAttention.Kernel.forwardPastedKernel "q" "k" "v" "o"
+    12 2 1 12 2 1 1 2 6 (1 / 2) 4 2 2 2 2 2
+
+reflect_kernel parallelRetention
+
+private def parallelRetentionEntry := fixedEntry parallelRetention.mirror [1, 2, 2]
+  { constants := [("BTL", 4), ("BTS", 2), ("BK", 2), ("BV", 2), ("DK", 2), ("DV", 2)]
+    scalars := [("s_qk_h", 12), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 12), ("s_vo_t", 2),
+      ("s_vo_d", 1), ("B", 1), ("H", 2), ("T", 6), ("scale", 0.5)] }
+  [⟨"q", .fp32, [1, 2, 6, 2], none⟩, ⟨"k", .fp32, [1, 2, 6, 2], none⟩,
+    ⟨"v", .fp32, [1, 2, 6, 2], none⟩]
+  [⟨"o", .fp32, [1, 1, 2, 6, 2], none⟩]
+
+#guard entry_matches% parallelRetention parallelRetentionEntry with s =>
+  VeriTile.Bench.Repairs.ParallelRetentionAttention.Kernel.forwardPastedKernel "q" "k" "v" "o"
+    (scalarNat s "s_qk_h") (scalarNat s "s_qk_t") (scalarNat s "s_qk_d") (scalarNat s "s_vo_h")
+    (scalarNat s "s_vo_t") (scalarNat s "s_vo_d") (scalarNat s "B") (scalarNat s "H")
+    (scalarNat s "T") (scalarReal s "scale") (constNat s "BTL") (constNat s "BTS")
+    (constNat s "BK") (constNat s "BV") (constNat s "DK") (constNat s "DV")
+
 def entries : List (String × String × FileEntry) :=
   [("flash_decode2_llama", "VeriTile.Bench.Repairs.FlashDecode2.llamaKernel", flashDecodeLlamaEntry),
    ("flash_decode2_phi", "VeriTile.Bench.Repairs.FlashDecode2.phiKernel", flashDecodePhiEntry),
@@ -181,6 +582,34 @@ def entries : List (String × String × FileEntry) :=
    ("token_attn_reduceV", "VeriTile.Bench.Repairs.TokenAttnReduceV.sourceKernel",
     tokenAttnReduceVEntry),
    ("softmax_reducev", "VeriTile.Bench.Repairs.SoftmaxReduceVNegInfChecked.FPValue.typedKernel",
-    softmaxReduceVEntry)]
+    softmaxReduceVEntry),
+   ("context_attn_nopad", "VeriTile.Bench.Repairs.ContextAttnNopad.originalKernel",
+    contextAttnNopadEntry),
+   ("context_attn_bloom", "VeriTile.Bench.Repairs.ContextAttnBloomSource.originalKernel",
+    contextAttnBloomEntry),
+   ("context_attn_fwd", "VeriTile.Bench.Repairs.ContextAttnFwd.originalKernel", contextAttnFwdEntry),
+   ("context_attn_llama", "VeriTile.Bench.Repairs.ContextAttnLlama.originalKernel",
+    contextAttnLlamaEntry),
+   ("context_attn_mistral", "VeriTile.Bench.Repairs.ContextAttnMistralKernel.originalKernel",
+    contextAttnMistralEntry),
+   ("attention_fwd_triton1", "VeriTile.Bench.Repairs.AttentionFwdTriton1TileChecked.runtimeKernel",
+    attentionFwdTriton1Entry),
+   ("attention_score",
+    "VeriTile.Bench.Repairs.AttentionScoreTileChecked.Reused.TypedSource.originalKernel",
+    attentionScoreEntry),
+   ("flash_attn", "VeriTile.Bench.Repairs.FlashAttn.ActualSource.bodyKernel", flashAttnEntry),
+   ("triton_attention", "VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.forwardTypedKernel",
+    tritonAttentionEntry),
+   ("attention_fwd_triton3", "VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast.sourceKernel",
+    attentionFwdTriton3Entry),
+   ("block_sparse_attn", "VeriTile.Bench.Repairs.BlockSparseAttn.KernelOnly.originalKernel",
+    blockSparseAttnEntry),
+   ("lightning_attention", "VeriTile.Bench.Repairs.LightningAttention.KernelOnly.forwardKernel",
+    lightningAttentionEntry),
+   ("parallel_attention", "VeriTile.Bench.Repairs.ParallelAttentionKernel.forwardPastedKernel",
+    parallelAttentionEntry),
+   ("parallel_retention_attention",
+    "VeriTile.Bench.Repairs.ParallelRetentionAttention.Kernel.forwardPastedKernel",
+    parallelRetentionEntry)]
 
 end VeriTile.Interp.Run.FamilyC1
