@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a tutorials/07-overlapping-allgather-gemm.py:1-530
 # Licence: MIT
-# Changes: patched against the pinned source; use NVSHMEM signals and the pinned multinode API; select triton_dist.jit for K17, initialize tile_ready to False and load zeros on its fallback path
+# Changes: patched against the pinned source; use NVSHMEM putmem_signal_block (E-NV8) for intra-node/relay hops and NVSHMEM signals throughout; select triton_dist.jit for K17, initialize tile_ready to False and load zeros on its fallback path
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -48,7 +48,6 @@ from typing import Optional
 
 import nvshmem.core
 import torch
-from triton_dist.utils import cudart
 
 import triton
 import triton.language as tl
@@ -85,6 +84,27 @@ def publish_ready(word, value, peer):
 @triton_dist.jit
 def await_forward(word, value):
     libshmem_device.signal_wait_until(word, libshmem_device.NVSHMEM_CMP_EQ, value)
+
+
+@triton_dist.jit
+def put_segment_signal(
+    ag_buffer_ptr,
+    signal_buffer_ptr,
+    src_rank,
+    elem_per_rank,
+    size_per_elem,
+    signal_target,
+    peer,
+):
+    libshmem_device.putmem_signal_block(
+        ag_buffer_ptr + src_rank * elem_per_rank,
+        ag_buffer_ptr + src_rank * elem_per_rank,
+        elem_per_rank * size_per_elem,
+        signal_buffer_ptr + src_rank,
+        signal_target,
+        libshmem_device.NVSHMEM_SIGNAL_SET,
+        peer,
+    )
 
 
 @triton_dist.jit(launch_metadata=_matmul_launch_metadata)
@@ -331,49 +351,40 @@ def cp_engine_producer_all_gather_put(local_tensor, ag_buffer, signal_buffer,
     node_rank = rank // local_world_size
 
     for i in range(1, local_world_size):
-        segment = rank * M_per_rank * N
         local_dst_rank = (local_rank + local_world_size - i) % local_world_size
-        src_ptr = ag_buffer[local_rank].data_ptr(
-        ) + segment * local_tensor.element_size()
-        dst_ptr = ag_buffer[local_dst_rank].data_ptr(
-        ) + segment * local_tensor.element_size()
-        # Using copy engine to perform intranode transmission
-        # Sending rank-th local tensor to other ranks inside the node.
-        (err, ) = cudart.cudaMemcpyAsync(
-            dst_ptr,
-            src_ptr,
-            M_per_rank * N * local_tensor.element_size(),
-            cudart.cudaMemcpyKind.cudaMemcpyDefault,
-            intranode_ag_stream.cuda_stream,
-        )
-        # Notify the peer that the transmission is done.
         peer = node_rank * local_world_size + local_dst_rank
-        publish_ready[(1,)](signal_buffer[local_rank][rank:], signal_target, peer)
+        # Using NVSHMEM putmem_signal_block (E-NV8) to send rank-th local tensor
+        # and publish its ready signal in one bundled operation.
+        put_segment_signal[(1,)](
+            ag_buffer[local_rank],
+            signal_buffer[local_rank],
+            rank,
+            M_per_rank * N,
+            local_tensor.element_size(),
+            signal_target,
+            peer,
+        )
 
     for i in range(1, n_nodes):
         recv_rank = local_rank + (node_rank + n_nodes -
                                   i) % n_nodes * local_world_size
-        recv_segment = recv_rank * M_per_rank * N
         # Waiting for the internode data ready
         await_forward[(1,)](signal_buffer[local_rank][recv_rank:], signal_target)
-        src_ptr = ag_buffer[local_rank].data_ptr(
-        ) + recv_segment * local_tensor.element_size()
         for j in range(1, local_world_size):
             local_dst_rank = (local_rank + local_world_size -
                               j) % local_world_size
-            dst_ptr = ag_buffer[local_dst_rank].data_ptr(
-            ) + recv_segment * local_tensor.element_size()
-            # Sending (local_rank + j*local_world_size) % world_size -th local tensor to other ranks inside the node.
-            (err, ) = cudart.cudaMemcpyAsync(
-                dst_ptr,
-                src_ptr,
-                M_per_rank * N * local_tensor.element_size(),
-                cudart.cudaMemcpyKind.cudaMemcpyDefault,
-                intranode_ag_stream.cuda_stream,
-            )
-            # Notify the peer that the transmission is done.
             peer = node_rank * local_world_size + local_dst_rank
-            publish_ready[(1,)](signal_buffer[local_rank][recv_rank:], signal_target, peer)
+            # Forwarding recv_rank-th tensor to other ranks inside the node with
+            # bundled NVSHMEM putmem_signal_block (E-NV8).
+            put_segment_signal[(1,)](
+                ag_buffer[local_rank],
+                signal_buffer[local_rank],
+                recv_rank,
+                M_per_rank * N,
+                local_tensor.element_size(),
+                signal_target,
+                peer,
+            )
 
 
 # %%
