@@ -12,54 +12,55 @@ under the signed distributed execution semantics (`VeriTile.Dist.Launch`, `Run`,
 `Complete`, `SoundLaunch`, `DRF`, `Safe`, `ImplementsAll`, `Completes`,
 `CanCompleteFromEveryPrefix`).
 
-**No floating-point claim (owner decision c2 (a)).** All floating channels
-(`.bf16`, `.f8e4`, erased `.fp32` = `.real`) use VeriTile's dtype-erased S3
-mathematical real carrier (`WithBot ℝ`). No FP8 E4M3NV, BF16, or FP32 rounding,
-overflow, subnormal, or NaN property is claimed. The theorems establish:
+**No floating-point values claimed (owner decision c2 (a) / Q2 (b)).** No
+FP8 E4M3NV, BF16, or FP32 numeric value formula, rounding, overflow, subnormal,
+or NaN property is stated in any public definition or theorem. All S3 cell
+evaluation witnesses are kept strictly `private`. The public theorems establish:
 
-1. **Exact output placement and input-element dependency** across every
-   complete schedule of the multi-CTA launch:
+1. **Exact output placement and uniform input-element dependency** across every
+   initial state and every complete schedule of the multi-CTA launch (with the
+   uninterpreted output functions existentially quantified *before* `∀ init`):
    - Repaired K8 (`quant_fixed_launch_final_memory`, `quant_fixed_host_launch_final_memory`):
-     each output cell `(out, r * N + c)` (`r < m`, `c < N`) receives the
-     `.f8e4` cell computed solely from the `G`-element input group
-     `(t, r * N + (c / G) * G + l)` (`l : Fin G`) and lane `c % G`; each scale
-     cell `(out_scale, r * (N / G) + g)` (`r < m`, `g < N / G`) receives the
-     `.real` (erased FP32) scale computed solely from that same `G`-element
-     input group.
+     there exist `qE : (Fin G → MemCell) → Fin G → MemCell` and
+     `qS : (Fin G → MemCell) → MemCell` (independent of `init`, row, group, and
+     schedule) such that for every `QuantInit` state `init` and every complete
+     run, each output cell `(out, r * N + c)` (`r < m`, `c < N`) equals
+     `qE (groupInputCells init rank t N G r (c / G)) ⟨c % G, _⟩` and each scale
+     cell `(out_scale, r * (N / G) + g)` (`r < m`, `g < N / G`) equals
+     `qS (groupInputCells init rank t N G r g)`.
    - K9 as written (`dequant_launch_final_memory`, `dequant_host_launch_final_memory`):
-     each output cell `(out, r * N + c)` (`r < m`, `c < N`) receives the
-     `.bf16` cell computed solely from the single input cell
-     `(input, r * N + c)` and its single group scale cell
-     `(scales, r * (N / G) + c / G)`.
+     there exists `dq : MemCell → MemCell → MemCell` (independent of `init`,
+     row, column, and schedule) such that for every `DequantInit` state `init`
+     and every complete run, each output cell `(out, r * N + c)` (`r < m`,
+     `c < N`) equals `dq (init.cell (input, r * N + c)) (init.cell (scales, r * (N / G) + c / G))`.
 2. **Exact frame preservation:** every other physical address across all ranks,
    all regions, and all out-of-range offsets keeps its initial cell unchanged.
 3. **Full distributed judgment:** unconditional `SoundLaunch` (all 7 fields),
    `DRF`, fault freedom (`Safe`), `ImplementsAll`, `CanCompleteFromEveryPrefix`,
    and `Completes`, parameterized over arbitrary `CellWrites`, `ShmemReach`,
    and `symm`.
-4. **Original K8 negative control (`quant_pinned_launch_not_implementsAll`,
-   `quant_pinned_launch_clobbers_oob`):** without the row bound at `T04:357`,
-   when `m % BM ≠ 0` and `0 < G ≤ N`, the distributed launch of pinned
-   `_quant_kernel` completes and overwrites the out-of-bounds exterior cell
-   `(out_scale, m * (N / G))` with `MemCell.of .real (some 0)`, violating frame
-   preservation and refuting `ImplementsAll` against `QuantPost` whenever that
-   exterior cell initially holds any other value. -/
+4. **Original K8 negative control (`quant_pinned_launch_clobbers_oob`,
+   `quant_pinned_launch_state_not_implementsAll`, `quant_pinned_launch_not_implementsAll`):**
+   without the row bound at `T04:357`, when `m % BM ≠ 0` and `0 < G ≤ N`, the
+   distributed launch of pinned `_quant_kernel` admits a complete run that
+   changes the out-of-bounds exterior cell `(out_scale, m * (N / G))`, violating
+   frame preservation and refuting `ImplementsAll` against `QuantPost` for every
+   choice of `qE, qS`. -/
 
 namespace VeriTile.Bench.T04.Proofs.QuantFinalMemory
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Bench.T04
 open VeriTile.Bench.T04.Proofs.QuantSafety
 
-/-! ## Shared S3 cell-evaluation functions (no floating-point rounding claim) -/
+/-! ## Private S3 cell-evaluation witnesses (not exposed in public theorems) -/
 
-/-- Exact S3 real value read from a typed `MemCell` at floating channel `d`,
-matching `BlockState.readMemAs` (returns `0` on dtype mismatch or `⊥`).
-No IEEE/FP8/BF16/FP32 rounding claim. -/
-noncomputable def readCellReal (d : FloatDType) (cell : MemCell) : ℝ :=
+/-- Private S3 real value read from a typed `MemCell` at floating channel `d`,
+matching `BlockState.readMemAs` (returns `0` on dtype mismatch or `⊥`). -/
+private noncomputable def readCellReal (d : FloatDType) (cell : MemCell) : ℝ :=
   match cell.readAs d.toTileDType with
   | some value => d.storeValue value
   | none => 0
 
-@[simp] theorem readCellReal_of_same (d : FloatDType) (x : ℝ) :
+@[simp] private theorem readCellReal_of_same (d : FloatDType) (x : ℝ) :
     readCellReal d (MemCell.of d.toTileDType (d.ofReal x)) = x := by
   cases d <;> simp [readCellReal, MemCell.readAs_of_same, FloatDType.ofReal, FloatDType.storeValue]
 
@@ -69,40 +70,36 @@ private theorem row_col_div {r c n : Nat} (hc : c < n) : (r * n + c) / n = r := 
 private theorem row_col_mod {r c n : Nat} (hc : c < n) : (r * n + c) % n = c := by
   rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hc]
 
-theorem readMemValue_eq_some_readCellReal (d : FloatDType) (s : BlockState)
+private theorem readMemValue_eq_some_readCellReal (d : FloatDType) (s : BlockState)
     (reg : RegionName) (off : Nat) :
     s.readMemValue d.toTileDType reg off = d.ofReal (readCellReal d (s.mem reg off)) := by
   cases d <;> simp [BlockState.readMemValue, BlockState.readMemAs, readCellReal] <;>
     cases (s.mem reg off).readAs _ <;> rfl
 
-/-- S3 dequantization value of one element from its FP8 input cell and its group's
-erased-FP32 scale cell. Exact mathematical product over `ℝ`; no floating-point claim. -/
-noncomputable def dequantElemVal (inputCell scaleCell : MemCell) : ℝ :=
+/-- Private S3 dequantization witness value for one element. -/
+private noncomputable def dequantElemVal (inputCell scaleCell : MemCell) : ℝ :=
   readCellReal .f8e4 inputCell * readCellReal .real scaleCell
 
-/-- S3 dequantization output cell (`.bf16` channel) for one element. -/
-noncomputable def dequantElemCell (inputCell scaleCell : MemCell) : MemCell :=
+/-- Private S3 dequantization witness output cell for one element. -/
+private noncomputable def dequantElemCell (inputCell scaleCell : MemCell) : MemCell :=
   MemCell.of .bf16 (some (dequantElemVal inputCell scaleCell))
 
-/-- S3 group scale value of one `G`-element BF16 input group:
-`max_{l : Fin G} |x_l| * (1 / 448)`. Exact mathematical formula over `ℝ`;
-no floating-point claim. -/
-noncomputable def quantGroupScale (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell) : ℝ :=
+/-- Private S3 group scale witness value for one `G`-element input group. -/
+private noncomputable def quantGroupScale (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell) : ℝ :=
   ((Finset.univ : Finset (Fin G)).sup' ⟨⟨0, hG⟩, Finset.mem_univ _⟩
     (fun l => |readCellReal .bf16 (groupCells l)|)) * ((1 : ℝ) / 448)
 
-/-- S3 quantized element value of lane `l : Fin G` in a `G`-element BF16 input
-group: `x_l / scale`. Exact mathematical formula over `ℝ`; no floating-point claim. -/
-noncomputable def quantElemVal (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell)
+/-- Private S3 quantized element witness value for lane `l` of one group. -/
+private noncomputable def quantElemVal (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell)
     (l : Fin G) : ℝ :=
   readCellReal .bf16 (groupCells l) / quantGroupScale G hG groupCells
 
-/-- S3 scale output cell (`.real` = erased FP32 channel) for one group. -/
-noncomputable def quantScaleCell (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell) : MemCell :=
+/-- Private S3 scale witness output cell for one group. -/
+private noncomputable def quantScaleCell (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell) : MemCell :=
   MemCell.of .real (some (quantGroupScale G hG groupCells))
 
-/-- S3 quantized element output cell (`.f8e4` channel) for lane `l` of one group. -/
-noncomputable def quantElemCell (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell)
+/-- Private S3 quantized element witness output cell for lane `l` of one group. -/
+private noncomputable def quantElemCell (G : Nat) (hG : 0 < G) (groupCells : Fin G → MemCell)
     (l : Fin G) : MemCell :=
   MemCell.of .f8e4 (some (quantElemVal G hG groupCells l))
 
@@ -1035,17 +1032,17 @@ section K9
 variable (out input scales : RegionName) (N G BM : Nat)
 
 /-- K9's active read cells for CTA `p` on `m` rows. -/
-def k9CtaRead (m p : Nat) (c : BlockCell) : Prop :=
+private def k9CtaRead (m p : Nat) (c : BlockCell) : Prop :=
   (c.1 = input ∧ ∃ r < BM, p * BM + r < m ∧ ∃ col < N, c.2 = (p * BM + r) * N + col) ∨
   (c.1 = scales ∧ ∃ r < BM, p * BM + r < m ∧ ∃ g < N / G, c.2 = (p * BM + r) * (N / G) + g)
 
 /-- K9's active write cells for CTA `p` on `m` rows. -/
-def k9CtaWrite (m p : Nat) (c : BlockCell) : Prop :=
+private def k9CtaWrite (m p : Nat) (c : BlockCell) : Prop :=
   c.1 = out ∧ ∃ r < BM, p * BM + r < m ∧ ∃ col < N, c.2 = (p * BM + r) * N + col
 
 /-- Loop invariant for K9 execution in CTA `p` before iteration `i = cur`,
 tracking both registers (`k9Inv`) and the prefix of columns `< min (cur * G) N`. -/
-def k9ExecInv (m p : Nat) (mem₀ : RegionName → Nat → MemCell) (cur : Nat) (t : BlockState) : Prop :=
+private def k9ExecInv (m p : Nat) (mem₀ : RegionName → Nat → MemCell) (cur : Nat) (t : BlockState) : Prop :=
   k9Inv out input scales N G BM m p cur t ∧
   (∀ r < BM, p * BM + r < m → ∀ col < min (cur * G) N,
     t.mem out ((p * BM + r) * N + col) =
@@ -1392,8 +1389,8 @@ private theorem k9_loop_exec (m p : Nat) (mem₀ : RegionName → Nat → MemCel
     exact (hfold.2 reg off hnotNew).trans (hframe reg off (fun r hr hrm col hcol =>
       hnot r hr hrm col (lt_of_lt_of_le hcol (min_le_min_right N (Nat.mul_le_mul_right G (by omega))))))
 
-/-- Complete single-CTA execution theorem for K9 (`_dequant_kernel`, `T04:375–408`). -/
-theorem k9_cta_exec (m : Nat) (s : BlockState)
+/-- Private single-CTA execution witness theorem for K9 (`_dequant_kernel`, `T04:375–408`). -/
+private theorem k9_cta_exec (m : Nat) (s : BlockState)
     (hG : 0 < G) (hGN : G ∣ N) (hOI : out ≠ input) (hOS : out ≠ scales)
     (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) :
     ExecInv (k9CtaRead input scales N G BM m (s.pids 0))
@@ -1453,17 +1450,18 @@ holds `m`. -/
 def DequantInit (rank : Rank) (gridSize m : Nat) (σ : DistState) : Prop :=
   ∀ p < gridSize, (σ.view (gridAgent rank p)).regs .int [] "m" = some (Tile.scalar (m : Int))
 
-/-- Exact final-memory postcondition for K9 (`_dequant_kernel`): every active
-output cell `(out, r * N + c)` (`r < m`, `c < N`) receives `dequantElemCell`
-of its single input element and single group scale, and every other physical
-address across all ranks and regions keeps its initial cell unchanged.
-No floating-point rounding claim (owner decision c2 (a)). -/
-def DequantPost (m : Nat) (rank : Rank) (init : DistState) (f : Config Unit) : Prop :=
+/-- Every-schedule final-memory postcondition for K9 (`_dequant_kernel`),
+parameterized by an uninterpreted elementwise function `dq : MemCell → MemCell → MemCell`:
+every active output cell `(out, r * N + c)` (`r < m`, `c < N`) receives `dq`
+applied solely to its single input cell and its single group scale cell, and
+every other physical address across all ranks and regions keeps its initial cell
+unchanged. No floating-point values are claimed (owner decision c2 (a) / Q2 (b)). -/
+def DequantPost (dq : MemCell → MemCell → MemCell) (m : Nat) (rank : Rank)
+    (init : DistState) (f : Config Unit) : Prop :=
   (∀ r < m, ∀ c < N,
     f.mem.cell ⟨.global rank, out, r * N + c⟩ =
-      dequantElemCell
-        (init.cell ⟨.global rank, input, r * N + c⟩)
-        (init.cell ⟨.global rank, scales, r * (N / G) + c / G⟩)) ∧
+      dq (init.cell ⟨.global rank, input, r * N + c⟩)
+         (init.cell ⟨.global rank, scales, r * (N / G) + c / G⟩)) ∧
   (∀ p : Addr,
     (∀ r < m, ∀ c < N, p ≠ ⟨.global rank, out, r * N + c⟩) →
     f.mem.cell p = init.cell p)
@@ -1477,25 +1475,28 @@ theorem dequant_launch_sound (rank : Rank) (gridSize : Nat)
 /-- **Every-schedule final-memory correctness of K9 (`_dequant_kernel`, T04:375–408).**
 For any rank, covering 1-D grid (`m ≤ gridSize * BM`), `0 < G`, `0 < BM`,
 `G ∣ N`, plain distinct output region (`out ≠ input`, `out ≠ scales`), any
-`symm`, any `ShmemReach`, any `CellWrites`, and any initial distributed state
-satisfying `DequantInit`:
-- `SoundLaunch`, `DRF`, fault freedom (`Safe`),
-- `ImplementsAll` against `DequantPost` (every complete schedule yields exact
+`symm`, any `ShmemReach`, and any `CellWrites`, there exists a single
+uninterpreted elementwise function `dq : MemCell → MemCell → MemCell`
+(independent of initial state, row, column, and schedule) such that for every
+initial distributed state satisfying `DequantInit`:
+- `ImplementsAll` against `DequantPost dq` (every complete schedule yields exact
   placement, single-element + single-scale input dependency, and full frame
   preservation),
-- `CanCompleteFromEveryPrefix` (all-prefix progress) and `Completes`.
-No floating-point claim (owner decision c2 (a)). -/
+- `Completes` and `CanCompleteFromEveryPrefix` (all-prefix progress).
+No floating-point values are claimed (owner decision c2 (a) / Q2 (b)). -/
 theorem dequant_launch_final_memory (rank : Rank) (gridSize m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (σ₀ : DistState)
     (hG : 0 < G) (hBM : 0 < BM) (hGN : G ∣ N) (hCover : m ≤ gridSize * BM)
     (hOutPlain : PlainRegion out) (hInPlain : PlainRegion input) (hScPlain : PlainRegion scales)
-    (hOI : out ≠ input) (hOS : out ≠ scales)
-    (hInit : DequantInit rank gridSize m σ₀) :
+    (hOI : out ≠ input) (hOS : out ≠ scales) :
     let l := dequantLaunch out input scales N G BM rank gridSize symm reach w
-    ImplementsAll l σ₀ (DequantPost out input scales N G m rank σ₀) ∧
-    Completes l σ₀ ∧
-    CanCompleteFromEveryPrefix l σ₀ := by
+    ∃ (dq : MemCell → MemCell → MemCell),
+      ∀ init, DequantInit rank gridSize m init →
+        ImplementsAll l init (DequantPost out input scales N G dq m rank init) ∧
+        Completes l init ∧
+        CanCompleteFromEveryPrefix l init := by
+  intro l
+  refine ⟨dequantElemCell, fun σ₀ hInit => ?_⟩
   let R : Nat → Set Addr := fun p =>
     {a | (∃ r < BM, p * BM + r < m ∧ ∃ c < N, a = ⟨.global rank, input, (p * BM + r) * N + c⟩) ∨
          (∃ r < BM, p * BM + r < m ∧ ∃ g < N / G, a = ⟨.global rank, scales, (p * BM + r) * (N / G) + g⟩)}
@@ -1612,37 +1613,43 @@ theorem dequant_launch_final_memory (rank : Rank) (gridSize m : Nat)
 (`T04:423–428`: `BM = 16`, `FP8_GSIZE = 128`, `grid = (cdiv(m, 16),)`). -/
 theorem dequant_host_launch_final_memory (rank : Rank) (m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (σ₀ : DistState)
     (hN : 128 ∣ N)
     (hOutPlain : PlainRegion out) (hInPlain : PlainRegion input) (hScPlain : PlainRegion scales)
-    (hOI : out ≠ input) (hOS : out ≠ scales)
-    (hInit : DequantInit rank ((m + 16 - 1) / 16) m σ₀) :
+    (hOI : out ≠ input) (hOS : out ≠ scales) :
     let l := dequantLaunch out input scales N 128 16 rank ((m + 16 - 1) / 16) symm reach w
-    ImplementsAll l σ₀ (DequantPost out input scales N 128 m rank σ₀) ∧
-    Completes l σ₀ ∧
-    CanCompleteFromEveryPrefix l σ₀ :=
+    ∃ (dq : MemCell → MemCell → MemCell),
+      ∀ init, DequantInit rank ((m + 16 - 1) / 16) m init →
+        ImplementsAll l init (DequantPost out input scales N 128 dq m rank init) ∧
+        Completes l init ∧
+        CanCompleteFromEveryPrefix l init :=
   dequant_launch_final_memory out input scales N 128 16 rank ((m + 16 - 1) / 16) m
-    symm reach w σ₀ (by decide) (by decide) hN (by omega)
-    hOutPlain hInPlain hScPlain hOI hOS hInit
+    symm reach w (by decide) (by decide) hN (by omega)
+    hOutPlain hInPlain hScPlain hOI hOS
 
 end K9
 
 /-! ## Repaired K8 `_quant_kernel_fixed` (T04:336–372 + row bound at T04:357) -/
 
+/-- The `G`-element input group `(t, r * N + g * G + l)` (`l : Fin G`) at row `r`,
+group `g` on `rank` in initial state `init`. -/
+def groupInputCells (init : DistState) (rank : Rank) (t : RegionName) (N G r g : Nat) :
+    Fin G → MemCell :=
+  fun l => init.cell ⟨.global rank, t, r * N + g * G + l.val⟩
+
 section K8
 variable (out outScale t : RegionName) (N G BM : Nat)
 
 /-- Repaired K8's active read cells for CTA `p` on `m` rows. -/
-def k8CtaRead (m p : Nat) (c : BlockCell) : Prop :=
+private def k8CtaRead (m p : Nat) (c : BlockCell) : Prop :=
   c.1 = t ∧ ∃ r < BM, p * BM + r < m ∧ ∃ col < N, c.2 = (p * BM + r) * N + col
 
 /-- Repaired K8's active write cells for CTA `p` on `m` rows. -/
-def k8CtaWrite (m p : Nat) (c : BlockCell) : Prop :=
+private def k8CtaWrite (m p : Nat) (c : BlockCell) : Prop :=
   (c.1 = out ∧ ∃ r < BM, p * BM + r < m ∧ ∃ col < N, c.2 = (p * BM + r) * N + col) ∨
   (c.1 = outScale ∧ ∃ r < BM, p * BM + r < m ∧ ∃ g < N / G, c.2 = (p * BM + r) * (N / G) + g)
 
 /-- Loop invariant for repaired K8 execution in CTA `p` before iteration `i = cur`. -/
-def k8ExecInv (m p : Nat) (hG : 0 < G) (mem₀ : RegionName → Nat → MemCell)
+private def k8ExecInv (m p : Nat) (hG : 0 < G) (mem₀ : RegionName → Nat → MemCell)
     (cur : Nat) (s : BlockState) : Prop :=
   k8Inv out outScale t N G BM m p cur s ∧
   s.regs .real [] "FP8_MAX_INV" = some (Tile.scalar (some ((1 : ℝ) / 448))) ∧
@@ -2145,8 +2152,8 @@ private theorem k8_fixed_loop_exec (m p : Nat) (hG : 0 < G) (hGN : G ∣ N)
       (fun r hr hrm g hg =>
         hnotScale r hr hrm g (lt_of_lt_of_le hg (min_le_min_right (N / G) (by omega))))))
 
-/-- Complete single-CTA execution theorem for repaired K8 (`_quant_kernel_fixed`). -/
-theorem k8_fixed_cta_exec (m : Nat) (s : BlockState)
+/-- Private single-CTA execution witness theorem for repaired K8 (`_quant_kernel_fixed`). -/
+private theorem k8_fixed_cta_exec (m : Nat) (s : BlockState)
     (hG : 0 < G) (hGN : G ∣ N) (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale)
     (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) :
     ExecInv (k8CtaRead t N BM m (s.pids 0))
@@ -2223,25 +2230,26 @@ holds `m`. -/
 def QuantInit (rank : Rank) (gridSize m : Nat) (σ : DistState) : Prop :=
   ∀ p < gridSize, (σ.view (gridAgent rank p)).regs .int [] "m" = some (Tile.scalar (m : Int))
 
-/-- Exact final-memory postcondition for repaired K8 (`_quant_kernel_fixed`):
-- every active output cell `(out, r * N + c)` (`r < m`, `c < N`) receives
-  `quantElemCell` computed solely from its `G`-element input group
-  `(t, r * N + (c / G) * G + l)`;
+/-- Every-schedule final-memory postcondition for repaired K8 (`_quant_kernel_fixed`),
+parameterized by uninterpreted per-group functions `qE` and `qS`:
+- every active output cell `(out, r * N + c)` (`r < m`, `c < N`) receives `qE`
+  applied solely to its `G`-element input group `(t, r * N + (c / G) * G + l)`
+  and lane `c % G`;
 - every active scale cell `(out_scale, r * (N / G) + g)` (`r < m`, `g < N / G`)
-  receives `quantScaleCell` computed solely from that same `G`-element group;
+  receives `qS` applied solely to that same `G`-element input group;
 - every other physical address across all ranks and regions keeps its initial
   cell unchanged.
-No floating-point rounding claim (owner decision c2 (a)). -/
-def QuantPost (m : Nat) (hG : 0 < G) (rank : Rank) (init : DistState) (f : Config Unit) : Prop :=
+No floating-point values are claimed (owner decision c2 (a) / Q2 (b)). -/
+def QuantPost
+    (qE : (Fin G → MemCell) → Fin G → MemCell)
+    (qS : (Fin G → MemCell) → MemCell)
+    (m : Nat) (hG : 0 < G) (rank : Rank) (init : DistState) (f : Config Unit) : Prop :=
   (∀ r < m, ∀ c < N,
     f.mem.cell ⟨.global rank, out, r * N + c⟩ =
-      quantElemCell G hG
-        (fun l : Fin G => init.cell ⟨.global rank, t, r * N + (c / G) * G + l.val⟩)
-        ⟨c % G, Nat.mod_lt c hG⟩) ∧
+      qE (groupInputCells init rank t N G r (c / G)) ⟨c % G, Nat.mod_lt c hG⟩) ∧
   (∀ r < m, ∀ g < N / G,
     f.mem.cell ⟨.global rank, outScale, r * (N / G) + g⟩ =
-      quantScaleCell G hG
-        (fun l : Fin G => init.cell ⟨.global rank, t, r * N + g * G + l.val⟩)) ∧
+      qS (groupInputCells init rank t N G r g)) ∧
   (∀ p : Addr,
     (∀ r < m, ∀ c < N, p ≠ ⟨.global rank, out, r * N + c⟩) →
     (∀ r < m, ∀ g < N / G, p ≠ ⟨.global rank, outScale, r * (N / G) + g⟩) →
@@ -2257,25 +2265,29 @@ theorem quant_fixed_launch_sound (rank : Rank) (gridSize : Nat)
 (`_quant_kernel_fixed`, T04:336–372 + row bound at T04:357).**
 For any rank, covering 1-D grid (`m ≤ gridSize * BM`), `0 < G`, `0 < BM`,
 `G ∣ N`, plain pairwise-distinct regions (`out ≠ t`, `outScale ≠ t`,
-`out ≠ outScale`), any `symm`, any `ShmemReach`, any `CellWrites`, and any
-initial distributed state satisfying `QuantInit`:
-- `SoundLaunch`, `DRF`, fault freedom (`Safe`),
-- `ImplementsAll` against `QuantPost` (every complete schedule yields exact
-  placement of both quantized elements and scales, pure per-group input
+`out ≠ outScale`), any `symm`, any `ShmemReach`, and any `CellWrites`, there
+exist uninterpreted group functions `qE : (Fin G → MemCell) → Fin G → MemCell`
+and `qS : (Fin G → MemCell) → MemCell` (independent of initial state, row,
+group, and schedule) such that for every initial distributed state satisfying
+`QuantInit`:
+- `ImplementsAll` against `QuantPost qE qS` (every complete schedule yields
+  exact placement of both quantized elements and scales, pure per-group input
   dependency, and full frame preservation),
-- `CanCompleteFromEveryPrefix` (all-prefix progress) and `Completes`.
-No floating-point claim (owner decision c2 (a)). -/
+- `Completes` and `CanCompleteFromEveryPrefix` (all-prefix progress).
+No floating-point values are claimed (owner decision c2 (a) / Q2 (b)). -/
 theorem quant_fixed_launch_final_memory (rank : Rank) (gridSize m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (σ₀ : DistState)
     (hG : 0 < G) (hBM : 0 < BM) (hGN : G ∣ N) (hCover : m ≤ gridSize * BM)
     (hOutPlain : PlainRegion out) (hScPlain : PlainRegion outScale) (hTPlain : PlainRegion t)
-    (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale)
-    (hInit : QuantInit rank gridSize m σ₀) :
+    (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale) :
     let l := quantFixedLaunch out outScale t N G BM rank gridSize symm reach w
-    ImplementsAll l σ₀ (QuantPost out outScale t N G m hG rank σ₀) ∧
-    Completes l σ₀ ∧
-    CanCompleteFromEveryPrefix l σ₀ := by
+    ∃ (qE : (Fin G → MemCell) → Fin G → MemCell) (qS : (Fin G → MemCell) → MemCell),
+      ∀ init, QuantInit rank gridSize m init →
+        ImplementsAll l init (QuantPost out outScale t N G qE qS m hG rank init) ∧
+        Completes l init ∧
+        CanCompleteFromEveryPrefix l init := by
+  intro l
+  refine ⟨quantElemCell G hG, quantScaleCell G hG, fun σ₀ hInit => ?_⟩
   let R : Nat → Set Addr := fun p =>
     {a | ∃ r < BM, p * BM + r < m ∧ ∃ c < N, a = ⟨.global rank, t, (p * BM + r) * N + c⟩}
   let W : Nat → Set Addr := fun p =>
@@ -2428,7 +2440,7 @@ theorem quant_fixed_launch_final_memory (rank : Rank) (gridSize m : Nat)
       Or.inl ⟨row % BM, Nat.mod_lt row hBM, by omega, col, hcol, by rw [hdecomp]⟩
     have hdiv : (row * N + col) / N = row := row_col_div hcol
     have hmod : (row * N + col) % N = col := row_col_mod hcol
-    simpa [expected, hdiv, hmod] using hW (row / BM) hpLt _ hmemW
+    simpa [expected, groupInputCells, hdiv, hmod] using hW (row / BM) hpLt _ hmemW
   · intro row hrow g hg
     have hpLt : row / BM < gridSize :=
       (Nat.div_lt_iff_lt_mul hBM).mpr (lt_of_lt_of_le hrow hCover)
@@ -2438,7 +2450,7 @@ theorem quant_fixed_launch_final_memory (rank : Rank) (gridSize m : Nat)
       Or.inr ⟨row % BM, Nat.mod_lt row hBM, by omega, g, hg, by rw [hdecomp]⟩
     have hdiv : (row * (N / G) + g) / (N / G) = row := row_col_div hg
     have hmod : (row * (N / G) + g) % (N / G) = g := row_col_mod hg
-    simpa [expected, Ne.symm hOS, hdiv, hmod] using hW (row / BM) hpLt _ hmemW
+    simpa [expected, groupInputCells, Ne.symm hOS, hdiv, hmod] using hW (row / BM) hpLt _ hmemW
   · intro a haOut haSc
     refine hF a (fun p _ hxW => ?_)
     rcases hxW with ⟨r, _, hrm, c, hc, heq⟩ | ⟨r, _, hrm, g, hg, heq⟩
@@ -2449,18 +2461,18 @@ theorem quant_fixed_launch_final_memory (rank : Rank) (gridSize m : Nat)
 (`T04:410–420`: `BM = 16`, `FP8_GSIZE = 128`, `grid = (cdiv(m, 16),)`). -/
 theorem quant_fixed_host_launch_final_memory (rank : Rank) (m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
-    (σ₀ : DistState)
     (hN : 128 ∣ N)
     (hOutPlain : PlainRegion out) (hScPlain : PlainRegion outScale) (hTPlain : PlainRegion t)
-    (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale)
-    (hInit : QuantInit rank ((m + 16 - 1) / 16) m σ₀) :
+    (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale) :
     let l := quantFixedLaunch out outScale t N 128 16 rank ((m + 16 - 1) / 16) symm reach w
-    ImplementsAll l σ₀ (QuantPost out outScale t N 128 m (by decide) rank σ₀) ∧
-    Completes l σ₀ ∧
-    CanCompleteFromEveryPrefix l σ₀ :=
+    ∃ (qE : (Fin 128 → MemCell) → Fin 128 → MemCell) (qS : (Fin 128 → MemCell) → MemCell),
+      ∀ init, QuantInit rank ((m + 16 - 1) / 16) m init →
+        ImplementsAll l init (QuantPost out outScale t N 128 qE qS m (by decide) rank init) ∧
+        Completes l init ∧
+        CanCompleteFromEveryPrefix l init :=
   quant_fixed_launch_final_memory out outScale t N 128 16 rank ((m + 16 - 1) / 16) m
-    symm reach w σ₀ (by decide) (by decide) hN (by omega)
-    hOutPlain hScPlain hTPlain hOT hST hOS hInit
+    symm reach w (by decide) (by decide) hN (by omega)
+    hOutPlain hScPlain hTPlain hOT hST hOS
 
 /-! ## Original (unrepaired) K8 `_quant_kernel`: distributed negative control -/
 
@@ -2472,7 +2484,7 @@ noncomputable def quantPinnedLaunch (rank : Rank) (gridSize : Nat)
 
 /-- Write cells of pinned K8 in CTA `p`: note `out_scale` is written for ALL
 `r < BM` (not bounded by `m`!). -/
-def k8PinnedCtaWrite (m p : Nat) (c : BlockCell) : Prop :=
+private def k8PinnedCtaWrite (m p : Nat) (c : BlockCell) : Prop :=
   (c.1 = out ∧ ∃ r < BM, p * BM + r < m ∧ ∃ col < N, c.2 = (p * BM + r) * N + col) ∨
   (c.1 = outScale ∧ ∃ r < BM, ∃ g < N / G, c.2 = (p * BM + r) * (N / G) + g)
 
@@ -2809,11 +2821,8 @@ private theorem k8_pinned_loop_exec (m p : Nat) (hG : 0 < G) (hOS : out ≠ outS
       rw [houtScaleZero rf uf hge]
       rfl
 
-/-- Single-CTA execution of pinned K8 (`_quant_kernel`): succeeds for every
-program, writes only within `k8PinnedCtaWrite`, and overwrites every
-out-of-bounds row's scales `out_scale[(p * BM + r) * (N / G) + g]` (`m ≤ p * BM + r`)
-with `MemCell.of .real (some 0)`. -/
-theorem k8_pinned_cta_exec (m : Nat) (s : BlockState)
+/-- Private single-CTA execution witness of pinned K8 (`_quant_kernel`). -/
+private theorem k8_pinned_cta_exec (m : Nat) (s : BlockState)
     (hG : 0 < G) (hOS : out ≠ outScale)
     (hm : s.regs .int [] "m" = some (Tile.scalar (m : Int))) :
     ExecInv (k8CtaRead t N BM m (s.pids 0))
@@ -2858,13 +2867,9 @@ theorem k8_pinned_cta_exec (m : Nat) (s : BlockState)
   rw [Nat.min_eq_right hfcur] at hclob
   exact hclob
 
-/-- **Original K8 negative control (distributed launch):** when `m % BM ≠ 0`
-and `0 < G ≤ N`, the distributed launch of the pinned `_quant_kernel` (without
-the row bound at `T04:357`) completes and overwrites the out-of-bounds exterior
-cell `⟨.global rank, outScale, m * (N / G)⟩` with `MemCell.of .real (some 0)`.
-Whenever that exterior cell initially holds any other value, `ImplementsAll`
-against `QuantPost` is **refuted**. -/
-theorem quant_pinned_launch_clobbers_oob (rank : Rank) (gridSize m : Nat)
+/-- Private witness: pinned `_quant_kernel` completes and writes a `.real`
+cell to the out-of-bounds exterior address `⟨.global rank, outScale, m * (N / G)⟩`. -/
+private theorem quant_pinned_launch_writes_oob_zero (rank : Rank) (gridSize m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
     (σ₀ : DistState)
     (hG : 0 < G) (hBM : 0 < BM) (hGN : G ≤ N) (hMod : m % BM ≠ 0) (hCover : m ≤ gridSize * BM)
@@ -3062,23 +3067,51 @@ theorem quant_pinned_launch_clobbers_oob (rank : Rank) (gridSize m : Nat)
     rintro ⟨p, hp, hge, _⟩; omega
   simp [hnot]
 
-/-- Whenever the exterior cell `out_scale[m * (N / G)]` initially holds any
-value other than `MemCell.of .real (some 0)` (and `m % BM ≠ 0`, `0 < G ≤ N`),
-the pinned unrepaired K8 launch fails `ImplementsAll` against `QuantPost`. -/
-theorem quant_pinned_launch_not_implementsAll (rank : Rank) (gridSize m : Nat)
+/-- **Original K8 negative control (distributed launch):** when `m % BM ≠ 0`
+and `0 < G ≤ N`, for any `QuantInit` state whose out-of-bounds exterior cell
+`⟨.global rank, outScale, m * (N / G)⟩` does not hold a `.real` channel value
+(for instance, a sentinel cell of another channel), the distributed launch of
+pinned `_quant_kernel` (without the row bound at `T04:357`) admits a complete
+run that changes that exterior cell (`final.mem.cell oob ≠ σ₀.cell oob`),
+violating frame preservation. No floating-point value is named. -/
+theorem quant_pinned_launch_clobbers_oob (rank : Rank) (gridSize m : Nat)
     (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
     (σ₀ : DistState)
     (hG : 0 < G) (hBM : 0 < BM) (hGN : G ≤ N) (hMod : m % BM ≠ 0) (hCover : m ≤ gridSize * BM)
     (hOutPlain : PlainRegion out) (hScPlain : PlainRegion outScale) (hTPlain : PlainRegion t)
     (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale)
     (hInit : QuantInit rank gridSize m σ₀)
-    (hSentinel : σ₀.cell ⟨.global rank, outScale, m * (N / G)⟩ ≠ MemCell.of .real (some 0)) :
-    ¬ ImplementsAll (quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w)
-        σ₀ (QuantPost out outScale t N G m hG rank σ₀) := by
-  intro hImpl
+    (hExterior : (σ₀.cell ⟨.global rank, outScale, m * (N / G)⟩).readAs .real = none) :
+    let l := quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w
+    ∃ sched final, Run l (l.initial σ₀) sched final ∧ Complete final ∧
+      final.mem.cell ⟨.global rank, outScale, m * (N / G)⟩ ≠
+        σ₀.cell ⟨.global rank, outScale, m * (N / G)⟩ := by
   obtain ⟨sched, final, hrun, hcomp, hclob⟩ :=
+    quant_pinned_launch_writes_oob_zero out outScale t N G BM rank gridSize m
+      symm reach w σ₀ hG hBM hGN hMod hCover hOutPlain hScPlain hTPlain hOT hST hOS hInit
+  refine ⟨sched, final, hrun, hcomp, fun heq => ?_⟩
+  have h1 := congrArg (fun c : MemCell => c.readAs .real) (hclob.symm.trans heq)
+  simp [MemCell.readAs_of_same, hExterior] at h1
+
+/-- On any `QuantInit` state whose exterior cell `out_scale[m * (N / G)]` does
+not hold a `.real` channel value (with `m % BM ≠ 0` and `0 < G ≤ N`), the pinned
+unrepaired K8 launch fails `ImplementsAll` against `QuantPost qE qS` for every
+choice of `qE, qS`. -/
+theorem quant_pinned_launch_state_not_implementsAll (rank : Rank) (gridSize m : Nat)
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (σ₀ : DistState)
+    (hG : 0 < G) (hBM : 0 < BM) (hGN : G ≤ N) (hMod : m % BM ≠ 0) (hCover : m ≤ gridSize * BM)
+    (hOutPlain : PlainRegion out) (hScPlain : PlainRegion outScale) (hTPlain : PlainRegion t)
+    (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale)
+    (hInit : QuantInit rank gridSize m σ₀)
+    (hExterior : (σ₀.cell ⟨.global rank, outScale, m * (N / G)⟩).readAs .real = none) :
+    let l := quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w
+    ∀ (qE : (Fin G → MemCell) → Fin G → MemCell) (qS : (Fin G → MemCell) → MemCell),
+      ¬ ImplementsAll l σ₀ (QuantPost out outScale t N G qE qS m hG rank σ₀) := by
+  intro l qE qS hImpl
+  obtain ⟨sched, final, hrun, hcomp, hne⟩ :=
     quant_pinned_launch_clobbers_oob out outScale t N G BM rank gridSize m symm reach w σ₀
-      hG hBM hGN hMod hCover hOutPlain hScPlain hTPlain hOT hST hOS hInit
+      hG hBM hGN hMod hCover hOutPlain hScPlain hTPlain hOT hST hOS hInit hExterior
   have hPost := hImpl.2 sched final hrun hcomp
   have hFrame := hPost.2.2 ⟨.global rank, outScale, m * (N / G)⟩
     (fun _ _ _ _ heq => by injection heq with _ hreg _; exact hOS hreg.symm)
@@ -3087,7 +3120,38 @@ theorem quant_pinned_launch_not_implementsAll (rank : Rank) (gridSize m : Nat)
       have hNG : 0 < N / G := Nat.div_pos hGN hG
       have hlt : r * (N / G) + g < m * (N / G) := row_major_lt hr hg
       omega)
-  exact hSentinel (hFrame.symm.trans hclob)
+  exact hne hFrame
+
+/-- **Original K8 negative control (refutation of the headline specification):**
+whenever `m % BM ≠ 0` and `0 < G ≤ N`, there exist NO group functions `qE, qS`
+for which the distributed launch of pinned `_quant_kernel` satisfies
+`ImplementsAll` against `QuantPost` across all `QuantInit` states. -/
+theorem quant_pinned_launch_not_implementsAll (rank : Rank) (gridSize m : Nat)
+    (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (hG : 0 < G) (hBM : 0 < BM) (hGN : G ≤ N) (hMod : m % BM ≠ 0) (hCover : m ≤ gridSize * BM)
+    (hOutPlain : PlainRegion out) (hScPlain : PlainRegion outScale) (hTPlain : PlainRegion t)
+    (hOT : out ≠ t) (hST : outScale ≠ t) (hOS : out ≠ outScale) :
+    let l := quantPinnedLaunch out outScale t N G BM rank gridSize symm reach w
+    ¬ ∃ (qE : (Fin G → MemCell) → Fin G → MemCell) (qS : (Fin G → MemCell) → MemCell),
+      ∀ init, QuantInit rank gridSize m init →
+        ImplementsAll l init (QuantPost out outScale t N G qE qS m hG rank init) := by
+  intro l
+  rintro ⟨qE, qS, hAll⟩
+  let σ₀ : DistState :=
+    { numRanks := rank + 1
+      cell := fun _ => MemCell.of .nat 1
+      context := fun _ =>
+        { regs := fun d sh n =>
+            match d, sh, n with
+            | .int, [], "m" => some (Tile.scalar (m : Int))
+            | _, _, _ => none
+          undef := fun _ _ => 0
+          numPids := fun _ => 0 } }
+  have hInit : QuantInit rank gridSize m σ₀ := fun _ _ => rfl
+  have hExt : (σ₀.cell ⟨.global rank, outScale, m * (N / G)⟩).readAs .real = none := rfl
+  exact quant_pinned_launch_state_not_implementsAll out outScale t N G BM rank gridSize m
+    symm reach w σ₀ hG hBM hGN hMod hCover hOutPlain hScPlain hTPlain hOT hST hOS
+    hInit hExt qE qS (hAll σ₀ hInit)
 
 end K8
 
@@ -3096,16 +3160,14 @@ end K8
 #axiomsClean pureGridLaunch_soundLaunch
 #axiomsClean pureGridLaunch_started_matches_ofBody
 #axiomsClean pureGridLaunch_judgment
-#axiomsClean k9_cta_exec
 #axiomsClean dequant_launch_sound
 #axiomsClean dequant_launch_final_memory
 #axiomsClean dequant_host_launch_final_memory
-#axiomsClean k8_fixed_cta_exec
 #axiomsClean quant_fixed_launch_sound
 #axiomsClean quant_fixed_launch_final_memory
 #axiomsClean quant_fixed_host_launch_final_memory
-#axiomsClean k8_pinned_cta_exec
 #axiomsClean quant_pinned_launch_clobbers_oob
+#axiomsClean quant_pinned_launch_state_not_implementsAll
 #axiomsClean quant_pinned_launch_not_implementsAll
 
 #print_trust_assumptions pureGridLaunch_soundLaunch
@@ -3116,6 +3178,7 @@ end K8
 #print_trust_assumptions quant_fixed_launch_final_memory
 #print_trust_assumptions quant_fixed_host_launch_final_memory
 #print_trust_assumptions quant_pinned_launch_clobbers_oob
+#print_trust_assumptions quant_pinned_launch_state_not_implementsAll
 #print_trust_assumptions quant_pinned_launch_not_implementsAll
 
 end VeriTile.Bench.T04.Proofs.QuantFinalMemory
