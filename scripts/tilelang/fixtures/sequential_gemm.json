@@ -6,68 +6,71 @@
   "sha256": "25d16f182bbe21d2cd0ea0edd9541b811120cba609c4d2c3aa4e800e8c946a99",
   "function": "matmul",
   "dimensions": {
-    "M": 128,
-    "N": 96,
-    "K": 64
+    "M": 81,
+    "N": 65,
+    "K": 37
   },
   "bindings": {
-    "block_M": 32,
+    "block_M": 16,
     "block_N": 32,
-    "block_K": 16
+    "block_K": 8
   },
   "excluded": [
     "random-number semantics",
     "dtype-only differences",
-    "annotations"
+    "tensor element values and numerical results",
+    "region extents and access modes",
+    "buffer strides",
+    "scheduling annotations: loop num_stages and T.Pipelined versus T.serial, block reads/writes and attributes other than tl.launch_threads, function attributes"
   ],
   "structure": {
     "buffers": {
       "A": [
         "global",
         [
-          128,
-          64
+          81,
+          37
         ]
       ],
       "B": [
         "global",
         [
-          64,
-          96
+          37,
+          65
         ]
       ],
       "C": [
         "global",
         [
-          128,
-          96
+          81,
+          65
         ]
       ],
       "A_shared": [
         "shared.dyn",
         [
-          32,
-          16
+          16,
+          8
         ]
       ],
       "B_shared": [
         "shared.dyn",
         [
-          16,
+          8,
           32
         ]
       ],
       "C_local": [
         "local.fragment",
         [
-          32,
+          16,
           32
         ]
       ]
     },
     "launch": {
       "blockIdx.x": 3,
-      "blockIdx.y": 4,
+      "blockIdx.y": 6,
       "threadIdx.x": 128,
       "threadIdx.y": 1,
       "threadIdx.z": 1
@@ -75,36 +78,84 @@
     "body": [
       [
         "fill",
-        "C_local",
+        [
+          "C_local",
+          [
+            "0",
+            "0"
+          ]
+        ],
         0.0
       ],
       [
         "loop",
         "serial",
         0,
-        4,
+        5,
         [
           [
             "copy",
-            "A",
-            "A_shared"
+            [
+              "A",
+              [
+                "16*blockIdx.y",
+                "8*loop0"
+              ]
+            ],
+            [
+              "A_shared",
+              [
+                "0",
+                "0"
+              ]
+            ]
           ],
           [
             "copy",
-            "B",
-            "B_shared"
+            [
+              "B",
+              [
+                "8*loop0",
+                "32*blockIdx.x"
+              ]
+            ],
+            [
+              "B_shared",
+              [
+                "0",
+                "0"
+              ]
+            ]
           ],
           [
             "gemm",
-            "A_shared",
-            "B_shared",
-            "C_local",
+            [
+              "A_shared",
+              [
+                "0",
+                "0"
+              ]
+            ],
+            [
+              "B_shared",
+              [
+                "0",
+                "0"
+              ]
+            ],
+            [
+              "C_local",
+              [
+                "0",
+                "0"
+              ]
+            ],
             {
               "transpose_A": 0,
               "transpose_B": 0,
-              "M": 32,
+              "M": 16,
               "N": 32,
-              "K": 16,
+              "K": 8,
               "policy": 0,
               "clear_accum": 0,
               "mbar": 0,
@@ -116,8 +167,20 @@
       ],
       [
         "copy",
-        "C_local",
-        "C"
+        [
+          "C_local",
+          [
+            "0",
+            "0"
+          ]
+        ],
+        [
+          "C",
+          [
+            "16*blockIdx.y",
+            "32*blockIdx.x"
+          ]
+        ]
       ]
     ]
   }

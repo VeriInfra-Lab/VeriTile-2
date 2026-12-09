@@ -1,14 +1,16 @@
 """Sign-off witness for the pinned pre-LowerTileOp structural comparison (#91).
 
 The committed sequential_gemm.json fixes source/function, TileLang/TVM pins,
-root 8, M/N/K=128/96/64, and block_M/block_N/block_K=32/32/16. No parameter
-is universally quantified. The live second instantiation also exercises tails.
-A and B are tensor placeholders with source defaults fp16 and fp32 accumulation.
-Their elements are never sampled. The observed grid is 3 by 4 with 128 threads
-per block and four serial k iterations. bx/by/k are bound indices. The
-observation is the launch, buffer map and ordered nested operator tree.
-The two independent edits below test both order sensitivity and the exclusion
-of buffer-region indices; no equality of numerical outputs is asserted.
+root 8, M/N/K=81/65/37, and block_M/block_N/block_K=16/32/8. No parameter
+is universally quantified. Every dimension has a tail, and the three block
+sizes, the 3 by 6 grid and the five serial k iterations are pairwise distinct
+where they could be confused. The live second instantiation is the exactly
+divisible 128/96/64 with 32/32/16. A and B are tensor placeholders with source
+defaults fp16 and fp32 accumulation. Their elements are never sampled. bx/by/k
+are bound indices. The observation is the launch, buffer map and ordered nested
+operator tree with region start indices as affine forms in blockIdx.x/y and the
+loop counter. The two independent edits below test order sensitivity and region
+start sensitivity; no equality of numerical outputs is asserted.
 
 Offline fixture regressions, plus live tests when a pinned checkout is provided:
 
@@ -117,10 +119,13 @@ class Correspondence(unittest.TestCase):
         result = self.check(self.artifact)
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = json.loads(result.stdout)["structure"]
-        self.assertEqual(actual["buffers"]["A_shared"], ["shared.dyn", [32, 16]])
-        self.assertEqual(actual["launch"]["blockIdx.y"], 4)
-        self.assertEqual(actual["body"][1][0:4], ["loop", "serial", 0, 4])
+        self.assertEqual(actual["buffers"]["A_shared"], ["shared.dyn", [16, 8]])
+        self.assertEqual(actual["launch"]["blockIdx.x"], 3)
+        self.assertEqual(actual["launch"]["blockIdx.y"], 6)
+        self.assertEqual(actual["body"][1][0:4], ["loop", "serial", 0, 5])
         self.assertEqual([e[0] for e in actual["body"][1][4]], ["copy", "copy", "gemm"])
+        self.assertEqual(actual["body"][1][4][0][1], ["A", ["16*blockIdx.y", "8*loop0"]])
+        self.assertEqual(actual["body"][2][2], ["C", ["16*blockIdx.y", "32*blockIdx.x"]])
 
     def test_second_instantiation(self):
         if CHECKOUT is None:
@@ -128,14 +133,15 @@ class Correspondence(unittest.TestCase):
         replay = self.check(self.artifact, live=True)
         self.assertEqual(replay.returncode, 0, replay.stderr)
         other = self.out / "other.json"
-        self.export(other, "--dimensions", '{"M":81,"N":65,"K":47}',
-                    "--bindings", '{"block_M":16,"block_N":32,"block_K":16}')
+        self.export(other, "--dimensions", '{"M":128,"N":96,"K":64}',
+                    "--bindings", '{"block_M":32,"block_N":32,"block_K":16}')
         result = self.check(other, live=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         actual = json.loads(result.stdout)["structure"]
-        self.assertEqual(actual["buffers"]["A"], ["global", [81, 47]])
-        self.assertEqual(actual["launch"]["blockIdx.y"], 6)
-        self.assertEqual(actual["body"][1][3], 3)
+        self.assertEqual(actual["buffers"]["A"], ["global", [128, 64]])
+        self.assertEqual(actual["launch"]["blockIdx.y"], 4)
+        self.assertEqual(actual["body"][1][3], 4)
+        self.assertEqual(actual["body"][1][4][1][1], ["B", ["16*loop0", "32*blockIdx.x"]])
 
     def test_deliberately_altered_lean_terms(self):
         for alternative, marker in (("dropCopy", "copy"), ("changeScope", "local.fragment"),
@@ -158,14 +164,15 @@ class Correspondence(unittest.TestCase):
         self.assertIn("A_shared", swapped.stderr)
         self.assertIn("B_shared", swapped.stderr)
 
+        # Region starts are observed (#91 D2), so the redirected store is rejected.
         redirected = compare("wrongColumn")
-        self.assertEqual(redirected.returncode, 0, redirected.stderr)
-        original = json.loads(self.artifact.read_text())
-        self.assertEqual(json.loads(redirected.stdout)["structure"], original["structure"])
-        self.assertGreater(original["structure"]["launch"]["blockIdx.x"], 1)
+        self.assertEqual(redirected.returncode, 1, redirected.stdout + redirected.stderr)
+        self.assertIn("structural mismatch", redirected.stderr)
+        self.assertIn("32*blockIdx.x", redirected.stderr)
+        self.assertGreater(json.loads(self.artifact.read_text())["structure"]["launch"]["blockIdx.x"], 1)
 
     def test_fixture_mutations(self):
-        for mutation in ("launch", "loop", "transpose_B", "clear_accum", "policy", "C_col"):
+        for mutation in ("launch", "loop", "start", "transpose_B", "clear_accum", "policy", "C_col"):
             with self.subTest(mutation=mutation):
                 obj = json.loads(self.artifact.read_text())
                 structure = obj["structure"]
@@ -175,6 +182,9 @@ class Correspondence(unittest.TestCase):
                     axes["blockIdx.x"], axes["blockIdx.y"] = axes["blockIdx.y"], axes["blockIdx.x"]
                 elif mutation == "loop":
                     loop[3] += 1
+                elif mutation == "start":
+                    starts = loop[4][0][1][1]
+                    starts.reverse()
                 else:
                     loop[4][-1][-1][mutation] = 1
                 altered = self.out / "altered.json"

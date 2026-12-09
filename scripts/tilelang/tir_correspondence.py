@@ -5,11 +5,14 @@
 The default public Lean entry selects sequential GEMM (root 8). Build
 tests.lean.TileLangPinnedRoots and VeriTile.TileLang.DSL.Params in the active checkout.
 The comparison covers the launch domain, buffer names/scopes/shapes, ordered tile
-operations and their buffer operands, and nested serial loop bounds. GEMM transpose flags, tile dimensions, warp policy, accumulator mode, barrier and output
-coordinates are compared. Region access modes and index expressions, and numerical results are outside this structural observation.
-Random-number semantics, dtype-only differences and scheduling annotations are excluded.
+operations, their buffer operands and region start indices, and nested serial loop
+bounds. Starts are affine forms over the launch indices (blockIdx.x/y/z, named by tag)
+and serial loop counters (loop0, loop1, ... by depth). GEMM transpose flags, tile
+dimensions, warp policy, accumulator mode, barrier and output coordinates are compared.
+The exclusion list (export_tir.EXCLUSIONS) names what is not observed.
 Unknown statement forms are rejected. Program.signature supplies the symbolic dimensions
 and tensor shapes; Python instantiates the symbolic extents with the artifact's M/N/K.
+MODEL names the facts that come from this comparer, not from the Lean term.
 Use --check for standard-library replay of the checked-in fixture. The --checkout
 mode independently re-exports a normalized fixture or reads a raw TVM artifact.
 """
@@ -30,6 +33,11 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE = "tests.lean.TileLangPinnedRoots"
 FIXTURE = Path(__file__).with_name("fixtures") / "sequential_gemm.json"
 PROGRAM = "VeriTile.TileLang.PinnedRoots.programs"
+MODEL = ["GEMM scalar slots: transpose flags, policy, clear_accum, mbar and C_row/C_col "
+         "are comparer defaults; M/N/K are read from the operand buffer shapes",
+         "T.ceildiv is evaluated by the comparer for grid and loop extents",
+         "global M/N/K extents are the artifact's dimension values",
+         "T.clear is modeled as a fill with 0.0"]
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9']*(\.[A-Za-z_][A-Za-z_0-9']*)*")
 
 
@@ -102,12 +110,31 @@ def number(node, dims):
     raise ValueError(f"non-concrete extent {node}")
 
 
-def lean_buffer(node):
+def lean_index(node, dims, env):
+    kind, data = tag(node)
+    if kind == "integer":
+        return {"": data["n"]}
+    if kind == "ident":
+        name = data["id"]
+        return {env[name]: 1} if name in env else {"": dims[name]}
+    if kind == "binary" and data["op"] in ("add", "sub", "mul"):
+        return exporter.combine(data["op"], lean_index(data["x"], dims, env),
+                                lean_index(data["y"], dims, env))
+    raise ValueError(f"unsupported region start {node}")
+
+
+def lean_buffer(node, buffers, dims, env):
     kind, data = tag(node)
     if kind == "ident":
-        return data["id"]
+        return [data["id"], ["0"] * len(buffers[data["id"]][1])]
     if kind == "index":
-        return data["buffer"]
+        starts = []
+        for coord in data["coords"]:
+            ckind, c = tag(coord)
+            if ckind != "atIndex":
+                raise ValueError(f"unsupported region coordinate {coord}")
+            starts.append(exporter.affine(lean_index(c["value"], dims, env)))
+        return [data["buffer"], starts]
     raise ValueError(f"expected a buffer operand: {node}")
 
 
@@ -126,7 +153,7 @@ def lean_structure(bound, dims):
         _, seq = tag(shape)
         buffers[name] = [scope, [number(x, dims) for x in seq["xs"]]]
 
-    def body(statements):
+    def body(statements, env, depth):
         events = []
         for stmt in statements:
             kind, s = tag(stmt)
@@ -160,13 +187,16 @@ def lean_structure(bound, dims):
                     raise ValueError("launch must have 1–3 block axes")
                 threads = keywords(args).get("threads", {"integer": {"n": 128}})
                 axes.update({"threadIdx.x": number(threads, dims), "threadIdx.y": 1, "threadIdx.z": 1})
-                events.extend(body(s["body"]))
+                binders = dict(zip(s["binders"], [f"blockIdx.{a}" for a in "xyz"[:len(pos(args))]], strict=True))
+                events.extend(body(s["body"], {**env, **binders}, depth))
             elif kind == "loop":
                 if s["iterator"] not in ("T.Pipelined", "T.serial"):
                     raise ValueError(f"unsupported loop {s['iterator']}")
                 only_keywords(s["args"], ["num_stages"])
                 [bound] = pos(s["args"])
-                events.append(["loop", "serial", 0, number(bound, dims), body(s["body"])])
+                [var] = s["binders"]
+                events.append(["loop", "serial", 0, number(bound, dims),
+                               body(s["body"], {**env, var: f"loop{depth}"}, depth + 1)])
             elif kind == "invoke":
                 callee = s["callee"]
                 expected = {"T.clear": ("fill", 1), "T.gemm": ("gemm", 3), "T.copy": ("copy", 2)}
@@ -175,11 +205,11 @@ def lean_structure(bound, dims):
                 args = pos(s["args"])
                 if len(args) != count:
                     raise ValueError(f"unexpected {callee} arity")
-                operands = [lean_buffer(x) for x in args]
+                operands = [lean_buffer(x, buffers, dims, env) for x in args]
                 if op == "fill":
                     operands.append(0.0)
                 elif op == "gemm":
-                    a, b, result = (buffers[name][1] for name in operands)
+                    a, b, result = (buffers[name][1] for name, _starts in operands)
                     m, k = a
                     inner, n = b
                     if inner != k or result != [m, n]:
@@ -189,13 +219,14 @@ def lean_structure(bound, dims):
                                      "C_row": 0, "C_col": 0})
                 events.append([op, *operands])
             elif kind == "ret":
-                if lean_buffer(s["value"]) not in buffers:
+                _, ret = tag(s["value"])
+                if ret.get("id", ret.get("buffer")) not in buffers:
                     raise ValueError("return names an unknown buffer")
             else:
                 raise ValueError(f"unsupported Lean statement {kind}")
         return events
 
-    events = body(proc["function"]["body"])
+    events = body(proc["function"]["body"], {}, 0)
     for tensor in signature["params"] + signature["created"]:
         shape = []
         for dim in tensor["shape"]:
@@ -260,7 +291,8 @@ def main():
                          module=args.lean_module, program=args.lean_program, index=index)
     except (ValueError, KeyError, TypeError, IndexError) as error:
         parser.exit(1, f"{error}\n")
-    print(json.dumps({"pin": exporter.PIN, "tvm": exporter.TVM_PIN, "structure": report, "excluded": exporter.EXCLUSIONS}, indent=2))
+    print(json.dumps({"pin": exporter.PIN, "tvm": exporter.TVM_PIN, "structure": report, "excluded": exporter.EXCLUSIONS,
+                      "comparer_model": MODEL}, indent=2))
 
 
 if __name__ == "__main__":
