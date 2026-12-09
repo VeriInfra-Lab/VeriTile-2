@@ -16,7 +16,9 @@ derives the association law. The six-lane kernel instances use the reported
 FP32 `add_assoc` rule and nothing else; with the empty table each claim is
 refuted, because no step of `≡[[]]` changes the term stored in the output cell.
 A schedule that changes the lane order (needs the exchange rule) and multi-program
-split-K with atomics are not covered here. -/
+split-K with atomics are not covered here. No generic Stream-K chunk generator from
+(tiles, iterations, workers) is given: the Stream-K case is one hand-cut instance
+of `chunked`. -/
 
 namespace VeriTile.Equiv.Optimization
 open Triton Dist
@@ -420,7 +422,9 @@ def sequential (first : Fin n) (rest : List (Fin n)) : ReductionTree n :=
 sequentially by one worker; the partial sums are then added in chunk order.
 Split-K cuts the lanes of an output into chunks of equal width. Stream-K splits
 all iterations of all tiles evenly over its workers, which cuts one tile into the
-uneven pieces that different workers own; its fix-up adds them in this order. -/
+uneven pieces that different workers own, when its fix-up adds them in this
+order; a fix-up in another order (for example through atomics) changes the lane
+order and needs the exchange rule. -/
 def chunked (first : Fin n × List (Fin n)) (rest : List (Fin n × List (Fin n))) :
     ReductionTree n :=
   rest.foldl (fun acc c => .add acc (sequential c.1 c.2)) (sequential first.1 first.2)
@@ -769,6 +773,7 @@ theorem tree_needs_rules : ¬ Spec.Equiv (treeIO loop) (treeIO tree) [] := by
 #axiomsClean streamK_needs_rules
 #axiomsClean tree_needs_rules
 #print_trust_assumptions splitKReorder
+#print_trust_assumptions streamKReorder
 #print_trust_assumptions treeReorder
 
 end SixLanes
