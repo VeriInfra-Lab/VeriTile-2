@@ -203,7 +203,7 @@ def sampledOutcomes (v : Variant) (seed count : Nat) : List Observation :=
 -- `sampledFinals_sub`, here all of them).
 #guard (variants 1).all fun v => sampledOutcomes v 1 20 == (report v).finals
 -- Two inputs through the one slot, unreduced, where the exhaustive search has tens of
--- thousands of complete schedules: the sampled schedules complete with the one final state.
+-- thousands of complete schedules: the complete sampled schedules end in the one final state.
 #guard (variants 2).all fun v => sampledOutcomes v 3 20 == expected 2
 
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_sound
