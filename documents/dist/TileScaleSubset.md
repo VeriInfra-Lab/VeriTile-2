@@ -3,7 +3,8 @@
 The selected DeepEP version 1 intranode port uses remote copies, loads, stores,
 waits and two distinct block rendezvous. The six distributed MoE ports have
 no source file at the selected revision. The table records the S2 interpretation
-for each call. Front-end elaboration and allreduce parsing belong to #94.
+for each call. Front-end elaboration and parsing of these call sites belong to
+#94; the multimem call sites of the allreduce example belong to #221.
 
 ## Source and evidence
 
@@ -62,6 +63,30 @@ The checker reads the three committed blobs, compares each call and its source l
 | `put_block`, `get_block`, `get_warp` | Same-named `copyCells` row, plain reads and writes, W1. E-TS1, E-TS3. | Peer address plus ordinary accesses. No SHMEM completion may be inferred. None occurs in D, C or L. |
 | `wait_eq`, `wait_gt`, `wait_le`, `wait_lt` | Same-named comparison row. The documented GPU/system acquire interpretation needs the supported mode under A1(c); E-TS6, E-TS13. None occurs in D, C or L. A6 at the port pin covers only NE and GE. | A Triton-distributed word wait can observe equality under its equality reading. GT, LE and LT have no direct counterpart in the documented `dl.wait` row. |
 | `get_rank`, `get_num_ranks` | Same-named `pureValue` rows. No event, scope or order. E-TS2. | `dl.rank`, `dl.num_ranks`. Neither appears in D, C or L. The [allreduce example at the API pin](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/allreduce/example_multimem_allreduce.py#L81) uses `get_rank` at lines 81 and 109. |
+
+## Instantiation theorems
+
+[Scale/Comm.lean](../../VeriTile/TileLang/Scale/Comm.lean) compares the rows
+above with the Triton-distributed rows of the same
+[instantiation table](../../VeriTile/Dist/Event/Instances.lean). Its inputs are
+evaluated operands. Parsing these calls through the `tilescale { }` grammar is
+not covered yet; the parser test in
+[ScaleFrontend.lean](../../tests/lean/tilelang/ScaleFrontend.lean) records that
+the calls are still rejected.
+
+| TileScale spelling | Theorem | Triton-distributed counterpart |
+| --- | --- | --- |
+| `get_rank`, `get_num_ranks` | `get_rank_eq_dl`, `get_num_ranks_eq_dl` | `dl.rank`, `dl.num_ranks`. Both rows emit no event. |
+| `put_block`, `get_block`, `put_warp`, `get_warp` | `copy_lane_eq_ld_st` | Each lane is the plain `ld` of the source cell followed by the plain `st` of the destination cell (`Rows.LanguageExtra`). The peer address comes from `dl.symm_at`, which emits no event. |
+| `wait_eq`, `wait_ge` with `ACQUIRE` | `wait_eq_dl` | The single observation of a one-word `dl.wait` under the equality or greater-or-equal reading, at the same scope. The returned token is not compared. |
+| `wait_ne`, `wait_gt`, `wait_le`, `wait_lt` | `wait_other_no_dl` | None. No observation of any `dl.wait` equals theirs. |
+| `sync_blocks`, `barrier_blocks` | listed in `noCounterpart` | None, as in the first table. |
+
+`waitMode` reads the wait strings as the API pin does: it upper-cases them
+and accepts `SYS` or `GPU` and `ACQUIRE` or `VOLATILE`. `ACQUIRE` is an atomic
+acquire at that scope under A1, clause (c). `VOLATILE` is a poll by plain
+loads (W1), as for `ld` in [Scale/Mem.lean](../../VeriTile/TileLang/Scale/Mem.lean).
+Any other string produces no event.
 
 ## Distributed MoE ports
 
