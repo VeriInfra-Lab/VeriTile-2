@@ -695,6 +695,7 @@ globs = [
   "tests.lean.dist.T01SourceExit",
   "tests.lean.dist.T01WholeBridge",
   "tests.lean.dist.T01WholeJudgment",
+  "tests.lean.dist.T01WholeAppendixCorrespondence",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
   "tests.lean.dist.Tutorial03Publication",
@@ -929,6 +930,11 @@ globs = ["bench.nanogpt.grad_clip.+"]
 [[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyC1"
+globs = ["tests.interp.FamilyC1"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
