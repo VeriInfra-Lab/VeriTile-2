@@ -21,10 +21,20 @@ fixes the following reading, each point stated in a definition below.
 
 - A barrier counts its completed phases. `mbarrier_wait_parity(b, p)` passes when
   the parity bit of that count differs from the operand `p` (`Reading.passes`).
-  The pinned docstring says only "Wait for memory barrier parity condition", so
-  an operand other than 0 or 1 is read in two ways (`Reading`).
+  The pinned docstring says only "Wait for memory barrier parity condition". The
+  pinned CUDA lowering passes the operand unchanged to PTX
+  `mbarrier.try_wait.parity` (`src/cuda/codegen/codegen_cuda.cc:2906-2912`,
+  `src/tl_templates/cuda/barrier.h:34-48`), and PTX ISA 9.5 tests "the integer
+  parity of the operand phaseParity": the `lowBit` reading. No source supports
+  the `exact` reading; it is kept only to show what the ticket's "fails for
+  every `num_stages ≠ 2`" needs. The A19 assumption staged in #1407 gives an
+  operand other than 0 or 1 no reading at all.
 - A warp group arrives as one: the arrival count 128 of `mbarrier_list` is the
   group's thread count, so one group arrival is all the arrivals of a phase.
+- `T.gemm` is synchronous (pinned `tilelang/language/gemm_op.py:171-175`: "the
+  default synchronous GEMM interface"; with WGMMA lowering TileLang inserts the
+  wait), so the consumer's read of the slot ends before its arrival on the
+  empty barrier (`ConsumerPc.read` lasts until `consumerRelease`).
 - The two copies of one iteration are one transfer (`pending`); they name the
   same slot and the same barrier. A full phase completes once the producer has
   arrived and the transfer has landed (`complete`). An empty phase completes on
@@ -39,9 +49,11 @@ either reading); `upstream_exact_rejected`, `upstream_lowBit_odd_rejected`,
 namespace VeriTile.Dist.MbarrierRing
 
 /-- How `mbarrier_wait_parity` reads an operand other than 0 or 1. With `lowBit`
-only bit 0 of the operand counts; with `exact` the operand is compared as a
-number with the phase bit, so 2 or 3 never matches and the wait passes at once.
-The two readings agree on the operands 0 and 1. -/
+only bit 0 of the operand counts: PTX ISA 9.5 tests "the integer parity of the
+operand phaseParity", and the pinned lowering passes the operand unchanged. With
+`exact` the operand is compared as a number with the phase bit, so 2 or 3 never
+matches and the wait passes at once; no source supports `exact`. The two
+readings agree on the operands 0 and 1. -/
 inductive Reading where
   | lowBit
   | exact
@@ -484,6 +496,21 @@ theorem sound_safe (hk : k.Sound) {s : State k.stages} (h : k.Reachable s) :
     exact lt_of_uses hpos x s.j b (by rw [← hs]; rfl) (by omega)
   · have := full_le_issued inv b; have := inv.issued_le b; omega
 
+/-- The producer side of the lag: while the producer is before its empty wait
+for iteration `i`, the empty barrier of slot `i % num_stages` has completed
+`i / num_stages - 1` or `i / num_stages` phases. -/
+theorem sound_producer_lag (hk : k.Sound) {s : State k.stages} (h : k.Reachable s)
+    (hw : s.pp = .wait) :
+    s.i / k.stages ≤ s.empty (k.slot s.i) + 1 ∧ s.empty (k.slot s.i) ≤ s.i / k.stages := by
+  have inv := inv_reachable hk h
+  have hiss : issued s = s.i := by simp [issued, hw]
+  have hu := uses_slot (ns := k.stages) s.i (k.slot s.i) rfl
+  have h1 := inv.issued_le (k.slot s.i)
+  have h2 := inv.released_le (k.slot s.i)
+  have h3 := full_le_issued inv (k.slot s.i)
+  rw [hiss] at h1 h3
+  omega
+
 end Kernel
 
 /-! ## The kernel with the parity written `% 2` -/
@@ -613,8 +640,9 @@ def upstream (ns : Nat) (hns : 0 < ns) (n : Nat) (r : Reading) : Kernel where
   fullParity ko := ko / ns % ns
   emptyParity ko := (ko / ns % ns) ^^^ 1
 
-/-- With the exact reading, the pinned parity fails for every `num_stages ≠ 2`:
-some schedule of `2 * ns + 1` iterations reads a slot early. -/
+/-- With the exact reading (which no source supports), the pinned parity fails
+for every `num_stages ≠ 2`: with more than `2 * ns` iterations some schedule
+reads a slot early. -/
 theorem upstream_exact_rejected (ns : Nat) (hns : 0 < ns) (h2 : ns ≠ 2) (n : Nat)
     (hn : 2 * ns < n) :
     ∃ s, (upstream ns hns n .exact).Reachable s ∧
