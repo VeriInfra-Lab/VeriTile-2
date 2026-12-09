@@ -908,6 +908,10 @@ name = "NanoGPTAllReduceTritonDist"
 globs = ["bench.nanogpt.allreduce.+"]
 
 [[lean_lib]]
+name = "NanoGPTGenerateTopK"
+globs = ["bench.nanogpt.generate.topk.+"]
+
+[[lean_lib]]
 name = "InterpFamilyA2"
 globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
