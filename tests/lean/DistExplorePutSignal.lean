@@ -15,6 +15,8 @@ rank 1 loads `data` and stores what it read into `out`. Each source event is its
   delivered (`PendingFence`), and orders the delivery of two blocking puts to one rank
   (`FencedBefore`); an atomic fence in the same place does neither. -/
 import VeriTile.Dist.Explore.Exhaustive
+import VeriTile.Dist.Explore.Sample
+import VeriTile.Dist.Explore.Trace
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
 
@@ -183,6 +185,32 @@ def ascending : List Nat → Bool
   let cs := completed (fencedPuts false)
   cs.any (ascending ∘ tickets) && cs.any fun c => !ascending (tickets c)
 
+-- C-I2.2 (#141): seeded sampling and the trace printer.
+def sampledOutcomes (script : Agent → List Step) (seed count : Nat) : List Observation :=
+  sampledFinals (explorable script) initial obs fuel seed count
+
+-- Without the wait both final states are sampled, and they are the exhaustive ones
+-- (a subset by `sampledFinals_sub`).
+#guard
+  let s := sampledOutcomes (putSignal { waits := false }) 5 30
+  s.length == 2 && s.all (report (putSignal { waits := false })).finals.contains
+-- The same seed reproduces the outcomes in the same order.
+#guard sampledOutcomes (putSignal { waits := false }) 5 30 == sampledOutcomes (putSignal { waits := false }) 5 30
+
+def witness : Schedule := ((report (putSignal {})).witnesses.head?).getD []
+def printed : String := interleaving (explorable (putSignal {})) initial witness
+
+#eval IO.println printed
+-- One line per move: the initiation, its delivery, then the wait it releases.
+#guard
+  let ls := printed.splitOn "\n"
+  !witness.isEmpty && ls.length == witness.length &&
+    ls[1]? == some "2. r0.cta[0] group: initiate [src[0]@rank0] -> [data[0]@rank1], then signal[0]@rank1 = 1 (shmem release)" &&
+    ls[4]? == some "5. r0.cta[0] delivery1: [src[0]@rank0] -> [data[0]@rank1], then signal[0]@rank1 = 1 (shmem release)" &&
+    ls[5]? == some "6. r1.cta[16] group: wait signal[0]@rank1 >= 1 (atomic sys acquire)"
+-- A choice that is not a move ends the trace.
+#guard (interleaving (explorable (putSignal {})) initial [.delivery 99]).endsWith "(not a move here; trace ends)"
+
 #axiomsClean VeriTile.Dist.Explore.deliverC_sound
 #axiomsClean VeriTile.Dist.Explore.deliverC_complete
 #axiomsClean VeriTile.Dist.Explore.pendingFenceB_iff
@@ -194,5 +222,8 @@ def ascending : List Nat → Bool
 #axiomsClean VeriTile.Dist.Explore.explore_complete
 #print_trust_assumptions VeriTile.Dist.Explore.Explorable.moves_complete
 #print_trust_assumptions VeriTile.Dist.Explore.explore_complete
+#axiomsClean VeriTile.Dist.Explore.walk_mem_leaves
+#axiomsClean VeriTile.Dist.Explore.sampledFinals_sub
+#print_trust_assumptions VeriTile.Dist.Explore.sampledFinals_sub
 
 end VeriTile.Tests.DistExplorePutSignal
