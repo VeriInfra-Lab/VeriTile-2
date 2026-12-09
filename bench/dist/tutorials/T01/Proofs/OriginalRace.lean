@@ -19,10 +19,10 @@ a `gpu` scope covers no pair of agents on different ranks, so the consumer's
 acquire pairs with no release of the producer (`Mode.Pairs`), and the two signal
 accesses are not atomic for each other (`Mode.AtomicFor`). The no-order lemma
 `first_stays` uses only that fact about the consumer's acquires, besides the
-singleton CTA rosters and the absence of deliveries. In the fixed launch only
-Appendix A change 1 (`gpu` to `sys` waits) restores an edge: `__fence` gives no
-synchronization edge (W2) and the token dependency of change 3 is not an HB
-edge. So this result shows that the judgment detects the scope defect; it does
+singleton CTA rosters and the absence of deliveries. Inference (argued from the
+HB edge kinds, not proved): only Appendix A change 1 (`gpu` to `sys` waits)
+restores an edge, since `__fence` gives no synchronization edge (W2) and the
+token dependency of change 3 is not an HB edge. So this result shows that the judgment detects the scope defect; it does
 not separate source defects 2 and 3, and it says nothing about hardware. It is
 stated for `hostState` and the EQ reading only. -/
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
