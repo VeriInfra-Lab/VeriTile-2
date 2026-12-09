@@ -5,7 +5,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! Clients of `GridEquiv.of_tiles` (#239). A two-block grid storing at `out[pid]` and a
 one-block grid storing both cells are equivalent on the two output cells, and both
 observations are attained. On the negative side, two blocks that each increment
-`out[0]` satisfy every premise except independence, and the conclusion fails against
+`out[0]` satisfy every stated premise except independence (the `observes` premise for
+`readZero` holds trivially and is not restated), and the conclusion fails against
 the one-block launch of the same kernel. -/
 
 namespace VeriTile.Tests.GridTiles
@@ -182,7 +183,8 @@ private def zeros : BlockState := { (default : BlockState) with mem := fun _ _ =
 private def readZero (m : RegionName → Nat → MemCell) := m out 0
 
 /-- Every premise of `GridEquiv.of_tiles` except independence of the two-block side
-holds, and the conclusion fails: two increments give 2, one increment gives 1. -/
+holds (the `observes` premise for `readZero` holds trivially and is not restated as a
+conjunct), and the conclusion fails: two increments give 2, one increment gives 1. -/
 theorem overlap_not_equiv :
     AllOrdersSucceed .triv bump (.grid two) zeros ∧ AllOrdersSucceed .triv bump (.grid one) zeros ∧
     (bumpFrame one zeros).Independent ∧
