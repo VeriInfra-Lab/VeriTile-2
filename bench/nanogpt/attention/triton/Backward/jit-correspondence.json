@@ -51,19 +51,6 @@
         "D",
         "Bk",
         "N_CTX"
-      ],
-      "readPorts": [
-        "qReg",
-        "kReg",
-        "vReg",
-        "dOReg",
-        "lseReg",
-        "dQReg"
-      ],
-      "writePorts": [
-        "dQReg",
-        "dKReg",
-        "dVReg"
       ]
     },
     "expected_call_bindings": {

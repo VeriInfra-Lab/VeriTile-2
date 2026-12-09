@@ -1,6 +1,7 @@
 import bench.nanogpt.attention.triton.Backward.RealCorrect
 import bench.nanogpt.attention.triton.Backward.CausalNonzero
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! The source kernel on the two-token instance of `CausalNonzero`: Q = dO = 1,
 K = V = (0, 1), scale 1 and the true causal log-sum-exp. -/
@@ -79,5 +80,6 @@ theorem backward_correct_witness :
 #axiomsClean lookahead_lse
 #axiomsClean lookahead_fails
 #axiomsClean backward_correct_witness
+#print_trust_assumptions VeriTile.Bench.NanoGPT.Attention.Backward.backward_correct
 
 end VeriTile.Bench.NanoGPT.Attention.Backward.Tests

@@ -12,8 +12,6 @@ def signature : CallSignature where
     ("lseReg", .fp32), ("dQReg", .fp32), ("dKReg", .fp32), ("dVReg", .fp32)]
   scalars := [("scale", .fp32)]
   constexpr := ["M", "D", "Bk", "N_CTX"]
-  readPorts := ["qReg", "kReg", "vReg", "dOReg", "lseReg", "dQReg"]
-  writePorts := ["dQReg", "dKReg", "dVReg"]
 
 def causal_backward (qReg kReg vReg dOReg lseReg dQReg dKReg dVReg : RegionName) (scale : ℝ)
     (M D Bk N_CTX : Nat) : ComputeKernel :=
