@@ -28,8 +28,8 @@ would not exercise the source entry.
 | `int8_quantization` | `_per_block_int8_repaired` writes int8 `X_int8`. |
 | `int_scaled_matmul` | `matmul_kernel_with_block_pointers` reads int8 `a_ptr` and `b_ptr` and writes int32 `c_ptr`. |
 | `lora_expand_gemv` | `_bgmv_expand_kernel` reads FP16 or BF16 `lora_ptr` in every kept profile (`LoraExpandGemv.Branches.weightFormat`); the host requires FP16 weights. |
-| `matmul_dequant_int4` | `matmul4_kernel` reads FP16 `a_ptr` and `scales_ptr` and writes FP16 `c_ptr`; the host requires FP16 for these tensors. |
-| `matmul_dequantize` | `matmul4_kernel` reads FP16 `a_ptr` and writes FP16 `c_ptr`; the host requires FP16 for both. |
+| `matmul_dequant_int4` | `matmul4_kernel` reads FP16 `a_ptr` and `scales_ptr` and writes FP16 `c_ptr`; the host requires FP16 for these tensors. The secondary `dequantize_kernel` (FP32 storage, int32 packed weights) is inside the ABI; it is a secondary entrypoint and is deferred to #900 under convention 3a. |
+| `matmul_dequantize` | `matmul4_kernel` reads FP16 `a_ptr` and writes FP16 `c_ptr`; the host requires FP16 for both. The secondary `dequantize_kernel` (FP32 storage, int32 packed weights) is inside the ABI; it is a secondary entrypoint and is deferred to #900 under convention 3a. |
 | `matmul_dequantize_int4` | `matmul4_kernel` reads FP16 `a_ptr` and `scales_ptr` and writes FP16 `c_ptr`; the host requires FP16 for these tensors. |
 | `matmul_leakyrelu` | `matmul_kernel` writes FP16 `c_ptr` in every storage instantiation. |
 | `matmul_leakyrelu_fp8` | `matmul_kernel` writes FP16 `c_ptr`. |
