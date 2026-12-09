@@ -315,6 +315,7 @@ A dependency on a component is reported under its owner's registered name
 even when the enclosing proposition is not mentioned. -/
 def builtinTrustAssumptionComponents : Array (Name × Name) :=
   #[ (``Assumption.same_rank_current_stream_order, ``CurrentStreamOrder.ordered),
+     (``Assumption.same_rank_stream_join_order, ``StreamJoinOrder.ordered),
      (``Assumption.t08_reset_before_peer_write, ``T08PeerWrite.resetOrdered),
      (``Assumption.t08_read_before_peer_write, ``T08PeerWrite.readOrdered) ]
 
