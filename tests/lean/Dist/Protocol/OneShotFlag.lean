@@ -28,7 +28,7 @@ theorem flag_valid (viaPut : Bool) : (flagExample viaPut).Valid (flagLaunch viaP
     cases viaPut
     · exact ⟨rfl, rfl, trivial, trivial⟩
     · exact ⟨rfl, rfl, Or.inl rfl⟩
-  · intro p hp
+  · intro _ _ p hp
     cases viaPut <;> simp [OneShotFlag.staged, flagExample] at hp
     rcases hp with rfl | rfl <;> exact ⟨0, rfl⟩
 

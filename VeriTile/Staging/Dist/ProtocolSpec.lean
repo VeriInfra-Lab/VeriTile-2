@@ -1054,9 +1054,12 @@ structure Valid (f : OneShotFlag) (l : Launch P) (s : DistState) : Prop where
   readerAccess : ∀ a ∈ f.readers, ∀ p ∈ f.flag :: (f.chunk ++ f.receipts a).map Prod.fst,
     AccessibleAt l.symm a p
   visible : ∀ a ∈ f.readers, ∀ p ∈ f.chunk.map Prod.fst, Mode.Pairs l.reach p f.writer a f.release f.acquire
-  /-- The staging cells of a put are global memory, so the completion of an NBI put
-  can still read them after its writer has returned (S6.3/#62). -/
-  stagedGlobal : ∀ p ∈ f.staged.map Prod.fst, ∃ r, p.space = .global r
+  /-- The staging cells of an NBI put are global memory, so its completion can still
+  read them after its writer has returned (S6.3/#62). A blocking put reads its
+  staging cells at initiation, while the writer runs, so they may lie in any space
+  the writer can access. -/
+  stagedGlobal : ∀ source, f.publish = .put source true →
+    ∀ p ∈ f.staged.map Prod.fst, ∃ r, p.space = .global r
 
 end OneShotFlag
 

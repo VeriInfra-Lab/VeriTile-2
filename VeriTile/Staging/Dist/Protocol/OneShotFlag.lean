@@ -2217,10 +2217,16 @@ theorem no_fault {P : Type} {f : OneShotFlag} {l : Launch P} {s : DistState}
     rcases pf with acc | ⟨kk, p, mm, hp, dead⟩ | ⟨b, hb, hop, -⟩ | ⟨b, p, hb, hc, hpd⟩
     · exact acc (complete_accessible V hput)
     · apply dead
-      rcases complete_access hput hp with ⟨-, h, -⟩ | ⟨-, -, h, -⟩ | ⟨-, rfl, -⟩
+      rcases complete_access hput hp with ⟨-, h, -⟩ | ⟨nbi, -, h, -⟩ | ⟨-, rfl, -⟩
       · exact Config.live_of_accessible run0 (within_self a0)
           (r_access V ha0 (Or.inr (Or.inl h))).1
-      · obtain ⟨r, hr⟩ := X.valid.stagedGlobal p h
+      · -- Only an NBI completion loads the staging cells.
+        obtain ⟨src, hpub⟩ : ∃ src, f.publish = .put src true := by
+          unfold transfer at nbi
+          cases e : f.publish with
+          | direct => simp [e] at nbi
+          | put src b => simp [e] at nbi; subst nbi; exact ⟨src, rfl⟩
+        obtain ⟨r, hr⟩ := V.stagedGlobal src hpub p h
         rw [hr]; trivial
       · exact Config.live_of_accessible run0 (within_self a0) (r_access V ha0 (Or.inl rfl)).1
     · rw [tcomp] at hb; cases hb; cases hop
