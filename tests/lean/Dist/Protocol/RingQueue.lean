@@ -52,6 +52,23 @@ and their launches race, so `Outcome` fails for them. -/
 example : ¬ missingEmpty.WaitsOnReuse ∧ ¬ stageModulus.UsesEpochBit :=
   ⟨missingEmpty_rejected, stageModulus_rejected⟩
 
+/-! Each negative example keeps every other hypothesis, so it drops exactly one. -/
+example : missingEmpty.UsesEpochBit ∧ missingEmpty.Initialized threeStageInitial ∧
+    ∀ symm, missingEmpty.AccessibleIn symm :=
+  ⟨fun _ => rfl, fun _ => ⟨rfl, rfl⟩, fun _ c => by
+    cases c <;> simp [missingEmpty, threeStage, tiledThreeStage, AccessibleAt, Accessible,
+      Agent.within, Agent.cta?, Agent.rankOf]⟩
+
+example : stageModulus.WaitsOnReuse ∧ stageModulus.Initialized threeStageInitial ∧
+    ∀ symm, stageModulus.AccessibleIn symm :=
+  ⟨fun i hi => by simpa [stageModulus, threeStage, tiledThreeStage] using hi, fun _ => ⟨rfl, rfl⟩,
+    fun _ c => by
+    cases c <;> simp [stageModulus, threeStage, tiledThreeStage, AccessibleAt, Accessible,
+      Agent.within, Agent.cta?, Agent.rankOf]⟩
+
+example : threeStage.WaitsOnReuse ∧ threeStage.UsesEpochBit ∧ ∀ symm, threeStage.AccessibleIn symm :=
+  ⟨threeStage_reuse, threeStage_bits, threeStage_accessible⟩
+
 theorem missingEmpty_not_outcome :
     ¬ Outcome (launch (exampleEnv writes) missingEmpty.body) threeStageInitial
       (fun final => final = missingEmpty.sequential writes threeStageInitial) := by
