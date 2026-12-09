@@ -73,7 +73,9 @@ theorem first_direct {l : Launch Q} {h : History} {a b : Agent} {p : Addr} (ne :
   · obtain ⟨u, _, v, c, _, m, _, _, m', _, src, _, dst, _, _, _, pairs⟩ := count
     rw [hx] at src; rw [hy] at dst
     have yv := yB _ dst
-    rw [xa _ src, yv.1] at pairs
+    have hu : u = a := xa _ src
+    have hv : v = b := yv.1
+    rw [hu, hv] at pairs
     exact yv.2 c m' rfl p m pairs
   · obtain ⟨_, _, _, _, _, _, del, _⟩ := m6
     rw [hx] at del; cases del
@@ -178,7 +180,7 @@ theorem race_signal : DataRace launch c12.history := by
   refine ⟨9, 11, .issued producer0 setFull, .issued consumer0 waitFull, peerSignal, .store, .load,
     .atomic .sys .release, .atomic .gpu .acquire, by decide, at9, at11, ?_, ?_, Or.inl rfl, ?_, ?_⟩
   · simp [Occurrence.access, setFull, Event.accesses, Bump.accesses, SignalOp.kind]
-  · simp [Occurrence.access, waitFull, gpuWait, Event.accesses]
+  · simp [Occurrence.access, waitFull, gpuWait, Event.accesses, peerSignal]
   · simp [Mode.AtomicFor, Occurrence.owner, setFull, waitFull, Scope.covers, Agent.rankOf,
       producer0, consumer0]
   · exact first_unordered (by decide) sides12 launch_roster (by rw [at9]; rfl) (by rw [at11]; rfl)

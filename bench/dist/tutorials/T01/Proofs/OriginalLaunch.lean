@@ -40,7 +40,7 @@ def gpuWait (rank offset value : Nat) : Event :=
   .wait (.word ⟨.global rank, "signal", offset⟩) .eq value (.atomic .gpu .acquire)
 
 abbrev PC := VeriTile.Dist.Frontend.TritonDist.Cursor
-abbrev launch := originalHostLaunch .eq physicalWriter
+noncomputable abbrev launch := originalHostLaunch .eq physicalWriter
 
 open private prepareIn enterDist from VeriTile.Staging.Dist.TritonDistProgram
 
@@ -183,9 +183,99 @@ def waitFull : Emission := ⟨consumer0, gpuWait 1 0 1, .noValue⟩
 
 noncomputable def pcut0 := ((originalBody 2 0).start.prepare pArgs (hostState.view producer0)).get (by rfl')
 noncomputable def pk0 := (pcut0.next.get (by rfl')).2.resume (pcut0.next.get (by rfl')).1
-noncomputable def pcut1 := ((pk0 [some (.of .nat 0)]).prepare pArgs pcut0.evaluated.state).get (by rfl')
+
+/-! ### The payload cut (T01:100-104)
+
+The store writes algorithm reals, which kernel reduction does not evaluate, so
+the cut is factored as in `FirstHandoff`: the prefix through `dl.symm_at` is
+reduced, the store is evaluated by `simp` with the loaded tile kept abstract. -/
+
+open private ptr baseWord from bench.dist.tutorials.T01.Proofs.Output
+open private skipHeader lanesAt from bench.dist.tutorials.T01.Proofs.HandoffExecution
+open private visitWork visitNodes visitNode Advance Advance.more Advance.cut Prefix.run
+  from VeriTile.Dist.Frontend.TritonDist.Segments
+open private stepPrefixCode from VeriTile.Dist.Frontend.TritonDist.Segments
+open private append_more from bench.dist.tutorials.T01.Proofs.FirstHandoff
+
+private def isData : Stmt → Bool | .assign _ _ "data" _ => Bool.true | _ => Bool.false
+private def loadOp : Op .real [128] := .load .real (ptr "input_ptr" "i") .none
+private def loadData : Stmt := .assign .real [128] "data" loadOp
+private def storeRemote : Stmt :=
+  .store .real [128] (ptr "__triton_dist_site3_result" "queue_offset") (.ref .real [128] "data") .none
+/-- The producer's view name of the PE1 queue, as `dl.symm_at(queue_ptr, peer_rank)` returns it. -/
+abbrev remoteQueue := ViewName.ofSpace producer0 (.global 1) "queue"
+
+private def firstNodes (w : Work) := match w with | .code nodes => nodes | _ => []
+private def codeAt (node : Node) := match node with | .code stmts => stmts | _ => []
+
+namespace Payload
+private noncomputable def cursor := pk0 [some (.of .nat 0)]
+private noncomputable def inputState := pcut0.evaluated.state
+private noncomputable def initial := cursor.work.take 2
+private noncomputable def nodes := (cursor.work[2]?).toList.flatMap firstNodes
+private noncomputable def binding := (cursor.work[1]?).toList.flatMap fun w => (firstNodes w).flatMap codeAt
+private noncomputable def boundPrefix := (({cursor with work := initial}.prepare pArgs inputState).get (by rfl')).evaluated
+private noncomputable def boundPC : PC := {cursor with work := [], returned := none, waits := 0 :: cursor.waits }
+private noncomputable def afterNodes (p : Prefix) (pc : PC) (nodes' : List Node) : Option CutResult := do
+  let a ← visitNodes pArgs nodes' p pc
+  match a with
+  | Advance.more t c => visitWork pArgs (cursor.work.drop 3) t c
+  | Advance.cut t evt c => return ⟨t,some (evt,{c with work := c.work ++ cursor.work.drop 3})⟩
+private theorem rawWork : cursor.work = Work.finishWait 0 :: .code [.code binding] :: .code nodes :: cursor.work.drop 3 := by rfl'
+private theorem boundRun : Prefix.run ⟨inputState,[]⟩ binding = some boundPrefix := by rfl'
+private theorem factor1 : cursor.prepare pArgs inputState = afterNodes boundPrefix boundPC nodes := by
+  have valid : cursor.wholeSimt = Bool.false := by rfl'
+  have entered : cursor.enter inputState = some inputState := by rfl'
+  have launch : (pArgs.agent.cta?.isSome && decide (pArgs.agent.rankOf < pArgs.numRanks)) = Bool.true := by rfl'
+  unfold Cursor.prepare
+  simp only [valid,Bool.not_false,Bool.true_or,Bool.and_true,entered,launch,guard,ite_true,bind,pure,Option.bind_some]
+  conv => lhs; rw [rawWork]
+  simp [visitWork,visitNodes,visitNode,boundRun,afterNodes,boundPC,valid]
+  congr 1
+private noncomputable def firstFour := visitNodes pArgs (nodes.take 4) boundPrefix boundPC
+private noncomputable def parts : Prefix × PC := match firstFour with
+  | some (Advance.more p k) => (p,k)
+  | _ => (boundPrefix,boundPC)
+private theorem four : firstFour = some (Advance.more parts.1 parts.2) := by rfl'
+private theorem factor2 : cursor.prepare pArgs inputState = afterNodes parts.1 parts.2 (nodes.drop 4) := by
+  rw [factor1]
+  unfold afterNodes
+  conv => lhs; rw [← List.take_append_drop 4 nodes, append_more _ _ _ _ _ _ _ four]
+private noncomputable def storeCode := (nodes[4]?).toList.flatMap codeAt
+private theorem storeShape : storeCode = [storeRemote] := by rfl'
+private noncomputable def loaded := parts.1.state
+private noncomputable def data : Tile .real [128] := (loaded.regs .real [128] "data").get (by rfl')
+/-- The producer's block state after its store into the PE1 queue tile. -/
+noncomputable def afterStore : BlockState :=
+  (TileShape.allIndices [128]).foldl (fun (s : BlockState) (k : TileIndex [128]) =>
+    s.writeMemTyped .real remoteQueue k.1.val (data.data k)) loaded
+private theorem store_runs : stepStmts [storeRemote] loaded = some afterStore := by
+  have dst : loaded.regs .ptr [] "__triton_dist_site3_result" = some (Tile.scalar (remoteQueue, (0:Nat))) := by rfl'
+  have slotReg : loaded.regs .int [] "queue_offset" = some (Tile.scalar (0 : Int)) := by rfl'
+  have offsets : loaded.regs .nat [128] "offs" = some ⟨fun (i : TileIndex [128]) => i.1.val⟩ := by rfl'
+  have dataReg : loaded.regs .real [128] "data" = some data := by rfl'
+  simp [-Tile.scalar_eta,storeRemote,stepStmts,stepStmt,evalOp,afterStore,dataReg,dst,slotReg,offsets,ptr,
+    baseWord,Tile.ptrAdd,Tile.bop,Tile.scalar,NumericDType.mul,Broadcast.leftIndex,Broadcast.rightIndex]
+private noncomputable def stored : Prefix := ⟨afterStore, parts.1.code ++ storeCode⟩
+private theorem codeRun : Prefix.run parts.1 storeCode = some stored := by
+  have access : noAtomicStmts storeCode = Bool.true := by rfl'
+  have eqn : stepStmts storeCode parts.1.state = some afterStore := by rw [storeShape]; exact store_runs
+  simp [Prefix.run,access,stepPrefixCode_eq,eqn,stored]
+private theorem atBarrier : cursor.prepare pArgs inputState = afterNodes stored parts.2 (nodes.drop 5) := by
+  rw [factor2]
+  have shape : nodes.drop 4 = Node.code storeCode :: nodes.drop 5 := by rfl'
+  simp [afterNodes,shape,visitNodes,visitNode,codeRun]
+/-- The payload cut, ending at the CTA barrier arrival. -/
+noncomputable def barrierCut := (afterNodes stored parts.2 (nodes.drop 5)).get (by rfl')
+theorem prepared : (pk0 [some (.of .nat 0)]).prepare pArgs pcut0.evaluated.state = some barrierCut := by
+  change cursor.prepare pArgs inputState = _
+  rw [atBarrier]; rfl'
+theorem barrierState : barrierCut.evaluated.state = afterStore := by rfl'
+end Payload
+
+noncomputable def pcut1 := Payload.barrierCut
 noncomputable def pk1 := (pcut1.next.get (by rfl')).2.resume (pcut1.next.get (by rfl')).1
-noncomputable def pcut2 := ((pk1 [none]).prepare pArgs pcut1.evaluated.state).get (by rfl')
+noncomputable def pcut2 := ((pk1 [none]).prepare pArgs Payload.afterStore).get (by rfl')
 noncomputable def pk2 := (pcut2.next.get (by rfl')).2.resume (pcut2.next.get (by rfl')).1
 noncomputable def pcut3 := ((pk2 [none]).prepare pArgs pcut2.evaluated.state).get (by rfl')
 noncomputable def pk3 := (pcut3.next.get (by rfl')).2.resume (pcut3.next.get (by rfl')).1
@@ -238,19 +328,20 @@ theorem pv3 : (pk2 [none]).invalid = Bool.false ∧ (pk2 [none]).returned = none
 theorem pv4 : (pk3 [none]).invalid = Bool.false ∧ (pk3 [none]).returned = none := by constructor <;> rfl'
 
 theorem pp0 : (originalBody 2 0).start.prepare pArgs (c0.mem.view producer0) = some pcut0 :=
-  (Option.some_get _).symm
+  by rfl'
 theorem pp1 : (pk0 [some (.of .nat 0)]).prepare pArgs (c2.mem.view producer0) = some pcut1 := by
   rw [show c2.mem = c0.mem.setView producer0 pcut0.evaluated.state from rfl, viewAfter rfl pv0.1 pv0.2 pp0]
-  exact (Option.some_get _).symm
+  exact Payload.prepared
 theorem pp2 : (pk1 [none]).prepare pArgs (c4.mem.view producer0) = some pcut2 := by
-  rw [show c4.mem = c2.mem.setView producer0 pcut1.evaluated.state from rfl, viewAfter rfl pv1.1 pv1.2 pp1]
-  exact (Option.some_get _).symm
+  rw [show c4.mem = c2.mem.setView producer0 pcut1.evaluated.state from rfl, viewAfter rfl pv1.1 pv1.2 pp1,
+    show pcut1.evaluated.state = Payload.afterStore from Payload.barrierState]
+  rfl'
 theorem pp3 : (pk2 [none]).prepare pArgs (c6.mem.view producer0) = some pcut3 := by
   rw [show c6.mem = c4.mem.setView producer0 pcut2.evaluated.state from rfl, viewAfter rfl pv2.1 pv2.2 pp2]
-  exact (Option.some_get _).symm
+  rfl'
 theorem pp4 : (pk3 [none]).prepare pArgs (c8.mem.view producer0) = some pcut4 := by
   rw [show c8.mem = c6.mem.setView producer0 pcut3.evaluated.state from rfl, viewAfter rfl pv3.1 pv3.2 pp3]
-  exact (Option.some_get _).symm
+  rfl'
 
 /-- No transfer has been initiated. -/
 def NoInit (s : Config PC) : Prop := ∀ x ∈ s.trace, ∀ t, x.2 ≠ .initiate t
@@ -286,25 +377,15 @@ theorem signalWord (p : Addr) (h : p = peerSignal) (s : Agent) :
 
 /-! ### Footprint of the payload segment (T01:100-104) -/
 
-open private ptr baseWord from bench.dist.tutorials.T01.Proofs.Output
-open private skipHeader lanesAt from bench.dist.tutorials.T01.Proofs.HandoffExecution
-
-private def isData : Stmt → Bool | .assign _ _ "data" _ => Bool.true | _ => Bool.false
-private def loadOp : Op .real [128] := .load .real (ptr "input_ptr" "i") .none
-private def loadData : Stmt := .assign .real [128] "data" loadOp
-private def storeRemote : Stmt :=
-  .store .real [128] (ptr "__triton_dist_site3_result" "queue_offset") (.ref .real [128] "data") .none
-/-- The producer's view name of the PE1 queue, as `dl.symm_at(queue_ptr, peer_rank)` returns it. -/
-abbrev remoteQueue := ViewName.ofSpace producer0 (.global 1) "queue"
 
 private noncomputable def payHdr := pcut1.evaluated.code.takeWhile (fun s => !isData s)
 private noncomputable def payMid := ((pcut1.evaluated.code.dropWhile (fun s => !isData s)).drop 1).dropLast
 private theorem paySplit : pcut1.evaluated.code = payHdr ++ loadData :: (payMid ++ [storeRemote]) := by rfl'
 private theorem payHdrPure : payHdr.all prologueStmt = Bool.true := by rfl'
 private theorem payMidPure : payMid.all prologueStmt = Bool.true := by rfl'
-private noncomputable def preread := (stepStmts payHdr pcut0.evaluated.state).get (by rfl')
-private noncomputable def loaded := (stepStmt loadData preread).get (by rfl')
-private noncomputable def prestore := (stepStmts payMid loaded).get (by rfl')
+private noncomputable def preread := (stepPrefixCode payHdr pcut0.evaluated.state).get (by rfl')
+private noncomputable def fLoaded := (stepPrefixCode [loadData] preread).get (by rfl')
+private noncomputable def prestore := (stepPrefixCode payMid fLoaded).get (by rfl')
 
 private theorem loadFoot : stmtFoot loadData preread = (lanesAt "input", ∅) := by
   have src : preread.regs .ptr [] "input_ptr" = some (Tile.scalar (("input":RegionName), (0:Nat))) := by rfl'
@@ -322,11 +403,15 @@ private theorem storeFoot : stmtFoot storeRemote prestore = (∅, lanesAt remote
 
 private theorem payFoot : stmtsFoot pcut1.evaluated.code pcut0.evaluated.state =
     (lanesAt "input", lanesAt remoteQueue) := by
-  have hr : stepStmts payHdr pcut0.evaluated.state = some preread := (Option.some_get _).symm
-  have ls : stepStmt loadData preread = some loaded := (Option.some_get _).symm
-  have mr : stepStmts payMid loaded = some prestore := (Option.some_get _).symm
+  have hr : stepStmts payHdr pcut0.evaluated.state = some preread := by rw [←stepPrefixCode_eq]; rfl'
+  have ls : stepStmt loadData preread = some fLoaded := by
+    have h : stepStmts [loadData] preread = some fLoaded := by rw [←stepPrefixCode_eq]; rfl'
+    cases e : stepStmt loadData preread with
+    | none => simp [stepStmts, e] at h
+    | some v => simp [stepStmts, e] at h; rw [h]
+  have mr : stepStmts payMid fLoaded = some prestore := by rw [←stepPrefixCode_eq]; rfl'
   rw [paySplit, skipHeader payHdr _ _ preread payHdrPure hr, stmtsFoot, loadFoot, ls]
-  simp only []
+  dsimp only
   rw [skipHeader payMid _ _ prestore payMidPure mr, stmtsFoot, storeFoot]
   cases stepStmt storeRemote prestore <;> simp [stmtsFoot, Foot.seq]
 
@@ -368,20 +453,20 @@ theorem st1 : step launch c0 (.agent producer0) c1 :=
   segStep pProg rfl rfl (by rfl') pv0.1 pv0.2 (by rfl') pp0 (quietAccess pquiet0)
 
 theorem st2 : step launch c1 (.agent producer0) c2 := by
-  apply fireStep (k := pk0) (by simp [c1, afterSeg, pcur0]) rfl
+  apply fireStep (k := pk0) (by simp [c1, afterSeg, pcur0]) (by rfl)
   · intro k p m h; simp [waitEmpty, gpuWait, Event.accesses] at h
     exact signalWord p h.2.1 _
   · intro _ p _ _; exact noFlight ni1 p
   · rfl
   · apply Fire.wait _ _ _ _ _ 0 _ (by simp [Cmp.holds])
-    change ((hostState.setView producer0 pcut0.evaluated.state).cell peerSignal).readAs .nat = some 0
-    rw [quietFrame rfl pquiet0 (runsOf pv0.1 pv0.2 pp0)]; rfl'
+    change ((c0.mem.setView producer0 pcut0.evaluated.state).cell peerSignal).readAs .nat = some 0
+    rw [quietFrame (a := producer0) rfl pquiet0 (runsOf pv0.1 pv0.2 pp0)]; rfl'
 
 theorem st3 : step launch c2 (.agent producer0) c3 :=
   segStep pProg rfl rfl (by rfl') pv1.1 pv1.2 (by simp [c2, afterFire]) pp1 payloadAccess
 
 theorem st4 : step launch c3 (.agent producer0) c4 := by
-  apply fireStep (k := pk1) (by simp [c3, afterSeg, pcur1]) rfl
+  apply fireStep (k := pk1) (by simp [c3, afterSeg, pcur1]) (by rfl)
   · intro k p m h; simp [arrive, Event.accesses, Bump.accesses] at h
   · intro _ p _ _; exact noFlight ni3 p
   · rfl
@@ -392,7 +477,7 @@ theorem st5 : step launch c4 (.agent producer0) c5 :=
   segStep pProg rfl rfl (by rfl') pv2.1 pv2.2 (by simp [c4, afterFire]) pp2 (quietAccess pquiet2)
 
 theorem st6 : step launch c5 (.agent producer0) c6 := by
-  apply fireStep (k := pk2) (by simp [c5, afterSeg, pcur2]) rfl
+  apply fireStep (k := pk2) (by simp [c5, afterSeg, pcur2]) (by rfl)
   · intro k p m h; simp [awaitPhase, Event.accesses] at h
   · intro _ p _ _; exact noFlight ni5 p
   · rfl
@@ -402,7 +487,7 @@ theorem st7 : step launch c6 (.agent producer0) c7 :=
   segStep pProg rfl rfl (by rfl') pv3.1 pv3.2 (by simp [c6, afterFire]) pp3 (quietAccess pquiet3)
 
 theorem st8 : step launch c7 (.agent producer0) c8 := by
-  apply fireStep (k := pk3) (by simp [c7, afterSeg, pcur3]) rfl
+  apply fireStep (k := pk3) (by simp [c7, afterSeg, pcur3]) (by rfl)
   · intro k p m h; simp [shmemFence, Event.accesses] at h
   · intro _ p _ _; exact noFlight ni7 p
   · rfl
@@ -412,7 +497,7 @@ theorem st9 : step launch c8 (.agent producer0) c9 :=
   segStep pProg rfl rfl (by rfl') pv4.1 pv4.2 (by simp [c8, afterFire]) pp4 (quietAccess pquiet4)
 
 theorem st10 : step launch c9 (.agent producer0) c10 := by
-  apply fireStep (k := pk4) (by simp [c9, afterSeg, pcur4]) rfl
+  apply fireStep (k := pk4) (by simp [c9, afterSeg, pcur4]) (by rfl)
   · intro k p m h; simp [setFull, Event.accesses, Bump.accesses] at h
     exact signalWord p h.2.1 _
   · intro _ p _ _; exact noFlight ni9 p
@@ -426,7 +511,7 @@ noncomputable def ck0 := (ccut0.next.get (by rfl')).2.resume (ccut0.next.get (by
 theorem ccur0 : cutCursor consumer0 ccut0 = some (.waiting waitFull [] ck0) := by rfl'
 theorem cquiet0 : ∀ b, stmtsFoot ccut0.evaluated.code b = (∅, ∅) := prologue_empty _ (by rfl')
 theorem cp0 : (originalBody 2 1).start.prepare cArgs (c10.mem.view consumer0) = some ccut0 :=
-  (Option.some_get _).symm
+  by rfl'
 
 noncomputable def c11 := afterSeg c10 consumer0 ccut0
 noncomputable def c12 := afterFire c11 consumer0 waitFull c11.mem (ck0 [some (.of .nat 1)])
@@ -442,14 +527,14 @@ theorem st11 : step launch c10 (.agent consumer0) c11 :=
   segStep cProg rfl rfl (by rfl') rfl rfl consumerEntry cp0 (quietAccess cquiet0)
 
 theorem st12 : step launch c11 (.agent consumer0) c12 := by
-  apply fireStep (k := ck0) (by simp [c11, afterSeg, ccur0]) rfl
+  apply fireStep (k := ck0) (by simp [c11, afterSeg, ccur0]) (by rfl)
   · intro k p m h; simp [waitFull, gpuWait, Event.accesses] at h
     exact signalWord p h.2.1 _
   · intro _ p _ _; exact noFlight ni11 p
   · rfl
   · apply Fire.wait _ _ _ _ _ 1 _ (by simp [Cmp.holds])
     change ((c10.mem.setView consumer0 ccut0.evaluated.state).cell peerSignal).readAs .nat = some 1
-    rw [quietFrame rfl cquiet0 (runsOf rfl rfl cp0)]
+    rw [quietFrame (a := consumer0) rfl cquiet0 (runsOf rfl rfl cp0)]
     change ((physicalWriter.put c9.mem peerSignal (.of .nat 1)).cell peerSignal).readAs .nat = some 1
     rw [physicalWriter.read_same]; rfl
 
@@ -462,12 +547,82 @@ theorem runB : Run launch (launch.initial hostState)
 
 /-! ## The consumer's copy segment (T01:134-136) -/
 
-noncomputable def ccut1 := ((ck0 [some (.of .nat 1)]).prepare cArgs ccut0.evaluated.state).get (by rfl')
+namespace Copy
+private noncomputable def cursor := ck0 [some (.of .nat 1)]
+private noncomputable def inputState := ccut0.evaluated.state
+private noncomputable def initial := cursor.work.take 2
+private noncomputable def nodes := (cursor.work[2]?).toList.flatMap firstNodes
+private noncomputable def copyCode := (nodes[2]?).toList.flatMap codeAt
+private noncomputable def binding := (cursor.work[1]?).toList.flatMap fun w => (firstNodes w).flatMap codeAt
+private noncomputable def boundPrefix := (({cursor with work := initial}.prepare cArgs inputState).get (by rfl')).evaluated
+private noncomputable def boundPC : PC := {cursor with work := [], returned := none, waits := 7 :: cursor.waits }
+private noncomputable def afterNodes (p : Prefix) (pc : PC) (nodes' : List Node) : Option CutResult := do
+  let a ← visitNodes cArgs nodes' p pc
+  match a with
+  | Advance.more t c => visitWork cArgs (cursor.work.drop 3) t c
+  | Advance.cut t evt c => return ⟨t,some (evt,{c with work := c.work ++ cursor.work.drop 3})⟩
+private theorem rawWork : cursor.work = Work.finishWait 7 :: .code [.code binding] :: .code nodes :: cursor.work.drop 3 := by rfl'
+private theorem boundRun : Prefix.run ⟨inputState,[]⟩ binding = some boundPrefix := by rfl'
+private theorem factor1 : cursor.prepare cArgs inputState = afterNodes boundPrefix boundPC nodes := by
+  have valid : cursor.wholeSimt = Bool.false := by rfl'
+  have entered : cursor.enter inputState = some inputState := by rfl'
+  have launch : (cArgs.agent.cta?.isSome && decide (cArgs.agent.rankOf < cArgs.numRanks)) = Bool.true := by rfl'
+  unfold Cursor.prepare
+  simp only [valid,Bool.not_false,Bool.true_or,Bool.and_true,entered,launch,guard,ite_true,bind,pure,Option.bind_some]
+  conv => lhs; rw [rawWork]
+  simp [visitWork,visitNodes,visitNode,boundRun,afterNodes,boundPC,valid]
+  congr 1
+private noncomputable def firstTwo := visitNodes cArgs (nodes.take 2) boundPrefix boundPC
+private noncomputable def parts : Prefix × PC := match firstTwo with
+  | some (Advance.more p k) => (p,k)
+  | _ => (boundPrefix,boundPC)
+private theorem two : firstTwo = some (Advance.more parts.1 parts.2) := by rfl'
+private theorem factor2 : cursor.prepare cArgs inputState = afterNodes parts.1 parts.2 (nodes.drop 2) := by
+  rw [factor1]
+  unfold afterNodes
+  conv => lhs; rw [← List.take_append_drop 2 nodes, append_more _ _ _ _ _ _ _ two]
+private noncomputable def loaded := (stepPrefixCode (copyCode.take 2) parts.1.state).get (by rfl')
+private noncomputable def data : Tile .real [128] := (loaded.regs .real [128] "data").get (by rfl')
+private noncomputable def afterStore : BlockState :=
+  (TileShape.allIndices [128]).foldl (fun (s : BlockState) (k : TileIndex [128]) =>
+    s.writeMemTyped .real "output" k.1.val (data.data k)) loaded
+open private output from bench.dist.tutorials.T01.Proofs.Output
+private theorem actual_store : copyCode.drop 2 = Output.receive.drop 1 := by rfl'
+private theorem store_runs : stepStmts (copyCode.drop 2) loaded = some afterStore := by
+  have idx : loaded.regs .int [] "i" = some (Tile.scalar (0 : Int)) := by rfl'
+  have offsets : loaded.regs .nat [128] "offs" = some ⟨fun (i : TileIndex [128]) => i.1.val⟩ := by rfl'
+  have dataReg : loaded.regs .real [128] "data" = some data := by rfl'
+  rw [actual_store]
+  change stepStmts [.store .real [128] output (.ref .real [128] "data") .none] loaded = _
+  simp [-Tile.scalar_eta,stepStmts,stepStmt,evalOp,afterStore,dataReg,idx,offsets,output,
+    baseWord,Tile.bop,Tile.scalar,NumericDType.mul,NumericDType.add,Broadcast.leftIndex,
+    Broadcast.rightIndex,Region.cast]
+private noncomputable def stored : Prefix := ⟨afterStore, parts.1.code ++ copyCode⟩
+private theorem codeRun : Prefix.run parts.1 copyCode = some stored := by
+  have access : noAtomicStmts copyCode = Bool.true := by rfl'
+  have before : stepStmts (copyCode.take 2) parts.1.state = some loaded := by rw [←stepPrefixCode_eq]; rfl'
+  have eqn : stepStmts copyCode parts.1.state = some afterStore := by
+    calc stepStmts copyCode parts.1.state = stepStmts ((copyCode.take 2) ++ copyCode.drop 2) parts.1.state :=
+            congrArg (fun xs => stepStmts xs parts.1.state) (List.take_append_drop 2 copyCode).symm
+         _ = _ := (stepStmts.append_some before).trans store_runs
+  simp [Prefix.run,access,stepPrefixCode_eq,eqn,stored]
+private theorem atBarrier : cursor.prepare cArgs inputState = afterNodes stored parts.2 (nodes.drop 3) := by
+  rw [factor2]
+  have shape : nodes.drop 2 = Node.code copyCode :: nodes.drop 3 := by rfl'
+  simp [afterNodes,shape,visitNodes,visitNode,codeRun]
+/-- The copy cut, ending at the consumer's CTA barrier arrival. -/
+noncomputable def barrierCut := (afterNodes stored parts.2 (nodes.drop 3)).get (by rfl')
+theorem prepared : (ck0 [some (.of .nat 1)]).prepare cArgs ccut0.evaluated.state = some barrierCut := by
+  change cursor.prepare cArgs inputState = _
+  rw [atBarrier]; rfl'
+end Copy
+
+noncomputable def ccut1 := Copy.barrierCut
 theorem cv1 : (ck0 [some (.of .nat 1)]).invalid = Bool.false ∧ (ck0 [some (.of .nat 1)]).returned = none := by
   constructor <;> rfl'
 theorem c12view : c12.mem.view consumer0 = ccut0.evaluated.state := viewAfter rfl rfl rfl cp0
 theorem cp1 : (ck0 [some (.of .nat 1)]).prepare cArgs (c12.mem.view consumer0) = some ccut1 := by
-  rw [c12view]; exact (Option.some_get _).symm
+  rw [c12view]; exact Copy.prepared
 
 open private output from bench.dist.tutorials.T01.Proofs.Output
 private def localQueue : Op .real [128] := .load .real (ptr "queue_ptr" "queue_offset") .none
@@ -475,8 +630,8 @@ private def storeOut : Stmt := .store .real [128] output (.ref .real [128] "data
 private noncomputable def cpHdr := ccut1.evaluated.code.take (ccut1.evaluated.code.length - 2)
 private theorem cpSplit : ccut1.evaluated.code = cpHdr ++ Output.receive := by rfl'
 private theorem cpHdrPure : cpHdr.all prologueStmt = Bool.true := by rfl'
-private noncomputable def cpre := (stepStmts cpHdr ccut0.evaluated.state).get (by rfl')
-private noncomputable def cloaded := (stepStmt (.assign .real [128] "data" localQueue) cpre).get (by rfl')
+private noncomputable def cpre := (stepPrefixCode cpHdr ccut0.evaluated.state).get (by rfl')
+private noncomputable def cloaded := (stepPrefixCode [.assign .real [128] "data" localQueue] cpre).get (by rfl')
 
 private theorem queueFoot : stmtFoot (.assign .real [128] "data" localQueue) cpre = (lanesAt "queue", ∅) := by
   have src : cpre.regs .ptr [] "queue_ptr" = some (Tile.scalar (("queue":RegionName), (0:Nat))) := by rfl'
@@ -494,8 +649,13 @@ private theorem outFoot : stmtFoot storeOut cloaded = (∅, lanesAt "output") :=
 
 private theorem copyFoot : stmtsFoot ccut1.evaluated.code (c12.mem.view consumer0) =
     (lanesAt "queue", lanesAt "output") := by
-  have hr : stepStmts cpHdr ccut0.evaluated.state = some cpre := (Option.some_get _).symm
-  have ls : stepStmt (.assign .real [128] "data" localQueue) cpre = some cloaded := (Option.some_get _).symm
+  have hr : stepStmts cpHdr ccut0.evaluated.state = some cpre := by rw [←stepPrefixCode_eq]; rfl'
+  have ls : stepStmt (.assign .real [128] "data" localQueue) cpre = some cloaded := by
+    have h : stepStmts [.assign .real [128] "data" localQueue] cpre = some cloaded := by
+      rw [←stepPrefixCode_eq]; rfl'
+    cases e : stepStmt (.assign .real [128] "data" localQueue) cpre with
+    | none => simp [stepStmts, e] at h
+    | some v => simp [stepStmts, e] at h; rw [h]
   rw [c12view, cpSplit, skipHeader cpHdr _ _ cpre cpHdrPure hr]
   change stmtsFoot (.assign .real [128] "data" localQueue :: storeOut :: []) cpre = _
   rw [stmtsFoot, queueFoot, ls]
