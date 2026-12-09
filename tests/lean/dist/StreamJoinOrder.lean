@@ -86,6 +86,16 @@ info: Trust assumptions used by VeriTile.Dist.StreamJoinOrder.SourceHandoff.requ
 #guard_msgs in
 #print_trust_assumptions VeriTile.Dist.StreamJoinOrder.SourceHandoff.requiresOrder
 
+-- #1301: the bare guard is reported under its owner, like `CurrentStreamOrder.ordered`.
+theorem bareOrdered (u : Use) (h : StreamJoinOrder.ordered u) : StreamJoinOrder.ordered u := h
+
+/--
+info: Trust assumptions used by VeriTile.Tests.StreamJoinOrder.bareOrdered:
+  same_rank_stream_join_order (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Tests.StreamJoinOrder.bareOrdered
+
 /- A host-submission slice of a two-node invocation with one local rank,
 overlap disabled. The context is supplied, as required by #721. The slice
 contains a caller prefix and both ring iterations. The CUDA record/wait
