@@ -1116,14 +1116,6 @@ structure Valid (b : PhaseBarrier) (l : Launch P) : Prop where
   visible : ∀ n < b.phases, ∀ a ∈ b.members, ∀ k,
     Mode.Pairs l.reach (b.payload n (b.peer a) k) (b.peer a) a b.release b.acquire
 
-/-- UNSIGNED. S6.4/#63. With the exact roster, the kth arrival of each member
-precedes each kth successful wait. No post-barrier copy reads a future phase. -/
-theorem phaseBarrier_correct (b : PhaseBarrier) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
-    (valid : b.Valid l) (program : Realizes l b.body) :
-    Outcome l s (fun final => final =
-      b.sequentialWrites.foldl (fun mem pv => l.cells.put mem pv.1 pv.2) s) := by
-  sorry
-
 end PhaseBarrier
 
 namespace Examples
@@ -1373,16 +1365,6 @@ theorem phaseExample_complete_replay :
   exact script_complete phase_noInit witness.2 complete a
 
 #axiomsClean phaseExample_complete_replay
-
-example : Outcome phaseLaunch exampleState (fun final => final =
-    phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState) :=
-  phaseExample.phaseBarrier_correct _ _ (launch_sound _ _ (by
-    intro a c active hc
-    simp only [PhaseBarrier.body] at active
-    split at active
-    · rename_i hm; simp [phaseExample] at hm; rcases hm with rfl | rfl <;> cases hc
-    · cases active)
-    phaseExample_rosters) phaseValid (launch_realizes _ _)
 
 example :
     let final := phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState
