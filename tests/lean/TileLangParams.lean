@@ -245,6 +245,9 @@ private def ceil (x y : Value) : Value := .call `math.ceil [.pos (bin .div x y)]
 #guard dimOf (ceil (i 1) (i 0)) == .error "integer division by zero"
 #guard dimOf (bin .mul (i 65536) (i 32768)) == .error "signed int32 overflow"
 #guard dimOf (bin .add (v `M) (i (2^31))) == .error "signed int32 overflow"
+-- `T.ceildiv` also guards the pinned TVM intermediate `a + b - 1`; `math.ceil` has none.
+#guard dimOf (call `T.ceildiv [i (2^31 - 1), i 2]) == .error "signed int32 overflow"
+#guard dimOf (ceil (i (2^31 - 1)) (i 2)) == .ok (.static (2^30))
 #guard dimOf (bin .add (v `L) (i 1)) == .error "dimension L is not bound"
 -- The fusedmoe routed root (census root 7): `M = math.ceil(group_sum / block_token) + group_count`
 -- is the shape of `group_idx_for_bx`; with 1000 tokens, 3 groups and `block_token=128` it is 11.

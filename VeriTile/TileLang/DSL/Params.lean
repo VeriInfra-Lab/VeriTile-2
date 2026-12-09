@@ -29,7 +29,8 @@ direct JIT kernel, the symbolic dimensions declared by `T.const` or `T.dynamic`,
 and the tensors created by `T.empty`.
 
 Both functions are structural, so they reduce by `rfl` when the bound values
-contain free variables. Neither checks admission; `Program.accepted` is a
+contain free variables. A dimension expression with static operands is the
+exception: its overflow guard needs the values (#1297). Neither checks admission; `Program.accepted` is a
 separate decision. -/
 namespace VeriTile.TileLang
 open Lean
@@ -449,14 +450,21 @@ def ceilDiv (x y : Nat) : Nat := (x + y - 1) / y
 
 /-- A shape entry: a literal, a declared dimension, or `+`, `*`, `//`,
 `T.ceildiv` over them. `math.ceil(a / b)` is ceiling division of static
-operands, exact for int32 operands as Python's float quotient is (#1297). -/
+operands, equal to Python's `math.ceil` of the float quotient for int32
+operands (#1297). -/
 def dim (dims : List (Name × DType)) : Value → Except String Dim
   | .integer n => .ok (.static n)
   | .ident n => if (dims.lookup n).isSome then .ok (.dynamic n) else .error s!"dimension {n} is not bound"
   | .binary .add x y => do arith (· + ·) .add false (← dim dims x) (← dim dims y)
   | .binary .mul x y => do arith (· * ·) .mul false (← dim dims x) (← dim dims y)
   | .binary .floorDiv x y => do arith (· / ·) .floorDiv true (← dim dims x) (← dim dims y)
-  | .call `T.ceildiv [.pos x, .pos y] => do arith ceilDiv .ceilDiv true (← dim dims x) (← dim dims y)
+  | .call `T.ceildiv [.pos x, .pos y] => do
+    let a ← dim dims x
+    let b ← dim dims y
+    -- The pinned TVM `ceildiv` folds `floordiv(a + b - 1, b)` in int32 and wraps.
+    if let (.static m, .static n) := (a, b) then
+      unless m + n - 1 < 2^31 do throw "signed int32 overflow"
+    arith ceilDiv .ceilDiv true a b
   | .call `math.ceil [.pos (.binary .div x y)] => do
     match ← dim dims x, ← dim dims y with
     | a@(.static _), b@(.static _) => arith ceilDiv .ceilDiv true a b
