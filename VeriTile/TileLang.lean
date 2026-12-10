@@ -22,4 +22,8 @@ import VeriTile.TileLang.Ops.Cells
 import VeriTile.TileLang.Ops.Copy
 import VeriTile.TileLang.Ops.Gemm
 import VeriTile.TileLang.Ops.GemmSupportConservative
+import VeriTile.TileLang.Ops.Write
+import VeriTile.TileLang.Ops.Reduce
+import VeriTile.TileLang.Ops.Atomic
+import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel

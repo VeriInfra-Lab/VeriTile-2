@@ -91,7 +91,7 @@ def realValue : MemCell → WithBot ℝ
 
 /-- UNSIGNED. A5.3 (#97). The cell of float dtype `d` holding `v` (`real` for a dtype that is
 not a GEMM accumulator). -/
-def floatCell : TileDType → WithBot ℝ → MemCell
+def accumCell : TileDType → WithBot ℝ → MemCell
   | .fp16, v => ⟨.fp16, v⟩
   | .bf16, v => ⟨.bf16, v⟩
   | .fp32, v => ⟨.fp32, v⟩
@@ -110,7 +110,7 @@ noncomputable def gemmDot (A B : Region) (transA transB : Bool) (K m n : Nat) (�
 /-- UNSIGNED. A5.3 (#97). The new content of `C[m, n]`. -/
 noncomputable def gemmValue (A B C : Region) (transA transB clearAccum : Bool) (K m n : Nat)
     (σ : DistState) : MemCell :=
-  floatCell C.dtype
+  accumCell C.dtype
     ((if clearAccum then 0 else realValue (σ.cell (C.addrAt [m, n]))) +
       gemmDot A B transA transB K m n σ)
 
@@ -280,7 +280,7 @@ theorem gemmContract_read {support : GemmSupport} {agent : Agent} {A B C : Regio
     {M N K : Nat} (hd : gemmDims? A B C transA transB = some (M, N, K)) {m n : Nat}
     (hm : m < M) (hn : n < N) :
     σ'.cell (C.addrAt [m, n]) =
-      floatCell C.dtype
+      accumCell C.dtype
         ((if clearAccum then 0 else realValue (σ.cell (C.addrAt [m, n]))) +
           gemmDot A B transA transB K m n σ) := by
   have hpre := (Contract.run_eq_some_iff _).1 h |>.1

@@ -42,7 +42,7 @@ theorem ss_runs (σ : DistState) (clearAccum : Bool) :
 `fp32` cell. -/
 theorem ss_read (σ σ' : DistState)
     (h : (gemmContract supportConservative agent sA sB rC false false true).run σ = some σ') :
-    σ'.cell (rC.addrAt [1, 0]) = floatCell .fp32 (0 + gemmDot sA sB false false 2 1 0 σ) :=
+    σ'.cell (rC.addrAt [1, 0]) = accumCell .fp32 (0 + gemmDot sA sB false false 2 1 0 σ) :=
   gemmContract_read h (M := 2) (N := 2) (K := 2) rfl (m := 1) (n := 0) (by decide) (by decide)
 
 /-! ## Five negative examples -/

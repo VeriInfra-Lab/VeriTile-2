@@ -17,7 +17,7 @@ private def agent : Agent := .cta cta
 /-- A dense region of `shape` at `offset` of buffer `x` in space `s`. -/
 private def dense (s : Space) (x : String) (shape : List Nat) (offset : Nat := 0)
     (dtype : TileDType := .fp16) : Region :=
-  ⟨⟨s, ⟨x⟩, offset⟩, denseAxes shape, dtype⟩
+  { base := ⟨s, ⟨x⟩, offset⟩, axes := denseAxes shape, dtype := dtype }
 
 private def gA : Region := dense (.global 0) "A" [2, 2]
 private def sA : Region := dense (.shared cta) "A_shared" [2, 2]
@@ -93,7 +93,7 @@ theorem overlap_fails (σ : DistState) :
 /-- A fragment-to-fragment copy with different layouts fails: row-major into column-major. -/
 theorem fragment_layout_fails (σ : DistState) :
     (copyContract agent (dense (.fragment cta) "F" [2, 2])
-      ⟨⟨.fragment cta, ⟨"G"⟩, 0⟩, [⟨2, 1⟩, ⟨2, 2⟩], .fp16⟩).run σ = none :=
+      { base := ⟨.fragment cta, ⟨"G"⟩, 0⟩, axes := [⟨2, 1⟩, ⟨2, 2⟩], dtype := .fp16 }).run σ = none :=
   copyContract_fragment_layout_fails agent rfl rfl
     (fun h => absurd (congrArg (List.map Axis.stride) h) (by decide)) σ
 
