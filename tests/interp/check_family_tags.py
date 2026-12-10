@@ -9,6 +9,14 @@ dtype code swapped to another storage class of the same element width, and the
 launch is run through veritile-run. Every such run must exit with an error
 message instead of silently reading other storage. Run it after building
 veritile-run.
+
+Each family entry's `checkInput` compares the file with the declared port dtype,
+and that check rejects every retagged input here. The codec's own
+`resolveInputTags` is a second line: it catches a float/int swap, or FP16 and
+BF16 loaded with the other typed tag (a `.real` load accepts either), but it
+cannot tell int8 from uint8, because an integer load records neither width nor
+sign. An entry that skips
+`checkInput` would therefore read an int8/uint8 swap silently.
 """
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
