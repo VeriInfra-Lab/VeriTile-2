@@ -36,6 +36,7 @@ SCOPE = ("bench/", "VeriTile/")
 # The definition and its general `CountingEdge.hb` lemma.
 DEFINITION = {("VeriTile/Dist/HB.lean", "VeriTile.Dist.CountingEdge.hb")}
 T06 = "bench/dist/tutorials/T06/"
+T04 = "bench/dist/tutorials/T04/"
 Q4B = "§5.9 sign package §3, owner decision Q4 (b) 2026-12-07"
 ALLOWLIST = {
     (T06 + "Proofs/BarrierOrder.lean", "VeriTile.Bench.T06.WorldBarrier.paired_delivery", "delivery"): Q4B,
@@ -58,6 +59,17 @@ ALLOWLIST = {
         "generic T05 marker-edge lemma used by the K11 BarrierSpec proof; outside §5.9",
     ("bench/dist/tutorials/T05/Proofs/PhysicalHB.lean", "VeriTile.Bench.T05.Aligned.Physical.countingEdge",
      "unclassified"): "transport of an existing edge to the sync-mapped history; keeps its counter, makes no new edge",
+    # owner decision on #1377 (2026-12-10): all four allowed; the two generic transports are private
+    (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.counting_transfer", "unclassified"):
+        "#1373, K6 whole/projection only: transport of an existing projection edge to the HistMatch-matched whole "
+        "history; same positions, bump, counter and wait, waiter only the same-rank CTA for the b1 quiet",
+    (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.direct_transfer", "delivery"):
+        "#1373, K6 whole/projection only: CountingEdge disjunct of a projection DirectHB passed to counting_transfer",
+    (T04 + "Proofs/WholeDrop.lean", "VeriTile.Bench.T04.WholeDrop.counting_transfer_bwd", "unclassified"):
+        "#1373, K6 whole/projection only: converse transport, whole edge to the matched projection edge, "
+        "used only for the drop-quiet race",
+    (T04 + "Proofs/WholeDrop.lean", "VeriTile.Bench.T04.WholeDrop.direct_transfer_bwd", "delivery"):
+        "#1373, K6 whole/projection only: CountingEdge disjunct of a whole DirectHB passed to counting_transfer_bwd",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"

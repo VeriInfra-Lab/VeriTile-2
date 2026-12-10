@@ -361,8 +361,8 @@ else
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
              "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
-             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter tests.lean.dist.D2V2FiniteLoopAdapter")
-  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing"
+             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout tests.lean.dist.D2V2FiniteLoopAdapter")
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.OriginalRace tests.lean.dist.D3RepairedModel"
              "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D"
              "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
@@ -383,7 +383,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow bench.dist.tutorials.T04.Proofs.HostRowQuiet tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "lake build bench.dist.tutorials.T04.Proofs.LocalHelpers tests.lean.dist.Tutorial04LocalHelpers"
-             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid"
+             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch bench.dist.tutorials.T04.Proofs.WholePath bench.dist.tutorials.T04.Proofs.WholeView bench.dist.tutorials.T04.Proofs.WholeStage bench.dist.tutorials.T04.Proofs.WholeStageCopy bench.dist.tutorials.T04.Proofs.WholeInit bench.dist.tutorials.T04.Proofs.WholeSim bench.dist.tutorials.T04.Proofs.WholeCorrect bench.dist.tutorials.T04.Proofs.WholeDrop tests.lean.dist.Tutorial04WholeLaunch"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
