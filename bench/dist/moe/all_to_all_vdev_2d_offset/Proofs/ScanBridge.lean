@@ -12,19 +12,26 @@ D2:260–268 with `exclusive = True`), under the signed A16 premise
 (`Assumption.cuda_warp_shuffle_premise`, PrimitiveSources.md §7 A16, signed 2026-12-06):
 
 1. **`scan_exclScan`.** Every run of D2's two-level block scan (`WarpPremise.D2ScanRun`,
-   `cdiv (cdiv nsplits 32) numWarps` iterations, `1 ≤ numWarps ≤ 32`) whose shuffle values and
-   participation masks satisfy A16 clause 2 (`D2ScanPremises`) leaves `res j = exclScan x j`
-   for every `j < nsplits`, for natural split counts `x`.
+   `cdiv (cdiv nsplits 32) numWarps` iterations) under `D2ScanPremises` leaves
+   `res j = exclScan x j` for every `j < nsplits`, for natural split counts `x`.
+   `D2ScanPremises` is: A16's geometry (`WarpGeometry (numWarps * 32)`); the clause-2 value
+   contract of `__shfl_up_sync` at every taken stride of both phases (`phase1ShflUp`,
+   `phase2ShflUp`); all 32 lanes active at every taken stride (`phase1Uniform`,
+   `phase2Uniform`; A16's precondition, i.e. link (d), assumed here, not proved); and the launch
+   bound `numWarps ≤ 32` (`warpsBound`, not an A16 clause).
 2. **`scan_gap`, `scan_fits_i32`.** Its table, read back as naturals, satisfies `ScanGap`; when
-   the total row count is below `2^31`, every entry fits in `int32` (A16 status link (f)).
+   the total row count is below `2^31`, every entry fits in `int32` (A16 status link (f) for the table
+   entries; the phase-1 and phase-2 shuffle operands are not bounded here).
 3. **`v1_scan_allToAllV`.** Under A16, if each receiver's scan runs on its exchanged
    `out_splits` (Headline 1 of part 1), V1's completed gets satisfy the signed S7 `AllToAllV`
    for every expert with the scan's own table: `ScanGap` is no longer a premise.
 4. **`v1_scan_flat_arm`, `v1_scan_flat_sites`, `v1_scan_warp_prefix`.** In the compiled V1 root
-   (`Kernels.all_to_all_v_2d_kernel`, every payload type, route, `has_input_off`, region names
-   and constexprs), the output scan selects its flat arm by `MAJOR_ALIGN <= 1`, the arm has the
-   site sequence of D2:63–93, and it contains exactly the two five-guard
-   `warp_prefix_sum_kernel` expansions (D2:71, D2:82) that `D2ScanIter` transcribes, each
+   (`Kernels.all_to_all_v_2d_kernel`, every route, `has_input_off`, region names and
+   constexprs): for every payload type, the output scan selects its flat arm by
+   `MAJOR_ALIGN <= 1` (`v1_scan_flat_arm`); for the BF16 payload only, the arm has the site
+   sequence of D2:62–93 (`v1_scan_flat_sites`); and for every payload type, it contains exactly
+   the two five-guard `warp_prefix_sum_kernel` expansions (D2:71, D2:82) that `D2ScanIter`
+   transcribes (`v1_scan_warp_prefix`), each
    shuffle taking the running sum, the doubling counter `1, 2, 4, 8, 16` (A16 link (b)) and the
    mask literal `0xFFFFFFFF` (link (c)).
    Proved by reduction of the actual root.
@@ -38,9 +45,9 @@ tied to the compiled code by the shape theorems of item 4, not by executing the 
 programs. The A16 status row requires these frontend links before a ledger row cites A16 for
 the lowered body: the oracle input is each lane's real `val` at the same dynamic step (a),
 uniform non-negative stride (b, item 4), mask `0xFFFFFFFF` (c, item 4), same program point
-(d), `numWarps * 32 = threadCount` (e), `int32` range (f, `scan_fits_i32`); (a), (d) and (e)
-remain. The `MAJOR_ALIGN > 1` branch (`__shfl_sync_i32` row alignment,
-D2:125–133) is not covered. The barrier-separated phases' memory (`partial_sum_ptr`,
+(d), `numWarps * 32 = threadCount` (e), `int32` range (f, for the table entries only,
+`scan_fits_i32`); (a), (d) and (e) remain, and (f) for the shuffle operands. The `MAJOR_ALIGN > 1` branch (the `else` branch, D2:94–142,
+`__shfl_sync_i32` row alignment) is not covered. The barrier-separated phases' memory (`partial_sum_ptr`,
 D2:73–92) are fields of `D2ScanIter`, not loads and stores of the execution model. The register
 and site names are those the frontend generates; the theorems fix them.
 
@@ -54,7 +61,7 @@ open VeriTile.Dist.Frontend.TritonExt.WarpPrefix
 open VeriTile.Dist.Frontend.TritonExt.WarpPremise
 open scoped BigOperators
 
-/-- The iteration count `iters = cdiv(cdiv(nsplits, 32), num_warps)` of D2:63–64. -/
+/-- The iteration count `iters = cdiv(cdiv(nsplits, 32), num_warps)` of D2:62–63. -/
 def iters (nsplits numWarps : Nat) : Nat :=
   VeriTile.Dist.Frontend.TritonExt.WarpPremise.cdiv
     (VeriTile.Dist.Frontend.TritonExt.WarpPremise.cdiv nsplits 32) numWarps
@@ -97,7 +104,7 @@ theorem scan_gap (nsplits numWarps : Nat) (x : Nat → Nat)
   have h := scan_exclScan nsplits numWarps x o1 a1 o2 a2 hPrem pFinal res hrun
   simp only [table, h k hk, h (k + 1) hk1, Int.toNat_natCast, Route.exclScan, Nat.le_refl]
 
-/-- **Headline 2b (A16 link (f)).** If all rows together are fewer than `2^31`, every table
+/-- **Headline 2b (A16 link (f) for the table entries).** If all rows together are fewer than `2^31`, every table
 entry is a non-negative `int32`. -/
 theorem scan_fits_i32 (nsplits numWarps : Nat) (x : Nat → Nat)
     (o1 : Nat → Nat → Nat → WarpVec Int → Fin 32 → Int) (a1 : Nat → Nat → Nat → Fin 32 → Bool)
@@ -159,13 +166,15 @@ theorem v1_scan_allToAllV (_a16 : Assumption.cuda_warp_shuffle_premise)
 
 `v1_scan_flat_arm` and `v1_scan_warp_prefix` read the compiled V1 root (`Kernels.all_to_all_v_2d_kernel`). In the
 `pid == 0` lane program, the last top-level branch with a loop is the output scan's
-`if MAJOR_ALIGN <= 1` (D2:62, inlined from D2:260–268): its condition register is assigned
-`MAJOR_ALIGN <= 1`; its `then` arm has the site sequence of D2:65–93; and it holds exactly two
+`if MAJOR_ALIGN <= 1` (D2:61, inlined from D2:260–268): its condition register is assigned
+`MAJOR_ALIGN <= 1`; its `then` arm (D2:62–93) has, for the BF16 payload, the site sequence
+`flatKinds`; and, for every payload type, it holds exactly two
 `warp_prefix_sum_kernel` expansions (D2:71 and D2:82), each the five nested guards of the pinned
 helper with the stride counter starting at `1`, the guard `i < min(len * 2, 32)`, one
 `__shfl_up_sync_i32` per guard whose value operand is the running sum and whose stride operand is
 the counter, the add under `lane_id >= i`, and the doubling `i = i * 2`. The running sum starts
-at the lane's `val` (the loaded split or the loaded partial sum), and `len` is `valid_len`
+in the lane's `val` register; that this register holds the loaded split or the loaded partial
+sum is link (a), open here. `len` is `valid_len`
 (phase 1) or `num_tiles_this_iter` (phase 2). This is the shape `WarpPrefix.UnrollRun` and
 `D2ScanIter.phase1Run`/`phase2Run` transcribe. All ten sites take the mask literal
 `0xFFFFFFFF`. -/
@@ -291,7 +300,7 @@ def chainOf (mask : Op .real []) (proc lenSrc : String) (h : Nat) (cond : String
     (chainArm mask (helper h) (helper (h + 1)) (helper (h + 2)) (helper (h + 3)) (helper (h + 4)) cond
       [s, s + 1, s + 2, s + 3, s + 4]) [])
 
-/-- Site kinds of the `MAJOR_ALIGN <= 1` arm (D2:63–93): the iteration loop with phase 1
+/-- Site kinds of the `MAJOR_ALIGN <= 1` arm (D2:62–93): the iteration loop with phase 1
 (load, five shuffles, partial-sum store), barrier, phase 2 (load, five shuffles, carry load,
 store), barrier, phase 3 (carry load, result store). -/
 def flatKinds : List (Option Kind) :=
@@ -314,7 +323,7 @@ set_option maxRecDepth 24000 in
 set_option maxHeartbeats 20000000 in
 /-- **Headline 4a (compiled scan selection).** For every payload type, route, `has_input_off`,
 region names and constexprs, the output scan in V1's compiled `pid == 0` lane program is the
-branch on `MAJOR_ALIGN <= 1` (D2:62) whose `then` arm `v1_scan_flat_sites` and
+branch on `MAJOR_ALIGN <= 1` (D2:61) whose `then` arm `v1_scan_flat_sites` and
 `v1_scan_warp_prefix` describe. -/
 theorem v1_scan_flat_arm (payloadType : SourceDType)
     (prof ins outs loc psum sig recv send : RegionName) (stride E align warps : Nat)
@@ -328,7 +337,7 @@ theorem v1_scan_flat_arm (payloadType : SourceDType)
 
 set_option maxRecDepth 24000 in
 set_option maxHeartbeats 100000000 in
-/-- **Headline 4a′ (compiled scan sites).** The flat arm's site sequence is D2:63–93's: the
+/-- **Headline 4a′ (compiled scan sites).** The flat arm's site sequence is D2:62–93's: the
 loop; load, five shuffles, store; barrier; load, five shuffles, carry load, store; barrier;
 carry load, result store. Stated for the BF16 payload (the D2 benchmark's), every route,
 `has_input_off`, region names and constexprs: the elaborator needs about 25 s per case, so the
@@ -390,6 +399,17 @@ theorem instance_scan :
     h 2 (by decide), h 3 (by decide), Int.toNat_natCast]
   decide
 
+/-- Instance: the hypothesis of `v1_scan_allToAllV` is satisfiable. For the route of
+`instance_scan` with one warp, both receivers have a scan run under the exact oracles. -/
+theorem instance_receiverScans : ∃ res : Nat → Nat → Int, ReceiverScans p1 inSplits1 1 res := by
+  have h := fun d => d2_scan_run_exists p1.nsplits 1 Bool.true
+    (fun m => (p1.outSplits inSplits1 d m : Int))
+    (fun _ _ => exactShflUp) (fun _ _ => allActive) (fun _ => exactShflUp) (fun _ => allActive)
+    (iters p1.nsplits 1)
+  refine ⟨fun d => Classical.choose (Classical.choose_spec (h d)), ⟨fun d _ => ?_⟩⟩
+  exact ⟨_, _, _, _, Classical.choose (h d), exact_premises _ 1 (by decide) (by decide),
+    Classical.choose_spec (Classical.choose_spec (h d))⟩
+
 /-- A shuffle that returns `0` (violating A16 clause 2) on a single warp. -/
 def zeroShfl : Nat → WarpVec Int → Fin 32 → Int := fun _ _ _ => 0
 
@@ -439,6 +459,7 @@ theorem wrong_shuffle_breaks (pF res : Nat → Int)
 #axiomsClean v1_scan_allToAllV
 #axiomsClean exact_premises
 #axiomsClean instance_scan
+#axiomsClean instance_receiverScans
 #axiomsClean wrong_shuffle_breaks
 #axiomsClean v1_scan_flat_arm
 #axiomsClean v1_scan_flat_sites
