@@ -3,7 +3,9 @@
 The coordinator accepted the table on 2026-11-26 under the user's B2 decision of
 2026-11-22, as recorded on [S8.1 (#71)](https://github.com/VeriInfra-Lab/VeriTile-2/issues/71).
 Acceptance covers the documented expectations for all 32 rows. Section 9
-records the limits of their evidence. Model and GPU runs belong to later tickets.
+records the limits of their evidence. LIT-c10 was added later
+([#1462](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1462)) and is not
+part of that acceptance. Model and GPU runs belong to later tickets.
 
 A row is a small program, a few lines per agent, taken from an example or a
 normative sentence of documentation, together with the set of outcomes that
@@ -234,6 +236,12 @@ items below are passages that it does not hold. Each is a quotation.
   the condition is that the attribute `cudaDevP2PAttrNativeAtomicSupported`
   is 1 between each accessing device and the device where the object resides,
   "or only GPU threads from a single GPU concurrently access it."
+- **L-CU6** (CU-MM, ["Thread Scopes" and "Scope Relationships"](https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/memory_model.html#scope-relationships),
+  read on 2026-12-10 for LIT-c10). "A thread scope specifies the kind of
+  threads that can synchronize with each other using a synchronization
+  primitive such as atomic or barrier." "Each program thread is related to
+  each other program thread by one or more thread scope relations". E-CU1
+  has the system and device relations.
 
 ### 3.3 Triton-distributed
 
@@ -273,7 +281,7 @@ items below are passages that it does not hold. Each is a quotation.
 
 ## 4. Summary
 
-32 rows: 10 of pattern (a), 13 of pattern (b), 9 of pattern (c). The files are
+33 rows: 10 of pattern (a), 13 of pattern (b), 10 of pattern (c). The files are
 in [`tests/dist_litmus/`](../../tests/dist_litmus/README.md). "TD" is
 Triton-distributed, "TS" is TileScale. "UB" is undefined behaviour.
 
@@ -311,9 +319,10 @@ Triton-distributed, "TS" is TileScale. "UB" is undefined behaviour.
 | LIT-c07 | Non-blocking get, `quiet`, load | TD | the remote value | Q |
 | LIT-c08 | Put to rank 1, `quiet`, signal to rank 2, which reads rank 1 | TD | by reading | D2 |
 | LIT-c09 | Remote TMA store, store wait, flag | TS | UB | N |
+| LIT-c10 | Put to a relay, `quiet`, signal; the relay waits on its own signal, passes a system-scope barrier, and a third rank gets the data | TD | payload at the relay; third rank UB (not documented; `global` excluded by the fabric) | N |
 
-Counts by mark: Q 13, R 12, N 5, D2 2 (one of them, LIT-b13, is Q for the
-target rank).
+Counts by mark: Q 13, R 12, N 6, D2 2 (one of them, LIT-b13, is Q for the
+target rank; LIT-c10, counted as N, is Q for the relay).
 
 ## 5. Rows
 
@@ -1032,6 +1041,110 @@ event of the whole block (decision D4, E-NV16).
   rank 1; `wait` on its completion counter; `access store (atomic sys
   release)`; `wait` with `eq`; `access load plain`.
 
+#### LIT-c10. Put to a relay, `quiet`, signal; the relay waits on its own signal, passes a system-scope barrier, and a third rank gets the data
+
+Added by [#1462](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1462)
+after the S8.1 acceptance. Every NVSHMEM and CUDA C++ sentence of this row
+was read again on 2026-12-10 at the URL given with it.
+
+- **File.** `c10_put_quiet_relay_wait_cas_barrier_third_rank.py`,
+  Triton-distributed.
+- **Example.** The D3 kernel of [MoEInventory.md](MoEInventory.md),
+  `all_to_all_v_2d_inter_node_kernel` (TD:
+  `python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py`),
+  as repaired by PR [#1451](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1451)
+  (open, unmerged): the push at lines 215–231 with `quiet` (C2), the relay's
+  own wait before the intra-node barrier at line 272 (C4, K11, LIT-a06), and
+  the pull at lines 299–304 with the reader's poll deleted (C6). LIT-c08 with
+  the wait moved from the reader to the relay.
+- **Agents and steps.** Rank 0 is on one node. Ranks 1 and 2 are on another
+  node and are joined by NVLink. The put from rank 0 to rank 1 crosses
+  InfiniBand, so the system has both NVLink and InfiniBand. A CTA on rank 0
+  calls `putmem_nbi_block(buf, buf, NBYTES, 1)` and `quiet()`; its thread 0
+  calls `signal_op` with `NVSHMEM_SIGNAL_SET` on the signal of rank 1. A CTA
+  on rank 1, the relay, calls `signal_wait_until(signal, NVSHMEM_CMP_EQ, 1)`
+  on its own signal and then `barrier_all_intra_node_atomic_cas_block` with
+  rank 2. A CTA on rank 2 calls the same barrier and then
+  `getmem_block(out, buf, NBYTES, 1)`.
+- **Asked.** The bytes that the get of rank 2 writes to `out`.
+- **Expected.** At the relay: a read of `buf` after the wait would return
+  the payload under both readings, as in LIT-c06. At rank 2, reading
+  `global`: allowed the payload, forbidden the old content. At rank 2,
+  reading `ownRank`: not decided by the documentation. Weakest treatment
+  (W6): the get is not ordered after the delivery. The two accesses to `buf`
+  of rank 1 then conflict (L-NV3), which is undefined behaviour. The
+  `global` reading is the one D2 takes for a system with NVLink alone. This
+  row's put crosses InfiniBand, so D2 as written ("otherwise") takes
+  `ownRank` here, and so does the weaker reading of E-NV26; the same holds for
+  any other inter-node fabric. The two readings that
+  `PrimitiveSources.md` leaves open (section 10, item 4) therefore agree on
+  this row. The project accepts the payload at rank 2 only from a result
+  that assumes `global`, which this system does not meet, or that names the
+  missing step below as a premise.
+- **Decided by.** For the relay, as in LIT-c06. L-NV2
+  ([NV365-ORD, `nvshmem_quiet`](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html#nvshmem-quiet)):
+  "On systems with both NVLink and InfiniBand, visibility is only guaranteed
+  at the destination PE." E-NV11
+  ([NV365-SYNC, `nvshmem_signal_wait_until`](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/sync.html#nvshmem-signal-wait-until)):
+  the routine "blocks until the value contained in the signal data object,
+  sig_addr, at the calling PE satisfies the wait condition", and
+  "Implementations must ensure that nvshmem_signal_wait_until does not
+  return before the update of the memory indicated by sig_addr is fully
+  complete." L-NV5 for the relay's own later accesses. For rank 2, every
+  NVSHMEM sentence stops at the relay. E-NV15
+  ([NV365-MM, Visibility Guarantees](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html#visibility-guarantees)):
+  "On systems with both NVLink and InfiniBand, the NVSHMEM synchronization
+  operations including nvshmem_barrier, nvshmem_barrier_all, nvshmem_quiet,
+  nvshmem_wait_until_*, and nvshmem_test_* only guarantee visibility of
+  updates to the local PE’s symmetric objects." E-NV26
+  ([3.6.5 release notes](https://github.com/NVIDIA/nvshmem/releases/tag/v3.6.5-0)):
+  "`nvshmem_barrier*`, `nvshmem_quiet`, and `nvshmem_wait_until` only ensure
+  ordering and visibility between the source and destination PEs. They *do
+  not* ensure global ordering and visibility." L-NV6
+  ([NV365-USE, Data Consistency](https://archive.docs.nvidia.com/nvshmem/api/3.6.5/using.html#data-consistency))
+  names the means to observe a quiet's order at another PE: "PEs must use
+  appropriate synchronization operations, for example, wait/test operations,
+  to observe the ordering enforced at the PE that performed the quiet
+  operation." The CUDA barrier orders what the CUDA C++ model orders. Its
+  scopes relate threads of the program (L-CU6), and a data race is defined
+  over "two potentially concurrent conflicting actions" (E-CU2). LIT-a06
+  (A1 b, A8) and D8 give the barrier's order between the CUDA threads of
+  ranks 1 and 2. **What is missing.** No sentence of NVSHMEM 3.6.5 or of the
+  CUDA C++ model says that an update which NVSHMEM made visible at the relay
+  is ordered before the relay's later system-scope release, so that a thread
+  of another GPU that acquires it sees the update. L-NV14 (NV365-FAQ), the
+  sentence closest to such a step, was read and does not give it: the
+  consistency operation makes the data "visible to the GPU after
+  synchronization using flag value", that is to the relay's GPU, and says
+  nothing about order before the relay's later CUDA release or about another
+  GPU. (I) The write that
+  delivers the InfiniBand transfer is not an action of a thread of the
+  program, so the happens-before of the CUDA C++ model does not include it.
+  Section 1 excludes PTX, so a sentence at that level could not decide the
+  row either.
+- **Mark.** N for rank 2; Q for the relay. D2 does not split the row: both
+  open readings give `ownRank` on this system. On a system with NVLink alone
+  the shape would be LIT-c08's, and the payload would follow under `global`.
+- **Model.** In the signed `Mode.Pairs` ([`Access.lean`](../../VeriTile/Dist/Event/Access.lean)),
+  only the clause for two `shmem` modes has a reach condition; the clause
+  for two CUDA atomics checks scope coverage only. The quiet-completion edge
+  into the relay's own wait meets `ownRank`, because the cell is on the
+  waiter's rank. The `.atomic .sys` pair of the barrier then carries the
+  same cell to rank 2 with no reach condition. The model therefore orders the
+  get of rank 2 after the delivery under `ownRank`, an order that this row
+  does not find in the documentation. The D3 model of PR
+  [#1454](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1454) (merged,
+  [`RepairedModel.lean`](../../bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedModel.lean))
+  proves its third-rank pull at `ownRank` through this edge
+  (`hb_quiet_relay`, then `hb_intra`). Whether the core should keep it is an
+  open owner question of #1462.
+- **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
+  on a `delivered` counter; `bump` of a `word` (set); `wait` with `eq` by the
+  relay; the barrier of LIT-a06 (an atomic system-release cut on the peer's
+  flag, an atomic system-acquire cut on the own flag, then `__syncthreads`);
+  `initiate` and `complete` of a get whose source is on rank 1 and whose
+  destination is local.
+
 ## 6. The three known hazards
 
 | Hazard | Row | What the documentation allows |
@@ -1054,24 +1167,25 @@ with `dl.wait` on a word that an NVSHMEM signal writes, I2 with E-NV12).
 | `Event.access`, `load` and `store` | every row of pattern (a); the reads of patterns (b) and (c) | |
 | `Event.access`, `update` | LIT-a05, LIT-a06 | |
 | `Event.fence` | `plain`: LIT-a10. `shmem`: LIT-b03, LIT-c03, LIT-c05 | `atomic`: no front end documents a fence with an order (LIT-a10) |
-| `Event.bump` | `word`, `set`: LIT-a05, LIT-b01 to LIT-b04, LIT-b06, LIT-b08 to LIT-b10, LIT-c04 to LIT-c06, LIT-c08; as the completion of a transfer: LIT-b07, LIT-c01 to LIT-c03. `word`, `add`: LIT-b05 | `add` in mode `atomic` (`dl.notify` with `sig_op="add"`) |
-| `Event.wait` | `eq`: LIT-b09, LIT-b10, LIT-c01 to LIT-c06, LIT-c08, LIT-c09. `ge`: LIT-a07, LIT-a08, LIT-b05. `ne`: LIT-b12. `dl.wait` under D6: LIT-b01 to LIT-b04, LIT-b07, LIT-b08 | `le`, `gt`, `lt`: documented for the TileScale waits (E-TS6) and as NVSHMEM constants; no example and no target kernel uses them |
-| `Event.initiate`, `Event.complete` | `nbi = false`: LIT-b06, LIT-b07, LIT-c01 to LIT-c03. `nbi = true`: LIT-c04 to LIT-c06, LIT-c08. Get: LIT-c07. TileScale: LIT-c09 | A transfer under W5 (`putmem_rma*`): undocumented, no example |
+| `Event.bump` | `word`, `set`: LIT-a05, LIT-b01 to LIT-b04, LIT-b06, LIT-b08 to LIT-b10, LIT-c04 to LIT-c06, LIT-c08, LIT-c10; as the completion of a transfer: LIT-b07, LIT-c01 to LIT-c03. `word`, `add`: LIT-b05 | `add` in mode `atomic` (`dl.notify` with `sig_op="add"`) |
+| `Event.wait` | `eq`: LIT-b09, LIT-b10, LIT-c01 to LIT-c06, LIT-c08 to LIT-c10. `ge`: LIT-a07, LIT-a08, LIT-b05. `ne`: LIT-b12. `dl.wait` under D6: LIT-b01 to LIT-b04, LIT-b07, LIT-b08 | `le`, `gt`, `lt`: documented for the TileScale waits (E-TS6) and as NVSHMEM constants; no example and no target kernel uses them |
+| `Event.initiate`, `Event.complete` | `nbi = false`: LIT-b06, LIT-b07, LIT-c01 to LIT-c03. `nbi = true`: LIT-c04 to LIT-c06, LIT-c08, LIT-c10. Get: LIT-c07, LIT-c10. TileScale: LIT-c09 | A transfer under W5 (`putmem_rma*`): undocumented, no example |
 | `Mode.plain` | most rows; as the deciding mode in LIT-a09, LIT-a10, LIT-b06, LIT-b08, LIT-b09, LIT-b12 | |
-| `Mode.atomic` | scope `cta`: LIT-a02. Scope `gpu`: LIT-a01, LIT-a04, LIT-a05, LIT-a10, LIT-b02, LIT-b07, LIT-b08. Scope `sys`: LIT-a03, LIT-a06 to LIT-a08, LIT-b01 to LIT-b04, LIT-b09, LIT-b12, LIT-c09 | |
+| `Mode.atomic` | scope `cta`: LIT-a02. Scope `gpu`: LIT-a01, LIT-a04, LIT-a05, LIT-a10, LIT-b02, LIT-b07, LIT-b08. Scope `sys`: LIT-a03, LIT-a06 to LIT-a08, LIT-b01 to LIT-b04, LIT-b09, LIT-b12, LIT-c09, LIT-c10 | |
 | `Mode.shmem` | LIT-b03, LIT-b05 to LIT-b07, LIT-b10, LIT-b13, every row of pattern (c) but LIT-c09 | `access` in mode `shmem`: the front end binds no NVSHMEM atomic memory operation |
 | `MemOrder` | `relaxed`: LIT-a10, LIT-b12. `acquire`, `release`: most rows | `acqRel`: documented as the default of `tl.atomic_add` (E-TR1); no example uses it |
 | `Counter.word` | most rows | |
 | `Counter.phase` | LIT-a08, LIT-b03, LIT-b10, LIT-c09 | |
 | `Counter.rendezvous` | LIT-b11, LIT-b13 | |
-| `Counter.delivered` | LIT-b06, LIT-c06 to LIT-c08 | |
-| `ShmemReach` | both values: LIT-b13, LIT-c08 | |
+| `Counter.delivered` | LIT-b06, LIT-c06 to LIT-c08, LIT-c10 | |
+| `ShmemReach` | both values: LIT-b13, LIT-c08, LIT-c10 | |
 
-Front ends: 24 rows are Triton-distributed and 8 are TileScale. Target
+Front ends: 25 rows are Triton-distributed and 8 are TileScale. Target
 kernels of `EventControlFlow.md` whose form a row takes: K1 (LIT-b02,
 LIT-b03), K2, K3 and K18 (LIT-c01, LIT-b10), K6 (LIT-c04, LIT-c05), K11
 (LIT-a06), K16 (LIT-a03), K17 (LIT-b07, LIT-b08), K19 (LIT-a05), K23 and K24
-(LIT-b11), K25 (LIT-a07, LIT-a08, LIT-b12). K4, K12 and K20, K15, and K26 to
+(LIT-b11), K25 (LIT-a07, LIT-a08, LIT-b12), and the repaired D3 of
+`MoEInventory.md` (LIT-c10). K4, K12 and K20, K15, and K26 to
 K28 have no row of their own; their event forms are those of the rows above.
 
 ### 7.2 Examples looked at and left out
@@ -1137,6 +1251,7 @@ These rows expose the distinction between registered readings, platform precondi
 | LIT-b12 | The source file at `71e7145` has a plain volatile load (W1) and UB. In the port at `9ba8a605`, A7 gives the load GPU scope and UB; the system-scope repair gives 7 under A6, A7, A8 and A10 |
 | LIT-c05 | It rests on decision D1 between sources that disagree; the other reading gives the payload |
 | LIT-b13, LIT-c08 | Two outcome sets, by decision D2, which is open |
+| LIT-c10 | N for the third rank, while the signed `Mode.Pairs` orders it under `ownRank` through the CUDA barrier (#1462) |
 | LIT-a03, LIT-a06, LIT-a07, LIT-b01 | Stated "if P-ATOM", the platform condition now registered as A8 |
 | LIT-a05 | Marked Q on the docstring of base Triton alone; the scope string of the call is still under A1, clause d |
 | LIT-b10 | Marked Q on a one-line description of `__syncthreads`; only the rendezvous is used |
@@ -1146,6 +1261,8 @@ These rows expose the distinction between registered readings, platform precondi
 
 - Nothing was run: no row on the model, none on a GPU, no source file
   imported. The files were compiled with `python3 -m py_compile` only.
+  The calls of LIT-c10 were compared by hand with the pinned D3 file and
+  K11, not by the script of the next item.
 - The calls of every file were compared by a script with the definitions at
   the pins: the name exists, the keywords are parameters, the positional
   arguments fit, and each `libshmem_device` and `language_extra` name has a
@@ -1154,7 +1271,7 @@ These rows expose the distinction between registered readings, platform precondi
   checked: that needs the body of the definition.
 - Four calls of the files are absent from the call tables of
   `documents/census/MinimalSyntax.md`, that is, no target kernel uses them:
-  `libshmem_device.quiet` (LIT-b06, LIT-c06 to LIT-c08), `T.fence_gpu`
+  `libshmem_device.quiet` (LIT-b06, LIT-c06 to LIT-c08, LIT-c10), `T.fence_gpu`
   (LIT-a10), and the two host functions `set_signal` (LIT-b08, LIT-b09).
 - The pages of `latest` were compared with 3.6.5 only for the passages of
   item 2 of section 8. The NVSHMEM pages on atomic memory operations and on
