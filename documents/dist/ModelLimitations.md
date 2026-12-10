@@ -24,7 +24,7 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
 - **What the model does.** In the signed `Mode.Pairs`
   ([`Access.lean`](../../VeriTile/Dist/Event/Access.lean)) only the clause for
   two `shmem` modes has a `reach` condition; the clause for two CUDA atomics
-  checks scope coverage only. Under `reach = .ownRank`, a delivery to a cell of
+  has no reach or cell condition (it checks the orders and scope coverage). Under `reach = .ownRank`, a delivery to a cell of
   rank r is ordered before rank r's own wait, and a cross-rank `.atomic .sys`
   pair from rank r then carries the same cell to an agent of another rank. The
   same holds when a hand-written `Transfer` has an `.atomic .sys` completion:
@@ -56,6 +56,6 @@ Vocabulary as in [LitmusTable.md](LitmusTable.md) and
   | `tests/lean/dist/HBAsyncRegression.lean`, `waited_read_ordered` | yes, test only | A hand-written put with an `.atomic .sys` completion; the reader `b` is any agent, so of any rank. A #55 regression with no kernel claim |
   | The other 22 listed launches (T04, T05, T06, D4, D5, Staging, tests) | no | No transfer in the launch, or every delivered cell is accessed only by its destination rank; reasons per site in the allowlist |
   | The other 4 hand-written `.atomic .sys` completions | no | Reader on the destination rank (`FrozenDist.completionEdge`, `Transfer.lean` example), or a signal-only delivery with no data cell (`JudgmentVariants`) |
-  | The 42 files of `tests/lean/dist` with `.atomic .sys` (48 mention `.sys`) | no, except the two rows above | Most have no transfer event (lowering tests, or `noInit`/`notInFlight` lemmas); `HBRound` orders CUDA atomic bumps only; `FrozenDist` reads at the destination rank |
+  | The 48 files of `tests/lean/dist` that mention `.sys`, 42 of them with `.atomic .sys` (the owner's item says 43, a count with another pattern or at an earlier commit; all 48 were read) | no, except the two rows above | Most have no transfer event (lowering tests, or `noInit`/`notInFlight` lemmas); `HBRound` orders CUDA atomic bumps only; `FrozenDist` reads at the destination rank |
   | D4 and D5 `CounterRepair` | no | `paired_updates`, `pair_history` and `repaired_counter_syncEdge` order two counter updates of CTAs on the same rank; the D4 ring's NVSHMEM `SET` (`remoteSet`) appears only in source-evaluation equalities and is carried no further |
   | D2 part 2, PR [#1448](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1448) (open, unmerged) | no | `FlagReuse` projects to the K11 CAS groups with no transfer; `ExchangeBridge` is syntactic. D2's gets read source cells written by CUDA threads, and the delivered cells are read by the issuing rank |

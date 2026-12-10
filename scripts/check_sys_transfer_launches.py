@@ -8,10 +8,13 @@ Two kinds of site are listed:
 - `launch`: a `Launch` literal (a `reach :=` field) whose reach is not `.global` (`.ownRank`, or a
   variable, which includes `.ownRank`), where the file or a `bench/`/`tests/`/`VeriTile/Staging/`
   module it imports, directly or transitively, has both an `.atomic .sys` access (`.sys`, `"sys"`,
-  `Scope.sys`, an intra-node `dl.notify`) and a transfer (`.initiate`, `Transfer`, `putmem…`,
-  `getmem…`).
-- `sys-completion`: a hand-written `Transfer` whose completion bump has mode `.atomic .sys …`,
-  either inline or through a `Bump` definition of the same file. The completion is then itself a
+  `Scope.sys`, an intra-node `dl.notify` (`.intraNode`, `"intra_node"`), the
+  `barrier_all_intra_node_atomic_cas_block` builtin) and a transfer (`.initiate`, `Transfer`,
+  `putmem…`, `getmem…`). `{ base with reach := … }` counts as a literal.
+- `sys-completion`: a hand-written `Transfer` (anonymous constructor or `completion :=` field) whose
+  completion bump has mode `.atomic .sys …`: inline, as an anonymous or `{ … }` bump, with the mode
+  written out or named by a `Mode` definition of the same file, or through a `Bump` definition of
+  the same file, parameterised or not (`some sig`, `some (sig g)`). The completion is then itself a
   CUDA atomic release, which pairs with an `.atomic .sys` acquire on any rank whatever the reach.
 
 Every listed site needs an entry in scripts/sys-transfer-launches.tsv with a reason. The gate fails
@@ -22,7 +25,13 @@ counts). It does not see a launch built without a `reach :=` field (anonymous co
 `{ l with … }` that adds `.sys` accesses to a launch defined elsewhere), a theorem over an arbitrary
 `l : Launch` whose reach it leaves free, a completion mode passed as a variable, or evidence that
 only a `VeriTile/` core module supplies. Evidence is per file and import closure, not per launch, so
-a listed site may not itself contain both. Reading the elaborated launches in Lean would close this.
+a listed site may not itself contain both. A `Transfer.mk` application is not seen either. Reading
+the elaborated launches in Lean would close this.
+
+An allowlist entry is keyed by (kind, file, declaration), not by content: a listed site whose body
+changes, for instance by gaining an `.atomic .sys` access, stays green, and its reason may then be
+wrong. A key such as `…example` covers every `example` of that namespace. Recheck the reason of a
+listed site whenever its declaration changes.
 """
 import functools
 from pathlib import Path
@@ -40,15 +49,18 @@ DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|no
                   r"(theorem|lemma|def|abbrev|instance|example)\b\s*([\w.'?!]*)", re.M)
 IMPORT = re.compile(r"^(?:(?:public|meta|private)\s+)*import\s+(.*)$", re.M)
 # a structure field, not a named argument `(reach := …)`
-REACH = re.compile(r"(?:^|[{,])\s*reach\s*:=\s*([^\s,}]+)", re.M)
-SYS = re.compile(r"\.sys\b|\bScope\.sys\b|\"sys\"|\.intraNode\b")
+REACH = re.compile(r"(?:^|[{,]|\bwith)\s*reach\s*:=\s*([^\s,}]+)", re.M)
+SYS = re.compile(r"\.sys\b|\bScope\.sys\b|\"sys\"|\.intraNode\b|\"intra_node\"|barrier_all_intra_node_atomic_cas_block")
 TRANSFER = re.compile(r"\.initiate\b|\bTransfer\b|\bTransferPlan\b|\bputmem\w*|\bgetmem\w*")
-SYS_BUMP = r"⟨[^⟨⟩]*\.atomic\s+\.sys\b[^⟨⟩]*⟩"
-BUMP_DEF = re.compile(rf"^(?:(?:private|protected|noncomputable)\s+)*(?:def|abbrev)\s+([\w']+)\s*(?::\s*Bump\s*)?:=\s*{SYS_BUMP}",
-                      re.M)
+SYS_MODE = re.compile(r"\.atomic\s+\.sys\b")
+# `def name (binders) : Type :=`, the body starting at the match end
+DEF = r"^(?:(?:private|protected|noncomputable)\s+)*(?:def|abbrev)\s+([\w']+)(?:\s*[({\[⦃][^)}\]⦄]*[)}\]⦄])*\s*"
+BUMP_DEF = re.compile(DEF + r"(?::\s*Bump\s*)?:=\s*", re.M)
+MODE_DEF = re.compile(DEF + r"(?::\s*Mode\s*)?:=\s*(?:Mode)?\.atomic\s+\.sys\b", re.M)
 COMPLETION = re.compile(r"\bcompletion\s*:=\s*some\s*")
-# ⟨src, dst, nbi, some c⟩ with list literals of at most a few hundred characters
-ANON = re.compile(r"⟨\s*\[[^\]]{0,300}\]\s*,\s*\[[^\]]{0,300}\]\s*,\s*[\w.]+\s*,\s*some\s*")
+# ⟨src, dst, nbi, some c⟩: list literals of a few hundred characters, or other one-line terms
+ANON = re.compile(r"⟨\s*\[[^\]]{0,300}\]\s*,\s*\[[^\]]{0,300}\]\s*,\s*[\w.]+\s*,\s*some\s*"
+                  r"|⟨[^,⟨⟩\n]{1,300},[^,⟨⟩\n]{1,300},\s*[\w.]+\s*,\s*some\s*")
 
 
 def source_files(root):
@@ -71,11 +83,12 @@ def closure(name, modules, code):
     return reached
 
 
-def completion_is_sys(text, bumps):
+def completion_is_sys(text, bumps, modes):
     """The completion term at the start of `text` is a `.atomic .sys` bump."""
-    if re.match(SYS_BUMP, text):
-        return True
-    name = re.match(r"\(?([\w']+)\)?", text)
+    bump = re.match(r"⟨[^⟨⟩]*⟩|\{[^{}]*\}", text)
+    if bump:
+        return bool(SYS_MODE.search(bump[0]) or set(re.findall(r"[\w']+", bump[0])) & modes)
+    name = re.match(r"\(?\s*([\w']+)", text)
     return bool(name) and name[1] in bumps
 
 
@@ -104,10 +117,11 @@ def scan(root=ROOT):
             reached = reach_of(name)
             if any(has(n, SYS) for n in reached) and any(has(n, TRANSFER) for n in reached):
                 hits.append(("launch", name, *where(name, text, match.start(1)), f"reach := {match[1]}"))
-        bumps = set(BUMP_DEF.findall(text))
+        modes = set(MODE_DEF.findall(text))
+        bumps = {m[1] for m in BUMP_DEF.finditer(text) if completion_is_sys(text[m.end():m.end() + 300], set(), modes)}
         starts = [m.end() for m in COMPLETION.finditer(text)] + [m.end() for m in ANON.finditer(text)]
         for start in sorted(set(starts)):
-            if completion_is_sys(text[start:start + 200], bumps):
+            if completion_is_sys(text[start:start + 300], bumps, modes):
                 hits.append(("sys-completion", name, *where(name, text, start), "completion .atomic .sys"))
     return sorted(set(hits))
 

@@ -1127,7 +1127,8 @@ was read again on 2026-12-10 at the URL given with it.
   the shape would be LIT-c08's, and the payload would follow under `global`.
 - **Model.** In the signed `Mode.Pairs` ([`Access.lean`](../../VeriTile/Dist/Event/Access.lean)),
   only the clause for two `shmem` modes has a reach condition; the clause
-  for two CUDA atomics checks scope coverage only. The quiet-completion edge
+  for two CUDA atomics has no reach or cell condition (it checks the orders
+  and scope coverage). The quiet-completion edge
   into the relay's own wait meets `ownRank`, because the cell is on the
   waiter's rank. The `.atomic .sys` pair of the barrier then carries the
   same cell to rank 2 with no reach condition. The model therefore orders the
