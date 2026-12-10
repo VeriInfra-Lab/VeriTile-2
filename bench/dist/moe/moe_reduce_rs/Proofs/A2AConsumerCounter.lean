@@ -10,8 +10,8 @@ the counter invariant of `A2AConsumerSound.launch` and the exclusion of `stuck`.
   `counterAddr r` whose function maps `.of .nat 0` to `.of .nat 1` and `.of .nat 1`
   to `.of .nat 2` (kernel-checked on the compiled group).
 - `cinv_run`: from a launch state whose counters hold `.of .nat 0` (`CounterZero`, a
-  stated premise: the launch has no initialiser, and the host's int32 zero is not
-  this cell), while some producer of rank `r` has not fired its RMW, the counter of
+  stated premise: `.of .nat 0` is the int32 counting view of the host's zero, #897;
+  `counterZero_install`), while some producer of rank `r` has not fired its RMW, the counter of
   rank `r` is `.of .nat n`, where `n` is the number that have.
 - `no_stuck`: hence every RMW reads 0 or 1, and no agent ever reaches `stuck`.
 - `guard_reachable_all`: every ready agent of a reachable configuration satisfies its
@@ -415,6 +415,32 @@ def CInv (keep : Bool) (s : Config PC) : Prop :=
 /-- The premise on the launch state: both counters hold `.of .nat 0`. -/
 def CounterZero (init : DistState) : Prop := ∀ r : Fin 2, init.cell (counterAddr r) = .of .nat 0
 
+/-- The producers read both counters with the int32 reading of #897. -/
+theorem counter_reading (r j r' : Nat) :
+    (prodArgs r j).signalRegion (counterAddr r') = some .int32 := by
+  simp [prodArgs, counterAddr]
+
+/-- **`CounterZero` is the host's zero.** Installing a state whose counters hold the host's
+signed zero `.of .int 0` through the int32 reading (`SignalRegion.Reading.install`, #897)
+gives a state whose counters hold `.of .nat 0`, the int32 counting view. -/
+theorem counterZero_install (s : DistState) (h0 : s.cell (counterAddr 0) = .of .int 0)
+    (h1 : s.cell (counterAddr 1) = .of .int 0) :
+    ∃ s', ((Frontend.SignalRegion.Reading.int32.install "counter" s (counterAddr 0)).bind fun s₀ =>
+      Frontend.SignalRegion.Reading.int32.install "counter" s₀ (counterAddr 1)) = .ok s' ∧ CounterZero s' := by
+  have hne : counterAddr 1 ≠ counterAddr 0 := by simp [counterAddr]
+  have h1' : (s.putCell (counterAddr 0) (.of .nat 0)).cell (counterAddr 1) = .of .int 0 := by
+    rw [DistState.cell_putCell_ne _ hne]; exact h1
+  refine ⟨(s.putCell (counterAddr 0) (.of .nat 0)).putCell (counterAddr 1) (.of .nat 0), ?_, ?_⟩
+  · have inst : ∀ (t : DistState) (a : Addr), t.cell a = .of .int 0 →
+        Frontend.SignalRegion.Reading.int32.install "counter" t a = .ok (t.putCell a (.of .nat 0)) := by
+      intro t a h; unfold Frontend.SignalRegion.Reading.install; rw [h]; rfl
+    rw [inst s _ h0]; exact inst _ _ h1'
+  · intro r
+    fin_cases r
+    · change ((s.putCell (counterAddr 0) _).putCell (counterAddr 1) _).cell (counterAddr 0) = _
+      rw [DistState.cell_putCell_ne _ hne.symm, DistState.cell_putCell]
+    · exact DistState.cell_putCell _ _ _
+
 theorem prodAgent_inj {r j r' j' : Fin 2} (h : prodAgent r j = prodAgent r' j') : r = r' ∧ j = j' := by
   have := Who.agent_inj (w := .prod r j) (w' := .prod r' j') h
   cases this; exact ⟨rfl, rfl⟩
@@ -781,7 +807,9 @@ theorem counter_count {keep : Bool} {w : CellWrites} {init : DistState} {sched :
     (hj : Pending keep f r j) : f.mem.cell (counterAddr r) = .of .nat (done keep f r) :=
   (cinv_run hstart hz run).1.1 r ⟨j, hj⟩
 
-/-- **Guards on every reachable state.** Every ready agent satisfies its stage guard. -/
+/-- **Guards on every reachable state.** Every ready agent satisfies its stage guard.
+The stages after a wait are possibly vacuous here until a run of this launch in which
+those waits fire exists (the `Completes` witness). -/
 theorem guard_reachable_all {keep : Bool} {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent)) (hz : CounterZero init)
     (run : Run (launch keep w) ((launch keep w).initial init) sched f) (x : Who) {p : PC}
@@ -799,6 +827,7 @@ theorem guard_reachable_all {keep : Bool} {w : CellWrites} {init : DistState} {s
 #axiomsClean no_stuck
 #axiomsClean counter_count
 #axiomsClean guard_reachable_all
+#axiomsClean counterZero_install
 #print_trust_assumptions no_stuck
 #print_trust_assumptions guard_reachable_all
 

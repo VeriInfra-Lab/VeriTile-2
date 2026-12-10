@@ -105,14 +105,14 @@ DRF, `ImplementsAll` and the host `torch.sum` remain open. `#print_trust_assumpt
   - every waiting agent satisfies the invariant of each non-`stuck` stage it can resume to.
 - `guard_reachable` states the consequence for the stage guards. The start invariants are a premise, because the launch takes any initial state.
 
-[A2AConsumerCounter.lean](Proofs/A2AConsumerCounter.lean) removes the `stuck` exception. Each producer's start group is a single GPU `acq_rel` RMW on its rank's `counter`, and its update maps `.of .nat 0` to `.of .nat 1` and `.of .nat 1` to `.of .nat 2` (`rmw_group`, kernel-checked). No other group and no segment writes a counter. The CTA and lane facts come from `cta_cuts` and `lane_regs`, and 16 kernel-checked producer facts show that a producer's segments keep both counters, except its `ready` reset of its own rank's counter (`seg_counter`).
+[A2AConsumerCounter.lean](Proofs/A2AConsumerCounter.lean) removes the `stuck` exception. Each producer's start group is a single GPU `acq_rel` RMW on its rank's `counter`, and its update maps `.of .nat 0` to `.of .nat 1` and `.of .nat 1` to `.of .nat 2` (`rmw_group`, kernel-checked). No other group writes a counter, and no segment does except the `.ready` reset of the producer's own rank's counter (`seg_counter`). The CTA and lane facts come from `cta_cuts` and `lane_regs`, and 16 kernel-checked producer facts cover the producers' segments.
 
 - `CInv` holds on every run (`cinv_run`):
   - while a producer of rank `r` has not fired its RMW, `counter[r]` is `.of .nat n`, where `n` is the number of rank-`r` producers that have;
   - a producer that read 1 sees no producer of its rank pending, so its reset comes after both RMWs;
   - no agent is at `stuck`.
-- `no_stuck`, `counter_count` and `guard_reachable_all` (every ready agent satisfies its stage guard) are the top statements.
-- The launch counter value is a named premise, `CounterZero`: both counters hold `.of .nat 0`. The launch takes any initial state, so nothing in the model initialises the counter. The model's `prodCont` compares the RMW result with `.of .nat 0` and `.of .nat 1`, while the source counter is int32 and `CounterRepair` writes the host zero as `.of .int 0`. From `.of .int 0` the RMW returns `.of .int 0`, which the model sends to `stuck`, so the premise is what excludes `stuck`; the int32 reading of the counter remains open.
+- `no_stuck`, `counter_count` and `guard_reachable_all` (every ready agent satisfies its stage guard) are the top statements. The stages after a wait (the CTA's ready wait and grid barrier, the lanes' CAS and phase waits) are possibly vacuous in `guard_reachable_all` until a run of this launch in which those waits fire exists; the `Completes` witness will supply it.
+- The launch counter value is a named premise, `CounterZero`: both counters hold `.of .nat 0`, the int32 counting view of the host's zero (#897). `counterZero_install` shows that installing the host's signed zero `.of .int 0` through the producers' int32 reading (`SignalRegion.Reading.install`, `counter_reading`) gives exactly this state. The premise is load-bearing: on the raw `.of .int 0` the RMW returns `.of .int 0`, which `prodCont` sends to `stuck`. The compiled `.ready` reset stores the storage form `.of .int 0`, so a later postcondition on the counters, or a two-call claim, must use that form or install again.
 
 ## Source correspondence
 
