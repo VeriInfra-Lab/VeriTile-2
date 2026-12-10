@@ -13,7 +13,7 @@ synchronization. It does not depend on D2 (#184) or on the `quiet` mapping row (
   (`tgt_relay`, `D3:206`), at row `node s * max_num_token + per_node_offsets(s; d, e)` of
   the relay's `transfer_buffer` (`D3:216-217`).
 * **Pull** (`D3:280-304`): rank `d` reads `out_splits(d; s, e)` rows from the relay
-  `local s + node d * lws` (`tgt_transfer_rank`, `D3:286`), at row
+  `local s + node d * lws` (`tgt_transfer_rank`, `D3:285`), at row
   `node s * max_num_token + recv_offsets(d; s, e)`, into
   `output[out_source_offset(d; s, e) ..]` (`D3:299-304`).
 
@@ -27,6 +27,17 @@ sender's tables (`OffsetsAgree`, `CountsAgree`). `prefix_premises` discharges al
 for exclusive prefix-sum tables (`MAJOR_ALIGN = 1`) given the per-node capacity bound.
 `reader_offset_off_by_one_fails` is the K-M.5 negative: an off-by-one `recv_offsets`
 entry gives a wrong output on a concrete 2-node, 2-rank-per-node launch.
+
+**Phase separation is assumed, not derived.** `run` applies every push before any pull. The
+original source does not establish this order: the push has no completion edge before the
+signal (`D3:203-231`), the remote-source wait is a plain `ld_acquire` (`D3:291`), and the
+same-node path does not wait at all. These results therefore describe the data path that the
+repaired protocol (#185 parts P4/P5) must deliver. They are not evidence that the original
+kernel is correct.
+
+**Loop coverage is assumed, not derived.** The `Nodup` and completeness hypotheses on `push`
+and `pull` stand for the CTA loops issuing each `(s, d, e)` exactly once; the push loop
+`range(pid - 1, splits_per_node, num_pid - 1)` needs at least 2 CTAs (REPORT inference).
 
 **Not claimed here:** any event-level property (ordering, completion, data-race freedom),
 the metadata exchange itself (premises `OffsetsAgree`/`CountsAgree`), the numeric result
@@ -136,7 +147,7 @@ abbrev W (p : Params) : Nat := p.nnodes * p.lws
 def node (p : Params) (r : Nat) : Nat := r / p.lws
 def loc (p : Params) (r : Nat) : Nat := r % p.lws
 
-/-- `tgt_relay` (`D3:206`) and `tgt_transfer_rank` (`D3:286`): the rank on `d`'s node with
+/-- `tgt_relay` (`D3:206`) and `tgt_transfer_rank` (`D3:285`): the rank on `d`'s node with
 `s`'s local rank. -/
 def relay (p : Params) (s d : Nat) : Nat := p.loc s + p.node d * p.lws
 
@@ -205,7 +216,7 @@ theorem lws_pos (p : Params) (r : Fin p.W) : 0 < p.lws := by
   · exact absurd r.isLt (by simp [W, h])
   · exact h
 
-theorem relay_loc (p : Params) (hl : 0 < p.lws) (s d : Nat) : p.relay s d % p.lws = p.loc s := by
+theorem relay_loc (p : Params) (_hl : 0 < p.lws) (s d : Nat) : p.relay s d % p.lws = p.loc s := by
   simp only [relay, loc, Nat.add_mul_mod_self_right, Nat.mod_mod]
 
 theorem relay_node (p : Params) (hl : 0 < p.lws) (s d : Nat) : p.relay s d / p.lws = p.node d := by
@@ -344,7 +355,7 @@ theorem flat_inj {x₁ y₁ x₂ y₂ N : Nat} (h₁ : y₁ < N) (h₂ : y₂ < 
 
 /-- The tables the kernel computes when the scans are exclusive prefix sums with
 `MAJOR_ALIGN = 1` and the metadata exchange delivers the sender's tables.
-`expertMajor = true` is the `rank_in_row` output order (`split_id = e * W + s`, `D3:288`);
+`expertMajor = true` is the `rank_in_row` output order (`split_id = e * W + s`, `D3:286`);
 `false` is the rank-major order (`s * E + e`). `per_node_offsets` scans node `n`'s
 `lws × E` rank-major splits (`D3:154-162`). -/
 def ofPrefix (nnodes lws E maxTok : Nat) (count inOff : Nat → Nat → Nat → Nat)
