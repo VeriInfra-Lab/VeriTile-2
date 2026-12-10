@@ -39,3 +39,4 @@ import VeriTile.Dist.StreamJoinOrder.Source
 import VeriTile.Dist.HostBarrier
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Dist.ScopeCheck
+import VeriTile.Dist.MbarrierRing

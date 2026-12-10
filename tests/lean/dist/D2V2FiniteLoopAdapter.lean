@@ -236,6 +236,113 @@ theorem concrete_cursor_both_routes_equiv (rankInRow : Bool) :
   exact ⟨_, _, sEnd, sFor, sDyn, calls, sTraceEnd, hOkStatic, hOkDyn, hBig, hRunStatic, hRunDyn,
     hAgreeFor, hAgreeDyn, hTrace, hFuelTrace, hLen⟩
 
+/-- Exact expected 3-call descriptor list on the concrete 4-split sparse input
+(`output_splits = [3, 0, 4, 2]`, `start_token = 1`, `end_token = 8`,
+`token_len_i64 = 16`, `token_len_bytes_i64 = 32`, `M = 2`):
+- task 0 (`[1, 3)`): `writePtr = 16`, `readPtr = 176`, `chunkSizeBytes = 64`, `peer = 0`;
+- task 1 (`output_splits[1] = 0`): skipped (`valid_chunk_len = 0`);
+- task 2 (`[3, 7)`): `writePtr = 48`, `readPtr = 480`, `chunkSizeBytes = 128`,
+  `peer = 0` (`rank_in_row = true`) or `1` (`rank_in_row = false`);
+- task 3 (`[7, 8)`): `writePtr = 112`, `readPtr = 640`, `chunkSizeBytes = 32`, `peer = 1`. -/
+def expectedSampleCursorCalls (rankInRow : Bool) : List CursorGetMemCall :=
+  [ ⟨0, 16, 176, 64, 0⟩
+  , ⟨2, 48, 480, 128, if rankInRow then 0 else 1⟩
+  , ⟨3, 112, 640, 32, 1⟩ ]
+
+/-- Concrete descriptor-list proof (both `rank_in_row` routes): on the 4-split
+sparse input, the cursor loop emits the exact 3-call descriptor list
+`expectedSampleCursorCalls rankInRow` (skipping sparse task 1) and terminates
+with `cur_token_pos = 8`, `curr_task_idx = 4`. -/
+theorem concrete_cursor_exact_descriptors (rankInRow : Bool) :
+    ∃ sTraceEnd,
+      CursorWhileTrace storeReg 4 outSplitsReg storeReg 8 rankInRow 2 8 16 32 4
+        sampleCursorState (expectedSampleCursorCalls rankInRow) sTraceEnd ∧
+      cursorFuelTrace storeReg 4 outSplitsReg storeReg 8 rankInRow 2 8 16 32 4 4
+        sampleCursorState = some (expectedSampleCursorCalls rankInRow, sTraceEnd) ∧
+      sTraceEnd.regs .int [] "cur_token_pos" = some (Tile.scalar 8) ∧
+      sTraceEnd.regs .nat [] "curr_task_idx" = some (Tile.scalar 4) := by
+  obtain ⟨hNP, _, hEndP, hTokP, hBytesP⟩ := samplePipeline_regs
+  have hCur0 : sampleCursorState.regs .int [] "cur_token_pos" = some (Tile.scalar 1) := by
+    simp [sampleCursorState]
+  have hIdx0 : sampleCursorState.regs .nat [] "curr_task_idx" = some (Tile.scalar 0) := by
+    simp [sampleCursorState]
+  have hEnd0 : sampleCursorState.regs .int [] "end_token" = some (Tile.scalar 8) := by
+    simp only [sampleCursorState, BlockState.setReg_ne_name, ne_eq, String.reduceEq, not_false_eq_true, hEndP]
+  have hN0 : sampleCursorState.regs .nat [] "nsplits" = some (Tile.scalar 4) := by
+    simp only [sampleCursorState, BlockState.setReg_ne_name, ne_eq, String.reduceEq, not_false_eq_true, hNP]
+  have hTok0 : sampleCursorState.regs .int [] "token_len_i64" = some (Tile.scalar 16) := by
+    simp only [sampleCursorState, BlockState.setReg_ne_name, ne_eq, String.reduceEq, not_false_eq_true, hTokP]
+  have hBytes0 : sampleCursorState.regs .int [] "token_len_bytes_i64" = some (Tile.scalar 32) := by
+    simp only [sampleCursorState, BlockState.setReg_ne_name, ne_eq, String.reduceEq, not_false_eq_true, hBytesP]
+  -- Step 0: task 0, cur_token_pos 1 -> 3, emits ⟨0, 16, 176, 64, 0⟩
+  obtain ⟨s1, hStep0, hMem1, hEnd1, hN1, hTok1, hBytes1, hCur1, hIdx1, _⟩ :=
+    cursor_step_exact storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      hCur0 hEnd0 hIdx0 hN0 hTok0 hBytes0
+  have hReadMem1 : ∀ reg off,
+      s1.readMemValue .int reg off = sampleCursorState.readMemValue .int reg off := fun reg off => by
+    unfold BlockState.readMemValue BlockState.readMemTyped; rw [hMem1]
+  have hCall0 : cursorIterCall? storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      sampleCursorState 1 8 16 32 0 = some ⟨0, 16, 176, 64, 0⟩ := by
+    cases rankInRow <;> rfl
+  have hCur1' : s1.regs .int [] "cur_token_pos" = some (Tile.scalar 3) := by
+    rw [hCur1]; rfl
+  -- Step 1: task 1 (sparse, 0 tokens), cur_token_pos 3 -> 3, skipped (none)
+  obtain ⟨s2, hStep1, hMem2, hEnd2, hN2, hTok2, hBytes2, hCur2, hIdx2, _⟩ :=
+    cursor_step_exact storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      hCur1' hEnd1 hIdx1 hN1 hTok1 hBytes1
+  have hMem20 : s2.mem = sampleCursorState.mem := hMem2.trans hMem1
+  have hCall1 : cursorIterCall? storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      s1 3 8 16 32 1 = none := by
+    simp only [cursorIterCall?, hReadMem1]
+    cases rankInRow <;> rfl
+  have hCur2' : s2.regs .int [] "cur_token_pos" = some (Tile.scalar 3) := by
+    rw [hCur2]; simp only [hReadMem1]; rfl
+  -- Step 2: task 2, cur_token_pos 3 -> 7, emits ⟨2, 48, 480, 128, if rankInRow then 0 else 1⟩
+  have hReadMem2 : ∀ reg off,
+      s2.readMemValue .int reg off = sampleCursorState.readMemValue .int reg off := fun reg off => by
+    unfold BlockState.readMemValue BlockState.readMemTyped; rw [hMem20]
+  obtain ⟨s3, hStep2, hMem3, hEnd3, hN3, hTok3, hBytes3, hCur3, hIdx3, _⟩ :=
+    cursor_step_exact storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      hCur2' hEnd2 hIdx2 hN2 hTok2 hBytes2
+  have hMem30 : s3.mem = sampleCursorState.mem := hMem3.trans hMem20
+  have hCall2 : cursorIterCall? storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      s2 3 8 16 32 2 = some ⟨2, 48, 480, 128, if rankInRow then 0 else 1⟩ := by
+    simp only [cursorIterCall?, hReadMem2]
+    cases rankInRow <;> rfl
+  have hCur3' : s3.regs .int [] "cur_token_pos" = some (Tile.scalar 7) := by
+    rw [hCur3]; simp only [hReadMem2]; rfl
+  -- Step 3: task 3, cur_token_pos 7 -> 8, emits ⟨3, 112, 640, 32, 1⟩
+  have hReadMem3 : ∀ reg off,
+      s3.readMemValue .int reg off = sampleCursorState.readMemValue .int reg off := fun reg off => by
+    unfold BlockState.readMemValue BlockState.readMemTyped; rw [hMem30]
+  obtain ⟨s4, hStep3, _, _, _, _, _, hCur4, hIdx4, _⟩ :=
+    cursor_step_exact storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      hCur3' hEnd3 hIdx3 hN3 hTok3 hBytes3
+  have hCall3 : cursorIterCall? storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      s3 7 8 16 32 3 = some ⟨3, 112, 640, 32, 1⟩ := by
+    simp only [cursorIterCall?, hReadMem3]
+    cases rankInRow <;> rfl
+  have hCur4' : s4.regs .int [] "cur_token_pos" = some (Tile.scalar 8) := by
+    rw [hCur4]; simp only [hReadMem3]; rfl
+  have hFuelEq : cursorFuelTrace storeReg 4 outSplitsReg storeReg 8 rankInRow 2 8 16 32 4 4
+      sampleCursorState = some (expectedSampleCursorCalls rankInRow, s4) := by
+    simp only [cursorFuelTrace, Bind.bind, Option.bind,
+      hCur0, hIdx0, hStep0, hCall0,
+      hCur1', hIdx1, hStep1, hCall1,
+      hCur2', hIdx2, hStep2, hCall2,
+      hCur3', hIdx3, hStep3, hCall3,
+      Tile.scalar_data, Option.toList, expectedSampleCursorCalls]
+    rfl
+  obtain ⟨calls, sTraceEnd, hTrace, hFuelTrace, _⟩ :=
+    cursor_trace_equiv storeReg 4 outSplitsReg storeReg 8 rankInRow 2
+      hCur0 hEnd0 hIdx0 hN0 hTok0 hBytes0 (Nat.le_refl 4)
+  rw [hFuelEq] at hFuelTrace
+  injection hFuelTrace with hPair
+  injection hPair with hCallsEq hStateEq
+  subst hCallsEq
+  subst hStateEq
+  exact ⟨s4, hTrace, hFuelEq, hCur4', hIdx4⟩
+
 /-- End-to-end composed D2:424–457 pipeline (`binarySearch` → `curr_task_idx/cur_token_pos` → `cursor`)
 on `samplePipelineState` for both `rank_in_row = true` and `false`. -/
 theorem concrete_v2_pipeline_equiv (rankInRow : Bool) :
@@ -342,6 +449,7 @@ theorem concrete_unsupported_shape_refusals :
 #axiomsClean concrete_cursor_fuel_bounds
 #axiomsClean concrete_binarySearch_equiv_and_exact_index
 #axiomsClean concrete_cursor_both_routes_equiv
+#axiomsClean concrete_cursor_exact_descriptors
 #axiomsClean concrete_v2_pipeline_equiv
 #axiomsClean concrete_binarySearch_refusals
 #axiomsClean concrete_cursor_refusals
@@ -360,6 +468,13 @@ info: Trust assumptions used by concrete_cursor_both_routes_equiv:
 -/
 #guard_msgs in
 #print_trust_assumptions concrete_cursor_both_routes_equiv
+
+/--
+info: Trust assumptions used by concrete_cursor_exact_descriptors:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions concrete_cursor_exact_descriptors
 
 /--
 info: Trust assumptions used by concrete_v2_pipeline_equiv:
