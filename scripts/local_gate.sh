@@ -77,9 +77,46 @@ python_suites=()
 for suite in scripts/interp scripts/gpurun scripts/census experiments/interp_gpu/deepep_v1 experiments/interp_gpu/internode_logical; do
   python_suites+=("python3 -B -m unittest discover -s $suite -p test_*.py")
 done
+# Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
+declare -A pooled=()
 if [ "$lean" = 0 ]; then
   commands+=("${python_suites[@]}")
 else
+  # Class A (#1456): checks that run neither Lean nor Lake, read no .lake and write no source. They run
+  # first, in the pool, longest first; the tree check after them is the first serial command.
+  commands=("python3 -B -m unittest discover -s scripts -p test_check_implicit_region_exceptions.py"
+            "python3 scripts/check_implicit_region_exceptions.py"
+            "python3 scripts/check_moe_control_sources.py"
+            "python3 scripts/check_a14_lane_source_text.py"
+            "python3 -B bench/nanogpt/embedding/triton/test_source.py -v"
+            "python3 bench/dist/moe/moe_reduce_rs/check_sources.py"
+            "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py"
+            "python3 bench/dist/moe/allgather_group_gemm/check_sources.py"
+            "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py"
+            "python3 bench/dist/tutorials/T02/check_sources.py"
+            "python3 bench/dist/tutorials/T03/check_host_banks.py"
+            "python3 bench/dist/tutorials/T06/check_local_sources.py"
+            "python3 bench/dist/tutorials/T06/check_world_deletion.py"
+            "python3 bench/dist/tutorials/T06/check_sources.py"
+            "python3 -B bench/dist/tutorials/T06/test_native_rounds.py"
+            "python3 bench/dist/tutorials/T07/check_sources.py --correspondence"
+            "python3 bench/dist/tutorials/T08/check_mesh_host.py"
+            "python3 bench/dist/tutorials/T08/check_ring_reuse.py"
+            "python3 bench/dist/tutorials/T08/check_ring_reuse_n4.py"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check"
+            "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Backward --check"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check"
+            "python3 -B bench/nanogpt/linear/triton/test_source.py"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check"
+            "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
+            "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
+            "${commands[@]}")
+  for command in "${commands[@]}"; do pooled["$command"]=1; done
+  # A pooled check that wrote a file, or a probe that left one behind, fails here (#1456).
+  commands+=("bash scripts/check_tree_clean.sh")
   # First materialize all signed roots and interpreter executables, then
   # snapshot the judge before anything may build additional modules (#969).
   commands+=("bash scripts/check-core-examples.sh"
@@ -113,6 +150,7 @@ else
              "python3 scripts/check_frozen_witnesses.py"
              "python3 -B -m unittest scripts.test_frozen_witnesses"
              "python3 scripts/test_fork_targets.py"
+             "bash scripts/check_tree_clean.sh"
              # Fork-owned regression modules that no target gate builds.
              "lake build tests.lean.WhereLiteralDType"
              "lake build tests.lean.InterpReflectSmoke"
@@ -123,13 +161,10 @@ else
              "lake build tests.lean.InterpFloatCarrier"
              "lake build tests.lean.InterpFloatCensus"
              "lake build tests.lean.InterpSymbolic"
-             "lake env lean tests/lean/InterpSymbolic.lean"
              "lake build tests.lean.InterpArraySmoke"
              "lake build tests.lean.dist.MulticastWordView"
              "lake build tests.lean.dist.P2PPutViews"
              "lake build tests.lean.dist.P2PBytes"
-             "lake env lean tests/lean/dist/P2PPutViews.lean"
-             "lake env lean tests/lean/dist/P2PBytes.lean"
              "lake build tests.lean.dist.TritonExtParsing"
              "lake build tests.lean.dist.TritonExtPointerOperands"
              "lake build tests.lean.dist.TritonExtPayloadForms"
@@ -145,7 +180,6 @@ else
              "lake build tests.lean.dist.SourceHelperSyntax"
              "lake build tests.lean.InterpBridgeInvariant"
              "lake build tests.lean.InterpBridgeCensus"
-             "lake env lean tests/lean/InterpBridgeCensus.lean"
              "lake build tests.lean.InterpFPValue"
              "uv run --no-project --python 3.11 --script scripts/interp/test_pyexec.py --with-lean"
              "lake build tests.lean.dist.SwizzleSource"
@@ -165,14 +199,9 @@ else
              "lake build tests.lean.dist.ProcedureHelpers"
              "lake build tests.lean.dist.ElementHelper"
              "lake build tests.lean.dist.MoeCdiv tests.lean.dist.MoeDType tests.lean.dist.MoeReturn bench.dist.moe.ControlKernels"
-             "python3 scripts/check_moe_control_sources.py"
-             "python3 scripts/check_implicit_region_exceptions.py"
-             "python3 -B -m unittest discover -s scripts -p test_check_implicit_region_exceptions.py"
-             "python3 scripts/check_a14_lane_source_text.py"
              "lake build tests.lean.dist.PointerCasts"
              "lake build tests.lean.dist.SignalExecution"
              "lake build tests.lean.dist.P2PTransferViews"
-             "lake env lean tests/lean/dist/P2PTransferViews.lean"
              "lake build tests.lean.dist.UnguardedShared"
              "lake build tests.lean.dist.Location"
              "lake build bench.dist.tutorials.T01.Kernels"
@@ -199,7 +228,6 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.TwoSlot"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
              "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace bench.dist.tutorials.T01.Negative"
-             "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
              "lake build tests.lean.dist.AtomicUpdateBoundary"
@@ -220,60 +248,36 @@ else
              "lake build tests.lean.dist.Exec"
              "lake build tests.lean.Dist.Protocol.OneShotFlag"
              "lake build tests.lean.Dist.EventInstances"
-             "lake env lean tests/lean/Dist/EventInstances.lean"
              "lake build tests.lean.DistExploreTutorial01"
              "lake build tests.lean.DistExplorePutSignal"
              "lake build tests.lean.dist.SegmentFootprint"
              "lake build tests.lean.dist.OfStmtsIndependent"
-             "python3 scripts/check_trust_kernel_labels.py"
-             "python3 scripts/check_stream_join_text.py"
-             "python3 scripts/test_trust_kernel_labels.py ElaboratedLabels"
              "lake build tests.lean.dist.TrustAssumptions"
-             "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
              "lake build tests.lean.dist.TrustAssumptionDuplicateImports"
              "lake build tests.lean.dist.TrustAssumptionImports"
              "lake build tests.lean.dist.ScopeCheck"
              "lake build tests.lean.TileLangSyntax"
-             "lake env lean tests/lean/TileLangSyntax.lean"
              "lake build tests.lean.FrozenTileLangSyntax"
-             "lake env lean tests/lean/FrozenTileLangSyntax.lean"
              "lake build tests.lean.TileLangManualAcceptance"
-             "lake env lean tests/lean/TileLangManualAcceptance.lean"
              "python3 scripts/generate_tilelang_surface.py --check --check-accepted"
              "lake build tests.lean.TileLangPinnedRoots"
-             "lake env lean tests/lean/TileLangPinnedRoots.lean"
              "lake build VeriTile.TileLang.DSL.Params"
-             "python3 -B scripts/tilelang/tir_correspondence.py --check"
-             "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
              "python3 scripts/transcribe_tilelang_roots.py --check-typed"
              "lake build tests.lean.TileLangPrecedence"
-             "lake env lean tests/lean/TileLangPrecedence.lean"
              "lake build tests.lean.TileLangLower"
-             "lake env lean tests/lean/TileLangLower.lean"
              "lake build tests.lean.TileLangTransfer"
-             "lake env lean tests/lean/TileLangTransfer.lean"
              "lake build tests.lean.TileLangParams"
-             "lake env lean tests/lean/TileLangParams.lean"
              "lake build tests.lean.TileLangAlloc"
              "lake build tests.lean.TileLangExpr"
-             "lake env lean tests/lean/TileLangAlloc.lean"
-             "lake env lean tests/lean/TileLangExpr.lean"
              "lake build tests.lean.TileLangScalarPaths"
-             "lake env lean tests/lean/TileLangScalarPaths.lean"
              "lake build tests.lean.TileLangLoops"
-             "lake env lean tests/lean/TileLangLoops.lean"
              "lake build tests.lean.TileLangTileOps"
-             "lake env lean tests/lean/TileLangTileOps.lean"
              "lake build tests.lean.TileLangSync"
-             "lake env lean tests/lean/TileLangSync.lean"
              "lake build tests.lean.TileLangErase"
-             "lake env lean tests/lean/TileLangErase.lean"
              "lake build tests.lean.TileLangParallel"
-             "lake env lean tests/lean/TileLangParallel.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
-             "lake env lean tests/lean/GridAtomicVacuity.lean"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"
              "lake build tests.lean.dist.StepCommAbstractWriter tests.lean.dist.StepCommUnreachableStart"
@@ -281,16 +285,9 @@ else
              "lake build tests.lean.dist.AtomicSetRuns tests.lean.dist.FetchAddObservation tests.lean.equiv.EquivSpecStubs tests.lean.equiv.JudgmentClients tests.lean.equiv.JudgmentBlindNat tests.lean.equiv.JudgmentBlindFp32"
              "lake build tests.lean.Dist.Protocol.AtomicAccumulate"
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
-             "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
-             "lake env lean tests/lean/equiv/JudgmentClients.lean"
-             "lake env lean tests/lean/equiv/GridTiles.lean"
-             "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
                "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenDist tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
-             "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
              "lake build tests.lean.equiv.CellJudgment tests.lean.equiv.FrozenLaws"
-             "lake env lean tests/lean/equiv/CellJudgment.lean"
              "lake build tests.lean.equiv.WrongSoftmax"
-             "lake env lean tests/lean/equiv/WrongSoftmax.lean"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
@@ -335,10 +332,8 @@ else
              "lake build tests.lean.dist.Tutorial01SecondRetire"
              "lake build tests.lean.dist.Tutorial01TwoSlot"
              "lake build tests.lean.dist.Tutorial01ActualPointerWork"
-             "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
              "lake build tests.lean.dist.E2ReadsFromDetermined"
              "lake build tests.lean.dist.Tutorial05CAS tests.lean.dist.Tutorial05K10 tests.lean.dist.Tutorial05Stream tests.lean.dist.Tutorial05HostCopy tests.lean.dist.Tutorial05Whole tests.lean.dist.Tutorial05WholeValues tests.lean.dist.Tutorial05Plan tests.lean.dist.Tutorial05Registers tests.lean.dist.Tutorial05NoAcquire tests.lean.dist.Tutorial05Completes tests.lean.dist.Tutorial05Positions tests.lean.dist.Tutorial05Milestones tests.lean.dist.Tutorial05Fault tests.lean.dist.Tutorial05DRF tests.lean.dist.Tutorial05AtomicAccess tests.lean.dist.Tutorial05WholeOrder tests.lean.dist.Tutorial05Flags tests.lean.dist.Tutorial05Race tests.lean.dist.Tutorial05 tests.lean.dist.Tutorial05NoStreamWait tests.lean.dist.Tutorial05Shadow"
-             "lake env lean tests/lean/dist/Tutorial05.lean"
              "lake build tests.lean.dist.Tutorial06Put tests.lean.dist.Tutorial06Shard"
              "lake build bench.dist.tutorials.T06.Proofs.FlatShard bench.dist.tutorials.T06.Proofs.ShardReaders tests.lean.dist.Tutorial06ShardReaders"
              "lake build bench.dist.tutorials.T06.Proofs.FallbackBarrier tests.lean.dist.Tutorial06FallbackBarrier"
@@ -349,33 +344,21 @@ else
              "lake build tests.lean.dist.Multimem"
                "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.FaultPendingLifetime tests.lean.dist.BarrierDrainFalsePositive tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent tests.lean.dist.RosterPhaseLag tests.lean.dist.RankSegment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
-             "python3 -B bench/nanogpt/embedding/triton/test_source.py -v"
              "lake build bench.nanogpt.embedding.Spec bench.nanogpt.embedding.triton.Backward bench.nanogpt.embedding.triton.Forward bench.nanogpt.embedding.triton.Negative bench.nanogpt.embedding.triton.RepeatedId bench.nanogpt.embedding.triton.Witness"
              "lake build tests.lean.GridAtomicEvents bench.nanogpt.attention.triton.Backward.NonCausalEvents bench.nanogpt.attention.triton.Backward.NonCausalNonzero bench.nanogpt.attention.triton.Backward.ScoreVariantEvents bench.nanogpt.attention.triton.Backward.FA2Events bench.nanogpt.attention.triton.Backward.BoundaryEvents")
-  commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels bench.dist.moe.moe_reduce_rs.Proofs.Producer bench.dist.moe.moe_reduce_rs.Proofs.Reference tests.lean.dist.D4ReadyStore"
-             "python3 bench/dist/moe/moe_reduce_rs/check_sources.py"
-             "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py")
-  commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair bench.dist.moe.moe_reduce_rs.Contract bench.dist.moe.moe_reduce_rs.Proofs.Inv bench.dist.moe.moe_reduce_rs.Proofs.InvStep bench.dist.moe.moe_reduce_rs.Proofs.InvFire bench.dist.moe.moe_reduce_rs.Proofs.Distributed bench.dist.moe.moe_reduce_rs.Proofs.Negatives tests.lean.dist.D4MoeReduceRS"
-             "python3 -B bench/dist/moe/moe_reduce_rs/check_sources.py --repair-controls")
-  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource"
-             "python3 bench/dist/moe/moe_reduce_ar/check_sources.py")
-  commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
-             "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
+  commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels bench.dist.moe.moe_reduce_rs.Proofs.Producer bench.dist.moe.moe_reduce_rs.Proofs.Reference tests.lean.dist.D4ReadyStore")
+  commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair bench.dist.moe.moe_reduce_rs.Contract bench.dist.moe.moe_reduce_rs.Proofs.Inv bench.dist.moe.moe_reduce_rs.Proofs.InvStep bench.dist.moe.moe_reduce_rs.Proofs.InvFire bench.dist.moe.moe_reduce_rs.Proofs.Distributed bench.dist.moe.moe_reduce_rs.Proofs.Negatives tests.lean.dist.D4MoeReduceRS")
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource")
+  commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
-             "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
              "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanBridge tests.lean.dist.D2V2FiniteLoopAdapter")
-  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.OriginalRace tests.lean.dist.D3RepairedModel"
-             "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
-  commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D"
-             "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
-  commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge"
-             "python3 bench/dist/tutorials/T02/check_sources.py")
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.OriginalRace tests.lean.dist.D3RepairedModel")
+  commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D")
+  commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge")
   commands+=("lake build bench.dist.tutorials.T03.Kernels bench.dist.tutorials.T03.Correct tests.lean.dist.Tutorial03Publication tests.lean.dist.Tutorial03Relay"
              "lake build bench.dist.tutorials.T03.Proofs.HostRounds tests.lean.dist.Tutorial03HostRounds bench.dist.tutorials.T03.Proofs.AllSchedules tests.lean.dist.Tutorial03AllCalls bench.dist.tutorials.T03.Proofs.HostInit tests.lean.dist.T03Initialization"
              "lake build bench.dist.tutorials.T03.Proofs.WaitingCta tests.lean.dist.T03WaitingCta tests.lean.dist.T03DistributedCta"
-             "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
-             "python3 bench/dist/tutorials/T03/check_sources.py"
-             "python3 bench/dist/tutorials/T03/check_host_banks.py")
+             "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid")
   commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch bench.dist.tutorials.T04.Proofs.GridSignals tests.lean.dist.T04GridSignals"
@@ -385,13 +368,11 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow bench.dist.tutorials.T04.Proofs.HostRowQuiet tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "lake build bench.dist.tutorials.T04.Proofs.LocalHelpers tests.lean.dist.Tutorial04LocalHelpers"
-             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch bench.dist.tutorials.T04.Proofs.WholePath bench.dist.tutorials.T04.Proofs.WholeView bench.dist.tutorials.T04.Proofs.WholeStage bench.dist.tutorials.T04.Proofs.WholeStageCopy bench.dist.tutorials.T04.Proofs.WholeInit bench.dist.tutorials.T04.Proofs.WholeSim bench.dist.tutorials.T04.Proofs.WholeCorrect bench.dist.tutorials.T04.Proofs.WholeDrop tests.lean.dist.Tutorial04WholeLaunch"
-             "python3 bench/dist/tutorials/T04/check_sources.py")
+             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch bench.dist.tutorials.T04.Proofs.WholePath bench.dist.tutorials.T04.Proofs.WholeView bench.dist.tutorials.T04.Proofs.WholeStage bench.dist.tutorials.T04.Proofs.WholeStageCopy bench.dist.tutorials.T04.Proofs.WholeInit bench.dist.tutorials.T04.Proofs.WholeSim bench.dist.tutorials.T04.Proofs.WholeCorrect bench.dist.tutorials.T04.Proofs.WholeDrop tests.lean.dist.Tutorial04WholeLaunch")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
              "lake build tests.lean.dist.Tutorial05Aligned tests.lean.dist.Tutorial05PhysicalCompletion tests.lean.dist.Tutorial05PhysicalJudgment tests.lean.dist.Tutorial05QuotedLaunch tests.lean.dist.Tutorial05SourceOrderedRanks"
-             "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient"
-             "python3 bench/dist/tutorials/T05/check_sources.py")
+             "lake build bench.dist.tutorials.T05.Proofs.RankedBarrier bench.dist.tutorials.T05.Proofs.ActiveBarrier bench.dist.tutorials.T05.RankedBarrierClient")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeRounds tests.lean.dist.Tutorial06NativeRounds")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.NativeBank bench.dist.tutorials.T06.Proofs.NativeBankWords bench.dist.tutorials.T06.Proofs.NativeBankRun bench.dist.tutorials.T06.Proofs.NativeEpochs bench.dist.tutorials.T06.Proofs.NativeSite bench.dist.tutorials.T06.Proofs.NativeWorld tests.lean.dist.Tutorial06NativeBank tests.lean.dist.Tutorial06NativeWorld")
   commands+=("lake build bench.dist.tutorials.T06.Proofs.EpochWords tests.lean.dist.Tutorial06EpochWords")
@@ -399,10 +380,7 @@ else
   commands+=("lake build bench.dist.tutorials.T06.Kernels"
              "lake build tests.lean.dist.Tutorial06Handoff"
              "lake build bench.dist.tutorials.T06.Proofs.LocalReduction bench.dist.tutorials.T06.Proofs.SourceWords tests.lean.dist.Tutorial06LocalReduction"
-             "python3 bench/dist/tutorials/T06/check_local_sources.py"
              "lake build bench.dist.tutorials.T06.Proofs.HostOrder"
-             "python3 bench/dist/tutorials/T06/check_host_schedule.py"
-             "python3 bench/dist/tutorials/T06/check_world_deletion.py"
              "lake build bench.dist.tutorials.T06.Contract tests.lean.dist.HostBarrierPrefixT06 bench.dist.tutorials.T06.Proofs.WorldRun bench.dist.tutorials.T06.Proofs.BarrierSweep bench.dist.tutorials.T06.Proofs.CompletedEvents bench.dist.tutorials.T06.Proofs.PhysicalValues bench.dist.tutorials.T06.Proofs.RaceFree bench.dist.tutorials.T06.Proofs.PhaseSafety bench.dist.tutorials.T06.Proofs.Fallback bench.dist.tutorials.T06.Proofs.FinalOutput bench.dist.tutorials.T06.Correct tests.lean.dist.Tutorial06Correct bench.dist.tutorials.T06.Proofs.FinalSchedule tests.lean.dist.Tutorial06FinalSchedule bench.dist.tutorials.T06.Proofs.FinalFour tests.lean.dist.Tutorial06FourFinal"
              "lake build bench.dist.tutorials.T06.Proofs.BarrierOrder tests.lean.dist.Tutorial06BarrierOrder bench.dist.tutorials.T06.Proofs.ReturnToReader tests.lean.dist.Tutorial06Stream"
              "lake build bench.dist.tutorials.T06.Proofs.Placement tests.lean.dist.Tutorial06Placement"
@@ -414,42 +392,24 @@ else
              "lake build bench.dist.tutorials.T06.Proofs.StreamJudgment tests.lean.dist.Tutorial06StreamJudgment"
              "lake build bench.dist.tutorials.T06.Proofs.WorldAcquires bench.dist.tutorials.T06.Proofs.FourPrefix bench.dist.tutorials.T06.Proofs.FourCompletion bench.dist.tutorials.T06.Proofs.FourSafety bench.dist.tutorials.T06.Proofs.FourRace bench.dist.tutorials.T06.Proofs.FourJudgment tests.lean.dist.Tutorial06FourJudgment bench.dist.tutorials.T06.Proofs.ErasedWorld tests.lean.dist.Tutorial06ErasedWorld bench.dist.tutorials.T06.Proofs.ReachableAdmission tests.lean.dist.Tutorial06ReachableAdmission bench.dist.tutorials.T06.Proofs.ShardBarrier tests.lean.dist.Tutorial06ShardBarrier"
              "lake build bench.dist.tutorials.T06.Proofs.FullHost bench.dist.tutorials.T06.Proofs.FullHostInv bench.dist.tutorials.T06.Proofs.FullHostStep bench.dist.tutorials.T06.Proofs.FullHostDRF bench.dist.tutorials.T06.Proofs.FullHostNegative tests.lean.dist.Tutorial06FullHost"
-             "lake build bench.dist.tutorials.T06.Proofs.HostOrder tests.lean.dist.Tutorial06HostCopyRun"
-             "python3 bench/dist/tutorials/T06/check_sources.py"
-             "python3 -B bench/dist/tutorials/T06/test_native_rounds.py")
+             "lake build bench.dist.tutorials.T06.Proofs.HostOrder tests.lean.dist.Tutorial06HostCopyRun")
   commands+=("lake build bench.dist.tutorials.T07.Kernels"
              "lake build bench.dist.tutorials.T07.Proofs.GemmSegment"
              "lake build tests.lean.dist.T07GemmSegment"
              "lake build bench.dist.tutorials.T07.Proofs.Concurrent tests.lean.dist.T07Concurrent"
              "lake build bench.dist.tutorials.T07.Proofs.PublicationSources bench.dist.tutorials.T07.Proofs.Publication tests.lean.dist.T07Publication bench.dist.tutorials.T07.Proofs.Routing tests.lean.dist.T07Routing tests.lean.dist.T07DirectReturn"
              "lake build bench.dist.tutorials.T07.Proofs.SupportedShape tests.lean.dist.T07SupportedShape"
-             "lake build bench.dist.tutorials.T07.Proofs.RelayOrder bench.dist.tutorials.T07.Proofs.PersistentTurns bench.dist.tutorials.T07.Proofs.AllSchedules bench.dist.tutorials.T07.Correct tests.lean.dist.T07AllSchedules"
-             "python3 bench/dist/tutorials/T07/check_sources.py --correspondence")
-  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.K21 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule bench.dist.tutorials.T08.Proofs.RingReuse tests.lean.dist.Tutorial08RingReuse bench.dist.tutorials.T08.Proofs.RingReuseN tests.lean.dist.Tutorial08RingReuseN4 bench.dist.tutorials.T08.Proofs.CombinedHandoff tests.lean.dist.Tutorial08CombinedHandoff bench.dist.tutorials.T08.Proofs.RingHandoffLaunch bench.dist.tutorials.T08.Proofs.RingHandoffInv bench.dist.tutorials.T08.Proofs.RingHandoffStep bench.dist.tutorials.T08.Proofs.RingHandoff tests.lean.dist.Tutorial08RingHandoff"
-             "python3 bench/dist/tutorials/T08/check_sources.py --whole"
-             "python3 bench/dist/tutorials/T08/check_mesh_host.py"
-             "python3 bench/dist/tutorials/T08/check_ring_reuse.py"
-             "python3 bench/dist/tutorials/T08/check_ring_reuse_n4.py")
-  commands+=("lake build NanoGPTLayerNorm"
-             "bash bench/nanogpt/layernorm/triton/check.sh")
-  commands+=("lake build NanoGPTAdamW"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/adamw/triton")
-  commands+=("lake build NanoGPTCausalForward"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Forward --check"
-             "python3 -B bench/nanogpt/attention/triton/Forward/test_host_launch.py"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/attention/triton/Backward --check")
-  commands+=("lake build NanoGPTGELU"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/gelu/triton --check")
-  commands+=("lake build NanoGPTLinear"
-             "python3 -B bench/nanogpt/linear/triton/test_source.py")
-  commands+=("lake build NanoGPTGradClip"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/grad_clip/triton --check")
-  commands+=("lake build NanoGPTAllReduceTritonDist"
-             "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test")
-  commands+=("lake build NanoGPTCrossEntropy"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
-  commands+=("lake build NanoGPTGenerateTopK"
-             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check")
+             "lake build bench.dist.tutorials.T07.Proofs.RelayOrder bench.dist.tutorials.T07.Proofs.PersistentTurns bench.dist.tutorials.T07.Proofs.AllSchedules bench.dist.tutorials.T07.Correct tests.lean.dist.T07AllSchedules")
+  commands+=("lake build bench.dist.tutorials.T08.Kernels bench.dist.tutorials.T08.K19 bench.dist.tutorials.T08.K21 bench.dist.tutorials.T08.Contract bench.dist.tutorials.T08.Correct bench.dist.tutorials.T08.Proofs.ProducerMath tests.lean.dist.Tutorial08Overlap bench.dist.tutorials.T08.K19Repair bench.dist.tutorials.T08.Proofs.CounterPublication tests.lean.dist.Tutorial08CounterRepair bench.dist.tutorials.T08.Proofs.MeshHandoff bench.dist.tutorials.T08.Proofs.ScatterBarrier tests.lean.dist.Tutorial08MeshHandoff bench.dist.tutorials.T08.Proofs.ProducerRun bench.dist.tutorials.T08.Proofs.PublicationFootprint bench.dist.tutorials.T08.Proofs.MeshPublication tests.lean.dist.Tutorial08ProducerSchedule bench.dist.tutorials.T08.Proofs.RingReuse tests.lean.dist.Tutorial08RingReuse bench.dist.tutorials.T08.Proofs.RingReuseN tests.lean.dist.Tutorial08RingReuseN4 bench.dist.tutorials.T08.Proofs.CombinedHandoff tests.lean.dist.Tutorial08CombinedHandoff bench.dist.tutorials.T08.Proofs.RingHandoffLaunch bench.dist.tutorials.T08.Proofs.RingHandoffInv bench.dist.tutorials.T08.Proofs.RingHandoffStep bench.dist.tutorials.T08.Proofs.RingHandoff tests.lean.dist.Tutorial08RingHandoff")
+  commands+=("lake build NanoGPTLayerNorm")
+  commands+=("lake build NanoGPTAdamW")
+  commands+=("lake build NanoGPTCausalForward")
+  commands+=("lake build NanoGPTGELU")
+  commands+=("lake build NanoGPTLinear")
+  commands+=("lake build NanoGPTGradClip")
+  commands+=("lake build NanoGPTAllReduceTritonDist")
+  commands+=("lake build NanoGPTCrossEntropy")
+  commands+=("lake build NanoGPTGenerateTopK")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do
@@ -473,6 +433,60 @@ else
   for ((i=0; i<${#missing[@]}; i+=16)); do
     commands+=("lake build ${missing[*]:i:16}")
   done
+  # Class B (#1456): Lean readers (lake env lean, or Python over it) that build nothing. They run in the pool
+  # after the last build, when every .olean they read is final, longest first (gate times of 2026-12-10).
+  readers=("python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
+           "lake env lean tests/lean/InterpBridgeCensus.lean"
+           "python3 -B -m unittest scripts.tilelang.test_tir_correspondence"
+           "lake env lean tests/lean/TileLangSyntax.lean"
+           "lake env lean tests/lean/equiv/CellJudgment.lean"
+           "lake env lean tests/lean/TileLangAlloc.lean"
+           "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
+           "python3 bench/dist/tutorials/T03/check_sources.py"
+           "python3 scripts/test_trust_kernel_labels.py ElaboratedLabels"
+           "bash bench/nanogpt/layernorm/triton/check.sh"
+           "lake env lean tests/lean/equiv/JudgmentBlindNat.lean"
+           "lake env lean tests/lean/equiv/JudgmentClients.lean"
+           "lake env lean tests/lean/TileLangPinnedRoots.lean"
+           "python3 bench/dist/tutorials/T05/check_sources.py"
+           "lake env lean tests/lean/equiv/WrongSoftmax.lean"
+           "lake env lean tests/lean/equiv/GridTiles.lean"
+           "lake env lean tests/lean/TileLangParams.lean"
+           "lake env lean tests/lean/TileLangManualAcceptance.lean"
+           "lake env lean tests/lean/GridAtomicVacuity.lean"
+           "python3 bench/dist/tutorials/T08/check_sources.py --whole"
+           "python3 bench/dist/tutorials/T04/check_sources.py"
+           "lake env lean tests/lean/equiv/JudgmentBlindFp32.lean"
+           "lake env lean tests/lean/dist/P2PBytes.lean"
+           "python3 -B bench/dist/moe/moe_reduce_rs/check_sources.py --repair-controls"
+           "python3 scripts/check_trust_kernel_labels.py"
+           "python3 scripts/check_stream_join_text.py"
+           "lake env lean tests/lean/dist/Tutorial05.lean"
+           "lake env lean tests/lean/dist/P2PTransferViews.lean"
+           "lake env lean tests/lean/dist/P2PPutViews.lean"
+           "lake env lean tests/lean/TileLangPrecedence.lean"
+           "lake env lean tests/lean/TileLangParallel.lean"
+           "lake env lean tests/lean/Dist/EventInstances.lean"
+           "python3 bench/dist/tutorials/T01/check_sources.py"
+           "python3 bench/dist/moe/moe_reduce_ar/check_sources.py"
+           "python3 -B scripts/tilelang/tir_correspondence.py --check"
+           "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
+           "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
+           "lake env lean tests/lean/TileLangTransfer.lean"
+           "lake env lean tests/lean/TileLangTileOps.lean"
+           "lake env lean tests/lean/TileLangSync.lean"
+           "lake env lean tests/lean/TileLangLower.lean"
+           "lake env lean tests/lean/TileLangLoops.lean"
+           "lake env lean tests/lean/FrozenTileLangSyntax.lean"
+           "python3 bench/dist/tutorials/T06/check_host_schedule.py"
+           "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py"
+           "lake env lean tests/lean/TileLangScalarPaths.lean"
+           "lake env lean tests/lean/TileLangExpr.lean"
+           "lake env lean tests/lean/TileLangErase.lean"
+           "lake env lean tests/lean/InterpSymbolic.lean")
+  for command in "${readers[@]}"; do
+    commands+=("$command"); pooled["$command"]=lean
+  done
   # The compiled audit covers every gate-built tests.lean and bench module, library members included (#1032).
   audited=$($profile_python scripts/registered_lean_modules.py --audit "${!covered[@]}") || exit 1
   [ -n "$audited" ] || { echo "registered_lean_modules.py --audit listed no module" >&2; exit 1; }
@@ -483,11 +497,13 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
-# Up to this many commands run at once (#742, #969); default dispatches
-# fingerprint, replay, interpreter, FP and plain Python work in the first wave.
-# 1 runs every command in order.
-jobs=${VERITILE_GATE_JOBS:-5}
+# Up to this many commands run at once (#742, #969), in the #969 group and in the #1456 pools
+# alike; the default 4 is the owner's bound of 2026-12-10. 1 runs every command in order.
+jobs=${VERITILE_GATE_JOBS:-4}
 [[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "VERITILE_GATE_JOBS must be an integer from 1 to 64, not '$jobs'" >&2; exit 2; }
+# Each pooled Lean reader gets an equal share of the gate's Lean threads: LEAN_NUM_THREADS, else its CPUs.
+reader_threads=$(( ${LEAN_NUM_THREADS:-$(nproc)} / jobs ))
+[ "$reader_threads" -ge 1 ] || reader_threads=1
 log=$(mktemp -d)
 # One comparator snapshot (a copy of the project with .lake) shared by the four --replay commands.
 replay=$(mktemp -d)
@@ -524,8 +540,10 @@ trap 'exit 130' INT TERM
 # signed roots/runner. Extra FP/benchmark builds cannot race the snapshot;
 # check_frozen_statements still checks identity and freshness of every imported
 # olean. The source-writing test_fork_targets.py remains an exclusive barrier.
+# The #1456 pools hold the commands in `pooled`: class A before the first build, class B after the last.
 concurrent() {
   [ "$lean" = 1 ] || return 1
+  [ -z "${pooled[$1]:-}" ] || return 0
   case "$1" in
     *--replay|"python3 scripts/check_frozen_statements.py"|\
     "bash tests/interp/run_regression.sh"|"bash tests/interp/run_family_a1.sh"|\
@@ -612,7 +630,9 @@ failed=0 skipped=0 next=0 active=0
 for index in "${!commands[@]}"; do
   if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
     if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
-    set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 & run "$index"; } </dev/null & pids[index]=$!; set +m
+    set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 &
+              [ "${pooled[${commands[$index]}]:-}" != lean ] || export LEAN_NUM_THREADS=$reader_threads
+              run "$index"; } </dev/null & pids[index]=$!; set +m
     active=$((active + 1))
   else
     wait; active=0; report "$index"

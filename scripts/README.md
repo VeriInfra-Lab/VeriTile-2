@@ -321,12 +321,28 @@ checks, including on main. The parallel section first builds all signed root
 modules and interpreter executables and creates a separate comparator snapshot;
 the fingerprint check, replays, interpreter regressions, and read-only Python/FP
 suites may then overlap (bounded by `VERITILE_GATE_JOBS`; 1 is serial). The
-default five slots dispatch one job from each category in the first wave, so
-long replays cannot delay the start of the Python and FP suites. For several
-simultaneous memory-constrained merge lanes, use `VERITILE_GATE_JOBS=3` (the
-prior gate's default); it reduces overlap but preserves the same verdicts.
+default of four slots (#1456; five before) dispatches the fingerprint, the
+first replay, the interpreter regressions and the FP suite in the first wave;
+the plain Python suites start as soon as one of them ends. For several
+simultaneous memory-constrained merge lanes, use `VERITILE_GATE_JOBS=3`; it
+reduces overlap but preserves the same verdicts.
 Commands are reported in the same order in both modes. The source-mutating
 negative fork-target probes run exclusively after that section.
+
+### Read-only pools (#1456)
+
+The full gate also runs two pools under the same `VERITILE_GATE_JOBS` bound.
+Class A, the checks that run neither Lean nor Lake, read no `.lake` and write
+no source, runs first, before `check-core-examples.sh`; class B, the Lean
+readers (`lake env lean`, or Python that runs it) that build nothing, runs
+after the last `lake build`, when every `.olean` is final, and before the
+compiled audit. Each class-B job gets `LEAN_NUM_THREADS` (else the CPUs the
+gate may use) divided by the job count. Builds and the source-writing probes
+stay serial. `scripts/check_tree_clean.sh` runs after class A and after
+`test_fork_targets.py` and fails the gate when `git status --porcelain` is not
+empty, so run the gate in a clean checkout of the commit under review.
+A new check joins class A or B only if it builds nothing and writes no file
+outside a temporary directory; `--no-lean` stays serial.
 
 Only a coordinator lane cut from the pinned main commit may request
 `bash scripts/local_gate.sh --lane-base=BASE_SHA`. Before passing this flag,
