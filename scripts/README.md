@@ -173,8 +173,12 @@ tools, export failures, and comparator rejections fail the gate. CI installs
 the same pinned tools through `.github/actions/setup-comparator`.
 
 The VeriTile workflow builds the library and the three worked examples on
-pull requests and main pushes. Its nightly or manual library audit runs the
-full artifact checker. VeriTileBench runs its full corpus build and comparator
+pull requests and nightly (19:00 UTC). Its nightly or manual library audit runs
+the full artifact checker. The fork targets run as one job in
+`.github/workflows/targets.yml` on pull requests and nightly (18:00 UTC). No
+hosted workflow except the website runs on main pushes, and hosted jobs skip
+draft PRs and PRs from `coordinator/`, `agy/` and `codex/` branches, whose heads
+the local gate checks (#1457; `scripts/check_workflows.py` enforces this). VeriTileBench runs its full corpus build and comparator
 replay daily at 04:00 Asia/Singapore (20:00 UTC) and on manual dispatch.
 
 Local `scripts/bench/audit_tritonbench_g.sh` runs still cover all gates and the whole
@@ -344,7 +348,7 @@ toolchain/Lake configuration, frozen table, deletion, aliased or uncertain
 import, or other unknown input forces the complete fingerprint check. The gate explicitly prints the skip reason if it
 is eligible. The frozen-base and witness checks still run. With no flag, on
 main itself, or on any classification error, the complete check runs. The
-staging workflow additionally runs the full fingerprint check on the default
+fork-targets workflow additionally runs the full fingerprint check on the default
 branch every four hours; that is not a skip lane. The full gate also compares
 the source closure with the actual fingerprint program's imported modules
 and uses a temporary built Lean fixture to check linked-build SKIP/RUN

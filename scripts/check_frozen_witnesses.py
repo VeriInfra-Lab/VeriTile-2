@@ -94,6 +94,12 @@ PROP_PREMISE_EXEMPT = types.MappingProxyType({
         'registered semantic trust assumption (Admitted and the opaque ordered). '
         'HostReturnGrid.joinUse_admitted proves the Admitted half; ordered is opaque, so Lean has no '
         'closed instance (owner, sign package T04 question S3 (a), 2026-12-10).',
+    ('VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct', 'VeriTile.Tests.D1AllToAllSingle2D.single_call_3rank_ownRank_client'):
+        'single_call_3rank_ownRank_client takes the premise hOrder: per-rank B3(b) '
+        'same_rank_current_stream_order on HostBarrier.midStreamUse r for every r : Fin 3, a registered '
+        'semantic trust assumption (Admitted and the opaque ordered). '
+        'VeriTile.Tests.D1AllToAllSingle2D.midStreamUse_checked proves the Admitted half; ordered is opaque, '
+        'so Lean has no closed instance (owner, sign package D1 question S2 (a), 2026-12-10).',
 })
 
 LEAN = r'''
