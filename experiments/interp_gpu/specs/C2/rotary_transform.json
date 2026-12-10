@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rotary_transform",
+    "lean": "VeriTile.Bench.Repairs.RotaryTransformTileChecked.originalScalarKernel",
+    "source": "bench/tritonbench_g/rotary_transform/rotary_transform.py::rotary_kernel"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_K": 32,
+    "IS_SEQLEN_OFFSETS_TENSOR": 0,
+    "IS_VARLEN": 1,
+    "INTERLEAVED": 0,
+    "CONJUGATE": 0,
+    "BLOCK_M": 8
+  },
+  "arguments": [
+    {
+      "parameter": "OUT",
+      "buffer": "OUT"
+    },
+    {
+      "parameter": "X",
+      "buffer": "X"
+    },
+    {
+      "parameter": "COS",
+      "buffer": "COS"
+    },
+    {
+      "parameter": "SIN",
+      "buffer": "SIN"
+    },
+    {
+      "parameter": "CU_SEQLENS",
+      "buffer": "CU_SEQLENS"
+    },
+    {
+      "parameter": "SEQLEN_OFFSETS",
+      "value": 2
+    },
+    {
+      "parameter": "seqlen",
+      "value": 9
+    },
+    {
+      "parameter": "nheads",
+      "value": 2
+    },
+    {
+      "parameter": "rotary_dim",
+      "value": 6
+    },
+    {
+      "parameter": "seqlen_ro",
+      "value": 10
+    },
+    {
+      "parameter": "CACHE_KEY_SEQLEN",
+      "value": 0
+    },
+    {
+      "parameter": "stride_out_batch",
+      "value": 0
+    },
+    {
+      "parameter": "stride_out_seqlen",
+      "value": 12
+    },
+    {
+      "parameter": "stride_out_nheads",
+      "value": 6
+    },
+    {
+      "parameter": "stride_out_headdim",
+      "value": 1
+    },
+    {
+      "parameter": "stride_x_batch",
+      "value": 0
+    },
+    {
+      "parameter": "stride_x_seqlen",
+      "value": 12
+    },
+    {
+      "parameter": "stride_x_nheads",
+      "value": 6
+    },
+    {
+      "parameter": "stride_x_headdim",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "X": {
+          "dtype": "fp32",
+          "shape": [
+            14,
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_transform-in-X.tensor"
+        },
+        "COS": {
+          "dtype": "fp32",
+          "shape": [
+            10,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_transform-in-COS.tensor"
+        },
+        "SIN": {
+          "dtype": "fp32",
+          "shape": [
+            10,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_transform-in-SIN.tensor"
+        },
+        "CU_SEQLENS": {
+          "dtype": "int32",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_transform-in-CU_SEQLENS.tensor"
+        }
+      },
+      "expected": {
+        "OUT": "tests/interp/fixtures/family_c2/rotary_transform-out-OUT.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "OUT",
+      "dtype": "fp32",
+      "shape": [
+        14,
+        2,
+        6
+      ]
+    }
+  ]
+}

@@ -733,15 +733,6 @@ def Initialized (q : RingQueue) (s : DistState) : Prop :=
   ∀ j, s.cell (q.address (.full j)) = .of .nat 1 ∧
     s.cell (q.address (.empty j)) = .of .nat 1
 
-/-- UNSIGNED. S6.2/#61. The producer releases full after writing the slot;
-the consumer releases empty after copying it. The second handshake orders the
-previous read before the next overwrite, including across a parity wrap. -/
-theorem ringQueue_correct (q : RingQueue) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
-    (code : Realizes l q.body) (accessible : q.AccessibleIn l.symm)
-    (init : q.Initialized s) (reuse : q.WaitsOnReuse) (bits : q.UsesEpochBit) :
-    Outcome l s (fun final => final = q.sequential l.cells s) := by
-  sorry
-
 /-- Three slots and ten items reach the fourth use of slot zero.
 Physical regions differ by role and each offset identifies its index. -/
 def tiledThreeStage (width : Nat) : RingQueue where
@@ -793,26 +784,6 @@ def threeStageInitial : DistState :=
       if p.region = ⟨"full"⟩ ∨ p.region = ⟨"empty"⟩ then .of .nat 1 else .of .nat 0 }
 
 example :
-    let l := launch (exampleEnv writes) threeStage.body
-    Outcome l threeStageInitial (fun final => final = threeStage.sequential l.cells threeStageInitial) :=
-  threeStage.ringQueue_correct _ _ (launch_sound _ _ (by
-    intro a c active hc
-    simp only [RingQueue.body] at active
-    split at active <;> rename_i h
-    · subst a; cases hc; rfl
-    · split at active
-      · rename_i he; subst a; cases hc; rfl
-      · cases active) (launch_rosters _ _ (by
-    intro a entry active
-    simp only [RingQueue.body] at active
-    split at active
-    · cases active; rfl
-    · split at active
-      · cases active; rfl
-      · cases active))) (launch_realizes _ _) (threeStage_accessible _)
-    (fun _ => ⟨rfl, rfl⟩) threeStage_reuse threeStage_bits
-
-example :
     (threeStage.body threeStage.producer).map List.length = some 27 ∧
     (threeStage.body threeStage.consumer).map List.length = some 30 := by decide
 
@@ -855,18 +826,17 @@ concrete prefix with S4.1 steps using the shared finite source replay. -/
 namespace ParityRace
 open Examples
 private abbrev ringLaunch (q : RingQueue) := launch (exampleEnv writes) q.body
-private abbrev lch := ringLaunch stageModulus
 
 private abbrev start (q : RingQueue) :=
   SourceReplay.start (exampleEnv writes) q.body threeStageInitial
 private abbrev replay (q : RingQueue) :=
   SourceReplay.replay (exampleEnv writes) q.body
 
-private abbrev producer := stageModulus.producer
-private abbrev consumer := stageModulus.consumer
-private abbrev slot0 := stageModulus.address (.slot ⟨0, by decide⟩ ⟨0, by decide⟩)
-private abbrev overwrite : Occurrence :=
-  .issued producer ⟨producer, .access .store slot0 .plain, .store (.of .nat 19)⟩
+private abbrev producer := threeStage.producer
+private abbrev consumer := threeStage.consumer
+private abbrev slot0 := threeStage.address (.slot ⟨0, by decide⟩ ⟨0, by decide⟩)
+private abbrev overwrite (v : Nat) : Occurrence :=
+  .issued producer ⟨producer, .access .store slot0 .plain, .store (.of .nat v)⟩
 private abbrev readSlot : Occurrence :=
   .issued consumer ⟨consumer, .access .load slot0 .plain, .noValue⟩
 
@@ -881,20 +851,22 @@ private def choices : List Agent :=
     (List.replicate 3 (p 6 ++ c 8)).flatten ++ p 18 ++ p 2 ++ c 2 ++
     [producer, consumer, producer, consumer]
 
-private theorem directIncreasing {h : History} {i j} (e : DirectHB lch h slot0 i j) : i < j :=
-  by
+private theorem directIncreasing {Q : Type} {l : Launch Q} {h : History} {i j}
+    (e : DirectHB l h slot0 i j) : i < j := by
   obtain ⟨_, _, _, _, lt, _⟩ := e
   exact lt
 
-private theorem hbIncreasing {h : History} {i j} (e : HB lch h slot0 i j) : i < j := by
+private theorem hbIncreasing {Q : Type} {l : Launch Q} {h : History} {i j} (e : HB l h slot0 i j) :
+    i < j := by
   induction e with
   | single e => exact directIncreasing e
   | tail _ e ih => exact lt_trans ih (directIncreasing e)
 
-private theorem adjacentRace (h : History) (i : Nat)
-    (left : h[i]? = some overwrite) (right : h[i+1]? = some readSlot) :
-    DataRace lch h := by
-  refine ⟨i,i+1,overwrite,readSlot,slot0,.store,.load,.plain,.plain,by omega,
+/-- A producer store to slot zero followed at once by a consumer load of it races. -/
+private theorem adjacentRace {Q : Type} {l : Launch Q} (h : History) (i v : Nat)
+    (left : h[i]? = some (overwrite v)) (right : h[i+1]? = some readSlot) :
+    DataRace l h := by
+  refine ⟨i,i+1,overwrite v,readSlot,slot0,.store,.load,.plain,.plain,by omega,
     left,right,by simp [Occurrence.access, Event.accesses],
     by simp [Occurrence.access, Event.accesses],Or.inl rfl,by simp [Mode.AtomicFor],?_⟩
   intro chain
@@ -934,7 +906,46 @@ theorem stageModulus_races :
   let result := replay stageModulus (start stageModulus) choices
   have ok : result.isSome := by decide +revert
   let witness := result.get ok
-  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 102 ?_ ?_⟩ <;> rfl
+  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 102 19 ?_ ?_⟩ <;> rfl
+
+/-- Without the empty wait, item three overwrites slot zero while the consumer
+loads item zero from it. -/
+private def missingChoices : List Agent :=
+  List.replicate 12 producer ++ List.replicate 2 consumer ++ [producer, consumer, producer, consumer]
+
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 4000000 in
+/-- The premature overwrite of `missingEmpty` is a reachable data race. -/
+theorem missingEmpty_races :
+    let l := launch (exampleEnv writes) missingEmpty.body
+    ∃ sched final, Run l (l.initial threeStageInitial) sched final ∧ DataRace l final.history := by
+  dsimp only
+  let result := replay missingEmpty (start missingEmpty) missingChoices
+  have ok : result.isSome := by decide +revert
+  let witness := result.get ok
+  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 16 13 ?_ ?_⟩ <;> rfl
+
+/-- With every flag word at zero, the full bit of item zero reads as ready before the
+producer has written the slot. -/
+private def uninitChoices : List Agent :=
+  List.replicate 2 consumer ++ [producer, consumer, producer, consumer]
+
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 4000000 in
+/-- Without `Initialized`, the consumer's first load races with the producer's first store. -/
+theorem uninitialized_races :
+    let l := launch (exampleEnv writes) threeStage.body
+    ¬ threeStage.Initialized exampleState ∧
+    ∃ sched final, Run l (l.initial exampleState) sched final ∧ DataRace l final.history := by
+  dsimp only
+  refine ⟨fun h => by
+    have := congrArg (fun c => c.readAs .nat) (h ⟨0, by decide⟩).1
+    simp [exampleState] at this, ?_⟩
+  let result := SourceReplay.replay (exampleEnv writes) threeStage.body
+    (SourceReplay.start (exampleEnv writes) threeStage.body exampleState) uninitChoices
+  have ok : result.isSome := by decide +revert
+  let witness := result.get ok
+  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 4 10 ?_ ?_⟩ <;> rfl
 
 /- Advance the consumer through its resulting store. Item 6 actually
 receives item 9's payload (19), whereas its sequential value is 16. -/
@@ -1811,7 +1822,7 @@ example (s : DistState) (h : s.cell twoCTAs.target = .real 0) :
 
 end AtomicAccumulation
 
-/- S6.6/#65: the multimem collective awaits documented completion and
-ordering semantics. Its obligations and statement remain open. -/
+/- S6.6/#65: the multimem store collective, its obligations and its proof are in
+`VeriTile/Staging/Dist/Protocol/Multimem.lean`. -/
 
 end VeriTile.Dist.Protocol

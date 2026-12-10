@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_cumsum_vector",
+    "lean": "VeriTile.Bench.Repairs.ChunkCumsumVector.Kernels.sourceKernel",
+    "source": "bench/tritonbench_g/chunk_cumsum_vector/chunk_cumsum_vector.py::chunk_global_cumsum_vector_kernel"
+  },
+  "grid": [
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "H": 2,
+    "s_s_b": 30,
+    "s_s_h": 15,
+    "s_s_t": 3,
+    "s_s_d": 1,
+    "s_z_b": 30,
+    "s_z_h": 15,
+    "s_z_t": 3,
+    "s_z_d": 1,
+    "T": 5,
+    "S": 3,
+    "BT": 4,
+    "BS": 32
+  },
+  "arguments": [
+    {
+      "parameter": "s",
+      "buffer": "s"
+    },
+    {
+      "parameter": "z",
+      "buffer": "z"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "s": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            5,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b2/chunk_cumsum_vector-in-s.tensor"
+        }
+      },
+      "expected": {
+        "z": "tests/interp/fixtures/family_b2/chunk_cumsum_vector-out-z.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "z",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        5,
+        3
+      ]
+    }
+  ]
+}

@@ -485,11 +485,90 @@ V2_ADAPTER_REQUIRED_SNIPPETS = [
     '      [.assign .nat [] "left" (.add .nat .nil (.ref .nat [] "mid") (.constNat 1))]\n'
     '      [.assign .nat [] "right" (.ref .nat [] "mid")]\n'
     '  ]',
-    '  cond :=\n    .boolAnd .nil\n'
+    'def cursorWhile\n'
+    '    (storeOffsetRegion : Region .int) (storeOffsetBase : Nat)\n'
+    '    (outputSplitsRegion : Region .int)\n'
+    '    (sourceOffsetRegion : Region .int) (sourceOffsetBase : Nat)\n'
+    '    (rankInRow : Bool) (M : Nat) : WhileLoop where\n'
+    '  cond :=\n'
+    '    .boolAnd .nil\n'
     '      (.lt .int .nil (.ref .int [] "cur_token_pos") (.ref .int [] "end_token"))\n'
-    '      (.lt .nat .nil (.ref .nat [] "curr_task_idx") (.ref .nat [] "nsplits"))',
+    '      (.lt .nat .nil (.ref .nat [] "curr_task_idx") (.ref .nat [] "nsplits"))\n'
+    '  body := [\n'
+    '    .assign .int [] "task_base_token"\n'
+    '      (.load .int\n'
+    '        (.region storeOffsetRegion (.add .nat .nil (.constNat storeOffsetBase) (.ref .nat [] "curr_task_idx")))\n'
+    '        .none),\n'
+    '    .assign .int [] "task_num_tokens"\n'
+    '      (.load .int\n'
+    '        (.region outputSplitsRegion (.ref .nat [] "curr_task_idx"))\n'
+    '        .none),\n'
+    '    .assign .int [] "task_end_token_global"\n'
+    '      (.add .int .nil (.ref .int [] "task_base_token") (.ref .int [] "task_num_tokens")),\n'
+    '    .assign .int [] "chunk_start"\n'
+    '      (.ite\n'
+    '        (.le .int .nil (.ref .int [] "cur_token_pos") (.ref .int [] "task_base_token"))\n'
+    '        (.ref .int [] "task_base_token")\n'
+    '        (.ref .int [] "cur_token_pos")),\n'
+    '    .assign .int [] "chunk_end"\n'
+    '      (.ite\n'
+    '        (.le .int .nil (.ref .int [] "end_token") (.ref .int [] "task_end_token_global"))\n'
+    '        (.ref .int [] "end_token")\n'
+    '        (.ref .int [] "task_end_token_global")),\n'
+    '    .assign .int [] "valid_chunk_len"\n'
+    '      (.sub .int .nil (.ref .int [] "chunk_end") (.ref .int [] "chunk_start")),\n'
+    '    .ifThen\n'
+    '      (.gt .int .nil (.ref .int [] "valid_chunk_len") (.constInt 0))\n'
+    '      [\n'
+    '        .assign .int [] "in_split_offset"\n'
+    '          (.sub .int .nil (.ref .int [] "chunk_start") (.ref .int [] "task_base_token")),\n'
+    '        .assign .int [] "read_base"\n'
+    '          (.load .int\n'
+    '            (.region sourceOffsetRegion (.add .nat .nil (.constNat sourceOffsetBase) (.ref .nat [] "curr_task_idx")))\n'
+    '            .none),\n'
+    '        .assign .int [] "read_ptr"\n'
+    '          (.mul .int .nil\n'
+    '            (.add .int .nil (.ref .int [] "read_base") (.ref .int [] "in_split_offset"))\n'
+    '            (.ref .int [] "token_len_i64")),\n'
+    '        .assign .int [] "write_ptr"\n'
+    '          (.mul .int .nil\n'
+    '            (.add .int .nil (.ref .int [] "task_base_token") (.ref .int [] "in_split_offset"))\n'
+    '            (.ref .int [] "token_len_i64")),\n'
+    '        .assign .int [] "chunk_size_bytes"\n'
+    '          (.mul .int .nil (.ref .int [] "valid_chunk_len") (.ref .int [] "token_len_bytes_i64")),\n'
+    '        .assign .nat [] "peer"\n'
+    '          (if rankInRow\n'
+    '           then .mod .nat .nil (.ref .nat [] "curr_task_idx") (.constNat M)\n'
+    '           else .floorDiv .nat .nil (.ref .nat [] "curr_task_idx") (.constNat M)),\n'
+    '        .assign .int [] "cur_token_pos"\n'
+    '          (.add .int .nil (.ref .int [] "cur_token_pos") (.ref .int [] "valid_chunk_len"))\n'
+    '      ],\n'
     '    .assign .nat [] "curr_task_idx"\n'
-    '      (.add .nat .nil (.ref .nat [] "curr_task_idx") (.constNat 1))\n  ]',
+    '      (.add .nat .nil (.ref .nat [] "curr_task_idx") (.constNat 1))\n'
+    '  ]',
+    'def cursorIterCall?\n'
+    '    (storeOffsetRegion : Region .int) (storeOffsetBase : Nat)\n'
+    '    (outputSplitsRegion : Region .int)\n'
+    '    (sourceOffsetRegion : Region .int) (sourceOffsetBase : Nat)\n'
+    '    (rankInRow : Bool) (M : Nat)\n'
+    '    (s : BlockState) (curTok endTok tokLenI64 tokLenBytesI64 : Int) (currTask : Nat) :\n'
+    '    Option CursorGetMemCall :=\n'
+    '  let taskBase := s.readMemValue .int (Region.cast storeOffsetRegion) (storeOffsetBase + currTask)\n'
+    '  let taskNum := s.readMemValue .int (Region.cast outputSplitsRegion) currTask\n'
+    '  let taskEnd := taskBase + taskNum\n'
+    '  let chunkStart := if curTok ≤ taskBase then taskBase else curTok\n'
+    '  let chunkEnd := if endTok ≤ taskEnd then endTok else taskEnd\n'
+    '  let validLen := chunkEnd - chunkStart\n'
+    '  if validLen > 0 then\n'
+    '    let inSplitOff := chunkStart - taskBase\n'
+    '    let readBase := s.readMemValue .int (Region.cast sourceOffsetRegion) (sourceOffsetBase + currTask)\n'
+    '    let readPtr := (readBase + inSplitOff) * tokLenI64\n'
+    '    let writePtr := (taskBase + inSplitOff) * tokLenI64\n'
+    '    let chunkBytes := validLen * tokLenBytesI64\n'
+    '    let peer := if rankInRow then currTask % M else currTask / M\n'
+    '    some ⟨currTask, writePtr, readPtr, chunkBytes, peer⟩\n'
+    '  else\n'
+    '    none',
     'def v2BridgeStmts : List Stmt := [\n'
     '  .assign .nat [] "curr_task_idx" (.sub .nat .nil (.ref .nat [] "left") (.constNat 1)),\n'
     '  .assign .int [] "cur_token_pos" (.ref .int [] "start_token")\n]',
@@ -542,6 +621,13 @@ def v2_while_rejection_controls(source, adapter):
         adapter.replace('def cursorFuel (currTaskIdx nsplits : Nat) : Nat :=\n  nsplits - currTaskIdx',
                         'def cursorFuel (currTaskIdx nsplits : Nat) : Nat :=\n  nsplits', 1),
         adapter.replace('| .cpuSpinPoll _ _, _ =>', '| .otherWhile "cpu", _ =>', 1),
+        adapter.replace('           then .mod .nat .nil (.ref .nat [] "curr_task_idx") (.constNat M)',
+                        '           then .floorDiv .nat .nil (.ref .nat [] "curr_task_idx") (.constNat M)', 1),
+        adapter.replace('        .assign .int [] "cur_token_pos"\n'
+                        '          (.add .int .nil (.ref .int [] "cur_token_pos") (.ref .int [] "valid_chunk_len"))\n',
+                        '', 1),
+        adapter.replace('    let peer := if rankInRow then currTask % M else currTask / M',
+                        '    let peer := currTask', 1),
     ]
     for mutated in lean_mutations:
         require(mutated != adapter, 'V2 while Lean adapter mutation no longer applies')
@@ -576,7 +662,7 @@ def main():
     if args.elaboration:
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
-    print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 8 mutation controls passed.')
+    print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 11 mutation controls passed.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 

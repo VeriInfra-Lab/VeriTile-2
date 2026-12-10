@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "matrix_transpose",
+    "lean": "VeriTile.Bench.Repairs.MatrixTranspose.sourceKernel",
+    "source": "bench/tritonbench_g/matrix_transpose/matrix_transpose.py::kernel"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "SIZE_M": 2,
+    "D_HEAD": 4
+  },
+  "arguments": [
+    {
+      "parameter": "M",
+      "buffer": "M"
+    },
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "matrix_stridex",
+      "value": 4
+    },
+    {
+      "parameter": "matrix_stridey",
+      "value": 1
+    },
+    {
+      "parameter": "out_stridex",
+      "value": 2
+    },
+    {
+      "parameter": "out_stridey",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "M": {
+          "dtype": "fp16",
+          "shape": [
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/matrix_transpose-in-M.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_b2/matrix_transpose-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp16",
+      "shape": [
+        4,
+        2
+      ]
+    }
+  ]
+}
