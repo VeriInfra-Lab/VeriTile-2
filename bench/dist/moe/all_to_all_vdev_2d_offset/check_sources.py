@@ -642,19 +642,21 @@ def v2_while_rejection_controls(source, adapter):
 # definitions that transcribe their index arithmetic.
 OFFSET_QUOTES = [('pinned', 125, 133), ('pinned', 180, 197), ('pinned', 230, 234),
                  ('pinned', 260, 268), ('pinned', 283, 291), ('fixed', 292, 295)]
-OFFSET_TIES = [
+OFFSET_TIES = [  # whole definitions: head line at column 0 plus body
     'def nsplits : Nat := p.W * p.E',
-    'if p.rankInRow then (rank + idx / p.E) % p.W else idx % p.W',
-    'if p.rankInRow then idx % p.E else idx / p.W',
-    'if p.rankInRow then p.exExpert idx * p.W + rank else rank * p.E + p.exExpert idx',
-    'if p.rankInRow then p.exPeer rank idx * p.E + p.exExpert idx else idx',
+    'def exPeer (rank idx : Nat) : Nat :=\n  if p.rankInRow then (rank + idx / p.E) % p.W else idx % p.W',
+    'def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W',
+    'def exDst (rank idx : Nat) : Nat :=\n  if p.rankInRow then p.exExpert idx * p.W + rank else rank * p.E + p.exExpert idx',
+    'def exLd (rank idx : Nat) : Nat :=\n  if p.rankInRow then p.exPeer rank idx * p.E + p.exExpert idx else idx',
     'def M : Nat := if p.rankInRow then p.W else p.E',
     'def taskPeer (k : Nat) : Nat := if p.rankInRow then k % p.M else k / p.M',
     'def rrShift (rank : Nat) : Nat := if p.rankInRow then rank else rank * p.E',
-    '(pyRange pid p.nsplits numPid).map fun idx => (idx + p.rrShift rank) % p.nsplits',
-    'List.range\' start ((stop - start + step - 1) / step) step',
+    'def v1Order (rank numPid : Nat) : List Nat :=\n  (List.range numPid).flatMap fun pid =>\n'
+    '    (pyRange pid p.nsplits numPid).map fun idx => (idx + p.rrShift rank) % p.nsplits',
+    'def pyRange (start stop step : Nat) : List Nat :=\n  List.range\' start ((stop - start + step - 1) / step) step',
     'def alignUp (A v : Nat) : Nat := max ((v + A - 1) / A * A) A',
-    'if A ≤ 1 then exclScan (p.outSplits inSplits d) else alignedScan A p.M (p.outSplits inSplits d)',
+    'def localOffSpec (A : Nat) (inSplits : Nat → Nat → Nat) (d : Nat) : Nat → Nat :=\n'
+    '  if A ≤ 1 then exclScan (p.outSplits inSplits d) else alignedScan A p.M (p.outSplits inSplits d)',
 ]
 
 
@@ -665,8 +667,15 @@ def verify_offset_layout(source, repaired, layout):
         block = '\n'.join(text.split('\n')[first - 1:last])
         require(f'{kind} D2:{first}-{last}\n```python\n{block}\n```' in layout,
                 f'OffsetLayout.lean: quotation {kind} D2:{first}-{last} differs from the source bytes')
+    lines = layout.split('\n')
     for snippet in OFFSET_TIES:
-        require(snippet in layout, f'OffsetLayout.lean: missing transcribed definition {snippet!r}')
+        head = snippet.split('\n')[0]
+        name = head.split(' ')[1]
+        heads = [line for line in lines if line.startswith(f'def {name} ')]
+        require(len(heads) == 1, f'OffsetLayout.lean: definition {name} must start exactly one line')
+        block = snippet + '\n'
+        require(('\n' + block) in layout,
+                f'OffsetLayout.lean: definition {name} differs from its transcription {snippet!r}')
 
 
 def offset_layout_rejection_controls(source, repaired, layout):
@@ -683,6 +692,13 @@ def offset_layout_rejection_controls(source, repaired, layout):
         (source, repaired, layout.replace('def taskPeer (k : Nat) : Nat := if p.rankInRow then k % p.M else k / p.M',
                                           'def taskPeer (k : Nat) : Nat := if p.rankInRow then k / p.M else k % p.M', 1)),
         (source, repaired, layout.replace('else alignedScan A p.M (p.outSplits', 'else alignedScan A p.W (p.outSplits', 1)),
+        # the real body changes while the checked text is kept in a comment
+        (source, repaired, layout.replace('def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W\n',
+                                          '-- def exExpert (idx : Nat) : Nat :=\n--   if p.rankInRow then idx % p.E else idx / p.W\n'
+                                          'def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx / p.E else idx / p.W\n', 1)),
+        (source, repaired, layout.replace('def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W\n',
+                                          'def exExpert (idx : Nat) : Nat :=\n  if p.rankInRow then idx % p.E else idx / p.W\n'
+                                          '/-\ndef exExpert (idx : Nat) : Nat :=\n  0\n-/\n', 1)),
     ]
     for src, rep, lay in cases:
         require((src, rep, lay) != (source, repaired, layout), 'OffsetLayout control no longer applies')
@@ -722,7 +738,7 @@ def main():
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
     print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 11 mutation controls passed.')
-    print(f'D2 offset layout (#184): 6 quoted line ranges byte-identical, {len(OFFSET_TIES)} transcribed definitions present, {offset_controls} mutation controls rejected.')
+    print(f'D2 offset layout (#184): 6 quoted line ranges byte-identical, {len(OFFSET_TIES)} transcribed definitions matched as whole definitions, {offset_controls} mutation controls rejected.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 

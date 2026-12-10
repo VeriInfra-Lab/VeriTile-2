@@ -14,6 +14,9 @@ signed S7 `AllToAllV` per local expert, and proves the index and offset part of 
    `exchange_split_offset_2d_intra_node` (pinned D2:180–197), run by every sender rank,
    writes each cell `k < nsplits` of each receiver's `out_splits`/`source_offset` exactly once,
    from sender `taskPeer k`, with the value that sender holds at `sendIdx d (taskExpert k)`.
+   The theorem ranges over loop indices `idx < nsplits`; `exchange_thread_split` adds that the
+   SIMT split `range(thread_idx, nsplits, threads_per_block)` of the single CTA `pid == 0`
+   (D2:242) runs every such `idx` on exactly one thread.
 2. **Task partition (`v1_partition`, `mem_v1Order`).** The CTA loop
    `for idx in range(pid, nsplits, num_pid)` with the round-robin shift (D2:283–285; the same
    loop heads the cw writeback loop, fixed D2:293–294) hands every task `k < nsplits` to
@@ -39,6 +42,8 @@ signed S7 `AllToAllV` per local expert, and proves the index and offset part of 
   the visibility of the exchanged metadata (rank CAS, A14 handoff), the cooperative grid
   barrier (A9), races and progress are not covered. Token rows are rows; the byte
   scaling by `token_stride` and the int32/int64 casts are not modeled (no overflow claim).
+  Send and receive buffers are unbounded here: no claim that the rows fit the source's
+  `max_num_token` buffers (D2:697–698).
 - `inOff` is arbitrary: the rank-major route computes it by a flat exclusive scan of
   `in_splits` (D2:165–173), the expert-major route takes it from the caller.
 
@@ -338,6 +343,15 @@ theorem exchange_writes_exactly_once {d k : Nat} (hd : d < p.W) (hk : k < p.nspl
     obtain ⟨h1, h2⟩ := writer s idx hs hidx hp hdst
     exact ⟨h1, by rw [ex_ld, hp, h2]⟩
 
+/-- The exchange runs in the single CTA `pid == 0` (D2:242). Its SIMT loop
+`for idx in range(thread_idx, nsplits, threads_per_block)` (D2:180) gives every `idx < nsplits`
+to exactly one thread `thread_idx < threads_per_block`. -/
+theorem exchange_thread_split (tpb : Nat) (htpb : 0 < tpb) {idx : Nat} (hidx : idx < p.nsplits) :
+    ∃! t, t < tpb ∧ idx ∈ pyRange t p.nsplits tpb := by
+  refine ⟨idx % tpb, ⟨Nat.mod_lt _ htpb, (mem_pyRange htpb (Nat.mod_lt _ htpb)).mpr ⟨hidx, rfl⟩⟩, ?_⟩
+  rintro t ⟨ht, hm⟩
+  exact ((mem_pyRange htpb ht).mp hm).2.symm
+
 /-! ## 2. The V1 CTA loop partitions the tasks -/
 
 /-- Tasks visited by all CTAs of rank `rank` in the get loop D2:284–285 (and in the cw
@@ -611,6 +625,16 @@ theorem instance_allToAllV (send init : RankTensor 2 (Nat × Unit)) :
       send init he,
    fun _ _ _ _ => by simp [Route.layout, inSplits1]⟩
 
+/-- Every rank sends nothing for expert 0 and one row for expert 1. -/
+def inSplits2 (_ k : Nat) : Nat := k % 2
+
+/-- An empty row still reserves `MAJOR_ALIGN` rows (D2:130, `tl.maximum(aligned_val, MAJOR_ALIGN)`):
+receiver 0's counts are `[0, 0, 1, 1]` and its table is `[0, 0, 4, 5]`. -/
+theorem instance_empty_row :
+    (List.range 4).map (p1.outSplits inSplits2 0) = [0, 0, 1, 1] ∧
+    (List.range 4).map (p1.localOffSpec 4 inSplits2 0) = [0, 0, 4, 5] := by
+  decide
+
 /-- One rank-major call on two ranks with one expert, two rows per pair. -/
 abbrev p0 : Route := ⟨2, 1, true⟩
 def inSplits0 (_ _ : Nat) : Nat := 2
@@ -652,6 +676,7 @@ theorem off_by_one_fails :
       inSplits0, inOff0, send0, init0, List.range'] at h₁
 
 #axiomsClean Route.exchange_writes_exactly_once
+#axiomsClean Route.exchange_thread_split
 #axiomsClean Route.v1_partition
 #axiomsClean Route.mem_v1Order
 #axiomsClean Route.alignedScan_gap
@@ -660,6 +685,7 @@ theorem off_by_one_fails :
 #axiomsClean Route.v1_offset_layout_allToAllV
 #axiomsClean instance_offsets
 #axiomsClean instance_allToAllV
+#axiomsClean instance_empty_row
 #axiomsClean off_by_one_fails
 #print_trust_assumptions Route.exchange_writes_exactly_once
 #print_trust_assumptions Route.v1_partition
