@@ -36,8 +36,9 @@ then cuts whose code is register-only, checked by `registerStmt` with `register_
   `Params.headerTx`, the `SET` and `EQ` are `GridSignals.notify`/`waitFor`. `FitsCapacity`
   gives the bounds `m_st ≤ 4` and rows `≤ 4`.
 
-`WholeView` lifts this walk to the distributed state. Not yet here: the staging memory
-and footprint of the first segment. -/
+`WholeView` lifts this walk to the distributed state. The staging segment's footprint and
+staged memory are in `WholeStage` and `WholeStageCopy`; the staged initial state is in
+`WholeInit`. -/
 
 namespace VeriTile.Bench.T04.WholePath
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist

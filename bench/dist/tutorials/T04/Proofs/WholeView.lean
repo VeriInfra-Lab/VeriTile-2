@@ -33,8 +33,8 @@ The launch's CTA program `WholeLaunch.ctaProgram` around the cursor:
   `WholeLaunch.quietWait`. It has the same event as the projection's thread-0 quiet; only the
   actor differs.
 
-Not here: the staging segment's footprint and the staged memory (`stmtsFoot` of the first
-code segment). -/
+The staging segment's run, footprint and staged memory are in `WholeStageCopy` and
+`WholeInit`; the simulation that uses them is in `WholeSim`. -/
 
 namespace VeriTile.Bench.T04.WholeView
 open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
