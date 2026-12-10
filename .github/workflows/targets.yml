@@ -23,7 +23,8 @@ permissions:
 # One group per PR; a new push cancels the PR's older run. Runs on main are never
 # cancelled mid-way, so a scheduled run always finishes and reports.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # the four-hourly fingerprint run has its own group, so it never replaces a pending nightly run
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.schedule == '23 */4 * * *' && '-fingerprints' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -75,7 +76,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/check_frozen_statements.py
       - name: Exercise the gates on deliberate violations
-        if: ${{ !cancelled() && github.event_name != 'schedule' }}
+        if: ${{ !cancelled() && github.event.schedule != '23 */4 * * *' }}
         run: python3 scripts/test_fork_targets.py
       - uses: actions/upload-artifact@v4
         if: ${{ always() && env.FULL == 'true' }}
