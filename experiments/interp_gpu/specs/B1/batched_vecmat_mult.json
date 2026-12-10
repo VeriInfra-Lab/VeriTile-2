@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "batched_vecmat_mult",
+    "lean": "VeriTile.Bench.Repairs.BatchedVecmatMult.sourceKernel",
+    "source": "bench/tritonbench_g/batched_vecmat_mult/batched_vecmat_mult.py::batched_vecmat_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "block_m": 2,
+    "block_n": 2,
+    "block_k": 2
+  },
+  "arguments": [
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "dim_m",
+      "value": 4
+    },
+    {
+      "parameter": "dim_n",
+      "value": 4
+    },
+    {
+      "parameter": "dim_k",
+      "value": 4
+    },
+    {
+      "parameter": "output",
+      "buffer": "output"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b1/batched_vecmat_mult-in-A.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b1/batched_vecmat_mult-in-B.tensor"
+        }
+      },
+      "expected": {
+        "output": "tests/interp/fixtures/family_b1/batched_vecmat_mult-out-output.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        4
+      ]
+    }
+  ]
+}

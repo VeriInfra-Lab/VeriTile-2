@@ -14,8 +14,12 @@ rank 1 loads `data` and stores what it read into `out`. Each source event is its
   delivered (`PendingFence`), and orders the delivery of two blocking puts to one rank
   (`FencedBefore`); an atomic fence in the same place does neither. With the atomic fence the
   consumer can see the signal before the delivery, and only `InFlight` keeps its load of
-  `data` from reading the old 0. -/
+  `data` from reading the old 0.
+- The reduction keeps every final state of these programs, deliveries included
+  (`explore_reduce_complete`, #1337): `reduced_finals`, with a kernel-checked run that delivers
+  a put before an invisible move the reduced search fires first (`deliveredFirst_run`). -/
 import VeriTile.Dist.Explore.Exhaustive
+import VeriTile.Dist.Explore.Reduce
 import VeriTile.Dist.Explore.Sample
 import VeriTile.Dist.Explore.Trace
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -248,6 +252,72 @@ def printed : String := interleaving (explorable (putSignal {})) initial witness
     ls[5]? == some "6. r1.cta[16] group: wait signal[0]@rank1 >= 1 (atomic sys acquire)"
 -- A choice that is not a move ends the trace.
 #guard (interleaving (explorable (putSignal {})) initial [.delivery 99]).endsWith "(not a move here; trace ends)"
+
+/-! ## The reduction keeps every final state, deliveries included (#1337)
+
+Every segment of these programs is idle and every `next` reads only the cursor, so
+`explore_reduce_complete` applies to all of them, puts and fences included. -/
+
+theorem reduceSound (script : Agent → List Step) : ReduceSound (launch script) where
+  canonical _ _ _ := rfl
+  footprints a _ := by
+    change Segment.FootprintSound ⟨a, some, fun _ => ∅, fun _ => ∅⟩
+    constructor
+    · intro s t run; cases run; intro _ _; rfl
+    · intro s t run; cases run
+      exact ⟨⟨s.view a, (s.setView_view a).symm⟩, fun _ _ _ => rfl⟩
+    · intro s t _ same
+      refine ⟨rfl, rfl, ?_⟩; intro z run; cases run
+      exact ⟨t, rfl, fun _ h => h.elim, same⟩
+  localNext _ _ _ _ _ _ := rfl
+
+/-- Every complete run of a program ends in a final state of its reduced report when that
+report is not truncated (checked above for `handshake`, whose fence and two puts interleave). -/
+theorem reduced_finals (script : Agent → List Step) (h : (report script true).truncated = false)
+    {cs : Schedule} {f : Config PC} (run : Run (launch script) ((launch script).initial initial) cs f)
+    (fin : Complete f) : observe obs f ∈ (report script true).finals :=
+  explore_reduce_complete (reduceSound script) (explorable script) h run fin
+
+/-- One blocking put with a signal; the consumer has no event, only an idle segment. -/
+def lonePut (a : Agent) : List Step :=
+  if a = producer then [put src data false (some setSignal)] else []
+
+/-- Producer segment, producer group (the initiation), the delivery, then the consumer's idle
+segment and the producer's last segment. -/
+def deliveredFirst : Schedule → Bool
+  | [.agent a, .agent b, .delivery 1, .agent c, .agent d] =>
+    a == producer && b == producer && c == consumer && d == producer
+  | _ => false
+
+-- The reduced search fires the consumer's invisible segment before the put is delivered, so
+-- it never follows `deliveredFirst`; the unreduced search does.
+#guard (completed lonePut).any deliveredFirst
+#guard (leaves (explorable lonePut) true fuel ((launch lonePut).initial initial)).all
+  fun r => !deliveredFirst r.1
+
+theorem lonePut_untruncated : (explore (explorable lonePut) initial obs 5 true).truncated = false := by
+  decide
+
+theorem deliveredFirst_leaf : ∃ r ∈ leaves (explorable lonePut) false 5 ((launch lonePut).initial initial),
+    deliveredFirst r.1 = true ∧ r.2.2 = .complete := by
+  decide
+
+/-- Witness, checked by the kernel: a complete run that delivers the put before the
+consumer's invisible segment, and its final state is in the reduced report. -/
+theorem deliveredFirst_run : ∃ cs f, deliveredFirst cs = true ∧
+    Run (launch lonePut) ((launch lonePut).initial initial) cs f ∧ Complete f ∧
+    observe obs f ∈ (explore (explorable lonePut) initial obs 5 true).finals := by
+  obtain ⟨⟨cs, f, st⟩, mem, first, done⟩ := deliveredFirst_leaf
+  simp only at first done
+  subst done
+  obtain ⟨run, fin, -⟩ := leaves_sound (explorable lonePut) ((explorable lonePut).within_initial initial) mem
+  exact ⟨cs, f, first, run, fin rfl,
+    explore_reduce_complete (reduceSound lonePut) (explorable lonePut) lonePut_untruncated run (fin rfl)⟩
+
+#axiomsClean VeriTile.Dist.Explore.explore_reduce_complete
+#axiomsClean reduced_finals
+#axiomsClean deliveredFirst_run
+#print_trust_assumptions VeriTile.Dist.Explore.explore_reduce_complete
 
 #axiomsClean VeriTile.Dist.Explore.deliverC_sound
 #axiomsClean VeriTile.Dist.Explore.deliverC_complete

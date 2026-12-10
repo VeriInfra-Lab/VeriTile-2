@@ -615,6 +615,7 @@ globs = [
   "tests.lean.dist.D4ReadyStore",
   "tests.lean.dist.D4MoeReduceRS",
   "tests.lean.dist.D5MoeReduceAR",
+  "tests.lean.dist.D5RepairedSource",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
@@ -658,6 +659,7 @@ globs = [
   "tests.lean.dist.HB",
   "tests.lean.dist.HBAsyncRegression",
   "tests.lean.dist.HBRound",
+  "tests.lean.dist.MbarrierRing",
   "tests.lean.dist.PhaseBarrier",
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
@@ -728,6 +730,7 @@ globs = [
   "tests.lean.dist.Tutorial04LocalHelpers",
   "tests.lean.dist.Tutorial04FullGrid",
   "tests.lean.dist.Tutorial04QuantSafety",
+  "tests.lean.dist.T04QuantFinalMemory",
   "tests.lean.dist.Tutorial04HostReturnGrid",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
@@ -952,8 +955,23 @@ globs = ["tests.interp.FamilyA2"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
+name = "InterpFamilyB1"
+globs = ["tests.interp.FamilyB1"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyB2"
+globs = ["tests.interp.FamilyB2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
 name = "InterpFamilyC1"
 globs = ["tests.interp.FamilyC1"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
+name = "InterpFamilyC2"
+globs = ["tests.interp.FamilyC2"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]

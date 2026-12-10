@@ -97,7 +97,10 @@ else
              "python3 scripts/check_fork_target.py VeriTileEquiv --replay"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_b1.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -308,6 +311,7 @@ else
              "lake build tests.lean.dist.HB"
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.HBRound"
+             "lake build tests.lean.dist.MbarrierRing"
              "lake build tests.lean.dist.PhaseBarrier"
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
@@ -350,7 +354,7 @@ else
              "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair bench.dist.moe.moe_reduce_rs.Contract bench.dist.moe.moe_reduce_rs.Proofs.Inv bench.dist.moe.moe_reduce_rs.Proofs.InvStep bench.dist.moe.moe_reduce_rs.Proofs.InvFire bench.dist.moe.moe_reduce_rs.Proofs.Distributed bench.dist.moe.moe_reduce_rs.Proofs.Negatives tests.lean.dist.D4MoeReduceRS"
              "python3 -B bench/dist/moe/moe_reduce_rs/check_sources.py --repair-controls")
-  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives tests.lean.dist.D5MoeReduceAR"
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource"
              "python3 bench/dist/moe/moe_reduce_ar/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
@@ -369,7 +373,7 @@ else
              "lake build bench.dist.tutorials.T03.Proofs.K3Grid tests.lean.dist.Tutorial03K3Grid bench.dist.tutorials.T03.Proofs.K4Grid tests.lean.dist.Tutorial03K4Grid"
              "python3 bench/dist/tutorials/T03/check_sources.py"
              "python3 bench/dist/tutorials/T03/check_host_banks.py")
-  commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety"
+  commands+=("lake build bench.dist.tutorials.T04.Kernels bench.dist.tutorials.T04.QuantKernels bench.dist.tutorials.T04.Proofs.QuantSafety tests.lean.dist.Tutorial04QuantSafety bench.dist.tutorials.T04.Proofs.QuantFinalMemory tests.lean.dist.T04QuantFinalMemory"
              "lake build bench.dist.tutorials.T04.Proofs.HostLayout tests.lean.dist.Tutorial04HostLayout"
              "lake build bench.dist.tutorials.T04.Proofs.RoutedLaunch tests.lean.dist.Tutorial04RoutedLaunch bench.dist.tutorials.T04.Proofs.GridSignals tests.lean.dist.T04GridSignals"
              "lake build bench.dist.tutorials.T04.Proofs.Delivered tests.lean.dist.Tutorial04Delivered"
@@ -524,7 +528,10 @@ concurrent() {
     "bash tests/interp/run_regression.sh"|"bash tests/interp/run_family_a1.sh"|\
     "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_b1.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
     *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;

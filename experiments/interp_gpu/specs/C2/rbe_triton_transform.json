@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rbe_triton_transform",
+    "lean": "VeriTile.Bench.Repairs.RbeTritonTransformCheckedLaunch.typedKernel",
+    "source": "bench/tritonbench_g/rbe_triton_transform/rbe_triton_transform.py::rbe_triton"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "THETA": 10000.0,
+    "BLOCK_SIZE_M": 2,
+    "BLOCK_SIZE_K": 1024
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 131
+    },
+    {
+      "parameter": "stride_x_batch",
+      "value": 393
+    },
+    {
+      "parameter": "stride_x_m",
+      "value": 131
+    },
+    {
+      "parameter": "stride_x_n",
+      "value": 1
+    },
+    {
+      "parameter": "stride_out_batch",
+      "value": 393
+    },
+    {
+      "parameter": "stride_out_m",
+      "value": 131
+    },
+    {
+      "parameter": "stride_out_n",
+      "value": 1
+    },
+    {
+      "parameter": "start_token_position",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            3,
+            131
+          ],
+          "file": "tests/interp/fixtures/family_c2/rbe_triton_transform-in-x_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_c2/rbe_triton_transform-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        3,
+        131
+      ]
+    }
+  ]
+}
