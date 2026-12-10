@@ -47,7 +47,7 @@ structure Context where
   evalSignalValue : Option (Syntax → Option Nat) := none
   signalRegion : Addr → Option SignalRegion.Reading := fun _ => none
   /-- Cumulative count of earlier unsignalled transfers issued by `issuer` whose
-  completions bump `.delivered issuer`. Signalling puts are covered separately. -/
+  completions bump `.delivered issuer`. The emitted wait does not cover signalling puts. -/
   deliveredTarget : Nat := 0
 
 /-- One transfer issued by the collective agent (D4). Only blocking gets

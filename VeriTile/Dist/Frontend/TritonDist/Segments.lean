@@ -1973,7 +1973,6 @@ structure Cursor where
   ctaPhase : Nat := 0
   gridPhase : Nat := 0
   teamPhase : Nat := 0
-  deliveredCount : Nat := 0
   waits : List Nat := []
   readLanes : List (Nat × MemCell) := []
   returned : Option (ResultRegister × List (Nat × MemCell)) := none
@@ -1983,6 +1982,8 @@ structure Cursor where
   warpStep : Nat := 0
   /-- Inside the poll loop of a W4 grid barrier (#800). -/
   gridPoll : Bool := Bool.false
+  /-- This agent's earlier unsignalled transfers whose completions bump its `.delivered` counter (target of `quiet`, #1358). -/
+  deliveredCount : Nat := 0
 
 def Body.start (body : Body) : Cursor :=
   { work := [.code body.nodes], wholeSimt := body.wholeSimt }
@@ -2135,20 +2136,21 @@ private def shmemEventWork (resolveBytes : Syntax → Nat → Option (List Addr)
   guard (resolveBytes source 8 == some [p])
   return .emit { head := .mk e none, readLane := some ⟨dest, 0, Bool.true, none⟩ }
 
-private def Cursor.recordTransfer (pc : Cursor) (t : Transfer) : Cursor :=
+private def Cursor.recordTransfer (pc : Cursor) (agent : Agent) (t : Transfer) : Cursor :=
   match t.completion with
-  | some ⟨.delivered _, .add, n, _⟩ => { pc with deliveredCount := pc.deliveredCount + n }
+  | some ⟨.delivered a, .add, n, _⟩ =>
+    if a = agent then { pc with deliveredCount := pc.deliveredCount + n } else pc
   | _ => pc
 
-@[simp] private theorem Cursor.recordTransfer_returned (pc : Cursor) (t : Transfer) :
-    (pc.recordTransfer t).returned = pc.returned := by
+@[simp] private theorem Cursor.recordTransfer_returned (pc : Cursor) (agent : Agent) (t : Transfer) :
+    (pc.recordTransfer agent t).returned = pc.returned := by
   unfold Cursor.recordTransfer
-  split <;> rfl
+  split <;> (try split) <;> rfl
 
-@[simp] private theorem Cursor.recordTransfer_work (pc : Cursor) (t : Transfer) :
-    (pc.recordTransfer t).work = pc.work := by
+@[simp] private theorem Cursor.recordTransfer_work (pc : Cursor) (agent : Agent) (t : Transfer) :
+    (pc.recordTransfer agent t).work = pc.work := by
   unfold Cursor.recordTransfer
-  split <;> rfl
+  split <;> (try split) <;> rfl
 
 private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     (site : CallSite) (call : Shmem.Call) : Option (Cursor × List Work) := do
@@ -2165,7 +2167,7 @@ private def lowerShmem (args : LaunchArgs) (pc : Cursor) (state : BlockState)
     -- Blocking-get completion is a scheduler delivery, not an agent emission
     -- in the current S4 interface. Keep that path unprojected.
     guard (!t.completesInCall)
-    return (pc.recordTransfer t.transfer, [singleton (.initiate t.transfer)])
+    return (pc.recordTransfer args.agent t.transfer, [singleton (.initiate t.transfer)])
   | .barrier b => return ({ pc with teamPhase := phase }, b.events.map singleton)
 
 private def isIntElement : TileDType → Bool
@@ -3835,7 +3837,7 @@ private theorem lowerSite_validWork {args : LaunchArgs} {pc next : Cursor} {stat
       · cases hw0; exact singleton_valid _ _
     | transfer t =>
       obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
-      cases h; exact ⟨Cursor.recordTransfer_work _ _, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
+      cases h; exact ⟨Cursor.recordTransfer_work _ _ _, fun w hw => by simp at hw; subst hw; exact singleton_valid _ _⟩
     | barrier b =>
       cases h; refine ⟨rfl, fun w hw => ?_⟩
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw
