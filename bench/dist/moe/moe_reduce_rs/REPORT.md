@@ -98,6 +98,13 @@ Limits:
 
 DRF, `ImplementsAll` and the host `torch.sum` remain open. `#print_trust_assumptions` prints `none` for `launch_sound`.
 
+[A2AConsumerGuards.lean](Proofs/A2AConsumerGuards.lean) begins part 2 with the stage guards along runs. Each stage has an invariant `Inv` that implies its guard (`inv_guard`) and does not depend on memory (`inv_memFree`). After a stage's segment, the agent satisfies the invariant of every stage its group can resume to (`inv_next`). The consumer CTA's facts come from `cta_cuts`. The lanes' facts are 24 kernel-checked cut facts (`lane_regs`), which also show that a lane's segments write no cell. The producers' facts are `ProdFacts`.
+
+- `ginv_run`: on every run of the launch from a state where every agent starts in its invariant, the following hold:
+  - every ready agent satisfies the invariant of its stage, except a producer at `stuck`;
+  - every waiting agent satisfies the invariant of each non-`stuck` stage it can resume to.
+- `guard_reachable` states the consequence for the stage guards. The start invariants are a premise, because the launch takes any initial state.
+
 ## Source correspondence
 
 The compiled `Kernels.lean` reuses the swizzle helper and transcribes six real synchronization excerpts (the standalone `persistentPublish` excerpt `322–327` was deleted per [#1213](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1213); the persistent producer's full body is transcribed in [ControlKernels.lean](../ControlKernels.lean) under A14 exception E5). Its six computational statements match. The upstream helper starts with a Python docstring that the Lean binding omits. The shared statement-helper checker from [#856](https://github.com/VeriInfra-Lab/VeriTile-2/pull/856) rejects the unmodified pair with `statement helper body differs from Python`. The local check removes exactly that leading docstring and uses the shared checker on the remaining statements, parameter order and constexpr list. The source check compares their Python ASTs with pinned statements and enumerates every direct wait, signal, atomic, barrier and token site (20) across all seven functions. The ring receive excerpt includes the thread-zero wait and CTA barrier in the `rid != 0` branch; the enclosing round condition remains outside the excerpt. The grid-barrier adapter uses integer 1 for the host's true constexpr. Source lines 619 and 670–671 are inventoried without claiming their original contexts compile; the former requires a whole-kernel SIMT region and the latter reaches a pointer arithmetic type mismatch in isolation. [Typed sources](Kernels.lean) · [Source check](check_sources.py)
