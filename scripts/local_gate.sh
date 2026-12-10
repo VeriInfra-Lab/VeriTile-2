@@ -192,6 +192,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SecondRetire"
              "lake build bench.dist.tutorials.T01.Proofs.TwoSlot"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
+             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
@@ -261,6 +262,8 @@ else
              "lake env lean tests/lean/TileLangSync.lean"
              "lake build tests.lean.TileLangErase"
              "lake env lean tests/lean/TileLangErase.lean"
+             "lake build tests.lean.TileLangParallel"
+             "lake env lean tests/lean/TileLangParallel.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
@@ -309,6 +312,7 @@ else
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
              "lake build tests.lean.dist.Tutorial01"
+             "lake build tests.lean.Dist.Protocol.RingQueue"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
              "lake build tests.lean.dist.FrozenScopeTutorial01"
              "lake build tests.lean.dist.Tutorial01AppendixScope"
@@ -335,6 +339,7 @@ else
              "lake build tests.lean.dist.CurrentStreamOrder tests.lean.dist.StreamJoinOrder tests.lean.dist.HostBarrier tests.lean.dist.HostBarrierPrefix"
              "lake build tests.lean.dist.StorePublication"
              "lake build tests.lean.dist.Commute"
+             "lake build tests.lean.dist.Multimem"
                "lake build tests.lean.dist.WaitMonotone tests.lean.dist.Judgment tests.lean.dist.FaultPendingAccess tests.lean.dist.FaultPendingLifetime tests.lean.dist.BarrierDrainFalsePositive tests.lean.dist.JudgmentBridge tests.lean.dist.CountingRuns tests.lean.dist.CountingSafety tests.lean.dist.JudgmentBridgeConcurrent tests.lean.dist.RosterPhaseLag tests.lean.dist.RankSegment"
              # K-N proofs outside the four main targets; #axiomsClean on each headline fails this build on sorryAx or a new axiom (#199); RepeatedId is the repeated-id instance (#796).
              "python3 -B bench/nanogpt/embedding/triton/test_source.py -v"
@@ -436,6 +441,8 @@ else
              "python3 -B bench/nanogpt/allreduce/triton_dist/check_sources.py --self-test")
   commands+=("lake build NanoGPTCrossEntropy"
              "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check")
+  commands+=("lake build NanoGPTGenerateTopK"
+             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check")
   # Build every root lean_lib registration and audit each gate-built test and bench module.
   declare -A covered=()
   for command in "${commands[@]}"; do

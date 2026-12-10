@@ -661,6 +661,7 @@ globs = [
   "tests.lean.dist.PhaseBarrier",
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
+  "tests.lean.Dist.Protocol.RingQueue",
   "tests.lean.dist.StorePublication",
   "tests.lean.dist.Commute",
   "tests.lean.dist.WaitMonotone",
@@ -699,6 +700,7 @@ globs = [
   "tests.lean.dist.T01SourceExit",
   "tests.lean.dist.T01WholeBridge",
   "tests.lean.dist.T01WholeJudgment",
+  "tests.lean.dist.T01OriginalRace",
   "tests.lean.dist.T01WholeAppendixCorrespondence",
   "tests.lean.dist.Tutorial01ItemCursors",
   "tests.lean.dist.Tutorial01ActualPointerWork",
@@ -815,6 +817,7 @@ globs = [
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangErase",
+  "tests.lean.TileLangParallel",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.GridAtomicVacuity",
@@ -823,6 +826,7 @@ globs = [
   "tests.lean.dist.Tutorial05PhysicalJudgment",
   "tests.lean.dist.RosterPhaseLag",
   "tests.lean.dist.RankSegment",
+  "tests.lean.dist.Multimem",
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
@@ -937,6 +941,10 @@ globs = ["bench.nanogpt.grad_clip.+"]
 [[lean_lib]]
 name = "NanoGPTAllReduceTritonDist"
 globs = ["bench.nanogpt.allreduce.+"]
+
+[[lean_lib]]
+name = "NanoGPTGenerateTopK"
+globs = ["bench.nanogpt.generate.topk.+"]
 
 [[lean_lib]]
 name = "InterpFamilyA2"
