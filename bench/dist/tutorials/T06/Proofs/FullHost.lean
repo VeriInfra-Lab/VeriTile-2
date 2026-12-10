@@ -88,7 +88,7 @@ def retargetEmission (c : Cta) (em : Emission) : Emission :=
 def retargetGroup (c : Cta) (g : Group) : Group :=
   (retargetEmission c g.1, g.2.map (retargetEmission c))
 
-/-- Every K11 lane in both rounds executes the exact pinned K11 source groups
+/-- Signed (K-T06.2, #160). Every K11 lane in both rounds executes the exact pinned K11 source groups
 from `NativeBank.checked_lanes`, retargeted to its invocation CTA `k11Cta r e`. -/
 theorem k11_matches_source (r : Fin 4) (e : Fin 2) (t : Fin 128) :
     letI : NativeSite.Placement := ⟨node r⟩

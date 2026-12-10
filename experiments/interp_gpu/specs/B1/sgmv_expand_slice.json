@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "sgmv_expand_slice",
+    "lean": "VeriTile.Bench.Repairs.SgmvExpandSlice.Pasted.originalKernel",
+    "source": "bench/tritonbench_g/sgmv_expand_slice/sgmv_expand_slice.py::_sgmv_expand_slice_kernel_repaired"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 32,
+    "BLOCK_N": 32,
+    "BLOCK_K": 16,
+    "EVEN_K": 0,
+    "ADD_INPUTS": 1,
+    "CAST_TYPE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "lora_ptr",
+      "buffer": "lora_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "N",
+      "value": 4
+    },
+    {
+      "parameter": "K",
+      "value": 3
+    },
+    {
+      "parameter": "b_seq_start_loc",
+      "buffer": "b_seq_start_loc"
+    },
+    {
+      "parameter": "seq_lens",
+      "buffer": "seq_lens"
+    },
+    {
+      "parameter": "lora_indices",
+      "buffer": "lora_indices"
+    },
+    {
+      "parameter": "xm_stride",
+      "value": 3
+    },
+    {
+      "parameter": "xk_stride",
+      "value": 1
+    },
+    {
+      "parameter": "l0_stride",
+      "value": 12
+    },
+    {
+      "parameter": "lora_k_stride",
+      "value": 3
+    },
+    {
+      "parameter": "lora_n_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cm_stride",
+      "value": 6
+    },
+    {
+      "parameter": "cn_stride",
+      "value": 1
+    },
+    {
+      "parameter": "slice_offset",
+      "value": 1
+    },
+    {
+      "parameter": "batch",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/sgmv_expand_slice-in-input_ptr.tensor"
+        },
+        "lora_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            2,
+            4,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/sgmv_expand_slice-in-lora_ptr.tensor"
+        },
+        "out_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_b1/sgmv_expand_slice-in-out_ptr.tensor"
+        },
+        "b_seq_start_loc": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b1/sgmv_expand_slice-in-b_seq_start_loc.tensor"
+        },
+        "seq_lens": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b1/sgmv_expand_slice-in-seq_lens.tensor"
+        },
+        "lora_indices": {
+          "dtype": "int64",
+          "shape": [
+            2
+          ],
+          "file": "tests/interp/fixtures/family_b1/sgmv_expand_slice-in-lora_indices.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b1/sgmv_expand_slice-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        5,
+        6
+      ]
+    }
+  ]
+}

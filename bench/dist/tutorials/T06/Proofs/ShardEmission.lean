@@ -106,7 +106,7 @@ local macro "emit_at " r:term ", " sz:term : tactic =>
         (by rfl') (by rfl') (by align_slice $sz, dst) (by align_slice $sz, src)]
     rfl))
 
-/-- With one whole-CTA issuer per rank, offset zero, four ranks and two
+/-- Signed (K-T06.2, #160). With one whole-CTA issuer per rank, offset zero, four ranks and two
 ranks per node, K12 emits a blocking put between BF16 slices for any
 runtime shape at the abstract source entry. -/
 theorem emitted_general (r : Fin 4) (rows cols : Nat) :
