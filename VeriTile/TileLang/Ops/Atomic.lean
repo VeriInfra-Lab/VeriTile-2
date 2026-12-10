@@ -17,12 +17,14 @@ so the event's scope is `gpu` whatever space the cell is in.
 
 Order: `memory_order` must be one of the names the pinned frontend accepts
 (`tilelang/language/atomic.py` L10–21); another string fails. `T.atomic_add`, `T.atomic_max`
-and `T.atomic_min` are `relaxed` whatever the order: the pinned `AtomicAdd` drops
-`memory_order` on its scalar path except for half and bfloat16 on sm90 and later
-(`atomic.h` L469–512), so `relaxed` is the order every path provides. `T.atomic_load` maps
-`consume`, `acquire` and `seq_cst` (its default) to `acquire`; `T.atomic_store` maps `release`
-and `seq_cst` (its default) to `release`. A weaker order than the hardware's gives fewer
-synchronization edges, so what is proved for the mapped event holds for the stronger one.
+and `T.atomic_min` are `relaxed` whatever the order. The void scalar `AtomicAdd` drops
+`memory_order` (except half and bfloat16 on sm90 and later; `atomic.h` L468–511), but
+`AtomicMax`/`AtomicMin` (L366–367, L429–430), `AtomicAddRet` (L556–557) and the vector paths
+(L107–301) honour it; the model maps every read-modify-write to `relaxed` as a deliberate
+weakening: it states fewer synchronization edges than the hardware provides. `T.atomic_load`
+maps `consume`, `acquire` and `seq_cst` (its default) to `acquire`; `T.atomic_store` maps
+`release` and `seq_cst` (its default) to `release`. That what is proved for the weaker mapped
+order also holds for the stronger one is argued from these fewer edges, not proved.
 
 Values: on floating dtypes the operation is that of the real model (`lift₂`, no rounding, `⊥`
 propagates); on `int` and `nat` it is unbounded, as in the Triton model's atomic add (#696):

@@ -14,8 +14,7 @@ the sum is the only final state, so by `explore_complete` every complete run end
 atomic lose an update in some schedule.
 
 A reducer epoch: reading before finalize fails in every epoch, the read after finalize is the
-fold of the starting value and the contributions, and the order of contributions does not
-change it. -/
+fold of the starting value and the contributions. -/
 namespace TileLangAtomicTests
 open Lean VeriTile.Dist VeriTile.Dist.Explore VeriTile.TileLang VeriTile.TileLang.Ops
 open VeriTile.Triton (MemCell)
