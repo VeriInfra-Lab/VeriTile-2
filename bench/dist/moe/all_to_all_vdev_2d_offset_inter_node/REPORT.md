@@ -38,6 +38,29 @@ The three grid call sites reach the same CO dispatch. The cooperative path uses 
 
 The signed mapping already records the two conflicting waits, the intervening fence's NBI gap and M6's issuer coverage. The approved repair targets SHMEM-family waits and explicit completion before publication and the final grid rendezvous. The per-issuer quiet operation requires its own signed mapping row. The formal proof also depends on the intra-node statement from #184. [Repair decision][repair] · [Dependency #184][proof]
 
+## Repaired source (#185 P4)
+
+[The repaired source](all_to_all_vdev_2d_offset_inter_node_fixed.py) applies repair route M6 (i) and decision h (A) to the pinned file and changes nothing else. Its [quotation](SourceCasesFixed.lean.in) applies the same edits to the original quotation. The [source gate](check_sources.py) lists each edit in `REPAIRS`. It requires both files to equal the pin with exactly those edits, checks the repaired body against its quotation and the unchanged launch ABI, and checks the properties below on the repaired AST without reading `REPAIRS`. [Repair decision][repair] · [Signed mapping][mapping]
+
+| ID | Pinned lines | Change | Why |
+| --- | --- | --- | --- |
+| C1 | [L178][d3-grid] | Insert `libshmem_device.quiet()` before the first `barrier_on_this_grid`. | M6 (i): every issuer calls `quiet` before a grid rendezvous. No transfer precedes L178 in the launch, so C1 completes nothing yet. It keeps the rule uniform over the three sites. |
+| C2 | [L222–224][d3-send] | Insert `quiet()` between the global membar and the CTA barrier of the push tail. The fence stays. | Each pushing thread completes its L215 unsignalled block puts (quiet row, M1). The L223 CTA barrier then orders every thread's quiet before thread 0's L226 signal (D8). The fence cannot do this: D1 excludes NBI puts. |
+| C3 | [L236–237][d3-wait] | Replace the `ld_acquire` spin with `signal_wait_until(exchange_meta_signal, NVSHMEM_CMP_EQ, 2 * world_size)`. | A SHMEM-family wait on the local metadata word. The original exit condition (`!= 2 * world_size`) is kept as `EQ`. Each signalling-put addition is coupled to its own payload delivery (M1/D4). |
+| C4 | [L272][d3-counters] | Before the intra-node barrier, CTA 0 waits on each local word `per_node_data_signal + s` (`NVSHMEM_CMP_GE`, `num_pid - 1`), for every node `s`. | The reader's L291 poll reads a peer's word through `dl.symm_at`. NVSHMEM waits take a local address, so the relay, the owner of that word, waits instead. The original exit condition (`< num_push_pids`) is kept as `GE`. The L272 CAS barrier and the L273 grid rendezvous then order every local reader after its relays' waits. |
+| C5 | [L273][d3-counters] | Insert `quiet()` before the second `barrier_on_this_grid`. | M6 (i). Under NVSHMEM it also completes CTA 0's L185/L194 signalling puts. The signed quiet row gives no completion for signalling puts, so a proof takes those completions from the receivers' C3 waits. |
+| C6 | [L288–294][d3-pull] | Delete the reader's `if src_node != node_id` poll block. | The A3/W1 plain-wait conflict. C4 replaces it. |
+| C7 | [L308][d3-end] | Insert `quiet()` before the closing `barrier_on_this_grid`. | M6 (i). The L299 gets are blocking and complete at return, so C7 adds no completion beyond C2 and C5. It keeps the rule uniform. |
+
+**Checked properties.** Each grid rendezvous directly follows `quiet()` (C1, C5, C7). No `ld_acquire` or `dl.symm_at` remains (C3, C6). The relay signal follows the last pushing-thread `quiet()` and a CTA barrier (C2). CTA 0's metadata block starts with the C3 wait (C3), and its relay wait directly precedes the intra-node barrier (C4). For P8, every use of `recv_splits`, `recv_offsets`, `out_splits` and `out_source_offset` comes after the C3 wait in CTA 0 or after the next grid rendezvous. The exceptions are the definitions and the exchange puts' remote destinations. The gate rejects 11 controls: each of C1–C7 reverted alone, each caught by its own property; two early metadata reads (P8); an unlisted source edit; and a quotation without C7.
+
+**Findings and limits.**
+
+- **Inference:** the original same-node pull path (`src_node == node_id`) skips the poll. Pushing CTAs of the same-node relay are ordered neither before that relay's CTA 0 nor before the L272 barrier. A reader can therefore pull a same-node segment before the relay's own pushes are issued. C4 also covers this path, because it waits on every node's word, including the relay's own.
+- `num_push_pids` (L278) is unused after C6. The pinned line stays unchanged.
+- The C3/C4 words are also zeroed by CTA 0's plain store at L139, before the L142 PE barrier. The `signal_wait_until` row says "Signal writers only", so the K11 flag-reuse work must cover that zeroing.
+- The repaired quotation reaches the same first frontend refusal as the original: L170's conditional positional argument (`<input>:49:159`). That error precedes every repair site, so Lean has not yet elaborated C1–C7 in place. Lowering the complete repaired entry needs the L170 frontend gap closed. The `quiet` name also needs #1432 (#1358).
+
 ## Reproduction
 
     lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
