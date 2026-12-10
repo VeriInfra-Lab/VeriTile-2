@@ -16,7 +16,8 @@ Not stubbed here:
 - A5.4 (#98): its support predicate is defined by the first GPU batch.
 - A5.6 (#100): `T.atomic_*` are S3 communication events (atomic updates, #696), not
   sequential segments, so they are not `Contract`s; their statements are stated over the S2
-  scoped atomic pattern. The reducer epochs need the reducer allocation, deferred to #1323.
+  scoped atomic pattern. They and the reducer epochs are modelled in
+  `VeriTile.TileLang.Ops.Atomic` and `VeriTile.TileLang.Ops.Reducer`.
 
 Moved out: the A5.5 (#99) statements, proved in `VeriTile.TileLang.Ops.Reduce`. -/
 namespace VeriTile.TileLang.Ops

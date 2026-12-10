@@ -22,4 +22,6 @@ import VeriTile.TileLang.Erase
 import VeriTile.TileLang.Ops.Contract
 import VeriTile.TileLang.Ops.Write
 import VeriTile.TileLang.Ops.Reduce
+import VeriTile.TileLang.Ops.Atomic
+import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel
