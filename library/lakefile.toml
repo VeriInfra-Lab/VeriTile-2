@@ -939,6 +939,11 @@ globs = ["tests.interp.FamilyC1"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
+name = "InterpFamilyC2"
+globs = ["tests.interp.FamilyC2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
 name = "MoEAllToAllInterNode"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
 

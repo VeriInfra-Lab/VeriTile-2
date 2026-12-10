@@ -189,7 +189,7 @@ def derived_sources(root):
             f'bench/tritonbench_g/{row["task"]}': (
                 'Kernels.lean', 'Contract.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
             for row in csv.DictReader(manifest, delimiter='\t')
-            if row['family'] in ('A2', 'B1', 'B2', 'C1')
+            if row['family'] in ('A2', 'B1', 'B2', 'C1', 'C2')
         }
     return DERIVED_SOURCES | family_sources
 
