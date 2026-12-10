@@ -775,6 +775,13 @@ theorem EmMatch.events {q : Route 2} {x y : Emission} (h : EmMatch c bank roundC
   · exact Or.inl h
   · exact Or.inr ⟨quiet_event q, rfl, rfl, _, _, _, _, rfl⟩
 
+theorem EmMatch.strong {q : Route 2} {x y : Emission} (h : EmMatch c bank roundCount count q x y) :
+    x = y ∨ (x.actor.rankOf = y.actor.rankOf ∧ ∃ d cmp n o, x.event = .wait (.delivered d) cmp n (.shmem o)) := by
+  rcases h with h | ⟨rfl, rfl⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨by simp [WholeLaunch.quietWait, GridCompleted.Params.quietWait, GridSignals.elected,
+      Delivered.owner, Agent.rankOf], _, _, _, _, rfl⟩
+
 theorem issue_match (q : Route 2) :
     List.Forall₂ (EmMatch c bank roundCount count q)
       (wholeIssue c q ((geom c bank roundCount count).ctaCode q)) (projCode c bank roundCount count q) := by
@@ -890,13 +897,60 @@ inductive HostRel (d : Fin 2) : Option (Cursor WholeLaunch.PC) → Option (Curso
       HostRel d (some (.waiting e [] (fun _ => .host (n + 1)))) (some (.waiting e [] (fun _ => n + 1)))
   | fin : HostRel d none none
 
+variable (c bank count) in
+/-- Occurrences at the same position of a whole and a projection history: `OccMatch` with the
+segment footprints and the quiet's actor made precise. A whole segment has the projection's
+footprint, or it is a CTA's staging: it reads the CTA's inputs and writes its staged cells,
+against the projection's empty segment. The b1 quiet differs from the projection's quiet only
+in its actor, on the same rank; it waits on a delivered count in shmem mode. -/
+def HistMatch : Occurrence → Occurrence → Prop
+  | .segment a r w, .segment b r' w' => a = b ∧ ((r = r' ∧ w = w') ∨
+      ∃ q, a = Delivered.owner q ∧ r' = ∅ ∧ w' = ∅ ∧ (∀ y ∈ r, Input q y) ∧ ∀ y ∈ w, y ∈ stageCells c bank count q)
+  | .issued a x, .issued b y => a = b ∧ (x = y ∨ (x.event = y.event ∧ x.data = y.data ∧
+      x.actor.rankOf = y.actor.rankOf ∧ ∃ d cmp n o, x.event = .wait (.delivered d) cmp n (.shmem o)))
+  | .delivered a t s, .delivered b u r => a = b ∧ t = u ∧ s = r
+  | _, _ => False
+
+/-- A CTA segment with a footprint comes before every other occurrence of its program. -/
+def StagedFirst (h : List Occurrence) : Prop :=
+  ∀ (q : Route 2) (i : Nat) (r w : Set Addr), h[i]? = some (Occurrence.segment (Delivered.owner q) r w) →
+    (r.Nonempty ∨ w.Nonempty) → ∀ k < i, ∀ o : Occurrence, h[k]? = some o → o.program? ≠ some (Delivered.owner q)
+
+/-- `o`, if it is a CTA segment with a footprint, is the first occurrence of its program after `h`. -/
+def FirstOf (h : List Occurrence) (o : Occurrence) : Prop :=
+  ∀ (q : Route 2) (r w : Set Addr), o = .segment (Delivered.owner q) r w → (r.Nonempty ∨ w.Nonempty) →
+    ∀ o' ∈ h, o'.program? ≠ some (Delivered.owner q)
+
+theorem stagedFirst_snoc {h : List Occurrence} {o : Occurrence} (hh : StagedFirst h) (ho : FirstOf h o) :
+    StagedFirst (h ++ [o]) := by
+  intro q i r w hi hne k hk o' hk'
+  rcases Nat.lt_or_ge i h.length with hi' | hi'
+  · rw [List.getElem?_append_left hi'] at hi
+    rw [List.getElem?_append_left (by omega)] at hk'
+    exact hh q i r w hi hne k hk o' hk'
+  · have hlen : i < h.length + 1 := by
+      have := (List.getElem?_eq_some_iff.mp hi).1; simpa using this
+    obtain rfl : i = h.length := by omega
+    rw [List.getElem?_concat_length] at hi
+    rw [List.getElem?_append_left hk] at hk'
+    exact ho q r w (Option.some.inj hi) hne o' (List.mem_of_getElem? hk')
+
+theorem firstOf_empty {h : List Occurrence} {a : Agent} {r w : Set Addr} (hr : r = ∅) (hw : w = ∅) :
+    FirstOf h (.segment a r w) := by
+  intro q r' w' e hne
+  simp only [Occurrence.segment.injEq] at e
+  obtain ⟨-, rfl, rfl⟩ := e
+  simp [hr, hw] at hne
+
 variable (c bank roundCount count) in
 /-- **The simulation relation** between a configuration of the whole launch from `σ` and one
 of the projection from `stage σ`. The histories agree position by position up to segment
 footprints and the quiet's actor, and the pending transfers are the same. Memory is equal
 outside the cells of CTAs that have not staged yet (projection position 0); the projection
 holds the staged values on all staged cells. Each CTA and host actor is at the same position
-of its two programs. Every pending transfer's CTA has staged. -/
+of its two programs. Every pending transfer's CTA has staged. For step 5, the histories also
+agree under `HistMatch` (footprints made precise), a CTA's staging comes first in its program
+(`StagedFirst`), and a CTA that has not staged has no occurrence yet. -/
 structure Sim (σ : DistState) (sw : Config WholeLaunch.PC) (sp : Config Nat) : Prop where
   mach : MachMatch sw.toMachine sp.toMachine
   ranks : sw.mem.numRanks = 2
@@ -909,6 +963,10 @@ structure Sim (σ : DistState) (sw : Config WholeLaunch.PC) (sp : Config Nat) : 
     sw.pc a = none ∧ sp.pc a = none
   started : ∀ o ∈ sp.pending, ∀ q : Route 2, o.owner = Delivered.owner q →
     sp.pc (Delivered.owner q) ≠ some (.ready 0)
+  hist : List.Forall₂ (HistMatch c bank count) sw.history sp.history
+  order : StagedFirst sw.history
+  pre0 : ∀ q : Route 2, sp.pc (Delivered.owner q) = some (.ready 0) →
+    ∀ o ∈ sw.history, o.program? ≠ some (Delivered.owner q)
 
 variable (c bank roundCount count) in
 /-- **Admissible inputs.** The tier-A inputs fit the capacity, the round count fits the
@@ -1161,6 +1219,9 @@ theorem sim_init {σ : DistState} {w : CellWrites} (adm : Admissible c bank roun
   other a h₁ h₂ := by
     simp only [Launch.initial, (start_other h₁ h₂).1, (start_other h₁ h₂).2, Option.map_none, and_self]
   started o ho := by cases ho
+  hist := .nil
+  order := by intro q i r w hi; simp [Launch.initial] at hi
+  pre0 _ _ _ ho := by cases ho
 
 /-- The memory parts of the relation after a step that stages no CTA, from memories updated
 at the same cells with the same values outside staged and input cells. -/
@@ -1201,8 +1262,21 @@ theorem sim_agent {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Co
     (hhost : ∀ d : Fin 2, HostReturnGrid.hostActor d = a →
       HostRel d (sw'.pc (HostReturnGrid.hostActor d)) (sp'.pc (HostReturnGrid.hostActor d)))
     (hoth : GridCompleted.Params.agentRoute 2 a = none → HostReturnGrid.hostRank 2 a = none →
-      sw'.pc a = none ∧ sp'.pc a = none) :
+      sw'.pc a = none ∧ sp'.pc a = none)
+    {o op : Occurrence} (hhw : sw'.history = sw.history ++ [o]) (hhp : sp'.history = sp.history ++ [op])
+    (hm : HistMatch c bank count o op) (hprog : o.program? = some a) (hfirst : FirstOf sw.history o)
+    (hself : ∀ q : Route 2, Delivered.owner q = a → sp'.pc (Delivered.owner q) ≠ some (.ready 0)) :
     Sim c bank roundCount count σ sw' sp' where
+  hist := by rw [hhw, hhp]; exact forall₂_snoc hsim.hist hm
+  order := by rw [hhw]; exact stagedFirst_snoc hsim.order hfirst
+  pre0 q h o' ho' := by
+    by_cases e : Delivered.owner q = a
+    · exact absurd h (hself q e)
+    · rw [(hpc _ e).2] at h
+      rw [hhw] at ho'
+      rcases List.mem_append.mp ho' with ho' | ho'
+      · exact hsim.pre0 q h o' ho'
+      · rw [List.mem_singleton] at ho'; subst ho'; rw [hprog]; exact fun h' => e (Option.some.inj h').symm
   mach := hmach
   ranks := hranks
   same := hsame
@@ -1233,8 +1307,19 @@ theorem sim_still {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Co
     (hinput : ∀ q y, Input q y → sw'.mem.cell y = sw.mem.cell y)
     (hloc : ∀ q : Route 2, DistState.SameLocal (agentOf q) sw.mem sw'.mem)
     (hpw : sw'.pc = sw.pc) (hpp : sp'.pc = sp.pc)
-    (hstarted : ∀ o ∈ sp'.pending, o ∈ sp.pending) :
+    (hstarted : ∀ o ∈ sp'.pending, o ∈ sp.pending)
+    {o : Occurrence} (hdel : ∃ a t s, o = .delivered a t s) (hhw : sw'.history = sw.history ++ [o])
+    (hhp : sp'.history = sp.history ++ [o]) :
     Sim c bank roundCount count σ sw' sp' where
+  hist := by rw [hhw, hhp]; obtain ⟨a, t, s, rfl⟩ := hdel; exact forall₂_snoc hsim.hist ⟨rfl, rfl, rfl⟩
+  order := by
+    rw [hhw]; refine stagedFirst_snoc hsim.order ?_
+    obtain ⟨a, t, s, rfl⟩ := hdel; intro q r w h; cases h
+  pre0 q h o' ho' := by
+    rw [hpp] at h; rw [hhw] at ho'
+    rcases List.mem_append.mp ho' with ho' | ho'
+    · exact hsim.pre0 q h o' ho'
+    · rw [List.mem_singleton] at ho'; subst ho'; obtain ⟨a, t, s, rfl⟩ := hdel; simp [Occurrence.program?]
   mach := hmach
   ranks := hranks
   same := hsame
@@ -1304,6 +1389,12 @@ theorem group_pending {P : Type} {l : Launch P} {a : Agent} {s f : Machine} {x :
   cases g with
   | cons _ _ _ fire rest => cases rest with
     | nil => exact fire_pending fire
+
+theorem group_hist {P : Type} {l : Launch P} {a : Agent} {s f : Machine} {x : Emission}
+    {vs : List (Option MemCell)} (g : FireGroup l a s [x] f vs) : f.history = s.history ++ [.issued a x] := by
+  cases g with
+  | cons _ _ _ _ rest => cases rest with
+    | nil => rfl
 
 theorem MachMatch.symm {s₁ s₂ : Machine} (h : MachMatch s₁ s₂) : MachMatch s₂ s₁ := by
   refine ⟨?_, h.pend.symm⟩
@@ -1480,7 +1571,9 @@ theorem sim_calm {sw sw' : Config WholeLaunch.PC} {sp sp' : Config Nat} {a : Age
     (hhost : ∀ d : Fin 2, HostReturnGrid.hostActor d = a →
       HostRel d (sw'.pc (HostReturnGrid.hostActor d)) (sp'.pc (HostReturnGrid.hostActor d)))
     (hoth : GridCompleted.Params.agentRoute 2 a = none → HostReturnGrid.hostRank 2 a = none →
-      sw'.pc a = none ∧ sp'.pc a = none) :
+      sw'.pc a = none ∧ sp'.pc a = none)
+    {o op : Occurrence} (hhw : sw'.history = sw.history ++ [o]) (hhp : sp'.history = sp.history ++ [op])
+    (hm : HistMatch c bank count o op) (hprog : o.program? = some a) (hfirst : FirstOf sw.history o) :
     Sim c bank roundCount count σ sw' sp' := by
   have back : ∀ q : Route 2, sp.pc (Delivered.owner q) = some (.ready 0) → sp'.pc (Delivered.owner q) = some (.ready 0) := by
     intro q h
@@ -1488,6 +1581,7 @@ theorem sim_calm {sw sw' : Config WholeLaunch.PC} {sp sp' : Config Nat} {a : Age
     · exact absurd h (hnot0 q e).2
     · rw [(hpc _ e).2]; exact h
   refine sim_agent (a := a) hsim hmach (hranks.trans hsim.ranks) ?_ ?_ ?_ hloc hpc ?_ hcta hhost hoth
+    hhw hhp hm hprog hfirst (fun q e => (hnot0 q e).1)
   · intro y hy
     rw [congrFun hcw y, congrFun hcp y]
     exact hsim.same y (fun q h => hy q (back q h))
@@ -1566,6 +1660,7 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
         · exact apart.2.1 hd
     · refine sim_agent (a := Delivered.owner q) hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩
         (ranks'.trans hsim.ranks) ?_ (fun q' y hy => hsim.staged q' y hy) ?_ (fun q' ne => loc _ ne) hpc ?_ ?_ ?_ ?_
+        rfl rfl ?_ rfl ?_ ?_
       · intro y hy
         show τ'.cell y = sp.mem.cell y
         by_cases hyq : y ∈ stageCells c bank count q
@@ -1592,6 +1687,16 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
         exact .fire ⟨ret, _, _, _, _, walk, rfl, BlockState.AgreeOn.refl _ _⟩ im0 hy hm
       · intro d e'; exact absurd e' (HostReturnGrid.hostActor_ne_owner d q)
       · intro h _; exact absurd h (route_owner_ne q)
+      · refine ⟨rfl, Or.inr ⟨q, rfl, rfl, rfl, fun y hy => ?_, fun y hy => ?_⟩⟩
+        · rw [hseg] at hy; exact reads y hy
+        · rw [hseg] at hy; exact writes y hy
+      · intro q' r w' e _ o' ho'
+        simp only [Occurrence.segment.injEq] at e
+        obtain rfl := owner_inj e.1
+        exact hsim.pre0 q hp o' ho'
+      · intro q' e'
+        obtain rfl := owner_inj e'
+        simp [Function.update_self, pnext, Next.cursor]
   | @src i k R pos rest plan =>
     obtain ⟨ret, n, S, Rs, S', walk, hR, ag⟩ := rest
     cases Rs with
@@ -1616,7 +1721,9 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
       refine ⟨sw.mem, by rw [hseg]; exact frun, hag, ?_, ?_⟩
       · intro p hp'; rw [hseg, freads, fwrites] at hp'; simp at hp'
       · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ rfl rfl rfl
-          (fun _ _ => rfl) hpc rfl ?_ ?_ ?_ ?_
+          (fun _ _ => rfl) hpc rfl ?_ ?_ ?_ ?_ rfl rfl
+          ⟨rfl, Or.inl ⟨by rw [hseg, freads] <;> rfl, by rw [hseg, fwrites] <;> rfl⟩⟩ rfl
+          (firstOf_empty (by rw [hseg, freads]) (by rw [hseg, fwrites]))
         · intro q' e'
           obtain rfl := owner_inj e'
           refine ⟨by simp [Function.update_self, pnext, Next.cursor], ?_⟩
@@ -1650,7 +1757,9 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
         refine ⟨τ', by rw [hseg]; exact run, hag, ?_, ?_⟩
         · intro p hp'; rw [hseg, reads, writes] at hp'; simp at hp'
         · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ ranks' cell rfl
-            (fun q' ne => loc _ ne) hpc rfl ?_ ?_ ?_ ?_
+            (fun q' ne => loc _ ne) hpc rfl ?_ ?_ ?_ ?_ rfl rfl
+            ⟨rfl, Or.inl ⟨by rw [hseg, reads] <;> rfl, by rw [hseg, writes] <;> rfl⟩⟩ rfl
+            (firstOf_empty (by rw [hseg, reads]) (by rw [hseg, writes]))
           · intro q' e'
             obtain rfl := owner_inj e'
             refine ⟨by simp [Function.update_self, pnext, Next.cursor], ?_⟩
@@ -1675,7 +1784,9 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
     refine ⟨sw.mem, by rw [hseg]; exact hidle.1, hag, ?_, ?_⟩
     · intro p hp'; rw [hseg, hidle.2.1, hidle.2.2.1] at hp'; simp at hp'
     · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ rfl rfl rfl
-        (fun _ _ => rfl) hpc rfl ?_ ?_ ?_ ?_
+        (fun _ _ => rfl) hpc rfl ?_ ?_ ?_ ?_ rfl rfl
+        ⟨rfl, Or.inl ⟨by rw [hseg, hidle.2.1] <;> rfl, by rw [hseg, hidle.2.2.1] <;> rfl⟩⟩ rfl
+        (firstOf_empty (by rw [hseg, hidle.2.1]) (by rw [hseg, hidle.2.2.1]))
       · intro q' e'
         obtain rfl := owner_inj e'
         refine ⟨by simp [Function.update_self, pnext, Next.cursor], ?_⟩
@@ -1700,7 +1811,9 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
     refine ⟨sw.mem, by rw [hseg]; exact hidle.2.2.2.1, hag, ?_, ?_⟩
     · intro p hp'; rw [hseg, hidle.2.2.2.2.1, hidle.2.2.2.2.2] at hp'; simp at hp'
     · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ rfl rfl rfl
-        (fun _ _ => rfl) hpc rfl ?_ ?_ ?_ ?_
+        (fun _ _ => rfl) hpc rfl ?_ ?_ ?_ ?_ rfl rfl
+        ⟨rfl, Or.inl ⟨by rw [hseg, hidle.2.2.2.2.1] <;> rfl, by rw [hseg, hidle.2.2.2.2.2] <;> rfl⟩⟩ rfl
+        (firstOf_empty (by rw [hseg, hidle.2.2.2.2.1]) (by rw [hseg, hidle.2.2.2.2.2]))
       · intro q' e'
         obtain rfl := owner_inj e'
         refine ⟨by simp [Function.update_self, pnext, Next.cursor], ?_⟩
@@ -1763,7 +1876,8 @@ theorem host_seg_case {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim
       (w := w) d n sw.mem sp.mem
     refine sim_calm (a := HostReturnGrid.hostActor d) hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩
       rfl rfl rfl (fun _ _ => rfl) (fun b ne => ⟨Function.update_of_ne ne _ _, Function.update_of_ne ne _ _⟩) rfl
-      ?_ ?_ ?_ ?_
+      ?_ ?_ ?_ ?_ rfl rfl ⟨rfl, Or.inl ⟨by rw [hseg, hreads sw.mem sp.mem], by rw [hseg, hwrites, hwrites]⟩⟩ rfl
+      (fun q _ _ e => absurd (Occurrence.segment.inj e).1 (HostReturnGrid.hostActor_ne_owner d q))
     · intro q e; exact absurd e.symm (HostReturnGrid.hostActor_ne_owner d q)
     · intro q e; exact absurd e.symm (HostReturnGrid.hostActor_ne_owner d q)
     · intro d' e
@@ -1794,6 +1908,7 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
     (hp : sp.pc a = some (.waiting y [] kp))
     (hxy : x = y ∨ (x.event = y.event ∧ x.data = y.data ∧ x.event.accesses = [] ∧
       ∃ cn cmp n m, x.event = .wait cn cmp n m))
+    (hq : x = y ∨ (x.actor.rankOf = y.actor.rankOf ∧ ∃ d cmp n o, x.event = .wait (.delivered d) cmp n (.shmem o)))
     (hown : x.actor.within a ↔ y.actor.within a)
     (hag : ∀ z ∈ fireAddrs y, sw.mem.cell z = sp.mem.cell z)
     (hwr : ∀ z ∈ writeAddrs y, Signal z)
@@ -1812,12 +1927,20 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
   have haddr : fireAddrs x = fireAddrs y ∧ writeAddrs x = writeAddrs y := by
     refine ⟨h1, ?_⟩
     unfold writeAddrs; rw [hev, h1]
+  have hmatch : HistMatch c bank count (.issued a x) (.issued a y) := by
+    refine ⟨rfl, ?_⟩
+    rcases hq with rfl | ⟨rk, d, cmp, n, o, wt⟩
+    · exact Or.inl rfl
+    · rcases hxy with rfl | ⟨e, dd, -, -⟩
+      · exact Or.inl rfl
+      · exact Or.inr ⟨e, dd, rk, d, cmp, n, o, wt⟩
   have build : ∀ (fw fp : Machine) vs, MachMatch fw fp → Upd (· ∈ writeAddrs y) sw.mem fw.mem sp.mem fp.mem →
       Calm sw.mem fw.mem →
       (fp.pending = sp.pending ∨ ∃ t o, y.event = .initiate t ∧ o.owner = y.actor ∧ fp.pending = o :: sp.pending) →
+      fw.history = sw.history ++ [.issued a x] → fp.history = sp.history ++ [.issued a y] →
       Sim c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
           { fp with pc := Function.update sp.pc a (some (.ready (kp vs))) } := by
-    intro fw fp vs mm upd calm pend
+    intro fw fp vs mm upd calm pend hhw hhp
     have hA : ∀ z, z ∈ writeAddrs y → ∀ q, z ∉ stageCells c bank count q ∧ ¬ Input q z :=
       fun z hz q => ⟨signal_not_stage (hwr z hz) q, signal_not_input (hwr z hz) q⟩
     have hU : ∀ q : Route 2, sp.pc (Delivered.owner q) = some (.ready 0) →
@@ -1834,7 +1957,8 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
       simp only [ne_eq, Option.some.injEq, Cursor.ready.injEq]
       exact hnot0 vs
     refine sim_agent (a := a) hsim mm (calm.1.trans hsim.ranks) hsame hstaged
-      (fun q _ y hy => hinput q y hy) (fun q _ => calm.2 _) ?_ ?_ ?_ ?_ ?_
+      (fun q _ y hy => hinput q y hy) (fun q _ => calm.2 _) ?_ ?_ ?_ ?_ ?_ hhw hhp hmatch rfl
+      (by intro _ _ _ e; cases e) (fun q e => pc_a q e)
     · intro b hb; exact ⟨Function.update_of_ne hb _ _, Function.update_of_ne hb _ _⟩
     · intro o ho q e
       change o ∈ fp.pending at ho
@@ -1863,7 +1987,7 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
       (l₂ := projL c bank roundCount count reach w) rfl init_eq rfl hsim.mach hxy
       (fun z hz => hag z (by rw [← haddr.1]; exact hz)) g
     refine ⟨fp, fun z hz => ?_, g', build fw fp vs mm (by rw [← haddr.2]; exact upd) (group_calm adm.keeps g)
-      (group_pending g')⟩
+      (group_pending g') (group_hist g) (group_hist g')⟩
     simp only [List.mem_singleton] at hz
     subst hz
     exact hown.mp (own x (List.mem_singleton_self x))
@@ -1876,7 +2000,8 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
     obtain ⟨fw, g', mm, upd⟩ := group_sim (l₁ := projL c bank roundCount count reach w)
       (l₂ := wholeL c bank roundCount count reach w) rfl init_eq.symm rfl hsim.mach.symm hyx
       (fun z hz => (hag z hz).symm) g
-    refine ⟨fw, fun z hz => ?_, g', build fw fp vs mm.symm upd.symm (group_calm adm.keeps g') (group_pending g)⟩
+    refine ⟨fw, fun z hz => ?_, g', build fw fp vs mm.symm upd.symm (group_calm adm.keeps g') (group_pending g)
+      (group_hist g') (group_hist g)⟩
     simp only [List.mem_singleton] at hz
     subst hz
     exact hown.mpr (own y (List.mem_singleton_self y))
@@ -1933,7 +2058,7 @@ theorem cta_fire (adm : Admissible c bank roundCount count σ w) {sw : Config Wh
   cases hc with
   | fire rest plan hy hm =>
     obtain ⟨hown, hag, hwr, hini⟩ := cta_fire_facts adm hsim hp hy hm
-    refine fire_generic adm hsim hp hm.events hown hag hwr hini (fun _ => Nat.succ_ne_zero _) ?_ ?_
+    refine fire_generic adm hsim hp hm.events hm.strong hown hag hwr hini (fun _ => Nat.succ_ne_zero _) ?_ ?_
       (fun h _ => route_owner_ne q h)
     · intro q' e vs τ' hl
       obtain rfl := owner_inj e
@@ -1951,7 +2076,7 @@ theorem cta_fire (adm : Admissible c bank roundCount count σ w) {sw : Config Wh
     · intro d e; exact absurd e (HostReturnGrid.hostActor_ne_owner d q)
   | quietFire rest plan hy hm =>
     obtain ⟨hown, hag, hwr, hini⟩ := cta_fire_facts adm hsim hp hy hm
-    refine fire_generic adm hsim hp hm.events hown hag hwr hini (fun _ => Nat.succ_ne_zero _) ?_ ?_
+    refine fire_generic adm hsim hp hm.events hm.strong hown hag hwr hini (fun _ => Nat.succ_ne_zero _) ?_ ?_
       (fun h _ => route_owner_ne q h)
     · intro q' e vs τ' hl
       obtain rfl := owner_inj e
@@ -1963,7 +2088,7 @@ theorem cta_fire (adm : Admissible c bank roundCount count σ w) {sw : Config Wh
   | exitFire plan =>
     obtain ⟨hy, hdrop⟩ := drop_head plan
     obtain ⟨hown, hag, hwr, hini⟩ := cta_fire_facts adm hsim hp hy (Or.inl rfl)
-    refine fire_generic adm hsim hp (Or.inl rfl) hown hag hwr hini (fun _ => Nat.succ_ne_zero _) ?_ ?_
+    refine fire_generic adm hsim hp (Or.inl rfl) (Or.inl rfl) hown hag hwr hini (fun _ => Nat.succ_ne_zero _) ?_ ?_
       (fun h _ => route_owner_ne q h)
     · intro q' e vs τ' hl
       obtain rfl := owner_inj e
@@ -1981,7 +2106,7 @@ theorem host_fire (adm : Admissible c bank roundCount count σ w) {sw : Config W
   rw [hp'] at hp
   cases hp
   obtain ⟨hag, hwr, hini⟩ := host_fire_facts hsim he
-  refine fire_generic adm hsim hp' (Or.inl rfl) Iff.rfl hag hwr (fun t ht => (hini t ht).elim)
+  refine fire_generic adm hsim hp' (Or.inl rfl) (Or.inl rfl) Iff.rfl hag hwr (fun t ht => (hini t ht).elim)
     (fun _ => Nat.succ_ne_zero _) ?_ ?_ ?_
   · intro q e; exact absurd e.symm (HostReturnGrid.hostActor_ne_owner d q)
   · intro d' e vs; obtain rfl := hostActor_inj e; exact .ready (n + 1)
@@ -2046,7 +2171,7 @@ theorem deliver_case (adm : Admissible c bank roundCount count σ w) {sw : Confi
   have calmw := deliver_calm adm.keeps sw.toMachine o b old
   obtain ⟨hsame, hstaged, hinput⟩ := upd_parts (pp := sp.pc) hsim upd hA (fun _ h => h)
   refine sim_still hsim ⟨forall₂_snoc hsim.mach.hist (by exact ⟨rfl, rfl, rfl⟩), rfl⟩ (calmw.1.trans hsim.ranks)
-    hsame hstaged hinput (fun q => calmw.2 _) rfl rfl ?_
+    hsame hstaged hinput (fun q => calmw.2 _) rfl rfl ?_ ⟨_, _, _, rfl⟩ rfl rfl
   intro o' ho'
   rw [hpend]
   rcases List.mem_append.mp ho' with h | h

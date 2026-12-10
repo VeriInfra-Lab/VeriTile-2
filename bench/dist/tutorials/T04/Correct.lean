@@ -1,6 +1,7 @@
 import bench.dist.tutorials.T04.Contract
 import bench.dist.tutorials.T04.Proofs.HostRace
 import bench.dist.tutorials.T04.Proofs.QuietRaceFree
+import bench.dist.tutorials.T04.Proofs.WholeCorrect
 
 /-! Top-level correctness theorems for Tutorial 04 (`all_to_all_kernel`, K6).
 
@@ -43,7 +44,13 @@ through `CurrentStreamOrder.sourceCompletion`, so `#print_trust_assumptions` rep
 - `dispatch_correct`, `combine_correct`, `roundTrip_correct`: CTA-only communication projection
   at `.global` reach (retained unchanged; note that because no read follows `EQ` in the CTA-only
   projection, those CTA-only theorems hold for `withQuiet = false` too, whereas the full-grid
-  host-return launch above closes that exact gap). -/
+  host-return launch above closes that exact gap).
+- `wholeLaunch_dispatch_correct` / `wholeLaunch_combine_correct` (#1373): the whole lowered K6
+  launch at `W = 2` (`WholeLaunch.launch`, CTA staging segments included) for admissible inputs:
+  `DRF`, no `Fault`, every completed run executes each rank's host read and yields the S7 result
+  relative to the staged send buffer `stage σ`, `Completes` and `CanCompleteFromEveryPrefix`.
+  `SoundLaunch` is not part of these statements: the raw `agentProgram` cut reads the rank count
+  in `prepare`, which `NextLocal` excludes. -/
 
 namespace VeriTile.Bench.T04
 open VeriTile.Dist
@@ -402,6 +409,76 @@ theorem hostReturn_stale_join_allows_premature_host_read (p : GridParams) (reach
     ¬ Safe (hostReturnLaunch p reach w) init :=
   HostReturnGrid.stale_join_allows_premature_host_read p reach w init q idx hidx hstaleJoin
 
+/-- Whole lowered K6 dispatch launch at `W = 2` (#1373): for admissible inputs
+(`WholeSim.Admissible`: capacity, round-count bound, two ranks, entry views with their inputs,
+a writer that keeps the rank count) with `InitializedSignals`, `FreshSignals`,
+`InitializedJoinWords` and per-rank B3(b) `same_rank_current_stream_order`, the launch with
+its CTA staging segments is `DRF` and fault free; every completed run executes each rank's
+host read and yields S7 `AllToAllV (compact 2 1 count)` from the staged send buffer
+`stage σ`; a race-free completing run exists and every reachable prefix extends to completion. -/
+theorem wholeLaunch_dispatch_correct (bank roundCount : Nat) (count : Nat → Nat → Nat)
+    (reach : ShmemReach) (w : CellWrites) (σ : DistState)
+    (adm : WholeSim.Admissible Bool.false bank roundCount count σ w)
+    (hinit : (WholeInit.proj Bool.false bank roundCount count).InitializedSignals σ)
+    (hfresh : FreshSignals (WholeInit.proj Bool.false bank roundCount count) σ)
+    (hjoin0 : InitializedJoinWords 2 σ)
+    (stream : Fin 2 → CurrentStreamOrder.StreamId) (launchAt readAt : Fin 2 → Nat)
+    (orders : ∀ d : Fin 2,
+      Assumption.same_rank_current_stream_order (joinUse Bool.false d (stream d) (launchAt d) (readAt d))) :
+    let p := WholeInit.proj Bool.false bank roundCount count
+    let l := WholeLaunch.launch p reach w
+    DRF l σ ∧ (∀ cs f, Run l (l.initial σ) cs f → ¬ Fault l f) ∧
+    (∀ cs f, Run l (l.initial σ) cs f → Complete f →
+      (∀ d : Fin 2, Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history) ∧
+      AllToAllV (HostLayout.compact 2 1 count)
+        (Delivered.tensor (H := 128) (WholeInit.stage Bool.false bank count σ) "src")
+        (HostLayout.hostPacked 1 4 bank (Delivered.headerRead f.mem) (Delivered.tensor f.mem "dst"))) ∧
+    Completes l σ ∧ CanCompleteFromEveryPrefix l σ :=
+  ⟨WholeCorrect.whole_drf adm reach hfresh hjoin0 stream launchAt readAt orders,
+   WholeCorrect.whole_no_fault adm reach hinit hfresh hjoin0,
+   fun _ _ run done => WholeCorrect.whole_dispatch_spec adm reach run done,
+   WholeCorrect.whole_completes adm reach hfresh hjoin0 stream launchAt readAt orders,
+   WholeCorrect.whole_can_complete adm reach hjoin0⟩
+
+/-- Whole lowered K6 combine launch at `W = 2` (#1373): for admissible inputs with
+`InitializedSignals`, `FreshSignals`, `InitializedJoinWords` and per-rank B3(b)
+`same_rank_current_stream_order`, the combine launch with its CTA staging segments is `DRF`
+and fault free; given any completed run of the whole dispatch launch, every completed combine
+run executes each rank's host read and yields the transposed S7 result read from the
+dispatch's delivered headers, from the combine's staged send buffer; a race-free completing
+run exists and every reachable prefix extends to completion. -/
+theorem wholeLaunch_combine_correct (bank rcD rcC : Nat) (count : Nat → Nat → Nat)
+    (reachD reachC : ShmemReach) (wD wC : CellWrites) (σD σC : DistState)
+    (admD : WholeSim.Admissible Bool.false bank rcD count σD wD)
+    (admC : WholeSim.Admissible Bool.true bank rcC count σC wC)
+    (hinit : (WholeInit.proj Bool.true bank rcC count).InitializedSignals σC)
+    (hfresh : FreshSignals (WholeInit.proj Bool.true bank rcC count) σC)
+    (hjoin0 : InitializedJoinWords 2 σC)
+    (stream : Fin 2 → CurrentStreamOrder.StreamId) (launchAt readAt : Fin 2 → Nat)
+    (orders : ∀ d : Fin 2,
+      Assumption.same_rank_current_stream_order (joinUse Bool.true d (stream d) (launchAt d) (readAt d)))
+    {csD : List Choice} {fD : Config WholeLaunch.PC}
+    (runD : Run (WholeLaunch.launch (WholeInit.proj Bool.false bank rcD count) reachD wD)
+      ((WholeLaunch.launch (WholeInit.proj Bool.false bank rcD count) reachD wD).initial σD) csD fD)
+    (doneD : Complete fD) :
+    let p := WholeInit.proj Bool.true bank rcC count
+    let l := WholeLaunch.launch p reachC wC
+    DRF l σC ∧ (∀ cs f, Run l (l.initial σC) cs f → ¬ Fault l f) ∧
+    (∀ cs f, Run l (l.initial σC) cs f → Complete f →
+      (∀ d : Fin 2, Occurrence.segment (hostActor d) (hostReadSet p d) ∅ ∈ f.history) ∧
+      let L := HostLayout.combine 2 1 bank (Delivered.headerRead fD.mem)
+      L = (HostLayout.compact 2 1 count).transpose ∧
+      AllToAllV L
+        (HostLayout.hostPacked 1 4 bank (Delivered.headerRead fD.mem)
+          (Delivered.tensor (H := 128) (WholeInit.stage Bool.true bank count σC) "src"))
+        (Delivered.tensor (H := 128) f.mem "dst")) ∧
+    Completes l σC ∧ CanCompleteFromEveryPrefix l σC :=
+  ⟨WholeCorrect.whole_drf admC reachC hfresh hjoin0 stream launchAt readAt orders,
+   WholeCorrect.whole_no_fault admC reachC hinit hfresh hjoin0,
+   fun _ _ run done => WholeCorrect.whole_combine_spec admD admC reachD reachC runD doneD run done,
+   WholeCorrect.whole_completes admC reachC hfresh hjoin0 stream launchAt readAt orders,
+   WholeCorrect.whole_can_complete admC reachC hjoin0⟩
+
 #axiomsClean dispatch_correct
 #axiomsClean combine_correct
 #axiomsClean roundTrip_correct
@@ -428,4 +505,8 @@ theorem hostReturn_stale_join_allows_premature_host_read (p : GridParams) (reach
 #print_trust_assumptions hostReturn_unquiet_header_race
 #print_trust_assumptions hostReturn_join_blocks_before_cta_exit
 #print_trust_assumptions hostReturn_stale_join_allows_premature_host_read
+#axiomsClean wholeLaunch_dispatch_correct
+#axiomsClean wholeLaunch_combine_correct
+#print_trust_assumptions wholeLaunch_dispatch_correct
+#print_trust_assumptions wholeLaunch_combine_correct
 end VeriTile.Bench.T04
