@@ -831,10 +831,6 @@ globs = ["VeriTile.Equiv", "VeriTile.Equiv.+"]
 name = "VeriTileStaging"
 globs = ["VeriTile.Staging.+"]
 
-[[lean_exe]]
-name = "veritile-run"
-root = "tests.interp.Main"
-
 [[lean_lib]]
 name = "Tutorial02"
 globs = ["bench.dist.tutorials.T02.+"]
@@ -895,19 +891,9 @@ globs = ["bench.dist.moe.allgather_group_gemm.+"]
 name = "MoEAllToAllSingle2D"
 globs = ["bench.dist.moe.all_to_all_single_2d.+"]
 
-# Vendored tritonbench_g kernels lower to large C files (e.g. swiglu_triton 14.6 MB,
-# rmsnorm_implementation) that take minutes to compile at -O3; keep all bench.tritonbench_g.*
-# modules owned by TritonBenchG at -O0 so A1, A2, and later families compile at -O0 (#947).
-# Do not duplicate bench.tritonbench_g.* globs in another lean_lib without moreLeancArgs = ["-O0"].
-[[lean_lib]]
-name = "TritonBenchG"
-globs = ["bench.tritonbench_g.+"]
-moreLeancArgs = ["-O0"]
-
-[[lean_lib]]
-name = "InterpFamilyA1"
-globs = ["tests.interp.FamilyA1"]
-
+# TritonBenchG (the frozen bench.tritonbench_g.* snapshot), the six InterpFamily* libraries
+# and veritile-run, which import it, are root-package only: downstream VeriTileBench owns
+# modules with the same names (see README.md).
 [[lean_lib]]
 name = "NanoGPTGradClip"
 globs = ["bench.nanogpt.grad_clip.+"]
@@ -919,31 +905,6 @@ globs = ["bench.nanogpt.allreduce.+"]
 [[lean_lib]]
 name = "NanoGPTGenerateTopK"
 globs = ["bench.nanogpt.generate.topk.+"]
-
-[[lean_lib]]
-name = "InterpFamilyA2"
-globs = ["tests.interp.FamilyA2"]
-moreLeancArgs = ["-O0"]
-
-[[lean_lib]]
-name = "InterpFamilyB1"
-globs = ["tests.interp.FamilyB1"]
-moreLeancArgs = ["-O0"]
-
-[[lean_lib]]
-name = "InterpFamilyB2"
-globs = ["tests.interp.FamilyB2"]
-moreLeancArgs = ["-O0"]
-
-[[lean_lib]]
-name = "InterpFamilyC1"
-globs = ["tests.interp.FamilyC1"]
-moreLeancArgs = ["-O0"]
-
-[[lean_lib]]
-name = "InterpFamilyC2"
-globs = ["tests.interp.FamilyC2"]
-moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
 name = "MoEAllToAllInterNode"
