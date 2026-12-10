@@ -434,27 +434,27 @@ def resumeAt (x : Option CutResult) (vs : List (Option MemCell)) : Cursor :=
 
 def stateOf (x : Option CutResult) : BlockState := (x.map (·.evaluated.state)).getD default
 
-/-- The registers after the GEMM store and the RMW cut (the loads go straight to
-memory, so no register depends on memory). -/
-def st0 (keep : Bool) (r j : Nat) : BlockState :=
-  stateOf ((prodStart keep).prepare (prodArgs r j) (prodRegs j))
+/-- The registers after the GEMM store and the RMW cut, when the store ran on memory
+`m₀`: the GEMM store's loads stay in registers, so these depend on `m₀`. -/
+def st0 (keep : Bool) (r j : Nat) (m₀ : RegionName → Nat → MemCell) : BlockState :=
+  stateOf ((prodStart keep).prepare (prodArgs r j) { prodRegs j with mem := m₀ })
 
 def rmwCursor (keep : Bool) (r j : Nat) (last : Bool) : Cursor :=
   resumeAt ((prodStart keep).prepare (prodArgs r j) (prodRegs j)) [some (lastVal last)]
 
-def st1 (keep : Bool) (r j : Nat) : BlockState :=
-  stateOf ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) (st0 keep r j))
+def st1 (keep : Bool) (r j : Nat) (m₀ : RegionName → Nat → MemCell) : BlockState :=
+  stateOf ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) (st0 keep r j m₀))
 
 def prodCursor (keep : Bool) (r j : Nat) : PPC → Cursor
   | .start => prodStart keep
   | .rmw last => rmwCursor keep r j last
-  | .ready => resumeAt ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) (st0 keep r j)) [none]
+  | .ready => resumeAt ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) (st0 keep r j (default : BlockState).mem)) [none]
   | .stuck => { work := [] }
 
 def prodGuard (keep : Bool) (r j : Nat) : PPC → BlockState → Prop
   | .start, b => b = { prodRegs j with mem := b.mem }
-  | .rmw _, b => b = { st0 keep r j with mem := b.mem }
-  | .ready, b => b = { st1 keep r j with mem := b.mem }
+  | .rmw _, b => ∃ m₀, b = { st0 keep r j m₀ with mem := b.mem }
+  | .ready, b => ∃ m₀, b = { st1 keep r j m₀ with mem := b.mem }
   | .stuck, _ => False
 
 open Classical in
@@ -471,22 +471,22 @@ def stageAt : Fin 4 → PPC
   | 2 => .rmw Bool.true
   | 3 => .ready
 
-/-- The view each stage runs on, at memory `m`. -/
-def prodView (keep : Bool) (r j : Nat) (m : RegionName → Nat → MemCell) : PPC → BlockState
+/-- The view each stage runs on, at memory `m`, after a GEMM store on memory `m₀`. -/
+def prodView (keep : Bool) (r j : Nat) (m₀ m : RegionName → Nat → MemCell) : PPC → BlockState
   | .start => { prodRegs j with mem := m }
-  | .rmw _ => { st0 keep r j with mem := m }
-  | .ready => { st1 keep r j with mem := m }
+  | .rmw _ => { st0 keep r j m₀ with mem := m }
+  | .ready => { st1 keep r j m₀ with mem := m }
   | .stuck => default
 
 def prodGroup (keep : Bool) (r j : Nat) (s : PPC) : Option (Emission × List Emission) :=
-  headsOf (prodAgent r j) ((prodCursor keep r j s).prepare (prodArgs r j) (prodView keep r j (default : BlockState).mem s))
+  headsOf (prodAgent r j) ((prodCursor keep r j s).prepare (prodArgs r j) (prodView keep r j (default : BlockState).mem (default : BlockState).mem s))
 
 theorem prodGuard_memFree (keep : Bool) (r j : Nat) (s : PPC) : MemFree (prodGuard keep r j s) := by
   intro b m g
   cases s
   · exact with_mem_of_eq (F := prodRegs j) m g
-  · exact with_mem_of_eq (F := st0 keep r j) m g
-  · exact with_mem_of_eq (F := st1 keep r j) m g
+  · obtain ⟨m₀, g⟩ := g; exact ⟨m₀, with_mem_of_eq m g⟩
+  · obtain ⟨m₀, g⟩ := g; exact ⟨m₀, with_mem_of_eq m g⟩
   · exact g
 
 
@@ -507,114 +507,114 @@ elab "kernel_rfl" : tactic => liftMetaFinishingTactic fun g => do
     g'.assign (mkConst c (lvls.map mkLevelParam))
   let _ := xs
 
-/-- The facts of one producer stage on memory `m`. -/
-@[irreducible] def StageFacts (keep : Bool) (r j : Fin 2) (s : PPC) (m : RegionName → Nat → MemCell) : Prop :=
-  ((prodCursor keep r j s).prepare (prodArgs r j) (prodView keep r j m s)).isSome = Bool.true ∧
-    ((prodCursor keep r j s).enter (prodView keep r j m s)).isSome = Bool.true ∧
-    headsOf (prodAgent r j) ((prodCursor keep r j s).prepare (prodArgs r j) (prodView keep r j m s)) =
+/-- The facts of one producer stage on memory `m`, after a GEMM store on memory `m₀`. -/
+@[irreducible] def StageFacts (keep : Bool) (r j : Fin 2) (s : PPC) (m₀ m : RegionName → Nat → MemCell) : Prop :=
+  ((prodCursor keep r j s).prepare (prodArgs r j) (prodView keep r j m₀ m s)).isSome = Bool.true ∧
+    ((prodCursor keep r j s).enter (prodView keep r j m₀ m s)).isSome = Bool.true ∧
+    headsOf (prodAgent r j) ((prodCursor keep r j s).prepare (prodArgs r j) (prodView keep r j m₀ m s)) =
       prodGroup keep r j s
 
-theorem stage_false_0_0_start (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.start) m :=
+theorem stage_false_0_0_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_0_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.rmw Bool.false) m :=
+theorem stage_false_0_0_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_0_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.rmw Bool.true) m :=
+theorem stage_false_0_0_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_0_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.ready) m :=
+theorem stage_false_0_0_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 0 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_1_start (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.start) m :=
+theorem stage_false_0_1_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_1_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.rmw Bool.false) m :=
+theorem stage_false_0_1_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_1_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.rmw Bool.true) m :=
+theorem stage_false_0_1_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_0_1_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.ready) m :=
+theorem stage_false_0_1_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 0 1 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_0_start (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.start) m :=
+theorem stage_false_1_0_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_0_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.rmw Bool.false) m :=
+theorem stage_false_1_0_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_0_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.rmw Bool.true) m :=
+theorem stage_false_1_0_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_0_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.ready) m :=
+theorem stage_false_1_0_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 0 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_1_start (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.start) m :=
+theorem stage_false_1_1_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_1_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.rmw Bool.false) m :=
+theorem stage_false_1_1_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_1_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.rmw Bool.true) m :=
+theorem stage_false_1_1_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_false_1_1_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.ready) m :=
+theorem stage_false_1_1_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.false 1 1 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_0_start (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.start) m :=
+theorem stage_true_0_0_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_0_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.rmw Bool.false) m :=
+theorem stage_true_0_0_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_0_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.rmw Bool.true) m :=
+theorem stage_true_0_0_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_0_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.ready) m :=
+theorem stage_true_0_0_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 0 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_1_start (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.start) m :=
+theorem stage_true_0_1_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_1_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.rmw Bool.false) m :=
+theorem stage_true_0_1_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_1_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.rmw Bool.true) m :=
+theorem stage_true_0_1_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_0_1_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.ready) m :=
+theorem stage_true_0_1_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 0 1 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_0_start (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.start) m :=
+theorem stage_true_1_0_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_0_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.rmw Bool.false) m :=
+theorem stage_true_1_0_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_0_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.rmw Bool.true) m :=
+theorem stage_true_1_0_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_0_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.ready) m :=
+theorem stage_true_1_0_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 0 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_1_start (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.start) m :=
+theorem stage_true_1_1_start (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.start) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_1_rmw0 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.rmw Bool.false) m :=
+theorem stage_true_1_1_rmw0 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.rmw Bool.false) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_1_rmw1 (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.rmw Bool.true) m :=
+theorem stage_true_1_1_rmw1 (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.rmw Bool.true) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
-theorem stage_true_1_1_ready (m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.ready) m :=
+theorem stage_true_1_1_ready (m₀ m : RegionName → Nat → MemCell) : StageFacts Bool.true 1 1 (.ready) m₀ m :=
   by unfold StageFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
 
 /-- Every producer stage prepares, enters and emits its fixed group on any memory. -/
-theorem prod_stage (keep : Bool) (r j : Fin 2) (s : Fin 4) (m : RegionName → Nat → MemCell) :
-    StageFacts keep r j (stageAt s) m := by
+theorem prod_stage (keep : Bool) (r j : Fin 2) (s : Fin 4) (m₀ m : RegionName → Nat → MemCell) :
+    StageFacts keep r j (stageAt s) m₀ m := by
   cases keep <;> fin_cases r <;> fin_cases j <;> fin_cases s
-  exacts [stage_false_0_0_start m, stage_false_0_0_rmw0 m, stage_false_0_0_rmw1 m, stage_false_0_0_ready m, stage_false_0_1_start m, stage_false_0_1_rmw0 m, stage_false_0_1_rmw1 m, stage_false_0_1_ready m, stage_false_1_0_start m, stage_false_1_0_rmw0 m, stage_false_1_0_rmw1 m, stage_false_1_0_ready m, stage_false_1_1_start m, stage_false_1_1_rmw0 m, stage_false_1_1_rmw1 m, stage_false_1_1_ready m, stage_true_0_0_start m, stage_true_0_0_rmw0 m, stage_true_0_0_rmw1 m, stage_true_0_0_ready m, stage_true_0_1_start m, stage_true_0_1_rmw0 m, stage_true_0_1_rmw1 m, stage_true_0_1_ready m, stage_true_1_0_start m, stage_true_1_0_rmw0 m, stage_true_1_0_rmw1 m, stage_true_1_0_ready m, stage_true_1_1_start m, stage_true_1_1_rmw0 m, stage_true_1_1_rmw1 m, stage_true_1_1_ready m]
+  exacts [stage_false_0_0_start m₀ m, stage_false_0_0_rmw0 m₀ m, stage_false_0_0_rmw1 m₀ m, stage_false_0_0_ready m₀ m, stage_false_0_1_start m₀ m, stage_false_0_1_rmw0 m₀ m, stage_false_0_1_rmw1 m₀ m, stage_false_0_1_ready m₀ m, stage_false_1_0_start m₀ m, stage_false_1_0_rmw0 m₀ m, stage_false_1_0_rmw1 m₀ m, stage_false_1_0_ready m₀ m, stage_false_1_1_start m₀ m, stage_false_1_1_rmw0 m₀ m, stage_false_1_1_rmw1 m₀ m, stage_false_1_1_ready m₀ m, stage_true_0_0_start m₀ m, stage_true_0_0_rmw0 m₀ m, stage_true_0_0_rmw1 m₀ m, stage_true_0_0_ready m₀ m, stage_true_0_1_start m₀ m, stage_true_0_1_rmw0 m₀ m, stage_true_0_1_rmw1 m₀ m, stage_true_0_1_ready m₀ m, stage_true_1_0_start m₀ m, stage_true_1_0_rmw0 m₀ m, stage_true_1_0_rmw1 m₀ m, stage_true_1_0_ready m₀ m, stage_true_1_1_start m₀ m, stage_true_1_1_rmw0 m₀ m, stage_true_1_1_rmw1 m₀ m, stage_true_1_1_ready m₀ m]
 
 /-- The producers' groups: the counter RMW, then (last CTA only) the ready store. -/
 theorem prod_groups (keep : Bool) (r j : Fin 2) :
@@ -634,11 +634,12 @@ def prodStages (keep : Bool) (r j : Nat) : Stages PPC :=
   localStages (prodArgs r j) (prodCursor keep r j) (prodGuard keep r j) prodCont
 
 theorem prod_view_of_guard {keep : Bool} {r j : Fin 2} {s : PPC} {b : BlockState}
-    (g : prodGuard keep r j s b) : ∃ i : Fin 4, s = stageAt i ∧ b = prodView keep r j b.mem s := by
+    (g : prodGuard keep r j s b) : ∃ (i : Fin 4) (m₀ : RegionName → Nat → MemCell),
+      s = stageAt i ∧ b = prodView keep r j m₀ b.mem s := by
   cases s with
-  | start => exact ⟨0, rfl, g⟩
-  | rmw last => cases last; exacts [⟨1, rfl, g⟩, ⟨2, rfl, g⟩]
-  | ready => exact ⟨3, rfl, g⟩
+  | start => exact ⟨0, b.mem, rfl, g⟩
+  | rmw last => obtain ⟨m₀, g⟩ := g; cases last; exacts [⟨1, m₀, rfl, g⟩, ⟨2, m₀, rfl, g⟩]
+  | ready => obtain ⟨m₀, g⟩ := g; exact ⟨3, m₀, rfl, g⟩
   | stuck => exact g.elim
 
 /-- Under its guard, every producer stage prepares, enters and emits `prodGroup`. -/
@@ -646,9 +647,9 @@ theorem prod_facts (keep : Bool) (r j : Fin 2) (s : PPC) (b : BlockState) (g : p
     ((prodCursor keep r j s).prepare (prodArgs r j) b).isSome = Bool.true ∧
       ((prodCursor keep r j s).enter b).isSome = Bool.true ∧
       headsOf (prodAgent r j) ((prodCursor keep r j s).prepare (prodArgs r j) b) = prodGroup keep r j s := by
-  obtain ⟨i, rfl, hb⟩ := prod_view_of_guard g
+  obtain ⟨i, m₀, rfl, hb⟩ := prod_view_of_guard g
   rw [hb]
-  have h := prod_stage keep r j i b.mem
+  have h := prod_stage keep r j i m₀ b.mem
   unfold StageFacts at h
   exact h
 
