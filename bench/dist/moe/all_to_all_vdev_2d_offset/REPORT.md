@@ -139,7 +139,24 @@ The fork-side module [V2FiniteLoopAdapter.lean](Proofs/V2FiniteLoopAdapter.lean)
 - **Statement:** `pull_allToAllV`, `layout_wellFormed`, `v1_offset_layout_allToAllV`: the completed gets of D2:291, in any order covering all tasks, satisfy signed S7 `AllToAllV` for each expert `e` with count `in_splits_s[sendIdx d e]`, send offset `in_offset_s[sendIdx d e]` and receive offset `local_split_offset_d[recvIdx s e]`, and each such layout is `WellFormed`.
 - **Instance and negative:** `instance_offsets`, `instance_allToAllV` (2 ranks × 2 experts, `MAJOR_ALIGN = 4`, receiver table `[0, 1, 4, 6]`), `instance_empty_row` (an empty expert row still reserves 4 rows: `[0, 0, 4, 5]`, D2:130); `off_by_one_fails`: with the table `[0, 1]` instead of `[0, 2]` the gap fails, the layout is not `WellFormed`, no receive buffer satisfies it, and V1's own pull breaks the correct statement.
 
-Not covered here: that the compiled scan computes the intended table (warp scan; A16 premise and its clause-by-clause review per #1137), NBI completion, metadata visibility (rank CAS, A14 handoff), the A9 grid order, races, progress, byte scaling and integer widths, and buffer capacity: send and receive buffers are unbounded in the model, so there is no claim that the rows fit the `max_num_token` buffers (D2:697–698). The gets are modeled as completed row copies.
+Not covered here: that the compiled scan computes the intended table (warp scan; it needs the signed A16 premise, signed 2026-12-06, and the D2 row's citation threshold for A16 per #1137), NBI completion, metadata visibility (rank CAS, A14 handoff), the A9 grid order, races, progress, byte scaling and integer widths, and buffer capacity: send and receive buffers are unbounded in the model, so there is no claim that the rows fit the `max_num_token` buffers (D2:697–698). The gets are modeled as completed row copies.
+
+### #184 part 2: the compiled exchange and the flag-reuse invariant (draft)
+
+[ExchangeBridge.lean](Proofs/ExchangeBridge.lean) connects the compiled V1 root to part 1's exchange theorem, for every payload type, both routes, both `has_input_off`, all region names and constexprs (`#print_trust_assumptions`: none):
+
+- **Compiled loop:** `v1_exchange_loop`: in the `pid == 0` lane program (D2:242), the exchange's SIMT loop runs over `range(thread_idx, nsplits, threads_per_block)` (D2:180), its index code is exactly the folded D2:181–191 (`indexStmts`), and its sites are two loads, two `symm_at` and two stores (D2:192–197). Proved by reduction of the actual root.
+- **Index arithmetic:** `index_eval`: running that code sets `peer`, `e`, `dst_offset` and `ld_idx` to `exPeer`, `exExpert`, `exDst` and `exLd`; `v1_exchange_exactly_once` combines this with `exchange_writes_exactly_once`.
+- **Two K11 calls:** `v1_two_k11_same_flags`: the `pid == 0` lane program runs K11 (D2:243), the exchange loop and K11 again (D2:199), and both calls bind the same `flags` operand.
+- Instance `instance_index`; negative `routes_differ`.
+
+[FlagReuse.lean](Proofs/FlagReuse.lean) proves the flag-reuse invariant this ticket owns (decided 2026-12-04) in the signed execution relation, on a projection of the two K11 calls to their CAS groups (`lineLaunch` of the participating threads; the group shapes equal those T06 reads from the compiled helper, `groups_match_t06`):
+
+- **Alternation:** `every_prefix`: for any script of K11 CAS groups, any number of calls on the same words and extra groups that write no word, every reachable prefix writes each flag word `1, 0, 1, …` and the word holds the last value; `resets_le_sets`, `write_owner`.
+- **V1:** `v1_flag_reuse`: on every reachable prefix of V1's two calls, word `flags[s]` of rank `d` is published only by thread `d` of rank `s`, consumed only by thread `s` of rank `d`, and the consumptions are never ahead of the publications and at most one behind; so the consumption of D2:199 needs the second publication, which comes after that thread's exchange stores in program order. `v1_flags_zero_at_completion`: on every completed run each word saw two publications and two consumptions and is `0` again, the precondition of the next call's K11.
+- Instance `instance_publish` (a reachable publication with two ranks); negative `plain_publication_fails` (a plain store instead of the CAS publishes twice back to back, and the alternation fails).
+
+Not covered here: the visibility of the exchanged metadata to rank `d` after D2:199 (release/acquire from the stores through the CAS words needs the A14 lane-to-CTA handoff around the SIMT region and does not address the relaxed second CAS of #664); the cut correspondence for D2's own compiled K11 calls (only the T06 shapes are tied); the CTA barrier and the threads `t ≥ W` in the projection; the evaluation of the store pointers; the compiled scan (owner decision 2026-12-10: proved with the signed A16 premise); and step 3 (the launch-level pull for a repaired variant with `nvshmem_quiet()` after the get loop, owner decision 2026-12-10, A9 grid order, `SoundLaunch`, DRF, `Completes`, `ImplementsAll`). The original's missing completion call after D2:291 is recorded as a finding.
 
 ## Remaining obligations
 
@@ -151,7 +168,7 @@ Not covered here: that the compiled scan computes the intended table (warp scan;
 ```sh
 lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration
-lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout tests.lean.dist.D2V2FiniteLoopAdapter
+lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge tests.lean.dist.D2V2FiniteLoopAdapter
 python3 scripts/check_docs.py
 ```
 
