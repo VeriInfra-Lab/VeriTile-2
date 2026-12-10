@@ -17,7 +17,7 @@ private def agent : Agent := .cta cta
 /-- A dense region of `shape` at `offset` of buffer `x` in space `s`. -/
 private def dense (s : Space) (x : String) (shape : List Nat) (dtype : TileDType := .fp16)
     (offset : Nat := 0) : Region :=
-  ⟨⟨s, ⟨x⟩, offset⟩, denseAxes shape, dtype⟩
+  { base := ⟨s, ⟨x⟩, offset⟩, axes := denseAxes shape, dtype := dtype }
 
 private def sA : Region := dense (.shared cta) "A_shared" [2, 2]
 private def sB : Region := dense (.shared cta) "B_shared" [2, 2]
