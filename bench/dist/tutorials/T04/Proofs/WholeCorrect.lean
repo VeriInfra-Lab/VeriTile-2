@@ -377,7 +377,7 @@ theorem reads_transfer {hw hp : List Occurrence} (h : List.Forall₂ (HistMatch 
   obtain ⟨y, hy, r⟩ := rel_at' h hx
   exact hm_extends r ns (rf.2.1 k y hik hkj hy)
 
-theorem counting_transfer {P₁ P₂ : Type} {l₁ : Launch P₁} {l₂ : Launch P₂} (hr : l₁.reach = l₂.reach)
+private theorem counting_transfer {P₁ P₂ : Type} {l₁ : Launch P₁} {l₂ : Launch P₂} (hr : l₁.reach = l₂.reach)
     {hw hp : List Occurrence} (h : List.Forall₂ (HistMatch c bank count) hw hp) (ns : NoStage c bank count hp)
     {p : Addr} {i j : Nat} (e : CountingEdge l₂ hp p i j) : CountingEdge l₁ hw p i j := by
   obtain ⟨a, event, b, cn, amount, m, cmp, n, m', hij, src, bump, dst, hcmp, nb, mid, pairs⟩ := e

@@ -91,7 +91,7 @@ theorem reads_transfer_bwd {hw hp : List Occurrence} (h : List.Forall₂ (HistMa
   obtain ⟨y, hy, r⟩ := rel_at h hx
   exact hm_extends_bwd r (rf.2.1 k y hik hkj hy)
 
-theorem counting_transfer_bwd {P₁ P₂ : Type} {l₁ : Launch P₁} {l₂ : Launch P₂} (hr : l₂.reach = l₁.reach)
+private theorem counting_transfer_bwd {P₁ P₂ : Type} {l₁ : Launch P₁} {l₂ : Launch P₂} (hr : l₂.reach = l₁.reach)
     {hw hp : List Occurrence} (h : List.Forall₂ (HistMatch c bank count) hw hp)
     {p : Addr} {i j : Nat} (e : CountingEdge l₁ hw p i j) : CountingEdge l₂ hp p i j := by
   obtain ⟨a, event, b, cn, amount, m, cmp, n, m', hij, src, bump, dst, hcmp, nb, mid, pairs⟩ := e
