@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "lora_expand_gemv",
+    "lean": "VeriTile.Bench.Repairs.LoraExpandGemv.Pasted.originalKernel",
+    "source": "bench/tritonbench_g/lora_expand_gemv/lora_expand_gemv.py::_bgmv_expand_kernel"
+  },
+  "grid": [
+    5,
+    3
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_N": 256,
+    "BLOCK_K": 4,
+    "SPLIT_N": 5,
+    "EVEN_K": 0,
+    "ADD_INPUTS": 1,
+    "CAST_TYPE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "input_ptr",
+      "buffer": "input_ptr"
+    },
+    {
+      "parameter": "lora_ptr",
+      "buffer": "lora_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "N",
+      "value": 5
+    },
+    {
+      "parameter": "K",
+      "value": 3
+    },
+    {
+      "parameter": "lora_indices",
+      "buffer": "lora_indices"
+    },
+    {
+      "parameter": "xm_stride",
+      "value": 3
+    },
+    {
+      "parameter": "xk_stride",
+      "value": 1
+    },
+    {
+      "parameter": "l0_stride",
+      "value": 15
+    },
+    {
+      "parameter": "lora_k_stride",
+      "value": 3
+    },
+    {
+      "parameter": "lora_n_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cm_stride",
+      "value": 6
+    },
+    {
+      "parameter": "cn_stride",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "input_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/lora_expand_gemv-in-input_ptr.tensor"
+        },
+        "lora_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            2,
+            5,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/lora_expand_gemv-in-lora_ptr.tensor"
+        },
+        "out_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_b1/lora_expand_gemv-in-out_ptr.tensor"
+        },
+        "lora_indices": {
+          "dtype": "int64",
+          "shape": [
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/lora_expand_gemv-in-lora_indices.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b1/lora_expand_gemv-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3,
+        6
+      ]
+    }
+  ]
+}
