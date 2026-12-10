@@ -126,7 +126,7 @@ def check_launch(source, lean):
         raise ValueError("host grid, copy-block size or stage setup changed")
 
 
-def check_diagnostics(fixture):
+def check_diagnostics(fixture, expected="<input>:49:159: expected ')'"):
     probe = subprocess.run(
         ["lake", "env", "lean", "--stdin"], input=fixture, text=True,
         capture_output=True, cwd=ROOT, check=False,
@@ -138,15 +138,18 @@ def check_diagnostics(fixture):
     # #1097 normalizes the pinned Python SIMT suite. With the imported
     # Constexpr scope enabled, the next actual gap in this raw-source route is
     # the Python conditional positional argument of the second scan call
-    # (D3:170). Pin the exact parser error, not arbitrary failure.
-    expected = "<input>:49:159: expected ')'"
+    # (D3:170). Pin the exact parser error, not arbitrary failure. The repaired
+    # quotation reaches the same argument later: C8 and C9 add lines before it.
     if probe.returncode != 1 or errors != [expected]:
         raise ValueError(f"unexpected full-source results: {probe.returncode}, {errors}")
 
 
-# #185 P4: the repaired variant (route M6 (i), decision h (A)). Each entry is
-# (id, pinned lines, original text, repaired text); the original text occurs
-# exactly once in the pinned file and in the original quotation.
+# #185 P4: the repaired variant (route M6 (i), decision h (A), and owner
+# decision 2026-12-10 (9) items 6 and 7: the relay forwards, LIT-c10 (d)).
+# Each entry is (id, pinned lines, [(original text, repaired text), ...]); each
+# original text occurs exactly once when its entry is applied. Kernel entries
+# apply to the pinned file and to the original quotation, host entries (H*) to
+# the pinned file only, because the quotation holds the device body alone.
 GRID = "    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)\n"
 CAS = "        barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size, intra_barrier_signal)\n"
 QUIET = "    libshmem_device.quiet()\n"
@@ -162,44 +165,147 @@ READER_POLL = ("            if src_node != node_id:\n"
                "                        pass\n"
                "                __syncthreads()\n"
                "\n")
+PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
+PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
+PUSH_PUT_END = '                    tgt_relay,\n                )\n            membar(scope="gl")\n'
+FORWARD = (
+    "        for fwd_src_node in range(nnodes):\n"
+    "            for fwd_idx in range(splits_per_node):\n"
+    "                fwd_split = ld(relay_splits + fwd_src_node * splits_per_node + fwd_idx)\n"
+    "                fwd_off = ld(relay_offsets + fwd_src_node * splits_per_node + fwd_idx)\n"
+    "                libshmem_device.putmem_nbi_block(\n"
+    "                    fwd_buffer +\n"
+    "                    tl.cast((local_rank * nnodes + fwd_src_node) * max_num_token + fwd_off, tl.int64) * token_len_elem_i64,\n"
+    "                    transfer_buffer + tl.cast(fwd_src_node * max_num_token + fwd_off, tl.int64) * token_len_elem_i64,\n"
+    "                    tl.cast(fwd_split, tl.int64) * token_len_bytes_i64,\n"
+    "                    fwd_idx // num_expert_per_rank + node_id * local_world_size,\n"
+    "                )\n"
+    "        libshmem_device.quiet()\n"
+    "        __syncthreads()\n"
+    "        if thread_idx == 0:\n"
+    "            for fwd_local_rank in range(local_world_size):\n"
+    "                libshmem_device.signal_op(\n"
+    "                    fwd_signal + local_rank,\n"
+    "                    1,\n"
+    "                    libshmem_device.NVSHMEM_SIGNAL_SET,\n"
+    "                    fwd_local_rank + node_id * local_world_size,\n"
+    "                )\n")
+PULL_SOURCE = ("                transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64,\n"
+               "                tl.cast(split_val, tl.int64) * token_len_bytes_i64,\n"
+               "                tgt_transfer_rank,\n")
 REPAIRS = [
     # C1: issuer quiet before the first grid rendezvous (M6 (i), every rendezvous).
-    ("C1", "L178", GRID + '    membar(scope="gl")\n', QUIET + GRID + '    membar(scope="gl")\n'),
-    # C2: every pushing thread completes its L215 NBI block puts before the L223
-    # CTA barrier, so thread 0's L226 signal follows their delivery (fence finding, D1).
-    ("C2", "L222-224", PUSH_TAIL, PUSH_TAIL.replace("            __syncthreads()\n",
-                                                    "            libshmem_device.quiet()\n"
-                                                    "            __syncthreads()\n")),
+    ("C1", "L178", [(GRID + '    membar(scope="gl")\n', QUIET + GRID + '    membar(scope="gl")\n')]),
+    # C2: every pushing thread completes its L215 NBI block puts (and the C10
+    # descriptor puts) before the L223 CTA barrier, so thread 0's L226 signal
+    # follows their delivery (fence finding, D1).
+    ("C2", "L222-224", [(PUSH_TAIL, PUSH_TAIL.replace("            __syncthreads()\n",
+                                                      "            libshmem_device.quiet()\n"
+                                                      "            __syncthreads()\n"))]),
     # C3: SHMEM-family wait on the local metadata word (A3/W1 conflict at L236).
-    ("C3", "L236-237", META_WAIT,
-     "        libshmem_device.signal_wait_until(exchange_meta_signal, libshmem_device.NVSHMEM_CMP_EQ, 2 * world_size)\n"),
-    # C4: the relay's CTA 0 waits on its own per-node data words before the
-    # intra-node barrier; NVSHMEM waits take a local address, so the reader's
-    # peer-word poll at L291 cannot become one in place.
-    ("C4", "L272", CAS,
+    ("C3", "L236-237", [(META_WAIT,
+     "        libshmem_device.signal_wait_until(exchange_meta_signal, libshmem_device.NVSHMEM_CMP_EQ, 2 * world_size)\n")]),
+    # C4: the relay's CTA 0 waits on its own per-node data words; NVSHMEM
+    # waits take a local address, so the reader's peer-word poll at L291
+    # cannot become one in place. C11 forwards after this wait.
+    ("C4", "L272", [(CAS,
      "        for relay_src_node in range(nnodes):\n"
      "            libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, "
-     "libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)\n" + CAS),
+     "libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)\n" + CAS)]),
     # C5: issuer quiet before the second grid rendezvous.
-    ("C5", "L273", GRID + '    membar(scope="sys")\n', QUIET + GRID + '    membar(scope="sys")\n'),
-    # C6: the reader's plain peer-word poll goes; C4 + L272 + L273 order the pull.
-    ("C6", "L288-294", READER_POLL, ""),
+    ("C5", "L273", [(GRID + '    membar(scope="sys")\n', QUIET + GRID + '    membar(scope="sys")\n')]),
+    # C6: the reader's plain peer-word poll goes; C12 is the reader's own wait.
+    ("C6", "L288-294", [(READER_POLL, "")]),
     # C7: issuer quiet before the closing grid rendezvous.
-    ("C7", "L308", GRID + "    if pid == 0:\n", QUIET + GRID + "    if pid == 0:\n"),
+    ("C7", "L308", [(GRID + "    if pid == 0:\n", QUIET + GRID + "    if pid == 0:\n")]),
+    # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
+    # signal_op SET; the plain vector store keeps only the CAS words; quiet
+    # completes the SETs before the L142 PE barrier.
+    ("C8", "L139-142", [
+        (PAD_ZERO,
+         "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
+         "        if thread_idx == 0:\n"
+         "            for zero_word in range(1 + nnodes):\n"
+         "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
+         "            for zero_word in range(local_world_size):\n"
+         "                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"),
+        (PE_BARRIER, "        libshmem_device.quiet()\n" + PE_BARRIER)]),
+    # C9: names for the relay's descriptor words (the per_node_offsets
+    # parameter's region, unused by the pin, grown to 2 * nsplits by H1), the
+    # reader's forward words (spare signal-pad words) and the forward slots
+    # (after the send segment, H2).
+    ("C9", "L128, L133", [
+        ("    per_node_offsets = trans_in_splits_offsets + nsplits\n",
+         "    relay_splits = per_node_offsets\n"
+         "    relay_offsets = relay_splits + nsplits\n"
+         "    per_node_offsets = trans_in_splits_offsets + nsplits\n"),
+        ("    intra_barrier_signal = signal_pad + 1 + nnodes\n",
+         "    intra_barrier_signal = signal_pad + 1 + nnodes\n"
+         "    fwd_signal = signal_pad + 1 + nnodes + local_world_size\n"
+         "    fwd_buffer = transfer_buffer + tl.cast((nnodes + 1) * max_num_token, tl.int64) * token_len_elem_i64\n")]),
+    # C10: each pushed split also sends its size and relay offset to the relay,
+    # before C2's quiet, so the relay can forward it.
+    ("C10", "L215-220", [(PUSH_PUT_END,
+     "                    tgt_relay,\n                )\n"
+     "                libshmem_device.putmem_nbi_block(relay_splits + node_id * splits_per_node + idx, "
+     "in_splits + split_id, splits_elem_size, tgt_relay)\n"
+     "                libshmem_device.putmem_nbi_block(relay_offsets + node_id * splits_per_node + idx,\n"
+     "                                                 per_node_offsets + tgt_rank * num_expert_per_rank + eid,\n"
+     "                                                 splits_elem_size, tgt_relay)\n"
+     '            membar(scope="gl")\n')]),
+    # C11: after C4, the relay forwards every received split to its reader on
+    # this node (put, quiet, CTA barrier, then a SET signal on the reader's own
+    # word for this relay): LIT-c06, as T03 K4's relay.
+    ("C11", "L272", [(CAS, FORWARD + CAS)]),
+    # C12: every reading thread waits on its own forward words, one per relay.
+    ("C12", "L278", [("    num_push_pids = num_pid - 1\n",
+     "    for fwd_relay in range(local_world_size):\n"
+     "        libshmem_device.signal_wait_until(fwd_signal + fwd_relay, libshmem_device.NVSHMEM_CMP_EQ, 1)\n"
+     "    num_push_pids = num_pid - 1\n")]),
+    # C13: the reader gets from its own forward slot, not from the relay.
+    ("C13", "L301-303", [(PULL_SOURCE,
+     "                fwd_buffer + tl.cast((tgt_local_rank * nnodes + src_node) * max_num_token + per_node_off_val,\n"
+     "                                     tl.int64) * token_len_elem_i64,\n"
+     "                tl.cast(split_val, tl.int64) * token_len_bytes_i64,\n"
+     "                rank,\n")]),
+    # H1: the descriptor region (C9/C10) needs 2 * nsplits words.
+    ("H1", "L360, L369, L437", [
+        ("        assert self.split_meta_buf.numel() >= 9 * self.nsplits\n",
+         "        assert self.split_meta_buf.numel() >= 10 * self.nsplits\n"),
+        ("        self.per_node_offsets = self.split_meta_buf[8 * self.nsplits:9 * self.nsplits]\n",
+         "        self.per_node_offsets = self.split_meta_buf[8 * self.nsplits:10 * self.nsplits]\n"),
+        ("    split_meta_buf = nvshmem_create_tensor((9 * nsplits, ), dtype=SPLIT_DTYPE)\n",
+         "    split_meta_buf = nvshmem_create_tensor((10 * nsplits, ), dtype=SPLIT_DTYPE)\n")]),
+    # H2: world_size forward slots after the send segment, which is bounded so
+    # that a long input cannot reach them.
+    ("H2", "L380-382, L452", [
+        ("        assert self.data_meta_buf.numel() >= (self.nnodes +\n"
+         "                                              1) * self.max_recv_elem_per_rank, \"data_meta_buf must be large enough\"\n"
+         "        self.send_data = self.data_meta_buf[self.nnodes * self.max_recv_elem_per_rank:]\n",
+         "        assert self.data_meta_buf.numel() >= (self.nnodes + 1 + self.world_size) * self.max_recv_elem_per_rank, \\\n"
+         "            \"data_meta_buf must be large enough\"\n"
+         "        self.send_data = self.data_meta_buf[self.nnodes * self.max_recv_elem_per_rank:(self.nnodes + 1) *\n"
+         "                                            self.max_recv_elem_per_rank]\n"),
+        ("    data_elem = (nnodes + 1) * max_recv_elem_per_rank  # send(1) + recv(1) + transfer(nnodes)\n",
+         "    data_elem = (nnodes + 1 + world_size) * max_recv_elem_per_rank  # transfer(nnodes) + send(1) + forward(world_size)\n")]),
 ]
-FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i): issuer quiet before the three "
-                 "grid rendezvous and before the relay signal, SHMEM-family signal waits for the metadata word "
-                 "and the relay's per-node data words, reader peer-word poll removed (C1-C7 in check_sources.py)")
-FIXED_FIXTURE_CHANGES = "transcribed to Lean; complete repaired device body (C1-C7 in check_sources.py)"
+HOST = {"H1", "H2"}
+FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol "
+                 "(owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, "
+                 "SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its "
+                 "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
+                 "host buffers grown for the descriptors and forward slots (C1-C13, H1-H2 in check_sources.py)")
+FIXED_FIXTURE_CHANGES = "transcribed to Lean; complete repaired device body (C1-C13 in check_sources.py)"
 
 
-def apply_repairs(text, skip=None):
-    for name, _, old, new in REPAIRS:
-        if name == skip:
+def apply_repairs(text, skip=None, host=True):
+    for name, _, pairs in REPAIRS:
+        if name == skip or (name in HOST and not host):
             continue
-        if text.count(old) != 1:
-            raise ValueError(f"{name}: original text not found exactly once")
-        text = text.replace(old, new, 1)
+        for old, new in pairs:
+            if text.count(old) != 1:
+                raise ValueError(f"{name}: original text not found exactly once")
+            text = text.replace(old, new, 1)
     return text
 
 
@@ -223,10 +329,47 @@ def walk_calls(node, name):
     return [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func) == name]
 
 
+def is_wait_loop(stmt, rng, word, cmp_, value):
+    return (isinstance(stmt, ast.For) and ast.unparse(stmt.iter) == rng and len(stmt.body) == 1
+            and is_call(stmt.body[0], "libshmem_device.signal_wait_until",
+                        f"{word} + {ast.unparse(stmt.target)}", cmp_, value))
+
+
+def signal_tail(kernel, word):
+    """The statement list holding the `if thread_idx == 0` signal on `word`, and the signal's index."""
+    ifs = [n for n in ast.walk(kernel) if isinstance(n, ast.If) and ast.unparse(n.test) == "thread_idx == 0"
+           and any(ast.unparse(c.args[0]) == word for c in walk_calls(n, "libshmem_device.signal_op"))]
+    if len(ifs) != 1:
+        raise ValueError(f"expected one signal on {word}")
+    tail = next(node.body for node in ast.walk(kernel) if isinstance(getattr(node, "body", None), list)
+                and ifs[0] in node.body)
+    return tail, tail.index(ifs[0])
+
+
+def puts_completed_before(tail, k, reason):
+    """Every NBI block put before the signal precedes the last quiet, and a CTA barrier follows that quiet."""
+    quiets = [i for i, stmt in enumerate(tail[:k]) if is_call(stmt, "libshmem_device.quiet")]
+    q = quiets[-1] if quiets else -1
+    puts = [i for i, stmt in enumerate(tail[:k]) if walk_calls(stmt, "libshmem_device.putmem_nbi_block")]
+    if q < 0 or not puts or puts[-1] > q or not any(is_call(stmt, "__syncthreads") for stmt in tail[q + 1:k]):
+        raise ValueError(reason)
+
+
 def verify_repair_semantics(source):
     """Properties of the repaired kernel, independent of the REPAIRS table."""
     body = kernel_body(source)
     kernel = ast.Module(body=body, type_ignores=[])
+    assigns = {ast.unparse(s.targets[0]): (i, ast.unparse(s.value)) for i, s in enumerate(body)
+               if isinstance(s, ast.Assign) and len(s.targets) == 1 and ast.unparse(s.targets[0]) in
+               {"relay_splits", "relay_offsets", "fwd_signal", "fwd_buffer"}}
+    rebind = next((i for i, s in enumerate(body) if isinstance(s, ast.Assign)
+                   and ast.unparse(s) == "per_node_offsets = trans_in_splits_offsets + nsplits"), -1)
+    if (assigns.get("relay_splits", (rebind, ""))[0] >= rebind
+            or {k: v for k, (_, v) in assigns.items()} != {
+                "relay_splits": "per_node_offsets", "relay_offsets": "relay_splits + nsplits",
+                "fwd_signal": "signal_pad + 1 + nnodes + local_world_size",
+                "fwd_buffer": "transfer_buffer + tl.cast((nnodes + 1) * max_num_token, tl.int64) * token_len_elem_i64"}):
+        raise ValueError("descriptor, forward-word or forward-slot names differ")  # C9
     grids = [i for i, stmt in enumerate(body) if is_call(stmt, "barrier_on_this_grid")]
     if len(grids) != 3 or any(not is_call(body[i - 1], "libshmem_device.quiet") for i in grids):
         raise ValueError("each grid rendezvous must follow the issuer's quiet")  # C1, C5, C7
@@ -234,19 +377,30 @@ def verify_repair_semantics(source):
     if (walk_calls(kernel, "ld_acquire") or walk_calls(kernel, "dl.symm_at")
             or any(isinstance(n, ast.While) for n in ast.walk(kernel))):
         raise ValueError("a plain or peer-word poll remains")  # C3, C6
-    signals = [n for n in ast.walk(kernel) if isinstance(n, ast.If) and ast.unparse(n.test) == "thread_idx == 0"
-               and any(is_call(s, "libshmem_device.signal_op") for s in n.body)]
-    if len(signals) != 1:
-        raise ValueError("expected one relay signal")
-    tail = next(node.body for node in ast.walk(kernel) if isinstance(getattr(node, "body", None), list)
-                and signals[0] in node.body)
-    k = tail.index(signals[0])
-    quiets = [i for i, stmt in enumerate(tail[:k]) if is_call(stmt, "libshmem_device.quiet")]
-    q = quiets[-1] if quiets else -1
-    puts = [i for i, stmt in enumerate(tail[:k]) if walk_calls(stmt, "libshmem_device.putmem_nbi_block")]
-    if (q < 0 or not puts or puts[-1] > q
-            or not any(is_call(stmt, "__syncthreads") for stmt in tail[q + 1:k])):
-        raise ValueError("the relay signal must follow every pushing thread's quiet and a CTA barrier")  # C2
+    # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; quiet before the PE barrier.
+    setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
+                 and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body)
+                 and not any(is_call(t, "barrier_all_intra_node_atomic_cas_block") for t in s.body))
+    stores = [ast.unparse(c) for c in walk_calls(ast.Module(body=setup.body, type_ignores=[]), "tl.store")
+              if ast.unparse(c.args[0]).startswith("signal_pad")]
+    zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"]
+    pe = next(i for i, t in enumerate(setup.body) if is_call(t, "libshmem_device.barrier_all_block"))
+    want = ["for zero_word in range(1 + nnodes):\n    libshmem_device.signal_op(signal_pad + zero_word, 0, "
+            "libshmem_device.NVSHMEM_SIGNAL_SET, rank)",
+            "for zero_word in range(local_world_size):\n    libshmem_device.signal_op(fwd_signal + zero_word, 0, "
+            "libshmem_device.NVSHMEM_SIGNAL_SET, rank)"]
+    if (stores != ["tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))"]
+            or len(zero) != 1 or [ast.unparse(s) for s in zero[0].body] != want
+            or setup.body.index(zero[0]) > pe or not is_call(setup.body[pe - 1], "libshmem_device.quiet")):
+        raise ValueError("signal words must be zeroed by signal_op SET and completed before the PE barrier")
+    # C2 + C10: the pushed data and both descriptors precede the push quiet, then a CTA barrier, then the signal.
+    tail, k = signal_tail(kernel, "per_node_data_signal + node_id")
+    puts_completed_before(tail, k, "the relay signal must follow every pushing thread's quiet and a CTA barrier")
+    dests = {ast.unparse(c.args[0]) for c in walk_calls(ast.Module(body=tail[:k], type_ignores=[]),
+                                                         "libshmem_device.putmem_nbi_block")
+             if ast.unparse(c.args[3]) == "tgt_relay"}
+    if not {"relay_splits + node_id * splits_per_node + idx", "relay_offsets + node_id * splits_per_node + idx"} <= dests:
+        raise ValueError("each pushed split must carry its size and relay offset to the relay")  # C10
     cta0 = [s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
             and any(is_call(t, "barrier_all_intra_node_atomic_cas_block") for t in s.body)]
     if len(cta0) != 1 or not is_call(cta0[0].body[0], "libshmem_device.signal_wait_until", "exchange_meta_signal",
@@ -254,12 +408,34 @@ def verify_repair_semantics(source):
         raise ValueError("CTA 0 must first wait on the metadata word with a SHMEM-family wait")  # C3
     block = cta0[0].body
     cas = next(i for i, t in enumerate(block) if is_call(t, "barrier_all_intra_node_atomic_cas_block"))
-    relay = block[cas - 1]
-    if not (isinstance(relay, ast.For) and ast.unparse(relay.iter) == "range(nnodes)" and len(relay.body) == 1
-            and is_call(relay.body[0], "libshmem_device.signal_wait_until",
-                        f"per_node_data_signal + {ast.unparse(relay.target)}",
-                        "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1")):
+    waits = [i for i, t in enumerate(block) if is_wait_loop(t, "range(nnodes)", "per_node_data_signal",
+                                                            "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1")]
+    if len(waits) != 1 or waits[0] > cas:
         raise ValueError("the relay must wait on every per-node data word before the intra-node barrier")  # C4
+    # C11: right after the relay wait: the forward loop (reads of the relay's own
+    # memory and puts to this node's readers), quiet, CTA barrier, SET signal.
+    w = waits[0]
+    fwd = block[w + 1] if w + 1 < len(block) else None
+    ftail, fk = signal_tail(kernel, "fwd_signal + local_rank")
+    sig = ftail[fk]
+    if (ftail is not block or fk != w + 4 or not isinstance(fwd, ast.For)
+            or not [ast.unparse(c.args[1]).split(" + ")[0] for c in walk_calls(fwd, "libshmem_device.putmem_nbi_block")]
+            == ["transfer_buffer"] or ast.unparse(walk_calls(fwd, "libshmem_device.putmem_nbi_block")[0].args[3])
+            != "fwd_idx // num_expert_per_rank + node_id * local_world_size"
+            or [[ast.unparse(a) for a in c.args[1:]] for c in walk_calls(sig, "libshmem_device.signal_op")]
+            != [["1", "libshmem_device.NVSHMEM_SIGNAL_SET", "fwd_local_rank + node_id * local_world_size"]]):
+        raise ValueError("the relay must forward after its own wait, then quiet, a CTA barrier and a SET signal")
+    puts_completed_before(ftail, fk, "the relay must forward after its own wait, then quiet, a CTA barrier and a SET signal")
+    # C12 + C13: after the second grid rendezvous every reading thread waits on
+    # its own forward words, and every get reads the reader's own forward slot.
+    pull = next(i for i, s in enumerate(body) if isinstance(s, ast.For) and walk_calls(s, "libshmem_device.getmem_block"))
+    if not any(is_wait_loop(s, "range(local_world_size)", "fwd_signal", "libshmem_device.NVSHMEM_CMP_EQ", "1")
+               for s in body[grids[1] + 1:pull]):
+        raise ValueError("the reader must wait on its own forward words before reading")  # C12
+    gets = walk_calls(kernel, "libshmem_device.getmem_block")
+    if not gets or any(ast.unparse(g.args[3]) != "rank" or not ast.unparse(g.args[1]).startswith("fwd_buffer + ")
+                       for g in gets):
+        raise ValueError("the reader must read only its own forward slots")  # C13
     # P8 source part: every use of the exchanged metadata, other than its
     # definitions and the exchange puts' remote destinations, follows the C3
     # wait in CTA 0 or the grid rendezvous after that block.
@@ -277,6 +453,24 @@ def verify_repair_semantics(source):
             raise ValueError(f"exchanged metadata used before the SHMEM-family wait: {sorted(used)}")
 
 
+def verify_host(source):
+    """H1, H2: the host allocates the descriptor words and the forward slots the kernel uses."""
+    functions = {node.name: node for node in ast.walk(ast.parse(source))
+                 if isinstance(node, ast.FunctionDef)}
+    stmts = {ast.unparse(s) for name in ("create_context", "__post_init__") for s in ast.walk(functions[name])
+             if isinstance(s, (ast.Assign, ast.Assert))}
+    if not {"split_meta_buf = nvshmem_create_tensor((10 * nsplits,), dtype=SPLIT_DTYPE)",
+            "assert self.split_meta_buf.numel() >= 10 * self.nsplits",
+            "self.per_node_offsets = self.split_meta_buf[8 * self.nsplits:10 * self.nsplits]"} <= stmts:
+        raise ValueError("host descriptor region differs")  # H1
+    if not {"data_elem = (nnodes + 1 + world_size) * max_recv_elem_per_rank",
+            "assert self.data_meta_buf.numel() >= (self.nnodes + 1 + self.world_size) * self.max_recv_elem_per_rank, "
+            "'data_meta_buf must be large enough'",
+            "self.send_data = self.data_meta_buf[self.nnodes * self.max_recv_elem_per_rank:(self.nnodes + 1) * "
+            "self.max_recv_elem_per_rank]"} <= stmts:
+        raise ValueError("host forward slots differ")  # H2
+
+
 def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
     header, body = split_header(fixed)
     pinned_header, pinned = split_header(original)
@@ -286,9 +480,10 @@ def verify_fixed(original, fixed, fixture, fixed_fixture, lean):
         raise ValueError("repaired source differs from the listed repairs")
     fixture_header, fixture_body = split_header(fixture)
     if split_header(fixed_fixture) != ([*fixture_header[:2], f"-- Changes: {FIXED_FIXTURE_CHANGES}"],
-                                       apply_repairs(fixture_body)):
+                                       apply_repairs(fixture_body, host=False)):
         raise ValueError("repaired quotation differs from the listed repairs")
     verify_repair_semantics(body)
+    verify_host(body)
     check_launch(body, fixed_fixture)
     return check(body, lean + "\n" + fixed_fixture, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
 
@@ -302,17 +497,22 @@ def rejected(action, reason):
 
 
 def repair_controls(original, fixed, fixture, fixed_fixture, lean):
-    """One reverted-repair control per change, two review mutations, two for P8 and two for the pin."""
+    """One reverted-repair control per change, four mutations, two for P8 and two for the pin."""
     pinned = split_header(original)[1]
     reasons = {"C1": "follow the issuer's quiet", "C2": "pushing thread's quiet", "C3": "poll remains",
                "C4": "per-node data word", "C5": "follow the issuer's quiet", "C6": "poll remains",
-               "C7": "follow the issuer's quiet"}
+               "C7": "follow the issuer's quiet", "C8": "zeroed by signal_op SET",
+               "C9": "names differ", "C10": "size and relay offset", "C11": "expected one signal on fwd_signal",
+               "C12": "own forward words", "C13": "own forward slots", "H1": "descriptor region",
+               "H2": "forward slots differ"}
     for name, *_ in REPAIRS:
-        if not rejected(lambda: verify_repair_semantics(apply_repairs(pinned, skip=name)), reasons[name]):
+        check_ = verify_host if name in HOST else verify_repair_semantics
+        if not rejected(lambda: check_(apply_repairs(pinned, skip=name)), reasons[name]):
             raise AssertionError(f"{name} reverted was accepted")
     body = split_header(fixed)[1]
     loop = "            for idx in range(pid - 1, splits_per_node, num_pid - 1):\n"
     pull = "            store_offset_val = ld(out_source_offset + split_id)\n"
+    fwd_quiet = "                )\n        libshmem_device.quiet()\n        __syncthreads()\n        if thread_idx == 0:\n"
     mutations = [
         # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
         ("M1", body.replace('            membar(scope="gl")\n            libshmem_device.quiet()\n',
@@ -321,6 +521,12 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
         # M2: a plain acquire spin in the reader without ld_acquire or symm_at.
         ("M2", body.replace(pull, "            while ld(per_node_data_signal + src_node, scope='sys', semantic='acquire')"
                                   " < num_push_pids:\n                pass\n" + pull, 1), "poll remains"),
+        # M3: the relay's forward signal before its quiet (LIT-c06 without the quiet).
+        ("M3", body.replace(fwd_quiet, "                )\n        __syncthreads()\n        if thread_idx == 0:\n", 1),
+         "SET signal"),
+        # M4: the reader gets from the relay's transfer buffer again (the LIT-c10 third-rank read).
+        ("M4", body.replace("                rank,\n            )\n", "                tgt_transfer_rank,\n            )\n", 1),
+         "own forward slots"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
@@ -369,13 +575,15 @@ def main():
     fixed_fixture = (HERE / "SourceCasesFixed.lean.in").read_text()
     repaired = verify_fixed(original, fixed, fixture, fixed_fixture, lean)
     controls = repair_controls(original, fixed, fixture, fixed_fixture, lean)
-    check_diagnostics(fixed_fixture)
+    check_diagnostics(fixed_fixture, "<input>:62:159: expected ')'")
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
-          f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and the relay signal, "
-          f"SHMEM-family metadata and relay waits, metadata read only after the wait (P8).")
-    print(f"Repair controls: {controls} rejected (each repair reverted, review mutations M1 and M2, "
+          f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
+          f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
+          f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown.")
+    print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M4, "
           f"2 early metadata reads, an unlisted edit, a quotation without C7).")
-    print("Repaired Lean probe: the same conditional scan-argument diagnostic precedes every repair site.")
+    print("Repaired Lean probe: the same conditional scan-argument diagnostic (L170, now <input>:62); C8 and C9 "
+          "parse before it, and every other repair site follows it.")
 
 
 if __name__ == "__main__":

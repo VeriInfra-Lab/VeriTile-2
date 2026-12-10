@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: transcribed to Lean; complete repaired device body (C1-C7 in check_sources.py)
+-- Changes: transcribed to Lean; complete repaired device body (C1-C13 in check_sources.py)
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
@@ -51,20 +51,30 @@ def all_to_all_v_2d_inter_node_kernel
     out_splits = out_splits_offsets
     out_source_offset = out_splits_offsets + nsplits
     trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    relay_offsets = relay_splits + nsplits
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets  # received out_splits
     recv_offsets = recv_splits_offsets + nsplits  # per-node offsets
     exchange_meta_signal = signal_pad
     per_node_data_signal = signal_pad + 1
     intra_barrier_signal = signal_pad + 1 + nnodes
+    fwd_signal = signal_pad + 1 + nnodes + local_world_size
+    fwd_buffer = transfer_buffer + tl.cast((nnodes + 1) * max_num_token, tl.int64) * token_len_elem_i64
     rank_major_in_splits = in_splits
 
     profiler = profiler.record(is_start=True, task_type=0)  # build meta
     if pid == 0:
         offs = tl.arange(0, sig_pad_len)
-        tl.store(signal_pad + offs, 0)
+        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))
+        if thread_idx == 0:
+            for zero_word in range(1 + nnodes):
+                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
+            for zero_word in range(local_world_size):
+                libshmem_device.signal_op(fwd_signal + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
         last_stage = (stage + total_stages - 1) % total_stages
         tl.store(send_recv_num_tokens + last_stage * 2 + tl.arange(0, 2), -1)
+        libshmem_device.quiet()
         libshmem_device.barrier_all_block()
         if not rank_in_row:
             transpose_kernel(
@@ -146,6 +156,10 @@ def all_to_all_v_2d_inter_node_kernel
                     tl.cast(split_val, tl.int64) * token_len_bytes_i64,
                     tgt_relay,
                 )
+                libshmem_device.putmem_nbi_block(relay_splits + node_id * splits_per_node + idx, in_splits + split_id, splits_elem_size, tgt_relay)
+                libshmem_device.putmem_nbi_block(relay_offsets + node_id * splits_per_node + idx,
+                                                 per_node_offsets + tgt_rank * num_expert_per_rank + eid,
+                                                 splits_elem_size, tgt_relay)
             membar(scope="gl")
             libshmem_device.quiet()
             __syncthreads()
@@ -198,6 +212,27 @@ def all_to_all_v_2d_inter_node_kernel
             st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')
         for relay_src_node in range(nnodes):
             libshmem_device.signal_wait_until(per_node_data_signal + relay_src_node, libshmem_device.NVSHMEM_CMP_GE, num_pid - 1)
+        for fwd_src_node in range(nnodes):
+            for fwd_idx in range(splits_per_node):
+                fwd_split = ld(relay_splits + fwd_src_node * splits_per_node + fwd_idx)
+                fwd_off = ld(relay_offsets + fwd_src_node * splits_per_node + fwd_idx)
+                libshmem_device.putmem_nbi_block(
+                    fwd_buffer +
+                    tl.cast((local_rank * nnodes + fwd_src_node) * max_num_token + fwd_off, tl.int64) * token_len_elem_i64,
+                    transfer_buffer + tl.cast(fwd_src_node * max_num_token + fwd_off, tl.int64) * token_len_elem_i64,
+                    tl.cast(fwd_split, tl.int64) * token_len_bytes_i64,
+                    fwd_idx // num_expert_per_rank + node_id * local_world_size,
+                )
+        libshmem_device.quiet()
+        __syncthreads()
+        if thread_idx == 0:
+            for fwd_local_rank in range(local_world_size):
+                libshmem_device.signal_op(
+                    fwd_signal + local_rank,
+                    1,
+                    libshmem_device.NVSHMEM_SIGNAL_SET,
+                    fwd_local_rank + node_id * local_world_size,
+                )
         barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size, intra_barrier_signal)
     libshmem_device.quiet()
     barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
@@ -205,6 +240,8 @@ def all_to_all_v_2d_inter_node_kernel
     profiler = profiler.record(is_start=False, task_type=3)  # wait metadata + compute offsets
 
     profiler = profiler.record(is_start=True, task_type=4)  # pull local data
+    for fwd_relay in range(local_world_size):
+        libshmem_device.signal_wait_until(fwd_signal + fwd_relay, libshmem_device.NVSHMEM_CMP_EQ, 1)
     num_push_pids = num_pid - 1
     for src_node_offset in range(nnodes):
         src_node = (node_id + src_node_offset) % nnodes
@@ -221,9 +258,10 @@ def all_to_all_v_2d_inter_node_kernel
 
             libshmem_device.getmem_block(
                 output + tl.cast(store_offset_val, tl.int64) * token_len_elem_i64,
-                transfer_buffer + tl.cast(src_node * max_num_token + per_node_off_val, tl.int64) * token_len_elem_i64,
+                fwd_buffer + tl.cast((tgt_local_rank * nnodes + src_node) * max_num_token + per_node_off_val,
+                                     tl.int64) * token_len_elem_i64,
                 tl.cast(split_val, tl.int64) * token_len_bytes_i64,
-                tgt_transfer_rank,
+                rank,
             )
     profiler = profiler.record(is_start=False, task_type=4)  # pull local data
 
