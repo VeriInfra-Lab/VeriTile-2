@@ -648,9 +648,8 @@ theorem pre_ptr (r : Fin 2) (m : RegionName → Nat → MemCell) :
 theorem symmView_ne (r : Fin 2) : symmView r 0 ≠ symmView r 1 := by
   fin_cases r <;> decide
 
-/-- At the grid-barrier arrival, rank `r` has stored into peer `p`'s `symm[r]`
-the FP16 sum of its input rows `2p` and `2p + 1` (pin 595-614). -/
-theorem peer_store (r p : Fin 2) (m : RegionName → Nat → MemCell) :
+/-- The arrival state `sArrive` holds the FP16 sum of rows `2p` and `2p + 1` in peer `p`'s `symm[r]`. -/
+theorem sArrive_store (r p : Fin 2) (m : RegionName → Nat → MemCell) :
     (sArrive r m).mem (symmView r p) r = topkCell m p := by
   rw [sArrive, withSite4, setReg_mem, setReg_mem, y18, peer2_mem]
   rcases (show p = 0 ∨ p = 1 by omega) with rfl | rfl
@@ -662,6 +661,14 @@ theorem peer_store (r p : Fin 2) (m : RegionName → Nat → MemCell) :
     rw [storeT_hit (pre_sum1 r m) (pre_mask r m).2 (pre_ptr r m).2]
     rfl
 
+/-- At the grid-barrier arrival (the second cut of `cta_states`), rank `r` has
+stored into peer `p`'s `symm[r]` the FP16 sum of its input rows `2p` and
+`2p + 1` (pin 595-614). -/
+theorem peer_store (r p : Fin 2) (m : RegionName → Nat → MemCell) :
+    ((traceStates (runArgs r) consumer.start (ctaInit r m) 6).bind (·[1]?)).map
+      (fun x => x.2.2.mem (symmView r p) r) = some (topkCell m p) := by
+  rw [cta_states]; exact congrArg some (sArrive_store r p m)
+
 /-! ### Non-vacuous instances and audits -/
 
 /-- Rank 1's CTA emits exactly the five groups on a launch whose memory cells are all `nat 0`. -/
@@ -669,7 +676,9 @@ example : (ctaTrace 1 (fun _ _ => MemCell.of .nat 0)).map (·.length) = some 5 :
   rw [show ctaTrace 1 _ = _ from cta_trace 1 _]; rfl
 
 /-- Rank 0 stores the sum of rows 2 and 3 into peer 1's `symm[0]`. -/
-example (m : RegionName → Nat → MemCell) : (sArrive 0 m).mem (symmView 0 1) 0 = topkCell m 1 :=
+example (m : RegionName → Nat → MemCell) :
+    ((traceStates (runArgs 0) consumer.start (ctaInit 0 m) 6).bind (·[1]?)).map
+      (fun x => x.2.2.mem (symmView 0 1) 0) = some (topkCell m 1) :=
   peer_store 0 1 m
 
 #axiomsClean cta_trace
