@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "matmul_tma",
+    "lean": "VeriTile.Bench.TritonBenchG.MatmulTma.FPValue.typedKernel",
+    "source": "bench/tritonbench_g/matmul_tma/matmul_tma.py::matmul_tma_load_store"
+  },
+  "grid": [
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 4,
+    "BLOCK_N": 4,
+    "BLOCK_K": 4,
+    "OUTPUT_F16": 0
+  },
+  "arguments": [
+    {
+      "parameter": "a_ptr",
+      "buffer": "a_ptr"
+    },
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "c_ptr",
+      "buffer": "c_ptr"
+    },
+    {
+      "parameter": "M",
+      "value": 4
+    },
+    {
+      "parameter": "N",
+      "value": 4
+    },
+    {
+      "parameter": "K",
+      "value": 4
+    },
+    {
+      "parameter": "stride_am",
+      "value": 4
+    },
+    {
+      "parameter": "stride_ak",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 4
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cm",
+      "value": 4
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "a_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_tma-in-a_ptr.tensor"
+        },
+        "b_ptr": {
+          "dtype": "fp16",
+          "shape": [
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_tma-in-b_ptr.tensor"
+        }
+      },
+      "expected": {
+        "c_ptr": "tests/interp/fixtures/family_b1/matmul_tma-out-c_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "c_ptr",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        4
+      ]
+    }
+  ]
+}
