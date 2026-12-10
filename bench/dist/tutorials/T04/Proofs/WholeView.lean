@@ -26,11 +26,11 @@ The launch's CTA program `WholeLaunch.ctaProgram` around the cursor:
 - `cta_segment`, `cta_idle`: it runs the cursor's segments at source points and idles
   elsewhere.
 - `cta_emit`, `cta_quiet`, `cta_finish`, `cta_done`: it issues each cursor event unchanged,
-  inserts the CTA-collective b1 quiet after the fence release, and issues the B3(b) exit
-  release when the cursor finishes.
+  inserts the CTA-collective b1 quiet after the fence release (unless the launch drops it,
+  `withQuiet = false`), and issues the B3(b) exit release when the cursor finishes.
 - `whole_issue`: around the projection's CTA plan, these events are exactly
-  `HostReturnGrid.ctaCode` at the same geometry with the quiet, except that the quiet is
-  `WholeLaunch.quietWait`. It has the same event as the projection's thread-0 quiet; only the
+  `HostReturnGrid.ctaCode` at the same geometry and the same `withQuiet`, except that the
+  quiet is `WholeLaunch.quietWait`. It has the same event as the projection's thread-0 quiet; only the
   actor differs.
 
 The staging segment's run, footprint and staged memory are in `WholeStageCopy` and
@@ -259,73 +259,75 @@ def fenceRelease (x : Emission) : Bool :=
   | _ => Bool.false
 
 /-- At a source point, the launch's CTA program runs the cursor's segment. -/
-theorem cta_segment (c : Bool) (q : Route 2) (k : Cursor) :
-    (WholeLaunch.ctaProgram c q).segment (.src k) = (agentProgram (WholeLaunch.args q)).segment k := rfl
+theorem cta_segment (c : Bool) (q : Route 2) (k : Cursor) {wq : Bool} :
+    (WholeLaunch.ctaProgram c q wq).segment (.src k) = (agentProgram (WholeLaunch.args q)).segment k := rfl
 
 /-- At a source point, a single event of the cursor is issued unchanged; after a fence
 release the program continues at the quiet, otherwise at the next source point. -/
-theorem cta_emit {c : Bool} {q : Route 2} {k k' : Cursor} {h : Emission} {σ : DistState}
+theorem cta_emit {c wq : Bool} {q : Route 2} {k k' : Cursor} {h : Emission} {σ : DistState}
     (next : (agentProgram (WholeLaunch.args q)).next k σ = .emitGroup h [] (fun _ => k')) :
-    (WholeLaunch.ctaProgram c q).next (.src k) σ =
-      .emitGroup h [] (if fenceRelease h then fun _ => .quiet k' else fun _ => .src k') := by
+    (WholeLaunch.ctaProgram c q wq).next (.src k) σ =
+      .emitGroup h [] (if wq && fenceRelease h then fun _ => .quiet k' else fun _ => .src k') := by
   have same : isFence h = fenceRelease h := rfl
   simp only [WholeLaunch.ctaProgram, next, List.isEmpty_nil, Bool.and_true, same]
-  cases fenceRelease h <;> rfl
+  cases wq <;> cases fenceRelease h <;> rfl
 
 /-- When the cursor finishes, the program issues the B3(b) exit release and then ends. -/
-theorem cta_finish {c : Bool} {q : Route 2} {k : Cursor} {σ : DistState}
+theorem cta_finish {c wq : Bool} {q : Route 2} {k : Cursor} {σ : DistState}
     (next : (agentProgram (WholeLaunch.args q)).next k σ = .finish) :
-    (WholeLaunch.ctaProgram c q).next (.src k) σ =
+    (WholeLaunch.ctaProgram c q wq).next (.src k) σ =
       .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => .done) := by
   simp only [WholeLaunch.ctaProgram, next]
 
 /-- At the quiet point, the program issues the CTA-collective b1 quiet and resumes the
 cursor. -/
-theorem cta_quiet (c : Bool) (q : Route 2) (k : Cursor) (σ : DistState) :
-    (WholeLaunch.ctaProgram c q).next (.quiet k) σ =
+theorem cta_quiet (c : Bool) (q : Route 2) (k : Cursor) (σ : DistState) {wq : Bool} :
+    (WholeLaunch.ctaProgram c q wq).next (.quiet k) σ =
       .emitGroup (WholeLaunch.quietWait c q) [] (fun _ => .src k) := rfl
 
 /-- After the exit release, the program ends. -/
-theorem cta_done (c : Bool) (q : Route 2) (σ : DistState) :
-    (WholeLaunch.ctaProgram c q).next .done σ = .finish := rfl
+theorem cta_done (c : Bool) (q : Route 2) (σ : DistState) {wq : Bool} :
+    (WholeLaunch.ctaProgram c q wq).next .done σ = .finish := rfl
 
 /-- Away from source points, the program's segments are idle: they run nothing and have
 empty footprints. -/
-theorem cta_idle (c : Bool) (q : Route 2) (σ : DistState) (k : Cursor) :
-    ((WholeLaunch.ctaProgram c q).segment (.quiet k)).run σ = some σ ∧
-    ((WholeLaunch.ctaProgram c q).segment (.quiet k)).reads σ = ∅ ∧
-    ((WholeLaunch.ctaProgram c q).segment (.quiet k)).writes σ = ∅ ∧
-    ((WholeLaunch.ctaProgram c q).segment .done).run σ = some σ ∧
-    ((WholeLaunch.ctaProgram c q).segment .done).reads σ = ∅ ∧
-    ((WholeLaunch.ctaProgram c q).segment .done).writes σ = ∅ :=
+theorem cta_idle (c : Bool) (q : Route 2) (σ : DistState) (k : Cursor) {wq : Bool} :
+    ((WholeLaunch.ctaProgram c q wq).segment (.quiet k)).run σ = some σ ∧
+    ((WholeLaunch.ctaProgram c q wq).segment (.quiet k)).reads σ = ∅ ∧
+    ((WholeLaunch.ctaProgram c q wq).segment (.quiet k)).writes σ = ∅ ∧
+    ((WholeLaunch.ctaProgram c q wq).segment .done).run σ = some σ ∧
+    ((WholeLaunch.ctaProgram c q wq).segment .done).reads σ = ∅ ∧
+    ((WholeLaunch.ctaProgram c q wq).segment .done).writes σ = ∅ :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The events the launch's CTA program issues for a cursor's event sequence: each event,
-the b1 quiet after the fence release, then the exit release. -/
-def wholeIssue (c : Bool) (q : Route 2) (evs : List Emission) : List Emission :=
-  evs.flatMap (fun x => if fenceRelease x then [x, WholeLaunch.quietWait c q] else [x]) ++
+the b1 quiet after the fence release (when `wq`), then the exit release. -/
+def wholeIssue (wq c : Bool) (q : Route 2) (evs : List Emission) : List Emission :=
+  evs.flatMap (fun x => if wq && fenceRelease x then [x, WholeLaunch.quietWait c q] else [x]) ++
     [HostReturnGrid.ctaExit q]
 
 /-- **The launch's CTA plan.** Around the projection's CTA plan without the quiet, the
-launch's CTA program issues exactly `HostReturnGrid.ctaCode` at the same geometry with the
-quiet, except that the b1 quiet is the CTA-collective `WholeLaunch.quietWait`. That quiet
+launch's CTA program issues exactly `HostReturnGrid.ctaCode` at the same geometry and the same
+`withQuiet`, except that the b1 quiet is the CTA-collective `WholeLaunch.quietWait`. That quiet
 has the same event as the projection's thread-0 quiet; only its actor differs. -/
-theorem whole_issue (c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Nat → Nat → Nat) :
-    let p : GridCompleted.Params := { geom c bank roundCount count with withQuiet := Bool.true }
-    wholeIssue c q ((geom c bank roundCount count).ctaCode q) =
+theorem whole_issue (wq c : Bool) (q : Route 2) (bank roundCount : Nat) (count : Nat → Nat → Nat) :
+    let p : GridCompleted.Params := { geom c bank roundCount count with withQuiet := wq }
+    wholeIssue wq c q ((geom c bank roundCount count).ctaCode q) =
       [GridCompleted.Params.arrive q, GridCompleted.Params.atPhase q 1,
         GridCompleted.Params.issue q (p.dataTx q)] ++
       (if c then [] else [GridCompleted.Params.issue q (p.headerTx q)]) ++
-      [GridCompleted.Params.fence q, WholeLaunch.quietWait c q, GridCompleted.Params.arrive q,
+      [GridCompleted.Params.fence q] ++ (if wq then [WholeLaunch.quietWait c q] else []) ++
+      [GridCompleted.Params.arrive q,
         GridCompleted.Params.atPhase q 2, p.notify q, p.waitFor q, HostReturnGrid.ctaExit q] ∧
     HostReturnGrid.ctaCode p q =
       [GridCompleted.Params.arrive q, GridCompleted.Params.atPhase q 1,
         GridCompleted.Params.issue q (p.dataTx q)] ++
       (if c then [] else [GridCompleted.Params.issue q (p.headerTx q)]) ++
-      [GridCompleted.Params.fence q, p.quietWait q, GridCompleted.Params.arrive q,
+      [GridCompleted.Params.fence q] ++ (if wq then [p.quietWait q] else []) ++
+      [GridCompleted.Params.arrive q,
         GridCompleted.Params.atPhase q 2, p.notify q, p.waitFor q, HostReturnGrid.ctaExit q] ∧
     (WholeLaunch.quietWait c q).event = (p.quietWait q).event := by
-  cases c <;> exact ⟨rfl, rfl, rfl⟩
+  cases c <;> cases wq <;> exact ⟨rfl, rfl, rfl⟩
 
 end
 

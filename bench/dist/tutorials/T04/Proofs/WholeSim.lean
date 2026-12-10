@@ -30,6 +30,11 @@ the step of the other under the same `Choice`.
   runs from the initial states, together with equal completion and, at completion, equal
   cells.
 
+The simulation is stated for both values of the b1 quiet flag `wq`: the whole launch with
+`withQuiet = wq` against the projection `projQ wq` with the same flag. `wq = true` is the
+launch of the K6 row (`projQ Bool.true` is `WholeInit.proj`); `wq = false` is the drop-quiet
+mutation used by `WholeDrop`.
+
 `Admissible` collects the hypotheses: the tier-A geometry fits, the round count fits the
 signal operand, two ranks, CTA entry views, and a cell writer that keeps the rank count
 (`KeepsRanks`). `admissible_example` shows they hold together.
@@ -354,7 +359,12 @@ and `send` rows. -/
 def Input (q : Route 2) (y : Addr) : Prop :=
   y.space = .global q.1.val ∧ (y.region = ⟨"sum"⟩ ∨ y.region = ⟨"recv"⟩ ∨ y.region = ⟨"send"⟩)
 
-variable {c : Bool} {bank roundCount : Nat} {count : Nat → Nat → Nat}
+/-- The projection at the launch geometry, with the b1 quiet (`wq`) or without it (the
+drop-quiet mutation). `projQ Bool.true` is `WholeInit.proj`. -/
+abbrev projQ (wq c : Bool) (bank roundCount : Nat) (count : Nat → Nat → Nat) : GridCompleted.Params :=
+  { geom c bank roundCount count with withQuiet := wq }
+
+variable {wq c : Bool} {bank roundCount : Nat} {count : Nat → Nat → Nat}
 
 theorem stage_region {q : Route 2} {y : Addr} (h : y ∈ stageCells c bank count q) :
     y.region = ⟨"splits_src"⟩ ∨ y.region = ⟨"src"⟩ := by
@@ -370,23 +380,23 @@ theorem stage_not_input {q q' : Route 2} {y : Addr} (h : y ∈ stageCells c bank
   rintro ⟨-, r | r | r⟩ <;> rcases stage_region h with s | s <;> rw [r] at s <;> simp at s
 
 theorem dst_region {q : Route 2} {y : Addr} :
-    (y ∈ ((proj c bank roundCount count).dataTx q).dst → y.region = ⟨"dst"⟩) ∧
-    (y ∈ ((proj c bank roundCount count).headerTx q).dst → y.region = ⟨"splits_dst"⟩) := by
+    (y ∈ ((projQ wq c bank roundCount count).dataTx q).dst → y.region = ⟨"dst"⟩) ∧
+    (y ∈ ((projQ wq c bank roundCount count).headerTx q).dst → y.region = ⟨"splits_dst"⟩) := by
   constructor <;> intro h <;>
     simp only [GridCompleted.Params.dataTx, GridCompleted.Params.headerTx, Delivered.transfer,
       List.mem_map, List.mem_range] at h <;> obtain ⟨_, _, rfl⟩ := h <;> rfl
 
 theorem dst_not_input {q q' : Route 2} {y : Addr}
-    (h : y ∈ ((proj c bank roundCount count).dataTx q').dst ∨ y ∈ ((proj c bank roundCount count).headerTx q').dst) :
+    (h : y ∈ ((projQ wq c bank roundCount count).dataTx q').dst ∨ y ∈ ((projQ wq c bank roundCount count).headerTx q').dst) :
     ¬ Input q y := by
   rintro ⟨-, r | r | r⟩ <;> rcases h with h | h <;>
-    (first | (have := (dst_region (c := c) (bank := bank) (roundCount := roundCount) (count := count)).1 h)
-           | (have := (dst_region (c := c) (bank := bank) (roundCount := roundCount) (count := count)).2 h)) <;>
+    (first | (have := (dst_region (wq := wq) (c := c) (bank := bank) (roundCount := roundCount) (count := count)).1 h)
+           | (have := (dst_region (wq := wq) (c := c) (bank := bank) (roundCount := roundCount) (count := count)).2 h)) <;>
     rw [r] at this <;> simp at this
 
 theorem src_stage {q : Route 2} {y : Addr}
-    (h : y ∈ ((proj c bank roundCount count).dataTx q).src ∨
-      (c = Bool.false ∧ y ∈ ((proj c bank roundCount count).headerTx q).src)) :
+    (h : y ∈ ((projQ wq c bank roundCount count).dataTx q).src ∨
+      (c = Bool.false ∧ y ∈ ((projQ wq c bank roundCount count).headerTx q).src)) :
     y ∈ stageCells c bank count q := by
   rw [stageCells_source c bank roundCount count q]
   rcases h with h | ⟨rfl, h⟩
@@ -407,14 +417,14 @@ theorem host_of_rank {a : Agent} {d : Fin 2} (h : HostReturnGrid.hostRank 2 a = 
 
 /-- Which emission of the projection's CTA plan, by its event. -/
 private theorem plan_events {a : Agent} {x : Emission}
-    (hx : x ∈ HostReturnGrid.plan (proj c bank roundCount count) a) :
+    (hx : x ∈ HostReturnGrid.plan (projQ wq c bank roundCount count) a) :
     (∃ q, a = Delivered.owner q ∧
       (x = GridCompleted.Params.arrive q ∨ x = GridCompleted.Params.atPhase q 1 ∨
-       x = GridCompleted.Params.issue q ((proj c bank roundCount count).dataTx q) ∨
-       (c = Bool.false ∧ x = GridCompleted.Params.issue q ((proj c bank roundCount count).headerTx q)) ∨
-       x = GridCompleted.Params.fence q ∨ x = (proj c bank roundCount count).quietWait q ∨
-       x = GridCompleted.Params.atPhase q 2 ∨ x = (proj c bank roundCount count).notify q ∨
-       x = (proj c bank roundCount count).waitFor q ∨ x = HostReturnGrid.ctaExit q)) ∨
+       x = GridCompleted.Params.issue q ((projQ wq c bank roundCount count).dataTx q) ∨
+       (c = Bool.false ∧ x = GridCompleted.Params.issue q ((projQ wq c bank roundCount count).headerTx q)) ∨
+       x = GridCompleted.Params.fence q ∨ x = (projQ wq c bank roundCount count).quietWait q ∨
+       x = GridCompleted.Params.atPhase q 2 ∨ x = (projQ wq c bank roundCount count).notify q ∨
+       x = (projQ wq c bank roundCount count).waitFor q ∨ x = HostReturnGrid.ctaExit q)) ∨
     (∃ d : Fin 2, a = HostReturnGrid.hostActor d ∧ x = HostReturnGrid.hostJoin 2 d) := by
   unfold HostReturnGrid.plan at hx
   split at hx
@@ -429,7 +439,7 @@ private theorem plan_events {a : Agent} {x : Emission}
 /-- **Cells of the projection's plan.** Every event of the projection's plan writes only
 signal and join words. It reads only those, and, for an initiation by CTA `q`, the CTA's own
 staged cells. -/
-theorem plan_cells {a : Agent} {x : Emission} (hx : x ∈ HostReturnGrid.plan (proj c bank roundCount count) a) :
+theorem plan_cells {a : Agent} {x : Emission} (hx : x ∈ HostReturnGrid.plan (projQ wq c bank roundCount count) a) :
     (∀ y ∈ writeAddrs x, Signal y) ∧
     (∀ y ∈ fireAddrs x, Signal y ∨
       ∃ q t, a = Delivered.owner q ∧ x.event = .initiate t ∧ y ∈ stageCells c bank count q) := by
@@ -453,9 +463,9 @@ theorem plan_cells {a : Agent} {x : Emission} (hx : x ∈ HostReturnGrid.plan (p
 
 /-- The projection's only initiations are its CTAs' own transfers. -/
 theorem plan_initiate {a : Agent} {x : Emission} {t : Transfer}
-    (hx : x ∈ HostReturnGrid.plan (proj c bank roundCount count) a) (ht : x.event = .initiate t) :
+    (hx : x ∈ HostReturnGrid.plan (projQ wq c bank roundCount count) a) (ht : x.event = .initiate t) :
     ∃ q, a = Delivered.owner q ∧ x.actor = Delivered.owner q ∧
-      (t = (proj c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (proj c bank roundCount count).headerTx q)) := by
+      (t = (projQ wq c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (projQ wq c bank roundCount count).headerTx q)) := by
   rcases plan_events hx with ⟨q, ha, h⟩ | ⟨d, ha, rfl⟩
   · rcases h with rfl | rfl | rfl | ⟨hc, rfl⟩ | rfl | rfl | rfl | rfl | rfl | rfl <;>
       simp [GridCompleted.Params.arrive, GridCompleted.Params.atPhase,
@@ -467,7 +477,7 @@ theorem plan_initiate {a : Agent} {x : Emission} {t : Transfer}
   · simp [HostReturnGrid.hostJoin, HostReturnGrid.joinBookkeeping, CurrentStreamOrder.Bookkeeping.acquire] at ht
 
 private theorem tx_facts {q : Route 2} {t : Transfer}
-    (ht : t = (proj c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (proj c bank roundCount count).headerTx q)) :
+    (ht : t = (projQ wq c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (projQ wq c bank roundCount count).headerTx q)) :
     t.nbi = Bool.true ∧ t.completion = some ⟨.delivered (Delivered.owner q), .add, 1, .shmem .release⟩ := by
   rcases ht with rfl | ⟨-, rfl⟩ <;> exact ⟨rfl, rfl⟩
 
@@ -486,13 +496,13 @@ theorem access_fire {e : Emission} {k : AccessKind} {x : Addr} {m : Mode}
 /-- The projection's accesses of one occurrence, read off its plan, its host read segments and
 its transfers. -/
 theorem occ_access {reach : ShmemReach} {w : CellWrites} {init : DistState} {cs : Schedule} {f : Config Nat}
-    (run : Run (HostReturnGrid.launch (proj c bank roundCount count) reach w)
-      ((HostReturnGrid.launch (proj c bank roundCount count) reach w).initial init) cs f)
+    (run : Run (HostReturnGrid.launch (projQ wq c bank roundCount count) reach w)
+      ((HostReturnGrid.launch (projQ wq c bank roundCount count) reach w).initial init) cs f)
     {u : Occurrence} (hu : u ∈ f.history) {x : Addr} {k : AccessKind} {m : Mode} (hacc : u.access x k m) :
-    Signal x ∨ (∃ d : Fin 2, x ∈ HostReturnGrid.hostReadSet (proj c bank roundCount count) d) ∨
-    (∃ q, x ∈ ((proj c bank roundCount count).dataTx q).dst ∨ x ∈ ((proj c bank roundCount count).headerTx q).dst) ∨
+    Signal x ∨ (∃ d : Fin 2, x ∈ HostReturnGrid.hostReadSet (projQ wq c bank roundCount count) d) ∨
+    (∃ q, x ∈ ((projQ wq c bank roundCount count).dataTx q).dst ∨ x ∈ ((projQ wq c bank roundCount count).headerTx q).dst) ∨
     (k = .load ∧ ∃ q t st, u = .delivered (Delivered.owner q) t st ∧
-      (t = (proj c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (proj c bank roundCount count).headerTx q)) ∧
+      (t = (projQ wq c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (projQ wq c bank roundCount count).headerTx q)) ∧
       x ∈ t.src) := by
   cases u with
   | segment a rs ws =>
@@ -538,12 +548,12 @@ staged state was built against: no signal or join word, host read, transfer dest
 other CTA's source is a staged cell. -/
 theorem proj_stage_access (fits : (geom c bank roundCount count).FitsCapacity)
     {reach : ShmemReach} {w : CellWrites} {init : DistState} {cs : Schedule} {f : Config Nat}
-    (run : Run (HostReturnGrid.launch (proj c bank roundCount count) reach w)
-      ((HostReturnGrid.launch (proj c bank roundCount count) reach w).initial init) cs f)
+    (run : Run (HostReturnGrid.launch (projQ wq c bank roundCount count) reach w)
+      ((HostReturnGrid.launch (projQ wq c bank roundCount count) reach w).initial init) cs f)
     {u : Occurrence} (hu : u ∈ f.history) {x : Addr} {k : AccessKind} {m : Mode} (hacc : u.access x k m)
     {q : Route 2} (hx : x ∈ stageCells c bank count q) :
     k = .load ∧ ∃ t st, u = .delivered (Delivered.owner q) t st ∧
-      (t = (proj c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (proj c bank roundCount count).headerTx q)) := by
+      (t = (projQ wq c bank roundCount count).dataTx q ∨ (c = Bool.false ∧ t = (projQ wq c bank roundCount count).headerTx q)) := by
   have apart := stageCells_apart c bank roundCount count fits hx
   rcases occ_access run hu hacc with hs | ⟨d, hd⟩ | ⟨q', hd | hd⟩ | ⟨hk, q', t, st, rfl, ht, hsrc⟩
   · exact absurd hx (signal_not_stage hs q)
@@ -753,29 +763,29 @@ theorem stage_run (fits : (geom c bank roundCount count).FitsCapacity) (bound : 
 
 /-! ### The simulation relation -/
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- The projection's CTA plan of `q`, with the quiet. -/
-abbrev projCode (q : Route 2) : List Emission := HostReturnGrid.ctaCode (proj c bank roundCount count) q
+abbrev projCode (q : Route 2) : List Emission := HostReturnGrid.ctaCode (projQ wq c bank roundCount count) q
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- The whole launch's event against the projection's at the same position: the same, or the
 two b1 quiets. -/
 def EmMatch (q : Route 2) (x y : Emission) : Prop :=
-  x = y ∨ (x = WholeLaunch.quietWait c q ∧ y = (proj c bank roundCount count).quietWait q)
+  x = y ∨ (x = WholeLaunch.quietWait c q ∧ y = (projQ wq c bank roundCount count).quietWait q)
 
 theorem quiet_event (q : Route 2) :
-    (WholeLaunch.quietWait c q).event = ((proj c bank roundCount count).quietWait q).event := by
+    (WholeLaunch.quietWait c q).event = ((projQ wq c bank roundCount count).quietWait q).event := by
   simp [WholeLaunch.quietWait, GridCompleted.Params.quietWait, WholeLaunch.quietTarget_eq,
     GridCompleted.Params.putsThreshold, geom]
 
-theorem EmMatch.events {q : Route 2} {x y : Emission} (h : EmMatch c bank roundCount count q x y) :
+theorem EmMatch.events {q : Route 2} {x y : Emission} (h : EmMatch wq c bank roundCount count q x y) :
     x = y ∨ (x.event = y.event ∧ x.data = y.data ∧ x.event.accesses = [] ∧
       ∃ cn cmp n m, x.event = .wait cn cmp n m) := by
   rcases h with h | ⟨rfl, rfl⟩
   · exact Or.inl h
   · exact Or.inr ⟨quiet_event q, rfl, rfl, _, _, _, _, rfl⟩
 
-theorem EmMatch.strong {q : Route 2} {x y : Emission} (h : EmMatch c bank roundCount count q x y) :
+theorem EmMatch.strong {q : Route 2} {x y : Emission} (h : EmMatch wq c bank roundCount count q x y) :
     x = y ∨ (x.actor.rankOf = y.actor.rankOf ∧ ∃ d cmp n o, x.event = .wait (.delivered d) cmp n (.shmem o)) := by
   rcases h with h | ⟨rfl, rfl⟩
   · exact Or.inl h
@@ -783,13 +793,13 @@ theorem EmMatch.strong {q : Route 2} {x y : Emission} (h : EmMatch c bank roundC
       Delivered.owner, Agent.rankOf], _, _, _, _, rfl⟩
 
 theorem issue_match (q : Route 2) :
-    List.Forall₂ (EmMatch c bank roundCount count q)
-      (wholeIssue c q ((geom c bank roundCount count).ctaCode q)) (projCode c bank roundCount count q) := by
-  obtain ⟨h1, h2, -⟩ := whole_issue c q bank roundCount count
+    List.Forall₂ (EmMatch wq c bank roundCount count q)
+      (wholeIssue wq c q ((geom c bank roundCount count).ctaCode q)) (projCode wq c bank roundCount count q) := by
+  obtain ⟨h1, h2, -⟩ := whole_issue wq c q bank roundCount count
   rw [h1]
-  show List.Forall₂ (EmMatch c bank roundCount count q) _ (HostReturnGrid.ctaCode (proj c bank roundCount count) q)
+  show List.Forall₂ (EmMatch wq c bank roundCount count q) _ (HostReturnGrid.ctaCode (projQ wq c bank roundCount count) q)
   erw [h2]
-  cases c <;> simp only [Bool.false_eq_true, ite_true, ite_false, List.cons_append, List.nil_append,
+  cases c <;> cases wq <;> simp only [Bool.false_eq_true, ite_true, ite_false, List.cons_append, List.nil_append,
     List.append_nil] <;>
     repeat' (first
       | exact List.Forall₂.nil
@@ -797,18 +807,18 @@ theorem issue_match (q : Route 2) :
       | refine List.Forall₂.cons (Or.inl rfl) ?_)
 
 theorem wholeIssue_cons (q : Route 2) (x : Emission) (R : List Emission) :
-    wholeIssue c q (x :: R) =
-      x :: ((if fenceRelease x then [WholeLaunch.quietWait c q] else []) ++ wholeIssue c q R) := by
+    wholeIssue wq c q (x :: R) =
+      x :: ((if wq && fenceRelease x then [WholeLaunch.quietWait c q] else []) ++ wholeIssue wq c q R) := by
   unfold wholeIssue
-  by_cases h : fenceRelease x <;> simp [h, List.flatMap_cons]
+  cases wq <;> by_cases h : fenceRelease x <;> simp [h, List.flatMap_cons]
 
-theorem wholeIssue_nil (q : Route 2) : wholeIssue c q [] = [HostReturnGrid.ctaExit q] := by
+theorem wholeIssue_nil (q : Route 2) : wholeIssue wq c q [] = [HostReturnGrid.ctaExit q] := by
   simp [wholeIssue]
 
 theorem head_match {q : Route 2} {x : Emission} {R L : List Emission}
-    (h : List.Forall₂ (EmMatch c bank roundCount count q) (x :: R) L) :
-    ∃ y tl, L = y :: tl ∧ EmMatch c bank roundCount count q x y ∧
-      List.Forall₂ (EmMatch c bank roundCount count q) R tl := by
+    (h : List.Forall₂ (EmMatch wq c bank roundCount count q) (x :: R) L) :
+    ∃ y tl, L = y :: tl ∧ EmMatch wq c bank roundCount count q x y ∧
+      List.Forall₂ (EmMatch wq c bank roundCount count q) R tl := by
   obtain ⟨y, tl, hm, ht, rfl⟩ := List.forall₂_cons_left_iff.mp h
   exact ⟨y, tl, rfl, hm, ht⟩
 
@@ -842,44 +852,44 @@ theorem Rest.move {q : Route 2} {τ τ' : DistState} {k : Cursor} {R : List Emis
 def Fresh (σ : DistState) (q : Route 2) (τ : DistState) : Prop :=
   DistState.SameLocal (agentOf q) σ τ ∧ ∀ y, Input q y → τ.cell y = σ.cell y
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- The two programs of CTA `q`, position by position. -/
 inductive CtaRel (σ : DistState) (q : Route 2) (τ : DistState) :
     Option (Cursor WholeLaunch.PC) → Option (Cursor Nat) → Prop
   | pre (fresh : Fresh σ q τ) :
       CtaRel σ q τ (some (.ready (.src (WholeLaunch.body c 2).start))) (some (.ready 0))
   | src {i : Nat} {k : Cursor} {R : List Emission} (pos : 0 < i) (rest : Rest q τ k R)
-      (plan : List.Forall₂ (EmMatch c bank roundCount count q) (wholeIssue c q R)
-        ((projCode c bank roundCount count q).drop i)) :
+      (plan : List.Forall₂ (EmMatch wq c bank roundCount count q) (wholeIssue wq c q R)
+        ((projCode wq c bank roundCount count q).drop i)) :
       CtaRel σ q τ (some (.ready (.src k))) (some (.ready i))
   | fire {i : Nat} {k : Cursor} {x y : Emission} {R : List Emission} (rest : Rest q τ k R)
-      (plan : List.Forall₂ (EmMatch c bank roundCount count q) (wholeIssue c q (x :: R))
-        ((projCode c bank roundCount count q).drop i))
-      (hy : (projCode c bank roundCount count q)[i]? = some y) (hm : EmMatch c bank roundCount count q x y) :
-      CtaRel σ q τ (some (.waiting x [] (if fenceRelease x then fun _ => .quiet k else fun _ => .src k)))
+      (plan : List.Forall₂ (EmMatch wq c bank roundCount count q) (wholeIssue wq c q (x :: R))
+        ((projCode wq c bank roundCount count q).drop i))
+      (hy : (projCode wq c bank roundCount count q)[i]? = some y) (hm : EmMatch wq c bank roundCount count q x y) :
+      CtaRel σ q τ (some (.waiting x [] (if wq && fenceRelease x then fun _ => .quiet k else fun _ => .src k)))
         (some (.waiting y [] (fun _ => i + 1)))
   | quiet {i : Nat} {k : Cursor} {R : List Emission} (pos : 0 < i) (rest : Rest q τ k R)
-      (plan : List.Forall₂ (EmMatch c bank roundCount count q) (WholeLaunch.quietWait c q :: wholeIssue c q R)
-        ((projCode c bank roundCount count q).drop i)) :
+      (plan : List.Forall₂ (EmMatch wq c bank roundCount count q) (WholeLaunch.quietWait c q :: wholeIssue wq c q R)
+        ((projCode wq c bank roundCount count q).drop i)) :
       CtaRel σ q τ (some (.ready (.quiet k))) (some (.ready i))
   | quietFire {i : Nat} {k : Cursor} {y : Emission} {R : List Emission} (rest : Rest q τ k R)
-      (plan : List.Forall₂ (EmMatch c bank roundCount count q) (WholeLaunch.quietWait c q :: wholeIssue c q R)
-        ((projCode c bank roundCount count q).drop i))
-      (hy : (projCode c bank roundCount count q)[i]? = some y)
-      (hm : EmMatch c bank roundCount count q (WholeLaunch.quietWait c q) y) :
+      (plan : List.Forall₂ (EmMatch wq c bank roundCount count q) (WholeLaunch.quietWait c q :: wholeIssue wq c q R)
+        ((projCode wq c bank roundCount count q).drop i))
+      (hy : (projCode wq c bank roundCount count q)[i]? = some y)
+      (hm : EmMatch wq c bank roundCount count q (WholeLaunch.quietWait c q) y) :
       CtaRel σ q τ (some (.waiting (WholeLaunch.quietWait c q) [] (fun _ => .src k)))
         (some (.waiting y [] (fun _ => i + 1)))
-  | exitFire {i : Nat} (plan : (projCode c bank roundCount count q).drop i = [HostReturnGrid.ctaExit q]) :
+  | exitFire {i : Nat} (plan : (projCode wq c bank roundCount count q).drop i = [HostReturnGrid.ctaExit q]) :
       CtaRel σ q τ (some (.waiting (HostReturnGrid.ctaExit q) [] (fun _ => .done)))
         (some (.waiting (HostReturnGrid.ctaExit q) [] (fun _ => i + 1)))
-  | done {i : Nat} (pos : 0 < i) (plan : (projCode c bank roundCount count q).drop i = []) :
+  | done {i : Nat} (pos : 0 < i) (plan : (projCode wq c bank roundCount count q).drop i = []) :
       CtaRel σ q τ (some (.ready .done)) (some (.ready i))
   | fin : CtaRel σ q τ none none
 
 theorem CtaRel.move {σ : DistState} {q : Route 2} {τ τ' : DistState} {cw : Option (Cursor WholeLaunch.PC)}
-    {cp : Option (Cursor Nat)} (h : CtaRel c bank roundCount count σ q τ cw cp)
+    {cp : Option (Cursor Nat)} (h : CtaRel wq c bank roundCount count σ q τ cw cp)
     (hl : DistState.SameLocal (agentOf q) τ τ') (hi : ∀ y, Input q y → τ'.cell y = τ.cell y) :
-    CtaRel c bank roundCount count σ q τ' cw cp := by
+    CtaRel wq c bank roundCount count σ q τ' cw cp := by
   cases h with
   | pre fresh => exact .pre ⟨sameLocal_trans fresh.1 hl, fun y hy => (hi y hy).trans (fresh.2 y hy)⟩
   | src pos rest plan => exact .src pos (rest.move hl) plan
@@ -942,7 +952,7 @@ theorem firstOf_empty {h : List Occurrence} {a : Agent} {r w : Set Addr} (hr : r
   obtain ⟨-, rfl, rfl⟩ := e
   simp [hr, hw] at hne
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- **The simulation relation** between a configuration of the whole launch from `σ` and one
 of the projection from `stage σ`. The histories agree position by position up to segment
 footprints and the quiet's actor, and the pending transfers are the same. Memory is equal
@@ -957,7 +967,7 @@ structure Sim (σ : DistState) (sw : Config WholeLaunch.PC) (sp : Config Nat) : 
   same : ∀ y, (∀ q, sp.pc (Delivered.owner q) = some (.ready 0) → y ∉ stageCells c bank count q) →
     sw.mem.cell y = sp.mem.cell y
   staged : ∀ q, ∀ y ∈ stageCells c bank count q, sp.mem.cell y = stageValue c bank count σ q y
-  cta : ∀ q : Route 2, CtaRel c bank roundCount count σ q sw.mem (sw.pc (Delivered.owner q)) (sp.pc (Delivered.owner q))
+  cta : ∀ q : Route 2, CtaRel wq c bank roundCount count σ q sw.mem (sw.pc (Delivered.owner q)) (sp.pc (Delivered.owner q))
   host : ∀ d : Fin 2, HostRel d (sw.pc (HostReturnGrid.hostActor d)) (sp.pc (HostReturnGrid.hostActor d))
   other : ∀ a, GridCompleted.Params.agentRoute 2 a = none → HostReturnGrid.hostRank 2 a = none →
     sw.pc a = none ∧ sp.pc a = none
@@ -980,15 +990,15 @@ structure Admissible (σ : DistState) (w : CellWrites) : Prop where
     entry c q bank roundCount (mstOf c count q) (rowsOf c count q) (recvOf count q) b
   keeps : KeepsRanks w
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- The whole launch. -/
 abbrev wholeL (reach : ShmemReach) (w : CellWrites) : Launch WholeLaunch.PC :=
-  WholeLaunch.launch (proj c bank roundCount count) reach w
+  WholeLaunch.launch (projQ wq c bank roundCount count) reach w
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- The projection. -/
 abbrev projL (reach : ShmemReach) (w : CellWrites) : Launch Nat :=
-  HostReturnGrid.launch (proj c bank roundCount count) reach w
+  HostReturnGrid.launch (projQ wq c bank roundCount count) reach w
 
 
 /-! ### The two programs, agent by agent -/
@@ -1002,16 +1012,16 @@ theorem owner_inj {q q' : Route 2} (h : Delivered.owner q = Delivered.owner q') 
   exact (Option.some.inj this).symm
 
 theorem w_owner (q : Route 2) :
-    (wholeL c bank roundCount count reach w).program (Delivered.owner q) = WholeLaunch.ctaProgram c q :=
-  WholeLaunch.program_owner (proj c bank roundCount count) reach w q
+    (wholeL wq c bank roundCount count reach w).program (Delivered.owner q) = WholeLaunch.ctaProgram c q wq :=
+  WholeLaunch.program_owner (projQ wq c bank roundCount count) reach w q
 
 theorem w_host (d : Fin 2) :
-    (wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d) =
-      WholeLaunch.hostProgram (proj c bank roundCount count) d :=
-  WholeLaunch.program_host (proj c bank roundCount count) reach w d
+    (wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d) =
+      WholeLaunch.hostProgram (projQ wq c bank roundCount count) d :=
+  WholeLaunch.program_host (projQ wq c bank roundCount count) reach w d
 
 theorem p_seg_owner (q : Route 2) (n : Nat) :
-    ((projL c bank roundCount count reach w).program (Delivered.owner q)).segment n =
+    ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).segment n =
       ⟨Delivered.owner q, some, fun _ => ∅, fun _ => ∅⟩ := rfl
 
 private theorem p_next_owner' (p : GridCompleted.Params) (q : Route p.W) (n : Nat) (τ : DistState) :
@@ -1024,11 +1034,11 @@ private theorem p_next_owner' (p : GridCompleted.Params) (q : Route p.W) (n : Na
   split <;> (rename_i heq; rw [heq])
 
 theorem p_next_owner (q : Route 2) (n : Nat) (τ : DistState) :
-    ((projL c bank roundCount count reach w).program (Delivered.owner q)).next n τ =
-      match (projCode c bank roundCount count q)[n]? with
+    ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next n τ =
+      match (projCode wq c bank roundCount count q)[n]? with
       | some e => .emitGroup e [] (fun _ => n + 1)
       | none => .finish :=
-  p_next_owner' (proj c bank roundCount count) q n τ
+  p_next_owner' (projQ wq c bank roundCount count) q n τ
 
 private theorem host_seg' (p : GridCompleted.Params) (d : Fin p.W) (n : Nat) :
     ((WholeLaunch.launch p reach w).program (HostReturnGrid.hostActor d)).segment (.host n) =
@@ -1038,9 +1048,9 @@ private theorem host_seg' (p : GridCompleted.Params) (d : Fin p.W) (n : Nat) :
   split <;> rfl
 
 theorem host_seg (d : Fin 2) (n : Nat) :
-    ((wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n) =
-      ((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n :=
-  host_seg' (proj c bank roundCount count) d n
+    ((wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n) =
+      ((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n :=
+  host_seg' (projQ wq c bank roundCount count) d n
 
 private theorem p_next_host' (p : GridCompleted.Params) (d : Fin p.W) (n : Nat) (τ : DistState) :
     ((HostReturnGrid.launch p reach w).program (HostReturnGrid.hostActor d)).next n τ =
@@ -1052,46 +1062,46 @@ private theorem p_next_host' (p : GridCompleted.Params) (d : Fin p.W) (n : Nat) 
   split <;> (rename_i heq; rw [heq])
 
 theorem host_next (d : Fin 2) (n : Nat) (τ τ' : DistState) :
-    (((wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).next (.host n) τ =
+    (((wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).next (.host n) τ =
       match (HostReturnGrid.hostCode 2 d)[n]? with
       | some e => .emitGroup e [] (fun _ => .host (n + 1))
       | none => .finish) ∧
-    (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).next n τ' =
+    (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).next n τ' =
       match (HostReturnGrid.hostCode 2 d)[n]? with
       | some e => .emitGroup e [] (fun _ => n + 1)
       | none => .finish) := by
   constructor
   · rw [w_host]; rfl
-  · exact p_next_host' (proj c bank roundCount count) d n τ'
+  · exact p_next_host' (projQ wq c bank roundCount count) d n τ'
 
 private theorem w_start_owner' (p : GridCompleted.Params) (q : Route p.W) :
     (WholeLaunch.launch p reach w).start (Delivered.owner q) = some (.src (WholeLaunch.body p.combine p.W).start) := by
   simp [WholeLaunch.launch, GridCompleted.Params.agentRoute_owner]
 
 theorem w_start_owner (q : Route 2) :
-    (wholeL c bank roundCount count reach w).start (Delivered.owner q) = some (.src (WholeLaunch.body c 2).start) :=
-  w_start_owner' (proj c bank roundCount count) q
+    (wholeL wq c bank roundCount count reach w).start (Delivered.owner q) = some (.src (WholeLaunch.body c 2).start) :=
+  w_start_owner' (projQ wq c bank roundCount count) q
 
 private theorem w_start_host' (p : GridCompleted.Params) (d : Fin p.W) :
     (WholeLaunch.launch p reach w).start (HostReturnGrid.hostActor d) = some (.host 0) := by
   simp [WholeLaunch.launch, HostReturnGrid.agentRoute_hostActor, HostReturnGrid.hostRank_hostActor]
 
-theorem w_start_host (d : Fin 2) : (wholeL c bank roundCount count reach w).start (HostReturnGrid.hostActor d) = some (.host 0) :=
-  w_start_host' (proj c bank roundCount count) d
+theorem w_start_host (d : Fin 2) : (wholeL wq c bank roundCount count reach w).start (HostReturnGrid.hostActor d) = some (.host 0) :=
+  w_start_host' (projQ wq c bank roundCount count) d
 
 private theorem p_start_owner' (p : GridCompleted.Params) (q : Route p.W) :
     (HostReturnGrid.launch p reach w).start (Delivered.owner q) = some 0 := by
   simp [HostReturnGrid.launch, GridCompleted.Params.agentRoute_owner]
 
-theorem p_start_owner (q : Route 2) : (projL c bank roundCount count reach w).start (Delivered.owner q) = some 0 :=
-  p_start_owner' (proj c bank roundCount count) q
+theorem p_start_owner (q : Route 2) : (projL wq c bank roundCount count reach w).start (Delivered.owner q) = some 0 :=
+  p_start_owner' (projQ wq c bank roundCount count) q
 
 private theorem p_start_host' (p : GridCompleted.Params) (d : Fin p.W) :
     (HostReturnGrid.launch p reach w).start (HostReturnGrid.hostActor d) = some 0 := by
   simp [HostReturnGrid.launch, HostReturnGrid.agentRoute_hostActor, HostReturnGrid.hostRank_hostActor]
 
-theorem p_start_host (d : Fin 2) : (projL c bank roundCount count reach w).start (HostReturnGrid.hostActor d) = some 0 :=
-  p_start_host' (proj c bank roundCount count) d
+theorem p_start_host (d : Fin 2) : (projL wq c bank roundCount count reach w).start (HostReturnGrid.hostActor d) = some 0 :=
+  p_start_host' (projQ wq c bank roundCount count) d
 
 private theorem start_other' (p : GridCompleted.Params) {a : Agent} (h₁ : GridCompleted.Params.agentRoute p.W a = none)
     (h₂ : HostReturnGrid.hostRank p.W a = none) :
@@ -1100,8 +1110,8 @@ private theorem start_other' (p : GridCompleted.Params) {a : Agent} (h₁ : Grid
 
 theorem start_other {a : Agent} (h₁ : GridCompleted.Params.agentRoute 2 a = none)
     (h₂ : HostReturnGrid.hostRank 2 a = none) :
-    (wholeL c bank roundCount count reach w).start a = none ∧ (projL c bank roundCount count reach w).start a = none :=
-  start_other' (proj c bank roundCount count) h₁ h₂
+    (wholeL wq c bank roundCount count reach w).start a = none ∧ (projL wq c bank roundCount count reach w).start a = none :=
+  start_other' (projQ wq c bank roundCount count) h₁ h₂
 
 end programs
 
@@ -1157,20 +1167,20 @@ variable {reach : ShmemReach} {w : CellWrites} {init : DistState} {cs : Schedule
 
 /-- Every pending transfer of the projection is a CTA's own NBI transfer. -/
 theorem proj_pending
-    (run : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs f)
+    (run : Run (projL wq c bank roundCount count reach w) ((projL wq c bank roundCount count reach w).initial init) cs f)
     {o : Outstanding} (ho : o ∈ f.pending) :
     ∃ q, o.owner = Delivered.owner q ∧
-      (o.transfer = (proj c bank roundCount count).dataTx q ∨
-        (c = Bool.false ∧ o.transfer = (proj c bank roundCount count).headerTx q)) ∧ o.values = none := by
+      (o.transfer = (projQ wq c bank roundCount count).dataTx q ∨
+        (c = Bool.false ∧ o.transfer = (projQ wq c bank roundCount count).headerTx q)) ∧ o.values = none := by
   rcases (runTicketsAndDelivered run).1 o ho with ⟨q, h₁, h₂, h₃⟩ | ⟨hc, q, h₁, h₂, h₃⟩
   · exact ⟨q, h₁, Or.inl h₂, h₃⟩
   · exact ⟨q, h₁, Or.inr ⟨hc, h₂⟩, h₃⟩
 
 /-- A cell in flight in the projection is a transfer destination. -/
 theorem proj_inflight
-    (run : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs f)
+    (run : Run (projL wq c bank roundCount count reach w) ((projL wq c bank roundCount count reach w).initial init) cs f)
     {y : Addr} (h : InFlight f.trace y) :
-    ∃ q, y ∈ ((proj c bank roundCount count).dataTx q).dst ∨ y ∈ ((proj c bank roundCount count).headerTx q).dst := by
+    ∃ q, y ∈ ((projQ wq c bank roundCount count).dataTx q).dst ∨ y ∈ ((projQ wq c bank roundCount count).headerTx q).dst := by
   obtain ⟨t, hpos, hy⟩ := h
   have hi : 0 < f.trace.countP (fun x => decide (x.2 = .initiate t)) := by
     unfold Transfer.pending at hpos; omega
@@ -1200,12 +1210,12 @@ theorem walk_nil {cfg : LaunchArgs} {free : Bool} {n : Nat} {k k' : Cursor} {s s
 /-! ### The relation at the start, and after one step of one agent -/
 
 theorem sim_init {σ : DistState} {w : CellWrites} (adm : Admissible c bank roundCount count σ w) (reach : ShmemReach) :
-    Sim c bank roundCount count σ ((wholeL c bank roundCount count reach w).initial σ)
-      ((projL c bank roundCount count reach w).initial (stage c bank count σ)) where
+    Sim wq c bank roundCount count σ ((wholeL wq c bank roundCount count reach w).initial σ)
+      ((projL wq c bank roundCount count reach w).initial (stage c bank count σ)) where
   mach := ⟨List.Forall₂.nil, rfl⟩
   ranks := adm.ranks
   same y hy := by
-    have pc0 (q : Route 2) : ((projL c bank roundCount count reach w).initial (stage c bank count σ)).pc
+    have pc0 (q : Route 2) : ((projL wq c bank roundCount count reach w).initial (stage c bank count σ)).pc
         (Delivered.owner q) = some (.ready 0) := by
       simp only [Launch.initial, p_start_owner, Option.map_some]
     exact (stage_frame c bank count σ (fun q => hy q (pc0 q))).symm
@@ -1226,7 +1236,7 @@ theorem sim_init {σ : DistState} {w : CellWrites} (adm : Admissible c bank roun
 /-- The memory parts of the relation after a step that stages no CTA, from memories updated
 at the same cells with the same values outside staged and input cells. -/
 theorem upd_parts {σ : DistState} {sw : Config WholeLaunch.PC} {sp : Config Nat} {mw mp : DistState}
-    {pp : Agent → Option (Cursor Nat)} {A : Addr → Prop} (hsim : Sim c bank roundCount count σ sw sp)
+    {pp : Agent → Option (Cursor Nat)} {A : Addr → Prop} (hsim : Sim wq c bank roundCount count σ sw sp)
     (hupd : Upd A sw.mem mw sp.mem mp) (hA : ∀ y, A y → ∀ q, y ∉ stageCells c bank count q ∧ ¬ Input q y)
     (hU : ∀ q : Route 2, sp.pc (Delivered.owner q) = some (.ready 0) → pp (Delivered.owner q) = some (.ready 0)) :
     (∀ y, (∀ q : Route 2, pp (Delivered.owner q) = some (.ready 0) → y ∉ stageCells c bank count q) →
@@ -1247,7 +1257,7 @@ theorem upd_parts {σ : DistState} {sw : Config WholeLaunch.PC} {sp : Config Nat
 /-- **One agent's step.** The relation holds after a step of agent `a` that keeps every
 other agent's position and local part. -/
 theorem sim_agent {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Config Nat} {a : Agent}
-    (hsim : Sim c bank roundCount count σ sw sp)
+    (hsim : Sim wq c bank roundCount count σ sw sp)
     (hmach : MachMatch sw'.toMachine sp'.toMachine) (hranks : sw'.mem.numRanks = 2)
     (hsame : ∀ y, (∀ q : Route 2, sp'.pc (Delivered.owner q) = some (.ready 0) → y ∉ stageCells c bank count q) →
       sw'.mem.cell y = sp'.mem.cell y)
@@ -1258,7 +1268,7 @@ theorem sim_agent {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Co
     (hstarted : ∀ o ∈ sp'.pending, ∀ q : Route 2, o.owner = Delivered.owner q →
       sp'.pc (Delivered.owner q) ≠ some (.ready 0))
     (hcta : ∀ q : Route 2, Delivered.owner q = a →
-      CtaRel c bank roundCount count σ q sw'.mem (sw'.pc (Delivered.owner q)) (sp'.pc (Delivered.owner q)))
+      CtaRel wq c bank roundCount count σ q sw'.mem (sw'.pc (Delivered.owner q)) (sp'.pc (Delivered.owner q)))
     (hhost : ∀ d : Fin 2, HostReturnGrid.hostActor d = a →
       HostRel d (sw'.pc (HostReturnGrid.hostActor d)) (sp'.pc (HostReturnGrid.hostActor d)))
     (hoth : GridCompleted.Params.agentRoute 2 a = none → HostReturnGrid.hostRank 2 a = none →
@@ -1266,7 +1276,7 @@ theorem sim_agent {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Co
     {o op : Occurrence} (hhw : sw'.history = sw.history ++ [o]) (hhp : sp'.history = sp.history ++ [op])
     (hm : HistMatch c bank count o op) (hprog : o.program? = some a) (hfirst : FirstOf sw.history o)
     (hself : ∀ q : Route 2, Delivered.owner q = a → sp'.pc (Delivered.owner q) ≠ some (.ready 0)) :
-    Sim c bank roundCount count σ sw' sp' where
+    Sim wq c bank roundCount count σ sw' sp' where
   hist := by rw [hhw, hhp]; exact forall₂_snoc hsim.hist hm
   order := by rw [hhw]; exact stagedFirst_snoc hsim.order hfirst
   pre0 q h o' ho' := by
@@ -1299,7 +1309,7 @@ theorem sim_agent {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Co
 /-- **A step of no agent.** The relation holds after a step that keeps every position and
 every local part. -/
 theorem sim_still {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp)
+    (hsim : Sim wq c bank roundCount count σ sw sp)
     (hmach : MachMatch sw'.toMachine sp'.toMachine) (hranks : sw'.mem.numRanks = 2)
     (hsame : ∀ y, (∀ q : Route 2, sp'.pc (Delivered.owner q) = some (.ready 0) → y ∉ stageCells c bank count q) →
       sw'.mem.cell y = sp'.mem.cell y)
@@ -1310,7 +1320,7 @@ theorem sim_still {σ : DistState} {sw sw' : Config WholeLaunch.PC} {sp sp' : Co
     (hstarted : ∀ o ∈ sp'.pending, o ∈ sp.pending)
     {o : Occurrence} (hdel : ∃ a t s, o = .delivered a t s) (hhw : sw'.history = sw.history ++ [o])
     (hhp : sp'.history = sp.history ++ [o]) :
-    Sim c bank roundCount count σ sw' sp' where
+    Sim wq c bank roundCount count σ sw' sp' where
   hist := by rw [hhw, hhp]; obtain ⟨a, t, s, rfl⟩ := hdel; exact forall₂_snoc hsim.hist ⟨rfl, rfl, rfl⟩
   order := by
     rw [hhw]; refine stagedFirst_snoc hsim.order ?_
@@ -1454,29 +1464,29 @@ theorem run_snoc {P : Type} {l : Launch P} {s t u : Config P} {cs : Schedule} {c
 /-! ### The position relations, inverted -/
 
 theorem CtaRel.ready_p {σ τ : DistState} {q : Route 2} {cw : Option (Cursor WholeLaunch.PC)} {cp : Option (Cursor Nat)}
-    (h : CtaRel c bank roundCount count σ q τ cw cp) {pc : WholeLaunch.PC} (hw : cw = some (.ready pc)) :
+    (h : CtaRel wq c bank roundCount count σ q τ cw cp) {pc : WholeLaunch.PC} (hw : cw = some (.ready pc)) :
     ∃ i, cp = some (.ready i) := by
   subst hw; cases h <;> exact ⟨_, rfl⟩
 
 theorem CtaRel.ready_w {σ τ : DistState} {q : Route 2} {cw : Option (Cursor WholeLaunch.PC)} {cp : Option (Cursor Nat)}
-    (h : CtaRel c bank roundCount count σ q τ cw cp) {i : Nat} (hp : cp = some (.ready i)) :
+    (h : CtaRel wq c bank roundCount count σ q τ cw cp) {i : Nat} (hp : cp = some (.ready i)) :
     ∃ pc, cw = some (.ready pc) := by
   subst hp; cases h <;> exact ⟨_, rfl⟩
 
 theorem CtaRel.waiting_p {σ τ : DistState} {q : Route 2} {cw : Option (Cursor WholeLaunch.PC)} {cp : Option (Cursor Nat)}
-    (h : CtaRel c bank roundCount count σ q τ cw cp) {x : Emission} {t : List Emission}
+    (h : CtaRel wq c bank roundCount count σ q τ cw cp) {x : Emission} {t : List Emission}
     {k : List (Option MemCell) → WholeLaunch.PC} (hw : cw = some (.waiting x t k)) :
     t = [] ∧ ∃ y kp, cp = some (.waiting y [] kp) := by
   subst hw; cases h <;> exact ⟨rfl, _, _, rfl⟩
 
 theorem CtaRel.waiting_w {σ τ : DistState} {q : Route 2} {cw : Option (Cursor WholeLaunch.PC)} {cp : Option (Cursor Nat)}
-    (h : CtaRel c bank roundCount count σ q τ cw cp) {y : Emission} {t : List Emission}
+    (h : CtaRel wq c bank roundCount count σ q τ cw cp) {y : Emission} {t : List Emission}
     {k : List (Option MemCell) → Nat} (hp : cp = some (.waiting y t k)) :
     t = [] ∧ ∃ x kw, cw = some (.waiting x [] kw) := by
   subst hp; cases h <;> exact ⟨rfl, _, _, rfl⟩
 
 theorem CtaRel.none_iff {σ τ : DistState} {q : Route 2} {cw : Option (Cursor WholeLaunch.PC)} {cp : Option (Cursor Nat)}
-    (h : CtaRel c bank roundCount count σ q τ cw cp) : cw = none ↔ cp = none := by
+    (h : CtaRel wq c bank roundCount count σ q τ cw cp) : cw = none ↔ cp = none := by
   cases h <;> simp
 
 theorem HostRel.ready_p {d : Fin 2} {cw : Option (Cursor WholeLaunch.PC)} {cp : Option (Cursor Nat)}
@@ -1532,12 +1542,12 @@ theorem hostActor_inj {d d' : Fin 2} (h : HostReturnGrid.hostActor d = HostRetur
 
 theorem quiet_within (q : Route 2) :
     (WholeLaunch.quietWait c q).actor.within (Delivered.owner q) ∧
-      ((proj c bank roundCount count).quietWait q).actor.within (Delivered.owner q) := by
+      ((projQ wq c bank roundCount count).quietWait q).actor.within (Delivered.owner q) := by
   constructor <;> simp [WholeLaunch.quietWait, GridCompleted.Params.quietWait, GridSignals.elected, Delivered.owner,
     Agent.within, Agent.cta?]
 
 theorem exit_match {q : Route 2} {y : Emission}
-    (h : EmMatch c bank roundCount count q (HostReturnGrid.ctaExit q) y) : y = HostReturnGrid.ctaExit q := by
+    (h : EmMatch wq c bank roundCount count q (HostReturnGrid.ctaExit q) y) : y = HostReturnGrid.ctaExit q := by
   rcases h with h | ⟨h, -⟩
   · exact h.symm
   · have := congrArg Emission.event h
@@ -1547,34 +1557,34 @@ theorem exit_match {q : Route 2} {y : Emission}
 section steps
 variable {σ : DistState} {reach : ShmemReach} {w : CellWrites}
 
-theorem init_eq : (wholeL c bank roundCount count reach w).initialCount = (projL c bank roundCount count reach w).initialCount := by
+theorem init_eq : (wholeL wq c bank roundCount count reach w).initialCount = (projL wq c bank roundCount count reach w).initialCount := by
   funext x; cases x <;> rfl
 
 theorem plan_owner_eq (q : Route 2) :
-    HostReturnGrid.plan (proj c bank roundCount count) (Delivered.owner q) = projCode c bank roundCount count q :=
-  HostReturnGrid.plan_owner (proj c bank roundCount count) q
+    HostReturnGrid.plan (projQ wq c bank roundCount count) (Delivered.owner q) = projCode wq c bank roundCount count q :=
+  HostReturnGrid.plan_owner (projQ wq c bank roundCount count) q
 
 theorem plan_host_eq (d : Fin 2) :
-    HostReturnGrid.plan (proj c bank roundCount count) (HostReturnGrid.hostActor d) = HostReturnGrid.hostCode 2 d :=
-  HostReturnGrid.plan_host (proj c bank roundCount count) d
+    HostReturnGrid.plan (projQ wq c bank roundCount count) (HostReturnGrid.hostActor d) = HostReturnGrid.hostCode 2 d :=
+  HostReturnGrid.plan_host (projQ wq c bank roundCount count) d
 
 /-- **After a step that changes no cell.** -/
 theorem sim_calm {sw sw' : Config WholeLaunch.PC} {sp sp' : Config Nat} {a : Agent}
-    (hsim : Sim c bank roundCount count σ sw sp) (hmach : MachMatch sw'.toMachine sp'.toMachine)
+    (hsim : Sim wq c bank roundCount count σ sw sp) (hmach : MachMatch sw'.toMachine sp'.toMachine)
     (hranks : sw'.mem.numRanks = sw.mem.numRanks) (hcw : sw'.mem.cell = sw.mem.cell) (hcp : sp'.mem.cell = sp.mem.cell)
     (hloc : ∀ q : Route 2, Delivered.owner q ≠ a → DistState.SameLocal (agentOf q) sw.mem sw'.mem)
     (hpc : ∀ b, b ≠ a → sw'.pc b = sw.pc b ∧ sp'.pc b = sp.pc b) (hpend : sp'.pending = sp.pending)
     (hnot0 : ∀ q : Route 2, Delivered.owner q = a →
       sp'.pc (Delivered.owner q) ≠ some (.ready 0) ∧ sp.pc (Delivered.owner q) ≠ some (.ready 0))
     (hcta : ∀ q : Route 2, Delivered.owner q = a →
-      CtaRel c bank roundCount count σ q sw'.mem (sw'.pc (Delivered.owner q)) (sp'.pc (Delivered.owner q)))
+      CtaRel wq c bank roundCount count σ q sw'.mem (sw'.pc (Delivered.owner q)) (sp'.pc (Delivered.owner q)))
     (hhost : ∀ d : Fin 2, HostReturnGrid.hostActor d = a →
       HostRel d (sw'.pc (HostReturnGrid.hostActor d)) (sp'.pc (HostReturnGrid.hostActor d)))
     (hoth : GridCompleted.Params.agentRoute 2 a = none → HostReturnGrid.hostRank 2 a = none →
       sw'.pc a = none ∧ sp'.pc a = none)
     {o op : Occurrence} (hhw : sw'.history = sw.history ++ [o]) (hhp : sp'.history = sp.history ++ [op])
     (hm : HistMatch c bank count o op) (hprog : o.program? = some a) (hfirst : FirstOf sw.history o) :
-    Sim c bank roundCount count σ sw' sp' := by
+    Sim wq c bank roundCount count σ sw' sp' := by
   have back : ∀ q : Route 2, sp.pc (Delivered.owner q) = some (.ready 0) → sp'.pc (Delivered.owner q) = some (.ready 0) := by
     intro q h
     by_cases e : Delivered.owner q = a
@@ -1595,46 +1605,46 @@ theorem sim_calm {sw sw' : Config WholeLaunch.PC} {sp sp' : Config Nat} {a : Age
 /-- **A CTA segment on both launches.** At a ready CTA, the whole launch's segment runs
 and may access its cells, and the two launches' segments keep the relation. -/
 theorem cta_seg (adm : Admissible c bank roundCount count σ w)
-    {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp)
+    {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim wq c bank roundCount count σ sw sp)
     {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
+    (reachP : Run (projL wq c bank roundCount count reach w) ((projL wq c bank roundCount count reach w).initial init) cs sp)
     {q : Route 2} {pc : WholeLaunch.PC} {i : Nat}
     (hw : sw.pc (Delivered.owner q) = some (.ready pc)) (hp : sp.pc (Delivered.owner q) = some (.ready i)) :
-    ∃ mem, (((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment pc).run sw.mem = some mem ∧
-      (((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment pc).agent = Delivered.owner q ∧
-      (∀ p, p ∈ (((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment pc).reads sw.mem ∪
-          (((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment pc).writes sw.mem →
-        AccessibleAt (wholeL c bank roundCount count reach w).symm (Delivered.owner q) p ∧ ¬ InFlight sw.trace p) ∧
-      Sim c bank roundCount count σ (segNext (wholeL c bank roundCount count reach w) sw (Delivered.owner q) pc mem)
-        (segNext (projL c bank roundCount count reach w) sp (Delivered.owner q) i sp.mem) := by
-  have hag : (((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment pc).agent =
+    ∃ mem, (((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment pc).run sw.mem = some mem ∧
+      (((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment pc).agent = Delivered.owner q ∧
+      (∀ p, p ∈ (((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment pc).reads sw.mem ∪
+          (((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment pc).writes sw.mem →
+        AccessibleAt (wholeL wq c bank roundCount count reach w).symm (Delivered.owner q) p ∧ ¬ InFlight sw.trace p) ∧
+      Sim wq c bank roundCount count σ (segNext (wholeL wq c bank roundCount count reach w) sw (Delivered.owner q) pc mem)
+        (segNext (projL wq c bank roundCount count reach w) sp (Delivered.owner q) i sp.mem) := by
+  have hag : (((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment pc).agent =
       Delivered.owner q := by
     rw [w_owner]; cases pc <;> rfl
   have hc := hsim.cta q
   rw [hw, hp] at hc
   have hpc : ∀ b, b ≠ Delivered.owner q →
-      (segNext (wholeL c bank roundCount count reach w) sw (Delivered.owner q) pc sw.mem).pc b = sw.pc b ∧
-      (segNext (projL c bank roundCount count reach w) sp (Delivered.owner q) i sp.mem).pc b = sp.pc b :=
+      (segNext (wholeL wq c bank roundCount count reach w) sw (Delivered.owner q) pc sw.mem).pc b = sw.pc b ∧
+      (segNext (projL wq c bank roundCount count reach w) sp (Delivered.owner q) i sp.mem).pc b = sp.pc b :=
     fun b ne => ⟨Function.update_of_ne ne _ _, Function.update_of_ne ne _ _⟩
   cases hc with
   | pre fresh =>
     obtain ⟨b, hb⟩ := adm.entry q
     obtain ⟨e, k1, evs, S, τ', run, next, ret, walk, plan, reads, writes, frame, values, ranks', loc⟩ :=
       stage_run adm.fits adm.bound hsim.ranks (entry_fresh hb fresh)
-    have im0 := issue_match (c := c) (bank := bank) (roundCount := roundCount) (count := count) q
+    have im0 := issue_match (wq := wq) (c := c) (bank := bank) (roundCount := roundCount) (count := count) q
     rw [← plan] at im0
     have im := im0
     rw [List.map_cons, wholeIssue_cons] at im
     obtain ⟨y, tl, hL, hm, -⟩ := head_match im
-    have hy : (projCode c bank roundCount count q)[0]? = some y := by rw [hL]; rfl
-    have wnext : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).next
+    have hy : (projCode wq c bank roundCount count q)[0]? = some y := by rw [hL]; rfl
+    have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next
         (.src (WholeLaunch.body c 2).start) sw.mem =
         .emitGroup (e.emission (agentOf q)) []
-          (if fenceRelease (e.emission (agentOf q)) then fun _ => .quiet k1 else fun _ => .src k1) := by
+          (if wq && fenceRelease (e.emission (agentOf q)) then fun _ => .quiet k1 else fun _ => .src k1) := by
       rw [w_owner]; exact cta_emit next
-    have pnext : ((projL c bank roundCount count reach w).program (Delivered.owner q)).next 0 sp.mem =
+    have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next 0 sp.mem =
         .emitGroup y [] (fun _ => 0 + 1) := by rw [p_next_owner, hy]
-    have hseg : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment
+    have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment
         (.src (WholeLaunch.body c 2).start) = (agentProgram (WholeLaunch.args q)).segment (WholeLaunch.body c 2).start := by
       rw [w_owner]; rfl
     refine ⟨τ', by rw [hseg]; exact run, hag, ?_, ?_⟩
@@ -1711,12 +1721,12 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
       have hy := exit_match hm
       subst hy
       obtain ⟨hget, -⟩ := drop_head hL
-      have wnext : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).next (.src finished) sw.mem =
+      have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next (.src finished) sw.mem =
           .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => .done) := by
         rw [w_owner]; exact cta_finish fnext
-      have pnext : ((projL c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
+      have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
           .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => i + 1) := by rw [p_next_owner, hget]
-      have hseg : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment (.src finished) =
+      have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment (.src finished) =
           (agentProgram (WholeLaunch.args q)).segment finished := by rw [w_owner]; rfl
       refine ⟨sw.mem, by rw [hseg]; exact frun, hag, ?_, ?_⟩
       · intro p hp'; rw [hseg, freads, fwrites] at hp'; simp at hp'
@@ -1746,13 +1756,13 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
         rw [wholeIssue_cons] at plan
         obtain ⟨y, tl, hL, hm, -⟩ := head_match plan
         obtain ⟨hget, -⟩ := drop_head hL
-        have wnext : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).next (.src k) sw.mem =
+        have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next (.src k) sw.mem =
             .emitGroup (e.emission (agentOf q)) []
-              (if fenceRelease (e.emission (agentOf q)) then fun _ => .quiet k' else fun _ => .src k') := by
+              (if wq && fenceRelease (e.emission (agentOf q)) then fun _ => .quiet k' else fun _ => .src k') := by
           rw [w_owner]; exact cta_emit next
-        have pnext : ((projL c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
+        have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
             .emitGroup y [] (fun _ => i + 1) := by rw [p_next_owner, hget]
-        have hseg : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment (.src k) =
+        have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment (.src k) =
             (agentProgram (WholeLaunch.args q)).segment k := by rw [w_owner]; rfl
         refine ⟨τ', by rw [hseg]; exact run, hag, ?_, ?_⟩
         · intro p hp'; rw [hseg, reads, writes] at hp'; simp at hp'
@@ -1773,14 +1783,14 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
   | @quiet i k R pos rest plan =>
     obtain ⟨y, tl, hL, hm, -⟩ := head_match plan
     obtain ⟨hget, -⟩ := drop_head hL
-    have hidle := cta_idle c q sw.mem k
-    have wnext : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).next (.quiet k) sw.mem =
+    have hidle := cta_idle c q sw.mem k (wq := wq)
+    have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next (.quiet k) sw.mem =
         .emitGroup (WholeLaunch.quietWait c q) [] (fun _ => .src k) := by
       rw [w_owner]; exact cta_quiet c q k sw.mem
-    have pnext : ((projL c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
+    have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
         .emitGroup y [] (fun _ => i + 1) := by rw [p_next_owner, hget]
-    have hseg : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment (.quiet k) =
-        (WholeLaunch.ctaProgram c q).segment (.quiet k) := by rw [w_owner]
+    have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment (.quiet k) =
+        (WholeLaunch.ctaProgram c q wq).segment (.quiet k) := by rw [w_owner]
     refine ⟨sw.mem, by rw [hseg]; exact hidle.1, hag, ?_, ?_⟩
     · intro p hp'; rw [hseg, hidle.2.1, hidle.2.2.1] at hp'; simp at hp'
     · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ rfl rfl rfl
@@ -1798,16 +1808,16 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
       · intro d e'; exact absurd e' (HostReturnGrid.hostActor_ne_owner d q)
       · intro h _; exact absurd h (route_owner_ne q)
   | @done i pos plan =>
-    have hget : (projCode c bank roundCount count q)[i]? = none := by
+    have hget : (projCode wq c bank roundCount count q)[i]? = none := by
       have h := congrArg List.head? plan
       rw [List.head?_drop] at h; exact h
-    have hidle := cta_idle c q sw.mem finished
-    have wnext : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).next .done sw.mem = .finish := by
+    have hidle := cta_idle c q sw.mem finished (wq := wq)
+    have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next .done sw.mem = .finish := by
       rw [w_owner]; exact cta_done c q sw.mem
-    have pnext : ((projL c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem = .finish := by
+    have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem = .finish := by
       rw [p_next_owner, hget]
-    have hseg : ((wholeL c bank roundCount count reach w).program (Delivered.owner q)).segment .done =
-        (WholeLaunch.ctaProgram c q).segment .done := by rw [w_owner]
+    have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment .done =
+        (WholeLaunch.ctaProgram c q wq).segment .done := by rw [w_owner]
     refine ⟨sw.mem, by rw [hseg]; exact hidle.2.2.2.1, hag, ?_, ?_⟩
     · intro p hp'; rw [hseg, hidle.2.2.2.2.1, hidle.2.2.2.2.2] at hp'; simp at hp'
     · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ rfl rfl rfl
@@ -1837,42 +1847,42 @@ private theorem host_seg_facts' (p : GridCompleted.Params) (d : Fin p.W) (n : Na
   by_cases h : n = 1 <;> simp [h, HostReturnGrid.hostReadSegment]
 
 theorem host_seg_facts (d : Fin 2) (n : Nat) :
-    (∀ τ, (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).run τ = some τ) ∧
-    (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).agent =
+    (∀ τ, (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).run τ = some τ) ∧
+    (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).agent =
       HostReturnGrid.hostActor d ∧
-    (∀ τ τ', (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).reads τ =
-      (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).reads τ') ∧
-    (∀ τ, (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).writes τ = ∅) :=
-  host_seg_facts' (proj c bank roundCount count) d n
+    (∀ τ τ', (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).reads τ =
+      (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).reads τ') ∧
+    (∀ τ, (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).writes τ = ∅) :=
+  host_seg_facts' (projQ wq c bank roundCount count) d n
 
-theorem symm_eq : (wholeL c bank roundCount count reach w).symm = (projL c bank roundCount count reach w).symm := rfl
+theorem symm_eq : (wholeL wq c bank roundCount count reach w).symm = (projL wq c bank roundCount count reach w).symm := rfl
 
 /-- **A host segment on both launches.** Both run the same read-only segment. -/
-theorem host_seg_case {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp)
+theorem host_seg_case {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim wq c bank roundCount count σ sw sp)
     {d : Fin 2} {n : Nat} (hp : sp.pc (HostReturnGrid.hostActor d) = some (.ready n)) :
-    (((wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).run sw.mem =
+    (((wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).run sw.mem =
       some sw.mem ∧
-    (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).run sp.mem =
+    (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).run sp.mem =
       some sp.mem ∧
-    (((wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).agent =
+    (((wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).agent =
       HostReturnGrid.hostActor d ∧
-    (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).agent =
+    (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).agent =
       HostReturnGrid.hostActor d ∧
-    ((∀ p, p ∈ (((wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).reads sw.mem ∪
-          (((wholeL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).writes sw.mem →
-        AccessibleAt (wholeL c bank roundCount count reach w).symm (HostReturnGrid.hostActor d) p ∧ ¬ InFlight sw.trace p) ↔
-      (∀ p, p ∈ (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).reads sp.mem ∪
-          (((projL c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).writes sp.mem →
-        AccessibleAt (projL c bank roundCount count reach w).symm (HostReturnGrid.hostActor d) p ∧ ¬ InFlight sp.trace p)) ∧
-    Sim c bank roundCount count σ (segNext (wholeL c bank roundCount count reach w) sw (HostReturnGrid.hostActor d) (.host n) sw.mem)
-      (segNext (projL c bank roundCount count reach w) sp (HostReturnGrid.hostActor d) n sp.mem) := by
-  obtain ⟨hrun, hag, hreads, hwrites⟩ := host_seg_facts (c := c) (bank := bank) (roundCount := roundCount)
+    ((∀ p, p ∈ (((wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).reads sw.mem ∪
+          (((wholeL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment (.host n)).writes sw.mem →
+        AccessibleAt (wholeL wq c bank roundCount count reach w).symm (HostReturnGrid.hostActor d) p ∧ ¬ InFlight sw.trace p) ↔
+      (∀ p, p ∈ (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).reads sp.mem ∪
+          (((projL wq c bank roundCount count reach w).program (HostReturnGrid.hostActor d)).segment n).writes sp.mem →
+        AccessibleAt (projL wq c bank roundCount count reach w).symm (HostReturnGrid.hostActor d) p ∧ ¬ InFlight sp.trace p)) ∧
+    Sim wq c bank roundCount count σ (segNext (wholeL wq c bank roundCount count reach w) sw (HostReturnGrid.hostActor d) (.host n) sw.mem)
+      (segNext (projL wq c bank roundCount count reach w) sp (HostReturnGrid.hostActor d) n sp.mem) := by
+  obtain ⟨hrun, hag, hreads, hwrites⟩ := host_seg_facts (wq := wq) (c := c) (bank := bank) (roundCount := roundCount)
     (count := count) (reach := reach) (w := w) d n
-  have hseg := host_seg (c := c) (bank := bank) (roundCount := roundCount) (count := count) (reach := reach) (w := w) d n
+  have hseg := host_seg (wq := wq) (c := c) (bank := bank) (roundCount := roundCount) (count := count) (reach := reach) (w := w) d n
   refine ⟨by rw [hseg]; exact hrun _, hrun _, by rw [hseg]; exact hag, hag, ?_, ?_⟩
   · rw [hseg, hreads sw.mem sp.mem, hwrites, hwrites, symm_eq]
     simp only [hsim.mach.inFlight]
-  · have hnext := host_next (c := c) (bank := bank) (roundCount := roundCount) (count := count) (reach := reach)
+  · have hnext := host_next (wq := wq) (c := c) (bank := bank) (roundCount := roundCount) (count := count) (reach := reach)
       (w := w) d n sw.mem sp.mem
     refine sim_calm (a := HostReturnGrid.hostActor d) hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩
       rfl rfl rfl (fun _ _ => rfl) (fun b ne => ⟨Function.update_of_ne ne _ _, Function.update_of_ne ne _ _⟩) rfl
@@ -1888,22 +1898,22 @@ theorem host_seg_case {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim
       | some x => exact .waiting n x he
     · intro _ h; exact absurd h (rank_host_ne d)
 
-variable (c bank roundCount count) in
+variable (wq c bank roundCount count) in
 /-- Both directions of a fired group of one at matching waiting positions of agent `a`. -/
 def FireBoth (σ : DistState) (reach : ShmemReach) (w : CellWrites) (sw : Config WholeLaunch.PC) (sp : Config Nat)
     (a : Agent) (x y : Emission) (kw : List (Option MemCell) → WholeLaunch.PC) (kp : List (Option MemCell) → Nat) : Prop :=
-  (∀ fw vs, (∀ z ∈ [x], z.actor.within a) → FireGroup (wholeL c bank roundCount count reach w) a sw.toMachine [x] fw vs →
-    ∃ fp, (∀ z ∈ [y], z.actor.within a) ∧ FireGroup (projL c bank roundCount count reach w) a sp.toMachine [y] fp vs ∧
-      Sim c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
+  (∀ fw vs, (∀ z ∈ [x], z.actor.within a) → FireGroup (wholeL wq c bank roundCount count reach w) a sw.toMachine [x] fw vs →
+    ∃ fp, (∀ z ∈ [y], z.actor.within a) ∧ FireGroup (projL wq c bank roundCount count reach w) a sp.toMachine [y] fp vs ∧
+      Sim wq c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
         { fp with pc := Function.update sp.pc a (some (.ready (kp vs))) }) ∧
-  (∀ fp vs, (∀ z ∈ [y], z.actor.within a) → FireGroup (projL c bank roundCount count reach w) a sp.toMachine [y] fp vs →
-    ∃ fw, (∀ z ∈ [x], z.actor.within a) ∧ FireGroup (wholeL c bank roundCount count reach w) a sw.toMachine [x] fw vs ∧
-      Sim c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
+  (∀ fp vs, (∀ z ∈ [y], z.actor.within a) → FireGroup (projL wq c bank roundCount count reach w) a sp.toMachine [y] fp vs →
+    ∃ fw, (∀ z ∈ [x], z.actor.within a) ∧ FireGroup (wholeL wq c bank roundCount count reach w) a sw.toMachine [x] fw vs ∧
+      Sim wq c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
         { fp with pc := Function.update sp.pc a (some (.ready (kp vs))) })
 
 /-- **A fired group of one on both launches**, from the facts about the agent's event. -/
 theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {a : Agent} {x y : Emission}
+    (hsim : Sim wq c bank roundCount count σ sw sp) {a : Agent} {x y : Emission}
     {kw : List (Option MemCell) → WholeLaunch.PC} {kp : List (Option MemCell) → Nat}
     (hp : sp.pc a = some (.waiting y [] kp))
     (hxy : x = y ∨ (x.event = y.event ∧ x.data = y.data ∧ x.event.accesses = [] ∧
@@ -1915,10 +1925,10 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
     (hini : ∀ t, y.event = .initiate t → y.actor = a)
     (hnot0 : ∀ vs, kp vs ≠ 0)
     (hcta : ∀ q : Route 2, Delivered.owner q = a → ∀ vs τ', DistState.SameLocal (agentOf q) sw.mem τ' →
-      CtaRel c bank roundCount count σ q τ' (some (.ready (kw vs))) (some (.ready (kp vs))))
+      CtaRel wq c bank roundCount count σ q τ' (some (.ready (kw vs))) (some (.ready (kp vs))))
     (hhost : ∀ d : Fin 2, HostReturnGrid.hostActor d = a → ∀ vs, HostRel d (some (.ready (kw vs))) (some (.ready (kp vs))))
     (hcls : GridCompleted.Params.agentRoute 2 a = none → HostReturnGrid.hostRank 2 a = none → False) :
-    FireBoth c bank roundCount count σ reach w sw sp a x y kw kp := by
+    FireBoth wq c bank roundCount count σ reach w sw sp a x y kw kp := by
   have hev : x.event = y.event := by
     rcases hxy with rfl | ⟨e, -⟩
     · rfl
@@ -1938,7 +1948,7 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
       Calm sw.mem fw.mem →
       (fp.pending = sp.pending ∨ ∃ t o, y.event = .initiate t ∧ o.owner = y.actor ∧ fp.pending = o :: sp.pending) →
       fw.history = sw.history ++ [.issued a x] → fp.history = sp.history ++ [.issued a y] →
-      Sim c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
+      Sim wq c bank roundCount count σ { fw with pc := Function.update sw.pc a (some (.ready (kw vs))) }
           { fp with pc := Function.update sp.pc a (some (.ready (kp vs))) } := by
     intro fw fp vs mm upd calm pend hhw hhp
     have hA : ∀ z, z ∈ writeAddrs y → ∀ q, z ∉ stageCells c bank count q ∧ ¬ Input q z :=
@@ -1983,8 +1993,8 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
     · intro h₁ h₂; exact absurd (hcls h₁ h₂) id
   constructor
   · intro fw vs own g
-    obtain ⟨fp, g', mm, upd⟩ := group_sim (l₁ := wholeL c bank roundCount count reach w)
-      (l₂ := projL c bank roundCount count reach w) rfl init_eq rfl hsim.mach hxy
+    obtain ⟨fp, g', mm, upd⟩ := group_sim (l₁ := wholeL wq c bank roundCount count reach w)
+      (l₂ := projL wq c bank roundCount count reach w) rfl init_eq rfl hsim.mach hxy
       (fun z hz => hag z (by rw [← haddr.1]; exact hz)) g
     refine ⟨fp, fun z hz => ?_, g', build fw fp vs mm (by rw [← haddr.2]; exact upd) (group_calm adm.keeps g)
       (group_pending g') (group_hist g) (group_hist g')⟩
@@ -1997,8 +2007,8 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
       rcases hxy with rfl | ⟨e, d, acc, cn, cmp, n, m, wt⟩
       · exact Or.inl rfl
       · exact Or.inr ⟨e.symm, d.symm, e ▸ acc, cn, cmp, n, m, e ▸ wt⟩
-    obtain ⟨fw, g', mm, upd⟩ := group_sim (l₁ := projL c bank roundCount count reach w)
-      (l₂ := wholeL c bank roundCount count reach w) rfl init_eq.symm rfl hsim.mach.symm hyx
+    obtain ⟨fw, g', mm, upd⟩ := group_sim (l₁ := projL wq c bank roundCount count reach w)
+      (l₂ := wholeL wq c bank roundCount count reach w) rfl init_eq.symm rfl hsim.mach.symm hyx
       (fun z hz => (hag z hz).symm) g
     refine ⟨fw, fun z hz => ?_, g', build fw fp vs mm.symm upd.symm (group_calm adm.keeps g') (group_pending g)
       (group_hist g') (group_hist g)⟩
@@ -2007,20 +2017,20 @@ theorem fire_generic (adm : Admissible c bank roundCount count σ w) {sw : Confi
     exact hown.mpr (own y (List.mem_singleton_self y))
 
 theorem cta_fire_facts (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {q : Route 2} {i : Nat} {x y : Emission}
+    (hsim : Sim wq c bank roundCount count σ sw sp) {q : Route 2} {i : Nat} {x y : Emission}
     {kp : List (Option MemCell) → Nat}
     (hp : sp.pc (Delivered.owner q) = some (.waiting y [] kp))
-    (hy : (projCode c bank roundCount count q)[i]? = some y) (hm : EmMatch c bank roundCount count q x y) :
+    (hy : (projCode wq c bank roundCount count q)[i]? = some y) (hm : EmMatch wq c bank roundCount count q x y) :
     (x.actor.within (Delivered.owner q) ↔ y.actor.within (Delivered.owner q)) ∧
     (∀ z ∈ fireAddrs y, sw.mem.cell z = sp.mem.cell z) ∧ (∀ z ∈ writeAddrs y, Signal z) ∧
     (∀ t, y.event = .initiate t → y.actor = Delivered.owner q) := by
-  have hyp : y ∈ HostReturnGrid.plan (proj c bank roundCount count) (Delivered.owner q) := by
+  have hyp : y ∈ HostReturnGrid.plan (projQ wq c bank roundCount count) (Delivered.owner q) := by
     rw [plan_owner_eq]; exact List.mem_of_getElem? hy
   refine ⟨?_, ?_, (plan_cells hyp).1, ?_⟩
   · rcases hm with rfl | ⟨rfl, rfl⟩
     · exact Iff.rfl
-    · exact iff_of_true (quiet_within (bank := bank) (roundCount := roundCount) (count := count) q).1
-        (quiet_within (bank := bank) (roundCount := roundCount) (count := count) q).2
+    · exact iff_of_true (quiet_within (wq := wq) (bank := bank) (roundCount := roundCount) (count := count) q).1
+        (quiet_within (wq := wq) (bank := bank) (roundCount := roundCount) (count := count) q).2
   · intro z hz
     rcases (plan_cells hyp).2 z hz with hs | ⟨q', t, e, -, hz'⟩
     · exact hsim.same z (fun q'' _ => signal_not_stage hs q'')
@@ -2034,11 +2044,11 @@ theorem cta_fire_facts (adm : Admissible c bank roundCount count σ w) {sw : Con
     rw [ha, ← e]
 
 theorem host_fire_facts {sw : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {d : Fin 2} {n : Nat} {y : Emission}
+    (hsim : Sim wq c bank roundCount count σ sw sp) {d : Fin 2} {n : Nat} {y : Emission}
     (he : (HostReturnGrid.hostCode 2 d)[n]? = some y) :
     (∀ z ∈ fireAddrs y, sw.mem.cell z = sp.mem.cell z) ∧ (∀ z ∈ writeAddrs y, Signal z) ∧
     (∀ t, y.event = .initiate t → False) := by
-  have hyp : y ∈ HostReturnGrid.plan (proj c bank roundCount count) (HostReturnGrid.hostActor d) := by
+  have hyp : y ∈ HostReturnGrid.plan (projQ wq c bank roundCount count) (HostReturnGrid.hostActor d) := by
     rw [plan_host_eq]; exact List.mem_of_getElem? he
   refine ⟨fun z hz => ?_, (plan_cells hyp).1, fun t ht => ?_⟩
   · rcases (plan_cells hyp).2 z hz with hs | ⟨q', t, e, -, -⟩
@@ -2049,10 +2059,10 @@ theorem host_fire_facts {sw : Config WholeLaunch.PC} {sp : Config Nat}
 
 /-- **A CTA's fired group on both launches.** -/
 theorem cta_fire (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {q : Route 2} {x y : Emission}
+    (hsim : Sim wq c bank roundCount count σ sw sp) {q : Route 2} {x y : Emission}
     {kw : List (Option MemCell) → WholeLaunch.PC} {kp : List (Option MemCell) → Nat}
     (hw : sw.pc (Delivered.owner q) = some (.waiting x [] kw)) (hp : sp.pc (Delivered.owner q) = some (.waiting y [] kp)) :
-    FireBoth c bank roundCount count σ reach w sw sp (Delivered.owner q) x y kw kp := by
+    FireBoth wq c bank roundCount count σ reach w sw sp (Delivered.owner q) x y kw kp := by
   have hc := hsim.cta q
   rw [hw, hp] at hc
   cases hc with
@@ -2097,11 +2107,11 @@ theorem cta_fire (adm : Admissible c bank roundCount count σ w) {sw : Config Wh
 
 /-- **A host actor's fired group on both launches.** -/
 theorem host_fire (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {d : Fin 2} {x y : Emission}
+    (hsim : Sim wq c bank roundCount count σ sw sp) {d : Fin 2} {x y : Emission}
     {kw : List (Option MemCell) → WholeLaunch.PC} {kp : List (Option MemCell) → Nat}
     (hw : sw.pc (HostReturnGrid.hostActor d) = some (.waiting x [] kw))
     (hp : sp.pc (HostReturnGrid.hostActor d) = some (.waiting y [] kp)) :
-    FireBoth c bank roundCount count σ reach w sw sp (HostReturnGrid.hostActor d) x y kw kp := by
+    FireBoth wq c bank roundCount count σ reach w sw sp (HostReturnGrid.hostActor d) x y kw kp := by
   obtain ⟨n, -, he, rfl, hp'⟩ := (hsim.host d).waiting_p hw
   rw [hp'] at hp
   cases hp
@@ -2115,21 +2125,21 @@ theorem host_fire (adm : Admissible c bank roundCount count σ w) {sw : Config W
 /-- **A delivery on both launches.** The same pending transfer is deliverable on both, and
 the deliveries keep the relation. -/
 theorem deliver_case (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
+    (hsim : Sim wq c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
+    (reachP : Run (projL wq c bank roundCount count reach w) ((projL wq c bank roundCount count reach w).initial init) cs sp)
     {pre post : List Outstanding} {o : Outstanding} {b : Bump} {old : Nat}
     (hpend : sp.pending = pre ++ o :: post) (bound : o.transfer.completion = some b) :
-    ((b.op = .add → sw.count? (wholeL c bank roundCount count reach w).initialCount b.counter = some old) ↔
-      (b.op = .add → sp.count? (projL c bank roundCount count reach w).initialCount b.counter = some old)) ∧
+    ((b.op = .add → sw.count? (wholeL wq c bank roundCount count reach w).initialCount b.counter = some old) ↔
+      (b.op = .add → sp.count? (projL wq c bank roundCount count reach w).initialCount b.counter = some old)) ∧
     ((∀ prior ∈ pre ++ post, ¬ FencedBefore sw.toMachine prior o) ↔
       (∀ prior ∈ pre ++ post, ¬ FencedBefore sp.toMachine prior o)) ∧
-    Sim c bank roundCount count σ
+    Sim wq c bank roundCount count σ
       { sw with
-        mem := deliverMemory (wholeL c bank roundCount count reach w).cells sw.toMachine o b old
+        mem := deliverMemory (wholeL wq c bank roundCount count reach w).cells sw.toMachine o b old
         pending := pre ++ post
         history := sw.history ++ [.delivered o.owner o.transfer o.start] }
       { sp with
-        mem := deliverMemory (projL c bank roundCount count reach w).cells sp.toMachine o b old
+        mem := deliverMemory (projL wq c bank roundCount count reach w).cells sp.toMachine o b old
         pending := pre ++ post
         history := sp.history ++ [.delivered o.owner o.transfer o.start] } := by
   have ho : o ∈ sp.pending := by rw [hpend]; simp
@@ -2137,8 +2147,8 @@ theorem deliver_case (adm : Admissible c bank roundCount count σ w) {sw : Confi
   obtain ⟨-, hcomp⟩ := tx_facts htx
   rw [hcomp] at bound
   have hb : b = ⟨.delivered (Delivered.owner q), .add, 1, .shmem .release⟩ := (Option.some.inj bound).symm
-  have hcnt : sw.count? (wholeL c bank roundCount count reach w).initialCount b.counter =
-      sp.count? (projL c bank roundCount count reach w).initialCount b.counter := by
+  have hcnt : sw.count? (wholeL wq c bank roundCount count reach w).initialCount b.counter =
+      sp.count? (projL wq c bank roundCount count reach w).initialCount b.counter := by
     rw [init_eq]; exact count_congr hsim.mach.trace _ (fun p h => by rw [hb] at h; cases h)
   refine ⟨by rw [hcnt], by simp only [hsim.mach.fencedBefore], ?_⟩
   have hsrc : o.values = none → ∀ y ∈ o.transfer.src, sw.mem.cell y = sp.mem.cell y := by
@@ -2157,8 +2167,8 @@ theorem deliver_case (adm : Admissible c bank roundCount count σ w) {sw : Confi
       ∀ q', y ∉ stageCells c bank count q' ∧ ¬ Input q' y := by
     intro y hy q'
     rcases hy with hy | hy
-    · have hd : y ∈ ((proj c bank roundCount count).dataTx q).dst ∨
-          y ∈ ((proj c bank roundCount count).headerTx q).dst := by
+    · have hd : y ∈ ((projQ wq c bank roundCount count).dataTx q).dst ∨
+          y ∈ ((projQ wq c bank roundCount count).headerTx q).dst := by
         rcases htx with h | ⟨-, h⟩ <;> rw [h] at hy
         · exact Or.inl hy
         · exact Or.inr hy
@@ -2181,10 +2191,10 @@ theorem deliver_case (adm : Admissible c bank roundCount count σ w) {sw : Confi
 /-- **Forward step.** A step of the whole launch is matched by the same step of the
 projection. -/
 theorem step_fwd (adm : Admissible c bank roundCount count σ w) {sw sw' : Config WholeLaunch.PC} {sp : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
-    {ch : Choice} (st : step (wholeL c bank roundCount count reach w) sw ch sw') :
-    ∃ sp', step (projL c bank roundCount count reach w) sp ch sp' ∧ Sim c bank roundCount count σ sw' sp' := by
+    (hsim : Sim wq c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
+    (reachP : Run (projL wq c bank roundCount count reach w) ((projL wq c bank roundCount count reach w).initial init) cs sp)
+    {ch : Choice} (st : step (wholeL wq c bank roundCount count reach w) sw ch sw') :
+    ∃ sp', step (projL wq c bank roundCount count reach w) sp ch sp' ∧ Sim wq c bank roundCount count σ sw' sp' := by
   cases st with
   | @segment a pc seg mem atPC code owner access success =>
     subst code
@@ -2217,10 +2227,10 @@ theorem step_fwd (adm : Admissible c bank roundCount count σ w) {sw sw' : Confi
 /-- **Backward step.** A step of the projection is matched by the same step of the whole
 launch. -/
 theorem step_bwd (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC} {sp sp' : Config Nat}
-    (hsim : Sim c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
-    {ch : Choice} (st : step (projL c bank roundCount count reach w) sp ch sp') :
-    ∃ sw', step (wholeL c bank roundCount count reach w) sw ch sw' ∧ Sim c bank roundCount count σ sw' sp' := by
+    (hsim : Sim wq c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
+    (reachP : Run (projL wq c bank roundCount count reach w) ((projL wq c bank roundCount count reach w).initial init) cs sp)
+    {ch : Choice} (st : step (projL wq c bank roundCount count reach w) sp ch sp') :
+    ∃ sw', step (wholeL wq c bank roundCount count reach w) sw ch sw' ∧ Sim wq c bank roundCount count σ sw' sp' := by
   cases st with
   | @segment a pc seg mem atPC code owner access success =>
     subst code
@@ -2259,11 +2269,11 @@ section runs
 variable {σ : DistState} {reach : ShmemReach} {w : CellWrites}
 
 theorem run_fwd (adm : Admissible c bank roundCount count σ w) {sw sw' : Config WholeLaunch.PC} {cs : Schedule}
-    (run : Run (wholeL c bank roundCount count reach w) sw cs sw') :
-    ∀ {sp : Config Nat} {cs₀ : Schedule}, Sim c bank roundCount count σ sw sp →
-      Run (projL c bank roundCount count reach w)
-        ((projL c bank roundCount count reach w).initial (stage c bank count σ)) cs₀ sp →
-      ∃ sp', Run (projL c bank roundCount count reach w) sp cs sp' ∧ Sim c bank roundCount count σ sw' sp' := by
+    (run : Run (wholeL wq c bank roundCount count reach w) sw cs sw') :
+    ∀ {sp : Config Nat} {cs₀ : Schedule}, Sim wq c bank roundCount count σ sw sp →
+      Run (projL wq c bank roundCount count reach w)
+        ((projL wq c bank roundCount count reach w).initial (stage c bank count σ)) cs₀ sp →
+      ∃ sp', Run (projL wq c bank roundCount count reach w) sp cs sp' ∧ Sim wq c bank roundCount count σ sw' sp' := by
   induction run with
   | nil s => intro sp _ hsim _; exact ⟨sp, .nil sp, hsim⟩
   | cons st _ ih =>
@@ -2273,11 +2283,11 @@ theorem run_fwd (adm : Admissible c bank roundCount count σ w) {sw sw' : Config
     exact ⟨sp', .cons st' r, hsim'⟩
 
 theorem run_bwd (adm : Admissible c bank roundCount count σ w) {sp sp' : Config Nat} {cs : Schedule}
-    (run : Run (projL c bank roundCount count reach w) sp cs sp') :
-    ∀ {sw : Config WholeLaunch.PC} {cs₀ : Schedule}, Sim c bank roundCount count σ sw sp →
-      Run (projL c bank roundCount count reach w)
-        ((projL c bank roundCount count reach w).initial (stage c bank count σ)) cs₀ sp →
-      ∃ sw', Run (wholeL c bank roundCount count reach w) sw cs sw' ∧ Sim c bank roundCount count σ sw' sp' := by
+    (run : Run (projL wq c bank roundCount count reach w) sp cs sp') :
+    ∀ {sw : Config WholeLaunch.PC} {cs₀ : Schedule}, Sim wq c bank roundCount count σ sw sp →
+      Run (projL wq c bank roundCount count reach w)
+        ((projL wq c bank roundCount count reach w).initial (stage c bank count σ)) cs₀ sp →
+      ∃ sw', Run (wholeL wq c bank roundCount count reach w) sw cs sw' ∧ Sim wq c bank roundCount count σ sw' sp' := by
   induction run with
   | nil s => intro sw _ hsim _; exact ⟨sw, .nil sw, hsim⟩
   | cons st _ ih =>
@@ -2286,7 +2296,7 @@ theorem run_bwd (adm : Admissible c bank roundCount count σ w) {sp sp' : Config
     obtain ⟨sw', r, hsim'⟩ := ih hsim₁ (run_snoc reachP st)
     exact ⟨sw', .cons st' r, hsim'⟩
 
-theorem Sim.pc_none {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp)
+theorem Sim.pc_none {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim wq c bank roundCount count σ sw sp)
     (a : Agent) : sw.pc a = none ↔ sp.pc a = none := by
   rcases agent_cases a with ⟨q, rfl⟩ | ⟨d, rfl⟩ | ⟨h₁, h₂⟩
   · exact (hsim.cta q).none_iff
@@ -2294,14 +2304,14 @@ theorem Sim.pc_none {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c
   · exact iff_of_true (hsim.other a h₁ h₂).1 (hsim.other a h₁ h₂).2
 
 /-- Related configurations complete together. -/
-theorem Sim.complete_iff {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp) :
+theorem Sim.complete_iff {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim wq c bank roundCount count σ sw sp) :
     Complete sw ↔ Complete sp := by
   unfold Complete
   rw [hsim.mach.pend]
   simp only [hsim.pc_none]
 
 /-- Once every CTA has staged, related configurations hold the same cells. -/
-theorem Sim.cells_eq {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp)
+theorem Sim.cells_eq {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim wq c bank roundCount count σ sw sp)
     (h : ∀ q : Route 2, sp.pc (Delivered.owner q) ≠ some (.ready 0)) : sw.mem.cell = sp.mem.cell :=
   funext fun y => hsim.same y (fun q hq => absurd hq (h q))
 
@@ -2314,10 +2324,10 @@ of CTAs that have not staged yet. The whole run completes exactly when the proje
 does, and then both hold the same cells. -/
 theorem whole_matched (adm : Admissible c bank roundCount count σ w) (reach : ShmemReach) {cs : Schedule}
     {sw : Config WholeLaunch.PC}
-    (run : Run (wholeL c bank roundCount count reach w) ((wholeL c bank roundCount count reach w).initial σ) cs sw) :
-    ∃ sp, Run (projL c bank roundCount count reach w)
-        ((projL c bank roundCount count reach w).initial (stage c bank count σ)) cs sp ∧
-      Sim c bank roundCount count σ sw sp ∧ (Complete sw ↔ Complete sp) ∧
+    (run : Run (wholeL wq c bank roundCount count reach w) ((wholeL wq c bank roundCount count reach w).initial σ) cs sw) :
+    ∃ sp, Run (projL wq c bank roundCount count reach w)
+        ((projL wq c bank roundCount count reach w).initial (stage c bank count σ)) cs sp ∧
+      Sim wq c bank roundCount count σ sw sp ∧ (Complete sw ↔ Complete sp) ∧
       (Complete sw → sw.mem.cell = sp.mem.cell) := by
   obtain ⟨sp, r, hsim⟩ := run_fwd adm run (sim_init adm reach) (.nil _)
   refine ⟨sp, r, hsim, hsim.complete_iff, fun hc => hsim.cells_eq (fun q => ?_)⟩
@@ -2328,10 +2338,10 @@ the projection from `stage σ` has a run of the whole lowered launch from `σ` u
 schedule, with the same relation, completion and final cells as in `whole_matched`. -/
 theorem proj_matched (adm : Admissible c bank roundCount count σ w) (reach : ShmemReach) {cs : Schedule}
     {sp : Config Nat}
-    (run : Run (projL c bank roundCount count reach w)
-      ((projL c bank roundCount count reach w).initial (stage c bank count σ)) cs sp) :
-    ∃ sw, Run (wholeL c bank roundCount count reach w) ((wholeL c bank roundCount count reach w).initial σ) cs sw ∧
-      Sim c bank roundCount count σ sw sp ∧ (Complete sw ↔ Complete sp) ∧
+    (run : Run (projL wq c bank roundCount count reach w)
+      ((projL wq c bank roundCount count reach w).initial (stage c bank count σ)) cs sp) :
+    ∃ sw, Run (wholeL wq c bank roundCount count reach w) ((wholeL wq c bank roundCount count reach w).initial σ) cs sw ∧
+      Sim wq c bank roundCount count σ sw sp ∧ (Complete sw ↔ Complete sp) ∧
       (Complete sp → sw.mem.cell = sp.mem.cell) := by
   obtain ⟨sw, r, hsim⟩ := run_bwd adm run (sim_init adm reach) (.nil _)
   refine ⟨sw, r, hsim, hsim.complete_iff, fun hc => hsim.cells_eq (fun q => ?_)⟩

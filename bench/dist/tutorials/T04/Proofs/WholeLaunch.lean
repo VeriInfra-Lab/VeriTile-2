@@ -77,9 +77,10 @@ private def isFence (x : Emission) : Bool :=
 
 private def idle (a : Agent) : Segment := ⟨a, some, fun _ => ∅, fun _ => ∅⟩
 
-/-- Program of CTA `q`: the signed cursor, with the b1 quiet after the visited fence and the
-B3(b) exit release after the source finishes. -/
-def ctaProgram (combine : Bool) {W : Nat} (q : Route W) : AgentProgram PC where
+/-- Program of CTA `q`: the signed cursor, with the b1 quiet after the visited fence (when
+`withQuiet`; `false` is the drop-quiet mutation) and the B3(b) exit release after the source
+finishes. -/
+def ctaProgram (combine : Bool) {W : Nat} (q : Route W) (withQuiet : Bool := Bool.true) : AgentProgram PC where
   segment
     | .src c => (agentProgram (args q)).segment c
     | _ => idle (Delivered.owner q)
@@ -88,7 +89,7 @@ def ctaProgram (combine : Bool) {W : Nat} (q : Route W) : AgentProgram PC where
       match (agentProgram (args q)).next c σ with
       | .finish => .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => .done)
       | .emitGroup h t k =>
-        if isFence h && t.isEmpty then .emitGroup h t (fun vs => .quiet (k vs))
+        if withQuiet && isFence h && t.isEmpty then .emitGroup h t (fun vs => .quiet (k vs))
         else .emitGroup h t (fun vs => .src (k vs))
     | .quiet c, _ => .emitGroup (quietWait combine q) [] (fun _ => .src c)
     | _, _ => .finish
@@ -106,12 +107,13 @@ def hostProgram (p : Params) (d : Fin p.W) : AgentProgram PC where
     | _, _ => .finish
 
 /-- The whole lowered launch: all `W × W` CTAs and all `W` host-return actors. Only
-`combine`, `W` and the host-return footprints are taken from `p`; bank, round count, ranks
+`combine`, `withQuiet` (whether the b1 quiet is spliced), `W` and the host-return footprints
+are taken from `p`; bank, round count, ranks
 and expert counts are inputs in the initial state, as in the source. -/
 def launch (p : Params) (reach : ShmemReach) (w : CellWrites) : Launch PC where
   program a :=
     match Params.agentRoute p.W a with
-    | some q => ctaProgram p.combine q
+    | some q => ctaProgram p.combine q p.withQuiet
     | none =>
       match HostReturnGrid.hostRank p.W a with
       | some d => hostProgram p d
@@ -130,7 +132,7 @@ def launch (p : Params) (reach : ShmemReach) (w : CellWrites) : Launch PC where
   cells := w
 
 theorem program_owner (p : Params) (reach : ShmemReach) (w : CellWrites) (q : Route p.W) :
-    (launch p reach w).program (Delivered.owner q) = ctaProgram p.combine q := by
+    (launch p reach w).program (Delivered.owner q) = ctaProgram p.combine q p.withQuiet := by
   simp [launch, GridCompleted.Params.agentRoute_owner]
 
 theorem program_host (p : Params) (reach : ShmemReach) (w : CellWrites) (d : Fin p.W) :

@@ -416,9 +416,9 @@ theorem round_transfer {P₁ P₂ : Type} {l₁ : Launch P₁} {l₂ : Launch P�
 
 theorem direct_transfer {hw hp : List Occurrence} (h : List.Forall₂ (HistMatch c bank count) hw hp)
     (ns : NoStage c bank count hp) {p : Addr} {i j : Nat}
-    (e : DirectHB (projL c bank roundCount count reach w) hp p i j) :
-    DirectHB (wholeL c bank roundCount count reach w) hw p i j := by
-  have hro : (wholeL c bank roundCount count reach w).roster = (projL c bank roundCount count reach w).roster := rfl
+    (e : DirectHB (projL Bool.true c bank roundCount count reach w) hp p i j) :
+    DirectHB (wholeL Bool.true c bank roundCount count reach w) hw p i j := by
+  have hro : (wholeL Bool.true c bank roundCount count reach w).roster = (projL Bool.true c bank roundCount count reach w).roster := rfl
   obtain ⟨x, y, hx, hy, hij, hcase⟩ := e
   obtain ⟨x', hx', rx⟩ := rel_at h hx
   obtain ⟨y', hy', ry⟩ := rel_at h hy
@@ -476,8 +476,8 @@ theorem direct_transfer {hw hp : List Occurrence} (h : List.Forall₂ (HistMatch
 
 theorem hb_transfer {hw hp : List Occurrence} (h : List.Forall₂ (HistMatch c bank count) hw hp)
     (ns : NoStage c bank count hp) {p : Addr} {i j : Nat}
-    (e : HB (projL c bank roundCount count reach w) hp p i j) :
-    HB (wholeL c bank roundCount count reach w) hw p i j := by
+    (e : HB (projL Bool.true c bank roundCount count reach w) hp p i j) :
+    HB (wholeL Bool.true c bank roundCount count reach w) hw p i j := by
   induction e with
   | single e => exact .single (direct_transfer h ns e)
   | tail _ e ih => exact .tail ih (direct_transfer h ns e)
@@ -497,7 +497,7 @@ theorem host_not_input {d : Fin 2} {q : Route 2} {y : Addr}
 
 /-- In a projection run, no write touches an input cell. -/
 theorem proj_write_not_input {init : DistState} {cs : Schedule} {f : Config Nat}
-    (run : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs f)
+    (run : Run (projL Bool.true c bank roundCount count reach w) ((projL Bool.true c bank roundCount count reach w).initial init) cs f)
     {u : Occurrence} (hu : u ∈ f.history) {r : Addr} {kd : AccessKind} {m : Mode} (hacc : u.access r kd m)
     (hwr : kd.writes = Bool.true) (q : Route 2) : ¬ Input q r := by
   rcases occ_access run hu hacc with hs | ⟨d, hd⟩ | ⟨q', hd⟩ | ⟨rfl, -⟩
@@ -509,15 +509,15 @@ theorem proj_write_not_input {init : DistState} {cs : Schedule} {f : Config Nat}
 /-- A staging access and any other conflicting access: the staging comes first and happens
 before it. -/
 theorem staging_first (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC}
-    {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
+    {sp : Config Nat} (hsim : Sim Bool.true c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
+    (reachP : Run (projL Bool.true c bank roundCount count reach w) ((projL Bool.true c bank roundCount count reach w).initial init) cs sp)
     {s t : Nat} (hst : s ≠ t) {q : Route 2} {rs ws : Set Addr}
     (hs : sw.history[s]? = some (.segment (Delivered.owner q) rs ws)) (hne : rs.Nonempty ∨ ws.Nonempty)
     {p : Addr} {k : AccessKind}
     (hk : (k = .load ∧ Input q p) ∨ (k = .store ∧ p ∈ stageCells c bank count q))
     {y : Occurrence} (hy : sw.history[t]? = some y) {k' : AccessKind} {m' : Mode} (ha : y.access p k' m')
     (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) :
-    s < t ∧ HB (wholeL c bank roundCount count reach w) sw.history p s t := by
+    s < t ∧ HB (wholeL Bool.true c bank roundCount count reach w) sw.history p s t := by
   obtain ⟨y', hy', ry⟩ := rel_at' hsim.hist hy
   have hyp : y' ∈ sp.history := List.mem_of_getElem? hy'
   rcases hm_access ry ha with ⟨ha', -⟩ | ⟨q', rs', ws', rfl, hne', hk'⟩
@@ -563,10 +563,10 @@ theorem staging_first (adm : Admissible c bank roundCount count σ w) {sw : Conf
 
 /-- **Races carry over.** A race in a whole history is a race in the related projection history. -/
 theorem race_transfer (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC}
-    {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
-    (hrace : DataRace (wholeL c bank roundCount count reach w) sw.history) :
-    DataRace (projL c bank roundCount count reach w) sp.history := by
+    {sp : Config Nat} (hsim : Sim Bool.true c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
+    (reachP : Run (projL Bool.true c bank roundCount count reach w) ((projL Bool.true c bank roundCount count reach w).initial init) cs sp)
+    (hrace : DataRace (wholeL Bool.true c bank roundCount count reach w) sw.history) :
+    DataRace (projL Bool.true c bank roundCount count reach w) sp.history := by
   obtain ⟨i, j, x, y, p, k, k', m, m', hij, hx, hy, ax, ay, hwr, hat, hnhb⟩ := hrace
   have ns : NoStage c bank count sp.history := fun k o r kd m ho ha hw q hr =>
     absurd hw (by rw [(proj_stage_access adm.fits reachP (List.mem_of_getElem? ho) ha hr).1]; simp [AccessKind.writes])
@@ -589,13 +589,13 @@ section fault
 variable {σ : DistState} {reach : ShmemReach} {w : CellWrites}
 
 /-- A blocked group of one carries over from the projection to the whole launch. -/
-theorem blocked_transfer {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp)
+theorem blocked_transfer {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim Bool.true c bank roundCount count σ sw sp)
     {a : Agent} {x y : Emission}
     (hxy : x = y ∨ (x.event = y.event ∧ x.data = y.data ∧ x.event.accesses = [] ∧
       ∃ cn cmp n m, x.event = .wait cn cmp n m))
     (hown : x.actor.within a ↔ y.actor.within a) (hag : ∀ z ∈ fireAddrs y, sw.mem.cell z = sp.mem.cell z)
-    (hb : (∀ z ∈ [y], z.actor.within a) ∧ BlockedGroup (projL c bank roundCount count reach w) a sp.toMachine [y]) :
-    (∀ z ∈ [x], z.actor.within a) ∧ BlockedGroup (wholeL c bank roundCount count reach w) a sw.toMachine [x] := by
+    (hb : (∀ z ∈ [y], z.actor.within a) ∧ BlockedGroup (projL Bool.true c bank roundCount count reach w) a sp.toMachine [y]) :
+    (∀ z ∈ [x], z.actor.within a) ∧ BlockedGroup (wholeL Bool.true c bank roundCount count reach w) a sw.toMachine [x] := by
   obtain ⟨hwy, pre, z, post, mid, vs, he, g, bm⟩ := hb
   obtain ⟨rfl, hzy, rfl⟩ : pre = [] ∧ z = y ∧ post = [] := by
     rcases pre with _ | ⟨p, rest⟩
@@ -607,8 +607,8 @@ theorem blocked_transfer {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : 
   · rw [List.mem_singleton.mp hz]; exact hown.mpr (hwy y (List.mem_singleton_self y))
   obtain ⟨acc, avail, blk⟩ := bm
   have cnt : ∀ cn, (∀ p, cn = .word p → p ∈ fireAddrs y) →
-      sw.count? (wholeL c bank roundCount count reach w).initialCount cn =
-      sp.count? (projL c bank roundCount count reach w).initialCount cn := by
+      sw.count? (wholeL Bool.true c bank roundCount count reach w).initialCount cn =
+      sp.count? (projL Bool.true c bank roundCount count reach w).initialCount cn := by
     intro cn hcn
     rw [init_eq]; exact count_congr hsim.mach.trace _ (fun p hp => hag p (hcn p hp))
   rcases hxy with rfl | ⟨e, d, hacc, cn, cmp, n, m, hw⟩
@@ -626,7 +626,7 @@ theorem blocked_transfer {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : 
     · refine Or.inr ⟨cn', cmp', n', m', actual, by rw [d]; exact hd, by rw [e]; exact hev, ?_, hn⟩
       rw [cnt cn' (fun p hp => by subst hp; rw [e, hev] at hacc; simp [Event.accesses] at hacc)]; exact hc
 
-theorem running_eq {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp) :
+theorem running_eq {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim Bool.true c bank roundCount count σ sw sp) :
     sw.Running = sp.Running := by
   funext cc tt
   simp only [Config.Running, ne_eq, hsim.pc_none]
@@ -634,11 +634,11 @@ theorem running_eq {sw : Config WholeLaunch.PC} {sp : Config Nat} (hsim : Sim c 
 /-- **Faults carry over.** A fault of a whole configuration is a fault of the related projection
 configuration. -/
 theorem fault_transfer (adm : Admissible c bank roundCount count σ w) {sw : Config WholeLaunch.PC}
-    {sp : Config Nat} (hsim : Sim c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
-    (reachP : Run (projL c bank roundCount count reach w) ((projL c bank roundCount count reach w).initial init) cs sp)
-    (hf : Fault (wholeL c bank roundCount count reach w) sw) : Fault (projL c bank roundCount count reach w) sp := by
+    {sp : Config Nat} (hsim : Sim Bool.true c bank roundCount count σ sw sp) {init : DistState} {cs : Schedule}
+    (reachP : Run (projL Bool.true c bank roundCount count reach w) ((projL Bool.true c bank roundCount count reach w).initial init) cs sp)
+    (hf : Fault (wholeL Bool.true c bank roundCount count reach w) sw) : Fault (projL Bool.true c bank roundCount count reach w) sp := by
   rcases hf with ⟨a, cur, hpc, hno, hm⟩ | ⟨o, ho, hpf⟩
-  · have hno' : ¬ ∃ next, step (projL c bank roundCount count reach w) sp (.agent a) next := by
+  · have hno' : ¬ ∃ next, step (projL Bool.true c bank roundCount count reach w) sp (.agent a) next := by
       rintro ⟨next, st⟩
       obtain ⟨sw', st', -⟩ := step_bwd adm hsim reachP st
       exact hno ⟨sw', st'⟩
@@ -704,7 +704,7 @@ theorem whole_drf (adm : Admissible c bank roundCount count σ w) (reach : Shmem
     (stream : Fin 2 → CurrentStreamOrder.StreamId) (launchAt readAt : Fin 2 → Nat)
     (orders : ∀ d : Fin 2,
       Assumption.same_rank_current_stream_order (HostReturnGrid.joinUse c d (stream d) (launchAt d) (readAt d))) :
-    DRF (wholeL c bank roundCount count reach w) σ := by
+    DRF (wholeL Bool.true c bank roundCount count reach w) σ := by
   intro cs sw run hrace
   obtain ⟨sp, runP, hsim, -⟩ := whole_matched adm reach run
   exact HostReturnGrid.drf (proj c bank roundCount count) rfl adm.fits projH reach w (stage c bank count σ)
@@ -716,8 +716,8 @@ theorem whole_no_fault (adm : Admissible c bank roundCount count σ w) (reach : 
     (hinit : (proj c bank roundCount count).InitializedSignals σ)
     (hfresh : HostReturnGrid.FreshSignals (proj c bank roundCount count) σ)
     (hjoin0 : HostReturnGrid.InitializedJoinWords 2 σ) :
-    ∀ cs f, Run (wholeL c bank roundCount count reach w) ((wholeL c bank roundCount count reach w).initial σ) cs f →
-      ¬ Fault (wholeL c bank roundCount count reach w) f := by
+    ∀ cs f, Run (wholeL Bool.true c bank roundCount count reach w) ((wholeL Bool.true c bank roundCount count reach w).initial σ) cs f →
+      ¬ Fault (wholeL Bool.true c bank roundCount count reach w) f := by
   intro cs sw run hf
   obtain ⟨sp, runP, hsim, -⟩ := whole_matched adm reach run
   exact HostReturnGrid.no_fault (proj c bank roundCount count) rfl adm.fits projH reach w (stage c bank count σ)
@@ -727,7 +727,7 @@ theorem whole_no_fault (adm : Admissible c bank roundCount count σ w) (reach : 
 /-- **Every prefix of the whole launch extends to completion.** -/
 theorem whole_can_complete (adm : Admissible c bank roundCount count σ w) (reach : ShmemReach)
     (hjoin0 : HostReturnGrid.InitializedJoinWords 2 σ) :
-    CanCompleteFromEveryPrefix (wholeL c bank roundCount count reach w) σ := by
+    CanCompleteFromEveryPrefix (wholeL Bool.true c bank roundCount count reach w) σ := by
   intro cs sw run
   obtain ⟨sp, runP, hsim, -⟩ := whole_matched adm reach run
   obtain ⟨rest, g, rg, done⟩ := HostReturnGrid.can_complete_from_every_prefix (proj c bank roundCount count)
@@ -742,7 +742,7 @@ theorem whole_completes (adm : Admissible c bank roundCount count σ w) (reach :
     (stream : Fin 2 → CurrentStreamOrder.StreamId) (launchAt readAt : Fin 2 → Nat)
     (orders : ∀ d : Fin 2,
       Assumption.same_rank_current_stream_order (HostReturnGrid.joinUse c d (stream d) (launchAt d) (readAt d))) :
-    Completes (wholeL c bank roundCount count reach w) σ := by
+    Completes (wholeL Bool.true c bank roundCount count reach w) σ := by
   obtain ⟨cs, sp, runP, done, norace⟩ := HostReturnGrid.completes (proj c bank roundCount count) rfl adm.fits projH
     reach w (stage c bank count σ) (stage_fresh c bank roundCount count σ hfresh) (stage_join c bank count σ hjoin0)
     stream launchAt readAt orders
@@ -759,10 +759,10 @@ theorem rel_mem' {α β : Type} {R : α → β → Prop} {l₁ : List α} {l₂ 
 segments and the same cells. -/
 theorem whole_completed (adm : Admissible c bank roundCount count σ w) (reach : ShmemReach) {cs : Schedule}
     {sw : Config WholeLaunch.PC}
-    (run : Run (wholeL c bank roundCount count reach w) ((wholeL c bank roundCount count reach w).initial σ) cs sw)
+    (run : Run (wholeL Bool.true c bank roundCount count reach w) ((wholeL Bool.true c bank roundCount count reach w).initial σ) cs sw)
     (done : Complete sw) :
-    ∃ sp, Run (projL c bank roundCount count reach w)
-        ((projL c bank roundCount count reach w).initial (stage c bank count σ)) cs sp ∧ Complete sp ∧
+    ∃ sp, Run (projL Bool.true c bank roundCount count reach w)
+        ((projL Bool.true c bank roundCount count reach w).initial (stage c bank count σ)) cs sp ∧ Complete sp ∧
       sw.mem.cell = sp.mem.cell ∧
       ∀ (d : Fin 2) (S : Set Addr), Occurrence.segment (HostReturnGrid.hostActor d) S ∅ ∈ sp.history →
         Occurrence.segment (HostReturnGrid.hostActor d) S ∅ ∈ sw.history := by
@@ -786,7 +786,7 @@ theorem headerRead_congr {m₁ m₂ : DistState} (h : m₁.cell = m₂.cell) :
 executes each rank's host read and yields the S7 result relative to the staged send buffer. -/
 theorem whole_dispatch_spec (adm : Admissible Bool.false bank roundCount count σ w) (reach : ShmemReach)
     {cs : Schedule} {sw : Config WholeLaunch.PC}
-    (run : Run (wholeL Bool.false bank roundCount count reach w) ((wholeL Bool.false bank roundCount count reach w).initial σ) cs sw)
+    (run : Run (wholeL Bool.true Bool.false bank roundCount count reach w) ((wholeL Bool.true Bool.false bank roundCount count reach w).initial σ) cs sw)
     (done : Complete sw) :
     (∀ d : Fin 2, Occurrence.segment (HostReturnGrid.hostActor d)
       (HostReturnGrid.hostReadSet (proj Bool.false bank roundCount count) d) ∅ ∈ sw.history) ∧
@@ -807,9 +807,9 @@ staged send buffer. -/
 theorem whole_combine_spec {rcD rcC : Nat} {σD σC : DistState} {wD wC : CellWrites}
     (admD : Admissible Bool.false bank rcD count σD wD) (admC : Admissible Bool.true bank rcC count σC wC)
     (reachD reachC : ShmemReach) {csD csC : Schedule} {fD fC : Config WholeLaunch.PC}
-    (runD : Run (wholeL Bool.false bank rcD count reachD wD) ((wholeL Bool.false bank rcD count reachD wD).initial σD) csD fD)
+    (runD : Run (wholeL Bool.true Bool.false bank rcD count reachD wD) ((wholeL Bool.true Bool.false bank rcD count reachD wD).initial σD) csD fD)
     (doneD : Complete fD)
-    (runC : Run (wholeL Bool.true bank rcC count reachC wC) ((wholeL Bool.true bank rcC count reachC wC).initial σC) csC fC)
+    (runC : Run (wholeL Bool.true Bool.true bank rcC count reachC wC) ((wholeL Bool.true Bool.true bank rcC count reachC wC).initial σC) csC fC)
     (doneC : Complete fC) :
     (∀ d : Fin 2, Occurrence.segment (HostReturnGrid.hostActor d)
       (HostReturnGrid.hostReadSet (proj Bool.true bank rcC count) d) ∅ ∈ fC.history) ∧
