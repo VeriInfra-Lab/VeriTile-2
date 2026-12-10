@@ -23,6 +23,7 @@ launch	tests/lean/dist/K11LocalSoundLaunch.lean	k11LocalLaunch	no: K11 barrier l
 launch	tests/lean/dist/K15CursorLaunch.lean	k15CursorLaunch	no: K15 barrier cursor launch with no `initiate`; no `.sys` access
 launch	tests/lean/dist/LitC06Run.lean	VeriTile.Tests.LitC06Run.launch	no: LIT-c06, the reader waits on its own signal and reads at the destination; no `.sys` access in the launch
 launch	tests/lean/dist/ScopeCheck.lean	VeriTile.Tests.ScopeCheck.launch	no: scope-check launch with no transfer
+launch	tests/lean/dist/TritonDistShmem.lean	VeriTile.Tests.TritonDistShmem.QuietExample.model	no: added by #1432 (#1358 quiet); one started agent, whose events are an NBI put completed by a `.shmem .release` bump of its own `.delivered` counter and the quiet's `.shmem .acquire` wait on that counter; no `.atomic .sys` access and no second agent, so no cross-rank edge; its theorems order the put's completion before the quiet return
 launch	tests/lean/dist/Tutorial08Overlap.lean	VeriTile.Tests.T08Overlap.hostLaunch	no: host-overlap launch with no transfer and no `.sys` access in the file
 sys-completion	VeriTile/Dist/Event/Transfer.lean	VeriTile.Dist.nbiPut	no: signed core example on rank 0 alone (put to rank 0's own cell); its theorems are a conflict and `SyncEdge.of_complete`
 sys-completion	tests/lean/dist/FrozenDist.lean	VeriTile.Tests.FrozenDist.put	no: completionEdge orders the put's destination cell on rank 1 for a waiter on rank 1, the destination rank
