@@ -16,7 +16,9 @@ Not stubbed here:
 - A5.4 (#98): its support predicate is defined by the first GPU batch.
 - A5.6 (#100): `T.atomic_*` are S3 communication events (atomic updates, #696), not
   sequential segments, so they are not `Contract`s; their statements are stated over the S2
-  scoped atomic pattern. The reducer epochs need the reducer allocation, deferred to #1323. -/
+  scoped atomic pattern. The reducer epochs need the reducer allocation, deferred to #1323.
+
+Moved out: the A5.5 (#99) statements, proved in `VeriTile.TileLang.Ops.Reduce`. -/
 namespace VeriTile.TileLang.Ops
 open VeriTile.Dist VeriTile.Triton
 
@@ -104,67 +106,5 @@ theorem gemmContract_space_fails (support : GemmSupport) (agent : Agent) {A B C 
     (h : (tileSpace A.base.space && tileSpace B.base.space && fragmentSpace C.base.space) = false)
     (σ : DistState) :
     (gemmContract support agent A B C transA transB clearAccum).run σ = none := sorry
-
-/-! ## A5.5 (#99): reduce, cumsum, clear and fill -/
-
-/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The admitted reductions.
-`absmax` is beyond #99's list because A3.6 (#88) admits `T.reduce_absmax`. -/
-inductive ReduceKind where
-  | sum | max | min | abssum | absmax
-  deriving DecidableEq, Repr
-
-/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The contract of
-`T.reduce_<kind>(buffer, out, dim, clear)` on resolved operands, with an explicit order. -/
-def reduceContract (kind : ReduceKind) (agent : Agent) (src dst : Expr.Region) (dim : Nat)
-    (clear : Bool) : Contract := sorry
-
-/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The contract of
-`T.cumsum(src, dst, dim, reverse)` on resolved operands. -/
-def cumsumContract (agent : Agent) (src dst : Expr.Region) (dim : Nat) (reverse : Bool) :
-    Contract := sorry
-
-/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The contract of
-`T.fill(buffer, value)` with the value converted to the buffer's dtype. -/
-def fillContract (agent : Agent) (buffer : Expr.Region) (value : MemCell) : Contract := sorry
-
-/-- UNSIGNED. A5.5 (#99), moves to `VeriTile.TileLang.Ops.Reduce`. The contract of
-`T.clear(buffer)`. -/
-def clearContract (agent : Agent) (buffer : Expr.Region) : Contract := sorry
-
-/-- UNSIGNED. A5.5 (#99). -/
-theorem reduceContract_sound (kind : ReduceKind) (agent : Agent) (src dst : Expr.Region)
-    (dim : Nat) (clear : Bool) : (reduceContract kind agent src dst dim clear).Sound := sorry
-
-/-- UNSIGNED. A5.5 (#99). -/
-theorem cumsumContract_sound (agent : Agent) (src dst : Expr.Region) (dim : Nat)
-    (reverse : Bool) : (cumsumContract agent src dst dim reverse).Sound := sorry
-
-/-- UNSIGNED. A5.5 (#99). -/
-theorem fillContract_sound (agent : Agent) (buffer : Expr.Region) (value : MemCell) :
-    (fillContract agent buffer value).Sound := sorry
-
-/-- UNSIGNED. A5.5 (#99). -/
-theorem clearContract_sound (agent : Agent) (buffer : Expr.Region) :
-    (clearContract agent buffer).Sound := sorry
-
-/-- UNSIGNED. A5.5 (#99). A reduction whose output shape is neither the input shape without
-`dim` nor the input shape with `dim` set to 1 fails (pinned `tilelang/language/reduce_op.py`
-L74–75), for `dim` below the rank; the builder normalises a negative `dim` (L13–16). -/
-theorem reduceContract_shape_fails (kind : ReduceKind) (agent : Agent) {src dst : Expr.Region}
-    {dim : Nat} (clear : Bool)
-    (h₁ : dst.axes.map (·.extent) ≠ (src.axes.map (·.extent)).eraseIdx dim)
-    (h₂ : dst.axes.map (·.extent) ≠ (src.axes.map (·.extent)).set dim 1) (σ : DistState) :
-    (reduceContract kind agent src dst dim clear).run σ = none := sorry
-
-/-- UNSIGNED. A5.5 (#99). After a fill, every cell of the buffer holds the value. -/
-theorem fillContract_read (agent : Agent) {buffer : Expr.Region} {value : MemCell}
-    {σ σ' : DistState} (h : (fillContract agent buffer value).run σ = some σ')
-    {p : Addr} (hp : p ∈ buffer.cells) : σ'.cell p = value := sorry
-
-/-- UNSIGNED. A5.5 (#99). After a clear, every cell of the buffer holds the zero of its dtype
-(`BlockState.defaultCarrier`: 0, `false` for `bool`). -/
-theorem clearContract_read (agent : Agent) {buffer : Expr.Region} {σ σ' : DistState}
-    (h : (clearContract agent buffer).run σ = some σ') {p : Addr} (hp : p ∈ buffer.cells) :
-    σ'.cell p = MemCell.of buffer.dtype (BlockState.defaultCarrier buffer.dtype) := sorry
 
 end VeriTile.TileLang.Ops
