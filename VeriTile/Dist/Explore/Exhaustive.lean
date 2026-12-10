@@ -12,8 +12,8 @@ Every `step` is listed (`moves_complete`), so a leaf that reports no move admits
 `step`, and if no leaf is `cutoff`, every complete `Run` is a `complete` leaf
 (`leaves_complete`). One optional reduction (`choose` with
 `reduce`, marked `reduced` in the report) follows only the first invisible move; it is
-sound, but that it keeps every final state is not proved (it would need
-`step_comm_choices` / `step_diamond_choices`, proposed for #51 in PR #1326 and not merged).
+sound, and it keeps every final state of a launch that meets `ReduceSound`, which excludes
+transfers (`explore_reduce_complete`, `VeriTile/Dist/Explore/Reduce.lean`, #1337).
 With transfers it is not proved even for transfer-free fragments of a run: a shmem fence fired
 early can create a `FencedBefore` between two deliveries, which is why a fence group counts as
 invisible only while no transfer is pending (review of #1406; regression litmus in
@@ -248,9 +248,9 @@ def invisible (s : Config P) (a : Agent) : Bool :=
   | none => false
 
 /-- The moves to follow. With `reduce`, the first invisible move alone when there is one:
-a sublist of `moves`, empty exactly when `moves` is (so sound), but not proved to keep every
-final state: that needs commuting the move with the other agents' steps
-(`step_comm_choices` / `step_diamond_choices`, proposed for #51 in PR #1326 and not merged).
+a sublist of `moves`, empty exactly when `moves` is (so sound); it keeps every final state
+of a launch that meets `ReduceSound`, which excludes transfers (`explore_reduce_complete`,
+#1337), and is not proved to with transfers.
 Without `reduce`, all moves. -/
 def choose (reduce : Bool) (s : Config P) : List (Choice × Config P) :=
   if reduce then
@@ -842,8 +842,8 @@ structure Report where
   /-- Maximal schedules that end with no move and not complete. -/
   deadlocks : List Schedule
   truncated : Bool
-  /-- Built with the reduction: `finals` is sound but not proved complete (in particular
-  not with transfers). -/
+  /-- Built with the reduction: `finals` is sound, and complete when the launch meets
+  `ReduceSound` (`explore_reduce_complete`); not proved complete with transfers. -/
   reduced : Bool
 
 def explore {l : Launch P} (X : Explorable l) (σ : DistState) (obs : List (String × Addr))

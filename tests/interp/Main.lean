@@ -7,8 +7,10 @@ import VeriTile.Interp.Run.GridOrder
 import tests.interp.HyperConnections
 import tests.interp.FamilyA1
 import tests.interp.FamilyA2
-import tests.interp.FamilyC2
+import tests.interp.FamilyB1
+import tests.interp.FamilyB2
 import tests.interp.FamilyC1
+import tests.interp.FamilyC2
 import bench.examples.FlatVectorAdd.Kernels
 import bench.examples.FloatDTypeAdd.Kernels
 import bench.examples.VectorAdd.Kernels
@@ -212,10 +214,11 @@ private def exampleCliWithFiles (files : List (String × ExampleBinding FileEntr
 
 def exampleCli (args : List String) : IO UInt32 :=
   let a2 := FamilyA2.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
-  let c2 := FamilyC2.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
+  let b1 := FamilyB1.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
   let c1 := FamilyC1.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
+  let c2 := FamilyC2.entries.map fun (name, source, entry) => (name, ExampleBinding.mk source entry)
   exampleCliWithFiles (Examples.tensorExamples ++ Examples.hyperExamples) args
-    (Examples.FamilyA1.familyA1 ++ a2 ++ c2 ++ c1)
+    (Examples.FamilyA1.familyA1 ++ a2 ++ b1 ++ Examples.FamilyB2.familyB2 ++ c1 ++ c2)
 
 -- Pin both actual CLI startup paths with a registry that must never execute.
 private def invalidFileBinding : ExampleBinding FileEntry where

@@ -5,8 +5,10 @@ Each reference transcribes the selected kernel's arithmetic order in Python.
 `source-rounded`, the identity (binary64 arithmetic) for `binary64`. Results
 are stored as FP32, which rounds binary64 values once.
 
-The binary64 carrier treats FP16/BF16 casts as exact, so the `flash_attn` and
-`triton_attention` fixtures do not reproduce GPU FP16 rounding.
+The binary64 carrier treats FP16/BF16 casts as exact, so the `flash_attn`,
+`triton_attention`, `attention_fwd_triton2`, `attn_fwd_triton` and
+`mixed_sparse_attention` fixtures do not reproduce GPU FP16 rounding. A BF16
+output is the binary64 result rounded once to BF16.
 
 Needs Python 3.11 or later (`math.exp2`).
 """
@@ -34,6 +36,16 @@ def exact(value):
     return value
 
 
+def bf16_bits(value):
+    """Round a finite normal binary64 value (or a signed zero) to BF16, ties to even."""
+    sign = int(math.copysign(1, value) < 0) << 15
+    if not value:
+        return sign
+    mantissa, exponent = math.frexp(abs(value))
+    assert -125 <= exponent <= 128
+    return sign | (((exponent + 125) << 7) + round(mantissa * 256))
+
+
 def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier):
     """`args` items: "param" (a buffer of that name), "param=buffer", or (param, value)."""
     files = {}
@@ -43,8 +55,11 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, ca
         for port, (dtype, shape, values) in ports.items():
             assert len(values) == math.prod(shape), (task, port)
             path = HERE / f"{task}-{role}-{port}.tensor"
-            code = {"fp32": "f", "int32": "i", "int64": "q"}[dtype]
-            payload = struct.pack(f"<{len(values)}{code}", *values)
+            if dtype == "bf16":
+                payload = struct.pack(f"<{len(values)}H", *map(bf16_bits, values))
+            else:
+                code = {"fp32": "f", "int32": "i", "int64": "q"}[dtype]
+                payload = struct.pack(f"<{len(values)}{code}", *values)
             files[path] = Tensor(dtype, tuple(shape), payload).to_bytes()
             descriptors[port] = {"dtype": dtype, "shape": shape,
                                  "file": path.relative_to(ROOT).as_posix()}
@@ -91,6 +106,10 @@ def fp32(shape, values):
 
 def int32(shape, values):
     return ("int32", shape, values)
+
+
+def bf16(shape, values):
+    return ("bf16", shape, values)
 
 
 def flash_decode_stage2(task, function, declaration, head_dim, carrier):
@@ -892,6 +911,201 @@ def parallel_forward(task, carrier):
                 carrier)
 
 
+def cdiv(a, b):
+    return -(-a // b)
+
+
+def scaled_exp2_block(state, qk_rows, v):
+    """One base-2 online-softmax block with `l_i` and `acc` rescaled before `acc += tl.dot(p, v)`.
+
+    `qk_rows[r]` is the already masked and scaled score row."""
+    m, l, acc = state
+    p_rows = []
+    for r, qk in enumerate(qk_rows):
+        m_ij = max(m[r], max(qk))
+        p = [math.exp2(x - m_ij) for x in qk]
+        alpha = math.exp2(m[r] - m_ij)
+        l[r] = l[r] * alpha + total(p)
+        acc[r] = [a * alpha for a in acc[r]]
+        m[r] = m_ij
+        p_rows.append(p)
+    acc[:] = add(acc, dot(p_rows, v))
+
+
+def attention_fwd_triton2(carrier):
+    """`_attn_fwd`: every key block, `qk = dot(q, k) * q_scale * k_scale`, `l_i` starting at 1.
+
+    The inner loop computes `acc += tl.dot(p, v, out_dtype=tl.float16)`; the FP16 casts of
+    `p`, `v` and the dot result are exact on the binary64 carrier. The head tile is the
+    source's 128 lanes masked to 96 channels."""
+    assert carrier == "binary64"
+    heads, n_ctx, dim, bm, bn = 2, 3, 96, 2, 2
+    qb, kb = cdiv(n_ctx, bm), cdiv(n_ctx, bn)
+    q = values(heads * n_ctx * dim, 16)
+    k = values(heads * n_ctx * dim, 16, 5, 13)
+    v = values(heads * n_ctx * dim, 8, 7, 17)
+    q_scale = [0.5, 0.75, 1.25, 1.0]
+    k_scale = [1.5, 0.25, 0.5, 2.0]
+    out = [None] * (heads * n_ctx * dim)
+    for h in range(heads):
+        qrows, krows, vrows = (rows_of(x, h * n_ctx, dim, n_ctx) for x in (q, k, v))
+        for start_m in range(qb):
+            rows = [start_m * bm + r for r in range(bm)]
+            qt, qs = qrows(rows), q_scale[h * qb + start_m]
+            state = [NEG_INF] * bm, [1.0] * bm, [[0.0] * dim for _ in rows]
+            for block, start_n in enumerate(range(0, n_ctx, bn)):
+                keys = [start_n + c for c in range(bn)]
+                ks = k_scale[h * kb + block]
+                raw = dot(qt, transpose(krows(keys)))
+                qk = [[x * qs * ks if j < n_ctx else NEG_INF for x, j in zip(row, keys)] for row in raw]
+                scaled_exp2_block(state, qk, vrows(keys))
+            for r, i in enumerate(rows):
+                if i < n_ctx:
+                    out[(h * n_ctx + i) * dim:(h * n_ctx + i + 1) * dim] = [
+                        a / state[1][r] for a in state[2][r]]
+    strides = [(f"stride_{x}{a}", s) for x, names in (("q", "zhmk"), ("k", "zhnk"), ("v", "zhkn"),
+                                                      ("o", "zhmn"))
+               for a, s in zip(names, (heads * n_ctx * dim, n_ctx * dim, dim, 1))]
+    shape = [1, heads, n_ctx, dim]
+    return case("attention_fwd_triton2", "_attn_fwd", "AttentionFwdTriton2.originalKernel", [qb, heads],
+                {"HEAD_DIM": dim, "BLOCK_M": bm, "BLOCK_N": bn, "STAGE": 1},
+                ["Q", "K", "V", "Q_scale", "K_scale", "Out", *strides, ("Z", 1), ("H", heads),
+                 ("N_CTX", n_ctx)],
+                {"Q": fp32(shape, q), "K": fp32(shape, k), "V": fp32(shape, v),
+                 "Q_scale": fp32([1, heads, qb], q_scale), "K_scale": fp32([1, heads, kb], k_scale)},
+                {"Out": bf16(shape, out)}, carrier)
+
+
+def attn_fwd_triton(carrier):
+    """`_attn_fwd_repaired` with `STAGE = 3`: keys before the row block, then the causal diagonal block.
+
+    Both passes compute `acc += tl.dot(p, v.to(tl.float16), out_dtype=tl.float16)`, exact on the
+    binary64 carrier; `l_i` starts at 1 and the diagonal pass offsets `K_scale` by `lo // BLOCK_N`."""
+    assert carrier == "binary64"
+    heads, n_ctx, dim, block_d, bm, bn = 2, 5, 3, 4, 4, 2
+    qb, kb = cdiv(n_ctx, bm), cdiv(n_ctx, bn)
+    q = values(heads * n_ctx * dim, 4)
+    k = values(heads * n_ctx * dim, 4, 5, 13)
+    v = values(heads * n_ctx * dim, 8, 7, 17)
+    q_scale = [0.5, 1.25, 0.75, 1.0]
+    k_scale = [1.5, 0.5, 2.0, 0.25, 1.0, 0.75]
+    out = [None] * (heads * n_ctx * dim)
+    for h in range(heads):
+        qrows, krows, vrows = (rows_of(x, h * n_ctx, dim, n_ctx) for x in (q, k, v))
+        for start_m in range(qb):
+            rows = [start_m * bm + r for r in range(bm)]
+            qt, qs = qrows(rows), q_scale[h * qb + start_m]
+            state = [NEG_INF] * bm, [1.0] * bm, [[0.0] * dim for _ in rows]
+            for lo, hi, causal in ((0, start_m * bm, False),
+                                   (start_m * bm, min((start_m + 1) * bm, n_ctx), True)):
+                for block, start_n in enumerate(range(lo, hi, bn)):
+                    keys = [start_n + c for c in range(bn)]
+                    ks = k_scale[h * kb + lo // bn + block]
+                    raw = dot(qt, transpose(krows(keys)))
+                    qk = [[x * qs * ks if j < n_ctx and (i >= j or not causal) else NEG_INF
+                           for x, j in zip(row, keys)] for row, i in zip(raw, rows)]
+                    scaled_exp2_block(state, qk, vrows(keys))
+            for r, i in enumerate(rows):
+                if i < n_ctx:
+                    out[(h * n_ctx + i) * dim:(h * n_ctx + i + 1) * dim] = [
+                        a / state[1][r] for a in state[2][r]]
+    strides = [(f"stride_{x}{a}", s) for x, names in (("q", "zhmk"), ("k", "zhnk"), ("v", "zhkn"),
+                                                      ("o", "zhmn"))
+               for a, s in zip(names, (heads * n_ctx * dim, n_ctx * dim, dim, 1))]
+    shape = [1, heads, n_ctx, dim]
+    return case("attn_fwd_triton", "_attn_fwd_repaired", "AttnFwdTriton.originalKernel", [qb, heads],
+                {"HEAD_DIM": dim, "BLOCK_DMODEL": block_d, "BLOCK_M": bm, "BLOCK_N": bn, "STAGE": 3},
+                ["Q", "K", "V", "Q_scale", "K_scale", "Out", *strides, ("Z", 1), ("H", heads),
+                 ("N_CTX", n_ctx)],
+                {"Q": fp32(shape, q), "K": fp32(shape, k), "V": fp32(shape, v),
+                 "Q_scale": fp32([1, heads, qb], q_scale), "K_scale": fp32([1, heads, kb], k_scale)},
+                {"Out": bf16(shape, out)}, carrier)
+
+
+def mixed_sparse_attention(carrier):
+    """Vertical-slash sparse attention: count-selected key blocks (causal), then explicit key
+    columns (not causal), each with the `m_safe` base-2 online softmax.
+
+    A row block with neither blocks nor columns keeps `l_i = 0` and stores zeros. The FP16 casts
+    of `q`, `k`, `v`, `p` and the result are exact on the binary64 carrier.
+    The int32 metadata is read through natural-number loads (`with_triton_natural_reads`)."""
+    assert carrier == "binary64"
+    heads, n_ctx, dim, bm, bn, sm_scale = 2, 5, 4, 2, 2, 0.5
+    num_rows, nnz_s, nnz_v, seqlen = cdiv(n_ctx, bm), 2, 3, 5
+    # Unused capacity holds in-sequence positions (block 0, column 2): reading it would change
+    # the result. Head 0, row block 0 selects nothing and stores zeros.
+    block_count = [[0, 1, 1], [0, 1, 2]]
+    block_offset = [[[0, 0], [2, 0], [4, 0]], [[0, 0], [0, 0], [2, 4]]]
+    column_count = [[0, 2, 1], [1, 0, 3]]
+    column_index = [[[2, 2, 2], [0, 1, 2], [0, 2, 2]], [[0, 2, 2], [2, 2, 2], [0, 1, 3]]]
+    q = values(heads * n_ctx * dim, 4)
+    k = values(heads * n_ctx * dim, 4, 5, 13)
+    v = values(heads * n_ctx * dim, 8, 7, 17)
+    qk_scale = sm_scale * 1.44269504
+    out = [None] * (heads * n_ctx * dim)
+    for h in range(heads):
+        qrows, krows, vrows = (rows_of(x, h * n_ctx, dim, seqlen) for x in (q, k, v))
+        for start_m in range(num_rows):
+            if start_m * bm >= seqlen:
+                continue
+            rows = [start_m * bm + r for r in range(bm)]
+            qt = [[x * qk_scale for x in row] for row in qrows(rows)]
+            m, l, acc = [NEG_INF] * bm, [0.0] * bm, [[0.0] * dim for _ in rows]
+
+            def update(keys, loaded, valid):
+                """`k`/`v` rows load where `loaded`; scores outside `valid` start at -inf."""
+                nonlocal acc
+                rows_at = [j if ok else seqlen for j, ok in zip(keys, loaded)]  # row `seqlen` reads as zero
+                raw = dot(qt, transpose(krows(rows_at)))
+                p_rows = []
+                for r in range(bm):
+                    qk = [(0.0 if ok else NEG_INF) + x for x, ok in zip(raw[r], valid[r])]
+                    m_new = max(m[r], max(qk))
+                    m_safe = 0.0 if m_new == NEG_INF else m_new
+                    alpha = math.exp2(m[r] - m_safe)
+                    p = [math.exp2(x - m_safe) for x in qk]
+                    acc[r] = [a * (l[r] * 0 + alpha) for a in acc[r]]
+                    l[r] = l[r] * alpha + total(p)
+                    m[r] = m_new
+                    p_rows.append(p)
+                acc = add(acc, dot(p_rows, vrows(rows_at)))
+
+            for index in range(block_count[h][start_m]):
+                start_n = block_offset[h][start_m][index]
+                keys = [start_n + c for c in range(bn)]
+                loaded = [j < seqlen for j in keys]
+                valid = [[i < seqlen and ok and j <= i for j, ok in zip(keys, loaded)] for i in rows]
+                update(keys, loaded, valid)
+            count = column_count[h][start_m]
+            for start_n in range(0, count, bn):
+                loaded = [start_n + c < count for c in range(bn)]
+                keys = [column_index[h][start_m][start_n + c] if ok else 0 for c, ok in enumerate(loaded)]
+                valid = [[i < seqlen and ok for ok in loaded] for i in rows]
+                update(keys, loaded, valid)
+            for r, i in enumerate(rows):
+                if i < seqlen:
+                    out[(h * n_ctx + i) * dim:(h * n_ctx + i + 1) * dim] = [
+                        0.0 if l[r] == 0 else a / l[r] for a in acc[r]]
+    strides = [(f"stride_{x}{a}", s) for x, names in (("q", "zhmk"), ("k", "zhnk"), ("v", "zhnk"),
+                                                      ("o", "zhmk"))
+               for a, s in zip(names, (heads * n_ctx * dim, n_ctx * dim, dim, 1))]
+    shape = [1, heads, n_ctx, dim]
+    flat = lambda nested: [x for row in nested for x in (flat(row) if isinstance(row, list) else [row])]
+    return case("mixed_sparse_attention", "_triton_mixed_sparse_attn_fwd_kernel",
+                "MixedSparseAttention.Whole002.TypedSource.FP16.sourceKernel", [num_rows, heads],
+                {"BLOCK_M": bm, "BLOCK_N": bn, "BLOCK_DMODEL": dim},
+                ["Q", "K", "V", "seqlens", ("sm_scale", sm_scale), "block_count", "block_offset",
+                 "column_count", "column_index", "Out", *strides, ("Z", 1), ("H", heads),
+                 ("N_CTX", n_ctx), ("NUM_ROWS", num_rows), ("NNZ_S", nnz_s), ("NNZ_V", nnz_v)],
+                {"Q": fp32(shape, q), "K": fp32(shape, k), "V": fp32(shape, v),
+                 "seqlens": int32([1], [seqlen]),
+                 "block_count": int32([1, heads, num_rows], flat(block_count)),
+                 "block_offset": int32([1, heads, num_rows, nnz_s], flat(block_offset)),
+                 "column_count": int32([1, heads, num_rows], flat(column_count)),
+                 "column_index": int32([1, heads, num_rows, nnz_v], flat(column_index))},
+                {"Out": fp32(shape, out)}, carrier)
+
+
 CASES = {
     "flash_decode2_llama": lambda carrier: flash_decode_stage2(
         "flash_decode2_llama", "_fwd_kernel_flash_decode_stage2", "FlashDecode2.llamaKernel", 4, carrier),
@@ -916,6 +1130,9 @@ CASES = {
     "parallel_attention": lambda carrier, task="parallel_attention": parallel_forward(task, carrier),
     "parallel_retention_attention": lambda carrier, task="parallel_retention_attention": parallel_forward(
         task, carrier),
+    "attention_fwd_triton2": attention_fwd_triton2,
+    "attn_fwd_triton": attn_fwd_triton,
+    "mixed_sparse_attention": mixed_sparse_attention,
 }
 
 # The carrier each registration selects (`Binary64.sourceRoundedAdmits`).
@@ -940,6 +1157,9 @@ CARRIERS = {
     "lightning_attention": "binary64",
     "parallel_attention": "binary64",
     "parallel_retention_attention": "binary64",
+    "attention_fwd_triton2": "binary64",
+    "attn_fwd_triton": "binary64",
+    "mixed_sparse_attention": "binary64",
 }
 
 
