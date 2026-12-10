@@ -47,6 +47,9 @@ clause signed on #183) as a named hypothesis:
    threads, so the order needs both CTA handoffs.
 6. **`no_join_no_order`** (negative): without the CTA's `ctaExit`, the storing thread's exit
    does not order its store before the publishing thread.
+7. **`reset_ends_release_sequence`** (negative, the #664 caveat): on one flag word, the
+   consumption's relaxed reset ends the first publication's release sequence, so the second
+   consumption reads from the second publication only.
 
 **The #664 caveat.** The consumption group writes `0` with a *relaxed* `set` (a store), and
 under the signed release-sequence rule (#55 D5) a plain or relaxed set ends a release
@@ -359,6 +362,38 @@ theorem no_join_no_order (w : Words) (c : Cta) {t d : Nat} (hne : t ≠ d) (f q 
     rw [hx] at src; cases src
 
 end Chain
+
+/-- **Headline 4.** For the compiled V1 root (every payload type, route, `has_input_off`,
+region names and constexprs): the A14 handoffs sit as in `v1_region_shape`, a launch with A14
+words lowers them to A14's event interface, and, under the signed A14 premise, any history
+realizing the handshake chain of the exchange region's exit (D2:179) and K11's CAS words
+orders the write before the peer's read for every cell. The event positions are hypotheses
+(see "Not covered"). -/
+theorem v1_metadata_visible (a14 : Assumption.simt_region_handoff) (payloadType : SourceDType)
+    (prof ins outs loc psum sig recv send : RegionName) (stride E align warps : Nat)
+    (rankInRow hasInputOff : Bool) :
+    ((laneNodes? (all_to_all_v_2d_kernel payloadType prof ins outs loc psum sig recv send
+        stride E align warps rankInRow hasInputOff)).bind firstBranchThen?).map laneTags =
+      some (expectedLane hasInputOff) ∧
+    ((ctaNodes? (all_to_all_v_2d_kernel payloadType prof ins outs loc psum sig recv send
+        stride E align warps rankInRow hasInputOff)).bind firstBranchThen?).map ctaTags =
+      some (expectedCta hasInputOff) ∧
+    (∀ (args : LaunchArgs) (w : Words) (sep : w.Separated), args.handoffWords = some ⟨w, sep⟩ →
+      ∀ (c : Cta) (k : Nat), 0 < k →
+      (∀ t, args.agent = .thread c 0 t → args.wholeCta = Bool.false → t < args.threadCount →
+        args.regionEvent Bool.true k = some (threadEntry w c k) ∧
+        args.regionEvent Bool.false k = some (threadExit w c)) ∧
+      (args.agent = .cta c → args.wholeCta = Bool.true → 0 < args.threadCount →
+        args.regionEvent Bool.true k = some (ctaEntry w c) ∧
+        args.regionEvent Bool.false k = some (ctaExit w c k args.threadCount))) ∧
+    (∀ {P : Type} (l : Launch P) (h : History) (w : Words) (cs cd : Cta) (f : Addr) (i0 i11 : Nat),
+      HandoffPrivate h w → Handshake h w cs cd f i0 i11 → ∀ p, HB l h p i0 i11) :=
+  ⟨(v1_region_shape payloadType prof ins outs loc psum sig recv send stride E align warps
+      rankInRow hasInputOff).1,
+   (v1_region_shape payloadType prof ins outs loc psum sig recv send stride E align warps
+      rankInRow hasInputOff).2,
+   fun _ _ _ hw _ _ hk => handoff_events hw hk,
+   fun _ _ _ _ _ _ _ _ priv hs p => visible_of_handshake a14 priv hs p⟩
 
 /-! ## 4. A two-rank run in which every wait fires -/
 
@@ -731,6 +766,7 @@ end Instance
 #axiomsClean handoff_events
 #axiomsClean visible_after_handshake
 #axiomsClean visible_of_handshake
+#axiomsClean v1_metadata_visible
 #axiomsClean no_join_no_order
 #axiomsClean instance_good
 #axiomsClean instance_visible
@@ -738,5 +774,6 @@ end Instance
 #axiomsClean reset_ends_release_sequence
 #print_trust_assumptions visible_after_handshake
 #print_trust_assumptions instance_visible
+#print_trust_assumptions v1_metadata_visible
 
 end VeriTile.Bench.AllToAllVdev2DOffset.MetadataHandoff
