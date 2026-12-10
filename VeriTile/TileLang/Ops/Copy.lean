@@ -7,9 +7,12 @@ UNSIGNED: the declarations of this file await the A5.2 sign-off (#96, owner deci
 
 `copyContract agent src dst` copies the region `src` into the region `dst` as one CTA, group
 or thread (`agent`). It follows the pinned lowering of `T.copy` (`src/op/copy.cc`,
-`CopyNode::MakeIterVars` and `CopyNode::MakeIndices`): the loop runs over the extents of `dst`
-that are not 1 (`squeeze`), and each side places the loop index on its own axes that are not
-1, with index 0 on an axis of extent 1 (`expand`). Element `j` of the loop copies the source
+`CopyNode::MakeIterVars` and `CopyNode::MakeIndices`): the loop runs over the extents that are
+not 1 of the side at the lower memory level (fragment below shared below global; the source on
+a tie; `copy.cc:336-349`, loop variables at `:413-422`). `copyAdmits` requires both sides to
+have the same extents that are not 1, so the model loops over the destination's (`squeeze`).
+Each side places the loop index on its own axes that are not 1, in order, with index 0 on an
+axis of extent 1 (`expand`, `copy.cc:428-446`). Element `j` of the loop copies the source
 cell at `expand src.extents j` into the destination cell at `expand dst.extents j`.
 
 The precondition (`copyAdmits`) is conservative:
@@ -200,11 +203,13 @@ theorem copyContract_read_expand (agent : Agent) {src dst : Region} {σ σ' : Di
   obtain ⟨-, -, -, -, -, hnd⟩ := admits_spec hpre
   exact Contract.update_read h hnd (mem_indices.2 hj)
 
+-- `hty` is unused by the proof; the name keeps the statement text as staged on #95.
+set_option linter.unusedVariables false in
 /-- UNSIGNED. A5.2 (#96). After a copy between regions of one dtype, each element of the
 destination holds the element of the source at the same index. -/
-theorem copyContract_read (agent : Agent) {src dst : Region} (_hty : src.dtype = dst.dtype)
+theorem copyContract_read (agent : Agent) {src dst : Expr.Region} (hty : src.dtype = dst.dtype)
     {σ σ' : DistState} (h : (copyContract agent src dst).run σ = some σ')
-    {idx : List Nat} {s d : Region}
+    {idx : List Nat} {s d : Expr.Region}
     (hs : src.select (idx.map fun i => .point (Int.ofNat i)) = .ok s)
     (hd : dst.select (idx.map fun i => .point (Int.ofNat i)) = .ok d) :
     σ'.cell d.base = σ.cell s.base := by

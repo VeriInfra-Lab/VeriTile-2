@@ -57,12 +57,28 @@ theorem unit_axis_read (σ σ' : DistState) (h : (copyContract agent sRow fRow).
     σ'.cell ⟨.fragment cta, ⟨"F"⟩, 3⟩ = σ.cell ⟨.shared cta, ⟨"S"⟩, 3⟩ :=
   copyContract_read_expand agent h (j := [3]) rfl
 
-/-- Equal rank with the unit axis in another place pairs `[0, i]` with `[i, 0]`; it fails
-(owner question Q96-2 on #96). -/
+/-- Equal rank with the unit axis in another place fails (owner question Q96-2 on #96). Here
+only `[0, 0]` is in bounds on both sides, so the staged `copyContract_read` would still hold;
+`moved_unit_axes_fails` below is a copy it would not hold for. -/
 theorem unit_axis_moved_fails (σ : DistState) :
     (copyContract agent sRow (dense (.fragment cta) "F" [4, 1])).run σ = none := by
   have h := copyContract_run_isSome agent sRow (dense (.fragment cta) "F" [4, 1]) σ
   rw [show copyAdmits agent sRow (dense (.fragment cta) "F" [4, 1]) = false by decide] at h
+  simpa using h
+
+/-- The lowering of `[2, 2, 1] → [1, 2, 2]` copies source `[a, b, 0]` to destination
+`[0, a, b]`: destination `[0, 1, 0]` gets source `[1, 0, 0]`, not source `[0, 1, 0]`. Admitting
+it would make the staged `copyContract_read` false, so it fails (Q96-2 (a) on #96). -/
+theorem moved_unit_axes_pairing :
+    expand [1, 2, 2] [1, 0] = [0, 1, 0] ∧ expand [2, 2, 1] [1, 0] = [1, 0, 0] := by decide
+
+theorem moved_unit_axes_fails (σ : DistState) :
+    (copyContract agent (dense (.shared cta) "S" [2, 2, 1])
+      (dense (.fragment cta) "F" [1, 2, 2])).run σ = none := by
+  have h := copyContract_run_isSome agent (dense (.shared cta) "S" [2, 2, 1])
+    (dense (.fragment cta) "F" [1, 2, 2]) σ
+  rw [show copyAdmits agent (dense (.shared cta) "S" [2, 2, 1])
+    (dense (.fragment cta) "F" [1, 2, 2]) = false by decide] at h
   simpa using h
 
 /-! ## Negative examples -/
@@ -105,6 +121,8 @@ theorem rank_agent_fails (σ : DistState) : (copyContract (.rank 0) gA sA).run �
 #axiomsClean global_shared_frame
 #axiomsClean unit_axis_read
 #axiomsClean unit_axis_moved_fails
+#axiomsClean moved_unit_axes_pairing
+#axiomsClean moved_unit_axes_fails
 #axiomsClean overlap_fails
 #axiomsClean fragment_layout_fails
 #axiomsClean cast_fails
