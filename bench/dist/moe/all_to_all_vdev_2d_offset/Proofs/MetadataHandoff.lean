@@ -283,6 +283,344 @@ theorem visible_after_handshake (_a14 : Assumption.simt_region_handoff) (w : Wor
 
 end Chain
 
+/-! ## 4. A two-rank run in which every wait fires -/
+
+section Instance
+open VeriTile.Tests.E2ReadsFromDetermined VeriTile.Bench.AllToAllVdev2DOffset.FlagReuse
+open private bumpMem from VeriTile.Dist.Exec
+
+/-- CTA `pid == 0` of rank `r`. -/
+abbrev cta (r : Nat) : Cta := ⟨r, [0]⟩
+
+/-- Cell `3` of rank `0`'s `out_splits` (`dst_offset = 3` of `instance_index`). -/
+def payload : Addr := ⟨.global 0, "outs", 3⟩
+
+/-- Word `flags[1]` of rank `0`: published by thread `0` of rank `1`, consumed by thread `1`
+of rank `0`. -/
+def word : Addr := flag "sig" 0 1
+
+def one (a : Agent) (e : Event) : Group := (emitE a (e), [])
+
+/-- The store of D2:196 by thread `1` of rank `1`. -/
+def storeE : Event := .access .store payload .plain
+def storeG : Group := (⟨lane 1 1, storeE, .store (.of .nat 7)⟩, [])
+/-- A read of the received cell by thread `0` of rank `0` (the scan's load, D2:259–268). -/
+def loadE : Event := .access .load payload .plain
+
+/-- Rank `1` (sender) runs the exchange region (round 1) and K11 (round 2); rank `0`
+(receiver) runs its exchange region (round 1), K11 (round 2) and enters the scan (round 3).
+Two threads per CTA. Only the groups the chain needs are kept: thread `1` of rank `1`
+stores, thread `0` of rank `1` publishes, thread `1` of rank `0` consumes, thread `0` of
+rank `0` reads. -/
+def script (a : Agent) : Option (List Group) :=
+  if a = .cta (cta 1) then some [one a (ctaEntry perCta (cta 1)), one a (ctaExit perCta (cta 1) 1 2),
+    one a (ctaEntry perCta (cta 1)), one a (ctaExit perCta (cta 1) 2 2)]
+  else if a = lane 1 1 then some [one a (threadEntry perCta (cta 1) 1), storeG,
+    one a (threadExit perCta (cta 1)), one a (threadEntry perCta (cta 1) 2),
+    one a (threadExit perCta (cta 1))]
+  else if a = lane 1 0 then some [one a (threadEntry perCta (cta 1) 1), one a (threadExit perCta (cta 1)),
+    one a (threadEntry perCta (cta 1) 2), sendG a word, one a (threadExit perCta (cta 1))]
+  else if a = .cta (cta 0) then some [one a (ctaEntry perCta (cta 0)), one a (ctaExit perCta (cta 0) 1 2),
+    one a (ctaEntry perCta (cta 0)), one a (ctaExit perCta (cta 0) 2 2), one a (ctaEntry perCta (cta 0))]
+  else if a = lane 0 1 then some [one a (threadEntry perCta (cta 0) 1), one a (threadExit perCta (cta 0)),
+    one a (threadEntry perCta (cta 0) 2), recvG a word, one a (threadExit perCta (cta 0))]
+  else if a = lane 0 0 then some [one a (threadEntry perCta (cta 0) 1), one a (threadExit perCta (cta 0)),
+    one a (threadEntry perCta (cta 0) 2), one a (threadExit perCta (cta 0)),
+    one a (threadEntry perCta (cta 0) 3), one a loadE]
+  else none
+
+variable {w : CellWrites}
+
+theorem turn1A {s : Config Nat} {a : Agent} {gs : List Group} {n : Nat} {x : Emission}
+    {mem : DistState} {v} (hs : s.pc a = some (.ready n)) (hg : script a = some gs)
+    (hx : gs[n]? = some (x, [])) (own : x.actor.within a)
+    (acc : x.event.AccessibleBy (fun _ => Bool.true) x.actor)
+    (pend : s.pending = []) (q : Quiet s.history)
+    (fire : Fire (lineLaunch script w) ⟨s.mem, s.history ++ [segOf a], s.pending⟩ x mem s.pending v) :
+    Run (lineLaunch script w) s [.agent a, .agent a]
+      { s with mem := mem, history := s.history ++ [segOf a, .issued a x],
+               pc := Function.update s.pc a (some (.ready (n + 1))) } := by
+  have st1 := line_seg_step (script := script) (w := w) hs
+  have hs1 : (Function.update s.pc a ((lineNext ((script a).getD []) n).cursor)) a =
+      some (.waiting x [] (fun _ => n + 1)) := by
+    simp [hg, lineNext, hx, Next.cursor]
+  have q1 : Quiet (s.history ++ [segOf a]) := quiet_snoc q (by simp [segOf, Occurrence.event?])
+  have st2 := line_fire_step (s := ⟨⟨s.mem, s.history ++ [segOf a], s.pending⟩,
+      Function.update s.pc a ((lineNext ((script a).getD []) n).cursor)⟩)
+    hs1 (by simpa using own)
+    (.cons acc (fun _ p _ _ => quiet_free q1 p) (by simp [PendingFence, pend]) fire (.nil _))
+  convert Run.cons st1 (.cons st2 (.nil _)) using 1
+  simp [Function.update_idem]
+
+theorem turn2A {s : Config Nat} {a : Agent} {gs : List Group} {n : Nat} {x y : Emission}
+    {mem mem' : DistState} {v v'} (hs : s.pc a = some (.ready n)) (hg : script a = some gs)
+    (hx : gs[n]? = some (x, [y])) (ownx : x.actor.within a) (owny : y.actor.within a)
+    (gx : ∀ k p md, (k, p, md) ∈ x.event.accesses → ∃ r, p.space = .global r)
+    (gy : ∀ k p md, (k, p, md) ∈ y.event.accesses → ∃ r, p.space = .global r)
+    (pend : s.pending = []) (q : Quiet s.history) (xi : ∀ t, x.event ≠ .initiate t)
+    (fx : Fire (lineLaunch script w) ⟨s.mem, s.history ++ [segOf a], s.pending⟩ x mem s.pending v)
+    (fy : Fire (lineLaunch script w) ⟨mem, s.history ++ [segOf a] ++ [.issued a x], s.pending⟩ y mem'
+      s.pending v') :
+    Run (lineLaunch script w) s [.agent a, .agent a]
+      { s with mem := mem', history := s.history ++ [segOf a, .issued a x, .issued a y],
+               pc := Function.update s.pc a (some (.ready (n + 1))) } :=
+  line_turn2 hs hg hx ownx owny gx gy pend q xi fx fy
+
+/-- A reachable state of `script` from all-zero memory: nothing in flight, history `H`,
+every cell holds the natural number `v q`, cursors `c`. -/
+structure Inv (s : Config Nat) (v : Addr → Nat) (c : Agent → Option (Cursor Nat)) (H : History) :
+    Prop where
+  pending : s.pending = []
+  quiet : Quiet s.history
+  hist : s.history = H
+  vals : ∀ q, (s.mem.cell q).readAs .nat = some (v q)
+  pcs : s.pc = c
+
+def Good (w : CellWrites) (v : Addr → Nat) (c : Agent → Option (Cursor Nat)) (H : History) : Prop :=
+  ∃ sched s, Run (lineLaunch script w) ((lineLaunch script w).initial initZ) sched s ∧ Inv s v c H
+
+theorem good_initial (w : CellWrites) :
+    Good w (fun _ => 0) (fun a => (script a).map fun _ => .ready 0) [] :=
+  ⟨[], _, .nil _, ⟨rfl, by simp [Quiet, Launch.initial], rfl, fun q => by simp [Launch.initial, initZ],
+    by funext a; simp [Launch.initial, lineLaunch]; rfl⟩⟩
+
+theorem vals_put {s : DistState} {v : Addr → Nat} (vals : ∀ q, (s.cell q).readAs .nat = some (v q))
+    (q : Addr) (k : Nat) :
+    ∀ q', ((w.put s q (.of .nat k)).cell q').readAs .nat = some (Function.update v q k q') := by
+  intro q'
+  by_cases h : q' = q
+  · subst h; rw [w.read_same]; simp
+  · rw [w.read_other _ _ _ _ h, vals]; simp [h]
+
+/-- One single-emission group whose firing leaves every cell a natural number. -/
+theorem good_one {v : Addr → Nat} {c : Agent → Option (Cursor Nat)} {H : History} {a : Agent}
+    {gs : List Group} {n : Nat} {x : Emission} {v' : Addr → Nat}
+    (g : Good w v c H) (hs : c a = some (.ready n)) (hg : script a = some gs)
+    (hx : gs[n]? = some (x, [])) (own : x.actor.within a)
+    (acc : x.event.AccessibleBy (fun _ => Bool.true) x.actor) (xi : ∀ t, x.event ≠ .initiate t)
+    (fire : ∀ M : Machine, (∀ q, (M.mem.cell q).readAs .nat = some (v q)) →
+      ∃ mem val, Fire (lineLaunch script w) M x mem M.pending val ∧
+        ∀ q, (mem.cell q).readAs .nat = some (v' q)) :
+    Good w v' (Function.update c a (some (.ready (n + 1)))) (H ++ [segOf a, .issued a x]) := by
+  obtain ⟨sched, s, run, inv⟩ := g
+  obtain ⟨mem, val, f, vals'⟩ := fire ⟨s.mem, s.history ++ [segOf a], s.pending⟩ inv.vals
+  have r := turn1A (w := w) (by rw [inv.pcs]; exact hs) hg hx own acc inv.pending inv.quiet f
+  refine ⟨_, _, appendRuns' run r, ⟨inv.pending, ?_, by simp [inv.hist], vals', by simp [inv.pcs]⟩⟩
+  show Quiet (s.history ++ [segOf a, .issued a x])
+  exact quiet_append inv.quiet (by
+    intro e he t; simp [segOf, Occurrence.event?] at he; subst he; exact xi t)
+
+theorem fire_add {v : Addr → Nat} {a : Agent} {q : Addr} {md : Mode} (M : Machine)
+    (vals : ∀ q, (M.mem.cell q).readAs .nat = some (v q)) :
+    ∃ mem val, Fire (lineLaunch script w) M (emitE a (.bump ⟨.word q, .add, 1, md⟩)) mem M.pending val ∧
+      ∀ q', (mem.cell q').readAs .nat = some (Function.update v q (v q + 1) q') :=
+  ⟨_, _, .bump a _ (v q) (fun _ => vals q), by simpa [bumpMem, SignalOp.apply] using vals_put vals q (v q + 1)⟩
+
+theorem fire_wait {v : Addr → Nat} {a : Agent} {q : Addr} {cmp : Cmp} {k : Nat} {md : Mode} (M : Machine)
+    (vals : ∀ q, (M.mem.cell q).readAs .nat = some (v q)) (ok : cmp.holds (v q) k) :
+    ∃ mem val, Fire (lineLaunch script w) M (emitE a (.wait (.word q) cmp k md)) mem M.pending val ∧
+      ∀ q', (mem.cell q').readAs .nat = some (v q') :=
+  ⟨_, _, fire_waitWord (vals q) ok, vals⟩
+
+theorem fire_store' {v : Addr → Nat} {a : Agent} {q : Addr} {k : Nat} (M : Machine)
+    (vals : ∀ q, (M.mem.cell q).readAs .nat = some (v q)) :
+    ∃ mem val, Fire (lineLaunch script w) M ⟨a, .access .store q .plain, .store (.of .nat k)⟩ mem M.pending val ∧
+      ∀ q', (mem.cell q').readAs .nat = some (Function.update v q k q') :=
+  ⟨_, _, fire_store, vals_put vals q k⟩
+
+theorem fire_load' {v : Addr → Nat} {a : Agent} {q : Addr} (M : Machine)
+    (vals : ∀ q, (M.mem.cell q).readAs .nat = some (v q)) :
+    ∃ mem val, Fire (lineLaunch script w) M (emitE a (.access .load q .plain)) mem M.pending val ∧
+      ∀ q', (mem.cell q').readAs .nat = some (v q') :=
+  ⟨_, _, fire_load, vals⟩
+
+/-- One K11 CAS group (a wait for `k0`, then a set to `k1`) on a word that holds `k0`. -/
+theorem good_cas {v : Addr → Nat} {c : Agent → Option (Cursor Nat)} {H : History} {a : Agent}
+    {gs : List Group} {n : Nat} {q : Addr} {r k0 k1 : Nat} {md md' : Mode}
+    (g : Good w v c H) (hs : c a = some (.ready n)) (hg : script a = some gs)
+    (hx : gs[n]? = some (emitE a (.wait (.word q) .eq k0 md), [emitE a (.bump ⟨.word q, .set, k1, md'⟩)]))
+    (own : a.within a) (gq : q.space = .global r) (val : v q = k0) :
+    Good w (Function.update v q k1) (Function.update c a (some (.ready (n + 1))))
+      (H ++ [segOf a, .issued a (emitE a (.wait (.word q) .eq k0 md)),
+        .issued a (emitE a (.bump ⟨.word q, .set, k1, md'⟩))]) := by
+  obtain ⟨sched, s, run, inv⟩ := g
+  have r2 := turn2A (w := w) (by rw [inv.pcs]; exact hs) hg hx own own
+    (by intro k p m h; simp [emitE, Event.accesses] at h; rcases h with ⟨_, rfl, _⟩; exact ⟨r, gq⟩)
+    (by intro k p m h; simp [emitE, Event.accesses, Bump.accesses] at h; rcases h with ⟨_, rfl, _⟩; exact ⟨r, gq⟩)
+    inv.pending inv.quiet (by intro t; simp [emitE])
+    (fire_waitWord (inv.vals q) (show Cmp.holds .eq (v q) k0 from val)) fire_set
+  refine ⟨_, _, appendRuns' run r2, ⟨inv.pending, ?_, by simp [inv.hist], vals_put inv.vals q k1,
+    by simp [inv.pcs]⟩⟩
+  show Quiet (s.history ++ [segOf a, _, _])
+  exact quiet_append inv.quiet (by simp [Quiet, segOf, emitE, Occurrence.event?])
+
+/-- The A14 interface and the payload accesses are accessible to their actors: the handoff
+words are in the CTA's shared space, the payload and the flag in global memory. -/
+theorem acc_shared {a : Agent} {c : Cta} (hc : a.cta? = some c) {e : Event}
+    (he : ∀ k p m, (k, p, m) ∈ e.accesses → p.space = .shared c) :
+    e.AccessibleBy (fun _ => Bool.true) a := by
+  intro k p m h
+  have hs := he k p m h
+  unfold AccessibleAt; rw [hs]; exact ⟨hc, trivial⟩
+
+/-- The handoff words are in the CTA's shared space. -/
+theorem acc_cE {a : Agent} {c : Cta} (hc : a.cta? = some c) :
+    (ctaEntry perCta c).AccessibleBy (fun _ => Bool.true) a :=
+  acc_shared hc fun k p m h => by
+    simp [ctaEntry, Event.accesses, Bump.accesses] at h; rw [h.2.1]; rfl
+
+theorem acc_cX {a : Agent} {c : Cta} (hc : a.cta? = some c) {k n : Nat} :
+    (ctaExit perCta c k n).AccessibleBy (fun _ => Bool.true) a :=
+  acc_shared hc fun k p m h => by
+    simp [ctaExit, Event.accesses] at h; rw [h.2.1]; rfl
+
+theorem acc_tE {a : Agent} {c : Cta} (hc : a.cta? = some c) {k : Nat} :
+    (threadEntry perCta c k).AccessibleBy (fun _ => Bool.true) a :=
+  acc_shared hc fun k p m h => by
+    simp [threadEntry, Event.accesses] at h; rw [h.2.1]; rfl
+
+theorem acc_tX {a : Agent} {c : Cta} (hc : a.cta? = some c) :
+    (threadExit perCta c).AccessibleBy (fun _ => Bool.true) a :=
+  acc_shared hc fun k p m h => by
+    simp [threadExit, Event.accesses, Bump.accesses] at h; rw [h.2.1]; rfl
+
+theorem acc_payload {a : Agent} {e : Event}
+    (he : ∀ k p m, (k, p, m) ∈ e.accesses → p = payload) : e.AccessibleBy (fun _ => Bool.true) a :=
+  acc_global fun k p m h => ⟨0, by rw [he k p m h]; rfl⟩
+
+macro "xi_tac" : tactic => `(tactic| (intro t h; simp [emitE, storeE, loadE, ctaEntry, ctaExit, threadEntry, threadExit] at h))
+
+macro "ge_tac" : tactic => `(tactic| (simp only [Cmp.holds]; decide))
+
+/-- One single-event group in the history: the empty segment, then the event. -/
+def ev (a : Agent) (e : Event) : History := [segOf a, .issued a (emitE a e)]
+
+/-- The history of `instance_good` (62 occurrences). -/
+def instHistory : History :=
+  ev (.cta (cta 1)) (ctaEntry perCta (cta 1)) ++
+  ev (lane 1 1) (threadEntry perCta (cta 1) 1) ++
+  [segOf (lane 1 1), .issued (lane 1 1) ⟨lane 1 1, storeE, .store (.of .nat 7)⟩] ++
+  ev (lane 1 1) (threadExit perCta (cta 1)) ++
+  ev (lane 1 0) (threadEntry perCta (cta 1) 1) ++
+  ev (lane 1 0) (threadExit perCta (cta 1)) ++
+  ev (.cta (cta 1)) (ctaExit perCta (cta 1) 1 2) ++
+  ev (.cta (cta 1)) (ctaEntry perCta (cta 1)) ++
+  ev (lane 1 0) (threadEntry perCta (cta 1) 2) ++
+  [segOf (lane 1 0), .issued (lane 1 0) (sendG (lane 1 0) word).1] ++ (sendG (lane 1 0) word).2.map (.issued (lane 1 0)) ++
+  ev (lane 1 0) (threadExit perCta (cta 1)) ++
+  ev (lane 1 1) (threadEntry perCta (cta 1) 2) ++
+  ev (lane 1 1) (threadExit perCta (cta 1)) ++
+  ev (.cta (cta 1)) (ctaExit perCta (cta 1) 2 2) ++
+  ev (.cta (cta 0)) (ctaEntry perCta (cta 0)) ++
+  ev (lane 0 1) (threadEntry perCta (cta 0) 1) ++
+  ev (lane 0 1) (threadExit perCta (cta 0)) ++
+  ev (lane 0 0) (threadEntry perCta (cta 0) 1) ++
+  ev (lane 0 0) (threadExit perCta (cta 0)) ++
+  ev (.cta (cta 0)) (ctaExit perCta (cta 0) 1 2) ++
+  ev (.cta (cta 0)) (ctaEntry perCta (cta 0)) ++
+  ev (lane 0 1) (threadEntry perCta (cta 0) 2) ++
+  [segOf (lane 0 1), .issued (lane 0 1) (recvG (lane 0 1) word).1] ++ (recvG (lane 0 1) word).2.map (.issued (lane 0 1)) ++
+  ev (lane 0 1) (threadExit perCta (cta 0)) ++
+  ev (lane 0 0) (threadEntry perCta (cta 0) 2) ++
+  ev (lane 0 0) (threadExit perCta (cta 0)) ++
+  ev (.cta (cta 0)) (ctaExit perCta (cta 0) 2 2) ++
+  ev (.cta (cta 0)) (ctaEntry perCta (cta 0)) ++
+  ev (lane 0 0) (threadEntry perCta (cta 0) 3) ++
+  ev (lane 0 0) (loadE)
+
+set_option maxRecDepth 8000 in
+set_option maxHeartbeats 8000000 in
+/-- The schedule of `instance_visible`: 30 groups, every wait fires. -/
+theorem instance_good (w : CellWrites) : ∃ v c, Good w v c instHistory := by
+  have g0 := good_initial w
+  -- rank 1: exchange region (round 1)
+  have g1 := good_one (a := .cta (cta 1)) (n := 0) g0 rfl rfl rfl rfl (acc_cE rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g2 := good_one (a := lane 1 1) (n := 0) g1 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g3 := good_one (a := lane 1 1) (n := 1) g2 rfl rfl rfl rfl (acc_payload (by intro k p m h; simp [storeE, Event.accesses] at h; exact h.2.1)) (by xi_tac) (fun M vals => fire_store' M vals)
+  have g4 := good_one (a := lane 1 1) (n := 2) g3 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g5 := good_one (a := lane 1 0) (n := 0) g4 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g6 := good_one (a := lane 1 0) (n := 1) g5 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g7 := good_one (a := .cta (cta 1)) (n := 1) g6 rfl rfl rfl rfl (acc_cX rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  -- rank 1: K11 (round 2)
+  have g8 := good_one (a := .cta (cta 1)) (n := 2) g7 rfl rfl rfl rfl (acc_cE rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g9 := good_one (a := lane 1 0) (n := 2) g8 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g10 := good_cas (a := lane 1 0) (n := 3) (r := 0) g9 rfl rfl rfl rfl rfl (by decide)
+  have g11 := good_one (a := lane 1 0) (n := 4) g10 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g12 := good_one (a := lane 1 1) (n := 3) g11 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g13 := good_one (a := lane 1 1) (n := 4) g12 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g14 := good_one (a := .cta (cta 1)) (n := 3) g13 rfl rfl rfl rfl (acc_cX rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  -- rank 0: its own exchange region (round 1)
+  have g15 := good_one (a := .cta (cta 0)) (n := 0) g14 rfl rfl rfl rfl (acc_cE rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g16 := good_one (a := lane 0 1) (n := 0) g15 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g17 := good_one (a := lane 0 1) (n := 1) g16 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g18 := good_one (a := lane 0 0) (n := 0) g17 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g19 := good_one (a := lane 0 0) (n := 1) g18 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g20 := good_one (a := .cta (cta 0)) (n := 1) g19 rfl rfl rfl rfl (acc_cX rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  -- rank 0: K11 (round 2)
+  have g21 := good_one (a := .cta (cta 0)) (n := 2) g20 rfl rfl rfl rfl (acc_cE rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g22 := good_one (a := lane 0 1) (n := 2) g21 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g23 := good_cas (a := lane 0 1) (n := 3) (r := 0) g22 rfl rfl rfl rfl rfl (by decide)
+  have g24 := good_one (a := lane 0 1) (n := 4) g23 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g25 := good_one (a := lane 0 0) (n := 2) g24 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g26 := good_one (a := lane 0 0) (n := 3) g25 rfl rfl rfl rfl (acc_tX rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g27 := good_one (a := .cta (cta 0)) (n := 3) g26 rfl rfl rfl rfl (acc_cX rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  -- rank 0: the scan region (round 3) and the read
+  have g28 := good_one (a := .cta (cta 0)) (n := 4) g27 rfl rfl rfl rfl (acc_cE rfl) (by xi_tac) (fun M vals => fire_add M vals)
+  have g29 := good_one (a := lane 0 0) (n := 4) g28 rfl rfl rfl rfl (acc_tE rfl) (by xi_tac) (fun M vals => fire_wait M vals (by ge_tac))
+  have g30 := good_one (a := lane 0 0) (n := 5) g29 rfl rfl rfl rfl (acc_payload (by intro k p m h; simp [loadE, emitE, Event.accesses] at h; exact h.2.1)) (by xi_tac) (fun M vals => fire_load' M vals)
+  exact ⟨_, _, g30⟩
+
+/-- Every occurrence of the instance history only adds to the A14 words. -/
+theorem instHistory_private : HandoffPrivate instHistory perCta := by
+  intro x hx c
+  simp only [instHistory, ev, sendG, recvG, List.map_cons, List.map_nil, List.cons_append,
+    List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  simp [segOf, emitE, Occurrence.onlyAddsTo, Event.onlyAddsTo, ctaEntry, ctaExit, threadEntry,
+    threadExit, storeE, loadE, word, FlagReuse.flag, payload, perCta]
+
+/-- No occurrence between the publication (20) and the consumption's wait (46) accesses the
+flag word. -/
+theorem instHistory_seq : ∀ k x, 20 < k → k < 46 → instHistory[k]? = some x →
+    x.extendsRelease (.word word) := by
+  intro k x lo hi hk
+  interval_cases k <;>
+  · simp only [instHistory, ev, sendG, recvG, List.map_cons, List.map_nil, List.cons_append,
+      List.nil_append, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hk
+    subst hk
+    intro kd md acc
+    cases kd <;> cases md <;> simp [segOf, emitE, Occurrence.access, Event.accesses, Bump.accesses, ctaEntry, ctaExit,
+      threadEntry, threadExit, word, FlagReuse.flag, perCta] at acc
+
+/-- **Instance (non-vacuity).** A two-rank run of `script` from all-zero memory in which every
+wait fires: both CTAs' `ctaExit` waits (for `2` and `4` thread exits), all eight
+`threadEntry` waits, the publication's wait for `0` and the consumption's wait for `1`. In it,
+the store of thread `1` of rank `1` into rank `0` (position 5) happens before the read of
+thread `0` of rank `0` (position 61), for every cell, by `visible_after_handshake`. -/
+theorem instance_visible (a14 : Assumption.simt_region_handoff) (w : CellWrites) :
+    ∃ sched f, Run (lineLaunch script w) ((lineLaunch script w).initial initZ) sched f ∧
+      f.history[5]? = some (.issued (lane 1 1) ⟨lane 1 1, storeE, .store (.of .nat 7)⟩) ∧
+      f.history[46]? = some (.issued (lane 0 1)
+        (emitE (lane 0 1) (.wait (.word word) .eq 1 (.atomic .sys .acquire)))) ∧
+      f.history[61]? = some (.issued (lane 0 0) (emitE (lane 0 0) loadE)) ∧
+      ∀ p, HB (lineLaunch script w) f.history p 5 61 := by
+  obtain ⟨v, c, sched, f, run, inv⟩ := instance_good w
+  refine ⟨sched, f, run, by rw [inv.hist]; rfl, by rw [inv.hist]; rfl, by rw [inv.hist]; rfl, ?_⟩
+  intro p
+  rw [inv.hist]
+  exact visible_after_handshake (cs := cta 1) (cd := cta 0) (t := 1) (d := 0) (s := 1) (u := 0)
+    (i0 := 5) (i1 := 7) (i2 := 13) (i3 := 15) (i4 := 17) (i5 := 20) (i6 := 46) (i7 := 49)
+    (i8 := 55) (i9 := 57) (i10 := 59) (i11 := 61) a14 perCta instHistory_private
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide)
+    rfl ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ instHistory_seq ⟨_, rfl⟩ ⟨_, rfl⟩
+    ⟨_, rfl⟩ ⟨_, rfl⟩ rfl p
+
+end Instance
+
 #axiomsClean v1_region_shape
 #axiomsClean lowerSite_handoff
 #axiomsClean handoff_events
