@@ -59,7 +59,7 @@ The signed mapping already records the two conflicting waits, the intervening fe
 - **Inference:** the original same-node pull path (`src_node == node_id`) skips the poll. Pushing CTAs of the same-node relay are ordered neither before that relay's CTA 0 nor before the L272 barrier. A reader can therefore pull a same-node segment before the relay's own pushes are issued. C4 also covers this path, because it waits on every node's word, including the relay's own.
 - `num_push_pids` (L278) is unused after C6. The pinned line stays unchanged.
 - The C3/C4 words are also zeroed by CTA 0's plain store at L139, before the L142 PE barrier. The `signal_wait_until` row says "Signal writers only", so the K11 flag-reuse work must cover that zeroing.
-- The repaired quotation reaches the same first frontend refusal as the original: L170's conditional positional argument (`<input>:49:159`). That error precedes every repair site, so Lean has not yet elaborated C1–C7 in place. Lowering the complete repaired entry needs the L170 frontend gap closed. The `quiet` name also needs #1432 (#1358).
+- The repaired quotation reaches the same first frontend refusal as the original: L170's conditional positional argument (`<input>:49:159`). That error precedes every repair site, so Lean has not yet elaborated C1–C7 in place. Lowering the complete repaired entry needs the L170 frontend gap closed. A one-off probe replaced both conditional argument pairs with their `rank_in_row` branch. It then stopped at `expected '{'` at the line that, by the offset of the L170 error, is L193, the close of the L185 `putmem_signal_nbi_warp` call. **Inference:** at least two frontend gaps precede C2–C7. The `quiet` name also needs #1432 (#1358).
 
 ## Reproduction
 
