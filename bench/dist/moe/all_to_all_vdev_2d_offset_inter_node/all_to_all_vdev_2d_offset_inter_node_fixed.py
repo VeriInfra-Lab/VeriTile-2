@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:1-611
 # Licence: MIT
-# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots (C1-C13, H1-H2 in check_sources.py)
+# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots (C1-C14, H1-H2 in check_sources.py)
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -319,6 +319,7 @@ def all_to_all_v_2d_inter_node_kernel(
     profiler = profiler.record(is_start=True, task_type=4)  # pull local data
     for fwd_relay in range(local_world_size):
         libshmem_device.signal_wait_until(fwd_signal + fwd_relay, libshmem_device.NVSHMEM_CMP_EQ, 1)
+    libshmem_device.signal_wait_until(exchange_meta_signal, libshmem_device.NVSHMEM_CMP_EQ, 2 * world_size)
     num_push_pids = num_pid - 1
     for src_node_offset in range(nnodes):
         src_node = (node_id + src_node_offset) % nnodes

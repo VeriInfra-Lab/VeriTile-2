@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: transcribed to Lean; complete repaired device body (C1-C13 in check_sources.py)
+-- Changes: transcribed to Lean; complete repaired device body (C1-C14 in check_sources.py)
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
@@ -242,6 +242,7 @@ def all_to_all_v_2d_inter_node_kernel
     profiler = profiler.record(is_start=True, task_type=4)  # pull local data
     for fwd_relay in range(local_world_size):
         libshmem_device.signal_wait_until(fwd_signal + fwd_relay, libshmem_device.NVSHMEM_CMP_EQ, 1)
+    libshmem_device.signal_wait_until(exchange_meta_signal, libshmem_device.NVSHMEM_CMP_EQ, 2 * world_size)
     num_push_pids = num_pid - 1
     for src_node_offset in range(nnodes):
         src_node = (node_id + src_node_offset) % nnodes
