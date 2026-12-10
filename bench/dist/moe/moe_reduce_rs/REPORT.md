@@ -67,7 +67,13 @@ For the repaired full-mesh intra-node protocol in [moe_reduce_rs_fixed.py](moe_r
 - `consumer_first_event`: on a 2-rank launch with one whole consumer CTA per rank (`num_ranks = 2`, `TOPK = 2`, one chunk), the compiled consumer's first event on rank `r` is the GPU-acquire `EQ 1` wait on `gemm_done_flag[0]` of rank `r` (pin 583).
 - `publication_chain`: in a four-occurrence history projected from source emissions, signed `HB` holds on every payload address. The history is the first producer CTA's counter RMW, the last CTA's counter RMW, the last CTA's ready store, and the consumer's wait. It holds for both repaired producers and both arrival orders, given that each acquire reads from the preceding release. The edges are counter reads-from (`acq_rel` to `acq_rel`), the last CTA's program order and ready reads-from (release store to GPU acquire).
 
-Limits: the history is a projection, not a launch run. The consumer is not executed past its wait: the top-k sum, the peer stores (pin 595–614), the grid barrier, K11 and the host `torch.sum` remain open. The producer and consumer agents come from separate launches; the projection uses the elected producer thread and the whole consumer CTA. `#print_trust_assumptions` prints `none` for both theorems. Representing the source still rests on A1, A3 (b), A9 and A14 as above.
+Limits: the history is a projection, not a launch run. The consumer is not executed past its wait: the top-k sum, the peer stores (pin 595–614), the grid barrier and the host `torch.sum` remain open. K11 runs per lane below. The producer and consumer agents come from separate launches; the projection uses the elected producer thread and the whole consumer CTA. `#print_trust_assumptions` prints `none` for both theorems. Representing the source still rests on A1, A3 (b), A9 and A14 as above.
+
+[A2AConsumerRun.lean](Proofs/A2AConsumerRun.lean) runs the same compiled body's thread lanes with the region-handoff words and two threads per CTA:
+
+- `k11_lane_trace`: for both ranks `r` and both lanes `t`, the lane emits exactly six groups and then finishes. They are the handoff entry, the CAS on peer `t`'s `symm_barrier[r]` (wait for 0 relaxed, set 1 with system release), the CAS on its own `symm_barrier[t]` (wait for 1 with system acquire, reset to 0 relaxed), the `__syncthreads` arrival, the wait for both threads, and the handoff exit. This is K11 at pin 619 as compiled inside the complete consumer.
+
+Limits: each lane is projected alone; there is no launch run. The CTA side after the chunk-ready wait (top-k sum and peer stores, pin 595–614, and the cooperative grid barrier, pin 617) is still not executed. Its masked pointer store and its `range(1, TOPK)` loop are outside the frontend's reducible statement fast path, so the cursor does not reduce by `rfl'`. `#print_trust_assumptions` prints `none`.
 
 ## Source correspondence
 
