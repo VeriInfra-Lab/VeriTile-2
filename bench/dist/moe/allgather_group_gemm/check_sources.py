@@ -91,6 +91,11 @@ def check(source, fixed):
     gather, = [n for n in dispatcher.body if isinstance(n, ast.Assign) and any(
         ast.unparse(t) == "local_ag_buffer" for t in n.targets)]
     assert ast.unparse(gather.value) == "gather_input(a, ctx)"
+    # #190 Q2 (b1): the dispatcher rejects a BLOCK_K that does not divide the launched K before the launch.
+    guard_k, = [n for n in dispatcher.body if isinstance(n, ast.If) and ast.unparse(n.test) == "ctx.K % ctx.BLOCK_K != 0"]
+    assert not guard_k.orelse and len(guard_k.body) == 1 and isinstance(guard_k.body[0], ast.Raise), "BLOCK_K check must raise"
+    assert guard_k.lineno < launch.lineno, "BLOCK_K check must precede the launch"
+    assert ast.unparse(launch.args[12]) == "ctx.K" and ast.unparse(launch.args[22]) == "ctx.BLOCK_K", "launched K or BLOCK_K changed"
     helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "gather_input"]
     operations = [stmt for stmt in helper.body if not (isinstance(stmt, ast.Expr)
                   and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))]
