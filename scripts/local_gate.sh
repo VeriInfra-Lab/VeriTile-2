@@ -97,6 +97,7 @@ else
              "python3 scripts/check_fork_target.py VeriTileEquiv --replay"
              "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_b1.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
@@ -525,6 +526,7 @@ concurrent() {
     "bash tests/interp/run_regression.sh"|"bash tests/interp/run_family_a1.sh"|\
     "uv run --no-project --python 3.11 --script experiments/interp_gpu/specs/examples/run.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_a2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_b1.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
