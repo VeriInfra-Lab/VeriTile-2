@@ -101,6 +101,7 @@ else
              "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_tags.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -195,7 +196,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SecondRetire"
              "lake build bench.dist.tutorials.T01.Proofs.TwoSlot"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
-             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace"
+             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace bench.dist.tutorials.T01.Negative"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
@@ -361,7 +362,7 @@ else
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
              "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
              "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout tests.lean.dist.D2V2FiniteLoopAdapter")
-  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels"
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing"
              "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D"
              "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
@@ -532,6 +533,7 @@ concurrent() {
     "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_tags.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
     *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;
