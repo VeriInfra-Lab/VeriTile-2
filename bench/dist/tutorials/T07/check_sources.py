@@ -109,6 +109,17 @@ def check():
         exact(variant[CONSUMER], "tl.dot", ["tl.dot(a, b.T, accumulator)"])
     exact(new, "create_ag_gemm_context", ["create_ag_gemm_context(max_M=M, N=N, K=K, dtype=dtype, rank=rank, num_ranks=WORLD_SIZE, num_local_ranks=LOCAL_WORLD_SIZE)"])
     exact(new, "internode_ag_stream.wait_stream", ["internode_ag_stream.wait_stream(current_stream)"])
+    # The host prologue that InitData folds in (owner decision T07-S7, 2026-12-10): pin the four call sites
+    # not pinned above (fixed 437, 541, 542, 544) and their order around the pinned 438 and 545.
+    exact(new, "ag_stream.wait_stream", ["ag_stream.wait_stream(current_stream)"])
+    exact(new, "ctx.symm_barrier.fill_", ["ctx.symm_barrier.fill_(0)"])
+    exact(new, "nvshmem_barrier_all_on_stream", ["nvshmem_barrier_all_on_stream(torch.cuda.current_stream())"])
+    exact(new, "ctx.symm_workspace[rank * M_per_rank:(rank + 1) * M_per_rank, :].copy_", ["ctx.symm_workspace[rank * M_per_rank:(rank + 1) * M_per_rank, :].copy_(A)"])
+    joins = [calls(new, n)[0].lineno for n in ("ag_stream.wait_stream", "internode_ag_stream.wait_stream")]
+    assert max(joins) < calls(new, "inter_node_allgather")[0].lineno, "stream joins before the K18 launcher"
+    prologue = [calls(new, n)[0].lineno for n in (
+        "ctx.symm_barrier.fill_", "nvshmem_barrier_all_on_stream", "ctx.symm_workspace[rank * M_per_rank:(rank + 1) * M_per_rank, :].copy_", "publish_ready[1,]")]
+    assert prologue == sorted(prologue), "zero fill, barrier, local copy, publish_ready order"
     assert "local_dst_rank = (local_rank + local_world_size - i) % local_world_size" in assignments
     assert "local_dst_rank = (local_rank + local_world_size - j) % local_world_size" in assignments
     assert "recv_rank = local_rank + (node_rank + n_nodes - i) % n_nodes * local_world_size" in assignments
