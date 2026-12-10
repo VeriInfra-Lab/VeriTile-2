@@ -1318,7 +1318,7 @@ private theorem k15Run1Inv_run {w : CellWrites} {init : DistState} {sched : Sche
     | cons st _ ih => exact fun inv => ih (k15Run1Inv_step inv st)
   exact go hrun (k15Run1Inv_initial w init hzero)
 
-/-- **Single-round K15/K16 barrier HB theorem on `#1066`'s `k15CursorLaunch`.**
+/-- Signed (K-T06 follow-up, #1208/#1259). **Single-round K15/K16 barrier HB theorem on `#1066`'s `k15CursorLaunch`.**
 Under the documented `2n = 4`-word zero-initialized flag precondition
 (`FlagsInitZero init`), on EVERY complete run of `k15CursorLaunch w`:
 1. All 4 flag words on both ranks finish at `1`.
@@ -3118,7 +3118,7 @@ private theorem k15Run2Inv_run {w : CellWrites} {segs : K15CallerSegments}
     (fun hpre hs hinv => k15Run2Inv_step hpre hinv hs)
     hrun
 
-/-- **Two-round sequential K15/K16 barrier HB theorem (`#1208`, `#1259`).**
+/-- Signed (K-T06 follow-up, #1208/#1259). **Two-round sequential K15/K16 barrier HB theorem (`#1208`, `#1259`).**
 Under the documented `2n = 4`-word zero-initialized flag precondition
 (`FlagsInitZero init`), on EVERY complete run of `k15TwoRoundLaunch w segs`
 (`preSeg` → K15 round 1 (`target = 1`, epoch 0) → `midSeg` → K15 round 2
@@ -4222,7 +4222,7 @@ theorem k15TwoRoundLaunch_rosters (w : CellWrites) (segs : K15CallerSegments) :
       exact ⟨r, l, (of_decide_eq_true hyx).symm.trans e⟩)]
     exact RosterDiscipline.of_quiet (by simp)
 
-/-- Unconditional `SoundLaunch` for the two-round sequential K15 cursor launch
+/-- Signed (K-T06 follow-up, #1208/#1259). Unconditional `SoundLaunch` for the two-round sequential K15 cursor launch
 `k15TwoRoundLaunch w segs` (`#1259`), for arbitrary `CellWrites` and arbitrary
 `K15CallerSegments`, including `FootprintSound` for `seqCallerAndEntry` and
 two-epoch `RosterDiscipline` (`#818 B`) over `k15Programs`-derived rosters. -/
