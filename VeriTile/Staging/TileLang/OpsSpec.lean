@@ -2,9 +2,10 @@ import VeriTile.TileLang.Ops.Contract
 
 /-! A5.1 (#95). Statements of the tile-operator contracts A5.2 to A5.6 prove, as stubs.
 
-UNSIGNED: every declaration of this file awaits the A5.1 sign-off. Each sits in its final
-namespace under its final name; the ticket named in its docstring moves it to the module
-named there, with its real definition or proof, and deletes the stub.
+UNSIGNED: every declaration of this file awaits the sign-off of the proof ticket named in its
+docstring (#97, #99; owner decision of 2026-12-10 on #95, P95-2 (b)). Each sits in its final
+namespace under its final name; that ticket moves it to the module named there, with its real
+definition or proof, and deletes the stub. A5.2 (#96) has moved to `VeriTile.TileLang.Ops.Copy`.
 
 The contracts are stated on resolved operands (regions and flags). The builder that resolves
 the operands of a `TileOpCall` for the library (`Ops.Library`) belongs to the same ticket as
@@ -20,38 +21,7 @@ Not stubbed here:
 namespace VeriTile.TileLang.Ops
 open VeriTile.Dist VeriTile.Triton
 
-/-! ## A5.2 (#96): `T.copy` -/
-
-/-- UNSIGNED. A5.2 (#96), moves to `VeriTile.TileLang.Ops.Copy`. The contract of
-`T.copy(src, dst)` on resolved regions. -/
-def copyContract (agent : Agent) (src dst : Expr.Region) : Contract := sorry
-
-/-- UNSIGNED. A5.2 (#96). The copy contract has sound footprints. -/
-theorem copyContract_sound (agent : Agent) (src dst : Expr.Region) :
-    (copyContract agent src dst).Sound := sorry
-
-/-- UNSIGNED. A5.2 (#96). After a copy between regions of one dtype, each element of the
-destination holds the element of the source at the same index. -/
-theorem copyContract_read (agent : Agent) {src dst : Expr.Region} (hty : src.dtype = dst.dtype)
-    {σ σ' : DistState} (h : (copyContract agent src dst).run σ = some σ')
-    {idx : List Nat} {s d : Expr.Region}
-    (hs : src.select (idx.map fun i => .point (Int.ofNat i)) = .ok s)
-    (hd : dst.select (idx.map fun i => .point (Int.ofNat i)) = .ok d) :
-    σ'.cell d.base = σ.cell s.base := sorry
-
-/-- UNSIGNED. A5.2 (#96). A copy whose source and destination share a cell fails. -/
-theorem copyContract_overlap_fails (agent : Agent) {src dst : Expr.Region}
-    (h : (src.cells ∩ dst.cells).Nonempty) (σ : DistState) :
-    (copyContract agent src dst).run σ = none := sorry
-
-/-- UNSIGNED. A5.2 (#96). A fragment-to-fragment copy whose regions have different layouts
-(axes) fails until A5.4 (#98) reports. The model has no thread layout of a fragment: its
-layout here is the region's axes, so a fragment copy with equal axes is admitted on the
-logical model, and A5.4's GPU batch decides thread-layout differences. -/
-theorem copyContract_fragment_layout_fails (agent : Agent) {src dst : Expr.Region} {c c' : Cta}
-    (hs : src.base.space = .fragment c) (hd : dst.base.space = .fragment c')
-    (h : src.axes ≠ dst.axes) (σ : DistState) :
-    (copyContract agent src dst).run σ = none := sorry
+/-! A5.2 (#96): `T.copy` is proved in `VeriTile.TileLang.Ops.Copy`. -/
 
 /-! ## A5.3 (#97): `T.gemm` -/
 

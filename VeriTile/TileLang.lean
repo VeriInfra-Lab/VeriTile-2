@@ -18,4 +18,6 @@ import VeriTile.TileLang.DSL.TileOps
 import VeriTile.TileLang.DSL.Sync
 import VeriTile.TileLang.Erase
 import VeriTile.TileLang.Ops.Contract
+import VeriTile.TileLang.Ops.Cells
+import VeriTile.TileLang.Ops.Copy
 import VeriTile.TileLang.Parallel
