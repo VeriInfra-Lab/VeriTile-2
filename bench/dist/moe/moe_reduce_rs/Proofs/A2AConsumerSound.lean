@@ -1,7 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:573-619
 -- Licence: MIT
 -- Changes: launch the compiled a2a consumer CTAs and their K11 lanes on both ranks, and prove `SoundLaunch`
-import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerLaunch
+import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
 
 /-! Step 2 of the source-level D4 consumer obligations (#187), part 1 (launch):
 the compiled consumer CTA and its two K11 lanes on each of the two ranks, in one
@@ -27,6 +27,7 @@ open VeriTile.Dist.Frontend.RegionHandoff
 open VeriTile.Bench.MoeReduceRS VeriTile.Bench.MoeReduceRS.A2AConsumer
 open VeriTile.Bench.MoeReduceRS.A2AConsumerRun VeriTile.Bench.MoeReduceRS.A2AConsumerCta
 open VeriTile.Bench.MoeReduceRS.A2AConsumerCuts VeriTile.Bench.MoeReduceRS.A2AConsumerLaunch
+open VeriTile.Bench.MoeReduceRS.A2AConsumerProducer
 noncomputable section
 
 /-! ### Agents, stages and the launch -/
@@ -35,6 +36,7 @@ noncomputable section
 inductive PC
   | cta (s : CPC)
   | lane (i : Nat)
+  | prod (s : PPC)
 
 def PC.cta? : PC → Option CPC
   | .cta s => some s
@@ -44,61 +46,78 @@ def PC.lane? : PC → Option Nat
   | .lane i => some i
   | _ => none
 
-/-- The launched agents: the consumer CTA of each rank and its two lanes. -/
+/-- The launched agents: the consumer CTA of each rank, its two lanes, and the
+elected threads of the two producer CTAs. -/
 inductive Who
   | cta (r : Fin 2)
   | lane (r t : Fin 2)
+  | prod (r j : Fin 2)
   deriving DecidableEq
 
 def Who.agent : Who → Agent
   | .cta r => ctaAgent r
   | .lane r t => laneAgent r t
+  | .prod r j => prodAgent r j
 
 def who? : Agent → Option Who
   | .cta ⟨r, [0]⟩ => if h : r < 2 then some (.cta ⟨r, h⟩) else none
   | .thread ⟨r, [0]⟩ 0 t => if h : r < 2 ∧ t < 2 then some (.lane ⟨r, h.1⟩ ⟨t, h.2⟩) else none
+  | .thread ⟨r, [j + 1]⟩ 0 0 => if h : r < 2 ∧ j < 2 then some (.prod ⟨r, h.1⟩ ⟨j, h.2⟩) else none
   | _ => none
 
 theorem who?_agent (w : Who) : who? w.agent = some w := by
-  rcases w with ⟨r, hr⟩ | ⟨⟨r, hr⟩, ⟨t, ht⟩⟩
+  rcases w with ⟨r, hr⟩ | ⟨⟨r, hr⟩, ⟨t, ht⟩⟩ | ⟨⟨r, hr⟩, ⟨j, hj⟩⟩
   · simp [who?, Who.agent, ctaAgent, hr]
   · simp [who?, Who.agent, laneAgent, hr, ht]
+  · simp [who?, Who.agent, prodAgent, hr, hj]
 
 theorem eq_of_who? {a : Agent} {w : Who} (h : who? a = some w) : a = w.agent := by
   unfold who? at h
-  split at h
-  · split at h
-    · cases h; rfl
-    · cases h
-  · split at h
-    · cases h; rfl
-    · cases h
-  · cases h
+  split at h <;> (try split at h) <;> cases h <;> rfl
 
 theorem Who.agent_inj {w w' : Who} (h : w.agent = w'.agent) : w = w' := by
   have := who?_agent w
   rw [h, who?_agent] at this
   exact (Option.some.inj this).symm
 
-def stagesOf : Who → Stages PC
+/-- The producer's stage program, on the stages `PC.prod`. -/
+def prodPC (keep : Bool) (r j : Fin 2) : Stages PC :=
+  localStages (prodArgs r j) (fun p => match p with | .prod s => prodCursor keep r j s | _ => { work := [] })
+    (fun p b => match p with | .prod s => prodGuard keep r j s b | _ => False)
+    (fun p vs => match p with | .prod s => .prod (prodCont s vs) | _ => p)
+
+/-- `keep` selects the repaired producer: ordinary (`false`) or persistent (`true`). -/
+def stagesOf (keep : Bool) : Who → Stages PC
   | .cta r => (ctaStages r).embed PC.cta PC.cta?
   | .lane r t => (laneStages r t).embed PC.lane PC.lane?
+  | .prod r j => prodPC keep r j
 
-def grpOf : Who → PC → Option (Emission × List Emission)
+def grpOf (keep : Bool) : Who → PC → Option (Emission × List Emission)
   | .cta r => fun p => (PC.cta? p).bind (cpcGroup r)
   | .lane r t => fun p => (PC.lane? p).bind (laneGroup r t)
+  | .prod r j => fun p => match p with | .prod s => prodGroup keep r j s | _ => none
 
 def startOf : Who → PC
   | .cta _ => .cta .start
   | .lane _ _ => .lane 0
+  | .prod _ _ => .prod .start
 
-theorem stagesOf_exact (w : Who) : ∃ code, (stagesOf w).Exact code (grpOf w) := by
+theorem stagesOf_good (keep : Bool) (w : Who) : (stagesOf keep w).Good (grpOf keep w) := by
   cases w with
-  | cta r => exact ⟨_, (ctaStages_exact r).embed PC.cta PC.cta?⟩
-  | lane r t => exact ⟨_, (laneStages_exact r t).embed PC.lane PC.lane?⟩
-
-theorem stagesOf_agent (w : Who) : (stagesOf w).agent = w.agent := by
-  cases w <;> rfl
+  | cta r => exact ((ctaStages_exact r).embed PC.cta PC.cta?).good (c := ⟨r, [0]⟩) rfl
+  | lane r t => exact ((laneStages_exact r t).embed PC.lane PC.lane?).good (c := ⟨r, [0]⟩) rfl
+  | prod r j =>
+    refine localStages_good (c := ⟨r, [j + 1]⟩) rfl (prodArgs_byteRange r j) (fun p => ?_)
+      (fun p b g => ?_) (fun p b g => ?_) (fun p b g => ?_)
+    · cases p with
+      | prod s => exact prodGuard_memFree keep r j s
+      | _ => exact fun _ _ g => g
+    all_goals cases p with
+      | prod s => first
+        | exact (prod_facts keep r j s b g).1
+        | exact (prod_facts keep r j s b g).2.1
+        | exact (prod_facts keep r j s b g).2.2
+      | _ => exact g.elim
 
 def idle (a : Agent) : AgentProgram PC where
   segment _ := { agent := a, run := fun _ => none, reads := fun _ => ∅, writes := fun _ => ∅ }
@@ -113,9 +132,9 @@ def roster : Counter → Option (List Agent)
   | _ => none
 
 /-- The consumer launch: both ranks' CTAs and lanes, each on its compiled program. -/
-def launch (w : CellWrites) : Launch PC where
+def launch (keep : Bool) (w : CellWrites) : Launch PC where
   program a := match who? a with
-    | some x => (stagesOf x).program
+    | some x => (stagesOf keep x).program
     | none => idle a
   start a := (who? a).map startOf
   symm := (consumerArgs 0).symmetric
@@ -125,12 +144,12 @@ def launch (w : CellWrites) : Launch PC where
   roster := roster
   cells := w
 
-theorem launch_program (w : CellWrites) (x : Who) : (launch w).program x.agent = (stagesOf x).program := by
-  show (match who? x.agent with | some x => (stagesOf x).program | none => idle x.agent) = _
+theorem launch_program (keep : Bool) (w : CellWrites) (x : Who) : (launch keep w).program x.agent = (stagesOf keep x).program := by
+  show (match who? x.agent with | some x => (stagesOf keep x).program | none => idle x.agent) = _
   rw [who?_agent]
 
-theorem launch_initialCount (w : CellWrites) {c : Counter} (hc : c.IsBarrier) :
-    (launch w).initialCount c = 0 := by
+theorem launch_initialCount (keep : Bool) (w : CellWrites) {c : Counter} (hc : c.IsBarrier) :
+    (launch keep w).initialCount c = 0 := by
   cases c <;> rfl
 
 /-! ### Barrier arrivals by stage -/
@@ -145,6 +164,7 @@ def laneArr (r : Nat) (i : Nat) (c : Counter) : Nat :=
 def arrOf : Who → PC → Counter → Nat
   | .cta r, p => match PC.cta? p with | some s => ctaArr r s | none => fun _ => 0
   | .lane r _, p => match PC.lane? p with | some i => laneArr r i | none => fun _ => 0
+  | .prod _ _, _ => fun _ => 0
 
 /-- The barrier obligations of one event issued by `a` when `a` has made `arr c`
 arrivals at each barrier counter `c`: as `RosterDiscipline` asks, with at most one
@@ -190,10 +210,10 @@ structure GroupOk (a : Agent) (arr arr' : Counter → Nat) (h : Emission) (tl : 
   step : ∀ c, c.IsBarrier →
     arr' c = arr c + (h :: tl).countP (fun e => decide (e.event.bump?.map Bump.counter = some c))
 
-theorem GroupOk.single {a : Agent} {arr arr' : Counter → Nat} {e : Event}
+theorem GroupOk.single {a : Agent} {arr arr' : Counter → Nat} {e : Event} {v : AccessValue}
     (ok : EventOk a arr e) (ni : ∀ tr, e ≠ .initiate tr)
     (step : ∀ c, c.IsBarrier → arr' c = arr c + if e.bump?.map Bump.counter = some c then 1 else 0) :
-    GroupOk a arr arr' ⟨a, e, .noValue⟩ [] where
+    GroupOk a arr arr' ⟨a, e, v⟩ [] where
   actor := by simp
   noInit := by simpa using ni
   cas := .inl rfl
@@ -329,18 +349,46 @@ theorem lane_groupOk (r t : Fin 2) (i : Nat) {h : Emission} {tl : List Emission}
       · subst hc'; simp [laneArr, threadExit, Event.bump?]
       · simp [laneArr, threadExit, Event.bump?, hc', hne]
 
-theorem groupOf_ok (w : Who) (p : PC) {h : Emission} {tl : List Emission} (hg : grpOf w p = some (h, tl))
+/-- A producer group: one access, no barrier. -/
+theorem groupOk_access {a : Agent} {arr : Counter → Nat} {h : Emission} {tl : List Emission}
+    {k : AccessKind} {p : Addr} {m : Mode}
+    (hh : (some (h, tl)).map (fun x : Emission × List Emission => (x.1.actor, x.1.event, x.2)) =
+      some (a, Event.access k p m, [])) : GroupOk a arr arr h tl := by
+  simp only [Option.map, Option.some.injEq, Prod.mk.injEq] at hh
+  obtain ⟨ha, he, rfl⟩ := hh
+  obtain ⟨a', e', v'⟩ := h
+  simp only at ha he
+  subst ha; subst he
+  exact GroupOk.single (eventOk_plain (by simp [Event.bump?]) (by intro c cmp n m he; cases he))
+    (by intro tr h; cases h) (fun c _ => by simp [Event.bump?])
+
+theorem groupOf_ok (keep : Bool) (w : Who) (p : PC) {h : Emission} {tl : List Emission} (hg : grpOf keep w p = some (h, tl))
     (vs : List (Option MemCell)) :
-    GroupOk w.agent (arrOf w p) (arrOf w ((stagesOf w).cont p vs)) h tl := by
+    GroupOk w.agent (arrOf w p) (arrOf w ((stagesOf keep w).cont p vs)) h tl := by
   cases w with
   | cta r =>
     cases p with
     | cta s => exact cta_groupOk r s hg vs
-    | lane _ => cases hg
+    | _ => cases hg
   | lane r t =>
     cases p with
     | cta _ => cases hg
     | lane i => exact lane_groupOk r t i hg
+    | prod _ => cases hg
+  | prod r j =>
+    cases p with
+    | prod s =>
+      have hg' : prodGroup keep r j s = some (h, tl) := hg
+      have G := prod_groups keep r j
+      cases s with
+      | start => rw [hg'] at G; exact groupOk_access G.1
+      | rmw last =>
+        cases last
+        · rw [hg'] at G; cases G.2.2.1
+        · rw [hg'] at G; exact groupOk_access G.2.1
+      | ready => rw [hg'] at G; cases G.2.2.2.1
+      | stuck => rw [hg'] at G; cases G.2.2.2.2
+    | _ => cases hg
 
 
 /-! ### The run invariant -/
@@ -418,28 +466,28 @@ private theorem rosterDiscipline_append_one {P : Type} {l : Launch P} {tr : Trac
       exact hdl.symm
     exact hprev pre x (y :: ys).dropLast hpre.symm c hc
 
-theorem roster_event {w : CellWrites} {tr : Trace} {a : Agent} {arr : Counter → Nat} {ev : Event}
-    (hprev : RosterDiscipline (launch w) tr) (harr : ∀ c, c.IsBarrier → Trace.arrivals tr a c = arr c)
-    (hok : EventOk a arr ev) : RosterDiscipline (launch w) (tr ++ [(a, ev)]) := by
+theorem roster_event {keep : Bool} {w : CellWrites} {tr : Trace} {a : Agent} {arr : Counter → Nat} {ev : Event}
+    (hprev : RosterDiscipline (launch keep w) tr) (harr : ∀ c, c.IsBarrier → Trace.arrivals tr a c = arr c)
+    (hok : EventOk a arr ev) : RosterDiscipline (launch keep w) (tr ++ [(a, ev)]) := by
   apply rosterDiscipline_append_one hprev
   intro c hc
   constructor
   · intro b hb hbc
     obtain ⟨members, m, hr, hnd, hmem, hbeq, h0⟩ := (hok c hc).1 b hb hbc
-    exact ⟨members, m, hr, hnd, launch_initialCount w hc, hmem, hbeq, .inl (by rw [harr c hc, h0])⟩
+    exact ⟨members, m, hr, hnd, launch_initialCount keep w hc, hmem, hbeq, .inl (by rw [harr c hc, h0])⟩
   · intro cmp n m members he hr
     obtain ⟨hmem, hcmp, hpos, hn⟩ := (hok c hc).2 cmp n m members he hr
     exact ⟨hmem, hcmp, by rw [harr c hc]; exact hpos, by rw [harr c hc]; exact hn⟩
 
-theorem roster_group {w : CellWrites} {a : Agent} {arr : Counter → Nat} :
-    ∀ (es : List Emission) (tr : Trace), RosterDiscipline (launch w) tr →
+theorem roster_group {keep : Bool} {w : CellWrites} {a : Agent} {arr : Counter → Nat} :
+    ∀ (es : List Emission) (tr : Trace), RosterDiscipline (launch keep w) tr →
       (∀ c, c.IsBarrier → Trace.arrivals tr a c = arr c) →
       (∀ e ∈ es, e.actor = a) → (∀ e ∈ es, EventOk a arr e.event) →
       (es.length ≤ 1 ∨ ∀ e ∈ es, ∀ c, c.IsBarrier → e.event.bump?.map Bump.counter ≠ some c) →
-      RosterDiscipline (launch w) (tr ++ es.map (fun e => (e.actor, e.event)))
+      RosterDiscipline (launch keep w) (tr ++ es.map (fun e => (e.actor, e.event)))
   | [], tr, hprev, _, _, _, _ => by simpa using hprev
   | e :: rest, tr, hprev, harr, hact, hok, hshape => by
-    have h1 : RosterDiscipline (launch w) (tr ++ [(e.actor, e.event)]) := by
+    have h1 : RosterDiscipline (launch keep w) (tr ++ [(e.actor, e.event)]) := by
       rw [hact e (List.mem_cons_self ..)]
       exact roster_event hprev harr (hok e (List.mem_cons_self ..))
     rw [show tr ++ (e :: rest).map (fun e => (e.actor, e.event)) =
@@ -472,21 +520,21 @@ theorem trace_fire (final : Machine) (pc : Agent → Option (Cursor PC)) :
 /-- The run invariant: program occurrences are owned by their agent, only launched
 agents run, nothing is pending, the rosters hold, and each agent's barrier arrivals
 are those of its stage. -/
-def UInv (w : CellWrites) (s : Config PC) : Prop :=
+def UInv (keep : Bool) (w : CellWrites) (s : Config PC) : Prop :=
   (∀ x ∈ s.history, ∃ a, x.program? = some a ∧ x.owner = a) ∧
   (∀ a, s.pc a ≠ none → ∃ x : Who, a = x.agent) ∧
   s.pending = [] ∧
-  RosterDiscipline (launch w) s.trace ∧
+  RosterDiscipline (launch keep w) s.trace ∧
   ∀ x : Who, match s.pc x.agent with
     | none => True
     | some (.ready p) => ∀ c, c.IsBarrier → Trace.arrivals s.trace x.agent c = arrOf x p c
-    | some (.waiting h t k) => ∃ p, grpOf x p = some (h, t) ∧ k = (stagesOf x).cont p ∧
+    | some (.waiting h t k) => ∃ p, grpOf keep x p = some (h, t) ∧ k = (stagesOf keep x).cont p ∧
         ∀ c, c.IsBarrier → Trace.arrivals s.trace x.agent c = arrOf x p c
 
 theorem arrOf_start (x : Who) (c : Counter) : arrOf x (startOf x) c = 0 := by
   cases x <;> simp [arrOf, startOf, PC.cta?, PC.lane?, ctaArr, laneArr]
 
-theorem uinv_init (w : CellWrites) (init : DistState) : UInv w ((launch w).initial init) := by
+theorem uinv_init (keep : Bool) (w : CellWrites) (init : DistState) : UInv keep w ((launch keep w).initial init) := by
   refine ⟨by simp [Launch.initial], fun a ha => ?_, rfl, ?_, fun x => ?_⟩
   · simp only [Launch.initial, launch, ne_eq, Option.map_eq_none_iff] at ha
     cases h : who? a with
@@ -497,20 +545,20 @@ theorem uinv_init (w : CellWrites) (init : DistState) : UInv w ((launch w).initi
     intro c _
     simp [Trace.arrivals, Machine.trace, arrOf_start]
 
-theorem uinv_step {w : CellWrites} {s u : Config PC} {ch : Choice} (hi : UInv w s)
-    (st : step (launch w) s ch u) : UInv w u := by
+theorem uinv_step {keep : Bool} {w : CellWrites} {s u : Config PC} {ch : Choice} (hi : UInv keep w s)
+    (st : step (launch keep w) s ch u) : UInv keep w u := by
   obtain ⟨hhist, hdom, hpend, hrost, harr⟩ := hi
   cases st with
   | @segment a p seg mem atPC hcode _ _ success =>
     subst hcode
     obtain ⟨x, rfl⟩ := hdom a (by rw [atPC]; exact Option.some_ne_none _)
-    obtain ⟨code, hE⟩ := stagesOf_exact x
-    have g : (stagesOf x).guard p (s.mem.view (stagesOf x).agent) := by
+    have hE := stagesOf_good keep x
+    have g : (stagesOf keep x).guard p (s.mem.view (stagesOf keep x).agent) := by
       by_contra g
       rw [launch_program, (Stages.Exact.not_guard g).1] at success
       cases success
-    have hnx : ((launch w).program x.agent).next p s.mem = fixedNext ((stagesOf x).cont p) (grpOf x p) := by
-      rw [launch_program]; exact (hE.of_guard g).2.2.2
+    have hnx : ((launch keep w).program x.agent).next p s.mem = fixedNext ((stagesOf keep x).cont p) (grpOf keep x p) := by
+      rw [launch_program]; exact hE.next p s.mem g
     have hcur : ∀ c, c.IsBarrier → Trace.arrivals s.trace x.agent c = arrOf x p c := by
       have := harr x; rw [atPC] at this; exact this
     refine ⟨?_, ?_, hpend, ?_, ?_⟩
@@ -529,7 +577,7 @@ theorem uinv_step {w : CellWrites} {s u : Config PC} {ch : Choice} (hi : UInv w 
       by_cases hyx : y = x
       · subst hyx
         dsimp only; rw [Function.update_self, hnx]
-        cases hg : grpOf y p with
+        cases hg : grpOf keep y p with
         | none => simp [fixedNext, Next.cursor]
         | some ht =>
           obtain ⟨h, t⟩ := ht
@@ -539,11 +587,11 @@ theorem uinv_step {w : CellWrites} {s u : Config PC} {ch : Choice} (hi : UInv w 
         exact harr y
   | @fire a h t k final vs atPC owned events =>
     obtain ⟨x, rfl⟩ := hdom a (by rw [atPC]; exact Option.some_ne_none _)
-    have hcur : ∃ p, grpOf x p = some (h, t) ∧ k = (stagesOf x).cont p ∧
+    have hcur : ∃ p, grpOf keep x p = some (h, t) ∧ k = (stagesOf keep x).cont p ∧
         ∀ c, c.IsBarrier → Trace.arrivals s.trace x.agent c = arrOf x p c := by
       have := harr x; rw [atPC] at this; exact this
     obtain ⟨p, hg, rfl, hcnt⟩ := hcur
-    have gok := groupOf_ok x p hg vs
+    have gok := groupOf_ok keep x p hg vs
     obtain ⟨hh, hp⟩ := fireGroup_eq events gok.noInit
     have htr : final.trace = s.trace ++ (h :: t).map (fun e => (e.actor, e.event)) := by
       simp only [Machine.trace, hh]
@@ -587,50 +635,43 @@ theorem uinv_step {w : CellWrites} {s u : Config PC} {ch : Choice} (hi : UInv w 
     rw [hpend] at outstanding
     simp at outstanding
 
-theorem uinv_run {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}
-    (run : Run (launch w) ((launch w).initial init) sched f) : UInv w f := by
-  have key : ∀ s sched f, Run (launch w) s sched f → UInv w s → UInv w f := by
+theorem uinv_run {keep : Bool} {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}
+    (run : Run (launch keep w) ((launch keep w).initial init) sched f) : UInv keep w f := by
+  have key : ∀ s sched f, Run (launch keep w) s sched f → UInv keep w s → UInv keep w f := by
     intro s sched f run
     induction run with
     | nil => exact id
     | cons st _ ih => exact fun hs => ih (uinv_step hs st)
-  exact key _ _ _ run (uinv_init w init)
+  exact key _ _ _ run (uinv_init keep w init)
 
 /-! ### `SoundLaunch` -/
 
-def Who.ctaOf : Who → Cta
-  | .cta r => ⟨r, [0]⟩
-  | .lane r _ => ⟨r, [0]⟩
-
-theorem stagesOf_cta (x : Who) : (stagesOf x).agent.cta? = some x.ctaOf := by
-  cases x <;> rfl
-
-theorem launch_program_cases (w : CellWrites) (a : Agent) :
-    (∃ x, who? a = some x ∧ (launch w).program a = (stagesOf x).program) ∨
-      (launch w).program a = idle a := by
+theorem launch_program_cases (keep : Bool) (w : CellWrites) (a : Agent) :
+    (∃ x, who? a = some x ∧ (launch keep w).program a = (stagesOf keep x).program) ∨
+      (launch keep w).program a = idle a := by
   cases h : who? a with
   | none => exact .inr (by show (match who? a with | some x => _ | none => idle a) = _; rw [h])
   | some x => exact .inl ⟨x, rfl, by rw [eq_of_who? h, launch_program]⟩
 
-/-- The consumer launch is sound from any initial state. -/
-theorem launch_sound (w : CellWrites) : SoundLaunch (launch w) where
+/-- The launch of both ranks' consumer CTAs, K11 lanes and producers is sound from any initial state. -/
+theorem launch_sound (keep : Bool) (w : CellWrites) : SoundLaunch (launch keep w) where
   localNext a := by
-    rcases launch_program_cases w a with ⟨x, _, hp⟩ | hp <;> rw [hp]
-    · exact (stagesOf_exact x).choose_spec.nextLocal
+    rcases launch_program_cases keep w a with ⟨x, _, hp⟩ | hp <;> rw [hp]
+    · exact (stagesOf_good keep x).nextLocal
     · intro _ _ _ _ _; rfl
   footprints a pc := by
-    rcases launch_program_cases w a with ⟨x, _, hp⟩ | hp <;> rw [hp]
-    · exact (stagesOf_exact x).choose_spec.footprintSound (stagesOf_cta x) pc
+    rcases launch_program_cases keep w a with ⟨x, _, hp⟩ | hp <;> rw [hp]
+    · exact (stagesOf_good keep x).footprints pc
     · exact emptySegment_footprintSound a
   pidLength a c hs hc := by
     have : (who? a).isSome := by simpa [launch] using hs
     obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp this
     rw [eq_of_who? hx] at hc
-    cases x <;> (simp only [Who.agent, ctaAgent, laneAgent, Agent.cta?, Option.some.injEq] at hc; subst hc; rfl)
+    cases x <;> (simp only [Who.agent, ctaAgent, laneAgent, prodAgent, Agent.cta?, Option.some.injEq] at hc; subst hc; rfl)
   groups a pc σ h t k hn := by
-    rcases launch_program_cases w a with ⟨x, hx, hp⟩ | hp <;> rw [hp] at hn
-    · obtain ⟨hg, _⟩ := (stagesOf_exact x).choose_spec.next_emit hn
-      have gok := groupOf_ok x pc hg []
+    rcases launch_program_cases keep w a with ⟨x, hx, hp⟩ | hp <;> rw [hp] at hn
+    · obtain ⟨hg, _⟩ := (stagesOf_good keep x).next_emit hn
+      have gok := groupOf_ok keep x pc hg []
       refine ⟨gok.cas, fun e he => ?_⟩
       rw [gok.actor e he, eq_of_who? hx]
       exact within_refl _
@@ -650,13 +691,15 @@ theorem launch_sound (w : CellWrites) : SoundLaunch (launch w) where
     rw [← hoa, ← hob, hox, hoy]
   rosters s sched f run := (uinv_run run).2.2.2.1
 
+#axiomsClean stagesOf_good
 #axiomsClean groupOf_ok
 #axiomsClean launch_sound
 #print_trust_assumptions launch_sound
 
-/-- Non-vacuous instance: the launch starts all six consumer agents. -/
-example (w : CellWrites) : (launch w).start (ctaAgent 1) = some (.cta .start) ∧
-    (launch w).start (laneAgent 0 1) = some (.lane 0) := ⟨rfl, rfl⟩
+/-- Non-vacuous instance: the launch starts the consumer agents and the producers. -/
+example (keep : Bool) (w : CellWrites) : (launch keep w).start (ctaAgent 1) = some (.cta .start) ∧
+    (launch keep w).start (laneAgent 0 1) = some (.lane 0) ∧
+    (launch keep w).start (prodAgent 1 1) = some (.prod .start) := ⟨rfl, rfl, rfl⟩
 
 end
 end VeriTile.Bench.MoeReduceRS.A2AConsumerSound
