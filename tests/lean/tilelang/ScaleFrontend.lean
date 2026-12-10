@@ -6,26 +6,50 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 namespace VeriTile.Tests.TileScaleFrontend
 open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.Dist.Frontend.TritonDist VeriTile.TileLang.Scale.Comm
 
--- The public grammar does not yet accept these calls (#94 waits on an owner
--- answer about `syntacticCall`). This pin fails once that changes.
+-- #94 (owner 2026-12-10, item 9.17 (a)): the public `tilescale { }` grammar accepts
+-- these calls through the re-signed `syntacticCall`.
 run_cmd
   for (body, expected) in [
       ("T.copy(X, Y)", Bool.true),
-      ("T.get_rank()", Bool.false),
-      ("T.get_num_ranks()", Bool.false),
-      ("T.put_block(X, Y, 4, 1)", Bool.false),
-      ("T.get_block(X, Y, 4, 1)", Bool.false),
-      ("T.put_warp(X, Y, 4, 1)", Bool.false),
-      ("T.get_warp(X, Y, 4, 1)", Bool.false),
-      ("T.wait_eq(X[0], 1)", Bool.false),
-      ("T.wait_ge(X[0], 1, 1, scope=\"gpu\", semantics=\"acquire\")", Bool.false),
-      ("T.wait_ne(X[0], 1)", Bool.false),
-      ("T.sync_blocks(X[0])", Bool.false),
-      ("T.barrier_blocks(X[0])", Bool.false)] do
+      ("T.get_rank()", Bool.true),
+      ("T.get_num_ranks()", Bool.true),
+      ("T.put_block(X, Y, 4, 1)", Bool.true),
+      ("T.get_block(X, Y, 4, 1)", Bool.true),
+      ("T.put_warp(X, Y, 4, 1)", Bool.true),
+      ("T.get_warp(X, Y, 4, 1)", Bool.true),
+      ("T.wait_eq(X[0], 1)", Bool.true),
+      ("T.wait_ge(X[0], 1, 1, scope=\"gpu\", semantics=\"acquire\")", Bool.true),
+      ("T.wait_ne(X[0], 1)", Bool.true),
+      ("T.sync_blocks(X[0])", Bool.true),
+      ("T.barrier_blocks(X[0])", Bool.true),
+      ("T.wait_le(X[0], 1)", Bool.true),
+      ("T.wait_gt(X[0], 1)", Bool.true),
+      ("T.wait_lt(X[0], 1)", Bool.true),
+      ("T.warp_any(X[0])", Bool.true),
+      ("T.ld(X[0], scope=\"sys\", sem=\"acquire\")", Bool.true),
+      ("T.st(X[0], 1, scope=\"sys\", sem=\"release\")", Bool.true),
+      ("T.multimem_ld_reduce(X[0], op=T.MultimemReduceOp.ADD)", Bool.true),
+      ("T.multimem_st(X[0], Y[0])", Bool.true),
+      ("T.unregistered_scale_name(X)", Bool.false)] do
     let source := "tilescale { @tilelang.jit def f(X, Y): {with T.Kernel(1, threads=32) as b: {" ++
       body ++ "}; return X} }"
     unless (Parser.runParserCategory (← getEnv) `term source).isOk == expected do
       throwError "TileScale parser coverage changed: {body}"
+
+-- Every `T.` name of the K22–K28 kernel bodies (TileScale 9ba8a605,
+-- examples/distributed/deepseek_deepep/intranode: get_dispatch_layout.py:77-154,
+-- dispatch.py:36-120, 191-210, 269-516, 546-747, combine.py:24-71, 119-352) and of
+-- examples/distributed/allreduce/example_multimem_allreduce.py at 71e7145 (#221) passes
+-- the TileScale classifier, except `Kernel` and `Tensor`, which are grammar forms.
+example : ["address_of", "alloc_fragment", "alloc_local", "alloc_shared", "alloc_var",
+    "barrier_blocks", "bfloat16", "cast", "ceildiv", "clear", "copy", "float16", "float32",
+    "get_rank", "get_thread_binding", "if_then_else", "int32", "ld", "min",
+    "multimem_ld_reduce", "multimem_st", "MultimemReduceOp", "put_warp", "serial",
+    "shuffle_elect", "st", "sync_blocks", "sync_threads", "sync_warp", "thread_return",
+    "tma_copy", "tma_store_wait", "truncdiv", "tvm_warp_shuffle", "vectorized", "wait_ge",
+    "wait_ne", "warp_any", "warp_reduce_sum"].all
+      (fun field => VeriTile.TileLang.syntacticCall .tileScale (.str `T field)) = Bool.true := by
+  decide +kernel
 
 private def p : Addr := ⟨.global 0, "flag", 3⟩
 private def q : Addr := ⟨.global 1, "buf", 0⟩
