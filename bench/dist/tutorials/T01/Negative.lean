@@ -20,7 +20,11 @@ import tests.lean.dist.ScopeCheckTutorial01
 
 Not shown here: a completed run of the original with a wrong final output. The S4 `step`
 semantics interleaves with one value per cell, so a scope defect shows as a race or a failed
-scope check, not as a different final state (see `tests/lean/DistExploreTutorial01.lean`).
+scope check, not as a different final state. The C-I2.1 explorer
+(`tests/lean/DistExploreTutorial01.lean`, by `#guard`) finds only the correct final state for the
+original on the one-slot hand instance. A data race of the CUDA C++ model is undefined behaviour,
+which this model reports as an execution failure (`documents/dist/LitmusTable.md`, "Outcomes";
+#14). So `original_negative` is the model's form of "the original may produce any output".
 All results are for EQ on `hostState` (item 1) or the one-slot hand trace (item 2); they make
 no hardware claim. -/
 namespace VeriTile.Bench.T01.Negative
@@ -44,7 +48,10 @@ theorem c12_trace : c12.trace =
 def failingEdge : ScopeReliance := ⟨queue0, (producer0, setFull.event), (consumer0, waitFull.event)⟩
 
 /-- The original fails the S5 scope-consistency check on `runB`, and `failingEdge` is the
-only reliance the extraction finds. -/
+only reliance the extraction finds. The run ends right after the first full-slot handoff, and
+the producer's EQ0 wait reads the initial zero with no writer, so this prefix contains one
+reliance. The empty-slot edge (consumer to next producer) also fails, on the signed hand trace
+(`ScopeCheckTutorial01.original_handoffs`). -/
 theorem original_scope_edge :
     ScopeCheckTutorial01.extract queue0 [] c12.trace = some [failingEdge] ∧
       scopeConsistent .global [failingEdge] = Bool.false := by
