@@ -389,7 +389,8 @@ theorem wOf_congr {s t : BlockState} (h : s.mem = t.mem) (b : RegionName) (sbe s
 /-- Step 3, one CTA. Program `pid` of a grid of `num_block_m * cdiv(N, BLOCK_SIZE_N)`
 programs runs the top code (fixed listing 559–569). Its tile is `(pm, pn) = swizzle_2d(pid, …)`.
 The early-return condition is `pm < ntiles_pad`: if it fails, the lowered branch has an empty
-else body and the CTA stores nothing. If it holds, the two code segments of `consumer_tile`
+else body (`source_top`) and the top code changes no memory; the memory statement for this case
+follows when step 4 composes the branch. If it holds, the two code segments of `consumer_tile`
 store `expected` into exactly the cells `Stores … pm pn` (tables read from the CTA's memory
 before the launch, which the top code does not change) and leave every other cell unchanged.
 The named premises are those of `consumer_tile`. -/
@@ -451,21 +452,29 @@ theorem consumer_cta (σ : DistState) (cta : Cta) (g : Shape)
 /-- Named host premise of one fixed launch: what the statement needs from the fixed
 dispatcher (fixed listing 436–486) beyond `Gathered` and `RoutingTables`.
 
+Of `HostLaunch`'s fields, the host checks only `hostCheck`.
+
 * `hostCheck` is checked by the host: `ctx.K % ctx.BLOCK_K != 0` raises before the launch
   (fixed listing 441, owner answer 2 (b1)). `KTileDivides.of_hostCheck` discharges
   `KTileDivides` from it.
 * The other fields are not checked by the host. `posN`: `N_per_rank > 0`. `posBN`, `posG`:
   positive constexprs. `sizeBound`: `K + BLOCK_SIZE_K ≤ 2^31`, so the int32 loop bound and
-  `K - k * BLOCK_SIZE_K` do not wrap. `layout`: `COutLayout` for `c`'s strides.
+  `K - k * BLOCK_SIZE_K` do not wrap. `layout`: `COutLayout` for `c`'s strides. It holds on
+  the public entry `ag_group_gemm`, which allocates `c` with `torch.empty` (fixed listing
+  418–422), so `c` is contiguous; only a caller-supplied `c` passed to the dispatcher directly
+  is unchecked. The `repr` callback (fixed listing 489–516) raises unless one stride of each of
+  `a`, `b`, `c` equals 1, when Triton calls it; that does not imply `COutLayout`.
 
 Tensor shapes (`a.shape[1] == K`, `b.shape[1] == K`, `b.shape[2] == N`) enter through
 `Gathered` and the buffer views `bufOf`, `wOf`; nonnegative strides enter as the natural-number
 stride parameters.
 
-Scope limit (int32 offsets): the frontend lowers the pointer offset products (`offs_token //
-TOP_K * stride_am`, `offs_be * stride_be`, `offs_token * stride_cm`, …) as unbounded `Int`,
-while the compiled kernel computes them in int32. The statement holds for the model; it says
-nothing about launches whose offsets exceed `2^31 - 1`. -/
+Scope limit (int32 index arithmetic): the frontend lowers the pointer offsets (`offs_token //
+TOP_K * stride_am`, `offs_be * stride_be`, `offs_token * stride_cm`, …) and the other integer
+index arithmetic (`tiled_m * BLOCK_SIZE_M + arange`, `pid_n * BLOCK_SIZE_N`, the swizzle
+helpers) as unbounded `Int`, while the compiled kernel computes them in int32. The statement
+holds for the model; it says nothing about launches where any of these values exceeds
+`2^31 - 1`. -/
 structure HostLaunch (g : Shape) (BN G N scm scn : Nat) : Prop where
   hostCheck : ¬ g.K % g.bk ≠ 0
   posN : 0 < N
@@ -560,7 +569,8 @@ theorem view_gridState : (DistState.single gridState).view (.cta ⟨0, [1]⟩) =
 
 /-- Non-vacuous instance of `launch_cta`: program 1 of two runs the top code, passes the early
 return (`pid_m = 1 < ntiles_pad = 2`), and its tile stores `expected` for slot 1, the peer PE's
-token, into C offset 1. Every premise is discharged, including the host check. -/
+token, into C offset 1. Every premise is discharged, including the host check. `gridMem` holds
+zeros in `a` and `b`, so `expected` is 0 here; the stored values are checked by `fixture_lane`. -/
 theorem cta_instance :
     ∃ σ0, (Segment.ofStmts (.cta ⟨0, [1]⟩) (topStmts ntilesR 1 1 1)).run (DistState.single gridState) = some σ0 ∧
       (σ0.view (.cta ⟨0, [1]⟩)).regs .bool [] topCond = some (Tile.scalar Bool.true) ∧
