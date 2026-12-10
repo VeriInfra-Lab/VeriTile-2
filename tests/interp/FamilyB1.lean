@@ -11,6 +11,13 @@ import bench.tritonbench_g.matmul_triton1.Kernels
 import bench.tritonbench_g.matmul_triton2.Kernels
 import bench.tritonbench_g.matrix_vector_multip.Kernels
 import bench.tritonbench_g.triton_conv2d_fwd.Kernels
+import bench.tritonbench_g.dequantize_matmul.Kernels
+import bench.tritonbench_g.fp4_to_bf16.Kernels
+import bench.tritonbench_g.bgmv_expand_slice.Kernels
+import bench.tritonbench_g.bgmv_shrink_kernel.Kernels
+import bench.tritonbench_g.lora_expand_gemv.Kernels
+import bench.tritonbench_g.sgmv_expand_slice.Kernels
+import bench.tritonbench_g.matmul_tma.Kernels
 
 /-! Family B1 (matmul and quantization) file-runner registrations.
 
@@ -53,6 +60,12 @@ private def launchEntry (registered : Settings) (dims : List Nat) (inputs output
       let tensors := inputs.map (·.name) |>.zip ts
       if rounded then runSourceRoundedFiles dims k tensors outputs
       else runBinary64Files dims k tensors outputs }
+
+/-- Bind the named runtime FP32 scalars of `s` (registered FP32 values) before the source body. -/
+private def bindFP32 (names : List String) (s : Settings) : QKernel → QKernel
+  | .mk inputs outputs body =>
+    .mk inputs outputs (names.map (fun name =>
+      QStmt.assign .real [] name (.compute (.alg .fp32 (.const ((s.scalars.lookup name).getD 0))))) ++ body)
 
 /-- The usual GEMM scalars: `M N K` and the six strides of row-major operands. -/
 private def gemmScalars (names : List String) (M N K : Nat) : List (String × ℚ) :=
@@ -360,6 +373,212 @@ private def conv2dEntry := launchEntry conv2dLaunch [2, 2, 2]
         bhw bin bout
     | _ => .mk [] [] []
 
+/-! ### Launches with int8, uint8, FP16 or BF16 storage (#1391)
+
+These read or write storage that the shared `FileProgram` codec gained in #1391.
+Every FP16 input is exact in the binary64 carrier, and every output here is FP32
+or BF16, so no FP16 rounding is involved. -/
+
+private def flag (s : Settings) (key : String) : Bool := nat s.constants key == 1
+
+/-! ### dequantize_matmul -/
+
+def dequantizeMatmul (K N sbk sbn ss sfk sfn BN BK : Nat) : ComputeKernel :=
+  VeriTile.Bench.Repairs.DequantizeMatmul.TypedSource.dequantizeKernel "b_ptr" "b_scale_ptr" "fpb_ptr"
+    K N sbk sbn ss sfk sfn BN BK
+
+reflect_kernel dequantizeMatmul
+
+private def dequantizeMatmulNames : List String :=
+  ["K", "N", "stride_bk", "stride_bn", "stride_scale", "stride_fpbk", "stride_fpbn"]
+
+-- int8 B[3, 5] times per-column FP32 scales, in 2 x 4 tiles.
+private def dequantizeMatmulLaunch : Settings :=
+  { constants := [("BLOCK_SIZE_N", 4), ("BLOCK_SIZE_K", 2)]
+    scalars := scalarList dequantizeMatmulNames [3, 5, 5, 1, 1, 5, 1] }
+
+private def dequantizeMatmulEntry := launchEntry dequantizeMatmulLaunch [2, 2]
+  [⟨"b_ptr", .int8, [3, 5], none⟩, ⟨"b_scale_ptr", .fp32, [5], none⟩]
+  [⟨"fpb_ptr", .fp32, [3, 5], none⟩]
+  fun s => match scalarsOf s dequantizeMatmulNames with
+    | [K, N, sbk, sbn, ss, sfk, sfn] =>
+      dequantizeMatmul.mirror K N sbk sbn ss sfk sfn (nat s.constants "BLOCK_SIZE_N")
+        (nat s.constants "BLOCK_SIZE_K")
+    | _ => .mk [] [] []
+
+/-! ### fp4_to_bf16
+
+`originalKernel` fixes the E2M1 format constexprs at the wrapper's values; the
+launch must name the same values. -/
+
+def fp4ToBf16 (n block : Nat) : ComputeKernel :=
+  VeriTile.Bench.Repairs.Fp4ToBf16.Pasted.originalKernel "x_ptr" "output_ptr" n block
+
+reflect_kernel fp4ToBf16
+
+-- Five packed bytes (ten FP4 values, both signs, zero and the denormal) in blocks of 4.
+private def fp4ToBf16Launch : Settings :=
+  { constants := [("sign_mask_f4", 8), ("mantissa_mask_f4", 1), ("mbits_f4_e2m1", 1),
+      ("ebits_f4_e2m1", 2), ("f4_e2m1_exp_bias", 1), ("mbits_f32", 23), ("ebits_f32", 8),
+      ("f32_exp_bias", 127), ("zero_bits_f32", 0), ("zero_point_five_bits_f32", 1056964608),
+      ("BLOCK_SIZE_IN", 4)]
+    scalars := [("n_elements_in", 5)] }
+
+private def fp4ToBf16Entry := launchEntry fp4ToBf16Launch [2]
+  [⟨"x_ptr", .uint8, [5], none⟩] [⟨"output_ptr", .bf16, [10], none⟩]
+  fun s => fp4ToBf16.mirror (nat s.scalars "n_elements_in") (nat s.constants "BLOCK_SIZE_IN")
+
+/-! ### bgmv_expand_slice
+
+The wrapper's launch: `BLOCK_N = 256`, `SPLIT_N = N`, `CAST_TYPE` and int64
+indices. Batch 1 has index -1 and keeps its output row (in place). -/
+
+def bgmvExpandSlice (N K xm xk l0 lk ln cm cn slice BN BK SN : Nat) (even add cast : Bool) :
+    ComputeKernel :=
+  VeriTile.Bench.Repairs.BgmvExpandSlicePhysicalTileChecked.Pasted.originalKernel .i64
+    "input_ptr" "lora_ptr" "out_ptr" "lora_indices" N K xm xk l0 lk ln cm cn slice BN BK SN even add cast
+
+reflect_kernel bgmvExpandSlice
+
+private def bgmvExpandNames : List String :=
+  ["N", "K", "xm_stride", "xk_stride", "l0_stride", "lora_k_stride", "lora_n_stride", "cm_stride",
+   "cn_stride"]
+
+private def loraExpandConstants : List (String × ℚ) :=
+  [("BLOCK_N", 256), ("BLOCK_K", 4), ("SPLIT_N", 5), ("EVEN_K", 0), ("ADD_INPUTS", 1), ("CAST_TYPE", 1)]
+
+-- Three batches, two adapters, N = 5, K = 3, written into columns 1..5 of 7.
+private def bgmvExpandSliceLaunch : Settings :=
+  { constants := loraExpandConstants
+    scalars := scalarList (bgmvExpandNames ++ ["slice_offset"]) [5, 3, 3, 1, 15, 3, 1, 7, 1, 1] }
+
+private def bgmvExpandSliceEntry := launchEntry bgmvExpandSliceLaunch [5, 3]
+  [⟨"input_ptr", .fp32, [3, 3], none⟩, ⟨"lora_ptr", .fp16, [2, 5, 3], none⟩,
+   ⟨"out_ptr", .fp32, [3, 7], none⟩, ⟨"lora_indices", .int64, [3], none⟩]
+  [⟨"out_ptr", .fp32, [3, 7], none⟩]
+  fun s => match scalarsOf s (bgmvExpandNames ++ ["slice_offset"]) with
+    | [N, K, xm, xk, l0, lk, ln, cm, cn, slice] =>
+      bgmvExpandSlice.mirror N K xm xk l0 lk ln cm cn slice (nat s.constants "BLOCK_N")
+        (nat s.constants "BLOCK_K") (nat s.constants "SPLIT_N") (flag s "EVEN_K") (flag s "ADD_INPUTS")
+        (flag s "CAST_TYPE")
+    | _ => .mk [] [] []
+
+/-! ### bgmv_shrink_kernel
+
+The wrapper's FP16 launch: `BLOCK_K = 256`, `SPLIT_K = 64`, FP32 output and
+int64 indices. `SPLIT_K > 1` selects the `tl.atomic_add` branch, so every
+program adds into the output (in place). The runtime FP32 scalar `scaling` is
+read as a call register and is bound before the body. -/
+
+def bgmvShrink (N K xm xk l0 lk ln cm cn BN BK SK : Nat) : ComputeKernel :=
+  VeriTile.Bench.Repairs.BgmvShrinkKernelPhysical.Pasted.originalKernel .fp16 .fp32 .i64
+    "input_ptr" "lora_ptr" "out_ptr" "lora_indices" N K xm xk l0 lk ln cm cn BN BK SK
+
+reflect_kernel bgmvShrink
+
+private def bgmvShrinkNames : List String :=
+  ["N", "K", "xm_stride", "xk_stride", "l0_stride", "lora_k_stride", "lora_n_stride", "cm_stride",
+   "cn_stride"]
+
+-- Three batches, two adapters, N = 3, K = 5, scaling 1/2.
+private def bgmvShrinkLaunch : Settings :=
+  { constants := [("BLOCK_N", 4), ("BLOCK_K", 256), ("SPLIT_K", 64)]
+    scalars := ("scaling", 1 / 2) :: scalarList bgmvShrinkNames [3, 5, 5, 1, 15, 5, 1, 3, 1] }
+
+private def bgmvShrinkEntry := launchEntry bgmvShrinkLaunch [64, 3]
+  [⟨"input_ptr", .fp16, [3, 5], none⟩, ⟨"lora_ptr", .fp16, [2, 3, 5], none⟩,
+   ⟨"out_ptr", .fp32, [3, 3], none⟩, ⟨"lora_indices", .int64, [3], none⟩]
+  [⟨"out_ptr", .fp32, [3, 3], none⟩]
+  fun s => match scalarsOf s bgmvShrinkNames with
+    | [N, K, xm, xk, l0, lk, ln, cm, cn] =>
+      bindFP32 ["scaling"] s <| bgmvShrink.mirror N K xm xk l0 lk ln cm cn (nat s.constants "BLOCK_N")
+        (nat s.constants "BLOCK_K") (nat s.constants "SPLIT_K")
+    | _ => .mk [] [] []
+
+/-! ### lora_expand_gemv
+
+The wrapper's launch (`_bgmv_expand_kernel`): FP32 input and output, FP16
+weights, `BLOCK_N = 256`, `SPLIT_N = N`, `CAST_TYPE` and int64 indices. -/
+
+def loraExpandGemv (N K xm xk l0 lk ln cm cn BN BK SN : Nat) (even add cast : Bool) : ComputeKernel :=
+  VeriTile.Bench.Repairs.LoraExpandGemv.Pasted.originalKernel .single .half .single .i64
+    "input_ptr" "lora_ptr" "out_ptr" "lora_indices" N K xm xk l0 lk ln cm cn BN BK SN even add cast
+
+reflect_kernel loraExpandGemv
+
+-- Three batches, two adapters, N = 5, K = 3, written into columns 0..4 of 6.
+private def loraExpandGemvLaunch : Settings :=
+  { constants := loraExpandConstants
+    scalars := scalarList bgmvExpandNames [5, 3, 3, 1, 15, 3, 1, 6, 1] }
+
+private def loraExpandGemvEntry := launchEntry loraExpandGemvLaunch [5, 3]
+  [⟨"input_ptr", .fp32, [3, 3], none⟩, ⟨"lora_ptr", .fp16, [2, 5, 3], none⟩,
+   ⟨"out_ptr", .fp32, [3, 6], none⟩, ⟨"lora_indices", .int64, [3], none⟩]
+  [⟨"out_ptr", .fp32, [3, 6], none⟩]
+  fun s => match scalarsOf s bgmvExpandNames with
+    | [N, K, xm, xk, l0, lk, ln, cm, cn] =>
+      loraExpandGemv.mirror N K xm xk l0 lk ln cm cn (nat s.constants "BLOCK_N")
+        (nat s.constants "BLOCK_K") (nat s.constants "SPLIT_N") (flag s "EVEN_K") (flag s "ADD_INPUTS")
+        (flag s "CAST_TYPE")
+    | _ => .mk [] [] []
+
+/-! ### sgmv_expand_slice
+
+One launch of the wrapper's per-segment loop: segment `batch = 1` (tokens 2..4,
+adapter 0), the wrapper's 32 x 32 x 16 tiles, FP32 input and output, FP16
+weights and int64 metadata. Rows outside the segment keep their values. -/
+
+def sgmvExpandSlice (N K xm xk l0 lk ln cm cn slice batch BM BN BK : Nat) (even add cast : Bool) :
+    ComputeKernel :=
+  VeriTile.Bench.Repairs.SgmvExpandSlice.Pasted.originalKernel .fp32 .half .single .w64 .w64 .w64
+    "input_ptr" "lora_ptr" "out_ptr" "b_seq_start_loc" "seq_lens" "lora_indices"
+    N K xm xk l0 lk ln cm cn slice batch BM BN BK even add cast
+
+reflect_kernel sgmvExpandSlice
+
+private def sgmvNames : List String := bgmvExpandNames ++ ["slice_offset", "batch"]
+
+private def sgmvExpandSliceLaunch : Settings :=
+  { constants := [("BLOCK_M", 32), ("BLOCK_N", 32), ("BLOCK_K", 16), ("EVEN_K", 0), ("ADD_INPUTS", 1),
+      ("CAST_TYPE", 1)]
+    scalars := scalarList sgmvNames [4, 3, 3, 1, 12, 3, 1, 6, 1, 1, 1] }
+
+private def sgmvExpandSliceEntry := launchEntry sgmvExpandSliceLaunch [1]
+  [⟨"input_ptr", .fp32, [5, 3], none⟩, ⟨"lora_ptr", .fp16, [2, 4, 3], none⟩,
+   ⟨"out_ptr", .fp32, [5, 6], none⟩, ⟨"b_seq_start_loc", .int64, [2], none⟩,
+   ⟨"seq_lens", .int64, [2], none⟩, ⟨"lora_indices", .int64, [2], none⟩]
+  [⟨"out_ptr", .fp32, [5, 6], none⟩]
+  fun s => match scalarsOf s sgmvNames with
+    | [N, K, xm, xk, l0, lk, ln, cm, cn, slice, batch] =>
+      sgmvExpandSlice.mirror N K xm xk l0 lk ln cm cn slice batch (nat s.constants "BLOCK_M")
+        (nat s.constants "BLOCK_N") (nat s.constants "BLOCK_K") (flag s "EVEN_K") (flag s "ADD_INPUTS")
+        (flag s "CAST_TYPE")
+    | _ => .mk [] [] []
+
+/-! ### matmul_tma
+
+`matmul_tma_load_store` computes one tile, so the launch is a single 4 x 4 x 4
+tile with FP16 operands and `OUTPUT_F16 = False` (FP32 `c_ptr`). -/
+
+def matmulTma (M N K sam sak sbk sbn scm scn BM BN BK : Nat) : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulTma.FPValue.typedKernel .fp16 .fp32
+    ⟨"a_ptr", "b_ptr", "c_ptr", M, N, K, sam, sak, sbk, sbn, scm, scn, BM, BN, BK⟩
+
+reflect_kernel matmulTma
+
+private def matmulTmaLaunch : Settings :=
+  { constants := [("BLOCK_M", 4), ("BLOCK_N", 4), ("BLOCK_K", 4), ("OUTPUT_F16", 0)]
+    scalars := gemmScalars gemmNames 4 4 4 }
+
+private def matmulTmaEntry := launchEntry matmulTmaLaunch [1]
+  [⟨"a_ptr", .fp16, [4, 4], none⟩, ⟨"b_ptr", .fp16, [4, 4], none⟩]
+  [⟨"c_ptr", .fp32, [4, 4], none⟩]
+  fun s => match scalarsOf s gemmNames with
+    | [M, N, K, sam, sak, sbk, sbn, scm, scn] =>
+      matmulTma.mirror M N K sam sak sbk sbn scm scn (nat s.constants "BLOCK_M")
+        (nat s.constants "BLOCK_N") (nat s.constants "BLOCK_K")
+    | _ => .mk [] [] []
+
 def entries : List (String × String × FileEntry) :=
   [("matmul_triton1", "VeriTile.Bench.Repairs.MatmulTriton1.Kernel.bodyKernel", matmulTriton1Entry),
    ("matmul_triton2", "VeriTile.Bench.Repairs.MatmulTriton2.KernelOnly.bodyKernel", matmulTriton2Entry),
@@ -372,6 +591,17 @@ def entries : List (String × String × FileEntry) :=
    ("int4_matmul", "VeriTile.Bench.Repairs.Int4Matmul.KernelSource.sourceKernel", int4MatmulEntry),
    ("bmm_chunk_fwd", "VeriTile.Bench.Repairs.BmmChunkFwd.originalKernel", bmmChunkFwdEntry),
    ("bmm_chunk_bwd", "VeriTile.Bench.Repairs.BmmChunkBwd.Kernels.sourceKernel", bmmChunkBwdEntry),
-   ("triton_conv2d_fwd", "VeriTile.Bench.Repairs.Conv2d.Pasted.originalKernel", conv2dEntry)]
+   ("triton_conv2d_fwd", "VeriTile.Bench.Repairs.Conv2d.Pasted.originalKernel", conv2dEntry),
+   ("dequantize_matmul", "VeriTile.Bench.Repairs.DequantizeMatmul.TypedSource.dequantizeKernel",
+    dequantizeMatmulEntry),
+   ("fp4_to_bf16", "VeriTile.Bench.Repairs.Fp4ToBf16.Pasted.originalKernel", fp4ToBf16Entry),
+   ("bgmv_expand_slice", "VeriTile.Bench.Repairs.BgmvExpandSlicePhysicalTileChecked.Pasted.originalKernel",
+    bgmvExpandSliceEntry),
+   ("bgmv_shrink_kernel", "VeriTile.Bench.Repairs.BgmvShrinkKernelPhysical.Pasted.originalKernel",
+    bgmvShrinkEntry),
+   ("lora_expand_gemv", "VeriTile.Bench.Repairs.LoraExpandGemv.Pasted.originalKernel", loraExpandGemvEntry),
+   ("sgmv_expand_slice", "VeriTile.Bench.Repairs.SgmvExpandSlice.Pasted.originalKernel",
+    sgmvExpandSliceEntry),
+   ("matmul_tma", "VeriTile.Bench.TritonBenchG.MatmulTma.FPValue.typedKernel", matmulTmaEntry)]
 
 end VeriTile.Interp.Run.FamilyB1

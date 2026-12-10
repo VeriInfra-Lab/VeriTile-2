@@ -28,7 +28,7 @@ flags safe (the ticket's flag-reuse invariant, decided 2026-12-04):
    groups that write no word): on every reachable prefix, the writes of every flag word
    alternate `1, 0, 1, 0, …` and the word holds the last one. Two publications, or two
    consumptions, never succeed back to back.
-2. **`resets_le_sets`, `sets_le_resets_succ`, `write_owner`**: hence, on every prefix,
+2. **`resets_le_sets`, `write_owner`**: hence, on every prefix,
    `#consumptions ≤ #publications ≤ #consumptions + 1` on each word, and each write comes
    from a K11 group of the script.
 3. **`v1_flag_reuse`** (V1's two calls, every `W`, every word `flags[s]` of rank `d`,
@@ -37,19 +37,33 @@ flags safe (the ticket's flag-reuse invariant, decided 2026-12-04):
    completed publications, and that thread is at most one publication ahead. In particular
    the consumption of the second call (D2:199) cannot be satisfied by the publication of
    the first call (D2:243): it needs the second publication of thread `d` of rank `s`,
-   which that thread issues only after its own first consumption and its exchange stores
-   (program order).
+   which that thread issues only after its own first consumption. The exchange stores of
+   rank `s` to rank `d` are made by all threads of rank `s` (`range(thread_idx, nsplits,
+   threads_per_block)`); they precede thread `d`'s second publication only through the SIMT
+   region exit (A14), which is not modelled here.
 4. **`v1_flags_zero_at_completion`**: on every completed run of the projection, every
    publication and every consumption of both calls has happened (2 each per word) and every
    flag word is `0` again, the precondition of K11 for the next call on these flags.
+   `instance_complete` applies it to a completed two-rank run (`complete_W2`) in which every
+   publication and consumption wait fires, on the words `d ≠ s` as well.
 
 **Scope.** This is a projection: the launch has one agent per participating thread
 (`.thread ⟨r, [0]⟩ 0 t` for `r, t < W`), whose script is its CAS groups of both calls.
 The CTA barrier at the end of K11 (`__syncthreads`), the exchange loop between the calls,
 the threads `t ≥ W` and all other agents of V1 are omitted (theorem 1 allows extra
 word-free groups). The group shapes are those that T06 (`K11Offset.physical_matching_lanes`)
-reads from the compiled helper (`groups_match_t06`); the cut correspondence for D2's own
-compiled call is not re-run here. The visibility consequence (release/acquire from the exchange stores of rank
+reads from the compiled helper for two local ranks, lanes `(0,1)` and `(1,0)` of T06's call
+(`groups_match_t06`); the cut correspondence for D2's own zero-offset call and for `W > 2` is
+not re-run here.
+
+Why the projection is sound for this invariant (an argument, not a theorem): every omitted
+event — the CTA barrier, the SIMT region entry and exit of K11 and of the exchange, the
+exchange's loads, stores and `symm_at`, the threads `t ≥ W`, the scan, the other CTAs and the
+grid barrier (which writes `signal_pad[W..]`, i.e. words `flags[s]` with `s ≥ W`) — writes no
+flag word `flags[s]` with `s < W`, and the omitted waits only restrict schedules, so every
+prefix of the full run projects to a reachable prefix of `lineLaunch (v1Script sig W)`. This
+assumes that `out_splits_offsets` and `signal_pad_ptr` are distinct regions; the compiled
+theorems quantify over all region names, equal ones included. The visibility consequence (release/acquire from the exchange stores of rank
 `s` to the reads of rank `d` after D2:199) additionally needs the A14 lane-to-CTA handoff
 around the SIMT exchange region and is not stated here.
 -/
@@ -283,8 +297,9 @@ theorem write_owner {script : Agent → Option (List Group)} (hk : KScript scrip
     · rw [writtenBit_wordFree p a (hfree e he).2] at hw; cases hw
 
 /-- The two CAS groups are exactly those that T06 reads from the compiled K11 helper
-(`K11Offset.groups`, checked against the compiled source cuts by
-`K11Offset.physical_matching_lanes`): same events, values, scopes and orders. -/
+(`K11Offset.groups`; `K11Offset.physical_matching_lanes` checks lanes `(0,1)` and `(1,0)` of
+T06's four-rank, offset-2 call against the compiled source cuts): same events, values, scopes
+and orders, for two local ranks. This ties the shape, not D2's zero-offset call or `W > 2`. -/
 theorem groups_match_t06 (r t : Fin 2) :
     (VeriTile.Bench.T06.K11Offset.groups Bool.true r t).take 2 =
       [sendG (VeriTile.Bench.T06.K11Offset.lane r t) (VeriTile.Bench.T06.K11Offset.word t r),
@@ -539,6 +554,179 @@ theorem plain_publication_fails (w : CellWrites) :
   simp [Launch.initial, segOf, x, emitE, writtenBit] at h
   exact not_alternates_true_true ⟨b, h⟩
 
+/-! ## 5. A completed run with two ranks (every wait fires) -/
+
+/-- All cells `0`, so every flag word starts at `0`. -/
+def initZ : DistState := { DistState.single default with cell := fun _ => .of .nat 0 }
+
+theorem zeroZ (sig : VeriTile.Triton.RegionName) : ∀ d s, (initZ.cell (flag sig d s)).readAs .nat = some 0 := by
+  intro d s; simp [initZ]
+
+/-- One K11 CAS group of an agent on a word that holds the value its wait needs. -/
+theorem kturn {sc : Agent → Option (List Group)} {w : CellWrites} {s : Config Nat} {a : Agent}
+    {gs : List Group} {n : Nat} {p : Addr} {r : Nat} (b : Bool) (own : a.within a)
+    (hs : s.pc a = some (.ready n)) (hg : sc a = some gs)
+    (hx : gs[n]? = some (if b then sendG a p else recvG a p))
+    (gp : p.space = .global r) (pend : s.pending = []) (q : Quiet s.history)
+    (val : (s.mem.cell p).readAs .nat = some (if b then 0 else 1)) :
+    ∃ sch f, Run (lineLaunch sc w) s sch f ∧ f.mem = w.put s.mem p (.of .nat (if b then 1 else 0)) ∧
+      f.pending = [] ∧ Quiet f.history ∧ f.pc = Function.update s.pc a (some (.ready (n + 1))) := by
+  cases b
+  · simp only [Bool.false_eq_true, ↓reduceIte] at hx val ⊢
+    obtain ⟨f, run, aft⟩ := turn2E (script := sc) (w := w) (s := s) (a := a) (gs := gs) (n := n)
+      (x := (recvG a p).1) (y := emitE a (.bump ⟨.word p, .set, 0, .atomic .sys .relaxed⟩))
+      hs hg hx own own
+      (by intro k q' m h; simp [recvG, emitE, Event.accesses] at h; rcases h with ⟨_, rfl, _⟩; exact ⟨r, gp⟩)
+      (by intro k q' m h; simp [emitE, Event.accesses, Bump.accesses] at h; rcases h with ⟨_, rfl, _⟩; exact ⟨r, gp⟩)
+      pend q (by intro t; simp [recvG, emitE]) (fire_waitWord (v := 1) val (by rfl)) fire_set
+    refine ⟨_, f, run, aft.mem, by rw [aft.pending, pend], ?_, aft.pc⟩
+    rw [aft.history]; exact quiet_append q (by simp [Quiet, segOf, recvG, emitE, Occurrence.event?])
+  · simp only [↓reduceIte] at hx val ⊢
+    obtain ⟨f, run, aft⟩ := turn2E (script := sc) (w := w) (s := s) (a := a) (gs := gs) (n := n)
+      (x := (sendG a p).1) (y := emitE a (.bump ⟨.word p, .set, 1, .atomic .sys .release⟩))
+      hs hg hx own own
+      (by intro k q' m h; simp [sendG, emitE, Event.accesses] at h; rcases h with ⟨_, rfl, _⟩; exact ⟨r, gp⟩)
+      (by intro k q' m h; simp [emitE, Event.accesses, Bump.accesses] at h; rcases h with ⟨_, rfl, _⟩; exact ⟨r, gp⟩)
+      pend q (by intro t; simp [sendG, emitE]) (fire_waitWord (v := 0) val (by rfl)) fire_set
+    refine ⟨_, f, run, aft.mem, by rw [aft.pending, pend], ?_, aft.pc⟩
+    rw [aft.history]; exact quiet_append q (by simp [Quiet, segOf, sendG, emitE, Occurrence.event?])
+
+/-- Pointwise update of a table indexed by `(d, s)`. -/
+def upd2 {α : Type} (v : Nat → Nat → α) (d s : Nat) (x : α) : Nat → Nat → α :=
+  fun d' s' => if d' = d ∧ s' = s then x else v d' s'
+
+/-- The state of a run of the two-rank projection: no transfer in flight, no initiation in
+the history, flag word `flags[s]` of rank `d` holds `v d s`, thread `t` of rank `r` is at
+`c r t`, and every other agent has finished. -/
+structure Inv2 (sig : VeriTile.Triton.RegionName) (s : Config Nat) (v : Nat → Nat → Nat)
+    (c : Nat → Nat → Option (Cursor Nat)) : Prop where
+  pending : s.pending = []
+  quiet : Quiet s.history
+  vals : ∀ d e, (s.mem.cell (flag sig d e)).readAs .nat = some (v d e)
+  lanes : ∀ r t, r < 2 → t < 2 → s.pc (lane r t) = c r t
+  others : ∀ a, (∀ r t, r < 2 → t < 2 → a ≠ lane r t) → s.pc a = none
+
+/-- A reachable state of the two-rank projection from `initZ`. -/
+def Good2 (sig : VeriTile.Triton.RegionName) (w : CellWrites) (v : Nat → Nat → Nat)
+    (c : Nat → Nat → Option (Cursor Nat)) : Prop :=
+  ∃ sched s, Run (lineLaunch (v1Script sig 2) w) ((lineLaunch (v1Script sig 2) w).initial initZ) sched s ∧
+    Inv2 sig s v c
+
+theorem good2_initial (sig : VeriTile.Triton.RegionName) (w : CellWrites) :
+    Good2 sig w (fun _ _ => 0) (fun _ _ => some (.ready 0)) := by
+  refine ⟨[], _, .nil _, ⟨rfl, by simp [Quiet, Launch.initial], zeroZ sig, ?_, ?_⟩⟩
+  · intro r t hr ht; simp [Launch.initial, lineLaunch, v1Script_lane hr ht]
+  · intro a ha
+    cases h : v1Script sig 2 a with
+    | none => simp [Launch.initial, lineLaunch, h]
+    | some gs =>
+      obtain ⟨r, t, hr, ht, rfl, _⟩ := v1Script_some h
+      exact absurd rfl (ha r t hr ht)
+
+/-- One K11 CAS group of thread `t` of rank `r` in the two-rank projection. -/
+theorem good2_step {sig : VeriTile.Triton.RegionName} {w : CellWrites} {v : Nat → Nat → Nat}
+    {c : Nat → Nat → Option (Cursor Nat)} {r t n d e : Nat} (b : Bool)
+    (g : Good2 sig w v c) (hr : r < 2) (ht : t < 2) (hs : c r t = some (.ready n))
+    (hx : (k11Call sig r t ++ k11Call sig r t)[n]? =
+      some (if b then sendG (lane r t) (flag sig d e) else recvG (lane r t) (flag sig d e)))
+    (val : v d e = if b then 0 else 1) :
+    Good2 sig w (upd2 v d e (if b then 1 else 0)) (upd2 c r t (some (.ready (n + 1)))) := by
+  obtain ⟨sched, s, run, inv⟩ := g
+  obtain ⟨sch, f, run', mem, pend, q, pc⟩ := kturn (sc := v1Script sig 2) (w := w) (s := s)
+    (a := lane r t) (r := d) b rfl ((inv.lanes r t hr ht).trans hs) (v1Script_lane hr ht) hx rfl
+    inv.pending inv.quiet (by rw [inv.vals, val])
+  refine ⟨_, f, appendRuns' run run', ⟨pend, q, ?_, ?_, ?_⟩⟩
+  · intro d' e'
+    rw [mem]
+    by_cases h : d' = d ∧ e' = e
+    · obtain ⟨rfl, rfl⟩ := h; rw [w.read_same]; simp [upd2]
+    · have hne : flag sig d' e' ≠ flag sig d e := fun h' => h (flag_inj h')
+      rw [w.read_other _ _ _ _ hne, inv.vals]; simp [upd2, h]
+  · intro r' t' hr' ht'
+    rw [pc]
+    by_cases h : r' = r ∧ t' = t
+    · obtain ⟨rfl, rfl⟩ := h; simp [upd2]
+    · have hne : lane r' t' ≠ lane r t := fun h' => h (lane_inj h')
+      rw [Function.update_of_ne hne, inv.lanes r' t' hr' ht']; simp [upd2, h]
+  · intro a ha
+    rw [pc, Function.update_of_ne (ha r t hr ht), inv.others a ha]
+
+/-- Thread `t` of rank `r` returns after its four CAS groups. -/
+theorem good2_finish {sig : VeriTile.Triton.RegionName} {w : CellWrites} {v : Nat → Nat → Nat}
+    {c : Nat → Nat → Option (Cursor Nat)} {r t : Nat}
+    (g : Good2 sig w v c) (hr : r < 2) (ht : t < 2) (hs : c r t = some (.ready 4)) :
+    Good2 sig w v (upd2 c r t none) := by
+  obtain ⟨sched, s, run, inv⟩ := g
+  obtain ⟨f, run', aft⟩ := finishE (script := v1Script sig 2) (w := w) (s := s) (a := lane r t)
+    (n := 4) ((inv.lanes r t hr ht).trans hs) (v1Script_lane hr ht) rfl
+  refine ⟨_, f, appendRuns' run run', ⟨by rw [aft.pending, inv.pending], ?_, ?_, ?_, ?_⟩⟩
+  · rw [aft.history]; exact quiet_append inv.quiet (by simp [Quiet, segOf, Occurrence.event?])
+  · intro d e; rw [aft.mem]; exact inv.vals d e
+  · intro r' t' hr' ht'
+    rw [aft.pc]
+    by_cases h : r' = r ∧ t' = t
+    · obtain ⟨rfl, rfl⟩ := h; simp [upd2]
+    · have hne : lane r' t' ≠ lane r t := fun h' => h (lane_inj h')
+      rw [Function.update_of_ne hne, inv.lanes r' t' hr' ht']; simp [upd2, h]
+  · intro a ha
+    rw [aft.pc, Function.update_of_ne (ha r t hr ht), inv.others a ha]
+
+/-- Non-vacuity of headline 4 with two ranks: a completed run of the projection exists in
+which every publication wait (`eq 0`) and every consumption wait (`eq 1`, acquire) of both
+calls fires, on the words `flags[0]` of rank `1` and `flags[1]` of rank `0` (`d ≠ s`) as well
+as on the words `d = s`. Threads `(0,0)` and `(1,1)` run alone; threads `(0,1)` and `(1,0)`
+interleave: publish, publish, consume, consume, twice. -/
+theorem complete_W2 (sig : VeriTile.Triton.RegionName) (w : CellWrites) :
+    ∃ sched f, Run (lineLaunch (v1Script sig 2) w)
+        ((lineLaunch (v1Script sig 2) w).initial initZ) sched f ∧ Complete f := by
+  have g0 := good2_initial sig w
+  -- thread 0 of rank 0, word `flags[0]` of rank 0
+  have g1 := good2_step (r := 0) (t := 0) (n := 0) (d := 0) (e := 0) Bool.true g0 (by decide) (by decide) rfl rfl rfl
+  have g2 := good2_step (r := 0) (t := 0) (n := 1) (d := 0) (e := 0) Bool.false g1 (by decide) (by decide) rfl rfl rfl
+  have g3 := good2_step (r := 0) (t := 0) (n := 2) (d := 0) (e := 0) Bool.true g2 (by decide) (by decide) rfl rfl rfl
+  have g4 := good2_step (r := 0) (t := 0) (n := 3) (d := 0) (e := 0) Bool.false g3 (by decide) (by decide) rfl rfl rfl
+  have g5 := good2_finish (r := 0) (t := 0) g4 (by decide) (by decide) rfl
+  -- thread 1 of rank 1, word `flags[1]` of rank 1
+  have g6 := good2_step (r := 1) (t := 1) (n := 0) (d := 1) (e := 1) Bool.true g5 (by decide) (by decide) rfl rfl rfl
+  have g7 := good2_step (r := 1) (t := 1) (n := 1) (d := 1) (e := 1) Bool.false g6 (by decide) (by decide) rfl rfl rfl
+  have g8 := good2_step (r := 1) (t := 1) (n := 2) (d := 1) (e := 1) Bool.true g7 (by decide) (by decide) rfl rfl rfl
+  have g9 := good2_step (r := 1) (t := 1) (n := 3) (d := 1) (e := 1) Bool.false g8 (by decide) (by decide) rfl rfl rfl
+  have g10 := good2_finish (r := 1) (t := 1) g9 (by decide) (by decide) rfl
+  -- threads 1 of rank 0 and 0 of rank 1, words `flags[0]` of rank 1 and `flags[1]` of rank 0
+  have g11 := good2_step (r := 0) (t := 1) (n := 0) (d := 1) (e := 0) Bool.true g10 (by decide) (by decide) rfl rfl rfl
+  have g12 := good2_step (r := 1) (t := 0) (n := 0) (d := 0) (e := 1) Bool.true g11 (by decide) (by decide) rfl rfl rfl
+  have g13 := good2_step (r := 0) (t := 1) (n := 1) (d := 0) (e := 1) Bool.false g12 (by decide) (by decide) rfl rfl rfl
+  have g14 := good2_step (r := 1) (t := 0) (n := 1) (d := 1) (e := 0) Bool.false g13 (by decide) (by decide) rfl rfl rfl
+  have g15 := good2_step (r := 0) (t := 1) (n := 2) (d := 1) (e := 0) Bool.true g14 (by decide) (by decide) rfl rfl rfl
+  have g16 := good2_step (r := 1) (t := 0) (n := 2) (d := 0) (e := 1) Bool.true g15 (by decide) (by decide) rfl rfl rfl
+  have g17 := good2_step (r := 0) (t := 1) (n := 3) (d := 0) (e := 1) Bool.false g16 (by decide) (by decide) rfl rfl rfl
+  have g18 := good2_step (r := 1) (t := 0) (n := 3) (d := 1) (e := 0) Bool.false g17 (by decide) (by decide) rfl rfl rfl
+  have g19 := good2_finish (r := 0) (t := 1) g18 (by decide) (by decide) rfl
+  have g20 := good2_finish (r := 1) (t := 0) g19 (by decide) (by decide) rfl
+  obtain ⟨sched, f, run, inv⟩ := g20
+  refine ⟨sched, f, run, ?_, by simp [inv.pending]⟩
+  intro a
+  by_cases ha : ∃ r t, r < 2 ∧ t < 2 ∧ a = lane r t
+  · obtain ⟨r, t, hr, ht, rfl⟩ := ha
+    rw [inv.lanes r t hr ht]
+    obtain rfl | rfl : r = 0 ∨ r = 1 := by omega
+    all_goals obtain rfl | rfl : t = 0 ∨ t = 1 := by omega
+    all_goals rfl
+  · exact inv.others a fun r t hr ht h => ha ⟨r, t, hr, ht, h⟩
+
+/-- **Instance of headline 4** (two ranks): on the completed run of `complete_W2`, every flag
+word, `d ≠ s` included, has had two publications and two consumptions and holds `0` again. -/
+theorem instance_complete (sig : VeriTile.Triton.RegionName) (w : CellWrites) :
+    ∃ sched f, Run (lineLaunch (v1Script sig 2) w)
+        ((lineLaunch (v1Script sig 2) w).initial initZ) sched f ∧ Complete f ∧
+      ∀ d s, d < 2 → s < 2 →
+        (f.history.filterMap (writtenBit (flag sig d s))).count Bool.true = 2 ∧
+        (f.history.filterMap (writtenBit (flag sig d s))).count Bool.false = 2 ∧
+        (f.mem.cell (flag sig d s)).readAs .nat = some 0 := by
+  obtain ⟨sched, f, run, done⟩ := complete_W2 sig w
+  exact ⟨sched, f, run, done, fun d s hd hs =>
+    v1_flags_zero_at_completion sig 2 (zeroZ sig) run done hd hs⟩
+
 #axiomsClean every_prefix
 #axiomsClean resets_le_sets
 #axiomsClean write_owner
@@ -547,8 +735,12 @@ theorem plain_publication_fails (w : CellWrites) :
 #axiomsClean v1_flags_zero_at_completion
 #axiomsClean instance_publish
 #axiomsClean plain_publication_fails
+#axiomsClean complete_W2
+#axiomsClean instance_complete
 #print_trust_assumptions v1_flag_reuse
 #print_trust_assumptions v1_flags_zero_at_completion
 #print_trust_assumptions instance_publish
+#print_trust_assumptions complete_W2
+#print_trust_assumptions instance_complete
 
 end VeriTile.Bench.AllToAllVdev2DOffset.FlagReuse
