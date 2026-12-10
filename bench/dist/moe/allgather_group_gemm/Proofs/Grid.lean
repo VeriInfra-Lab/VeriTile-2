@@ -487,9 +487,10 @@ structure HostLaunch (g : Shape) (BN G N scm scn : Nat) : Prop where
 premise, with `KTileDivides` discharged by the host check (`KTileDivides.of_hostCheck`). The
 remaining named premises are `Gathered` (owner answer 1 (a)) and `RoutingTables` (owner
 answer 3 (a)). Together with `grid_cell_unique` (every in-bounds output cell is stored by
-exactly one program), this is the launch's postcondition program by program. It is not yet
-`ImplementsAll` or `Completes`: those need the launch built from the lowered body, the
-composition across the barrier site, and the all-schedules argument. -/
+exactly one program), this is the launch's postcondition program by program. The all-schedules
+argument (`SoundLaunch`, `DRF`, `ImplementsAll`, `Completes`) is `consumer_launch` in
+`Launch.lean`, on the `pureGridLaunch` model with the barrier site erased; the composition
+across the barrier site waits for #1411. -/
 theorem launch_cta (σ : DistState) (cta : Cta) (g : Shape)
     (a b c sorted experts tiled ntiles : RegionName)
     (BM BN G N sam sak sbe sbk sbn scm scn nbm pid ntp : Nat)

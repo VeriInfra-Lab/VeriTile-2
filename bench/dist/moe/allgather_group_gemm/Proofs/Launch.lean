@@ -61,8 +61,11 @@ noncomputable def consumerLaunch (a b c sorted experts tiled ntiles : RegionName
 
 /-- Named premise on the launch's buffers: each is an ordinary buffer name (device memory of
 the launching rank), and the output `c` is a different buffer than every input. The host does
-not check this; the public entry `ag_group_gemm` allocates `c` fresh with `torch.empty` (fixed
-listing 418–422). -/
+not check this. It holds for calls through the public entry `ag_group_gemm`, which allocates
+`c` fresh with `torch.empty` (fixed listing 418–422); the inputs are `torch.empty` device
+tensors too (431, 183, 218, 219, 222) or the caller's weight `b`. It is not established for a
+direct call of `rowise_ag_scatter_group_gemm_dispatcher` (436), which takes `c` from its
+caller. -/
 structure LaunchBuffers (a b c sorted experts tiled ntiles : RegionName) : Prop where
   plain : ∀ r ∈ [a, b, c, sorted, experts, tiled, ntiles], PlainRegion r
   out_ne : c ∉ [a, b, sorted, experts, tiled, ntiles]
@@ -333,7 +336,10 @@ named premises `HostLaunch`, `LaunchBuffers`, `RoutingTables` and `Gathered`, an
 grid's `numPids`, the launch satisfies on every schedule: `SoundLaunch`, `DRF`, no `Fault`,
 `ImplementsAll` against "every output cell `(t, n)` holds `expected` and every other cell keeps
 its value", `CanCompleteFromEveryPrefix` and `Completes`. The model runs each CTA's code as one
-segment with the barrier site erased (`consumerStmts`); see the module comment. -/
+segment with the barrier site erased (`consumerStmts`); see the module comment. `DRF` rests on
+the uniqueness in `RoutingTables.cover` (no slot held by two running lanes): it is a premise,
+a property of the unproved routing kernels (#1446); without it two CTAs could store to the same
+cell. -/
 theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     (a b c sorted experts tiled ntiles : RegionName)
     (BM BN G N sam sak sbe sbk sbn scm scn nbm ntp : Nat)
