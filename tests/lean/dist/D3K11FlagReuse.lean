@@ -40,7 +40,7 @@ open VeriTile.Dist VeriTile.Triton
 open VeriTile.Bench.MoeAllToAllInterNode.K11FlagReuse
 open VeriTile.Tests.FetchAddObservation (putCellWrites)
 
-/-! ## 1. Direct D3 `i64` Source-Cursor Correspondence (4 PEs, `2 × 2`) -/
+/-! ## 1. Front-end lowering of a hand-quoted copy of the D3 L272 call (4 PEs, `2 × 2`) -/
 
 theorem d3_k11_i64_source_correspondence_client :
     let r2 : Fin geom2x2.W := ⟨2, by decide⟩
