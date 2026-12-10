@@ -287,7 +287,9 @@ private def shapeOnly : Expr.Floats :=
 /-- The worked example. Global writes round at the buffer dtype and store `-inf` as 0
 (`Z[0]`); the narrowing store `Z[1]` rounds once at f16; the fragment keeps `-inf` (`n`),
 an f32 value written to the f32 fragment `m` is exact, and writing it to the f16
-fragment `h` is the cast. -/
+fragment `h` is the cast. `Z[0]` is the regression test of the `⊥ ↦ 0` store convention
+itself; every other theorem through a global or shared write carries or proves that the
+written value is finite (owner item 14). -/
 theorem worked_example (R : RoundingModel) (_ : worked.fastMath = some true) :
     (workedBody.foldlM Expr.step (frame (.real R))).map (fun f => cells.map f.memory.cell) =
       .ok [.of .fp16 (some (R.round .fp16 0)),
@@ -328,8 +330,6 @@ example (R : RoundingModel) : outcome R (.neg (.neg (.call `T.infinity [.pos (.i
     .error "negating -inf gives +inf, outside the WithBot ℝ carrier" := by with_unfolding_all rfl
 example (R : RoundingModel) : outcome R (.neg (.call `T.infinity [.pos (.ident `T.int32)])) =
     .error "expected a floating dtype" := by with_unfolding_all rfl
-example (R : RoundingModel) : outcome R (.binary .add (get `X 0) (.neg (.call `T.infinity [.pos (.ident `h.dtype)]))) =
-    .error "mixed floating dtypes need an explicit cast" := by with_unfolding_all rfl
 example (R : RoundingModel) : outcome R (.binary .floorDiv (get `X 0) (.decimal "2.0")) =
     .error "unsupported operator on floating operands" := by with_unfolding_all rfl
 example (R : RoundingModel) : outcome R (.call `T.exp2 [.pos (.integer 1)]) =
@@ -348,6 +348,60 @@ example (R : RoundingModel) :
     ([.assign (.index `I [.atIndex (.integer 0)]) (get `X 0)].foldlM Expr.step
       { frame (.real R) with names := (`I, view (.global 0) "I" 1 .int) :: (frame (.real R)).names }).map
       (fun _ => ()) = .error "buffer store dtype mismatch" := by
+  with_unfolding_all rfl
+
+/-! #1296 review A1–A3, A5: the casts of TVM's `BinaryOpMatchTypes` and `BufferStore`. -/
+private def g16 : Addr → MemCell := fun a =>
+  if a = ⟨.global 0, "O", 0⟩ then .of .fp16 (some 5) else if a = ⟨.global 0, "D", 0⟩ then .of .fp16 (some 7)
+  else if a = ⟨.global 0, "W", 0⟩ then .of .fp16 (some 3) else if a = ⟨.global 0, "B", 0⟩ then .of .bf16 (some 1)
+  else if a = ⟨.fragment cta, "A", 0⟩ then .of .fp32 (some 11) else .of .int 0
+private def mixed (F : Expr.Floats) : Expr.Frame :=
+  { memory := { DistState.single default with cell := g16 }
+    names := [(`O, view (.global 0) "O" 1 .fp16), (`D, view (.global 0) "D" 1 .fp16),
+      (`W, view (.global 0) "W" 1 .fp16), (`B, view (.global 0) "B" 1 .bf16),
+      (`Q, view (.global 0) "Q" 1 .fp16), (`G, view (.global 0) "G" 1 .fp32),
+      (`A, view (.fragment cta) "A" 1 .fp32), (`H, view (.fragment cta) "H" 1 .fp16),
+      (`M, view (.fragment cta) "M" 1 .fp32), (`K, view (.fragment cta) "K" 1 .fp16),
+      (`L, view (.fragment cta) "L" 1 .fp16)]
+    floats := some F }
+
+/-- `A[0] += O[0] * D[0]` is `example_mha_bwd_bhsd.py:114` (f32 fragment += f16 · f16);
+`Q[0] = A[0] * W[0]` is `example_fusedmoe_tilelang.py:225` (f32 · f16, here stored to f16);
+`H[0] = O[0] * 0.1` and `M[0] = O[0] * 0.5` type the literal as f32; `K[0] = 3` and
+`L[0] = O[0] + 1` cast the integer; `G[0] = M[0]` pins the f32 global store's rounding. -/
+private def castBody : List Statement :=
+  [.update (at0 `A) .add (.binary .mul (get `O 0) (get `D 0)),
+   .assign (at0 `Q) (.binary .mul (get `A 0) (get `W 0)),
+   .assign (at0 `H) (.binary .mul (get `O 0) (.decimal "0.1")),
+   .assign (at0 `M) (.binary .mul (get `O 0) (.decimal "0.5")),
+   .assign (at0 `K) (.integer 3),
+   .assign (at0 `L) (.binary .add (get `O 0) (.integer 1)),
+   .assign (at0 `G) (get `M 0)]
+
+theorem casts (R : RoundingModel) :
+    (castBody.foldlM Expr.step (mixed (.real R))).map (fun f =>
+      [⟨.fragment cta, "A", 0⟩, ⟨.global 0, "Q", 0⟩, ⟨.fragment cta, "H", 0⟩, ⟨.fragment cta, "M", 0⟩,
+       ⟨.fragment cta, "K", 0⟩, ⟨.fragment cta, "L", 0⟩, ⟨.global 0, "G", 0⟩].map f.memory.cell) =
+    .ok [.of .fp32 (some (11 + R.round .fp32 (5 * 7))),
+      .of .fp16 (some (R.round .fp16 ((11 + R.round .fp32 (5 * 7)) * R.round .fp32 3))),
+      .of .fp16 (some (R.round .fp16 (R.round .fp32 5 * OfScientific.ofScientific 1 true 1))),
+      .of .fp32 (some (R.round .fp32 5 * OfScientific.ofScientific 5 true 1)),
+      .of .fp16 (some (R.round .fp16 ((3 : Int) : ℝ))),
+      .of .fp16 (some (5 + R.round .fp16 ((1 : Int) : ℝ))),
+      .of .fp32 (some (R.round .fp32 (R.round .fp32 5 * OfScientific.ofScientific 5 true 1)))] := by
+  with_unfolding_all rfl
+
+private noncomputable def mixedOutcome (R : RoundingModel) (v : Value) : Except String Unit :=
+  (Expr.eval (mixed (.real R)) v).map fun _ => ()
+
+example (R : RoundingModel) : mixedOutcome R (.binary .add (get `O 0) (get `B 0)) =
+    .error "float16 against bfloat16 needs an explicit cast" := by with_unfolding_all rfl
+example (R : RoundingModel) : mixedOutcome R (.binary .lt (.integer 1) (.decimal "0.5")) =
+    .error "comparing an integer with a decimal literal" := by with_unfolding_all rfl
+-- In a comparison the literal takes the f16 operand's dtype instead of widening it.
+example (R : RoundingModel) :
+    (Expr.eval (mixed (.real R)) (.binary .lt (.neg (.call `T.infinity [.pos (.ident `T.float16)]))
+      (.decimal "0.5"))).map (fun | .boolean b => b | _ => false) = .ok true := by
   with_unfolding_all rfl
 
 end TileLangExprTests

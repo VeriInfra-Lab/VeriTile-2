@@ -41,7 +41,8 @@ inductive Scalar where
   /-- A signed int64 value (#1296). -/
   | int64 (value : Int)
   /-- A floating value on the real carrier, `⊥` being −∞ (#1296). `dtype` is the source
-  dtype; `.real` marks a literal, which takes the dtype of the other operand. -/
+  dtype; `.real` marks a decimal literal, a TVM `FloatImm` that is `float32` except in
+  the six comparisons, where it takes the other operand's dtype. -/
   | float (dtype : FloatDType) (value : WithBot ℝ)
 
 /-- The floating layer (#1296, owner decision of 2026-12-10, item 14): real-number
@@ -49,7 +50,9 @@ semantics, with rounding abstracted at cast and store; no claim about IEEE or GP
 behaviour. Operations are exact on `WithBot ℝ` and take the values of the Triton
 evaluator (`EvalOp.lean`); `T.exp2`, `T.log2` and `T.erf` are the mathematical
 functions. The fields are the operations Lean cannot compile, kept apart so that the
-int32/bool layer stays executable; `Floats.real` is the instance the public entry uses. -/
+int32/bool layer stays executable; `Floats.real` is the instance the public entry uses.
+Statements about TileLang floats use `Program.evalFloatThread` or `Floats.real R`; any
+other instance is a test device. -/
 structure Floats where
   rounding : RoundingModel
   ofScientific : Nat → Bool → Nat → ℝ
@@ -75,14 +78,16 @@ Owner decision R1+R2 (d) of 2026-12-10: a global or shared write is Triton's sto
 (`RoundingModel.storeValue`): it rounds at the buffer dtype, f32 included, and stores
 `⊥` as 0. That `⊥ ↦ 0` is a model convention; a theorem through such a write carries or
 proves that the written value is finite. A fragment or local write is a Triton
-register: it keeps `⊥` and rounds only when a value of another source dtype is written,
-which is the cast. A literal (`.real`) or integer takes the buffer dtype exactly, like a
-Triton constant. -/
+register: it keeps `⊥` and rounds only when a value of another dtype is written, which
+is the cast the pinned `BufferStore` inserts (`src/tirx/script/builder/ir.cc:565-610`). A
+literal (`.real`) is `float32` there. An integer is cast by the caller before it gets here. -/
 def storeCell (R : RoundingModel) (space : Space) (d src : FloatDType) (x : WithBot ℝ) : MemCell :=
+  let store := MemCell.of d.toTileDType (d.ofReal (R.storeValue d (d.ofWithBot x)))
   match space with
   | .fragment _ | .local _ _ =>
-    .of d.toTileDType (d.ofWithBot (if src == .real || src == d then x else R.roundW d x))
-  | _ => .of d.toTileDType (d.ofReal (R.storeValue d (d.ofWithBot x)))
+    let src := if src == .real then .fp32 else src
+    .of d.toTileDType (d.ofWithBot (if src == d then x else R.roundW d x))
+  | .global _ | .shared _ | .barrier _ | .tmem _ => store
 
 structure Frame where
   memory : DistState
@@ -116,12 +121,6 @@ private def intOf : Scalar → Option (Bool × Int)
   | .int64 i => some (true, i)
   | _ => none
 
-/-- Integers meet floats as exact reals: the Triton model has no int-to-float cast. -/
-private def floatOf : Scalar → Option (FloatDType × WithBot ℝ)
-  | .float d v => some (d, v)
-  | .integer i | .int64 i => some (.real, some (i : ℝ))
-  | _ => none
-
 private def floatLayer := "floating-point evaluation needs Program.evalFloatThread"
 
 private def floats (f : Frame) : Except String Floats :=
@@ -129,18 +128,40 @@ private def floats (f : Frame) : Except String Floats :=
   | some F => .ok F
   | none => .error floatLayer
 
-/-- A literal takes the other operand's dtype; two source dtypes need a cast. -/
-private def join (d e : FloatDType) : Except String FloatDType :=
-  if d == .real then .ok e else if e == .real || d == e then .ok d
-  else .error "mixed floating dtypes need an explicit cast"
+/-- `float16` and `bfloat16` meet `float32` as `float32`; `float16` against `bfloat16`
+is refused (the pinned frontend casts the right operand to the left one's dtype). -/
+private def wider (d e : FloatDType) : Except String FloatDType :=
+  if d == e then .ok d else if d == .fp32 || e == .fp32 then .ok .fp32
+  else .error "float16 against bfloat16 needs an explicit cast"
 
-private def floatPair (x y : Scalar) : Except String (FloatDType × WithBot ℝ × WithBot ℝ) := do
-  let some (d, a) := floatOf x | throw "incompatible scalar operands"
-  let some (e, b) := floatOf y | throw "incompatible scalar operands"
-  return (← join d e, a, b)
+/-- The dtype of a floating operation, as TVM's `BinaryOpMatchTypes`
+(`src/tirx/op/op.cc:146-232`): a decimal literal is `float32` (`include/tvm/ir/expr.h:745-750`)
+except in the six comparisons, where it takes the other operand's dtype
+(`python/tvm/tirx/script/parser/operation.py:120-147`); an integer meets a float as a cast
+to the float's dtype (`op.cc:183-189`); two literals stay a literal. -/
+private def target (compare : Bool) : Scalar → Scalar → Except String FloatDType
+  | .float .real _, .float .real _ => .ok .real
+  | .float .real _, .float e _ | .float e _, .float .real _ => if compare then .ok e else wider .fp32 e
+  | .float d _, .float e _ => wider d e
+  | .float d _, .integer _ | .float d _, .int64 _ | .integer _, .float d _ | .int64 _, .float d _ =>
+    if d != .real then .ok d
+    else if compare then .error "comparing an integer with a decimal literal" else .ok .fp32
+  | _, _ => .error "incompatible scalar operands"
+
+/-- An operand at dtype `d`. Every conversion the frontend inserts is a cast, so it rounds
+at `d`; a literal is exact at any dtype, like a TVM constant. -/
+private def castTo (R : RoundingModel) (d : FloatDType) : Scalar → WithBot ℝ
+  | .float e v => if e == d || e == .real then v else R.roundW d v
+  | .integer i | .int64 i => R.roundW d (some (i : ℝ))
+  | _ => ⊥
+
+private def floatPair (F : Floats) (compare : Bool) (x y : Scalar) :
+    Except String (FloatDType × WithBot ℝ × WithBot ℝ) := do
+  let d ← target compare x y
+  return (d, castTo F.rounding d x, castTo F.rounding d y)
 
 private def floatBinary (F : Floats) (op : Binary) (x y : Scalar) : Except String Scalar := do
-  let (d, a, b) ← floatPair x y
+  let (d, a, b) ← floatPair F ([Binary.lt, .gt, .le, .ge, .eq, .ne].contains op) x y
   match op with
   | .add => return .float d (WithBot.realAdd a b)
   | .sub => return .float d (WithBot.realSub a b)
@@ -200,7 +221,7 @@ private def unary (f : Frame) (g : Floats → WithBot ℝ → WithBot ℝ) (x : 
     Except String Scalar := do
   let F ← floats f
   let .float d v := x | throw "expected a floating operand"
-  return .float d (g F v)
+  return .float (if d == .real then .fp32 else d) (g F v)
 
 /-- `T.max` and `T.min` on integers or on floats (where `⊥` is the least value). -/
 private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Scalar :=
@@ -208,7 +229,7 @@ private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Sc
   | some (w, a), some (w', b) => signed (w || w') (if isMax then max a b else min a b)
   | _, _ => do
     let F ← floats f
-    let (d, a, b) ← floatPair x y
+    let (d, a, b) ← floatPair F false x y
     return .float d (if F.lt a b == isMax then b else a)
 
 private def floatOfTile : TileDType → Option FloatDType
@@ -339,6 +360,8 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
   | .variable id =>
     if id ∈ f.fixed then throw s!"assignment shadows buffer or launch binder {id}"
     if let .region _ := v then throw "buffer binding is not a scalar assignment"
+    -- a literal bound to a name is a `float32` `FloatImm`
+    let v := match v with | .float .real x => .float .fp32 x | v => v
     if let some old := f.names.lookup id then
       match old, v with
       | .integer _, .integer _ | .boolean _, .boolean _ | .int64 _, .int64 _ => pure ()
@@ -355,8 +378,12 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
         if dst.int64 then pure (MemCell.of .int i) else throw "buffer store dtype mismatch"
       | .bool, .boolean b => pure (MemCell.of .bool b)
       | t, v => do
-        let (some d, some (src, x)) := (floatOfTile t, floatOf v) | throw "buffer store dtype mismatch"
-        pure (storeCell (← floats f).rounding dst.base.space d src x)
+        let some d := floatOfTile t | throw "buffer store dtype mismatch"
+        let F ← floats f
+        match v with
+        | .float src x => pure (storeCell F.rounding dst.base.space d src x)
+        | .integer _ | .int64 _ => pure (storeCell F.rounding dst.base.space d d (castTo F.rounding d v))
+        | _ => throw "buffer store dtype mismatch"
     return {f with memory := f.memory.putCell dst.base val}
   | _ => throw "unpacking is not an element assignment"
 
