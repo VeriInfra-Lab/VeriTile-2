@@ -20,6 +20,7 @@ on:
       - '.github/workflows/site.yml'
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '**/*.md'
       - '**/*.mdx'
@@ -42,12 +43,19 @@ on:
 permissions:
   contents: read
 
+# Pushes to main keep their push trigger (Pages deployment); runs on main are
+# never cancelled mid-way, so a started deployment always finishes.
 concurrency:
-  group: website-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
+    # Skip drafts and agent-branch PRs: the local gate posts `local-gate` on their heads (#1457).
+    if: >-
+      github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+      !startsWith(github.head_ref, 'coordinator/') && !startsWith(github.head_ref, 'agy/') &&
+      !startsWith(github.head_ref, 'codex/'))
     runs-on: ubuntu-latest
     defaults:
       run:
