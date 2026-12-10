@@ -259,6 +259,8 @@ private def withMacros : Program := tilelang {
     return run
   }
 }) [(`s, i 0)] == some "macro put: argument mentions T.alloc_var c, whose reads are loads"
+-- A return before the last statement is refused here. This is conservative: with `s` a
+-- Python value the pin accepts it; it rejects a return only inside device control flow.
 #guard expandError? (tilelang {
   def factory(s): {
     @T.macro def get(A): {if s: {return A} else: {return A}};
@@ -267,7 +269,7 @@ private def withMacros : Program := tilelang {
     };
     return run
   }
-}) [(`s, i 0)] == some "macro get returns before its last statement; the pin rejects a return from control flow"
+}) [(`s, i 0)] == some "macro get returns before its last statement; a return there is refused here (the pin rejects one inside device control flow)"
 #guard expandError? (tilelang {
   def factory(s): {
     @T.macro def one(A): {return 1};

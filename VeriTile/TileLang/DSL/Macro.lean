@@ -23,16 +23,18 @@ arguments for the parameters, which agrees with that reading under these checks:
 - the names a macro rebinds (its locals) occur in no other macro and not in the
   `prim_func`, so inlined locals capture nothing and nothing captures them;
 - the names a macro reads but does not bind are not bound or written by its caller;
-- `return` is at most the last statement of a macro body: the pin rejects a return from
-  control flow (L859–875); a returned value is assigned where the call stood, and
-  dropped for a call statement. A macro call nested inside an expression is an error.
+- `return` is at most the last statement of a macro body. This is a conservative
+  refusal: the pin rejects a return inside device control flow (L859–875) but accepts one
+  inside a static `if` (`ret` L861–863, `ctx_if` L450–457, `eager/ast.py` L354–366). A
+  returned value is assigned where the call stood, and dropped for a call statement. A macro call nested inside an expression is an error.
 
 **Static branches.** A launch-body `if` whose condition is a TIR expression is a device
 branch; a condition that is a Python value selects an arm when the body is traced
 (`ctx_if`/`ctx_then`/`ctx_else`, L450–473). After binding, a condition that mentions no
 name is a Python value and selects its arm (`Params.evalStatic`). A condition that
 mentions a name is kept as a device branch, unless that name may hold a Python value:
-the pin keeps `x = 3` in the launch body as a Python `int` (`bind`, L684–686), so a
+the pin keeps `x = 3` in the launch body as a Python `int` (`bind`, L686–689; an int32
+`IntImm` too, L690–691), so a
 condition reading a name that a launch-body assignment may bind to a closed value, or
 an attribute such as `X.shape`, is an error.
 
@@ -229,7 +231,7 @@ def instantiate (caller : Caller) (m : Procedure) (args : List Argument) :
     | some (.ret v) => (body.dropLast, some v)
     | _ => (body, none)
   if stmts.any (anyNested fun | .ret _ => true | _ => false) then
-    throw s!"macro {m.name} returns before its last statement; the pin rejects a return from control flow"
+    throw s!"macro {m.name} returns before its last statement; a return there is refused here (the pin rejects one inside device control flow)"
   return (stmts, ret)
 
 mutual
@@ -317,6 +319,7 @@ The result has no macro. The program must be admitted and bound (`Program.bind`;
 def Program.expand (p : Program) : Except String Program := do
   unless p.mode == .tileLang && p.accepted do throw "program outside the admitted TileLang syntax"
   let _ ← p.signature
+  -- Top level only: admission puts `T.alloc_var` nowhere else (`topAllocationOK`, #85 Q2 (a′)).
   let allocVars (body : List Statement) := body.flatMap fun
     | .kernel _ _ b => b.filterMap fun | .assign (.variable n) (.call `T.alloc_var _) => some n | _ => none
     | _ => []
