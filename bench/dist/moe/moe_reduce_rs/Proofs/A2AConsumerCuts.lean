@@ -16,6 +16,9 @@ on one memory `m`; here each cut reads the memory of its own moment:
   cut A's registers with memory `m₁` (`mixA r m₀ m₁`); cut D on cut B's
   registers with memory `m₃`; cuts C, E and F on any state. Each cut emits the
   same group as in `cta_trace`.
+- `cutB_code`, `cutD_code`: the statements cut B and cut D run do not depend on
+  the view (`codeB r`, and the `pid == 0` block); cut A runs `codeA` and the
+  other cuts run none (`cta_cuts`).
 - `cut_store`: after cut B, peer `p`'s `symm[r]` holds the FP16 sum of rows
   `2p` and `2p + 1` of `m₁`, the memory cut B read.
 
@@ -164,6 +167,65 @@ theorem cta_cuts (r : Fin 2) (m₀ m₁ m₃ : RegionName → Nat → MemCell) :
     (∀ b, kE.prepare (runArgs r) b = some ⟨⟨b, []⟩, none⟩) :=
   ⟨cutA r m₀, cutB_mixed r m₀ m₁, cutC r, cutD r _ _ (q20 r m₀ m₁ m₃), cutE r, cutF r⟩
 
+
+/-! ### The statements each cut runs
+
+A launch segment replays the statements of its cut on the distributed state,
+so each cut's statement list must not depend on the view. -/
+
+/-- The statements cut B runs, in order. -/
+def codeB (r : Nat) : List Stmt :=
+  cSite0Res ++ nodeCode chunkNodes 2 ++ cSite1Res ++ nodeCode chunkNodes 4 ++ cSite2Res ++
+  nodeCode chunkNodes 6 ++ cBindPeer 0 ++ nodeCode peerNodes 0 ++ cSite3Res r 0 ++
+  nodeCode peerNodes 2 ++ cBindPeer 1 ++ nodeCode peerNodes 0 ++ cSite3Res r 1 ++
+  nodeCode peerNodes 2 ++ nodeCode ctaNodes 2
+
+set_option maxHeartbeats 8000000 in
+theorem cutB_code_aux (r : Fin 2)
+    (S Y5 Y6 Y7 Y8 Y9 Z10 Y11 Z12 Y13 Y14 Y15 Z16 Y17 Y18 Z19 : BlockState)
+    (h5 : stepStmts cSite0Res S = some Y5)
+    (h6 : stepStmts (nodeCode chunkNodes 2) Y5 = some Y6)
+    (h7 : stepStmts cSite1Res Y6 = some Y7)
+    (h8 : stepStmts (nodeCode chunkNodes 4) Y7 = some Y8)
+    (h9 : stepStmts cSite2Res Y8 = some Y9)
+    (h10 : stepStmts (nodeCode chunkNodes 6) Y9 = some (withCtl Z10 "8_0_12" 0 2))
+    (h11 : stepStmts (cBindPeer 0) (withCtl Z10 "8_0_12" 0 2) = some Y11)
+    (h12 : stepStmts (nodeCode peerNodes 0) Y11 = some (withSite3 Z12 0))
+    (h13 : stepStmts (cSite3Res r 0) (withSite3 Z12 0) = some Y13)
+    (h14 : stepStmts (nodeCode peerNodes 2) Y13 = some Y14)
+    (h15 : stepStmts (cBindPeer 1) Y14 = some Y15)
+    (h16 : stepStmts (nodeCode peerNodes 0) Y15 = some (withSite3 Z16 1))
+    (h17 : stepStmts (cSite3Res r 1) (withSite3 Z16 1) = some Y17)
+    (h18 : stepStmts (nodeCode peerNodes 2) Y17 = some Y18)
+    (h19 : stepStmts (nodeCode ctaNodes 2) Y18 = some (withSite4 Z19)) :
+    (kA.prepare (runArgs r) S).map (·.evaluated.code) = some (codeB r) := by
+  fin_cases r
+  all_goals
+    step_chunks h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19
+    rfl'
+
+theorem cutB_code (r : Fin 2) (m₀ m₁ : RegionName → Nat → MemCell) :
+    (kA.prepare (runArgs r) (mixA r m₀ m₁)).map (·.evaluated.code) = some (codeB r) :=
+  cutB_code_aux r _ (g5 _) (g6 _) (g7 _) (g8 _) (g9 _) (h10 _) (g11 _) (h12 _) (g13 r _) (g14 r _)
+    (g15 r _) (h16 r _) (g17 r _) (g18 r _) (g18 r _)
+    (q5 r m₀ m₁) (q6 r m₀ m₁) (q7 r m₀ m₁) (q8 r m₀ m₁) (q9 r m₀ m₁) (q10 r m₀ m₁) (q11 r m₀ m₁)
+    (q12 r m₀ m₁) (q13 r m₀ m₁) (q14 r m₀ m₁) (q15 r m₀ m₁) (q16 r m₀ m₁) (q17 r m₀ m₁)
+    (q18 r m₀ m₁) (q19 r m₀ m₁)
+
+theorem cutD_code (r : Fin 2) (b Z : BlockState)
+    (h : stepStmts (nodeCode ctaNodes 4) b = some (withCond Z)) :
+    (kC.prepare (runArgs r) b).map (·.evaluated.code) = some (nodeCode ctaNodes 4) := by
+  fin_cases r
+  all_goals
+    step_chunks h
+    rfl'
+
+/-- None of the consumer cursors used by the launch has returned. -/
+theorem cursors_returned (r : Nat) :
+    consumer.start.returned = none ∧ kA.returned = none ∧ (kB r).returned = none ∧
+    kC.returned = none ∧ kD.returned = none ∧ kE.returned = none := by
+  refine ⟨by rfl', rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ### Non-vacuous instance and audits -/
 
 /-- Rank 1 reads its inputs from `m₁`, not from the memory `m₀` of its first cut. -/
@@ -172,6 +234,8 @@ example (m₀ m₁ : RegionName → Nat → MemCell) :
 
 #axiomsClean cta_cuts
 #axiomsClean cut_store
+#axiomsClean cutB_code
+#axiomsClean cutD_code
 #print_trust_assumptions cta_cuts
 #print_trust_assumptions cut_store
 
