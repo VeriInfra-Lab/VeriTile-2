@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fp4_to_bf16",
+    "lean": "VeriTile.Bench.Repairs.Fp4ToBf16.Pasted.originalKernel",
+    "source": "bench/tritonbench_g/fp4_to_bf16/fp4_to_bf16.py::triton_f4_to_bf16_kernel_repaired"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "sign_mask_f4": 8,
+    "mantissa_mask_f4": 1,
+    "mbits_f4_e2m1": 1,
+    "ebits_f4_e2m1": 2,
+    "f4_e2m1_exp_bias": 1,
+    "mbits_f32": 23,
+    "ebits_f32": 8,
+    "f32_exp_bias": 127,
+    "zero_bits_f32": 0,
+    "zero_point_five_bits_f32": 1056964608,
+    "BLOCK_SIZE_IN": 4
+  },
+  "arguments": [
+    {
+      "parameter": "x_ptr",
+      "buffer": "x_ptr"
+    },
+    {
+      "parameter": "output_ptr",
+      "buffer": "output_ptr"
+    },
+    {
+      "parameter": "n_elements_in",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x_ptr": {
+          "dtype": "uint8",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/fp4_to_bf16-in-x_ptr.tensor"
+        }
+      },
+      "expected": {
+        "output_ptr": "tests/interp/fixtures/family_b1/fp4_to_bf16-out-output_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "output_ptr",
+      "dtype": "bf16",
+      "shape": [
+        10
+      ]
+    }
+  ]
+}
