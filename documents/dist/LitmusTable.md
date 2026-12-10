@@ -1133,8 +1133,9 @@ was read again on 2026-12-10 at the URL given with it.
   same cell to rank 2 with no reach condition. The model therefore orders the
   get of rank 2 after the delivery under `ownRank`, an order that this row
   does not find in the documentation. The D3 model of PR
-  [#1454](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1454) (open,
-  unmerged) proves its third-rank pull at `ownRank` through this edge
+  [#1454](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1454) (merged,
+  [`RepairedModel.lean`](../../bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedModel.lean))
+  proves its third-rank pull at `ownRank` through this edge
   (`hb_quiet_relay`, then `hb_intra`). Whether the core should keep it is an
   open owner question of #1462.
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
