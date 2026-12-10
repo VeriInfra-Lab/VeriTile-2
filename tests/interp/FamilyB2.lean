@@ -109,114 +109,10 @@ reflect_kernel w_nested_loops_processing
 reflect_kernel w_reversed_cumsum
 reflect_kernel w_var_len_copy
 
-/-! ### Typed-file execution with in-place ports and integer, byte and FP16 storage -/
+/-! ### Typed-file execution through the shared `FileProgram` codec
 
-private structure OutPort where
-  name : RegionName
-  dtype : DType
-  shape : List Nat
-  /-- Unwritten cells keep the input file's value (a cache or an in-place update). -/
-  inPlace : Bool := Bool.false
-
-private def readRawBits (t : Tensor) (i : Nat) : Nat :=
-  let w := t.dtype.width
-  (t.data.extract (i * w) ((i + 1) * w)).data.foldr (fun b n => 256 * n + b.toNat) 0
-
-private def fp16Value (bits : Nat) : Float :=
-  let sign := if bits ≥ 0x8000 then -1.0 else 1.0
-  let e := bits / 1024 % 32
-  let m := bits % 1024
-  if e == 31 then (if m == 0 then sign / 0.0 else 0.0 / 0.0)
-  else if e == 0 then sign * Float.scaleB (Float.ofNat m) (-24)
-  else sign * Float.scaleB (Float.ofNat (1024 + m)) ((e : Int) - 25)
-
-/-- FP16 storage bits of a value that FP16 represents exactly. Copies never
-round, so an inexact value is an error rather than a silent conversion. -/
-private def fp16Bits? (x : Float) : Option Nat :=
-  let f := x.toFloat32
-  if !x.isNaN && f.toFloat != x then none else
-  let b : Nat := f.toBits.toNat
-  let sign : Nat := b / 2^31 * 0x8000
-  let e8 : Nat := b / 2^23 % 256
-  let m : Nat := b % 2^23
-  if e8 == 255 then some (sign + 0x7c00 + if m == 0 then 0 else 0x200)
-  else if e8 == 0 then (if m == 0 then some sign else none)
-  else
-    let e : Int := (e8 : Int) - 127
-    if -14 ≤ e && e ≤ 15 then
-      if m % 2^13 == 0 then some (sign + (e + 15).toNat * 1024 + m / 2^13) else none
-    else if -24 ≤ e && e < -14 then
-      let shift := 13 + (-14 - e).toNat
-      let mant := 2^23 + m
-      if mant % 2^shift == 0 then some (sign + mant / 2^shift) else none
-    else none
-
-#guard [0x0000, 0x8000, 0x0001, 0x03ff, 0x0400, 0x3c00, 0xc000, 0x7bff, 0x7c00, 0xfc00].all
-  fun b => fp16Bits? (fp16Value b) == some b
-#guard fp16Bits? 0.1 == none
-
-private def decodeCell (typedFloat : Bool) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
-  let bits := readRawBits t i
-  let signed (w : Nat) : Int := if bits < 2^(w - 1) then Int.ofNat bits else Int.ofNat bits - 2^w
-  match t.dtype with
-  | .fp32 =>
-    let v := (Float32.ofBits bits.toUInt32).toFloat
-    if typedFloat then .mk .fp32 v else .mk .real v
-  | .fp16 => .mk .fp16 (fp16Value bits)
-  | .fp64 => .mk .real (Float.ofBits bits.toUInt64)
-  | .int32 => .mk .int (signed 32)
-  | .int64 => .mk .int (signed 64)
-  | .uint8 => .mk .nat bits
-  | .bool => .mk .bool (bits != 0)
-  | _ => .mk .real Float.nan
-
-private def inputSupported : DType → Bool
-  | .fp32 | .fp16 | .fp64 | .int32 | .int64 | .uint8 | .bool => Bool.true
-  | _ => Bool.false
-
-private def encodePort (initial s : State Float) (port : OutPort) : Except String Tensor := do
-  let mut bytes := ByteArray.empty
-  for i in [:elementCount port.shape] do
-    let cell ← match s.cells[(port.name, i)]? with
-      | some c => pure c
-      | none =>
-        if port.inPlace then pure (initial.init port.name i)
-        else throw s!"missing write to {port.name.name}[{i}]"
-    let bits ← match cell, port.dtype with
-      | .mk .real x, .fp32 | .mk .fp32 x, .fp32 => pure x.toFloat32.toBits.toNat
-      | .mk .fp16 x, .fp16 =>
-        match fp16Bits? x with
-        | some b => pure b
-        | none => throw s!"{port.name.name}[{i}] is not an FP16 value"
-      | .mk .int z, .int32 =>
-        if -2^31 ≤ z && z < 2^31 then pure (BitVec.ofInt 32 z).toNat
-        else throw s!"{port.name.name}[{i}] is outside int32"
-      | .mk .nat n, .uint8 =>
-        if n < 256 then pure n else throw s!"{port.name.name}[{i}] is outside uint8"
-      | .mk d _, _ => throw s!"unexpected {repr d} store at {port.name.name}[{i}]"
-    for j in [:port.dtype.width] do bytes := bytes.push (bits >>> (8 * j)).toUInt8
-  return ⟨port.dtype, port.shape, bytes⟩
-
-private def runB2 (sourceRounded typedFloat : Bool) (dims : List Nat) (k : QKernel)
-    (inputs : List (RegionName × Tensor)) (outputs : List OutPort) : Except String (List Tensor) := do
-  unless inputs.all (fun (_, t) => inputSupported t.dtype) do
-    throw "unsupported input tensor dtype"
-  let initial : State Float := {
-    init := fun region i => Id.run do
-      let some t := inputs.lookup region | return .mk .real Float.nan
-      if i ≥ elementCount t.shape then return .mk .real Float.nan
-      return decodeCell typedFloat t i
-    pids := fun _ => 0, numPids := fun _ => 1
-    undef := fun d _ _ => FP.Structural.defaultValue d }
-  let s ← if sourceRounded then Binary64.runSourceRoundedGrid k dims initial
-    else do
-      let some st := runGrid Binary64.algebra k dims initial | throw "kernel execution failed"
-      pure st
-  for ((region, i), _) in s.cells.toList do
-    let some port := outputs.find? (·.name == region) |
-      throw s!"write to undeclared output {region.name}"
-    unless i < elementCount port.shape do throw s!"write outside {region.name} at {i}"
-  outputs.mapM (encodePort initial s)
+In-place ports, integer, byte and FP16 storage, and the loud input-tag check
+all come from `FileProgram`. -/
 
 /-- Bind runtime FP32 scalar registers that the source reads but the wrapper
 does not take as parameters (as in Family A2). -/
@@ -229,8 +125,7 @@ private def bindFP32 : QKernel → List (RegName × ℚ) → QKernel
 function that validates the grid and tensors and returns the mirror and result ports. -/
 private def entry (ins outs : List RegionName) (consts scalars : List String)
     (probe : Option QKernel)
-    (launch : Settings → List Nat → List Tensor → Except String (QKernel × List OutPort))
-    (typedFloat : Bool := Bool.false) : FileEntry where
+    (launch : Settings → List Nat → List Tensor → Except String (QKernel × List Port)) : FileEntry where
   inputs := ins
   outputs := outs
   carrier := if probe.isSome then "source-rounded" else "binary64"
@@ -239,7 +134,8 @@ private def entry (ins outs : List RegionName) (consts scalars : List String)
     cfg.check consts scalars
     unless ts.length == ins.length do throw s!"expected inputs {ins.map (·.name)}"
     let (k, ports) ← launch cfg dims ts
-    runB2 probe.isSome typedFloat dims k (ins.zip ts) ports
+    if probe.isSome then runSourceRoundedFiles dims k (ins.zip ts) ports
+    else runBinary64Files dims k (ins.zip ts) ports
 
 private def nat (s : Settings) (key : String) : Except String Nat :=
   naturalSetting (s.constants ++ s.scalars) key
@@ -280,7 +176,7 @@ private def adamEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry :=
     let scalars ← ["lr", "wd", "beta1", "beta2"].mapM fun key => do
       return ((key : RegName), ← fp32Setting s key)
     return (bindFP32 (kernel n chunk b) scalars,
-      [⟨"p_ptr", .fp32, [chunk], Bool.true⟩, ⟨"exp_avg_ptr", .fp32, [chunk], Bool.true⟩])
+      [⟨"p_ptr", .fp32, [chunk], none⟩, ⟨"exp_avg_ptr", .fp32, [chunk], none⟩])
 
 private def cacheTransformEntry (kernel : Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["Cache", "Rows"] ["Output"] ["COUNT", "ROW_BYTES", "START", "BLOCK"] [] none
@@ -295,12 +191,12 @@ private def cacheTransformEntry (kernel : Nat → Nat → Nat → Nat → QKerne
     let [cache, rows] := ts | throw "expected Cache and Rows"
     unless cache.dtype == .uint8 do throw "Cache must be uint8 bytes"
     need rows .int64 (count / rowBytes) "Rows"
-    return (kernel count rowBytes start b, [⟨"Output", .uint8, [count], Bool.false⟩])
+    return (kernel count rowBytes start b, [⟨"Output", .uint8, [count], none⟩])
 
 private def chunkCumsumVectorEntry
     (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → QKernel) :
     FileEntry :=
-  entry (typedFloat := Bool.true) ["s"] ["z"] ["H", "s_s_b", "s_s_h", "s_s_t", "s_s_d", "s_z_b", "s_z_h", "s_z_t", "s_z_d",
+  entry ["s"] ["z"] ["H", "s_s_b", "s_s_h", "s_s_t", "s_s_d", "s_z_b", "s_z_h", "s_z_t", "s_z_d",
     "T", "S", "BT", "BS"] [] none fun s dims ts => do
     let [h, sb, sh, st, sd, zb, zh, zt, zd, t, f, bt, bs] ←
       ["H", "s_s_b", "s_s_h", "s_s_t", "s_s_d", "s_z_b", "s_z_h", "s_z_t", "s_z_d", "T", "S", "BT",
@@ -314,7 +210,7 @@ private def chunkCumsumVectorEntry
     expectGrid dims [cdiv f bs, bh]
     let [x] := ts | throw "expected s"
     need x .fp32 (bh * t * f) "s"
-    return (kernel h t f sb sh st sd zb zh zt zd bt, [⟨"z", .fp32, [bh / h, h, t, f], Bool.false⟩])
+    return (kernel h t f sb sh st sd zb zh zt zd bt, [⟨"z", .fp32, [bh / h, h, t, f], none⟩])
 
 private def decayCumsumEntry
     (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → ℚ → QKernel) : FileEntry :=
@@ -329,7 +225,7 @@ private def decayCumsumEntry
     expectGrid dims [dk / bk, t / bt, b * h]
     let [g] := ts | throw "expected g"
     need g .fp32 (b * h * t * dk) "g"
-    return (kernel sh st sd b h t bt bk dk scale, [⟨"g_o", .fp32, [b, h, t, dk], Bool.false⟩])
+    return (kernel sh st sd b h t bt bk dk scale, [⟨"g_o", .fp32, [b, h, t, dk], none⟩])
 
 /-- The three destindex copies share one launch contract; `destindex_copy_kv2`
 has no `head_dim` argument and copies whole `BLOCK_DMODEL` rows. -/
@@ -352,7 +248,7 @@ private def destindexEntry (headDim : Bool)
     need dest .int32 n "Dest_loc"
     unless out.dtype == .fp32 && elementCount out.shape % (heads * dim) == 0 do
       throw "Out must be an FP32 [rows, heads, dim] cache"
-    return (kernel kb kh kd ob oh od heads dim bd bh, [⟨"Out", .fp32, out.shape, Bool.true⟩])
+    return (kernel kb kh kd ob oh od heads dim bd bh, [⟨"Out", .fp32, out.shape, none⟩])
 
 private def embeddingEntry (kernel : Int → Int → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["weight", "input_ids"] ["out"] ["hiden_size", "BLOCK_DMODEL", "BLOCK_N", "BLOCK_NN"]
@@ -370,7 +266,7 @@ private def embeddingEntry (kernel : Int → Int → Nat → Nat → Nat → Nat
     let [weight, ids] := ts | throw "expected weight and input_ids"
     need weight .fp32 ((last - first).toNat * ws) "weight"
     need ids .int32 n "input_ids"
-    return (kernel first last ws os n hidden width, [⟨"out", .fp32, [n, hidden], Bool.false⟩])
+    return (kernel first last ws os n hidden width, [⟨"out", .fp32, [n, hidden], none⟩])
 
 private def indexSelectBwdEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["grad_source_ptr", "grad_output_ptr"] ["grad_source_ptr"] ["BLOCK"] ["count", "stride"]
@@ -384,7 +280,7 @@ private def indexSelectBwdEntry (kernel : Nat → Nat → Nat → QKernel) : Fil
     let [src, grad] := ts | throw "expected grad_source_ptr and grad_output_ptr"
     need src .fp32 ((count - 1) * stride + 1) "grad_source_ptr"
     need grad .fp32 count "grad_output_ptr"
-    return (kernel count stride b, [⟨"grad_source_ptr", .fp32, src.shape, Bool.true⟩])
+    return (kernel count stride b, [⟨"grad_source_ptr", .fp32, src.shape, none⟩])
 
 private def indexSelectCatEntry (kernel : Nat → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["source_ptr", "index_ptr"] ["output_ptr"] ["BLOCK_SIZE_INDEX", "BLOCK_SIZE_COL"]
@@ -398,7 +294,7 @@ private def indexSelectCatEntry (kernel : Nat → Nat → Nat → Nat → Nat �
     unless src.dtype == .fp32 && elementCount src.shape % cols == 0 do
       throw "source_ptr must be an FP32 [rows, num_cols] matrix"
     need idx .int64 rows "index_ptr"
-    return (kernel rows cols rs cs bi bc, [⟨"output_ptr", .fp32, [rows, cols], Bool.false⟩])
+    return (kernel rows cols rs cs bi bc, [⟨"output_ptr", .fp32, [rows, cols], none⟩])
 
 private def kcacheCopyEntry (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat →
     Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
@@ -425,7 +321,7 @@ private def kcacheCopyEntry (kernel : Nat → Nat → Nat → Nat → Nat → Na
     need tables .int32 (tokens / n * bts) "BLOCK_TABLES"
     need lengths .int32 (tokens / n) "seq_lengths"
     return (kernel n kt kh kd kcb kch kcsplit kcs kcx bts btb bs hd x,
-      [⟨"KCache", .fp32, cache.shape, Bool.true⟩])
+      [⟨"KCache", .fp32, cache.shape, none⟩])
 
 private def kvCacheCopyEntry (kernel : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat →
     Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
@@ -455,7 +351,7 @@ private def kvCacheCopyEntry (kernel : Nat → Nat → Nat → Nat → Nat → N
     need tables .int32 (seqs * bts) "BLOCK_TABLES"
     need lengths .int32 seqs "context_lengths"
     return (kernel kt kh kd vt vh vd kcb kch kcsplit kcs kcd vcb vch vcs vcd bts btb bs hd x,
-      [⟨"KCache", .fp32, kc.shape, Bool.true⟩, ⟨"VCache", .fp32, vc.shape, Bool.true⟩])
+      [⟨"KCache", .fp32, kc.shape, none⟩, ⟨"VCache", .fp32, vc.shape, none⟩])
 
 private def kvCacheFillingEntry (kernel : Nat → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["K", "V", "KC", "VC", "KSZ", "VSZ", "SRC", "DST"] ["KC", "VC"]
@@ -475,7 +371,7 @@ private def kvCacheFillingEntry (kernel : Nat → Nat → Nat → Nat → Nat �
     need src .int64 jobs "SRC"
     need dst .int64 jobs "DST"
     return (kernel dk dv ck cv bk bv,
-      [⟨"KC", .fp32, kc.shape, Bool.true⟩, ⟨"VC", .fp32, vc.shape, Bool.true⟩])
+      [⟨"KC", .fp32, kc.shape, none⟩, ⟨"VC", .fp32, vc.shape, none⟩])
 
 private def maskedSelectEntry (kernel : Nat → Nat → QKernel) : FileEntry :=
   entry ["inp_ptr", "select_mask_ptr", "prefix_sum_ptr"] ["out_ptr"] ["BLOCK_SIZE"] ["n_elements"]
@@ -489,7 +385,7 @@ private def maskedSelectEntry (kernel : Nat → Nat → QKernel) : FileEntry :=
     need mask .bool n "select_mask_ptr"
     need psum .int64 n "prefix_sum_ptr"
     let selected := (mask.data.toList.filter (· != 0)).length
-    return (kernel n b, [⟨"out_ptr", .fp32, [selected], Bool.false⟩])
+    return (kernel n b, [⟨"out_ptr", .fp32, [selected], none⟩])
 
 private def matrixTransposeEntry (kernel : Nat → Nat → Nat → Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["M"] ["Out"] ["SIZE_M", "D_HEAD"]
@@ -501,7 +397,7 @@ private def matrixTransposeEntry (kernel : Nat → Nat → Nat → Nat → Nat �
     expectGrid dims [1]
     let [x] := ts | throw "expected M"
     checkInput x .fp16 [m, d]
-    return (kernel m d sx sy ox oy, [⟨"Out", .fp16, [d, m], Bool.false⟩])
+    return (kernel m d sx sy ox oy, [⟨"Out", .fp16, [d, m], none⟩])
 
 private def nestedLoopsEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry :=
   entry ["in_ptr", "out_ptr"] ["out_ptr"] [] ["stride_m", "stride_n", "n_elements"] none
@@ -513,10 +409,10 @@ private def nestedLoopsEntry (kernel : Nat → Nat → Nat → QKernel) : FileEn
     let [x, out] := ts | throw "expected in_ptr and out_ptr"
     checkInput x .int32 [n / sm, sm]
     checkInput out .int32 [n / sm, sm]
-    return (kernel sm sn n, [⟨"out_ptr", .int32, [n / sm, sm], Bool.true⟩])
+    return (kernel sm sn n, [⟨"out_ptr", .int32, [n / sm, sm], none⟩])
 
 private def reversedCumsumEntry (kernel : Nat → Nat → Nat → QKernel) : FileEntry :=
-  entry (typedFloat := Bool.true) ["s"] ["z"] ["s_s_h", "s_s_t", "s_s_d", "T", "S", "BT", "BS"] [] none fun s dims ts => do
+  entry ["s"] ["z"] ["s_s_h", "s_s_t", "s_s_d", "T", "S", "BT", "BS"] [] none fun s dims ts => do
     let [sh, st, sd, t, f, bt, bs] ← ["s_s_h", "s_s_t", "s_s_d", "T", "S", "BT", "BS"].mapM (nat s)
       | throw "unreachable"
     unless t > 0 && f > 0 && bt > 0 && bs == ReversedCumsum.BS && [sh, st, sd] == [t * f, f, 1] do
@@ -525,7 +421,7 @@ private def reversedCumsumEntry (kernel : Nat → Nat → Nat → QKernel) : Fil
     expectGrid dims [cdiv f bs, bh]
     let [x] := ts | throw "expected s"
     need x .fp32 (bh * t * f) "s"
-    return (kernel t f bt, [⟨"z", .fp32, [bh, t, f], Bool.false⟩])
+    return (kernel t f bt, [⟨"z", .fp32, [bh, t, f], none⟩])
 
 private def varLenCopyEntry (kernel : Nat → QKernel) : FileEntry :=
   entry ["old_a_start", "old_a_len", "old_a_location", "new_a_start", "new_a_location"]
@@ -539,7 +435,7 @@ private def varLenCopyEntry (kernel : Nat → QKernel) : FileEntry :=
     need ol .int32 segments "old_a_len"
     need ns .int32 segments "new_a_start"
     unless src.dtype == DType.fp32 && dst.dtype == DType.fp32 do throw "locations must be FP32"
-    return (kernel b, [⟨"new_a_location", .fp32, dst.shape, Bool.true⟩])
+    return (kernel b, [⟨"new_a_location", .fp32, dst.shape, none⟩])
 
 /-! ### Complete Family B2 registry (one primary entrypoint per runnable task) -/
 
