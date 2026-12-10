@@ -77,7 +77,28 @@ Draft registry row for `Gathered` (question 1; not in `PrimitiveSources.md` or `
 | Beyond documentation | Not modelled: NCCL or another backend's transfers, the CUDA stream machinery, the allocation, and FP16 bit patterns (cells hold the stored values). The row is a value premise at the GEMM launch and adds no ordering edge between ranks. Under question 1 (b), B3(b) `same_rank_current_stream_order` would carry the stream order instead; (a) folds it into this row. |
 | Event interface | None. In Lean the premise is `Gathered g x r (bufOf view a stride_am stride_ak)`, a hypothesis of `consumer_post_expected` and `consumer_tile`. At signing it becomes an `opaque … : Prop` assumption like A15, and the whole-launch statement derives `Gathered` from it. |
 
-Still open: the two routing kernels (#1446), the composition across the CTA barrier site (after #1411), the swizzle and the early return (`pid_m >= ntiles_pad`) in the top code, disjoint stores across CTAs, the host premises of the whole launch and completion.
+Step 3 below covers the swizzle, the early return and the stores across CTAs.
+
+## Top code, grid and host premise (#190, step 3 and step 4 first part)
+
+[Grid.lean](Proofs/Grid.lean) covers the code before the early return and the grid of CTAs.
+
+- `source_top`: by `rfl`, the quoted consumer lowers to the top code `topStmts` followed by one branch on the early-return condition whose else branch is empty. A CTA whose condition is false runs nothing more (fixed listing 568–569). The lowered `swizzle_2d` is inlined with fresh `vt_helper_*` registers; integer `//` and `%` are `Op.truncDiv` and `Op.truncMod`, and `min` is a `where`.
+- `top_run`: program `pid` of a grid of `num_block_m * cdiv(N, BLOCK_SIZE_N)` programs runs the top code (559–569). Then `pid_m`, `pid_n` hold `swizzle_2d(pid, …)`, and the condition register holds `pid_m < ntiles_pad`. Memory and undefined values are unchanged. Premises: `N`, `BLOCK_SIZE_N`, `GROUP_SIZE_M` positive and `pid` below the grid size.
+- `swizzle_perm`: `swizzle_2d` maps the program ids bijectively onto `Fin num_block_m × Fin num_block_n`, including a shortened last group. It reuses `T07.Grouped.permutation`; `swizzle_eq_coords` shows by `rfl` that the two orderings agree. The fixed dispatcher's grid (454–455) has exactly that many programs.
+- `stores_disjoint`, `stores_cover`, `grid_cell_unique`: `Stores … pm pn` is the set of C cells that the CTA of tile `(pm, pn)` writes, empty when `pm ≥ ntiles_pad`. Under `RoutingTables` and `COutLayout`, distinct CTAs store disjoint cells, and every in-bounds cell `(t, n)` is stored by exactly one program.
+- `consumer_cta`: the top code composed with `consumer_tile`. If the early-return condition fails, the CTA stores nothing. If it holds, the CTA stores `expected` into exactly its `Stores` cells and leaves every other cell unchanged. Tables, buffer and weights are read from memory before the launch; the top code does not change memory.
+- `launch_cta`: `consumer_cta` under the named host premise `HostLaunch`. `KTileDivides` is discharged from the host check by `KTileDivides.of_hostCheck`. The remaining named premises are `Gathered` and `RoutingTables`.
+
+`HostLaunch` names what the host passes. The host checks only `K % BLOCK_K == 0` (listing 441). It does not check `N_per_rank > 0`, the positive constexprs, `K + BLOCK_SIZE_K ≤ 2^31` or `COutLayout`. Tensor shapes (`a.shape[1] == K`, `b.shape[1] == K`, `b.shape[2] == N`) enter through `Gathered` and the buffer views. Nonnegative strides enter as natural-number parameters.
+
+**Scope limit (int32 offsets).** The frontend lowers the pointer offset products (`offs_token // TOP_K * stride_am`, `offs_be * stride_be`, `offs_token * stride_cm`, …) as unbounded `Int`. The compiled kernel computes them in int32. The statements hold for the model and say nothing about launches whose offsets exceed `2^31 - 1`. Only the K-loop bound and `K - k * BLOCK_SIZE_K` are modelled in int32; `HostLaunch.sizeBound` covers them.
+
+Non-vacuous instances: `cta_instance` runs program 1 of two on the Lane fixture's tables with `ntiles_pad = 2` and no register preset. The top code computes `pid_m = 1`, `pid_n = 0`, the CTA passes the early return, and C offset 1 stores `expected` for slot 1, the peer PE's token. Every premise is discharged, including the host check. `grid_instance` shows that cell `(1, 0)` of the same tables is stored by exactly one program.
+
+All theorems have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`). `#print_trust_assumptions launch_cta` reports none.
+
+Not covered yet: `ImplementsAll` and `Completes` for the launch. They need a launch built from the lowered body (`Body.start` and the frontend cursor), the composition across the CTA barrier site (after #1411 merges; it changes `Cursor` and `lowerShmem`), and the all-schedules argument (`SoundLaunch`, DRF and no `Fault` for every schedule, plus a completing schedule). The routing kernels stay unproved (#1446).
 
 ## Source correspondence
 

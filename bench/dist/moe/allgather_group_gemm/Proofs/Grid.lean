@@ -101,7 +101,6 @@ theorem not_ge_int (a b : Int) : (!ComparableDType.int.ge a b) = decide (a < b) 
   · rw [decide_eq_true h, decide_eq_false (by omega)]; rfl
   · rw [decide_eq_false h, decide_eq_true (by omega)]; rfl
 
-set_option maxHeartbeats 1000000 in
 /-- Running the top code (fixed listing 559–569) from a CTA view with program id `pid` in a
 grid of `num_block_m * cdiv(N, BLOCK_SIZE_N)` programs: `pid_m`, `pid_n` hold
 `swizzle_2d(pid, …)`, and the early-return condition holds exactly when `pid_m` is below the
