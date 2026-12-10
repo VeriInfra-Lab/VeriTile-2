@@ -4,12 +4,14 @@
 import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerProducer
 
 /-! Step 2 of the source-level D4 consumer obligations (#187), part 1 (launch):
-the compiled consumer CTA and its two K11 lanes on each of the two ranks, in one
-launch (`launch`), and its unconditional `SoundLaunch` (`launch_sound`).
+the compiled consumer CTA, its two K11 lanes and the two producer CTAs' elected
+threads on each of the two ranks, in one launch (`launch`), and its unconditional
+`SoundLaunch` (`launch_sound`).
 
 - Every agent runs its guarded stage program over `agentProgramLocal`
   (`A2AConsumerLaunch`): the CTA of rank `r` on `runArgs r`, lane `t` on
-  `laneArgs r t`.
+  `laneArgs r t`; producer `j` of rank `r` on `prodArgs r j`
+  (`A2AConsumerProducer`).
 - Barrier rosters: the cooperative grid barrier of rank `r` (`rendezvous (2 * r)`)
   has the CTA as its only member, and the `__syncthreads` phase counter of the
   CTA has the two lanes.
@@ -18,8 +20,9 @@ launch (`launch`), and its unconditional `SoundLaunch` (`launch_sound`).
   pending, and each agent's arrivals on each barrier counter are fixed by its
   stage (`arrOf`). It holds from any initial state.
 
-Scope: consumer side only; the producers (compiled elected branches behind a
-model GEMM-store segment) join this launch next. -/
+Scope: `SoundLaunch` only. That every agent's guard holds on every reachable
+state (needed by `Completes` and `CanCompleteFromEveryPrefix`), DRF and
+`ImplementsAll` are part 2. -/
 
 namespace VeriTile.Bench.MoeReduceRS.A2AConsumerSound
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist

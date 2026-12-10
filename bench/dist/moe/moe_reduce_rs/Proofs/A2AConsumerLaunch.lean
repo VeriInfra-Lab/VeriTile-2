@@ -24,8 +24,9 @@ launch.
   `A2AConsumerCuts.cta_cuts`), with `cta_resume`: each stage's continuation is
   the cursor the compiled group resumes to.
 
-Scope: programs only; the launch, the lanes' cuts on the views of a launch, the
-producers and the run invariant for `SoundLaunch` come next. -/
+Scope: programs only. The lanes' stages are below as well (`laneStages_exact`);
+the producers are in `A2AConsumerProducer`, and the launch and its `SoundLaunch`
+in `A2AConsumerSound`. -/
 
 namespace VeriTile.Bench.MoeReduceRS.A2AConsumerLaunch
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist

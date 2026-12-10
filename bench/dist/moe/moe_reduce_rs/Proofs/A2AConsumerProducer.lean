@@ -403,7 +403,10 @@ def prodArgs (r j : Nat) : LaunchArgs where
   order := fun _ _ => Equiv.refl _
   wholeCta := Bool.false
 
-/-- Group 0 with two tiles (`num_block_m = 1`, `tiles_n_this_group = 2`); producer `j` has tile `j`. -/
+/-- Group 0 with two tiles; producer `j` has tile `j`. The pinned geometry is
+`num_block_m = 2`, `tiles_n_this_group = 1` (pin 197–204); the registers here are
+1 and 2, which is the same for the elected branch, as it reads only the product
+`num_block_m * tiles_n_this_group = 2` (pin 244). -/
 def prodRegs (j : Nat) : BlockState :=
   let s : BlockState := default
   let s := s.setReg "group_id" .int [] (Tile.scalar 0)
@@ -659,12 +662,117 @@ theorem prodStages_good (keep : Bool) (r j : Fin 2) :
     (fun s b g => (prod_facts keep r j s b g).1) (fun s b g => (prod_facts keep r j s b g).2.1)
     (fun s b g => (prod_facts keep r j s b g).2.2)
 
+
+/-! ### The compiled continuations -/
+
+theorem lastVal_ne : lastVal Bool.true ≠ lastVal Bool.false := by
+  intro h
+  cases h
+
+/-- The producer's cursors and registers: the RMW group resumes to `rmwCursor` when it
+reads 0 or 1; after the ready store the registers are `st1` and the cursor is the
+`.ready` cursor. -/
+@[irreducible] def ProdFacts (keep : Bool) (r j : Nat) (m₀ m : RegionName → Nat → MemCell) : Prop :=
+  resumeAt ((prodStart keep).prepare (prodArgs r j) { prodRegs j with mem := m }) [some (lastVal Bool.false)] =
+      rmwCursor keep r j Bool.false ∧
+    resumeAt ((prodStart keep).prepare (prodArgs r j) { prodRegs j with mem := m }) [some (lastVal Bool.true)] =
+      rmwCursor keep r j Bool.true ∧
+    stateOf ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) { st0 keep r j m₀ with mem := m }) =
+      { st1 keep r j m₀ with
+        mem := (stateOf ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) { st0 keep r j m₀ with mem := m })).mem } ∧
+    ∀ vs, resumeAt ((rmwCursor keep r j Bool.true).prepare (prodArgs r j) { st0 keep r j m₀ with mem := m }) vs =
+      prodCursor keep r j .ready
+
+theorem prodFacts_false_0_0 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.false 0 0 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_false_0_1 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.false 0 1 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_false_1_0 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.false 1 0 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_false_1_1 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.false 1 1 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_true_0_0 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.true 0 0 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_true_0_1 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.true 0 1 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_true_1_0 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.true 1 0 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_true_1_1 (m₀ m : RegionName → Nat → MemCell) : ProdFacts Bool.true 1 1 m₀ m := by
+  unfold ProdFacts; exact ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, fun _ => by kernel_rfl⟩
+
+theorem prodFacts_all (keep : Bool) (r j : Fin 2) (m₀ m : RegionName → Nat → MemCell) : ProdFacts keep r j m₀ m := by
+  cases keep <;> fin_cases r <;> fin_cases j
+  exacts [prodFacts_false_0_0 m₀ m, prodFacts_false_0_1 m₀ m, prodFacts_false_1_0 m₀ m, prodFacts_false_1_1 m₀ m, prodFacts_true_0_0 m₀ m, prodFacts_true_0_1 m₀ m, prodFacts_true_1_0 m₀ m, prodFacts_true_1_1 m₀ m]
+
+
+/-- The producer's compiled group resumes to the cursor of the stage `prodCont` picks,
+for every read result that does not stop it. -/
+theorem prod_resume (keep : Bool) (r j : Fin 2) (s : PPC) {σ : DistState}
+    (g : prodGuard keep r j s (σ.view (prodAgent r j))) {h : Emission} {t : List Emission}
+    {k : List (Option MemCell) → Cursor}
+    (hn : (agentProgramLocal (prodArgs r j)).next (prodCursor keep r j s) σ = .emitGroup h t k)
+    (vs : List (Option MemCell)) (hs : prodCont s vs ≠ .stuck) :
+    k vs = prodCursor keep r j (prodCont s vs) := by
+  have hk : ∀ vs, k vs = resumeAt ((prodCursor keep r j s).prepare (prodArgs r j) (σ.view (prodAgent r j))) vs := by
+    have : (agentProgramLocal (prodArgs r j)).next (prodCursor keep r j s) σ =
+        match ((prodCursor keep r j s).prepare (prodArgs r j) (σ.view (prodAgent r j))).bind (·.next) with
+        | none => .finish
+        | some (g, rest) => .emitGroup (g.head.emission (prodAgent r j)) (g.tail.map (·.emission (prodAgent r j)))
+            (rest.resume g) := rfl
+    rw [this] at hn
+    unfold resumeAt
+    split at hn
+    · cases hn
+    · rename_i gr rest heq
+      simp only [Next.emitGroup.injEq] at hn
+      obtain ⟨-, -, rfl⟩ := hn
+      intro vs; rw [heq]
+  have hsome : (prodGroup keep r j s).isSome := by
+    have hn' := next_red (args := prodArgs r j) rfl (prodCursor keep r j s) σ
+    rw [hn] at hn'
+    have e : (prodArgs (r : Nat) j).agent = prodAgent r j := rfl
+    rw [e] at hn'
+    rw [← (prod_facts keep r j s _ g).2.2, ← hn']; rfl
+  have G := prod_groups keep r j
+  rw [hk]
+  generalize σ.view (prodAgent r j) = b at g
+  cases s with
+  | start =>
+    change b = _ at g
+    rw [g]
+    have F := prodFacts_all keep r j b.mem b.mem
+    unfold ProdFacts at F
+    by_cases h0 : vs = [some (lastVal Bool.false)]
+    · subst h0; simpa [prodCont] using F.1
+    by_cases h1 : vs = [some (lastVal Bool.true)]
+    · subst h1; simpa [prodCont, lastVal_ne] using F.2.1
+    exact (hs (by simp [prodCont, h0, h1])).elim
+  | rmw last =>
+    obtain ⟨m₀, g⟩ := g
+    rw [g]
+    cases last
+    · simp [G.2.2.1] at hsome
+    · have F := prodFacts_all keep r j m₀ b.mem
+      unfold ProdFacts at F
+      exact F.2.2.2 vs
+  | ready => exact (hs rfl).elim
+  | stuck => exact g.elim
+
 #axiomsClean localStages_good
 #axiomsClean prod_stage
 #axiomsClean prod_groups
 #axiomsClean prod_facts
 #axiomsClean prodStages_good
+#axiomsClean prod_resume
 #print_trust_assumptions prodStages_good
+#print_trust_assumptions prod_resume
 
 end
 end VeriTile.Bench.MoeReduceRS.A2AConsumerProducer

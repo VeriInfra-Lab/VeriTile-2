@@ -88,7 +88,15 @@ Limits: one CTA at a time, not a launch run. The memory is arbitrary, but the sc
 
 - `launch_sound`: `SoundLaunch` holds for this launch (producers, consumer CTA and lanes) from any initial state. The grid barrier of rank `r` has its CTA as its only member and the CTA's `__syncthreads` counter has its two lanes. The run invariant `UInv` fixes each agent's barrier arrivals by its stage.
 
-Limits: a producer's RMW branch is chosen by the value it returns, 0 or 1; any other value stops that producer, and a later step must show that only 0 and 1 are read. The stage guards fix each agent's registers; that they hold on every reachable state is part of `ImplementsAll`. DRF, `ImplementsAll` and the host `torch.sum` remain open. `#print_trust_assumptions` prints `none` for `launch_sound`.
+Limits:
+
+- A producer's RMW branch is chosen by the value it returns, 0 or 1. Any other value stops that producer (the compiled branch would finish without a group, so no event is lost); a later step must show that only 0 and 1 are read. `prodCont` compares the cell with `.of .nat 0` and `.of .nat 1`, while the counter is declared `int32`, so that step must also show the cells are exactly these values.
+- `prod_resume` binds each producer stage to the compiled continuation for these reads, as `cta_resume` and `lane_prepare` do for the consumer.
+- The stage guards fix each agent's registers, up to the memory the producer's GEMM store and the CTA's cuts ran on. That they hold on every reachable state is what `Completes` and `CanCompleteFromEveryPrefix` need; `ImplementsAll` alone would hold vacuously on a blocked schedule.
+- `launch_sound` fixes the producers' groups, not their statement lists: the GEMM-store write range is constrained only by part 2's `ImplementsAll` against `Reference.output`.
+- The model GEMM store: the elected thread stores the CTA's whole tile, so the `__syncthreads()` at pin 241 and release cumulativity from the other threads' stores are not modelled; `gather_a_index` is the identity; `N = 1`, so producer `j` stores rows `2j` and `2j + 1`.
+
+DRF, `ImplementsAll` and the host `torch.sum` remain open. `#print_trust_assumptions` prints `none` for `launch_sound`.
 
 ## Source correspondence
 
