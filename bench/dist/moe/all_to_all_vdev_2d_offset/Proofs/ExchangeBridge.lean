@@ -21,9 +21,10 @@ type, both routes, both `has_input_off`, all region names and all constexprs:
 2. **`index_eval`.** Executing `indexStmts` (`stepStmts`) from any block state in which `rank`,
    `world_size` and `idx` hold `r`, `W` and `i` sets `peer`, `e`, `dst_offset` and `ld_idx` to
    `exPeer r i`, `exExpert i`, `exDst r i` and `exLd r i`.
-3. **`v1_exchange_exactly_once`.** Both, together with `exchange_writes_exactly_once`: over
-   all ranks and loop indices, the compiled loop's `(peer, dst_offset)` hits cell `k` of rank
-   `d` exactly once, from rank `taskPeer k` with `ld_idx = sendIdx d (taskExpert k)`.
+3. **`v1_exchange_exactly_once`.** The conjunction of both with `exchange_writes_exactly_once`
+   (no loop semantics is proved): over all ranks and loop indices, `(exPeer, exDst)` hits
+   cell `k` of rank `d` exactly once, from rank `taskPeer k` with
+   `exLd = sendIdx d (taskExpert k)`.
    `exchange_thread_split` (OffsetLayout) adds that each `idx` runs on one thread.
 
 Instance `instance_index`; negative `routes_differ` (the route flag selects different code).
@@ -145,11 +146,16 @@ theorem index_eval (p : Route) (s : BlockState) (r i : Nat)
       Route.exPeer, Route.exExpert, Route.exDst, Route.exLd, Tile.bop, NumericDType.nat_add,
       NumericDType.nat_mul]
 
-/-- **Headline 3 (link to `exchange_writes_exactly_once`).** In the compiled V1 root, the
-SIMT exchange loop of rank `r` runs, for each loop index `i < nsplits`, the index code whose
-`peer`, `dst_offset` and `ld_idx` are `exPeer r i`, `exDst r i` and `exLd r i`; so, over all
-ranks and loop indices, the stores to cell `k` of rank `d` come from exactly one
-`(rank, idx)`, namely rank `taskPeer k` loading its entry `sendIdx d (taskExpert k)`. -/
+/-- **Headline 3 (link to `exchange_writes_exactly_once`).** A conjunction of three parts; no
+loop semantics is proved. (i) Shape: the compiled V1 root's first top-level loop in the
+`pid == 0` lane program has the exchange's bounds, index code `indexStmts` and site kinds
+(`v1_exchange_loop`). (ii) Index code: executing `indexStmts` from a block state whose `rank`,
+`world_size` and `idx` registers hold `r`, `W` and `i` sets `peer`, `dst_offset` and `ld_idx`
+to `exPeer r i`, `exDst r i` and `exLd r i` (`index_eval`; nothing ties these registers to the
+launch's rank and `W` or to the loop variable). (iii) The abstract
+`exchange_writes_exactly_once`: over all ranks and loop indices, cell `k` of rank `d` is hit
+by exactly one `(rank, idx)`, namely rank `taskPeer k` loading its entry
+`sendIdx d (taskExpert k)`. -/
 theorem v1_exchange_exactly_once (p : Route) (payloadType : SourceDType)
     (prof ins outs loc psum sig recv send : RegionName) (stride align warps : Nat) (hasInputOff : Bool)
     {d k : Nat} (hd : d < p.W) (hk : k < p.nsplits) :
@@ -209,7 +215,10 @@ set_option maxHeartbeats 4000000 in
 /-- **Headline 4 (two K11 calls on the same flags).** In the compiled V1 root, the `pid == 0`
 lane program runs K11 (two guarded CAS loops and a CTA barrier, D2:243), then the exchange loop,
 then K11 again (D2:199), and both calls bind the same `flags` operand. This is the shape that
-`FlagReuse.v1Script` projects. -/
+`FlagReuse.v1Script` projects. The theorem proves syntactic equality only. The operand is a
+register reference, `barrier_ptr + 0`; evaluating the root (fp32, both flags `true`) shows that
+the lane program assigns `barrier_ptr` once, to `signal_pad_ptr + 0` before the `pid == 0`
+branch (D2:237), and never between the two calls. That evaluation is a check, not a theorem. -/
 theorem v1_two_k11_same_flags (payloadType : SourceDType)
     (prof ins outs loc psum sig recv send : RegionName) (stride E align warps : Nat)
     (rankInRow hasInputOff : Bool) :
