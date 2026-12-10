@@ -75,7 +75,7 @@ def kStop (BK : Nat) (K : Int) : Op .int [] :=
       (.constInt 1)))
     (.constInt (Int.ofNat BK))
 
-/-- The code after the CTA barrier (fixed listing 584–599). -/
+/-- The code after the CTA barrier (fixed listing 583–599; the barrier is 581). -/
 def postStmts (b c : RegionName) (BM BN BK : Nat) (N K sak sbe sbk sbn scm scn : Int) : List Stmt :=
   [.assign .ptr [BK, BN] "b_ptrs"
     (.ptrAdd .scalarL (.ptrBase b)
@@ -509,7 +509,7 @@ theorem foldl_fp16_at {α : Type} (f : BlockState → α → BlockState) (region
 
 /-! ## The code after the barrier -/
 
-/-- The C offset that lane `(i, j)` stores to (fixed listing 596). -/
+/-- The C offset that lane `(i, j)` stores to (fixed listing 596–597). -/
 def cOff {BM BN : Nat} (tok : Tile .int [BM]) (scm scn pn : Nat) (i : Fin BM) (j : Fin BN) : Nat :=
   (tok.data (i, PUnit.unit) * (scm : Int) + ((pn : Int) * (BN : Int) + ((j : Nat) : Int)) * (scn : Int)).toNat
 
@@ -547,7 +547,7 @@ theorem post_run (sp : BlockState) (a b c : RegionName)
           cOff tok scm scn pn i' j' = cOff tok scm scn pn i j → i' = i ∧ j' = j) →
         s'.mem c (cOff tok scm scn pn i j) =
           MemCell.of .fp16 (some (laneSum sp a b BK K sam sak sbe sbk sbn e (row i) (col j)))) := by
-  -- b_ptrs (fixed listing 584)
+  -- b_ptrs (fixed listing 583)
   let bP : Tile .ptr [BK, BN] := ⟨fun x => (b, e * sbe + x.1.val * sbk + col x.2.1 * sbn)⟩
   let s1 := sp.setReg "b_ptrs" .ptr [BK, BN] bP
   have h1 : stepStmt ((postStmts b c BM BN BK N K sak sbe sbk sbn scm scn)[0]'(by simp [postStmts])) sp =
@@ -729,7 +729,7 @@ theorem laneSum_eq_laneValue (s : BlockState) (g : Shape) (a b : RegionName)
   rfl
 
 /-- Step 1b. For every CTA and all block sizes: running the fixed consumer's code after
-the barrier (fixed listing 584–599) on the CTA's view, from registers that hold what the
+the barrier (fixed listing 583–599) on the CTA's view, from registers that hold what the
 code before the barrier assigns, stores `laneValue` into the C cell of every valid lane
 (`token_mask` true and column `< N`, the store's `c_mask`) that no other valid lane of the
 CTA shares, and changes no other cell. Lane `(i, j)` reads slot `slot i` and column `col j`;
@@ -773,7 +773,9 @@ theorem consumer_post (σ : DistState) (cta : Cta) (g : Shape) (a b c : RegionNa
 
 /-- Step 1b against the contract: under the named premises `Gathered` (the collective
 filled the buffer the A loads read) and `BLOCK_SIZE_K ∣ K`, a valid lane whose slot is
-`t` and whose expert is `expertOf t` stores `expected`. -/
+`t` and whose expert is `expertOf t` stores `expected`. The cell is addressed by
+`offs_token` and `pid_n * BLOCK_SIZE_N + j`, while the value is stated for `slot i` and
+`col j`; equating them is part of the later step that covers the code before the barrier. -/
 theorem consumer_post_expected (σ : DistState) (cta : Cta) (g : Shape) (a b c : RegionName)
     (BM BN N sam sak sbe sbk sbn scm scn pn : Nat)
     (x : RankTensor g.w (Fin g.rows × Fin g.K)) (r : Fin g.w) (expertOf : Nat → Nat)

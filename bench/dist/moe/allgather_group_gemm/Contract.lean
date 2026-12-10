@@ -5,7 +5,7 @@ import VeriTile.Triton.KernelLemmas.Matmul
 
 The fixed dispatcher (`allgather_group_gemm_fixed.py`, 436–486) gathers every PE's input with
 `all_gather_into_tensor(..., async_op=False)` (427–433) and then launches the indexed grouped GEMM
-`kernel_consumer_m_parallel_scatter_group_gemm` (532–600) on the same current stream.
+`kernel_consumer_m_parallel_scatter_group_gemm` (532–599) on the same current stream.
 
 This file states what one valid output lane must hold: slot `t` reads row `t / TOP_K` of the
 gathered operand (the signed S7.2 `allGather`) and the weight of the expert it is routed to.

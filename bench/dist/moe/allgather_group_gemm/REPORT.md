@@ -39,10 +39,10 @@ All four theorems have the standard axioms. `#print_trust_assumptions` reports n
 
 ## Quoted body after the barrier computes `laneValue` (#190, step 1b)
 
-[Consumer.lean](Proofs/Consumer.lean) runs the quoted code after the barrier (fixed listing 584–599) as one CTA segment, for all block sizes. `source_post` checks by `rfl` that its statement list is that part of `FixedConsumer.lean`. The proof uses no concrete geometry. It covers both masked K loads without `other` and the masked store with `c_mask`.
+[Consumer.lean](Proofs/Consumer.lean) runs the quoted code after the barrier (fixed listing 583–599; the barrier is 581) as one CTA segment, for all block sizes. `source_post` checks by `rfl` that its statement list is that part of `FixedConsumer.lean`. The proof uses no concrete geometry. It covers both masked K loads without `other` and the masked store with `c_mask`.
 
 - `post_run` and `consumer_post`: assume the CTA's registers hold what the code before the barrier assigns (`offs_k`, `offs_be`, `offs_bn`, `a_ptrs` for the valid rows, `token_mask`, `offs_token`, `pid_n`) and `K + BLOCK_SIZE_K ≤ 2^31`. Then the segment runs to completion. Each valid lane (`token_mask` true, column `< N`) whose C cell no other valid lane of the CTA shares stores `laneValue`. Its K tail reads the loads' undefined values. No cell outside the valid lanes' cells changes.
-- `consumer_post_expected`: under the named premises `Gathered` and `BLOCK_SIZE_K ∣ K`, that stored value is `expected`.
+- `consumer_post_expected`: under the named premises `Gathered` and `BLOCK_SIZE_K ∣ K`, that stored value is `expected`. The cell is addressed by `offs_token` and `pid_n * BLOCK_SIZE_N + j`, while the value is stated for slot `slot i` and column `col j`. Equating them is part of the later step that covers the code before the barrier.
 
 All three theorems have the standard axioms. `#print_trust_assumptions` reports none for the two headlines. Still open: the code before the barrier (it must establish the register premises), the routing tables from `sort_topk_ids_align_block_size`, distinct C cells per CTA, swizzle coverage, disjoint stores across CTAs and the whole launch with completion.
 
