@@ -3941,13 +3941,18 @@ private theorem roundArrivals_eq {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : 
       obtain ⟨_, _, hae2⟩ := hi.gridBumps x (List.mem_of_mem_take hx) ae b hxe hb r h2
       exact ⟨h1, by rw [← hb, hae2]; rfl⟩
 
-/-- Parametric phase-`(2*ch+1)` single-counter `RoundEdge` on `gridBar r` across all `P` CTAs. -/
-private theorem hb_round1 {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
+/-- Parametric phase-`(2*ch+1)` single-counter `RoundEdge` on `gridBar r` across all `P` CTAs
+for any launch `l` sharing `.global` reachability, `gridRoster P`, and zero initial barrier count. -/
+private theorem hb_round1 {Q : Type} {l : Launch Q}
+    {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
     {inp : Inputs P twoChunks} {init : DistState} {s : Config (ScaledPC twoChunks)}
     {g : ScaledGhost P twoChunks} (hi : ScaledInv P hP twoChunks w inp init s g)
+    (hreach : l.reach = .global)
+    (hroster : ∀ r : Fin 2, l.roster (gridBar r) = some (gridRoster P r))
+    (hinit : ∀ r : Fin 2, l.initialCount (gridBar r) = 0)
     (r : Fin 2) (p : Fin P) (ch : Fin (chunkCount twoChunks)) (addr : Addr)
     (h6 : 16 * ch.val + 6 ≤ g.stage r ⟨0, hP⟩) :
-    HB (scaledLaunch P hP twoChunks w) s.history addr (g.iArr1 r p ch) (g.iWait1 r ⟨0, hP⟩ ch) := by
+    HB l s.history addr (g.iArr1 r p ch) (g.iWait1 r ⟨0, hP⟩ ch) := by
   obtain ⟨_, hltW, hgetW, hall⟩ := hi.wait1Wit r ⟨0, hP⟩ ch h6
   obtain ⟨hp4, hltAW, _⟩ := hall p
   obtain ⟨_, _, hgetA, harr1⟩ := hi.arr1Wit r p ch hp4
@@ -3955,15 +3960,15 @@ private theorem hb_round1 {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWri
   refine ⟨gridBar r, cta r p, cta r ⟨0, hP⟩, .atomic .gpu .release, .atomic .gpu .acquire,
     gridRoster P r, 2 * ch.val + 1,
     by fin_cases r <;> trivial,
-    gridRoster_gridBar P hP twoChunks w r,
+    hroster r,
     gridRoster_nodup P r,
     cta_mem_gridRoster r p,
     cta_mem_gridRoster r ⟨0, hP⟩,
-    by fin_cases r <;> rfl,
+    hinit r,
     by omega, hltAW,
     by rw [hgetA]; rfl,
     by rw [hgetW, gridRoster_length]; rfl,
-    ?_, ?_, ⟨rfl, rfl, rfl, rfl⟩⟩
+    ?_, ?_, by rw [hreach]; exact ⟨rfl, rfl, rfl, rfl⟩⟩
   · intro x hx ae hae b hb hbc
     obtain ⟨q, hqa, hqb⟩ := hi.gridBumps x (List.mem_of_mem_take hx) ae b hae hb r hbc
     exact ⟨hqa ▸ cta_mem_gridRoster r q, hqb⟩
@@ -3973,13 +3978,18 @@ private theorem hb_round1 {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWri
     rw [roundArrivals_eq hi]
     exact (hall q).2.2
 
-/-- Parametric phase-`(2*ch+2)` single-counter `RoundEdge` on `gridBar dst` across all `P` CTAs. -/
-private theorem hb_round2 {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
+/-- Parametric phase-`(2*ch+2)` single-counter `RoundEdge` on `gridBar dst` across all `P` CTAs
+for any launch `l` sharing `.global` reachability, `gridRoster P`, and zero initial barrier count. -/
+private theorem hb_round2 {Q : Type} {l : Launch Q}
+    {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
     {inp : Inputs P twoChunks} {init : DistState} {s : Config (ScaledPC twoChunks)}
     {g : ScaledGhost P twoChunks} (hi : ScaledInv P hP twoChunks w inp init s g)
+    (hreach : l.reach = .global)
+    (hroster : ∀ r : Fin 2, l.roster (gridBar r) = some (gridRoster P r))
+    (hinit : ∀ r : Fin 2, l.initialCount (gridBar r) = 0)
     (dst : Fin 2) (p : Fin P) (ch : Fin (chunkCount twoChunks)) (addr : Addr)
     (h16 : 16 * ch.val + 16 ≤ g.stage dst p) :
-    HB (scaledLaunch P hP twoChunks w) s.history addr (g.iArr2 dst ⟨0, hP⟩ ch) (g.iWait2 dst p ch) := by
+    HB l s.history addr (g.iArr2 dst ⟨0, hP⟩ ch) (g.iWait2 dst p ch) := by
   obtain ⟨_, hltW, hgetW, hall⟩ := hi.wait2Wit dst p ch h16
   obtain ⟨h0_14, hltAW, _⟩ := hall ⟨0, hP⟩
   obtain ⟨_, _, hgetA, harr2⟩ := hi.arr2Wit dst ⟨0, hP⟩ ch h0_14
@@ -3987,15 +3997,15 @@ private theorem hb_round2 {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWri
   refine ⟨gridBar dst, cta dst ⟨0, hP⟩, cta dst p, .atomic .gpu .release, .atomic .gpu .acquire,
     gridRoster P dst, 2 * ch.val + 2,
     by fin_cases dst <;> trivial,
-    gridRoster_gridBar P hP twoChunks w dst,
+    hroster dst,
     gridRoster_nodup P dst,
     cta_mem_gridRoster dst ⟨0, hP⟩,
     cta_mem_gridRoster dst p,
-    by fin_cases dst <;> rfl,
+    hinit dst,
     by omega, hltAW,
     by rw [hgetA]; rfl,
     by rw [hgetW, gridRoster_length]; rfl,
-    ?_, ?_, ⟨rfl, rfl, rfl, rfl⟩⟩
+    ?_, ?_, by rw [hreach]; exact ⟨rfl, rfl, rfl, rfl⟩⟩
   · intro x hx ae hae b hb hbc
     obtain ⟨q, hqa, hqb⟩ := hi.gridBumps x (List.mem_of_mem_take hx) ae b hae hb dst hbc
     exact ⟨hqa ▸ cta_mem_gridRoster dst q, hqb⟩
@@ -4006,12 +4016,14 @@ private theorem hb_round2 {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWri
     exact (hall q).2.2
 
 /-- Cross-rank `SyncEdge` on `topkDoneCell src ch` (`.sys .release` → `.sys .acquire`). -/
-private theorem hb_sync_topk {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
+private theorem hb_sync_topk {Q : Type} {l : Launch Q}
+    {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
     {inp : Inputs P twoChunks} {init : DistState} {s : Config (ScaledPC twoChunks)}
     {g : ScaledGhost P twoChunks} (hi : ScaledInv P hP twoChunks w inp init s g)
+    (hreach : l.reach = .global)
     (dst src : Fin 2) (ch : Fin (chunkCount twoChunks)) (addr : Addr)
     (hpoll : (if src.val = 0 then 16 * ch.val + 10 else 16 * ch.val + 12) ≤ g.stage dst ⟨0, hP⟩) :
-    HB (scaledLaunch P hP twoChunks w) s.history addr (g.iStoreTopk src ch) (g.iPollTopk dst src ch) := by
+    HB l s.history addr (g.iStoreTopk src ch) (g.iPollTopk dst src ch) := by
   obtain ⟨hsrc8, hltSP, _, hgetP⟩ := hi.pollTopkWit dst src ch hpoll
   obtain ⟨_, _, hgetS⟩ := hi.storeTopkWit src ch hsrc8
   refine .single ⟨_, _, hgetS, hgetP, hltSP, Or.inr (Or.inr (Or.inr (Or.inl ?_)))⟩
@@ -4026,14 +4038,21 @@ private theorem hb_sync_topk {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : Cell
   · refine ⟨.word (topkDoneCell src.val ch.val), .atomic .sys .release, .atomic .sys .acquire,
       by simp [gStoreTopkS, SiteEvent.emission, Event.releaseOf?, AccessKind.writes],
       by simp [gPollTopkS, SiteEvent.emission, Event.acquireOf?], ?_⟩
+    rw [hreach]
     simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers]
 
-/-- Zero-`CountingEdge` data-race freedom for `scaledLaunch P hP twoChunks w` across all `P ≥ 1`
-and `N_CHUNKS ∈ {1, 2}`. -/
-theorem scaled_drf (P : Nat) (hP : 0 < P) (twoChunks : Bool) (w : CellWrites)
-    {inp : Inputs P twoChunks} {init : DistState} (hv : ScaledValidInit P twoChunks inp init) :
-    DRF (scaledLaunch P hP twoChunks w) init := by
-  intro sched f run
+/-- Zero-`CountingEdge` data-race freedom for any launch `l` sharing `.global` reachability,
+`gridRoster P`, and zero initial barrier counts on every reachable history of
+`scaledLaunch P hP twoChunks w`. -/
+theorem scaled_not_dataRace_for {Q : Type} {l : Launch Q}
+    (P : Nat) (hP : 0 < P) (twoChunks : Bool) (w : CellWrites)
+    {inp : Inputs P twoChunks} {init : DistState} (hv : ScaledValidInit P twoChunks inp init)
+    (hreach : l.reach = .global)
+    (hroster : ∀ r : Fin 2, l.roster (gridBar r) = some (gridRoster P r))
+    (hinit : ∀ r : Fin 2, l.initialCount (gridBar r) = 0)
+    {sched : Schedule} {f : Config (ScaledPC twoChunks)}
+    (run : Run (scaledLaunch P hP twoChunks w) ((scaledLaunch P hP twoChunks w).initial init) sched f) :
+    ¬ DataRace l f.history := by
   obtain ⟨g, hi⟩ := scaledInv_of_run hv run
   intro hRace
   rcases hRace with ⟨i, j, x, y, p, kx, ky, mx, my, hij, hxi, hyj, hax, hay, hconf, hna, hnhb⟩
@@ -4138,16 +4157,16 @@ theorem scaled_drf (P : Nat) (hP : 0 < P) (twoChunks : Bool) (w : CellWrites)
           have ha1 := hi.arr1Wit r p' ch (hw1.2.2.2 p').1
           have hred := hi.redWit r p' ch (by omega)
           have hallred := hi.allredWit dst p' ch hgeA
-          have e1 := hb_po (l := scaledLaunch P hP twoChunks w) (p := reduceCell r.val (ch.val * P + p'.val))
+          have e1 := hb_po (l := l) (p := reduceCell r.val (ch.val * P + p'.val))
             hred.2 ha1.2.2.1 ha1.1 rfl rfl
-          have e2 := hb_round1 hi r p' ch (reduceCell r.val (ch.val * P + p'.val)) (by omega)
-          have e3 := hb_po (l := scaledLaunch P hP twoChunks w) (p := reduceCell r.val (ch.val * P + p'.val))
+          have e2 := hb_round1 (l := l) hi hreach hroster hinit r p' ch (reduceCell r.val (ch.val * P + p'.val)) (by omega)
+          have e3 := hb_po (l := l) (p := reduceCell r.val (ch.val * P + p'.val))
             hw1.2.2.1 hst.2.2 hst.1 rfl rfl
-          have e4 := hb_sync_topk hi dst r ch (reduceCell r.val (ch.val * P + p'.val)) (by fin_cases r <;> simp <;> omega)
-          have e5 := hb_po (l := scaledLaunch P hP twoChunks w) (p := reduceCell r.val (ch.val * P + p'.val))
+          have e4 := hb_sync_topk (l := l) hi hreach dst r ch (reduceCell r.val (ch.val * P + p'.val)) (by fin_cases r <;> simp <;> omega)
+          have e5 := hb_po (l := l) (p := reduceCell r.val (ch.val * P + p'.val))
             hpl.2.2.2 ha2.2.2.1 (ha2.1 rfl r) rfl rfl
-          have e6 := hb_round2 hi dst p' ch (reduceCell r.val (ch.val * P + p'.val)) (by omega)
-          have e7 := hb_po (l := scaledLaunch P hP twoChunks w) (p := reduceCell r.val (ch.val * P + p'.val))
+          have e6 := hb_round2 (l := l) hi hreach hroster hinit dst p' ch (reduceCell r.val (ch.val * P + p'.val)) (by omega)
+          have e7 := hb_po (l := l) (p := reduceCell r.val (ch.val * P + p'.val))
             hw2.2.2.1 hallred.2.2 hallred.1 rfl rfl
           exact hnhb (e1.trans (e2.trans (e3.trans (e4.trans (e5.trans (e6.trans e7))))))
     · cases ky with
@@ -4163,6 +4182,14 @@ theorem scaled_drf (P : Nat) (hP : 0 < P) (twoChunks : Bool) (w : CellWrites)
           have hrEq : r2 = r := Fin.ext heq.1.symm
           obtain ⟨hchEq, hpEq⟩ := colOf_inj heq.2.symm
           subst r2; subst ch2; subst p2; omega
+
+/-- Zero-`CountingEdge` data-race freedom for `scaledLaunch P hP twoChunks w` across all `P ≥ 1`
+and `N_CHUNKS ∈ {1, 2}`. -/
+theorem scaled_drf (P : Nat) (hP : 0 < P) (twoChunks : Bool) (w : CellWrites)
+    {inp : Inputs P twoChunks} {init : DistState} (hv : ScaledValidInit P twoChunks inp init) :
+    DRF (scaledLaunch P hP twoChunks w) init :=
+  fun _ _ run => scaled_not_dataRace_for P hP twoChunks w hv rfl
+    (gridRoster_gridBar P hP twoChunks w) (fun r => by fin_cases r <;> rfl) run
 
 /-- Helper: every ready CTA `(r, p)` at a reachable state has an enabled segment step (never faults). -/
 private theorem scaled_ready_run_some {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}

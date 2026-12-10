@@ -46,7 +46,13 @@ def syntacticCall (mode : Mode) (name : Name) : Bool :=
   | .str `T field =>
     let low := explicitInstruction field
     (mode != .tileLang || !low) && (exportedNames.contains field ||
-      (mode == .tileScale && (low || ["copy", "atomic_add", "tma_copy", "alloc_shared"].contains field)))
+      (mode == .tileScale && (low || ["copy", "atomic_add", "tma_copy", "alloc_shared",
+        -- #94 (owner 2026-12-10, item 9.17): the TileScale names of #94, #179 (K22–K28 at
+        -- 9ba8a605) and #221 (examples/distributed/allreduce at 71e7145), added in one go
+        "ld", "st", "put_warp", "get_warp", "put_block", "get_block",
+        "wait_eq", "wait_ne", "wait_ge", "wait_le", "wait_gt", "wait_lt",
+        "sync_blocks", "barrier_blocks", "get_rank", "get_num_ranks", "warp_any",
+        "multimem_ld_reduce", "multimem_st", "MultimemReduceOp"].contains field)))
   | _ => name == `math.ceil || sourceIdentifier name
 
 /-- Signed (#83, A3.1). The exclusion list: the pinned exports that the TileLang

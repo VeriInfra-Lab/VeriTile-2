@@ -4063,4 +4063,150 @@ theorem scaled_cut_segment_allreduce {P : Nat} {hP : 0 < P} {twoChunks : Bool} {
     · intro q hne
       exact hseg.frame σ _ hsegRun q (by rw [hwrites]; exact hne)
 
+/-- Public bridge lemma: when `σ.numRanks = 2`, `activePC p pc = true`, and `CutGuard` holds,
+the raw `agentProgram (scaledArgs P r p)` at `cursorOf P twoChunks r pc` agrees identically on
+`run`, `reads`, `writes`, and `next` (with `cursorOf` on continuation) with
+`(scaledLaunch P hP twoChunks w).program (cta r p)` at `pc`. -/
+theorem scaled_program_eq_agentProgram_of_guard {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
+    {r : Fin 2} {p : Fin P} {pc : ScaledPC twoChunks} {σ : DistState}
+    (hnum : σ.numRanks = 2)
+    (hact : activePC p pc = Bool.true) (hg : CutGuard P twoChunks r p pc (σ.view (cta r p))) :
+    ((agentProgram (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).run σ =
+      (((scaledLaunch P hP twoChunks w).program (cta r p)).segment pc).run σ ∧
+    ((agentProgram (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).reads σ =
+      (((scaledLaunch P hP twoChunks w).program (cta r p)).segment pc).reads σ ∧
+    ((agentProgram (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).writes σ =
+      (((scaledLaunch P hP twoChunks w).program (cta r p)).segment pc).writes σ ∧
+    (agentProgram (scaledArgs P r p)).next (cursorOf P twoChunks r pc) σ =
+      match fixedGroup P twoChunks r p pc with
+      | none => .finish
+      | some g => .emitGroup (g.head.emission (cta r p)) [] (fun _ => cursorOf P twoChunks r (fixedCont p pc)) := by
+  have hnr : σ.numRanks = (scaledArgs P r p).numRanks := hnum
+  have hrunS : ((agentProgram (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).run σ =
+      ((agentProgramLocal (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).run σ := by
+    simp [agentProgram, agentProgramLocal, prepareLocal_eq_prepareIn hnr]
+  have hreadsS : ((agentProgram (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).reads σ =
+      ((agentProgramLocal (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).reads σ := by
+    simp [agentProgram, agentProgramLocal, prepareLocal_eq_prepareIn hnr]
+  have hwritesS : ((agentProgram (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).writes σ =
+      ((agentProgramLocal (scaledArgs P r p)).segment (cursorOf P twoChunks r pc)).writes σ := by
+    simp [agentProgram, agentProgramLocal, prepareLocal_eq_prepareIn hnr]
+  obtain ⟨_, nxt, hprep, hfg, hk⟩ := prepared_eq P hP twoChunks r p pc (σ.view (cta r p)) hact hg
+  obtain ⟨hrunL, hreadsL, hwritesL, hnxL⟩ := agentProgramLocal_eq_of_prepare hprep
+  have hred := scaledCtaProgram_of_guard (hP := hP) hact hg
+  rw [scaledLaunch_program_cta]
+  refine ⟨by rw [hrunS, hrunL, hred.1], by rw [hreadsS, hreadsL, hred.2.1],
+          by rw [hwritesS, hwritesL, hred.2.2.1], ?_⟩
+  rw [← agentProgramLocal_next_eq_agentProgram hnr, hnxL]
+  cases nxt with
+  | none =>
+    simp only [Option.map_none] at hfg
+    rw [← hfg]
+  | some gk =>
+    rcases gk with ⟨g, k⟩
+    simp only [Option.map_some] at hfg
+    rw [← hfg]
+    have hkEq := hk g k rfl
+    have hgr : g.tail = [] ∧ g.readLane = none := by
+      cases pc with
+      | start => simp [fixedGroup, gWaitGemmS] at hfg; subst hfg; exact ⟨rfl, rfl⟩
+      | inChunk ch st =>
+        cases st with
+        | localReduce | postArrive => simp [fixedGroup, gBumpGrid] at hfg; subst hfg; exact ⟨rfl, rfl⟩
+        | preWait | postWait => simp [fixedGroup, gWaitGrid] at hfg; subst hfg; exact ⟨rfl, rfl⟩
+        | afterPre => simp only [fixedGroup] at hfg; split at hfg <;> cases hfg <;> exact ⟨rfl, rfl⟩
+        | poll0 | poll1 => simp [fixedGroup, gPollTopkS] at hfg; subst hfg; exact ⟨rfl, rfl⟩
+        | allreduce =>
+          simp only [fixedGroup] at hfg
+          split at hfg
+          · cases hfg; exact ⟨rfl, rfl⟩
+          · cases hfg
+    simp only [hgr.1, List.map_nil]
+    congr 1
+    funext vs
+    simp [VeriTile.Dist.Frontend.TritonDist.Cursor.resume, hgr.2, hkEq]
+
+/-- Public bridge lemma: any successful segment step of `(scaledLaunch P hP twoChunks w).program (cta r p)`
+implies `activePC` and `CutGuard` before the step, preserves `activePC` and `CutGuard` at `fixedCont p pc`
+whenever `fixedGroup` is `some`, preserves `SameLocal` for all other agents, and preserves `numRanks`. -/
+theorem scaled_segment_preserves_guard {P : Nat} {hP : 0 < P} {twoChunks : Bool} {w : CellWrites}
+    {r : Fin 2} {p : Fin P} {pc : ScaledPC twoChunks} {σ σ' : DistState}
+    (hrun : (((scaledLaunch P hP twoChunks w).program (cta r p)).segment pc).run σ = some σ') :
+    activePC p pc = Bool.true ∧
+    CutGuard P twoChunks r p pc (σ.view (cta r p)) ∧
+    ((fixedGroup P twoChunks r p pc).isSome →
+      activePC p (fixedCont p pc) = Bool.true ∧
+      CutGuard P twoChunks r p (fixedCont p pc) (σ'.view (cta r p))) ∧
+    (∀ a, a ≠ cta r p → DistState.SameLocal a σ σ') ∧
+    σ'.numRanks = σ.numRanks := by
+  rw [scaledLaunch_program_cta] at hrun
+  have hactG : activePC p pc = Bool.true ∧ CutGuard P twoChunks r p pc (σ.view (cta r p)) := by
+    by_contra hnot; simp [scaledCtaProgram, hnot] at hrun
+  rcases hactG with ⟨hact, hg⟩
+  have hred := scaledCtaProgram_of_guard (hP := hP) hact hg
+  rw [hred.1, Segment.ofStmts_run_view] at hrun
+  obtain ⟨b', hstep, hσ'⟩ := Option.map_eq_some_iff.mp hrun
+  subst hσ'
+  refine ⟨hact, hg, ?_, fun a hne => DistState.sameLocal_setView_ne σ hne b', rfl⟩
+  intro hsome
+  rw [DistState.view_setView_after_stepStmts (c := ⟨r.val, [p.val]⟩) rfl σ _ hstep]
+  cases pc with
+  | start =>
+    have hp := cut0_prepare P hP twoChunks r p (σ.view (cta r p)) hg
+    have hs := Cursor.prepare_code_runs hp rfl
+    have hb := Option.some.inj (hstep.symm.trans hs)
+    subst hb
+    exact ⟨rfl, cut0_coreView P twoChunks r p (σ.view (cta r p))⟩
+  | inChunk ch st =>
+    cases st with
+    | localReduce =>
+      have hs := cut1_stepStmts P hP twoChunks r p ch.val (σ.view (cta r p)) hg
+      have hb := Option.some.inj (hstep.symm.trans hs)
+      subst hb
+      exact ⟨rfl, cut1End_coreView P twoChunks r p ch.val (σ.view (cta r p))⟩
+    | preWait =>
+      simp [fixedCode] at hstep; subst hstep; exact ⟨rfl, hg⟩
+    | afterPre =>
+      by_cases hp0 : p.val = 0
+      · obtain ⟨s', hp, hcv, _⟩ := cut3_p0_prepare P twoChunks r p hp0 ch (σ.view (cta r p)) hg
+        have hs : stepStmts (fixedCode P twoChunks r p (.inChunk ch .afterPre)) (σ.view (cta r p)) = some s' := by
+          simpa [fixedCode, hp0] using Cursor.prepare_code_runs hp rfl
+        have hb := Option.some.inj (hstep.symm.trans hs); subst hb
+        exact ⟨by simp [fixedCont, activePC, hp0], by simpa [fixedCont, hp0, CutGuard] using hcv⟩
+      · obtain ⟨s', hp, hcv, _⟩ := cut3_pne0_prepare P hP twoChunks r p hp0 ch (σ.view (cta r p)) hg
+        have hs : stepStmts (fixedCode P twoChunks r p (.inChunk ch .afterPre)) (σ.view (cta r p)) = some s' := by
+          simpa [fixedCode, hp0] using Cursor.prepare_code_runs hp rfl
+        have hb := Option.some.inj (hstep.symm.trans hs); subst hb
+        exact ⟨by simp [fixedCont, activePC, hp0], by simpa [fixedCont, hp0, CutGuard] using hcv⟩
+    | poll0 =>
+      obtain ⟨s', hp, hcv, _⟩ := cut4_prepare P twoChunks r p ch (σ.view (cta r p)) hg
+      have hb := Option.some.inj (hstep.symm.trans (Cursor.prepare_code_runs hp rfl)); subst hb
+      exact ⟨by simpa [fixedCont, activePC] using hact, hcv⟩
+    | poll1 =>
+      obtain ⟨s', hp, hcv, _⟩ := cut5_prepare P twoChunks r p ch (σ.view (cta r p)) hg
+      have hb := Option.some.inj (hstep.symm.trans (Cursor.prepare_code_runs hp rfl)); subst hb
+      exact ⟨by simpa [fixedCont, activePC] using hact, hcv⟩
+    | postArrive =>
+      obtain ⟨s', hp, hcv, _⟩ := cut6_prepare P hP twoChunks r p ch (σ.view (cta r p)) hg
+      have hb := Option.some.inj (hstep.symm.trans (Cursor.prepare_code_runs hp rfl)); subst hb
+      exact ⟨rfl, hcv⟩
+    | postWait =>
+      simp [fixedCode] at hstep; subst hstep; exact ⟨rfl, hg⟩
+    | allreduce =>
+      have hlt : ch.val + 1 < chunkCount twoChunks := by
+        simp only [fixedGroup] at hsome
+        split at hsome
+        · assumption
+        · simp at hsome
+      have htwo : twoChunks = Bool.true := by cases twoChunks <;> simp [chunkCount] at hlt ⊢
+      subst htwo
+      have hch0 : ch.val = 0 := by have := ch.isLt; simp [chunkCount] at hlt this; omega
+      have hs := cut8_stepStmts_next P hP r p (σ.view (cta r p)) (by simpa [CutGuard, hch0] using hg)
+      have hs' : stepStmts (fixedCode P Bool.true r p (.inChunk ch .allreduce)) (σ.view (cta r p)) =
+          some (cut8NextEnd P r p (σ.view (cta r p))) := by
+        simpa [fixedCode, hch0] using hs
+      have hb := Option.some.inj (hstep.symm.trans hs'); subst hb
+      simp only [fixedCont, dif_pos hlt, activePC, CutGuard, hch0]
+      exact ⟨rfl, cut8NextEnd_coreView P r p (σ.view (cta r p))⟩
+
 end VeriTile.Bench.MoeReduceAR.ScaledConsumer
