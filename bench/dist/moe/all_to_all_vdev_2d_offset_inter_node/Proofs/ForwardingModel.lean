@@ -15,7 +15,9 @@ the `#1454` C4/C6 pull model's `.ownRank` theorems.
 
 LIT-c10 (`#1462`/`#1463`) marked third-rank NVLink reads of an InfiniBand-delivered relay buffer
 across a CUDA `.sys` barrier (`intraBar`, L272 / K11) as **N** (not guaranteed by documentation).
-This model eliminates **both** the L272 `intraBar` (K11) and every third-rank buffer read:
+This model eliminates every third-rank buffer read and proves zero payload/metadata/signal
+dependence on the L272 `intraBar` (K11) (which remains modelled as present per `#1451` `db071a9c8`,
+pending the owner's decision on deleting it):
 
 - **Geometry**: `2` nodes × `2` local ranks per node = `4` PEs (`Fin 4`), `2` CTAs per PE
   (`metaCta r = .cta ⟨r, [0]⟩` and `pushCta r = .cta ⟨r, [1]⟩`, `8` CTAs total, `gridRank _ := 1`).
@@ -60,9 +62,10 @@ This model eliminates **both** the L272 `intraBar` (K11) and every third-rank bu
   9. **Intra-rank GR2 (pinned L273 / repaired L314–316, C5):** `metaCta d` and `pushCta d`
      synchronize at GR2 (`gridBar d` round `3*l + 2`, `.atomic .gpu`), ordering `metaCta d`'s
      P8 `out_splits`/`out_offsets` before `pushCta d`.
-  10. **Per-CTA own-rank wait (repaired L320–321, C12):** **both** `metaCta d` and `pushCta d`
-      wait `.shmem .acquire` on rank `d`'s **own** `fwdSigCell d 0` and `fwdSigCell d 1` (direct
-      `QuietCompletionEdge` on `d`'s own `fwd_buffer` strictly at `reach = .ownRank`!).
+  10. **Per-CTA own-rank waits (repaired L320–322, C12 + C14):** **both** `metaCta d` and
+      `pushCta d` wait `.shmem .acquire` on rank `d`'s **own** `fwdSigCell d 0` and `fwdSigCell d 1`
+      (C12, direct `QuietCompletionEdge` on `d`'s own `fwd_buffer` strictly at `reach = .ownRank`!)
+      and on rank `d`'s **own** `metaSigCell d s k` (C14, matching `#1451` `db071a9c8`).
   11. **Local read/copy (repaired L325–342, C13):** both CTAs on rank `d` read solely from rank
       `d`'s own `fwd_buffer` into rank `d`'s own local `output` (`localCopySeg`).
   12. **Closing C7 quiet + GR3 + closing PE barrier (pinned L308–310 / repaired L346–349):**
@@ -1184,7 +1187,7 @@ structure PlanStep where
 def mkStep (a : Agent) (ev : Event) : PlanStep :=
   ⟨idleSeg a, ⟨a, ev, .noValue⟩⟩
 
-/-- Logical classification of the 61 per-launch steps of `metaCta r` (22 flat constructors;
+/-- Logical classification of the 61 per-launch steps of `metaCta r` (23 flat constructors;
 includes L272/L313 `intraBarBump`/`intraBarWait` present per `#1451` and unused for payload). -/
 inductive MetaStepKind where
   | c8Zero (idx : Fin 12)
@@ -1212,8 +1215,8 @@ inductive MetaStepKind where
   | peCloseWait
   deriving DecidableEq
 
-/-- Logical classification of the 27 per-launch steps of `pushCta r` (12 flat constructors;
-includes C12 per-CTA `fwdWait` after L273 GR2). -/
+/-- Logical classification of the 27 per-launch steps of `pushCta r` (13 flat constructors;
+includes C12/C14 per-CTA `fwdWait` and `c14MetaWait` after L273 GR2). -/
 inductive PushStepKind where
   | gr1Bump
   | gr1Wait

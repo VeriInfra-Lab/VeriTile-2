@@ -27,13 +27,13 @@ target `VeriTileStaging`, the only fork target in which `sorry` is allowed.
 
 ## Targets and gates
 
-| Target | Sources | `sorry` | CI shard |
+| Target | Sources | `sorry` | CI workflow (one job) |
 | --- | --- | --- | --- |
-| `VeriTileDist` | `VeriTile/Dist.lean`, `VeriTile/Dist/` | rejected | `.github/workflows/dist.yml` |
-| `VeriTileTileLang` | `VeriTile/TileLang.lean`, `VeriTile/TileLang/` | rejected | `.github/workflows/tilelang.yml` |
-| `VeriTileInterp` | `VeriTile/Interp.lean`, `VeriTile/Interp/` | rejected | `.github/workflows/interp.yml` |
-| `VeriTileEquiv` | `VeriTile/Equiv.lean`, `VeriTile/Equiv/` | rejected | `.github/workflows/equiv.yml` |
-| `VeriTileStaging` | `VeriTile/Staging/` | allowed | `.github/workflows/staging.yml` |
+| `VeriTileDist` | `VeriTile/Dist.lean`, `VeriTile/Dist/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileTileLang` | `VeriTile/TileLang.lean`, `VeriTile/TileLang/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileInterp` | `VeriTile/Interp.lean`, `VeriTile/Interp/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileEquiv` | `VeriTile/Equiv.lean`, `VeriTile/Equiv/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileStaging` | `VeriTile/Staging/` | allowed | `.github/workflows/targets.yml` |
 
 Run the same gates locally from the repository root:
 
