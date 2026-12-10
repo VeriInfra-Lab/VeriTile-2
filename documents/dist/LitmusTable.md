@@ -1074,8 +1074,9 @@ was read again on 2026-12-10 at the URL given with it.
   (W6): the get is not ordered after the delivery. The two accesses to `buf`
   of rank 1 then conflict (L-NV3), which is undefined behaviour. The
   `global` reading is the one D2 takes for a system with NVLink alone. This
-  row's put crosses InfiniBand, so D2 as written takes `ownRank` here, and so
-  does the weaker reading of E-NV26. The two readings that
+  row's put crosses InfiniBand, so D2 as written ("otherwise") takes
+  `ownRank` here, and so does the weaker reading of E-NV26; the same holds for
+  any other inter-node fabric. The two readings that
   `PrimitiveSources.md` leaves open (section 10, item 4) therefore agree on
   this row. The project accepts the payload at rank 2 only from a result
   that assumes `global`, which this system does not meet, or that names the
@@ -1111,7 +1112,12 @@ was read again on 2026-12-10 at the URL given with it.
   ranks 1 and 2. **What is missing.** No sentence of NVSHMEM 3.6.5 or of the
   CUDA C++ model says that an update which NVSHMEM made visible at the relay
   is ordered before the relay's later system-scope release, so that a thread
-  of another GPU that acquires it sees the update. (I) The write that
+  of another GPU that acquires it sees the update. L-NV14 (NV365-FAQ), the
+  sentence closest to such a step, was read and does not give it: the
+  consistency operation makes the data "visible to the GPU after
+  synchronization using flag value", that is to the relay's GPU, and says
+  nothing about order before the relay's later CUDA release or about another
+  GPU. (I) The write that
   delivers the InfiniBand transfer is not an action of a thread of the
   program, so the happens-before of the CUDA C++ model does not include it.
   Section 1 excludes PTX, so a sentence at that level could not decide the
