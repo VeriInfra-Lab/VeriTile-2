@@ -36,7 +36,14 @@ jobs:
           contains(github.event.comment.body, '@claude')
         )
       ) &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      github.event.issue.draft != true && github.event.pull_request.draft != true
+    # Job level, not workflow level: every PR comment starts a run, and a run whose
+    # job is skipped must not cancel a review in progress. A newer @claude request
+    # on the same PR replaces the older one.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

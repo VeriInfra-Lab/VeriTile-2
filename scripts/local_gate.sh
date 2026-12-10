@@ -32,6 +32,8 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 scripts/check_workflows.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_workflows.py"
           "python3 -B -m unittest scripts.test_local_gate_report"
           "python3 scripts/check_ledger_summary.py"
           "python3 -B -m unittest discover -s scripts -p test_check_ledger_summary.py"
