@@ -22,10 +22,11 @@ that result, as the pinned `reduce_sum` docstring describes (reduce into a tempo
 `T.cumsum` folds `src[…, 0..i, …]` upwards, or `src[…, n-1 down to i, …]` with `reverse`.
 A reduction over an empty `dim` fails: max and min have no value for it in the model.
 
-Spaces. As in the pinned `reduce` macro (`tilelang/language/reduce_op.py` L111–179), a
-reduction admits shared or fragment input and output, or local input and output. `T.cumsum`
-admits shared and fragment buffers. A contract also needs an agent in a CTA that sees the output
-buffer, and an output region whose index tuples reach distinct cells.
+Spaces. As in the pinned `reduce` (`tilelang/language/reduce_op.py` L112–180 for shared and
+fragment buffers, L88–100 for local ones), a reduction admits shared or fragment input and
+output, or local input and output. `T.cumsum` admits shared and fragment buffers. A contract
+also needs an agent in a CTA that sees the output buffer, and an output region whose index
+tuples reach distinct cells.
 
 Pinned sources: TileLang `35850c06`, `tilelang/language/reduce_op.py` (shape check L74–75,
 `dim` normalisation L13–16), `tilelang/cuda/language/reduce_op.py` (defaults of max, min,
@@ -238,6 +239,7 @@ theorem pointIndex?_pointAddr {r : Expr.Region} (hnd : ((Expr.indices r.extents)
   obtain ⟨o', h, ho', he⟩ := pointIndex?_of_mem ⟨o, ho, rfl⟩
   rw [h, List.inj_on_of_nodup_map hnd ho' ho he]
 
+/-- UNSIGNED. A5.5 (#99). -/
 theorem reduceContract_sound (kind : ReduceKind) (agent : Agent) (src dst : Expr.Region)
     (dim : Nat) (clear : Bool) : (reduceContract kind agent src dst dim clear).Sound := by
   refine writeContract_sound (fun h => ⟨cta_of_isSome h.2.2.2.2.2.2.1, ?_⟩) ?_
@@ -255,6 +257,7 @@ theorem reduceContract_sound (kind : ReduceKind) (agent : Agent) (src dst : Expr
     · simp only [hf _ ⟨o, ho, Or.inr ⟨rfl, rfl⟩⟩]
     · rfl
 
+/-- UNSIGNED. A5.5 (#99). -/
 theorem cumsumContract_sound (agent : Agent) (src dst : Expr.Region) (dim : Nat)
     (reverse : Bool) : (cumsumContract agent src dst dim reverse).Sound := by
   refine writeContract_sound (fun h => ⟨cta_of_isSome h.2.2.2.2.2.2.1, ?_⟩) ?_
@@ -265,6 +268,7 @@ theorem cumsumContract_sound (agent : Agent) (src dst : Expr.Region) (dim : Nat)
     simp only [h, cumsumValue]
     rw [List.map_congr_left fun j hj => congrArg _ (hf _ ⟨o, ho, j, hj, rfl⟩)]
 
+/-- UNSIGNED. A5.5 (#99). -/
 theorem fillContract_sound (agent : Agent) (buffer : Expr.Region) (value : MemCell) :
     (fillContract agent buffer value).Sound :=
   writeContract_sound
@@ -273,15 +277,16 @@ theorem fillContract_sound (agent : Agent) (buffer : Expr.Region) (value : MemCe
         ((Expr.Region.space_of_mem_cells hp) ▸ (ViewName.visible_iff_accessible agent _).1 h.2.2)⟩)
     (fun _ _ _ _ _ => rfl)
 
+/-- UNSIGNED. A5.5 (#99). -/
 theorem clearContract_sound (agent : Agent) (buffer : Expr.Region) :
     (clearContract agent buffer).Sound :=
   fillContract_sound agent buffer _
 
 /-! ## Failures -/
 
-/-- A reduction whose output shape is neither the input shape without `dim` nor the input
-shape with `dim` set to 1 fails (pinned `tilelang/language/reduce_op.py` L74–75), for `dim`
-below the rank; the builder normalises a negative `dim` (L13–16). -/
+/-- UNSIGNED. A5.5 (#99). A reduction whose output shape is neither the input shape without
+`dim` nor the input shape with `dim` set to 1 fails (pinned `tilelang/language/reduce_op.py`
+L74–75), for `dim` below the rank; the builder normalises a negative `dim` (L13–16). -/
 theorem reduceContract_shape_fails (kind : ReduceKind) (agent : Agent) {src dst : Expr.Region}
     {dim : Nat} (clear : Bool)
     (h₁ : dst.axes.map (·.extent) ≠ (src.axes.map (·.extent)).eraseIdx dim)
@@ -325,14 +330,14 @@ theorem cumsumContract_read (agent : Agent) {src dst : Expr.Region} {dim : Nat}
   rw [overlay_cell_of_mem σ _ (show dst.pointAddr o ∈ regionCells dst from ⟨o, ho, rfl⟩)]
   simp only [pointIndex?_pointAddr hok.2.2.2.2.2.2.2.2 ho]
 
-/-- After a fill, every cell of the buffer holds the value. -/
+/-- UNSIGNED. A5.5 (#99). After a fill, every cell of the buffer holds the value. -/
 theorem fillContract_read (agent : Agent) {buffer : Expr.Region} {value : MemCell}
     {σ σ' : DistState} (h : (fillContract agent buffer value).run σ = some σ')
     {p : Addr} (hp : p ∈ buffer.cells) : σ'.cell p = value := by
   obtain ⟨-, rfl⟩ := writeContract_run h
   exact overlay_cell_of_mem σ _ hp
 
-/-- After a clear, every cell of the buffer holds the zero of its dtype
+/-- UNSIGNED. A5.5 (#99). After a clear, every cell of the buffer holds the zero of its dtype
 (`BlockState.defaultCarrier`: 0, `false` for `bool`). -/
 theorem clearContract_read (agent : Agent) {buffer : Expr.Region} {σ σ' : DistState}
     (h : (clearContract agent buffer).run σ = some σ') {p : Addr} (hp : p ∈ buffer.cells) :
