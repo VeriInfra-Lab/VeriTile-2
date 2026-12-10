@@ -278,6 +278,7 @@ else
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
              "lake build tests.lean.TileLangParallel"
+             "lake build tests.lean.TileLangReduce"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
@@ -488,6 +489,7 @@ else
            "lake env lean tests/lean/TileLangScalarPaths.lean"
            "lake env lean tests/lean/TileLangExpr.lean"
            "lake env lean tests/lean/TileLangErase.lean"
+           "lake env lean tests/lean/TileLangReduce.lean"
            "lake env lean tests/lean/InterpSymbolic.lean")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean

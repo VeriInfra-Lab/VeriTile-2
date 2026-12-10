@@ -826,6 +826,7 @@ globs = [
   "tests.lean.TileLangMacro",
   "tests.lean.TileLangErase",
   "tests.lean.TileLangParallel",
+  "tests.lean.TileLangReduce",
   "tests.lean.tilelang.ScaleMem",
   "tests.lean.tilelang.ScaleFrontend",
   "tests.lean.GridAtomicVacuity",

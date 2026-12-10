@@ -20,4 +20,6 @@ import VeriTile.TileLang.DSL.Macro
 import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Erase
 import VeriTile.TileLang.Ops.Contract
+import VeriTile.TileLang.Ops.Write
+import VeriTile.TileLang.Ops.Reduce
 import VeriTile.TileLang.Parallel
