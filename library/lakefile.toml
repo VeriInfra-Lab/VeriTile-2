@@ -699,6 +699,7 @@ globs = [
   "tests.lean.dist.Tutorial04LocalHelpers",
   "tests.lean.dist.Tutorial04FullGrid",
   "tests.lean.dist.Tutorial04QuantSafety",
+  "tests.lean.dist.T04QuantFinalMemory",
   "tests.lean.dist.Tutorial04HostReturnGrid",
   "tests.lean.dist.Tutorial05CAS",
   "tests.lean.dist.Tutorial05K10",
