@@ -3,7 +3,7 @@ import VeriTile.Interp.Carrier.Float
 import VeriTile.Triton.Float.BitValue
 
 /-! Typed file storage for host Float execution. FP32 and FP64 inputs decode exactly into binary64. Integer file
-input ports preserve signed values. Input cell tags are derived from the mirror's load dtypes (or verified against an
+input ports preserve signed values; a port the kernel loads as `nat` must hold only non-negative values. Input cell tags are derived from the mirror's load dtypes (or verified against an
 explicit FP32 tag choice) so a dtype-tag mismatch fails loudly instead of silently reading `Cell.read`'s default.
 Encoding checks the output dtype and shape independently of the arithmetic algebra. -/
 namespace VeriTile.Interp.Run
@@ -46,17 +46,19 @@ private def readBits (t : Tensor) (i : Nat) : Nat :=
 private def signedBits (bits width : Nat) : Int :=
   if bits < 2 ^ (width - 1) then Int.ofNat bits else Int.ofNat bits - 2 ^ width
 
-private def decode (fp32Tag : TileDType) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
+private def decode (tag : TileDType) (t : Tensor) (i : Nat) : FP.Structural.Cell Float :=
   let bits := readBits t i
   match t.dtype with
   | .fp32 =>
     let value := (Float32.ofBits bits.toUInt32).toFloat
-    match fp32Tag with
+    match tag with
     | .fp32 => .mk .fp32 value
     | _ => .mk .real value
   | .fp64 => .mk .real (Float.ofBits bits.toUInt64)
-  | .int32 => .mk .int (signedBits bits 32)
-  | .int64 => .mk .int (signedBits bits 64)
+  | .int32 | .int64 =>
+    -- `resolveInputTags` admits a `nat` tag only after checking every value is non-negative.
+    let z := signedBits bits (8 * t.dtype.width)
+    if tag == .nat then .mk .nat z.toNat else .mk .int z
   | _ => .mk .real Float.nan
 
 private def inputSupported : DType → Bool
@@ -374,10 +376,17 @@ private def resolveInputTags (k : QKernel) (inputs : List (RegionName × Tensor)
           throw s!"input {region.name} has fp64 storage, but kernel loads {repr d}"
       pure (region, .real)
     | .int32 | .int64 =>
+      if dtypes.contains .int && dtypes.contains .nat then
+        throw s!"input {region.name} has {repr t.dtype} storage, but kernel loads both int and nat"
+      let tag : TileDType := if dtypes.contains .nat then .nat else .int
       for d in dtypes do
-        unless d == .int do
+        unless d == tag do
           throw s!"input {region.name} has {repr t.dtype} storage, but kernel loads {repr d}"
-      pure (region, .int)
+      if tag == .nat then
+        for i in [:elementCount t.shape] do
+          if signedBits (readBits t i) (8 * t.dtype.width) < 0 then
+            throw s!"input {region.name}[{i}] is negative, but kernel loads nat"
+      pure (region, tag)
     | _ => throw "file input storage must be FP32, FP64, int32, or int64"
 
 -- Direct conversion lands above the BF16 midpoint. A detour through FP32
@@ -483,6 +492,15 @@ private def signedIntToFloatKernel : QKernel := .mk ["idx"] ["out"] [
   .store .real [] (.region "out" (.constNat 0))
     (.alg (.intToReal (.load .int (.region "idx" (.constNat 0)) .none))) .none]
 
+private def natToFloatKernel : QKernel := .mk ["idx"] ["out"] [
+  .store .real [] (.region "out" (.constNat 0))
+    (.alg (.natToReal (.load .nat (.region "idx" (.constNat 0)) .none))) .none]
+
+private def natAndIntKernel : QKernel := .mk ["idx"] ["out"] [
+  .assign .int [] "z" (.alg (.load .int (.region "idx" (.constNat 0)) .none)),
+  .store .real [] (.region "out" (.constNat 0))
+    (.alg (.natToReal (.load .nat (.region "idx" (.constNat 0)) .none))) .none]
+
 -- Automatic derivation tags typed FP32 inputs as `.fp32` and rejects explicit mismatches.
 #guard runBinary64Files [1] typedFP32CopyKernel [("x", fp32ScalarTensor 3.5)]
     [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor 3.5]
@@ -512,5 +530,19 @@ private def signedIntToFloatKernel : QKernel := .mk ["idx"] ["out"] [
     [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor (-2147483648.0)]
 #guard runBinary64Files [1] signedIntToFloatKernel [("idx", int64ScalarTensor (-100))]
     [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor (-100.0)]
+-- int32 and int64 storage load as `nat` when every value is non-negative; a negative
+-- value, or `int` and `nat` loads of one port, fail loudly.
+#guard runBinary64Files [1] natToFloatKernel [("idx", int32ScalarTensor 2147483647)]
+    [⟨"out", .fp64, [1], none⟩] == .ok [fp64ScalarTensor 2147483647.0]
+#guard runBinary64Files [1] natToFloatKernel [("idx", int64ScalarTensor 7)]
+    [⟨"out", .fp32, [1], none⟩] == .ok [fp32ScalarTensor 7.0]
+#guard runBinary64Files [1] natToFloatKernel [("idx", int32ScalarTensor (-1))]
+    [⟨"out", .fp32, [1], none⟩] == .error "input idx[0] is negative, but kernel loads nat"
+#guard runBinary64Files [1] natToFloatKernel [("idx", int64ScalarTensor (-1))]
+    [⟨"out", .fp32, [1], none⟩] == .error "input idx[0] is negative, but kernel loads nat"
+#guard !(runBinary64Files [1] natAndIntKernel [("idx", int32ScalarTensor 7)]
+    [⟨"out", .fp32, [1], none⟩]).isOk
+#guard !(runBinary64Files [1] natToFloatKernel [("idx", fp32ScalarTensor 1.0)]
+    [⟨"out", .fp32, [1], none⟩]).isOk
 
 end VeriTile.Interp.Run

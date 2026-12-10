@@ -22,6 +22,9 @@ import bench.tritonbench_g.block_sparse_attn.Kernels
 import bench.tritonbench_g.lightning_attention.Kernels
 import bench.tritonbench_g.parallel_attention.Kernels
 import bench.tritonbench_g.parallel_retention_attention.Kernels
+import bench.tritonbench_g.attention_fwd_triton2.Kernels
+import bench.tritonbench_g.attn_fwd_triton.Kernels
+import bench.tritonbench_g.mixed_sparse_attention.Kernels
 
 namespace VeriTile.Interp.Run.FamilyC1
 
@@ -572,6 +575,112 @@ private def parallelRetentionEntry := fixedEntry parallelRetention.mirror [1, 2,
     (scalarNat s "T") (scalarReal s "scale") (constNat s "BTL") (constNat s "BTS")
     (constNat s "BK") (constNat s "BV") (constNat s "DK") (constNat s "DV")
 
+/-! ### Attention with an FP16 `out_dtype` dot (#1384) -/
+
+/-- The head tile is the source's fixed 128 lanes masked to 96 channels, so `Q`, `K`, `V`
+and `Out` have 96 channels. `STAGE` is only passed on as `4 - STAGE`, which the inner loop ignores. -/
+noncomputable def attentionFwdTriton2 : ComputeKernel :=
+  VeriTile.Bench.Repairs.AttentionFwdTriton2.originalKernel "Q" "K" "V" "Q_scale" "K_scale" "Out"
+    576 288 96 1 576 288 96 1 576 288 96 1 576 288 96 1 1 2 3 96 2 2 1
+
+reflect_kernel attentionFwdTriton2
+
+private def attentionFwdTriton2Entry := fixedEntry attentionFwdTriton2.mirror [2, 2]
+  { constants := [("HEAD_DIM", 96), ("BLOCK_M", 2), ("BLOCK_N", 2), ("STAGE", 1)]
+    scalars := [("stride_qz", 576), ("stride_qh", 288), ("stride_qm", 96), ("stride_qk", 1),
+      ("stride_kz", 576), ("stride_kh", 288), ("stride_kn", 96), ("stride_kk", 1),
+      ("stride_vz", 576), ("stride_vh", 288), ("stride_vk", 96), ("stride_vn", 1),
+      ("stride_oz", 576), ("stride_oh", 288), ("stride_om", 96), ("stride_on", 1), ("Z", 1),
+      ("H", 2), ("N_CTX", 3)] }
+  [⟨"Q", .fp32, [1, 2, 3, 96], none⟩, ⟨"K", .fp32, [1, 2, 3, 96], none⟩,
+    ⟨"V", .fp32, [1, 2, 3, 96], none⟩, ⟨"Q_scale", .fp32, [1, 2, 2], none⟩,
+    ⟨"K_scale", .fp32, [1, 2, 2], none⟩]
+  [⟨"Out", .bf16, [1, 2, 3, 96], none⟩]
+
+#guard entry_matches% attentionFwdTriton2 attentionFwdTriton2Entry with s =>
+  VeriTile.Bench.Repairs.AttentionFwdTriton2.originalKernel "Q" "K" "V" "Q_scale" "K_scale" "Out"
+    (scalarNat s "stride_qz") (scalarNat s "stride_qh") (scalarNat s "stride_qm")
+    (scalarNat s "stride_qk") (scalarNat s "stride_kz") (scalarNat s "stride_kh")
+    (scalarNat s "stride_kn") (scalarNat s "stride_kk") (scalarNat s "stride_vz")
+    (scalarNat s "stride_vh") (scalarNat s "stride_vk") (scalarNat s "stride_vn")
+    (scalarNat s "stride_oz") (scalarNat s "stride_oh") (scalarNat s "stride_om")
+    (scalarNat s "stride_on") (scalarNat s "Z") (scalarNat s "H") (scalarNat s "N_CTX")
+    (constNat s "HEAD_DIM") (constNat s "BLOCK_M") (constNat s "BLOCK_N") (constNat s "STAGE")
+
+/-- `STAGE = 3` (the wrapper's choice) is `FIRST_DIAGONAL = false`: an off-diagonal pass, then the
+causal diagonal pass. `HEAD_DIM = 3` below `BLOCK_DMODEL = 4` exercises the channel mask. -/
+noncomputable def attnFwdTriton : ComputeKernel :=
+  VeriTile.Bench.Repairs.AttnFwdTriton.originalKernel "Q" "K" "V" "Q_scale" "K_scale" "Out"
+    30 15 3 1 30 15 3 1 30 15 3 1 30 15 3 1 1 2 5 3 4 4 2 Bool.false
+
+reflect_kernel attnFwdTriton
+
+private def attnFwdTritonEntry := fixedEntry attnFwdTriton.mirror [2, 2]
+  { constants := [("HEAD_DIM", 3), ("BLOCK_DMODEL", 4), ("BLOCK_M", 4), ("BLOCK_N", 2),
+      ("STAGE", 3)]
+    scalars := [("stride_qz", 30), ("stride_qh", 15), ("stride_qm", 3), ("stride_qk", 1),
+      ("stride_kz", 30), ("stride_kh", 15), ("stride_kn", 3), ("stride_kk", 1),
+      ("stride_vz", 30), ("stride_vh", 15), ("stride_vk", 3), ("stride_vn", 1),
+      ("stride_oz", 30), ("stride_oh", 15), ("stride_om", 3), ("stride_on", 1), ("Z", 1),
+      ("H", 2), ("N_CTX", 5)] }
+  [⟨"Q", .fp32, [1, 2, 5, 3], none⟩, ⟨"K", .fp32, [1, 2, 5, 3], none⟩,
+    ⟨"V", .fp32, [1, 2, 5, 3], none⟩, ⟨"Q_scale", .fp32, [1, 2, 2], none⟩,
+    ⟨"K_scale", .fp32, [1, 2, 3], none⟩]
+  [⟨"Out", .bf16, [1, 2, 5, 3], none⟩]
+
+#guard entry_matches% attnFwdTriton attnFwdTritonEntry with s =>
+  VeriTile.Bench.Repairs.AttnFwdTriton.originalKernel "Q" "K" "V" "Q_scale" "K_scale" "Out"
+    (scalarNat s "stride_qz") (scalarNat s "stride_qh") (scalarNat s "stride_qm")
+    (scalarNat s "stride_qk") (scalarNat s "stride_kz") (scalarNat s "stride_kh")
+    (scalarNat s "stride_kn") (scalarNat s "stride_kk") (scalarNat s "stride_vz")
+    (scalarNat s "stride_vh") (scalarNat s "stride_vk") (scalarNat s "stride_vn")
+    (scalarNat s "stride_oz") (scalarNat s "stride_oh") (scalarNat s "stride_om")
+    (scalarNat s "stride_on") (scalarNat s "Z") (scalarNat s "H") (scalarNat s "N_CTX")
+    (constNat s "HEAD_DIM") (constNat s "BLOCK_DMODEL") (constNat s "BLOCK_M")
+    (constNat s "BLOCK_N") (constNat s "STAGE" == 2)
+  checking constNat s "STAGE" == 2 || constNat s "STAGE" == 3
+
+/-! ### Sparse attention with natural-number metadata loads (#1384) -/
+
+/-- The five int32 metadata ports are read through `with_triton_natural_reads`, so the file
+executor decodes them as `nat` after checking that every value is non-negative. The
+`dtype = tl.float16` constexpr is fixed by the `FP16` declaration and is not a launch setting.
+`sm_scale` is a runtime FP32 register of the body; `bindScalars` supplies it. -/
+noncomputable def mixedSparseAttention : ComputeKernel :=
+  VeriTile.Bench.Repairs.MixedSparseAttention.Whole002.TypedSource.FP16.sourceKernel "Q" "K" "V"
+    ⟨"seqlens"⟩ (1 / 2) ⟨"block_count"⟩ ⟨"block_offset"⟩ ⟨"column_count"⟩ ⟨"column_index"⟩ "Out"
+    40 20 4 1 40 20 4 1 40 20 4 1 40 20 4 1 1 2 5 3 2 3 2 2 4
+
+reflect_kernel mixedSparseAttention
+
+private def mixedSparseAttentionEntry :=
+  fixedEntry (bindScalars mixedSparseAttention.mirror [] [("sm_scale", 0.5)]) [3, 2]
+  { constants := [("BLOCK_M", 2), ("BLOCK_N", 2), ("BLOCK_DMODEL", 4)]
+    scalars := [("sm_scale", 0.5), ("stride_qz", 40), ("stride_qh", 20), ("stride_qm", 4),
+      ("stride_qk", 1),
+      ("stride_kz", 40), ("stride_kh", 20), ("stride_kn", 4), ("stride_kk", 1),
+      ("stride_vz", 40), ("stride_vh", 20), ("stride_vn", 4), ("stride_vk", 1),
+      ("stride_oz", 40), ("stride_oh", 20), ("stride_om", 4), ("stride_ok", 1), ("Z", 1),
+      ("H", 2), ("N_CTX", 5), ("NUM_ROWS", 3), ("NNZ_S", 2), ("NNZ_V", 3)] }
+  [⟨"Q", .fp32, [1, 2, 5, 4], none⟩, ⟨"K", .fp32, [1, 2, 5, 4], none⟩,
+    ⟨"V", .fp32, [1, 2, 5, 4], none⟩, ⟨"seqlens", .int32, [1], none⟩,
+    ⟨"block_count", .int32, [1, 2, 3], none⟩, ⟨"block_offset", .int32, [1, 2, 3, 2], none⟩,
+    ⟨"column_count", .int32, [1, 2, 3], none⟩, ⟨"column_index", .int32, [1, 2, 3, 3], none⟩]
+  [⟨"Out", .fp32, [1, 2, 5, 4], none⟩]
+
+#guard entry_matches% mixedSparseAttention mixedSparseAttentionEntry with s =>
+  VeriTile.Bench.Repairs.MixedSparseAttention.Whole002.TypedSource.FP16.sourceKernel "Q" "K" "V"
+    ⟨"seqlens"⟩ (scalarReal s "sm_scale") ⟨"block_count"⟩ ⟨"block_offset"⟩ ⟨"column_count"⟩
+    ⟨"column_index"⟩ "Out"
+    (scalarNat s "stride_qz") (scalarNat s "stride_qh") (scalarNat s "stride_qm")
+    (scalarNat s "stride_qk") (scalarNat s "stride_kz") (scalarNat s "stride_kh")
+    (scalarNat s "stride_kn") (scalarNat s "stride_kk") (scalarNat s "stride_vz")
+    (scalarNat s "stride_vh") (scalarNat s "stride_vn") (scalarNat s "stride_vk")
+    (scalarNat s "stride_oz") (scalarNat s "stride_oh") (scalarNat s "stride_om")
+    (scalarNat s "stride_ok") (scalarNat s "Z") (scalarNat s "H") (scalarNat s "N_CTX")
+    (scalarNat s "NUM_ROWS") (scalarNat s "NNZ_S") (scalarNat s "NNZ_V") (constNat s "BLOCK_M")
+    (constNat s "BLOCK_N") (constNat s "BLOCK_DMODEL")
+
 def entries : List (String × String × FileEntry) :=
   [("flash_decode2_llama", "VeriTile.Bench.Repairs.FlashDecode2.llamaKernel", flashDecodeLlamaEntry),
    ("flash_decode2_phi", "VeriTile.Bench.Repairs.FlashDecode2.phiKernel", flashDecodePhiEntry),
@@ -610,6 +719,12 @@ def entries : List (String × String × FileEntry) :=
     parallelAttentionEntry),
    ("parallel_retention_attention",
     "VeriTile.Bench.Repairs.ParallelRetentionAttention.Kernel.forwardPastedKernel",
-    parallelRetentionEntry)]
+    parallelRetentionEntry),
+   ("attention_fwd_triton2", "VeriTile.Bench.Repairs.AttentionFwdTriton2.originalKernel",
+    attentionFwdTriton2Entry),
+   ("attn_fwd_triton", "VeriTile.Bench.Repairs.AttnFwdTriton.originalKernel", attnFwdTritonEntry),
+   ("mixed_sparse_attention",
+    "VeriTile.Bench.Repairs.MixedSparseAttention.Whole002.TypedSource.FP16.sourceKernel",
+    mixedSparseAttentionEntry)]
 
 end VeriTile.Interp.Run.FamilyC1
