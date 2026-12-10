@@ -324,7 +324,9 @@ macro_rules
 
 /-- A structural certificate for the actual complete cw source root.
 All payload specializations, rank/offset routes, ABI region names and
-launch geometry remain arbitrary. Cooperative launch is explicit. -/
+launch geometry remain arbitrary. The checker gives no result without
+the cooperative premise; the root specialization is checked by
+`check_sources.py`. -/
 theorem cw_trial_phases (launch_cooperative_grid : Bool)
     (hcoop : launch_cooperative_grid = Bool.true)
     (payloadType : SourceDType)
@@ -350,6 +352,42 @@ theorem original_not_cw_phases (payloadType : SourceDType)
 
 theorem cw_noncooperative_excluded (body : Body) :
     cwPhaseState Bool.false body = none := rfl
+
+/-! F1: small synthetic classifier controls, not executable kernels.
+Only the node kinds are relevant; the dummy call operands and empty
+port lists are deliberately not supplied as a valid launch or layout. -/
+
+private def fixtureSite (id : Nat) (call : Call) : Node :=
+  .site { id, call, operands := [], dest := none, waitSource := none, operandTypes := [] }
+
+private def fixtureGet (id : Nat) : Node :=
+  fixtureSite id (.shmem (.copy (.get Bool.true)
+    Lean.Syntax.missing Lean.Syntax.missing Lean.Syntax.missing Lean.Syntax.missing))
+
+private def phaseFixture (prologue getBody : List Node) : Body :=
+  let cta : Body := ⟨[], [], prologue ++
+    [.loop "get_idx" (.natRange "pid" "nsplits" "num_pid") getBody,
+      fixtureSite 3 (.gridBarrier Lean.Syntax.missing),
+      .code [.forRange "write_idx" 0 1 1
+        [.store .nat [] (.region ⟨"source_offset"⟩ (.constNat 0)) (.constNat 0) .none]]]⟩
+  Body.forRoles cta ⟨[], [], []⟩ "phase_fixture_role"
+
+/-- The shared synthetic control has exactly the intended static phase
+shape. The negative fixtures below differ only by an added get site. -/
+theorem cw_fixture_phase_control :
+    cwPhaseState Bool.true (phaseFixture [] [fixtureGet 1]) = some .written := rfl
+
+/-- A direct NBI get plus another get nested in a branch of that loop
+must not qualify as a get-only phase. -/
+theorem cw_fixture_nested_get_rejected :
+    cwPhaseState Bool.true
+      (phaseFixture [] [fixtureGet 1, .branch "cond" [fixtureGet 2] []]) = some .bad := rfl
+
+/-- Even a valid get/grid/writeback suffix is rejected when an additional
+direct NBI get appears before its get loop. -/
+theorem cw_fixture_stray_get_rejected :
+    cwPhaseState Bool.true
+      (phaseFixture [fixtureGet 0] [fixtureGet 1]) = some .bad := rfl
 
 /-- Public interpretation of the structural certificate: every choice of
 actual CTA branch arms has the ordered get/grid/writeback suffix. This
@@ -387,6 +425,9 @@ theorem cw_trial_has_path (launch_cooperative_grid : Bool)
 #axiomsClean cw_trial_phases
 #axiomsClean original_not_cw_phases
 #axiomsClean cw_noncooperative_excluded
+#axiomsClean cw_fixture_phase_control
+#axiomsClean cw_fixture_nested_get_rejected
+#axiomsClean cw_fixture_stray_get_rejected
 #axiomsClean cw_trial_all_paths
 #axiomsClean cw_trial_has_path
 
