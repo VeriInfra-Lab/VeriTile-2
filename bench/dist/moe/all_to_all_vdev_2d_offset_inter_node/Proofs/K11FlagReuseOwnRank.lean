@@ -30,7 +30,7 @@ After `#1488`/`#1490` fixed the D3 forwarding protocol at `reach = .ownRank`:
      is `.atomic .sys`, so `Mode.AtomicFor` holds between every pair of accesses on `flagCell` —
      giving zero `DataRace` at `reach = .ownRank` from **arbitrary dirty initial flags** (`σ`).
   2. **`.noZero` (`noZeroLaunch`)**: omit L139 zeroing on K11 flags altogether, taking `FlagsZero g σ`
-     as a precondition before launch 0 (matching `torch.zeros` at allocation, D3 L442). Only K11's
+     as a precondition before launch 0 (matching `signal_buf.zero_()` after allocation, pinned L440). Only K11's
      `.atomic .sys` CAS accesses touch `flagCell`, and K11's own `recvBump` (`1 → 0`) restores
      `FlagsZero` at the end of every launch at `reach = .ownRank`.
 
@@ -56,8 +56,7 @@ After `#1488`/`#1490` fixed the D3 forwarding protocol at `reach = .ownRank`:
 - **K11 lanes collapsed into CTA 0; non-zero CTAs, grid barriers, transfers, and host omitted.**
   Inter-launch stream order is encoded as CTA 0 program order; `payloadCell` and `obsCell` are
   stand-ins. Note that `preWrite` (`writePayloadSeg`) runs at the start of each launch before L142
-  (modelling launch-entry / pre-L142 overwrite of reused buffers, e.g. D3 L511–524 host copy before
-  kernel entry), so L310's closing barrier is genuinely load-bearing for `payloadCell` reuse.
+  (modelling launch-entry / pre-L142 overwrite of reused buffers), so L310's closing barrier is genuinely load-bearing for `payloadCell` reuse.
 - **Negative controls on the exact same `d3ReuseOwnRankLaunch` strictly at `reach = .ownRank`:**
   1. `plainZero_ownRank_race_and_not_drf`: `.plainZero` at `reach = .ownRank` has an explicit
      signed `DataRace` on `g.flagCell d lp` (`¬ DRF`, `¬ Safe`, `¬ ImplementsAll`).
