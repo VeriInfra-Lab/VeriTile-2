@@ -38,9 +38,11 @@ The three grid call sites reach the same CO dispatch. The cooperative path uses 
 
 The signed mapping already records the two conflicting waits, the intervening fence's NBI gap and M6's issuer coverage. The approved repair targets SHMEM-family waits and explicit completion before publication and the final grid rendezvous. The per-issuer quiet operation requires its own signed mapping row. The formal proof also depends on the intra-node statement from #184. [Repair decision][repair] · [Dependency #184][proof]
 
+**Data-level routing (#185, unsigned).** [Routing.lean](Proofs/Routing.lean) checks the address arithmetic only. Rank `s` pushes its rows for expert `e` of rank `d` to the relay `local s + node d * lws` at row `node s * max_num_token + per_node_offsets`. Rank `d` pulls them from that relay into `out_source_offset`. Each phase is a set of block copies applied in any order, standing for any completion order of the puts and gets. `twoHop_allToAllV` proves the signed S7 `AllToAllV` for every expert from five explicit premises: relay regions fit, per-node and output segments are packed, and the received offsets and counts equal the sender's tables. `prefix_premises` discharges them for exclusive prefix-sum tables with `MAJOR_ALIGN = 1`, given that each source's rows per node fit in `max_num_token`. `ex_allToAllV` instantiates the result on a 2-node, 2-rank-per-node launch, where rank 0's row for rank 3 goes through rank 2. `reader_offset_off_by_one_fails` shows that one off-by-one `recv_offsets` entry gives a wrong output for every completion order. **Not claimed:** event-level order, completion and race freedom; the metadata exchange (stated as premises); the numeric result of the scan helper; `MAJOR_ALIGN > 1`; and any source connection.
+
 ## Reproduction
 
-    lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
+    lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing
     python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py
     python3 scripts/check_docs.py
 
