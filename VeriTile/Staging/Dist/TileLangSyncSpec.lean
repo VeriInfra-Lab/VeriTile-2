@@ -2,7 +2,8 @@ import VeriTile.Dist.Event.Instances
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.TileLang.DSL.Sync
 
-/-! UNSIGNED (#1362). A3.7 step 2 of #89 (owner decision of 2026-12-09: Q1 (a), Q2 (a)):
+/-! UNSIGNED (#1362). A3.7 step 2 of #89 (owner decision of 2026-12-09: Q1 (a), Q2 (a);
+sign-package decisions of 2026-12-10: 1 (a), 2 (a), 3 (a), 4 (b), 5 (a), and #1298 Q1 (b)):
 the S2 reading of the base TileLang synchronization calls that `Statement.syncOp` parses,
 `documents/dist/PrimitiveSources.md` §5.10 and the named assumption A19 of §7.
 
@@ -16,15 +17,14 @@ What is read here, row by row of §5.10:
 
 - `T.sync_threads()` is the block barrier of D8 (documented: the TileLang programming
   guide at 35850c06 names `__syncthreads()`), on the phase object `blockPhaseId`.
-- `T.sync_threads(id, count)` and `T.named_barrier_arrive(id, count)` are a group barrier
-  on `Counter.phase c id`, as A4 and A5 (b) read the TileScale form; the base TileLang
-  form takes that reading from A19 (b).
+- `T.sync_threads(id, count)` and `T.named_barrier_arrive(id, count)` have no reading: no
+  kernel in scope calls a named barrier (owner decision 1 (a) of 2026-12-10).
 - `T.mbarrier_arrive`, `T.mbarrier_expect_tx`, `T.mbarrier_wait_parity` and the load form
-  of `T.tma_copy(…, barrier=)` act on the mbarrier as a counter word (A19 (a)).
+  of `T.tma_copy(…, barrier=)` act on the mbarrier as a counter word (A19). A parity
+  operand other than 0 or 1 has no reading (#1298 Q1 (b)).
 - `T.ws(role)` has no event; it selects the threads of a role (documented, roles 0 and 1).
 
-The evaluation of operands, the launch facts (`phases`, `weight`, `roster`, `named`,
-`warps`) and the admission of a program stay with their layers, as for
+The evaluation of operands, the launch facts (`phases`, `weight`, `named`, `warps`) and the admission of a program stay with their layers, as for
 `Row.instantiate`. -/
 
 namespace VeriTile.Dist
@@ -98,14 +98,8 @@ structure Args where
   bytes : Nat := 0
   src : List Addr := []
   dst : List Addr := []
-  /-- The evaluated `barrier_id` operand. -/
-  id : Nat := 0
-  /-- The evaluated `arrive_count` or `thread_count` operand. -/
-  count : Nat := 0
   /-- One-based number of this call among the issuer's calls at the same barrier. -/
   epoch : Nat := 1
-  /-- The threads that take part in the named barrier `id` throughout the invocation. -/
-  roster : List Agent := []
   /-- Every named barrier id of the launch. -/
   named : List Nat := []
   /-- The thread count of the block. -/
@@ -123,23 +117,18 @@ def blockBarrier (x : Args) : Option Instance := do
     (.wait counter .ge (x.epoch * x.threads) (.atomic .cta .acquire)) Bool.false
 
 /-- UNSIGNED (#1362). PrimitiveSources.md §5.10 rows read by A19. The block barrier is
-`blockBarrier` (D8), not this reading, so `.blockBarrier` gives `none` here. -/
+`blockBarrier` (D8), not this reading, so `.blockBarrier` gives `none` here. The named
+barriers have no reading (owner decision 1 (a) of 2026-12-10). -/
 def underReading (_ : Assumption.tilelang_barrier_phase_reading) : SyncOp → Args → Option Instance
   | .blockBarrier, _ => none
-  | .namedBarrier .., x => do
-    let c ← x.issuer.cta?
-    tileNamedBarrier c x.id x.count x.epoch x.roster x.issuer
-  | .namedArrive .., x => do
-    let c ← x.issuer.cta?
-    -- A19 (b): the arrival of the same round, without its wait.
-    let .barrier arrive _ _ ← tileNamedBarrier c x.id x.count x.epoch x.roster x.issuer | none
-    return .events [arrive]
+  | .namedBarrier .., _ => none
+  | .namedArrive .., _ => none
   | .mbarrierArrive _, x => do
     let .thread c _ _ := x.issuer | none
     guard (x.barrier.space = .barrier c)
     return .events [.bump ⟨.word x.barrier, .add, 1, .atomic .cta .release⟩]
   | .mbarrierExpectTx .., x => do
-    -- A19 (a): the expected count is part of `weight`; the call has no event of its own.
+    -- A19: the expected count is part of `weight`; the call has no event of its own.
     let .thread c _ _ := x.issuer | none
     guard (x.barrier.space = .barrier c)
     return .events []
@@ -162,7 +151,7 @@ examples only: whether the thread with `tx = tid` of a one-dimensional block run
 def wsRole (role tid : Nat) : Option Bool :=
   if role < 2 then some (decide (128 * role ≤ tid ∧ tid < 128 * (role + 1))) else none
 
-/-- UNSIGNED (#1362). A19 (a): a wait stands for the phase whose parity it names, and
+/-- UNSIGNED (#1362). A19: a wait stands for the phase whose parity it names, and
 returns once that many phases of `weight` each have completed on the mbarrier word. -/
 theorem mbarrierWaitParity_eq (r : Assumption.tilelang_barrier_phase_reading) (b p : TileLang.Value)
     (x : Args) {c : Cta} {g t : Nat} (hi : x.issuer = .thread c g t)
@@ -171,14 +160,15 @@ theorem mbarrierWaitParity_eq (r : Assumption.tilelang_barrier_phase_reading) (b
       some (.events [.wait (.word x.barrier) .ge (x.phases * x.weight) (.atomic .cta .acquire)]) := by
   simp [underReading, hi, hs, hw, hp]
 
-/-- UNSIGNED (#1362). A wait whose parity is not that of the phase it stands for has no reading. -/
+/-- UNSIGNED (#1362). A wait whose parity is not that of the phase it stands for has no reading;
+so has every parity operand other than 0 or 1 (#1298 Q1 (b)). -/
 theorem mbarrierWaitParity_parity (r : Assumption.tilelang_barrier_phase_reading)
     (b p : TileLang.Value) (x : Args) (hp : x.parity ≠ (x.phases + 1) % 2) :
     underReading r (.mbarrierWaitParity b p) x = none := by
   simp only [underReading]
   split <;> simp [hp]
 
-/-- UNSIGNED (#1362). A19 (a): a `tma_copy` load is one transfer of the role whose completion
+/-- UNSIGNED (#1362). A19: a `tma_copy` load is one transfer of the role whose completion
 adds its byte count to the mbarrier word with a CTA-scope release. -/
 theorem tmaCopy_eq (r : Assumption.tilelang_barrier_phase_reading) (s d b : TileLang.Value)
     (x : Args) {c : Cta} {g : Nat} (hi : x.issuer = .group c g)
@@ -321,6 +311,20 @@ example (r : Assumption.tilelang_barrier_phase_reading) :
   simp [underReading, producer]
 example (r : Assumption.tilelang_barrier_phase_reading) :
     underReading r .blockBarrier { issuer := consumer, barrier := fullBar } = none := rfl
+
+-- Refused (owner decision 1 (a) of 2026-12-10): both named-barrier calls, and a parity
+-- operand of 2 (#1298 Q1 (b)).
+example (r : Assumption.tilelang_barrier_phase_reading) :
+    underReading r (.namedBarrier (.integer 1) (.integer 128))
+      { issuer := consumer, barrier := fullBar } = none := rfl
+example (r : Assumption.tilelang_barrier_phase_reading) :
+    underReading r (.namedArrive (.integer 1) (.integer 128))
+      { issuer := consumer, barrier := fullBar } = none := rfl
+example (r : Assumption.tilelang_barrier_phase_reading) (n : Nat) :
+    underReading r (.mbarrierWaitParity slotBar slotParity)
+      { issuer := consumer, barrier := fullBar, parity := 2, phases := n,
+        weight := 128 + 32768 } = none :=
+  mbarrierWaitParity_parity r _ _ _ (show (2 : Nat) ≠ (n + 1) % 2 by omega)
 
 -- A warp count that is not `⌈threads / 32⌉` is refused.
 example : blockBarrier { issuer := consumer, barrier := fullBar, threads := 256, warps := 7 } =
