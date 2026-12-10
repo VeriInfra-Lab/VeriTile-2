@@ -7,36 +7,64 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! # Public Client for D3 (`all_to_all_vdev_2d_offset_inter_node`) Repaired Model, P8, and P6 (`#185`)
 
 Exercises only public exports (zero `open private`) of `Proofs/RepairedModel.lean` and
-`Proofs/OriginalRace.lean` on the abstract event-level D3 model (no source connection):
+`Proofs/OriginalRace.lean` on the abstract event-level `#1451` C2/C3/C4/C6/C7 model (no source
+connection), instantiated at **both `ShmemReach.ownRank` (E-NV15/E-NV26) and `ShmemReach.global`**.
 
-1. **P5 — Repaired multi-node model on an asymmetric 2-node × 2-local-rank fixture (`sampleParams`,
-   `H = 2`, `maxNumToken = 4`):**
+**B2 Honesty Note (`.ownRank` and D2/LIT-c08):**
+Under the signed VeriTile model (`Mode.Pairs` + `QuietCompletionEdge`), the C4/C6 repaired model
+proves all P5 and P8 theorems for both `reach = .ownRank` and `reach = .global` because C4 places
+every NVSHMEM wait (`metaSigCell` on `metaCta d` and `relaySigCell` on `metaCta rl`) on the
+waiter's own rank (`p.space = .global o.rankOf`), and third-rank visibility from `metaCta rl` to
+same-node peer `d` is carried in the model by `HB` transitivity through the CUDA `.atomic .sys`
+edges of the L272 intra-node barrier (and `.atomic .gpu` edges of the L273 grid barrier). Whether
+mixed-fabric InfiniBand + NVLink hardware guarantees that an IB-delivered payload observed via
+NVSHMEM `signal_wait_until` at the relay is visible to a third rank across intra-node CUDA `.sys`
+synchronization remains an open hardware/semantic obligation (D2/LIT-c08, `#1451`) outside what an
+abstract model proves.
+
+All line citations below use pinned upstream line numbers (pad zeroing L139, GR1 L178, C2
+push-tail quiet L222–226, C3 metadata wait L236–237, C4 relay wait before L272, intra-node barrier
+L272, C5/GR2 L273, C6 deleted reader poll L288–294 / L291, C7/GR3 L308, closing PE barrier L310):
+
+1. **P5 — Repaired multi-node C4/C6 model on an asymmetric 2-node × 2-local-rank fixture
+   (`sampleParams`, `H = 2`, `maxNumToken = 4`), for arbitrary `reach : ShmemReach` and explicitly
+   instantiated at both `ShmemReach.ownRank` and `ShmemReach.global`:**
    - `d3_repaired_sound`: unconditional 7-field `SoundLaunch` (including M2 `RosterDiscipline`).
    - `d3_repaired_drf`, `d3_repaired_safe`: all-schedules `DRF` (zero `CountingEdge`s) and `Safe`.
    - `d3_repaired_completes_and_liveness`: `Completes` and `CanCompleteFromEveryPrefix`.
    - `d3_repaired_implements_all`: `ImplementsAll` against `Postcondition` (including signed S7
      `AllToAllV sampleParams.compactLayout` and exterior framing).
+   - `d3_repaired_ownRank_full`, `d3_repaired_global_full`: explicit `.ownRank` and `.global`
+     instantiations of the full P5 judgment bundle.
    - `d3_repaired_concrete_readback`: concrete nonzero BF16 `outputTensor` readbacks covering all
      four routing classes (self-route `0 → 0`, same-node cross-rank `0 → 1`, cross-node same-local
      `0 → 2`, and cross-node relay-pull `0 → 3` via relay `2` and `1 → 2` via relay `3`), plus
      exterior sentinel preservation (`sentinelAddr = 97`).
 
 2. **P8 — Event-level metadata agreement (`CountsAgree` / `OffsetsAgree`) inside the P5 model:**
-   - `d3_p8_after_meta_wait`: post-L236 wait agreement on `recv_splits` and `recv_offsets`.
+   - `d3_p8_after_meta_wait`: post-L236–237 C3 wait agreement on `recv_splits` and `recv_offsets`.
    - `d3_p8_after_compute_out_meta`: post-Phase 3 `computeOutMetaSeg` agreement on all four tables.
    - `d3_p8_concrete_counts_and_offsets`: `CountsAgree ∧ OffsetsAgree` at completion with concrete
      numerical checks on asymmetric `per_node_offsets` and `out_offsets` prefix sums.
 
-3. **P6 — Negative controls on the exact same parameterized `d3Launch`:**
-   - `d3_p6_no_quiet_stale_inflight_fault`: missing `quiet` before `signal_op` (`withQuiet = false`)
-     reaches an `InFlight` stale relay cell (`bf16Cell 7 ≠ bf16Cell 9`) and `Fault` (`¬ Safe`).
-   - `d3_p6_no_quiet_race_and_not_drf`: explicit signed `DataRace`, `¬ DRF`, and `¬ ImplementsAll`.
-   - `d3_p6_plain_wait_race_and_not_drf`: plain `.atomic .sys .acquire` wait at L236
-     (`shmemWaits = false`, A3/W1 conflict) yields explicit `DataRace`, `¬ DRF`, and
+3. **P6 — Single-repair-reverted negative controls on the exact same parameterized `d3Launch`
+   (each testing the repaired model with one `#1451` repair reverted, not the unmodified original
+   kernel), at both `.ownRank` and `.global`:**
+   - `d3_p6_no_quiet_stale_inflight_fault`, `d3_p6_no_quiet_race_and_not_drf`: repaired model with
+     C2 reverted (`withQuiet = false`, L222–226) reaches an `InFlight` stale relay cell
+     (`bf16Cell 7 ≠ bf16Cell 9`), `Fault` (`¬ Safe`), signed `DataRace`, `¬ DRF`, `¬ ImplementsAll`.
+   - `d3_p6_plain_wait_race_and_not_drf`: repaired model with C3 reverted (`shmemWaits = false`,
+     L236–237 plain `.atomic .sys .acquire` wait, A3/W1 conflict) yields signed `DataRace`,
+     `¬ DRF`, and `¬ ImplementsAll`.
+   - `d3_p6_no_same_node_wait_stale_inflight_fault`, `d3_p6_no_same_node_wait_race_and_not_drf`:
+     repaired model with C4's own-node wait reverted (`waitSameNode = false`, before L272 /
+     mirroring the original's L288 `src_node == node_id` skip) reaches an `InFlight` stale relay
+     cell on the same-node route `0 → 1`, `Fault` (`¬ Safe`), signed `DataRace`, `¬ DRF`,
      `¬ ImplementsAll`.
-   - `d3_p6_repaired_same_fixture_passes`: on the exact same `negParams` and `negInit`, enabling
-     both repairs (`repairedLaunch`) restores `Safe`, `DRF`, `Completes`,
-     `CanCompleteFromEveryPrefix`, `ImplementsAll`, and exact `bf16Cell 9` delivery. -/
+   - `d3_p6_repaired_same_fixture_passes`: on both `negParams`/`negInit` and
+     `sameNodeParams`/`sameNodeInit`, enabling all repairs (`repairedLaunch`) restores `Safe`,
+     `DRF`, `Completes`, `CanCompleteFromEveryPrefix`, `ImplementsAll`, and exact `bf16Cell 9`
+     delivery. -/
 
 namespace VeriTile.Tests.Dist.D3RepairedModel
 
@@ -143,38 +171,65 @@ theorem sampleInit_valid : ValidInit sampleParams sampleInit := by
   · intro rel sn
     fin_cases rel <;> fin_cases sn <;> rfl
 
-/-! ## 2. P5 — Repaired multi-node model instantiations -/
+/-! ## 2. P5 — Repaired multi-node C4/C6 model instantiations (`.ownRank` and `.global`) -/
 
-theorem d3_repaired_sound :
-    SoundLaunch (repairedLaunch sampleParams putCellWrites) :=
-  repaired_sound sampleParams putCellWrites
+theorem d3_repaired_sound (reach : ShmemReach) :
+    SoundLaunch (repairedLaunch reach sampleParams putCellWrites) :=
+  repaired_sound reach sampleParams putCellWrites
 
-theorem d3_repaired_drf :
-    DRF (repairedLaunch sampleParams putCellWrites) sampleInit :=
-  repaired_drf sampleParams putCellWrites sampleParams_fits sampleInit_valid
+theorem d3_repaired_drf (reach : ShmemReach) :
+    DRF (repairedLaunch reach sampleParams putCellWrites) sampleInit :=
+  repaired_drf reach sampleParams putCellWrites sampleParams_fits sampleInit_valid
 
-theorem d3_repaired_safe :
-    Safe (repairedLaunch sampleParams putCellWrites) sampleInit :=
-  repaired_safe sampleParams putCellWrites sampleParams_fits sampleInit_valid
+theorem d3_repaired_safe (reach : ShmemReach) :
+    Safe (repairedLaunch reach sampleParams putCellWrites) sampleInit :=
+  repaired_safe reach sampleParams putCellWrites sampleParams_fits sampleInit_valid
 
-theorem d3_repaired_completes_and_liveness :
-    Completes (repairedLaunch sampleParams putCellWrites) sampleInit ∧
-    CanCompleteFromEveryPrefix (repairedLaunch sampleParams putCellWrites) sampleInit :=
-  ⟨repaired_completes sampleParams putCellWrites sampleParams_fits sampleInit_valid,
-   repaired_can_complete_from_every_prefix sampleParams putCellWrites sampleParams_fits sampleInit_valid⟩
+theorem d3_repaired_completes_and_liveness (reach : ShmemReach) :
+    Completes (repairedLaunch reach sampleParams putCellWrites) sampleInit ∧
+    CanCompleteFromEveryPrefix (repairedLaunch reach sampleParams putCellWrites) sampleInit :=
+  ⟨repaired_completes reach sampleParams putCellWrites sampleParams_fits sampleInit_valid,
+   repaired_can_complete_from_every_prefix reach sampleParams putCellWrites sampleParams_fits sampleInit_valid⟩
 
-theorem d3_repaired_implements_all :
-    ImplementsAll (repairedLaunch sampleParams putCellWrites) sampleInit
+theorem d3_repaired_implements_all (reach : ShmemReach) :
+    ImplementsAll (repairedLaunch reach sampleParams putCellWrites) sampleInit
       (Postcondition sampleParams sampleInit) :=
-  repaired_implements_all sampleParams putCellWrites sampleParams_fits sampleInit_valid
+  repaired_implements_all reach sampleParams putCellWrites sampleParams_fits sampleInit_valid
 
-/-- Concrete readback on every completed run of `repairedLaunch sampleParams putCellWrites`:
-signed S7 `AllToAllV`, concrete nonzero BF16 values across all four routing classes (self-route,
-same-node cross-rank, cross-node direct, cross-node relay-pull), and exterior sentinel framing. -/
-theorem d3_repaired_concrete_readback
+/-- Explicit `ShmemReach.ownRank` (E-NV15/E-NV26) instantiation of the full P5 judgment bundle. -/
+theorem d3_repaired_ownRank_full :
+    SoundLaunch (repairedLaunch .ownRank sampleParams putCellWrites) ∧
+    DRF (repairedLaunch .ownRank sampleParams putCellWrites) sampleInit ∧
+    Safe (repairedLaunch .ownRank sampleParams putCellWrites) sampleInit ∧
+    Completes (repairedLaunch .ownRank sampleParams putCellWrites) sampleInit ∧
+    CanCompleteFromEveryPrefix (repairedLaunch .ownRank sampleParams putCellWrites) sampleInit ∧
+    ImplementsAll (repairedLaunch .ownRank sampleParams putCellWrites) sampleInit
+      (Postcondition sampleParams sampleInit) :=
+  ⟨d3_repaired_sound .ownRank, d3_repaired_drf .ownRank, d3_repaired_safe .ownRank,
+   (d3_repaired_completes_and_liveness .ownRank).1, (d3_repaired_completes_and_liveness .ownRank).2,
+   d3_repaired_implements_all .ownRank⟩
+
+/-- Explicit `ShmemReach.global` instantiation of the full P5 judgment bundle. -/
+theorem d3_repaired_global_full :
+    SoundLaunch (repairedLaunch .global sampleParams putCellWrites) ∧
+    DRF (repairedLaunch .global sampleParams putCellWrites) sampleInit ∧
+    Safe (repairedLaunch .global sampleParams putCellWrites) sampleInit ∧
+    Completes (repairedLaunch .global sampleParams putCellWrites) sampleInit ∧
+    CanCompleteFromEveryPrefix (repairedLaunch .global sampleParams putCellWrites) sampleInit ∧
+    ImplementsAll (repairedLaunch .global sampleParams putCellWrites) sampleInit
+      (Postcondition sampleParams sampleInit) :=
+  ⟨d3_repaired_sound .global, d3_repaired_drf .global, d3_repaired_safe .global,
+   (d3_repaired_completes_and_liveness .global).1, (d3_repaired_completes_and_liveness .global).2,
+   d3_repaired_implements_all .global⟩
+
+/-- Concrete readback on every completed run of `repairedLaunch reach sampleParams putCellWrites`
+(for both `.ownRank` and `.global`): signed S7 `AllToAllV`, concrete nonzero BF16 values across all
+four routing classes (self-route, same-node cross-rank, cross-node direct, cross-node relay-pull),
+and exterior sentinel framing. -/
+theorem d3_repaired_concrete_readback (reach : ShmemReach)
     {sched : Schedule} {final : Config Nat}
-    (hrun : Run (repairedLaunch sampleParams putCellWrites)
-      ((repairedLaunch sampleParams putCellWrites).initial sampleInit) sched final)
+    (hrun : Run (repairedLaunch reach sampleParams putCellWrites)
+      ((repairedLaunch reach sampleParams putCellWrites).initial sampleInit) sched final)
     (hcomp : Complete final) :
     AllToAllV sampleParams.compactLayout (inputTensor sampleParams sampleInit)
       (outputTensor sampleParams final.mem) ∧
@@ -199,7 +254,7 @@ theorem d3_repaired_concrete_readback
     -- Exterior sentinel frame preserved
     final.mem.cell sentinelAddr = .of .bf16 (some 97) := by
   obtain ⟨_, _, _, ha2a, hframe⟩ :=
-    repaired_post sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun hcomp
+    repaired_post reach sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun hcomp
   refine ⟨ha2a, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simpa [Params.compactLayout, Params.sendOffset, Params.recvOffset, prefixSum,
       sampleParams, sampleCount, inputTensor, inputCell, cellReal, sampleInit] using
@@ -241,22 +296,22 @@ theorem d3_repaired_concrete_readback
 
 /-! ## 3. P8 — Event-level `CountsAgree` & `OffsetsAgree` instantiations -/
 
-theorem d3_p8_after_meta_wait
+theorem d3_p8_after_meta_wait (reach : ShmemReach)
     {sched : Schedule} {f : Config Nat}
-    (hrun : Run (repairedLaunch sampleParams putCellWrites)
-      ((repairedLaunch sampleParams putCellWrites).initial sampleInit) sched f)
+    (hrun : Run (repairedLaunch reach sampleParams putCellWrites)
+      ((repairedLaunch reach sampleParams putCellWrites).initial sampleInit) sched f)
     (d : Fin 4)
     (hwaited : ∀ s : Fin 4, ∀ k : Fin 2,
       (metaCta d, .wait (.word (metaSigCell d s k)) .ge 1 (.shmem .acquire)) ∈ f.trace) :
     ∀ s : Fin 4,
       f.mem.cell (recvSplitsCell d s) = .of .nat (sampleParams.count s d) ∧
       f.mem.cell (recvOffsetsCell d s) = .of .nat (sampleParams.perNodeOffset s d) :=
-  repaired_p8_after_meta_wait sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun d hwaited
+  repaired_p8_after_meta_wait reach sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun d hwaited
 
-theorem d3_p8_after_compute_out_meta
+theorem d3_p8_after_compute_out_meta (reach : ShmemReach)
     {sched : Schedule} {f : Config Nat}
-    (hrun : Run (repairedLaunch sampleParams putCellWrites)
-      ((repairedLaunch sampleParams putCellWrites).initial sampleInit) sched f)
+    (hrun : Run (repairedLaunch reach sampleParams putCellWrites)
+      ((repairedLaunch reach sampleParams putCellWrites).initial sampleInit) sched f)
     (d : Fin 4)
     (hseg : Occurrence.segment (metaCta d) (computeOutMetaReads d) (computeOutMetaWrites d) ∈ f.history) :
     ∀ s : Fin 4,
@@ -264,15 +319,14 @@ theorem d3_p8_after_compute_out_meta
       f.mem.cell (outSplitsCell d s) = .of .nat (sampleParams.count s d) ∧
       f.mem.cell (recvOffsetsCell d s) = .of .nat (sampleParams.perNodeOffset s d) ∧
       f.mem.cell (outOffCell d s) = .of .nat (sampleParams.recvOffset d s) :=
-  repaired_p8_after_compute_out_meta sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun d hseg
+  repaired_p8_after_compute_out_meta reach sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun d hseg
 
-/-- Concrete P8 `CountsAgree` and `OffsetsAgree` at completion with explicit asymmetric metadata
-readbacks (`recv_splits`, `out_splits`, `recv_offsets` = sender `per_node_offsets`, `out_offsets` =
-exclusive prefix sums). -/
-theorem d3_p8_concrete_counts_and_offsets
+/-- Concrete P8 `CountsAgree` and `OffsetsAgree` at completion (for both `.ownRank` and `.global`)
+with explicit asymmetric metadata readbacks. -/
+theorem d3_p8_concrete_counts_and_offsets (reach : ShmemReach)
     {sched : Schedule} {final : Config Nat}
-    (hrun : Run (repairedLaunch sampleParams putCellWrites)
-      ((repairedLaunch sampleParams putCellWrites).initial sampleInit) sched final)
+    (hrun : Run (repairedLaunch reach sampleParams putCellWrites)
+      ((repairedLaunch reach sampleParams putCellWrites).initial sampleInit) sched final)
     (hcomp : Complete final) :
     CountsAgree sampleParams final.mem ∧
     OffsetsAgree sampleParams final.mem ∧
@@ -287,81 +341,143 @@ theorem d3_p8_concrete_counts_and_offsets
     -- recvOffset 0 3 = count 0 0 + count 1 0 + count 2 0 = 1 + 0 + 2 = 3
     final.mem.cell (outOffCell 0 3) = .of .nat 3 := by
   obtain ⟨hcnt, hoff⟩ :=
-    repaired_p8_complete sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun hcomp
+    repaired_p8_complete reach sampleParams putCellWrites sampleParams_fits sampleInit_valid hrun hcomp
   refine ⟨hcnt, hoff, (hcnt 2 1).1, (hcnt 2 1).2, ?_, ?_, ?_, ?_⟩
   · simpa [Params.perNodeOffset, sampleParams, sampleCount, localRankOf, nodeOf, rankOf] using (hoff 3 1).1
   · simpa [Params.perNodeOffset, sampleParams, sampleCount, localRankOf, nodeOf, rankOf] using (hoff 3 0).1
   · simpa [Params.recvOffset, prefixSum, sampleParams, sampleCount] using (hoff 2 3).2
   · simpa [Params.recvOffset, prefixSum, sampleParams, sampleCount] using (hoff 0 3).2
 
-/-! ## 4. P6 — Negative controls on the exact same parameterized `d3Launch` -/
+/-! ## 4. P6 — Single-repair-reverted negative controls on the exact same `d3Launch` -/
 
-/-- Missing `quiet` before `signal_op` (`withQuiet = false, shmemWaits = true`): reaches an
-`InFlight` stale relay cell (`bf16Cell 7 ≠ bf16Cell 9`) and `Fault`, refuting `Safe`. -/
-theorem d3_p6_no_quiet_stale_inflight_fault :
+/-- Repaired model with C2 reverted (`withQuiet = false, shmemWaits = true, waitSameNode = true`,
+L222–226): reaches an `InFlight` stale relay cell (`bf16Cell 7 ≠ bf16Cell 9`) and `Fault`, refuting
+`Safe`, for arbitrary `reach : ShmemReach` (`.ownRank` and `.global`). -/
+theorem d3_p6_no_quiet_stale_inflight_fault (reach : ShmemReach) :
     (∃ sched mid,
-      Run (d3Launch false true negParams putCellWrites)
-        ((d3Launch false true negParams putCellWrites).initial negInit) sched mid ∧
+      Run (d3Launch false true reach negParams putCellWrites true)
+        ((d3Launch false true reach negParams putCellWrites true).initial negInit) sched mid ∧
       InFlight mid.trace (negParams.relayDataCell 0 3 0) ∧
       mid.mem.cell (negParams.relayDataCell 0 3 0) = bf16Cell 7 ∧
       negInit.cell (negParams.sendDataCell 0 3 0) = bf16Cell 9 ∧
-      Fault (d3Launch false true negParams putCellWrites) mid) ∧
-    ¬ Safe (d3Launch false true negParams putCellWrites) negInit :=
-  original_no_quiet_stale_inflight_fault putCellWrites
+      Fault (d3Launch false true reach negParams putCellWrites true) mid) ∧
+    ¬ Safe (d3Launch false true reach negParams putCellWrites true) negInit :=
+  original_no_quiet_stale_inflight_fault reach putCellWrites
 
-/-- Missing `quiet` before `signal_op` (`withQuiet = false, shmemWaits = true`): explicit signed
-`DataRace`, `¬ DRF`, and `¬ ImplementsAll`. -/
-theorem d3_p6_no_quiet_race_and_not_drf :
+/-- Repaired model with C2 reverted (`withQuiet = false`, L222–226): explicit signed `DataRace`,
+`¬ DRF`, and `¬ ImplementsAll`. -/
+theorem d3_p6_no_quiet_race_and_not_drf (reach : ShmemReach) :
     (∃ sched final,
-      Run (d3Launch false true negParams putCellWrites)
-        ((d3Launch false true negParams putCellWrites).initial negInit) sched final ∧
-      DataRace (d3Launch false true negParams putCellWrites) final.history) ∧
-    ¬ DRF (d3Launch false true negParams putCellWrites) negInit ∧
-    ¬ ImplementsAll (d3Launch false true negParams putCellWrites) negInit
+      Run (d3Launch false true reach negParams putCellWrites true)
+        ((d3Launch false true reach negParams putCellWrites true).initial negInit) sched final ∧
+      DataRace (d3Launch false true reach negParams putCellWrites true) final.history) ∧
+    ¬ DRF (d3Launch false true reach negParams putCellWrites true) negInit ∧
+    ¬ ImplementsAll (d3Launch false true reach negParams putCellWrites true) negInit
       (Postcondition negParams negInit) :=
-  ⟨original_no_quiet_race putCellWrites,
-   original_no_quiet_not_drf putCellWrites,
-   original_no_quiet_not_implements_all putCellWrites⟩
+  ⟨original_no_quiet_race reach putCellWrites,
+   original_no_quiet_not_drf reach putCellWrites,
+   original_no_quiet_not_implements_all reach putCellWrites⟩
 
-/-- Plain `.atomic .sys .acquire` wait at L236 (`withQuiet = true, shmemWaits = false`, A3/W1
-conflict): explicit signed `DataRace`, `¬ DRF`, and `¬ ImplementsAll`. -/
-theorem d3_p6_plain_wait_race_and_not_drf :
+/-- Repaired model with C3 reverted (`withQuiet = true, shmemWaits = false, waitSameNode = true`,
+L236–237 plain `.atomic .sys .acquire` wait, A3/W1 conflict): explicit signed `DataRace`, `¬ DRF`,
+and `¬ ImplementsAll`. -/
+theorem d3_p6_plain_wait_race_and_not_drf (reach : ShmemReach) :
     (∃ sched final,
-      Run (d3Launch true false negParams putCellWrites)
-        ((d3Launch true false negParams putCellWrites).initial negInit) sched final ∧
-      DataRace (d3Launch true false negParams putCellWrites) final.history) ∧
-    ¬ DRF (d3Launch true false negParams putCellWrites) negInit ∧
-    ¬ ImplementsAll (d3Launch true false negParams putCellWrites) negInit
+      Run (d3Launch true false reach negParams putCellWrites true)
+        ((d3Launch true false reach negParams putCellWrites true).initial negInit) sched final ∧
+      DataRace (d3Launch true false reach negParams putCellWrites true) final.history) ∧
+    ¬ DRF (d3Launch true false reach negParams putCellWrites true) negInit ∧
+    ¬ ImplementsAll (d3Launch true false reach negParams putCellWrites true) negInit
       (Postcondition negParams negInit) :=
-  ⟨original_plain_wait_race putCellWrites,
-   original_plain_wait_not_drf putCellWrites,
-   original_plain_wait_not_implements_all putCellWrites⟩
+  ⟨original_plain_wait_race reach putCellWrites,
+   original_plain_wait_not_drf reach putCellWrites,
+   original_plain_wait_not_implements_all reach putCellWrites⟩
 
-/-- Direct contrast on the exact same `negParams` and `negInit`: turning both repairs on
-(`repairedLaunch = d3Launch true true`) restores `Safe`, `DRF`, `Completes`,
-`CanCompleteFromEveryPrefix`, `ImplementsAll`, and exact `bf16Cell 9` delivery. -/
-theorem d3_p6_repaired_same_fixture_passes :
-    Safe (repairedLaunch negParams putCellWrites) negInit ∧
-    DRF (repairedLaunch negParams putCellWrites) negInit ∧
-    Completes (repairedLaunch negParams putCellWrites) negInit ∧
-    CanCompleteFromEveryPrefix (repairedLaunch negParams putCellWrites) negInit ∧
-    ImplementsAll (repairedLaunch negParams putCellWrites) negInit
+/-- Repaired model with C4's own-node wait reverted (`withQuiet = true, shmemWaits = true,
+waitSameNode = false`, before L272 / mirroring the original's L288 `src_node == node_id` skip):
+on `sameNodeParams` (`0 → 1` via relay `0`), reaches an `InFlight` stale relay cell and `Fault`,
+refuting `Safe`. -/
+theorem d3_p6_no_same_node_wait_stale_inflight_fault (reach : ShmemReach) :
+    (∃ sched mid,
+      Run (d3Launch true true reach sameNodeParams putCellWrites false)
+        ((d3Launch true true reach sameNodeParams putCellWrites false).initial sameNodeInit) sched mid ∧
+      InFlight mid.trace (sameNodeParams.relayDataCell 0 1 0) ∧
+      mid.mem.cell (sameNodeParams.relayDataCell 0 1 0) = bf16Cell 7 ∧
+      sameNodeInit.cell (sameNodeParams.sendDataCell 0 1 0) = bf16Cell 9 ∧
+      Fault (d3Launch true true reach sameNodeParams putCellWrites false) mid) ∧
+    ¬ Safe (d3Launch true true reach sameNodeParams putCellWrites false) sameNodeInit :=
+  original_no_same_node_wait_stale_inflight_fault reach putCellWrites
+
+/-- Repaired model with C4's own-node wait reverted (`waitSameNode = false`): explicit signed
+`DataRace`, `¬ DRF`, and `¬ ImplementsAll` on `sameNodeParams`. -/
+theorem d3_p6_no_same_node_wait_race_and_not_drf (reach : ShmemReach) :
+    (∃ sched final,
+      Run (d3Launch true true reach sameNodeParams putCellWrites false)
+        ((d3Launch true true reach sameNodeParams putCellWrites false).initial sameNodeInit) sched final ∧
+      DataRace (d3Launch true true reach sameNodeParams putCellWrites false) final.history) ∧
+    ¬ DRF (d3Launch true true reach sameNodeParams putCellWrites false) sameNodeInit ∧
+    ¬ ImplementsAll (d3Launch true true reach sameNodeParams putCellWrites false) sameNodeInit
+      (Postcondition sameNodeParams sameNodeInit) :=
+  ⟨original_no_same_node_wait_race reach putCellWrites,
+   original_no_same_node_wait_not_drf reach putCellWrites,
+   original_no_same_node_wait_not_implements_all reach putCellWrites⟩
+
+/-- Explicit `.ownRank` and `.global` instantiation of all three P6 negative controls. -/
+theorem d3_p6_ownRank_and_global_negatives :
+    ¬ DRF (d3Launch false true .ownRank negParams putCellWrites true) negInit ∧
+    ¬ DRF (d3Launch false true .global negParams putCellWrites true) negInit ∧
+    ¬ DRF (d3Launch true false .ownRank negParams putCellWrites true) negInit ∧
+    ¬ DRF (d3Launch true false .global negParams putCellWrites true) negInit ∧
+    ¬ DRF (d3Launch true true .ownRank sameNodeParams putCellWrites false) sameNodeInit ∧
+    ¬ DRF (d3Launch true true .global sameNodeParams putCellWrites false) sameNodeInit :=
+  ⟨original_no_quiet_not_drf .ownRank putCellWrites,
+   original_no_quiet_not_drf .global putCellWrites,
+   original_plain_wait_not_drf .ownRank putCellWrites,
+   original_plain_wait_not_drf .global putCellWrites,
+   original_no_same_node_wait_not_drf .ownRank putCellWrites,
+   original_no_same_node_wait_not_drf .global putCellWrites⟩
+
+/-- Direct contrast on the exact same `negParams`/`negInit` and `sameNodeParams`/`sameNodeInit`
+fixtures (for both `.ownRank` and `.global`): enabling all `#1451` repairs (`repairedLaunch =
+d3Launch true true reach _ _ true`) restores `Safe`, `DRF`, `Completes`, `CanCompleteFromEveryPrefix`,
+`ImplementsAll`, and exact `bf16Cell 9` delivery. -/
+theorem d3_p6_repaired_same_fixture_passes (reach : ShmemReach) :
+    Safe (repairedLaunch reach negParams putCellWrites) negInit ∧
+    DRF (repairedLaunch reach negParams putCellWrites) negInit ∧
+    Completes (repairedLaunch reach negParams putCellWrites) negInit ∧
+    CanCompleteFromEveryPrefix (repairedLaunch reach negParams putCellWrites) negInit ∧
+    ImplementsAll (repairedLaunch reach negParams putCellWrites) negInit
       (Postcondition negParams negInit) ∧
     (∀ sched final,
-      Run (repairedLaunch negParams putCellWrites)
-        ((repairedLaunch negParams putCellWrites).initial negInit) sched final →
+      Run (repairedLaunch reach negParams putCellWrites)
+        ((repairedLaunch reach negParams putCellWrites).initial negInit) sched final →
       Complete final →
-      final.mem.cell (negParams.outputDataCell 0 3 0) = bf16Cell 9) := by
-  refine ⟨repaired_safe negParams putCellWrites negParams_fits negInit_valid,
-    repaired_drf negParams putCellWrites negParams_fits negInit_valid,
-    repaired_completes negParams putCellWrites negParams_fits negInit_valid,
-    repaired_can_complete_from_every_prefix negParams putCellWrites negParams_fits negInit_valid,
-    repaired_implements_all negParams putCellWrites negParams_fits negInit_valid,
+      final.mem.cell (negParams.outputDataCell 0 3 0) = bf16Cell 9) ∧
+    Safe (repairedLaunch reach sameNodeParams putCellWrites) sameNodeInit ∧
+    ImplementsAll (repairedLaunch reach sameNodeParams putCellWrites) sameNodeInit
+      (Postcondition sameNodeParams sameNodeInit) ∧
+    (∀ sched final,
+      Run (repairedLaunch reach sameNodeParams putCellWrites)
+        ((repairedLaunch reach sameNodeParams putCellWrites).initial sameNodeInit) sched final →
+      Complete final →
+      final.mem.cell (sameNodeParams.outputDataCell 0 1 0) = bf16Cell 9) := by
+  refine ⟨repaired_safe reach negParams putCellWrites negParams_fits negInit_valid,
+    repaired_drf reach negParams putCellWrites negParams_fits negInit_valid,
+    repaired_completes reach negParams putCellWrites negParams_fits negInit_valid,
+    repaired_can_complete_from_every_prefix reach negParams putCellWrites negParams_fits negInit_valid,
+    repaired_implements_all reach negParams putCellWrites negParams_fits negInit_valid,
+    fun sched final hrun hcomp => ?_,
+    repaired_safe reach sameNodeParams putCellWrites sameNodeParams_fits sameNodeInit_valid,
+    repaired_implements_all reach sameNodeParams putCellWrites sameNodeParams_fits sameNodeInit_valid,
     fun sched final hrun hcomp => ?_⟩
-  have hphys := (repaired_post negParams putCellWrites negParams_fits negInit_valid hrun hcomp).2.2.1
-    0 3 0 (by decide)
-  rw [hphys, negParams_sendDataCell_0_3]
-  simp [negInit, inputCell]
+  · have hphys := (repaired_post reach negParams putCellWrites negParams_fits negInit_valid hrun hcomp).2.2.1
+      0 3 0 (by decide)
+    rw [hphys, negParams_sendDataCell_0_3]
+    simp [negInit, negInitOf, inputCell]
+  · have hphys := (repaired_post reach sameNodeParams putCellWrites sameNodeParams_fits sameNodeInit_valid hrun hcomp).2.2.1
+      0 1 0 (by decide)
+    rw [hphys, sameNodeParams_sendDataCell_0_1]
+    simp [sameNodeInit, negInitOf, inputCell]
 
 /-! ## 5. Axiom and trust-assumption audits -/
 
@@ -370,6 +486,8 @@ theorem d3_p6_repaired_same_fixture_passes :
 #axiomsClean d3_repaired_safe
 #axiomsClean d3_repaired_completes_and_liveness
 #axiomsClean d3_repaired_implements_all
+#axiomsClean d3_repaired_ownRank_full
+#axiomsClean d3_repaired_global_full
 #axiomsClean d3_repaired_concrete_readback
 #axiomsClean d3_p8_after_meta_wait
 #axiomsClean d3_p8_after_compute_out_meta
@@ -377,6 +495,9 @@ theorem d3_p6_repaired_same_fixture_passes :
 #axiomsClean d3_p6_no_quiet_stale_inflight_fault
 #axiomsClean d3_p6_no_quiet_race_and_not_drf
 #axiomsClean d3_p6_plain_wait_race_and_not_drf
+#axiomsClean d3_p6_no_same_node_wait_stale_inflight_fault
+#axiomsClean d3_p6_no_same_node_wait_race_and_not_drf
+#axiomsClean d3_p6_ownRank_and_global_negatives
 #axiomsClean d3_p6_repaired_same_fixture_passes
 
 #print_trust_assumptions d3_repaired_sound
@@ -384,6 +505,8 @@ theorem d3_p6_repaired_same_fixture_passes :
 #print_trust_assumptions d3_repaired_safe
 #print_trust_assumptions d3_repaired_completes_and_liveness
 #print_trust_assumptions d3_repaired_implements_all
+#print_trust_assumptions d3_repaired_ownRank_full
+#print_trust_assumptions d3_repaired_global_full
 #print_trust_assumptions d3_repaired_concrete_readback
 #print_trust_assumptions d3_p8_after_meta_wait
 #print_trust_assumptions d3_p8_after_compute_out_meta
@@ -391,6 +514,9 @@ theorem d3_p6_repaired_same_fixture_passes :
 #print_trust_assumptions d3_p6_no_quiet_stale_inflight_fault
 #print_trust_assumptions d3_p6_no_quiet_race_and_not_drf
 #print_trust_assumptions d3_p6_plain_wait_race_and_not_drf
+#print_trust_assumptions d3_p6_no_same_node_wait_stale_inflight_fault
+#print_trust_assumptions d3_p6_no_same_node_wait_race_and_not_drf
+#print_trust_assumptions d3_p6_ownRank_and_global_negatives
 #print_trust_assumptions d3_p6_repaired_same_fixture_passes
 
 end VeriTile.Tests.Dist.D3RepairedModel

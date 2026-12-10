@@ -7,8 +7,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 # D3 (`all_to_all_vdev_2d_offset_inter_node`) Repaired Event-Level Abstract Model (P5 + P8)
 
 Abstract event-level model (**no source connection** to `all_to_all_vdev_2d_offset_inter_node.py`)
-of the repaired inter-node two-stage relay All-to-AllV protocol on a multi-node × multi-PE ×
-multi-CTA geometry:
+of the repaired inter-node two-stage relay All-to-AllV protocol (`#1451` C2/C3/C4/C6/C7) on a
+multi-node × multi-PE × multi-CTA geometry:
 
 - **Geometry**: `numNodes = 2` nodes × `localWorldSize = 2` local ranks per node = `4` PEs
   (`Fin 4`), with `2` CTAs per PE (`metaCta r = .cta ⟨r, [0]⟩` metadata leader +
@@ -16,32 +16,74 @@ multi-CTA geometry:
   Both same-node (`srcNode = dstNode`, including `s = d` and `s ≠ d`) and cross-node relay paths
   (`srcNode ≠ dstNode`, including both `d = relay` and cross-rank intra-node pull `d ≠ relay`) are
   exercised in every run.
-- **Parameterized launch** `d3Launch (withQuiet shmemWaits : Bool) (p : Params) (w : CellWrites)`:
-  - `repairedLaunch p w := d3Launch true true p w` (Repairs 1a, 1c, 2a, 2b, 3 enabled).
-  - Setting `withQuiet = false` and/or `shmemWaits = false` recovers the original fence-without-quiet
-    and/or plain/CUDA-atomic wait defects on the exact same launch structure (used in
-    `OriginalRace.lean`).
-- **Four protocol phases**:
-  1. **Phase 1 (L137–177)**: opening all-PE barrier (`peBar` round 1, `metaCta`), metadata prefix
-     computation (`buildMetaSeg`: reads `in_splits`, writes `per_node_offsets` and `in_offsets`),
-     Grid Rendezvous 1 (`gridBar r` round 1).
+- **Parameterized launch**
+  `d3Launch (withQuiet shmemWaits : Bool) (reach : ShmemReach) (p : Params) (w : CellWrites) (waitSameNode : Bool := true)`:
+  - `repairedLaunch reach p w := d3Launch true true reach p w true` (`#1451` C2, C3, C4, C6, C7
+    enabled).
+  - Setting `withQuiet = false` reverts C2 (missing `quiet` before `signal_op` at L222–226) and C7;
+    setting `shmemWaits = false` reverts C3 (plain CUDA `.atomic .sys .acquire` metadata wait at
+    L236–237); setting `waitSameNode = false` omits C4's own-node relay wait on
+    `relaySigCell rl (nodeOf rl)` (modelling the original's `src_node == node_id` skip at L288).
+    All three negative controls live on the exact same launch structure in `OriginalRace.lean`.
+- **Four protocol phases (pinned upstream line numbers)**:
+  1. **Phase 1 (L139–178)**: opening all-PE barrier (`peBar` round 1, `metaCta`, L142), metadata
+     prefix computation (`buildMetaSeg`: reads `in_splits`, writes `per_node_offsets` and
+     `in_offsets`, L154–174), Grid Rendezvous 1 (`gridBar r` round 1, L178).
   2. **Phase 2 (L183–231)**: `metaCta s` issues `2 * 4` signalling NBI puts for `splits` (L185) and
-     `per_node_offsets` (L194) targeting per-(sender, kind) SHMEM signal words `metaSigCell d s k`
-     (splitting the aggregated `exchange_meta_signal` counter so every metadata delivery orders via
-     `SyncEdge.hb_of_readsFrom` with zero `CountingEdge`s); `pushCta s` reads metadata and issues
-     unsignalled NBI puts (L215) to each target node's same-local-rank relay buffer
-     `relayOf s tgtNode`, fences (L224), calls `quiet` (`Event.wait (.delivered (pushCta s)) ...`,
-     Repair 1a & 3) before signalling `relaySigCell relay (nodeOf s)` (L226).
-  3. **Phase 3 (L234–276)**: `metaCta d` waits with SHMEM-family acquire waits (Repair 2a, L236) on
-     all `2 * 4` metadata signals, computes `out_splits` and `out_offsets` (`computeOutMetaSeg`,
-     establishing **P8** `CountsAgree` / `OffsetsAgree`), enters the intra-node barrier
-     (`intraBar (nodeOf d)`, L275), and all CTAs enter Grid Rendezvous 2 (`gridBar d` round 2, L276).
-  4. **Phase 4 (L278–313)**: pulling CTAs (`metaCta d` for `src_lr = 0`, `pushCta d` for `src_lr = 1`)
-     read received metadata, wait with SHMEM-family acquire waits (Repair 2b, L291 — applied
-     uniformly to both remote-node and same-node relay signals, closing the same-node L275/L276 gap
-     as well), execute blocking gets (`getTransfer`, L299) from `relay`'s `transfer_buffer` into
-     `d`'s non-symmetric `output`, call `quiet` (Repair 1c, L307) before Grid Rendezvous 3
-     (`gridBar d` round 3), and `metaCta d` enters the closing all-PE barrier (`peBar` round 2, L311).
+     `per_node_offsets` (L194) targeting per-(sender, kind) SHMEM signal words `metaSigCell d s k`;
+     `pushCta s` reads metadata and issues unsignalled NBI puts (L215) to each target node's
+     same-local-rank relay buffer `relayOf s tgtNode`, fences (L224), calls `quiet` (**C2**,
+     L222–226: `Event.wait (.delivered (pushCta s)) ...`) before signalling
+     `relaySigCell relay (nodeOf s)` (L226).
+  3. **Phase 3 (L234–273)**: `metaCta d` waits with SHMEM-family acquire waits (**C3**, L236–237)
+     on all `2 * 4` metadata signals, computes `out_splits` and `out_offsets` (`computeOutMetaSeg`,
+     establishing **P8** `CountsAgree` / `OffsetsAgree`), waits with SHMEM-family acquire waits
+     (**C4**, before L272) on its **own rank's** relay signals `relaySigCell d 0` and
+     `relaySigCell d 1`, enters the intra-node barrier (`intraBar (nodeOf d)`, L272,
+     `.atomic .sys`), and all CTAs enter Grid Rendezvous 2 (`gridBar d` round 2, L273,
+     `.atomic .gpu`).
+  4. **Phase 4 (L278–310)**: pulling CTAs (`metaCta d` for `src_lr = 0`, `pushCta d` for
+     `src_lr = 1`) read received metadata and—with the Phase 4 remote-signal reader poll deleted
+     (**C6**, L288–294, poll L291)—execute blocking gets (`getTransfer`, L299) from `relay`'s
+     `transfer_buffer` into `d`'s non-symmetric `output`, call `quiet` (**C7**, L308) before Grid
+     Rendezvous 3 (`gridBar d` round 3, L308), and `metaCta d` enters the closing all-PE barrier
+     (`peBar` round 2, L310).
+
+### `ShmemReach` (`.ownRank` and `.global`) and D2 / LIT-c08 Honesty
+
+Under the signed VeriTile model (`Mode.Pairs` + `QuietCompletionEdge`), this C4/C6 repaired model
+proves all P5 and P8 headline theorems for **arbitrary `reach : ShmemReach`** (both
+`reach = .ownRank`, E-NV15/E-NV26, and `reach = .global`):
+- Every `.shmem` wait (`metaSigCell` on `metaCta d` at C3, and `relaySigCell` on `metaCta rl` at
+  C4) observes cells on the waiter's **own rank** (`p.space = .global o.rankOf`).
+- Cross-rank visibility from relay `metaCta rl` to same-node peer `d` (`d ≠ rl`) is carried in the
+  model by `HB` transitivity through the CUDA `.atomic .sys` `RoundEdge` of the L272 intra-node
+  barrier (and, when `pushCta d` pulls, the same-rank CUDA `.atomic .gpu` `RoundEdge` of the L273
+  grid barrier), whose `Mode.Pairs` clauses hold for all `reach : ShmemReach`.
+- **Open hardware/semantic obligation (D2 / LIT-c08):** Whether mixed-fabric InfiniBand + NVLink
+  hardware actually guarantees that an IB-delivered payload observed via NVSHMEM
+  `signal_wait_until` at relay `rl` is visible to a third rank `d` across intra-node CUDA `.sys`
+  synchronization remains an open hardware/semantic obligation outside what this abstract model
+  proves.
+
+### Source-Connection Deviations (Open Obligations for Source-Level P4/P8)
+
+This file is an unsigned abstract event-level model with six explicit deviations from the pinned
+source `all_to_all_vdev_2d_offset_inter_node.py`:
+1. `exchange_meta_signal` is split into 8 per-`(sender, kind)` signal words `metaSigCell d s k`
+   rather than a single aggregated counter waited to `2 * world_size`; this avoids a counting
+   argument on the metadata signal (explaining why zero direct `CountingEdge`s appear here; a
+   source-level P8 proof must supply that counting argument).
+2. One pushing CTA (`pushCta r`) per PE: the C4 relay wait `≥ num_pid - 1 = 1` is a single
+   reads-from; multi-CTA pushing requires a counting argument.
+3. Metadata puts are issued by `metaCta s` as a block agent rather than by warps issuing
+   `putmem_signal_nbi_warp` (D7).
+4. `per_node_offsets` is specialized to `local_world_size = 2` and `MAJOR_ALIGN = 1`.
+5. `#1451` C1 (L178 quiet before GR1) and C5 (L273 quiet before GR2) are not modelled (harmless in
+   this model: nothing is outstanding at L178, and metadata puts complete through the receivers' C3
+   waits).
+6. C4 waits on both `relay_src_node = 0` and `relay_src_node = 1` (covering same-node as well as
+   cross-node paths, whereas the original skips `src_node == node_id` at L288).
 
 All headline theorems use **zero direct `CountingEdge`s** (`scripts/check_counting_edges.py` stays
 clean), `#axiomsClean`, and `#print_trust_assumptions: none`.
@@ -330,13 +372,13 @@ theorem Params.outputDataCell_inj (p : Params) (hH : 0 < p.H)
 
 /-! ### Barrier counters & rosters (M2) -/
 
-/-- All-PE NVSHMEM barrier counter (L142 round 1, L311 round 2). -/
+/-- All-PE NVSHMEM barrier counter (L142 round 1, L310 round 2). -/
 def peBar : Counter := .rendezvous 1
 
-/-- Per-rank cooperative grid barrier counter (L177 round 1, L276 round 2, L307 round 3). -/
+/-- Per-rank cooperative grid barrier counter (L178 round 1, L273 round 2, L308 round 3). -/
 def gridBar (r : Fin 4) : Counter := .rendezvous (4 * (r.val + 1))
 
-/-- Per-node intra-node barrier counter (L275 round 1). -/
+/-- Per-node intra-node barrier counter (L272 round 1). -/
 def intraBar (n : Fin 2) : Counter := .rendezvous (4 * n.val + 2)
 
 def peRoster : List Agent := [metaCta 0, metaCta 1, metaCta 2, metaCta 3]
@@ -809,8 +851,9 @@ def getTransfer (p : Params) (s d : Fin 4) : Transfer :=
   ⟨ks.map (p.relayDataCell s d), ks.map (p.outputDataCell s d), false,
    some ⟨.delivered (pullCtaOf d s), .add, 1, .shmem .release⟩⟩
 
-/-- Wait mode for L236 and L291: `.shmem .acquire` when repaired (`shmemWaits = true`),
-`.atomic .sys .acquire` (plain/CUDA-atomic poll under A3/W1) when unrepaired. -/
+/-- Wait mode for C3 (L236–237) and C4 (before L272): `.shmem .acquire` when repaired
+(`shmemWaits = true`), `.atomic .sys .acquire` (plain/CUDA-atomic poll under A3/W1) when C3 is
+reverted (`shmemWaits = false`). -/
 def waitMode (shmemWaits : Bool) : Mode :=
   if shmemWaits then .shmem .acquire else .atomic .sys .acquire
 
@@ -822,8 +865,12 @@ structure PlanStep where
 private def mkStep (a : Agent) (ev : Event) : PlanStep :=
   ⟨idleSeg a, ⟨a, ev, .noValue⟩⟩
 
-/-- Complete 4-phase plan of `metaCta r` (CTA 0 on rank `r`). -/
-noncomputable def metaPlan (withQuiet shmemWaits : Bool) (p : Params) (r : Fin 4) : List PlanStep :=
+/-- Complete 4-phase plan of `metaCta r` (CTA 0 on rank `r`) under `#1451` C3/C4/C6/C7.
+When `waitSameNode = true`, C4 waits on both `relaySigCell r 0` and `relaySigCell r 1` on the
+waiter's own rank `r` before L272 `intraBar`. When `waitSameNode = false`, C4 omits the own-node
+wait `relaySigCell r (nodeOf r)` (modelling the original's `src_node == node_id` skip at L288). -/
+noncomputable def metaPlan (withQuiet shmemWaits : Bool) (p : Params) (r : Fin 4)
+    (waitSameNode : Bool := true) : List PlanStep :=
   let a := metaCta r
   let wm := waitMode shmemWaits
   let sendMeta : List PlanStep :=
@@ -840,73 +887,73 @@ noncomputable def metaPlan (withQuiet shmemWaits : Bool) (p : Params) (r : Fin 4
       mkStep a (.wait (.word (metaSigCell r 2 1)) .ge 1 wm),
       mkStep a (.wait (.word (metaSigCell r 3 0)) .ge 1 wm),
       mkStep a (.wait (.word (metaSigCell r 3 1)) .ge 1 wm) ]
-  let relay0 := rankOf (nodeOf r) 0
+  let waitRelay : List PlanStep :=
+    if waitSameNode then
+      [ ⟨computeOutMetaSeg r, ⟨a, .wait (.word (relaySigCell r 0)) .ge 1 wm, .noValue⟩⟩,
+        mkStep a (.wait (.word (relaySigCell r 1)) .ge 1 wm) ]
+    else
+      [ ⟨computeOutMetaSeg r, ⟨a, .wait (.word (relaySigCell r (if nodeOf r = 0 then 1 else 0))) .ge 1 wm, .noValue⟩⟩ ]
   let s0 := rankOf 0 0
   let s1 := rankOf 1 0
   let quietClose : List PlanStep :=
     if withQuiet then [mkStep a (.wait (.delivered a) .ge 2 (.shmem .acquire))] else []
-  [ -- Phase 1 (L142 opening PE barrier, L154-174 buildMeta, L177 Grid Rendezvous 1)
+  [ -- Phase 1 (L139 pad zeroing, L142 opening PE barrier, L154–174 buildMeta, L178 GR1)
     mkStep a (.bump ⟨peBar, .add, 1, .shmem .release⟩),
     mkStep a (.wait peBar .ge 4 (.shmem .acquire)),
     ⟨buildMetaSeg r, ⟨a, .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩, .noValue⟩⟩,
     mkStep a (.wait (gridBar r) .ge 2 (.atomic .gpu .acquire)) ]
   ++ sendMeta
   ++ waitMeta
-  ++ [ -- Phase 3 (L241-265 computeOutMeta, L275 intra-node barrier, L276 Grid Rendezvous 2)
-    ⟨computeOutMetaSeg r, ⟨a, .bump ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩, .noValue⟩⟩,
+  ++ waitRelay
+  ++ [ -- Phase 3b (L272 intra-node barrier, L273 GR2)
+    mkStep a (.bump ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩),
     mkStep a (.wait (intraBar (nodeOf r)) .ge 2 (.atomic .sys .acquire)),
     mkStep a (.bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩),
     mkStep a (.wait (gridBar r) .ge 4 (.atomic .gpu .acquire)),
-    -- Phase 4 (L291 relay wait + L299 blocking get for src_lr = 0, src_node = 0, 1)
-    ⟨readMetaForPullSeg r s0, ⟨a, .wait (.word (relaySigCell relay0 0)) .ge 1 wm, .noValue⟩⟩,
-    mkStep a (.initiate (getTransfer p s0 r)),
-    ⟨readMetaForPullSeg r s1, ⟨a, .wait (.word (relaySigCell relay0 1)) .ge 1 wm, .noValue⟩⟩,
-    mkStep a (.initiate (getTransfer p s1 r)) ]
+    -- Phase 4 (C6: reader poll L288–294 deleted; L299 blocking get for src_lr = 0, src_node = 0, 1)
+    ⟨readMetaForPullSeg r s0, ⟨a, .initiate (getTransfer p s0 r), .noValue⟩⟩,
+    ⟨readMetaForPullSeg r s1, ⟨a, .initiate (getTransfer p s1 r), .noValue⟩⟩ ]
   ++ quietClose
-  ++ [ -- Repair 1c + L307 Grid Rendezvous 3 + L311 closing all-PE barrier
+  ++ [ -- C7 + L308 GR3 + L310 closing all-PE barrier
     mkStep a (.bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩),
     mkStep a (.wait (gridBar r) .ge 6 (.atomic .gpu .acquire)),
     mkStep a (.bump ⟨peBar, .add, 1, .shmem .release⟩),
     mkStep a (.wait peBar .ge 8 (.shmem .acquire)) ]
 
-/-- Complete 4-phase plan of `pushCta r` (CTA 1 on rank `r`). -/
-def pushPlan (withQuiet shmemWaits : Bool) (p : Params) (r : Fin 4) : List PlanStep :=
+/-- Complete 4-phase plan of `pushCta r` (CTA 1 on rank `r`) under `#1451` C2/C6/C7. -/
+def pushPlan (withQuiet : Bool) (p : Params) (r : Fin 4) : List PlanStep :=
   let a := pushCta r
-  let wm := waitMode shmemWaits
   let q0 : List PlanStep :=
     if withQuiet then [mkStep a (.wait (.delivered a) .ge 2 (.shmem .acquire))] else []
   let q1 : List PlanStep :=
     if withQuiet then [mkStep a (.wait (.delivered a) .ge 4 (.shmem .acquire))] else []
   let qClose : List PlanStep :=
     if withQuiet then [mkStep a (.wait (.delivered a) .ge 6 (.shmem .acquire))] else []
-  let relay1 := rankOf (nodeOf r) 1
   let s0 := rankOf 0 1
   let s1 := rankOf 1 1
-  [ -- Phase 1 (L177 Grid Rendezvous 1)
+  [ -- Phase 1 (L178 GR1)
     mkStep a (.bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩),
     mkStep a (.wait (gridBar r) .ge 2 (.atomic .gpu .acquire)),
-    -- Phase 2, target node 0 (L215 NBI puts, L224 fence, Repair 1a quiet, L226 signal_op)
+    -- Phase 2, target node 0 (L215 NBI puts, L224 fence, C2 quiet L222–226, L226 signal_op)
     ⟨readMetaForPushSeg r (rankOf 0 0), ⟨a, .initiate (dataPut p r (rankOf 0 0)), .noValue⟩⟩,
     ⟨readMetaForPushSeg r (rankOf 0 1), ⟨a, .initiate (dataPut p r (rankOf 0 1)), .noValue⟩⟩,
     mkStep a (.fence (.shmem .release)) ]
   ++ q0
   ++ [ mkStep a (.bump ⟨.word (relaySigCell (relayOf r 0) (nodeOf r)), .add, 1, .shmem .release⟩),
-    -- Phase 2, target node 1 (L215 NBI puts, L224 fence, Repair 1a & 3 quiet, L226 signal_op)
+    -- Phase 2, target node 1 (L215 NBI puts, L224 fence, C2 quiet L222–226, L226 signal_op)
     ⟨readMetaForPushSeg r (rankOf 1 0), ⟨a, .initiate (dataPut p r (rankOf 1 0)), .noValue⟩⟩,
     ⟨readMetaForPushSeg r (rankOf 1 1), ⟨a, .initiate (dataPut p r (rankOf 1 1)), .noValue⟩⟩,
     mkStep a (.fence (.shmem .release)) ]
   ++ q1
   ++ [ mkStep a (.bump ⟨.word (relaySigCell (relayOf r 1) (nodeOf r)), .add, 1, .shmem .release⟩),
-    -- Phase 3 (L276 Grid Rendezvous 2)
+    -- Phase 3 (L273 GR2)
     mkStep a (.bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩),
     mkStep a (.wait (gridBar r) .ge 4 (.atomic .gpu .acquire)),
-    -- Phase 4 (L291 relay wait + L299 blocking get for src_lr = 1, src_node = 0, 1)
-    ⟨readMetaForPullSeg r s0, ⟨a, .wait (.word (relaySigCell relay1 0)) .ge 1 wm, .noValue⟩⟩,
-    mkStep a (.initiate (getTransfer p s0 r)),
-    ⟨readMetaForPullSeg r s1, ⟨a, .wait (.word (relaySigCell relay1 1)) .ge 1 wm, .noValue⟩⟩,
-    mkStep a (.initiate (getTransfer p s1 r)) ]
+    -- Phase 4 (C6: reader poll L288–294 deleted; L299 blocking get for src_lr = 1, src_node = 0, 1)
+    ⟨readMetaForPullSeg r s0, ⟨a, .initiate (getTransfer p s0 r), .noValue⟩⟩,
+    ⟨readMetaForPullSeg r s1, ⟨a, .initiate (getTransfer p s1 r), .noValue⟩⟩ ]
   ++ qClose
-  ++ [ -- Repair 1c + L307 Grid Rendezvous 3
+  ++ [ -- C7 + L308 GR3
     mkStep a (.bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩),
     mkStep a (.wait (gridBar r) .ge 6 (.atomic .gpu .acquire)) ]
 
@@ -953,32 +1000,35 @@ theorem agentRole_eq_some_iff {a : Agent} {isMeta : Bool} {r : Fin 4} :
   · rintro rfl; cases isMeta <;> simp
 
 /-- Program step list for agent `a`. Inactive agents have empty plans. -/
-noncomputable def planOf (withQuiet shmemWaits : Bool) (p : Params) (a : Agent) : List PlanStep :=
+noncomputable def planOf (withQuiet shmemWaits : Bool) (p : Params) (a : Agent)
+    (waitSameNode : Bool := true) : List PlanStep :=
   match agentRole a with
-  | some (true, r) => metaPlan withQuiet shmemWaits p r
-  | some (false, r) => pushPlan withQuiet shmemWaits p r
+  | some (true, r) => metaPlan withQuiet shmemWaits p r waitSameNode
+  | some (false, r) => pushPlan withQuiet p r
   | none => []
 
-/-- Parameterized D3 distributed launch (`withQuiet = true, shmemWaits = true` is the repaired model). -/
-noncomputable def d3Launch (withQuiet shmemWaits : Bool) (p : Params) (w : CellWrites) : Launch Nat where
+/-- Parameterized D3 distributed launch (`withQuiet = true, shmemWaits = true, waitSameNode = true`
+is the `#1451` C2/C3/C4/C6/C7 repaired model, parameterized over `reach : ShmemReach`). -/
+noncomputable def d3Launch (withQuiet shmemWaits : Bool) (reach : ShmemReach)
+    (p : Params) (w : CellWrites) (waitSameNode : Bool := true) : Launch Nat where
   program a :=
-    { segment := fun pc => match (planOf withQuiet shmemWaits p a)[pc]? with
+    { segment := fun pc => match (planOf withQuiet shmemWaits p a waitSameNode)[pc]? with
         | some st => st.seg
         | none => idleSeg a
-      next := fun pc _ => match (planOf withQuiet shmemWaits p a)[pc]? with
+      next := fun pc _ => match (planOf withQuiet shmemWaits p a waitSameNode)[pc]? with
         | some st => .emitGroup st.emit [] (fun _ => pc + 1)
         | none => .finish }
   start a := if (agentRole a).isSome then some 0 else none
   symm := isSymm
-  reach := .global
+  reach := reach
   gridRank := fun _ => 1
   abstractInitial := fun _ => 0
   roster := d3Roster
   cells := w
 
-/-- The repaired D3 launch (Repairs 1a, 1c, 2a, 2b, 3 enabled). -/
-noncomputable abbrev repairedLaunch (p : Params) (w : CellWrites) : Launch Nat :=
-  d3Launch true true p w
+/-- The repaired D3 launch (`#1451` C2, C3, C4, C6, C7 enabled), parameterized over `reach`. -/
+noncomputable abbrev repairedLaunch (reach : ShmemReach) (p : Params) (w : CellWrites) : Launch Nat :=
+  d3Launch true true reach p w true
 
 /-! ## 5. Initial-state precondition, P8 metadata agreement, and S7 output views -/
 
@@ -1039,8 +1089,8 @@ def Postcondition (p : Params) (init : DistState) (final : Config Nat) : Prop :=
 private theorem agent_within_refl (a : Agent) : a.within a := by
   cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
 
-private theorem metaPlan_seg_sound (wq sw : Bool) (p : Params) (r : Fin 4) :
-    ∀ st ∈ metaPlan wq sw p r, st.seg.FootprintSound ∧ st.seg.agent = metaCta r ∧ st.emit.actor = metaCta r := by
+private theorem metaPlan_seg_sound (wq sw wsn : Bool) (p : Params) (r : Fin 4) :
+    ∀ st ∈ metaPlan wq sw p r wsn, st.seg.FootprintSound ∧ st.seg.agent = metaCta r ∧ st.emit.actor = metaCta r := by
   have hi : (idleSeg (metaCta r)).FootprintSound ∧ (idleSeg (metaCta r)).agent = metaCta r :=
     ⟨idleSeg_footprintSound _, rfl⟩
   have hb : (buildMetaSeg r).FootprintSound ∧ (buildMetaSeg r).agent = metaCta r :=
@@ -1052,11 +1102,11 @@ private theorem metaPlan_seg_sound (wq sw : Bool) (p : Params) (r : Fin 4) :
   have hp2 : (readMetaForPullSeg r (rankOf 1 0)).FootprintSound ∧ (readMetaForPullSeg r (rankOf 1 0)).agent = metaCta r :=
     ⟨readOnlySeg_footprintSound _ _, by simp [readMetaForPullSeg, readOnlySeg, pullCtaOf, localRankOf, rankOf]⟩
   unfold metaPlan
-  cases wq <;>
+  cases wq <;> cases wsn <;>
     simp [mkStep, hi.1, hi.2, hb.1, hb.2, hc.1, hc.2, hp0.1, hp0.2, hp2.1, hp2.2]
 
-private theorem pushPlan_seg_sound (wq sw : Bool) (p : Params) (r : Fin 4) :
-    ∀ st ∈ pushPlan wq sw p r, st.seg.FootprintSound ∧ st.seg.agent = pushCta r ∧ st.emit.actor = pushCta r := by
+private theorem pushPlan_seg_sound (wq : Bool) (p : Params) (r : Fin 4) :
+    ∀ st ∈ pushPlan wq p r, st.seg.FootprintSound ∧ st.seg.agent = pushCta r ∧ st.emit.actor = pushCta r := by
   have hi : (idleSeg (pushCta r)).FootprintSound ∧ (idleSeg (pushCta r)).agent = pushCta r :=
     ⟨idleSeg_footprintSound _, rfl⟩
   have hpush : ∀ d, (readMetaForPushSeg r d).FootprintSound ∧ (readMetaForPushSeg r d).agent = pushCta r := fun _ =>
@@ -1069,8 +1119,8 @@ private theorem pushPlan_seg_sound (wq sw : Bool) (p : Params) (r : Fin 4) :
   cases wq <;>
     simp [mkStep, hi.1, hi.2, hpush, hp1.1, hp1.2, hp3.1, hp3.2]
 
-theorem planOf_step_props (wq sw : Bool) (p : Params) (a : Agent) {st : PlanStep}
-    (hst : st ∈ planOf wq sw p a) :
+theorem planOf_step_props (wq sw wsn : Bool) (p : Params) (a : Agent) {st : PlanStep}
+    (hst : st ∈ planOf wq sw p a wsn) :
     st.seg.FootprintSound ∧ st.seg.agent = a ∧ st.emit.actor = a := by
   unfold planOf at hst
   cases hr : agentRole a with
@@ -1081,9 +1131,9 @@ theorem planOf_step_props (wq sw : Bool) (p : Params) (a : Agent) {st : PlanStep
     have ha := agentRole_eq_some_iff.mp hr
     cases isMeta
     · simp only [Bool.false_eq_true, ↓reduceIte] at ha; subst ha
-      exact pushPlan_seg_sound wq sw p r st hst
+      exact pushPlan_seg_sound wq p r st hst
     · simp only [↓reduceIte] at ha; subst ha
-      exact metaPlan_seg_sound wq sw p r st hst
+      exact metaPlan_seg_sound wq sw wsn p r st hst
 
 /-- Emissions issued by program `a` in `h`, in order. -/
 def progEmits (h : History) (a : Agent) : List Emission :=
@@ -1097,27 +1147,27 @@ theorem progEmits_append (h₁ h₂ : History) (a : Agent) :
     progEmits (h₁ ++ h₂) a = progEmits h₁ a ++ progEmits h₂ a := by
   simp [progEmits, List.filterMap_append]
 
-/-- Lightweight cursor/prefix invariant holding for EVERY parameter setting `(wq, sw)`. -/
-def PlanPosInv (wq sw : Bool) (p : Params) (s : Config Nat) : Prop :=
+/-- Lightweight cursor/prefix invariant holding for EVERY parameter setting `(wq, sw, wsn)`. -/
+def PlanPosInv (wq sw wsn : Bool) (p : Params) (s : Config Nat) : Prop :=
   (∀ a, match s.pc a with
     | none =>
       (agentRole a = none ∧ progEmits s.history a = []) ∨
-      ((agentRole a).isSome ∧ progEmits s.history a = (planOf wq sw p a).map PlanStep.emit)
+      ((agentRole a).isSome ∧ progEmits s.history a = (planOf wq sw p a wsn).map PlanStep.emit)
     | some (.ready k) =>
-      (agentRole a).isSome ∧ k ≤ (planOf wq sw p a).length ∧
-      progEmits s.history a = ((planOf wq sw p a).map PlanStep.emit).take k
+      (agentRole a).isSome ∧ k ≤ (planOf wq sw p a wsn).length ∧
+      progEmits s.history a = ((planOf wq sw p a wsn).map PlanStep.emit).take k
     | some (.waiting h t cont) =>
-      (agentRole a).isSome ∧ ∃ k st, (planOf wq sw p a)[k]? = some st ∧
+      (agentRole a).isSome ∧ ∃ k st, (planOf wq sw p a wsn)[k]? = some st ∧
         h = st.emit ∧ t = [] ∧ cont = (fun _ => k + 1) ∧
-        progEmits s.history a = ((planOf wq sw p a).map PlanStep.emit).take k) ∧
+        progEmits s.history a = ((planOf wq sw p a wsn).map PlanStep.emit).take k) ∧
   (∀ o ∈ s.history, ∀ a, o.program? = some a → (agentRole a).isSome ∧ o.owner = a) ∧
   (∀ o ∈ s.pending, ∀ b, o.transfer.completion = some b → ¬ b.counter.IsBarrier)
 
-private theorem planOf_transfer_not_barrier (wq sw : Bool) (p : Params) (a : Agent)
-    {st : PlanStep} (hst : st ∈ planOf wq sw p a) {t : Transfer}
+private theorem planOf_transfer_not_barrier (wq sw wsn : Bool) (p : Params) (a : Agent)
+    {st : PlanStep} (hst : st ∈ planOf wq sw p a wsn) {t : Transfer}
     (ht : st.emit.event = .initiate t) {b : Bump} (hb : t.completion = some b) :
     ¬ b.counter.IsBarrier := by
-  suffices h : ∀ st ∈ planOf wq sw p a, ∀ t, st.emit.event = .initiate t →
+  suffices h : ∀ st ∈ planOf wq sw p a wsn, ∀ t, st.emit.event = .initiate t →
       ∀ b, t.completion = some b → ¬ b.counter.IsBarrier from h st hst t ht b hb
   unfold planOf
   cases hr : agentRole a with
@@ -1129,7 +1179,7 @@ private theorem planOf_transfer_not_barrier (wq sw : Bool) (p : Params) (a : Age
       cases wq <;>
         simp [mkStep, dataPut, getTransfer, Counter.IsBarrier]
     · unfold metaPlan
-      cases wq <;>
+      cases wq <;> cases wsn <;>
         simp [mkStep, splitPut, offsetPut, getTransfer, Counter.IsBarrier]
 
 /-- Static M2 barrier discipline of one step `k` in `steps` with respect to its prefix `steps.take k`. -/
@@ -1161,19 +1211,21 @@ private def barSkel : Event → Event
   | .wait c cmp n m => if isBarrierBool c then .wait c cmp n m else .fence .plain
   | _ => .fence .plain
 
-private def metaBarSkel (wq : Bool) (r : Fin 4) : List Event :=
+private def metaBarSkel (wq wsn : Bool) (r : Fin 4) : List Event :=
   let noBar := Event.fence .plain
   let qClose : List Event := if wq then [noBar] else []
+  let wRel : List Event := if wsn then [noBar, noBar] else [noBar]
   [ .bump ⟨peBar, .add, 1, .shmem .release⟩,
     .wait peBar .ge 4 (.shmem .acquire),
     .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩,
     .wait (gridBar r) .ge 2 (.atomic .gpu .acquire) ]
   ++ List.replicate 16 noBar
+  ++ wRel
   ++ [ .bump ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩,
        .wait (intraBar (nodeOf r)) .ge 2 (.atomic .sys .acquire),
        .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩,
        .wait (gridBar r) .ge 4 (.atomic .gpu .acquire),
-       noBar, noBar, noBar, noBar ]
+       noBar, noBar ]
   ++ qClose
   ++ [ .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩,
        .wait (gridBar r) .ge 6 (.atomic .gpu .acquire),
@@ -1189,17 +1241,17 @@ private def pushBarSkel (wq : Bool) (r : Fin 4) : List Event :=
   [ noBar,
     .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩,
     .wait (gridBar r) .ge 4 (.atomic .gpu .acquire),
-    noBar, noBar, noBar, noBar ] ++ q ++
+    noBar, noBar ] ++ q ++
   [ .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩,
     .wait (gridBar r) .ge 6 (.atomic .gpu .acquire) ]
 
-private theorem metaPlan_map_barSkel (wq sw : Bool) (p : Params) (r : Fin 4) :
-    (metaPlan wq sw p r).map (fun st => barSkel st.emit.event) = metaBarSkel wq r := by
-  cases wq <;>
+private theorem metaPlan_map_barSkel (wq sw wsn : Bool) (p : Params) (r : Fin 4) :
+    (metaPlan wq sw p r wsn).map (fun st => barSkel st.emit.event) = metaBarSkel wq wsn r := by
+  cases wq <;> cases wsn <;>
     simp [metaPlan, metaBarSkel, mkStep, barSkel, isBarrierBool, peBar, gridBar, intraBar]
 
-private theorem pushPlan_map_barSkel (wq sw : Bool) (p : Params) (r : Fin 4) :
-    (pushPlan wq sw p r).map (fun st => barSkel st.emit.event) = pushBarSkel wq r := by
+private theorem pushPlan_map_barSkel (wq : Bool) (p : Params) (r : Fin 4) :
+    (pushPlan wq p r).map (fun st => barSkel st.emit.event) = pushBarSkel wq r := by
   cases wq <;>
     simp [pushPlan, pushBarSkel, mkStep, barSkel, isBarrierBool, gridBar]
 
@@ -1233,7 +1285,7 @@ private def checkSkelAll (a : Agent) (evs : List Event) : Bool :=
   (List.range evs.length).all (checkSkelStep a evs)
 
 private theorem metaBarSkel_ok :
-    ∀ (wq : Bool) (r : Fin 4), checkSkelAll (metaCta r) (metaBarSkel wq r) = true := by
+    ∀ (wq wsn : Bool) (r : Fin 4), checkSkelAll (metaCta r) (metaBarSkel wq wsn r) = true := by
   decide
 
 private theorem pushBarSkel_ok :
@@ -1341,29 +1393,29 @@ private theorem stepBarrierOk_of_checkSkel {a : Agent} {steps : List PlanStep} {
     rw [harrEq c hc]
     exact ⟨hmem, hcmp, hpos, hn⟩
 
-private theorem metaPlan_noComplete (wq sw : Bool) (p : Params) (r : Fin 4) :
-    ∀ st ∈ metaPlan wq sw p r, ∀ t, st.emit.event ≠ .complete t := by
+private theorem metaPlan_noComplete (wq sw wsn : Bool) (p : Params) (r : Fin 4) :
+    ∀ st ∈ metaPlan wq sw p r wsn, ∀ t, st.emit.event ≠ .complete t := by
   unfold metaPlan
-  cases wq <;> simp [mkStep]
+  cases wq <;> cases wsn <;> simp [mkStep]
 
-private theorem pushPlan_noComplete (wq sw : Bool) (p : Params) (r : Fin 4) :
-    ∀ st ∈ pushPlan wq sw p r, ∀ t, st.emit.event ≠ .complete t := by
+private theorem pushPlan_noComplete (wq : Bool) (p : Params) (r : Fin 4) :
+    ∀ st ∈ pushPlan wq p r, ∀ t, st.emit.event ≠ .complete t := by
   unfold pushPlan
   cases wq <;> simp [mkStep]
 
-private theorem metaPlan_barrierOk (wq sw : Bool) (p : Params) (r : Fin 4)
-    {k : Nat} {st : PlanStep} (hget : (metaPlan wq sw p r)[k]? = some st) :
-    StepBarrierOk (metaCta r) (metaPlan wq sw p r) k st :=
-  stepBarrierOk_of_checkSkel (metaPlan_map_barSkel wq sw p r) (metaPlan_noComplete wq sw p r) (metaBarSkel_ok wq r) hget
+private theorem metaPlan_barrierOk (wq sw wsn : Bool) (p : Params) (r : Fin 4)
+    {k : Nat} {st : PlanStep} (hget : (metaPlan wq sw p r wsn)[k]? = some st) :
+    StepBarrierOk (metaCta r) (metaPlan wq sw p r wsn) k st :=
+  stepBarrierOk_of_checkSkel (metaPlan_map_barSkel wq sw wsn p r) (metaPlan_noComplete wq sw wsn p r) (metaBarSkel_ok wq wsn r) hget
 
-private theorem pushPlan_barrierOk (wq sw : Bool) (p : Params) (r : Fin 4)
-    {k : Nat} {st : PlanStep} (hget : (pushPlan wq sw p r)[k]? = some st) :
-    StepBarrierOk (pushCta r) (pushPlan wq sw p r) k st :=
-  stepBarrierOk_of_checkSkel (pushPlan_map_barSkel wq sw p r) (pushPlan_noComplete wq sw p r) (pushBarSkel_ok wq r) hget
+private theorem pushPlan_barrierOk (wq : Bool) (p : Params) (r : Fin 4)
+    {k : Nat} {st : PlanStep} (hget : (pushPlan wq p r)[k]? = some st) :
+    StepBarrierOk (pushCta r) (pushPlan wq p r) k st :=
+  stepBarrierOk_of_checkSkel (pushPlan_map_barSkel wq p r) (pushPlan_noComplete wq p r) (pushBarSkel_ok wq r) hget
 
-private theorem planOf_barrierOk (wq sw : Bool) (p : Params) (a : Agent)
-    {k : Nat} {st : PlanStep} (hget : (planOf wq sw p a)[k]? = some st) :
-    StepBarrierOk a (planOf wq sw p a) k st := by
+private theorem planOf_barrierOk (wq sw wsn : Bool) (p : Params) (a : Agent)
+    {k : Nat} {st : PlanStep} (hget : (planOf wq sw p a wsn)[k]? = some st) :
+    StepBarrierOk a (planOf wq sw p a wsn) k st := by
   unfold planOf at hget ⊢
   cases hr : agentRole a with
   | none => rw [hr] at hget; simp at hget
@@ -1373,10 +1425,10 @@ private theorem planOf_barrierOk (wq sw : Bool) (p : Params) (a : Agent)
     cases isMeta
     · simp only [Bool.false_eq_true, ↓reduceIte] at ha; subst ha
       simp only [agentRole_pushCta] at hget ⊢
-      exact pushPlan_barrierOk wq sw p r hget
+      exact pushPlan_barrierOk wq p r hget
     · simp only [↓reduceIte] at ha; subst ha
       simp only [agentRole_metaCta] at hget ⊢
-      exact metaPlan_barrierOk wq sw p r hget
+      exact metaPlan_barrierOk wq sw wsn p r hget
 
 private theorem rosterDiscipline_append_one {P} {l : Launch P} {tr : Trace} {x : Agent × Event}
     (hpre : RosterDiscipline l tr)
@@ -1404,8 +1456,8 @@ private theorem rosterDiscipline_append_one {P} {l : Launch P} {tr : Trace} {x :
     have htr : tr = pre ++ y :: post' := List.append_inj_left' heq' rfl
     exact hpre pre y post' htr c hc
 
-private theorem trace_arrivals_eq_progEmits {wq sw p s a c}
-    (hinv : PlanPosInv wq sw p s) (hc : c.IsBarrier)
+private theorem trace_arrivals_eq_progEmits {wq sw wsn p s a c}
+    (hinv : PlanPosInv wq sw wsn p s) (hc : c.IsBarrier)
     (hdeliv : ∀ o ∈ s.history, ∀ a' t st b, o = .delivered a' t st → t.completion = some b → ¬ b.counter.IsBarrier) :
     Trace.arrivals s.trace a c =
       ((progEmits s.history a).map (fun e => (a, e.event))).countP
@@ -1444,8 +1496,8 @@ private theorem trace_arrivals_eq_progEmits {wq sw p s a c}
         rw [if_neg (by simp)]
         exact ih
 
-private theorem mem_trace_of_mem_progEmits {wq sw p s a e}
-    (hinv : PlanPosInv wq sw p s) (he : e ∈ progEmits s.history a) :
+private theorem mem_trace_of_mem_progEmits {wq sw wsn p s a e}
+    (hinv : PlanPosInv wq sw wsn p s) (he : e ∈ progEmits s.history a) :
     (a, e.event) ∈ s.trace := by
   unfold progEmits at he
   obtain ⟨o, ho, hsome⟩ := List.mem_filterMap.mp he
@@ -1459,19 +1511,19 @@ private theorem mem_trace_of_mem_progEmits {wq sw p s a e}
     unfold Machine.trace
     exact List.mem_filterMap.mpr ⟨.issued prog x, ho, by simp [Occurrence.event?, hact]⟩
 
-private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrites)
+private theorem planPos_and_roster_run (wq sw wsn : Bool) (reach : ShmemReach) (p : Params) (w : CellWrites)
     {init : DistState} {sched : Schedule} {f : Config Nat}
-    (run : Run (d3Launch wq sw p w) ((d3Launch wq sw p w).initial init) sched f) :
-    PlanPosInv wq sw p f ∧
+    (run : Run (d3Launch wq sw reach p w wsn) ((d3Launch wq sw reach p w wsn).initial init) sched f) :
+    PlanPosInv wq sw wsn p f ∧
     (∀ o ∈ f.history, ∀ a' t st b, o = .delivered a' t st → t.completion = some b → ¬ b.counter.IsBarrier) ∧
-    RosterDiscipline (d3Launch wq sw p w) f.trace := by
-  suffices h : ∀ {s t : Config Nat} {cs}, Run (d3Launch wq sw p w) s cs t →
-      (PlanPosInv wq sw p s ∧
+    RosterDiscipline (d3Launch wq sw reach p w wsn) f.trace := by
+  suffices h : ∀ {s t : Config Nat} {cs}, Run (d3Launch wq sw reach p w wsn) s cs t →
+      (PlanPosInv wq sw wsn p s ∧
        (∀ o ∈ s.history, ∀ a' t st b, o = .delivered a' t st → t.completion = some b → ¬ b.counter.IsBarrier) ∧
-       RosterDiscipline (d3Launch wq sw p w) s.trace) →
-      (PlanPosInv wq sw p t ∧
+       RosterDiscipline (d3Launch wq sw reach p w wsn) s.trace) →
+      (PlanPosInv wq sw wsn p t ∧
        (∀ o ∈ t.history, ∀ a' t st b, o = .delivered a' t st → t.completion = some b → ¬ b.counter.IsBarrier) ∧
-       RosterDiscipline (d3Launch wq sw p w) t.trace) by
+       RosterDiscipline (d3Launch wq sw reach p w wsn) t.trace) by
     refine h run ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
     · intro a
       simp only [Launch.initial, d3Launch]
@@ -1498,11 +1550,11 @@ private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrit
         by_cases hba : b = a
         · subst hba
           simp only [Function.update_self, d3Launch]
-          cases hget : (planOf wq sw p b)[pc]? with
+          cases hget : (planOf wq sw p b wsn)[pc]? with
           | none =>
             simp only [Next.cursor]
             right
-            have heqLen : pc = (planOf wq sw p b).length := by
+            have heqLen : pc = (planOf wq sw p b wsn).length := by
               have := List.getElem?_eq_none_iff.mp hget; omega
             refine ⟨hact, ?_⟩
             rw [progEmits_append, hpref, heqLen]
@@ -1538,8 +1590,8 @@ private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrit
       cases events with
       | cons _ _ _ fire_ rest =>
         cases rest
-        have hstProp := planOf_step_props wq sw p a (List.mem_of_getElem? hget)
-        have hidxLt : idx < (planOf wq sw p a).length := (List.getElem?_eq_some_iff.mp hget).1
+        have hstProp := planOf_step_props wq sw wsn p a (List.mem_of_getElem? hget)
+        have hidxLt : idx < (planOf wq sw p a wsn).length := (List.getElem?_eq_some_iff.mp hget).1
         refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
         · intro b
           by_cases hba : b = a
@@ -1573,7 +1625,7 @@ private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrit
           | initiate a' tr _ =>
             simp only [List.mem_cons] at ho
             rcases ho with rfl | ho
-            · exact planOf_transfer_not_barrier wq sw p a hmem (congrArg Emission.event he) hcomp
+            · exact planOf_transfer_not_barrier wq sw wsn p a hmem (congrArg Emission.event he) hcomp
             · exact hpos.2.2 o ho b hcomp
           | load | store | update | fence | wait | bump | discardAdd =>
             exact hpos.2.2 o ho b hcomp
@@ -1586,9 +1638,9 @@ private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrit
             Occurrence.event?]
           apply rosterDiscipline_append_one hros
           intro c hc
-          have hbar := planOf_barrierOk wq sw p a hget c hc
+          have hbar := planOf_barrierOk wq sw wsn p a hget c hc
           have harr : Trace.arrivals s.trace a c =
-              (((planOf wq sw p a).take idx).map (fun s => (a, s.emit.event))).countP
+              (((planOf wq sw p a wsn).take idx).map (fun s => (a, s.emit.event))).countP
                 (fun x => decide (x.1 = a ∧ x.2.bump?.map Bump.counter = some c)) := by
             rw [trace_arrivals_eq_progEmits hpos hc hdel, hpref, ← List.map_take, List.map_map]
             rfl
@@ -1596,7 +1648,7 @@ private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrit
           constructor
           · intro b hb hbc
             obtain ⟨members, m, hrosC, hnd, hmem, rfl, hprev⟩ := hbar.1 b hb hbc
-            have hinit0 : (d3Launch wq sw p w).initialCount c = 0 := by
+            have hinit0 : (d3Launch wq sw reach p w wsn).initialCount c = 0 := by
               cases c <;> simp [Counter.IsBarrier] at hc <;> rfl
             refine ⟨members, m, hrosC, hnd, hinit0, hmem, rfl, ?_⟩
             rcases hprev with h0 | ⟨m', hwmem⟩
@@ -1643,15 +1695,17 @@ private theorem planPos_and_roster_run (wq sw : Bool) (p : Params) (w : CellWrit
         · intro _ _ _ _ hw; cases hw
 
 /-- Unconditional 7-field `SoundLaunch` (including M2 `RosterDiscipline`) for `d3Launch` under
-every `(withQuiet, shmemWaits)`, every `p : Params`, and every `w : CellWrites`. -/
-theorem d3Launch_sound (withQuiet shmemWaits : Bool) (p : Params) (w : CellWrites) :
-    SoundLaunch (d3Launch withQuiet shmemWaits p w) where
+every `(withQuiet, shmemWaits, waitSameNode)`, every `reach : ShmemReach`, every `p : Params`, and
+every `w : CellWrites`. -/
+theorem d3Launch_sound (withQuiet shmemWaits : Bool) (reach : ShmemReach)
+    (p : Params) (w : CellWrites) (waitSameNode : Bool := true) :
+    SoundLaunch (d3Launch withQuiet shmemWaits reach p w waitSameNode) where
   localNext _ _ _ _ _ _ := rfl
   footprints a pc := by
     dsimp [d3Launch]
-    cases h : (planOf withQuiet shmemWaits p a)[pc]? with
+    cases h : (planOf withQuiet shmemWaits p a waitSameNode)[pc]? with
     | none => exact idleSeg_footprintSound a
-    | some st => exact (planOf_step_props withQuiet shmemWaits p a (List.mem_of_getElem? h)).1
+    | some st => exact (planOf_step_props withQuiet shmemWaits waitSameNode p a (List.mem_of_getElem? h)).1
   pidLength a c hstart hcta := by
     dsimp [d3Launch] at hstart ⊢
     split_ifs at hstart with hr
@@ -1661,29 +1715,30 @@ theorem d3Launch_sound (withQuiet shmemWaits : Bool) (p : Params) (w : CellWrite
     · cases hstart
   groups a pc _ h t k hnext := by
     dsimp [d3Launch] at hnext
-    cases hg : (planOf withQuiet shmemWaits p a)[pc]? with
+    cases hg : (planOf withQuiet shmemWaits p a waitSameNode)[pc]? with
     | none => simp [hg] at hnext
     | some st =>
       simp only [hg, Next.emitGroup.injEq] at hnext
       obtain ⟨rfl, rfl, _⟩ := hnext
       refine ⟨Or.inl rfl, fun x hx => ?_⟩
       simp only [List.mem_singleton] at hx; subst hx
-      rw [(planOf_step_props withQuiet shmemWaits p a (List.mem_of_getElem? hg)).2.2]
+      rw [(planOf_step_props withQuiet shmemWaits waitSameNode p a (List.mem_of_getElem? hg)).2.2]
       exact agent_within_refl a
   nestedPath _ _ _ run x hx y hy a hpx hpy := by
-    have hinv := (planPos_and_roster_run withQuiet shmemWaits p w run).1
+    have hinv := (planPos_and_roster_run withQuiet shmemWaits waitSameNode reach p w run).1
     have hx' := (hinv.2.1 x hx a hpx).2
     have hy' := (hinv.2.1 y hy a hpy).2
     rw [hx', hy']; exact Or.inl (agent_within_refl a)
   uniqueThreadPath _ _ _ run x hx _ _ c g t hxo _ a _ hpx _ := by
-    have hinv := (planPos_and_roster_run withQuiet shmemWaits p w run).1
+    have hinv := (planPos_and_roster_run withQuiet shmemWaits waitSameNode reach p w run).1
     obtain ⟨hact, hown⟩ := hinv.2.1 x hx a hpx
     rw [hxo] at hown; subst hown
     simp [agentRole] at hact
-  rosters _ _ _ run := (planPos_and_roster_run withQuiet shmemWaits p w run).2.2
+  rosters _ _ _ run := (planPos_and_roster_run withQuiet shmemWaits waitSameNode reach p w run).2.2
 
-theorem repaired_sound (p : Params) (w : CellWrites) : SoundLaunch (repairedLaunch p w) :=
-  d3Launch_sound true true p w
+theorem repaired_sound (reach : ShmemReach) (p : Params) (w : CellWrites) :
+    SoundLaunch (repairedLaunch reach p w) :=
+  d3Launch_sound true true reach p w true
 
 #axiomsClean d3Launch_sound
 #axiomsClean repaired_sound
@@ -1718,8 +1773,8 @@ def TxTag.initStep : TxTag → Nat
   | .offset _ d => 5 + 2 * d.val
   | .data _ d => if nodeOf d = 0 then 2 + (localRankOf d).val else 7 + (localRankOf d).val
   | .get s _ =>
-      if localRankOf s = 0 then (if nodeOf s = 0 then 25 else 27)
-      else (if nodeOf s = 0 then 15 else 17)
+      if localRankOf s = 0 then (if nodeOf s = 0 then 26 else 27)
+      else (if nodeOf s = 0 then 14 else 15)
 
 def TxTag.transfer (p : Params) : TxTag → Transfer
   | .split s d => splitPut s d
@@ -1776,25 +1831,25 @@ private theorem TxTag.key_inj {t₁ t₂ : TxTag}
         fin_cases s₁ <;> fin_cases s₂ <;> simp [nodeOf, localRankOf] at h3 ⊢
       exact congrArg₂ TxTag.get hs h2
 
-/-- Step-index helpers for the repaired plans (`withQuiet = true, shmemWaits = true`). -/
-private noncomputable abbrev repMetaPlan (p : Params) (r : Fin 4) : List PlanStep := metaPlan true true p r
-private abbrev repPushPlan (p : Params) (r : Fin 4) : List PlanStep := pushPlan true true p r
+/-- Step-index helpers for the repaired plans (`withQuiet = true, shmemWaits = true, waitSameNode = true`). -/
+private noncomputable abbrev repMetaPlan (p : Params) (r : Fin 4) : List PlanStep := metaPlan true true p r true
+private abbrev repPushPlan (p : Params) (r : Fin 4) : List PlanStep := pushPlan true p r
 
 private theorem repMetaPlan_length (p : Params) (r : Fin 4) : (repMetaPlan p r).length = 33 := rfl
-private theorem repPushPlan_length (p : Params) (r : Fin 4) : (repPushPlan p r).length = 21 := rfl
+private theorem repPushPlan_length (p : Params) (r : Fin 4) : (repPushPlan p r).length = 19 := rfl
 
 private theorem TxTag.initStep_lt (tag : TxTag) :
-    tag.initStep < if tag.isMeta then 33 else 21 := by
+    tag.initStep < if tag.isMeta then 33 else 19 := by
   cases tag with
   | split s d | offset s d | data s d | get s d =>
     fin_cases s <;> fin_cases d <;> decide
 
 private theorem TxTag.getElem_plan (p : Params) (tag : TxTag) :
     (if tag.isMeta then repMetaPlan p tag.rank else repPushPlan p tag.rank)[tag.initStep]? =
-      some ⟨if tag.isMeta then idleSeg (metaCta tag.rank)
-            else match tag with
+      some ⟨match tag with
               | .data s d => readMetaForPushSeg s d
-              | _ => idleSeg (pushCta tag.rank),
+              | .get s d => readMetaForPullSeg d s
+              | .split s _ | .offset s _ => idleSeg (metaCta s),
             ⟨tag.owner, .initiate (tag.transfer p), .noValue⟩⟩ := by
   cases tag with
   | split s d | offset s d | data s d | get s d =>
@@ -1911,15 +1966,15 @@ private def Ghost.metaDelivCount (g : Ghost) (r : Fin 4) : Nat :=
 
 private def Ghost.gridBarCount (g : Ghost) (r : Fin 4) : Nat :=
   (if 2 < g.mEmit r then 1 else 0) +
-  (if 22 < g.mEmit r then 1 else 0) +
+  (if 24 < g.mEmit r then 1 else 0) +
   (if 29 < g.mEmit r then 1 else 0) +
   (if 0 < g.pEmit r then 1 else 0) +
   (if 12 < g.pEmit r then 1 else 0) +
-  (if 19 < g.pEmit r then 1 else 0)
+  (if 17 < g.pEmit r then 1 else 0)
 
 private def Ghost.intraBarCount (g : Ghost) (n : Fin 2) : Nat :=
-  (if 20 < g.mEmit (rankOf n 0) then 1 else 0) +
-  (if 20 < g.mEmit (rankOf n 1) then 1 else 0)
+  (if 22 < g.mEmit (rankOf n 0) then 1 else 0) +
+  (if 22 < g.mEmit (rankOf n 1) then 1 else 0)
 
 private def Ghost.peBarCount (g : Ghost) : Nat :=
   (if 0 < g.mEmit 0 then 1 else 0) + (if 31 < g.mEmit 0 then 1 else 0) +
@@ -1927,11 +1982,12 @@ private def Ghost.peBarCount (g : Ghost) : Nat :=
   (if 0 < g.mEmit 2 then 1 else 0) + (if 31 < g.mEmit 2 then 1 else 0) +
   (if 0 < g.mEmit 3 then 1 else 0) + (if 31 < g.mEmit 3 then 1 else 0)
 
-/-- Full step-by-step invariant of `repairedLaunch p w` from a `ValidInit p init` state. -/
-private structure RepInv (p : Params) (w : CellWrites) (init : DistState) (g : Ghost) (s : Config Nat) : Prop where
+/-- Full step-by-step invariant of `repairedLaunch reach p w` from a `ValidInit p init` state. -/
+private structure RepInv (reach : ShmemReach) (p : Params) (w : CellWrites) (init : DistState)
+    (g : Ghost) (s : Config Nat) : Prop where
   -- 1. Cursor alignment with ghost counters
   mBounds : ∀ r, g.mEmit r ≤ g.mSeg r ∧ g.mSeg r ≤ g.mEmit r + 1 ∧ g.mEmit r ≤ 33
-  pBounds : ∀ r, g.pEmit r ≤ g.pSeg r ∧ g.pSeg r ≤ g.pEmit r + 1 ∧ g.pEmit r ≤ 21
+  pBounds : ∀ r, g.pEmit r ≤ g.pSeg r ∧ g.pSeg r ≤ g.pEmit r + 1 ∧ g.pEmit r ≤ 19
   pcNone : ∀ a, agentRole a = none → s.pc a = none
   pcMeta : ∀ r,
     (g.mSeg r = g.mEmit r ∧ s.pc (metaCta r) = some (.ready (g.mEmit r))) ∨
@@ -1941,18 +1997,18 @@ private structure RepInv (p : Params) (w : CellWrites) (init : DistState) (g : G
     (g.mSeg r = 34 ∧ g.mEmit r = 33 ∧ s.pc (metaCta r) = none)
   pcPush : ∀ r,
     (g.pSeg r = g.pEmit r ∧ s.pc (pushCta r) = some (.ready (g.pEmit r))) ∨
-    (g.pSeg r = g.pEmit r + 1 ∧ g.pEmit r < 21 ∧
+    (g.pSeg r = g.pEmit r + 1 ∧ g.pEmit r < 19 ∧
       ∃ st, (repPushPlan p r)[g.pEmit r]? = some st ∧
         s.pc (pushCta r) = some (.waiting st.emit [] (fun _ => g.pEmit r + 1))) ∨
-    (g.pSeg r = 22 ∧ g.pEmit r = 21 ∧ s.pc (pushCta r) = none)
+    (g.pSeg r = 20 ∧ g.pEmit r = 19 ∧ s.pc (pushCta r) = none)
   -- 2. Exact history positions & monotonicity
   mSegAt : ∀ r k, k < g.mSeg r → g.mSegIdx r k < s.history.length ∧
     ∃ R W, s.history[g.mSegIdx r k]? = some (.segment (metaCta r) R W) ∧
       ((k = 2 → R = buildMetaReads r ∧ W = buildMetaWrites r) ∧
        (k = 20 → R = computeOutMetaReads r ∧ W = computeOutMetaWrites r) ∧
-       (k = 24 → R = { outSplitsCell r (rankOf 0 0), outOffCell r (rankOf 0 0), recvOffsetsCell r (rankOf 0 0) } ∧ W = ∅) ∧
-       (k = 26 → R = { outSplitsCell r (rankOf 1 0), outOffCell r (rankOf 1 0), recvOffsetsCell r (rankOf 1 0) } ∧ W = ∅) ∧
-       (k ≠ 2 → k ≠ 20 → k ≠ 24 → k ≠ 26 → R = ∅ ∧ W = ∅))
+       (k = 26 → R = { outSplitsCell r (rankOf 0 0), outOffCell r (rankOf 0 0), recvOffsetsCell r (rankOf 0 0) } ∧ W = ∅) ∧
+       (k = 27 → R = { outSplitsCell r (rankOf 1 0), outOffCell r (rankOf 1 0), recvOffsetsCell r (rankOf 1 0) } ∧ W = ∅) ∧
+       (k ≠ 2 → k ≠ 20 → k ≠ 26 → k ≠ 27 → R = ∅ ∧ W = ∅))
   mEmitAt : ∀ r k, k < g.mEmit r → g.mEmitIdx r k < s.history.length ∧
     ∃ st, (repMetaPlan p r)[k]? = some st ∧ s.history[g.mEmitIdx r k]? = some (.issued (metaCta r) st.emit)
   pSegAt : ∀ r k, k < g.pSeg r → g.pSegIdx r k < s.history.length ∧
@@ -1962,8 +2018,8 @@ private structure RepInv (p : Params) (w : CellWrites) (init : DistState) (g : G
        (k = 7 → R = { inSplitsCell r (rankOf 1 0), inOffCell r (rankOf 1 0), perNodeOffCell r (rankOf 1 0) } ∧ W = ∅) ∧
        (k = 8 → R = { inSplitsCell r (rankOf 1 1), inOffCell r (rankOf 1 1), perNodeOffCell r (rankOf 1 1) } ∧ W = ∅) ∧
        (k = 14 → R = { outSplitsCell r (rankOf 0 1), outOffCell r (rankOf 0 1), recvOffsetsCell r (rankOf 0 1) } ∧ W = ∅) ∧
-       (k = 16 → R = { outSplitsCell r (rankOf 1 1), outOffCell r (rankOf 1 1), recvOffsetsCell r (rankOf 1 1) } ∧ W = ∅) ∧
-       (k ≠ 2 → k ≠ 3 → k ≠ 7 → k ≠ 8 → k ≠ 14 → k ≠ 16 → R = ∅ ∧ W = ∅))
+       (k = 15 → R = { outSplitsCell r (rankOf 1 1), outOffCell r (rankOf 1 1), recvOffsetsCell r (rankOf 1 1) } ∧ W = ∅) ∧
+       (k ≠ 2 → k ≠ 3 → k ≠ 7 → k ≠ 8 → k ≠ 14 → k ≠ 15 → R = ∅ ∧ W = ∅))
   pEmitAt : ∀ r k, k < g.pEmit r → g.pEmitIdx r k < s.history.length ∧
     ∃ st, (repPushPlan p r)[k]? = some st ∧ s.history[g.pEmitIdx r k]? = some (.issued (pushCta r) st.emit)
   delivAt : ∀ tag, g.deliv tag = true →
@@ -1992,14 +2048,16 @@ private structure RepInv (p : Params) (w : CellWrites) (init : DistState) (g : G
       | .get s d => o.values = some ((List.range (p.count s d * p.H)).map (fun k => init.cell (p.sendDataCell s d k)))
       | _ => o.values = none)
   -- 4. Counter value equalities (QuietBalance + barriers)
-  cntPushDeliv : ∀ r, Counter.value (repairedLaunch p w).initialCount s.trace (.delivered (pushCta r)) = g.pushDelivCount r
-  cntMetaDeliv : ∀ r, Counter.value (repairedLaunch p w).initialCount s.trace (.delivered (metaCta r)) = g.metaDelivCount r
-  cntGridBar : ∀ r, Counter.value (repairedLaunch p w).initialCount s.trace (gridBar r) = g.gridBarCount r
-  cntIntraBar : ∀ n, Counter.value (repairedLaunch p w).initialCount s.trace (intraBar n) = g.intraBarCount n
-  cntPeBar : Counter.value (repairedLaunch p w).initialCount s.trace peBar = g.peBarCount
+  cntPushDeliv : ∀ r, Counter.value (repairedLaunch reach p w).initialCount s.trace (.delivered (pushCta r)) = g.pushDelivCount r
+  cntMetaDeliv : ∀ r, Counter.value (repairedLaunch reach p w).initialCount s.trace (.delivered (metaCta r)) = g.metaDelivCount r
+  cntGridBar : ∀ r, Counter.value (repairedLaunch reach p w).initialCount s.trace (gridBar r) = g.gridBarCount r
+  cntIntraBar : ∀ n, Counter.value (repairedLaunch reach p w).initialCount s.trace (intraBar n) = g.intraBarCount n
+  cntPeBar : Counter.value (repairedLaunch reach p w).initialCount s.trace peBar = g.peBarCount
   -- 5. The cross-agent causal ordering facts (append-only monotonic)
   ordGrid1 : ∀ r, 1 < g.pEmit r → 2 < g.mEmit r ∧ g.mEmitIdx r 2 < g.pEmitIdx r 1
-  ordGrid2 : ∀ r, 13 < g.pEmit r → 22 < g.mEmit r ∧ g.mEmitIdx r 22 < g.pEmitIdx r 13
+  ordGrid2 : ∀ r, 13 < g.pEmit r → 24 < g.mEmit r ∧ g.mEmitIdx r 24 < g.pEmitIdx r 13
+  ordIntra : ∀ (n : Fin 2) (a b : Fin 4), nodeOf a = n → nodeOf b = n → 23 < g.mEmit b →
+    22 < g.mEmit a ∧ g.mEmitIdx a 22 < g.mEmitIdx b 23
   ordMetaSplit : ∀ d r : Fin 4, 12 + 2 * r.val < g.mEmit d →
     g.deliv (.split r d) = true ∧ g.delivIdx (.split r d) < g.mEmitIdx d (12 + 2 * r.val)
   ordMetaOffset : ∀ d r : Fin 4, 13 + 2 * r.val < g.mEmit d →
@@ -2008,14 +2066,10 @@ private structure RepInv (p : Params) (w : CellWrites) (init : DistState) (g : G
     g.deliv (.data s d) = true ∧ g.delivIdx (.data s d) < g.pEmitIdx s 5
   ordPushQuiet1 : ∀ s d : Fin 4, nodeOf d = 1 → 10 < g.pEmit s →
     g.deliv (.data s d) = true ∧ g.delivIdx (.data s d) < g.pEmitIdx s 10
-  ordRelayWaitMeta : ∀ (d : Fin 4) (sn : Fin 2), (if sn = 0 then 24 else 26) < g.mEmit d →
-    let s := rankOf sn 0
-    let sigStep := if nodeOf d = 0 then 6 else 11
-    sigStep < g.pEmit s ∧ g.pEmitIdx s sigStep < g.mEmitIdx d (if sn = 0 then 24 else 26)
-  ordRelayWaitPush : ∀ (d : Fin 4) (sn : Fin 2), (if sn = 0 then 14 else 16) < g.pEmit d →
-    let s := rankOf sn 1
-    let sigStep := if nodeOf d = 0 then 6 else 11
-    sigStep < g.pEmit s ∧ g.pEmitIdx s sigStep < g.pEmitIdx d (if sn = 0 then 14 else 16)
+  ordRelayWait : ∀ (rl : Fin 4) (sn : Fin 2), (if sn = 0 then 20 else 21) < g.mEmit rl →
+    let s := rankOf sn (localRankOf rl)
+    let sigStep := if nodeOf rl = 0 then 6 else 11
+    sigStep < g.pEmit s ∧ g.pEmitIdx s sigStep < g.mEmitIdx rl (if sn = 0 then 20 else 21)
   -- 6. Memory value invariant (all 12 regions + exterior frame)
   memInSplits : ∀ r d, s.mem.cell (inSplitsCell r d) = .of .nat (p.count r d)
   memSendData : ∀ s0 d k, k < p.count s0 d * p.H → s.mem.cell (p.sendDataCell s0 d k) = init.cell (p.sendDataCell s0 d k)
@@ -2052,7 +2106,7 @@ private theorem counterValue_append_one (init : Counter → Nat) (tr : Trace) (x
   rw [List.foldl_append]
   rfl
 
-private theorem repInv_mEmitIdx_lt {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_mEmitIdx_lt {reach p w init g s} (inv : RepInv reach p w init g s)
     {r : Fin 4} {k₁ k₂ : Nat} (h12 : k₁ < k₂) (h2 : k₂ < g.mEmit r) :
     g.mEmitIdx r k₁ < g.mEmitIdx r k₂ := by
   induction k₂ with
@@ -2065,7 +2119,7 @@ private theorem repInv_mEmitIdx_lt {p w init g s} (inv : RepInv p w init g s)
     · subst hkm; exact hstep
     · exact Nat.lt_trans (ih (by omega) (by omega)) hstep
 
-private theorem repInv_pEmitIdx_lt {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_pEmitIdx_lt {reach p w init g s} (inv : RepInv reach p w init g s)
     {r : Fin 4} {k₁ k₂ : Nat} (h12 : k₁ < k₂) (h2 : k₂ < g.pEmit r) :
     g.pEmitIdx r k₁ < g.pEmitIdx r k₂ := by
   induction k₂ with
@@ -2078,7 +2132,7 @@ private theorem repInv_pEmitIdx_lt {p w init g s} (inv : RepInv p w init g s)
     · subst hkm; exact hstep
     · exact Nat.lt_trans (ih (by omega) (by omega)) hstep
 
-private theorem repInv_mSegIdx_lt {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_mSegIdx_lt {reach p w init g s} (inv : RepInv reach p w init g s)
     {r : Fin 4} {k₁ k₂ : Nat} (h12 : k₁ < k₂) (h2 : k₂ < g.mSeg r) :
     g.mSegIdx r k₁ < g.mSegIdx r k₂ := by
   induction k₂ with
@@ -2091,7 +2145,7 @@ private theorem repInv_mSegIdx_lt {p w init g s} (inv : RepInv p w init g s)
     · subst hkm; exact hstep
     · exact Nat.lt_trans (ih (by omega) (by omega)) hstep
 
-private theorem repInv_pSegIdx_lt {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_pSegIdx_lt {reach p w init g s} (inv : RepInv reach p w init g s)
     {r : Fin 4} {k₁ k₂ : Nat} (h12 : k₁ < k₂) (h2 : k₂ < g.pSeg r) :
     g.pSegIdx r k₁ < g.pSegIdx r k₂ := by
   induction k₂ with
@@ -2104,7 +2158,7 @@ private theorem repInv_pSegIdx_lt {p w init g s} (inv : RepInv p w init g s)
     · subst hkm; exact hstep
     · exact Nat.lt_trans (ih (by omega) (by omega)) hstep
 
-private theorem repInv_tagInitIdx_inj {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_tagInitIdx_inj {reach p w init g s} (inv : RepInv reach p w init g s)
     {t₁ t₂ : TxTag} (h1 : g.tagInit t₁ = true) (h2 : g.tagInit t₂ = true)
     (heq : g.tagInitIdx t₁ = g.tagInitIdx t₂) : t₁ = t₂ := by
   unfold Ghost.tagInit at h1 h2
@@ -2148,7 +2202,7 @@ private theorem repInv_tagInitIdx_inj {p w init g s} (inv : RepInv p w init g s)
       · exact Nat.ne_of_gt (repInv_mEmitIdx_lt inv hgt h1) heq
     exact TxTag.key_inj (hm1.trans hm2.symm) hr hk
 
-private theorem repInv_deliv_false_of_not_init {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_deliv_false_of_not_init {reach p w init g s} (inv : RepInv reach p w init g s)
     {tag : TxTag} (hni : g.tagInit tag = false) : g.deliv tag = false := by
   cases hd : g.deliv tag with
   | false => rfl
@@ -2156,7 +2210,7 @@ private theorem repInv_deliv_false_of_not_init {p w init g s} (inv : RepInv p w 
     have := (inv.delivAt tag hd).1
     rw [hni] at this; cases this
 
-private theorem repInv_tagInitIdx_lt_len {p w init g s} (inv : RepInv p w init g s)
+private theorem repInv_tagInitIdx_lt_len {reach p w init g s} (inv : RepInv reach p w init g s)
     {tag : TxTag} (hi : g.tagInit tag = true) : g.tagInitIdx tag < s.history.length := by
   unfold Ghost.tagInit at hi; simp only [decide_eq_true_eq] at hi
   unfold Ghost.tagInitIdx
@@ -2164,8 +2218,9 @@ private theorem repInv_tagInitIdx_lt_len {p w init g s} (inv : RepInv p w init g
   · exact (inv.pEmitAt tag.rank tag.initStep hi).1
   · exact (inv.mEmitAt tag.rank tag.initStep hi).1
 
-private theorem repInv_init (p : Params) (w : CellWrites) {init : DistState} (hinit : ValidInit p init) :
-    RepInv p w init Ghost.init ((repairedLaunch p w).initial init) where
+private theorem repInv_init (reach : ShmemReach) (p : Params) (w : CellWrites)
+    {init : DistState} (hinit : ValidInit p init) :
+    RepInv reach p w init Ghost.init ((repairedLaunch reach p w).initial init) where
   mBounds _ := by simp [Ghost.init]
   pBounds _ := by simp [Ghost.init]
   pcNone a ha := by simp [Launch.initial, repairedLaunch, d3Launch, ha]
@@ -2192,12 +2247,12 @@ private theorem repInv_init (p : Params) (w : CellWrites) {init : DistState} (hi
   cntPeBar := rfl
   ordGrid1 _ h := by simp [Ghost.init] at h
   ordGrid2 _ h := by simp [Ghost.init] at h
+  ordIntra _ _ _ _ _ h := by simp [Ghost.init] at h
   ordMetaSplit _ _ h := by simp [Ghost.init] at h
   ordMetaOffset _ _ h := by simp [Ghost.init] at h
   ordPushQuiet0 _ _ _ h := by simp [Ghost.init] at h
   ordPushQuiet1 _ _ _ h := by simp [Ghost.init] at h
-  ordRelayWaitMeta _ _ h := by simp [Ghost.init] at h
-  ordRelayWaitPush _ _ h := by simp [Ghost.init] at h
+  ordRelayWait _ _ h := by simp [Ghost.init] at h
   memInSplits r d := hinit.1 r d
   memSendData _ _ _ _ := rfl
   memPerNodeOff _ _ h := by simp [Ghost.init] at h
@@ -2214,15 +2269,15 @@ private theorem repInv_init (p : Params) (w : CellWrites) {init : DistState} (hi
   memOutputData _ _ _ _ h := by simp [Ghost.init] at h
   memFrame _ _ := rfl
 
-private theorem repMetaPlan_seg_spec (p : Params) (r : Fin 4) (k : Nat) (σ : DistState) :
-    let seg := ((repairedLaunch p w).program (metaCta r)).segment k
+private theorem repMetaPlan_seg_spec (reach : ShmemReach) (p : Params) (r : Fin 4) (k : Nat) (σ : DistState) :
+    let seg := ((repairedLaunch reach p w).program (metaCta r)).segment k
     (k = 2 → seg = buildMetaSeg r) ∧
     (k = 20 → seg = computeOutMetaSeg r) ∧
-    (k = 24 → seg = readMetaForPullSeg r (rankOf 0 0)) ∧
-    (k = 26 → seg = readMetaForPullSeg r (rankOf 1 0)) ∧
-    (k ≠ 2 → k ≠ 20 → k ≠ 24 → k ≠ 26 → seg = idleSeg (metaCta r)) := by
+    (k = 26 → seg = readMetaForPullSeg r (rankOf 0 0)) ∧
+    (k = 27 → seg = readMetaForPullSeg r (rankOf 1 0)) ∧
+    (k ≠ 2 → k ≠ 20 → k ≠ 26 → k ≠ 27 → seg = idleSeg (metaCta r)) := by
   dsimp only [repairedLaunch, d3Launch]
-  have hpl : planOf true true p (metaCta r) = repMetaPlan p r := by simp [planOf]
+  have hpl : planOf true true p (metaCta r) true = repMetaPlan p r := by simp [planOf]
   rw [hpl]
   by_cases hlt : k < 33
   · interval_cases k <;> simp [repMetaPlan, metaPlan, mkStep]
@@ -2231,19 +2286,19 @@ private theorem repMetaPlan_seg_spec (p : Params) (r : Fin 4) (k : Nat) (σ : Di
     rw [hnone]
     refine ⟨by omega, by omega, by omega, by omega, fun _ _ _ _ => rfl⟩
 
-private theorem repPushPlan_seg_spec (p : Params) (r : Fin 4) (k : Nat) :
-    let seg := ((repairedLaunch p w).program (pushCta r)).segment k
+private theorem repPushPlan_seg_spec (reach : ShmemReach) (p : Params) (r : Fin 4) (k : Nat) :
+    let seg := ((repairedLaunch reach p w).program (pushCta r)).segment k
     (k = 2 → seg = readMetaForPushSeg r (rankOf 0 0)) ∧
     (k = 3 → seg = readMetaForPushSeg r (rankOf 0 1)) ∧
     (k = 7 → seg = readMetaForPushSeg r (rankOf 1 0)) ∧
     (k = 8 → seg = readMetaForPushSeg r (rankOf 1 1)) ∧
     (k = 14 → seg = readMetaForPullSeg r (rankOf 0 1)) ∧
-    (k = 16 → seg = readMetaForPullSeg r (rankOf 1 1)) ∧
-    (k ≠ 2 → k ≠ 3 → k ≠ 7 → k ≠ 8 → k ≠ 14 → k ≠ 16 → seg = idleSeg (pushCta r)) := by
+    (k = 15 → seg = readMetaForPullSeg r (rankOf 1 1)) ∧
+    (k ≠ 2 → k ≠ 3 → k ≠ 7 → k ≠ 8 → k ≠ 14 → k ≠ 15 → seg = idleSeg (pushCta r)) := by
   dsimp only [repairedLaunch, d3Launch]
-  have hpl : planOf true true p (pushCta r) = repPushPlan p r := by simp [planOf]
+  have hpl : planOf true true p (pushCta r) true = repPushPlan p r := by simp [planOf]
   rw [hpl]
-  by_cases hlt : k < 21
+  by_cases hlt : k < 19
   · interval_cases k <;> simp [repPushPlan, pushPlan, mkStep]
   · have hnone : (repPushPlan p r)[k]? = none :=
       List.getElem?_eq_none (by simpa [repPushPlan_length] using Nat.le_of_not_lt hlt)
@@ -2268,15 +2323,15 @@ private theorem mem_writtenCell_of_computeOutMeta (p : Params) (r : Fin 4) {q : 
   · exact Or.inl ⟨r, s, by tauto⟩
   · exact Or.inl ⟨r, s, by tauto⟩
 
-private theorem repInv_step_segment {p w init g s a pc seg mem}
-    (inv : RepInv p w init g s)
+private theorem repInv_step_segment {reach p w init g s a pc seg mem}
+    (inv : RepInv reach p w init g s)
     (atPC : s.pc a = some (.ready pc))
-    (code : seg = ((repairedLaunch p w).program a).segment pc)
+    (code : seg = ((repairedLaunch reach p w).program a).segment pc)
     (success : seg.run s.mem = some mem) :
-    ∃ g', RepInv p w init g' { s with
+    ∃ g', RepInv reach p w init g' { s with
       mem := mem
       history := s.history ++ [.segment a (seg.reads s.mem) (seg.writes s.mem)]
-      pc := Function.update s.pc a ((((repairedLaunch p w).program a).next pc s.mem).cursor) } := by
+      pc := Function.update s.pc a ((((repairedLaunch reach p w).program a).next pc s.mem).cursor) } := by
   cases hr : agentRole a with
   | none =>
     have := inv.pcNone a hr; rw [atPC] at this; cases this
@@ -2292,7 +2347,7 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
         · rw [atPC] at h2; cases h2
         · rw [atPC] at h2; cases h2
       rcases hpc with ⟨hpEq, rfl⟩
-      have hspec := repPushPlan_seg_spec (w := w) p r (g.pEmit r)
+      have hspec := repPushPlan_seg_spec (w := w) reach p r (g.pEmit r)
       have hmemEq : mem = s.mem := by
         rw [code] at success
         by_cases h2 : g.pEmit r = 2
@@ -2305,9 +2360,9 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
         · rw [hspec.2.2.2.1 h8] at success; cases success; rfl
         by_cases h14 : g.pEmit r = 14
         · rw [hspec.2.2.2.2.1 h14] at success; cases success; rfl
-        by_cases h16 : g.pEmit r = 16
-        · rw [hspec.2.2.2.2.2.1 h16] at success; cases success; rfl
-        rw [hspec.2.2.2.2.2.2 h2 h3 h7 h8 h14 h16] at success; cases success; rfl
+        by_cases h15 : g.pEmit r = 15
+        · rw [hspec.2.2.2.2.2.1 h15] at success; cases success; rfl
+        rw [hspec.2.2.2.2.2.2 h2 h3 h7 h8 h14 h15] at success; cases success; rfl
       subst hmemEq
       let g' : Ghost := { g with
         pSeg := Function.update g.pSeg r (g.pEmit r + 1)
@@ -2334,16 +2389,16 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
               simp only [Function.update_self, repairedLaunch, d3Launch, planOf, agentRole_pushCta,
                 Bool.false_eq_true, ↓reduceIte]
               have hle := (inv.pBounds r').2.2
-              by_cases hlt : g.pEmit r' < 21
+              by_cases hlt : g.pEmit r' < 19
               · right; left
                 have hlen : g.pEmit r' < (repPushPlan p r').length := by simpa [repPushPlan_length] using hlt
                 refine ⟨trivial, hlt, (repPushPlan p r')[g.pEmit r'], List.getElem?_eq_getElem hlen, ?_⟩
                 simp [List.getElem?_eq_getElem hlen, Next.cursor]
               · right; right
-                have heq21 : g.pEmit r' = 21 := by omega
-                have hnone : (repPushPlan p r')[21]? = none := by
+                have heq19 : g.pEmit r' = 19 := by omega
+                have hnone : (repPushPlan p r')[19]? = none := by
                   rw [List.getElem?_eq_none_iff]; simp [repPushPlan_length]
-                simp [heq21, hnone, Next.cursor]
+                simp [heq19, hnone, Next.cursor]
             · simp only [Function.update_of_ne h]
               have hne : pushCta r' ≠ pushCta r := by
                 intro heq; simp [pushCta] at heq; exact h (Fin.ext heq)
@@ -2367,8 +2422,8 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
                         fun h7 => by rw [hspec.2.2.1 h7]; simp [readMetaForPushSeg, readOnlySeg],
                         fun h8 => by rw [hspec.2.2.2.1 h8]; simp [readMetaForPushSeg, readOnlySeg],
                         fun h14 => by rw [hspec.2.2.2.2.1 h14]; simp [readMetaForPullSeg, readOnlySeg],
-                        fun h16 => by rw [hspec.2.2.2.2.2.1 h16]; simp [readMetaForPullSeg, readOnlySeg],
-                        fun h2 h3 h7 h8 h14 h16 => by rw [hspec.2.2.2.2.2.2 h2 h3 h7 h8 h14 h16]; exact ⟨rfl, rfl⟩⟩
+                        fun h15 => by rw [hspec.2.2.2.2.2.1 h15]; simp [readMetaForPullSeg, readOnlySeg],
+                        fun h2 h3 h7 h8 h14 h15 => by rw [hspec.2.2.2.2.2.2 h2 h3 h7 h8 h14 h15]; exact ⟨rfl, rfl⟩⟩
               · simp only [Function.update_of_ne hkEq]
                 have hkOld : k < g.pSeg r' := by omega
                 obtain ⟨hlt, R, W, hat, hspec'⟩ := inv.pSegAt r' k hkOld
@@ -2428,12 +2483,12 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
           cntPeBar := by rw [htr]; exact inv.cntPeBar
           ordGrid1 := inv.ordGrid1
           ordGrid2 := inv.ordGrid2
+          ordIntra := inv.ordIntra
           ordMetaSplit := inv.ordMetaSplit
           ordMetaOffset := inv.ordMetaOffset
           ordPushQuiet0 := inv.ordPushQuiet0
           ordPushQuiet1 := inv.ordPushQuiet1
-          ordRelayWaitMeta := inv.ordRelayWaitMeta
-          ordRelayWaitPush := inv.ordRelayWaitPush
+          ordRelayWait := inv.ordRelayWait
           memInSplits := inv.memInSplits
           memSendData := inv.memSendData
           memPerNodeOff := inv.memPerNodeOff
@@ -2455,7 +2510,7 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
         · rw [atPC] at h2; cases h2
         · rw [atPC] at h2; cases h2
       rcases hpc with ⟨hmEq, rfl⟩
-      have hspec := repMetaPlan_seg_spec (w := w) p r (g.mEmit r) s.mem
+      have hspec := repMetaPlan_seg_spec (w := w) reach p r (g.mEmit r) s.mem
       let g' : Ghost := { g with
         mSeg := Function.update g.mSeg r (g.mEmit r + 1)
         mSegIdx := Function.update g.mSegIdx r (Function.update (g.mSegIdx r) (g.mEmit r) s.history.length) }
@@ -2474,11 +2529,11 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
         · rw [hspec.1 h2] at success; cases success; exact buildMetaState_frame r s.mem (hnb h2)
         by_cases h20 : g.mEmit r = 20
         · rw [hspec.2.1 h20] at success; cases success; exact computeOutMetaState_frame r s.mem (hnc h20)
-        by_cases h24 : g.mEmit r = 24
-        · rw [hspec.2.2.1 h24] at success; cases success; rfl
         by_cases h26 : g.mEmit r = 26
-        · rw [hspec.2.2.2.1 h26] at success; cases success; rfl
-        rw [hspec.2.2.2.2 h2 h20 h24 h26] at success; cases success; rfl
+        · rw [hspec.2.2.1 h26] at success; cases success; rfl
+        by_cases h27 : g.mEmit r = 27
+        · rw [hspec.2.2.2.1 h27] at success; cases success; rfl
+        rw [hspec.2.2.2.2 h2 h20 h26 h27] at success; cases success; rfl
       refine
         { mBounds := fun r' => by
             dsimp [g']; by_cases h : r' = r
@@ -2520,9 +2575,9 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
                 rw [code]
                 refine ⟨fun h2 => by rw [hspec.1 h2]; exact ⟨rfl, rfl⟩,
                         fun h20 => by rw [hspec.2.1 h20]; exact ⟨rfl, rfl⟩,
-                        fun h24 => by rw [hspec.2.2.1 h24]; simp [readMetaForPullSeg, readOnlySeg],
-                        fun h26 => by rw [hspec.2.2.2.1 h26]; simp [readMetaForPullSeg, readOnlySeg],
-                        fun h2 h20 h24 h26 => by rw [hspec.2.2.2.2 h2 h20 h24 h26]; exact ⟨rfl, rfl⟩⟩
+                        fun h26 => by rw [hspec.2.2.1 h26]; simp [readMetaForPullSeg, readOnlySeg],
+                        fun h27 => by rw [hspec.2.2.2.1 h27]; simp [readMetaForPullSeg, readOnlySeg],
+                        fun h2 h20 h26 h27 => by rw [hspec.2.2.2.2 h2 h20 h26 h27]; exact ⟨rfl, rfl⟩⟩
               · simp only [Function.update_of_ne hkEq]
                 have hkOld : k < g.mSeg r' := by omega
                 obtain ⟨hlt, R, W, hat, hspec'⟩ := inv.mSegAt r' k hkOld
@@ -2588,12 +2643,12 @@ private theorem repInv_step_segment {p w init g s a pc seg mem}
           cntPeBar := by rw [htr]; exact inv.cntPeBar
           ordGrid1 := inv.ordGrid1
           ordGrid2 := inv.ordGrid2
+          ordIntra := inv.ordIntra
           ordMetaSplit := inv.ordMetaSplit
           ordMetaOffset := inv.ordMetaOffset
           ordPushQuiet0 := inv.ordPushQuiet0
           ordPushQuiet1 := inv.ordPushQuiet1
-          ordRelayWaitMeta := inv.ordRelayWaitMeta
-          ordRelayWaitPush := inv.ordRelayWaitPush
+          ordRelayWait := inv.ordRelayWait
           memInSplits := fun r' d => by
             rw [hmemOther _ (fun _ ⟨_, h⟩ => by rcases h with h | h <;> simp [inSplitsCell, perNodeOffCell, inOffCell] at h)
               (fun _ ⟨_, h⟩ => by rcases h with h | h <;> simp [inSplitsCell, outSplitsCell, outOffCell] at h)]
@@ -2716,18 +2771,19 @@ private theorem metaPlan_fire_classify (p : Params) (r : Fin 4) {k : Nat} (hk : 
     (∀ b, st.emit.event.bump? = some b →
       (k = 0 ∧ b = ⟨peBar, .add, 1, .shmem .release⟩) ∨
       (k = 2 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∨
-      (k = 20 ∧ b = ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩) ∨
-      (k = 22 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∨
+      (k = 22 ∧ b = ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩) ∨
+      (k = 24 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∨
       (k = 29 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∨
       (k = 31 ∧ b = ⟨peBar, .add, 1, .shmem .release⟩)) ∧
     (k = 0 ∨ k = 31 → st.emit.event.bump? = some ⟨peBar, .add, 1, .shmem .release⟩) ∧
-    (k = 2 ∨ k = 22 ∨ k = 29 → st.emit.event.bump? = some ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∧
-    (k = 20 → st.emit.event.bump? = some ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩) ∧
+    (k = 2 ∨ k = 24 ∨ k = 29 → st.emit.event.bump? = some ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∧
+    (k = 22 → st.emit.event.bump? = some ⟨intraBar (nodeOf r), .add, 1, .atomic .sys .release⟩) ∧
     (∀ s : Fin 4, k = 12 + 2 * s.val → st.emit.event = .wait (.word (metaSigCell r s 0)) .ge 1 (.shmem .acquire)) ∧
     (∀ s : Fin 4, k = 13 + 2 * s.val → st.emit.event = .wait (.word (metaSigCell r s 1)) .ge 1 (.shmem .acquire)) ∧
-    (k = 24 → st.emit.event = .wait (.word (relaySigCell (rankOf (nodeOf r) 0) 0)) .ge 1 (.shmem .acquire)) ∧
-    (k = 26 → st.emit.event = .wait (.word (relaySigCell (rankOf (nodeOf r) 0) 1)) .ge 1 (.shmem .acquire)) := by
-  refine ⟨?_, metaPlan_fire_init_of_tag p r hst, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    (k = 20 → st.emit.event = .wait (.word (relaySigCell r 0)) .ge 1 (.shmem .acquire)) ∧
+    (k = 21 → st.emit.event = .wait (.word (relaySigCell r 1)) .ge 1 (.shmem .acquire)) ∧
+    (k = 23 → st.emit.event = .wait (intraBar (nodeOf r)) .ge 2 (.atomic .sys .acquire)) := by
+  refine ⟨?_, metaPlan_fire_init_of_tag p r hst, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · interval_cases k <;>
       (simp only [repMetaPlan, metaPlan, mkStep, waitMode, ↓reduceIte,
         List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
@@ -2777,8 +2833,12 @@ private theorem metaPlan_fire_classify (p : Params) (r : Fin 4) {k : Nat} (hk : 
     simp only [repMetaPlan, metaPlan, mkStep, waitMode, ↓reduceIte,
       List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.some.injEq] at hst; subst hst; rfl
+  · rintro rfl
+    simp only [repMetaPlan, metaPlan, mkStep, waitMode, ↓reduceIte,
+      List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
+      Option.some.injEq] at hst; subst hst; rfl
 
-private theorem pushPlan_fire_classify (p : Params) (r : Fin 4) {k : Nat} (hk : k < 21)
+private theorem pushPlan_fire_classify (p : Params) (r : Fin 4) {k : Nat} (hk : k < 19)
     {st : PlanStep} (hst : (repPushPlan p r)[k]? = some st) :
     (∀ t, st.emit.event = .initiate t →
       ∃ tag : TxTag, tag.isMeta = false ∧ tag.rank = r ∧ tag.initStep = k ∧ tag.transfer p = t) ∧
@@ -2789,17 +2849,15 @@ private theorem pushPlan_fire_classify (p : Params) (r : Fin 4) {k : Nat} (hk : 
       (k = 6 ∧ b = ⟨.word (relaySigCell (relayOf r 0) (nodeOf r)), .add, 1, .shmem .release⟩) ∨
       (k = 11 ∧ b = ⟨.word (relaySigCell (relayOf r 1) (nodeOf r)), .add, 1, .shmem .release⟩) ∨
       (k = 12 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∨
-      (k = 19 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩)) ∧
-    (k = 0 ∨ k = 12 ∨ k = 19 → st.emit.event.bump? = some ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∧
+      (k = 17 ∧ b = ⟨gridBar r, .add, 1, .atomic .gpu .release⟩)) ∧
+    (k = 0 ∨ k = 12 ∨ k = 17 → st.emit.event.bump? = some ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∧
     (k = 1 → st.emit.event = .wait (gridBar r) .ge 2 (.atomic .gpu .acquire)) ∧
     (k = 5 → st.emit.event = .wait (.delivered (pushCta r)) .ge 2 (.shmem .acquire)) ∧
     (k = 10 → st.emit.event = .wait (.delivered (pushCta r)) .ge 4 (.shmem .acquire)) ∧
-    (k = 13 → st.emit.event = .wait (gridBar r) .ge 4 (.atomic .gpu .acquire)) ∧
-    (k = 14 → st.emit.event = .wait (.word (relaySigCell (rankOf (nodeOf r) 1) 0)) .ge 1 (.shmem .acquire)) ∧
-    (k = 16 → st.emit.event = .wait (.word (relaySigCell (rankOf (nodeOf r) 1) 1)) .ge 1 (.shmem .acquire)) := by
-  refine ⟨?_, pushPlan_fire_init_of_tag p r hst, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    (k = 13 → st.emit.event = .wait (gridBar r) .ge 4 (.atomic .gpu .acquire)) := by
+  refine ⟨?_, pushPlan_fire_init_of_tag p r hst, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · interval_cases k <;>
-      (simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+      (simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
         List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
         Option.some.injEq] at hst; subst hst; intro t ht; cases ht)
     · exact ⟨.data r (rankOf 0 0), rfl, rfl, rfl, rfl⟩
@@ -2809,36 +2867,28 @@ private theorem pushPlan_fire_classify (p : Params) (r : Fin 4) {k : Nat} (hk : 
     · exact ⟨.get (rankOf 0 1) r, rfl, rfl, rfl, rfl⟩
     · exact ⟨.get (rankOf 1 1) r, rfl, rfl, rfl, rfl⟩
   · interval_cases k <;>
-      (simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+      (simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
         List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
         Option.some.injEq] at hst; subst hst; intro b hb; simp [Event.bump?] at hb)
     all_goals (subst hb; simp)
   · rintro (rfl | rfl | rfl) <;>
-      (simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+      (simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
         List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
         Option.some.injEq] at hst; subst hst; rfl)
   · rintro rfl
-    simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+    simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
       List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.some.injEq] at hst; subst hst; rfl
   · rintro rfl
-    simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+    simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
       List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.some.injEq] at hst; subst hst; rfl
   · rintro rfl
-    simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+    simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
       List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.some.injEq] at hst; subst hst; rfl
   · rintro rfl
-    simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
-      List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
-      Option.some.injEq] at hst; subst hst; rfl
-  · rintro rfl
-    simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
-      List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
-      Option.some.injEq] at hst; subst hst; rfl
-  · rintro rfl
-    simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+    simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
       List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.some.injEq] at hst; subst hst; rfl
 
@@ -2865,7 +2915,7 @@ private theorem relayOf_src_eq (d : Fin 4) (sn lr : Fin 2) :
 
 private theorem gridBarCount_update_push (g : Ghost) (r r' : Fin 4) (idx : Fin 4 → Nat → Nat) :
     Ghost.gridBarCount { g with pEmit := Function.update g.pEmit r (g.pEmit r + 1), pEmitIdx := idx } r' =
-      g.gridBarCount r' + if r' = r ∧ (g.pEmit r = 0 ∨ g.pEmit r = 12 ∨ g.pEmit r = 19) then 1 else 0 := by
+      g.gridBarCount r' + if r' = r ∧ (g.pEmit r = 0 ∨ g.pEmit r = 12 ∨ g.pEmit r = 17) then 1 else 0 := by
   unfold Ghost.gridBarCount
   by_cases hr : r' = r
   · subst hr; simp only [Function.update_self, true_and]
@@ -2873,30 +2923,30 @@ private theorem gridBarCount_update_push (g : Ghost) (r r' : Fin 4) (idx : Fin 4
     · simp [h0]
     by_cases h12 : g.pEmit r' = 12
     · simp [h12]
-    by_cases h19 : g.pEmit r' = 19
-    · simp [h19]
+    by_cases h17 : g.pEmit r' = 17
+    · simp [h17]
     have c0 : (0 < g.pEmit r' + 1) ↔ (0 < g.pEmit r') := by omega
     have c12 : (12 < g.pEmit r' + 1) ↔ (12 < g.pEmit r') := by omega
-    have c19 : (19 < g.pEmit r' + 1) ↔ (19 < g.pEmit r') := by omega
-    simp [h0, h12, h19, c0, c12, c19]
+    have c17 : (17 < g.pEmit r' + 1) ↔ (17 < g.pEmit r') := by omega
+    simp [h0, h12, h17, c0, c12, c17]
   · simp [Function.update_of_ne hr, hr]
 
 private theorem gridBarCount_update_meta (g : Ghost) (r r' : Fin 4) (idx : Fin 4 → Nat → Nat) :
     Ghost.gridBarCount { g with mEmit := Function.update g.mEmit r (g.mEmit r + 1), mEmitIdx := idx } r' =
-      g.gridBarCount r' + if r' = r ∧ (g.mEmit r = 2 ∨ g.mEmit r = 22 ∨ g.mEmit r = 29) then 1 else 0 := by
+      g.gridBarCount r' + if r' = r ∧ (g.mEmit r = 2 ∨ g.mEmit r = 24 ∨ g.mEmit r = 29) then 1 else 0 := by
   unfold Ghost.gridBarCount
   by_cases hr : r' = r
   · subst hr; simp only [Function.update_self, true_and]
     by_cases h2 : g.mEmit r' = 2
     · simp [h2]; omega
-    by_cases h22 : g.mEmit r' = 22
-    · simp [h22]; omega
+    by_cases h24 : g.mEmit r' = 24
+    · simp [h24]; omega
     by_cases h29 : g.mEmit r' = 29
     · simp [h29]; omega
     have c2 : (2 < g.mEmit r' + 1) ↔ (2 < g.mEmit r') := by omega
-    have c22 : (22 < g.mEmit r' + 1) ↔ (22 < g.mEmit r') := by omega
+    have c24 : (24 < g.mEmit r' + 1) ↔ (24 < g.mEmit r') := by omega
     have c29 : (29 < g.mEmit r' + 1) ↔ (29 < g.mEmit r') := by omega
-    simp [h2, h22, h29, c2, c22, c29]
+    simp [h2, h24, h29, c2, c24, c29]
   · simp [Function.update_of_ne hr, hr]
 
 private theorem peBar_ne_gridBar (r : Fin 4) : peBar ≠ gridBar r := by
@@ -2916,15 +2966,15 @@ private theorem fin2_cases (n : Fin 2) : n = 0 ∨ n = 1 := by
 
 private theorem intraBarCount_update_meta (g : Ghost) (r : Fin 4) (n : Fin 2) (idx : Fin 4 → Nat → Nat) :
     Ghost.intraBarCount { g with mEmit := Function.update g.mEmit r (g.mEmit r + 1), mEmitIdx := idx } n =
-      g.intraBarCount n + if nodeOf r = n ∧ g.mEmit r = 20 then 1 else 0 := by
+      g.intraBarCount n + if nodeOf r = n ∧ g.mEmit r = 22 then 1 else 0 := by
   unfold Ghost.intraBarCount
-  by_cases h20 : g.mEmit r = 20
+  by_cases h22 : g.mEmit r = 22
   · rcases fin4_cases r with rfl | rfl | rfl | rfl <;>
     rcases fin2_cases n with rfl | rfl <;>
-    simp [nodeOf, rankOf, Function.update_apply, h20] <;> (try omega)
+    simp [nodeOf, rankOf, Function.update_apply, h22] <;> (try omega)
   · rcases fin4_cases r with rfl | rfl | rfl | rfl <;>
     rcases fin2_cases n with rfl | rfl <;>
-    (simp [nodeOf, rankOf, Function.update_apply, h20]; try (split_ifs <;> omega))
+    (simp [nodeOf, rankOf, Function.update_apply, h22]; try (split_ifs <;> omega))
 
 private theorem peBarCount_update_meta (g : Ghost) (r : Fin 4) (idx : Fin 4 → Nat → Nat) :
     Ghost.peBarCount { g with mEmit := Function.update g.mEmit r (g.mEmit r + 1), mEmitIdx := idx } =
@@ -2981,12 +3031,12 @@ private theorem metaDelivCount_update (g : Ghost) (tag : TxTag) (hdFalse : g.del
         simp [Function.update_apply, localRankOf, hdFalse] <;> omega
     · simp [Function.update_apply, hd, Ne.symm hd]
 
-private theorem repInv_step_fire_push {p w init g s r h tl k final values}
-    (inv : RepInv p w init g s)
+private theorem repInv_step_fire_push {reach p w init g s r h tl k final values}
+    (inv : RepInv reach p w init g s)
     (atPC : s.pc (pushCta r) = some (.waiting h tl k))
-    (events : FireGroup (repairedLaunch p w) (pushCta r) s.toMachine (h :: tl) final values) :
-    ∃ g', RepInv p w init g' { final with pc := Function.update s.pc (pushCta r) (some (.ready (k values))) } := by
-      have hpc : g.pSeg r = g.pEmit r + 1 ∧ g.pEmit r < 21 ∧
+    (events : FireGroup (repairedLaunch reach p w) (pushCta r) s.toMachine (h :: tl) final values) :
+    ∃ g', RepInv reach p w init g' { final with pc := Function.update s.pc (pushCta r) (some (.ready (k values))) } := by
+      have hpc : g.pSeg r = g.pEmit r + 1 ∧ g.pEmit r < 19 ∧
           ∃ st, (repPushPlan p r)[g.pEmit r]? = some st ∧ st.emit = h ∧ tl = [] ∧ k = (fun _ => g.pEmit r + 1) := by
         rcases inv.pcPush r with ⟨_, h2⟩ | ⟨h1, hlt, st, hst, h2⟩ | ⟨_, _, h2⟩
         · rw [atPC] at h2; cases h2
@@ -2997,7 +3047,7 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
       | @cons _ _ mem pend _ _ _ _ _ _ _ fire rest =>
         cases rest
         have hcls := pushPlan_fire_classify p r hpLt hst
-        have hact : em.actor = pushCta r := (pushPlan_seg_sound true true p r ⟨stSeg, em⟩ (List.mem_of_getElem? hst)).2.2
+        have hact : em.actor = pushCta r := (pushPlan_seg_sound true p r ⟨stSeg, em⟩ (List.mem_of_getElem? hst)).2.2
         have htr : Machine.trace { mem := mem, history := s.history ++ [.issued (pushCta r) em], pending := pend } =
             s.trace ++ [(pushCta r, em.event)] := by
           simp [Machine.trace, List.filterMap_append, Occurrence.event?, hact]
@@ -3216,14 +3266,17 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                           simp [TxTag.isMeta] at hm; omega
                         have hrEq : d0 = r := hr'
                         subst hrEq
-                        have hstep : g.pEmit d0 = if nodeOf s0 = 0 then 15 else 17 := by
+                        have hstep : g.pEmit d0 = if nodeOf s0 = 0 then 14 else 15 := by
                           simp [TxTag.initStep, hlr] at hst'; omega
-                        have hw : (if nodeOf s0 = 0 then 14 else 16) < g.pEmit d0 := by
-                          cases hn : nodeOf s0 using Fin.cases <;> simp_all
-                        have hrel := inv.ordRelayWaitPush d0 (nodeOf s0) hw
-                        have hsEq : rankOf (nodeOf s0) 1 = s0 := by
-                          fin_cases s0 <;> simp [localRankOf] at hlr <;> rfl
-                        rw [hsEq] at hrel
+                        have hp13 : 13 < g.pEmit d0 := by split_ifs at hstep <;> omega
+                        have hm24 := (inv.ordGrid2 d0 hp13).1
+                        let rl := relayOf s0 (nodeOf d0)
+                        have hndRl : nodeOf rl = nodeOf d0 := by simp [rl, relayOf]
+                        have hm22 := (inv.ordIntra (nodeOf d0) rl d0 hndRl rfl (by omega)).1
+                        have hrel := inv.ordRelayWait rl (nodeOf s0) (by split_ifs <;> omega)
+                        have hsEq : rankOf (nodeOf s0) (localRankOf rl) = s0 := by
+                          simp [rl, relayOf]
+                        rw [hsEq, hndRl] at hrel
                         cases hnd : nodeOf d0 using Fin.cases with
                         | zero =>
                           simp only [hnd, ↓reduceIte] at hrel
@@ -3259,10 +3312,10 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
               | none =>
                 have h0 : g.pEmit r ≠ 0 := fun h0 => by have := hcls.2.2.2.1 (Or.inl h0); rw [hb] at this; cases this
                 have h12 : g.pEmit r ≠ 12 := fun h12 => by have := hcls.2.2.2.1 (Or.inr (Or.inl h12)); rw [hb] at this; cases this
-                have h19 : g.pEmit r ≠ 19 := fun h19 => by have := hcls.2.2.2.1 (Or.inr (Or.inr h19)); rw [hb] at this; cases this
-                simp [h0, h12, h19]
+                have h17 : g.pEmit r ≠ 17 := fun h17 => by have := hcls.2.2.2.1 (Or.inr (Or.inr h17)); rw [hb] at this; cases this
+                simp [h0, h12, h17]
               | some b =>
-                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h6, rfl⟩ | ⟨h11, rfl⟩ | ⟨h12, rfl⟩ | ⟨h19, rfl⟩
+                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h6, rfl⟩ | ⟨h11, rfl⟩ | ⟨h12, rfl⟩ | ⟨h17, rfl⟩
                 · by_cases hr' : r' = r
                   · subst hr'; simp [h0, SignalOp.apply]
                   · have hne : gridBar r ≠ gridBar r' := fun heq => by simp [gridBar] at heq; exact hr' (Fin.ext heq.symm)
@@ -3274,7 +3327,7 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                   · have hne : gridBar r ≠ gridBar r' := fun heq => by simp [gridBar] at heq; exact hr' (Fin.ext heq.symm)
                     simp [hne, hr']
                 · by_cases hr' : r' = r
-                  · subst hr'; simp [h19, SignalOp.apply]
+                  · subst hr'; simp [h17, SignalOp.apply]
                   · have hne : gridBar r ≠ gridBar r' := fun heq => by simp [gridBar] at heq; exact hr' (Fin.ext heq.symm)
                     simp [hne, hr']
             cntIntraBar := fun n => by
@@ -3309,7 +3362,7 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                   | wait _ _ _ _ _ old hread hena =>
                     simp only [Event.wait.injEq] at hev
                     obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-                    have hcnt : Counter.value (repairedLaunch p w).initialCount s.trace (gridBar r') = old := by
+                    have hcnt : Counter.value (repairedLaunch reach p w).initialCount s.trace (gridBar r') = old := by
                       simpa [Machine.count?, gridBar] using hread
                     rw [inv.cntGridBar r'] at hcnt; subst hcnt
                     simp only [Cmp.holds, Ghost.gridBarCount, h1] at hena
@@ -3324,21 +3377,22 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
               · subst hr'; simp only [Function.update_self] at hgt ⊢
                 by_cases h13 : g.pEmit r' = 13
                 · rw [h13, Function.update_self]
-                  have hev := hcls.2.2.2.2.2.2.2.1 h13
+                  have hev := hcls.2.2.2.2.2.2.2 h13
                   cases fire with
                   | wait _ _ _ _ _ old hread hena =>
                     simp only [Event.wait.injEq] at hev
                     obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-                    have hcnt : Counter.value (repairedLaunch p w).initialCount s.trace (gridBar r') = old := by
+                    have hcnt : Counter.value (repairedLaunch reach p w).initialCount s.trace (gridBar r') = old := by
                       simpa [Machine.count?, gridBar] using hread
                     rw [inv.cntGridBar r'] at hcnt; subst hcnt
                     simp only [Cmp.holds, Ghost.gridBarCount, h13] at hena
-                    have hm22 : 22 < g.mEmit r' := by split_ifs at hena <;> omega
-                    exact ⟨hm22, (inv.mEmitAt r' 22 hm22).1⟩
+                    have hm24 : 24 < g.mEmit r' := by split_ifs at hena <;> omega
+                    exact ⟨hm24, (inv.mEmitAt r' 24 hm24).1⟩
                   | load | store | update | fence | bump | discardAdd | initiate => cases hev
                 · rw [Function.update_of_ne (by omega : (13 : Nat) ≠ g.pEmit r')]
                   exact inv.ordGrid2 r' (by omega)
               · simp only [Function.update_of_ne hr'] at hgt ⊢; exact inv.ordGrid2 r' hgt
+            ordIntra := inv.ordIntra
             ordMetaSplit := inv.ordMetaSplit
             ordMetaOffset := inv.ordMetaOffset
             ordPushQuiet0 := fun s0 d0 hnd hgt => by
@@ -3351,7 +3405,7 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                   | wait _ _ _ _ _ old hread hena =>
                     simp only [Event.wait.injEq] at hev
                     obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-                    have hcnt : Counter.value (repairedLaunch p w).initialCount s.trace (.delivered (pushCta s0)) = old := by
+                    have hcnt : Counter.value (repairedLaunch reach p w).initialCount s.trace (.delivered (pushCta s0)) = old := by
                       simpa [Machine.count?] using hread
                     rw [inv.cntPushDeliv s0] at hcnt; subst hcnt
                     have hnd2 : g.deliv (.data s0 2) = false :=
@@ -3391,7 +3445,7 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                   | wait _ _ _ _ _ old hread hena =>
                     simp only [Event.wait.injEq] at hev
                     obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-                    have hcnt : Counter.value (repairedLaunch p w).initialCount s.trace (.delivered (pushCta s0)) = old := by
+                    have hcnt : Counter.value (repairedLaunch reach p w).initialCount s.trace (.delivered (pushCta s0)) = old := by
                       simpa [Machine.count?] using hread
                     rw [inv.cntPushDeliv s0] at hcnt; subst hcnt
                     have hng1 : g.deliv (.get 1 s0) = false :=
@@ -3417,72 +3471,15 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                 · rw [Function.update_of_ne (by omega : (10 : Nat) ≠ g.pEmit s0)]
                   exact inv.ordPushQuiet1 s0 d0 hnd (by omega)
               · simp only [Function.update_of_ne hs] at hgt ⊢; exact inv.ordPushQuiet1 s0 d0 hnd hgt
-            ordRelayWaitMeta := fun d0 sn hgt => by
-              obtain ⟨h1, h2⟩ := inv.ordRelayWaitMeta d0 sn hgt
+            ordRelayWait := fun rl sn hgt => by
+              obtain ⟨h1, h2⟩ := inv.ordRelayWait rl sn hgt
               dsimp [g']
-              by_cases hs : rankOf sn 0 = r
-              · have h1' : (if nodeOf d0 = 0 then 6 else 11) < g.pEmit r := by rwa [hs] at h1
-                have h2' : g.pEmitIdx r (if nodeOf d0 = 0 then 6 else 11) < g.mEmitIdx d0 (if sn = 0 then 24 else 26) := by rwa [hs] at h2
+              by_cases hs : rankOf sn (localRankOf rl) = r
+              · have h1' : (if nodeOf rl = 0 then 6 else 11) < g.pEmit r := by rwa [hs] at h1
+                have h2' : g.pEmitIdx r (if nodeOf rl = 0 then 6 else 11) < g.mEmitIdx rl (if sn = 0 then 20 else 21) := by rwa [hs] at h2
                 rw [hs, Function.update_self, Function.update_self, Function.update_of_ne (Nat.ne_of_lt h1')]
                 exact ⟨by omega, h2'⟩
               · simp [Function.update_of_ne hs, h1, h2]
-            ordRelayWaitPush := fun d0 sn hgt => by
-              dsimp [g'] at hgt ⊢
-              by_cases hd : d0 = r
-              · subst hd; simp only [Function.update_self] at hgt ⊢
-                by_cases hstEq : g.pEmit d0 = (if sn = 0 then 14 else 16)
-                · rw [hstEq, Function.update_self]
-                  have hev : em.event = .wait (.word (relaySigCell (rankOf (nodeOf d0) 1) sn)) .ge 1 (.shmem .acquire) := by
-                    fin_cases sn
-                    · exact hcls.2.2.2.2.2.2.2.2.1 (by simpa using hstEq)
-                    · exact hcls.2.2.2.2.2.2.2.2.2 (by simpa using hstEq)
-                  cases fire with
-                  | wait _ _ _ _ _ old hread hena =>
-                    simp only [Event.wait.injEq] at hev
-                    obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-                    simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
-                    subst hread; simp only [Cmp.holds] at hena
-                    have hem : g.relaySigEmitted (rankOf (nodeOf d0) 1) sn = true := by
-                      cases he : g.relaySigEmitted (rankOf (nodeOf d0) 1) sn
-                      · rw [he] at hena; simp at hena
-                      · rfl
-                    unfold Ghost.relaySigEmitted at hem; simp only [decide_eq_true_eq] at hem
-                    have hsrc : Ghost.relaySigSrc (rankOf (nodeOf d0) 1) sn = rankOf sn 1 := by
-                      fin_cases d0 <;> fin_cases sn <;> rfl
-                    have hstep : Ghost.relaySigStep (rankOf (nodeOf d0) 1) = if nodeOf d0 = 0 then 6 else 11 := by
-                      fin_cases d0 <;> rfl
-                    rw [hsrc, hstep] at hem
-                    by_cases hs : rankOf sn 1 = d0
-                    · have h1' : (if nodeOf d0 = 0 then 6 else 11) < g.pEmit d0 := by rwa [hs] at hem
-                      exact ⟨by rw [hs, Function.update_self]; omega,
-                             by rw [hs, Function.update_self, Function.update_of_ne (by omega)]; exact (inv.pEmitAt d0 _ h1').1⟩
-                    · exact ⟨by rw [Function.update_of_ne hs]; exact hem,
-                             by rw [Function.update_of_ne hs]; exact (inv.pEmitAt (rankOf sn 1) _ hem).1⟩
-                  | load | store | update | fence | bump | discardAdd | initiate => cases hev
-                · rw [Function.update_of_ne (Ne.symm hstEq)]
-                  obtain ⟨h1, h2⟩ := inv.ordRelayWaitPush d0 sn (by omega)
-                  by_cases hs : rankOf sn 1 = d0
-                  · have h1' : (if nodeOf d0 = 0 then 6 else 11) < g.pEmit d0 := by rwa [hs] at h1
-                    have h2' : g.pEmitIdx d0 (if nodeOf d0 = 0 then 6 else 11) < g.pEmitIdx d0 (if sn = 0 then 14 else 16) := by rwa [hs] at h2
-                    have hpe : Function.update g.pEmit d0 (g.pEmit d0 + 1) (rankOf sn 1) = g.pEmit d0 + 1 := by
-                      rw [hs, Function.update_self]
-                    have hpi : Function.update g.pEmitIdx d0 (Function.update (g.pEmitIdx d0) (g.pEmit d0) s.history.length) (rankOf sn 1) (if nodeOf d0 = 0 then 6 else 11) =
-                        g.pEmitIdx d0 (if nodeOf d0 = 0 then 6 else 11) := by
-                      rw [hs, Function.update_self, Function.update_of_ne (Nat.ne_of_lt h1')]
-                    exact ⟨by rw [hpe]; omega, by rw [hpi]; exact h2'⟩
-                  · exact ⟨by rw [Function.update_of_ne hs]; exact h1, by rw [Function.update_of_ne hs]; exact h2⟩
-              · simp only [Function.update_of_ne hd] at hgt ⊢
-                obtain ⟨h1, h2⟩ := inv.ordRelayWaitPush d0 sn hgt
-                by_cases hs : rankOf sn 1 = r
-                · have h1' : (if nodeOf d0 = 0 then 6 else 11) < g.pEmit r := by rwa [hs] at h1
-                  have h2' : g.pEmitIdx r (if nodeOf d0 = 0 then 6 else 11) < g.pEmitIdx d0 (if sn = 0 then 14 else 16) := by rwa [hs] at h2
-                  have hpe : Function.update g.pEmit r (g.pEmit r + 1) (rankOf sn 1) = g.pEmit r + 1 := by
-                    rw [hs, Function.update_self]
-                  have hpi : Function.update g.pEmitIdx r (Function.update (g.pEmitIdx r) (g.pEmit r) s.history.length) (rankOf sn 1) (if nodeOf d0 = 0 then 6 else 11) =
-                      g.pEmitIdx r (if nodeOf d0 = 0 then 6 else 11) := by
-                    rw [hs, Function.update_self, Function.update_of_ne (Nat.ne_of_lt h1')]
-                  exact ⟨by rw [hpe]; omega, by rw [hpi]; exact h2'⟩
-                · exact ⟨by rw [Function.update_of_ne hs]; exact h1, by rw [Function.update_of_ne hs]; exact h2⟩
             memInSplits := fun r' d => by
               rw [hmemOther _ (fun _ h => by simp [inSplitsCell, relaySigCell] at h)
                 (fun _ h => by simp [inSplitsCell, relaySigCell] at h)]
@@ -3566,11 +3563,11 @@ private theorem repInv_step_fire_push {p w init g s r h tl k final values}
                 (fun _ h => hnw (Or.inr (Or.inr (Or.inl ⟨relayOf r 1, nodeOf r, h⟩))))]
               exact inv.memFrame q hnw }
 
-private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
-    (inv : RepInv p w init g s)
+private theorem repInv_step_fire_meta {reach p w init g s r h tl k final values}
+    (inv : RepInv reach p w init g s)
     (atPC : s.pc (metaCta r) = some (.waiting h tl k))
-    (events : FireGroup (repairedLaunch p w) (metaCta r) s.toMachine (h :: tl) final values) :
-    ∃ g', RepInv p w init g' { final with pc := Function.update s.pc (metaCta r) (some (.ready (k values))) } := by
+    (events : FireGroup (repairedLaunch reach p w) (metaCta r) s.toMachine (h :: tl) final values) :
+    ∃ g', RepInv reach p w init g' { final with pc := Function.update s.pc (metaCta r) (some (.ready (k values))) } := by
       have hpc : g.mSeg r = g.mEmit r + 1 ∧ g.mEmit r < 33 ∧
           ∃ st, (repMetaPlan p r)[g.mEmit r]? = some st ∧ st.emit = h ∧ tl = [] ∧ k = (fun _ => g.mEmit r + 1) := by
         rcases inv.pcMeta r with ⟨_, h2⟩ | ⟨h1, hlt, st, hst, h2⟩ | ⟨_, _, h2⟩
@@ -3582,7 +3579,7 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
       | @cons _ _ mem pend _ _ _ _ _ _ _ fire rest =>
         cases rest
         have hcls := metaPlan_fire_classify p r hmLt hst
-        have hact : em.actor = metaCta r := (metaPlan_seg_sound true true p r ⟨stSeg, em⟩ (List.mem_of_getElem? hst)).2.2
+        have hact : em.actor = metaCta r := (metaPlan_seg_sound true true true p r ⟨stSeg, em⟩ (List.mem_of_getElem? hst)).2.2
         have htr : Machine.trace { mem := mem, history := s.history ++ [.issued (metaCta r) em], pending := pend } =
             s.trace ++ [(metaCta r, em.event)] := by
           simp [Machine.trace, List.filterMap_append, Occurrence.event?, hact]
@@ -3760,14 +3757,16 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
                           simp [TxTag.isMeta] at hm; exact hm
                         have hrEq : d0 = r := hr'
                         subst hrEq
-                        have hstep : g.mEmit d0 = if nodeOf s0 = 0 then 25 else 27 := by
+                        have hstep : g.mEmit d0 = if nodeOf s0 = 0 then 26 else 27 := by
                           simp [TxTag.initStep, hlr] at hst'; omega
-                        have hw : (if nodeOf s0 = 0 then 24 else 26) < g.mEmit d0 := by
-                          cases hn : nodeOf s0 using Fin.cases <;> simp_all
-                        have hrel := inv.ordRelayWaitMeta d0 (nodeOf s0) hw
-                        have hsEq : rankOf (nodeOf s0) 0 = s0 := by
-                          fin_cases s0 <;> simp [localRankOf] at hlr <;> rfl
-                        rw [hsEq] at hrel
+                        have hm23 : 23 < g.mEmit d0 := by split_ifs at hstep <;> omega
+                        let rl := relayOf s0 (nodeOf d0)
+                        have hndRl : nodeOf rl = nodeOf d0 := by simp [rl, relayOf]
+                        have hm22 := (inv.ordIntra (nodeOf d0) rl d0 hndRl rfl hm23).1
+                        have hrel := inv.ordRelayWait rl (nodeOf s0) (by split_ifs <;> omega)
+                        have hsEq : rankOf (nodeOf s0) (localRankOf rl) = s0 := by
+                          simp [rl, relayOf]
+                        rw [hsEq, hndRl] at hrel
                         cases hnd : nodeOf d0 using Fin.cases with
                         | zero =>
                           simp only [hnd, ↓reduceIte] at hrel
@@ -3802,19 +3801,19 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
               cases hb : em.event.bump? with
               | none =>
                 have h2 : g.mEmit r ≠ 2 := fun h => by have := hcls.2.2.2.2.1 (Or.inl h); rw [hb] at this; cases this
-                have h22 : g.mEmit r ≠ 22 := fun h => by have := hcls.2.2.2.2.1 (Or.inr (Or.inl h)); rw [hb] at this; cases this
+                have h24 : g.mEmit r ≠ 24 := fun h => by have := hcls.2.2.2.2.1 (Or.inr (Or.inl h)); rw [hb] at this; cases this
                 have h29 : g.mEmit r ≠ 29 := fun h => by have := hcls.2.2.2.2.1 (Or.inr (Or.inr h)); rw [hb] at this; cases this
-                simp [h2, h22, h29]
+                simp [h2, h24, h29]
               | some b =>
-                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h2, rfl⟩ | ⟨h20, rfl⟩ | ⟨h22, rfl⟩ | ⟨h29, rfl⟩ | ⟨h31, rfl⟩
+                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h2, rfl⟩ | ⟨h22, rfl⟩ | ⟨h24, rfl⟩ | ⟨h29, rfl⟩ | ⟨h31, rfl⟩
                 · simp [peBar_ne_gridBar, h0]
                 · by_cases hr' : r' = r
                   · subst hr'; simp [h2, SignalOp.apply]
                   · have hne : gridBar r ≠ gridBar r' := fun heq => by simp [gridBar] at heq; exact hr' (Fin.ext heq.symm)
                     simp [hne, hr']
-                · simp [(gridBar_ne_intraBar r' (nodeOf r)).symm, h20]
+                · simp [(gridBar_ne_intraBar r' (nodeOf r)).symm, h22]
                 · by_cases hr' : r' = r
-                  · subst hr'; simp [h22, SignalOp.apply]
+                  · subst hr'; simp [h24, SignalOp.apply]
                   · have hne : gridBar r ≠ gridBar r' := fun heq => by simp [gridBar] at heq; exact hr' (Fin.ext heq.symm)
                     simp [hne, hr']
                 · by_cases hr' : r' = r
@@ -3826,17 +3825,17 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
               rw [htr, counterValue_append_one, inv.cntIntraBar n, intraBarCount_update_meta]
               cases hb : em.event.bump? with
               | none =>
-                have h20 : g.mEmit r ≠ 20 := fun h => by have := hcls.2.2.2.2.2.1 h; rw [hb] at this; cases this
-                simp [h20]
+                have h22 : g.mEmit r ≠ 22 := fun h => by have := hcls.2.2.2.2.2.1 h; rw [hb] at this; cases this
+                simp [h22]
               | some b =>
-                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h2, rfl⟩ | ⟨h20, rfl⟩ | ⟨h22, rfl⟩ | ⟨h29, rfl⟩ | ⟨h31, rfl⟩
+                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h2, rfl⟩ | ⟨h22, rfl⟩ | ⟨h24, rfl⟩ | ⟨h29, rfl⟩ | ⟨h31, rfl⟩
                 · simp [peBar_ne_intraBar, h0]
                 · simp [gridBar_ne_intraBar, h2]
                 · by_cases hn : nodeOf r = n
-                  · subst hn; simp [h20, SignalOp.apply]
+                  · subst hn; simp [h22, SignalOp.apply]
                   · have hne : intraBar (nodeOf r) ≠ intraBar n := fun heq => by simp [intraBar] at heq; exact hn (Fin.ext heq)
                     simp [hne, hn]
-                · simp [gridBar_ne_intraBar, h22]
+                · simp [gridBar_ne_intraBar, h24]
                 · simp [gridBar_ne_intraBar, h29]
                 · simp [peBar_ne_intraBar, h31]
             cntPeBar := by
@@ -3847,11 +3846,11 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
                 have h31 : g.mEmit r ≠ 31 := fun h => by have := hcls.2.2.2.1 (Or.inr h); rw [hb] at this; cases this
                 simp [h0, h31]
               | some b =>
-                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h2, rfl⟩ | ⟨h20, rfl⟩ | ⟨h22, rfl⟩ | ⟨h29, rfl⟩ | ⟨h31, rfl⟩
+                rcases hcls.2.2.1 b hb with ⟨h0, rfl⟩ | ⟨h2, rfl⟩ | ⟨h22, rfl⟩ | ⟨h24, rfl⟩ | ⟨h29, rfl⟩ | ⟨h31, rfl⟩
                 · simp [h0, SignalOp.apply]
                 · simp [(peBar_ne_gridBar r).symm, h2]
-                · simp [(peBar_ne_intraBar (nodeOf r)).symm, h20]
-                · simp [(peBar_ne_gridBar r).symm, h22]
+                · simp [(peBar_ne_intraBar (nodeOf r)).symm, h22]
+                · simp [(peBar_ne_gridBar r).symm, h24]
                 · simp [(peBar_ne_gridBar r).symm, h29]
                 · simp [h31, SignalOp.apply]
             ordGrid1 := fun r' hgt => by
@@ -3864,6 +3863,53 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
               dsimp [g']; by_cases hr' : r' = r
               · subst hr'; simp [Function.update_self, Function.update_of_ne (Nat.ne_of_lt h1), h2]; omega
               · simp [Function.update_of_ne hr', h1, h2]
+            ordIntra := fun n a b hna hnb hgt => by
+              dsimp [g'] at hgt ⊢
+              by_cases hb : b = r
+              · subst hb; simp only [Function.update_self] at hgt ⊢
+                by_cases h23 : g.mEmit b = 23
+                · rw [h23, Function.update_self]
+                  have hev := hcls.2.2.2.2.2.2.2.2.2.2 h23
+                  cases fire with
+                  | wait _ _ _ _ _ old hread hena =>
+                    simp only [Event.wait.injEq] at hev
+                    obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+                    have hcnt : Counter.value (repairedLaunch reach p w).initialCount s.trace (intraBar (nodeOf b)) = old := by
+                      simpa [Machine.count?, intraBar] using hread
+                    rw [inv.cntIntraBar (nodeOf b)] at hcnt; subst hcnt
+                    simp only [Cmp.holds, Ghost.intraBarCount] at hena
+                    have ha22 : 22 < g.mEmit a := by
+                      have h0 : 22 < g.mEmit (rankOf (nodeOf b) 0) := by split_ifs at hena <;> omega
+                      have h1 : 22 < g.mEmit (rankOf (nodeOf b) 1) := by split_ifs at hena <;> omega
+                      have haEq : a = rankOf (nodeOf b) (localRankOf a) := by
+                        rw [hnb, ← hna, rankOf_node_local]
+                      rw [haEq]
+                      rcases fin2_cases (localRankOf a) with hlr | hlr <;> rw [hlr]
+                      · exact h0
+                      · exact h1
+                    by_cases hab : a = b
+                    · subst hab
+                      rw [Function.update_self, Function.update_self, Function.update_of_ne (by decide : (22 : Nat) ≠ 23)]
+                      exact ⟨by omega, (inv.mEmitAt a 22 ha22).1⟩
+                    · rw [Function.update_of_ne hab, Function.update_of_ne hab]
+                      exact ⟨ha22, (inv.mEmitAt a 22 ha22).1⟩
+                  | load | store | update | fence | bump | discardAdd | initiate => cases hev
+                · rw [Function.update_of_ne (by omega : (23 : Nat) ≠ g.mEmit b)]
+                  obtain ⟨h1, h2⟩ := inv.ordIntra n a b hna hnb (by omega)
+                  by_cases hab : a = b
+                  · subst hab
+                    rw [Function.update_self, Function.update_self, Function.update_of_ne (Nat.ne_of_lt h1)]
+                    exact ⟨by omega, h2⟩
+                  · rw [Function.update_of_ne hab, Function.update_of_ne hab]
+                    exact ⟨h1, h2⟩
+              · simp only [Function.update_of_ne hb] at hgt ⊢
+                obtain ⟨h1, h2⟩ := inv.ordIntra n a b hna hnb hgt
+                by_cases ha : a = r
+                · subst ha
+                  rw [Function.update_self, Function.update_self, Function.update_of_ne (Nat.ne_of_lt h1)]
+                  exact ⟨by omega, h2⟩
+                · rw [Function.update_of_ne ha, Function.update_of_ne ha]
+                  exact ⟨h1, h2⟩
             ordMetaSplit := fun d0 s0 hgt => by
               dsimp [g'] at hgt ⊢; by_cases hd : d0 = r
               · subst hd; simp only [Function.update_self] at hgt ⊢
@@ -3909,37 +3955,32 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
               · simp only [Function.update_of_ne hd] at hgt ⊢; exact inv.ordMetaOffset d0 s0 hgt
             ordPushQuiet0 := inv.ordPushQuiet0
             ordPushQuiet1 := inv.ordPushQuiet1
-            ordRelayWaitMeta := fun d0 sn hgt => by
-              dsimp [g'] at hgt ⊢; by_cases hd : d0 = r
-              · subst hd; simp only [Function.update_self] at hgt ⊢
-                by_cases hstEq : g.mEmit d0 = (if sn = 0 then 24 else 26)
+            ordRelayWait := fun rl sn hgt => by
+              dsimp [g'] at hgt ⊢; by_cases hrl : rl = r
+              · subst hrl; simp only [Function.update_self] at hgt ⊢
+                by_cases hstEq : g.mEmit rl = (if sn = 0 then 20 else 21)
                 · rw [hstEq, Function.update_self]
-                  have hev : em.event = .wait (.word (relaySigCell (rankOf (nodeOf d0) 0) sn)) .ge 1 (.shmem .acquire) := by
+                  have hev : em.event = .wait (.word (relaySigCell rl sn)) .ge 1 (.shmem .acquire) := by
                     fin_cases sn
                     · exact hcls.2.2.2.2.2.2.2.2.1 (by simpa using hstEq)
-                    · exact hcls.2.2.2.2.2.2.2.2.2 (by simpa using hstEq)
+                    · exact hcls.2.2.2.2.2.2.2.2.2.1 (by simpa using hstEq)
                   cases fire with
                   | wait _ _ _ _ _ old hread hena =>
                     simp only [Event.wait.injEq] at hev
                     obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
                     simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
                     subst hread; simp only [Cmp.holds] at hena
-                    have hem : g.relaySigEmitted (rankOf (nodeOf d0) 0) sn = true := by
-                      cases he : g.relaySigEmitted (rankOf (nodeOf d0) 0) sn
+                    have hem : g.relaySigEmitted rl sn = true := by
+                      cases he : g.relaySigEmitted rl sn
                       · rw [he] at hena; simp at hena
                       · rfl
-                    unfold Ghost.relaySigEmitted at hem; simp only [decide_eq_true_eq] at hem
-                    have hsrc : Ghost.relaySigSrc (rankOf (nodeOf d0) 0) sn = rankOf sn 0 := by
-                      fin_cases d0 <;> fin_cases sn <;> rfl
-                    have hstep : Ghost.relaySigStep (rankOf (nodeOf d0) 0) = if nodeOf d0 = 0 then 6 else 11 := by
-                      fin_cases d0 <;> rfl
-                    rw [hsrc, hstep] at hem
-                    exact ⟨hem, (inv.pEmitAt (rankOf sn 0) _ hem).1⟩
+                    unfold Ghost.relaySigEmitted Ghost.relaySigSrc Ghost.relaySigStep at hem
+                    simp only [decide_eq_true_eq] at hem
+                    exact ⟨hem, (inv.pEmitAt (rankOf sn (localRankOf rl)) _ hem).1⟩
                   | load | store | update | fence | bump | discardAdd | initiate => cases hev
                 · rw [Function.update_of_ne (Ne.symm hstEq)]
-                  exact inv.ordRelayWaitMeta d0 sn (by omega)
-              · simp only [Function.update_of_ne hd] at hgt ⊢; exact inv.ordRelayWaitMeta d0 sn hgt
-            ordRelayWaitPush := inv.ordRelayWaitPush
+                  exact inv.ordRelayWait rl sn (by omega)
+              · simp only [Function.update_of_ne hrl] at hgt ⊢; exact inv.ordRelayWait rl sn hgt
             memInSplits := by rw [hmemEq]; exact inv.memInSplits
             memSendData := by rw [hmemEq]; exact inv.memSendData
             memPerNodeOff := by rw [hmemEq]; exact inv.memPerNodeOff
@@ -3954,11 +3995,11 @@ private theorem repInv_step_fire_meta {p w init g s r h tl k final values}
             memOutputData := by rw [hmemEq]; exact inv.memOutputData
             memFrame := by rw [hmemEq]; exact inv.memFrame }
 
-private theorem repInv_step_fire {p w init g s a h tl k final values}
-    (inv : RepInv p w init g s)
+private theorem repInv_step_fire {reach p w init g s a h tl k final values}
+    (inv : RepInv reach p w init g s)
     (atPC : s.pc a = some (.waiting h tl k))
-    (events : FireGroup (repairedLaunch p w) a s.toMachine (h :: tl) final values) :
-    ∃ g', RepInv p w init g' { final with pc := Function.update s.pc a (some (.ready (k values))) } := by
+    (events : FireGroup (repairedLaunch reach p w) a s.toMachine (h :: tl) final values) :
+    ∃ g', RepInv reach p w init g' { final with pc := Function.update s.pc a (some (.ready (k values))) } := by
   cases hr : agentRole a with
   | none =>
     have := inv.pcNone a hr; rw [atPC] at this; cases this
@@ -3971,13 +4012,13 @@ private theorem repInv_step_fire {p w init g s a h tl k final values}
     · simp only [↓reduceIte] at ha; subst ha
       exact repInv_step_fire_meta inv atPC events
 
-private theorem repInv_step_deliver {p w init g s pre post o b old}
+private theorem repInv_step_deliver {reach p w init g s pre post o b old}
     (hfits : p.FitsRelay)
-    (inv : RepInv p w init g s)
+    (inv : RepInv reach p w init g s)
     (outstanding : s.pending = pre ++ o :: post)
     (bound : o.transfer.completion = some b)
-    (counter : b.op = .add → s.count? (repairedLaunch p w).initialCount b.counter = some old) :
-    ∃ g', RepInv p w init g' { s with
+    (counter : b.op = .add → s.count? (repairedLaunch reach p w).initialCount b.counter = some old) :
+    ∃ g', RepInv reach p w init g' { s with
       mem := (let data := o.values.getD (o.transfer.src.map s.mem.cell)
               let copied := (o.transfer.dst.zip data).foldl (fun acc pv => w.put acc pv.1 pv.2) s.mem
               match b.counter with
@@ -4245,6 +4286,7 @@ private theorem repInv_step_deliver {p w init g s pre post o b old}
         | get s0 d0 => simp only [hoTr, TxTag.transfer, getTransfer, Option.some.injEq] at bound; subst bound; simp [peBar]; rfl
       ordGrid1 := inv.ordGrid1
       ordGrid2 := inv.ordGrid2
+      ordIntra := inv.ordIntra
       ordMetaSplit := fun d0 r0 hgt => by
         obtain ⟨hd, hlt⟩ := inv.ordMetaSplit d0 r0 hgt
         have hne : TxTag.split r0 d0 ≠ tag := fun heq => by subst heq; rw [hdFalse] at hd; cases hd
@@ -4261,8 +4303,7 @@ private theorem repInv_step_deliver {p w init g s pre post o b old}
         obtain ⟨hd, hlt⟩ := inv.ordPushQuiet1 s0 d0 hnd hgt
         have hne : TxTag.data s0 d0 ≠ tag := fun heq => by subst heq; rw [hdFalse] at hd; cases hd
         simp [g', Function.update_of_ne hne, hd, hlt]
-      ordRelayWaitMeta := inv.ordRelayWaitMeta
-      ordRelayWaitPush := inv.ordRelayWaitPush
+      ordRelayWait := inv.ordRelayWait
       memInSplits := fun r' d => by
         rw [hmemNotTag _ (fun _ _ _ => ⟨by simp [inSplitsCell, recvSplitsCell], by simp [inSplitsCell, metaSigCell]⟩)
           (fun _ _ _ => ⟨by simp [inSplitsCell, recvOffsetsCell], by simp [inSplitsCell, metaSigCell]⟩)
@@ -4393,14 +4434,14 @@ private theorem repInv_step_deliver {p w init g s pre post o b old}
           (fun s0 d0 _ k hk h => hnw (Or.inr (Or.inr (Or.inr ⟨s0, d0, k, hk, Or.inr h⟩))))]
         exact inv.memFrame q hnw }
 
-private theorem repInv_run (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+private theorem repInv_run (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init)
     {sched : Schedule} {f : Config Nat}
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched f) :
-    ∃ g, RepInv p w init g f := by
-  suffices h : ∀ {s t : Config Nat} {cs}, Run (repairedLaunch p w) s cs t →
-      (∃ g, RepInv p w init g s) → (∃ g', RepInv p w init g' t) from
-    h run ⟨Ghost.init, repInv_init p w hinit⟩
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched f) :
+    ∃ g, RepInv reach p w init g f := by
+  suffices h : ∀ {s t : Config Nat} {cs}, Run (repairedLaunch reach p w) s cs t →
+      (∃ g, RepInv reach p w init g s) → (∃ g', RepInv reach p w init g' t) from
+    h run ⟨Ghost.init, repInv_init reach p w hinit⟩
   intro s t cs r
   induction r with
   | nil => exact id
@@ -4431,7 +4472,7 @@ private theorem seg_write_iff {a R W q k m} (hwr : k.writes = true) :
     (Occurrence.segment a R W).access q k m ↔ k = .store ∧ m = .plain ∧ q ∈ W := by
   cases k <;> cases m <;> simp [Occurrence.access, AccessKind.writes] at hwr ⊢
 
-private theorem mSeg_access_classify {p w init g s} (inv : RepInv p w init g s)
+private theorem mSeg_access_classify {reach p w init g s} (inv : RepInv reach p w init g s)
     {k : Nat} {r : Fin 4} (hk : k < g.mSeg r) {x : Occurrence}
     (hx : s.history[g.mSegIdx r k]? = some x) {q : Addr} {ka : AccessKind} {ma : Mode}
     (hacc : x.access q ka ma) :
@@ -4440,7 +4481,7 @@ private theorem mSeg_access_classify {p w init g s} (inv : RepInv p w init g s)
                (ka = .store ∧ ∃ d, q = perNodeOffCell r d ∨ q = inOffCell r d))) ∨
      (k = 20 ∧ ((ka = .load ∧ ∃ s0, q = recvSplitsCell r s0 ∨ q = recvOffsetsCell r s0) ∨
                 (ka = .store ∧ ∃ s0, q = outSplitsCell r s0 ∨ q = outOffCell r s0))) ∨
-     ((k = 24 ∨ k = 26) ∧ ka = .load ∧
+     ((k = 26 ∨ k = 27) ∧ ka = .load ∧
        ∃ s0, q = outSplitsCell r s0 ∨ q = outOffCell r s0 ∨ q = recvOffsetsCell r s0)) := by
   obtain ⟨_, R, W, hat, hsp⟩ := inv.mSegAt r k hk
   rw [hat] at hx; cases hx
@@ -4455,29 +4496,29 @@ private theorem mSeg_access_classify {p w init g s} (inv : RepInv p w init g s)
     rcases hacc with ⟨rfl, rfl, hq⟩ | ⟨rfl, rfl, hq⟩
     · rw [hR] at hq; exact ⟨rfl, Or.inr (Or.inl ⟨h20, Or.inl ⟨rfl, hq⟩⟩)⟩
     · rw [hW] at hq; exact ⟨rfl, Or.inr (Or.inl ⟨h20, Or.inr ⟨rfl, hq⟩⟩)⟩
-  by_cases h24 : k = 24
-  · obtain ⟨hR, hW⟩ := hsp.2.2.1 h24
-    rcases hacc with ⟨rfl, rfl, hq⟩ | ⟨rfl, rfl, hq⟩
-    · rw [hR] at hq; exact ⟨rfl, Or.inr (Or.inr ⟨Or.inl h24, rfl, rankOf 0 0, by simpa using hq⟩)⟩
-    · rw [hW] at hq; exact False.elim hq
   by_cases h26 : k = 26
-  · obtain ⟨hR, hW⟩ := hsp.2.2.2.1 h26
+  · obtain ⟨hR, hW⟩ := hsp.2.2.1 h26
     rcases hacc with ⟨rfl, rfl, hq⟩ | ⟨rfl, rfl, hq⟩
-    · rw [hR] at hq; exact ⟨rfl, Or.inr (Or.inr ⟨Or.inr h26, rfl, rankOf 1 0, by simpa using hq⟩)⟩
+    · rw [hR] at hq; exact ⟨rfl, Or.inr (Or.inr ⟨Or.inl h26, rfl, rankOf 0 0, by simpa using hq⟩)⟩
     · rw [hW] at hq; exact False.elim hq
-  · obtain ⟨hR, hW⟩ := hsp.2.2.2.2 h2 h20 h24 h26
+  by_cases h27 : k = 27
+  · obtain ⟨hR, hW⟩ := hsp.2.2.2.1 h27
+    rcases hacc with ⟨rfl, rfl, hq⟩ | ⟨rfl, rfl, hq⟩
+    · rw [hR] at hq; exact ⟨rfl, Or.inr (Or.inr ⟨Or.inr h27, rfl, rankOf 1 0, by simpa using hq⟩)⟩
+    · rw [hW] at hq; exact False.elim hq
+  · obtain ⟨hR, hW⟩ := hsp.2.2.2.2 h2 h20 h26 h27
     rcases hacc with ⟨_, _, hq⟩ | ⟨_, _, hq⟩
     · rw [hR] at hq; exact False.elim hq
     · rw [hW] at hq; exact False.elim hq
 
-private theorem pSeg_access_classify {p w init g s} (inv : RepInv p w init g s)
+private theorem pSeg_access_classify {reach p w init g s} (inv : RepInv reach p w init g s)
     {k : Nat} {r : Fin 4} (hk : k < g.pSeg r) {x : Occurrence}
     (hx : s.history[g.pSegIdx r k]? = some x) {q : Addr} {ka : AccessKind} {ma : Mode}
     (hacc : x.access q ka ma) :
     ka = .load ∧ ma = .plain ∧
     (((k = 2 ∨ k = 3 ∨ k = 7 ∨ k = 8) ∧
         ∃ d, q = inSplitsCell r d ∨ q = inOffCell r d ∨ q = perNodeOffCell r d) ∨
-     ((k = 14 ∨ k = 16) ∧
+     ((k = 14 ∨ k = 15) ∧
         ∃ s0, q = outSplitsCell r s0 ∨ q = outOffCell r s0 ∨ q = recvOffsetsCell r s0)) := by
   obtain ⟨_, R, W, hat, hsp⟩ := inv.pSegAt r k hk
   rw [hat] at hx; cases hx
@@ -4507,25 +4548,25 @@ private theorem pSeg_access_classify {p w init g s} (inv : RepInv p w init g s)
     rcases hacc with ⟨rfl, rfl, hq⟩ | ⟨_, _, hq⟩
     · rw [hR] at hq; exact ⟨rfl, rfl, Or.inr ⟨Or.inl h14, rankOf 0 1, by simpa using hq⟩⟩
     · rw [hW] at hq; exact False.elim hq
-  by_cases h16 : k = 16
-  · obtain ⟨hR, hW⟩ := hsp.2.2.2.2.2.1 h16
+  by_cases h15 : k = 15
+  · obtain ⟨hR, hW⟩ := hsp.2.2.2.2.2.1 h15
     rcases hacc with ⟨rfl, rfl, hq⟩ | ⟨_, _, hq⟩
-    · rw [hR] at hq; exact ⟨rfl, rfl, Or.inr ⟨Or.inr h16, rankOf 1 1, by simpa using hq⟩⟩
+    · rw [hR] at hq; exact ⟨rfl, rfl, Or.inr ⟨Or.inr h15, rankOf 1 1, by simpa using hq⟩⟩
     · rw [hW] at hq; exact False.elim hq
-  · obtain ⟨hR, hW⟩ := hsp.2.2.2.2.2.2 h2 h3 h7 h8 h14 h16
+  · obtain ⟨hR, hW⟩ := hsp.2.2.2.2.2.2 h2 h3 h7 h8 h14 h15
     rcases hacc with ⟨_, _, hq⟩ | ⟨_, _, hq⟩
     · rw [hR] at hq; exact False.elim hq
     · rw [hW] at hq; exact False.elim hq
 
-private theorem mEmit_access_classify {p w init g s} (inv : RepInv p w init g s)
+private theorem mEmit_access_classify {reach p w init g s} (inv : RepInv reach p w init g s)
     {k : Nat} {r : Fin 4} (hk : k < g.mEmit r) {x : Occurrence}
     (hx : s.history[g.mEmitIdx r k]? = some x) {q : Addr} {ka : AccessKind} {ma : Mode}
     (hacc : x.access q ka ma) :
     (ka = .load ∧ ma = .shmem .acquire ∧
       ((∃ (s0 : Fin 4) (k0 : Fin 2), k = 12 + 2 * s0.val + k0.val ∧ q = metaSigCell r s0 k0) ∨
-       (∃ sn : Fin 2, k = (if sn = 0 then 24 else 26) ∧ q = relaySigCell (rankOf (nodeOf r) 0) sn))) ∨
+       (∃ sn : Fin 2, k = (if sn = 0 then 20 else 21) ∧ q = relaySigCell r sn))) ∨
     (ka = .load ∧ ma = .plain ∧
-      ∃ (sn : Fin 2) (kk : Nat), k = (if sn = 0 then 25 else 27) ∧
+      ∃ (sn : Fin 2) (kk : Nat), k = (if sn = 0 then 26 else 27) ∧
         kk < p.count (rankOf sn 0) r * p.H ∧ q = p.relayDataCell (rankOf sn 0) r kk) := by
   obtain ⟨_, st, hst, hat⟩ := inv.mEmitAt r k hk
   rw [hat] at hx; cases hx
@@ -4545,50 +4586,46 @@ private theorem mEmit_access_classify {p w init g s} (inv : RepInv p w init g s)
   · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨rfl, rfl, Or.inl ⟨3, 0, rfl, rfl⟩⟩
   · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨rfl, rfl, Or.inl ⟨3, 1, rfl, rfl⟩⟩
   · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨rfl, rfl, Or.inr ⟨0, rfl, rfl⟩⟩
-  · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr ⟨rfl, rfl, 0, kk, rfl, hkk, hq.symm⟩
   · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨rfl, rfl, Or.inr ⟨1, rfl, rfl⟩⟩
+  · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr ⟨rfl, rfl, 0, kk, rfl, hkk, hq.symm⟩
   · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr ⟨rfl, rfl, 1, kk, rfl, hkk, hq.symm⟩
 
-private theorem pEmit_access_classify {p w init g s} (inv : RepInv p w init g s)
+private theorem pEmit_access_classify {reach p w init g s} (inv : RepInv reach p w init g s)
     {k : Nat} {r : Fin 4} (hk : k < g.pEmit r) {x : Occurrence}
     (hx : s.history[g.pEmitIdx r k]? = some x) {q : Addr} {ka : AccessKind} {ma : Mode}
     (hacc : x.access q ka ma) :
     (ka = .update ∧ ma = .shmem .release ∧
       ∃ tn : Fin 2, k = (if tn = 0 then 6 else 11) ∧ q = relaySigCell (relayOf r tn) (nodeOf r)) ∨
-    (ka = .load ∧ ma = .shmem .acquire ∧
-      ∃ sn : Fin 2, k = (if sn = 0 then 14 else 16) ∧ q = relaySigCell (rankOf (nodeOf r) 1) sn) ∨
     (ka = .load ∧ ma = .plain ∧
-      ∃ (sn : Fin 2) (kk : Nat), k = (if sn = 0 then 15 else 17) ∧
+      ∃ (sn : Fin 2) (kk : Nat), k = (if sn = 0 then 14 else 15) ∧
         kk < p.count (rankOf sn 1) r * p.H ∧ q = p.relayDataCell (rankOf sn 1) r kk) := by
   obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r k hk
   rw [hat] at hx; cases hx
   simp only [Occurrence.access] at hacc
-  have hkLt : k < 21 := by have := (inv.pBounds r).2.2; omega
+  have hkLt : k < 19 := by have := (inv.pBounds r).2.2; omega
   interval_cases k <;>
-    (simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+    (simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
       List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.some.injEq] at hst; subst hst;
       simp [Event.accesses, Bump.accesses, dataPut, getTransfer, gridBar] at hacc)
   · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨rfl, rfl, 0, rfl, rfl⟩
   · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨rfl, rfl, 1, rfl, rfl⟩
-  · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inr (Or.inl ⟨rfl, rfl, 0, rfl, rfl⟩)
-  · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr (Or.inr ⟨rfl, rfl, 0, kk, rfl, hkk, hq.symm⟩)
-  · rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inr (Or.inl ⟨rfl, rfl, 1, rfl, rfl⟩)
-  · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr (Or.inr ⟨rfl, rfl, 1, kk, rfl, hkk, hq.symm⟩)
+  · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr ⟨rfl, rfl, 0, kk, rfl, hkk, hq.symm⟩
+  · obtain ⟨kk, hkk, rfl, hq, rfl⟩ := hacc; exact Or.inr ⟨rfl, rfl, 1, kk, rfl, hkk, hq.symm⟩
 
-/-- Event-level P8 (post-wait): on every reachable run of `repairedLaunch`, once `metaCta d` has
-passed its 8 SHMEM `waitMeta` waits (L236), `recv_splits[d][s]` and `recv_offsets[d][s]` equal the
-sender's `in_splits[s][d]` and `per_node_offsets[s][d]` for every source rank `s`. -/
-theorem repaired_p8_after_meta_wait (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+/-- Event-level P8 (post-wait): on every reachable run of `repairedLaunch reach`, once `metaCta d`
+has passed its 8 SHMEM `waitMeta` waits (C3, L236–237), `recv_splits[d][s]` and `recv_offsets[d][s]`
+equal the sender's `in_splits[s][d]` and `per_node_offsets[s][d]` for every source rank `s`. -/
+theorem repaired_p8_after_meta_wait (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) {sched : Schedule} {f : Config Nat}
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched f)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched f)
     (d : Fin 4)
     (hwaited : ∀ s : Fin 4, ∀ k : Fin 2,
       (metaCta d, .wait (.word (metaSigCell d s k)) .ge 1 (.shmem .acquire)) ∈ f.trace) :
     ∀ s : Fin 4,
       f.mem.cell (recvSplitsCell d s) = .of .nat (p.count s d) ∧
       f.mem.cell (recvOffsetsCell d s) = .of .nat (p.perNodeOffset s d) := by
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   intro s
   have hmem0 : ∃ (i : Nat) (occ : Occurrence), f.history[i]? = some occ ∧
       Occurrence.event? occ = some (metaCta d, Event.wait (.word (metaSigCell d s 0)) .ge 1 (.shmem .acquire)) := by
@@ -4606,7 +4643,7 @@ theorem repaired_p8_after_meta_wait (p : Params) (w : CellWrites) (hfits : p.Fit
     · obtain ⟨_, R, W, hat, _⟩ := inv.mSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hev
     · obtain ⟨_, st, hst, hat⟩ := inv.mEmitAt r' k hk; rw [hat] at hi; cases hi
       simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hev
-      have hact := (metaPlan_seg_sound true true p r' st (List.mem_of_getElem? hst)).2.2
+      have hact := (metaPlan_seg_sound true true true p r' st (List.mem_of_getElem? hst)).2.2
       rw [hact] at hev
       have hrEq : r' = d := by
         have := hev.1; simp [metaCta] at this; exact Fin.ext this
@@ -4624,7 +4661,7 @@ theorem repaired_p8_after_meta_wait (p : Params) (w : CellWrites) (hfits : p.Fit
     · obtain ⟨_, R, W, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hev
     · obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r' k hk; rw [hat] at hi; cases hi
       simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hev
-      have hact := (pushPlan_seg_sound true true p r' st (List.mem_of_getElem? hst)).2.2
+      have hact := (pushPlan_seg_sound true p r' st (List.mem_of_getElem? hst)).2.2
       rw [hact] at hev; simp [pushCta, metaCta] at hev
     · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hev
   have hoff : 13 + 2 * s.val < g.mEmit d := by
@@ -4633,7 +4670,7 @@ theorem repaired_p8_after_meta_wait (p : Params) (w : CellWrites) (hfits : p.Fit
     · obtain ⟨_, R, W, hat, _⟩ := inv.mSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hev
     · obtain ⟨_, st, hst, hat⟩ := inv.mEmitAt r' k hk; rw [hat] at hi; cases hi
       simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hev
-      have hact := (metaPlan_seg_sound true true p r' st (List.mem_of_getElem? hst)).2.2
+      have hact := (metaPlan_seg_sound true true true p r' st (List.mem_of_getElem? hst)).2.2
       rw [hact] at hev
       have hrEq : r' = d := by
         have := hev.1; simp [metaCta] at this; exact Fin.ext this
@@ -4651,7 +4688,7 @@ theorem repaired_p8_after_meta_wait (p : Params) (w : CellWrites) (hfits : p.Fit
     · obtain ⟨_, R, W, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hev
     · obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r' k hk; rw [hat] at hi; cases hi
       simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hev
-      have hact := (pushPlan_seg_sound true true p r' st (List.mem_of_getElem? hst)).2.2
+      have hact := (pushPlan_seg_sound true p r' st (List.mem_of_getElem? hst)).2.2
       rw [hact] at hev; simp [pushCta, metaCta] at hev
     · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hev
   exact ⟨inv.memRecvSplits d s (inv.ordMetaSplit d s hsplit).1,
@@ -4661,9 +4698,9 @@ theorem repaired_p8_after_meta_wait (p : Params) (w : CellWrites) (hfits : p.Fit
 metadata computation (L241–265), `recv_splits`, `out_splits`, `recv_offsets`, and `out_offsets`
 on rank `d` all agree with the sender tables, and remain invariant at every subsequent read and
 completion point. -/
-theorem repaired_p8_after_compute_out_meta (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+theorem repaired_p8_after_compute_out_meta (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) {sched : Schedule} {f : Config Nat}
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched f)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched f)
     (d : Fin 4)
     (hcomp : Occurrence.segment (metaCta d) (computeOutMetaReads d) (computeOutMetaWrites d) ∈ f.history) :
     ∀ s : Fin 4,
@@ -4671,7 +4708,7 @@ theorem repaired_p8_after_compute_out_meta (p : Params) (w : CellWrites) (hfits 
       f.mem.cell (outSplitsCell d s) = .of .nat (p.count s d) ∧
       f.mem.cell (recvOffsetsCell d s) = .of .nat (p.perNodeOffset s d) ∧
       f.mem.cell (outOffCell d s) = .of .nat (p.recvOffset d s) := by
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   obtain ⟨i, _, hi⟩ := mem_iff_exists_getElem? hcomp
   have h20 : 20 < g.mSeg d := by
     rcases inv.histExhaust i _ hi with ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨tag, hd, rfl⟩
@@ -4691,11 +4728,11 @@ theorem repaired_p8_after_compute_out_meta (p : Params) (w : CellWrites) (hfits 
         by_contra hne20
         by_cases h2 : k = 2
         · exact hneBW (hW ▸ (hsp.1 h2).2)
-        by_cases h24 : k = 24
-        · exact hneW (hW ▸ (hsp.2.2.1 h24).2)
         by_cases h26 : k = 26
-        · exact hneW (hW ▸ (hsp.2.2.2.1 h26).2)
-        exact hneW (hW ▸ (hsp.2.2.2.2 h2 hne20 h24 h26).2)
+        · exact hneW (hW ▸ (hsp.2.2.1 h26).2)
+        by_cases h27 : k = 27
+        · exact hneW (hW ▸ (hsp.2.2.2.1 h27).2)
+        exact hneW (hW ▸ (hsp.2.2.2.2 h2 hne20 h26 h27).2)
       omega
     · obtain ⟨_, _, _, hat⟩ := inv.mEmitAt r' k hk; rw [hat] at hi; cases hi
     · obtain ⟨_, _, _, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hi
@@ -4709,15 +4746,15 @@ theorem repaired_p8_after_compute_out_meta (p : Params) (w : CellWrites) (hfits 
          inv.memRecvOffsets d s (inv.ordMetaOffset d s (by omega)).1,
          inv.memOutOff d s h20⟩
 
-/-- Event-level P8 (completion): on every complete run of `repairedLaunch`, every receiver rank's
-received split and offset tables agree with the sender's transmitted tables (`CountsAgree` and
-`OffsetsAgree`). -/
-theorem repaired_p8_complete (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+/-- Event-level P8 (completion): on every complete run of `repairedLaunch reach`, every receiver
+rank's received split and offset tables agree with the sender's transmitted tables (`CountsAgree`
+and `OffsetsAgree`). -/
+theorem repaired_p8_complete (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) {sched : Schedule} {final : Config Nat}
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched final)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched final)
     (hcomp : Complete final) :
     CountsAgree p final.mem ∧ OffsetsAgree p final.mem := by
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   have hm34 : ∀ d : Fin 4, g.mSeg d = 34 ∧ g.mEmit d = 33 := fun d => by
     have hnone := hcomp.1 (metaCta d)
     rcases inv.pcMeta d with ⟨_, h⟩ | ⟨_, _, _, _, h⟩ | ⟨h1, h2, _⟩
@@ -4732,7 +4769,7 @@ theorem repaired_p8_complete (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     exact ⟨inv.memRecvOffsets d s (inv.ordMetaOffset d s (by omega)).1,
            inv.memOutOff d s (by omega)⟩
 
-/-! ### Happens-before builders (zero direct `CountingEdge`s) -/
+/-! ### Happens-before builders (zero direct `CountingEdge`s; valid for arbitrary `reach : ShmemReach`) -/
 
 private theorem hb_po {l : Launch Nat} {h : History} {q : Addr} {i j : Nat}
     {x y : Occurrence} {a : Agent}
@@ -4741,9 +4778,9 @@ private theorem hb_po {l : Launch Nat} {h : History} {q : Addr} {i j : Nat}
     HB l h q i j :=
   .single ⟨x, y, hx, hy, hij, Or.inl ⟨a, hpx, hpy⟩⟩
 
-private theorem hb_init_deliv {p w init g s} (inv : RepInv p w init g s)
+private theorem hb_init_deliv {reach p w init g s} (inv : RepInv reach p w init g s)
     (q : Addr) {tag : TxTag} (hd : g.deliv tag = true) :
-    HB (repairedLaunch p w) s.history q (g.tagInitIdx tag) (g.delivIdx tag) := by
+    HB (repairedLaunch reach p w) s.history q (g.tagInitIdx tag) (g.delivIdx tag) := by
   obtain ⟨hti, hlt, _, hdel⟩ := inv.delivAt tag hd
   have hstEv : s.history[g.tagInitIdx tag]? = some (.issued tag.owner ⟨tag.owner, .initiate (tag.transfer p), .noValue⟩) := by
     unfold Ghost.tagInit at hti; simp only [decide_eq_true_eq] at hti
@@ -4833,23 +4870,23 @@ private theorem countP_range_ge_two {n a b : Nat} {P : Nat → Bool} (hab : a < 
   simp [Nat.lt_trans hab hb, hb] at h
   exact h
 
-private theorem gridBar_bumps_classify {p w init g s} (inv : RepInv p w init g s) (r : Fin 4)
+private theorem gridBar_bumps_classify {reach p w init g s} (inv : RepInv reach p w init g s) (r : Fin 4)
     {i : Nat} {x : Occurrence} (hi : s.history[i]? = some x)
     {ae : Agent × Event} (hae : x.event? = some ae)
     {b : Bump} (hb : ae.2.bump? = some b) (hbc : b.counter = gridBar r) :
     (ae = (metaCta r, .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∧
       ((2 < g.mEmit r ∧ i = g.mEmitIdx r 2) ∨
-       (22 < g.mEmit r ∧ i = g.mEmitIdx r 22) ∨
+       (24 < g.mEmit r ∧ i = g.mEmitIdx r 24) ∨
        (29 < g.mEmit r ∧ i = g.mEmitIdx r 29))) ∨
     (ae = (pushCta r, .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩) ∧
       ((0 < g.pEmit r ∧ i = g.pEmitIdx r 0) ∨
        (12 < g.pEmit r ∧ i = g.pEmitIdx r 12) ∨
-       (19 < g.pEmit r ∧ i = g.pEmitIdx r 19))) := by
+       (17 < g.pEmit r ∧ i = g.pEmitIdx r 17))) := by
   rcases inv.histExhaust i x hi with ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨tag, hd, rfl⟩
   · obtain ⟨_, R, W, hat, _⟩ := inv.mSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hae
   · obtain ⟨_, st, hst, hat⟩ := inv.mEmitAt r' k hk; rw [hat] at hi; cases hi
     simp only [Occurrence.event?, Option.some.injEq] at hae; subst hae
-    have hact := (metaPlan_seg_sound true true p r' st (List.mem_of_getElem? hst)).2.2
+    have hact := (metaPlan_seg_sound true true true p r' st (List.mem_of_getElem? hst)).2.2
     have hcls := metaPlan_fire_classify p r' (by have := (inv.mBounds r').2.2; omega) hst
     rcases hcls.2.2.1 b hb with ⟨_, rfl⟩ | ⟨rfl, rfl⟩ | ⟨_, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨_, rfl⟩
     · exact absurd hbc (peBar_ne_gridBar r)
@@ -4873,7 +4910,7 @@ private theorem gridBar_bumps_classify {p w init g s} (inv : RepInv p w init g s
   · obtain ⟨_, R, W, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hae
   · obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r' k hk; rw [hat] at hi; cases hi
     simp only [Occurrence.event?, Option.some.injEq] at hae; subst hae
-    have hact := (pushPlan_seg_sound true true p r' st (List.mem_of_getElem? hst)).2.2
+    have hact := (pushPlan_seg_sound true p r' st (List.mem_of_getElem? hst)).2.2
     have hcls := pushPlan_fire_classify p r' (by have := (inv.pBounds r').2.2; omega) hst
     rcases hcls.2.2.1 b hb with ⟨rfl, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
     · have hrEq : r' = r := by simp [gridBar] at hbc; exact Fin.ext hbc
@@ -4898,9 +4935,9 @@ private theorem gridBar_bumps_classify {p w init g s} (inv : RepInv p w init g s
     cases tag <;> simp [TxTag.transfer, splitPut, offsetPut, dataPut, getTransfer, Event.bump?] at hb <;>
       (subst hb; simp [gridBar] at hbc)
 
-private theorem hb_grid1 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (r : Fin 4)
+private theorem hb_grid1 {reach p w init g s} (inv : RepInv reach p w init g s) (q : Addr) (r : Fin 4)
     (h1 : 1 < g.pEmit r) :
-    HB (repairedLaunch p w) s.history q (g.mEmitIdx r 2) (g.pEmitIdx r 1) := by
+    HB (repairedLaunch reach p w) s.history q (g.mEmitIdx r 2) (g.pEmitIdx r 1) := by
   obtain ⟨hm2, hlt⟩ := inv.ordGrid1 r h1
   obtain ⟨hlti, stm, hstm, hati⟩ := inv.mEmitAt r 2 hm2
   obtain ⟨hltj, stp, hstp, hatj⟩ := inv.pEmitAt r 1 h1
@@ -4912,7 +4949,7 @@ private theorem hb_grid1 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
   obtain ⟨_, stp0, hstp0, hatp0⟩ := inv.pEmitAt r 0 (by omega)
   have hstP0 : stp0 = ⟨idleSeg (pushCta r), ⟨pushCta r, .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩, .noValue⟩⟩ := by
     simp [repPushPlan, pushPlan, mkStep] at hstp0; exact hstp0.symm
-  have hros : (repairedLaunch p w).roster (gridBar r) = some [metaCta r, pushCta r] := by
+  have hros : (repairedLaunch reach p w).roster (gridBar r) = some [metaCta r, pushCta r] := by
     fin_cases r <;> rfl
   refine .single ⟨_, _, hati, hatj, hlt, Or.inr (Or.inl ?_)⟩
   refine ⟨gridBar r, metaCta r, pushCta r, .atomic .gpu .release, .atomic .gpu .acquire,
@@ -4942,9 +4979,9 @@ private theorem hb_grid1 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
             simp only [decide_eq_false_iff_not, not_and]
             intro hact hbEq
             rcases gridBar_bumps_classify inv r hx hev hbEq rfl with ⟨_, hcases⟩ | ⟨heq, _⟩
-            · rcases hcases with ⟨_, h0⟩ | ⟨h22, h0⟩ | ⟨h29, h0⟩
+            · rcases hcases with ⟨_, h0⟩ | ⟨h24, h0⟩ | ⟨h29, h0⟩
               · exact hne h0
-              · have := repInv_mEmitIdx_lt inv (by omega : 2 < 22) h22; omega
+              · have := repInv_mEmitIdx_lt inv (by omega : 2 < 24) h24; omega
               · have := repInv_mEmitIdx_lt inv (by omega : 2 < 29) h29; omega
             · rw [heq] at hact; simp [metaCta, pushCta] at hact
     · intro who hwho
@@ -4958,13 +4995,13 @@ private theorem hb_grid1 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
         simp [hatp0, hstP0, Occurrence.event?, Event.bump?]
   · exact ⟨rfl, rfl, rfl, rfl⟩
 
-private theorem hb_grid2 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (r : Fin 4)
+private theorem hb_grid2 {reach p w init g s} (inv : RepInv reach p w init g s) (q : Addr) (r : Fin 4)
     (h13 : 13 < g.pEmit r) :
-    HB (repairedLaunch p w) s.history q (g.mEmitIdx r 22) (g.pEmitIdx r 13) := by
-  obtain ⟨hm22, hlt⟩ := inv.ordGrid2 r h13
-  obtain ⟨hlti, stm, hstm, hati⟩ := inv.mEmitAt r 22 hm22
+    HB (repairedLaunch reach p w) s.history q (g.mEmitIdx r 24) (g.pEmitIdx r 13) := by
+  obtain ⟨hm24, hlt⟩ := inv.ordGrid2 r h13
+  obtain ⟨hlti, stm, hstm, hati⟩ := inv.mEmitAt r 24 hm24
   obtain ⟨hltj, stp, hstp, hatj⟩ := inv.pEmitAt r 13 h13
-  have hm2lt : g.mEmitIdx r 2 < g.mEmitIdx r 22 := repInv_mEmitIdx_lt inv (by omega) hm22
+  have hm2lt : g.mEmitIdx r 2 < g.mEmitIdx r 24 := repInv_mEmitIdx_lt inv (by omega) hm24
   obtain ⟨_, stm2, hstm2, hatm2⟩ := inv.mEmitAt r 2 (by omega)
   have hp012 : g.pEmitIdx r 0 < g.pEmitIdx r 12 := repInv_pEmitIdx_lt inv (by omega) (by omega)
   have hp1213 : g.pEmitIdx r 12 < g.pEmitIdx r 13 := repInv_pEmitIdx_lt inv (by omega) h13
@@ -4980,7 +5017,7 @@ private theorem hb_grid2 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
     simp [repPushPlan, pushPlan, mkStep] at hstp0; exact hstp0.symm
   have hstP12 : stp12 = ⟨idleSeg (pushCta r), ⟨pushCta r, .bump ⟨gridBar r, .add, 1, .atomic .gpu .release⟩, .noValue⟩⟩ := by
     simp [repPushPlan, pushPlan, mkStep] at hstp12; exact hstp12.symm
-  have hros : (repairedLaunch p w).roster (gridBar r) = some [metaCta r, pushCta r] := by
+  have hros : (repairedLaunch reach p w).roster (gridBar r) = some [metaCta r, pushCta r] := by
     fin_cases r <;> rfl
   refine .single ⟨_, _, hati, hatj, hlt, Or.inr (Or.inl ?_)⟩
   refine ⟨gridBar r, metaCta r, pushCta r, .atomic .gpu .release, .atomic .gpu .acquire,
@@ -4996,11 +5033,11 @@ private theorem hb_grid2 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
     · rw [heq]; exact ⟨by simp, rfl⟩
   · constructor
     · dsimp only
-      rw [countP_filterMap_take_eq _ _ _ (by omega : g.mEmitIdx r 22 + 1 ≤ s.history.length)]
+      rw [countP_filterMap_take_eq _ _ _ (by omega : g.mEmitIdx r 24 + 1 ≤ s.history.length)]
       apply countP_range_eq_two hm2lt (Nat.lt_succ_self _)
       · simp [hatm2, hstM2, Occurrence.event?, Event.bump?]
       · simp [hati, hstM, Occurrence.event?, Event.bump?]
-      · intro idx hidx hne2 hne22
+      · intro idx hidx hne2 hne24
         cases hx : s.history[idx]? with
         | none => rfl
         | some occ =>
@@ -5013,8 +5050,8 @@ private theorem hb_grid2 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
             rcases gridBar_bumps_classify inv r hx hev hbEq rfl with ⟨_, hcases⟩ | ⟨heq, _⟩
             · rcases hcases with ⟨_, h0⟩ | ⟨_, h0⟩ | ⟨h29, h0⟩
               · exact hne2 h0
-              · exact hne22 h0
-              · have := repInv_mEmitIdx_lt inv (by omega : 22 < 29) h29; omega
+              · exact hne24 h0
+              · have := repInv_mEmitIdx_lt inv (by omega : 24 < 29) h29; omega
             · rw [heq] at hact; simp [metaCta, pushCta] at hact
     · intro who hwho
       dsimp only
@@ -5029,9 +5066,116 @@ private theorem hb_grid2 {p w init g s} (inv : RepInv p w init g s) (q : Addr) (
         · simp [hatp12, hstP12, Occurrence.event?, Event.bump?]
   · exact ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Classify every history bump to `intraBar n` (L272 intra-node barrier). -/
+private theorem intraBar_bumps_classify {reach p w init g s} (inv : RepInv reach p w init g s) (n : Fin 2)
+    {i : Nat} {x : Occurrence} (hi : s.history[i]? = some x)
+    {ae : Agent × Event} (hae : x.event? = some ae)
+    {b : Bump} (hb : ae.2.bump? = some b) (hbc : b.counter = intraBar n) :
+    ∃ r' : Fin 4, nodeOf r' = n ∧
+      ae = (metaCta r', .bump ⟨intraBar n, .add, 1, .atomic .sys .release⟩) ∧
+      22 < g.mEmit r' ∧ i = g.mEmitIdx r' 22 := by
+  rcases inv.histExhaust i x hi with ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨tag, hd, rfl⟩
+  · obtain ⟨_, R, W, hat, _⟩ := inv.mSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hae
+  · obtain ⟨_, st, hst, hat⟩ := inv.mEmitAt r' k hk; rw [hat] at hi; cases hi
+    simp only [Occurrence.event?, Option.some.injEq] at hae; subst hae
+    have hact := (metaPlan_seg_sound true true true p r' st (List.mem_of_getElem? hst)).2.2
+    have hcls := metaPlan_fire_classify p r' (by have := (inv.mBounds r').2.2; omega) hst
+    rcases hcls.2.2.1 b hb with ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨rfl, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact absurd hbc (peBar_ne_intraBar n)
+    · exact absurd hbc (gridBar_ne_intraBar r' n)
+    · have hnEq : nodeOf r' = n := by simp [intraBar] at hbc; exact Fin.ext hbc
+      have hev : st.emit.event = .bump ⟨intraBar n, .add, 1, .atomic .sys .release⟩ := by
+        simp [repMetaPlan, metaPlan, mkStep] at hst; subst hst; simp [hnEq]
+      exact ⟨r', hnEq, Prod.ext hact hev, hk, rfl⟩
+    · exact absurd hbc (gridBar_ne_intraBar r' n)
+    · exact absurd hbc (gridBar_ne_intraBar r' n)
+    · exact absurd hbc (peBar_ne_intraBar n)
+  · obtain ⟨_, R, W, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hi; cases hi; simp [Occurrence.event?] at hae
+  · obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r' k hk; rw [hat] at hi; cases hi
+    simp only [Occurrence.event?, Option.some.injEq] at hae; subst hae
+    have hcls := pushPlan_fire_classify p r' (by have := (inv.pBounds r').2.2; omega) hst
+    rcases hcls.2.2.1 b hb with ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact absurd hbc (gridBar_ne_intraBar r' n)
+    · simp [intraBar] at hbc
+    · simp [intraBar] at hbc
+    · exact absurd hbc (gridBar_ne_intraBar r' n)
+    · exact absurd hbc (gridBar_ne_intraBar r' n)
+  · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hi; cases hi
+    simp only [Occurrence.event?, Option.some.injEq] at hae; subst hae
+    cases tag <;> simp [TxTag.transfer, splitPut, offsetPut, dataPut, getTransfer, Event.bump?] at hb <;>
+      (subst hb; simp [intraBar] at hbc)
+
+/-- L272 intra-node barrier `RoundEdge` (`.atomic .sys`), valid for arbitrary `reach : ShmemReach`
+and arbitrary cell `q : Addr`: carries cross-rank visibility from relay `metaCta a` (after its C4
+own-rank NVSHMEM wait) to same-node peer `metaCta b`. -/
+private theorem hb_intra {reach p w init g s} (inv : RepInv reach p w init g s) (q : Addr)
+    (n : Fin 2) (a b : Fin 4) (hna : nodeOf a = n) (hnb : nodeOf b = n) (h23 : 23 < g.mEmit b) :
+    HB (repairedLaunch reach p w) s.history q (g.mEmitIdx a 22) (g.mEmitIdx b 23) := by
+  obtain ⟨ha22, hlt⟩ := inv.ordIntra n a b hna hnb h23
+  obtain ⟨hlti, sta, hsta, hati⟩ := inv.mEmitAt a 22 ha22
+  obtain ⟨hltj, stb, hstb, hatj⟩ := inv.mEmitAt b 23 h23
+  have hstA : sta = ⟨idleSeg (metaCta a), ⟨metaCta a, .bump ⟨intraBar n, .add, 1, .atomic .sys .release⟩, .noValue⟩⟩ := by
+    simp [repMetaPlan, metaPlan, mkStep] at hsta; rw [← hna]; exact hsta.symm
+  have hstB : stb = ⟨idleSeg (metaCta b), ⟨metaCta b, .wait (intraBar n) .ge 2 (.atomic .sys .acquire), .noValue⟩⟩ := by
+    simp [repMetaPlan, metaPlan, mkStep] at hstb; rw [← hnb]; exact hstb.symm
+  have hros : (repairedLaunch reach p w).roster (intraBar n) = some (intraRoster n) := by
+    fin_cases n <;> rfl
+  have hmemRoster : ∀ r' : Fin 4, nodeOf r' = n → metaCta r' ∈ intraRoster n := fun r' hr' => by
+    unfold intraRoster
+    have hEq : r' = rankOf n (localRankOf r') := by rw [← hr', rankOf_node_local]
+    rw [hEq]
+    rcases fin2_cases (localRankOf r') with hlr | hlr <;> simp [hlr]
+  refine .single ⟨_, _, hati, hatj, hlt, Or.inr (Or.inl ?_)⟩
+  refine ⟨intraBar n, metaCta a, metaCta b, .atomic .sys .release, .atomic .sys .acquire,
+    intraRoster n, 1, trivial, hros, intraRoster_nodup n, hmemRoster a hna, hmemRoster b hnb,
+    rfl, Nat.zero_lt_one, hlt, by rw [hati, hstA]; rfl, by rw [hatj, hstB]; rfl, ?_, ?_, ?_⟩
+  · intro x hx ae hae bump hb hbc
+    obtain ⟨idx, hidxLt, hget⟩ := mem_iff_exists_getElem? hx
+    have hidxBnd : idx < g.mEmitIdx b 23 := by simp at hidxLt; omega
+    have hgetH : s.history[idx]? = some x := by rwa [List.getElem?_take_of_lt hidxBnd] at hget
+    obtain ⟨r', hnr', heq, _, _⟩ := intraBar_bumps_classify inv n hgetH hae hb hbc
+    rw [heq]; exact ⟨hmemRoster r' hnr', rfl⟩
+  · constructor
+    · dsimp only
+      rw [countP_filterMap_take_eq _ _ _ (by omega : g.mEmitIdx a 22 + 1 ≤ s.history.length)]
+      apply countP_range_eq_one (Nat.lt_succ_self _)
+      · simp [hati, hstA, Occurrence.event?, Event.bump?]
+      · intro idx hidx hne
+        cases hx : s.history[idx]? with
+        | none => rfl
+        | some occ =>
+          simp only [Option.bind_eq_bind, Option.bind_some]
+          cases hev : occ.event? with
+          | none => rfl
+          | some ae =>
+            simp only [decide_eq_false_iff_not, not_and]
+            intro hact hbEq
+            obtain ⟨r', _, heq, _, hidxEq⟩ := intraBar_bumps_classify inv n hx hev hbEq rfl
+            rw [heq] at hact
+            have hrEq : r' = a := metaCta_inj hact
+            subst hrEq; exact hne hidxEq
+    · intro who hwho
+      dsimp only
+      rw [countP_filterMap_take_eq _ _ _ (by omega : g.mEmitIdx b 23 ≤ s.history.length)]
+      simp only [intraRoster, List.mem_cons, List.not_mem_nil, or_false] at hwho
+      rcases hwho with rfl | rfl
+      · obtain ⟨h22_0, hlt0⟩ := inv.ordIntra n (rankOf n 0) b (nodeOf_rankOf n 0) hnb h23
+        obtain ⟨_, st0, hst0, hat0⟩ := inv.mEmitAt (rankOf n 0) 22 h22_0
+        have hst0Eq : st0 = ⟨idleSeg (metaCta (rankOf n 0)), ⟨metaCta (rankOf n 0), .bump ⟨intraBar n, .add, 1, .atomic .sys .release⟩, .noValue⟩⟩ := by
+          simp [repMetaPlan, metaPlan, mkStep] at hst0; exact hst0.symm
+        apply countP_range_ge_one hlt0
+        simp [hat0, hst0Eq, Occurrence.event?, Event.bump?]
+      · obtain ⟨h22_1, hlt1⟩ := inv.ordIntra n (rankOf n 1) b (nodeOf_rankOf n 1) hnb h23
+        obtain ⟨_, st1, hst1, hat1⟩ := inv.mEmitAt (rankOf n 1) 22 h22_1
+        have hst1Eq : st1 = ⟨idleSeg (metaCta (rankOf n 1)), ⟨metaCta (rankOf n 1), .bump ⟨intraBar n, .add, 1, .atomic .sys .release⟩, .noValue⟩⟩ := by
+          simp [repMetaPlan, metaPlan, mkStep] at hst1; exact hst1.symm
+        apply countP_range_ge_one hlt1
+        simp [hat1, hst1Eq, Occurrence.event?, Event.bump?]
+  · exact ⟨rfl, rfl, trivial, trivial⟩
+
 /-- Every occurrence in `s.history` other than the single writer of `metaSigCell d s0 k` has no
 write access to `metaSigCell d s0 k` (hence trivially satisfies `extendsRelease`). -/
-private theorem no_other_metaSig_write {p w init g s} (inv : RepInv p w init g s)
+private theorem no_other_metaSig_write {reach p w init g s} (inv : RepInv reach p w init g s)
     (d s0 : Fin 4) (k0 : Fin 2) {idx : Nat} {x : Occurrence}
     (hx : s.history[idx]? = some x)
     (hne : idx ≠ g.delivIdx (if k0 = 0 then .split s0 d else .offset s0 d)) :
@@ -5045,9 +5189,8 @@ private theorem no_other_metaSig_write {p w init g s} (inv : RepInv p w init g s
   · rcases mEmit_access_classify inv hk hx hacc with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp [AccessKind.writes] at hwr
   · obtain ⟨rfl, _⟩ := pSeg_access_classify inv hk hx hacc
     simp [AccessKind.writes] at hwr
-  · rcases pEmit_access_classify inv hk hx hacc with ⟨_, _, _, _, h⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩
+  · rcases pEmit_access_classify inv hk hx hacc with ⟨_, _, _, _, h⟩ | ⟨rfl, _⟩
     · simp [metaSigCell, relaySigCell] at h
-    · simp [AccessKind.writes] at hwr
     · simp [AccessKind.writes] at hwr
   · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd
     rw [hat] at hx; cases hx
@@ -5074,42 +5217,42 @@ private theorem no_other_metaSig_write {p w init g s} (inv : RepInv p w init g s
     | get s1 d1 =>
       simp [TxTag.transfer, getTransfer, Event.accesses, Bump.accesses, metaSigCell, Params.outputDataCell, outputCell] at hacc
 
-private theorem hb_metaSplit {p w init g s} (inv : RepInv p w init g s) (q : Addr) (d s0 : Fin 4)
-    (hgt : 12 + 2 * s0.val < g.mEmit d) :
-    HB (repairedLaunch p w) s.history q (g.delivIdx (.split s0 d)) (g.mEmitIdx d (12 + 2 * s0.val)) := by
+private theorem hb_metaSplit {reach p w init g s} (inv : RepInv reach p w init g s) (q : Addr) (d s0 : Fin 4)
+    (hq : q.space = .global d.val) (hgt : 12 + 2 * s0.val < g.mEmit d) :
+    HB (repairedLaunch reach p w) s.history q (g.delivIdx (.split s0 d)) (g.mEmitIdx d (12 + 2 * s0.val)) := by
   obtain ⟨hd, hlt⟩ := inv.ordMetaSplit d s0 hgt
   obtain ⟨_, _, _, hdel⟩ := inv.delivAt (.split s0 d) hd
   obtain ⟨_, st, hst, hw⟩ := inv.mEmitAt d (12 + 2 * s0.val) hgt
-  have hact := (metaPlan_seg_sound true true p d st (List.mem_of_getElem? hst)).2.2
+  have hact := (metaPlan_seg_sound true true true p d st (List.mem_of_getElem? hst)).2.2
   have hev := (metaPlan_fire_classify p d (by omega) hst).2.2.2.2.2.2.1 s0 rfl
   apply SyncEdge.hb_of_readsFrom (c := .word (metaSigCell d s0 0)) (m := .shmem .release)
     (rel := (metaCta s0, .complete (splitPut s0 d)))
     (acq := (metaCta d, .wait (.word (metaSigCell d s0 0)) .ge 1 (.shmem .acquire)))
-  · exact ⟨.word (metaSigCell d s0 0), .shmem .release, .shmem .acquire, rfl, rfl, ⟨rfl, rfl, Or.inl rfl⟩⟩
+  · exact ⟨.word (metaSigCell d s0 0), .shmem .release, .shmem .acquire, rfl, rfl, ⟨rfl, rfl, Or.inr hq⟩⟩
   · rw [hdel]; rfl
   · rw [hw]; simp [Occurrence.event?, hact, hev]
   · rfl
   · refine ⟨hlt, fun mid x h1 _ hmid => no_other_metaSig_write inv d s0 0 hmid (by simp; omega), fun h => h⟩
 
-private theorem hb_metaOffset {p w init g s} (inv : RepInv p w init g s) (q : Addr) (d s0 : Fin 4)
-    (hgt : 13 + 2 * s0.val < g.mEmit d) :
-    HB (repairedLaunch p w) s.history q (g.delivIdx (.offset s0 d)) (g.mEmitIdx d (13 + 2 * s0.val)) := by
+private theorem hb_metaOffset {reach p w init g s} (inv : RepInv reach p w init g s) (q : Addr) (d s0 : Fin 4)
+    (hq : q.space = .global d.val) (hgt : 13 + 2 * s0.val < g.mEmit d) :
+    HB (repairedLaunch reach p w) s.history q (g.delivIdx (.offset s0 d)) (g.mEmitIdx d (13 + 2 * s0.val)) := by
   obtain ⟨hd, hlt⟩ := inv.ordMetaOffset d s0 hgt
   obtain ⟨_, _, _, hdel⟩ := inv.delivAt (.offset s0 d) hd
   obtain ⟨_, st, hst, hw⟩ := inv.mEmitAt d (13 + 2 * s0.val) hgt
-  have hact := (metaPlan_seg_sound true true p d st (List.mem_of_getElem? hst)).2.2
+  have hact := (metaPlan_seg_sound true true true p d st (List.mem_of_getElem? hst)).2.2
   have hev := (metaPlan_fire_classify p d (by omega) hst).2.2.2.2.2.2.2.1 s0 rfl
   apply SyncEdge.hb_of_readsFrom (c := .word (metaSigCell d s0 1)) (m := .shmem .release)
     (rel := (metaCta s0, .complete (offsetPut s0 d)))
     (acq := (metaCta d, .wait (.word (metaSigCell d s0 1)) .ge 1 (.shmem .acquire)))
-  · exact ⟨.word (metaSigCell d s0 1), .shmem .release, .shmem .acquire, rfl, rfl, ⟨rfl, rfl, Or.inl rfl⟩⟩
+  · exact ⟨.word (metaSigCell d s0 1), .shmem .release, .shmem .acquire, rfl, rfl, ⟨rfl, rfl, Or.inr hq⟩⟩
   · rw [hdel]; rfl
   · rw [hw]; simp [Occurrence.event?, hact, hev]
   · rfl
   · refine ⟨hlt, fun mid x h1 _ hmid => no_other_metaSig_write inv d s0 1 hmid (by simp; omega), fun h => h⟩
 
 /-- Every occurrence in `s.history` satisfies `onlyAddsTo (.delivered a)` for any agent `a`. -/
-private theorem all_onlyAddsTo_delivered {p w init g s} (inv : RepInv p w init g s)
+private theorem all_onlyAddsTo_delivered {reach p w init g s} (inv : RepInv reach p w init g s)
     (a : Agent) {idx : Nat} {x : Occurrence} (hx : s.history[idx]? = some x) :
     x.onlyAddsTo (.delivered a) := by
   rcases inv.histExhaust idx x hx with ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨tag, hd, rfl⟩
@@ -5126,7 +5269,7 @@ private theorem all_onlyAddsTo_delivered {p w init g s} (inv : RepInv p w init g
         simp [peBar, gridBar, intraBar] at hc
     | access _ _ _ => simp [Event.onlyAddsTo]
     | fence _ | wait _ _ _ _ | initiate _ => trivial
-    | complete t => exact absurd hev (metaPlan_noComplete true true p r' st (List.mem_of_getElem? hst) t)
+    | complete t => exact absurd hev (metaPlan_noComplete true true true p r' st (List.mem_of_getElem? hst) t)
   · obtain ⟨_, R, W, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hx; cases hx
     intro _ h; cases h
   · obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r' k hk; rw [hat] at hx; cases hx
@@ -5140,7 +5283,7 @@ private theorem all_onlyAddsTo_delivered {p w init g s} (inv : RepInv p w init g
         simp [gridBar] at hc
     | access _ _ _ => simp [Event.onlyAddsTo]
     | fence _ | wait _ _ _ _ | initiate _ => trivial
-    | complete t => exact absurd hev (pushPlan_noComplete true true p r' st (List.mem_of_getElem? hst) t)
+    | complete t => exact absurd hev (pushPlan_noComplete true p r' st (List.mem_of_getElem? hst) t)
   · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hx; cases hx
     refine ⟨fun b hb _ => ?_, fun _ _ h => by cases h⟩
     cases tag <;> simp [TxTag.transfer, splitPut, offsetPut, dataPut, getTransfer] at hb <;>
@@ -5148,7 +5291,7 @@ private theorem all_onlyAddsTo_delivered {p w init g s} (inv : RepInv p w init g
 
 /-- Every occurrence in `s.history` other than the single `pushCta s0` signal bump has no write
 access to `relaySigCell (relayOf s0 tn) (nodeOf s0)`. -/
-private theorem no_other_relaySig_write {p w init g s} (inv : RepInv p w init g s)
+private theorem no_other_relaySig_write {reach p w init g s} (inv : RepInv reach p w init g s)
     (s0 : Fin 4) (tn : Fin 2) {idx : Nat} {x : Occurrence}
     (hx : s.history[idx]? = some x)
     (hne : idx ≠ g.pEmitIdx s0 (if tn = 0 then 6 else 11)) :
@@ -5162,12 +5305,11 @@ private theorem no_other_relaySig_write {p w init g s} (inv : RepInv p w init g 
   · rcases mEmit_access_classify inv hk hx hacc with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp [AccessKind.writes] at hwr
   · obtain ⟨rfl, _⟩ := pSeg_access_classify inv hk hx hacc
     simp [AccessKind.writes] at hwr
-  · rcases pEmit_access_classify inv hk hx hacc with ⟨_, _, tn', hk', h⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩
+  · rcases pEmit_access_classify inv hk hx hacc with ⟨_, _, tn', hk', h⟩ | ⟨rfl, _⟩
     · obtain ⟨hrel, hnd⟩ := (relaySig_eq_iff _ _ _ _).mp h
       have htn : tn = tn' := (relayOf_eq_iff.mp hrel).1
       have hsEq : s0 = r' := sender_eq_of_relay_and_node (htn ▸ hrel) hnd
       subst htn; subst hsEq; subst hk'; exact hne rfl
-    · simp [AccessKind.writes] at hwr
     · simp [AccessKind.writes] at hwr
   · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hx; cases hx
     simp only [Occurrence.access] at hacc
@@ -5176,18 +5318,33 @@ private theorem no_other_relaySig_write {p w init g s} (inv : RepInv p w init g 
         relaySigCell, recvSplitsCell, recvOffsetsCell, inSplitsCell, perNodeOffCell, metaSigCell,
         Params.relayDataCell, relayCell, Params.sendDataCell, inputCell, Params.outputDataCell, outputCell] at hacc
 
-/-- Signed M6 `QuietCompletionEdge` (7th disjunct of `DirectHB`, zero direct `CountingEdge`s):
-the delivery of `dataPut p s0 d` happens before `pullCtaOf d s0`'s relay-signal wait via
-`pushCta s0`'s `quiet` wait + `relaySigCell` release-acquire edge. -/
-private theorem hb_quiet_relay {p w init g s} (inv : RepInv p w init g s)
+/-- Signed M6 `QuietCompletionEdge` (7th disjunct of `DirectHB`, zero direct `CountingEdge`s,
+valid for arbitrary `reach : ShmemReach` including `.ownRank`):
+the delivery of `dataPut p s0 d` into `rl := relayOf s0 (nodeOf d)` happens before `metaCta rl`'s
+C4 own-rank wait on `relaySigCell rl (nodeOf s0)` (`p.space = .global (metaCta rl).rankOf`!). -/
+private theorem hb_quiet_relay {reach p w init g s} (inv : RepInv reach p w init g s)
     (s0 d : Fin 4) {k : Nat} (hk : k < p.count s0 d * p.H)
-    {j : Nat}
-    (hwait : s.history[j]? = some (.issued (pullCtaOf d s0)
-      ⟨pullCtaOf d s0, .wait (.word (relaySigCell (relayOf s0 (nodeOf d)) (nodeOf s0))) .ge 1 (.shmem .acquire), .noValue⟩))
-    (hsigLt : (if nodeOf d = 0 then 6 else 11) < g.pEmit s0 ∧
-      g.pEmitIdx s0 (if nodeOf d = 0 then 6 else 11) < j) :
+    (hwaitLt : (if nodeOf s0 = 0 then 20 else 21) < g.mEmit (relayOf s0 (nodeOf d))) :
     g.deliv (.data s0 d) = true ∧
-    HB (repairedLaunch p w) s.history (p.relayDataCell s0 d k) (g.delivIdx (.data s0 d)) j := by
+    HB (repairedLaunch reach p w) s.history (p.relayDataCell s0 d k)
+      (g.delivIdx (.data s0 d)) (g.mEmitIdx (relayOf s0 (nodeOf d)) (if nodeOf s0 = 0 then 20 else 21)) := by
+  let rl := relayOf s0 (nodeOf d)
+  have hndRl : nodeOf rl = nodeOf d := by simp [rl, relayOf]
+  have hsEq : rankOf (nodeOf s0) (localRankOf rl) = s0 := by simp [rl, relayOf]
+  have hsigLt : (if nodeOf d = 0 then 6 else 11) < g.pEmit s0 ∧
+      g.pEmitIdx s0 (if nodeOf d = 0 then 6 else 11) < g.mEmitIdx rl (if nodeOf s0 = 0 then 20 else 21) := by
+    have h0 := inv.ordRelayWait rl (nodeOf s0) hwaitLt
+    simpa [hsEq, hndRl] using h0
+  obtain ⟨_, stW, hstW, hatW⟩ := inv.mEmitAt rl (if nodeOf s0 = 0 then 20 else 21) hwaitLt
+  have hwait : s.history[g.mEmitIdx rl (if nodeOf s0 = 0 then 20 else 21)]? =
+      some (.issued (metaCta rl)
+        ⟨metaCta rl, .wait (.word (relaySigCell rl (nodeOf s0))) .ge 1 (.shmem .acquire), .noValue⟩) := by
+    rw [hatW]
+    rcases fin2_cases (nodeOf s0) with hns | hns
+    · simp only [hns, ↓reduceIte] at hstW ⊢
+      simp [repMetaPlan, metaPlan, mkStep, waitMode] at hstW; subst hstW; rfl
+    · simp only [hns, show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte] at hstW ⊢
+      simp [repMetaPlan, metaPlan, mkStep, waitMode] at hstW; subst hstW; rfl
   have hq : ∃ qStep qN,
       qStep = (if nodeOf d = 0 then 5 else 10) ∧
       qN = (if nodeOf d = 0 then 2 else 4) ∧
@@ -5212,30 +5369,30 @@ private theorem hb_quiet_relay {p w init g s} (inv : RepInv p w init g s)
       simp [repPushPlan, pushPlan, mkStep] at hstQ; subst hstQ; rfl
     · simp only [hnd, show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte] at hqStep hqN; subst hqStep; subst hqN
       simp [repPushPlan, pushPlan, mkStep] at hstQ; subst hstQ; rfl
-  have hstREq : stR.emit = ⟨pushCta s0, .bump ⟨.word (relaySigCell (relayOf s0 (nodeOf d)) (nodeOf s0)), .add, 1, .shmem .release⟩, .noValue⟩ := by
+  have hstREq : stR.emit = ⟨pushCta s0, .bump ⟨.word (relaySigCell rl (nodeOf s0)), .add, 1, .shmem .release⟩, .noValue⟩ := by
     rcases fin2_cases (nodeOf d) with hnd | hnd
     · simp only [hnd, ↓reduceIte] at hstR
-      simp [repPushPlan, pushPlan, mkStep] at hstR; subst hstR; simp [hnd]
+      simp [repPushPlan, pushPlan, mkStep] at hstR; subst hstR; simp [rl, hnd]
     · simp only [hnd, show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte] at hstR
-      simp [repPushPlan, pushPlan, mkStep] at hstR; subst hstR; simp [hnd]
+      simp [repPushPlan, pushPlan, mkStep] at hstR; subst hstR; simp [rl, hnd]
   refine ⟨hd, .single ⟨_, _, hdel, hwait, Nat.lt_trans (Nat.lt_trans hdq hqr) hsigLt.2,
     Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ?_)))))⟩⟩
   refine ⟨pushCta s0, dataPut p s0 d, g.tagInitIdx (.data s0 d), g.pEmitIdx s0 qStep,
-    g.pEmitIdx s0 (if nodeOf d = 0 then 6 else 11), pushCta s0, pullCtaOf d s0,
-    .wait (.word (relaySigCell (relayOf s0 (nodeOf d)) (nodeOf s0))) .ge 1 (.shmem .acquire),
+    g.pEmitIdx s0 (if nodeOf d = 0 then 6 else 11), pushCta s0, metaCta rl,
+    .wait (.word (relaySigCell rl (nodeOf s0))) .ge 1 (.shmem .acquire),
     hdel, ?_, ?_, ?_, hqr, by rw [hatQ]; rfl, by rw [hatR]; rfl, rfl,
-    by rw [hwait]; rfl, Or.inl rfl, Or.inr ?_⟩
+    by rw [hwait]; rfl, Or.inr rfl, Or.inr ?_⟩
   · simp only [dataPut, List.mem_map, List.mem_range]; exact ⟨k, hk, rfl⟩
   · exact ⟨⟨.delivered (pushCta s0), .add, 1, .shmem .release⟩, rfl, rfl⟩
   · exact ⟨pushCta s0, .complete (dataPut p s0 d), pushCta s0, .delivered (pushCta s0), 1,
       .shmem .release, .ge, qN, .shmem .acquire, hdq,
       by rw [hdel]; rfl, rfl, by rw [hatQ, hstQEq]; rfl, Or.inl rfl, fun h => h,
       fun mid x _ _ hmid => all_onlyAddsTo_delivered inv (pushCta s0) hmid, ⟨rfl, rfl, Or.inl rfl⟩⟩
-  · refine ⟨(pushCta s0, .bump ⟨.word (relaySigCell (relayOf s0 (nodeOf d)) (nodeOf s0)), .add, 1, .shmem .release⟩),
-      .word (relaySigCell (relayOf s0 (nodeOf d)) (nodeOf s0)), .shmem .release,
+  · refine ⟨(pushCta s0, .bump ⟨.word (relaySigCell rl (nodeOf s0)), .add, 1, .shmem .release⟩),
+      .word (relaySigCell rl (nodeOf s0)), .shmem .release,
       by rw [hatR, hstREq]; rfl, rfl,
       ⟨hsigLt.2, fun mid x h1 _ hmid => no_other_relaySig_write inv s0 (nodeOf d) hmid (by omega), fun h => h⟩,
-      ⟨.word (relaySigCell (relayOf s0 (nodeOf d)) (nodeOf s0)), .shmem .release, .shmem .acquire, rfl, rfl, ⟨rfl, rfl, Or.inl rfl⟩⟩⟩
+      ⟨.word (relaySigCell rl (nodeOf s0)), .shmem .release, .shmem .acquire, rfl, rfl, ⟨rfl, rfl, Or.inr rfl⟩⟩⟩
 
 private inductive WriteKind (p : Params) (g : Ghost) (i : Nat) (q : Addr) (m : Mode) : Prop
   | buildMeta (r d : Fin 4) (hm2 : 2 < g.mSeg r) (hi : i = g.mSegIdx r 2)
@@ -5255,7 +5412,7 @@ private inductive WriteKind (p : Params) (g : Ghost) (i : Nat) (q : Addr) (m : M
       (hd : g.deliv (.get s0 d) = true) (hi : i = g.delivIdx (.get s0 d)) (hq : q = p.outputDataCell s0 d kk)
 
 /-- Classify every occurrence in `s.history` that writes a cell `q`. -/
-private theorem classify_write {p w init g s} (inv : RepInv p w init g s)
+private theorem classify_write {reach p w init g s} (inv : RepInv reach p w init g s)
     {i : Nat} {x : Occurrence} (hi : s.history[i]? = some x)
     {q : Addr} {k : AccessKind} {m : Mode} (hacc : x.access q k m) (hwr : k.writes = true) :
     WriteKind p g i q m := by
@@ -5269,9 +5426,8 @@ private theorem classify_write {p w init g s} (inv : RepInv p w init g s)
     · simp [AccessKind.writes] at hwr
   · exfalso; rcases mEmit_access_classify inv hk hi hacc with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp [AccessKind.writes] at hwr
   · exfalso; obtain ⟨rfl, _⟩ := pSeg_access_classify inv hk hi hacc; simp [AccessKind.writes] at hwr
-  · rcases pEmit_access_classify inv hk hi hacc with ⟨_, rfl, tn, rfl, rfl⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩
+  · rcases pEmit_access_classify inv hk hi hacc with ⟨_, rfl, tn, rfl, rfl⟩ | ⟨rfl, _⟩
     · exact .relaySig r' tn hk rfl rfl rfl
-    · exfalso; simp [AccessKind.writes] at hwr
     · exfalso; simp [AccessKind.writes] at hwr
   · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hi; cases hi
     simp only [Occurrence.access] at hacc
@@ -5299,49 +5455,51 @@ private theorem classify_write {p w init g s} (inv : RepInv p w init g s)
       exact .getDeliv s0 d kk hkk hd rfl rfl
 
 /-- Given a conflicting pair `(iw, xw)` and `(ia, xa)` on cell `q` where `(iw, xw)` writes `q`,
-either `iw = ia`, or `Mode.AtomicFor` holds, or `HB` orders `iw` before `ia`. -/
-private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv : RepInv p w init g s)
+either `iw = ia`, or `Mode.AtomicFor` holds, or `HB` orders `iw` before `ia` (valid for arbitrary
+`reach : ShmemReach`). -/
+private theorem ordered_write_access {reach p w init g s} (hfits : p.FitsRelay)
+    (inv : RepInv reach p w init g s)
     {iw ia : Nat} {xw xa : Occurrence} {q : Addr} {kw ka : AccessKind} {mw ma : Mode}
     (hw : s.history[iw]? = some xw) (ha : s.history[ia]? = some xa)
     (haccW : xw.access q kw mw) (hwrW : kw.writes = true)
     (haccA : xa.access q ka ma) :
     iw = ia ∨ Mode.AtomicFor xw.owner xa.owner mw ma ∨
-    HB (repairedLaunch p w) s.history q iw ia := by
+    HB (repairedLaunch reach p w) s.history q iw ia := by
   have hb_of_mSeg_to_pSeg : ∀ (r : Fin 4) (kp : Nat), 2 < g.mSeg r → kp < g.pSeg r → 1 < kp →
-      HB (repairedLaunch p w) s.history q (g.mSegIdx r 2) (g.pSegIdx r kp) := fun r kp hm2 hkp hgt1 => by
+      HB (repairedLaunch reach p w) s.history q (g.mSegIdx r 2) (g.pSegIdx r kp) := fun r kp hm2 hkp hgt1 => by
     have hp1 : 1 < g.pEmit r := by have := (inv.pBounds r).2.1; omega
     have hm2e : 2 < g.mEmit r := (inv.ordGrid1 r hp1).1
     obtain ⟨_, _, _, hatm2, _⟩ := inv.mSegAt r 2 hm2
     obtain ⟨_, _, _, hatme2⟩ := inv.mEmitAt r 2 hm2e
     obtain ⟨_, _, _, hatpe1⟩ := inv.pEmitAt r 1 hp1
     obtain ⟨_, _, _, hatpk, _⟩ := inv.pSegAt r kp hkp
-    have h1 := hb_po (l := repairedLaunch p w) (q := q) (inv.mSegEmitLt r 2 hm2e) hatm2 hatme2 rfl rfl
+    have h1 := hb_po (l := repairedLaunch reach p w) (q := q) (inv.mSegEmitLt r 2 hm2e) hatm2 hatme2 rfl rfl
     have h2 := hb_grid1 inv q r hp1
     have hlt3 : g.pEmitIdx r 1 < g.pSegIdx r kp := by
       have h12 := inv.pEmitSegLt r 1 (by omega)
       by_cases h2k : kp = 2
       · subst h2k; exact h12
       · exact Nat.lt_trans h12 (repInv_pSegIdx_lt inv (by omega) hkp)
-    have h3 := hb_po (l := repairedLaunch p w) (q := q) hlt3 hatpe1 hatpk rfl rfl
+    have h3 := hb_po (l := repairedLaunch reach p w) (q := q) hlt3 hatpe1 hatpk rfl rfl
     exact HB.trans (HB.trans h1 h2) h3
   have hb_of_mSeg20_to_pSeg : ∀ (d : Fin 4) (kp : Nat), 20 < g.mSeg d → kp < g.pSeg d → 13 < kp →
-      HB (repairedLaunch p w) s.history q (g.mSegIdx d 20) (g.pSegIdx d kp) := fun d kp hm20 hkp hgt13 => by
+      HB (repairedLaunch reach p w) s.history q (g.mSegIdx d 20) (g.pSegIdx d kp) := fun d kp hm20 hkp hgt13 => by
     have hp13 : 13 < g.pEmit d := by have := (inv.pBounds d).2.1; omega
-    have hm22 : 22 < g.mEmit d := (inv.ordGrid2 d hp13).1
+    have hm24 : 24 < g.mEmit d := (inv.ordGrid2 d hp13).1
     obtain ⟨_, _, _, hatm20, _⟩ := inv.mSegAt d 20 hm20
-    obtain ⟨_, _, _, hatme22⟩ := inv.mEmitAt d 22 hm22
+    obtain ⟨_, _, _, hatme24⟩ := inv.mEmitAt d 24 hm24
     obtain ⟨_, _, _, hatpe13⟩ := inv.pEmitAt d 13 hp13
     obtain ⟨_, _, _, hatpk, _⟩ := inv.pSegAt d kp hkp
-    have hlt1 : g.mSegIdx d 20 < g.mEmitIdx d 22 :=
-      Nat.lt_trans (repInv_mSegIdx_lt inv (by omega) (by have := (inv.mBounds d).1; omega)) (inv.mSegEmitLt d 22 hm22)
-    have h1 := hb_po (l := repairedLaunch p w) (q := q) hlt1 hatm20 hatme22 rfl rfl
+    have hlt1 : g.mSegIdx d 20 < g.mEmitIdx d 24 :=
+      Nat.lt_trans (repInv_mSegIdx_lt inv (by omega) (by have := (inv.mBounds d).1; omega)) (inv.mSegEmitLt d 24 hm24)
+    have h1 := hb_po (l := repairedLaunch reach p w) (q := q) hlt1 hatm20 hatme24 rfl rfl
     have h2 := hb_grid2 inv q d hp13
     have hlt3 : g.pEmitIdx d 13 < g.pSegIdx d kp := by
       have h1314 := inv.pEmitSegLt d 13 (by omega)
       by_cases h14k : kp = 14
       · subst h14k; exact h1314
       · exact Nat.lt_trans h1314 (repInv_pSegIdx_lt inv (by omega) hkp)
-    have h3 := hb_po (l := repairedLaunch p w) (q := q) hlt3 hatpe13 hatpk rfl rfl
+    have h3 := hb_po (l := repairedLaunch reach p w) (q := q) hlt3 hatpe13 hatpk rfl rfl
     exact HB.trans (HB.trans h1 h2) h3
   have hmetaSigAtomic : ∀ (d s0 : Fin 4) (k0 : Fin 2),
       q = metaSigCell d s0 k0 → mw = .shmem .release →
@@ -5358,7 +5516,7 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
       · exfalso; obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
         rcases hcls with ⟨_, _, h | h | h⟩ | ⟨_, _, h | h | h⟩
         all_goals simp [metaSigCell, inSplitsCell, inOffCell, perNodeOffCell, outSplitsCell, outOffCell, recvOffsetsCell] at h
-      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [metaSigCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5389,7 +5547,7 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
           | (simp only [perNodeOffCell, Addr.mk.injEq, Space.global.injEq] at h
              have hrEq : r' = r := Fin.ext h.1.symm; subst hrEq
              exact Or.inr (Or.inr (hb_of_mSeg_to_pSeg r' k hm2 hk (by rcases hkset with rfl | rfl | rfl | rfl <;> omega))))
-      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [perNodeOffCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · obtain ⟨hti, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5406,7 +5564,7 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
           have hltPO : g.mSegIdx s1 2 < g.mEmitIdx s1 (5 + 2 * d1.val) :=
             Nat.lt_trans (repInv_mSegIdx_lt inv (by omega) (by have := (inv.mBounds s1).1; omega)) (inv.mSegEmitLt s1 _ hinitStep)
           exact Or.inr (Or.inr (HB.trans
-            (hb_po (l := repairedLaunch p w) (q := perNodeOffCell s1 d1) hltPO hatm2 hatme rfl rfl)
+            (hb_po (l := repairedLaunch reach p w) (q := perNodeOffCell s1 d1) hltPO hatm2 hatme rfl rfl)
             (hb_init_deliv inv (perNodeOffCell s1 d1) hd')))
         | split _ _ | data _ _ | get _ _ =>
           simp [TxTag.transfer, splitPut, dataPut, getTransfer, Event.accesses, Bump.accesses,
@@ -5428,7 +5586,7 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
           | (simp only [inOffCell, Addr.mk.injEq, Space.global.injEq] at h
              have hrEq : r' = r := Fin.ext h.1.symm; subst hrEq
              exact Or.inr (Or.inr (hb_of_mSeg_to_pSeg r' k hm2 hk (by rcases hkset with rfl | rfl | rfl | rfl <;> omega))))
-      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [inOffCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · exfalso; obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5439,11 +5597,11 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
   | computeOut d s0 hm20 hEq hq =>
     subst hEq
     have hOutAccess : ∀ (q' : Addr), (q' = outSplitsCell d s0 ∨ q' = outOffCell d s0) →
-        q = q' → g.mSegIdx d 20 = ia ∨ HB (repairedLaunch p w) s.history q (g.mSegIdx d 20) ia := fun q' hq' hqq => by
+        q = q' → g.mSegIdx d 20 = ia ∨ HB (repairedLaunch reach p w) s.history q (g.mSegIdx d 20) ia := fun q' hq' hqq => by
       subst hqq
       rcases inv.histExhaust ia xa ha with ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨tag, hd', rfl⟩
       · obtain ⟨_, hcls⟩ := mSeg_access_classify inv hk ha haccA
-        rcases hcls with ⟨rfl, ⟨_, _, h⟩ | ⟨_, _, h | h⟩⟩ | ⟨rfl, ⟨_, _, h | h⟩ | ⟨_, _, h | h⟩⟩ | ⟨hk2426, _, _, h | h | h⟩
+        rcases hcls with ⟨rfl, ⟨_, _, h⟩ | ⟨_, _, h | h⟩⟩ | ⟨rfl, ⟨_, _, h | h⟩ | ⟨_, _, h | h⟩⟩ | ⟨hk2627, _, _, h | h | h⟩
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, inSplitsCell] at h
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, perNodeOffCell] at h
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, inOffCell] at h
@@ -5460,8 +5618,8 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
             have hrEq : r' = d := Fin.ext h.1.symm; subst hrEq
             obtain ⟨_, _, _, hat20, _⟩ := inv.mSegAt r' 20 hm20
             obtain ⟨_, _, _, hatk, _⟩ := inv.mSegAt r' k hk
-            exact Or.inr (hb_po (l := repairedLaunch p w) (q := outSplitsCell r' s0)
-              (repInv_mSegIdx_lt inv (by rcases hk2426 with rfl | rfl <;> omega) hk) hat20 hatk rfl rfl)
+            exact Or.inr (hb_po (l := repairedLaunch reach p w) (q := outSplitsCell r' s0)
+              (repInv_mSegIdx_lt inv (by rcases hk2627 with rfl | rfl <;> omega) hk) hat20 hatk rfl rfl)
           · simp [outSplitsCell, outOffCell] at h
         · rcases hq' with rfl | rfl
           · simp [outSplitsCell, outOffCell] at h
@@ -5469,28 +5627,28 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
             have hrEq : r' = d := Fin.ext h.1.symm; subst hrEq
             obtain ⟨_, _, _, hat20, _⟩ := inv.mSegAt r' 20 hm20
             obtain ⟨_, _, _, hatk, _⟩ := inv.mSegAt r' k hk
-            exact Or.inr (hb_po (l := repairedLaunch p w) (q := outOffCell r' s0)
-              (repInv_mSegIdx_lt inv (by rcases hk2426 with rfl | rfl <;> omega) hk) hat20 hatk rfl rfl)
+            exact Or.inr (hb_po (l := repairedLaunch reach p w) (q := outOffCell r' s0)
+              (repInv_mSegIdx_lt inv (by rcases hk2627 with rfl | rfl <;> omega) hk) hat20 hatk rfl rfl)
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, recvOffsetsCell] at h
       · exfalso; rcases mEmit_access_classify inv hk ha haccA with ⟨_, _, ⟨_, _, _, h⟩ | ⟨_, _, h⟩⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, metaSigCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
-        rcases hcls with ⟨_, _, h | h | h⟩ | ⟨hk1416, _, h | h | h⟩
+        rcases hcls with ⟨_, _, h | h | h⟩ | ⟨hk1415, _, h | h | h⟩
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, inSplitsCell] at h
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, inOffCell] at h
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, perNodeOffCell] at h
         · rcases hq' with rfl | rfl
           · simp only [outSplitsCell, Addr.mk.injEq, Space.global.injEq] at h
             have hrEq : r' = d := Fin.ext h.1.symm; subst hrEq
-            exact Or.inr (hb_of_mSeg20_to_pSeg r' k hm20 hk (by rcases hk1416 with rfl | rfl <;> omega))
+            exact Or.inr (hb_of_mSeg20_to_pSeg r' k hm20 hk (by rcases hk1415 with rfl | rfl <;> omega))
           · simp [outSplitsCell, outOffCell] at h
         · rcases hq' with rfl | rfl
           · simp [outSplitsCell, outOffCell] at h
           · simp only [outOffCell, Addr.mk.injEq, Space.global.injEq] at h
             have hrEq : r' = d := Fin.ext h.1.symm; subst hrEq
-            exact Or.inr (hb_of_mSeg20_to_pSeg r' k hm20 hk (by rcases hk1416 with rfl | rfl <;> omega))
+            exact Or.inr (hb_of_mSeg20_to_pSeg r' k hm20 hk (by rcases hk1415 with rfl | rfl <;> omega))
         · exfalso; rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, recvOffsetsCell] at h
-      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals rcases hq' with rfl | rfl <;> simp [outSplitsCell, outOffCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · exfalso; obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5516,9 +5674,8 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
       · exfalso; obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
         rcases hcls with ⟨_, _, h | h | h⟩ | ⟨_, _, h | h | h⟩
         all_goals simp [relaySigCell, inSplitsCell, inOffCell, perNodeOffCell, outSplitsCell, outOffCell, recvOffsetsCell] at h
-      · rcases pEmit_access_classify inv hk ha haccA with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, _, _, _, _, _, h⟩
+      · rcases pEmit_access_classify inv hk ha haccA with ⟨_, rfl, _⟩ | ⟨_, _, _, _, _, _, h⟩
         · exact ⟨.release, rfl⟩
-        · exact ⟨.acquire, rfl⟩
         · simp [relaySigCell, Params.relayDataCell, relayCell] at h
       · exfalso; obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5540,19 +5697,19 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
              have hgt : 12 + 2 * s0.val < g.mEmit r' := by have := (inv.mBounds r').2.1; omega
              obtain ⟨_, _, _, hatw⟩ := inv.mEmitAt r' (12 + 2 * s0.val) hgt
              obtain ⟨_, _, _, hat20, _⟩ := inv.mSegAt r' 20 hk
-             have h1 := hb_metaSplit inv (recvSplitsCell r' s0) r' s0 hgt
+             have h1 := hb_metaSplit inv (recvSplitsCell r' s0) r' s0 rfl hgt
              have hlt2 : g.mEmitIdx r' (12 + 2 * s0.val) < g.mSegIdx r' 20 := by
                have hstep := inv.mEmitSegLt r' (12 + 2 * s0.val) (by omega)
                by_cases h19 : 12 + 2 * s0.val + 1 = 20
                · rwa [h19] at hstep
                · exact Nat.lt_trans hstep (repInv_mSegIdx_lt inv (by omega) hk)
-             exact Or.inr (Or.inr (HB.trans h1 (hb_po (l := repairedLaunch p w) (q := recvSplitsCell r' s0) hlt2 hatw hat20 rfl rfl))))
+             exact Or.inr (Or.inr (HB.trans h1 (hb_po (l := repairedLaunch reach p w) (q := recvSplitsCell r' s0) hlt2 hatw hat20 rfl rfl))))
       · exfalso; rcases mEmit_access_classify inv hk ha haccA with ⟨_, _, ⟨_, _, _, h⟩ | ⟨_, _, h⟩⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [recvSplitsCell, metaSigCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · exfalso; obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
         rcases hcls with ⟨_, _, h | h | h⟩ | ⟨_, _, h | h | h⟩
         all_goals simp [recvSplitsCell, inSplitsCell, inOffCell, perNodeOffCell, outSplitsCell, outOffCell, recvOffsetsCell] at h
-      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [recvSplitsCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5571,46 +5728,46 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
     · rcases inv.histExhaust ia xa ha with ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨r', k, hk, rfl⟩ | ⟨tag, hd', rfl⟩
       · obtain ⟨_, hcls⟩ := mSeg_access_classify inv hk ha haccA
         have hrk : r' = d ∧ 19 < k := by
-          rcases hcls with ⟨_, ⟨_, _, h⟩ | ⟨_, _, h | h⟩⟩ | ⟨rfl, ⟨_, _, h | h⟩ | ⟨_, _, h | h⟩⟩ | ⟨hk2426, _, _, h | h | h⟩
+          rcases hcls with ⟨_, ⟨_, _, h⟩ | ⟨_, _, h | h⟩⟩ | ⟨rfl, ⟨_, _, h | h⟩ | ⟨_, _, h | h⟩⟩ | ⟨hk2627, _, _, h | h | h⟩
           all_goals first
             | (simp [recvOffsetsCell, inSplitsCell, perNodeOffCell, inOffCell, recvSplitsCell, outSplitsCell, outOffCell] at h; done)
             | (simp only [recvOffsetsCell, Addr.mk.injEq, Space.global.injEq] at h; exact ⟨Fin.ext h.1.symm, by omega⟩)
-            | (simp only [recvOffsetsCell, Addr.mk.injEq, Space.global.injEq] at h; exact ⟨Fin.ext h.1.symm, by rcases hk2426 with rfl | rfl <;> omega⟩)
+            | (simp only [recvOffsetsCell, Addr.mk.injEq, Space.global.injEq] at h; exact ⟨Fin.ext h.1.symm, by rcases hk2627 with rfl | rfl <;> omega⟩)
         obtain ⟨rfl, hk20⟩ := hrk
         have hgt : 13 + 2 * s0.val < g.mEmit r' := by have := (inv.mBounds r').2.1; omega
         obtain ⟨_, _, _, hatw⟩ := inv.mEmitAt r' (13 + 2 * s0.val) hgt
         obtain ⟨_, _, _, hatk, _⟩ := inv.mSegAt r' k hk
-        have h1 := hb_metaOffset inv (recvOffsetsCell r' s0) r' s0 hgt
+        have h1 := hb_metaOffset inv (recvOffsetsCell r' s0) r' s0 rfl hgt
         have hlt2 : g.mEmitIdx r' (13 + 2 * s0.val) < g.mSegIdx r' k := by
           have hstep := inv.mEmitSegLt r' (13 + 2 * s0.val) (by omega)
           by_cases hEq' : 13 + 2 * s0.val + 1 = k
           · rwa [hEq'] at hstep
           · exact Nat.lt_trans hstep (repInv_mSegIdx_lt inv (by omega) hk)
-        exact Or.inr (Or.inr (HB.trans h1 (hb_po (l := repairedLaunch p w) (q := recvOffsetsCell r' s0) hlt2 hatw hatk rfl rfl)))
+        exact Or.inr (Or.inr (HB.trans h1 (hb_po (l := repairedLaunch reach p w) (q := recvOffsetsCell r' s0) hlt2 hatw hatk rfl rfl)))
       · exfalso; rcases mEmit_access_classify inv hk ha haccA with ⟨_, _, ⟨_, _, _, h⟩ | ⟨_, _, h⟩⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [recvOffsetsCell, metaSigCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
-        rcases hcls with ⟨_, _, h | h | h⟩ | ⟨hk1416, _, h | h | h⟩
+        rcases hcls with ⟨_, _, h | h | h⟩ | ⟨hk1415, _, h | h | h⟩
         all_goals first
           | (simp [recvOffsetsCell, inSplitsCell, inOffCell, perNodeOffCell, outSplitsCell, outOffCell] at h; done)
           | (simp only [recvOffsetsCell, Addr.mk.injEq, Space.global.injEq] at h
              have hrEq : r' = d := Fin.ext h.1.symm; subst hrEq
-             have hkgt13 : 13 < k := by rcases hk1416 with rfl | rfl <;> omega
+             have hkgt13 : 13 < k := by rcases hk1415 with rfl | rfl <;> omega
              have hp13 : 13 < g.pEmit r' := by have := (inv.pBounds r').2.1; omega
-             have hm22 : 22 < g.mEmit r' := (inv.ordGrid2 r' hp13).1
+             have hm24 : 24 < g.mEmit r' := (inv.ordGrid2 r' hp13).1
              have hgt : 13 + 2 * s0.val < g.mEmit r' := by omega
              obtain ⟨_, _, _, hatw⟩ := inv.mEmitAt r' (13 + 2 * s0.val) hgt
              obtain ⟨_, _, _, hat20, _⟩ := inv.mSegAt r' 20 (by have := (inv.mBounds r').1; omega)
-             have h1 := hb_metaOffset inv (recvOffsetsCell r' s0) r' s0 hgt
+             have h1 := hb_metaOffset inv (recvOffsetsCell r' s0) r' s0 rfl hgt
              have hlt2 : g.mEmitIdx r' (13 + 2 * s0.val) < g.mSegIdx r' 20 := by
                have hstep := inv.mEmitSegLt r' (13 + 2 * s0.val) (by have := (inv.mBounds r').1; omega)
                by_cases hEq' : 13 + 2 * s0.val + 1 = 20
                · rwa [hEq'] at hstep
                · exact Nat.lt_trans hstep (repInv_mSegIdx_lt inv (by omega) (by have := (inv.mBounds r').1; omega))
              exact Or.inr (Or.inr (HB.trans (HB.trans h1
-               (hb_po (l := repairedLaunch p w) (q := recvOffsetsCell r' s0) hlt2 hatw hat20 rfl rfl))
+               (hb_po (l := repairedLaunch reach p w) (q := recvOffsetsCell r' s0) hlt2 hatw hat20 rfl rfl))
                (hb_of_mSeg20_to_pSeg r' k (by have := (inv.mBounds r').1; omega) hk hkgt13))))
-      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+      · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
         all_goals simp [recvOffsetsCell, relaySigCell, Params.relayDataCell, relayCell] at h
       · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
         simp only [Occurrence.access] at haccA
@@ -5630,55 +5787,87 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
     · exfalso; obtain ⟨_, hcls⟩ := mSeg_access_classify inv hk ha haccA
       rcases hcls with ⟨_, ⟨_, _, h⟩ | ⟨_, _, h | h⟩⟩ | ⟨_, ⟨_, _, h | h⟩ | ⟨_, _, h | h⟩⟩ | ⟨_, _, _, h | h | h⟩
       all_goals simp [Params.relayDataCell, relayCell, inSplitsCell, perNodeOffCell, inOffCell, recvSplitsCell, recvOffsetsCell, outSplitsCell, outOffCell] at h
-    · obtain ⟨_, _, _, hat⟩ := inv.mEmitAt r' k hk
-      have hsn : ∃ sn : Fin 2, k = (if sn = 0 then 25 else 27) ∧ s0 = rankOf sn 0 ∧ r' = d := by
+    · -- Pulling CTA is `metaCta d` (`localRankOf s0 = 0`) at step `26` or `27`
+      obtain ⟨_, _, _, hat⟩ := inv.mEmitAt r' k hk
+      have hsn : ∃ sn : Fin 2, k = (if sn = 0 then 26 else 27) ∧ s0 = rankOf sn 0 ∧ r' = d := by
         rcases mEmit_access_classify inv hk ha haccA with ⟨_, _, ⟨_, _, _, h⟩ | ⟨_, _, h⟩⟩ | ⟨_, _, sn, k1, hk', hk1, hEq⟩
         · simp [Params.relayDataCell, relayCell, metaSigCell] at h
         · simp [Params.relayDataCell, relayCell, relaySigCell] at h
         · obtain ⟨hsEq, hdEq, _⟩ := p.relayDataCell_inj hfits hH hkk hk1 hEq
           exact ⟨sn, hk', hsEq, hdEq.symm⟩
       obtain ⟨sn, hkEq, rfl, rfl⟩ := hsn
-      have hwLt : (if sn = 0 then 24 else 26) < g.mEmit r' := by split_ifs at hkEq ⊢ <;> omega
-      have hsig := inv.ordRelayWaitMeta r' sn hwLt
-      obtain ⟨_, stW, hstW, hatW⟩ := inv.mEmitAt r' (if sn = 0 then 24 else 26) hwLt
-      have hpullEq : pullCtaOf r' (rankOf sn 0) = metaCta r' := by fin_cases sn <;> rfl
-      have hrelEq : relayOf (rankOf sn 0) (nodeOf r') = rankOf (nodeOf r') 0 := relayOf_src_eq r' sn 0
-      have hndEq : nodeOf (rankOf sn 0) = sn := by fin_cases sn <;> rfl
-      have hwaitAt : s.history[g.mEmitIdx r' (if sn = 0 then 24 else 26)]? =
-          some (.issued (pullCtaOf r' (rankOf sn 0))
-            ⟨pullCtaOf r' (rankOf sn 0), .wait (.word (relaySigCell (relayOf (rankOf sn 0) (nodeOf r')) (nodeOf (rankOf sn 0)))) .ge 1 (.shmem .acquire), .noValue⟩) := by
-        rw [hatW, hpullEq, hrelEq, hndEq]
-        fin_cases sn <;> (simp [repMetaPlan, metaPlan, mkStep, waitMode] at hstW; subst hstW; rfl)
-      have hq := (hb_quiet_relay inv (rankOf sn 0) r' hkk hwaitAt hsig).2
-      have hpo := hb_po (l := repairedLaunch p w) (q := p.relayDataCell (rankOf sn 0) r' kk)
-        (repInv_mEmitIdx_lt inv (by split_ifs at hkEq ⊢ <;> omega) hk) hatW hat rfl rfl
-      exact Or.inr (Or.inr (HB.trans hq hpo))
+      have hm23 : 23 < g.mEmit r' := by split_ifs at hkEq <;> omega
+      let rl := relayOf (rankOf sn 0) (nodeOf r')
+      have hndRl : nodeOf rl = nodeOf r' := by simp [rl, relayOf]
+      have hrl22 : 22 < g.mEmit rl := (inv.ordIntra (nodeOf r') rl r' hndRl rfl hm23).1
+      have hwaitLt : (if nodeOf (rankOf sn 0) = 0 then 20 else 21) < g.mEmit rl := by split_ifs <;> omega
+      have hq1 := (hb_quiet_relay inv (rankOf sn 0) r' hkk hwaitLt).2
+      obtain ⟨_, stW, _, hatW⟩ := inv.mEmitAt rl (if nodeOf (rankOf sn 0) = 0 then 20 else 21) hwaitLt
+      by_cases hdrl : r' = rl
+      · have hatW' : s.history[g.mEmitIdx r' (if nodeOf (rankOf sn 0) = 0 then 20 else 21)]? =
+            some (.issued (metaCta r') (stW.emit)) := by
+          rw [hdrl]; exact hatW
+        have hpo := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 0) r' kk)
+          (repInv_mEmitIdx_lt inv (by split_ifs at hkEq ⊢ <;> omega) hk) hatW' hat rfl rfl
+        have hidx : g.mEmitIdx (relayOf (rankOf sn 0) (nodeOf r')) (if nodeOf (rankOf sn 0) = 0 then 20 else 21) =
+            g.mEmitIdx r' (if nodeOf (rankOf sn 0) = 0 then 20 else 21) := congrFun (congrArg g.mEmitIdx hdrl.symm) _
+        have hq1' : HB (repairedLaunch reach p w) s.history (p.relayDataCell (rankOf sn 0) r' kk)
+            (g.delivIdx (.data (rankOf sn 0) r')) (g.mEmitIdx r' (if nodeOf (rankOf sn 0) = 0 then 20 else 21)) :=
+          hidx ▸ hq1
+        exact Or.inr (Or.inr (HB.trans hq1' hpo))
+      · obtain ⟨_, _, _, hatRl22⟩ := inv.mEmitAt rl 22 hrl22
+        obtain ⟨_, _, _, hatD23⟩ := inv.mEmitAt r' 23 hm23
+        have hpo1 := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 0) r' kk)
+          (repInv_mEmitIdx_lt inv (by split_ifs <;> omega) hrl22) hatW hatRl22 rfl rfl
+        have hintra := hb_intra inv (p.relayDataCell (rankOf sn 0) r' kk) (nodeOf r') rl r' hndRl rfl hm23
+        have hpo2 := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 0) r' kk)
+          (repInv_mEmitIdx_lt inv (by split_ifs at hkEq <;> omega) hk) hatD23 hat rfl rfl
+        exact Or.inr (Or.inr (HB.trans (HB.trans (HB.trans hq1 hpo1) hintra) hpo2))
     · exfalso; obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
       rcases hcls with ⟨_, _, h | h | h⟩ | ⟨_, _, h | h | h⟩
       all_goals simp [Params.relayDataCell, relayCell, inSplitsCell, inOffCell, perNodeOffCell, outSplitsCell, outOffCell, recvOffsetsCell] at h
-    · obtain ⟨_, _, _, hat⟩ := inv.pEmitAt r' k hk
-      have hsn : ∃ sn : Fin 2, k = (if sn = 0 then 15 else 17) ∧ s0 = rankOf sn 1 ∧ r' = d := by
-        rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, sn, k1, hk', hk1, hEq⟩
-        · simp [Params.relayDataCell, relayCell, relaySigCell] at h
+    · -- Pulling CTA is `pushCta d` (`localRankOf s0 = 1`) at step `14` or `15`
+      obtain ⟨_, _, _, hat⟩ := inv.pEmitAt r' k hk
+      have hsn : ∃ sn : Fin 2, k = (if sn = 0 then 14 else 15) ∧ s0 = rankOf sn 1 ∧ r' = d := by
+        rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, sn, k1, hk', hk1, hEq⟩
         · simp [Params.relayDataCell, relayCell, relaySigCell] at h
         · obtain ⟨hsEq, hdEq, _⟩ := p.relayDataCell_inj hfits hH hkk hk1 hEq
           exact ⟨sn, hk', hsEq, hdEq.symm⟩
       obtain ⟨sn, hkEq, rfl, rfl⟩ := hsn
-      have hwLt : (if sn = 0 then 14 else 16) < g.pEmit r' := by split_ifs at hkEq ⊢ <;> omega
-      have hsig := inv.ordRelayWaitPush r' sn hwLt
-      obtain ⟨_, stW, hstW, hatW⟩ := inv.pEmitAt r' (if sn = 0 then 14 else 16) hwLt
-      have hpullEq : pullCtaOf r' (rankOf sn 1) = pushCta r' := by fin_cases sn <;> rfl
-      have hrelEq : relayOf (rankOf sn 1) (nodeOf r') = rankOf (nodeOf r') 1 := relayOf_src_eq r' sn 1
-      have hndEq : nodeOf (rankOf sn 1) = sn := by fin_cases sn <;> rfl
-      have hwaitAt : s.history[g.pEmitIdx r' (if sn = 0 then 14 else 16)]? =
-          some (.issued (pullCtaOf r' (rankOf sn 1))
-            ⟨pullCtaOf r' (rankOf sn 1), .wait (.word (relaySigCell (relayOf (rankOf sn 1) (nodeOf r')) (nodeOf (rankOf sn 1)))) .ge 1 (.shmem .acquire), .noValue⟩) := by
-        rw [hatW, hpullEq, hrelEq, hndEq]
-        fin_cases sn <;> (simp [repPushPlan, pushPlan, mkStep, waitMode] at hstW; subst hstW; rfl)
-      have hq := (hb_quiet_relay inv (rankOf sn 1) r' hkk hwaitAt hsig).2
-      have hpo := hb_po (l := repairedLaunch p w) (q := p.relayDataCell (rankOf sn 1) r' kk)
-        (repInv_pEmitIdx_lt inv (by split_ifs at hkEq ⊢ <;> omega) hk) hatW hat rfl rfl
-      exact Or.inr (Or.inr (HB.trans hq hpo))
+      have hp13 : 13 < g.pEmit r' := by split_ifs at hkEq <;> omega
+      have hm24 : 24 < g.mEmit r' := (inv.ordGrid2 r' hp13).1
+      have hm23 : 23 < g.mEmit r' := by omega
+      let rl := relayOf (rankOf sn 1) (nodeOf r')
+      have hndRl : nodeOf rl = nodeOf r' := by simp [rl, relayOf]
+      have hrl22 : 22 < g.mEmit rl := (inv.ordIntra (nodeOf r') rl r' hndRl rfl hm23).1
+      have hwaitLt : (if nodeOf (rankOf sn 1) = 0 then 20 else 21) < g.mEmit rl := by split_ifs <;> omega
+      have hq1 := (hb_quiet_relay inv (rankOf sn 1) r' hkk hwaitLt).2
+      obtain ⟨_, stW, _, hatW⟩ := inv.mEmitAt rl (if nodeOf (rankOf sn 1) = 0 then 20 else 21) hwaitLt
+      obtain ⟨_, _, _, hatD24⟩ := inv.mEmitAt r' 24 hm24
+      obtain ⟨_, _, _, hatP13⟩ := inv.pEmitAt r' 13 hp13
+      have hgrid := hb_grid2 inv (p.relayDataCell (rankOf sn 1) r' kk) r' hp13
+      have hpoP := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 1) r' kk)
+        (repInv_pEmitIdx_lt inv (by split_ifs at hkEq <;> omega) hk) hatP13 hat rfl rfl
+      by_cases hdrl : r' = rl
+      · have hatW' : s.history[g.mEmitIdx r' (if nodeOf (rankOf sn 1) = 0 then 20 else 21)]? =
+            some (.issued (metaCta r') (stW.emit)) := by
+          rw [hdrl]; exact hatW
+        have hpoM := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 1) r' kk)
+          (repInv_mEmitIdx_lt inv (by split_ifs <;> omega) hm24) hatW' hatD24 rfl rfl
+        have hidx : g.mEmitIdx (relayOf (rankOf sn 1) (nodeOf r')) (if nodeOf (rankOf sn 1) = 0 then 20 else 21) =
+            g.mEmitIdx r' (if nodeOf (rankOf sn 1) = 0 then 20 else 21) := congrFun (congrArg g.mEmitIdx hdrl.symm) _
+        have hq1' : HB (repairedLaunch reach p w) s.history (p.relayDataCell (rankOf sn 1) r' kk)
+            (g.delivIdx (.data (rankOf sn 1) r')) (g.mEmitIdx r' (if nodeOf (rankOf sn 1) = 0 then 20 else 21)) :=
+          hidx ▸ hq1
+        exact Or.inr (Or.inr (HB.trans (HB.trans (HB.trans hq1' hpoM) hgrid) hpoP))
+      · obtain ⟨_, _, _, hatRl22⟩ := inv.mEmitAt rl 22 hrl22
+        obtain ⟨_, _, _, hatD23⟩ := inv.mEmitAt r' 23 hm23
+        have hpo1 := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 1) r' kk)
+          (repInv_mEmitIdx_lt inv (by split_ifs <;> omega) hrl22) hatW hatRl22 rfl rfl
+        have hintra := hb_intra inv (p.relayDataCell (rankOf sn 1) r' kk) (nodeOf r') rl r' hndRl rfl hm23
+        have hpo2 := hb_po (l := repairedLaunch reach p w) (q := p.relayDataCell (rankOf sn 1) r' kk)
+          (repInv_mEmitIdx_lt inv (by omega : 23 < 24) hm24) hatD23 hatD24 rfl rfl
+        exact Or.inr (Or.inr (HB.trans (HB.trans (HB.trans (HB.trans (HB.trans hq1 hpo1) hintra) hpo2) hgrid) hpoP))
     · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
       simp only [Occurrence.access] at haccA
       cases tag with
@@ -5704,7 +5893,7 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
     · exfalso; obtain ⟨_, _, hcls⟩ := pSeg_access_classify inv hk ha haccA
       rcases hcls with ⟨_, _, h | h | h⟩ | ⟨_, _, h | h | h⟩
       all_goals simp [Params.outputDataCell, outputCell, inSplitsCell, inOffCell, perNodeOffCell, outSplitsCell, outOffCell, recvOffsetsCell] at h
-    · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
+    · exfalso; rcases pEmit_access_classify inv hk ha haccA with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, _, h⟩
       all_goals simp [Params.outputDataCell, outputCell, relaySigCell, Params.relayDataCell, relayCell] at h
     · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd'; rw [hat] at ha; cases ha
       simp only [Occurrence.access] at haccA
@@ -5719,14 +5908,15 @@ private theorem ordered_write_access {p w init g s} (hfits : p.FitsRelay) (inv :
           Params.outputDataCell, outputCell, recvSplitsCell, recvOffsetsCell, inSplitsCell, perNodeOffCell,
           metaSigCell, Params.relayDataCell, relayCell, Params.sendDataCell, inputCell] at haccA
 
-/-- All-schedules data-race freedom (`DRF`) for `repairedLaunch`, proved with zero direct
-`CountingEdge`s (using only PO, `RoundEdge`, init→deliv, `SyncEdge.hb_of_readsFrom`, and signed M6
+/-- All-schedules data-race freedom (`DRF`) for `repairedLaunch reach` (arbitrary `reach : ShmemReach`,
+covering both `.ownRank` and `.global`), proved with zero direct `CountingEdge`s (using only PO,
+`RoundEdge` on `gridBar` and L272 `intraBar`, init→deliv, `SyncEdge.hb_of_readsFrom`, and signed M6
 `QuietCompletionEdge`). -/
-theorem repaired_drf (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+theorem repaired_drf (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) :
-    DRF (repairedLaunch p w) init := by
+    DRF (repairedLaunch reach p w) init := by
   intro sched final run hrace
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   obtain ⟨i, j, x, y, q, k, k', m, m', hij, hx, hy, hax, hay, hwr, hna, hnhb⟩ := hrace
   rcases hwr with hw1 | hw2
   · rcases ordered_write_access hfits inv hx hy hax hw1 hay with heq | hat | hhb
@@ -5841,7 +6031,7 @@ private theorem inFlight_implies_mem_pending {P : Type} {l : Launch P} {init : D
   rw [decide_eq_true_eq] at heq
   exact ⟨o, ho, heq ▸ hq⟩
 
-private theorem pending_dst_classify {p w init g s} (inv : RepInv p w init g s)
+private theorem pending_dst_classify {reach p w init g s} (inv : RepInv reach p w init g s)
     {o : Outstanding} (ho : o ∈ s.pending) {q : Addr} (hq : q ∈ o.transfer.dst) :
     (∃ s0 d, g.deliv (.split s0 d) = false ∧ q = recvSplitsCell d s0) ∨
     (∃ s0 d, g.deliv (.offset s0 d) = false ∧ q = recvOffsetsCell d s0) ∨
@@ -5909,9 +6099,9 @@ private theorem tag_complete_live {P : Type} (p : Params) (s : Config P) (tag : 
     obtain ⟨_, _, _, rfl, _⟩ := hacc
     simp [Space.live, Params.outputDataCell, outputCell]
 
-private theorem tag_completion_counter {p w init g s} (inv : RepInv p w init g s) (tag : TxTag) :
+private theorem tag_completion_counter {reach p w init g s} (inv : RepInv reach p w init g s) (tag : TxTag) :
     ∃ b, (tag.transfer p).completion = some b ∧
-      (∃ old, s.count? (repairedLaunch p w).initialCount b.counter = some old) ∧
+      (∃ old, s.count? (repairedLaunch reach p w).initialCount b.counter = some old) ∧
       (∀ q, b.counter = .word q → q ∉ (tag.transfer p).dst) := by
   cases tag with
   | split s0 d =>
@@ -5927,43 +6117,43 @@ private theorem tag_completion_counter {p w init g s} (inv : RepInv p w init g s
   | get s0 d =>
     refine ⟨_, rfl, ⟨_, rfl⟩, fun _ hq => by cases hq⟩
 
-private theorem metaSeg_at (p : Params) (w : CellWrites) (r : Fin 4) (k : Nat) :
-    ((repairedLaunch p w).program (metaCta r)).segment k =
+private theorem metaSeg_at (reach : ShmemReach) (p : Params) (w : CellWrites) (r : Fin 4) (k : Nat) :
+    ((repairedLaunch reach p w).program (metaCta r)).segment k =
       if k = 2 then buildMetaSeg r
       else if k = 20 then computeOutMetaSeg r
-      else if k = 24 then readMetaForPullSeg r (rankOf 0 0)
-      else if k = 26 then readMetaForPullSeg r (rankOf 1 0)
+      else if k = 26 then readMetaForPullSeg r (rankOf 0 0)
+      else if k = 27 then readMetaForPullSeg r (rankOf 1 0)
       else idleSeg (metaCta r) := by
   by_cases hk : k < 33
   · interval_cases k <;> simp [repairedLaunch, d3Launch, planOf, metaPlan, mkStep]
-  · have hnone : (planOf true true p (metaCta r))[k]? = none := by
+  · have hnone : (planOf true true p (metaCta r) true)[k]? = none := by
       rw [List.getElem?_eq_none_iff]; simp [planOf, metaPlan]; omega
     simp only [repairedLaunch, d3Launch, hnone]
     split_ifs <;> try omega
     rfl
 
-private theorem pushSeg_at (p : Params) (w : CellWrites) (r : Fin 4) (k : Nat) :
-    ((repairedLaunch p w).program (pushCta r)).segment k =
+private theorem pushSeg_at (reach : ShmemReach) (p : Params) (w : CellWrites) (r : Fin 4) (k : Nat) :
+    ((repairedLaunch reach p w).program (pushCta r)).segment k =
       if k = 2 then readMetaForPushSeg r (rankOf 0 0)
       else if k = 3 then readMetaForPushSeg r (rankOf 0 1)
       else if k = 7 then readMetaForPushSeg r (rankOf 1 0)
       else if k = 8 then readMetaForPushSeg r (rankOf 1 1)
       else if k = 14 then readMetaForPullSeg r (rankOf 0 1)
-      else if k = 16 then readMetaForPullSeg r (rankOf 1 1)
+      else if k = 15 then readMetaForPullSeg r (rankOf 1 1)
       else idleSeg (pushCta r) := by
-  by_cases hk : k < 21
+  by_cases hk : k < 19
   · interval_cases k <;> simp [repairedLaunch, d3Launch, planOf, pushPlan, mkStep]
-  · have hnone : (planOf true true p (pushCta r))[k]? = none := by
+  · have hnone : (planOf true true p (pushCta r) true)[k]? = none := by
       rw [List.getElem?_eq_none_iff]; simp [planOf, pushPlan]; omega
     simp only [repairedLaunch, d3Launch, hnone]
     split_ifs <;> try omega
     rfl
 
-/-- Every ready agent on a reachable configuration of `repairedLaunch` can take `step.segment`. -/
-private theorem ready_agent_can_step {p w init g s sched}
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched s)
-    (inv : RepInv p w init g s) {a : Agent} {pc : Nat} (atPC : s.pc a = some (.ready pc)) :
-    ∃ next, step (repairedLaunch p w) s (.agent a) next := by
+/-- Every ready agent on a reachable configuration of `repairedLaunch reach` can take `step.segment`. -/
+private theorem ready_agent_can_step {reach p w init g s sched}
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched s)
+    (inv : RepInv reach p w init g s) {a : Agent} {pc : Nat} (atPC : s.pc a = some (.ready pc)) :
+    ∃ next, step (repairedLaunch reach p w) s (.agent a) next := by
   have hnotIF_of_nonDst : ∀ q,
       (∀ s0 d, q ≠ recvSplitsCell d s0) → (∀ s0 d, q ≠ recvOffsetsCell d s0) →
       (∀ s0 d kk, kk < p.count s0 d * p.H → q ≠ p.relayDataCell s0 d kk) →
@@ -5991,37 +6181,37 @@ private theorem ready_agent_can_step {p w init g s sched}
       simp only [Bool.false_eq_true, ↓reduceIte] at ha; subst ha
       rcases inv.pcPush r with ⟨hse, hpc⟩ | ⟨_, _, _, _, hpc⟩ | ⟨_, _, hpc⟩
       · rw [atPC] at hpc; cases hpc
-        have hsegEq := pushSeg_at p w r (g.pEmit r)
+        have hsegEq := pushSeg_at reach p w r (g.pEmit r)
         by_cases c2 : g.pEmit r = 2
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 0 0) := by
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 0 0) := by
             rw [hsegEq, if_pos c2]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPushSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
           all_goals refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell])⟩
         by_cases c3 : g.pEmit r = 3
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 0 1) := by
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 0 1) := by
             rw [hsegEq, if_neg c2, if_pos c3]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPushSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
           all_goals refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell])⟩
         by_cases c7 : g.pEmit r = 7
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 1 0) := by
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 1 0) := by
             rw [hsegEq, if_neg c2, if_neg c3, if_pos c7]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPushSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
           all_goals refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell])⟩
         by_cases c8 : g.pEmit r = 8
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 1 1) := by
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPushSeg r (rankOf 1 1) := by
             rw [hsegEq, if_neg c2, if_neg c3, if_neg c7, if_pos c8]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPushSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
           all_goals refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell]) (by simp [inSplitsCell, inOffCell, perNodeOffCell])⟩
         by_cases c14 : g.pEmit r = 14
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPullSeg r (rankOf 0 1) := by
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPullSeg r (rankOf 0 1) := by
             rw [hsegEq, if_neg c2, if_neg c3, if_neg c7, if_neg c8, if_pos c14]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPullSeg, readOnlySeg] at hq
@@ -6035,14 +6225,14 @@ private theorem ready_agent_can_step {p w init g s sched}
             · simp only [recvOffsetsCell, Addr.mk.injEq, Space.global.injEq] at h
               have hdEq : r = d0 := Fin.ext h.1; have hsEq : rankOf 0 1 = s0 := Fin.ext h.2.2
               subst hdEq; subst hsEq
-              have hm22 := (inv.ordGrid2 r (by omega)).1
+              have hm24 := (inv.ordGrid2 r (by omega)).1
               have hdel := (inv.ordMetaOffset r (rankOf 0 1) (by omega)).1
               rw [hdel] at hd; cases hd
             · simp [recvOffsetsCell, Params.relayDataCell, relayCell] at h
             · simp [recvOffsetsCell, Params.outputDataCell, outputCell] at h
-        by_cases c16 : g.pEmit r = 16
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPullSeg r (rankOf 1 1) := by
-            rw [hsegEq, if_neg c2, if_neg c3, if_neg c7, if_neg c8, if_neg c14, if_pos c16]
+        by_cases c15 : g.pEmit r = 15
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = readMetaForPullSeg r (rankOf 1 1) := by
+            rw [hsegEq, if_neg c2, if_neg c3, if_neg c7, if_neg c8, if_neg c14, if_pos c15]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPullSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
@@ -6055,13 +6245,13 @@ private theorem ready_agent_can_step {p w init g s sched}
             · simp only [recvOffsetsCell, Addr.mk.injEq, Space.global.injEq] at h
               have hdEq : r = d0 := Fin.ext h.1; have hsEq : rankOf 1 1 = s0 := Fin.ext h.2.2
               subst hdEq; subst hsEq
-              have hm22 := (inv.ordGrid2 r (by omega)).1
+              have hm24 := (inv.ordGrid2 r (by omega)).1
               have hdel := (inv.ordMetaOffset r (rankOf 1 1) (by omega)).1
               rw [hdel] at hd; cases hd
             · simp [recvOffsetsCell, Params.relayDataCell, relayCell] at h
             · simp [recvOffsetsCell, Params.outputDataCell, outputCell] at h
-        · have hseg : ((repairedLaunch p w).program (pushCta r)).segment (g.pEmit r) = idleSeg (pushCta r) := by
-            rw [hsegEq, if_neg c2, if_neg c3, if_neg c7, if_neg c8, if_neg c14, if_neg c16]
+        · have hseg : ((repairedLaunch reach p w).program (pushCta r)).segment (g.pEmit r) = idleSeg (pushCta r) := by
+            rw [hsegEq, if_neg c2, if_neg c3, if_neg c7, if_neg c8, if_neg c14, if_neg c15]
           exact ⟨_, step.segment atPC hseg.symm rfl (fun q hq => by simp [idleSeg] at hq) rfl⟩
       · rw [atPC] at hpc; cases hpc
       · rw [atPC] at hpc; cases hpc
@@ -6069,9 +6259,9 @@ private theorem ready_agent_can_step {p w init g s sched}
       simp only [↓reduceIte] at ha; subst ha
       rcases inv.pcMeta r with ⟨hse, hpc⟩ | ⟨_, _, _, _, hpc⟩ | ⟨_, _, hpc⟩
       · rw [atPC] at hpc; cases hpc
-        have hsegEq := metaSeg_at p w r (g.mEmit r)
+        have hsegEq := metaSeg_at reach p w r (g.mEmit r)
         by_cases c2 : g.mEmit r = 2
-        · have hseg : ((repairedLaunch p w).program (metaCta r)).segment (g.mEmit r) = buildMetaSeg r := by
+        · have hseg : ((repairedLaunch reach p w).program (metaCta r)).segment (g.mEmit r) = buildMetaSeg r := by
             rw [hsegEq, if_pos c2]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ (rfl : (buildMetaSeg r).run s.mem = some (buildMetaState r s.mem))⟩
           intro q hq
@@ -6079,7 +6269,7 @@ private theorem ready_agent_can_step {p w init g s sched}
           rcases hq with ⟨d, rfl⟩ | ⟨d, rfl | rfl⟩
           all_goals refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [inSplitsCell, perNodeOffCell, inOffCell]) (by simp [inSplitsCell, perNodeOffCell, inOffCell]) (by simp [inSplitsCell, perNodeOffCell, inOffCell]) (by simp [inSplitsCell, perNodeOffCell, inOffCell])⟩
         by_cases c20 : g.mEmit r = 20
-        · have hseg : ((repairedLaunch p w).program (metaCta r)).segment (g.mEmit r) = computeOutMetaSeg r := by
+        · have hseg : ((repairedLaunch reach p w).program (metaCta r)).segment (g.mEmit r) = computeOutMetaSeg r := by
             rw [hsegEq, if_neg c2, if_pos c20]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ (rfl : (computeOutMetaSeg r).run s.mem = some (computeOutMetaState r s.mem))⟩
           intro q hq
@@ -6107,9 +6297,9 @@ private theorem ready_agent_can_step {p w init g s sched}
             · simp [recvOffsetsCell, Params.outputDataCell, outputCell] at h
           · refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [outSplitsCell]) (by simp [outSplitsCell]) (by simp [outSplitsCell]) (by simp [outSplitsCell])⟩
           · refine ⟨⟨trivial, Or.inl rfl⟩, hnotIF_reg _ (by simp [outOffCell]) (by simp [outOffCell]) (by simp [outOffCell]) (by simp [outOffCell])⟩
-        by_cases c24 : g.mEmit r = 24
-        · have hseg : ((repairedLaunch p w).program (metaCta r)).segment (g.mEmit r) = readMetaForPullSeg r (rankOf 0 0) := by
-            rw [hsegEq, if_neg c2, if_neg c20, if_pos c24]
+        by_cases c26 : g.mEmit r = 26
+        · have hseg : ((repairedLaunch reach p w).program (metaCta r)).segment (g.mEmit r) = readMetaForPullSeg r (rankOf 0 0) := by
+            rw [hsegEq, if_neg c2, if_neg c20, if_pos c26]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPullSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
@@ -6125,9 +6315,9 @@ private theorem ready_agent_can_step {p w init g s sched}
               have hdel := (inv.ordMetaOffset r (rankOf 0 0) (by omega)).1; rw [hdel] at hd; cases hd
             · simp [recvOffsetsCell, Params.relayDataCell, relayCell] at h
             · simp [recvOffsetsCell, Params.outputDataCell, outputCell] at h
-        by_cases c26 : g.mEmit r = 26
-        · have hseg : ((repairedLaunch p w).program (metaCta r)).segment (g.mEmit r) = readMetaForPullSeg r (rankOf 1 0) := by
-            rw [hsegEq, if_neg c2, if_neg c20, if_neg c24, if_pos c26]
+        by_cases c27 : g.mEmit r = 27
+        · have hseg : ((repairedLaunch reach p w).program (metaCta r)).segment (g.mEmit r) = readMetaForPullSeg r (rankOf 1 0) := by
+            rw [hsegEq, if_neg c2, if_neg c20, if_neg c26, if_pos c27]
           refine ⟨_, step.segment atPC hseg.symm rfl ?_ rfl⟩
           intro q hq; simp [readMetaForPullSeg, readOnlySeg] at hq
           rcases hq with rfl | rfl | rfl
@@ -6143,18 +6333,18 @@ private theorem ready_agent_can_step {p w init g s sched}
               have hdel := (inv.ordMetaOffset r (rankOf 1 0) (by omega)).1; rw [hdel] at hd; cases hd
             · simp [recvOffsetsCell, Params.relayDataCell, relayCell] at h
             · simp [recvOffsetsCell, Params.outputDataCell, outputCell] at h
-        · have hseg : ((repairedLaunch p w).program (metaCta r)).segment (g.mEmit r) = idleSeg (metaCta r) := by
-            rw [hsegEq, if_neg c2, if_neg c20, if_neg c24, if_neg c26]
+        · have hseg : ((repairedLaunch reach p w).program (metaCta r)).segment (g.mEmit r) = idleSeg (metaCta r) := by
+            rw [hsegEq, if_neg c2, if_neg c20, if_neg c26, if_neg c27]
           exact ⟨_, step.segment atPC hseg.symm rfl (fun q hq => by simp [idleSeg] at hq) rfl⟩
       · rw [atPC] at hpc; cases hpc
       · rw [atPC] at hpc; cases hpc
 
-/-- Every waiting agent on a reachable configuration of `repairedLaunch` has accessible,
+/-- Every waiting agent on a reachable configuration of `repairedLaunch reach` has accessible,
 non-in-flight emission `h` (`t = []`, `h.actor = a`), and either takes `step.fire` or is a
 well-formed `BlockedGroup`. -/
-private theorem relayData_not_inFlight_of_sig {p w init g s sched} (hfits : p.FitsRelay)
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched s)
-    (inv : RepInv p w init g s) (s0 d : Fin 4) {kk : Nat} (hkk : kk < p.count s0 d * p.H)
+private theorem relayData_not_inFlight_of_sig {reach p w init g s sched} (hfits : p.FitsRelay)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched s)
+    (inv : RepInv reach p w init g s) (s0 d : Fin 4) {kk : Nat} (hkk : kk < p.count s0 d * p.H)
     (hsig : (if nodeOf d = 0 then 6 else 11) < g.pEmit s0) :
     ¬ InFlight s.trace (p.relayDataCell s0 d kk) := by
   intro hif
@@ -6173,17 +6363,27 @@ private theorem relayData_not_inFlight_of_sig {p w init g s sched} (hfits : p.Fi
     rw [hdel] at hd; cases hd
   · simp [Params.relayDataCell, relayCell, Params.outputDataCell, outputCell] at h'
 
-private theorem waiting_agent_step_or_blocked {p w init g s sched} (hfits : p.FitsRelay)
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched s)
-    (inv : RepInv p w init g s) {a : Agent} {h : Emission} {t : List Emission} {k : List (Option MemCell) → Nat}
+private theorem sig_emitted_of_meta_ge24 {reach p w init g s} (inv : RepInv reach p w init g s)
+    (s0 d : Fin 4) (hm23 : 23 < g.mEmit d) :
+    (if nodeOf d = 0 then 6 else 11) < g.pEmit s0 := by
+  let rl := relayOf s0 (nodeOf d)
+  have hndRl : nodeOf rl = nodeOf d := by simp [rl, relayOf]
+  have hm22 := (inv.ordIntra (nodeOf d) rl d hndRl rfl hm23).1
+  have hrel := (inv.ordRelayWait rl (nodeOf s0) (by split_ifs <;> omega)).1
+  have hsEq : rankOf (nodeOf s0) (localRankOf rl) = s0 := by simp [rl, relayOf]
+  simpa [hsEq, hndRl] using hrel
+
+private theorem waiting_agent_step_or_blocked {reach p w init g s sched} (hfits : p.FitsRelay)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched s)
+    (inv : RepInv reach p w init g s) {a : Agent} {h : Emission} {t : List Emission} {k : List (Option MemCell) → Nat}
     (atPC : s.pc a = some (.waiting h t k)) :
-    (∃ next, step (repairedLaunch p w) s (.agent a) next) ∨
-      ((∀ x ∈ h :: t, x.actor.within a) ∧ BlockedGroup (repairedLaunch p w) a s.toMachine (h :: t)) := by
+    (∃ next, step (repairedLaunch reach p w) s (.agent a) next) ∨
+      ((∀ x ∈ h :: t, x.actor.within a) ∧ BlockedGroup (repairedLaunch reach p w) a s.toMachine (h :: t)) := by
   have hinfo : h.actor = a ∧ t = [] ∧ h.data = .noValue ∧
       h.event.AccessibleBy isSymm a ∧
       (∀ ak q m, (ak, q, m) ∈ h.event.accesses → ¬ InFlight s.trace q) ∧
-      (∀ c cmp n m, h.event = .wait c cmp n m → ∃ actual, s.count? (repairedLaunch p w).initialCount c = some actual) ∧
-      (∀ b, h.event = .bump b → b.op = .add → ∃ old, s.count? (repairedLaunch p w).initialCount b.counter = some old) ∧
+      (∀ c cmp n m, h.event = .wait c cmp n m → ∃ actual, s.count? (repairedLaunch reach p w).initialCount c = some actual) ∧
+      (∀ b, h.event = .bump b → b.op = .add → ∃ old, s.count? (repairedLaunch reach p w).initialCount b.counter = some old) ∧
       (∀ tr, h.event = .initiate tr → tr.src.length = tr.dst.length) ∧
       (∀ ak q m, h.event ≠ .access ak q m) ∧
       (∀ tr, h.event ≠ .complete tr) := by
@@ -6210,7 +6410,7 @@ private theorem waiting_agent_step_or_blocked {p w init g s sched} (hfits : p.Fi
         · rw [atPC] at hpc; cases hpc
         · rw [atPC] at hpc; cases hpc
           interval_cases hk : g.pEmit r <;>
-            (simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+            (simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
               List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
               Option.some.injEq] at hst; subst hst)
           all_goals
@@ -6224,10 +6424,9 @@ private theorem waiting_agent_step_or_blocked {p w init g s sched} (hfits : p.Fi
                try (rcases ha' with ⟨_, rfl, _⟩; exact hnotIF_sig _ (fun _ _ => by simp [relaySigCell, recvSplitsCell]) (fun _ _ => by simp [relaySigCell, recvOffsetsCell]) (fun _ _ _ _ => by simp [relaySigCell, Params.relayDataCell, relayCell]) (fun _ _ _ _ => by simp [relaySigCell, Params.outputDataCell, outputCell]))
                try (obtain ⟨kk, hkk, _, rfl, _⟩ := ha'
                     exact relayData_not_inFlight_of_sig hfits run inv _ r hkk
-                      (by first | exact (inv.ordRelayWaitPush r 0 (by simp [hk])).1 | exact (inv.ordRelayWaitPush r 1 (by simp [hk])).1))
+                      (sig_emitted_of_meta_ge24 inv _ r (by have := (inv.ordGrid2 r (by omega)).1; omega)))
                done)
-            | (intro c cmp n m he; cases he <;>
-               (first | exact ⟨_, rfl⟩ | exact ⟨_, by simp [Machine.count?, inv.memRelaySig]; rfl⟩))
+            | (intro c cmp n m he; cases he <;> exact ⟨_, rfl⟩)
             | (intro b he _; cases he <;>
                (first | exact ⟨_, rfl⟩ | exact ⟨_, by simp [Machine.count?, inv.memRelaySig]; rfl⟩))
             | (intro tr he; cases he <;> simp [dataPut, getTransfer])
@@ -6252,7 +6451,7 @@ private theorem waiting_agent_step_or_blocked {p w init g s sched} (hfits : p.Fi
                try (rcases ha' with ⟨_, rfl, _⟩; exact hnotIF_sig _ (fun _ _ => by simp [metaSigCell, relaySigCell, recvSplitsCell]) (fun _ _ => by simp [metaSigCell, relaySigCell, recvOffsetsCell]) (fun _ _ _ _ => by simp [metaSigCell, relaySigCell, Params.relayDataCell, relayCell]) (fun _ _ _ _ => by simp [metaSigCell, relaySigCell, Params.outputDataCell, outputCell]))
                try (obtain ⟨kk, hkk, _, rfl, _⟩ := ha'
                     exact relayData_not_inFlight_of_sig hfits run inv _ r hkk
-                      (by first | exact (inv.ordRelayWaitMeta r 0 (by simp [hk])).1 | exact (inv.ordRelayWaitMeta r 1 (by simp [hk])).1))
+                      (sig_emitted_of_meta_ge24 inv _ r (by omega)))
                done)
             | (intro c cmp n m he; cases he <;>
                (first | exact ⟨_, rfl⟩ | exact ⟨_, by simp [Machine.count?, inv.memMetaSig]; rfl⟩ | exact ⟨_, by simp [Machine.count?, inv.memRelaySig]; rfl⟩))
@@ -6270,14 +6469,14 @@ private theorem waiting_agent_step_or_blocked {p w init g s sched} (hfits : p.Fi
     | complete tr => exact absurd hev (hnoComp tr)
     | fence m =>
       left
-      have hfire : Fire (repairedLaunch p w) s.toMachine h s.mem s.pending none := by
+      have hfire : Fire (repairedLaunch reach p w) s.toMachine h s.mem s.pending none := by
         cases h with | mk act ev dt => simp at hact hdata hev; subst hact; subst hdata; subst hev; exact .fence act m
       exact ⟨_, step.fire atPC hown (.cons (hact ▸ hacc) hfree hpf hfire (.nil _))⟩
     | wait c cmp n m =>
       obtain ⟨actual, hread⟩ := hwaitCnt c cmp n m hev
       by_cases hena : cmp.holds actual n
       · left
-        obtain ⟨_, hfire⟩ : ∃ v, Fire (repairedLaunch p w) s.toMachine h s.mem s.pending v := by
+        obtain ⟨_, hfire⟩ : ∃ v, Fire (repairedLaunch reach p w) s.toMachine h s.mem s.pending v := by
           cases h with | mk act ev dt => simp at hact hdata hev; subst hact; subst hdata; subst hev; exact ⟨_, .wait act c cmp n m actual hread hena⟩
         exact ⟨_, step.fire atPC hown (.cons (hact ▸ hacc) hfree hpf hfire (.nil _))⟩
       · right
@@ -6285,31 +6484,31 @@ private theorem waiting_agent_step_or_blocked {p w init g s sched} (hfits : p.Fi
           ⟨hact ▸ hacc, hfree, Or.inr ⟨c, cmp, n, m, actual, hdata, hev, hread, hena⟩⟩⟩
     | bump b =>
       left
-      have hread : b.op = .add → ∃ old, s.count? (repairedLaunch p w).initialCount b.counter = some old :=
+      have hread : b.op = .add → ∃ old, s.count? (repairedLaunch reach p w).initialCount b.counter = some old :=
         hbumpCnt b hev
-      have ⟨old, hold⟩ : ∃ old, b.op = .add → s.count? (repairedLaunch p w).initialCount b.counter = some old := by
+      have ⟨old, hold⟩ : ∃ old, b.op = .add → s.count? (repairedLaunch reach p w).initialCount b.counter = some old := by
         cases hop : b.op with
         | add => obtain ⟨old, h'⟩ := hread hop; exact ⟨old, fun _ => h'⟩
         | set => exact ⟨0, fun h' => by cases h'⟩
-      have hfire : Fire (repairedLaunch p w) s.toMachine h (bumpMem w s.mem b old) s.pending
+      have hfire : Fire (repairedLaunch reach p w) s.toMachine h (bumpMem w s.mem b old) s.pending
           (if b.op = .add then (match b.counter with | .word _ => some (.of .nat old) | _ => none) else none) := by
         cases h with | mk act ev dt => simp at hact hdata hev; subst hact; subst hdata; subst hev; exact .bump act b old hold
       exact ⟨_, step.fire atPC hown (.cons (hact ▸ hacc) hfree hpf hfire (.nil _))⟩
     | initiate tr =>
       left
       have hlen := hinitLen tr hev
-      have hfire : Fire (repairedLaunch p w) s.toMachine h s.mem
+      have hfire : Fire (repairedLaunch reach p w) s.toMachine h s.mem
           (⟨a, tr, s.history.length, if tr.nbi then none else some (tr.src.map s.mem.cell)⟩ :: s.pending) none := by
         cases h with | mk act ev dt => simp at hact hdata hev; subst hact; subst hdata; subst hev; exact .initiate act tr hlen
       exact ⟨_, step.fire atPC hown (.cons (hact ▸ hacc) hfree hpf hfire (.nil _))⟩
 
-/-- Unconditional fault freedom (`¬ Fault`) on every reachable configuration of `repairedLaunch`. -/
-theorem repaired_no_fault (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+/-- Unconditional fault freedom (`¬ Fault`) on every reachable configuration of `repairedLaunch reach`. -/
+theorem repaired_no_fault (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) :
-    ∀ sched final, Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched final →
-      ¬ Fault (repairedLaunch p w) final := by
+    ∀ sched final, Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched final →
+      ¬ Fault (repairedLaunch reach p w) final := by
   intro sched final run hfault
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   rcases hfault with ⟨a, cursor, atPC, hnoStep, hnotBlk⟩ | ⟨o, ho, hpf⟩
   · cases cursor with
     | ready pc => exact hnoStep (ready_agent_can_step run inv atPC)
@@ -6325,16 +6524,16 @@ theorem repaired_no_fault (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     · rw [htr, hcomp] at hb'; cases hb'; rw [hcnt] at hnone; cases hnone
     · rw [htr, hcomp] at hb'; cases hb'; exact hdisj q hcw (htr ▸ hmem)
 
-/-- Signed `Safe` judgment (`SoundLaunch ∧ DRF ∧ ∀ reachable, ¬ Fault`) for `repairedLaunch`. -/
-theorem repaired_safe (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+/-- Signed `Safe` judgment (`SoundLaunch ∧ DRF ∧ ∀ reachable, ¬ Fault`) for `repairedLaunch reach`. -/
+theorem repaired_safe (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) :
-    Safe (repairedLaunch p w) init :=
-  ⟨repaired_sound p w, repaired_drf p w hfits hinit, repaired_no_fault p w hfits hinit⟩
+    Safe (repairedLaunch reach p w) init :=
+  ⟨repaired_sound reach p w, repaired_drf reach p w hfits hinit, repaired_no_fault reach p w hfits hinit⟩
 
-/-- No two pending transfers in `repairedLaunch` are ordered by `FencedBefore` (the only
-blocking `nbi = false` transfers are `getTransfer`s at `pushCta` steps 15/17 and `metaCta` steps
-25/27, whereas the only `.fence` events occur at `pushCta` steps 4 and 9). -/
-private theorem no_fencedBefore {p w init g s} (inv : RepInv p w init g s)
+/-- No two pending transfers in `repairedLaunch reach` are ordered by `FencedBefore` (the only
+blocking `nbi = false` transfers are `getTransfer`s at `pushCta` steps 14/15 and `metaCta` steps
+26/27, whereas the only `.fence` events occur at `pushCta` steps 4 and 9). -/
+private theorem no_fencedBefore {reach p w init g s} (inv : RepInv reach p w init g s)
     {x y : Outstanding} (hx : x ∈ s.pending) (hy : y ∈ s.pending) :
     ¬ FencedBefore s.toMachine x y := by
   rintro ⟨hnbiX, _, ⟨caller, idx, fm, hcovX, _, hlt1, _, hfence⟩, _⟩
@@ -6359,10 +6558,10 @@ private theorem no_fencedBefore {p w init g s} (inv : RepInv p w init g s)
           Option.some.injEq] at hst; subst hst; simp [Occurrence.event?] at hfence)
     · obtain ⟨_, _, _, hat, _⟩ := inv.pSegAt r' k hk; rw [hat] at hget; cases hget; simp [Occurrence.event?] at hfence
     · obtain ⟨_, st, hst, hat⟩ := inv.pEmitAt r' k hk; rw [hat] at hget; cases hget
-      have hkLt : k < 21 := by have := (inv.pBounds r').2.2; omega
+      have hkLt : k < 19 := by have := (inv.pBounds r').2.2; omega
       have hcaller : caller = pushCta r' ∧ (k = 4 ∨ k = 9) := by
         interval_cases k <;>
-          (simp only [repPushPlan, pushPlan, mkStep, waitMode, ↓reduceIte,
+          (simp only [repPushPlan, pushPlan, mkStep, ↓reduceIte,
             List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
             Option.some.injEq] at hst; subst hst; simp [Occurrence.event?] at hfence)
         · exact ⟨hfence.1.symm, Or.inl rfl⟩
@@ -6379,20 +6578,21 @@ private theorem no_fencedBefore {p w init g s} (inv : RepInv p w init g s)
       · simp [pushCta, metaCta] at hsame
       · have hrEq : r' = d0 := by simp [pushCta] at hsame; exact Fin.ext hsame
         subst hrEq
-        have hstEq : x.start = g.pEmitIdx r' (if nodeOf s0 = 0 then 15 else 17) := by
+        have hstEq : x.start = g.pEmitIdx r' (if nodeOf s0 = 0 then 14 else 15) := by
           rw [hstX]; unfold Ghost.tagInitIdx
           simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hlr0]
-        have hltInit : (if nodeOf s0 = 0 then 15 else 17) < g.pEmit r' := by
+        have hltInit : (if nodeOf s0 = 0 then 14 else 15) < g.pEmit r' := by
           unfold Ghost.tagInit at htiX
           simpa [TxTag.isMeta, TxTag.rank, TxTag.initStep, hlr0] using htiX
-        have hord := repInv_pEmitIdx_lt inv (k₁ := k) (k₂ := if nodeOf s0 = 0 then 15 else 17)
+        have hord := repInv_pEmitIdx_lt inv (k₁ := k) (k₂ := if nodeOf s0 = 0 then 14 else 15)
           (by rcases hk49 with rfl | rfl <;> split_ifs <;> omega) hltInit
         omega
     · obtain ⟨_, _, _, hat⟩ := inv.delivAt tag hd; rw [hat] at hget; cases hget; simp [Occurrence.event?] at hfence
 
-/-- Distinct pending tags in `repairedLaunch` have pairwise disjoint completion accesses vs
+/-- Distinct pending tags in `repairedLaunch reach` have pairwise disjoint completion accesses vs
 destination lists. -/
-private theorem pending_complete_free {p w init g s} (hfits : p.FitsRelay) (inv : RepInv p w init g s)
+private theorem pending_complete_free {reach p w init g s} (hfits : p.FitsRelay)
+    (inv : RepInv reach p w init g s)
     {o other : Outstanding} (ho : o ∈ s.pending) (hoth : other ∈ s.pending) (hne : o.start ≠ other.start) :
     ∀ k q m, (k, q, m) ∈ (Event.complete o.transfer).accesses → q ∉ other.transfer.dst := by
   intro k q m hacc hq
@@ -6454,9 +6654,9 @@ private theorem pending_complete_free {p w init g s} (hfits : p.FitsRelay) (inv 
       exact hneTag rfl
 
 /-- Total remaining segment and emit steps across all 8 active CTAs (each `metaCta` runs 34
-segments + 33 emits; each `pushCta` runs 22 segments + 21 emits). -/
+segments + 33 emits; each `pushCta` runs 20 segments + 19 emits). -/
 private def remRank (g : Ghost) (r : Fin 4) : Nat :=
-  (34 - g.mSeg r) + (33 - g.mEmit r) + (22 - g.pSeg r) + (21 - g.pEmit r)
+  (34 - g.mSeg r) + (33 - g.mEmit r) + (20 - g.pSeg r) + (19 - g.pEmit r)
 
 private def remSteps (g : Ghost) : Nat :=
   remRank g 0 + remRank g 1 + remRank g 2 + remRank g 3
@@ -6469,8 +6669,8 @@ private theorem remSteps_zero_meta {g : Ghost} (h0 : remSteps g = 0) (r : Fin 4)
   unfold remRank at hr; omega
 
 private theorem remSteps_zero_push {g : Ghost} (h0 : remSteps g = 0) (r : Fin 4)
-    (hb : g.pEmit r ≤ g.pSeg r ∧ g.pSeg r ≤ g.pEmit r + 1 ∧ g.pEmit r ≤ 21) :
-    g.pSeg r = 22 ∧ g.pEmit r = 21 := by
+    (hb : g.pEmit r ≤ g.pSeg r ∧ g.pSeg r ≤ g.pEmit r + 1 ∧ g.pEmit r ≤ 19) :
+    g.pSeg r = 20 ∧ g.pEmit r = 19 := by
   have hr : remRank g r = 0 := by
     unfold remSteps at h0; rcases fin4_cases r with rfl | rfl | rfl | rfl <;> omega
   unfold remRank at hr; omega
@@ -6497,8 +6697,8 @@ private theorem remSteps_lt_of_meta_step {g g' : Ghost} (r : Fin 4)
 private theorem remSteps_lt_of_push_step {g g' : Ghost} (r : Fin 4)
     (hM : ∀ r' : Fin 4, g'.mSeg r' = g.mSeg r' ∧ g'.mEmit r' = g.mEmit r')
     (hP : ∀ r' : Fin 4, r' ≠ r → g'.pSeg r' = g.pSeg r' ∧ g'.pEmit r' = g.pEmit r')
-    (h : (g'.pSeg r = g.pSeg r + 1 ∧ g'.pEmit r = g.pEmit r ∧ g.pSeg r < 22) ∨
-         (g'.pSeg r = g.pSeg r ∧ g'.pEmit r = g.pEmit r + 1 ∧ g.pEmit r < 21)) :
+    (h : (g'.pSeg r = g.pSeg r + 1 ∧ g'.pEmit r = g.pEmit r ∧ g.pSeg r < 20) ∨
+         (g'.pSeg r = g.pSeg r ∧ g'.pEmit r = g.pEmit r + 1 ∧ g.pEmit r < 19)) :
     remSteps g' < remSteps g := by
   have hltR : remRank g' r < remRank g r := by
     have hm := hM r; unfold remRank
@@ -6513,8 +6713,8 @@ private theorem remSteps_lt_of_push_step {g g' : Ghost} (r : Fin 4)
   · rw [heqOther 0 (by decide), heqOther 1 (by decide), heqOther 3 (by decide)]; omega
   · rw [heqOther 0 (by decide), heqOther 1 (by decide), heqOther 2 (by decide)]; omega
 
-private theorem ghost_meta_eq_of_pc_eq {p w init g1 g2 s1 s2}
-    (inv1 : RepInv p w init g1 s1) (inv2 : RepInv p w init g2 s2)
+private theorem ghost_meta_eq_of_pc_eq {reach p w init g1 g2 s1 s2}
+    (inv1 : RepInv reach p w init g1 s1) (inv2 : RepInv reach p w init g2 s2)
     (r : Fin 4) (hpc : s1.pc (metaCta r) = s2.pc (metaCta r)) :
     g1.mSeg r = g2.mSeg r ∧ g1.mEmit r = g2.mEmit r := by
   rcases inv1.pcMeta r with ⟨a1, p1⟩ | ⟨a1, _, st1, _, p1⟩ | ⟨a1, b1, p1⟩ <;>
@@ -6526,8 +6726,8 @@ private theorem ghost_meta_eq_of_pc_eq {p w init g1 g2 s1 s2}
     exact ⟨by omega, by omega⟩
   · exact ⟨by omega, by omega⟩
 
-private theorem ghost_push_eq_of_pc_eq {p w init g1 g2 s1 s2}
-    (inv1 : RepInv p w init g1 s1) (inv2 : RepInv p w init g2 s2)
+private theorem ghost_push_eq_of_pc_eq {reach p w init g1 g2 s1 s2}
+    (inv1 : RepInv reach p w init g1 s1) (inv2 : RepInv reach p w init g2 s2)
     (r : Fin 4) (hpc : s1.pc (pushCta r) = s2.pc (pushCta r)) :
     g1.pSeg r = g2.pSeg r ∧ g1.pEmit r = g2.pEmit r := by
   rcases inv1.pcPush r with ⟨a1, p1⟩ | ⟨a1, _, st1, _, p1⟩ | ⟨a1, b1, p1⟩ <;>
@@ -6540,9 +6740,9 @@ private theorem ghost_push_eq_of_pc_eq {p w init g1 g2 s1 s2}
   · exact ⟨by omega, by omega⟩
 
 /-- Drain every pending transfer without changing any agent's PC (`remSteps` preserved). -/
-private theorem drainPending {p w init} (hfits : p.FitsRelay) :
-    ∀ (n : Nat) {g s}, RepInv p w init g s → s.pending.length = n →
-      ∃ rest s' g', Run (repairedLaunch p w) s rest s' ∧ RepInv p w init g' s' ∧
+private theorem drainPending {reach p w init} (hfits : p.FitsRelay) :
+    ∀ (n : Nat) {g s}, RepInv reach p w init g s → s.pending.length = n →
+      ∃ rest s' g', Run (repairedLaunch reach p w) s rest s' ∧ RepInv reach p w init g' s' ∧
         s'.pending = [] ∧ remSteps g' = remSteps g := by
   intro n
   induction n with
@@ -6557,8 +6757,8 @@ private theorem drainPending {p w init} (hfits : p.FitsRelay) :
       have ho : o ∈ s.pending := by rw [hp]; simp
       obtain ⟨tag, _, _, hown, htr, _, _⟩ := inv.pendingToTag o ho
       obtain ⟨b, hcomp, ⟨old, hcnt⟩, hdisj⟩ := tag_completion_counter inv tag
-      have hstep : step (repairedLaunch p w) s (.delivery o.start) _ :=
-        step.deliver (l := repairedLaunch p w) (pre := []) (post := rest) (o := o) (b := b) (old := old)
+      have hstep : step (repairedLaunch reach p w) s (.delivery o.start) _ :=
+        step.deliver (l := repairedLaunch reach p w) (pre := []) (post := rest) (o := o) (b := b) (old := old)
           (by rw [List.nil_append]; exact hp) (htr ▸ hcomp) (fun _ => hcnt)
           (fun prior hpr => no_fencedBefore inv (by rw [hp]; exact List.mem_cons_of_mem _ hpr) ho)
           (htr ▸ hdisj) (hown ▸ htr ▸ tag_complete_accessible p tag)
@@ -6581,46 +6781,48 @@ private theorem drainPending {p w init} (hfits : p.FitsRelay) :
       obtain ⟨tail, s', g', rtail, inv', hnil', hrem'⟩ := ih inv1 (by simpa using hlen1)
       exact ⟨.delivery o.start :: tail, s', g', .cons hstep rtail, inv', hnil', hrem'.trans hrem1⟩
 
-/-- 15-level DAG phase rank for `metaCta` steps `0..32` (`33` = finished, rank `15`). -/
+/-- 15-level DAG phase rank for `metaCta` steps `0..32` (`33` = finished, rank `15`).
+Steps 12..19 (C3 `waitMeta`) and 20..21 (C4 relay waits) both sit at rank 5, after all senders
+have emitted their metadata puts and push-tail relay signals at rank 4. -/
 private def metaPhaseRank : Nat → Nat
   | 0 => 0
   | 1 => 1
   | 2 => 2
   | 3 => 3
   | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 => 4
-  | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 => 5
-  | 20 => 6
-  | 21 => 7
-  | 22 => 8
-  | 23 => 9
-  | 24 | 25 | 26 | 27 | 28 => 10
+  | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 => 5
+  | 22 => 6
+  | 23 => 7
+  | 24 => 8
+  | 25 => 9
+  | 26 | 27 | 28 => 10
   | 29 => 11
   | 30 => 12
   | 31 => 13
   | 32 => 14
   | _ => 15
 
-/-- 15-level DAG phase rank for `pushCta` steps `0..20` (`21` = finished, rank `15`). -/
+/-- 15-level DAG phase rank for `pushCta` steps `0..18` (`19` = finished, rank `15`). -/
 private def pushPhaseRank : Nat → Nat
   | 0 => 2
   | 1 => 3
   | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 => 4
   | 12 => 8
   | 13 => 9
-  | 14 | 15 | 16 | 17 | 18 => 10
-  | 19 => 11
-  | 20 => 12
+  | 14 | 15 | 16 => 10
+  | 17 => 11
+  | 18 => 12
   | _ => 15
 
 private theorem metaPhaseRank_lt_15 {k : Nat} (hk : k < 33) : metaPhaseRank k < 15 := by
   interval_cases k <;> decide
 
-private theorem pushPhaseRank_lt_15 {k : Nat} (hk : k < 21) : pushPhaseRank k < 15 := by
+private theorem pushPhaseRank_lt_15 {k : Nat} (hk : k < 19) : pushPhaseRank k < 15 := by
   interval_cases k <;> decide
 
-private theorem remSteps_after_step_lt {p w init g s g' s' a}
-    (inv : RepInv p w init g s) (inv' : RepInv p w init g' s')
-    (hstep : step (repairedLaunch p w) s (.agent a) s') :
+private theorem remSteps_after_step_lt {reach p w init g s g' s' a}
+    (inv : RepInv reach p w init g s) (inv' : RepInv reach p w init g' s')
+    (hstep : step (repairedLaunch reach p w) s (.agent a) s') :
     remSteps g' < remSteps g := by
   have hpcOther : ∀ b ≠ a, s'.pc b = s.pc b := by
     intro b hb; cases hstep <;> simp [Function.update_of_ne hb]
@@ -6630,8 +6832,8 @@ private theorem remSteps_after_step_lt {p w init g s g' s' a}
     fun r hne => ghost_push_eq_of_pc_eq inv' inv r (hpcOther _ hne)
   have hstepAdv : (∃ r, a = metaCta r ∧ ((g'.mSeg r = g.mSeg r + 1 ∧ g'.mEmit r = g.mEmit r ∧ g.mSeg r < 34) ∨
                                          (g'.mSeg r = g.mSeg r ∧ g'.mEmit r = g.mEmit r + 1 ∧ g.mEmit r < 33))) ∨
-                  (∃ r, a = pushCta r ∧ ((g'.pSeg r = g.pSeg r + 1 ∧ g'.pEmit r = g.pEmit r ∧ g.pSeg r < 22) ∨
-                                         (g'.pSeg r = g.pSeg r ∧ g'.pEmit r = g.pEmit r + 1 ∧ g.pEmit r < 21))) := by
+                  (∃ r, a = pushCta r ∧ ((g'.pSeg r = g.pSeg r + 1 ∧ g'.pEmit r = g.pEmit r ∧ g.pSeg r < 20) ∨
+                                         (g'.pSeg r = g.pSeg r ∧ g'.pEmit r = g.pEmit r + 1 ∧ g.pEmit r < 19))) := by
     cases hr : agentRole a with
     | none =>
       have hnone := inv.pcNone a hr
@@ -6663,7 +6865,7 @@ private theorem remSteps_after_step_lt {p w init g s g' s' a}
                 exact Or.inl ⟨by omega, by omega, by omega⟩
               · simp at hp'
             · have h33 : g.mEmit r = 33 := by omega
-              have hnone : (planOf true true p (metaCta r))[33]? = none := by
+              have hnone : (planOf true true p (metaCta r) true)[33]? = none := by
                 rw [List.getElem?_eq_none_iff]; simp [planOf, metaPlan]
               have hpc2 := inv'.pcMeta r
               simp only [Function.update_self, repairedLaunch, d3Launch, h33, hnone, Next.cursor] at hpc2
@@ -6693,7 +6895,7 @@ private theorem remSteps_after_step_lt {p w init g s g' s' a}
         | segment atPC _ _ _ _ =>
           rcases inv.pcPush r with ⟨hse, hpc1⟩ | ⟨_, _, _, _, hpc1⟩ | ⟨_, _, hpc1⟩
           · rw [atPC] at hpc1; cases hpc1
-            by_cases hlt21 : g.pEmit r < 21
+            by_cases hlt19 : g.pEmit r < 19
             · have hget : (repPushPlan p r)[g.pEmit r]? ≠ none := by
                 rw [ne_eq, List.getElem?_eq_none_iff]; simp [repPushPlan, pushPlan]; omega
               obtain ⟨st, hst⟩ := Option.ne_none_iff_exists'.mp hget
@@ -6706,19 +6908,19 @@ private theorem remSteps_after_step_lt {p w init g s g' s' a}
                 have hk : g.pEmit r + 1 = g'.pEmit r + 1 := congrFun hp'.2.2 []
                 exact Or.inl ⟨by omega, by omega, by omega⟩
               · simp at hp'
-            · have h21 : g.pEmit r = 21 := by omega
-              have hnone : (planOf true true p (pushCta r))[21]? = none := by
+            · have h19 : g.pEmit r = 19 := by omega
+              have hnone : (planOf true true p (pushCta r) true)[19]? = none := by
                 rw [List.getElem?_eq_none_iff]; simp [planOf, pushPlan]
               have hpc2 := inv'.pcPush r
-              simp only [Function.update_self, repairedLaunch, d3Launch, h21, hnone, Next.cursor] at hpc2
-              rcases hpc2 with ⟨_, hp'⟩ | ⟨_, _, _, _, hp'⟩ | ⟨h22', h21', _⟩
+              simp only [Function.update_self, repairedLaunch, d3Launch, h19, hnone, Next.cursor] at hpc2
+              rcases hpc2 with ⟨_, hp'⟩ | ⟨_, _, _, _, hp'⟩ | ⟨h20', h19', _⟩
               · simp at hp'
               · simp at hp'
               · exact Or.inl ⟨by omega, by omega, by omega⟩
           · rw [atPC] at hpc1; cases hpc1
           · rw [atPC] at hpc1; cases hpc1
         | fire atPC _ _ =>
-          rcases inv.pcPush r with ⟨_, hpc1⟩ | ⟨hse, hlt21, st, _, hpc1⟩ | ⟨_, _, hpc1⟩
+          rcases inv.pcPush r with ⟨_, hpc1⟩ | ⟨hse, hlt19, st, _, hpc1⟩ | ⟨_, _, hpc1⟩
           · rw [atPC] at hpc1; cases hpc1
           · rw [atPC] at hpc1; simp only [Option.some.injEq, Cursor.waiting.injEq] at hpc1
             obtain ⟨_, _, hkEq⟩ := hpc1
@@ -6726,7 +6928,7 @@ private theorem remSteps_after_step_lt {p w init g s g' s' a}
             simp only [Function.update_self, hkEq] at hpc2
             rcases hpc2 with ⟨hse', hp'⟩ | ⟨_, _, _, _, hp'⟩ | ⟨_, _, hp'⟩
             · simp only [Option.some.injEq, Cursor.ready.injEq] at hp'
-              exact Or.inr ⟨by omega, by omega, hlt21⟩
+              exact Or.inr ⟨by omega, by omega, hlt19⟩
             · simp at hp'
             · simp at hp'
           · rw [atPC] at hpc1; cases hpc1
@@ -6740,10 +6942,10 @@ private theorem remSteps_after_step_lt {p w init g s g' s' a}
 
 /-- When `s.pending = []` and not yet complete, some active agent can take a step (either a ready
 agent executes its segment, or a minimum-`phaseRank` waiting agent fires its emission). -/
-private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched s)
-    (inv : RepInv p w init g s) (hnil : s.pending = []) (hnotComp : ¬ Complete s) :
-    ∃ a s', step (repairedLaunch p w) s (.agent a) s' := by
+private theorem step_when_no_pending {reach p w init g s sched} (hfits : p.FitsRelay)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched s)
+    (inv : RepInv reach p w init g s) (hnil : s.pending = []) (hnotComp : ¬ Complete s) :
+    ∃ a s', step (repairedLaunch reach p w) s (.agent a) s' := by
   by_cases hready : ∃ a pc, s.pc a = some (.ready pc)
   · obtain ⟨a, pc, atPC⟩ := hready
     obtain ⟨s', hst⟩ := ready_agent_can_step run inv atPC
@@ -6753,7 +6955,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
       cases hd : g.deliv tag
       · exfalso; obtain ⟨o, ho, _⟩ := inv.pendingOfTag tag hti hd; rw [hnil] at ho; cases ho
       · rfl
-    have hnotAllDone : (∃ r : Fin 4, g.mEmit r < 33) ∨ (∃ r : Fin 4, g.pEmit r < 21) := by
+    have hnotAllDone : (∃ r : Fin 4, g.mEmit r < 33) ∨ (∃ r : Fin 4, g.pEmit r < 19) := by
       by_contra h; push_neg at h; obtain ⟨hM, hP⟩ := h
       apply hnotComp
       refine ⟨fun a => ?_, fun o ho => by rw [hnil] at ho; cases ho⟩
@@ -6839,7 +7041,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
                 List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
                 Option.some.injEq] at hst; subst hst; simp at hev)
             · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount peBar = some g.peBarCount := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount peBar = some g.peBarCount := by
                 change some (Counter.value _ _ peBar) = _; rw [inv.cntPeBar]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.peBarCount]
@@ -6850,7 +7052,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
               have h0 := hge1 0; have h1 := hge1 1; have h2 := hge1 2; have h3 := hge1 3
               simp [h0, h1, h2, h3]; omega
             · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
                 change some (Counter.value _ _ (gridBar r)) = _; rw [inv.cntGridBar r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.gridBarCount]
@@ -6859,7 +7061,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
                 by_contra h0; have : g.pEmit r = 0 := by omega
                 rw [this] at hle; simp [metaPhaseRank, pushPhaseRank] at hle
               split_ifs <;> omega
-            · -- k = 12..19: waitMeta
+            · -- k = 12..19: C3 waitMeta
               obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
               simp only [Machine.count?, inv.memMetaSig, MemCell.readAs_of_same, Option.some.injEq] at hread
               subst hread; apply hdis; simp only [Cmp.holds]
@@ -6940,21 +7142,53 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
               have hdel : g.deliv (.offset 3 r) = true := hallDeliv _ (by
                 unfold Ghost.tagInit; simp [TxTag.isMeta, TxTag.rank, TxTag.initStep]; omega)
               simp [hdel]
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (intraBar (nodeOf r)) = some (g.intraBarCount (nodeOf r)) := by
+            · -- k = 20: C4 relay wait on own rank `r`, `sn = 0`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
+              subst hread; apply hdis; simp only [Cmp.holds]
+              have hge12 : ∀ s0 : Fin 4, 12 ≤ g.pEmit s0 := fun s0 => by
+                have hle := hminP s0; rw [hrkEq] at hle; have := (inv.pBounds s0).2.2
+                by_contra hlt12; have hlt' : g.pEmit s0 < 12 := by omega
+                interval_cases hp0 : g.pEmit s0 <;> simp [metaPhaseRank, pushPhaseRank] at hle
+              have hem : g.relaySigEmitted r 0 = true := by
+                unfold Ghost.relaySigEmitted; simp only [decide_eq_true_eq]
+                have := hge12 (Ghost.relaySigSrc r 0)
+                have hst' : Ghost.relaySigStep r ≤ 11 := by
+                  unfold Ghost.relaySigStep; split_ifs <;> omega
+                omega
+              simp [hem]
+            · -- k = 21: C4 relay wait on own rank `r`, `sn = 1`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
+              subst hread; apply hdis; simp only [Cmp.holds]
+              have hge12 : ∀ s0 : Fin 4, 12 ≤ g.pEmit s0 := fun s0 => by
+                have hle := hminP s0; rw [hrkEq] at hle; have := (inv.pBounds s0).2.2
+                by_contra hlt12; have hlt' : g.pEmit s0 < 12 := by omega
+                interval_cases hp0 : g.pEmit s0 <;> simp [metaPhaseRank, pushPhaseRank] at hle
+              have hem : g.relaySigEmitted r 1 = true := by
+                unfold Ghost.relaySigEmitted; simp only [decide_eq_true_eq]
+                have := hge12 (Ghost.relaySigSrc r 1)
+                have hst' : Ghost.relaySigStep r ≤ 11 := by
+                  unfold Ghost.relaySigStep; split_ifs <;> omega
+                omega
+              simp [hem]
+            · -- k = 23: L272 `intraBar` wait `.ge 2`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (intraBar (nodeOf r)) = some (g.intraBarCount (nodeOf r)) := by
                 change some (Counter.value _ _ (intraBar (nodeOf r))) = _; rw [inv.cntIntraBar (nodeOf r)]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.intraBarCount]
-              have hge21 : ∀ r' : Fin 4, 20 < g.mEmit r' := fun r' => by
+              have hge23 : ∀ r' : Fin 4, 22 < g.mEmit r' := fun r' => by
                 have hle := hminM r'; rw [hrkEq] at hle
                 have := (inv.mBounds r').2.2
-                by_contra hlt21
-                have hlt' : g.mEmit r' < 21 := by omega
+                by_contra hlt23
+                have hlt' : g.mEmit r' < 23 := by omega
                 interval_cases hm0 : g.mEmit r' <;> simp [metaPhaseRank] at hle
-              have h0 := hge21 (rankOf (nodeOf r) 0); have h1 := hge21 (rankOf (nodeOf r) 1)
+              have h0 := hge23 (rankOf (nodeOf r) 0); have h1 := hge23 (rankOf (nodeOf r) 1)
               simp [h0, h1]
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
+            · -- k = 25: L273 `gridBar` round 2 wait `.ge 4`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
                 change some (Counter.value _ _ (gridBar r)) = _; rw [inv.cntGridBar r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.gridBarCount]
@@ -6965,38 +7199,9 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
                 have hlt' : g.pEmit r < 13 := by omega
                 interval_cases hp0 : g.pEmit r <;> simp [metaPhaseRank, pushPhaseRank] at hle
               split_ifs <;> omega
-            · -- k = 24: waitRelay sn = 0
+            · -- k = 28: C7 `quietClose`
               obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
-              subst hread; apply hdis; simp only [Cmp.holds]
-              have hge12 : ∀ s0 : Fin 4, 12 ≤ g.pEmit s0 := fun s0 => by
-                have hle := hminP s0; rw [hrkEq] at hle; have := (inv.pBounds s0).2.2
-                by_contra hlt12; have hlt' : g.pEmit s0 < 12 := by omega
-                interval_cases hp0 : g.pEmit s0 <;> simp [metaPhaseRank, pushPhaseRank] at hle
-              have hem : g.relaySigEmitted (rankOf (nodeOf r) 0) 0 = true := by
-                unfold Ghost.relaySigEmitted; simp only [decide_eq_true_eq]
-                have := hge12 (Ghost.relaySigSrc (rankOf (nodeOf r) 0) 0)
-                have hst' : Ghost.relaySigStep (rankOf (nodeOf r) 0) ≤ 11 := by
-                  unfold Ghost.relaySigStep; split_ifs <;> omega
-                omega
-              simp [hem]
-            · -- k = 26: waitRelay sn = 1
-              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
-              subst hread; apply hdis; simp only [Cmp.holds]
-              have hge12 : ∀ s0 : Fin 4, 12 ≤ g.pEmit s0 := fun s0 => by
-                have hle := hminP s0; rw [hrkEq] at hle; have := (inv.pBounds s0).2.2
-                by_contra hlt12; have hlt' : g.pEmit s0 < 12 := by omega
-                interval_cases hp0 : g.pEmit s0 <;> simp [metaPhaseRank, pushPhaseRank] at hle
-              have hem : g.relaySigEmitted (rankOf (nodeOf r) 0) 1 = true := by
-                unfold Ghost.relaySigEmitted; simp only [decide_eq_true_eq]
-                have := hge12 (Ghost.relaySigSrc (rankOf (nodeOf r) 0) 1)
-                have hst' : Ghost.relaySigStep (rankOf (nodeOf r) 0) ≤ 11 := by
-                  unfold Ghost.relaySigStep; split_ifs <;> omega
-                omega
-              simp [hem]
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (.delivered (metaCta r)) = some (g.metaDelivCount r) := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (.delivered (metaCta r)) = some (g.metaDelivCount r) := by
                 change some (Counter.value _ _ (.delivered (metaCta r))) = _; rw [inv.cntMetaDeliv r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.metaDelivCount]
@@ -7005,20 +7210,22 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
               have hd1 : g.deliv (.get 2 r) = true := hallDeliv _ (by
                 unfold Ghost.tagInit; simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, localRankOf, nodeOf, hk])
               simp [hd0, hd1]
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
+            · -- k = 30: L308 `gridBar` round 3 wait `.ge 6`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
                 change some (Counter.value _ _ (gridBar r)) = _; rw [inv.cntGridBar r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.gridBarCount]
-              have hp20 : 19 < g.pEmit r := by
+              have hp18 : 17 < g.pEmit r := by
                 have hle := hminP r; rw [hrkEq] at hle
                 have := (inv.pBounds r).2.2
-                by_contra hlt20
-                have hlt' : g.pEmit r < 20 := by omega
+                by_contra hlt18
+                have hlt' : g.pEmit r < 18 := by omega
                 interval_cases hp0 : g.pEmit r <;> simp [metaPhaseRank, pushPhaseRank] at hle
               split_ifs <;> omega
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount peBar = some g.peBarCount := by
+            · -- k = 32: L310 `peBar` round 2 wait `.ge 8`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount peBar = some g.peBarCount := by
                 change some (Counter.value _ _ peBar) = _; rw [inv.cntPeBar]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.peBarCount]
@@ -7034,11 +7241,11 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
       · omega
     · let r : Fin 4 := ⟨imin.val - 4, by omega⟩
       have hrkEq : rkOf imin = pushPhaseRank (g.pEmit r) := by simp [rkOf, him, r]
-      have hlt21 : g.pEmit r < 21 := by
+      have hlt19 : g.pEmit r < 19 := by
         have := (inv.pBounds r).2.2
-        by_contra h; have h21 : g.pEmit r = 21 := by omega
-        rw [hrkEq, h21] at hminLt; simp [pushPhaseRank] at hminLt
-      rcases inv.pcPush r with ⟨_, hpc⟩ | ⟨_, _, st, hst, atPC⟩ | ⟨_, h21, _⟩
+        by_contra h; have h19 : g.pEmit r = 19 := by omega
+        rw [hrkEq, h19] at hminLt; simp [pushPhaseRank] at hminLt
+      rcases inv.pcPush r with ⟨_, hpc⟩ | ⟨_, _, st, hst, atPC⟩ | ⟨_, h19, _⟩
       · exact False.elim (hready ⟨pushCta r, g.pEmit r, hpc⟩)
       · rcases waiting_agent_step_or_blocked hfits run inv atPC with ⟨s', hstep⟩ | ⟨_, hblk⟩
         · exact ⟨pushCta r, s', hstep⟩
@@ -7057,7 +7264,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
                 List.cons_append, List.nil_append, List.getElem?_cons_zero, List.getElem?_cons_succ,
                 Option.some.injEq] at hst; subst hst; simp at hev)
             · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
                 change some (Counter.value _ _ (gridBar r)) = _; rw [inv.cntGridBar r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.gridBarCount]
@@ -7069,7 +7276,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
                 interval_cases hm0 : g.mEmit r <;> simp [metaPhaseRank, pushPhaseRank] at hle
               split_ifs <;> omega
             · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (.delivered (pushCta r)) = some (g.pushDelivCount r) := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (.delivered (pushCta r)) = some (g.pushDelivCount r) := by
                 change some (Counter.value _ _ (.delivered (pushCta r))) = _; rw [inv.cntPushDeliv r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.pushDelivCount]
@@ -7079,7 +7286,7 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
                 unfold Ghost.tagInit; simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hk]; decide)
               simp [rankOf, hd0, hd1]; omega
             · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (.delivered (pushCta r)) = some (g.pushDelivCount r) := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (.delivered (pushCta r)) = some (g.pushDelivCount r) := by
                 change some (Counter.value _ _ (.delivered (pushCta r))) = _; rw [inv.cntPushDeliv r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.pushDelivCount]
@@ -7092,50 +7299,22 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
               have hd3 : g.deliv (.data r 3) = true := hallDeliv _ (by
                 unfold Ghost.tagInit; simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hk]; decide)
               simp [rankOf, hd0, hd1, hd2, hd3]; omega
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
+            · -- k = 13: L273 `gridBar` round 2 wait `.ge 4`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
                 change some (Counter.value _ _ (gridBar r)) = _; rw [inv.cntGridBar r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.gridBarCount]
-              have hm23 : 22 < g.mEmit r := by
+              have hm25 : 24 < g.mEmit r := by
                 have hle := hminM r; rw [hrkEq] at hle
                 have := (inv.mBounds r).2.2
-                by_contra hlt23
-                have hlt' : g.mEmit r < 23 := by omega
+                by_contra hlt25
+                have hlt' : g.mEmit r < 25 := by omega
                 interval_cases hm0 : g.mEmit r <;> simp [metaPhaseRank, pushPhaseRank] at hle
               split_ifs <;> omega
-            · -- k = 14: waitRelay sn = 0
+            · -- k = 16: C7 `qClose`
               obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
-              subst hread; apply hdis; simp only [Cmp.holds]
-              have hge12 : ∀ s0 : Fin 4, 12 ≤ g.pEmit s0 := fun s0 => by
-                have hle := hminP s0; rw [hrkEq] at hle; have := (inv.pBounds s0).2.2
-                by_contra hlt12; have hlt' : g.pEmit s0 < 12 := by omega
-                interval_cases hp0 : g.pEmit s0 <;> simp [pushPhaseRank] at hle
-              have hem : g.relaySigEmitted (rankOf (nodeOf r) 1) 0 = true := by
-                unfold Ghost.relaySigEmitted; simp only [decide_eq_true_eq]
-                have := hge12 (Ghost.relaySigSrc (rankOf (nodeOf r) 1) 0)
-                have hst' : Ghost.relaySigStep (rankOf (nodeOf r) 1) ≤ 11 := by
-                  unfold Ghost.relaySigStep; split_ifs <;> omega
-                omega
-              simp [hem]
-            · -- k = 16: waitRelay sn = 1
-              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              simp only [Machine.count?, inv.memRelaySig, MemCell.readAs_of_same, Option.some.injEq] at hread
-              subst hread; apply hdis; simp only [Cmp.holds]
-              have hge12 : ∀ s0 : Fin 4, 12 ≤ g.pEmit s0 := fun s0 => by
-                have hle := hminP s0; rw [hrkEq] at hle; have := (inv.pBounds s0).2.2
-                by_contra hlt12; have hlt' : g.pEmit s0 < 12 := by omega
-                interval_cases hp0 : g.pEmit s0 <;> simp [pushPhaseRank] at hle
-              have hem : g.relaySigEmitted (rankOf (nodeOf r) 1) 1 = true := by
-                unfold Ghost.relaySigEmitted; simp only [decide_eq_true_eq]
-                have := hge12 (Ghost.relaySigSrc (rankOf (nodeOf r) 1) 1)
-                have hst' : Ghost.relaySigStep (rankOf (nodeOf r) 1) ≤ 11 := by
-                  unfold Ghost.relaySigStep; split_ifs <;> omega
-                omega
-              simp [hem]
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (.delivered (pushCta r)) = some (g.pushDelivCount r) := by
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (.delivered (pushCta r)) = some (g.pushDelivCount r) := by
                 change some (Counter.value _ _ (.delivered (pushCta r))) = _; rw [inv.cntPushDeliv r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.pushDelivCount]
@@ -7152,8 +7331,9 @@ private theorem step_when_no_pending {p w init g s sched} (hfits : p.FitsRelay)
               have hg1 : g.deliv (.get 3 r) = true := hallDeliv _ (by
                 unfold Ghost.tagInit; simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, localRankOf, nodeOf, hk])
               simp [rankOf, hd0, hd1, hd2, hd3, hg0, hg1]
-            · obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
-              have hcnt : s.toMachine.count? (repairedLaunch p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
+            · -- k = 18: L308 `gridBar` round 3 wait `.ge 6`
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hev
+              have hcnt : s.toMachine.count? (repairedLaunch reach p w).initialCount (gridBar r) = some (g.gridBarCount r) := by
                 change some (Counter.value _ _ (gridBar r)) = _; rw [inv.cntGridBar r]
               rw [hcnt] at hread; cases hread
               apply hdis; simp only [Cmp.holds, Ghost.gridBarCount]
@@ -7172,15 +7352,16 @@ private theorem run_append {P : Type} {l : Launch P} {s t u : Config P} {cs ds :
   | nil => exact r2
   | cons st _ ih => exact .cons st (ih r2)
 
-/-- Signed `CanCompleteFromEveryPrefix`: every reachable prefix of `repairedLaunch` admits a
-finite continuation to `Complete` (deadlock freedom). -/
-theorem repaired_can_complete_from_every_prefix (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
-    {init : DistState} (hinit : ValidInit p init) :
-    CanCompleteFromEveryPrefix (repairedLaunch p w) init := by
+/-- Signed `CanCompleteFromEveryPrefix`: every reachable prefix of `repairedLaunch reach` admits a
+finite continuation to `Complete` (deadlock freedom), for any `reach : ShmemReach` (`.ownRank` or
+`.global`). -/
+theorem repaired_can_complete_from_every_prefix (reach : ShmemReach) (p : Params) (w : CellWrites)
+    (hfits : p.FitsRelay) {init : DistState} (hinit : ValidInit p init) :
+    CanCompleteFromEveryPrefix (repairedLaunch reach p w) init := by
   have hstrong : ∀ (m : Nat) {sched : Schedule} {f : Config Nat} {g : Ghost},
-      Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched f →
-      RepInv p w init g f → remSteps g ≤ m →
-      ∃ rest final, Run (repairedLaunch p w) f rest final ∧ Complete final := by
+      Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched f →
+      RepInv reach p w init g f → remSteps g ≤ m →
+      ∃ rest final, Run (repairedLaunch reach p w) f rest final ∧ Complete final := by
     intro m
     induction m with
     | zero =>
@@ -7203,7 +7384,7 @@ theorem repaired_can_complete_from_every_prefix (p : Params) (w : CellWrites) (h
           · exact hpc
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at ha; subst ha
-          have h22 := remSteps_zero_push hrem0 r (inv'.pBounds r)
+          have h20 := remSteps_zero_push hrem0 r (inv'.pBounds r)
           rcases inv'.pcPush r with ⟨h1, _⟩ | ⟨_, h2, _, _, _⟩ | ⟨_, _, hpc⟩
           · omega
           · omega
@@ -7215,45 +7396,45 @@ theorem repaired_can_complete_from_every_prefix (p : Params) (w : CellWrites) (h
       · exact ⟨rest1, s1, rdrain, hcomp⟩
       · have run1 := run_append run rdrain
         obtain ⟨a, s2, hstep⟩ := step_when_no_pending hfits run1 inv1 hnil1 hcomp
-        have run2 : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) (sched ++ rest1 ++ [.agent a]) s2 :=
+        have run2 : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) (sched ++ rest1 ++ [.agent a]) s2 :=
           run_append run1 (.cons hstep (.nil _))
-        obtain ⟨g2, inv2⟩ := repInv_run p w hfits hinit run2
+        obtain ⟨g2, inv2⟩ := repInv_run reach p w hfits hinit run2
         have hlt := remSteps_after_step_lt inv1 inv2 hstep
         obtain ⟨rest2, final, rtail, hfinal⟩ := ih run2 inv2 (by omega)
         exact ⟨rest1 ++ .agent a :: rest2, final, run_append rdrain (.cons hstep rtail), hfinal⟩
   intro sched f run
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   exact hstrong (remSteps g) run inv (Nat.le_refl _)
 
-/-- Existential completion (`Completes`) for `repairedLaunch`. -/
-theorem repaired_completes (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+/-- Existential completion (`Completes`) for `repairedLaunch reach`. -/
+theorem repaired_completes (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) :
-    Completes (repairedLaunch p w) init := by
+    Completes (repairedLaunch reach p w) init := by
   obtain ⟨sched, final, run, hcomp⟩ :=
-    repaired_can_complete_from_every_prefix p w hfits hinit [] _ (.nil _)
-  exact ⟨sched, final, run, hcomp, repaired_drf p w hfits hinit sched final run⟩
+    repaired_can_complete_from_every_prefix reach p w hfits hinit [] _ (.nil _)
+  exact ⟨sched, final, run, hcomp, repaired_drf reach p w hfits hinit sched final run⟩
 
 /-! ## 10. Full postcondition (`Postcondition`, signed S7 `AllToAllV`) and `ImplementsAll` -/
 
-/-- Every completed run of `repairedLaunch` satisfies `Postcondition p init final`:
+/-- Every completed run of `repairedLaunch reach` satisfies `Postcondition p init final`:
 P8 `CountsAgree` and `OffsetsAgree`, exact physical `MemCell` delivery for every element,
 signed S7 `AllToAllV p.compactLayout`, and exterior memory framing. -/
-theorem repaired_post (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
+theorem repaired_post (reach : ShmemReach) (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
     {init : DistState} (hinit : ValidInit p init) {sched : Schedule} {final : Config Nat}
-    (run : Run (repairedLaunch p w) ((repairedLaunch p w).initial init) sched final)
+    (run : Run (repairedLaunch reach p w) ((repairedLaunch reach p w).initial init) sched final)
     (hcomp : Complete final) :
     Postcondition p init final := by
-  obtain ⟨g, inv⟩ := repInv_run p w hfits hinit run
+  obtain ⟨g, inv⟩ := repInv_run reach p w hfits hinit run
   have hM33 : ∀ r : Fin 4, g.mEmit r = 33 := fun r => by
     rcases inv.pcMeta r with ⟨_, hpc⟩ | ⟨_, _, _, _, hpc⟩ | ⟨_, h33, _⟩
     · rw [hcomp.1 (metaCta r)] at hpc; cases hpc
     · rw [hcomp.1 (metaCta r)] at hpc; cases hpc
     · exact h33
-  have hP21 : ∀ r : Fin 4, g.pEmit r = 21 := fun r => by
-    rcases inv.pcPush r with ⟨_, hpc⟩ | ⟨_, _, _, _, hpc⟩ | ⟨_, h21, _⟩
+  have hP19 : ∀ r : Fin 4, g.pEmit r = 19 := fun r => by
+    rcases inv.pcPush r with ⟨_, hpc⟩ | ⟨_, _, _, _, hpc⟩ | ⟨_, h19, _⟩
     · rw [hcomp.1 (pushCta r)] at hpc; cases hpc
     · rw [hcomp.1 (pushCta r)] at hpc; cases hpc
-    · exact h21
+    · exact h19
   have hAllDeliv : ∀ tag : TxTag, g.deliv tag = true := fun tag => by
     have hti : g.tagInit tag = true := by
       unfold Ghost.tagInit; simp only [decide_eq_true_eq]
@@ -7261,10 +7442,10 @@ theorem repaired_post (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
       | split s d => simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hM33]; omega
       | offset s d => simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hM33]; omega
       | data s d =>
-        simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hP21]
+        simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hP19]
         fin_cases d <;> decide
       | get s d =>
-        simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hM33, hP21]
+        simp [TxTag.isMeta, TxTag.rank, TxTag.initStep, hM33, hP19]
         fin_cases s <;> decide
     have hne : g.deliv tag ≠ false := fun hd => by
       obtain ⟨o, ho, _, htr, _⟩ := inv.pendingOfTag tag hti hd
@@ -7272,7 +7453,7 @@ theorem repaired_post (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
       obtain ⟨b, hb, _, _⟩ := tag_completion_counter inv tag
       rw [htr, hb] at hnone; simp at hnone
     exact Bool.eq_true_of_not_eq_false hne
-  obtain ⟨hcnt, hoff⟩ := repaired_p8_complete p w hfits hinit run hcomp
+  obtain ⟨hcnt, hoff⟩ := repaired_p8_complete reach p w hfits hinit run hcomp
   have hphys : ∀ s d : Fin 4, ∀ k < p.count s d * p.H,
       final.mem.cell (p.outputDataCell s d k) = init.cell (p.sendDataCell s d k) :=
     fun s d k hk => inv.memOutputData s d k hk (hAllDeliv (.get s d))
@@ -7295,11 +7476,11 @@ theorem repaired_post (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
 
 /-- Signed `ImplementsAll` against `Postcondition p init` (including signed S7
 `AllToAllV p.compactLayout`, P8 `CountsAgree` & `OffsetsAgree`, exact physical cell equality, and
-exterior memory framing). -/
-theorem repaired_implements_all (p : Params) (w : CellWrites) (hfits : p.FitsRelay)
-    {init : DistState} (hinit : ValidInit p init) :
-    ImplementsAll (repairedLaunch p w) init (Postcondition p init) :=
-  ⟨repaired_safe p w hfits hinit, fun _ _ run hcomp => repaired_post p w hfits hinit run hcomp⟩
+exterior memory framing), for any `reach : ShmemReach` (`.ownRank` or `.global`). -/
+theorem repaired_implements_all (reach : ShmemReach) (p : Params) (w : CellWrites)
+    (hfits : p.FitsRelay) {init : DistState} (hinit : ValidInit p init) :
+    ImplementsAll (repairedLaunch reach p w) init (Postcondition p init) :=
+  ⟨repaired_safe reach p w hfits hinit, fun _ _ run hcomp => repaired_post reach p w hfits hinit run hcomp⟩
 
 #axiomsClean d3Launch_sound
 #axiomsClean repaired_sound
