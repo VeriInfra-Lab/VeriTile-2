@@ -638,6 +638,62 @@ def v2_while_rejection_controls(source, adapter):
         raise AssertionError('V2 while Lean adapter mutation unexpectedly accepted')
 
 
+# #184 part 1: pinned lines quoted verbatim in Proofs/OffsetLayout.lean, and the Lean
+# definitions that transcribe their index arithmetic.
+OFFSET_QUOTES = [('pinned', 125, 133), ('pinned', 180, 197), ('pinned', 230, 234),
+                 ('pinned', 260, 268), ('pinned', 283, 291), ('fixed', 292, 295)]
+OFFSET_TIES = [
+    'def nsplits : Nat := p.W * p.E',
+    'if p.rankInRow then (rank + idx / p.E) % p.W else idx % p.W',
+    'if p.rankInRow then idx % p.E else idx / p.W',
+    'if p.rankInRow then p.exExpert idx * p.W + rank else rank * p.E + p.exExpert idx',
+    'if p.rankInRow then p.exPeer rank idx * p.E + p.exExpert idx else idx',
+    'def M : Nat := if p.rankInRow then p.W else p.E',
+    'def taskPeer (k : Nat) : Nat := if p.rankInRow then k % p.M else k / p.M',
+    'def rrShift (rank : Nat) : Nat := if p.rankInRow then rank else rank * p.E',
+    '(pyRange pid p.nsplits numPid).map fun idx => (idx + p.rrShift rank) % p.nsplits',
+    'List.range\' start ((stop - start + step - 1) / step) step',
+    'def alignUp (A v : Nat) : Nat := max ((v + A - 1) / A * A) A',
+    'if A ≤ 1 then exclScan (p.outSplits inSplits d) else alignedScan A p.M (p.outSplits inSplits d)',
+]
+
+
+def verify_offset_layout(source, repaired, layout):
+    """Byte-check the quoted pinned/cw lines in Proofs/OffsetLayout.lean and its transcribed definitions."""
+    for kind, first, last in OFFSET_QUOTES:
+        text = repaired if kind == 'fixed' else source
+        block = '\n'.join(text.split('\n')[first - 1:last])
+        require(f'{kind} D2:{first}-{last}\n```python\n{block}\n```' in layout,
+                f'OffsetLayout.lean: quotation {kind} D2:{first}-{last} differs from the source bytes')
+    for snippet in OFFSET_TIES:
+        require(snippet in layout, f'OffsetLayout.lean: missing transcribed definition {snippet!r}')
+
+
+def offset_layout_rejection_controls(source, repaired, layout):
+    """Each single-edit mutation of a quoted source line or a transcribed definition is rejected."""
+    cases = [
+        (source.replace('peer = (rank + peer_off) % world_size', 'peer = (rank - peer_off) % world_size', 1), repaired, layout),
+        (source.replace('dst_offset = e * world_size + rank', 'dst_offset = e * world_size + peer', 1), repaired, layout),
+        (source.replace('peer = task_id % M if rank_in_row else task_id // M', 'peer = task_id % N if rank_in_row else task_id // N', 1), repaired, layout),
+        (source.replace('aligned_val = tl.maximum(aligned_val, MAJOR_ALIGN)', 'aligned_val = tl.maximum(aligned_val, 1)', 1), repaired, layout),
+        (source, repaired.replace('tl.store(source_offset + task_id, tl.load(local_split_offset + task_id))',
+                                  'tl.store(source_offset + task_id, tl.load(out_splits + task_id))', 1), layout),
+        (source, repaired, layout.replace('if p.rankInRow then (rank + idx / p.E) % p.W else idx % p.W',
+                                          'if p.rankInRow then (rank + idx % p.E) % p.W else idx % p.W', 1)),
+        (source, repaired, layout.replace('def taskPeer (k : Nat) : Nat := if p.rankInRow then k % p.M else k / p.M',
+                                          'def taskPeer (k : Nat) : Nat := if p.rankInRow then k / p.M else k % p.M', 1)),
+        (source, repaired, layout.replace('else alignedScan A p.M (p.outSplits', 'else alignedScan A p.W (p.outSplits', 1)),
+    ]
+    for src, rep, lay in cases:
+        require((src, rep, lay) != (source, repaired, layout), 'OffsetLayout control no longer applies')
+        try:
+            verify_offset_layout(src, rep, lay)
+        except ValueError:
+            continue
+        raise AssertionError('OffsetLayout control unexpectedly accepted')
+    return len(cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
@@ -647,6 +703,7 @@ def main():
     module = (HERE / 'Kernels.lean').read_text()
     fixture = (HERE / 'SourceCases.lean.in').read_text()
     adapter = (HERE / 'Proofs' / 'V2FiniteLoopAdapter.lean').read_text()
+    layout = (HERE / 'Proofs' / 'OffsetLayout.lean').read_text()
     quotation = module + '\n' + fixture
     verify(source, quotation)
     bm = historical_bm(source)
@@ -659,10 +716,13 @@ def main():
     verify_typed_tails(source, bm, module)
     verify_v2_while_loops(source, adapter)
     v2_while_rejection_controls(source, adapter)
+    verify_offset_layout(source, repaired, layout)
+    offset_controls = offset_layout_rejection_controls(source, repaired, layout)
     if args.elaboration:
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
     print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 11 mutation controls passed.')
+    print(f'D2 offset layout (#184): 6 quoted line ranges byte-identical, {len(OFFSET_TIES)} transcribed definitions present, {offset_controls} mutation controls rejected.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 

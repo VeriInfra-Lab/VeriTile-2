@@ -129,6 +129,18 @@ The fork-side module [V2FiniteLoopAdapter.lean](Proofs/V2FiniteLoopAdapter.lean)
 - **Refusal controls:** `lowerV2WhileAdapter` explicitly refuses (`Except.error`) insufficient fuel bounds, `nsplits = 0`, `nsplits ≥ 2^31` for the fixed 31-step cap, invalid initial ranges, `fuelReg` collisions, and unsupported `while` shapes (including V2's CPU polling loops at D2:619/621, mutated binary search `left = mid`, and mutated cursor loop missing `curr_task_idx += 1`). Universal semantic sharpness theorems (`binarySearch_insufficient_fuel_not_exhausted`, `binarySearch_cap31_insufficient_at_2pow31`, `cursor_insufficient_fuel_not_exhausted`) prove that ANY strictly smaller fuel bound leaves `cond = true` on an explicit state, and `mutated_bsearch_left_eq_mid_nonterminating` proves genuine divergence of `left = mid`.
 - **Open boundary:** All headline theorems report `#axiomsClean` and `#print_trust_assumptions` = `none`. This resolves only the finite loop lowering obligation (#1139); V2's A14 handoff, NBI completion, and host CPU polling obligations remain open.
 
+### #184 part 1: the all-to-all statement with the offset layout (draft)
+
+[OffsetLayout.lean](Proofs/OffsetLayout.lean) quotes the pinned lines it transcribes (D2:125–133, 180–197, 230–234, 260–268, 283–291 and the cw loop, fixed D2:292–295); `check_sources.py` checks those quotations byte for byte and the transcribed definitions, with 8 single-edit controls. It proves, for both V1 routes and with no assumption beyond the stated hypotheses (`#print_trust_assumptions`: none):
+
+- **Exchange:** `exchange_writes_exactly_once`: every cell `k < nsplits` of every receiver's `out_splits`/`source_offset` is written by exactly one (sender rank, loop index) of D2:180–197, namely by rank `taskPeer k` from its entry `sendIdx d (taskExpert k)`.
+- **Task partition:** `v1_partition`, `mem_v1Order`: for `0 < num_pid`, the CTA loop of D2:284–285 (also the cw writeback loop) visits each task exactly once.
+- **Offset tables:** `exclScan_gap`, `alignedScan_gap`: the intended local offset table of D2:260–268 (flat exclusive scan, or per-row `max(⌈·⌉_A, A)` aligned scan) places each task's receive interval before the next one (`ScanGap`).
+- **Statement:** `pull_allToAllV`, `layout_wellFormed`, `v1_offset_layout_allToAllV`: the completed gets of D2:291, in any order covering all tasks, satisfy signed S7 `AllToAllV` for each expert `e` with count `in_splits_s[sendIdx d e]`, send offset `in_offset_s[sendIdx d e]` and receive offset `local_split_offset_d[recvIdx s e]`, and each such layout is `WellFormed`.
+- **Instance and negative:** `instance_offsets`, `instance_allToAllV` (2 ranks × 2 experts, `MAJOR_ALIGN = 4`, receiver table `[0, 1, 4, 6]`); `off_by_one_fails`: with the table `[0, 1]` instead of `[0, 2]` the gap fails, the layout is not `WellFormed`, no receive buffer satisfies it, and V1's own pull breaks the correct statement.
+
+Not covered here: that the compiled scan computes the intended table (warp scan; A16 premise and its clause-by-clause review per #1137), NBI completion, metadata visibility (rank CAS, A14 handoff), the A9 grid order, races, progress, byte scaling and integer widths. The gets are modeled as completed row copies.
+
 ## Remaining obligations
 
 1. The transcription and c1 trial merged in #988; the coordinator closed #183 and #1097 after the acceptance checks. The c1 trial concerns only source structure. No shared frontend or signed row is modified here; V2 typed root remains deferred by cj. The new site requires the explicit `launch_cooperative_grid=True` premise and all signed A9 launch/mapping conditions.
@@ -139,7 +151,7 @@ The fork-side module [V2FiniteLoopAdapter.lean](Proofs/V2FiniteLoopAdapter.lean)
 ```sh
 lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration
-lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter tests.lean.dist.D2V2FiniteLoopAdapter
+lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout tests.lean.dist.D2V2FiniteLoopAdapter
 python3 scripts/check_docs.py
 ```
 
