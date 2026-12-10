@@ -281,6 +281,83 @@ theorem visible_after_handshake (_a14 : Assumption.simt_region_handoff) (w : Wor
   exact ((((((((((e1.trans e2).trans e3).trans e4).trans e5).trans e6).trans e7).trans e8).trans
     e9).trans e10).trans e11)
 
+/-- The chain of `visible_after_handshake` from the write at `i0` to the read at `i11`:
+thread `t` of CTA `cs` writes and exits, `cs` joins and enters, thread `d` enters and publishes
+`f`, thread `s` of CTA `cd` consumes `f` (no write of `f` between but atomic
+read-modify-writes), exits, `cd` joins and enters, thread `u` enters and reads. -/
+def Handshake (h : History) (w : Words) (cs cd : Cta) (f : Addr) (i0 i11 : Nat) : Prop :=
+  ∃ t d s u kS kD n m eS eD i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 : Nat,
+    i0 < i1 ∧ i1 < i2 ∧ i2 < i3 ∧ i3 < i4 ∧ i4 < i5 ∧ i5 < i6 ∧ i6 < i7 ∧ i7 < i8 ∧ i8 < i9 ∧
+    i9 < i10 ∧ i10 < i11 ∧
+    (h[i0]? >>= Occurrence.program?) = some (.thread cs 0 t) ∧
+    IssuedAt h i1 (.thread cs 0 t) (threadExit w cs) ∧
+    IssuedAt h i2 (.cta cs) (ctaExit w cs kS n) ∧
+    IssuedAt h i3 (.cta cs) (ctaEntry w cs) ∧
+    IssuedAt h i4 (.thread cs 0 d) (threadEntry w cs eS) ∧
+    IssuedAt h i5 (.thread cs 0 d) (.bump ⟨.word f, .set, 1, .atomic .sys .release⟩) ∧
+    IssuedAt h i6 (.thread cd 0 s) (.wait (.word f) .eq 1 (.atomic .sys .acquire)) ∧
+    (∀ k x, i5 < k → k < i6 → h[k]? = some x → x.extendsRelease (.word f)) ∧
+    IssuedAt h i7 (.thread cd 0 s) (threadExit w cd) ∧
+    IssuedAt h i8 (.cta cd) (ctaExit w cd kD m) ∧
+    IssuedAt h i9 (.cta cd) (ctaEntry w cd) ∧
+    IssuedAt h i10 (.thread cd 0 u) (threadEntry w cd eD) ∧
+    (h[i11]? >>= Occurrence.program?) = some (.thread cd 0 u)
+
+theorem visible_of_handshake (a14 : Assumption.simt_region_handoff) {w : Words}
+    (priv : HandoffPrivate h w) {cs cd : Cta} {f : Addr} {i0 i11 : Nat}
+    (hs : Handshake h w cs cd f i0 i11) (p : Addr) : HB l h p i0 i11 := by
+  obtain ⟨t, d, s, u, kS, kD, n, m, eS, eD, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10,
+    o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, write, exitS, joinS, enterS, wakeS, pub, cons,
+    seq, exitD, joinD, enterD, wakeD, read⟩ := hs
+  exact visible_after_handshake a14 w priv o1 o2 o3 o4 o5 o6 o7 o8 o9 o10 o11 write exitS joinS
+    enterS wakeS pub cons seq exitD joinD enterD wakeD read p
+
+/-- **Negative (no join).** Without the CTA's join (`ctaExit`) and the next region's entry,
+the storing thread's exit does not order its store before the publication of another thread
+of the same CTA: no edge of the signed relation ends at a `set` bump of another program. -/
+theorem no_join_no_order (w : Words) (c : Cta) {t d : Nat} (hne : t ≠ d) (f q : Addr) (v : MemCell) :
+    ¬ HB l [.issued (.thread c 0 t) ⟨.thread c 0 t, .access .store q .plain, .store v⟩,
+      .issued (.thread c 0 t) ⟨.thread c 0 t, threadExit w c, .noValue⟩,
+      .issued (.thread c 0 d) ⟨.thread c 0 d, .bump ⟨.word f, .set, 1, .atomic .sys .release⟩, .noValue⟩]
+      p 0 2 := by
+  intro hb
+  have last : ∃ i, i < 2 ∧ DirectHB l [.issued (.thread c 0 t) ⟨.thread c 0 t, .access .store q .plain, .store v⟩,
+      .issued (.thread c 0 t) ⟨.thread c 0 t, threadExit w c, .noValue⟩,
+      .issued (.thread c 0 d) ⟨.thread c 0 d, .bump ⟨.word f, .set, 1, .atomic .sys .release⟩, .noValue⟩]
+      p i 2 := by
+    cases hb with
+    | single e => exact ⟨0, by decide, e⟩
+    | tail _ e => exact ⟨_, e.choose_spec.choose_spec.2.2.1, e⟩
+  obtain ⟨i, hi, x, y, hx, hy, _, edge⟩ := last
+  simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hy
+  subst hy
+  have hd : ∀ j, j < 2 → ∀ x, [Occurrence.issued (.thread c 0 t) ⟨.thread c 0 t, .access .store q .plain, .store v⟩,
+      .issued (.thread c 0 t) ⟨.thread c 0 t, threadExit w c, .noValue⟩][j]? = some x →
+      x.program? = some (.thread c 0 t) ∧ ∃ e, x = .issued (.thread c 0 t) e := by
+    intro j hj x hx
+    interval_cases j <;> simp at hx <;> subst hx <;> simp [Occurrence.program?]
+  have hx' : [Occurrence.issued (.thread c 0 t) ⟨.thread c 0 t, .access .store q .plain, .store v⟩,
+      .issued (.thread c 0 t) ⟨.thread c 0 t, threadExit w c, .noValue⟩][i]? = some x := by
+    rw [← hx]; interval_cases i <;> rfl
+  obtain ⟨prog, e, rfl⟩ := hd i hi x hx'
+  rcases edge with ⟨a, pa, pb⟩ | round | ⟨_, _, _, bad⟩ | ⟨_, _, _, _, _, eb, _, _, sync⟩ | count |
+      m6 | quiet
+  · simp only [Occurrence.program?, Option.some.injEq] at pa pb
+    subst pa; cases pb; exact hne rfl
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, dst, _⟩ := round
+    simp [Occurrence.event?] at dst
+  · cases bad
+  · simp only [Occurrence.event?, Option.some.injEq] at eb
+    subst eb
+    obtain ⟨_, _, _, _, acq, _⟩ := sync
+    simp [Event.acquireOf?] at acq
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, dst, _⟩ := count
+    simp [Occurrence.event?] at dst
+  · obtain ⟨_, _, _, _, _, _, src, _⟩ := m6
+    rw [hx] at src; cases src
+  · obtain ⟨_, _, _, _, _, _, _, _, src, _⟩ := quiet
+    rw [hx] at src; cases src
+
 end Chain
 
 /-! ## 4. A two-rank run in which every wait fires -/
@@ -619,12 +696,47 @@ theorem instance_visible (a14 : Assumption.simt_region_handoff) (w : CellWrites)
     rfl ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ instHistory_seq ⟨_, rfl⟩ ⟨_, rfl⟩
     ⟨_, rfl⟩ ⟨_, rfl⟩ rfl p
 
+/-- The instance history realizes `Handshake` from the store (5) to the read (61). -/
+theorem instHistory_handshake : Handshake instHistory perCta (cta 1) (cta 0) word 5 61 :=
+  ⟨1, 0, 1, 0, _, _, _, _, _, _, 7, 13, 15, 17, 20, 46, 49, 55, 57, 59,
+    by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, rfl, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩,
+    ⟨_, rfl⟩, instHistory_seq, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, rfl⟩
+
+/-- **Negative (#664 caveat).** On one flag word, the consumption's reset (`set 0`, relaxed: a
+store) between the first publication and the second consumption ends the first publication's
+release sequence (#55 D5): the second consumption reads from the second publication only. -/
+theorem reset_ends_release_sequence (a b : Agent) (f : Addr) :
+    ¬ ReadsFrom [.issued a (emitE a (.bump ⟨.word f, .set, 1, .atomic .sys .release⟩)),
+        .issued b (emitE b (.wait (.word f) .eq 1 (.atomic .sys .acquire))),
+        .issued b (emitE b (.bump ⟨.word f, .set, 0, .atomic .sys .relaxed⟩)),
+        .issued a (emitE a (.wait (.word f) .eq 0 (.atomic .sys .relaxed))),
+        .issued a (emitE a (.bump ⟨.word f, .set, 1, .atomic .sys .release⟩)),
+        .issued b (emitE b (.wait (.word f) .eq 1 (.atomic .sys .acquire)))] 0 5 (.word f) ∧
+    ReadsFrom [.issued a (emitE a (.bump ⟨.word f, .set, 1, .atomic .sys .release⟩)),
+        .issued b (emitE b (.wait (.word f) .eq 1 (.atomic .sys .acquire))),
+        .issued b (emitE b (.bump ⟨.word f, .set, 0, .atomic .sys .relaxed⟩)),
+        .issued a (emitE a (.wait (.word f) .eq 0 (.atomic .sys .relaxed))),
+        .issued a (emitE a (.bump ⟨.word f, .set, 1, .atomic .sys .release⟩)),
+        .issued b (emitE b (.wait (.word f) .eq 1 (.atomic .sys .acquire)))] 4 5 (.word f) := by
+  refine ⟨fun ⟨_, seq, _⟩ => ?_, ⟨by decide, fun k x lo hi _ => by omega, by simp [Counter.IsBarrier]⟩⟩
+  have := seq 2 _ (by decide) (by decide) rfl .store (.atomic .sys .relaxed)
+    (by simp [Occurrence.access, emitE, Event.accesses, Bump.accesses, SignalOp.kind]) rfl
+  simp at this
+
 end Instance
 
 #axiomsClean v1_region_shape
 #axiomsClean lowerSite_handoff
 #axiomsClean handoff_events
 #axiomsClean visible_after_handshake
+#axiomsClean visible_of_handshake
+#axiomsClean no_join_no_order
+#axiomsClean instance_good
+#axiomsClean instance_visible
+#axiomsClean instHistory_handshake
+#axiomsClean reset_ends_release_sequence
 #print_trust_assumptions visible_after_handshake
+#print_trust_assumptions instance_visible
 
 end VeriTile.Bench.AllToAllVdev2DOffset.MetadataHandoff
