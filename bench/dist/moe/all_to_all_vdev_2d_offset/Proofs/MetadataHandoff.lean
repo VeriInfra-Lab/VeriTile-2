@@ -29,19 +29,22 @@ clause signed on #183) as a named hypothesis:
 2. **`handoff_events`**. With A14 words `w` in the launch, the frontend lowers a handoff site
    to the event interface of A14: `threadEntry`/`threadExit` on a lane,
    `ctaEntry`/`ctaExit` on the CTA (`LaunchArgs.regionEvent`, `lowerSite`).
-3. **`visible_after_handshake`** (signed HB, any launch and history). If a thread `t` of CTA
+3. **`visible_rf`** (signed HB, any launch and history). If a thread `t` of CTA
    `cs` writes cell `p` and then exits its region, the CTA joins (`ctaExit`), enters the next
    region (`ctaEntry`), thread `d` enters it (`threadEntry`) and publishes word `f`
    (`bump set 1`, system release); thread `s` of CTA `cd` consumes `f` (`wait eq 1`, system
    acquire) with no write of `f` between other than atomic read-modify-writes, exits, the CTA
    `cd` joins and enters the next region and thread `u` enters it and reads, then the write
-   happens before the read for every cell `p`. The edges are program order, the A14 counting
-   edges on the private handoff words (GPU release/acquire on one rank) and the reads-from
-   edge of the CAS words (system release/acquire across ranks).
+   happens before the read for every cell `p`, provided every write of an A14 word in the
+   history is an atomic read-modify-write (`HandoffRel`). The edges are program order,
+   reads-from edges on the handoff words (GPU release/acquire on one rank; the waits read
+   from the adds' release sequences, #55 D5, so no new counting edge) and the reads-from edge
+   of the CAS words (system release/acquire across ranks).
 4. **`v1_metadata_visible`**: 1, 2 and 3 together for V1.
-5. **`instance_visible`**: a two-rank run in which every wait fires (the A14 entry and exit
-   waits of both CTAs and all four threads, the publication wait for `0` and the consumption
-   wait for `1`): thread `1` of rank `1` stores into rank `0`, thread `0` of rank `1`
+5. **`instance_visible`**: a two-rank run of a hand-written `script` (`lineLaunch`, not the
+   lowered root; it drops the first K11 call (D2:243), the other threads' stores and rank
+   `0`'s own publication) in which every wait fires (the A14 entry and exit waits of both CTAs
+   and all four threads, the publication wait for `0` and the consumption wait for `1`): thread `1` of rank `1` stores into rank `0`, thread `0` of rank `1`
    publishes, thread `1` of rank `0` consumes and thread `0` of rank `0` loads; the store
    happens before the load. Store, publication, consumption and load are on four different
    threads, so the order needs both CTA handoffs.
@@ -68,7 +71,10 @@ of the receiving rank and the scan reads that cell (store-pointer evaluation), t
 word of D2's own zero-offset K11 call is `flags[s]` of rank `d` (cut correspondence; part 2
 ties the group shapes to T06 for two local ranks only), and that no write of the flag word lies
 between the second publication and the second consumption in the full launch (shown on the
-projection of part 2, not on the full launch) are not proved here. The round numbers are the
+projection of part 2, not on the full launch) are not proved here. Nor is `HandoffRel` for
+V1's launch (every write of an A14 word is an atomic read-modify-write): it needs the
+frontend's word freshness (`Words.Valid.fresh`), and `perCta`'s word names can collide with an
+unusual source region name. The round numbers are the
 static positions of the handoff sites in the shape of 1. A14's "Not checked" items (the IR
 barrier surviving later passes, the launched block size) remain as in the registry. -/
 
@@ -215,21 +221,26 @@ theorem po_hb {i j : Nat} {a : Agent} (lt : i < j)
   obtain ⟨y, hy, ay⟩ := Option.bind_eq_some_iff.mp hj
   exact .single ⟨x, y, hx, hy, lt, Or.inl ⟨a, ax, ay⟩⟩
 
-/-- A14's words are private to the event interface: every occurrence only adds to them
-("No source operation and no output observation reads or writes the words"). -/
-def HandoffPrivate (h : History) (w : Words) : Prop :=
-  ∀ x ∈ h, ∀ c, x.onlyAddsTo (.word (w.entry c)) ∧ x.onlyAddsTo (.word (w.exit c))
+/-- A14's words are private to the event interface: every write of them in the history is a
+CUDA atomic read-modify-write ("No source operation and no output observation reads or writes
+the words"; the interface writes them only by GPU-release adds). For V1's launch this is a
+hypothesis: it needs the frontend's word freshness, and `perCta`'s names can collide with an
+unusual source region name. -/
+def HandoffRel (h : History) (w : Words) : Prop :=
+  ∀ x ∈ h, ∀ c, x.extendsRelease (.word (w.entry c)) ∧ x.extendsRelease (.word (w.exit c))
 
 /-- An A14 handoff: an `add 1` GPU-release bump of a word, then a `ge` GPU-acquire wait on it
-on the same rank, with only adds to the word in the history (S4.1 counting edge). -/
-theorem handoff_hb {i j : Nat} {a b : Agent} {q : Addr} {n : Nat} (lt : i < j)
+on the same rank, with only atomic read-modify-writes of the word between them: the wait reads
+from the bump's release sequence (#55 D5), a reads-from edge. -/
+theorem handoff_rf {i j : Nat} {a b : Agent} {q : Addr} {n : Nat} (lt : i < j)
     (hi : (h[i]? >>= Occurrence.event?) = some (a, .bump ⟨.word q, .add, 1, .atomic .gpu .release⟩))
     (hj : (h[j]? >>= Occurrence.event?) = some (b, .wait (.word q) .ge n (.atomic .gpu .acquire)))
-    (rank : a.rankOf = b.rankOf) (adds : ∀ x ∈ h, x.onlyAddsTo (.word q)) :
+    (rank : a.rankOf = b.rankOf)
+    (seq : ∀ k x, i < k → k < j → h[k]? = some x → x.extendsRelease (.word q)) :
     HB l h p i j :=
-  CountingEdge.hb ⟨a, _, b, .word q, 1, .atomic .gpu .release, .ge, n, .atomic .gpu .acquire,
-    lt, hi, rfl, hj, Or.inl rfl, by simp [Counter.IsBarrier],
-    fun _ x _ _ hx => adds x (List.mem_of_getElem? hx), ⟨rfl, rfl, rank, rank⟩⟩
+  SyncEdge.hb_of_readsFrom (rel := (a, _)) (acq := (b, _))
+    ⟨.word q, .atomic .gpu .release, .atomic .gpu .acquire, rfl, rfl, rfl, rfl, rank, rank⟩
+    hi hj rfl ⟨lt, seq, by simp [Counter.IsBarrier]⟩
 
 /-- K11's CAS word: the publication (`set 1`, system release) read by the consumption's wait
 (`eq 1`, system acquire), when every write of the word between them is an atomic
@@ -249,8 +260,8 @@ the next region, thread `d` enters it and publishes word `f`, thread `s` of CTA 
 `f` with no write of `f` between other than atomic read-modify-writes, exits, CTA `cd` joins
 and enters the next region, and thread `u` enters it and then reads (at `i11`), the write
 happens before the read, for every cell `p`. -/
-theorem visible_after_handshake (_a14 : Assumption.simt_region_handoff) (w : Words)
-    (priv : HandoffPrivate h w) {cs cd : Cta} {t d s u kS kD n m eS eD : Nat} {f : Addr}
+theorem visible_rf (_a14 : Assumption.simt_region_handoff) (w : Words)
+    (priv : HandoffRel h w) {cs cd : Cta} {t d s u kS kD n m eS eD : Nat} {f : Addr}
     {i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 i11 : Nat}
     (o1 : i0 < i1) (o2 : i1 < i2) (o3 : i2 < i3) (o4 : i3 < i4) (o5 : i4 < i5) (o6 : i5 < i6)
     (o7 : i6 < i7) (o8 : i7 < i8) (o9 : i8 < i9) (o10 : i9 < i10) (o11 : i10 < i11)
@@ -268,23 +279,27 @@ theorem visible_after_handshake (_a14 : Assumption.simt_region_handoff) (w : Wor
     (wakeD : IssuedAt h i10 (.thread cd 0 u) (threadEntry w cd eD))
     (read : (h[i11]? >>= Occurrence.program?) = some (.thread cd 0 u)) (p : Addr) :
     HB l h p i0 i11 := by
-  have exitW : ∀ c, ∀ x ∈ h, x.onlyAddsTo (.word (w.exit c)) := fun c x hx => (priv x hx c).2
-  have entryW : ∀ c, ∀ x ∈ h, x.onlyAddsTo (.word (w.entry c)) := fun c x hx => (priv x hx c).1
+  have exitW : ∀ c (i j k : Nat) (x : Occurrence), i < k → k < j → h[k]? = some x →
+      x.extendsRelease (.word (w.exit c)) :=
+    fun c _ _ _ x _ _ hx => (priv x (List.mem_of_getElem? hx) c).2
+  have entryW : ∀ c (i j k : Nat) (x : Occurrence), i < k → k < j → h[k]? = some x →
+      x.extendsRelease (.word (w.entry c)) :=
+    fun c _ _ _ x _ _ hx => (priv x (List.mem_of_getElem? hx) c).1
   have e1 : HB l h p i0 i1 := po_hb o1 write exitS.program
-  have e2 : HB l h p i1 i2 := handoff_hb o2 exitS.event joinS.event rfl (exitW cs)
+  have e2 : HB l h p i1 i2 := handoff_rf o2 exitS.event joinS.event rfl (exitW cs i1 i2)
   have e3 : HB l h p i2 i3 := po_hb o3 joinS.program enterS.program
-  have e4 : HB l h p i3 i4 := handoff_hb o4 enterS.event wakeS.event rfl (entryW cs)
+  have e4 : HB l h p i3 i4 := handoff_rf o4 enterS.event wakeS.event rfl (entryW cs i3 i4)
   have e5 : HB l h p i4 i5 := po_hb o5 wakeS.program pub.program
   have e6 : HB l h p i5 i6 := flag_hb o6 pub.event cons.event seq
   have e7 : HB l h p i6 i7 := po_hb o7 cons.program exitD.program
-  have e8 : HB l h p i7 i8 := handoff_hb o8 exitD.event joinD.event rfl (exitW cd)
+  have e8 : HB l h p i7 i8 := handoff_rf o8 exitD.event joinD.event rfl (exitW cd i7 i8)
   have e9 : HB l h p i8 i9 := po_hb o9 joinD.program enterD.program
-  have e10 : HB l h p i9 i10 := handoff_hb o10 enterD.event wakeD.event rfl (entryW cd)
+  have e10 : HB l h p i9 i10 := handoff_rf o10 enterD.event wakeD.event rfl (entryW cd i9 i10)
   have e11 : HB l h p i10 i11 := po_hb o11 wakeD.program read
   exact ((((((((((e1.trans e2).trans e3).trans e4).trans e5).trans e6).trans e7).trans e8).trans
     e9).trans e10).trans e11)
 
-/-- The chain of `visible_after_handshake` from the write at `i0` to the read at `i11`:
+/-- The chain of `visible_rf` from the write at `i0` to the read at `i11`:
 thread `t` of CTA `cs` writes and exits, `cs` joins and enters, thread `d` enters and publishes
 `f`, thread `s` of CTA `cd` consumes `f` (no write of `f` between but atomic
 read-modify-writes), exits, `cd` joins and enters, thread `u` enters and reads. -/
@@ -307,12 +322,12 @@ def Handshake (h : History) (w : Words) (cs cd : Cta) (f : Addr) (i0 i11 : Nat) 
     (h[i11]? >>= Occurrence.program?) = some (.thread cd 0 u)
 
 theorem visible_of_handshake (a14 : Assumption.simt_region_handoff) {w : Words}
-    (priv : HandoffPrivate h w) {cs cd : Cta} {f : Addr} {i0 i11 : Nat}
+    (priv : HandoffRel h w) {cs cd : Cta} {f : Addr} {i0 i11 : Nat}
     (hs : Handshake h w cs cd f i0 i11) (p : Addr) : HB l h p i0 i11 := by
   obtain ⟨t, d, s, u, kS, kD, n, m, eS, eD, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10,
     o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, write, exitS, joinS, enterS, wakeS, pub, cons,
     seq, exitD, joinD, enterD, wakeD, read⟩ := hs
-  exact visible_after_handshake a14 w priv o1 o2 o3 o4 o5 o6 o7 o8 o9 o10 o11 write exitS joinS
+  exact visible_rf a14 w priv o1 o2 o3 o4 o5 o6 o7 o8 o9 o10 o11 write exitS joinS
     enterS wakeS pub cons seq exitD joinD enterD wakeD read p
 
 /-- **Negative (no join).** Without the CTA's join (`ctaExit`) and the next region's entry,
@@ -387,7 +402,7 @@ theorem v1_metadata_visible (a14 : Assumption.simt_region_handoff) (payloadType 
         args.regionEvent Bool.true k = some (ctaEntry w c) ∧
         args.regionEvent Bool.false k = some (ctaExit w c k args.threadCount))) ∧
     (∀ {P : Type} (l : Launch P) (h : History) (w : Words) (cs cd : Cta) (f : Addr) (i0 i11 : Nat),
-      HandoffPrivate h w → Handshake h w cs cd f i0 i11 → ∀ p, HB l h p i0 i11) :=
+      HandoffRel h w → Handshake h w cs cd f i0 i11 → ∀ p, HB l h p i0 i11) :=
   ⟨(v1_region_shape payloadType prof ins outs loc psum sig recv send stride E align warps
       rankInRow hasInputOff).1,
    (v1_region_shape payloadType prof ins outs loc psum sig recv send stride E align warps
@@ -682,8 +697,9 @@ theorem instance_good (w : CellWrites) : ∃ v c, Good w v c instHistory := by
   have g30 := good_one (a := lane 0 0) (n := 5) g29 rfl rfl rfl rfl (acc_payload (by intro k p m h; simp [loadE, emitE, Event.accesses] at h; exact h.2.1)) (by xi_tac) (fun M vals => fire_load' M vals)
   exact ⟨_, _, g30⟩
 
-/-- Every occurrence of the instance history only adds to the A14 words. -/
-theorem instHistory_private : HandoffPrivate instHistory perCta := by
+set_option maxHeartbeats 8000000 in
+/-- Every write of an A14 word in the instance history is an atomic read-modify-write. -/
+theorem instHistory_rel : HandoffRel instHistory perCta := by
   intro x hx c
   simp only [instHistory, ev, sendG, recvG, List.map_cons, List.map_nil, List.cons_append,
     List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hx
@@ -691,8 +707,10 @@ theorem instHistory_private : HandoffPrivate instHistory perCta := by
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-  simp [segOf, emitE, Occurrence.onlyAddsTo, Event.onlyAddsTo, ctaEntry, ctaExit, threadEntry,
-    threadExit, storeE, loadE, word, FlagReuse.flag, payload, perCta]
+  refine ⟨fun k m acc wr => ?_, fun k m acc wr => ?_⟩ <;> cases k <;> cases m <;>
+  simp_all [segOf, emitE, Occurrence.access, Event.accesses, Bump.accesses, SignalOp.kind,
+    AccessKind.writes, ctaEntry, ctaExit, threadEntry, threadExit, storeE, loadE, word,
+    FlagReuse.flag, payload, perCta]
 
 /-- No occurrence between the publication (20) and the consumption's wait (46) accesses the
 flag word. -/
@@ -708,10 +726,10 @@ theorem instHistory_seq : ∀ k x, 20 < k → k < 46 → instHistory[k]? = some 
       threadEntry, threadExit, word, FlagReuse.flag, perCta] at acc
 
 /-- **Instance (non-vacuity).** A two-rank run of `script` from all-zero memory in which every
-wait fires: both CTAs' `ctaExit` waits (for `2` and `4` thread exits), all eight
+wait fires: both CTAs' `ctaExit` waits (for `2` and `4` thread exits), all nine
 `threadEntry` waits, the publication's wait for `0` and the consumption's wait for `1`. In it,
 the store of thread `1` of rank `1` into rank `0` (position 5) happens before the read of
-thread `0` of rank `0` (position 61), for every cell, by `visible_after_handshake`. -/
+thread `0` of rank `0` (position 61), for every cell, by `visible_rf`. -/
 theorem instance_visible (a14 : Assumption.simt_region_handoff) (w : CellWrites) :
     ∃ sched f, Run (lineLaunch script w) ((lineLaunch script w).initial initZ) sched f ∧
       f.history[5]? = some (.issued (lane 1 1) ⟨lane 1 1, storeE, .store (.of .nat 7)⟩) ∧
@@ -723,9 +741,9 @@ theorem instance_visible (a14 : Assumption.simt_region_handoff) (w : CellWrites)
   refine ⟨sched, f, run, by rw [inv.hist]; rfl, by rw [inv.hist]; rfl, by rw [inv.hist]; rfl, ?_⟩
   intro p
   rw [inv.hist]
-  exact visible_after_handshake (cs := cta 1) (cd := cta 0) (t := 1) (d := 0) (s := 1) (u := 0)
+  exact visible_rf (cs := cta 1) (cd := cta 0) (t := 1) (d := 0) (s := 1) (u := 0)
     (i0 := 5) (i1 := 7) (i2 := 13) (i3 := 15) (i4 := 17) (i5 := 20) (i6 := 46) (i7 := 49)
-    (i8 := 55) (i9 := 57) (i10 := 59) (i11 := 61) a14 perCta instHistory_private
+    (i8 := 55) (i9 := 57) (i10 := 59) (i11 := 61) a14 perCta instHistory_rel
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide)
     rfl ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ ⟨_, rfl⟩ instHistory_seq ⟨_, rfl⟩ ⟨_, rfl⟩
@@ -764,7 +782,7 @@ end Instance
 #axiomsClean v1_region_shape
 #axiomsClean lowerSite_handoff
 #axiomsClean handoff_events
-#axiomsClean visible_after_handshake
+#axiomsClean visible_rf
 #axiomsClean visible_of_handshake
 #axiomsClean v1_metadata_visible
 #axiomsClean no_join_no_order
@@ -772,7 +790,7 @@ end Instance
 #axiomsClean instance_visible
 #axiomsClean instHistory_handshake
 #axiomsClean reset_ends_release_sequence
-#print_trust_assumptions visible_after_handshake
+#print_trust_assumptions visible_rf
 #print_trust_assumptions instance_visible
 #print_trust_assumptions v1_metadata_visible
 

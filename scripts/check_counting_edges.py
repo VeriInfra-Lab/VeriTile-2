@@ -70,11 +70,6 @@ ALLOWLIST = {
         "used only for the drop-quiet race",
     (T04 + "Proofs/WholeDrop.lean", "VeriTile.Bench.T04.WholeDrop.direct_transfer_bwd", "delivery"):
         "#1373, K6 whole/projection only: CountingEdge disjunct of a whole DirectHB passed to counting_transfer_bwd",
-    # #184 part 4a: PENDING owner review under §5.9 Q4 (b); the draft PR asks for it
-    ("bench/dist/moe/all_to_all_vdev_2d_offset/Proofs/MetadataHandoff.lean",
-     "VeriTile.Bench.AllToAllVdev2DOffset.MetadataHandoff.handoff_hb", "marker"):
-        "#184 part 4a, PENDING review: A14 handoff words only (`perCta`, `.shared c`; add 1 gpu release, "
-        "wait ge gpu acquire, same CTA); not a transfer marker",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
