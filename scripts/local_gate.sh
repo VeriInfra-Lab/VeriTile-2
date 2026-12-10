@@ -312,6 +312,7 @@ else
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
              "lake build tests.lean.dist.Tutorial01"
+             "lake build tests.lean.Dist.Protocol.RingQueue"
              "lake build tests.lean.dist.ScopeCheckTutorial01"
              "lake build tests.lean.dist.FrozenScopeTutorial01"
              "lake build tests.lean.dist.Tutorial01AppendixScope"
