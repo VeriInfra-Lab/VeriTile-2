@@ -20,4 +20,6 @@ import VeriTile.TileLang.Erase
 import VeriTile.TileLang.Ops.Contract
 import VeriTile.TileLang.Ops.Cells
 import VeriTile.TileLang.Ops.Copy
+import VeriTile.TileLang.Ops.Gemm
+import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.Parallel

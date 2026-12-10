@@ -270,6 +270,8 @@ else
              "lake env lean tests/lean/TileLangParallel.lean"
              "lake build tests.lean.TileLangCopy"
              "lake env lean tests/lean/TileLangCopy.lean"
+             "lake build tests.lean.TileLangGemm"
+             "lake env lean tests/lean/TileLangGemm.lean"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
