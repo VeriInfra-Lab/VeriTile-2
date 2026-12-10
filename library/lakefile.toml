@@ -510,6 +510,7 @@ globs = [
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.FrozenLaws",
   "tests.lean.equiv.WrongSoftmax",
+  "tests.lean.equiv.Regression",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",

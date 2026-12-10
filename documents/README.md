@@ -30,6 +30,7 @@ Documentation Map):
 | What justifies physical load/store alignment, masks and Torch bindings? | [Physical byte-address contracts](GpuMemoryModel.md#physical-byte-address-contracts) |
 | How are Tensor owning devices connected to CUDA launches? | [LaunchDeviceAudit.md](LaunchDeviceAudit.md) |
 | How are atomics / async copies modeled? | [ConcurrencySemantics.md](ConcurrencySemantics.md) |
+| Which optimization-equivalence lemmas exist, with what premises and negative examples? | [equiv/EquivalenceLibrary.md](equiv/EquivalenceLibrary.md) |
 | ApproxGeLU midrange certified-error strategy | [ApproxGeluPhiStrategy.md](ApproxGeluPhiStrategy.md) |
 
 ## Architecture / Roadmap
