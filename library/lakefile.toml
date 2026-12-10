@@ -480,6 +480,7 @@ globs = [
   "tests.lean.WelfordCallMetadata",
   "tests.lean.WelfordSourceContexts",
   "tests.lean.WhereLiteralDType",
+  "tests.lean.SourceProcedureJitFunctions",
   "tests.lean.InterpReflectSmoke",
   "tests.lean.InterpEvalSmoke",
   "tests.lean.InterpFloatCarrier",

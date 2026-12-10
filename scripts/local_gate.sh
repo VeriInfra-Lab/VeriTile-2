@@ -113,6 +113,7 @@ else
              "python3 scripts/test_fork_targets.py"
              # Fork-owned regression modules that no target gate builds.
              "lake build tests.lean.WhereLiteralDType"
+             "lake build tests.lean.SourceProcedureJitFunctions"
              "lake build tests.lean.InterpReflectSmoke"
              "lake build tests.lean.InterpReflectBench"
              "lake build tests.lean.InterpEvalSmoke"
