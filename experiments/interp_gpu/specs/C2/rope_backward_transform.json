@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rope_backward_transform",
+    "lean": "VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel",
+    "source": "bench/tritonbench_g/rope_backward_transform/rope_backward_transform.py::_triton_rope"
+  },
+  "grid": [
+    6
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "bs": 2,
+    "n_qh": 3,
+    "n_kh": 2,
+    "hd": 6,
+    "pad_n_qh": 4,
+    "pad_n_kh": 2,
+    "pad_hd": 8,
+    "BLOCK_SIZE": 4,
+    "BACKWARD_PASS": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q_ptr",
+      "buffer": "q_ptr"
+    },
+    {
+      "parameter": "q_row_stride",
+      "value": 18
+    },
+    {
+      "parameter": "k_ptr",
+      "buffer": "k_ptr"
+    },
+    {
+      "parameter": "k_row_stride",
+      "value": 12
+    },
+    {
+      "parameter": "cos",
+      "buffer": "cos"
+    },
+    {
+      "parameter": "cos_row_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cos_col_stride",
+      "value": 4
+    },
+    {
+      "parameter": "sin",
+      "buffer": "sin"
+    },
+    {
+      "parameter": "sin_row_stride",
+      "value": 3
+    },
+    {
+      "parameter": "sin_col_stride",
+      "value": 1
+    },
+    {
+      "parameter": "sl",
+      "value": 3
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            6,
+            18
+          ],
+          "file": "tests/interp/fixtures/family_c2/rope_backward_transform-in-q_ptr.tensor"
+        },
+        "k_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            6,
+            12
+          ],
+          "file": "tests/interp/fixtures/family_c2/rope_backward_transform-in-k_ptr.tensor"
+        },
+        "cos": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/rope_backward_transform-in-cos.tensor"
+        },
+        "sin": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_c2/rope_backward_transform-in-sin.tensor"
+        }
+      },
+      "expected": {
+        "q_ptr": "tests/interp/fixtures/family_c2/rope_backward_transform-out-q_ptr.tensor",
+        "k_ptr": "tests/interp/fixtures/family_c2/rope_backward_transform-out-k_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "q_ptr",
+      "dtype": "fp32",
+      "shape": [
+        6,
+        18
+      ]
+    },
+    {
+      "name": "k_ptr",
+      "dtype": "fp32",
+      "shape": [
+        6,
+        12
+      ]
+    }
+  ]
+}

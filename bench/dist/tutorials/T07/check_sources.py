@@ -50,8 +50,9 @@ def check():
     check_host_domain(new)
     orig, fixed = jits(old), jits(new)
     assert set(orig) == {CONSUMER, PRODUCER}
-    assert set(fixed) == {CONSUMER, PRODUCER, "publish_ready", "await_forward"}
+    assert set(fixed) == {CONSUMER, PRODUCER, "publish_ready", "await_forward", "put_segment_signal"}
     assert quoted("await_forward") == [ast.dump(x) for x in fixed["await_forward"].body]
+    assert quoted("put_segment_signal") == [ast.dump(x) for x in fixed["put_segment_signal"].body]
     for fn in (orig[PRODUCER], fixed[PRODUCER]):
         assert quoted(PRODUCER) == [ast.dump(x) for x in fn.body], "K18 quotation differs"
     token, = [x for x in ast.walk(orig[CONSUMER]) if isinstance(x, ast.Assign)
@@ -63,17 +64,20 @@ def check():
         "set_signal(ctx.symm_barrier[rank].data_ptr(), 1, torch.cuda.current_stream(), True)"])
     exact(old, "wait_eq", ["wait_eq(signal_buffer[local_rank][recv_rank].data_ptr(), signal_target, intranode_ag_stream, True)"])
     exact(orig[CONSUMER], "dl.consume_token", ["dl.consume_token(a_desc, token)"])
-    for name in ("set_signal", "wait_eq", "dl.wait", "dl.consume_token"):
+    for name in ("set_signal", "wait_eq", "dl.wait", "dl.consume_token", "cudart.cudaMemcpyAsync"):
         exact(new, name, [])
     exact(new, "publish_ready[1,]", [
-        "publish_ready[(1,)](signal_buffer[local_rank][rank:], signal_target, peer)",
-        "publish_ready[(1,)](signal_buffer[local_rank][recv_rank:], signal_target, peer)",
         "publish_ready[(1,)](ctx.symm_barrier[rank:], 1, rank)"])
     exact(fixed["publish_ready"], "libshmem_device.signal_op", [
         "libshmem_device.signal_op(word.to(tl.pointer_type(tl.uint64)), value, libshmem_device.NVSHMEM_SIGNAL_SET, peer)"])
     exact(fixed["await_forward"], "libshmem_device.signal_wait_until", [
         "libshmem_device.signal_wait_until(word, libshmem_device.NVSHMEM_CMP_EQ, value)"])
     exact(new, "await_forward[1,]", ["await_forward[(1,)](signal_buffer[local_rank][recv_rank:], signal_target)"])
+    exact(fixed["put_segment_signal"], "libshmem_device.putmem_signal_block", [
+        "libshmem_device.putmem_signal_block(ag_buffer_ptr + src_rank * elem_per_rank, ag_buffer_ptr + src_rank * elem_per_rank, elem_per_rank * size_per_elem, signal_buffer_ptr + src_rank, signal_target, libshmem_device.NVSHMEM_SIGNAL_SET, peer)"])
+    exact(new, "put_segment_signal[1,]", [
+        "put_segment_signal[(1,)](ag_buffer[local_rank], signal_buffer[local_rank], rank, M_per_rank * N, local_tensor.element_size(), signal_target, peer)",
+        "put_segment_signal[(1,)](ag_buffer[local_rank], signal_buffer[local_rank], recv_rank, M_per_rank * N, local_tensor.element_size(), signal_target, peer)"])
     exact(fixed[CONSUMER], "libshmem_device.signal_wait_until", [
         "libshmem_device.signal_wait_until(ready_ptr + source_pe, libshmem_device.NVSHMEM_CMP_EQ, ready_value)"])
     host = next(n for n in new.body if isinstance(n, ast.FunctionDef) and n.name == "cp_engine_producer_all_gather_put")
@@ -84,7 +88,7 @@ def check():
     for block in (direct, forward.body[-1]):
         names = [ast.unparse(n.value.func) for n in block.body
                  if isinstance(n, (ast.Expr, ast.Assign)) and isinstance(n.value, ast.Call)]
-        assert names[-2:] == ["cudart.cudaMemcpyAsync", "publish_ready[1,]"], "copy before publication"
+        assert names == ["put_segment_signal[1,]"], "single bundled putmem_signal_block transfer"
     assert calls(forward, "await_forward[1,]")[0].lineno < forward.body[-1].lineno, "incoming wait before relay"
     rounds = [n for n in ast.walk(fixed[CONSUMER]) if isinstance(n, ast.For)
               and ast.unparse(n.target) == "source_pe"]
@@ -123,8 +127,8 @@ def check():
                     incoming = lane + ((node - i) % nodes) * local
                     writers.append((destination, incoming))  # forwarded slice
         assert sorted(writers) == [(dst, src) for dst in range(world) for src in range(world)]
-    print("T07: pin, 2 original / 4 repaired JITs, 2 complete K18 bodies and both K17 wait slices; "
-          "4 writer paths, 2 wait sites, guarded descriptor load and pinned host bindings")
+    print("T07: pin, 2 original / 5 repaired JITs, 2 complete K18 bodies, put_segment_signal, await_forward and both K17 wait slices; "
+          "4 writer paths (E-NV8 putmem_signal_block for intra-node/relay), 2 wait sites, guarded descriptor load and pinned host bindings")
 
 
 def local_size_binding(kernel, launch, original):
@@ -150,10 +154,15 @@ def correspondence():
                             ("elem_per_rank", "size_per_elem", "signal_target", "rank",
                              "local_world_size", "world_size")], "constexpr": []}
     receiver = {"pointers": [["word", "i64"]], "scalars": [["value", "integer"]], "constexpr": []}
+    put_segment = {"pointers": [["ag_buffer_ptr", "fp16"], ["signal_buffer_ptr", "i64"]],
+                   "scalars": [[s, "integer"] for s in
+                               ("src_rank", "elem_per_rank", "size_per_elem", "signal_target", "peer")],
+                   "constexpr": []}
     for path, name, signature, expected in (
         (ORIGINAL, PRODUCER, "producerSignature", producer),
         (FIXED, PRODUCER, "producerSignature", producer),
         (FIXED, "await_forward", "awaitSignature", receiver),
+        (FIXED, "put_segment_signal", "putSegmentSignature", put_segment),
     ):
         result = check_jit(path.read_text(), lean, name, name, signature, expected)
         print(f"{path.name}: {name}: {result['status']}, {result['statements']} statements")

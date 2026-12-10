@@ -302,6 +302,56 @@ theorem two_by_three_completed_host_barrier_hb (tma : Bool)
 #axiomsClean two_by_three_completed_host_barrier_hb
 #print_trust_assumptions two_by_three_completed_host_barrier_hb
 
+/-- Closed witness (#160, T06-S3 (b)) for `ShardBarrier.delivery_hb_reader_unconditional`: on a concrete
+completed `2 × 3` run (both K14 and K13), with no Prop premises, every rank `r : Fin 4` executes
+`ShardBarrier.readerOcc tma 2 3 0 r` at an explicit `readIdx`, and for every coordinate `v : Coordinate 2 3`
+the root's full conclusion holds at `Shard.dest (peer r) 6 (index v)`: the position chain
+K12 delivery < `waitFor` < `arrive` < `waitAll` < release < acquire < read, the four `RoundEdge`s into
+`waitAll`, and delivery-to-reader `HB`. -/
+theorem two_by_three_completed_hb_unconditional (tma : Bool) :
+    let w := FetchAddObservation.putCellWrites
+    let l := ShardBarrier.launch tma 2 3 0 w
+    ∃ cs f,
+      Run l (l.initial init2x3) cs f ∧
+      Complete f ∧
+      ¬ DataRace l f.history ∧
+      ∀ r : Fin 4, ∃ readIdx,
+        f.history[readIdx]? = some (ShardBarrier.readerOcc tma 2 3 0 r) ∧
+        ∀ v : Coordinate 2 3,
+          ∃ delIdx start waitIdx arrIdx ge4Idx relIdx acqIdx,
+            delIdx < waitIdx ∧ waitIdx < arrIdx ∧ arrIdx < ge4Idx ∧ ge4Idx < relIdx ∧
+            relIdx < acqIdx ∧ acqIdx < readIdx ∧
+            f.history[delIdx]? = some (.delivered (Shard.sender (peer r)) (Shard.packet (peer r) 6) start) ∧
+            f.history[waitIdx]? = some (.issued (ShardBarrier.proxy r.val 0)
+              ⟨ShardBarrier.proxy r.val 0, WorldBarrier.waitFor (peer r).val, .noValue⟩) ∧
+            f.history[arrIdx]? = some (.issued (ShardBarrier.proxy r.val 0)
+              ⟨ShardBarrier.proxy r.val 0, WorldBarrier.arrive, .noValue⟩) ∧
+            f.history[ge4Idx]? = some (.issued (ShardBarrier.proxy r.val 0)
+              ⟨ShardBarrier.proxy r.val 0, WorldBarrier.waitAll, .noValue⟩) ∧
+            f.history[relIdx]? = some (.issued (ShardBarrier.proxy r.val 0) (ShardBarrier.release r 0)) ∧
+            f.history[acqIdx]? = some (.issued (ShardReaders.actor r 0) (ShardBarrier.acquire r 0)) ∧
+            (∀ k : Fin 4, ∃ arrK, RoundEdge l f.history (Shard.dest (peer r) 6 (index v)) arrK ge4Idx ∧
+              f.history[arrK]? = some (.issued (ShardBarrier.proxy k.val 0)
+                ⟨ShardBarrier.proxy k.val 0, WorldBarrier.arrive, .noValue⟩)) ∧
+            HB l f.history (Shard.dest (peer r) 6 (index v)) delIdx readIdx := by
+  dsimp only
+  let u : Coordinate 2 3 := (0, 0)
+  have hu : owner tma u = 0 := owner2x3_zero tma u
+  have hcomp := ShardBarrier.shard_completes (tma := tma) (w := FetchAddObservation.putCellWrites) u valid_init2x3
+  rw [hu] at hcomp
+  obtain ⟨cs, f, run, hdone, hnoRace⟩ := hcomp
+  refine ⟨cs, f, run, hdone, hnoRace, fun r => ?_⟩
+  obtain ⟨readIdx, hread⟩ := completed_has_readerOcc tma r run hdone
+  refine ⟨readIdx, hread, fun v => ?_⟩
+  have hsp : (Shard.dest (peer r) 6 (index v)).space = .global r.val := by
+    fin_cases r <;> rfl
+  have hne : ShardReaders.reads r (2 * 3) ≠ ∅ ∨ ShardReaders.writes tma r 2 3 0 ≠ ∅ :=
+    Or.inr (Set.nonempty_iff_ne_empty.mp ⟨output r (offset v), ⟨v, owner2x3_zero tma v, rfl⟩⟩)
+  exact ShardBarrier.delivery_hb_reader_unconditional valid_init2x3.fresh run r hsp hread hne
+
+#axiomsClean two_by_three_completed_hb_unconditional
+#print_trust_assumptions two_by_three_completed_hb_unconditional
+
 /-- Negative control on the exact same `2 × 3` geometry: deleting ONLY T06:398
 (§5.9 world barrier) breaks signed `DRF` with an adjacent peer-delivery/reader
 `DataRace`, whereas intact `ShardBarrier.launch` excludes that history. -/

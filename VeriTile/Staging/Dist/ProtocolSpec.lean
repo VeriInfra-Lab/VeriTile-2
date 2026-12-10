@@ -733,15 +733,6 @@ def Initialized (q : RingQueue) (s : DistState) : Prop :=
   ∀ j, s.cell (q.address (.full j)) = .of .nat 1 ∧
     s.cell (q.address (.empty j)) = .of .nat 1
 
-/-- UNSIGNED. S6.2/#61. The producer releases full after writing the slot;
-the consumer releases empty after copying it. The second handshake orders the
-previous read before the next overwrite, including across a parity wrap. -/
-theorem ringQueue_correct (q : RingQueue) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
-    (code : Realizes l q.body) (accessible : q.AccessibleIn l.symm)
-    (init : q.Initialized s) (reuse : q.WaitsOnReuse) (bits : q.UsesEpochBit) :
-    Outcome l s (fun final => final = q.sequential l.cells s) := by
-  sorry
-
 /-- Three slots and ten items reach the fourth use of slot zero.
 Physical regions differ by role and each offset identifies its index. -/
 def tiledThreeStage (width : Nat) : RingQueue where
@@ -793,26 +784,6 @@ def threeStageInitial : DistState :=
       if p.region = ⟨"full"⟩ ∨ p.region = ⟨"empty"⟩ then .of .nat 1 else .of .nat 0 }
 
 example :
-    let l := launch (exampleEnv writes) threeStage.body
-    Outcome l threeStageInitial (fun final => final = threeStage.sequential l.cells threeStageInitial) :=
-  threeStage.ringQueue_correct _ _ (launch_sound _ _ (by
-    intro a c active hc
-    simp only [RingQueue.body] at active
-    split at active <;> rename_i h
-    · subst a; cases hc; rfl
-    · split at active
-      · rename_i he; subst a; cases hc; rfl
-      · cases active) (launch_rosters _ _ (by
-    intro a entry active
-    simp only [RingQueue.body] at active
-    split at active
-    · cases active; rfl
-    · split at active
-      · cases active; rfl
-      · cases active))) (launch_realizes _ _) (threeStage_accessible _)
-    (fun _ => ⟨rfl, rfl⟩) threeStage_reuse threeStage_bits
-
-example :
     (threeStage.body threeStage.producer).map List.length = some 27 ∧
     (threeStage.body threeStage.consumer).map List.length = some 30 := by decide
 
@@ -855,18 +826,17 @@ concrete prefix with S4.1 steps using the shared finite source replay. -/
 namespace ParityRace
 open Examples
 private abbrev ringLaunch (q : RingQueue) := launch (exampleEnv writes) q.body
-private abbrev lch := ringLaunch stageModulus
 
 private abbrev start (q : RingQueue) :=
   SourceReplay.start (exampleEnv writes) q.body threeStageInitial
 private abbrev replay (q : RingQueue) :=
   SourceReplay.replay (exampleEnv writes) q.body
 
-private abbrev producer := stageModulus.producer
-private abbrev consumer := stageModulus.consumer
-private abbrev slot0 := stageModulus.address (.slot ⟨0, by decide⟩ ⟨0, by decide⟩)
-private abbrev overwrite : Occurrence :=
-  .issued producer ⟨producer, .access .store slot0 .plain, .store (.of .nat 19)⟩
+private abbrev producer := threeStage.producer
+private abbrev consumer := threeStage.consumer
+private abbrev slot0 := threeStage.address (.slot ⟨0, by decide⟩ ⟨0, by decide⟩)
+private abbrev overwrite (v : Nat) : Occurrence :=
+  .issued producer ⟨producer, .access .store slot0 .plain, .store (.of .nat v)⟩
 private abbrev readSlot : Occurrence :=
   .issued consumer ⟨consumer, .access .load slot0 .plain, .noValue⟩
 
@@ -881,20 +851,22 @@ private def choices : List Agent :=
     (List.replicate 3 (p 6 ++ c 8)).flatten ++ p 18 ++ p 2 ++ c 2 ++
     [producer, consumer, producer, consumer]
 
-private theorem directIncreasing {h : History} {i j} (e : DirectHB lch h slot0 i j) : i < j :=
-  by
+private theorem directIncreasing {Q : Type} {l : Launch Q} {h : History} {i j}
+    (e : DirectHB l h slot0 i j) : i < j := by
   obtain ⟨_, _, _, _, lt, _⟩ := e
   exact lt
 
-private theorem hbIncreasing {h : History} {i j} (e : HB lch h slot0 i j) : i < j := by
+private theorem hbIncreasing {Q : Type} {l : Launch Q} {h : History} {i j} (e : HB l h slot0 i j) :
+    i < j := by
   induction e with
   | single e => exact directIncreasing e
   | tail _ e ih => exact lt_trans ih (directIncreasing e)
 
-private theorem adjacentRace (h : History) (i : Nat)
-    (left : h[i]? = some overwrite) (right : h[i+1]? = some readSlot) :
-    DataRace lch h := by
-  refine ⟨i,i+1,overwrite,readSlot,slot0,.store,.load,.plain,.plain,by omega,
+/-- A producer store to slot zero followed at once by a consumer load of it races. -/
+private theorem adjacentRace {Q : Type} {l : Launch Q} (h : History) (i v : Nat)
+    (left : h[i]? = some (overwrite v)) (right : h[i+1]? = some readSlot) :
+    DataRace l h := by
+  refine ⟨i,i+1,overwrite v,readSlot,slot0,.store,.load,.plain,.plain,by omega,
     left,right,by simp [Occurrence.access, Event.accesses],
     by simp [Occurrence.access, Event.accesses],Or.inl rfl,by simp [Mode.AtomicFor],?_⟩
   intro chain
@@ -934,7 +906,46 @@ theorem stageModulus_races :
   let result := replay stageModulus (start stageModulus) choices
   have ok : result.isSome := by decide +revert
   let witness := result.get ok
-  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 102 ?_ ?_⟩ <;> rfl
+  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 102 19 ?_ ?_⟩ <;> rfl
+
+/-- Without the empty wait, item three overwrites slot zero while the consumer
+loads item zero from it. -/
+private def missingChoices : List Agent :=
+  List.replicate 12 producer ++ List.replicate 2 consumer ++ [producer, consumer, producer, consumer]
+
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 4000000 in
+/-- The premature overwrite of `missingEmpty` is a reachable data race. -/
+theorem missingEmpty_races :
+    let l := launch (exampleEnv writes) missingEmpty.body
+    ∃ sched final, Run l (l.initial threeStageInitial) sched final ∧ DataRace l final.history := by
+  dsimp only
+  let result := replay missingEmpty (start missingEmpty) missingChoices
+  have ok : result.isSome := by decide +revert
+  let witness := result.get ok
+  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 16 13 ?_ ?_⟩ <;> rfl
+
+/-- With every flag word at zero, the full bit of item zero reads as ready before the
+producer has written the slot. -/
+private def uninitChoices : List Agent :=
+  List.replicate 2 consumer ++ [producer, consumer, producer, consumer]
+
+set_option maxRecDepth 10000 in
+set_option maxHeartbeats 4000000 in
+/-- Without `Initialized`, the consumer's first load races with the producer's first store. -/
+theorem uninitialized_races :
+    let l := launch (exampleEnv writes) threeStage.body
+    ¬ threeStage.Initialized exampleState ∧
+    ∃ sched final, Run l (l.initial exampleState) sched final ∧ DataRace l final.history := by
+  dsimp only
+  refine ⟨fun h => by
+    have := congrArg (fun c => c.readAs .nat) (h ⟨0, by decide⟩).1
+    simp [exampleState] at this, ?_⟩
+  let result := SourceReplay.replay (exampleEnv writes) threeStage.body
+    (SourceReplay.start (exampleEnv writes) threeStage.body exampleState) uninitChoices
+  have ok : result.isSome := by decide +revert
+  let witness := result.get ok
+  refine ⟨_, witness.1.cfg, witness.2, adjacentRace _ 4 10 ?_ ?_⟩ <;> rfl
 
 /- Advance the consumer through its resulting store. Item 6 actually
 receives item 9's payload (19), whereas its sequential value is 16. -/
@@ -1054,14 +1065,12 @@ structure Valid (f : OneShotFlag) (l : Launch P) (s : DistState) : Prop where
   readerAccess : ∀ a ∈ f.readers, ∀ p ∈ f.flag :: (f.chunk ++ f.receipts a).map Prod.fst,
     AccessibleAt l.symm a p
   visible : ∀ a ∈ f.readers, ∀ p ∈ f.chunk.map Prod.fst, Mode.Pairs l.reach p f.writer a f.release f.acquire
-
-/-- UNSIGNED. S6.3/#62. Each reader observes the published chunk. The single flag
-write or completion separates its producer's stores from the reader's copies. -/
-theorem oneShotFlag_correct (f : OneShotFlag) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
-    (valid : f.Valid l s) (program : Realizes l f.body) :
-    Outcome l s (fun final => final =
-      f.sequentialWrites.foldl (fun mem pv => l.cells.put mem pv.1 pv.2) s) := by
-  sorry
+  /-- The staging cells of an NBI put are global memory, so its completion can still
+  read them after its writer has returned (S6.3/#62). A blocking put reads its
+  staging cells at initiation, while the writer runs, so they may lie in any space
+  the writer can access. -/
+  stagedGlobal : ∀ source, f.publish = .put source true →
+    ∀ p ∈ f.staged.map Prod.fst, ∃ r, p.space = .global r
 
 end OneShotFlag
 
@@ -1116,14 +1125,6 @@ structure Valid (b : PhaseBarrier) (l : Launch P) : Prop where
   visible : ∀ n < b.phases, ∀ a ∈ b.members, ∀ k,
     Mode.Pairs l.reach (b.payload n (b.peer a) k) (b.peer a) a b.release b.acquire
 
-/-- UNSIGNED. S6.4/#63. With the exact roster, the kth arrival of each member
-precedes each kth successful wait. No post-barrier copy reads a future phase. -/
-theorem phaseBarrier_correct (b : PhaseBarrier) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
-    (valid : b.Valid l) (program : Realizes l b.body) :
-    Outcome l s (fun final => final =
-      b.sequentialWrites.foldl (fun mem pv => l.cells.put mem pv.1 pv.2) s) := by
-  sorry
-
 end PhaseBarrier
 
 namespace Examples
@@ -1141,41 +1142,6 @@ def flagExample (viaPut : Bool) : OneShotFlag where
   publish := if viaPut then .put (fun p => ⟨.global 0, "staging", p.offset⟩) true else .direct
   release := if viaPut then .shmem .release else .atomic .sys .release
   acquire := if viaPut then .shmem .acquire else .atomic .sys .acquire
-
-private abbrev flagLaunch (viaPut : Bool) := launch (exampleEnv writes) (flagExample viaPut).body
-
-private theorem flagValid (viaPut : Bool) : (flagExample viaPut).Valid (flagLaunch viaPut) exampleState := by
-  constructor
-  · cases viaPut <;> decide
-  · cases viaPut <;> decide
-  · cases viaPut <;> decide
-  · intro h; cases h
-  · cases viaPut <;> decide
-  · rfl
-  · cases viaPut <;> decide
-  · cases viaPut <;> decide
-  · intro _ _ _ _
-    cases viaPut
-    · exact ⟨rfl, rfl, trivial, trivial⟩
-    · exact ⟨rfl, rfl, Or.inl rfl⟩
-
-example (viaPut : Bool) : Outcome (flagLaunch viaPut) exampleState (fun final => final =
-    (flagExample viaPut).sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState) :=
-  (flagExample viaPut).oneShotFlag_correct _ _ (launch_sound _ _ (by
-    intro a c active hc
-    simp only [OneShotFlag.body] at active
-    split at active
-    · rename_i he; subst a; cases hc
-    · split at active
-      · rename_i hm; simp [flagExample] at hm; subst a; cases hc
-      · cases active) (launch_rosters _ _ (by
-    intro a entry active
-    simp only [OneShotFlag.body] at active
-    split at active
-    · cases active; cases viaPut <;> rfl
-    · split at active
-      · cases active; cases viaPut <;> rfl
-      · cases active))) (flagValid viaPut) (launch_realizes _ _)
 
 example (viaPut : Bool) : (((flagExample viaPut).sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2)
     exampleState).cell (syncCell 4)).readAs .nat = some 47 := by cases viaPut <;> rfl
@@ -1374,16 +1340,6 @@ theorem phaseExample_complete_replay :
 
 #axiomsClean phaseExample_complete_replay
 
-example : Outcome phaseLaunch exampleState (fun final => final =
-    phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState) :=
-  phaseExample.phaseBarrier_correct _ _ (launch_sound _ _ (by
-    intro a c active hc
-    simp only [PhaseBarrier.body] at active
-    split at active
-    · rename_i hm; simp [phaseExample] at hm; rcases hm with rfl | rfl <;> cases hc
-    · cases active)
-    phaseExample_rosters) phaseValid (launch_realizes _ _)
-
 example :
     let final := phaseExample.sequentialWrites.foldl (fun s pv => writes.put s pv.1 pv.2) exampleState
     (final.cell (syncCell 12)).readAs .nat = some 12 ∧
@@ -1459,6 +1415,288 @@ theorem add_swap (initial x y : ℝ) :
     add y (add x (.real initial)) = add x (add y (.real initial)) := by
   simp [add, add_right_comm]
 
+/-! Proof of S6.5, per cell and without C3: an invariant over every reachable
+configuration records each member's remaining increments, the target value as
+the initial value plus the increments already applied, and the history as idle
+segments and system-scope atomic updates of the target. -/
+
+private noncomputable def instrs (q : AtomicAccumulation) (xs : List ℝ) : List Instr :=
+  xs.map fun x => .emit (.access .update q.target (.atomic .sys .relaxed)) (.update (add x))
+
+private theorem body_of_mem (q : AtomicAccumulation) {a : Agent} (h : a ∈ q.agents) :
+    q.body a = some (q.instrs (q.increments a)) := by
+  simp [body, h, instrs]
+
+private theorem body_of_not_mem (q : AtomicAccumulation) {a : Agent} (h : a ∉ q.agents) :
+    q.body a = none := by
+  simp [body, h]
+
+private def readyBit {P : Type} : Option (Cursor P) → Nat
+  | some (.ready _) => 1
+  | _ => 0
+
+/-- The cursor of a member with remaining increments `xs`. -/
+private def Shape {P : Type} (q : AtomicAccumulation) (enc : Agent → List Instr → P)
+    (cur : Option (Cursor P)) (xs : List ℝ) (a : Agent) : Prop :=
+  (cur = none ∧ xs = []) ∨ cur = some (.ready (enc a (q.instrs xs))) ∨
+    ∃ x r, xs = x :: r ∧ cur = some (.waiting
+      ⟨a, .access .update q.target (.atomic .sys .relaxed), .update (add x)⟩ []
+      fun _ => enc a (q.instrs r))
+
+private structure Inv {P : Type} (q : AtomicAccumulation) (s : DistState) (initial : ℝ)
+    (enc : Agent → List Instr → P) (c : Config P) (rem : Agent → List ℝ) : Prop where
+  pending : c.pending = []
+  history : ∀ x ∈ c.history, (∃ a, x = .segment a ∅ ∅) ∨
+    ∃ a e, x = .issued a e ∧ e.event = .access .update q.target (.atomic .sys .relaxed)
+  outside : ∀ a, a ∉ q.agents → c.pc a = none
+  suffix : ∀ a ∈ q.agents, Suffix (q.instrs (q.increments a)) (q.instrs (rem a))
+  cursor : ∀ a ∈ q.agents, Shape q enc (c.pc a) (rem a) a
+  mem : ∃ acc, c.mem = s.putCell q.target (.real (initial + acc)) ∧
+    acc + (q.agents.map fun a => (rem a).sum).sum = (q.agents.map fun a => (q.increments a).sum).sum
+
+/-- Remaining work: two scheduling points per increment and one per ready cursor. -/
+private def weight {P : Type} (q : AtomicAccumulation) (c : Config P) (rem : Agent → List ℝ) : Nat :=
+  (q.agents.map fun a => 2 * (rem a).length + readyBit (c.pc a)).sum
+
+private theorem sum_update {M : Type} [AddCommMonoid M] {L : List Agent} (nd : L.Nodup)
+    {a : Agent} (ha : a ∈ L) (f g : Agent → M) (off : ∀ b, b ≠ a → f b = g b) :
+    (L.map f).sum + g a = (L.map g).sum + f a := by
+  induction L with
+  | nil => cases ha
+  | cons b L ih =>
+    rw [List.nodup_cons] at nd
+    simp only [List.map_cons, List.sum_cons]
+    by_cases hb : b = a
+    · subst hb
+      rw [List.map_congr_left (fun c hc => off c (fun h => nd.1 (h ▸ hc)))]
+      abel
+    · rw [off b hb, add_assoc, ih nd.2 ((List.mem_cons.mp ha).resolve_left (fun h => hb h.symm)),
+        add_assoc]
+
+private theorem putCell_self (s : DistState) (p : Addr) : s.putCell p (s.cell p) = s := by
+  cases s
+  simp [DistState.putCell]
+
+private theorem putCell_putCell (s : DistState) (p : Addr) (u v : MemCell) :
+    (s.putCell p u).putCell p v = s.putCell p v := by
+  simp [DistState.putCell]
+
+private theorem total_eq (q : AtomicAccumulation) (initial : ℝ) :
+    q.total initial = initial + (q.agents.map fun a => (q.increments a).sum).sum := by
+  have fold : ∀ (xs : List ℝ) (init : ℝ), xs.foldl (· + ·) init = init + xs.sum := by
+    intro xs
+    induction xs with
+    | nil => simp
+    | cons x xs ih => intro init; simp [ih, add_assoc]
+  rw [total, fold]
+  congr 1
+  induction q.agents with
+  | nil => simp
+  | cons a as ih => simp [List.flatMap_cons, List.sum_append, ih]
+
+section
+variable {P : Type} {q : AtomicAccumulation} {s : DistState} {initial : ℝ}
+  {enc : Agent → List Instr → P}
+
+private theorem Inv.free {c : Config P} {rem : Agent → List ℝ}
+    (inv : Inv q s initial enc c rem) (p : Addr) : ¬ InFlight c.trace p := by
+  rintro ⟨t, pos, _⟩
+  have hz : c.trace.countP (fun x => decide (x.2 = .initiate t)) = 0 := by
+    apply List.countP_eq_zero.mpr
+    intro x hx
+    obtain ⟨o, ho, ev⟩ := List.mem_filterMap.mp hx
+    rcases inv.history o ho with ⟨a, rfl⟩ | ⟨a, e, rfl, he⟩
+    · simp [Occurrence.event?] at ev
+    · simp only [Occurrence.event?, Option.some.injEq] at ev
+      subst ev
+      simp [he]
+  simp [Transfer.pending, hz] at pos
+
+/-- A step of one member changes only its cursor, its remaining list and the
+recorded history; every other member's obligations carry over. -/
+private theorem Inv.update {c t : Config P} {rem : Agent → List ℝ}
+    (inv : Inv q s initial enc c rem) {a : Agent} {cur : Option (Cursor P)} {xs : List ℝ}
+    {o : Occurrence} (pending : t.pending = []) (history : t.history = c.history ++ [o])
+    (fresh : (∃ b, o = .segment b ∅ ∅) ∨
+      ∃ b e, o = .issued b e ∧ e.event = .access .update q.target (.atomic .sys .relaxed))
+    (pc : t.pc = Function.update c.pc a cur)
+    (suffix : Suffix (q.instrs (q.increments a)) (q.instrs xs)) (shape : Shape q enc cur xs a)
+    (mem : ∃ acc, t.mem = s.putCell q.target (.real (initial + acc)) ∧
+      acc + (q.agents.map fun b => (Function.update rem a xs b).sum).sum =
+        (q.agents.map fun b => (q.increments b).sum).sum)
+    (ha : a ∈ q.agents) :
+    Inv q s initial enc t (Function.update rem a xs) where
+  pending := pending
+  history := by
+    intro y hy
+    rw [history] at hy
+    rcases List.mem_append.mp hy with old | new
+    · exact inv.history y old
+    · rw [List.mem_singleton.mp new]; exact fresh
+  outside := by
+    intro b hb
+    rw [pc, Function.update_of_ne (by rintro rfl; exact hb ha)]
+    exact inv.outside b hb
+  suffix := by
+    intro b hb
+    by_cases e : b = a
+    · subst e; simpa using suffix
+    · simpa [Function.update_of_ne e] using inv.suffix b hb
+  cursor := by
+    intro b hb
+    by_cases e : b = a
+    · subst e; simpa [pc] using shape
+    · simpa [pc, Function.update_of_ne e] using inv.cursor b hb
+  mem := mem
+
+private theorem weight_update {c t : Config P} {rem : Agent → List ℝ} {a : Agent}
+    (ha : a ∈ q.agents) {cur : Option (Cursor P)} {xs : List ℝ}
+    (pc : t.pc = Function.update c.pc a cur)
+    (drop : 2 * xs.length + readyBit cur + 1 = 2 * (rem a).length + readyBit (c.pc a)) :
+    q.weight t (Function.update rem a xs) + 1 = q.weight c rem := by
+  have key := sum_update q.unique ha (fun b => 2 * (rem b).length + readyBit (c.pc b))
+    (fun b => 2 * (Function.update rem a xs b).length + readyBit (t.pc b)) (by
+      intro b hb
+      simp [pc, Function.update_of_ne hb])
+  simp only [pc, Function.update_self] at key drop
+  unfold weight
+  rw [pc]
+  omega
+
+variable {l : Launch P}
+
+/-- Every step from a configuration satisfying the invariant keeps it and
+consumes exactly one unit of remaining work. -/
+private theorem Inv.step
+    (prog : ∀ a ∈ q.agents, ∀ code, Suffix (q.instrs (q.increments a)) code →
+      (l.program a).segment (enc a code) = idleSegment a ∧
+        ∀ σ, (l.program a).next (enc a code) σ = nextAction a (enc a) code)
+    (writes : l.cells.put = DistState.putCell)
+    {c t : Config P} {rem : Agent → List ℝ} {ch : Choice}
+    (inv : Inv q s initial enc c rem) (move : VeriTile.Dist.step l c ch t) :
+    ∃ rem', Inv q s initial enc t rem' ∧ q.weight t rem' + 1 = q.weight c rem := by
+  cases move with
+  | @segment a pc seg mem atPC hcode owner access success =>
+    by_cases ha : a ∈ q.agents
+    swap
+    · simp [inv.outside a ha] at atPC
+    obtain ⟨hseg, hnext⟩ := prog a ha _ (inv.suffix a ha)
+    rcases inv.cursor a ha with ⟨hn, _⟩ | hr | ⟨x, r, _, hw⟩
+    · simp [hn] at atPC
+    swap
+    · simp [hw] at atPC
+    rw [hr] at atPC
+    cases atPC
+    rw [hseg] at hcode
+    subst hcode
+    obtain rfl : c.mem = mem := Option.some.inj success
+    rw [hnext]
+    refine ⟨Function.update rem a (rem a), ?_, ?_⟩
+    · refine inv.update inv.pending rfl (.inl ⟨a, rfl⟩) rfl (inv.suffix a ha) ?_
+        (by simpa using inv.mem) ha
+      cases h : rem a with
+      | nil => exact .inl ⟨by simp [instrs, nextAction, Next.cursor], rfl⟩
+      | cons x r => exact .inr (.inr ⟨x, r, rfl, by simp [instrs, nextAction, Next.cursor]⟩)
+    · refine weight_update ha rfl ?_
+      rw [hr]
+      cases h : rem a <;> simp [instrs, nextAction, Next.cursor, readyBit]
+  | @fire a h es k final values atPC owned events =>
+    by_cases ha : a ∈ q.agents
+    swap
+    · simp [inv.outside a ha] at atPC
+    rcases inv.cursor a ha with ⟨hn, _⟩ | hr | ⟨x, r, hx, hw⟩
+    · simp [hn] at atPC
+    · simp [hr] at atPC
+    rw [hw] at atPC
+    cases atPC
+    cases events with
+    | cons acc free ordered fire rest =>
+      cases rest
+      cases fire
+      obtain ⟨acc0, hm, hs⟩ := inv.mem
+      refine ⟨Function.update rem a r, ?_, ?_⟩
+      · refine inv.update inv.pending rfl (.inr ⟨a, _, rfl, rfl⟩) rfl ?_
+          (.inr (.inl rfl)) ⟨acc0 + x, ?_, ?_⟩ ha
+        · have suf := inv.suffix a ha
+          rw [hx] at suf
+          exact .emit suf
+        · show l.cells.put c.mem q.target (add x (c.mem.cell q.target)) = _
+          rw [writes, hm, DistState.cell_putCell, putCell_putCell]
+          simp [add, add_assoc]
+        · have key := sum_update q.unique ha (fun b => (rem b).sum)
+            (fun b => (Function.update rem a r b).sum) (by
+              intro b hb
+              simp [Function.update_of_ne hb])
+          simp only [Function.update_self, hx, List.sum_cons] at key
+          linarith
+      · refine weight_update ha rfl ?_
+        rw [hw, hx]
+        simp [readyBit]
+        omega
+  | deliver outstanding => simp [inv.pending] at outstanding
+
+private theorem Inv.run
+    (prog : ∀ a ∈ q.agents, ∀ code, Suffix (q.instrs (q.increments a)) code →
+      (l.program a).segment (enc a code) = idleSegment a ∧
+        ∀ σ, (l.program a).next (enc a code) σ = nextAction a (enc a) code)
+    (writes : l.cells.put = DistState.putCell)
+    {c f : Config P} {sched : Schedule} (run : Run l c sched f) {rem : Agent → List ℝ}
+    (inv : Inv q s initial enc c rem) : ∃ rem', Inv q s initial enc f rem' := by
+  induction run generalizing rem with
+  | nil => exact ⟨rem, inv⟩
+  | cons first _ ih =>
+    obtain ⟨rem', inv', _⟩ := inv.step prog writes first
+    exact ih inv'
+
+/-- Every member with a cursor can step: an idle segment always runs, and an
+update of the target is accessible, outside any transfer, and never fenced. -/
+private theorem Inv.progress
+    (prog : ∀ a ∈ q.agents, ∀ code, Suffix (q.instrs (q.increments a)) code →
+      (l.program a).segment (enc a code) = idleSegment a ∧
+        ∀ σ, (l.program a).next (enc a code) σ = nextAction a (enc a) code)
+    (access : ∀ a ∈ q.agents, AccessibleAt l.symm a q.target)
+    {c : Config P} {rem : Agent → List ℝ} (inv : Inv q s initial enc c rem)
+    {a : Agent} {cur : Cursor P} (at_ : c.pc a = some cur) :
+    ∃ t, VeriTile.Dist.step l c (.agent a) t := by
+  by_cases ha : a ∈ q.agents
+  swap
+  · simp [inv.outside a ha] at at_
+  obtain ⟨hseg, -⟩ := prog a ha _ (inv.suffix a ha)
+  rcases inv.cursor a ha with ⟨hn, _⟩ | hr | ⟨x, r, _, hw⟩
+  · simp [hn] at at_
+  · exact ⟨_, .segment (seg := idleSegment a) hr hseg.symm rfl (by simp [idleSegment]) rfl⟩
+  · refine ⟨_, .fire (t := []) hw (by simp [withinSelf])
+      (.cons ?_ (fun _ p _ _ => inv.free p) ?_ (.update a q.target _ (add x)) (.nil _))⟩
+    · intro k p m mem
+      simp [Event.accesses] at mem
+      rw [mem.2.1]
+      exact access a ha
+    · simp [PendingFence, inv.pending]
+
+private theorem Inv.finish
+    (prog : ∀ a ∈ q.agents, ∀ code, Suffix (q.instrs (q.increments a)) code →
+      (l.program a).segment (enc a code) = idleSegment a ∧
+        ∀ σ, (l.program a).next (enc a code) σ = nextAction a (enc a) code)
+    (access : ∀ a ∈ q.agents, AccessibleAt l.symm a q.target)
+    (writes : l.cells.put = DistState.putCell) :
+    ∀ n (c : Config P) rem, q.weight c rem = n → Inv q s initial enc c rem →
+      ∃ sched g, Run l c sched g ∧ Complete g := by
+  intro n
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    intro c rem hw inv
+    by_cases done : ∀ a, c.pc a = none
+    · exact ⟨[], c, .nil _, done, by simp [inv.pending]⟩
+    simp only [not_forall] at done
+    obtain ⟨a, ha⟩ := done
+    obtain ⟨cur, hcur⟩ := Option.ne_none_iff_exists'.mp ha
+    obtain ⟨t, move⟩ := inv.progress prog access hcur
+    obtain ⟨rem', inv', dec⟩ := inv.step prog writes move
+    obtain ⟨sched, g, run, complete⟩ := ih _ (by omega) t rem' rfl inv'
+    exact ⟨_, g, .cons move run, complete⟩
+
+end
+
 /-- UNSIGNED. S6.5. Every complete schedule leaves the canonical sequential
 sum in the target and preserves all other memory, local contexts and geometry. -/
 theorem atomicAccumulation_correct {P : Type} (q : AtomicAccumulation) (l : Launch P) (s : DistState) (sound : SoundLaunch l)
@@ -1466,7 +1704,58 @@ theorem atomicAccumulation_correct {P : Type} (q : AtomicAccumulation) (l : Laun
     (access : ∀ a ∈ q.agents, AccessibleAt l.symm a q.target)
     (writes : l.cells.put = DistState.putCell) (programs : Realizes l q.body) :
     Outcome l s (fun final => final = s.putCell q.target (.real (q.total initial))) := by
-  sorry
+  obtain ⟨enc, hstart, hprog⟩ := programs
+  have prog : ∀ a ∈ q.agents, ∀ code, Suffix (q.instrs (q.increments a)) code →
+      (l.program a).segment (enc a code) = idleSegment a ∧
+        ∀ σ, (l.program a).next (enc a code) σ = nextAction a (enc a) code :=
+    fun a ha => hprog a _ (q.body_of_mem ha)
+  have init : Inv q s initial enc (l.initial s) q.increments := by
+    refine ⟨rfl, by simp [Launch.initial], ?_, fun _ _ => .start, ?_, ⟨0, ?_, by simp⟩⟩
+    · intro a ha
+      simp [Launch.initial, hstart, q.body_of_not_mem ha]
+    · intro a ha
+      exact .inr (.inl (by simp [Launch.initial, hstart, q.body_of_mem ha]))
+    · rw [add_zero, ← typed, putCell_self]
+      rfl
+  have reach : ∀ sched f, Run l (l.initial s) sched f → ∃ rem, Inv q s initial enc f rem :=
+    fun _ _ run => Inv.run prog writes run init
+  have drf : DRF l s := by
+    intro sched f run
+    obtain ⟨rem, inv⟩ := reach sched f run
+    rintro ⟨i, j, x, y, p, k, k', m, m', _, hx, hy, ax, ay, _, apart, _⟩
+    have atomic {o : Occurrence} (mem : o ∈ f.history) {k m} (acc : o.access p k m) :
+        m = .atomic .sys .relaxed := by
+      rcases inv.history o mem with ⟨b, rfl⟩ | ⟨b, e, rfl, he⟩
+      · cases k <;> cases m <;> simp [Occurrence.access] at acc
+      · simp [Occurrence.access, he, Event.accesses] at acc
+        exact acc.2.2
+    rw [atomic (List.mem_of_getElem? hx) ax, atomic (List.mem_of_getElem? hy) ay] at apart
+    exact apart ⟨trivial, trivial⟩
+  refine ⟨⟨⟨sound, drf, ?_⟩, ?_⟩, ?_⟩
+  · intro sched f run fault
+    obtain ⟨rem, inv⟩ := reach sched f run
+    rcases fault with ⟨a, cur, hcur, stuck, _⟩ | ⟨o, ho, _⟩
+    · exact stuck (inv.progress prog access hcur)
+    · simp [inv.pending] at ho
+  · intro sched f run done
+    obtain ⟨rem, inv⟩ := reach sched f run
+    have empty : ∀ a ∈ q.agents, rem a = [] := by
+      intro a ha
+      rcases inv.cursor a ha with ⟨_, h⟩ | hr | ⟨_, _, _, hw⟩
+      · exact h
+      · simp [done.1 a] at hr
+      · simp [done.1 a] at hw
+    have zero : (q.agents.map fun a => (rem a).sum).sum = 0 := by
+      apply List.sum_eq_zero
+      intro y hy
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hy
+      simp [empty a ha]
+    obtain ⟨acc, hm, hs⟩ := inv.mem
+    have : acc = (q.agents.map fun a => (q.increments a).sum).sum := by linarith
+    show f.mem = _
+    rw [hm, total_eq, this]
+  · obtain ⟨sched, g, run, complete⟩ := Inv.finish prog access writes _ _ _ rfl init
+    exact ⟨sched, g, run, complete, drf _ _ run⟩
 
 /-- Two CTAs on one rank independently add 2 and 3 to a single global cell. -/
 noncomputable def twoCTAs : AtomicAccumulation where
@@ -1533,7 +1822,7 @@ example (s : DistState) (h : s.cell twoCTAs.target = .real 0) :
 
 end AtomicAccumulation
 
-/- S6.6/#65: the multimem collective awaits documented completion and
-ordering semantics. Its obligations and statement remain open. -/
+/- S6.6/#65: the multimem store collective, its obligations and its proof are in
+`VeriTile/Staging/Dist/Protocol/Multimem.lean`. -/
 
 end VeriTile.Dist.Protocol

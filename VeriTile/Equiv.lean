@@ -1,5 +1,6 @@
 import VeriTile.Equiv.SegmentCongruence
 import VeriTile.Equiv.AtomicEvents
+import VeriTile.Equiv.Grid
 import VeriTile.Equiv.RulesSound
 
 /-

@@ -1,0 +1,191 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_delta_fwd",
+    "lean": "VeriTile.Bench.Repairs.ChunkDeltaFwd.sourceKernel",
+    "source": "bench/tritonbench_g/chunk_delta_fwd/chunk_delta_fwd.py::chunk_delta_rule_fwd_kernel_h"
+  },
+  "grid": [
+    1,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "H": 2,
+    "T": 20,
+    "K": 9,
+    "V": 9,
+    "BT": 16,
+    "BC": 16,
+    "BK": 16,
+    "BV": 64,
+    "NT": 2,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "k",
+      "buffer": "key"
+    },
+    {
+      "parameter": "v",
+      "buffer": "value"
+    },
+    {
+      "parameter": "d",
+      "buffer": "weight"
+    },
+    {
+      "parameter": "v_new",
+      "buffer": "corrected"
+    },
+    {
+      "parameter": "h",
+      "buffer": "history"
+    },
+    {
+      "parameter": "initial_state",
+      "buffer": "initial"
+    },
+    {
+      "parameter": "final_state",
+      "buffer": "final"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 180
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 9
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_w_b",
+      "value": 360
+    },
+    {
+      "parameter": "s_w_h",
+      "value": 180
+    },
+    {
+      "parameter": "s_w_t",
+      "value": 9
+    },
+    {
+      "parameter": "s_w_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 180
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 9
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 162
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 9
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "key": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20,
+            9
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_delta_fwd-in-key.tensor"
+        },
+        "value": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20,
+            9
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_delta_fwd-in-value.tensor"
+        },
+        "weight": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            20,
+            9
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_delta_fwd-in-weight.tensor"
+        },
+        "initial": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            9,
+            9
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_delta_fwd-in-initial.tensor"
+        }
+      },
+      "expected": {
+        "corrected": "tests/interp/fixtures/family_c2/chunk_delta_fwd-out-corrected.tensor",
+        "history": "tests/interp/fixtures/family_c2/chunk_delta_fwd-out-history.tensor",
+        "final": "tests/interp/fixtures/family_c2/chunk_delta_fwd-out-final.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "corrected",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        20,
+        9
+      ]
+    },
+    {
+      "name": "history",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        18,
+        9
+      ]
+    },
+    {
+      "name": "final",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        9,
+        9
+      ]
+    }
+  ]
+}

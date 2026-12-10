@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "bmm_optimized",
+    "lean": "VeriTile.Bench.Repairs.BmmOptimizedGridAxesChecked.Source.sourceKernel",
+    "source": "bench/tritonbench_g/bmm_optimized/bmm_optimized.py::bmm_kernel"
+  },
+  "grid": [
+    3,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "TILE_M": 2,
+    "TILE_N": 2,
+    "TILE_K": 4,
+    "GROUP_M": 2,
+    "DIVISIBLE_M": 0,
+    "DIVISIBLE_N": 0,
+    "DIVISIBLE_K": 0
+  },
+  "arguments": [
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "O",
+      "buffer": "O"
+    },
+    {
+      "parameter": "M",
+      "value": 5
+    },
+    {
+      "parameter": "N",
+      "value": 3
+    },
+    {
+      "parameter": "K",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5,
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b1/bmm_optimized-in-A.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/bmm_optimized-in-B.tensor"
+        }
+      },
+      "expected": {
+        "O": "tests/interp/fixtures/family_b1/bmm_optimized-out-O.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "O",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        5,
+        3
+      ]
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_recurrent_retention",
+    "lean": "VeriTile.Bench.Repairs.FusedRecurrentRetention.Surface.forwardKernel",
+    "source": "bench/tritonbench_g/fused_recurrent_retention/fused_recurrent_retention.py::fused_recurrent_retention_fwd_kernel"
+  },
+  "grid": [
+    2,
+    1,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BK": 4,
+    "BV": 32,
+    "DK": 4,
+    "DV": 40,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "initial_state",
+      "buffer": "initial_state"
+    },
+    {
+      "parameter": "final_state",
+      "buffer": "final_state"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 12
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 4
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 120
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 40
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 3
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention-in-v.tensor"
+        },
+        "initial_state": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_retention-in-initial_state.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c2/fused_recurrent_retention-out-o.tensor",
+        "final_state": "tests/interp/fixtures/family_c2/fused_recurrent_retention-out-final_state.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        40
+      ]
+    },
+    {
+      "name": "final_state",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        40
+      ]
+    }
+  ]
+}

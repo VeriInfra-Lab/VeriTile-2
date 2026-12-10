@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rotary_emb_nopad",
+    "lean": "VeriTile.Bench.Repairs.RotaryEmbNopad.Kernels.uncachedKernel",
+    "source": "bench/tritonbench_g/rotary_emb_nopad/rotary_emb_nopad.py::rotary_embedding_kernel"
+  },
+  "grid": [
+    4,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "Q_HEAD_NUM": 4,
+    "KV_GROUP_NUM": 2,
+    "HEAD_DIM": 6,
+    "BLOCK_PAIRS": 4,
+    "BLOCK_TOKENS": 4
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "cos",
+      "buffer": "cos"
+    },
+    {
+      "parameter": "sin",
+      "buffer": "sin"
+    },
+    {
+      "parameter": "q_token_stride",
+      "value": 24
+    },
+    {
+      "parameter": "q_head_stride",
+      "value": 6
+    },
+    {
+      "parameter": "k_token_stride",
+      "value": 12
+    },
+    {
+      "parameter": "k_head_stride",
+      "value": 6
+    },
+    {
+      "parameter": "head_dim_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cos_token_stride",
+      "value": 4
+    },
+    {
+      "parameter": "cos_stride",
+      "value": 1
+    },
+    {
+      "parameter": "sin_token_stride",
+      "value": 4
+    },
+    {
+      "parameter": "sin_stride",
+      "value": 1
+    },
+    {
+      "parameter": "q_total_tokens",
+      "value": 6
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            6,
+            4,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            6,
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad-in-k.tensor"
+        },
+        "cos": {
+          "dtype": "fp32",
+          "shape": [
+            7,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad-in-cos.tensor"
+        },
+        "sin": {
+          "dtype": "fp32",
+          "shape": [
+            7,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad-in-sin.tensor"
+        }
+      },
+      "expected": {
+        "q": "tests/interp/fixtures/family_c2/rotary_emb_nopad-out-q.tensor",
+        "k": "tests/interp/fixtures/family_c2/rotary_emb_nopad-out-k.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "q",
+      "dtype": "fp32",
+      "shape": [
+        6,
+        4,
+        6
+      ]
+    },
+    {
+      "name": "k",
+      "dtype": "fp32",
+      "shape": [
+        6,
+        2,
+        6
+      ]
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_recurrent_hgrn",
+    "lean": "VeriTile.Bench.Repairs.FusedRecurrentHgrn.forwardKernel",
+    "source": "bench/tritonbench_g/fused_recurrent_hgrn/fused_recurrent_hgrn.py::fused_recurrent_hgrn_fwd_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 3,
+    "D": 40,
+    "BD": 32,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "x",
+      "buffer": "x"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "h0",
+      "buffer": "h0"
+    },
+    {
+      "parameter": "ht",
+      "buffer": "ht"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "x": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            1,
+            3,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_hgrn-in-x.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            1,
+            3,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_hgrn-in-g.tensor"
+        },
+        "h0": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            1,
+            40
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_recurrent_hgrn-in-h0.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c2/fused_recurrent_hgrn-out-o.tensor",
+        "ht": "tests/interp/fixtures/family_c2/fused_recurrent_hgrn-out-ht.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        1,
+        3,
+        40
+      ]
+    },
+    {
+      "name": "ht",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        1,
+        40
+      ]
+    }
+  ]
+}

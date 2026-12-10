@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rotary_emb",
+    "lean": "VeriTile.Bench.Repairs.RotaryEmb.Kernels.sourceKernel",
+    "source": "bench/tritonbench_g/rotary_emb/rotary_emb.py::_rotary_kernel"
+  },
+  "grid": [
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_HEAD": 4,
+    "BLOCK_SEQ": 16,
+    "BLOCK_PAIRS": 4
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "Q"
+    },
+    {
+      "parameter": "K",
+      "buffer": "K"
+    },
+    {
+      "parameter": "Cos",
+      "buffer": "Cos"
+    },
+    {
+      "parameter": "Sin",
+      "buffer": "Sin"
+    },
+    {
+      "parameter": "stride_qbs",
+      "value": 30
+    },
+    {
+      "parameter": "stride_qh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_qd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_kbs",
+      "value": 12
+    },
+    {
+      "parameter": "stride_kh",
+      "value": 6
+    },
+    {
+      "parameter": "stride_kd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cosbs",
+      "value": 7
+    },
+    {
+      "parameter": "stride_cosd",
+      "value": 1
+    },
+    {
+      "parameter": "stride_sinbs",
+      "value": 8
+    },
+    {
+      "parameter": "stride_sind",
+      "value": 1
+    },
+    {
+      "parameter": "max_total_len",
+      "value": 17
+    },
+    {
+      "parameter": "ROTARY_DIM",
+      "value": 6
+    },
+    {
+      "parameter": "HEAD_Q",
+      "value": 5
+    },
+    {
+      "parameter": "HEAD_K",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Q": {
+          "dtype": "fp32",
+          "shape": [
+            17,
+            5,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb-in-Q.tensor"
+        },
+        "K": {
+          "dtype": "fp32",
+          "shape": [
+            17,
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb-in-K.tensor"
+        },
+        "Cos": {
+          "dtype": "fp32",
+          "shape": [
+            17,
+            7
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb-in-Cos.tensor"
+        },
+        "Sin": {
+          "dtype": "fp32",
+          "shape": [
+            17,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb-in-Sin.tensor"
+        }
+      },
+      "expected": {
+        "Q": "tests/interp/fixtures/family_c2/rotary_emb-out-Q.tensor",
+        "K": "tests/interp/fixtures/family_c2/rotary_emb-out-K.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Q",
+      "dtype": "fp32",
+      "shape": [
+        17,
+        5,
+        6
+      ]
+    },
+    {
+      "name": "K",
+      "dtype": "fp32",
+      "shape": [
+        17,
+        2,
+        6
+      ]
+    }
+  ]
+}

@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "fused_rotary_embedding",
+    "lean": "VeriTile.Bench.Repairs.FusedRotaryEmbeddingTileChecked.Source.sourceKernel",
+    "source": "bench/tritonbench_g/fused_rotary_embedding/fused_rotary_embedding.py::decoding_fused_rotary_embedding_kernel"
+  },
+  "grid": [
+    4,
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "KV_GROUP_NUM": 2,
+    "HEAD_DIM": 6,
+    "BLOCK_HALF": 4,
+    "BLOCK_DIM": 8
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "cos",
+      "buffer": "cos"
+    },
+    {
+      "parameter": "sin",
+      "buffer": "sin"
+    },
+    {
+      "parameter": "k_cache",
+      "buffer": "k_cache"
+    },
+    {
+      "parameter": "v_cache",
+      "buffer": "v_cache"
+    },
+    {
+      "parameter": "BLOCK_TABLES",
+      "buffer": "BLOCK_TABLES"
+    },
+    {
+      "parameter": "context_lengths",
+      "buffer": "context_lengths"
+    },
+    {
+      "parameter": "x",
+      "value": 2
+    },
+    {
+      "parameter": "q_token_stride",
+      "value": 24
+    },
+    {
+      "parameter": "q_head_stride",
+      "value": 6
+    },
+    {
+      "parameter": "q_dim_stride",
+      "value": 1
+    },
+    {
+      "parameter": "k_token_stride",
+      "value": 12
+    },
+    {
+      "parameter": "k_head_stride",
+      "value": 6
+    },
+    {
+      "parameter": "k_dim_stride",
+      "value": 1
+    },
+    {
+      "parameter": "v_token_stride",
+      "value": 12
+    },
+    {
+      "parameter": "v_head_stride",
+      "value": 6
+    },
+    {
+      "parameter": "v_dim_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cos_token_stride",
+      "value": 4
+    },
+    {
+      "parameter": "cos_stride",
+      "value": 1
+    },
+    {
+      "parameter": "sin_token_stride",
+      "value": 4
+    },
+    {
+      "parameter": "sin_stride",
+      "value": 1
+    },
+    {
+      "parameter": "length_stride",
+      "value": 1
+    },
+    {
+      "parameter": "kcb_stride",
+      "value": 24
+    },
+    {
+      "parameter": "kch_stride",
+      "value": 12
+    },
+    {
+      "parameter": "kcsplit_x_stride",
+      "value": 4
+    },
+    {
+      "parameter": "kcs_stride",
+      "value": 2
+    },
+    {
+      "parameter": "kcd_stride",
+      "value": 1
+    },
+    {
+      "parameter": "vcb_stride",
+      "value": 24
+    },
+    {
+      "parameter": "vch_stride",
+      "value": 12
+    },
+    {
+      "parameter": "vcs_stride",
+      "value": 6
+    },
+    {
+      "parameter": "vcd_stride",
+      "value": 1
+    },
+    {
+      "parameter": "bts_stride",
+      "value": 2
+    },
+    {
+      "parameter": "btb_stride",
+      "value": 1
+    },
+    {
+      "parameter": "block_size",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            4,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-v.tensor"
+        },
+        "cos": {
+          "dtype": "fp32",
+          "shape": [
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-cos.tensor"
+        },
+        "sin": {
+          "dtype": "fp32",
+          "shape": [
+            5,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-sin.tensor"
+        },
+        "BLOCK_TABLES": {
+          "dtype": "int32",
+          "shape": [
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-BLOCK_TABLES.tensor"
+        },
+        "context_lengths": {
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/fused_rotary_embedding-in-context_lengths.tensor"
+        }
+      },
+      "expected": {
+        "q": "tests/interp/fixtures/family_c2/fused_rotary_embedding-out-q.tensor",
+        "k_cache": "tests/interp/fixtures/family_c2/fused_rotary_embedding-out-k_cache.tensor",
+        "v_cache": "tests/interp/fixtures/family_c2/fused_rotary_embedding-out-v_cache.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "q",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        4,
+        6
+      ]
+    },
+    {
+      "name": "k_cache",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        3,
+        2,
+        2
+      ]
+    },
+    {
+      "name": "v_cache",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        2,
+        6
+      ]
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_gla_fwd",
+    "lean": "VeriTile.Bench.Repairs.ChunkGlaFwd.interOriginalKernel",
+    "source": "bench/tritonbench_g/chunk_gla_fwd/chunk_gla_fwd.py::chunk_gla_fwd_A_kernel_intra_sub_inter"
+  },
+  "grid": [
+    2,
+    4,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 50,
+    "K": 65,
+    "BT": 32,
+    "BC": 16,
+    "BK": 64,
+    "NC": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "s_k_h",
+      "value": 3250
+    },
+    {
+      "parameter": "s_k_t",
+      "value": 65
+    },
+    {
+      "parameter": "scale",
+      "value": 0.4375
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            50,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            50,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd-in-k.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            50,
+            65
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd-in-g.tensor"
+        },
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            50,
+            32
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd-in-A.tensor"
+        }
+      },
+      "expected": {
+        "A": "tests/interp/fixtures/family_c2/chunk_gla_fwd-out-A.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "A",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        50,
+        32
+      ]
+    }
+  ]
+}

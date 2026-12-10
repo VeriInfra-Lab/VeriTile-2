@@ -102,7 +102,7 @@ private def softmaxEntry (kernel : Nat → Nat → QKernel) : FileEntry where
       [("input_ptr", input)] [⟨"output_ptr", .fp32, [rows, columns], none⟩]
 
 /-- Bind the call's runtime scalar registers before the reflected source body. -/
-private def bindScalars : QKernel → List (RegName × Int) → List (RegName × ℚ) → QKernel
+def bindScalars : QKernel → List (RegName × Int) → List (RegName × ℚ) → QKernel
   | .mk inputs outputs body, integers, fp32 =>
     let intArgs := integers.map fun (name, value) => QStmt.assign .int [] name (.alg (.constInt value))
     let floatArgs := fp32.map fun (name, value) =>
@@ -111,7 +111,7 @@ private def bindScalars : QKernel → List (RegName × Int) → List (RegName ×
 
 /-- Register one concrete launch of a pinned benchmark. Shape and parameter
 checks keep a manifest from silently replaying a different specialization. -/
-private def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
+def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
     (inputs outputs : List Port) : FileEntry :=
   let rounded := Binary64.sourceRoundedAdmits k
   { inputs := inputs.map (·.name)
@@ -130,31 +130,31 @@ private def fixedEntry (k : QKernel) (dims : List Nat) (settings : Settings)
       if rounded then runSourceRoundedFiles dims k tensors outputs
       else runBinary64Files dims k tensors outputs }
 
-private def constRat (s : Settings) (key : String) : ℚ :=
+def constRat (s : Settings) (key : String) : ℚ :=
   (s.constants.lookup key).getD 0
 
-private def scalarRat (s : Settings) (key : String) : ℚ :=
+def scalarRat (s : Settings) (key : String) : ℚ :=
   (s.scalars.lookup key).getD 0
 
-private def constNat (s : Settings) (key : String) : Nat :=
+def constNat (s : Settings) (key : String) : Nat :=
   let q := constRat s key
   if q.den == 1 && q.num ≥ 0 then q.num.toNat else 0
 
-private def scalarNat (s : Settings) (key : String) : Nat :=
+def scalarNat (s : Settings) (key : String) : Nat :=
   let q := scalarRat s key
   if q.den == 1 && q.num ≥ 0 then q.num.toNat else 0
 
-private def scalarInt (s : Settings) (key : String) : Int :=
+def scalarInt (s : Settings) (key : String) : Int :=
   let q := scalarRat s key
   if q.den == 1 then q.num else 0
 
-private def constBool (s : Settings) (key : String) : Bool :=
+def constBool (s : Settings) (key : String) : Bool :=
   constRat s key != 0
 
-private noncomputable def constReal (s : Settings) (key : String) : ℝ :=
+noncomputable def constReal (s : Settings) (key : String) : ℝ :=
   (constRat s key : ℝ)
 
-private noncomputable def scalarReal (s : Settings) (key : String) : ℝ :=
+noncomputable def scalarReal (s : Settings) (key : String) : ℝ :=
   (scalarRat s key : ℝ)
 
 section ScalarGuards
@@ -468,14 +468,14 @@ private def elabEntryMatches (k entry s : Ident) (body : Term) (cond? : Option T
 end ScalarGuards
 
 open Lean Elab Term in
-/-- Check that a reflected Family A2 kernel definition, any `bindScalars` prefix,
+/-- Check that a reflected Family A2 or C1 kernel definition, any `bindScalars` prefix,
 and its registered `fixedEntry` settings carry the exact same scalar and
 constexpr values without modifying the reflection definitions. -/
-local elab "entry_matches% " k:ident entry:ident " with " s:ident " => " body:term : term =>
+elab "entry_matches% " k:ident entry:ident " with " s:ident " => " body:term : term =>
   elabEntryMatches k entry s body none
 
 open Lean Elab Term in
-local elab "entry_matches% " k:ident entry:ident " with " s:ident " => " body:term
+elab "entry_matches% " k:ident entry:ident " with " s:ident " => " body:term
     " checking " cond:term : term =>
   elabEntryMatches k entry s body (some cond)
 
