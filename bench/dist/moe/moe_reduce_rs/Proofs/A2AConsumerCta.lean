@@ -335,7 +335,7 @@ theorem simpleStmt_total {st : Stmt} {s t : BlockState} (h : simpleStmt st s = s
     rw [← storeT_eta]
     unfold storeT
     cases hv : evalOp v s <;> cases hm : evalOp m s <;> cases hp : evalOp p s <;>
-      (simp [hv, hm, hp] at h ⊢; exact h.symm)
+      simp [hv, hm, hp] at h ⊢ <;> exact h.symm
   · split at h
     · exact simpleAssign_total h
     · cases h
