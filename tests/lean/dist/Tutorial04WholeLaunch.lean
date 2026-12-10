@@ -13,6 +13,8 @@ import tests.lean.dist.FetchAddObservation
   `same_rank_current_stream_order`, which stays a premise as in the other K6 tests.
 * `whole_dispatch_run`: at that state a complete, race-free run of the whole launch exists,
   and every complete run meets the S7 dispatch result.
+* `whole_complete_run`: at that state a complete run exists without the B3(b) premise
+  (`whole_can_complete` on the empty prefix).
 * `whole_not_soundLaunch` (control): the whole launch is not a `SoundLaunch`. Its CTA program
   runs the raw `agentProgram`, whose `prepare` guard reads the rank count, which
   `NextLocal` does not allow.
@@ -105,6 +107,14 @@ theorem whole_dispatch_run (reach : ShmemReach)
     stream launchAt readAt orders
   exact ⟨completes, drf, can, fun cs f run done => (spec cs f run done).2⟩
 
+/-- **A complete whole run without the B3(b) premise.** `whole_can_complete` on the empty
+prefix: at the witness state the whole lowered dispatch launch has a complete run, with no
+`same_rank_current_stream_order` premise. -/
+theorem whole_complete_run (reach : ShmemReach) :
+    let l := WholeLaunch.launch (WholeInit.proj Bool.false 0 1 zero) reach putCellWrites
+    ∃ cs f, Run l (l.initial wholeState) cs f ∧ Complete f :=
+  WholeCorrect.whole_can_complete (whole_admissible Bool.false) reach whole_join [] _ (Run.nil _)
+
 /-- **Control: the whole launch is not a `SoundLaunch`.** At the witness state, CTA `(0, 0)`'s
 first step issues the first event of its plan; with the rank count changed, which
 `NextLocal` must ignore, the `prepare` guard fails and the program issues its exit release. -/
@@ -151,9 +161,11 @@ theorem whole_unquiet_not_drf (reach : ShmemReach) :
 #axiomsClean whole_fresh
 #axiomsClean whole_join
 #axiomsClean whole_dispatch_run
+#axiomsClean whole_complete_run
 #axiomsClean whole_not_soundLaunch
 #axiomsClean whole_unquiet_not_drf
 #print_trust_assumptions whole_dispatch_run
+#print_trust_assumptions whole_complete_run
 #print_trust_assumptions whole_not_soundLaunch
 #print_trust_assumptions whole_unquiet_not_drf
 
