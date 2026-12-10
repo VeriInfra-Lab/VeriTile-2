@@ -67,7 +67,7 @@ private theorem lane_prefix (g : Shape) (x : RankTensor g.w (Fin g.rows × Fin g
 whatever the masked-off lanes hold, provided `BLOCK_SIZE_K` divides `K`. -/
 theorem laneValue_eq_expected (g : Shape) (x : RankTensor g.w (Fin g.rows × Fin g.K))
     (r : Fin g.w) {buf : Nat → Nat → ℝ} (b : Nat → Nat → Nat → ℝ) (expertOf : Nat → Nat)
-    (ua ub : Nat → ℝ) (hgather : Gathered g x r buf) (hdiv : g.bk ∣ g.K) (t : Fin g.M)
+    (ua ub : Nat → ℝ) (hgather : Gathered g x r buf) (hdiv : KTileDivides g) (t : Fin g.M)
     (n : Nat) :
     laneValue g buf b (expertOf t.val) t.val n ua ub = expected g x r b expertOf t n := by
   rw [laneValue_eq_sum, g.kIters_mul_of_dvd hdiv]
@@ -77,7 +77,7 @@ theorem laneValue_eq_expected (g : Shape) (x : RankTensor g.w (Fin g.rows × Fin
 masked-off key of both operands adds one to a valid output. -/
 theorem tail_undef_changes_output (g : Shape) (x : RankTensor g.w (Fin g.rows × Fin g.K))
     (r : Fin g.w) {buf : Nat → Nat → ℝ} (b : Nat → Nat → Nat → ℝ) (expertOf : Nat → Nat)
-    (hgather : Gathered g x r buf) (hdiv : ¬ g.bk ∣ g.K) (t : Fin g.M) (n : Nat) :
+    (hgather : Gathered g x r buf) (hdiv : ¬ KTileDivides g) (t : Fin g.M) (n : Nat) :
     ∃ ua ub : Nat → ℝ,
       laneValue g buf b (expertOf t.val) t.val n ua ub = expected g x r b expertOf t n + 1 := by
   let u : Nat → ℝ := fun k => if k = g.K then 1 else 0
@@ -136,7 +136,7 @@ peer's token stores 3 whatever the masked-off lanes hold. -/
 theorem fixture_lane (ua ub : Nat → ℝ) :
     laneValue fixture gatheredBuf fixtureWeight 0 peerSlot.val 0 ua ub = 3 := by
   rw [laneValue_eq_expected fixture fixtureInput pe0 fixtureWeight (fun _ => 0) ua ub
-    fixture_gathered (by decide) peerSlot 0]
+    fixture_gathered (show fixture.bk ∣ fixture.K by decide) peerSlot 0]
   exact fixture_expected
 
 /-- Acceptance negative: with the gather removed, PE 0's buffer is not the allgather, and the

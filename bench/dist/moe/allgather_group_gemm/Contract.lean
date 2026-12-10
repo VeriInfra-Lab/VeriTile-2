@@ -9,8 +9,10 @@ The fixed dispatcher (`allgather_group_gemm_fixed.py`, 436–486) gathers every 
 
 This file states what one valid output lane must hold: slot `t` reads row `t / TOP_K` of the
 gathered operand (the signed S7.2 `allGather`) and the weight of the expert it is routed to.
-The collective's result is the named premise `Gathered`. It is not a registered trust
-assumption; how the collective is to be justified is an owner question of #190. -/
+The collective's result is the named premise `Gathered`. Owner decision 2026-12-10 on
+question 1, option (a): it stays a named premise here and is drafted as a registry row like
+A15, which the owner signs in the D6 sign package. It is not yet a registered trust
+assumption. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm
 open VeriTile.Triton VeriTile.Dist
@@ -45,6 +47,45 @@ S7.2 allgather of the input shards `x`. -/
 def Gathered (g : Shape) (x : RankTensor g.w (Fin g.rows × Fin g.K)) (r : Fin g.w)
     (buf : Nat → Nat → ℝ) : Prop :=
   ∀ (row : Fin (g.w * g.rows)) (k : Fin g.K), buf row.val k.val = allGather x r (row, k)
+
+/-- `BLOCK_SIZE_K` divides `K`. Owner decision 2026-12-10 on question 2, option (b1): the
+fixed dispatcher now raises unless `ctx.K % ctx.BLOCK_K == 0` before the launch (fixed listing
+441, checked by `check_sources.py`), so every launch it submits satisfies this premise
+(`KTileDivides.of_hostCheck`). The original source checks nothing; `tail_undef_changes_output`
+shows what goes wrong without it. -/
+def KTileDivides (g : Shape) : Prop := g.bk ∣ g.K
+
+/-- The fixed dispatcher's host check `if ctx.K % ctx.BLOCK_K != 0: raise …` (fixed listing
+441): a launch that passes it satisfies `KTileDivides`. -/
+theorem KTileDivides.of_hostCheck (g : Shape) (hpass : ¬ g.K % g.bk ≠ 0) : KTileDivides g :=
+  Nat.dvd_of_mod_eq_zero (Decidable.of_not_not hpass)
+
+/-- Named premise for owner question 3, option (a) (owner decision 2026-12-10): the routing
+tables that `calc_sorted_gather_index_kernel` and `threadblock_swizzle_ag_moe_kernel` write on
+the same stream before the consumer, read as the int32 values the consumer loads. Only the
+consumer is proved; both routing kernels are unproved (follow-up #1446). `tiledM pm` is
+`tiled_m[pm]`, `sortedIds o` is `sorted_token_ids[o]`, `expertIds pm` is `expert_ids[pm]`.
+Lane `i` of tile `pm` holds slot `sortedIds (tiledM pm * BLOCK_SIZE_M + i)`. -/
+structure RoutingTables (M BM ntilesPad numBlockM : Nat) (tiledM sortedIds expertIds : Nat → Int)
+    (expertOf : Nat → Nat) : Prop where
+  /-- Every tile has a CTA row: `ntiles_pad ≤ num_block_m`. -/
+  pad_le : ntilesPad ≤ numBlockM
+  /-- `tiled_m` of a running tile is a nonnegative tile index. -/
+  tiled_nonneg : ∀ pm < ntilesPad, 0 ≤ tiledM pm
+  /-- `expert_ids` of a running tile is a nonnegative expert index. -/
+  expert_nonneg : ∀ pm < ntilesPad, 0 ≤ expertIds pm
+  /-- A slot in a lane of tile `pm` is routed to the tile's expert. -/
+  expert : ∀ pm < ntilesPad, ∀ i < BM, ∀ t < M,
+    sortedIds ((tiledM pm).toNat * BM + i) = t → expertOf t = (expertIds pm).toNat
+  /-- Every slot `t < M` sits in exactly one lane of the running tiles. Padding (`-1`) and
+  every other value outside `[0, M)` is masked off by `token_mask`. -/
+  cover : ∀ t < M, ∃! p : Nat × Nat, p.1 < ntilesPad ∧ p.2 < BM ∧
+    sortedIds ((tiledM p.1).toNat * BM + p.2) = t
+
+/-- Named host premise on the output layout: distinct (slot, column) pairs with column `< N`
+have distinct C offsets. A contiguous `c` (`torch.empty`) has `stride_cm = N` and
+`stride_cn = 1`. The host does not check the strides. -/
+def COutLayout (N scm scn : Nat) : Prop := 0 < scn ∧ N * scn ≤ scm
 
 /-- Specification of output cell `(t, n)` on rank `r`: the gathered token row of slot `t`
 times column `n` of the weight of expert `expertOf t`, in S3 real arithmetic. -/

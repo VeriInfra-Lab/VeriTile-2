@@ -772,10 +772,10 @@ theorem consumer_post (σ : DistState) (cta : Cta) (g : Shape) (a b c : RegionNa
     rw [hv, hlane i j hi hj hu, laneSum_eq_laneValue]
 
 /-- Step 1b against the contract: under the named premises `Gathered` (the collective
-filled the buffer the A loads read) and `BLOCK_SIZE_K ∣ K`, a valid lane whose slot is
+filled the buffer the A loads read) and `KTileDivides` (`BLOCK_SIZE_K ∣ K`), a valid lane whose slot is
 `t` and whose expert is `expertOf t` stores `expected`. The cell is addressed by
 `offs_token` and `pid_n * BLOCK_SIZE_N + j`, while the value is stated for `slot i` and
-`col j`; equating them is part of the later step that covers the code before the barrier. -/
+`col j`; `Proofs/Tile.lean` (`consumer_tile`) equates them from the code before the barrier. -/
 theorem consumer_post_expected (σ : DistState) (cta : Cta) (g : Shape) (a b c : RegionName)
     (BM BN N sam sak sbe sbk sbn scm scn pn : Nat)
     (x : RankTensor g.w (Fin g.rows × Fin g.K)) (r : Fin g.w) (expertOf : Nat → Nat)
@@ -791,7 +791,7 @@ theorem consumer_post_expected (σ : DistState) (cta : Cta) (g : Shape) (a b c :
     (htok : (σ.view (.cta cta)).regs .int [BM] "offs_token" = some tok)
     (hpn : (σ.view (.cta cta)).regs .int [] "pid_n" = some (Tile.scalar (pn : Int)))
     (hK : g.K + g.bk ≤ 2147483648)
-    (hgather : Gathered g x r (bufOf (σ.view (.cta cta)) a sam sak)) (hdiv : g.bk ∣ g.K) :
+    (hgather : Gathered g x r (bufOf (σ.view (.cta cta)) a sam sak)) (hdiv : KTileDivides g) :
     ∃ σ', (Segment.ofStmts (.cta cta)
         (postStmts b c BM BN g.bk N g.K sak sbe sbk sbn scm scn)).run σ = some σ' ∧
       ∀ (j : Fin BN), tm.data (i0, PUnit.unit) = Bool.true → pn * BN + j.val < N →
