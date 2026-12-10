@@ -220,35 +220,7 @@ def sampledOutcomes (v : Variant) (seed count : Nat) : List Observation :=
 /-! ## The reduction keeps every final state (#1337)
 
 `explore_reduce_complete` applies to tutorial 01: its segments are idle (`FootprintSound`),
-its `next` reads no state (`NextLocal`), it writes cells with `putCell` and no group
-initiates a transfer. -/
-
-theorem initiatesNothing (v : Variant) : ∀ a pc σ h t k,
-    ((launch v).program a).next pc σ = .emitGroup h t k → ∀ x ∈ h :: t, initiates x.event = false := by
-  have hp : ∀ q, ∀ e ∈ produce v q, ∀ o, initiates (e o).event = false := by
-    intro q
-    cases hs : v.sysFence <;>
-      simp [produce, fences, hs, waitSignal, storeQueue, arrive, awaitPhase, notify, initiates]
-  have hc : ∀ q, ∀ e ∈ consume v q, ∀ o, initiates (e o).event = false := by
-    intro q
-    cases hs : v.sysFence <;> cases hw : v.consumerWaits <;>
-      simp [consume, fences, hs, hw, waitSignal, loadQueue, storeOut, arrive, awaitPhase, notify,
-        initiates]
-  have steps : ∀ a, ∀ e ∈ script v a, ∀ o, initiates (e o).event = false := by
-    intro a e he
-    unfold script at he
-    split_ifs at he
-    · obtain ⟨q, -, hq⟩ := List.mem_flatMap.mp he; exact hp q e hq
-    · obtain ⟨q, -, hq⟩ := List.mem_flatMap.mp he; exact hc q e hq
-    · simp at he
-  intro a pc σ h t k e
-  simp only [launch, program] at e
-  split at e
-  next e' he =>
-    cases e
-    simp only [List.mem_singleton, forall_eq]
-    exact steps a e' (List.mem_of_getElem? he) pc.2
-  next => cases e
+its `next` reads no state (`NextLocal`) and it writes cells with `putCell`. -/
 
 theorem reduceSound (v : Variant) : ReduceSound (launch v) where
   canonical _ _ _ := rfl
@@ -262,7 +234,6 @@ theorem reduceSound (v : Variant) : ReduceSound (launch v) where
       refine ⟨rfl, rfl, ?_⟩; intro z run; cases run
       exact ⟨t, rfl, fun _ h => h.elim, same⟩
   localNext _ _ _ _ _ _ := rfl
-  noInitiation := initiatesNothing v
 
 /-- Every complete run of tutorial 01 ends in a final state of the reduced report, when that
 report is `exhaustive` (checked for each variant by the `#guard`s above). -/

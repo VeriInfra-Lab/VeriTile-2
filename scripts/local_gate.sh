@@ -101,6 +101,7 @@ else
              "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_tags.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -195,7 +196,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SecondRetire"
              "lake build bench.dist.tutorials.T01.Proofs.TwoSlot"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
-             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace"
+             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace bench.dist.tutorials.T01.Negative"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
@@ -532,6 +533,7 @@ concurrent() {
     "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_tags.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
     *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;

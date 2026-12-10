@@ -204,19 +204,15 @@ def chunkGlaFwd : ComputeKernel :=
 reflect_kernel chunkGlaFwd
 
 /-! `A` is in place: the wrapper zero-fills it and this kernel writes only its i_i > i_j
-sub-blocks. `fixedEntry` (through `runBinary64Files`) requires every output element to be
-written ("missing write to A[0]"), so this entry runs the same checked launch and keeps the
-input value of each unwritten `A` element. The kernel loads q, k and g as `.real` cells (the
-tag `resolveInputTags` derives; an `.fp32` cell would read as the default 0). -/
+sub-blocks. `A` is both an input and an output, so `runBinary64Files` keeps the input value
+of each unwritten `A` element. The kernel loads q, k and g as `.real` cells (the tag
+`resolveInputTags` derives; an `.fp32` cell would read as the default 0). -/
 
 private def glaFwdDims : List Nat := [2, 4, 2]
 
 private def glaFwdPorts : List Port :=
   [⟨"q", .fp32, [1, 2, 50, 65], none⟩, ⟨"k", .fp32, [1, 2, 50, 65], none⟩,
    ⟨"g", .fp32, [1, 2, 50, 65], none⟩, ⟨"A", .fp32, [1, 2, 50, 32], none⟩]
-
-private def glaFwdWord (t : Tensor) (i : Nat) : Nat :=
-  (t.data.extract (4 * i) (4 * i + 4)).data.foldr (fun b n => 256 * n + b.toNat) 0
 
 private def chunkGlaFwdEntry : FileEntry where
   inputs := glaFwdPorts.map (·.name)
@@ -233,29 +229,7 @@ private def chunkGlaFwdEntry : FileEntry where
       throw "grid or launch parameters do not match the registered specialization"
     unless ts.length == glaFwdPorts.length do throw "unexpected input count"
     for (port, t) in glaFwdPorts.zip ts do checkInput t port.dtype port.shape
-    let tensors := glaFwdPorts.map (·.name) |>.zip ts
-    let initial : State Float :=
-      { init := fun region i => Id.run do
-          let some t := tensors.lookup region | return .mk .real Float.nan
-          if i ≥ elementCount t.shape then return .mk .real Float.nan
-          return .mk .real (Float32.ofBits (glaFwdWord t i).toUInt32).toFloat
-        pids := fun _ => 0, numPids := fun _ => 1
-        undef := fun d _ _ => FP.Structural.defaultValue d }
-    let some final := Run.runGrid Binary64.algebra k glaFwdDims initial
-      | throw "kernel execution failed"
-    let some a := tensors.lookup ("A" : RegionName) | throw "missing A"
-    let count := elementCount a.shape
-    for ((region, i), _) in final.cells.toList do
-      unless region == ("A" : RegionName) && i < count do
-        throw s!"write outside A: {region.name}[{i}]"
-    let mut bytes := ByteArray.empty
-    for i in [:count] do
-      let bits ← match final.cells[(("A" : RegionName), i)]? with
-        | some (.mk .real x) | some (.mk .fp32 x) => pure x.toFloat32.toBits.toNat
-        | some _ => throw s!"unexpected store dtype at A[{i}]"
-        | none => pure (glaFwdWord a i)
-      for j in [:4] do bytes := bytes.push (bits >>> (8 * j)).toUInt8
-    return [⟨.fp32, a.shape, bytes⟩]
+    runBinary64Files glaFwdDims k (glaFwdPorts.map (·.name) |>.zip ts) (glaFwdPorts.drop 3)
 
 /-! ### chunk_gla_simple -/
 
