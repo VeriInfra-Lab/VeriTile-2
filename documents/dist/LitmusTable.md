@@ -1130,7 +1130,7 @@ was read again on 2026-12-10 at the URL given with it.
   [#1454](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1454) (open,
   unmerged) proves its third-rank pull at `ownRank` through this edge
   (`hb_quiet_relay`, then `hb_intra`). Whether the core should keep it is an
-  owner question drafted on #1462.
+  open owner question of #1462.
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
   on a `delivered` counter; `bump` of a `word` (set); `wait` with `eq` by the
   relay; the barrier of LIT-a06 (an atomic system-release cut on the peer's
