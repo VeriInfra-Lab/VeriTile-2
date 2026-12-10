@@ -104,10 +104,11 @@ class ReadOnlyPools(unittest.TestCase):
         return result, listed.stdout.splitlines(), reported, run_events(trace)
 
     def pools(self, commands):
-        """The class-A commands (before the first tree check) and class-B commands (after the last build)."""
+        """The class-A commands (before the first tree check) and class-B commands (after the last build,
+        before the last tree check)."""
         last_build = max(i for i, command in enumerate(commands) if command.startswith('lake build '))
         audit = next(i for i, command in enumerate(commands) if command.startswith(AUDIT))
-        return commands[:commands.index(TREE_CHECK)], commands[last_build + 1:audit]
+        return commands[:commands.index(TREE_CHECK)], commands[last_build + 1:audit - 1]
 
     def overlap(self, events, members):
         """The largest number of `members` running at once, and of all traced commands running at once."""
@@ -141,7 +142,9 @@ class ReadOnlyPools(unittest.TestCase):
                          if kind == 'end' and command.startswith('lake build '))
         self.assertGreater(min(at['start', command] for command in class_b), last_build)
         audit = next(i for i, (kind, _, command) in enumerate(events) if command.startswith(AUDIT))
-        self.assertLess(max(at['end', command] for command in class_b), audit)
+        last_check = max(i for i, (kind, _, command) in enumerate(events) if (kind, command) == ('start', TREE_CHECK))
+        self.assertLess(max(at['end', command] for command in class_b), last_check)
+        self.assertLess(last_check, audit)
         # Each class-B job gets LEAN_NUM_THREADS / jobs; every other command keeps the gate's own value.
         threads = {command: value for kind, value, command in events if kind == 'start'}
         self.assertEqual({threads[command] for command in class_b}, {'3'})
@@ -179,9 +182,10 @@ class ReadOnlyPools(unittest.TestCase):
         self.assertEqual(sorted(direct), sorted(command for command in class_b if command.startswith('lake env lean')))
         fork = commands.index('python3 scripts/test_fork_targets.py')
         self.assertEqual(commands[fork + 1], TREE_CHECK)
-        self.assertEqual(commands.count(TREE_CHECK), 2)
+        self.assertEqual(commands[-2], TREE_CHECK)
+        self.assertEqual(commands.count(TREE_CHECK), 3)
         self.assertTrue(commands[-1].startswith(AUDIT))
-        self.assertEqual(len(commands), len(set(commands)) + 1)  # only the tree check appears twice
+        self.assertEqual(len(commands), len(set(commands)) + 2)  # only the tree check repeats
         no_lean = subprocess.run(['bash', str(ROOT / 'scripts/local_gate.sh'), '--list', '--no-lean'], cwd=ROOT,
                                  text=True, capture_output=True, check=True).stdout.splitlines()
         self.assertNotIn(TREE_CHECK, no_lean)

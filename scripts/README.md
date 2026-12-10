@@ -332,15 +332,15 @@ negative fork-target probes run exclusively after that section.
 ### Read-only pools (#1456)
 
 The full gate also runs two pools under the same `VERITILE_GATE_JOBS` bound.
-Class A, the checks that run neither Lean nor Lake, read no `.lake` and write
-no source, runs first, before `check-core-examples.sh`; class B, the Lean
+Class A, the checks that run no Lean and no `lake build`, read no `.lake` and
+write no source, runs first, before `check-core-examples.sh`; class B, the Lean
 readers (`lake env lean`, or Python that runs it) that build nothing, runs
 after the last `lake build`, when every `.olean` is final, and before the
 compiled audit. Each class-B job gets `LEAN_NUM_THREADS` (else the CPUs the
 gate may use) divided by the job count. Builds and the source-writing probes
-stay serial. `scripts/check_tree_clean.sh` runs after class A and after
-`test_fork_targets.py` and fails the gate when `git status --porcelain` is not
-empty, so run the gate in a clean checkout of the commit under review.
+stay serial. `scripts/check_tree_clean.sh` runs after class A, after
+`test_fork_targets.py` and after class B, and fails the gate when
+`git status --porcelain` is not empty, so run the gate in a clean checkout of the commit under review.
 A new check joins class A or B only if it builds nothing and writes no file
 outside a temporary directory; `--no-lean` stays serial.
 

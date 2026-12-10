@@ -84,7 +84,7 @@ declare -A pooled=()
 if [ "$lean" = 0 ]; then
   commands+=("${python_suites[@]}")
 else
-  # Class A (#1456): checks that run neither Lean nor Lake, read no .lake and write no source. They run
+  # Class A (#1456): checks that run no Lean and no lake build, read no .lake and write no source. They run
   # first, in the pool, longest first; the tree check after them is the first serial command.
   commands=("python3 -B -m unittest discover -s scripts -p test_check_implicit_region_exceptions.py"
             "python3 scripts/check_implicit_region_exceptions.py"
@@ -490,6 +490,8 @@ else
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
   done
+  # A Lean reader that wrote a file fails here (#1456).
+  commands+=("bash scripts/check_tree_clean.sh")
   # The compiled audit covers every gate-built tests.lean and bench module, library members included (#1032).
   audited=$($profile_python scripts/registered_lean_modules.py --audit "${!covered[@]}") || exit 1
   [ -n "$audited" ] || { echo "registered_lean_modules.py --audit listed no module" >&2; exit 1; }
@@ -629,16 +631,16 @@ report() {
     next=$((next + 1))
   done
 }
-failed=0 skipped=0 next=0 active=0
+failed=0 skipped=0 next=0
 for index in "${!commands[@]}"; do
   if [ "$jobs" -gt 1 ] && concurrent "${commands[$index]}"; then
-    if [ "$active" -ge "$jobs" ]; then wait -n; active=$((active - 1)); fi
+    # Count the running jobs: after an earlier pool, wait -n may return for a job that already ended (#1482).
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
     set -m; { job=$BASHPID; guard "$job" "$index" >/dev/null 2>&1 &
               [ "${pooled[${commands[$index]}]:-}" != lean ] || export LEAN_NUM_THREADS=$reader_threads
               run "$index"; } </dev/null & pids[index]=$!; set +m
-    active=$((active + 1))
   else
-    wait; active=0; report "$index"
+    wait; report "$index"
     run "$index"; report $((index + 1))
   fi
 done
