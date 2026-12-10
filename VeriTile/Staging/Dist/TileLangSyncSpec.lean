@@ -24,8 +24,8 @@ What is read here, row by row of §5.10:
   operand other than 0 or 1 has no reading (#1298 Q1 (b)).
 - `T.ws(role)` has no event; it selects the threads of a role (documented, roles 0 and 1).
 
-The evaluation of operands, the launch facts (`phases`, `weight`, `named`, `warps`) and the admission of a program stay with their layers, as for
-`Row.instantiate`. -/
+The evaluation of operands, the launch facts (`phases`, `weight`, `named`, `warps`) and the
+admission of a program stay with their layers, as for `Row.instantiate`. -/
 
 namespace VeriTile.Dist
 
@@ -312,14 +312,12 @@ example (r : Assumption.tilelang_barrier_phase_reading) :
 example (r : Assumption.tilelang_barrier_phase_reading) :
     underReading r .blockBarrier { issuer := consumer, barrier := fullBar } = none := rfl
 
--- Refused (owner decision 1 (a) of 2026-12-10): both named-barrier calls, and a parity
--- operand of 2 (#1298 Q1 (b)).
-example (r : Assumption.tilelang_barrier_phase_reading) :
-    underReading r (.namedBarrier (.integer 1) (.integer 128))
-      { issuer := consumer, barrier := fullBar } = none := rfl
-example (r : Assumption.tilelang_barrier_phase_reading) :
-    underReading r (.namedArrive (.integer 1) (.integer 128))
-      { issuer := consumer, barrier := fullBar } = none := rfl
+-- Refused (owner decision 1 (a) of 2026-12-10): both named-barrier calls for every argument
+-- record, and a parity operand of 2 (#1298 Q1 (b)).
+example (r : Assumption.tilelang_barrier_phase_reading) (x : TileLangSync.Args) :
+    underReading r (.namedBarrier (.integer 1) (.integer 128)) x = none := rfl
+example (r : Assumption.tilelang_barrier_phase_reading) (x : TileLangSync.Args) :
+    underReading r (.namedArrive (.integer 1) (.integer 128)) x = none := rfl
 example (r : Assumption.tilelang_barrier_phase_reading) (n : Nat) :
     underReading r (.mbarrierWaitParity slotBar slotParity)
       { issuer := consumer, barrier := fullBar, parity := 2, phases := n,

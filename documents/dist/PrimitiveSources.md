@@ -1165,7 +1165,8 @@ and Q2 (a); owner decisions of 2026-12-10 on the sign package, 1 (a) to 5 (a)
 with 4 (b), and on #1298, Q1 (b)). The rows read the calls that
 `Statement.syncOp` (`VeriTile/TileLang/DSL/Sync.lean`) parses, except the
 named barriers `named_barrier_arrive` and `sync_threads` with both operands,
-which stay refused until a kernel in scope calls them. Their Lean instance table is
+which stay refused until a kernel in scope calls them and the owner signs a
+reading. Their Lean instance table is
 `VeriTile/Staging/Dist/TileLangSyncSpec.lean`, separate from the table of
 sections 5.1 to 5.8 and outside the counts of sections 2 and 8 until the owner
 signs. Every row is at TileLang `35850c06` and cites TileLang documentation
