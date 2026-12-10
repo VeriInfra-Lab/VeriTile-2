@@ -26,7 +26,9 @@ The effect writes each element of `C`: `C[m, n] := A[m, :] · B[:, n]` when `cle
 `transpose_A` and `B[k, n]` at `[n, k]` under `transpose_B` (`gemmContract_read`). Values are
 real numbers (`WithBot ℝ`, the carrier of every float dtype in the model): the model abstracts
 rounding and the summation order, and claims no IEEE or GPU behaviour. `⊥` propagates through
-products and sums, as in Triton's `Tile.dot`. -/
+products and sums, as in Triton's `Tile.dot`. `⊥` is the model's −∞
+(`VeriTile/Triton/Semantics/EvalOp.lean:28`), but its arithmetic is not IEEE: `⊥ * 0` and
+`⊥ * (-1)` are `⊥` here, where IEEE gives NaN and +∞. -/
 namespace VeriTile.TileLang
 open Lean VeriTile.Dist
 open VeriTile.Triton (MemCell TileDType)
@@ -53,9 +55,11 @@ def sharedSpace : Space → Bool
   | .shared _ => true
   | _ => false
 
-/-- UNSIGNED. A5.3 (#97). The dtype rows `(A, B, C)` of the front-end table: `float16` inputs
-with a `float16` or `float32` accumulator, `bfloat16` inputs with a `float32` accumulator, and
-`float32` inputs with a `float32` accumulator. -/
+/-- UNSIGNED. A5.3 (#97). The dtype rows `(A, B, C)` the contract admits: `float16` inputs with
+a `float16` or `float32` accumulator, `bfloat16` inputs with a `float32` accumulator, and
+`float32` inputs with a `float32` accumulator. They are a subset of the dtypes of the pinned
+MMA generator (`tilelang/cuda/intrinsics/macro/mma_macro_generator.py:57-74`), which runs
+`float32` inputs as TF32 (`:158-161`); the model claims no TF32 precision. -/
 def gemmDTypes : TileDType → TileDType → TileDType → Bool
   | .fp16, .fp16, .fp16 | .fp16, .fp16, .fp32 | .bf16, .bf16, .fp32 | .fp32, .fp32, .fp32 => true
   | _, _, _ => false
@@ -307,6 +311,27 @@ theorem gemmContract_space_fails (support : GemmSupport) (agent : Agent) {A B C 
   apply Contract.run_eq_none_of_not_pre
   intro hpre
   simp [(admits_spec hpre).2.1] at h
+
+/-- UNSIGNED. A5.3 (#97). A GEMM writes only cells of `C`. -/
+theorem gemmContract_writes_subset (support : GemmSupport) (agent : Agent) (A B C : Region)
+    (transA transB clearAccum : Bool) (σ : DistState) :
+    (gemmContract support agent A B C transA transB clearAccum).writes σ ⊆ C.cells := by
+  intro p hp
+  obtain ⟨j, hj, rfl⟩ := List.mem_map.1 hp
+  exact mem_cells_of (mem_indices.1 hj)
+
+/-- UNSIGNED. A5.3 (#97). A GEMM run by an agent that is not in a CTA (a whole rank), or with
+`A`, `B` or `C` outside the shared memory and fragments of the agent's CTA, fails. -/
+theorem gemmContract_foreign_fails (support : GemmSupport) (agent : Agent) {A B C : Region}
+    (transA transB clearAccum : Bool)
+    (h : ∀ c, agent.cta? = some c → ownTile c A.base.space = false ∨
+      ownTile c B.base.space = false ∨ ownTile c C.base.space = false)
+    (σ : DistState) :
+    (gemmContract support agent A B C transA transB clearAccum).run σ = none := by
+  apply Contract.run_eq_none_of_not_pre
+  intro hpre
+  obtain ⟨-, -, ⟨c, hc, ha, hb, hC⟩, -⟩ := admits_spec hpre
+  rcases h c hc with h | h | h <;> simp_all
 
 /-- UNSIGNED. A5.3 (#97). A GEMM with a fragment operand that is not a dense region at offset 0
 fails (`Region.isDense`). -/

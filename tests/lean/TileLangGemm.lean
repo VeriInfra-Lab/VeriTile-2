@@ -92,7 +92,33 @@ theorem dtype_fails :
       (dense (.shared cta) "B_shared" [2, 2] .bf16)
       (dense (.fragment cta) "C_local" [2, 2] .fp16) false false = false := by decide
 
+/-! ## Operands of another CTA, and a rank agent -/
+
+/-- `A` in the shared memory of another CTA (`⟨0, [1]⟩`) of the same rank. -/
+theorem foreign_shared_A_fails :
+    gemmAdmits supportConservative agent (dense (.shared ⟨0, [1]⟩) "A_shared" [2, 2]) sB rC false
+      false = false := by decide
+
+theorem foreign_shared_A_run_fails (σ : DistState) :
+    (gemmContract supportConservative agent (dense (.shared ⟨0, [1]⟩) "A_shared" [2, 2]) sB rC
+      false false false).run σ = none :=
+  gemmContract_foreign_fails _ _ _ _ _ (fun c hc => by cases hc; decide) σ
+
+/-- A whole rank runs no GEMM. -/
+theorem rank_agent_fails (σ : DistState) :
+    (gemmContract supportConservative (.rank 0) sA sB rC false false false).run σ = none :=
+  gemmContract_foreign_fails _ _ _ _ _ (fun _ hc => by cases hc) σ
+
+/-- The ss GEMM writes only cells of `C`. -/
+theorem ss_writes_in_C (σ : DistState) :
+    (gemmContract supportConservative agent sA sB rC false false false).writes σ ⊆ rC.cells :=
+  gemmContract_writes_subset _ _ _ _ _ _ _ _ σ
+
 #axiomsClean ss_runs
+#axiomsClean foreign_shared_A_fails
+#axiomsClean foreign_shared_A_run_fails
+#axiomsClean rank_agent_fails
+#axiomsClean ss_writes_in_C
 #axiomsClean ss_read
 #axiomsClean sr_fails
 #axiomsClean rr_fails
@@ -107,6 +133,8 @@ theorem dtype_fails :
 #axiomsClean VeriTile.TileLang.Ops.gemmContract_space_fails
 #axiomsClean VeriTile.TileLang.Ops.gemmContract_partial_fragment_fails
 #axiomsClean VeriTile.TileLang.Ops.gemmContract_overlap_fails
+#axiomsClean VeriTile.TileLang.Ops.gemmContract_foreign_fails
+#axiomsClean VeriTile.TileLang.Ops.gemmContract_writes_subset
 #axiomsClean VeriTile.TileLang.Ops.supportConservative_iff
 #print_trust_assumptions VeriTile.TileLang.Ops.gemmContract_sound
 #print_trust_assumptions ss_read
