@@ -2,6 +2,7 @@ name: Guarded program IO
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'VeriTile/Spec.lean'
       - 'VeriTile/Triton/Float/GuardedProgramIO.lean'
@@ -19,9 +20,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   check:
     name: Guarded FP execution and proof replay
+    # Skip drafts and agent-branch PRs: the local gate posts `local-gate` on their heads (#1457).
+    if: >-
+      github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+      !startsWith(github.head_ref, 'coordinator/') && !startsWith(github.head_ref, 'agy/') &&
+      !startsWith(github.head_ref, 'codex/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
