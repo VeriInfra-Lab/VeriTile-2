@@ -929,6 +929,11 @@ globs = ["tests.interp.FamilyB1"]
 moreLeancArgs = ["-O0"]
 
 [[lean_lib]]
+name = "InterpFamilyB2"
+globs = ["tests.interp.FamilyB2"]
+moreLeancArgs = ["-O0"]
+
+[[lean_lib]]
 name = "InterpFamilyC1"
 globs = ["tests.interp.FamilyC1"]
 moreLeancArgs = ["-O0"]
