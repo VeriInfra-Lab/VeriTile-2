@@ -242,7 +242,7 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||
         (n == `T.alloc_shared && mode == .tileScale && fits args 2 [`scope])
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
-    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `math.ceil => fits args 1
+    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `T.erf | `math.ceil => fits args 1
     | `T.if_then_else => fits args 3
     | _ => helpers.any fun h => h.asValue && n == h.name && fits args h.arity
 
