@@ -275,8 +275,13 @@ else
              "lake build tests.lean.TileLangLoops"
              "lake build tests.lean.TileLangTileOps"
              "lake build tests.lean.TileLangSync"
+             "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
              "lake build tests.lean.TileLangParallel"
+             "lake build tests.lean.TileLangCopy"
+             "lake build tests.lean.TileLangGemm"
+             "lake build tests.lean.TileLangReduce"
+             "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
              "lake build tests.lean.GridAtomicVacuity"
@@ -351,7 +356,7 @@ else
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Kernels bench.dist.moe.moe_reduce_rs.Proofs.Producer bench.dist.moe.moe_reduce_rs.Proofs.Reference tests.lean.dist.D4ReadyStore")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair bench.dist.moe.moe_reduce_rs.Contract bench.dist.moe.moe_reduce_rs.Proofs.Inv bench.dist.moe.moe_reduce_rs.Proofs.InvStep bench.dist.moe.moe_reduce_rs.Proofs.InvFire bench.dist.moe.moe_reduce_rs.Proofs.Distributed bench.dist.moe.moe_reduce_rs.Proofs.Negatives tests.lean.dist.D4MoeReduceRS")
   commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives bench.dist.moe.moe_reduce_ar.Proofs.RawSoundBarrier bench.dist.moe.moe_reduce_ar.Proofs.UnifiedCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumer bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumerProofs tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource tests.lean.dist.D5RestCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledRawTransfer tests.lean.dist.D5ScaledRawTransfer")
-  commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels")
+  commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels bench.dist.moe.allgather_group_gemm.FixedConsumer bench.dist.moe.allgather_group_gemm.Contract bench.dist.moe.allgather_group_gemm.Proofs.Lane bench.dist.moe.allgather_group_gemm.Proofs.Consumer bench.dist.moe.allgather_group_gemm.Proofs.Tile bench.dist.moe.allgather_group_gemm.Proofs.Grid bench.dist.moe.allgather_group_gemm.Proofs.Launch")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
              "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.MetadataHandoff tests.lean.dist.D2V2FiniteLoopAdapter")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.OriginalRace tests.lean.dist.D3RepairedModel")
@@ -478,6 +483,7 @@ else
            "lake env lean tests/lean/TileLangTransfer.lean"
            "lake env lean tests/lean/TileLangTileOps.lean"
            "lake env lean tests/lean/TileLangSync.lean"
+           "lake env lean tests/lean/TileLangMacro.lean"
            "lake env lean tests/lean/TileLangLower.lean"
            "lake env lean tests/lean/TileLangLoops.lean"
            "lake env lean tests/lean/FrozenTileLangSyntax.lean"
@@ -486,6 +492,10 @@ else
            "lake env lean tests/lean/TileLangScalarPaths.lean"
            "lake env lean tests/lean/TileLangExpr.lean"
            "lake env lean tests/lean/TileLangErase.lean"
+           "lake env lean tests/lean/TileLangReduce.lean"
+           "lake env lean tests/lean/TileLangAtomic.lean"
+           "lake env lean tests/lean/TileLangCopy.lean"
+           "lake env lean tests/lean/TileLangGemm.lean"
            "lake env lean tests/lean/InterpSymbolic.lean")
   for command in "${readers[@]}"; do
     commands+=("$command"); pooled["$command"]=lean
