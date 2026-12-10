@@ -32,6 +32,8 @@ done
 profile_python=python3
 python3 -c 'import tomllib' 2>/dev/null || profile_python="uv run --no-project --python 3.11 python"
 commands=("python3 scripts/check_docs.py"
+          "python3 scripts/check_workflows.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_workflows.py"
           "python3 -B -m unittest scripts.test_local_gate_report"
           "python3 scripts/check_ledger_summary.py"
           "python3 -B -m unittest discover -s scripts -p test_check_ledger_summary.py"
@@ -69,6 +71,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
           "python3 scripts/check_counting_edges.py"
           "python3 -B -m unittest discover -s scripts -p test_check_counting_edges.py"
+          "python3 scripts/check_sys_transfer_launches.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_sys_transfer_launches.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
@@ -101,6 +105,7 @@ else
              "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"
              "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"
+             "uv run --no-project --python 3.11 --script tests/interp/check_family_tags.py"
              "python3 tests/interp/check_example_mismatches.py"
              "lake env lean --run tests/interp/ReshapeOrder.lean"
              "python3 tests/interp/fixtures/vector_add_cases.py --check"
@@ -354,15 +359,16 @@ else
              "python3 -B bench/dist/moe/moe_reduce_rs/Proofs/check_host_rounds.py")
   commands+=("lake build bench.dist.moe.moe_reduce_rs.Proofs.CounterRepair bench.dist.moe.moe_reduce_rs.Contract bench.dist.moe.moe_reduce_rs.Proofs.Inv bench.dist.moe.moe_reduce_rs.Proofs.InvStep bench.dist.moe.moe_reduce_rs.Proofs.InvFire bench.dist.moe.moe_reduce_rs.Proofs.Distributed bench.dist.moe.moe_reduce_rs.Proofs.Negatives tests.lean.dist.D4MoeReduceRS"
              "python3 -B bench/dist/moe/moe_reduce_rs/check_sources.py --repair-controls")
-  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource"
+  commands+=("lake build bench.dist.moe.moe_reduce_ar.Kernels bench.dist.moe.moe_reduce_ar.OriginalRace bench.dist.moe.moe_reduce_ar.Proofs.Reference bench.dist.moe.moe_reduce_ar.Proofs.Producer bench.dist.moe.moe_reduce_ar.Proofs.CounterRepair bench.dist.moe.moe_reduce_ar.Proofs.SourceRace bench.dist.moe.moe_reduce_ar.Proofs.RepairedProtocol bench.dist.moe.moe_reduce_ar.Proofs.RepairedSourceConsumer bench.dist.moe.moe_reduce_ar.Proofs.RepairedDistributed bench.dist.moe.moe_reduce_ar.Proofs.Negatives bench.dist.moe.moe_reduce_ar.Proofs.RawSoundBarrier bench.dist.moe.moe_reduce_ar.Proofs.UnifiedCompiled bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumer bench.dist.moe.moe_reduce_ar.Proofs.ScaledConsumerProofs tests.lean.dist.D5MoeReduceAR tests.lean.dist.D5RepairedSource tests.lean.dist.D5RestCompiled"
              "python3 bench/dist/moe/moe_reduce_ar/check_sources.py")
   commands+=("lake build bench.dist.moe.allgather_group_gemm.Kernels"
              "python3 bench/dist/moe/allgather_group_gemm/check_sources.py")
   commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels"
              "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration"
-             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter tests.lean.dist.D2V2FiniteLoopAdapter")
-  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels"
+             "lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanBridge tests.lean.dist.D2V2FiniteLoopAdapter")
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.Routing bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedModel bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.OriginalRace tests.lean.dist.D3RepairedModel"
              "python3 bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py")
+  commands+=("lake build bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.K11FlagReuse tests.lean.dist.D3K11FlagReuse")
   commands+=("lake build bench.dist.moe.all_to_all_single_2d.Kernels bench.dist.moe.all_to_all_single_2d.Proofs.Layout bench.dist.moe.all_to_all_single_2d.Proofs.HostBarrier bench.dist.moe.all_to_all_single_2d.Proofs.SourceBridge bench.dist.moe.all_to_all_single_2d.Proofs.SingleCall bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse bench.dist.moe.all_to_all_single_2d.Proofs.Negatives bench.dist.moe.all_to_all_single_2d.Contract tests.lean.dist.D1AllToAllSingle2D"
              "python3 bench/dist/moe/all_to_all_single_2d/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T02.Kernels bench.dist.tutorials.T02.Correct bench.dist.tutorials.T02.OriginalRace tests.lean.dist.Tutorial02SourceBridge"
@@ -382,7 +388,7 @@ else
              "lake build bench.dist.tutorials.T04.Proofs.QuietBalance bench.dist.tutorials.T04.Proofs.HostReadPoint tests.lean.dist.Tutorial04HostRead bench.dist.tutorials.T04.Proofs.HostRow bench.dist.tutorials.T04.Proofs.HostRowQuiet tests.lean.dist.Tutorial04HostRow bench.dist.tutorials.T04.Proofs.IssuerQuiet bench.dist.tutorials.T04.Proofs.HostGeometry tests.lean.dist.Tutorial04IssuerQuiet tests.lean.dist.Tutorial04Prepared bench.dist.tutorials.T04.Proofs.QuietHost bench.dist.tutorials.T04.Proofs.HostRace bench.dist.tutorials.T04.Proofs.QuietRaceFree"
              "lake build bench.dist.tutorials.T04.Proofs.RepairedSource bench.dist.tutorials.T04.Proofs.SignalBeforeDelivery tests.lean.dist.Tutorial04Repaired"
              "lake build bench.dist.tutorials.T04.Proofs.LocalHelpers tests.lean.dist.Tutorial04LocalHelpers"
-             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid"
+             "lake build bench.dist.tutorials.T04.Proofs.HostReturnGrid bench.dist.tutorials.T04.Contract bench.dist.tutorials.T04.Correct tests.lean.dist.Tutorial04FullGrid tests.lean.dist.Tutorial04HostReturnGrid bench.dist.tutorials.T04.Proofs.WholeLaunch bench.dist.tutorials.T04.Proofs.WholePath bench.dist.tutorials.T04.Proofs.WholeView bench.dist.tutorials.T04.Proofs.WholeStage bench.dist.tutorials.T04.Proofs.WholeStageCopy bench.dist.tutorials.T04.Proofs.WholeInit bench.dist.tutorials.T04.Proofs.WholeSim bench.dist.tutorials.T04.Proofs.WholeCorrect bench.dist.tutorials.T04.Proofs.WholeDrop tests.lean.dist.Tutorial04WholeLaunch"
              "python3 bench/dist/tutorials/T04/check_sources.py")
   commands+=("lake build bench.dist.tutorials.T05.Client"
              "lake build bench.dist.tutorials.T05.Correct"
@@ -532,6 +538,7 @@ concurrent() {
     "uv run --no-project --python 3.11 --script tests/interp/check_family_b2.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c1.py"|\
     "uv run --no-project --python 3.11 --script tests/interp/check_family_c2.py"|\
+    "uv run --no-project --python 3.11 --script tests/interp/check_family_tags.py"|\
     "python3 tests/interp/check_example_mismatches.py"|"lake env lean --run tests/interp/ReshapeOrder.lean"|\
     "python3 tests/interp/fixtures/vector_add_cases.py --check"|"python3 tests/interp/fixtures/tensor_examples.py --check"|\
     *"unittest discover -s scripts -p test_fp_*.py") return 0 ;;

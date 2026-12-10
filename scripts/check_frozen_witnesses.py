@@ -83,6 +83,23 @@ PROP_PREMISE_EXEMPT = types.MappingProxyType({
         'appendixHandoffEdges quantifies over cmp in [.eq, .ge] to cover both wait readings.',
     ('VeriTile.Tests.ScopeCheckTutorial01.original_handoffs', 'VeriTile.Tests.FrozenScopeTutorial01.originalHandoffsUnsynchronized'):
         'originalHandoffsUnsynchronized quantifies over cmp in [.eq, .ge] to cover both wait readings.',
+    ('VeriTile.Bench.T04.hostReturn_dispatch_correct', 'VeriTile.Tests.Tutorial04HostReturnGrid.dispatch_3rank_hostReturn'):
+        'dispatch_3rank_hostReturn takes the premise orders: per-rank B3(b) same_rank_current_stream_order '
+        'on joinUse false d for every d : Fin 3, a registered semantic trust assumption (Admitted and the '
+        'opaque ordered). HostReturnGrid.joinUse_admitted proves the Admitted half; ordered is opaque, so '
+        'Lean has no closed instance (owner, sign package T04 question S3 (a), 2026-12-10).',
+    ('VeriTile.Bench.T04.hostReturn_combine_correct', 'VeriTile.Tests.Tutorial04HostReturnGrid.combine_and_roundtrip_3rank_hostReturn'):
+        'combine_and_roundtrip_3rank_hostReturn takes the premises ordersD and ordersC: per-rank B3(b) '
+        'same_rank_current_stream_order on joinUse false d and joinUse true d for every d : Fin 3, a '
+        'registered semantic trust assumption (Admitted and the opaque ordered). '
+        'HostReturnGrid.joinUse_admitted proves the Admitted half; ordered is opaque, so Lean has no '
+        'closed instance (owner, sign package T04 question S3 (a), 2026-12-10).',
+    ('VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct', 'VeriTile.Tests.D1AllToAllSingle2D.single_call_3rank_ownRank_client'):
+        'single_call_3rank_ownRank_client takes the premise hOrder: per-rank B3(b) '
+        'same_rank_current_stream_order on HostBarrier.midStreamUse r for every r : Fin 3, a registered '
+        'semantic trust assumption (Admitted and the opaque ordered). '
+        'VeriTile.Tests.D1AllToAllSingle2D.midStreamUse_checked proves the Admitted half; ordered is opaque, '
+        'so Lean has no closed instance (owner, sign package D1 question S2 (a), 2026-12-10).',
 })
 
 LEAN = r'''
