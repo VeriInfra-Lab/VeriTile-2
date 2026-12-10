@@ -429,6 +429,129 @@ def verify_elaboration(module, fixture):
     # V2 is retained and audited for source/ABI correspondence but is explicitly
     # deferred from the typed #183/#1097 root inventory by decision cj (#1139).
 
+V2_WHILE_BLOCK = '''if count > 0:
+    left = 0
+    right = nsplits
+    while left < right:
+        mid = (left + right) // 2
+        mid_val = tl.load(store_offset + mid)
+        if mid_val <= start_token:
+            left = mid + 1
+        else:
+            right = mid
+    curr_task_idx = tl.maximum(0, left - 1)
+    cur_token_pos = start_token
+
+    while cur_token_pos < end_token and curr_task_idx < nsplits:
+        task_base_token = tl.load(store_offset + curr_task_idx)
+        task_num_tokens = tl.load(output_splits + curr_task_idx)
+        task_end_token_global = task_base_token + task_num_tokens
+        chunk_start = tl.maximum(cur_token_pos, task_base_token)
+        chunk_end = tl.minimum(end_token, task_end_token_global)
+        valid_chunk_len = chunk_end - chunk_start
+
+        if valid_chunk_len > 0:
+            in_split_offset = chunk_start - task_base_token
+            read_base = tl.load(source_offset + curr_task_idx)
+            read_ptr = tl.cast(read_base + in_split_offset, tl.int64) * token_len_i64
+            write_ptr = tl.cast(task_base_token + in_split_offset, tl.int64) * token_len_i64
+            chunk_size_bytes = tl.cast(valid_chunk_len, tl.int64) * token_len_bytes_i64
+            if rank_in_row:
+                peer = curr_task_idx % M
+            else:
+                peer = curr_task_idx // M
+            libshmem_device.getmem_nbi_block(recv_data + write_ptr, send_data + read_ptr, chunk_size_bytes, peer)
+            cur_token_pos += valid_chunk_len
+        curr_task_idx += 1
+'''
+
+V2_ADAPTER_REQUIRED_SNIPPETS = [
+    'def bsearchFuel (d : Nat) : Nat :=\n  if d = 0 then 0 else Nat.log2 d + 1',
+    'def bsearchFixedCap : Nat := 31',
+    'def cursorFuel (currTaskIdx nsplits : Nat) : Nat :=\n  nsplits - currTaskIdx',
+    'def binarySearchWhile (storeOffsetRegion : Region .int) (storeOffsetBase : Nat) : WhileLoop where\n'
+    '  cond := .lt .nat .nil (.ref .nat [] "left") (.ref .nat [] "right")\n'
+    '  body := [\n'
+    '    .assign .nat [] "mid"\n'
+    '      (.floorDiv .nat .nil\n'
+    '        (.add .nat .nil (.ref .nat [] "left") (.ref .nat [] "right"))\n'
+    '        (.constNat 2)),\n'
+    '    .assign .int [] "mid_val"\n'
+    '      (.load .int\n'
+    '        (.region storeOffsetRegion (.add .nat .nil (.constNat storeOffsetBase) (.ref .nat [] "mid")))\n'
+    '        .none),\n'
+    '    .ifThenElse\n'
+    '      (.le .int .nil (.ref .int [] "mid_val") (.ref .int [] "start_token"))\n'
+    '      [.assign .nat [] "left" (.add .nat .nil (.ref .nat [] "mid") (.constNat 1))]\n'
+    '      [.assign .nat [] "right" (.ref .nat [] "mid")]\n'
+    '  ]',
+    '  cond :=\n    .boolAnd .nil\n'
+    '      (.lt .int .nil (.ref .int [] "cur_token_pos") (.ref .int [] "end_token"))\n'
+    '      (.lt .nat .nil (.ref .nat [] "curr_task_idx") (.ref .nat [] "nsplits"))',
+    '    .assign .nat [] "curr_task_idx"\n'
+    '      (.add .nat .nil (.ref .nat [] "curr_task_idx") (.constNat 1))\n  ]',
+    'def v2BridgeStmts : List Stmt := [\n'
+    '  .assign .nat [] "curr_task_idx" (.sub .nat .nil (.ref .nat [] "left") (.constNat 1)),\n'
+    '  .assign .int [] "cur_token_pos" (.ref .int [] "start_token")\n]',
+    '| .cpuSpinPoll _ _, _ =>\n      .error (.unsupportedWhileShape',
+    '| .mutatedBinarySearchNoPlusOne _ _, _ =>\n      .error (.unsupportedWhileShape',
+    '| .mutatedCursorMissingIncrement, _ =>\n      .error (.unsupportedWhileShape',
+]
+
+
+def verify_v2_while_loops(source, adapter):
+    """Tie V2's exact two data-dependent runtime while loops (D2:426 and D2:436)
+    in all_to_all_vdev_2d_offset.py to Proofs/V2FiniteLoopAdapter.lean."""
+    functions = {fn.name: fn for fn in ast.parse(source).body if isinstance(fn, ast.FunctionDef)}
+    v2_fn = functions[V2]
+    whiles = [node for node in ast.walk(v2_fn) if isinstance(node, ast.While)]
+    require(len(whiles) == 2, f'{V2}: expected exactly 2 runtime while loops, found {len(whiles)}')
+    expected_block = ast.parse(V2_WHILE_BLOCK).body[0]
+    matching_ifs = [stmt for stmt in v2_fn.body if isinstance(stmt, ast.If)
+                    and tree(stmt) == tree(expected_block)]
+    require(len(matching_ifs) == 1,
+            f'{V2}: D2:423-457 binary-search + cursor while block differs from adapter source tie')
+    # Confirm V2 host CPU spin polls remain present in host wrapper (refused by adapter).
+    host_v2 = functions['all_to_all_v_offset_op_v2']
+    host_whiles = [node for node in ast.walk(host_v2) if isinstance(node, ast.While)]
+    require(len(host_whiles) == 2, 'all_to_all_v_offset_op_v2: expected 2 host CPU polling while loops')
+    for snippet in V2_ADAPTER_REQUIRED_SNIPPETS:
+        require(snippet in adapter, f'V2FiniteLoopAdapter.lean: missing tied definition/snippet: {snippet!r}')
+
+
+def v2_while_rejection_controls(source, adapter):
+    """Verify mutating either V2 while loop in Python or the Lean adapter breaks the check."""
+    py_mutations = [
+        source.replace('left = mid + 1', 'left = mid', 1),
+        source.replace('while left < right:', 'while left <= right:', 1),
+        source.replace('while cur_token_pos < end_token and curr_task_idx < nsplits:',
+                       'while cur_token_pos < end_token or curr_task_idx < nsplits:', 1),
+        source.replace('            curr_task_idx += 1\n', '            pass\n', 1),
+    ]
+    for mutated in py_mutations:
+        require(mutated != source, 'V2 while Python mutation no longer applies')
+        try:
+            verify_v2_while_loops(mutated, adapter)
+        except ValueError:
+            continue
+        raise AssertionError('V2 while Python mutation unexpectedly accepted')
+    lean_mutations = [
+        adapter.replace('def bsearchFixedCap : Nat := 31', 'def bsearchFixedCap : Nat := 30', 1),
+        adapter.replace('[.assign .nat [] "left" (.add .nat .nil (.ref .nat [] "mid") (.constNat 1))]',
+                        '[.assign .nat [] "left" (.ref .nat [] "mid")]', 1),
+        adapter.replace('def cursorFuel (currTaskIdx nsplits : Nat) : Nat :=\n  nsplits - currTaskIdx',
+                        'def cursorFuel (currTaskIdx nsplits : Nat) : Nat :=\n  nsplits', 1),
+        adapter.replace('| .cpuSpinPoll _ _, _ =>', '| .otherWhile "cpu", _ =>', 1),
+    ]
+    for mutated in lean_mutations:
+        require(mutated != adapter, 'V2 while Lean adapter mutation no longer applies')
+        try:
+            verify_v2_while_loops(source, mutated)
+        except ValueError:
+            continue
+        raise AssertionError('V2 while Lean adapter mutation unexpectedly accepted')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
@@ -437,6 +560,7 @@ def main():
     repaired = (HERE / 'all_to_all_vdev_2d_offset_fixed.py').read_bytes().decode('utf-8')
     module = (HERE / 'Kernels.lean').read_text()
     fixture = (HERE / 'SourceCases.lean.in').read_text()
+    adapter = (HERE / 'Proofs' / 'V2FiniteLoopAdapter.lean').read_text()
     quotation = module + '\n' + fixture
     verify(source, quotation)
     bm = historical_bm(source)
@@ -447,9 +571,12 @@ def main():
     repair_rejection_controls(source, bm, quotation)
     cw_rejection_controls(source, repaired, quotation)
     verify_typed_tails(source, bm, module)
+    verify_v2_while_loops(source, adapter)
+    v2_while_rejection_controls(source, adapter)
     if args.elaboration:
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
+    print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 8 mutation controls passed.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 

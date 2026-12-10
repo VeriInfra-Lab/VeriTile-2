@@ -76,9 +76,16 @@ private def dot {m k n : Nat} : (batch : TileShape) →
   | _ :: tail, a, b, acc, (h,i) =>
     dot tail (fun j => a (h,j)) (fun j => b (h,j)) (fun j => acc (h,j)) i
 
-private def ieeeDot (o : DotOptions) : Bool :=
+-- Casts are exact on this carrier, so an `out_dtype` only has to name the dot's
+-- floating result channel: `out` for a typed dot, otherwise FP32 or FP16, the float
+-- `out_dtype` values Triton's `semantic.dot` accepts (it rejects BF16).
+private def ieeeDot (o : DotOptions) (out : Option FloatDType := none) : Bool :=
   (o.inputPrecision.isNone || o.inputPrecision == some "ieee") &&
-  o.allowTF32 != some true && o.maxNumImpreciseAcc.isNone && o.outDType.isNone
+  o.allowTF32 != some true && o.maxNumImpreciseAcc.isNone &&
+  match o.outDType, out with
+  | none, _ => true
+  | some d, some f => d == f.toTileDType
+  | some d, none => d == .fp32 || d == .fp16
 
 /-- Host binary64 approximation. All floating channels use the same precision.
 Reductions accumulate in ascending lane order. Optional operations outside
@@ -114,13 +121,25 @@ def algebra : CAlgebra Float where
   dotWithOptions := fun _ o {batch} {_} {_} {_} a b =>
     if ieeeDot o then some (dot batch a b (fun _ => 0)) else none
   dotTyped := fun _ l r out o {batch} {_} {_} {_} a b => do
-    guard (ieeeDot o)
+    guard (ieeeDot o out)
     return fun i => Structural.ofFloat out (dot batch (fun j => Structural.toFloat l (a j))
       (fun j => Structural.toFloat r (b j)) (fun _ => 0) i)
   dotAcc := fun _ l r out o {batch} {_} {_} {_} a b acc => do
-    guard (ieeeDot o)
+    guard (ieeeDot o out)
     return fun i => Structural.ofFloat out (dot batch (fun j => Structural.toFloat l (a j))
       (fun j => Structural.toFloat r (b j)) (fun j => Structural.toFloat out (acc j)) i)
+
+-- A dot `out_dtype` is accepted when it names the typed result channel, and rejected otherwise.
+#guard ((algebra.dotTyped none .fp16 .fp16 .fp16 { outDType := some .fp16 } (batch := [])
+    (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).map
+    (fun v => Structural.toFloat .fp16 (v (0, 0, ())))) == some (6 : Float)
+#guard (algebra.dotTyped none .fp16 .fp16 .fp32 { outDType := some .fp16 } (batch := [])
+    (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).isNone
+-- An untyped dot accepts an FP16 `out_dtype` but not BF16, which Triton rejects.
+#guard (algebra.dotWithOptions none { outDType := some .fp16 } (batch := [])
+    (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).isSome
+#guard (algebra.dotWithOptions none { outDType := some .bf16 } (batch := [])
+    (m := 1) (k := 2) (n := 1) (fun _ => (1.5 : Float)) (fun _ => (2 : Float))).isNone
 
 /-- Direct BF16 encoding of a host value, including the sign of zero. -/
 def bf16Bits (x : Float) : Nat :=

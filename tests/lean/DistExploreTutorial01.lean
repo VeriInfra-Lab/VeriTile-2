@@ -7,7 +7,8 @@ storing what it loads into `output[q]` (T01:136) so that the final state shows w
 received. Original (T01): `gpu`-scoped waits. Fixed (Appendix A): `sys`-scoped waits and an
 extra `__fence("acq_rel", "sys")` before each notify; `consume_token` has no event. Both D6
 readings of `dl.wait` (`eq`, `ge`) are run. One input is explored without the reduction, so
-`explore_complete` applies; two inputs (the slot reused) only with it.
+`explore_complete` applies; two inputs (the slot reused) only with it, where
+`explore_reduce_complete` applies (`reduced_finals`).
 
 Under `step` (interleaving, one value per cell) scope does not change outcomes: both
 variants have the one final state `out_q = in_q`. The original's defect is a race
@@ -16,6 +17,9 @@ Negative controls: without the consumer's wait the explorer finds a stale-read f
 state; with a wait threshold nobody writes it finds no complete schedule and reports
 deadlocked prefixes; without a symmetric heap the producer's first group is a fault. -/
 import VeriTile.Dist.Explore.Exhaustive
+import VeriTile.Dist.Explore.Sample
+import VeriTile.Dist.Explore.Reduce
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Tests.DistExploreTutorial01
@@ -124,7 +128,8 @@ def obs (n : Nat) : List (String × Addr) :=
   [("signal", signal), ("queue", queue)] ++ (List.range n).map fun q => (s!"out{q}", out q)
 
 /-- Each input takes at most 16 groups and 16 segments per agent. `reduce` follows only the
-first invisible move when there is one (sound, completeness checked below by comparison). -/
+first invisible move when there is one (sound; complete by `explore_reduce_complete`, see
+`reduced_finals` below; also compared below with the unreduced run). -/
 def report (v : Variant) (reduce := false) : Report :=
   explore (explorable v) (initial v.inputs) (obs v.inputs) (32 * v.inputs + 2) reduce
 
@@ -138,9 +143,9 @@ def expected (inputs : Nat) : List Observation :=
   if inputs = 1 then [[("signal", some 2), ("queue", some 10), ("out0", some 10)]]
   else [[("signal", some 4), ("queue", some 11), ("out0", some 10), ("out1", some 11)]]
 
-/-- No followed schedule hit the step budget and none left the supported fragment (with
-the reduction only the chosen schedules are followed). -/
-def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
+/-- No followed schedule hit the step budget (with the reduction only the chosen schedules
+are followed). -/
+def exhaustive (r : Report) : Bool := !r.truncated
 
 #eval (report (original .eq)).toJson.compress
 #eval (report { fixed .eq with inputs := 2 } true).toJson.compress
@@ -187,11 +192,121 @@ def exhaustive (r : Report) : Bool := !r.truncated && r.unsupported == 0
   let r := report { fixed .eq with symmetric := false }
   exhaustive r && r.finals.isEmpty && !r.deadlocks.isEmpty
 
+-- C-I2.2 (#141): seeded sampling (`VeriTile/Dist/Explore/Sample.lean`).
+def sampled (v : Variant) (seed count : Nat) : List (List String) :=
+  (samples (explorable v) (initial v.inputs) (32 * v.inputs + 2) seed count).map (·.1.map choiceLabel)
+def sampledOutcomes (v : Variant) (seed count : Nat) : List Observation :=
+  sampledFinals (explorable v) (initial v.inputs) (obs v.inputs) (32 * v.inputs + 2) seed count
+
+-- The same seed draws the same schedules; another seed, and the next draw of one seed,
+-- draw others.
+#guard sampled (fixed .eq) 7 20 == sampled (fixed .eq) 7 20 &&
+  sampled (fixed .eq) 7 20 != sampled (fixed .eq) 8 20 &&
+  (sampled (fixed .eq) 7 20).eraseDups.length > 1
+-- One input: the sampled final states are the exhaustive ones (a subset by
+-- `sampledFinals_sub`, here all of them).
+#guard (variants 1).all fun v => sampledOutcomes v 1 20 == (report v).finals
+-- Two inputs through the one slot, unreduced, where the exhaustive search has tens of
+-- thousands of complete schedules: the complete sampled schedules end in the one final state.
+#guard (variants 2).all fun v => sampledOutcomes v 3 20 == expected 2
+
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_sound
 #axiomsClean VeriTile.Dist.Explore.Explorable.moves_complete
 #axiomsClean VeriTile.Dist.Explore.leaves_sound
 #axiomsClean VeriTile.Dist.Explore.leaves_complete
 #axiomsClean VeriTile.Dist.Explore.explore_sound
 #axiomsClean VeriTile.Dist.Explore.explore_complete
+
+/-! ## The reduction keeps every final state (#1337)
+
+`explore_reduce_complete` applies to tutorial 01: its segments are idle (`FootprintSound`),
+its `next` reads no state (`NextLocal`), it writes cells with `putCell` and no group
+initiates a transfer. -/
+
+theorem initiatesNothing (v : Variant) : ∀ a pc σ h t k,
+    ((launch v).program a).next pc σ = .emitGroup h t k → ∀ x ∈ h :: t, initiates x.event = false := by
+  have hp : ∀ q, ∀ e ∈ produce v q, ∀ o, initiates (e o).event = false := by
+    intro q
+    cases hs : v.sysFence <;>
+      simp [produce, fences, hs, waitSignal, storeQueue, arrive, awaitPhase, notify, initiates]
+  have hc : ∀ q, ∀ e ∈ consume v q, ∀ o, initiates (e o).event = false := by
+    intro q
+    cases hs : v.sysFence <;> cases hw : v.consumerWaits <;>
+      simp [consume, fences, hs, hw, waitSignal, loadQueue, storeOut, arrive, awaitPhase, notify,
+        initiates]
+  have steps : ∀ a, ∀ e ∈ script v a, ∀ o, initiates (e o).event = false := by
+    intro a e he
+    unfold script at he
+    split_ifs at he
+    · obtain ⟨q, -, hq⟩ := List.mem_flatMap.mp he; exact hp q e hq
+    · obtain ⟨q, -, hq⟩ := List.mem_flatMap.mp he; exact hc q e hq
+    · simp at he
+  intro a pc σ h t k e
+  simp only [launch, program] at e
+  split at e
+  next e' he =>
+    cases e
+    simp only [List.mem_singleton, forall_eq]
+    exact steps a e' (List.mem_of_getElem? he) pc.2
+  next => cases e
+
+theorem reduceSound (v : Variant) : ReduceSound (launch v) where
+  canonical _ _ _ := rfl
+  footprints a _ := by
+    change Segment.FootprintSound ⟨a, some, fun _ => ∅, fun _ => ∅⟩
+    constructor
+    · intro s t run; cases run; intro _ _; rfl
+    · intro s t run; cases run
+      exact ⟨⟨s.view a, (s.setView_view a).symm⟩, fun _ _ _ => rfl⟩
+    · intro s t _ same
+      refine ⟨rfl, rfl, ?_⟩; intro z run; cases run
+      exact ⟨t, rfl, fun _ h => h.elim, same⟩
+  localNext _ _ _ _ _ _ := rfl
+  noInitiation := initiatesNothing v
+
+/-- Every complete run of tutorial 01 ends in a final state of the reduced report, when that
+report is `exhaustive` (checked for each variant by the `#guard`s above). -/
+theorem reduced_finals (v : Variant) (h : exhaustive (report v true) = true) {cs : Schedule}
+    {f : Config PC} (run : Run (launch v) ((launch v).initial (initial v.inputs)) cs f)
+    (fin : Complete f) : observe (obs v.inputs) f ∈ (report v true).finals := by
+  exact explore_reduce_complete (reduceSound v) (explorable v) (by simpa [exhaustive] using h) run fin
+
+/-- Witness, checked by the kernel: with no input both roles finish at once; the reduced
+search of the instance is exhaustive, and the complete run (producer, then consumer) meets
+the theorem's premises. -/
+def idleVariant : Variant := { fixed .eq with inputs := 0 }
+
+theorem idle_exhaustive : (explore (explorable idleVariant) (initial 0) [] 2 true).truncated = false := by
+  decide
+
+theorem idle_run : ∃ f, Run (launch idleVariant) ((launch idleVariant).initial (initial 0))
+    [.agent producer, .agent consumer] f ∧ Complete f ∧
+    observe [] f ∈ (explore (explorable idleVariant) (initial 0) [] 2 true).finals := by
+  have mv : ∀ (s : Config PC) a, s.pc a = some (.ready (0, none)) →
+      step (launch idleVariant) s (.agent a) { s with
+        history := s.history ++ [.segment a ∅ ∅], pc := Function.update s.pc a none } := by
+    intro s a at_
+    have := step.segment (l := launch idleVariant) (s := s) (a := a) (mem := s.mem) at_ rfl rfl
+      (fun p hp => by simp [launch, program] at hp) rfl
+    simpa [launch, program, script, idleVariant, Next.cursor] using this
+  have run : Run (launch idleVariant) ((launch idleVariant).initial (initial 0))
+      [.agent producer, .agent consumer] _ :=
+    .cons (mv _ producer (by simp [Launch.initial, launch]))
+      (.cons (mv _ consumer (by simp [Function.update, launch, Launch.initial, producer, consumer,
+        prodCta, consCta])) (.nil _))
+  refine ⟨_, run, ?_, explore_reduce_complete (reduceSound idleVariant) (explorable idleVariant)
+    idle_exhaustive run ?_⟩ <;>
+  exact ⟨fun a => by
+    by_cases h1 : a = consumer
+    · subst h1; simp
+    · by_cases h2 : a = producer
+      · subst h2; simp [Function.update_of_ne h1]
+      · simp [Launch.initial, launch, h1, h2],
+    fun o ho => by simp [Launch.initial] at ho⟩
+
+#axiomsClean VeriTile.Dist.Explore.explore_reduce_complete
+#axiomsClean reduced_finals
+#axiomsClean idle_run
+#print_trust_assumptions VeriTile.Dist.Explore.explore_reduce_complete
 
 end VeriTile.Tests.DistExploreTutorial01

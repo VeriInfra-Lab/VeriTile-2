@@ -147,6 +147,13 @@ host-side utilities, for example `nvshmem_barrier_all_on_stream` and
 row, with one exception: section 5.9 has a row for the on-stream world
 barrier, which tutorial 06 needs (#721, decision of 2026-12-03).
 
+Section 5.10 (UNSIGNED, #1362) adds rows for the base TileLang
+synchronization calls that census root 9 uses and #89 admits
+(`mbarrier_arrive`, `mbarrier_expect_tx`, `mbarrier_wait_parity`, `tma_copy`
+with `barrier=`, `sync_threads`, `named_barrier_arrive`, `ws`). They were
+not enumerated, are not in the total above and stay out of section 8 until
+the owner signs them.
+
 ## 3. Sources
 
 Paths with prefix `TD:` are in Triton-distributed at `7908e4e`; paths with
@@ -159,7 +166,9 @@ E-TS18 and E-TS19 were read on 2026-11-21, from the page as served that day
 and from new clones at the two TileScale commits. TR-SEM, E-TR2 and E-TR3 were
 read on 2026-11-30 from the raw file at the `v3.5.1` commit; the `core.py`
 lines of E-TR3 and the TD-LEC lines of E-TD19 were read on 2026-12-01, the
-latter from a clone at `7908e4e`.
+latter from a clone at `7908e4e`. Paths with prefix `TL:` are in TileLang at `35850c06`
+(full hash `35850c06875bcc84751417982bf7b4d662bafdbc`); they were read on
+2026-12-09 from a clone at that commit, for section 5.10 (UNSIGNED, #1362).
 
 | ID | Source |
 | --- | --- |
@@ -190,6 +199,11 @@ latter from a clone at `7908e4e`.
 | TS9-BUILTIN | `TS9:tilelang/language/builtin.py` (docstring of `sync_threads` at lines 702–703; parameters of `ld` at lines 1015–1023; `barrier_blocks` and `sync_blocks` at lines 981–997; `sync_warp` at lines 1082–1083) |
 | TS9-COMMON | `TS9:tilelang/language/distributed/common.py` (parameters and docstrings of the waits at lines 130–157) |
 | TS9-DEEPEP | `TS9:examples/distributed/deepseek_deepep/deepep.md`, line 190 |
+| TL-BUILTIN | `TL:tilelang/language/builtin.py`, docstrings at lines 457–527 and 963–998 |
+| TL-COPY | `TL:tilelang/language/copy_op.py`, docstring of `tma_copy` at lines 232–283 |
+| TL-ALLOC | `TL:tilelang/language/allocate.py`, docstring of `alloc_barrier` at lines 193–208 |
+| TL-WS | `TL:tilelang/cuda/language/warpgroup.py`, docstring of `WarpSpecialize` at lines 19–38 and the alias `ws` at line 60 |
+| TL-INSTR | `TL:docs/programming_guides/instructions.md`, lines 225 and 268–271 |
 | NV-MM | NVSHMEM 3.6.5, Memory Model: <https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/mem-model.html> |
 | NV-ORD | NVSHMEM 3.6.5, Memory Ordering: <https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/ordering.html> |
 | NV-RMA | NVSHMEM 3.6.5, Remote Memory Access: <https://archive.docs.nvidia.com/nvshmem/api/3.6.5/gen/api/rma.html> |
@@ -771,6 +785,59 @@ are explicitly release-note evidence, not version-tagged API pages.
   front end reads a bare integer literal operand of an atomic add this way
   (#766).
 
+### 4.6 Base TileLang
+
+Read on 2026-12-09 for section 5.10 (UNSIGNED, #1362), from a clone at
+`35850c06875bcc84751417982bf7b4d662bafdbc`. Only docstrings and the
+programming guide are used (section 1).
+
+- **E-TL1** (TL-BUILTIN, lines 498–507). `mbarrier_arrive(mbarrier,
+  cta_id=None)`: "Arrive at memory barrier." `cta_id` is "The peer CTA rank in
+  cluster to arrive at. (Only valid for cluster barriers) If not provided, will
+  arrive on current CTA's barrier."
+- **E-TL2** (TL-BUILTIN, lines 516–527). `mbarrier_expect_tx(mbarrier, tx)`:
+  "Set expected transaction count for memory barrier." `tx`: "The expected
+  transaction count".
+- **E-TL3** (TL-BUILTIN, lines 457–493). `mbarrier_wait_parity(mbarrier,
+  parity)`: "Wait for memory barrier parity condition." `parity`: "The parity
+  value to wait for". Its example waits `T.mbarrier_wait_parity(mbars[1], ko ^
+  1)` with the comment "Producer waits for consumer to finish previous
+  iteration", copies, arrives with "Producer signals data ready", and the
+  consumer waits with "Consumer waits for producer data". No memory order is
+  stated.
+- **E-TL4** (TL-COPY, lines 232–283). `tma_copy(src, dst, *, barrier=None,
+  cluster_mask=None, leader_scope_threads=None, …)`: "TMA copy with
+  user-managed synchronization. For **loads** (global -> shared): issues
+  expect_tx + tma_load (no wait). Unlike T.copy() which emits a full
+  synchronous TMA sequence (arrive + load + wait), T.tma_copy() emits only the
+  producer part (expect_tx + tma_load)." (lines 244–246). The call thus adds an
+  expected transaction count and a load, and no arrival; A19 reads the load's
+  bytes as counted in the phase and the call as no arrival, so the arrive count
+  of root 9's full barriers stays 128. `barrier`: "Required for loads (global ->
+  shared). Not needed for stores. The TMA load will arrive at this barrier with
+  expected byte count. The user must wait on the same barrier via
+  T.mbarrier_wait_parity()." `leader_scope_threads`: "Number of threads in
+  each TMA leader-election scope (e.g., 32 for per-warp). Defaults to the
+  thread extend in the current context if not specified."
+- **E-TL5** (TL-INSTR, line 225). "`T.sync_threads([barrier_id,
+  arrive_count])`: Block-wide barrier (`__syncthreads()`)." This is the text
+  that D8 asks for: it ties the call without operands to `__syncthreads`.
+- **E-TL6** (TL-BUILTIN, lines 963–998). `sync_threads(barrier_id=None,
+  arrive_count=None)`: "Synchronize all threads in a block." for every form.
+  `named_barrier_arrive(barrier_id, thread_count)`: "CTA named barrier one-sided
+  arrive (bar.arrive)", explained against `bar.sync` and ending with "Lowers
+  to:" an inline `bar.arrive`. By section 1 such a docstring gives its row
+  nothing.
+- **E-TL7** (TL-INSTR, lines 268–271). "Barriers: `T.alloc_barrier(arrive_count)`.
+  Parity ops: `T.mbarrier_wait_parity(barrier, parity)`,
+  `T.mbarrier_arrive(barrier)`. Expect tx: `T.mbarrier_expect_tx(...)`". TL-ALLOC
+  (lines 193–208): `alloc_barrier(arrive_count)` gives "The number of threads
+  that need to arrive at each barrier".
+- **E-TL8** (TL-WS, lines 19–38 and 60). `ws = WarpSpecialize`, "Tools to
+  construct a warp group frame", with the examples "`T.ws(0) -> if tx < 128`",
+  "`T.ws(1) -> if tx >= 128 and tx < 256`", "`T.ws(0, 1) -> …`" and
+  "`T.ws(-1) -> runs on every thread, so no condition is emitted`".
+
 ## 5. Tables
 
 Row key: section and primitive name. `undocumented` in the `Evidence` column
@@ -1087,6 +1154,27 @@ and, for precondition (d), the `.global` reach gap and the delivery-wait route,
 | Basis, NVLink direct load/store path | As read, connectivity `NVSHMEMI_JOB_GPU_LDST_ATOMICS` or `NVSHMEMI_JOB_GPU_LDST` (direct load/store, for example NVLink only) is below `NVSHMEMI_JOB_GPU_LDST_REMOTE_ATOMICS`, so the kernel skips the quiet, and it also skips the consistency step. A put is then the issuing kernel's own stores, and its completion rests on the kernel boundary: the barrier kernel starts only after the kernels stream-ordered before it have ended (I). E-NV13 states global visibility on systems with only NVLink. Not claimed: E-NV29 does not state its fabric. The owner decided on 2026-12-04 (list bh, option (ii)) that the rule makes no claim for runs whose connectivity is `NVSHMEMI_JOB_GPU_LDST` or `NVSHMEMI_JOB_GPU_LDST_ATOMICS`. |
 | Former open point | The 3.6.5 barrier Notes say that ordering APIs "issued on the CPU and the GPU only order communication operations that were issued from the CPU and the GPU, respectively". The owner settled this on 2026-12-03 with E-NV29: the documented example orders a put issued by a kernel with the on-stream barrier. |
 | Treatment | documented: supported by a documentation example (E-NV29) and the implementation (decision of 2026-12-03) |
+
+### 5.10 Base TileLang, synchronization
+
+**UNSIGNED** (#1362, A3.7 step 2 of #89; owner decision of 2026-12-09, Q1 (a)
+and Q2 (a)). The rows read the calls that `Statement.syncOp`
+(`VeriTile/TileLang/DSL/Sync.lean`) parses. Their Lean instance table is
+`VeriTile/Staging/Dist/TileLangSyncSpec.lean`, separate from the table of
+sections 5.1 to 5.8 and outside the counts of sections 2 and 8 until the owner
+signs. Every row is at TileLang `35850c06` and cites TileLang documentation
+(TL-INSTR) and docstrings at the pinned commit and, through D8, the CUDA
+Programming Guide (E-CU7, for `sync_threads`); no row cites PTX.
+
+| Primitive | Pattern | Evidence | Source | Treatment | Note |
+| --- | --- | --- | --- | --- | --- |
+| `mbarrier_arrive` | b | E-TL1 (docstring at the pinned commit), E-TL7 | TL-BUILTIN, TL-INSTR | named assumption (A19) | Clause (a): one arrival of the calling thread, a release at CTA scope. The form with `cta_id` is not read |
+| `mbarrier_expect_tx` | b | E-TL2 (docstring at the pinned commit), E-TL7 | TL-BUILTIN, TL-INSTR | named assumption (A19) | Clause (a): no event; the count is part of the weight of every phase |
+| `mbarrier_wait_parity` | b | E-TL3 (docstring at the pinned commit), E-TL7 | TL-BUILTIN, TL-INSTR | named assumption (A19) | Clause (a): the parity names the phase that the caller has reached; an acquire at CTA scope. The parity operand stays a source expression until the caller evaluates it |
+| `tma_copy` | c | E-TL4 (docstring at the pinned commit) | TL-COPY | named assumption (A19) | Row for the load with `barrier=`. Clause (a): one transfer per call of the role, completed by adding its byte count to the mbarrier. A store, `cluster_mask` and the TileScale `src_pe`/`dst_pe` of 5.5 are not read here |
+| `sync_threads` | b | E-TL5, E-TL6 (docstring at the pinned commit), E-CU7 | TL-INSTR, TL-BUILTIN, CU-PG | documented | Without operands: D8, the guide names `__syncthreads()`; the phase object is `blockPhaseId named W` with W the warp count of the launch (Q1 (a)). With both operands: A19, clause (b) |
+| `named_barrier_arrive` | b | E-TL6 (docstring at the pinned commit) | TL-BUILTIN | named assumption (A19) | Clause (b): the arrival of a named barrier, without its wait. The docstring explains the call by an instruction and gives the row nothing |
+| `ws` | none | E-TL8 (docstring at the pinned commit) | TL-WS | documented | `T.ws(0)` and `T.ws(1)` select the threads with `tx` below 128 and with `tx` from 128 to 255, as the docstring writes it, for a one-dimensional block (root 9 has `threads=256`). Other roles, `-1`, several operands and blocks of more than one dimension are not read |
 
 ## 6. Inferences and decisions that apply to many rows
 
@@ -1560,14 +1648,16 @@ two uses of this generalization.
 | Field | Value |
 | --- | --- |
 | Source or rationale | B3(b), [#729 draft](https://github.com/VeriInfra-Lab/VeriTile-2/issues/729#issuecomment-7249066274); [CUDA stream ordering](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html#cuda-stream-ordering). |
-| Affected kernels | K1, K10, K11, K12; Triton-distributed tutorials 01, 05, 06, 07, 08; D1 `all_to_all_single_2d_kernel`, D1 `cp_from_recv_buf`, D6 `kernel_consumer_m_parallel_scatter_group_gemm`. |
+| Affected kernels | K1, K6, K10, K11, K12; Triton-distributed tutorials 01, 04, 05, 06, 07, 08; D1 `all_to_all_single_2d_kernel`, D1 `cp_from_recv_buf`, D6 `kernel_consumer_m_parallel_scatter_group_gemm`. |
 | Event interface | [CurrentStreamOrder](../../VeriTile/Dist/CurrentStreamOrder.lean): actual stream identity, distinct dynamic actions and submission order or a covering successful host-synchronization witness with a named device/stream, submission, call, matching return and consumer positions. One private per-handoff word and a distinct same-rank completion roster; one GPU release add per required participant, GPU acquire ge wait for the roster length. |
 | Beyond documentation | A named conditional semantic-source premise, `u.Admitted ∧ ordered u`, with opaque `ordered : Use → Prop`. As for A12, it guards [the source marker insertion plan](../../VeriTile/Dist/CurrentStreamOrder/Source.lean), not arbitrary completion/start predicates. The source interpreter establishes the actual host history, completion/start cuts, complete disjoint footprint and roster; this is not an independent collective/remote-memory rule or a full translation-correctness theorem. |
 
 #### Uses of the general entry
 
 Source links are to the pinned Triton-distributed revision
-`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`. Each row is one
+`7908e4ea9010bb2238f9f05b28c904fd4b71c60a`, except the D1 repaired-wrapper
+row and the T07 (fixed) repaired-listing row, which cite the repository's
+`all_to_all_single_2d_fixed.py` and `07-overlapping-allgather-gemm-fixed.py`. Each row is one
 handoff site in the indicated selected source path. Rank `r` is the
 rank executing/submitting both actions, **not** the owner of a peer pointer.
 The corresponding [Lean clients](../../tests/lean/dist/CurrentStreamOrder.lean)
@@ -1590,9 +1680,21 @@ actual required local agent roster.
 | T07 | [T07:325–331 → 333–334](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L325-L334); copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; signal can reside on a peer | `t07CopyToSignal_checked` |
 | T07 | [T07:351–357 → 359–360](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L351-L360); forwarding copy → host signal write | `r` (issuer) | `intranode_ag_stream` | Selected repaired host-writer path; incoming peer wait independent | `t07ForwardToSignal_checked` |
 | T07 | [07:507–509](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/07-overlapping-allgather-gemm.py#L507-L509); workspace copy → host signal write | `r` (issuer) | actual current stream | Selected repaired host-writer path; identity must be established | `t07LocalCopyToSignal_checked` |
+| T07 (fixed) | [07-overlapping-allgather-gemm-fixed.py:372 → 379–387](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py#L372-L387); `await_forward` → `put_segment_signal` | `r` (issuer) | `intranode_ag_stream` | Repaired relay path; `await_forward` acquires K18's signal (E-NV11) and `put_segment_signal` bundles payload + signal via `putmem_signal_block` (E-NV8); same-stream order only; `relayStreamUse_eq_t07AwaitToPut` ties this use to the proof's | `t07AwaitToPut_checked` |
 | T08 | [T08:422–423](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423) → [519–522](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L519-L522); reduce-scatter → local host verification | `r` (issuer) | `rs_stream` on rank r's synchronized device | [Successful device-wide `torch.cuda.synchronize()` at 515](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L515) covers the submitted prefix (see justification below); 424 is excluded | `t08ReduceToHostConsumer_checked` |
+| T08 | [T08:391](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L390-L391) → [403–415](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L403-L415), same call; event record of `rs_stream.wait_stream(current_stream)` → K19 launch | `r` (issuer) | actual current stream (390); the same stream as in the previous call must be established ([PU:359–365](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L359-L365) submits every call from one host thread and sets no stream) | The first current-stream submission after the previous call's 424 join in calls 2–20 and 22–120 (a join's own record and wait are excluded only from that join's prefix and successor, as in the T06 clients) | `t08JoinRecordToK19_checked` |
+| T08 | [T08:394–396 → 403–415](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L394-L415); fresh counter zero fill → K19 launch, same call | `r` (issuer) | `current_stream` (390) | Every call that `perf_func` ([PU:359–365](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L359-L365)) makes from [T08:509–512](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L509-L512); the counter is a fresh rank-private tensor, not symmetric | `t08ZeroFillToK19_checked` |
+| T08 | [T08:403–415](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L403-L415) of call i → [394–396](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L394-L396) of call i+1; K19 launch → next call's counter zero fill | `r` (issuer) | actual current stream; the same stream as in the previous call must be established ([PU:359–365](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L359-L365) submits every call from one host thread and sets no stream) | Needed only where the caching allocator returns call i's counter memory to call i+1 | `t08K19ToNextZeroFill_checked` |
+| T08 | [PU:363](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L363) → [T08:403–415](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L403-L415) of call 21; `start_event.record()` → K19 launch | `r` (issuer) | actual current stream; the same stream as in the previous call must be established ([PU:359–365](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L359-L365) submits every call from one host thread and sets no stream) | The first current-stream submission after call 20's join at 424 (see the T08:424 row of `same_rank_stream_join_order`); the host synchronization at [PU:361](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L361) is not used | `t08StartEventToK19_checked` |
+| RS | [RS:268](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L261-L280) at every stage of call i → [RS:830](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L828-L831) → [105–106](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L105-L106) of call i; ring ready-word waits → ready-word reset | `r` (issuer) | `rs_stream` ([T08:422](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L423); the current stream inside RS) | Ring arm ([RS:807–808](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L807-L808)), one node. The wait's own contract supplies no acquire (W1, E-TD17); the row orders only its completion before the reset | `t08RingWaitToReset_checked` |
+| RS | [RS:570](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L565-L570) for every local rank of call i → [RS:830](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L828-L831) of call i; full-mesh ready-word waits → ready-word reset | `r` (issuer) | `rs_stream` (`stream`, RS:565) | Full-mesh arm ([RS:809–810](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L809-L810)). In the repaired module the wait is the `wait_for_gemm_shard` launch at fixed:584–585, on the same stream | `t08MeshWaitToReset_checked` |
+| RS | [RS:830](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L828-L831) of call i → [RS:268](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L261-L280) of call i+1; ready-word reset → next call's ring waits | `r` (issuer) | `rs_stream` | Ring arm, one node; call i+1's RS:828 lies between and is not used | `t08ResetToNextRingWait_checked` |
+| RS | [RS:830](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L828-L831) of call i → [RS:570](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/reduce_scatter.py#L565-L570) of call i+1; ready-word reset → next call's full-mesh waits | `r` (issuer) | `rs_stream` | Full-mesh arm; repaired wait as above | `t08ResetToNextMeshWait_checked` |
 | T01 | [T01:188 → 191–204](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/01-distributed-notify-wait.py#L188-L204); signal reset (stream-enqueued fill) → K1 launch | `r` (issuer) | `stream` (157) | Intervening collective independent | `t01ResetToK1_checked` |
+| T04 | [T04:552–569 → 582–598](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/04-deepseek-infer-all2all.py#L552-L598); K6 dispatch launch → host post-process (split-count & concat reads) | `r` (issuer) | actual current stream | Same-stream submission; every K6 CTA on rank `r` contributes to the checked count | `t04DispatchToHost_checked` |
+| T04 | [T04:607–625 → 626–633](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/04-deepseek-infer-all2all.py#L607-L633); K6 combine launch → host slice & comparison read | `r` (issuer) | actual current stream | Same-stream submission; every K6 CTA on rank `r` contributes to the checked count | `t04CombineToHost_checked` |
 | D1 | [D1:177–179 → 189–199](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/all_to_all_single_2d.py#L177-L199); all-to-all launch → cp_from_recv_buf launch | `r` (issuer) | actual current stream | Conditional intervening world barrier independent | `d1LaunchToCopy_checked` |
+| D1 | [all_to_all_single_2d_fixed.py:184 → 188–203](../../bench/dist/moe/all_to_all_single_2d/all_to_all_single_2d_fixed.py#L184-L203); host world-barrier completion → `cp_from_recv_buf` launch | `r` (issuer) | actual current stream | Repaired wrapper (`is_intra_node = False`); §5.9 barrier semantics independent; completion roster = the rank's barrier proxy | `d1BarrierToCopy_checked` |
 | D6 | [AG:96 → 97](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L96-L97); full-mesh push copy → signal | `r` (issuer) | `stream` | Selected full-mesh push helper; host writer | `d6FullMeshPush_checked` |
 | D6 | [AG:123 → 124](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L123-L124); full-mesh pull copy → signal | `r` (issuer) | `stream` | Selected full-mesh pull helper; host writer | `d6FullMeshPull_checked` |
 | D6 | [AG:155 → 156](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather.py#L155-L156); 1D ring copy → signal | `r` (issuer) | `stream` | Selected ring-push helper; host writer | `d6RingPush1D_checked` |
@@ -1605,9 +1707,18 @@ T06's incoming joins at lines 346, 376, 390 and 424 are cross-stream;
 the current-stream entry supplies none of them. They use the separate
 `same_rank_stream_join_order` entry below. See [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721)
 for the context-construction failure and separate open translation obligations.
-The T07 host writers require the independently reviewed repaired signal path
+The T07 original host writers require the independently reviewed repaired signal path
 (W2/I6, §10 item 2); the original host call/import does not itself establish
-a matching atomic peer signal. D6's selected helpers are reached by
+a matching atomic peer signal, and the split copy-then-signal pattern (`cudaMemcpyAsync`
+followed by a separate signal: host `set_signal` in the pinned original, `nvshmemx_signal_op`
+in the earlier repaired listing) depends on a cross-engine remote visibility guarantee that
+NVSHMEM 3.6.5 does not document. The repaired [07-overlapping-allgather-gemm-fixed.py](../../bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py) replaces both remote intra-node copy + signal
+pairs with a single `put_segment_signal` (`putmem_signal_block`, E-NV8), leaving only the
+standard B3(b) same-stream `await_forward` → `put_segment_signal` relay use (`t07AwaitToPut_checked`;
+`relayStreamUse_eq_t07AwaitToPut` shows it is the use the proof assumes). Its local-only bootstrap
+copy + signal (544–545) is folded into the proof's initial state; no theorem instantiates a B3(b)
+use for it, and the `t07LocalCopyToSignal_checked` row above covers the pinned original's 507–509
+site, not this one. D6's selected helpers are reached by
 [the actual dispatcher](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L424-L448); the separate
 [host setup helper at 320–327](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/kernels/nvidia/allgather_group_gemm.py#L320-L327) is not the active
 Triton setup at 428 and is not counted as an active row. D6 host-writer
@@ -1616,6 +1727,17 @@ waits, inter-rank visibility, signal modes, and collective completion remain
 independent. T08's return at 426 and queued `current_stream.wait_stream(rs_stream)`
 at 424 are not blocking host synchronizations, and the GEMM and reduce-scatter
 streams are not identified by this entry.
+
+The eight T08 and RS rows after `t08ReduceToHostConsumer_checked` are the
+repeated-call handoffs of [#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274)
+for the K19 counter and ready words. Call i is any call that `perf_func`
+(PU:359–365) makes from T08:509–512, and call i+1 the next. Each row orders two
+actions on one stream of rank r; the current stream and `rs_stream` are not
+identified with each other, and the join at 424 is the T08:424 row of
+`same_rank_stream_join_order`. The fixed:L lines are those of
+[`reduce_scatter_mesh_fixed.py`](../../bench/dist/tutorials/T08/reduce_scatter_mesh_fixed.py).
+These rows order nothing that a peer writes into rank r's ring flags or
+scatter buffers across calls.
 
 **T08 host-wait coverage.** In the pinned ordinary invocation,
 [`initialize_distributed`](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L469-L473) sets the current CUDA device to
@@ -1691,14 +1813,14 @@ Semantic source. The user approved the following text in [#768](https://github.c
 
 | Field | Value |
 | --- | --- |
-| Affected kernels | Triton-distributed tutorial 06 |
+| Affected kernels | Triton-distributed tutorials 06 and 08 |
 | Environment | The [pinned environment](https://github.com/VeriInfra-Lab/VeriTile-2/blob/gpu-results/results/dist-env-check-003/env.json) reports PyTorch `2.8.0+cu126`. |
 | Source | [PyTorch 2.8 stream documentation](https://docs.pytorch.org/docs/2.8/generated/torch.cuda.Stream.html), read 2026-11-30. The call returns without waiting on the host. PyTorch [records an event on the source and waits on it on the receiving stream](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/cuda/streams.py#L59-L71). The [native binding for Event.wait](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/csrc/cuda/Event.cpp#L138-L146) invokes [CUDAEvent::block, which calls cudaStreamWaitEvent](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/cuda/CUDAEvent.h#L152-L160). |
 | Event interface | The [public model](../../VeriTile/Dist/StreamJoinOrder.lean) selects every source submission strictly before the matching call and the first waiting-stream submission strictly afterwards. Both streams and the caller identify the issuing rank. The model uses one fresh, initially zero word per handoff, one GPU release increment per covered dynamic completion and one GPU acquire wait for the exact count, conditional on a later submission. The enclosing translation supplies the actual trace and complete reserved footprint and places the markers at those execution boundaries. |
 | Beyond documentation | The opaque source interpretation guards the [marker plan](../../VeriTile/Dist/StreamJoinOrder/Source.lean). The guard neither supplies completions nor justifies orders to later waiting-stream operations. Those orders require `same_rank_current_stream_order`. |
 | Text identity | SHA-256 `8dacefd287195d7a5c21e6790fad5ca3bbb40bcb0663b5755825fe505a1b408c`, computed on the three UTF-8 paragraphs separated by two LF bytes with no trailing LF. |
 
-The [T06 clients](../../tests/lean/dist/StreamJoinOrder.lean) use the actual stream tokens in one invocation. In every row, `r` is the rank issuing the call and both streams belong to `r`. All earlier submissions to the source are covered, including any caller prefix. A join's own CUDA event record and wait share its call position. They are excluded from the call's own prefix and successor. The implementation records distinct dynamic occurrences of repeated source lines.
+The [T06 and T08 clients](../../tests/lean/dist/StreamJoinOrder.lean) use the actual stream tokens in one invocation. In every row, `r` is the rank issuing the call and both streams belong to `r`. All earlier submissions to the source are covered, including any caller prefix. A join's own CUDA event record and wait share its call position. They are excluded from the call's own prefix and successor. The implementation records distinct dynamic occurrences of repeated source lines.
 
 | Pinned call | Source → waiting stream | Issuer | Covered prefix and first later work on the waiting stream | Lean check |
 | --- | --- | --- | --- | --- |
@@ -1706,8 +1828,13 @@ The [T06 clients](../../tests/lean/dist/StreamJoinOrder.lean) use the actual str
 | [376](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L346-L398), after the loop | `ctx.reduction_stream` → `stream` | `r` | All earlier reduction-stream submissions, including the 346 waits and 349 reductions. If there are multiple nodes this also includes the non-final 366 launches and the final 360 copy. The first subsequent explicit submission on `stream` in the caller is 398; 378–379 return a view. | `t06_376` |
 | [390](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L382-L406), on entry to the multi-node helper | `stream` → `ctx.p2p_stream` | `r` | All work already submitted on `stream`, including 426 when called via 424–429. The shown invocation submits no later payload work to `ctx.p2p_stream`. The P2P kernel at 366 runs on the reduction stream. There is no receiving start marker for a history without a later submission. | `t06_390` |
 | [424](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L410-L432), at the outer wrapper | `current_stream` from 423 → `ctx.reduction_stream` | `r` | The caller's current-stream prefix before 424. Barrier 426 falls after the call. On the shown nested path the first later reduction-stream submission is the wait at 346 in the first iteration, then the payload launch at 349. | `t06_424` |
+| [T08:424](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L422-L426), each call i that `perf_func` ([PU:359–365](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L359-L365)) makes from [T08:509–512](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L509-L512) | `rs_stream` → `current_stream` from 390 | `r` | All earlier `rs_stream` submissions, including call i's RS:828 barrier; its ring-arm work or, on the full mesh, its `rs_stream` submissions (RS:570 waits, RS:573–579 copies, RS:608 barrier and the RS:632 wait); the ready-word reset at RS:830 → RS:105–106; and those of earlier calls. On the full mesh `ring_reduce` at RS:612 runs on `ctx.reduction_stream` and is covered only through the RS:632 join, which has no row here. In the tutorial geometry ([T08:474](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L474), `M = 16384`; `BLOCK_M = 128` by default) `padded_to_BLOCK_M` returns its input at [356–357](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L356-L357) without a copy for 2 or 4 PEs, so the first later current-stream submission is the event record of call i+1's [T08:391](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/08-overlapping-gemm-reduce-scatter.py#L390-L391) `rs_stream.wait_stream(current_stream)`. Before call 21 it is `start_event.record()` at [PU:363](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L363), followed by call 21's T08:391 record; after call 120 it is `stop_event.record()` at [PU:366](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/python/triton_dist/profiler_utils.py#L366). Call i+1's K19 launch at 403 is then ordered by the T08 rows of `same_rank_current_stream_order`. | `t08_424` |
 
-These source paths assume a supplied valid context; [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721) records the independent pinned context-construction fault. D4 and Q7 are excluded at all four sites. The examples prove local eligibility and guard the plan for these calls. Each collective, inter-rank transfer, signal or payload memory effect requires its own rule.
+These source paths assume a supplied valid context; [#721](https://github.com/VeriInfra-Lab/VeriTile-2/issues/721) records the independent pinned context-construction fault. D4 and Q7 are excluded at all four T06 sites. The examples prove local eligibility and guard the plan for these calls. Each collective, inter-rank transfer, signal or payload memory effect requires its own rule.
+
+The T08 row orders only rank r's own streams. D4 and Q7 are excluded. It gives no
+order between a reset on rank r and a peer's later write to the same cells; the
+ring flags and scatter buffers need their own rule ([#1274](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1274)).
 
 ### Atomic updates (N5′)
 
@@ -1985,6 +2112,32 @@ In plain words ("对端先读、本端后写", seen from the writer): rank r's r
 | Beyond documentation | The whole order: that reads complete (their returned values fixed) before r's on-stream barrier in a way that excludes a peer's later non-NVSHMEM write stream-ordered after the matching barrier. No admitted source states this for reads. Connectivity: as A17 (every class; §5.9 still silent for LDST runs). The bookkeeping pair of the Event interface also orders, by transitivity, every happens-before predecessor of a covered read before the peer's covered writes and their successors. A result may use that order only for the cells named in the Statement; any other use needs its own rule. This reading is adopted only for the operations named in the Statement; it is not a reading of NVSHMEM barrier semantics for any other line, kernel or tutorial. |
 | Event interface | As A17: an opaque guard `ordered` over a use record (owner r, writer q, call i+1, the cell set, r's and q's RS:828 occurrences, the (a)/(b) stream-order witnesses, and on the full mesh the RS:632 join use) admits one bookkeeping release by r after the completion of each covered read and an acquire wait by q for their count before its first covered write, on a fresh model-private word of rank r at system scope (`.sys`). No source operation uses the word; §5.9 is unchanged. |
 
+### A19 `tilelang_barrier_phase_reading`
+
+**UNSIGNED** (#1362, A3.7 step 2 of #89; owner decision Q2 (a) of 2026-12-09).
+The entry, the rows of section 5.10 and their Lean statements wait for the
+owner's signature. `R9:L` below is line L of the pinned example
+`TL:examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py`
+(TileLang census root 9).
+
+In plain words: in base TileLang kernel code an mbarrier counts arrivals and
+loaded bytes phase by phase. A wait on a parity waits for one particular phase
+to finish, and what a thread wrote before its arrival, and what a TMA load
+counted in that phase wrote, is visible to a thread after its wait returns. A
+named barrier `T.sync_threads(id, count)` waits for the `count` threads that
+use `id`, as A4 and A5 (b) read the TileScale form.
+
+| Field | Value |
+| --- | --- |
+| Name | `tilelang_barrier_phase_reading` |
+| Class | semantic source |
+| Status | UNSIGNED. Proposed by #1362; not in the built-in registry of `VeriTile/Dist/Assumptions.lean`. For the trust report it is registered by the `trust_assumption` attribute in `VeriTile/Staging/Dist/TileLangSyncSpec.lean` only |
+| Statement | In kernel code of TileLang at `35850c06875bcc84751417982bf7b4d662bafdbc`, inside one thread block. (a) **mbarrier.** An element `b` of a `T.alloc_barrier` allocation with arrive count N goes through phases 0, 1, 2, …. Let X be the transaction count that each phase of `b` expects: the `tx` operands of the `T.mbarrier_expect_tx` calls on `b` in that phase plus the byte count of each `T.tma_copy(…, barrier=b)` load issued in it, the same X for every phase. Phase k completes once N arrivals and loads with X bytes in total have been counted in it. Each call of `T.mbarrier_arrive(b)` is one arrival of the calling thread. A `T.tma_copy(…, barrier=b)` load is issued once by the threads that reach the call together (the leader election of E-TL4); it completes by writing its destination and counting its byte count in the phase. `T.mbarrier_wait_parity(b, p)` stands for the phase k with k mod 2 = p that the calling thread has reached, k = −1 standing for no phase (the call then returns at once); it returns only after phase k has completed. Every access that a thread performs before an arrival counted in phase k, and every write of a load counted in phase k, happens before every access that a thread performs after its wait for phase k returns; the order is the happens-before of the CUDA C++ memory model (E-CU2). (b) **Named barriers.** `T.sync_threads(id, count)` with both operands and `T.named_barrier_arrive(id, count)` form one barrier of the `count` threads of the block that call either of them with that `id`: the k-th call of `T.sync_threads(id, count)` of a thread returns only after each of these `count` threads has made its k-th call with that `id`, and `T.named_barrier_arrive` returns without waiting. Every access that a participant performs before its k-th call happens before every access that a participant performs after it returns from its k-th call of `T.sync_threads(id, count)`. Nothing is assumed: when an arrival or a load of a later phase is counted before phase k completes; for a wait that lags its barrier by two or more phases; for a phase whose arrivals or bytes differ from N and X; for `T.mbarrier_arrive` with `cta_id`, `T.mbarrier_arrive_expect_tx`, `T.barrier_arrive`, `T.barrier_wait`, a `tma_copy` with `cluster_mask` and a `tma_copy` store; for a named barrier whose number of calling threads with that `id` is not `count`, for two counts with one `id`, and for one operand |
+| Source or rationale | E-TL1 to E-TL3: the docstrings say only "Arrive at memory barrier.", "Set expected transaction count for memory barrier." and "Wait for memory barrier parity condition."; the example in the docstring of `mbarrier_wait_parity` pairs an arrival after a copy with a wait before the use ("Producer signals data ready", "Consumer waits for producer data") and states no memory order. E-TL4: the load "will arrive at this barrier with expected byte count. The user must wait on the same barrier via T.mbarrier_wait_parity()". E-TL6: `sync_threads` has "Synchronize all threads in a block." for every form, and `named_barrier_arrive` explains itself by `bar.arrive`, which gives the row nothing (section 1, Docstrings). Why the kernel needs (a): in root 9 the consumer role reads the shared tiles that the producer's two loads write, and the producer reuses a stage only after the consumer's arrival on the other barrier of the pair; without (a) both are races (an inference; nothing was run). No TileLang kernel in scope calls a named barrier; (b) gives the syntax admitted by #89 a reading |
+| Affected kernels | TileLang root 9, `example_warp_specialize_gemm_barrierpipe_stage2.py` (`matmul`), clause (a): the waits at `R9:30` and `R9:43`, the loads at `R9:31–40`, the arrivals at `R9:41` and `R9:45`. No kernel in scope for clause (b) |
+| Beyond documentation | (a) The phase and transaction-count protocol, the phase that a parity operand names, and that the mbarrier orders memory. (b) That the operands restrict a named barrier to `count` threads, against "all threads in a block", and that it orders memory |
+| Event interface | (a) The mbarrier is `Counter.word b`, with `b` in the barrier space of the CTA. An arrival is `Event.bump` (add 1, `atomic cta release`). A load is a transfer of the role whose completion adds its byte count to the word (`atomic cta release`). `T.mbarrier_expect_tx` has no event; its count is part of the per-phase weight N + X. The wait for phase k is `Event.wait (.word b) .ge ((k+1)·(N+X))` with `atomic cta acquire`. (b) `tileNamedBarrier` on `Counter.phase c id`, as for A4 and A5 (b); `T.named_barrier_arrive` is its arrival only. Lean: `Primitive.TileLangSync.underReading`, whose premise is this entry |
+
 ## 8. Counts
 
 | Section | Rows | documented | named assumption | weakest | out of scope |
@@ -2001,6 +2154,10 @@ In plain words ("对端先读、本端后写", seen from the writer): rank r's r
 | Total | 211 | 87 | 17 | 82 | 25 |
 
 By pattern: a 52, b 48, c 60, none 51.
+
+Section 5.10 (UNSIGNED, #1362) is not counted here. It has 7 rows: 2
+documented (`sync_threads`, `ws`) and 5 under A19; by pattern b 5, c 1,
+none 1.
 
 Of the 17 rows under a named assumption, 12 are under A1, one (`dl.notify`)
 is under A2, one (`common_ops.barrier_on_this_grid`) is under A9, and three opt-in rows (`laneid`, `__shfl_sync_i32`, `__shfl_up_sync_i32` in §5.4; default M7 remains weakest) are under A16 (signed by the owner on 2026-12-06; registered in `Assumptions.lean`). A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row. The decision of 2026-12-03 adds the row of section 5.9 (pattern b, documented by E-NV29 and E-NV13), and A16 moves three §5.4 rows from weakest to opt-in named assumption, so the table has 211 rows: 87 documented, 17 under a named assumption, 82 weakest and 25 out of scope. A17 and A18 (signed 2026-12-08, #1274) add no row and move no row between treatments.
