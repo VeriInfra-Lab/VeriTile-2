@@ -1,5 +1,4 @@
-import VeriTile.TileLang.Ops.Contract
-import VeriTile.Dist.Slice
+import VeriTile.TileLang.Ops.Write
 
 /-! A5.2 (#96) and A5.3 (#97). Element indices of a region and contracts that update cells.
 
@@ -32,14 +31,7 @@ def offsetOf : List Nat → List Axis → Nat
   | i :: is, ax :: axs => i * ax.stride + offsetOf is axs
   | _, _ => 0
 
-/-- UNSIGNED. Every in-bounds index of the extents, in row-major order (the last axis
-fastest). -/
-def indices : List Nat → List (List Nat)
-  | [] => [[]]
-  | n :: ns => (List.range n).flatMap fun i => (indices ns).map (i :: ·)
-
-/-- UNSIGNED. The extents of a region. -/
-def Region.extents (r : Region) : List Nat := r.axes.map (·.extent)
+-- `indices` and `Region.extents` are A5.5's, in `VeriTile.TileLang.Ops.Write`.
 
 /-- UNSIGNED. The address of the element of `r` at `idx`. -/
 def Region.addrAt (r : Region) (idx : List Nat) : Addr :=
