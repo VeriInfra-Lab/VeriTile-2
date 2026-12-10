@@ -1136,8 +1136,10 @@ was read again on 2026-12-10 at the URL given with it.
   [#1454](https://github.com/VeriInfra-Lab/VeriTile-2/pull/1454) (merged,
   [`RepairedModel.lean`](../../bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedModel.lean))
   proves its third-rank pull at `ownRank` through this edge
-  (`hb_quiet_relay`, then `hb_intra`). Whether the core should keep it is an
-  open owner question of #1462.
+  (`hb_quiet_relay`, then `hb_intra`). The owner decided on 2026-12-10 (#1462,
+  option (d)) to change the D3 protocol and not the core for now. This edge is
+  model limitation [ML1](ModelLimitations.md#ml1-a-system-scope-cuda-atomic-edge-carries-an-nvshmem-delivery-to-a-third-rank),
+  which lists the sites that can use it.
 - **Events.** `initiate` of a transfer with `nbi = true`; `complete`; `wait`
   on a `delivered` counter; `bump` of a `word` (set); `wait` with `eq` by the
   relay; the barrier of LIT-a06 (an atomic system-release cut on the peer's

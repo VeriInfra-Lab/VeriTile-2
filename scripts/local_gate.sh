@@ -69,6 +69,8 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest discover -s scripts -p test_check_import_paths.py"
           "python3 scripts/check_counting_edges.py"
           "python3 -B -m unittest discover -s scripts -p test_check_counting_edges.py"
+          "python3 scripts/check_sys_transfer_launches.py"
+          "python3 -B -m unittest discover -s scripts -p test_check_sys_transfer_launches.py"
           "python3 -B -m unittest discover -s scripts -p test_check_frozen_statements.py"
           "python3 -B -m unittest scripts.test_check_frozen_impact.FrozenImpactTests")
 python_suites=()
