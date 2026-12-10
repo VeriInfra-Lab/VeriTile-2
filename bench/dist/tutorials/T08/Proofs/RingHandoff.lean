@@ -16,6 +16,8 @@ semantics); no floating-point rounding claim is made.
 Every headline theorem passes `#axiomsClean` (standard base
 `[propext, Quot.sound, Classical.choice]`) with `Trust assumptions: none` and
 zero `CountingEdge`s.
+
+Signed (K-T08.2, #165, 2026-12-10): `ring_gemm_reduce_scatter`, `ring_implements_all`, `ring_completes`, `ring_can_complete_from_every_prefix`, `no_early_ring_before_counter`, `no_early_k21_before_delivery` and `stale_inFlag_allows_early_ring`.
 -/
 
 namespace VeriTile.Bench.T08.RingHandoff
@@ -178,7 +180,7 @@ theorem not_inFlight_of_xfer {w vals init st c} (inv : InvAt w vals init st c) {
 
 /-! ## Negative early-start impossibility theorems -/
 
-/-- Before both K19 producers on `(r, s)` have incremented `cntAddr r s` to 2,
+/-- Signed (K-T08.2, #165). Before both K19 producers on `(r, s)` have incremented `cntAddr r s` to 2,
 `inFlagAddr r s` stays 0, `waitInEmit r s` cannot fire, `ring r` has not
 executed K21 for `s` (stages 1–3) nor initiated `ringTransfer r h` for `s`
 (stages 0–2, including stage 0 `s = segOf r 0`), and when `s = segOf r 0`,
@@ -266,7 +268,7 @@ theorem no_early_ring_before_counter {w vals init sched final}
     generalize hstR : st.stR r = pR at hltW ⊢
     fin_cases pR <;> simp [ringPC] at hltW ⊢
 
-/-- While `redFlagAddr r s = 0` (`s = segOf r (k + 1)`), `waitRedEmit r s` cannot
+/-- Signed (K-T08.2, #165). While `redFlagAddr r s = 0` (`s = segOf r (k + 1)`), `waitRedEmit r s` cannot
 fire and `ring r` has not executed its stage-`(k + 1)` K21 segment. -/
 theorem no_early_k21_before_delivery {w vals init sched final}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init)
@@ -1068,7 +1070,7 @@ theorem ring_post {w vals init sched final}
     fin_cases pR <;> simp [ringPC] at hpcR ⊢
   rw [inv.outCell r q (by simp [k21DonePh, hph21]), partialSum_three_eq_ringOrder]
 
-/-- Direct signed S7 `gemmReduceScatter` theorem: when each producer `prod p s q`
+/-- Signed (K-T08.2, #165). Direct signed S7 `gemmReduceScatter` theorem: when each producer `prod p s q`
 stores its local GEMM entry `gemm (A p) (B p) (finProdFinEquiv (s, 0), colFin q, ())`,
 every completed schedule of `launch w vals` produces the signed S7 real-valued
 `gemmReduceScatter (fun r _ => ringOrder r) A B` (equal to the cross-rank sum of
@@ -1646,7 +1648,7 @@ private theorem deliver_all_stage {w vals init st c} (inv : InvAt w vals init st
   · obtain ⟨sI, dI, h2⟩ := hd2; exact ⟨sI, dI, hm3 _ _ _ _ h2⟩
   · exact hd3
 
-/-- Deadlock freedom of the 4-rank cyclic ring: every reachable finite prefix
+/-- Signed (K-T08.2, #165). Deadlock freedom of the 4-rank cyclic ring: every reachable finite prefix
 of `launch w vals` can be extended to a `Complete` configuration. -/
 theorem ring_can_complete_from_every_prefix {w vals init}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
@@ -1726,7 +1728,7 @@ theorem ring_can_complete_from_every_prefix {w vals init}
 
 /-! ## Top-level `ImplementsAll` and `Completes` judgments -/
 
-/-- Full `ImplementsAll` judgment for the 36-actor single-node `N = 4` repaired ring. -/
+/-- Signed (K-T08.2, #165). Full `ImplementsAll` judgment for the 36-actor single-node `N = 4` repaired ring. -/
 theorem ring_implements_all {w vals init}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
     ImplementsAll (launch w vals) init
@@ -1746,7 +1748,7 @@ theorem ring_implements_all {w vals init}
   obtain ⟨hOut, hFrame⟩ := ring_post hClr hEnv run done_
   exact ⟨hOut, hFrame, ring_hb hClr hEnv run done_⟩
 
-/-- Full `Completes` judgment (race-free completion exists). -/
+/-- Signed (K-T08.2, #165). Full `Completes` judgment (race-free completion exists). -/
 theorem ring_completes {w vals init}
     (hClr : ClearedRingFlags init) (hEnv : RingK21Env init) :
     Completes (launch w vals) init := by
@@ -1755,7 +1757,7 @@ theorem ring_completes {w vals init}
 
 /-! ## Negative stale-flag witness (why owner Q6 (a) cleared flags are necessary) -/
 
-/-- Negative witness: if `inFlagAddr 0 (segOf 0 0)` starts stale at `1` instead of `0`,
+/-- Signed (K-T08.2, #165). Negative witness: if `inFlagAddr 0 (segOf 0 0)` starts stale at `1` instead of `0`,
 `ring 0` fires `waitInEmit` and initiates & delivers its stage-0 NBI put BEFORE any
 producer CTA steps, copying the stale pre-store sentinel into `redAddr 3 (segOf 0 0)`
 (`toRank 0 = 3`, the predecessor rank in the ring). -/

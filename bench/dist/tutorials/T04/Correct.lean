@@ -195,7 +195,8 @@ theorem host_read_race_separation (d : Bool) (w : CellWrites) (init : DistState)
   exact ⟨g, rfl, ⟨cs, mid, copied, final, run, last, deliv, read_, race⟩,
     QuietRaceFree.history_no_race _ rfl d _⟩
 
-/-- Single-scheduler full-grid dispatch correctness with explicit per-rank host-return observation
+/-- Signed (K-T04.2, #156). Single-scheduler full-grid dispatch correctness with explicit per-rank
+host-return observation
 under arbitrary `reach : ShmemReach` (both strict `.ownRank` and `.global`, no direct
 `CountingEdge` HB step — the delivery-to-quiet wait enters only through the signed M6
 `QuietCompletionEdge`, and the CTA-exit-to-host-join edge enters through B3(b)
@@ -235,7 +236,8 @@ theorem hostReturn_dispatch_correct (W e M H bank roundCount : Nat)
     HostReturnGrid.completes p rfl cap width reach w init hfresh hjoin0 stream launchAt readAt orders,
     HostReturnGrid.can_complete_from_every_prefix p cap width reach w init hjoin0⟩
 
-/-- Single-scheduler full-grid combine correctness with explicit per-rank host-return observation
+/-- Signed (K-T04.2, #156). Single-scheduler full-grid combine correctness with explicit per-rank
+host-return observation
 under arbitrary `reach : ShmemReach` (both `.ownRank` and `.global`, no direct `CountingEdge` HB
 step — the delivery-to-quiet wait enters only through the signed M6 `QuietCompletionEdge`, and the
 CTA-exit-to-host-join edge enters through B3(b) `CurrentStreamOrder.sourceCompletion`),
@@ -282,7 +284,8 @@ theorem hostReturn_combine_correct (W e M H bank rcD rcC : Nat)
       streamC launchAtC readAtC ordersC,
     HostReturnGrid.can_complete_from_every_prefix pC capC width reachC wC initC hjoin0C⟩
 
-/-- Single-scheduler full-grid host-return round-trip correctness: composing any completed dispatch
+/-- Signed (K-T04.2, #156). Single-scheduler full-grid host-return round-trip correctness (terminal
+level): composing any completed dispatch
 run with any completed combine run of `hostReturnLaunch` restores every routed row `(s, d, i, j)`
 to rank `s`'s original expert-sorted position across all `W × W` routes and all `H` columns. -/
 theorem hostReturn_roundTrip_correct (W e M H bank rcD rcC : Nat)
@@ -314,7 +317,7 @@ theorem hostReturn_roundTrip_correct (W e M H bank rcD rcC : Nat)
     rfl rfl rfl rfl rfl rfl rfl rfl ep cap width reachD reachC wD wC initD initC staged
     runD doneD runC doneC handoff s d i hi j
 
-/-- Full-grid missing-quiet negative on any active payload route `q = (s, d)` of `hostReturnLaunch`
+/-- Signed (K-T04.2, #156). Full-grid missing-quiet negative on any active payload route `q = (s, d)` of `hostReturnLaunch`
 (`withQuiet = false`, both dispatch and combine, arbitrary `reach : ShmemReach`): dropping the
 issuer quiet breaks both `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin` `Fault` with stale
 pre-delivery payload cell and a signed `DataRace` persisting in a `Complete` execution. -/
@@ -341,7 +344,7 @@ theorem hostReturn_unquiet_data_race (p : GridParams) (hnoQ : p.withQuiet = Bool
     ¬ Safe (hostReturnLaunch p reach w) init :=
   HostReturnGrid.unquiet_data_race_and_fault p hnoQ cap width reach w init hjoin0 q idx hidx
 
-/-- Full-grid missing-quiet negative on any dispatch split-header route `q = (s, d)` of
+/-- Signed (K-T04.2, #156). Full-grid missing-quiet negative on any dispatch split-header route `q = (s, d)` of
 `hostReturnLaunch` (`withQuiet = false`, even when `layout.count s d = 0`, arbitrary `reach`):
 dropping the issuer quiet breaks both `DRF` and `Safe`, exposing a post-`EQ`/post-`hostJoin`
 `Fault` with stale pre-delivery header cell and a signed `DataRace` persisting in a `Complete`
