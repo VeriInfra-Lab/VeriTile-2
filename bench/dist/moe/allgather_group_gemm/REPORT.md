@@ -35,7 +35,7 @@ Two CPU/Gloo ranks executed the exact fixed gather callable on different non-con
 - `tail_undef_changes_output` **(finding)**: both loads at 587–588 mask the K tail and pass no `other`. A masked-off lane is undefined, as for every masked load without `other` in this semantics. When `BLOCK_SIZE_K` does not divide `K`, some undefined values add one to a valid output. Neither the host nor the kernel checks the divisibility. Default `BLOCK_SIZE_K` is 64; what the compiled kernel loads in these lanes was not measured.
 - `noGather_fails` (negative): without the gather, PE 0's buffer has sentinel 55 in the peer's row. The lane of the peer's token then stores 55 instead of 3.
 
-All four theorems have the standard axioms and no trust assumption. `laneValue` is not yet connected to the quoted consumer body. Still open: the fixed consumer quotation and its correspondence, the routing tables from `sort_topk_ids_align_block_size`, swizzle coverage, disjoint stores and the whole launch with completion.
+All four theorems have the standard axioms. `#print_trust_assumptions` reports none for the first three. [FixedConsumer.lean](FixedConsumer.lean) quotes the complete fixed consumer (body 559–599) with the block sizes as parameters, and `check_sources.py` checks it byte for byte against the fixed source. `laneValue` is not yet connected to that body. Still open: the correspondence of the quoted body to `laneValue` and its store masks, the routing tables from `sort_topk_ids_align_block_size`, swizzle coverage, disjoint stores and the whole launch with completion.
 
 ## Source correspondence
 
