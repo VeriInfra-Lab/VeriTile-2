@@ -586,6 +586,7 @@ globs = [
   "tests.lean.dist.D4MoeReduceRS",
   "tests.lean.dist.D5MoeReduceAR",
   "tests.lean.dist.D5RepairedSource",
+  "tests.lean.dist.D5RestCompiled",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
