@@ -19,7 +19,7 @@ private def agent : Agent := .cta cta
 /-- An `fp32` fragment buffer of CTA `cta` with the given axes. -/
 private def frag (name : String) (axes : List Expr.Axis) (dtype : TileDType := .fp32) :
     Expr.Region :=
-  ⟨⟨.fragment cta, ⟨name⟩, 0⟩, axes, dtype⟩
+  { base := ⟨.fragment cta, ⟨name⟩, 0⟩, axes := axes, dtype := dtype }
 
 /-- `A = [1, -3, 2]`. -/
 private def A : Expr.Region := frag "A" [⟨3, 1⟩]
@@ -149,7 +149,8 @@ theorem int_fails (σ : DistState) :
 
 /-- A reduction of global memory fails, as the pinned macro raises on its scopes. -/
 theorem global_fails (σ : DistState) :
-    (reduceContract .sum agent ⟨⟨.global 0, ⟨"G"⟩, 0⟩, [⟨3, 1⟩], .fp32⟩ S 0 true).run σ = none :=
+    (reduceContract .sum agent
+      { base := ⟨.global 0, ⟨"G"⟩, 0⟩, axes := [⟨3, 1⟩], dtype := .fp32 } S 0 true).run σ = none :=
   Contract.run_eq_none_of_not_pre _ (show ¬ ReduceOk agent _ _ 0 by decide)
 
 /-- A fill with an `int` value of an `fp32` buffer fails (the builder converts literals). -/
