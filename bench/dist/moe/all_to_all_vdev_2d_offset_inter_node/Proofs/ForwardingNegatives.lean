@@ -1,15 +1,17 @@
 /-
-P6 — Single-Repair-Reverted Negative Controls on the Parameterized Forwarding Model (`fwdLaunch`).
+P6 — Reverted-Repair Negative Controls on the Parameterized Forwarding Model (`fwdLaunch`).
 
 On the EXACT same parameterized launch
 `fwdLaunch (K : Nat) (flags : FwdFlags) (reach : ShmemReach) (p : Params) (w : CellWrites)`
 from `Proofs/ForwardingModel.lean` (so the only differences from `forwardingLaunch = fwdLaunch 1 .repaired`
-are single reverted `#1451` (`db071a9c8`, C1–C14 / H1–H2) flags), proved for **arbitrary `reach : ShmemReach`**
+are single reverted `#1451` (`db071a9c8`, C1–C14 / H1–H2) flags; a flag can switch more than one
+step, as listed per item), proved for **arbitrary `reach : ShmemReach`**
 (including both `ShmemReach.ownRank` and `ShmemReach.global`):
 
 1. **Hop-1 C2 reverted (`flagsNoHop1Quiet = { withHop1Quiet := false }`, pinned L222–226 / repaired L241):**
    - `forwarding_no_hop1_quiet_stale_and_race`: omitting `pushCta`'s Hop-1 `quiet` before `relaySigCell`
-     `signal_op` reaches a prefix where `dataPut 0 negParams 0 3` (`inputCell 0 0 → relayCell 2 0`) is still
+     `signal_op` (the flag also turns `pushCta`'s C7 closing `quiet` into a plain fence; the race
+     shown is at C2) reaches a prefix where `dataPut 0 negParams 0 3` (`inputCell 0 0 → relayCell 2 0`) is still
      `InFlight` with stale `bf16Cell 7 ≠ bf16Cell 9` while relay `metaCta 2` has already issued Hop-2
      `fwdPut 0 negParams 0 3` (`relayCell 2 0 → recvCell 3 0`); delivering `dataPut` at `i` and `fwdPut` at
      `i + 1` yields an explicit signed `DataRace` on `relayCell 2 0`, refuting `DRF`, `Safe`, and
@@ -17,7 +19,8 @@ are single reverted `#1451` (`db071a9c8`, C1–C14 / H1–H2) flags), proved for
 
 2. **Hop-2 C11 `quiet` omitted (`flagsNoHop2Quiet = { withHop2Quiet := false }`, repaired L303):**
    - `forwarding_no_hop2_quiet_stale_inflight_fault`: omitting `metaCta`'s Hop-2 `quiet` before `fwdSigCell`
-     `signal_op` lets reader `metaCta 3` pass `fwdWait` (C12) and `c14MetaWait` (C14) and reach
+     `signal_op` (the flag also turns `metaCta`'s C7 closing `quiet` into a plain fence; the failure
+     shown is at C11) lets reader `metaCta 3` pass `fwdWait` (C12) and `c14MetaWait` (C14) and reach
      `localCopySeg 0 negParams 3 0` (`step 56`) while `fwdPut 0 negParams 0 3` is still `InFlight` with stale
      `bf16Cell 7 ≠ bf16Cell 9`, producing a literal `Fault` (`¬ Safe`).
    - `forwarding_no_hop2_quiet_race_and_not_drf`: continuing two steps (deliver `fwdPut` at `i`, execute
@@ -26,7 +29,8 @@ are single reverted `#1451` (`db071a9c8`, C1–C14 / H1–H2) flags), proved for
 
 3. **C3 reverted (`flagsPlainWait = { shmemWaits := false }`, pinned L236–237 / repaired L255):**
    - `forwarding_plain_wait_race_and_not_drf`: replacing `.shmem .acquire` signal waits with plain CUDA
-     `.atomic .sys .acquire` waits (A3/W1 conflict) produces an explicit signed `DataRace` on
+     `.atomic .sys .acquire` waits (the flag makes every signal wait plain: C3, C4, C12 and C14; the
+     race shown is at C3; A3/W1 conflict) produces an explicit signed `DataRace` on
      `metaSigCell 0 0 0`, refuting `DRF`, `Safe`, and `ImplementsAll`.
 
 4. **C8 zeroing omitted (`flagsNoC8Zero = { withC8Zero := false }`, pinned L139 / repaired L147–151,
@@ -60,7 +64,7 @@ open VeriTile.Dist VeriTile.Triton
 open VeriTile.Bench.MoeAllToAllInterNode.ForwardingModel
 open private deliverMemory bumpMem from VeriTile.Dist.Exec
 
-/-! ## 1. Single-repair-reverted flag presets & concrete 2-node × 2-local-rank fixture -/
+/-! ## 1. Reverted-repair flag presets & concrete 2-node × 2-local-rank fixture -/
 
 def flagsNoHop1Quiet : FwdFlags := { withHop1Quiet := false }
 def flagsNoHop2Quiet : FwdFlags := { withHop2Quiet := false }

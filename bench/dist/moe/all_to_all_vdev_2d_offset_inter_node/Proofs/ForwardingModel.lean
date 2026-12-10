@@ -78,13 +78,15 @@ pending the owner's decision on deleting it):
 rank (`metaSigCell`, `relaySigCell`, `fwdSigCell`), the **same** barrier counters (`peBar`,
 `gridBar`), and the **same** local metadata/output buffers (`per_node_offsets`, `in_offsets`,
 `out_splits`, `out_offsets`, `output`), while indexing the four remote-put staging regions
-(`recv_splits`, `recv_offsets`, `transfer_buffer`, `fwd_buffer`) by launch stage `l < K` (matching
-D3's multi-stage ring buffer design, and mathematically required in a single-`History` `.ownRank`
-run because `.ownRank` `.shmem` edges cannot carry a local-read → remote-put anti-dependence out
+(`recv_splits`, `recv_offsets`, `transfer_buffer`, `fwd_buffer`) by launch stage `l < K`. The per-launch staging buffers are a modelling device: the source
+reuses these buffers in place on every call (its `stage` indexes only the host-pinned
+`send_recv_num_tokens`). They are needed in a single-`History` `.ownRank` run because `.ownRank` `.shmem` edges cannot carry a local-read → remote-put anti-dependence out
 of rank `d` to a remote writer `s ≠ d`). Arbitrary dirty initial signal values are permitted before
 launch `0` (`ValidInit` constrains only `in_splits`). In addition, `forwarding_sequential_two_launch_reuse`
 composes two `K = 1` runs sequentially, reusing every single buffer and signal word from dirty
-post-launch-0 signals (`= 1`).
+post-launch-0 signals (`= 1`). It is the only in-place buffer reuse covered here, and it assumes
+launch 1 is `Complete` on every rank before launch 2 starts (premise; the source's L310 closing
+barrier and stream order are not modelled across that boundary).
 
 ## Model-vs-Source Deviations (`#1451` `db071a9c8`)
 
@@ -93,7 +95,8 @@ post-launch-0 signals (`= 1`).
   intra-node barrier in place while an owner question decides whether to delete it. This model
   includes `intraBar` as a `.rendezvous` barrier (`.atomic .sys`) at step 8 (abstracting away
   L146's masked plain store 0 to CAS words), and proves that **no payload, metadata, or signal
-  visibility relies on `intraBar`**.
+  visibility relies on `intraBar`**. No launch without `intraBar` is built here; whether L272 is
+  deleted is `#1451` Q-a.
 - **C8 `quiet()` before L142 (repaired L154)**: in `#1451`, CTA 0 calls `quiet()` between L147–151
   `signal_op SET 0` and L155 `barrier_all_block`; in `VeriTile.Dist`, `Event.bump` on a signal word
   takes effect synchronously at fire time (`Fire.bump`), so a `quiet()` on `.delivered` is a no-op
@@ -1156,13 +1159,17 @@ def fwdPut (stage : Nat) (p : Params) (s d : Fin 4) : Transfer :=
   ⟨ks.map (p.relayDataCell stage s d), ks.map (p.recvDataCell stage s d), true,
    some ⟨.delivered (metaCta (relayOf s (nodeOf d))), .add, 1, .shmem .release⟩⟩
 
-/-- Parameter toggles for the forwarding protocol and its single-repair negative controls. -/
+/-- Parameter toggles for the forwarding protocol and its negative controls. A flag can switch
+more than one step; each field says which. -/
 structure FwdFlags where
-  /-- C2 (L222–226): `pushCta` `quiet` before Hop-1 `relaySigCell` `signal_op`. -/
+  /-- C2 (L222–226): `pushCta` `quiet` before Hop-1 `relaySigCell` `signal_op`. `false` also turns
+  `pushCta`'s C7 closing `quiet` (`localCopy1C7Quiet`) into a plain fence. -/
   withHop1Quiet : Bool := true
-  /-- Hop-2: `metaCta` `quiet` before `fwdSigCell` `signal_op`. -/
+  /-- Hop-2: `metaCta` `quiet` before `fwdSigCell` `signal_op`. `false` also turns `metaCta`'s C7
+  closing `quiet` (`localCopy0C7Quiet`) into a plain fence. -/
   withHop2Quiet : Bool := true
-  /-- C3 (L236–237): `.shmem .acquire` waits (`false` = plain CUDA `.atomic .sys .acquire`). -/
+  /-- C3 (L236–237): `.shmem .acquire` waits (`false` = plain CUDA `.atomic .sys .acquire`). It
+  switches every signal wait: C3, C4, C12 and C14. -/
   shmemWaits : Bool := true
   /-- C8 (L139): `signal_op SET 0` (`.shmem`) zeroing on own signal words at launch start. -/
   withC8Zero : Bool := true
@@ -8450,8 +8457,8 @@ private theorem classify_sig_write {K reach p w init g s} (inv : FwdInv K reach 
       · exact False.elim (addr_ne_sig h (by simp [Params.recvDataCell, recvCell]))
       · exact False.elim (addr_ne_sig h (by simp [Params.relayDataCell, relayCell]))
 
-/-- History-order separation of launch `l`'s L139 C8 `SET 0` and launch `l`'s peer signal write
-(ordered by L142 opening PE barrier `ordPeOpen`). -/
+/-- History-order separation (an earlier history index, not `HB`) of launch `l`'s L139 C8 `SET 0`
+and launch `l`'s peer signal write, obtained through the L142 opening PE barrier field `ordPeOpen`. -/
 private theorem sig_zero_lt_write {K reach p w init g s} (inv : FwdInv K reach p w init g s)
     (r : Fin 4) (idx : Fin 12) (l : Nat) :
     (∀ (h8 : idx.val < 8),
@@ -9298,8 +9305,9 @@ theorem multiForwarding_c8_prior_access_hb_next_zero (K : Nat) (reach : ShmemRea
 /-- **C8 Same-Launch Opening-Barrier Ordering (Owner 9.7 Q4 (b)):**
 In every reachable run of `multiForwardingLaunch K reach p w`, for every launch `l` and every
 peer signal write `j` on `sigCellOf r idx`, `metaCta r`'s L139 C8 `SET 0` on `sigCellOf r idx`
-has ALREADY executed at some `i < j` (ordered by the L142 opening PE barrier), so signal words
-start clean at `0` at every launch even from arbitrary dirty initial values! -/
+occurs at an earlier history index `i < j`. This is history order, not happens-before; the proof
+gets it through the L142 opening PE barrier. Signal words therefore start at `0` in every launch
+even from arbitrary dirty initial values. -/
 theorem multiForwarding_c8_zero_before_peer_write (K : Nat) (reach : ShmemReach) (p : Params)
     (w : CellWrites) (hfits : p.FitsRelay) {init : DistState} (hinit : ValidInit p init)
     {sched : Schedule} {final : Config Nat}

@@ -29,16 +29,19 @@ also at **`ShmemReach.global`**:
    - `d3_forwarding_c8_prior_access_hb_next_zero`: every launch-`l` signal write/wait happens-before
      launch-`(l+1)`'s L139 C8 `SET 0` strictly at `reach = .ownRank`.
    - `d3_forwarding_c8_zero_before_peer_write`: every launch-`l` L139 C8 `SET 0` precedes every peer signal
-     write in that launch via the L142 opening PE barrier.
+     write in that launch in history order (not happens-before).
+   - In-place reuse of the staging buffers is covered only by
+     `d3_forwarding_sequential_two_launch_reuse_ownRank`, which assumes launch 1 is complete on every
+     rank; the `K = 2` runs index the staging buffers per launch.
 
 3. **P8 Event-Level Metadata Agreement (`CountsAgree` / `OffsetsAgree`):**
    - `d3_forwarding_p8_concrete`: concrete numerical agreement on `recv_splits`, `out_splits`,
      `recv_offsets`, and `out_offsets` prefix sums for both `K = 1` and `K = 2`.
 
-4. **P6 Single-Repair-Reverted Negative Controls (at both `.ownRank` and `.global`):**
-   - `d3_forwarding_p6_no_hop1_quiet`: Hop-1 C2 reverted (`withHop1Quiet = false`, pinned L222–226 / repaired L241).
-   - `d3_forwarding_p6_no_hop2_quiet`: Hop-2 C11 `quiet` omitted (`withHop2Quiet = false`, repaired L303).
-   - `d3_forwarding_p6_plain_wait`: C3 reverted (`shmemWaits = false`, pinned L236–237 / repaired L255, A3/W1).
+4. **P6 Reverted-Repair Negative Controls (at both `.ownRank` and `.global`):**
+   - `d3_forwarding_p6_no_hop1_quiet`: Hop-1 C2 reverted (`withHop1Quiet = false`, pinned L222–226 / repaired L241; also turns `pushCta`'s C7 `quiet` into a plain fence).
+   - `d3_forwarding_p6_no_hop2_quiet`: Hop-2 C11 `quiet` omitted (`withHop2Quiet = false`, repaired L303; also turns `metaCta`'s C7 `quiet` into a plain fence).
+   - `d3_forwarding_p6_plain_wait`: C3 reverted (`shmemWaits = false`, pinned L236–237 / repaired L255, A3/W1; makes C3, C4, C12 and C14 all plain).
    - `d3_forwarding_p6_no_c8_zero`: C8 zeroing omitted from dirty signals (`withC8Zero = false`, pinned L139 / repaired L147–151).
    - `d3_forwarding_p6_no_open_pe_bar`: L142 opening PE barrier omitted (`withOpenPeBar = false`, pinned L142 / repaired L155, lost-signal deadlock).
    - `d3_forwarding_p6_ownRank_and_global_summary`: explicit `.ownRank` + `.global` summary of all 5 negatives.
@@ -378,7 +381,7 @@ theorem d3_forwarding_p8_concrete
   · simpa [Params.recvOffset, prefixSum, sampleParams, sampleCount] using (hoff 2 3).2
   · simpa [Params.recvOffset, prefixSum, sampleParams, sampleCount] using (hoff 0 3).2
 
-/-! ## 5. P6 — Single-repair-reverted negative controls on the exact same `fwdLaunch` -/
+/-! ## 5. P6 — Reverted-repair negative controls on the exact same `fwdLaunch` -/
 
 theorem d3_forwarding_p6_no_hop1_quiet (reach : ShmemReach) :
     (∃ sched mid,
