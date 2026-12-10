@@ -230,7 +230,9 @@ def verify_repair_semantics(source):
     grids = [i for i, stmt in enumerate(body) if is_call(stmt, "barrier_on_this_grid")]
     if len(grids) != 3 or any(not is_call(body[i - 1], "libshmem_device.quiet") for i in grids):
         raise ValueError("each grid rendezvous must follow the issuer's quiet")  # C1, C5, C7
-    if walk_calls(kernel, "ld_acquire") or walk_calls(kernel, "dl.symm_at"):
+    # The original's only while loops are the two polls that C3 and C6 remove.
+    if (walk_calls(kernel, "ld_acquire") or walk_calls(kernel, "dl.symm_at")
+            or any(isinstance(n, ast.While) for n in ast.walk(kernel))):
         raise ValueError("a plain or peer-word poll remains")  # C3, C6
     signals = [n for n in ast.walk(kernel) if isinstance(n, ast.If) and ast.unparse(n.test) == "thread_idx == 0"
                and any(is_call(s, "libshmem_device.signal_op") for s in n.body)]
@@ -239,9 +241,11 @@ def verify_repair_semantics(source):
     tail = next(node.body for node in ast.walk(kernel) if isinstance(getattr(node, "body", None), list)
                 and signals[0] in node.body)
     k = tail.index(signals[0])
-    names = [ast.unparse(s.value.func) for s in tail[:k] if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)]
-    quiet = len(names) - 1 - names[::-1].index("libshmem_device.quiet") if "libshmem_device.quiet" in names else -1
-    if quiet < 0 or "__syncthreads" not in names[quiet + 1:]:
+    quiets = [i for i, stmt in enumerate(tail[:k]) if is_call(stmt, "libshmem_device.quiet")]
+    q = quiets[-1] if quiets else -1
+    puts = [i for i, stmt in enumerate(tail[:k]) if walk_calls(stmt, "libshmem_device.putmem_nbi_block")]
+    if (q < 0 or not puts or puts[-1] > q
+            or not any(is_call(stmt, "__syncthreads") for stmt in tail[q + 1:k])):
         raise ValueError("the relay signal must follow every pushing thread's quiet and a CTA barrier")  # C2
     cta0 = [s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
             and any(is_call(t, "barrier_all_intra_node_atomic_cas_block") for t in s.body)]
@@ -298,7 +302,7 @@ def rejected(action, reason):
 
 
 def repair_controls(original, fixed, fixture, fixed_fixture, lean):
-    """One reverted-repair control per change, two for P8 and two for the pin."""
+    """One reverted-repair control per change, two review mutations, two for P8 and two for the pin."""
     pinned = split_header(original)[1]
     reasons = {"C1": "follow the issuer's quiet", "C2": "pushing thread's quiet", "C3": "poll remains",
                "C4": "per-node data word", "C5": "follow the issuer's quiet", "C6": "poll remains",
@@ -307,6 +311,20 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
         if not rejected(lambda: verify_repair_semantics(apply_repairs(pinned, skip=name)), reasons[name]):
             raise AssertionError(f"{name} reverted was accepted")
     body = split_header(fixed)[1]
+    loop = "            for idx in range(pid - 1, splits_per_node, num_pid - 1):\n"
+    pull = "            store_offset_val = ld(out_source_offset + split_id)\n"
+    mutations = [
+        # M1: C2's quiet moved before the push loop, so the puts are no longer completed before the signal.
+        ("M1", body.replace('            membar(scope="gl")\n            libshmem_device.quiet()\n',
+                            '            membar(scope="gl")\n', 1).replace(loop, "            libshmem_device.quiet()\n" + loop, 1),
+         "pushing thread's quiet"),
+        # M2: a plain acquire spin in the reader without ld_acquire or symm_at.
+        ("M2", body.replace(pull, "            while ld(per_node_data_signal + src_node, scope='sys', semantic='acquire')"
+                                  " < num_push_pids:\n                pass\n" + pull, 1), "poll remains"),
+    ]
+    for label, text, reason in mutations:
+        if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
+            raise AssertionError(f"{label} was accepted")
     controls = [
         # P8: a CTA reads recv_splits before the first grid rendezvous.
         (GRID + '    membar(scope="gl")\n', "    recv_probe = ld(recv_splits)\n"),
@@ -323,7 +341,7 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
             or not rejected(lambda: verify_fixed(original, stray, fixture, fixed_fixture, lean), "listed repairs")
             or not rejected(lambda: verify_fixed(original, fixed, fixture, short, lean), "quotation differs")):
         raise AssertionError("unlisted source edit or incomplete quotation was accepted")
-    return len(REPAIRS) + len(controls) + 2
+    return len(REPAIRS) + len(mutations) + len(controls) + 2
 
 
 def main():
@@ -355,8 +373,8 @@ def main():
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and the relay signal, "
           f"SHMEM-family metadata and relay waits, metadata read only after the wait (P8).")
-    print(f"Repair controls: {controls} rejected (each repair reverted, 2 early metadata reads, "
-          f"an unlisted edit, a quotation without C7).")
+    print(f"Repair controls: {controls} rejected (each repair reverted, review mutations M1 and M2, "
+          f"2 early metadata reads, an unlisted edit, a quotation without C7).")
     print("Repaired Lean probe: the same conditional scan-argument diagnostic precedes every repair site.")
 
 
