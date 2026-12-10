@@ -40,7 +40,7 @@ run_cmd
 -- examples/distributed/deepseek_deepep/intranode: get_dispatch_layout.py:77-154,
 -- dispatch.py:36-120, 191-210, 269-516, 546-747, combine.py:24-71, 119-352) and of
 -- examples/distributed/allreduce/example_multimem_allreduce.py at 71e7145 (#221) passes
--- the TileScale classifier, except `Kernel` and `Tensor`, which are grammar forms.
+-- the TileScale classifier, except the grammar forms `Kernel`, `Tensor` and `prim_func`.
 example : ["address_of", "alloc_fragment", "alloc_local", "alloc_shared", "alloc_var",
     "barrier_blocks", "bfloat16", "cast", "ceildiv", "clear", "copy", "float16", "float32",
     "get_rank", "get_thread_binding", "if_then_else", "int32", "ld", "min",
