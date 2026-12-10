@@ -1,0 +1,32 @@
+# Reviewed sites of scripts/check_sys_transfer_launches.py (model limitation ML1, LIT-c10, #1462).
+# Keyed by declaration, not by content: when a listed declaration changes, recheck its reason here.
+# kind	file	declaration	reason: does a merged theorem carry an NVSHMEM-delivered cell to a rank other than its destination through a cross-rank `.atomic .sys` edge? (audit of 2026-12-10)
+launch	VeriTile/Staging/Dist/ProtocolSpec.lean	VeriTile.Dist.Protocol.launch	no: unsigned generic builder; its theorems assume no `initiate` (`noInit`), so no delivered cell; its examples use `.global`
+launch	VeriTile/Staging/Equiv/EquivLibSpec.lean	VeriTile.Equiv.Optimization.Chunked.Layout.launch	no: unsigned chunked publisher/receiver; programs emit no `initiate`, so no delivered cell
+launch	bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/RepairedModel.lean	VeriTile.Bench.MoeAllToAllInterNode.RepairedModel.d3Launch	YES (ML1): repaired_drf over repairedLaunch (= d3Launch true true reach p w true), and repaired_safe, repaired_completes, repaired_implements_all through it, order the relay's NVSHMEM-delivered relayDataCell before the third rank's get by hb_quiet_relay then the K11 `.atomic .sys` edge hb_intra (ordered_write_access), for every reach including `.ownRank` (LIT-c10); owner (9) item 6: superseded by the P5 redo of the D3 protocol
+launch	bench/dist/moe/moe_reduce_ar/Contract.lean	VeriTile.Bench.MoeReduceAR.Contract.d5Launch	no: D5 launch has no transfer (the proofs show no `initiate`); its `.sys` flags order CUDA stores only
+launch	bench/dist/moe/moe_reduce_rs/Contract.lean	VeriTile.Bench.MoeReduceRS.Distributed.launch	no: D4 launch has no transfer (the proofs show no `initiate`); K11 `.sys` CAS edges order CUDA stores to symmetric buffers only
+launch	bench/dist/tutorials/T04/Proofs/HostReturnGrid.lean	VeriTile.Bench.T04.HostReturnGrid.launch	no: every delivered payload and header cell is read only by the host-return actor of its destination rank, through a GPU-scope join; no `.sys` access in the launch
+launch	bench/dist/tutorials/T04/Proofs/WholeLaunch.lean	VeriTile.Bench.T04.WholeLaunch.launch	no: as HostReturnGrid (same readers and join); no `.sys` access in the launch
+launch	bench/dist/tutorials/T05/Proofs/BarrierSpec.lean	k11BarrierLaunch	no: K11 barrier launch with no `initiate` (noInit), so no delivered cell
+launch	bench/dist/tutorials/T06/CompletionIdentity.lean	VeriTile.Bench.T06.TransferHandoff.CompletionIdentity.launch	no: one writer issuing two K12 puts; no reader and no `.sys` access
+launch	bench/dist/tutorials/T06/Proofs/FallbackBarrier.lean	VeriTile.Bench.T06.Proofs.FallbackBarrier.k15TwoRoundLaunch	no: K15 fallback barrier with caller segments and no `initiate`
+launch	bench/dist/tutorials/T06/Proofs/FullHost.lean	VeriTile.Bench.T06.FullHost.launch	no: K11 `.sys` edges (FullHostDRF.hb_k11) carry host-copy scatter cells only; K12-delivered p2p cells reach only the destination rank's reader, through a shmem delivery wait at that rank's proxy (hb_del) and GPU-scope markers
+launch	bench/dist/tutorials/T06/Proofs/ShardBarrier.lean	VeriTile.Bench.T06.ShardBarrier.erasedLaunch	no: ShardBarrier.launch with the T06:398 world barrier deleted, a negative (race) launch; no `.sys` access in the launch
+launch	bench/dist/tutorials/T06/Proofs/ShardBarrier.lean	VeriTile.Bench.T06.ShardBarrier.launch	no: K12-delivered cells are read only by the destination rank's reader after the shmem HostBarrier and a same-rank marker; no `.sys` access in the launch
+launch	bench/dist/tutorials/T06/Proofs/WorldRun.lean	VeriTile.Bench.T06.WorldBarrier.launch	no: issuers and rank-local barrier proxies, no final reader; no `.sys` access in the launch
+launch	bench/dist/tutorials/T06/TransferHandoff.lean	VeriTile.Bench.T06.TransferHandoff.launchWith	no: the K12 put to rank 3 is read by rank 3's reader (the destination); no `.sys` access in the launch
+launch	tests/lean/dist/E2ReadsFromDetermined.lean	VeriTile.Tests.Tutorial01Sys.launch	no: producer/consumer programs emit no `initiate` (t01_events)
+launch	tests/lean/dist/K11BarrierSpec.lean	VeriTile.Tests.K11BarrierSpec.k11MutantLaunch	no: K11 barrier mutant with no `initiate`
+launch	tests/lean/dist/K11CursorLaunch.lean	VeriTile.Tests.K11CursorLaunch.k11CursorLaunch	no: K11 barrier cursor launch; no transfer in the launch
+launch	tests/lean/dist/K11LocalSoundLaunch.lean	k11LocalLaunch	no: K11 barrier launch with no `initiate` (noInit)
+launch	tests/lean/dist/K15CursorLaunch.lean	k15CursorLaunch	no: K15 barrier cursor launch with no `initiate`; no `.sys` access
+launch	tests/lean/dist/LitC06Run.lean	VeriTile.Tests.LitC06Run.launch	no: LIT-c06, the reader waits on its own signal and reads at the destination; no `.sys` access in the launch
+launch	tests/lean/dist/ScopeCheck.lean	VeriTile.Tests.ScopeCheck.launch	no: scope-check launch with no transfer
+launch	tests/lean/dist/Tutorial08Overlap.lean	VeriTile.Tests.T08Overlap.hostLaunch	no: host-overlap launch with no transfer and no `.sys` access in the file
+sys-completion	VeriTile/Dist/Event/Transfer.lean	VeriTile.Dist.nbiPut	no: signed core example on rank 0 alone (put to rank 0's own cell); its theorems are a conflict and `SyncEdge.of_complete`
+sys-completion	tests/lean/dist/FrozenDist.lean	VeriTile.Tests.FrozenDist.put	no: completionEdge orders the put's destination cell on rank 1 for a waiter on rank 1, the destination rank
+sys-completion	tests/lean/dist/HBAsyncRegression.lean	VeriTile.Tests.HBAsyncRegression.put	YES (ML1, test only): waited_read_ordered orders the delivery to `dst` before the load of any agent `b`, whatever its rank, through the hand-written `.atomic .sys` completion; a #55 regression with no kernel claim
+sys-completion	tests/lean/dist/JudgmentVariants.lean	VeriTile.Tests.JudgmentVariants.completionAdd	no: signal-only delivery (empty `dst`), so no delivered data cell; tests the counting edge
+sys-completion	tests/lean/dist/JudgmentVariants.lean	VeriTile.Tests.JudgmentVariants.example	no: negative `onlyAddsTo` examples, no happens-before
+launch	bench/dist/moe/moe_reduce_ar/Proofs/RawSoundBarrier.lean	VeriTile.Bench.MoeReduceAR.RawSoundBarrier.rawLocalCursorLaunch	no: added by #1461/#1465 (D5); `reach := (repairedSourceLaunch w).reach`, and `repairedSourceLaunch` (RepairedSourceConsumer.lean) has `reach := .global`, so no `.ownRank` step
