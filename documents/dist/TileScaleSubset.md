@@ -69,10 +69,13 @@ The checker reads the three committed blobs, compares each call and its source l
 [Scale/Comm.lean](../../VeriTile/TileLang/Scale/Comm.lean) compares the rows
 above with the Triton-distributed rows of the same
 [instantiation table](../../VeriTile/Dist/Event/Instances.lean). Its inputs are
-evaluated operands. Parsing these calls through the `tilescale { }` grammar is
-not covered yet; the parser test in
+evaluated operands. Since #94 (owner decision of 2026-12-10, item 9.17 (a)) the
+`tilescale { }` grammar parses these calls: the TileScale branch of the signed
+`syntacticCall` lists their names, together with the other names that the K22–K28
+bodies (#179) and the allreduce example (#221) use. The parser test in
 [ScaleFrontend.lean](../../tests/lean/tilelang/ScaleFrontend.lean) records that
-the calls are still rejected.
+the calls parse and that every `T.` name of those sources passes the TileScale
+classifier. Admission of the parsed calls (`tileScaleOp`) is not part of #94.
 
 | TileScale spelling | Theorem | Triton-distributed counterpart |
 | --- | --- | --- |
