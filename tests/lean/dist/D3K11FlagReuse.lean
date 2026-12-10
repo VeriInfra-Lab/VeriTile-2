@@ -9,10 +9,11 @@ launches, owner decision `bq` q3 (a)). Zero `open private`.
 
 Exercises every public theorem of
 `bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.K11FlagReuse`:
-1. **Direct D3 `i64` source-cursor lowering (`d3_k11_i64_source_correspondence_client`)**:
-   4-PE (`2 × 2`) exact `SourceGroup` emission sequence for
+1. **Front-end lowering of a hand-quoted D3 K11 call (`d3_k11_i64_source_correspondence_client`)**:
+   4-PE (`2 × 2`) exact `SourceGroup` emission sequence for a hand-quoted copy of
    `barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size, signal_pad + 1 + nnodes)`
-   with `signalRegion = .int64`.
+   with `signalRegion = .int64` (not D3's compiled call; none exists until the L170 front-end gap is
+   closed, and no theorem relates the per-lane emissions to the model's CTA-level groups).
 2. **Concrete 2-launch 4-PE (`2 × 2` multi-node) reuse from a dirty initial `signal_pad`
    (`d3_two_launch_4pe_dirty_init_client`)**:
    `SoundLaunch`, `DRF` (zero `CountingEdge`s), `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,
@@ -22,15 +23,15 @@ Exercises every public theorem of
 3. **Arbitrary `K`-launch & inductive reuse (`d3_arbitrary_k_inductive_reuse_client`)**:
    parametric `K`-launch correctness + inductive feeding of any completed `K`-launch final state
    into `M` subsequent launches (`d3Reuse_inductive_step`).
-4. **Side-by-side positive contrast + all three concrete negative controls on `geom1x2`**:
+4. **Side-by-side positive contrast + all three concrete negative controls on `geom1x2`** (variants of the same model; see Section 8 of the module for what Neg 1 and Neg 3 say about the source):
    - Positive contrast from the exact same `dirtyInit1x2 putCellWrites` (`Safe`, `DRF`, `FlagsZero`,
      reads `103`).
-   - Neg 1 (`negNoZero_defects`): omit L137 zeroing → `DataRace` (`¬ DRF`), stale read `999 ≠ 103`,
+   - Neg 1 (`negNoZero_defects`): omit L139 zeroing → `DataRace` (`¬ DRF`), stale read `999 ≠ 103`,
      leftover dirty flag `1` (`¬ FlagsZero`).
    - Neg 2 (`negNoOpenBar_defects`): omit L142 opening PE barrier → `DataRace` (`¬ DRF`) on
      `flagCell r1 lp0` and permanent lost-signal deadlock (`¬ CanCompleteFromEveryPrefix`).
-   - Neg 3 (`negNoCloseBar_defects`): omit L311 closing PE barrier between Launch 0 and Launch 1
-     (while keeping both L137 and L142 in both launches) → `DataRace` (`¬ DRF`) on `padSignalCell r1`.
+   - Neg 3 (`negNoCloseBar_defects`): omit L310 closing PE barrier between Launch 0 and Launch 1
+     (while keeping both L139 and L142 in both launches) → `DataRace` (`¬ DRF`) on `padSignalCell r1`.
 -/
 
 namespace VeriTile.Tests.D3K11FlagReuse
@@ -204,7 +205,7 @@ theorem d3_positive_from_dirty_1x2_client :
   have hval : geom1x2.payloadVal r0_1x2 0 = 103 := by decide
   simpa [hpeer, hval] using hObs r1_1x2 lp0_1x2 0 (by decide)
 
-/-- Negative Control 1 client: omitting L137 zeroing before L142 from `dirtyInit1x2 putCellWrites`
+/-- Negative Control 1 client: omitting L139 zeroing before L142 from `dirtyInit1x2 putCellWrites`
 causes premature K11 release, a concrete `DataRace` (`¬ DRF`) on `payloadCell r0`, stale readback
 `999 ≠ 103`, and leftover dirty flag `1` (`¬ FlagsZero`). -/
 theorem d3_neg1_omit_l137_zero_client :
@@ -220,7 +221,7 @@ theorem d3_neg1_omit_l137_zero_client :
     ¬ DRF (negNoZeroLaunch geom1x2 1 putCellWrites) (dirtyInit1x2 putCellWrites) :=
   negNoZero_defects putCellWrites
 
-/-- Negative Control 2 client: omitting L142 opening PE barrier between L137 zeroing and L272 K11
+/-- Negative Control 2 client: omitting L142 opening PE barrier between L139 zeroing and L272 K11
 from clean `cleanInit1x2 putCellWrites` causes BOTH a concrete `DataRace` (`¬ DRF`) on
 `flagCell r1 lp0` AND permanent lost-signal deadlock (`¬ CanCompleteFromEveryPrefix`). -/
 theorem d3_neg2_omit_l142_open_barrier_client :
@@ -233,9 +234,9 @@ theorem d3_neg2_omit_l142_open_barrier_client :
     ¬ CanCompleteFromEveryPrefix (negNoOpenBarLaunch putCellWrites) (cleanInit1x2 putCellWrites) :=
   negNoOpenBar_defects putCellWrites
 
-/-- Negative Control 3 client: omitting L311 closing PE barrier between Launch 0 and Launch 1
-(while keeping both L137 and L142 in both launches) causes a concrete `DataRace` (`¬ DRF`) on
-`padSignalCell r1` between Launch 0's `readPeersSeg` and Launch 1's opening L137 `zeroFlagsSeg`. -/
+/-- Negative Control 3 client: omitting L310 closing PE barrier between Launch 0 and Launch 1
+(while keeping both L139 and L142 in both launches) causes a concrete `DataRace` (`¬ DRF`) on
+`padSignalCell r1` between Launch 0's `readPeersSeg` and Launch 1's opening L139 `zeroFlagsSeg`. -/
 theorem d3_neg3_omit_l311_close_barrier_client :
     (∃ sched mid,
       Run (negNoCloseBarLaunch putCellWrites)

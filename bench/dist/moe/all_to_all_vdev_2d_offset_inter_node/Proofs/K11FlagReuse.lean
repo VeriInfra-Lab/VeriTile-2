@@ -8,7 +8,7 @@ import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
 /-! Formal verification of the K11 flag-reuse invariant across consecutive launches in MoE D3
 (`all_to_all_vdev_2d_offset_inter_node.py`, issue `#185`, owner decision `bq` q3 (a) 2026-12-04).
 
-### Protocol under verification (D3 L131–133, L137–142, L272, L307–311; CO L154–168)
+### Protocol under verification (D3 L131–133, L139–142, L272, L310; CO L154–168)
 
 In D3, CTA 0 (`pid == 0`) on every rank `r < W = nnodes * local_world_size` reuses the same
 persistent `i64` `signal_pad` words across consecutive launches (`k = 0, 1, ..., K - 1`):
@@ -17,12 +17,12 @@ persistent `i64` `signal_pad` words across consecutive launches (`k = 0, 1, ...,
 - `intra_barrier_signal = signal_pad + 1 + nnodes` (K11 flags, offsets `1 + nnodes .. 1 + nnodes + L - 1`)
 
 Each launch `k` executes on CTA 0 of every rank `r`:
-1. **L137–140 (`zeroFlagsSeg`)**: CTA 0 plain-zeros `signal_pad[0 .. 1 + nnodes + L)` on rank `r`
+1. **L139 (`zeroFlagsSeg`)**: CTA 0 plain-zeros `signal_pad[0 .. 1 + nnodes + L)` on rank `r`
    (covering all `L` K11 flag words `flagCell g r lp` as well as `exchange_meta_signal` and
    `per_node_data_signal`).
 2. **L142 (`openArrive` / `openWait`)**: CTA 0 enters the all-PE barrier
    `libshmem_device.barrier_all_block()` (round `2 * k + 1` on `.rendezvous 0`), ordering every
-   rank's L137 `signal_pad` zeroing before any rank reaches launch `k`'s K11 at L272.
+   rank's L139 `signal_pad` zeroing before any rank reaches launch `k`'s K11 at L272.
 3. **Pre-K11 publication (`writePayloadSeg`)**: CTA 0 writes launch `k`'s sentinel payload into
    the reused `payloadCell r`.
 4. **L272 (`barrier_all_intra_node_atomic_cas_block`, CO L154–168)**:
@@ -32,22 +32,50 @@ Each launch `k` executes on CTA 0 of every rank `r`:
      on `flagCell g r t`.
 5. **Post-K11 intra-node observation (`readPeersSeg`)**: CTA 0 reads every same-node peer's
    `payloadCell` (and `per_node_data_signal` at `padSignalCell`, modeling L291) into `obsCell g r t k`.
-6. **L307–311 (`closeArrive` / `closeWait`)**: CTA 0 enters the closing all-PE barrier
+6. **L310 (`closeArrive` / `closeWait`)**: CTA 0 enters the closing all-PE barrier
    `libshmem_device.barrier_all_block()` (round `2 * k + 2` on `.rendezvous 0`), ordering launch
-   `k`'s accesses before launch `k + 1`'s opening L137 zeroing.
+   `k`'s accesses before launch `k + 1`'s opening L139 zeroing.
 
 ### Scope honesty & inter-launch premises
 
-- **Reach (`reach = .global`)**: Ordering rank `d`'s L137 plain zeroing of `flagCell g d s`
+- **Reach (`reach = .global`)**: Ordering rank `d`'s L139 plain zeroing of `flagCell g d s`
   (`.global d`) before remote same-node peer `s`'s (`s ≠ d`) L272 K11 CAS on `flagCell g d s`
   via the L142 PE barrier (`RoundEdge`) requires `reach = .global` under `Mode.Pairs` (matching
-  D2's NVLink-only intra-node reading for `.global`). By contrast, the closing L311 `RoundEdge`
-  ordering launch-`k` remote accesses on `.global d` before launch-`(k+1)` local L137 zeroing by
-  `d`, as well as K11's own `.atomic .sys` `SyncEdge` + `ReadsFrom`, hold even under `.ownRank`.
-- **Inter-launch ordering premise**: Same-rank launch-to-launch stream order (launch `k`'s L311
-  closing barrier before launch `k + 1`'s L137 opening zero on rank `r`) is encoded as program
+  D2's NVLink-only intra-node reading for `.global`). This is a premise of every DRF-based result
+  here, not a fact about D3: D3 is a mixed-fabric kernel, and under the signed D2 reading a
+  cross-node system is not `.global`. The results that rest on race-freedom (DRF, `Safe`,
+  `Completes`, the K11 `HB` result, `ImplementsAll`, the inductive step) hold only under
+  `reach = .global` and are not a result for cross-node D3 (owner decision 2026-12-10, item 9.8).
+  With `reach := .ownRank`, `roundEdge_of_bar` fails and those results lose their proofs; progress
+  (`_canCompleteFromEveryPrefix`) and the flag values (`_flags_zero_at_k11_entry`) do not depend
+  on the premise (reviewer mutation, not a committed theorem).
+- **Inter-launch ordering premise**: Same-rank launch-to-launch stream order (launch `k`'s L310
+  closing barrier before launch `k + 1`'s L139 opening zero on rank `r`) is encoded as program
   order of CTA 0 (`ctaAgent r = .cta ⟨r, [0]⟩`). Non-zero CTAs do not access `intra_barrier_signal`
-  and synchronize with CTA 0 at the cooperative A9 grid barriers (L177, L273, L307).
+  and synchronize with CTA 0 at the cooperative A9 grid barriers (L178, L273, L308).
+- **Hand-written model, CTA 0 only.** `rankProgram` / `d3ReuseLaunch` are hand-written; no compiled
+  D3 root exists (the front end stops at L170). What the projection leaves out:
+  1. *K11 lanes collapsed into CTA 0.* The source runs K11 on lanes `t < L`, each lane doing its
+     own send and receive in parallel, between an A14 region entry and the CO L168 CTA phase
+     barrier. The model runs all sends, then all receives, in program order on one CTA agent, so it
+     has fewer interleavings than the source. Why this is sound here (argument, not a theorem): the
+     lanes touch only flag words and only with `.atomic .sys` CAS groups, so there is no plain
+     conflict among them; every CTA event before K11 happens-before every lane event (A14 entry)
+     and every lane event happens-before every CTA event after K11 (CO L168 phase), which program
+     order gives; a send never blocks because its flag is 0 (proved), so the order of the receives
+     does not affect progress.
+  2. *Omitted:* the non-zero CTAs (pushing and pulling) and the grid barriers L178, L273, L308;
+     every SHMEM transfer; the C3/C4 signal writers and waits; the host. Stream order between
+     launches is taken as CTA 0's program order; real same-stream kernel completion orders all
+     CTAs of launch `k` before launch `k + 1`, so this is a stand-in.
+  3. *Stand-ins:* the payload and the `obs` cells are not source objects. `padSignalCell`
+     (`signal_pad[1]`) represents the L291 poll; the real poll reads word `1 + src_node` of the
+     relay, only for `src_node ≠ node_id`, so it never runs when `nnodes = 1`.
+- **L139 coverage is for the K11 flag words only.** The L139 zeroing is proved ordered against
+  every K11 CAS of the same launch (L142) and of the previous launch (L310), and against the
+  stand-in read. Its ordering against the C3/C4 signal writers and waits on words `0 .. nnodes`
+  is not covered: those words are written here only by the zeroing and read only by the stand-in
+  poll. That proof moves into the P5 redo (owner decision 2026-12-10, item 9.8, Q2 (c)).
 - `#print_trust_assumptions` reports `none`: zero `CountingEdge`s and zero trust axioms. -/
 
 namespace VeriTile.Bench.MoeAllToAllInterNode.K11FlagReuse
@@ -200,12 +228,18 @@ theorem D3Geom.padZeroLen_le_alloc (g : D3Geom) :
 def FlagsZero (g : D3Geom) (σ : DistState) : Prop :=
   ∀ (d : Fin g.W) (lp : Fin g.localWorldSize), (σ.cell (g.flagCell d lp)).readAs .nat = some 0
 
-/-! ## 2. Direct D3 `i64` K11 source-cursor correspondence (`signal_pad + 1 + nnodes`) -/
+/-! ## 2. Front-end lowering of a hand-quoted D3 K11 call (`signal_pad + 1 + nnodes`)
+
+The front end lowers a hand-quoted copy of the L272 call (with L133's offset substituted), for
+2 × 2, `i64`. It is not D3's compiled call; none exists until the L170 front-end gap is closed.
+`check_sources.py` does not tie the quotation to the pinned file, and the lowered emissions are
+per-lane (`.thread ⟨r, [0]⟩ 0 t`) while the model's K11 groups are on the CTA agent; no theorem
+relates the two. -/
 
 section SourceBridge
 open scoped VeriTile.Dist.Frontend.TritonDist
 
-/-- Quoted D3 K11 invocation at `intra_barrier_signal = signal_pad + 1 + nnodes` (D3 L133, L272). -/
+/-- Hand-quoted copy of the D3 K11 call at `intra_barrier_signal = signal_pad + 1 + nnodes` (D3 L133, L272); not tied to the pinned file by `check_sources.py`. -/
 def d3K11Body (localPE globalPE localWorldSize nnodes : Nat) (signal_pad : RegionName) : Body :=
   triton {
     barrier_all_intra_node_atomic_cas_block(
@@ -214,7 +248,7 @@ def d3K11Body (localPE globalPE localWorldSize nnodes : Nat) (signal_pad : Regio
 
 end SourceBridge
 
-/-- 2-node × 2-local-rank (4-PE) concrete D3 geometry used for the source-cursor check. -/
+/-- 2-node × 2-local-rank (4-PE) concrete D3 geometry used for the front-end lowering check. -/
 def geom2x2 : D3Geom := ⟨2, 2, by decide, by decide⟩
 
 abbrev SourceGroup := Emission × List Emission
@@ -262,7 +296,7 @@ def srcPhase128 (r : Fin geom2x2.W) (t : Nat) : List SourceGroup :=
 
 set_option maxRecDepth 24000 in
 set_option maxHeartbeats 2500000 in
-/-- Direct D3 `i64` source-lowering correspondence on a 2-node × 2-local-rank (4-PE) world:
+/-- Front-end lowering of the hand-quoted D3 K11 call (`d3K11Body`) on a 2-node × 2-local-rank (4-PE) world:
 on node 1 (ranks 2 and 3, where `local_rank ≠ rank` and `intra_barrier_signal = signal_pad + 3`),
 active lanes emit the exact send/recv `CASGroup`s on `geom2x2.flagCell` with `signalRegion = .int64`
 followed by the 128-thread CTA phase barrier, while inactive lane 127 executes only the CTA phase
@@ -497,7 +531,7 @@ private theorem plainWriteSeg_footprintSound {W : Nat} (r : Fin W) {dstReg : Reg
       dsimp only at h1' hloc'
       exact h1'.symm.trans (hloc'.trans h2)
 
-/-- D3 L137–140: CTA 0 plain-zeros `signal_pad[0 .. padZeroLen)` on rank `r`. -/
+/-- D3 L139: CTA 0 plain-zeros `signal_pad[0 .. padZeroLen)` on rank `r`. -/
 noncomputable def zeroFlagsSeg (g : D3Geom) (r : Fin g.W) : Segment :=
   plainWriteSeg r "signal_pad" ∅ (fun off => decide (off < g.padZeroLen)) (fun _ _ => .of .nat 0)
 
@@ -4256,7 +4290,7 @@ private theorem hb_of_open_round {g : D3Geom} {K : Nat} {w : CellWrites} {σ : D
   exact .single ⟨_, _, hxi, hxj, inv.round_arr_lt_wait i j hi hj k hk r₁ r₂ (Or.inl ⟨ht_i, ht_j⟩),
     Or.inr (Or.inl hround)⟩
 
-/-- `HB` edge across closing PE barrier (`L311`) of launch `k`. -/
+/-- `HB` edge across closing PE barrier (`L310`) of launch `k`. -/
 private theorem hb_of_close_round {g : D3Geom} {K : Nat} {w : CellWrites} {σ : DistState}
     {f : Config Nat} (inv : ReuseInv g K w σ f)
     {i j k : Nat} (hi : i < inv.tags.length) (hj : j < inv.tags.length) (hk : k < K)
@@ -5424,7 +5458,7 @@ theorem d3ReuseLaunch_completes (g : D3Geom) (K : Nat) (w : CellWrites) (σ : Di
 
 /-! ### K11 Flag-Zero Precondition Discharge, Intra-Node `HB`, Postcondition, and Inductive Reuse -/
 
-/-- **K11 Precondition Discharge (L137–L142 → L272):** on EVERY reachable state of `d3ReuseLaunch`,
+/-- **K11 Precondition Discharge (L139–L142 → L272):** on EVERY reachable state of `d3ReuseLaunch`,
 whenever rank `s` is about to issue its launch-`k` K11 remote CAS to same-node peer `d = peerOf s t`,
 the target K11 flag word `flagCell d (localRankOf s)` provably holds `0` (`readAs .nat = some 0`),
 even if the initial `signal_pad` state `σ` was arbitrarily dirty! -/
@@ -5641,22 +5675,29 @@ theorem d3ReuseLaunch_correct (g : D3Geom) (K : Nat) (w : CellWrites) (σ : Dist
    d3ReuseLaunch_completes g K w σ,
    d3ReuseLaunch_implementsAll g K w σ⟩
 
-/-! ## Section 8: Three Negative Controls on the Exact Same D3 Model
+/-! ## Section 8: Three Negative Controls on Variants of the Same D3 Model
 
-Each negative control removes ONE mechanism of D3's K11 flag-reuse protocol on the same 2-rank
-intra-node geometry `geom1x2` (`nnodes = 1`, `localWorldSize = 2`, `W = 2`) and proves concrete
-defects while the unmodified positive launch `d3ReuseLaunch` is `Safe` and `ImplementsAll`:
+Each negative control removes ONE mechanism of D3's K11 flag-reuse protocol, on a variant program
+that reuses the model's segments and CAS groups on the 2-rank intra-node geometry `geom1x2`
+(`nnodes = 1`, `localWorldSize = 2`, `W = 2`), and proves concrete defects while the unmodified
+positive launch `d3ReuseLaunch` is `Safe` and `ImplementsAll`. Neg 1 needs a dirty flag `= 1` at
+entry: the host zeroes the pad once at context creation (L440) and the positive theorems leave all
+flags 0 after every completed launch, so (inference, not proved) without L139 the defect appears
+only from a dirty start, such as an aborted launch. Neg 3's race is on the stand-in poll word,
+which the real program does not read at `nnodes = 1`; it is evidence about the model. The real
+hazard behind it (L291 remote reads of the relay's words against the next launch's L139) exists
+only when `nnodes ≥ 2`, and only in the original source.
 
-1. **Neg 1 (`negNoZeroLaunch`):** omit L137–140 `signal_pad` zeroing before L142 from a dirty flag
+1. **Neg 1 (`negNoZeroLaunch`):** omit L139 `signal_pad` zeroing before L142 from a dirty flag
    `flagCell r1 lp0 = 1` → complete run with premature K11 release, concrete `DataRace` (`¬ DRF`)
    on `payloadCell r0`, stale cross-rank readback (`999 ≠ 103`), and leftover dirty flag (`¬ FlagsZero`).
-2. **Neg 2 (`negNoOpenBarLaunch`):** omit L142 opening PE barrier between L137 zeroing and L272 K11
+2. **Neg 2 (`negNoOpenBarLaunch`):** omit L142 opening PE barrier between L139 zeroing and L272 K11
    from a clean zeroed `signal_pad` → reachable prefix with concrete `DataRace` (`¬ DRF`) on
    `flagCell r1 lp0` AND permanent lost-signal deadlock (`¬ CanCompleteFromEveryPrefix`).
-3. **Neg 3 (`negNoCloseBarLaunch`):** omit L311 closing PE barrier between launch 0 and launch 1
-   (keeping BOTH L137 and L142 in BOTH launches!) from clean zeroed `signal_pad` → reachable prefix
+3. **Neg 3 (`negNoCloseBarLaunch`):** omit L310 closing PE barrier between launch 0 and launch 1
+   (keeping BOTH L139 and L142 in BOTH launches!) from clean zeroed `signal_pad` → reachable prefix
    with concrete `DataRace` (`¬ DRF`) on `padSignalCell r1` (`signal_pad + 1`) between launch 0's
-   post-K11 read and launch 1's opening L137 zeroing. -/
+   post-K11 read and launch 1's opening L139 zeroing. -/
 
 /-- Shared 1-node × 2-local-rank geometry (`W = 2`) for all three negative controls. -/
 def geom1x2 : D3Geom := ⟨1, 2, by decide, by decide⟩
@@ -5812,10 +5853,10 @@ private def NegSnap.advance {L : Launch Nat} {σ₀ : DistState} (s : NegSnap L 
   barCount := b'
   atBar := hbar'
 
-/-! ### Negative Control 1: Omit L137 Zeroing (`negNoZeroLaunch`) -/
+/-! ### Negative Control 1: Omit L139 Zeroing (`negNoZeroLaunch`) -/
 
-/-- Mutated D3 program omitting ONLY L137–140 `zeroFlagsSeg` (`rem = 0` runs `idleSeg`),
-keeping both L142 opening PE barrier and L311 closing PE barrier intact. -/
+/-- Mutated D3 program omitting ONLY L139 `zeroFlagsSeg` (`rem = 0` runs `idleSeg`),
+keeping both L142 opening PE barrier and L310 closing PE barrier intact. -/
 noncomputable def negNoZeroProgram (g : D3Geom) (K : Nat) (r : Fin g.W) : AgentProgram Nat where
   segment pc :=
     if pc < K * g.launchStride then
@@ -5827,7 +5868,7 @@ noncomputable def negNoZeroProgram (g : D3Geom) (K : Nat) (r : Fin g.W) : AgentP
     else idleSeg (ctaAgent r)
   next := (rankProgram g K r).next
 
-/-- Negative-control launch 1: identical to `d3ReuseLaunch` except L137 `zeroFlagsSeg` is omitted. -/
+/-- Negative-control launch 1: identical to `d3ReuseLaunch` except L139 `zeroFlagsSeg` is omitted. -/
 noncomputable def negNoZeroLaunch (g : D3Geom) (K : Nat) (w : CellWrites) : Launch Nat :=
   { d3ReuseLaunch g K w with
     program := fun a =>
@@ -5835,7 +5876,7 @@ noncomputable def negNoZeroLaunch (g : D3Geom) (K : Nat) (w : CellWrites) : Laun
       | .cta ⟨rv, [0]⟩ => if h : rv < g.W then negNoZeroProgram g K ⟨rv, h⟩ else dummyProgram a
       | _ => dummyProgram a }
 
-/-- **Negative Control 1 (`negNoZero_defects`):** omitting L137 zeroing on `geom1x2` (`K = 1`) from
+/-- **Negative Control 1 (`negNoZero_defects`):** omitting L139 zeroing on `geom1x2` (`K = 1`) from
 `dirtyInit1x2 w` (where `flagCell r1 lp0 = 1`) admits a **complete** run with:
 1. a concrete `DataRace` (`¬ DRF`) on `payloadCell r0` (rank 1 reads stale `999` BEFORE rank 0 writes `103`),
 2. stale cross-rank readback `obsCell r1 lp0 0 = .of .nat 999 ≠ .of .nat (geom1x2.payloadVal r0 0)`,
@@ -6097,7 +6138,7 @@ theorem negNoZero_defects (w : CellWrites) :
         | _ => rfl
       pend := rfl, noInit := by simp [Launch.initial], barCount := 0
       atBar := rfl }
-  -- Phase A: Both ranks pass opening barrier `L142` (omitting L137 zero!) to reach `pc = 2`.
+  -- Phase A: Both ranks pass opening barrier `L142` (omitting L139 zero!) to reach `pc = 2`.
   obtain ⟨s1, hm1, hp1_0, hp1_1, hb1, -⟩ := doIdle s0 r0_1x2 0 _ s0.at0 (by simp [negNoZeroProgram, geom1x2, D3Geom.launchStride]) rfl
   obtain ⟨s2, hm2, hp2_0, hp2_1, hb2, -⟩ := doArrive s1 r0_1x2 1 (by rw [s1.at0, hp1_0]; simp [negNoZeroProgram, rankProgram, geom1x2, D3Geom.launchStride, Next.cursor])
   obtain ⟨s3, hm3, hp3_0, hp3_1, hb3, -⟩ := doIdle s2 r1_1x2 0 _ (by rw [s2.at1, hp2_1, hp1_1]; simp [r0_1x2, r1_1x2, s0]) (by simp [negNoZeroProgram, geom1x2, D3Geom.launchStride]) rfl
@@ -6276,8 +6317,8 @@ theorem negNoZero_defects (w : CellWrites) :
 
 /-! ### Negative Control 2: Omit L142 Opening PE Barrier (`negNoOpenBarLaunch`) -/
 
-/-- Mutated D3 program omitting ONLY the L142 opening PE barrier between L137 `zeroFlagsSeg` and
-L272 K11 CAS (`pc = 0` runs `zeroFlagsSeg` and enters K11 `sendCas` directly; closing barrier L311
+/-- Mutated D3 program omitting ONLY the L142 opening PE barrier between L139 `zeroFlagsSeg` and
+L272 K11 CAS (`pc = 0` runs `zeroFlagsSeg` and enters K11 `sendCas` directly; closing barrier L310
 remains intact). -/
 noncomputable def negNoOpenBarProgram (r : Fin geom1x2.W) : AgentProgram Nat where
   segment pc :=
@@ -6304,11 +6345,11 @@ noncomputable def negNoOpenBarLaunch (w : CellWrites) : Launch Nat :=
       | .cta ⟨rv, [0]⟩ => if h : rv < geom1x2.W then negNoOpenBarProgram ⟨rv, h⟩ else dummyProgram a
       | _ => dummyProgram a }
 
-/-- **Negative Control 2 (`negNoOpenBar_defects`):** omitting L142 PE barrier between L137 zeroing
+/-- **Negative Control 2 (`negNoOpenBar_defects`):** omitting L142 PE barrier between L139 zeroing
 and L272 K11 on `geom1x2` from a CLEAN zeroed `signal_pad` (`cleanInit1x2 w`) reaches a 5-step
 prefix `mid` exhibiting BOTH:
-1. a concrete `DataRace` (`¬ DRF`) on `flagCell r1 lp0` (`r0`'s K11 atomic CAS vs `r1`'s L137 plain store), AND
-2. **permanent lost-signal deadlock (`¬ CanCompleteFromEveryPrefix`):** `r1`'s L137 zero clobbers
+1. a concrete `DataRace` (`¬ DRF`) on `flagCell r1 lp0` (`r0`'s K11 atomic CAS vs `r1`'s L139 plain store), AND
+2. **permanent lost-signal deadlock (`¬ CanCompleteFromEveryPrefix`):** `r1`'s L139 zero clobbers
    `r0`'s already-posted signal (`1 → 0`), and no finite continuation from `mid` can EVER reach `Complete`! -/
 theorem negNoOpenBar_defects (w : CellWrites) :
     (∃ sched mid,
@@ -6625,18 +6666,18 @@ theorem negNoOpenBar_defects (w : CellWrites) :
     fun hdrf => hdrf _ _ hrun_mid hrace,
     fun hcan => hno_comp (hcan _ _ hrun_mid)⟩
 
-/-! ### Negative Control 3: Omit L311 Closing PE Barrier Between Consecutive Launches (`negNoCloseBarLaunch`) -/
+/-! ### Negative Control 3: Omit L310 Closing PE Barrier Between Consecutive Launches (`negNoCloseBarLaunch`) -/
 
-/-- Mutated 2-launch D3 program keeping BOTH L137 `zeroFlagsSeg` AND L142 opening PE barrier in
-BOTH launches, but omitting the L311 closing PE barrier between launch 0 and launch 1 (replacing it
+/-- Mutated 2-launch D3 program keeping BOTH L139 `zeroFlagsSeg` AND L142 opening PE barrier in
+BOTH launches, but omitting the L310 closing PE barrier between launch 0 and launch 1 (replacing it
 with a CTA-only fence `.fence (.cta .acqRel)` that gives zero cross-PE ordering). -/
 noncomputable def negNoCloseBarProgram (r : Fin geom1x2.W) : AgentProgram Nat where
   segment pc :=
     match pc with
-    | 0 => zeroFlagsSeg geom1x2 r       -- Launch 0 L137 zero
+    | 0 => zeroFlagsSeg geom1x2 r       -- Launch 0 L139 zero
     | 2 => writePayloadSeg geom1x2 r 0  -- Launch 0 payload write
     | 6 => readPeersSeg geom1x2 r 0     -- Launch 0 post-K11 read (`payload` + `padSignalCell`)
-    | 7 => zeroFlagsSeg geom1x2 r       -- Launch 1 L137 zero (immediately after Launch 0 without L311!)
+    | 7 => zeroFlagsSeg geom1x2 r       -- Launch 1 L139 zero (immediately after Launch 0 without L310!)
     | _ => idleSeg (ctaAgent r)
   next pc _ :=
     match pc with
@@ -6646,13 +6687,13 @@ noncomputable def negNoCloseBarProgram (r : Fin geom1x2.W) : AgentProgram Nat wh
     | 3 => .emitGroup (sendCasHead geom1x2 r lp1_1x2) (sendCasTail geom1x2 r lp1_1x2) (fun _ => 4)
     | 4 => .emitGroup (recvCasHead geom1x2 r lp0_1x2) (recvCasTail geom1x2 r lp0_1x2) (fun _ => 5)
     | 5 => .emitGroup (recvCasHead geom1x2 r lp1_1x2) (recvCasTail geom1x2 r lp1_1x2) (fun _ => 6)
-    | 6 => .emitGroup ⟨ctaAgent r, .fence (.atomic .cta .acqRel), .noValue⟩ [] (fun _ => 7) -- NO L311 PE barrier!
+    | 6 => .emitGroup ⟨ctaAgent r, .fence (.atomic .cta .acqRel), .noValue⟩ [] (fun _ => 7) -- NO L310 PE barrier!
     | 7 => .emitGroup ⟨ctaAgent r, peArriveEv, .noValue⟩ [] (fun _ => 8)           -- Launch 1 L142 arrive
     | 8 => .emitGroup ⟨ctaAgent r, peWaitEv 4, .noValue⟩ [] (fun _ => 9)           -- Launch 1 L142 wait
     | _ => .finish
 
-/-- Negative-control launch 3: 2-launch `geom1x2` model keeping L137 and L142 in both launches,
-omitting ONLY L311 closing PE barrier between launch 0 and launch 1. -/
+/-- Negative-control launch 3: 2-launch `geom1x2` model keeping L139 and L142 in both launches,
+omitting ONLY L310 closing PE barrier between launch 0 and launch 1. -/
 noncomputable def negNoCloseBarLaunch (w : CellWrites) : Launch Nat :=
   { d3ReuseLaunch geom1x2 2 w with
     program := fun a =>
@@ -6660,11 +6701,11 @@ noncomputable def negNoCloseBarLaunch (w : CellWrites) : Launch Nat :=
       | .cta ⟨rv, [0]⟩ => if h : rv < geom1x2.W then negNoCloseBarProgram ⟨rv, h⟩ else dummyProgram a
       | _ => dummyProgram a }
 
-/-- **Negative Control 3 (`negNoCloseBar_defects`):** omitting L311 closing PE barrier between
-launch 0 and launch 1 (even while keeping BOTH L137 zeroing AND L142 opening PE barrier in BOTH
+/-- **Negative Control 3 (`negNoCloseBar_defects`):** omitting L310 closing PE barrier between
+launch 0 and launch 1 (even while keeping BOTH L139 zeroing AND L142 opening PE barrier in BOTH
 launches!) admits a reachable prefix with a concrete `DataRace` (`¬ DRF`) on `padSignalCell r1`
 (`signal_pad + 1`, read by `r0` in launch 0's `readPeersSeg` and plain-zeroed by `r1` in launch 1's
-opening L137 `zeroFlagsSeg`)! -/
+opening L139 `zeroFlagsSeg`)! -/
 theorem negNoCloseBar_defects (w : CellWrites) :
     (∃ sched mid,
       Run (negNoCloseBarLaunch w) ((negNoCloseBarLaunch w).initial (cleanInit1x2 w)) sched mid ∧
@@ -6914,7 +6955,7 @@ theorem negNoCloseBar_defects (w : CellWrites) :
         | _ => rfl
       pend := rfl, noInit := by simp [Launch.initial], barCount := 0
       atBar := rfl }
-  -- Launch 0 L137 + L142 for both ranks
+  -- Launch 0 L139 + L142 for both ranks
   obtain ⟨s1, hm1, hp1_0, hp1_1, hb1, -⟩ := doZero s0 r0_1x2 0 1 (Or.inl ⟨rfl, rfl⟩) s0.at0
   obtain ⟨s2, hm2, hp2_0, hp2_1, hb2⟩ := doSingle s1 r0_1x2 peArriveEv 1 (s1.barCount + 1) (by rw [s1.at0, hp1_0]; simp) (Or.inl ⟨rfl, rfl⟩)
   obtain ⟨s3, hm3, hp3_0, hp3_1, hb3, -⟩ := doZero s2 r1_1x2 0 1 (Or.inl ⟨rfl, rfl⟩) (by rw [s2.at1, hp2_1, hp1_1]; simp [r0_1x2, r1_1x2, s0])
@@ -6998,7 +7039,7 @@ theorem negNoCloseBar_defects (w : CellWrites) :
   obtain ⟨s25, hm25, hp25_0, hp25_1, hb25, -⟩ := doReadPeers s24 r1_1x2 (by rw [s24.at1, hp24_1]; simp)
   obtain ⟨s26, hm26, hp26_0, hp26_1, hb26⟩ := doSingle s25 r1_1x2 (.fence (.atomic .cta .acqRel)) 7 s25.barCount
     (by rw [s25.at1, hp25_1]; simp) (Or.inr (Or.inr ⟨rfl, rfl⟩))
-  -- s27 (at index `k := s26.cfg.history.length`): `r1` executes Launch 1's opening L137 `zeroFlagsSeg`!
+  -- s27 (at index `k := s26.cfg.history.length`): `r1` executes Launch 1's opening L139 `zeroFlagsSeg`!
   obtain ⟨s27, hm27, hp27_0, hp27_1, hb27, hh27⟩ := doZero s26 r1_1x2 7 8 (Or.inr ⟨rfl, rfl⟩) (by rw [s26.at1, hp26_1]; simp)
   -- s28 (at index `k + 1`, IMMEDIATELY ADJACENT!): `r0` executes Launch 0's `readPeersSeg`!
   obtain ⟨s28, hm28, hp28_0, hp28_1, hb28, hh28⟩ := doReadPeers s27 r0_1x2
