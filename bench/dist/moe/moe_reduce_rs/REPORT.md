@@ -50,7 +50,24 @@ For the repaired full-mesh intra-node protocol in [moe_reduce_rs_fixed.py](moe_r
   5. The source grid barrier (`:617`) is one int32 `grid_barrier` word per rank never reset by the host; the model uses four per-`(r, g)` flags `gridFlagAddr r g`.
   6. Only `pid == 0` runs K11 in the source; the post-kernel `torch.sum` (pinned `:758`, separated by a kernel boundary on the reduce stream) is merged into the K11 `reduce r` actor in program order.
   7. The host prologue (`symm_barrier.zero_()` at `:922`, `nvshmem_barrier_all_on_stream` at `:923`, `rs_counter.zero_()` at `:924`, and the stream joins) is not modelled; `ClearedD4Flags` stands in for it as a precondition (while the `:945`-before-`:920` order is checked only by [check_host_rounds.py](Proofs/check_host_rounds.py) via signed B3(b)).
-  8. Full consumer bodies, source-granularity counter-to-consumer publication, source-level repeated-call flag/buffer reuse across ranks (`#1274` A17/A18), ring topology remote payload visibility after separate NVSHMEM `SIGNAL_SET`, Q3, and physical GPU execution remain open under [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187).
+  8. Full consumer bodies (the a2a consumer is compiled and its first cut checked; see the next section), source-granularity counter-to-consumer publication beyond the projected chain of the next section, source-level repeated-call flag/buffer reuse across ranks (`#1274` A17/A18), ring topology remote payload visibility after separate NVSHMEM `SIGNAL_SET`, Q3, and physical GPU execution remain open under [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187).
+
+### Compiled a2a consumer and the projected publication chain (#187, first part)
+
+[Kernels.lean](Kernels.lean) compiles the complete `reduce_topk_reduce_scatter_a2a_intra_node_kernel` body (pin 573–619) as `a2aConsumerBody`, with three edits:
+
+- the docstring (pin 570–572) is omitted;
+- the pointer alignment hint `out_ptr = tl.multiple_of(out_ptr, 16)` (pin 596) is dropped, because the expander erases `tl.multiple_of` and the typed distributed-pointer adapter does not track a pointer's storage dtype through it;
+- the host's `use_cooperative=True` (pin 754) is substituted for the grid-barrier constexpr (pin 617).
+
+[check_sources.py](check_sources.py) compares the quotation with the pinned AST after exactly these edits and checks the signature against the kernel's argument order. Six single-edit controls must be rejected: relaxed wait, dropped grid barrier, `False` cooperative flag, swapped output segment, own-rank instead of peer `symm_at`, and an extra pointer. The repaired file leaves this kernel unchanged.
+
+[A2AConsumer.lean](Proofs/A2AConsumer.lean) proves:
+
+- `consumer_first_event`: on a 2-rank launch with one whole consumer CTA per rank (`num_ranks = 2`, `TOPK = 2`, one chunk), the compiled consumer's first event on rank `r` is the GPU-acquire `EQ 1` wait on `gemm_done_flag[0]` of rank `r` (pin 583).
+- `publication_chain`: in a four-occurrence history projected from source emissions, signed `HB` holds on every payload address. The history is the first producer CTA's counter RMW, the last CTA's counter RMW, the last CTA's ready store, and the consumer's wait. It holds for both repaired producers and both arrival orders, given that each acquire reads from the preceding release. The edges are counter reads-from (`acq_rel` to `acq_rel`), the last CTA's program order and ready reads-from (release store to GPU acquire).
+
+Limits: the history is a projection, not a launch run. The consumer is not executed past its wait: the top-k sum, the peer stores (pin 595–614), the grid barrier, K11 and the host `torch.sum` remain open. The producer and consumer agents come from separate launches; the projection uses the elected producer thread and the whole consumer CTA. `#print_trust_assumptions` prints `none` for both theorems. Representing the source still rests on A1, A3 (b), A9 and A14 as above.
 
 ## Source correspondence
 
@@ -63,7 +80,7 @@ The excerpt call signatures are hand-written. For the two producer excerpts the 
 | `swizzle_2d_by_group_n` | The existing three-result JIT binding compiles; all six computational statements including the returned tuple match the pinned helper. |
 | `moe_gather_rs_grouped_gemm_kernel`, `moe_grouped_gemm_kernel` | Both complete quotations reject the `A_ptr.dtype.element_ty == tl.int8` condition (pin 217 and 376, probe 20:29 and 18:29), expecting a distributed, extra or profiler call expression. |
 | `moe_gather_rs_grouped_gemm_persistent_kernel`, `moe_grouped_gemm_persistent_kernel` | Both complete quotations reject with `tl.cdiv lhs: dtype mismatch`. |
-| `reduce_topk_reduce_scatter_a2a_intra_node_kernel` | With the existing range and helper adapters enabled, the full body reaches `cannot determine tl.store destination dtype from the call signature`. |
+| `reduce_topk_reduce_scatter_a2a_intra_node_kernel` | With the existing range and helper adapters enabled, the full body reaches `cannot determine tl.store destination dtype from the call signature`. This probe does not load the typed distributed-pointer adapter. With the adapter, without the pointer hint at 596 and with the host's `use_cooperative=True`, the body compiles as `Kernels.a2aConsumerBody`. |
 | `reduce_topk_reduce_scatter_ring_intra_node_kernel` | The same complete probe rejects with `unexpected syntax`. The pinned host passes `None` for the unused expert-weight argument (766); the probe gives this unused parameter a typed placeholder. |
 
 Run `lake build bench.dist.moe.moe_reduce_rs.Kernels` and `python3 bench/dist/moe/moe_reduce_rs/check_sources.py --whole`. The latter recomputes all six complete-body frontend outcomes and prints them. This standalone probe covers one complete helper and six excerpts. Four full grouped-GEMM bodies have since been transcribed in [ControlKernels.lean](../ControlKernels.lean) and are verified by `python3 scripts/check_moe_control_sources.py`. The two reduce-consumer bodies, all-schedules proof and hardware execution remain open. The grouped-GEMM parser gaps are tracked by [#882](https://github.com/VeriInfra-Lab/VeriTile-2/issues/882). The exact source of the persistent kernels’ `tl.cdiv` mismatch remains open. The correctness proof is tracked by [#187](https://github.com/VeriInfra-Lab/VeriTile-2/issues/187).
