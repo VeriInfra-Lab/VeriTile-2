@@ -98,7 +98,24 @@ Non-vacuous instances: `cta_instance` runs program 1 of two on the Lane fixture'
 
 All theorems have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`). `#print_trust_assumptions launch_cta` reports none.
 
-Not covered yet: `ImplementsAll` and `Completes` for the launch. They need a launch built from the lowered body (`Body.start` and the frontend cursor), the composition across the CTA barrier site (after #1411 merges; it changes `Cursor` and `lowerShmem`), and the all-schedules argument (`SoundLaunch`, DRF and no `Fault` for every schedule, plus a completing schedule). The routing kernels stay unproved (#1446).
+The whole launch is the next section.
+
+## The whole launch (#190, step 4, owner decision 2026-12-10 item 10, #190-Q4 (a))
+
+[Launch.lean](Proofs/Launch.lean) builds the launch on the K8/K9 pattern `pureGridLaunch` (`T04/Proofs/QuantFinalMemory.lean`) and proves the distributed judgment for every schedule.
+
+- `consumerStmts`, `consumerLaunch`: one CTA agent per program `pid < num_block_m * cdiv(N, BLOCK_SIZE_N)` on one rank. Each runs one segment: the top code, then the early return as a `Stmt.ifThen` around the code before and after the barrier. `source_launch_body` checks by `rfl` that the lowered body is `[code top, branch topCond [code pre, site, code post] []]`; `consumerStmts` is that body with the barrier site erased.
+- `cta_foot` (DRF): one CTA reads only the input buffers (`a`, `b`, `sorted_token_ids`, `expert_ids`, `tiled_m`, `ntiles_pad`) and writes only the C cells `Stores` names for its tile `swizzle_2d(pid, …)`. A CTA whose tile is not running writes nothing. The K loop's reads go through `a_ptrs` and `b_ptrs` (`loop_foot`); only the final masked store writes (`post_run`, footprint part).
+- `cta_run`: `launch_cta`'s three segments composed into one run of `consumerStmts`, including the early-return case.
+- `consumer_launch`: under `HostLaunch`, `LaunchBuffers`, `RoutingTables`, `Gathered` and the launch grid's `numPids`, the launch satisfies `SoundLaunch`, `DRF`, no `Fault`, `ImplementsAll`, `CanCompleteFromEveryPrefix` and `Completes`. The postcondition: every output cell `(t, n)` (`t < M`, `n < N`) holds `expected` (read from the rank's memory before the launch), and every other cell keeps its value. Disjointness of the CTAs' writes is `stores_disjoint` with `swizzle_perm`; the writes miss every read because the output is a different buffer from each input.
+- `LaunchBuffers` is a new named premise: every buffer is an ordinary device-memory name of the launching rank, and `c` differs from every input. The host does not check it; the public entry allocates `c` with `torch.empty`.
+- `launch_instance` (non-vacuous): two programs on the Lane fixture's tables, every premise discharged. The launch is race free, completes, and every complete run stores `expected` for slot 1 at C offset 1. As in `cta_instance`, `a` and `b` hold zeros, so that value is 0; `fixture_lane` checks values.
+
+All of these have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`); `#print_trust_assumptions consumer_launch` reports none.
+
+**Named open item (waits for #1411).** The model runs each CTA's code as one segment with the CTA barrier site (fixed listing 581) erased. The frontend's launch of the body cuts the segment at that site. That the cut launch runs as `consumerLaunch` is not proved; it needs the cursor and `lowerShmem` changes of #1411.
+
+The routing kernels stay unproved (#1446).
 
 ## Source correspondence
 

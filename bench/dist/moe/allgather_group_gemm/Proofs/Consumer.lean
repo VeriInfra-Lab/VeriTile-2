@@ -507,6 +507,187 @@ theorem foldl_fp16_at {α : Type} (f : BlockState → α → BlockState) (region
     exact hx₂ (huniq k (by simp [hk]) hmk ho.symm ▸ hk)
 
 
+/-! ## Footprints (#190, step 4: the DRF argument) -/
+
+theorem stmtsFoot_cons_some {st : Stmt} {rest : List Stmt} {s s' : BlockState}
+    (h : stepStmt st s = some s') :
+    stmtsFoot (st :: rest) s = Foot.seq (stmtFoot st s) (stmtsFoot rest s') := by
+  rw [stmtsFoot, h]
+
+theorem step_assign_inv {d : TileDType} {sh : TileShape} {nm : RegName} {e : Op d sh}
+    {s s' : BlockState} (h : stepStmt (.assign d sh nm e) s = some s') :
+    ∃ v, evalOp e s = some v ∧ s' = s.setReg nm d sh v := by
+  cases hv : evalOp e s with
+  | none => simp [stepStmt, hv] at h
+  | some v =>
+    rw [stepStmt_assign_eq_some hv] at h
+    exact ⟨v, rfl, (Option.some.inj h).symm⟩
+
+/-- A list of statements that each read inside `Q`, write nothing and keep `I` reads inside
+`Q`, writes nothing and keeps `I`. -/
+theorem stmtsFoot_inv {Q : Set BlockCell} {I : BlockState → Prop} :
+    ∀ (code : List Stmt), (∀ st ∈ code, ∀ s, I s → (stmtFoot st s).1 ⊆ Q ∧
+      (stmtFoot st s).2 = ∅ ∧ ∀ s', stepStmt st s = some s' → I s') →
+    ∀ s, I s → (stmtsFoot code s).1 ⊆ Q ∧ (stmtsFoot code s).2 = ∅ ∧
+      ∀ s', stepStmts code s = some s' → I s'
+  | [], _, s, hs => ⟨by simp [stmtsFoot], by simp [stmtsFoot], fun s' h => by
+      rw [stepStmts.nil] at h; cases h; exact hs⟩
+  | st :: rest, h, s, hs => by
+    obtain ⟨hr, hw, hI⟩ := h st List.mem_cons_self s hs
+    have ih := stmtsFoot_inv rest (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    cases hst : stepStmt st s with
+    | none =>
+      refine ⟨?_, ?_, ?_⟩
+      · rw [stmtsFoot, hst]; simpa [Foot.seq] using hr
+      · rw [stmtsFoot, hst]; simp [Foot.seq, hw]
+      · intro s' h'; unfold stepStmts at h'; rw [hst] at h'; cases h'
+    | some s1 =>
+      obtain ⟨hr', hw', hI'⟩ := ih s1 (hI s1 hst)
+      refine ⟨?_, ?_, ?_⟩
+      · rw [stmtsFoot_cons_some hst]; exact Set.union_subset hr hr'
+      · rw [stmtsFoot_cons_some hst]; simp [Foot.seq, hw, hw']
+      · intro s' h'; rw [stepStmts.cons_some hst] at h'; exact hI' s' h'
+
+/-- The same for the iterations of a `forRangeInt` loop. -/
+theorem rangeIntFoot_inv {Q : Set BlockCell} {I : BlockState → Prop} (idx : RegName)
+    (body : List Stmt)
+    (hidx : ∀ t (n : Int), I t → I (t.setReg idx .int [] (Tile.scalar n)))
+    (hbody : ∀ t, I t → (stmtsFoot body t).1 ⊆ Q ∧ (stmtsFoot body t).2 = ∅ ∧
+      ∀ t', stepStmts body t = some t' → I t')
+    (stop : Int) (step : Nat) :
+    ∀ k (cur : Int) t, (stop - cur).toNat ≤ k → I t →
+      (rangeIntFoot idx cur stop step body t).1 ⊆ Q ∧ (rangeIntFoot idx cur stop step body t).2 = ∅ := by
+  intro k
+  induction k with
+  | zero =>
+    intro cur t hk _
+    by_cases h0 : step = 0
+    · subst h0; rw [rangeIntFoot_zero]; simp
+    · rw [rangeIntFoot_ge h0 (by omega)]; simp
+  | succ k ih =>
+    intro cur t hk hI
+    by_cases h0 : step = 0
+    · subst h0; rw [rangeIntFoot_zero]; simp
+    by_cases hlt : cur < stop
+    · rw [rangeIntFoot_lt h0 hlt]
+      obtain ⟨hr, hw, hI'⟩ := hbody _ (hidx t cur hI)
+      cases hs : stepStmts body (t.setReg idx .int [] (Tile.scalar cur)) with
+      | none => exact ⟨by simpa [Foot.seq] using hr, by simp [Foot.seq, hw]⟩
+      | some t' =>
+        obtain ⟨hr', hw'⟩ := ih (cur + step) t' (by omega) (hI' t' hs)
+        exact ⟨by simpa [Foot.seq] using Set.union_subset hr hr', by simp [Foot.seq, hw, hw']⟩
+    · rw [rangeIntFoot_ge h0 hlt]; simp
+
+/-- The pointer registers the K loop reads through: `a_ptrs` and `b_ptrs` hold `aP` and `bP`
+advanced by some offset. -/
+def LoopPtrs {BM BN BK : Nat} (aP : Tile .ptr [BM, BK]) (bP : Tile .ptr [BK, BN]) (s : BlockState) :
+    Prop :=
+  (∃ d, s.regs .ptr [BM, BK] "a_ptrs" = some (shift aP d)) ∧
+    ∃ d, s.regs .ptr [BK, BN] "b_ptrs" = some (shift bP d)
+
+theorem loopPtrs_setReg {BM BN BK : Nat} {aP : Tile .ptr [BM, BK]} {bP : Tile .ptr [BK, BN]}
+    {s : BlockState} (h : LoopPtrs aP bP s) {nm : RegName} (ha : nm ≠ "a_ptrs") (hb : nm ≠ "b_ptrs")
+    (d : TileDType) (sh : TileShape) (v : Tile d sh) : LoopPtrs aP bP (s.setReg nm d sh v) := by
+  obtain ⟨⟨da, hda⟩, ⟨db, hdb⟩⟩ := h
+  exact ⟨⟨da, by rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (Ne.symm ha)]; exact hda⟩,
+    ⟨db, by rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (Ne.symm hb)]; exact hdb⟩⟩
+
+/-- A masked load through a pointer register reads only the lanes' cells of that register. -/
+theorem ptr_load_reads {d : TileDType} {sh : TileShape} (nm : RegName) (P : Tile .ptr sh)
+    (s : BlockState) (hP : s.regs .ptr sh nm = some P) (act : TileIndex sh → Prop) {x : BlockCell}
+    (hx : x ∈ accessCells (d := d) (.ptr (.ref .ptr sh nm)) s act) : ∃ y, x = P.data y := by
+  obtain ⟨ps, hps, y, -, rfl⟩ := hx
+  rw [evalOp_ref, hP] at hps
+  cases hps
+  exact ⟨y, rfl⟩
+
+/-- One run of the K loop body reads only through `a_ptrs` and `b_ptrs`, writes nothing and
+keeps `LoopPtrs`. -/
+theorem loopBody_foot (BM BN BK : Nat) (K : Int) (sak sbk : Nat) (aP : Tile .ptr [BM, BK])
+    (bP : Tile .ptr [BK, BN]) (s : BlockState) (hI : LoopPtrs aP bP s) :
+    (stmtsFoot (loopBody BM BN BK K sak sbk) s).1 ⊆
+        {x | (∃ y, x.1 = (aP.data y).1) ∨ ∃ y, x.1 = (bP.data y).1} ∧
+      (stmtsFoot (loopBody BM BN BK K sak sbk) s).2 = ∅ ∧
+      ∀ s', stepStmts (loopBody BM BN BK K sak sbk) s = some s' → LoopPtrs aP bP s' := by
+  apply stmtsFoot_inv
+  · simp only [loopBody, List.mem_cons, List.not_mem_nil, or_false]
+    rintro st (rfl | rfl | rfl | rfl | rfl | rfl) t ht
+    · refine ⟨by simp [stmtFoot, opReads, Op.intToSigned], by simp [stmtFoot], fun t' h => ?_⟩
+      obtain ⟨v, -, rfl⟩ := step_assign_inv h
+      exact loopPtrs_setReg ht (by decide) (by decide) _ _ _
+    · obtain ⟨⟨da, hda⟩, -⟩ := id ht
+      refine ⟨fun x hx => ?_, by simp [stmtFoot, loadA], fun t' h => ?_⟩
+      · simp only [stmtFoot, loadA, opA, opReads, kRest, Op.intToSigned, Set.empty_union,
+          Set.union_empty] at hx
+        repeat unfold opReads at hx
+        simp only [Set.empty_union, Set.union_empty] at hx
+        obtain ⟨y, rfl⟩ := ptr_load_reads _ _ t hda _ hx
+        exact Or.inl ⟨y, rfl⟩
+      · obtain ⟨v, -, rfl⟩ := step_assign_inv h
+        exact loopPtrs_setReg ht (by decide) (by decide) _ _ _
+    · obtain ⟨-, ⟨db, hdb⟩⟩ := id ht
+      refine ⟨fun x hx => ?_, by simp [stmtFoot, loadB], fun t' h => ?_⟩
+      · simp only [stmtFoot, loadB, opB, opReads, kRest, Op.intToSigned, Set.empty_union,
+          Set.union_empty] at hx
+        repeat unfold opReads at hx
+        simp only [Set.empty_union, Set.union_empty] at hx
+        obtain ⟨y, rfl⟩ := ptr_load_reads _ _ t hdb _ hx
+        exact Or.inr ⟨y, rfl⟩
+      · obtain ⟨v, -, rfl⟩ := step_assign_inv h
+        exact loopPtrs_setReg ht (by decide) (by decide) _ _ _
+    · refine ⟨fun x hx => ?_, by simp [stmtFoot, accumulate], fun t' h => ?_⟩
+      · simp only [stmtFoot, accumulate] at hx
+        repeat unfold opReads at hx
+        simp at hx
+      obtain ⟨v, -, rfl⟩ := step_assign_inv h
+      exact loopPtrs_setReg ht (by decide) (by decide) _ _ _
+    · refine ⟨by simp [stmtFoot, opReads], by simp [stmtFoot], fun t' h => ?_⟩
+      obtain ⟨⟨da, hda⟩, hb⟩ := ht
+      rw [step_advance t "a_ptrs" BM BK BK sak da aP hda] at h
+      cases h
+      refine ⟨⟨da + BK * sak, BlockState.setReg_same _ _ _ _ _⟩, ?_⟩
+      obtain ⟨db, hdb⟩ := hb
+      exact ⟨db, by rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hdb⟩
+    · refine ⟨by simp [stmtFoot, opReads], by simp [stmtFoot], fun t' h => ?_⟩
+      obtain ⟨ha, ⟨db, hdb⟩⟩ := ht
+      rw [step_advance t "b_ptrs" BK BN BK sbk db bP hdb] at h
+      cases h
+      refine ⟨?_, ⟨db + BK * sbk, BlockState.setReg_same _ _ _ _ _⟩⟩
+      obtain ⟨da, hda⟩ := ha
+      exact ⟨da, by rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact hda⟩
+  · exact hI
+
+/-- The K loop statement reads only through `a_ptrs` and `b_ptrs` and writes nothing. -/
+theorem loop_foot (BM BN BK : Nat) (K : Int) (sak sbk : Nat) (aP : Tile .ptr [BM, BK])
+    (bP : Tile .ptr [BK, BN]) (s : BlockState) (hI : LoopPtrs aP bP s) :
+    (stmtFoot (.forRangeInt "vt_range_index0" (Op.constNat 0).castNatToInt (kStop BK K) (.constNat 1)
+        (loopBody BM BN BK K sak sbk)) s).1 ⊆
+        {x | (∃ y, x.1 = (aP.data y).1) ∨ ∃ y, x.1 = (bP.data y).1} ∧
+      (stmtFoot (.forRangeInt "vt_range_index0" (Op.constNat 0).castNatToInt (kStop BK K) (.constNat 1)
+        (loopBody BM BN BK K sak sbk)) s).2 = ∅ := by
+  have hall := rangeIntFoot_inv (Q := {x : BlockCell | (∃ y, x.1 = (aP.data y).1) ∨ ∃ y, x.1 = (bP.data y).1})
+    (I := LoopPtrs aP bP) "vt_range_index0" (loopBody BM BN BK K sak sbk)
+    (fun t n h => loopPtrs_setReg (nm := "vt_range_index0") h (by decide) (by decide) _ _ _)
+    (fun t h => loopBody_foot BM BN BK K sak sbk aP bP t h)
+  have hR : ∀ x, x ∈ opReads (Op.constNat 0).castNatToInt s ∪ (opReads (kStop BK K) s ∪
+      opReads (Op.constNat 1) s) → False := by
+    intro x hx
+    unfold kStop at hx
+    repeat unfold opReads at hx
+    simp at hx
+  rw [stmtFoot]
+  generalize opReads (Op.constNat 0).castNatToInt s ∪ (opReads (kStop BK K) s ∪
+      opReads (Op.constNat 1) s) = R at hR ⊢
+  generalize evalOp (Op.constNat 0).castNatToInt s = e1
+  generalize evalOp (kStop BK K) s = e2
+  generalize evalOp (Op.constNat 1) s = e3
+  rcases e1 with _ | a0 <;> rcases e2 with _ | b0 <;> rcases e3 with _ | c0
+  all_goals simp only [Foot.seq_fst, Foot.seq_snd, Set.union_empty, Set.empty_union]
+  all_goals first
+    | (clear hall; exact ⟨fun x hx => (hR x (by simpa [Foot.seq] using hx)).elim, by simp [Foot.seq]⟩)
+    | exact ⟨Set.union_subset (fun x hx => (hR x hx).elim) (hall _ _ _ _ _ le_rfl hI).1,
+        (hall _ _ _ _ _ le_rfl hI).2⟩
+
 /-! ## The code after the barrier -/
 
 /-- The C offset that lane `(i, j)` stores to (fixed listing 596–597). -/
@@ -546,7 +727,12 @@ theorem post_run (sp : BlockState) (a b c : RegionName)
         (∀ (i' : Fin BM) (j' : Fin BN), tm.data (i', PUnit.unit) = Bool.true → pn * BN + j'.val < N →
           cOff tok scm scn pn i' j' = cOff tok scm scn pn i j → i' = i ∧ j' = j) →
         s'.mem c (cOff tok scm scn pn i j) =
-          MemCell.of .fp16 (some (laneSum sp a b BK K sam sak sbe sbk sbn e (row i) (col j)))) := by
+          MemCell.of .fp16 (some (laneSum sp a b BK K sam sak sbe sbk sbn e (row i) (col j)))) ∧
+      (∀ x ∈ (stmtsFoot (postStmts b c BM BN BK N K sak sbe sbk sbn scm scn) sp).1,
+        x.1 = b ∨ ∃ y, x.1 = (aP.data y).1) ∧
+      (∀ x ∈ (stmtsFoot (postStmts b c BM BN BK N K sak sbe sbk sbn scm scn) sp).2,
+        ∃ (i : Fin BM) (j : Fin BN), tm.data (i, PUnit.unit) = Bool.true ∧ pn * BN + j.val < N ∧
+          x = (c, cOff tok scm scn pn i j)) := by
   -- b_ptrs (fixed listing 583)
   let bP : Tile .ptr [BK, BN] := ⟨fun x => (b, e * sbe + x.1.val * sbk + col x.2.1 * sbn)⟩
   let s1 := sp.setReg "b_ptrs" .ptr [BK, BN] bP
@@ -676,7 +862,7 @@ theorem post_run (sp : BlockState) (a b c : RegionName)
     rw [stepStmt]
     simp only [evalOp_ref, hcp7, hcm7, hacc7, Option.bind_eq_bind, Option.bind_some, Option.map_some]
     rfl
-  refine ⟨(TileShape.allIndices [BM, BN]).foldl f s7, ?_, ?_, ?_⟩
+  refine ⟨(TileShape.allIndices [BM, BN]).foldl f s7, ?_, ?_, ?_, ?_, ?_⟩
   · exact (stepStmts.cons_some h1).trans ((stepStmts.cons_some h2).trans ((stepStmts.cons_some hL).trans
       ((stepStmts.cons_some h4).trans ((stepStmts.cons_some h5).trans ((stepStmts.cons_some h6).trans
       ((stepStmts.cons_some h7).trans ((stepStmts.cons_some h8).trans stepStmts.nil)))))))
@@ -701,6 +887,45 @@ theorem post_run (sp : BlockState) (a b c : RegionName)
       (FloatDType.cast .real .fp16 (accL.data (i, j, PUnit.unit))))) = _
     rw [hlane i j hi]
     rfl
+  -- footprints: the loop reads through `a_ptrs` and `b_ptrs`, only the store writes
+  · have hP2 : LoopPtrs aP bP s2 := by
+      refine ⟨⟨0, ?_⟩, ⟨0, ?_⟩⟩
+      · rw [shift_zero]; simp (disch := decide) only [s2, s1, BlockState.setReg_ne_name, haPr]
+      · rw [shift_zero]; simp (disch := decide) only [s2, s1, BlockState.setReg_ne_name, BlockState.setReg_same]
+    have hLF := (loop_foot BM BN BK K sak sbk aP bP s2 hP2).1
+    dsimp only [postStmts, List.getElem_cons_zero, List.getElem_cons_succ] at h1 h6 h7 ⊢
+    rw [stmtsFoot_cons_some h1, stmtsFoot_cons_some h2, stmtsFoot_cons_some hL, stmtsFoot_cons_some h4,
+      stmtsFoot_cons_some h5, stmtsFoot_cons_some h6, stmtsFoot_cons_some h7, stmtsFoot_cons_some h8]
+    intro x hx
+    simp only [Foot.seq_fst, Set.mem_union] at hx
+    rcases hx with hx | hx | hx | hx | hx | hx | hx | hx | hx
+    rotate_left 2
+    · rcases hLF hx with ⟨y, hy⟩ | ⟨y, hy⟩
+      · exact Or.inr ⟨y, hy⟩
+      · exact Or.inl hy
+    all_goals (simp [stmtFoot, opReads, memReads, maskReads, stmtsFoot] at hx <;>
+      (repeat unfold opReads at hx) <;> simp at hx)
+  · intro x hx
+    dsimp only [postStmts, List.getElem_cons_zero, List.getElem_cons_succ] at h1 h6 h7 hx
+    have hP2 : LoopPtrs aP bP s2 := by
+      refine ⟨⟨0, ?_⟩, ⟨0, ?_⟩⟩
+      · rw [shift_zero]; simp (disch := decide) only [s2, s1, BlockState.setReg_ne_name, haPr]
+      · rw [shift_zero]; simp (disch := decide) only [s2, s1, BlockState.setReg_ne_name, BlockState.setReg_same]
+    have hLW := (loop_foot BM BN BK K sak sbk aP bP s2 hP2).2
+    rw [stmtsFoot_cons_some h1, stmtsFoot_cons_some h2, stmtsFoot_cons_some hL, stmtsFoot_cons_some h4,
+      stmtsFoot_cons_some h5, stmtsFoot_cons_some h6, stmtsFoot_cons_some h7, stmtsFoot_cons_some h8] at hx
+    simp only [Foot.seq_snd, Set.mem_union, hLW] at hx
+    rcases hx with hx | hx | hx | hx | hx | hx | hx | hx | hx
+    rotate_left 7
+    · simp only [stmtFoot, accessCells, MaskOpt.Active, Set.mem_setOf_eq] at hx
+      obtain ⟨ps, hps, ⟨i, j, ⟨⟩⟩, ⟨ms, hms, hact⟩, rfl⟩ := hx
+      rw [evalOp_ref, hcp7] at hps
+      cases hps
+      rw [evalOp_ref, hcm7] at hms
+      cases hms
+      simp only [cm, Bool.and_eq_true, decide_eq_true_eq] at hact
+      exact ⟨i, j, hact.1, by omega, rfl⟩
+    all_goals simp [stmtFoot, stmtsFoot] at hx
 
 /-! ## The stored value is `laneValue` -/
 
@@ -761,7 +986,7 @@ theorem consumer_post (σ : DistState) (cta : Cta) (g : Shape) (a b c : RegionNa
             (wOf (σ.view (.cta cta)) b sbe sbk sbn) e (slot i) (col j)
             (uaOf (σ.view (.cta cta)) a sam sak (slot i / g.topk))
             (ubOf (σ.view (.cta cta)) b sbe sbk sbn e (col j))))) := by
-  obtain ⟨s', hrun, hframe, hlane⟩ := post_run (σ.view (.cta cta)) a b c BM BN g.bk g.K N sam sak sbe sbk
+  obtain ⟨s', hrun, hframe, hlane, -, -⟩ := post_run (σ.view (.cta cta)) a b c BM BN g.bk g.K N sam sak sbe sbk
     sbn scm scn e pn (fun i => slot i / g.topk) col tm tok aP hbe hok hbn haPr haP htm htok hpn hK g.posBk
   have hv := DistState.view_setView_after_stepStmts (c := cta) rfl σ _ hrun
   refine ⟨σ.setView (.cta cta) s', by rw [Segment.ofStmts_run_view, hrun]; rfl, ?_, ?_⟩

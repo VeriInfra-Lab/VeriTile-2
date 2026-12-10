@@ -101,7 +101,7 @@ theorem pre_run (sp : BlockState) (a sorted experts tiled : RegionName)
       s'.regs .int [BN] "offs_bn" = some ⟨fun x => (((pn * BN + x.1.val) % N : Nat) : Int)⟩ ∧
       s'.regs .int [BM] "offs_token" = some (tokTile sp sorted tiled BM pm) ∧
       s'.regs .bool [BM] "token_mask" = some (maskTile M (tokTile sp sorted tiled BM pm)) ∧
-      ∃ aP : Tile .ptr [BM, BK], s'.regs .ptr [BM, BK] "a_ptrs" = some aP ∧
+      ∃ aP : Tile .ptr [BM, BK], s'.regs .ptr [BM, BK] "a_ptrs" = some aP ∧ (∀ x, (aP.data x).1 = a) ∧
         ∀ i (k : Fin BK), 0 ≤ (tokTile sp sorted tiled BM pm).data (i, PUnit.unit) →
           aP.data (i, k, PUnit.unit) =
             (a, ((tokTile sp sorted tiled BM pm).data (i, PUnit.unit)).toNat / TOPK * sam + k.val * sak) := by
@@ -213,7 +213,7 @@ theorem pre_run (sp : BlockState) (a sorted experts tiled : RegionName)
     apply stepStmt_assign_eq_some
     rw [evalOp_load_region_none, ev_castIntToNat, evalOp_ref, hpm7]
     rfl
-  refine ⟨s8, ?_, rfl, rfl, ?_, BlockState.setReg_same _ _ _ _ _, ?_, ?_, ?_, ?_, ⟨aP, ?_, ?_⟩⟩
+  refine ⟨s8, ?_, rfl, rfl, ?_, BlockState.setReg_same _ _ _ _ _, ?_, ?_, ?_, ?_, ⟨aP, ?_, fun _ => rfl, ?_⟩⟩
   · exact (stepStmts.cons_some h1).trans ((stepStmts.cons_some h2).trans ((stepStmts.cons_some h3).trans
       ((stepStmts.cons_some h4).trans ((stepStmts.cons_some h5).trans ((stepStmts.cons_some h6).trans
       ((stepStmts.cons_some h7).trans ((stepStmts.cons_some h8).trans stepStmts.nil)))))))
@@ -302,14 +302,14 @@ theorem consumer_tile (σ : DistState) (cta : Cta) (g : Shape)
         (σ2.view (.cta cta)).mem c (t.val * scm + (pn * BN + j.val) * scn) =
           MemCell.of .fp16 (some (expected g x r (wOf (σ.view (.cta cta)) b sbe sbk sbn) expertOf t
             (pn * BN + j.val)))) := by
-  obtain ⟨s1, hpre, hmem1, -, hfr1, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, haP1⟩ :=
+  obtain ⟨s1, hpre, hmem1, -, hfr1, hbe1, hok1, hbn1, htok1, htm1, aP, haPr1, -, haP1⟩ :=
     pre_run (σ.view (.cta cta)) a sorted experts tiled BM BN g.bk g.topk g.M N sam sak pm pn hpm hpn
       (hroute.tiled_nonneg pm hrun)
   have hv1 := DistState.view_setView_after_stepStmts (c := cta) rfl σ _ hpre
   have hbe : s1.regs .int [] "offs_be" =
       some (Tile.scalar (((tbl (σ.view (.cta cta)) experts pm).toNat : Nat) : Int)) := by
     rw [hbe1, Int.toNat_of_nonneg (hroute.expert_nonneg pm hrun)]
-  obtain ⟨s2, hpost, hframe, hlane⟩ := post_run s1 a b c BM BN g.bk g.K N sam sak sbe sbk sbn scm scn
+  obtain ⟨s2, hpost, hframe, hlane, -, -⟩ := post_run s1 a b c BM BN g.bk g.K N sam sak sbe sbk sbn scm scn
     (tbl (σ.view (.cta cta)) experts pm).toNat pn
     (fun i => ((tokTile (σ.view (.cta cta)) sorted tiled BM pm).data (i, PUnit.unit)).toNat / g.topk)
     (fun j => (pn * BN + j.val) % N) (maskTile g.M (tokTile (σ.view (.cta cta)) sorted tiled BM pm))
