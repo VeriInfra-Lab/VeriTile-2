@@ -396,12 +396,21 @@ private noncomputable def mixedOutcome (R : RoundingModel) (v : Value) : Except 
 
 example (R : RoundingModel) : mixedOutcome R (.binary .add (get `O 0) (get `B 0)) =
     .error "float16 against bfloat16 needs an explicit cast" := by with_unfolding_all rfl
-example (R : RoundingModel) : mixedOutcome R (.binary .lt (.integer 1) (.decimal "0.5")) =
-    .error "comparing an integer with a decimal literal" := by with_unfolding_all rfl
--- In a comparison the literal takes the f16 operand's dtype instead of widening it.
+-- An integer against a decimal literal is a cast to `float32`, in comparisons too.
+example (R : RoundingModel) : mixedOutcome R (.binary .lt (.integer 1) (.decimal "0.5")) = .ok () := by
+  with_unfolding_all rfl
+-- A comparison widens like arithmetic: the f16 operand is cast to `float32` (`R.roundW .fp32 ⊥ = ⊥`).
 example (R : RoundingModel) :
     (Expr.eval (mixed (.real R)) (.binary .lt (.neg (.call `T.infinity [.pos (.ident `T.float16)]))
       (.decimal "0.5"))).map (fun | .boolean b => b | _ => false) = .ok true := by
   with_unfolding_all rfl
+example (R : RoundingModel) :
+    (Expr.eval (mixed (.real R)) (.binary .lt (get `O 0) (.decimal "0.5"))).map
+      (fun | .boolean b => b | _ => false) = .ok (decide (R.round .fp32 5 < 0.5)) := by
+  have h : (Expr.eval (mixed (.real R)) (.binary .lt (get `O 0) (.decimal "0.5"))).map
+      (fun | .boolean b => b | _ => false) =
+      .ok (decide (((R.round .fp32 5 : ℝ) : WithBot ℝ) < ((0.5 : ℝ) : WithBot ℝ))) := by
+    with_unfolding_all rfl
+  rw [h]; simp only [WithBot.coe_lt_coe]
 
 end TileLangExprTests

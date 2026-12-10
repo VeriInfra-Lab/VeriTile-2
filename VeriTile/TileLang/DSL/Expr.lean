@@ -41,8 +41,7 @@ inductive Scalar where
   /-- A signed int64 value (#1296). -/
   | int64 (value : Int)
   /-- A floating value on the real carrier, `⊥` being −∞ (#1296). `dtype` is the source
-  dtype; `.real` marks a decimal literal, a TVM `FloatImm` that is `float32` except in
-  the six comparisons, where it takes the other operand's dtype. -/
+  dtype; `.real` marks a decimal literal, a TVM `FloatImm` that is `float32`. -/
   | float (dtype : FloatDType) (value : WithBot ℝ)
 
 /-- The floating layer (#1296, owner decision of 2026-12-10, item 14): real-number
@@ -135,17 +134,17 @@ private def wider (d e : FloatDType) : Except String FloatDType :=
   else .error "float16 against bfloat16 needs an explicit cast"
 
 /-- The dtype of a floating operation, as TVM's `BinaryOpMatchTypes`
-(`src/tirx/op/op.cc:146-232`): a decimal literal is `float32` (`include/tvm/ir/expr.h:745-750`)
-except in the six comparisons, where it takes the other operand's dtype
-(`python/tvm/tirx/script/parser/operation.py:120-147`); an integer meets a float as a cast
-to the float's dtype (`op.cc:183-189`); two literals stay a literal. -/
-private def target (compare : Bool) : Scalar → Scalar → Except String FloatDType
+(`src/tirx/op/op.cc:146-232`): a decimal literal is `float32` (`include/tvm/ir/expr.h:745-750`);
+an integer meets a float as a cast to the float's dtype (`op.cc:183-189`); two literals stay a
+literal. The comparisons type the same way: the eager builder behind `T.prim_func` keeps them as
+Python operators (`tilelang/language/eager/ast.py:105-135, 694-706`), which reach
+`BinaryOpMatchTypes` through `ExprOp` (`python/tvm/tirx/expr.py:162-178`, `op.cc:1268-1273`). -/
+private def target : Scalar → Scalar → Except String FloatDType
   | .float .real _, .float .real _ => .ok .real
-  | .float .real _, .float e _ | .float e _, .float .real _ => if compare then .ok e else wider .fp32 e
+  | .float .real _, .float e _ | .float e _, .float .real _ => wider .fp32 e
   | .float d _, .float e _ => wider d e
   | .float d _, .integer _ | .float d _, .int64 _ | .integer _, .float d _ | .int64 _, .float d _ =>
-    if d != .real then .ok d
-    else if compare then .error "comparing an integer with a decimal literal" else .ok .fp32
+    .ok (if d == .real then .fp32 else d)
   | _, _ => .error "incompatible scalar operands"
 
 /-- An operand at dtype `d`. Every conversion the frontend inserts is a cast, so it rounds
@@ -155,13 +154,13 @@ private def castTo (R : RoundingModel) (d : FloatDType) : Scalar → WithBot ℝ
   | .integer i | .int64 i => R.roundW d (some (i : ℝ))
   | _ => ⊥
 
-private def floatPair (F : Floats) (compare : Bool) (x y : Scalar) :
+private def floatPair (F : Floats) (x y : Scalar) :
     Except String (FloatDType × WithBot ℝ × WithBot ℝ) := do
-  let d ← target compare x y
+  let d ← target x y
   return (d, castTo F.rounding d x, castTo F.rounding d y)
 
 private def floatBinary (F : Floats) (op : Binary) (x y : Scalar) : Except String Scalar := do
-  let (d, a, b) ← floatPair F ([Binary.lt, .gt, .le, .ge, .eq, .ne].contains op) x y
+  let (d, a, b) ← floatPair F x y
   match op with
   | .add => return .float d (WithBot.realAdd a b)
   | .sub => return .float d (WithBot.realSub a b)
@@ -229,7 +228,7 @@ private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Sc
   | some (w, a), some (w', b) => signed (w || w') (if isMax then max a b else min a b)
   | _, _ => do
     let F ← floats f
-    let (d, a, b) ← floatPair F false x y
+    let (d, a, b) ← floatPair F x y
     return .float d (if F.lt a b == isMax then b else a)
 
 private def floatOfTile : TileDType → Option FloatDType
