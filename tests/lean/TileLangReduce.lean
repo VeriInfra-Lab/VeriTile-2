@@ -48,55 +48,53 @@ private def σ₀ : DistState :=
 private theorem read_σ₀ (p : Addr) :
     readFloat .fp32 (σ₀.cell p) = some (val p.region.name p.offset) := rfl
 
--- The simp set that evaluates `reduceValue` and `cumsumValue` on the examples.
-macro "eval_ops" : tactic => `(tactic| (
-  simp [reduceValue, reduceInputs, cumsumValue, cumsumOrder, ReduceKind.fold, ReduceKind.op,
-    ReduceKind.pre, lift₂, reduceSrcIdx, Expr.Region.pointAddr, Expr.Region.extents, A, M, S,
-    S1, R, C, B, frag, read_σ₀, val, floatDType?, List.range_succ, List.insertIdx, WithBot.map]
-  <;> norm_num))
+-- The definitions `simp` unfolds to evaluate `reduceValue` and `cumsumValue` on the examples.
+attribute [local simp] reduceValue reduceInputs cumsumValue cumsumOrder ReduceKind.fold
+  ReduceKind.op ReduceKind.pre lift₂ reduceSrcIdx Expr.Region.pointAddr Expr.Region.extents A M S
+  S1 R C B frag read_σ₀ val floatDType? List.range_succ List.insertIdx WithBot.map
 
 /-- `reduce_sum`: 1 - 3 + 2 = 0. -/
-theorem sum_A : reduceValue .sum A S 0 true σ₀.cell [] = floatCell .fp32 (some 0) := by eval_ops
+theorem sum_A : reduceValue .sum A S 0 true σ₀.cell [] = floatCell .fp32 (some 0) := by norm_num
 /-- `reduce_max`: 2. -/
-theorem max_A : reduceValue .max A S 0 true σ₀.cell [] = floatCell .fp32 (some 2) := by eval_ops
+theorem max_A : reduceValue .max A S 0 true σ₀.cell [] = floatCell .fp32 (some 2) := by norm_num
 /-- `reduce_min`: -3. -/
-theorem min_A : reduceValue .min A S 0 true σ₀.cell [] = floatCell .fp32 (some (-3)) := by eval_ops
+theorem min_A : reduceValue .min A S 0 true σ₀.cell [] = floatCell .fp32 (some (-3)) := by norm_num
 /-- `reduce_abssum`: 1 + 3 + 2 = 6. -/
 theorem abssum_A : reduceValue .abssum A S 0 true σ₀.cell [] = floatCell .fp32 (some 6) := by
-  eval_ops
+  norm_num
 /-- `reduce_absmax`: 3. -/
 theorem absmax_A : reduceValue .absmax A S 0 true σ₀.cell [] = floatCell .fp32 (some 3) := by
-  eval_ops
+  norm_num
 /-- `clear=False` combines the old output 5 with the result: 5 + 0 and max 5 2. -/
 theorem sum_A_accumulate :
-    reduceValue .sum A S 0 false σ₀.cell [] = floatCell .fp32 (some 5) := by eval_ops
+    reduceValue .sum A S 0 false σ₀.cell [] = floatCell .fp32 (some 5) := by norm_num
 theorem max_A_accumulate :
-    reduceValue .max A S 0 false σ₀.cell [] = floatCell .fp32 (some 5) := by eval_ops
+    reduceValue .max A S 0 false σ₀.cell [] = floatCell .fp32 (some 5) := by norm_num
 /-- The one-element output (`dim` set to 1) holds the same sum. -/
 theorem sum_A_keepdim : reduceValue .sum A S1 0 true σ₀.cell [0] = floatCell .fp32 (some 0) := by
-  eval_ops
+  norm_num
 /-- Along `dim = 1` the rows of `M` sum to 6 and 15. -/
 theorem sum_M_rows :
     reduceValue .sum M R 1 true σ₀.cell [0] = floatCell .fp32 (some 6) ∧
       reduceValue .sum M R 1 true σ₀.cell [1] = floatCell .fp32 (some 15) := by
-  constructor <;> eval_ops
+  constructor <;> norm_num
 /-- Along `dim = 0` the columns of `M` sum to 5, 7 and 9. -/
 theorem sum_M_cols :
     reduceValue .sum M C 0 true σ₀.cell [0] = floatCell .fp32 (some 5) ∧
       reduceValue .sum M C 0 true σ₀.cell [2] = floatCell .fp32 (some 9) := by
-  constructor <;> eval_ops
+  constructor <;> norm_num
 /-- `T.cumsum(A, B)`: `[1, -2, 0]`. -/
 theorem cumsum_A :
     cumsumValue A B 0 false σ₀.cell [0] = floatCell .fp32 (some 1) ∧
       cumsumValue A B 0 false σ₀.cell [1] = floatCell .fp32 (some (-2)) ∧
       cumsumValue A B 0 false σ₀.cell [2] = floatCell .fp32 (some 0) := by
-  refine ⟨?_, ?_, ?_⟩ <;> eval_ops
+  refine ⟨?_, ?_, ?_⟩ <;> norm_num
 /-- `T.cumsum(A, B, reverse=True)`: `[0, -1, 2]`. -/
 theorem cumsum_A_reverse :
     cumsumValue A B 0 true σ₀.cell [0] = floatCell .fp32 (some 0) ∧
       cumsumValue A B 0 true σ₀.cell [1] = floatCell .fp32 (some (-1)) ∧
       cumsumValue A B 0 true σ₀.cell [2] = floatCell .fp32 (some 2) := by
-  refine ⟨?_, ?_, ?_⟩ <;> eval_ops
+  refine ⟨?_, ?_, ?_⟩ <;> norm_num
 
 /-! ## Runs: the calls succeed and their outputs hold those values -/
 
@@ -121,7 +119,7 @@ theorem run_cumsum_inplace : ∃ σ', (cumsumContract agent A A 0 false).run σ�
     σ'.cell (A.pointAddr [2]) = floatCell .fp32 (some 0) := by
   have h := (cumsumContract agent A A 0 false).run_eq_some_of_pre (σ := σ₀) cumsumA_inplace_ok
   refine ⟨_, h, (cumsumContract_read agent h (by decide)).trans ?_⟩
-  eval_ops
+  norm_num
 
 private theorem A1_mem : A.pointAddr [1] ∈ A.cells := ⟨[1], _, rfl, rfl⟩
 
