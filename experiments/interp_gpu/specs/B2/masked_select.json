@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "masked_select",
+    "lean": "VeriTile.Bench.Repairs.MaskedSelect.sourceForKernel",
+    "source": "bench/tritonbench_g/masked_select/masked_select.py::masked_select_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE": 4
+  },
+  "arguments": [
+    {
+      "parameter": "inp_ptr",
+      "buffer": "inp_ptr"
+    },
+    {
+      "parameter": "select_mask_ptr",
+      "buffer": "select_mask_ptr"
+    },
+    {
+      "parameter": "prefix_sum_ptr",
+      "buffer": "prefix_sum_ptr"
+    },
+    {
+      "parameter": "out_ptr",
+      "buffer": "out_ptr"
+    },
+    {
+      "parameter": "n_elements",
+      "value": 5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "inp_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b2/masked_select-in-inp_ptr.tensor"
+        },
+        "select_mask_ptr": {
+          "dtype": "bool",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b2/masked_select-in-select_mask_ptr.tensor"
+        },
+        "prefix_sum_ptr": {
+          "dtype": "int64",
+          "shape": [
+            5
+          ],
+          "file": "tests/interp/fixtures/family_b2/masked_select-in-prefix_sum_ptr.tensor"
+        }
+      },
+      "expected": {
+        "out_ptr": "tests/interp/fixtures/family_b2/masked_select-out-out_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "out_ptr",
+      "dtype": "fp32",
+      "shape": [
+        3
+      ]
+    }
+  ]
+}

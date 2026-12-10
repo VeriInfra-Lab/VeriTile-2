@@ -48,6 +48,7 @@ import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.Transfer
 import VeriTile.TileLang.Scale.Mem
+import VeriTile.TileLang.Scale.Comm
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
@@ -65,11 +66,19 @@ syntax refuses every `sync` name (`tests/lean/dist/TritonDistSyntax.lean`, `excl
 This test fails if a definition outside `VeriTile.Dist.Event.Instances` names
 `Rendezvous.shmemSync` or one of the `sync` rows, among all definitions of the front-end
 modules (every file under `VeriTile/Dist/Frontend` and `VeriTile/TileLang`, checked to be
-imported here) and of `VeriTile.Dist`. `probe` below shows that it fires. -/
+imported here) and of `VeriTile.Dist`. `probe` below shows that it fires.
+
+It also reads the shmem rows table `Rows.Shmem.rows` itself (#1307): it instantiates every
+row for each issuer kind and fails if a row outside `arrivalAllowed` issues that event. The
+allowed rows are the PE barrier rows, whose arrival `PendingArrival` is for, and the six
+`sync` rows, which the table gives the same event and the scan above keeps out of every
+front end. A new row of `Rows.Shmem.rows` that issues that event under a name not on the
+list (for example a new `sync` row) fails here; rows are matched by source name, which is
+unique in the table today. -/
 
 namespace VeriTile.Tests.ShmemSyncGuard
 open Lean Elab Command
-open VeriTile.Dist.Primitive
+open VeriTile.Dist VeriTile.Dist.Primitive
 
 /-- The constructor and the table rows of the NVSHMEM `sync` family. -/
 def syncNames : List Name :=
@@ -107,5 +116,47 @@ run_cmd do
   let bad := offenders env
   unless bad == #[``probe] do
     throwError "the NVSHMEM sync family is named outside the instance table: {bad}"
+
+/-- The event `PendingArrival` recognises: a shmem-mode `add 1` on a rendezvous counter. -/
+def arrival : Event → Bool
+  | .bump ⟨.rendezvous _, .add, 1, .shmem _⟩ => Bool.true
+  | _ => Bool.false
+
+/-- The events an instance issues at its call and, for a transfer, at its completion. -/
+def emitted : Instance → List Event
+  | .events es => es
+  | .group e es => e :: es
+  | .lanes ls => ls.flatten
+  | .barrier a r _ => [a, r]
+  | .quiet _ g => [g]
+  | .transfer p => p.callStep ++ (p.transfer.completion.map Event.bump).toList
+  | _ => []
+
+/-- The source names of the rows of `Rows.Shmem.rows` that issue `arrival` for some issuer
+kind (a thread, a CTA, a warp; collectives called uniformly). Each kind gets one fixed
+argument record (`epoch = count = 1`, one cell); every row of the table instantiates under
+it, and in today's table only `instantiateRound` builds a rendezvous counter, whose event
+shape does not depend on the arguments. A row that issued the event only for other
+arguments would escape this scan. -/
+def arrivalRows : List String :=
+  let w : Addr := ⟨.global 0, "w", 0⟩
+  let c : Cta := ⟨0, [0]⟩
+  let args (a : Agent) : Args :=
+    { issuer := a, cells := [w], src := [w], dst := [w], word := w, uniformCollective := Bool.true }
+  let issues (r : Row) := [Agent.thread c 0 0, .cta c, .group c 0].any fun a =>
+    (((r.instantiate (args a)).map emitted).getD []).any arrival
+  (Rows.Shmem.rows.filter issues).map (·.sourceName)
+
+/-- The PE barrier rows and the `sync` rows of `syncNames`. -/
+def arrivalAllowed : List String :=
+  ["barrier_all", "barrier_all_block", "barrier_all_warp", "barrier", "barrier_block",
+   "barrier_warp", "sync_all", "sync_all_block", "sync_all_warp", "sync", "team_sync_block",
+   "team_sync_warp"]
+
+/-- No other shmem row issues the arrival event. -/
+theorem only_allowed_rows_arrive : arrivalRows.filter (· ∉ arrivalAllowed) = [] := by decide
+
+/-- The scan is not vacuous: it sees the arrival of every allowed row. -/
+theorem allowed_rows_arrive : arrivalAllowed.filter (· ∉ arrivalRows) = [] := by decide
 
 end VeriTile.Tests.ShmemSyncGuard

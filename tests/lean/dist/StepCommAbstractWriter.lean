@@ -1,4 +1,5 @@
-/- C1 (#51), first counterexample to the signed `step_comm`: an abstract writer.
+/- C1 (#51), first counterexample to the former C1 `step_comm` (restated here as
+`FormerStepComm`): an abstract writer.
 
 The client below is copied verbatim from the #51 comment of 2026-12-01 that
 refutes the signed statement (`refutes_signed_C1`). Its launch writes cells
@@ -291,8 +292,15 @@ end CommuteCounter
 namespace CommuteCounter
 open VeriTile.Dist
 
-/-- The same witness, stated as the negation of the signed constant's own type. -/
-theorem signed_false : ¬ (type_of% @VeriTile.Dist.step_comm) :=
+/-- The former C1 statement `VeriTile.Dist.step_comm` (signed 2026-11-25, unsigned in the
+bv package of 2026-12-05, deleted by #51 decision D3 (a)), restated verbatim. -/
+def FormerStepComm : Prop := ∀ {P : Type} {l : Launch P}, SoundLaunch l →
+  ∀ {s final : Config P} {a b : Choice}, Run l s [a,b] final → ∀ (ra rb : Resources),
+  Reserves l s a ra → Reserves l s b rb → Independent ra rb →
+  ∃ swapped, Run l s [b,a] swapped ∧ swapped.mem = final.mem ∧ swapped.pc = final.pc
+
+/-- The same witness, stated as the negation of the former C1. -/
+theorem signed_false : ¬ FormerStepComm :=
   fun h => no_swap (h sound original _ _ reserveA reserveB separate)
 
 /-- Reachability alone does not save C1: dropping the canonical-writer premise from

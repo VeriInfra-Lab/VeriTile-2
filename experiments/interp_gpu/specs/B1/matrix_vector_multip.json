@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "matrix_vector_multip",
+    "lean": "VeriTile.Bench.Repairs.MatrixVectorMultip.Kernels.bodyKernel",
+    "source": "bench/tritonbench_g/matrix_vector_multip/matrix_vector_multip.py::mv_contiguous_kernel"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_N": 2,
+    "BLOCK_M": 4
+  },
+  "arguments": [
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "B",
+      "buffer": "B"
+    },
+    {
+      "parameter": "C",
+      "buffer": "C"
+    },
+    {
+      "parameter": "N",
+      "value": 3
+    },
+    {
+      "parameter": "M",
+      "value": 6
+    },
+    {
+      "parameter": "stride_an",
+      "value": 6
+    },
+    {
+      "parameter": "stride_am",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bm",
+      "value": 1
+    },
+    {
+      "parameter": "stride_cn",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            3,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_b1/matrix_vector_multip-in-A.tensor"
+        },
+        "B": {
+          "dtype": "fp32",
+          "shape": [
+            6
+          ],
+          "file": "tests/interp/fixtures/family_b1/matrix_vector_multip-in-B.tensor"
+        }
+      },
+      "expected": {
+        "C": "tests/interp/fixtures/family_b1/matrix_vector_multip-out-C.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "C",
+      "dtype": "fp32",
+      "shape": [
+        3
+      ]
+    }
+  ]
+}

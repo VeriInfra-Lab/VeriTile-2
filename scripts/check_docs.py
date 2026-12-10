@@ -65,6 +65,7 @@ DERIVED_SOURCES = {
                                                      'SourceCases.lean.in'),
     'bench/dist/moe/moe_reduce_rs': ('moe_reduce_rs.py', 'moe_reduce_rs_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/moe_reduce_ar': ('moe_reduce_ar.py', 'Kernels.lean', 'SourceCases.lean.in'),
+    'bench/nanogpt/allreduce/triton_dist': ('allreduce.py', 'Contract.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean'),
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
                                               'SourceCases.lean.in', 'Kernels.lean'),
@@ -184,13 +185,13 @@ def check_source_header(source, path, record):
 
 def derived_sources(root):
     with (root / BENCHMARK_ASSIGNMENT).open(newline='') as manifest:
-        a2_sources = {
+        family_sources = {
             f'bench/tritonbench_g/{row["task"]}': (
-                'Kernels.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
+                'Kernels.lean', 'Contract.lean', f'{row["task"]}.py', 'Proofs/**/*.lean')
             for row in csv.DictReader(manifest, delimiter='\t')
-            if row['family'] == 'A2'
+            if row['family'] in ('A2', 'B1', 'B2', 'C1', 'C2')
         }
-    return DERIVED_SOURCES | a2_sources
+    return DERIVED_SOURCES | family_sources
 
 
 def check_attribution(root):
