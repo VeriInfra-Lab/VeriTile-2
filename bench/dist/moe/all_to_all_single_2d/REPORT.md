@@ -18,7 +18,7 @@ Line numbers refer to the unmodified pinned file (`a8fd95c2e19825c694aec4eed9a62
 
 ## Verdict
 
-**`findings only`** for the pinned repeated-call host wrapper, plus a conditional intra-node risk:
+**`findings only`** for the pinned repeated-call host wrapper, plus a conditional intra-node risk (the ledger row is `proved on an abstract model` for the repaired variant; see the proof suite below):
 1. **(I), unverified — intra-node uncompleted NBI puts (`D1:67, 93-94, 180-194`, `#664` risk R4):** `all_to_all_single_2d_kernel` issues `putmem_nbi_block` without `nvshmem_quiet` or signal completion, `all_to_all_single_2d` skips `nvshmem_barrier_all_on_stream()` when `world_size <= local_world_size`, and `cp_from_recv_buf` synchronizes with `barrier_all_intra_node_atomic_cas_block`. Whether kernel-boundary exit completes those NBI puts on `NVSHMEMI_JOB_GPU_LDST` (NVLink direct load/store) runs is not claimed: the owner decided on 2026-12-04 (list bh, option (ii); signed §5.9 record in `PrimitiveSources.md`, `host_barrier_on_stream`) that the rule makes no claim for `NVSHMEMI_JOB_GPU_LDST` or `NVSHMEMI_JOB_GPU_LDST_ATOMICS` runs.
 2. **(I) Repeated-call `recv_buf` overwrite race (`D1:174-205`):** under two consecutive calls on one `AllToAllSingle2DContext` with no collective barrier between them, no barrier separates a faster rank's next `all_to_all_single_2d_kernel` write to a peer's `recv_buf` from the peer's in-progress `cp_from_recv_buf` read (and **(I), unverified, no claim on direct load/store runs (list bh, option (ii)):** the intra-node `send_buf` reuse at `D1:174`).
 
