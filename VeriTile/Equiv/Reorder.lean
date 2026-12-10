@@ -4,6 +4,7 @@ import VeriTile.Triton.Float.TermModel
 import VeriTile.Triton.Float.ReportedAdmission
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
+import VeriTile.Equiv.RulesSound
 
 /-! Reduction reordering (#242). The signed `reorder` statement of V1.1 (#237,
 decision list bx) with its proof, moved from staging: two kernels that expose
@@ -18,7 +19,17 @@ refuted, because no step of `≡[[]]` changes the term stored in the output cell
 A schedule that changes the lane order (needs the exchange rule) and multi-program
 split-K with atomics are not covered here. No generic Stream-K chunk generator from
 (tiles, iterations, workers) is given: the Stream-K case is one hand-cut instance
-of `chunked`. -/
+of `chunked`.
+
+The last section carries these derivations to the V0 judgment through the
+signed one-way bridge `grid_single_rules` / `dist_single_rules`, with a
+`RulesSound` instance for kernels that compute trees with one leaf sequence.
+That instance holds under every rounding model, because the V0 execution of
+these kernels has no rounding event: `.alg .fp32` erases to `.real`
+arithmetic, and the only rounding sites of `execR` are float casts and
+narrowing stores. A kernel that rounds each partial sum to FP32 is outside the
+fragment; for it the same reassociation is refuted under a non-trivial
+rounding model and holds under `RoundingModel.triv`. -/
 
 namespace VeriTile.Equiv.Optimization
 open Triton Dist
@@ -775,6 +786,266 @@ theorem tree_needs_rules : ¬ Spec.Equiv (treeIO loop) (treeIO tree) [] := by
 #print_trust_assumptions splitKReorder
 #print_trust_assumptions streamKReorder
 #print_trust_assumptions treeReorder
+
+end SixLanes
+
+/-! ## From `≡[R]` to the V0 judgment (#242 part 2)
+
+`KernelIO₁.Equiv` runs the flattened algorithm kernel under `execR R`. For
+`treeIO t` that is an exact real sum over the loaded lanes: the FP32 tag of the
+compute op erases to `.real`, and `execR` rounds only at float casts and
+narrowing stores, neither of which occurs here. Two trees with the same leaf
+sequence therefore store the same value under every rounding model `R`. -/
+
+/-- The exact value of a tree over real lane values. A padding leaf is `0`. -/
+def realValue (x : Fin n → ℝ) : ReductionTree n → ℝ
+  | .input i => x i
+  | .zero => 0
+  | .add a b => realValue x a + realValue x b
+
+theorem realValue_toRight (x : Fin n → ℝ) (t rest : ReductionTree n) :
+    realValue x (Reassociate.toRight t rest) = realValue x t + realValue x rest := by
+  induction t generalizing rest with
+  | input => rfl
+  | zero => rfl
+  | add a b iha ihb => rw [Reassociate.toRight, iha, ihb, realValue, add_assoc]
+
+theorem realValue_comb (x : Fin n → ℝ) (t : ReductionTree n) :
+    realValue x (Reassociate.comb t) = realValue x t := by
+  induction t with
+  | input => rfl
+  | zero => rfl
+  | add a b _ ihb => rw [Reassociate.comb, realValue_toRight, ihb]; rfl
+
+/-- Exact real addition is associative, so the value depends only on the leaf sequence. -/
+theorem realValue_leaves (x : Fin n → ℝ) {a b : ReductionTree n}
+    (same : a.leaves = b.leaves) : realValue x a = realValue x b := by
+  rw [← realValue_comb x a, ← realValue_comb x b, Reassociate.comb_eq, Reassociate.comb_eq, same]
+
+/-- The lanes `x[0 .. n-1]` as the flattened kernel reads them. -/
+def flatInputs (A : FlatAlloc) (s : BlockState) (i : Fin n) : ℝ :=
+  s.readMem A.flat (A.base "x" + i.val)
+
+theorem evalTreeR (R : RoundingModel) (A : FlatAlloc) (s : BlockState) (t : ReductionTree n) :
+    evalOpR R (A.flattenOp (treeOp t)) s = some (Tile.scalar (some (realValue (flatInputs A s) t))) := by
+  induction t with
+  | input i =>
+    simp [treeOp, FlatAlloc.flattenOp, FlatAlloc.flattenAccess, FlatAlloc.flattenMask,
+      FlatAlloc.shiftBroadcast, evalOpR, realValue, flatInputs, NumericDType.add]
+  | zero => simp [treeOp, FlatAlloc.flattenOp, evalOpR, realValue]
+  | add a b iha ihb =>
+    simp [treeOp, plus, FlatAlloc.flattenOp, evalOpR, iha, ihb, realValue]
+    rfl
+
+/-- Under every rounding model the flattened kernel stores the exact sum in `y[0]`. -/
+theorem runTreeR (R : RoundingModel) (A : FlatAlloc) (s : BlockState) (t : ReductionTree n) :
+    execR R (A.flattenKernel (treeIO t).kernel.toAlgKernel) s =
+      some (s.writeMem A.flat (A.base "y") (realValue (flatInputs A s) t)) := by
+  simp [treeIO, ComputeKernel.toAlgKernel, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?,
+    FlatAlloc.flattenKernel, FlatAlloc.flattenStmts,
+    FlatAlloc.flattenStmt, FlatAlloc.flattenAccess, FlatAlloc.flattenMask, FlatAlloc.shiftBroadcast,
+    execR, stepStmtsR, stepStmtR, evalTreeR, BlockState.writeMemTypedR]
+  simp [FlatAlloc.flattenOp, evalOpR, NumericDType.add, Tile.bop]
+
+/-- Two tree kernels with the same leaf sequence are V0-equivalent under every rounding model. -/
+theorem treeEquiv (R : RoundingModel) {a b : ReductionTree n} (same : a.leaves = b.leaves) :
+    KernelIO₁.Equiv (treeIO a) (treeIO b) R := by
+  intro A _ _ _ pid _ _ _ _ s _ _
+  refine ⟨_, _, runTreeR R A _ a, runTreeR R A _ b, fun j => ?_, fun r o h => ?_, fun r o h => ?_⟩
+  · simp [treeIO, FlatAlloc.addr, BlockState.readMem, BlockState.writeMem, realValue_leaves _ same]
+  all_goals
+    rcases h with h | ⟨h, _⟩
+    · simp [BlockState.writeMem, h]
+    · have h0 := h ⟨0, Nat.one_pos⟩
+      simp [treeIO, FlatAlloc.addr] at h0
+      simp [BlockState.writeMem, h0]
+
+/-- The fragment: kernels `treeIO t` whose tree has the leaf sequence `leaves`. -/
+def SameLeaves (leaves : List (Option (Fin n))) (io : KernelIO₁) : Prop :=
+  ∃ t : ReductionTree n, t.leaves = leaves ∧ io = treeIO t
+
+/-- #242. `RulesSound` for same-leaf tree kernels, for every rule table and every
+rounding model, `RoundingModel.triv` and real rounding alike. The derivation is not
+used: every two members of the fragment are already V0-equivalent, since their
+FP32 additions are exact in `execR`. The rounding model does matter once a
+kernel rounds its partial sums; see `round_splitK_differs`. -/
+theorem sameLeaves_sound (leaves : List (Option (Fin n))) (rules : Spec.Assumptions ComputeStmt)
+    (R : RoundingModel) : RulesSound (SameLeaves leaves) rules R := by
+  intro _ _ ⟨a, ha, ea⟩ ⟨b, hb, eb⟩ _
+  subst ea eb
+  exact treeEquiv R (ha.trans hb.symm)
+
+namespace SixLanes
+
+/-- The signed bridge on the six-lane fragment: a derivation from the reported
+rule gives both single-program V0 judgments, under any rounding model. The
+derivation is not used: `same` already gives the conclusion through `treeEquiv`
+and `grid_single_io` / `dist_single_io`. Rule-table soundness on a fragment with
+V0-inequivalent members is not established here. -/
+theorem single_rules (R : RoundingModel) (w : CellWrites) {t : ReductionTree 6}
+    (same : t.leaves = loop.leaves)
+    (derivation : Spec.Equiv (treeIO loop) (treeIO t) [reportedRule]) :
+    AtSingleIO (treeIO loop) (treeIO t) R (GridSingle _ _ R) ∧
+      AtSingleIO (treeIO loop) (treeIO t) R (DistSingle _ _ R w) :=
+  ⟨grid_single_rules (sameLeaves_sound loop.leaves _ R) ⟨_, rfl, rfl⟩ ⟨_, same, rfl⟩ derivation,
+    dist_single_rules (sameLeaves_sound loop.leaves _ R) ⟨_, rfl, rfl⟩ ⟨_, same, rfl⟩ w derivation⟩
+
+/-- #242. Split-K against the sequential loop in the V0 judgment, through the bridge. -/
+theorem splitK_single (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence)
+    (R : RoundingModel) (w : CellWrites) :
+    AtSingleIO (treeIO loop) (treeIO splitK) R (GridSingle _ _ R) ∧
+      AtSingleIO (treeIO loop) (treeIO splitK) R (DistSingle _ _ R w) :=
+  single_rules R w rfl (splitKReorder evidence)
+
+/-- #242. Stream-K against the sequential loop in the V0 judgment, through the bridge. -/
+theorem streamK_single (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence)
+    (R : RoundingModel) (w : CellWrites) :
+    AtSingleIO (treeIO loop) (treeIO streamK) R (GridSingle _ _ R) ∧
+      AtSingleIO (treeIO loop) (treeIO streamK) R (DistSingle _ _ R w) :=
+  single_rules R w rfl (streamKReorder evidence)
+
+/-- #242. The pairwise tree against the sequential loop in the V0 judgment, through the bridge. -/
+theorem tree_single (evidence : Spec.EvidenceValidated reportedRule.rule reportedRule.evidence)
+    (R : RoundingModel) (w : CellWrites) :
+    AtSingleIO (treeIO loop) (treeIO tree) R (GridSingle _ _ R) ∧
+      AtSingleIO (treeIO loop) (treeIO tree) R (DistSingle _ _ R w) :=
+  single_rules R w rfl (treeReorder evidence)
+
+/-! ### When the rounding model matters
+
+A kernel that rounds every partial sum to FP32 (a cast to FP32 and back) is
+not in `SameLeaves`. For it split-K and the sequential loop are V0-equivalent
+under `RoundingModel.triv` and not under a model that rounds FP32 down to the
+integer grid. -/
+
+/-- `treeOp` with every partial sum rounded to FP32 and read back as a real. -/
+def roundOp : ReductionTree n → Op .real []
+  | .input i => .load .real (.region "x" (.constNat i.val)) .none
+  | .zero => .const 0
+  | .add a b => .castFloat .fp32 .real (.castFloat .real .fp32 (plus (roundOp a) (roundOp b)))
+
+def roundIO (t : ReductionTree n) : KernelIO₁ where
+  kernel := .mk ["x"] ["y"] [.store .real [] (.region "y" (.constNat 0))
+    (.compute (.alg .fp32 (roundOp t))) .none]
+  inp := "x"
+  out := "y"
+  Bin := n
+  Bout := 1
+  read := fun _ => 0
+  write := fun _ => 0
+
+def roundValue (R : RoundingModel) (x : Fin n → ℝ) : ReductionTree n → ℝ
+  | .input i => x i
+  | .zero => 0
+  | .add a b => R.round .fp32 (roundValue R x a + roundValue R x b)
+
+theorem roundValue_triv (x : Fin n → ℝ) (t : ReductionTree n) :
+    roundValue .triv x t = realValue x t := by
+  induction t with
+  | input => rfl
+  | zero => rfl
+  | add a b iha ihb => simp [roundValue, realValue, iha, ihb]
+
+theorem evalRoundR (R : RoundingModel) (A : FlatAlloc) (s : BlockState) (t : ReductionTree n) :
+    evalOpR R (A.flattenOp (roundOp t)) s =
+      some (Tile.scalar (some (roundValue R (flatInputs A s) t))) := by
+  induction t with
+  | input i =>
+    simp [roundOp, FlatAlloc.flattenOp, FlatAlloc.flattenAccess, FlatAlloc.flattenMask,
+      FlatAlloc.shiftBroadcast, evalOpR, roundValue, flatInputs, NumericDType.add]
+  | zero => simp [roundOp, FlatAlloc.flattenOp, evalOpR, roundValue]
+  | add a b iha ihb =>
+    have e : A.flattenOp (roundOp (.add a b)) = .castFloat .fp32 .real (.castFloat .real .fp32
+        (plus (A.flattenOp (roundOp a)) (A.flattenOp (roundOp b)))) := by
+      rw [roundOp]; erw [FlatAlloc.flattenOp, FlatAlloc.flattenOp, plus, FlatAlloc.flattenOp]; rfl
+    rw [e]
+    erw [evalOpR_castFloat, evalOpR_castFloat]
+    simp [plus, evalOpR, iha, ihb, roundValue, RoundingModel.cast]
+    rfl
+
+theorem runRoundR (R : RoundingModel) (A : FlatAlloc) (s : BlockState) (t : ReductionTree n) :
+    execR R (A.flattenKernel (roundIO t).kernel.toAlgKernel) s =
+      some (s.writeMem A.flat (A.base "y") (roundValue R (flatInputs A s) t)) := by
+  simp [roundIO, ComputeKernel.toAlgKernel, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?,
+    FlatAlloc.flattenKernel, FlatAlloc.flattenStmts,
+    FlatAlloc.flattenStmt, FlatAlloc.flattenAccess, FlatAlloc.flattenMask, FlatAlloc.shiftBroadcast,
+    execR, stepStmtsR, stepStmtR, evalRoundR, BlockState.writeMemTypedR]
+  simp [FlatAlloc.flattenOp, evalOpR, NumericDType.add, Tile.bop]
+
+/-- FP32 rounds down to the integer grid; the real channel stays exact. -/
+def floorModel : RoundingModel where
+  round
+    | .real => id
+    | _ => fun x => (⌊x⌋ : ℝ)
+  round_real := rfl
+  round_idem d x := by cases d <;> simp
+
+/-- `x` at flat offsets 0–5, `y` at 6. -/
+def sixAlloc : FlatAlloc where
+  flat := "flat"
+  regions := ["x", "y"]
+  base := fun r => if r = "y" then 6 else 0
+  extent := fun r => if r = "x" then 6 else if r = "y" then 1 else 0
+
+theorem sixAlloc_disjoint : sixAlloc.Disjoint := by
+  intro r hr r' hr' hne
+  simp only [sixAlloc, List.mem_cons, List.mem_nil_iff, or_false] at hr hr'
+  rcases hr with rfl | rfl <;> rcases hr' with rfl | rfl <;> simp [sixAlloc] at hne ⊢
+
+/-- Lanes `x = (0, 0, 0, ½, ½, 0)`. -/
+def halves : BlockState :=
+  { (default : BlockState) with
+    mem := fun r o => MemCell.real (if r = "x" ∧ (o = 3 ∨ o = 4) then 1 / 2 else 0) }
+
+theorem flat_halves (i : Fin 6) :
+    flatInputs sixAlloc (sixAlloc.flattenState halves) i =
+      if i.val = 3 ∨ i.val = 4 then 1 / 2 else 0 := by
+  have h := sixAlloc.flattenState_readMem sixAlloc_disjoint halves (r := "x") (o := i.val)
+    (by simp [sixAlloc]) (by simp [sixAlloc])
+  show (sixAlloc.flattenState halves).readMem sixAlloc.flat (sixAlloc.addr "x" i.val) = _
+  rw [h]
+  simp [halves, BlockState.readMem]
+
+/-- #242. With rounded partial sums, split-K and the sequential loop are not
+V0-equivalent under `floorModel`: on `halves` the loop stores 0 and split-K 1. -/
+theorem round_splitK_differs : ¬ KernelIO₁.Equiv (roundIO loop) (roundIO splitK) floorModel := by
+  intro h
+  obtain ⟨l, r, hl, hr, obs, -, -⟩ := h sixAlloc sixAlloc_disjoint (by rfl)
+    (by intro r hr; simp [sixAlloc] at hr ⊢; simp [hr]) 0
+    (by simp [roundIO, sixAlloc]) (by simp [roundIO, sixAlloc]) (by simp [roundIO])
+    (by simp [roundIO]) halves rfl rfl
+  rw [runRoundR] at hl hr
+  cases hl; cases hr
+  have := obs ⟨0, Nat.one_pos⟩
+  simp [roundIO, FlatAlloc.addr, BlockState.readMem, BlockState.writeMem] at this
+  simp [loop, splitK, sequential, chunked, roundValue, flat_halves, floorModel] at this
+  norm_num at this
+
+/-- #242. Under exact arithmetic the same two kernels agree. -/
+theorem round_splitK_triv : KernelIO₁.Equiv (roundIO loop) (roundIO splitK) .triv := by
+  intro A _ _ _ pid _ _ _ _ s _ _
+  refine ⟨_, _, runRoundR _ A _ loop, runRoundR _ A _ splitK, fun j => ?_,
+    fun r o h => ?_, fun r o h => ?_⟩
+  · simp [roundIO, FlatAlloc.addr, BlockState.readMem, BlockState.writeMem, roundValue_triv,
+      realValue_leaves _ (show splitK.leaves = loop.leaves from rfl)]
+  all_goals
+    rcases h with h | ⟨h, _⟩
+    · simp [BlockState.writeMem, h]
+    · have h0 := h ⟨0, Nat.one_pos⟩
+      simp [roundIO, FlatAlloc.addr] at h0
+      simp [BlockState.writeMem, h0]
+
+#axiomsClean treeEquiv
+#axiomsClean sameLeaves_sound
+#axiomsClean splitK_single
+#axiomsClean streamK_single
+#axiomsClean tree_single
+#axiomsClean round_splitK_differs
+#axiomsClean round_splitK_triv
+#print_trust_assumptions sameLeaves_sound
+#print_trust_assumptions splitK_single
+#print_trust_assumptions streamK_single
+#print_trust_assumptions tree_single
 
 end SixLanes
 

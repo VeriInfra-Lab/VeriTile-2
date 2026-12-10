@@ -2,14 +2,15 @@ import VeriTile.Staging.Equiv.EquivSpec
 import VeriTile.Staging.Dist.ProtocolSpec
 import VeriTile.Triton.DSL
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244).
 The user signed Reduction.reorder on 2026-12-04 (decision list bx); it is proved
 and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The other four, in this
-module, remain unsigned candidates for the freeze. Fusion (#240) and
-Chunked.overlap (#244) are proved; the two remaining staged proof obligations
-belong to the linked implementation tickets.
+module, remain unsigned candidates for the freeze. Fusion (#240), tiling (#241) and
+Chunked.overlap (#244) are proved; the remaining staged proof obligation belongs to
+its linked implementation ticket.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
 accounts for read/write as well as write/write interference, and totality is
 required for every legal block order. Distributed results use both inclusions
@@ -28,7 +29,8 @@ fused launch still stores the intermediate `e`, so keeping it on chip is not cov
 store; no statement here assumes such a cover.
 Tiling requires a nonempty window with each index covered once. Five real output
 cells exercise two full width-two CTAs and a partial final tile.
-The 3/2 boundary rejects a truncated grid.
+The 3/2 boundary rejects a truncated grid. A floor-divided grid is equivalent when the
+block size divides five and changes the output at every other block size; it admits no `Tiling`.
 The ring witness visits ten items over three nonempty stages and rejects
 stage modulus in an actual racing execution. In chunk overlap, deleting the
 first wait races at its own payload word in three actual scheduler steps. -/
@@ -375,6 +377,48 @@ structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
     i.toPids 0 = j.val / c.blockSize ∧
     ∀ f, visit R (kernel c) s i s.mem = some f → f out j.val = reference j
 
+namespace Tiling
+variable {R : RoundingModel} {kernel : Config → AlgKernel} {grid : Config → Grid} {s : BlockState}
+  {out : RegionName} {n : Nat} {reference : Fin n → MemCell}
+
+/-- Every legal block order of every configuration succeeds. -/
+theorem allOrders (tiles : Tiling R kernel grid s out n reference) (c : Config) :
+    AllOrders R (kernel c) (.grid (grid c)) s := by
+  intro order; cases order with
+  | grid l nd al =>
+    obtain ⟨f, hf⟩ := FusionProof.foldTotal _
+      (fun i m => let ⟨f, hf, _⟩ := (tiles.effect c i).1 m; ⟨f, hf⟩) l s.mem
+    obtain ⟨st, h, _⟩ := FusionProof.someOfMap ((FusionProof.runGrid R (kernel c) s l nd al).trans hf)
+    exact ⟨st, h⟩
+
+/-- Every successful legal order of every configuration stores `reference` in the window. -/
+theorem output (tiles : Tiling R kernel grid s out n reference) (c : Config)
+    (order : BlockOrder (.grid (grid c))) {fin : BlockState}
+    (run : runPartition R (kernel c) order s = some fin) (j : Fin n) :
+    fin.mem out j.val = reference j := by
+  cases order with
+  | grid l nd al =>
+    have tot : ∀ i m, ∃ f, visit R (kernel c) s i m = some f :=
+      fun i m => let ⟨f, hf, _⟩ := (tiles.effect c i).1 m; ⟨f, hf⟩
+    choose E hE using fun i => tot i s.mem
+    -- Earlier blocks write none of block `j`'s reads, so it sees the initial memory there.
+    obtain ⟨f, hf, inv⟩ := FusionProof.foldInv (visit R (kernel c) s) (tiles.writes c) E s.mem
+      (fun i m f hf => FusionProof.frameOf (tiles.effect c i) hf) tot
+      (fun i j ne => (tiles.independent c i j ne).mono_right (fun x hx => Or.inr hx))
+      (fun D j m nj inv f hf x hx => (tiles.effect c j).2 m s.mem f (E j) hf (hE j)
+        (fun y hy => inv.1 y (fun i hi hw =>
+          Set.disjoint_left.mp (tiles.independent c i j (fun e => nj (e ▸ hi))) hw (Or.inl hy))) x hx)
+      l (fun _ => False) s.mem nd (by simp) ⟨fun _ _ => rfl, by simp⟩
+    have same : fin.mem = f := by
+      have := FusionProof.runGrid R (kernel c) s l nd al
+      rw [run, hf] at this
+      exact Option.some.inj this
+    obtain ⟨i, hw, -, val⟩ := tiles.covers c j
+    subst same
+    exact (inv.2 i (Or.inr (al i)) (out, j.val) hw).trans (val (E i) (hE i))
+
+end Tiling
+
 /-- #241. The `Tiling` witness supplies block independence for both configurations.
 `R` is arbitrary. Both grids must succeed in every order and agree on all active output cells. -/
 theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
@@ -383,7 +427,21 @@ theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Confi
     AllOrders R (kernel c) (.grid (grid c)) s ∧ AllOrders R (kernel d) (.grid (grid d)) s ∧
     GridEquiv R (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin n) => m out j.val) := by
-  sorry
+  -- Each configuration's output set is exactly `{reference}`.
+  have attains : ∀ e o, GridOutput R (kernel e) (.grid (grid e)) s (fun m (j : Fin n) => m out j.val) o ↔
+      o = reference := by
+    intro e o
+    constructor
+    · rintro ⟨order, fin, run, rfl⟩
+      exact funext (tiles.output e order run)
+    · rintro rfl
+      let order : BlockOrder (.grid (grid e)) := .grid (Finset.univ : Finset (GridIndex (grid e))).toList
+        (Finset.nodup_toList _) (fun i => Finset.mem_toList.mpr (Finset.mem_univ i))
+      obtain ⟨fin, run⟩ := tiles.allOrders e order
+      exact ⟨order, fin, run, funext (tiles.output e order run)⟩
+  exact ⟨tiles.allOrders c, tiles.allOrders d, fun o => (attains c o).trans (attains d o).symm⟩
+
+#axiomsClean tiling
 
 namespace ExamplesGrid
 
@@ -802,7 +860,7 @@ private def writes (c : Config) (i : GridIndex (grid c)) :=
   cells c.blockSize (i.toPids 0) (List.range 5)
 private def ref (j : Fin 5) := MemCell.of .nat (j.val + 7)
 
-private theorem run (s : BlockState) (c : Config) (i : GridIndex (grid c)) (m : Memory) :
+private theorem run (s : BlockState) (c : Config) {g : Grid} (i : GridIndex g) (m : Memory) :
     visit .triv (kernel c) s i m = some (paint c.blockSize (i.toPids 0) (List.range 5) m) := by
   simp [visit, kernel, execR_triv, exec, bodyStep]
   rfl
@@ -862,8 +920,107 @@ example (s : BlockState) (c d : Config) :
       (fun m (j : Fin 5) => m out j.val) :=
   (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
 
+private def window (m : Memory) (j : Fin 5) := m out j.val
+
+/-- Non-vacuous instance: for every block size, stage count and warp count, the canonical
+order succeeds and reads back 7, 8, 9, 10, 11, so the outputs `tiling` compares are attained.
+`Tiling.allOrders` and `Tiling.output` give the same for every legal order. -/
+theorem attained (s : BlockState) (c : Config) :
+    GridOutput .triv (kernel c) (.grid (grid c)) s window (fun j => .of .nat (j.val + 7)) := by
+  let order : BlockOrder (.grid (grid c)) := .grid (Finset.univ : Finset (GridIndex (grid c))).toList
+    (Finset.nodup_toList _) (fun i => Finset.mem_toList.mpr (Finset.mem_univ i))
+  obtain ⟨fin, run⟩ := (tiles s).allOrders c order
+  exact ⟨order, fin, run, funext ((tiles s).output c order run)⟩
+
+/-! Negative example: floor division launches `5 / blockSize` CTAs, which is correct only when
+the block size divides 5. At any other block size no CTA owns cell 4, which is never written. -/
+
+private def floorGrid (c : Config) := grid1d (5 / c.blockSize)
+
+/-- When the block size divides 5, the floor-divided grid is the tiled grid. -/
+private theorem floorGrid_of_dvd (c : Config) (dvd : c.blockSize ∣ 5) : floorGrid c = grid c := by
+  obtain ⟨b, _, _, pos, _, _⟩ := c
+  change b ∣ 5 at dvd
+  have le : b ≤ 5 := Nat.le_of_dvd (by decide) dvd
+  suffices h : 5 / b = 4 / b + 1 by simp [floorGrid, grid, count, h]
+  interval_cases b <;> omega
+
+/-- With dividing block sizes the floor-divided launches are covered by `tiling`. -/
+theorem floor_dividing (s : BlockState) (c d : Config) (hc : c.blockSize ∣ 5) (hd : d.blockSize ∣ 5) :
+    GridEquiv .triv (kernel c) (kernel d) (.grid (floorGrid c)) (.grid (floorGrid d)) s window := by
+  rw [floorGrid_of_dvd c hc, floorGrid_of_dvd d hd]
+  exact (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
+
+private theorem pid_lt {n} (i : GridIndex (grid1d n)) : i.toPids 0 < n := by
+  simpa [GridIndex.toPids, grid1d, Grid.rank, Grid.dim] using (i ⟨0, Nat.zero_lt_succ _⟩).isLt
+
+/-- Blocks that do not own `cell` leave it as they found it, in any order. -/
+private theorem keeps (s : BlockState) (c : Config) {g : Grid} (cell : Nat)
+    (away : ∀ i : GridIndex g, i.toPids 0 ≠ cell / c.blockSize) :
+    ∀ (l : List (GridIndex g)) m, ∃ f,
+      l.foldlM (fun m i => visit .triv (kernel c) s i m) m = some f ∧ f out cell = m out cell
+  | [], m => ⟨m, rfl, rfl⟩
+  | i :: l, m => by
+    obtain ⟨f, hf, eq⟩ := keeps s c cell away l (paint c.blockSize (i.toPids 0) (List.range 5) m)
+    refine ⟨f, by simpa [run] using hf, eq.trans ?_⟩
+    simp [paint, away i]
+
+private def zeros : BlockState := { (default : BlockState) with mem := fun _ _ => .of .nat 0 }
+
+/-- Floor division loses a CTA exactly when the block size does not divide 5. -/
+private theorem floor_eq {b : Nat} (nd : ¬ b ∣ 5) : 5 / b = 4 / b := by
+  by_cases big : 5 < b
+  · rw [Nat.div_eq_of_lt big, Nat.div_eq_of_lt (by omega)]
+  · interval_cases b <;> omega
+
+private theorem floor_cell4 (d : Config) (nd : ¬ d.blockSize ∣ 5) (i : GridIndex (floorGrid d)) :
+    i.toPids 0 ≠ 4 / d.blockSize := by
+  have lt : i.toPids 0 < 5 / d.blockSize := pid_lt i
+  rw [floor_eq nd] at lt
+  exact Nat.ne_of_lt lt
+
+private theorem eleven_ne_zero : MemCell.of .nat 11 ≠ MemCell.of .nat 0 := fun h => by
+  have := congrArg (MemCell.readAs · .nat) h
+  simp at this
+
+/-- No `Tiling` exists for the floor-divided launch: at block size 2 no CTA stores
+`ref 4 = 11` into cell 4, which stays 0. -/
+theorem floor_not_tiling : ¬ Nonempty (Tiling .triv kernel floorGrid zeros out 5 ref) := by
+  rintro ⟨t⟩
+  obtain ⟨i, -, -, val⟩ := t.covers two ⟨4, by decide⟩
+  have := val _ (run zeros two i zeros.mem)
+  simp only [paint] at this
+  split_ifs at this with own
+  · exact floor_cell4 two (by decide) i own.2.2
+  · exact eleven_ne_zero this.symm
+
+/-- At every block size that does not divide 5, the floor-divided launch is not equivalent
+to the tiled launch at any configuration: on zeroed memory it reads back 0 at cell 4, the
+tiled launch 11. -/
+theorem floor_not_equiv (c d : Config) (nd : ¬ d.blockSize ∣ 5) :
+    ¬ GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (floorGrid d)) zeros window := by
+  intro equiv
+  let l := (Finset.univ : Finset (GridIndex (floorGrid d))).toList
+  let order : BlockOrder (.grid (floorGrid d)) :=
+    .grid l (Finset.nodup_toList _) (fun i => Finset.mem_toList.mpr (Finset.mem_univ i))
+  obtain ⟨f, hf, kept⟩ := keeps zeros d 4 (floor_cell4 d nd) l zeros.mem
+  obtain ⟨fin, ran, rfl⟩ := FusionProof.someOfMap
+    ((FusionProof.runGrid .triv (kernel d) zeros l (Finset.nodup_toList _)
+      (fun i => Finset.mem_toList.mpr (Finset.mem_univ i))).trans hf)
+  obtain ⟨order', fin', ran', same⟩ := (equiv _).mpr ⟨order, fin, ran, rfl⟩
+  have tiled : fin'.mem out 4 = ref ⟨4, by decide⟩ := (tiles zeros).output c order' ran' ⟨4, by decide⟩
+  have : fin'.mem out 4 = fin.mem out 4 := congrFun same ⟨4, by decide⟩
+  rw [tiled, kept] at this
+  exact eleven_ne_zero this
+
 #axiomsClean tiles
 #axiomsClean readback
+#axiomsClean attained
+#axiomsClean floor_dividing
+#axiomsClean floor_not_tiling
+#axiomsClean floor_not_equiv
+#print_trust_assumptions tiling
+#print_trust_assumptions attained
 
 end FiveCellTiling
 
