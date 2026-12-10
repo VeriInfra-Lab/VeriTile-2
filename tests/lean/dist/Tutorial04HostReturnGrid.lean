@@ -287,6 +287,41 @@ theorem combine_and_roundtrip_3rank_hostReturn_ownRank
       streamD launchAtD readAtD ordersD streamC launchAtC readAtC ordersC
   exact ⟨csD, fD, csC, fC, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩
 
+/-- Round-trip witness without B3(b) or signal premises: both complete runs come from
+`HostReturnGrid.can_complete_from_every_prefix`, which needs only `FitsCapacity`, `0 < H` and
+`InitializedJoinWords`, so `hostReturn_roundTrip_correct` is instantiated with no trust
+assumption. On the same fixture (both phases at strict `.ownRank` reach), the combine phase starts
+from the dispatch run's received rows, and the returned rows read back `41`/`43` (PE1 row 0,
+columns 0 and 127) and `53`/`59` (PE2 row 2), the original values. -/
+theorem roundtrip_3rank_hostReturn_noTrust :
+    ∃ csD fD csC fC,
+      let lD := hostReturnLaunch (dispP Bool.true) .ownRank putCellWrites
+      let lC := hostReturnLaunch (combP Bool.true) .ownRank putCellWrites
+      Run lD (lD.initial dispInput) csD fD ∧ Complete fD ∧
+      Run lC (lC.initial (combInput fD.mem)) csC fC ∧ Complete fC ∧
+      tensor (n := 3) (H := 128) fC.mem "dst" 1 (0, ⟨0, by decide⟩) = 41 ∧
+      tensor (n := 3) (H := 128) fC.mem "dst" 1 (0, ⟨127, by decide⟩) = 43 ∧
+      tensor (n := 3) (H := 128) fC.mem "dst" 2 (2, ⟨0, by decide⟩) = 53 ∧
+      tensor (n := 3) (H := 128) fC.mem "dst" 2 (2, ⟨127, by decide⟩) = 59 := by
+  obtain ⟨csD, fD, runD, doneD⟩ :=
+    HostReturnGrid.can_complete_from_every_prefix (dispP Bool.true) (cap_ok Bool.true) (by decide)
+      .ownRank putCellWrites dispInput join_disp_ok [] _ (.nil _)
+  obtain ⟨csC, fC, runC, doneC⟩ :=
+    HostReturnGrid.can_complete_from_every_prefix (combP Bool.true) (cap_comb_ok Bool.true) (by decide)
+      .ownRank putCellWrites (combInput fD.mem) (join_comb_ok fD.mem) [] _ (.nil _)
+  have hHandoff : tensor (n := 3) (H := 128) (combInput fD.mem) "src" =
+      tensor (n := 3) (H := 128) fD.mem "dst" := by
+    funext d pos; rfl
+  have hRT := fun s d i hi j =>
+    hostReturn_roundTrip_correct 3 1 4 128 1 2 3 counts .ownRank .ownRank putCellWrites putCellWrites
+      dispInput (combInput fD.mem) (by decide) (cap_ok Bool.true) (by decide) headers_ok
+      runD doneD runC doneC hHandoff s d i hi j
+  refine ⟨csD, fD, csC, fC, runD, doneD, runC, doneC, ?_, ?_, ?_, ?_⟩
+  · simpa [compact, before, counts, tensor, dispInput] using hRT 1 1 0 (by decide) ⟨0, by decide⟩
+  · simpa [compact, before, counts, tensor, dispInput] using hRT 1 1 0 (by decide) ⟨127, by decide⟩
+  · simpa [compact, before, counts, tensor, dispInput] using hRT 2 1 1 (by decide) ⟨0, by decide⟩
+  · simpa [compact, before, counts, tensor, dispInput] using hRT 2 1 1 (by decide) ⟨127, by decide⟩
+
 /-- Direct source-correspondence instantiation on the 3-rank host-width (`H = 128`,
 `BM = 16`, `BN = 128`, `bank = 1`) grid connecting `hostReturnLaunch`'s transfers, `SET2`/`EQ2` &
 `SET3`/`EQ3` signals, and issuer-quiet thresholds to the compiled repaired BF16 K6 quotations. -/
@@ -441,6 +476,7 @@ theorem join_bookkeeping_negatives_3rank (reach : ShmemReach) :
 #axiomsClean dispatch_3rank_hostReturn_global
 #axiomsClean combine_and_roundtrip_3rank_hostReturn
 #axiomsClean combine_and_roundtrip_3rank_hostReturn_ownRank
+#axiomsClean roundtrip_3rank_hostReturn_noTrust
 #axiomsClean source_correspondence_3rank_hostReturn
 #axiomsClean unquiet_3rank_hostReturn_races
 #axiomsClean unquiet_3rank_hostReturn_races_ownRank
@@ -450,6 +486,7 @@ theorem join_bookkeeping_negatives_3rank (reach : ShmemReach) :
 #print_trust_assumptions dispatch_3rank_hostReturn_ownRank
 #print_trust_assumptions combine_and_roundtrip_3rank_hostReturn
 #print_trust_assumptions combine_and_roundtrip_3rank_hostReturn_ownRank
+#print_trust_assumptions roundtrip_3rank_hostReturn_noTrust
 #print_trust_assumptions source_correspondence_3rank_hostReturn
 #print_trust_assumptions unquiet_3rank_hostReturn_races
 #print_trust_assumptions unquiet_3rank_hostReturn_races_ownRank
