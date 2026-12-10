@@ -1811,7 +1811,7 @@ example (s : DistState) (h : s.cell twoCTAs.target = .real 0) :
 
 end AtomicAccumulation
 
-/- S6.6/#65: the multimem collective awaits documented completion and
-ordering semantics. Its obligations and statement remain open. -/
+/- S6.6/#65: the multimem store collective, its obligations and its proof are in
+`VeriTile/Staging/Dist/Protocol/Multimem.lean`. -/
 
 end VeriTile.Dist.Protocol
