@@ -20,7 +20,9 @@ chunk-ready wait, by the D5 route (R1 (a)), with no frontend change.
   (pin 595-614), for both ranks and both peers.
 
 The trace is stated cut by cut, as D5 does. The cut from the start to the
-wait and the cuts after the arrival reduce by `rfl'`. The cut from the resumed
+wait and the cuts after the arrival reduce by `rfl'`, except the `pid == 0`
+condition before K11 (pin 618), which `cutD` rewrites by one more premise
+(`p20`). The cut from the resumed
 cursor to the arrival (`cutB_aux`) rewrites each of its 15 code blocks by a
 premise through the frontend's public `stepPrefixCode_eq` (`step_chunks`).
 Each premise is discharged by `simpleStmts`, a structural evaluator for the
@@ -333,7 +335,7 @@ theorem simpleStmt_total {st : Stmt} {s t : BlockState} (h : simpleStmt st s = s
     rw [← storeT_eta]
     unfold storeT
     cases hv : evalOp v s <;> cases hm : evalOp m s <;> cases hp : evalOp p s <;>
-      simp [hv, hm, hp] at h ⊢ <;> exact h.symm
+      (simp [hv, hm, hp] at h ⊢; exact h.symm)
   · split at h
     · exact simpleAssign_total h
     · cases h
