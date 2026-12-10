@@ -308,6 +308,7 @@ else
              "lake build tests.lean.dist.HB"
              "lake build tests.lean.dist.HBAsyncRegression"
              "lake build tests.lean.dist.HBRound"
+             "lake build tests.lean.dist.MbarrierRing"
              "lake build tests.lean.dist.PhaseBarrier"
              "lake build tests.lean.dist.LitC03"
              "lake build tests.lean.dist.M6Carryover tests.lean.dist.M6SilentDeadlock tests.lean.dist.IssuerCompletionLitmus tests.lean.dist.ShmemSyncGuard tests.lean.dist.LitC06Run"
