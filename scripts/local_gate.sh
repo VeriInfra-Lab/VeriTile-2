@@ -195,7 +195,7 @@ else
              "lake build bench.dist.tutorials.T01.Proofs.SecondRetire"
              "lake build bench.dist.tutorials.T01.Proofs.TwoSlot"
              "lake build bench.dist.tutorials.T01.Proofs.Generations"
-             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace"
+             "lake build bench.dist.tutorials.T01.Proofs.OriginalLaunch bench.dist.tutorials.T01.Proofs.OriginalRace tests.lean.dist.T01OriginalRace bench.dist.tutorials.T01.Negative"
              "python3 bench/dist/tutorials/T01/check_sources.py"
              "lake build tests.lean.dist.TritonDistShmem"
              "lake build tests.lean.dist.TritonDistLanguageExtra"
