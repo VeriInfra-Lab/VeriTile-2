@@ -3,6 +3,7 @@ import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Exec
+import VeriTile.Dist.Event.Instances
 import VeriTile.Dist.Frontend.SignalExecution
 import VeriTile.Staging.Dist.TritonDistProgram
 import tests.lean.dist.Tutorial01
@@ -162,6 +163,20 @@ example :
     lower ctx (triton { libshmem_device.fence() }) =
       some (.event (.fence (.shmem .release))) ∧
     (Event.fence (.shmem .release)).releaseOf? = none := ⟨rfl, rfl⟩
+
+example :
+    lower { ctx with deliveredTarget := 2 } (triton { libshmem_device.quiet() }) =
+      some (.event (.wait (.delivered block) .ge 2 (.shmem .acquire))) := rfl
+
+theorem quietMatchesSignedRow (args : Primitive.Args) :
+    lower { ctx with issuer := args.issuer, deliveredTarget := args.deliveredTarget }
+        (triton { libshmem_device.quiet() }) =
+      (Primitive.Rows.Shmem.quiet.instantiate args).map fun
+        | .quiet _ guard => .event guard
+        | _ => .event (.fence .plain) := by
+  cases args; rfl
+
+#axiomsClean quietMatchesSignedRow
 
 private def peBarrier : Shmem.Barrier := ⟨block, ⟨11, 2⟩, 3⟩
 
@@ -729,3 +744,447 @@ theorem signedBitsWait (s : DistState) (p : Addr) (a : Agent) :
 #axiomsClean signedBitsWait
 #axiomsClean signedAllocationFires
 end VeriTile.Tests.TritonDistShmem.Counting
+
+
+namespace VeriTile.Tests.TritonDistShmem.QuietExample
+
+open VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
+open scoped VeriTile.Dist.Frontend.TritonDist
+
+private def actor : Agent := .cta ⟨0, [0]⟩
+private def srcCell : Addr := ⟨.global 0, "src", 0⟩
+private def dstCellRemote : Addr := ⟨.global 1, "dst", 0⟩
+
+private def putThenQuiet (dst src : RegionName) : Body := triton {
+  libshmem_device.putmem_nbi_block(dst, src, 8, 1)
+  libshmem_device.quiet()
+}
+
+private def quietArgs : LaunchArgs :=
+  { agent := actor, numRanks := 2, symmetric := fun _ => Bool.true,
+    collectiveReady := fun _ => Bool.true, waitReading := .eq,
+    order := fun _ _ => Equiv.refl _, wholeCta := Bool.true,
+    byteRange := fun _ p off n =>
+      if off.isNone && n == 8 then some [p] else none }
+
+private def expectedPut : Transfer :=
+  ⟨[srcCell], [dstCellRemote], Bool.true, some ⟨.delivered actor, .add, 1, .shmem .release⟩⟩
+
+private def expectedQuiet : VeriTile.Dist.Event :=
+  .wait (.delivered actor) .ge 1 (.shmem .acquire)
+
+private def putEmission : Emission := ⟨actor, .initiate expectedPut, .noValue⟩
+private def quietEmission : Emission := ⟨actor, expectedQuiet, .noValue⟩
+
+private noncomputable def loweredEvents : Option (List SiteEvent) := do
+  let step1 ← (putThenQuiet "dst" "src").start.prepare quietArgs default
+  let (g1, pc1) ← step1.next
+  guard (g1.tail.isEmpty && g1.readLane.isNone)
+  let step2 ← (pc1.resume g1 [none]).prepare quietArgs step1.evaluated.state
+  let (g2, pc2) ← step2.next
+  guard (g2.tail.isEmpty && g2.readLane.isNone)
+  let step3 ← (pc2.resume g2 [none]).prepare quietArgs step2.evaluated.state
+  guard step3.next.isNone
+  return [g1.head, g2.head]
+
+/-- The small kernel with an NBI put followed by `libshmem_device.quiet()`
+elaborates and lowers through `Segments` to the put initiation, the
+delivered-counter wait with threshold 1, and return. -/
+theorem putThenQuiet_lowers :
+    loweredEvents = some [.mk (.initiate expectedPut) none, .mk expectedQuiet none] := by
+  rfl'
+
+#axiomsClean putThenQuiet_lowers
+
+-- Negative examples: unselected quiet variants stay refused with the existing diagnostics.
+/-- error: unexpected syntax
+  triton {libshmem_device.quiet_pe()} -/
+#guard_msgs in
+#check (triton { libshmem_device.quiet_pe() } : Body)
+
+/-- error: unexpected syntax
+  triton {libshmem_device.quiet_pe(1)} -/
+#guard_msgs in
+#check (triton { libshmem_device.quiet_pe(1) } : Body)
+
+/-- error: unexpected syntax
+  triton {libshmem_device.quiet_block()} -/
+#guard_msgs in
+#check (triton { libshmem_device.quiet_block() } : Body)
+
+/-- error: unexpected syntax
+  triton {x = libshmem_device.quiet()} -/
+#guard_msgs in
+#check (triton { x = libshmem_device.quiet() } : Body)
+
+private inductive Phase where
+  | put | quiet | done
+  deriving DecidableEq
+
+private def emptySegment (a : Agent) : Segment where
+  agent := a
+  reads := fun _ => ∅
+  writes := fun _ => ∅
+  run := fun s => some s
+
+private def model : Launch Phase where
+  program := fun a => {
+    segment := fun _ => emptySegment a
+    next := fun pc _ => match pc with
+      | .put => .emitGroup putEmission [] (fun _ => Phase.quiet)
+      | .quiet => .emitGroup quietEmission [] (fun _ => Phase.done)
+      | .done => .finish
+  }
+  start := fun a => if a = actor then some Phase.put else none
+  symm := fun _ => Bool.true
+  reach := .ownRank
+  gridRank := fun _ => 1
+  abstractInitial := fun _ => 0
+  roster := fun _ => none
+  cells := Tutorial01.putCellWrites
+
+private noncomputable def initState : DistState :=
+  (DistState.single default).putCell srcCell (.of .nat 42)
+
+private def HasDelivered (h : History) (s : Nat) : Prop :=
+  ∃ d, s < d ∧
+    h[s]? = some (Occurrence.issued actor putEmission) ∧
+    h[d]? = some (Occurrence.delivered actor expectedPut s)
+
+private def HasReturned (h : History) : Prop :=
+  ∃ s d q, s < d ∧ d < q ∧
+    h[s]? = some (Occurrence.issued actor putEmission) ∧
+    h[d]? = some (Occurrence.delivered actor expectedPut s) ∧
+    h[q]? = some (Occurrence.issued actor quietEmission)
+
+private def QuietState (c : Config Phase) : Prop :=
+  (∃ s, s < c.history.length ∧ c.history[s]? = some (Occurrence.issued actor putEmission) ∧
+    c.pending = [⟨actor, expectedPut, s, none⟩] ∧
+    Counter.value model.initialCount c.trace (.delivered actor) = 0) ∨
+  (∃ s, c.pending = [] ∧ HasDelivered c.history s ∧
+    Counter.value model.initialCount c.trace (.delivered actor) = 1)
+
+private def Inv (c : Config Phase) : Prop :=
+  (∀ a, a ≠ actor → c.pc a = none) ∧
+  match c.pc actor with
+  | some (.ready Phase.put) =>
+    c.pending = [] ∧ Counter.value model.initialCount c.trace (.delivered actor) = 0
+  | some (.ready Phase.quiet) =>
+    QuietState c
+  | some (.ready Phase.done) | none =>
+    c.pending = [] ∧ HasReturned c.history
+  | some (.waiting hd tl k) =>
+    (hd = putEmission ∧ tl = [] ∧ k = (fun _ => Phase.quiet) ∧
+      c.pending = [] ∧ Counter.value model.initialCount c.trace (.delivered actor) = 0) ∨
+    (hd = quietEmission ∧ tl = [] ∧ k = (fun _ => Phase.done) ∧ QuietState c)
+
+private theorem count_append_nonbump (init : Counter → Nat) (tr : VeriTile.Dist.Trace)
+    (a : Agent) (e : VeriTile.Dist.Event) (hnb : e.bump? = none) (c : Counter) :
+    Counter.value init (tr ++ [(a, e)]) c = Counter.value init tr c := by
+  simp [Counter.value, List.foldl_append, hnb]
+
+private theorem count_append_delivered (init : Counter → Nat) (tr : VeriTile.Dist.Trace) :
+    Counter.value init (tr ++ [(actor, VeriTile.Dist.Event.complete expectedPut)]) (.delivered actor) =
+      Counter.value init tr (.delivered actor) + 1 := by
+  simp [Counter.value, List.foldl_append, VeriTile.Dist.Event.bump?, expectedPut, SignalOp.apply]
+
+private theorem hasDelivered_append (h : History) (o : Occurrence) (s : Nat)
+    (hd : HasDelivered h s) : HasDelivered (h ++ [o]) s := by
+  obtain ⟨d, hsd, hs, hdd⟩ := hd
+  have hdl : d < h.length := by
+    by_contra hge
+    have := List.getElem?_eq_none (Nat.le_of_not_lt hge)
+    rw [this] at hdd; cases hdd
+  have hsl : s < h.length := Nat.lt_trans hsd hdl
+  exact ⟨d, hsd, by rw [List.getElem?_append_left hsl]; exact hs,
+    by rw [List.getElem?_append_left hdl]; exact hdd⟩
+
+private theorem hasReturned_append (h : History) (o : Occurrence)
+    (hr : HasReturned h) : HasReturned (h ++ [o]) := by
+  obtain ⟨s, d, q, hsd, hdq, hs, hdd, hq⟩ := hr
+  have hql : q < h.length := by
+    by_contra hge
+    have := List.getElem?_eq_none (Nat.le_of_not_lt hge)
+    rw [this] at hq; cases hq
+  have hdl : d < h.length := Nat.lt_trans hdq hql
+  have hsl : s < h.length := Nat.lt_trans hsd hdl
+  exact ⟨s, d, q, hsd, hdq,
+    by rw [List.getElem?_append_left hsl]; exact hs,
+    by rw [List.getElem?_append_left hdl]; exact hdd,
+    by rw [List.getElem?_append_left hql]; exact hq⟩
+
+private theorem quietState_segment (s : Config Phase) (mem : DistState) (r w : Set Addr)
+    (pc' : Agent → Option (Cursor Phase)) (hq : QuietState s) :
+    QuietState ⟨⟨mem, s.history ++ [Occurrence.segment actor r w], s.pending⟩, pc'⟩ := by
+  have htr : Machine.trace { mem := mem, history := s.history ++ [Occurrence.segment actor r w], pending := s.pending } = s.trace := by
+    simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+  rcases hq with ⟨s0, hs0l, hs0, hpend, hcnt⟩ | ⟨s0, hpend, hd, hcnt⟩
+  · left
+    exact ⟨s0, by simp [Nat.lt_succ_of_lt hs0l], by rw [List.getElem?_append_left hs0l]; exact hs0,
+      hpend, by rw [htr]; exact hcnt⟩
+  · right
+    exact ⟨s0, hpend, hasDelivered_append _ _ _ hd, by rw [htr]; exact hcnt⟩
+
+private theorem quietState_deliver (s : Config Phase) (mem : DistState)
+    (pre post : List Outstanding) (o : Outstanding)
+    (hout : s.pending = pre ++ o :: post) (hq : QuietState s) :
+    QuietState ⟨⟨mem, s.history ++ [Occurrence.delivered o.owner o.transfer o.start], pre ++ post⟩, s.pc⟩ := by
+  rcases hq with ⟨s0, hs0l, hs0, hpend, hzero⟩ | ⟨_, hpend, _, _⟩
+  · rw [hpend] at hout
+    cases pre with
+    | nil =>
+      cases post with
+      | nil =>
+        simp only [List.nil_append, List.cons.injEq, and_true] at hout
+        subst hout
+        right
+        refine ⟨s0, rfl, ⟨s.history.length, hs0l,
+          by rw [List.getElem?_append_left hs0l]; exact hs0, by simp⟩, ?_⟩
+        have htr : Machine.trace { mem := mem, history := s.history ++ [Occurrence.delivered actor expectedPut s0], pending := [] } =
+            s.trace ++ [(actor, VeriTile.Dist.Event.complete expectedPut)] := by
+          simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+        dsimp only [List.nil_append]
+        change Counter.value model.initialCount (Machine.trace _) (.delivered actor) = 1
+        rw [htr, count_append_delivered, hzero]
+      | cons _ _ => simp at hout
+    | cons _ _ => simp at hout
+  · rw [hpend] at hout; cases pre <;> simp at hout
+
+private theorem inv_initial : Inv (model.initial initState) := by
+  refine ⟨fun a ha => by simp [Launch.initial, model, ha], ?_⟩
+  simp [Launch.initial, model, Machine.trace, Counter.value, Launch.initialCount]
+
+private theorem inv_step {s t : Config Phase} {c : Choice} (hs : Inv s) (hstep : step model s c t) :
+    Inv t := by
+  obtain ⟨hother, hmain⟩ := hs
+  cases hstep with
+  | @segment a pc seg mem atPC code owner access success =>
+    have ha : a = actor := by
+      by_contra hne
+      rw [hother a hne] at atPC; cases atPC
+    subst ha
+    have hother' : ∀ b, b ≠ actor →
+        Function.update s.pc actor (((model.program actor).next pc s.mem).cursor) b = none := by
+      intro b hb; simp [Function.update_of_ne hb, hother b hb]
+    have htr : Machine.trace { mem := mem, history := s.history ++ [Occurrence.segment actor (seg.reads s.mem) (seg.writes s.mem)], pending := s.pending } = s.trace := by
+      simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+    rw [atPC] at hmain
+    cases pc with
+    | put =>
+      refine ⟨hother', ?_⟩
+      simp only [Function.update_self, model, Next.cursor]
+      exact Or.inl ⟨trivial, trivial, trivial, hmain.1, by rw [htr]; exact hmain.2⟩
+    | quiet =>
+      refine ⟨hother', ?_⟩
+      simp only [Function.update_self, model, Next.cursor]
+      exact Or.inr ⟨trivial, trivial, trivial, quietState_segment s mem _ _ _ hmain⟩
+    | done =>
+      refine ⟨hother', ?_⟩
+      simp only [Function.update_self, model, Next.cursor]
+      exact ⟨hmain.1, hasReturned_append _ _ hmain.2⟩
+  | @fire a h tail k final values atPC owned events =>
+    have ha : a = actor := by
+      by_contra hne
+      rw [hother a hne] at atPC; cases atPC
+    subst ha
+    have hother' : ∀ b, b ≠ actor → Function.update s.pc actor (some (.ready (k values))) b = none := by
+      intro b hb; simp [Function.update_of_ne hb, hother b hb]
+    rw [atPC] at hmain
+    rcases hmain with ⟨rfl, rfl, rfl, hpend, hcnt⟩ | ⟨rfl, rfl, rfl, hqstate⟩
+    · cases events with
+      | cons _ _ _ hfire hrest =>
+        cases hrest
+        cases hfire with
+        | initiate =>
+          refine ⟨hother', ?_⟩
+          simp only [Function.update_self]
+          left
+          refine ⟨s.history.length, by simp, by simp, by simp [hpend, expectedPut], ?_⟩
+          have htr : Machine.trace ⟨s.mem, s.history ++ [Occurrence.issued actor putEmission],
+              ⟨actor, expectedPut, s.history.length, if expectedPut.nbi then none else some (expectedPut.src.map s.mem.cell)⟩ :: s.pending⟩ =
+              s.trace ++ [(putEmission.actor, putEmission.event)] := by
+            simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+          change Counter.value model.initialCount (Machine.trace _) (.delivered actor) = 0
+          rw [htr, count_append_nonbump _ _ _ _ rfl]
+          exact hcnt
+    · cases events with
+      | cons _ _ _ hfire hrest =>
+        cases hrest
+        cases hfire with
+        | wait _ _ _ _ _ old hread henab =>
+          simp only [Machine.count?, Option.some.injEq] at hread
+          subst hread
+          rcases hqstate with ⟨_, _, _, _, hcnt⟩ | ⟨s0, hpend, hd, _⟩
+          · rw [hcnt] at henab
+            exact absurd henab (by simp [Cmp.holds])
+          · refine ⟨hother', ?_⟩
+            simp only [Function.update_self]
+            refine ⟨hpend, ?_⟩
+            obtain ⟨d, hsd, hs0, hdd⟩ := hd
+            have hdl : d < s.history.length := by
+              by_contra hge
+              have := List.getElem?_eq_none (Nat.le_of_not_lt hge)
+              rw [this] at hdd; cases hdd
+            have hsl : s0 < s.history.length := Nat.lt_trans hsd hdl
+            exact ⟨s0, d, s.history.length, hsd, hdl,
+              by rw [List.getElem?_append_left hsl]; exact hs0,
+              by rw [List.getElem?_append_left hdl]; exact hdd,
+              by simp⟩
+  | @deliver pre post o b old hout hbound hcnt hord hdisj hacc hfree =>
+    refine ⟨hother, ?_⟩
+    cases hpa : s.pc actor with
+    | none =>
+      rw [hpa] at hmain
+      rw [hmain.1] at hout; cases pre <;> simp at hout
+    | some cur =>
+      cases cur with
+      | ready ph =>
+        cases ph with
+        | put =>
+          rw [hpa] at hmain
+          rw [hmain.1] at hout; cases pre <;> simp at hout
+        | quiet =>
+          rw [hpa] at hmain
+          exact quietState_deliver s _ pre post o hout hmain
+        | done =>
+          rw [hpa] at hmain
+          rw [hmain.1] at hout; cases pre <;> simp at hout
+      | waiting hd tl k =>
+        rw [hpa] at hmain
+        rcases hmain with ⟨_, _, _, hpend, _⟩ | ⟨rfl, rfl, rfl, hqstate⟩
+        · rw [hpend] at hout; cases pre <;> simp at hout
+        · exact Or.inr ⟨rfl, rfl, rfl, quietState_deliver s _ pre post o hout hqstate⟩
+
+private theorem inv_run {s t : Config Phase} {sched : Schedule}
+    (hs : Inv s) (hrun : Run model s sched t) : Inv t := by
+  induction hrun with
+  | nil => exact hs
+  | cons hstep _ ih => exact ih (inv_step hs hstep)
+
+/-- In every S4.1 run of the lowered `putmem_nbi_block` + `quiet` kernel that
+returns (`final.pc actor = none`), the NBI put's completion strictly precedes
+the `quiet` return in the execution history. -/
+theorem putCompletionPrecedesReturn {sched : Schedule} {final : Config Phase}
+    (hrun : Run model (model.initial initState) sched final)
+    (hret : final.pc actor = none) :
+    ∃ s d q, s < d ∧ d < q ∧
+      final.history[s]? = some (Occurrence.issued actor putEmission) ∧
+      final.history[d]? = some (Occurrence.delivered actor expectedPut s) ∧
+      final.history[q]? = some (Occurrence.issued actor quietEmission) := by
+  have hinv := inv_run inv_initial hrun
+  obtain ⟨_, hmain⟩ := hinv
+  rw [hret] at hmain
+  exact hmain.2
+
+#axiomsClean putCompletionPrecedesReturn
+
+/-- Before the NBI put is delivered, `quiet` is blocked in S4.1 and cannot fire. -/
+theorem quietBlockedBeforeCompletion :
+    let mid : Machine := {
+      mem := initState
+      history := [Occurrence.segment actor ∅ ∅, Occurrence.issued actor putEmission, Occurrence.segment actor ∅ ∅]
+      pending := [⟨actor, expectedPut, 1, none⟩]
+    }
+    BlockedMember model mid quietEmission := by
+  dsimp only
+  refine ⟨?_, fun k p m h => by simp [quietEmission, expectedQuiet, VeriTile.Dist.Event.accesses] at h,
+    Or.inr ⟨.delivered actor, .ge, 1, .shmem .acquire, 0, rfl, rfl, ?_, by simp [Cmp.holds]⟩⟩
+  · intro k p m h; simp [quietEmission, expectedQuiet, VeriTile.Dist.Event.accesses] at h
+  · simp [Machine.count?, Machine.trace, Occurrence.event?, Counter.value,
+      putEmission, VeriTile.Dist.Event.bump?, model, Launch.initialCount]
+
+#axiomsClean quietBlockedBeforeCompletion
+
+/-- Non-vacuity: the lowered kernel has a complete S4.1 execution in which the
+put is initiated, delivered, waited on by `quiet`, and returned. -/
+theorem admissibleRunCompletes :
+    ∃ sched final, Run model (model.initial initState) sched final ∧ Complete final := by
+  let s0 := model.initial initState
+  let s1 : Config Phase := { s0 with
+    history := [Occurrence.segment actor ∅ ∅]
+    pc := Function.update s0.pc actor (some (.waiting putEmission [] (fun _ => Phase.quiet))) }
+  have step1 : step model s0 (.agent actor) s1 := by
+    have h := step.segment (l := model) (s := s0) (a := actor) (pc := Phase.put)
+      (seg := emptySegment actor) (mem := initState)
+      (by simp [s0, Launch.initial, model]) rfl rfl
+      (fun p hp => by simp [emptySegment] at hp) rfl
+    simpa only [s1, s0, Launch.initial, model, emptySegment, Next.cursor, List.nil_append] using h
+  let s2 : Config Phase := {
+    mem := initState
+    history := [Occurrence.segment actor ∅ ∅, Occurrence.issued actor putEmission]
+    pending := [⟨actor, expectedPut, 1, none⟩]
+    pc := Function.update s1.pc actor (some (.ready Phase.quiet)) }
+  have step2 : step model s1 (.agent actor) s2 := by
+    refine step.fire (a := actor) (h := putEmission) (t := []) (k := fun _ => Phase.quiet) (values := [none])
+      (by simp [s1]) (by intro x hx; simp at hx; subst hx; decide) ?_
+    refine FireGroup.cons (fun _ _ _ hm => by simp [putEmission, expectedPut, VeriTile.Dist.Event.accesses] at hm) (fun _ _ _ _ hin => ?_) ?_ (Fire.initiate _ _ rfl) (.nil _)
+    · obtain ⟨_, hpos, _⟩ := hin
+      simp [Transfer.pending, s1, Machine.trace, Occurrence.event?] at hpos
+    · rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> cases hm
+  let mem3 : DistState := initState.putCell dstCellRemote (initState.cell srcCell)
+  let s3 : Config Phase := { s2 with
+    mem := mem3
+    pending := []
+    history := s2.history ++ [Occurrence.delivered actor expectedPut 1] }
+  have step3 : step model s2 (.delivery 1) s3 := by
+    have hacc : (VeriTile.Dist.Event.complete expectedPut).AccessibleBy model.symm actor := by
+      intro k p m hm
+      simp [VeriTile.Dist.Event.accesses, expectedPut, Bump.accesses] at hm
+      rcases hm with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ <;>
+        simp [AccessibleAt, Accessible, actor, srcCell, dstCellRemote, model]
+    have h := step.deliver (l := model) (s := s2) (pre := []) (post := [])
+      (o := ⟨actor, expectedPut, 1, none⟩)
+      (b := ⟨.delivered actor, .add, 1, .shmem .release⟩) (old := 0)
+      rfl rfl
+      (fun _ => by
+        simp [s2, Machine.count?, Machine.trace, Occurrence.event?, Counter.value,
+          putEmission, VeriTile.Dist.Event.bump?, model, Launch.initialCount])
+      (fun _ hm => by cases hm)
+      (fun _ hc => by cases hc)
+      hacc
+      (fun _ _ _ _ _ hm => by cases hm)
+    simpa only [s3, mem3, model, Tutorial01.putCellWrites, expectedPut, List.nil_append] using h
+  let s4 : Config Phase := { s3 with
+    history := s3.history ++ [Occurrence.segment actor ∅ ∅]
+    pc := Function.update s3.pc actor (some (.waiting quietEmission [] (fun _ => Phase.done))) }
+  have step4 : step model s3 (.agent actor) s4 := by
+    have h := step.segment (l := model) (s := s3) (a := actor) (pc := Phase.quiet)
+      (seg := emptySegment actor) (mem := mem3)
+      (by simp [s3, s2]) rfl rfl
+      (fun p hp => by simp [emptySegment] at hp) rfl
+    simpa only [s4, s3, model, emptySegment, Next.cursor] using h
+  let s5 : Config Phase := {
+    mem := mem3
+    history := s4.history ++ [Occurrence.issued actor quietEmission]
+    pending := []
+    pc := Function.update s4.pc actor (some (.ready Phase.done)) }
+  have step5 : step model s4 (.agent actor) s5 := by
+    refine step.fire (a := actor) (h := quietEmission) (t := []) (k := fun _ => Phase.done) (values := [none])
+      (by simp [s4]) (by intro x hx; simp at hx; subst hx; decide) ?_
+    refine FireGroup.cons
+      (fun _ _ _ h => by simp [quietEmission, expectedQuiet, VeriTile.Dist.Event.accesses] at h)
+      (fun _ _ _ h _ => by simp [quietEmission, expectedQuiet, VeriTile.Dist.Event.accesses] at h)
+      (by rintro (⟨_, hm, _⟩ | ⟨_, _, hm, _⟩) <;> cases hm) ?_ (.nil _)
+    apply Fire.wait _ _ _ _ _ 1
+    · simp [s4, s3, s2, Machine.count?, Machine.trace, Occurrence.event?, Counter.value,
+        putEmission, expectedPut, VeriTile.Dist.Event.bump?, SignalOp.apply, model, Launch.initialCount]
+    · simp [Cmp.holds]
+  let s6 : Config Phase := { s5 with
+    history := s5.history ++ [Occurrence.segment actor ∅ ∅]
+    pc := Function.update s5.pc actor none }
+  have step6 : step model s5 (.agent actor) s6 := by
+    have h := step.segment (l := model) (s := s5) (a := actor) (pc := Phase.done)
+      (seg := emptySegment actor) (mem := mem3)
+      (by simp [s5]) rfl rfl
+      (fun p hp => by simp [emptySegment] at hp) rfl
+    simpa only [s6, s5, model, emptySegment, Next.cursor] using h
+  refine ⟨[.agent actor, .agent actor, .delivery 1, .agent actor, .agent actor, .agent actor], s6,
+    .cons step1 (.cons step2 (.cons step3 (.cons step4 (.cons step5 (.cons step6 (.nil _)))))), ?_⟩
+  refine ⟨fun a => ?_, fun _ hm => by cases hm⟩
+  by_cases ha : a = actor
+  · subst ha; simp [s6]
+  · simp [s6, s5, s4, s3, s2, s1, s0, Launch.initial, model, ha]
+
+#axiomsClean admissibleRunCompletes
+
+end VeriTile.Tests.TritonDistShmem.QuietExample
