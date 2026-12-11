@@ -475,8 +475,12 @@ def verify_repair_semantics(source):
     # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; quiet before the PE barrier.
     setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
                  and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body))
-    stores = [ast.unparse(c) for c in walk_calls(ast.Module(body=setup.body, type_ignores=[]), "tl.store")
-              if ast.unparse(c.args[0]).startswith("signal_pad")]
+    # Every name bound to a signal-pad address (signal_pad and its aliases at L133);
+    # no plain store anywhere in the kernel may target one of them.
+    pad = {"signal_pad"} | {ast.unparse(s.targets[0]) for s in body if isinstance(s, ast.Assign)
+                            and len(s.targets) == 1 and ast.unparse(s.value).split(" + ")[0] == "signal_pad"}
+    stores = [ast.unparse(c) for name in ("tl.store", "st") for c in walk_calls(kernel, name)
+              if c.args and ast.unparse(c.args[0]).split(" + ")[0] in pad]
     zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"]
     pe = next(i for i, t in enumerate(setup.body) if is_call(t, "libshmem_device.barrier_all_block"))
     want = ["for zero_word in range(1 + nnodes):\n    libshmem_device.signal_op(signal_pad + zero_word, 0, "
@@ -630,13 +634,17 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
          "CAS barrier must be deleted"),
         ("M6", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n" + CAS_CLEAR, 1),
          "zeroed by signal_op SET"),
+        # M6b: the same clear through the alias `intra_barrier_signal` (delta review of #1451).
+        ("M6b", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n"
+                             "        tl.store(intra_barrier_signal + offs, 0, mask=offs < local_world_size)\n", 1),
+         "zeroed by signal_op SET"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
             raise AssertionError(f"{label} was accepted")
     # M5 and M6 as whole files: the exact-diff check also refuses them.
     header = "\n".join(split_header(fixed)[0]) + "\n"
-    for label, text, _ in mutations[4:]:
+    for label, text, _ in mutations[4:6]:
         if not rejected(lambda: verify_fixed(original, header + text, fixture, fixed_fixture, lean), "listed repairs"):
             raise AssertionError(f"{label} file copy was accepted")
     controls = [
@@ -692,7 +700,7 @@ def main():
           f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
-    print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6, "
+    print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
           f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7).")
     print("Repaired Lean probe: the same stable-actual refusal at the first scan call (L155); C8 and C9 "
           "come before it, and every other repair site follows it.")
