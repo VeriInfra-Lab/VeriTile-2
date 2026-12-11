@@ -3198,7 +3198,10 @@ private theorem roundEdge_arrive_ge4 {tma rows cols w init s}
 
 /-- Unconditional delivery-to-reader happens-before in `WholeGrid.launch` for ANY reader CTA
 `pid < numReaders tma rows cols` on ANY rank `r : Fin 4` (`Trust assumptions: none`,
-zero new `CountingEdge`s). -/
+zero new `CountingEdge`s). As in `ShardBarrier.delivery_hb_reader_unconditional`, the same-rank
+host stream order `T06:398 → 405–406` is encoded in the launch via the B3(b) stream marker
+(neither assuming nor proving `Call.RunAdmitted`; `whole_grid_reachable_admission` proves
+`Call.RunAdmitted` separately under `same_rank_stream_join_order`). -/
 theorem whole_grid_delivery_hb_reader {tma rows cols w init cs f}
     (fresh : ∀ r : Fin 4, (init.cell (marker r)).readAs .nat = some 0)
     (run : Run (launch tma rows cols w) ((launch tma rows cols w).initial init) cs f)

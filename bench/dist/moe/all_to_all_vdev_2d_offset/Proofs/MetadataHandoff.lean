@@ -49,7 +49,9 @@ clause signed on #183) as a named hypothesis:
    happens before the load. Store, publication, consumption and load are on four different
    threads, so the order needs both CTA handoffs.
 6. **`no_join_no_order`** (negative): without the CTA's `ctaExit`, the storing thread's exit
-   does not order its store before the publishing thread.
+   does not order its store before the publishing thread. **`no_join_no_order_sharp`** keeps the
+   CTA's `ctaEntry`, the publisher's `threadEntry` and the publication and removes only the
+   CTA's `ctaExit` wait; its twin **`switch_join_orders`** adds the join back and gets the order.
 7. **`reset_ends_release_sequence`** (negative, the #664 caveat): on one flag word, the
    consumption's relaxed reset ends the first publication's release sequence, so the second
    consumption reads from the second publication only.
@@ -375,6 +377,98 @@ theorem no_join_no_order (w : Words) (c : Cta) {t d : Nat} (hne : t ≠ d) (f q 
     rw [hx] at src; cases src
   · obtain ⟨_, _, _, _, _, _, _, _, src, _⟩ := quiet
     rw [hx] at src; cases src
+
+/-- Every position that `HB` reaches from a set of positions closed under `DirectHB` lies in
+the set. -/
+theorem hb_stays {S : Nat → Prop} (closed : ∀ i j, S i → DirectHB l h p i j → S j)
+    {i j : Nat} (hb : HB l h p i j) (hi : S i) : S j := by
+  induction hb with
+  | single e => exact closed _ _ hi e
+  | tail _ e ih => exact closed _ _ ih e
+
+/-- The region switch of the sharper no-join negative: thread `t` of CTA `c` stores and
+exits its region; with `join`, the CTA's join (`ctaExit`) follows; then the CTA enters the
+next region (`ctaEntry`), thread `d` enters it (`threadEntry`) and publishes (`set 1`,
+system release). -/
+def switchHist (join : Bool) (w : Words) (c : Cta) (t d k r n : Nat) (f q : Addr) (v : MemCell) :
+    History :=
+  [.issued (.thread c 0 t) ⟨.thread c 0 t, .access .store q .plain, .store v⟩,
+   .issued (.thread c 0 t) ⟨.thread c 0 t, threadExit w c, .noValue⟩] ++
+  (if join then [.issued (.cta c) ⟨.cta c, ctaExit w c k n, .noValue⟩] else []) ++
+  [.issued (.cta c) ⟨.cta c, ctaEntry w c, .noValue⟩,
+   .issued (.thread c 0 d) ⟨.thread c 0 d, threadEntry w c r, .noValue⟩,
+   .issued (.thread c 0 d) ⟨.thread c 0 d, .bump ⟨.word f, .set, 1, .atomic .sys .release⟩, .noValue⟩]
+
+-- The two simp rounds share one lemma list; each round uses part of it.
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 4000000 in
+/-- In the region switch without the join, no `DirectHB` edge leaves the storing thread's two
+positions (its store and its exit). -/
+theorem switch_closed {w : Words} (sep : w.Separated) (c : Cta) {t d : Nat} (hne : t ≠ d)
+    (k r n : Nat) (f q : Addr) (v : MemCell) (i j : Nat) (hi : i < 2)
+    (e : DirectHB l (switchHist Bool.false w c t d k r n f q v) p i j) : j < 2 := by
+  have H : switchHist Bool.false w c t d k r n f q v =
+      [.issued (.thread c 0 t) ⟨.thread c 0 t, .access .store q .plain, .store v⟩,
+       .issued (.thread c 0 t) ⟨.thread c 0 t, threadExit w c, .noValue⟩,
+       .issued (.cta c) ⟨.cta c, ctaEntry w c, .noValue⟩,
+       .issued (.thread c 0 d) ⟨.thread c 0 d, threadEntry w c r, .noValue⟩,
+       .issued (.thread c 0 d)
+         ⟨.thread c 0 d, .bump ⟨.word f, .set, 1, .atomic .sys .release⟩, .noValue⟩] := rfl
+  rw [H] at e
+  clear H
+  obtain ⟨x, y, hx, hy, lt, edge⟩ := e
+  have hj : j < 5 := by
+    have := (List.getElem?_eq_some_iff.mp hy).1; simpa using this
+  by_contra hj2
+  have ent := sep.distinct c c
+  have ent' := Ne.symm ent
+  interval_cases i <;> interval_cases j <;>
+    simp at hx hy <;> subst hx hy <;>
+    rcases edge with ⟨a, pa, pb⟩ | ⟨cn, _, _, _, _, _, _, hc, _, _, _, _, _, _, _, src, dst, _⟩ |
+      ⟨_, _, bad, _⟩ | ⟨ea, eb, cn, m, hea, heb, rel, _, cn', m1, m2, r1, a1, pairs⟩ |
+      ⟨_, ev, _, cn, _, _, _, _, _, _, src, bp, dst, _⟩ | ⟨_, _, _, _, _, _, del, _⟩ |
+      ⟨_, _, _, _, _, _, _, _, del, _⟩
+  all_goals (try simp [Occurrence.event?, Occurrence.program?, Event.releaseOf?, Event.acquireOf?,
+    Event.bump?, threadExit, ctaEntry, threadEntry, AccessKind.writes, AccessKind.reads] at *)
+  all_goals (try casesm* _ ∧ _)
+  all_goals (try subst_vars)
+  -- a second round: the `SyncEdge` facts name the events only after the first substitution
+  all_goals (try simp [Occurrence.event?, Occurrence.program?, Event.releaseOf?, Event.acquireOf?,
+    Event.bump?, threadExit, ctaEntry, threadEntry, AccessKind.writes, AccessKind.reads] at *)
+  all_goals (try casesm* _ ∧ _)
+  all_goals (try subst_vars)
+  all_goals simp_all [Mode.Pairs]
+
+/-- **Negative (no join, sharp).** The region switch without only the CTA's join: the CTA's
+`ctaEntry`, the publisher's `threadEntry` and the publication are kept. The store of thread
+`t` does not happen before the publication of thread `d ≠ t`, for any launch and cell: the
+storing thread's exit is a GPU-release add on the exit word, and nothing in the history
+acquires that word (`switch_closed`, `hb_stays`). With the join, `switch_join_orders` gives
+the order. -/
+theorem no_join_no_order_sharp {w : Words} (sep : w.Separated) (c : Cta) {t d : Nat}
+    (hne : t ≠ d) (k r n : Nat) (f q : Addr) (v : MemCell) :
+    ¬ HB l (switchHist Bool.false w c t d k r n f q v) p 0 4 := fun hb =>
+  absurd (hb_stays (S := (· < 2)) (fun i j hi e => switch_closed sep c hne k r n f q v i j hi e)
+    hb (by decide)) (by decide)
+
+/-- **Positive twin.** The same region switch with the CTA's join: the store happens before
+the publication, for every cell (program order, the exit/join reads-from edge on the exit
+word, program order, the entry/wake reads-from edge on the entry word, program order). -/
+theorem switch_join_orders (w : Words) (c : Cta) (t d k r n : Nat) (f q : Addr) (v : MemCell) :
+    HB l (switchHist Bool.true w c t d k r n f q v) p 0 5 := by
+  have e1 : HB l (switchHist Bool.true w c t d k r n f q v) p 0 1 :=
+    po_hb (a := .thread c 0 t) (by decide) rfl rfl
+  have e2 : HB l (switchHist Bool.true w c t d k r n f q v) p 1 2 :=
+    handoff_rf (a := .thread c 0 t) (b := .cta c) (by decide) rfl rfl rfl
+      (fun _ _ lo hi _ => by omega)
+  have e3 : HB l (switchHist Bool.true w c t d k r n f q v) p 2 3 :=
+    po_hb (a := .cta c) (by decide) rfl rfl
+  have e4 : HB l (switchHist Bool.true w c t d k r n f q v) p 3 4 :=
+    handoff_rf (a := .cta c) (b := .thread c 0 d) (by decide) rfl rfl rfl
+      (fun _ _ lo hi _ => by omega)
+  have e5 : HB l (switchHist Bool.true w c t d k r n f q v) p 4 5 :=
+    po_hb (a := .thread c 0 d) (by decide) rfl rfl
+  exact (((e1.trans e2).trans e3).trans e4).trans e5
 
 end Chain
 
@@ -786,6 +880,10 @@ end Instance
 #axiomsClean visible_of_handshake
 #axiomsClean v1_metadata_visible
 #axiomsClean no_join_no_order
+#axiomsClean hb_stays
+#axiomsClean switch_closed
+#axiomsClean no_join_no_order_sharp
+#axiomsClean switch_join_orders
 #axiomsClean instance_good
 #axiomsClean instance_visible
 #axiomsClean instHistory_handshake
@@ -793,5 +891,7 @@ end Instance
 #print_trust_assumptions visible_rf
 #print_trust_assumptions instance_visible
 #print_trust_assumptions v1_metadata_visible
+#print_trust_assumptions no_join_no_order_sharp
+#print_trust_assumptions switch_join_orders
 
 end VeriTile.Bench.AllToAllVdev2DOffset.MetadataHandoff
