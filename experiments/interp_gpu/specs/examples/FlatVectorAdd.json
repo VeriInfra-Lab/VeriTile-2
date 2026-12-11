@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FlatVectorAdd",
-    "lean": "VeriTile.Bench.Examples.FlatVectorAdd.Kernels.addMaskedKernel",
+    "lean": "VeriTile.Bench.Examples.FlatVectorAdd.Kernels.flat_vector_addKernel",
     "source": "bench/examples/FlatVectorAdd/FlatVectorAdd.py::flat_vector_add"
   },
   "grid": [
