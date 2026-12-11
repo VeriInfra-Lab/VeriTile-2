@@ -990,25 +990,24 @@ private theorem gv_ringInstalled (s : DistState) (r i : Nat) :
   repeat rw [DistState.cell_putCell_ne _ (by simp [gemmAddr, counterAddr, readyAddr, symmSignalAddr, rsCounterAddr])]
 
 /-- **From the host's `.of .int 0` first-call state (`moe_reduce_rs.py:922–924`).**
-Verifies all four host int32/nvshmem signal installs (`counter`, `ready`, `symm_signal`,
-`rs_counter`) and concludes both `ImplementsAll` against `RingPost s` and `Completes`. -/
+Proves that the four signed host installs (`counter`, `ready`, `symm_signal`, `rs_counter`)
+succeed with `.ok (ringInstalled s)` and concludes both `ImplementsAll` against `RingPost s`
+and `Completes`. -/
 theorem ring_implements_all_host {keep : Bool} {w : CellWrites} (s : DistState)
     (hc : ∀ r : Fin 2, s.cell (counterAddr r) = .of .int 0)
     (hr : ∀ r : Fin 2, s.cell (readyAddr r) = .of .int 0)
     (hsym : ∀ r seg : Fin 2, s.cell (symmSignalAddr r seg) = .of .int 0)
     (hrs : ∀ r seg : Fin 2, s.cell (rsCounterAddr r seg) = .of .int 0)
     (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent)) :
+    ringHostInstall s = .ok (ringInstalled s) ∧
     ImplementsAll (launch keep w) (ringInstalled s) (RingPost s) ∧
     Completes (launch keep w) (ringInstalled s) := by
-  let _ := A2AConsumerCounter.counterZero_install s (hc 0) (hc 1)
-  let _ := symmSignalZero_install s hsym
-  let _ := rsCounterZero_install s hrs
-  let _ := hr
   obtain ⟨hst, hcz, hrz, hsz, hrsz⟩ := ringInstalled_premises (keep := keep) s hstart
   have hpost : RingPost (ringInstalled s) = RingPost s := by
     have eg : gv (ringInstalled s) = gv s := funext fun r => funext fun i => gv_ringInstalled s r i
     unfold RingPost rowsOf; rw [eg]
-  exact ⟨hpost ▸ ring_implements_all hst hcz hrsz hrz hsz,
+  exact ⟨ringHostInstall_eq s hc hr hsym hrs,
+    hpost ▸ ring_implements_all hst hcz hrsz hrz hsz,
     ring_completes hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz)⟩
 
 /-- **Concrete first-call witness (`firstCall_implements_all`).**
@@ -1017,8 +1016,8 @@ Discharges every premise together on `ringInstalled firstCall` for both `keep = 
 theorem firstCall_implements_all (keep : Bool) (w : CellWrites) :
     ImplementsAll (launch keep w) (ringInstalled firstCall) (RingPost firstCall) ∧
     Completes (launch keep w) (ringInstalled firstCall) :=
-  ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
-    (firstCall_hstart keep)
+  (ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
+    (firstCall_hstart keep)).2
 
 /-! ### Non-zero GEMM payload concrete witness -/
 
@@ -1056,7 +1055,7 @@ theorem nonzero_implements_all (keep : Bool) (w : CellWrites) :
                 fp16Val (f.mem.cell (outAddr 1 0)) = 48 ∧
                 RingPost nonzeroCall f) ∧
     Completes (launch keep w) (ringInstalled nonzeroCall) := by
-  obtain ⟨⟨hsafe, hpost⟩, hcomp⟩ :=
+  obtain ⟨_, ⟨hsafe, hpost⟩, hcomp⟩ :=
     ring_implements_all_host (keep := keep) (w := w) nonzeroCall
       (fun r => by fin_cases r <;> rfl) (fun r => by fin_cases r <;> rfl)
       (fun r seg => by fin_cases r <;> fin_cases seg <;> rfl)

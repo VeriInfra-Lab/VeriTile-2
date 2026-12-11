@@ -30,9 +30,10 @@ the vendored files with their 3-line header).
   (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
   (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
   `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`).
-  Because `ringElectedBody` is factored in `RingConsumerCuts`, inserting a single
-  `libshmem_device.fence()` before `signal_op` at pin `725` is a one-location change if
-  the owner chooses that option.
+  Although `ringElectedBody` is factored as a single excerpt definition in `RingConsumerCuts`,
+  in VeriTile's model adding `libshmem_device.fence()` before `signal_op` at pin `725`
+  produces its own `(.fence (.shmem .release), [])` event group and would require mechanical
+  stage-machine (`RPC`) and `ringGroup` updates across all 11 ring modules.
 
 Scope: Step 1 (`SoundLaunch`, start premises / install lemmas, and concrete non-vacuous
 execution witness). DRF, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll`

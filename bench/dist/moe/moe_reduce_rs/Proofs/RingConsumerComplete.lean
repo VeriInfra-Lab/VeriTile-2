@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: liveness (`ring_can_complete`, `ring_completes`) and concrete first-call witness (`firstCall_completes`) for the 2-CTA/rank D4 ring consumer launch (using `moe_utils.py:396-435` at the same pin)
 import bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerDRF
+import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerHist
 
 /-! Step 2 of the D4 ring consumer (#187, Option A2): liveness (`CanCompleteFromEveryPrefix`,
 `Completes`) and concrete first-call completion witness (`firstCall_completes`) for the
@@ -1512,22 +1513,71 @@ theorem ringInstalled_premises (s : DistState)
   · fin_cases r <;> fin_cases seg <;> simp [ringInstalled, rsCounterInstalled, symmSignalInstalled,
       counterAddr, readyAddr, symmSignalAddr, rsCounterAddr, DistState.cell_putCell_ne]
 
-/-- **From the host's `.of .int 0` first-call state (`moe_reduce_rs.py:922–924`).** -/
+/-- Chained signed host installs of all four signal/counter regions (`counter`, `ready`,
+`symm_signal`, `rs_counter`) starting from a host `.of .int 0` state (`moe_reduce_rs.py:922–924`). -/
+def ringHostInstall (s : DistState) : Except String DistState :=
+  (((Frontend.SignalRegion.Reading.int32.install "counter" s (counterAddr 0)).bind fun s0 =>
+      Frontend.SignalRegion.Reading.int32.install "counter" s0 (counterAddr 1)).bind fun s1 =>
+    (Frontend.SignalRegion.Reading.int32.install "ready" s1 (readyAddr 0)).bind fun s2 =>
+      Frontend.SignalRegion.Reading.int32.install "ready" s2 (readyAddr 1)).bind fun s3 =>
+    ([symmSignalAddr 0 0, symmSignalAddr 0 1, symmSignalAddr 1 0, symmSignalAddr 1 1].foldlM
+      ((Frontend.SignalRegion.Reading.nvshmem Bool.true).install "symm_signal") s3).bind fun s4 =>
+      [rsCounterAddr 0 0, rsCounterAddr 0 1, rsCounterAddr 1 0, rsCounterAddr 1 1].foldlM
+        (Frontend.SignalRegion.Reading.int32.install "rs_counter") s4
+
+/-- Running the four signed `SignalRegion.Reading.install` steps (`counter` int32, `ready`
+int32, `symm_signal` nvshmem, `rs_counter` int32) from any host state `s` whose four regions
+hold `.of .int 0` succeeds with `.ok (ringInstalled s)`. -/
+theorem ringHostInstall_eq (s : DistState)
+    (hc : ∀ r : Fin 2, s.cell (counterAddr r) = .of .int 0)
+    (hr : ∀ r : Fin 2, s.cell (readyAddr r) = .of .int 0)
+    (hsym : ∀ r seg : Fin 2, s.cell (symmSignalAddr r seg) = .of .int 0)
+    (hrs : ∀ r seg : Fin 2, s.cell (rsCounterAddr r seg) = .of .int 0) :
+    ringHostInstall s = .ok (ringInstalled s) := by
+  let t1 := (s.putCell (counterAddr 0) (.of .nat 0)).putCell (counterAddr 1) (.of .nat 0)
+  let t2 := (t1.putCell (readyAddr 0) (.of .nat 0)).putCell (readyAddr 1) (.of .nat 0)
+  have h1 : ((Frontend.SignalRegion.Reading.int32.install "counter" s (counterAddr 0)).bind fun s0 =>
+      Frontend.SignalRegion.Reading.int32.install "counter" s0 (counterAddr 1)) = .ok t1 :=
+    (A2AConsumerCounter.counterZero_install s (hc 0) (hc 1)).1
+  have hr' : ∀ r : Fin 2, t1.cell (readyAddr r) = .of .int 0 := fun r => by
+    have := hr r
+    fin_cases r <;> simpa [t1, counterAddr, readyAddr, DistState.cell_putCell_ne] using this
+  have h2 : ((Frontend.SignalRegion.Reading.int32.install "ready" t1 (readyAddr 0)).bind fun s2 =>
+      Frontend.SignalRegion.Reading.int32.install "ready" s2 (readyAddr 1)) = .ok t2 :=
+    (A2AConsumerHist.readyClear_install t1 (hr' 0) (hr' 1)).1
+  have hsym' : ∀ r seg : Fin 2, t2.cell (symmSignalAddr r seg) = .of .int 0 := fun r seg => by
+    have := hsym r seg
+    fin_cases r <;> fin_cases seg <;>
+      simpa [t2, t1, counterAddr, readyAddr, symmSignalAddr, DistState.cell_putCell_ne] using this
+  have h3 := (symmSignalZero_install t2 hsym').1
+  have hrs' : ∀ r seg : Fin 2, (symmSignalInstalled t2).cell (rsCounterAddr r seg) = .of .int 0 := fun r seg => by
+    have := hrs r seg
+    fin_cases r <;> fin_cases seg <;>
+      simpa [symmSignalInstalled, t2, t1, counterAddr, readyAddr, symmSignalAddr, rsCounterAddr,
+        DistState.cell_putCell_ne] using this
+  have h4 := (rsCounterZero_install (symmSignalInstalled t2) hrs').1
+  have bind_ok : ∀ {α β : Type} (x : α) (f : α → Except String β),
+      (Except.ok x : Except String α).bind f = f x := fun _ _ => rfl
+  unfold ringHostInstall
+  rw [h1, bind_ok, h2, bind_ok, h3, bind_ok]
+  exact h4
+
+/-- **From the host's `.of .int 0` first-call state (`moe_reduce_rs.py:922–924`).**
+Proves that the four signed host installs (`counter`, `ready`, `symm_signal`, `rs_counter`)
+succeed with `.ok (ringInstalled s)` and that `ringInstalled s` satisfies both
+`CanCompleteFromEveryPrefix` and `Completes`. -/
 theorem ring_completes_installed {keep : Bool} {w : CellWrites} (s : DistState)
     (hc : ∀ r : Fin 2, s.cell (counterAddr r) = .of .int 0)
     (hr : ∀ r : Fin 2, s.cell (readyAddr r) = .of .int 0)
     (hsym : ∀ r seg : Fin 2, s.cell (symmSignalAddr r seg) = .of .int 0)
     (hrs : ∀ r seg : Fin 2, s.cell (rsCounterAddr r seg) = .of .int 0)
     (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent)) :
+    ringHostInstall s = .ok (ringInstalled s) ∧
     CanCompleteFromEveryPrefix (launch keep w) (ringInstalled s) ∧
     Completes (launch keep w) (ringInstalled s) := by
-  -- Check host install soundness on all 4 regions via the signed reading installs
-  let _ := A2AConsumerCounter.counterZero_install s (hc 0) (hc 1)
-  let _ := symmSignalZero_install s hsym
-  let _ := rsCounterZero_install s hrs
-  let _ := hr
   obtain ⟨hst, hcz, hrz, hsz, hrsz⟩ := ringInstalled_premises (keep := keep) s hstart
-  exact ⟨ring_can_complete hst hcz hrsz,
+  exact ⟨ringHostInstall_eq s hc hr hsym hrs,
+    ring_can_complete hst hcz hrsz,
     ring_completes hst hcz hrsz (readyClear_of_zero hrz) (symmSignalClear_of_zero hsz)⟩
 
 /-! ### Concrete first-call state and `firstCall_completes` -/
@@ -1570,14 +1620,15 @@ Discharges all start premises together on `ringInstalled firstCall` for both `ke
 theorem firstCall_completes (keep : Bool) (w : CellWrites) :
     CanCompleteFromEveryPrefix (launch keep w) (ringInstalled firstCall) ∧
     Completes (launch keep w) (ringInstalled firstCall) :=
-  ring_completes_installed firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
-    (firstCall_hstart keep)
+  (ring_completes_installed firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
+    (firstCall_hstart keep)).2
 
 #axiomsClean meas_step
 #axiomsClean winv_run
 #axiomsClean progress
 #axiomsClean ring_can_complete
 #axiomsClean ring_completes
+#axiomsClean ringHostInstall_eq
 #axiomsClean ring_completes_installed
 #axiomsClean firstCall_completes
 #print_trust_assumptions ring_can_complete

@@ -95,11 +95,14 @@ theorem d4_ring_nonzero_implements_all (keep : Bool) :
   nonzero_implements_all keep putCellWrites
 
 /-- 6. Explicit instantiation of the general host-install theorem `ring_implements_all_host`
+(including the chained 4-region signed host install equation `ringHostInstall firstCall = .ok (ringInstalled firstCall)`)
 for both `keep = false` (ordinary) and `keep = true` (persistent). -/
 theorem d4_ring_host_both_producers :
-    (ImplementsAll (RingConsumerSound.launch Bool.false putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
+    (ringHostInstall firstCall = .ok (ringInstalled firstCall) ∧
+     ImplementsAll (RingConsumerSound.launch Bool.false putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
      Completes (RingConsumerSound.launch Bool.false putCellWrites) (ringInstalled firstCall)) ∧
-    (ImplementsAll (RingConsumerSound.launch Bool.true putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
+    (ringHostInstall firstCall = .ok (ringInstalled firstCall) ∧
+     ImplementsAll (RingConsumerSound.launch Bool.true putCellWrites) (ringInstalled firstCall) (RingPost firstCall) ∧
      Completes (RingConsumerSound.launch Bool.true putCellWrites) (ringInstalled firstCall)) :=
   ⟨ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.false),
    ring_implements_all_host firstCall (fun _ => rfl) (fun _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl) (firstCall_hstart Bool.true)⟩
@@ -118,7 +121,8 @@ theorem d4_ring_neg_dropped_wait (keep : Bool) :
     ¬ DRF (negNoWaitLaunch keep putCellWrites) (ringInstalled firstCall) :=
   ⟨negNoWaitLaunch_sound keep putCellWrites, dropped_ring_wait_not_drf keep putCellWrites⟩
 
-/-- Negative 3 (pre-review (i)): broken election guard (`value == 0`) breaks `DRF`. -/
+/-- Negative 3 (pre-review (i)): stage-transition mutation equivalent to `value == 0` in round 0
+(`negElectCont`; compiled guard and round 1 unchanged) breaks `DRF`. -/
 theorem d4_ring_neg_broken_election (keep : Bool) :
     SoundLaunch (negElectLaunch keep putCellWrites) ∧
     ¬ DRF (negElectLaunch keep putCellWrites) (ringInstalled firstCall) :=

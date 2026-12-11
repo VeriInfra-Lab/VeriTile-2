@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:243-246,324-327,623-727,922-924
 -- Licence: MIT
--- Changes: four negative / must-fail controls on the 2-CTA/rank D4 ring consumer launch (unrepaired release-only rs_counter, deleted round-1 signal_wait_until, broken election guard, and wrong wait threshold; using moe_utils.py:396-435 at the same pin)
+-- Changes: four negative / must-fail controls on the 2-CTA/rank D4 ring consumer launch (unrepaired release-only rs_counter, deleted round-1 signal_wait_until, round-0 stage-transition mutation equivalent to value == 0, and wrong wait threshold; using moe_utils.py:396-435 at the same pin)
 import bench.dist.moe.moe_reduce_rs.Proofs.RingConsumerImplements
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -29,9 +29,11 @@ the vendored files with their 3-line header).
    - `dropped_ring_wait_not_drf : ¬ DRF (negNoWaitLaunch keep w) (ringInstalled firstCall)`:
      rank 0 `pid 0` writes `symm[1, 1]` and pauses; rank 1 `pid 0` skips the wait and
      reads `symm[1, 1]` with zero `HB` edge between them.
-3. **Negative 3 — Broken election guard (`negElectLaunch`, `value == npid - 1` → `value == 0`):**
-   Mutates the round-0 election branch so the first arriver (`old = 0`) issues `signal_op`
-   immediately instead of waiting for `value == npid - 1` (`old = 1`).
+3. **Negative 3 — Stage-transition mutation equivalent to `value == 0` in round 0 (`negElectLaunch`):**
+   Mutates the round-0 stage transition (`negElectCont`) so the first arriver (`old = 0`)
+   enters `.r0Branch true` (resuming as if the RMW returned 1) and issues `signal_op`
+   immediately instead of waiting for `value == npid - 1` (`old = 1`). The compiled
+   `value == npid - 1` guard is not mutated, and round 1 is unchanged.
    - `negElectLaunch_sound : SoundLaunch (negElectLaunch keep w)`
    - `broken_election_not_drf : ¬ DRF (negElectLaunch keep w) (ringInstalled firstCall)`:
      idle `pid 1` on rank 0 arrives first (`old = 0`) and immediately signals rank 1;
@@ -1428,7 +1430,7 @@ def negNoWaitLaunch (keep : Bool) (w : CellWrites) : Launch PC :=
 theorem negNoWaitLaunch_sound (keep : Bool) (w : CellWrites) : SoundLaunch (negNoWaitLaunch keep w) :=
   mkLaunch_sound negNoWaitSpec keep w
 
-/-! ### Negative 3: Broken election guard (`value == npid - 1` → `value == 0`) -/
+/-! ### Negative 3: Stage-transition mutation equivalent to `value == 0` in round 0 -/
 
 open Classical in
 /-- Mutated round-0 election transition: first arriver (`old = 0`) takes `.r0Branch true`
@@ -1465,7 +1467,9 @@ def negElectSpec : RingSpec where
     | done => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .done) hg vs
     | stuck => simpa [negElectCont] using groupOf_ok Bool.false (.ring r pid) (.ring .stuck) hg vs
 
-/-- **Negative 3 launch:** broken election guard (`value == 0` signals peer on first arrival). -/
+/-- **Negative 3 launch:** stage-transition mutation equivalent to `value == 0` in round 0
+(`negElectCont` sends the first arriver `old = 0` into `.r0Branch true`; compiled guard and
+round 1 unchanged). -/
 def negElectLaunch (keep : Bool) (w : CellWrites) : Launch PC :=
   mkLaunch negElectSpec keep w
 
@@ -2368,10 +2372,12 @@ theorem dropped_ring_wait_not_drf (keep : Bool) (w : CellWrites) :
 
 /-! ### Proof of Negative 3: `broken_election_not_drf` -/
 
-/-- **Negative 3 (`broken_election_not_drf`):** mutating the round-0 election guard from
-`value == npid - 1` to `value == 0` lets idle CTA `pid 1` on rank 0 arrive first (`old = 0`)
-and signal rank 1 immediately; rank 1 `pid 0` passes `signal_wait_until` and reads
-`symm[1, 1]` before rank 0 `pid 0` writes `symm[1, 1]`, proving `¬ DRF`. -/
+/-- **Negative 3 (`broken_election_not_drf`):** stage-transition mutation equivalent to
+`value == 0` in round 0 (`negElectCont` sends the first arriver `old = 0` into
+`.r0Branch true`; compiled `value == npid - 1` guard and round 1 unchanged). Idle CTA
+`pid 1` on rank 0 arrives first (`old = 0`) and signals rank 1 immediately; rank 1 `pid 0`
+passes `signal_wait_until` and reads `symm[1, 1]` before rank 0 `pid 0` writes `symm[1, 1]`,
+proving `¬ DRF`. -/
 theorem broken_election_not_drf (keep : Bool) (w : CellWrites) :
     ¬ DRF (negElectLaunch keep w) (ringInstalled firstCall) := by
   intro hdrf

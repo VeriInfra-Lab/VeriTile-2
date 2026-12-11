@@ -33,8 +33,10 @@ the vendored files with their 3-line header).
   (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
   (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
   `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`).
-  `ringElectedBody` is factored as a single definition so inserting `libshmem_device.fence()`
-  before `signal_op` at pin `725` is a one-location change if the owner chooses that option. -/
+  `ringElectedBody` is factored as a single excerpt definition, while in VeriTile's model
+  adding `libshmem_device.fence()` before `signal_op` at pin `725` emits its own event group
+  `(.fence (.shmem .release), [])` and would require mechanical stage-machine (`RPC`) and
+  `ringGroup` updates across all 11 ring modules. -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerCuts
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -232,9 +234,10 @@ def r1ComputeBody (r : Nat) : Body :=
     (reduceTopkBiasBody "input" "symm" "output" 2 1 1)
 
 /-- Elected-thread counter publication body (`CounterRepair.ring`, repaired
-`moe_reduce_rs.py:723–726`), factored as a single definition so inserting
-`libshmem_device.fence()` before `signal_op` at pin `725` is a one-location change
-if the owner selects that Question B option. -/
+`moe_reduce_rs.py:723–726`), factored as a single excerpt definition. Adding
+`libshmem_device.fence()` before `signal_op` at pin `725` would emit a separate
+`(.fence (.shmem .release), [])` event group and require mechanical `RPC` / `ringGroup`
+updates across all 11 ring modules if the owner selects that Question B option. -/
 def ringElectedBody : Body := CounterRepair.ring "symm_signal" "rs_counter"
 
 /-- Round 1 receive slice (`ringReceive`, `moe_reduce_rs.py:685–688`), reused unchanged. -/
