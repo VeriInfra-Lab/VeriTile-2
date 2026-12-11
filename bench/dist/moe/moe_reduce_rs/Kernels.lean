@@ -1,6 +1,7 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134,240-246,549-619,583-586,617,664-667,685-688,721-727
 -- Licence: MIT
--- Changes: transcribed to Lean; complete swizzle helper, source synchronization slices and the complete a2a consumer body
+-- Changes: transcribed to Lean; complete swizzle helper, source synchronization slices, complete a2a consumer body, and no-bias/bias specializations of `reduce_topk_non_tma_kernel` (from `moe_utils.py:396-435` at the same pin)
+-- Line numbers refer to the upstream Triton-distributed pin `7908e4e` (3 lower than the vendored files with their 3-line header).
 -- The excerpt signatures expose enclosing locals as scalar inputs. The offline audit traces
 -- the two producer pointers to their int32 host allocations. The other pointer types,
 -- scalar types and values, and host constexpr specialization are hand-supplied for elaboration.
@@ -167,5 +168,102 @@ def a2aConsumerBody
   if pid == 0:
       barrier_all_intra_node_atomic_cas_block(rank, rank, num_ranks, symm_barrier_ptr)
 }
+
+/-- Typed call signature for the `rid == 0` (no-bias) specialization of
+`reduce_topk_non_tma_kernel` (`moe_utils.py:396-409`, called with `bias_ptr = 0` at
+`moe_reduce_rs.py:691-702`). Payload pointers carry the FP16 element type of the pinned
+FP16 path; `bias_ptr` is omitted because the `rid == 0` caller passes literal `0`.
+Line numbers refer to the upstream Triton-distributed pin `7908e4e` (3 lower than the
+vendored files with their 3-line header). -/
+def reduceTopkNoBiasSig : CallSignature where
+  pointers := [("input_ptr", .fp16), ("output_ptr", .fp16)]
+  scalars := [("M", .integer), ("N", .integer), ("stride_m", .integer), ("stride_n", .integer)]
+  constexpr := ["TOPK", "BLOCK_SIZE_M", "BLOCK_SIZE_N"]
+
+/-- Typed call signature for the `rid != 0` (with-bias) specialization of
+`reduce_topk_non_tma_kernel` (`moe_utils.py:396-409`, called with non-null `bias_ptr` at
+`moe_reduce_rs.py:707-718`). Payload pointers carry the FP16 element type of the pinned
+FP16 path. Line numbers refer to the upstream Triton-distributed pin `7908e4e` (3 lower
+than the vendored files with their 3-line header). -/
+def reduceTopkBiasSig : CallSignature where
+  pointers := [("input_ptr", .fp16), ("bias_ptr", .fp16), ("output_ptr", .fp16)]
+  scalars := [("M", .integer), ("N", .integer), ("stride_m", .integer), ("stride_n", .integer)]
+  constexpr := ["TOPK", "BLOCK_SIZE_M", "BLOCK_SIZE_N"]
+
+/-- `reduce_topk_non_tma_kernel` (`moe_utils.py:396-435`) specialized for the ring
+consumer's `rid == 0` call (`moe_reduce_rs.py:691-702`), where `bias_ptr = 0` omits the
+`if bias_ptr:` branch (`moe_utils.py:431-433`). `check_sources.py` AST-compares this
+body and `reduceTopkNoBiasSig` against the pinned `moe_utils.py`. Line numbers refer to
+the upstream Triton-distributed pin `7908e4e` (3 lower than the vendored files with their
+3-line header). -/
+def reduceTopkNoBiasBody
+    (input_ptr output_ptr : RegionName)
+    (TOPK BLOCK_SIZE_M BLOCK_SIZE_N : Nat) : Body :=
+  let k : ComputeKernel :=
+    with_triton_signature reduceTopkNoBiasSig in triton {
+  pid = tl.program_id(axis=0)
+  npid = tl.num_programs(axis=0)
+  nblocks_n = tl.cdiv(N, BLOCK_SIZE_N)
+  nblocks_m = tl.cdiv(M, BLOCK_SIZE_M)
+  nblocks = nblocks_m * nblocks_n
+  for n in range(pid, nblocks, npid):
+      pid_m = n // nblocks_n
+      pid_n = n % nblocks_n
+      offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+      mask_m = offs_m < M
+      offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+      mask_n = offs_n < N
+      offs_in = offs_m[:, None] * stride_m * TOPK + offs_n[None, :] * stride_n
+      offs_out = offs_m[:, None] * stride_m + offs_n[None, :] * stride_n
+      inptrs = input_ptr + offs_in
+      mask = mask_m[:, None] & mask_n[None, :]
+      reduced_topk = tl.load(inptrs, mask=mask)
+      for i in range(1, TOPK):
+          val = tl.load(inptrs + i * stride_m, mask=mask)
+          reduced_topk += val
+
+      tl.store(output_ptr + offs_out, reduced_topk, mask=mask)
+}
+  Body.ofKernel ((k.toAlgorithm?).toOption.getD ⟨[], [], []⟩)
+
+/-- `reduce_topk_non_tma_kernel` (`moe_utils.py:396-435`) specialized for the ring
+consumer's `rid != 0` call (`moe_reduce_rs.py:707-718`), where `bias_ptr` is non-null
+(`reduced_topk_this_chunk_ptr + offs_m_by_segment`), keeping the `if bias_ptr:` body
+(`moe_utils.py:432-433`) unconditionally. `check_sources.py` AST-compares this body and
+`reduceTopkBiasSig` against the pinned `moe_utils.py`. Line numbers refer to the upstream
+Triton-distributed pin `7908e4e` (3 lower than the vendored files with their 3-line
+header). -/
+def reduceTopkBiasBody
+    (input_ptr bias_ptr output_ptr : RegionName)
+    (TOPK BLOCK_SIZE_M BLOCK_SIZE_N : Nat) : Body :=
+  let k : ComputeKernel :=
+    with_triton_signature reduceTopkBiasSig in triton {
+  pid = tl.program_id(axis=0)
+  npid = tl.num_programs(axis=0)
+  nblocks_n = tl.cdiv(N, BLOCK_SIZE_N)
+  nblocks_m = tl.cdiv(M, BLOCK_SIZE_M)
+  nblocks = nblocks_m * nblocks_n
+  for n in range(pid, nblocks, npid):
+      pid_m = n // nblocks_n
+      pid_n = n % nblocks_n
+      offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+      mask_m = offs_m < M
+      offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+      mask_n = offs_n < N
+      offs_in = offs_m[:, None] * stride_m * TOPK + offs_n[None, :] * stride_n
+      offs_out = offs_m[:, None] * stride_m + offs_n[None, :] * stride_n
+      inptrs = input_ptr + offs_in
+      mask = mask_m[:, None] & mask_n[None, :]
+      reduced_topk = tl.load(inptrs, mask=mask)
+      for i in range(1, TOPK):
+          val = tl.load(inptrs + i * stride_m, mask=mask)
+          reduced_topk += val
+
+      bias = tl.load(bias_ptr + offs_out, mask=mask)
+      reduced_topk += bias
+
+      tl.store(output_ptr + offs_out, reduced_topk, mask=mask)
+}
+  Body.ofKernel ((k.toAlgorithm?).toOption.getD ⟨[], [], []⟩)
 
 end VeriTile.Bench.MoeReduceRS
