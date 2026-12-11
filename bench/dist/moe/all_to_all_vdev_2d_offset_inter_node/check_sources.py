@@ -246,6 +246,7 @@ READER_POLL = ("            if src_node != node_id:\n"
                "                __syncthreads()\n"
                "\n")
 PAD_ZERO = "        tl.store(signal_pad + offs, 0)\n"
+CAS_CLEAR = "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
 PE_BARRIER = "        libshmem_device.barrier_all_block()\n        if not rank_in_row:\n"
 PUSH_PUT_END = '                    tgt_relay,\n                )\n            membar(scope="gl")\n'
 FORWARD = (
@@ -303,11 +304,11 @@ REPAIRS = [
     # C7: issuer quiet before the closing grid rendezvous.
     ("C7", "L308", [(GRID + "    if pid == 0:\n", QUIET + GRID + "    if pid == 0:\n")]),
     # C8 (owner (9) item 7, Q4 (b)): thread 0 zeroes every signal word with
-    # signal_op SET; the plain vector store keeps only the CAS words; quiet
-    # completes the SETs before the L142 PE barrier.
+    # signal_op SET; quiet completes the SETs before the L142 PE barrier. The
+    # plain vector store goes: it cleared only the CAS words, whose one user C15
+    # deletes (owner 2026-12-11, #1451 Q-a (b)).
     ("C8", "L139-142", [
         (PAD_ZERO,
-         "        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))\n"
          "        if thread_idx == 0:\n"
          "            for zero_word in range(1 + nnodes):\n"
          "                libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)\n"
@@ -354,6 +355,10 @@ REPAIRS = [
     ("C14", "L278", [("    num_push_pids = num_pid - 1\n",
      "    libshmem_device.signal_wait_until(exchange_meta_signal, libshmem_device.NVSHMEM_CMP_EQ, 2 * world_size)\n"
      "    num_push_pids = num_pid - 1\n")]),
+    # C15 (owner 2026-12-11, #1451 Q-a (b)): delete the L272 intra-node CAS
+    # barrier. Not a defect fix: after C11 it orders no data. Applied after C4
+    # and C11, which insert before it. The L273 `.sys` membar stays.
+    ("C15", "L272", [(CAS, "")]),
     # H1: the descriptor region (C9/C10) needs 2 * nsplits words.
     ("H1", "L360, L369, L437", [
         ("        assert self.split_meta_buf.numel() >= 9 * self.nsplits\n",
@@ -380,8 +385,9 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "(owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, "
                  "SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its "
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
-                 "host buffers grown for the descriptors and forward slots (C1-C14, H1-H2 in check_sources.py)")
-FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C14 in check_sources.py); "
+                 "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
+                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py)")
+FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 in check_sources.py); "
                          "the two pinned callees bound as checked procedures")
 
 
@@ -457,6 +463,8 @@ def verify_repair_semantics(source):
                 "fwd_signal": "signal_pad + 1 + nnodes + local_world_size",
                 "fwd_buffer": "transfer_buffer + tl.cast((nnodes + 1) * max_num_token, tl.int64) * token_len_elem_i64"}):
         raise ValueError("descriptor, forward-word or forward-slot names differ")  # C9
+    if walk_calls(kernel, "barrier_all_intra_node_atomic_cas_block"):
+        raise ValueError("the L272 intra-node CAS barrier must be deleted")  # C15
     grids = [i for i, stmt in enumerate(body) if is_call(stmt, "barrier_on_this_grid")]
     if len(grids) != 3 or any(not is_call(body[i - 1], "libshmem_device.quiet") for i in grids):
         raise ValueError("each grid rendezvous must follow the issuer's quiet")  # C1, C5, C7
@@ -466,8 +474,7 @@ def verify_repair_semantics(source):
         raise ValueError("a plain or peer-word poll remains")  # C3, C6
     # C8: no plain store reaches a signal word; thread 0 zeroes them with SET; quiet before the PE barrier.
     setup = next(s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
-                 and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body)
-                 and not any(is_call(t, "barrier_all_intra_node_atomic_cas_block") for t in s.body))
+                 and any(is_call(t, "libshmem_device.barrier_all_block") for t in s.body))
     stores = [ast.unparse(c) for c in walk_calls(ast.Module(body=setup.body, type_ignores=[]), "tl.store")
               if ast.unparse(c.args[0]).startswith("signal_pad")]
     zero = [s for s in setup.body if isinstance(s, ast.If) and ast.unparse(s.test) == "thread_idx == 0"]
@@ -476,7 +483,7 @@ def verify_repair_semantics(source):
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)",
             "for zero_word in range(local_world_size):\n    libshmem_device.signal_op(fwd_signal + zero_word, 0, "
             "libshmem_device.NVSHMEM_SIGNAL_SET, rank)"]
-    if (stores != ["tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))"]
+    if (stores
             or len(zero) != 1 or [ast.unparse(s) for s in zero[0].body] != want
             or setup.body.index(zero[0]) > pe or not is_call(setup.body[pe - 1], "libshmem_device.quiet")):
         raise ValueError("signal words must be zeroed by signal_op SET and completed before the PE barrier")
@@ -488,17 +495,17 @@ def verify_repair_semantics(source):
              if ast.unparse(c.args[3]) == "tgt_relay"}
     if not {"relay_splits + node_id * splits_per_node + idx", "relay_offsets + node_id * splits_per_node + idx"} <= dests:
         raise ValueError("each pushed split must carry its size and relay offset to the relay")  # C10
+    # CTA 0's metadata block: the one that stores the host counters (L270-271, unrepaired).
     cta0 = [s for s in body if isinstance(s, ast.If) and ast.unparse(s.test) == "pid == 0"
-            and any(is_call(t, "barrier_all_intra_node_atomic_cas_block") for t in s.body)]
+            and any(ast.unparse(c.args[0]).startswith("send_recv_num_tokens") for c in walk_calls(s, "st"))]
     if len(cta0) != 1 or not is_call(cta0[0].body[0], "libshmem_device.signal_wait_until", "exchange_meta_signal",
                                      "libshmem_device.NVSHMEM_CMP_EQ", "2 * world_size"):
         raise ValueError("CTA 0 must first wait on the metadata word with a SHMEM-family wait")  # C3
     block = cta0[0].body
-    cas = next(i for i, t in enumerate(block) if is_call(t, "barrier_all_intra_node_atomic_cas_block"))
     waits = [i for i, t in enumerate(block) if is_wait_loop(t, "range(nnodes)", "per_node_data_signal",
                                                             "libshmem_device.NVSHMEM_CMP_GE", "num_pid - 1")]
-    if len(waits) != 1 or waits[0] > cas:
-        raise ValueError("the relay must wait on every per-node data word before the intra-node barrier")  # C4
+    if len(waits) != 1:
+        raise ValueError("the relay must wait on every per-node data word before it forwards")  # C4
     # C11: right after the relay wait: the forward loop (reads of the relay's own
     # memory and puts to this node's readers), quiet, CTA barrier, SET signal.
     w = waits[0]
@@ -593,7 +600,8 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
                "C4": "per-node data word", "C5": "follow the issuer's quiet", "C6": "poll remains",
                "C7": "follow the issuer's quiet", "C8": "zeroed by signal_op SET",
                "C9": "names differ", "C10": "size and relay offset", "C11": "expected one signal on fwd_signal",
-               "C12": "own forward words", "C13": "own forward slots", "C14": "own metadata word", "H1": "descriptor region",
+               "C12": "own forward words", "C13": "own forward slots", "C14": "own metadata word",
+               "C15": "CAS barrier must be deleted", "H1": "descriptor region",
                "H2": "forward slots differ"}
     for name, *_ in REPAIRS:
         check_ = verify_host if name in HOST else verify_repair_semantics
@@ -616,10 +624,21 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
          "SET signal"),
         # M4: the reader gets from the relay's transfer_buffer again, source and PE (the LIT-c10 third-rank read).
         ("M4", body.replace(FWD_GET, PULL_SOURCE, 1), "own forward slots"),
+        # M5, M6 (owner 2026-12-11, #1451 Q-a (b)): a copy that keeps the L272 call,
+        # and a copy that keeps the CAS words' masked clear.
+        ("M5", body.replace(QUIET + GRID + '    membar(scope="sys")\n', CAS + QUIET + GRID + '    membar(scope="sys")\n', 1),
+         "CAS barrier must be deleted"),
+        ("M6", body.replace("        offs = tl.arange(0, sig_pad_len)\n", "        offs = tl.arange(0, sig_pad_len)\n" + CAS_CLEAR, 1),
+         "zeroed by signal_op SET"),
     ]
     for label, text, reason in mutations:
         if text == body or not rejected(lambda: verify_repair_semantics(text), reason):
             raise AssertionError(f"{label} was accepted")
+    # M5 and M6 as whole files: the exact-diff check also refuses them.
+    header = "\n".join(split_header(fixed)[0]) + "\n"
+    for label, text, _ in mutations[4:]:
+        if not rejected(lambda: verify_fixed(original, header + text, fixture, fixed_fixture, lean), "listed repairs"):
+            raise AssertionError(f"{label} file copy was accepted")
     controls = [
         # P8: a CTA reads recv_splits before the first grid rendezvous.
         (GRID + '    membar(scope="gl")\n', "    recv_probe = ld(recv_splits)\n"),
@@ -636,7 +655,7 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
             or not rejected(lambda: verify_fixed(original, stray, fixture, fixed_fixture, lean), "listed repairs")
             or not rejected(lambda: verify_fixed(original, fixed, fixture, short, lean), "quotation differs")):
         raise AssertionError("unlisted source edit or incomplete quotation was accepted")
-    return len(REPAIRS) + len(mutations) + len(controls) + 2
+    return len(REPAIRS) + len(mutations) + 2 + len(controls) + 2
 
 
 def main():
@@ -671,9 +690,10 @@ def main():
     print(f"Repaired source: {len(REPAIRS)} listed repairs, {repaired['statements']} top-level statements match "
           f"the repaired quotation; launch ABI unchanged; quiet before every grid rendezvous and every signal, "
           f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
-          f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown.")
-    print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M4, "
-          f"2 early metadata reads, an unlisted edit, a quotation without C7).")
+          f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
+          f"no L272 CAS barrier and no plain store to a signal word (C15).")
+    print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6, "
+          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7).")
     print("Repaired Lean probe: the same stable-actual refusal at the first scan call (L155); C8 and C9 "
           "come before it, and every other repair site follows it.")
 

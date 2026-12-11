@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:1-611
 # Licence: MIT
-# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots (C1-C14, H1-H2 in check_sources.py)
+# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py)
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -143,7 +143,6 @@ def all_to_all_v_2d_inter_node_kernel(
     profiler = profiler.record(is_start=True, task_type=0)  # build meta
     if pid == 0:
         offs = tl.arange(0, sig_pad_len)
-        tl.store(signal_pad + offs, 0, mask=(offs >= 1 + nnodes) & (offs < 1 + nnodes + local_world_size))
         if thread_idx == 0:
             for zero_word in range(1 + nnodes):
                 libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
@@ -310,7 +309,6 @@ def all_to_all_v_2d_inter_node_kernel(
                     libshmem_device.NVSHMEM_SIGNAL_SET,
                     fwd_local_rank + node_id * local_world_size,
                 )
-        barrier_all_intra_node_atomic_cas_block(local_rank, rank, local_world_size, intra_barrier_signal)
     libshmem_device.quiet()
     barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="sys")
