@@ -209,7 +209,9 @@ example (p q r g buf : RegionName) : Body :=
   }
 
 -- Additional controls: ordinary A13 barriers are not absorbed, and W4 does
--- not supply the A9 exit premise.
+-- not supply the A9 exit premise. Since #1476 Q1 (b) a second barrier with
+-- nothing since the closing barrier does no work (see the Q1 section), so
+-- this control has one memory access between the two barriers.
 /-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -217,6 +219,7 @@ example (p q r g buf : RegionName) : Body :=
   with_triton_signature sig in triton {
     lanes(p)
     __syncthreads()
+    tl.store(r, 1)
     __syncthreads()
     tl.store(q, 1)
   }
@@ -818,6 +821,124 @@ example (p q r g buf : RegionName) : Body :=
   with_triton_signature sig in triton {
     lanes(g + 1)
     __syncthreads()
+  }
+
+/-! ### A13 readings (#1476 Q1 (b), owner decision 2026-12-11; clause text not yet signed)
+
+(i) Narrow exception: a CTA barrier with no event and no memory access since
+the previous barrier on its path does no work. (ii) L293 reading: `if t == 0:`
+on a `tid(0)` name, immediately followed by `__syncthreads()`, is thread 0's
+work plus its closing barrier. Both are decided syntactically. -/
+
+-- (i) The second barrier follows the closing barrier with nothing between.
+private def redundantBarrier (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
+private def singleBarrier (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- The redundant barrier emits no event: both roles see the program without it. -/
+theorem redundantBarrierIsNoWork :
+    events (redundantBarrier "p" "q" "r" "g" "buf") 0 1 none =
+      events (singleBarrier "p" "q" "r" "g" "buf") 0 1 none ∧
+    events (redundantBarrier "p" "q" "r" "g" "buf") 0 1 (some 1) =
+      events (singleBarrier "p" "q" "r" "g" "buf") 0 1 (some 1) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean redundantBarrierIsNoWork
+
+-- (i) The D3 L153/L164 shape after zero trips: two barriers in a row before
+-- a call. The second does no work; the first separates the store.
+private def zeroTripSeparators (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+#axiomsClean zeroTripSeparators
+
+-- (i) Reverse control: one memory access since the previous barrier.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p)
+    __syncthreads()
+    s = tl.load(q)
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) A thread-0 wait and its closing barrier on a region path.
+private def threadZeroWait (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+#axiomsClean threadZeroWait
+
+-- (ii) Reverse control: a statement between the branch and the barrier.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    tl.store(q, 2)
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: a barrier inside the branch.
+/-- error: TritonDist: unsupported region control or lane-dependent CTA statement -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+      __syncthreads()
+    __syncthreads()
+    tl.store(r, 1)
   }
 
 end VeriTile.Tests.CheckedLaneScope

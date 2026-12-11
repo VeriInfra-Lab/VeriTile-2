@@ -19,7 +19,11 @@ both passes must emit the same body and end in the same state, so every
 iteration is the second one. The continuation is checked after zero trips
 and after one or more; when the two differ, the loop is guarded by its
 trip condition (`n > 0` or `a < b`), and refused for a stepped range.
-Other loops containing a scope/barrier are rejected. The existing lane-body uniform-loop check
+Other loops containing a scope/barrier are rejected. Two A13 readings of
+#1476 Q1 (b), decided by the owner on 2026-12-11 with the clause text not yet
+signed, are checked here syntactically: a barrier with no event and no memory
+access since the previous barrier on its path does no work, and a thread-0
+branch immediately followed by `__syncthreads()` is closed by that barrier. The existing lane-body uniform-loop check
 still applies inside the helper. CTA early returns are refused, and the A9
 flag must specialize to the literal true. The adapter also conservatively
 refuses lane-derived scalar bindings between the call and closer, an
@@ -32,7 +36,7 @@ namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
 open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms replaceArms
-  sourceNames threadIndexBinding rangeLoop?
+  sourceNames threadIndexBinding rangeLoop? threadZeroBranch usesName
   from VeriTile.Dist.Frontend.TritonDist.Segments
 
 open private allWrites from VeriTile.Dist.Frontend.TritonDist.SignedIntegers
@@ -102,6 +106,14 @@ private structure Flow where
   launch : List Name := []
   scalars : List Name := []
   laneAliases : List Name := []
+  /-- No event and no memory access since the last CTA barrier on this path
+  (#1476 Q1 (b), narrow exception; not yet signed). -/
+  quiet : Bool := Bool.false
+  /-- The held separator closes a thread-0 branch (#1476 Q1 (b), L293 reading;
+  not yet signed); it is not an ordinary barrier. -/
+  closer : Bool := Bool.false
+  /-- Names bound by `tid(0)`. -/
+  threadIndices : List Name := []
 
 private abbrev CheckM := StateT Nat TermElabM
 
@@ -110,13 +122,15 @@ walk is monotone in these fields, and the emitted text depends only on
 `pending` and `separator`, which every joined state has cleared. -/
 private def Flow.join (a b : Flow) : Flow :=
   { dirty := a.dirty || b.dirty, visited := a.visited || b.visited
-    ordinary := a.ordinary || b.ordinary
+    ordinary := a.ordinary || b.ordinary, quiet := a.quiet && b.quiet
     launch := a.launch.filter b.launch.contains, scalars := a.scalars.filter b.scalars.contains
-    laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups }
+    laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups
+    threadIndices := a.threadIndices.filter b.threadIndices.contains }
 
 private def Flow.same (a b : Flow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
-  a.dirty == b.dirty && a.visited == b.visited && a.ordinary == b.ordinary &&
+  a.dirty == b.dirty && a.visited == b.visited && a.ordinary == b.ordinary && a.quiet == b.quiet &&
+    eq a.threadIndices b.threadIndices &&
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
     eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
 
@@ -137,6 +151,7 @@ private def ordinaryBarrier : String :=
 
 private def flush (s : Flow) : CheckM (Array Statement × Flow) := do
   let some barrier := s.separator | return (#[], s)
+  if s.closer then return (#[⟨barrier⟩], {s with separator := none, closer := Bool.false})
   if s.visited then throwError ordinaryBarrier
   return (#[⟨barrier⟩], {s with separator := none, ordinary := Bool.true})
 
@@ -158,7 +173,8 @@ private def forget (s : Flow) (raw : Syntax) : Flow :=
   {s with
     launch := s.launch.filter (!changed.contains ·)
     scalars := s.scalars.filter (!changed.contains ·)
-    laneAliases := s.laneAliases.filter (!changed.contains ·)}
+    laneAliases := s.laneAliases.filter (!changed.contains ·)
+    threadIndices := s.threadIndices.filter (!changed.contains ·)}
 
 /-- Check the actual inlined caller with its lexical continuation. Splitting
 at a launch-determined branch carries the continuation into each arm:
@@ -191,20 +207,24 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- region's closing barrier. The checked call's closing evidence
         -- is still mandatory even though its generated handoff is here.
         let next := { (forget s raw) with
-          separator := none, visited := Bool.true, pending := Bool.true }
+          separator := none, visited := Bool.true, pending := Bool.true, quiet := Bool.false }
         return #[⟨raw⟩] ++ (← walk ids next rest k)
       else
         if s.ordinary || s.separator.isSome then throwErrorAt raw ordinaryBarrier
         -- The explicit region's own ordered work does not make a clean
         -- CTA path dirty, nor does it clear an earlier CTA-owned access.
-        return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with visited := Bool.true } rest k)
+        return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with visited := Bool.true, quiet := Bool.false } rest k)
     if isCtaBarrier raw then
       if s.pending then
         -- The source barrier is consumed by precisely this call; no
         -- separator is left for a second call.
-        return ← walk ids {s with pending := Bool.false, dirty := Bool.false} rest k
+        return ← walk ids {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true} rest k
+      -- #1476 Q1 (b), narrow exception (not yet signed): a barrier with no event
+      -- and no memory access since the previous barrier on this path does no work.
+      if s.quiet then return ← walk ids s rest k
       let (before, next) ← flush s
-      return before ++ (← walk ids {next with dirty := Bool.false, separator := some raw} rest k)
+      let next := {next with dirty := Bool.false, separator := some raw}
+      return before ++ (← walk ids {next with closer := Bool.false, quiet := Bool.true} rest k)
     if let some (ptr,flag) := gridArgs? raw then
       if s.pending then
         unless knownScalar s.scalars ptr do throwErrorAt raw missingExit
@@ -212,7 +232,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           throwErrorAt raw "TritonDist: checked region grid exit requires cooperative A9"
         -- A9 is retained. The region exit handoff is before the A9 event,
         -- not a claim about the implementation of the grid helper.
-        return #[⟨raw⟩] ++ (← walk ids {s with pending := Bool.false, dirty := Bool.true} rest k)
+        return #[⟨raw⟩] ++ (← walk ids {s with pending := Bool.false, dirty := Bool.true, quiet := Bool.false} rest k)
     if let some cond := branchCondition? raw then
       let alternatives := arms raw
       let relevant := s.pending || s.separator.isSome || hasScope raw || rest.any hasScope
@@ -248,7 +268,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       if s.pending then throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
       return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with
         scalars := id.eraseMacroScopes :: s.scalars.erase id.eraseMacroScopes
-        laneAliases := id.eraseMacroScopes :: s.laneAliases.erase id.eraseMacroScopes } rest k)
+        laneAliases := id.eraseMacroScopes :: s.laneAliases.erase id.eraseMacroScopes
+        threadIndices := id.eraseMacroScopes :: s.threadIndices.erase id.eraseMacroScopes } rest k)
     -- Any other loop containing a checked scope or a closing barrier is not
     -- treated as a scalar statement: zero trips, repeated consumption and
     -- loop-carried control would otherwise escape the path check.
@@ -295,7 +316,18 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit
     let (before, next) ← flush s
-    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true } rest k)
+    -- #1476 Q1 (b), L293 reading (not yet signed): `if idx == 0: B` with `idx`
+    -- bound by `tid(0)`, no barrier or region in B, immediately followed by
+    -- `__syncthreads()`. B is CTA work as before; the barrier is its closing
+    -- barrier, not an ordinary one.
+    if let some idx := s.threadIndices.find? fun idx =>
+        (threadZeroBranch idx ⟨raw⟩).any (fun b => !b.any (usesName idx ·.raw)) then
+      if let barrier :: rest' := rest then
+        if isCtaBarrier barrier && !hasScope raw then
+          let _ := idx
+          return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with
+            dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := Bool.true } rest' k)
+    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true, quiet := Bool.false } rest k)
 
 /-- The fresh region IDs are supplied solely by the checked lexical
 procedure expansion, never inferred from names in the user's input.

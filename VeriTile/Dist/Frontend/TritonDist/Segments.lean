@@ -1491,6 +1491,21 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
           cta := cta ++ elected.map (markThreadSignals ·.raw)
           flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
           continue
+        -- #1476 Q1 (b), not yet signed: `if idx == 0: B` immediately followed by
+        -- `__syncthreads()` is thread 0's work plus its closing barrier. The CTA
+        -- agent performs B in program order; the barrier is consumed. Only where
+        -- the implicit-region reading below refuses (dirty entry, CTA data input
+        -- or an earlier ordinary barrier), so accepted kernels are unchanged.
+        if let some body := threadZeroBranch index ⟨raw⟩ then
+          if !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
+              (raw.find? isCtaBarrier).isNone && (raw.find? isSimtSyntax).isNone &&
+              (raw.find? (·.isOfKind ``pendingShmemStmt)).isNone &&
+              !body.any (usesName index ·.raw) &&
+              (flow.dirty || flow.ordinaryBarrier || flow.dataNames.any (usesName · raw)) then
+            pos := pos + 1
+            cta := cta ++ body.map (·.raw)
+            flow := { flow with dirty := Bool.false, dataNames := (writes raw ++ flow.dataNames).eraseDups }
+            continue
         if dataControl || !scalarExpr cond then
           throwErrorAt raw "TritonDist: region requires launch-determined control"
         if flow.dataNames.any (usesName · raw) then
