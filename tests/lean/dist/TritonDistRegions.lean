@@ -1067,6 +1067,26 @@ example (p : RegionName) : Body := triton {
   st(p + y, $((1 : Nat)))
 }
 
+-- #1523: A14 elects thread 0 only through a name bound by `tid(0)` itself. `u` is
+-- derived from it and no thread has `u == 0`, so CTA 1 must not signal; the
+-- branch is not an elected signal and, without a closing barrier, is refused.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q : RegionName) : Body := triton {
+  t = tid(0)
+  u = t + 1
+  pid = tl.program_id(0)
+  if pid == 0 {
+    with dl.simt_exec_region() as (lane, size) {
+      st(q + lane, 1)
+    }
+  } else {
+    if u == 0 {
+      libshmem_device.signal_op(p, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
 -- #1195 (A13): CTA-level __syncthreads() is refused after (or before) a SIMT or implicit
 -- tid region, whether at top level or nested in a loop or branch.
 

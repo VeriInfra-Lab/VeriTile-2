@@ -40,6 +40,25 @@ example (p q r g buf : RegionName) : Body :=
     tl.store(q, 1)
   }
 
+-- A14 elected signal on a name derived from `tid(0)`, with the lane-source adapter
+-- (#1523). The walk passes the branch on; the region front end must not read it as
+-- thread 0's signal (with `t == 0` this kernel is accepted), so it is refused.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    u = t + 1
+    pid = tl.program_id(0)
+    if pid == 0:
+      lanes(q)
+      __syncthreads()
+    else:
+      if u == 0:
+        libshmem_device.signal_op(g, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+  }
+
 -- N1b: a prior separator is not a closing barrier.
 /-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
 #guard_msgs in
