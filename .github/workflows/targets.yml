@@ -69,6 +69,8 @@ jobs:
         # build slot's 3 Lean threads and a memory cap, so it fails here instead of starving the runner.
         env:
           LEAN_NUM_THREADS: 3
+          # modules over the runner's memory, and the signed modules that import them: printed, checked locally
+          VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
         run: |
           replay=$RUNNER_TEMP/replay
           if mountpoint -q /mnt; then sudo install -d -o "$(id -un)" /mnt/replay; replay=/mnt/replay; fi
@@ -112,8 +114,10 @@ jobs:
         if: ${{ !cancelled() }}
         # Run 48723130731 lost the runner here: this step rebuilds the signed modules with no limit.
         # Same thread count and cap as the snapshot build, so it fails here instead of starving the runner.
+        # Statements in skipped modules are reported as skipped on hosted, never as passed.
         env:
           LEAN_NUM_THREADS: 3
+          VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
         run: |
           if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 \
                python3 scripts/check_frozen_statements.py; then

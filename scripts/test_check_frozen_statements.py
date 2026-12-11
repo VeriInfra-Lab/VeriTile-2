@@ -268,5 +268,64 @@ class ContentShards(Tree):
                       '^conflicting private auxiliary content for VeriTile.Probe.f.match_1: ')
 
 
+class HostedSkip(unittest.TestCase):
+    """The hosted skip list (owner decision of 2026-12-11, list 5, item 5): listed modules and their
+    signed dependents are left out and reported as skipped, never as passed."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for module, imports in (('bench.Big', ['Mathlib']), ('bench.Mid', ['bench.Big']),
+                                ('bench.Top', ['bench.Mid', 'Lean']), ('bench.Small', ['Mathlib'])):
+            path = self.root / (module.replace('.', '/') + '.lean')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(''.join(f'import {m}\n' for m in imports) + '/-! import bench.Big as text -/\n')
+        self.listing = self.root / 'skip.txt'
+        self.listing.write_text('# comment\nbench.Big\tneeds 30 GiB\n')
+
+    def test_dependents_are_skipped_through_unsigned_modules(self):
+        listed, skipped = frozen.hosted_skip({'bench.Top', 'bench.Small'}, self.listing, self.root)
+        self.assertEqual(listed, {'bench.Big': 'needs 30 GiB'})
+        self.assertEqual(skipped, {'bench.Top': ['bench.Big']})
+
+    def test_a_line_without_reason_or_module_fails(self):
+        for text in ('bench.Big\n', 'bench.Gone\tno such module\n'):
+            self.listing.write_text(text)
+            with self.assertRaisesRegex(ValueError, '^skip.txt:1: '):
+                frozen.hosted_skip({'bench.Top'}, self.listing, self.root)
+
+    def run_main(self, *flags):
+        tsv = self.root / 'S.tsv'
+        tsv.write_text('statement\tmodule\tsha256\tsigned\n'
+                       f'big.s\tbench.Top\t{sha("x")}\tx\nsmall.s\tbench.Small\t{sha("y")}\ty\n')
+        defs = self.root / 'D.tsv'
+        defs.write_text(f'definition\tsha256\nunder.big\t{sha("u")}\nunder.small\t{sha("v")}\n')
+        seen = []
+
+        def elaborate(rows, jobs):
+            seen.extend(rows)
+            return {'small.s': ('bench.Small', sha('y'))}, {'under.small': sha('v')}, {}
+        out = io.StringIO()
+        with mock.patch.object(frozen, 'ROOT', self.root), mock.patch.object(frozen, 'elaborate', elaborate), \
+                mock.patch.dict(frozen.os.environ, {'VERITILE_HOSTED_SKIP': 'skip.txt'}), \
+                mock.patch.object(sys, 'argv', ['x', '--tsv', str(tsv), '--definitions', str(defs), *flags]), \
+                contextlib.redirect_stdout(out):
+            frozen.main()
+        return seen, out.getvalue()
+
+    def test_skipped_statements_are_reported_not_passed(self):
+        seen, out = self.run_main()
+        self.assertEqual([row[0] for row in seen], ['small.s'])
+        self.assertIn('[skip] big.s (bench.Top): skipped on hosted, checked locally', out)
+        self.assertIn('[ok] 1 frozen statement(s) and 1 definition(s)', out)
+        self.assertIn('1 frozen statement(s) in 1 module(s) and 1 recorded definition(s) that no checked '
+                      'statement reaches: skipped on hosted, checked locally, not passed', out)
+
+    def test_flags_refuse_a_skip_list(self):
+        for flag in ('--fill', '--accept-definitions'):
+            with self.assertRaisesRegex(ValueError, 'need every signed module'):
+                self.run_main(flag)
+
+
 if __name__ == '__main__':
     unittest.main()

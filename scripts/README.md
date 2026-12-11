@@ -178,7 +178,11 @@ the full artifact checker. The fork targets run as one job in
 `.github/workflows/targets.yml` on pull requests and nightly (18:17 UTC). No
 hosted workflow except the website runs on main pushes, and hosted jobs skip
 draft PRs and PRs from `coordinator/`, `agy/` and `codex/` branches, whose heads
-the local gate checks (#1457; `scripts/check_workflows.py` enforces this). VeriTileBench runs its full corpus build and comparator
+the local gate checks (#1457; `scripts/check_workflows.py` enforces this). On the
+hosted runner, the snapshot build and the fingerprint check leave out the modules in
+`scripts/ci-hosted-skip.txt`, which need more memory than the runner has, and every
+signed module that imports one; they print the list and report those statements as
+skipped on hosted, not passed. The gate machine builds and checks them each night. VeriTileBench runs its full corpus build and comparator
 replay daily at 04:00 Asia/Singapore (20:00 UTC) and on manual dispatch.
 
 Local `scripts/bench/audit_tritonbench_g.sh` runs still cover all gates and the whole
