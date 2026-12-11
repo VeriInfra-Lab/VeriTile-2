@@ -244,6 +244,11 @@ def ringReceiveBody : Body := ringReceive "symm_signal"
 `moe_reduce_rs.py:675`). -/
 def setSegmentStmt (seg : Nat) : Stmt := .assign .int [] "segment" (.constInt (seg : Int))
 
+/-- Restore the caller's integer `npid` register after inlining `reduce_topk_non_tma_kernel`
+(`moe_utils.py:412`), whose function-local `npid = tl.num_programs(axis=0)` has `.nat` dtype
+while `CounterRepair.ring`'s signature binds `npid` as `.int`. -/
+def restoreNpidStmt : Stmt := .assign .int [] "npid" (.castNatToInt (.numPrograms 0))
+
 /-! ### Structural evaluator for `reduce_topk_non_tma_kernel` (sound for `stepStmts`) -/
 
 def rAssign (d : TileDType) (sh : TileShape) (n : RegName) (e : Op d sh) (s : BlockState) :
@@ -568,19 +573,21 @@ inductive RPC
   | stuck
   deriving DecidableEq
 
-/-- Round 0 composed cursor: `r0ComputeBody` → `ringElectedBody` (`CounterRepair.ring`) →
-`segment := r` → `ringReceiveBody`. -/
+/-- Round 0 composed cursor: `r0ComputeBody` → restore caller `npid` → `ringElectedBody`
+(`CounterRepair.ring`) → `segment := r` → `ringReceiveBody`. -/
 def r0Cursor (r pid : Nat) : Cursor :=
-  { work := [.code (r0ComputeBody r pid).nodes, .code ringElectedBody.nodes,
-             .code [.code [setSegmentStmt r]], .code ringReceiveBody.nodes] }
+  { work := [.code (r0ComputeBody r pid).nodes, .code [.code [restoreNpidStmt]],
+             .code ringElectedBody.nodes, .code [.code [setSegmentStmt r]], .code ringReceiveBody.nodes] }
 
 /-- Round 0 post-compute tail (used to obtain the exact resumed cursors cleanly). -/
 def r0Tail (r : Nat) : Cursor :=
   { work := [.code ringElectedBody.nodes, .code [.code [setSegmentStmt r]], .code ringReceiveBody.nodes] }
 
-/-- Round 1 composed cursor: `r1ComputeBody` → `ringElectedBody` (`CounterRepair.ring`). -/
+/-- Round 1 composed cursor: `r1ComputeBody` → restore caller `npid` → `ringElectedBody`
+(`CounterRepair.ring`). -/
 def r1Cursor (r : Nat) : Cursor :=
-  { work := [.code (r1ComputeBody r).nodes, .code ringElectedBody.nodes] }
+  { work := [.code (r1ComputeBody r).nodes, .code [.code [restoreNpidStmt]],
+             .code ringElectedBody.nodes] }
 
 def resumeNext (o : Option CutResult) (vs : List (Option MemCell)) : Cursor :=
   match o.bind (·.next) with
@@ -625,19 +632,21 @@ def ringCursor (r pid : Nat) : RPC → Cursor
 /-! ### Stage-by-stage compute state & cut theorems -/
 
 def r0PostState (r pid : Nat) (b : BlockState) : BlockState :=
-  rStmtsT (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b)
+  (rStmtsT (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b)).setReg
+    "npid" .int [] (Tile.scalar 2)
 
 def r1PostState (r pid : Nat) (b : BlockState) : BlockState :=
-  rStmtsT (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b)
+  (rStmtsT (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b)).setReg
+    "npid" .int [] (Tile.scalar 2)
 
 theorem r0Compute_step (r pid : Fin 2) (b : BlockState) :
     stepStmts (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b) =
-      some (r0PostState r pid b) :=
+      some (rStmtsT (bodyCode (r0ComputeBody r pid)) (setRingRegs r pid (peerOf r) b)) :=
   rStmtsT_sound (by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl)
 
 theorem r1Compute_step (r pid : Fin 2) (b : BlockState) :
     stepStmts (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b) =
-      some (r1PostState r pid b) :=
+      some (rStmtsT (bodyCode (r1ComputeBody r)) (setRingRegs r pid r b)) :=
   rStmtsT_sound (by fin_cases r <;> fin_cases pid <;> ring_kernel_rfl)
 
 /-- Extract `(head.emission, tail.map emission)` from an `Option CutResult`. -/
@@ -677,23 +686,39 @@ theorem cut_ready (r pid : Fin 2) (b : BlockState) :
       ringGroup r pid .ready := by
   fin_cases r <;> fin_cases pid <;> exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, by ring_kernel_rfl⟩
 
-private theorem r0Cursor_prepare_aux (r pid : Fin 2) (b : BlockState) :
-    ((r0Cursor r pid).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).map (fun c => (c.evaluated.state, c.next)) =
-      ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)).map (fun c => (c.evaluated.state, c.next)) := by
+theorem r0Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
+    ((r0Cursor r pid).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).map
+      (fun c => (c.evaluated.state, c.evaluated.code, c.next)) =
+    ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)).map
+      (fun c => (c.evaluated.state, bodyCode (r0ComputeBody r pid) ++ [restoreNpidStmt] ++ c.evaluated.code, c.next)) := by
   have hstep := r0Compute_step r pid b
   fin_cases r <;> fin_cases pid
   all_goals
     rewrite_ring_chunk hstep
     ring_kernel_rfl
 
-private theorem r1Cursor_prepare_aux (r pid : Fin 2) (b : BlockState) :
-    ((r1Cursor r).prepare (ringArgs r pid) (setRingRegs r pid r b)).map (fun c => (c.evaluated.state, c.next)) =
-      (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)).map (fun c => (c.evaluated.state, c.next)) := by
+theorem r1Cursor_prepare_full (r pid : Fin 2) (b : BlockState) :
+    ((r1Cursor r).prepare (ringArgs r pid) (setRingRegs r pid r b)).map
+      (fun c => (c.evaluated.state, c.evaluated.code, c.next)) =
+    (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)).map
+      (fun c => (c.evaluated.state, bodyCode (r1ComputeBody r) ++ [restoreNpidStmt] ++ c.evaluated.code, c.next)) := by
   have hstep := r1Compute_step r pid b
   fin_cases r <;> fin_cases pid
   all_goals
     rewrite_ring_chunk hstep
     ring_kernel_rfl
+
+private theorem r0Cursor_prepare_aux (r pid : Fin 2) (b : BlockState) :
+    ((r0Cursor r pid).prepare (ringArgs r pid) (setRingRegs r pid (peerOf r) b)).map (fun c => (c.evaluated.state, c.next)) =
+      ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)).map (fun c => (c.evaluated.state, c.next)) := by
+  have h := congrArg (Option.map fun x => (x.1, x.2.2)) (r0Cursor_prepare_full r pid b)
+  simpa [Option.map_map, Function.comp] using h
+
+private theorem r1Cursor_prepare_aux (r pid : Fin 2) (b : BlockState) :
+    ((r1Cursor r).prepare (ringArgs r pid) (setRingRegs r pid r b)).map (fun c => (c.evaluated.state, c.next)) =
+      (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b)).map (fun c => (c.evaluated.state, c.next)) := by
+  have h := congrArg (Option.map fun x => (x.1, x.2.2)) (r1Cursor_prepare_full r pid b)
+  simpa [Option.map_map, Function.comp] using h
 
 /-- Stage 1 (`r0ComputePub`): `r0Cursor` runs `reduceTopkNoBiasBody` then `CounterRepair.ring`'s
 `sys` `acq_rel` counter RMW on `rs_counter[peerOf r]`, for any `b`. -/
@@ -806,6 +831,34 @@ def symFp16Mem (a b c d s0 s1 : ℝ) : RegionName → Nat → MemCell
   | ⟨"symm"⟩, 0 => .of .fp16 s0
   | ⟨"symm"⟩, 1 => .of .fp16 s1
   | _, _ => .of .int 0
+
+/-- FP16 cell read from memory `m` at region `n`, offset `i` (matches `tl.load`). -/
+def ldMem (m : RegionName → Nat → MemCell) (n : RegionName) (i : Nat) : TileCarrier .fp16 :=
+  ({ (default : BlockState) with mem := m }).readMemAs .fp16 n i
+
+/-- General round-0 memory equality (`pid = 0`): on arbitrary `b`, `r0PostState` writes
+the FP16 sum of local `input[2*peerOf r]` and `input[2*peerOf r + 1]` into peer's
+`symm[peerOf r]` and leaves all other memory cells unchanged. -/
+theorem r0_mem_eq (b : BlockState) :
+    (r0PostState 0 0 b).mem =
+      (b.writeMemTyped .fp16 (peerSymmView 0 0) 1
+        (ldMem b.mem "input" 2 + ldMem b.mem "input" 3)).mem ∧
+    (r0PostState 1 0 b).mem =
+      (b.writeMemTyped .fp16 (peerSymmView 1 0) 0
+        (ldMem b.mem "input" 0 + ldMem b.mem "input" 1)).mem :=
+  ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
+
+/-- General round-1 memory equality (`pid = 0`): on arbitrary `b`, `r1PostState` writes
+the FP16 sum of local `input[2*r] + input[2*r + 1]` plus peer-written `symm[r]` directly
+into local `output[0]` and leaves all other memory cells unchanged. -/
+theorem r1_mem_eq (b : BlockState) :
+    (r1PostState 0 0 b).mem =
+      (b.writeMemTyped .fp16 "output" 0
+        ((ldMem b.mem "input" 0 + ldMem b.mem "input" 1) + ldMem b.mem "symm" 0)).mem ∧
+    (r1PostState 1 0 b).mem =
+      (b.writeMemTyped .fp16 "output" 0
+        ((ldMem b.mem "input" 2 + ldMem b.mem "input" 3) + ldMem b.mem "symm" 1)).mem :=
+  ⟨by ring_kernel_rfl, by ring_kernel_rfl⟩
 
 /-- Round 0 (`reduceTopkNoBiasBody`, `pid = 0`) stores rank 0's `input[2] + input[3]` to
 rank 1's `symm[1]`, and rank 1's `input[0] + input[1]` to rank 0's `symm[0]`. -/
