@@ -18,8 +18,9 @@ import bench.dist.moe.moe_reduce_rs.Proofs.Reference
 - `a2a_symm`: on every finished run every `symm` cell holds its sum.
 - `hostSum`: the host's `torch.sum(symm.view(num_ranks, -1, N), dim=0)` (pin 758) on the
   final `symm` of rank `p`, as a pure function in the real semantics (rank 0, then rank
-  1). `host_output`: it equals the signed-`reduceScatter` reference `Reference.output` of
-  the GEMM rows (`rowsOf`), for both destination ranks.
+  1). `host_output`: it equals `Reference.output` (unsigned: the per-rank top-k sum
+  followed by the signed `reduceScatter`) of the model `gemm_out` rows (`rowsOf`), for both
+  destination ranks; the GEMM itself and its FP16 conversion are not executed.
 
 Values are the frontend's FP16 readings (`fp16Val`: what `tl.load` reads, a cell of
 another type or `⊥` reads 0); sums are real, as everywhere in the frontend (no rounding

@@ -18,8 +18,9 @@ import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerPayload
   every run (`RNat`).
 - `a2a_implements_all`: `ImplementsAll` of the launch against `Post`: every finished run
   leaves in each peer's `symm[r]` the FP16 cell of rank `r`'s top-k sum, and the host
-  reduction (`hostSum`, pin 758) equals `Reference.output`, the signed-`reduceScatter`
-  reference of the GEMM rows.
+  reduction (`hostSum`, pin 758) equals `Reference.output` (unsigned: the per-rank top-k
+  sum followed by the signed `reduceScatter`), on the model `gemm_out` cells as the GEMM
+  results; the GEMM itself and its FP16 conversion are not executed.
 - `a2a_implements_all_installed`: the same from the host's first-call state, with the
   counters and the ready words installed from the host's `.of .int 0` through their int32
   readings (`installed`), where `ReadyZero` holds; `a2a_implements_all_host` takes the
@@ -304,7 +305,12 @@ theorem a2a_implements_all_host {keep : Bool} {w : CellWrites} (s : DistState)
   exact ⟨(readyClear_install t (by rw [rc]; exact hr0) (by rw [rc]; exact hr1)).1,
     a2a_implements_all_installed s hc0 hc1 hstart hwz⟩
 
-/-- **`ImplementsAll` on the concrete first-call state** of `firstCall_completes`. -/
+/-- **`ImplementsAll` on the concrete first-call state** of `firstCall_completes`. Its
+GEMM rows all read 0 (every `firstCall` cell is `.of .int 0`), so this instance shows that
+the five premises hold together and that every wait fires, not a non-zero payload. The
+general theorem does not constrain `gemm_out`, and its payload equations are not trivial:
+storing the GEMM rows swapped in the producer turns it red (mutation (a) of the
+`ImplementsAll` review). -/
 theorem firstCall_implements_all (keep : Bool) (w : CellWrites) :
     ImplementsAll (launch keep w) (installed (symmInstalled firstCall)) (Post (symmInstalled firstCall)) ∧
       Completes (launch keep w) (installed (symmInstalled firstCall)) :=
