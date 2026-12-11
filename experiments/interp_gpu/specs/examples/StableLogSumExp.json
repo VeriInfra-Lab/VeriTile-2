@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "StableLogSumExp",
-    "lean": "VeriTile.Bench.Examples.StableLogSumExp.Kernels.optimizedLSEKernel",
+    "lean": "VeriTile.Bench.Examples.StableLogSumExp.Kernels.guarded_log_sum_expKernel",
     "source": "bench/examples/StableLogSumExp/StableLogSumExp.py::guarded_log_sum_exp"
   },
   "grid": [

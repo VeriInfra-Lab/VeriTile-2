@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "SoftmaxReciprocalOriginal",
-    "lean": "VeriTile.Bench.Examples.SoftmaxReciprocal.Kernels.stableSoftmaxKernel",
+    "lean": "VeriTile.Bench.Examples.SoftmaxReciprocal.Kernels.stable_softmaxKernel",
     "source": "bench/examples/SoftmaxReciprocal/SoftmaxReciprocal.py::stable_softmax"
   },
   "grid": [

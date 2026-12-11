@@ -31,7 +31,7 @@ private def initial (pid : Nat) : Array.State Nat where
 
 -- Keep these specialized mirrors local to this regression namespace.
 def vectorProgram := VectorAdd.Kernels.originalKernel 4
-def maskedProgram := FlatVectorAdd.Kernels.addMaskedKernel "x" "y" "out" 2 3
+def maskedProgram := FlatVectorAdd.Kernels.flat_vector_addKernel "x" "y" "out" 2 3
 reflect_kernel vectorProgram
 reflect_kernel maskedProgram
 
