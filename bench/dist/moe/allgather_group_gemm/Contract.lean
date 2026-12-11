@@ -11,8 +11,8 @@ This file states what one valid output lane must hold: slot `t` reads row `t / T
 gathered operand (the signed S7.2 `allGather`) and the weight of the expert it is routed to.
 The collective's result is the named premise `Gathered`. Owner decision 2026-12-10 on
 question 1, option (a): it stays a named premise here and is drafted as a registry row like
-A15, which the owner signs in the D6 sign package. It is not yet a registered trust
-assumption. -/
+A15, which the owner signs in the D6 sign package. The registry row is §7 A20
+`d6_fixed_allgather_gathered`; `consumer_launch` carries its opaque premise next to `Gathered`. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm
 open VeriTile.Triton VeriTile.Dist
