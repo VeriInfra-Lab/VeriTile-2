@@ -27,6 +27,96 @@ The fixed dispatcher requires the default process group to use the context's PE 
 
 Two CPU/Gloo ranks executed the exact fixed gather callable on different non-contiguous shards. Both observed all 12 input values in PE order and rejected both a mismatched context rank and a mismatched size. This exercises the collective and its guard; no H800 execution, GPU memory-order measurement, GEMM result or all-schedule proof follows from it.
 
+## Lane arithmetic of the fixed consumer (#190, first part)
+
+[Contract.lean](Contract.lean) states the value of one output cell: slot `t` takes row `t / TOP_K` of the signed S7.2 `allGather` and multiplies it by column `n` of the weight of expert `expertOf t`. The collective's result is the named premise `Gathered`; it is not a registered trust assumption. [Lane.lean](Proofs/Lane.lean) proves three things about `laneValue`, the K loop of a valid lane written out by hand (fixed listing 585–593):
+
+- `laneValue_eq_expected`: under `Gathered` and when `BLOCK_SIZE_K` divides `K`, the lane accumulates the specified value for every undefined value of the masked-off lanes. The fixture `fixture_lane` (two PEs, peer's token) satisfies both premises.
+- `tail_undef_changes_output` **(finding)**: both loads at 587–588 mask the K tail and pass no `other`. A masked-off lane is undefined, as for every masked load without `other` in this semantics. When `BLOCK_SIZE_K` does not divide `K`, some undefined values add one to a valid output. The original host and the kernel do not check the divisibility; the fixed dispatcher now rejects it (step 1c). Default `BLOCK_SIZE_K` is 64; what the compiled kernel loads in these lanes was not measured.
+- `noGather_fails` (negative): without the gather, PE 0's buffer has sentinel 55 in the peer's row. The lane of the peer's token then stores 55 instead of 3.
+
+All four theorems have the standard axioms. `#print_trust_assumptions` reports none for the first three. [FixedConsumer.lean](FixedConsumer.lean) quotes the complete fixed consumer (body 559–599) with the block sizes as parameters, and `check_sources.py` checks it byte for byte against the fixed source. Step 1b below connects the code after the barrier to `laneValue`.
+
+## Quoted body after the barrier computes `laneValue` (#190, step 1b)
+
+[Consumer.lean](Proofs/Consumer.lean) runs the quoted code after the barrier (fixed listing 583–599; the barrier is 581) as one CTA segment, for all block sizes. `source_post` checks by `rfl` that its statement list is that part of `FixedConsumer.lean`. The proof uses no concrete geometry. It covers both masked K loads without `other` and the masked store with `c_mask`.
+
+- `post_run` and `consumer_post`: assume the CTA's registers hold what the code before the barrier assigns (`offs_k`, `offs_be`, `offs_bn`, `a_ptrs` for the valid rows, `token_mask`, `offs_token`, `pid_n`) and `K + BLOCK_SIZE_K ≤ 2^31`. Then the segment runs to completion. Each valid lane (`token_mask` true, column `< N`) whose C cell no other valid lane of the CTA shares stores `laneValue`. Its K tail reads the loads' undefined values. No cell outside the valid lanes' cells changes.
+- `consumer_post_expected`: under the named premises `Gathered` and `BLOCK_SIZE_K ∣ K`, that stored value is `expected`. The cell is addressed by `offs_token` and `pid_n * BLOCK_SIZE_N + j`, while the value is stated for slot `slot i` and column `col j`. Equating them is part of the later step that covers the code before the barrier.
+
+All three theorems have the standard axioms. `#print_trust_assumptions` reports none for the two headlines. Step 1c below covers the code before the barrier.
+
+## One CTA tile with named premises (#190, steps 1c and 2)
+
+[Tile.lean](Proofs/Tile.lean) runs the quoted code before the barrier (fixed listing 571–580) and composes it with step 1b. `source_pre` checks by `rfl` that its statement list is node 0 of the guarded branch of `FixedConsumer.lean`. The lowered `//` and `%` are the truncating `Op.truncDiv` and `Op.truncMod`.
+
+- `pre_run`: from `pid_m = pm` and `pid_n = pn`, and `tiled_m[pm] ≥ 0`, the code loads `tiled_m`, `sorted_token_ids` and `expert_ids` and sets exactly the registers step 1b assumes. `offs_bn` is `(pn * BLOCK_SIZE_N + j) % N`. On rows with `offs_token ≥ 0`, `a_ptrs` is `offs_token / TOP_K * stride_am + k * stride_ak`. Memory and undefined values are unchanged.
+- `consumer_tile`: for every CTA whose `pid_m` is a running tile (`pm < ntiles_pad`), the two code segments store `expected` into the C cell `t * stride_cm + n * stride_cn` of every slot `t` that a lane of tile `pm` holds, for every column `n = pid_n * BLOCK_SIZE_N + j < N`. No other cell changes. The stored address and the stated value now agree: the lane's `offs_token` is the slot, and the `% N` in `offs_bn` vanishes on valid columns.
+
+The owner answered questions 1–3 on 2026-12-10. Verbatim: "#190-Q1: (a)；条件：把 Gathered 登记成登记表里的一行（做法同 A15），放进 D6 签字包由我签。 #190-Q2: (b1)，加主机检查 BLOCK_K ∣ K。 #190-Q3: (a)；条件：行文写明只证了消费者，点名两个未证的路由内核，开后续票，加一个非空洞实例。" `consumer_tile` carries the premises below by name, as D2 does with `ScanGap`. None is a registered trust assumption yet, and `#print_trust_assumptions` reports none.
+
+| Premise | Owner question | Content |
+| --- | --- | --- |
+| `Gathered` | 1 (a) | The buffer the A loads read holds the S7.2 `allGather` of the shards. Drafted as a registry row below; the owner signs it in the D6 sign package. |
+| `KTileDivides` | 2 (b1) | `BLOCK_SIZE_K ∣ K`. The fixed dispatcher now raises unless `ctx.K % ctx.BLOCK_K == 0` before the launch (fixed listing 441, replacing a blank line so no cited line moves). `check_sources.py` checks that the guard raises, precedes the launch, and tests the launched `K` and `BLOCK_SIZE_K`. `KTileDivides.of_hostCheck` turns a passed check into the premise; it stays a hypothesis of `consumer_tile` until the host launch is modelled. |
+| `RoutingTables` | 3 (a) | `ntiles_pad ≤ num_block_m`; running tiles have nonnegative `tiled_m` and `expert_ids`; every slot `t < M` is in exactly one lane of the running tiles, routed to that tile's expert. Padding is outside `[0, M)`. **Only the consumer is proved.** The two kernels that write these tables, `calc_sorted_gather_index_kernel` (relaxed `atomic_add`, padding `0xffffffff`) and `threadblock_swizzle_ag_moe_kernel`, are unproved; follow-up [#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446). |
+| `COutLayout` | none (host shape) | `stride_cn > 0` and `N * stride_cn ≤ stride_cm`, so distinct (slot, column) pairs have distinct cells. A contiguous `c` satisfies it. |
+
+The size premise `K + BLOCK_SIZE_K ≤ 2^31` stays a plain hypothesis, as in step 1b. `Lane.lean` and `consumer_post_expected` now name `KTileDivides` too. The non-vacuous instance `tile_instance` discharges every premise on a concrete CTA state: tile 1 of two holds slot 1, the peer PE's token, through `tiled_m = [0, 1]` and `sorted_token_ids = [0, 1]`.
+
+Draft registry row for `Gathered` (question 1; not in `PrimitiveSources.md` or `VeriTile/Dist/Assumptions.lean` yet, for the owner's D6 sign package):
+
+| Field | Value |
+| --- | --- |
+| Name | `d6_fixed_allgather_gathered` |
+| Class | semantic source |
+| Status | Draft. Owner decision 2026-12-10, #190-Q1 (a): register like A15; the owner signs it in the D6 sign package. |
+| Statement | In the fixed D6 path at Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a` (`allgather_group_gemm_fixed.py`), each rank `r` calls `gather_input` (427–433) from the dispatcher. It checks that the default process group's rank and size equal the context's, allocates `gathered` with `a.shape[0]·num_ranks` rows, and calls `torch.distributed.all_gather_into_tensor(gathered, a.contiguous(), async_op=False)`. The dispatcher then launches `kernel_consumer_m_parallel_scatter_group_gemm` on the same current stream with `gathered` as `a_ptr` and its strides as `stride_am`, `stride_ak`. When that launch's loads execute, for every rank `q`, row `i < rows` and column `k < K`, the cell of `gathered` at row `q·rows + i`, column `k` holds row `i`, column `k` of rank `q`'s input shard, that is, the signed S7.2 `allGather` at rank `r` (`Gathered` in `Contract.lean`). |
+| Source or rationale | PyTorch's distributed documentation, section "Synchronous and asynchronous collective operations" (to be quoted with its access date at signing), for the synchronous collective's result and its ordering with later work on the current stream. Rank-ordered PE layout: the guard in `gather_input` and the rank-ordered default process group required by the fixed dispatcher. Two CPU/Gloo ranks ran the exact `gather_input` callable (section "Fixed public path"); that exercises the guard and the layout only. [PyTorch collectives](https://docs.pytorch.org/docs/stable/distributed.html#synchronous-and-asynchronous-collective-operations) |
+| Affected kernels | D6 fixed consumer `kernel_consumer_m_parallel_scatter_group_gemm`: the A loads at fixed 587. |
+| Beyond documentation | Not modelled: NCCL or another backend's transfers, the CUDA stream machinery, the allocation, and FP16 bit patterns (cells hold the stored values). The row is a value premise at the GEMM launch and adds no ordering edge between ranks. Under question 1 (b), B3(b) `same_rank_current_stream_order` would carry the stream order instead; (a) folds it into this row. |
+| Event interface | None. In Lean the premise is `Gathered g x r (bufOf view a stride_am stride_ak)`, a hypothesis of `consumer_post_expected` and `consumer_tile`. At signing it becomes an `opaque … : Prop` assumption like A15, and the whole-launch statement derives `Gathered` from it. |
+
+Step 3 below covers the swizzle, the early return and the stores across CTAs.
+
+## Top code, grid and host premise (#190, step 3 and step 4 first part)
+
+[Grid.lean](Proofs/Grid.lean) covers the code before the early return and the grid of CTAs.
+
+- `source_top`: by `rfl`, the quoted consumer lowers to the top code `topStmts` followed by one branch on the early-return condition whose else branch is empty. A CTA whose condition is false runs nothing more (fixed listing 568–569). The lowered `swizzle_2d` is inlined with fresh `vt_helper_*` registers; integer `//` and `%` are `Op.truncDiv` and `Op.truncMod`, and `min` is a `where`.
+- `top_run`: program `pid` of a grid of `num_block_m * cdiv(N, BLOCK_SIZE_N)` programs runs the top code (559–569). Then `pid_m`, `pid_n` hold `swizzle_2d(pid, …)`, and the condition register holds `pid_m < ntiles_pad`. Memory and undefined values are unchanged. Premises: `N`, `BLOCK_SIZE_N`, `GROUP_SIZE_M` positive and `pid` below the grid size.
+- `swizzle_perm`: `swizzle_2d` maps the program ids bijectively onto `Fin num_block_m × Fin num_block_n`, including a shortened last group. It reuses `T07.Grouped.permutation`; `swizzle_eq_coords` shows by `rfl` that the two orderings agree. The fixed dispatcher's grid (454–455) has exactly that many programs.
+- `stores_disjoint`, `stores_cover`, `grid_cell_unique`: `Stores … pm pn` is the set of C cells that the CTA of tile `(pm, pn)` writes, empty when `pm ≥ ntiles_pad`. Under `RoutingTables` and `COutLayout`, distinct CTAs store disjoint cells, and every in-bounds cell `(t, n)` is stored by exactly one program.
+- `consumer_cta`: the top code composed with `consumer_tile`. If the early-return condition fails, the lowered else branch is empty (`source_top`) and the top code changes no memory; the memory statement for this case follows when step 4 composes the branch. If it holds, the CTA stores `expected` into exactly its `Stores` cells and leaves every other cell unchanged. Tables, buffer and weights are read from memory before the launch; the top code does not change memory.
+- `launch_cta`: `consumer_cta` under the named host premise `HostLaunch`. `KTileDivides` is discharged from the host check by `KTileDivides.of_hostCheck`. The remaining named premises are `Gathered` and `RoutingTables`.
+
+`HostLaunch` names what the host passes. Of `HostLaunch`'s fields, the host checks only `K % BLOCK_K == 0` (listing 441). It does not check `N_per_rank > 0`, the positive constexprs, `K + BLOCK_SIZE_K ≤ 2^31` or `COutLayout`. On the public entry `ag_group_gemm`, `COutLayout` holds anyway: it allocates `c` with `torch.empty` (listing 418–422), so `c` is contiguous (`stride_cn = 1`, `stride_cm = N_per_rank`). Only a caller-supplied `c` passed to the dispatcher directly is unchecked. The kernel's `repr` callback (listing 489–516) raises unless one stride of each of `a`, `b` and `c` equals 1, when Triton calls it; that check does not imply `COutLayout` (it accepts `stride_cm = 1`). Tensor shapes (`a.shape[1] == K`, `b.shape[1] == K`, `b.shape[2] == N`) enter through `Gathered` and the buffer views. Nonnegative strides enter as natural-number parameters.
+
+**Scope limit (int32 index arithmetic).** The frontend lowers the pointer offsets (`offs_token // TOP_K * stride_am`, `offs_be * stride_be`, `offs_token * stride_cm`, …) and the other integer index arithmetic (`tiled_m * BLOCK_SIZE_M + arange`, `pid_n * BLOCK_SIZE_N`, the swizzle helpers) as unbounded `Int`. The compiled kernel computes them in int32. The statements hold for the model and say nothing about launches where any of these values exceeds `2^31 - 1`. Only the K-loop bound and `K - k * BLOCK_SIZE_K` are modelled in int32; `HostLaunch.sizeBound` covers them.
+
+Non-vacuous instances: `cta_instance` runs program 1 of two on the Lane fixture's tables with `ntiles_pad = 2` and no register preset. The top code computes `pid_m = 1`, `pid_n = 0`, the CTA passes the early return, and C offset 1 stores `expected` for slot 1, the peer PE's token. Every premise is discharged, including the host check. `gridMem`, like `tileState`, holds zeros in `a` and `b`, so `expected` is 0 there: `cta_instance` shows that the premises are jointly satisfiable and that routing reaches slot 1, not that the stored values differ by row. Distinguishing the stored values is the job of `fixture_lane` (value 3). `grid_instance` shows that cell `(1, 0)` of the same tables is stored by exactly one program.
+
+All theorems have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`). `#print_trust_assumptions launch_cta` reports none.
+
+The whole launch is the next section.
+
+## The whole launch (#190, step 4, owner decision 2026-12-10 item 10, #190-Q4 (a))
+
+[Launch.lean](Proofs/Launch.lean) builds the launch on the K8/K9 pattern `pureGridLaunch` (`T04/Proofs/QuantFinalMemory.lean`) and proves the distributed judgment for every schedule.
+
+- `consumerStmts`, `consumerLaunch`: one CTA agent per program `pid < num_block_m * cdiv(N, BLOCK_SIZE_N)` on one rank. Each runs one segment: the top code, then the early return as a `Stmt.ifThen` around the code before and after the barrier. `source_launch_body` checks by `rfl` that the lowered body is `[code top, branch topCond [code pre, site, code post] []]`; `consumerStmts` is that body with the barrier site erased.
+- `cta_foot` (DRF): one CTA reads only the input buffers (`a`, `b`, `sorted_token_ids`, `expert_ids`, `tiled_m`, `ntiles_pad`) and writes only the C cells `Stores` names for its tile `swizzle_2d(pid, …)`. A CTA whose tile is not running writes nothing. The K loop's reads go through `a_ptrs` and `b_ptrs` (`loop_foot`); only the final masked store writes (`post_run`, footprint part).
+- `cta_run`: `launch_cta`'s three segments composed into one run of `consumerStmts`, including the early-return case.
+- `consumer_launch`: under `HostLaunch`, `LaunchBuffers`, `RoutingTables`, `Gathered` and the launch grid's `numPids`, the launch satisfies `SoundLaunch`, `DRF`, no `Fault`, `ImplementsAll`, `CanCompleteFromEveryPrefix` and `Completes`. The postcondition: every output cell `(t, n)` (`t < M`, `n < N`) holds `expected` (read from the rank's memory before the launch), and every other cell keeps its value. Disjointness of the CTAs' writes is `stores_disjoint` with `swizzle_perm`; the writes miss every read because the output is a different buffer from each input. The write disjointness rests on the uniqueness in `RoutingTables.cover` (no slot is held by two running lanes), a property of the unproved routing kernels (#1446).
+- `LaunchBuffers` is a new named premise: every buffer is an ordinary device-memory name of the launching rank, and `c` differs from every input. The host does not check it. It holds for calls through the public entry `ag_group_gemm`, which allocates `c` with `torch.empty` (418–422); the inputs are `torch.empty` device tensors (431, 183, 218, 219, 222) or the caller's weight. A direct call of `rowise_ag_scatter_group_gemm_dispatcher` (436) takes `c` from its caller and is not covered.
+- `launch_instance` (non-vacuous): two programs on the Lane fixture's tables, every premise discharged. The launch is race free, completes, and every complete run stores `expected` for slot 1 at C offset 1. As in `cta_instance`, `a` and `b` hold zeros, so that value is 0; `fixture_lane` checks values.
+
+All of these have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`); `#print_trust_assumptions consumer_launch` reports none.
+
+**Named open item (waits for #1411).** The model runs each CTA's code as one segment with the CTA barrier site (fixed listing 581) erased. The frontend's launch of the body cuts the segment at that site. That the cut launch runs as `consumerLaunch` is not proved; it needs the cursor and `lowerShmem` changes of #1411.
+
+The routing kernels stay unproved (#1446).
+
 ## Source correspondence
 
 All eight original decorated roots are present in the byte-pinned Python copy. The shared statement-helper checker verifies the complete swizzle against its typed declaration, including its seven statements, three runtime formals and constexpr formal. The **entire** bootstrap body, including both pairs of barriers and the masked store, compiles on the real FP16 host specialization (`NUM_RANKS=2`, `BLOCK_SIZE=8192`, cooperative true encoded as 1); the source AST comparison checks every computational statement in order. The original consumer's actual two-statement wait and CTA barrier also compile. The full symbolic bootstrap and gather-index probes require a static `next_power_of_2` argument. Specializing the index to two PEs and four experts instead reaches `<input>:21:36: expected ')'`. The full original and fixed consumers and the ordinary grouped GEMM reject with `unexpected syntax`, the slow persistent path with `nat expression: dtype mismatch`, and the other two persistent paths with `tl.cdiv lhs: dtype mismatch`. Two whole source bodies are connected, one at the stated specialization; the other six remain open for full-body correspondence. [Compiled sources](Kernels.lean) · [Checker](check_sources.py) · [Merged shared checker #856](https://github.com/VeriInfra-Lab/VeriTile-2/pull/856) · [Correctness ticket #190](https://github.com/VeriInfra-Lab/VeriTile-2/issues/190)

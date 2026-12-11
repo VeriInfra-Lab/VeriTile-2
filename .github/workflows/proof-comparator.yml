@@ -1,24 +1,8 @@
 name: Proof comparator integration
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'scripts/prove.py'
-      - 'scripts/prove.sh'
-      - 'scripts/setup-comparator.sh'
-      - 'scripts/comparator-string-literals.patch'
-      - 'scripts/test_prove.py'
-      - 'scripts/comparator_common.py'
-      - 'scripts/check_comparator.py'
-      - 'scripts/test_check_comparator.py'
-      - 'scripts/bench/audit_trust_prep.py'
-      - 'scripts/bench/check_ports.sh'
-      - 'scripts/bench/audit_trust.sh'
-      - '.github/actions/setup-comparator/**'
-      - 'lean-toolchain'
-      - '.github/workflows/proof-comparator.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'scripts/prove.py'
       - 'scripts/prove.sh'
@@ -34,13 +18,24 @@ on:
       - '.github/actions/setup-comparator/**'
       - 'lean-toolchain'
       - '.github/workflows/proof-comparator.yml'
+  schedule:
+    - cron: '41 18 * * *'  # off the hour, as in targets.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   integration:
+    # Skip drafts and agent-branch PRs: the local gate posts `local-gate` on their heads (#1457).
+    if: >-
+      github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+      !startsWith(github.head_ref, 'coordinator/') && !startsWith(github.head_ref, 'agy/') &&
+      !startsWith(github.head_ref, 'codex/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

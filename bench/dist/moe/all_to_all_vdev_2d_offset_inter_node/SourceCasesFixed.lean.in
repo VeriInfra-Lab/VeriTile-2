@@ -1,7 +1,8 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: transcribed to Lean; complete repaired device body (C1-C14 in check_sources.py)
+-- Changes: transcribed to Lean; complete repaired device body (C1-C14 in check_sources.py); the two pinned callees bound as checked procedures
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Kernels
+import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 import VeriTile.Dist.Frontend.TritonDist.Segments
 import VeriTile.Dist.Frontend.TritonExt.Constexpr
 
@@ -11,6 +12,23 @@ open scoped VeriTile.Dist.Frontend.TritonDist
 -- The SIMT colon suite now normalizes; activate the already imported
 -- constexpr grammar so the full probe reaches the remaining frontend gap.
 open VeriTile.Dist.Frontend.TritonExt.Constexpr
+open VeriTile.Dist.Frontend.TritonDist.DistProcedures
+open VeriTile.Dist.Frontend.TritonExt.Profiler VeriTile.Dist.Frontend.TritonExt.Range
+open VeriTile.Dist.Frontend.TritonExt.PointerOperands VeriTile.Dist.Frontend.TritonExt.PointerElementAlias
+set_option maxRecDepth 24000
+set_option maxHeartbeats 60000000
+
+/-- D3 L40 imports the scan from the D2 file; D2's source gate checks its
+quotation and `prefixBinding`. D3 L46–66 is the shared transpose
+(`transposeSource`); both D3 calls (L144, L239) pass i32 split tables. -/
+def transposeSignature : CallSignature where
+  pointers := [("ptr_x", .i32), ("ptr_y", .i32)]
+  scalars := [("M", .integer), ("N", .integer)]
+  constexpr := ["BLOCK_M", "BLOCK_N"]
+
+def transposeBinding : Binding where
+  source := transposeSource
+  signature := transposeSignature
 
 def all_to_all_v_2d_inter_node_kernel
     (payloadType : SourceDType)
@@ -22,6 +40,9 @@ def all_to_all_v_2d_inter_node_kernel
     (token_len_elem local_world_size num_expert_per_rank : Nat)
     (launch_cooperative_grid has_input_off profiling : Bool) (num_warps MAJOR_ALIGN COPY_BLOCK_SIZE : Nat) :
     Body :=
+  with_checked_dist_procedures [
+      single_block_prefix_sum_kernel_scan_scan := VeriTile.Bench.AllToAllVdev2DOffset.prefixBinding,
+      transpose_kernel := transposeBinding] in
   with_triton_signature (interNodeSignature payloadType) in triton {
     profiler = Profiler.create(
         profiler_buffer=profiler_buf,

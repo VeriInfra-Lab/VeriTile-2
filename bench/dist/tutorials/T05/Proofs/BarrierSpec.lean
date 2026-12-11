@@ -3935,7 +3935,7 @@ theorem k11BarrierLaunch_implementsAll (n : Nat) (fits : n ≤ 128) (w : CellWri
   obtain ⟨i, atPre, hhb⟩ := k11BarrierLaunch_hb n fits w init run r₁ r₂ t₂ p atPost
   exact ⟨i, j, atPre, atPost, hhb⟩
 
-/-- **Headline K11 barrier theorem** over the source-cursor launch (`agentProgramLocal` on
+/-- Signed (K-T05.4, #1036). **Headline K11 barrier theorem** over the source-cursor launch (`agentProgramLocal` on
 the pinned quoted `barrierAt` body, T05 call shape: one round from zeroed flags, one CTA
 of four warps = 128 threads per rank, `n ≤ 128`): combines `ImplementsAll` (`SoundLaunch`,
 `DRF`, `¬ Fault`, all-to-all pre→post `HB` across all 128 lanes, and every flag back at `0`)
