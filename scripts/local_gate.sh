@@ -16,6 +16,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # The gate checks the frozen tables without any override; a sign-off runs
 # check_frozen_base.py with it separately (VeriTile/Staging/README.md).
 unset VERITILE_FROZEN_OVERRIDE
+# The hosted skip list never applies to the gate (check_frozen_statements.py also refuses it here).
+unset VERITILE_HOSTED_SKIP
 
 lean=1 status=0 list=0 lane_base=""
 for argument in "$@"; do
