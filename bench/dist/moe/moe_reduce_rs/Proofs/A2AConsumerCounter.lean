@@ -811,7 +811,7 @@ theorem counter_count {keep : Bool} {w : CellWrites} {init : DistState} {sched :
   (cinv_run hstart hz run).1.1 r ⟨j, hj⟩
 
 /-- **Guards on every reachable state.** Every ready agent satisfies its stage guard.
-The stages after a wait are reached: `A2AConsumerComplete.a2a_completes` gives a finished
+The stages after a wait are reached: `A2AConsumerComplete.a2a_completes` (on a concrete first-call state, `A2AConsumerComplete.firstCall_completes`) gives a finished
 run of this launch, from these premises with `ReadyClear` and `WordsZero`, in which every
 wait fires (W1). -/
 theorem guard_reachable_all {keep : Bool} {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}

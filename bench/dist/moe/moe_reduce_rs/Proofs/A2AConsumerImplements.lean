@@ -22,7 +22,11 @@ import bench.dist.moe.moe_reduce_rs.Proofs.A2AConsumerPayload
   reference of the GEMM rows.
 - `a2a_implements_all_installed`: the same from the host's first-call state, with the
   counters and the ready words installed from the host's `.of .int 0` through their int32
-  readings (`installed`), where `ReadyZero` holds.
+  readings (`installed`), where `ReadyZero` holds; `a2a_implements_all_host` takes the
+  ready words' `.of .int 0` as premises and states the install. Neither covers reuse with a
+  stale ready word.
+- `firstCall_implements_all`: the same on the concrete first-call state of
+  `firstCall_completes`.
 
 Premises: the launch registers (`hstart`), `CounterZero`, `ReadyZero` and `WordsZero`. -/
 
@@ -228,11 +232,12 @@ theorem gv_installed (s : DistState) (r i : Nat) : gv (installed s) r i = gv s r
     DistState.cell_putCell_ne _ (n1 1), DistState.cell_putCell_ne _ (n1 0)]
 
 /-- **From the host's first-call state.** If the counters hold the host's signed zero
-`.of .int 0`, the launch from the installed state implements the reference of the GEMM
-rows of `s`, and has a race-free finished run. `installed s` is the host's int32 install of
-the counters and the ready words when they hold `.of .int 0` (`counterZero_install`,
-`readyClear_install`); the install overwrites the ready words, so no premise on their
-old value is needed here. -/
+`.of .int 0`, the launch from `installed s` implements the reference of the GEMM rows of
+`s`, and has a race-free finished run. `installed s` writes the natural 0 to the counters
+and the ready words whatever they held, so it is the host's int32 install only on a first
+call, where the ready words hold `.of .int 0` (`a2a_implements_all_host`). It does not cover
+reuse: a stale ready 1 installs as `.of .nat 1`, not as `installed s` (the `ReadyClear`
+stale-flag caveat). -/
 theorem a2a_implements_all_installed {keep : Bool} {w : CellWrites} (s : DistState)
     (hc0 : s.cell (counterAddr 0) = .of .int 0) (hc1 : s.cell (counterAddr 1) = .of .int 0)
     (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent)) (hwz : WordsZero s) :
@@ -280,6 +285,31 @@ theorem a2a_implements_all_installed {keep : Bool} {w : CellWrites} (s : DistSta
     rw [e1]
   refine ⟨hpost ▸ a2a_implements_all hs hz hr hw', a2a_completes hs hz (readyClear_of_zero hr) hw'⟩
 
+/-- **On a general host state.** If the counters and the ready words hold the host's
+`.of .int 0`, the host's int32 install of the ready words (after the counters) gives
+exactly `installed s`, and the launch from it implements the reference. With a stale ready
+word the install does not give `installed s`, and this theorem does not apply. -/
+theorem a2a_implements_all_host {keep : Bool} {w : CellWrites} (s : DistState)
+    (hc0 : s.cell (counterAddr 0) = .of .int 0) (hc1 : s.cell (counterAddr 1) = .of .int 0)
+    (hr0 : s.cell (readyAddr 0) = .of .int 0) (hr1 : s.cell (readyAddr 1) = .of .int 0)
+    (hstart : ∀ x : Who, Inv keep x (startOf x) (s.view x.agent)) (hwz : WordsZero s) :
+    let t := (s.putCell (counterAddr 0) (.of .nat 0)).putCell (counterAddr 1) (.of .nat 0)
+    ((Frontend.SignalRegion.Reading.int32.install "ready" t (readyAddr 0)).bind fun s₀ =>
+      Frontend.SignalRegion.Reading.int32.install "ready" s₀ (readyAddr 1)) = .ok (installed s) ∧
+    ImplementsAll (launch keep w) (installed s) (Post s) ∧ Completes (launch keep w) (installed s) := by
+  intro t
+  have rc : ∀ r : Nat, t.cell (readyAddr r) = s.cell (readyAddr r) := fun r => by
+    rw [DistState.cell_putCell_ne _ (by simp [readyAddr, counterAddr]),
+      DistState.cell_putCell_ne _ (by simp [readyAddr, counterAddr])]
+  exact ⟨(readyClear_install t (by rw [rc]; exact hr0) (by rw [rc]; exact hr1)).1,
+    a2a_implements_all_installed s hc0 hc1 hstart hwz⟩
+
+/-- **`ImplementsAll` on the concrete first-call state** of `firstCall_completes`. -/
+theorem firstCall_implements_all (keep : Bool) (w : CellWrites) :
+    ImplementsAll (launch keep w) (installed (symmInstalled firstCall)) (Post (symmInstalled firstCall)) ∧
+      Completes (launch keep w) (installed (symmInstalled firstCall)) :=
+  (a2a_implements_all_host (symmInstalled firstCall) rfl rfl rfl rfl (firstCall_start keep) firstCall_wordsZero).2
+
 #axiomsClean rnat_step
 #axiomsClean ctx_run
 #axiomsClean waiting_ok
@@ -291,6 +321,10 @@ theorem a2a_implements_all_installed {keep : Bool} {w : CellWrites} (s : DistSta
 #print_trust_assumptions a2a_safe
 #print_trust_assumptions a2a_implements_all
 #print_trust_assumptions a2a_implements_all_installed
+#axiomsClean a2a_implements_all_host
+#axiomsClean firstCall_implements_all
+#print_trust_assumptions a2a_implements_all_host
+#print_trust_assumptions firstCall_implements_all
 
 end
 end VeriTile.Bench.MoeReduceRS.A2AConsumerImplements

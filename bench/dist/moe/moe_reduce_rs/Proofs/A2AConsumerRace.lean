@@ -320,7 +320,7 @@ registers, zero counters (`CounterZero`) and clear ready words (`ReadyClear`), n
 accesses of one cell by different agents, one of them a write, are unordered by
 happens-before unless they are atomic for each other. `a2a_drf` covers all runs and reaches
 past the chunk-ready wait and the grid barrier; its payload case is not vacuous:
-`A2AConsumerComplete.a2a_completes` gives a finished run of this launch, from these premises
+`A2AConsumerComplete.a2a_completes` (on a concrete first-call state, `A2AConsumerComplete.firstCall_completes`) gives a finished run of this launch, from these premises
 with `WordsZero`, in which the ready wait fires (W1). -/
 theorem a2a_drf {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent)) (hz : CounterZero init) (hr : ReadyClear init) :
