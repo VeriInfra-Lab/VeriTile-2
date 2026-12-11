@@ -46,7 +46,13 @@ def syntacticCall (mode : Mode) (name : Name) : Bool :=
   | .str `T field =>
     let low := explicitInstruction field
     (mode != .tileLang || !low) && (exportedNames.contains field ||
-      (mode == .tileScale && (low || ["copy", "atomic_add", "tma_copy", "alloc_shared"].contains field)))
+      (mode == .tileScale && (low || ["copy", "atomic_add", "tma_copy", "alloc_shared",
+        -- #94 (owner 2026-12-10, item 9.17): the TileScale names of #94, #179 (K22–K28 at
+        -- 9ba8a605) and #221 (examples/distributed/allreduce at 71e7145), added in one go
+        "ld", "st", "put_warp", "get_warp", "put_block", "get_block",
+        "wait_eq", "wait_ne", "wait_ge", "wait_le", "wait_gt", "wait_lt",
+        "sync_blocks", "barrier_blocks", "get_rank", "get_num_ranks", "warp_any",
+        "multimem_ld_reduce", "multimem_st", "MultimemReduceOp"].contains field)))
   | _ => name == `math.ceil || sourceIdentifier name
 
 /-- Signed (#83, A3.1). The exclusion list: the pinned exports that the TileLang
@@ -236,7 +242,7 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||
         (n == `T.alloc_shared && mode == .tileScale && fits args 2 [`scope])
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
-    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `math.ceil => fits args 1
+    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `T.erf | `math.ceil => fits args 1
     | `T.if_then_else => fits args 3
     | _ => helpers.any fun h => h.asValue && n == h.name && fits args h.arity
 

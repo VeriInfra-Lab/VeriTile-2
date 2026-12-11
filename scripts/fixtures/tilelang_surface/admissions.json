@@ -28,6 +28,7 @@
     "cumsum",
     "dynamic",
     "empty",
+    "erf",
     "exp2",
     "fill",
     "finalize_reducer",
