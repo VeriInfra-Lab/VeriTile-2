@@ -327,7 +327,7 @@ private theorem touches_main (P : Params) (r pid : Fin 2) (first : Segment) :
   rw [mainSteps_filter] at hf
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
   rcases hf with rfl | rfl | rfl | rfl <;>
-    simp [Touches, Event.bump?, gridArrive] at ht <;> first | exact ht.symm | exact ht.1.symm
+    simp [Touches, Event.bump?, gridArrive] at ht <;> exact ht.symm
 
 /-- Steps whose events are `FixedFree` never arrive at a grid counter. -/
 private theorem arrivals_grid_zero {steps : List Step} {r : Fin 2}

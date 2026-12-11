@@ -116,11 +116,13 @@ scoped syntax (name := distSource) "with_dist_source " "in " term:lead : term
   let params := raw[2].getSepArgs.toList.map (·.getId.eraseMacroScopes.toString)
   let constants := raw[6].getSepArgs.toList.map (·.getId.eraseMacroScopes.toString)
   unless raw[8][2].getSepArgs.isEmpty do throwError "materialized constexprs are not supported in distributed source"
-  let proc : SourceProcedure := ⟨params,constants,[],raw.getArgs.back!.getAtomVal⟩
+  let proc : SourceProcedure := ⟨params,constants,[],raw.getArgs.back!.getAtomVal,[]⟩
   discard <| validateStored proc
   let strings (xs : List String) := mkListLit (mkConst ``String) (xs.map mkStrLit)
-  ensureHasType expected (mkApp4 (mkConst ``SourceProcedure.mk)
-    (← strings params) (← strings constants) (← strings []) (mkStrLit proc.source))
+  -- upstream 2aa5cfa27 added SourceProcedure.jitFunctions; distributed source has no JIT helpers
+  let helperType := mkApp2 (mkConst ``Prod [levelZero,levelZero]) (mkConst ``String) (mkConst ``StatementJitFunction)
+  ensureHasType expected (mkApp5 (mkConst ``SourceProcedure.mk)
+    (← strings params) (← strings constants) (← strings []) (mkStrLit proc.source) (← mkListLit helperType []))
 
 private structure Loaded where
   proc : SourceProcedure
@@ -154,7 +156,7 @@ private def readBinding (term : Syntax) : TermElabM Loaded := do
   let proc : SourceProcedure := ⟨← readStrings (← mkAppM ``SourceProcedure.parameters #[f]),
     ← readStrings (← mkAppM ``SourceProcedure.constexpr #[f]),
     ← readStrings (← mkAppM ``SourceProcedure.materialized #[f]),
-    ← stringValue (← mkAppM ``SourceProcedure.source #[f])⟩
+    ← stringValue (← mkAppM ``SourceProcedure.source #[f]), []⟩
   let profile ← mkAppM ``Binding.signature #[value]
   let pointers ← bindings dtypeValue (← mkAppM ``CallSignature.pointers #[profile])
   let scalars ← bindings scalarTypeValue (← mkAppM ``CallSignature.scalars #[profile])

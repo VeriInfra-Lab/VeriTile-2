@@ -49,7 +49,7 @@ private def output (s : Option (State ℚ)) (region : RegionName) (n : Nat) : Op
   s.map fun t => (List.range n).map fun i => (t.read region i).read .real
 
 reflect_kernel VectorAdd.Kernels.originalKernel
-reflect_kernel RowWiseSum.Kernels.rowWiseSumKernel
+reflect_kernel RowWiseSum.Kernels.row_wise_sumKernel
 
 private def vectorState : State ℚ := initial fun r o =>
   if r == "x" then [1/2, -2, 3, 4].getD o 0
@@ -68,7 +68,7 @@ private def vectorResult : Option (State ℚ) :=
 #guard output (interp Q (VectorAdd.Kernels.originalKernel.mirror 2)
     { vectorState with pids := fun _ => 1 }) "out" 5 = some [-99, -99, 5, 3, -99]
 
-private def rowKernel := RowWiseSum.Kernels.rowWiseSumKernel.mirror "x" "y" 3 3
+private def rowKernel := RowWiseSum.Kernels.row_wise_sumKernel.mirror "x" "y" 3 3
 private def rowResult : Option (State ℚ) := do
   let s ← interp Q rowKernel (initial fun r o => if r == "x" then o + 1 else -99)
   interp Q rowKernel { s with pids := fun _ => 1 }

@@ -144,7 +144,7 @@ example (p : RegionName) : Body := triton {
 #guard_msgs in
 run_cmd for (src, suffix) in [
     ("r = dl.rank() tok = dl.wait(p, 1, \"gpu\", \"acquire\", 2)", "expected 'waitValue'"),
-    ("r = dl.rank() libshmem_device.quiet()", "expected '%', '*=', '+=', ',', '-=', '/=', ':', ':=' or '='")] do
+    ("r = dl.rank() libshmem_device.quiet_pe()", "expected '%', '*=', '+=', ',', '-=', '/=', ':', ':=' or '='")] do
   let .error diagnostic := parseBlock (← getEnv) src
     | throwError "unexpected parser acceptance: {src}"
   unless diagnostic.endsWith suffix do

@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "RowWiseSum",
-    "lean": "VeriTile.Bench.Examples.RowWiseSum.Kernels.rowWiseSumKernel",
+    "lean": "VeriTile.Bench.Examples.RowWiseSum.Kernels.row_wise_sumKernel",
     "source": "bench/examples/RowWiseSum/RowWiseSum.py::row_wise_sum"
   },
   "grid": [
