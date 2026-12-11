@@ -45,6 +45,7 @@ scoped syntax lookahead(ident) &"libshmem_device.putmem_nbi_block" "(" shmemPtr 
 scoped syntax lookahead(ident) &"libshmem_device.putmem_signal_block" "(" shmemPtr "," shmemPtr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.putmem_signal_nbi_block" "(" shmemPtr "," shmemPtr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.putmem_signal_nbi_warp" "(" shmemPtr "," shmemPtr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
+scoped syntax lookahead(ident) &"libshmem_device.quiet" "(" ")" : shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.signal_op" "(" tritonExpr "," tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
 scoped syntax lookahead(ident) &"libshmem_device.signal_wait_until" "(" tritonExpr "," tritonExpr "," tritonExpr ")" : shmemCallStmt
 /-- The CUDA signal wait is the NVSHMEM expression which returns a uint64 word. -/
