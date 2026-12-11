@@ -706,8 +706,8 @@ def main():
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
           f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7).")
-    print("Repaired Lean probe: the same stable-actual refusal at the first scan call (L155); C8 and C9 "
-          "come before it, and every other repair site follows it.")
+    print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
+          "every repair site follows it.")
 
 
 if __name__ == "__main__":
