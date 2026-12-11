@@ -716,7 +716,8 @@ def main():
     args = parser.parse_args()
     source = (HERE / 'all_to_all_vdev_2d_offset.py').read_bytes().decode('utf-8')
     repaired = (HERE / 'all_to_all_vdev_2d_offset_fixed.py').read_bytes().decode('utf-8')
-    module = (HERE / 'Kernels.lean').read_text()
+    # Kernels.lean re-exports these three parts (#1458); the roots are located by name in their concatenation.
+    module = '\n'.join((HERE / part).read_text() for part in ('Sources.lean', 'V1.lean', 'RepairedCw.lean'))
     fixture = (HERE / 'SourceCases.lean.in').read_text()
     adapter = (HERE / 'Proofs' / 'V2FiniteLoopAdapter.lean').read_text()
     layout = (HERE / 'Proofs' / 'OffsetLayout.lean').read_text()

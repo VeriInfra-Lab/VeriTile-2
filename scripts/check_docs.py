@@ -68,7 +68,7 @@ DERIVED_SOURCES = {
     'bench/nanogpt/allreduce/triton_dist': ('allreduce.py', 'Contract.lean'),
     'bench/dist/moe/allgather_group_gemm': ('allgather_group_gemm.py', 'allgather_group_gemm_fixed.py', 'Kernels.lean', 'FixedConsumer.lean'),
     'bench/dist/moe/all_to_all_vdev_2d_offset': ('all_to_all_vdev_2d_offset.py', 'all_to_all_vdev_2d_offset_fixed.py',
-                                              'SourceCases.lean.in', 'Kernels.lean'),
+                                              'SourceCases.lean.in', 'Sources.lean', 'V1.lean', 'RepairedCw.lean'),
     'bench/dist/tutorials/T03': ('03-inter-node-allgather.py', '03-inter-node-allgather-fixed.py',
                                 'Kernels.lean', 'SourceCases.lean'),
     'bench/dist/tutorials/T04': ('04-deepseek-infer-all2all.py', 'Kernels.lean', 'SourceCases.lean.in',
