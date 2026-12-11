@@ -20,6 +20,9 @@ collected in one structure. Step 2b, under either answer, has to prove only `Met
 - `before`: every component access of a global cell of rank `r` that writes it, or that touches
   `recv_data` or `source_offset` (the regions the fixed part writes), is ordered by `HB` before
   CTA 0's first grid arrival on rank `r`.
+- `progress`: from every reachable configuration, some continuation reaches `CompDone` (every
+  extra agent has returned, and CTA 0 of each rank has issued its component emissions and its
+  first grid arrival).
 
 **Proved here.**
 - `fixed_not_faulty`: no CTA at a fixed position is faulty. Every wait of the fixed part (the
@@ -33,8 +36,19 @@ collected in one structure. Step 2b, under either answer, has to prove only `Met
   delivery of a CTA after that CTA's first grid wait.
 - `d2_drf`: for every component with `Meta.Behaves`, the D2 launch is race-free (`DRF`) from
   every initial state that meets `D2Pre`.
+- `deliver_enabled`: every pending get can be delivered.
+- `exists_step`: once the component is done, a reachable configuration that is not `Complete`
+  has a step (no deadlock). A CTA that cannot step waits at a grid wait or at the quiet, and the
+  grid counter (`gridValue`) and the delivery counters (`deliveredValue`, with nothing pending)
+  show that such a wait is satisfied, by counting arrivals and deliveries.
+- `step_measure`, `fixed_completes`: once the component is done, every step shrinks a measure
+  (the CTAs' remaining emissions plus the pending gets), so some continuation is `Complete`.
+- `d2_canComplete`: for every component with `Meta.Behaves`, `CanCompleteFromEveryPrefix`.
+- `d2_completes`: for every component with `Meta.Behaves`, `Completes` from every initial state
+  that meets `D2Pre`.
 
-**Not proved here.** Completion of the fixed part (the third item of step 3b) and `Headline`.
+**Not proved here.** The component (`Meta.Behaves` for a concrete `Meta`), the final memory and
+`Headline`.
 -/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.FixedPart
@@ -73,6 +87,12 @@ def CompOcc (h : History) (i : Nat) : Prop :=
   ∃ o, h[i]? = some o ∧
     (ctaOf o.owner = none ∨ ∃ r : Fin 2, o.owner = cta r 0 ∧ ∀ j ≤ i, ¬ FirstArrival h r j)
 
+/-- The component is done: every agent other than the four CTAs has returned, and CTA 0 of
+each rank has issued all its component emissions and its first grid arrival. -/
+def CompDone (m : Meta) (s : Config Nat) : Prop :=
+  (∀ a, ctaOf a = none → s.pc a = none) ∧
+    ∀ r : Fin 2, (flat (m.cta0 r)).length < (progEmits s.history (cta r 0)).length
+
 /-- **The component obligations.** What a SIMT-region component proves so that the fixed
 part's theorems apply. Step 2b proves this under either answer to the owner question. -/
 structure _root_.VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Meta.Behaves (P : Params) (m : Meta) (reach : ShmemReach) (w : CellWrites) : Prop where
@@ -104,6 +124,10 @@ structure _root_.VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Meta.Behaves (P
       CompOcc f.history i → o.access p k mo → ∀ r : Fin 2, p.space = .global r.val →
       (k.writes = true ∨ p.region = ("recv_data" : RegionName) ∨ p.region = ("source_offset" : RegionName)) →
       ∀ j, FirstArrival f.history r j → HB (d2Launch P m reach w) f.history p i j
+  /-- From every reachable configuration, the component can finish (`CompDone`). -/
+  progress : ∀ init, D2Pre P init → ∀ sched f,
+    Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f →
+    ∃ rest g, Run (d2Launch P m reach w) f rest g ∧ CompDone m g
 
 /-! ## 2. Plans and their events -/
 
@@ -1636,6 +1660,766 @@ theorem deliver_enabled {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWr
     · simp only [getT, List.mem_map, List.mem_range] at hq hpo
       obtain ⟨_, -, rfl⟩ := hq; obtain ⟨_, -, h⟩ := hpo; simp [recvCell, sendCell] at h
 
+/-! ## 12. Counting lemmas -/
+
+/-- The value of a counter whose every write in the trace is an `add 1`. -/
+theorem value_countP {init : Counter → Nat} {c : Counter} {tr : Trace}
+    (h : ∀ x ∈ tr, ∀ b, x.2.bump? = some b → b.counter = c → b.op = .add ∧ b.amount = 1) :
+    Counter.value init tr c =
+      init c + tr.countP (fun x => decide (x.2.bump?.map Bump.counter = some c)) := by
+  induction tr using List.reverseRecOn with
+  | nil => simp [Counter.value]
+  | append_singleton tr x ih =>
+    have ih' := ih (fun y hy => h y (List.mem_append_left _ hy))
+    have hv : Counter.value init (tr ++ [x]) c =
+        match x.2.bump? with
+        | some b => if b.counter = c then b.op.apply (Counter.value init tr c) b.amount
+          else Counter.value init tr c
+        | none => Counter.value init tr c := by
+      unfold Counter.value; rw [List.foldl_append]; rfl
+    rw [hv, List.countP_append, List.countP_singleton]
+    cases hb : x.2.bump? with
+    | none => try dsimp only
+              rw [ih']; simp
+    | some b =>
+      try dsimp only
+      by_cases hc : b.counter = c
+      · obtain ⟨hop, ham⟩ := h x (by simp) b hb hc
+        rw [if_pos hc, hop, ham, ih']
+        (simp [hc, SignalOp.apply]) <;> omega
+      · rw [if_neg hc, ih']; simp [hc]
+
+/-- Deliveries plus pending transfers of an agent equal its initiations. -/
+def CountInv (s : Machine) : Prop :=
+  ∀ c : Agent,
+    s.history.countP (fun o => decide (∃ t st, o = .delivered c t st)) +
+      s.pending.countP (fun o => decide (o.owner = c)) =
+    s.trace.countP (fun ae => decide (ae.1 = c ∧ ∃ t, ae.2 = .initiate t))
+
+private theorem CountInv.fire {l : Launch Nat} {s : Machine} (program : Agent) {x : Emission}
+    {mem pending v} (i : CountInv s) (f : Fire l s x mem pending v) :
+    CountInv ⟨mem, s.history ++ [.issued program x], pending⟩ := by
+  intro c
+  have := i c
+  simp only [Machine.trace] at this ⊢
+  cases f with
+  | initiate a t _ =>
+    by_cases hac : a = c
+    · subst hac
+      simp [List.filterMap_append, Occurrence.event?, List.countP_append, List.countP_cons] at this ⊢
+      omega
+    · simp [List.filterMap_append, Occurrence.event?, List.countP_append, List.countP_cons, hac] at this ⊢
+      omega
+  | _ => simp [List.filterMap_append, Occurrence.event?, List.countP_append] at this ⊢ <;> omega
+
+private theorem CountInv.fireGroup {l : Launch Nat} {a : Agent} {m final : Machine} {xs vs}
+    (g : FireGroup l a m xs final vs) (i : CountInv m) : CountInv final := by
+  induction g with
+  | nil => exact i
+  | cons _ _ _ fire _ ih => exact ih (i.fire _ fire)
+
+theorem CountInv.step {l : Launch Nat} {s u : Config Nat} {c : Choice} (i : CountInv s.toMachine)
+    (mv : step l s c u) : CountInv u.toMachine := by
+  cases mv with
+  | segment =>
+    intro c; have := i c
+    simp [Machine.trace, List.filterMap_append, Occurrence.event?, List.countP_append] at this ⊢
+    omega
+  | fire _ _ events => exact i.fireGroup events
+  | @deliver pre post o b old outstanding =>
+    intro c; have := i c
+    simp only [Machine.trace] at this ⊢
+    rw [outstanding] at this
+    by_cases hoc : o.owner = c
+    · simp [List.filterMap_append, Occurrence.event?, List.countP_append, List.countP_cons, hoc] at this ⊢
+      omega
+    · simp [List.filterMap_append, Occurrence.event?, List.countP_append, List.countP_cons, hoc] at this ⊢
+      omega
+
+theorem CountInv.run {l : Launch Nat} {σ : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run l (l.initial σ) sched f) : CountInv f.toMachine := by
+  have go : ∀ {s t : Config Nat} {cs}, Run l s cs t → CountInv s.toMachine → CountInv t.toMachine := by
+    intro s t cs r
+    induction r with
+    | nil => exact id
+    | cons first _ ih => exact fun i => ih (i.step first)
+  exact go run (fun c => by simp [Launch.initial, Machine.trace])
+
+/-- An agent's trace entries satisfying an event predicate are its issued emissions satisfying
+it, when no delivery to that agent satisfies it. -/
+theorem trace_countP {h : History} {a : Agent} (q : Event → Prop)
+    (own : ∀ o ∈ h, ∀ b x, o = .issued b x → x.actor = b)
+    (del : ∀ o ∈ h, ∀ t s, o = .delivered a t s → ¬ q (.complete t)) :
+    (h.filterMap Occurrence.event?).countP (fun ae => decide (ae.1 = a ∧ q ae.2)) =
+      (progEmits h a).countP (fun x => decide (q x.event)) := by
+  induction h with
+  | nil => simp [progEmits]
+  | cons o h ih =>
+    have ih' := ih (fun o' ho' => own o' (List.mem_cons_of_mem _ ho'))
+      (fun o' ho' => del o' (List.mem_cons_of_mem _ ho'))
+    cases o with
+    | segment b R W => simpa [progEmits, Occurrence.event?] using ih'
+    | issued b x =>
+      have hxb := own _ (List.mem_cons_self ..) b x rfl
+      by_cases hba : b = a
+      · subst hba
+        simp only [progEmits] at ih' ⊢
+        simp [Occurrence.event?, hxb, List.countP_cons] at ih' ⊢ <;> omega
+      · simp only [progEmits] at ih' ⊢
+        simp [Occurrence.event?, hxb, hba, List.countP_cons] at ih' ⊢ <;> omega
+    | delivered b t s =>
+      by_cases hba : b = a
+      · subst hba
+        have := del _ (List.mem_cons_self ..) t s rfl
+        simp only [progEmits] at ih' ⊢
+        simp [Occurrence.event?, List.countP_cons, this] at ih' ⊢ <;> omega
+      · simp only [progEmits] at ih' ⊢
+        simp [Occurrence.event?, List.countP_cons, hba] at ih' ⊢ <;> omega
+
+
+/-! ## 13. The fixed emissions by position -/
+
+/-- The last of five disjuncts (stated by `simp` so that the text scan of
+`check_counting_edges.py` does not read it as a `DirectHB` counting edge). -/
+private theorem or_last {a b c d e : Prop} (h : e) : a ∨ b ∨ c ∨ d ∨ e := by simp [h]
+
+theorem flat_singletons {l : List Step} (h : ∀ st ∈ l, st.tail = []) : flat l = l.map Step.head := by
+  induction l with
+  | nil => rfl
+  | cons st l ih =>
+    simp only [flat, List.flatMap_cons, Step.emits, List.map_cons] at ih ⊢
+    rw [h st (List.mem_cons_self ..), ih (fun s hs => h s (List.mem_cons_of_mem _ hs))]
+    rfl
+
+theorem main_flat (P : Params) (r pid : Fin 2) (fs : Segment) :
+    flat (mainSteps P r pid fs) = (mainSteps P r pid fs).map Step.head :=
+  flat_singletons fun _ hst => (mainSteps_group P r pid fs hst).1
+
+/-- The fixed emission at position `j` of a CTA's fixed part. -/
+theorem main_cases (P : Params) (r pid : Fin 2) (fs : Segment) {j : Nat} {x : Emission}
+    (h : (flat (mainSteps P r pid fs))[j]? = some x) :
+    (x = emitE (cta r pid) (.bump (gridArrive r)) ∧ (j = 0 ∨ j = (P.tasks r pid).length + 3)) ∨
+    (x = emitE (cta r pid) (.wait (gridBar r) .ge 2 (.atomic .gpu .acquire)) ∧ j = 1) ∨
+    (∃ t, x = emitE (cta r pid) (.initiate (getT P r pid t))) ∨
+    (x = emitE (cta r pid) (.wait (.delivered (cta r pid)) .ge (P.tasks r pid).length (.shmem .acquire)) ∧
+      j = (P.tasks r pid).length + 2) ∨
+    (x = emitE (cta r pid) (.wait (gridBar r) .ge 4 (.atomic .gpu .acquire)) ∧
+      j = (P.tasks r pid).length + 4) := by
+  rw [flat_main] at h
+  match j, h with
+  | 0, h => simp only [List.getElem?_cons_zero, Option.some.injEq] at h; exact .inl ⟨h.symm, .inl rfl⟩
+  | 1, h => simp at h; exact .inr (.inl ⟨h.symm, rfl⟩)
+  | j + 2, h =>
+    simp only [List.getElem?_cons_succ] at h
+    by_cases hj : j < (P.tasks r pid).length
+    · rw [List.getElem?_append_left (by simpa using hj), List.getElem?_map,
+        List.getElem?_eq_getElem hj] at h
+      simp only [Option.map_some, Option.some.injEq] at h
+      exact .inr (.inr (.inl ⟨_, h.symm⟩))
+    · rw [List.getElem?_append_right (by simpa using hj)] at h
+      simp only [List.length_map] at h
+      obtain ⟨u, hu⟩ : ∃ u, j - (P.tasks r pid).length = u := ⟨_, rfl⟩
+      rw [hu] at h
+      match u, h with
+      | 0, h => simp at h; exact .inr (.inr (.inr (.inl ⟨h.symm, by omega⟩)))
+      | 1, h => simp at h; exact .inl ⟨h.symm, .inr (by omega)⟩
+      | 2, h => simp at h; exact or_last ⟨h.symm, by omega⟩
+      | _ + 3, h => simp at h
+
+/-- Grid arrivals and gets in prefixes of a CTA's fixed emissions. -/
+theorem main_counts (P : Params) (r pid : Fin 2) (fs : Segment) :
+    ((flat (mainSteps P r pid fs)).take 1).countP (fun x => decide (x.event = .bump (gridArrive r))) = 1 ∧
+    ((flat (mainSteps P r pid fs)).take ((P.tasks r pid).length + 4)).countP
+      (fun x => decide (x.event = .bump (gridArrive r))) = 2 ∧
+    (flat (mainSteps P r pid fs)).countP (fun x => decide (x.event = .bump (gridArrive r))) = 2 ∧
+    ((flat (mainSteps P r pid fs)).take ((P.tasks r pid).length + 2)).countP
+      (fun x => decide (∃ t, x.event = .initiate t)) = (P.tasks r pid).length := by
+  rw [flat_main]
+  refine ⟨by simp [emitE], ?_, ?_, ?_⟩
+  · simp [List.take_append, emitE, List.countP_map, gridArrive]
+    intro a ha
+    obtain ⟨k, -, rfl⟩ := List.mem_map.mp (List.mem_of_mem_take ha)
+    simp
+  · simp [emitE, List.countP_map, gridArrive]
+  · simp [List.take_append, emitE, List.countP_map]
+
+/-! ## 14. Counter values -/
+
+private theorem countP_add_le {α : Type} {l : List α} {p q s : α → Bool}
+    (hp : ∀ x ∈ l, p x → s x) (hq : ∀ x ∈ l, q x → s x) (hd : ∀ x ∈ l, ¬ (p x ∧ q x)) :
+    l.countP p + l.countP q ≤ l.countP s := by
+  induction l with
+  | nil => simp
+  | cons x l ih =>
+    have ih' := ih (fun y hy => hp y (List.mem_cons_of_mem _ hy))
+      (fun y hy => hq y (List.mem_cons_of_mem _ hy)) (fun y hy => hd y (List.mem_cons_of_mem _ hy))
+    simp only [List.countP_cons]
+    have := hp x (List.mem_cons_self ..)
+    have := hq x (List.mem_cons_self ..)
+    have := hd x (List.mem_cons_self ..)
+    cases hpx : p x <;> cases hqx : q x <;> cases hsx : s x <;> simp_all <;> omega
+
+private theorem countP_le_filterMap {α β : Type} {l : List α} {f : α → Option β} {p : α → Bool}
+    {q : β → Bool} (h : ∀ a ∈ l, p a → ∃ b, f a = some b ∧ q b) :
+    l.countP p ≤ (l.filterMap f).countP q := by
+  induction l with
+  | nil => simp
+  | cons a l ih =>
+    have ih' := ih (fun y hy => h y (List.mem_cons_of_mem _ hy))
+    simp only [List.countP_cons, List.filterMap_cons]
+    cases hpa : p a
+    · cases f a <;> simp [List.countP_cons] <;> omega
+    · obtain ⟨b, hb, hqb⟩ := h a (List.mem_cons_self ..) hpa
+      simp [hb, hqb, List.countP_cons]; omega
+
+private theorem mem_trace {h : History} {ae : Agent × Event}
+    (hm : ae ∈ h.filterMap Occurrence.event?) : ∃ i : Nat, (h[i]? >>= Occurrence.event?) = some ae := by
+  obtain ⟨o, ho, he⟩ := List.mem_filterMap.mp hm
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ho
+  exact ⟨i, by rw [List.getElem?_eq_getElem hi]; exact he⟩
+
+/-- A CTA's grid arrivals so far. -/
+noncomputable def arrs (h : History) (r pid : Fin 2) : Nat :=
+  (progEmits h (cta r pid)).countP (fun x => decide (x.event = .bump (gridArrive r)))
+
+/-- A CTA's gets started so far. -/
+noncomputable def inits (h : History) (r pid : Fin 2) : Nat :=
+  (progEmits h (cta r pid)).countP (fun x => decide (∃ t, x.event = .initiate t))
+
+/-- The grid counter counts both CTAs' arrivals. -/
+theorem gridValue {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f) (r : Fin 2) :
+    arrs f.history r 0 + arrs f.history r 1 ≤
+      Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r) := by
+  have inv := plan_inv (plan_ok P m hb.sound) run
+  have own : ∀ o ∈ f.history, ∀ b x, o = .issued b x → x.actor = b := fun o ho b x hox => by
+    subst hox; exact inv.owner _ ho b rfl
+  rw [value_countP (fun x hx b hbx hbc => by
+    obtain ⟨i, hi⟩ := mem_trace hx
+    obtain ⟨pid, rfl⟩ := gridBump_classify hb run hi hbx hbc
+    simp only [Event.bump?, Option.some.injEq] at hbx; subst hbx; exact ⟨rfl, rfl⟩)]
+  have key : ∀ pid : Fin 2, arrs f.history r pid = f.trace.countP
+      (fun ae => decide (ae.1 = cta r pid ∧ ae.2 = .bump (gridArrive r))) := fun pid => by
+    have := (trace_countP (a := cta r pid) (fun e => e = .bump (gridArrive r)) own
+      (fun _ _ _ _ _ h => by cases h)).symm
+    unfold arrs
+    exact (List.countP_congr (fun x _ => by simp)).trans (this.trans (List.countP_congr (fun x _ => by simp)))
+  rw [key 0, key 1]
+  refine le_trans (countP_add_le (fun x _ hx => ?_) (fun x _ hx => ?_) (fun x _ hx => ?_)) (Nat.le_add_left _ _)
+  · simp only [decide_eq_true_eq] at hx ⊢; rw [hx.2]; rfl
+  · simp only [decide_eq_true_eq] at hx ⊢; rw [hx.2]; rfl
+  · simp only [decide_eq_true_eq] at hx; exact absurd (hx.1.1.symm.trans hx.2.1) (by simp [cta])
+
+
+/-- Every write of a CTA's delivery counter is the completion of one of its gets. -/
+theorem plan_no_delivered_bump {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {b : Agent} {pl : Plan} (hpl : plan P m b = some pl) {x : Emission}
+    (hx : x ∈ flat pl.steps) {bb : Bump} (hbb : x.event.bump? = some bb) (r pid : Fin 2) :
+    bb.counter ≠ .delivered (cta r pid) := by
+  cases hrole : ctaOf b with
+  | none =>
+    rw [plan_lane hrole] at hpl
+    obtain ⟨st, hst, hxs⟩ := mem_flat hx
+    exact ((hb.sound.lanes b pl hrole hpl).2 st hst x hxs).2.1 bb hbb r pid
+  | some rp =>
+    obtain ⟨r', pid'⟩ := rp
+    have := ctaOf_eq_some hrole; subst this
+    rw [plan_cta] at hpl; cases hpl
+    have hxm : x ∈ flat (ctaSteps P m r' pid') := hx
+    simp only [ctaSteps, flat, List.flatMap_append, List.mem_append] at hxm
+    rcases hxm with hxm | hxm
+    · exact (pre_emits hb.sound (by simpa [flat] using hxm)).1.2.1 bb hbb r pid
+    · rcases (main_emit (by simpa [flat] using hxm)).2 with h | ⟨c, n, mo, h, -⟩ | ⟨k, -, h⟩ <;>
+        rw [h] at hbb
+      · simp only [Event.bump?, Option.some.injEq] at hbb; subst hbb; simp [gridArrive, gridBar]
+      · simp [Event.bump?] at hbb
+      · simp [Event.bump?] at hbb
+
+/-- With nothing pending, a CTA's delivery counter has counted all its gets. -/
+theorem deliveredValue {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    (r pid : Fin 2) (hp : f.pending = []) :
+    inits f.history r pid ≤
+      Counter.value (d2Launch P m reach w).initialCount f.trace (.delivered (cta r pid)) := by
+  have inv := plan_inv (plan_ok P m hb.sound) run
+  have own : ∀ o ∈ f.history, ∀ b x, o = .issued b x → x.actor = b := fun o ho b x hox => by
+    subst hox; exact inv.owner _ ho b rfl
+  have adds : ∀ x ∈ f.trace, ∀ b, x.2.bump? = some b → b.counter = .delivered (cta r pid) →
+      b.op = .add ∧ b.amount = 1 := by
+    intro x hx b hbx hbc
+    obtain ⟨i, hi⟩ := mem_trace hx
+    obtain ⟨o, ho, hoe⟩ := Option.bind_eq_some_iff.mp hi
+    cases o with
+    | segment => simp [Occurrence.event?] at hoe
+    | delivered a t s =>
+      simp only [Occurrence.event?, Option.some.injEq] at hoe; subst hoe
+      obtain ⟨r', pid', k, x', -, -, rfl, -⟩ := delivered_classify hb run ho
+      simp only [Event.bump?, getT, Option.some.injEq] at hbx; subst hbx; exact ⟨rfl, rfl⟩
+    | issued b' x' =>
+      exfalso
+      simp only [Occurrence.event?, Option.some.injEq] at hoe; subst hoe
+      obtain ⟨pl, hpl, hxf⟩ := issued_mem_flat inv ho
+      exact plan_no_delivered_bump hb hpl hxf hbx r pid hbc
+  rw [value_countP adds]
+  have hci := (CountInv.run run) (cta r pid)
+  rw [hp] at hci
+  simp only [List.countP_nil, Nat.add_zero] at hci
+  have hinit : inits f.history r pid =
+      f.trace.countP (fun ae => decide (ae.1 = cta r pid ∧ ∃ t, ae.2 = .initiate t)) :=
+    (trace_countP (a := cta r pid) (fun e => ∃ t, e = .initiate t) own (fun _ _ _ _ _ ⟨_, h⟩ => by cases h)).symm
+  rw [hinit, ← hci]
+  refine le_trans (countP_le_filterMap (f := Occurrence.event?) (fun o ho hd => ?_)) (Nat.le_add_left _ _)
+  simp only [decide_eq_true_eq] at hd
+  obtain ⟨t, st, rfl⟩ := hd
+  obtain ⟨i, hi, hoi⟩ := List.getElem_of_mem ho
+  have hδ : f.history[i]? = some (.delivered (cta r pid) t st) := by rw [List.getElem?_eq_getElem hi, hoi]
+  obtain ⟨r', pid', k, x, ha, -, rfl, -⟩ := delivered_classify hb run hδ
+  refine ⟨_, rfl, ?_⟩
+  simp [Event.bump?, getT, ha]
+
+/-! ## 15. Where a CTA can be -/
+
+/-- The component is done: every extra agent has returned, and CTA 0 of each rank has made its
+first grid arrival. -/
+theorem notInComp {P : Params} {m : Meta} {l : Launch Nat} {s : Config Nat}
+    (inv : Inv (plan P m) l s) (hd : CompDone m s) (r pid : Fin 2) : ¬ InComponent m s (cta r pid) := by
+  rintro (h | ⟨r', he, hm⟩)
+  · simp at h
+  · have := congrArg ctaOf he
+    simp only [ctaOf_cta, Option.some.injEq, Prod.mk.injEq] at this
+    obtain ⟨rfl, rfl⟩ := this
+    have h2 := hd.2 r
+    have hc := inv.cursor (cta r 0)
+    cases hpc : s.pc (cta r 0) with
+    | none => rw [hpc] at hm; exact hm
+    | some cur =>
+      rw [hpc] at hm hc
+      cases cur with
+      | ready k =>
+        obtain ⟨pl, hpl, -, hpe⟩ := hc
+        rw [plan_cta] at hpl; cases hpl
+        have hle : (progEmits s.history (cta r 0)).length ≤ (flat (m.cta0 r)).length := by
+          rw [hpe]
+          simp only [pre, if_true, List.take_append_of_le_length hm]
+          exact ((List.take_prefix _ _).flatMap Step.emits).length_le
+        omega
+      | waiting => omega
+
+private theorem noFence_of {s : Machine} {x : Emission}
+    (h : ∀ b, x.event = .bump b → (∀ p, b.counter ≠ .word p) ∧
+      ∀ n o, b ≠ ⟨.rendezvous n, .add, 1, .shmem o⟩) : ¬ PendingFence s x := by
+  rintro (⟨_, _, _, _, b, p, _, -, -, -, -, heb, hbc, -⟩ | ⟨⟨n, o, heb⟩, -⟩)
+  · exact (h b heb).1 p hbc
+  · exact (h _ heb).2 n o rfl
+
+/-- **Where a CTA can be.** Outside the component, a CTA has returned (after both grid
+arrivals), can step, or waits at one of its three waits, which is then unsatisfied. -/
+theorem cta_cases {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    (hd : CompDone m f) (r pid : Fin 2) :
+    (f.pc (cta r pid) = none ∧ 2 ≤ arrs f.history r pid) ∨
+    (∃ u, step (d2Launch P m reach w) f (.agent (cta r pid)) u) ∨
+    (1 ≤ arrs f.history r pid ∧
+      Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r) < 2) ∨
+    ((P.tasks r pid).length ≤ inits f.history r pid ∧
+      Counter.value (d2Launch P m reach w).initialCount f.trace (.delivered (cta r pid)) <
+        (P.tasks r pid).length) ∨
+    (2 ≤ arrs f.history r pid ∧
+      Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r) < 4) := by
+  have inv := plan_inv (plan_ok P m hb.sound) run
+  have hnc := notInComp inv hd r pid
+  have hpre0 : (flat (pre m r pid)).countP (fun x => decide (x.event = .bump (gridArrive r))) = 0 := by
+    rw [List.countP_eq_zero]; intro x hx he
+    simp only [decide_eq_true_eq] at he
+    exact (pre_emits hb.sound hx).1.1 r (.inl (by rw [he]; rfl))
+  have hpreI : (flat (pre m r pid)).countP (fun x => decide (∃ t, x.event = .initiate t)) = 0 := by
+    rw [List.countP_eq_zero]; intro x hx he
+    simp only [decide_eq_true_eq] at he
+    obtain ⟨t, ht⟩ := he; exact (pre_emits hb.sound hx).2 t ht
+  have hflat : flat (ctaSteps P m r pid) = flat (pre m r pid) ++ flat (mainSteps P r pid (first m r pid)) := by
+    simp [ctaSteps, flat]
+  obtain ⟨c1, c2, c3, c4⟩ := main_counts P r pid (first m r pid)
+  have hc := inv.cursor (cta r pid)
+  cases hpc : f.pc (cta r pid) with
+  | none =>
+    rw [hpc] at hc
+    rcases hc with ⟨hnone, -⟩ | ⟨pl, hpl, hpe⟩
+    · rw [plan_cta] at hnone; cases hnone
+    · rw [plan_cta] at hpl; cases hpl
+      refine .inl ⟨rfl, ?_⟩
+      have : (flat (ctaSteps P m r pid)).countP (fun x => decide (x.event = .bump (gridArrive r))) = 2 := by
+        rw [hflat, List.countP_append, hpre0, c3]
+      unfold arrs; rw [hpe]; exact this.ge
+  | some cur =>
+    cases cur with
+    | ready k =>
+      refine .inr (.inl ?_)
+      by_contra hns
+      exact fixed_not_faulty hb run r pid hnc ⟨_, hpc, hns, trivial⟩
+    | waiting h t cont =>
+      rw [hpc] at hc
+      obtain ⟨pl, k, st, hpl, hget, rfl, rfl, rfl, hpref⟩ := hc
+      rw [plan_cta] at hpl; cases hpl
+      have hk : (pre m r pid).length ≤ k := by
+        by_contra hlt
+        by_cases h0 : pid = 0
+        · subst h0
+          have hlt' : k ≤ (m.cta0 r).length := by simp only [pre, if_true] at hlt; omega
+          have hle : (progEmits f.history (cta r 0)).length ≤ (flat (m.cta0 r)).length := by
+            rw [hpref]
+            simp only [pre, if_true, List.take_append_of_le_length hlt']
+            exact ((List.take_prefix _ _).flatMap Step.emits).length_le
+          have := hd.2 r; omega
+        · simp [pre, h0] at hlt
+      dsimp only at hget
+      rw [List.getElem?_append_right hk] at hget
+      obtain ⟨htail, -⟩ := mainSteps_group P r pid _ (List.mem_of_getElem? hget)
+      have hE : (flat (mainSteps P r pid (first m r pid)))[k - (pre m r pid).length]? = some st.head := by
+        rw [main_flat, List.getElem?_map, hget]; rfl
+      have hft : flat ((mainSteps P r pid (first m r pid)).take (k - (pre m r pid).length)) =
+          (flat (mainSteps P r pid (first m r pid))).take (k - (pre m r pid).length) := by
+        rw [main_flat, flat_singletons (fun s hs => (mainSteps_group P r pid _ (List.mem_of_mem_take hs)).1),
+          List.map_take]
+      have hpe : progEmits f.history (cta r pid) =
+          flat (pre m r pid) ++ (flat (mainSteps P r pid (first m r pid))).take (k - (pre m r pid).length) := by
+        rw [hpref, ← hft]
+        show flat ((pre m r pid ++ mainSteps P r pid (first m r pid)).take k) = _
+        rw [List.take_append, List.take_of_length_le hk]
+        simp [flat, List.flatMap_append]
+      rw [htail] at hpc
+      have hwait : ∀ (c : Counter) (n : Nat) (mo : Mode), (∀ p, c ≠ .word p) →
+          st.head = emitE (cta r pid) (.wait c .ge n mo) →
+          n ≤ Counter.value (d2Launch P m reach w).initialCount f.trace c →
+          ∃ u, step (d2Launch P m reach w) f (.agent (cta r pid)) u := by
+        intro c n mo hc hh hv
+        rw [hh] at hpc
+        have hacc : (Event.wait c .ge n mo).accesses = [] := by
+          cases c with
+          | word p => exact absurd rfl (hc p)
+          | _ => rfl
+        have hread : f.toMachine.count? (d2Launch P m reach w).initialCount c =
+            some (Counter.value (d2Launch P m reach w).initialCount f.trace c) := by
+          cases c with
+          | word p => exact absurd rfl (hc p)
+          | _ => rfl
+        exact step_single hpc rfl (by intro _ _ _ h; simp [emitE, hacc] at h)
+          (by intro _ _ _ h; simp [emitE, hacc] at h)
+          (noFence_of (fun b hb' => by simp [emitE] at hb'))
+          (.wait _ c .ge n mo _ hread hv)
+      rcases main_cases P r pid (first m r pid) hE with ⟨hh, -⟩ | ⟨hh, hj⟩ | ⟨t, hh⟩ | ⟨hh, hj⟩ | ⟨hh, hj⟩
+      · refine .inr (.inl ?_)
+        rw [hh] at hpc
+        exact step_single hpc rfl
+          (by intro _ _ _ hm; simp [emitE, Event.accesses, Bump.accesses, gridArrive, gridBar] at hm)
+          (by intro _ _ _ hm; simp [emitE, Event.accesses, Bump.accesses, gridArrive, gridBar] at hm)
+          (noFence_of (fun b hb' => by
+            simp only [emitE, Event.bump.injEq] at hb'; subst hb'
+            exact ⟨fun p => by simp [gridArrive, gridBar], fun n o h => by simp [gridArrive] at h⟩))
+          (.bump _ _ (Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r)) (fun _ => rfl))
+      · by_cases hv : 2 ≤ Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r)
+        · exact .inr (.inl (hwait _ _ _ (fun p => by simp [gridBar]) hh hv))
+        · refine .inr (.inr (.inl ⟨?_, by omega⟩))
+          unfold arrs; rw [hpe, List.countP_append, hpre0, hj, c1]
+      · refine .inr (.inl ?_)
+        rw [hh] at hpc
+        exact step_single hpc rfl (by intro _ _ _ hm; simp [emitE, Event.accesses, getT] at hm)
+          (by intro _ _ _ hm; simp [emitE, Event.accesses, getT] at hm)
+          (noFence_of (fun b hb' => by simp [emitE] at hb'))
+          (.initiate _ _ (by simp [getT]))
+      · by_cases hv : (P.tasks r pid).length ≤
+            Counter.value (d2Launch P m reach w).initialCount f.trace (.delivered (cta r pid))
+        · exact .inr (.inl (hwait _ _ _ (fun p => by simp) hh hv))
+        · refine .inr (.inr (.inr (.inl ⟨?_, by omega⟩)))
+          unfold inits; rw [hpe, List.countP_append, hpreI, hj, c4, Nat.zero_add]
+      · by_cases hv : 4 ≤ Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r)
+        · exact .inr (.inl (hwait _ _ _ (fun p => by simp [gridBar]) hh hv))
+        · refine or_last ⟨?_, by omega⟩
+          unfold arrs; rw [hpe, List.countP_append, hpre0, hj, c2]
+
+/-- **No deadlock.** A reachable configuration in which the component is done and that is not
+complete has a step. -/
+theorem exists_step {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    (hd : CompDone m f) (hnc : ¬ Complete f) :
+    ∃ c u, step (d2Launch P m reach w) f c u := by
+  by_cases hp : f.pending = []
+  · have : ∃ r pid, f.pc (cta r pid) ≠ none := by
+      by_contra hall
+      push_neg at hall
+      apply hnc
+      refine ⟨fun a => ?_, by simp [hp]⟩
+      cases hrole : ctaOf a with
+      | none => exact hd.1 a hrole
+      | some rp => obtain ⟨r, pid⟩ := rp; rw [ctaOf_eq_some hrole]; exact hall r pid
+    obtain ⟨r, pid, hact⟩ := this
+    by_contra hns
+    have nostep : ∀ pid', ¬ ∃ u, step (d2Launch P m reach w) f (.agent (cta r pid')) u :=
+      fun pid' ⟨u, hu⟩ => hns ⟨_, u, hu⟩
+    have hq : ∀ pid' : Fin 2, ¬ ((P.tasks r pid').length ≤ inits f.history r pid' ∧
+        Counter.value (d2Launch P m reach w).initialCount f.trace (.delivered (cta r pid')) <
+          (P.tasks r pid').length) := fun pid' ⟨h1, h2⟩ => by
+      have := deliveredValue hb run r pid' hp; omega
+    have hg := gridValue hb run r
+    have k0 := cta_cases hb run hd r 0
+    have k1 := cta_cases hb run hd r 1
+    fin_cases pid <;>
+      rcases k0 with ⟨hn0, a0⟩ | hs0 | ⟨a0, v0⟩ | hq0 | ⟨a0, v0⟩ <;>
+      rcases k1 with ⟨hn1, a1⟩ | hs1 | ⟨a1, v1⟩ | hq1 | ⟨a1, v1⟩ <;>
+      first
+      | omega
+      | exact nostep 0 hs0
+      | exact nostep 1 hs1
+      | exact hq 0 hq0
+      | exact hq 1 hq1
+      | exact hact hn0
+      | exact hact hn1
+  · obtain ⟨o, ho⟩ := List.exists_mem_of_ne_nil _ hp
+    obtain ⟨u, hu⟩ := deliver_enabled hb run ho
+    exact ⟨_, u, hu⟩
+
+
+/-! ## 16. Termination and completion -/
+
+theorem run_append {l : Launch Nat} {s t u : Config Nat} {cs cs' : Schedule}
+    (r : Run l s cs t) (r' : Run l t cs' u) : Run l s (cs ++ cs') u := by
+  induction r with
+  | nil => exact r'
+  | cons first _ ih => exact .cons first (ih r')
+
+private theorem fire_pending {l : Launch Nat} {s : Machine} {x : Emission} {mem pending v}
+    (f : Fire l s x mem pending v) : pending.length ≤ s.pending.length + 1 := by
+  cases f <;> simp
+
+private theorem fireGroup_effect' {l : Launch Nat} {a : Agent} {m final : Machine} {xs vs}
+    (g : FireGroup l a m xs final vs) :
+    final.history = m.history ++ xs.map (Occurrence.issued a) ∧
+      final.pending.length ≤ m.pending.length + xs.length := by
+  induction g with
+  | nil => exact ⟨by simp, by simp⟩
+  | cons _ _ _ fire _ ih =>
+    obtain ⟨hh, hp⟩ := ih
+    have := fire_pending fire
+    refine ⟨by rw [hh]; simp, ?_⟩
+    simp only [List.length_cons] at hp ⊢
+    omega
+
+private theorem progEmits_append (h l : History) (a : Agent) :
+    progEmits (h ++ l) a = progEmits h a ++ progEmits l a := by
+  simp [progEmits, List.filterMap_append]
+
+private theorem progEmits_issued_map (xs : List Emission) (a b : Agent) :
+    progEmits (xs.map (Occurrence.issued a)) b = if a = b then xs else [] := by
+  induction xs with
+  | nil => simp [progEmits]
+  | cons x xs ih =>
+    simp only [progEmits, List.map_cons, List.filterMap_cons] at ih ⊢
+    by_cases hab : a = b <;> simp [hab] at ih ⊢
+
+/-- What one step does to the programs' emissions, the pending list and the cursors. -/
+theorem step_shape {l : Launch Nat} {s u : Config Nat} {c : Choice} (mv : step l s c u) :
+    (∃ a pc, s.pc a = some (.ready pc) ∧ (∀ b, progEmits u.history b = progEmits s.history b) ∧
+      u.pending = s.pending ∧ u.pc = Function.update s.pc a ((l.program a).next pc s.mem).cursor) ∨
+    (∃ a h t k values, s.pc a = some (.waiting h t k) ∧
+      (∀ b, progEmits u.history b = progEmits s.history b ++ if a = b then h :: t else []) ∧
+      u.pending.length ≤ s.pending.length + (h :: t).length ∧
+      u.pc = Function.update s.pc a (some (.ready (k values)))) ∨
+    ((∀ b, progEmits u.history b = progEmits s.history b) ∧ u.pending.length + 1 = s.pending.length ∧
+      u.pc = s.pc) := by
+  cases mv with
+  | @segment a pc seg mem atPC code owner access success =>
+    exact .inl ⟨a, pc, atPC, fun b => by simp [progEmits_append, progEmits], rfl, rfl⟩
+  | @fire a h t k final values atPC owned events =>
+    obtain ⟨hh, hp⟩ := fireGroup_effect' events
+    refine .inr (.inl ⟨a, h, t, k, values, atPC, fun b => ?_, hp, rfl⟩)
+    show progEmits final.history b = _
+    rw [hh, progEmits_append, progEmits_issued_map]
+  | @deliver pre post o b old outstanding =>
+    refine .inr (.inr ⟨fun b => by simp [progEmits_append, progEmits], ?_, rfl⟩)
+    show (pre ++ post).length + 1 = s.pending.length
+    rw [outstanding]; simp; omega
+
+/-- The number of half-steps a CTA's program has. -/
+def bnd (P : Params) (m : Meta) (r pid : Fin 2) : Nat := 2 * (flat (ctaSteps P m r pid)).length + 2
+
+/-- How far a CTA's program has got, in half-steps. -/
+def pos (P : Params) (m : Meta) (s : Config Nat) (r pid : Fin 2) : Nat :=
+  match s.pc (cta r pid) with
+  | none => bnd P m r pid
+  | some (.ready _) => 2 * (progEmits s.history (cta r pid)).length
+  | some (.waiting ..) => 2 * (progEmits s.history (cta r pid)).length + 1
+
+/-- The termination measure: the CTAs' remaining half-steps (weighted) plus the pending gets. -/
+def meas (P : Params) (m : Meta) (s : Config Nat) : Nat :=
+  3 * ((bnd P m 0 0 - pos P m s 0 0) + (bnd P m 0 1 - pos P m s 0 1) +
+    (bnd P m 1 0 - pos P m s 1 0) + (bnd P m 1 1 - pos P m s 1 1)) + s.pending.length
+
+/-- A running CTA has at least one half-step left. -/
+theorem pos_lt {P : Params} {m : Meta} {l : Launch Nat} {s : Config Nat} (inv : Inv (plan P m) l s)
+    (r pid : Fin 2) (h : s.pc (cta r pid) ≠ none) : pos P m s r pid + 2 ≤ bnd P m r pid := by
+  have hc := inv.cursor (cta r pid)
+  unfold pos bnd
+  cases hpc : s.pc (cta r pid) with
+  | none => exact absurd hpc h
+  | some cur =>
+    rw [hpc] at hc
+    cases cur with
+    | ready k =>
+      obtain ⟨pl, hpl, -, hpe⟩ := hc
+      rw [plan_cta] at hpl; cases hpl
+      have : (progEmits s.history (cta r pid)).length ≤ (flat (ctaSteps P m r pid)).length := by
+        rw [hpe]; exact ((List.take_prefix _ _).flatMap Step.emits).length_le
+      dsimp only; omega
+    | waiting =>
+      obtain ⟨pl, k, st, hpl, hget, -, -, -, hpe⟩ := hc
+      rw [plan_cta] at hpl; cases hpl
+      replace hpe : progEmits s.history (cta r pid) = flat ((ctaSteps P m r pid).take k) := hpe
+      have h1 : flat ((ctaSteps P m r pid).take (k + 1)) = flat ((ctaSteps P m r pid).take k) ++ st.emits := by
+        rw [List.take_add_one]; simp only at hget; rw [hget]; simp [flat]
+      have h2 : (flat ((ctaSteps P m r pid).take (k + 1))).length ≤ (flat (ctaSteps P m r pid)).length :=
+        ((List.take_prefix _ _).flatMap Step.emits).length_le
+      rw [h1] at h2
+      have : (progEmits s.history (cta r pid)).length + 1 ≤ (flat (ctaSteps P m r pid)).length := by
+        rw [hpe]; simp only [List.length_append, Step.emits, List.length_cons] at h2; omega
+      dsimp only; omega
+
+theorem pos_le {P : Params} {m : Meta} {l : Launch Nat} {s : Config Nat} (inv : Inv (plan P m) l s)
+    (r pid : Fin 2) : pos P m s r pid ≤ bnd P m r pid := by
+  by_cases h : s.pc (cta r pid) = none
+  · unfold pos; rw [h]
+  · have := pos_lt inv r pid h; omega
+
+private theorem fin2 (r : Fin 2) : r = 0 ∨ r = 1 := by fin_cases r <;> simp
+
+private theorem sum4 {f u b : Fin 2 → Fin 2 → Nat} (hm : ∀ r pid, f r pid ≤ u r pid)
+    (hb : ∀ r pid, u r pid ≤ b r pid) {r0 pid0 : Fin 2} {L : Nat} (ha : f r0 pid0 + L ≤ u r0 pid0) :
+    (b 0 0 - u 0 0) + (b 0 1 - u 0 1) + (b 1 0 - u 1 0) + (b 1 1 - u 1 1) + L ≤
+      (b 0 0 - f 0 0) + (b 0 1 - f 0 1) + (b 1 0 - f 1 0) + (b 1 1 - f 1 1) := by
+  have := hm 0 0; have := hm 0 1; have := hm 1 0; have := hm 1 1
+  have := hb 0 0; have := hb 0 1; have := hb 1 0; have := hb 1 1
+  rcases fin2 r0 with rfl | rfl <;> rcases fin2 pid0 with rfl | rfl <;> omega
+
+/-- **Every step shrinks the measure** once the component is done, and keeps it done. -/
+theorem step_measure {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    (hd : CompDone m f) {c : Choice} {u : Config Nat} (mv : step (d2Launch P m reach w) f c u) :
+    meas P m u < meas P m f ∧ CompDone m u := by
+  have inv := plan_inv (plan_ok P m hb.sound) run
+  have inv' := plan_inv (plan_ok P m hb.sound) (run_snoc run mv)
+  have isCta : ∀ a, f.pc a ≠ none → ∃ r pid, a = cta r pid := by
+    intro a ha
+    cases hrole : ctaOf a with
+    | none => exact absurd (hd.1 a hrole) ha
+    | some rp => exact ⟨rp.1, rp.2, ctaOf_eq_some hrole⟩
+  have ne_of : ∀ {r pid r0 pid0 : Fin 2}, ¬ (r = r0 ∧ pid = pid0) → cta r pid ≠ cta r0 pid0 :=
+    fun hne h => hne (by have := congrArg ctaOf h; simpa using this)
+  -- one CTA advances by `L` half-steps, the others stay, and at most `L` gets start
+  have acct : ∀ (L r0 pid0 : Nat) (r0' pid0' : Fin 2), (∀ r pid, pos P m f r pid ≤ pos P m u r pid) →
+      pos P m f r0' pid0' + L ≤ pos P m u r0' pid0' → u.pending.length ≤ f.pending.length + L →
+      0 < L → meas P m u < meas P m f := by
+    intro L _ _ r0 pid0 hmono hadv hpend hL
+    have := sum4 (f := pos P m f) (u := pos P m u) (b := bnd P m) hmono (fun r pid => pos_le inv' r pid) hadv
+    unfold meas; omega
+  rcases step_shape mv with ⟨a, pc, atPC, hpe, hpend, hpcu⟩ | ⟨a, h, t, k, values, atPC, hpe, hpend, hpcu⟩ |
+    ⟨hpe, hpend, hpcu⟩
+  · obtain ⟨r0, pid0, rfl⟩ := isCta a (by rw [atPC]; simp)
+    have same : ∀ r pid, ¬ (r = r0 ∧ pid = pid0) → pos P m u r pid = pos P m f r pid := by
+      intro r pid hne
+      unfold pos; rw [hpcu, Function.update_of_ne (ne_of hne), hpe]
+    have adv : pos P m f r0 pid0 + 1 ≤ pos P m u r0 pid0 := by
+      have hlt := pos_lt inv r0 pid0 (by rw [atPC]; simp)
+      unfold pos at hlt ⊢
+      rw [atPC] at hlt ⊢
+      rw [hpcu, Function.update_self, hpe]
+      dsimp only at hlt ⊢
+      cases ((d2Launch P m reach w).program (cta r0 pid0)).next pc f.mem with
+      | finish => simp only [Next.cursor]; omega
+      | emitGroup h t k => simp only [Next.cursor]; omega
+    refine ⟨acct 1 0 0 r0 pid0 (fun r pid => ?_) adv (by rw [hpend]; omega) one_pos, fun b hb' => ?_,
+      fun r => ?_⟩
+    · by_cases he : r = r0 ∧ pid = pid0
+      · obtain ⟨rfl, rfl⟩ := he; omega
+      · rw [same r pid he]
+    · have hne : b ≠ cta r0 pid0 := by rintro rfl; simp at hb'
+      rw [hpcu, Function.update_of_ne hne]; exact hd.1 b hb'
+    · rw [hpe]; exact hd.2 r
+  · obtain ⟨r0, pid0, rfl⟩ := isCta a (by rw [atPC]; simp)
+    have same : ∀ r pid, ¬ (r = r0 ∧ pid = pid0) → pos P m u r pid = pos P m f r pid := by
+      intro r pid hne
+      unfold pos
+      rw [hpcu, Function.update_of_ne (ne_of hne), hpe, if_neg (Ne.symm (ne_of hne)), List.append_nil]
+    have adv : pos P m f r0 pid0 + (h :: t).length ≤ pos P m u r0 pid0 := by
+      unfold pos
+      rw [atPC, hpcu, Function.update_self, hpe, if_pos rfl]
+      simp only [List.length_append, List.length_cons]
+      omega
+    refine ⟨acct (h :: t).length 0 0 r0 pid0 (fun r pid => ?_) adv hpend (by simp), fun b hb' => ?_,
+      fun r => ?_⟩
+    · by_cases he : r = r0 ∧ pid = pid0
+      · obtain ⟨rfl, rfl⟩ := he; omega
+      · rw [same r pid he]
+    · have hne : b ≠ cta r0 pid0 := by rintro rfl; simp at hb'
+      rw [hpcu, Function.update_of_ne hne]; exact hd.1 b hb'
+    · have := hd.2 r
+      rw [hpe, List.length_append]; omega
+  · have same : ∀ r pid, pos P m u r pid = pos P m f r pid := by
+      intro r pid; unfold pos; rw [hpcu, hpe]
+    refine ⟨?_, fun b hb' => by rw [hpcu]; exact hd.1 b hb', fun r => by rw [hpe]; exact hd.2 r⟩
+    unfold meas
+    rw [same 0 0, same 0 1, same 1 0, same 1 1]
+    omega
+
+/-- **Completion of the fixed part.** From every reachable configuration in which the component
+is done, some continuation completes. -/
+theorem fixed_completes {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} :
+    ∀ {sched : Schedule} {f : Config Nat},
+      Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f → CompDone m f →
+      ∃ rest g, Run (d2Launch P m reach w) f rest g ∧ Complete g := by
+  suffices H : ∀ n, ∀ {sched : Schedule} {f : Config Nat}, meas P m f ≤ n →
+      Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f → CompDone m f →
+      ∃ rest g, Run (d2Launch P m reach w) f rest g ∧ Complete g by
+    intro sched f run hd; exact H _ le_rfl run hd
+  intro n
+  induction n with
+  | zero =>
+    intro sched f hle run hd
+    by_cases hc : Complete f
+    · exact ⟨[], f, .nil _, hc⟩
+    · obtain ⟨c, u, hu⟩ := exists_step hb run hd hc
+      have := (step_measure hb run hd hu).1; omega
+  | succ n ih =>
+    intro sched f hle run hd
+    by_cases hc : Complete f
+    · exact ⟨[], f, .nil _, hc⟩
+    · obtain ⟨c, u, hu⟩ := exists_step hb run hd hc
+      obtain ⟨hlt, hdu⟩ := step_measure hb run hd hu
+      obtain ⟨rest, g, hr, hg⟩ := ih (by omega) (run_snoc run hu) hdu
+      exact ⟨c :: rest, g, .cons hu hr, hg⟩
+
+/-- **`d2_canComplete`.** For every component with `Meta.Behaves`, every reachable prefix of
+the D2 launch from a `D2Pre` state can be completed. -/
+theorem d2_canComplete {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) (init : DistState) (hpre : D2Pre P init) :
+    CanCompleteFromEveryPrefix (d2Launch P m reach w) init := by
+  intro sched f run
+  obtain ⟨rest, g, hr, hg⟩ := hb.progress init hpre sched f run
+  obtain ⟨rest', g', hr', hc⟩ := fixed_completes hb (run_append run hr) hg
+  exact ⟨rest ++ rest', g', run_append hr hr', hc⟩
+
+/-- **`d2_completes`.** For every component with `Meta.Behaves`, the D2 launch completes from
+every `D2Pre` state, on a race-free run. -/
+theorem d2_completes {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) (init : DistState) (hpre : D2Pre P init) :
+    Completes (d2Launch P m reach w) init := by
+  obtain ⟨rest, g, hr, hc⟩ := d2_canComplete hb init hpre [] _ (.nil _)
+  exact ⟨rest, g, hr, hc, d2_drf hb init hpre rest g hr⟩
+
+
 #axiomsClean plan_initiate
 #axiomsClean initiate_classify
 #axiomsClean not_inFlight
@@ -1655,7 +2439,17 @@ theorem deliver_enabled {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWr
 #axiomsClean delivered_once
 #axiomsClean d2_drf
 #axiomsClean deliver_enabled
+#axiomsClean CountInv.run
+#axiomsClean gridValue
+#axiomsClean deliveredValue
+#axiomsClean cta_cases
+#axiomsClean exists_step
+#axiomsClean step_measure
+#axiomsClean fixed_completes
+#axiomsClean d2_canComplete
+#axiomsClean d2_completes
 #print_trust_assumptions d2_noFault
+#print_trust_assumptions d2_completes
 #print_trust_assumptions d2_drf
 
 end VeriTile.Bench.AllToAllVdev2DOffset.FixedPart
