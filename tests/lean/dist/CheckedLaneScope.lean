@@ -1021,4 +1021,47 @@ example (p q g : RegionName) : Body := triton {
   __syncthreads()
 }
 
+/-! ### Repeated launch-determined tests (#1476 review, D3 L183 and L235)
+
+The walk records each launch-determined branch condition it splits on, with
+the arm taken, until one of its names is written. A repeated test of the same
+condition takes the known arm only, so the infeasible path (CTA 0 ran the
+lanes, then takes the `else` arm of the same test) is not checked. -/
+
+private def repeatedTest (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    if pid == 0:
+      lanes(p)
+      __syncthreads()
+    if pid == 0:
+      tl.store(q, 1)
+    else:
+      tl.store(r, 1)
+      __syncthreads()
+      tl.store(r, 2)
+  }
+#axiomsClean repeatedTest
+
+-- Reverse control: `pid` is written between the two tests, so the second
+-- test is not known and the infeasible path is checked (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    pid = tl.program_id(0)
+    if pid == 0:
+      lanes(p)
+      __syncthreads()
+    pid = tl.program_id(0)
+    if pid == 0:
+      tl.store(q, 1)
+    else:
+      tl.store(r, 1)
+      __syncthreads()
+      tl.store(r, 2)
+  }
+
 end VeriTile.Tests.CheckedLaneScope

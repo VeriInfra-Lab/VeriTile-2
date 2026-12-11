@@ -114,25 +114,31 @@ private structure Flow where
   closer : Bool := Bool.false
   /-- Names bound by `tid(0)`. -/
   threadIndices : List Name := []
+  /-- Launch-determined branch conditions decided on this path, with the arm
+  taken. A fact is dropped when one of its names is written. -/
+  facts : List (Syntax × Bool) := []
 
 private abbrev CheckM := StateT Nat TermElabM
 
 /-- The may-join of the end states of a loop body's paths. Each check of the
 walk is monotone in these fields. The emitted text depends on `pending` and
-`separator`, which every joined state has cleared, and on `quiet` and `closer`:
-`quiet` is kept only when both are quiet and `closer` resets with the
-separator, so the join drops fewer barriers than either path. -/
+`separator`, which every joined state has cleared, and on `quiet`, `closer` and
+`facts`: `quiet` is kept only when both are quiet, `closer` resets with the
+separator, and only facts of both are kept, so the join drops fewer barriers
+and prunes fewer arms than either path. -/
 private def Flow.join (a b : Flow) : Flow :=
   { dirty := a.dirty || b.dirty, visited := a.visited || b.visited
     ordinary := a.ordinary || b.ordinary, quiet := a.quiet && b.quiet
     launch := a.launch.filter b.launch.contains, scalars := a.scalars.filter b.scalars.contains
     laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups
-    threadIndices := a.threadIndices.filter b.threadIndices.contains }
+    threadIndices := a.threadIndices.filter b.threadIndices.contains
+    facts := a.facts.filter b.facts.contains }
 
 private def Flow.same (a b : Flow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
   a.dirty == b.dirty && a.visited == b.visited && a.ordinary == b.ordinary && a.quiet == b.quiet &&
     eq a.threadIndices b.threadIndices &&
+    a.facts.all b.facts.contains && b.facts.all a.facts.contains &&
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
     eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
 
@@ -176,7 +182,8 @@ private def forget (s : Flow) (raw : Syntax) : Flow :=
     launch := s.launch.filter (!changed.contains ·)
     scalars := s.scalars.filter (!changed.contains ·)
     laneAliases := s.laneAliases.filter (!changed.contains ·)
-    threadIndices := s.threadIndices.filter (!changed.contains ·)}
+    threadIndices := s.threadIndices.filter (!changed.contains ·)
+    facts := s.facts.filter fun f => !(names f.1).any changed.contains}
 
 /-- Check the actual inlined caller with its lexical continuation. Splitting
 at a launch-determined branch carries the continuation into each arm:
@@ -239,8 +246,13 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       let alternatives := arms raw
       let relevant := s.pending || s.separator.isSome || hasScope raw || rest.any hasScope
       if relevant && knownScalar s.launch cond then
-        let yes ← walk ids s (alternatives[0]!.toList ++ rest) k
-        let no ← walk ids s ((alternatives[1]?.getD #[]).toList ++ rest) k
+        let arm (yes : Bool) := (if yes then alternatives[0]! else alternatives[1]?.getD #[]).toList ++ rest
+        -- A repeated test of a decided condition whose names are unchanged
+        -- (e.g. `pid == 0` at D3 L137, L183 and L235) takes the known arm only.
+        if let some (_, taken) := s.facts.find? (·.1 == cond.raw) then
+          return ← walk ids s (arm taken) k
+        let yes ← walk ids {s with facts := (cond.raw, Bool.true) :: s.facts} (arm Bool.true) k
+        let no ← walk ids {s with facts := (cond.raw, Bool.false) :: s.facts} (arm Bool.false) k
         let branch ← `(tritonStmt| if $cond:tritonExpr { $yes* } else { $no* })
         return #[branch]
       if s.pending || s.separator.isSome || hasScope raw then
@@ -253,7 +265,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       let id := id.getId.eraseMacroScopes
       let next := {s with
         launch := id :: s.launch.erase id
-        scalars := id :: s.scalars.erase id }
+        scalars := id :: s.scalars.erase id
+        facts := s.facts.filter fun f => !(names f.1).contains id }
       return #[⟨raw⟩] ++ (← walk ids next rest k)
     if let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : Statement) then
       if knownScalar s.scalars rhs then
@@ -264,7 +277,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         let next := {s with
           launch := if knownScalar s.launch rhs then id :: s.launch.erase id else s.launch.erase id
           scalars := id :: s.scalars.erase id
-          laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id}
+          laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id
+          facts := s.facts.filter fun f => !(names f.1).contains id }
         return #[⟨raw⟩] ++ (← walk ids next rest k)
     if let some id := threadIndexBinding ⟨raw⟩ then
       if s.pending then throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
@@ -288,7 +302,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- The index is launch-determined in each iteration; it is not bound after the loop.
         let enter (t : Flow) : Flow := { t with
           launch := i :: t.launch.erase i, scalars := i :: t.scalars.erase i
-          laneAliases := t.laneAliases.erase i, threadIndices := t.threadIndices.erase i }
+          laneAliases := t.laneAliases.erase i, threadIndices := t.threadIndices.erase i
+          facts := t.facts.filter fun f => !(names f.1).contains i }
         let leave (t : Flow) : Flow := let t := forget t raw
           { t with launch := t.launch.erase i, scalars := t.scalars.erase i }
         let ends ← IO.mkRef ([] : List Flow)
