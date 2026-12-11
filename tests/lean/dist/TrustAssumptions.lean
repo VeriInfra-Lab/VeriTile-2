@@ -149,6 +149,18 @@ info: Trust assumptions used by usingA15:
 #guard_msgs in
 #print_trust_assumptions usingA15
 
+example : TrustAssumptions.d6_fixed_allgather_gathered.affectedKernels =
+    ["D6 kernel_consumer_m_parallel_scatter_group_gemm"] := rfl
+
+theorem usingA20 (h : Assumption.d6_fixed_allgather_gathered) : Assumption.d6_fixed_allgather_gathered := h
+
+/--
+info: Trust assumptions used by usingA20:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingA20
+
 example : TrustAssumptions.cuda_warp_shuffle_premise.sourceOrRationale = "PrimitiveSources.md §7 A16" := rfl
 
 example : TrustAssumptions.cuda_warp_shuffle_premise.affectedKernels = ["K-M D2"] := rfl

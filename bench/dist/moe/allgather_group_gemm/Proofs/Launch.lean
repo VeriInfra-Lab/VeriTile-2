@@ -17,8 +17,9 @@ On this launch the file proves, for every schedule: `SoundLaunch`, `DRF`, fault 
 `Completes` (`consumer_launch`). The DRF argument: each CTA writes only the C cells `Stores`
 names for its tile (`cta_foot`), `grid_cell_unique`'s `stores_disjoint` makes these disjoint
 across programs, and every read is in an input buffer (`LaunchBuffers.out_ne`). The named
-premises stay `Gathered` (#190-Q1 (a)), `RoutingTables` (#190-Q3 (a), #1446) and `HostLaunch`
-(#190-Q2 (b1)), with the int32 scope limit stated at `HostLaunch`. -/
+premises stay `Gathered` (#190-Q1 (a), registered as A20 `d6_fixed_allgather_gathered`),
+`RoutingTables` (#190-Q3 (a), #1446) and `HostLaunch` (#190-Q2 (b1)), with the int32 scope limit
+stated at `HostLaunch`. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm.Consumer
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -329,6 +330,8 @@ theorem expectedCell_eq (g : Shape) (x : RankTensor g.w (Fin g.rows × Fin g.K))
   have : h.choose = t := Fin.ext htt.symm
   rw [← hnn, this]
 
+-- `gsrc` is the opaque A20 registration; as for A15, the proof does not use it.
+set_option linter.unusedVariables false in
 /-- **Step 4: the whole launch** (#190-Q4 (a)). The grid of `num_block_m * cdiv(N, BLOCK_SIZE_N)`
 programs on rank `rank` (`consumerLaunch`), started in `σ₀`. The tables, the gathered buffer and
 the weights are read from the rank's memory before the launch (`σ₀.view` of program 0). Under the
@@ -339,7 +342,8 @@ its value", `CanCompleteFromEveryPrefix` and `Completes`. The model runs each CT
 segment with the barrier site erased (`consumerStmts`); see the module comment. `DRF` rests on
 the uniqueness in `RoutingTables.cover` (no slot held by two running lanes): it is a premise,
 a property of the unproved routing kernels (#1446); without it two CTAs could store to the same
-cell. -/
+cell. `gsrc` registers `Gathered` as the named assumption A20 `d6_fixed_allgather_gathered`
+(#190-Q1 (a)); as for A15, the proof does not use it. -/
 theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     (a b c sorted experts tiled ntiles : RegionName)
     (BM BN G N sam sak sbe sbk sbn scm scn nbm ntp : Nat)
@@ -351,7 +355,8 @@ theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     (hntp : tbl (σ₀.view (gridAgent rank 0)) ntiles 0 = ntp)
     (hroute : RoutingTables g.M BM ntp nbm (tbl (σ₀.view (gridAgent rank 0)) tiled)
       (tbl (σ₀.view (gridAgent rank 0)) sorted) (tbl (σ₀.view (gridAgent rank 0)) experts) expertOf)
-    (hgather : Gathered g x r (bufOf (σ₀.view (gridAgent rank 0)) a sam sak)) :
+    (hgather : Gathered g x r (bufOf (σ₀.view (gridAgent rank 0)) a sam sak))
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     let l := consumerLaunch a b c sorted experts tiled ntiles BM BN g.bk G g.topk g.M N g.K sam sak sbe
       sbk sbn scm scn rank (nbm * ((N + BN - 1) / BN)) symm reach w
     SoundLaunch l ∧ DRF l σ₀ ∧ (∀ sched f, Run l (l.initial σ₀) sched f → ¬ Fault l f) ∧
@@ -486,6 +491,12 @@ theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     rfl
 
 #axiomsClean consumer_launch
+
+/--
+info: Trust assumptions used by consumer_launch:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
 #print_trust_assumptions consumer_launch
 
 /-! ## Non-vacuous instance -/
@@ -499,11 +510,13 @@ theorem view_single_mem (s : BlockState) (p : Nat) :
 
 /-- Non-vacuous instance of `consumer_launch`: the grid of two programs (`num_block_m = 2`,
 `N = BLOCK_SIZE_N = 1`, `GROUP_SIZE_M = 1`) on the Lane fixture's tables (`ntiles_pad = 2`,
-`tiled_m = [0, 1]`, `sorted_token_ids = [0, 1]`), with every premise discharged. Every schedule
+`tiled_m = [0, 1]`, `sorted_token_ids = [0, 1]`), with every premise discharged except the
+registered assumption A20, which it carries as `gsrc`, as the T05 clients carry A15. Every schedule
 is race free, the launch completes, and every complete run stores `expected` for slot 1, the
 peer PE's token, at C offset 1. `gridMem` holds zeros in `a` and `b`, so that value is 0 here;
 `fixture_lane` checks stored values. -/
-theorem launch_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+theorem launch_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     let l := consumerLaunch ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ sortedR expertsR tiledR ntilesR 1 1 fixture.bk 1 fixture.topk
       fixture.M 1 fixture.K 1 1 1 1 1 1 1 0 (2 * ((1 + 1 - 1) / 1)) symm reach w
     DRF l (DistState.single gridState) ∧ Completes l (DistState.single gridState) ∧
@@ -532,11 +545,105 @@ theorem launch_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : C
     (fun _ _ => rfl)
     (by rw [htbl, tbl_gridState, if_pos (⟨rfl, rfl⟩ : ntilesR = ntilesR ∧ 0 = 0)] <;> rfl)
     (by rw [htbl, hs, ht, he]; exact tileState_routing)
-    (by rw [bufOf_congr (hv 0)]; exact gathered_of_buf _ _ _)
+    (by rw [bufOf_congr (hv 0)]; exact gathered_of_buf _ _ _) gsrc
   refine ⟨hDRF, hComp, fun sched f hrun hdone => ?_⟩
   have := (hImpl.2 sched f hrun hdone).1 peerSlot 0 (by decide)
   rw [this, wOf_congr (hv 0)]
 
 #axiomsClean launch_instance
+
+/--
+info: Trust assumptions used by launch_instance:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions launch_instance
+
+/-- `gridMem` with nonzero inputs: `a` holds `offset + 2` (row `i` of the gathered buffer holds
+`i + 2`, so PE 0's token is 2 and PE 1's token is 3) and every weight in `b` is 1. -/
+def valMem (r : RegionName) (o : Nat) : MemCell :=
+  if r = ⟨"a"⟩ then MemCell.of .fp16 (some ((o : ℝ) + 2))
+  else if r = ⟨"b"⟩ then MemCell.of .fp16 (some 1) else gridMem r o
+
+/-- `gridState` with the nonzero inputs of `valMem`; the tables and the grid are unchanged. -/
+def valState : BlockState := { gridState with mem := valMem }
+
+theorem memVal_valState_a (o : Nat) : memVal valState ⟨"a"⟩ o = (o : ℝ) + 2 := by
+  simp [memVal, BlockState.readMemValue, BlockState.readMemAs, valState, valMem]; rfl
+
+theorem memVal_valState_b (o : Nat) : memVal valState ⟨"b"⟩ o = 1 := by
+  simp [memVal, BlockState.readMemValue, BlockState.readMemAs, valState, valMem]; rfl
+
+theorem tbl_valState {r : RegionName} (ha : r ≠ ⟨"a"⟩) (hb : r ≠ ⟨"b"⟩) :
+    tbl valState r = tbl gridState r :=
+  tbl_region (by show valMem r = gridMem r; funext o; simp [valMem, ha, hb])
+
+/-- Non-vacuous instance of `consumer_launch` with nonzero values: the grid of `launch_instance`
+on `valState`. Every schedule is race free, the launch completes, and every complete run stores
+2 for slot 0 (PE 0's token) at C offset 0 and 3 for slot 1 (PE 1's token) at C offset 1, the
+products of the gathered tokens with the unit weights. It carries the registered assumption A20
+as `gsrc`. -/
+theorem launch_values (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
+    let l := consumerLaunch ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ sortedR expertsR tiledR ntilesR 1 1 fixture.bk 1 fixture.topk
+      fixture.M 1 fixture.K 1 1 1 1 1 1 1 0 (2 * ((1 + 1 - 1) / 1)) symm reach w
+    DRF l (DistState.single valState) ∧ Completes l (DistState.single valState) ∧
+    ∀ sched f, Run l (l.initial (DistState.single valState)) sched f → Complete f →
+      f.mem.cell ⟨.global 0, ⟨"c"⟩, 0⟩ = MemCell.of .fp16 (some 2) ∧
+      f.mem.cell ⟨.global 0, ⟨"c"⟩, 1⟩ = MemCell.of .fp16 (some 3) := by
+  intro l
+  have hv : ∀ p, ((DistState.single valState).view (gridAgent 0 p)).mem = valState.mem :=
+    view_single_mem valState
+  have htbl : tbl ((DistState.single valState).view (gridAgent 0 0)) = tbl valState := tbl_congr (hv 0)
+  have hs : tbl valState sortedR = tbl tileState sortedR := by
+    rw [tbl_valState (by decide) (by decide)]; exact tbl_gridState_ne (by decide)
+  have ht : tbl valState tiledR = tbl tileState tiledR := by
+    rw [tbl_valState (by decide) (by decide)]; exact tbl_gridState_ne (by decide)
+  have he : tbl valState expertsR = tbl tileState expertsR := by
+    rw [tbl_valState (by decide) (by decide)]; exact tbl_gridState_ne (by decide)
+  obtain ⟨-, hDRF, -, hImpl, -, hComp⟩ := consumer_launch (DistState.single valState) 0 fixture
+    ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ sortedR expertsR tiledR ntilesR 1 1 1 1 1 1 1 1 1 1 1 2 2
+    (fun q ik => bufOf valState ⟨"a"⟩ 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val) pe0 (fun _ => 0)
+    symm reach w
+    ⟨by decide, by decide, by decide, by decide, by decide, ⟨by decide, by decide⟩⟩
+    ⟨by
+      intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+      rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> (unfold PlainRegion; decide),
+     by decide⟩
+    (fun _ _ => rfl)
+    (by rw [htbl, tbl_valState (by decide) (by decide), tbl_gridState,
+      if_pos (⟨rfl, rfl⟩ : ntilesR = ntilesR ∧ 0 = 0)] <;> rfl)
+    (by rw [htbl, hs, ht, he]; exact tileState_routing)
+    (by rw [bufOf_congr (hv 0)]; exact gathered_of_buf _ _ _) gsrc
+  refine ⟨hDRF, hComp, fun sched f hrun hdone => ?_⟩
+  have hcell := (hImpl.2 sched f hrun hdone).1
+  have hval : ∀ t : Fin fixture.M, expected fixture
+      (fun q ik => bufOf valState ⟨"a"⟩ 1 1 (finProdFinEquiv (q, ik.1)).val ik.2.val) pe0
+      (wOf ((DistState.single valState).view (gridAgent 0 0)) ⟨"b"⟩ 1 1 1) (fun _ => 0) t 0 =
+        (t.val : ℝ) + 2 := by
+    intro t
+    rw [wOf_congr (hv 0), expected, gemmSum]
+    simp only [show fixture.K = 1 from rfl, Finset.range_one, Finset.sum_singleton, dif_pos Nat.one_pos]
+    rw [← gathered_of_buf fixture pe0 (bufOf valState ⟨"a"⟩ 1 1) (fixture.tokenRow t) ⟨0, Nat.one_pos⟩]
+    simp [bufOf, wOf, memVal_valState_a, memVal_valState_b, Shape.tokenRow, show fixture.topk = 1 from rfl]
+  constructor
+  · have := hcell ⟨0, by decide⟩ 0 (by decide)
+    rw [hval] at this
+    simpa using this
+  · have := hcell ⟨1, by decide⟩ 0 (by decide)
+    rw [hval] at this
+    norm_num at this
+    exact this
+
+#axiomsClean launch_values
+
+/--
+info: Trust assumptions used by launch_values:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions launch_values
+
 
 end VeriTile.Bench.MoeAGGroupGemm.Consumer
