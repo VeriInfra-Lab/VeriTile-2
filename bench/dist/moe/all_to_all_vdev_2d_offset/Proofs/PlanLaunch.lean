@@ -300,6 +300,47 @@ theorem barrierOk_of_filter {roster : Counter → Option (List Agent)} {a : Agen
     refine ⟨members, m, hr, hnd, hmem, hbeq, hprev.imp id fun ⟨m', hm'⟩ => ⟨m', ?_⟩⟩
     exact (List.mem_filter.mp hm').1
 
+/-- An event that writes or waits on counter `c`. -/
+def Touches (e : Event) (c : Counter) : Prop :=
+  e.bump?.map Bump.counter = some c ∨ ∃ cmp n m, e = .wait c cmp n m
+
+/-- Barrier discipline of a concatenation whose second part touches only barrier counters
+the first part never arrives at (per-counter split). -/
+theorem barrierOk_append {roster : Counter → Option (List Agent)} {a : Agent} {xs ys : List Event}
+    (hx : BarrierOk roster a xs) (hy : BarrierOk roster a ys)
+    (hsep : ∀ e ∈ ys, ∀ c, c.IsBarrier → Touches e c → arrivalsIn xs c = 0) :
+    BarrierOk roster a (xs ++ ys) := by
+  intro k e hk c hc
+  by_cases hkx : k < xs.length
+  · rw [List.getElem?_append_left hkx] at hk
+    rw [List.take_append_of_le_length (Nat.le_of_lt hkx)]
+    exact hx k e hk c hc
+  · obtain ⟨j, rfl⟩ : ∃ j, k = xs.length + j := ⟨k - xs.length, by omega⟩
+    rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left] at hk
+    have he : e ∈ ys := List.mem_of_getElem? hk
+    have htk : (xs ++ ys).take (xs.length + j) = xs ++ ys.take j := by simp [List.take_append]
+    have harr : ∀ c, arrivalsIn xs c = 0 → arrivalsIn (xs ++ ys.take j) c = arrivalsIn (ys.take j) c := by
+      intro c h0; simp only [arrivalsIn, List.countP_append] at h0 ⊢; omega
+    obtain ⟨hb, hw⟩ := hy j e hk c hc
+    refine ⟨fun b hbe hbc => ?_, fun cmp n m members hwe hr => ?_⟩
+    · have h0 := hsep e he c hc (.inl (by rw [hbe, ← hbc]; rfl))
+      obtain ⟨ms, mo, hr, hnd, hmem, hbeq, hprev⟩ := hb b hbe hbc
+      refine ⟨ms, mo, hr, hnd, hmem, hbeq, ?_⟩
+      rw [htk, harr c h0]
+      exact hprev.imp id fun ⟨m', hm'⟩ => ⟨m', List.mem_append_right _ hm'⟩
+    · have h0 := hsep e he c hc (.inr ⟨cmp, n, m, hwe⟩)
+      rw [htk, harr c h0]
+      exact hw cmp n m members hwe hr
+
+/-- An event that touches a barrier counter is a barrier event. -/
+theorem isBarEv_of_touches {e : Event} {c : Counter} (hc : c.IsBarrier) (h : Touches e c) :
+    isBarEv e = true := by
+  have hb := (isBarC_iff c).mpr hc
+  rcases h with h | ⟨cmp, n, mo, rfl⟩
+  · obtain ⟨b, hb', rfl⟩ := Option.map_eq_some_iff.mp h
+    simp [isBarEv, hb', hb]
+  · simp [isBarEv, Event.bump?, hb]
+
 /-! ## 4. Well-formed plans and `plan_sound` -/
 
 /-- The events of a list of cuts. -/
@@ -667,6 +708,8 @@ theorem plan_sound {plan : Agent → Option Plan} {symm : RegionName → Bool} {
 
 #axiomsClean copySeg_footprintSound
 #axiomsClean barrierOk_of_filter
+#axiomsClean barrierOk_append
+#axiomsClean isBarEv_of_touches
 #axiomsClean plan_inv
 #axiomsClean plan_sound
 
