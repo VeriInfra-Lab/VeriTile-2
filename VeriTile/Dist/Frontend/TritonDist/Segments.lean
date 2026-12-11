@@ -1364,13 +1364,18 @@ private def RegionFlow.same (a b : RegionFlow) : Bool :=
     a.visitedRegion == b.visitedRegion && a.ordinaryBarrier == b.ordinaryBarrier &&
     eq a.regionLocals b.regionLocals
 
-/-- `for i in range(n)` (one-argument form) whose body has a SIMT region. -/
-private def regionLoop? (raw : Syntax) : Option (Name × TritonExpr × Array Syntax) := do
-  guard (raw.find? isSimtSyntax).isSome
-  match (⟨raw⟩ : TritonStmt) with
-  | `(tritonStmt| for $i:ident in range($n:tritonExpr) { $b:tritonStmt* }) =>
-    some (i.getId, n, b.map (·.raw))
-  | _ => none
+/-- A Python `range` loop: its index, whether the source spells a zero start
+(`range(0, …)`), the expressions of its header and its body. -/
+private def rangeLoop? (raw : Syntax) : Option (Name × Bool × Array TritonExpr × Array Syntax) := do
+  guard (raw.getNumArgs > 3 && raw[0].isAtom && raw[0].getAtomVal.trimAscii.toString == "for" && raw[1].isIdent)
+  let args := raw.getArgs
+  let some open_ := (List.range args.size).find? fun k => k > 1 && args[k]!.isAtom && args[k]!.getAtomVal == "{" | none
+  let header := args.extract 2 open_
+  let some range := header.find? fun a => a.isAtom && a.getAtomVal.trimAscii.toString.startsWith "range(" | none
+  let exprs := header.toList.flatMap fun a =>
+    if a.isAtom then [] else if a.isOfKind nullKind then (a.getArgs.filter (!·.isAtom)).toList else [a]
+  let [body] := (arms raw).toList | none
+  return (raw[1].getId, range.getAtomVal.trimAscii.toString == "range(0,", exprs.toArray.map (⟨·⟩), body)
 
 private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
   let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) | none
@@ -1553,11 +1558,16 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
     -- flow and again from its own end flow, and both forks must agree, so
     -- every iteration emits the same handoffs. After the loop the flow is
     -- the join of zero and one or more trips.
-    if let some (i, bound, body) := regionLoop? raw then
-      if dataControl || !scalarExpr bound ||
-          (flow.dataNames ++ flow.regionLocals ++ flow.aliases).any (usesName · bound.raw) then
+    -- Only loops that the generic case below refuses: a SIMT region or a
+    -- lane alias inside, or a CTA barrier inside on a region path.
+    if let some (i, _, header, body) := rangeLoop? raw then
+     if !hasTidOutsideSimt raw && !flow.regionLocals.any (usesName · raw) &&
+        ((raw.find? isSimtSyntax).isSome || flow.aliases.any (usesName · raw) ||
+          ((raw.find? isCtaBarrier).isSome && flow.visitedRegion)) then
+      if dataControl || !header.all scalarExpr ||
+          (flow.dataNames ++ flow.regionLocals ++ flow.aliases).any (fun n => header.any (usesName n ·.raw)) then
         throwErrorAt raw "TritonDist: region requires launch-determined control"
-      if separator.isSome || flow.ordinaryBarrier then
+      if separator.isSome || ((raw.find? isSimtSyntax).isSome && flow.ordinaryBarrier) then
         throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
       let enter (f : RegionFlow) : RegionFlow := { f with
         aliases := f.aliases.erase i, dataNames := f.dataNames.erase i, regionLocals := f.regionLocals.erase i }
@@ -1566,7 +1576,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       unless c1 == c2 && l1 == l2 && f1.same f2 do
         throwErrorAt raw "TritonDist: region loop requires a loop-invariant region flow"
       cta := cta.push (replaceArms raw #[c1])
-      lanes := lanes.push (replaceArms raw #[l1])
+      if !l1.isEmpty then lanes := lanes.push (replaceArms raw #[l1])
       let joined := flow.join f1
       -- The index is not a launch value after the loop.
       flow := { joined with dataNames := (i :: joined.dataNames).eraseDups }

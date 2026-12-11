@@ -12,12 +12,13 @@ The clause, signed on 2026-12-06 (#183), is quoted in
 documents/dist/PrimitiveSources.md, A14; its source is
 https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097#issuecomment-7438974766 .
 The checked source paths are straight-line code, launch-determined
-branches and CTA loops `for i in range(n)` (one-argument form only) with a
-launch-determined `n` (clause item 4, #1476 Q2 (i)). A loop body is
+branches and CTA loops `for i in range(…)` whose header is
+launch-determined (clause item 4, #1476 Q2 (i)). A loop body is
 path-checked from the loop entry and again from the state at its own end;
 both passes must emit the same body and end in the same state, so every
 iteration is the second one. The continuation is checked after zero trips
-and after one or more; when the two differ, the loop is guarded by `n > 0`.
+and after one or more; when the two differ, the loop is guarded by its
+trip condition (`n > 0` or `a < b`), and refused for a stepped range.
 Other loops containing a scope/barrier are rejected. The existing lane-body uniform-loop check
 still applies inside the helper. CTA early returns are refused, and the A9
 flag must specialize to the literal true. The adapter also conservatively
@@ -31,7 +32,8 @@ namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
 open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms replaceArms
-  sourceNames threadIndexBinding from VeriTile.Dist.Frontend.TritonDist.Segments
+  sourceNames threadIndexBinding rangeLoop?
+  from VeriTile.Dist.Frontend.TritonDist.Segments
 
 open private allWrites from VeriTile.Dist.Frontend.TritonDist.SignedIntegers
 
@@ -118,12 +120,14 @@ private def Flow.same (a b : Flow) : Bool :=
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
     eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
 
-/-- `for i in range(n)`: index, trip bound, body. -/
-private def rangeLoop? (raw : Syntax) : Option (Name × Operand × Array Statement) :=
-  match (⟨raw⟩ : Statement) with
-  | `(tritonStmt| for $i:ident in range($n:tritonExpr) { $b:tritonStmt* }) =>
-    some (i.getId.eraseMacroScopes, n, b)
-  | _ => none
+/-- The condition that a `range` loop runs at least once, when it is a
+single comparison: `range(n)` and `range(0, n)` give `n > 0`, `range(a, b)`
+gives `a < b`. Other forms have none. -/
+private def tripGuard? (zeroStart : Bool) (header : Array Operand) : CheckM (Option Operand) := do
+  match header.toList with
+  | [n] => return some (← `(tritonExpr| ($n:tritonExpr) > 0))
+  | [a, b] => if zeroStart then return none else return some (← `(tritonExpr| ($a:tritonExpr) < ($b:tritonExpr)))
+  | _ => return none
 
 private def missingExit : String :=
   "TritonDist: implicit region requires a closing __syncthreads before CTA work"
@@ -250,9 +254,13 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     -- loop-carried control would otherwise escape the path check.
     if s.pending && !((arms raw).isEmpty) then
       throwErrorAt raw "TritonDist: region requires launch-determined control"
-    if let some (i, n, loopBody) := rangeLoop? raw then
-      if hasScope raw then
-        unless knownScalar s.launch n do
+    if let some (i, zeroStart, header, loopBody) := rangeLoop? raw then
+      -- A header of literals only is unrolled by the control-flow normalizer,
+      -- and the region frontend does not plan the unrolled form: such loops
+      -- keep the refusal below (list cr, cr.1).
+      if hasScope raw && header.any (fun e => !(names e.raw).isEmpty) then
+        let i := i.eraseMacroScopes
+        unless header.all (knownScalar s.launch) do
           throwErrorAt raw "TritonDist: region requires launch-determined control"
         -- The index is launch-determined in each iteration; it is not bound after the loop.
         let enter (t : Flow) : Flow := { t with
@@ -268,7 +276,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           return barrier
         let pass (t : Flow) : CheckM (Array Statement × Flow) := do
           ends.set []
-          let out ← walk ids (enter t) (loopBody.toList.map (·.raw)) close
+          let out ← walk ids (enter t) loopBody.toList close
           let e :: es ← ends.get | throwErrorAt raw "TritonDist: checked loop body has no path"
           return (out, es.foldl Flow.join e)
         let (first, e1) ← pass s
@@ -279,8 +287,10 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         let some_ ← walk ids (leave e1) rest k
         let none_ ← walk ids (leave s) rest k
         if some_.map (·.raw) == none_.map (·.raw) then return #[loop] ++ some_
+        let some guard ← tripGuard? zeroStart header
+          | throwErrorAt raw "TritonDist: checked loop continuation depends on the trip count"
         let taken := #[loop] ++ some_
-        return #[← `(tritonStmt| if ($n:tritonExpr) > 0 { $taken* } else { $none_* })]
+        return #[← `(tritonStmt| if $guard:tritonExpr { $taken* } else { $none_* })]
     if hasScope raw && (gridArgs? raw).isNone then
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit

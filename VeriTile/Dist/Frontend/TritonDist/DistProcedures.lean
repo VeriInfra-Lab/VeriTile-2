@@ -52,6 +52,8 @@ private abbrev Aliases := List (Name × SourceDType)
 private structure Env where
   pointers : Aliases := []
   integers : List Name := []
+  /-- Enclosing `range` loop indices; used only for offset-sum actuals. -/
+  indices : List Name := []
 
 private def integerType : ScalarType → Bool
   | .integer | .i32 | .i64 => Bool.true
@@ -304,12 +306,13 @@ private partial def pointerExpr (env : Env) (v : Operand) : Option SourceDType :
   | `(tritonExpr| $id:ident) => env.pointers.lookup id.getId.eraseMacroScopes
   | `(tritonExpr| ($base:tritonExpr)) => pointerExpr env base
   | `(tritonExpr| $base:tritonExpr + $offset:tritonExpr) =>
-    if integerExpr env offset then pointerExpr env base else none
+    if integerExpr {env with integers := env.indices ++ env.integers} offset then pointerExpr env base else none
   | _ => none
 
 private def Env.eraseWrites (env : Env) (raw : Syntax) : Env :=
   let names := writes raw
-  ⟨env.pointers.filter (fun p => !names.contains p.1), env.integers.filter (!names.contains ·)⟩
+  ⟨env.pointers.filter (fun p => !names.contains p.1), env.integers.filter (!names.contains ·),
+    env.indices.filter (!names.contains ·)⟩
 
 /-- Only a disjoint, effect-free integer tuple may become separate bindings.
 None of the old destinations is used as an operand, so the assignments
@@ -449,10 +452,10 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
         continue
     let alternatives := arms raw
     if !alternatives.isEmpty then
-      -- A `range` loop index is an integer inside its body (#1476 Q3 (a)).
+      -- A `range` loop index is an integer offset inside its body (#1476 Q3 (a)).
       let inner := if raw.getNumArgs > 1 && raw[0].isAtom && raw[1].isIdent &&
           raw[0].getAtomVal.trimAscii.toString == "for" then
-        {env with integers := raw[1].getId.eraseMacroScopes :: env.integers} else env
+        {env with indices := raw[1].getId.eraseMacroScopes :: env.indices} else env
       let lowered ← alternatives.mapM fun a => do
         let (nested,_) ← expandBlock registry constants inner stack Bool.false checked (a.map (fun s => (⟨s⟩ : Statement)))
         return nested.map (·.raw)
