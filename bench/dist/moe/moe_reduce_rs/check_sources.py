@@ -143,6 +143,60 @@ def check_producer_pointers(source, lean):
             assert host_dtype == "torch.int32" and dtype == "i32", (kernel_name, name, dtype, allocation, host_dtype)
 
 
+A2A = "reduce_topk_reduce_scatter_a2a_intra_node_kernel"
+
+
+def check_a2a(kernel, lean, source):
+    """The complete a2a consumer quotation equals the pinned body without its docstring and its
+    pointer alignment hint, with the host's `use_cooperative=True` substituted. Its call
+    signature lists the kernel's pointers, scalars and remaining constexprs in order."""
+    host, = [f for f in ast.parse(source).body if getattr(f, "name", "") == A2A[:-len("_kernel")]]
+    flags = [kw.value for c in ast.walk(host) if isinstance(c, ast.Call) for kw in c.keywords
+             if kw.arg == "use_cooperative"]
+    assert len(flags) == 1 and isinstance(flags[0], ast.Constant) and flags[0].value is True, "host use_cooperative"
+    quoted = lean.split("def a2aConsumerBody", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
+    assert ast.get_docstring(kernel, clean=False) is not None, "expected the a2a kernel docstring"
+    pinned = copy.deepcopy(kernel)
+    barrier, = [c for c in ast.walk(pinned) if isinstance(c, ast.Call) and ast.unparse(c.func) == "barrier_on_this_grid"]
+    assert ast.unparse(barrier.args[1]) == "use_cooperative"
+    barrier.args[1] = ast.Constant(True)
+    hints = [stmt for stmt in ast.walk(pinned) if isinstance(stmt, ast.Assign)
+             and ast.unparse(stmt) == "out_ptr = tl.multiple_of(out_ptr, 16)"]
+    assert len(hints) == 1, "expected one pointer alignment hint"
+    for parent in ast.walk(pinned):
+        if isinstance(parent, (ast.For, ast.If, ast.FunctionDef)) and hints[0] in parent.body:
+            parent.body.remove(hints[0])
+    assert nodes(quoted) == [ast.dump(stmt) for stmt in pinned.body[1:]], "a2aConsumerBody differs from the pinned body"
+    sig = lean.split("def a2aConsumerSig : CallSignature where", 1)[1].split("\n\n", 1)[0]
+    pointers, scalars, constexpr = (re.findall(r'"([^"]+)"', part) for part in
+                                    re.split(r"\n  (?:scalars|constexpr) :=", sig.split("pointers :=", 1)[1]))
+    args = [a.arg for a in kernel.args.args]
+    consts = [a.arg for a in kernel.args.args if a.annotation]
+    assert pointers == [a for a in args if a.endswith("_ptr")], ("a2a pointers", pointers)
+    assert scalars == [a for a in args if a not in consts and not a.endswith("_ptr")], ("a2a scalars", scalars)
+    assert constexpr == [c for c in consts if c != "use_cooperative"], ("a2a constexpr", constexpr)
+
+
+def check_a2a_controls(kernel, lean, source):
+    """Each single edit of the quotation must be rejected."""
+    edits = [("token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope=\"gpu\", semantic=\"acquire\", waitValue=1)",
+              "token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope=\"gpu\", semantic=\"relaxed\", waitValue=1)"),
+             ("  barrier_on_this_grid(grid_barrier_ptr, True)\n", ""),
+             ("barrier_on_this_grid(grid_barrier_ptr, True)", "barrier_on_this_grid(grid_barrier_ptr, False)"),
+             ("output_ptrs = out_ptr + dst_segment", "output_ptrs = out_ptr + src_segment"),
+             ("out_ptr = dl.symm_at(reduced_topk_this_chunk_ptr, peer)",
+              "out_ptr = dl.symm_at(reduced_topk_this_chunk_ptr, rank)"),
+             ('("symm_barrier_ptr", .i64)]', '("symm_barrier_ptr", .i64), ("output_ptr", .fp16)]')]
+    head, tail = lean.split("def a2aConsumerSig", 1)
+    for old, new in edits:
+        assert tail.count(old) == 1, old
+        try:
+            check_a2a(kernel, head + "def a2aConsumerSig" + tail.replace(old, new), source)
+        except AssertionError:
+            continue
+        raise AssertionError(f"a2a control accepted: {old!r}")
+
+
 def check(source, fixed, lean):
     kernels = parse_roots(source)
     assert kernels.keys() == EXPECTED.keys()
@@ -153,6 +207,8 @@ def check(source, fixed, lean):
     for name, (start, stop) in SLICES.items():
         body = lean.split(f"def {name} ", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
         assert nodes(body) == nodes("\n".join(lines[start-1:stop])), name
+    check_a2a(kernels[A2A], lean, source)
+    check_a2a_controls(kernels[A2A], lean, source)
     helper = (ROOT / "VeriTile/Dist/Frontend/TritonExt/SourceHelpers.lean").read_text()
     fn = copy.deepcopy(kernels["swizzle_2d_by_group_n"])
     assert ast.get_docstring(fn, clean=False) is not None, "expected leading swizzle docstring"
@@ -279,6 +335,7 @@ def main():
     fixed = (HERE / "moe_reduce_rs_fixed.py").read_text().split("\n", 3)[3]
     kernels = check(source, fixed, (HERE / "Kernels.lean").read_text())
     print("7 roots, 20 synchronization/token sites, 6 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
+    print("Complete a2a consumer body and signature match the pin; 6 single-edit controls rejected.")
     if args.repair_controls:
         check_repair_controls(fixed)
     if args.whole:
