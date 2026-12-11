@@ -145,9 +145,9 @@ def check_diagnostics(fixture):
     # adapter, so the L170 conditional argument now parses and is selected per
     # rank_in_row route (see check_l170). #1476 Q3 (a) binds the offset-sum
     # actuals at L156 and L158 to fresh aliases, Q2 (i) path-checks the
-    # launch-determined loops at L154, L204 and L279, and the Q1 (b) readings
-    # accept L153/L164 and L293. The first refusal of the complete entry is
-    # now the profiler flag: the checked adapter accepts only a statically
+    # launch-determined loops at L154, L204 and L279, the Q1 (b) readings
+    # accept L164, and repeated `pid == 0` tests take the known arm. The first
+    # refusal of the complete entry is now the profiler flag: the checked adapter accepts only a statically
     # false ENABLE_PROFILING, and the fixture keeps `profiling` a parameter.
     # Pin the exact message.
     expected = "profiler recording requires ENABLE_PROFILING=False"
