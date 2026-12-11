@@ -33,10 +33,109 @@ Words: `flag d s` is word `flags[s]` of rank `d` (`signal_pad_ptr + s` on rank `
 D2:237 `barrier_ptr = signal_pad_ptr`). Rank `r` publishes into `flag t r` and consumes
 `flag r t`.
 
-**Proved here (`comp_structural`).** The component is `Meta.Structural`: footprint-sound
-segments of CTA 0, CAS-shaped groups, no grid-counter event, no `delivered` write, no transfer,
-and barrier discipline of CTA 0's whole prefix under the roster `[cta r 0]` of its own
-`phase (cta r 0) 0` barrier. -/
+**Proved here.** `comp_behaves`: the component meets `Meta.Behaves` for every `P`, `reach` and
+`w`, so the fixed part's `d2_noFault`, `d2_drf` and `d2_completes` apply to it:
+
+- `comp_structural`: footprint-sound segments of CTA 0, CAS-shaped groups, no grid-counter
+  event, no `delivered` write, no transfer, and barrier discipline of CTA 0's whole prefix under
+  the roster `[cta r 0]` of its own `phase (cta r 0) 0` barrier.
+- `comp_writesIn`: the component writes `flag` words, the exchange's `out_splits` and
+  `source_offset` cells and the scan's `local_split_offset` cells, all `MetaCell`.
+- `comp_noFault`, `comp_progress`: no component position faults, and from every reachable
+  configuration the component can finish. The flag words hold publications minus consumptions
+  (`PadInv`), and the counts of both ranks never both block (`no_deadlock`).
+- `comp_drfWithin`: flag accesses are atomic with system scope; the exchanges of two ranks write
+  disjoint cells (`exchange_writes_exactly_once`); the exchange of rank `r'` happens before the
+  scan of rank `t` through K11's second call: program order to `r'`'s round-2 publication into
+  `flag t r'`, reads-from (`readsFrom_flag`, `HistInv`) into `t`'s round-2 consumption wait, and
+  program order to the scan (`chain_any`).
+- `comp_before`: the same chains, ending at the first grid arrival (`chain_pub`, `chain_any`).
+- `comp_completes`, `p1_completes`: a completed race-free run exists (concrete instance `P1`).
+- Must-fail mutations: `compStore_not_behaves` (a store to `in_splits[0]` breaks `writesIn`),
+  `compLoad_not_behaves` (a load of the other rank's non-symmetric `local_split_offset[0]`
+  faults in the initial configuration). -/
+
+/-! ## Source quotations
+
+The lines this program transcribes, byte-checked by `check_sources.py` together with the
+component's definitions (`flag` through `comp`, section 2). K11 is the pinned helper
+`common_ops.py:145–168` at the commit of D2 (the copy checked by T05,
+`bench/dist/tutorials/T05/common_ops_k11.py`); `local_rank = rank` at both of D2's calls, so
+`local_rank_offset = 0` and thread `t` publishes into `flags[rank]` of rank `t`.
+
+k11 common_ops.py:158-168
+```python
+    with dl.simt_exec_region() as (thread_idx, block_size):
+        local_rank_offset = rank - local_rank
+        if thread_idx < local_world_size:  # thread_idx => local_rank
+            remote_ptr = dl.symm_at(symm_flag_ptr + local_rank, thread_idx + local_rank_offset)
+            while atomic_cas(remote_ptr, 0, 1, "sys", "release") != 0:
+                pass
+
+        if thread_idx < local_world_size:  # thread_idx => local_rank
+            while (atomic_cas(symm_flag_ptr + thread_idx, 1, 0, "sys", "acquire") != 1):
+                pass
+        __syncthreads()
+```
+pinned D2:179-199
+```python
+    with dl.simt_exec_region() as (thread_idx, threads_per_block):
+        for idx in range(thread_idx, nsplits, threads_per_block):
+            if rank_in_row:
+                peer_off = idx // num_expert_per_rank
+                peer = (rank + peer_off) % world_size
+                e = idx % num_expert_per_rank
+                dst_offset = e * world_size + rank
+                ld_idx = peer * num_expert_per_rank + e
+            else:
+                peer = idx % world_size
+                e = idx // world_size
+                dst_offset = rank * num_expert_per_rank + e
+                ld_idx = idx
+            split_val = ld(in_splits + ld_idx)
+            offset_val = ld(in_offset + ld_idx)
+            remote_out_splits = dl.symm_at(out_splits, peer)
+            remote_source_offset = dl.symm_at(source_offset, peer)
+            st(remote_out_splits + dst_offset, split_val)
+            st(remote_source_offset + dst_offset, offset_val)
+
+    barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)
+```
+pinned D2:237-237
+```python
+    barrier_ptr = signal_pad_ptr
+```
+pinned D2:242-256
+```python
+    if pid == 0:
+        barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, barrier_ptr)
+
+        profiler = profiler.record(is_start=True, task_type=0)
+        exchange_split_offset_2d_intra_node(
+            in_splits_offsets,
+            out_splits_offsets,
+            partial_sum_ptr,
+            barrier_ptr,
+            num_expert_per_rank,
+            rank_in_row=rank_in_row,
+            has_input_off=has_input_off,
+            extra_barrier=False,
+            num_warps=num_warps,
+        )  # this kernel has a barrier after exchange
+```
+pinned D2:260-268
+```python
+        single_block_prefix_sum_kernel_scan_scan(
+            out_splits,
+            partial_sum_ptr,
+            local_split_offset,  # as the output
+            N,
+            M,  # important: now `M` is the minor size after transpose
+            num_warps=num_warps,
+            MAJOR_ALIGN=MAJOR_ALIGN,
+        )
+```
+-/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.Collapsed
 open VeriTile.Dist VeriTile.Triton PlanLaunch OffsetLayout LaunchModel FixedPart
