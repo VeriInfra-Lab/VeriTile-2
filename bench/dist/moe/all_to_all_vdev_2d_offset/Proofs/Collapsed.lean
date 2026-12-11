@@ -597,6 +597,9 @@ theorem flag_ne {d s d' s' : Fin 2} (h : ¬ (d = d' ∧ s = s')) : flag d s ≠ 
   simp only [flag, Addr.mk.injEq, Space.global.injEq] at he
   exact ⟨Fin.ext he.1, Fin.ext he.2.2⟩
 
+theorem flag_inj {d s d' s' : Fin 2} (h : flag d s = flag d' s') : d = d' ∧ s = s' := by
+  by_contra hne; exact flag_ne hne h
+
 theorem cta0_eq {r r' : Fin 2} : cta r 0 = cta r' 0 ↔ r = r' := by
   constructor
   · intro h; simp only [cta, Agent.cta.injEq, Cta.mk.injEq] at h; exact Fin.ext h.1
@@ -634,14 +637,17 @@ theorem conS_eq {r t r' t' : Fin 2} : conS r t = conS r' t' ↔ r = r' ∧ t = t
 @[simp] theorem conE_ne_conS (r t r' t' : Fin 2) : (conE r t = conS r' t') ↔ False := by
   simp [conE, conS, emitE]
 
-/-- An emission that writes no memory word. -/
+/-- An emission that touches no memory word. -/
 def NoPad (x : Emission) : Prop :=
-  (∀ b, x.event = .bump b → ∀ p, b.counter ≠ .word p) ∧ ∀ k p m, x.event ≠ .access k p m
+  (∀ b, x.event = .bump b → ∀ p, b.counter ≠ .word p) ∧ (∀ k p m, x.event ≠ .access k p m) ∧
+    ∀ p cmp n m, x.event ≠ .wait (.word p) cmp n m
 
 theorem noPad_ne_pubS {x : Emission} (h : NoPad x) (s d : Fin 2) : x ≠ pubS s d := by
   rintro rfl; exact h.1 _ rfl _ rfl
 theorem noPad_ne_conS {x : Emission} (h : NoPad x) (s d : Fin 2) : x ≠ conS s d := by
   rintro rfl; exact h.1 _ rfl _ rfl
+theorem noPad_ne_conE {x : Emission} (h : NoPad x) (s d : Fin 2) : x ≠ conE s d := by
+  rintro rfl; exact h.2.2 _ _ _ _ rfl
 
 theorem fireGroup_noPad {l : Launch Nat} {a : Agent} {s f : Machine} {xs vs}
     (g : FireGroup l a s xs f vs) : (∀ x ∈ xs, NoPad x) →
@@ -651,7 +657,7 @@ theorem fireGroup_noPad {l : Launch Nat} {a : Agent} {s f : Machine} {xs vs}
   | @cons s x mem pending v xs final vs _ _ _ fire _ ih =>
     intro hx
     obtain ⟨h1, h2⟩ := ih (fun y hy => hx y (List.mem_cons_of_mem _ hy))
-    obtain ⟨hb, hacc⟩ := hx x (List.mem_cons_self ..)
+    obtain ⟨hb, hacc, -⟩ := hx x (List.mem_cons_self ..)
     have hmem : mem = s.mem := by
       cases fire with
       | load => rfl
@@ -778,7 +784,7 @@ theorem group_cases {init : DistState} {sched : Schedule} {f : Config Nat}
         have he' : e ∈ barEvs r 1 ∨ e ∈ barEvs r 2 := List.mem_append.mp he
         rcases he' with he' | he' <;> rcases barEvs_cases he' with rfl | rfl <;>
           exact ⟨fun b hb p => by simp [emitE] at hb <;> subst hb <;> simp [ctaBar],
-            fun k p m => by simp [emitE]⟩
+            fun k p m => by simp [emitE], fun p cmp n m => by simp [emitE, ctaBar]⟩
     · obtain ⟨htl, hh⟩ := mainSteps_group P r pid _ hs
       refine .inr (.inr ?_)
       rw [htl]
@@ -786,7 +792,7 @@ theorem group_cases {init : DistState} {sched : Schedule} {f : Config Nat}
       simp only [List.mem_singleton] at hx; subst hx
       rcases hh with h | ⟨n, h⟩ | ⟨j, h⟩ | h <;> rw [h] <;>
         exact ⟨fun b hb p => by simp [emitE] at hb <;> subst hb <;> simp [gridArrive, gridBar],
-          fun k p m => by simp [emitE]⟩
+          fun k p m => by simp [emitE], fun p cmp n m => by simp [emitE, gridBar]⟩
 
 theorem padInv_step {init : DistState} {sched : Schedule} {s u : Config Nat} {c : Choice}
     (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched s)
@@ -1212,7 +1218,7 @@ theorem main_noPad (r : Fin 2) {x : Emission} (hx : x ∈ flat (mainSteps P r 0 
   simp only [Step.emits, htl, List.mem_singleton] at hxst; subst hxst
   rcases hh with h | ⟨n, h⟩ | ⟨j, h⟩ | h <;> rw [h] <;>
     exact ⟨fun b hb p => by simp [emitE] at hb <;> subst hb <;> simp [gridArrive, gridBar],
-      fun k p m => by simp [emitE]⟩
+      fun k p m => by simp [emitE], fun p cmp n m => by simp [emitE, gridBar]⟩
 
 /-- The counts of a reachable configuration, by CTA 0's number of emissions. -/
 theorem counts {init : DistState} {sched : Schedule} {f : Config Nat}
@@ -1581,6 +1587,673 @@ theorem comp_progress {init : DistState} (hpre : D2Pre P init) {sched : Schedule
 
 end progress
 
+/-! ## 8. Reads-from on the flag words -/
+
+section rf
+variable {P : Params} {reach : ShmemReach} {w : CellWrites}
+
+theorem conE_eq {r t r' t' : Fin 2} : conE r t = conE r' t' ↔ r = r' ∧ t = t' := by
+  constructor
+  · intro h
+    simp only [conE, emitE, Emission.mk.injEq, Event.wait.injEq, Counter.word.injEq] at h
+    by_contra hne
+    exact flag_ne hne h.2.1.1
+  · rintro ⟨rfl, rfl⟩; rfl
+@[simp] theorem pubE_ne_conE (r t r' t' : Fin 2) : (pubE r t = conE r' t') ↔ False := by
+  simp [pubE, conE, emitE]
+@[simp] theorem pubS_ne_conE (r t r' t' : Fin 2) : (pubS r t = conE r' t') ↔ False := by
+  simp [pubS, conE, emitE]
+@[simp] theorem conS_ne_conE (r t r' t' : Fin 2) : (conS r t = conE r' t') ↔ False := by
+  simp [conS, conE, emitE]
+
+/-- The history facts behind the reads-from edges: each consumption wait read `1`, and right
+after each publication the word held `1`. -/
+structure HistInv (h : History) : Prop where
+  conFire : ∀ i (d s : Fin 2), h[i]? = some (.issued (cta d 0) (conE d s)) →
+    pubs (h.take i) s d = cons (h.take i) d s + 1
+  pubDone : ∀ i (d s : Fin 2), h[i]? = some (.issued (cta s 0) (pubS s d)) →
+    pubs (h.take (i + 1)) s d = cons (h.take (i + 1)) d s + 1
+
+theorem hist_ext {h new : History} {i : Nat} {o : Occurrence} (hi : (h ++ new)[i]? = some o) :
+    (h[i]? = some o ∧ (h ++ new).take i = h.take i ∧ (h ++ new).take (i + 1) = h.take (i + 1)) ∨
+      ∃ k, i = h.length + k ∧ new[k]? = some o := by
+  by_cases hlt : i < h.length
+  · left
+    rw [List.getElem?_append_left hlt] at hi
+    exact ⟨hi, List.take_append_of_le_length (by omega), List.take_append_of_le_length (by omega)⟩
+  · right
+    rw [List.getElem?_append_right (by omega)] at hi
+    exact ⟨i - h.length, by omega, hi⟩
+
+theorem histInv_step {init : DistState} {sched : Schedule} {s u : Config Nat} {c : Choice}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched s)
+    (pi : PadInv s.mem s.history) (hi : HistInv s.history)
+    (mv : step (d2Launch P (comp P) reach w) s c u) : HistInv u.history := by
+  have pu := padInv_step run pi mv
+  -- the history after the step and what it appends
+  obtain ⟨new, hnew, hcases⟩ : ∃ new, u.history = s.history ++ new ∧
+      ((∀ o ∈ new, ∀ b x, o ≠ .issued b x) ∨
+       (∃ r v, new = [.issued (cta r 0) (pubE r v), .issued (cta r 0) (pubS r v)] ∧
+          u.mem = w.put s.mem (flag v r) (.of .nat 1)) ∨
+       (∃ r v, new = [.issued (cta r 0) (conE r v), .issued (cta r 0) (conS r v)] ∧
+          (s.mem.cell (flag r v)).readAs .nat = some 1) ∨
+       (∃ (a : Agent) (xs : List Emission), new = xs.map (Occurrence.issued a) ∧ ∀ x ∈ xs, NoPad x)) := by
+    cases mv with
+    | segment => exact ⟨_, rfl, .inl (by simp)⟩
+    | deliver => exact ⟨_, rfl, .inl (by simp)⟩
+    | @fire a h t k final values atPC owned events =>
+      rcases group_cases run atPC with ⟨r, v, rfl, rfl, rfl⟩ | ⟨r, v, rfl, rfl, rfl⟩ | hno
+      · obtain ⟨-, hmem, hhist⟩ := fireGroup_cas events
+        exact ⟨_, hhist, .inr (.inl ⟨r, v, rfl, hmem⟩)⟩
+      · obtain ⟨hread, -, hhist⟩ := fireGroup_cas events
+        exact ⟨_, hhist, .inr (.inr (.inl ⟨r, v, rfl, hread⟩))⟩
+      · obtain ⟨-, hhist⟩ := fireGroup_noPad events hno
+        exact ⟨_, hhist, .inr (.inr (.inr ⟨a, _, rfl, hno⟩))⟩
+  have hlen : u.history.length = s.history.length + new.length := by rw [hnew]; simp
+  refine ⟨fun i d e he => ?_, fun i d e he => ?_⟩
+  · rw [hnew] at he ⊢
+    rcases hist_ext he with ⟨h1, h2, -⟩ | ⟨k, rfl, hk⟩
+    · rw [h2]; exact hi.conFire i d e h1
+    · rcases hcases with hn | ⟨r, v, rfl, -⟩ | ⟨r, v, rfl, hread⟩ | ⟨a, xs, rfl, hno⟩
+      · exact absurd rfl (hn _ (List.mem_of_getElem? hk) _ _)
+      · obtain ⟨hk2, hk⟩ := List.getElem?_eq_some_iff.mp hk
+        simp only [List.length_cons, List.length_nil] at hk2
+        interval_cases k <;> simp at hk
+      · obtain ⟨hk2, hk⟩ := List.getElem?_eq_some_iff.mp hk
+        simp only [List.length_cons, List.length_nil] at hk2
+        interval_cases k
+        · simp only [List.getElem_cons_zero, Occurrence.issued.injEq] at hk
+          obtain ⟨h1, h2⟩ := conE_eq.mp hk.2
+          subst r; subst v
+          rw [Nat.add_zero, show (s.history ++ [Occurrence.issued (cta d 0) (conE d e),
+            .issued (cta d 0) (conS d e)]).take s.history.length = s.history by simp]
+          have hv := pi.val d e
+          rw [hread, Option.some.injEq] at hv
+          rw [Nat.add_comm]; exact (Nat.sub_eq_iff_eq_add (pi.lo d e)).mp hv.symm
+        · simp at hk
+      · simp only [List.getElem?_map, Option.map_eq_some_iff, Occurrence.issued.injEq] at hk
+        obtain ⟨x, hx, -, rfl⟩ := hk
+        exact absurd rfl (noPad_ne_conE (hno _ (List.mem_of_getElem? hx)) d e)
+  · rw [hnew] at he ⊢
+    rcases hist_ext he with ⟨h1, -, h3⟩ | ⟨k, rfl, hk⟩
+    · rw [h3]; exact hi.pubDone i d e h1
+    · rcases hcases with hn | ⟨r, v, rfl, hmem⟩ | ⟨r, v, rfl, -⟩ | ⟨a, xs, rfl, hno⟩
+      · exact absurd rfl (hn _ (List.mem_of_getElem? hk) _ _)
+      · obtain ⟨hk2, hk⟩ := List.getElem?_eq_some_iff.mp hk
+        simp only [List.length_cons, List.length_nil] at hk2
+        interval_cases k
+        · simp at hk
+        · simp only [List.getElem_cons_succ, List.getElem_cons_zero, Occurrence.issued.injEq] at hk
+          obtain ⟨h1, h2⟩ := pubS_eq.mp hk.2
+          subst r; subst v
+          rw [show s.history.length + 1 + 1 = (s.history ++ [Occurrence.issued (cta e 0) (pubE e d),
+            .issued (cta e 0) (pubS e d)]).length by simp, List.take_length, ← hnew]
+          have hv := pu.val d e
+          rw [hmem, w.read_same, MemCell.readAs_of_same, Option.some.injEq] at hv
+          rw [Nat.add_comm]; exact (Nat.sub_eq_iff_eq_add (pu.lo d e)).mp hv.symm
+      · obtain ⟨hk2, hk⟩ := List.getElem?_eq_some_iff.mp hk
+        simp only [List.length_cons, List.length_nil] at hk2
+        interval_cases k <;> simp at hk
+      · simp only [List.getElem?_map, Option.map_eq_some_iff, Occurrence.issued.injEq] at hk
+        obtain ⟨x, hx, -, rfl⟩ := hk
+        exact absurd rfl (noPad_ne_pubS (hno _ (List.mem_of_getElem? hx)) e d)
+
+theorem histInv_run {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f) :
+    HistInv f.history := by
+  have go : ∀ {s u : Config Nat} {cs}, Run (d2Launch P (comp P) reach w) s cs u →
+      ∀ {sched0}, Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched0 s →
+      HistInv s.history → HistInv u.history := by
+    intro s u cs r
+    induction r with
+    | nil => exact fun _ h => h
+    | cons first _ ih =>
+      exact fun r0 h => ih (run_snoc r0 first) (histInv_step r0 (padInv_run hpre r0) h first)
+  exact go run (.nil _) ⟨fun i d s h => by simp [Launch.initial] at h,
+    fun i d s h => by simp [Launch.initial] at h⟩
+
+theorem pubs_mono (h : History) (s d : Fin 2) {a b : Nat} (hab : a ≤ b) :
+    pubs (h.take a) s d ≤ pubs (h.take b) s d := by
+  unfold pubs
+  exact ((List.IsPrefix.filterMap _ (List.take_prefix_take_left hab)).sublist).countP_le
+
+theorem cons_mono (h : History) (d s : Fin 2) {a b : Nat} (hab : a ≤ b) :
+    cons (h.take a) d s ≤ cons (h.take b) d s := by
+  unfold cons
+  exact ((List.IsPrefix.filterMap _ (List.take_prefix_take_left hab)).sublist).countP_le
+
+theorem pubs_at {h : History} {i : Nat} {s d : Fin 2} (hi : h[i]? = some (.issued (cta s 0) (pubS s d))) :
+    pubs (h.take (i + 1)) s d = pubs (h.take i) s d + 1 := by
+  unfold pubs; rw [progEmits_issued hi]; simp
+
+theorem cons_at {h : History} {i : Nat} {d s : Fin 2} (hi : h[i]? = some (.issued (cta d 0) (conS d s))) :
+    cons (h.take (i + 1)) d s = cons (h.take i) d s + 1 := by
+  unfold cons; rw [progEmits_issued hi]; simp
+
+/-- Who writes a flag word: its publisher's set and its consumer's set. -/
+theorem flag_writer {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {i : Nat} {o : Occurrence} (hi : f.history[i]? = some o) {d s : Fin 2} {kind : AccessKind} {m : Mode}
+    (hacc : o.access (flag d s) kind m) (hk : kind.writes = Bool.true) :
+    o = .issued (cta s 0) (pubS s d) ∨ o = .issued (cta d 0) (conS d s) := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  cases o with
+  | segment a R W =>
+    obtain ⟨pl, pc, σ, hpl, -, -, -, hW⟩ := segInv_run (plan_ok P (comp P) (comp_sound P)) run i a R W hi
+    have hw : flag d s ∈ W := by
+      cases kind <;> cases m <;> simp [Occurrence.access, AccessKind.writes] at hacc hk ⊢ <;> exact hacc
+    have hseg : segAt pl pc = ((d2Launch P (comp P) reach w).program a).segment pc := by
+      rw [seg_eq, hpl]; rfl
+    rw [hW, hseg] at hw
+    exact absurd hw (flag_not_seg a pc σ d s)
+  | delivered a t st =>
+    obtain ⟨r, pid, k, x, -, -, rfl, -⟩ := delivered_classify (comp_structural P) run hi
+    rcases complete_access hacc with ⟨-, hq⟩ | ⟨rfl, -⟩
+    · simp [getT, recvCell, flag] at hq
+    · simp [AccessKind.writes] at hk
+  | issued b x =>
+    have hxb := owner_issued inv hi
+    obtain ⟨pl, hpl, hxf⟩ := issued_mem_flat inv hi
+    cases hb : ctaOf b with
+    | none => rw [comp_lane hb] at hpl; cases hpl
+    | some rp =>
+      obtain ⟨r, pid⟩ := rp
+      obtain rfl := ctaOf_eq_some hb
+      rw [plan_cta] at hpl; cases hpl
+      simp only [Occurrence.access] at hacc
+      rcases List.mem_append.mp (by simpa [flat] using hxf :
+          x ∈ flat (pre (comp P) r pid) ++ flat (mainSteps P r pid (first (comp P) r pid))) with hx | hx
+      · have hpid : pid = 0 := by by_contra h; simp [pre, h, flat] at hx
+        subst hpid
+        rw [show pre (comp P) r 0 = (comp P).cta0 r by simp [pre], flat_cta0] at hx
+        simp only [emList, barEvs, VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events,
+          List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.mem_cons,
+          List.not_mem_nil, or_false] at hx
+        rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+            rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+          simp only [pubE, pubS, conE, conS, emitE, Event.accesses, Bump.accesses, SignalOp.kind,
+            List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hacc <;>
+          obtain ⟨rfl, h1, -⟩ := hacc <;>
+          simp only [AccessKind.writes, Bool.false_eq_true] at hk <;>
+          obtain ⟨rfl, rfl⟩ := flag_inj h1 <;> simp
+      · obtain ⟨-, he⟩ := main_emit hx
+        rcases he with he | ⟨c, n, mo, he, hc⟩ | ⟨k, -, he⟩ <;> rw [he] at hacc
+        · simp [Event.accesses, Bump.accesses, gridArrive, gridBar] at hacc
+        · cases c with
+          | word p => exact absurd rfl (hc p)
+          | _ => simp [Event.accesses] at hacc
+        · simp [Event.accesses, getT] at hacc
+
+end rf
+
+/-! ## 9. Happens-before chains and `before` -/
+
+section hb
+variable {P : Params} {reach : ShmemReach} {w : CellWrites}
+
+/-- **Reads-from.** A consumption wait reads the publication that brought its word to `1`. -/
+theorem readsFrom_flag {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {d s : Fin 2} {i1 i2 : Nat}
+    (h1 : f.history[i1]? = some (.issued (cta s 0) (pubS s d)))
+    (h2 : f.history[i2]? = some (.issued (cta d 0) (conE d s)))
+    (hm : pubs (f.history.take (i1 + 1)) s d = cons (f.history.take i2) d s + 1) :
+    i1 < i2 ∧ ReadsFrom f.history i1 i2 (.word (flag d s)) := by
+  have hist := histInv_run hpre run
+  have hc2 := hist.conFire i2 d s h2
+  have hd1 := hist.pubDone i1 d s h1
+  have hp1 := pubs_at h1
+  have hlt : i1 < i2 := by
+    by_contra hge
+    have := pubs_mono f.history s d (show i2 ≤ i1 by omega)
+    omega
+  refine ⟨hlt, ⟨hlt, fun k x hk1 hk2 hx => ?_, by simp [Counter.IsBarrier]⟩⟩
+  simp only [Occurrence.extendsRelease]
+  intro kind m hacc hw
+  exfalso
+  rcases flag_writer run hx hacc hw with rfl | rfl
+  · have := pubs_at hx
+    have := pubs_mono f.history s d (show i1 + 1 ≤ k by omega)
+    have := pubs_mono f.history s d (show k + 1 ≤ i2 by omega)
+    omega
+  · have := cons_at hx
+    have := cons_mono f.history d s (show i1 + 1 ≤ k by omega)
+    have := cons_mono f.history d s (show k + 1 ≤ i2 by omega)
+    omega
+
+theorem hb_sync {h : History} {q : Addr} {d s : Fin 2} {i1 i2 : Nat}
+    (h1 : h[i1]? = some (.issued (cta s 0) (pubS s d)))
+    (h2 : h[i2]? = some (.issued (cta d 0) (conE d s)))
+    (rf : ReadsFrom h i1 i2 (.word (flag d s))) : HB (d2Launch P (comp P) reach w) h q i1 i2 :=
+  SyncEdge.hb_of_readsFrom (rel := (cta s 0, (pubS s d).event)) (acq := (cta d 0, (conE d s).event))
+    ⟨_, _, _, rfl, rfl, ⟨rfl, rfl, trivial, trivial⟩⟩
+    (by simp [h1, Occurrence.event?, pubS, emitE]) (by simp [h2, Occurrence.event?, conE, emitE]) rfl rf
+
+theorem hb_po' {h : History} {q : Addr} {i j : Nat} {x y : Occurrence} {a : Agent}
+    (hx : h[i]? = some x) (hy : h[j]? = some y) (hij : i < j) (px : x.program? = some a)
+    (py : y.program? = some a) : HB (d2Launch P (comp P) reach w) h q i j :=
+  .single ⟨x, y, hx, hy, hij, .inl ⟨a, px, py⟩⟩
+
+/-- The emission an agent issues at its `n`-th issue, and its position. -/
+theorem nth_issue {h : History} {a : Agent} {n i : Nat} (hn : n < (progEmits (h.take i) a).length) :
+    ∃ v < i, ∃ x, h[v]? = some (.issued a x) ∧ (progEmits (h.take i) a)[n]? = some x ∧
+      progEmits (h.take v) a = (progEmits (h.take i) a).take n := by
+  classical
+  have hex : ∃ v, n < (progEmits (h.take v) a).length := ⟨i, hn⟩
+  have hv : n < (progEmits (h.take (Nat.find hex)) a).length := Nat.find_spec hex
+  have hvi : Nat.find hex ≤ i := Nat.find_min' hex hn
+  obtain ⟨v, hveq⟩ : ∃ v, Nat.find hex = v + 1 := by
+    rcases Nat.eq_zero_or_pos (Nat.find hex) with h0 | h0
+    · rw [h0] at hv; simp [progEmits] at hv
+    · exact ⟨Nat.find hex - 1, by omega⟩
+  have hw : ¬ n < (progEmits (h.take v) a).length := Nat.find_min hex (by omega)
+  rw [hveq] at hv hvi
+  rw [progEmits_take_succ] at hv
+  cases hvo : h[v]? with
+  | none => simp [hvo] at hv; omega
+  | some o =>
+    cases o with
+    | segment => simp [hvo] at hv; omega
+    | delivered => simp [hvo] at hv; omega
+    | issued b x =>
+      by_cases hb : b = a
+      · subst hb
+        simp only [hvo, if_true, List.length_append, List.length_singleton] at hv
+        have hlen : (progEmits (h.take v) b).length = n := by omega
+        have hpre : progEmits (h.take v) b ++ [x] <+: progEmits (h.take i) b := by
+          rw [← progEmits_issued hvo]
+          exact List.IsPrefix.filterMap _ (List.take_prefix_take_left hvi)
+        obtain ⟨t, ht⟩ := hpre
+        refine ⟨v, by omega, x, hvo, ?_, ?_⟩
+        · rw [← ht, List.append_assoc, List.getElem?_append_right (by omega), hlen]; simp
+        · rw [← ht, List.append_assoc, List.take_append_of_le_length (by omega), ← hlen]; simp
+      · simp [hvo, hb] at hv; omega
+
+theorem low_prefix {L E M : List Emission} (hp : L <+: E ++ M) (hl : E.length ≤ L.length) {n : Nat}
+    (hn : n ≤ E.length) : L.take n = E.take n ∧ (n < E.length → L[n]? = E[n]?) := by
+  rw [List.prefix_iff_eq_take] at hp
+  have hL : L = E ++ M.take (L.length - E.length) := by
+    conv_lhs => rw [hp]
+    rw [List.take_append, List.take_of_length_le hl]
+  constructor
+  · rw [hL, List.take_append_of_le_length hn]
+  · intro hlt; rw [hL, List.getElem?_append_left hlt]
+
+theorem pe_prefix {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    (r : Fin 2) (i : Nat) :
+    progEmits (f.history.take i) (cta r 0) <+: emList r ++ flat (mainSteps P r 0 (scanSeg P r)) := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  have := (progEmits_take_prefix f.history (cta r 0) i).trans (progEmits_prefix_flat inv (plan_cta P (comp P) r 0))
+  change _ <+: flat (ctaSteps P (comp P) r 0) at this
+  rwa [flat_ctaSteps] at this
+
+/-- The counts in a prefix of the history, by CTA 0's number of emissions there. -/
+theorem counts_take {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    (r t : Fin 2) (i : Nat) :
+    pubs (f.history.take i) r t = PF t (progEmits (f.history.take i) (cta r 0)).length ∧
+      cons (f.history.take i) r t = CF t (progEmits (f.history.take i) (cta r 0)).length := by
+  have hp := pe_prefix run r i
+  rw [List.prefix_iff_eq_take] at hp
+  have key : ∀ q : Emission → Bool, (∀ x ∈ flat (mainSteps P r 0 (scanSeg P r)), q x = Bool.false) →
+      (progEmits (f.history.take i) (cta r 0)).countP q =
+        ((emList r).take (progEmits (f.history.take i) (cta r 0)).length).countP q := by
+    intro q hq
+    conv_lhs => rw [hp]
+    rw [List.take_append, List.countP_append]
+    simp only [Nat.add_eq_left, List.countP_eq_zero]
+    intro x hx; rw [hq x (List.mem_of_mem_take hx)]; simp
+  refine ⟨?_, ?_⟩
+  · unfold pubs
+    rw [key _ (fun x hx => by simpa using noPad_ne_pubS (main_noPad r hx) r t), emList_pubS]
+  · unfold cons
+    rw [key _ (fun x hx => by simpa using noPad_ne_conS (main_noPad r hx) r t), emList_conS]
+
+theorem emList_no_grid (r : Fin 2) : ∀ x ∈ emList r, x.event ≠ .bump (gridArrive r) := by
+  intro x hx
+  simp only [emList, barEvs, VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events,
+    List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.mem_cons,
+    List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    simp [pubE, pubS, conE, conS, emitE, gridArrive, gridBar, ctaBar]
+
+/-- At its first grid arrival, CTA 0 has issued its whole component. -/
+theorem first_len {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {r : Fin 2} {j : Nat} (hj : FirstArrival f.history r j) :
+    20 ≤ (progEmits (f.history.take j) (cta r 0)).length ∧
+      ∃ y, f.history[j]? = some y ∧ y.program? = some (cta r 0) := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  obtain ⟨o, ho, hoe⟩ := Option.bind_eq_some_iff.mp hj.1
+  cases o with
+  | segment => simp [Occurrence.event?] at hoe
+  | delivered => simp [Occurrence.event?] at hoe
+  | issued b x =>
+    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hoe
+    have hxb := owner_issued inv ho
+    have hb : b = cta r 0 := hxb.symm.trans hoe.1
+    subst hb
+    refine ⟨?_, _, ho, rfl⟩
+    have hat := issued_at inv (plan_cta P (comp P) r 0) ho
+    change (flat (ctaSteps P (comp P) r 0))[_]? = _ at hat
+    rw [flat_ctaSteps] at hat
+    by_contra hlt
+    rw [List.getElem?_append_left (by rw [len_emList]; omega)] at hat
+    exact emList_no_grid r x (List.mem_of_getElem? hat) hoe.2
+
+theorem pubS_at {r t : Fin 2} {n : Nat} (h : (emList r)[n]? = some (pubS r t)) :
+    n = 1 + 2 * t.val ∨ n = 11 + 2 * t.val := by
+  have hn : n < 20 := by have := (List.getElem?_eq_some_iff.mp h).1; rwa [len_emList] at this
+  fin_cases t <;> interval_cases n <;>
+    simp [emList, pubE, pubS, conE, conS, emitE, barEvs, flag,
+      VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events] at h ⊢
+
+theorem emList_conE (r t : Fin 2) (m : Nat) (hm : m < 2) :
+    (emList r)[4 + 2 * t.val + 10 * m]? = some (conE r t) := by
+  fin_cases t <;> interval_cases m <;>
+    simp [emList, barEvs, VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events]
+
+theorem emList_pubS_at (r t : Fin 2) (m : Nat) (hm : m < 2) :
+    (emList r)[1 + 2 * t.val + 10 * m]? = some (pubS r t) := by
+  fin_cases t <;> interval_cases m <;>
+    simp [emList, barEvs, VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events]
+
+/-- The `m`-th consumption of `flag t s` (round `m + 1`) is issued before every position by which
+CTA 0 of rank `t` has issued its component. -/
+theorem con_before {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {t s : Fin 2} {m : Nat} (hm : m < 2) {jt : Nat}
+    (hjt : 20 ≤ (progEmits (f.history.take jt) (cta t 0)).length) :
+    ∃ v < jt, f.history[v]? = some (.issued (cta t 0) (conE t s)) ∧
+      cons (f.history.take v) t s = m ∧
+      (progEmits (f.history.take v) (cta t 0)).length = 4 + 2 * s.val + 10 * m := by
+  have hn : 4 + 2 * s.val + 10 * m < 20 := by have := s.isLt; omega
+  obtain ⟨v, hv, x, hx, hxn, hpv⟩ := nth_issue (h := f.history) (a := cta t 0) (by omega : 4 + 2 * s.val + 10 * m <
+    (progEmits (f.history.take jt) (cta t 0)).length)
+  obtain ⟨hlt1, hlt2⟩ := low_prefix (pe_prefix run t jt) (by rw [len_emList]; exact hjt) (n := 4 + 2 * s.val + 10 * m)
+    (by rw [len_emList]; omega)
+  rw [hlt2 (by rw [len_emList]; exact hn), emList_conE t s m hm, Option.some.injEq] at hxn
+  subst hxn
+  have hlen : (progEmits (f.history.take v) (cta t 0)).length = 4 + 2 * s.val + 10 * m := by
+    rw [hpv, List.length_take]; omega
+  refine ⟨v, hv, hx, ?_, hlen⟩
+  rw [(counts_take run t s v).2, hlen]
+  have := s.isLt; unfold CF; interval_cases m <;> split_ifs <;> omega
+
+/-- **The publication chain.** A publication of rank `r'` into `flag t r'` happens before every
+position of rank `t`'s CTA 0 by which it has issued its component. -/
+theorem chain_pub {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {r' t : Fin 2} {i : Nat} (hi : f.history[i]? = some (.issued (cta r' 0) (pubS r' t)))
+    (hli : (progEmits (f.history.take i) (cta r' 0)).length < 20)
+    {jt : Nat} (hjt : 20 ≤ (progEmits (f.history.take jt) (cta t 0)).length)
+    {y : Occurrence} (hy : f.history[jt]? = some y) (py : y.program? = some (cta t 0)) (q : Addr) :
+    i < jt ∧ HB (d2Launch P (comp P) reach w) f.history q i jt := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  set n := (progEmits (f.history.take i) (cta r' 0)).length with hn
+  have hat := issued_at inv (plan_cta P (comp P) r' 0) hi
+  change (flat (ctaSteps P (comp P) r' 0))[_]? = _ at hat
+  rw [flat_ctaSteps, List.getElem?_append_left (by rw [len_emList]; omega)] at hat
+  -- the round of this publication
+  obtain ⟨m, hm, hnm⟩ : ∃ m, m < 2 ∧ n = 1 + 2 * t.val + 10 * m := by
+    rcases pubS_at hat with h | h
+    · exact ⟨0, by omega, by omega⟩
+    · exact ⟨1, by omega, by omega⟩
+  obtain ⟨v, hv, hvx, hcv, -⟩ := con_before run (s := r') hm hjt
+  have hP : pubs (f.history.take (i + 1)) r' t = m + 1 := by
+    rw [(counts_take run r' t (i + 1)).1, progEmits_issued hi, List.length_append, List.length_singleton,
+      ← hn, hnm]
+    have := t.isLt; unfold PF; interval_cases m <;> split_ifs <;> omega
+  obtain ⟨hiv, rf⟩ := readsFrom_flag hpre run hi hvx (by rw [hP, hcv])
+  exact ⟨by omega, (hb_sync hi hvx rf).trans (hb_po' hvx hy hv rfl py)⟩
+
+end hb
+
+/-! ## 10. Component accesses, `before`, `drfWithin` and `Meta.Behaves` -/
+
+section obl
+variable {P : Params} {reach : ShmemReach} {w : CellWrites}
+
+theorem pe_len_mono (h : History) (a : Agent) {x y : Nat} (hxy : x ≤ y) :
+    (progEmits (h.take x) a).length ≤ (progEmits (h.take y) a).length :=
+  (List.IsPrefix.filterMap _ (List.take_prefix_take_left hxy)).length_le
+
+theorem prefix_get {L A : List Emission} (hp : L <+: A) {n : Nat} (hn : n < L.length) :
+    L[n]? = A[n]? := by
+  obtain ⟨u, rfl⟩ := hp; rw [List.getElem?_append_left hn]
+
+/-- A component occurrence of CTA 0 comes before its first grid arrival. -/
+theorem compOcc_lt {h : History} {i j : Nat} {o : Occurrence} (hi : h[i]? = some o)
+    (hc : CompOcc h i) {r : Fin 2} (ho : o.owner = cta r 0) (hj : FirstArrival h r j) : i < j := by
+  obtain ⟨o', ho', hown⟩ := hc
+  rw [hi] at ho'; cases ho'
+  rcases hown with hl | ⟨r', hra, hno⟩
+  · rw [ho, ctaOf_cta] at hl; cases hl
+  · rw [ho, cta0_eq] at hra; subst hra
+    by_contra hge; exact hno j (by omega) hj
+
+theorem compOcc_len {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {i : Nat} {o : Occurrence} (hi : f.history[i]? = some o) (hc : CompOcc f.history i)
+    {r : Fin 2} (ho : o.owner = cta r 0) :
+    (progEmits (f.history.take (i + 1)) (cta r 0)).length ≤ 20 := by
+  obtain ⟨o', ho', hown⟩ := hc
+  rw [hi] at ho'; cases ho'
+  rcases hown with hl | ⟨r', hra, hno⟩
+  · rw [ho, ctaOf_cta] at hl; cases hl
+  · rw [ho, cta0_eq] at hra; subst hra
+    by_contra hlt
+    obtain ⟨j, hj, hfa⟩ := first_of_long (comp_sound P) run (r := r) (n := i + 1)
+      (by rw [flat_pre_len]; omega)
+    exact hno j (by omega) hfa
+
+/-- A segment of CTA 0's component prefix: idle, the exchange after 10 emissions, or the scan
+after 20. -/
+theorem seg_pos {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {i : Nat} {r : Fin 2} {R W : Set Addr} (hi : f.history[i]? = some (.segment (cta r 0) R W))
+    (hle : (progEmits (f.history.take i) (cta r 0)).length ≤ 20) :
+    (R = ∅ ∧ W = ∅) ∨
+      (R = exSrc P r '' exW P r ∧ W = exW P r ∧ (progEmits (f.history.take i) (cta r 0)).length = 10) ∨
+      (R = scanR P r ∧ W = scanW P r ∧ (progEmits (f.history.take i) (cta r 0)).length = 20) := by
+  obtain ⟨pl, pc, σ, hpl, -, hpref, hR, hW⟩ :=
+    segInv_run (plan_ok P (comp P) (comp_sound P)) run i _ R W hi
+  rw [plan_cta] at hpl; cases hpl
+  rw [hpref] at hle ⊢
+  dsimp only at hle ⊢
+  have hpc12 : pc ≤ 12 := by
+    by_contra hgt
+    have := flat_take_mono (pre (comp P) r 0 ++ mainSteps P r 0 (first (comp P) r 0))
+      (a := 13) (b := pc) (by omega)
+    rw [flat_take13] at this; omega
+  subst hR; subst hW
+  interval_cases pc <;>
+    simp [segAt, pre, comp, k11, mainSteps, first, flat, Step.emits, ev, barEvs,
+      VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events, idleSeg, exchSeg, copySeg,
+      scanSeg, calcSeg]
+
+/-- **Component accesses.** A flag access of a component emission (atomic, system scope), or a
+load or store of the exchange (after 10 emissions) or of the scan (after 20), each with the
+regions it touches. -/
+theorem compOcc_acc {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {i : Nat} {o : Occurrence} (hi : f.history[i]? = some o) (hc : CompOcc f.history i)
+    {p : Addr} {k : AccessKind} {mo : Mode} (hacc : o.access p k mo) :
+    ∃ r : Fin 2, o.program? = some (cta r 0) ∧ o.owner = cta r 0 ∧
+      (((∃ x ∈ emList r, o = .issued (cta r 0) x) ∧
+          (p.region = "signal_pad" ∨ p.region = "signal_pad") ∧ ∃ sem, mo = .atomic .sys sem) ∨
+       (k = .load ∧ p ∈ exSrc P r '' exW P r ∧ (progEmits (f.history.take i) (cta r 0)).length = 10 ∧
+          (p.region = "in_splits" ∨ p.region = "in_offset")) ∨
+       (k = .store ∧ p ∈ exW P r ∧ (progEmits (f.history.take i) (cta r 0)).length = 10 ∧
+          (p.region = "out_splits" ∨ p.region = "source_offset")) ∨
+       (k = .load ∧ p ∈ scanR P r ∧ (progEmits (f.history.take i) (cta r 0)).length = 20 ∧
+          (p.region = "out_splits" ∨ p.region = "out_splits")) ∨
+       (k = .store ∧ p ∈ scanW P r ∧ (progEmits (f.history.take i) (cta r 0)).length = 20 ∧
+          (p.region = "local_split_offset" ∨ p.region = "local_split_offset"))) := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  obtain ⟨r, ⟨sg, σ, -, rfl⟩ | ⟨x, hx, rfl⟩⟩ := compOcc_cases run hi hc
+  · refine ⟨r, rfl, rfl, Or.inr ?_⟩
+    have hle := compOcc_len run hi hc (r := r) rfl
+    have hle' := (pe_len_mono f.history (cta r 0) (Nat.le_succ i)).trans hle
+    have rxr : ∀ {q}, q ∈ exSrc P r '' exW P r → q.region = "in_splits" ∨ q.region = "in_offset" := by
+      rintro q ⟨q', -, rfl⟩; simp only [exSrc]; split <;> simp
+    have rxw : ∀ {q}, q ∈ exW P r → q.region = "out_splits" ∨ q.region = "source_offset" := by
+      rintro q ⟨idx, -, rfl | rfl⟩ <;> simp [outSplitsCell, srcOffCell]
+    have rsr : ∀ {q}, q ∈ scanR P r → q.region = "out_splits" ∨ q.region = "out_splits" := by
+      rintro q ⟨k, -, rfl⟩; simp [outSplitsCell]
+    have rsw : ∀ {q}, q ∈ scanW P r → q.region = "local_split_offset" ∨
+        q.region = "local_split_offset" := by
+      rintro q ⟨k, -, rfl⟩; simp [localOffCell]
+    rcases seg_pos run hi hle' with ⟨hR, hW⟩ | ⟨hR, hW, hl⟩ | ⟨hR, hW, hl⟩ <;>
+      cases k <;> cases mo <;> simp only [Occurrence.access] at hacc <;>
+      (try rw [hR] at hacc) <;> (try rw [hW] at hacc) <;> (try exact absurd hacc (Set.notMem_empty _))
+    · exact .inl ⟨rfl, hacc, hl, rxr hacc⟩
+    · exact .inr (.inl ⟨rfl, hacc, hl, rxw hacc⟩)
+    · exact .inr (.inr (.inl ⟨rfl, hacc, hl, rsr hacc⟩))
+    · exact .inr (.inr (.inr ⟨rfl, hacc, hl, rsw hacc⟩))
+  · have hxb := owner_issued inv hi
+    refine ⟨r, rfl, hxb, Or.inl ⟨⟨x, hx, rfl⟩, ?_⟩⟩
+    simp only [Occurrence.access] at hacc
+    simp only [emList, barEvs, VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events,
+      List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.mem_cons,
+      List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      simp [pubE, pubS, conE, conS, emitE, Event.accesses, Bump.accesses, SignalOp.kind, ctaBar] at hacc <;>
+      (try obtain ⟨rfl, rfl, rfl⟩ := hacc) <;> simp [flag]
+
+/-- **The exchange chain.** A program position of rank `r'`'s CTA 0 before its round-2
+publication into `flag t r'` happens before every position of rank `t`'s CTA 0 by which it has
+issued its component. -/
+theorem chain_any {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {r' t : Fin 2} {i : Nat} {x : Occurrence} (hx : f.history[i]? = some x)
+    (px : x.program? = some (cta r' 0))
+    (hli : (progEmits (f.history.take i) (cta r' 0)).length < 11 + 2 * t.val)
+    {jt : Nat} (hjt : 20 ≤ (progEmits (f.history.take jt) (cta t 0)).length)
+    {y : Occurrence} (hy : f.history[jt]? = some y) (py : y.program? = some (cta t 0)) (q : Addr) :
+    i < jt ∧ HB (d2Launch P (comp P) reach w) f.history q i jt := by
+  obtain ⟨v, hv, hvx, hcv, -⟩ := con_before run (s := r') (m := 1) (by omega) hjt
+  have hP := (histInv_run hpre run).conFire v t r' hvx
+  rw [hcv, (counts_take run r' t v).1] at hP
+  have hn : 11 + 2 * t.val < (progEmits (f.history.take v) (cta r' 0)).length := by
+    by_contra hge; unfold PF at hP; split_ifs at hP <;> omega
+  obtain ⟨i1, hi1, x1, hx1, hx1n, hpi1⟩ := nth_issue hn
+  have he := emList_pubS_at r' t 1 (by omega)
+  rw [show 1 + 2 * t.val + 10 * 1 = 11 + 2 * t.val by omega] at he
+  rw [prefix_get (pe_prefix run r' v) hn,
+    List.getElem?_append_left (by rw [len_emList]; have := t.isLt; omega), he,
+    Option.some.injEq] at hx1n
+  subst hx1n
+  have hl1 : (progEmits (f.history.take i1) (cta r' 0)).length = 11 + 2 * t.val := by
+    rw [hpi1, List.length_take]; omega
+  obtain ⟨-, hb1⟩ := chain_pub hpre run hx1 (by rw [hl1]; have := t.isLt; omega) hjt hy py q
+  have hii1 : i < i1 := by
+    by_contra hge
+    have := pe_len_mono f.history (cta r' 0) (show i1 ≤ i by omega)
+    omega
+  exact ⟨by omega, (hb_po' hx hx1 hii1 px rfl).trans hb1⟩
+
+theorem comp_before {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    (i : Nat) (o : Occurrence) (p : Addr) (k : AccessKind) (mo : Mode) (hi : f.history[i]? = some o)
+    (hc : CompOcc f.history i) (hacc : o.access p k mo) (r : Fin 2) (hsp : p.space = .global r.val)
+    (hk : k.writes = Bool.true ∨ p.region = ("recv_data" : RegionName) ∨
+      p.region = ("source_offset" : RegionName))
+    (j : Nat) (hj : FirstArrival f.history r j) : HB (d2Launch P (comp P) reach w) f.history p i j := by
+  obtain ⟨hlj, y, hy, py⟩ := first_len run hj
+  obtain ⟨r', hpo, hown, hcase⟩ := compOcc_acc run hi hc hacc
+  have po : r' = r → HB (d2Launch P (comp P) reach w) f.history p i j := fun h => by
+    subst h; exact hb_po' hi hy (compOcc_lt hi hc hown hj) hpo py
+  have hlen := compOcc_len run hi hc hown
+  rcases hcase with ⟨⟨x, -, rfl⟩, g, -⟩ | ⟨rfl, -, -, g⟩ | ⟨rfl, -, hl, -⟩ | ⟨rfl, -, -, g⟩ | ⟨rfl, hp, -, -⟩
+  · rcases hk with hk | hk | hk
+    · obtain ⟨r'', ⟨σ, h1, -⟩ | ⟨σ, h1, -⟩ | ⟨t, h1, rfl, -⟩ | ⟨t, h1, rfl, -⟩⟩ :=
+        compOcc_writes run hi hc hacc hk
+      · cases h1
+      · cases h1
+      · simp only [Occurrence.issued.injEq] at h1
+        obtain ⟨h1, rfl⟩ := h1
+        obtain rfl := cta0_eq.mp h1
+        simp only [flag, Space.global.injEq] at hsp
+        obtain rfl : t = r := Fin.ext hsp
+        rw [progEmits_issued hi, List.length_append, List.length_singleton] at hlen
+        exact (chain_pub hpre run hi (by omega) hlj hy py _).2
+      · simp only [Occurrence.issued.injEq] at h1
+        obtain ⟨h1, rfl⟩ := h1
+        obtain rfl := cta0_eq.mp h1
+        simp only [flag, Space.global.injEq] at hsp
+        exact po (Fin.ext hsp)
+    all_goals rcases g with g | g <;> rw [g] at hk <;> simp at hk
+  · rcases hk with hk | hk | hk
+    · simp [AccessKind.writes] at hk
+    all_goals rcases g with g | g <;> rw [g] at hk <;> simp at hk
+  · exact (chain_any hpre run hi hpo (by rw [hl]; omega) hlj hy py p).2
+  · rcases hk with hk | hk | hk
+    · simp [AccessKind.writes] at hk
+    all_goals rcases g with g | g <;> rw [g] at hk <;> simp at hk
+  · obtain ⟨k, -, rfl⟩ := hp
+    simp only [localOffCell, Space.global.injEq] at hsp
+    exact po (Fin.ext hsp)
+
+theorem comp_drfWithin {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    (i j : Nat) (x y : Occurrence) (p : Addr) (k k' : AccessKind) (mo mo' : Mode) (hij : i < j)
+    (hx : f.history[i]? = some x) (hy : f.history[j]? = some y)
+    (hci : CompOcc f.history i) (hcj : CompOcc f.history j) (hax : x.access p k mo)
+    (hay : y.access p k' mo') (hw : k.writes = Bool.true ∨ k'.writes = Bool.true)
+    (hna : ¬ Mode.AtomicFor x.owner y.owner mo mo') :
+    HB (d2Launch P (comp P) reach w) f.history p i j := by
+  obtain ⟨r1, px, -, c1⟩ := compOcc_acc run hx hci hax
+  obtain ⟨r2, py, -, c2⟩ := compOcc_acc run hy hcj hay
+  by_cases hr : r1 = r2
+  · subst hr; exact hb_po' hx hy hij px py
+  rcases c1 with ⟨-, g1, s1, rfl⟩ | ⟨rfl, p1, l1, g1⟩ | ⟨rfl, p1, l1, g1⟩ | ⟨rfl, p1, l1, g1⟩ |
+      ⟨rfl, p1, l1, g1⟩ <;>
+    rcases c2 with ⟨-, g2, s2, rfl⟩ | ⟨rfl, p2, l2, g2⟩ | ⟨rfl, p2, l2, g2⟩ | ⟨rfl, p2, l2, g2⟩ |
+      ⟨rfl, p2, l2, g2⟩
+  all_goals first
+    | (exfalso; apply hna; simp [Mode.AtomicFor, Scope.covers]; done)
+    | (exfalso; simp [AccessKind.writes] at hw; done)
+    | (exfalso; rcases g1 with g1 | g1 <;> rcases g2 with g2 | g2 <;> rw [g1] at g2 <;>
+        simp at g2; done)
+    | skip
+  -- the exchange of two ranks: each receiver cell has one writer
+  · exfalso; apply hr
+    obtain ⟨i1, hi1, e1 | e1⟩ := p1 <;> obtain ⟨i2, hi2, e2 | e2⟩ := p2 <;> rw [e1] at e2 <;>
+      simp [outSplitsCell, srcOffCell] at e2 <;>
+    · obtain ⟨ep, ed⟩ := e2
+      have hb1 := P.route.ex_bounds r1.isLt hi1
+      have hd := (P.route.recvIdx_decode r1.isLt hb1.2).1
+      rw [← P.route.ex_dst] at hd
+      have w1 := (P.route.exchange_writes_exactly_once hb1.1 hd).2 r1.val i1 r1.isLt hi1 rfl rfl
+      have w2 := (P.route.exchange_writes_exactly_once hb1.1 hd).2 r2.val i2 r2.isLt hi2
+        ep.symm ed.symm
+      exact Fin.ext (w1.1.trans w2.1.symm)
+  -- the exchange of `r1` stores the cell the scan of `r2` loads
+  · exact (chain_any hpre run hx px (by rw [l1]; omega) (by omega) hy py p).2
+  · exact absurd (chain_any hpre run hy py (by rw [l2]; omega) (by omega) hx px p).1 (by omega)
+  -- two scans write different ranks
+  · exfalso; apply hr
+    obtain ⟨_, -, rfl⟩ := p1
+    obtain ⟨_, -, e⟩ := p2
+    simp only [localOffCell, Addr.mk.injEq, Space.global.injEq] at e
+    exact Fin.ext e.1
+
+/-- **The component under (a′) meets `Meta.Behaves`.** -/
+theorem comp_behaves (P : Params) (reach : ShmemReach) (w : CellWrites) :
+    (comp P).Behaves P reach w where
+  toStructural := comp_structural P
+  noFault _ hpre _ _ run := comp_noFault hpre run
+  drfWithin _ hpre _ _ run := comp_drfWithin hpre run
+  writesIn _ _ _ _ run := comp_writesIn run
+  before _ hpre _ _ run := comp_before hpre run
+  progress _ hpre _ _ run := comp_progress hpre run
+
+end obl
+
 #axiomsClean calcSeg_footprintSound
 #axiomsClean comp_sound
 #axiomsClean comp_structural
@@ -1590,5 +2263,9 @@ end progress
 #axiomsClean padInv_run
 #axiomsClean comp_noFault
 #axiomsClean comp_progress
+#axiomsClean comp_before
+#axiomsClean comp_drfWithin
+#axiomsClean comp_behaves
+#print_trust_assumptions comp_behaves
 
 end VeriTile.Bench.AllToAllVdev2DOffset.Collapsed
