@@ -49,7 +49,7 @@ After `#1488`/`#1490` fixed the D3 forwarding protocol at `reach = .ownRank`:
 ### Scope honesty & model-to-source limitations
 
 - **Hand-written model, CTA 0 only.** `d3ReuseOwnRankLaunch` is hand-written and not tied to the
-  pinned D3 source by `check_sources.py` (the frontend stops at D3 L170).
+  pinned D3 source by `check_sources.py` (the front end refuses the full D3 entry, first at L155; #1476).
 - **Focused on K11 flags + reused intra-node payload.** `padSignalCell` (words `0 .. nnodes`) is
   excluded here: `#1488`/`#1490` (`Proofs/ForwardingModel.lean`) already proved C8 `signal_op SET 0`
   on words `0 .. nnodes` at `reach = .ownRank`.
@@ -77,7 +77,8 @@ attribute [local instance] Classical.propDecidable
 
 Hand-quoted `st(signal_pad + 1 + nnodes + t, 0, scope="sys", semantic="relaxed")` snippet on
 `geom2x2` (`signal_pad` declared `tl.int64`). Not tied by `check_sources.py` to the pinned D3
-source (the frontend stops at D3 L170), and lowered per-lane (`d3Lane r t`) while the model runs
+source (the front end refuses the full D3 entry, first at L155; #1476), and lowered per-lane
+(`d3Lane r t`) while the model runs
 on CTA 0 (`ctaAgent r`). The signed frontend (`Segments.lean:projectAccess`) lowers `st` to
 `Event.access .store (geom2x2.flagCell r t) (.atomic .sys .relaxed)` with `.store (.of .nat 0)`
 under `signalRegion = some .int64`. -/

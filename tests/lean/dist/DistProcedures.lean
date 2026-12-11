@@ -59,6 +59,51 @@ theorem bothCalls (p : RegionName) (enabled : Bool) : storeCounts (twoCalls p en
   cases enabled <;> rfl'
 #axiomsClean bothCalls
 
+-- #1476 (D3 L170): a Python conditional positional actual whose condition is a
+-- caller Boolean constexpr. Each route selects one arm before the stable-actual
+-- check, so the call is the same as passing that arm directly.
+private def conditionalActual (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, w if enabled else r, enabled=enabled)
+  }
+
+private def rankActual (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, r, enabled=enabled)
+  }
+
+private def worldActual (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, w, enabled=enabled)
+  }
+
+theorem conditionalActual_selects (p : RegionName) :
+    conditionalActual p Bool.true = worldActual p Bool.true ∧
+      conditionalActual p Bool.false = rankActual p Bool.false :=
+  ⟨rfl, rfl⟩
+#axiomsClean conditionalActual_selects
+
+-- A condition that is not a caller constexpr stays a conditional expression,
+-- which is not a stable actual.
+/-- error: distributed source requires stable actuals -/
+#guard_msgs in
+example (p : RegionName) (enabled : Bool) : Body :=
+  with_dist_procedures [fill_lanes := fillBinding] in
+  with_triton_signature boolSig in triton {
+    r = dl.rank()
+    w = dl.num_ranks()
+    fill_lanes(p, w if r == 0 else r, enabled=enabled)
+  }
+
 private def cta : Cta := ⟨0, [0]⟩
 private def args (lane : Nat) : LaunchArgs where
   agent := .thread cta 0 lane

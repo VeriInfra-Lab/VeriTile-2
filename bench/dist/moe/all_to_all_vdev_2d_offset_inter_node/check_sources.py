@@ -126,22 +126,103 @@ def check_launch(source, lean):
         raise ValueError("host grid, copy-block size or stage setup changed")
 
 
-def check_diagnostics(fixture):
+def lean_errors(text):
     probe = subprocess.run(
-        ["lake", "env", "lean", "--stdin"], input=fixture, text=True,
+        ["lake", "env", "lean", "--stdin"], input=text, text=True,
         capture_output=True, cwd=ROOT, check=False,
     )
     errors = [
         match.group(1) for line in (probe.stdout + probe.stderr).splitlines()
         if (match := re.search(r"\berror(?:\([^)]*\))?: (.*)", line))
     ]
-    # #1097 normalizes the pinned Python SIMT suite. With the imported
-    # Constexpr scope enabled, the next actual gap in this raw-source route is
-    # the Python conditional positional argument of the second scan call
-    # (D3:170). Pin the exact parser error, not arbitrary failure.
-    expected = "<input>:49:159: expected ')'"
-    if probe.returncode != 1 or errors != [expected]:
-        raise ValueError(f"unexpected full-source results: {probe.returncode}, {errors}")
+    return probe.returncode, errors
+
+
+def check_diagnostics(fixture):
+    returncode, errors = lean_errors(fixture)
+    # #1476 step 1: the fixture binds the two pinned callees (D2's scan,
+    # imported at D3 L40, and the shared transpose) with the checked procedure
+    # adapter, so the L170 conditional argument now parses and is selected per
+    # rank_in_row route (see check_l170). The first refusal of the complete
+    # entry is the adapter's stable-actual limit at the first scan call, whose
+    # pointer actuals at L156 and L158 are offset sums. Pin the exact message.
+    expected = "distributed source requires stable actuals"
+    if returncode != 1 or errors != [expected]:
+        raise ValueError(f"unexpected full-source results: {returncode}, {errors}")
+
+
+L170_ARM = "world_size if rank_in_row else num_expert_per_rank"
+L171_ARM = "num_expert_per_rank if rank_in_row else world_size"
+# The client takes the three pointers the block reads (D3 aliases them at
+# L123-L124) as parameters; a bare alias needs the typed-pointer adapter,
+# which only a body with distributed pointer calls activates.
+L170_CONTEXT = ["world_size = dl.num_ranks()"]
+
+
+def check_l170(source):
+    """Elaborate the pinned L165-L174 block (the scan call whose positional
+    argument at L170 is a conditional) in a small client that takes the
+    block's three pointers as parameters.
+    The arm-swap mutation of L170/L171 must give the other rank_in_row route,
+    the true route must pass world_size and num_expert_per_rank, and a runtime
+    condition at L170 must be refused."""
+    lines = source.splitlines()
+    stripped = {line.strip() for line in lines}
+    if not all(line in stripped for line in L170_CONTEXT + ["pid = tl.program_id(0)"]):
+        raise ValueError("L170 client bindings no longer occur in the pinned source")
+    # The fixture binds the scan to D2's prefixBinding because D3 L40 imports it from D2.
+    if lines[39] != "from triton_dist.kernels.nvidia.all_to_all_vdev_2d_offset import single_block_prefix_sum_kernel_scan_scan":
+        raise ValueError("D3 L40 no longer imports the scan from the D2 file")
+    block = lines[164:174]
+    if (block[0].strip() != "if not has_input_off:" or block[5].strip() != L170_ARM + ","
+            or block[6].strip() != L171_ARM + "," or block[-1].strip() != "__syncthreads()"):
+        raise ValueError("pinned L165-L174 block moved")
+    block = "\n".join(line[4:] for line in block)
+
+    def client(name, body, binding=""):
+        return (f"def {name} (in_splits partial_sum_ptr in_offsets : RegionName) (num_expert_per_rank : Nat)\n"
+                "    (rank_in_row : Bool) (num_warps : Nat) : Body :=\n"
+                # Route has_input_off = True skips L166-L174; build the route that runs L170.
+                "  let has_input_off : Bool := Bool.false\n"
+                "  with_checked_dist_procedures [single_block_prefix_sum_kernel_scan_scan :=\n"
+                "      VeriTile.Bench.AllToAllVdev2DOffset.prefixBinding] in\n"
+                "  with_triton_signature l170Signature in triton {\n" + binding
+                + "".join(f"    {line}\n" for line in L170_CONTEXT) + body + "\n}\n\n")
+
+    swapped = block.replace(L170_ARM + ",", "SWAP,").replace(L171_ARM + ",", L170_ARM + ",").replace("SWAP,", L171_ARM + ",")
+    runtime = block.replace(L170_ARM, "world_size if pid == 0 else num_expert_per_rank")
+    # Direction: on the true route L170/L171 pass world_size, num_expert_per_rank.
+    direct = block.replace(L170_ARM + ",", "world_size,").replace(L171_ARM + ",", "num_expert_per_rank,")
+    if swapped == block or runtime == block or direct == block:
+        raise ValueError("L170 mutations no longer apply")
+    text = (
+        "import bench.dist.moe.all_to_all_vdev_2d_offset.Kernels\n"
+        "import VeriTile.Meta.StatementAudit\n"
+        "namespace VeriTile.Bench.MoeAllToAllInterNode.L170Probe\n"
+        "open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist\n"
+        "open scoped VeriTile.Dist.Frontend.TritonDist\n"
+        "open VeriTile.Dist.Frontend.TritonDist.DistProcedures\n"
+        # The scan source uses the element-type spelling (D2:51).
+        "open VeriTile.Dist.Frontend.TritonExt.PointerElementAlias\n"
+        "set_option linter.unusedVariables false\n"
+        "set_option maxRecDepth 24000\nset_option maxHeartbeats 60000000\n\n"
+        "def l170Signature : CallSignature where\n"
+        "  pointers := [(\"in_splits\", .i32), (\"partial_sum_ptr\", .i32), (\"in_offsets\", .i32)]\n"
+        "  constexpr := [\"num_expert_per_rank\", \"rank_in_row\", \"has_input_off\", \"num_warps\"]\n\n"
+        + client("original", block) + client("swapped", swapped) + client("direct", direct)
+        + "theorem swapped_eq (a b c : RegionName) (n w : Nat) (r : Bool) :\n"
+        "    swapped a b c n r w = original a b c n (!r) w := by\n"
+        "  cases r <;> rfl\n#axiomsClean swapped_eq\n\n"
+        "theorem true_route (a b c : RegionName) (n w : Nat) :\n"
+        "    original a b c n Bool.true w = direct a b c n Bool.true w := rfl\n"
+        "#axiomsClean true_route\n\n"
+        "/-- error: distributed source requires stable actuals -/\n#guard_msgs in\n"
+        + client("runtime", runtime, "    pid = tl.program_id(0)\n")
+        + "end VeriTile.Bench.MoeAllToAllInterNode.L170Probe\n"
+    )
+    returncode, errors = lean_errors(text)
+    if returncode != 0 or errors:
+        raise ValueError(f"L170 client: expected elaboration; got {returncode}, {errors}")
 
 
 def main():
@@ -154,6 +235,7 @@ def main():
     check_launch(source, fixture)
     result = check(source, lean + "\n" + fixture, KERNEL, KERNEL, "interNodeSignature", SIGNATURE)
     check_diagnostics(fixture)
+    check_l170(source)
 
     helpers = ROOT / "VeriTile/Dist/Frontend/TritonExt/ProcedureHelpers.lean"
     transpose = check_source_procedure(source, helpers.read_text(), "transpose_kernel", "transpose", [])
@@ -162,7 +244,9 @@ def main():
     print(f"Inter-node MoE: {result['statements']} top-level kernel statements match the pin.")
     print(f"Transpose: {transpose['statements']} top-level statements match the shared source procedure.")
     print(f"Launch: {len(LAUNCH_BINDINGS)} bindings, parameter order, defaults and grid setup match.")
-    print("Isolated Lean source probe: expected conditional scan-argument diagnostic.")
+    print("Isolated Lean source probe: expected stable-actual refusal at the first scan call (L155).")
+    print("L165-L174 client: both rank_in_row routes elaborate; L170/L171 arm swap = other route; "
+          "true route = world_size, num_expert_per_rank; runtime L170 condition refused.")
 
 
 if __name__ == "__main__":
