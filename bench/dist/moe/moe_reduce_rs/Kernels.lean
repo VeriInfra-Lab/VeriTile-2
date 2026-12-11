@@ -1,11 +1,14 @@
--- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134,240-246,583-586,617,664-667,685-688,721-727
+-- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:124-134,240-246,549-619,583-586,617,664-667,685-688,721-727
 -- Licence: MIT
--- Changes: transcribed to Lean; complete swizzle helper and source synchronization slices
+-- Changes: transcribed to Lean; complete swizzle helper, source synchronization slices and the complete a2a consumer body
 -- The excerpt signatures expose enclosing locals as scalar inputs. The offline audit traces
 -- the two producer pointers to their int32 host allocations. The other pointer types,
 -- scalar types and values, and host constexpr specialization are hand-supplied for elaboration.
 -- The swizzle binding omits Python's leading docstring and retains its computational statements.
+-- `a2aConsumerBody` omits the kernel's leading docstring (pin 570-572) and the pointer hint at pin 596.
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonDist.TypedPointers
+import VeriTile.Dist.Frontend.TritonExt.Range
 import VeriTile.Dist.Frontend.TritonExt.SourceHelpers
 import VeriTile.Triton.DSL.CallSignature
 
@@ -91,6 +94,78 @@ def ringReady (gemm_done_signal_ptr counter_ptr symm_signal_ptr : RegionName) : 
   symm_signal_this_chunk_ptr = symm_signal_ptr + num_ranks * n_chunk
   token = dl.wait(gemm_done_signal_this_chunk_ptr, 1, scope="gpu", semantic="acquire", waitValue=1)
 
+}
+
+/-- Typed call signature for the complete `reduce_topk_reduce_scatter_a2a_intra_node_kernel`
+(pin 549-568). Payload pointers carry the FP16 element type of the pinned FP16 path; the flag
+pointers carry the host allocations (`gemm_done_flag` and `grid_barrier` are `torch.int32`,
+`symm_barrier` is `NVSHMEM_SIGNAL_DTYPE`, `torch.int64`). `use_cooperative` is specialized
+in the body. -/
+def a2aConsumerSig : CallSignature where
+  pointers := [("input_ptr", .fp16), ("symm_reduced_topk_ptr", .fp16),
+    ("gemm_done_flag_ptr", .i32), ("grid_barrier_ptr", .i32), ("symm_barrier_ptr", .i64)]
+  scalars := [("ntokens", .integer), ("N", .integer), ("stride_m", .integer), ("stride_n", .integer),
+    ("rank", .integer), ("N_CHUNKS", .integer)]
+  constexpr := ["num_ranks", "TOPK", "BLOCK_SIZE_M", "BLOCK_SIZE_N"]
+
+open VeriTile.Dist.Frontend.TritonExt.Range in
+/-- Complete `reduce_topk_reduce_scatter_a2a_intra_node_kernel` body (pin 573-619), verbatim
+apart from the omitted docstring and two documented edits: the pointer alignment hint
+`out_ptr = tl.multiple_of(out_ptr, 16)` (pin 596) is dropped, because the expander erases
+`tl.multiple_of` and the typed distributed-pointer adapter does not track a pointer through
+it; and the constexpr `use_cooperative` of the grid barrier (pin 617) is the `True` that
+`reduce_topk_reduce_scatter_a2a_intra_node` passes (pin 754). The repaired `moe_reduce_rs_fixed.py` leaves this kernel unchanged.
+`check_sources.py` compares it with the pinned AST. -/
+def a2aConsumerBody
+    (input_ptr symm_reduced_topk_ptr gemm_done_flag_ptr grid_barrier_ptr symm_barrier_ptr : RegionName)
+    (num_ranks TOPK BLOCK_SIZE_M BLOCK_SIZE_N : Nat) : Body :=
+  with_triton_signature a2aConsumerSig in triton {
+  pid = tl.program_id(axis=0)
+  npid = tl.num_programs(axis=0)
+  N_per_chunk = N // N_CHUNKS
+  N_per_chunk = tl.multiple_of(N_per_chunk, 16)
+  ntokens_per_rank = ntokens // num_ranks
+  n_blocks_per_chunk = tl.cdiv(N_per_chunk, BLOCK_SIZE_N)
+  m_blocks_per_rank = tl.cdiv(ntokens_per_rank, BLOCK_SIZE_M)
+  blocks_per_chunk_per_rank = m_blocks_per_rank * n_blocks_per_chunk
+
+  for n_chunk in tl.range(0, N_CHUNKS, step=1, loop_unroll_factor=1):
+      token = dl.wait(gemm_done_flag_ptr + n_chunk, 1, scope="gpu", semantic="acquire", waitValue=1)
+      offs_n_chunk = n_chunk * N_per_chunk * stride_n
+      input_this_chunk_ptr = dl.consume_token(input_ptr + offs_n_chunk, token)
+      reduced_topk_this_chunk_ptr = dl.consume_token(symm_reduced_topk_ptr + offs_n_chunk, token)
+
+      for i in range(pid, blocks_per_chunk_per_rank * num_ranks, npid):
+          peer = i // blocks_per_chunk_per_rank
+          src_segment = peer
+          dst_segment = rank
+          bid = i % blocks_per_chunk_per_rank
+
+          # TODO(houqi.1993) symm_at calls ld.const.b64. maybe we can put symm_at in shared memory
+          out_ptr = dl.symm_at(reduced_topk_this_chunk_ptr, peer)
+
+          m_bid = bid // n_blocks_per_chunk
+          n_bid = bid % n_blocks_per_chunk
+          offs_m = m_bid * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+          mask_m = offs_m < ntokens_per_rank
+          offs_n = n_bid * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+          mask_n = offs_n < N_per_chunk
+          mask = mask_m[:, None] & mask_n[None, :]
+          offs_in = offs_m[:, None] * stride_m * TOPK + offs_n[None, :] * stride_n
+          offs_out = offs_m[:, None] * stride_m + offs_n[None, :] * stride_n
+
+          input_ptrs = input_this_chunk_ptr + src_segment * ntokens_per_rank * TOPK * stride_m + offs_in
+          output_ptrs = out_ptr + dst_segment * ntokens_per_rank * stride_m + offs_out
+
+          reduced_topk = tl.load(input_ptrs, mask=mask)
+          for j in range(1, TOPK):
+              reduced_topk += tl.load(input_ptrs + j * stride_m, mask=mask)
+
+          tl.store(output_ptrs, reduced_topk, mask=mask)
+
+  barrier_on_this_grid(grid_barrier_ptr, True)
+  if pid == 0:
+      barrier_all_intra_node_atomic_cas_block(rank, rank, num_ranks, symm_barrier_ptr)
 }
 
 end VeriTile.Bench.MoeReduceRS
