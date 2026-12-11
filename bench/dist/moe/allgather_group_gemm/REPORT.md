@@ -102,7 +102,7 @@ The whole launch is the next section.
 
 All of these have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`). `consumer_launch` and `launch_instance` also take the opaque premise `gsrc : Assumption.d6_fixed_allgather_gathered`, the §7 A20 registry row for `Gathered` (#190-Q1 (a)), and `#print_trust_assumptions` reports `d6_fixed_allgather_gathered` for both.
 
-**Named open item (waits for #1411).** The model runs each CTA's code as one segment with the CTA barrier site (fixed listing 581) erased. The frontend's launch of the body cuts the segment at that site. That the cut launch runs as `consumerLaunch` is not proved; it needs the cursor and `lowerShmem` changes of #1411.
+**Named open item.** The model runs each CTA's code as one segment with the CTA barrier site (fixed listing 581) erased, and the barrier site stays erased here. The frontend's launch of the body cuts the segment at that site. That the cut launch runs as `consumerLaunch` is not proved here. #1432, which took over #1411 and merged on 2026-12-11, made the cursor and `lowerShmem` changes it needs; the correspondence on that main is follow-up work.
 
 The routing kernels stay unproved (#1446).
 
