@@ -224,6 +224,15 @@ theorem t06BarrierToFinalReduce_checked (r : Rank) (s t : StreamId) (i j : Nat)
   apply checked
   simp [t06BarrierToFinalReduce, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
 
+def t06BarrierProxyToReaderCta (r : Rank) (proxyPid readerPid : Nat) (s t : StreamId) (i j : Nat) : Use :=
+  queuedUse (.cta ⟨r, [proxyPid]⟩) (.cta ⟨r, [readerPid]⟩) "T06:398" "T06:405-406" s t i j
+
+theorem t06BarrierProxyToReaderCta_checked (r : Rank) (proxyPid readerPid : Nat) (s t : StreamId) (i j : Nat)
+    (hr : s.rank = r) (hs : t = s) (ho : i < j) :
+    Checked (t06BarrierProxyToReaderCta r proxyPid readerPid s t i j) := by
+  apply checked
+  simp [t06BarrierProxyToReaderCta, queuedUse, Use.Admitted, Agent.rankOf, hr, hs, ho]
+
 def t07CopyToSignal (r : Rank) (s t : StreamId) (i j : Nat) : Use :=
   queuedUse (Agent.rank r) (Agent.rank r) "T07:325-331" "T07:333-334" s t i j
 
@@ -981,6 +990,7 @@ theorem t05BypassLosesEdge (w : CellWrites) (s : DistState) :
 #axiomsClean t06ReduceToPut_checked
 #axiomsClean t06ReduceToLocalCopy_checked
 #axiomsClean t06BarrierToFinalReduce_checked
+#axiomsClean t06BarrierProxyToReaderCta_checked
 #axiomsClean t07CopyToSignal_checked
 #axiomsClean t07ForwardToSignal_checked
 #axiomsClean t07LocalCopyToSignal_checked
