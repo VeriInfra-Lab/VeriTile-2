@@ -772,4 +772,52 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
+/-! ### Offset-sum actuals (#1476 Q3 (a), decided by the coordinator as tier A)
+
+A pointer actual `ptr + integer-expression` is bound to a fresh alias just
+before the call. The alias reads no memory and issues no event. -/
+
+private def offsetActual (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p + i * 2 + 1)
+      __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- Lane 1 stores at `p + i * 2 + 1 + 1` in iteration `i`; the CTA's handoffs
+are those of a stable actual. -/
+theorem offsetActualStoresAtOffset :
+    events (offsetActual "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (offsetActual "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some [threadEntry perCta (localCta 0) 1,
+        .access .store ⟨.global 0,"p",2⟩ (.atomic .gpu .relaxed), threadExit perCta (localCta 0),
+        threadEntry perCta (localCta 0) 2,
+        .access .store ⟨.global 0,"p",4⟩ (.atomic .gpu .relaxed), threadExit perCta (localCta 0)] := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean offsetActualStoresAtOffset
+
+-- Refused: the offset reads memory.
+/-- error: distributed source requires stable actuals -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(p + tl.load(q))
+    __syncthreads()
+  }
+
+-- Refused: the base has a different storage dtype than the parameter.
+/-- error: distributed source requires stable actuals -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    lanes(g + 1)
+    __syncthreads()
+  }
+
 end VeriTile.Tests.CheckedLaneScope

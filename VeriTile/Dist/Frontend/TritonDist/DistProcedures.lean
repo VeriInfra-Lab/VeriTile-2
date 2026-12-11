@@ -13,7 +13,10 @@ must establish the entry and exit conditions on its source paths before it can
 obtain A14 handoffs. Actual explicit SIMT
 regions in a source procedure still pass through the existing region checks.
 Supported actuals are stable scalar/ordinary pointer names or
-literals, and the procedure has no explicit return or mutable formal.
+literals; a pointer parameter also takes a pointer plus a pure integer
+offset, which is bound to a fresh alias just before the call (#1476 Q3 (a)).
+The alias is a scalar binding: it reads no memory and issues no event.
+The procedure has no explicit return or mutable formal.
 Typed integer provenance and immutable leading constexprs are checked before
 expansion. This is only a syntax adapter; the expanded caller still goes
 through the ordinary typed frontend and all region/refusal checks. -/
@@ -349,7 +352,20 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
         let mut localConstants : List Name := []
         let mut integerBindings : Array Statement := #[]
         let mut integerNames : List Name := []
+        let mut offsetAliases : Array Statement := #[]
+        let mut aliasPointers : Aliases := []
         for (formal,v) in args do
+          if let some dt := proc.pointers.lookup formal then
+            if !stable v then
+              -- #1476 Q3 (a): `ptr + integer-expression` with known storage
+              -- dtype and an offset that reads no memory.
+              unless pointerExpr env v == some dt do
+                throwErrorAt v "distributed source requires stable actuals"
+              let id ← fresh formal.toName
+              offsetAliases := offsetAliases.push (← `(tritonStmt| $id:ident = $v:tritonExpr))
+              aliasPointers := (id.getId, dt) :: aliasPointers
+              mapping := mapping ++ [(formal.toName,← asOperand id)]
+              continue
           unless stable v do throwErrorAt v "distributed source requires stable actuals"
           if let some dt := proc.pointers.lookup formal then
             unless (name? v).bind (fun n => env.pointers.lookup n) == some dt do
@@ -415,9 +431,12 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
             throwErrorAt s "distributed procedure cannot apply an attribute to a literal actual"
         let body := body.toArray.map (fun s => (⟨substitute mapping s.raw⟩ : Statement))
         let body ← (liftM : TermElabM _ → ExpandM _) <| liftMacroM <| body.toList.flatMapM (fun s => return (← lower [] s.raw).toList.map (fun raw => (⟨raw⟩ : Statement)))
-        let localEnv := {env with integers := integerNames ++ localConstants ++ env.integers}
+        let localEnv := {env with
+          integers := integerNames ++ localConstants ++ env.integers
+          pointers := aliasPointers ++ env.pointers}
         let (expanded,_) ← expandBlock registry (localConstants ++ constants) localEnv
           (name.getId.eraseMacroScopes::stack) Bool.false checked body.toArray
+        result := result ++ offsetAliases
         if proc.lane then
           let expanded := integerBindings ++ expanded
           validateLane expanded
@@ -430,8 +449,12 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
         continue
     let alternatives := arms raw
     if !alternatives.isEmpty then
+      -- A `range` loop index is an integer inside its body (#1476 Q3 (a)).
+      let inner := if raw.getNumArgs > 1 && raw[0].isAtom && raw[1].isIdent &&
+          raw[0].getAtomVal.trimAscii.toString == "for" then
+        {env with integers := raw[1].getId.eraseMacroScopes :: env.integers} else env
       let lowered ← alternatives.mapM fun a => do
-        let (nested,_) ← expandBlock registry constants env stack Bool.false checked (a.map (fun s => (⟨s⟩ : Statement)))
+        let (nested,_) ← expandBlock registry constants inner stack Bool.false checked (a.map (fun s => (⟨s⟩ : Statement)))
         return nested.map (·.raw)
       result := result.push ⟨replaceArms raw lowered⟩
       env := env.eraseWrites raw
