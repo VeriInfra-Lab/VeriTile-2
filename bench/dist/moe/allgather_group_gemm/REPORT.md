@@ -57,25 +57,14 @@ The owner answered questions 1–3 on 2026-12-10. Verbatim: "#190-Q1: (a)；条�
 
 | Premise | Owner question | Content |
 | --- | --- | --- |
-| `Gathered` | 1 (a) | The buffer the A loads read holds the S7.2 `allGather` of the shards. Drafted as a registry row below; the owner signs it in the D6 sign package. |
+| `Gathered` | 1 (a) | The buffer the A loads read holds the S7.2 `allGather` of the shards. Registered as §7 A20 `d6_fixed_allgather_gathered` (below); the owner signs it in the D6 sign package. |
 | `KTileDivides` | 2 (b1) | `BLOCK_SIZE_K ∣ K`. The fixed dispatcher now raises unless `ctx.K % ctx.BLOCK_K == 0` before the launch (fixed listing 441, replacing a blank line so no cited line moves). `check_sources.py` checks that the guard raises, precedes the launch, and tests the launched `K` and `BLOCK_SIZE_K`. `KTileDivides.of_hostCheck` turns a passed check into the premise; it stays a hypothesis of `consumer_tile` until the host launch is modelled. |
 | `RoutingTables` | 3 (a) | `ntiles_pad ≤ num_block_m`; running tiles have nonnegative `tiled_m` and `expert_ids`; every slot `t < M` is in exactly one lane of the running tiles, routed to that tile's expert. Padding is outside `[0, M)`. **Only the consumer is proved.** The two kernels that write these tables, `calc_sorted_gather_index_kernel` (relaxed `atomic_add`, padding `0xffffffff`) and `threadblock_swizzle_ag_moe_kernel`, are unproved; follow-up [#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446). |
 | `COutLayout` | none (host shape) | `stride_cn > 0` and `N * stride_cn ≤ stride_cm`, so distinct (slot, column) pairs have distinct cells. A contiguous `c` satisfies it. |
 
 The size premise `K + BLOCK_SIZE_K ≤ 2^31` stays a plain hypothesis, as in step 1b. `Lane.lean` and `consumer_post_expected` now name `KTileDivides` too. The non-vacuous instance `tile_instance` discharges every premise on a concrete CTA state: tile 1 of two holds slot 1, the peer PE's token, through `tiled_m = [0, 1]` and `sorted_token_ids = [0, 1]`.
 
-Draft registry row for `Gathered` (question 1; not in `PrimitiveSources.md` or `VeriTile/Dist/Assumptions.lean` yet, for the owner's D6 sign package):
-
-| Field | Value |
-| --- | --- |
-| Name | `d6_fixed_allgather_gathered` |
-| Class | semantic source |
-| Status | Draft. Owner decision 2026-12-10, #190-Q1 (a): register like A15; the owner signs it in the D6 sign package. |
-| Statement | In the fixed D6 path at Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a` (`allgather_group_gemm_fixed.py`), each rank `r` calls `gather_input` (427–433) from the dispatcher. It checks that the default process group's rank and size equal the context's, allocates `gathered` with `a.shape[0]·num_ranks` rows, and calls `torch.distributed.all_gather_into_tensor(gathered, a.contiguous(), async_op=False)`. The dispatcher then launches `kernel_consumer_m_parallel_scatter_group_gemm` on the same current stream with `gathered` as `a_ptr` and its strides as `stride_am`, `stride_ak`. When that launch's loads execute, for every rank `q`, row `i < rows` and column `k < K`, the cell of `gathered` at row `q·rows + i`, column `k` holds row `i`, column `k` of rank `q`'s input shard, that is, the signed S7.2 `allGather` at rank `r` (`Gathered` in `Contract.lean`). |
-| Source or rationale | PyTorch's distributed documentation, section "Synchronous and asynchronous collective operations" (to be quoted with its access date at signing), for the synchronous collective's result and its ordering with later work on the current stream. Rank-ordered PE layout: the guard in `gather_input` and the rank-ordered default process group required by the fixed dispatcher. Two CPU/Gloo ranks ran the exact `gather_input` callable (section "Fixed public path"); that exercises the guard and the layout only. [PyTorch collectives](https://docs.pytorch.org/docs/stable/distributed.html#synchronous-and-asynchronous-collective-operations) |
-| Affected kernels | D6 fixed consumer `kernel_consumer_m_parallel_scatter_group_gemm`: the A loads at fixed 587. |
-| Beyond documentation | Not modelled: NCCL or another backend's transfers, the CUDA stream machinery, the allocation, and FP16 bit patterns (cells hold the stored values). The row is a value premise at the GEMM launch and adds no ordering edge between ranks. Under question 1 (b), B3(b) `same_rank_current_stream_order` would carry the stream order instead; (a) folds it into this row. |
-| Event interface | None. In Lean the premise is `Gathered g x r (bufOf view a stride_am stride_ak)`, a hypothesis of `consumer_post_expected` and `consumer_tile`. At signing it becomes an `opaque … : Prop` assumption like A15, and the whole-launch statement derives `Gathered` from it. |
+The registry row for `Gathered` is [§7 A20 `d6_fixed_allgather_gathered`](../../../../documents/dist/PrimitiveSources.md#a20-d6_fixed_allgather_gathered), unsigned until the owner signs it in the D6 sign package. In Lean it is the opaque premise `gsrc` of `consumer_launch`, next to `Gathered`, as A15 is for T05.
 
 Step 3 below covers the swizzle, the early return and the stores across CTAs.
 
@@ -111,7 +100,7 @@ The whole launch is the next section.
 - `LaunchBuffers` is a new named premise: every buffer is an ordinary device-memory name of the launching rank, and `c` differs from every input. The host does not check it. It holds for calls through the public entry `ag_group_gemm`, which allocates `c` with `torch.empty` (418–422); the inputs are `torch.empty` device tensors (431, 183, 218, 219, 222) or the caller's weight. A direct call of `rowise_ag_scatter_group_gemm_dispatcher` (436) takes `c` from its caller and is not covered.
 - `launch_instance` (non-vacuous): two programs on the Lane fixture's tables, every premise discharged. The launch is race free, completes, and every complete run stores `expected` for slot 1 at C offset 1. As in `cta_instance`, `a` and `b` hold zeros, so that value is 0; `fixture_lane` checks values.
 
-All of these have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`); `#print_trust_assumptions consumer_launch` reports none.
+All of these have the standard axioms (`propext`, `Quot.sound`, `Classical.choice`). `consumer_launch` and `launch_instance` also take the opaque premise `gsrc : Assumption.d6_fixed_allgather_gathered`, the §7 A20 registry row for `Gathered` (#190-Q1 (a)), and `#print_trust_assumptions` reports `d6_fixed_allgather_gathered` for both.
 
 **Named open item (waits for #1411).** The model runs each CTA's code as one segment with the CTA barrier site (fixed listing 581) erased. The frontend's launch of the body cuts the segment at that site. That the cut launch runs as `consumerLaunch` is not proved; it needs the cursor and `lowerShmem` changes of #1411.
 

@@ -17,8 +17,9 @@ On this launch the file proves, for every schedule: `SoundLaunch`, `DRF`, fault 
 `Completes` (`consumer_launch`). The DRF argument: each CTA writes only the C cells `Stores`
 names for its tile (`cta_foot`), `grid_cell_unique`'s `stores_disjoint` makes these disjoint
 across programs, and every read is in an input buffer (`LaunchBuffers.out_ne`). The named
-premises stay `Gathered` (#190-Q1 (a)), `RoutingTables` (#190-Q3 (a), #1446) and `HostLaunch`
-(#190-Q2 (b1)), with the int32 scope limit stated at `HostLaunch`. -/
+premises stay `Gathered` (#190-Q1 (a), registered as A20 `d6_fixed_allgather_gathered`),
+`RoutingTables` (#190-Q3 (a), #1446) and `HostLaunch` (#190-Q2 (b1)), with the int32 scope limit
+stated at `HostLaunch`. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm.Consumer
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -339,7 +340,8 @@ its value", `CanCompleteFromEveryPrefix` and `Completes`. The model runs each CT
 segment with the barrier site erased (`consumerStmts`); see the module comment. `DRF` rests on
 the uniqueness in `RoutingTables.cover` (no slot held by two running lanes): it is a premise,
 a property of the unproved routing kernels (#1446); without it two CTAs could store to the same
-cell. -/
+cell. `gsrc` registers `Gathered` as the named assumption A20 `d6_fixed_allgather_gathered`
+(#190-Q1 (a)); as for A15, the proof does not use it. -/
 theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     (a b c sorted experts tiled ntiles : RegionName)
     (BM BN G N sam sak sbe sbk sbn scm scn nbm ntp : Nat)
@@ -351,7 +353,8 @@ theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     (hntp : tbl (σ₀.view (gridAgent rank 0)) ntiles 0 = ntp)
     (hroute : RoutingTables g.M BM ntp nbm (tbl (σ₀.view (gridAgent rank 0)) tiled)
       (tbl (σ₀.view (gridAgent rank 0)) sorted) (tbl (σ₀.view (gridAgent rank 0)) experts) expertOf)
-    (hgather : Gathered g x r (bufOf (σ₀.view (gridAgent rank 0)) a sam sak)) :
+    (hgather : Gathered g x r (bufOf (σ₀.view (gridAgent rank 0)) a sam sak))
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     let l := consumerLaunch a b c sorted experts tiled ntiles BM BN g.bk G g.topk g.M N g.K sam sak sbe
       sbk sbn scm scn rank (nbm * ((N + BN - 1) / BN)) symm reach w
     SoundLaunch l ∧ DRF l σ₀ ∧ (∀ sched f, Run l (l.initial σ₀) sched f → ¬ Fault l f) ∧
@@ -486,6 +489,12 @@ theorem consumer_launch (σ₀ : DistState) (rank : Rank) (g : Shape)
     rfl
 
 #axiomsClean consumer_launch
+
+/--
+info: Trust assumptions used by consumer_launch:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
 #print_trust_assumptions consumer_launch
 
 /-! ## Non-vacuous instance -/
@@ -499,11 +508,13 @@ theorem view_single_mem (s : BlockState) (p : Nat) :
 
 /-- Non-vacuous instance of `consumer_launch`: the grid of two programs (`num_block_m = 2`,
 `N = BLOCK_SIZE_N = 1`, `GROUP_SIZE_M = 1`) on the Lane fixture's tables (`ntiles_pad = 2`,
-`tiled_m = [0, 1]`, `sorted_token_ids = [0, 1]`), with every premise discharged. Every schedule
+`tiled_m = [0, 1]`, `sorted_token_ids = [0, 1]`), with every premise discharged except the
+registered assumption A20, which it carries as `gsrc`, as the T05 clients carry A15. Every schedule
 is race free, the launch completes, and every complete run stores `expected` for slot 1, the
 peer PE's token, at C offset 1. `gridMem` holds zeros in `a` and `b`, so that value is 0 here;
 `fixture_lane` checks stored values. -/
-theorem launch_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites) :
+theorem launch_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : CellWrites)
+    (gsrc : Assumption.d6_fixed_allgather_gathered) :
     let l := consumerLaunch ⟨"a"⟩ ⟨"b"⟩ ⟨"c"⟩ sortedR expertsR tiledR ntilesR 1 1 fixture.bk 1 fixture.topk
       fixture.M 1 fixture.K 1 1 1 1 1 1 1 0 (2 * ((1 + 1 - 1) / 1)) symm reach w
     DRF l (DistState.single gridState) ∧ Completes l (DistState.single gridState) ∧
@@ -532,11 +543,18 @@ theorem launch_instance (symm : RegionName → Bool) (reach : ShmemReach) (w : C
     (fun _ _ => rfl)
     (by rw [htbl, tbl_gridState, if_pos (⟨rfl, rfl⟩ : ntilesR = ntilesR ∧ 0 = 0)] <;> rfl)
     (by rw [htbl, hs, ht, he]; exact tileState_routing)
-    (by rw [bufOf_congr (hv 0)]; exact gathered_of_buf _ _ _)
+    (by rw [bufOf_congr (hv 0)]; exact gathered_of_buf _ _ _) gsrc
   refine ⟨hDRF, hComp, fun sched f hrun hdone => ?_⟩
   have := (hImpl.2 sched f hrun hdone).1 peerSlot 0 (by decide)
   rw [this, wOf_congr (hv 0)]
 
 #axiomsClean launch_instance
+
+/--
+info: Trust assumptions used by launch_instance:
+  d6_fixed_allgather_gathered (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions launch_instance
 
 end VeriTile.Bench.MoeAGGroupGemm.Consumer

@@ -2140,6 +2140,35 @@ use `id`, as A4 and A5 (b) read the TileScale form.
 | Beyond documentation | (a) The phase and transaction-count protocol, the phase that a parity operand names, and that the mbarrier orders memory. (b) That the operands restrict a named barrier to `count` threads, against "all threads in a block", and that it orders memory |
 | Event interface | (a) The mbarrier is `Counter.word b`, with `b` in the barrier space of the CTA. An arrival is `Event.bump` (add 1, `atomic cta release`). A load is a transfer of the role whose completion adds its byte count to the word (`atomic cta release`). `T.mbarrier_expect_tx` has no event; its count is part of the per-phase weight N + X. The wait for phase k is `Event.wait (.word b) .ge ((k+1)·(N+X))` with `atomic cta acquire`. (b) `tileNamedBarrier` on `Counter.phase c id`, as for A4 and A5 (b); `T.named_barrier_arrive` is its arrival only. Lean: `Primitive.TileLangSync.underReading`, whose premise is this entry |
 
+### A20 `d6_fixed_allgather_gathered`
+
+**UNSIGNED** ([#190](https://github.com/VeriInfra-Lab/VeriTile-2/issues/190), owner
+decision #190-Q1 (a) of 2026-12-10). The entry is registered in Lean and waits for the
+owner's signature in the D6 sign package. `F:L` below is line L of the fixed dispatcher
+[`allgather_group_gemm_fixed.py`](../../bench/dist/moe/allgather_group_gemm/allgather_group_gemm_fixed.py).
+
+In plain words: on the fixed D6 path each rank gathers every rank's input with a synchronous
+`all_gather_into_tensor` and then launches the grouped-GEMM consumer on the same stream. When
+the consumer's loads run, the gathered buffer holds every rank's input shard in rank order.
+
+| Field | Value |
+| --- | --- |
+| Name | `d6_fixed_allgather_gathered` |
+| Class | semantic source |
+| Status | UNSIGNED. Owner decision 2026-12-10, #190-Q1 (a): register like A15, a premise in Lean; signed by the owner in the D6 sign package. Registered in `VeriTile/Dist/Assumptions.lean` (`sourceOrRationale` starts with "PrimitiveSources.md §7 A20"). |
+| Statement | This covers the fixed D6 path at Triton-distributed `7908e4ea9010bb2238f9f05b28c904fd4b71c60a` (`allgather_group_gemm_fixed.py`). Each rank `r` calls `gather_input` (F:427–433) from the dispatcher. It checks that the default process group's rank and size equal the context's. It allocates `gathered` with `a.shape[0]·num_ranks` rows and calls `torch.distributed.all_gather_into_tensor(gathered, a.contiguous(), async_op=False)`. The dispatcher then launches `kernel_consumer_m_parallel_scatter_group_gemm` on the same current stream. The launch passes `gathered` as `a_ptr` and its strides as `stride_am`, `stride_ak`. The row asserts that when the launch's loads execute, the following holds for every rank `q`, row `i < rows` and column `k < K`: the cell of `gathered` at row `q·rows + i`, column `k` holds row `i`, column `k` of rank `q`'s input shard. That is the signed S7.2 `allGather` at rank `r` (`Gathered` in `Contract.lean`). |
+| Source or rationale | [PyTorch 2.8 distributed documentation, "Synchronous and asynchronous collective operations"](https://docs.pytorch.org/docs/2.8/distributed.html#synchronous-and-asynchronous-collective-operations), read 2026-12-11: "Synchronous operation - the default mode, when async_op is set to False. When the function returns, it is guaranteed that the collective operation is performed. In the case of CUDA operations, it is not guaranteed that the CUDA operation is completed, since CUDA operations are asynchronous. For CPU collectives, any further function calls utilizing the output of the collective call will behave as expected. For CUDA collectives, function calls utilizing the output on the same CUDA stream will behave as expected. Users must take care of synchronization under the scenario of running under different streams." The [`all_gather_into_tensor` entry](https://docs.pytorch.org/docs/2.8/distributed.html#torch.distributed.all_gather_into_tensor), read 2026-12-11: "Gather tensors from all ranks and put them in a single output tensor." The output tensor may be "(i) a concatenation of all the input tensors along the primary dimension". The prose states no order of the concatenation; the entry's two-rank example shows rank 0's input first (`tensor([1, 2, 3, 4])` from `[1, 2]` on rank 0 and `[3, 4]` on rank 1). The rank-ordered PE layout follows from the guard in `gather_input` and the rank-ordered default process group that the fixed dispatcher requires. Two CPU/Gloo ranks ran the exact `gather_input` callable (REPORT "Fixed public path"); that run exercises the guard and the layout only. |
+| Affected kernels | D6 `kernel_consumer_m_parallel_scatter_group_gemm`, the fixed consumer: the A loads at F:587. |
+| Beyond documentation | "Will behave as expected" is read as the value premise above: the documentation does not define it. Not modelled: the transfers of NCCL or another backend, the CUDA stream machinery, the allocation, and FP16 bit patterns (cells hold the stored values). The row is a value premise at the GEMM launch and adds no ordering edge between ranks; option (a) of #190-Q1 folds the stream order into this row instead of a B3(b) `same_rank_current_stream_order` use row. |
+| Event interface | None of its own. In Lean, `Assumption.d6_fixed_allgather_gathered` is an `opaque … : Prop` premise of `consumer_launch`, next to the value premise `Gathered g x r (bufOf (σ₀.view (gridAgent rank 0)) a sam sak)` that states its content; as for A15, a proof does not use the opaque proposition's content, and `#print_trust_assumptions consumer_launch` reports it. |
+
+In Lean, `Assumption.d6_fixed_allgather_gathered` is the premise `gsrc` of
+`consumer_launch` ([`Launch.lean`](../../bench/dist/moe/allgather_group_gemm/Proofs/Launch.lean)).
+`consumer_launch` and its non-vacuous instance `launch_instance` report it. As for A3, A8, A12
+and A15, the definition fingerprint of this opaque assumption depends only on its type, so a
+frozen definition row for it gets the same hash (`37361280…0e16`); only the row's name tells
+which assumption it is. A20 adds no row of section 5 and moves no row between treatments.
+
 ## 8. Counts
 
 | Section | Rows | documented | named assumption | weakest | out of scope |
@@ -2162,7 +2191,7 @@ documented (`sync_threads`, `ws`) and 5 under A19; by pattern b 5, c 1,
 none 1.
 
 Of the 17 rows under a named assumption, 12 are under A1, one (`dl.notify`)
-is under A2, one (`common_ops.barrier_on_this_grid`) is under A9, and three opt-in rows (`laneid`, `__shfl_sync_i32`, `__shfl_up_sync_i32` in §5.4; default M7 remains weakest) are under A16 (signed by the owner on 2026-12-06; registered in `Assumptions.lean`). A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row. The decision of 2026-12-03 adds the row of section 5.9 (pattern b, documented by E-NV29 and E-NV13), and A16 moves three §5.4 rows from weakest to opt-in named assumption, so the table has 211 rows: 87 documented, 17 under a named assumption, 82 weakest and 25 out of scope. A17 and A18 (signed 2026-12-08, #1274) add no row and move no row between treatments.
+is under A2, one (`common_ops.barrier_on_this_grid`) is under A9, and three opt-in rows (`laneid`, `__shfl_sync_i32`, `__shfl_up_sync_i32` in §5.4; default M7 remains weakest) are under A16 (signed by the owner on 2026-12-06; registered in `Assumptions.lean`). A11 adds no row and moves no row between treatments: it qualifies the existing A1 entries for `ld` and `st` in §5.5. A12 records the two local stream handoffs in the T05 host; it adds no primitive row. A13 records a whole-CTA reading of M2 and adds no primitive row. The decision of 2026-12-03 adds the row of section 5.9 (pattern b, documented by E-NV29 and E-NV13), and A16 moves three §5.4 rows from weakest to opt-in named assumption, so the table has 211 rows: 87 documented, 17 under a named assumption, 82 weakest and 25 out of scope. A17 and A18 (signed 2026-12-08, #1274) add no row and move no row between treatments. A20 (UNSIGNED, #190) adds no row and moves no row between treatments.
 
 Before the decisions of 2026-11-12 the table had 202 rows: 79 documented, 19
 under a named assumption, 79 weakest and 25 out of scope. Seven rows moved
