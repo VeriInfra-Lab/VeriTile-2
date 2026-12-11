@@ -205,7 +205,9 @@ the arbitrary-shard K12 → T06:398 → K13/K14 delivery-to-reader happens-befor
 chain on `ShardBarrier.launch`, including all four M2 `RoundEdge`s, `HB ge4Idx acqIdx`
 (proved via PO + signed `SyncEdge.hb_of_readsFrom` on the launch's encoded marker,
 zero new `CountingEdge`s), and `HB delIdx readIdx`.
-`Trust assumptions: same_rank_stream_join_order` only. -/
+`Trust assumptions: same_rank_stream_join_order` only.
+The host stream order T06:398 → 405–406 is encoded in the launch (release/acquire on
+`ShardBarrier.marker r`), and `same_rank_current_stream_order` is not assumed. -/
 theorem delivery_hb_reader_runAdmitted {tma rows cols pid w init cs f}
     (fresh : ∀ r : Fin 4, (init.cell (ShardBarrier.marker r)).readAs .nat = some 0)
     (run : Run (ShardBarrier.launch tma rows cols pid w) ((ShardBarrier.launch tma rows cols pid w).initial init) cs f)
