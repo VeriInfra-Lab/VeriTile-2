@@ -190,6 +190,16 @@ Part 4 ([#1468](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1468), blocks
 
 Not covered here: the event positions are hypotheses. Not proved: that the compiled root's cursor emits exactly these events in this order on every schedule (source-cursor execution of the whole root); that the stored cell is the cell the scan reads (store-pointer evaluation of `symm_at(out_splits, peer) + dst_offset`); that D2's own zero-offset K11 word is `flags[s]` of rank `d` (cut correspondence; part 2 ties the group shapes to T06 for two local ranks only); that no write of the flag word lies between the second publication and the second consumption in the full launch (part 2 shows it on the CAS projection only); `HandoffRel` for V1's launch (it needs the frontend's word freshness, `Words.Valid.fresh`, and `perCta`'s word names can collide with an unusual source region name). A14's "Not checked" items remain as in the registry.
 
+### #184 step 2: the launch model, answer-independent part (draft)
+
+[LaunchModel.lean](Proofs/LaunchModel.lean) is an abstract event-level model (no source connection) of V1 in its repaired form: the cw candidate (grid barrier after the get loop, fixed D2:292, then the writeback, fixed D2:293–295) plus `nvshmem_quiet()` after the gets (owner decision (9) item 4). The geometry is fixed at 2 ranks × 2 CTAs; the number of experts, the route and the input tables are arbitrary. [PlanLaunch.lean](Proofs/PlanLaunch.lean) gives the launch shape (straight-line plans per agent, multi-event CAS groups allowed) and its `SoundLaunch` theorem.
+
+- **The SIMT-region component.** CTA 0's metadata phase (D2:243–268) is the structure `Meta`: CTA 0's cuts before its first grid arrival, the segment before that arrival, programs of further agents (threads), their rosters, a precondition and a write set. Whether the region's threads are collapsed into one agent per CTA or modelled at thread level is an open owner question; either answer replaces only this component. `Meta.Sound` lists what a component must prove.
+- **The fixed part.** Per CTA: grid barrier (A9 cooperative, as the frontend lowers it), the get loop over the CTA's tasks (loads, then `getmem_nbi_block` as an NBI get from the peer's `send_data`), `quiet` (wait for all of the CTA's gets), the cw grid barrier, and the writeback as the CTA's last segment.
+- **Proved.** `d2_sound`: the launch is a `SoundLaunch` for every component with `Meta.Sound` (M2 rosters included; `#print_trust_assumptions`: `none`). `d2_sound_skip`: the obligations are satisfiable (an empty component, which is not D2). `tasks_cover`: the two CTAs together visit every task. `allToAllV_of_delivered`, `layout_wf`: cell-level delivery of every task's rows gives the signed S7 `AllToAllV (layout e)` for every expert and every cell decoding; each layout is `WellFormed`.
+- **Stated, not proved.** `Headline`: `ImplementsAll` of the launch against `Postcondition` (exact delivery, `AllToAllV (layout e)`, the writeback, the frame). It needs the component, DRF, `¬ Fault` and the final-memory argument (steps 3–4 of the plan in #1498).
+- **Abstractions.** Token rows are single cells (no `token_stride` scaling or int32/int64 casts); the gets use the intended tables, and the segments before them only declare the loads; `out_splits`, `source_offset` and `local_split_offset` are separate regions; the writeback copies the cell without dtype conversion; `MAJOR_ALIGN ≤ 1`.
+
 ## Remaining obligations
 
 1. The transcription and c1 trial merged in #988; the coordinator closed #183 and #1097 after the acceptance checks. The c1 trial concerns only source structure. No shared frontend or signed row is modified here; V2 typed root remains deferred by cj. The new site requires the explicit `launch_cooperative_grid=True` premise and all signed A9 launch/mapping conditions.
@@ -200,7 +210,7 @@ Not covered here: the event positions are hypotheses. Not proved: that the compi
 ```sh
 lake build bench.dist.moe.all_to_all_vdev_2d_offset.Kernels
 python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py --elaboration
-lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge tests.lean.dist.D2V2FiniteLoopAdapter
+lake build bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.Trial bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.V2FiniteLoopAdapter bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.OffsetLayout bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.FlagReuse bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ExchangeBridge bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.LaunchModel tests.lean.dist.D2V2FiniteLoopAdapter
 python3 scripts/check_docs.py
 ```
 
