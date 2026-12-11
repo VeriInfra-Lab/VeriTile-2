@@ -18,12 +18,16 @@ theorem to a per-thread model, and K11's serial order is assumed (#1507).
   `rank_in_row`), with `reach = .global`.
 - `p2_readback`: on the `P2` run, a receive cell holds the send cell the routing names, and the
   tables hold the `Params` values (`out_splits`, then `source_offset` after the writeback equal to
-  `local_split_offset`).
+  `local_split_offset`). Its initial state is `d2Pre_sat`'s, where `send_data` is also `0`.
+- `p2_real`: from a state with distinct nonzero send rows (`send_data[s][i] = 100·s + i + 7`) and
+  zero `recv_data` (`initX`, which meets `D2Pre`: `initX_pre`), `recv_data[1][18]` goes from `0`
+  to `126` and `source_offset[1][3]` reads `18` after the writeback.
 -/
 
 namespace VeriTile.Tests.D2Headline
 
 open VeriTile.Dist
+open VeriTile.Triton
 open VeriTile.Bench.AllToAllVdev2DOffset
 open VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel
 open VeriTile.Bench.AllToAllVdev2DOffset.Collapsed
@@ -79,12 +83,54 @@ theorem p2_readback (w : CellWrites) :
   exact ⟨init, sched, final, h, hr, hc, hdel 1 3 h3, (htab 1 3 h3).1, (htab 1 3 h3).2.1,
     (htab 1 3 h3).2.2⟩
 
+/-- `d2Pre_sat`'s state with distinct nonzero send rows: `send_data[s][i] = 100·s + i + 7`;
+`recv_data` is `0`. -/
+noncomputable def initX (P : Params) (σ : DistState) : DistState :=
+  { σ with cell := fun q => match q.space with
+    | .global s => if q.region = "in_splits" then MemCell.of .nat (P.inSplits s q.offset)
+        else if q.region = "in_offset" then MemCell.of .nat (P.inOff s q.offset)
+        else if q.region = "send_data" then MemCell.of .nat (100 * s + q.offset + 7)
+        else MemCell.of .nat 0
+    | _ => MemCell.of .nat 0 }
+
+theorem initX_pre (P : Params) (σ : DistState) : D2Pre P (initX P σ) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro s j; constructor <;> simp [ReadsNat, initX]
+  · intro s j; simp [ReadsNat, initX]
+  · intro r j; simp [ReadsNat, initX]
+
+/-- Real data movement on `P2`: rank 1's task 3 lands at `recv_data[1][18]`, which goes from `0`
+to `126` (`send_data[1][19]`), and `source_offset[1][3]` reads `18` after the writeback. -/
+theorem p2_real (w : CellWrites) :
+    ∃ sched final,
+      Run (d2Launch P2 (comp P2) .global w) ((d2Launch P2 (comp P2) .global w).initial (initX P2 σ₀))
+        sched final ∧
+      Complete final ∧
+      (initX P2 σ₀).cell (recvCell 1 18) = MemCell.of .nat 0 ∧
+      final.mem.cell (recvCell 1 18) = MemCell.of .nat 126 ∧
+      ReadsNat final.mem (srcOffCell 1 3) 18 := by
+  obtain ⟨⟨-, hpost⟩, ⟨sched, final, hr, hc, -⟩, -, -⟩ := headline_all P2 .global w _ (initX_pre P2 σ₀)
+  obtain ⟨hdel, -, htab, -⟩ := hpost sched final hr hc
+  have h18 : P2.localOff 1 3 = 18 := by decide
+  have hp : P2.route.taskPeer 3 = 1 := by decide
+  have hs : P2.route.srcOff P2.inOff 1 3 = 19 := by decide
+  have h3 : 3 < P2.nsplits := by decide
+  have hrow : final.mem.cell (recvCell 1 (P2.localOff 1 3 + 0)) =
+      (initX P2 σ₀).cell (sendCell (P2.route.taskPeer 3) (P2.route.srcOff P2.inOff 1 3 + 0)) :=
+    hdel 1 3 h3 0 (by decide)
+  rw [h18, hp, hs] at hrow
+  have hsrc : ReadsNat final.mem (srcOffCell 1 3) (P2.localOff 1 3) := (htab 1 3 h3).2.1
+  rw [h18] at hsrc
+  exact ⟨sched, final, hr, hc, by simp [initX, recvCell], by simpa [initX, sendCell] using hrow, hsrc⟩
+
 #axiomsClean headline_all
 #axiomsClean completed_run
 #axiomsClean p1_completed_run
 #axiomsClean p2_completed_run
 #axiomsClean p2_readback
+#axiomsClean p2_real
 #print_trust_assumptions headline_all
 #print_trust_assumptions p2_readback
+#print_trust_assumptions p2_real
 
 end VeriTile.Tests.D2Headline

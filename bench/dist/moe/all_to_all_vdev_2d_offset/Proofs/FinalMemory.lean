@@ -145,7 +145,7 @@ theorem seg_kinds (r pid : Fin 2) {pc : Nat} (hpc : pc ≤ (ctaSteps P (comp P) 
       interval_cases pc <;>
         simp [segAt, ctaSteps, pre, comp, k11, barEvs, ev, idleSeg,
           VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events]
-    · push_neg at hpre
+    · push Not at hpre
       obtain ⟨st, hst⟩ : ∃ st, (ctaSteps P (comp P) r pid)[pc]? = some st :=
         ⟨_, List.getElem?_eq_getElem hlt⟩
       have hseg : segAt ⟨ctaSteps P (comp P) r pid, writeback P r pid⟩ pc = st.seg := by
@@ -489,7 +489,7 @@ theorem memInv_seg {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {
       pc := Function.update s.pc (cta r pid) (((d2Launch P (comp P) reach w).program (cta r pid)).next pc s.mem).cursor }
     with hu
   have hpe : ∀ b, progEmits u.history b = progEmits s.history b := fun b => by
-    simp [hu, progEmits_append, progEmits]
+    simp [hu, progEmits]
   -- every other CTA keeps its position and its cursor
   have other : ∀ r' pid', ¬ (r' = r ∧ pid' = pid) → u.pc (cta r' pid') = s.pc (cta r' pid') := by
     intro r' pid' hne
@@ -833,7 +833,7 @@ theorem fire_hist {l : Launch Nat} {a : Agent} {m f : Machine} {xs vs}
   | nil => simp
   | cons _ _ _ _ _ ih => rw [ih]; simp
 
-theorem memInv_fire {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {s : Config Nat}
+theorem memInv_fire {init : DistState} (_hpre : D2Pre P init) {sched : Schedule} {s : Config Nat}
     (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched s)
     (mi : MemInv P init s) {a : Agent} {h : Emission} {t : List Emission} {k} {final : Machine} {values}
     (atPC : s.pc a = some (.waiting h t k))
@@ -967,7 +967,7 @@ theorem foldl_put_unique (L : List (Addr × MemCell)) (σ : DistState) (q : Addr
     simp only [List.foldl_cons]
     by_cases hL : ∃ y ∈ L, y.1 = q
     · exact ih _ (fun y hy => hv y (List.mem_cons_of_mem _ hy)) hL
-    · push_neg at hL
+    · push Not at hL
       rw [foldl_put_other (w := w) L _ q hL]
       have hx : x.1 = q := by
         obtain ⟨y, hy, hyq⟩ := hm
@@ -996,7 +996,7 @@ theorem memInv_deliver {init : DistState} {sched : Schedule} {s : Config Nat}
       pending := pre ++ post
       history := s.history ++ [.delivered o.owner o.transfer o.start] } with hu
   have hpe : ∀ b, progEmits u.history b = progEmits s.history b := fun b => by
-    simp [hu, progEmits_append, progEmits]
+    simp [hu, progEmits]
   -- the copied cells
   have hcopy : u.mem = ((o.transfer.dst.zip (o.transfer.src.map s.mem.cell)).foldl
       (fun acc (x : Addr × MemCell) => w.put acc x.1 x.2) s.mem) := by
