@@ -2254,6 +2254,116 @@ theorem comp_behaves (P : Params) (reach : ShmemReach) (w : CellWrites) :
 
 end obl
 
+/-! ## 11. A completed run -/
+
+/-- **Witness.** With the collapsed component, the D2 launch has, from an initial state that
+meets `D2Pre`, a completed race-free run, and no reachable configuration faults. -/
+theorem comp_completes (P : Params) (reach : ShmemReach) (w : CellWrites) (σ : DistState) :
+    ∃ init, D2Pre P init ∧ Completes (d2Launch P (comp P) reach w) init ∧
+      DRF (d2Launch P (comp P) reach w) init ∧
+      ∀ sched f, Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f →
+        ¬ Fault (d2Launch P (comp P) reach w) f := by
+  obtain ⟨init, h⟩ := FixedPartWitness.d2Pre_sat P σ
+  exact ⟨init, h, d2_completes (comp_behaves P reach w) init h, d2_drf (comp_behaves P reach w) init h,
+    d2_noFault (comp_behaves P reach w) init h⟩
+
+/-- One concrete instance: one expert per rank, `rankInRow = false`, every split `1`, every
+offset `0`, NVSHMEM reach `global`. -/
+def P1 : Params := ⟨1, Bool.false, fun _ _ => 1, fun _ _ => 0⟩
+
+theorem p1_completes (w : CellWrites) (σ : DistState) :
+    ∃ init sched final, D2Pre P1 init ∧
+      Run (d2Launch P1 (comp P1) .global w) ((d2Launch P1 (comp P1) .global w).initial init) sched final ∧
+      Complete final ∧ ¬ DataRace (d2Launch P1 (comp P1) .global w) final.history := by
+  obtain ⟨init, h, ⟨sched, final, hr, hc, hd⟩, -⟩ := comp_completes P1 .global w σ
+  exact ⟨init, sched, final, h, hr, hc, hd⟩
+
+/-! ## 12. Must-fail mutations
+
+Two one-line mutations of the component, each refuted by a run of at most one step: the
+obligation it breaks fails, so the mutant does not meet `Meta.Behaves`. -/
+
+section mutation
+variable {P : Params}
+
+/-- `in_splits[0]` of rank `r`: the kernel's input, not a component cell. -/
+def inCell (r : Fin 2) : Addr := ⟨.global r.val, "in_splits", 0⟩
+
+theorem not_metaCell_inCell (r : Fin 2) : ¬ MetaCell (inCell r) := by
+  rintro (⟨s, -, -, hreg⟩ | ⟨r', h | h | ⟨t, h⟩ | h | h⟩) <;> simp [inCell] at *
+
+/-- **Mutation 1 (store outside `MetaCell`).** The segment before K11's first publication also
+stores `0` into the rank's own `in_splits[0]`. -/
+noncomputable def storeSeg (r : Fin 2) : Segment :=
+  calcSeg ⟨r.val, [0]⟩ ∅ {inCell r} (fun _ _ => .of .nat 0)
+
+noncomputable def compStore (P : Params) : Meta :=
+  { comp P with cta0 := fun r => k11 r (storeSeg r) 1 ++ k11 r (exchSeg P r) 2 }
+
+theorem initial_trace (l : Launch Nat) (σ : DistState) (q : Addr) :
+    ¬ InFlight (l.initial σ).trace q := by
+  rintro ⟨t, hpos, -⟩
+  simp [Launch.initial, Machine.trace, Transfer.pending] at hpos
+
+theorem initial_pc0 (P : Params) (m : Meta) (reach : ShmemReach) (w : CellWrites) (σ : DistState)
+    (r : Fin 2) : ((d2Launch P m reach w).initial σ).pc (cta r 0) = some (.ready 0) := by
+  simp [Launch.initial, d2Launch, planLaunch, plan_cta]
+
+/-- Mutation 1 breaks `writesIn`: CTA 0's first segment writes `in_splits[0]`. -/
+theorem compStore_not_behaves (P : Params) (reach : ShmemReach) (w : CellWrites) (σ : DistState) :
+    ¬ (compStore P).Behaves P reach w := by
+  intro hb
+  obtain ⟨init, hpre⟩ := FixedPartWitness.d2Pre_sat P σ
+  set l := d2Launch P (compStore P) reach w
+  have hseg : storeSeg 0 = (l.program (cta 0 0)).segment 0 := by
+    rw [seg_eq, plan_cta]; simp [pre, compStore, k11]
+  have hstep := step.segment (l := l) (s := l.initial init) (initial_pc0 P _ reach w init 0) hseg rfl
+    (fun q hq => by
+      simp only [storeSeg, calcSeg, Set.empty_union, Set.mem_singleton_iff] at hq
+      subst hq
+      exact ⟨⟨accessible_global _ _, .inl rfl⟩, initial_trace l init _⟩)
+    rfl
+  have run := Run.cons hstep (.nil _)
+  have hh : (l.initial init).history = [] := rfl
+  refine not_metaCell_inCell 0 (hb.writesIn init hpre _ _ run 0 _ (inCell 0) .store .plain
+    rfl ⟨_, rfl, .inr ⟨0, rfl, fun j hj hfa => ?_⟩⟩
+    (by simp [Occurrence.access, storeSeg, calcSeg]) rfl)
+  obtain rfl : j = 0 := by omega
+  have := hfa.1
+  simp [hh, Occurrence.event?] at this
+
+/-- `local_split_offset[0]` of the other rank: not symmetric, so not readable from rank `r`. -/
+def peerOffCell (r : Fin 2) : Addr := ⟨.global (1 - r.val), "local_split_offset", 0⟩
+
+/-- **Mutation 2 (remote load of a non-symmetric buffer).** The segment before K11's first
+publication also loads the other rank's `local_split_offset[0]`. -/
+def loadSeg (r : Fin 2) : Segment := readOnlySeg (cta r 0) {peerOffCell r}
+
+noncomputable def compLoad (P : Params) : Meta :=
+  { comp P with cta0 := fun r => k11 r (loadSeg r) 1 ++ k11 r (exchSeg P r) 2 }
+
+/-- Mutation 2 breaks `noFault`: CTA 0 of rank 0 faults in the initial configuration. -/
+theorem compLoad_not_behaves (P : Params) (reach : ShmemReach) (w : CellWrites) (σ : DistState) :
+    ¬ (compLoad P).Behaves P reach w := by
+  intro hb
+  obtain ⟨init, hpre⟩ := FixedPartWitness.d2Pre_sat P σ
+  set l := d2Launch P (compLoad P) reach w
+  have hseg : (l.program (cta 0 0)).segment 0 = loadSeg 0 := by
+    rw [seg_eq, plan_cta]; simp [pre, compLoad, k11]
+  have hpc := initial_pc0 P (compLoad P) reach w init 0
+  refine hb.noFault init hpre [] _ (.nil _) (cta 0 0) (.inr ⟨0, rfl, ?_⟩) ⟨_, hpc, ?_, trivial⟩
+  · rw [hpc]; exact Nat.zero_le _
+  · rintro ⟨next, hstep⟩
+    cases hstep with
+    | segment atPC code owner access success =>
+      rw [hpc] at atPC; cases atPC
+      rw [code.trans hseg] at access
+      have := (access (peerOffCell 0) (by simp [loadSeg, readOnlySeg])).1.2
+      simp [peerOffCell, d2Launch, planLaunch, isSymm, cta, Agent.rankOf] at this
+    | fire atPC => rw [hpc] at atPC; cases atPC
+
+end mutation
+
 #axiomsClean calcSeg_footprintSound
 #axiomsClean comp_sound
 #axiomsClean comp_structural
@@ -2267,5 +2377,10 @@ end obl
 #axiomsClean comp_drfWithin
 #axiomsClean comp_behaves
 #print_trust_assumptions comp_behaves
+#axiomsClean comp_completes
+#axiomsClean p1_completes
+#print_trust_assumptions p1_completes
+#axiomsClean compStore_not_behaves
+#axiomsClean compLoad_not_behaves
 
 end VeriTile.Bench.AllToAllVdev2DOffset.Collapsed
