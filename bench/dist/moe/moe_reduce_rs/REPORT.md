@@ -96,7 +96,7 @@ Limits:
 - `launch_sound` fixes the producers' groups, not their statement lists: the GEMM-store write range is constrained only by part 2's `ImplementsAll` against `Reference.output`.
 - The model GEMM store: the elected thread stores the CTA's whole tile, so the `__syncthreads()` at pin 241 and release cumulativity from the other threads' stores are not modelled; `gather_a_index` is the identity; `N = 1`, so producer `j` stores rows `2j` and `2j + 1`.
 
-`ImplementsAll` and the host `torch.sum` remain open; DRF is `a2a_drf` and `Completes` is `a2a_completes` (below). `#print_trust_assumptions` prints `none` for `launch_sound`.
+DRF is `a2a_drf`, `Completes` is `a2a_completes`, and `ImplementsAll` against `Reference.output`, through the host `torch.sum`, is `a2a_implements_all` (all below). `#print_trust_assumptions` prints `none` for `launch_sound`.
 
 [A2AConsumerGuards.lean](Proofs/A2AConsumerGuards.lean) begins part 2 with the stage guards along runs. Each stage has an invariant `Inv` that implies its guard (`inv_guard`) and does not depend on memory (`inv_memFree`). After a stage's segment, the agent satisfies the invariant of every stage its group can resume to (`inv_next`). The consumer CTA's facts come from `cta_cuts`. The lanes' facts are 24 kernel-checked cut facts (`lane_regs`), which also show that a lane's segments write no cell. The producers' facts are `ProdFacts`.
 
@@ -128,7 +128,26 @@ Limits:
 - [A2AConsumerProgress.lean](Proofs/A2AConsumerProgress.lean): every unfinished state with the run invariants has a step (`progress`). A ready agent runs its segment: its cut prepares, so the segment runs (`seg_run_some`), and it touches only cells it may access, none in flight (`seg_access`; a producer's GEMM store reads `gemm_out` of its own rank only, kernel-checked `GemmFoot`). A waiting producer fires. Otherwise the waits fire in this order: the CTA waits other than the exit wait; a lane's first CAS, arrival and exit; a lane's entry wait; a lane's second CAS; the `__syncthreads` wait; the CTA's exit wait.
 - [A2AConsumerComplete.lean](Proofs/A2AConsumerComplete.lean): `a2a_can_complete` (`CanCompleteFromEveryPrefix`, by induction on the measure), `a2a_completes` (`Completes`, with `a2a_drf`), and `a2a_completes_installed`, the same from the host's first-call state with the counters and ready words installed from `.of .int 0` through their int32 readings (`counterZero_install`, `readyClear_install`), where `ReadyClear` holds.
 
-Limits: the launch registers (`hstart`) and `WordsZero` are premises; no concrete initial state is built, so a witness on a named host state needs a state that satisfies them. `#print_trust_assumptions` prints `none` for the three top statements. `ImplementsAll` against `Reference.output` and the host `torch.sum` remain open.
+Limits: the launch registers (`hstart`) and `WordsZero` are premises; no concrete initial state is built, so a witness on a named host state needs a state that satisfies them. `#print_trust_assumptions` prints `none` for the three top statements.
+
+`ImplementsAll` (part 2, item 4) holds against `Reference.output` from the launch registers, `CounterZero`, `WordsZero` and a new named premise `ReadyZero`: both ready words read as the natural 0 at launch. `ReadyZero` implies `ReadyClear`. It is needed for no-fault: the consumer's wait reads the ready word as a natural (`Machine.count?`), and a ready word that does not read as one (the host's raw `.of .int 0`, for example) makes the wait neither fire nor block, which `Fault` counts. The installed first-call state satisfies it. The proof has two parts:
+- [A2AConsumerPayload.lean](Proofs/A2AConsumerPayload.lean):
+  - The payload invariant `VInv` (`vinv_run`) is indexed by the agents' positions. `gemm_out` never changes. Once producer `j` of rank `r` is past its start stage, rows `2j` and `2j + 1` of rank `r`'s `input` hold the FP16 cells of the GEMM rows it loaded (`prod_store`, from 16 kernel-checked facts `gemm_store`). Once the consumer CTA of rank `r` is past its peer-store stage, every peer's `symm[r]` holds the FP16 cell of the sum of those two rows (`cta_store`, from `cut_store`).
+  - The CTA's store reads stored rows: at that stage both producers have fired their RMW (`fired_at_store`, from `HInv`: the wait follows a ready store, which follows both RMWs), and a producer that fired has stored (`stored_of_fired`). No event touches a payload cell (`issued_noData`).
+  - `a2a_symm`: every finished run leaves the sums in `symm`. `host_output`: the host's `torch.sum(symm.view(num_ranks, -1, N), dim=0)` (pin 758) on rank `p` (`hostSum`) equals `Reference.output` at rank `p`'s token, by `reduceScatter_twoRanks`.
+- [A2AConsumerImplements.lean](Proofs/A2AConsumerImplements.lean):
+  - The ready words read as naturals on every run (`RNat`), because the ready store stores a natural 1 (`rdy_group`).
+  - `no_fault`: a ready agent runs its segment (`seg_step`). A waiting agent fires its group, or the group's first member is a wait on a counter whose value does not satisfy it, so the group is blocked (`waiting_ok`). No transfer is pending.
+  - `a2a_safe` is `Safe` (`launch_sound`, `a2a_drf`, `no_fault`). `a2a_implements_all` is `ImplementsAll (launch keep w) init (Post init)`: every finished run leaves the sums in `symm`, and the host reduction on each rank is `Reference.output` of the GEMM rows (`rowsOf`).
+  - `a2a_implements_all_installed` is the same, with `Completes`, from the host's first-call state installed from `.of .int 0` (`installed`).
+
+Limits:
+- The values are the frontend's FP16 values, which are real-valued. The sums are therefore exact, and FP16 rounding is not modelled; the BF16 exactness of the reference is `exact_bf16_coordinate`.
+- The model shape is one token per rank, `TOPK = 2` and `N = 1`, with `gather_a_index` the identity.
+- The host sum is the real sum in rank order (`hostOrder`); `torch.sum`'s own reduction order is not modelled.
+- The launch registers, `WordsZero` and `ReadyZero` are premises.
+
+`#print_trust_assumptions` prints `none` for `vinv_run`, `host_output`, `no_fault`, `a2a_safe`, `a2a_implements_all` and `a2a_implements_all_installed`.
 
 ## Source correspondence
 
