@@ -556,6 +556,7 @@ globs = [
   "tests.lean.dist.D3K11FlagReuseOwnRank",
   "tests.lean.dist.D3RepairedModel",
   "tests.lean.dist.D3ForwardingModel",
+  "tests.lean.dist.D3ForwardingNoIntraBar",
   "tests.lean.dist.DistProcedures",
   "tests.lean.dist.CheckedLaneScope",
   "tests.lean.dist.ProcedureHelpers",
