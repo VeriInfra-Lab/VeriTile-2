@@ -1541,6 +1541,101 @@ theorem d2_drf {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
   · have := (comp_fixed_hb hb hpre run hy cy hay fx ax hwr.symm).lt; omega
   · exact hnhb (fixed_fixed_hb hb run hij hx hy ax ay hwr)
 
+/-! ## 11. Every pending get can be delivered -/
+
+/-- A pending transfer is a get of a CTA, started at its initiation occurrence. -/
+theorem pending_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    {o : Outstanding} (ho : o ∈ f.pending) :
+    ∃ r pid k x, k ∈ P.tasks r pid ∧ o.owner = cta r pid ∧ o.transfer = getT P r pid k ∧
+      f.history[o.start]? = some (.issued (cta r pid) x) ∧ x.event = .initiate (getT P r pid k) := by
+  have inv := plan_inv (plan_ok P m hb.sound) run
+  have he := (StartInv.run run).pend o ho
+  obtain ⟨oc, hoc, hoe⟩ := Option.bind_eq_some_iff.mp he
+  cases oc with
+  | segment => simp [Occurrence.event?] at hoe
+  | delivered => simp [Occurrence.event?] at hoe
+  | issued b x =>
+    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hoe
+    obtain ⟨hxa, hxe⟩ := hoe
+    obtain ⟨pl, hpl, hxf⟩ := issued_mem_flat inv hoc
+    obtain ⟨st, hst, hxst⟩ := mem_flat hxf
+    obtain ⟨r, pid, k, hbr, hact, hk, htk⟩ := plan_initiate hb hpl hst hxst hxe
+    subst hbr
+    exact ⟨r, pid, k, x, hk, hxa.symm.trans hact, htk, hoc, by rw [hxe, htk]⟩
+
+/-- **Each get is started at most once.** -/
+theorem initiate_once {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    {r pid : Fin 2} {t : Nat} (ht : t ∈ P.tasks r pid) {q : Addr} (hq : q ∈ (getT P r pid t).dst)
+    {s1 s2 : Nat} {x1 x2 : Emission}
+    (h1 : f.history[s1]? = some (.issued (cta r pid) x1)) (e1 : x1.event = .initiate (getT P r pid t))
+    (h2 : f.history[s2]? = some (.issued (cta r pid) x2)) (e2 : x2.event = .initiate (getT P r pid t)) :
+    s1 = s2 := by
+  have inv := plan_inv (plan_ok P m hb.sound) run
+  by_contra hs
+  have hn1 := issued_at inv (plan_cta P m r pid) h1
+  have hn2 := issued_at inv (plan_cta P m r pid) h2
+  obtain ⟨j1, hj1, he1⟩ := initiate_pos hb.sound hn1 ht e1 hq
+  obtain ⟨j2, hj2, he2⟩ := initiate_pos hb.sound hn2 ht e2 hq
+  have hjj : j1 = j2 := by
+    have hl1 := (List.getElem?_eq_some_iff.mp hj1).1
+    have hl2 := (List.getElem?_eq_some_iff.mp hj2).1
+    rw [List.getElem?_eq_getElem hl1] at hj1; rw [List.getElem?_eq_getElem hl2] at hj2
+    exact (tasks_nodup P r pid).getElem_inj_iff.mp (Option.some.inj (hj1.trans hj2.symm))
+  have hlen : ∀ {a b : Nat} {xa : Emission}, f.history[a]? = some (.issued (cta r pid) xa) → a < b →
+      (progEmits (f.history.take a) (cta r pid)).length < (progEmits (f.history.take b) (cta r pid)).length := by
+    intro a b xa ha hab
+    have hp : progEmits (f.history.take (a + 1)) (cta r pid) <+: progEmits (f.history.take b) (cta r pid) :=
+      List.IsPrefix.filterMap _ (List.take_prefix_take_left (by omega))
+    rw [progEmits_issued ha] at hp
+    have := hp.length_le; simp at this; omega
+  rcases Nat.lt_or_gt_of_ne hs with h | h
+  · have := hlen h1 h; omega
+  · have := hlen h2 h; omega
+
+/-- **Every pending get can be delivered.** -/
+theorem deliver_enabled {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
+    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
+    {o : Outstanding} (ho : o ∈ f.pending) :
+    ∃ g, step (d2Launch P m reach w) f (.delivery o.start) g := by
+  obtain ⟨pre, post, hsplit⟩ := List.append_of_mem ho
+  obtain ⟨r, pid, k, x, hk, hown, htr, hx, hxe⟩ := pending_classify hb run ho
+  have hnd : (f.pending.map Outstanding.start).Nodup := (StartInv.run run).nodup.of_append_left
+  rw [hsplit, List.map_append, List.map_cons, List.nodup_middle, List.nodup_cons,
+    ← List.map_append] at hnd
+  refine ⟨_, step.deliver (o := o) (b := ⟨.delivered (cta r pid), .add, 1, .shmem .release⟩)
+    (old := Counter.value (d2Launch P m reach w).initialCount f.trace (.delivered (cta r pid)))
+    hsplit (by rw [htr]; rfl) (fun _ => rfl) ?_ (fun p h => by cases h) ?_ ?_⟩
+  · intro prior _ hfb
+    have := hfb.2.1
+    rw [htr] at this; simp [getT] at this
+  · intro kd p mo hp
+    rw [htr] at hp; rw [hown]
+    simp only [Event.accesses, getT, List.mem_append, List.mem_map, List.mem_range,
+      if_true, Option.map_some, Option.getD_some, Bump.accesses] at hp
+    rcases hp with (⟨_, ⟨i, -, rfl⟩, h⟩ | ⟨_, ⟨i, -, rfl⟩, h⟩) | hp
+    · cases h; exact ⟨accessible_global _ _, .inl rfl⟩
+    · cases h; exact ⟨accessible_global _ _, .inr rfl⟩
+    · simp at hp
+  · intro kd p mo hp other hother hpo
+    have hom : other ∈ f.pending := by
+      rw [hsplit]; rcases List.mem_append.mp hother with h | h
+      · exact List.mem_append_left _ h
+      · exact List.mem_append_right _ (List.mem_cons_of_mem _ h)
+    obtain ⟨r', pid', k', x', hk', hown', htr', hx', hxe'⟩ := pending_classify hb run hom
+    rw [htr'] at hpo
+    rcases complete_access (a := o.owner) (s := o.start) (show (Occurrence.delivered o.owner
+      (getT P r pid k) o.start).access p kd mo by rw [← htr]; exact hp) with ⟨-, hq⟩ | ⟨-, hq⟩
+    · obtain ⟨rfl, rfl, rfl⟩ := getT_inj hk hk' hq hpo
+      have := initiate_once hb run hk hq hx hxe hx' hxe'
+      exact hnd.1 (by rw [this]; exact List.mem_map.mpr ⟨other, hother, rfl⟩)
+    · simp only [getT, List.mem_map, List.mem_range] at hq hpo
+      obtain ⟨_, -, rfl⟩ := hq; obtain ⟨_, -, h⟩ := hpo; simp [recvCell, sendCell] at h
+
 #axiomsClean plan_initiate
 #axiomsClean initiate_classify
 #axiomsClean not_inFlight
@@ -1559,6 +1654,7 @@ theorem d2_drf {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
 #axiomsClean occ_classify
 #axiomsClean delivered_once
 #axiomsClean d2_drf
+#axiomsClean deliver_enabled
 #print_trust_assumptions d2_noFault
 #print_trust_assumptions d2_drf
 
