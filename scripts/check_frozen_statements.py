@@ -65,7 +65,11 @@ On a hosted runner, VERITILE_HOSTED_SKIP names the skip list
 has. Every signed module that is or imports a listed module is left out and
 printed, with its statements, as skipped on hosted and checked locally; they
 never count as passed. Recorded definitions that no checked statement reaches
-are skipped the same way. Neither flag runs with a skip list.
+are skipped the same way and printed by name. The variable is refused outside
+GitHub Actions (GITHUB_ACTIONS=true), so a local gate never skips anything;
+neither flag runs with a skip list, and a list that leaves no statement to
+check fails. check_frozen_base.py lets the list only shrink unless the
+coordinator's override names a new module as hosted-skip:<module>.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -84,7 +88,7 @@ STATEMENTS = ROOT / 'documents/dist/FrozenStatements.tsv'
 DEFINITIONS = ROOT / 'documents/dist/FrozenDefinitions.tsv'
 STATEMENT_HEADER = ['statement', 'module', 'sha256', 'signed']
 DEFINITION_HEADER = ['definition', 'sha256']
-IMPORT = re.compile(r'^import ([\w.]+)\s*$', re.M)
+HEADER_TOKEN = re.compile(r'--[^\n]*|/-|\s+|(?:(?!--|/-)\S)+')
 
 LEAN = r'''
 open Lean Elab Command
@@ -293,6 +297,40 @@ def read(path, header, text=None):
     return lines, rows
 
 
+def header_imports(text):
+    """The modules that the header of a Lean source imports.
+
+    Comments are dropped (block comments nest); the header is an optional `module` and `prelude`, then
+    `[public|private|meta]* import [all] Name` commands, and it ends at the first other token."""
+    def tokens():
+        index = 0
+        while index < len(text):
+            if text.startswith('/-', index):
+                depth, index = 1, index + 2
+                while index < len(text) and depth:
+                    pair = text[index:index + 2]
+                    depth += {'/-': 1, '-/': -1}.get(pair, 0)
+                    index += 2 if pair in ('/-', '-/') else 1
+                continue
+            token = HEADER_TOKEN.match(text, index)[0]
+            index += len(token)
+            if not token.startswith('--') and not token.isspace():
+                yield token
+
+    imports, name_next = [], False
+    for token in tokens():
+        if name_next and token == 'all':
+            continue
+        if name_next:
+            imports.append(token)
+            name_next = False
+        elif token == 'import':
+            name_next = True
+        elif token not in ('module', 'prelude', 'public', 'private', 'meta'):
+            break
+    return imports
+
+
 def hosted_skip(modules, listing, root=ROOT):
     """The listed modules with their reasons, and each of `modules` that is or imports one of them.
 
@@ -314,7 +352,7 @@ def hosted_skip(modules, listing, root=ROOT):
         path = root / (module.replace('.', '/') + '.lean')
         if not path.exists():  # Lean core, Mathlib and other packages
             return frozenset()
-        return frozenset().union(*map(behind, IMPORT.findall(path.read_text())))
+        return frozenset().union(*map(behind, header_imports(path.read_text())))
 
     return listed, {module: sorted(behind(module)) for module in sorted(modules) if behind(module)}
 
@@ -324,12 +362,16 @@ def skipped_on_hosted(modules):
     listing = os.environ.get('VERITILE_HOSTED_SKIP')
     if not listing:
         return {}
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        raise ValueError('VERITILE_HOSTED_SKIP is for hosted runners only (GITHUB_ACTIONS=true); unset it')
     listed, skipped = hosted_skip(modules, ROOT / listing, ROOT)
-    print(f'[skip] hosted skip list {listing}: not built or checked here, checked locally each night')
+    # flushed at once: a step killed by its memory cap must still show the list
+    print(f'[skip] hosted skip list {listing}: not built or checked here, checked locally each night', flush=True)
     for module, reason in listed.items():
-        print(f'[skip]   listed {module}: {reason}')
+        print(f'[skip]   listed {module}: {reason}', flush=True)
     for module, behind in skipped.items():
-        print(f'[skip]   signed module {module}' + ('' if behind == [module] else f' (imports {", ".join(behind)})'))
+        print(f'[skip]   signed module {module}' + ('' if behind == [module] else f' (imports {", ".join(behind)})'),
+              flush=True)
     return skipped
 
 
@@ -515,9 +557,11 @@ def main():
         raise ValueError('--fill and --accept-definitions need every signed module; unset VERITILE_HOSTED_SKIP')
     held = [row for row in rows.values() if row[1] in skipped]
     for name, module, _, _ in held:
-        print(f'[skip] {name} ({module}): skipped on hosted, checked locally')
+        print(f'[skip] {name} ({module}): skipped on hosted, checked locally', flush=True)
     rows = {index: row for index, row in rows.items() if row[1] not in skipped}
-    statements, definitions, users = elaborate(list(rows.values()), args.jobs) if rows else ({}, {}, {})
+    if not rows:
+        raise ValueError('the hosted skip list leaves no signed statement to check')
+    statements, definitions, users = elaborate(list(rows.values()), args.jobs)
     errors, unreached = [], []
     for index, (name, module, digest, signed) in rows.items():
         if name not in statements:
@@ -559,6 +603,8 @@ def main():
     print(f'[ok] {len(rows)} frozen statement(s) and {len(definitions)} definition(s) under them '
           'match their recorded fingerprints')
     if skipped:
+        for name in unreached:
+            print(f'[skip] definition {name}: no checked statement reaches it; checked locally')
         message = (f'{len(held)} frozen statement(s) in {len(skipped)} module(s) and {len(unreached)} recorded '
                    'definition(s) that no checked statement reaches: skipped on hosted, checked locally, not passed')
         print(f'[skip] {message}')

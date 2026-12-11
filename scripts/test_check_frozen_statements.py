@@ -271,22 +271,33 @@ class ContentShards(Tree):
 class HostedSkip(unittest.TestCase):
     """The hosted skip list (owner decision of 2026-12-11, list 5, item 5): listed modules and their
     signed dependents are left out and reported as skipped, never as passed."""
+    HOSTED = {'VERITILE_HOSTED_SKIP': 'skip.txt', 'GITHUB_ACTIONS': 'true'}
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for module, imports in (('bench.Big', ['Mathlib']), ('bench.Mid', ['bench.Big']),
-                                ('bench.Top', ['bench.Mid', 'Lean']), ('bench.Small', ['Mathlib'])):
+        for module, header in (('bench.Big', 'import Mathlib\n'),
+                               ('bench.Mid', 'public import  bench.Big -- the large one\n'),
+                               ('bench.Top', 'module\nimport bench.Mid\nimport Lean\n'),
+                               # a line-start import inside a nested block comment, and one after the header
+                               ('bench.Small', '/- old:\nimport bench.Big\n/- nested -/\nimport bench.Big -/\n'
+                                               'import Mathlib\nopen Lean\nimport bench.Big\n')):
             path = self.root / (module.replace('.', '/') + '.lean')
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(''.join(f'import {m}\n' for m in imports) + '/-! import bench.Big as text -/\n')
+            path.write_text(header + 'theorem t : True := trivial\n')
         self.listing = self.root / 'skip.txt'
         self.listing.write_text('# comment\nbench.Big\tneeds 30 GiB\n')
+
+    def test_header_imports(self):
+        self.assertEqual(frozen.header_imports('module\nprelude\nimport A\nimport B -- why\npublic import  C\n'
+                                               'meta import all D\n/-! doc\nimport E -/\nopen F\nimport G\n'),
+                         ['A', 'B', 'C', 'D'])
 
     def test_dependents_are_skipped_through_unsigned_modules(self):
         listed, skipped = frozen.hosted_skip({'bench.Top', 'bench.Small'}, self.listing, self.root)
         self.assertEqual(listed, {'bench.Big': 'needs 30 GiB'})
-        self.assertEqual(skipped, {'bench.Top': ['bench.Big']})
+        self.assertEqual(skipped, {'bench.Top': ['bench.Big']})  # bench.Small imports it only in comments
 
     def test_a_line_without_reason_or_module_fails(self):
         for text in ('bench.Big\n', 'bench.Gone\tno such module\n'):
@@ -294,20 +305,22 @@ class HostedSkip(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '^skip.txt:1: '):
                 frozen.hosted_skip({'bench.Top'}, self.listing, self.root)
 
-    def run_main(self, *flags):
+    def run_main(self, *flags, env=HOSTED, statements=('small.s', sha('y')), definitions=(('under.small', sha('v')),),
+                 rows=None):
         tsv = self.root / 'S.tsv'
-        tsv.write_text('statement\tmodule\tsha256\tsigned\n'
-                       f'big.s\tbench.Top\t{sha("x")}\tx\nsmall.s\tbench.Small\t{sha("y")}\ty\n')
+        tsv.write_text('statement\tmodule\tsha256\tsigned\n' + (rows or
+                       f'big.s\tbench.Top\t{sha("x")}\tx\nsmall.s\tbench.Small\t{sha("y")}\ty\n'))
         defs = self.root / 'D.tsv'
         defs.write_text(f'definition\tsha256\nunder.big\t{sha("u")}\nunder.small\t{sha("v")}\n')
         seen = []
 
         def elaborate(rows, jobs):
             seen.extend(rows)
-            return {'small.s': ('bench.Small', sha('y'))}, {'under.small': sha('v')}, {}
+            return {statements[0]: ('bench.Small', statements[1])}, dict(definitions), {}
         out = io.StringIO()
+        clean = {k: v for k, v in frozen.os.environ.items() if k not in ('VERITILE_HOSTED_SKIP', 'GITHUB_ACTIONS')}
         with mock.patch.object(frozen, 'ROOT', self.root), mock.patch.object(frozen, 'elaborate', elaborate), \
-                mock.patch.dict(frozen.os.environ, {'VERITILE_HOSTED_SKIP': 'skip.txt'}), \
+                mock.patch.dict(frozen.os.environ, {**clean, **env}, clear=True), \
                 mock.patch.object(sys, 'argv', ['x', '--tsv', str(tsv), '--definitions', str(defs), *flags]), \
                 contextlib.redirect_stdout(out):
             frozen.main()
@@ -317,6 +330,7 @@ class HostedSkip(unittest.TestCase):
         seen, out = self.run_main()
         self.assertEqual([row[0] for row in seen], ['small.s'])
         self.assertIn('[skip] big.s (bench.Top): skipped on hosted, checked locally', out)
+        self.assertIn('[skip] definition under.big: no checked statement reaches it; checked locally', out)
         self.assertIn('[ok] 1 frozen statement(s) and 1 definition(s)', out)
         self.assertIn('1 frozen statement(s) in 1 module(s) and 1 recorded definition(s) that no checked '
                       'statement reaches: skipped on hosted, checked locally, not passed', out)
@@ -326,6 +340,39 @@ class HostedSkip(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'need every signed module'):
                 self.run_main(flag)
 
+    def test_refused_outside_github_actions(self):
+        for env in ({'VERITILE_HOSTED_SKIP': 'skip.txt'}, {'VERITILE_HOSTED_SKIP': 'skip.txt', 'GITHUB_ACTIONS': 'false'}):
+            with self.assertRaisesRegex(ValueError, 'for hosted runners only'):
+                self.run_main(env=env)
+
+    def test_no_statement_left_to_check_fails(self):
+        with self.assertRaisesRegex(ValueError, 'leaves no signed statement to check'):
+            self.run_main(rows=f'big.s\tbench.Top\t{sha("x")}\tx\n')
+
+    def test_changed_reached_definition_still_fails(self):
+        with self.assertRaisesRegex(ValueError, 'under.small: definition changed since it was recorded'):
+            self.run_main(definitions=(('under.small', sha('changed')),))
+
+    def test_without_the_variable_nothing_is_skipped(self):
+        # Both statements go to the fingerprint program; the unreached row is the usual stale-row error.
+        with self.assertRaisesRegex(ValueError, 'under.big: recorded, but no signed statement depends on it any more'):
+            self.run_main(env={})
+
+    def test_prepare_leaves_skipped_modules_out_of_the_build(self):
+        import prepare_parallel_gate as prepare
+        (self.root / 'documents/dist').mkdir(parents=True)
+        tsv = self.root / 'documents/dist/FrozenStatements.tsv'
+        tsv.write_text(f'statement\tmodule\tsha256\tsigned\nbig.s\tbench.Top\t{sha("x")}\tx\n'
+                       f'small.s\tbench.Small\t{sha("y")}\ty\n')
+        builds = []
+        with mock.patch.object(frozen, 'ROOT', self.root), mock.patch.object(prepare, 'STATEMENTS', tsv), \
+                mock.patch.object(prepare.subprocess, 'run', lambda args, **_: builds.append(args)), \
+                mock.patch.object(prepare, 'prepare', lambda workspace: None), \
+                mock.patch.dict(prepare.os.environ, {**self.HOSTED, 'VERITILE_REPLAY_WORKSPACE': str(self.root)}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            prepare.main()
+        self.assertEqual(builds, [['lake', 'build', 'VeriTileStaging', 'veritile-run', 'InterpFamilyA1', 'bench.Small']])
+        self.assertIn('[skip]   signed module bench.Top (imports bench.Big)', out.getvalue())
 
 if __name__ == '__main__':
     unittest.main()

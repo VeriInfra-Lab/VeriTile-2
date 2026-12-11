@@ -39,13 +39,19 @@ deletion, or mutating method calls. Adding a new `(statement, witness)` pair fai
 unless owner approval is passed via VERITILE_FROZEN_OVERRIDE using the key
 `statement:witness`.
 
+The hosted skip list scripts/ci-hosted-skip.txt (owner decision of 2026-12-11,
+list 5, item 5) may only shrink once present at the merge base: a module added
+to it fails unless VERITILE_FROZEN_OVERRIDE names it as `hosted-skip:<module>`.
+A widened list would silently drop signed statements from the hosted checks.
+
 <main> is --main, else fork/main, else origin/main; if none exists, or HEAD
 has no merge base with it, the check fails.
 
 Override, for the coordinator's sign-off and re-sign batches only:
 VERITILE_FROZEN_OVERRIDE=name,name,... allows exactly the named rows (first
 column, either table, an added SELF_WITNESSED statement name, or
-`statement:witness` for an added PROP_PREMISE_EXEMPT entry) to change or
+`statement:witness` for an added PROP_PREMISE_EXEMPT entry, or
+`hosted-skip:<module>` for a module added to the hosted skip list) to change or
 disappear, and every named row must differ.
 Whenever the variable is set, the check says so and prints each overridden
 row. scripts/local_gate.sh unsets it, so the gate always checks without it;
@@ -64,6 +70,7 @@ OVERRIDE = 'VERITILE_FROZEN_OVERRIDE'
 STATEMENTS = 'documents/dist/FrozenStatements.tsv'
 DEFINITIONS = 'documents/dist/FrozenDefinitions.tsv'
 WITNESSES = 'scripts/check_frozen_witnesses.py'
+HOSTED_SKIP = 'scripts/ci-hosted-skip.txt'
 GATE_INTRODUCED = 'a795f15bcba9a909f2dfd9922e9fb14fe69b338e'  # added WITNESSES (#847)
 
 
@@ -182,6 +189,11 @@ def prop_premise_exempt(text, where, *, require_mapping_proxy=False):
     return keys
 
 
+def skip_modules(text):
+    """The modules (first column) of a hosted skip list."""
+    return {line.split('\t')[0] for line in text.splitlines() if line.strip() and not line.startswith('#')}
+
+
 def staging(module):
     return module == 'VeriTile.Staging' or module.startswith('VeriTile.Staging.')
 
@@ -275,6 +287,17 @@ def main():
         elif has_prop_premise_exempt(wt_text):
             now_exempt = prop_premise_exempt(wt_text, 'the working tree', require_mapping_proxy=True)
             counts.append(f'{len(now_exempt)} PROP_PREMISE_EXEMPT entry(s) (baseline introduced)')
+    shown = git(repo, 'show', f'{base}:{HOSTED_SKIP}')
+    if not shown.returncode:  # a merge base without the list sets no constraint
+        path = repo / HOSTED_SKIP
+        now_skip = skip_modules(path.read_text() if path.is_file() else '')
+        added_skip = sorted(now_skip - skip_modules(shown.stdout))
+        for module in added_skip:
+            token = f'hosted-skip:{module}'
+            changed.add(token)
+            line = f'{HOSTED_SKIP}: {module}: added since merge base {base[:12]}'
+            (overridden if token in allowed else errors).append(line)
+        counts.append(f'{len(now_skip)} hosted-skip module(s), {len(added_skip)} new')
     for name in sorted(allowed - changed):
         errors.append(f'{OVERRIDE} names {name}, which did not change')
     for line in moved:
