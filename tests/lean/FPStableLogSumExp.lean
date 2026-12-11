@@ -12,13 +12,13 @@ open VeriTile.Bench.Examples StableLogSumExpFPExecution
 open scoped VeriTile.Spec
 
 theorem candidate_empty_fails {α : Type} [Inhabited α] (M : Algebra α) (s : State α) :
-    FP.Structural.exec M (optimizedLSEKernel "x" "y" 0) s = none := by
+    FP.Structural.exec M (guarded_log_sum_expKernel "x" "y" 0) s = none := by
   -- The fourth statement takes the maximum of the empty row. Later statements cannot run.
-  let code := (optimizedLSEKernel "x" "y" 0).surfaceBody
+  let code := (guarded_log_sum_expKernel "x" "y" 0).surfaceBody
   change run M code s = none
   rw [← List.take_append_drop 4 code, run_append]
   have empty : run M (code.take 4) s = none := by
-    simp [code, optimizedLSEKernel, ComputeKernel.surfaceBody, run, step, evalExpr, evalComputeOp, evalOp_unfold,
+    simp [code, guarded_log_sum_expKernel, ComputeKernel.surfaceBody, run, step, evalExpr, evalComputeOp, evalOp_unfold,
       numeric, TileShape.axisDim, TileShape.eraseAxis, Region.cast, ComputeDType.eraseDType]
   rw [empty]
   rfl
@@ -27,7 +27,7 @@ theorem candidate_empty_fails {α : Type} [Inhabited α] (M : Algebra α) (s : S
 example {α : Type} [Inhabited α] (M : Algebra α) (B : Nat)
     (xs : Fin B → α) (s : State α)
     (hx : ∀ i : Fin B, M.fp32Load ((s.mem "x" (s.pids 0 * B + i.val)).read .real) = xs i) :
-    ∃ t, FP.Structural.exec M (directLSEKernel "x" "x" B) s = some t ∧
+    ∃ t, FP.Structural.exec M (direct_log_sum_expKernel "x" "x" B) s = some t ∧
       t.mem "x" (s.pids 0) = .mk .bf16 (directValue M xs) ∧
       (∀ (r : RegionName) o, (r ≠ "x" ∨ o ≠ s.pids 0) → t.mem r o = s.mem r o) :=
   direct_run M "x" "x" B xs s hx

@@ -9,7 +9,7 @@ open VeriTile Triton Interp FP
 open VeriTile.Bench.Examples
 
 -- Reflect this test alias so a corpus-wide reflection can coexist in the same environment.
-private def logExpSource := LogExp.originalKernel
+private def logExpSource := LogExp.log_expKernel
 reflect_kernel logExpSource
 
 private def outputs (k : QKernel) (size : Nat) : Except String (List Symbolic.Expr) := do
