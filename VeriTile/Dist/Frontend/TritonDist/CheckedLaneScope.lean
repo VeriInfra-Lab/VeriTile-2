@@ -36,7 +36,7 @@ namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
 open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms replaceArms
-  sourceNames threadIndexBinding rangeLoop? threadZeroBranch usesName
+  sourceNames threadIndexBinding rangeLoop? threadZeroBranch threadZeroWait
   from VeriTile.Dist.Frontend.TritonDist.Segments
 
 open private allWrites from VeriTile.Dist.Frontend.TritonDist.SignedIntegers
@@ -118,8 +118,10 @@ private structure Flow where
 private abbrev CheckM := StateT Nat TermElabM
 
 /-- The may-join of the end states of a loop body's paths. Each check of the
-walk is monotone in these fields, and the emitted text depends only on
-`pending` and `separator`, which every joined state has cleared. -/
+walk is monotone in these fields. The emitted text depends on `pending` and
+`separator`, which every joined state has cleared, and on `quiet` and `closer`:
+`quiet` is kept only when both are quiet and `closer` resets with the
+separator, so the join drops fewer barriers than either path. -/
 private def Flow.join (a b : Flow) : Flow :=
   { dirty := a.dirty || b.dirty, visited := a.visited || b.visited
     ordinary := a.ordinary || b.ordinary, quiet := a.quiet && b.quiet
@@ -286,7 +288,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- The index is launch-determined in each iteration; it is not bound after the loop.
         let enter (t : Flow) : Flow := { t with
           launch := i :: t.launch.erase i, scalars := i :: t.scalars.erase i
-          laneAliases := t.laneAliases.erase i }
+          laneAliases := t.laneAliases.erase i, threadIndices := t.threadIndices.erase i }
         let leave (t : Flow) : Flow := let t := forget t raw
           { t with launch := t.launch.erase i, scalars := t.scalars.erase i }
         let ends ← IO.mkRef ([] : List Flow)
@@ -316,12 +318,12 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit
     let (before, next) ← flush s
-    -- #1476 Q1 (b), L293 reading (not yet signed): `if idx == 0: B` with `idx`
-    -- bound by `tid(0)`, no barrier or region in B, immediately followed by
-    -- `__syncthreads()`. B is CTA work as before; the barrier is its closing
-    -- barrier, not an ordinary one.
+    -- #1476 Q1 (b), L293 reading (not yet signed): `if idx == 0: W` with `idx`
+    -- bound by `tid(0)`, W only waiting and reading no lane alias
+    -- (`threadZeroWait`), immediately followed by `__syncthreads()`. W is CTA
+    -- work as before; the barrier is its closing barrier, not an ordinary one.
     if let some idx := s.threadIndices.find? fun idx =>
-        (threadZeroBranch idx ⟨raw⟩).any (fun b => !b.any (usesName idx ·.raw)) then
+        (threadZeroBranch idx ⟨raw⟩).any (threadZeroWait (idx :: s.laneAliases)) then
       if let barrier :: rest' := rest then
         if isCtaBarrier barrier && !hasScope raw then
           let _ := idx

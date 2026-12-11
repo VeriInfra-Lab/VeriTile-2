@@ -28,6 +28,14 @@ register_option tritonDist.inferImplicitRegions : Bool := {
   descr := "infer implicit CTA/lane handoffs for distributed source quotations"
 }
 
+/-- Set on the text that the checked lane-source adapter re-elaborates
+(`with_checked_dist_procedures`); read only for the scope of the #1476 Q1 (b)
+thread-0 wait reading. -/
+register_option tritonDist.checkedLaneSource : Bool := {
+  defValue := Bool.false
+  descr := "internal: the quotation was produced by the checked lane-source adapter"
+}
+
 namespace VeriTile.Dist.Frontend.TritonDist
 
 open Lean Meta Elab Term
@@ -1382,6 +1390,34 @@ private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
   guard (scalarExpr rhs)
   return (id.getId,rhs)
 
+/-- `while ld_acquire(p, s) <cmp> e: pass` with scalar `p` and `e`: a read-only spin. -/
+private def acquireSpin (raw : Syntax) : Bool := Id.run do
+  unless raw.isOfKind ``extraSpinStmt do return Bool.false
+  let (poll, bound) ← match unparen (⟨raw[1]⟩ : TritonExpr) with
+    | `(tritonExpr| $a:tritonExpr < $b:tritonExpr) | `(tritonExpr| $a:tritonExpr <= $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr > $b:tritonExpr) | `(tritonExpr| $a:tritonExpr >= $b:tritonExpr)
+    | `(tritonExpr| $a:tritonExpr == $b:tritonExpr) | `(tritonExpr| $a:tritonExpr != $b:tritonExpr) =>
+      pure (unparen a, b)
+    | _ => return Bool.false
+  unless poll.raw.isOfKind ``pendingExtraExpr do return Bool.false
+  match (⟨poll.raw[0]⟩ : TSyntax `extraCallExpr) with
+  | `(extraCallExpr| ld_acquire($p:tritonExpr, $_:tritonExpr)) => return scalarExpr p && scalarExpr bound
+  | _ => return Bool.false
+
+/-- #1476 Q1 (b), L293 reading (not yet signed): the body of a thread-0 branch
+closed by a barrier may only wait. Every statement is an `acquireSpin` or a
+scalar binding, and none reads a name in `forbidden` (the `tid(0)` name, lane
+aliases and region locals), so the CTA agent performing it reads only values
+it shares with thread 0 and writes no memory. -/
+private def threadZeroWait (forbidden : List Name) (body : Array TritonStmt) : Bool :=
+  body.all fun st => !forbidden.any (usesName · st.raw) &&
+    ((pureBinding? st.raw).isSome || acquireSpin st.raw)
+
+/-- Scope of the thread-0 wait reading in the region front end: `true` = every
+kernel (option B), `false` = only text from the checked lane-source adapter
+(option A). The owner chooses with the #1476 Q1 clause. -/
+private def threadZeroWaitInEveryKernel : Bool := Bool.true
+
 private def replaceArms (raw : Syntax) (newArms : Array (Array Syntax)) : Syntax := Id.run do
   let mut args := raw.getArgs
   let mut j := 0
@@ -1491,16 +1527,16 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
           cta := cta ++ elected.map (markThreadSignals ·.raw)
           flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
           continue
-        -- #1476 Q1 (b), not yet signed: `if idx == 0: B` immediately followed by
-        -- `__syncthreads()` is thread 0's work plus its closing barrier. The CTA
-        -- agent performs B in program order; the barrier is consumed. Only where
-        -- the implicit-region reading below refuses (dirty entry, CTA data input
-        -- or an earlier ordinary barrier), so accepted kernels are unchanged.
+        -- #1476 Q1 (b), not yet signed: `if idx == 0: W` immediately followed by
+        -- `__syncthreads()`, where W only waits (`threadZeroWait`), is thread 0's
+        -- wait plus its closing barrier. The CTA agent performs W in program
+        -- order; the barrier is consumed. Only where the implicit-region reading
+        -- below refuses (dirty entry, CTA data input or an earlier ordinary
+        -- barrier), so accepted kernels are unchanged.
         if let some body := threadZeroBranch index ⟨raw⟩ then
-          if !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
-              (raw.find? isCtaBarrier).isNone && (raw.find? isSimtSyntax).isNone &&
-              (raw.find? (·.isOfKind ``pendingShmemStmt)).isNone &&
-              !body.any (usesName index ·.raw) &&
+          if (threadZeroWaitInEveryKernel || tritonDist.checkedLaneSource.get (← getOptions)) &&
+              !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
+              threadZeroWait (flow.aliases ++ flow.regionLocals) body &&
               (flow.dirty || flow.ordinaryBarrier || flow.dataNames.any (usesName · raw)) then
             pos := pos + 1
             cta := cta ++ body.map (·.raw)

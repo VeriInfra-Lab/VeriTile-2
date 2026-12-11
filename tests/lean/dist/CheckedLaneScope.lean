@@ -318,9 +318,9 @@ example (p q r g buf : RegionName) : Body :=
     barrier_on_this_grid(g + tl.load(q), True)
   }
 
--- The two-argument `range(0, 2)` form is outside the path planner, even
--- with a launch-determined trip count; #1476 Q2 (i) admits `range(n)` only
--- (see the loop section below).
+-- A header of literals only, `range(0, 2)`, is unrolled by the control-flow
+-- normalizer and stays outside the path planner. #1476 Q2 (i) admits every
+-- launch-determined header with a name (see the loop section below).
 /-- error: TritonDist: checked region requires a supported launch-determined source path -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -348,9 +348,9 @@ example (p q r g buf : RegionName) : Body :=
 -- List cr (A′), owner decision 2026-12-05: one precise rejection per
 -- conservative acceptance limitation, not an expansion of the A14 clause.
 
--- cr.1: a launch-determined `range(0, 2)` loop with a closer on every
--- iteration is outside the checked CTA path planner. The one-argument
--- `range(n)` form is admitted by #1476 Q2 (i); see the loop section below.
+-- cr.1: a `range(0, 2)` loop (literals only) with a closer on every
+-- iteration is outside the checked CTA path planner. Headers with a name are
+-- admitted by #1476 Q2 (i); see the loop section below.
 /-- error: TritonDist: checked region requires a supported launch-determined source path -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -827,8 +827,12 @@ example (p q r g buf : RegionName) : Body :=
 
 (i) Narrow exception: a CTA barrier with no event and no memory access since
 the previous barrier on its path does no work. (ii) L293 reading: `if t == 0:`
-on a `tid(0)` name, immediately followed by `__syncthreads()`, is thread 0's
-work plus its closing barrier. Both are decided syntactically. -/
+on a `tid(0)` name whose body only waits (`while ld_acquire(…) <cmp> …: pass`
+and scalar bindings, reading no lane alias), immediately followed by
+`__syncthreads()`, is thread 0's wait plus its closing barrier. Both are
+decided syntactically. The reduce_scatter control in `TritonDistRegions.lean`
+(a CTA store, then a thread-0 release store and a barrier) stays refused with
+its original message. -/
 
 -- (i) The second barrier follows the closing barrier with nothing between.
 private def redundantBarrier (p q r g buf : RegionName) : Body :=
@@ -940,5 +944,81 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
     tl.store(r, 1)
   }
+
+-- (ii) Reverse control: the wait reads a lane alias other than `t`.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    u = tl.program_id(0) + 5
+    u = t + 7
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g + u, "sys") < 1:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: a block operation in the thread-0 body.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      tl.store(r + tl.arange(0, 4), 1)
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) The same reading in a kernel without the checked adapter (scope B,
+-- `Segments.threadZeroWaitInEveryKernel`): an explicit region, CTA work, the
+-- thread-0 wait and its closing barrier.
+private def plainThreadZeroWait (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if t == 0 { while ld_acquire(g, "sys") < 1 { pass } }
+  __syncthreads()
+}
+#axiomsClean plainThreadZeroWait
+
+-- (ii) Reverse control without the adapter: a release store in the body.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if t == 0 { st(g, 1, scope="gpu", semantic="release") }
+  __syncthreads()
+}
+
+-- (ii) Reverse control without the adapter: the wait reads a lane alias.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  u = t + 7
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if t == 0 { while ld_acquire(g + u, "sys") < 1 { pass } }
+  __syncthreads()
+}
 
 end VeriTile.Tests.CheckedLaneScope
