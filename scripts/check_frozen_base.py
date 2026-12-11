@@ -41,7 +41,8 @@ unless owner approval is passed via VERITILE_FROZEN_OVERRIDE using the key
 
 The hosted skip list scripts/ci-hosted-skip.txt (owner decision of 2026-12-11,
 list 5, item 5) may only shrink once present at the merge base: a module added
-to it fails unless VERITILE_FROZEN_OVERRIDE names it as `hosted-skip:<module>`.
+to it fails unless VERITILE_FROZEN_OVERRIDE names it as `hosted-skip:<module>`,
+and deleting the file fails (empty it instead).
 A widened list would silently drop signed statements from the hosted checks.
 
 <main> is --main, else fork/main, else origin/main; if none exists, or HEAD
@@ -290,7 +291,11 @@ def main():
     shown = git(repo, 'show', f'{base}:{HOSTED_SKIP}')
     if not shown.returncode:  # a merge base without the list sets no constraint
         path = repo / HOSTED_SKIP
-        now_skip = skip_modules(path.read_text() if path.is_file() else '')
+        if not path.is_file():
+            # deleting it would lift this rule for the next PR, which could add a new list
+            raise ValueError(f'{HOSTED_SKIP} exists at the merge base {base[:12]} but not in the working tree; '
+                             'empty the list instead of deleting it')
+        now_skip = skip_modules(path.read_text())
         added_skip = sorted(now_skip - skip_modules(shown.stdout))
         for module in added_skip:
             token = f'hosted-skip:{module}'

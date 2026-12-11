@@ -1599,6 +1599,10 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         shrunk = self.check()
         self.assertEqual(shrunk.returncode, 0, shrunk.stderr)
         self.assertIn('0 hosted-skip module(s), 0 new', shrunk.stdout)
+        # Deleting it would let a later PR start a new list without the override.
+        skip.unlink()
+        self.commit()
+        self.rejects('scripts/ci-hosted-skip.txt exists at the merge base')
 
     def test_self_witnessed_growth_requires_override(self):
         # Regression for #1089: adding a name to SELF_WITNESSED fails unless VERITILE_FROZEN_OVERRIDE

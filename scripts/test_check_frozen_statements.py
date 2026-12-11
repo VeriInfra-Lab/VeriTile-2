@@ -271,7 +271,7 @@ class ContentShards(Tree):
 class HostedSkip(unittest.TestCase):
     """The hosted skip list (owner decision of 2026-12-11, list 5, item 5): listed modules and their
     signed dependents are left out and reported as skipped, never as passed."""
-    HOSTED = {'VERITILE_HOSTED_SKIP': 'skip.txt', 'GITHUB_ACTIONS': 'true'}
+    HOSTED = {'VERITILE_HOSTED_SKIP': 'scripts/ci-hosted-skip.txt', 'GITHUB_ACTIONS': 'true'}
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -286,13 +286,18 @@ class HostedSkip(unittest.TestCase):
             path = self.root / (module.replace('.', '/') + '.lean')
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(header + 'theorem t : True := trivial\n')
-        self.listing = self.root / 'skip.txt'
+        self.listing = self.root / 'scripts/ci-hosted-skip.txt'
+        self.listing.parent.mkdir()
         self.listing.write_text('# comment\nbench.Big\tneeds 30 GiB\n')
 
     def test_header_imports(self):
         self.assertEqual(frozen.header_imports('module\nprelude\nimport A\nimport B -- why\npublic import  C\n'
                                                'meta import all D\n/-! doc\nimport E -/\nopen F\nimport G\n'),
                          ['A', 'B', 'C', 'D'])
+        # Lean accepts no import after a doc comment, so the header ends there
+        for doc in ('/-! module doc -/', '/-- decl doc -/'):
+            self.assertEqual(frozen.header_imports(f'import A\n{doc}\nimport B\n'), ['A'])
+        self.assertEqual(frozen.header_imports('/- plain -/\nimport A\n'), ['A'])
 
     def test_dependents_are_skipped_through_unsigned_modules(self):
         listed, skipped = frozen.hosted_skip({'bench.Top', 'bench.Small'}, self.listing, self.root)
@@ -302,7 +307,7 @@ class HostedSkip(unittest.TestCase):
     def test_a_line_without_reason_or_module_fails(self):
         for text in ('bench.Big\n', 'bench.Gone\tno such module\n'):
             self.listing.write_text(text)
-            with self.assertRaisesRegex(ValueError, '^skip.txt:1: '):
+            with self.assertRaisesRegex(ValueError, '^ci-hosted-skip.txt:1: '):
                 frozen.hosted_skip({'bench.Top'}, self.listing, self.root)
 
     def run_main(self, *flags, env=HOSTED, statements=('small.s', sha('y')), definitions=(('under.small', sha('v')),),
@@ -341,9 +346,17 @@ class HostedSkip(unittest.TestCase):
                 self.run_main(flag)
 
     def test_refused_outside_github_actions(self):
-        for env in ({'VERITILE_HOSTED_SKIP': 'skip.txt'}, {'VERITILE_HOSTED_SKIP': 'skip.txt', 'GITHUB_ACTIONS': 'false'}):
+        for env in ({'VERITILE_HOSTED_SKIP': self.HOSTED['VERITILE_HOSTED_SKIP']},
+                    {'VERITILE_HOSTED_SKIP': self.HOSTED['VERITILE_HOSTED_SKIP'], 'GITHUB_ACTIONS': 'false'}):
             with self.assertRaisesRegex(ValueError, 'for hosted runners only'):
                 self.run_main(env=env)
+
+    def test_only_the_guarded_list_is_accepted(self):
+        # check_frozen_base.py guards scripts/ci-hosted-skip.txt only; another file would escape it
+        (self.root / 'other.txt').write_text(self.listing.read_text())
+        for value in ('other.txt', './scripts/ci-hosted-skip.txt', str(self.listing)):
+            with self.assertRaisesRegex(ValueError, 'must be scripts/ci-hosted-skip.txt'):
+                self.run_main(env={**self.HOSTED, 'VERITILE_HOSTED_SKIP': value})
 
     def test_no_statement_left_to_check_fails(self):
         with self.assertRaisesRegex(ValueError, 'leaves no signed statement to check'):

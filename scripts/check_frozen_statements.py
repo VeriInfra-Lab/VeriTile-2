@@ -89,6 +89,7 @@ DEFINITIONS = ROOT / 'documents/dist/FrozenDefinitions.tsv'
 STATEMENT_HEADER = ['statement', 'module', 'sha256', 'signed']
 DEFINITION_HEADER = ['definition', 'sha256']
 HEADER_TOKEN = re.compile(r'--[^\n]*|/-|\s+|(?:(?!--|/-)\S)+')
+HOSTED_SKIP = 'scripts/ci-hosted-skip.txt'  # the only list check_frozen_base.py guards
 
 LEAN = r'''
 open Lean Elab Command
@@ -301,10 +302,13 @@ def header_imports(text):
     """The modules that the header of a Lean source imports.
 
     Comments are dropped (block comments nest); the header is an optional `module` and `prelude`, then
-    `[public|private|meta]* import [all] Name` commands, and it ends at the first other token."""
+    `[public|private|meta]* import [all] Name` commands, and it ends at the first other token or at a
+    doc comment (`/-!`, `/--`), after which Lean accepts no import."""
     def tokens():
         index = 0
         while index < len(text):
+            if text.startswith(('/-!', '/--'), index):
+                return
             if text.startswith('/-', index):
                 depth, index = 1, index + 2
                 while index < len(text) and depth:
@@ -364,6 +368,9 @@ def skipped_on_hosted(modules):
         return {}
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise ValueError('VERITILE_HOSTED_SKIP is for hosted runners only (GITHUB_ACTIONS=true); unset it')
+    if listing != HOSTED_SKIP:
+        raise ValueError(f'VERITILE_HOSTED_SKIP must be {HOSTED_SKIP}, the list check_frozen_base.py guards; '
+                         f'got {listing!r}')
     listed, skipped = hosted_skip(modules, ROOT / listing, ROOT)
     # flushed at once: a step killed by its memory cap must still show the list
     print(f'[skip] hosted skip list {listing}: not built or checked here, checked locally each night', flush=True)
