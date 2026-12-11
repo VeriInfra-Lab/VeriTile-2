@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FusedSiLUActivation",
-    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.siluStepSiluKernel",
+    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.silu_activationKernel",
     "source": "bench/examples/FusedSiLU/FusedSiLU.py::silu_activation"
   },
   "grid": [

@@ -42,7 +42,7 @@ scoped macro "check_sites" : tactic => `(tactic|
        DecodeSite, ReadSite, inputs, Region.cast] <;> first | apply FiniteOp.reg; trivial | assumption))
 
 theorem vectorAdd (x y out : RegionName) (n : Nat) (s) (hs : Invariant (inputs [x,y]) s) :
-    BridgePre (Bench.Examples.VectorAdd.Kernels.addKernel x y out n) s := by
+    BridgePre (Bench.Examples.VectorAdd.Kernels.add_kernel x y out n) s := by
   apply bridgePre _ _ _ hs
   finite_code
   all_goals first | solve | simp [Writable, inputs, Region.cast] | check_sites
@@ -55,7 +55,7 @@ theorem onlineWelford (x mean var : RegionName) (n stride : Nat) (s)
   all_goals first | solve | simp [Writable, inputs, Region.cast, hm, hv] | check_sites
 
 theorem rowWiseSum (x out : RegionName) (cols blockSize : Nat) (s) (hs : Invariant (inputs [x]) s) :
-    BridgePre (Bench.Examples.RowWiseSum.Kernels.rowWiseSumKernel x out cols blockSize) s := by
+    BridgePre (Bench.Examples.RowWiseSum.Kernels.row_wise_sumKernel x out cols blockSize) s := by
   apply bridgePre _ _ _ hs
   finite_code
   all_goals first | solve | simp [Writable, inputs, Region.cast] | check_sites

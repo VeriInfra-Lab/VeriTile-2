@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FusedSiLU",
-    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.fusedSiLUKernel",
+    "lean": "VeriTile.Bench.Examples.FusedSiLU.Kernels.fused_siluKernel",
     "source": "bench/examples/FusedSiLU/FusedSiLU.py::fused_silu"
   },
   "grid": [
