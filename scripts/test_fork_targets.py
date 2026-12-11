@@ -1571,6 +1571,39 @@ class FrozenTablesAgainstBase(unittest.TestCase):
         accepted = self.check(witness_anchor=pr_head)
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
+    def test_hosted_skip_list_may_only_shrink(self):
+        # Owner decision of 2026-12-11 (list 5, item 5): a widened skip list drops signed statements
+        # from the hosted checks, so a new module needs the coordinator's override.
+        skip = self.repo / 'scripts/ci-hosted-skip.txt'
+        skip.parent.mkdir(exist_ok=True)
+        skip.write_text('# list\nbench.Big\tneeds 30 GiB\n')
+        self.commit()
+        introduced = self.check()  # no list at the merge base: no constraint
+        self.assertEqual(introduced.returncode, 0, introduced.stderr)
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--no-edit', 'pr')
+        self.git('checkout', '-q', 'pr')
+        skip.write_text('# list\nbench.Big\tneeds 31 GiB\n')  # a new reason is not a new module
+        self.commit()
+        reasoned = self.check()
+        self.assertEqual(reasoned.returncode, 0, reasoned.stderr)
+        self.assertIn('1 hosted-skip module(s), 0 new', reasoned.stdout)
+        skip.write_text('bench.Big\tneeds 31 GiB\nbench.Other\tneeds 20 GiB\n')
+        self.commit()
+        self.rejects('scripts/ci-hosted-skip.txt: bench.Other: added since merge base')
+        accepted = self.check(override='hosted-skip:bench.Other')
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn('[override] scripts/ci-hosted-skip.txt: bench.Other: added since merge base', accepted.stdout)
+        skip.write_text('# empty now\n')
+        self.commit()
+        shrunk = self.check()
+        self.assertEqual(shrunk.returncode, 0, shrunk.stderr)
+        self.assertIn('0 hosted-skip module(s), 0 new', shrunk.stdout)
+        # Deleting it would let a later PR start a new list without the override.
+        skip.unlink()
+        self.commit()
+        self.rejects('scripts/ci-hosted-skip.txt exists at the merge base')
+
     def test_self_witnessed_growth_requires_override(self):
         # Regression for #1089: adding a name to SELF_WITNESSED fails unless VERITILE_FROZEN_OVERRIDE
         # names it explicitly; removing a name (replacing SELF with a real witness) always passes.

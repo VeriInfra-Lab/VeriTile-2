@@ -64,23 +64,26 @@ jobs:
         # one comparator snapshot for the four replays, as in the local gate (#742); the runner
         # context is not available in job-level env, so the path is exported from a step.
         # Runs 48568976950 and 48703892073 lost the runner here (after #1496) with no log left.
-        # The snapshot doubles .lake, so it goes on the runner's second disk (/mnt) when there is one;
+        # The snapshot doubles .lake, so it goes on /mnt when /mnt is a separate mount (the ubuntu-24.04 image
+        # of run 48804385250 has none: one root disk with room for both copies, so $RUNNER_TEMP is used);
         # the build (which also compiles every imported module to C for veritile-run) gets a local
         # build slot's 3 Lean threads and a memory cap, so it fails here instead of starving the runner.
         env:
           LEAN_NUM_THREADS: 3
+          # modules over the runner's memory, and the signed modules that import them: printed, checked locally
+          VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
         run: |
           replay=$RUNNER_TEMP/replay
           if mountpoint -q /mnt; then sudo install -d -o "$(id -un)" /mnt/replay; replay=/mnt/replay; fi
           echo "VERITILE_REPLAY_WORKSPACE=$replay" >> "$GITHUB_ENV"
-          df -h / /mnt; free -g
+          df -h / /mnt || true; free -g
           if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 \
                env VERITILE_REPLAY_WORKSPACE="$replay" python3 scripts/prepare_parallel_gate.py; then
             sudo dmesg | grep -iE 'oom|killed process' | tail -5 || true
             echo "::error::Snapshot preparation failed; a killed process above means the 13 GiB memory cap was hit"
             exit 1
           fi
-          df -h / /mnt
+          df -h / /mnt || true
       - name: Replay VeriTileDist
         if: env.FULL == 'true'
         run: python3 scripts/check_fork_target.py VeriTileDist --replay
@@ -112,8 +115,10 @@ jobs:
         if: ${{ !cancelled() }}
         # Run 48723130731 lost the runner here: this step rebuilds the signed modules with no limit.
         # Same thread count and cap as the snapshot build, so it fails here instead of starving the runner.
+        # Statements in skipped modules are reported as skipped on hosted, never as passed.
         env:
           LEAN_NUM_THREADS: 3
+          VERITILE_HOSTED_SKIP: scripts/ci-hosted-skip.txt
         run: |
           if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 \
                python3 scripts/check_frozen_statements.py; then
