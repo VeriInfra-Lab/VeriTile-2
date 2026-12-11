@@ -422,15 +422,18 @@ theorem counter_reading (r j r' : Nat) :
 
 /-- **`CounterZero` is the host's zero.** Installing a state whose counters hold the host's
 signed zero `.of .int 0` through the int32 reading (`SignalRegion.Reading.install`, #897)
-gives a state whose counters hold `.of .nat 0`, the int32 counting view. -/
+is exactly the state with both counters set to `.of .nat 0`, the int32 counting view; every
+other cell is as it was. -/
 theorem counterZero_install (s : DistState) (h0 : s.cell (counterAddr 0) = .of .int 0)
     (h1 : s.cell (counterAddr 1) = .of .int 0) :
-    ∃ s', ((Frontend.SignalRegion.Reading.int32.install "counter" s (counterAddr 0)).bind fun s₀ =>
-      Frontend.SignalRegion.Reading.int32.install "counter" s₀ (counterAddr 1)) = .ok s' ∧ CounterZero s' := by
+    ((Frontend.SignalRegion.Reading.int32.install "counter" s (counterAddr 0)).bind fun s₀ =>
+      Frontend.SignalRegion.Reading.int32.install "counter" s₀ (counterAddr 1)) =
+        .ok ((s.putCell (counterAddr 0) (.of .nat 0)).putCell (counterAddr 1) (.of .nat 0)) ∧
+      CounterZero ((s.putCell (counterAddr 0) (.of .nat 0)).putCell (counterAddr 1) (.of .nat 0)) := by
   have hne : counterAddr 1 ≠ counterAddr 0 := by simp [counterAddr]
   have h1' : (s.putCell (counterAddr 0) (.of .nat 0)).cell (counterAddr 1) = .of .int 0 := by
     rw [DistState.cell_putCell_ne _ hne]; exact h1
-  refine ⟨(s.putCell (counterAddr 0) (.of .nat 0)).putCell (counterAddr 1) (.of .nat 0), ?_, ?_⟩
+  refine ⟨?_, ?_⟩
   · have inst : ∀ (t : DistState) (a : Addr), t.cell a = .of .int 0 →
         Frontend.SignalRegion.Reading.int32.install "counter" t a = .ok (t.putCell a (.of .nat 0)) := by
       intro t a h; unfold Frontend.SignalRegion.Reading.install; rw [h]; rfl

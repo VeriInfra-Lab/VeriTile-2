@@ -219,7 +219,7 @@ theorem hseg_step {keep : Bool} {w : CellWrites} {s u : Config PC} {ch : Choice}
     simp at outstanding
 
 /-- On every run from launch registers and zero counters, every segment occurrence of
-the history records the footprints of a stage of its agent under that stage's invariant. -/
+the history records the footprints of a stage of its agent under that stage's invariant. This covers all runs, so it reaches past the CAS, phase, ready and grid waits: it is possibly vacuous after those waits until a run of this launch in which the waits fire exists (W1; the `Completes` witness will supply it). -/
 theorem hseg_run {keep : Bool} {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent)) (hz : CounterZero init)
     (run : Run (launch keep w) ((launch keep w).initial init) sched f) : HSeg keep f := by
@@ -235,7 +235,7 @@ theorem hseg_run {keep : Bool} {w : CellWrites} {init : DistState} {sched : Sche
     (fun o ho => by simp [Launch.initial] at ho)
 
 /-- **Lane footprints.** On every run, every segment occurrence of a lane reads and writes
-no cell. -/
+no cell. This covers all runs, so it reaches past the CAS, phase, ready and grid waits: it is possibly vacuous after those waits until a run of this launch in which the waits fire exists (W1; the `Completes` witness will supply it). -/
 theorem lane_occ_empty {keep : Bool} {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent)) (hz : CounterZero init)
     (run : Run (launch keep w) ((launch keep w).initial init) sched f) (r t : Fin 2) {R W : Set Addr}
@@ -245,7 +245,7 @@ theorem lane_occ_empty {keep : Bool} {w : CellWrites} {init : DistState} {sched 
   exact stage_foot_pure keep _ p σ hI trivial
 
 /-- **CTA footprints.** On every run, every segment occurrence of a consumer CTA reads and
-writes no cell, or is its stage after the chunk-ready wait. -/
+writes no cell, or is its stage after the chunk-ready wait. This covers all runs, so it reaches past the CAS, phase, ready and grid waits: it is possibly vacuous after those waits until a run of this launch in which the waits fire exists (W1; the `Completes` witness will supply it). -/
 theorem cta_occ {keep : Bool} {w : CellWrites} {init : DistState} {sched : Schedule} {f : Config PC}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent)) (hz : CounterZero init)
     (run : Run (launch keep w) ((launch keep w).initial init) sched f) (r : Fin 2) {R W : Set Addr}
