@@ -5989,6 +5989,146 @@ theorem repairedSource_post {w : CellWrites} {inp : Inputs} {init : DistState}
   rw [congrArg Machine.mem hsim.1]
   exact (repairedLocal_implements_all w hv).2 sched fL runL hcompL
 
+/-- Public next-group specification for `(repairedLocalLaunch w).program (cta r p)`
+(used by compositional launches such as `UnifiedCompiled`). -/
+theorem repairedLocal_program_next_spec (w : CellWrites) (r p : Fin 2) (pc : RepPC) (σ : DistState)
+    {h : Emission} {t : List Emission} {k : List (Option MemCell) → RepPC}
+    (hnext : ((repairedLocalLaunch w).program (cta r p)).next pc σ = .emitGroup h t k) :
+    t = [] ∧ h.actor = cta r p ∧
+    match pc with
+    | .start => h = (gWaitGemm r).head.emission (cta r p) ∧ ∀ vs, k vs = .localReduce
+    | .localReduce => h = (gBumpGrid r).head.emission (cta r p) ∧ ∀ vs, k vs = .preWait
+    | .preWait => h = (gWaitGrid r 2).head.emission (cta r p) ∧ ∀ vs, k vs = .afterPre
+    | .afterPre =>
+      if p = 0 then h = (gStoreTopk r).head.emission (cta r p) ∧ ∀ vs, k vs = .poll0
+      else h = (gBumpGrid r).head.emission (cta r p) ∧ ∀ vs, k vs = .postWait
+    | .poll0 => p = 0 ∧ h = (gPollTopk 0).head.emission (cta r p) ∧ ∀ vs, k vs = .poll1
+    | .poll1 => p = 0 ∧ h = (gPollTopk 1).head.emission (cta r p) ∧ ∀ vs, k vs = .postArrive
+    | .postArrive => p = 0 ∧ h = (gBumpGrid r).head.emission (cta r p) ∧ ∀ vs, k vs = .postWait
+    | .postWait => h = (gWaitGrid r 4).head.emission (cta r p) ∧ ∀ vs, k vs = .allreduce
+    | .allreduce => False := by
+  rw [localLaunch_program_cta] at hnext
+  by_cases hg : activePC p pc = Bool.true ∧ CutGuard r p pc (σ.view (cta r p))
+  · rw [(localCtaProgram_of_guard hg.1 hg.2).2.2.2] at hnext
+    cases pc with
+    | start =>
+      simp only [fixedGroup, fixedCont, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, fun _ => rfl⟩
+    | localReduce =>
+      simp only [fixedGroup, fixedCont, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, fun _ => rfl⟩
+    | preWait =>
+      simp only [fixedGroup, fixedCont, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, fun _ => rfl⟩
+    | afterPre =>
+      by_cases hp : p = 0
+      · subst hp
+        simp only [fixedGroup, fixedCont, ↓reduceIte, Next.emitGroup.injEq] at hnext
+        rcases hnext with ⟨rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, by simp⟩
+      · simp only [fixedGroup, fixedCont, hp, ↓reduceIte, Next.emitGroup.injEq] at hnext
+        rcases hnext with ⟨rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, by simp [hp]⟩
+    | poll0 =>
+      have hp : p = 0 := by simpa [activePC] using hg.1
+      subst hp
+      simp only [fixedGroup, fixedCont, ↓reduceIte, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
+    | poll1 =>
+      have hp : p = 0 := by simpa [activePC] using hg.1
+      subst hp
+      simp only [fixedGroup, fixedCont, ↓reduceIte, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
+    | postArrive =>
+      have hp : p = 0 := by simpa [activePC] using hg.1
+      subst hp
+      simp only [fixedGroup, fixedCont, ↓reduceIte, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
+    | postWait =>
+      simp only [fixedGroup, fixedCont, Next.emitGroup.injEq] at hnext
+      rcases hnext with ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, fun _ => rfl⟩
+    | allreduce =>
+      simp [fixedGroup] at hnext
+  · simp [localCtaProgram, hg] at hnext
+
+/-- Public footprint upper bounds for `((repairedLocalLaunch w).program (cta r p)).segment pc`
+(unconditional over all `σ : DistState`). -/
+theorem repairedLocal_program_footprint_subset (w : CellWrites) (r p : Fin 2) (pc : RepPC) (σ : DistState) :
+    (((repairedLocalLaunch w).program (cta r p)).segment pc).reads σ ⊆
+      (match pc with
+       | .localReduce => {gemmCell r.val 0 p.val, gemmCell r.val 1 p.val}
+       | .allreduce => {reduceCell 0 p.val, reduceCell 1 p.val}
+       | _ => ∅) ∧
+    (((repairedLocalLaunch w).program (cta r p)).segment pc).writes σ ⊆
+      (match pc with
+       | .localReduce => {reduceCell r.val p.val}
+       | .allreduce => {outCell r.val p.val}
+       | _ => ∅) := by
+  rw [localLaunch_program_cta]
+  by_cases hg : activePC p pc = Bool.true ∧ CutGuard r p pc (σ.view (cta r p))
+  · cases pc with
+    | localReduce =>
+      have hred := localCtaProgram_of_guard hg.1 hg.2
+      have hfootB := cut1_foot r p (σ.view (cta r p)) hg.2
+      rw [hred.2.1, hred.2.2.1]
+      constructor
+      · intro q hq
+        simp only [fixedCode, Segment.ofStmts, hfootB, Set.mem_setOf_eq, Set.mem_insert_iff,
+          Set.mem_singleton_iff] at hq ⊢
+        rcases hq with ⟨⟨reg, off⟩, hmem, rfl⟩
+        rcases hmem with hmem | hmem <;> cases hmem
+        · left; rw [viewAddr_plain r p _ _ (Or.inl rfl)]; simp [gemmCell]
+        · right; rw [viewAddr_plain r p _ _ (Or.inl rfl)]; simp [gemmCell]
+      · intro q hq
+        simp only [fixedCode, Segment.ofStmts, hfootB, Set.mem_setOf_eq, Set.mem_singleton_iff] at hq ⊢
+        rcases hq with ⟨⟨reg, off⟩, hmem, rfl⟩
+        cases hmem; rw [viewAddr_plain r p _ _ (Or.inr (Or.inl rfl))]; rfl
+    | allreduce =>
+      have hred := localCtaProgram_of_guard hg.1 hg.2
+      have hfootB := cut8_foot r p (σ.view (cta r p)) hg.2
+      rw [hred.2.1, hred.2.2.1]
+      constructor
+      · intro q hq
+        simp only [fixedCode, Segment.ofStmts, hfootB, Set.mem_setOf_eq, Set.mem_insert_iff,
+          Set.mem_singleton_iff] at hq ⊢
+        rcases hq with ⟨⟨reg, off⟩, hmem, rfl⟩
+        rcases hmem with hmem | hmem <;> cases hmem
+        · left; exact viewAddr_symmReduce r p 0
+        · right; exact viewAddr_symmReduce r p 1
+      · intro q hq
+        simp only [fixedCode, Segment.ofStmts, hfootB, Set.mem_setOf_eq, Set.mem_singleton_iff] at hq ⊢
+        rcases hq with ⟨⟨reg, off⟩, hmem, rfl⟩
+        cases hmem; rw [viewAddr_plain r p _ _ (Or.inr (Or.inr rfl))]; rfl
+    | start =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+    | preWait =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+    | afterPre =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+    | poll0 =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+    | poll1 =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+    | postArrive =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+    | postWait =>
+      obtain ⟨_, _, hr, hw, _⟩ := cut_segment_pure hg.1 hg.2 ⟨by decide, by decide⟩
+      simp [hr, hw]
+  · simp [localCtaProgram, hg]
+
 #axiomsClean repairedLocal_sound
 #axiomsClean repairedLocal_drf
 #axiomsClean repairedLocal_no_fault
