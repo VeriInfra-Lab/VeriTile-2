@@ -318,7 +318,10 @@ theorem seg_pair {keep : Bool} {w : CellWrites} {s : Config PC} (hh : HInv keep 
 /-- **D4 consumer launch: data-race free.** On every run of the launch from the launch
 registers, zero counters (`CounterZero`) and clear ready words (`ReadyClear`), no two
 accesses of one cell by different agents, one of them a write, are unordered by
-happens-before unless they are atomic for each other. -/
+happens-before unless they are atomic for each other. `a2a_drf` covers all runs and reaches
+past the chunk-ready wait and the grid barrier; its payload case is not vacuous:
+`A2AConsumerComplete.a2a_completes` gives a finished run of this launch, from these premises
+with `WordsZero`, in which the ready wait fires (W1). -/
 theorem a2a_drf {keep : Bool} {w : CellWrites} {init : DistState}
     (hstart : ∀ x : Who, Inv keep x (startOf x) (init.view x.agent)) (hz : CounterZero init) (hr : ReadyClear init) :
     DRF (launch keep w) init := by
