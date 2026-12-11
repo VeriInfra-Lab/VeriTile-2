@@ -1352,17 +1352,21 @@ private structure RegionFlow where
   visitedRegion : Bool := Bool.false
   ordinaryBarrier : Bool := Bool.false
   regionLocals : List Name := []
+  /-- Names bound by `tid(0)` itself and not written since (#1476 Q1 (b)
+  reading 2 tests only these; `aliases` also holds names derived from them). -/
+  tidNames : List Name := []
   deriving Inhabited
 
 private def RegionFlow.join (a b : RegionFlow) : RegionFlow :=
   ⟨(a.aliases ++ b.aliases).eraseDups, (a.dataNames ++ b.dataNames).eraseDups,
-   a.dirty || b.dirty, a.visitedRegion || b.visitedRegion, a.ordinaryBarrier || b.ordinaryBarrier, (a.regionLocals ++ b.regionLocals).eraseDups⟩
+   a.dirty || b.dirty, a.visitedRegion || b.visitedRegion, a.ordinaryBarrier || b.ordinaryBarrier, (a.regionLocals ++ b.regionLocals).eraseDups,
+   a.tidNames.filter b.tidNames.contains⟩
 
 private def RegionFlow.same (a b : RegionFlow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
   eq a.aliases b.aliases && eq a.dataNames b.dataNames && a.dirty == b.dirty &&
     a.visitedRegion == b.visitedRegion && a.ordinaryBarrier == b.ordinaryBarrier &&
-    eq a.regionLocals b.regionLocals
+    eq a.regionLocals b.regionLocals && eq a.tidNames b.tidNames
 
 /-- A Python `range` loop: its index, whether the source spells a zero start
 (`range(0, …)`), the expressions of its header and its body. -/
@@ -1477,6 +1481,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
   while pos < stmts.size do
     let raw := stmts[pos]!
     pos := pos + 1
+    flow := { flow with tidNames := flow.tidNames.filter (!(writes raw).contains ·) }
     if interfaceDeclaration ⟨raw⟩ then
       cta := cta.push raw
       lanes := lanes.push raw
@@ -1499,7 +1504,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       if nested then
         throwErrorAt raw "{unsupportedTidMsg}"
       lanes := lanes.push (← laneParam (mkIdentFrom raw name) "lane")
-      flow := { flow with aliases := name :: flow.aliases.erase name, dataNames := flow.dataNames.erase name }
+      flow := { flow with aliases := name :: flow.aliases.erase name, dataNames := flow.dataNames.erase name
+                          tidNames := name :: flow.tidNames.erase name }
       continue
     if let some cond := branchCondition? raw then
       if hasTidOutsideSimt cond.raw then
@@ -1514,14 +1520,15 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
           cta := cta ++ elected.map (markThreadSignals ·.raw)
           flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
           continue
-        -- #1476 Q1 (b), not yet signed: `if idx == 0: W` immediately followed by
+        -- #1476 Q1 (b), not yet signed: `if idx == 0: W`, with `idx` bound by
+        -- `tid(0)` itself and not rewritten since (`tidNames`), immediately followed by
         -- `__syncthreads()`, where W only waits (`threadZeroWait`), is thread 0's
         -- wait plus its closing barrier. The CTA agent performs W in program
         -- order; the barrier is consumed. Only where the implicit-region reading
         -- below refuses (dirty entry, CTA data input or an earlier ordinary
         -- barrier), so accepted kernels are unchanged.
         if let some body := threadZeroBranch index ⟨raw⟩ then
-          if !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
+          if flow.tidNames.contains index && !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
               threadZeroWait (flow.aliases ++ flow.regionLocals) body &&
               (flow.dirty || flow.ordinaryBarrier || flow.dataNames.any (usesName · raw)) then
             pos := pos + 1
@@ -1607,7 +1614,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       if separator.isSome || ((raw.find? isSimtSyntax).isSome && flow.ordinaryBarrier) then
         throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
       let enter (f : RegionFlow) : RegionFlow := { f with
-        aliases := f.aliases.erase i, dataNames := f.dataNames.erase i, regionLocals := f.regionLocals.erase i }
+        aliases := f.aliases.erase i, dataNames := f.dataNames.erase i, regionLocals := f.regionLocals.erase i
+        tidNames := f.tidNames.erase i }
       let (c1, l1, f1) ← forkBlock body (enter flow) Bool.false Bool.true
       let (c2, l2, f2) ← forkBlock body (enter f1) Bool.false Bool.true
       unless c1 == c2 && l1 == l2 && f1.same f2 do

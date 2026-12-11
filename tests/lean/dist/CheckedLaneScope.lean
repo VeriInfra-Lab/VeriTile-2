@@ -981,6 +981,24 @@ example (p q r g buf : RegionName) : Body :=
     st(r + x, 1)
   }
 
+-- (ii) Reverse control: the test is on a name derived from `t`.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    u = t + 1
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if u == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
 -- (ii) Reverse control: a barrier inside the branch.
 /-- error: TritonDist: unsupported region control or lane-dependent CTA statement -/
 #guard_msgs in
@@ -1074,6 +1092,22 @@ example (p q r g : RegionName) : Body := triton {
   if t == 0 { x = tl.program_id(0) + 5 }
   __syncthreads()
   st(r + x, 1)
+}
+
+-- (ii) Reverse control without the adapter (second delta review): the test is
+-- on a name derived from `tid(0)`, not on the `tid(0)` name itself. No thread
+-- has `u == 0`, so the CTA agent must not perform the wait.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q g : RegionName) : Body := triton {
+  t = tid(0)
+  u = t + 1
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  tl.store(q, 1)
+  if u == 0 { while ld_acquire(g, "sys") < 1 { pass } }
+  __syncthreads()
 }
 
 -- (ii) Reverse control without the adapter: the wait reads a lane alias.
