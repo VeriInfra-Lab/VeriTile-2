@@ -15,9 +15,11 @@ single-scheduler launch and S7 composition (`#1435`, Option A, ZERO `open privat
    delivery-to-reader HB on a concrete completed run.
 3. **Multi-tile K13 witness (`tma = true`, `257 × 65`, `Whole.tiles 257 65 = 4` CTAs/rank,
    `Trust assumptions: none`):** verifies all 4 tile CTAs (`pid ∈ 0..3`) per rank are active in
-   `start` and own the 4 distinct corner tiles `(0,0)`, `(0,64)`, `(256,0)`, `(256,64)`, and
+   `start` and own the 4 distinct corner tiles `(0,0)`, `(0,64)`, `(256,0)`, `(256,64)`,
    instantiates `whole_grid_implements_all` and `whole_grid_s7` with concrete rational S7 readbacks
-   at all 4 corner tiles on all 4 ranks.
+   at all 4 corner tiles on all 4 ranks, and verifies unconditional delivery-to-reader HB on a
+   concrete completed run for every reader CTA `pid ∈ 0..3` (explicitly exercising non-sender
+   reader CTAs `pid = 1, 2, 3 ≥ 1` alongside `pid = 0`).
 4. **Live end-to-end composition calling signed `VeriTile.Bench.T05.BF16.source_ordered_launch`:**
    builds concrete `T05` initial states for all 4 intra-node `(n, t)` pairs on `2 × 3`, invokes
    signed `VeriTile.Bench.T05.BF16.source_ordered_launch` to obtain 4 completed intra-node states
@@ -352,6 +354,156 @@ theorem k14_all16_two_by_three_implements_all :
 #axiomsClean k14_all16_two_by_three_implements_all
 #print_trust_assumptions k14_all16_two_by_three_implements_all
 
+private theorem fireGroup_history_prefix {l : Launch Nat} {a : Agent} {es : List Emission}
+    {s final : Machine} {vs : List (Option MemCell)}
+    (fg : FireGroup l a s es final vs) : ∀ o ∈ s.history, o ∈ final.history := by
+  induction fg with
+  | nil _ => intro o ho; exact ho
+  | cons _ _ _ _ _ ih =>
+    intro o ho
+    exact ih o (List.mem_append_left _ ho)
+
+/-- Any completed run of `WholeGrid.launch tma rows cols w` executes the terminal reader segment
+`WholeGrid.readerOcc tma rows cols pid r` for every rank `r : Fin 4` and every reader CTA
+`pid < WholeGrid.numReaders tma rows cols`. -/
+private theorem completed_has_readerOcc {tma rows cols w init cs f}
+    (r : Fin 4) {pid : Nat} (hpid : pid < WholeGrid.numReaders tma rows cols)
+    (run : Run (WholeGrid.launch tma rows cols w)
+      ((WholeGrid.launch tma rows cols w).initial init) cs f)
+    (hdone : Complete f) :
+    ∃ readIdx : Nat, f.history[readIdx]? = some (WholeGrid.readerOcc tma rows cols pid r) := by
+  let l := WholeGrid.launch tma rows cols w
+  let a := ShardReaders.actor r pid
+  let n := (WholeGrid.script tma rows cols a).length
+  let Inv (s : Config Nat) : Prop :=
+    (∃ pc, s.pc a = some (.ready pc) ∧ pc ≤ n) ∨
+    (∃ pc e, s.pc a = some (.waiting e [] (fun _ => pc + 1)) ∧ pc < n) ∨
+    (s.pc a = none ∧ WholeGrid.readerOcc tma rows cols pid r ∈ s.history)
+  have hinv_step : ∀ {s t c}, Inv s → step l s c t → Inv t := by
+    intro s t c hi hs
+    cases hs with
+    | @segment b pc seg mem atPC code _ _ _ =>
+      by_cases hba : b = a
+      · subst hba
+        rcases hi with ⟨pc', hpc, hle⟩ | ⟨_, _, hpc, _⟩ | ⟨hpc, _⟩
+        · rw [atPC] at hpc
+          cases Option.some.inj hpc
+          by_cases hlt : pc < n
+          · right; left
+            have he : (WholeGrid.script tma rows cols a)[pc]? =
+                some ((WholeGrid.script tma rows cols a)[pc]'hlt) :=
+              List.getElem?_eq_getElem hlt
+            refine ⟨pc, ⟨a, (WholeGrid.script tma rows cols a)[pc]'hlt, .noValue⟩, ?_, hlt⟩
+            simp [l, WholeGrid.launch, he, Next.cursor, Function.update]
+          · have heq : pc = n := Nat.le_antisymm hle (Nat.not_lt.mp hlt)
+            subst heq
+            right; right
+            have hnone : (WholeGrid.script tma rows cols a)[n]? = none :=
+              List.getElem?_eq_none (Nat.le_refl _)
+            have hseg : seg = ShardReaders.segment tma r rows cols pid := by
+              rw [code]
+              simp only [l, WholeGrid.launch, a, ShardReaders.actor, r.isLt, ↓reduceDIte,
+                hpid, n, and_self, ↓reduceIte]
+            refine ⟨by simp [l, WholeGrid.launch, hnone, Next.cursor, Function.update], ?_⟩
+            rw [hseg]
+            exact List.mem_append_right _ (List.mem_singleton_self _)
+        · rw [atPC] at hpc; cases hpc
+        · rw [atPC] at hpc; cases hpc
+      · have hpc_eq : Function.update s.pc b (((l.program b).next pc s.mem).cursor) a = s.pc a :=
+          Function.update_of_ne (Ne.symm hba) _ _
+        rcases hi with ⟨pc', hpc, hle⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, hmem⟩
+        · left; exact ⟨pc', by simpa [hpc_eq] using hpc, hle⟩
+        · right; left; exact ⟨pc', e', by simpa [hpc_eq] using hpc, hlt⟩
+        · right; right; exact ⟨by simpa [hpc_eq] using hpc, List.mem_append_left _ hmem⟩
+    | @fire b h t_ k final values atPC _ events =>
+      by_cases hba : b = a
+      · subst hba
+        rcases hi with ⟨_, hpc, _⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, _⟩
+        · rw [atPC] at hpc; cases hpc
+        · rw [atPC] at hpc
+          cases Option.some.inj hpc
+          left
+          exact ⟨pc' + 1, by simp [Function.update], hlt⟩
+        · rw [atPC] at hpc; cases hpc
+      · have hpc_eq : Function.update s.pc b (some (.ready (k values))) a = s.pc a :=
+          Function.update_of_ne (Ne.symm hba) _ _
+        rcases hi with ⟨pc', hpc, hle⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, hmem⟩
+        · left; exact ⟨pc', by simpa [hpc_eq] using hpc, hle⟩
+        · right; left; exact ⟨pc', e', by simpa [hpc_eq] using hpc, hlt⟩
+        · right; right; exact ⟨by simpa [hpc_eq] using hpc, fireGroup_history_prefix events _ hmem⟩
+    | deliver _ _ _ _ _ _ _ =>
+      rcases hi with ⟨pc', hpc, hle⟩ | ⟨pc', e', hpc, hlt⟩ | ⟨hpc, hmem⟩
+      · left; exact ⟨pc', hpc, hle⟩
+      · right; left; exact ⟨pc', e', hpc, hlt⟩
+      · right; right; exact ⟨hpc, List.mem_append_left _ hmem⟩
+  have hinv_init : Inv (l.initial init) := by
+    left
+    refine ⟨0, ?_, Nat.zero_le _⟩
+    have hact : WholeGrid.isActive tma rows cols a = Bool.true := by
+      simp [WholeGrid.isActive, a, ShardReaders.actor, r.isLt, hpid]
+    simp [Launch.initial, l, WholeGrid.launch, hact]
+  have hinv_run : ∀ {s u sched}, Inv s → Run l s sched u → Inv u := by
+    intro s u sched hi hrun
+    induction hrun with
+    | nil _ => exact hi
+    | cons hs _ ih => exact ih (hinv_step hi hs)
+  rcases hinv_run hinv_init run with ⟨_, hpc, _⟩ | ⟨_, _, hpc, _⟩ | ⟨_, hmem⟩
+  · rw [hdone.1 a] at hpc; cases hpc
+  · rw [hdone.1 a] at hpc; cases hpc
+  · obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp hmem
+    exact ⟨i, by rw [List.getElem?_eq_getElem hi, heq]⟩
+
+/-- Closed completed-run witness for `WholeGrid.whole_grid_delivery_hb_reader` on K14 `2 × 3`
+(`Trust assumptions: none`): on a concrete race-free completed run, every rank `r : Fin 4`
+executes reader CTA 0 at an explicit `readIdx`, and for every coordinate `v : Coordinate 2 3`
+the full 7-position chain (peer K12 delivery < `waitFor` < `arrive` < `waitAll` < release <
+acquire < read), all four `RoundEdge`s into `waitAll`, and delivery-to-reader `HB` hold at
+`Shard.dest (peer r) 6 (index v)`. -/
+theorem k14_2x3_completed_hb_unconditional :
+    let w := putCellWrites
+    let l := WholeGrid.launch Bool.false 2 3 w
+    ∃ cs f,
+      Run l (l.initial init2x3) cs f ∧
+      Complete f ∧
+      ¬ DataRace l f.history ∧
+      ∀ r : Fin 4, ∃ readIdx,
+        f.history[readIdx]? = some (WholeGrid.readerOcc Bool.false 2 3 0 r) ∧
+        ∀ v : Coordinate 2 3,
+          ∃ delIdx start waitIdx arrIdx ge4Idx relIdx acqIdx,
+            delIdx < waitIdx ∧ waitIdx < arrIdx ∧ arrIdx < ge4Idx ∧ ge4Idx < relIdx ∧
+            relIdx < acqIdx ∧ acqIdx < readIdx ∧
+            f.history[delIdx]? = some (.delivered (Shard.sender (peer r)) (Shard.packet (peer r) 6) start) ∧
+            f.history[waitIdx]? = some (.issued (WholeGrid.proxy Bool.false 2 3 r.val)
+              ⟨WholeGrid.proxy Bool.false 2 3 r.val, WorldBarrier.waitFor (peer r).val, .noValue⟩) ∧
+            f.history[arrIdx]? = some (.issued (WholeGrid.proxy Bool.false 2 3 r.val)
+              ⟨WholeGrid.proxy Bool.false 2 3 r.val, WorldBarrier.arrive, .noValue⟩) ∧
+            f.history[ge4Idx]? = some (.issued (WholeGrid.proxy Bool.false 2 3 r.val)
+              ⟨WholeGrid.proxy Bool.false 2 3 r.val, WorldBarrier.waitAll, .noValue⟩) ∧
+            f.history[relIdx]? = some (.issued (WholeGrid.proxy Bool.false 2 3 r.val)
+              (WholeGrid.release Bool.false 2 3 r)) ∧
+            f.history[acqIdx]? = some (.issued (ShardReaders.actor r 0)
+              (WholeGrid.acquire Bool.false 2 3 r 0)) ∧
+            (∀ k : Fin 4, ∃ arrK, RoundEdge l f.history (Shard.dest (peer r) 6 (index v)) arrK ge4Idx ∧
+              f.history[arrK]? = some (.issued (WholeGrid.proxy Bool.false 2 3 k.val)
+                ⟨WholeGrid.proxy Bool.false 2 3 k.val, WorldBarrier.arrive, .noValue⟩)) ∧
+            HB l f.history (Shard.dest (peer r) 6 (index v)) delIdx readIdx := by
+  dsimp only
+  obtain ⟨cs, f, run, hdone, hnoRace⟩ :=
+    WholeGrid.whole_grid_completes (tma := Bool.false) (w := putCellWrites) valid_init2x3
+  refine ⟨cs, f, run, hdone, hnoRace, fun r => ?_⟩
+  have hpid : 0 < WholeGrid.numReaders Bool.false 2 3 := by decide
+  obtain ⟨readIdx, hread⟩ := completed_has_readerOcc r hpid run hdone
+  refine ⟨readIdx, hread, fun v => ?_⟩
+  have hsp : (Shard.dest (peer r) 6 (index v)).space = .global r.val := by
+    fin_cases r <;> rfl
+  have hne : ShardReaders.reads r (2 * 3) ≠ ∅ ∨ ShardReaders.writes Bool.false r 2 3 0 ≠ ∅ :=
+    Or.inl (Set.nonempty_iff_ne_empty.mp
+      ⟨ShardReaders.slot r (node r) 6 0, ⟨rfl, rfl, by have := (node r).isLt; simp [ShardReaders.slot]; omega⟩⟩)
+  exact WholeGrid.whole_grid_delivery_hb_reader valid_init2x3.fresh run r hsp hread hne
+
+#axiomsClean k14_2x3_completed_hb_unconditional
+#print_trust_assumptions k14_2x3_completed_hb_unconditional
+
 /-! ### Suite 3: Multi-tile K13 witness (`tma = true`, `257 × 65`, 4 tile CTAs/rank) -/
 
 private def corner0 : Coordinate 257 65 := (⟨0, by decide⟩, ⟨0, by decide⟩)
@@ -597,6 +749,75 @@ theorem k13_multi_tile_257x65_s4_s7 :
 
 #axiomsClean k13_multi_tile_257x65_s4_s7
 #print_trust_assumptions k13_multi_tile_257x65_s4_s7
+
+private def cornerForPid (pid : Fin 4) : Coordinate 257 65 :=
+  match pid.val with
+  | 0 => corner0
+  | 1 => corner1
+  | 2 => corner2
+  | _ => corner3
+
+private theorem owner_cornerForPid (pid : Fin 4) :
+    owner Bool.true (cornerForPid pid) = pid.val := by
+  fin_cases pid
+  · exact k13_257x65_geometry.2.2.1
+  · exact k13_257x65_geometry.2.2.2.1
+  · exact k13_257x65_geometry.2.2.2.2.1
+  · exact k13_257x65_geometry.2.2.2.2.2
+
+/-- Closed completed-run witness for `WholeGrid.whole_grid_delivery_hb_reader` on multi-tile K13
+`257 × 65` (`Trust assumptions: none`): on a concrete race-free completed run, every rank `r : Fin 4`
+and EVERY reader CTA `pid : Fin 4` — explicitly exercising non-sender reader CTAs `pid = 1, 2, 3 ≥ 1`
+as well as `pid = 0` — executes `WholeGrid.readerOcc Bool.true 257 65 pid.val r` at an explicit
+`readIdx`, and at its owned corner coordinate `cornerForPid pid` the full 7-position chain (peer K12
+delivery < `waitFor` < `arrive` < `waitAll` < release < acquire < read), all four `RoundEdge`s into
+`waitAll`, and delivery-to-reader `HB` hold at `Shard.dest (peer r) (257 * 65) (index (cornerForPid pid))`. -/
+theorem k13_257x65_completed_hb_unconditional :
+    let w := putCellWrites
+    let l := WholeGrid.launch Bool.true 257 65 w
+    ∃ cs f,
+      Run l (l.initial init257x65) cs f ∧
+      Complete f ∧
+      ¬ DataRace l f.history ∧
+      ∀ (r : Fin 4) (pid : Fin 4), ∃ readIdx,
+        f.history[readIdx]? = some (WholeGrid.readerOcc Bool.true 257 65 pid.val r) ∧
+        let v := cornerForPid pid
+        ∃ delIdx start waitIdx arrIdx ge4Idx relIdx acqIdx,
+          delIdx < waitIdx ∧ waitIdx < arrIdx ∧ arrIdx < ge4Idx ∧ ge4Idx < relIdx ∧
+          relIdx < acqIdx ∧ acqIdx < readIdx ∧
+          f.history[delIdx]? = some (.delivered (Shard.sender (peer r)) (Shard.packet (peer r) (257 * 65)) start) ∧
+          f.history[waitIdx]? = some (.issued (WholeGrid.proxy Bool.true 257 65 r.val)
+            ⟨WholeGrid.proxy Bool.true 257 65 r.val, WorldBarrier.waitFor (peer r).val, .noValue⟩) ∧
+          f.history[arrIdx]? = some (.issued (WholeGrid.proxy Bool.true 257 65 r.val)
+            ⟨WholeGrid.proxy Bool.true 257 65 r.val, WorldBarrier.arrive, .noValue⟩) ∧
+          f.history[ge4Idx]? = some (.issued (WholeGrid.proxy Bool.true 257 65 r.val)
+            ⟨WholeGrid.proxy Bool.true 257 65 r.val, WorldBarrier.waitAll, .noValue⟩) ∧
+          f.history[relIdx]? = some (.issued (WholeGrid.proxy Bool.true 257 65 r.val)
+            (WholeGrid.release Bool.true 257 65 r)) ∧
+          f.history[acqIdx]? = some (.issued (ShardReaders.actor r pid.val)
+            (WholeGrid.acquire Bool.true 257 65 r pid.val)) ∧
+          (∀ k : Fin 4, ∃ arrK, RoundEdge l f.history (Shard.dest (peer r) (257 * 65) (index v)) arrK ge4Idx ∧
+            f.history[arrK]? = some (.issued (WholeGrid.proxy Bool.true 257 65 k.val)
+              ⟨WholeGrid.proxy Bool.true 257 65 k.val, WorldBarrier.arrive, .noValue⟩)) ∧
+          HB l f.history (Shard.dest (peer r) (257 * 65) (index v)) delIdx readIdx := by
+  dsimp only
+  obtain ⟨cs, f, run, hdone, hnoRace⟩ :=
+    WholeGrid.whole_grid_completes (tma := Bool.true) (w := putCellWrites) valid_init257x65
+  refine ⟨cs, f, run, hdone, hnoRace, fun r pid => ?_⟩
+  have hpid : pid.val < WholeGrid.numReaders Bool.true 257 65 := by
+    rw [k13_257x65_geometry.1]; exact pid.isLt
+  obtain ⟨readIdx, hread⟩ := completed_has_readerOcc r hpid run hdone
+  refine ⟨readIdx, hread, ?_⟩
+  have hsp : (Shard.dest (peer r) (257 * 65) (index (cornerForPid pid))).space = .global r.val := by
+    fin_cases r <;> rfl
+  have hne : ShardReaders.reads r (257 * 65) ≠ ∅ ∨
+      ShardReaders.writes Bool.true r 257 65 pid.val ≠ ∅ :=
+    Or.inr (Set.nonempty_iff_ne_empty.mp
+      ⟨output r (offset (cornerForPid pid)), ⟨cornerForPid pid, owner_cornerForPid pid, rfl⟩⟩)
+  exact WholeGrid.whole_grid_delivery_hb_reader valid_init257x65.fresh run r hsp hread hne
+
+#axiomsClean k13_257x65_completed_hb_unconditional
+#print_trust_assumptions k13_257x65_completed_hb_unconditional
 
 /-! ### Suite 4: Live end-to-end composition invoking signed `T05.BF16.source_ordered_launch` -/
 

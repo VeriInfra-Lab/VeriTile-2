@@ -30,9 +30,9 @@ places the entire inter-node suffix into ONE `Dist.Launch Nat` under strict `.ow
 
 The intra-node stages are NOT folded into this schedule (Option A); instead, `whole_grid_s7`
 composes this whole-grid suffix with the verbatim postcondition `VeriTile.Bench.T05.BF16.WordOutput`
-of the signed intra-node theorem `VeriTile.Bench.T05.BF16.source_ordered_launch` (paired with the
-signed intra-node synchronization theorems `VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch_correct`
-and `VeriTile.Bench.T06.FullHost.k11_matches_source`).
+of the signed intra-node theorem `VeriTile.Bench.T05.BF16.source_ordered_launch`. The signed K11
+barrier theorems (`VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch_correct` and
+`VeriTile.Bench.T06.FullHost.k11_matches_source`) are not consumed by `whole_grid_s7`.
 
 All cross-agent happens-before edges in the DRF, safety, and unconditional delivery-to-reader
 HB theorems use signed `SyncEdge.hb_of_readsFrom` and `RoundEdge` (zero new `CountingEdge`s,
@@ -4963,14 +4963,13 @@ def NodeExact {rows cols : Nat} (value : GlobalValues rows cols) : Prop :=
     ExactOrder ((senders ((@finProdFinEquiv 2 2).symm d).1).map
       (FinalOutput.nodeFold (nodes := 2) (locals := 2) (fun q => value q d u) d))
 
-/-- Verbatim postcondition handoff from the signed intra-node stages into `WholeGrid.launch`
-(Option A: intra-node stages are composed via the signed intra-node theorems, not folded into
-this schedule):
+/-- Verbatim postcondition handoff from the signed intra-node reduce-scatter into `WholeGrid.launch`
+(Option A: intra-node stages are composed through signed `source_ordered_launch`'s postcondition,
+not folded into this schedule):
 - `intraMem n t` is the completed intra-node state for node `n` targeting node `t`, carrying the
   verbatim postcondition `VeriTile.Bench.T05.BF16.WordOutput (intraNodeSlice x n t) (intraMem n t)`
-  of signed `VeriTile.Bench.T05.BF16.source_ordered_launch` (paired with signed
-  `VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch_correct` and
-  `VeriTile.Bench.T06.FullHost.k11_matches_source`).
+  of signed `VeriTile.Bench.T05.BF16.source_ordered_launch` (the signed K11 barrier theorems are
+  not premises of `ComposedIntraNode` and are not consumed by `whole_grid_s7`).
 - `srcFromIntra` and `ownFromIntra` connect the BF16 words staged in `init` (`ValidInit`) to the
   `outputSlot` cells of `intraMem`. -/
 structure ComposedIntraNode (rows cols : Nat) (x : GlobalWords rows cols) (init : DistState)
@@ -5058,14 +5057,14 @@ private theorem intraNode_word_toRat {rows cols : Nat}
     exact congrArg some (Rat.cast_injective hreal)
 
 /-- Headline S7 judgment over the whole K13/K14 grid on an arbitrary `rows × cols` shard
-(`Trust assumptions: none`). Composes `whole_grid_implements_all` with the verbatim intra-node
-postcondition `VeriTile.Bench.T05.BF16.WordOutput` of signed
-`VeriTile.Bench.T05.BF16.source_ordered_launch` (paired with signed
-`VeriTile.Bench.T05.BarrierSpec.k11BarrierLaunch_correct` and
-`VeriTile.Bench.T06.FullHost.k11_matches_source`): under finite inputs and exact local/inter-node
-BF16 prefixes, every completed schedule of `WholeGrid.launch tma rows cols w` writes the exact
-signed S7 reduce-scatter tensor at every rank `r : Fin 4` and every coordinate `u : Coordinate rows cols`,
-and frames all non-written cells. -/
+(`Trust assumptions: none`, holding because `WordOutput` is a premise; discharging it via signed
+`VeriTile.Bench.T05.BF16.source_ordered_launch` brings in that theorem's four trust assumptions).
+Composes `whole_grid_implements_all` with the verbatim intra-node postcondition
+`VeriTile.Bench.T05.BF16.WordOutput` of signed `VeriTile.Bench.T05.BF16.source_ordered_launch`
+(the signed K11 barrier theorems are not consumed by `whole_grid_s7`): under finite inputs and
+exact local/inter-node BF16 prefixes, every completed schedule of `WholeGrid.launch tma rows cols w`
+writes the exact signed S7 reduce-scatter tensor at every rank `r : Fin 4` and every coordinate
+`u : Coordinate rows cols`, and frames all non-written cells. -/
 theorem whole_grid_s7 {tma rows cols w init srcWords ownWords}
     (x : GlobalWords rows cols) (value : GlobalValues rows cols)
     (finite : ∀ s d u, (x s d u).toRat? = some (value s d u))
