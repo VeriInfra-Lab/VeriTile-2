@@ -11,10 +11,14 @@ each reachable source path must provide the entry and closing evidence.
 The clause, signed on 2026-12-06 (#183), is quoted in
 documents/dist/PrimitiveSources.md, A14; its source is
 https://github.com/VeriInfra-Lab/VeriTile-2/issues/1097#issuecomment-7438974766 .
-The current checked source paths are straight-line and launch-determined
-branches (the two pinned D2 V1 scan scopes). Outer CTA loops containing a
-scope/barrier are conservatively rejected; their loop-carried path proof
-is not part of this adapter. The existing lane-body uniform-loop check
+The checked source paths are straight-line code, launch-determined
+branches and CTA loops `for i in range(n)` (one-argument form only) with a
+launch-determined `n` (clause item 4, #1476 Q2 (i)). A loop body is
+path-checked from the loop entry and again from the state at its own end;
+both passes must emit the same body and end in the same state, so every
+iteration is the second one. The continuation is checked after zero trips
+and after one or more; when the two differ, the loop is guarded by `n > 0`.
+Other loops containing a scope/barrier are rejected. The existing lane-body uniform-loop check
 still applies inside the helper. CTA early returns are refused, and the A9
 flag must specialize to the literal true. The adapter also conservatively
 refuses lane-derived scalar bindings between the call and closer, an
@@ -26,7 +30,7 @@ additional assumptions in the signed clause.
 namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
-open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms
+open private regionSyntax? isCtaBarrier scalarExpr branchCondition? arms replaceArms
   sourceNames threadIndexBinding from VeriTile.Dist.Frontend.TritonDist.Segments
 
 open private allWrites from VeriTile.Dist.Frontend.TritonDist.SignedIntegers
@@ -99,6 +103,28 @@ private structure Flow where
 
 private abbrev CheckM := StateT Nat TermElabM
 
+/-- The may-join of the end states of a loop body's paths. Each check of the
+walk is monotone in these fields, and the emitted text depends only on
+`pending` and `separator`, which every joined state has cleared. -/
+private def Flow.join (a b : Flow) : Flow :=
+  { dirty := a.dirty || b.dirty, visited := a.visited || b.visited
+    ordinary := a.ordinary || b.ordinary
+    launch := a.launch.filter b.launch.contains, scalars := a.scalars.filter b.scalars.contains
+    laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups }
+
+private def Flow.same (a b : Flow) : Bool :=
+  let eq (x y : List Name) := x.all y.contains && y.all x.contains
+  a.dirty == b.dirty && a.visited == b.visited && a.ordinary == b.ordinary &&
+    !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
+    eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
+
+/-- `for i in range(n)`: index, trip bound, body. -/
+private def rangeLoop? (raw : Syntax) : Option (Name × Operand × Array Statement) :=
+  match (⟨raw⟩ : Statement) with
+  | `(tritonStmt| for $i:ident in range($n:tritonExpr) { $b:tritonStmt* }) =>
+    some (i.getId.eraseMacroScopes, n, b)
+  | _ => none
+
 private def missingExit : String :=
   "TritonDist: implicit region requires a closing __syncthreads before CTA work"
 
@@ -139,15 +165,13 @@ ordinary CTA work. It avoids guessing the relation between program_id and
 num_programs from an unconstrained model state. The only moved operations
 are already-checked handoffs and separators across pure bindings/guards.
 We fail closed if the bounded planning pass would become too large. -/
-private partial def walk (ids : List Name) (s : Flow) (body : List Syntax) :
-    CheckM (Array Statement) := do
+private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
+    (k : Flow → CheckM (Array Statement)) : CheckM (Array Statement) := do
   let budget ← get
   if budget == 0 then throwError "TritonDist: checked source scope path budget exceeded"
   set (budget - 1)
   match body with
-  | [] =>
-    if s.pending then throwError missingExit
-    return (← flush s).1
+  | [] => k s
   | raw :: rest =>
     if explicitRegion raw then
       if s.pending then throwErrorAt raw missingExit
@@ -164,19 +188,19 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax) :
         -- is still mandatory even though its generated handoff is here.
         let next := { (forget s raw) with
           separator := none, visited := Bool.true, pending := Bool.true }
-        return #[⟨raw⟩] ++ (← walk ids next rest)
+        return #[⟨raw⟩] ++ (← walk ids next rest k)
       else
         if s.ordinary || s.separator.isSome then throwErrorAt raw ordinaryBarrier
         -- The explicit region's own ordered work does not make a clean
         -- CTA path dirty, nor does it clear an earlier CTA-owned access.
-        return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with visited := Bool.true } rest)
+        return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with visited := Bool.true } rest k)
     if isCtaBarrier raw then
       if s.pending then
         -- The source barrier is consumed by precisely this call; no
         -- separator is left for a second call.
-        return ← walk ids {s with pending := Bool.false, dirty := Bool.false} rest
+        return ← walk ids {s with pending := Bool.false, dirty := Bool.false} rest k
       let (before, next) ← flush s
-      return before ++ (← walk ids {next with dirty := Bool.false, separator := some raw} rest)
+      return before ++ (← walk ids {next with dirty := Bool.false, separator := some raw} rest k)
     if let some (ptr,flag) := gridArgs? raw then
       if s.pending then
         unless knownScalar s.scalars ptr do throwErrorAt raw missingExit
@@ -184,13 +208,13 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax) :
           throwErrorAt raw "TritonDist: checked region grid exit requires cooperative A9"
         -- A9 is retained. The region exit handoff is before the A9 event,
         -- not a claim about the implementation of the grid helper.
-        return #[⟨raw⟩] ++ (← walk ids {s with pending := Bool.false, dirty := Bool.true} rest)
+        return #[⟨raw⟩] ++ (← walk ids {s with pending := Bool.false, dirty := Bool.true} rest k)
     if let some cond := branchCondition? raw then
       let alternatives := arms raw
       let relevant := s.pending || s.separator.isSome || hasScope raw || rest.any hasScope
       if relevant && knownScalar s.launch cond then
-        let yes ← walk ids s (alternatives[0]!.toList ++ rest)
-        let no ← walk ids s ((alternatives[1]?.getD #[]).toList ++ rest)
+        let yes ← walk ids s (alternatives[0]!.toList ++ rest) k
+        let no ← walk ids s ((alternatives[1]?.getD #[]).toList ++ rest) k
         let branch ← `(tritonStmt| if $cond:tritonExpr { $yes* } else { $no* })
         return #[branch]
       if s.pending || s.separator.isSome || hasScope raw then
@@ -204,7 +228,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax) :
       let next := {s with
         launch := id :: s.launch.erase id
         scalars := id :: s.scalars.erase id }
-      return #[⟨raw⟩] ++ (← walk ids next rest)
+      return #[⟨raw⟩] ++ (← walk ids next rest k)
     if let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : Statement) then
       if knownScalar s.scalars rhs then
         let id := id.getId.eraseMacroScopes
@@ -215,22 +239,53 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax) :
           launch := if knownScalar s.launch rhs then id :: s.launch.erase id else s.launch.erase id
           scalars := id :: s.scalars.erase id
           laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id}
-        return #[⟨raw⟩] ++ (← walk ids next rest)
+        return #[⟨raw⟩] ++ (← walk ids next rest k)
     if let some id := threadIndexBinding ⟨raw⟩ then
       if s.pending then throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
       return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with
         scalars := id.eraseMacroScopes :: s.scalars.erase id.eraseMacroScopes
-        laneAliases := id.eraseMacroScopes :: s.laneAliases.erase id.eraseMacroScopes } rest)
-    -- A loop containing a checked scope or a closing barrier is not treated
-    -- as a scalar statement: zero trips, repeated consumption and
+        laneAliases := id.eraseMacroScopes :: s.laneAliases.erase id.eraseMacroScopes } rest k)
+    -- Any other loop containing a checked scope or a closing barrier is not
+    -- treated as a scalar statement: zero trips, repeated consumption and
     -- loop-carried control would otherwise escape the path check.
     if s.pending && !((arms raw).isEmpty) then
       throwErrorAt raw "TritonDist: region requires launch-determined control"
+    if let some (i, n, loopBody) := rangeLoop? raw then
+      if hasScope raw then
+        unless knownScalar s.launch n do
+          throwErrorAt raw "TritonDist: region requires launch-determined control"
+        -- The index is launch-determined in each iteration; it is not bound after the loop.
+        let enter (t : Flow) : Flow := { t with
+          launch := i :: t.launch.erase i, scalars := i :: t.scalars.erase i
+          laneAliases := t.laneAliases.erase i }
+        let leave (t : Flow) : Flow := let t := forget t raw
+          { t with launch := t.launch.erase i, scalars := t.scalars.erase i }
+        let ends ← IO.mkRef ([] : List Flow)
+        let close : Flow → CheckM (Array Statement) := fun e => do
+          if e.pending then throwErrorAt raw missingExit
+          let (barrier, e) ← flush e
+          ends.modify (e :: ·)
+          return barrier
+        let pass (t : Flow) : CheckM (Array Statement × Flow) := do
+          ends.set []
+          let out ← walk ids (enter t) (loopBody.toList.map (·.raw)) close
+          let e :: es ← ends.get | throwErrorAt raw "TritonDist: checked loop body has no path"
+          return (out, es.foldl Flow.join e)
+        let (first, e1) ← pass s
+        let (second, e2) ← pass e1
+        unless first.map (·.raw) == second.map (·.raw) && e1.same e2 do
+          throwErrorAt raw "TritonDist: checked loop body requires a loop-invariant source path"
+        let loop : Statement := ⟨replaceArms raw #[first.map (·.raw)]⟩
+        let some_ ← walk ids (leave e1) rest k
+        let none_ ← walk ids (leave s) rest k
+        if some_.map (·.raw) == none_.map (·.raw) then return #[loop] ++ some_
+        let taken := #[loop] ++ some_
+        return #[← `(tritonStmt| if ($n:tritonExpr) > 0 { $taken* } else { $none_* })]
     if hasScope raw && (gridArgs? raw).isNone then
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit
     let (before, next) ← flush s
-    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true } rest)
+    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true } rest k)
 
 /-- The fresh region IDs are supplied solely by the checked lexical
 procedure expansion, never inferred from names in the user's input.
@@ -240,7 +295,10 @@ def prepare (ids constants abi : List Name) (body : Array Statement) :
   unless !ids.isEmpty do return body
   if let some stmt := body.find? (fun stmt => hasReturn stmt.raw) then
     throwErrorAt stmt "TritonDist: checked region does not support early return"
-  let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants } (body.toList.map (·.raw))).run 8192
+  let finish (s : Flow) : CheckM (Array Statement) := do
+    if s.pending then throwError missingExit
+    return (← flush s).1
+  let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants } (body.toList.map (·.raw)) finish).run 8192
   return result
 
 end VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope

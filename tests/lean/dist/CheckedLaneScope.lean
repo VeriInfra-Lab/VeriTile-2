@@ -315,8 +315,9 @@ example (p q r g buf : RegionName) : Body :=
     barrier_on_this_grid(g + tl.load(q), True)
   }
 
--- Even launch-determined outer CTA loops containing a checked lane call
--- are not supported by the current path planner.
+-- The two-argument `range(0, 2)` form is outside the path planner, even
+-- with a launch-determined trip count; #1476 Q2 (i) admits `range(n)` only
+-- (see the loop section below).
 /-- error: TritonDist: checked region requires a supported launch-determined source path -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -344,8 +345,9 @@ example (p q r g buf : RegionName) : Body :=
 -- List cr (A′), owner decision 2026-12-05: one precise rejection per
 -- conservative acceptance limitation, not an expansion of the A14 clause.
 
--- cr.1: even a launch-determined loop with a closer on every iteration
--- is outside the checked CTA path planner.
+-- cr.1: a launch-determined `range(0, 2)` loop with a closer on every
+-- iteration is outside the checked CTA path planner. The one-argument
+-- `range(n)` form is admitted by #1476 Q2 (i); see the loop section below.
 /-- error: TritonDist: checked region requires a supported launch-determined source path -/
 #guard_msgs in
 example (p q r g buf : RegionName) : Body :=
@@ -684,5 +686,90 @@ theorem laneIntegerActualPreservesSignedDifference :
         (.access .store ⟨.global 0,"p",1⟩ (.atomic .gpu .relaxed), some ⟨.int,-4⟩),
         (threadExit perCta (localCta 0), none)] := by rfl'
 #axiomsClean laneIntegerActualPreservesSignedDifference
+
+/-! ### CTA loops (#1476 Q2 (i), decided by the coordinator as tier A)
+
+A call and its closing barrier in a `for i in range(n)` loop with a
+launch-determined `n` (clause item 4). The body is path-checked from the
+loop entry and from its own end state; the continuation after zero and
+after one or more trips. -/
+
+private def looped (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+  }
+
+private def loopLane (c : Cta) (lane round : Nat) : List Event :=
+  [threadEntry perCta c round, .access .store ⟨.global 0,"p",lane⟩ (.atomic .gpu .relaxed),
+   threadExit perCta c]
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- One handoff round per iteration in both roles, and none for zero trips. -/
+theorem loopRoundPerIteration :
+    events (looped "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (looped "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some (loopLane (localCta 0) 1 1 ++ loopLane (localCta 0) 1 2) ∧
+    events (looped "p" "q" "r" "g" "buf") 0 0 none = some [] ∧
+    events (looped "p" "q" "r" "g" "buf") 0 0 (some 1) = some [] := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+#axiomsClean loopRoundPerIteration
+
+-- A separator before the loop is consumed by the first iteration's call.
+-- After zero trips it remains an ordinary barrier before the later store,
+-- so the continuation is guarded by `num > 0`.
+private def loopAfterSeparator (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+    tl.store(r, 1)
+  }
+#axiomsClean loopAfterSeparator
+
+-- Refused: the body does work after its closing barrier, so the second
+-- iteration's call follows CTA work without a separator.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p)
+      __syncthreads()
+      tl.store(q, 1)
+  }
+
+-- Refused: the trip count depends on runtime data.
+/-- error: TritonDist: region requires launch-determined control -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    for i in range(tl.load(q)):
+      lanes(p)
+      __syncthreads()
+  }
+
+-- Refused: the call is in the loop but its closing barrier is not.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    for i in range(num):
+      lanes(p)
+    __syncthreads()
+  }
 
 end VeriTile.Tests.CheckedLaneScope

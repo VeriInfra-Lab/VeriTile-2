@@ -1358,6 +1358,20 @@ private def RegionFlow.join (a b : RegionFlow) : RegionFlow :=
   ⟨(a.aliases ++ b.aliases).eraseDups, (a.dataNames ++ b.dataNames).eraseDups,
    a.dirty || b.dirty, a.visitedRegion || b.visitedRegion, a.ordinaryBarrier || b.ordinaryBarrier, (a.regionLocals ++ b.regionLocals).eraseDups⟩
 
+private def RegionFlow.same (a b : RegionFlow) : Bool :=
+  let eq (x y : List Name) := x.all y.contains && y.all x.contains
+  eq a.aliases b.aliases && eq a.dataNames b.dataNames && a.dirty == b.dirty &&
+    a.visitedRegion == b.visitedRegion && a.ordinaryBarrier == b.ordinaryBarrier &&
+    eq a.regionLocals b.regionLocals
+
+/-- `for i in range(n)` (one-argument form) whose body has a SIMT region. -/
+private def regionLoop? (raw : Syntax) : Option (Name × TritonExpr × Array Syntax) := do
+  guard (raw.find? isSimtSyntax).isSome
+  match (⟨raw⟩ : TritonStmt) with
+  | `(tritonStmt| for $i:ident in range($n:tritonExpr) { $b:tritonStmt* }) =>
+    some (i.getId, n, b.map (·.raw))
+  | _ => none
+
 private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
   let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) | none
   guard (scalarExpr rhs)
@@ -1533,6 +1547,29 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         regionLocals := flow.regionLocals.erase name
         aliases := if dependent then name :: flow.aliases.erase name else flow.aliases.erase name
         dataNames := if dataBound then name :: flow.dataNames.erase name else flow.dataNames.erase name}
+      continue
+    -- #1476 Q2 (i): a SIMT region in a loop with a launch-determined trip
+    -- count. Both roles run the same loop; the body is forked from the entry
+    -- flow and again from its own end flow, and both forks must agree, so
+    -- every iteration emits the same handoffs. After the loop the flow is
+    -- the join of zero and one or more trips.
+    if let some (i, bound, body) := regionLoop? raw then
+      if dataControl || !scalarExpr bound ||
+          (flow.dataNames ++ flow.regionLocals ++ flow.aliases).any (usesName · bound.raw) then
+        throwErrorAt raw "TritonDist: region requires launch-determined control"
+      if separator.isSome || flow.ordinaryBarrier then
+        throwErrorAt raw "TritonDist: CTA-level __syncthreads requires a whole-CTA agent"
+      let enter (f : RegionFlow) : RegionFlow := { f with
+        aliases := f.aliases.erase i, dataNames := f.dataNames.erase i, regionLocals := f.regionLocals.erase i }
+      let (c1, l1, f1) ← forkBlock body (enter flow) Bool.false Bool.true
+      let (c2, l2, f2) ← forkBlock body (enter f1) Bool.false Bool.true
+      unless c1 == c2 && l1 == l2 && f1.same f2 do
+        throwErrorAt raw "TritonDist: region loop requires a loop-invariant region flow"
+      cta := cta.push (replaceArms raw #[c1])
+      lanes := lanes.push (replaceArms raw #[l1])
+      let joined := flow.join f1
+      -- The index is not a launch value after the loop.
+      flow := { joined with dataNames := (i :: joined.dataNames).eraseDups }
       continue
     if hasTidOutsideSimt raw then
       throwErrorAt raw "{unsupportedTidMsg}"
