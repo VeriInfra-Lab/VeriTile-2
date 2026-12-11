@@ -96,9 +96,31 @@ jobs:
       - name: Build the staging target
         if: ${{ !cancelled() }}
         run: python3 scripts/check_fork_target.py VeriTileStaging
+      - name: Enable the user systemd manager for the memory cap
+        # the nightly run enables it in setup-comparator; the fingerprint-only run skips that action
+        if: ${{ !cancelled() && env.FULL != 'true' }}
+        run: |
+          uid="$(id -u)"
+          export XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+          if ! systemd-run --user --scope --quiet true; then
+            sudo loginctl enable-linger "$USER"
+            sudo systemctl start "user@$uid.service"
+          fi
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
       - name: Compare signed statements with their recorded fingerprints
         if: ${{ !cancelled() }}
-        run: python3 scripts/check_frozen_statements.py
+        # Run 48723130731 lost the runner here: this step rebuilds the signed modules with no limit.
+        # Same thread count and cap as the snapshot build, so it fails here instead of starving the runner.
+        env:
+          LEAN_NUM_THREADS: 3
+        run: |
+          if ! systemd-run --user --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 \
+               python3 scripts/check_frozen_statements.py; then
+            sudo dmesg | grep -iE 'oom|killed process' | tail -5 || true
+            echo "::error::Fingerprint check failed; a killed process above means the 13 GiB memory cap was hit"
+            exit 1
+          fi
       - name: Exercise the gates on deliberate violations
         if: ${{ !cancelled() && github.event.schedule != '23 */4 * * *' }}
         run: python3 scripts/test_fork_targets.py
