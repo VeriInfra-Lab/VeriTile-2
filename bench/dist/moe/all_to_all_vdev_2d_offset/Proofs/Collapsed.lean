@@ -570,11 +570,571 @@ theorem comp_writesIn {init : DistState} {sched : Schedule} {f : Config Nat}
 
 end runs
 
+/-! ## 5. The flag words -/
+
+open private deliverMemory bumpMem from VeriTile.Dist.Exec
+
+section pad
+variable {P : Params} {reach : ShmemReach} {w : CellWrites}
+
+/-- Publications of rank `s` into `flag d s` so far. -/
+noncomputable def pubs (h : History) (s d : Fin 2) : Nat :=
+  (progEmits h (cta s 0)).countP (fun x => decide (x = pubS s d))
+
+/-- Consumptions of `flag d s` by rank `d` so far. -/
+noncomputable def cons (h : History) (d s : Fin 2) : Nat :=
+  (progEmits h (cta d 0)).countP (fun x => decide (x = conS d s))
+
+/-- **The flag words.** Each word holds its publications minus its consumptions, and these
+alternate, starting with a publication. -/
+structure PadInv (σ : DistState) (h : History) : Prop where
+  val : ∀ d s : Fin 2, (σ.cell (flag d s)).readAs .nat = some (pubs h s d - cons h d s)
+  lo : ∀ d s : Fin 2, cons h d s ≤ pubs h s d
+  hi : ∀ d s : Fin 2, pubs h s d ≤ cons h d s + 1
+
+theorem flag_ne {d s d' s' : Fin 2} (h : ¬ (d = d' ∧ s = s')) : flag d s ≠ flag d' s' := by
+  intro he; apply h
+  simp only [flag, Addr.mk.injEq, Space.global.injEq] at he
+  exact ⟨Fin.ext he.1, Fin.ext he.2.2⟩
+
+theorem cta0_eq {r r' : Fin 2} : cta r 0 = cta r' 0 ↔ r = r' := by
+  constructor
+  · intro h; simp only [cta, Agent.cta.injEq, Cta.mk.injEq] at h; exact Fin.ext h.1
+  · rintro rfl; rfl
+
+theorem pubS_eq {r t r' t' : Fin 2} : pubS r t = pubS r' t' ↔ r = r' ∧ t = t' := by
+  constructor
+  · intro h
+    simp only [pubS, emitE, Emission.mk.injEq, Event.bump.injEq, Bump.mk.injEq,
+      Counter.word.injEq] at h
+    have := h.2.1.1
+    by_contra hne
+    exact flag_ne (fun ⟨a, b⟩ => hne ⟨b, a⟩) this
+  · rintro ⟨rfl, rfl⟩; rfl
+
+theorem conS_eq {r t r' t' : Fin 2} : conS r t = conS r' t' ↔ r = r' ∧ t = t' := by
+  constructor
+  · intro h
+    simp only [conS, emitE, Emission.mk.injEq, Event.bump.injEq, Bump.mk.injEq,
+      Counter.word.injEq] at h
+    by_contra hne
+    exact flag_ne hne h.2.1.1
+  · rintro ⟨rfl, rfl⟩; rfl
+
+@[simp] theorem pubS_ne_conS (r t r' t' : Fin 2) : (pubS r t = conS r' t') ↔ False := by
+  simp [pubS, conS, emitE]
+@[simp] theorem conS_ne_pubS (r t r' t' : Fin 2) : (conS r t = pubS r' t') ↔ False := by
+  simp [pubS, conS, emitE]
+@[simp] theorem pubE_ne_pubS (r t r' t' : Fin 2) : (pubE r t = pubS r' t') ↔ False := by
+  simp [pubE, pubS, emitE]
+@[simp] theorem pubE_ne_conS (r t r' t' : Fin 2) : (pubE r t = conS r' t') ↔ False := by
+  simp [pubE, conS, emitE]
+@[simp] theorem conE_ne_pubS (r t r' t' : Fin 2) : (conE r t = pubS r' t') ↔ False := by
+  simp [conE, pubS, emitE]
+@[simp] theorem conE_ne_conS (r t r' t' : Fin 2) : (conE r t = conS r' t') ↔ False := by
+  simp [conE, conS, emitE]
+
+/-- An emission that writes no memory word. -/
+def NoPad (x : Emission) : Prop :=
+  (∀ b, x.event = .bump b → ∀ p, b.counter ≠ .word p) ∧ ∀ k p m, x.event ≠ .access k p m
+
+theorem noPad_ne_pubS {x : Emission} (h : NoPad x) (s d : Fin 2) : x ≠ pubS s d := by
+  rintro rfl; exact h.1 _ rfl _ rfl
+theorem noPad_ne_conS {x : Emission} (h : NoPad x) (s d : Fin 2) : x ≠ conS s d := by
+  rintro rfl; exact h.1 _ rfl _ rfl
+
+theorem fireGroup_noPad {l : Launch Nat} {a : Agent} {s f : Machine} {xs vs}
+    (g : FireGroup l a s xs f vs) : (∀ x ∈ xs, NoPad x) →
+    f.mem = s.mem ∧ f.history = s.history ++ xs.map (Occurrence.issued a) := by
+  induction g with
+  | nil => intro; simp
+  | @cons s x mem pending v xs final vs _ _ _ fire _ ih =>
+    intro hx
+    obtain ⟨h1, h2⟩ := ih (fun y hy => hx y (List.mem_cons_of_mem _ hy))
+    obtain ⟨hb, hacc⟩ := hx x (List.mem_cons_self ..)
+    have hmem : mem = s.mem := by
+      cases fire with
+      | load => rfl
+      | store a p m v => exact absurd rfl (hacc _ _ _)
+      | update => exact absurd rfl (hacc _ _ _)
+      | fence => rfl
+      | wait => rfl
+      | bump a b old _ =>
+        have := hb b rfl
+        unfold bumpMem; split
+        · rename_i p hp; exact absurd hp (this p)
+        · rfl
+      | discardAdd a p n m old _ => exact absurd rfl (hb _ rfl p)
+      | initiate => rfl
+    exact ⟨h1.trans hmem, by rw [h2]; simp⟩
+
+theorem fireGroup_cas {l : Launch Nat} {a : Agent} {s f : Machine} {vs} {a' : Agent} {p : Addr}
+    {e v : Nat} {mo mo' : Mode}
+    (g : FireGroup l a s [⟨a', .wait (.word p) .eq e mo, .noValue⟩,
+      ⟨a', .bump ⟨.word p, .set, v, mo'⟩, .noValue⟩] f vs) :
+    (s.mem.cell p).readAs .nat = some e ∧ f.mem = l.cells.put s.mem p (.of .nat v) ∧
+      f.history = s.history ++ [.issued a ⟨a', .wait (.word p) .eq e mo, .noValue⟩,
+        .issued a ⟨a', .bump ⟨.word p, .set, v, mo'⟩, .noValue⟩] := by
+  cases g with
+  | cons _ _ _ f1 rest =>
+    cases rest with
+    | cons _ _ _ f2 rest2 =>
+      cases rest2
+      cases f1 with
+      | wait _ _ _ _ _ old read en =>
+        cases f2 with
+        | bump _ _ old' _ =>
+          refine ⟨?_, ?_, by simp⟩
+          · simp only [Cmp.holds] at en; subst en; exact read
+          · simp [bumpMem, SignalOp.apply]
+
+theorem foldl_put_other (L : List (Addr × MemCell)) (σ : DistState) (q : Addr)
+    (h : ∀ x ∈ L, x.1 ≠ q) :
+    (L.foldl (fun acc (x : Addr × MemCell) => w.put acc x.1 x.2) σ).cell q = σ.cell q := by
+  induction L generalizing σ with
+  | nil => rfl
+  | cons x L ih =>
+    simp only [List.foldl_cons]
+    rw [ih _ (fun y hy => h y (List.mem_cons_of_mem _ hy)),
+      w.read_other _ _ _ _ (fun he => h x (List.mem_cons_self ..) he.symm)]
+
+theorem countP_step {h h' : History} {a : Agent} {xs : List Emission}
+    (he : ∀ b, progEmits h' b = progEmits h b ++ if a = b then xs else []) (b : Agent)
+    (q : Emission → Bool) :
+    (progEmits h' b).countP q = (progEmits h b).countP q + if a = b then xs.countP q else 0 := by
+  rw [he]; split <;> simp [List.countP_append]
+
+/-- The segments of the launch write only `out_splits`, `source_offset` and
+`local_split_offset`. -/
+theorem seg_writes (a : Agent) (k : Nat) (σ : DistState) {p : Addr}
+    (hp : p ∈ (((d2Launch P (comp P) reach w).program a).segment k).writes σ) :
+    p.region = "out_splits" ∨ p.region = "source_offset" ∨ p.region = "local_split_offset" := by
+  cases ha : ctaOf a with
+  | none => rw [seg_eq, comp_lane ha] at hp; simp [idleSeg] at hp
+  | some rp =>
+    obtain ⟨r, pid⟩ := rp
+    obtain rfl := ctaOf_eq_some ha
+    by_cases hk : k < (pre (comp P) r pid).length
+    · have hpid : pid = 0 := by by_contra h; simp [pre, h] at hk
+      subst hpid
+      rw [seg_eq, plan_cta] at hp; dsimp only at hp
+      rw [List.getElem?_append_left hk] at hp
+      obtain ⟨st, hst⟩ : ∃ st, (pre (comp P) r 0)[k]? = some st := ⟨_, List.getElem?_eq_getElem hk⟩
+      rw [hst] at hp; dsimp only at hp
+      have hmem : st ∈ (comp P).cta0 r := by simpa [pre] using List.mem_of_getElem? hst
+      rcases (mem_cta0 hmem).1 with h | h <;> rw [h] at hp
+      · simp [idleSeg] at hp
+      · obtain ⟨idx, -, rfl | rfl⟩ := hp <;> simp [outSplitsCell, srcOffCell]
+    · push_neg at hk
+      by_cases hk0 : k = (pre (comp P) r pid).length ∧ pid = 0
+      · obtain ⟨rfl, rfl⟩ := hk0
+        rw [seg_eq, plan_cta] at hp; dsimp only at hp
+        rw [List.getElem?_append_right le_rfl] at hp
+        simp only [Nat.sub_self, mainSteps, List.getElem?_cons_zero, first, if_true] at hp
+        obtain ⟨j, -, rfl⟩ := hp; simp [localOffCell]
+      · have hf := fixedSeg_at P (comp P) reach w hk (fun he => by
+          have : pid ≠ 0 := fun h0 => hk0 ⟨he, h0⟩
+          simp [first, this])
+        rcases hf with h | ⟨j, h⟩ | h <;> rw [h] at hp
+        · simp [idleSeg] at hp
+        · simp [readOnlySeg] at hp
+        · simp only [writeback, copySeg, Set.mem_setOf_eq] at hp
+          obtain ⟨j, -, rfl⟩ := hp; simp [srcOffCell]
+
+theorem flag_not_seg (a : Agent) (k : Nat) (σ : DistState) (d s : Fin 2) :
+    flag d s ∉ (((d2Launch P (comp P) reach w).program a).segment k).writes σ := fun hp => by
+  rcases seg_writes a k σ hp with h | h | h <;> simp [flag] at h
+
+/-- Every group of the launch: a publication or a consumption CAS group of a CTA 0, or a group
+that writes no memory word. -/
+theorem group_cases {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {a : Agent} {h : Emission} {t : List Emission} {k} (hpc : f.pc a = some (.waiting h t k)) :
+    (∃ r u, a = cta r 0 ∧ h = pubE r u ∧ t = [pubS r u]) ∨
+    (∃ r u, a = cta r 0 ∧ h = conE r u ∧ t = [conS r u]) ∨
+    (∀ x ∈ h :: t, NoPad x) := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  have hc := inv.cursor a
+  rw [hpc] at hc
+  obtain ⟨pl, k, st, hpl, hget, rfl, rfl, -, -⟩ := hc
+  cases ha : ctaOf a with
+  | none => rw [comp_lane ha] at hpl; cases hpl
+  | some rp =>
+    obtain ⟨r, pid⟩ := rp
+    obtain rfl := ctaOf_eq_some ha
+    rw [plan_cta] at hpl; cases hpl
+    have hst := List.mem_of_getElem? hget
+    rcases List.mem_append.mp hst with hs | hs
+    · have hpid : pid = 0 := by by_contra h; simp [pre, h] at hs
+      subst hpid
+      have hmem : st ∈ (comp P).cta0 r := by simpa [pre] using hs
+      rcases (mem_cta0 hmem).2 with ⟨u, hh, ht⟩ | ⟨u, hh, ht⟩ | ⟨e, he, hh, ht⟩
+      · exact .inl ⟨r, u, rfl, hh, ht⟩
+      · exact .inr (.inl ⟨r, u, rfl, hh, ht⟩)
+      · refine .inr (.inr ?_)
+        rw [hh, ht]
+        intro x hx
+        simp only [List.mem_singleton] at hx; subst hx
+        have he' : e ∈ barEvs r 1 ∨ e ∈ barEvs r 2 := List.mem_append.mp he
+        rcases he' with he' | he' <;> rcases barEvs_cases he' with rfl | rfl <;>
+          exact ⟨fun b hb p => by simp [emitE] at hb <;> subst hb <;> simp [ctaBar],
+            fun k p m => by simp [emitE]⟩
+    · obtain ⟨htl, hh⟩ := mainSteps_group P r pid _ hs
+      refine .inr (.inr ?_)
+      rw [htl]
+      intro x hx
+      simp only [List.mem_singleton] at hx; subst hx
+      rcases hh with h | ⟨n, h⟩ | ⟨j, h⟩ | h <;> rw [h] <;>
+        exact ⟨fun b hb p => by simp [emitE] at hb <;> subst hb <;> simp [gridArrive, gridBar],
+          fun k p m => by simp [emitE]⟩
+
+theorem padInv_step {init : DistState} {sched : Schedule} {s u : Config Nat} {c : Choice}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched s)
+    (pi : PadInv s.mem s.history) (mv : step (d2Launch P (comp P) reach w) s c u) :
+    PadInv u.mem u.history := by
+  cases mv with
+  | @segment a pc seg mem atPC code owner access success =>
+    have hsnd := (d2_sound P (comp P) (comp_sound P) reach w).footprints a pc
+    have hpe : ∀ b, progEmits (s.history ++ [.segment a (seg.reads s.mem) (seg.writes s.mem)]) b =
+        progEmits s.history b := fun b => by simp [progEmits_append, progEmits]
+    refine ⟨fun d t => ?_, fun d t => ?_, fun d t => ?_⟩
+    · simp only [pubs, cons, hpe]
+      rw [code] at success
+      rw [Segment.frame hsnd success (flag_not_seg a pc s.mem d t)]
+      exact pi.val d t
+    · simp only [pubs, cons, hpe]; exact pi.lo d t
+    · simp only [pubs, cons, hpe]; exact pi.hi d t
+  | @fire a h t k final values atPC owned events =>
+    rcases group_cases run atPC with ⟨r, v, rfl, rfl, rfl⟩ | ⟨r, v, rfl, rfl, rfl⟩ | hno
+    · obtain ⟨hread, hmem, hhist⟩ := fireGroup_cas events
+      rw [show (d2Launch P (comp P) reach w).cells = w from rfl] at hmem
+      have hpe : ∀ b, progEmits final.history b = progEmits s.history b ++
+          if cta r 0 = b then [pubE r v, pubS r v] else [] := fun b => by
+        rw [hhist, progEmits_append]; split <;> simp_all [progEmits, pubE, pubS, emitE]
+      have hp : ∀ x y, pubs final.history x y = pubs s.history x y + if x = r ∧ y = v then 1 else 0 := by
+        intro x y
+        unfold pubs; rw [countP_step hpe]
+        by_cases hx : x = r
+        · subst hx; by_cases hy : y = v
+          · subst hy; simp
+          · simp [hy, pubS_eq, Ne.symm hy]
+        · simp [cta0_eq, Ne.symm hx, hx]
+      have hc : ∀ x y, cons final.history x y = cons s.history x y := by
+        intro x y
+        unfold cons; rw [countP_step hpe]
+        split <;> simp
+      have h0 := pi.val v r
+      rw [hread, Option.some.injEq] at h0
+      have heq : pubs s.history r v = cons s.history v r := by have := pi.lo v r; omega
+      refine ⟨fun d e => ?_, fun d e => ?_, fun d e => ?_⟩
+      · simp only [hp, hc, hmem]
+        by_cases hde : e = r ∧ d = v
+        · obtain ⟨rfl, rfl⟩ := hde
+          rw [w.read_same, if_pos ⟨rfl, rfl⟩, heq, Nat.add_sub_cancel_left, MemCell.readAs_of_same]
+        · rw [w.read_other _ _ _ _ (flag_ne (fun ⟨a, b⟩ => hde ⟨b, a⟩)), if_neg hde]
+          exact pi.val d e
+      · simp only [hp, hc]; have := pi.lo d e; split <;> omega
+      · simp only [hp, hc]; have := pi.hi d e
+        split
+        · rename_i hde; obtain ⟨rfl, rfl⟩ := hde; omega
+        · omega
+    · obtain ⟨hread, hmem, hhist⟩ := fireGroup_cas events
+      rw [show (d2Launch P (comp P) reach w).cells = w from rfl] at hmem
+      have hpe : ∀ b, progEmits final.history b = progEmits s.history b ++
+          if cta r 0 = b then [conE r v, conS r v] else [] := fun b => by
+        rw [hhist, progEmits_append]; split <;> simp_all [progEmits, conE, conS, emitE]
+      have hc : ∀ x y, cons final.history x y = cons s.history x y + if x = r ∧ y = v then 1 else 0 := by
+        intro x y
+        unfold cons; rw [countP_step hpe]
+        by_cases hx : x = r
+        · subst hx; by_cases hy : y = v
+          · subst hy; simp
+          · simp [hy, conS_eq, Ne.symm hy]
+        · simp [cta0_eq, Ne.symm hx, hx]
+      have hp : ∀ x y, pubs final.history x y = pubs s.history x y := by
+        intro x y
+        unfold pubs; rw [countP_step hpe]
+        split <;> simp
+      have h0 := pi.val r v
+      rw [hread, Option.some.injEq] at h0
+      have heq : pubs s.history v r = cons s.history r v + 1 := by have := pi.lo r v; omega
+      refine ⟨fun d e => ?_, fun d e => ?_, fun d e => ?_⟩
+      · simp only [hp, hc, hmem]
+        by_cases hde : d = r ∧ e = v
+        · obtain ⟨rfl, rfl⟩ := hde
+          rw [w.read_same, if_pos ⟨rfl, rfl⟩, heq, Nat.sub_self, MemCell.readAs_of_same]
+        · rw [w.read_other _ _ _ _ (flag_ne hde), if_neg hde]
+          exact pi.val d e
+      · simp only [hp, hc]; have := pi.lo d e
+        split
+        · rename_i hde; obtain ⟨rfl, rfl⟩ := hde; omega
+        · omega
+      · simp only [hp, hc]; have := pi.hi d e; split <;> omega
+    · obtain ⟨hmem, hhist⟩ := fireGroup_noPad events hno
+      have hpe : ∀ b, progEmits final.history b = progEmits s.history b ++
+          if a = b then h :: t else [] := fun b => by
+        rw [hhist, progEmits_append]; split <;> simp_all [progEmits]
+      have hp : ∀ x y, pubs final.history x y = pubs s.history x y := fun x y => by
+        unfold pubs; rw [countP_step hpe]; split
+        · simp only [Nat.add_eq_left, List.countP_eq_zero, decide_eq_true_eq]
+          exact fun z hz => noPad_ne_pubS (hno z hz) x y
+        · rfl
+      have hc : ∀ x y, cons final.history x y = cons s.history x y := fun x y => by
+        unfold cons; rw [countP_step hpe]; split
+        · simp only [Nat.add_eq_left, List.countP_eq_zero, decide_eq_true_eq]
+          exact fun z hz => noPad_ne_conS (hno z hz) x y
+        · rfl
+      refine ⟨fun d e => ?_, fun d e => ?_, fun d e => ?_⟩
+      · simp only [hp, hc, hmem]; exact pi.val d e
+      · simp only [hp, hc]; exact pi.lo d e
+      · simp only [hp, hc]; exact pi.hi d e
+  | @deliver pre post o b old outstanding bound counter ordered disjointSignal access free =>
+    have hpe : ∀ x, progEmits (s.history ++ [.delivered o.owner o.transfer o.start]) x =
+        progEmits s.history x := fun x => by simp [progEmits_append, progEmits]
+    obtain ⟨r, pid, j, x, -, -, htr, -, -⟩ :=
+      pending_classify (comp_structural P) run (o := o) (by rw [outstanding]; simp)
+    rw [htr] at bound
+    simp only [getT, Option.some.injEq] at bound
+    subst bound
+    refine ⟨fun d e => ?_, fun d e => ?_, fun d e => ?_⟩
+    · simp only [pubs, cons, hpe]
+      simp only [deliverMemory, bumpMem]
+      rw [foldl_put_other]
+      · exact pi.val d e
+      · intro y hy
+        have := (List.of_mem_zip hy).1
+        rw [htr] at this
+        simp only [getT, List.mem_map, List.mem_range] at this
+        obtain ⟨i, -, hi⟩ := this
+        rw [← hi]; simp [recvCell, flag]
+    · simp only [pubs, cons, hpe]; exact pi.lo d e
+    · simp only [pubs, cons, hpe]; exact pi.hi d e
+
+theorem padInv_run {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f) :
+    PadInv f.mem f.history := by
+  have go : ∀ {s u : Config Nat} {cs}, Run (d2Launch P (comp P) reach w) s cs u →
+      ∀ {sched0}, Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched0 s →
+      PadInv s.mem s.history → PadInv u.mem u.history := by
+    intro s u cs r
+    induction r with
+    | nil => exact fun _ h => h
+    | cons first _ ih => exact fun r0 h => ih (run_snoc r0 first) (padInv_step r0 h first)
+  refine go run (.nil _) ⟨fun d e => ?_, fun d e => ?_, fun d e => ?_⟩ <;>
+    simp only [pubs, cons, Launch.initial, progEmits, List.filterMap_nil, List.countP_nil] <;>
+    try omega
+  exact hpre.2.1 d e.val
+
+end pad
+
+/-! ## 6. `noFault` -/
+
+section noFault
+variable {P : Params} {reach : ShmemReach} {w : CellWrites}
+
+-- The next three lemmas repeat private helpers of `FixedPart`.
+private theorem noFence_of' {s : Machine} {x : Emission}
+    (h : ∀ b, x.event = .bump b → (∀ p, b.counter ≠ .word p) ∧
+      ∀ n o, b ≠ ⟨.rendezvous n, .add, 1, .shmem o⟩) : ¬ PendingFence s x := by
+  rintro (⟨_, _, _, _, b, p, _, -, -, -, -, heb, hbc, -⟩ | ⟨⟨n, o, heb⟩, -⟩)
+  · exact (h b heb).1 p hbc
+  · exact (h _ heb).2 n o rfl
+
+private theorem step_single' {l : Launch Nat} {s : Config Nat} {a : Agent} {x : Emission} {k}
+    (atPC : s.pc a = some (.waiting x [] k)) (own : x.actor = a)
+    (acc : x.event.AccessibleBy l.symm x.actor)
+    (avail : ∀ kd p mo, (kd, p, mo) ∈ x.event.accesses → ¬ InFlight s.trace p)
+    (ord : ¬ PendingFence s.toMachine x) {mem pending v}
+    (fire : Fire l s.toMachine x mem pending v) : ∃ next, step l s (.agent a) next :=
+  ⟨_, step.fire atPC (by simp [own, within_refl]) (.cons acc avail ord fire (.nil _))⟩
+
+private theorem wait_fires_or_blocked' {l : Launch Nat} {s : Config Nat} {a : Agent} {c : Counter}
+    {n : Nat} {mo : Mode} {k} (hc : ∀ p, c ≠ .word p)
+    (atPC : s.pc a = some (.waiting ⟨a, .wait c .ge n mo, .noValue⟩ [] k)) :
+    (∃ next, step l s (.agent a) next) ∨
+      BlockedGroup l a s.toMachine [⟨a, .wait c .ge n mo, .noValue⟩] := by
+  have hacc : (Event.wait c .ge n mo).accesses = [] := by
+    cases c with
+    | word p => exact absurd rfl (hc p)
+    | _ => rfl
+  have hread : s.toMachine.count? l.initialCount c = some (Counter.value l.initialCount s.trace c) := by
+    cases c with
+    | word p => exact absurd rfl (hc p)
+    | _ => rfl
+  have nofence : ¬ PendingFence s.toMachine ⟨a, .wait c .ge n mo, .noValue⟩ := by
+    rintro (⟨_, _, _, _, _, _, _, -, -, -, -, he, -⟩ | ⟨⟨_, _, he⟩, -⟩) <;> cases he
+  by_cases hge : n ≤ Counter.value l.initialCount s.trace c
+  · exact .inl (step_single' atPC rfl (by intro _ _ _ h; simp [hacc] at h)
+      (by intro _ _ _ h; simp [hacc] at h) nofence (.wait a c .ge n mo _ hread hge))
+  · exact .inr ⟨[], _, [], s.toMachine, [], rfl, .nil _,
+      by intro _ _ _ h; simp [hacc] at h, by intro _ _ _ h; simp [hacc] at h,
+      .inr ⟨c, .ge, n, mo, _, rfl, rfl, hread, hge⟩⟩
+
+theorem inFlight_snoc_wait {tr : Trace} {a : Agent} {c : Counter} {cmp : Cmp} {n : Nat} {m : Mode}
+    {p : Addr} (h : ¬ InFlight tr p) : ¬ InFlight (tr ++ [(a, .wait c cmp n m)]) p := by
+  rintro ⟨t, ht, hp⟩
+  exact h ⟨t, by simpa [Transfer.pending, List.countP_append] using ht, hp⟩
+
+/-- A CAS group (wait `eq`, then set) on a word that reads as a number fires or is blocked. -/
+theorem cas_fires_or_blocked {l : Launch Nat} {s : Config Nat} {a : Agent} {p : Addr} {e v : Nat}
+    {mo mo' : Mode} {k}
+    (hpc : s.pc a = some (.waiting ⟨a, .wait (.word p) .eq e mo, .noValue⟩
+      [⟨a, .bump ⟨.word p, .set, v, mo'⟩, .noValue⟩] k))
+    (acc : AccessibleAt l.symm a p) (avail : ¬ InFlight s.trace p) (hmo : ∀ o, mo' ≠ .shmem o)
+    {old : Nat} (hread : (s.mem.cell p).readAs .nat = some old) :
+    (∃ next, step l s (.agent a) next) ∨
+      BlockedGroup l a s.toMachine [⟨a, .wait (.word p) .eq e mo, .noValue⟩,
+        ⟨a, .bump ⟨.word p, .set, v, mo'⟩, .noValue⟩] := by
+  have acc1 : (Event.wait (.word p) .eq e mo).AccessibleBy l.symm a := by
+    intro _ _ _ h; simp [Event.accesses] at h; obtain ⟨-, rfl, -⟩ := h; exact acc
+  have av1 : ∀ kd q m, (kd, q, m) ∈ (Event.wait (.word p) .eq e mo).accesses → ¬ InFlight s.trace q := by
+    intro _ _ _ h; simp [Event.accesses] at h; obtain ⟨-, rfl, -⟩ := h; exact avail
+  have nf1 : ¬ PendingFence s.toMachine ⟨a, .wait (.word p) .eq e mo, .noValue⟩ :=
+    noFence_of' (fun b hb => by cases hb)
+  have hcount : s.toMachine.count? l.initialCount (.word p) = some old := hread
+  by_cases he : old = e
+  · subst he
+    left
+    refine ⟨_, step.fire hpc (by simp [within_refl])
+      (.cons acc1 av1 nf1 (.wait a (.word p) .eq old mo old hcount rfl)
+        (.cons ?_ ?_ ?_ (.bump a _ 0 (fun h => by cases h)) (.nil _)))⟩
+    · intro _ _ _ h; simp [Event.accesses, Bump.accesses] at h; obtain ⟨-, rfl, -⟩ := h; exact acc
+    · intro _ _ _ h; simp [Event.accesses, Bump.accesses] at h; obtain ⟨-, hq, -⟩ := h; rw [hq]
+      have htr : Machine.trace ⟨s.mem, s.history ++ [.issued a ⟨a, .wait (.word p) .eq old mo, .noValue⟩],
+          s.pending⟩ = s.trace ++ [(a, .wait (.word p) .eq old mo)] := by
+        simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+      rw [htr]; exact inFlight_snoc_wait avail
+    · rintro (⟨_, _, _, _, b, q, _, -, -, -, -, heb, -, ⟨o, hmo'⟩, -⟩ | ⟨⟨n, o, heb⟩, -⟩)
+      · simp only [Event.bump.injEq] at heb; subst heb; exact hmo o hmo'
+      · simp at heb
+  · right
+    exact ⟨[], _, [_], s.toMachine, [], rfl, .nil _, acc1, av1,
+      .inr ⟨.word p, .eq, e, mo, old, rfl, rfl, hcount, he⟩⟩
+
+theorem flat_take12 (r : Fin 2) :
+    (flat ((pre (comp P) r 0 ++ mainSteps P r 0 (first (comp P) r 0)).take 12)).length = 20 := by
+  simp [pre, comp, k11, mainSteps, flat, Step.emits, ev, barEvs,
+    VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events]
+
+/-- The segment of CTA 0 at a component position. -/
+theorem comp_seg_at (r : Fin 2) {k : Nat} (hk : k ≤ 12) :
+    ((d2Launch P (comp P) reach w).program (cta r 0)).segment k = idleSeg (cta r 0) ∨
+    ((d2Launch P (comp P) reach w).program (cta r 0)).segment k = exchSeg P r ∨
+    ((d2Launch P (comp P) reach w).program (cta r 0)).segment k = scanSeg P r := by
+  rw [seg_eq, plan_cta]; dsimp only
+  have hlen : (pre (comp P) r 0).length = 12 := by simp [pre, len_cta0]
+  rcases Nat.lt_or_eq_of_le hk with hlt | rfl
+  · rw [List.getElem?_append_left (by omega)]
+    obtain ⟨st, hst⟩ : ∃ st, (pre (comp P) r 0)[k]? = some st :=
+      ⟨_, List.getElem?_eq_getElem (by omega)⟩
+    rw [hst]; dsimp only
+    have hmem : st ∈ (comp P).cta0 r := by simpa [pre] using List.mem_of_getElem? hst
+    rcases (mem_cta0 hmem).1 with h | h
+    · exact .inl h
+    · exact .inr (.inl h)
+  · rw [List.getElem?_append_right (by omega), hlen]
+    simp [mainSteps, first, comp]
+
+theorem comp_seg_steps {init : DistState} {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    {r : Fin 2} {k : Nat} (hk : k ≤ 12) (hpc : f.pc (cta r 0) = some (.ready k)) :
+    ∃ next, step (d2Launch P (comp P) reach w) f (.agent (cta r 0)) next := by
+  have hacc : ∀ q : Addr, (∃ d, q.space = .global d) → (q.space = .global r.val ∨ isSymm q.region = Bool.true) →
+      q.region ≠ "recv_data" →
+      AccessibleAt isSymm (cta r 0) q ∧ ¬ InFlight f.trace q := fun q ⟨d, hd⟩ hs hr =>
+    ⟨⟨by rw [hd]; exact accessible_global _ _, by
+      rw [hd]; rcases hs with hs | hs
+      · rw [hd] at hs; cases hs; exact .inl rfl
+      · exact .inr hs⟩, not_inFlight (comp_structural P) run hr⟩
+  rcases comp_seg_at (reach := reach) (w := w) r hk with h | h | h
+  · exact ⟨_, step.segment hpc h.symm rfl (fun p hp => by simp [idleSeg] at hp) rfl⟩
+  · refine ⟨_, step.segment hpc h.symm rfl (fun p hp => ?_) rfl⟩
+    simp only [exchSeg, copySeg, Set.mem_union, Set.mem_image] at hp
+    rcases hp with ⟨q, -, rfl⟩ | hq
+    · refine hacc _ ⟨r.val, rfl⟩ (.inl rfl) ?_
+      simp only [exSrc]; split <;> simp
+    · obtain ⟨idx, -, rfl | rfl⟩ := hq
+      · exact hacc _ ⟨_, rfl⟩ (.inr rfl) (by simp [outSplitsCell])
+      · exact hacc _ ⟨_, rfl⟩ (.inr rfl) (by simp [srcOffCell])
+  · refine ⟨_, step.segment hpc h.symm rfl (fun p hp => ?_) rfl⟩
+    simp only [scanSeg, calcSeg, Set.mem_union, scanR, scanW, Set.mem_setOf_eq] at hp
+    rcases hp with ⟨j, -, rfl⟩ | ⟨j, -, rfl⟩
+    · exact hacc _ ⟨_, rfl⟩ (.inl rfl) (by simp [outSplitsCell])
+    · exact hacc _ ⟨_, rfl⟩ (.inl rfl) (by simp [localOffCell])
+
+theorem comp_noFault {init : DistState} (hpre : D2Pre P init) {sched : Schedule} {f : Config Nat}
+    (run : Run (d2Launch P (comp P) reach w) ((d2Launch P (comp P) reach w).initial init) sched f)
+    (a : Agent) (hc : InComponent (comp P) f a) : ¬ FaultyAt (d2Launch P (comp P) reach w) f a := by
+  have inv := plan_inv (plan_ok P (comp P) (comp_sound P)) run
+  have pad := padInv_run hpre run
+  rintro ⟨cur, hpc, hns, hmatch⟩
+  rcases hc with hl | ⟨r, rfl, hm⟩
+  · have hc := inv.cursor a
+    rw [hpc] at hc
+    cases cur <;> simp [comp_lane hl] at hc
+  · rw [hpc] at hm
+    cases cur with
+    | ready k =>
+      exact hns (comp_seg_steps run (by simpa [comp, k11, barEvs,
+        VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events] using hm) hpc)
+    | waiting h t c =>
+      have hc := inv.cursor (cta r 0)
+      rw [hpc] at hc
+      obtain ⟨pl, k, st, hpl, hget, rfl, rfl, rfl, hpref⟩ := hc
+      rw [plan_cta] at hpl; cases hpl
+      rw [flat_cta0, len_emList] at hm
+      dsimp only at hpref hget
+      have hk : k < 12 := by
+        by_contra hge
+        have := flat_take_mono (pre (comp P) r 0 ++ mainSteps P r 0 (first (comp P) r 0))
+          (a := 12) (b := k) (by omega)
+        rw [flat_take12, ← hpref] at this; omega
+      have hst : st ∈ (comp P).cta0 r := by
+        rw [List.getElem?_append_left (by simp [pre, len_cta0]; omega)] at hget
+        simpa [pre] using List.mem_of_getElem? hget
+      have own : ∀ x ∈ st.head :: st.tail, x.actor.within (cta r 0) := by
+        rcases (mem_cta0 hst).2 with ⟨u, hh, ht⟩ | ⟨u, hh, ht⟩ | ⟨e, -, hh, ht⟩ <;>
+          (rw [hh, ht]; intro x hx; simp only [List.mem_cons,
+            List.not_mem_nil, or_false] at hx; rcases hx with rfl | rfl <;> exact within_refl _)
+      have hflag : ∀ d s : Fin 2, AccessibleAt (d2Launch P (comp P) reach w).symm (cta r 0) (flag d s) ∧
+          ¬ InFlight f.trace (flag d s) := fun d s =>
+        ⟨⟨accessible_global _ _, .inr rfl⟩, not_inFlight (comp_structural P) run (by simp [flag])⟩
+      rcases (mem_cta0 hst).2 with ⟨u, hh, ht⟩ | ⟨u, hh, ht⟩ | ⟨e, he, hh, ht⟩ <;>
+        rw [hh, ht] at hpc hmatch own
+      · rcases cas_fires_or_blocked hpc (hflag u r).1 (hflag u r).2 (fun o h => by cases h)
+          (pad.val u r) with h | h
+        · exact hns h
+        · exact hmatch ⟨own, h⟩
+      · rcases cas_fires_or_blocked hpc (hflag r u).1 (hflag r u).2 (fun o h => by cases h)
+          (pad.val r u) with h | h
+        · exact hns h
+        · exact hmatch ⟨own, h⟩
+      · have he' : e ∈ barEvs r 1 ∨ e ∈ barEvs r 2 := List.mem_append.mp he
+        rcases he' with he' | he' <;> rcases barEvs_cases he' with rfl | rfl
+        · exact hns (step_single' hpc rfl (by intro _ _ _ hm; simp [emitE, Event.accesses, Bump.accesses, ctaBar] at hm)
+            (by intro _ _ _ hm; simp [emitE, Event.accesses, Bump.accesses, ctaBar] at hm)
+            (noFence_of' fun b hb => by simp only [emitE, Event.bump.injEq] at hb; subst hb; simp [ctaBar])
+            (.bump _ _ (Counter.value (d2Launch P (comp P) reach w).initialCount f.trace (ctaBar r)) (fun _ => rfl)))
+        · rcases wait_fires_or_blocked' (fun p => by simp [ctaBar]) hpc with h | h
+          · exact hns h
+          · exact hmatch ⟨own, h⟩
+        · exact hns (step_single' hpc rfl (by intro _ _ _ hm; simp [emitE, Event.accesses, Bump.accesses, ctaBar] at hm)
+            (by intro _ _ _ hm; simp [emitE, Event.accesses, Bump.accesses, ctaBar] at hm)
+            (noFence_of' fun b hb => by simp only [emitE, Event.bump.injEq] at hb; subst hb; simp [ctaBar])
+            (.bump _ _ (Counter.value (d2Launch P (comp P) reach w).initialCount f.trace (ctaBar r)) (fun _ => rfl)))
+        · rcases wait_fires_or_blocked' (fun p => by simp [ctaBar]) hpc with h | h
+          · exact hns h
+          · exact hmatch ⟨own, h⟩
+
+end noFault
+
 #axiomsClean calcSeg_footprintSound
 #axiomsClean comp_sound
 #axiomsClean comp_structural
 #print_trust_assumptions comp_structural
 #axiomsClean compOcc_cases
 #axiomsClean comp_writesIn
+#axiomsClean padInv_run
+#axiomsClean comp_noFault
 
 end VeriTile.Bench.AllToAllVdev2DOffset.Collapsed
