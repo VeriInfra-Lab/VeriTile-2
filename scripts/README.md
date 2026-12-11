@@ -173,9 +173,9 @@ tools, export failures, and comparator rejections fail the gate. CI installs
 the same pinned tools through `.github/actions/setup-comparator`.
 
 The VeriTile workflow builds the library and the three worked examples on
-pull requests and nightly (19:00 UTC). Its nightly or manual library audit runs
+pull requests and nightly (19:07 UTC). Its nightly or manual library audit runs
 the full artifact checker. The fork targets run as one job in
-`.github/workflows/targets.yml` on pull requests and nightly (18:00 UTC). No
+`.github/workflows/targets.yml` on pull requests and nightly (18:17 UTC). No
 hosted workflow except the website runs on main pushes, and hosted jobs skip
 draft PRs and PRs from `coordinator/`, `agy/` and `codex/` branches, whose heads
 the local gate checks (#1457; `scripts/check_workflows.py` enforces this). VeriTileBench runs its full corpus build and comparator
