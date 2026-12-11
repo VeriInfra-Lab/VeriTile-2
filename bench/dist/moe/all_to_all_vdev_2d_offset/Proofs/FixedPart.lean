@@ -6,6 +6,11 @@ Step 3b of the plan in #1498, restricted to what does not depend on the open own
 ((a′) collapsed SIMT threads, or (b) thread agents). Everything here holds for every
 SIMT-region component `m : Meta` that proves `Meta.Behaves`, the component-level obligations
 collected in one structure. Step 2b, under either answer, has to prove only `Meta.Behaves`.
+Its structural part (`sound`, `lanesNoTransfer`) is a separate structure, `Meta.Structural`, and
+every helper that needs only that part (`occ_classify`, `not_inFlight`, `plan_initiate`,
+`deliveredValue`, `exists_step`, …) takes only `Meta.Structural`, so step 2b can use them while
+proving the run-level fields. `FixedPartWitness.lean` shows the obligations are satisfiable: the
+empty component `Meta.skip`, which is not D2, meets them.
 
 **`Meta.Behaves`.**
 - `sound`: `Meta.Sound` (step 2).
@@ -93,12 +98,19 @@ def CompDone (m : Meta) (s : Config Nat) : Prop :=
   (∀ a, ctaOf a = none → s.pc a = none) ∧
     ∀ r : Fin 2, (flat (m.cta0 r)).length < (progEmits s.history (cta r 0)).length
 
-/-- **The component obligations.** What a SIMT-region component proves so that the fixed
-part's theorems apply. Step 2b proves this under either answer to the owner question. -/
-structure _root_.VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Meta.Behaves (P : Params) (m : Meta) (reach : ShmemReach) (w : CellWrites) : Prop where
+/-- The structural part of the component obligations: `Meta.Sound`, and the extra agents start
+no transfer. -/
+structure _root_.VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Meta.Structural (m : Meta) : Prop where
   sound : m.Sound
   lanesNoTransfer : ∀ a pl, ctaOf a = none → m.lanes a = some pl →
     ∀ st ∈ pl.steps, ∀ x ∈ st.emits, ∀ t, x.event ≠ .initiate t
+
+/-- **The component obligations.** The structural part (`Meta.Structural`) and the run-level
+obligations. What a SIMT-region component proves so that the fixed part's theorems apply. Step
+2b proves this under either answer to the owner question; the helpers that need only the
+structural part take only `Meta.Structural`, so step 2b can use them while proving the rest. -/
+structure _root_.VeriTile.Bench.AllToAllVdev2DOffset.LaunchModel.Meta.Behaves (P : Params) (m : Meta) (reach : ShmemReach) (w : CellWrites) : Prop
+    extends m.Structural where
   noFault : ∀ init, D2Pre P init → ∀ sched f,
     Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f →
     ∀ a, InComponent m f a → ¬ FaultyAt (d2Launch P m reach w) f a
@@ -170,8 +182,8 @@ private theorem mem_flat {steps : List Step} {x : Emission} (h : x ∈ flat step
   simpa [flat] using h
 
 /-- Every initiation of a plan is a get of the fixed part, issued by its CTA. -/
-theorem plan_initiate {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {b : Agent} {pl : Plan} (hpl : plan P m b = some pl)
+theorem plan_initiate {P : Params} {m : Meta}
+    (hb : m.Structural) {b : Agent} {pl : Plan} (hpl : plan P m b = some pl)
     {st : Step} (hst : st ∈ pl.steps) {x : Emission} (hx : x ∈ st.emits) {t : Transfer}
     (ht : x.event = .initiate t) :
     ∃ r pid k, b = cta r pid ∧ x.actor = cta r pid ∧ k ∈ P.tasks r pid ∧ t = getT P r pid k := by
@@ -197,7 +209,7 @@ theorem plan_initiate {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrit
 
 /-- Every initiation in a reachable trace is a get of the fixed part. -/
 theorem initiate_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {a : Agent} {t : Transfer} (ht : (a, Event.initiate t) ∈ f.trace) :
     ∃ r pid k, t = getT P r pid k := by
@@ -217,7 +229,7 @@ theorem initiate_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : Cell
 
 /-- Only the gets' receive rows are ever in flight. -/
 theorem not_inFlight {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {q : Addr} (hq : q.region ≠ "recv_data") : ¬ InFlight f.trace q := by
   rintro ⟨t, hpos, hqt⟩
@@ -239,7 +251,7 @@ def FixedSeg (P : Params) (r pid : Fin 2) (sg : Segment) : Prop :=
   sg = writeback P r pid
 
 theorem fixedSeg_steps {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {r pid : Fin 2} {k : Nat} (hpc : f.pc (cta r pid) = some (.ready k))
     (hseg : FixedSeg P r pid (((d2Launch P m reach w).program (cta r pid)).segment k)) :
@@ -366,7 +378,7 @@ private theorem within_self (a : Agent) : a.within a := by
 faulty: its segment runs, its arrivals and gets fire, and each of its waits (the two grid
 waits, the quiet) fires or is blocked by a `BlockedGroup`. -/
 theorem fixed_not_faulty {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     (r pid : Fin 2) (hnc : ¬ InComponent m f (cta r pid)) :
     ¬ FaultyAt (d2Launch P m reach w) f (cta r pid) := by
@@ -443,7 +455,7 @@ theorem fixed_not_faulty {P : Params} {m : Meta} {reach : ShmemReach} {w : CellW
 accessible to its issuer (the receive rows are the issuer's own, the send rows are symmetric),
 touches only global memory, adds to a delivery counter and signals no word. -/
 theorem no_pendingFault {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f) :
     ∀ o ∈ f.pending, ¬ PendingFault (d2Launch P m reach w) f o := by
   intro o ho
@@ -497,8 +509,8 @@ theorem d2_noFault {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
       | some rp =>
         obtain ⟨r, pid⟩ := rp
         have := ctaOf_eq_some hrole; subst this
-        exact fixed_not_faulty hb run r pid hc ha
-  · exact no_pendingFault hb run o ho hpf
+        exact fixed_not_faulty hb.toStructural run r pid hc ha
+  · exact no_pendingFault hb.toStructural run o ho hpf
 
 /-! ## 4. History invariants of a run -/
 
@@ -954,7 +966,7 @@ theorem main_emit {P : Params} {r pid : Fin 2} {fs : Segment} {x : Emission}
 /-- Every delivery in a reachable history is a get of the fixed part, delivered after its
 initiation. -/
 theorem delivered_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {δ : Nat} {a : Agent} {t : Transfer} {s : Nat}
     (hδ : f.history[δ]? = some (.delivered a t s)) :
@@ -979,7 +991,7 @@ theorem delivered_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : Cel
 /-- Every write of a grid counter in a reachable history is a grid arrival of a CTA of that
 rank. -/
 theorem gridBump_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {i : Nat} {ae : Agent × Event} (hi : (f.history[i]? >>= Occurrence.event?) = some ae)
     {b : Bump} (hbmp : ae.2.bump? = some b) {r : Fin 2} (hc : b.counter = gridBar r) :
@@ -1037,7 +1049,7 @@ private theorem mem_trace_take {h : History} {n : Nat} {ae : Agent × Event}
 CTA 0 of rank `r` made its first grid arrival at some `j₀ < w`, and that arrival is ordered
 before the wait (`RoundEdge`) for every cell. -/
 theorem round1 {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {r pid : Fin 2} {wt : Nat}
     (hw : (f.history[wt]? >>= Occurrence.event?) = some (cta r pid, .wait (gridBar r) .ge 2 (.atomic .gpu .acquire)))
@@ -1233,7 +1245,7 @@ private theorem wait1_before {P : Params} {m : Meta} {l : Launch Nat} {s : Confi
   rw [hp.getElem (by omega)]; exact he'
 
 theorem occ_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {i : Nat} {o : Occurrence} (hi : f.history[i]? = some o) {p : Addr} {k : AccessKind} {mo : Mode}
     (hacc : o.access p k mo) :
@@ -1433,7 +1445,7 @@ theorem initiate_pos {P : Params} {m : Meta} (hm : m.Sound) {r pid : Fin 2} {n :
 /-- **Each get is delivered at most once.** Two deliveries of the same get with a nonempty
 receive row are the same occurrence. -/
 theorem delivered_once {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {r pid : Fin 2} {t : Nat} (ht : t ∈ P.tasks r pid) {q : Addr} (hq : q ∈ (getT P r pid t).dst)
     {i j s1 s2 : Nat} (hi : f.history[i]? = some (.delivered (cta r pid) (getT P r pid t) s1))
@@ -1500,7 +1512,7 @@ private theorem comp_fixed_hb {P : Params} {m : Meta} {reach : ShmemReach} {w : 
       simp only [getT, List.mem_map, List.mem_range] at hq
       obtain ⟨_, -, rfl⟩ := hq
       exact not_meta_send rfl rfl (hb.writesIn init hpre sched f run c oc _ kc moc hc hcc hac hw)
-  obtain ⟨j₀, hj₀, hfirst, hround⟩ := round1 hb run hf.wait p
+  obtain ⟨j₀, hj₀, hfirst, hround⟩ := round1 hb.toStructural run hf.wait p
   have h1 := hb.before init hpre sched f run c oc p kc moc hc hcc hac r hcond.1 hcond.2 j₀ hfirst
   obtain ⟨y, hy, -⟩ := Option.bind_eq_some_iff.mp hf.wait
   obtain ⟨x, hx, -⟩ := Option.bind_eq_some_iff.mp hfirst.1
@@ -1508,7 +1520,7 @@ private theorem comp_fixed_hb {P : Params} {m : Meta} {reach : ShmemReach} {w : 
 
 /-- Two conflicting accesses of the fixed part are ordered. -/
 private theorem fixed_fixed_hb {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
     (hy : f.history[j]? = some y) {p : Addr} {k k' : AccessKind}
@@ -1558,18 +1570,18 @@ theorem d2_drf {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
     (hb : m.Behaves P reach w) (init : DistState) (hpre : D2Pre P init) :
     DRF (d2Launch P m reach w) init := by
   rintro sched f run ⟨i, j, x, y, p, k, k', mo, mo', hij, hx, hy, hax, hay, hwr, hna, hnhb⟩
-  rcases occ_classify hb run hx hax with cx | ⟨r, pid, wt, fx, ax⟩ <;>
-    rcases occ_classify hb run hy hay with cy | ⟨r', pid', wt', fy, ay⟩
+  rcases occ_classify hb.toStructural run hx hax with cx | ⟨r, pid, wt, fx, ax⟩ <;>
+    rcases occ_classify hb.toStructural run hy hay with cy | ⟨r', pid', wt', fy, ay⟩
   · exact hnhb (hb.drfWithin init hpre sched f run i j x y p k k' mo mo' hij hx hy cx cy hax hay hwr hna)
   · exact hnhb (comp_fixed_hb hb hpre run hx cx hax fy ay hwr)
   · have := (comp_fixed_hb hb hpre run hy cy hay fx ax hwr.symm).lt; omega
-  · exact hnhb (fixed_fixed_hb hb run hij hx hy ax ay hwr)
+  · exact hnhb (fixed_fixed_hb hb.toStructural run hij hx hy ax ay hwr)
 
 /-! ## 11. Every pending get can be delivered -/
 
 /-- A pending transfer is a get of a CTA, started at its initiation occurrence. -/
 theorem pending_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {o : Outstanding} (ho : o ∈ f.pending) :
     ∃ r pid k x, k ∈ P.tasks r pid ∧ o.owner = cta r pid ∧ o.transfer = getT P r pid k ∧
@@ -1591,7 +1603,7 @@ theorem pending_classify {P : Params} {m : Meta} {reach : ShmemReach} {w : CellW
 
 /-- **Each get is started at most once.** -/
 theorem initiate_once {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {r pid : Fin 2} {t : Nat} (ht : t ∈ P.tasks r pid) {q : Addr} (hq : q ∈ (getT P r pid t).dst)
     {s1 s2 : Nat} {x1 x2 : Emission}
@@ -1622,7 +1634,7 @@ theorem initiate_once {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrit
 
 /-- **Every pending get can be delivered.** -/
 theorem deliver_enabled {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     {o : Outstanding} (ho : o ∈ f.pending) :
     ∃ g, step (d2Launch P m reach w) f (.delivery o.start) g := by
@@ -1888,7 +1900,7 @@ noncomputable def inits (h : History) (r pid : Fin 2) : Nat :=
 
 /-- The grid counter counts both CTAs' arrivals. -/
 theorem gridValue {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f) (r : Fin 2) :
     arrs f.history r 0 + arrs f.history r 1 ≤
       Counter.value (d2Launch P m reach w).initialCount f.trace (gridBar r) := by
@@ -1913,8 +1925,8 @@ theorem gridValue {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
 
 
 /-- Every write of a CTA's delivery counter is the completion of one of its gets. -/
-theorem plan_no_delivered_bump {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {b : Agent} {pl : Plan} (hpl : plan P m b = some pl) {x : Emission}
+theorem plan_no_delivered_bump {P : Params} {m : Meta}
+    (hb : m.Structural) {b : Agent} {pl : Plan} (hpl : plan P m b = some pl) {x : Emission}
     (hx : x ∈ flat pl.steps) {bb : Bump} (hbb : x.event.bump? = some bb) (r pid : Fin 2) :
     bb.counter ≠ .delivered (cta r pid) := by
   cases hrole : ctaOf b with
@@ -1938,7 +1950,7 @@ theorem plan_no_delivered_bump {P : Params} {m : Meta} {reach : ShmemReach} {w :
 
 /-- With nothing pending, a CTA's delivery counter has counted all its gets. -/
 theorem deliveredValue {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     (r pid : Fin 2) (hp : f.pending = []) :
     inits f.history r pid ≤
@@ -2017,7 +2029,7 @@ private theorem noFence_of {s : Machine} {x : Emission}
 /-- **Where a CTA can be.** Outside the component, a CTA has returned (after both grid
 arrivals), can step, or waits at one of its three waits, which is then unsatisfied. -/
 theorem cta_cases {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     (hd : CompDone m f) (r pid : Fin 2) :
     (f.pc (cta r pid) = none ∧ 2 ≤ arrs f.history r pid) ∨
@@ -2142,7 +2154,7 @@ theorem cta_cases {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
 /-- **No deadlock.** A reachable configuration in which the component is done and that is not
 complete has a step. -/
 theorem exists_step {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     (hd : CompDone m f) (hnc : ¬ Complete f) :
     ∃ c u, step (d2Launch P m reach w) f c u := by
@@ -2304,7 +2316,7 @@ private theorem sum4 {f u b : Fin 2 → Fin 2 → Nat} (hm : ∀ r pid, f r pid 
 
 /-- **Every step shrinks the measure** once the component is done, and keeps it done. -/
 theorem step_measure {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} {sched : Schedule} {f : Config Nat}
+    (hb : m.Structural) {init : DistState} {sched : Schedule} {f : Config Nat}
     (run : Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f)
     (hd : CompDone m f) {c : Choice} {u : Config Nat} (mv : step (d2Launch P m reach w) f c u) :
     meas P m u < meas P m f ∧ CompDone m u := by
@@ -2376,7 +2388,7 @@ theorem step_measure {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrite
 /-- **Completion of the fixed part.** From every reachable configuration in which the component
 is done, some continuation completes. -/
 theorem fixed_completes {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWrites}
-    (hb : m.Behaves P reach w) {init : DistState} :
+    (hb : m.Structural) {init : DistState} :
     ∀ {sched : Schedule} {f : Config Nat},
       Run (d2Launch P m reach w) ((d2Launch P m reach w).initial init) sched f → CompDone m f →
       ∃ rest g, Run (d2Launch P m reach w) f rest g ∧ Complete g := by
@@ -2408,7 +2420,7 @@ theorem d2_canComplete {P : Params} {m : Meta} {reach : ShmemReach} {w : CellWri
     CanCompleteFromEveryPrefix (d2Launch P m reach w) init := by
   intro sched f run
   obtain ⟨rest, g, hr, hg⟩ := hb.progress init hpre sched f run
-  obtain ⟨rest', g', hr', hc⟩ := fixed_completes hb (run_append run hr) hg
+  obtain ⟨rest', g', hr', hc⟩ := fixed_completes hb.toStructural (run_append run hr) hg
   exact ⟨rest ++ rest', g', run_append hr hr', hc⟩
 
 /-- **`d2_completes`.** For every component with `Meta.Behaves`, the D2 launch completes from
