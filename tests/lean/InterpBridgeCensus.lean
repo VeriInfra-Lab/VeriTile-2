@@ -52,7 +52,7 @@ run_cmd do
       let mut extra ← `(([] : List RegionName))
       let mut bf16 ← `((none : Option RegionName))
       if dir == "FusedSiLU" && name == "unfusedSiLUKernel" then extra ← `(["zReg", "siluReg"])
-      let hasScratch := dir == "FusedSwiglu" && ["mul_step_kernel", "swiglu_unfused"].contains name
+      let hasScratch := dir == "FusedSwiglu" && ["mul_stepKernel", "swiglu_unfused"].contains name
       if hasScratch then
         extra ← `(["S"])
         bf16 ← `(some "S")

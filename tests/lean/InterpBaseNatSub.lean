@@ -59,9 +59,9 @@ example (a b c : Nat) (hab : b ≤ a) (hbc : c ≤ b) :
 #guard_msgs (error, substring := true) in
 example : ComputeKernel := sectionChecked 2 5 1
 
-def reversed (B : Nat) : ComputeKernel := reversedKernel "x" "y" 16 B
+def reversed (B : Nat) : ComputeKernel := row_wise_sum_reversedKernel "x" "y" 16 B
 reflect_kernel reversed
-example (B : Nat) : (reversed.mirror B).toReal = reversedKernel "x" "y" 16 B := reversed.toReal_mirror B
+example (B : Nat) : (reversed.mirror B).toReal = row_wise_sum_reversedKernel "x" "y" 16 B := reversed.toReal_mirror B
 
 def signed : ComputeKernel := checked_base_triton triton { x = $((2 : Int)) - $((5 : Int)) }
 reflect_kernel signed
