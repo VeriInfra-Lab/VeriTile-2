@@ -8,7 +8,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: ['scripts/interp/**', 'scripts/gpurun/**', 'scripts/census/**', '.github/workflows/fork-python.yml']
   schedule:
-    - cron: '0 18 * * *'
+    - cron: '29 18 * * *'  # off the hour, as in targets.yml
   workflow_dispatch:
 
 permissions:
