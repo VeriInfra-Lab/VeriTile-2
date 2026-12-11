@@ -547,10 +547,7 @@ scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[
       let newRaw := Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")
       let caller := caller.setArg 1 selected.raw
       let term : TSyntax `term := ⟨caller.setArg (caller.getNumArgs-1) newRaw⟩
-      if state.checkedRegions.isEmpty then `(with_local_jit_helpers in $term)
-      -- Marks the checked adapter's output for the scope switch of the #1476 Q1 (b)
-      -- thread-0 wait reading (`Segments.threadZeroWaitInEveryKernel`).
-      else `(set_option tritonDist.checkedLaneSource true in with_local_jit_helpers in $term)
+      `(with_local_jit_helpers in $term)
   elabTerm (← emit bools []) expected
 
 end VeriTile.Dist.Frontend.TritonDist.DistProcedures

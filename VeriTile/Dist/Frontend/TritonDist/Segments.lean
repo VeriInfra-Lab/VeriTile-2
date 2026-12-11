@@ -28,14 +28,6 @@ register_option tritonDist.inferImplicitRegions : Bool := {
   descr := "infer implicit CTA/lane handoffs for distributed source quotations"
 }
 
-/-- Set on the text that the checked lane-source adapter re-elaborates
-(`with_checked_dist_procedures`); read only for the scope of the #1476 Q1 (b)
-thread-0 wait reading. -/
-register_option tritonDist.checkedLaneSource : Bool := {
-  defValue := Bool.false
-  descr := "internal: the quotation was produced by the checked lane-source adapter"
-}
-
 namespace VeriTile.Dist.Frontend.TritonDist
 
 open Lean Meta Elab Term
@@ -1405,18 +1397,13 @@ private def acquireSpin (raw : Syntax) : Bool := Id.run do
   | _ => return Bool.false
 
 /-- #1476 Q1 (b), L293 reading (not yet signed): the body of a thread-0 branch
-closed by a barrier may only wait. Every statement is an `acquireSpin` or a
-scalar binding, and none reads a name in `forbidden` (the `tid(0)` name, lane
-aliases and region locals), so the CTA agent performing it reads only values
-it shares with thread 0 and writes no memory. -/
+closed by a barrier may only wait. Every statement is an `acquireSpin`, and
+none reads a name in `forbidden` (the `tid(0)` name, lane aliases and region
+locals), so the CTA agent performing it reads only values it shares with
+thread 0 and writes neither memory nor a register. A binding is refused: it
+would set thread 0's register only, but the CTA agent's for every thread. -/
 private def threadZeroWait (forbidden : List Name) (body : Array TritonStmt) : Bool :=
-  body.all fun st => !forbidden.any (usesName · st.raw) &&
-    ((pureBinding? st.raw).isSome || acquireSpin st.raw)
-
-/-- Scope of the thread-0 wait reading in the region front end: `true` = every
-kernel (option B), `false` = only text from the checked lane-source adapter
-(option A). The owner chooses with the #1476 Q1 clause. -/
-private def threadZeroWaitInEveryKernel : Bool := Bool.true
+  body.all fun st => !forbidden.any (usesName · st.raw) && acquireSpin st.raw
 
 private def replaceArms (raw : Syntax) (newArms : Array (Array Syntax)) : Syntax := Id.run do
   let mut args := raw.getArgs
@@ -1534,8 +1521,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
         -- below refuses (dirty entry, CTA data input or an earlier ordinary
         -- barrier), so accepted kernels are unchanged.
         if let some body := threadZeroBranch index ⟨raw⟩ then
-          if (threadZeroWaitInEveryKernel || tritonDist.checkedLaneSource.get (← getOptions)) &&
-              !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
+          if !dataControl && separator.isNone && pos < stmts.size && isCtaBarrier stmts[pos]! &&
               threadZeroWait (flow.aliases ++ flow.regionLocals) body &&
               (flow.dirty || flow.ordinaryBarrier || flow.dataNames.any (usesName · raw)) then
             pos := pos + 1

@@ -828,7 +828,7 @@ example (p q r g buf : RegionName) : Body :=
 (i) Narrow exception: a CTA barrier with no event and no memory access since
 the previous barrier on its path does no work. (ii) L293 reading: `if t == 0:`
 on a `tid(0)` name whose body only waits (`while ld_acquire(…) <cmp> …: pass`
-and scalar bindings, reading no lane alias), immediately followed by
+loops reading no lane alias; no binding), immediately followed by
 `__syncthreads()`, is thread 0's wait plus its closing barrier. Both are
 decided syntactically. The reduce_scatter control in `TritonDistRegions.lean`
 (a CTA store, then a thread-0 release store and a barrier) stays refused with
@@ -893,6 +893,22 @@ example (p q r g buf : RegionName) : Body :=
     tl.store(r, 1)
   }
 
+-- (i) Reverse control: a store on one launch-determined arm between the two
+-- barriers (the other arm is quiet, but the join is not).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    num = tl.num_programs(0)
+    lanes(p)
+    __syncthreads()
+    if num > 1:
+      tl.store(r, 1)
+    __syncthreads()
+    tl.store(q, 1)
+  }
+
 -- (ii) A thread-0 wait and its closing barrier on a region path.
 private def threadZeroWait (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] in
@@ -925,6 +941,44 @@ example (p q r g buf : RegionName) : Body :=
     tl.store(q, 2)
     __syncthreads()
     tl.store(r, 1)
+  }
+
+-- (ii) Reverse control: an `else` arm.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    lanes(p)
+    __syncthreads()
+    tl.store(q, 1)
+    if t == 0:
+      while ld_acquire(g, "sys") < 1:
+        pass
+    else:
+      while ld_acquire(g, "sys") < 2:
+        pass
+    __syncthreads()
+    tl.store(r, 1)
+  }
+
+-- (ii) Reverse control (review B1): a binding in the body. It would set only
+-- thread 0's `x`, but the CTA agent's for every thread.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    x = tl.program_id(0) + 1
+    lanes(p)
+    __syncthreads()
+    st(q, 1)
+    if t == 0:
+      x = tl.program_id(0) + 5
+    __syncthreads()
+    st(r + x, 1)
   }
 
 -- (ii) Reverse control: a barrier inside the branch.
@@ -980,9 +1034,9 @@ example (p q r g buf : RegionName) : Body :=
     tl.store(r, 1)
   }
 
--- (ii) The same reading in a kernel without the checked adapter (scope B,
--- `Segments.threadZeroWaitInEveryKernel`): an explicit region, CTA work, the
--- thread-0 wait and its closing barrier.
+-- (ii) The same reading in a kernel without the checked adapter (scope B, the
+-- implemented choice): an explicit region, CTA work, the thread-0 wait and its
+-- closing barrier.
 private def plainThreadZeroWait (p q g : RegionName) : Body := triton {
   t = tid(0)
   with dl.simt_exec_region() as (lane, size) {
@@ -1005,6 +1059,21 @@ example (p q g : RegionName) : Body := triton {
   tl.store(q, 1)
   if t == 0 { st(g, 1, scope="gpu", semantic="release") }
   __syncthreads()
+}
+
+-- (ii) Reverse control without the adapter (review B1): a binding in the body.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g : RegionName) : Body := triton {
+  t = tid(0)
+  x = tl.program_id(0) + 1
+  with dl.simt_exec_region() as (lane, size) {
+    st(p + lane, 1)
+  }
+  st(q, 1)
+  if t == 0 { x = tl.program_id(0) + 5 }
+  __syncthreads()
+  st(r + x, 1)
 }
 
 -- (ii) Reverse control without the adapter: the wait reads a lane alias.
