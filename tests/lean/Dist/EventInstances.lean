@@ -9,8 +9,8 @@ open VeriTile.Dist VeriTile.Dist.Primitive
 private def patternName : Pattern → String
   | .a => "a" | .b => "b" | .c => "c" | .none => "none"
 
-/-- Read the §5 tables except §5.10 (the UNSIGNED base TileLang rows of #1362, whose
-instance table is in staging), using headings plus the two leading data columns.
+/-- Read the §5 tables except §5.10 (the base TileLang rows of #1362, whose instance
+table is `VeriTile/Dist/Event/TileLangSync.lean`), using headings plus the two leading data columns.
 Sections distinguish names shared by several frontends. -/
 private def documentRows (text : String) : List (Nat × String × String × Bool) := Id.run do
   let mut sectionId := 0

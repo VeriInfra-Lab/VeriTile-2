@@ -119,6 +119,10 @@ def t08_reset_before_peer_write : Prop := T08PeerWrite.resetOrdered
 /-- A18, T08 one node: own `scatter_bufs` reads before a peer's next-call writes (PrimitiveSources.md §7 A18). -/
 def t08_read_before_peer_write : Prop := T08PeerWrite.readOrdered
 
+/-- A19. The mbarrier phase, transaction-count and parity-wait reading of base TileLang
+kernel code (PrimitiveSources.md §7 A19; signed 2026-12-12, #1362). -/
+opaque tilelang_barrier_phase_reading : Prop
+
 /-- A20. The fixed D6 path's synchronous `all_gather_into_tensor` leaves the S7.2 allgather in
 the gathered buffer for the consumer launched next on the same stream (PrimitiveSources.md §7 A20). -/
 opaque d6_fixed_allgather_gathered : Prop
@@ -289,6 +293,11 @@ def t08_read_before_peer_write : TrustAssumption :=
     "PrimitiveSources.md §7 A18"
     ["Triton-distributed tutorial 08"]
 
+def tilelang_barrier_phase_reading : TrustAssumption :=
+  semantic `tilelang_barrier_phase_reading Assumption.tilelang_barrier_phase_reading
+    "PrimitiveSources.md §7 A19; TileLang 35850c06."
+    ["TileLang example_warp_specialize_gemm_barrierpipe_stage2.py"]
+
 def d6_fixed_allgather_gathered : TrustAssumption :=
   semantic `d6_fixed_allgather_gathered Assumption.d6_fixed_allgather_gathered
     ("PrimitiveSources.md §7 A20; Triton-distributed 7908e4ea, allgather_group_gemm_fixed.py " ++
@@ -320,6 +329,7 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.cuda_warp_shuffle_premise, ``cuda_warp_shuffle_premise),
       (``Assumption.t08_reset_before_peer_write, ``t08_reset_before_peer_write),
       (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write),
+      (``Assumption.tilelang_barrier_phase_reading, ``tilelang_barrier_phase_reading),
       (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
