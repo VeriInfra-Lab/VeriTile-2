@@ -73,6 +73,15 @@ theorem partial_fragment_fails (σ : DistState) :
       (dense (.fragment cta) "C_local" [2, 2] .fp32 2) false false false).run σ = none :=
   gemmContract_partial_fragment_fails _ _ _ _ _ (by decide) σ
 
+/-- The gap of Q97-1 (a) (#97, exact test in #1548): rows 0–1 of a 4 × 2 fragment `C` are a
+dense region at offset 0, so the contract admits them as `C`. The pinned MMA path refuses this
+slice (`is_full_region`); the pinned WGMMA path does not. -/
+theorem prefix_slice_admitted :
+    (match (dense (.fragment cta) "C_local" [4, 2] .fp32).select
+        [.range (some 0) (some 2), .range none none] with
+      | .ok c => gemmAdmits supportConservative agent sA sB c false false
+      | .error _ => false) = true := by decide
+
 /-! ## Other preconditions -/
 
 /-- `C` overlapping `A`. -/
@@ -125,6 +134,7 @@ theorem ss_writes_in_C (σ : DistState) :
 #axiomsClean rs_transA_fails
 #axiomsClean global_operand_fails
 #axiomsClean partial_fragment_fails
+#axiomsClean prefix_slice_admitted
 #axiomsClean overlap_fails
 #axiomsClean VeriTile.TileLang.Ops.gemmContract_sound
 #axiomsClean VeriTile.TileLang.Ops.gemmContract_read

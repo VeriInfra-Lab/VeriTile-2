@@ -15,10 +15,14 @@ The precondition (`gemmAdmits`):
   depend on their spaces, dtypes and shapes, and on the two transpose flags);
 - `A` and `B` are in the shared memory or the fragments of the agent's CTA, and `C` is a
   fragment of that CTA (`shared.dyn` is shared memory in the model);
-- the dtypes are a row of the front-end table (`gemmDTypes`);
+- the dtypes are a row of `gemmDTypes`;
 - the three regions have rank 2 and their shapes agree with `transpose_A` and `transpose_B`
   as in the pinned `_gemm_dense_slots` (`gemmDims?`);
-- every fragment operand is a full region (`Region.IsDense`, see its docstring);
+- every fragment operand is dense at offset 0 (`Region.isDense`). This is weaker than the
+  pinned `is_full_region` (Q97-1 (a) on #97): a resolved region does not record its buffer, so
+  a prefix slice `X[0:k, :]` of the first axis of a fragment is admitted. The pinned MMA, FMA,
+  sm70 and sm120 paths refuse that slice (`tilelang/cuda/op/gemm/gemm_mma.py:106/143/173/200-201`);
+  the pinned WGMMA path (`gemm_wgmma.py`) refuses no slice. The exact test is #1548;
 - no cell of `C` is a cell of `A` or `B`, and the cells of `C` are distinct.
 
 The effect writes each element of `C`: `C[m, n] := A[m, :] · B[:, n]` when `clear_accum`, and
@@ -334,7 +338,8 @@ theorem gemmContract_foreign_fails (support : GemmSupport) (agent : Agent) {A B 
   rcases h c hc with h | h | h <;> simp_all
 
 /-- UNSIGNED. A5.3 (#97). A GEMM with a fragment operand that is not a dense region at offset 0
-fails (`Region.isDense`). -/
+fails (`Region.isDense`). A prefix slice `X[0:k, :]` of the first axis is dense at offset 0, so
+this statement does not refuse it (see the module docstring). -/
 theorem gemmContract_partial_fragment_fails (support : GemmSupport) (agent : Agent)
     {A B C : Region} (transA transB clearAccum : Bool)
     (h : (fragmentSpace A.base.space && !A.isDense) || (fragmentSpace B.base.space && !B.isDense) ||
