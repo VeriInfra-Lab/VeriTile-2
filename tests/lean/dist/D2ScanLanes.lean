@@ -31,7 +31,10 @@ Instantiates every acceptance-item headline for #1468 items 1, 2, 3, and 5:
 4. **Concrete witness & must-fail negative controls:** 2-warp (64-lane), 2-iteration concrete
    witness (`instance_twoWarp_twoIter`) across all 15 `SourceDType`s; non-A16 oracle negative
    (`wrong_oracle_breaks_compiled_scan`); missing `__syncthreads()` barrier negative
-   (`missing_barrier_breaks_scan`). -/
+   (`missing_barrier_breaks_scan`).
+5. **Closed witnesses (#1528):** `v1_executed_scan_witness` and `v1_scan_allToAllV_i32_witness`
+   instantiate `v1_executed_scan_allToAllV` and `v1_scan_allToAllV_i32` on route `p1` with every
+   premise discharged except the registered A16 marker. -/
 
 namespace VeriTile.Tests.D2ScanLanes
 
@@ -318,6 +321,135 @@ theorem negative_missing_barrier :
       ∀ j < cfg.nsplits, final.mem.cell (cfg.locAddr j) = .of .int (Route.exclScan (fun _ => 1) j : Int)) :=
   missing_barrier_breaks_scan
 
+/-! ## Closed witnesses for the A16-citing rows (#1528)
+
+Concrete instances of `v1_executed_scan_allToAllV` and `v1_scan_allToAllV_i32`, as the frozen-witness
+check needs for signed rows: route `p1` (2 ranks, 2 experts, rank-major, counts `s + k + 1`), one
+warp; the only remaining premise is the registered A16 marker that both statements carry. -/
+
+theorem gO : IsGlobalRegionName "out_splits" := fun _ _ _ => rfl
+theorem gL : IsGlobalRegionName "local_split_offset" := fun _ _ _ => rfl
+theorem gP : IsGlobalRegionName "partial_sum_ptr" := fun _ _ _ => rfl
+
+/-- Receiver `d`'s compiled-scan configuration for route `p1` (2 ranks, 2 experts, rank-major),
+one warp, BF16 payload, `has_input_off = true`, CTA `⟨d, [0]⟩`. -/
+def cfgD (d : Nat) (hd : d < 2) : ScanConfig :=
+  ScanConfig.ofV1 ⟨d, [0]⟩ p1.W hd rfl .bf16
+    "prof" "in_splits" "out_splits" "local_split_offset" "partial_sum_ptr" "sig" "recv" "send"
+    gO gL gP (by decide) (by decide) (by decide)
+    1 1 (by decide) (by decide) (by decide)
+    (if p1.rankInRow then p1.E else p1.W) (if p1.rankInRow then p1.W else p1.E) Bool.true
+
+noncomputable def oracleD (d : Nat) : WarpPremiseOracle :=
+  exactScanOracle Bool.true p1.nsplits 1 (p1.outSplits inSplits1 d)
+
+def s0D (d : Nat) : DistState :=
+  if hd : d < 2 then mkScanInitState (cfgD d hd) (p1.outSplits inSplits1 d)
+  else mkScanInitState (cfgD 0 (by decide)) (p1.outSplits inSplits1 0)
+
+theorem nsplitsD (d : Nat) (hd : d < 2) : (cfgD d hd).nsplits = p1.nsplits := by
+  simp [cfgD, ScanConfig.ofV1, ScanConfig.nsplits, Route.nsplits]
+
+theorem fitD (d : Nat) (hd : d < 2) :
+    Route.exclScan (p1.outSplits inSplits1 d) p1.nsplits < 2 ^ 31 := by
+  interval_cases d <;> decide
+
+theorem completesD (d : Nat) (hd : d < 2) :
+    Completes (scanLanesLaunch (cfgD d hd) (oracleD d) .global scanCellWrites) (s0D d) := by
+  have hinit : ScanInitState (cfgD d hd) (p1.outSplits inSplits1 d) (s0D d) := by
+    simp only [s0D, dif_pos hd]; exact mkScanInitState_valid _ _
+  have hns := nsplitsD d hd
+  refine scan_completes hinit (by rw [hns]; exact fitD d hd) ?_
+  rw [hns]
+  exact exactScanOracle_satisfies Bool.true p1.nsplits 1 (by decide) _
+
+noncomputable def schedD (d : Nat) : Schedule :=
+  if hd : d < 2 then Classical.choose (completesD d hd) else []
+
+noncomputable def finalD (d : Nat) : Config ScanCursor :=
+  if hd : d < 2 then Classical.choose (Classical.choose_spec (completesD d hd))
+  else Classical.choose (Classical.choose_spec (completesD 0 (by decide)))
+
+/-- Rank `s`'s send rows: row `i` holds `100·s + i + 7`. -/
+noncomputable def sendX : RankTensor p1.W (Nat × Unit) := fun s ij => (100 * s.val + ij.1 + 7 : ℝ)
+noncomputable def initX : RankTensor p1.W (Nat × Unit) := fun _ _ => 0
+
+/-- **Witness for `ScanLanes.v1_executed_scan_allToAllV`** (route `p1`: 2 ranks × 2 experts,
+rank-major, counts `s + k + 1`; one warp; BF16; `has_input_off = true`; both receivers' compiled
+scan launches run to completion under the exact A16 oracle from the `ScanInitState` of
+`mkScanInitState`): the executed tables are receiver 0 `[0, 1, 3, 5]` and receiver 1
+`[0, 3, 7, 11]`, and `AllToAllV` holds for expert 1 with those tables on distinct nonzero rows. -/
+theorem v1_executed_scan_witness (a16 : VeriTile.Dist.Assumption.cuda_warp_shuffle_premise) :
+    ∃ outOff : Nat → Nat → Nat,
+      (List.range 4).map (outOff 0) = [0, 1, 3, 5] ∧
+      (List.range 4).map (outOff 1) = [0, 3, 7, 11] ∧
+      VeriTile.Dist.AllToAllV (p1.layout inSplits1 inOff1 outOff 1) sendX
+        (p1.pull inSplits1 inOff1 outOff (fun d => p1.v1Order d 2) sendX initX) := by
+  have hrun : ∀ d (hd : d < 2), Run (scanLanesLaunch (cfgD d hd) (oracleD d) .global scanCellWrites)
+      ((scanLanesLaunch (cfgD d hd) (oracleD d) .global scanCellWrites).initial (s0D d))
+      (schedD d) (finalD d) ∧ Complete (finalD d) := by
+    intro d hd
+    have h := Classical.choose_spec (Classical.choose_spec (completesD d hd))
+    simp only [schedD, finalD, dif_pos hd]
+    exact ⟨h.1, h.2.1⟩
+  have hinit : ∀ d (hd : d < 2), ScanInitState (cfgD d hd) (p1.outSplits inSplits1 d) (s0D d) := by
+    intro d hd; simp only [s0D, dif_pos hd]; exact mkScanInitState_valid _ _
+  have hor : ∀ d (_hd : d < 2),
+      ScanOraclePremiseI32 Bool.true p1.nsplits 1 (p1.outSplits inSplits1 d) (oracleD d) :=
+    fun d _ => exactScanOracle_satisfies Bool.true p1.nsplits 1 (by decide) _
+  have H := v1_executed_scan_allToAllV (ι := Unit) a16 .bf16 p1 inSplits1 inOff1
+    (fun d hd => fitD d hd)
+    "prof" "in_splits" "out_splits" "local_split_offset" "partial_sum_ptr" "sig" "recv" "send"
+    gO gL gP (by decide) (by decide) (by decide)
+    1 1 2 (by decide) (by decide) (by decide) (by decide) Bool.true .global scanCellWrites
+    (fun d => ⟨d, [0]⟩) (fun _ hd => hd) (fun _ _ => rfl) oracleD s0D schedD finalD
+    hinit hor (fun d hd => (hrun d hd).1) (fun d hd => (hrun d hd).2) sendX initX (e := 1) (by decide)
+  dsimp only at H
+  obtain ⟨htab, hall⟩ := H
+  refine ⟨_, ?_, ?_, hall⟩
+  · simp only [show List.range 4 = [0, 1, 2, 3] from rfl, List.map_cons, List.map_nil,
+      List.cons.injEq, and_true]
+    exact ⟨(htab 0 (by decide) 0 (by decide)).1.trans (by decide),
+      (htab 0 (by decide) 1 (by decide)).1.trans (by decide),
+      (htab 0 (by decide) 2 (by decide)).1.trans (by decide),
+      (htab 0 (by decide) 3 (by decide)).1.trans (by decide)⟩
+  · simp only [show List.range 4 = [0, 1, 2, 3] from rfl, List.map_cons, List.map_nil,
+      List.cons.injEq, and_true]
+    exact ⟨(htab 1 (by decide) 0 (by decide)).1.trans (by decide),
+      (htab 1 (by decide) 1 (by decide)).1.trans (by decide),
+      (htab 1 (by decide) 2 (by decide)).1.trans (by decide),
+      (htab 1 (by decide) 3 (by decide)).1.trans (by decide)⟩
+
+/-- **Witness for `ScanI32.v1_scan_allToAllV_i32`** (route `p1`, one warp): `ReceiverScansI32`
+holds for the exact A16 oracles (both receivers have a model-level scan run, `d2_scan_run_exists`
+with `exact_premises_i32`), the tables are receiver 0 `[0, 1, 3, 5]` and receiver 1
+`[0, 3, 7, 11]`, every entry fits `i32`, and `AllToAllV` holds for expert 1. -/
+theorem v1_scan_allToAllV_i32_witness (a16 : VeriTile.Dist.Assumption.cuda_warp_shuffle_premise) :
+    ∃ res : Nat → Nat → Int, ReceiverScansI32 p1 inSplits1 1 res ∧
+      (List.range 4).map (table (res 0)) = [0, 1, 3, 5] ∧
+      (List.range 4).map (table (res 1)) = [0, 3, 7, 11] ∧
+      VeriTile.Dist.AllToAllV (p1.layout inSplits1 inOff1 (fun d => table (res d)) 1) sendX
+        (p1.pull inSplits1 inOff1 (fun d => table (res d)) (fun d => p1.v1Order d 2) sendX initX) := by
+  have h := fun d => d2_scan_run_exists p1.nsplits 1 Bool.true
+    (fun m => (p1.outSplits inSplits1 d m : Int))
+    (fun _ _ => exactShflUp) (fun _ _ => allActive) (fun _ => exactShflUp) (fun _ => allActive)
+    (iters p1.nsplits 1)
+  let res : Nat → Nat → Int := fun d => Classical.choose (Classical.choose_spec (h d))
+  have hs : ReceiverScansI32 p1 inSplits1 1 res :=
+    ⟨fun d _ => ⟨_, _, _, _, Classical.choose (h d), exact_premises_i32 _ 1 (by decide) (by decide),
+      Classical.choose_spec (Classical.choose_spec (h d))⟩⟩
+  obtain ⟨htab, hall⟩ := v1_scan_allToAllV_i32 (ι := Unit) a16 p1 1 1 2 (by decide) (by decide)
+    inSplits1 inOff1 res (fun d hd => fitD d hd) hs sendX initX (e := 1) (by decide)
+  refine ⟨res, hs, ?_, ?_, hall⟩
+  · have h := fun k (hk : k < 4) => (htab 0 (by decide) k hk).1
+    simp only [List.range, List.range.loop, List.map, h 0 (by decide), h 1 (by decide),
+      h 2 (by decide), h 3 (by decide)]
+    decide
+  · have h := fun k (hk : k < 4) => (htab 1 (by decide) k hk).1
+    simp only [List.range, List.range.loop, List.map, h 0 (by decide), h 1 (by decide),
+      h 2 (by decide), h 3 (by decide)]
+    decide
+
 #axiomsClean compiled_scan_nodes_all_dtypes
 #axiomsClean compiled_scan_payload_independent
 #axiomsClean compiled_scan_flat_sites_all_dtypes
@@ -336,6 +468,8 @@ theorem negative_missing_barrier :
 #axiomsClean twoWarp_twoIter_all_dtypes
 #axiomsClean negative_wrong_oracle
 #axiomsClean negative_missing_barrier
+#axiomsClean v1_executed_scan_witness
+#axiomsClean v1_scan_allToAllV_i32_witness
 
 #print_trust_assumptions compiled_scan_flat_sites_all_dtypes
 #print_trust_assumptions v1_scan_allToAllV_i32_client
@@ -344,5 +478,7 @@ theorem negative_missing_barrier :
 #print_trust_assumptions twoWarp_twoIter_all_dtypes
 #print_trust_assumptions negative_wrong_oracle
 #print_trust_assumptions negative_missing_barrier
+#print_trust_assumptions v1_executed_scan_witness
+#print_trust_assumptions v1_scan_allToAllV_i32_witness
 
 end VeriTile.Tests.D2ScanLanes
