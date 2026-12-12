@@ -544,6 +544,7 @@ globs = [
   "tests.lean.equiv.WrongSoftmax",
   "tests.lean.equiv.OverlapSameRank",
   "tests.lean.equiv.AgGemmOverlap",
+  "tests.lean.equiv.SoftmaxFusion",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -637,6 +638,7 @@ globs = [
   "tests.lean.dist.Exec",
   "tests.lean.Dist.EventInstances",
   "tests.lean.DistExploreTutorial01",
+  "tests.lean.DistEvalMutants",
   "tests.lean.DistExplorePutSignal",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
@@ -1011,3 +1013,7 @@ globs = ["bench.dist.moe.all_to_all_vdev_2d_offset.+"]
 [[lean_lib]]
 name = "EquivAgGemmOverlap"
 globs = ["bench.equiv.ag_gemm_overlap.+"]
+
+[[lean_lib]]
+name = "EquivSoftmaxFusion"
+globs = ["bench.equiv.softmax_fusion.+"]
