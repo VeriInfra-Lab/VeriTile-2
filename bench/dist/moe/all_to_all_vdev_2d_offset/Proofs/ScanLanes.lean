@@ -1,5 +1,8 @@
 import bench.dist.moe.all_to_all_vdev_2d_offset.Proofs.ScanIter
-import VeriTile.Staging.Dist.ProtocolSpec
+import VeriTile.Dist.Judgment
+import VeriTile.Dist.Roster
+import VeriTile.Dist.WaitMonotone
+import VeriTile.Triton.Concurrency.Atomic
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 

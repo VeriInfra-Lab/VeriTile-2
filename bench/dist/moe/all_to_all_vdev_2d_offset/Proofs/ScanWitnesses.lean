@@ -258,6 +258,14 @@ def cfgTwoWarp (payloadType : SourceDType) : ScanConfig :=
 /-- Non-trivial split counts cycling `1, 2, 3, 1, 2, 3, ...` (`Route.exclScan x 70 = 139`). -/
 def splitsTwoWarp (j : Nat) : Nat := j % 3 + 1
 
+/-- Standard cell-write implementation on `DistState.putCell` for concrete D2 scan witnesses. -/
+def scanCellWrites : CellWrites where
+  put := DistState.putCell
+  read_same := DistState.cell_putCell
+  read_other := fun s p q v h => s.cell_putCell_ne h v
+  local_frame := by intro s p v a; cases a <;> rfl
+  commute := fun s p q u v h => s.putCell_commute h u v
+
 private theorem splitsTwoWarp_exclScan_70 : Route.exclScan splitsTwoWarp 70 = 139 := by decide
 
 /-- **Concrete 2-warp (64-lane), 2-iteration witness (all 15 `SourceDType`s).**
@@ -270,7 +278,7 @@ theorem instance_twoWarp_twoIter (payloadType : SourceDType) :
     let cfg := cfgTwoWarp payloadType
     let oracle := exactScanOracle Bool.true 70 2 splitsTwoWarp
     let s0 := mkScanInitState cfg splitsTwoWarp
-    let launch := scanLanesLaunch cfg oracle .global Protocol.Examples.writes
+    let launch := scanLanesLaunch cfg oracle .global scanCellWrites
     cfg.threadCount = 64 ∧
     cfg.totalTiles = 3 ∧
     cfg.numIters = 2 ∧
@@ -292,7 +300,7 @@ theorem instance_twoWarp_twoIter (payloadType : SourceDType) :
   have hinit := mkScanInitState_valid cfg splitsTwoWarp
   have horacle : ScanOraclePremiseI32 cfg.hasInputOff cfg.nsplits cfg.numWarps splitsTwoWarp oracle := by
     rw [hns]; exact exactScanOracle_satisfies Bool.true 70 2 (by decide) splitsTwoWarp
-  have himp := scan_implementsAll (reach := .global) (cells := Protocol.Examples.writes) hinit hfit horacle
+  have himp := scan_implementsAll (reach := .global) (cells := scanCellWrites) hinit hfit horacle
   refine ⟨by simp [cfg, cfgTwoWarp, ScanConfig.ofV1, ScanConfig.threadCount],
     by simp [cfg, cfgTwoWarp, ScanConfig.ofV1, ScanConfig.totalTiles, ScanConfig.nsplits]; decide,
     by simp [cfg, cfgTwoWarp, ScanConfig.ofV1, ScanConfig.numIters, ScanConfig.totalTiles, ScanConfig.nsplits]; decide,
@@ -2256,13 +2264,13 @@ private theorem sameLocal_regs {a : Agent} {m1 m2 : DistState} (h : DistState.Sa
 
 /-- Execute one `segment` + `fire` (or `segment` to finish) for lane `t` in ANY launch whose
 program at `.thread cfg.cta 0 t` is `scanLaneProgram cfg oracle (.thread cfg.cta 0 t)` and
-whose `symm = fun _ => Bool.true`, `cells = Protocol.Examples.writes`, `abstractInitial = fun _ => 0`. -/
+whose `symm = fun _ => Bool.true`, `cells = scanCellWrites`, `abstractInitial = fun _ => 0`. -/
 private theorem exec_one_cut
     {cfg : ScanConfig} {oracle : WarpPremiseOracle} {launch : Launch ScanCursor}
     {t : Nat} (ht : t < cfg.threadCount)
     (hprog : launch.program (.thread cfg.cta 0 t) = scanLaneProgram cfg oracle (.thread cfg.cta 0 t))
     (hsymm : launch.symm = fun _ => Bool.true)
-    (hcells : launch.cells = Protocol.Examples.writes)
+    (hcells : launch.cells = scanCellWrites)
     {s : Config ScanCursor} {sc : ScanCursor} {cut : CutResult}
     (hpend : s.pending = [])
     (hnoInit : ∀ x ∈ s.trace, ∀ tr, x.2 ≠ Event.initiate tr)
@@ -2431,21 +2439,21 @@ private theorem exec_one_cut
         · exact hnoInit x hx tr
         · simp only [List.mem_singleton] at hx; subst hx; intro h; cases h
       · rw [htr2]; simp [Counter.value, List.foldl_append, Event.bump?]
-    · obtain ⟨sc', hr, ho, hc⟩ := hdoFire (Protocol.Examples.writes.put mem1 ⟨.global cfg.cta.rank, r, off⟩ (.of .int v))
+    · obtain ⟨sc', hr, ho, hc⟩ := hdoFire (scanCellWrites.put mem1 ⟨.global cfg.cta.rank, r, off⟩ (.of .int v))
         none rfl rfl (haccG r off .store) (by rw [← hcells]; exact .store _ _ _ _)
       have htr2 : ({
-          mem := Protocol.Examples.writes.put mem1 ⟨.global cfg.cta.rank, r, off⟩ (.of .int v),
+          mem := scanCellWrites.put mem1 ⟨.global cfg.cta.rank, r, off⟩ (.of .int v),
           history := s.history ++ [.segment (.thread cfg.cta 0 t) ∅ ∅] ++
             [.issued (.thread cfg.cta 0 t) ((storeSiteGroup id ⟨.global cfg.cta.rank, r, off⟩ v).head.emission (.thread cfg.cta 0 t))],
           pending := s.pending } : Machine).trace =
           s.trace ++ [(.thread cfg.cta 0 t, .access .store ⟨.global cfg.cta.rank, r, off⟩ (.atomic .gpu .relaxed))] := by
         simp [Machine.trace, List.filterMap_append, Occurrence.event?, storeSiteGroup, SiteEvent.emission]
-      have hlocPut := Protocol.Examples.writes.local_frame mem1 ⟨.global cfg.cta.rank, r, off⟩ (.of .int v)
+      have hlocPut := scanCellWrites.local_frame mem1 ⟨.global cfg.cta.rank, r, off⟩ (.of .int v)
       refine ⟨sc', _, hr, hpend, ?_, Function.update_self _ _ _, ho,
         by rw [sameLocal_regs (hlocPut _), hview1'],
         fun a hne => ⟨Function.update_of_ne hne _ _, sameLocal_trans (hloc1 a hne) (hlocPut a)⟩,
-        hc, Protocol.Examples.writes.read_same _ _ _,
-        fun p hp => by rw [Protocol.Examples.writes.read_other _ _ _ _ hp]; exact hcell1 p, ?_⟩
+        hc, scanCellWrites.read_same _ _ _,
+        fun p hp => by rw [scanCellWrites.read_other _ _ _ _ hp]; exact hcell1 p, ?_⟩
       · intro x hx tr; rw [htr2] at hx
         rcases List.mem_append.mp hx with hx | hx
         · exact hnoInit x hx tr
@@ -2496,7 +2504,7 @@ final `locAddr 1` cell holds `0 ≠ 1 = Route.exclScan (fun _ => 1) 1`, refuting
 theorem wrong_oracle_breaks_compiled_scan :
     let cfg := cfgOneWarpTwoSplits
     let s0 := mkScanInitState cfg (fun _ => 1)
-    let launch := scanLanesLaunch cfg zeroShflOracle .global Protocol.Examples.writes
+    let launch := scanLanesLaunch cfg zeroShflOracle .global scanCellWrites
     (∃ sched final, Run launch (launch.initial s0) sched final ∧ Complete final ∧
       final.mem.cell (cfg.locAddr 1) = .of .int 0 ∧
       ¬ Route.ScanGap (memTable cfg final) (fun _ => 1) 2) ∧
@@ -2963,7 +2971,7 @@ refuting `ImplementsAll`! -/
 theorem missing_barrier_breaks_scan :
     let cfg := cfgNoBarrier
     let s0 := mkScanInitState cfg (fun _ => 1)
-    let launch := noBarrierScanLaunch cfg noBarOracle .global Protocol.Examples.writes
+    let launch := noBarrierScanLaunch cfg noBarOracle .global scanCellWrites
     (∀ k < 5, CudaShflUpWarpStepI32 0 (44 + k) (6 + k) (2 ^ k) (windowSumInt k noBarStaleP2Vec) noBarOracle) ∧
     (∃ sched final, Run launch (launch.initial s0) sched final ∧ Complete final ∧
       final.mem.cell (cfg.locAddr 64) = .of .int 32 ∧

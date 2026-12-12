@@ -276,7 +276,7 @@ theorem twoWarp_twoIter_all_dtypes (payloadType : SourceDType) :
     let cfg := cfgTwoWarp payloadType
     let oracle := exactScanOracle Bool.true 70 2 splitsTwoWarp
     let s0 := mkScanInitState cfg splitsTwoWarp
-    let launch := scanLanesLaunch cfg oracle .global Protocol.Examples.writes
+    let launch := scanLanesLaunch cfg oracle .global scanCellWrites
     cfg.threadCount = 64 ∧
     cfg.totalTiles = 3 ∧
     cfg.numIters = 2 ∧
@@ -296,7 +296,7 @@ theorem twoWarp_twoIter_all_dtypes (payloadType : SourceDType) :
 theorem negative_wrong_oracle :
     let cfg := cfgOneWarpTwoSplits
     let s0 := mkScanInitState cfg (fun _ => 1)
-    let launch := scanLanesLaunch cfg zeroShflOracle .global Protocol.Examples.writes
+    let launch := scanLanesLaunch cfg zeroShflOracle .global scanCellWrites
     (∃ sched final, Run launch (launch.initial s0) sched final ∧ Complete final ∧
       final.mem.cell (cfg.locAddr 1) = .of .int 0 ∧
       ¬ Route.ScanGap (memTable cfg final) (fun _ => 1) 2) ∧
@@ -307,7 +307,7 @@ theorem negative_wrong_oracle :
 theorem negative_missing_barrier :
     let cfg := cfgNoBarrier
     let s0 := mkScanInitState cfg (fun _ => 1)
-    let launch := noBarrierScanLaunch cfg noBarOracle .global Protocol.Examples.writes
+    let launch := noBarrierScanLaunch cfg noBarOracle .global scanCellWrites
     (∀ k < 5, CudaShflUpWarpStepI32 0 (44 + k) (6 + k) (2 ^ k) (windowSumInt k noBarStaleP2Vec) noBarOracle) ∧
     (∃ sched final, Run launch (launch.initial s0) sched final ∧ Complete final ∧
       final.mem.cell (cfg.locAddr 64) = .of .int 32 ∧
