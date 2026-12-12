@@ -51,12 +51,36 @@ class NbiQuiet(unittest.TestCase):
             "break skips quiet": "def k(c):\n    for i in r:\n    " + put + "        if c:\n            break\n"
                                  "        libshmem_device.quiet()\n",
             "barrier is not quiet": "def k():\n" + put + "    libshmem_device.barrier_all_block()\n",
+            "loop may run zero times": "def k(r):\n" + put + "    for i in r:\n        libshmem_device.quiet()\n",
+            "continue skips quiet": "def k(c):\n    for i in r:\n    " + put + "        if c:\n            continue\n"
+                                    "        libshmem_device.quiet()\n",
+            "quiet on another receiver": "def k():\n" + put + "    logger.quiet()\n",
+            "bare quiet": "def k():\n" + put + "    quiet()\n",
+            "quiet in a conditional expression": "def k(c):\n" + put + "    x = libshmem_device.quiet() if c else 0\n",
+            "quiet in a boolean operand": "def k(c):\n" + put + "    c and libshmem_device.quiet()\n",
+            "quiet in a lambda": "def k():\n" + put + "    f = lambda: libshmem_device.quiet()\n",
         }
         for label, text in cases.items():
             with self.subTest(label):
                 self.assertEqual([s[2] for s in sites(text)], ["putmem_nbi_block"])
         self.assertEqual(sites("def k(c):\n" + put + "    if c:\n        libshmem_device.quiet()\n"
                                "    else:\n        libshmem_device.quiet()\n"), [])
+
+    def test_unmodelled_statements_fail_closed(self):
+        put = "        libshmem_device.putmem_nbi_block(d, s, n, p)\n"
+        cases = {
+            "try": "def k():\n    try:\n" + put + "        libshmem_device.quiet()\n    except E:\n        pass\n",
+            "match": "def k(c):\n    match c:\n      case 1:\n" + put + "      case _:\n        libshmem_device.quiet()\n",
+            "async for": "async def k(r):\n    async for i in r:\n" + put,
+        }
+        for label, text in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "is not modelled"):
+                sites(text)
+        # the same statement in a function with no NBI site is not analysed
+        self.assertEqual(sites("def k():\n    try:\n        f()\n    except E:\n        pass\n"), [])
+        text = "def k():\n    try:\n" + put + "    except E:\n        pass\n"
+        with self.assertRaisesRegex(ValueError, "^bench/dist/x/k.py: line 2: `Try`"):
+            check(self.tree({"bench/dist/x/k.py": text}), {})
 
     def test_real_list_matches(self):
         problems, _ = check(ROOT, allowlist(ROOT / "scripts/nbi-quiet-d2.tsv"))
