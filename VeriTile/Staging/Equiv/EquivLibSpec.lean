@@ -7,8 +7,10 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244).
 The user signed Reduction.reorder on 2026-12-04 (decision list bx); it is proved
-and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The other four, in this
-module, remain unsigned candidates for the freeze. Fusion (#240), tiling (#241) and
+and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The user signed fusion on
+2026-12-12 (#240); it is signed here, in staging, and moves to a main target under
+the same name in #1547. The other three, in this module, remain unsigned
+candidates for the freeze. Fusion (#240), tiling (#241) and
 Chunked.overlap (#244) are proved; the remaining staged proof obligation belongs to
 its linked implementation ticket.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
@@ -262,7 +264,7 @@ private theorem someOfMap {x : Option BlockState} {y : Memory} (h : x.map (·.me
 
 end FusionProof
 
-/-- #240. Elementwise→reduction is covered when each block's consumer reads only
+/-- #240. Signed 2026-12-12 (#240). Elementwise→reduction is covered when each block's consumer reads only
 cells no other block writes: its own producer's tile and, for example, the
 original input or a scale shared with other blocks. `apart` supplies this, so a
 reduction across producer blocks requires a different partition or a separate
@@ -1489,7 +1491,9 @@ structure Layout.Valid (q : Layout) (env : Launch P) (s : DistState) : Prop wher
   /-- Segment confinement includes the complete launch state, beyond the
   read/write laws of an abstract event-cell implementation. -/
   canonicalWrites : env.cells.put = DistState.putCell
-  different : q.publisher.rank ≠ q.receiver.rank
+  /-- Distinct CTAs, on the same rank or on different ranks
+  (`tests/lean/equiv/OverlapSameRank.lean`). -/
+  different : q.publisher ≠ q.receiver
   dims : q.publisher.pid.length = env.gridRank q.publisher.rank ∧
     q.receiver.pid.length = env.gridRank q.receiver.rank
   fresh : (q.chunks.flatMap (fun c => c.flag :: c.payload.map Prod.fst)).Nodup
@@ -2177,7 +2181,7 @@ private theorem inv_rcvSeg (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : 
     {np nr : Nat} (I : Inv q C s t np nr) (even : nr % 2 = 0) (lt : nr / 2 < C.length) :
     Inv q C s (extend t (applyAll C[nr / 2].compute t.mem) (segOcc (.cta q.receiver) C[nr / 2])
       (.cta q.receiver) (stg C (.cta q.receiver) (nr + 1))) np (nr + 1) := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
   have half : (nr + 1) / 2 = nr / 2 := by omega
   have half2 : (nr + 1 + 1) / 2 = nr / 2 + 1 := by omega
@@ -2318,7 +2322,7 @@ private theorem inv_pubFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
     Inv q C s (extend t (t.mem.putCell (allItems q.chunks)[np / 2].1 (allItems q.chunks)[np / 2].2.1)
       (.issued (.cta q.publisher) (itemEm (.cta q.publisher) (allItems q.chunks)[np / 2]))
       (.cta q.publisher) (some (.ready (np / 2 + 1)))) (np + 1) nr := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hne : (Agent.cta q.receiver) ≠ .cta q.publisher := fun e => ne (Agent.cta.inj e).symm
   have fresh := fresh_of hv
   have half : (np + 1) / 2 = np / 2 + 1 := by omega
@@ -2438,7 +2442,7 @@ private theorem inv_rcvFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
     (bumped : bumpOcc (.cta q.publisher) c.flag ∈ t.history) :
     Inv q C s (extend t t.mem (waitOcc (.cta q.receiver) c.flag) (.cta q.receiver)
       (some (.ready (nr / 2 + 1)))) np (nr + 1) := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hne : (Agent.cta q.publisher) ≠ .cta q.receiver := fun e => ne (Agent.cta.inj e)
   have half : (nr + 1) / 2 = nr / 2 + 1 := by omega
   have half2 : (nr + 1 + 1) / 2 = (nr + 1) / 2 := by omega
@@ -2493,7 +2497,7 @@ private theorem inv_rcvFire (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : 
 private theorem inv_step (hv : q.Valid env s) (hc : Consumer q.chunks C) {t t' : Dist.Config Nat}
     {np nr : Nat} (I : Inv q C s t np nr) {ch : Choice} (st : step (q.launch env C) t ch t') :
     ∃ np' nr', Inv q C s t' np' nr' ∧ np' + nr' = np + nr + 1 := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hw := hv.canonicalWrites
   cases st with
   | @segment a pc seg mem atPC code owner access success =>
@@ -2632,9 +2636,9 @@ private theorem cross (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.
     a < b ∧ HB (q.launch env C) t.history p a b := by
   have fresh := fresh_of hv
   have hxo := ((cls_side (I.cls xo (List.mem_of_getElem? hx))).resolve_right fun h =>
-    hv.different (congrArg Cta.rank (Agent.cta.inj (Option.some.inj (px.symm.trans h.1))))).2
+    hv.different (Agent.cta.inj (Option.some.inj (px.symm.trans h.1)))).2
   have hyo := ((cls_side (I.cls yo (List.mem_of_getElem? hy))).resolve_left fun h =>
-    hv.different (congrArg Cta.rank (Agent.cta.inj (Option.some.inj (h.1.symm.trans py))))).2
+    hv.different (Agent.cta.inj (Option.some.inj (h.1.symm.trans py)))).2
   rcases hxo with ⟨R, W, rfl, e⟩ | ⟨c, hcm, pv, hpv, rfl⟩ | ⟨c, hcm, rfl⟩
   · rcases seg_access ax with ⟨-, -, h⟩ | ⟨-, -, h⟩
     · exact absurd h (e _).1
@@ -2917,7 +2921,7 @@ private theorem loc_run {s' : DistState} {sched : Schedule} {f : Dist.Config Nat
   cases hs : (q.launch env C).start a <;> simp [hs] at e
 
 private theorem sound (hv : q.Valid env s) (hc : Consumer q.chunks C) : SoundLaunch (q.launch env C) := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have hw := hv.canonicalWrites
   constructor
   · exact fun _ _ _ _ _ _ => rfl
@@ -3024,7 +3028,7 @@ private theorem pub_step (hv : q.Valid env s) {t : Dist.Config Nat} {np nr : Nat
 private theorem rcv_ready (hv : q.Valid env s) (hc : Consumer q.chunks C) {t : Dist.Config Nat}
     {np nr : Nat} (I : Inv q C s t np nr) {pc : Nat} (hpc : t.pc (.cta q.receiver) = some (.ready pc)) :
     ∃ t', step (q.launch env C) t (.agent (.cta q.receiver)) t' := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have h2 := hpc
   rw [I.pcR] at h2
   obtain ⟨even, rfl⟩ := stg_ready h2
@@ -3230,7 +3234,7 @@ private theorem consumer_correct (hv : q.Valid env s) (hc : Consumer q.chunks C)
     Safe (q.launch env C) s ∧ Completes (q.launch env C) s ∧
       ∀ sched f, Run (q.launch env C) ((q.launch env C).initial s) sched f → Complete f →
         f.mem.cell = (applyAll q.chunks (sStar q.chunks s)).cell := by
-  have ne : q.publisher ≠ q.receiver := fun e => hv.different (congrArg Cta.rank e)
+  have ne : q.publisher ≠ q.receiver := hv.different
   have I0 := initial_inv q env C s ne
   have reach : ∀ sched f, Run (q.launch env C) ((q.launch env C).initial s) sched f →
       ∃ np nr, Inv q C s f np nr := fun _ _ run => run_inv hv hc run I0
