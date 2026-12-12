@@ -1,7 +1,6 @@
 /- Family C2 (recurrent, chunked sequence, rotary and concurrent tasks) interpreter registry
-for I10.7 (#136). Each task registers a primary launch. RoPE and diagonal SSM also
-register secondary launches (#900). The
-launch settings are written once, as a `Settings` value; the reflected kernel reads its
+for I10.7 (#136). Each task registers a primary launch. RoPE, HGRN and diagonal SSM also
+register secondary launches (#900). The launch settings are written once, as a `Settings` value; the reflected kernel reads its
 arguments from that value, and the entry rejects a launch whose grid or settings differ.
 The two control-source tasks (`spinning_lock_reduction`, `streamk_matmul`) run executors of
 their pinned source lowerings; `spinning_lock_reduction` also registers two further
@@ -468,6 +467,24 @@ private def fusedRecurrentHgrnEntry := fixedEntry fusedRecurrentHgrn.mirror [2, 
   [⟨"x", .fp32, [2, 1, 3, 40], none⟩, ⟨"g", .fp32, [2, 1, 3, 40], none⟩,
     ⟨"h0", .fp32, [2, 1, 40], none⟩]
   [⟨"o", .fp32, [2, 1, 3, 40], none⟩, ⟨"ht", .fp32, [2, 1, 40], none⟩]
+
+private def hgrnBackwardSettings : Settings :=
+  { constants := [("T", 3), ("D", 40), ("BD", 32), ("USE_INITIAL_STATE", 1),
+      ("USE_FINAL_GRAD", 1)]
+    scalars := [] }
+
+def hgrnBackward : ComputeKernel :=
+  let s := hgrnBackwardSettings
+  VeriTile.Bench.Repairs.FusedRecurrentHgrn.backwardKernel (s.const "T") (s.const "D")
+    (s.const "BD") (s.flag "USE_INITIAL_STATE") (s.flag "USE_FINAL_GRAD")
+
+reflect_kernel hgrnBackward
+
+private def hgrnBackwardEntry := fixedEntry hgrnBackward.mirror [2, 2] hgrnBackwardSettings
+  [⟨"g", .fp32, [2, 1, 3, 40], none⟩, ⟨"o", .fp32, [2, 1, 3, 40], none⟩,
+    ⟨"do", .fp32, [2, 1, 3, 40], none⟩, ⟨"h0", .fp32, [2, 1, 40], none⟩,
+    ⟨"dht", .fp32, [2, 1, 40], none⟩]
+  [⟨"dx", .fp32, [2, 1, 3, 40], none⟩, ⟨"dg", .fp32, [2, 1, 3, 40], none⟩]
 
 /-! ### fused_recurrent_retention -/
 
@@ -1232,6 +1249,8 @@ def entries : List (String × String × FileEntry) :=
    ("fused_recurrent_hgrn",
     "VeriTile.Bench.Repairs.FusedRecurrentHgrn.forwardKernel",
     fusedRecurrentHgrnEntry),
+   ("fused_recurrent_hgrn_backward",
+    "VeriTile.Bench.Repairs.FusedRecurrentHgrn.backwardKernel", hgrnBackwardEntry),
    ("fused_recurrent_retention",
     "VeriTile.Bench.Repairs.FusedRecurrentRetention.Surface.forwardKernel",
     fusedRecurrentRetentionEntry),

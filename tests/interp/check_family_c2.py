@@ -42,9 +42,9 @@ def main():
     # Further schedules of a task's launch (#1395) are replayed but not counted as tasks.
     schedules = sorted((SPECS / "C2/schedules").glob("*.json"))
     secondary = {"diag_ssm_triton_backward", "diag_ssm_triton_forward_complex",
-                 "diag_ssm_triton_backward_complex",
+                 "diag_ssm_triton_backward_complex", "fused_recurrent_hgrn_backward",
                  "fast_rope_embedding_backward", "rope_embedding_backward",
-                  "rope_transform_backward", "rope_backward_transform_forward"}
+                 "rope_transform_backward", "rope_backward_transform_forward"}
     if missing := secondary - {path.stem for path in schedules}:
         raise SystemExit(f"Missing secondary launches: {sorted(missing)}")
     print(f"Family C2: {len(schedules)} further schedules", flush=True)

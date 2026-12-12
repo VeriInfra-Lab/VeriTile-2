@@ -871,7 +871,7 @@ def fused_recurrent_delta():
         carrier)
 
 
-def fused_recurrent_hgrn():
+def fused_recurrent_hgrn(backward=False):
     """`fused_recurrent_hgrn_fwd_kernel` with an initial state and a stored final state
     (`FusedRecurrentHGRNFunction.forward` with `initial_state` and `output_final_state=True`):
     grid (cdiv(D, BD), B * H), BD = 32 (smallest autotune config)."""
@@ -891,6 +891,30 @@ def fused_recurrent_hgrn():
                 state = a.op(a.op(g[k] * state) + x[k])
                 o[k] = f32(state)
             ht[i * d + j] = f32(state)
+    if backward:
+        # Use the saved FP32 outputs and supply both optional ports.
+        do, dht = values(len(o), 24), values(len(ht), 25)
+        dx, dg = [0.0] * len(o), [0.0] * len(o)
+        for i in range(bh):
+            for j in range(d):
+                carry = dht[i * d + j]
+                for step in reversed(range(t)):
+                    k = (i * t + step) * d + j
+                    prev = o[k - d] if step else h0[i * d + j]
+                    carry += do[k]
+                    dx[k], dg[k] = f32(carry), f32(carry * prev)
+                    carry *= g[k]
+        seq, state = [b, h, t, d], [b, h, d]
+        return case(
+            "fused_recurrent_hgrn", "fused_recurrent_hgrn_bwd_kernel",
+            "VeriTile.Bench.Repairs.FusedRecurrentHgrn.backwardKernel",
+            [(d + bd - 1) // bd, bh],
+            {"T": t, "D": d, "BD": bd, "USE_INITIAL_STATE": 1, "USE_FINAL_GRAD": 1},
+            ["g", "o", "dx", "dg", "do", "h0", "dht"],
+            {"g": ("fp32", seq, g), "o": ("fp32", seq, o), "do": ("fp32", seq, do),
+             "h0": ("fp32", state, h0), "dht": ("fp32", state, dht)},
+            {"dx": ("fp32", seq, dx), "dg": ("fp32", seq, dg)},
+            carrier, name="fused_recurrent_hgrn_backward")
     return case(
         "fused_recurrent_hgrn", "fused_recurrent_hgrn_fwd_kernel",
         "VeriTile.Bench.Repairs.FusedRecurrentHgrn.forwardKernel",
@@ -1660,6 +1684,7 @@ def main():
     fixtures = {}
     for task in TASKS:
         fixtures |= task()
+    fixtures |= fused_recurrent_hgrn(backward=True)
     for pair in ((False, True), (True, False), (True, True)):
         fixtures |= diag_ssm_secondary(*pair)
     for launch in (rope_embedding, fast_rope_embedding, rope_transform):
