@@ -18,14 +18,15 @@ S2 mapping of #1362; the segment of a piece needs the statement semantics of A5.
 operands must be integer literals after binding.
 
 `projectBody_syncFree` is the A3.8 theorem: a launch body without synchronization
-primitives projects to one sequential segment, the whole body. It is signed (#90 row 1,
-owner list 9 of 2026-12-12) for the syntactic projection of sync-free bodies only; macro
-and static-branch expansion, per-role segmentation and `Program.project_syncFree` are
-unsigned. -/
+primitives projects to one code piece (`Piece.code`), the whole body. It is signed (#90
+row 1, owner list 9 of 2026-12-12); the signature covers only the syntactic projection of
+sync-free bodies. Macro and static-branch expansion, per-role segmentation and
+`Program.project_syncFree` are unsigned. -/
 namespace VeriTile.TileLang
 open Lean
 
-/-- Unsigned. A piece of a projected launch body. -/
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+A piece of a projected launch body. -/
 inductive Piece where
   /-- A non-empty run of statements with no synchronization call and no `T.ws` role. -/
   | code (body : List Statement)
@@ -37,7 +38,8 @@ inductive Piece where
   | branch (condition : Value) (yes no : List Piece)
   deriving Repr, BEq, Inhabited
 
-/-- Unsigned. A projected launch body: the pieces outside every `T.ws` role, and the
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+A projected launch body: the pieces outside every `T.ws` role, and the
 pieces of each role, by role number in source order. -/
 structure Projection where
   common : List Piece
@@ -46,7 +48,8 @@ structure Projection where
 
 namespace Elab
 
-/-- Unsigned. A call of a synchronization export (A3.7). -/
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+A call of a synchronization export (A3.7). -/
 def isSyncCall : Statement → Bool
   | .invoke n _ => (syncSignature? n).isSome
   | _ => false
@@ -55,7 +58,8 @@ def isRole : Statement → Bool
   | .role .. => true
   | _ => false
 
-/-- Unsigned. A statement uses a synchronization primitive: a synchronization call or a
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+A statement uses a synchronization primitive: a synchronization call or a
 `T.ws` role, possibly nested. -/
 def usesSync (s : Statement) : Bool :=
   Macro.anyNested isSyncCall s || Macro.anyNested isRole s
@@ -65,7 +69,8 @@ def push (s : Statement) : List Piece → List Piece
   | ps => .code [s] :: ps
 
 mutual
-/-- Unsigned. Cut statements at their synchronization calls. -/
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+Cut statements at their synchronization calls. -/
 def cut : List Statement → Except String (List Piece)
   | [] => return []
   | s :: rest => do
@@ -91,7 +96,8 @@ def roleValuesList : List Statement → List Value
 end
 
 mutual
-/-- Unsigned. The code of role `r`, or with `r = none` the code outside every role,
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+The code of role `r`, or with `r = none` the code outside every role,
 with the loops and branches around it. A loop or branch left without code is dropped. -/
 def onRole (r : Option Nat) : Statement → Except String (List Statement)
   | .role v body => do
@@ -116,7 +122,8 @@ def onRoleList (r : Option Nat) : List Statement → Except String (List Stateme
   | s :: ss => return (← onRole r s) ++ (← onRoleList r ss)
 end
 
-/-- Unsigned. Project a launch body: see the module docstring. -/
+/-- Frozen under `projectBody_syncFree` (#90 row 1).
+Project a launch body: see the module docstring. -/
 def projectBody (body : List Statement) : Except String Projection := do
   if !body.any (Macro.anyNested isRole) then return ⟨← cut body, []⟩
   let ids ← (roleValuesList body).mapM fun
@@ -137,7 +144,8 @@ theorem cut_syncFree : ∀ body : List Statement, (∀ s ∈ body, usesSync s = 
 
 /-- Signed (#90 row 1, owner list 9 of 2026-12-12). A3.8: a launch body without
 synchronization primitives (no synchronization call and no `T.ws` role, at any depth)
-projects to one sequential segment, the whole body, and to no role. -/
+projects to one code piece (`Piece.code`), the whole body, and to no role. The signature
+covers only this syntactic projection. -/
 theorem projectBody_syncFree (body : List Statement) (hs : ∀ s ∈ body, usesSync s = false)
     (hne : body ≠ []) : projectBody body = .ok ⟨[.code body], []⟩ := by
   have hr : body.any (Macro.anyNested isRole) = false := by
