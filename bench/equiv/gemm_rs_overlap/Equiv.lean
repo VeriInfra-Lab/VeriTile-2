@@ -1635,7 +1635,7 @@ theorem gemm_rs_overlap_equiv {K : Nat} (w : CellWrites)
 def rhs2 {K : Nat} (b0 b1 : Fin 4 → Fin K → Rat) : RankTensor 4 (TileIndex [K, 2]) :=
   fun q i => if i.2.1.val = 0 then (b0 q i.1 : ℝ) else (b1 q i.1 : ℝ)
 
-/-- **Headline Bridge to `T08.Correct.consumer_gemm_reduce_scatter`**:
+/-- **Headline Bridge to `T08.Overlap.consumer_gemm_reduce_scatter`**:
 On `(T08.Overlap.lhs a, rhs2 b0 b1)`, every complete schedule of BOTH the
 overlapped T08 launch (`ovl`) and the non-overlapped sequential launch (`seq`)
 produces column-0 outputs equal to `gemmReduceScatter T08.Overlap.tree (T08.Overlap.lhs a) (T08.Overlap.rhs b0) r (0, 0, ())`

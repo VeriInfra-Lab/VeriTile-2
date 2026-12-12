@@ -2,7 +2,7 @@
 
 ## Goal
 
-Prove that the multi-rank overlapped Tutorial 08 GEMM+reduce-scatter launch (`VeriTile.Bench.T08.RingHandoff.launch`) and the non-overlapped sequential composition (`GEMM` then `reduce-scatter`, `seqLaunch`) produce identical outputs under **all schedules** on the signed T08 single-node `N = 4` geometry, connect the multi-rank equivalence to `#244` `Chunked.overlap` (with `#1559` distinct-CTA support) and `T08.Correct.consumer_gemm_reduce_scatter`, verify a non-vacuous nonzero multi-rank instance, and prove a negative control showing that removing the ready wait breaks safety, data-race freedom, and observational equivalence.
+Prove that the multi-rank overlapped Tutorial 08 GEMM+reduce-scatter launch (`VeriTile.Bench.T08.RingHandoff.launch`) and the non-overlapped sequential composition (`GEMM` then `reduce-scatter`, `seqLaunch`) produce identical outputs under **all schedules** on the signed T08 single-node `N = 4` geometry, connect the multi-rank equivalence to `#244` `Chunked.overlap` (with `#1559` distinct-CTA support) and `T08.Overlap.consumer_gemm_reduce_scatter`, verify a non-vacuous nonzero multi-rank instance, and prove a negative control showing that removing the ready wait breaks safety, data-race freedom, and observational equivalence.
 
 ## Architecture
 
@@ -43,4 +43,6 @@ Prove that the multi-rank overlapped Tutorial 08 GEMM+reduce-scatter launch (`Ve
 - Every headline and client theorem passes `#axiomsClean` (standard Lean base only: `propext`, `Quot.sound`, `Classical.choice`) and `#print_trust_assumptions` (`none`).
 - Zero `sorry`, `admit`, `axiom`, `native_decide`, `implemented_by`, `unsafe`, or new `CountingEdge` constructions.
 - All files under `bench/equiv/gemm_rs_overlap/` obey `scripts/check_bench_staging_imports.py`; `#244` `VeriTile.Staging.Equiv.EquivLibSpec` is imported only in `tests/lean/equiv/GemmRsOverlap.lean`.
-- GPU agreement runs (V3.12, `#260`) are explicitly out of scope for `#256`.
+- **Geometry & arithmetic scope:** The multi-rank equivalence covers the fixed single-node `N = 4` T08 ring geometry (4 ranks, 4 segments, 2 columns per segment, matching signed `T08.RingHandoff.launch`) for arbitrary inner GEMM dimension `K`. `RingHandoff.launch` and `seqLaunch` operate on exact real-valued `.of .bf16 (some x)` cells (matching signed `RingHandoff.launch` and K21); floating-point/BF16 rounding exactness is bridged at the `T08.Overlap.consumer_gemm_reduce_scatter` boundary via its signed `LocalExact` / `NodeExact` premises.
+- **Role of `#244` `Chunked.overlap`:** `Chunked.overlap` is a 2-CTA (`publisher` / `receiver`) abstraction instantiated directly in `tests/lean/equiv/GemmRsOverlap.lean` on T08-shaped 4-chunk layouts (both same-rank distinct-CTA and cross-rank reduction); the full 36-actor multi-rank T08 ring equivalence (`gemm_rs_overlap_equiv`) is proved directly by forward simulation (`seq_sim_overlapped`) and happens-before transport (`hb_transport`) between `RingHandoff.launch` and `seqLaunch`.
+- **Out of scope:** GPU agreement runs (V3.12, `#260`) are explicitly out of scope for `#256`.
