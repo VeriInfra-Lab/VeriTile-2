@@ -8,9 +8,10 @@ The launch is built on the K8/K9 pattern `pureGridLaunch` (`T04/Proofs/QuantFina
 one CTA agent per program `pid < num_block_m * cdiv(N, BLOCK_SIZE_N)` on one rank, each running
 the consumer's code as one segment. That code (`consumerStmts`) is the lowered body with the CTA
 barrier site erased: the top code, then the early-return branch as a `Stmt.ifThen` around the
-code before and after the barrier (`source_launch_body` checks the node shape by `rfl`). That
-the frontend's launch of the body, which cuts the segment at the barrier site, runs as this
-one segment is the named open item of #190 that waits for #1411.
+code before and after the barrier (`source_launch_body` checks the node shape by `rfl`). The
+frontend's launch of the complete body across that barrier site (post-#1432 `agentProgramLocal` /
+`Cursor.prepare` / `Cursor.resume`), its full 6-part distributed judgment, and its cell-for-cell
+correspondence with `consumerLaunch` are proved in `Proofs/BarrierSite.lean`.
 
 On this launch the file proves, for every schedule: `SoundLaunch`, `DRF`, fault freedom,
 `ImplementsAll` against the output specification, `CanCompleteFromEveryPrefix` and

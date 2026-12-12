@@ -145,14 +145,16 @@ theorem gemm_read (keep : Bool) (r j : Fin 2) (σ : DistState)
 /-! ### Measure (`meas`) and strict decrease on every step -/
 
 def rpcRem : RPC → Nat
-  | .ready => 18
-  | .r0ComputePub => 16
-  | .r0Branch Bool.true => 14
-  | .r0Branch Bool.false => 12
-  | .r1Wait => 12
-  | .r1PhaseArr => 10
-  | .r1PhaseWait => 8
-  | .r1ComputePub => 6
+  | .ready => 22
+  | .r0ComputePub => 20
+  | .r0Fence => 18
+  | .r0Branch Bool.true => 16
+  | .r0Branch Bool.false => 14
+  | .r1Wait => 14
+  | .r1PhaseArr => 12
+  | .r1PhaseWait => 10
+  | .r1ComputePub => 8
+  | .r1Fence => 6
   | .r1Branch Bool.true => 4
   | .r1Branch Bool.false => 2
   | .done => 2
@@ -169,21 +171,26 @@ def pcRem : PC → Nat
   | .ring s => rpcRem s
   | .prod s => ppcRem s
 
-/-- Remaining steps when waiting on head event `ev` for agent `x`. -/
-def waitRem : Who → Event → Nat
-  | .ring r _, ev =>
-    if ev = readyWaitEvent r then 17
-    else if ev = rsRmwEvent r (peerOf r) then 15
-    else if ev = sig0Event r then 13
-    else if ev = r1WaitEvent r then 11
+/-- Remaining steps when waiting on head event `ev` with next stage `nextPc` for agent `x`.
+(`.r0Fence` and `.r1Fence` share `.fence (.shmem .release)` and are distinguished by `nextPc`.) -/
+def waitRem : Who → Event → PC → Nat
+  | .ring r _, ev, nextPc =>
+    if ev = readyWaitEvent r then 21
+    else if ev = rsRmwEvent r (peerOf r) then 19
+    else if ev = .fence (.shmem .release) then
+      match nextPc with
+      | .ring (.r0Branch Bool.true) => 17
+      | _ => 5
+    else if ev = sig0Event r then 15
+    else if ev = r1WaitEvent r then 13
     else if ev = .bump ⟨.phase ⟨r, [0]⟩ 0, .add, 1, .atomic .cta .release⟩ ∨
-            ev = .bump ⟨.phase ⟨r, [1]⟩ 0, .add, 1, .atomic .cta .release⟩ then 9
+            ev = .bump ⟨.phase ⟨r, [1]⟩ 0, .add, 1, .atomic .cta .release⟩ then 11
     else if ev = .wait (.phase ⟨r, [0]⟩ 0) .ge 1 (.atomic .cta .acquire) ∨
-            ev = .wait (.phase ⟨r, [1]⟩ 0) .ge 1 (.atomic .cta .acquire) then 7
-    else if ev = rsRmwEvent r r then 5
+            ev = .wait (.phase ⟨r, [1]⟩ 0) .ge 1 (.atomic .cta .acquire) then 9
+    else if ev = rsRmwEvent r r then 7
     else if ev = sig1Event r then 3
     else 1
-  | .prod r _, ev =>
+  | .prod r _, ev, _ =>
     if ev = rmwEvent r then 7
     else if ev = readyEvent Bool.false r ∨ ev = readyEvent Bool.true r then 5
     else 1
@@ -191,7 +198,7 @@ def waitRem : Who → Event → Nat
 def curRem (x : Who) : Option (VeriTile.Dist.Cursor PC) → Nat
   | none => 0
   | some (.ready p) => pcRem p
-  | some (.waiting h _ _) => waitRem x h.event
+  | some (.waiting h _ k) => waitRem x h.event (k [])
 
 /-- All 8 launched agents in a fixed list. -/
 def allWho : List Who :=
@@ -226,7 +233,7 @@ private theorem list_sum_upd_lt {l : List Who} (hnd : l.Nodup) {x : Who} (hmem :
 
 private theorem waitRem_ring_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) {h : Emission} {t : List Emission}
     (hg : grpOf keep (.ring r pid) (.ring sr) = some (h, t)) :
-    waitRem (.ring r pid) h.event = rpcRem sr - 1 := by
+    waitRem (.ring r pid) h.event ((stagesOf keep (.ring r pid)).cont (.ring sr) []) = rpcRem sr - 1 := by
   have hne_peer : peerOf r.1 ≠ r.1 := fun e => peerFin_ne r (Fin.ext ((peerFin_val r).trans e))
   cases sr with
   | ready =>
@@ -236,6 +243,9 @@ private theorem waitRem_ring_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) {h : Em
     obtain ⟨f, hf, -, -⟩ := ring_rmw0_group keep r pid
     rw [hf] at hg; obtain ⟨rfl, -⟩ := Prod.mk.inj (Option.some.inj hg)
     simp [waitRem, rpcRem, rsRmwEvent, readyWaitEvent]
+  | r0Fence =>
+    simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg; rw [← hg.1]
+    simp [waitRem, rpcRem, readyWaitEvent, rsRmwEvent, stagesOf, ringPC, localStages, ringCont]
   | r0Branch b =>
     cases b
     · simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg; rw [← hg.1]
@@ -255,6 +265,9 @@ private theorem waitRem_ring_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) {h : Em
     obtain ⟨f, hf, -, -⟩ := ring_rmw1_group keep r pid
     rw [hf] at hg; obtain ⟨rfl, -⟩ := Prod.mk.inj (Option.some.inj hg)
     simp [waitRem, rpcRem, rsRmwEvent, readyWaitEvent, sig0Event, r1WaitEvent, rsCounterAddr, hne_peer.symm]
+  | r1Fence =>
+    simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg; rw [← hg.1]
+    simp [waitRem, rpcRem, readyWaitEvent, rsRmwEvent, stagesOf, ringPC, localStages, ringCont]
   | r1Branch b =>
     cases b
     · cases hg
@@ -266,7 +279,7 @@ private theorem waitRem_ring_eq (keep : Bool) (r pid : Fin 2) (sr : RPC) {h : Em
 
 private theorem waitRem_prod_eq (keep : Bool) (r j : Fin 2) (sp : PPC) {h : Emission} {t : List Emission}
     (hg : grpOf keep (.prod r j) (.prod sp) = some (h, t)) :
-    waitRem (.prod r j) h.event = ppcRem sp - 1 := by
+    waitRem (.prod r j) h.event ((stagesOf keep (.prod r j)).cont (.prod sp) []) = ppcRem sp - 1 := by
   have G := prod_groups keep r j
   cases sp with
   | start =>
@@ -368,7 +381,7 @@ theorem meas_step {keep : Bool} {w : CellWrites} {s u : Config PC} {ch : Choice}
             cases b
             · cases hgp
             · simp [stagesOf, ringPC, localStages, ringCont, pcRem, rpcRem]
-          | ready | r1Wait | r1PhaseArr | r1PhaseWait =>
+          | ready | r0Fence | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence =>
             simp [stagesOf, ringPC, localStages, ringCont, pcRem, rpcRem]
           | done | stuck => cases hgp
       | prod r j =>
@@ -509,7 +522,7 @@ theorem winv_step_seg {keep : Bool} {w : CellWrites} {s : Config PC} {x : Who} {
         | r0ComputePub =>
           obtain ⟨f, hf, -, -⟩ := ring_rmw0_group keep r pid
           simp only [c', fixedNext, Next.cursor, hf, PendR0C]; exact ⟨.r0ComputePub, rfl, hf, rfl⟩
-        | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done | stuck =>
+        | r0Fence | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done | stuck =>
           simp [PendR0C, isPreR0] at hp
     · rw [Function.update_of_ne he]; exact hp
   have hR0Last_mp : ∀ r pid, R0LastC r pid (s.pc (ringAgent r pid)) → R0LastC r pid (pc' (ringAgent r pid)) := fun r pid hp => by
@@ -522,7 +535,8 @@ theorem winv_step_seg {keep : Bool} {w : CellWrites} {s : Config PC} {x : Who} {
       | prod _ => exact hI.elim
       | ring sr =>
         cases sr <;> (try rename_i b; cases b) <;> (try exact hp.elim)
-        simp only [c', fixedNext, Next.cursor, grpOf, R0LastC]; exact ⟨rfl, rfl⟩
+        · simp only [c', fixedNext, Next.cursor, grpOf, R0LastC]; exact .inl ⟨rfl, rfl⟩
+        · simp only [c', fixedNext, Next.cursor, grpOf, R0LastC]; exact .inr ⟨rfl, rfl⟩
     · rw [Function.update_of_ne he]; exact hp
   have hAfter_rev : ∀ r pid, afterPhaseCur r pid (pc' (ringAgent r pid)) →
       afterPhaseCur r pid (s.pc (ringAgent r pid)) := fun r pid ha => by
@@ -543,7 +557,7 @@ theorem winv_step_seg {keep : Bool} {w : CellWrites} {s : Config PC} {x : Who} {
             · simp [grpOf, ringGroup] at hg
           | done => rfl
           | stuck => exact hI.elim
-          | ready | r1Wait | r1PhaseArr | r1PhaseWait =>
+          | ready | r0Fence | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence =>
             simp [grpOf, ringGroup] at hg
           | r0Branch b =>
             cases b <;> simp [grpOf, ringGroup] at hg
@@ -554,8 +568,8 @@ theorem winv_step_seg {keep : Bool} {w : CellWrites} {s : Config PC} {x : Who} {
         | some ht =>
           rcases ht with ⟨h', t'⟩
           simp only [c', fixedNext, Next.cursor, hg, afterPhaseCur] at ha
-          obtain ⟨s', hs', hg', -⟩ := ha
-          rcases ringGroup_stage_inj r pid hg' hg with rfl | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact hs'
+          obtain ⟨s', hs', hg', hk'⟩ := ha
+          rcases ringGroup_stage_inj r pid hg' hg hk'.symm with rfl | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact hs'
     · rw [Function.update_of_ne he] at ha; exact ha
   refine
     { noInit := fun o ho a t => by
@@ -762,7 +776,7 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
           · change PendR0 s rx 1 at hPend_self; rw [countR0, if_pos hPend_self]; split <;> simp
         obtain ⟨hvs, -, -⟩ := rmw_fire events
         have hnext_ok : (stagesOf keep (.ring rx pidx)).cont (.ring .r0ComputePub) vs =
-            .ring (.r0Branch (decide (countR0 s rx = 1))) := by
+            .ring (if countR0 s rx = 1 then .r0Fence else .r0Branch Bool.false) := by
           rw [hvs, hcnt]
           rcases hval with h0 | h1
           · rw [h0]; simp [stagesOf, ringPC, localStages, ringCont, lastVal]
@@ -803,6 +817,35 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
           by_cases he : ringAgent r pid = (Who.ring rx pidx).agent
           · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring r pid) he.symm)
             rw [show ringAgent rx pidx = (Who.ring rx pidx).agent from rfl, Function.update_self, hnext_ok] at ha
+            split at ha <;> simp [afterPhaseCur, afterPhaseArr] at ha
+          · rw [Function.update_of_ne he] at ha; exact hw.phaseVal r pid ha
+      | r0Fence =>
+        simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hgp
+        obtain ⟨rfl, -⟩ := hgp
+        have hnext_ok : (stagesOf keep (.ring rx pidx)).cont (.ring .r0Fence) vs = .ring (.r0Branch Bool.true) := rfl
+        have hms : ∀ dst : Fin 2, u.mem.cell (symmSignalAddr dst dst) = s.mem.cell (symmSignalAddr dst dst) :=
+          hcell_sig fun dst hw' => by simp [writeAddr] at hw'
+        refine ⟨hnoInit, hrdyDone, fun dst hnp hnr => ?_, fun r pid ha => ?_⟩
+        · rw [hms dst]
+          refine hw.sig0Done dst (fun pid hp => ?_) (fun pid hr => ?_)
+          · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
+            · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
+              change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
+              rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r0Fence = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+            · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
+          · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
+            · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
+              apply hnr pidx
+              rw [hpc, show ringAgent (peerFin dst) pidx = (Who.ring (peerFin dst) pidx).agent from rfl,
+                Function.update_self, hnext_ok]
+              trivial
+            · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
+        · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
+          rw [hpc] at ha
+          by_cases he : ringAgent r pid = (Who.ring rx pidx).agent
+          · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring r pid) he.symm)
+            rw [show ringAgent rx pidx = (Who.ring rx pidx).agent from rfl, Function.update_self, hnext_ok] at ha
             simp [afterPhaseCur, afterPhaseArr] at ha
           · rw [Function.update_of_ne he] at ha; exact hw.phaseVal r pid ha
       | r0Branch b =>
@@ -818,14 +861,15 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
             · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
               · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
                 change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
-                rw [atPC] at hp; obtain ⟨s', hs', hg', -⟩ := hp
-                rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ (.r0Branch Bool.false) = _ from rfl) with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+                rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+                rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ (.r0Branch Bool.false) = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
               · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
             · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
               · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
                 change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
                 rw [atPC] at hr
-                rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 (show ringGroup _ _ (.r0Branch Bool.false) = _ from rfl) with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+                rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                  (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ (.r0Branch Bool.false) = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
               · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
           · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
             rw [hpc] at ha
@@ -891,14 +935,15 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
-              rw [atPC] at hp; obtain ⟨s', hs', hg', -⟩ := hp
-              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1PhaseArr = _ from rfl) with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+              rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1PhaseArr = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
             · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
               rw [atPC] at hr
-              rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 (show ringGroup _ _ .r1PhaseArr = _ from rfl) with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+              rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ .r1PhaseArr = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
             · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
         · by_cases he : ringAgent r pid = (Who.ring rx pidx).agent
           · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring r pid) he.symm)
@@ -933,7 +978,8 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
               rw [atPC] at hr
-              rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 (show ringGroup _ _ .ready = _ from rfl) with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+              rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ .ready = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
             · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
         · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
           rw [hpc] at ha
@@ -954,14 +1000,15 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
-              rw [atPC] at hp; obtain ⟨s', hs', hg', -⟩ := hp
-              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1Wait = _ from rfl) with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+              rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1Wait = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
             · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
               rw [atPC] at hr
-              rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 (show ringGroup _ _ .r1Wait = _ from rfl) with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+              rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ .r1Wait = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
             · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
         · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
           rw [hpc] at ha
@@ -981,14 +1028,15 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
-              rw [atPC] at hp; obtain ⟨s', hs', hg', -⟩ := hp
-              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1PhaseWait = _ from rfl) with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+              rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1PhaseWait = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
             · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
               rw [atPC] at hr
-              rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 (show ringGroup _ _ .r1PhaseWait = _ from rfl) with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+              rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ .r1PhaseWait = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
             · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
         · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
           rw [hpc] at ha
@@ -1010,14 +1058,15 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
-              rw [atPC] at hp; obtain ⟨s', hs', hg', -⟩ := hp
-              rcases ringGroup_stage_inj (peerFin dst) pidx hg' hf with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+              rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+              rcases ringGroup_stage_inj (peerFin dst) pidx hg' hf hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
             · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
           · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
             · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
               change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
               rw [atPC] at hr
-              rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 hf with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+              rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 hf hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
             · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
         · apply hphase_preserve (fun _ _ => by simp [rsRmwEvent, Event.bump?])
           rw [hpc] at ha
@@ -1026,6 +1075,35 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
             apply hw.phaseVal rx pidx
             change afterPhaseCur rx pidx (s.pc (Who.ring rx pidx).agent); rw [atPC]
             exact ⟨.r1ComputePub, rfl, hf, rfl⟩
+          · rw [Function.update_of_ne he] at ha; exact hw.phaseVal r pid ha
+      | r1Fence =>
+        simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hgp
+        obtain ⟨rfl, -⟩ := hgp
+        have hms : ∀ dst : Fin 2, u.mem.cell (symmSignalAddr dst dst) = s.mem.cell (symmSignalAddr dst dst) :=
+          hcell_sig fun dst hw' => by simp [writeAddr] at hw'
+        refine ⟨hnoInit, hrdyDone, fun dst hnp hnr => ?_, fun r pid ha => ?_⟩
+        · rw [hms dst]
+          refine hw.sig0Done dst (fun pid hp => ?_) (fun pid hr => ?_)
+          · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
+            · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
+              change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
+              rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+              rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ .r1Fence = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+            · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
+          · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
+            · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
+              change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
+              rw [atPC] at hr
+              rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ .r1Fence = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
+            · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
+        · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
+          rw [hpc] at ha
+          by_cases he : ringAgent r pid = (Who.ring rx pidx).agent
+          · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring r pid) he.symm)
+            apply hw.phaseVal rx pidx
+            change afterPhaseCur rx pidx (s.pc (Who.ring rx pidx).agent); rw [atPC]
+            exact ⟨.r1Fence, rfl, rfl, rfl⟩
           · rw [Function.update_of_ne he] at ha; exact hw.phaseVal r pid ha
       | r1Branch b =>
         cases b
@@ -1042,14 +1120,15 @@ theorem winv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} {x : Who
             · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
               · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
                 change PendR0C (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hp
-                rw [atPC] at hp; obtain ⟨s', hs', hg', -⟩ := hp
-                rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ (.r1Branch Bool.true) = _ from rfl) with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
+                rw [atPC] at hp; obtain ⟨s', hs', hg', hk'⟩ := hp
+                rcases ringGroup_stage_inj (peerFin dst) pidx hg' (show ringGroup _ _ (.r1Branch Bool.true) = _ from rfl) hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs'
               · exact hnp pid (by rw [PendR0, hpc, Function.update_of_ne he]; exact hp)
             · by_cases he : ringAgent (peerFin dst) pid = (Who.ring rx pidx).agent
               · obtain ⟨rfl, rfl⟩ := Who.ring.inj (Who.agent_inj (w := .ring rx pidx) (w' := .ring (peerFin dst) pid) he.symm)
                 change R0LastC (peerFin dst) pidx (s.pc (Who.ring (peerFin dst) pidx).agent) at hr
                 rw [atPC] at hr
-                rcases ringGroup_stage_inj (peerFin dst) pidx hr.1 (show ringGroup _ _ (.r1Branch Bool.true) = _ from rfl) with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1
+                rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩ <;>
+                  (rcases ringGroup_stage_inj (peerFin dst) pidx hr1 (show ringGroup _ _ (.r1Branch Bool.true) = _ from rfl) hr2.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
               · exact hnr pid (by rw [hpc, Function.update_of_ne he]; exact hr)
           · apply hphase_preserve (fun _ _ => by simp [Event.bump?])
             rw [hpc] at ha
@@ -1325,19 +1404,21 @@ theorem progress {keep : Bool} {w : CellWrites} {s : Config PC}
   -- Priority 3: any ring CTA waiting on a stage other than `r0Branch false` / `r1Wait` fires
   by_cases hringOther : ∃ r pid : Fin 2, ∃ sr : RPC, ∃ h k,
       sr ≠ .r0Branch Bool.false ∧ sr ≠ .r1Wait ∧
-      s.pc (ringAgent r pid) = some (.waiting h [] k) ∧ ringGroup r pid sr = some (h, [])
-  · obtain ⟨r, pid, sr, h, k, hne0, hne1, atPC, hrg⟩ := hringOther
+      s.pc (ringAgent r pid) = some (.waiting h [] k) ∧ ringGroup r pid sr = some (h, []) ∧
+      k = (stagesOf Bool.false (.ring r pid)).cont (.ring sr)
+  · obtain ⟨r, pid, sr, h, k, hne0, hne1, atPC, hrg, hk⟩ := hringOther
     have hcur := harr (.ring r pid); rw [show (Who.ring r pid).agent = ringAgent r pid from rfl, atPC] at hcur
-    obtain ⟨p, hgp, rfl, -⟩ := hcur
+    obtain ⟨p, hgp, hkeq, -⟩ := hcur
     have hp_eq : p = .ring sr := by
       cases p with
       | prod _ => cases hgp
       | ring sr' =>
-        rcases ringGroup_stage_inj r pid hgp hrg with rfl | ⟨_, h'⟩ | ⟨_, h'⟩
+        rcases ringGroup_stage_inj r pid hgp hrg (hkeq.symm.trans hk) with rfl | ⟨_, h'⟩ | ⟨_, h'⟩
         · rfl
         · exact (hne1 h').elim
         · exact (hne0 h').elim
     subst hp_eq
+    subst hkeq
     cases sr with
     | ready =>
       simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hrg; obtain ⟨rfl, -⟩ := hrg
@@ -1347,6 +1428,9 @@ theorem progress {keep : Bool} {w : CellWrites} {s : Config PC}
       obtain ⟨f, hf, -, -⟩ := ring_rmw0_group keep r pid
       rw [hf] at hgp; obtain ⟨rfl, -⟩ := Prod.mk.inj (Option.some.inj hgp)
       exact step_of_fire1 (x := .ring r pid) atPC hf hpend hw.noInit (.update _ _ _ f)
+    | r0Fence =>
+      simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hrg; obtain ⟨rfl, -⟩ := hrg
+      exact step_of_fire1 (x := .ring r pid) atPC rfl hpend hw.noInit (.fence _ _)
     | r0Branch b =>
       cases b
       · exact (hne0 rfl).elim
@@ -1364,6 +1448,9 @@ theorem progress {keep : Bool} {w : CellWrites} {s : Config PC}
       obtain ⟨f, hf, -, -⟩ := ring_rmw1_group keep r pid
       rw [hf] at hgp; obtain ⟨rfl, -⟩ := Prod.mk.inj (Option.some.inj hgp)
       exact step_of_fire1 (x := .ring r pid) atPC hf hpend hw.noInit (.update _ _ _ f)
+    | r1Fence =>
+      simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hrg; obtain ⟨rfl, -⟩ := hrg
+      exact step_of_fire1 (x := .ring r pid) atPC rfl hpend hw.noInit (.fence _ _)
     | r1Branch b =>
       cases b
       · cases hrg
@@ -1390,15 +1477,15 @@ theorem progress {keep : Bool} {w : CellWrites} {s : Config PC}
           have hsr : sr = .r0Branch Bool.false ∨ sr = .r1Wait := by
             by_contra hne
             push Not at hne
-            exact hringOther r pid sr h _ hne.1 hne.2 hpc hgp
+            exact hringOther r pid sr h _ hne.1 hne.2 hpc hgp rfl
           have hgp' : ringGroup r pid sr = some (h, []) := hgp
           refine ⟨?_, ?_⟩
-          · rw [PendR0, hpc]; rintro ⟨s', hs', hg', -⟩
+          · rw [PendR0, hpc]; rintro ⟨s', hs', hg', hk'⟩
             rcases hsr with rfl | rfl <;>
-              (rcases ringGroup_stage_inj r pid hg' hgp' with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs')
-          · rintro ⟨hg', -⟩
-            rcases hsr with rfl | rfl <;>
-              (rcases ringGroup_stage_inj r pid hg' hgp' with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1)
+              (rcases ringGroup_stage_inj r pid hg' hgp' hk'.symm with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hs')
+          · rintro (⟨hg', hk'⟩ | ⟨hg', hk'⟩) <;>
+              (rcases hsr with rfl | rfl <;>
+                (rcases ringGroup_stage_inj r pid hg' hgp' hk'.symm with h1 | ⟨h1, _⟩ | ⟨h1, _⟩ <;> cases h1))
   have hex_active : ∃ a, s.pc a ≠ none := by
     by_contra hall; push Not at hall
     exact hnc ⟨hall, by rw [hpend]; simp⟩
@@ -1421,7 +1508,7 @@ theorem progress {keep : Bool} {w : CellWrites} {s : Config PC}
         | ring sr =>
           have hsr : sr = .r0Branch Bool.false ∨ sr = .r1Wait := by
             by_contra hne; push Not at hne
-            exact hringOther dst pid sr h _ hne.1 hne.2 hpc hgp
+            exact hringOther dst pid sr h _ hne.1 hne.2 hpc hgp rfl
           have hsig1 : (s.mem.cell (symmSignalAddr dst dst)).readAs .nat = some 1 :=
             hw.sig0Done dst (fun pid' => (hnot_pre (peerFin dst) pid').1)
               (fun pid' => (hnot_pre (peerFin dst) pid').2)

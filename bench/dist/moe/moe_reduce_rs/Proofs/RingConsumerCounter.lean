@@ -170,6 +170,9 @@ theorem grp_writeAddr_cases {keep : Bool} {x : Who} {p : PC} {h : Emission} {t :
         simp only [List.mem_singleton] at he; subst he
         simp [writeAddr, rsRmwEvent] at hw; subst hw
         exact .inr (.inr (.inl ⟨r, pid, rfl, rfl, rfl⟩))
+      | r0Fence =>
+        simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
+        obtain ⟨rfl, rfl⟩ := hg; simp only [List.mem_singleton] at he; subst he; cases hw
       | r0Branch last =>
         cases last
         · simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
@@ -193,6 +196,9 @@ theorem grp_writeAddr_cases {keep : Bool} {x : Who} {p : PC} {h : Emission} {t :
         simp only [List.mem_singleton] at he; subst he
         simp [writeAddr, rsRmwEvent] at hw; subst hw
         exact .inr (.inr (Or.inr <| by exact .inr (.inl ⟨r, pid, rfl, rfl, rfl⟩)))
+      | r1Fence =>
+        simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
+        obtain ⟨rfl, rfl⟩ := hg; simp only [List.mem_singleton] at he; subst he; cases hw
       | r1Branch last =>
         cases last
         · cases hg
@@ -234,7 +240,7 @@ def isPreR0 : RPC → Bool
 
 /-- Whether an `RPC` stage is before or at round 1's `rs_counter` RMW. -/
 def isPreR1 : RPC → Bool
-  | .ready | .r0ComputePub | .r0Branch _ | .r1Wait | .r1PhaseArr | .r1PhaseWait | .r1ComputePub => Bool.true
+  | .ready | .r0ComputePub | .r0Fence | .r0Branch _ | .r1Wait | .r1PhaseArr | .r1PhaseWait | .r1ComputePub => Bool.true
   | _ => Bool.false
 
 /-- Whether a ring CTA `(r, pid)` has not yet fired its round-0 `rs_counter` RMW. -/
@@ -323,7 +329,7 @@ private theorem ringGroup_r0_ne_other (r pid : Fin 2) {s : RPC} {h : Emission} {
     have hev := congrArg (fun x => x.1.event) (Option.some.inj hs2)
     simp only [rsRmwEvent, Event.access.injEq, rsCounterAddr, Addr.mk.injEq] at hev
     fin_cases r <;> simp [peerOf] at hev
-  | ready | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Branch _ | done | stuck =>
+  | ready | r0Fence | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | r1Branch _ | done | stuck =>
     try (rename_i last; cases last)
     all_goals simp [ringGroup, rsRmwEvent] at hs2
 
@@ -342,7 +348,7 @@ private theorem ringGroup_r1_ne_other (r pid : Fin 2) {s : RPC} {h : Emission} {
     have hev := congrArg (fun x => x.1.event) (Option.some.inj hs2)
     simp only [rsRmwEvent, Event.access.injEq, rsCounterAddr, Addr.mk.injEq] at hev
     fin_cases r <;> simp [peerOf] at hev
-  | ready | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Branch _ | done | stuck =>
+  | ready | r0Fence | r0Branch _ | r1Wait | r1PhaseArr | r1PhaseWait | r1Fence | r1Branch _ | done | stuck =>
     try (rename_i last; cases last)
     all_goals simp [ringGroup, rsRmwEvent] at hs2
 
@@ -363,8 +369,20 @@ private theorem ringGroup_eq_stage (r pid : Fin 2) {s s' : RPC} {h : Emission} {
 
 private theorem ringGroup_eq_stage1 (r pid : Fin 2) {s s' : RPC} {h : Emission} {t : List Emission}
     (hs1 : ringGroup r pid s = some (h, t)) (hs2 : ringGroup r pid s' = some (h, t))
+    (hk : (stagesOf Bool.false (.ring r pid)).cont (.ring s) = (stagesOf Bool.false (.ring r pid)).cont (.ring s'))
     (hpre : isPreR1 s = Bool.true) (hpre' : isPreR1 s' = Bool.false) : False := by
   cases s' <;> simp [isPreR1] at hpre'
+  · simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hs2
+    obtain ⟨rfl, rfl⟩ := hs2
+    cases s <;> simp [isPreR1] at hpre
+    all_goals (try rename_i last2; cases last2)
+    all_goals try (simp [ringGroup] at hs1; done)
+    · obtain ⟨f', hf', -, -⟩ := ring_rmw0_group Bool.false r pid
+      change ringGroup r pid .r0ComputePub = _ at hf'; rw [hf'] at hs1; simp [rsRmwEvent] at hs1
+    · have hc := congrFun hk []
+      simp [stagesOf, ringPC, localStages, ringCont] at hc
+    · obtain ⟨f', hf', -, -⟩ := ring_rmw1_group Bool.false r pid
+      change ringGroup r pid .r1ComputePub = _ at hf'; rw [hf'] at hs1; simp [rsRmwEvent] at hs1
   · rename_i last; cases last
     · cases hs2
     · simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hs2
@@ -550,15 +568,16 @@ private theorem cinv_step_seg {keep : Bool} {s u : Config PC} {x : Who} {p : PC}
             · simp [ringGroup] at hgp
             · simp [ringGroup] at hgp
             · simp [ringGroup] at hgp
+            · simp [ringGroup] at hgp
             · obtain ⟨f, hf, -, -⟩ := ring_rmw1_group Bool.false r pid
               change ringGroup r pid .r1ComputePub = _ at hf; rw [hf] at hgp; cases hgp
           simp [PendR1C, grpOf, hgp, fixedNext, Next.cursor, hnr]
         | some ht =>
           simp only [grpOf, hgp, fixedNext, Next.cursor, PendR1C]
           constructor
-          · rintro ⟨s', hs', hg', -⟩
+          · rintro ⟨s', hs', hg', hk'⟩
             cases hpre : isPreR1 rs
-            · exact (ringGroup_eq_stage1 r pid hg' hgp hs' hpre).elim
+            · exact (ringGroup_eq_stage1 r pid hg' hgp (hk'.symm.trans (ringCont_eq keep r pid (.ring rs))) hs' hpre).elim
             · rfl
           · intro hpre
             exact ⟨rs, hpre, hgp, ringCont_eq keep r pid (.ring rs)⟩
@@ -825,7 +844,7 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
         have hlt2 : countR0 s rx < 2 := hflip.2
         have hval : countR0 s rx = 0 ∨ countR0 s rx = 1 := by omega
         have hnext_ok : (stagesOf keep (.ring rx pidx)).cont (.ring .r0ComputePub) vs =
-            .ring (.r0Branch (decide (countR0 s rx = 1))) := by
+            .ring (if countR0 s rx = 1 then .r0Fence else .r0Branch Bool.false) := by
           rw [hvs, hcnt]
           rcases hval with h0 | h1
           · rw [h0]; simp [stagesOf, ringPC, localStages, ringCont, lastVal]
@@ -838,7 +857,9 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
             cases hx'
             rw [show ringAgent rx pidx = (Who.ring rx pidx).agent from rfl, Function.update_self, hnext_ok]
             rw [PendR1, show ringAgent rx pidx = (Who.ring rx pidx).agent from rfl, atPC]
-            simp only [PendR1C, isPreR1, true_iff]
+            have hpre_next : isPreR1 (if countR0 s rx = 1 then .r0Fence else .r0Branch Bool.false) = Bool.true := by
+              split <;> rfl
+            simp only [PendR1C, hpre_next, true_iff]
             exact ⟨.r0ComputePub, rfl, hf, rfl⟩
           · rw [Function.update_of_ne he]; rfl
         refine ⟨?_, ?_, ?_, ?_, ?_⟩
@@ -869,7 +890,7 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
           rw [hpc] at hq
           by_cases he : y.agent = (Who.ring rx pidx).agent
           · rw [he, Function.update_self, hnext_ok] at hq
-            cases hq; simp [IsStuck]
+            cases hq; split <;> simp [IsStuck]
           · rw [Function.update_of_ne he] at hq; exact hc.noStuck y q hq
       · by_cases hr1 : rs = .r1ComputePub
         · subst hr1
@@ -898,7 +919,7 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
           have hlt2 : countR1 s rx < 2 := hflip.2
           have hval : countR1 s rx = 0 ∨ countR1 s rx = 1 := by omega
           have hnext_ok : (stagesOf keep (.ring rx pidx)).cont (.ring .r1ComputePub) vs =
-              .ring (.r1Branch (decide (countR1 s rx = 1))) := by
+              .ring (if countR1 s rx = 1 then .r1Fence else .r1Branch Bool.false) := by
             rw [hvs, hcnt]
             rcases hval with h0 | h1
             · rw [h0]; simp [stagesOf, ringPC, localStages, ringCont, lastVal]
@@ -911,7 +932,9 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
               cases hx'
               rw [show ringAgent rx pidx = (Who.ring rx pidx).agent from rfl, Function.update_self, hnext_ok]
               rw [PendR0, show ringAgent rx pidx = (Who.ring rx pidx).agent from rfl, atPC]
-              simp only [PendR0C, isPreR0, Bool.false_eq_true, false_iff]
+              have hpre_next : isPreR0 (if countR1 s rx = 1 then .r1Fence else .r1Branch Bool.false) = Bool.false := by
+                split <;> rfl
+              simp only [PendR0C, hpre_next, Bool.false_eq_true, false_iff]
               rintro ⟨s', hs', hg', -⟩
               exact ringGroup_eq_stage rx pidx (s' := .r1ComputePub) hg' hf hs' rfl
             · rw [Function.update_of_ne he]; rfl
@@ -943,7 +966,7 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
             rw [hpc] at hq
             by_cases he : y.agent = (Who.ring rx pidx).agent
             · rw [he, Function.update_self, hnext_ok] at hq
-              cases hq; simp [IsStuck]
+              cases hq; split <;> simp [IsStuck]
             · rw [Function.update_of_ne he] at hq; exact hc.noStuck y q hq
         · -- All other ring groups (`rs ≠ .r0ComputePub`, `rs ≠ .r1ComputePub`)
           have hcell_c : ∀ r : Fin 2, final.mem.cell (counterAddr r) = s.mem.cell (counterAddr r) := fun r =>
@@ -978,6 +1001,8 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
               · simp only [ringCont, isPreR0, true_iff]; exact ⟨.ready, rfl, hgp, rfl⟩
               · exact (hr0 rfl).elim
               · simp only [ringCont, isPreR0, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
+                exact ringGroup_eq_stage rx pidx (s' := .r0Fence) hg' hgp hs' rfl
+              · simp only [ringCont, isPreR0, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
                 exact ringGroup_eq_stage rx pidx (s' := .r0Branch Bool.false) hg' hgp hs' rfl
               · simp only [ringCont, isPreR0, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
                 exact ringGroup_eq_stage rx pidx (s' := .r0Branch Bool.true) hg' hgp hs' rfl
@@ -988,6 +1013,8 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
               · simp only [ringCont, isPreR0, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
                 exact ringGroup_eq_stage rx pidx (s' := .r1PhaseWait) hg' hgp hs' rfl
               · exact (hr1 rfl).elim
+              · simp only [ringCont, isPreR0, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
+                exact ringGroup_eq_stage rx pidx (s' := .r1Fence) hg' hgp hs' rfl
               · cases hgp
               · simp only [ringCont, isPreR0, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
                 exact ringGroup_eq_stage rx pidx (s' := .r1Branch Bool.true) hg' hgp hs' rfl
@@ -1005,15 +1032,18 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
               cases rs <;> (try rename_i last; cases last)
               · simp only [ringCont, isPreR1, true_iff]; exact ⟨.ready, rfl, hgp, rfl⟩
               · exact (hr0 rfl).elim
+              · simp only [ringCont, isPreR1, true_iff]; exact ⟨.r0Fence, rfl, hgp, rfl⟩
               · simp only [ringCont, isPreR1, true_iff]; exact ⟨.r0Branch Bool.false, rfl, hgp, rfl⟩
               · simp only [ringCont, isPreR1, true_iff]; exact ⟨.r0Branch Bool.true, rfl, hgp, rfl⟩
               · simp only [ringCont, isPreR1, true_iff]; exact ⟨.r1Wait, rfl, hgp, rfl⟩
               · simp only [ringCont, isPreR1, true_iff]; exact ⟨.r1PhaseArr, rfl, hgp, rfl⟩
               · simp only [ringCont, isPreR1, true_iff]; exact ⟨.r1PhaseWait, rfl, hgp, rfl⟩
               · exact (hr1 rfl).elim
+              · simp only [ringCont, isPreR1, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', hk'⟩
+                exact ringGroup_eq_stage1 rx pidx (s' := .r1Fence) hg' hgp hk'.symm hs' rfl
               · cases hgp
-              · simp only [ringCont, isPreR1, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', -⟩
-                exact ringGroup_eq_stage1 rx pidx (s' := .r1Branch Bool.true) hg' hgp hs' rfl
+              · simp only [ringCont, isPreR1, Bool.false_eq_true, false_iff]; rintro ⟨s', hs', hg', hk'⟩
+                exact ringGroup_eq_stage1 rx pidx (s' := .r1Branch Bool.true) hg' hgp hk'.symm hs' rfl
               · cases hgp
               · cases hgp
             · rw [Function.update_of_ne he]; rfl
@@ -1042,7 +1072,9 @@ private theorem cinv_step_fire {keep : Bool} {w : CellWrites} {s u : Config PC} 
               · simp [stagesOf, ringPC, localStages, ringCont] at hq; subst hq; simp [IsStuck]
               · simp [stagesOf, ringPC, localStages, ringCont] at hq; subst hq; simp [IsStuck]
               · simp [stagesOf, ringPC, localStages, ringCont] at hq; subst hq; simp [IsStuck]
+              · simp [stagesOf, ringPC, localStages, ringCont] at hq; subst hq; simp [IsStuck]
               · exact (hr1 rfl).elim
+              · simp [stagesOf, ringPC, localStages, ringCont] at hq; subst hq; simp [IsStuck]
               · simp [stagesOf, ringPC, localStages, ringCont] at hq; subst hq; simp [IsStuck]
             · rw [Function.update_of_ne he] at hq; exact hc.noStuck y q hq
 
