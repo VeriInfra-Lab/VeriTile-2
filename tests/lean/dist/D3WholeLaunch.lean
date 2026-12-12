@@ -3,24 +3,29 @@ import tests.lean.dist.FetchAddObservation
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # Public Client for D3 (`all_to_all_vdev_2d_offset_inter_node`) Compiled-Slice Lowered Whole Launch (`#1534`)
+/-! # Public Client for D3 (`all_to_all_vdev_2d_offset_inter_node`) Compiled Slices & Primitive-Body Model Launch (`#1534`)
 
 Exercises ONLY public exports (**zero `open private`**) of:
-- `Proofs/RepairedSourceCuts.lean` (verbatim compiled C1–C15 repaired source slices + per-step
-  `agentProgramLocal` cursor lowerings + 17-entry C1–C15/H1–H2 map)
-- `Proofs/RepairedSourceLaunch.lean` (`D3HostLaunch`, `D3HostLaunch2x2` with explicit
-  `hnnodes : nnodes ≥ 1`, `repairedSliceLaunch`, `repairedSliceDropRelayLaunch`)
-- `Proofs/RepairedSourceCorresp.lean` (unconditional 7-field `SoundLaunch`, `DRF`, `¬ Fault`,
-  `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, P8, C8, `ImplementsAll` against signed S7
-  `AllToAllV p.compactLayout` per expert)
-- `Proofs/RepairedSourceNegative.lean` (must-fail C4 drop-relay launch control + compiled C2
+- `Proofs/RepairedSourceCuts.lean` (14 compiled repaired source slices: 11 verbatim + 3 specialized,
+  with `flatEvents` lowering lemmas on 10 of the 14; plus single-call primitive bodies re-expressing
+  `ForwardingNoIntraBar` step by step and a 17-entry documentation map)
+- `Proofs/RepairedSourceLaunch.lean` (`D3HostLaunch`, `D3HostLaunch2x2` carrying `hnnodes : nnodes ≥ 1`
+  — discharged at fixed `nnodes = 2` and unused by the proofs — and `repairedSliceLaunch` /
+  `repairedSliceDropRelayLaunch`, which re-express `fwdNoIntraBarLaunch` with single-call primitive
+  bodies chosen from model step kinds and `Params`)
+- `Proofs/RepairedSourceCorresp.lean` (model-level transfer via `SliceSim`: unconditional 7-field
+  `SoundLaunch`, `DRF`, `¬ Fault`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, P8, C8,
+  `ImplementsAll` against signed S7 `AllToAllV p.compactLayout` per expert)
+- `Proofs/RepairedSourceNegative.lean` (launch-level C4 drop-relay control + syntactic compiled C2
   drop-quiet slice control)
 
 ## Honest Scope Boundary
-All communication, synchronization, zeroing, forwarding, waiting, and barrier slices of
-`all_to_all_vdev_2d_offset_inter_node_fixed.py` are compiled through the real `triton_dist`
-frontend (`agentProgramLocal` / `Cursor.prepare` / `Cursor.resume`). Whole-entry root elaboration
-of `SourceCasesFixed.lean.in` awaits `#1476` step 2. -/
+This client covers model-level evidence only: no theorem connects the 14 compiled source slices to
+`repairedSliceLaunch` (the launch differs from the source in four ways: `ADD 1`/`GE 1` vs `SET 1`/`EQ 1`
+forward signal, 8 split meta words vs one `exchange_meta_signal` counter `EQ 2 * world_size`, invented
+signal regions vs single `signal_pad`, and block-level vs warp-level metadata put). `#1534` acceptance
+sentence 1 (building the launch from the lowered source bodies, and whole-entry root elaboration of
+`SourceCasesFixed.lean.in` pending `#1476` step 2) remains open. -/
 
 namespace VeriTile.Tests.Dist.D3WholeLaunch
 

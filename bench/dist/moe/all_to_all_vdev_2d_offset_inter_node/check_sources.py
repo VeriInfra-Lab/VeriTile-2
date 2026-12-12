@@ -892,7 +892,7 @@ def main():
     neg_lean = (HERE / "Proofs/RepairedSourceNegative.lean").read_text()
     slice_count = check_repaired_slices(fixed, cuts_lean, neg_lean)
     slice_controls = repaired_slice_controls(fixed, cuts_lean, neg_lean)
-    print(f"Compiled repaired slices (#1534): {slice_count} verbatim slices in Proofs/RepairedSourceCuts.lean "
+    print(f"Compiled repaired slices (#1534): {slice_count} compiled slices (11 verbatim + 3 specialized) in Proofs/RepairedSourceCuts.lean "
           f"(plus C2 negative control hop1PushTailNoQuietSlice in Proofs/RepairedSourceNegative.lean) match "
           f"all_to_all_vdev_2d_offset_inter_node_fixed.py; {slice_controls} slice rejection controls rejected.")
 

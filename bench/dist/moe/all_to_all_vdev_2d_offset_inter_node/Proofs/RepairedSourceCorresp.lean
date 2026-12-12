@@ -5,21 +5,28 @@ import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSource
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # D3 Compiled-Slice Correspondence & Whole-Bundle Verification (`#1534`)
+/-! # D3 Primitive-Body Launch Correspondence & Model-Level Bundle Transfer (`#1534`)
 
-This module establishes the bidirectional lockstep simulation `SliceSim` between the compiled
-`triton_dist` slice-lowered launch `repairedSliceLaunchCore dropRelay K reach p w` (built over
-`VeriTile.Staging.Dist.agentProgramLocal` on the compiled C1–C15 `Cursor`s from
-`RepairedSourceCuts.lean`) and `ForwardingNoIntraBar.fwdNoIntraBarLaunch` /
-`fwdNoIntraBarDropRelayWaitLaunch`.
+This module establishes the bidirectional lockstep simulation `SliceSim` between
+`repairedSliceLaunchCore dropRelay K reach p w` (`ForwardingNoIntraBar.fwdNoIntraBarLaunch`
+re-expressed step by step with single-call front-end primitive bodies chosen from the model's
+step kinds and `Params` via `VeriTile.Staging.Dist.agentProgramLocal`) and
+`ForwardingNoIntraBar.fwdNoIntraBarLaunch` / `fwdNoIntraBarDropRelayWaitLaunch`.
+
+**Scope note:** This transfers `ForwardingNoIntraBar`'s model-level bundle to the primitive-body
+re-expression; no theorem connects the 14 compiled source slices (`RepairedSourceCuts.lean` §1) to
+`repairedSliceLaunchCore` (the launch differs from the source in four ways: `ADD 1`/`GE 1` vs
+`SET 1`/`EQ 1` forward signal, 8 split meta words vs one `exchange_meta_signal` counter
+`EQ 2 * world_size`, invented separate signal regions vs single `signal_pad`, and block-level vs
+warp-level metadata put). `#1534` acceptance sentence 1 remains open.
 
 Using `SliceSim` (with zero `CountingEdge`s, zero `intraBar`, and zero trust assumptions):
 1. **Unconditional 7-field `SoundLaunch`** (`repairedSliceLaunchCore_sound`, `repairedSliceLaunch_sound`,
    `repairedSliceDropRelayLaunch_sound`), including M2 `RosterDiscipline` on `peBar` and `gridBar 0..3`.
 2. **Full judgment bundle on `repairedSliceLaunch K reach p w`** under `D3HostLaunch2x2` (carrying
-   the owner-accepted plain hypothesis `hnnodes : nnodes ≥ 1`, host-checked H1/H2/signal/coop bounds,
-   `MAJOR_ALIGN = 1`, and `p.FitsRelay`) and `ValidInit p init`, for arbitrary `reach : ShmemReach`
-   (including the headline `reach = .ownRank`):
+   the owner-accepted plain hypothesis `hnnodes : nnodes ≥ 1` and host bounds, which are discharged
+   at fixed `nnodes = 2` and unused by the proofs — only `host.fitsRelay` is used) and
+   `ValidInit p init`, for arbitrary `reach : ShmemReach` (including the headline `reach = .ownRank`):
    - `repairedSlice_drf` (`DRF`)
    - `repairedSlice_no_fault` (`¬ Fault`)
    - `repairedSlice_safe` (`Safe`)
@@ -29,8 +36,7 @@ Using `SliceSim` (with zero `CountingEdge`s, zero `intraBar`, and zero trust ass
    - `repairedSlice_c8_zeroing_shmem_only` (C8 shmem-only zeroing)
    - `repairedSlice_post` & `repairedSlice_implements_all` (against `Postcondition`, which includes
      signed S7 `AllToAllV p.compactLayout (inputTensor p init) (outputTensor p final.mem)` per expert)
-   - `repairedSlice_sequential_two_launch_reuse` (`K = 2` consecutive launch reuse)
--/
+   - `repairedSlice_two_launch_reuse` (`K = 2` consecutive launch reuse) -/
 
 namespace VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceCorresp
 open VeriTile.Dist VeriTile.Triton

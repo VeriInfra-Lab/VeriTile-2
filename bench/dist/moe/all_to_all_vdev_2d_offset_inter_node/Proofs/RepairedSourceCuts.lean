@@ -30,44 +30,60 @@ Every communication, synchronization, zeroing, forwarding, waiting, and pull blo
 in `all_to_all_vdev_2d_offset_inter_node_fixed.py` **already elaborates cleanly** through the
 real `triton_dist` frontend (`with_triton_signature ... in triton { ... }`) in isolation:
 
-1. **Verbatim repaired source slices (checked against `all_to_all_vdev_2d_offset_inter_node_fixed.py`
-   by `check_sources.py`):**
-   - `c8ZeroSlice` (C8, fixed L147–150): thread-0 `signal_op(..., 0, NVSHMEM_SIGNAL_SET, rank)` loops
-     zeroing `signal_pad + 0..nnodes` and `fwd_signal + 0..local_world_size - 1` (zero plain stores).
-   - `openPeBarSlice` (C8, fixed L153–154): `quiet()` + `barrier_all_block()`.
-   - `gr1Slice` (C1, fixed L190–192): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="gl")`.
-   - `metaExchangeSlice` (fixed L197–215): warp `putmem_signal_nbi_warp` loop for `recv_splits` and `recv_offsets`.
-   - `hop1PushTailSlice` (C2, fixed L239–249): `membar("gl")` + `quiet()` + `fence()` + `signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)`.
-   - `hop1PutSlice` (C10, fixed L217–238, `rank_in_row = True`, 2-CTA/PE `range(splits_per_node)`):
-     Hop-1 `putmem_nbi_block` into `transfer_buffer` plus the two C10 descriptor puts (`relay_splits`, `relay_offsets`).
-   - `c3MetaWaitSlice` (C3, fixed L254): `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
-   - `c4RelayWaitSlice` (C4, fixed L289–290): `for relay_src_node in range(nnodes): signal_wait_until(per_node_data_signal + relay_src_node, NVSHMEM_CMP_GE, num_pid - 1)`.
-   - `c11FwdPutSlice` (C11, fixed L291–301): Hop-2 `putmem_nbi_block` loop from `transfer_buffer` to each same-node reader's `fwd_buffer`, loading `relay_splits`/`relay_offsets`.
-   - `c11QuietSignalSlice` (C11, fixed L302–311): `quiet()` + `for fwd_local_rank in range(local_world_size): signal_op(fwd_signal + local_rank, 1, NVSHMEM_SIGNAL_SET, ...)`.
-   - `gr2Slice` (C5, fixed L312–314): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="sys")`.
-   - `c12C14WaitsSlice` (C12 + C14, fixed L318–320, with C6 peer poll deleted): `for fwd_relay in range(local_world_size): signal_wait_until(fwd_signal + fwd_relay, NVSHMEM_CMP_EQ, 1)` + `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
-   - `c13PullSlice` (C13, fixed L322–341, `rank_in_row = True`): own-rank `getmem_block` loop reading `fwd_buffer` on PE `rank` into local `output`.
-   - `closeBarSlice` (C7, fixed L345–348): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `if pid == 0: barrier_all_block()`.
+1. **Compiled repaired source slices (11 verbatim + 3 specialized; checked against
+   `all_to_all_vdev_2d_offset_inter_node_fixed.py` by `check_sources.py` with 3 rejection controls):**
+   - Verbatim slices (11):
+     - `c8ZeroSlice` (C8, fixed L147–150): thread-0 `signal_op(..., 0, NVSHMEM_SIGNAL_SET, rank)` loops
+       zeroing `signal_pad + 0..nnodes` and `fwd_signal + 0..local_world_size - 1` (zero plain stores).
+     - `openPeBarSlice` (C8, fixed L153–154): `quiet()` + `barrier_all_block()`.
+     - `gr1Slice` (C1, fixed L190–192): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="gl")`.
+     - `hop1PushTailSlice` (C2, fixed L239–249): `membar("gl")` + `quiet()` + `fence()` + `signal_op(per_node_data_signal + node_id, 1, NVSHMEM_SIGNAL_ADD, tgt_relay)`.
+     - `c3MetaWaitSlice` (C3, fixed L254): `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
+     - `c4RelayWaitSlice` (C4, fixed L289–290): `for relay_src_node in range(nnodes): signal_wait_until(per_node_data_signal + relay_src_node, NVSHMEM_CMP_GE, num_pid - 1)`.
+     - `c11FwdPutSlice` (C11, fixed L291–301): Hop-2 `putmem_nbi_block` loop from `transfer_buffer` to each same-node reader's `fwd_buffer`, loading `relay_splits`/`relay_offsets`.
+     - `c11QuietSignalSlice` (C11, fixed L302–311): `quiet()` + `for fwd_local_rank in range(local_world_size): signal_op(fwd_signal + local_rank, 1, NVSHMEM_SIGNAL_SET, ...)`.
+     - `gr2Slice` (C5, fixed L312–314): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `membar(scope="sys")`.
+     - `c12C14WaitsSlice` (C12 + C14, fixed L318–320, with C6 peer poll deleted): `for fwd_relay in range(local_world_size): signal_wait_until(fwd_signal + fwd_relay, NVSHMEM_CMP_EQ, 1)` + `signal_wait_until(signal_pad, NVSHMEM_CMP_EQ, 2 * world_size)`.
+     - `closeBarSlice` (C7, fixed L345–348): `quiet()` + `barrier_on_this_grid(grid_barrier_signal, True)` + `if pid == 0: barrier_all_block()`.
+   - Specialized slices (3, checked via named substitutions in `check_sources.py`:
+     `exchange_meta_signal -> signal_pad`, `range(pid - 1, splits_per_node, num_pid - 1) -> range(splits_per_node)`,
+     and resolved `rank_in_row` ternaries):
+     - `metaExchangeSlice` (fixed L197–215): warp `putmem_signal_nbi_warp` loop for `recv_splits` and `recv_offsets`.
+     - `hop1PutSlice` (C10, fixed L217–238): Hop-1 `putmem_nbi_block` into `transfer_buffer` plus the two C10 descriptor puts (`relay_splits`, `relay_offsets`).
+     - `c13PullSlice` (C13, fixed L322–341): own-rank `getmem_block` loop reading `fwd_buffer` on PE `rank` into local `output`.
    - Zero `barrier_all_intra_node_atomic_cas_block` anywhere (C15).
+   - **Lowering coverage:** 10 of the 14 slices have kernel-checked `flatEvents` lowering lemmas
+     (`verbatim_*_lowers`); the other 4 (`hop1PutSlice`, `metaExchangeSlice`, `c11FwdPutSlice`,
+     `c13PullSlice`) elaborate through the front end without `flatEvents` lowering lemmas here.
 
-2. **Per-step compiled `triton_dist` slice cursors for `repairedSliceLaunch` (`agentProgramLocal`):**
-   Every one of the `59` `metaCta r` steps and `27` `pushCta r` steps of the no-`intraBar`
-   forwarding protocol (`ForwardingNoIntraBar.fwdNoIntraBarLaunch`) is backed by a real compiled
-   `triton_dist` `Body` + `Cursor` (`metaStepCursor`, `pushStepCursor`), proved `Cursor.ReadFree`,
-   `Cursor.ValidWork`, and lowering via `agentProgramLocal` to the exact `Emission` of
-   `metaNoIntraRepStep` / `pushRepStep`.
+2. **Primitive-body re-expression of `ForwardingNoIntraBar.fwdNoIntraBarLaunch` (§3, `metaStepCursor` / `pushStepCursor`):**
+   Every one of the `59` `metaCta r` steps and `27` `pushCta r` steps of the abstract model
+   `ForwardingNoIntraBar.fwdNoIntraBarLaunch` is re-expressed using single-call front-end primitive
+   bodies (`stepSignalSet0Body`, `stepSignalAdd1Body`, `stepSignalWaitGe1Body`, `stepPutNbiBody`,
+   `stepPutSignalNbiBody`, `stepQuietBody`, etc.) chosen by matching on `metaNoIntraStepKind` /
+   `pushStepKind` with offsets computed in Lean from `Params`, and proved `Cursor.ReadFree`,
+   `Cursor.ValidWork`, and matching `metaNoIntraRepStep` / `pushRepStep` via `agentProgramLocal`.
+   **Important:** No theorem here connects the 14 compiled source slices (or `verbatim_*_lowers`)
+   to `metaStepCursor` / `pushStepCursor` or to `repairedSliceLaunch`. `repairStepMap` is a
+   documentation table of strings and step indices (`#guard length == 17` and C15-empty).
 
-3. **Explicit scope limits (no overclaiming):**
-   - Whole-entry root elaboration of `SourceCasesFixed.lean.in` still awaits `#1476` step 2.
+3. **Explicit divergences and scope limits (`#1534` acceptance sentence 1 remains open):**
+   - The launch's primitive step bodies differ from the compiled source slices in four ways:
+     (a) forward signal is `ADD 1` / wait `GE 1` in the launch vs. `SET 1` / `EQ 1` in the source
+         (`verbatim_c11QuietSignal_lowers`, `verbatim_c12C14Waits_lowers`);
+     (b) metadata signal is 8 split per-sender words waited `GE 1` in the launch vs. one
+         `exchange_meta_signal` counter waited `EQ 2 * world_size` in the source;
+     (c) signal/staging regions `meta_signal`, `relay_signal`, `fwd_signal`, `recv_splits`,
+         `recv_offsets` in the launch do not exist in the source (which uses a single `signal_pad`
+         with offsets);
+     (d) metadata put is block-level `putmem_signal_nbi_block` in the launch vs. warp-level
+         `putmem_signal_nbi_warp` in the source.
+   - This work is model-level evidence (not the lowered repaired entry); `#1534` acceptance sentence 1
+     (deriving the launch from the lowered repaired source bodies, and whole-entry elaboration of
+     `SourceCasesFixed.lean.in` pending `#1476` step 2) remains open.
    - Local metadata scans (`buildMetaSeg`, `computeOutMetaSeg`) and local copy segments
      (`readMetaForPushSeg`, `localCopySeg`) remain abstract segments because the scan helper's
      warp shuffles are unspecified under M7 and `#1476` step 2 is pending.
-   - As in `ForwardingNoIntraBar`, `repairedSliceLaunch` splits `exchange_meta_signal` into 8
-     per-`(sender, kind)` words (zero `CountingEdge`s, since `HB.lean` Q1 (b) ends release sequences
-     at `.shmem` adds), models `metaCta` as a block agent rather than warp `putmem_signal_nbi_warp`,
-     and uses per-launch staging regions for `K ≥ 2`. The verbatim single-counter `metaExchangeSlice`,
-     `c3MetaWaitSlice`, `c12C14WaitsSlice`, and `c11QuietSignalSlice` (with `SET 1` / `EQ 1`) are
-     all compiled and kernel-checked alongside in Section 1.
 -/
 
 namespace VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceCuts

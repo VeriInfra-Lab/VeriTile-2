@@ -5,7 +5,7 @@ import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSource
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # D3 Compiled-Slice Lowered Launch & Host Launch Contract (`#1534`)
+/-! # D3 Primitive-Body Launch Re-expression of `ForwardingNoIntraBar` & Host Launch Contract (`#1534`)
 
 This module defines:
 1. **`D3HostLaunch`** (matching D6's `HostLaunch` pattern in `allgather_group_gemm/Proofs/Grid.lean`):
@@ -13,15 +13,19 @@ This module defines:
    `profiling = false`) together with the explicit unchecked host premises — including the
    owner-accepted plain hypothesis `hnnodes : nnodes ≥ 1` (until `#1476` lands its named form),
    `localWorldSize > 0`, `numPid ≥ 2`, `MAJOR_ALIGN = 1`, `rank_in_row = true`, `has_input_off = false`.
-2. **`repairedSliceLaunchCore`** (instantiated as `repairedSliceLaunch` for the repaired protocol
-   and `repairedSliceDropRelayLaunch` for the must-fail control dropping the C4 relay-signal waits):
-   a `Launch Nat` whose every communication, synchronization, zeroing, forwarding, waiting, and
-   barrier transition is executed by `VeriTile.Staging.Dist.agentProgramLocal` on the compiled
-   repaired `triton_dist` slice `Cursor`s from `RepairedSourceCuts.lean` (`metaStepCursor` /
-   `pushStepCursor`), with the 4 local metadata-scan / data-copy compute boundaries supplied by
-   `ForwardingModel`'s local segments (`buildMetaSeg`, `computeOutMetaSeg`, `readMetaForPushSeg`,
-   `localCopySeg`), and with `fwdNoIntraBarRoster` (ONLY `peBar` and `gridBar 0..3`; zero `intraBar`).
-3. **Direct transition & segment characterization lemmas:**
+   **Note on `D3HostLaunch2x2`:** `D3HostLaunch2x2` fixes `nnodes = 2`, so `hnnodes` is discharged
+   as `2 ≥ 1` (`by omega`) and the other `D3HostLaunch` fields are closed by `rfl` / `le_refl` in
+   `D3HostLaunch2x2.canonical`. `hnnodes` (and those host fields) are carried in the host record and
+   not used by the bundle proofs at this fixed 2×2 geometry (which use only `host.fitsRelay`).
+2. **`repairedSliceLaunchCore`** (instantiated as `repairedSliceLaunch` and
+   `repairedSliceDropRelayLaunch` — note: despite its name, this launch is **not** lowered from the
+   repaired source; it is `ForwardingNoIntraBar.fwdNoIntraBarLaunch` re-expressed step by step with
+   single-call front-end primitive bodies chosen from `metaNoIntraStepKind` / `pushStepKind` and
+   `Params`): a `Launch Nat` running `VeriTile.Staging.Dist.agentProgramLocal` on `metaStepCursor` /
+   `pushStepCursor`, with the 4 local compute boundaries supplied by `ForwardingModel`'s abstract
+   segments (`buildMetaSeg`, `computeOutMetaSeg`, `readMetaForPushSeg`, `localCopySeg`) and
+   `fwdNoIntraBarRoster` (ONLY `peBar` and `gridBar 0..3`; zero `intraBar`).
+3. **Direct transition & segment characterization lemmas (by construction against the model):**
    - `repairedSliceLaunchCore_next_eq`: proves that for every agent `a`, every `pc : Nat`, and every
      `σ : DistState`, `(repairedSliceLaunchCore dropRelay K reach p w).program a |>.next pc σ` is
      **identical** to `fwdNoIntraBarLaunch` / `fwdNoIntraBarDropRelayWaitLaunch`.
@@ -30,17 +34,27 @@ This module defines:
      compute segment or is a `PureRegSeg` (`reads = ∅`, `writes = ∅`, total `run` preserving
      `σ.cell` and `σ.numRanks`).
 
-## Explicit Scope Boundary (No Overclaiming)
+## Explicit Scope Boundary & Divergences from the Compiled Source Slices
 
-- This lowered launch compiles and executes **every communication/synchronization/zeroing/wait
-  slice** of `all_to_all_vdev_2d_offset_inter_node_fixed.py` through the real `triton_dist`
-  frontend (`agentProgramLocal` / `Cursor.prepare` / `Cursor.resume`).
-- Whole-entry root elaboration of `SourceCasesFixed.lean.in` still awaits `#1476` step 2
-  (current probe on `main@2264c1954`: `<stdin>:45:26: error: distributed source requires stable actuals`).
+- **No theorem links the 14 compiled source slices (or `verbatim_*_lowers` in `RepairedSourceCuts.lean`)
+  to `repairedSliceLaunchCore`.** `repairedSliceLaunchCore_next_eq` holds by construction because the
+  single-call primitive step bodies were chosen to emit the model's events.
+- **Four divergences between this launch's step bodies and the compiled source slices:**
+  1. forward signal: `ADD 1` / wait `GE 1` here vs. `SET 1` / `EQ 1` in the source
+     (`verbatim_c11QuietSignal_lowers`, `verbatim_c12C14Waits_lowers`);
+  2. metadata signal: 8 split per-sender words waited `GE 1` here vs. one `exchange_meta_signal`
+     counter waited `EQ 2 * world_size` in the source;
+  3. signal regions: invented regions `meta_signal`, `relay_signal`, `fwd_signal`, `recv_splits`,
+     `recv_offsets` here vs. the single `signal_pad` with offsets in the source;
+  4. metadata put: block-level `putmem_signal_nbi_block` here vs. warp-level `putmem_signal_nbi_warp`
+     in the source.
+- This is **not** the lowered repaired entry; `#1534` acceptance sentence 1 remains open (building
+  the launch from the lowered source slices themselves, and whole-entry root elaboration of
+  `SourceCasesFixed.lean.in` pending `#1476` step 2; current probe on `main@1aba6532b`:
+  `<stdin>:45:26: error: distributed source requires stable actuals`).
 - The 4 local compute segments (`buildMetaSeg`, `computeOutMetaSeg`, `readMetaForPushSeg`,
   `localCopySeg`) remain abstract segments because the scan helper's warp shuffles are unspecified
-  under M7 and `#1476` step 2 is pending.
--/
+  under M7 and `#1476` step 2 is pending. -/
 
 namespace VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceLaunch
 open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.TritonDist

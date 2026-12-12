@@ -5,16 +5,18 @@ import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSource
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # D3 Compiled-Slice Negative Controls (`#1534`)
+/-! # D3 Negative Controls: Primitive-Body Launch & Compiled C2 Slice (`#1534`)
 
-Two independent must-fail controls on the compiled repaired D3 source slices and lowered launch:
+Two independent must-fail controls:
 
 1. **Launch-level negative control (`repairedSliceDropRelayLaunch`):**
-   Drops ONLY the compiled C4 relay-signal waits at `metaCta` steps 32 and 33 (replacing them
-   with compiled `stepPlainMembarBody` while keeping `computeOutMetaSeg`, Hop-1/Hop-2 `quiet`,
-   C8 zeroing, C12/C14 waits, and all barrier rosters identical to `repairedSliceLaunch`).
+   On the primitive-body re-expression of `ForwardingNoIntraBar` (`repairedSliceLaunch`), drops
+   ONLY the C4 relay-signal wait steps at `metaCta` steps 32 and 33 (replacing them with
+   `stepPlainMembarBody` while keeping `computeOutMetaSeg`, Hop-1/Hop-2 `quiet`, C8 zeroing,
+   C12/C14 waits, and all barrier rosters identical to `repairedSliceLaunch`, mirroring
+   `fwdNoIntraBarDropRelayWaitLaunch`).
    Proves for arbitrary `reach : ShmemReach` (including `.ownRank`) and arbitrary `w : CellWrites`:
-   - `repairedSliceDropRelay_sound` (unconditional 7-field `SoundLaunch`)
+   - `repairedSliceDropRelayLaunch_sound` (unconditional 7-field `SoundLaunch`)
    - `repairedSliceDropRelay_stale_and_race`: reaches a concrete prefix with `dataPut 0 3` still
      `InFlight` and stale `relayCell 2 0 = noIntraBf16Cell 7` while `metaCta 2` has already
      initiated `fwdPut 0 3`, AND reaches a concrete signed `DataRace` on `relayDataCell 0 0 3 0`,
@@ -22,12 +24,12 @@ Two independent must-fail controls on the compiled repaired D3 source slices and
    - Contrasts on the exact same `(noIntraNegParams, noIntraNegInit)` against `repairedSliceLaunch`,
      which passes the full positive bundle (`repairedSlice_noIntraNeg_positive`).
 
-2. **Compiled C2 slice-level negative control (`hop1PushTailNoQuietSlice`):**
+2. **Syntactic compiled C2 slice-level control (`hop1PushTailNoQuietSlice`):**
    Drops `libshmem_device.quiet()` from the verbatim compiled `hop1PushTailSlice` (`fixed.py:239-249`,
-   reproducing the unpatched pinned L222–226 push tail) and proves via `projectFlat` that the
+   reproducing the unpatched pinned L222–226 push tail) and proves via `flatEvents` that the
    compiled `triton_dist` lowering emits NO `.wait (.delivered ...)` event before the
-   `per_node_data_signal` `ADD 1`, contrasting directly with `verbatim_hop1PushTail_lowers`.
--/
+   `per_node_data_signal` `ADD 1`, contrasting directly with `verbatim_hop1PushTail_lowers`
+   (syntactic event-list check; no launch-level bundle failure is proved for this slice control). -/
 
 namespace VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceNegative
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
