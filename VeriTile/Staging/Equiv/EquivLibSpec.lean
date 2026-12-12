@@ -7,10 +7,10 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244).
 The user signed Reduction.reorder on 2026-12-04 (decision list bx); it is proved
-and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The user signed fusion on
-2026-12-12 (#240); it is signed here, in staging, and moves to a main target under
-the same name in #1547. The other three, in this module, remain unsigned
-candidates for the freeze. Fusion (#240), tiling (#241) and
+and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The user signed fusion
+(#240) and Chunked.overlap (#244) on 2026-12-12; they are signed here, in staging,
+and move to a main target under the same names in #1547. The other two, in this
+module, remain unsigned candidates for the freeze. Fusion (#240), tiling (#241) and
 Chunked.overlap (#244) are proved; the remaining staged proof obligation belongs to
 its linked implementation ticket.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
@@ -3259,7 +3259,8 @@ uses the actual release/acquire word events and the receiver reads the fired
 payloads from memory. Tutorial 07/08 clients must link their front ends and
 the concrete numerical fragment to this launch. Known limitation: `Completes` is
 existential; it gives one complete race-free schedule per launch and does not
-exclude deadlock on other schedules (#236, condition 4). Proved (#244). -/
+exclude deadlock on other schedules (#236, condition 4). Proved (#244).
+Signed 2026-12-12 (V1.8, #244). -/
 theorem overlap (q : Layout) (env : Launch P) (s : DistState) (h : q.Valid env s)
     (observe : (Addr → MemCell) → O) :
     let x := q.launch env (eager [] q.chunks)
