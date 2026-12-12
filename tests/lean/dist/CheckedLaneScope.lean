@@ -827,6 +827,19 @@ theorem premiseFalseStops :
   exact ⟨by rfl', by rfl'⟩
 #axiomsClean premiseFalseStops
 
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- A launch that keeps the premise (two programs, `n = 1`) runs the guarded
+kernel: one loop round, then the later call, in both roles. -/
+theorem premiseTrueRuns :
+    events (premised "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (premised "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some (loopLane (localCta 0) 1 1 ++
+        [threadEntry perCta (localCta 0) 2, .access .store ⟨.global 0,"r",1⟩ (.atomic .gpu .relaxed),
+         threadExit perCta (localCta 0)]) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseTrueRuns
+
 -- D3 L131: a pointer parameter rebound right after the premise binding. The
 -- assignments stay before the guard; inside a runtime `if` the store lowering
 -- would refuse the rebinding.
@@ -850,6 +863,16 @@ theorem premiseRebindStops :
   rfl'
 #axiomsClean premiseRebindStops
 
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- With two programs (`n = 1`) the guarded loop runs once in both roles. -/
+theorem premiseRebindRuns :
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 2 none =
+      some [ctaEntry perCta (localCta 0), ctaExit perCta (localCta 0) 1 2] ∧
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 2 (some 1) = some (loopLane (localCta 0) 1 1) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseRebindRuns
+
 -- Reverse control: without the premise the zero-trip path is checked and refused (A13).
 /-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
 #guard_msgs in
@@ -867,6 +890,28 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
     lanes(r)
     __syncthreads()
+  }
+
+-- Reverse control: an enclosing launch-determined test `(n) > 0` is not a
+-- premise and prunes no zero-trip continuation (#1476, tier A), so the same
+-- shape under it is refused (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    if (n) > 0:
+      tl.store(q, 1)
+      __syncthreads()
+      for i in range(n):
+        lanes(p)
+        __syncthreads()
+      __syncthreads()
+      tl.store(q, 2)
+      __syncthreads()
+      lanes(r)
+      __syncthreads()
   }
 
 -- Reverse control: a premise on a value read from memory.
