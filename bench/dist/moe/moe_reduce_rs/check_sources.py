@@ -52,8 +52,41 @@ REPAIRED_COUNTERS = {
 }
 
 
+def check_ring_fence(fixed):
+    """Verify on the AST that `libshmem_device.fence()` sits inside `if value == npid - 1:`,
+    after `atomic_add(..., scope='sys', semantic='acq_rel')` and directly before
+    `libshmem_device.signal_op(...)`."""
+    tree = ast.parse(fixed)
+    kernel, = [f for f in tree.body
+               if getattr(f, "name", "") == "reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+    fences = [n for n in ast.walk(kernel)
+              if isinstance(n, ast.Call) and ast.unparse(n.func) == "libshmem_device.fence" and not n.args and not n.keywords]
+    assert len(fences) == 1, ("expected exactly one libshmem_device.fence() in ring kernel", len(fences))
+    fence_call = fences[0]
+    elected, = [g for g in ast.walk(kernel) if isinstance(g, ast.If) and g.body
+                and any(isinstance(s, ast.Assign) and isinstance(s.value, ast.Call)
+                        and ast.unparse(s.value.func) == "atomic_add" for s in g.body)]
+    assert ast.unparse(elected.test) == "thread_idx == 0", ast.unparse(elected.test)
+    assert len(elected.body) == 2, ("unexpected statements in ring elected branch", len(elected.body))
+    add_stmt, last_if = elected.body
+    assert isinstance(add_stmt, ast.Assign) and isinstance(add_stmt.value, ast.Call)
+    assert ast.unparse(add_stmt.value.func) == "atomic_add"
+    assert [ast.unparse(a) for a in add_stmt.value.args] == ["counter_this_chunk_ptr + segment", "1"]
+    kwargs = {kw.arg: kw.value for kw in add_stmt.value.keywords}
+    assert kwargs["scope"].value == "sys" and kwargs["semantic"].value == "acq_rel"
+    assert isinstance(last_if, ast.If) and ast.unparse(last_if.test) == "value == npid - 1" and not last_if.orelse
+    assert len(last_if.body) == 2, ("expected fence then signal_op inside if value == npid - 1", len(last_if.body))
+    fence_stmt, sig_stmt = last_if.body
+    assert isinstance(fence_stmt, ast.Expr) and fence_stmt.value is fence_call
+    assert isinstance(sig_stmt, ast.Expr) and isinstance(sig_stmt.value, ast.Call)
+    assert ast.unparse(sig_stmt.value.func) == "libshmem_device.signal_op"
+    assert [ast.unparse(a) for a in sig_stmt.value.args] == [
+        "symm_signal_this_chunk_ptr + segment", "1", "libshmem_device.NVSHMEM_SIGNAL_SET", "peer"
+    ]
+
+
 def check_host(original, fixed):
-    # Match the whole module after the approved host move and three individual counter edits.
+    # Match the whole module after the approved host move, three counter edits, and ring fence.
     tree = ast.parse(original)
     host, = [f for f in tree.body if getattr(f, "name", "") == "run_moe_reduce_rs"]
     def position(call):
@@ -77,10 +110,62 @@ def check_host(original, fixed):
         branch, = [g for g in ast.walk(kernel) if isinstance(g, ast.If) and g.body
                    and isinstance(g.body[0], ast.Assign) and g.body[0].value is add]
         assert ast.unparse(branch.test) in {"thread_idx == 0", "tid(0) == 0"}
+        if name == "reduce_topk_reduce_scatter_ring_intra_node_kernel":
+            assert len(branch.body) == 2 and isinstance(branch.body[1], ast.If)
+            last_if = branch.body[1]
+            assert ast.unparse(last_if.test) == "value == npid - 1" and len(last_if.body) == 1
+            assert isinstance(last_if.body[0], ast.Expr) and isinstance(last_if.body[0].value, ast.Call)
+            assert ast.unparse(last_if.body[0].value.func) == "libshmem_device.signal_op"
+            last_if.body.insert(0, ast.parse("libshmem_device.fence()").body[0])
         quoted = quotations.split("def " + decl + " (", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
         assert nodes(quoted) == [ast.dump(stmt) for stmt in branch.body], (name, "elected body")
     assert ast.dump(tree) == ast.dump(ast.parse(fixed)), "fixed program differs outside the approved edits"
     assert position("ctx.gemm_done_flag.zero_") < position("ctx.reduce_stream.wait_stream")
+    check_ring_fence(fixed)
+
+
+def check_ring_fence_controls(original, fixed):
+    """Three reverse controls for the ring fence must all be refused by both the AST check and whole-module check."""
+    elected_block = (
+        "            if thread_idx == 0:\n"
+        '                value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="acq_rel")\n'
+        "                if value == npid - 1:  # all done.\n"
+        "                    libshmem_device.fence()\n"
+        "                    libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,\n"
+        "                                              libshmem_device.NVSHMEM_SIGNAL_SET, peer)\n"
+    )
+    assert fixed.count(elected_block) == 1, "ring elected block with fence not found uniquely"
+    controls = [
+        ("fence missing",
+         "            if thread_idx == 0:\n"
+         '                value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="acq_rel")\n'
+         "                if value == npid - 1:  # all done.\n"
+         "                    libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,\n"
+         "                                              libshmem_device.NVSHMEM_SIGNAL_SET, peer)\n"),
+        ("fence before counter atomic",
+         "            if thread_idx == 0:\n"
+         "                libshmem_device.fence()\n"
+         '                value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="acq_rel")\n'
+         "                if value == npid - 1:  # all done.\n"
+         "                    libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,\n"
+         "                                              libshmem_device.NVSHMEM_SIGNAL_SET, peer)\n"),
+        ("fence outside if value == npid - 1",
+         "            if thread_idx == 0:\n"
+         '                value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="acq_rel")\n'
+         "                libshmem_device.fence()\n"
+         "                if value == npid - 1:  # all done.\n"
+         "                    libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,\n"
+         "                                              libshmem_device.NVSHMEM_SIGNAL_SET, peer)\n"),
+    ]
+    for label, replacement in controls:
+        mutated = fixed.replace(elected_block, replacement, 1)
+        for checker_name, checker in [("check_ring_fence", lambda s: check_ring_fence(s)),
+                                      ("check_host", lambda s: check_host(original, s))]:
+            try:
+                checker(mutated)
+            except AssertionError:
+                continue
+            raise AssertionError(f"ring fence reverse control accepted by {checker_name}: {label}")
 
 
 def check_reference(source):
@@ -304,6 +389,7 @@ def check(source, fixed, lean, utils_source=None):
     assert match["statements"] == 6
     check_producer_pointers(source, lean)
     check_host(source, fixed)
+    check_ring_fence_controls(source, fixed)
     check_reference(source)
     return kernels
 
@@ -426,6 +512,7 @@ def main():
     print("7 roots, 20 synchronization/token sites, 6 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
     print("Complete a2a consumer body and signature match the pin; 6 single-edit controls rejected.")
     print("Both reduce_topk_non_tma_kernel specializations (no-bias and bias) and signatures match moe_utils.py; 6 single-edit controls rejected.")
+    print("Fixed ring last-arriver libshmem_device.fence() placement matches AST check; 3 reverse controls rejected.")
     if args.repair_controls:
         check_repair_controls(fixed)
     if args.whole:
