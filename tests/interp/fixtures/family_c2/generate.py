@@ -732,8 +732,8 @@ def diag_ssm_triton():
         carrier)
 
 
-def fast_rope_embedding():
-    """`_rope_embedding` forward (ROPE_GROUP_SIZE = 4 is a kernel-local constant): grid (rows, head groups of ROPE_GROUP_SIZE = 4)."""
+def fast_rope_embedding(backward=False):
+    """`_rope_embedding` (ROPE_GROUP_SIZE = 4 is a kernel-local constant): grid (rows, head groups of ROPE_GROUP_SIZE = 4)."""
     carrier = "binary64"
     a = Arith(carrier)
     batch, seq, heads, dim = 2, 2, 5, 6
@@ -748,6 +748,8 @@ def fast_rope_embedding():
                 first = row * heads * dim + head * dim + j
                 c, s = cos[(row % seq) * half + j], sin[(row % seq) * half + j]
                 q1, q2 = q[first], q[first + half]
+                if backward:
+                    s = -s
                 out[first] = a.op(a.op(q1 * c) - a.op(q2 * s))
                 out[first + half] = a.op(a.op(q2 * c) + a.op(q1 * s))
     out = [f32(x) for x in out]
@@ -755,13 +757,13 @@ def fast_rope_embedding():
         "fast_rope_embedding", "_rope_embedding",
         "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
         [rows, (heads + 3) // 4],
-        {"head_dim": dim, "n_heads": heads, "BACKWARD_PASS": 0, "BLOCK_SIZE": block},
+        {"head_dim": dim, "n_heads": heads, "BACKWARD_PASS": int(backward), "BLOCK_SIZE": block},
         ["Q", ["Q_row_stride", heads * dim], "cos", ["cos_row_stride", half],
          "sin", ["sin_row_stride", half], ["seqlen", seq]],
         {"Q": ("fp32", [rows, heads * dim], q), "cos": ("fp32", [seq, half], cos),
          "sin": ("fp32", [seq, half], sin)},
         {"Q": ("fp32", [rows, heads * dim], out)},
-        carrier)
+        carrier, name="fast_rope_embedding_backward" if backward else None)
 
 
 def fused_recurrent_delta():
@@ -1053,8 +1055,8 @@ def rbe_triton_transform():
         carrier)
 
 
-def rope_backward_transform():
-    """`_triton_rope` with BACKWARD_PASS=True (`rope_backward`): grid (batch * seq,), dQ/dK as
+def rope_backward_transform(backward=True):
+    """`_triton_rope`: grid (batch * seq,), dQ/dK as
     [B,S,H,D]. Cos is a transposed [4,3] view of a [3,4] buffer (strides (1, 4)); Sin is a
     contiguous [4,3] table; both cover more positions than seq = 3."""
     carrier = "binary64"
@@ -1075,8 +1077,10 @@ def rope_backward_transform():
                     first = row * heads * hd + head * hd + j
                     c, s = cos[p + j * table], sin[p * half + j]
                     x1, x2 = x[first], x[first + half]
-                    out[first] = a.op(a.op(x1 * c) + a.op(x2 * s))
-                    out[first + half] = a.op(a.op(x2 * c) - a.op(x1 * s))
+                    if backward:
+                        s = -s
+                    out[first] = a.op(a.op(x1 * c) - a.op(x2 * s))
+                    out[first + half] = a.op(a.op(x2 * c) + a.op(x1 * s))
         return [f32(v) for v in out]
 
     return case(
@@ -1084,7 +1088,7 @@ def rope_backward_transform():
         "VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel",
         [rows],
         {"bs": batch, "n_qh": n_qh, "n_kh": n_kh, "hd": hd, "pad_n_qh": 4, "pad_n_kh": 2,
-         "pad_hd": 8, "BLOCK_SIZE": 4, "BACKWARD_PASS": 1},
+         "pad_hd": 8, "BLOCK_SIZE": 4, "BACKWARD_PASS": int(backward)},
         ["q_ptr", ["q_row_stride", n_qh * hd], "k_ptr", ["k_row_stride", n_kh * hd],
          "cos", ["cos_row_stride", 1], ["cos_col_stride", table],
          "sin", ["sin_row_stride", half], ["sin_col_stride", 1], ["sl", seq]],
@@ -1092,11 +1096,11 @@ def rope_backward_transform():
          "cos": ("fp32", [half, table], cos), "sin": ("fp32", [table, half], sin)},
         {"q_ptr": ("fp32", [rows, n_qh * hd], rotate(q, n_qh)),
          "k_ptr": ("fp32", [rows, n_kh * hd], rotate(k, n_kh))},
-        carrier)
+        carrier, name="rope_backward_transform_forward" if not backward else None)
 
 
-def rope_embedding():
-    """`_rope_embedding` forward: grid (rows, head groups of ROPE_GROUP_SIZE = 4)."""
+def rope_embedding(backward=False):
+    """`_rope_embedding`: grid (rows, head groups of ROPE_GROUP_SIZE = 4)."""
     carrier = "binary64"
     a = Arith(carrier)
     batch, seq, heads, dim = 2, 2, 5, 6
@@ -1111,6 +1115,8 @@ def rope_embedding():
                 first = row * heads * dim + head * dim + j
                 c, s = cos[(row % seq) * half + j], sin[(row % seq) * half + j]
                 q1, q2 = q[first], q[first + half]
+                if backward:
+                    s = -s
                 out[first] = a.op(a.op(q1 * c) - a.op(q2 * s))
                 out[first + half] = a.op(a.op(q2 * c) + a.op(q1 * s))
     out = [f32(x) for x in out]
@@ -1118,18 +1124,18 @@ def rope_embedding():
         "rope_embedding", "_rope_embedding",
         "VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel",
         [rows, (heads + 3) // 4],
-        {"head_dim": dim, "n_heads": heads, "BACKWARD_PASS": 0, "BLOCK_SIZE": block,
+        {"head_dim": dim, "n_heads": heads, "BACKWARD_PASS": int(backward), "BLOCK_SIZE": block,
          "ROPE_GROUP_SIZE": 4},
         ["Q", ["Q_row_stride", heads * dim], "cos", ["cos_row_stride", half],
          "sin", ["sin_row_stride", half], ["seqlen", seq]],
         {"Q": ("fp32", [rows, heads * dim], q), "cos": ("fp32", [seq, half], cos),
          "sin": ("fp32", [seq, half], sin)},
         {"Q": ("fp32", [rows, heads * dim], out)},
-        carrier)
+        carrier, name="rope_embedding_backward" if backward else None)
 
 
-def rope_transform():
-    """`_triton_rope` forward (`rope_forward`): grid (batch * seq,), Q/K as [B,S,H,D]."""
+def rope_transform(backward=False):
+    """`_triton_rope`: grid (batch * seq,), Q/K as [B,S,H,D]."""
     carrier = "binary64"
     a = Arith(carrier)
     batch, seq, n_qh, n_kh, hd = 2, 3, 3, 2, 6
@@ -1147,6 +1153,8 @@ def rope_transform():
                     first = row * heads * hd + head * hd + j
                     c, s = cos[(row % seq) * half + j], sin[(row % seq) * half + j]
                     x1, x2 = x[first], x[first + half]
+                    if backward:
+                        s = -s
                     out[first] = a.op(a.op(x1 * c) - a.op(x2 * s))
                     out[first + half] = a.op(a.op(x2 * c) + a.op(x1 * s))
         return [f32(v) for v in out]
@@ -1156,14 +1164,14 @@ def rope_transform():
         "VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel",
         [rows],
         {"bs": batch, "n_qh": n_qh, "n_kh": n_kh, "hd": hd, "pad_n_qh": 4, "pad_n_kh": 2,
-         "pad_hd": 8, "BLOCK_SIZE": 4, "BACKWARD_PASS": 0},
+         "pad_hd": 8, "BLOCK_SIZE": 4, "BACKWARD_PASS": int(backward)},
         ["q_ptr", ["q_row_stride", n_qh * hd], "k_ptr", ["k_row_stride", n_kh * hd],
          "cos", ["cos_row_stride", half], "sin", ["sin_row_stride", half], ["sl", seq]],
         {"q_ptr": ("fp32", [rows, n_qh * hd], q), "k_ptr": ("fp32", [rows, n_kh * hd], k),
          "cos": ("fp32", [seq, half], cos), "sin": ("fp32", [seq, half], sin)},
         {"q_ptr": ("fp32", [rows, n_qh * hd], rotate(q, n_qh)),
          "k_ptr": ("fp32", [rows, n_kh * hd], rotate(k, n_kh))},
-        carrier)
+        carrier, name="rope_transform_backward" if backward else None)
 
 
 def rotary_emb():
@@ -1599,6 +1607,9 @@ def main():
     fixtures = {}
     for task in TASKS:
         fixtures |= task()
+    for launch in (rope_embedding, fast_rope_embedding, rope_transform):
+        fixtures |= launch(backward=True)
+    fixtures |= rope_backward_transform(backward=False)
     for path, expected in fixtures.items():
         if check:
             if not path.is_file() or path.read_bytes() != expected:

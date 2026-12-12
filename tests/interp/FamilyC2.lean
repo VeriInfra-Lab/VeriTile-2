@@ -1,5 +1,5 @@
 /- Family C2 (recurrent, chunked sequence, rotary and concurrent tasks) interpreter registry
-for I10.7 (#136). Each runnable task registers one launch of its primary source kernel. The
+for I10.7 (#136). The four RoPE tasks also register the opposite direction (#900). Each runnable task registers one launch of its primary source kernel. The
 launch settings are written once, as a `Settings` value; the reflected kernel reads its
 arguments from that value, and the entry rejects a launch whose grid or settings differ.
 The two control-source tasks (`spinning_lock_reduction`, `streamk_matmul`) run executors of
@@ -353,13 +353,13 @@ private def diagSsmTritonEntry := fixedEntry diagSsmTriton.mirror [2] diagSsmTri
 
 /-! ### fast_rope_embedding -/
 
-private def fastRopeEmbeddingSettings : Settings :=
-  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", 0), ("BLOCK_SIZE", 4)]
+private def fastRopeEmbeddingSettings (backward : Bool) : Settings :=
+  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", backward.toNat), ("BLOCK_SIZE", 4)]
     scalars := [("Q_row_stride", 30), ("cos_row_stride", 3), ("sin_row_stride", 3),
       ("seqlen", 2)] }
 
-def fastRopeEmbedding : ComputeKernel :=
-  let s := fastRopeEmbeddingSettings
+def fastRopeEmbedding (backward : Bool) : ComputeKernel :=
+  let s := fastRopeEmbeddingSettings backward
   VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel .fp32 .fp32 .fp32 "Q" "cos" "sin"
     (s.scalar "Q_row_stride") (s.scalar "cos_row_stride") (s.scalar "sin_row_stride")
     (s.scalar "seqlen") (s.const "head_dim") (s.const "n_heads") (s.const "BLOCK_SIZE")
@@ -367,8 +367,8 @@ def fastRopeEmbedding : ComputeKernel :=
 
 reflect_kernel fastRopeEmbedding
 
-private def fastRopeEmbeddingEntry := fixedEntry fastRopeEmbedding.mirror [4, 2]
-  fastRopeEmbeddingSettings
+private def fastRopeEmbeddingEntry (backward : Bool) := fixedEntry (fastRopeEmbedding.mirror backward) [4, 2]
+  (fastRopeEmbeddingSettings backward)
   [⟨"Q", .fp32, [4, 30], none⟩, ⟨"cos", .fp32, [2, 3], none⟩, ⟨"sin", .fp32, [2, 3], none⟩]
   [⟨"Q", .fp32, [4, 30], none⟩]
 
@@ -547,14 +547,14 @@ private def rbeTritonTransformEntry := fixedEntry rbeTritonTransform.mirror [2, 
 
 /-! ### rope_backward_transform -/
 
-private def ropeBackwardTransformSettings : Settings :=
+private def ropeBackwardTransformSettings (backward : Bool) : Settings :=
   { constants := [("bs", 2), ("n_qh", 3), ("n_kh", 2), ("hd", 6), ("pad_n_qh", 4),
-      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", 1)]
+      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", backward.toNat)]
     scalars := [("q_row_stride", 18), ("k_row_stride", 12), ("cos_row_stride", 1),
       ("cos_col_stride", 4), ("sin_row_stride", 3), ("sin_col_stride", 1), ("sl", 3)] }
 
-def ropeBackwardTransform : ComputeKernel :=
-  let s := ropeBackwardTransformSettings
+def ropeBackwardTransform (backward : Bool) : ComputeKernel :=
+  let s := ropeBackwardTransformSettings backward
   VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel .fp32 .fp32
     "q_ptr" "k_ptr" "cos" "sin"
     (s.scalar "q_row_stride") (s.scalar "k_row_stride") (s.scalar "cos_row_stride")
@@ -565,22 +565,22 @@ def ropeBackwardTransform : ComputeKernel :=
 
 reflect_kernel ropeBackwardTransform
 
-private def ropeBackwardTransformEntry := fixedEntry ropeBackwardTransform.mirror [6]
-  ropeBackwardTransformSettings
+private def ropeBackwardTransformEntry (backward : Bool) := fixedEntry (ropeBackwardTransform.mirror backward) [6]
+  (ropeBackwardTransformSettings backward)
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩,
     ⟨"cos", .fp32, [3, 4], none⟩, ⟨"sin", .fp32, [4, 3], none⟩]
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩]
 
 /-! ### rope_embedding -/
 
-private def ropeEmbeddingSettings : Settings :=
-  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", 0), ("BLOCK_SIZE", 4),
+private def ropeEmbeddingSettings (backward : Bool) : Settings :=
+  { constants := [("head_dim", 6), ("n_heads", 5), ("BACKWARD_PASS", backward.toNat), ("BLOCK_SIZE", 4),
       ("ROPE_GROUP_SIZE", 4)]
     scalars := [("Q_row_stride", 30), ("cos_row_stride", 3), ("sin_row_stride", 3),
       ("seqlen", 2)] }
 
-def ropeEmbedding : ComputeKernel :=
-  let s := ropeEmbeddingSettings
+def ropeEmbedding (backward : Bool) : ComputeKernel :=
+  let s := ropeEmbeddingSettings backward
   VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel "Q" "cos" "sin"
     (s.scalar "Q_row_stride") (s.scalar "cos_row_stride") (s.scalar "sin_row_stride")
     (s.scalar "seqlen") (s.const "head_dim") (s.const "n_heads") (s.const "BLOCK_SIZE")
@@ -588,20 +588,20 @@ def ropeEmbedding : ComputeKernel :=
 
 reflect_kernel ropeEmbedding
 
-private def ropeEmbeddingEntry := fixedEntry ropeEmbedding.mirror [4, 2] ropeEmbeddingSettings
+private def ropeEmbeddingEntry (backward : Bool) := fixedEntry (ropeEmbedding.mirror backward) [4, 2] (ropeEmbeddingSettings backward)
   [⟨"Q", .fp32, [4, 30], none⟩, ⟨"cos", .fp32, [2, 3], none⟩, ⟨"sin", .fp32, [2, 3], none⟩]
   [⟨"Q", .fp32, [4, 30], none⟩]
 
 /-! ### rope_transform -/
 
-private def ropeTransformSettings : Settings :=
+private def ropeTransformSettings (backward : Bool) : Settings :=
   { constants := [("bs", 2), ("n_qh", 3), ("n_kh", 2), ("hd", 6), ("pad_n_qh", 4),
-      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", 0)]
+      ("pad_n_kh", 2), ("pad_hd", 8), ("BLOCK_SIZE", 4), ("BACKWARD_PASS", backward.toNat)]
     scalars := [("q_row_stride", 18), ("k_row_stride", 12), ("cos_row_stride", 3),
       ("sin_row_stride", 3), ("sl", 3)] }
 
-def ropeTransform : ComputeKernel :=
-  let s := ropeTransformSettings
+def ropeTransform (backward : Bool) : ComputeKernel :=
+  let s := ropeTransformSettings backward
   VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel .fp32 .fp32
     "q_ptr" "k_ptr" "cos" "sin"
     (s.scalar "q_row_stride") (s.scalar "k_row_stride") (s.scalar "cos_row_stride")
@@ -611,7 +611,7 @@ def ropeTransform : ComputeKernel :=
 
 reflect_kernel ropeTransform
 
-private def ropeTransformEntry := fixedEntry ropeTransform.mirror [6] ropeTransformSettings
+private def ropeTransformEntry (backward : Bool) := fixedEntry (ropeTransform.mirror backward) [6] (ropeTransformSettings backward)
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩,
     ⟨"cos", .fp32, [3, 3], none⟩, ⟨"sin", .fp32, [3, 3], none⟩]
   [⟨"q_ptr", .fp32, [6, 18], none⟩, ⟨"k_ptr", .fp32, [6, 12], none⟩]
@@ -1166,7 +1166,10 @@ def entries : List (String × String × FileEntry) :=
     diagSsmTritonEntry),
    ("fast_rope_embedding",
     "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
-    fastRopeEmbeddingEntry),
+    fastRopeEmbeddingEntry false),
+   ("fast_rope_embedding_backward",
+    "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
+    fastRopeEmbeddingEntry true),
    ("fused_recurrent_delta",
     "VeriTile.Bench.Repairs.FusedRecurrentDelta.Runtime.forwardKernel",
     fusedRecurrentDeltaEntry),
@@ -1187,13 +1190,22 @@ def entries : List (String × String × FileEntry) :=
     rbeTritonTransformEntry),
    ("rope_backward_transform",
     "VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel",
-    ropeBackwardTransformEntry),
+    ropeBackwardTransformEntry true),
+   ("rope_backward_transform_forward",
+    "VeriTile.Bench.Repairs.RopeBackwardTransform.Kernels.sourceKernel",
+    ropeBackwardTransformEntry false),
    ("rope_embedding",
     "VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel",
-    ropeEmbeddingEntry),
+    ropeEmbeddingEntry false),
+   ("rope_embedding_backward",
+    "VeriTile.Bench.Repairs.RopeEmbedding.Kernels.ropeKernel",
+    ropeEmbeddingEntry true),
    ("rope_transform",
     "VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel",
-    ropeTransformEntry),
+    ropeTransformEntry false),
+   ("rope_transform_backward",
+    "VeriTile.Bench.Repairs.RopeTransform.Kernels.sourceKernel",
+    ropeTransformEntry true),
    ("rotary_emb",
     "VeriTile.Bench.Repairs.RotaryEmb.Kernels.sourceKernel",
     rotaryEmbEntry),
