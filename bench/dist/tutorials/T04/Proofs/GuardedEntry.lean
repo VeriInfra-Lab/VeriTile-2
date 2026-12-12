@@ -99,6 +99,39 @@ theorem guard_success {c : Bool} {q : Route 2} {σ : DistState}
   have h : σ.numRanks = (args q).numRanks := ranks
   simp [guardedStage, ok, agentProgramLocal, agentProgram, prepareLocal_eq_prepareIn h]
 
+open private isFence from bench.dist.tutorials.T04.Proofs.WholeLaunch in
+open Classical in
+/-- First transition only. On acceptance the controller splices the same
+issuer quiet after a lone release fence as the original CTA. -/
+def guardedNext (c : Bool) (q : Route 2) (σ : DistState) : Next PC :=
+  if guardAccepts c q σ then
+    match (agentProgramLocal (args q)).next (body c 2).start σ with
+    | .finish => .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => .done)
+    | .emitGroup h t k =>
+      if Bool.true && isFence h && t.isEmpty then .emitGroup h t (fun vs => .quiet (k vs))
+      else .emitGroup h t (fun vs => .src (k vs))
+  else .finish
+
+theorem guard_next_failure {c : Bool} {q : Route 2} {σ τ : DistState}
+    (bad : ¬ guardAccepts c q σ)
+    (mem : DistState.AgreesOn ((guardedStage c q).reads σ) σ τ)
+    (loc : DistState.SameLocal (agentOf q) σ τ) :
+    guardedNext c q σ = .finish ∧ guardedNext c q τ = .finish := by
+  rw [(guard_failure bad).2.1] at mem
+  have bad' := mt (guard_congr mem loc).mpr bad
+  simp [guardedNext, bad, bad']
+
+theorem guard_next_success {c : Bool} {q : Route 2} {σ : DistState}
+    (ok : guardAccepts c q σ) (ranks : σ.numRanks = 2) :
+    guardedNext c q σ = (ctaProgram c q).next (.src (body c 2).start) σ := by
+  have rank : σ.numRanks = (args q).numRanks := ranks
+  simp only [guardedNext, if_pos ok, agentProgramLocal_next_eq_agentProgram rank, ctaProgram]
+  cases (agentProgram (args q)).next (body c 2).start σ <;> rfl
+
+#axiomsClean guard_next_failure
+#axiomsClean guard_next_success
+#print_trust_assumptions guard_next_success
+
 #axiomsClean guard_failure
 #axiomsClean guard_success
 #print_trust_assumptions guard_success
