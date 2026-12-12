@@ -542,6 +542,7 @@ globs = [
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.FrozenLaws",
   "tests.lean.equiv.WrongSoftmax",
+  "tests.lean.equiv.OverlapSameRank",
   "tests.lean.equiv.AgGemmOverlap",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
