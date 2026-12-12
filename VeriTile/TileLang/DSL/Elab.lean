@@ -18,8 +18,10 @@ S2 mapping of #1362; the segment of a piece needs the statement semantics of A5.
 operands must be integer literals after binding.
 
 `projectBody_syncFree` is the A3.8 theorem: a launch body without synchronization
-primitives projects to one sequential segment, the whole body. Statements unsigned
-(`sign-off` ticket). -/
+primitives projects to one sequential segment, the whole body. It is signed (#90 row 1,
+owner list 9 of 2026-12-12) for the syntactic projection of sync-free bodies only; macro
+and static-branch expansion, per-role segmentation and `Program.project_syncFree` are
+unsigned. -/
 namespace VeriTile.TileLang
 open Lean
 
@@ -133,9 +135,9 @@ theorem cut_syncFree : ∀ body : List Statement, (∀ s ∈ body, usesSync s = 
     rw [cut, ih]
     simp [hs s (by simp), push, bind, Except.bind, pure, Except.pure]
 
-/-- Unsigned. A3.8 (#90): a launch body without synchronization primitives (no
-synchronization call and no `T.ws` role, at any depth) projects to one sequential
-segment, the whole body, and to no role. -/
+/-- Signed (#90 row 1, owner list 9 of 2026-12-12). A3.8: a launch body without
+synchronization primitives (no synchronization call and no `T.ws` role, at any depth)
+projects to one sequential segment, the whole body, and to no role. -/
 theorem projectBody_syncFree (body : List Statement) (hs : ∀ s ∈ body, usesSync s = false)
     (hne : body ≠ []) : projectBody body = .ok ⟨[.code body], []⟩ := by
   have hr : body.any (Macro.anyNested isRole) = false := by
