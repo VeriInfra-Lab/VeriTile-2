@@ -16,6 +16,9 @@ sys.path.insert(0, str(ROOT))
 from scripts.bench.jit_correspondence import check_statement_function
 
 FILE = "moe_reduce_rs.py"
+UTILS_FILE = "moe_utils.py"
+UTILS_SHA256 = "889221ccb732ea9e34992cc65aabe28251f3cec0c8eb46d8023291b9652d450d"
+REDUCE_TOPK = "reduce_topk_non_tma_kernel"
 SLICES = {"nonPersistentPublish": (240, 246),
           "a2aReady": (583, 586), "a2aGridBarrier": (617, 617), "ringReady": (664, 667),
           "ringReceive": (685, 688), "ringPublish": (721, 727)}
@@ -197,7 +200,86 @@ def check_a2a_controls(kernel, lean, source):
         raise AssertionError(f"a2a control accepted: {old!r}")
 
 
-def check(source, fixed, lean):
+def check_reduce_topk(utils_source, lean, ring_kernel):
+    """AST-compare `reduceTopkNoBiasBody`/`reduceTopkBiasBody` and their signatures against
+    `reduce_topk_non_tma_kernel` in `moe_utils.py` (`7908e4e:396-435`), and check the ring
+    caller's `rid == 0` (`bias_ptr = 0`) and `rid != 0` (`bias_ptr` non-null) call sites."""
+    utils_kernels = parse_roots(utils_source)
+    assert REDUCE_TOPK in utils_kernels, f"missing {REDUCE_TOPK} in {UTILS_FILE}"
+    fn = utils_kernels[REDUCE_TOPK]
+    # Verify ring kernel calls reduce_topk_non_tma_kernel twice: rid==0 with bias=0, else with bias_ptr.
+    calls = [c for c in ast.walk(ring_kernel) if isinstance(c, ast.Call)
+             and isinstance(c.func, ast.Name) and c.func.id == REDUCE_TOPK]
+    assert len(calls) == 2, ("expected 2 ring helper calls", len(calls))
+    assert ast.unparse(calls[0].args[1]) == "0", ("rid==0 bias arg", ast.unparse(calls[0].args[1]))
+    assert ast.unparse(calls[1].args[1]) == "bias_ptr", ("rid!=0 bias arg", ast.unparse(calls[1].args[1]))
+
+    def specialize(keep_bias):
+        pinned = copy.deepcopy(fn)
+        # Locate the single `if bias_ptr:` guard inside the `for n in range(...)` loop.
+        loop, = [s for s in pinned.body if isinstance(s, ast.For)]
+        guards = [(i, s) for i, s in enumerate(loop.body)
+                  if isinstance(s, ast.If) and ast.unparse(s.test) == "bias_ptr" and not s.orelse]
+        assert len(guards) == 1, "expected one `if bias_ptr:` guard"
+        idx, guard = guards[0]
+        if keep_bias:
+            loop.body[idx:idx + 1] = guard.body
+        else:
+            del loop.body[idx]
+        return [ast.dump(stmt) for stmt in pinned.body]
+
+    args = [a.arg for a in fn.args.args]
+    consts = [a.arg for a in fn.args.args if a.annotation]
+    for decl_body, decl_sig, keep_bias in [
+        ("reduceTopkNoBiasBody", "reduceTopkNoBiasSig", False),
+        ("reduceTopkBiasBody", "reduceTopkBiasSig", True),
+    ]:
+        quoted = lean.split(f"def {decl_body}", 1)[1].split("in triton {", 1)[1].split("\n}", 1)[0]
+        assert nodes(quoted) == specialize(keep_bias), f"{decl_body} differs from pinned {REDUCE_TOPK}"
+        sig = lean.split(f"def {decl_sig} : CallSignature where", 1)[1].split("\n\n", 1)[0]
+        pointers, scalars, constexpr = (
+            re.findall(r'"([^"]+)"', part)
+            for part in re.split(r"\n  (?:scalars|constexpr) :=", sig.split("pointers :=", 1)[1])
+        )
+        expected_ptrs = [a for a in args if a.endswith("_ptr") and (keep_bias or a != "bias_ptr")]
+        expected_scalars = [a for a in args if a not in consts and not a.endswith("_ptr")]
+        assert pointers == expected_ptrs, (decl_sig, "pointers", pointers, expected_ptrs)
+        assert scalars == expected_scalars, (decl_sig, "scalars", scalars, expected_scalars)
+        assert constexpr == consts, (decl_sig, "constexpr", constexpr, consts)
+
+
+def check_reduce_topk_controls(utils_source, lean, ring_kernel):
+    """Each single edit of the `reduce_topk_non_tma_kernel` quotations or signatures must fail."""
+    def replace_in_decl(text, decl, old, new):
+        anchor = f"def {decl}"
+        pre, rest = text.split(anchor, 1)
+        next_decl = rest.find("\ndef ")
+        block, after = (rest, "") if next_decl == -1 else (rest[:next_decl], rest[next_decl:])
+        assert block.count(old) == 1, (decl, old)
+        return pre + anchor + block.replace(old, new, 1) + after
+
+    controls = [
+        ("reduceTopkNoBiasBody", "for i in range(1, TOPK):", "for i in range(0, TOPK):"),
+        ("reduceTopkNoBiasBody",
+         "tl.store(output_ptr + offs_out, reduced_topk, mask=mask)",
+         "tl.store(input_ptr + offs_out, reduced_topk, mask=mask)"),
+        ("reduceTopkNoBiasSig", '("output_ptr", .fp16)]', '("output_ptr", .fp16), ("bias_ptr", .fp16)]'),
+        ("reduceTopkBiasBody", "      reduced_topk += bias\n", ""),
+        ("reduceTopkBiasBody",
+         "tl.store(output_ptr + offs_out, reduced_topk, mask=mask)",
+         "tl.store(output_ptr + offs_in, reduced_topk, mask=mask)"),
+        ("reduceTopkBiasSig", '("bias_ptr", .fp16), ', ""),
+    ]
+    for decl, old, new in controls:
+        mutated = replace_in_decl(lean, decl, old, new)
+        try:
+            check_reduce_topk(utils_source, mutated, ring_kernel)
+        except AssertionError:
+            continue
+        raise AssertionError(f"{decl} control accepted: {old!r}")
+
+
+def check(source, fixed, lean, utils_source=None):
     kernels = parse_roots(source)
     assert kernels.keys() == EXPECTED.keys()
     for name, f in kernels.items():
@@ -209,6 +291,10 @@ def check(source, fixed, lean):
         assert nodes(body) == nodes("\n".join(lines[start-1:stop])), name
     check_a2a(kernels[A2A], lean, source)
     check_a2a_controls(kernels[A2A], lean, source)
+    if utils_source is not None:
+        ring_kernel = kernels["reduce_topk_reduce_scatter_ring_intra_node_kernel"]
+        check_reduce_topk(utils_source, lean, ring_kernel)
+        check_reduce_topk_controls(utils_source, lean, ring_kernel)
     helper = (ROOT / "VeriTile/Dist/Frontend/TritonExt/SourceHelpers.lean").read_text()
     fn = copy.deepcopy(kernels["swizzle_2d_by_group_n"])
     assert ast.get_docstring(fn, clean=False) is not None, "expected leading swizzle docstring"
@@ -332,10 +418,14 @@ def main():
     raw = (HERE / FILE).read_bytes().split(b"\n", 3)[3]
     assert hashlib.sha256(raw).hexdigest() == "85002be7b57a4f26bc0910599621902f9e9c5b9782e63588474e1092be7214a1"
     source = raw.decode()
+    utils_raw = (HERE / UTILS_FILE).read_bytes().split(b"\n", 3)[3]
+    assert hashlib.sha256(utils_raw).hexdigest() == UTILS_SHA256
+    utils_source = utils_raw.decode()
     fixed = (HERE / "moe_reduce_rs_fixed.py").read_text().split("\n", 3)[3]
-    kernels = check(source, fixed, (HERE / "Kernels.lean").read_text())
+    kernels = check(source, fixed, (HERE / "Kernels.lean").read_text(), utils_source=utils_source)
     print("7 roots, 20 synchronization/token sites, 6 synchronization excerpts, 6 swizzle statements (docstring omitted), and both producer pointer signatures match.")
     print("Complete a2a consumer body and signature match the pin; 6 single-edit controls rejected.")
+    print("Both reduce_topk_non_tma_kernel specializations (no-bias and bias) and signatures match moe_utils.py; 6 single-edit controls rejected.")
     if args.repair_controls:
         check_repair_controls(fixed)
     if args.whole:

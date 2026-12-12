@@ -1,0 +1,7 @@
+# Modules that need more memory than a hosted runner (16 GB) has: one module, a tab, and the reason.
+# Owner decision of 2026-12-11 (list 5, item 5). Explicit names only, no patterns.
+# With VERITILE_HOSTED_SKIP set, prepare_parallel_gate.py and check_frozen_statements.py leave out every
+# signed module that is or imports a listed module, and print them; the gate machine builds and checks
+# them each night. Remove a line once the module builds within the hosted memory cap; empty the list,
+# never delete this file (check_frozen_base.py fails then). New lines need the coordinator's override.
+bench.dist.tutorials.T04.Proofs.WholePath	one Lean process needs more than 24 GiB (killed by a 24 GiB cap after about 4 min, 2026-12-11); hosted runners have 16 GB
