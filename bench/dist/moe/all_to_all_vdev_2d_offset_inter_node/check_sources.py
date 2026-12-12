@@ -138,14 +138,18 @@ def lean_errors(text):
     return probe.returncode, errors
 
 
-def check_diagnostics(fixture, expected="distributed source requires stable actuals"):
+def check_diagnostics(fixture, expected="profiler recording requires ENABLE_PROFILING=False"):
     returncode, errors = lean_errors(fixture)
     # #1476 step 1: the fixture binds the two pinned callees (D2's scan,
     # imported at D3 L40, and the shared transpose) with the checked procedure
     # adapter, so the L170 conditional argument now parses and is selected per
-    # rank_in_row route (see check_l170). The first refusal of the complete
-    # entry is the adapter's stable-actual limit at the first scan call, whose
-    # pointer actuals at L156 and L158 are offset sums. Pin the exact message.
+    # rank_in_row route (see check_l170). #1476 Q3 (a) binds the offset-sum
+    # actuals at L156 and L158 to fresh aliases, Q2 (i) path-checks the
+    # launch-determined loops at L154, L204 and L279, the Q1 (b) readings
+    # accept L164, and repeated `pid == 0` tests take the known arm. The first
+    # refusal of the complete entry is now the profiler flag: the checked adapter accepts only a statically
+    # false ENABLE_PROFILING, and the fixture keeps `profiling` a parameter.
+    # Pin the exact message.
     if returncode != 1 or errors != [expected]:
         raise ValueError(f"unexpected full-source results: {returncode}, {errors}")
 
@@ -685,7 +689,7 @@ def main():
     print(f"Inter-node MoE: {result['statements']} top-level kernel statements match the pin.")
     print(f"Transpose: {transpose['statements']} top-level statements match the shared source procedure.")
     print(f"Launch: {len(LAUNCH_BINDINGS)} bindings, parameter order, defaults and grid setup match.")
-    print("Isolated Lean source probe: expected stable-actual refusal at the first scan call (L155).")
+    print("Isolated Lean source probe: expected profiler-flag refusal (ENABLE_PROFILING must be false).")
     print("L165-L174 client: both rank_in_row routes elaborate; L170/L171 arm swap = other route; "
           "true route = world_size, num_expert_per_rank; runtime L170 condition refused.")
 
@@ -702,8 +706,8 @@ def main():
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
           f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7).")
-    print("Repaired Lean probe: the same stable-actual refusal at the first scan call (L155); C8 and C9 "
-          "come before it, and every other repair site follows it.")
+    print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
+          "every repair site follows it.")
 
 
 if __name__ == "__main__":

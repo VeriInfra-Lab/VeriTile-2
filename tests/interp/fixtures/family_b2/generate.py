@@ -33,7 +33,7 @@ def count(shape):
     return n
 
 
-def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier="binary64"):
+def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier="binary64", *, source_task=None):
     """`args` lists runtime arguments in Python order: a buffer name or (name, value)."""
     files = {}
 
@@ -52,7 +52,7 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, ca
     spec = {
         "version": 1,
         "kernel": {"name": task, "lean": f"VeriTile.Bench.Repairs.{declaration}",
-                   "source": f"bench/tritonbench_g/{task}/{task}.py::{function}"},
+                   "source": f"bench/tritonbench_g/{source_task or task}/{source_task or task}.py::{function}"},
         "grid": grid,
         "launch": {"carrier": carrier},
         "constexpr": constants,
@@ -165,6 +165,43 @@ def decay_cumsum():
                 ["g", "g_o", ("s_qk_h", t * dk), ("s_qk_t", dk), ("s_qk_d", 1), ("B", b), ("H", h),
                  ("T", t), ("scale", 1)],
                 {"g": fp32(shape, flatten(flatten(g)))}, {"g_o": fp32(shape, out)})
+
+
+def decay_secondary():
+    # Two chunks per head. Integer powers make exp2 and all stores exact.
+    shape = [1, 2, 4, 4]
+    size = count(shape)
+    def signal(seed):
+        return [((i * seed + i // 4) % 11 - 5) / 4 for i in range(size)]
+
+    q, k = signal(3), signal(5)
+    g = [(i // 4 + i) % 4 - 2 for i in range(size)]
+    dq1, dq2, dk1, dk2 = map(signal, (2, 7, 4, 9))
+    data = dict(dq_inner=dq1, dq_inter=dq2, dk_inner=dk1, dk_inter=dk2, q=q, k=k, g=g)
+    dims = [("s_qk_h", 16), ("s_qk_t", 4), ("s_qk_d", 1), ("B", 1), ("H", 2),
+            ("T", 4), ("scale", 0.5)]
+    blocks = {"BT": 2, "BK": 2, "DK": 4}
+
+    def launch(suffix, function, decl, inputs, outputs, extra):
+        return case("decay_cumsum_" + suffix, function, "DecayCumsum." + decl,
+                    [2, 2, 2], blocks, [*inputs, *extra, *dims],
+                    {name: fp32(shape, data[name]) for name in inputs},
+                    {name: fp32(shape, values) for name, values in outputs.items()},
+                    source_task="decay_cumsum")
+
+    mult = [2.0**v for v in g]
+    decay = [2.0**(g[i // 8 * 8 + 4 + i % 4] - v) for i, v in enumerate(g)]
+    prepared = {"qg": [x * a * 0.5 for x, a in zip(q, mult)],
+                "kg": [x * a for x, a in zip(k, decay)]}
+    dq = [x + y * a for x, y, a in zip(dq1, dq2, mult)]
+    dk = [x + y * a for x, y, a in zip(dk1, dk2, decay)]
+    dg = [a * b - c * d for a, b, c, d in zip(dq, q, dk, k)]
+    for i in range(size):
+        if i % 8 < 4:
+            dg[i] += dg[i + 4]
+    return (launch("prepare", "prepare_qg_kg", "prepareKernel", ["q", "k", "g"], prepared, ["qg", "kg"])
+            | launch("backward", "bwd_decay_global_cumsum", "backwardKernel", list(data),
+                     {"dq_inter": dq, "dk_inter": dk, "dg": dg}, ["dg"]))
 
 
 def destindex(task, function, declaration, heads, dim, block_dim, block_head, has_dim=True):
@@ -396,7 +433,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     check = parser.parse_args().check
     fixtures = {}
-    for part in (adam_update_triton(), cache_transform_triton(), chunk_cumsum_vector(), decay_cumsum(),
+    for part in (adam_update_triton(), cache_transform_triton(), chunk_cumsum_vector(), decay_cumsum(), decay_secondary(),
                  destindex("destindex_copy", "_copy_heads", "DestindexCopy.sourceKernel", 3, 2, 2, 4),
                  destindex("destindex_copy_kv1", "_fwd_kernel_destindex_copy_kv",
                            "DestindexCopyKv1.sourceKernel", 2, 3, 4, 2),

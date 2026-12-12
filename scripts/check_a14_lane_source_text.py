@@ -1,31 +1,40 @@
 #!/usr/bin/env python3
-"""Check the A14 lane-source call clause in PrimitiveSources.md against its signed hash.
+"""Check the signed A14 clauses in PrimitiveSources.md against their signed hashes.
 
-The owner signed the clause of #1097 comment 7438974766 by its SHA-256 on
-2026-12-06 (#183). The hashed block runs from its bold heading through
-"remains refused (A13)." and ends with one LF.
+The owner signed the lane-source call clause of #1097 comment 7438974766 by its
+SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
+(#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). Each hashed
+block runs from its bold heading through "remains refused (A13)." and ends with
+one LF.
 """
 import hashlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APPROVED = "01b2f04077af88451bc0dee043da843fcd6a0c7cd7b807be05feb56720b3f212"
-START = "**Lane-source calls (reading of the implicit-region clause, decision ck(b)).**"
 END = "remains refused (A13).\n"
+CLAUSES = [
+    ("A14 lane-source call clause",
+     "**Lane-source calls (reading of the implicit-region clause, decision ck(b)).**",
+     "01b2f04077af88451bc0dee043da843fcd6a0c7cd7b807be05feb56720b3f212"),
+    ("A13 readings for lane-source paths",
+     "**A13 readings for lane-source paths (decision #1476 Q1 (b)).**",
+     "faa817200b242b02975f9e2a8e9a94efe61f2c743288081758ec3ae4d9d5d05d"),
+]
 
 
 def main():
-    # read_bytes keeps any CR, so a changed line ending inside the clause changes the digest.
+    # read_bytes keeps any CR, so a changed line ending inside a clause changes the digest.
     document = (ROOT / "documents/dist/PrimitiveSources.md").read_bytes().decode("utf-8")
     section = document.split("\n### A14 `simt_region_handoff`\n", 1)[1].split("\n### ", 1)[0]
-    if section.count(START) != 1:
-        raise SystemExit(f"A14: expected the lane-source call clause once, found {section.count(START)}")
-    start = section.index(START)
-    clause = section[start:section.index(END, start) + len(END)]
-    digest = hashlib.sha256(clause.encode("utf-8")).hexdigest()
-    if digest != APPROVED:
-        raise SystemExit(f"A14 lane-source call clause: expected {APPROVED}, got {digest}")
-    print(f"A14 lane-source call clause: {digest}")
+    for name, start, approved in CLAUSES:
+        if section.count(start) != 1:
+            raise SystemExit(f"A14: expected the {name} once, found {section.count(start)}")
+        begin = section.index(start)
+        clause = section[begin:section.index(END, begin) + len(END)]
+        digest = hashlib.sha256(clause.encode("utf-8")).hexdigest()
+        if digest != approved:
+            raise SystemExit(f"{name}: expected {approved}, got {digest}")
+        print(f"{name}: {digest}")
 
 
 if __name__ == "__main__":

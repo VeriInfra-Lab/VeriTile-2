@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "parallel_attention_bwd_fused",
+    "lean": "VeriTile.Bench.Repairs.ParallelAttentionKernel.fusedBackwardKernel",
+    "source": "bench/tritonbench_g/parallel_attention/parallel_attention.py::parallel_rebased_bwd_fused_kernel"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "B": 1,
+    "H": 2,
+    "T": 6,
+    "K": 2,
+    "V": 2,
+    "BTL": 4,
+    "BTS": 2,
+    "BK": 2,
+    "BV": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "do",
+      "buffer": "do"
+    },
+    {
+      "parameter": "dz",
+      "buffer": "dz"
+    },
+    {
+      "parameter": "dq",
+      "buffer": "dq"
+    },
+    {
+      "parameter": "dk",
+      "buffer": "dk"
+    },
+    {
+      "parameter": "dv",
+      "buffer": "dv"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 12
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 12
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-in-v.tensor"
+        },
+        "do": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-in-do.tensor"
+        },
+        "dz": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            6
+          ],
+          "file": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-in-dz.tensor"
+        }
+      },
+      "expected": {
+        "dq": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-out-dq.tensor",
+        "dk": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-out-dk.tensor",
+        "dv": "tests/interp/fixtures/family_c1/parallel_attention_bwd_fused-out-dv.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "dq",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        6,
+        2
+      ]
+    },
+    {
+      "name": "dk",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        6,
+        2
+      ]
+    },
+    {
+      "name": "dv",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        6,
+        2
+      ]
+    }
+  ]
+}

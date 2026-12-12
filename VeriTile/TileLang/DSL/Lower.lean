@@ -1,4 +1,5 @@
 import VeriTile.TileLang.DSL.Accepted
+import VeriTile.TileLang.DSL.Macro
 import VeriTile.Triton.Core.SignedCast
 
 /-! Executable A3.1 lowering for single-thread, one-dimensional int32 kernels.
@@ -158,6 +159,11 @@ private def entry (name : Name) (f : Procedure) (buffers : List (Name × Nat)) (
   unless 0 < count && count < 2^31 do throw "grid extent must be a positive int32"
   unless (buffers.lookup result).isSome do throw "returned value must be a T.empty output"
   unless (buffers.lookup axis).isNone do throw "grid binder shadows a tensor parameter"
+  -- #1487: a name that may hold a Python value is not a device register in the pin.
+  let py := Macro.pythonNames body
+  let nested := body.flatMap fun | .assign .. | .update .. => [] | s => Macro.assignments s
+  if let some n := (nested.flatMap (·.1)).find? py.contains then
+    throw s!"{n} may hold a Python value and is assigned in a loop or branch; the pin binds it as a Python value traced once (tile-ai/tilelang@35850c06 builder bind L687–691)"
   let (code, _) ← suite ⟨count, axis, buffers, result⟩ [] body
   let regions := buffers.map fun (name, _) => (⟨name.getString!⟩ : RegionName)
   return ⟨name, f.name, count, 1, buffers, result, ⟨regions, [⟨result.getString!⟩], code⟩⟩
