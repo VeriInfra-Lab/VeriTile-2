@@ -299,7 +299,7 @@ else
              "lake build tests.lean.equiv.SegmentCongruence tests.lean.equiv.CrossFrontendSegments tests.lean.equiv.GridTiles"
                "lake build tests.lean.equiv.FrozenSingle tests.lean.dist.FrozenMoE tests.lean.dist.FrozenDist tests.lean.dist.FrozenStepComm tests.lean.dist.FrozenSegments tests.lean.dist.FrozenWait tests.lean.dist.FrozenAccessSymm tests.lean.dist.FrozenCollectives tests.lean.dist.StepCommCanonicalClient"
              "lake build tests.lean.equiv.CellJudgment tests.lean.equiv.FrozenLaws"
-             "lake build tests.lean.equiv.WrongSoftmax"
+             "lake build tests.lean.equiv.WrongSoftmax tests.lean.equiv.OverlapSameRank"
              "lake build tests.lean.dist.WordCounterCheck"
              "lake build tests.lean.dist.DeepEPChannel"
              "lake build tests.lean.dist.IndexQueueSingleSlotModel"
