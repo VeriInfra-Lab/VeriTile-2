@@ -554,6 +554,52 @@ example : ((emissions (k4Args 0) 3 (releaseAfterScalar "flag")).map
       .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
       .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩] := by rfl'
 
+-- D3 L147, L149, L305: a `range` loop of signals in the thread-0 branch. Thread 0
+-- issues them in program order, as for the unrolled sequence.
+private def releaseLoop (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  n = tl.program_id(0) + 2
+  if lane == 0 {
+    for i in range(n) {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+example : ((emissions (k4Args 0) 8 (releaseLoop "flag")).map
+    (List.map (·.event))) = some [
+      .bump ⟨.phase cta 0,.add,1,.atomic .cta .release⟩,
+      .wait (.phase cta 0) .ge 1 (.atomic .cta .acquire),
+      .bump ⟨.word ⟨.global 1,"flag",0⟩,.set,7,.shmem .release⟩,
+      .bump ⟨.word ⟨.global 1,"flag",1⟩,.set,7,.shmem .release⟩] := by rfl'
+
+-- Reverse control: a loop header that reads the thread index elects no thread.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  if lane == 0 {
+    for i in range(lane + 1) {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
+-- Reverse control: a store in the loop body is not a signal.
+/-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  if lane == 0 {
+    for i in range(2) {
+      tl.store(p + i, 1)
+    }
+  }
+}
+
 -- Decision bm B: the original T04 handoff has no source CTA barrier.
 /-- error: TritonDist: thread-0 release requires a CTA __syncthreads() after the last CTA event or memory access -/
 #guard_msgs in

@@ -1045,6 +1045,27 @@ private def threadZeroBranch (index : Name) (stmt : TritonStmt) : Option (Array 
   guard (lane.getId = index ∧ n.getNat = 0)
   return body
 
+private def arms (raw : Syntax) : Array (Array Syntax) := Id.run do
+  let args := raw.getArgs
+  let mut result := #[]
+  for i in [1:args.size] do
+    if args[i]!.isOfKind nullKind && args[i-1]!.getAtomVal == "{" then
+      result := result.push args[i]!.getArgs
+  return result
+
+/-- A Python `range` loop: its index, whether the source spells a zero start
+(`range(0, …)`), the expressions of its header and its body. -/
+private def rangeLoop? (raw : Syntax) : Option (Name × Bool × Array TritonExpr × Array Syntax) := do
+  guard (raw.getNumArgs > 3 && raw[0].isAtom && raw[0].getAtomVal.trimAscii.toString == "for" && raw[1].isIdent)
+  let args := raw.getArgs
+  let some open_ := (List.range args.size).find? fun k => k > 1 && args[k]!.isAtom && args[k]!.getAtomVal == "{" | none
+  let header := args.extract 2 open_
+  let some range := header.find? fun a => a.isAtom && a.getAtomVal.trimAscii.toString.startsWith "range(" | none
+  let exprs := header.toList.flatMap fun a =>
+    if a.isAtom then [] else if a.isOfKind nullKind then (a.getArgs.filter (!·.isAtom)).toList else [a]
+  let [body] := (arms raw).toList | none
+  return (raw[1].getId, range.getAtomVal.trimAscii.toString == "range(0,", exprs.toArray.map (⟨·⟩), body)
+
 private partial def threadSignalTree (stmt : TritonStmt) : Bool :=
   if stmt.raw.isOfKind ``pendingShmemStmt then Bool.true else
   match stmt with
@@ -1054,7 +1075,14 @@ private partial def threadSignalTree (stmt : TritonStmt) : Bool :=
   | `(tritonStmt| if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* })
   | `(tritonStmt| tl.if $cond:tritonExpr { $yes:tritonStmt* } else { $no:tritonStmt* }) =>
     !hasDistributedSyntax cond.raw && yes.all threadSignalTree && no.all threadSignalTree
-  | _ => Bool.false
+  | _ =>
+    -- A `range` loop of signals (D3 L147, L149, L305). Thread 0 issues them in
+    -- program order, as for the unrolled sequence; the header reads no
+    -- distributed call, and the caller checks it reads no thread index.
+    match rangeLoop? stmt.raw with
+    | some (_, _, header, body) =>
+      header.all (!hasDistributedSyntax ·.raw) && body.all (threadSignalTree ⟨·⟩)
+    | none => Bool.false
 
 private partial def markThreadSignals (raw : Syntax) : Syntax :=
   if raw.isOfKind ``pendingShmemStmt then mkNode threadZeroSignalKind raw.getArgs else
@@ -1153,14 +1181,6 @@ private def signalBody? (index : Name) (raw : Syntax) : Option (Array TritonStmt
   let body ← threadZeroBranch index ⟨raw⟩
   guard (!body.any (usesName index ·.raw) && body.all threadSignalTree)
   return body
-
-private def arms (raw : Syntax) : Array (Array Syntax) := Id.run do
-  let args := raw.getArgs
-  let mut result := #[]
-  for i in [1:args.size] do
-    if args[i]!.isOfKind nullKind && args[i-1]!.getAtomVal == "{" then
-      result := result.push args[i]!.getArgs
-  return result
 
 /-- A direct barrier clears the obligation on its own path. At a join every
 possible arm contributes, including the empty else arm of a one-armed if.
@@ -1367,19 +1387,6 @@ private def RegionFlow.same (a b : RegionFlow) : Bool :=
   eq a.aliases b.aliases && eq a.dataNames b.dataNames && a.dirty == b.dirty &&
     a.visitedRegion == b.visitedRegion && a.ordinaryBarrier == b.ordinaryBarrier &&
     eq a.regionLocals b.regionLocals && eq a.tidNames b.tidNames
-
-/-- A Python `range` loop: its index, whether the source spells a zero start
-(`range(0, …)`), the expressions of its header and its body. -/
-private def rangeLoop? (raw : Syntax) : Option (Name × Bool × Array TritonExpr × Array Syntax) := do
-  guard (raw.getNumArgs > 3 && raw[0].isAtom && raw[0].getAtomVal.trimAscii.toString == "for" && raw[1].isIdent)
-  let args := raw.getArgs
-  let some open_ := (List.range args.size).find? fun k => k > 1 && args[k]!.isAtom && args[k]!.getAtomVal == "{" | none
-  let header := args.extract 2 open_
-  let some range := header.find? fun a => a.isAtom && a.getAtomVal.trimAscii.toString.startsWith "range(" | none
-  let exprs := header.toList.flatMap fun a =>
-    if a.isAtom then [] else if a.isOfKind nullKind then (a.getArgs.filter (!·.isAtom)).toList else [a]
-  let [body] := (arms raw).toList | none
-  return (raw[1].getId, range.getAtomVal.trimAscii.toString == "range(0,", exprs.toArray.map (⟨·⟩), body)
 
 private def pureBinding? (raw : Syntax) : Option (Name × TritonExpr) := do
   let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : TritonStmt) | none
