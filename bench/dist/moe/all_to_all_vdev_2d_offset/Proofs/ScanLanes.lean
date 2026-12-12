@@ -25,14 +25,10 @@ Proves:
 - `v1_executed_scan_allToAllV`: composes the executed compiled scan directly into signed S7
   `AllToAllV` under `_a16 : Assumption.cuda_warp_shuffle_premise` and `Route.exclScan < 2^31`,
   for all 15 `SourceDType`s
-- Concrete 2-warp (64-lane), 2-iteration witness (`instance_twoWarp_twoIter`) exercising Phase 1
-  partial sums, Phase 2 warp-0 scan + cross-iteration carry, and Phase 3 carry-add
-- Must-fail negative controls:
-  1. `wrong_oracle_breaks_compiled_scan`: non-A16 shuffle oracle on the exact compiled launch
-     completes with wrong `locAddr` table, refuting `ImplementsAll` and `Route.ScanGap`
-  2. `missing_barrier_breaks_scan`: dropping Barrier 1 (`__syncthreads()`, D2:75) from the
-     compiled loop body allows a 2-warp (64-lane) completing run with stale `partial_sum_ptr[1]`
-     read (`locAddr 64 = 32 ≠ 64`), refuting `ImplementsAll`. -/
+
+(The concrete multi-warp/multi-iteration witness `instance_twoWarp_twoIter` and the compiled-body
+must-fail negative controls `wrong_oracle_breaks_compiled_scan` and `missing_barrier_breaks_scan`
+are proved in `ScanWitnesses.lean`.) -/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.ScanLanes
 open VeriTile VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
