@@ -102,10 +102,15 @@ def banks : List Bank := [⟨1,1⟩,⟨0,1⟩,⟨1,0⟩,⟨0,0⟩]
 theorem mem_banks (b : Bank) : b ∈ banks := by
   rcases b with ⟨n,e⟩; fin_cases n <;> fin_cases e <;> decide
 
+def localHistory (g : Shape) : History :=
+  let sweep (k : Nat) := Occurrence.segment (.rank k) (g.reads k) (g.writes k)
+  [sweep 0] ++ (Bank.mk 0 0).history ++ (Bank.mk 1 0).history ++
+  [sweep 1] ++ (Bank.mk 0 1).history ++ (Bank.mk 1 1).history ++ [sweep 2]
+
 structure Before (g : Shape) (x : GlobalWords g.rows g.cols) (s : Config Nat) : Prop where
   ready : g.Ready s 3 banks
   data_ : Prepared x s.mem
-  records : ∀ (b : Bank), ∃ left right, s.history = left ++ b.history ++ right
+  records : s.history = g.localHistory
 
 theorem before (g : Shape) (x : GlobalWords g.rows g.cols) (ambient : DistState) :
     ∃ cs s, Run g.launch (g.launch.initial (initial x ambient)) cs s ∧ g.Before x s := by
@@ -120,21 +125,11 @@ theorem before (g : Shape) (x : GlobalWords g.rows g.cols) (ambient : DistState)
     (appendRuns' r4 (.cons red (.nil _))))))),last,
     prepare (g := g) (ambient := ambient) (s := b.mem) (t := d.mem)
       (d1.frameData.trans d2.frameData) (d3.frameData.trans d4.frameData),?_⟩
-  intro k
-  have mem := mem_banks k
-  simp [banks] at mem
   have h1 := d1.records
   have h3 := d3.records
   simp only [after] at h1 h3 ⊢
   rw [d4.records,h3,d2.records,h1]
-  rcases mem with rfl | rfl | rfl | rfl
-  · exact ⟨_,_,rfl⟩
-  · rw [List.append_assoc]
-    exact ⟨_,_,rfl⟩
-  · rw [List.append_assoc,List.append_assoc,List.append_assoc]
-    exact ⟨_,_,rfl⟩
-  · rw [List.append_assoc,List.append_assoc,List.append_assoc,List.append_assoc]
-    exact ⟨_,_,rfl⟩
+  rfl
 
 #axiomsClean valid
 #print_trust_assumptions valid

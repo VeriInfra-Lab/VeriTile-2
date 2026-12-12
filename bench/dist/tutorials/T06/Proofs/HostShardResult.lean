@@ -35,7 +35,7 @@ def Result (g : Shape) (x : GlobalWords g.rows g.cols) (ambient : DistState)
     (value : GlobalValues g.rows g.cols) : Prop :=
   ∃ pre s t,
     Run g.launch (g.launch.initial (initial x ambient)) pre s ∧
-    (∀ b : Bank, ∃ left right, s.history = left ++ b.history ++ right) ∧
+    s.history = g.localHistory ∧
     Run g.launch s (sends [0,1,2,3]) t ∧
     step g.launch t (.agent (.rank 3)) (g.after 3 t) ∧
     (∃ ds f, Run g.launch (g.launch.initial (initial x ambient))
