@@ -361,8 +361,8 @@ structure Config where
   stages_pos : 0 < stages
   warps_pos : 0 < warps
 
-/-- The output window covers every logical index once, including a partial
-last tile. No other block may write that cell. The ownership map is arbitrary:
+/-- Every logical index of the output window is written by some block;
+independence makes that block unique. The ownership map is arbitrary:
 the block size enters only through `Config` and the instance. The per-block result is
 measured on the actual initial memory; local effects and disjointness carry
 it to any preceding block order. `reads`/`writes` are the semantic footprints given by
