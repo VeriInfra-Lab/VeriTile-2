@@ -227,6 +227,8 @@ def check_host_calls(source, model, launch):
                 raise ValueError(f'T05:192–200 copies differ from hostCopySeg at {(n, rows, cols, rank)}')
             if len(args) > len(names) or set(kw) - {'num_warps'} - set(names[len(args):]):
                 raise ValueError('K10 launch passes unexpected arguments')
+            if kw.get('num_warps') != 4:
+                raise ValueError('default K10 launch must use four warps')
             meta = dict(zip(names, args)) | kw
             if grid(meta) != (tiles[rows, cols],):
                 raise ValueError(f'K10 grid {grid(meta)} differs from Whole.tiles {rows} {cols}')
@@ -243,6 +245,28 @@ def check_host_calls(source, model, launch):
         raise ValueError('unused Lean host copies')
 
 
+def check_capped_calls(source):
+    """Exercise the actual ring_reduce wrapper with a binding and a nonbinding SM cap."""
+    for rows, cols in [(256, 128), (257, 129), (512, 385)]:
+        tiles = ((rows + 255) // 256) * ((cols + 127) // 128)
+        for sms in (1, 3, tiles, tiles + 1):
+            log = Log()
+            stream = object()
+            env = load_host(source, log, 1)
+            inp = Rows(log, 'scatter', 1, 2 * rows, cols)
+            out = Rows(log, 'output', 1, rows, cols)
+            returned = env['ring_reduce'](inp, out, 1, 2, stream, sms)
+            if returned is not out or [e[0] for e in log] != ['reduce', 'allocator', 'launch']:
+                raise ValueError('capped K10 must launch once and return its output')
+            _, grid, args, meta, current = log[-1]
+            if args != (inp, out, rows, cols, 1, 2) or current is not stream:
+                raise ValueError('capped K10 argument or stream mismatch')
+            if meta != dict(BLOCK_SIZE_M=256, BLOCK_SIZE_N=128, num_warps=8):
+                raise ValueError('capped K10 requires a 256 by 128 tile and eight warps')
+            if grid(meta) != (min(tiles, sms),):
+                raise ValueError(f'capped K10 grid mismatch for {(rows, cols, sms)}')
+
+
 def check_divisibility(source):
     """ring_reduce's assert (T05:135) rejects every shape outside the model: M = n·rows rows, rows output rows."""
     for n, total, out in [(2, 7, 3), (3, 7, 2), (2, 6, 4), (2, 6, 2)]:
@@ -257,6 +281,12 @@ def check_divisibility(source):
 
 # Each rewrites the pinned host once; check_host_calls or check_divisibility must reject it.
 MUTATIONS = [
+    ('default warps', 'num_warps=4,', 'num_warps=8,'),
+    ('capped warps', 'num_warps=8,', 'num_warps=4,'),
+    ('capped width', 'BLOCK_SIZE_N=128,', 'BLOCK_SIZE_N=64,'),
+    ('capped height', 'BLOCK_SIZE_M=256,\n                BLOCK_SIZE_N=128,',
+     'BLOCK_SIZE_M=128,\n                BLOCK_SIZE_N=128,'),
+    ('capped grid', 'min(\n            triton.cdiv', 'max(\n            triton.cdiv'),
     ('destination rank', 'scatter_bufs_intra_node[remote_local_rank][', 'scatter_bufs_intra_node[local_rank]['),
     ('destination row slice', 'local_rank * M_per_rank:(local_rank + 1) * M_per_rank, :]',
      'remote_local_rank * M_per_rank:(remote_local_rank + 1) * M_per_rank, :]'),
@@ -281,6 +311,7 @@ def check_mutations(source, model, launch):
         mutant = source.replace(old, new)
         try:
             check_host_calls(mutant, model, launch)
+            check_capped_calls(mutant)
             check_divisibility(mutant)
         except (ValueError, AssertionError):
             continue
@@ -326,12 +357,13 @@ def main():
     model = lean_host_model()
     launch = lean_launch(lean, (HERE/'Proofs/SourceSegment.lean').read_text())
     check_host_calls(fixed, model, launch)
+    check_capped_calls(fixed)
     check_divisibility(fixed)
     mutants = check_mutations(fixed, model, launch)
     threads = check_k11_roster(helper)
     print(f'T05 passed: three complete body/ABI checks, both compiled specializations, '
           f'original/fixed host controls, host copies and K10 launch against hostCopySeg/Whole.tiles/ringAt '
-          f'({len(HOSTS)} copy shapes, {len(HOSTS + GRIDS)} grid shapes, all ranks), the T05:135 asserts, '
+          f'({len(HOSTS)} copy shapes, {len(HOSTS + GRIDS)} grid shapes, all ranks), default and capped warps, capped grids, the T05:135 asserts, '
           f'{mutants}/{mutants} host mutations rejected, and the K11 AOT/source roster ({threads} threads).')
 
 
