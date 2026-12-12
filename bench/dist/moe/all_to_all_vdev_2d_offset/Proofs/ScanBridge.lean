@@ -4,27 +4,32 @@ import VeriTile.Dist.Frontend.TritonExt.WarpPremise
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # D2 (#184), part 3: the scan computes the offset table (A16)
+/-! # D2 (#184), part 3: the scan computes the offset table (unbounded-`Int` model; superseded for A16 by `ScanI32` and `ScanLanes`)
 
 Discharges the `ScanGap` premise of `OffsetLayout.Route.pull_allToAllV` for the
 `MAJOR_ALIGN ≤ 1` branch of `single_block_prefix_sum_kernel_scan_scan` (D2:61–93, called at
-D2:260–268 with `exclusive = True`), under the signed A16 premise
-(`Assumption.cuda_warp_shuffle_premise`, PrimitiveSources.md §7 A16, signed 2026-12-06):
+D2:260–268 with `exclusive = True`) on the unbounded-`Int` transcription `WarpPremise.D2ScanRun`.
+Because A16 (PrimitiveSources.md §7, clause 5) covers `i32` operands only, `v1_scan_allToAllV`
+below does **not** cite `Assumption.cuda_warp_shuffle_premise` (`#print_trust_assumptions`: `none`);
+the `i32`-scoped A16 theorems live in `ScanI32.v1_scan_allToAllV_i32` (model level) and
+`ScanLanes.v1_executed_scan_allToAllV` (executed compiled lanes):
 
 1. **`scan_exclScan`.** Every run of D2's two-level block scan (`WarpPremise.D2ScanRun`,
    `cdiv (cdiv nsplits 32) numWarps` iterations) under `D2ScanPremises` leaves
    `res j = exclScan x j` for every `j < nsplits`, for natural split counts `x`.
    `D2ScanPremises` is: A16's geometry (`WarpGeometry (numWarps * 32)`); the clause-2 value
-   contract of `__shfl_up_sync` at every taken stride of both phases (`phase1ShflUp`,
-   `phase2ShflUp`); all 32 lanes active at every taken stride (`phase1Uniform`,
-   `phase2Uniform`; A16's precondition, i.e. link (d), assumed here, not proved); and the launch
-   bound `numWarps ≤ 32` (`warpsBound`, not an A16 clause).
+   contract of `__shfl_up_sync` at every taken stride of both phases on unbounded `Int`
+   (`phase1ShflUp`, `phase2ShflUp`); all 32 lanes active at every taken stride (`phase1Uniform`,
+   `phase2Uniform`; assumed here, not proved); and the launch bound `numWarps ≤ 32` (`warpsBound`).
 2. **`scan_gap`, `scan_fits_i32`.** Its table, read back as naturals, satisfies `ScanGap`; when
    the total row count is below `2^31`, every entry fits in `int32` (A16 status link (f) for the table
    entries; the phase-1 and phase-2 shuffle operands are not bounded here).
-3. **`v1_scan_allToAllV`.** Under A16, if each receiver's scan runs on its exchanged
-   `out_splits` (Headline 1 of part 1), V1's completed gets satisfy the signed S7 `AllToAllV`
-   for every expert with the scan's own table: `ScanGap` is no longer a premise.
+3. **`v1_scan_allToAllV`.** Unconditional-premise model theorem over unbounded `Int` (does not cite
+   A16; `#print_trust_assumptions`: `none`, superseded for A16 by `ScanI32.v1_scan_allToAllV_i32`
+   and `ScanLanes.v1_executed_scan_allToAllV`): if each receiver's scan runs on its exchanged
+   `out_splits` (Headline 1 of part 1) under `ReceiverScans`, V1's completed gets satisfy the
+   signed S7 `AllToAllV` for every expert with the scan's own table: `ScanGap` is no longer a
+   premise.
 4. **`v1_scan_flat_arm`, `v1_scan_flat_sites`, `v1_scan_warp_prefix`.** In the compiled V1 root
    (`Kernels.all_to_all_v_2d_kernel`, every route, `has_input_off`, region names and
    constexprs): for every payload type, the output scan selects its flat arm by
@@ -137,11 +142,14 @@ structure ReceiverScans (p : Route) (inSplits : Nat → Nat → Nat) (numWarps :
 
 variable {ι : Type}
 
-/-- **Headline 3.** Under A16, with each receiver's scan run on its exchanged `out_splits`,
-V1's completed gets (any covering order, e.g. the CTA order of D2:283–285) satisfy the signed S7
-`AllToAllV` of every expert with the scan's own table. The table also equals the intended
-`localOffSpec` of part 1 for `MAJOR_ALIGN ≤ 1`. -/
-theorem v1_scan_allToAllV (_a16 : Assumption.cuda_warp_shuffle_premise)
+/-- **Headline 3 (unbounded-`Int` model theorem; does not cite A16).**
+With each receiver's scan run on its exchanged `out_splits` under the unbounded-`Int`
+`ReceiverScans` premise, V1's completed gets (any covering order, e.g. the CTA order of
+D2:283–285) satisfy the signed S7 `AllToAllV` of every expert with the scan's own table, which
+also equals `localOffSpec` of part 1 for `MAJOR_ALIGN ≤ 1`. Superseded for A16 by
+`ScanI32.v1_scan_allToAllV_i32` (model level) and `ScanLanes.v1_executed_scan_allToAllV`
+(executed compiled lanes), which enforce A16 clause 5 (`FitsI32`). -/
+theorem v1_scan_allToAllV
     (p : Route) (A numWarps numPid : Nat) (hA : A ≤ 1) (hnp : 0 < numPid)
     (inSplits inOff : Nat → Nat → Nat) (res : Nat → Nat → Int)
     (hscan : ReceiverScans p inSplits numWarps res)

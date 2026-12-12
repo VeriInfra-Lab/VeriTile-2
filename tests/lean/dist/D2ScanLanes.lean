@@ -21,7 +21,9 @@ Instantiates every acceptance-item headline for #1468 items 1, 2, 3, and 5:
    scan correctness (`scan_exclScan_i32`), `v1_scan_allToAllV_i32`, and overflow sharpness negative
    (`overflow_breaks_i32_oracle`).
 3. **Item 1 (compiled V1 scan lanes execution, A16 links (a)–(f)):** non-vacuity witness
-   (`exactScanOracle_satisfies`), lockstep `LoopRun` assembly (`warpPrefix_lockstep_loopRun`),
+   (`exactScanOracle_satisfies`), model-level `LoopRun` assembly (`warpPrefix_lockstep_loopRun`;
+   link (d) itself is established by the per-lane `phaseWarpStep` + `visitNodes_warpPrefixArm`
+   invariant in `ScanIter.lean`),
    exact root-to-launch tie (`scanLanesLaunch_ofV1_compiledNodes_eq`), `SoundLaunch`, `DRF`,
    `¬ Fault`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll`, `__syncthreads()`
    `RoundEdge`/`HB` (`scan_barrier_roundEdge`), and direct S7 `AllToAllV` composition

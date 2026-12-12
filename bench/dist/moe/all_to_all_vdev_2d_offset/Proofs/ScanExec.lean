@@ -20,10 +20,13 @@ Establishes A16 links (a), (b), (c), (d), (e), (f) directly on the compiled IR:
   (initialized from its real `ld` event on `out_splits` / `partial_sum_ptr`, or `0`).
 - **(b), (c)** At every taken shuffle site `s`, `__triton_dist_site<s>_arg0` holds `0xFFFFFFFF`
   (`4294967295`) and `__triton_dist_site<s>_arg2` holds the exact uniform stride `2^k`.
-- **(d)** All 32 lanes `l ∈ 0..31` of warp `w` evaluate `valid_len > 0`, `warp_id == 0`, and
-  every one of the 5 nested `warp_prefix_sum_kernel` guards identically, reaching every taken
-  shuffle at the exact same `(site, Cursor.warpStep)` and assembling lockstep into
-  `WarpPrefix.UnrollRun` and `WarpPrefix.LoopRun` (`warpStep`).
+- **(d)** Link (d) (lockstep arrival at every shuffle) is established by the per-lane invariant in
+  `ScanIter.lean` (`phaseWarpStep` depends on `t / 32` only, and `horacle` is applied at that exact
+  `(site, w * 32 + l, warpStep)` key) together with `visitNodes_warpPrefixArm` here, which shows
+  every lane of warp `w` evaluates `valid_len > 0`, `warp_id == 0`, and all 5 nested
+  `warp_prefix_sum_kernel` guards identically and queries the oracle at `(s + k, w * 32 + l, ws0 + k)`.
+  `warpPrefix_lockstep_loopRun` is the separate model-level assembly lemma connecting `windowSumInt`
+  to `WarpPrefix.LoopRun` (`warpStep exactShflUp allActive`).
 - **(f)** Every shuffle operand, `partial_sum_ptr` value, and `res_ptr` entry stays in
   `FitsI32` whenever `Route.exclScan x cfg.nsplits < 2^31`, so A16 (`CudaShflUpWarpStepI32` /
   `CudaShflUpOracleStepI32`) is applied strictly within its `i32` scope.
@@ -1294,6 +1297,9 @@ theorem warpPrefixStages_eq_inclusivePrefix (lenVal : Nat) (hlenLe : lenVal ≤ 
   simp only [Finset.mem_filter, Finset.mem_range]
   omega
 
+/-- Model-level functional assembly lemma connecting `windowSumInt` to `WarpPrefix.LoopRun`
+over `warpStep exactShflUp allActive` (does not by itself establish link (d), which is proved by
+the per-lane `phaseWarpStep` invariant in `ScanIter.lean` and `visitNodes_warpPrefixArm` above). -/
 theorem warpPrefix_lockstep_loopRun (lenVal : Nat) (hlenLe : lenVal ≤ 32)
     (init : WarpVec Int) :
     LoopRun (min ((lenVal : Int) * 2) 32) (warpStep (exactShflUp (α := Int)) allActive) 1
