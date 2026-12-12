@@ -124,6 +124,9 @@ private structure Flow where
   /-- Launch premises of the adapter (`launch_positive`): names whose single
   top-level binding is assumed positive. Constant along the walk. -/
   premises : List Name := []
+  /-- Trip guards `(x) > 0` of the launch premises whose guard encloses this
+  point. Only these prune a zero-trip loop continuation. -/
+  assumed : List Syntax := []
 
 private abbrev CheckM := StateT Nat TermElabM
 
@@ -139,13 +142,15 @@ private def Flow.join (a b : Flow) : Flow :=
     launch := a.launch.filter b.launch.contains, scalars := a.scalars.filter b.scalars.contains
     laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups
     threadIndices := a.threadIndices.filter b.threadIndices.contains
-    facts := a.facts.filter b.facts.contains, premises := a.premises }
+    facts := a.facts.filter b.facts.contains, premises := a.premises
+    assumed := a.assumed.filter b.assumed.contains }
 
 private def Flow.same (a b : Flow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
   a.dirty == b.dirty && a.visited == b.visited && a.ordinary == b.ordinary && a.quiet == b.quiet &&
     eq a.threadIndices b.threadIndices &&
     a.facts.all b.facts.contains && b.facts.all a.facts.contains &&
+    a.assumed.all b.assumed.contains && b.assumed.all a.assumed.contains &&
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
     eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
 
@@ -307,7 +312,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
             | throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"
           let pre := rest.takeWhile assignment
           let guarded (t : Flow) : CheckM (Array Statement) := do
-            let taken ← walk ids {t with facts := (guard.raw, Bool.true) :: t.facts} (rest.drop pre.length) k
+            let inner : Flow := { t with facts := (guard.raw, Bool.true) :: t.facts, assumed := guard.raw :: t.assumed }
+            let taken ← walk ids inner (rest.drop pre.length) k
             return #[← `(tritonStmt| if $guard:tritonExpr { $taken* })]
           return #[⟨raw⟩] ++ (← walk ids next pre guarded)
         return #[⟨raw⟩] ++ (← walk ids next rest k)
@@ -356,10 +362,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           throwErrorAt raw "TritonDist: checked loop body requires a loop-invariant source path"
         let loop : Statement := ⟨replaceArms raw #[first.map (·.raw)]⟩
         let some_ ← walk ids (leave e1) rest k
-        -- A trip condition already decided true on this path (a launch premise
-        -- or an enclosing test) leaves no zero-trip continuation.
+        -- A trip condition assumed by a launch premise leaves no zero-trip
+        -- continuation. A fact from an enclosing test does not prune: that
+        -- would widen acceptance beyond the owner's premise (#1476, tier A).
         if let some guard ← tripGuard? zeroStart header then
-          if s.facts.contains (guard.raw, Bool.true) then return #[loop] ++ some_
+          if s.assumed.contains guard.raw then return #[loop] ++ some_
         let none_ ← walk ids (leave s) rest k
         if some_.map (·.raw) == none_.map (·.raw) then return #[loop] ++ some_
         let some guard ← tripGuard? zeroStart header

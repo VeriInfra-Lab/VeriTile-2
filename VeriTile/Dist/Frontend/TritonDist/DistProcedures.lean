@@ -481,8 +481,9 @@ signed 2026-12-06); every fragment must pass the source path check.
 `launch_positive [x]` is a launch premise: `x` has a single top-level binding,
 and the kernel from the first statement after it that is not an assignment is
 checked and emitted under `x > 0`; a launch with `x ≤ 0` runs that prefix of
-the source and stops. A premise is a hypothesis of every theorem about the
-kernel; the front end does not derive it. D3's `nnodes ≥ 1` is supported by,
+the source and stops. Theorems about the kernel are about the guarded program;
+they describe the source only on launches where `x > 0`. The front end does not
+derive the premise. D3's `nnodes ≥ 1` is supported by,
 not derived from, the host asserts (no `world_size ≥ 1` assert, and the
 kernel's `dl.num_ranks()` is not tied to the host's `world_size`). -/
 scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[" tritonCallBinding,* "]"
