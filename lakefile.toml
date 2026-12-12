@@ -543,6 +543,7 @@ globs = [
   "tests.lean.equiv.FrozenLaws",
   "tests.lean.equiv.WrongSoftmax",
   "tests.lean.equiv.OverlapSameRank",
+  "tests.lean.equiv.GemmRsOverlap",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -1005,3 +1006,7 @@ globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
 [[lean_lib]]
 name = "MoEAllToAllVdev2DOffset"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset.+"]
+
+[[lean_lib]]
+name = "EquivGemmRsOverlap"
+globs = ["bench.equiv.gemm_rs_overlap.+"]
