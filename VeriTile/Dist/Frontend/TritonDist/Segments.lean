@@ -1513,7 +1513,8 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
       if flow.regionLocals.any (usesName · cond.raw) then
         throwErrorAt raw "TritonDist: CTA continuation cannot read a lane-local register"
       if let some index := flow.aliases.find? (usesName · cond.raw) then
-        if let some elected := signalBody? index raw then
+        -- Only a name bound by `tid(0)` itself: `u = t + 1; if u == 0:` elects no thread.
+        if let some elected := (signalBody? index raw).filter fun _ => flow.tidNames.contains index then
           if dataControl then throwErrorAt raw "TritonDist: thread-0 branch requires launch-determined enclosing conditions"
           if flow.visitedRegion then
             throwErrorAt raw "TritonDist: a thread-0 branch on a region path requires a separate source barrier"

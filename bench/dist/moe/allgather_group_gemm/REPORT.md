@@ -29,7 +29,7 @@ Two CPU/Gloo ranks executed the exact fixed gather callable on different non-con
 
 ## Lane arithmetic of the fixed consumer (#190, first part)
 
-[Contract.lean](Contract.lean) states the value of one output cell: slot `t` takes row `t / TOP_K` of the signed S7.2 `allGather` and multiplies it by column `n` of the weight of expert `expertOf t`. The collective's result is the named premise `Gathered`; it is not a registered trust assumption. [Lane.lean](Proofs/Lane.lean) proves three things about `laneValue`, the K loop of a valid lane written out by hand (fixed listing 585–593):
+[Contract.lean](Contract.lean) states the value of one output cell: slot `t` takes row `t / TOP_K` of the signed S7.2 `allGather` and multiplies it by column `n` of the weight of expert `expertOf t`. The collective's result is the named premise `Gathered`; it was registered later as §7 A20 (see below). [Lane.lean](Proofs/Lane.lean) proves three things about `laneValue`, the K loop of a valid lane written out by hand (fixed listing 585–593):
 
 - `laneValue_eq_expected`: under `Gathered` and when `BLOCK_SIZE_K` divides `K`, the lane accumulates the specified value for every undefined value of the masked-off lanes. The fixture `fixture_lane` (two PEs, peer's token) satisfies both premises.
 - `tail_undef_changes_output` **(finding)**: both loads at 587–588 mask the K tail and pass no `other`. A masked-off lane is undefined, as for every masked load without `other` in this semantics. When `BLOCK_SIZE_K` does not divide `K`, some undefined values add one to a valid output. The original host and the kernel do not check the divisibility; the fixed dispatcher now rejects it (step 1c). Default `BLOCK_SIZE_K` is 64; what the compiled kernel loads in these lanes was not measured.
@@ -57,14 +57,14 @@ The owner answered questions 1–3 on 2026-12-10. Verbatim: "#190-Q1: (a)；条�
 
 | Premise | Owner question | Content |
 | --- | --- | --- |
-| `Gathered` | 1 (a) | The buffer the A loads read holds the S7.2 `allGather` of the shards. Registered as §7 A20 `d6_fixed_allgather_gathered` (below); the owner signs it in the D6 sign package. |
+| `Gathered` | 1 (a) | The buffer the A loads read holds the S7.2 `allGather` of the shards. Registered as §7 A20 `d6_fixed_allgather_gathered` (below); signed by the owner on 2026-12-11 in the D6 sign package. |
 | `KTileDivides` | 2 (b1) | `BLOCK_SIZE_K ∣ K`. The fixed dispatcher now raises unless `ctx.K % ctx.BLOCK_K == 0` before the launch (fixed listing 441, replacing a blank line so no cited line moves). `check_sources.py` checks that the guard raises, precedes the launch, and tests the launched `K` and `BLOCK_SIZE_K`. `KTileDivides.of_hostCheck` turns a passed check into the premise; it stays a hypothesis of `consumer_tile` until the host launch is modelled. |
 | `RoutingTables` | 3 (a) | `ntiles_pad ≤ num_block_m`; running tiles have nonnegative `tiled_m` and `expert_ids`; every slot `t < M` is in exactly one lane of the running tiles, routed to that tile's expert. Padding is outside `[0, M)`. **Only the consumer is proved.** The two kernels that write these tables, `calc_sorted_gather_index_kernel` (relaxed `atomic_add`, padding `0xffffffff`) and `threadblock_swizzle_ag_moe_kernel`, are unproved; follow-up [#1446](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1446). |
 | `COutLayout` | none (host shape) | `stride_cn > 0` and `N * stride_cn ≤ stride_cm`, so distinct (slot, column) pairs have distinct cells. A contiguous `c` satisfies it. |
 
 The size premise `K + BLOCK_SIZE_K ≤ 2^31` stays a plain hypothesis, as in step 1b. `Lane.lean` and `consumer_post_expected` now name `KTileDivides` too. The non-vacuous instance `tile_instance` discharges every premise on a concrete CTA state: tile 1 of two holds slot 1, the peer PE's token, through `tiled_m = [0, 1]` and `sorted_token_ids = [0, 1]`.
 
-The registry row for `Gathered` is [§7 A20 `d6_fixed_allgather_gathered`](../../../../documents/dist/PrimitiveSources.md#a20-d6_fixed_allgather_gathered), unsigned until the owner signs it in the D6 sign package. In Lean it is the opaque premise `gsrc` of `consumer_launch`, next to `Gathered`, as A15 is for T05.
+The registry row for `Gathered` is [§7 A20 `d6_fixed_allgather_gathered`](../../../../documents/dist/PrimitiveSources.md#a20-d6_fixed_allgather_gathered), signed by the owner on 2026-12-11 in the D6 sign package. In Lean it is the opaque premise `gsrc` of `consumer_launch`, next to `Gathered`, as A15 is for T05.
 
 Step 3 below covers the swizzle, the early return and the stores across CTAs.
 
@@ -105,6 +105,8 @@ All of these have the standard axioms (`propext`, `Quot.sound`, `Classical.choic
 **Named open item.** The model runs each CTA's code as one segment with the CTA barrier site (fixed listing 581) erased, and the barrier site stays erased here. The frontend's launch of the body cuts the segment at that site. That the cut launch runs as `consumerLaunch` is not proved here. #1432, which took over #1411 and merged on 2026-12-11, made the cursor and `lowerShmem` changes it needs; the correspondence on that main is follow-up work.
 
 The routing kernels stay unproved (#1446).
+
+**Signed rows** (owner, 2026-12-11, D6 sign package question S1 (b), #190): `consumer_launch` and `source_launch_body` are frozen statement rows, witnessed by `launch_values` and `body_instance` ([D6AllgatherGroupGemm.lean](../../../../tests/lean/dist/D6AllgatherGroupGemm.lean)). `noGather_fails` and `tail_undef_changes_output` stay gate-checked, not signed rows. #190 stays open for the named open item above.
 
 ## Source correspondence
 
