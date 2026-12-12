@@ -869,6 +869,117 @@ def lightning_attention(carrier):
                 {"output": fp32([1, heads, n, e], out)}, carrier)
 
 
+def lightning_backward(inter, candidate):
+    """The inter pass takes the intra gradients as in/out buffers, including untouched rows."""
+    shape = [1, 2, 3, 2]
+    q, k = values(12, 4), values(12, 4, 5, 13)
+    v, grad = values(12, 8, 7, 17), values(12, 8, 3, 11)
+    inputs = {p: fp32(shape, data) for p, data in
+              zip(("query", "key", "value", "incoming"), (q, k, v, grad))}
+
+    def gradients(full):
+        dq, dk, dv = ([0.0] * 12 for _ in range(3))
+        for h in range(2):
+            for i in range(3):
+                a = (3 * h + i) * 2
+                for j in range(0 if full else i // 2 * 2, i + 1):
+                    b = (3 * h + j) * 2
+                    s = sum(q[a + d] * k[b + d] for d in range(2))
+                    ds = sum(grad[a + d] * v[b + d] for d in range(2))
+                    for d in range(2):
+                        dq[a + d] += ds * k[b + d]
+                        dk[b + d] += ds * q[a + d]
+                        dv[b + d] += s * grad[a + d]
+        return {p: fp32(shape, data) for p, data in
+                zip(("queryGradient", "keyGradient", "valueGradient"), (dq, dk, dv))}
+
+    if inter:
+        inputs.update(gradients(False))
+    stage = "inter" if inter else "intra"
+    fn = "_bwd_" + stage + "_kernel" + ("_candidate" if candidate else "")
+    decl = "LightningAttention.KernelOnly." + stage + ("Candidate" if candidate else "") + "Kernel"
+    return case("lightning_attention" + fn, fn, decl, [2] if inter else [2, 2],
+                {"b": 1, "h": 2, "n": 3, "d": 2, "e": 2, "BLOCK": 2, "NUM_BLOCK": 2,
+                 "CBLOCK": 1, "NUM_CBLOCK": 2},
+                ["Q=query", "K=key", "V=value", "DO=incoming", "DQ=queryGradient",
+                 "DK=keyGradient", "DV=valueGradient"], inputs, gradients(inter), "binary64",
+                source_task="lightning_attention")
+
+
+def triton_backward():
+    """Pre-scaled incoming gradients. DQ accumulates across two key blocks per head."""
+    shape = [1, 2, 4, 2]
+    q, k = values(16, 8), values(16, 8, 5, 13)
+    v, grad = values(16, 8, 7, 17), values(16, 8, 3, 11)
+    m, delta = values(8, 8), values(8, 8, 3, 11)
+    dq, dk, dv = ([0.0] * 16 for _ in range(3))
+    for r in range(8):
+        i = 2 * r
+        for j in range(8 * (r // 4), i + 1, 2):
+            p = math.exp(0.5 * sum(q[i + d] * k[j + d] for d in range(2)) - m[r])
+            ds = 0.5 * p * (sum(grad[i + d] * v[j + d] for d in range(2)) - delta[r])
+            for d in range(2):
+                dq[i + d] += ds * k[j + d]
+                dk[j + d] += ds * q[i + d]
+                dv[j + d] += p * grad[i + d]
+    strides = [(f"stride_{x}{a}", s) for x, names in (("q", "zhmk"), ("k", "zhnk"), ("v", "zhkn"))
+               for a, s in zip(names, (16, 8, 2, 1))]
+    return case("triton_attention_bwd", "_bwd_kernel", "TritonAttentionScalarABI.Source.backwardTypedKernel",
+                [2], {"BLOCK_M": 2, "BLOCK_DMODEL": 2, "BLOCK_N": 2},
+                ["Q", "K", "V", ("sm_scale", 0.5), "Out", "DO", "DQ", "DK", "DV", "L", "M", "D",
+                 *strides, ("Z", 1), ("H", 2), ("N_CTX", 4), ("D0", 8), ("num_block", 2)],
+                {"Q": fp32(shape, q), "K": fp32(shape, k), "V": fp32(shape, v),
+                 "Out": fp32(shape, values(16, 4)), "DO": fp32(shape, grad), "DQ": fp32(shape, [0.0] * 16),
+                 "L": fp32([2, 4], [1.0] * 8), "M": fp32([2, 4], m), "D": fp32([2, 4], delta)},
+                {"DQ": fp32(shape, dq), "DK": fp32(shape, dk), "DV": fp32(shape, dv)},
+                "binary64", source_task="triton_attention")
+
+
+def parallel_backward(retention, fused):
+    """Differentiate the causal score pair by pair, independently of the tiled schedules."""
+    shape, count, scale = [1, 2, 6, 2], 24, 0.5
+    q, k = values(count, 4), values(count, 4, 5, 13)
+    v, grad = values(count, 8, 7, 17), values(count, 8, 3, 11)
+    dz = values(count // 2, 8, 5, 13)
+    dq, dk, dv = ([0.0] * count for _ in range(3))
+    for h in range(2):
+        for i in range(6):
+            a = (6 * h + i) * 2
+            for j in range(i + 1):
+                b = (6 * h + j) * 2
+                raw = scale * sum(q[a + d] * k[b + d] for d in range(2))
+                g = sum(grad[a + d] * v[b + d] for d in range(2))
+                if retention:
+                    decay = (1 - 2 ** (-5 - h)) ** (i - j)
+                    score, ds = raw * decay, scale * decay * g
+                else:
+                    score, ds = raw * raw, 2 * raw * scale * (g + dz[a // 2])
+                for d in range(2):
+                    dq[a + d] += ds * k[b + d]
+                    dk[b + d] += ds * q[a + d]
+                    dv[b + d] += score * grad[a + d]
+    inputs = {p: fp32(shape, data) for p, data in zip(("q", "k", "v", "do"), (q, k, v, grad))}
+    outputs = {p: fp32([1, *shape], data) for p, data in zip(("dq", "dk", "dv"), (dq, dk, dv))}
+    strides = [("s_qk_h", 12), ("s_qk_t", 2), ("s_qk_d", 1),
+               ("s_vo_h", 12), ("s_vo_t", 2), ("s_vo_d", 1)]
+    dims = {"B": 1, "H": 2, "T": 6}
+    tiles = {"BTL": 4, "BTS": 2, "BK": 2, "BV": 2}
+    if retention:
+        base, fn = "parallel_retention_attention", "parallel_retention"
+        decl = "ParallelRetentionAttention.Kernel." + (
+            "fusedBackwardPastedKernel" if fused else "backwardPastedKernel")
+        strides.extend(dims.items())
+        constants = {**tiles, "DK": 2, "DV": 2}
+    else:
+        base, fn = "parallel_attention", "parallel_rebased"
+        decl = "ParallelAttentionKernel." + ("fusedBackwardKernel" if fused else "backwardPastedKernel")
+        inputs["dz"] = fp32(shape[:-1], dz)
+        constants = {**dims, "K": 2, "V": 2, **tiles}
+    suffix = "_bwd_fused" if fused else "_bwd"
+    return case(base + suffix, fn + suffix + "_kernel", decl, [1, 2, 2], constants,
+                [*inputs, *outputs, *strides, ("scale", scale)], inputs, outputs, "binary64", source_task=base)
+
+
 def parallel_forward(task, carrier):
     """Chunked parallel attention: rebased (squared scores, with normaliser `z`) or retention (decayed)."""
     assert carrier == "binary64"
@@ -1190,6 +1301,13 @@ def main():
     fixtures = {}
     for task, build in CASES.items():
         fixtures |= build(CARRIERS[task])
+    for retention in (False, True):
+        for fused in (False, True):
+            fixtures |= parallel_backward(retention, fused)
+    for inter in (False, True):
+        for candidate in (False, True):
+            fixtures |= lightning_backward(inter, candidate)
+    fixtures |= triton_backward()
     for shifted in (False, True):
         fixtures |= preprocess_attention(shifted)
     for path, expected in fixtures.items():

@@ -26,6 +26,15 @@ def check_coverage(specs):
     if overlap := runnable & set(names):
         raise SystemExit(f"Family C1 tasks have both a spec and an unsupported entry: {sorted(overlap)}")
     secondary = {"triton_attention_bwd_preprocess", "triton_attention_bwd_preprocess_shifted"}
+    secondary.add("parallel_attention_bwd")
+    secondary.add("parallel_attention_bwd_fused")
+    secondary.add("parallel_retention_attention_bwd")
+    secondary.add("parallel_retention_attention_bwd_fused")
+    secondary.add("lightning_attention_bwd_intra_kernel")
+    secondary.add("lightning_attention_bwd_intra_kernel_candidate")
+    secondary.add("lightning_attention_bwd_inter_kernel")
+    secondary.add("lightning_attention_bwd_inter_kernel_candidate")
+    secondary.add("triton_attention_bwd")
     if missing := secondary - runnable:
         raise SystemExit(f"Missing C1 launches: {sorted(missing)}")
     accounted = (runnable - secondary) | set(names)
