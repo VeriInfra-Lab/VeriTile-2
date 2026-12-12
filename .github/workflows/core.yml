@@ -3,22 +3,26 @@ name: VeriTile
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
-    - cron: '0 19 * * *'
+    - cron: '7 19 * * *'  # off the hour, as in targets.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: core-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   core:
     name: Library and worked examples
+    # Skip drafts and agent-branch PRs: the local gate posts `local-gate` on their heads (#1457).
+    if: >-
+      github.event_name != 'pull_request' || (github.event.pull_request.draft == false &&
+      !startsWith(github.head_ref, 'coordinator/') && !startsWith(github.head_ref, 'agy/') &&
+      !startsWith(github.head_ref, 'codex/'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

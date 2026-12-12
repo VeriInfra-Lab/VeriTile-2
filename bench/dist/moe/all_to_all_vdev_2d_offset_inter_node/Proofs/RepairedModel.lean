@@ -6,6 +6,17 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-!
 # D3 (`all_to_all_vdev_2d_offset_inter_node`) Repaired Event-Level Abstract Model (P5 + P8)
 
+> **Superseded notice (owner 2026-12-10 decision 9.6, LIT-c10 option (d)):**
+> Under LIT-c10 (`#1462`/`#1463`), third-rank NVLink reads of an InfiniBand-delivered relay buffer
+> across a CUDA `.sys` barrier are **not** guaranteed by documentation (litmus verdict **N**).
+> Accordingly, the `#1454` `.ownRank` theorems in this file (which model the pre-forwarding C4/C6
+> pull-from-relay protocol where third-rank readers pull from `relay`'s `transfer_buffer` after
+> the L272 intra-node `.atomic .sys` barrier) are **superseded** by
+> `bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/ForwardingModel.lean` (aligned to
+> `#1451` `db071a9c8`, C1–C14 / H1–H2, pure LIT-c06 own-rank forwarding with zero third-rank reads
+> through any CUDA barrier). All existing `#1454` theorems in this file are retained intact for
+> historical traceability and regression coverage.
+
 Abstract event-level model (**no source connection** to `all_to_all_vdev_2d_offset_inter_node.py`)
 of the repaired inter-node two-stage relay All-to-AllV protocol (`#1451` C2/C3/C4/C6/C7) on a
 multi-node × multi-PE × multi-CTA geometry:

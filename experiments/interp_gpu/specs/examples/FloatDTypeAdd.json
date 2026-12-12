@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FloatDTypeAdd",
-    "lean": "VeriTile.Bench.Examples.FloatDTypeAdd.Kernels.floatAddKernel",
+    "lean": "VeriTile.Bench.Examples.FloatDTypeAdd.Kernels.float_addKernel",
     "source": "bench/examples/FloatDTypeAdd/FloatDTypeAdd.py::float_add"
   },
   "grid": [

@@ -669,7 +669,7 @@ theorem stage_run (fits : (geom c bank roundCount count).FitsCapacity) (bound : 
         .emitGroup (e.emission (agentOf q)) [] (fun _ => k1) ∧
       k1.returned = none ∧
       walkTo (WholeLaunch.args q) Bool.true ((if c then 5 else 6) + 2) k1 (τ'.view (agentOf q)) =
-        some (evs, finished, S) ∧
+        some (evs, finished c, S) ∧
       (e :: evs).map (·.emission (Delivered.owner q)) = (geom c bank roundCount count).ctaCode q ∧
       (∀ y ∈ ((agentProgram (WholeLaunch.args q)).segment (WholeLaunch.body c 2).start).reads τ, Input q y) ∧
       (∀ y ∈ ((agentProgram (WholeLaunch.args q)).segment (WholeLaunch.body c 2).start).writes τ,
@@ -838,13 +838,13 @@ theorem drop_head {L : List Emission} {i : Nat} {y : Emission} {tl : List Emissi
 /-- The rest of CTA `q`'s source path from cursor `k`: a register-only walk, from a block
 state that agrees with the CTA's current view outside memory, emits `R` and finishes. -/
 def Rest (q : Route 2) (τ : DistState) (k : Cursor) (R : List Emission) : Prop :=
-  k.returned = none ∧ ∃ n S Rs S', walkTo (WholeLaunch.args q) Bool.true n k S = some (Rs, finished, S') ∧
+  k.returned = none ∧ ∃ c' n S Rs S', walkTo (WholeLaunch.args q) Bool.true n k S = some (Rs, finished c', S') ∧
     Rs.map (·.emission (Delivered.owner q)) = R ∧ BlockAgree ∅ S (τ.view (agentOf q))
 
 theorem Rest.move {q : Route 2} {τ τ' : DistState} {k : Cursor} {R : List Emission}
     (h : Rest q τ k R) (hl : DistState.SameLocal (agentOf q) τ τ') : Rest q τ' k R := by
-  obtain ⟨ret, n, S, Rs, S', walk, hR, ag⟩ := h
-  refine ⟨ret, n, S, Rs, S', walk, hR, ?_⟩
+  obtain ⟨ret, c', n, S, Rs, S', walk, hR, ag⟩ := h
+  refine ⟨ret, c', n, S, Rs, S', walk, hR, ?_⟩
   rw [← hl]
   exact ⟨fun _ _ h => absurd h (Set.notMem_empty _), ag.regs, ag.pids, ag.undef, ag.numPids⟩
 
@@ -1694,7 +1694,7 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
       · intro q' e'
         obtain rfl := owner_inj e'
         simp only [Function.update_self, wnext, pnext, Next.cursor]
-        exact .fire ⟨ret, _, _, _, _, walk, rfl, BlockState.AgreeOn.refl _ _⟩ im0 hy hm
+        exact .fire ⟨ret, _, _, _, _, _, walk, rfl, BlockState.AgreeOn.refl _ _⟩ im0 hy hm
       · intro d e'; exact absurd e' (HostReturnGrid.hostActor_ne_owner d q)
       · intro h _; exact absurd h (route_owner_ne q)
       · refine ⟨rfl, Or.inr ⟨q, rfl, rfl, rfl, fun y hy => ?_, fun y hy => ?_⟩⟩
@@ -1708,26 +1708,26 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
         obtain rfl := owner_inj e'
         simp [Function.update_self, pnext, Next.cursor]
   | @src i k R pos rest plan =>
-    obtain ⟨ret, n, S, Rs, S', walk, hR, ag⟩ := rest
+    obtain ⟨ret, c', n, S, Rs, S', walk, hR, ag⟩ := rest
     cases Rs with
     | nil =>
       obtain ⟨rfl, rfl, rfl⟩ := walk_nil walk
       have hR0 : R = [] := by rw [← hR]; rfl
       subst hR0
-      obtain ⟨frun, freads, fwrites, fnext⟩ := finished_step q sw.mem hsim.ranks
+      obtain ⟨frun, freads, fwrites, fnext⟩ := finished_step c' q sw.mem hsim.ranks
       rw [wholeIssue_nil] at plan
       obtain ⟨y, tl, hL, hm, htl⟩ := head_match plan
       cases htl
       have hy := exit_match hm
       subst hy
       obtain ⟨hget, -⟩ := drop_head hL
-      have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next (.src finished) sw.mem =
+      have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next (.src (finished c')) sw.mem =
           .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => .done) := by
         rw [w_owner]; exact cta_finish fnext
       have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem =
           .emitGroup (HostReturnGrid.ctaExit q) [] (fun _ => i + 1) := by rw [p_next_owner, hget]
-      have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment (.src finished) =
-          (agentProgram (WholeLaunch.args q)).segment finished := by rw [w_owner]; rfl
+      have hseg : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).segment (.src (finished c')) =
+          (agentProgram (WholeLaunch.args q)).segment (finished c') := by rw [w_owner]; rfl
       refine ⟨sw.mem, by rw [hseg]; exact frun, hag, ?_, ?_⟩
       · intro p hp'; rw [hseg, freads, fwrites] at hp'; simp at hp'
       · refine sim_calm hsim ⟨forall₂_snoc hsim.mach.hist (by exact rfl), hsim.mach.pend⟩ rfl rfl rfl
@@ -1777,7 +1777,7 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
           · intro q' e'
             obtain rfl := owner_inj e'
             simp only [Function.update_self, wnext, pnext, Next.cursor]
-            exact .fire ⟨ret', m, s', es, S', walk', rfl, ag'⟩ plan0 hget hm
+            exact .fire ⟨ret', c', m, s', es, S', walk', rfl, ag'⟩ plan0 hget hm
           · intro d e'; exact absurd e' (HostReturnGrid.hostActor_ne_owner d q)
           · intro h _; exact absurd h (route_owner_ne q)
   | @quiet i k R pos rest plan =>
@@ -1811,7 +1811,7 @@ theorem cta_seg (adm : Admissible c bank roundCount count σ w)
     have hget : (projCode wq c bank roundCount count q)[i]? = none := by
       have h := congrArg List.head? plan
       rw [List.head?_drop] at h; exact h
-    have hidle := cta_idle c q sw.mem finished (wq := wq)
+    have hidle := cta_idle c q sw.mem (finished c) (wq := wq)
     have wnext : ((wholeL wq c bank roundCount count reach w).program (Delivered.owner q)).next .done sw.mem = .finish := by
       rw [w_owner]; exact cta_done c q sw.mem
     have pnext : ((projL wq c bank roundCount count reach w).program (Delivered.owner q)).next i sp.mem = .finish := by

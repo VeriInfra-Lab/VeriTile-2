@@ -78,6 +78,10 @@ def check(source, fixed):
     # Remove only rank-range loads, the wait/barrier, and its consumed token from the copy.
     orig[KERNEL].body = [n for n in orig[KERNEL].body if n.lineno not in (594,595,600,601,602)]
     assert ast.dump(orig[KERNEL]) == ast.dump(new[KERNEL]), "fixed GEMM changed a retained operation"
+    # The complete fixed consumer quotation is the fixed body, byte for byte (#190).
+    quoted = (HERE / "FixedConsumer.lean").read_text().split("] in triton {\n", 1)[1].split("\n}\n", 1)[0]
+    fn = new[KERNEL]
+    assert quoted == "\n".join(fixed.splitlines()[fn.body[0].lineno - 1:fn.end_lineno]), "fixed consumer quotation changed"
     dispatcher, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "rowise_ag_scatter_group_gemm_dispatcher"]
     used = [ast.unparse(c.func) for c in calls(dispatcher)]
     assert used.index("gather_input") < used.index(KERNEL+"[grid]")
@@ -87,6 +91,11 @@ def check(source, fixed):
     gather, = [n for n in dispatcher.body if isinstance(n, ast.Assign) and any(
         ast.unparse(t) == "local_ag_buffer" for t in n.targets)]
     assert ast.unparse(gather.value) == "gather_input(a, ctx)"
+    # #190 Q2 (b1): the dispatcher rejects a BLOCK_K that does not divide the launched K before the launch.
+    guard_k, = [n for n in dispatcher.body if isinstance(n, ast.If) and ast.unparse(n.test) == "ctx.K % ctx.BLOCK_K != 0"]
+    assert not guard_k.orelse and len(guard_k.body) == 1 and isinstance(guard_k.body[0], ast.Raise), "BLOCK_K check must raise"
+    assert guard_k.lineno < launch.lineno, "BLOCK_K check must precede the launch"
+    assert ast.unparse(launch.args[12]) == "ctx.K" and ast.unparse(launch.args[22]) == "ctx.BLOCK_K", "launched K or BLOCK_K changed"
     helper, = [f for f in ast.parse(fixed).body if getattr(f, "name", "") == "gather_input"]
     operations = [stmt for stmt in helper.body if not (isinstance(stmt, ast.Expr)
                   and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))]
@@ -218,7 +227,7 @@ def main():
             if name != "swizzle_2d":
                 print(name, probe_whole(fn, source), flush=True)
         print("fixed consumer", probe_whole(jit_roots(fixed)[KERNEL], fixed), flush=True)
-    print("8 original JITs, complete two-rank bootstrap, complete swizzle and original GEMM wait checked.")
+    print("8 original JITs, complete two-rank bootstrap, complete swizzle, original GEMM wait and complete fixed consumer checked.")
 
 
 if __name__ == "__main__":

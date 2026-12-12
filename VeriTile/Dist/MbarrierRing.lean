@@ -27,8 +27,12 @@ fixes the following reading, each point stated in a definition below.
   `src/tl_templates/cuda/barrier.h:34-48`), and PTX ISA 9.5 tests "the integer
   parity of the operand phaseParity": the `lowBit` reading. No source supports
   the `exact` reading; it is kept only to show what the ticket's "fails for
-  every `num_stages ≠ 2`" needs. The A19 assumption staged in #1407 gives an
-  operand other than 0 or 1 no reading at all.
+  every `num_stages ≠ 2`" needs. Owner decision of 2026-12-10 (#1298 Q1 (b)):
+  A19 (#1362) keeps its reading of the operands 0 and 1 and gives any other
+  operand no reading, and `exact` is labelled as having no source. No kernel in
+  scope passes an operand of 2 or more (root 9 has `num_stages = 2`), the same
+  reason for which named barriers are left out of A19. So the failure of
+  the pinned parity for `num_stages ≥ 3` is shown only in this protocol model.
 - A warp group arrives as one: the arrival count 128 of `mbarrier_list` is the
   group's thread count, so one group arrival is all the arrivals of a phase.
 - `T.gemm` is synchronous (pinned `tilelang/language/gemm_op.py:171-175`: "the
@@ -52,7 +56,8 @@ namespace VeriTile.Dist.MbarrierRing
 only bit 0 of the operand counts: PTX ISA 9.5 tests "the integer parity of the
 operand phaseParity", and the pinned lowering passes the operand unchanged. With
 `exact` the operand is compared as a number with the phase bit, so 2 or 3 never
-matches and the wait passes at once; no source supports `exact`. The two
+matches and the wait passes at once; no source supports `exact` (owner decision
+of 2026-12-10, #1298 Q1 (b): A19 reads only the operands 0 and 1). The two
 readings agree on the operands 0 and 1. -/
 inductive Reading where
   | lowBit
@@ -665,7 +670,8 @@ theorem upstream_exact_rejected (ns : Nat) (hns : 0 < ns) (h2 : ns ≠ 2) (n : N
       decide
 
 /-- With the low-bit reading, the pinned parity fails for every odd
-`num_stages`: some schedule of `ns * ns + 1` iterations reads a slot early. -/
+`num_stages`: with more than `ns * ns` iterations some schedule reads a slot
+early. -/
 theorem upstream_lowBit_odd_rejected (ns : Nat) (hns : 0 < ns) (hodd : ns % 2 = 1) (n : Nat)
     (hn : ns * ns < n) :
     ∃ s, (upstream ns hns n .lowBit).Reachable s ∧

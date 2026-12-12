@@ -27,13 +27,13 @@ target `VeriTileStaging`, the only fork target in which `sorry` is allowed.
 
 ## Targets and gates
 
-| Target | Sources | `sorry` | CI shard |
+| Target | Sources | `sorry` | CI workflow (one job) |
 | --- | --- | --- | --- |
-| `VeriTileDist` | `VeriTile/Dist.lean`, `VeriTile/Dist/` | rejected | `.github/workflows/dist.yml` |
-| `VeriTileTileLang` | `VeriTile/TileLang.lean`, `VeriTile/TileLang/` | rejected | `.github/workflows/tilelang.yml` |
-| `VeriTileInterp` | `VeriTile/Interp.lean`, `VeriTile/Interp/` | rejected | `.github/workflows/interp.yml` |
-| `VeriTileEquiv` | `VeriTile/Equiv.lean`, `VeriTile/Equiv/` | rejected | `.github/workflows/equiv.yml` |
-| `VeriTileStaging` | `VeriTile/Staging/` | allowed | `.github/workflows/staging.yml` |
+| `VeriTileDist` | `VeriTile/Dist.lean`, `VeriTile/Dist/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileTileLang` | `VeriTile/TileLang.lean`, `VeriTile/TileLang/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileInterp` | `VeriTile/Interp.lean`, `VeriTile/Interp/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileEquiv` | `VeriTile/Equiv.lean`, `VeriTile/Equiv/` | rejected | `.github/workflows/targets.yml` |
+| `VeriTileStaging` | `VeriTile/Staging/` | allowed | `.github/workflows/targets.yml` |
 
 Run the same gates locally from the repository root:
 
@@ -48,7 +48,7 @@ python3 scripts/test_fork_targets.py                         # the gates reject 
 
 `check_frozen_statements.py` fingerprints each signed statement in its own Lean process, up to 32 at once (fewer on a host with fewer CPUs). `--jobs N` sets that number; `--jobs 1` runs the single serial program. The report and the exit code do not depend on it.
 
-`--replay` builds all wrapper modules in one Lake run and then runs the comparators in parallel: 8 at a time by default, set `VERITILE_REPLAY_JOBS` to change it. It reports every failing file. `scripts/local_gate.sh` takes one judge snapshot per gate and shares it across the four `--replay` commands through `VERITILE_REPLAY_WORKSPACE`. The snapshot is a copy of the project including `.lake` (about 18 GB) in the temporary directory, so point `TMPDIR` at a disk with room. The gate runs the four replays, and later `check_frozen_statements.py` beside `test_fork_targets.py` and the FP Python suite (`scripts/test_fp_*.py`), as concurrent jobs: at most `VERITILE_GATE_JOBS` (default 3) at once, so by default the fourth replay waits for a free slot. 1 runs every command in order; any value other than an integer from 1 to 64 is an error (exit 2), and so are forms such as `03` and `+3`. It still prints the exit lines in command order, and `exit ?` for a job that died before recording its exit code; such a job's own guard sends TERM to the job's process group within about a second, so its command, if still running, stops, and the gate waits up to 5 s for that group before the next command starts. The gate itself never signals a job that may have ended, since its process group ID could belong to another process by then. On TERM, or on INT under job control, the gate sends INT to its running jobs, so Python cleanups run, and TERM to what is left 5 s later. A gate started in the background without job control ignores INT entirely, so only TERM stops it, and the replays, which then also ignore INT, take up to the full 5 s. If the gate is killed with SIGKILL, its jobs stop within a second, also while the killed gate waits to be reaped, but the snapshot stays in the temporary directory. A command that ignores TERM survives either stop, and nothing stops a command whose guard was killed with SIGKILL together with its job shell.
+`--replay` builds all wrapper modules in one Lake run and then runs the comparators in parallel: 8 at a time by default, set `VERITILE_REPLAY_JOBS` to change it. It reports every failing file. `scripts/local_gate.sh` takes one judge snapshot per gate and shares it across the four `--replay` commands through `VERITILE_REPLAY_WORKSPACE`. The snapshot is a copy of the project including `.lake` (about 18 GB) in the temporary directory, so point `TMPDIR` at a disk with room. The gate runs the four replays, and later `check_frozen_statements.py` beside `test_fork_targets.py` and the FP Python suite (`scripts/test_fp_*.py`), as concurrent jobs: at most `VERITILE_GATE_JOBS` (default 4) at once, so by default the fourth replay waits for a free slot. 1 runs every command in order; any value other than an integer from 1 to 64 is an error (exit 2), and so are forms such as `03` and `+3`. It still prints the exit lines in command order, and `exit ?` for a job that died before recording its exit code; such a job's own guard sends TERM to the job's process group within about a second, so its command, if still running, stops, and the gate waits up to 5 s for that group before the next command starts. The gate itself never signals a job that may have ended, since its process group ID could belong to another process by then. On TERM, or on INT under job control, the gate sends INT to its running jobs, so Python cleanups run, and TERM to what is left 5 s later. A gate started in the background without job control ignores INT entirely, so only TERM stops it, and the replays, which then also ignore INT, take up to the full 5 s. If the gate is killed with SIGKILL, its jobs stop within a second, also while the killed gate waits to be reaped, but the snapshot stays in the temporary directory. A command that ignores TERM survives either stop, and nothing stops a command whose guard was killed with SIGKILL together with its job shell.
 
 ## Signing a statement
 

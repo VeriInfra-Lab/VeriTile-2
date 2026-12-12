@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FloatDTypeSoftmax",
-    "lean": "VeriTile.Bench.Examples.FloatDTypeSoftmax.Kernels.floatStableSoftmaxKernel",
+    "lean": "VeriTile.Bench.Examples.FloatDTypeSoftmax.Kernels.stable_softmax_fp64Kernel",
     "source": "bench/examples/FloatDTypeSoftmax/FloatDTypeSoftmax.py::stable_softmax_fp64"
   },
   "grid": [

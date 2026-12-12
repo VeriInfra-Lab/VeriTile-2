@@ -2,7 +2,7 @@
   "version": 1,
   "kernel": {
     "name": "FusedSwiglu",
-    "lean": "VeriTile.Bench.Examples.FusedSwiglu.Kernels.swiglu_fused_kernel",
+    "lean": "VeriTile.Bench.Examples.FusedSwiglu.Kernels.swiglu_fusedKernel",
     "source": "bench/examples/FusedSwiglu/FusedSwiglu.py::swiglu_fused"
   },
   "grid": [

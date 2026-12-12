@@ -1,10 +1,16 @@
 import VeriTile.TileLang.DSL.Alloc
 import VeriTile.TileLang.DSL.Accepted
+import VeriTile.Triton.Float.RoundingModel
+import VeriTile.Triton.Semantics.TileOps
 
 /-! A3.4. Checked scalar operations use the same signed int32 carrier as the
 TileLang core lowerer and fail on signed overflow instead of wrapping (#971). Direct element accesses check physical buffer bounds.
 Range descriptors are available to region operations. Scalar statements reject
-vector-valued loads until their by-value representation is modeled. -/
+vector-valued loads until their by-value representation is modeled.
+
+A3.4-f (#1296). Signed int64 scalars use the same guard at 2^63. Floating scalars
+have real-number semantics, with rounding abstracted at cast and store; nothing is
+claimed about IEEE or GPU behaviour. See `Floats` and `storeCell`. -/
 namespace VeriTile.TileLang
 open Lean VeriTile.Dist VeriTile.Triton
 
@@ -20,6 +26,8 @@ structure Region where
   base : Addr
   axes : List Axis
   dtype : TileDType
+  /-- `.int` cells hold signed int64 values instead of int32 (#1296). -/
+  int64 : Bool := false
 
 def denseAxes (shape : List Nat) : List Axis :=
   match shape with
@@ -30,14 +38,65 @@ inductive Scalar where
   | integer (value : Int)
   | boolean (value : Bool)
   | region (view : Region)
+  /-- A signed int64 value (#1296). -/
+  | int64 (value : Int)
+  /-- A floating value on the real carrier, `⊥` being −∞ (#1296). `dtype` is the source
+  dtype; `.real` marks a decimal literal, a TVM `FloatImm` that is `float32`. -/
+  | float (dtype : FloatDType) (value : WithBot ℝ)
+
+/-- The floating layer (#1296, owner decision of 2026-12-10, item 14): real-number
+semantics, with rounding abstracted at cast and store; no claim about IEEE or GPU
+behaviour. Operations are exact on `WithBot ℝ` and take the values of the Triton
+evaluator (`EvalOp.lean`); `T.exp2`, `T.log2` and `T.erf` are the mathematical
+functions. The fields are the operations Lean cannot compile, kept apart so that the
+int32/bool layer stays executable; `Floats.real` is the instance the public entry uses.
+Statements about TileLang floats use `Program.evalFloatThread` or `Floats.real R`; any
+other instance is a test device. -/
+structure Floats where
+  rounding : RoundingModel
+  ofScientific : Nat → Bool → Nat → ℝ
+  lt : WithBot ℝ → WithBot ℝ → Bool
+  div : WithBot ℝ → WithBot ℝ → WithBot ℝ
+  pow : WithBot ℝ → WithBot ℝ → WithBot ℝ
+  exp2 : WithBot ℝ → WithBot ℝ
+  log2 : WithBot ℝ → WithBot ℝ
+  erf : WithBot ℝ → WithBot ℝ
+
+noncomputable def Floats.real (R : RoundingModel) : Floats where
+  rounding := R
+  ofScientific := OfScientific.ofScientific
+  lt x y := decide (x < y)
+  div := WithBot.realDiv
+  pow := WithBot.realPow
+  exp2 := WithBot.realExp2
+  log2 := WithBot.realLog2
+  erf := WithBot.realErf
+
+/-- The cell a write of `x` (source dtype `src`) leaves in a `d` buffer of `space`.
+Owner decision R1+R2 (d) of 2026-12-10: a global or shared write is Triton's store
+(`RoundingModel.storeValue`): it rounds at the buffer dtype, f32 included, and stores
+`⊥` as 0. That `⊥ ↦ 0` is a model convention; a theorem through such a write carries or
+proves that the written value is finite. A fragment or local write is a Triton
+register: it keeps `⊥` and rounds only when a value of another dtype is written, which
+is the cast the pinned `BufferStore` inserts (`src/tirx/script/builder/ir.cc:565-610`). A
+literal (`.real`) is `float32` there. An integer is cast by the caller before it gets here. -/
+def storeCell (R : RoundingModel) (space : Space) (d src : FloatDType) (x : WithBot ℝ) : MemCell :=
+  let store := MemCell.of d.toTileDType (d.ofReal (R.storeValue d (d.ofWithBot x)))
+  match space with
+  | .fragment _ | .local _ _ =>
+    let src := if src == .real then .fp32 else src
+    .of d.toTileDType (d.ofWithBot (if src == d then x else R.roundW d x))
+  | .global _ | .shared _ | .barrier _ | .tmem _ => store
 
 structure Frame where
   memory : DistState
   names : List (Name × Scalar)
   fixed : List Name := []
+  /-- `none` refuses floating expressions (the executable int32/bool layer). -/
+  floats : Option Floats := none
 
 private def integer : Scalar → Except String Int
-  | .integer i => .ok i
+  | .integer i | .int64 i => .ok i
   | _ => .error "expected signed integer"
 
 private def boolean : Scalar → Except String Bool
@@ -50,18 +109,96 @@ private def int32 (i : Int) : Except String Scalar := do
   unless -2^31 ≤ i && i < 2^31 do throw "signed int32 overflow"
   return .integer i
 
-private def binary (op : Binary) (x y : Scalar) : Except String Scalar := do
+/-- An int32 operand meets an int64 one as int64, as TVM promotes. -/
+private def signed (wide : Bool) (i : Int) : Except String Scalar :=
+  if wide then
+    if -2^63 ≤ i && i < 2^63 then .ok (.int64 i) else .error "signed int64 overflow"
+  else int32 i
+
+private def intOf : Scalar → Option (Bool × Int)
+  | .integer i => some (false, i)
+  | .int64 i => some (true, i)
+  | _ => none
+
+private def floatLayer := "floating-point evaluation needs Program.evalFloatThread"
+
+private def floats (f : Frame) : Except String Floats :=
+  match f.floats with
+  | some F => .ok F
+  | none => .error floatLayer
+
+/-- `float16` and `bfloat16` meet `float32` as `float32`; `float16` against `bfloat16`
+is refused (the pinned frontend casts the right operand to the left one's dtype). -/
+private def wider (d e : FloatDType) : Except String FloatDType :=
+  if d == e then .ok d else if d == .fp32 || e == .fp32 then .ok .fp32
+  else .error "float16 against bfloat16 needs an explicit cast"
+
+/-- The dtype of a floating operation, as TVM's `BinaryOpMatchTypes`
+(`src/tirx/op/op.cc:146-232`): a decimal literal is `float32` (`include/tvm/ir/expr.h:745-750`);
+an integer meets a float as a cast to the float's dtype (`op.cc:183-189`); two literals stay a
+literal. The comparisons type the same way: the eager builder behind `T.prim_func` keeps them as
+Python operators (`tilelang/language/eager/ast.py:105-135, 694-706`), which reach
+`BinaryOpMatchTypes` through `ExprOp` (`python/tvm/tirx/expr.py:162-178`, `op.cc:1268-1273`). -/
+private def target : Scalar → Scalar → Except String FloatDType
+  | .float .real _, .float .real _ => .ok .real
+  | .float .real _, .float e _ | .float e _, .float .real _ => wider .fp32 e
+  | .float d _, .float e _ => wider d e
+  | .float d _, .integer _ | .float d _, .int64 _ | .integer _, .float d _ | .int64 _, .float d _ =>
+    .ok (if d == .real then .fp32 else d)
+  | _, _ => .error "incompatible scalar operands"
+
+/-- An operand at dtype `d`. Every conversion the frontend inserts is a cast, so it rounds
+at `d`; a literal is exact at any dtype, like a TVM constant. -/
+private def castTo (R : RoundingModel) (d : FloatDType) : Scalar → WithBot ℝ
+  | .float e v => if e == d || e == .real then v else R.roundW d v
+  | .integer i | .int64 i => R.roundW d (some (i : ℝ))
+  | _ => ⊥
+
+private def floatPair (F : Floats) (x y : Scalar) :
+    Except String (FloatDType × WithBot ℝ × WithBot ℝ) := do
+  let d ← target x y
+  return (d, castTo F.rounding d x, castTo F.rounding d y)
+
+private def floatBinary (F : Floats) (op : Binary) (x y : Scalar) : Except String Scalar := do
+  let (d, a, b) ← floatPair F x y
+  match op with
+  | .add => return .float d (WithBot.realAdd a b)
+  | .sub => return .float d (WithBot.realSub a b)
+  | .mul => return .float d (WithBot.realMul a b)
+  | .div => return .float d (F.div a b)
+  | .pow => return .float d (F.pow a b)
+  | .lt => return .boolean (F.lt a b)
+  | .gt => return .boolean (F.lt b a)
+  | .le => return .boolean !(F.lt b a)
+  | .ge => return .boolean !(F.lt a b)
+  | .eq => return .boolean (!(F.lt a b) && !(F.lt b a))
+  | .ne => return .boolean (F.lt a b || F.lt b a)
+  | _ => throw "unsupported operator on floating operands"
+
+private def binary (fl : Option Floats) (op : Binary) (x y : Scalar) : Except String Scalar := do
   match x, y with
-  | .integer a, .integer b =>
+  | .boolean a, .boolean b =>
     match op with
-    | .add => int32 (a+b)
-    | .sub => int32 (a-b)
-    | .mul => int32 (a*b)
+    | .eq => return .boolean (a == b)
+    | .ne => return .boolean (a != b)
+    | _ => throw "unsupported operator on booleans"
+  | .float .., _ | _, .float .. =>
+    let some F := fl | throw floatLayer
+    floatBinary F op x y
+  | _, _ =>
+    let some (w, a) := intOf x | throw "incompatible scalar operands"
+    let some (w', b) := intOf y | throw "incompatible scalar operands"
+    let wide := w || w'
+    match op with
+    | .add => signed wide (a+b)
+    | .sub => signed wide (a-b)
+    | .mul => signed wide (a*b)
     | .floorDiv | .mod =>
       if b == 0 then throw "integer division by zero"
       let q := if b > 0 then a / b else (-a) / (-b)
-      int32 (if op == .floorDiv then q else a-b*q)
-    | .xor => return .integer ((Int32.ofInt a ^^^ Int32.ofInt b).toInt)
+      signed wide (if op == .floorDiv then q else a-b*q)
+    | .xor => return if wide then .int64 ((Int64.ofInt a ^^^ Int64.ofInt b).toInt)
+        else .integer ((Int32.ofInt a ^^^ Int32.ofInt b).toInt)
     | .eq => return .boolean (a == b)
     | .ne => return .boolean (a != b)
     | .lt => return .boolean (a < b)
@@ -70,13 +207,50 @@ private def binary (op : Binary) (x y : Scalar) : Except String Scalar := do
     | .ge => return .boolean (a ≥ b)
     | .div => throw "ambiguous signed integer division; use floor division"
     | .pow => throw "power is unavailable on signed integer expressions"
-    | _ => throw "unsupported operator on signed int32"
-  | .boolean a, .boolean b =>
-    match op with
-    | .eq => return .boolean (a == b)
-    | .ne => return .boolean (a != b)
-    | _ => throw "unsupported operator on booleans"
-  | _, _ => throw "incompatible scalar operands"
+    | _ => throw s!"unsupported operator on signed {if wide then "int64" else "int32"}"
+
+private def negate : Scalar → Except String Scalar
+  | .integer i => int32 (-i)
+  | .int64 i => signed true (-i)
+  | .float d (some r) => .ok (.float d (some (-r)))
+  | .float _ none => .error "negating -inf gives +inf, outside the WithBot ℝ carrier"
+  | _ => .error "expected signed integer"
+
+private def unary (f : Frame) (g : Floats → WithBot ℝ → WithBot ℝ) (x : Scalar) :
+    Except String Scalar := do
+  let F ← floats f
+  let .float d v := x | throw "expected a floating operand"
+  return .float (if d == .real then .fp32 else d) (g F v)
+
+/-- `T.max` and `T.min` on integers or on floats (where `⊥` is the least value). -/
+private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Scalar :=
+  match intOf x, intOf y with
+  | some (w, a), some (w', b) => signed (w || w') (if isMax then max a b else min a b)
+  | _, _ => do
+    let F ← floats f
+    let (d, a, b) ← floatPair F x y
+    return .float d (if F.lt a b == isMax then b else a)
+
+private def floatOfTile : TileDType → Option FloatDType
+  | .fp32 => some .fp32
+  | .fp16 => some .fp16
+  | .bf16 => some .bf16
+  | _ => none
+
+private def digits (cs : List Char) : Option Nat :=
+  if cs.all Char.isDigit then some (cs.foldl (fun n c => 10 * n + (c.toNat - '0'.toNat)) 0) else none
+
+/-- An admitted decimal spelling as the arguments of `OfScientific.ofScientific`. -/
+private def scientific (s : String) : Option (Nat × Bool × Nat) := do
+  let (body, rest) := s.toList.span fun c => c != 'e' && c != 'E'
+  let (whole, frac) := body.span (· != '.')
+  let frac := frac.drop 1
+  let k : Int ← match rest with
+    | [] => pure 0
+    | _ :: '-' :: ds => (- Int.ofNat ·) <$> digits ds
+    | _ :: '+' :: ds | _ :: ds => Int.ofNat <$> digits ds
+  let n := k - frac.length
+  return (← digits (whole ++ frac), decide (n < 0), n.natAbs)
 
 inductive Subscript where
   | point (index : Int)
@@ -112,11 +286,24 @@ private def read (f : Frame) (r : Region) : Except String Scalar := do
   match r.dtype with
   | .int =>
     let some i := cell.readAs .int | throw "buffer cell is not an integer"
-    return .integer (narrow i)
+    return if r.int64 then .int64 (Int64.ofInt i).toInt else .integer (narrow i)
   | .bool =>
     let some b := cell.readAs .bool | throw "buffer cell is not boolean"
     return .boolean b
-  | _ => throw "unsupported buffer element dtype"
+  | t =>
+    let some d := floatOfTile t | throw "unsupported buffer element dtype"
+    let _ ← floats f
+    let some v := cell.readAs d.toTileDType | throw "buffer cell does not hold the buffer dtype"
+    return .float d (d.toWithBot v)
+
+private def floatDType (f : Frame) : Value → Except String FloatDType
+  | .ident `T.float32 => pure .fp32
+  | .ident `T.float16 => pure .fp16
+  | .ident `T.bfloat16 => pure .bf16
+  | .ident (.str n "dtype") => do
+    let some d := floatOfTile (← lookupView f n).dtype | throw "expected a floating dtype"
+    pure d
+  | _ => throw "expected a floating dtype"
 
 mutual
 def eval (f : Frame) : Value → Except String Scalar
@@ -124,18 +311,31 @@ def eval (f : Frame) : Value → Except String Scalar
     unless n < 2^31 do throw "literal outside signed int32"
     return .integer n
   | .boolean b => return .boolean b
+  | .decimal s => do
+    let F ← floats f
+    let some (m, neg, e) := scientific s | throw "malformed decimal literal"
+    return .float .real (some (F.ofScientific m neg e))
+  | .neg (.call `T.infinity [.pos d]) => do
+    let _ ← floats f
+    return .float (← floatDType f d) ⊥
+  | .call `T.infinity _ => throw "+inf is outside the WithBot ℝ carrier"
   | .ident n => do
     let some v := f.names.lookup n | throw s!"unbound name {n}"
     return v
-  | .neg x => do int32 (-(← integer (← eval f x)))
+  | .neg x => do negate (← eval f x)
   | .not x => do return .boolean (!(← boolean (← eval f x)))
   | .binary .and x y => do
     if ← boolean (← eval f x) then return .boolean (← boolean (← eval f y)) else return .boolean false
   | .binary .or x y => do
     if ← boolean (← eval f x) then return .boolean true else return .boolean (← boolean (← eval f y))
-  | .binary op x y => do binary op (← eval f x) (← eval f y)
+  | .binary op x y => do binary f.floats op (← eval f x) (← eval f y)
   | .conditional yes cond no | .call `T.if_then_else [.pos cond, .pos yes, .pos no] => do
     if ← boolean (← eval f cond) then eval f yes else eval f no
+  | .call `T.exp2 [.pos x] => do unary f Floats.exp2 (← eval f x)
+  | .call `T.log2 [.pos x] => do unary f Floats.log2 (← eval f x)
+  | .call `T.erf [.pos x] => do unary f Floats.erf (← eval f x)
+  | .call `T.max [.pos x, .pos y] => do extreme f true (← eval f x) (← eval f y)
+  | .call `T.min [.pos x, .pos y] => do extreme f false (← eval f x) (← eval f y)
   | .index n indices => do
     let view ← lookupView f n
     read f (← view.select (← subscripts f indices))
@@ -159,9 +359,12 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
   | .variable id =>
     if id ∈ f.fixed then throw s!"assignment shadows buffer or launch binder {id}"
     if let .region _ := v then throw "buffer binding is not a scalar assignment"
+    -- a literal bound to a name is a `float32` `FloatImm`
+    let v := match v with | .float .real x => .float .fp32 x | v => v
     if let some old := f.names.lookup id then
       match old, v with
-      | .integer _, .integer _ | .boolean _, .boolean _ => pure ()
+      | .integer _, .integer _ | .boolean _, .boolean _ | .int64 _, .int64 _ => pure ()
+      | .float d _, .float e _ => unless d == e do throw "scalar assignment changes its dtype"
       | _, _ => throw "scalar assignment changes its dtype"
     return {f with names := (id,v) :: f.names}
   | .index id coords =>
@@ -169,9 +372,17 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
     let dst ← view.select (← subscripts f coords)
     unless dst.axes.isEmpty do throw "element assignment requires a single cell"
     let val ← match dst.dtype, v with
-      | .int, .integer i => pure (MemCell.of .int (narrow i))
+      | .int, .integer i => pure (MemCell.of .int (if dst.int64 then i else narrow i))
+      | .int, .int64 i =>
+        if dst.int64 then pure (MemCell.of .int i) else throw "buffer store dtype mismatch"
       | .bool, .boolean b => pure (MemCell.of .bool b)
-      | _, _ => throw "buffer store dtype mismatch"
+      | t, v => do
+        let some d := floatOfTile t | throw "buffer store dtype mismatch"
+        let F ← floats f
+        match v with
+        | .float src x => pure (storeCell F.rounding dst.base.space d src x)
+        | .integer _ | .int64 _ => pure (storeCell F.rounding dst.base.space d d (castTo F.rounding d v))
+        | _ => throw "buffer store dtype mismatch"
     return {f with memory := f.memory.putCell dst.base val}
   | _ => throw "unpacking is not an element assignment"
 
@@ -183,7 +394,7 @@ def step (f : Frame) : Statement → Except String Frame
       | .variable n => eval f (.ident n)
       | .index n cs => eval f (.index n cs)
       | _ => throw "unpacking is not a scalar update"
-    assign f dst (← binary op old (← eval f x))
+    assign f dst (← binary f.floats op old (← eval f x))
   | _ => throw "expected an assignment in the expression kernel"
 
 private def dims : Value → Except String (List Nat)
@@ -192,14 +403,21 @@ private def dims : Value → Except String (List Nat)
     | _ => throw "shape needs specialization"
   | _ => throw "expected a tensor shape"
 
-private def dtypeOf : Value → Except String TileDType
-  | .ident `T.int32 => pure .int
-  | .ident `T.bool => pure .bool
-  | _ => throw "expected an int32 or bool tensor"
+private def region (base : Addr) (shape ty : Value) : Except String Scalar := do
+  let axes := denseAxes (← dims shape)
+  let (dtype, int64) ← match ty with
+    | .ident `T.int32 => pure (TileDType.int, false)
+    | .ident `T.int64 => pure (.int, true)
+    | .ident `T.bool => pure (.bool, false)
+    | .ident `T.float32 => pure (.fp32, false)
+    | .ident `T.float16 => pure (.fp16, false)
+    | .ident `T.bfloat16 => pure (.bf16, false)
+    | _ => throw "expected one of the six admitted tensor dtypes"
+  return .region ⟨base, axes, dtype, int64⟩
 
 private def globalTensor (rank : Nat) (decl : Name × Value × Value) : Except String (Name × Scalar) := do
   let (n, shape, ty) := decl
-  return (n, .region ⟨⟨.global rank, ⟨n.toString⟩, 0⟩, denseAxes (← dims shape), ← dtypeOf ty⟩)
+  return (n, ← region ⟨.global rank, ⟨n.toString⟩, 0⟩ shape ty)
 
 private def parameter (rank : Nat) (declarations : List (Name × (Value × Value)))
     (param : Parameter) : Except String (Name × Scalar) := do
@@ -218,7 +436,7 @@ private def deviceStep (allocs : List Allocation) (cta : Cta) (thread : Nat)
       let (shape, ty) ← match a.form with
         | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
         | _ => throw "expected a shaped element allocation"
-      let region := Scalar.region ⟨a.addr cta thread 0, denseAxes (← dims shape), ← dtypeOf ty⟩
+      let region ← region (a.addr cta thread 0) shape ty
       return {f with names := (name, region) :: f.names, fixed := name :: f.fixed}
   step f stmt
 
@@ -227,9 +445,10 @@ end Expr
 /-- Execute the scalar and element statements for one physical thread. Tensor
 declarations and A3.3 allocations supply the backing addresses. Region bounds
 are checked when the source actually loads or stores. The caller chooses an
-in-grid CTA and a linear thread index within its declared block. -/
+in-grid CTA and a linear thread index within its declared block. Without `floats`
+the evaluator refuses floating expressions; `Program.evalFloatThread` supplies them. -/
 def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
-    (s : DistState) : Except String DistState := do
+    (s : DistState) (floats : Option Expr.Floats := none) : Except String DistState := do
   unless p.mode == .tileLang && p.accepted do throw "program outside the admitted TileLang syntax"
   let .direct proc := p.definition | throw "specialize the kernel factory first"
   let pre := Params.preludeOf proc.body
@@ -262,6 +481,14 @@ def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
     let .integer extent := e | throw "grid needs specialization"
     unless i < extent && extent ≤ 2^31 do throw "CTA outside int32 grid"
     names := (b,.integer i) :: names
-  return (← body.foldlM (Expr.deviceStep allocs cta thread) ⟨s,names,fixed⟩).memory
+  return (← body.foldlM (Expr.deviceStep allocs cta thread) ⟨s,names,fixed,floats⟩).memory
+
+/-- The evaluator with floating scalars under the rounding model `R` (#1296): real-number
+semantics, rounding abstracted at cast and store, no claim about IEEE or GPU behaviour.
+A theorem stating a floating result also states the program's `TL_ENABLE_FAST_MATH`
+setting (`Program.fastMath`) as a premise. -/
+noncomputable def Program.evalFloatThread (R : RoundingModel) (p : Program) (cta : Cta)
+    (thread : Nat) (s : DistState) : Except String DistState :=
+  p.evalExprThread cta thread s (some (.real R))
 
 end VeriTile.TileLang

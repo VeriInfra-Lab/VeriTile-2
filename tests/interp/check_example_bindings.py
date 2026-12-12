@@ -16,7 +16,7 @@ def main():
     optimized = spec("LogExpOptimized")["kernel"]["lean"]
     row_max = spec("RowWiseMax")["kernel"]["lean"]
     cases = [("LogExp", optimized), ("LogExpOptimized", original),
-             ("RowWiseMax", row_max.rsplit(".", 1)[0] + ".inlinedKernel")]
+             ("RowWiseMax", row_max.rsplit(".", 1)[0] + ".row_wise_max_inlinedKernel")]
     for name, replacement in cases:
         document = spec(name)
         correct = document["kernel"]["lean"]

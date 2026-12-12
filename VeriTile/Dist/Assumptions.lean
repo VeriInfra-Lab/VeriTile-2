@@ -119,6 +119,10 @@ def t08_reset_before_peer_write : Prop := T08PeerWrite.resetOrdered
 /-- A18, T08 one node: own `scatter_bufs` reads before a peer's next-call writes (PrimitiveSources.md §7 A18). -/
 def t08_read_before_peer_write : Prop := T08PeerWrite.readOrdered
 
+/-- A20. The fixed D6 path's synchronous `all_gather_into_tensor` leaves the S7.2 allgather in
+the gathered buffer for the consumer launched next on the same stream (PrimitiveSources.md §7 A20). -/
+opaque d6_fixed_allgather_gathered : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -285,6 +289,12 @@ def t08_read_before_peer_write : TrustAssumption :=
     "PrimitiveSources.md §7 A18"
     ["Triton-distributed tutorial 08"]
 
+def d6_fixed_allgather_gathered : TrustAssumption :=
+  semantic `d6_fixed_allgather_gathered Assumption.d6_fixed_allgather_gathered
+    ("PrimitiveSources.md §7 A20; Triton-distributed 7908e4ea, allgather_group_gemm_fixed.py " ++
+     "427-433: all_gather_into_tensor(..., async_op=False) before the consumer launch on the same stream.")
+    ["D6 kernel_consumer_m_parallel_scatter_group_gemm"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -309,7 +319,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.t05_host_scatter_copy, ``t05_host_scatter_copy),
       (``Assumption.cuda_warp_shuffle_premise, ``cuda_warp_shuffle_premise),
       (``Assumption.t08_reset_before_peer_write, ``t08_reset_before_peer_write),
-      (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write)]
+      (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write),
+      (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name

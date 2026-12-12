@@ -571,7 +571,7 @@ undefined-value agreement of each declared read dtype is required at every
 offset of its region. Region addresses are always in bounds, and the layout
 can describe offsets symbolically. Undeclared region/dtype pairs and the
 out-of-bounds tables impose no obligation. The Welford witness has an
-undefined real value of one. For the `mul_step_kernel` and `swiglu_unfused` census layouts, `scratchLayoutSatisfiable` gives the scratch region `S` a finite bf16 cell at every offset and the other inputs real cells. Its empty register store works with every choice of tracked registers.
+undefined real value of one. For the `mul_stepKernel` and `swiglu_unfused` census layouts, `scratchLayoutSatisfiable` gives the scratch region `S` a finite bf16 cell at every offset and the other inputs real cells. Its empty register store works with every choice of tracked registers.
 
 Apply `FiniteBridge.bridgePre` to the body certificate and initial invariant,
 then `bridge_exec` with the successful projection. The [regression

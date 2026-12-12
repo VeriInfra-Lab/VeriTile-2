@@ -710,6 +710,94 @@ def offset_layout_rejection_controls(source, repaired, layout):
     return len(cases)
 
 
+# #184 step 2b (owner 2026-12-11, (a') threads collapsed): Proofs/Collapsed.lean quotes the
+# pinned lines and K11 it transcribes; its component definitions are tied as whole definitions.
+K11_HELPER = HERE.parents[1] / 'tutorials' / 'T05' / 'common_ops_k11.py'
+K11_HELPER_SHA = 'b37363354a3774a7e014ad5cc5d8377ec416e98be8faa1bf752fb5b34b0cdea3'  # common_ops.py:145-168
+K11_FIRST = 145  # pinned line of the helper copy's first line
+COLLAPSED_QUOTES = [('k11', 158, 168), ('pinned', 179, 199), ('pinned', 237, 237),
+                    ('pinned', 242, 256), ('pinned', 260, 268)]
+COLLAPSED_TIES = [  # whole definitions of section 2, head line at column 0 plus body
+    'def flag (d s : Fin 2) : Addr := ⟨.global d.val, "signal_pad", s.val⟩',
+    'def pubE (r t : Fin 2) : Emission := emitE (cta r 0) (.wait (.word (flag t r)) .eq 0 (.atomic .sys .relaxed))',
+    'def pubS (r t : Fin 2) : Emission := emitE (cta r 0) (.bump ⟨.word (flag t r), .set, 1, .atomic .sys .release⟩)',
+    'def conE (r t : Fin 2) : Emission := emitE (cta r 0) (.wait (.word (flag r t)) .eq 1 (.atomic .sys .acquire))',
+    'def conS (r t : Fin 2) : Emission := emitE (cta r 0) (.bump ⟨.word (flag r t), .set, 0, .atomic .sys .relaxed⟩)',
+    'def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0',
+    'def barEvs (r : Fin 2) (n : Nat) : List Event :=\n  VeriTile.Dist.Frontend.TritonDist.LanguageExtra.Barrier.events ⟨⟨r.val, [0]⟩, ⟨n, 1⟩⟩',
+    'def k11 (r : Fin 2) (seg : Segment) (n : Nat) : List Step :=\n  [⟨seg, pubE r 0, [pubS r 0]⟩, ⟨idleSeg (cta r 0), pubE r 1, [pubS r 1]⟩,\n   ⟨idleSeg (cta r 0), conE r 0, [conS r 0]⟩, ⟨idleSeg (cta r 0), conE r 1, [conS r 1]⟩] ++\n  (barEvs r n).map (ev (cta r 0))',
+    'def exW (P : Params) (r : Fin 2) : Set Addr :=\n  {q | ∃ idx < P.nsplits, q = outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx) ∨\n    q = srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx)}',
+    'def exSrc (P : Params) (r : Fin 2) (q : Addr) : Addr :=\n  ⟨.global r.val, if q.region = "out_splits" then "in_splits" else "in_offset",\n   P.route.sendIdx (spaceRank q.space) (P.route.taskExpert q.offset)⟩',
+    'noncomputable def exchSeg (P : Params) (r : Fin 2) : Segment :=\n  copySeg ⟨r.val, [0]⟩ (exW P r) (exSrc P r)',
+    'def scanR (P : Params) (r : Fin 2) : Set Addr := {q | ∃ k < P.nsplits, q = outSplitsCell r.val k}',
+    'def scanW (P : Params) (r : Fin 2) : Set Addr := {q | ∃ k < P.nsplits, q = localOffCell r.val k}',
+    'noncomputable def scanVal (r : Fin 2) (f : Addr → MemCell) (q : Addr) : MemCell :=\n  .of .nat (Route.exclScan (fun j => ((f (outSplitsCell r.val j)).readAs .nat).getD 0) q.offset)',
+    'noncomputable def scanSeg (P : Params) (r : Fin 2) : Segment :=\n  calcSeg ⟨r.val, [0]⟩ (scanR P r) (scanW P r) (scanVal r)',
+    'noncomputable def comp (P : Params) : Meta where\n  cta0 r := k11 r (idleSeg (cta r 0)) 1 ++ k11 r (exchSeg P r) 2\n  cta0Last r := scanSeg P r\n  lanes _ := none\n  roster c := if c = ctaBar 0 then some [cta 0 0] else if c = ctaBar 1 then some [cta 1 0] else none',
+]
+
+
+def verify_collapsed(source, helper, collapsed):
+    """Byte-check the quotations in Proofs/Collapsed.lean and its transcribed component definitions."""
+    require(sha256(helper.encode()).hexdigest() == K11_HELPER_SHA, 'K11 helper no longer matches pinned common_ops.py:145-168')
+    for kind, first, last in COLLAPSED_QUOTES:
+        if kind == 'k11':
+            lines, offset, label = helper.split('\n'), K11_FIRST - 1, 'common_ops.py'
+        else:
+            lines, offset, label = source.split('\n'), 0, 'D2'
+        block = '\n'.join(lines[first - offset - 1:last - offset])
+        require(f'{kind} {label}:{first}-{last}\n```python\n{block}\n```' in collapsed,
+                f'Collapsed.lean: quotation {kind} {label}:{first}-{last} differs from the source bytes')
+    lines = collapsed.split('\n')
+    for snippet in COLLAPSED_TIES:
+        head = snippet.split('\n')[0]
+        name = head.split(' def ', 1)[-1].split(' ')[0] if head.startswith('noncomputable ') else head.split(' ')[1]
+        heads = [line for line in lines if re.match(rf'^(noncomputable )?def {name} ', line)]
+        require(len(heads) == 1, f'Collapsed.lean: definition {name} must start exactly one line')
+        require(('\n' + snippet + '\n') in collapsed,
+                f'Collapsed.lean: definition {name} differs from its transcription')
+
+
+def collapsed_rejection_controls(source, helper, collapsed):
+    """Each single-edit mutation of a quoted line, of K11, or of a tied definition is rejected."""
+    cases = [
+        # K11's second call deleted (D2:199)
+        (source.replace('\n    barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)\n',
+                        '\n\n', 1), helper, collapsed),
+        (source.replace('st(remote_out_splits + dst_offset, split_val)', 'st(remote_out_splits + ld_idx, split_val)', 1),
+         helper, collapsed),
+        (source.replace('    barrier_ptr = signal_pad_ptr\n', '    barrier_ptr = signal_pad_ptr + 1\n', 1), helper, collapsed),
+        (source, helper.replace('1, 0, "sys", "acquire"', '1, 1, "sys", "acquire"', 1), collapsed),
+        (source, helper.replace('0, 1, "sys", "release"', '0, 1, "sys", "relaxed"', 1), collapsed),
+        (source, helper, collapsed.replace('.set, 1, .atomic .sys .release', '.set, 1, .atomic .sys .relaxed', 1)),
+        (source, helper, collapsed.replace('(flag r t)) .eq 1 (.atomic .sys .acquire)', '(flag r t)) .eq 0 (.atomic .sys .acquire)', 1)),
+        # K11's consumptions before its publications
+        (source, helper, collapsed.replace(
+            '  [⟨seg, pubE r 0, [pubS r 0]⟩, ⟨idleSeg (cta r 0), pubE r 1, [pubS r 1]⟩,\n'
+            '   ⟨idleSeg (cta r 0), conE r 0, [conS r 0]⟩, ⟨idleSeg (cta r 0), conE r 1, [conS r 1]⟩] ++',
+            '  [⟨seg, conE r 0, [conS r 0]⟩, ⟨idleSeg (cta r 0), conE r 1, [conS r 1]⟩,\n'
+            '   ⟨idleSeg (cta r 0), pubE r 0, [pubS r 0]⟩, ⟨idleSeg (cta r 0), pubE r 1, [pubS r 1]⟩] ++', 1)),
+        # the exchange before K11's first call
+        (source, helper, collapsed.replace('cta0 r := k11 r (idleSeg (cta r 0)) 1 ++ k11 r (exchSeg P r) 2',
+                                           'cta0 r := k11 r (exchSeg P r) 1 ++ k11 r (idleSeg (cta r 0)) 2', 1)),
+        # the real body changes while the checked text is kept in a comment
+        (source, helper, collapsed.replace('def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n',
+                                           '-- def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n'
+                                           'def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 1\n', 1)),
+        (source, helper, collapsed.replace('def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n',
+                                           'def ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 0\n'
+                                           '/-\ndef ctaBar (r : Fin 2) : Counter := .phase ⟨r.val, [0]⟩ 1\n-/\n', 1)),
+    ]
+    for src, hlp, col in cases:
+        require((src, hlp, col) != (source, helper, collapsed), 'Collapsed control no longer applies')
+        try:
+            verify_collapsed(src, hlp, col)
+        except ValueError:
+            continue
+        raise AssertionError('Collapsed control unexpectedly accepted')
+    return len(cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
@@ -734,11 +822,16 @@ def main():
     v2_while_rejection_controls(source, adapter)
     verify_offset_layout(source, repaired, layout)
     offset_controls = offset_layout_rejection_controls(source, repaired, layout)
+    helper = K11_HELPER.read_text()
+    collapsed = (HERE / 'Proofs' / 'Collapsed.lean').read_text()
+    verify_collapsed(source, helper, collapsed)
+    collapsed_controls = collapsed_rejection_controls(source, helper, collapsed)
     if args.elaboration:
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
     print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 11 mutation controls passed.')
     print(f'D2 offset layout (#184): 6 quoted line ranges byte-identical, {len(OFFSET_TIES)} transcribed definitions matched as whole definitions, {offset_controls} mutation controls rejected.')
+    print(f'D2 collapsed component (#184 step 2b): {len(COLLAPSED_QUOTES)} quoted line ranges (K11 and D2) byte-identical, {len(COLLAPSED_TIES)} transcribed definitions matched as whole definitions, {collapsed_controls} mutation controls rejected.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 

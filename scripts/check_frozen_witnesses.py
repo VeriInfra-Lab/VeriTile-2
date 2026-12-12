@@ -94,6 +94,17 @@ PROP_PREMISE_EXEMPT = types.MappingProxyType({
         'registered semantic trust assumption (Admitted and the opaque ordered). '
         'HostReturnGrid.joinUse_admitted proves the Admitted half; ordered is opaque, so Lean has no '
         'closed instance (owner, sign package T04 question S3 (a), 2026-12-10).',
+    ('VeriTile.Bench.MoeAllToAllSingle2D.single_call_correct', 'VeriTile.Tests.D1AllToAllSingle2D.single_call_3rank_ownRank_client'):
+        'single_call_3rank_ownRank_client takes the premise hOrder: per-rank B3(b) '
+        'same_rank_current_stream_order on HostBarrier.midStreamUse r for every r : Fin 3, a registered '
+        'semantic trust assumption (Admitted and the opaque ordered). '
+        'VeriTile.Tests.D1AllToAllSingle2D.midStreamUse_checked proves the Admitted half; ordered is opaque, '
+        'so Lean has no closed instance (owner, sign package D1 question S2 (a), 2026-12-10).',
+    ('VeriTile.Bench.T06.ShardBarrierAdmitted.delivery_hb_reader_runAdmitted', 'VeriTile.Tests.T06ShardBarrierAdmitted.two_by_three_completed_hb_runAdmitted'):
+        'two_by_three_completed_hb_runAdmitted takes the premise joins: B3(b) same_rank_stream_join_order '
+        'on every join use of ShardBarrier.world 0, a registered semantic trust assumption (Admitted and the '
+        'opaque ordered). VeriTile.Tests.T06ShardBarrierAdmitted.t06_shard_world_joins_checked proves the '
+        'Admitted half; ordered is opaque, so Lean has no closed instance (owner, #1434 Route 1, 2026-12-11).',
 })
 
 LEAN = r'''

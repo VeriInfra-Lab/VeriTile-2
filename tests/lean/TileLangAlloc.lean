@@ -259,7 +259,7 @@ private def preludeString : Program := tilelang {
 example : preludeString.accepted = true := by decide +kernel
 example : ((preludeString.bind []).bind Program.allocations).isOk = false := by decide +kernel
 example : ((preludeString.bind []).bind Program.kernelContext).isOk = true := by decide +kernel
-private def scopedShared (m : Mode) (sc : String) : Program :=
+private def scopedShared (m : VeriTile.TileLang.Mode) (sc : String) : Program :=
   { direct [alloc `T.alloc_shared [.pos one, .pos one, .keyword `scope (.string sc)]] with mode := m }
 example : allocs (scopedShared .tileScale "shared") = true := by decide +kernel
 example : allocs (scopedShared .tileScale "shared.dyn") = true := by decide +kernel
