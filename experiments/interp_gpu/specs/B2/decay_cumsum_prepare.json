@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "decay_cumsum_prepare",
+    "lean": "VeriTile.Bench.Repairs.DecayCumsum.prepareKernel",
+    "source": "bench/tritonbench_g/decay_cumsum/decay_cumsum.py::prepare_qg_kg"
+  },
+  "grid": [
+    2,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BT": 2,
+    "BK": 2,
+    "DK": 4
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "qg",
+      "buffer": "qg"
+    },
+    {
+      "parameter": "kg",
+      "buffer": "kg"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 16
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 4
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "B",
+      "value": 1
+    },
+    {
+      "parameter": "H",
+      "value": 2
+    },
+    {
+      "parameter": "T",
+      "value": 4
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_prepare-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_prepare-in-k.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_b2/decay_cumsum_prepare-in-g.tensor"
+        }
+      },
+      "expected": {
+        "qg": "tests/interp/fixtures/family_b2/decay_cumsum_prepare-out-qg.tensor",
+        "kg": "tests/interp/fixtures/family_b2/decay_cumsum_prepare-out-kg.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "qg",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "kg",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        4
+      ]
+    }
+  ]
+}

@@ -417,6 +417,12 @@ theorem seg_foot (keep : Bool) (x : Who) (p : PC) (σ : DistState) (hI : Inv kee
         rw [hcode, hsv, stmtsFoot_append_pure _ _ htailp]
         rw [show σ.view (ringAgent r pid) = setRingRegs r pid (peerOf r) (σ.view (ringAgent r pid)) from hI]
         exact rStmtsFootL_sound hF
+    | r0Fence =>
+      have hc := code_r0Fence r pid (σ.view (ringAgent r pid))
+      rw [← hI, hp] at hc
+      obtain ⟨h1, h2⟩ := seg_foot_pure_local (args := ringArgs r pid) (c := ⟨r, [pid]⟩) rfl hp
+        (pure_list_of_isPureOther hc)
+      rw [h1, h2]; exact ⟨fun _ h => h.elim, fun _ h => h.elim⟩
     | r0Branch last =>
       cases last
       · have hc := (code_r0Branch_f r pid (σ.view (ringAgent r pid))).1
@@ -470,6 +476,12 @@ theorem seg_foot (keep : Bool) (x : Who) (p : PC) (σ : DistState) (hI : Inv kee
         rw [hcode, hsv, stmtsFoot_append_pure _ _ htailp]
         rw [show σ.view (ringAgent r pid) = setRingRegs r pid r (σ.view (ringAgent r pid)) from hI]
         exact rStmtsFootL_sound hF
+    | r1Fence =>
+      have hc := code_r1Fence r pid (σ.view (ringAgent r pid))
+      rw [← hI, hp] at hc
+      obtain ⟨h1, h2⟩ := seg_foot_pure_local (args := ringArgs r pid) (c := ⟨r, [pid]⟩) rfl hp
+        (pure_list_of_isPureOther hc)
+      rw [h1, h2]; exact ⟨fun _ h => h.elim, fun _ h => h.elim⟩
     | r1Branch last =>
       have hc := code_r1Branch r pid last (σ.view (ringAgent r pid))
       rw [← hI, hp] at hc

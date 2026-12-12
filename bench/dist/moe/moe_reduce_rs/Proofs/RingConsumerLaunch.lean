@@ -20,11 +20,17 @@ the vendored files with their 3-line header).
   enters, and emits its fixed group `ringGroup r pid s` on arbitrary memory (`ring_facts`).
 - **`ringStages_good`:** `Stages.Good (ringGroup r pid)` (`NextLocal`, `FootprintSound`,
   and fixed emitted groups) for every `(r, pid : Fin 2)`, proved via `localStages_good`.
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge rests on VeriTile's signed `.shmem .release` reading of `signal_op`
-  (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
-  `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`). -/
+- **Ring fence & NVSHMEM visibility caveat:** `moe_reduce_rs_fixed.py` inserts
+  `libshmem_device.fence()` inside `if value == npid - 1:` directly before `signal_op`,
+  lowering under default A14 as its own `(.fence (.shmem .release), [])` event group
+  (`r0Fence` / `r1Fence`). In VeriTile's signed model the fence adds no edge and no write
+  (cross-rank payload visibility still uses the signed `.shmem .release` / `.shmem .acquire`
+  `Mode.Pairs` reading of `signal_op` / `signal_wait_until` under `.ownRank`, which
+  NVSHMEM 3.6.5 does not document — neither for `signal_op` nor as an acquire on
+  `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail"
+  control exists); write-side coverage across CTAs rests on an inference pending owner
+  signature, and reader-side visibility after `signal_wait_until` remains open (D4 stays
+  `findings only` until the D4 sign commit). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerLaunch
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -41,11 +47,13 @@ and `done` run on any view; `stuck` has guard `False`. -/
 def ringGuard (r pid : Nat) : RPC → BlockState → Prop
   | .ready, b => RingRegsAt r pid (peerOf r) b
   | .r0ComputePub, b => RingRegsAt r pid (peerOf r) b
+  | .r0Fence, b => RingRegsAt r pid (peerOf r) b
   | .r0Branch _, b => RingRegsAt r pid (peerOf r) b
   | .r1Wait, b => RingRegsAt r pid (peerOf r) b
   | .r1PhaseArr, _ => True
   | .r1PhaseWait, _ => True
   | .r1ComputePub, b => RingRegsAt r pid r b
+  | .r1Fence, b => RingRegsAt r pid r b
   | .r1Branch _, b => RingRegsAt r pid r b
   | .done, _ => True
   | .stuck, _ => False
@@ -55,25 +63,29 @@ theorem ringGuard_memFree (r pid : Nat) (s : RPC) : MemFree (ringGuard r pid s) 
   cases s with
   | ready => exact ringRegsAt_memFree r pid (peerOf r) b m g
   | r0ComputePub => exact ringRegsAt_memFree r pid (peerOf r) b m g
+  | r0Fence => exact ringRegsAt_memFree r pid (peerOf r) b m g
   | r0Branch _ => exact ringRegsAt_memFree r pid (peerOf r) b m g
   | r1Wait => exact ringRegsAt_memFree r pid (peerOf r) b m g
   | r1PhaseArr => trivial
   | r1PhaseWait => trivial
   | r1ComputePub => exact ringRegsAt_memFree r pid r b m g
+  | r1Fence => exact ringRegsAt_memFree r pid r b m g
   | r1Branch _ => exact ringRegsAt_memFree r pid r b m g
   | done => trivial
   | stuck => exact g
 
 open Classical in
 /-- Stage transition function. On the two `rs_counter` RMW stages (`r0ComputePub` and
-`r1ComputePub`), returned old values `0` and `1` select the non-last and last-arriver
-branches of `CounterRepair.ring` (pin `723–726`); any other value transitions to `stuck`. -/
+`r1ComputePub`), returned old values `0` and `1` select the non-last branch and the
+last-arriver fence stage (`r0Fence` / `r1Fence`, followed by `signal_op` at `r0Branch true` /
+`r1Branch true`) of `CounterRepair.ring`; any other value transitions to `stuck`. -/
 def ringCont : RPC → List (Option MemCell) → RPC
   | .ready, _ => .r0ComputePub
   | .r0ComputePub, vs =>
     if vs = [some (lastVal Bool.false)] then .r0Branch Bool.false
-    else if vs = [some (lastVal Bool.true)] then .r0Branch Bool.true
+    else if vs = [some (lastVal Bool.true)] then .r0Fence
     else .stuck
+  | .r0Fence, _ => .r0Branch Bool.true
   | .r0Branch Bool.true, _ => .r1Wait
   | .r0Branch Bool.false, _ => .r1PhaseArr
   | .r1Wait, _ => .r1PhaseArr
@@ -81,8 +93,9 @@ def ringCont : RPC → List (Option MemCell) → RPC
   | .r1PhaseWait, _ => .r1ComputePub
   | .r1ComputePub, vs =>
     if vs = [some (lastVal Bool.false)] then .r1Branch Bool.false
-    else if vs = [some (lastVal Bool.true)] then .r1Branch Bool.true
+    else if vs = [some (lastVal Bool.true)] then .r1Fence
     else .stuck
+  | .r1Fence, _ => .r1Branch Bool.true
   | .r1Branch Bool.true, _ => .done
   | _, _ => .stuck
 
@@ -107,11 +120,13 @@ theorem ring_facts (r pid : Fin 2) (s : RPC) (b : BlockState) (g : ringGuard r p
   cases s with
   | ready => rw [g]; exact cut_ready r pid b
   | r0ComputePub => rw [g]; exact cut_r0ComputePub r pid b
+  | r0Fence => rw [g]; exact cut_r0Fence r pid b
   | r0Branch last => rw [g]; exact cut_r0Branch r pid last b
   | r1Wait => rw [g]; exact cut_r1Wait r pid b
   | r1PhaseArr => exact (cut_r1Phase r pid b).1
   | r1PhaseWait => exact (cut_r1Phase r pid b).2
   | r1ComputePub => rw [g]; exact cut_r1ComputePub r pid b
+  | r1Fence => rw [g]; exact cut_r1Fence r pid b
   | r1Branch last => rw [g]; exact cut_r1Branch r pid last b
   | done => exact cut_done r pid b
   | stuck => exact g.elim
@@ -126,12 +141,14 @@ theorem ringStages_good (r pid : Fin 2) : (ringStages r pid).Good (ringGroup r p
 
 /-- Intra-slice cursor continuation check (round 0 + `ringReceive`): within `r0Cursor`,
 every emitted group's compiled `rest.resume g vs` agrees with `ringCursor r pid (ringCont s vs)`
-on both RMW outcomes (`0` and `1`) and on the post-`signal_op` / `ringReceive` steps. -/
+on both RMW outcomes (`0` and `1`), across `r0Fence`, and on the post-`signal_op` / `ringReceive` steps. -/
 theorem ring_resume_r0 (r pid : Fin 2) (b : BlockState) :
     (resumeNext ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)) [some (lastVal Bool.false)] =
       ringCursor r pid (.r0Branch Bool.false)) ∧
     (resumeNext ((r0Tail r).prepare (ringArgs r pid) (r0PostState r pid b)) [some (lastVal Bool.true)] =
-      ringCursor r pid (.r0Branch Bool.true)) ∧
+      ringCursor r pid .r0Fence) ∧
+    (∀ vs, resumeNext ((ringCursor r pid .r0Fence).prepare (ringArgs r pid)
+      (setRingRegs r pid (peerOf r) b)) vs = ringCursor r pid (.r0Branch Bool.true)) ∧
     (∀ vs, resumeNext ((ringCursor r pid (.r0Branch Bool.true)).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b)) vs = ringCursor r pid .r1Wait) ∧
     (∀ vs, resumeNext ((ringCursor r pid (.r0Branch Bool.false)).prepare (ringArgs r pid)
@@ -142,21 +159,26 @@ theorem ring_resume_r0 (r pid : Fin 2) (b : BlockState) :
       ringCursor r pid .r1PhaseWait) := by
   fin_cases r <;> fin_cases pid <;>
     exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, fun _ => by ring_kernel_rfl,
-      fun _ => by ring_kernel_rfl, fun _ => by ring_kernel_rfl, fun _ => by ring_kernel_rfl⟩
+      fun _ => by ring_kernel_rfl, fun _ => by ring_kernel_rfl,
+      fun _ => by ring_kernel_rfl, fun _ => by ring_kernel_rfl⟩
 
 set_option maxHeartbeats 800000 in
 /-- Intra-slice cursor continuation check (round 1): within `r1Cursor`, the `rs_counter`
-RMW resumes to `r1Branch false` / `r1Branch true` on old values `0` / `1`, and resuming
-after `r1Branch true`'s `signal_op` finishes (`next = none`, matching `done`). -/
+RMW resumes to `r1Branch false` / `r1Fence` on old values `0` / `1`, `r1Fence` resumes to
+`r1Branch true`, and resuming after `r1Branch true`'s `signal_op` finishes (`next = none`,
+matching `done`). -/
 theorem ring_resume_r1 (r pid : Fin 2) (b : BlockState) :
     (resumeNext (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b))
       [some (lastVal Bool.false)] = ringCursor r pid (.r1Branch Bool.false)) ∧
     (resumeNext (ringElectedBody.start.prepare (ringArgs r pid) (r1PostState r pid b))
-      [some (lastVal Bool.true)] = ringCursor r pid (.r1Branch Bool.true)) ∧
+      [some (lastVal Bool.true)] = ringCursor r pid .r1Fence) ∧
+    (∀ vs, resumeNext ((ringCursor r pid .r1Fence).prepare (ringArgs r pid)
+      (setRingRegs r pid r b)) vs = ringCursor r pid (.r1Branch Bool.true)) ∧
     (∀ vs, ((resumeNext ((ringCursor r pid (.r1Branch Bool.true)).prepare (ringArgs r pid)
       (setRingRegs r pid r b)) vs).prepare (ringArgs r pid) b).map (·.next) = some none) := by
   fin_cases r <;> fin_cases pid <;>
-    exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, fun _ => by ring_kernel_rfl⟩
+    exact ⟨by ring_kernel_rfl, by ring_kernel_rfl, fun _ => by ring_kernel_rfl,
+      fun _ => by ring_kernel_rfl⟩
 
 #axiomsClean ringGuard_memFree
 #axiomsClean ring_facts
