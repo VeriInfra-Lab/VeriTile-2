@@ -1,0 +1,15 @@
+{
+  "batch_id": "seq-smoke-001",
+  "env_mismatch": [],
+  "finished": "2026-12-12T13:30:30Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "2264c19549d464dbb4383681efa42de34ae97034",
+  "started": "2026-12-12T13:30:21Z",
+  "tests": {
+    "triton/vector_add/n1": "ok",
+    "triton/vector_add/n256": "ok",
+    "triton/vector_add/n257": "ok"
+  }
+}
