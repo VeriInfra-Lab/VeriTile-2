@@ -7,8 +7,10 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! V1.1 optimization contracts (#237). The five statement rows are fusion (#240),
 tiling (#241), Reduction.reorder (#242), pipeline (#243) and Chunked.overlap (#244).
 The user signed Reduction.reorder on 2026-12-04 (decision list bx); it is proved
-and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The other four, in this
-module, remain unsigned candidates for the freeze. Fusion (#240), tiling (#241) and
+and has moved to `VeriTile/Equiv/Reorder.lean` (#242). The user signed fusion on
+2026-12-12 (#240); it is signed here, in staging, and moves to a main target under
+the same name in #1547. The other three, in this module, remain unsigned
+candidates for the freeze. Fusion (#240), tiling (#241) and
 Chunked.overlap (#244) are proved; the remaining staged proof obligation belongs to
 its linked implementation ticket.
 The per-block operations below call the same `execR` as `GridEquiv`. Safety
@@ -262,7 +264,7 @@ private theorem someOfMap {x : Option BlockState} {y : Memory} (h : x.map (·.me
 
 end FusionProof
 
-/-- #240. Elementwise→reduction is covered when each block's consumer reads only
+/-- #240. Signed 2026-12-12 (#240). Elementwise→reduction is covered when each block's consumer reads only
 cells no other block writes: its own producer's tile and, for example, the
 original input or a scale shared with other blocks. `apart` supplies this, so a
 reduction across producer blocks requires a different partition or a separate
