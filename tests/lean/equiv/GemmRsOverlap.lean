@@ -7,15 +7,21 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 # Public Client: V3.8 GEMM+RS Overlap Equivalence (`#256`)
 
 Zero-`open private` public client instantiating:
-1. Direct `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` (`eager` vs `delayed`)
-   on T08-shaped 4-chunk layouts:
-   - Same-rank distinct-CTA producer/consumer handoff (`∀ r : Fin 4`,
-     publisher `⟨r.val, [1]⟩` ≠ receiver `ringCta r = ⟨r.val, [0]⟩`, leveraging `#1559`),
-   - Cross-rank 4-chunk reduce-scatter accumulation into `outAddr r false/true`.
+1. Illustrative `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` (`eager` vs `delayed`)
+   on two hand-written 4-chunk layouts at T08 cell addresses (taking only
+   `cells`/`symm`/`reach`/`gridRank` from `RingHandoff.launch`; **not** linked to the T08
+   launch or front end — the headline multi-rank equivalence in Part 2 does **not** use
+   `Chunked.overlap`):
+   - Same-rank distinct-CTA handoff (`∀ r : Fin 4`, hand-written publisher `⟨r.val, [1]⟩` ≠
+     receiver `ringCta r = ⟨r.val, [0]⟩`, leveraging `#1559`),
+   - Cross-rank 4-chunk reduce-scatter accumulation into `outAddr r false/true` (hand-written
+     single publisher on `fromRank r` → receiver `ringCta r`).
 2. Full multi-rank 36-actor T08 overlapped (`RingHandoff.launch`) vs sequential
    (`seqLaunch`, GEMM then reduce-scatter) all-schedules equivalence (`SoundLaunch`,
    `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, `DistEquiv`, exact
-   output agreement matching `gemmReduceScatter` and `T08.Overlap.consumer_gemm_reduce_scatter`).
+   output agreement matching `gemmReduceScatter` and T06's `FourStream.launch` via the
+   unsigned `T08.Overlap.consumer_gemm_reduce_scatter`), proved directly from signed T08
+   without `Chunked.overlap`.
 3. Genuine overlap contrast (`seq_non_overlap` vs `overlapped_allows_early_stage0`).
 4. Non-vacuous concrete 4-rank nonzero fixtures (`266, 334, 386, 484, 506, 634, 626, 784`
    with frame cell `neighborAddr = 42`, and `38, 50, 62, 74` against `T08.Overlap.tree`).
@@ -35,7 +41,7 @@ open VeriTile.Bench.Equiv.GemmRsOverlap
 
 noncomputable section
 
-/-! ## Part 1: Direct `#244` `Chunked.overlap` on T08-shaped 4-chunk layouts -/
+/-! ## Part 1: Illustrative `#244` `Chunked.overlap` on hand-written 4-chunk layouts at T08 addresses (not linked to the T08 launch or front end) -/
 
 /-- Exact S3 `bf16` cell addition for chunked reduction accumulation. -/
 def bf16AddCell (a b : MemCell) : MemCell :=
@@ -56,8 +62,9 @@ def t08SameRankChunk (r s : Fin 4) (vals : Fin 4 → Fin 4 → Bool → ℝ) : C
   outputs := [redAddr r s Bool.false, redAddr r s Bool.true]
   value := fun pub _ _ i => pub.getD i.val (.of .bf16 (some 0))
 
-/-- Same-rank distinct-CTA 4-chunk T08 layout on rank `r` (leveraging `#1559`):
-publisher CTA `⟨r.val, [1]⟩` and receiver CTA `ringCta r = ⟨r.val, [0]⟩` share rank `r`. -/
+/-- Hand-written same-rank distinct-CTA 4-chunk layout at T08 cell addresses on rank `r`
+(leveraging `#1559`): publisher CTA `⟨r.val, [1]⟩` and receiver CTA `ringCta r = ⟨r.val, [0]⟩`
+share rank `r`. Not linked to the T08 launch or front end. -/
 def t08SameRankLayout (r : Fin 4) (vals : Fin 4 → Fin 4 → Bool → ℝ) : Layout where
   publisher := ⟨r.val, [1]⟩
   receiver := ringCta r
@@ -80,7 +87,8 @@ private theorem accessibleAt_symm_client (a : Agent) (p : Addr) (hsp : ∃ r, p.
   exact ⟨by rw [hr]; trivial, by rw [hr]; exact Or.inr hsym⟩
 
 /-- `t08SameRankLayout r vals` satisfies every premise of `#244` `Chunked.Layout.Valid`
-for every rank `r : Fin 4` under T08's `RingHandoff.launch` environment and `cleanInit`. -/
+for every rank `r : Fin 4` using `cells`/`symm`/`reach`/`gridRank` from `RingHandoff.launch`
+and `cleanInit` (hand-written layout, not linked to the T08 launch or front end). -/
 theorem t08SameRankLayout_valid (r : Fin 4) (vals : Fin 4 → Fin 4 → Bool → ℝ) :
     (t08SameRankLayout r vals).Valid (RingHandoff.launch concreteCellWrites vals) cleanInit := by
   refine {
@@ -122,9 +130,10 @@ theorem t08SameRankLayout_valid (r : Fin 4) (vals : Fin 4 → Fin 4 → Bool →
          rcases hp with rfl | rfl <;> exact accessibleAt_local_client _ _ rfl)
   }
 
-/-- Direct `#244` `Chunked.overlap` instantiation on the same-rank distinct-CTA
-4-chunk T08 layout (`∀ r : Fin 4`): `eager` (overlapped) and `delayed` (sequential)
-consumers are both `Safe`, both `Completes`, and `DistEquiv` under every observation! -/
+/-- Illustrative `#244` `Chunked.overlap` instantiation on the hand-written same-rank
+distinct-CTA 4-chunk layout at T08 cell addresses (`∀ r : Fin 4`, not linked to the T08 launch
+or front end): `eager` (overlapped) and `delayed` (sequential) consumers are both `Safe`, both
+`Completes`, and `DistEquiv` under every observation. -/
 theorem client_chunked_overlap_t08_same_rank (r : Fin 4) (vals : Fin 4 → Fin 4 → Bool → ℝ)
     {O : Type} (observe : (Addr → MemCell) → O) :
     let q := t08SameRankLayout r vals
@@ -137,11 +146,11 @@ theorem client_chunked_overlap_t08_same_rank (r : Fin 4) (vals : Fin 4 → Fin 4
   overlap (t08SameRankLayout r vals) (RingHandoff.launch concreteCellWrites vals)
     cleanInit (t08SameRankLayout_valid r vals) observe
 
-/-- Cross-rank T08 4-chunk reduction layout for rank `r`:
-publisher CTA on rank `fromRank r` publishes the 4 ranks' 2-column GEMM shards
-for row `r` into symmetric heap cells `redAddr r p false/true` guarded by
-`redFlagAddr r p`, and receiver CTA `ringCta r` accumulates all 4 shards into
-`(outAddr r false, outAddr r true)` via `bf16AddCell`. -/
+/-- Hand-written cross-rank 4-chunk reduction layout at T08 cell addresses for rank `r`
+(not linked to the T08 launch or front end): a single hand-written publisher CTA on rank
+`fromRank r` publishes the 4 ranks' 2-column GEMM shards for row `r` into symmetric heap cells
+`redAddr r p false/true` guarded by `redFlagAddr r p`, and receiver CTA `ringCta r` accumulates
+all 4 shards into `(outAddr r false, outAddr r true)` via `bf16AddCell`. -/
 def t08ReduceChunk (r p : Fin 4) (vals : Fin 4 → Fin 4 → Bool → ℝ) : Chunk where
   flag := redFlagAddr r p
   payload :=
@@ -210,9 +219,10 @@ theorem t08ReduceLayout_valid (r : Fin 4) (vals : Fin 4 → Fin 4 → Bool → �
          rcases hp with rfl | rfl <;> exact accessibleAt_local_client _ _ rfl)
   }
 
-/-- Direct `#244` `Chunked.overlap` instantiation on the cross-rank 4-chunk T08
-reduction layout (`∀ r : Fin 4`): `eager` (overlapped) and `delayed` (sequential)
-consumers are both `Safe`, both `Completes`, and `DistEquiv` under every observation! -/
+/-- Illustrative `#244` `Chunked.overlap` instantiation on the hand-written cross-rank
+4-chunk reduction layout at T08 cell addresses (`∀ r : Fin 4`, not linked to the T08 launch or
+front end): `eager` (overlapped) and `delayed` (sequential) consumers are both `Safe`, both
+`Completes`, and `DistEquiv` under every observation. -/
 theorem client_chunked_overlap_t08_reduce (r : Fin 4) (vals : Fin 4 → Fin 4 → Bool → ℝ)
     {O : Type} (observe : (Addr → MemCell) → O) :
     let q := t08ReduceLayout r vals

@@ -1668,10 +1668,10 @@ theorem gemm_rs_overlap_matches_t08_correct {K : Nat} (w : CellWrites)
   apply Finset.sum_congr rfl; intro k _
   simp [T08.Overlap.lhs, T08.Overlap.rhs, rhs2, colFin]
 
-/-- Direct composition linking `gemm_rs_overlap_equiv` to `T08.Overlap.consumer_gemm_reduce_scatter`:
-when the BF16 exactness premises of `T08.Overlap.consumer_gemm_reduce_scatter` hold,
+/-- Direct composition linking `gemm_rs_overlap_equiv` to the unsigned `T08.Overlap.consumer_gemm_reduce_scatter`:
+when the signed `LocalExact`/`NodeExact` BF16 exactness premises hold,
 every complete run of `ovl`, every complete run of `seq`, and every complete run of
-T08's signed `FourStream.launch` agree on all 4 ranks' `gemmReduceScatter` outputs. -/
+T06's `FourStream.launch` via the unsigned `T08.Overlap.consumer_gemm_reduce_scatter` agree on all 4 ranks' `gemmReduceScatter` outputs. -/
 theorem gemm_rs_overlap_agrees_with_fourStream {K : Nat} (w : CellWrites)
     (a : Fin 4 → Fin 4 → Fin K → Rat) (b : Fin 4 → Fin K → Rat)
     (tma : Bool) (ambient init : DistState)
