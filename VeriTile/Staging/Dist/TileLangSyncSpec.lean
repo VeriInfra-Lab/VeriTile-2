@@ -17,8 +17,9 @@ What is read here, row by row of §5.10:
 
 - `T.sync_threads()` is the block barrier of D8 (documented: the TileLang programming
   guide at 35850c06 names `__syncthreads()`), on the phase object `blockPhaseId`.
-- `T.sync_threads(id, count)` and `T.named_barrier_arrive(id, count)` have no reading: no
-  kernel in scope calls a named barrier (owner decision 1 (a) of 2026-12-10).
+- `T.sync_threads(id, count)` and `T.named_barrier_arrive(id, count)` have no reading: no base
+  TileLang kernel in scope calls a named barrier (the owner's rule of 2026-11-12 and decision
+  1 (a) of 2026-12-10; deferred to #1557).
 - `T.mbarrier_arrive`, `T.mbarrier_expect_tx`, `T.mbarrier_wait_parity` and the load form
   of `T.tma_copy(…, barrier=)` act on the mbarrier as a counter word (A19). A parity
   operand other than 0 or 1 has no reading (#1298 Q1 (b)).

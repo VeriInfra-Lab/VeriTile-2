@@ -153,8 +153,10 @@ synchronization calls that census root 9 uses and #89 admits
 with `barrier=`, `sync_threads`, `ws`). They were not enumerated, are not in
 the total above and stay out of section 8 until the owner signs them. The
 named barriers that #89 also admits, `named_barrier_arrive` and
-`sync_threads` with both operands, have no row and no reading: no kernel in
-scope calls them (owner decision 1 (a) of 2026-12-10).
+`sync_threads` with both operands, have no row and no reading. This follows the
+user's decision of 2026-11-12 above and owner decision 1 (a) of 2026-12-10: no
+base TileLang kernel in scope calls them, and no bench kernel calls
+`named_barrier_arrive`. Their reading is deferred to #1557.
 
 ## 3. Sources
 
@@ -829,8 +831,10 @@ programming guide are used (section 1).
   `named_barrier_arrive(barrier_id, thread_count)`: "CTA named barrier one-sided
   arrive (bar.arrive)", explained against `bar.sync` and ending with "Lowers
   to:" an inline `bar.arrive`. By section 1 such a docstring gives a row
-  nothing; `named_barrier_arrive` has no row in section 5.10 (owner decision
-  1 (a) of 2026-12-10).
+  nothing; `named_barrier_arrive` has no row in section 5.10 under the decision
+  of 2026-11-12 of section 2 and owner decision 1 (a) of 2026-12-10 (no kernel
+  in scope calls it). The label "out of scope" of section 1 does not apply,
+  because it lowers to `bar.arrive`.
 - **E-TL7** (TL-INSTR, lines 268–271). "Barriers: `T.alloc_barrier(arrive_count)`.
   Parity ops: `T.mbarrier_wait_parity(barrier, parity)`,
   `T.mbarrier_arrive(barrier)`. Expect tx: `T.mbarrier_expect_tx(...)`". TL-ALLOC
