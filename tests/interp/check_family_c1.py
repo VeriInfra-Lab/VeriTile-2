@@ -25,7 +25,10 @@ def check_coverage(specs):
     runnable = {path.stem for path in specs}
     if overlap := runnable & set(names):
         raise SystemExit(f"Family C1 tasks have both a spec and an unsupported entry: {sorted(overlap)}")
-    accounted = runnable | set(names)
+    secondary = {"triton_attention_bwd_preprocess", "triton_attention_bwd_preprocess_shifted"}
+    if missing := secondary - runnable:
+        raise SystemExit(f"Missing C1 launches: {sorted(missing)}")
+    accounted = (runnable - secondary) | set(names)
     missing, extra = assigned - accounted, accounted - assigned
     if missing or extra:
         raise SystemExit(f"Family C1 coverage mismatch: missing={sorted(missing)}, extra={sorted(extra)}")

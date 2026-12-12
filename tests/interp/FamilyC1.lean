@@ -409,6 +409,37 @@ private def flashAttnEntry :=
     (scalarNat s "stride_o_dim") (scalarNat s "BS") (scalarNat s "HEAD") (scalarNat s "SEQLEN")
     (constNat s "BLOCK_M") (constNat s "DIM") (constNat s "BLOCK_N") (constBool s "IS_CAUSAL")
 
+noncomputable def tritonPreprocess : ComputeKernel :=
+  VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessTypedKernel .fp32 .fp32
+    "Out" "DO" "L" "NewDO" "Delta" 128 2
+
+reflect_kernel tritonPreprocess
+
+private def tritonPreprocessEntry := fixedEntry tritonPreprocess.mirror [2]
+  { constants := [("BLOCK_M", 128), ("D_HEAD", 2)], scalars := [] }
+  [⟨"Out", .fp32, [256, 2], none⟩, ⟨"DO", .fp32, [256, 2], none⟩, ⟨"L", .fp32, [256], none⟩]
+  [⟨"NewDO", .fp32, [256, 2], none⟩, ⟨"Delta", .fp32, [256], none⟩]
+
+#guard entry_matches% tritonPreprocess tritonPreprocessEntry with s =>
+  VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessTypedKernel .fp32 .fp32
+    "Out" "DO" "L" "NewDO" "Delta" (constNat s "BLOCK_M") (constNat s "D_HEAD")
+
+noncomputable def tritonPreprocessShifted : ComputeKernel :=
+  VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessShiftedTypedKernel .fp32 .fp32
+    "Out" "DO" "L" "NewDO" "Delta" 2
+
+reflect_kernel tritonPreprocessShifted
+
+private def tritonPreprocessShiftedEntry := fixedEntry tritonPreprocessShifted.mirror [2]
+  { constants := [("BLOCK_M", 128), ("D_HEAD", 2)], scalars := [] }
+  [⟨"Out", .fp32, [256, 2], none⟩, ⟨"DO", .fp32, [256, 2], none⟩, ⟨"L", .fp32, [256], none⟩]
+  [⟨"NewDO", .fp32, [256, 2], none⟩, ⟨"Delta", .fp32, [256], none⟩]
+
+#guard entry_matches% tritonPreprocessShifted tritonPreprocessShiftedEntry with s =>
+  VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessShiftedTypedKernel .fp32 .fp32
+    "Out" "DO" "L" "NewDO" "Delta" (constNat s "D_HEAD")
+  checking constNat s "BLOCK_M" == 128
+
 noncomputable def tritonAttention : ComputeKernel :=
   VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.forwardTypedKernel .fp32 .fp32
     "Q" "K" "V" "L" "M" "Out" (1 / 2) 16 8 2 1 16 8 2 1 16 8 2 1 16 8 2 1 1 2 4 8 2 2 2
@@ -707,6 +738,10 @@ def entries : List (String × String × FileEntry) :=
     "VeriTile.Bench.Repairs.AttentionScoreTileChecked.Reused.TypedSource.originalKernel",
     attentionScoreEntry),
    ("flash_attn", "VeriTile.Bench.Repairs.FlashAttn.ActualSource.bodyKernel", flashAttnEntry),
+   ("triton_attention_bwd_preprocess",
+    "VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessTypedKernel", tritonPreprocessEntry),
+   ("triton_attention_bwd_preprocess_shifted",
+    "VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.preprocessShiftedTypedKernel", tritonPreprocessShiftedEntry),
    ("triton_attention", "VeriTile.Bench.Repairs.TritonAttentionScalarABI.Source.forwardTypedKernel",
     tritonAttentionEntry),
    ("attention_fwd_triton3", "VeriTile.Bench.Repairs.AttentionFwdTriton3ScalarCast.sourceKernel",

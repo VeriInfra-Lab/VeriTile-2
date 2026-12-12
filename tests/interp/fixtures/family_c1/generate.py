@@ -46,8 +46,9 @@ def bf16_bits(value):
     return sign | (((exponent + 125) << 7) + round(mantissa * 256))
 
 
-def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier):
+def case(task, function, declaration, grid, constants, args, inputs, outputs, carrier, source_task=None):
     """`args` items: "param" (a buffer of that name), "param=buffer", or (param, value)."""
+    source_task = source_task or task
     files = {}
 
     def files_for(ports, role):
@@ -79,7 +80,7 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs, ca
         "kernel": {
             "name": task,
             "lean": f"VeriTile.Bench.Repairs.{declaration}",
-            "source": f"bench/tritonbench_g/{task}/{task}.py::{function}",
+            "source": f"bench/tritonbench_g/{source_task}/{source_task}.py::{function}",
         },
         "grid": grid,
         "launch": {"carrier": carrier},
@@ -661,6 +662,25 @@ def flash_attn(carrier):
                 {"L": fp32([heads, seq], lse), "O": fp32(shape, out)}, carrier)
 
 
+def preprocess_attention(shifted):
+    """Two complete 128-row blocks exercise both the multiply and shift on pid 1."""
+    rows, width = 256, 2
+    shape = [rows, width]
+    out = values(rows * width, 4)
+    grad = values(rows * width, 8, step=5, modulus=13)
+    denom = [2 ** (row % 3) for row in range(rows)]
+    scaled = [value / denom[i // width] for i, value in enumerate(grad)]
+    delta = [sum(out[i] * scaled[i] for i in range(start, start + width))
+             for start in range(0, len(out), width)]
+    function = "_bwd_preprocess_shifted" if shifted else "_bwd_preprocess"
+    kernel = "preprocessShiftedTypedKernel" if shifted else "preprocessTypedKernel"
+    return case("triton_attention" + function, function, "TritonAttentionScalarABI.Source." + kernel,
+                [2], {"BLOCK_M": 128, "D_HEAD": width}, ["Out", "DO", "L", "NewDO", "Delta"],
+                {"Out": fp32(shape, out), "DO": fp32(shape, grad), "L": fp32([rows], denom)},
+                {"NewDO": fp32(shape, scaled), "Delta": fp32([rows], delta)},
+                "binary64", source_task="triton_attention")
+
+
 def triton_attention(carrier):
     """Causal online softmax with `p` and `acc` renormalised by `1 / l` every block."""
     assert carrier == "binary64"
@@ -1170,6 +1190,8 @@ def main():
     fixtures = {}
     for task, build in CASES.items():
         fixtures |= build(CARRIERS[task])
+    for shifted in (False, True):
+        fixtures |= preprocess_attention(shifted)
     for path, expected in fixtures.items():
         if check:
             if not path.is_file() or path.read_bytes() != expected:
