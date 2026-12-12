@@ -479,9 +479,12 @@ scoped syntax (name := distProcedures) "with_dist_procedures " "[" tritonCallBin
 /-- Explicit opt-in to the ck(b) checked scope (A14 lane-source call clause,
 signed 2026-12-06); every fragment must pass the source path check.
 `launch_positive [x]` is a launch premise: `x` has a single top-level binding,
-and the kernel after it is checked and emitted under `x > 0`; a launch with
-`x ≤ 0` stops after the binding. A premise is a hypothesis of every theorem
-about the kernel and must be justified from the host (D3 `nnodes ≥ 1`). -/
+and the kernel from the first statement after it that is not an assignment is
+checked and emitted under `x > 0`; a launch with `x ≤ 0` runs that prefix of
+the source and stops. A premise is a hypothesis of every theorem about the
+kernel; the front end does not derive it. D3's `nnodes ≥ 1` is supported by,
+not derived from, the host asserts (no `world_size ≥ 1` assert, and the
+kernel's `dl.num_ranks()` is not tied to the host's `world_size`). -/
 scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[" tritonCallBinding,* "]"
   (" launch_positive " "[" ident,* "]")? " in " term:lead : term
 

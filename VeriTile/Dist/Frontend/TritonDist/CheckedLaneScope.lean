@@ -25,8 +25,9 @@ here syntactically: a barrier with no event and no memory
 access since the previous barrier on its path does no work, and a thread-0
 branch immediately followed by `__syncthreads()` is closed by that barrier.
 A launch premise `launch_positive [x]` (D3 `nnodes ≥ 1`, accepted by the owner
-on 2026-12-12) guards everything after the single top-level binding of `x` by
-`x > 0` and prunes the zero-trip continuation of `range(x)` loops. The existing lane-body uniform-loop check
+on 2026-12-12) guards the kernel by `x > 0` from the first statement after the
+single top-level binding of `x` that is not an assignment, and prunes the
+zero-trip continuation of `range(x)` loops. The existing lane-body uniform-loop check
 still applies inside the helper. CTA early returns are refused, and the A9
 flag must specialize to the literal true. The adapter also conservatively
 refuses lane-derived scalar bindings between the call and closer, an
@@ -157,6 +158,11 @@ private def tripGuard? (zeroStart : Bool) (header : Array Operand) : CheckM (Opt
   | [a, b] => if zeroStart then return none else return some (← `(tritonExpr| ($a:tritonExpr) < ($b:tritonExpr)))
   | _ => return none
 
+private def assignment (raw : Syntax) : Bool :=
+  match (⟨raw⟩ : Statement) with
+  | `(tritonStmt| $_:ident = $_:tritonExpr) => Bool.true
+  | _ => Bool.false
+
 private def missingExit : String :=
   "TritonDist: implicit region requires a closing __syncthreads before CTA work"
 
@@ -286,9 +292,12 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id
           facts := s.facts.filter fun f => !(names f.1).contains id }
         -- Launch premise (`launch_positive`, D3 `nnodes ≥ 1`, owner 2026-12-12):
-        -- the rest of the kernel runs only under `id > 0`; a launch that breaks
-        -- the premise stops after this binding. The fact prunes zero-trip
-        -- continuations of `range(id)` loops (`tripGuard?` builds the same test).
+        -- the kernel runs on only under `id > 0`, from the first statement after
+        -- the assignments that follow this binding; a launch that breaks the
+        -- premise runs that prefix of the source and stops. The assignments stay
+        -- outside the guard because a pointer parameter rebound under a runtime
+        -- `if` is refused (D3 L131). The fact prunes zero-trip continuations of
+        -- `range(id)` loops (`tripGuard?` builds the same test).
         if s.premises.contains id then
           unless knownScalar s.launch rhs && !dependsOnLane do
             throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"
@@ -296,8 +305,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           let bound : Operand ← `(tritonExpr| $ident:ident)
           let some guard ← tripGuard? Bool.false #[bound]
             | throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"
-          let taken ← walk ids {next with facts := (guard.raw, Bool.true) :: next.facts} rest k
-          return #[⟨raw⟩, ← `(tritonStmt| if $guard:tritonExpr { $taken* })]
+          let pre := rest.takeWhile assignment
+          let guarded (t : Flow) : CheckM (Array Statement) := do
+            let taken ← walk ids {t with facts := (guard.raw, Bool.true) :: t.facts} (rest.drop pre.length) k
+            return #[← `(tritonStmt| if $guard:tritonExpr { $taken* })]
+          return #[⟨raw⟩] ++ (← walk ids next pre guarded)
         return #[⟨raw⟩] ++ (← walk ids next rest k)
       if s.premises.contains id.getId.eraseMacroScopes then
         throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"

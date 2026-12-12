@@ -799,7 +799,8 @@ example (p q r g buf : RegionName) : Body :=
 The D3 shape at L153–L164: CTA work, a barrier, a loop of calls with their
 closing barriers, a quiet barrier and more CTA work before a later call. With
 zero trips the first barrier is an ordinary barrier on a region path (A13).
-The premise `n > 0` guards the rest of the kernel and removes that path. -/
+The premise `n > 0` guards the rest of the kernel, from the first statement
+after the binding that is not an assignment, and removes that path. -/
 
 private def premised (p q r g buf : RegionName) : Body :=
   with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
@@ -825,6 +826,29 @@ theorem premiseFalseStops :
     events (premised "p" "q" "r" "g" "buf") 0 1 (some 1) = some [] := by
   exact ⟨by rfl', by rfl'⟩
 #axiomsClean premiseFalseStops
+
+-- D3 L131: a pointer parameter rebound right after the premise binding. The
+-- assignments stay before the guard; inside a runtime `if` the store lowering
+-- would refuse the rebinding.
+private def premiseRebind (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    q = r + n
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- With one program (`n = 0`) the rebinding runs and the kernel stops before the store. -/
+theorem premiseRebindStops :
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 1 none = some [] := by
+  rfl'
+#axiomsClean premiseRebindStops
 
 -- Reverse control: without the premise the zero-trip path is checked and refused (A13).
 /-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
