@@ -25,8 +25,8 @@ would not exercise the source entry.
 | `int8_matmul_quantization` | `quantize_int8_perrow_kernel` writes int8 `a_ptr` from `.to(tl.int8)` of FP32 values, which needs `CAlgebra.floatToInt` (absent from the binary64 carrier). It also writes computed FP16 scales to `as_ptr`, which need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. |
 | `int8_quantization` | The codec encodes int8 `X_int8`, but `reflect_kernel` rejects the source constexpr `C**-0.5 * 1.44269504` (`ConstexprFloat.eval`, a non-rational literal), even with `IS_Q = False`. `.to(tl.int8)` of FP32 values would also need `CAlgebra.floatToInt`, which the binary64 carrier does not provide. |
 | `int_scaled_matmul` | The codec decodes int8 `a_ptr` and `b_ptr` and encodes int32 `c_ptr`, but the int8 `tl.dot` needs `CAlgebra.integerDot`, which the binary64 carrier does not provide. A probe that supplied it ran the launch. |
-| `matmul_dequant_int4` | `matmul4_kernel` reads FP16 `a_ptr` and `scales_ptr` and writes FP16 `c_ptr`; the host requires FP16 for these tensors. The codec decodes FP16 inputs, but the computed FP16 `c_ptr` values need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The secondary `dequantize_kernel` (FP32 storage, int32 packed weights) is inside the ABI; it is a secondary entrypoint and is deferred to #900 under convention 3a. |
-| `matmul_dequantize` | `matmul4_kernel` reads FP16 `a_ptr` and writes FP16 `c_ptr`; the host requires FP16 for both. The computed FP16 `c_ptr` values need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The secondary `dequantize_kernel` (FP32 storage, int32 packed weights) is inside the ABI; it is a secondary entrypoint and is deferred to #900 under convention 3a. |
+| `matmul_dequant_int4` | `matmul4_kernel` reads FP16 `a_ptr` and `scales_ptr` and writes FP16 `c_ptr`; the host requires FP16 for these tensors. The codec decodes FP16 inputs, but the computed FP16 `c_ptr` values need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The secondary [`dequantize_kernel`](matmul_dequant_int4_unpack.json) runs with FP32 storage and int32 packed weights. |
+| `matmul_dequantize` | `matmul4_kernel` reads FP16 `a_ptr` and writes FP16 `c_ptr`; the host requires FP16 for both. The computed FP16 `c_ptr` values need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. The secondary [`dequantize_kernel`](matmul_dequantize_unpack.json) runs with FP32 storage and int32 packed weights. |
 | `matmul_dequantize_int4` | `matmul4_kernel` reads FP16 `a_ptr` and `scales_ptr` and writes FP16 `c_ptr`; the host requires FP16 for these tensors. The computed FP16 `c_ptr` values need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. |
 | `matmul_leakyrelu` | `matmul_kernel` writes computed FP16 values to `c_ptr` in every storage instantiation. They need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. |
 | `matmul_leakyrelu_fp8` | `matmul_kernel` writes computed FP16 values to `c_ptr`, which need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. |
@@ -42,3 +42,22 @@ would not exercise the source entry.
 | `rowwise_quantization_triton` | `_quantize_rowwise` computes int8 `output_ptr` with `libdevice.llrint`, which has no evaluator (`QExpr.llrint` in `VeriTile/Interp/EvalOp.lean`), and writes computed FP16 values to `output_maxs`, which need FP16 rounding. Whether the shared codec should round FP16 outputs is open owner question #1430. |
 | `triton_linear_activation` | `kernel_fma` binds the source constants `sqrt2pi` and `sqrt2` to `math.sqrt(2.0 / math.pi)` and `math.sqrt(2.0)` (`TritonLinearActivation.signature`). For an FP32 launch with `ACTIVATION = "relu"`, `reflect_kernel` rejects the specialization with `reflect_kernel: non-rational literal √2.0`, because `VeriTile.Interp.Reflect` accepts only literals built from numerals, rational casts, `-`, `+`, `*` and `/`. The task's FP32 storage is otherwise inside the file ABI. |
 | `triton_matmul` | `matmul_kernel_repaired` is kept only at FP16 or F8E4 storage (`TritonMatmul.FPValue.Storage`). The FP16 instantiation writes computed FP16 values, which need FP16 rounding (open owner question #1430), and the shared codec has no F8 decoder. |
+
+## Secondary launches from #1386
+
+The primary-task counts above stay separate from the additional launches in
+[#900](https://github.com/VeriInfra-Lab/VeriTile-2/issues/900). Source line
+numbers below refer to the same VeriTileBench pin as the primary table.
+
+| Task and entry | Coverage or exact limit |
+| --- | --- |
+| `bmm_chunk_fwd._clear_causal_upper` | [In-place launch](bmm_chunk_fwd_clear_upper.json) with distinct nonzero inputs above and below the diagonal. |
+| `matmul_dequant_int4.dequantize_kernel` and `matmul_dequantize.dequantize_kernel` | [First](matmul_dequant_int4_unpack.json) and [second](matmul_dequantize_unpack.json) FP32 launches share the same body, checked by AST. Both support the selected 64×32 specialization. The former file has no separate `matmul_kernel` declaration. |
+| `matmul_dequantize.matmul_kernel` | The S2 wrapper requires FP16 output even on the FP32 input route (lines 156–162 and 379–389). The computed dot product needs output rounding, pending #1430. |
+| `int8_matmul_quantization.matmul_kernel` | Both inputs to the dot at line 279 use int8. The binary64 carrier lacks `CAlgebra.integerDot`, including on the caller-provided FP32 output path. The default output also requires FP16 rounding (#1430). |
+| `rms_matmul_rbe.rms_matmul_rbe_qkv` | The wrapper allocates Q in FP16 at line 408. The three projections compute new values, so exact FP16 copying cannot satisfy the Q output contract (#1430). |
+| `rms_rbe_matmul.rbe_triton` and `get_freq_multi_tokens` | The [rotary launch](rms_rbe_matmul_rotary.json) calls the frequency helper at line 47. The helper returns two tensors to its caller and has no separate grid or output pointer. |
+
+The scope here follows the original-entry convention. Comparison copies
+such as `dequantize_kernel_unit_stride`, `dequantize_kernel_scalar_address`
+and `batched_vecmat_block_first` have no independent registration in this batch.

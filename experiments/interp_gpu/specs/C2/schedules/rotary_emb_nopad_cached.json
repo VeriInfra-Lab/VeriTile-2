@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "rotary_emb_nopad_cached",
+    "lean": "VeriTile.Bench.Repairs.RotaryEmbNopad.Kernels.cachedKernel",
+    "source": "bench/tritonbench_g/rotary_emb_nopad/rotary_emb_nopad.py::fused_rotary_embedding_kernel_v2"
+  },
+  "grid": [
+    2,
+    4
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "Q_HEAD_NUM": 2,
+    "K_HEAD_NUM": 1,
+    "HEAD_DIM": 4,
+    "BLOCK_PAIRS": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "cos",
+      "buffer": "cos"
+    },
+    {
+      "parameter": "sin",
+      "buffer": "sin"
+    },
+    {
+      "parameter": "kv_cache",
+      "buffer": "kv_cache"
+    },
+    {
+      "parameter": "BLOCK_TABLES",
+      "buffer": "BLOCK_TABLES"
+    },
+    {
+      "parameter": "context_lengths",
+      "buffer": "context_lengths"
+    },
+    {
+      "parameter": "q_token_stride",
+      "value": 8
+    },
+    {
+      "parameter": "q_head_stride",
+      "value": 4
+    },
+    {
+      "parameter": "k_token_stride",
+      "value": 4
+    },
+    {
+      "parameter": "k_head_stride",
+      "value": 4
+    },
+    {
+      "parameter": "head_dim_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cos_token_stride",
+      "value": 2
+    },
+    {
+      "parameter": "cos_stride",
+      "value": 1
+    },
+    {
+      "parameter": "sin_token_stride",
+      "value": 2
+    },
+    {
+      "parameter": "sin_stride",
+      "value": 1
+    },
+    {
+      "parameter": "cacheb_stride",
+      "value": 8
+    },
+    {
+      "parameter": "cacheh_stride",
+      "value": 8
+    },
+    {
+      "parameter": "cachebs_stride",
+      "value": 4
+    },
+    {
+      "parameter": "cached_stride",
+      "value": 1
+    },
+    {
+      "parameter": "bts_stride",
+      "value": 2
+    },
+    {
+      "parameter": "btb_stride",
+      "value": 1
+    },
+    {
+      "parameter": "block_size",
+      "value": 2
+    },
+    {
+      "parameter": "q_total_tokens",
+      "value": 4
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-in-q.tensor"
+        },
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            1,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-in-k.tensor"
+        },
+        "cos": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-in-cos.tensor"
+        },
+        "sin": {
+          "dtype": "fp32",
+          "shape": [
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-in-sin.tensor"
+        },
+        "BLOCK_TABLES": {
+          "dtype": "int64",
+          "shape": [
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-in-BLOCK_TABLES.tensor"
+        },
+        "context_lengths": {
+          "dtype": "int64",
+          "shape": [
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-in-context_lengths.tensor"
+        }
+      },
+      "expected": {
+        "q": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-out-q.tensor",
+        "kv_cache": "tests/interp/fixtures/family_c2/rotary_emb_nopad_cached-out-kv_cache.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "q",
+      "dtype": "fp32",
+      "shape": [
+        4,
+        2,
+        4
+      ]
+    },
+    {
+      "name": "kv_cache",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        1,
+        2,
+        4
+      ]
+    }
+  ]
+}

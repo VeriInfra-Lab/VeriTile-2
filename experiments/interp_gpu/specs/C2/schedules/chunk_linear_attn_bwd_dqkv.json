@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_linear_attn_bwd_dqkv",
+    "lean": "VeriTile.Bench.Repairs.ChunkLinearAttn.backwardQKVKernel",
+    "source": "bench/tritonbench_g/chunk_linear_attn/chunk_linear_attn.py::chunk_linear_attn_bwd_kernel_dqkv"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 3,
+    "K": 2,
+    "V": 2,
+    "BT": 2,
+    "BK": 2,
+    "BV": 2,
+    "NT": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "query"
+    },
+    {
+      "parameter": "k",
+      "buffer": "key"
+    },
+    {
+      "parameter": "v",
+      "buffer": "value"
+    },
+    {
+      "parameter": "h",
+      "buffer": "history"
+    },
+    {
+      "parameter": "do",
+      "buffer": "incoming"
+    },
+    {
+      "parameter": "dh",
+      "buffer": "historyGradient"
+    },
+    {
+      "parameter": "dq",
+      "buffer": "queryGradient"
+    },
+    {
+      "parameter": "dk",
+      "buffer": "keyGradient"
+    },
+    {
+      "parameter": "dv",
+      "buffer": "valuePartials"
+    },
+    {
+      "parameter": "s_qk_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_qk_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_qk_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_vo_h",
+      "value": 6
+    },
+    {
+      "parameter": "s_vo_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_vo_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 2
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "query": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-in-query.tensor"
+        },
+        "key": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-in-key.tensor"
+        },
+        "value": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-in-value.tensor"
+        },
+        "history": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-in-history.tensor"
+        },
+        "incoming": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-in-incoming.tensor"
+        },
+        "historyGradient": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-in-historyGradient.tensor"
+        }
+      },
+      "expected": {
+        "queryGradient": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-out-queryGradient.tensor",
+        "keyGradient": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-out-keyGradient.tensor",
+        "valuePartials": "tests/interp/fixtures/family_c2/chunk_linear_attn_bwd_dqkv-out-valuePartials.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "queryGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "keyGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "valuePartials",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        1,
+        2,
+        3,
+        2
+      ]
+    }
+  ]
+}

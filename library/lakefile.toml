@@ -511,6 +511,8 @@ globs = [
   "tests.lean.equiv.CellJudgment",
   "tests.lean.equiv.FrozenLaws",
   "tests.lean.equiv.WrongSoftmax",
+  "tests.lean.equiv.OverlapSameRank",
+  "tests.lean.equiv.SoftmaxFusion",
   "tests.lean.dist.AtomicSetRuns",
   "tests.lean.dist.CountingNegatives",
   "tests.lean.dist.CountingPattern",
@@ -597,12 +599,14 @@ globs = [
   "tests.lean.dist.D5RestCompiled",
   "tests.lean.dist.D5ScaledRawTransfer",
   "tests.lean.dist.D6AllgatherGroupGemm",
+  "tests.lean.dist.D6BarrierSite",
   "tests.lean.dist.RegionHandoffHB",
   "tests.lean.dist.SegmentSlicing",
   "tests.lean.dist.SegmentBridge",
   "tests.lean.dist.Exec",
   "tests.lean.Dist.EventInstances",
   "tests.lean.DistExploreTutorial01",
+  "tests.lean.DistEvalMutants",
   "tests.lean.DistExplorePutSignal",
   "tests.lean.dist.SegmentFootprint",
   "tests.lean.dist.OfStmtsIndependent",
@@ -822,6 +826,7 @@ globs = [
   "tests.lean.dist.Multimem",
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
+  "tests.lean.dist.Tutorial05CappedGrid",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
 ]
 
@@ -932,3 +937,7 @@ globs = ["bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.+"]
 [[lean_lib]]
 name = "MoEAllToAllVdev2DOffset"
 globs = ["bench.dist.moe.all_to_all_vdev_2d_offset.+"]
+
+[[lean_lib]]
+name = "EquivSoftmaxFusion"
+globs = ["bench.equiv.softmax_fusion.+"]
