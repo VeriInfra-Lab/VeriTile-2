@@ -1,3 +1,5 @@
+import bench.tritonbench_g.rms_rbe_matmul.Kernels
+import bench.tritonbench_g.matmul_dequantize.Kernels
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Run.FileProgram
 import bench.tritonbench_g.batched_vecmat_mult.Kernels
@@ -594,6 +596,39 @@ private def matmulTmaEntry := launchEntry matmulTmaLaunch [1]
         (nat s.constants "BLOCK_N") (nat s.constants "BLOCK_K")
     | _ => .mk [] [] []
 
+/-! Both standalone dequantization launches have the same JIT body. Use their
+common BK=64, BN=32 specialization and the supported FP32 scale/output route. -/
+def unpackInt4 : ComputeKernel :=
+  VeriTile.Bench.TritonBenchG.MatmulDequantInt4.Body.dequantizeKernel .fp32
+    "b_ptr" "b_scale_ptr" "b_zp_ptr" "fpb_ptr" 16 8 8 8 1 8 1 1 1 8 1 64 32
+
+reflect_kernel unpackInt4
+
+private def unpackInt4Entry :=
+  let names := ["K", "N", "group_size", "stride_bk", "stride_bn", "stride_bsk",
+    "stride_bsn", "stride_bzpk", "stride_bzpn", "stride_fpbk", "stride_fpbn"]
+  launchEntry { constants := [("BLOCK_SIZE_K", 64), ("BLOCK_SIZE_N", 32)]
+                scalars := scalarList names [16, 8, 8, 8, 1, 8, 1, 1, 1, 8, 1] }
+    [1, 1] [⟨"b_ptr", .int32, [2,8], none⟩, ⟨"b_scale_ptr", .fp32, [2,8], none⟩,
+            ⟨"b_zp_ptr", .int32, [2,1], none⟩]
+    [⟨"fpb_ptr", .fp32, [16,8], none⟩] fun s => bindIntegers names s unpackInt4.mirror
+
+/-! Standalone rotary kernel, including its tuple-valued frequency helper.
+The odd width leaves one unpaired real lane. -/
+def standaloneRbe : ComputeKernel :=
+  VeriTile.Bench.Repairs.RmsRbeMatmul.TypedSource.rbeKernel .fp32 "x_ptr" "out_ptr"
+    3 5 15 5 1 15 5 1 3 ((10000 : ℚ) : ℝ) 2 4
+
+reflect_kernel standaloneRbe
+
+private def standaloneRbeEntry :=
+  let names := ["M", "K", "stride_x_batch", "stride_x_m", "stride_x_n",
+    "stride_out_batch", "stride_out_m", "stride_out_n", "start_token_position"]
+  launchEntry { constants := [("THETA", 10000), ("BLOCK_SIZE_M", 2), ("BLOCK_SIZE_K", 4)]
+                scalars := scalarList names [3, 5, 15, 5, 1, 15, 5, 1, 3] }
+    [1, 4] [⟨"x_ptr", .fp32, [1,3,5], none⟩] [⟨"out_ptr", .fp32, [1,3,5], none⟩]
+    fun _ => standaloneRbe.mirror
+
 def entries : List (String × String × FileEntry) :=
   [("matmul_triton1", "VeriTile.Bench.Repairs.MatmulTriton1.Kernel.bodyKernel", matmulTriton1Entry),
    ("matmul_triton2", "VeriTile.Bench.Repairs.MatmulTriton2.KernelOnly.bodyKernel", matmulTriton2Entry),
@@ -604,6 +639,9 @@ def entries : List (String × String × FileEntry) :=
    ("matrix_vector_multip", "VeriTile.Bench.Repairs.MatrixVectorMultip.Kernels.bodyKernel", matrixVectorEntry),
    ("bmm_optimized", "VeriTile.Bench.Repairs.BmmOptimizedGridAxesChecked.Source.sourceKernel", bmmOptimizedEntry),
    ("int4_matmul", "VeriTile.Bench.Repairs.Int4Matmul.KernelSource.sourceKernel", int4MatmulEntry),
+   ("matmul_dequant_int4_unpack", "VeriTile.Bench.TritonBenchG.MatmulDequantInt4.Body.dequantizeKernel", unpackInt4Entry),
+   ("matmul_dequantize_unpack", "VeriTile.Bench.TritonBenchG.MatmulDequantInt4.Body.dequantizeKernel", unpackInt4Entry),
+   ("rms_rbe_matmul_rotary", "VeriTile.Bench.Repairs.RmsRbeMatmul.TypedSource.rbeKernel", standaloneRbeEntry),
    ("bmm_chunk_fwd_clear_upper", "VeriTile.Bench.Repairs.BmmChunkFwd.clearUpperKernel", clearUpperEntry),
    ("bmm_chunk_fwd", "VeriTile.Bench.Repairs.BmmChunkFwd.originalKernel", bmmChunkFwdEntry),
    ("bmm_chunk_bwd", "VeriTile.Bench.Repairs.BmmChunkBwd.Kernels.sourceKernel", bmmChunkBwdEntry),

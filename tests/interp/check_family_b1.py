@@ -4,6 +4,7 @@
 # ///
 """Check the deterministic fixtures and run Family B1 through veritile-run."""
 
+import ast
 import csv
 import re
 from pathlib import Path
@@ -25,7 +26,10 @@ def check_coverage(specs):
     runnable = {path.stem for path in specs}
     if overlap := runnable & set(names):
         raise SystemExit(f"Family B1 tasks have both a spec and an unsupported entry: {sorted(overlap)}")
-    secondary = {"bmm_chunk_fwd_clear_upper": "bmm_chunk_fwd"}
+    secondary = {"bmm_chunk_fwd_clear_upper": "bmm_chunk_fwd",
+                 "matmul_dequant_int4_unpack": "matmul_dequant_int4",
+                 "matmul_dequantize_unpack": "matmul_dequantize",
+                 "rms_rbe_matmul_rotary": "rms_rbe_matmul"}
     for name, base in secondary.items():
         if name not in runnable or base not in assigned:
             raise SystemExit(f"Family B1 missing secondary {name} or base task {base}")
@@ -36,7 +40,18 @@ def check_coverage(specs):
     print(f"Family B1: {len(runnable)} launches, {len(names)} unsupported, {len(assigned)} assigned", flush=True)
 
 
+def dequant_body(task):
+    source = ROOT / "bench/tritonbench_g" / task / f"{task}.py"
+    tree = ast.parse(source.read_text())
+    kernel, = [f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "dequantize_kernel"]
+    # The autotune menus differ. Both contain the selected 64 by 32 specialization.
+    kernel.decorator_list = []
+    return ast.dump(kernel)
+
+
 def main():
+    if dequant_body("matmul_dequant_int4") != dequant_body("matmul_dequantize"):
+        raise SystemExit("Family B1 standalone dequantization bodies no longer share a mirror")
     specs = sorted((SPECS / "B1").glob("*.json"))
     if not specs:
         raise SystemExit("Family B1 has no launch specs")
