@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/moe_reduce_rs.py:1-961
 # Licence: MIT
-# Changes: patched against the pinned source; move the per-launch ready reset before stream capture and use acq_rel for both producer counters and the ring last-arriver counter
+# Changes: patched against the pinned source; move the per-launch ready reset before stream capture, use acq_rel for both producer counters and the ring last-arriver counter, and insert libshmem_device.fence() inside the ring last-arriver branch directly before libshmem_device.signal_op
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -725,6 +725,7 @@ def reduce_topk_reduce_scatter_ring_intra_node_kernel(
             if thread_idx == 0:
                 value = atomic_add(counter_this_chunk_ptr + segment, 1, scope="sys", semantic="acq_rel")
                 if value == npid - 1:  # all done.
+                    libshmem_device.fence()
                     libshmem_device.signal_op(symm_signal_this_chunk_ptr + segment, 1,
                                               libshmem_device.NVSHMEM_SIGNAL_SET, peer)
             __syncthreads()

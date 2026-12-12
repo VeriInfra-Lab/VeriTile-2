@@ -564,6 +564,11 @@ theorem code_r1Elected (r pid : Fin 2) (b : BlockState) :
       isPureOther = Bool.true := by
   fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
 
+theorem code_r0Fence (r pid : Fin 2) (b : BlockState) :
+    (cutCode ((ringCursor r pid .r0Fence).prepare (ringArgs r pid)
+      (setRingRegs r pid (peerOf r) b))).all isPureOther = Bool.true := by
+  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+
 theorem code_r0Branch_t (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid (.r0Branch Bool.true)).prepare (ringArgs r pid)
       (setRingRegs r pid (peerOf r) b))).all isPureOther = Bool.true := by
@@ -589,6 +594,11 @@ theorem code_r1PhaseArr (r pid : Fin 2) (b : BlockState) :
 
 theorem code_r1PhaseWait (r pid : Fin 2) (b : BlockState) :
     (cutCode ((ringCursor r pid .r1PhaseWait).prepare (ringArgs r pid) b)).all isPureOther = Bool.true := by
+  fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
+
+theorem code_r1Fence (r pid : Fin 2) (b : BlockState) :
+    (cutCode ((ringCursor r pid .r1Fence).prepare (ringArgs r pid)
+      (setRingRegs r pid r b))).all isPureOther = Bool.true := by
   fin_cases r <;> fin_cases pid <;> ring_kernel_rfl
 
 theorem code_r1Branch (r pid : Fin 2) (last : Bool) (b : BlockState) :
@@ -630,11 +640,13 @@ throughout round 0 and `RingRegsAt r pid r` throughout round 1. -/
 def ringInv (r pid : Nat) : RPC → BlockState → Prop
   | .ready, b => RingRegsAt r pid (peerOf r) b
   | .r0ComputePub, b => RingRegsAt r pid (peerOf r) b
+  | .r0Fence, b => RingRegsAt r pid (peerOf r) b
   | .r0Branch _, b => RingRegsAt r pid (peerOf r) b
   | .r1Wait, b => RingRegsAt r pid (peerOf r) b
   | .r1PhaseArr, b => RingRegsAt r pid r b
   | .r1PhaseWait, b => RingRegsAt r pid r b
   | .r1ComputePub, b => RingRegsAt r pid r b
+  | .r1Fence, b => RingRegsAt r pid r b
   | .r1Branch _, b => RingRegsAt r pid r b
   | .done, _ => True
   | .stuck, _ => False
@@ -642,15 +654,15 @@ def ringInv (r pid : Nat) : RPC → BlockState → Prop
 theorem ringInv_memFree (r pid : Nat) (s : RPC) : MemFree (ringInv r pid s) := by
   intro b m g
   cases s with
-  | ready | r0ComputePub | r0Branch _ | r1Wait => exact ringRegsAt_memFree r pid (peerOf r) b m g
-  | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ => exact ringRegsAt_memFree r pid r b m g
+  | ready | r0ComputePub | r0Fence | r0Branch _ | r1Wait => exact ringRegsAt_memFree r pid (peerOf r) b m g
+  | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ => exact ringRegsAt_memFree r pid r b m g
   | done => trivial
   | stuck => exact g
 
 theorem ringInv_guard {r pid : Nat} {s : RPC} {b : BlockState} (h : ringInv r pid s b) :
     ringGuard r pid s b := by
   cases s with
-  | ready | r0ComputePub | r0Branch _ | r1Wait | r1ComputePub | r1Branch _ => exact h
+  | ready | r0ComputePub | r0Fence | r0Branch _ | r1Wait | r1ComputePub | r1Fence | r1Branch _ => exact h
   | r1PhaseArr | r1PhaseWait | done => trivial
   | stuck => exact h
 
@@ -736,13 +748,19 @@ theorem inv_next (keep : Bool) (x : Who) (p : PC) {σ σ' : DistState}
           exact stepStmts_pureOther hc2 (r0PostState_regs r pid b)
             (Cursor.prepare_code_runs ht (tail_enter_id r pid _).1)
         have hc : ringCont .r0ComputePub vs = .r0Branch Bool.false ∨
-            ringCont .r0ComputePub vs = .r0Branch Bool.true := by
+            ringCont .r0ComputePub vs = .r0Fence := by
           by_cases h0 : vs = [some (lastVal Bool.false)]
           · exact .inl (by simp [ringCont, h0])
           by_cases h1 : vs = [some (lastVal Bool.true)]
           · exact .inr (by simp [ringCont, h1, lastVal_ne])
           exact (hns' (by simp [ringCont, h0, h1])).elim
         rcases hc with hc | hc <;> rw [hc] <;> exact hregs
+    | r0Fence =>
+      have hc := code_r0Fence r pid b
+      rw [hI] at hp
+      rw [hp] at hc
+      exact cut_pres_ringRegsAt hp (ringCursor_ret_safe r pid .r0Fence) hc
+        (ringRegsAt_setRingRegs r pid (peerOf r) b)
     | r0Branch last =>
       cases last
       · have ⟨hc, ha⟩ := code_r0Branch_f r pid b
@@ -786,13 +804,19 @@ theorem inv_next (keep : Bool) (x : Who) (p : PC) {σ σ' : DistState}
           exact stepStmts_pureOther hc2 (r1PostState_regs r pid b)
             (Cursor.prepare_code_runs ht (tail_enter_id r pid _).2)
         have hc : ringCont .r1ComputePub vs = .r1Branch Bool.false ∨
-            ringCont .r1ComputePub vs = .r1Branch Bool.true := by
+            ringCont .r1ComputePub vs = .r1Fence := by
           by_cases h0 : vs = [some (lastVal Bool.false)]
           · exact .inl (by simp [ringCont, h0])
           by_cases h1 : vs = [some (lastVal Bool.true)]
           · exact .inr (by simp [ringCont, h1, lastVal_ne])
           exact (hns' (by simp [ringCont, h0, h1])).elim
         rcases hc with hc | hc <;> rw [hc] <;> exact hregs
+    | r1Fence =>
+      have hc := code_r1Fence r pid b
+      rw [hI] at hp
+      rw [hp] at hc
+      exact cut_pres_ringRegsAt hp (ringCursor_ret_safe r pid .r1Fence) hc
+        (ringRegsAt_setRingRegs r pid r b)
     | r1Branch last =>
       cases last
       · simp [grpOf, ringGroup] at hg
