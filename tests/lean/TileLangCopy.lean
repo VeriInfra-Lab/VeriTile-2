@@ -47,27 +47,34 @@ theorem global_shared_read (σ : DistState) :
   exact ⟨σ', h, copyContract_read_store R agent (src := gA) (dst := sA) rfl rfl rfl h hs hd⟩
 
 /-- And the cells outside the shared tile keep their content (`Contract.Sound.frame`). -/
-theorem global_shared_frame (σ σ' : DistState) (h : (copyContract R agent gA sA).run σ = some σ') :
-    σ'.cell ⟨.shared cta, ⟨"A_shared"⟩, 4⟩ = σ.cell ⟨.shared cta, ⟨"A_shared"⟩, 4⟩ :=
-  (copyContract_sound R agent gA sA).frame h fun hp => by
-    have := mem_cells.1 (copyContract_writes_subset R agent gA sA σ hp)
-    revert this; decide
+theorem global_shared_frame (σ : DistState) :
+    ∃ σ', (copyContract R agent gA sA).run σ = some σ' ∧
+      σ'.cell ⟨.shared cta, ⟨"A_shared"⟩, 4⟩ = σ.cell ⟨.shared cta, ⟨"A_shared"⟩, 4⟩ := by
+  obtain ⟨σ', h⟩ := Option.isSome_iff_exists.1
+    ((copyContract_run_isSome R agent gA sA σ).trans global_shared_admitted)
+  refine ⟨σ', h, (copyContract_sound R agent gA sA).frame h fun hp => ?_⟩
+  have := mem_cells.1 (copyContract_writes_subset R agent gA sA σ hp)
+  revert this; decide
 
 theorem shared_fragment_admitted : copyAdmits agent sA rA = true := by decide
 
-/-- Copy then read into a fragment of the same dtype: element `[1, 0]` of the fragment holds
-element `[1, 0]` of the shared tile unchanged, when that cell holds a `float16` value. -/
-theorem shared_fragment_read (σ : DistState)
-    (hcell : (σ.cell ⟨.shared cta, ⟨"A_shared"⟩, 2⟩).1 = .fp16) :
+/-- Copy then read into a fragment of the same dtype: when element `[1, 0]` of the shared tile
+holds the `float16` value `v`, element `[1, 0]` of the fragment holds it unchanged. -/
+theorem shared_fragment_read (σ₀ : DistState) (v : WithBot ℝ) :
+    let σ := σ₀.putCell ⟨.shared cta, ⟨"A_shared"⟩, 2⟩ ⟨.fp16, v⟩
     ∃ σ', (copyContract R agent sA rA).run σ = some σ' ∧
-      σ'.cell ⟨.fragment cta, ⟨"A_local"⟩, 2⟩ = σ.cell ⟨.shared cta, ⟨"A_shared"⟩, 2⟩ := by
+      σ'.cell ⟨.fragment cta, ⟨"A_local"⟩, 2⟩ = ⟨.fp16, v⟩ := by
+  intro σ
+  have hcell : (σ.cell ⟨.shared cta, ⟨"A_shared"⟩, 2⟩).1 = .fp16 := by simp [σ]
   obtain ⟨σ', h⟩ := Option.isSome_iff_exists.1
     ((copyContract_run_isSome R agent sA rA σ).trans shared_fragment_admitted)
   have hs : sA.select ([1, 0].map fun i => .point (Int.ofNat i)) =
       .ok { sA with base := sA.addrAt [1, 0], axes := [] } := select_points.2 ⟨rfl, rfl⟩
   have hd : rA.select ([1, 0].map fun i => .point (Int.ofNat i)) =
       .ok { rA with base := rA.addrAt [1, 0], axes := [] } := select_points.2 ⟨rfl, rfl⟩
-  exact ⟨σ', h, copyContract_read R agent (src := sA) (dst := rA) rfl (.inl rfl) h hs hd hcell⟩
+  have hsrc : σ.cell ⟨.shared cta, ⟨"A_shared"⟩, 2⟩ = ⟨.fp16, v⟩ := by simp [σ]
+  exact ⟨σ', h, (copyContract_read R agent (src := sA) (dst := rA) rfl (.inl rfl) h hs hd hcell).trans
+    hsrc⟩
 
 /-! ## A converting copy (fragment `float32` → fragment `float16`), as `T.copy(acc_s, acc_s_cast)` -/
 
@@ -99,10 +106,13 @@ private def fRow : Region := dense (.fragment cta) "F" [4]
 
 theorem unit_axis_admitted : copyAdmits agent sRow fRow = true := by decide
 
-theorem unit_axis_read (σ σ' : DistState) (h : (copyContract R agent sRow fRow).run σ = some σ') :
-    σ'.cell ⟨.fragment cta, ⟨"F"⟩, 3⟩ =
-      copyCell R (.fragment cta) .fp16 .fp16 (σ.cell ⟨.shared cta, ⟨"S"⟩, 3⟩) :=
-  copyContract_read_expand agent h (j := [3]) rfl
+theorem unit_axis_read (σ : DistState) :
+    ∃ σ', (copyContract R agent sRow fRow).run σ = some σ' ∧
+      σ'.cell ⟨.fragment cta, ⟨"F"⟩, 3⟩ =
+        copyCell R (.fragment cta) .fp16 .fp16 (σ.cell ⟨.shared cta, ⟨"S"⟩, 3⟩) := by
+  obtain ⟨σ', h⟩ := Option.isSome_iff_exists.1
+    ((copyContract_run_isSome R agent sRow fRow σ).trans unit_axis_admitted)
+  exact ⟨σ', h, copyContract_read_expand agent h (j := [3]) rfl⟩
 
 /-- Equal rank with the unit axis in another place fails (owner question Q96-2 on #96). Here
 only `[0, 0]` is in bounds on both sides, so the staged `copyContract_read` would still hold;
