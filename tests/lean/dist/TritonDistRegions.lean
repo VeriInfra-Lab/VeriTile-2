@@ -587,6 +587,20 @@ example (p : RegionName) : Body := triton {
   }
 }
 
+-- Reverse control: a loop header that reads CTA memory is refused, as an `if`
+-- condition that does.
+/-- error: TritonDist: thread-0 release operands must not perform a CTA memory access -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  lane = tid(0)
+  __syncthreads()
+  if lane == 0 {
+    for i in range(tl.load(p)) {
+      libshmem_device.signal_op(p + i, 7, libshmem_device.NVSHMEM_SIGNAL_SET, 1)
+    }
+  }
+}
+
 -- Reverse control: a store in the loop body is not a signal.
 /-- error: TritonDist: implicit region requires a closing __syncthreads before CTA work -/
 #guard_msgs in

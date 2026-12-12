@@ -1078,7 +1078,8 @@ private partial def threadSignalTree (stmt : TritonStmt) : Bool :=
   | _ =>
     -- A `range` loop of signals (D3 L147, L149, L305). Thread 0 issues them in
     -- program order, as for the unrolled sequence; the header reads no
-    -- distributed call, and the caller checks it reads no thread index.
+    -- distributed call, the caller checks it reads no thread index, and
+    -- `checkElectedBarriers` that it performs no CTA memory access.
     match rangeLoop? stmt.raw with
     | some (_, _, header, body) =>
       header.all (!hasDistributedSyntax ·.raw) && body.all (threadSignalTree ⟨·⟩)
@@ -1237,7 +1238,9 @@ private def checkElectedBarriers (index : Name) (stmts : Array Syntax) : Except 
   let elected := fun raw => (signalBody? index raw).isSome
   let contains := fun (pred : Syntax → Bool) raw =>
     (signalBody? index raw).any fun body => body.any fun stmt => (stmt.raw.find? pred).isSome
-  let impureDecision := fun node => (branchCondition? node).any (!scalarExpr ·) &&
+  -- A `range` header decides how often thread 0 releases, as a condition does.
+  let impureDecision := fun node => ((branchCondition? node).any (!scalarExpr ·) ||
+      (rangeLoop? node).any fun (_, _, header, _) => header.any (!scalarExpr ·)) &&
     (node.find? threadRelease).isSome
   if stmts.any fun stmt => (stmt.find? (contains fun node => effectfulRelease node || impureDecision node)).isSome then
     throw "TritonDist: thread-0 release operands must not perform a CTA memory access"
