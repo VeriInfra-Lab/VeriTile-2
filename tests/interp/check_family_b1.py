@@ -25,7 +25,11 @@ def check_coverage(specs):
     runnable = {path.stem for path in specs}
     if overlap := runnable & set(names):
         raise SystemExit(f"Family B1 tasks have both a spec and an unsupported entry: {sorted(overlap)}")
-    accounted = runnable | set(names)
+    secondary = {"bmm_chunk_fwd_clear_upper": "bmm_chunk_fwd"}
+    for name, base in secondary.items():
+        if name not in runnable or base not in assigned:
+            raise SystemExit(f"Family B1 missing secondary {name} or base task {base}")
+    accounted = (runnable - secondary.keys()) | set(names)
     missing, extra = assigned - accounted, accounted - assigned
     if missing or extra:
         raise SystemExit(f"Family B1 coverage mismatch: missing={sorted(missing)}, extra={sorted(extra)}")

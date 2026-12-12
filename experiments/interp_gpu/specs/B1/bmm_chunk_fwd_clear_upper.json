@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "bmm_chunk_fwd_clear_upper",
+    "lean": "VeriTile.Bench.Repairs.BmmChunkFwd.clearUpperKernel",
+    "source": "bench/tritonbench_g/bmm_chunk_fwd/bmm_chunk_fwd.py::_clear_causal_upper"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_M": 32,
+    "BLOCK_N": 64
+  },
+  "arguments": [
+    {
+      "parameter": "Out",
+      "buffer": "Out"
+    },
+    {
+      "parameter": "chunk_size",
+      "value": 3
+    },
+    {
+      "parameter": "chunk_heads",
+      "value": 2
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "Out": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            2,
+            3,
+            3
+          ],
+          "file": "tests/interp/fixtures/family_b1/bmm_chunk_fwd_clear_upper-in-Out.tensor"
+        }
+      },
+      "expected": {
+        "Out": "tests/interp/fixtures/family_b1/bmm_chunk_fwd_clear_upper-out-Out.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "Out",
+      "dtype": "fp32",
+      "shape": [
+        2,
+        2,
+        3,
+        3
+      ]
+    }
+  ]
+}

@@ -22,7 +22,7 @@ CODES = {"fp32": "f", "fp64": "d", "fp16": "e", "bf16": "H", "int8": "b", "uint8
          "int64": "q"}
 
 
-def case(task, function, declaration, grid, constants, args, inputs, outputs):
+def case(task, function, declaration, grid, constants, args, inputs, outputs, *, source_task=None):
     """One launch: `args` lists buffer names and (scalar, value) pairs in source order."""
     files = {}
 
@@ -46,7 +46,7 @@ def case(task, function, declaration, grid, constants, args, inputs, outputs):
         "kernel": {
             "name": task,
             "lean": declaration,
-            "source": f"bench/tritonbench_g/{task}/{task}.py::{function}",
+            "source": f"bench/tritonbench_g/{source_task or task}/{source_task or task}.py::{function}",
         },
         "grid": grid,
         "launch": {"carrier": "binary64"},
@@ -463,7 +463,19 @@ def matmul_tma():
                 {"c_ptr": ("fp32", [m, n], flatten(matmul(a, b)))})
 
 
-TASKS = [matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
+def clear_upper():
+    shape = [2, 2, 3, 3]
+    data = list(range(1, 37))
+    expected = [0 if i % 3 > (i // 3) % 3 else v for i, v in enumerate(data)]
+    return case("bmm_chunk_fwd_clear_upper", "_clear_causal_upper",
+                "VeriTile.Bench.Repairs.BmmChunkFwd.clearUpperKernel",
+                [1, 2, 2], {"BLOCK_M": 32, "BLOCK_N": 64},
+                ["Out", ("chunk_size", 3), ("chunk_heads", 2)],
+                {"Out": ("fp32", shape, data)}, {"Out": ("fp32", shape, expected)},
+                source_task="bmm_chunk_fwd")
+
+
+TASKS = [clear_upper, matmul_triton1, matmul_triton2, matmul_kernel, iv_dependent_matmul,
          batched_vecmat_mult, matrix_vector_multip,
          bmm_optimized, int4_matmul, bmm_chunk_fwd, bmm_chunk_bwd, triton_conv2d_fwd,
          dequantize_matmul, fp4_to_bf16, bgmv_expand_slice, bgmv_shrink_kernel, lora_expand_gemv,

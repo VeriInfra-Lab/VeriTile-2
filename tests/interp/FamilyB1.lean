@@ -297,6 +297,21 @@ private def bmmChunkFwdEntry := launchEntry bmmChunkFwdLaunch [4, 2, 4]
         (nat s.constants "BLOCK_SIZE_M") (nat s.constants "BLOCK_SIZE_N") (nat s.constants "BLOCK_SIZE_K")
     | _ => .mk [] [] []
 
+/-! Secondary launch of bmm_chunk_fwd. The caller passes the prior output in place.
+Only the strict upper triangle is cleared, across two batches and two chunk heads. -/
+def clearUpper (chunk heads bm bn : Nat) : ComputeKernel :=
+  VeriTile.Bench.Repairs.BmmChunkFwd.clearUpperKernel .fp32 "Out" chunk heads bm bn
+
+reflect_kernel clearUpper
+
+private def clearUpperEntry :=
+  let port : Port := ⟨"Out", .fp32, [2, 2, 3, 3], none⟩
+  launchEntry { constants := [("BLOCK_M", 32), ("BLOCK_N", 64)]
+                scalars := [("chunk_size", 3), ("chunk_heads", 2)] }
+    [1, 2, 2] [port] [port] fun s =>
+      clearUpper.mirror (nat s.scalars "chunk_size") (nat s.scalars "chunk_heads")
+        (nat s.constants "BLOCK_M") (nat s.constants "BLOCK_N")
+
 /-! ### bmm_chunk_bwd
 
 `dot_dtype` is a dtype constexpr and `HAS_RESIDUAL` selects a source branch;
@@ -589,6 +604,7 @@ def entries : List (String × String × FileEntry) :=
    ("matrix_vector_multip", "VeriTile.Bench.Repairs.MatrixVectorMultip.Kernels.bodyKernel", matrixVectorEntry),
    ("bmm_optimized", "VeriTile.Bench.Repairs.BmmOptimizedGridAxesChecked.Source.sourceKernel", bmmOptimizedEntry),
    ("int4_matmul", "VeriTile.Bench.Repairs.Int4Matmul.KernelSource.sourceKernel", int4MatmulEntry),
+   ("bmm_chunk_fwd_clear_upper", "VeriTile.Bench.Repairs.BmmChunkFwd.clearUpperKernel", clearUpperEntry),
    ("bmm_chunk_fwd", "VeriTile.Bench.Repairs.BmmChunkFwd.originalKernel", bmmChunkFwdEntry),
    ("bmm_chunk_bwd", "VeriTile.Bench.Repairs.BmmChunkBwd.Kernels.sourceKernel", bmmChunkBwdEntry),
    ("triton_conv2d_fwd", "VeriTile.Bench.Repairs.Conv2d.Pasted.originalKernel", conv2dEntry),
