@@ -33,10 +33,14 @@ the vendored files with their 3-line header).
   `libshmem_device.fence()` inside `if value == npid - 1:` directly before `signal_op`,
   lowering under default A14 as its own `(.fence (.shmem .release), [])` event group
   (`r0Fence` / `r1Fence`). In VeriTile's signed model the fence adds no edge and no write
-  (so no "remove the fence, must fail" control exists); the write-side payload visibility
-  argument (that the fence on the signalling thread covers other CTAs' earlier P2P writes
-  via the `acq_rel` counter chain) rests on an inference pending owner signature, and
-  reader-side visibility after `signal_wait_until` remains open (D4 stays `findings only`). -/
+  (cross-rank payload visibility still uses the signed `.shmem .release` / `.shmem .acquire`
+  `Mode.Pairs` reading of `signal_op` / `signal_wait_until` under `.ownRank`, which
+  NVSHMEM 3.6.5 does not document — neither for `signal_op` nor as an acquire on
+  `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail"
+  control exists); the write-side payload visibility argument (that the fence on the
+  signalling thread covers other CTAs' earlier P2P writes via the `acq_rel` counter chain)
+  rests on an inference pending owner signature, and reader-side visibility after
+  `signal_wait_until` remains open (D4 stays `findings only` until the D4 sign commit). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerCuts
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist

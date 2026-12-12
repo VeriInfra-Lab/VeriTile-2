@@ -27,10 +27,12 @@ vendored files with their 3-line header).
   (compiled as its own `.fence (.shmem .release)` stage before `signal_op`). In VeriTile's
   signed model, that fence adds no `HB` edge and no write (cross-rank payload ordering still
   uses the signed `.shmem .release` / `.shmem .acquire` `Mode.Pairs` reading of `signal_op` /
-  `signal_wait_until`), and no "remove the fence, must fail" negative control exists. On the
-  write side, the fence on the signalling thread covering other CTAs' earlier P2P writes via
-  the `acq_rel` counter chain is an inference pending owner signature. Reader-side visibility
-  after `signal_wait_until` remains an open item (D4 stays `findings only` in this PR).
+  `signal_wait_until` under `.ownRank`, which NVSHMEM 3.6.5 does not document — neither for
+  `signal_op` nor as an acquire on `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28),
+  and no "remove the fence, must fail" negative control exists. On the write side, the fence
+  on the signalling thread covering other CTAs' earlier P2P writes via the `acq_rel` counter
+  chain is an inference pending owner signature. Reader-side visibility after
+  `signal_wait_until` remains an open item (D4 stays `findings only` until the D4 sign commit).
 -/
 
 section
