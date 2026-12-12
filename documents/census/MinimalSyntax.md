@@ -10,6 +10,13 @@ comparison below records the implementation examined on 2026-11-11.
 The report is a census of source text. It says what the kernels use, not what
 they mean, and nothing here is a proved result.
 
+**Generation update (K-N.27, #224).** The generated snapshot below predates
+the project's [Triton](../../bench/nanogpt/generate/topk/triton/topk.py) and
+[TileLang](../../bench/nanogpt/generate/topk/tilelang/topk.py) temperature and
+top-k kernels. Its missing-source note still applies to multinomial sampling
+(K-N.29, #226). See the [nanoGPT ledger](../TargetLedger.md#4-nanogpt) for
+the proof scope of each kernel.
+
 ## Regenerating the report
 
 The report needs one checkout per repository and commit of the manifest, in a

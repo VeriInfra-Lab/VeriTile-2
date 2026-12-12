@@ -29,7 +29,8 @@ that no fused order reaches the two-pass output. `Softmax` applies `fusion` to n
 fused launch still stores the intermediate `e`, so keeping it on chip is not covered. Separately, `cannot_drop_read` shows that a physical access cover
 (`AccessCover`) must count a discarded load, which then conflicts with another block's
 store; no statement here assumes such a cover.
-Tiling requires a nonempty window with each index covered once. Five real output
+Tiling requires each window index to be written by some block, with no other block
+writing it; which block owns a cell is not fixed. Five real output
 cells exercise two full width-two CTAs and a partial final tile.
 The 3/2 boundary rejects a truncated grid. A floor-divided grid is equivalent when the
 block size divides five and changes the output at every other block size; it admits no `Tiling`.
@@ -362,8 +363,9 @@ structure Config where
   stages_pos : 0 < stages
   warps_pos : 0 < warps
 
-/-- The output window covers every logical index once, including a partial
-last tile. No other block may write that cell. The per-block result is
+/-- Every logical index of the output window is written by some block;
+independence makes that block unique. The ownership map is arbitrary:
+the block size enters only through `Config` and the instance. The per-block result is
 measured on the actual initial memory; local effects and disjointness carry
 it to any preceding block order. `reads`/`writes` are the semantic footprints given by
 `LocalEffect`, which ties them to the rounded run `visit R`; no physical-access cover
@@ -376,7 +378,6 @@ structure Tiling (R : RoundingModel) (kernel : Config → AlgKernel)
   effect : ∀ c i, LocalEffect (visit R (kernel c) s i) (reads c i) (writes c i)
   independent : ∀ c, BlockIndependent (reads c) (writes c)
   covers : ∀ c j, ∃ i, (out, j.val) ∈ writes c i ∧
-    i.toPids 0 = j.val / c.blockSize ∧
     ∀ f, visit R (kernel c) s i s.mem = some f → f out j.val = reference j
 
 namespace Tiling
@@ -415,7 +416,7 @@ theorem output (tiles : Tiling R kernel grid s out n reference) (c : Config)
       have := FusionProof.runGrid R (kernel c) s l nd al
       rw [run, hf] at this
       exact Option.some.inj this
-    obtain ⟨i, hw, -, val⟩ := tiles.covers c j
+    obtain ⟨i, hw, val⟩ := tiles.covers c j
     subst same
     exact (inv.2 i (Or.inr (al i)) (out, j.val) hw).trans (val (E i) (hE i))
 
@@ -425,7 +426,7 @@ end Tiling
 `R` is arbitrary. Both grids must succeed in every order and agree on all active output cells. -/
 theorem tiling (R : RoundingModel) (kernel : Config → AlgKernel) (grid : Config → Grid)
     (s : BlockState) (out : RegionName) (n : Nat) (reference : Fin n → MemCell)
-    (nonempty : 0 < n) (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
+    (tiles : Tiling R kernel grid s out n reference) (c d : Config) :
     AllOrders R (kernel c) (.grid (grid c)) s ∧ AllOrders R (kernel d) (.grid (grid d)) s ∧
     GridEquiv R (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin n) => m out j.val) := by
@@ -512,7 +513,7 @@ def oneTile (s : BlockState) : Tiling .triv (fun _ => producer) (fun _ => one) s
   covers := by
     intro c j
     have zero : j.val = 0 := Nat.lt_one_iff.mp j.isLt
-    refine ⟨only, Set.mem_univ _, by simp [GridIndex.toPids, one, Grid.rank], ?_⟩
+    refine ⟨only, Set.mem_univ _, ?_⟩
     intro f hf
     rw [visitProducer] at hf
     cases hf
@@ -899,7 +900,7 @@ def tiles (s : BlockState) : Tiling .triv kernel grid s out 5 ref where
     let i : GridIndex (grid c) := idx ⟨j.val / c.blockSize, lt⟩
     have owned : (out,j.val) ∈ writes c i :=
       ⟨rfl, List.mem_range.mpr j.isLt, rfl⟩
-    refine ⟨i, owned, rfl, ?_⟩
+    refine ⟨i, owned, ?_⟩
     intro f hf
     rw [run] at hf
     cases hf
@@ -917,10 +918,11 @@ theorem readback (s : BlockState) (m : Memory) :
   simp only [run, Option.bind_some, Option.map_some]
   rfl
 
-example (s : BlockState) (c d : Config) :
+/-- Witness of `tiling`: the five-cell launches at any two configurations are equivalent. -/
+theorem tiledEquiv (s : BlockState) (c d : Config) :
     GridEquiv .triv (kernel c) (kernel d) (.grid (grid c)) (.grid (grid d)) s
       (fun m (j : Fin 5) => m out j.val) :=
-  (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
+  (tiling .triv kernel grid s out 5 ref (tiles s) c d).2.2
 
 private def window (m : Memory) (j : Fin 5) := m out j.val
 
@@ -951,7 +953,7 @@ private theorem floorGrid_of_dvd (c : Config) (dvd : c.blockSize ∣ 5) : floorG
 theorem floor_dividing (s : BlockState) (c d : Config) (hc : c.blockSize ∣ 5) (hd : d.blockSize ∣ 5) :
     GridEquiv .triv (kernel c) (kernel d) (.grid (floorGrid c)) (.grid (floorGrid d)) s window := by
   rw [floorGrid_of_dvd c hc, floorGrid_of_dvd d hd]
-  exact (tiling .triv kernel grid s out 5 ref (by decide) (tiles s) c d).2.2
+  exact (tiling .triv kernel grid s out 5 ref (tiles s) c d).2.2
 
 private theorem pid_lt {n} (i : GridIndex (grid1d n)) : i.toPids 0 < n := by
   simpa [GridIndex.toPids, grid1d, Grid.rank, Grid.dim] using (i ⟨0, Nat.zero_lt_succ _⟩).isLt
@@ -989,7 +991,7 @@ private theorem eleven_ne_zero : MemCell.of .nat 11 ≠ MemCell.of .nat 0 := fun
 `ref 4 = 11` into cell 4, which stays 0. -/
 theorem floor_not_tiling : ¬ Nonempty (Tiling .triv kernel floorGrid zeros out 5 ref) := by
   rintro ⟨t⟩
-  obtain ⟨i, -, -, val⟩ := t.covers two ⟨4, by decide⟩
+  obtain ⟨i, -, val⟩ := t.covers two ⟨4, by decide⟩
   have := val _ (run zeros two i zeros.mem)
   simp only [paint] at this
   split_ifs at this with own
@@ -1018,6 +1020,7 @@ theorem floor_not_equiv (c d : Config) (nd : ¬ d.blockSize ∣ 5) :
 #axiomsClean tiles
 #axiomsClean readback
 #axiomsClean attained
+#axiomsClean tiledEquiv
 #axiomsClean floor_dividing
 #axiomsClean floor_not_tiling
 #axiomsClean floor_not_equiv

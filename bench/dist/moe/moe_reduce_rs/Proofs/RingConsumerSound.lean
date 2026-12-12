@@ -25,15 +25,17 @@ the vendored files with their 3-line header).
   cleared in `run_moe_reduce_rs` (`moe_reduce_rs.py:922–924`, `945` moved before `920` in
   `moe_reduce_rs_fixed.py`), with `*_install` lemmas installing host `.of .int 0` through
   the exact `SignalRegion.Reading`s (`.int32` and `.nvshmem true`).
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge rests on VeriTile's signed `.shmem .release` reading of `signal_op`
-  (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
-  `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`).
-  Although `ringElectedBody` is factored as a single excerpt definition in `RingConsumerCuts`,
-  in VeriTile's model adding `libshmem_device.fence()` before `signal_op` at pin `725`
-  produces its own `(.fence (.shmem .release), [])` event group and would require mechanical
-  stage-machine (`RPC`) and `ringGroup` updates across all 11 ring modules.
+- **Ring fence & NVSHMEM visibility caveat:** `moe_reduce_rs_fixed.py` inserts
+  `libshmem_device.fence()` inside `if value == npid - 1:` directly before `signal_op`,
+  lowering under default A14 as its own `(.fence (.shmem .release), [])` event group
+  (`r0Fence` / `r1Fence`). In VeriTile's signed model the fence adds no edge and no write
+  (cross-rank payload visibility still uses the signed `.shmem .release` / `.shmem .acquire`
+  `Mode.Pairs` reading of `signal_op` / `signal_wait_until` under `.ownRank`, which
+  NVSHMEM 3.6.5 does not document — neither for `signal_op` nor as an acquire on
+  `signal_wait_until`, E-NV10/E-NV27/E-NV3/E-NV8/E-NV28; no "remove the fence, must fail"
+  control exists); write-side coverage across CTAs rests on an inference pending owner
+  signature, and reader-side visibility after `signal_wait_until` remains open (D4 stays
+  `findings only` until the D4 sign commit).
 
 Scope: Step 1 (`SoundLaunch`, start premises / install lemmas, and concrete non-vacuous
 execution witness). DRF, `CanCompleteFromEveryPrefix`, `Completes`, `ImplementsAll`
@@ -176,7 +178,7 @@ theorem launch_initialCount (keep : Bool) (w : CellWrites) {c : Counter} (hc : c
 /-! ### Barrier arrivals by stage -/
 
 def afterPhaseArr : RPC → Bool
-  | .r1PhaseWait | .r1ComputePub | .r1Branch _ | .done => Bool.true
+  | .r1PhaseWait | .r1ComputePub | .r1Fence | .r1Branch _ | .done => Bool.true
   | _ => Bool.false
 
 def ringArr (r pid : Nat) (s : RPC) (c : Counter) : Nat :=
@@ -274,6 +276,11 @@ private theorem ring_groupOk (r pid : Fin 2) (s : RPC) {h : Emission} {tl : List
     · by_cases h1 : vs = [some (lastVal Bool.true)]
       · exact .inr fun c _ => by simp [ringArr, afterPhaseArr, ringCont, if_neg h0, if_pos h1]
       · exact .inl (by simp [ringCont, h0, h1])
+  | r0Fence =>
+    simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
+    obtain ⟨rfl, rfl⟩ := hg
+    exact GroupOk.single (eventOk_plain (by simp [Event.bump?]) (by intro c cmp n m he; cases he))
+      (by simp) (.inr fun c _ => by simp [ringArr, afterPhaseArr, ringCont, Event.bump?])
   | r0Branch last =>
     cases last
     · simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
@@ -317,6 +324,11 @@ private theorem ring_groupOk (r pid : Fin 2) (s : RPC) {h : Emission} {tl : List
     · by_cases h1 : vs = [some (lastVal Bool.true)]
       · exact .inr fun c _ => by simp [ringArr, afterPhaseArr, ringCont, if_neg h0, if_pos h1]
       · exact .inl (by simp [ringCont, h0, h1])
+  | r1Fence =>
+    simp only [ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
+    obtain ⟨rfl, rfl⟩ := hg
+    exact GroupOk.single (eventOk_plain (by simp [Event.bump?]) (by intro c cmp n m he; cases he))
+      (by simp) (.inr fun c _ => by simp [ringArr, afterPhaseArr, ringCont, Event.bump?])
   | r1Branch last =>
     cases last
     · simp [ringGroup] at hg
@@ -775,14 +787,17 @@ every ring consumer stage on concrete non-zero memory:
 2. `ringReady` emits the GPU-acquire `EQ 1` wait on `ready[r]`.
 3. `reduceTopkNoBiasBody` (`r0ComputePub`) stores `5 + 7 = 12` to rank 1's `symm[1]` (rank 0, `pid = 0`)
    and `11 + 13 = 24` to rank 0's `symm[0]` (rank 1, `pid = 0`), while `pid = 1` leaves memory untouched.
-4. `CounterRepair.ring` (`r0Branch`) skips `signal_op` on `old = 0` (non-last, entering `ringReceive`)
-   and emits `.shmem .release` `signal_op` to peer's `symm_signal` on `old = 1` (last arriver).
+4. `CounterRepair.ring` (`r0Fence`, `r0Branch`) skips `if value == npid - 1:` on `old = 0`
+   (non-last, entering `ringReceive`) and emits `.fence (.shmem .release)` (`r0Fence`)
+   followed by `.shmem .release` `signal_op` to peer's `symm_signal` (`r0Branch true`) on
+   `old = 1` (last arriver).
 5. `ringReceive` (`r1Wait`, `r1PhaseArr`, `r1PhaseWait`) emits `.shmem .acquire` `EQ 1` wait on
    `symm_signal[r]` followed by `__syncthreads()` arrival and wait on `.phase ⟨r, [pid]⟩ 0`.
 6. `reduceTopkBiasBody` (`r1ComputePub`) adds local top-k sum + peer-written `symm[r]` bias:
    `(2 + 3) + 24 = 29` on rank 0 `output[0]` and `(17 + 19) + 12 = 48` on rank 1 `output[0]`
    (`pid = 0`), while `pid = 1` leaves memory untouched.
-7. Round 1 `CounterRepair.ring` (`r1Branch`) finishes on `old = 0` and emits `signal_op` on `old = 1`. -/
+7. Round 1 `CounterRepair.ring` (`r1Fence`, `r1Branch`) finishes on `old = 0` and emits
+   `.fence (.shmem .release)` followed by `signal_op` on `old = 1`. -/
 theorem concrete_ring_witness (keep : Bool) (w : CellWrites) :
     (launch keep w).reach = .ownRank ∧
     (∀ r pid : Fin 2, (launch keep w).start (ringAgent r pid) = some (.ring .ready)) ∧
@@ -799,6 +814,8 @@ theorem concrete_ring_witness (keep : Bool) (w : CellWrites) :
     (r1PostState 1 1 { (default : BlockState) with mem := witnessMem1 }).mem = witnessMem1 ∧
     ringGroup 0 0 .ready =
       some (⟨ringAgent 0 0, .wait (.word ⟨.global 0, "ready", 0⟩) .eq 1 (.atomic .gpu .acquire), .noValue⟩, []) ∧
+    ringGroup 0 1 .r0Fence =
+      some (⟨ringAgent 0 1, .fence (.shmem .release), .noValue⟩, []) ∧
     ringGroup 0 1 (.r0Branch Bool.true) =
       some (⟨ringAgent 0 1, .bump ⟨.word ⟨.global 1, "symm_signal", 1⟩, .set, 1, .shmem .release⟩, .noValue⟩, []) ∧
     ringGroup 0 0 (.r0Branch Bool.false) =
@@ -810,6 +827,8 @@ theorem concrete_ring_witness (keep : Bool) (w : CellWrites) :
     ringGroup 1 0 .r1PhaseWait =
       some (⟨ringAgent 1 0, .wait (.phase ⟨1, [0]⟩ 0) .ge 1 (.atomic .cta .acquire), .noValue⟩, []) ∧
     ringGroup 0 0 (.r1Branch Bool.false) = none ∧
+    ringGroup 0 1 .r1Fence =
+      some (⟨ringAgent 0 1, .fence (.shmem .release), .noValue⟩, []) ∧
     ringGroup 0 1 (.r1Branch Bool.true) =
       some (⟨ringAgent 0 1, .bump ⟨.word ⟨.global 1, "symm_signal", 0⟩, .set, 1, .shmem .release⟩, .noValue⟩, []) := by
   refine ⟨rfl, fun r pid => by fin_cases r <;> fin_cases pid <;> rfl,
@@ -818,7 +837,7 @@ theorem concrete_ring_witness (keep : Bool) (w : CellWrites) :
     (pid1_mem_unchanged 0 _).1,
     (r1_store_eq 2 3 5 7 24 0).1, (r1_store_eq 11 13 17 19 0 12).2,
     (pid1_mem_unchanged 1 _).2,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 #axiomsClean stagesOf_good
 #axiomsClean groupOf_ok
