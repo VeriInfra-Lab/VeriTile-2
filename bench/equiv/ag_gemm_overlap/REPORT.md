@@ -2,7 +2,7 @@
 
 ## Overview
 
-This benchmark establishes multi-rank equivalence between the repaired overlapped AllGather+GEMM launch of Tutorial 07 (`GlobalShape.t07Launch`) and the non-overlapped two-phase composition (`allgather` then `GEMM`, `seqLaunch`) across **all schedules** on every signed Tutorial 07 geometry (`GlobalShape`), together with a direct instantiation of `#244` (`VeriTile.Equiv.Optimization.Chunked.overlap`), concrete nonzero FP16 multi-rank witnesses, and missing-wait negative controls.
+This benchmark establishes multi-rank equivalence between the repaired overlapped AllGather+GEMM launch of Tutorial 07 (`GlobalShape.t07Launch`) and the non-overlapped two-phase composition (`allgather` then `GEMM`, `seqLaunch`) across **all schedules** on every signed Tutorial 07 geometry (`GlobalShape`), proved directly from the signed T07 theorems (the headline does **not** use `#244` `Chunked.overlap`), together with concrete nonzero FP16 multi-rank witnesses and missing-wait negative controls (including an unconditional single-node witness with no open premises). The public client also instantiates `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` on an illustrative hand-written 2-chunk layout at T07 cell addresses; this layout is **not** linked to the T07 launch or front end.
 
 ## Architecture
 
@@ -19,10 +19,10 @@ This benchmark establishes multi-rank equivalence between the repaired overlappe
 - **`bench/equiv/ag_gemm_overlap/Equiv.lean`**:
   - Proves `ag_gemm_overlap_equiv_seq`: for every signed T07 `GlobalShape`, `CellWrites`, valid initial state `g.InitData aIn bIn init`, and B3(b) relay stream-order witness `order : g.RelayStreamOrder`, both `g.t07Launch w` and `seqLaunch g w` satisfy `SoundLaunch`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`, exact per-cell output agreement across every pair of complete schedules matching signed S7.1 `allGatherGemm`, `DistEquiv` on `observeC g`, and `CompleteOutput` on `specObserveC g aIn bIn`.
   - Proves the negative control theorems `t07_skipWait_dataRace` and `t07_skipWait_not_equiv`: removing K17 CTA `(dst0, pid0)`'s turn-0 ready wait (`g.t07SkipWaitLaunch w dst0 pid0`) breaks both safety (concrete 4-step racing execution reaching `DataRace`, hence `¬ DRF` and `¬ Safe`) and equivalence (concrete completed stale-read execution producing a distinct output cell, hence `¬ DistEquiv` against both `seqLaunch g w` and `g.t07Launch w`).
-  - Provides concrete non-vacuous multi-rank witnesses (`Examples.example4x2_equiv_seq`, `Examples.example1x2_straddle_equiv_seq`, and `Examples.example4x2_noWait_not_equiv`).
+  - Provides concrete non-vacuous multi-rank witnesses (`Examples.example4x2_equiv_seq`, `Examples.example1x2_straddle_equiv_seq`, `Examples.example4x2_noWait_not_equiv`, and the unconditional single-node negative witness `Examples.example1x2_straddle_noWait_not_equiv`).
 - **`tests/lean/equiv/AgGemmOverlap.lean`** (zero `open private`):
-  - Public client instantiating all multi-rank equivalence and negative theorems on signed 4-rank (`2 × 2` multi-node, `K = 65`, `C[0][128, 0] = 66`, `C[3][0, 0] = 260`, overwriting sentinel `C = 73`) and 2-rank (`1 × 2` straddling-tile, zero relay hops) geometries.
-  - Directly instantiates `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` (`eager` vs `delayed`) on a T07-shaped FP16 `Chunked.Layout` (`t07ChunkedLayout`), proving `Layout.Valid`, `Safe`, `Completes`, `DistEquiv`, concrete `CompleteOutput` `(130, 132)` equated to signed S7.1 `allGatherGemm`, and the no-wait negative `client_chunked_t07_noWait_unsafe` (`DataRace`, `¬ DRF`, `¬ Safe`, and stale read `238 ≠ 130`).
+  - Public client instantiating all multi-rank equivalence and negative theorems on signed 4-rank (`2 × 2` multi-node, `K = 65`, `C[0][128, 0] = 66`, `C[3][0, 0] = 260`, overwriting sentinel `C = 73`) and 2-rank (`1 × 2` single-node straddling-tile, zero relay hops, discharging `RelayStreamOrder` unconditionally for both positive equivalence and the missing-wait negative `C[1][0, 0] = 7040 ≠ 128`) geometries.
+  - Also instantiates `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` (`eager` vs `delayed`) on a separate illustrative hand-written 2-chunk FP16 layout (`t07ChunkedLayout`) placed at T07 cell addresses (not linked to the T07 launch or front end), proving `Layout.Valid`, `Safe`, `Completes`, `DistEquiv`, concrete `CompleteOutput` `(130, 132)` matching `specObserveC multiNodeShape nonzeroA nonzeroB` numerically on that single instance, and the no-wait negative `client_chunked_t07_noWait_unsafe` (`DataRace`, `¬ DRF`, `¬ Safe`, and stale read `238 ≠ 130`).
 
 ## Headline Theorems and Trust Assumptions
 
@@ -36,11 +36,12 @@ This benchmark establishes multi-rank equivalence between the repaired overlappe
 | `t07_skipWait_dataRace` | `bench.equiv.ag_gemm_overlap.Equiv` | Standard base ✓ | `none` |
 | `t07_skipWait_not_equiv` | `bench.equiv.ag_gemm_overlap.Equiv` | Standard base ✓ | `same_rank_current_stream_order (semantic source)` |
 | `client_4x2_equiv_seq` / `client_1x2_straddle_equiv_seq` | `tests.lean.equiv.AgGemmOverlap` | Standard base ✓ | `same_rank_current_stream_order (semantic source)` |
-| `client_4x2_noWait_not_equiv` | `tests.lean.equiv.AgGemmOverlap` | Standard base ✓ | `same_rank_current_stream_order (semantic source)` |
+| `client_4x2_noWait_not_equiv` / `client_1x2_straddle_noWait_not_equiv` | `tests.lean.equiv.AgGemmOverlap` | Standard base ✓ | `same_rank_current_stream_order (semantic source)` |
 | `client_chunked_t07_overlap` | `tests.lean.equiv.AgGemmOverlap` | Standard base ✓ | `none` |
 | `client_chunked_t07_noWait_unsafe` | `tests.lean.equiv.AgGemmOverlap` | Standard base ✓ | `none` |
 
 ## Scope and Caveats
 
+- The headline T07 equivalence (`ag_gemm_overlap_equiv_seq`) is proved directly from the signed T07 theorems and does **not** use `#244` `Chunked.overlap`. The client's `Chunked.overlap` instantiation (`t07ChunkedLayout`) is a separate hand-written 2-chunk layout at T07 cell addresses that is not linked to the T07 launch or front end; its chunk function `(a0 + 64) * B` fits `nonzeroA`/`nonzeroB` numerically for that single instance rather than modeling K17.
 - Follows Tutorial 07's signed Option (a2) scope: S3 real arithmetic (no floating-point rounding claim), whole-CTA participation, initialized K17 scalar registers and local bootstrap folded into `InitData`, and multi-node relay ordering conditioned on signed B3(b) `RelayStreamOrder` (`same_rank_current_stream_order`, vacuously discharged on single-node shapes such as `straddleShape`, though transitively listed by `#print_trust_assumptions` through the general multi-node theorem).
 - GPU numerical execution / hardware agreement (V3.12, `#260`) is tracked separately and is outside the scope of this proof artifact.

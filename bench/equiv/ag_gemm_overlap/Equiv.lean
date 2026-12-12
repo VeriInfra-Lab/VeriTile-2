@@ -26,7 +26,11 @@ Contents:
    - `example1x2_straddle_equiv_seq`: 2-rank (`1 × 2` straddling-tile, zero relay hops)
      nonzero FP16 instance discharging `RelayStreamOrder` vacuously.
    - `example4x2_noWait_not_equiv`: 4-rank no-ready-wait negative witness proving `DataRace`,
-     `¬ DRF`, `¬ Safe`, `C[0][128, 0] = 3575 ≠ 66`, and `¬ DistEquiv`. -/
+     `¬ DRF`, `¬ Safe`, `C[0][128, 0] = 3575 ≠ 66`, and `¬ DistEquiv` (conditioned on `order`).
+   - `example1x2_straddle_noWait_not_equiv`: unconditional 2-rank (`1 × 2` single-node, zero relay
+     hops, discharging `RelayStreamOrder` via `straddle_no_relay`) no-ready-wait negative witness
+     proving `DataRace`, `¬ DRF`, `¬ Safe`, `C[1][0, 0] = 7040 ≠ 128`, and `¬ DistEquiv` with no
+     open premises. -/
 
 namespace VeriTile.Bench.Equiv.AgGemmOverlap
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -1253,12 +1257,88 @@ theorem example4x2_noWait_not_equiv (order : multiNodeShape.RelayStreamOrder) :
   rw [hexp66] at hneExp
   exact ⟨hrace, hnotDRF, hnotSafe, ⟨sb, fb, hrb, hcb, hneExp⟩, hnotEqSeq, hnotEqOv⟩
 
+/-- Unconditional 2-rank (`1 × 2` single-node, zero relay hops) negative witness: skipping CTA
+`(dst = 1, pid = 1)`'s turn-0 ready wait on `straddleShape` (`src0 = 0`, `dst0 = 1`, same node,
+`offM 1 = 0`, `offN 1 = 0`, all 128 tile rows strictly in remote shard 0; `order := straddle_no_relay`)
+yields a concrete `DataRace` (`¬ DRF`, `¬ Safe`), a completed stale-read run producing
+`C[1][0, 0] = 7040 ≠ 128`, and `¬ DistEquiv` against both `seqLaunch` and `t07Launch` with no
+open premises. -/
+theorem example1x2_straddle_noWait_not_equiv :
+    let dst0 : Fin 2 := ⟨1, by decide⟩
+    let pid0 : Fin straddleShape.activeCtas := ⟨1, by decide⟩
+    let init := makeInit straddleShape nonzeroA nonzeroB
+    let Lbad := straddleShape.t07SkipWaitLaunch canonicalWriter dst0 pid0
+    let Lseq := seqLaunch straddleShape canonicalWriter
+    let Lov := straddleShape.t07Launch canonicalWriter
+    (∃ sched_r f_r, Run Lbad (Lbad.initial init) sched_r f_r ∧ DataRace Lbad f_r.history) ∧
+    ¬ DRF Lbad init ∧
+    ¬ Safe Lbad init ∧
+    (∃ sched_b f_b, Run Lbad (Lbad.initial init) sched_b f_b ∧ Complete f_b ∧
+      f_b.mem.cell (straddleShape.cCell 1 0 0) ≠ MemCell.of .fp16 (some (128 : ℝ))) ∧
+    ¬ DistEquiv Lbad Lseq init (observeC straddleShape) ∧
+    ¬ DistEquiv Lbad Lov init (observeC straddleShape) := by
+  intro dst0 pid0 init Lbad Lseq Lov
+  let src0 : Fin 2 := ⟨0, by decide⟩
+  have hoffM : (straddleShape.shape dst0).offM pid0.val = 0 := by decide
+  have hoffN : (straddleShape.shape dst0).offN pid0.val = 0 := by decide
+  have hbacked : (straddleShape.shape dst0).TileBacked pid0.val
+      (init.view (straddleShape.k17Agent dst0 pid0)) (fun _ _ => (55 : ℝ)) (nonzeroB 1) := by
+    constructor
+    · intro r hr1 hr2 hr3 k hk
+      have hk' : k < 64 := hk
+      have hr2' : r < 128 := by rw [hoffM] at hr2; exact hr2
+      change (init.cell (ViewName.address (straddleShape.k17Agent dst0 pid0) "A" (r * 64 + k))).readAs .fp16 = _
+      rw [viewName_address_plain' (straddleShape.k17Agent dst0 pid0) "A" (r * 64 + k) (by decide)]
+      have hdivK : (r * 64 + k) / 64 = r := by
+        rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide : 0 < 64), Nat.div_eq_of_lt hk', Nat.zero_add]
+      have hdivR : r / 129 = 0 := by omega
+      simp [init, makeInit, straddleShape, GlobalShape.k17Agent, Agent.rankOf, hdivK, hdivR]; rfl
+    · intro c hc1 hc2 hc3 k hk
+      have hk' : k < 64 := hk
+      change (init.cell (ViewName.address (straddleShape.k17Agent dst0 pid0) "B" (c * 64 + k))).readAs .fp16 = _
+      rw [viewName_address_plain' (straddleShape.k17Agent dst0 pid0) "B" (c * 64 + k) (by decide)]
+      have hdivK : (c * 64 + k) / 64 = c := by
+        rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide : 0 < 64), Nat.div_eq_of_lt hk', Nat.zero_add]
+      have hmodK : (c * 64 + k) % 64 = k := by
+        rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hk']
+      simp [init, makeInit, straddleShape, GlobalShape.k17Agent, Agent.rankOf, hdivK, hmodK]; rfl
+  have hsliceCovers : ∀ r, (straddleShape.shape dst0).offM pid0.val ≤ r →
+      r < (straddleShape.shape dst0).offM pid0.val + straddleShape.bm → r < straddleShape.M →
+      r / straddleShape.rows = src0.val := by
+    intro r hr1 hr2 _
+    rw [hoffM] at hr1 hr2
+    change r < 0 + 128 at hr2
+    change r / 129 = 0; omega
+  have hsumBad : gemmSum (fun _ => (55 : ℝ)) (nonzeroB 1 0) 64 = (7040 : ℝ) := by
+    unfold gemmSum nonzeroB
+    norm_num [Finset.sum_const, Finset.card_range]
+  have hsumGood : gemmSum (fun k => nonzeroA 0 (0 % 129) k) (nonzeroB 1 0) 64 = (128 : ℝ) := by
+    unfold gemmSum nonzeroA nonzeroB
+    rw [Finset.sum_range_succ']
+    norm_num [Finset.sum_const, Finset.card_range]
+  have hdiff : gemmSum (fun _ => (55 : ℝ)) (nonzeroB 1 ((straddleShape.shape dst0).offN pid0.val)) 64 ≠
+      gemmSum (fun k => nonzeroA src0.val ((straddleShape.shape dst0).offM pid0.val % 129) k)
+        (nonzeroB 1 ((straddleShape.shape dst0).offN pid0.val)) 64 := by
+    rw [hoffM, hoffN, hsumBad, hsumGood]; norm_num
+  obtain ⟨hrace, hnotDRF, hnotSafe, ⟨sb, fb, hrb, hcb, hneExp⟩, hnotEqSeq, hnotEqOv⟩ :=
+    t07_skipWait_not_equiv straddleShape canonicalWriter
+      (makeInit_ok straddleShape nonzeroA nonzeroB) straddle_no_relay dst0 src0 (by decide) (by decide)
+      pid0 (fun _ _ => (55 : ℝ)) hbacked hsliceCovers hdiff
+  rw [hoffM, hoffN] at hneExp
+  have hexp128 : straddleShape.expectedC nonzeroA nonzeroB 1 0 0 = MemCell.of .fp16 (some (128 : ℝ)) := by
+    unfold GlobalShape.expectedC
+    simpa [straddleShape] using congrArg (fun x => MemCell.of .fp16 (some x)) hsumGood
+  rw [hexp128] at hneExp
+  exact ⟨hrace, hnotDRF, hnotSafe, ⟨sb, fb, hrb, hcb, hneExp⟩, hnotEqSeq, hnotEqOv⟩
+
 #axiomsClean example4x2_equiv_seq
 #axiomsClean example1x2_straddle_equiv_seq
 #axiomsClean example4x2_noWait_not_equiv
+#axiomsClean example1x2_straddle_noWait_not_equiv
 #print_trust_assumptions example4x2_equiv_seq
 #print_trust_assumptions example1x2_straddle_equiv_seq
 #print_trust_assumptions example4x2_noWait_not_equiv
+#print_trust_assumptions example1x2_straddle_noWait_not_equiv
 
 end Examples
 

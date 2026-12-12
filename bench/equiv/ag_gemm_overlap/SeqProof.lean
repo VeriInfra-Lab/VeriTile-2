@@ -1673,7 +1673,7 @@ private theorem step_seqInv_segment (g : GlobalShape) (w : CellWrites) {aIn bIn 
                 exact .retired (by dsimp only; rw [Function.update_of_ne hnea]; exact hpc') hC' }
 
 private theorem step_seqInv_fire (g : GlobalShape) (w : CellWrites) {aIn bIn : Nat → Nat → Nat → ℝ} {init : DistState}
-    (hinit : g.InitData aIn bIn init) {s : Config SeqPC} {u : Config T07PC} {emb : List Nat}
+    (_hinit : g.InitData aIn bIn init) {s : Config SeqPC} {u : Config T07PC} {emb : List Nat}
     (inv : SeqInv g w aIn bIn init s u emb)
     {a : Agent} {h : Emission} {t : List Emission} {k : List (Option MemCell) → SeqPC}
     {fin : Machine} {vs : List (Option MemCell)}

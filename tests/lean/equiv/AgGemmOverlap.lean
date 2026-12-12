@@ -5,7 +5,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 /-! Public client for **#255 (V3.7): AG+GEMM ≡ allgather then GEMM** (zero `open private`).
 
 Instantiates:
-1. Full multi-rank T07 all-schedules equivalence (`bench.equiv.ag_gemm_overlap.Equiv`):
+1. Full multi-rank T07 all-schedules equivalence (`bench.equiv.ag_gemm_overlap.Equiv`), proved
+   directly from the signed T07 theorems (the headline does **not** use `#244` `Chunked.overlap`):
    - `client_4x2_equiv_seq`: 4-rank (`2 × 2` multi-node) overlapped `t07Launch` ≡ non-overlapped
      `seqLaunch` across all schedules (`SoundLaunch`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`,
      `Completes`, exact per-cell equality matching signed S7.1 `allGatherGemm`, `DistEquiv`,
@@ -13,15 +14,22 @@ Instantiates:
    - `client_1x2_straddle_equiv_seq`: 2-rank (`1 × 2` single-node straddling-tile) overlapped ≡
      non-overlapped across all schedules with zero relay hops (no caller-supplied `order` premise).
    - `client_4x2_noWait_not_equiv`: negative control removing K17 CTA `(dst = 0, pid = 1)`'s
-     turn-0 ready wait (`t07SkipWaitLaunch`) — exhibits a concrete `DataRace` (`¬ DRF`, `¬ Safe`),
-     a concrete completed stale-read run producing `C[0][128, 0] ≠ 66`, and `¬ DistEquiv` against
-     both `seqLaunch` and `t07Launch`.
-2. Direct `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` instantiation on a T07-shaped
-   FP16 chunked layout (`t07ChunkedLayout`):
+     turn-0 ready wait (`t07SkipWaitLaunch`) on the 4-rank shape — exhibits a concrete `DataRace`
+     (`¬ DRF`, `¬ Safe`), a concrete completed stale-read run producing `C[0][128, 0] ≠ 66`, and
+     `¬ DistEquiv` against both `seqLaunch` and `t07Launch` (conditioned on `order`).
+   - `client_1x2_straddle_noWait_not_equiv`: unconditional negative control on the 2-rank single-node
+     `straddleShape` (`dst = 1, pid = 1`, `src = 0`, discharging `RelayStreamOrder` via
+     `straddle_no_relay`) — exhibits a concrete `DataRace` (`¬ DRF`, `¬ Safe`), a concrete completed
+     stale-read run producing `C[1][0, 0] ≠ 128`, and `¬ DistEquiv` against both `seqLaunch` and
+     `t07Launch` with no open premises.
+2. Illustrative `#244` `VeriTile.Equiv.Optimization.Chunked.overlap` instantiation on a separate
+   hand-written 2-chunk layout (`t07ChunkedLayout`) placed at T07 cell addresses; this layout is
+   **not** linked to the T07 launch or front end (its chunk function `(a0 + 64) * B` matches
+   `nonzeroA`/`nonzeroB` numerically for this single instance rather than modeling K17):
    - `client_chunked_t07_overlap`: proves `Layout.Valid`, applies `Chunked.overlap` (`eager` vs
      `delayed`) for `Safe`, `Completes`, and `DistEquiv`, verifies concrete nonzero FP16 outputs
-     `(130, 132)` attained by both launches via `CompleteOutput`, and links them directly to
-     signed S7.1 `allGatherGemm` (`specObserveC multiNodeShape nonzeroA nonzeroB`).
+     `(130, 132)` attained by both launches via `CompleteOutput`, and checks that those two values
+     agree numerically with `specObserveC multiNodeShape nonzeroA nonzeroB`.
    - `client_chunked_t07_noWait_unsafe`: negative control removing the first chunk's ready wait
      from `eager` — exhibits a concrete `DataRace` (`¬ DRF`, `¬ Safe`) and a concrete completed
      stale-read execution producing `C[1][0, 0] = 238 ≠ 130`. -/
@@ -109,7 +117,27 @@ theorem client_4x2_noWait_not_equiv (order : multiNodeShape.RelayStreamOrder) :
     ¬ DistEquiv Lbad Lov init (observeC multiNodeShape) :=
   example4x2_noWait_not_equiv order
 
-/-! ### Section 2: Direct `#244` `Chunked.overlap` instantiation on T07-shaped FP16 tiles -/
+/-- Unconditional public negative client on the 2-rank single-node `straddleShape` (zero relay hops;
+no open premises): removing CTA `(dst = 1, pid = 1)`'s turn-0 ready wait yields a concrete `DataRace`
+(`¬ DRF`, `¬ Safe`), a completed stale-read run outputting `C[1][0, 0] ≠ 128`, and `¬ DistEquiv`
+against both `seqLaunch` and `t07Launch`. -/
+theorem client_1x2_straddle_noWait_not_equiv :
+    let dst0 : Fin 2 := ⟨1, by decide⟩
+    let pid0 : Fin straddleShape.activeCtas := ⟨1, by decide⟩
+    let init := makeInit straddleShape nonzeroA nonzeroB
+    let Lbad := straddleShape.t07SkipWaitLaunch canonicalWriter dst0 pid0
+    let Lseq := seqLaunch straddleShape canonicalWriter
+    let Lov := straddleShape.t07Launch canonicalWriter
+    (∃ sched_r f_r, Run Lbad (Lbad.initial init) sched_r f_r ∧ DataRace Lbad f_r.history) ∧
+    ¬ DRF Lbad init ∧
+    ¬ Safe Lbad init ∧
+    (∃ sched_b f_b, Run Lbad (Lbad.initial init) sched_b f_b ∧ Complete f_b ∧
+      f_b.mem.cell (straddleShape.cCell 1 0 0) ≠ MemCell.of .fp16 (some (128 : ℝ))) ∧
+    ¬ DistEquiv Lbad Lseq init (observeC straddleShape) ∧
+    ¬ DistEquiv Lbad Lov init (observeC straddleShape) :=
+  example1x2_straddle_noWait_not_equiv
+
+/-! ### Section 2: Illustrative `#244` `Chunked.overlap` client on a separate 2-chunk layout -/
 
 /-- Extract the real value from an FP16 cell (defaulting to `0` if absent). -/
 private def fp16Head (vs : List MemCell) : ℝ :=
@@ -216,12 +244,13 @@ theorem multiNode_rank1_spec_values :
       norm_num [Finset.sum_const, Finset.card_range]
     simpa [multiNodeShape] using congrArg (fun x => MemCell.of .fp16 (some x)) hsum
 
-/-- Direct `#244` `Chunked.overlap` client on the T07-shaped FP16 layout (`t07ChunkedLayout`):
+/-- Illustrative `#244` `Chunked.overlap` client on the separate hand-written 2-chunk layout
+(`t07ChunkedLayout`, placed at T07 cell addresses but not linked to the T07 launch or front end):
 1. Applies `VeriTile.Equiv.Optimization.Chunked.overlap` (`eager` vs `delayed`) to establish
    `Safe`, `Completes`, and `DistEquiv` between overlapped and non-overlapped chunk execution.
 2. Exhibits a concrete complete execution of `delayed` producing `(C[1][0, 0] = 130, C[1][128, 0] = 132)`,
-   transfers `CompleteOutput` to overlapped `eager` via `DistEquiv`, and equates both cells to
-   signed S7.1 `allGatherGemm` (`specObserveC multiNodeShape nonzeroA nonzeroB`). -/
+   transfers `CompleteOutput` to overlapped `eager` via `DistEquiv`, and verifies that these two
+   values agree numerically with `specObserveC multiNodeShape nonzeroA nonzeroB` on `nonzeroA`/`nonzeroB`. -/
 theorem client_chunked_t07_overlap :
     let x := t07ChunkedLayout.launch t07ChunkedEnv (Chunked.eager [] t07ChunkedLayout.chunks)
     let y := t07ChunkedLayout.launch t07ChunkedEnv (Chunked.delayed t07ChunkedLayout.chunks)
@@ -754,6 +783,7 @@ theorem client_chunked_t07_noWait_unsafe :
 #axiomsClean client_4x2_equiv_seq
 #axiomsClean client_1x2_straddle_equiv_seq
 #axiomsClean client_4x2_noWait_not_equiv
+#axiomsClean client_1x2_straddle_noWait_not_equiv
 #axiomsClean t07ChunkedLayout_valid
 #axiomsClean client_chunked_t07_overlap
 #axiomsClean client_chunked_t07_noWait_unsafe
@@ -761,6 +791,7 @@ theorem client_chunked_t07_noWait_unsafe :
 #print_trust_assumptions client_4x2_equiv_seq
 #print_trust_assumptions client_1x2_straddle_equiv_seq
 #print_trust_assumptions client_4x2_noWait_not_equiv
+#print_trust_assumptions client_1x2_straddle_noWait_not_equiv
 #print_trust_assumptions t07ChunkedLayout_valid
 #print_trust_assumptions client_chunked_t07_overlap
 #print_trust_assumptions client_chunked_t07_noWait_unsafe
