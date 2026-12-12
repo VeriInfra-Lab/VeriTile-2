@@ -40,10 +40,25 @@ theorem ss_runs (σ : DistState) (clearAccum : Bool) :
 
 /-- Read: with `clear_accum`, `C[1, 0]` holds `0 + Σ_{k < 2} A[1, k] * B[k, 0]` (`gemmDot`), as an
 `fp32` cell. -/
-theorem ss_read (σ σ' : DistState)
-    (h : (gemmContract supportConservative agent sA sB rC false false true).run σ = some σ') :
-    σ'.cell (rC.addrAt [1, 0]) = accumCell .fp32 (0 + gemmDot sA sB false false 2 1 0 σ) :=
-  gemmContract_read h (M := 2) (N := 2) (K := 2) rfl (m := 1) (n := 0) (by decide) (by decide)
+theorem ss_read (σ : DistState) :
+    ∃ σ', (gemmContract supportConservative agent sA sB rC false false true).run σ = some σ' ∧
+      σ'.cell (rC.addrAt [1, 0]) = accumCell .fp32 (0 + gemmDot sA sB false false 2 1 0 σ) := by
+  obtain ⟨σ', h⟩ := Option.isSome_iff_exists.1 (ss_runs σ true)
+  exact ⟨σ', h, gemmContract_read h (M := 2) (N := 2) (K := 2) rfl (m := 1) (n := 0) (by decide)
+    (by decide)⟩
+
+/-- Frame: the ss GEMM leaves a cell of `A` unchanged (`Contract.Sound.frame`). -/
+theorem ss_frame (σ : DistState) :
+    ∃ σ', (gemmContract supportConservative agent sA sB rC false false true).run σ = some σ' ∧
+      σ'.cell (sA.addrAt [0, 0]) = σ.cell (sA.addrAt [0, 0]) := by
+  obtain ⟨σ', h⟩ := Option.isSome_iff_exists.1 (ss_runs σ true)
+  refine ⟨σ', h, (gemmContract_sound _ _ _ _ _ _ _ _).frame h fun hp => ?_⟩
+  have := mem_cells.1 (gemmContract_writes_subset _ _ _ _ _ _ _ _ σ hp)
+  revert this; decide
+
+/-- The conservative predicate admits ss, through `supportConservative_iff`. -/
+theorem ss_supported : supportConservative sA sB rC false false = true :=
+  (supportConservative_iff _ _ _ _ _).2 (.inl ⟨cta, cta, rfl, rfl⟩)
 
 /-! ## Five negative examples -/
 
@@ -129,6 +144,8 @@ theorem ss_writes_in_C (σ : DistState) :
 #axiomsClean rank_agent_fails
 #axiomsClean ss_writes_in_C
 #axiomsClean ss_read
+#axiomsClean ss_frame
+#axiomsClean ss_supported
 #axiomsClean sr_fails
 #axiomsClean rr_fails
 #axiomsClean rs_transA_fails
