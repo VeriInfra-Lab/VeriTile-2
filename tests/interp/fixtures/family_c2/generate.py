@@ -732,6 +732,59 @@ def diag_ssm_triton():
         carrier)
 
 
+def diag_ssm_secondary(is_complex, backward):
+    """Use a complex adjoint oracle. grad_lambda is per batch before host reduction."""
+    length, batch, dim, block = 2, 4, 50, 128
+    n = batch * dim
+
+    def samples(size, salt):
+        re = values(size, salt, 0.5)
+        if not is_complex:
+            return re
+        return list(map(complex, re, values(size, salt + 6, 0.25)))
+
+    def port(shape, data):
+        if is_complex:
+            data = [v for z in data for v in (z.real, z.imag)]
+            shape = [*shape, 2]
+        return "fp32", shape, list(map(f32, data))
+
+    s, x, lam = samples(n, 61), samples(length * n, 62), samples(dim, 63)
+    y = []
+    for t in range(length):
+        prev = s if t == 0 else y[-n:]
+        y.extend(prev[i] * lam[i % dim] + x[t * n + i] for i in range(n))
+    state, seq = [batch, dim], [length, batch, dim]
+    if backward:
+        # The backward launch reads saved FP32 values, even in binary64 mode.
+        y = [complex(f32(z.real), f32(z.imag)) if is_complex else f32(z) for z in y]
+        dy = samples(length * n, 64)
+        ds, dx, dl = [0.0] * n, [0.0] * (length * n), [0.0] * n
+        for t in reversed(range(length)):
+            for i in range(n):
+                j = t * n + i
+                prev = y[j - n] if t else s[i]
+                dx[j] = ds[i] + dy[j]
+                dl[i] += dx[j] * prev.conjugate()
+                ds[i] = dx[j] * lam[i % dim].conjugate()
+        inputs = {"s_ptr": port(state, s), "lambda_ptr": port([dim], lam),
+                  "y_ptr": port(seq, y), "grad_y_ptr": port(seq, dy)}
+        outputs = {"grad_s_ptr": port(state, ds), "grad_x_ptr": port(seq, dx),
+                   "grad_lambda_ptr": port(state, dl)}
+        args = ["s_ptr", "lambda_ptr", "y_ptr", *outputs, "grad_y_ptr"]
+    else:
+        inputs = {"s_ptr": port(state, s), "x_ptr": port(seq, x), "lambda_ptr": port([dim], lam)}
+        outputs = {"y_ptr": port(seq, y)}
+        args = ["s_ptr", "x_ptr", "y_ptr", "lambda_ptr"]
+    direction = "backward" if backward else "forward"
+    suffix = "_complex" if is_complex else ""
+    kernel = ("complex" + direction.title() if is_complex else direction) + "Kernel"
+    return case("diag_ssm_triton", "diag_ssm_" + direction + "_kernel" + suffix,
+                "VeriTile.Bench.Repairs.DiagSsmTriton." + kernel, [(n + block - 1) // block],
+                {"BLOCK_SIZE": block}, [*args, ["length", length], ["batch_size", batch], ["dim", dim]],
+                inputs, outputs, "binary64", name="diag_ssm_triton_" + direction + suffix)
+
+
 def fast_rope_embedding(backward=False):
     """`_rope_embedding` (ROPE_GROUP_SIZE = 4 is a kernel-local constant): grid (rows, head groups of ROPE_GROUP_SIZE = 4)."""
     carrier = "binary64"
@@ -1607,6 +1660,8 @@ def main():
     fixtures = {}
     for task in TASKS:
         fixtures |= task()
+    for pair in ((False, True), (True, False), (True, True)):
+        fixtures |= diag_ssm_secondary(*pair)
     for launch in (rope_embedding, fast_rope_embedding, rope_transform):
         fixtures |= launch(backward=True)
     fixtures |= rope_backward_transform(backward=False)

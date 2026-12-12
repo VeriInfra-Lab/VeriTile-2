@@ -1,5 +1,6 @@
 /- Family C2 (recurrent, chunked sequence, rotary and concurrent tasks) interpreter registry
-for I10.7 (#136). The four RoPE tasks also register the opposite direction (#900). Each runnable task registers one launch of its primary source kernel. The
+for I10.7 (#136). Each task registers a primary launch. RoPE and diagonal SSM also
+register secondary launches (#900). The
 launch settings are written once, as a `Settings` value; the reflected kernel reads its
 arguments from that value, and the entry rejects a launch whose grid or settings differ.
 The two control-source tasks (`spinning_lock_reduction`, `streamk_matmul`) run executors of
@@ -350,6 +351,55 @@ private def diagSsmTritonEntry := fixedEntry diagSsmTriton.mirror [2] diagSsmTri
   [⟨"s_ptr", .fp32, [4, 50], none⟩, ⟨"x_ptr", .fp32, [2, 4, 50], none⟩,
     ⟨"lambda_ptr", .fp32, [50], none⟩]
   [⟨"y_ptr", .fp32, [2, 4, 50], none⟩]
+
+def diagSsmBackward : ComputeKernel :=
+  let s := diagSsmTritonSettings
+  VeriTile.Bench.Repairs.DiagSsmTriton.backwardKernel
+    VeriTile.Bench.TritonBenchG.DiagSsmTriton.TypedSource.Storage.fp32
+    "s_ptr" "lambda_ptr" "y_ptr" "grad_s_ptr" "grad_x_ptr" "grad_lambda_ptr" "grad_y_ptr"
+    (s.scalar "length") (s.scalar "batch_size") (s.scalar "dim") (s.const "BLOCK_SIZE")
+
+reflect_kernel diagSsmBackward
+
+private def diagSsmBackwardEntry := fixedEntry diagSsmBackward.mirror [2] diagSsmTritonSettings
+  [⟨"s_ptr", .fp32, [4, 50], none⟩,
+    ⟨"lambda_ptr", .fp32, [50], none⟩,
+    ⟨"y_ptr", .fp32, [2, 4, 50], none⟩,
+    ⟨"grad_y_ptr", .fp32, [2, 4, 50], none⟩]
+  [⟨"grad_s_ptr", .fp32, [4, 50], none⟩,
+    ⟨"grad_x_ptr", .fp32, [2, 4, 50], none⟩,
+    ⟨"grad_lambda_ptr", .fp32, [4, 50], none⟩]
+
+def diagSsmForwardComplex : ComputeKernel :=
+  let s := diagSsmTritonSettings
+  VeriTile.Bench.Repairs.DiagSsmTriton.complexForwardKernel
+    "s_ptr" "x_ptr" "y_ptr" "lambda_ptr"
+    (s.scalar "length") (s.scalar "batch_size") (s.scalar "dim") (s.const "BLOCK_SIZE")
+
+reflect_kernel diagSsmForwardComplex
+
+private def diagSsmForwardComplexEntry := fixedEntry diagSsmForwardComplex.mirror [2] diagSsmTritonSettings
+  [⟨"s_ptr", .fp32, [4, 50, 2], none⟩,
+    ⟨"x_ptr", .fp32, [2, 4, 50, 2], none⟩,
+    ⟨"lambda_ptr", .fp32, [50, 2], none⟩]
+  [⟨"y_ptr", .fp32, [2, 4, 50, 2], none⟩]
+
+def diagSsmBackwardComplex : ComputeKernel :=
+  let s := diagSsmTritonSettings
+  VeriTile.Bench.Repairs.DiagSsmTriton.complexBackwardKernel
+    "s_ptr" "lambda_ptr" "y_ptr" "grad_s_ptr" "grad_x_ptr" "grad_lambda_ptr" "grad_y_ptr"
+    (s.scalar "length") (s.scalar "batch_size") (s.scalar "dim") (s.const "BLOCK_SIZE")
+
+reflect_kernel diagSsmBackwardComplex
+
+private def diagSsmBackwardComplexEntry := fixedEntry diagSsmBackwardComplex.mirror [2] diagSsmTritonSettings
+  [⟨"s_ptr", .fp32, [4, 50, 2], none⟩,
+    ⟨"lambda_ptr", .fp32, [50, 2], none⟩,
+    ⟨"y_ptr", .fp32, [2, 4, 50, 2], none⟩,
+    ⟨"grad_y_ptr", .fp32, [2, 4, 50, 2], none⟩]
+  [⟨"grad_s_ptr", .fp32, [4, 50, 2], none⟩,
+    ⟨"grad_x_ptr", .fp32, [2, 4, 50, 2], none⟩,
+    ⟨"grad_lambda_ptr", .fp32, [4, 50, 2], none⟩]
 
 /-! ### fast_rope_embedding -/
 
@@ -1164,6 +1214,12 @@ def entries : List (String × String × FileEntry) :=
    ("diag_ssm_triton",
     "VeriTile.Bench.Repairs.DiagSsmTriton.forwardKernel",
     diagSsmTritonEntry),
+   ("diag_ssm_triton_backward",
+    "VeriTile.Bench.Repairs.DiagSsmTriton.backwardKernel", diagSsmBackwardEntry),
+   ("diag_ssm_triton_forward_complex",
+    "VeriTile.Bench.Repairs.DiagSsmTriton.complexForwardKernel", diagSsmForwardComplexEntry),
+   ("diag_ssm_triton_backward_complex",
+    "VeriTile.Bench.Repairs.DiagSsmTriton.complexBackwardKernel", diagSsmBackwardComplexEntry),
    ("fast_rope_embedding",
     "VeriTile.Bench.Repairs.FastRopeEmbedding.Kernels.ropeForKernel",
     fastRopeEmbeddingEntry false),

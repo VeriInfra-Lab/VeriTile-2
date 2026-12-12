@@ -41,10 +41,12 @@ def main():
     subprocess.run([sys.executable, GENERATOR, "--check"], cwd=ROOT, check=True)
     # Further schedules of a task's launch (#1395) are replayed but not counted as tasks.
     schedules = sorted((SPECS / "C2/schedules").glob("*.json"))
-    directions = {"fast_rope_embedding_backward", "rope_embedding_backward",
+    secondary = {"diag_ssm_triton_backward", "diag_ssm_triton_forward_complex",
+                 "diag_ssm_triton_backward_complex",
+                 "fast_rope_embedding_backward", "rope_embedding_backward",
                   "rope_transform_backward", "rope_backward_transform_forward"}
-    if missing := directions - {path.stem for path in schedules}:
-        raise SystemExit(f"Missing RoPE launches: {sorted(missing)}")
+    if missing := secondary - {path.stem for path in schedules}:
+        raise SystemExit(f"Missing secondary launches: {sorted(missing)}")
     print(f"Family C2: {len(schedules)} further schedules", flush=True)
     subprocess.run([sys.executable, SPECS / "examples/run.py", "--family", "--jobs", "16",
                     *specs, *schedules], cwd=ROOT, check=True)
