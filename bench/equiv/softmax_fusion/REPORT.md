@@ -111,11 +111,16 @@ Every headline and client theorem passes `#axiomsClean` (standard axioms only:
 
 - **Proof-only scope:** Hardware GPU agreement execution (V3.12 / `#260`) is
   tracked separately and not part of this benchmark.
+- **What "arbitrary `R`" covers:** In this semantics only the explicit
+  `.to(tl.float16)` casts and the FP16 store of `e` go through `R`; the FP32
+  loads, max, sum, and division are exact. `fusedKernel` also carries the FP16
+  round trip on `e` mirroring the four-pass FP16 buffer, so a fused kernel that
+  keeps `exp(x - m)` in FP32 is not covered.
 - **FP16 overflow model:** `fp16OverflowModel` models finite-range saturation
   at `±65504` (satisfying `RoundingModel`, `MonoRounding`, `OddRounding`,
   `GridNested`) rather than bit-exact IEEE-754 mantissa rounding or `±∞`/`NaN`
-  propagation; under IEEE-754 `inf / inf = NaN`, unshifted `exp(17)` similarly
-  diverges from max-subtracted softmax.
+  propagation. (Informal remark, not proved: under IEEE-754 `inf / inf = NaN`,
+  unshifted `exp(17)` similarly diverges from max-subtracted softmax.)
 - **Staging import boundary:** No module under `bench/equiv/softmax_fusion/`
   imports `VeriTile.Staging.*`; `#240`'s `VeriTile.Equiv.Optimization.fusion` is
   imported and exercised exclusively from `tests/lean/equiv/SoftmaxFusion.lean`.

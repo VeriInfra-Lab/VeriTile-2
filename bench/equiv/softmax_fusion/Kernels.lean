@@ -113,7 +113,10 @@ def divKernel (eReg sReg yReg : RegionName) (B : Nat) : ComputeKernel :=
   }
 
 /-- Single-pass fused stable softmax kernel keeping `m`, FP16-quantized `e`, and
-`s` on chip and writing only `yReg`. -/
+`s` on chip and writing only `yReg`. Only the explicit `.to(tl.float16)` cast goes
+through `R` (the FP32 loads, max, sum, and division are exact), and `fusedKernel`
+carries the same FP16 round trip on `e` as the four-pass FP16 buffer, so a fused
+kernel that keeps `exp(x - m)` in FP32 is not covered. -/
 def fusedKernel (xReg yReg : RegionName) (B : Nat) : ComputeKernel :=
   with_triton_signature fusedSignature in triton {
     pid = tl.program_id(0)

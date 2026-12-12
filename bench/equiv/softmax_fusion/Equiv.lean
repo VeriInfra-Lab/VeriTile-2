@@ -344,7 +344,11 @@ unfused softmax pipeline (`max` → `exp` → `sum` → `div`) and the single-pa
 stable softmax kernel across every legal block order of `rowGrid M` under an arbitrary
 `RoundingModel R`. Establishes all-orders totality and `BlocksIndependent` for every
 kernel, `GridEquiv` between `fourPassStagedAlg` and `fusedAlg`, and exact equality of
-whole-launch observable output sets `FourPassOutput ↔ GridOutput`. -/
+whole-launch observable output sets `FourPassOutput ↔ GridOutput`. In this semantics,
+only the explicit `.to(tl.float16)` casts and the FP16 store of `e` go through `R`
+(the FP32 loads, max, sum, and division are exact), and `fusedKernel` carries the same
+FP16 round trip on `e`, so a fused kernel that keeps `exp(x - m)` in FP32 is not
+covered. -/
 theorem four_pass_equiv_fused (R : RoundingModel) (M : Nat) {B : Nat} (hB : 0 < B)
     (s : BlockState) :
     AllOrdersSucceed R (maxAlg "x" "m" B) (.grid (rowGrid M)) s ∧
