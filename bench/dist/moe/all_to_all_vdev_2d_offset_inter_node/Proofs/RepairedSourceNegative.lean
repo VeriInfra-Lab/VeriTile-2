@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fdb71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: must-fail negative controls on the compiled-slice lowered D3 launch (dropping C4 relay-signal waits refutes DRF/Safe/ImplementsAll; dropping C2 quiet from verbatim hop1PushTailSlice removes the delivery wait before signal_op) (#1534)
+-- Changes: must-fail negative controls on the primitive-body D3 launch, which is not derived from the compiled slices (dropping the primitive relay-signal waits refutes DRF/Safe/ImplementsAll; dropping C2 quiet from verbatim hop1PushTailSlice removes the delivery wait before signal_op) (#1534)
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSourceCorresp
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -39,11 +39,11 @@ open VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceCuts
 open VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceLaunch
 open VeriTile.Bench.MoeAllToAllInterNode.RepairedSourceCorresp
 
-/-! ## 1. Launch-Level Must-Fail Control: Dropping Compiled C4 Relay Waits -/
+/-! ## 1. Launch-Level Must-Fail Control: Dropping the Primitive Relay Waits -/
 
 /-- **Must-Fail Control on `repairedSliceDropRelayLaunch` (arbitrary `reach`, arbitrary `w`):**
-Starting from the compiled-slice lowered launch `repairedSliceLaunch` with every other repair
-intact and dropping ONLY the compiled C4 relay-signal waits (`c4RelayWaitSlice`, steps 32–33):
+Starting from the primitive-body launch `repairedSliceLaunch` (the model re-expressed; not derived from the compiled slices) with every other repair
+intact and dropping ONLY the primitive relay-signal waits at `metaCta` steps 32–33 (`stepSignalWaitGe1Body "relay_signal" 0/1`, replaced by `stepPlainMembarBody`; `c4RelayWaitSlice` is not used by the launch):
 1. reaches a prefix `mid` where `dataPut 0 noIntraNegParams 0 3` is still `InFlight` with stale
    `relayCell 2 0 = noIntraBf16Cell 7 ≠ noIntraBf16Cell 9 = inputCell 0 0` while `metaCta 2` has
    already initiated `fwdPut 0 noIntraNegParams 0 3`;
@@ -110,7 +110,7 @@ theorem repairedSliceDropRelay_not_implements_all (reach : ShmemReach) (w : Cell
       (Postcondition 1 noIntraNegParams noIntraNegInit) :=
   (repairedSliceDropRelay_stale_and_race reach w).2.2.2.2
 
-/-- Exact contrast on `(noIntraNegParams, noIntraNegInit)`: the full repaired compiled-slice launch
+/-- Exact contrast on `(noIntraNegParams, noIntraNegInit)`: the full repaired primitive-body launch
 `repairedSliceSingleLaunch` passes `SoundLaunch`, `DRF`, `¬ Fault`, `CanCompleteFromEveryPrefix`,
 `Completes`, and `ImplementsAll` on the exact same instance where dropping C4 races! -/
 theorem repairedSlice_noIntraNeg_positive (reach : ShmemReach) (w : CellWrites) :

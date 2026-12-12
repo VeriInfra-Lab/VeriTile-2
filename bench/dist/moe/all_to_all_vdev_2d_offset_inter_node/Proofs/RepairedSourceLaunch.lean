@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fdb71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: D3 host launch contract (D3HostLaunch, explicit nnodes ≥ 1) and compiled-slice lowered launches (repairedSliceLaunch, repairedSliceDropRelayLaunch) over agentProgramLocal (#1534)
+-- Changes: D3 host launch contract (D3HostLaunch, explicit nnodes ≥ 1) and primitive-body launches re-expressing the model (repairedSliceLaunch, repairedSliceDropRelayLaunch; not derived from the compiled slices, no theorem links them) over agentProgramLocal (#1534)
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSourceCuts
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
@@ -137,7 +137,7 @@ theorem D3HostLaunch2x2.canonical (p : Params) (hH : 0 < p.H) (hfit : p.FitsRela
      hasInputOffFalse := rfl
      profEq := rfl }, hfit⟩
 
-/-! ## 2. Compiled-Slice Lowered Launch over `agentProgramLocal` -/
+/-! ## 2. Primitive-Body Re-Expression of `fwdNoIntraBarLaunch` over `agentProgramLocal` -/
 
 /-- Remap the continuation state of a `Next P` transition to `Q` without altering the emitted
 head or tail events. -/
@@ -168,10 +168,10 @@ noncomputable def pushSliceSeg (p : Params) (r : Fin 4) (l : Nat) (s : Fin 27) :
   | .localCopy1C7Quiet => localCopySeg l p r 1
   | _ => (agentProgramLocal (d3SliceArgs r 1)).segment (pushStepCursor p r l s)
 
-/-- Parameterized `K`-launch compiled-slice lowered D3 launch built from `agentProgramLocal` on
+/-- Parameterized `K`-launch primitive-body D3 launch (the model `fwdNoIntraBarLaunch` re-expressed; not derived from the compiled slices, no theorem links them) built from `agentProgramLocal` on
 the compiled repaired `triton_dist` slice `Cursor`s (`metaStepCursor` / `pushStepCursor`):
 - `dropRelay = false`: full repaired no-`intraBar` forwarding launch (`repairedSliceLaunch`).
-- `dropRelay = true`: must-fail negative control dropping ONLY the compiled C4 relay-signal waits
+- `dropRelay = true`: must-fail negative control dropping ONLY the primitive C4-style relay-signal wait bodies at steps 32-33
   (`repairedSliceDropRelayLaunch`). -/
 noncomputable def repairedSliceLaunchCore (dropRelay : Bool) (K : Nat) (reach : ShmemReach)
     (p : Params) (w : CellWrites) : Launch Nat where
@@ -210,18 +210,18 @@ noncomputable def repairedSliceLaunchCore (dropRelay : Bool) (K : Nat) (reach : 
   roster := fwdNoIntraBarRoster
   cells := w
 
-/-- Multi-launch (`K` launches) compiled-slice lowered repaired D3 launch (zero `intraBar`). -/
+/-- Multi-launch (`K` launches) primitive-body re-expression of the repaired D3 launch (not derived from the compiled slices) (zero `intraBar`). -/
 noncomputable abbrev repairedSliceLaunch (K : Nat) (reach : ShmemReach)
     (p : Params) (w : CellWrites) : Launch Nat :=
   repairedSliceLaunchCore Bool.false K reach p w
 
-/-- Single-launch (`K = 1`) compiled-slice lowered repaired D3 launch (zero `intraBar`). -/
+/-- Single-launch (`K = 1`) primitive-body re-expression of the repaired D3 launch (not derived from the compiled slices) (zero `intraBar`). -/
 noncomputable abbrev repairedSliceSingleLaunch (reach : ShmemReach)
     (p : Params) (w : CellWrites) : Launch Nat :=
   repairedSliceLaunch 1 reach p w
 
-/-- Must-fail negative control on the compiled-slice lowered D3 launch: drops ONLY the compiled
-C4 relay-signal waits at steps 32 and 33 (replacing them with compiled `stepPlainMembarBody`),
+/-- Must-fail negative control on the primitive-body D3 launch (not derived from the compiled slices): drops ONLY the primitive
+C4 relay-signal waits at steps 32 and 33 (replacing them with `stepPlainMembarBody`),
 keeping every other repair and `computeOutMetaSeg` intact. -/
 noncomputable abbrev repairedSliceDropRelayLaunch (K : Nat) (reach : ShmemReach)
     (p : Params) (w : CellWrites) : Launch Nat :=

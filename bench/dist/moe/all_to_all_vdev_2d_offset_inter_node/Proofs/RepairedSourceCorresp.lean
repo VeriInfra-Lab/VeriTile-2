@@ -1,6 +1,6 @@
 -- Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fdb71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:69-311
 -- Licence: MIT
--- Changes: lockstep simulation (SliceSim) between compiled-slice lowered launch (repairedSliceLaunchCore) and ForwardingNoIntraBar, unconditional 7-field SoundLaunch, and full judgment bundle (DRF, ¬Fault, Safe, CanCompleteFromEveryPrefix, Completes, P8, C8, ImplementsAll against signed S7 AllToAllV) under D3HostLaunch2x2 (explicit nnodes ≥ 1) (#1534)
+-- Changes: lockstep simulation (SliceSim) between the primitive-body launch (repairedSliceLaunchCore; not derived from the compiled slices, no theorem links them) and ForwardingNoIntraBar, unconditional 7-field SoundLaunch, and full judgment bundle (DRF, ¬Fault, Safe, CanCompleteFromEveryPrefix, Completes, P8, C8, ImplementsAll against signed S7 AllToAllV) under D3HostLaunch2x2 (explicit nnodes ≥ 1) (#1534)
 import bench.dist.moe.all_to_all_vdev_2d_offset_inter_node.Proofs.RepairedSourceLaunch
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions

@@ -142,7 +142,7 @@ theorem d3_repaired_slices_lower (r : Fin 4) (tn : Fin 2) :
   · simpa using congrArg Option.isSome (verbatim_gr2_lowers r 0)
   · rw [(verbatim_closeBar_lowers r).1]; rfl
 
-/-! ## 3. Full Compiled-Slice Judgment Bundles (`K = 1` & `K = 2`, `.ownRank` & `.global`) -/
+/-! ## 3. Full Primitive-Body Launch Judgment Bundles (`K = 1` & `K = 2`, `.ownRank` & `.global`) -/
 
 theorem d3_whole_launch_ownRank_k1 :
     SoundLaunch (repairedSliceSingleLaunch .ownRank sampleParams putCellWrites) ∧
@@ -265,7 +265,7 @@ theorem d3_whole_launch_c8_shmem_only :
         ¬ x.access (sigCellOf r idx) .store .plain :=
   repairedSlice_c8_zeroing_shmem_only 2 .ownRank sampleParams putCellWrites sampleHostLaunch dirtySampleInit_valid
 
-/-! ## 5. Must-Fail Controls on the Compiled-Slice Lowered Launch (`.ownRank` and `.global`) -/
+/-! ## 5. Must-Fail Controls on the Primitive-Body Launch (`.ownRank` and `.global`) -/
 
 theorem d3_whole_launch_drop_relay_control_ownRank :
     SoundLaunch (repairedSliceDropRelayLaunch 1 .ownRank noIntraNegParams putCellWrites) ∧
