@@ -842,7 +842,7 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
-/-! ### A13 readings (#1476 Q1 (b), owner decision 2026-12-11; clause text not yet signed)
+/-! ### A13 readings (#1476 Q1 (b), owner decision 2026-12-11; clause signed 2026-12-12, scope (B))
 
 (i) Narrow exception: a CTA barrier with no event and no memory access since
 the previous barrier on its path does no work. (ii) L293 reading: `if t == 0:`

@@ -1352,8 +1352,8 @@ private structure RegionFlow where
   visitedRegion : Bool := Bool.false
   ordinaryBarrier : Bool := Bool.false
   regionLocals : List Name := []
-  /-- Names bound by `tid(0)` itself and not written since (#1476 Q1 (b)
-  reading 2 tests only these; `aliases` also holds names derived from them). -/
+  /-- Names bound by `tid(0)` itself and not written since (the A14 elected
+  signal and #1476 Q1 (b) reading 2 test only these; `aliases` also holds names derived from them). -/
   tidNames : List Name := []
   deriving Inhabited
 
@@ -1400,7 +1400,7 @@ private def acquireSpin (raw : Syntax) : Bool := Id.run do
   | `(extraCallExpr| ld_acquire($p:tritonExpr, $_:tritonExpr)) => return scalarExpr p && scalarExpr bound
   | _ => return Bool.false
 
-/-- #1476 Q1 (b), L293 reading (not yet signed): the body of a thread-0 branch
+/-- #1476 Q1 (b), L293 reading (signed 2026-12-12): the body of a thread-0 branch
 closed by a barrier may only wait. Every statement is an `acquireSpin`, and
 none reads a name in `forbidden` (the `tid(0)` name, lane aliases and region
 locals), so the CTA agent performing it reads only values it shares with
@@ -1521,7 +1521,7 @@ private partial def forkBlock (stmts : Array Syntax) (incoming : RegionFlow := {
           cta := cta ++ elected.map (markThreadSignals ·.raw)
           flow := { flow with ordinaryBarrier := Bool.true, dirty := Bool.true }
           continue
-        -- #1476 Q1 (b), not yet signed: `if idx == 0: W`, with `idx` bound by
+        -- #1476 Q1 (b), signed 2026-12-12: `if idx == 0: W`, with `idx` bound by
         -- `tid(0)` itself and not rewritten since (`tidNames`), immediately followed by
         -- `__syncthreads()`, where W only waits (`threadZeroWait`), is thread 0's
         -- wait plus its closing barrier. The CTA agent performs W in program

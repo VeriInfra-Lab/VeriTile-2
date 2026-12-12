@@ -107,10 +107,10 @@ private structure Flow where
   scalars : List Name := []
   laneAliases : List Name := []
   /-- No event and no memory access since the last CTA barrier on this path
-  (#1476 Q1 (b), narrow exception; not yet signed). -/
+  (#1476 Q1 (b), narrow exception; signed 2026-12-12). -/
   quiet : Bool := Bool.false
   /-- The held separator closes a thread-0 branch (#1476 Q1 (b), L293 reading;
-  not yet signed); it is not an ordinary barrier. -/
+  signed 2026-12-12); it is not an ordinary barrier. -/
   closer : Bool := Bool.false
   /-- Names bound by `tid(0)`. -/
   threadIndices : List Name := []
@@ -228,7 +228,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- The source barrier is consumed by precisely this call; no
         -- separator is left for a second call.
         return ← walk ids {s with pending := Bool.false, dirty := Bool.false, quiet := Bool.true} rest k
-      -- #1476 Q1 (b), narrow exception (not yet signed): a barrier with no event
+      -- #1476 Q1 (b), narrow exception (signed 2026-12-12): a barrier with no event
       -- and no memory access since the previous barrier on this path does no work.
       if s.quiet then return ← walk ids s rest k
       let (before, next) ← flush s
@@ -333,7 +333,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit
     let (before, next) ← flush s
-    -- #1476 Q1 (b), L293 reading (not yet signed): `if idx == 0: W` with `idx`
+    -- #1476 Q1 (b), L293 reading (signed 2026-12-12): `if idx == 0: W` with `idx`
     -- bound by `tid(0)`, W only waiting and reading no lane alias
     -- (`threadZeroWait`), immediately followed by `__syncthreads()`. W is CTA
     -- work as before; the barrier is its closing barrier, not an ordinary one.
