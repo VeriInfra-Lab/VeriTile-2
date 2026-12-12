@@ -200,15 +200,27 @@ theorem pidLength (w : CellWrites) (a : Agent) (c : Cta)
     cases hc
     rfl
 
-theorem groups (w : CellWrites) (a : Agent) (pc : Nat) (s : DistState)
+theorem groups_exact (w : CellWrites) (a : Agent) (pc : Nat) (s : DistState)
     (h : Emission) (t : List Emission) (k : List (Option MemCell) → Nat)
     (hn : ((launch w).program a).next pc s = .emitGroup h t k) :
-    CASGroup h t ∧ ∀ e ∈ h :: t, e.actor.within a := by
+    CASGroup h t ∧ ∀ e ∈ h :: t, e.actor = a := by
   simp only [launch] at hn
   cases hr : readerOf a with
   | none =>
     rw [hr] at hn
-    exact (full_sound Bool.false w).groups a pc s h t k hn
+    simp only [FullHost.launch] at hn
+    cases ha : roleOf a with
+    | none => simp [ha] at hn
+    | some rl =>
+      simp only [ha] at hn
+      cases hg : (roleGroups rl)[pc]? with
+      | none => simp [hg] at hn
+      | some pair =>
+        obtain ⟨e, es⟩ := pair
+        simp only [hg, Next.emitGroup.injEq] at hn
+        obtain ⟨rfl, rfl, rfl⟩ := hn
+        have eq := agentOf_of_roleOf ha
+        exact ⟨(roleGroups_cas rl hg).1, fun x hx => ((roleGroups_cas rl hg).2 x hx).trans eq.symm⟩
   | some x =>
     simp only [hr, readerProgram] at hn
     split at hn
@@ -218,8 +230,95 @@ theorem groups (w : CellWrites) (a : Agent) (pc : Nat) (s : DistState)
       rw [List.mem_singleton] at he
       subst e
       rw [← actor_reader hr]
-      rfl
     · contradiction
+
+theorem groups (w : CellWrites) (a : Agent) (pc : Nat) (s : DistState)
+    (h : Emission) (t : List Emission) (k : List (Option MemCell) → Nat)
+    (hn : ((launch w).program a).next pc s = .emitGroup h t k) :
+    CASGroup h t ∧ ∀ e ∈ h :: t, e.actor.within a := by
+  obtain ⟨cas, own⟩ := groups_exact w a pc s h t k hn
+  refine ⟨cas, fun e he => ?_⟩
+  rw [own e he]
+  exact VeriTile.Tests.FetchAddObservation.own a
+
+private theorem issued_history {l : Launch Nat} {a : Agent} {m f : Machine} {xs : List Emission}
+    {vs} (g : FireGroup l a m xs f vs) : f.history = m.history ++ xs.map (.issued a) := by
+  induction g with
+  | nil => simp
+  | cons _ _ _ _ _ ih => rw [ih]; simp [List.append_assoc]
+
+/-- A pending CAS pair, like a singleton acquire, keeps the same program
+owner for every component. Deliveries have no program. -/
+theorem owner_eq {w : CellWrites} {init cs f} (r : Run (launch w) ((launch w).initial init) cs f) :
+    ∀ o ∈ f.history, ∀ a, o.program? = some a → o.owner = a := by
+  let P (s : Config Nat) :=
+    (∀ a h t k, s.pc a = some (.waiting h t k) → ∀ e ∈ h :: t, e.actor = a) ∧
+    (∀ o ∈ s.history, ∀ a, o.program? = some a → o.owner = a)
+  have preserve {s u : Config Nat} {ch} (hp : P s) (mv : step (launch w) s ch u) : P u := by
+    cases mv with
+    | @segment a pc _ _ _ _ _ _ _ =>
+      constructor
+      · intro b h t k hb
+        by_cases eq : b = a
+        · subst b
+          simp only [Function.update_self] at hb
+          cases nx : ((launch w).program a).next pc s.mem with
+          | finish => simp [nx, Next.cursor] at hb
+          | emitGroup e es cont =>
+            simp only [nx, Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at hb
+            obtain ⟨rfl, rfl, rfl⟩ := hb
+            exact (groups_exact w a pc s.mem e es cont nx).2
+        · simp only [Function.update_of_ne eq] at hb
+          exact hp.1 b h t k hb
+      · intro o ho b hb
+        rcases List.mem_append.mp ho with old | fresh
+        · exact hp.2 o old b hb
+        · obtain rfl := List.mem_singleton.mp fresh
+          exact Option.some.inj hb
+    | @fire a h t k _ _ atPC _ fire =>
+      constructor
+      · intro b e es cont hb
+        by_cases eq : b = a
+        · subst b; simp at hb
+        · simp only [Function.update_of_ne eq] at hb
+          exact hp.1 b e es cont hb
+      · intro o ho b hb
+        rw [issued_history fire] at ho
+        rcases List.mem_append.mp ho with old | fresh
+        · exact hp.2 o old b hb
+        · obtain ⟨e, he, rfl⟩ := List.mem_map.mp fresh
+          exact (hp.1 a h t k atPC e he).trans (Option.some.inj hb)
+    | deliver =>
+      refine ⟨hp.1, fun o ho b hb => ?_⟩
+      rcases List.mem_append.mp ho with old | fresh
+      · exact hp.2 o old b hb
+      · obtain rfl := List.mem_singleton.mp fresh
+        cases hb
+  have go {s u : Config Nat} {ys} (run : Run (launch w) s ys u) (hp : P s) : P u := by
+    induction run with
+    | nil => exact hp
+    | cons mv _ ih => exact ih (preserve hp mv)
+  refine (go r ⟨?_, by simp [Launch.initial]⟩).2
+  intro a h t k hb
+  cases ha : (launch w).start a <;> simp [Launch.initial, ha] at hb
+
+theorem nestedPath {w : CellWrites} {init cs f} (r : Run (launch w) ((launch w).initial init) cs f)
+    (x : Occurrence) (hx : x ∈ f.history) (y : Occurrence) (hy : y ∈ f.history)
+    (a : Agent) (px : x.program? = some a) (py : y.program? = some a) :
+    x.owner.within y.owner ∨ y.owner.within x.owner := by
+  rw [owner_eq r x hx a px, owner_eq r y hy a py]
+  exact Or.inl (VeriTile.Tests.FetchAddObservation.own a)
+
+theorem uniqueThreadPath {w : CellWrites} {init cs f} (r : Run (launch w) ((launch w).initial init) cs f)
+    (x : Occurrence) (hx : x ∈ f.history) (y : Occurrence) (hy : y ∈ f.history)
+    (c : Cta) (g t : Nat) (ox : x.owner = .thread c g t) (oy : y.owner = .thread c g t)
+    (a b : Agent) (px : x.program? = some a) (py : y.program? = some b) : a = b :=
+  (owner_eq r x hx a px).symm.trans (ox.trans (oy.symm.trans (owner_eq r y hy b py)))
+
+#axiomsClean owner_eq
+#axiomsClean nestedPath
+#axiomsClean uniqueThreadPath
+#print_trust_assumptions owner_eq
 
 #axiomsClean pidLength
 #axiomsClean groups
