@@ -75,6 +75,18 @@ theorem syncCall_projects :
     Elab.projectBody [.invoke `T.sync_threads []] = .ok ⟨[.sync .blockBarrier], []⟩ := rfl
 example : Elab.projectBody [.invoke `T.sync_threads []] ≠ .ok ⟨[.code [.invoke `T.sync_threads []]], []⟩ := by
   rw [syncCall_projects]; simp
+/-- A sync-free launch body: a clear, a serial loop of copies and a final copy. -/
+def syncFreeBody : List Statement :=
+  [.invoke `T.clear [.pos (.ident `C_local)],
+   .loop [`k] `T.serial [.pos (i 4)] [.invoke `T.copy [.pos (.ident `A), .pos (.ident `A_shared)]],
+   .invoke `T.copy [.pos (.ident `C_local), .pos (.ident `C)]]
+
+/-- Witness of `Elab.projectBody_syncFree` (#90 row 1): this three-statement body, with a
+loop, projects to one code piece holding all three statements, and to no role. -/
+theorem syncFree_one_piece :
+    Elab.projectBody syncFreeBody = .ok ⟨[.code syncFreeBody], []⟩ :=
+  Elab.projectBody_syncFree syncFreeBody (by decide) (by simp [syncFreeBody])
+
 -- A role without a synchronization call is a synchronization primitive too.
 #guard (Elab.projectBody [.role (i 0) [.invoke `T.clear [.pos (.ident `X)]]]).toOption.map shapes ==
   some ([], [(0, ["c1"])])
