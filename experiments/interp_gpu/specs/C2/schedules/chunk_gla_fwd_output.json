@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_gla_fwd_output",
+    "lean": "VeriTile.Bench.Repairs.ChunkGlaFwd.outputOriginalKernel",
+    "source": "bench/tritonbench_g/chunk_gla_fwd/chunk_gla_fwd.py::chunk_gla_fwd_kernel_o"
+  },
+  "grid": [
+    1,
+    2,
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 4,
+    "K": 4,
+    "V": 2,
+    "BT": 2,
+    "BK": 2,
+    "BV": 2
+  },
+  "arguments": [
+    {
+      "parameter": "q",
+      "buffer": "q"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "h",
+      "buffer": "h"
+    },
+    {
+      "parameter": "o",
+      "buffer": "o"
+    },
+    {
+      "parameter": "A",
+      "buffer": "A"
+    },
+    {
+      "parameter": "s_k_h",
+      "value": 16
+    },
+    {
+      "parameter": "s_k_t",
+      "value": 4
+    },
+    {
+      "parameter": "s_v_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_v_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 16
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 2
+    },
+    {
+      "parameter": "scale",
+      "value": 0.5
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "q": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd_output-in-q.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd_output-in-v.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            4
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd_output-in-g.tensor"
+        },
+        "h": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            8,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd_output-in-h.tensor"
+        },
+        "A": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gla_fwd_output-in-A.tensor"
+        }
+      },
+      "expected": {
+        "o": "tests/interp/fixtures/family_c2/chunk_gla_fwd_output-out-o.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "o",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        2
+      ]
+    }
+  ]
+}
