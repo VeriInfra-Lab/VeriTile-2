@@ -3,7 +3,7 @@ import bench.dist.tutorials.T06.Proofs.ShardReaders
 
 /-! The fifteen nonzero K14 PIDs at the one-word FullHost geometry (#1536).
 The loop has no iterations for these CTAs, independently of every input cell.
-The conservative read footprint of the suffix model is retained. -/
+Here we use the precise empty footprint of the zero-iteration source loop. -/
 namespace VeriTile.Bench.T06
 open VeriTile VeriTile.Interp VeriTile.Triton VeriTile.Dist VeriTile.Tests.T05Pilot
 open VeriTile.Bench.T05.BF16
@@ -98,10 +98,10 @@ theorem separate (x : Reader) : roleOf x.actor = none := by
   rcases x with ⟨r,i⟩
   fin_cases i <;> rfl
 
-/-- Only the scheduler tag changes. Reads, writes and computation are
-those of the K14 segment at the unshifted PID. -/
+/-- Retain the quoted computation and writes at the unshifted PID. No loop body
+executes (flat_idle), so no loads occur and the precise read footprint is empty. -/
 def readerSegment (x : Reader) : Segment :=
-  { ShardReaders.segment Bool.false x.rank 1 1 x.pid.val with agent := x.actor }
+  { ShardReaders.segment Bool.false x.rank 1 1 x.pid.val with agent := x.actor, reads := fun _ => ∅ }
 
 theorem reader_run (x : Reader) (s : DistState) :
     (readerSegment x).run s = some s ∧ (readerSegment x).writes s = ∅ :=

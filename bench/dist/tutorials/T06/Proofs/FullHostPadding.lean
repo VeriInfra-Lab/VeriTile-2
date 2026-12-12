@@ -1,6 +1,6 @@
-import VeriTile.Dist.Judgment
+import bench.dist.tutorials.T06.Proofs.FullHostPassive
 
-/-! Unsigned #1536. Inserting independent zero-footprint segments preserves
+/-! Unsigned #1536. Inserting zero-footprint segments and their stream acquires preserves
 happens-before. Transfer ticket numbers denote positions in the history,
 so both pending and delivered operations must follow the order embedding. -/
 namespace VeriTile.Bench.T06.FullHost.Expanded
@@ -25,20 +25,15 @@ def shift (f : Nat → Nat) : Occurrence → Occurrence
     (shift f o).access p k m = o.access p k m := by
   cases o <;> rfl
 
-def quietAt (a : Agent) : Occurrence := .segment a ∅ ∅
-
-theorem quiet_no_access (a) (p : Addr) (k m) : ¬ (quietAt a).access p k m := by
-  cases k <;> cases m <;> simp [quietAt, Occurrence.access]
-
 structure Pad (h g : History) (f : Nat → Nat) : Prop where
   mono : StrictMono f
   future : ∀ i, f (h.length + i) = g.length + i
   old : ∀ {i : Nat} {x : Occurrence}, h[i]? = some x → g[f i]? = some (shift f x)
   back : ∀ {j : Nat} {y : Occurrence}, g[j]? = some y →
-    (∃ i x, h[i]? = some x ∧ j = f i ∧ y = shift f x) ∨ (∃ a, y = quietAt a)
+    (∃ i x, h[i]? = some x ∧ j = f i ∧ y = shift f x) ∨ Passive y
   past : ∀ {j : Nat} {a t i}, h[j]? = some (Occurrence.delivered a t i) → i < h.length
-  pre : ∀ i, i ≤ h.length → (g.take (f i)).filterMap Occurrence.event? =
-    (h.take i).filterMap Occurrence.event?
+  pre : ∀ i, i ≤ h.length → More ((h.take i).filterMap Occurrence.event?)
+    ((g.take (f i)).filterMap Occurrence.event?)
 
 namespace Pad
 variable {h g : History} {f : Nat → Nat}
@@ -50,12 +45,12 @@ theorem empty : Pad [] [] id := by
   · simp
   · simp
   · simp
-  · simp
+  · intro _ _; simp; exact .nil
 
 theorem last (s : Pad h g f) : f h.length = g.length := by simpa using s.future 0
 
 theorem trace (s : Pad h g f) :
-    g.filterMap Occurrence.event? = h.filterMap Occurrence.event? := by
+    More (h.filterMap Occurrence.event?) (g.filterMap Occurrence.event?) := by
   simpa [s.last] using s.pre h.length (le_refl _)
 
 theorem snoc (s : Pad h g f) (x : Occurrence)
@@ -111,17 +106,19 @@ theorem snoc (s : Pad h g f) (x : Occurrence)
     intro i hi
     by_cases lt : i ≤ h.length
     · have le : f i ≤ g.length := by rw [← s.last]; exact s.mono.monotone lt
-      rw [List.take_append_of_le_length le, List.take_append_of_le_length lt, s.pre _ lt]
+      rw [List.take_append_of_le_length le, List.take_append_of_le_length lt]
+      exact s.pre _ lt
     · simp only [List.length_append, List.length_singleton] at hi
       have : i = h.length + 1 := by omega
       rw [this, s.future]
       rw [List.take_of_length_le (by simp), List.take_of_length_le (by simp)]
-      simp [s.trace]
-      cases x <;> rfl
+      rw [List.filterMap_append,List.filterMap_append]
+      apply s.trace.append
+      cases x <;> exact .refl _
 
 def skip (h : History) (f : Nat → Nat) (i : Nat) := if i < h.length then f i else f i + 1
 
-theorem idle (s : Pad h g f) (a : Agent) : Pad h (g ++ [quietAt a]) (skip h f) where
+theorem idle (s : Pad h g f) {y : Occurrence} (e : Passive y) : Pad h (g ++ [y]) (skip h f) where
   mono := by
     intro i j lt; have := s.mono lt
     unfold skip; split <;> split <;> omega
@@ -139,7 +136,7 @@ theorem idle (s : Pad h g f) (a : Agent) : Pad h (g ++ [quietAt a]) (skip h f) w
     rw [eq]
     exact s.old hx
   back := by
-    intro j y hy
+    intro j z hy
     by_cases hj : j < g.length
     · rw [List.getElem?_append_left hj] at hy
       rcases s.back hy with ⟨i, x, hx, rfl, rfl⟩ | idle
@@ -152,15 +149,18 @@ theorem idle (s : Pad h g f) (a : Agent) : Pad h (g ++ [quietAt a]) (skip h f) w
       simp only [List.length_append, List.length_singleton] at hj'
       have : j = g.length := by omega
       subst j
-      exact .inr ⟨a, by simpa using hy.symm⟩
+      simp at hy
+      exact .inr (hy ▸ e)
   past := s.past
   pre := by
     intro i hi
     rcases Nat.lt_or_eq_of_le hi with lt | rfl
     · have le : f i ≤ g.length := by rw [← s.last]; exact (s.mono lt).le
-      rw [skip, if_pos lt, List.take_append_of_le_length le, s.pre _ hi]
-    · rw [skip, if_neg (by omega), s.last, List.take_of_length_le (by simp), List.take_length]
-      simp [s.trace, show (quietAt a).event? = none from rfl]
+      rw [skip, if_pos lt, List.take_append_of_le_length le]
+      exact s.pre _ hi
+    · rw [skip, if_neg (by omega), s.last, List.take_length, List.take_of_length_le (by simp)]
+      rw [List.filterMap_append]
+      exact s.trace.idle e
 
 theorem event (s : Pad h g f) {i : Nat} {e} (hx : (h[i]? >>= Occurrence.event?) = some e) :
     (g[f i]? >>= Occurrence.event?) = some e := by
@@ -172,22 +172,20 @@ theorem program (s : Pad h g f) {i : Nat} {a} (hx : (h[i]? >>= Occurrence.progra
   obtain ⟨x, hx, ex⟩ := Option.bind_eq_some_iff.mp hx
   simp [s.old hx, ex]
 
-theorem event_back (s : Pad h g f) {j : Nat} {e} (hy : (g[j]? >>= Occurrence.event?) = some e) :
-    ∃ i, j = f i ∧ (h[i]? >>= Occurrence.event?) = some e := by
+theorem event_back (s : Pad h g f) {j : Nat} {a m} (hy : (g[j]? >>= Occurrence.event?) = some (a,.fence m)) :
+    ∃ i, j = f i ∧ (h[i]? >>= Occurrence.event?) = some (a,.fence m) := by
   obtain ⟨y, hy, ey⟩ := Option.bind_eq_some_iff.mp hy
-  rcases s.back hy with ⟨i,x,hx,eq,rfl⟩ | ⟨a,rfl⟩
+  rcases s.back hy with ⟨i,x,hx,eq,rfl⟩ | extra
   · exact ⟨i, eq, by simpa [hx] using ey⟩
-  · contradiction
+  · cases extra <;> simp [Occurrence.event?,acq] at ey
 
 theorem reads (s : Pad h g f) {i j c} (r : ReadsFrom h i j c) : ReadsFrom g (f i) (f j) c := by
   refine ⟨s.mono r.1, ?_, r.2.2⟩
   intro k x ik kj hx
-  rcases s.back hx with ⟨l,y,hy,rfl,rfl⟩ | ⟨a,rfl⟩
+  rcases s.back hx with ⟨l,y,hy,rfl,rfl⟩ | extra
   · have p := r.2.1 _ _ (s.mono.lt_iff_lt.mp ik) (s.mono.lt_iff_lt.mp kj) hy
     cases c <;> simp only [Occurrence.extendsRelease, shift_access, shift_event] <;> exact p
-  · cases c with
-    | word p => exact fun k m ha => (quiet_no_access a p k m ha).elim
-    | _ => intro e he; contradiction
+  · exact extra.extendsRelease _
 
 variable {l u : Launch Nat} {p : Addr} {i j : Nat}
 
@@ -196,10 +194,10 @@ theorem count (s : Pad h g f) (reach : u.reach = l.reach)
   obtain ⟨a,e,b,c,n,m,cmp,w,m',lt,ev,bump,acq,cmp',kind,middle,scope⟩ := r
   refine ⟨a,e,b,c,n,m,cmp,w,m',s.mono lt,s.event ev,bump,s.event acq,cmp',kind,?_,reach.symm ▸ scope⟩
   intro k x ik kj hx
-  rcases s.back hx with ⟨q,y,hy,rfl,rfl⟩ | ⟨a,rfl⟩
+  rcases s.back hx with ⟨q,y,hy,rfl,rfl⟩ | extra
   · have good := middle _ _ (s.mono.lt_iff_lt.mp ik) (s.mono.lt_iff_lt.mp kj) hy
     cases y <;> exact good
-  · exact fun _ _ no => no.elim
+  · exact extra.onlyAddsTo _
 
 theorem round (s : Pad h g f) (reach : u.reach = l.reach) (roster : u.roster = l.roster)
     (initial : u.initialCount = l.initialCount)
@@ -212,19 +210,22 @@ theorem round (s : Pad h g f) (reach : u.reach = l.reach) (roster : u.roster = l
   have hj := (List.getElem?_eq_some_iff.mp hy).choose
   refine ⟨c,a,b,m,m',members,k,kind,roster.symm ▸ rs,nd,ha,hb,initial.symm ▸ init,k0,
     s.mono lt,s.event ei,s.event ej,?_,?_,reach.symm ▸ scope⟩
-  · intro z hz ae hae
-    have he : ae ∈ (h.take j).filterMap Occurrence.event? := by
-      rw [← s.pre j hj.le]
-      exact List.mem_filterMap.mpr ⟨z, hz, hae⟩
+  · intro z hz ae hae b hb bc
+    have he := (s.pre j hj.le).bump (List.mem_filterMap.mpr ⟨z,hz,hae⟩) hb
     obtain ⟨v,hv,he⟩ := List.mem_filterMap.mp he
-    exact all_ v hv ae he
-  · have nxt : (g.take (f i + 1)).filterMap Occurrence.event? =
-          (h.take (i + 1)).filterMap Occurrence.event? := by
-      rw [List.take_succ_eq_append_getElem gi, List.take_succ_eq_append_getElem hi]
-      simp [ex, eg, s.pre _ hi.le]
-      cases x <;> rfl
-    simp only [nxt, s.pre _ hj.le]
-    exact arr
+    exact all_ v hv ae he b hb bc
+  · have nxt : More ((h.take (i + 1)).filterMap Occurrence.event?)
+          ((g.take (f i + 1)).filterMap Occurrence.event?) := by
+      rw [List.take_succ_eq_append_getElem gi, List.take_succ_eq_append_getElem hi,
+        List.filterMap_append, List.filterMap_append, ex,eg]
+      apply (s.pre i hi.le).append
+      cases x <;> exact .refl _
+    dsimp only
+    refine ⟨?_,fun who mem => ?_⟩
+    · rw [nxt.count _ (by intros; simp [acq,Event.bump?])]
+      exact arr.1
+    · rw [(s.pre j hj.le).count _ (by intros; simp [acq,Event.bump?])]
+      exact arr.2 who mem
 
 theorem direct (s : Pad h g f) (reach : u.reach = l.reach) (roster : u.roster = l.roster)
     (initial : u.initialCount = l.initialCount)
@@ -256,15 +257,30 @@ theorem hb (s : Pad h g f) (reach : u.reach = l.reach) (roster : u.roster = l.ro
   | tail _ e ih => exact .tail ih (s.direct reach roster initial e)
 
 theorem race (s : Pad h g f) (reach : u.reach = l.reach) (roster : u.roster = l.roster)
-    (initial : u.initialCount = l.initialCount) (d : DataRace u g) : DataRace l h := by
+    (initial : u.initialCount = l.initialCount) (atomic : ∀ x ∈ h, ∀ p k m, x.access p k m → p.region.name = "T06.final.stream" →
+      p.space = .global x.owner.rankOf ∧ ∃ mo, m = .atomic .gpu mo)
+    (d : DataRace u g) : DataRace l h := by
   obtain ⟨i,j,x,y,p,k,k',m,m',lt,hx,hy,ax,ay,wr,nonatomic,no⟩ := d
-  rcases s.back hx with ⟨ii,xx,hxx,rfl,rfl⟩ | ⟨a,rfl⟩
-  · rcases s.back hy with ⟨jj,yy,hyy,rfl,rfl⟩ | ⟨a,rfl⟩
+  rcases s.back hx with ⟨ii,xx,hxx,rfl,rfl⟩ | newx
+  · rcases s.back hy with ⟨jj,yy,hyy,rfl,rfl⟩ | newy
     · simp only [shift_access,shift_owner] at ax ay nonatomic
       exact ⟨ii,jj,xx,yy,p,k,k',m,m',s.mono.lt_iff_lt.mp lt,hxx,hyy,ax,ay,wr,nonatomic,
         fun hb => no (s.hb reach roster initial hb)⟩
-    · exact (quiet_no_access a _ _ _ ay).elim
-  · exact (quiet_no_access a _ _ _ ax).elim
+    · obtain ⟨_,sp,reg,rfl⟩ := newy.access ay
+      rw [shift_access] at ax
+      obtain ⟨eq,mo,rfl⟩ := atomic _ (List.mem_of_getElem? hxx) _ _ _ ax reg
+      rw [shift_owner] at nonatomic
+      have same := Space.global.inj (eq.symm.trans sp)
+      exact (nonatomic ⟨same,same⟩).elim
+  · obtain ⟨rfl,sp,reg,rfl⟩ := newx.access ax
+    rcases s.back hy with ⟨jj,yy,hyy,rfl,rfl⟩ | newy
+    · rw [shift_access] at ay
+      obtain ⟨eq,mo,rfl⟩ := atomic _ (List.mem_of_getElem? hyy) _ _ _ ay reg
+      rw [shift_owner] at nonatomic
+      have same := Space.global.inj (sp.symm.trans eq)
+      exact (nonatomic ⟨same,same⟩).elim
+    · rw [(newy.access ay).1] at wr
+      rcases wr with bad | bad <;> contradiction
 
 end Pad
 end VeriTile.Bench.T06.FullHost.Expanded
