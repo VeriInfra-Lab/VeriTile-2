@@ -1,0 +1,7 @@
+# Reviewed D2 sites of scripts/check_nbi_quiet.py: NBI calls with no quiet() on some path to their function's exit (#1526, #1448 Q2 (b)).
+# Keyed by (file, function, call), not by line or content: when a listed function changes, recheck its reason here.
+# file	function	call	reason
+bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py	all_to_all_v_2d_kernel	getmem_nbi_block	expected finding: pinned V1 has no quiet after the gets (D2:291); the REPORT's D2:279-293 finding
+bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset.py	all_to_all_v_2d_kernel_v2	getmem_nbi_block	expected finding: pinned V2 has no quiet after the gets (D2:454); V2 is correspondence-only, its NBI completion is open
+bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset_fixed.py	all_to_all_v_2d_kernel	getmem_nbi_block	expected finding: no quiet after the gets in the cw variant; the quiet candidate is #1448 remaining item 3, not on main
+bench/dist/moe/all_to_all_vdev_2d_offset/all_to_all_vdev_2d_offset_fixed.py	all_to_all_v_2d_kernel_v2	getmem_nbi_block	expected finding: V2 unchanged from the pinned source, no quiet after the gets; correspondence-only, NBI completion open
