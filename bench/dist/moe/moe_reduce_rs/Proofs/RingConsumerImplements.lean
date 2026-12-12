@@ -33,11 +33,14 @@ the vendored files with their 3-line header).
   discharges all premises together on the all-zero state; `nonzero_implements_all`
   instantiates the theorem on a non-zero GEMM payload (`[2,3,5,7]` / `[11,13,17,19]`,
   producing `output[0] = 29` and `output[1] = 48`).
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge rests on VeriTile's signed `.shmem .release` reading of `signal_op`
-  (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
-  `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`). -/
+- **Ring fence & NVSHMEM visibility caveat:** `moe_reduce_rs_fixed.py` inserts
+  `libshmem_device.fence()` inside `if value == npid - 1:` directly before `signal_op`,
+  lowering as `(.fence (.shmem .release), [])` (`r0Fence` / `r1Fence`). In VeriTile's
+  signed model the fence adds no edge and no write (no "remove the fence, must fail"
+  control exists); the write-side payload visibility argument (that the fence on the
+  signalling thread covers other CTAs' earlier P2P writes via the `acq_rel` counter chain)
+  rests on an inference pending owner signature, and reader-side visibility after
+  `signal_wait_until` remains open (D4 stays `findings only`). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerImplements
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -273,6 +276,9 @@ theorem ring_no_fault {keep : Bool} {w : CellWrites} {s : Config PC}
               obtain ⟨f, hf, -, -⟩ := ring_rmw0_group keep r pid
               rw [hf] at hgp; obtain ⟨rfl, -⟩ := Prod.mk.inj (Option.some.inj hgp)
               exact .inl (fire1_step hpc hf hpend hw.noInit (.update _ _ _ f))
+            | r0Fence =>
+              simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hgp; obtain ⟨rfl, -⟩ := hgp
+              exact .inl (fire1_step hpc rfl hpend hw.noInit (.fence _ _))
             | r0Branch b =>
               cases b
               · simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hgp; obtain ⟨rfl, -⟩ := hgp
@@ -298,6 +304,9 @@ theorem ring_no_fault {keep : Bool} {w : CellWrites} {s : Config PC}
               obtain ⟨f, hf, -, -⟩ := ring_rmw1_group keep r pid
               rw [hf] at hgp; obtain ⟨rfl, -⟩ := Prod.mk.inj (Option.some.inj hgp)
               exact .inl (fire1_step hpc hf hpend hw.noInit (.update _ _ _ f))
+            | r1Fence =>
+              simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hgp; obtain ⟨rfl, -⟩ := hgp
+              exact .inl (fire1_step hpc rfl hpend hw.noInit (.fence _ _))
             | r1Branch b =>
               cases b
               · cases hgp
@@ -537,13 +546,14 @@ def PreR0Seg (r : Fin 2) : Option (VeriTile.Dist.Cursor PC) → Prop
 def PreR1Seg (r : Fin 2) : Option (VeriTile.Dist.Cursor PC) → Prop
   | some (.ready (.ring .ready)) => True
   | some (.ready (.ring .r0ComputePub)) => True
+  | some (.ready (.ring .r0Fence)) => True
   | some (.ready (.ring (.r0Branch _))) => True
   | some (.ready (.ring .r1Wait)) => True
   | some (.ready (.ring .r1PhaseArr)) => True
   | some (.ready (.ring .r1PhaseWait)) => True
   | some (.ready (.ring .r1ComputePub)) => True
   | some (.waiting h t k) =>
-      ∃ s0 : RPC, (s0 = .ready ∨ s0 = .r0ComputePub ∨ s0 = .r0Branch Bool.false ∨
+      ∃ s0 : RPC, (s0 = .ready ∨ s0 = .r0ComputePub ∨ s0 = .r0Fence ∨ s0 = .r0Branch Bool.false ∨
         s0 = .r0Branch Bool.true ∨ s0 = .r1Wait ∨ s0 = .r1PhaseArr ∨ s0 = .r1PhaseWait) ∧
         ringGroup r 0 s0 = some (h, t) ∧ k = fun vs => PC.ring (ringCont s0 vs)
   | _ => False
@@ -781,15 +791,20 @@ private theorem vinv_step {keep : Bool} {w : CellWrites} {init : DistState} {s u
               obtain ⟨f, hf, -, -⟩ := ring_rmw0_group keep r 0
               change ringGroup r 0 .r0ComputePub = some (_, []) at hf
               rw [hf]; simp only [fixedNext, Next.cursor, PreR1Seg]
-              exact ⟨.r0ComputePub, .inr (.inl rfl), hf, rfl⟩
+              exact ⟨.r0ComputePub, by simp, hf, rfl⟩
+            | r0Fence =>
+              apply hnot
+              change PreR1Seg r (fixedNext (fun vs => PC.ring (ringCont .r0Fence vs)) (ringGroup r 0 .r0Fence)).cursor
+              simp only [fixedNext, Next.cursor, ringGroup, PreR1Seg]
+              exact ⟨.r0Fence, by simp, rfl, rfl⟩
             | r0Branch b =>
               apply hnot
               change PreR1Seg r (fixedNext (fun vs => PC.ring (ringCont (.r0Branch b) vs)) (ringGroup r 0 (.r0Branch b))).cursor
               cases b
               · simp only [fixedNext, Next.cursor, ringGroup, PreR1Seg]
-                exact ⟨.r0Branch Bool.false, .inr (.inr (.inl rfl)), rfl, rfl⟩
+                exact ⟨.r0Branch Bool.false, by simp, rfl, rfl⟩
               · simp only [fixedNext, Next.cursor, ringGroup, PreR1Seg]
-                exact ⟨.r0Branch Bool.true, .inr (.inr (.inr (.inl rfl))), rfl, rfl⟩
+                exact ⟨.r0Branch Bool.true, by simp, rfl, rfl⟩
             | r1Wait =>
               apply hnot
               change PreR1Seg r (fixedNext (fun vs => PC.ring (ringCont .r1Wait vs)) (ringGroup r 0 .r1Wait)).cursor
@@ -799,12 +814,12 @@ private theorem vinv_step {keep : Bool} {w : CellWrites} {init : DistState} {s u
               apply hnot
               change PreR1Seg r (fixedNext (fun vs => PC.ring (ringCont .r1PhaseArr vs)) (ringGroup r 0 .r1PhaseArr)).cursor
               simp only [fixedNext, Next.cursor, ringGroup, PreR1Seg]
-              exact ⟨.r1PhaseArr, .inr (.inr (.inr (.inr (.inr (.inl rfl))))), rfl, rfl⟩
+              exact ⟨.r1PhaseArr, by simp, rfl, rfl⟩
             | r1PhaseWait =>
               apply hnot
               change PreR1Seg r (fixedNext (fun vs => PC.ring (ringCont .r1PhaseWait vs)) (ringGroup r 0 .r1PhaseWait)).cursor
               simp only [fixedNext, Next.cursor, ringGroup, PreR1Seg]
-              exact ⟨.r1PhaseWait, .inr (.inr (.inr (.inr (.inr (.inr rfl))))), rfl, rfl⟩
+              exact ⟨.r1PhaseWait, by simp, rfl, rfl⟩
             | r1ComputePub =>
               have : footW (.ring r 0) (.ring .r1ComputePub) (outAddr r 0) = Bool.true := by
                 fin_cases r <;> decide
@@ -846,11 +861,11 @@ private theorem vinv_step {keep : Bool} {w : CellWrites} {init : DistState} {s u
         rw [Function.update_self] at hnot
         change PreR0Seg r (s.pc (Who.ring r 0).agent) at hpre
         rw [atPC] at hpre
-        obtain ⟨hg0, -⟩ := hpre
+        obtain ⟨hg0, hk0⟩ := hpre
         cases p with
         | prod _ => cases hgp
         | ring sr =>
-          rcases ringGroup_stage_inj r 0 hgp hg0 with rfl | ⟨_, h2⟩ | ⟨_, h2⟩
+          rcases ringGroup_stage_inj r 0 hgp hg0 hk0 with rfl | ⟨_, h2⟩ | ⟨_, h2⟩
           · exact hnot (by simp [stagesOf, ringPC, localStages, ringCont, PreR0Seg])
           · cases h2
           · cases h2
@@ -867,27 +882,28 @@ private theorem vinv_step {keep : Bool} {w : CellWrites} {init : DistState} {s u
         rw [Function.update_self] at hnot
         change PreR1Seg r (s.pc (Who.ring r 0).agent) at hpre
         rw [atPC] at hpre
-        obtain ⟨s0, hs0, hg0, -⟩ := hpre
+        obtain ⟨s0, hs0, hg0, hk0⟩ := hpre
         cases p with
         | prod _ => cases hgp
         | ring sr =>
-          have hsr : sr = .ready ∨ sr = .r0ComputePub ∨ sr = .r0Branch Bool.false ∨
+          have hsr : sr = .ready ∨ sr = .r0ComputePub ∨ sr = .r0Fence ∨ sr = .r0Branch Bool.false ∨
               sr = .r0Branch Bool.true ∨ sr = .r1Wait ∨ sr = .r1PhaseArr ∨ sr = .r1PhaseWait := by
-            rcases ringGroup_stage_inj r 0 hgp hg0 with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩
+            rcases ringGroup_stage_inj r 0 hgp hg0 hk0 with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩
             · exact hs0
-            · exact .inr (.inr (.inl rfl))
             · simp
-          rcases hsr with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+            · simp
+          rcases hsr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           · exact hnot (by simp [stagesOf, ringPC, localStages, ringCont, PreR1Seg])
           · cases hvs : ringCont .r0ComputePub vs with
-            | r0Branch _ => exact hnot (by simp [stagesOf, ringPC, localStages, hvs, PreR1Seg])
+            | r0Fence | r0Branch _ => exact hnot (by simp [stagesOf, ringPC, localStages, hvs, PreR1Seg])
             | stuck =>
               exfalso
               exact hnext_c.noStuck (.ring r 0) (.ring .stuck)
                 (by simp [Function.update_self, stagesOf, ringPC, localStages, hvs]) trivial
-            | ready | r0ComputePub | r1Wait | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Branch _ | done =>
+            | ready | r0ComputePub | r1Wait | r1PhaseArr | r1PhaseWait | r1ComputePub | r1Fence | r1Branch _ | done =>
               simp [ringCont] at hvs
-              split_ifs at hvs <;> cases hvs
+              split_ifs at hvs
+          · exact hnot (by simp [stagesOf, ringPC, localStages, ringCont, PreR1Seg])
           · exact hnot (by simp [stagesOf, ringPC, localStages, ringCont, PreR1Seg])
           · exact hnot (by simp [stagesOf, ringPC, localStages, ringCont, PreR1Seg])
           · exact hnot (by simp [stagesOf, ringPC, localStages, ringCont, PreR1Seg])

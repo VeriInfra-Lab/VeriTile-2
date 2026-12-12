@@ -22,11 +22,15 @@ vendored files with their 3-line header).
   (written in-kernel by `reduceTopkBiasBody` in round `rid = 1`, `moe_utils.py:396–435`
   called at `moe_reduce_rs.py:707–718`) without any post-kernel `torch.sum`, matching
   `Reference.output` in both ring order and canonical `(0 + 1)` order.
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge rests on VeriTile's signed `.shmem .release` reading of `signal_op`
-  (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not document
-  (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no `nvshmem_fence` or
-  `quiet`, and whether to add a fence is an open owner question (D4 stays `findings only`).
+- **Question B (NVSHMEM payload visibility caveat):** `moe_reduce_rs_fixed.py` now inserts
+  `libshmem_device.fence()` directly before `signal_op` in the `if value == npid - 1:` branch
+  (compiled as its own `.fence (.shmem .release)` stage before `signal_op`). In VeriTile's
+  signed model, that fence adds no `HB` edge and no write (cross-rank payload ordering still
+  uses the signed `.shmem .release` / `.shmem .acquire` `Mode.Pairs` reading of `signal_op` /
+  `signal_wait_until`), and no "remove the fence, must fail" negative control exists. On the
+  write side, the fence on the signalling thread covering other CTAs' earlier P2P writes via
+  the `acq_rel` counter chain is an inference pending owner signature. Reader-side visibility
+  after `signal_wait_until` remains an open item (D4 stays `findings only` in this PR).
 -/
 
 section
@@ -144,9 +148,12 @@ theorem d4_ring_neg_wrong_wait (keep : Bool) :
 #axiomsClean d4_ring_neg_dropped_wait
 #axiomsClean d4_ring_neg_broken_election
 #axiomsClean d4_ring_neg_wrong_wait
+#print_trust_assumptions d4_ring_sound
 #print_trust_assumptions d4_ring_drf
 #print_trust_assumptions d4_ring_completes
+#print_trust_assumptions d4_ring_firstCall_implements_all
 #print_trust_assumptions d4_ring_nonzero_implements_all
+#print_trust_assumptions d4_ring_host_both_producers
 #print_trust_assumptions d4_ring_neg_unrepaired_counter
 #print_trust_assumptions d4_ring_neg_dropped_wait
 #print_trust_assumptions d4_ring_neg_broken_election

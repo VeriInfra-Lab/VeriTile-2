@@ -23,12 +23,15 @@ the vendored files with their 3-line header).
     →rf→ ready wait →po→ load`) or a `symm[dst, dst]` cell (`symm_hb`: `store →po→
     rs_counter RMW (sys acq_rel) →rf?→ rs_counter RMW (sys acq_rel) →po→ signal_op
     (.shmem .release) →rf(.ownRank)→ signal_wait_until (.shmem .acquire) →po→ bias load`).
-- **Question B (NVSHMEM payload visibility caveat):** the ring launch's cross-rank payload
-  visibility edge (`rf_symm_signal` / `symm_hb`) rests on VeriTile's signed `.shmem .release`
-  reading of `signal_op` (`Mode.Pairs` under `.ownRank`), which NVSHMEM 3.6.5 does not
-  document (E-NV10/E-NV27/E-NV3/E-NV8/E-NV28); `moe_reduce_rs_fixed.py` has no
-  `nvshmem_fence` or `quiet`, and whether to add a fence is an open owner question (D4 stays
-  `findings only`). -/
+- **Ring fence & NVSHMEM visibility caveat:** `moe_reduce_rs_fixed.py` inserts
+  `libshmem_device.fence()` inside `if value == npid - 1:` directly before `signal_op`,
+  lowering as `(.fence (.shmem .release), [])` (`r0Fence` / `r1Fence`). In VeriTile's
+  signed model the fence adds no edge and no write (no "remove the fence, must fail"
+  control exists), and the cross-rank edge (`rf_symm_signal` / `symm_hb`) still uses
+  `Mode.Pairs` on `signal_op` under `.ownRank`; the write-side payload visibility argument
+  (that the fence on the signalling thread covers other CTAs' earlier P2P writes via the
+  `acq_rel` counter chain) rests on an inference pending owner signature, and reader-side
+  visibility after `signal_wait_until` remains open (D4 stays `findings only`). -/
 
 namespace VeriTile.Bench.MoeReduceRS.RingConsumerDRF
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
@@ -150,6 +153,10 @@ theorem grp_access_cases {keep : Bool} {x : Who} {p : PC} {hd : Emission} {t : L
         simp only [List.mem_singleton] at he; subst he
         simp [rsRmwEvent, Event.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk
         exact .inr (.inr (.inr (.inl ⟨r, pid, ⟨_, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩)))
+      | r0Fence =>
+        simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
+        obtain ⟨rfl, rfl⟩ := hg; simp only [List.mem_singleton] at he; subst he
+        simp [Event.accesses] at hk
       | r0Branch last =>
         cases last
         · simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
@@ -179,6 +186,10 @@ theorem grp_access_cases {keep : Bool} {x : Who} {p : PC} {hd : Emission} {t : L
         simp only [List.mem_singleton] at he; subst he
         simp [rsRmwEvent, Event.accesses] at hk; obtain ⟨rfl, rfl, rfl⟩ := hk
         exact .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨r, pid, rfl, rfl, rfl, rfl, rfl⟩))))))
+      | r1Fence =>
+        simp only [grpOf, ringGroup, Option.some.injEq, Prod.mk.injEq] at hg
+        obtain ⟨rfl, rfl⟩ := hg; simp only [List.mem_singleton] at he; subst he
+        simp [Event.accesses] at hk
       | r1Branch last =>
         cases last
         · cases hg

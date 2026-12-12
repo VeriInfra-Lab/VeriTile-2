@@ -41,6 +41,7 @@ private def rmw (scope : Scope) (order : MemOrder) : Event :=
 private def localSet (keep : Bool) : Event :=
   .access .store (address 0 "ready") (.atomic (if keep then .sys else .gpu) .release)
 private def remoteSet : Event := .bump ⟨.word (address 1 "signal"), .set, 1, .shmem .release⟩
+private def shmemFence : Event := .fence (.shmem .release)
 
 private def inspect (body : Body) (pid old : Nat) : Option (Event × MemCell × Option Event) := do
   let launch := args pid
@@ -49,6 +50,17 @@ private def inspect (body : Body) (pid old : Nat) : Option (Event × MemCell × 
   let .update f := (g.head.emission launch.agent).data | none
   let after ← (k.resume g [some (.of .nat old)]).prepare launch cut.evaluated.state
   return (g.head.event, f (.of .nat old), after.next.map (·.1.head.event))
+
+private def inspectFenceSet (body : Body) (pid old : Nat) :
+    Option (Event × MemCell × Option Event × Option Event) := do
+  let launch := args pid
+  let cut ← body.start.prepare launch locals
+  let (g,k) ← cut.next
+  let .update f := (g.head.emission launch.agent).data | none
+  let after1 ← (k.resume g [some (.of .nat old)]).prepare launch cut.evaluated.state
+  let some (g1, k1) := after1.next | return (g.head.event, f (.of .nat old), none, none)
+  let after2 ← (k1.resume g1 [none]).prepare launch after1.evaluated.state
+  return (g.head.event, f (.of .nat old), some g1.head.event, after2.next.map (·.1.head.event))
 
 /-- On the original ring, the last of six CTAs gets 5 from its *local* release
 ADD and issues a separate NVSHMEM SET to rank 1. The preceding CTA gets 4 and
@@ -70,12 +82,13 @@ theorem release_has_no_direct_edge (scope : Scope) (reach : ShmemReach) (p : Add
 private def producer (keep : Bool) := (if keep then persistent else ordinary) "counter" "ready"
 
 /-- Either CTA may arrive last in either producer. The ring's final two CTAs
-keep their original old-value branches with the repaired RMW. -/
+keep their original old-value branches with the repaired RMW, and the last
+arriver emits `libshmem_device.fence()` directly before the NVSHMEM SET. -/
 theorem repaired_roles (keep swap : Bool) :
     inspect (producer keep) (if swap then 1 else 0) 0 = some (rmw .gpu .acqRel,.of .nat 1,none) ∧
     inspect (producer keep) (if swap then 0 else 1) 1 = some (rmw .gpu .acqRel,.of .nat 2,some (localSet keep)) ∧
-    inspect (ring "signal" "counter") 4 4 = some (rmw .sys .acqRel,.of .nat 5,none) ∧
-    inspect (ring "signal" "counter") 5 5 = some (rmw .sys .acqRel,.of .nat 6,some remoteSet) := by
+    inspectFenceSet (ring "signal" "counter") 4 4 = some (rmw .sys .acqRel,.of .nat 5,none,none) ∧
+    inspectFenceSet (ring "signal" "counter") 5 5 = some (rmw .sys .acqRel,.of .nat 6,some shmemFence,some remoteSet) := by
   cases keep <;> cases swap <;> exact ⟨by rfl',by rfl',by rfl',by rfl'⟩
 
 
