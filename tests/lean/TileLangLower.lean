@@ -115,4 +115,30 @@ private def error? (p : Program) : Option String :=
     k = 3; with T.Kernel(4, threads=1) as b: {Y[b] = k}; return Y}
 }) == some "prelude requires static specialization (#84/#90)"
 
+-- #1487: the pin binds `x = 0` as a Python value and traces a loop or branch body once,
+-- so these programs store 1, store 1 for every `b`, and fail with `binding_expired`.
+private def pythonRebind (x : String) : Option String :=
+  some s!"{x} may hold a Python value and is assigned in a loop or branch; the pin binds it as a Python value traced once (tile-ai/tilelang@35850c06 builder bind L687–691)"
+
+#guard error? (tilelang {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
+    with T.Kernel(4, threads=1) as b: {x = 0; for i in range(4): {x = x + 1}; Y[b] = x}; return Y}
+}) == pythonRebind "x"
+
+#guard error? (tilelang {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
+    with T.Kernel(4, threads=1) as b: {x = 0; if b < 2: {x = 1}; Y[b] = x}; return Y}
+}) == pythonRebind "x"
+
+#guard error? (tilelang {
+  @tilelang.jit def f(): {Y = T.empty([4], T.int32);
+    with T.Kernel(4, threads=1) as b: {x = 0; for i in range(4): {x = x + i}; Y[b] = x}; return Y}
+}) == pythonRebind "x"
+
+-- A register first assigned from a load is a device value, so a loop may update it.
+#guard error? (tilelang {
+  @tilelang.jit def f(X): {X: T.Tensor([4], T.int32); Y = T.empty([4], T.int32);
+    with T.Kernel(4, threads=1) as b: {x = X[b]; for i in range(4): {x = x + 1}; Y[b] = x}; return Y}
+}) == none
+
 end TileLangLowerTests
