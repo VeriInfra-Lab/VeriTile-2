@@ -824,6 +824,7 @@ globs = [
   "tests.lean.dist.Multimem",
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
+  "tests.lean.dist.Tutorial05CappedGrid",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
 ]
 
