@@ -477,12 +477,19 @@ private partial def expandBlock (registry : Registry) (constants : List Name)
 scoped syntax (name := distProcedures) "with_dist_procedures " "[" tritonCallBinding,* "]" " in " term:lead : term
 
 /-- Explicit opt-in to the ck(b) checked scope (A14 lane-source call clause,
-signed 2026-12-06); every fragment must pass the source path check. -/
-scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[" tritonCallBinding,* "]" " in " term:lead : term
+signed 2026-12-06); every fragment must pass the source path check.
+`launch_positive [x]` is a launch premise: `x` has a single top-level binding,
+and the kernel after it is checked and emitted under `x > 0`; a launch with
+`x ≤ 0` stops after the binding. A premise is a hypothesis of every theorem
+about the kernel and must be justified from the host (D3 `nnodes ≥ 1`). -/
+scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[" tritonCallBinding,* "]"
+  (" launch_positive " "[" ident,* "]")? " in " term:lead : term
 
 @[term_elab distProcedures, term_elab checkedDistProcedures] def elaborate : TermElab := fun wrapper expected => do
   let checked := wrapper.isOfKind ``checkedDistProcedures
-  let caller := wrapper[5]
+  let caller := wrapper[wrapper.getNumArgs - 1]
+  let premises : List Name := if checked && wrapper[4].getNumArgs > 0 then
+    (wrapper[4][2].getSepArgs.map (·.getId.eraseMacroScopes)).toList else []
   unless caller.isOfKind ``CallSignature.withSignature do throwErrorAt caller "distributed procedures require a pasted signature"
   let raw := caller.getArgs.back!
   let mut registry : Registry := []
@@ -542,7 +549,7 @@ scoped syntax (name := checkedDistProcedures) "with_checked_dist_procedures " "[
         -- validated identity operations are removed before the path check.
         if expanded.any (containsProfiler ·.raw) then
           expanded ← prepare (some selected.raw) expanded
-        expanded ← CheckedLaneScope.prepare state.checkedRegions remainingConstants abi expanded
+        expanded ← CheckedLaneScope.prepare state.checkedRegions remainingConstants abi expanded premises
       let text := String.intercalate "\n" (expanded.toList.map (PythonFullConstructors.render ·.raw))
       let newRaw := Syntax.atom raw.getHeadInfo ("{\n" ++ text ++ "\n}")
       let caller := caller.setArg 1 selected.raw
