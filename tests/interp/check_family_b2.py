@@ -24,7 +24,10 @@ def check_coverage(specs):
     runnable = {path.stem for path in specs}
     if overlap := runnable & set(unsupported):
         raise SystemExit(f"Family B2 tasks have both a spec and an unsupported entry: {sorted(overlap)}")
-    accounted = runnable | set(unsupported)
+    secondaries = {"decay_cumsum_prepare", "decay_cumsum_backward"}
+    if not secondaries <= runnable or "decay_cumsum" not in assigned:
+        raise SystemExit("Family B2 missing a secondary decay launch or its base task")
+    accounted = (runnable - secondaries) | set(unsupported)
     if accounted != assigned:
         raise SystemExit(f"Family B2 coverage mismatch: missing={sorted(assigned - accounted)}, "
                          f"extra={sorted(accounted - assigned)}")
