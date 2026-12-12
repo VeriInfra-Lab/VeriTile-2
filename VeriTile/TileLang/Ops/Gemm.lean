@@ -19,10 +19,17 @@ The precondition (`gemmAdmits`):
 - the three regions have rank 2 and their shapes agree with `transpose_A` and `transpose_B`
   as in the pinned `_gemm_dense_slots` (`gemmDims?`);
 - every fragment operand is dense at offset 0 (`Region.isDense`). This is weaker than the
-  pinned `is_full_region` (Q97-1 (a) on #97): a resolved region does not record its buffer, so
-  a prefix slice `X[0:k, :]` of the first axis of a fragment is admitted. The pinned MMA, FMA,
-  sm70 and sm120 paths refuse that slice (`tilelang/cuda/op/gemm/gemm_mma.py:106/143/173/200-201`);
-  the pinned WGMMA path (`gemm_wgmma.py`) refuses no slice. The exact test is #1548;
+  pinned `is_full_region` (`tilelang/utils/language.py:528`; Q97-1 (a) on #97): a resolved
+  region does not record its buffer, so the model admits a prefix slice `X[0:k, :]` of the first
+  axis of a fragment. Every pinned CUDA path that takes a fragment operand refuses that slice
+  with `is_full_region` (files under `tilelang/cuda/`): MMA
+  (`op/gemm/gemm_mma.py:106/143/173/200-201`), sm75 (`GemmMMASm75` inherits the MMA checks),
+  FMA (`op/gemm/gemm_fma.py:90-94`), sm70 (`op/gemm/gemm_mma_sm70.py:104/141`), sm120
+  (`op/gemm/gemm_mma_sm120.py:51/133`) and WGMMA, whose `lower`
+  (`op/gemm/gemm_wgmma.py:147/161`) calls the emitter that asserts it
+  (`intrinsics/macro/wgmma_macro_generator.py:383` on `C` for ss, `:420-421` on `A` and `C`
+  for rs). tcgen05 takes no fragment operand (`op/gemm/gemm_tcgen05.py:162-167`). So the
+  contract over-admits: it states results for calls that the pin refuses. The exact test is #1548;
 - no cell of `C` is a cell of `A` or `B`, and the cells of `C` are distinct.
 
 The effect writes each element of `C`: `C[m, n] := A[m, :] · B[:, n]` when `clear_accum`, and

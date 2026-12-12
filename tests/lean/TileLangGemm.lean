@@ -89,8 +89,10 @@ theorem partial_fragment_fails (σ : DistState) :
   gemmContract_partial_fragment_fails _ _ _ _ _ (by decide) σ
 
 /-- The gap of Q97-1 (a) (#97, exact test in #1548): rows 0–1 of a 4 × 2 fragment `C` are a
-dense region at offset 0, so the contract admits them as `C`. The pinned MMA path refuses this
-slice (`is_full_region`); the pinned WGMMA path does not. -/
+dense region at offset 0, so the contract admits them as `C`. Every pinned path that takes a
+fragment operand refuses this slice (`is_full_region`; the citations per path are in the module
+docstring of `VeriTile/TileLang/Ops/Gemm.lean`, WGMMA through its emitter), so the contract
+over-admits. -/
 theorem prefix_slice_admitted :
     (match (dense (.fragment cta) "C_local" [4, 2] .fp32).select
         [.range (some 0) (some 2), .range none none] with
