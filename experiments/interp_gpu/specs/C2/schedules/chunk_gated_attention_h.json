@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "chunk_gated_attention_h",
+    "lean": "VeriTile.Bench.Repairs.ChunkGatedAttention.NativeSource.hKernel",
+    "source": "bench/tritonbench_g/chunk_gated_attention/chunk_gated_attention.py::chunk_gated_abc_fwd_kernel_h"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "T": 4,
+    "K": 2,
+    "V": 2,
+    "BT": 2,
+    "BK": 2,
+    "BV": 2,
+    "NT": 2,
+    "PROGRAM_BASE": 0,
+    "GATEK": 1,
+    "USE_INITIAL_STATE": 1,
+    "STORE_FINAL_STATE": 1
+  },
+  "arguments": [
+    {
+      "parameter": "k",
+      "buffer": "k"
+    },
+    {
+      "parameter": "v",
+      "buffer": "v"
+    },
+    {
+      "parameter": "g",
+      "buffer": "g"
+    },
+    {
+      "parameter": "h",
+      "buffer": "h"
+    },
+    {
+      "parameter": "h0",
+      "buffer": "h0"
+    },
+    {
+      "parameter": "ht",
+      "buffer": "ht"
+    },
+    {
+      "parameter": "s_k_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_k_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_k_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_v_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_v_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_v_d",
+      "value": 1
+    },
+    {
+      "parameter": "s_h_h",
+      "value": 8
+    },
+    {
+      "parameter": "s_h_t",
+      "value": 2
+    },
+    {
+      "parameter": "s_h_d",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "k": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gated_attention_h-in-k.tensor"
+        },
+        "v": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gated_attention_h-in-v.tensor"
+        },
+        "g": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gated_attention_h-in-g.tensor"
+        },
+        "h0": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            2,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c2/chunk_gated_attention_h-in-h0.tensor"
+        }
+      },
+      "expected": {
+        "h": "tests/interp/fixtures/family_c2/chunk_gated_attention_h-out-h.tensor",
+        "ht": "tests/interp/fixtures/family_c2/chunk_gated_attention_h-out-ht.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "h",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "name": "ht",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        2,
+        2
+      ]
+    }
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "matmul_dequant_int4_unpack",
+    "lean": "VeriTile.Bench.TritonBenchG.MatmulDequantInt4.Body.dequantizeKernel",
+    "source": "bench/tritonbench_g/matmul_dequant_int4/matmul_dequant_int4.py::dequantize_kernel"
+  },
+  "grid": [
+    1,
+    1
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "BLOCK_SIZE_K": 64,
+    "BLOCK_SIZE_N": 32
+  },
+  "arguments": [
+    {
+      "parameter": "b_ptr",
+      "buffer": "b_ptr"
+    },
+    {
+      "parameter": "b_scale_ptr",
+      "buffer": "b_scale_ptr"
+    },
+    {
+      "parameter": "b_zp_ptr",
+      "buffer": "b_zp_ptr"
+    },
+    {
+      "parameter": "fpb_ptr",
+      "buffer": "fpb_ptr"
+    },
+    {
+      "parameter": "K",
+      "value": 16
+    },
+    {
+      "parameter": "N",
+      "value": 8
+    },
+    {
+      "parameter": "group_size",
+      "value": 8
+    },
+    {
+      "parameter": "stride_bk",
+      "value": 8
+    },
+    {
+      "parameter": "stride_bn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bsk",
+      "value": 8
+    },
+    {
+      "parameter": "stride_bsn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bzpk",
+      "value": 1
+    },
+    {
+      "parameter": "stride_bzpn",
+      "value": 1
+    },
+    {
+      "parameter": "stride_fpbk",
+      "value": 8
+    },
+    {
+      "parameter": "stride_fpbn",
+      "value": 1
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "b_ptr": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequant_int4_unpack-in-b_ptr.tensor"
+        },
+        "b_scale_ptr": {
+          "dtype": "fp32",
+          "shape": [
+            2,
+            8
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequant_int4_unpack-in-b_scale_ptr.tensor"
+        },
+        "b_zp_ptr": {
+          "dtype": "int32",
+          "shape": [
+            2,
+            1
+          ],
+          "file": "tests/interp/fixtures/family_b1/matmul_dequant_int4_unpack-in-b_zp_ptr.tensor"
+        }
+      },
+      "expected": {
+        "fpb_ptr": "tests/interp/fixtures/family_b1/matmul_dequant_int4_unpack-out-fpb_ptr.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "fpb_ptr",
+      "dtype": "fp32",
+      "shape": [
+        16,
+        8
+      ]
+    }
+  ]
+}

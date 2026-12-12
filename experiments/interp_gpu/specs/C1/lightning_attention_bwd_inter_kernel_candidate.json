@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "kernel": {
+    "name": "lightning_attention_bwd_inter_kernel_candidate",
+    "lean": "VeriTile.Bench.Repairs.LightningAttention.KernelOnly.interCandidateKernel",
+    "source": "bench/tritonbench_g/lightning_attention/lightning_attention.py::_bwd_inter_kernel_candidate"
+  },
+  "grid": [
+    2
+  ],
+  "launch": {
+    "carrier": "binary64"
+  },
+  "constexpr": {
+    "b": 1,
+    "h": 2,
+    "n": 3,
+    "d": 2,
+    "e": 2,
+    "BLOCK": 2,
+    "NUM_BLOCK": 2,
+    "CBLOCK": 1,
+    "NUM_CBLOCK": 2
+  },
+  "arguments": [
+    {
+      "parameter": "Q",
+      "buffer": "query"
+    },
+    {
+      "parameter": "K",
+      "buffer": "key"
+    },
+    {
+      "parameter": "V",
+      "buffer": "value"
+    },
+    {
+      "parameter": "DO",
+      "buffer": "incoming"
+    },
+    {
+      "parameter": "DQ",
+      "buffer": "queryGradient"
+    },
+    {
+      "parameter": "DK",
+      "buffer": "keyGradient"
+    },
+    {
+      "parameter": "DV",
+      "buffer": "valueGradient"
+    }
+  ],
+  "input_classes": [
+    {
+      "class": "boundary",
+      "inputs": {
+        "query": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-query.tensor"
+        },
+        "key": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-key.tensor"
+        },
+        "value": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-value.tensor"
+        },
+        "incoming": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-incoming.tensor"
+        },
+        "queryGradient": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-queryGradient.tensor"
+        },
+        "keyGradient": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-keyGradient.tensor"
+        },
+        "valueGradient": {
+          "dtype": "fp32",
+          "shape": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "file": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-in-valueGradient.tensor"
+        }
+      },
+      "expected": {
+        "queryGradient": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-out-queryGradient.tensor",
+        "keyGradient": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-out-keyGradient.tensor",
+        "valueGradient": "tests/interp/fixtures/family_c1/lightning_attention_bwd_inter_kernel_candidate-out-valueGradient.tensor"
+      }
+    }
+  ],
+  "output_buffers": [
+    {
+      "name": "queryGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "keyGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        2
+      ]
+    },
+    {
+      "name": "valueGradient",
+      "dtype": "fp32",
+      "shape": [
+        1,
+        2,
+        3,
+        2
+      ]
+    }
+  ]
+}
