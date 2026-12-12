@@ -45,6 +45,25 @@ def main():
                  "diag_ssm_triton_backward_complex", "fused_recurrent_hgrn_backward",
                  "fast_rope_embedding_backward", "rope_embedding_backward",
                  "rope_transform_backward", "rope_backward_transform_forward"}
+    secondary.update({
+        "chunk_gated_attention_h",
+        "chunk_gla_fwd_intra",
+        "chunk_gla_fwd_merge",
+        "chunk_gla_fwd_output",
+        "chunk_gla_fwd_split",
+        "chunk_linear_attn_bwd_dh",
+        "chunk_linear_attn_bwd_dqkv",
+        "chunk_linear_attn_fwd_o",
+        "chunk_retention_bwd_dh",
+        "chunk_retention_bwd_dqkv",
+        "chunk_retention_fwd_o",
+        "chunk_retention_ops_bwd_dh",
+        "chunk_retention_ops_bwd_dqkv",
+        "chunk_retention_ops_fwd_o",
+        "fused_recurrent_delta_backward",
+        "fused_recurrent_retention_backward",
+        "rotary_emb_nopad_cached",
+    })
     if missing := secondary - {path.stem for path in schedules}:
         raise SystemExit(f"Missing secondary launches: {sorted(missing)}")
     print(f"Family C2: {len(schedules)} further schedules", flush=True)

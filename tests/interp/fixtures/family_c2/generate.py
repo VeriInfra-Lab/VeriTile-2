@@ -517,6 +517,268 @@ def chunk_gla_simple():
         carrier)
 
 
+def gla_secondaries():
+    """Two complete diagonal blocks per head. Split writes two partials per score.
+    Each later launch consumes the FP32 values actually stored by its predecessor.
+    """
+    q, k, g = (values(32, seed, 0.25) for seed in range(3))
+    h, v = values(32, 3), values(16, 4)
+    shape, tile = [1, 2, 4, 4], [1, 2, 4, 2]
+
+    def scores(features):
+        result = []
+        for i in range(8):
+            for col in range(2):
+                j = i - i % 2 + col
+                result.append(0.0 if i < j else f32(0.5 * sum(
+                    q[i * 4 + d] * k[j * 4 + d] * math.exp(g[i * 4 + d] - g[j * 4 + d])
+                    for d in features)))
+        return result
+
+    parts = scores(range(2)) + scores(range(2, 4))
+    merged = [f32(x + y) for x, y in zip(parts[:16], parts[16:])]
+    out = []
+    for i in range(8):
+        for e in range(2):
+            carry = sum(0.5 * q[i * 4 + d] * math.exp(g[i * 4 + d]) * h[(i // 2 * 4 + d) * 2 + e]
+                        for d in range(4))
+            out.append(carry + sum(merged[i * 2 + j] * v[i // 2 * 4 + 2 * j + e]
+                                   for j in range(i % 2 + 1)))
+
+    def launch(stage, grid, constants, args, ins, outs):
+        fn = "chunk_gla_fwd_A_kernel_intra_sub_intra"
+        if stage == "output":
+            fn = "chunk_gla_fwd_kernel_o"
+        elif stage != "intra":
+            fn += "_" + stage
+        return case("chunk_gla_fwd", fn, "VeriTile.Bench.Repairs.ChunkGlaFwd." + stage + "OriginalKernel",
+                    grid, constants, args, ins, outs, "binary64", name="chunk_gla_fwd_" + stage)
+
+    args = ["q", "k", "g", "A", ("s_k_h", 16), ("s_k_t", 4), ("scale", 0.5)]
+    ins = {p: ("fp32", shape, x) for p, x in zip(("q", "k", "g"), (q, k, g))}
+    split = {"A": ("fp32", [2, 1, 2, 4, 2], parts)}
+    files = launch("intra", [2, 1, 2], dict(T=4, K=4, BT=2, BC=2, BK=4), args, ins,
+                   {"A": ("fp32", tile, scores(range(4)))})
+    files |= launch("split", [2, 2, 2], dict(T=4, K=4, BT=2, BC=2, BK=2, NC=1), args, ins, split)
+    files |= launch("merge", [2, 1, 2], dict(T=4, BT=2, BC=2, NK=2), ["A", "A2"], split,
+                    {"A2": ("fp32", tile, merged)})
+    strides = dict(s_k_h=16, s_k_t=4, s_v_h=8, s_v_t=2, s_h_h=16, s_h_t=2, scale=0.5)
+    files |= launch("output", [1, 2, 2], dict(T=4, K=4, V=2, BT=2, BK=2, BV=2),
+                    ["q", "v", "g", "h", "o", "A", *strides.items()],
+                    dict(q=ins["q"], v=("fp32", tile, v), g=ins["g"], h=("fp32", [1, 2, 8, 2], h),
+                         A=("fp32", tile, merged)), {"o": ("fp32", tile, out)})
+    return files
+
+
+def rotary_cached():
+    """Two query heads per key head. Four last-token positions permute all cache slots."""
+    q, k = values(32, 1), values(16, 2)
+    cos, sin = values(8, 3), values(8, 4)
+    table, lengths = [1, 0, 0, 1, 0, 1, 1, 0], [1, 4, 2, 3]
+
+    def rotate(xs, heads):
+        result = xs.copy()
+        for i in range(4):
+            for head in range(heads):
+                for d in range(2):
+                    a = 4 * (i * heads + head) + d
+                    c, s = cos[i * 2 + d], sin[i * 2 + d]
+                    result[a] = xs[a] * c - xs[a + 2] * s
+                    result[a + 2] = xs[a] * s + xs[a + 2] * c
+        return result
+
+    keys = rotate(k, 1)
+    cache = [None] * 16
+    for i, n in enumerate(lengths):
+        block, offset = divmod(n - 1, 2)
+        pos = 4 * (2 * table[i * 2 + block] + offset)
+        assert cache[pos] is None
+        cache[pos:pos + 4] = keys[4 * i:4 * i + 4]
+    strides = dict(q_token_stride=8, q_head_stride=4, k_token_stride=4, k_head_stride=4,
+                   head_dim_stride=1, cos_token_stride=2, cos_stride=1, sin_token_stride=2,
+                   sin_stride=1, cacheb_stride=8, cacheh_stride=8, cachebs_stride=4, cached_stride=1,
+                   bts_stride=2, btb_stride=1, block_size=2, q_total_tokens=4)
+    return case("rotary_emb_nopad", "fused_rotary_embedding_kernel_v2",
+                "VeriTile.Bench.Repairs.RotaryEmbNopad.Kernels.cachedKernel", [2, 4],
+                dict(Q_HEAD_NUM=2, K_HEAD_NUM=1, HEAD_DIM=4, BLOCK_PAIRS=2),
+                ["q", "k", "cos", "sin", "kv_cache", "BLOCK_TABLES", "context_lengths", *strides.items()],
+                dict(q=("fp32", [4, 2, 4], q), k=("fp32", [4, 1, 4], k), cos=("fp32", [4, 2], cos),
+                     sin=("fp32", [4, 2], sin), BLOCK_TABLES=("int64", [4, 2], table),
+                     context_lengths=("int64", [4], lengths)),
+                dict(q=("fp32", [4, 2, 4], rotate(q, 2)), kv_cache=("fp32", [2, 1, 2, 4], cache)),
+                "binary64", name="rotary_emb_nopad_cached")
+
+
+def recurrent_backward(delta):
+    """Forward state replay and reverse adjoints. Delta takes the saved value residual as v."""
+    shape, state = [1, 2, 3, 2], [1, 2, 2, 2]
+    q, k, v, do, beta = (values(12, seed, 0.5) for seed in range(5))
+    h0, dht = values(8, 7), values(8, 8)
+    dq, dk, dv, dbeta = ([0.0] * 12 for _ in range(4))
+    dh0 = []
+    for head in range(2):
+        decay = 1.0 if delta else 1 - 2 ** (-5 - head)
+        h = h0[head * 4:head * 4 + 4]
+        dh = dht[head * 4:head * 4 + 4]
+        for step in (2, 1, 0):
+            a = 6 * head + step * 2
+            for d in range(2):
+                for e in range(2):
+                    idx = 2 * d + e
+                    dh[idx] += 0.5 * q[a + d] * do[a + e]
+                    dk[a + d] += dh[idx] * v[a + e] * (beta[a + e] if delta else 1)
+                    dv[a + e] += dh[idx] * k[a + d]
+            if delta:
+                for e in range(2):
+                    dbeta[a + e] = dv[a + e] * v[a + e]
+                    dv[a + e] *= beta[a + e]
+                dh = [x - k[a + i // 2] * dv[a + i % 2] for i, x in enumerate(dh)]
+            else:
+                dh = [x * decay for x in dh]
+        dh0.extend(dh)
+        for step in range(3):
+            a = 6 * head + step * 2
+            for d in range(2):
+                for e in range(2):
+                    idx = 2 * d + e
+                    if delta:
+                        dk[a + d] -= dv[a + e] * h[idx]
+                    h[idx] = decay * h[idx] + k[a + d] * v[a + e] * (beta[a + e] if delta else 1)
+                    dq[a + d] += h[idx] * do[a + e] * 0.5
+    inputs = {p: ("fp32", shape, x) for p, x in zip(("q", "k", "v", "do"), (q, k, v, do))}
+    outputs = {p: ("fp32", [1, *shape], x) for p, x in zip(("dq", "dk", "dv"), (dq, dk, dv))}
+    if delta:
+        task, fn = "fused_recurrent_delta", "fused_recurrent_bwd_kernel"
+        ns = "FusedRecurrentDelta.Runtime"
+        inputs.update(beta=("fp32", shape, beta), dht=("fp32", state, dht), h0=("fp32", state, h0))
+        outputs.update(dh0=("fp32", state, dh0), dbeta=("fp32", [1, 1, *shape], dbeta))
+        args = "q k v beta dht dh0 do dq dk dv dbeta h0".split()
+        scalars = dict(s_qk_h=6, s_vo_h=6, NK=1, scale=0.5, B=1, H=2, T=3)
+        constants = dict(K=2, V=2, BK=2, BV=2, USE_INITIAL_STATE=1, IS_HEADWISE_BETA=1, USE_DH0=1, USE_DHT=1)
+    else:
+        task, fn = "fused_recurrent_retention", "fused_recurrent_retention_bwd_kernel"
+        ns = "FusedRecurrentRetention.Surface"
+        inputs.update(initial_state=("fp32", state, h0), d_final_state=("fp32", state, dht))
+        args = "q k v do dq dk dv initial_state d_final_state".split()
+        scalars = dict(s_do_b=12, s_do_h=6, s_do_t=2, s_do_d=1, s_df_b=8, s_df_h=4, s_df_k=2, s_df_v=1,
+                       s_qk_h=6, s_qk_t=2, s_qk_d=1, s_vo_h=6, s_vo_t=2, s_vo_d=1, B=1, H=2, T=3, scale=0.5)
+        constants = dict(BK=2, BV=2, DK=2, DV=2, USE_INITIAL_STATE=1, USE_FINAL_GRAD=1)
+    return case(task, fn, "VeriTile.Bench.Repairs." + ns + ".backwardKernel", [1, 1, 2], constants,
+                [*args, *scalars.items()], inputs, outputs, "binary64", name=task + "_backward")
+
+
+def gated_history():
+    """Key-side cumulative gates, two full chunks per head, both state ports enabled."""
+    k, v, g = (values(16, seed, 0.25) for seed in range(3))
+    h0, history, final = values(8, 3), [], []
+    for head in range(2):
+        h = h0[4 * head:4 * head + 4]
+        for chunk in range(2):
+            start = 8 * head + 4 * chunk
+            history.extend(h)
+            for d in range(2):
+                gn = g[start + 2 + d]
+                for e in range(2):
+                    h[2 * d + e] = h[2 * d + e] * math.exp(gn) + sum(
+                        k[i + d] * math.exp(gn - g[i + d]) * v[i + e] for i in (start, start + 2))
+        final.extend(h)
+    shape, state = [1, 2, 4, 2], [1, 2, 2, 2]
+    strides = dict(s_k_h=8, s_k_t=2, s_k_d=1, s_v_h=8, s_v_t=2, s_v_d=1, s_h_h=8, s_h_t=2, s_h_d=1)
+    return case("chunk_gated_attention", "chunk_gated_abc_fwd_kernel_h",
+                "VeriTile.Bench.Repairs.ChunkGatedAttention.NativeSource.hKernel", [2],
+                dict(T=4, K=2, V=2, BT=2, BK=2, BV=2, NT=2, PROGRAM_BASE=0,
+                     GATEK=1, USE_INITIAL_STATE=1, STORE_FINAL_STATE=1),
+                ["k", "v", "g", "h", "h0", "ht", *strides.items()],
+                dict(k=("fp32", shape, k), v=("fp32", shape, v), g=("fp32", shape, g), h0=("fp32", state, h0)),
+                dict(h=("fp32", shape, history), ht=("fp32", state, final)),
+                "binary64", name="chunk_gated_attention_h")
+
+
+def chunk_secondaries(task):
+    """Two short chunks, including a one-step tail, in each of two heads.
+    The reverse pass saves the adjoint *before* propagating across a chunk.
+    """
+    linear, ops = task == "chunk_linear_attn", task == "chunk_retention_ops"
+    shape, history, state = [1, 2, 3, 2], [1, 2, 4, 2], [1, 2, 2, 2]
+    q, k, v, do = (values(12, seed, 0.5) for seed in range(4))
+    h, terminal = values(16, 4), values(8, 5)
+    dh, initial = [0.0] * 16, [0.0] * 8
+    o, dq, dk, dv = ([0.0] * 12 for _ in range(4))
+    for head in range(2):
+        decay = 1.0 if linear else 1 - 2 ** (-5 - head)
+        carry = terminal[4 * head:4 * head + 4]
+        for chunk in (1, 0):
+            off = 8 * head + 4 * chunk
+            dh[off:off + 4] = list(map(f32, carry))  # Re-read by the separate dqkv launch.
+            length = 1 if chunk else 2
+            carry = [x * decay ** length for x in carry]
+            start = 6 * head + 4 * chunk
+            for i in range(length):
+                a = start + i * 2
+                left, right = 0.5 * decay ** (i + 1), decay ** (length - 1 - i)
+                for d in range(2):
+                    for e in range(2):
+                        idx = off + 2 * d + e
+                        carry[2 * d + e] += left * q[a + d] * do[a + e]
+                        o[a + e] += left * q[a + d] * h[idx]
+                        dq[a + d] += left * do[a + e] * h[idx]
+                        dk[a + d] += right * v[a + e] * dh[idx]
+                        dv[a + e] += right * k[a + d] * dh[idx]
+                for j in range(i + 1):
+                    b = start + 2 * j
+                    factor = 0.5 * decay ** (i - j)
+                    score = factor * sum(q[a + d] * k[b + d] for d in range(2))
+                    ds = factor * sum(do[a + e] * v[b + e] for e in range(2))
+                    for d in range(2):
+                        o[a + d] += score * v[b + d]
+                        dq[a + d] += ds * k[b + d]
+                        dk[b + d] += ds * q[a + d]
+                        dv[b + d] += score * do[a + d]
+        initial[4 * head:4 * head + 4] = carry
+
+    labels = dict(q="query", k="key", v="value", h="history", o="output", do="incoming",
+                  dh="historyGradient", dht="terminalGradient", dh0="initialGradient",
+                  dq="queryGradient", dk="keyGradient", dv="valuePartials")
+    ns = ("ChunkLinearAttn" if linear else "ChunkRetentionOps.Whole001.Source" if ops
+          else "ChunkRetention.Whole001.Kernels")
+    strides = [("s_qk_h", 6), ("s_qk_t", 2), ("s_qk_d", 1), ("s_vo_h", 6), ("s_vo_t", 2),
+               ("s_vo_d", 1), ("s_h_h", 8), ("s_h_t", 2), ("scale", 0.5)]
+    dims = {**({} if linear else {"H": 2}), "T": 3, "K": 2, "V": 2, "BT": 2, "BK": 2, "BV": 2}
+
+    def launch(suffix, kernel, params, ins, outs, **extra):
+        def ports(data):
+            return {labels[p] if linear else p: ("fp32", dims, vals) for p, (dims, vals) in data.items()}
+        name = task + "_" + suffix
+        fn = ("chunk_linear_attn" if linear else "chunk_retention") + "_" + suffix.replace("_", "_kernel_")
+        args = [labels[p] if linear else p for p in params]
+        files = case(task, fn, "VeriTile.Bench.Repairs." + ns + "." + kernel + "Kernel",
+                     [1, 1 if suffix == "bwd_dh" else 2, 2], {**dims, **extra}, [*args, *strides],
+                     ports(ins), ports(outs), "binary64", name=name)
+        if linear:
+            path = SPECS / "schedules" / (name + ".json")
+            spec = json.loads(files[path])
+            for arg, param in zip(spec["arguments"], params):
+                arg["parameter"] = param
+            files[path] = (json.dumps(spec, indent=2) + "\n").encode()
+        return files
+
+    base = dict(q=(shape, q), k=(shape, k), v=(shape, v), h=(history, h))
+    files = launch("fwd_o", "forwardO", [*base, "o"], base, dict(o=(shape, o)))
+    dt = "dht" if linear else "d_ht"
+    inputs = {"q": (shape, q), "do": (shape, do), dt: (state, terminal)}
+    outputs = {"dh": (history, dh)}
+    flags = {"USE_FINAL_GRADIENT" if linear else "USE_FINAL_GRAD": 1}
+    if linear or ops:
+        outputs["dh0" if linear else "d_h0"] = (state, initial)
+        flags["STORE_INITIAL_GRADIENT" if linear else "STORE_INITIAL_GRAD"] = 1
+    files |= launch("bwd_dh", "backwardH", ["q", "do", "dh", dt, *list(outputs)[1:]],
+                    inputs, outputs, NT=2, **flags)
+    inputs = dict(**base, do=(shape, do), dh=(history, dh))
+    files |= launch("bwd_dqkv", "backwardQKV", [*inputs, "dq", "dk", "dv"], inputs,
+                    dict(dq=(shape, dq), dk=(shape, dk), dv=([1, *shape], dv)), NT=2)
+    return files
+
+
 def chunk_linear_attn():
     """`chunk_linear_attn_fwd_kernel_h` (host: BT = 64, BK/BV = min(64, next_pow2)): grid
     (NK, NV, B * H); T = 80 leaves a 16-row tail chunk, K = V = 65 give two 64-wide blocks per
@@ -1684,6 +1946,13 @@ def main():
     fixtures = {}
     for task in TASKS:
         fixtures |= task()
+    for task in ("chunk_linear_attn", "chunk_retention", "chunk_retention_ops"):
+        fixtures |= chunk_secondaries(task)
+    fixtures |= gla_secondaries()
+    fixtures |= rotary_cached()
+    fixtures |= gated_history()
+    for delta in (False, True):
+        fixtures |= recurrent_backward(delta)
     fixtures |= fused_recurrent_hgrn(backward=True)
     for pair in ((False, True), (True, False), (True, True)):
         fixtures |= diag_ssm_secondary(*pair)
