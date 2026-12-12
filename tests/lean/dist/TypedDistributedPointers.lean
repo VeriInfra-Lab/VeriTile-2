@@ -215,6 +215,36 @@ example (src dst other : RegionName) : Body := with_triton_signature plainAbi in
 }
 
 #axiomsClean plainAliasZero
+-- #1534 refusal 3 (D3 L281-L286, non-repair N1): `alias + n - 1` over a
+-- product with the rank count is refused, since a Nat lowering would stop at
+-- `alias + 0` where Triton reads `alias - 1`; with `n` cast to int32 it is the
+-- signed subtraction Triton performs.
+private def countAbi : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32)]
+  constexpr := ["E"]
+
+private def countCast (src dst : RegionName) (E : Nat) : Body := with_triton_signature countAbi in triton {
+  n = dl.num_ranks() * E
+  a = src + n
+  tl.store(dst, tl.load(a + (tl.cast(n, tl.int32) - 1)))
+}
+
+/-- error: TritonDist: compound program-index subtraction requires an explicit signed cast -/
+#guard_msgs in
+example (src dst : RegionName) (E : Nat) : Body := with_triton_signature countAbi in triton {
+  n = dl.num_ranks() * E
+  a = src + n
+  tl.store(dst, tl.load(a + n - 1))
+}
+
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src dst : RegionName) (E : Nat) : Body := with_triton_signature countAbi in triton {
+  n = dl.num_ranks() * E
+  a = src + n
+  tl.store(dst, tl.load(a + (n - 1)))
+}
+
 #axiomsClean aliasReadback
 #axiomsClean peerOffsetReadback
 #axiomsClean tokenAndPeer

@@ -1,6 +1,6 @@
 # Source: ByteDance-Seed/Triton-distributed@7908e4ea9010bb2238f9f05b28c904fd4b71c60a python/triton_dist/kernels/nvidia/all_to_all_vdev_2d_offset_inter_node.py:1-611
 # Licence: MIT
-# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py)
+# Changes: patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol (owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its reader with put, quiet and signal, the reader waits on its own words and reads its own memory, host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted (owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); non-repair change N1: an explicit int32 cast of nsplits at L281-286 for the front end (#1534)
 ################################################################################
 #
 # Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
@@ -278,11 +278,11 @@ def all_to_all_v_2d_inter_node_kernel(
         )
         __syncthreads()
         if thread_idx == 0:
-            num_send_tokens = ld(in_offsets + nsplits - 1, scope='gpu', semantic='acquire') + ld(
-                in_splits + nsplits - 1, scope='gpu', semantic='acquire')
+            num_send_tokens = ld(in_offsets + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                in_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
             num_send_tokens = tl.cast(num_send_tokens, tl.int32)
-            num_recv_tokens = ld(out_source_offset + nsplits - 1, scope='gpu', semantic='acquire') + ld(
-                out_splits + nsplits - 1, scope='gpu', semantic='acquire')
+            num_recv_tokens = ld(out_source_offset + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire') + ld(
+                out_splits + (tl.cast(nsplits, tl.int32) - 1), scope='gpu', semantic='acquire')
             num_recv_tokens = tl.cast(num_recv_tokens, tl.int32)
             st(send_recv_num_tokens + stage * 2, num_send_tokens, scope='gpu', semantic='release')
             st(send_recv_num_tokens + stage * 2 + 1, num_recv_tokens, scope='gpu', semantic='release')

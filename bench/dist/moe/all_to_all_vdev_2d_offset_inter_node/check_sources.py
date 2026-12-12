@@ -385,18 +385,34 @@ REPAIRS = [
          "    data_elem = (nnodes + 1 + world_size) * max_recv_elem_per_rank  # transfer(nnodes) + send(1) + forward(world_size)\n")]),
 ]
 HOST = {"H1", "H2"}
+# Non-repair changes: front-end spellings that fix no defect and leave the
+# program unchanged. Listed apart from C1-C15/H1-H2, applied after them.
+CAST = "(tl.cast(nsplits, tl.int32) - 1)"
+NON_REPAIRS = [
+    # N1 (#1534 refusal 3, coordinator decision 3c): the front end lowers
+    # program-index arithmetic in Nat and refuses `p + nsplits - 1` (L281-286).
+    # `nsplits` is already int32 in Triton, so the explicit cast changes no
+    # value; it selects the existing signed-cast lowering, under which
+    # `nsplits = 0` reads `p - 1` as in Triton instead of `p + 0`.
+    ("N1", "L281-286", [
+        ("ld(in_offsets + nsplits - 1, ", f"ld(in_offsets + {CAST}, "),
+        ("in_splits + nsplits - 1, ", f"in_splits + {CAST}, "),
+        ("ld(out_source_offset + nsplits - 1, ", f"ld(out_source_offset + {CAST}, "),
+        ("out_splits + nsplits - 1, ", f"out_splits + {CAST}, ")]),
+]
 FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) and the relay-forwarding protocol "
                  "(owner decision 2026-12-10 (9) items 6-7): issuer quiet before the grid rendezvous and the signals, "
                  "SHMEM-family waits, signal words zeroed with signal_op SET, the relay forwards each split to its "
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
-                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py)")
-FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 in check_sources.py); "
+                 "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); "
+                 "non-repair change N1: an explicit int32 cast of nsplits at L281-286 for the front end (#1534)")
+FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repair N1 in check_sources.py); "
                          "the two pinned callees bound as checked procedures")
 
 
 def apply_repairs(text, skip=None, host=True):
-    for name, _, pairs in REPAIRS:
+    for name, _, pairs in REPAIRS + NON_REPAIRS:
         if name == skip or (name in HOST and not host):
             continue
         for old, new in pairs:
@@ -661,13 +677,18 @@ def repair_controls(original, fixed, fixture, fixed_fixture, lean):
         text = body.replace(QUIET + site, read + QUIET + site, 1)
         if text == body or not rejected(lambda: verify_repair_semantics(text), "metadata used before"):
             raise AssertionError(f"P8 control accepted: {read.strip()}")
+    # N1 reverted at one site: the exact-diff check refuses the file.
+    uncast = fixed.replace(f"ld(in_offsets + {CAST}, ", "ld(in_offsets + nsplits - 1, ", 1)
+    if uncast == fixed or not rejected(lambda: verify_fixed(original, uncast, fixture, fixed_fixture, lean),
+                                       "listed repairs"):
+        raise AssertionError("N1 reverted was accepted")
     stray = fixed.replace("num_push_pids = num_pid - 1", "num_push_pids = num_pid", 1)
     short = fixed_fixture.replace(QUIET + GRID + "    if pid == 0:\n", GRID + "    if pid == 0:\n", 1)
     if (stray == fixed or short == fixed_fixture
             or not rejected(lambda: verify_fixed(original, stray, fixture, fixed_fixture, lean), "listed repairs")
             or not rejected(lambda: verify_fixed(original, fixed, fixture, short, lean), "quotation differs")):
         raise AssertionError("unlisted source edit or incomplete quotation was accepted")
-    return len(REPAIRS) + len(mutations) + 2 + len(controls) + 2
+    return len(REPAIRS) + len(mutations) + 2 + len(controls) + 2 + len(NON_REPAIRS)
 
 
 def main():
@@ -704,8 +725,11 @@ def main():
           f"SHMEM-family waits, signal words zeroed by SET, the relay forwards after its own wait, the reader waits "
           f"on its own words and reads its own memory, metadata read only after the wait (P8); host buffers grown; "
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
+    print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
+          + "; ".join(f"{name} ({where})" for name, where, _ in NON_REPAIRS)
+          + " = explicit int32 cast of nsplits in `p + nsplits - 1` for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
-          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7).")
+          f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 reverted).")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
           "every repair site follows it.")
 
