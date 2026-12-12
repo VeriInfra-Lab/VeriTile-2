@@ -221,4 +221,50 @@ def elaborate : TermElab := fun stx expected => do
     `(let $name:ident : Nat := $value:term; $body:term)
   elabTerm (← specializeRanges ids [] term.raw) expected
 
+/-- `x = p` for a pointer parameter `p`, at any depth. -/
+private partial def bareAliases (ptrs : List Name) (raw : Syntax) : MacroM (Syntax × Bool) := do
+  if let `(tritonStmt| $x:ident = $src:ident) := raw then
+    if ptrs.contains src.getId.eraseMacroScopes then
+      return ((← `(tritonStmt| $x:ident = $src:ident + 0)).raw, Bool.true)
+  let mut changed := Bool.false
+  let mut args := #[]
+  for a in raw.getArgs do
+    let (a, c) ← bareAliases ptrs a
+    args := args.push a
+    changed := changed || c
+  return (raw.setArgs args, changed)
+
+/-- #1534 §5 item 4: a plain alias `x = p` of a pointer parameter is a pointer,
+as in Triton. Without a peer address the adapter above does not run, and the
+base expander reads the bare region as a natural scalar (`tl.load pointer:
+dtype mismatch` at the first load through `x`). Spell it in the zero
+element-offset pointer form, then elaborate as before. Such a body could not
+elaborate before, so no accepted body changes. -/
+@[term_elab VeriTile.Triton.DSL.CallSignature.withSignature]
+def elaborateBareAliases : TermElab := fun stx expected => do
+  let some goal := expected | throwUnsupportedSyntax
+  unless (← whnf goal).isConstOf ``Body do throwUnsupportedSyntax
+  let raw := stx.getArgs.back!
+  let .ok source := RawSourceText.normalize raw.getAtomVal | throwUnsupportedSyntax
+  let parserEnv := Parser.parserExtension.activateScoped (← getEnv) `VeriTile.Dist.Frontend.TritonDist.TypedPointers
+  let .ok parsed := Parser.runParserCategory parserEnv `term ("triton {\n" ++ source ++ "\n}")
+    | throwUnsupportedSyntax
+  -- Bodies the adapter above takes keep its typed zero, and source
+  -- dtype/constexpr queries are resolved first, as there.
+  if containsCall parsed || (parsed.find? (fun s => (operand? s).isSome || s.isOfKind ``annexFence)).isSome then
+    throwUnsupportedSyntax
+  let `(triton { $stmts:tritonStmt* }) := parsed | throwUnsupportedSyntax
+  let sig ← instantiateMVars (← elabTermEnsuringType stx[1] (mkConst ``Triton.CallSignature))
+  let ptrs := (← bindings dtypeValue (← mkAppM ``Triton.CallSignature.pointers #[sig])).map (Name.mkSimple ·.1)
+  let mut changed := Bool.false
+  let mut lowered := #[]
+  for s in stmts do
+    let (s, c) ← liftMacroM <| bareAliases ptrs s.raw
+    lowered := lowered.push s
+    changed := changed || c
+  unless changed do throwUnsupportedSyntax
+  let source := String.intercalate "\n" (lowered.toList.map PythonFullConstructors.render)
+  let replacement := Syntax.atom raw.getHeadInfo ("{\n" ++ source ++ "\n}")
+  elabTerm (stx.setArgs (stx.getArgs.set! (stx.getArgs.size - 1) replacement)) expected
+
 end VeriTile.Dist.Frontend.TritonDist.TypedPointers

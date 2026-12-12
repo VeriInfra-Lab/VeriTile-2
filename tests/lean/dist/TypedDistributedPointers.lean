@@ -178,6 +178,43 @@ run_cmd do
   let binding ← `(tritonStmt| later : tl.constexpr = 4)
   let _ ← liftMacroM <| RawPython.prepareConstants [] [call, binding]
 
+-- #1534 §5 item 4 (D3 L126-L135): in a body without a peer address, a plain
+-- alias of a pointer parameter is that pointer, also after the parameter's
+-- own name is rebound (D3 L131, L133).
+private def plainAbi : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32), ("other", .i32)]
+
+private def plainAlias (src dst other : RegionName) : Body := with_triton_signature plainAbi in triton {
+  r = dl.rank()
+  pid = tl.program_id(0)
+  x = src
+  y = other
+  other = dst + 1
+  tl.store(other + pid, tl.load(x + pid) + tl.load(y + pid))
+}
+
+/-- The alias elaborates as its zero element-offset spelling. -/
+theorem plainAliasZero (src dst other : RegionName) : plainAlias src dst other =
+    (with_triton_signature plainAbi in triton {
+      r = dl.rank()
+      pid = tl.program_id(0)
+      x = src + 0
+      y = other + 0
+      other = dst + 1
+      tl.store(other + pid, tl.load(x + pid) + tl.load(y + pid))
+    } : Body) := rfl
+
+-- An alias of a scalar stays a scalar.
+/-- error: tl.load pointer: dtype mismatch -/
+#guard_msgs in
+example (src dst other : RegionName) : Body := with_triton_signature plainAbi in triton {
+  r = dl.rank()
+  pid = tl.program_id(0)
+  c = pid
+  tl.store(dst + pid, tl.load(c + pid))
+}
+
+#axiomsClean plainAliasZero
 #axiomsClean aliasReadback
 #axiomsClean peerOffsetReadback
 #axiomsClean tokenAndPeer
