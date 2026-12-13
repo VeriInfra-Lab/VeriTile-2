@@ -30,7 +30,15 @@ Semantics and erasure:
   unconditionally when `cfg.enable = false`.
 * Over grid-level execution `runGrid`, erasing `T.use_swizzle` preserves the result
   unconditionally when `enable = false`, and under `BlockIndependent` (or `DisjointFootprints`)
-  when `enable = true`. Without block independence, swizzling changes the final state. -/
+  when `enable = true`. Without block independence, swizzling can change the final state
+  (e.g. the negative witness in the tests).
+* **Placement premise:** CUDA/HIP codegen shadows `blockIdx` only for the body of the
+  `threadblock_swizzle_pattern` attribute (`VisitStmt(op->body)`). Because `runGrid` passes a
+  single swizzled coordinate `b` to every call of a block and `eraseUseSwizzle_runGrid_ofCall`
+  takes a single `cfg`, this model is faithful when the kernel has one `T.use_swizzle` call and
+  that call precedes every statement that reads `bx` or `by` (all four `fusedmoe` sites at
+  `examples/fusedmoe/example_fusedmoe_tilelang.py` L55, L80, L153, L198 satisfy this, with only
+  allocations preceding the call). -/
 namespace VeriTile.TileLang.UseSwizzle
 
 open VeriTile.TileLang
