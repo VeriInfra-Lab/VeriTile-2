@@ -411,6 +411,17 @@ ownership and the actor rosters on every prefix from any initial memory.
 The 128 K11 lanes of each CTA and the four world proxies use distinct
 rosters. A K13 reader above PID 16 is also exercised by the client.
 
+[Producer](Proofs/HostShardMarkers.lean) identifies every writer of each
+private stream marker. These words start at zero, and every write to them
+extends the corresponding release sequence. [Stream.handoff](Proofs/HostShardHandoff.lean)
+checks the cross-program edge in every prefix. For each actual local
+marker acquire at its specified threshold, each required producer has
+an earlier release with signed HB to the acquire for every payload cell.
+For the K11 joins, the count in the memory word equals the number of
+logged releases. No lane can publish twice, so a wait at 128 covers all
+128 distinct participants. This uses release sequences under the signed
+reads-from rule. It adds no counting rule.
+
 The new launch inherits WholeGrid's `.ownRank` reach. K11 system-scope
 atomics coordinate the local scatter. Each delivered K12 payload is read
 at its destination PE. No claim relies on a third PE reading delivered
@@ -426,10 +437,14 @@ The [client](../../../../tests/lean/dist/Tutorial06HostStream.lean) uses
 K14 at 2 × 3 and K13 at 257 × 65. With contributions 1, 2, 3 and 4
 and reverse K12 order, it checks the old launch's completed observations
 10 and 7 at rank 3, as well as the new launch's early two-sender prefix.
-Changing the K12 threshold from 1 to 0 breaks the first-cut check.
+On the ordered launch the client also schedules lane 127 before its
+scatter producer. Its wait actually fires after the producer publishes,
+with HB from history index 2 to index 3. Changing the K12 threshold from
+1 to 0 breaks the first-cut check. Lowering the K11 return threshold
+from 128 to 127 breaks the all-participants result.
 Run `lake build tests.lean.dist.Tutorial06HostStream`.
 
 DRF, no faults, completion from every prefix and S7
-on every completion of **Stream.launch** remain open. In particular the
-event projections alone do not prove a completing run or a cross-program
-HB chain. No signed result or ledger classification changes.
+on every completion of **Stream.launch** remain open. The private-marker edges do
+not by themselves connect the native cross-rank flags or the deliveries
+to all payload consumers, or establish a completing run. No signed result or ledger classification changes.

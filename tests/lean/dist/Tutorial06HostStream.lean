@@ -1,5 +1,5 @@
 import bench.dist.tutorials.T06.Proofs.HostShardStale
-import bench.dist.tutorials.T06.Proofs.HostShardStreamSound
+import bench.dist.tutorials.T06.Proofs.HostShardHandoff
 import tests.lean.dist.FetchAddObservation
 
 /-! Non-vacuous #1612 witnesses, for both actual dispatch geometries. -/
@@ -76,6 +76,7 @@ def Guard (g : Shape) : Prop :=
   let s := (HostShard.Stream.launch g).initial (HostShard.Stream.boot g tensorWords bf16ZeroAmbient)
   let t := HostShard.Stream.blocked (HostShard.Stream.blocked s 3) 2
   SoundLaunch (HostShard.Stream.launch g) ∧
+    HostShard.Stream.Interleaved g tensorWords bf16ZeroAmbient 3 127 ∧
     Run (HostShard.Stream.launch g) s [.agent (Shard.sender 3),.agent (Shard.sender 2)] t ∧
     t.pending = [] ∧
     (¬ ∃ v, step (HostShard.Stream.launch g) t (.agent (Shard.sender 2)) v) ∧
@@ -84,12 +85,14 @@ def Guard (g : Shape) : Prop :=
 theorem flat :
     Both ⟨Bool.false,2,3,putCellWrites⟩ (⟨1,by decide⟩,⟨2,by decide⟩) ∧
       Guard ⟨Bool.false,2,3,putCellWrites⟩ :=
-  ⟨both _ _, HostShard.Stream.sound _, HostShard.Stream.waiting_pair _ _ _ _ _ (by decide)⟩
+  ⟨both _ _, HostShard.Stream.sound _, HostShard.Stream.interleaved _ _ _ _ _,
+    HostShard.Stream.waiting_pair _ _ _ _ _ (by decide)⟩
 
 theorem tiled :
     Both ⟨Bool.true,257,65,putCellWrites⟩ (⟨256,by decide⟩,⟨64,by decide⟩) ∧
       Guard ⟨Bool.true,257,65,putCellWrites⟩ :=
-  ⟨both _ _, HostShard.Stream.sound _, HostShard.Stream.waiting_pair _ _ _ _ _ (by decide)⟩
+  ⟨both _ _, HostShard.Stream.sound _, HostShard.Stream.interleaved _ _ _ _ _,
+    HostShard.Stream.waiting_pair _ _ _ _ _ (by decide)⟩
 
 /-- The new stream roles must not displace a K13 tile above the flat grid. -/
 theorem beyond16 :
@@ -100,6 +103,20 @@ theorem beyond16 :
       g.suffix.program (ShardReaders.actor 3 17) :=
   ⟨HostShard.Stream.sound _,HostShard.Stream.reader _ _ _ (by decide) (by decide)⟩
 
+/-- Every K11 lane must publish before even the first reduction can
+acquire the per-rank stream join. The history is that of the actual launch. -/
+theorem return_join (g : Shape) (r : Fin 4) (t : Fin 128) {cs f j}
+    (run : Run (HostShard.Stream.launch g)
+      ((HostShard.Stream.launch g).initial (HostShard.Stream.boot g tensorWords bf16ZeroAmbient)) cs f)
+    (hit : (f.history[j]? >>= Occurrence.event?) = some (HostShard.Stream.reduce g r,
+      (FullHost.acqEm (HostShard.Stream.reduce g r) (FullHost.k11Done r 0) 128).event)) :
+    ∃ i, (f.history[i]? >>= Occurrence.event?) = some (FullHost.k11Lane r 0 t,
+      (FullHost.relEm (FullHost.k11Lane r 0 t) (FullHost.k11Done r 0)).event) ∧
+      ∀ q, HB (HostShard.Stream.launch g) f.history q i j :=
+  HostShard.Stream.handoff run (.returned r 0 t) rfl hit
+
+#axiomsClean return_join
+#print_trust_assumptions return_join
 #axiomsClean beyond16
 #print_trust_assumptions beyond16
 #axiomsClean ref_ten
