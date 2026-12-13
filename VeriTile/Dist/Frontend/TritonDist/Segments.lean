@@ -1488,18 +1488,46 @@ private partial def trimReplay (input : Array Syntax) (needed : List Name := [])
       live := (live ++ sourceNames raw).eraseDups
   return (out.reverse,live)
 
-/-- Names read before a local binding in an explicit region. Local temporaries
-may be reused in the next source region without transmitting a lane register. -/
-private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List Name := Id.run do
+/-- The names a block reads before binding them, and the names bound after it.
+A `range` loop reads its header and checks its body with the index bound; a
+binding in the body does not escape the loop. An `if` reads its condition and
+checks each arm separately; a name bound on both arms of an if/else (a lowered
+`x = a if c else b`) is bound after it. Any other statement that is a plain
+`x = …` reads its right-hand side and binds `x`; every remaining statement
+reads all of its names. -/
+private partial def freeScoped (stmts : List Syntax) (initial : List Name) : List Name × List Name := Id.run do
   let mut bound := initial
   let mut free := []
-  for stmt in inner do
-    match stmt with
-    | `(tritonStmt| $name:ident = $rhs:tritonExpr) =>
-      free := free ++ (sourceNames rhs.raw).filter (!bound.contains ·)
-      bound := name.getId :: bound
-    | _ => free := free ++ (sourceNames stmt.raw).filter (!bound.contains ·)
-  return free.eraseDups
+  for raw in stmts do
+    if let some (i, _, header, body) := rangeLoop? raw then
+      free := free ++ (header.toList.flatMap (sourceNames ·.raw)).filter (!bound.contains ·)
+      free := free ++ (freeScoped body.toList (i :: bound)).1
+    else if let some cond := branchCondition? raw then
+      free := free ++ (sourceNames cond.raw).filter (!bound.contains ·)
+      let results := (arms raw).map fun arm => freeScoped arm.toList bound
+      for r in results do free := free ++ r.1
+      if results.size == 2 then
+        bound := (results[0]!.2.filter results[1]!.2.contains) ++ bound
+    else match (⟨raw⟩ : TritonStmt) with
+      | `(tritonStmt| $name:ident = $rhs:tritonExpr) =>
+        free := free ++ (sourceNames rhs.raw).filter (!bound.contains ·)
+        bound := name.getId :: bound
+      | _ =>
+        let args := raw.getArgs
+        match args.findIdx? (fun a => a.isAtom && a.getAtomVal.trimAscii.toString == "=") with
+        | some k =>
+          let lhs := (args.extract 0 k).filterMap fun a => if a.isIdent then some a.getId else none
+          if k > 0 && lhs.size == k then
+            free := free ++ ((args.extract (k+1) args.size).toList.flatMap sourceNames).filter (!bound.contains ·)
+            bound := lhs.toList ++ bound
+          else free := free ++ (sourceNames raw).filter (!bound.contains ·)
+        | none => free := free ++ (sourceNames raw).filter (!bound.contains ·)
+  return (free, bound)
+
+/-- Names read before a local binding in an explicit region. Local temporaries
+may be reused in the next source region without transmitting a lane register. -/
+private def freeInputs (inner : Array TritonStmt) (initial : List Name) : List Name :=
+  (freeScoped (inner.toList.map (·.raw)) initial).1.eraseDups
 
 private partial def expandCas (root : String) (raw : Syntax) : StateT Nat TermElabM Syntax := do
   if raw.isOfKind ``commonStmt then

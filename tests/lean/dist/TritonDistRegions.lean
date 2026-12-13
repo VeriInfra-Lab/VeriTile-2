@@ -898,6 +898,81 @@ example (p flag : RegionName) : Body := triton {
   with dl.simt_exec_region() as (lane, size) { st(p + lane, index_base) }
 }
 
+/-! D3 refusal inventory row 3 (#1534): a region in a launch-bounded loop is
+checked a second time from the loop's end flow, where every name the region
+wrote is CTA data. A local bound on both arms of an if/else (the lowered
+`val = a if c else b` of a lane callee), or inside a loop body before its use,
+is not a region input. -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      if lane < 3 { val = rank } else { val = 0 }
+      st(p + lane, val)
+      for k in range(2) {
+        w = rank + k
+        st(p + lane + k, w)
+      }
+    }
+  }
+}
+
+-- The local is CTA memory read before the region binds it.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  val = tl.load(p)
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      st(p + lane, val)
+      if lane < 3 { val = rank } else { val = 0 }
+    }
+  }
+}
+
+-- Bound on one arm only, the earlier trip's register reaches the store.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      if lane < 3 { val = rank }
+      st(p + lane, val)
+    }
+  }
+}
+
+-- A binding inside an inner loop body does not escape it.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  rank = dl.rank()
+  for nid in range(2) {
+    with dl.simt_exec_region() as (lane, size) {
+      for k in range(2) { w = rank + k }
+      st(p + lane, w)
+    }
+  }
+}
+
+-- An inner loop header reads CTA memory.
+/-- error: TritonDist: region input depends on CTA memory or an event -/
+#guard_msgs in
+example (p : RegionName) : Body := triton {
+  tl.region p = tl.int32
+  loaded = tl.load(p)
+  with dl.simt_exec_region() as (lane, size) {
+    for k in range(loaded) { st(p + lane + k, 1) }
+  }
+}
+
 /-- The 1-D source has a scalar alias for the lane. Its other CTA path
 issues the complete signal-carrying put. -/
 private def k3 (p flag : RegionName) (bytes world rank value : Nat) : Body := triton {
