@@ -43,9 +43,9 @@ SIGNED = {"### A17 `t08_reset_before_peer_write`":
               "92158a2cc9afe7b7adb475e5ca63e0c5f9d0ecc3b4efda055d786536d8c9fb3a",
           # D4 (#187): pinned at the text put to the owner for signature (owner condition, 2026-12-13).
           "### A21 `d4_ring_signal_fence_cumulative`":
-              "5b0be521ef80219cfba6bb83e039797ad182bfd4e215f69221b2647dcf4bcb69",
+              "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
           "### A22 `d4_ring_signal_wait_acquire`":
-              "1d75dbb879efc072dbbafa9735b78aa48f645e3fa58a76724b2c59ac30123677"}
+              "b721b8d2c941ad4c8fefd9a14fd22d80597ee38eb63e55080406e785e301176a"}
 
 # A top-level command starts a line, after any indentation (Lean accepts an
 # indented declaration), with one of these; any other line (`|` arms, `where`,
