@@ -387,5 +387,121 @@ class HostedSkip(unittest.TestCase):
         self.assertEqual(builds, [['lake', 'build', 'VeriTileStaging', 'veritile-run', 'InterpFamilyA1', 'bench.Small']])
         self.assertIn('[skip]   signed module bench.Top (imports bench.Big)', out.getvalue())
 
+    def test_hosted_skip_closure_tracks_listed_skipped_and_transitive_imports(self):
+        # Extend the fixture: bench.Big imports bench.Deep -> VeriTile.Core, bench.Top also imports
+        # bench.Side, and unskipped bench.Small imports bench.Helper.
+        for module, text in (
+            ('VeriTile.Core', 'import Mathlib\ntheorem c : True := trivial\n'),
+            ('bench.Deep', 'import Mathlib\nimport VeriTile.Core\ntheorem d : True := trivial\n'),
+            ('bench.Big', 'import Mathlib\nimport bench.Deep\ntheorem t : True := trivial\n'),
+            ('bench.Side', 'import Mathlib\ntheorem s : True := trivial\n'),
+            ('bench.Top', 'module\nimport bench.Mid\nimport bench.Side\nimport Lean\ntheorem t : True := trivial\n'),
+            ('bench.Helper', 'import Mathlib\ntheorem h : True := trivial\n'),
+            ('bench.Small', 'import bench.Helper\ntheorem t : True := trivial\n'),
+        ):
+            path = self.root / (module.replace('.', '/') + '.lean')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+        closure = frozen.hosted_skip_closure({'bench.Top', 'bench.Small'}, self.listing, self.root)
+        self.assertEqual(
+            set(closure),
+            {'VeriTile/Core.lean', 'bench/Big.lean', 'bench/Deep.lean', 'bench/Mid.lean', 'bench/Top.lean', 'bench/Side.lean'},
+        )
+        self.assertIn('imported by bench.Deep (in the closure)', closure['VeriTile/Core.lean'])
+        self.assertNotIn('bench/Small.lean', closure)
+        self.assertNotIn('bench/Helper.lean', closure)
+
+        # Touching any file in the closure fails with a clear local-gate diagnostic.
+        for path in ('VeriTile/Core.lean', 'bench/Big.lean', 'bench/Mid.lean', 'bench/Top.lean', 'bench/Deep.lean', 'bench/Side.lean'):
+            with self.assertRaisesRegex(ValueError, f'(?s){path}.*local-gate'):
+                frozen.check_hosted_skip_diff({'bench.Top', 'bench.Small'}, self.listing, [path], self.root)
+
+        # Touching unskipped files passes.
+        frozen.check_hosted_skip_diff(
+            {'bench.Top', 'bench.Small'}, self.listing, ['bench/Small.lean', 'bench/Helper.lean', 'README.md'], self.root
+        )
+
+    def test_hosted_skip_closure_is_empty_when_listing_has_no_modules(self):
+        self.listing.write_text('# comment only\n')
+        self.assertEqual(frozen.hosted_skip_closure({'bench.Top', 'bench.Small'}, self.listing, self.root), {})
+        frozen.check_hosted_skip_diff({'bench.Top', 'bench.Small'}, self.listing, ['bench/Big.lean'], self.root)
+
+    def test_cli_check_pr_diff_rejects_git_diff_in_closure_and_accepts_outside(self):
+        import subprocess
+        git = lambda *args: subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True, text=True)
+        git('init', '-q')
+        git('config', 'user.email', 'test@example.invalid')
+        git('config', 'user.name', 'test')
+        tsv = self.root / 'S.tsv'
+        tsv.write_text(f'statement\tmodule\tsha256\tsigned\nbig.s\tbench.Top\t{sha("x")}\tx\n'
+                       f'small.s\tbench.Small\t{sha("y")}\ty\n')
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        base = git('rev-parse', 'HEAD').stdout.strip()
+
+        # Commit touching only unskipped bench/Small.lean -> passes --check-pr-diff.
+        (self.root / 'bench/Small.lean').write_text('import Mathlib\ntheorem t : True := trivial -- edit\n')
+        git('add', 'bench/Small.lean')
+        git('commit', '-qm', 'edit small')
+        out = io.StringIO()
+        clean = {k: v for k, v in frozen.os.environ.items() if k not in ('VERITILE_HOSTED_SKIP', 'GITHUB_ACTIONS')}
+        with mock.patch.object(frozen, 'ROOT', self.root), \
+                mock.patch.dict(frozen.os.environ, {**clean, **self.HOSTED}, clear=True), \
+                mock.patch.object(sys, 'argv', ['x', '--tsv', str(tsv), '--check-pr-diff', base]), \
+                contextlib.redirect_stdout(out):
+            frozen.main()
+        self.assertIn('[ok] PR diff', out.getvalue())
+
+        # Commit touching bench/Mid.lean (in skipped closure) -> raises ValueError.
+        (self.root / 'bench/Mid.lean').write_text('public import bench.Big\ntheorem t : True := trivial -- edit\n')
+        git('add', 'bench/Mid.lean')
+        git('commit', '-qm', 'edit mid')
+        with mock.patch.object(frozen, 'ROOT', self.root), \
+                mock.patch.dict(frozen.os.environ, {**clean, **self.HOSTED}, clear=True), \
+                mock.patch.object(sys, 'argv', ['x', '--tsv', str(tsv), '--check-pr-diff', base]):
+            with self.assertRaisesRegex(ValueError, r'(?s)bench/Mid\.lean.*local-gate'):
+                frozen.main()
+
+        # Outside GITHUB_ACTIONS=true, --check-pr-diff refuses VERITILE_HOSTED_SKIP just like normal mode.
+        with mock.patch.object(frozen, 'ROOT', self.root), \
+                mock.patch.dict(frozen.os.environ, {**clean, 'VERITILE_HOSTED_SKIP': self.HOSTED['VERITILE_HOSTED_SKIP']}, clear=True), \
+                mock.patch.object(sys, 'argv', ['x', '--tsv', str(tsv), '--check-pr-diff', base]):
+            with self.assertRaisesRegex(ValueError, 'for hosted runners only'):
+                frozen.main()
+
+    def test_cli_check_pr_diff_catches_rename_of_closure_file(self):
+        import subprocess
+        git = lambda *args: subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True, text=True)
+        git('init', '-q')
+        git('config', 'user.email', 'test@example.invalid')
+        git('config', 'user.name', 'test')
+        tsv = self.root / 'S.tsv'
+        tsv.write_text(f'statement\tmodule\tsha256\tsigned\nbig.s\tbench.Top\t{sha("x")}\tx\n'
+                       f'small.s\tbench.Small\t{sha("y")}\ty\n')
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        base = git('rev-parse', 'HEAD').stdout.strip()
+
+        # Pure rename of a closure file must still report the old path (--no-renames) and fail.
+        git('mv', 'bench/Mid.lean', 'bench/Moved.lean')
+        git('commit', '-qm', 'rename mid')
+        changed = frozen.changed_files_since(base, self.root)
+        self.assertIn('bench/Mid.lean', changed)
+        self.assertIn('bench/Moved.lean', changed)
+        clean = {k: v for k, v in frozen.os.environ.items() if k not in ('VERITILE_HOSTED_SKIP', 'GITHUB_ACTIONS')}
+        with mock.patch.object(frozen, 'ROOT', self.root), \
+                mock.patch.dict(frozen.os.environ, {**clean, **self.HOSTED}, clear=True), \
+                mock.patch.object(sys, 'argv', ['x', '--tsv', str(tsv), '--check-pr-diff', base]):
+            with self.assertRaisesRegex(ValueError, r'(?s)bench/Mid\.lean.*local-gate'):
+                frozen.main()
+
+    def test_core_workflow_runs_check_pr_diff_without_paths_filter(self):
+        workflow = (frozen.ROOT / '.github/workflows/core.yml').read_text()
+        self.assertIn('--check-pr-diff', workflow)
+        self.assertIn("github.event_name == 'pull_request'", workflow)
+        # core.yml must not filter pull_request by paths, so bench/** and tests/** PRs run the check.
+        self.assertNotIn('\n    paths:', workflow)
+
 if __name__ == '__main__':
     unittest.main()
