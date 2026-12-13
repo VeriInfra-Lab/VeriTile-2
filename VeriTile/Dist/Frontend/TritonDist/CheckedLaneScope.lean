@@ -385,16 +385,16 @@ private def exitCheck (s : Flow) (raw : Syntax) (rest : List Syntax) : CheckM Fl
   let ns := nodesOf raw
   if let some sources := s.window then
     if let some n := ns.find? fun n => ["libshmem_device.quiet", "libshmem_device.fence", "membar"].contains (head n) then
-      throwErrorAt raw (warpMsg m!"no {head n} before the next barrier")
+      throwErrorAt raw (warpMsg s!"no {head n} before the next barrier")
     let roots := taint s.roots raw
     -- A procedure call (an explicit region) is refused when any name in it has a source root.
     if explicitRegion raw then
       if let some r := (rootsIn roots raw).find? sources.contains then
-        throwErrorAt raw (warpMsg m!"no procedure call naming the source pointer root {r} before the next barrier")
+        throwErrorAt raw (warpMsg s!"no procedure call naming the source pointer root {r} before the next barrier")
     for n in ns do
       if writeHead (head n) then
         if let some r := (rootsIn roots n).find? sources.contains then
-          throwErrorAt raw (warpMsg m!"no {writeKind (head n)} through the source pointer root {r} before the next barrier")
+          throwErrorAt raw (warpMsg s!"no {writeKind (head n)} through the source pointer root {r} before the next barrier")
   if s.needQuiet then
     if isCtaQuiet raw then
       unless rest.head?.any isCtaBarrier do
