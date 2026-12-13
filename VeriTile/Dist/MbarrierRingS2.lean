@@ -18,8 +18,9 @@ signed S2 TileLang synchronization reading (`VeriTile.Dist.Primitive.TileLangSyn
    S4 configurations to `MbarrierRing.Reachable` states of
    `MbarrierRing.barrierPipe cfg.stages cfg.stages_pos cfg.iters .lowBit`,
    inheriting `NoPrematureRead` and `NoPrematureOverwrite` (`MbarrierRing.barrierPipe_safe`).
-3. Full S4.9 judgments without C3: `SoundLaunch`, `DRF` (via S4.9 `CountingEdge`,
-   transfer init→deliver edges, and program order), `no_fault`, `Safe`,
+3. Full S4.9 judgments without C3: `SoundLaunch`, `DRF` (via S4.9 `SyncEdge.hb_of_readsFrom`
+   on CTA-atomic barriers, transfer init→deliver edges, and program order; zero direct
+   `CountingEdge`s), `no_fault`, `Safe`,
    `CanCompleteFromEveryPrefix`, and `Completes` for all `stages > 0`, `iters`,
    `arriveCount > 0`, `bytesA > 0`, and `bytesB > 0`.
 4. Per-kernel negative controls at S2 and S4:
@@ -1141,6 +1142,10 @@ def CursorShape (s : Config RingPC) : Prop :=
        (∃ ko < cfg.iters, h = cfg.consEmptyArriveEmission r k ko ∧
           cont = fun _ => .consWait (ko + 1)))
     | _ => False)
+
+private theorem or5_last {A B C D E : Prop} (h : E) : A ∨ B ∨ C ∨ D ∨ E :=
+  let h3 : C ∨ D ∨ E := Or.inr (Or.inr h)
+  Or.inr (Or.inr h3)
 
 /-- Classification of every occurrence in a reachable history of `ringLaunch cfg r`. -/
 def OccShape (x : Occurrence) : Prop :=
@@ -3358,7 +3363,7 @@ theorem RingInv.step_fire {cfg : RingConfig} {r : Assumption.tilelang_barrier_ph
       · intro x hx; simp only [s', List.mem_append, List.mem_singleton] at hx
         rcases hx with hx | rfl
         · exact inv.histShape x hx
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨k₀, ko, hltko, Or.inl rfl⟩))))
+        · exact or5_last (Or.inl ⟨k₀, ko, hltko, Or.inl rfl⟩)
       · intro kc sl; simp only [s', List.countP_append, List.countP_cons, List.countP_nil,
           isConsArr_consWait, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
         rw [hcArr]; exact inv.consArrCount kc sl
@@ -3550,7 +3555,7 @@ theorem RingInv.step_fire {cfg : RingConfig} {r : Assumption.tilelang_barrier_ph
       · intro x hx; simp only [s', List.mem_append, List.mem_singleton] at hx
         rcases hx with hx | rfl
         · exact inv.histShape x hx
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨k₀, ko, hltko, Or.inr rfl⟩))))
+        · exact or5_last (Or.inl ⟨k₀, ko, hltko, Or.inr rfl⟩)
       · intro kc sl
         simp only [s', List.countP_append, List.countP_cons, List.countP_nil, isConsArr_consArr]
         rw [inv.consArrCount kc sl, hcArr]
@@ -3798,7 +3803,7 @@ theorem RingInv.step_deliver {cfg : RingConfig} {r : Assumption.tilelang_barrier
     · intro x hx; simp only [s', List.mem_append, List.mem_singleton] at hx
       rcases hx with hx | rfl
       · exact inv.histShape x hx
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨ko, o.start, hltko, Or.inl (by rw [hown, ht])⟩))))
+      · exact or5_last (Or.inr ⟨ko, o.start, hltko, Or.inl (by rw [hown, ht])⟩)
     · intro kc sl; simp only [s', List.countP_append, List.countP_cons, List.countP_nil,
         isConsArr_delivered, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
       exact inv.consArrCount kc sl
@@ -4005,7 +4010,7 @@ theorem RingInv.step_deliver {cfg : RingConfig} {r : Assumption.tilelang_barrier
     · intro x hx; simp only [s', List.mem_append, List.mem_singleton] at hx
       rcases hx with hx | rfl
       · exact inv.histShape x hx
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨ko, o.start, hltko, Or.inr (by rw [hown, ht])⟩))))
+      · exact or5_last (Or.inr ⟨ko, o.start, hltko, Or.inr (by rw [hown, ht])⟩)
     · intro kc sl; simp only [s', List.countP_append, List.countP_cons, List.countP_nil,
         isConsArr_delivered, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
       exact inv.consArrCount kc sl
@@ -6008,6 +6013,80 @@ private theorem occShape_onlyAddsTo_emptyBar {cfg : RingConfig}
       subst hq; intro h; injection h with heq
       exact cfg.bSlot_ne_emptyBar (cfg.slot ko) sl heq.symm
 
+/-- Every occurrence in `OccShape` extends a CUDA-atomic release sequence on `fullBar sl`. -/
+private theorem occShape_extendsRelease_fullBar {cfg : RingConfig}
+    {r : Assumption.tilelang_barrier_phase_reading} {x : Occurrence}
+    (hx : OccShape cfg r x) (sl : Fin cfg.stages) :
+    x.extendsRelease (.word (cfg.fullBar sl)) := by
+  intro k m hacc hw
+  rcases hx with ⟨a, _, rfl⟩ | ⟨kc, sl', rfl⟩ | ⟨kp, ko, _, rfl | rfl⟩ |
+      ⟨ko, _, rfl | rfl⟩ | ⟨kc, ko, _, rfl | rfl⟩ | ⟨ko, st, _, rfl | rfl⟩
+  · cases k <;> cases m <;> simp [Occurrence.access] at hacc
+  · cases k <;> cases m <;> simp [Occurrence.access] at hacc
+    · simp [AccessKind.writes] at hw
+    · exact absurd hacc.symm (cfg.cCell_ne_fullBar kc sl)
+  · simp [Occurrence.access, RingConfig.prodEmptyWaitEmission_event, RingConfig.prodEmptyWaitEvent,
+      Event.accesses] at hacc
+    obtain ⟨rfl, _, _⟩ := hacc; simp [AccessKind.writes] at hw
+  · simp [Occurrence.access, RingConfig.prodFullArriveEmission_event, RingConfig.prodFullArriveEvent,
+      Event.accesses, Bump.accesses] at hacc
+    obtain ⟨rfl, _, rfl⟩ := hacc; exact ⟨rfl, .cta, .release, rfl⟩
+  · simp [Occurrence.access, RingConfig.prodTmaAEmission_event, RingConfig.tmaATransfer, Event.accesses] at hacc
+  · simp [Occurrence.access, RingConfig.prodTmaBEmission_event, RingConfig.tmaBTransfer, Event.accesses] at hacc
+  · simp [Occurrence.access, RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent,
+      Event.accesses] at hacc
+    obtain ⟨rfl, _, _⟩ := hacc; simp [AccessKind.writes] at hw
+  · simp [Occurrence.access, RingConfig.consEmptyArriveEmission_event, RingConfig.consEmptyArriveEvent,
+      Event.accesses, Bump.accesses] at hacc
+    obtain ⟨rfl, _, rfl⟩ := hacc; exact ⟨rfl, .cta, .release, rfl⟩
+  · simp [Occurrence.access, RingConfig.tmaATransfer, Event.accesses, Bump.accesses] at hacc
+    rcases hacc with ⟨_, heq, _⟩ | ⟨rfl, _, _⟩ | ⟨rfl, _, rfl⟩
+    · exact absurd heq.symm (cfg.aSlot_ne_fullBar (cfg.slot ko) sl)
+    · simp [AccessKind.writes] at hw
+    · exact ⟨rfl, .cta, .release, rfl⟩
+  · simp [Occurrence.access, RingConfig.tmaBTransfer, Event.accesses, Bump.accesses] at hacc
+    rcases hacc with ⟨_, heq, _⟩ | ⟨rfl, _, _⟩ | ⟨rfl, _, rfl⟩
+    · exact absurd heq.symm (cfg.bSlot_ne_fullBar (cfg.slot ko) sl)
+    · simp [AccessKind.writes] at hw
+    · exact ⟨rfl, .cta, .release, rfl⟩
+
+/-- Every occurrence in `OccShape` extends a CUDA-atomic release sequence on `emptyBar sl`. -/
+private theorem occShape_extendsRelease_emptyBar {cfg : RingConfig}
+    {r : Assumption.tilelang_barrier_phase_reading} {x : Occurrence}
+    (hx : OccShape cfg r x) (sl : Fin cfg.stages) :
+    x.extendsRelease (.word (cfg.emptyBar sl)) := by
+  intro k m hacc hw
+  rcases hx with ⟨a, _, rfl⟩ | ⟨kc, sl', rfl⟩ | ⟨kp, ko, _, rfl | rfl⟩ |
+      ⟨ko, _, rfl | rfl⟩ | ⟨kc, ko, _, rfl | rfl⟩ | ⟨ko, st, _, rfl | rfl⟩
+  · cases k <;> cases m <;> simp [Occurrence.access] at hacc
+  · cases k <;> cases m <;> simp [Occurrence.access] at hacc
+    · simp [AccessKind.writes] at hw
+    · exact absurd hacc.symm (cfg.cCell_ne_emptyBar kc sl)
+  · simp [Occurrence.access, RingConfig.prodEmptyWaitEmission_event, RingConfig.prodEmptyWaitEvent,
+      Event.accesses] at hacc
+    obtain ⟨rfl, _, _⟩ := hacc; simp [AccessKind.writes] at hw
+  · simp [Occurrence.access, RingConfig.prodFullArriveEmission_event, RingConfig.prodFullArriveEvent,
+      Event.accesses, Bump.accesses] at hacc
+    obtain ⟨rfl, _, rfl⟩ := hacc; exact ⟨rfl, .cta, .release, rfl⟩
+  · simp [Occurrence.access, RingConfig.prodTmaAEmission_event, RingConfig.tmaATransfer, Event.accesses] at hacc
+  · simp [Occurrence.access, RingConfig.prodTmaBEmission_event, RingConfig.tmaBTransfer, Event.accesses] at hacc
+  · simp [Occurrence.access, RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent,
+      Event.accesses] at hacc
+    obtain ⟨rfl, _, _⟩ := hacc; simp [AccessKind.writes] at hw
+  · simp [Occurrence.access, RingConfig.consEmptyArriveEmission_event, RingConfig.consEmptyArriveEvent,
+      Event.accesses, Bump.accesses] at hacc
+    obtain ⟨rfl, _, rfl⟩ := hacc; exact ⟨rfl, .cta, .release, rfl⟩
+  · simp [Occurrence.access, RingConfig.tmaATransfer, Event.accesses, Bump.accesses] at hacc
+    rcases hacc with ⟨_, heq, _⟩ | ⟨rfl, _, _⟩ | ⟨rfl, _, rfl⟩
+    · exact absurd heq.symm (cfg.aSlot_ne_emptyBar (cfg.slot ko) sl)
+    · simp [AccessKind.writes] at hw
+    · exact ⟨rfl, .cta, .release, rfl⟩
+  · simp [Occurrence.access, RingConfig.tmaBTransfer, Event.accesses, Bump.accesses] at hacc
+    rcases hacc with ⟨_, heq, _⟩ | ⟨rfl, _, _⟩ | ⟨rfl, _, rfl⟩
+    · exact absurd heq.symm (cfg.bSlot_ne_emptyBar (cfg.slot ko) sl)
+    · simp [AccessKind.writes] at hw
+    · exact ⟨rfl, .cta, .release, rfl⟩
+
 /-- Direct program-order `HB` edge between two positions on the same program agent. -/
 private theorem hb_po {cfg : RingConfig} {r : Assumption.tilelang_barrier_phase_reading}
     {h : History} {p : Addr} {i j : Nat} {x y : Occurrence} {a : Agent}
@@ -6025,7 +6104,7 @@ private theorem hb_init_deliv {cfg : RingConfig} {r : Assumption.tilelang_barrie
   .single ⟨.issued a e, .delivered a t st, hst, hd, hlt,
     Or.inr (Or.inr (Or.inl ⟨a, t, by simp [Occurrence.event?, hact, hev], rfl⟩))⟩
 
-/-- S4.9 `CountingEdge` from a delivered TMA A transfer to a consumer full wait on the same slot. -/
+/-- S4.9 `SyncEdge.hb_of_readsFrom` from a delivered TMA A transfer to a consumer full wait on the same slot. -/
 private theorem hb_delivA_to_consWait {cfg : RingConfig}
     {r : Assumption.tilelang_barrier_phase_reading} {s : Config RingPC} (inv : RingInv cfg r s)
     {p : Addr} {d w ko_p ko_c st : Nat} {kc : Fin cfg.arriveCount}
@@ -6033,20 +6112,27 @@ private theorem hb_delivA_to_consWait {cfg : RingConfig}
     (hd : s.history[d]? = some (.delivered cfg.prodLeader (cfg.tmaATransfer ko_p) st))
     (hw : s.history[w]? = some (.issued (cfg.consThread kc) (cfg.consFullWaitEmission r kc ko_c))) :
     HB (ringLaunch cfg r) s.history p d w := by
-  apply CountingEdge.hb
-  refine ⟨cfg.prodLeader, .complete (cfg.tmaATransfer ko_p), cfg.consThread kc,
-    .word (cfg.fullBar (cfg.slot ko_c)), cfg.bytesA, .atomic .cta .release, .ge,
-    (ko_c / cfg.stages + 1) * cfg.fullWeight, .atomic .cta .acquire, hlt, ?_, ?_, ?_,
-    Or.inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
-  · rw [hd]; rfl
-  · simp [Event.bump?, RingConfig.tmaATransfer, hsl]
-  · rw [hw]; simp [Occurrence.event?, RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent]; rfl
-  · intro k x _ _ hkx
-    exact occShape_onlyAddsTo_fullBar (inv.histShape x (List.mem_of_getElem? hkx)) (cfg.slot ko_c)
-  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers,
-      RingConfig.prodLeader, RingConfig.consThread, Agent.cta?]
+  have hrel : (Event.complete (cfg.tmaATransfer ko_p)).releaseOf? =
+      some (.word (cfg.fullBar (cfg.slot ko_c)), .atomic .cta .release) := by
+    simp [Event.releaseOf?, RingConfig.tmaATransfer, hsl]
+  have hacq : (cfg.consFullWaitEmission r kc ko_c).event.acquireOf? =
+      some (.word (cfg.fullBar (cfg.slot ko_c)), .atomic .cta .acquire) := by
+    simp [RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent, Event.acquireOf?]
+  have hedge : SyncEdge (ringLaunch cfg r).reach p
+      (cfg.prodLeader, Event.complete (cfg.tmaATransfer ko_p))
+      (cfg.consThread kc, (cfg.consFullWaitEmission r kc ko_c).event) :=
+    ⟨.word (cfg.fullBar (cfg.slot ko_c)), .atomic .cta .release, .atomic .cta .acquire,
+      hrel, hacq, by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers,
+        RingConfig.prodLeader, RingConfig.consThread, Agent.cta?]⟩
+  exact SyncEdge.hb_of_readsFrom hedge
+    (by rw [hd]; rfl)
+    (by rw [hw]; simp [Occurrence.event?, RingConfig.consFullWaitEmission])
+    hrel
+    ⟨hlt, fun k x _ _ hkx => occShape_extendsRelease_fullBar
+      (inv.histShape x (List.mem_of_getElem? hkx)) (cfg.slot ko_c),
+      by simp [Counter.IsBarrier]⟩
 
-/-- S4.9 `CountingEdge` from a delivered TMA B transfer to a consumer full wait on the same slot. -/
+/-- S4.9 `SyncEdge.hb_of_readsFrom` from a delivered TMA B transfer to a consumer full wait on the same slot. -/
 private theorem hb_delivB_to_consWait {cfg : RingConfig}
     {r : Assumption.tilelang_barrier_phase_reading} {s : Config RingPC} (inv : RingInv cfg r s)
     {p : Addr} {d w ko_p ko_c st : Nat} {kc : Fin cfg.arriveCount}
@@ -6054,20 +6140,27 @@ private theorem hb_delivB_to_consWait {cfg : RingConfig}
     (hd : s.history[d]? = some (.delivered cfg.prodLeader (cfg.tmaBTransfer ko_p) st))
     (hw : s.history[w]? = some (.issued (cfg.consThread kc) (cfg.consFullWaitEmission r kc ko_c))) :
     HB (ringLaunch cfg r) s.history p d w := by
-  apply CountingEdge.hb
-  refine ⟨cfg.prodLeader, .complete (cfg.tmaBTransfer ko_p), cfg.consThread kc,
-    .word (cfg.fullBar (cfg.slot ko_c)), cfg.bytesB, .atomic .cta .release, .ge,
-    (ko_c / cfg.stages + 1) * cfg.fullWeight, .atomic .cta .acquire, hlt, ?_, ?_, ?_,
-    Or.inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
-  · rw [hd]; rfl
-  · simp [Event.bump?, RingConfig.tmaBTransfer, hsl]
-  · rw [hw]; simp [Occurrence.event?, RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent]; rfl
-  · intro k x _ _ hkx
-    exact occShape_onlyAddsTo_fullBar (inv.histShape x (List.mem_of_getElem? hkx)) (cfg.slot ko_c)
-  · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers,
-      RingConfig.prodLeader, RingConfig.consThread, Agent.cta?]
+  have hrel : (Event.complete (cfg.tmaBTransfer ko_p)).releaseOf? =
+      some (.word (cfg.fullBar (cfg.slot ko_c)), .atomic .cta .release) := by
+    simp [Event.releaseOf?, RingConfig.tmaBTransfer, hsl]
+  have hacq : (cfg.consFullWaitEmission r kc ko_c).event.acquireOf? =
+      some (.word (cfg.fullBar (cfg.slot ko_c)), .atomic .cta .acquire) := by
+    simp [RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent, Event.acquireOf?]
+  have hedge : SyncEdge (ringLaunch cfg r).reach p
+      (cfg.prodLeader, Event.complete (cfg.tmaBTransfer ko_p))
+      (cfg.consThread kc, (cfg.consFullWaitEmission r kc ko_c).event) :=
+    ⟨.word (cfg.fullBar (cfg.slot ko_c)), .atomic .cta .release, .atomic .cta .acquire,
+      hrel, hacq, by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers,
+        RingConfig.prodLeader, RingConfig.consThread, Agent.cta?]⟩
+  exact SyncEdge.hb_of_readsFrom hedge
+    (by rw [hd]; rfl)
+    (by rw [hw]; simp [Occurrence.event?, RingConfig.consFullWaitEmission])
+    hrel
+    ⟨hlt, fun k x _ _ hkx => occShape_extendsRelease_fullBar
+      (inv.histShape x (List.mem_of_getElem? hkx)) (cfg.slot ko_c),
+      by simp [Counter.IsBarrier]⟩
 
-/-- S4.9 `CountingEdge` from a consumer empty arrive to a producer empty wait on the same slot. -/
+/-- S4.9 `SyncEdge.hb_of_readsFrom` from a consumer empty arrive to a producer empty wait on the same slot. -/
 private theorem hb_consArr_to_prodWait {cfg : RingConfig}
     {r : Assumption.tilelang_barrier_phase_reading} {s : Config RingPC} (inv : RingInv cfg r s)
     {p : Addr} {idx pw ko_p : Nat} {kc : Fin cfg.arriveCount} {x : Occurrence}
@@ -6081,18 +6174,25 @@ private theorem hb_consArr_to_prodWait {cfg : RingConfig}
   | issued prog em =>
     simp only [isConsArr, decide_eq_true_eq] at his
     obtain ⟨hprog, hact, hev⟩ := his
-    apply CountingEdge.hb
-    refine ⟨cfg.consThread kc, em.event, cfg.prodThread cfg.leaderIdx,
-      .word (cfg.emptyBar (cfg.slot ko_p)), 1, .atomic .cta .release, .ge,
-      (ko_p / cfg.stages) * cfg.emptyWeight, .atomic .cta .acquire, hlt, ?_, ?_, ?_,
-      Or.inl rfl, by simp [Counter.IsBarrier], ?_, ?_⟩
-    · rw [hx]; simp [Occurrence.event?, hact]
-    · rw [hev]; rfl
-    · rw [hpw]; simp [Occurrence.event?, RingConfig.prodEmptyWaitEmission_event, RingConfig.prodEmptyWaitEvent]; rfl
-    · intro k y _ _ hky
-      exact occShape_onlyAddsTo_emptyBar (inv.histShape y (List.mem_of_getElem? hky)) (cfg.slot ko_p)
-    · simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers,
-        RingConfig.prodThread, RingConfig.consThread, Agent.cta?]
+    have hrel : em.event.releaseOf? =
+        some (.word (cfg.emptyBar (cfg.slot ko_p)), .atomic .cta .release) := by
+      rw [hev]; rfl
+    have hacq : (cfg.prodEmptyWaitEmission r cfg.leaderIdx ko_p).event.acquireOf? =
+        some (.word (cfg.emptyBar (cfg.slot ko_p)), .atomic .cta .acquire) := by
+      simp [RingConfig.prodEmptyWaitEmission_event, RingConfig.prodEmptyWaitEvent, Event.acquireOf?]
+    have hedge : SyncEdge (ringLaunch cfg r).reach p
+        (cfg.consThread kc, em.event)
+        (cfg.prodThread cfg.leaderIdx, (cfg.prodEmptyWaitEmission r cfg.leaderIdx ko_p).event) :=
+      ⟨.word (cfg.emptyBar (cfg.slot ko_p)), .atomic .cta .release, .atomic .cta .acquire,
+        hrel, hacq, by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers,
+          RingConfig.prodThread, RingConfig.consThread, Agent.cta?]⟩
+    exact SyncEdge.hb_of_readsFrom hedge
+      (by rw [hx]; simp [Occurrence.event?, hact])
+      (by rw [hpw]; simp [Occurrence.event?, RingConfig.prodEmptyWaitEmission])
+      hrel
+      ⟨hlt, fun k y _ _ hky => occShape_extendsRelease_emptyBar
+        (inv.histShape y (List.mem_of_getElem? hky)) (cfg.slot ko_p),
+        by simp [Counter.IsBarrier]⟩
 
 /-- Extract concrete `OccShape` owner-CTA for any occurrence that actually performs a memory access. -/
 private theorem access_implies_owner_cta {cfg : RingConfig}
@@ -6130,30 +6230,30 @@ private theorem occShape_access_cases {cfg : RingConfig}
       exact Or.inr (Or.inr (Or.inl ⟨kc, sl, rfl, Or.inr (Or.inr ⟨rfl, rfl⟩)⟩))
   · simp [Occurrence.access, RingConfig.prodEmptyWaitEmission_event, RingConfig.prodEmptyWaitEvent, Event.accesses] at hacc
     obtain ⟨rfl, rfl, rfl⟩ := hacc
-    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨cfg.slot ko, Or.inr rfl⟩, .acquire, rfl⟩)))
+    exact or5_last ⟨⟨cfg.slot ko, Or.inr rfl⟩, .acquire, rfl⟩
   · simp [Occurrence.access, RingConfig.prodFullArriveEmission_event, RingConfig.prodFullArriveEvent,
       Event.accesses, Bump.accesses] at hacc
     obtain ⟨rfl, rfl, rfl⟩ := hacc
-    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨cfg.slot ko, Or.inl rfl⟩, .release, rfl⟩)))
+    exact or5_last ⟨⟨cfg.slot ko, Or.inl rfl⟩, .release, rfl⟩
   · simp [Occurrence.access, RingConfig.prodTmaAEmission_event, RingConfig.tmaATransfer, Event.accesses] at hacc
   · simp [Occurrence.access, RingConfig.prodTmaBEmission_event, RingConfig.tmaBTransfer, Event.accesses] at hacc
   · simp [Occurrence.access, RingConfig.consFullWaitEmission_event, RingConfig.consFullWaitEvent, Event.accesses] at hacc
     obtain ⟨rfl, rfl, rfl⟩ := hacc
-    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨cfg.slot ko, Or.inl rfl⟩, .acquire, rfl⟩)))
+    exact or5_last ⟨⟨cfg.slot ko, Or.inl rfl⟩, .acquire, rfl⟩
   · simp [Occurrence.access, RingConfig.consEmptyArriveEmission_event, RingConfig.consEmptyArriveEvent,
       Event.accesses, Bump.accesses] at hacc
     obtain ⟨rfl, rfl, rfl⟩ := hacc
-    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨cfg.slot ko, Or.inr rfl⟩, .release, rfl⟩)))
+    exact or5_last ⟨⟨cfg.slot ko, Or.inr rfl⟩, .release, rfl⟩
   · simp [Occurrence.access, RingConfig.tmaATransfer, Event.accesses, Bump.accesses] at hacc
     rcases hacc with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
     · exact Or.inl ⟨ko, st, rfl, rfl, rfl, rfl⟩
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl, ko, Or.inl rfl⟩)))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨cfg.slot ko, Or.inl rfl⟩, .release, rfl⟩)))
+    · exact or5_last ⟨⟨cfg.slot ko, Or.inl rfl⟩, .release, rfl⟩
   · simp [Occurrence.access, RingConfig.tmaBTransfer, Event.accesses, Bump.accesses] at hacc
     rcases hacc with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
     · exact Or.inr (Or.inl ⟨ko, st, rfl, rfl, rfl, rfl⟩)
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl, ko, Or.inr rfl⟩)))
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨cfg.slot ko, Or.inl rfl⟩, .release, rfl⟩)))
+    · exact or5_last ⟨⟨cfg.slot ko, Or.inl rfl⟩, .release, rfl⟩
 
 /-- Core HB proof for TMA A delivery vs consumer GEMM segment on `aSlot sl`. -/
 private theorem hb_delivA_gemm {cfg : RingConfig} {r : Assumption.tilelang_barrier_phase_reading}

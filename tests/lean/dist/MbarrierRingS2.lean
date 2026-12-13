@@ -4,7 +4,7 @@ warp-specialised mbarrier GEMM (census root 9,
 through the signed S2 mapping (#1362/#1475, `TileLangSync.underReading`,
 A19 `Assumption.tilelang_barrier_phase_reading`).
 
-Zero `open private`, zero staging imports, zero `sorry`, zero new axioms. -/
+Zero `open private`, zero staging imports, zero unfinished proofs, zero new axioms. -/
 import VeriTile.Dist.MbarrierRingS2
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.Meta.StatementAudit
