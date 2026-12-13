@@ -404,6 +404,13 @@ order and each reader acquire are checked in the actual history.
 `Stream.waiting_pair` runs two distinct senders before their producers,
 with no pending transfer and both blocked on their K12 marker.
 
+[Stream.sound](Proofs/HostShardStreamSound.lean) proves unconditional
+`SoundLaunch` for every shard geometry and either dispatch path. It checks
+the read and write footprints of the actual per-rank segments, instruction
+ownership and the actor rosters on every prefix from any initial memory.
+The 128 K11 lanes of each CTA and the four world proxies use distinct
+rosters. A K13 reader above PID 16 is also exercised by the client.
+
 The new launch inherits WholeGrid's `.ownRank` reach. K11 system-scope
 atomics coordinate the local scatter. Each delivered K12 payload is read
 at its destination PE. No claim relies on a third PE reading delivered
@@ -422,7 +429,7 @@ and reverse K12 order, it checks the old launch's completed observations
 Changing the K12 threshold from 1 to 0 breaks the first-cut check.
 Run `lake build tests.lean.dist.Tutorial06HostStream`.
 
-Full `SoundLaunch`, DRF, no faults, completion from every prefix and S7
+DRF, no faults, completion from every prefix and S7
 on every completion of **Stream.launch** remain open. In particular the
 event projections alone do not prove a completing run or a cross-program
 HB chain. No signed result or ledger classification changes.
