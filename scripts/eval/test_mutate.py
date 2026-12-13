@@ -33,6 +33,7 @@ class MutationTests(unittest.TestCase):
             "noncoherent-load": (m.TAIL, 32, ", nc=True", ""),
             "stage-modulus": (m.BARRIER, 43, "% num_stages)", "% 2)"),
             "global-operand": (m.GEMM, 63, ", b,", ", b_tile,"),
+            "weaken-release": (m.TAIL, 28, 'sem="relaxed"', 'sem="release"'),
         }
         variants = list(m.variants())
         self.assertCountEqual([v[0] for v in variants], [*sites, "early-read"])

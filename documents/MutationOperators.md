@@ -1,6 +1,6 @@
 # Source mutation proposals
 
-The seven classifications are **proposed, owner sign-off under #264**.
+The eight classifications are **proposed, owner sign-off under #264**.
 The omit-fence and noncoherent-load rows follow the owner decision of
 2026-12-13 (#264, #265).
 This is the unsigned generator for #1537. Parsing a mutant makes no claim
@@ -28,12 +28,16 @@ result with the baseline. Source edits require reviewing those sites again.
 | Early read | Fixed T01 consumer | Real defect. One load moves ahead of the full wait. |
 | Stage modulus | TileLang two-stage barrier fixture | Benign change. The stage count is exactly two. |
 | Global operand | TileLang tail GEMM smoke example | Real defect. Global B has the right shape but the wrong storage tier for the [GEMM contract](TileLangSubset.md). |
+| Weaken release | A07 queue sender | Real defect. Weakening the sender's tail publication from `release` to `relaxed` breaks the release-acquire synchronizes-with edge to the receiver's wait. |
 
-E.2 (#265) tally: four detected (remove wait, narrow scope, early read,
-global operand), one benign control (stage modulus), one surviving mutant
-(omit fence) and one undetected source-restriction violation (noncoherent
-read). A replacement for omit fence that is a defect under the model is
-#1592; a front-end check for the E-TS5 restriction is #1593.
+E.2 (#265) tally: five detected (remove wait, narrow scope, early read,
+global operand, weaken release), one benign control (stage modulus), one
+surviving mutant (omit fence) and one undetected source-restriction
+violation (noncoherent read). Weaken release (#1592) is the replacement
+for omit fence that is a defect under the model; it is detected as an S4
+data race (`weaken_release_refuted`) and fails S5 on its tail handoff
+(`weaken_release_scope`); a front-end check for the E-TS5 restriction is
+#1593.
 
 The two-stage consumer on main already uses `% num_stages`. For that case
 alone the baseline explicitly specializes the consumer's modulus to `% 2`.
