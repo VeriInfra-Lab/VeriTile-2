@@ -361,16 +361,89 @@ def hosted_skip(modules, listing, root=ROOT):
     return listed, {module: sorted(behind(module)) for module in sorted(modules) if behind(module)}
 
 
-def skipped_on_hosted(modules):
-    """The signed modules this run leaves out under VERITILE_HOSTED_SKIP, printed; none without it."""
+def _hosted_skip_listing():
+    """Return the validated VERITILE_HOSTED_SKIP path when set, or None when unset."""
     listing = os.environ.get('VERITILE_HOSTED_SKIP')
     if not listing:
-        return {}
+        return None
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise ValueError('VERITILE_HOSTED_SKIP is for hosted runners only (GITHUB_ACTIONS=true); unset it')
     if listing != HOSTED_SKIP:
         raise ValueError(f'VERITILE_HOSTED_SKIP must be {HOSTED_SKIP}, the list check_frozen_base.py guards; '
                          f'got {listing!r}')
+    return listing
+
+
+def hosted_skip_closure(modules, listing, root=ROOT):
+    """Map every repo-relative .lean path in the hosted skip closure to the reasons it is skipped.
+
+    The closure contains every listed module, every signed module that imports a listed module, and
+    every project module (VeriTile.*, bench.*, tests.*) transitively imported by any of them.
+    Returns an empty dict when `listing` has no active entries.
+    """
+    listed, skipped = hosted_skip(modules, listing, root)
+    if not listed:
+        return {}
+    reasons = {}
+    queue = []
+
+    def add(module, reason):
+        bucket = reasons.setdefault(module, set())
+        if not bucket:
+            queue.append(module)
+        bucket.add(reason)
+
+    for module in sorted(listed):
+        add(module, f'listed in {listing.name}')
+    for module, behind in sorted(skipped.items()):
+        detail = '' if behind == [module] else f' (imports {", ".join(behind)})'
+        add(module, f'skipped signed module{detail}')
+
+    while queue:
+        current = queue.pop(0)
+        path = root / (current.replace('.', '/') + '.lean')
+        if not path.exists():
+            continue
+        for imported in header_imports(path.read_text()):
+            if imported.split('.', 1)[0] in ('VeriTile', 'bench', 'tests'):
+                add(imported, f'imported by skipped {current}')
+
+    return {module.replace('.', '/') + '.lean': sorted(why) for module, why in sorted(reasons.items())}
+
+
+def check_hosted_skip_diff(modules, listing, changed_paths, root=ROOT):
+    """Fail when any changed path lies in the hosted skip closure."""
+    closure = hosted_skip_closure(modules, listing, root)
+    if not closure:
+        return {}
+    normalized = sorted({str(p).strip().replace('\\', '/') for p in changed_paths if str(p).strip()})
+    hits = {path: closure[path] for path in normalized if path in closure}
+    if hits:
+        details = '\n'.join(f'  {path}: {"; ".join(why)}' for path, why in hits.items())
+        raise ValueError(
+            'PR diff touches module(s) in the hosted skip closure (not built or fingerprinted on hosted runners):\n'
+            f'{details}\n'
+            'This PR requires the local gate (local-gate) before merge.'
+        )
+    return closure
+
+
+def changed_files_since(base_ref, root=ROOT):
+    """Return repo-relative files changed between `base_ref` and HEAD."""
+    merge_base = subprocess.run(['git', 'merge-base', base_ref, 'HEAD'], cwd=root, capture_output=True, text=True)
+    compare = merge_base.stdout.strip() if merge_base.returncode == 0 and merge_base.stdout.strip() else base_ref
+    diff = subprocess.run(['git', 'diff', '--name-only', compare, 'HEAD'], cwd=root, capture_output=True, text=True)
+    if diff.returncode != 0:
+        detail = (diff.stdout + diff.stderr).strip()
+        raise ValueError(f'git diff against {base_ref!r} failed: {detail}')
+    return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+
+
+def skipped_on_hosted(modules):
+    """The signed modules this run leaves out under VERITILE_HOSTED_SKIP, printed; none without it."""
+    listing = _hosted_skip_listing()
+    if not listing:
+        return {}
     listed, skipped = hosted_skip(modules, ROOT / listing, ROOT)
     # flushed at once: a step killed by its memory cap must still show the list
     print(f'[skip] hosted skip list {listing}: not built or checked here, checked locally each night', flush=True)
@@ -544,12 +617,28 @@ def main():
     parser.add_argument('--fill', action='store_true', help="record what is marked '-' or not recorded yet")
     parser.add_argument('--accept-definitions', action='store_true',
                         help='rewrite the definitions table to the current state')
+    parser.add_argument('--check-pr-diff', metavar='BASE_REF',
+                        help='fail if git diff against BASE_REF touches any file in the hosted skip closure')
     # Beyond about 32 the longest statement bounds the wall time; more jobs only cost memory (#969).
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 32),
                         help='Lean processes to run at once (default: one per CPU, at most 32); '
                         '1 runs the single serial program')
     args = parser.parse_args()
     lines, rows = read(args.tsv, STATEMENT_HEADER)
+    if args.check_pr_diff:
+        if args.fill or args.accept_definitions:
+            raise ValueError('--check-pr-diff cannot be combined with --fill or --accept-definitions')
+        listing = _hosted_skip_listing()
+        if not listing:
+            print('[ok] VERITILE_HOSTED_SKIP is unset; hosted skip PR diff check skipped')
+            return
+        changed = changed_files_since(args.check_pr_diff, ROOT)
+        closure = check_hosted_skip_diff({row[1] for row in rows.values()}, ROOT / listing, changed, ROOT)
+        if not closure:
+            print(f'[ok] hosted skip list {listing} is empty; PR diff touches no skipped module')
+        else:
+            print(f'[ok] PR diff ({len(changed)} file(s)) touches none of {len(closure)} module(s) in the hosted skip closure')
+        return
     definition_lines, definition_rows = read(args.definitions, DEFINITION_HEADER)
     recorded = {name: digest for name, digest in definition_rows.values()}
     if not rows:
