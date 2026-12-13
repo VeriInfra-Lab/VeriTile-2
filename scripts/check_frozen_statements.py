@@ -374,14 +374,81 @@ def _hosted_skip_listing():
     return listing
 
 
-def hosted_skip_closure(modules, listing, root=ROOT):
-    """Map every repo-relative .lean path in the hosted skip closure to the reasons it is skipped.
+def _tree_reader(root, git_ref=None):
+    """Return `(exists, read_text)` for repo-relative paths on disk or in `git_ref`."""
+    if git_ref is None:
+        return (lambda rel: (root / rel).is_file()), (lambda rel: (root / rel).read_text())
+    ls = subprocess.run(['git', 'ls-tree', '-r', '--name-only', git_ref], cwd=root, capture_output=True, text=True)
+    if ls.returncode != 0:
+        detail = (ls.stdout + ls.stderr).strip()
+        raise ValueError(f'git ls-tree at {git_ref!r} failed: {detail}')
+    files = {line.strip() for line in ls.stdout.splitlines() if line.strip()}
+    cache = {}
 
-    The closure contains every listed module, every signed module that imports a listed module, and
-    every project module (VeriTile.*, bench.*, tests.*) transitively imported by any of them.
-    Returns an empty dict when `listing` has no active entries.
+    def read_text(rel):
+        if rel not in cache:
+            show = subprocess.run(['git', 'show', f'{git_ref}:{rel}'], cwd=root, capture_output=True, text=True)
+            if show.returncode != 0:
+                detail = (show.stdout + show.stderr).strip()
+                raise ValueError(f'git show {git_ref}:{rel} failed: {detail}')
+            cache[rel] = show.stdout
+        return cache[rel]
+
+    return (lambda rel: rel in files), read_text
+
+
+def _hosted_skip_with_reader(modules, listed, exists, read_text):
+    """Like `hosted_skip`, using `(exists, read_text)` so either HEAD or a git tree can be walked."""
+    if not listed:
+        return {}
+    memo = {}
+
+    def behind(module):
+        if module in memo:
+            return memo[module]
+        memo[module] = set()
+        found = {module} if module in listed else set()
+        rel = module.replace('.', '/') + '.lean'
+        if exists(rel):
+            for imported in header_imports(read_text(rel)):
+                if exists(imported.replace('.', '/') + '.lean'):
+                    found |= behind(imported)
+        memo[module] = found
+        return found
+
+    return {module: sorted(found) for module in sorted(modules) if (found := behind(module))}
+
+
+def hosted_skip_closure(modules, listing, root=ROOT, git_ref=None):
+    """Map every repo-relative Lean file in the hosted skip closure to its reasons.
+
+    Includes:
+    - every module listed in `listing`,
+    - every signed module skipped because it is or imports a listed module, and
+    - every project Lean module (existing `.lean` file under `root` or `git_ref`) transitively
+      imported by any of the above.
     """
-    listed, skipped = hosted_skip(modules, listing, root)
+    exists, read_text = _tree_reader(root, git_ref)
+    if git_ref is None:
+        listed, skipped = hosted_skip(modules, listing, root)
+        listing_name = listing.name
+    else:
+        rel_listing = str(listing.relative_to(root)).replace('\\', '/') if listing.is_absolute() else str(listing)
+        if not exists(rel_listing):
+            return {}
+        listed = set()
+        for lineno, raw in enumerate(read_text(rel_listing).splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2 or not parts[1].strip():
+                raise ValueError(f'{rel_listing}:{lineno}: expected `<module> <reason>`')
+            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.]*', parts[0]):
+                raise ValueError(f'{rel_listing}:{lineno}: not a module name: {parts[0]}')
+            listed.add(parts[0])
+        skipped = _hosted_skip_with_reader(modules, listed, exists, read_text)
+        listing_name = Path(rel_listing).name
     if not listed:
         return {}
     reasons = {}
@@ -394,26 +461,36 @@ def hosted_skip_closure(modules, listing, root=ROOT):
         bucket.add(reason)
 
     for module in sorted(listed):
-        add(module, f'listed in {listing.name}')
+        add(module, f'listed in {listing_name}')
     for module, behind in sorted(skipped.items()):
         detail = '' if behind == [module] else f' (imports {", ".join(behind)})'
         add(module, f'skipped signed module{detail}')
 
     while queue:
         current = queue.pop(0)
-        path = root / (current.replace('.', '/') + '.lean')
-        if not path.exists():
+        rel = current.replace('.', '/') + '.lean'
+        if not exists(rel):
             continue
-        for imported in header_imports(path.read_text()):
-            if imported.split('.', 1)[0] in ('VeriTile', 'bench', 'tests'):
-                add(imported, f'imported by skipped {current}')
+        for imported in header_imports(read_text(rel)):
+            if exists(imported.replace('.', '/') + '.lean'):
+                add(imported, f'imported by {current} (in the closure)')
 
     return {module.replace('.', '/') + '.lean': sorted(why) for module, why in sorted(reasons.items())}
 
 
-def check_hosted_skip_diff(modules, listing, changed_paths, root=ROOT):
-    """Fail when any changed path lies in the hosted skip closure."""
+def _compare_ref(base_ref, root=ROOT):
+    merge_base = subprocess.run(['git', 'merge-base', base_ref, 'HEAD'], cwd=root, capture_output=True, text=True)
+    return merge_base.stdout.strip() if merge_base.returncode == 0 and merge_base.stdout.strip() else base_ref
+
+
+def check_hosted_skip_diff(modules, listing, changed_paths, root=ROOT, base_ref=None):
+    """Fail when any changed path lies in the hosted skip closure (at HEAD or `base_ref`)."""
     closure = hosted_skip_closure(modules, listing, root)
+    if base_ref is not None:
+        base_closure = hosted_skip_closure(modules, listing, root, git_ref=_compare_ref(base_ref, root))
+        for path, why in base_closure.items():
+            merged = sorted(set(closure.get(path, [])) | set(why))
+            closure[path] = merged
     if not closure:
         return {}
     normalized = sorted({str(p).strip().replace('\\', '/') for p in changed_paths if str(p).strip()})
@@ -421,7 +498,7 @@ def check_hosted_skip_diff(modules, listing, changed_paths, root=ROOT):
     if hits:
         details = '\n'.join(f'  {path}: {"; ".join(why)}' for path, why in hits.items())
         raise ValueError(
-            'PR diff touches module(s) in the hosted skip closure (not built or fingerprinted on hosted runners):\n'
+            'PR diff touches module(s) in the hosted skip closure: hosted runners do not build or fingerprint the skipped modules that are or depend on them:\n'
             f'{details}\n'
             'This PR requires the local gate (local-gate) before merge.'
         )
@@ -430,14 +507,12 @@ def check_hosted_skip_diff(modules, listing, changed_paths, root=ROOT):
 
 def changed_files_since(base_ref, root=ROOT):
     """Return repo-relative files changed between `base_ref` and HEAD."""
-    merge_base = subprocess.run(['git', 'merge-base', base_ref, 'HEAD'], cwd=root, capture_output=True, text=True)
-    compare = merge_base.stdout.strip() if merge_base.returncode == 0 and merge_base.stdout.strip() else base_ref
-    diff = subprocess.run(['git', 'diff', '--name-only', compare, 'HEAD'], cwd=root, capture_output=True, text=True)
+    compare = _compare_ref(base_ref, root)
+    diff = subprocess.run(['git', 'diff', '--no-renames', '--name-only', compare, 'HEAD'], cwd=root, capture_output=True, text=True)
     if diff.returncode != 0:
         detail = (diff.stdout + diff.stderr).strip()
         raise ValueError(f'git diff against {base_ref!r} failed: {detail}')
     return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
-
 
 def skipped_on_hosted(modules):
     """The signed modules this run leaves out under VERITILE_HOSTED_SKIP, printed; none without it."""
@@ -633,7 +708,7 @@ def main():
             print('[ok] VERITILE_HOSTED_SKIP is unset; hosted skip PR diff check skipped')
             return
         changed = changed_files_since(args.check_pr_diff, ROOT)
-        closure = check_hosted_skip_diff({row[1] for row in rows.values()}, ROOT / listing, changed, ROOT)
+        closure = check_hosted_skip_diff({row[1] for row in rows.values()}, ROOT / listing, changed, ROOT, base_ref=args.check_pr_diff)
         if not closure:
             print(f'[ok] hosted skip list {listing} is empty; PR diff touches no skipped module')
         else:
