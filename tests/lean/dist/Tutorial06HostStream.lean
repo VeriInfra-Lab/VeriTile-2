@@ -1,0 +1,107 @@
+import bench.dist.tutorials.T06.Proofs.HostShardStale
+import bench.dist.tutorials.T06.Proofs.HostShardStream
+import tests.lean.dist.FetchAddObservation
+
+/-! Non-vacuous #1612 witnesses, for both actual dispatch geometries. -/
+namespace VeriTile.Tests.T06HostStream
+open VeriTile VeriTile.Dist VeriTile.Triton VeriTile.Bench.T06 VeriTile.Bench.T05.BF16
+open VeriTile.Tests.T05Pilot (Coordinate)
+open WholeGrid HostShard
+open FullHostNegative (bf16ZeroAmbient sampleInputs sampleValues)
+open FetchAddObservation (putCellWrites)
+open E2ReadsFromDetermined (appendRuns')
+
+variable {m n : Nat}
+
+def vals : GlobalValues m n := fun q r _ => sampleValues q r
+def tensorWords : GlobalWords m n := fun q r _ => sampleInputs q r
+
+theorem ref_ten (u : Coordinate m n) : reference vals 3 u = (10 : ℝ) := by
+  unfold reference reduceScatter
+  have eq : (fun q => tensor vals q (finProdFinEquiv (3, u.1), u.2)) =
+      (fun q => (sampleValues q 3 : ℝ)) := by
+    funext q; simp [tensor, vals]
+  rw [eq, T06Order.sourceFold (nodes:=2) (locals:=2)]
+  change (((sampleValues 0 3 : ℝ) + sampleValues 1 3) + (sampleValues 2 3 + sampleValues 3 3)) = _
+  norm_num [sampleValues]
+
+theorem sample_outer : NodeExact (vals (m:=m) (n:=n)) := by
+  intro r u
+  unfold vals
+  fin_cases r <;> constructor <;> first | trivial | (intro z; cases z <;> decide +kernel)
+
+theorem sample_inner : LocalExact (vals (m:=m) (n:=n)) := by
+  intro r u q
+  unfold vals
+  fin_cases r <;> fin_cases q <;> constructor <;> first | trivial | (intro z; cases z <;> decide +kernel)
+
+def reverseOrder : List (Fin 4) := [3,2,1,0]
+
+theorem reversed : reverseOrder.Perm [0,1,2,3] := (List.reverse_perm [0,1,2,3])
+
+def Both (g : Shape) (u : Coordinate g.rows g.cols) : Prop :=
+  let s := g.launch.initial (initial (rows:=g.rows) (cols:=g.cols) tensorWords bf16ZeroAmbient)
+  (∃ pre ds f, Run g.launch s
+      (pre ++ Shape.sends reverseOrder ++ [.agent (.rank 3)] ++ ds) f ∧
+    Complete f ∧ g.Fired f.history ∧ observation f 3 u = some (10 : ℝ)) ∧
+  (∃ pre ds f, Run g.launch s
+      ((Shape.wrongOrder ++ pre) ++ Shape.sends reverseOrder ++ [.agent (.rank 3)] ++ ds) f ∧
+    Complete f ∧ g.Fired f.history ∧ observation f 3 u = some (7 : ℝ) ∧
+    observation f 3 u ≠ some (reference vals 3 u)) ∧
+  ¬ DRF g.launch s.mem
+
+theorem both (g : Shape) (u : Coordinate g.rows g.cols) : Both g u := by
+  refine ⟨?_,?_,g.unguarded_not_drf tensorWords (ShardReaders.index u)⟩
+  · obtain ⟨pre,s,start_,_,ok⟩ := g.all_submissions tensorWords bf16ZeroAmbient vals
+      (fun q _ _ => by unfold tensorWords vals sampleInputs sampleValues; fin_cases q <;> decide +kernel) sample_inner sample_outer
+    obtain ⟨t,batch,copy,⟨ds,f,suf,done_,fire,val⟩,_⟩ := ok reverseOrder reversed
+    refine ⟨_,_,_,appendRuns' (appendRuns' (appendRuns' start_ batch) (.cons copy (.nil _))) suf,
+      done_,fire,?_⟩
+    rw [val,ref_ten]
+  · obtain ⟨pre,s,start_,ok⟩ := g.stale_output tensorWords
+    obtain ⟨t,batch,copy,⟨ds,f,suf,done_,fire,val⟩,_⟩ := ok reverseOrder reversed
+    have obs : observation f 3 u = some (7 : ℝ) := by
+      unfold observation
+      rw [val,Option.bind_some]
+      have seven : (addWords [LocalReduction.expected (fun _ _ => FullHostNegative.bf16Zero) 1 0,
+          LocalReduction.expected sampleInputs 3 1]).toRat? = some (7 : Rat) := by decide +kernel
+      change Option.map _ (addWords [LocalReduction.expected (fun _ _ => FullHostNegative.bf16Zero)
+        1 0,LocalReduction.expected sampleInputs 3 1]).toRat? = _
+      rw [seven]; norm_num
+    refine ⟨_,_,_,appendRuns' (appendRuns' (appendRuns' start_ batch) (.cons copy (.nil _))) suf,
+      done_,fire,obs,?_⟩
+    rw [obs,ref_ten]; norm_num
+
+def Guard (g : Shape) : Prop :=
+  let s := (HostShard.Stream.launch g).initial (HostShard.Stream.boot g tensorWords bf16ZeroAmbient)
+  let t := HostShard.Stream.blocked (HostShard.Stream.blocked s 3) 2
+  Run (HostShard.Stream.launch g) s [.agent (Shard.sender 3),.agent (Shard.sender 2)] t ∧
+    t.pending = [] ∧
+    (¬ ∃ v, step (HostShard.Stream.launch g) t (.agent (Shard.sender 2)) v) ∧
+    (¬ ∃ v, step (HostShard.Stream.launch g) t (.agent (Shard.sender 3)) v)
+
+theorem flat :
+    Both ⟨Bool.false,2,3,putCellWrites⟩ (⟨1,by decide⟩,⟨2,by decide⟩) ∧
+      Guard ⟨Bool.false,2,3,putCellWrites⟩ :=
+  ⟨both _ _, HostShard.Stream.waiting_pair _ _ _ _ _ (by decide)⟩
+
+theorem tiled :
+    Both ⟨Bool.true,257,65,putCellWrites⟩ (⟨256,by decide⟩,⟨64,by decide⟩) ∧
+      Guard ⟨Bool.true,257,65,putCellWrites⟩ :=
+  ⟨both _ _, HostShard.Stream.waiting_pair _ _ _ _ _ (by decide)⟩
+
+#axiomsClean ref_ten
+#print_trust_assumptions ref_ten
+#axiomsClean sample_outer
+#print_trust_assumptions sample_outer
+#axiomsClean sample_inner
+#print_trust_assumptions sample_inner
+#axiomsClean reversed
+#print_trust_assumptions reversed
+#axiomsClean both
+#print_trust_assumptions both
+#axiomsClean flat
+#print_trust_assumptions flat
+#axiomsClean tiled
+#print_trust_assumptions tiled
+end VeriTile.Tests.T06HostStream

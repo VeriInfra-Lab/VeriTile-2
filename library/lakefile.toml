@@ -779,6 +779,7 @@ globs = [
   "tests.lean.dist.Tutorial06ShardBarrierAdmitted",
   "tests.lean.dist.Tutorial06WholeGrid",
   "tests.lean.dist.Tutorial06HostShard",
+  "tests.lean.dist.Tutorial06HostStream",
   "tests.lean.dist.Tutorial08Overlap",
   "tests.lean.dist.Tutorial08CounterRepair",
   "tests.lean.dist.Tutorial08MeshHandoff",

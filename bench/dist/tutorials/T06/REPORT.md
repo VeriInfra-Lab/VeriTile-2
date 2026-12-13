@@ -365,3 +365,64 @@ Replacing proxy zero's wait-all with an early finish fails `proxy_wait`.
 `#print_trust_assumptions` reports `none` for `native_source`,
 `Bank.run`, `decode`, `valid`, `before`, `project`, `lift`, `fired`,
 `host_s7`, `flat`, `tiled`, `proxy_wait` and `proxy_mutation`.
+
+## Ordered host paths and a counterexample to unrestricted S7 (#1612, unsigned)
+
+The [orders proof](Proofs/HostShardOrders.lean) keeps the #1536 local
+prefix. `Shape.all_submissions` covers all 24 K12 rank permutations,
+followed by the own-slice copy and arbitrary continuations. Each continuation
+can finish. On completion all the sends and final proxy and reader waits
+fire, and all coordinates have the S7 result under the same finite and
+exact-prefix hypotheses. There is no `WordOutput` hypothesis.
+
+The unrestricted claim for the **old** `Shape.launch` is false.
+[Shape.stale_output](Proofs/HostShardStale.lean) runs the outbound
+reduction before either scatter, then performs both native K11 rounds,
+all four K12 submissions, the local copy and the whole final grid.
+This consumes old zero scatter data. The adjacent reduction and scatter
+are also a signed `DataRace` on every nonempty shard
+(`Shape.unguarded_not_drf`). These are model counterexamples.
+They do not describe the pinned host stream order.
+
+[Stream.launch](Proofs/HostShardStream.lean) gives each rank a distinct
+scatter and reduction program above the final grid's dynamic proxy PID.
+It retains one local reduction segment per rank and round and combines
+the last reduction with its own-slice copy. Private zeroed stream markers
+encode the following edges in the [pinned host](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L326-L406).
+
+- T06:333–338 → 344 releases each scatter to all 128 K11 lanes. The
+  next scatter waits for the previous local K11 round.
+- T06:346 → 349 waits for the same 128 returns on the reduction stream.
+  The first reduction releases K12 at 366–374. That submission and the
+  second 346 join precede the last reduction and 359–363 copy.
+- T06:376 → 398 orders the local copy before the world proxy.
+  T06:398 → 405–406 retains the WholeGrid handoff to every reader.
+
+`Stream.trace_of_path` checks the per-program event prefix on every run.
+On completed runs the scatter, K11, reduction, K12 and world-proxy event
+order and each reader acquire are checked in the actual history.
+`Stream.waiting_pair` runs two distinct senders before their producers,
+with no pending transfer and both blocked on their K12 marker.
+
+The new launch inherits WholeGrid's `.ownRank` reach. K11 system-scope
+atomics coordinate the local scatter. Each delivered K12 payload is read
+at its destination PE. No claim relies on a third PE reading delivered
+data via CUDA atomics. The mathematical checks report no trust assumptions.
+Source interpretation still relies on the existing B3(b)
+`same_rank_current_stream_order` and `same_rank_stream_join_order`
+clauses, K11's native atomic and wait model, blocking K12 and the §5.9
+world barrier. The markers encode those edges directly. These results
+do not establish source admission. The repaired constructor, no GEMM
+overlap and uncapped reduction settings from #1536 still apply.
+
+The [client](../../../../tests/lean/dist/Tutorial06HostStream.lean) uses
+K14 at 2 × 3 and K13 at 257 × 65. With contributions 1, 2, 3 and 4
+and reverse K12 order, it checks the old launch's completed observations
+10 and 7 at rank 3, as well as the new launch's early two-sender prefix.
+Changing the K12 threshold from 1 to 0 breaks the first-cut check.
+Run `lake build tests.lean.dist.Tutorial06HostStream`.
+
+Full `SoundLaunch`, DRF, no faults, completion from every prefix and S7
+on every completion of **Stream.launch** remain open. In particular the
+event projections alone do not prove a completing run or a cross-program
+HB chain. No signed result or ledger classification changes.
