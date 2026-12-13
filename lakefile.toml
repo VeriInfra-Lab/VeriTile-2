@@ -739,6 +739,7 @@ globs = [
   "tests.lean.dist.Tutorial03K3Grid",
   "tests.lean.dist.Tutorial03K4Grid",
   "tests.lean.dist.T03Overlap",
+  "tests.lean.dist.T03OverlapSigned",
   "tests.lean.dist.Tutorial04Repaired",
   "tests.lean.dist.Tutorial04HostLayout",
   "tests.lean.dist.Tutorial04RoutedLaunch",
