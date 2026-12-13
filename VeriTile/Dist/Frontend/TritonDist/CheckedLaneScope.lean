@@ -45,7 +45,9 @@ statement `for v in range(w, n, num_warps):` whose body is only
 `putmem_signal_nbi_warp` calls is checked syntactically (`warpCalls`: `w`
 bound by `tid(0) // 32`; the constexpr parameter `num_warps`; a
 launch-determined bound; `NVSHMEM_SIGNAL_ADD`; the target PE `v`; arguments
-from launch scalars, pointer aliases and `v`), together with its entry (the
+from launch scalars, pointer aliases, `v` and names bound by a pointer
+parameter's element width `tl.constexpr(p.dtype.element_ty.primitive_bitwidth) // k`),
+together with its entry (the
 last CTA operation is a `__syncthreads` or a cooperative grid barrier) and
 exit (`exitCheck`: no `quiet`, `fence`, `membar`, or write through a source
 pointer's root up to the next barrier; a `quiet` before any NVSHMEM barrier,
@@ -169,6 +171,9 @@ private structure Flow where
   window : Option (List Name) := none
   /-- Reading 4: no CTA `quiet` since the loop yet. -/
   needQuiet : Bool := Bool.false
+  /-- Reading 4: names bound by `tl.constexpr(p.dtype.element_ty.primitive_bitwidth) // k`
+  (`widthBinding?`), unchanged since. -/
+  widths : List Name := []
 
 private abbrev CheckM := StateT Nat TermElabM
 
@@ -190,6 +195,7 @@ private def Flow.join (a b : Flow) : Flow :=
     warpIndices := a.warpIndices.filter b.warpIndices.contains
     roots := (a.roots ++ b.roots).eraseDups, ptrAliases := a.ptrAliases.filter b.ptrAliases.contains
     entry := a.entry && b.entry, needQuiet := a.needQuiet || b.needQuiet
+    widths := a.widths.filter b.widths.contains
     window := match a.window, b.window with
       | some x, some y => some (x ++ y).eraseDups
       | some x, none | none, some x => some x
@@ -203,7 +209,7 @@ private def Flow.same (a b : Flow) : Bool :=
     a.assumed.all b.assumed.contains && b.assumed.all a.assumed.contains &&
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
     eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases &&
-    a.window.isSome == b.window.isSome && a.needQuiet == b.needQuiet
+    a.window.isSome == b.window.isSome && a.needQuiet == b.needQuiet && eq a.widths b.widths
 
 /-- The condition that a `range` loop runs at least once, when it is a
 single comparison: `range(n)` and `range(0, n)` give `n > 0`, `range(a, b)`
@@ -300,6 +306,7 @@ private def forget (s : Flow) (raw : Syntax) : Flow :=
   {s with
     warpIndices := s.warpIndices.filter fun (w, t) => !changed.contains w && !changed.contains t
     ptrAliases := s.ptrAliases.filter (!changed.contains ·)
+    widths := s.widths.filter (!changed.contains ·)
     roots := taint s.roots raw
     launch := s.launch.filter (!changed.contains ·)
     scalars := s.scalars.filter (!changed.contains ·)
@@ -334,6 +341,19 @@ private def rebind (s next : Flow) (id : Name) (rhs : Operand) : Flow :=
     roots := s.roots.filter (·.1 != id) ++ (rootsIn s.roots rhs).map (id, ·)
     ptrAliases := if (aliasRoots? s rhs).isSome then id :: s.ptrAliases.erase id else s.ptrAliases.erase id
     warpIndices := s.warpIndices.filter (fun (w, t) => w != id && t != id) ++ warp }
+
+/-- Reading 4: `id = tl.constexpr(p.dtype.element_ty.primitive_bitwidth) // k` with `p` a
+pointer parameter under its own binding and `k` launch-determined (D3 `splits_elem_size`):
+the element width is fixed for the launch. -/
+private def widthBinding? (s : Flow) (raw : Syntax) : Option Name := do
+  guard s.warpReading
+  let `(tritonStmt| $id:ident = $a:tritonExpr // $k:tritonExpr) := (⟨raw⟩ : Statement) | none
+  let a := if a.raw.getKind == choiceKind then a.raw[0] else a.raw
+  guard (a.getKind.componentsRev.head? == some `constexprCall)
+  let [w] := names a | none
+  let .str (.str (.str p "dtype") "element_ty") "primitive_bitwidth" := w | none
+  guard (s.ptrAliases.contains p && s.roots.filter (·.1 == p) == [(p, p)] && knownScalar s.launch k)
+  return id.getId.eraseMacroScopes
 
 private def warpMsg (what : String) : MessageData :=
   m!"TritonDist: warp-strided puts (reading 4) require {what}"
@@ -389,7 +409,7 @@ private def warpCalls (s : Flow) (raw : Syntax) (v : Name) (header : Array Opera
   if body.isEmpty then throwErrorAt raw (warpMsg "a body of putmem_signal_nbi_warp calls only")
   let v := v.eraseMacroScopes
   let argOk (e : Operand) := pureScalar e &&
-    (names e.raw).all fun x => x == v || s.launch.contains x || s.ptrAliases.contains x
+    (names e.raw).all fun x => x == v || s.launch.contains x || s.ptrAliases.contains x || s.widths.contains x
   let mut calls := #[]
   let mut sources := []
   for st in body do
@@ -635,7 +655,9 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with
             dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := Bool.true
             window := none, entry := Bool.true } rest' k)
-    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true, quiet := Bool.false, entry } rest k)
+    let after := forget next raw
+    return before.push ⟨raw⟩ ++ (← walk ids { after with
+      dirty := Bool.true, quiet := Bool.false, entry, widths := (widthBinding? s raw).toList ++ after.widths } rest k)
 
 /-- The fresh region IDs are supplied solely by the checked lexical
 procedure expansion, never inferred from names in the user's input.

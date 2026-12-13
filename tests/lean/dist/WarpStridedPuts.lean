@@ -1,5 +1,6 @@
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
 import VeriTile.Dist.Frontend.TritonDist.WarpStride
+import VeriTile.Dist.Frontend.TritonExt.Constexpr
 import VeriTile.Meta.StatementAudit
 
 /-! Reading 4 (warp-strided puts; decision #1476, D3 decision page §5 item 2; draft
@@ -14,6 +15,8 @@ namespace VeriTile.Tests.WarpStridedPuts
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Dist.Frontend.TritonDist
 open scoped VeriTile.Dist.Frontend.TritonDist
 open VeriTile.Dist.Frontend.TritonDist.DistProcedures
+-- D3 binds `splits_elem_size` by the pointer element width (`tl.constexpr(...) // 8`).
+open VeriTile.Dist.Frontend.TritonExt.Constexpr
 -- `num_warps` is read only by the warp loop, which reading 4 replaces.
 set_option linter.unusedVariables false
 
@@ -46,7 +49,6 @@ def d3Exchange (in_splits_offsets trans_in_splits_offsets recv_splits_offsets pe
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
@@ -56,6 +58,7 @@ def d3Exchange (in_splits_offsets trans_in_splits_offsets recv_splits_offsets pe
     rank_major_in_splits = in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
     barrier_on_this_grid(grid_barrier_signal, true)
     membar(scope="gl")
@@ -99,7 +102,6 @@ def d3ExchangeBlock (in_splits_offsets trans_in_splits_offsets recv_splits_offse
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
@@ -109,6 +111,7 @@ def d3ExchangeBlock (in_splits_offsets trans_in_splits_offsets recv_splits_offse
     rank_major_in_splits = in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
     barrier_on_this_grid(grid_barrier_signal, true)
     membar(scope="gl")
