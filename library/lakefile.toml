@@ -816,6 +816,7 @@ globs = [
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
   "tests.lean.TileLangErase",
+  "tests.lean.TileLangPersistent",
   "tests.lean.TileLangParallel",
   "tests.lean.TileLangCopy",
   "tests.lean.TileLangGemm",
