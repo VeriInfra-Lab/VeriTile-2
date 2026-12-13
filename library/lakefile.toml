@@ -661,6 +661,7 @@ globs = [
   "tests.lean.dist.HBAsyncRegression",
   "tests.lean.dist.HBRound",
   "tests.lean.dist.MbarrierRing",
+  "tests.lean.dist.MbarrierRingS2",
   "tests.lean.dist.PhaseBarrier",
   "tests.lean.dist.LitC03",
   "tests.lean.dist.Tutorial01",
