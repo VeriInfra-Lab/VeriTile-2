@@ -4,26 +4,35 @@ import bench.dist.tutorials.T07.Correct
 import bench.equiv.ag_gemm_overlap.Equiv
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! Unsigned (#1575). Direct link from the Tutorial 07 front end (`GlobalShape`, compiled
-`repairedConsumer` `.shmem .acquire` waits, `copyTransfer` `.shmem .release` completions,
-and S7.1 `allGatherGemm`) to `VeriTile.Equiv.ChunkedMulti.MultiLayout.overlap`.
+/-! Unsigned (#1575). Interface-level link from the Tutorial 07 front-end data, wait, and
+output definitions to `VeriTile.Equiv.ChunkedMulti.MultiLayout.overlap`.
 
 For any host-accepted T07 `GlobalShape`, destination rank `dst : Fin g.w`, consumer CTA
 `pid : Fin g.activeCtas`, and wait comparison `cmp ∈ {.eq, .ge}`:
-1. Constructs `t07ReceiverLayout g aIn dst pid cmp : MultiLayout` whose `g.w - 1` distinct
-   concurrent producers (`src ≠ dst`) publish T07's exact `g.sliceCells dst src` /
-   `g.slicePayload aIn src` and signal `g.readyCell dst src` with `g.value` in
-   `.shmem .release`, while receiver CTA `g.k17Agent dst pid` awaits each remote flag with
-   `cmp g.value (.shmem .acquire)` and computes T07's exact `gemmSum` FP16 dot products from
-   memory (`A` payload + local `B` inputs) into `g.cCell dst`.
-2. Proves direct front-end correspondence: wait events match `(g.shape dst).waitEvent src`
-   (for `cmp = .eq`), producer payload/completion match `g.copyTransfer src src dst`, and
-   producer/receiver CTAs match `g.intraAgent src dst` / `g.k17Agent dst pid`.
-3. Proves `t07ReceiverLayout_valid` (under `g.t07Launch canonicalWriter` or any compatible
-   environment, including `.ownRank` reach!), applies `MultiLayout.overlap`, proves exact
-   agreement with signed S7.1 `allGatherGemm` (`T07.Correct.expectedC_eq_allGatherGemm`) and
-   full `g.t07Launch` runs, instantiates on the 4-rank nonzero FP16 `multiNodeShape`, and
-   proves negative controls (dropped `.shmem` wait → `DataRace` + stale `3575 ≠ 66` +
+1. **What is genuinely linked to T07:**
+   - the compiled consumer wait event (`t07ReceiverLayout_wait_eq_frontend`, `rfl` against
+     `(g.shape dst).waitEvent src` for `cmp = .eq`, and `.ge g.value` `.shmem .acquire`);
+   - the payload addresses, payload values, and `.shmem .release` completion bump of
+     `g.copyTransfer` (`t07ReceiverLayout_publish_eq_copyTransfer`, which do not depend on the
+     hop's source rank);
+   - `gemmSum`, shared with `T07.GemmSegment`, computing signed S7.1 `allGatherGemm`
+     (`T07.Correct.expectedC_eq_allGatherGemm`);
+   - output agreement with every complete run of the real `g.t07Launch canonicalWriter`
+     (`t07_chunked_agrees_with_t07Launch`, under `RelayStreamOrder`).
+2. **Scope and modelling limits (not a statement about `g.t07Launch`'s own programs):**
+   - **Producers:** every remote shard `src ≠ dst` is modelled as a non-waiting producer at
+     `t07ProducerCta dst src = ⟨src, [dst, 1]⟩ = g.intraAgent src dst`. In `g.t07Launch`,
+     `classifyAgent` starts `intraAgent` only for same-node pairs (`src / g.l = dst / g.l`);
+     cross-node shards follow `writerPath` via `k18Agent` (`.directK18`) or `relayPutAgent`
+     (`.relayed`). In the 4-rank `multiNodeShape` witness (`dst = 0`), 2 of the 3 modelled
+     producers are agents that `g.t07Launch` never starts.
+   - **Launch:** `Safe`, `Completes`, and `DistEquiv` hold for this module's own
+     `q.launch (g.t07Launch canonicalWriter) …`, which borrows only the environment fields
+     (`symm`, `reach`, `gridRank`, `roster`, `cells`) from `g.t07Launch` and runs generic
+     publishers plus the eager/delayed consumer—not K17, K18, or relay programs.
+   - **Receiver:** a single receiver CTA (`g.k17Agent dst pid`) computes all remote-shard rows,
+     rather than K17's persistent tile split across CTAs.
+3. Also proves negative controls (dropped `.shmem` wait → `DataRace` + stale `3575 ≠ 66` +
    `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mismatched sync modes → `¬ Valid`). -/
 
 namespace VeriTile.Bench.Equiv.AgGemmOverlap.T07ChunkedLink
@@ -144,8 +153,10 @@ theorem t07ShardPayload_snd (g : GlobalShape) (aIn : Nat → Nat → Nat → ℝ
   apply List.map_snd_zip
   simp [GlobalShape.sliceCells, GlobalShape.slicePayload]
 
-/-- Unsigned (#1575). Front-end agent bridge: the receiver CTA is `g.k17Agent dst pid` and
-each remote producer CTA is `g.intraAgent src dst`. -/
+/-- Unsigned (#1575). Agent-identifier bridge: the receiver CTA is `g.k17Agent dst pid` and
+each modelled remote producer uses the `g.intraAgent src dst` identifier (note: `g.t07Launch`
+starts `intraAgent` only for same-node pairs `src / g.l = dst / g.l`, routing cross-node shards
+through `k18Agent` / `relayPutAgent`). -/
 theorem t07ReceiverLayout_agents_eq_t07 (g : GlobalShape) (dst src : Fin g.w)
     (pid : Fin g.activeCtas) :
     Agent.cta (t07ReceiverCta dst pid) = g.k17Agent dst pid ∧
@@ -382,8 +393,9 @@ theorem t07ReceiverLayout_valid {P : Type} (g : GlobalShape) (aIn bIn : Nat → 
       obtain ⟨off, -, rfl⟩ := List.mem_map.mp ho
       exact ⟨trivial, Or.inl rfl⟩
 
-/-- Unsigned (#1575). `t07ReceiverLayout` is valid directly under T07's actual launch
-`g.t07Launch canonicalWriter`. -/
+/-- Unsigned (#1575). `t07ReceiverLayout` is valid using the launch environment
+(`symm`, `reach`, `gridRank`, `roster`, `cells`) of `g.t07Launch canonicalWriter` (the resulting
+`q.launch` runs generic publishers and the eager/delayed consumer, not K17/K18/relay). -/
 theorem t07ReceiverLayout_valid_t07Launch (g : GlobalShape) (aIn bIn : Nat → Nat → Nat → ℝ)
     {init : DistState} (hinit : g.InitData aIn bIn init)
     (dst : Fin g.w) (pid : Fin g.activeCtas) (cmp : Cmp) (hcmp : cmp = .eq ∨ cmp = .ge) :
@@ -601,11 +613,13 @@ theorem t07ReceiverLayout_finalCell (g : GlobalShape) (aIn bIn : Nat → Nat →
 
 /-! ### Section 5: Headline T07 → `MultiLayout.overlap` theorems -/
 
-/-- Unsigned (#1575). **T07 front end linked to `MultiLayout.overlap`**:
+/-- Unsigned (#1575). **Interface-level T07 link to `MultiLayout.overlap`**:
 for every host-accepted T07 `GlobalShape`, destination rank `dst`, consumer CTA `pid`,
 wait comparison `cmp ∈ {.eq, .ge}`, and `InitData` initial state:
-1. Both the eager overlapped T07 consumer and the delayed wait-all-then-GEMM consumer are
-   `Safe` and `Completes` under `g.t07Launch canonicalWriter`.
+1. Both `q.launch (g.t07Launch canonicalWriter) (eager [] q.chunks)` and
+   `q.launch (g.t07Launch canonicalWriter) (delayed q.chunks)` (using the T07 environment fields
+   with modelled `intraAgent` producers and a single receiver CTA `g.k17Agent dst pid`, not
+   K17/K18/relay programs or K17's tile split) are `Safe` and `Completes`.
 2. `DistEquiv` holds on all remote-shard output cells of `C[dst]`.
 3. Both launches attain `CompleteOutput ... (specRemoteC g aIn bIn dst)`, and EVERY complete
    run of either launch agrees cell-for-cell with signed S7.1 `allGatherGemm`
