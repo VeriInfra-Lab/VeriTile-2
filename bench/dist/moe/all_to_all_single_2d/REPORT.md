@@ -70,6 +70,13 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   case. This specialization evaluates metadata before the S4 run. It does not lower arbitrary
   shapes, prove a `Cursor.prepare` translation, or replace the aggregate copy with the
   `W` compiled copy CTAs.
+- [CopyGrid](Proofs/CopyGrid.lean) runs the inter-node receive root through the frontend
+  cursor for both CTAs on each of these two ranks, with the full 1024×2 mask.
+  For either serial order per rank, `agrees_finite` matches the aggregate copy on finite
+  BF16 cells. Given slotted S7, `compact` proves compact S7 and preserves the output
+  beyond index 5. The [client](../../../../tests/lean/dist/D1CopyGrid.lean) distinguishes
+  the compact offset from the slot and detects a missing CTA. Neither arbitrary split
+  sizes nor an S4 schedule interleaving the compiled copy CTAs is covered.
 - [Staging](Proofs/Staging.lean) executes `stageSendSeg` at fixed D1:177 once per rank
   before starting the S4 launch. The input covers `totalSend × H` cells on each rank.
   Both S7 conclusions refer to the original `input_tensor`, with arbitrary initial send data.
@@ -96,7 +103,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py
