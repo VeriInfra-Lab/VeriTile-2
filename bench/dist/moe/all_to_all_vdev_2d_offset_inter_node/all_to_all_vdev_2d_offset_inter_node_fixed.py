@@ -142,7 +142,6 @@ def all_to_all_v_2d_inter_node_kernel(
 
     profiler = profiler.record(is_start=True, task_type=0)  # build meta
     if pid == 0:
-        offs = tl.arange(0, sig_pad_len)
         if thread_idx == 0:
             for zero_word in range(1 + nnodes):
                 libshmem_device.signal_op(signal_pad + zero_word, 0, libshmem_device.NVSHMEM_SIGNAL_SET, rank)
