@@ -36,8 +36,12 @@ surviving mutant (omit fence) and one undetected source-restriction
 violation (noncoherent read). Weaken release (#1592) is the replacement
 for omit fence that is a defect under the model; it is detected as an S4
 data race (`weaken_release_refuted`) and fails S5 on its tail handoff
-(`weaken_release_scope`); a front-end check for the E-TS5 restriction is
-#1593.
+(`weaken_release_scope`). #1593 adds the front-end E-TS5 check
+(`Program.noncoherentLoadsAccepted`, flagging the quoted form of the
+mutant, while the S2 model still lowers it as the control's plain load and
+the E.2 Python fixture does not pass through `Program.accepted`; TileScale
+admission of `T.ld` is #1606, and any change to the E.2 classification
+stays with the owner under #264 and #265).
 
 The two-stage consumer on main already uses `% num_stages`. For that case
 alone the baseline explicitly specializes the consumer's modulus to `% 2`.
