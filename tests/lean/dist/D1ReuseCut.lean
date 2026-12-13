@@ -385,3 +385,40 @@ theorem reuse_gap :
 #print_trust_assumptions reuse_gap
 
 end VeriTile.Tests.D1ReuseCut
+
+namespace VeriTile.Tests.D1ReuseCut
+open VeriTile.Dist
+open VeriTile.Dist.HostBarrier (Call Issued)
+open VeriTile.Dist.Frontend.TritonDist.Shmem (TeamRound Barrier)
+
+/-- None of the D1 ingredients supplies the system-scope acquisition
+needed in exit_needs_system, for any team, launch sizes or thresholds. -/
+theorem primitive_modes (a : Agent) (t : Transfer) (ticket : Nat)
+    (rs ws : Set Addr) (k : Call) (team : List Call) (issued : Issued) (round : TeamRound)
+    (localBook : CurrentStreamOrder.Bookkeeping) (joinBook : StreamJoinOrder.Bookkeeping)
+    (u : StreamJoinOrder.Use) :
+    let seen := fun e => sys (.issued a ⟨a,e,.noValue⟩)
+    sys (.segment a rs ws) = false ∧
+    seen (.initiate t) = false ∧
+    sys (.delivered a t ticket) = false ∧
+    seen localBook.release = false ∧ seen localBook.acquire = false ∧
+    seen joinBook.release = false ∧ seen (joinBook.acquire u) = false ∧
+    ∀ e ∈ k.plan team issued round, seen e = false := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  intro e he
+  rcases List.mem_append.mp he with wait | rendezvous
+  · obtain ⟨peer,_,member⟩ := List.mem_flatMap.mp wait
+    obtain ⟨b,_,evt⟩ := List.mem_filterMap.mp member
+    split at evt
+    · cases evt; rfl
+    · contradiction
+  · simp only [Barrier.events, List.mem_cons, List.not_mem_nil] at rendezvous
+    rcases rendezvous with rfl | rfl | no
+    · rfl
+    · rfl
+    · contradiction
+
+#axiomsClean primitive_modes
+#print_trust_assumptions primitive_modes
+
+end VeriTile.Tests.D1ReuseCut
