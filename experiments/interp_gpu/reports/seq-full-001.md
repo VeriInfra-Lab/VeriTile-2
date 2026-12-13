@@ -1,30 +1,45 @@
-# Sequential GPU comparison, reference preparation
+# Sequential comparison on the registered launch shapes
 
-[Issue #138](https://github.com/VeriInfra-Lab/VeriTile-2/issues/138) · [Request draft](../batches/seq-full-001/batch.json) · [Task list](../specs/ASSIGNMENT.tsv)
+[Issue #138](https://github.com/VeriInfra-Lab/VeriTile-2/issues/138) · [Request](../batches/seq-full-001/batch.json) · [Per-spec review](../batches/seq-full-001/bindings.json) · [Reference hashes](../batches/seq-full-001/references.json)
 
-**Hold the GPU announcement.** The interpreter matrix is complete for the registered
-specs at `c6bc4b60c`. There are no GPU results or mismatch verdicts yet. Only
-[SoftmaxStable](../specs/examples/SoftmaxStable.json) has an existing matching
-[launch wrapper](../../../bench/examples/SoftmaxStable/launch.py) in the draft.
-The other 224 specs (672 cases) need bindings before the full request can run.
-The VectorAdd smoke run used its own kernel and cannot be reused as a verdict here.
+**Awaiting GPU results.** The request covers 506 cases across 170 of 225
+registered specs. It asks for 733 output tensors. No GPU verdict or measured
+mismatch is available yet. The coordinator announces the request once it is on
+main. The verdict change follows the return of the raw bundle.
 
 ## Coverage
 
-Every registered spec ran with three distinct input tuples. The counts include
-secondary kernels and all 27 C2 schedules. A separate baseline replay matched
-all 230 original fixture cases byte for byte. None of these checks uses a GPU.
+The [183-task assignment](../specs/ASSIGNMENT.tsv) has 146 primary specs.
+The other registered benchmark specs are 22 secondary entries and 27 C2 schedules.
+The 30 example specs include different specializations and compositions.
+The CPU counts below include the unbound specs. Replaying a reference is never
+evidence of GPU agreement.
 
-| Family | Primary tasks | Specs | Interpreter runs | Output tensors |
-| --- | ---: | ---: | ---: | ---: |
-| A1 | 24/26 | 28 | 84 | 96 |
-| A2 | 37/40 | 38 | 114 | 186 |
-| B1 | 18/42 | 22 | 66 | 66 |
-| B2 | 18/21 | 20 | 60 | 78 |
-| C1 | 23/28 | 34 | 102 | 180 |
-| C2 | 26/26 | 53 | 159 | 303 |
-| examples | — | 30 | 90 | 114 |
-| Total | 146/183 | 225 | 675 | 1,023 |
+| Family | Primary tasks | Specs | CPU cases | CPU tensors | Bound specs | GPU cases | GPU outputs requested |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 24/26 | 28 | 84 | 96 | 28 | 84 | 96 |
+| A2 | 37/40 | 38 | 114 | 186 | 38 | 114 | 186 |
+| B1 | 18/42 | 22 | 64 | 64 | 12 | 34 | 34 |
+| B2 | 18/21 | 20 | 60 | 78 | 18 | 54 | 72 |
+| C1 | 23/28 | 34 | 102 | 180 | 8 | 24 | 30 |
+| C2 | 26/26 | 53 | 153 | 285 | 40 | 118 | 219 |
+| Examples | — | 30 | 90 | 114 | 26 | 78 | 96 |
+| Total | 146/183 | 225 | 667 | 1,003 | 170 | 506 | 733 |
+
+### Registered but unbound
+
+The per-spec review gives the reason in `why` and lists the applicable
+classes in `gpu_cases`. An empty list excludes the spec from submission.
+
+- 53 specs have a dot reduction dimension below 16. The pinned Triton
+  [shape check](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/python/triton/language/semantic.py#L1517-L1521)
+  uses [minimum K of 16 or 32](https://github.com/triton-lang/triton/blob/0add68262ab0a2e33b84524346cb27cbb2787356/third_party/nvidia/backend/compiler.py#L19-L31).
+  Changing the reduction tile would change the registered instance.
+- The two additional spinning-lock schedules overlap the two phases at
+  event granularity. Serial launches cannot reproduce those interleavings.
+  The sequential schedule is in the request.
+
+### Tasks without a primary spec
 
 A primary spec has the assigned task's filename. Of the 37 missing primaries,
 `matmul_dequant_int4`, `matmul_dequantize` and `rms_rbe_matmul` have secondary
@@ -39,132 +54,68 @@ explain each omission. A missing primary carries no empirical verdict.
 | [B2](../specs/B2/UNSUPPORTED.md) | `chunk_cumsum_kernel`, `chunked_cumsum_fwd`, `reversed_cumsum_scalar` |
 | [C1](../specs/C1/UNSUPPORTED.md) | `attention_forward_triton`, `attention_kernel`, `attention_kernel_aligned`, `attention_llama`, `attn_fwd_causal` |
 
-## Input and launch limits
+## Inputs and source binding
 
-The launch shape and specialization come from each spec. The input names below
-refer to the first fixture's ports. Floating inputs and the three integer data
-ports in the replay use the standard generator. All other integer and Boolean
-inputs retain the fixture bytes, including offsets and indices. The special
-stream uses the first seed at or above the base seed selecting a special first
-element. The boundary stream is independent at the registered size. A divisible
-size still has no tail coverage. The input-free `uniform_sampling` varies its
-Philox seed (42, 43, 44). The replay records the flags and hashes of every case.
+The [generator](../batches/seq-full-001/matrix.py) replays the registered grid,
+carrier and arguments. The first fixture supplies the layouts, structural
+indices, masks, initial states and other buffers listed under `fixed`. The
+request records their file hashes under `launch.initial`. Both sides read
+those exact files from the pinned checkout. The other ports are generated from
+the spec path, port and input class. The special stream selects a special
+first element even on a one-element port.
 
-A GPU adapter must preserve the original launch sequence, in-place initialization,
-physical strides, sentinel gaps and index bounds. The following cases need explicit handling.
+- 167 specs take normal and special inputs. For 123 with a partial tile,
+  the third input is boundary. The other 44 use a second normal seed at their
+  fixed shape (`normal2`). Each `tail` note explains the choice.
+- `uniform_sampling` has no tensor input. It varies the Philox seed (42–44).
+- `bmm_chunk_fwd_clear_upper` and the sequential `spinning_lock_reduction`
+  have only pinned initial state. Each has one boundary case. The two excluded
+  spinning-lock schedules likewise have only one CPU case. Repeating fixed
+  state would overstate coverage.
 
-- [FusedLayerNorm](../../../bench/examples/FusedLayerNorm/FusedLayerNorm.py) writes
-  offsets 0–3 and 5–8 at row stride 5. Its compact 2 × 4 result cannot serve
-  as the physical output allocation. Check padding before packing the rows.
-- [index_select_cat](../specs/B2/index_select_cat.json) needs indices in 0–3.
-  An unconstrained normal int64 input of shape `[3]` at seed 1 gives
-  `[-61, 43, -68]`. Protocol v1 regenerates inputs, so a fixture file name
-  alone cannot transport these ports.
-- [isfinite_kernel](../specs/A1/isfinite_kernel.json) has a Boolean output.
-  A wider shadow is needed to distinguish an unwritten element from false.
-- Multi-stage kernels such as `spinning_lock_reduction` must execute both
-  phases on one stream with the same locks. Matching parameter names alone
-  does not establish a launch binding.
+The [adapter](../batches/seq-full-001/launch.py) checks the spec and kernel
+digests, selects the original JIT functions and their dependencies, and binds
+the specialization by name. It omits host drivers, import-time tests, outer
+autotuning and heuristic selection. The claim concerns the selected JIT launches.
+It excludes those host policies. For instance:
 
-## Replay
+- The two-phase reduction shares its original locks and the StreamK run issues
+  the wave, reduction and full tiles in order. The unfused examples likewise
+  retain their intermediate buffers between calls.
+- FusedLayerNorm checks the padding of two stride-five rows before packing
+  four values per row. The Boolean output of `isfinite_kernel` uses a bool
+  view of a uint8 shadow. The CPU reference uses the same bytes with the
+  uint8 tag so the comparator can distinguish unwritten bytes from false.
+- In-place outputs start with the input bytes. Comparison checks final state
+  there. Writing back the same value cannot be distinguished from leaving it
+  untouched. For integer outputs the selected reference values avoid the
+  sentinel. This is a check for the submitted inputs only.
 
-Build `lake build veritile-run` at the request revision. From the repository
-root with the A1 runner's Python dependencies installed, run the following
-with a fresh directory. It writes `references.json` and one directory for
-each spec and input stream. The expected line is
-`675 1023 2ef432b16df415344b2c7e0d41fda21f26068120a4230c90c20ce07bc5eebc4b`.
+## Replay and judgment
+
+At the announced request commit, run from the repository root with a fresh
+working directory. The first command after the build regenerates the entire
+request and all reference hashes in memory, checking both against the committed
+files. Use `--write` only to prepare a revised request. The last command needs
+the raw bundle from the published result commit.
 
 ```sh
-python3 - seq-full-refs <<'PY'
-import hashlib, json, runpy, subprocess, sys
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from scripts.interp import gen_inputs as gen, tensorfile as tf
-
-specs = Path("experiments/interp_gpu/specs")
-root = Path(sys.argv[1])
-encode = runpy.run_path(str(specs / "A1/run.py"))["encode_cli_setting"]
-integer_data = {("fp4_to_bf16", "x_ptr"), ("cache_transform_triton", "Cache"),
-                ("nested_loops_processing", "in_ptr")}
-
-def make_input(kernel, key, name, desc, kind):
-    x = tf.read(desc["file"])
-    assert (x.dtype, list(x.shape)) == (desc["dtype"], desc["shape"])
-    if x.dtype not in gen.FLOATS and (kernel, name) not in integer_data:
-        return x, {"file": desc["file"]}
-    seed = int.from_bytes(hashlib.sha256(f"{key}/{name}".encode()).digest()[:4], "big")
-    if kind == "special":
-        while True:
-            draws = gen.stream(seed, kind, x.dtype, x.shape)
-            if next(draws) % 4 == 0:
-                break
-            seed += 1
-    rule = {"class": kind, "seed": seed}
-    return gen.generate(x.dtype, x.shape, rule), {"gen": rule}
-
-def reference(job):
-    path, kind = job
-    spec = json.loads(path.read_text())
-    key = path.relative_to(specs).with_suffix("").as_posix()
-    kernel = spec["kernel"]["name"]
-    case = f"{key}/{kind}"
-    work = root / case
-    work.mkdir(parents=True)
-    args = ["--carrier", spec["launch"]["carrier"], "--grid", ",".join(map(str, spec["grid"]))]
-    if kernel not in ("VectorAdd", "OnlineSoftmax"):
-        for name, value in spec["constexpr"].items():
-            args += ["--constexpr", name + "=" + encode(kernel, name, value)]
-    inputs, files = [], []
-    ports = spec["input_classes"][0]["inputs"]
-    for arg in spec["arguments"]:
-        if "value" in arg:
-            name, value = arg["parameter"], arg["value"]
-            if (kernel, name) == ("uniform_sampling", "philox_seed"):
-                value += gen.CLASSES.index(kind)
-            args += ["--scalar", name + "=" + encode(kernel, name, value)]
-        elif arg["buffer"] in ports:
-            name = arg["buffer"]
-            x, rule = make_input(kernel, key, name, ports[name], kind)
-            inputs.append(dict(name=name, dtype=x.dtype, shape=x.shape, sha256=x.sha256(), **rule))
-            files.append(work / (name + ".tensor"))
-            tf.write(files[-1], x)
-    outputs = spec["output_buffers"]
-    out = work / "out"
-    out.mkdir()
-    dest = out if len(outputs) > 1 else out / (outputs[0]["name"] + ".tensor")
-    subprocess.run([".lake/build/bin/veritile-run", *args, kernel, *files, dest], check=True)
-    hashes = {}
-    for desc in outputs:
-        name = desc["name"]
-        y = tf.read(out / (name + ".tensor"))
-        assert (y.dtype, list(y.shape)) == (desc["dtype"], desc["shape"])
-        hashes[name] = y.sha256()
-    return dict(id=case, flags=args, inputs=inputs, outputs=outputs, hashes=hashes)
-
-jobs = [(p, c) for p in sorted(specs.glob("*/**/*.json")) for c in gen.CLASSES]
-with ThreadPoolExecutor(5) as pool:
-    rows = list(pool.map(reference, jobs))
-assert len({r["id"] for r in rows}) == 675
-for i in range(0, len(rows), 3):
-    assert len({(tuple(r["flags"]), tuple(x["sha256"] for x in r["inputs"]))
-                for r in rows[i:i+3]}) == 3
-data = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
-(root / "references.json").write_bytes(data)
-print(len(rows), sum(len(r["hashes"]) for r in rows), hashlib.sha256(data).hexdigest())
-PY
+lake build veritile-run
+batch=experiments/interp_gpu/batches/seq-full-001
+work=$(mktemp -d)
+python3 -B "$batch/matrix.py" "$work"
+python3 -B tests/interp/test_seq_full.py
+python3 -B "$batch/judge.py" "$work" results/seq-full-001
 ```
 
-## Mismatch review
-
-After a [protocol v1](../../../documents/GpuExchangeProtocol.md) result arrives,
-verify the request commit, environment, test IDs, input hashes and raw output
-digests first. Keep skipped tests, compilation failures, timeouts, missing
-outputs and input mismatches separate from numeric disagreements. Compare
-against the interpreter with `scripts/interp/report.py` using the mapping
-`{test_id: {output_name: tensor}}` from the replay's `<id>/out/` files.
-Check write masks, exact integers and NaN or signed infinity positions first.
-For finite floats the gate is `0.01 + 0.01 × abs(reference)` and the FP32
-diagnostic is `0.00001 + 0.0001 × abs(reference)`.
+The [judge](../batches/seq-full-001/judge.py) verifies the request revision,
+environment, test inventory, regenerated inputs and raw output digests.
+It checks CPU readbacks against the reference hashes. Missing or invalid
+evidence precludes a verdict. Compilation, execution and timeout statuses are
+reported separately. The [comparison rules](../../../documents/GpuExchangeProtocol.md#7-judging-dev-side-only)
+check write masks, exact integers and NaN or signed infinity positions. For
+finite floats the gate is `0.01 + 0.01 × abs(reference)` and the FP32 diagnostic
+is `0.00001 + 0.0001 × abs(reference)`.
 
 For each mismatch record the test ID, output, first differing index, bit patterns,
 error maxima and classification. Check the binding and layout for a spec error,
@@ -172,57 +123,3 @@ then check the interpreter's operation coverage for a gap. Attribute a differenc
 to unspecified order only with an allowed reordering that reproduces it.
 Use tolerance only with a precision explanation. Keep any unexplained discrepancy
 as a suspected semantic difference for review.
-
-To judge the bound cases, check out the exact announced request commit,
-replay the command above, and put the raw result directory from the announced
-`gpu-results` commit at `results/seq-full-001`. Run with assertions enabled.
-Incomplete bundles or inconsistent metadata invalidate the comparison.
-
-```sh
-PYTHONPATH=scripts python3 - seq-full-refs results/seq-full-001 <<'PY'
-import hashlib, json, subprocess, sys
-from pathlib import Path
-from gpurun import env, run
-from interp import gen_inputs, report, tensorfile
-
-if not __debug__:
-    raise RuntimeError("Enable assertions before judging")
-src = Path("experiments/interp_gpu/batches/seq-full-001")
-batch = run.load_batch(src)
-root, raw = map(Path, sys.argv[1:])
-manifest = json.loads((raw / "manifest.json").read_bytes())
-assert manifest["request_commit"] == subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-assert manifest["protocol"] == 1 and manifest["mode"] == "compare"
-assert not manifest["limits_exceeded"] and not manifest["env_mismatch"]
-assert not env.mismatches(batch["requires"], json.loads((raw / "env.json").read_bytes()))
-assert set(manifest["tests"]) == {t["id"] for t in batch["tests"]}
-assert len(manifest["tests"]) == len(batch["tests"])
-data = (root / "references.json").read_bytes()
-assert hashlib.sha256(data).hexdigest() == "2ef432b16df415344b2c7e0d41fda21f26068120a4230c90c20ce07bc5eebc4b"
-refs = {r["id"]: r for r in json.loads(data)}
-outputs = {}
-for test in batch["tests"]:
-    key = test["id"]
-    case = raw / key
-    ref = refs[key]
-    for field in ("inputs", "outputs"):
-        assert test[field] == ref[field]
-    meta = json.loads((case / "meta.json").read_bytes())
-    assert meta["status"] == manifest["tests"][key]
-    if meta["status"] != "ok":
-        continue
-    for desc in test["inputs"]:
-        got = meta["inputs"][desc["name"]]
-        value = gen_inputs.generate(desc["dtype"], desc["shape"], desc["gen"])
-        assert got["match"] and got["expected_sha256"] == got["sha256"] == desc["sha256"] == value.sha256()
-    assert set(meta["outputs"]) == {"out/" + k + ".tensor" for k in ref["hashes"]}
-    outputs[key] = {}
-    for name, digest in ref["hashes"].items():
-        file = "out/" + name + ".tensor"
-        tensorfile.read(case / file, meta["outputs"][file])
-        outputs[key][name] = tensorfile.read(root / key / file, digest)
-verdict = report.build(src, raw, outputs)
-print(report.render(verdict))
-assert verdict["passed"] and len(verdict["rows"]) == sum(len(t["outputs"]) for t in batch["tests"])
-PY
-```

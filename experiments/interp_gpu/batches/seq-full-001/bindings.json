@@ -1,0 +1,3124 @@
+{
+  "A1/add_example": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "dc53a24a20b3df373f478c356e0c9f830c98e51392c7d30c686b80350425b787",
+    "spec_sha256": "5c5132cd43662a2c34f689238aad13e9c43fbc9037e6ececffebf5a97790a5e7",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/add_value": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "a84aee0ee3b951da33b1395a3cc36ab7203aa71265d0882bc82a0ca82ebbdbdb",
+    "spec_sha256": "989bdbe2a3daf8e6136239ca328a61c75b4658c4e986f760b6b393168d2cd5ce",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/apply_penalty": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "Logits",
+      "p_cumsum_seq_len",
+      "p_token_counts",
+      "p_token_ids"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7fa4c255368b2dfc8c8447b72223e5326c237b24cc5228da6c59647b32046e77",
+    "spec_sha256": "052a1094667492fdfe0561a309a31f6207d769acb05b8bef972f3d086cd7f6c3",
+    "tail": "Each two-token span occupies two of the four BLOCK_P lanes.",
+    "why": "Pin initial logits and metadata. Prefix [0,2,4] selects four token entries. IDs [0,2] and [1,3] are distinct within the two width-4 rows."
+  },
+  "A1/cosine_compute": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "a5bbc0e2112130f3751c1b296ad167ab6bc70bade3da73ddaf7e3e7eb5060800",
+    "spec_sha256": "16d4b0fe554334935e28020d0f66d9772f32e0581d506592cba3766ebcd1c22a",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/dropout_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "x_keep_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "071f8467e838e5d819f18b15665824072c4f2c95efb5c6a2ec70a72d491b35b1",
+    "spec_sha256": "37e2f3db4ffc3a7ff8ecf6b27fc96c7936023b6ea1df8fa0e5b217537a69aab7",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "The same five-element mask gates the data, pinned keep flags and output. The keep flags are 0 or 1."
+  },
+  "A1/fifth_order_sph_harmonics": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "c824d91fe953f2f568ade65031a8c0605f16119586ec257c5bf5c3c2b37b3d67",
+    "spec_sha256": "0686a2cace883350643f3986c17ad3232929a11d502cadad3e35b2c1e3966ab6",
+    "tail": "Three rows leave one inactive row in the second two-row tile.",
+    "why": "Three coordinate rows use stride 3. Each of the eleven outputs per row is masked at the 33-cell limit."
+  },
+  "A1/fifth_order_sph_harmonics_bwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "coord_grad_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "c824d91fe953f2f568ade65031a8c0605f16119586ec257c5bf5c3c2b37b3d67",
+    "spec_sha256": "a6e24fb454d403f8d43d9a81238562330eb8fad7dcf1b501a17ab6c044d246ce",
+    "tail": "Three rows leave one inactive row in the second two-row tile.",
+    "why": "The 3 by 11 upstream gradients have strides 11 and 1. Coordinate reads and updates to pinned initial gradients are masked at nine cells."
+  },
+  "A1/fused_activation": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "x_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "348e656aab61ec1d74ed105bdf655cc0fc8af595596bc2f94879e3bcf20984d5",
+    "spec_sha256": "ff0e22879b1269554c46a9ba654dd54e6ff4d5eb690a8d2ef96977b889a42b7f",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Load the initial x and input at indices below 5, read bias modulo 2 and update x. The source activation is sigmoid, represented by 1 only on the Lean CLI."
+  },
+  "A1/geglu_tanh_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7bb6bb2fefbcb646e1026bdb760ffb2a3a2b8e2b665ba2faefd40340ee91515d",
+    "spec_sha256": "1b2b5dd977a6af8692a7e2b0a5cafb428a1daf923fc4a5ef930ab48f70676fc5",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Both operands and the result use the same offset mask below five. The tanh call is the Triton libdevice helper."
+  },
+  "A1/geglu_tanh_triton_bwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "a",
+      "b"
+    ],
+    "source_sha256": "7bb6bb2fefbcb646e1026bdb760ffb2a3a2b8e2b665ba2faefd40340ee91515d",
+    "spec_sha256": "b42431841a9763333d399c70717906dfe4e195cb0a81bbaae6ca614582bee590",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "The source reads dc and the two five-element activation operands before replacing the latter with their gradients at the same masked offsets."
+  },
+  "A1/isfinite_kernel": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "2fe6bb0f44dbff66620f18190e281411808eea115fefa04b45d3b19a13f9fe3c",
+    "spec_sha256": "9c4bf3673db47c164e1a4e82a655d8e96079bd812cf63c13e88412c8632f8e83",
+    "tail": "Five elements occupy two four-lane blocks.",
+    "why": "Unit strides with a five-element mask. Pass a bool view of the uint8 output so bytes outside the Boolean range retain a detectable sentinel."
+  },
+  "A1/masked_add_cuda": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "grad_ptr",
+      "p_mask_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "99a701a8e8b54ad32d9f97a34b7a425697f14d4fe65206c8f33a7a77d394962d",
+    "spec_sha256": "42932acde9dcafaaf2e9c9436be9b65a350500de01f3aa63b2239e575cff2905",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Use the original gradient and mask. Only unmasked positions among indices 0 through 4 are updated."
+  },
+  "A1/pow_scalar_tensor": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "8bd6804c0fbbc9d70ccbc3e06e996ddf683e7cc09318788efa14457fbb48c1ec",
+    "spec_sha256": "d11e9757ff7c075a75d5d8588de16e28bc88a2977f1b5a67557ff2e56545c3c2",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "One tile per program uses unit-stride block pointers of logical size 5 with boundary checks on dimension 0."
+  },
+  "A1/relu_strided_buffer": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "4b26fdfdd74bad9c7118aff9ef6bfb458f8181580f8e99eba7018fa84889df22",
+    "spec_sha256": "c8879f798cbb12d38ff3cc6b109d3bf2631b86a800957144b4d0671293317670",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "One tile per program uses unit-stride block pointers of logical size 5 with boundary checks on dimension 0."
+  },
+  "A1/relu_triton_kernel": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "f71d16d9508497c8d9f07ed6d9dbff94bd9db1826063145197807f4ce3b30754",
+    "spec_sha256": "e61deb0a63bf86a52b7418dca38174cb2a2861893f3f7cad1fc1eca0fde50c27",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/seeded_dropout": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "4e67b33367bbdb24f23535f3072bc828eb72df0007a2b7c9732221b799b5bcbc",
+    "spec_sha256": "57d840202c0c0e3a693e2ae53a6304c178577e0ace60de03f04e31e33dca343c",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/sin_computation": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "dd72579b0c5c4e8d1139e5a90503564bcbf46c6f71faa2e94d1d6b174851ae97",
+    "spec_sha256": "1cf6fc51bcd66e1b543a6c11e897dad141f33b925e49916b152995b3900b1ebd",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/sin_kernel": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "c64f58be585403a8289d0823ba21dbb775c531a0feed88037dc8abbce11e2fe9",
+    "spec_sha256": "8f3592c46396c8662cbd2b75f32efd59e7817f69d95aa1c56e6666c15839e8d2",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/square_matrix": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "4e9998d8bafe0e1c85b3b945299f844bd4d9786a20866ce2aabccf7f04a20f17",
+    "spec_sha256": "51c1ff18f72cdffb8be0aabe279c2a0e78a3ac7cee83ac6c004743afadb42ff5",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Each program accesses one row at stride 3 and masks every load and store at column 3."
+  },
+  "A1/swiglu_backward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "685e50e9ebab9acf2df7f8a4417b613fc95a63bf944e225ed65b87b6f65a7c0b",
+    "spec_sha256": "f6f799fff4b6e6898d1de13e5d474e9a9a68c08a6314643082cf4ed9c7a8a18c",
+    "tail": "Three columns leave one masked lane in the second width-2 tile.",
+    "why": "The two grid axes select the row and its width-2 segment. All input and output rows use stride 3 and each access checks the column."
+  },
+  "A1/swiglu_fwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7724c0cc42f2604a20cc8851e7c267c81bba4ee2a6e4f15bca123dae2de8048c",
+    "spec_sha256": "bf397307a80830219a50edfcbebcf587fccea4a69367f16b2aa1a29569056127",
+    "tail": "Three columns leave one masked lane in the second width-2 tile.",
+    "why": "The two grid axes select the row and its width-2 segment. All input and output rows use stride 3 and each access checks the column."
+  },
+  "A1/swiglu_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "74a6446abd4d20f8111676a75d981f0f83d3da945a4c9db170c3fdfec73f5ebd",
+    "spec_sha256": "bacca3ec0de554275d2b35e4958671f5b7e3defa21e84289fea10d93d2fd9bb9",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Each program accesses one row at stride 3 and masks every load and store at column 3."
+  },
+  "A1/swiglu_triton_bwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "a_ptr",
+      "b_ptr"
+    ],
+    "source_sha256": "74a6446abd4d20f8111676a75d981f0f83d3da945a4c9db170c3fdfec73f5ebd",
+    "spec_sha256": "5edeb525888a9a86bc55b4a5ca00e905067fce06505b575a217c84e860dea2d4",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Two rows at stride 3 mask columns below 3. Both activation operands are read before the same cells receive their gradients."
+  },
+  "A1/triton_mul2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "8efd7ced9b3e8252fe8387295b4aa780752bfb2e4de4d70e14aa85c2a7866cfa",
+    "spec_sha256": "6ce371931471de5ee8a8c1c21f2ef78f6ec291656fe037ab60dffc3507ed61e4",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/triton_mul2_inplace": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "ptr"
+    ],
+    "source_sha256": "8efd7ced9b3e8252fe8387295b4aa780752bfb2e4de4d70e14aa85c2a7866cfa",
+    "spec_sha256": "658b68050e1a5a908ea3fc5d4e30b9aa9fe09082487b5ab38fb5ddd24378caa5",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "The sole vector is the operand and destination. Masked reads and writes cover indices 0 through 4 once."
+  },
+  "A1/uniform_sampling": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "seed42",
+      "seed43",
+      "seed44"
+    ],
+    "source_sha256": "9778ed95b3e583a94ac3ce3e832bc5be8b68d7191ac5073439c9490817524a83",
+    "spec_sha256": "c5a985b0591794b21d03d65cda753674d1c261e1e3f53ac22b3695bb6f162cdd",
+    "tail": "Ten elements occupy only part of the sixteen generated positions.",
+    "why": "One four-lane program computes four groups of Philox values and masks stores at ten. Change philox_seed for distinct trials. No tensor input exists for special floating values."
+  },
+  "A1/vector_addition": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "6f811509d89fcff88dd0eb7b7f7bb0855654b3cd6261c774acbe1d6c5ccde67c",
+    "spec_sha256": "7a63d793418b2a58e65a22f05c718b3f1da161156659793e2ca3250d4b95a505",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A1/vector_addition_custom": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "01a6369bf765dd6b651c40faef0dcbd83fc58c4279b26766d94fb77085aa251d",
+    "spec_sha256": "899fc7f5754a93242952d26cf46fbc777a0917cdf0d12a62746a83c741566e61",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Each program owns four consecutive offsets. The load and store masks restrict each vector to indices 0 through 4."
+  },
+  "A2/cross_entropy1": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "labels_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "ac784a0454319ab22e3657797bd18704f4903edfae248f695f5dc19412ab5f82",
+    "spec_sha256": "ab32eb727a945a000da52b5174b632b97e112774e935d06bb45e1a057f42a03b",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Each row of logits has three entries. The pinned label 3 maps to local column 1 after subtracting class start 2. The second label -100 is ignored. Every result has two rows and one class block."
+  },
+  "A2/cross_entropy2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "labels_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "1761d075ee31f30450cc22a3009d5d6a057443c9003397a062902d7d9b627356",
+    "spec_sha256": "01d33aa74f9a757f79f1a6ca976e1b6ba7edd5c040f8131bc9b461b988d3f1bf",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Each row of logits has three entries. The pinned label 3 maps to local column 1 after subtracting class start 2. The second label -100 is ignored. Every result has two rows and one class block."
+  },
+  "A2/cross_entropy_ops": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "labels_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "20aff22c4354858102340f7474d377e7e512039aa8bd06820d63623b85552ca8",
+    "spec_sha256": "f198ce722f4d85ded889956e7b9200339169766c8856334e14f2774466023f60",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Each row of logits has three entries. The pinned label 3 maps to local column 1 after subtracting class start 2. The second label -100 is ignored. Every result has two rows and one class block."
+  },
+  "A2/fast_ce_loss": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "labels_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "687227846b0158190aff2ea85cbacc4e0b0d6d317736945b7e185f488bd2ba5b",
+    "spec_sha256": "ae7562bb39224c7fe574d8c513202ba81e3374a5407806c86f09715e59fc7e53",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Two three-column logit rows have pinned labels [1,-100]. Only label 1 is used as a column. The loss and log sum each have two slots."
+  },
+  "A2/fast_layernorm": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "83fe9ff0af5f7d7d6d99fcdacf94c8aa6c10808113fd1593e82386c9a9303b81",
+    "spec_sha256": "13e2d6a59a0e3124e29c6e0012acf36ce6f22fde6de388790cbc6f4b6c7f861c",
+    "tail": "Five columns leave three lanes masked in a width-8 tile.",
+    "why": "Two rows at stride 5 mask feature accesses to columns 0 through 4. Shared vectors hold five cells and statistics use one cell per row."
+  },
+  "A2/fast_rms_layernorm": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "fbc4322f2ed9d34ecbff9432c28f5f02cb5f69877f8ce484cbefbc4ae8b02ef8",
+    "spec_sha256": "27cba98012e1b7eedf6993537222a57cb00fd38d6656144197d1af7d481836ae",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Each of two rows uses stride 3. Weights have three cells, the reciprocal has two. Select just the JIT definition to exclude the module-level test."
+  },
+  "A2/fused_layernorm_triton": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "6dfc6bb675e71e96e58cd537ec09aabbc8933f0e74502b9b1d1634d8dc6f3889",
+    "spec_sha256": "2b06b15398c68beddf50ebe82ce774b50fb6a45e09b489649ee8e94c10b81d9a",
+    "tail": "Both rows use XBLOCK=1 and all four RBLOCK lanes. Neither dimension has a tail.",
+    "why": "Two programs each process four features with stride 4. Inductor welford_reduce and welford combine one complete row. out_ptr0 and in_out_ptr0 are write-only statistics at row indices 0 and 1. The dense BF16 output uses eight cells."
+  },
+  "A2/kldiv_compute": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "b3260e97f5e4a40a4b9247aecf5e5ed28862bc075f5580dd1653cc3a887e48b5",
+    "spec_sha256": "21ba061bae6da8b5b7d2fb5c64d801f74838d7cf31f4e7c1988f000d2c75715a",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Both vectors and the result share a mask below five. Numeric domain exceptions in the logarithm do not affect addresses."
+  },
+  "A2/kldiv_ops": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7cfaa71d2b44479c0061e9d848c559c4bc82b63c476daa3e42011ae893c98906",
+    "spec_sha256": "ad1f8fc826f89750cc38020149e01418345fd92d677f911d980f3dba048025b5",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "Two five-element rows use stride 5. Reduction 1 writes a single scalar per row at stride 1."
+  },
+  "A2/kldiv_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "54d2feca15d49976e052affa261f14bbb5d2f79623b2ef19a9278f768ae41722",
+    "spec_sha256": "4b1d94c2abba12a95fad73fea794adcfd106e0cc887f1d9a87eabb63c8892f7f",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "Reduction 0 stores per-element losses at the same masked offsets as the two inputs, with row stride 5."
+  },
+  "A2/ksoftmax_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "M"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "6a13ddc029f85ee38073a97442c8b180d0b130249070e9561a3693490228a64d",
+    "spec_sha256": "1f2e62c2ce440484d33bd520ba2f42a1e6d2e26055fb665d8a505936c286ac2c",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Map registry MASK_TYPE=1 to source qk per FamilyA2.lean. The two grid axes use strides 6 and 3, and each mask row uses stride 3. All loads and stores check k below 3."
+  },
+  "A2/l2_norm_bwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "488c86c111f4b587085d2146e3c87d16bc782c26d76df8852034fb301c9c4de6",
+    "spec_sha256": "aa9ea08d2106d7179061caaa6af017c9274645b11730b6e4c7a9c176fe0d2597",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Both programs access one three-cell row each at unit column stride. The column mask limits loads and stores to offsets below 3."
+  },
+  "A2/l2_norm_triton1": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "590d0cf387403d9a2eb50b0eb3a9092421fd2ea698742c63086629c7350a6287",
+    "spec_sha256": "86abc75ea07e68bc1d46dad6afeae7fd5d2f21b0318f088f5635b84db71916d6",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Both programs access one three-cell row each at unit column stride. The column mask limits loads and stores to offsets below 3."
+  },
+  "A2/l2_norm_triton2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "053fa36deec6a0d8f6b860175ac5241b7777a76e4d3c92df57fdc43f641ce302",
+    "spec_sha256": "9176fc8c79b3e08404534349c53a6c817f5ce81742d9f12d82a51b67d9283951",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Both programs access one three-cell row each at unit column stride. The column mask limits loads and stores to offsets below 3."
+  },
+  "A2/layer_norm_fwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7226f9be14cbc9a349424abccd60e13842667787827a758de6f3716e6d65a810",
+    "spec_sha256": "486f876bba2ad8b1f5098e858591985077bd649c7f206480957efcc267f12565",
+    "tail": "Five columns leave three lanes masked in a width-8 tile.",
+    "why": "Each data and residual row has five cells. ROWSCALE uses row and 2 + row in four cells. Disabled dropout excludes both zero placeholder pointers. Statistics use two slots each."
+  },
+  "A2/layer_norm_liger": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "8d22428a6a39bb708885a7111c5e0a84b220efd3b2e78df854d1899bc3808484",
+    "spec_sha256": "67d44e441e83be2c405ee432e823df2f1c286c5b2b7fb04bf00ae0ebb9648aee",
+    "tail": "Five columns leave three lanes masked in a width-8 tile.",
+    "why": "Two rows at stride 5 mask feature accesses to columns 0 through 4. Shared vectors hold five cells and statistics use one cell per row."
+  },
+  "A2/layer_norm_ops": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "dc50b065c5c1f044d63d8a06bee40a5d4cdec52b3653e4437ea4ad7162b3c6a0",
+    "spec_sha256": "4b9c26859f640cc03bc7c245ad634292af64f46c2ed64506cb63b5e897f17cb2",
+    "tail": "Five columns leave three lanes masked in a width-8 tile.",
+    "why": "Two rows at stride 5 mask feature accesses to columns 0 through 4. Shared vectors hold five cells and statistics use one cell per row."
+  },
+  "A2/layer_norm_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "59666e5a4be88c90c63429983aac96cd457e4ad45d9f72ff3dd27b4c780407b1",
+    "spec_sha256": "ac5ac24c522712fc9a1329b9bc891b7043b56df89674112ccafa37a51369097f",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "Programs select two distinct rows at stride 5. Feature-vector accesses and result stores are guarded by column < 5."
+  },
+  "A2/layer_norm_welfold": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "85d7d42151c7ade1b3472a226fc313fa824b86330a9428a85f38660838d120e7",
+    "spec_sha256": "a6480f2216aa197a42ddb45c25771f4b3d42a65f6a7253c10b63fb0f022a1a31",
+    "tail": "Both rows use XBLOCK=1 and all four RBLOCK lanes. Neither dimension has a tail.",
+    "why": "Two programs each read a four-feature row and both shared vectors of length 4. Inductor libdevice.rsqrt produces the reciprocal. Both in_out ports are write-only statistics of length 2. The BF16 output has stride 4."
+  },
+  "A2/layernorm_fwd_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "0c960b614f3490d97f5aac955fd84185c9f4ba9cbf747f2460cb0e5c4e48a393",
+    "spec_sha256": "1cfe21443fff0568f11aba50b63582faca78ba263358418c2cf0f9936bcf4155",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "The two grid axes select four distinct rows with strides 10 and 5. Masked column indices stay below five for inputs, shared weights and output."
+  },
+  "A2/log_softmax": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "c74d4670b705a0dcf1fed2cf18a62be13f4109d42f21ab485a5608f5d3f3d5df",
+    "spec_sha256": "5b77b7b4f50288ee089b13f3059e0be865059fc973c0485fb514487f7e122176",
+    "tail": "Three rows span two width-2 tiles and three columns occupy a width-4 vector.",
+    "why": "Rows and columns are clamped before forming offsets into the 3 by 3 by 2 buffers. Both dimensions are masked and grid axis 1 selects the inner pair."
+  },
+  "A2/logsumexp_fwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5abf461a573f06e4590d961bcc7ddc2aa8e11a8f192f46a9e1b0c7c73f8fd5cc",
+    "spec_sha256": "7c22cda9f5334f83847a4ef58e96903c1a4d9a0e6abf890d4d3f7408bf74664b",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "The two programs read separate rows at stride 3 and each stores one result because ceil(3/4) is 1."
+  },
+  "A2/matrix_reduction": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "61b5e431cf9f7b5d35584eeb88782399ffa22bb4efc555ba55184bea1999672c",
+    "spec_sha256": "bdfe3756637eff612f2264c256c9c9a5032aa3b0449d46effc1a2568173c0a1f",
+    "tail": "Both logical dimensions 2 and 4 match the tile. The physical stride 6 adds padding only.",
+    "why": "The block pointer reads two rows at stride 6 and only the first four columns in each. Two output cells receive one reduction each. Omit the module-level test calls."
+  },
+  "A2/max_reduction": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "63c025ed7c1d46fb655b9d0afa6a4b6625911be50b995d271f5b8c3c46e6d029",
+    "spec_sha256": "954febf59cc297a82a6ed63a2fcf08b3b594445ea0201aee75e83d536eea2ac2",
+    "tail": "Five elements span two width-4 tiles, with only offset 4 active in the second.",
+    "why": "Two masked blocks reduce five input cells into distinct intermediate slots 0 and 1."
+  },
+  "A2/max_reduction_stage2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "63c025ed7c1d46fb655b9d0afa6a4b6625911be50b995d271f5b8c3c46e6d029",
+    "spec_sha256": "794ba45fbe0ca508437896c51ce0259b4ff2bc11f3dbcda4f41a7dbc7fc993f3",
+    "tail": "Three intermediate values leave one masked lane in the width-4 block.",
+    "why": "One masked block reduces exactly the three supplied intermediate values into a scalar result."
+  },
+  "A2/mean_reduction": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "be5284d2163ca9192754e2584cfb97b5ecffea185eab52c44d84bba1af66cca6",
+    "spec_sha256": "20aa96f91934cb070cf4927e5a2402313f494a44bce3de5fca2b9352d46aa615",
+    "tail": "The final 2 by 4 tile has a single active row and column.",
+    "why": "Rows below 3 and columns below 5 select the 15 input cells. Each active row writes one mean."
+  },
+  "A2/rms_norm_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "b25d4c2a804ed658df8b477ae54961900a9300a788c709ec982c6c121912fb2a",
+    "spec_sha256": "f7fdd4bff3e99777b76705ae52ec3355144d20740acda1f90739da25ebd6ddf5",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Input and result use two rows at stride 3. Loads from the shared three-cell weight vector use the same mask."
+  },
+  "A2/rmsnorm_fused": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "cfaecb30d85e7c5791bbdcac0f15798d3f86340feed60dbef6bf616c7b15c7cd",
+    "spec_sha256": "0aac7eb0a0c951de88a53e37494b7bddb39613eeee93760a706ec0feaa2484bc",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "Programs select two distinct rows at stride 5. Feature-vector accesses and result stores are guarded by column < 5."
+  },
+  "A2/rmsnorm_fused_llama": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5d41af45366f5c09c79909de14768db6719467118115e87dfc9e41ac8fee9e61",
+    "spec_sha256": "5a745575b68ddb45ffb40293470218c3074814cf9f22701454da698e56dec2a9",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "Programs select two distinct rows at stride 5. Feature-vector accesses and result stores are guarded by column < 5."
+  },
+  "A2/rmsnorm_implementation": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "03e35cd6d6069297d5c3d3d9ede530370e17f7634d15f2e52d78b7689b66f736",
+    "spec_sha256": "2b600e4414d3738e080c16fb906ef1689b64016b19d3c936adf5ecc41984339e",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "The two grid axes select four distinct rows with strides 10 and 5. Masked column indices stay below five for inputs, shared weights and output."
+  },
+  "A2/softmax_flaggems": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "9f74a434494a6f61f873bda1ed5f41f6c929fd877ccd62f3b5ab7a96c90c4453",
+    "spec_sha256": "a411f9784ddfce5c997eacdd17c7230c81766cbd6f6ffe34ca503ef441c0298b",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "The single-tile branch covers each of two three-cell rows, masking the fourth offset before loads and stores."
+  },
+  "A2/softmax_optimize": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "e0561eeb4492c744eccdae864e27155e4714c9fd043ff2b37d07a78439aedc5d",
+    "spec_sha256": "d02c139e4917d6a5d54fbff845688cf9381749dd83ada93b7adab1c6deb9cf98",
+    "tail": "Five columns occupy two width-4 tiles, with a single active lane in the last tile.",
+    "why": "Each program accesses a row at stride 5. The unmasked prefix has length 4 and only the first tail lane is enabled."
+  },
+  "A2/softmax_triton1": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7f3960969e236ea542034e0eb0182c97dd050f1e965d626ca5a6987041038fa9",
+    "spec_sha256": "bbc57f77031824743ed92338c362ae2aeb3880dba5404771047c8097652edabe",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Both programs access one three-cell row each at unit column stride. The column mask limits loads and stores to offsets below 3."
+  },
+  "A2/softmax_triton2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "44c8e9da05a3fea7ad32f297b74b432350cd1d5b90f787f753b07dc0936c9df5",
+    "spec_sha256": "76cab73e0e3274f8ee7db002858481f758233960d704b643b056def4737e1de0",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Both programs access one three-cell row each at unit column stride. The column mask limits loads and stores to offsets below 3."
+  },
+  "A2/softmax_triton3": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "mask_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "adc965cae60a9ab39da6c061b2d9c59784f93b6373aeee4752ff26421749b4b6",
+    "spec_sha256": "d037fb09d39fffaf9b05807fc15f8535420935c40c683d53102e1c7db4141b04",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "The two inputs and the output have two rows at stride 3. The additive mask uses the same column bound as the logits."
+  },
+  "A2/token_softmax_bloom": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "1225f3d2e13b97209a47301c73daba2ff841e1e5a7fddff970c8048d0dc58c14",
+    "spec_sha256": "9164c97f3117bb1f6f20c2bdcb2d907e3635070d4b365fb6b82016c84c469e54",
+    "tail": "Both sequence lengths are below the four-lane width.",
+    "why": "Pinned starts [0,2] and lengths [2,3] partition every five-cell head into disjoint spans. The two heads have stride 5."
+  },
+  "A2/token_softmax_llama": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "96536ec7dec578ea99538d367179473cfe315aa02ad8f59ff2944d141f0adcbf",
+    "spec_sha256": "cb935498cb21b36bde68ff3f6a2990d5ad4b71311cba66ad542244f4ab968189",
+    "tail": "Both sequence lengths are below the four-lane width.",
+    "why": "Pinned starts [0,2] and lengths [2,3] partition every five-cell head into disjoint spans. The two heads have stride 5."
+  },
+  "A2/triton_softmax": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "95c00bd5c6b8dc5ba91fda2e2a33df80d949923ba0fda02ef4b1f6c269cbc20c",
+    "spec_sha256": "40d77a1cb9d9c7d13eb6e65a51b8c86fdde7cbd24c8597693ada8852f441d0a9",
+    "tail": "Three columns use a width-4 block, leaving one masked lane per row.",
+    "why": "Both programs access one three-cell row each at unit column stride. The column mask limits loads and stores to offsets below 3."
+  },
+  "B1/batched_vecmat_mult": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "49dd2fc337e256ba41a68ec981076bdffb17baef4921115e1d72b1b660310b91",
+    "spec_sha256": "78362de7148eecbfea0527736ce51a37841165f4957e3d7e1842202000b04f70",
+    "tail": "All three dimensions are 4 and divisible by their tile width 2.",
+    "why": "The 2 by 2 grid covers four rows and four columns. Two reduction tiles cover K=4. The largest offsets are 15 in A and output and 63 in B."
+  },
+  "B1/bgmv_expand_slice": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "lora_indices",
+      "out_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "6f834a9f3895513f073099a0857cef9a259453a283c334017bb6425e643673e4",
+    "spec_sha256": "32f7f835f0726649fd1a315a2cca4173fd0e8bb10ab9a75becf98a5e3002ff09",
+    "tail": "Only three of the four K lanes and one of 256 output lanes per split are active.",
+    "why": "Pinned LoRA IDs [1,-1,0] select two matrices and skip one row. Five splits each update one of columns 1 through 5 in the initialized stride-7 output."
+  },
+  "B1/bgmv_shrink_kernel": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "lora_indices",
+      "out_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "a35c26532c26d2620863ea070ff31164d9c2869086135f9c356ff49300d3e8a6",
+    "spec_sha256": "4f9f628aa767f440f9c4e240ca659f9579e38c2cd8b80abe2879340d45150ae3",
+    "tail": "K=5 and N=3 are masked in blocks of 256 and 4.",
+    "why": "Pinned LoRA IDs [1,-1,0] skip the middle row. Of 64 K splits only the first reads data. All atomic additions are masked to three columns of each initialized output row."
+  },
+  "B1/bmm_chunk_bwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The JIT signature requires dot_dtype, which the spec omits. The local dot reduction tile is also 2, below the Triton 3.5.1 NVIDIA minimum of 16."
+  },
+  "B1/bmm_chunk_fwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "seq_idx_ptr"
+    ],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The JIT signature requires dot_dtype, which the spec omits. The local dot reduction tile is also 2, below the Triton 3.5.1 NVIDIA minimum of 16."
+  },
+  "B1/bmm_chunk_fwd_clear_upper": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "Out"
+    ],
+    "gpu_cases": [
+      "boundary"
+    ],
+    "source_sha256": "3d2c00418dcb60b2a2bc99176f2c104b437a99b0a54c57dc5e00d352a67fe215",
+    "spec_sha256": "285825165c80c374076bad07684dfcdc4f71a0eb0c6c619bc651786e130d82da",
+    "tail": "One boundary case only. Each 3 by 3 matrix occupies a partial 32 by 64 tile. There is no variable input for a separate normal or special sample.",
+    "why": "The only input is the pinned initial Out. Four disjoint 3 by 3 matrices use offsets 0 through 35. Only the 12 cells strictly above the diagonals are cleared. The other 24 cells keep their initial values."
+  },
+  "B1/bmm_optimized": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The dot reduction tile is 4. Triton 3.5.1 checks the NVIDIA minimum of 16 for these operand widths before launch."
+  },
+  "B1/dequantize_matmul": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "b_ptr"
+    ],
+    "source_sha256": "feb838cb677305bba712b1310cd98efc955ec79bcb694d3c6dc69933d7e5ac31",
+    "spec_sha256": "27422140d7a27c46b061df62d271e13f26a65a57940311f9dd88951c36c8dbe5",
+    "tail": "Three rows and five columns are not divisible by tile sizes 2 and 4.",
+    "why": "The grid masks both coordinates to a 3 by 5 byte input and result. Scale reads use only the five valid columns."
+  },
+  "B1/fp4_to_bf16": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "x_ptr"
+    ],
+    "source_sha256": "87eb3853e22752370706aaf2abbc03460021cd6a1173e9a35a93d07d38c84d72",
+    "spec_sha256": "e257c667184711e34b9a775307ed9fe50ed73103ec47794862b211dcbc985c98",
+    "tail": "Only one packed byte and two unpacked elements are active in the final tile.",
+    "why": "Five packed bytes yield ten BF16 elements. Both the width-4 input and width-8 output are independently masked. The bytes encode data, not addresses."
+  },
+  "B1/int4_matmul": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "b_ptr",
+      "bzp_ptr"
+    ],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The packed weights are expanded before the dot product. The reduction tile is 8, below the NVIDIA minimum of 16."
+  },
+  "B1/iv_dependent_matmul": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The source type parameter is missing from the spec and the dot reduction tile is 4, below the NVIDIA minimum of 16."
+  },
+  "B1/lora_expand_gemv": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "lora_indices",
+      "out_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7cae7f1aa6f95add739de7cbcf9c943f31b37b58fd6869a2fcb223ecc6957c71",
+    "spec_sha256": "80fd57f585b71cf4f339e7e9a7dde3b4f0def57c8290544ceef8467feb78e696",
+    "tail": "Only three of the four K lanes and one of 256 output lanes per split are active.",
+    "why": "Pin IDs [1,-1,0] and the initial output. Each of five splits updates one column below 5 in a row of stride 6 and -1 skips a row."
+  },
+  "B1/matmul_dequant_int4_unpack": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "b_ptr",
+      "b_zp_ptr"
+    ],
+    "source_sha256": "d868ce3215f9d0d5ad9fd676630a344ab169687ba472bc7b71ac20381cd5cadf",
+    "spec_sha256": "74b4da06904a6056ea3238dadb9a11d4ded5e938e8402ac201ffe4e0d639075f",
+    "tail": "Only 16 of 64 rows and 8 of 32 columns are active.",
+    "why": "The 16 by 8 mask selects two packed K groups of eight rows. Packed weights and scales use 2 by 8 storage and zero points use 2 by 1. The decoded output uses stride 8."
+  },
+  "B1/matmul_dequantize_unpack": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "b_ptr",
+      "b_zp_ptr"
+    ],
+    "source_sha256": "fdad3e965d34af20fdd6720f982dbfea876fb538e64d629af145a8814b822bea",
+    "spec_sha256": "60c77807ba2d108cd0d74d776d8d246c395d512333efc5a8f97edf9500e1294f",
+    "tail": "Only 16 of 64 rows and 8 of 32 columns are active.",
+    "why": "The 16 by 8 mask selects two packed K groups of eight rows. Packed weights and scales use 2 by 8 storage and zero points use 2 by 1. The decoded output uses stride 8."
+  },
+  "B1/matmul_kernel": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The dot reduction tile is 4. Triton 3.5.1 checks the NVIDIA minimum of 16 for these operand widths before launch."
+  },
+  "B1/matmul_tma": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The dot reduction tile is 4. Triton 3.5.1 checks the NVIDIA minimum of 16 for these operand widths before launch."
+  },
+  "B1/matmul_triton1": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The dot reduction tile is 4. Triton 3.5.1 checks the NVIDIA minimum of 16 for these operand widths before launch."
+  },
+  "B1/matmul_triton2": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "The dot reduction tile is 4. Triton 3.5.1 checks the NVIDIA minimum of 16 for these operand widths before launch."
+  },
+  "B1/matrix_vector_multip": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "faaa999916aa5189ac530481cf209d08d44ebc0785e2cc1c2fb3094cc3215740",
+    "spec_sha256": "39dd4da2fe7a1ba4ddd99e2cd4a681df86abaeff2248d222c51794c939ffb8fb",
+    "tail": "Three rows span width-2 tiles and six columns span width-4 tiles.",
+    "why": "Row guards keep the three output slots disjoint. The 3 by 6 matrix and six-element vector use a masked second column block."
+  },
+  "B1/rms_rbe_matmul_rotary": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "2ee37394043a4a3096f981dbf173d6faa773f8d01a12f70edcc637676bbcae87",
+    "spec_sha256": "9270f750cb83e526a59d728177de1c1f7aedfef2dcde589c5382aa5068908f19",
+    "tail": "Rows and columns are not divisible by tile sizes 2 and 4.",
+    "why": "Four programs cover one 3 by 5 matrix at stride 5. Separate masks guard even and odd loads and stores, including the unpaired final column."
+  },
+  "B1/sgmv_expand_slice": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "b_seq_start_loc",
+      "lora_indices",
+      "out_ptr",
+      "seq_lens"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "a5468fc1f7b6878f5f527762cb36d969822c29d2b729adf608c89837b0d066ab",
+    "spec_sha256": "bfca7756a9c976cb0ef39631b9869d4e5f4477d81457b6cb617957c9e58ee510",
+    "tail": "The active 3 by 4 by 3 region is smaller than the 32 by 32 by 16 tile.",
+    "why": "Batch 1 has start 2, length 3 and LoRA ID 0. The 32 by 32 by 16 dot tile uses wrapped operand rows and columns, masked K, and updates only rows 2 through 4 and columns 1 through 4 of the initialized 5 by 6 result."
+  },
+  "B1/triton_conv2d_fwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No input class submitted because this launch is unbound.",
+    "why": "Each spatial tap uses a dot with a two-channel reduction tile, below the NVIDIA minimum of 16."
+  },
+  "B2/adam_update_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "exp_avg_ptr",
+      "p_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "f6e6ad8df78bdc2790b5aafba8aa2e3f78ac57c6a44b8203344a0d7c715533e9",
+    "spec_sha256": "34601a0c4fccfed8730a50eceed0e226effdc0142978e87bfee300952523b9c3",
+    "tail": "5 elements leave one live lane in the last block.",
+    "why": "Two 4-wide programs mask all three arrays to 5. Preserve the two in-place initial states."
+  },
+  "B2/cache_transform_triton": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "Rows"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "payload": [
+      "Cache"
+    ],
+    "source_sha256": "9daa5b1e011bc82cc457a809fe190b995e6323f10583f2fb0cb99fb50c280b6b",
+    "spec_sha256": "5d8f139a4ba18a7f1465939fe795d17d3365c84e7150d6b9384f74cd85b22173",
+    "tail": "Four complete 4-byte blocks.",
+    "why": "Rows [2,0] select bytes 16..23 and 0..7 of 24. Cache is byte payload."
+  },
+  "B2/chunk_cumsum_vector": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The triangular cumulative dot contracts BT=4, below the required 16."
+  },
+  "B2/decay_cumsum": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "046d3a76bb2fb65cf7ffad391298baa0553698bf6b9a7d7fd925fd37441ce746",
+    "spec_sha256": "201764a81a47bcb4dc6d0e0ef14ad92b20b7231f46522af8a73bde69b2d90fe1",
+    "tail": "Both T=4 and DK=4 divide into pairs.",
+    "why": "Two heads of 16, offsets 0..31, four DK lanes. Keep the source inv_ln2 constexpr."
+  },
+  "B2/decay_cumsum_backward": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "dk_inter",
+      "dq_inter"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "046d3a76bb2fb65cf7ffad391298baa0553698bf6b9a7d7fd925fd37441ce746",
+    "spec_sha256": "54e617ae77a445e49581f02120e49be38299500b83cd2ae61fab7a5b86ada9be",
+    "tail": "Both T=4 and DK=4 divide into pairs.",
+    "why": "Each head uses 16 words. Two reverse steps start at rows 1 and 3. Reuse both inter-gradient arrays."
+  },
+  "B2/decay_cumsum_prepare": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "046d3a76bb2fb65cf7ffad391298baa0553698bf6b9a7d7fd925fd37441ce746",
+    "spec_sha256": "c0da45af570b5eee723c0788cfa22ab41d6db24308933c148e4e9cbfaa56a1fc",
+    "tail": "Both time and feature widths are 4 with 2-lane tiles.",
+    "why": "Head stride 16, two 2-row chunks. Unmasked last_decay reads only rows 1 and 3 at lanes 0..3."
+  },
+  "B2/destindex_copy": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "Dest_loc",
+      "Out"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "ee7af37f0c779ccb34104c8cdd5ac5284723125b071e97f1b36846e2eaa4fdfd",
+    "spec_sha256": "1e3f32f0a86bf6806ed48a3251a026058df635061b8075e89d73324041a4b023",
+    "tail": "3 heads masked to 4 lanes with 2 valid columns.",
+    "why": "Destinations [2,0] are distinct and fit three 6-element rows. Preserve the middle output row."
+  },
+  "B2/destindex_copy_kv1": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "Dest_loc",
+      "Out"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "52eaaed738961ab118c9bb8c4b79f7542a5f0c1c69191bbea3624559e583db8f",
+    "spec_sha256": "82d261bb80b7ac9d2891c7be8a9dbb12850d1b3bd8d4b81eeb6fb72705495e40",
+    "tail": "3 columns masked to 4 lanes across 2 heads.",
+    "why": "Destinations [2,0] are distinct and fit three 6-element rows. Preserve the middle output row."
+  },
+  "B2/destindex_copy_kv2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "Dest_loc",
+      "Out"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "6e019799d023c7dea0ae2e2fc229bab14cdd2f5564deab1e1baa597037c886e1",
+    "spec_sha256": "9fcf8e7a1e8ad1f5c7620eee9ff26e06a33c2655633ead2ea6bdafb423952adb",
+    "tail": "3 heads masked to 4 lanes with 2 valid columns.",
+    "why": "Destinations [2,0] are distinct and fit three 6-element rows. Preserve the middle output row."
+  },
+  "B2/embedding_triton_kernel": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "input_ids"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "ff312fbf0e54ec2142438abb00b044fa604bda52f4aa2a6683c3d26229efa804",
+    "spec_sha256": "930c233125709f66d2c4ab693151bf7a9cd8ae7c76a5f0d7dc8f1361f2ff5749",
+    "tail": "5 tokens in 64, 3 columns in 4.",
+    "why": "Five token IDs. Only [1,4) selects a row from the 3x3 weight. Write 5x3 values."
+  },
+  "B2/index_select_bwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "grad_source_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "2e083cc93cde48a935ab3a2a1068a4e1bbc7f70ab88d9af7ab00e9ff69eaaefb",
+    "spec_sha256": "0392c651fd326ad319847dc2bbf810770008d2c760694c09099bdc34c57517f7",
+    "tail": "3 active lanes in 4.",
+    "why": "Three incoming values update disjoint offsets 0,2,4. Retain old grad_source_ptr, including 1 and 3."
+  },
+  "B2/index_select_cat": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "index_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "43f2f6329a17ad0282936788c759f6082362eac10280e5fb8c669899bd8fb170",
+    "spec_sha256": "77e525636460c06a5f39cf10ba80f5533e043d5e4102ea8dbfebddf32e8134d7",
+    "tail": "Both dimensions of 3 use 2-wide tiles.",
+    "why": "Rows [3,0,2] fit source[4,3]. Both masks cap the output at 3x3."
+  },
+  "B2/kcache_copy_triton": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "BLOCK_TABLES",
+      "KCache",
+      "seq_lengths"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "8a6dd86b840f4228c3528ea0863b0d66a517bcea46c9ae8f5adbbbc7369b5276",
+    "spec_sha256": "5537fa73c31a98686d62b981b55715d9e1059a98f08471fd378643fb735ca58f",
+    "tail": "Four tokens, 4 columns split into pairs, all full.",
+    "why": "Four token slots map to (block,position) (0,1),(3,0),(2,0),(2,1). Two x-splits cover 4 columns in a 32-cell cache."
+  },
+  "B2/kv_cache_copy": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "BLOCK_TABLES",
+      "KCache",
+      "VCache",
+      "context_lengths"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "190d710fd6a9dede9f33767551b4460de1f0503a656120eff3d2639e96134b23",
+    "spec_sha256": "094cca4b4b3f74ce5897840bd15e73f3e8d4e34f8e539be0647d4b307cd83a67",
+    "tail": "4 columns in exact pairs.",
+    "why": "Lengths [2,3] give distinct slots (2,1),(1,0). Two 2-column splits stay within 24 cells in each initialized cache."
+  },
+  "B2/kv_cache_filling": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "DST",
+      "KC",
+      "SRC",
+      "VC"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5c20751e4fdc4a5a2a5c05afd6cf01d26a94cb9ddb4bb45fe8f693c59b764260",
+    "spec_sha256": "06b4d8fe3b942685c85859479886a7f4e7d1c6230c08abe8b01cdd5bca3b0a6d",
+    "tail": "3 K lanes masked to 4, 2 V lanes exact.",
+    "why": "POLICY=0 copies rows [2,0] into [3,1] in the two initialized 4-row caches. Quantization side arrays are unused."
+  },
+  "B2/masked_select": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "prefix_sum_ptr",
+      "select_mask_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "704f9dbc51c3f755d72867ed9fe6ae969a91abdef4e7bc7590fbdd135a7a878f",
+    "spec_sha256": "7053111b69e55cd726c186e4fb7891eef9abaed26f8b1c37fa3b63ce8b45be77",
+    "tail": "5 elements in two 4-wide tiles.",
+    "why": "Pinned mask [1,0,1,1,0] with inclusive prefix [1,1,2,3,3] writes exactly offsets 0,1,2. Boolean input only."
+  },
+  "B2/matrix_transpose": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "65c0331486c8d416b2082d24d34df54e5f32a44c0c5dab63fdf48705dd46ae76",
+    "spec_sha256": "25f9627976875601b7d2280067cccd7e165bd1dd05d92cfe3806383fdf0cb49b",
+    "tail": "Both axes are exact.",
+    "why": "One CTA transposes eight contiguous fp16 cells from 2x4 to 4x2."
+  },
+  "B2/nested_loops_processing": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "out_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "payload": [
+      "in_ptr"
+    ],
+    "source_sha256": "c99f87e6a13b15d8993893bd9ce217353bfe46bfb18f844587c7ecf7deeb2a60",
+    "spec_sha256": "653d1f6f00aad27cbd2c7f2a4ca3d83e05a5e804e864af8921fea7e3363f9427",
+    "tail": "16 elements fit the 2x2 tiles. Later masked iterations do not create a non-divisible axis.",
+    "why": "One CTA clamps addresses to 15. Every 2x2 store has distinct offsets, and debug barriers separate overlapping iterations."
+  },
+  "B2/reversed_cumsum": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The triangular cumulative dot contracts BT=4, below the required 16."
+  },
+  "B2/var_len_copy": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "new_a_location",
+      "new_a_start",
+      "old_a_len",
+      "old_a_start"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "96a5c5850b5ecc4e94353fb0e9034dade8524919b7c112673f558c6f9b1ca8d0",
+    "spec_sha256": "941bfbcc8c8afb90c1ebc5e25e1cb9e8046eaf7989a1002daccaf143fbf6002d",
+    "tail": "Lengths 5 and 2 have tails at width 4.",
+    "why": "Two source intervals [0,5), [5,7) fit 7 and move to disjoint [3,8), [0,2) in the 8-element initial output."
+  },
+  "C1/attention_fwd_triton1": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The QK dot contracts BD=2, below 16."
+  },
+  "C1/attention_fwd_triton2": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "Even with HEAD_DIM=96, the probability/value dot contracts BLOCK_N=2, below 16."
+  },
+  "C1/attention_fwd_triton3": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts width 2, below the minimum 16."
+  },
+  "C1/attention_score": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts width 2, below the minimum 16."
+  },
+  "C1/attn_fwd_triton": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts padded width BLOCK_DMODEL=4, below the minimum 16."
+  },
+  "C1/block_sparse_attn": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "layout_csr_col_indices",
+      "layout_csr_row_indices"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The sparse QK dot contracts a BLOCK_D=2 sub-block, below 16."
+  },
+  "C1/context_attn_bloom": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc",
+      "B_req_idx",
+      "Req_to_tokens",
+      "b_prompt_cache_len"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts padded width BLOCK_DMODEL=4, below the minimum 16."
+  },
+  "C1/context_attn_fwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc",
+      "b_prompt_cache_len"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts padded width BLOCK_DMODEL=4, below the minimum 16."
+  },
+  "C1/context_attn_llama": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc",
+      "B_req_idx",
+      "Req_to_tokens",
+      "b_prompt_cache_len"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts padded width BLOCK_DMODEL=4, below the minimum 16."
+  },
+  "C1/context_attn_mistral": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts padded width BLOCK_DMODEL=4, below the minimum 16."
+  },
+  "C1/context_attn_nopad": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts padded width BLOCK_DMODEL=4, below the minimum 16."
+  },
+  "C1/flash_attn": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts width 2, below the minimum 16."
+  },
+  "C1/flash_decode2_llama": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "L"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "80f350843e4818a8d0a321b491921586f9ac10bfbfd83e22e97aec2ebb262654",
+    "spec_sha256": "6e27da2808726c05ccf8703c1813cd9749a24329174860aadeb98d51e60913d3",
+    "tail": "Length 3 ends in a partial 2-token sequence block.",
+    "why": "Lengths [3,6] use 2 and 3 blocks within each of four 3-block rows of M and E. Four outputs per row."
+  },
+  "C1/flash_decode2_phi": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "L"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "d26f0229f21b5c2422eb717913eddd721fe556bc27e885411a0635cc8807e542",
+    "spec_sha256": "29e8afc8d8958c04978b4c2cf4862c659de4ab9f41686727a5999dcbe7adc8c2",
+    "tail": "Length 3 is odd, head width 3 masks one of 4 lanes.",
+    "why": "Lengths [3,6] use 2 and 3 blocks per 3-block row. Feature mask confines M and O to width 3."
+  },
+  "C1/lightning_attention": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The query/key product contracts d=2, below 16."
+  },
+  "C1/lightning_attention_bwd_inter_kernel": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "keyGradient",
+      "queryGradient",
+      "valueGradient"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The backward dot contractions use d=e=BLOCK=2 or CBLOCK=1, all below 16."
+  },
+  "C1/lightning_attention_bwd_inter_kernel_candidate": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "keyGradient",
+      "queryGradient",
+      "valueGradient"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The backward dot contractions use d=e=BLOCK=2 or CBLOCK=1, all below 16."
+  },
+  "C1/lightning_attention_bwd_intra_kernel": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The backward dot contractions use d=e=BLOCK=2 or CBLOCK=1, all below 16."
+  },
+  "C1/lightning_attention_bwd_intra_kernel_candidate": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The backward dot contractions use d=e=BLOCK=2 or CBLOCK=1, all below 16."
+  },
+  "C1/mixed_sparse_attention": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "block_count",
+      "block_offset",
+      "column_count",
+      "column_index",
+      "seqlens"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "Missing dtype constexpr and QK contracts BLOCK_DMODEL=4, below 16."
+  },
+  "C1/parallel_attention": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The attention or gradient dots contract widths from BK=BV=BTS=2 and BTL=4, all below 16."
+  },
+  "C1/parallel_attention_bwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The attention or gradient dots contract widths from BK=BV=BTS=2 and BTL=4, all below 16."
+  },
+  "C1/parallel_attention_bwd_fused": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The attention or gradient dots contract widths from BK=BV=BTS=2 and BTL=4, all below 16."
+  },
+  "C1/parallel_retention_attention": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The attention or gradient dots contract widths from BK=BV=BTS=2 and BTL=4, all below 16."
+  },
+  "C1/parallel_retention_attention_bwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The attention or gradient dots contract widths from BK=BV=BTS=2 and BTL=4, all below 16."
+  },
+  "C1/parallel_retention_attention_bwd_fused": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The attention or gradient dots contract widths from BK=BV=BTS=2 and BTL=4, all below 16."
+  },
+  "C1/softmax_reducev": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "B_Loc",
+      "B_Seqlen",
+      "B_Start_Loc"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "05f05a109bc44cf7aeee952d0f31f6b299c57ea152830f53bb9f72e36cebd8e8",
+    "spec_sha256": "6601d854c18e2e6ce4b716d1018eb9895ab2dc45e78a71777b7e5b2a23c73ed2",
+    "tail": "Both sequence lengths are odd at BLOCK_N=2.",
+    "why": "Length/start pairs (5,0),(3,5) cover each 8-entry logits row. Right-aligned locations address V rows 0..8."
+  },
+  "C1/token_attn_llama2": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "B_Loc",
+      "B_Seqlen",
+      "B_Start_Loc"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "d8e9df63b2c4d10e80b9342757b37277ddeddf72efeff304ad11b7f620514d3c",
+    "spec_sha256": "4daa1d131e1f10859d3321cff674f2941efe36ce553f81e0832483d8a67090a4",
+    "tail": "Lengths 6 and 3 use 4-lane masked blocks.",
+    "why": "Lengths [6,3] select right-aligned rows of B_Loc and K rows 0..9. Output intervals [0,6) and [6,9) are disjoint per head."
+  },
+  "C1/token_attn_mistral": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "B_Att_Seqlen",
+      "B_Att_Start_Loc",
+      "B_Seqlen",
+      "B_Start_Loc",
+      "B_req_idx",
+      "Req_to_tokens"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "68b277e5a323b854f8964d7a02d46feac839267584b01ce57954a6c3660f1912",
+    "spec_sha256": "e2b0b8e34450b84d64813d0741cc6ee0a46f2ebe046db04fea4edcbeee51a490",
+    "tail": "Window 3 is odd at BLOCK_N=2.",
+    "why": "Window lengths [3,2] use request rows [1,0], token columns 2..4 and 0..1, V indices 0..7 and five probabilities per head."
+  },
+  "C1/token_attn_reduceV": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "B_Seqlen",
+      "B_Start_Loc",
+      "B_req_idx",
+      "Req_to_tokens"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "4498e048a552a448e632b023be6013eba30798356e0c4326b5acdf1533985134",
+    "spec_sha256": "970cf02250f85e152fa23adeffd1166b2f7a7f727816a7453bced2cc164a0b02",
+    "tail": "Length 3 is odd at BLOCK_N=2.",
+    "why": "Request rows [1,0] use 3 and 4 of 5 columns. V indices are 0..7 and probabilities partition 7 columns per head."
+  },
+  "C1/triton_attention": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts width 2, below the minimum 16."
+  },
+  "C1/triton_attention_bwd": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "DQ"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "QK contracts width 2, below the minimum 16."
+  },
+  "C1/triton_attention_bwd_preprocess": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "6ccb6d23e95b33a5f16ef2dc992e8ddd92be2206de29195e23d0d64e20700078",
+    "spec_sha256": "2841a9b9444cf25e70b2156b614b712772c617229dbdf9ef449edff9b2928b39",
+    "tail": "256 is divisible by 128 and both features are active.",
+    "why": "Two 128-row programs cover 256 rows of two fp32 elements plus exactly 256 denominators and scalar deltas."
+  },
+  "C1/triton_attention_bwd_preprocess_shifted": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "6ccb6d23e95b33a5f16ef2dc992e8ddd92be2206de29195e23d0d64e20700078",
+    "spec_sha256": "38cc042d11a5b3bca344b9764d37b75f670bfb05cacf4b6db0dfe93a99cdf371",
+    "tail": "256 is divisible by 128 and both features are active.",
+    "why": "Two 128-row programs cover 256 rows of two fp32 elements plus exactly 256 denominators and scalar deltas."
+  },
+  "C2/chunk_bwd_dqkg": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "ecb71d5b07a2cc43260dfacf0d57e642f1cf84d07f7eaf603fe6a30663cf9e76",
+    "spec_sha256": "59960b2599f93cbbc3967f7df5bc9134774d29ccd667ca0f2fde07926b0b29f8",
+    "tail": "66 time rows in 64-wide tiles, K=V=5 masked to 16.",
+    "why": "Two 66x5 heads, two 5x5 history matrices per head. Both descriptor axes checked, last gates at 63 and 65, dot widths 16/64."
+  },
+  "C2/chunk_delta_fwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "initial"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "ba04e0deb429f2f71a6919cf2848b6dfcdca185362433ed4d84dff7d785c019f",
+    "spec_sha256": "49f13679f6d2f61d8d80f0faa2527240adfe84300fa57b9d919cd7e618b30bd0",
+    "tail": "20 time rows in tiles of 16. K=9 and V=9 masked to 16 and 64.",
+    "why": "One K/V program per head, two history blocks of 9x9. All descriptors check both axes. BK=BC=16 contracts each dot."
+  },
+  "C2/chunk_gate_recurrence": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "last_kv"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "7811efc7c93c93b6047f38cf46144b888da86c7667c393194b962666cc5b1b3e",
+    "spec_sha256": "9d6b7d941eb16ea9a618f364c2ab1f293ad1b53105c39906853023e546ad2ceb",
+    "tail": "Both axes exactly double their tile size.",
+    "why": "Each head has one 4096-cell seed and three 4096-cell output slots. Four disjoint 64x16 tiles cover each 128x32 matrix."
+  },
+  "C2/chunk_gated_attention": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "e6327d17fb3780ab8ebee442e1a28cc8b129b4e08c9bf700e386378de39145e6",
+    "spec_sha256": "88592ae505937466620a937be2b93dda610831d8d35a80ddeca324e02f5f2e79",
+    "tail": "32 and 64 are divisible by 16.",
+    "why": "PROGRAM_BASE=0. All 16 programs cover distinct 16x16 blocks across two 32x64 heads. Dot contracts BT=16."
+  },
+  "C2/chunk_gla_fwd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "A"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "9929d9030a8242b4b7184f33d40787b6116572f545991c9d82fcda08ae51e085",
+    "spec_sha256": "e3e57de06362f3e101a0c0661360fbe712e4d4740ad4f8870fd2970fc21c7efc",
+    "tail": "T=50 and K=65 leave tails for 32 and 64.",
+    "why": "Only chunk pair (1,0) writes each initial 50x32 A plane. Gate anchors at rows 16,48. Masked K tiles and checked A stores. Dot width 64."
+  },
+  "C2/chunk_gla_simple": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "a5d89934c574d9d8f967116b873b7cec04d72bd970f797b132646ccfc6afd83d",
+    "spec_sha256": "58745592a9174ccc121114114bafbab4c51d197bdd6f0aeb1611ad85cf257371",
+    "tail": "T=20, K=65, V=5 use tiles 16, 64, 8.",
+    "why": "Two 65x5 history matrices per head, two masked time blocks. K and V masks cap accesses. Dot contraction widths 64 and 16."
+  },
+  "C2/chunk_linear_attn": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "initial"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "eef2ad82990fec30034aaca49428cd24f8d9ee58572174df5ab6d23fb0691fde",
+    "spec_sha256": "960e5e1b25802130605a1555023104e7aaab49e5c591f290c3b4916aef9425a8",
+    "tail": "T=80 and K=V=65 leave partial 64-wide blocks.",
+    "why": "Two heads, each with two 65x65 histories and one 65x65 final. Checked 64x64 descriptors, stride 8450 per history pair, dot width 64."
+  },
+  "C2/chunk_retention": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "initial_state"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "e64d95e598d4444e514361b7eb14edac246a0bd1f177ce3c11f01acbb2aa4dd8",
+    "spec_sha256": "80814000d2a044554e7151aa8a6f2ab7c289b43081482787856a51988ac7c281",
+    "tail": "T=80 and K=V=65 leave partial 64-wide blocks.",
+    "why": "Two heads, each with two 65x65 histories and one 65x65 final. Checked 64x64 descriptors, stride 8450 per history pair, dot width 64."
+  },
+  "C2/chunk_retention_ops": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "dca3eda2007388b0ea0a606652ce83bdb08f5fd0bcd32c4d6108dd476fa31816",
+    "spec_sha256": "638c7787f203b27d5f8c288bb4e2949450cb1f22780558b6b5aa8a5216370da6",
+    "tail": "T=80 and K=V=65 leave partial 64-wide blocks.",
+    "why": "Two heads, each with two 65x65 histories and one 65x65 final. Checked 64x64 descriptors, stride 8450 per history pair, dot width 64."
+  },
+  "C2/diag_ssm_triton": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "s_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5b23d612a9420c8c93c3140445e7887e4a72695ee054938102980ee0159c32b0",
+    "spec_sha256": "afa5692fd83f97086a9e70b76dcfea590ea45256ca072b2386e6a39cf8c0113d",
+    "tail": "200 mod 128 is 72.",
+    "why": "Two 128-lane programs mask to 200 positions. Lambda index modulo 50. Two time planes have 400 elements total."
+  },
+  "C2/fast_rope_embedding": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "Q"
+    ],
+    "source_sha256": "be39c3d45c075147a88a27d235ef60da911c23fdcdd0b53263662972d8109ae3",
+    "spec_sha256": "5b7b22d89d4023632164c709f057b1c0f2c1db763d3eb218897a24f7388c98a0",
+    "tail": "5 heads grouped in fours, 3 active pair lanes of 4.",
+    "why": "Four disjoint 30-element Q rows, groups of 4 and 1 heads, two 3-element trigonometric rows. Q is in-place payload."
+  },
+  "C2/fused_recurrent_delta": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "v"
+    ],
+    "source_sha256": "b1e8ec134acdaa9aeb87ec03af1af6489dfce6c9d1178180853ec69351a9a917",
+    "spec_sha256": "5dcb007404405034ca1abd305b3e9f2654ba3513ac165ac4c4eab3726906f5de",
+    "tail": "K=5 and V=10 masked to 8-wide blocks.",
+    "why": "Single K block, two nonoverlapping V blocks per head. Three scalar beta steps. v updates stay in each 30-entry head, states in 50."
+  },
+  "C2/fused_recurrent_hgrn": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "aea9f70c0dbe3faae8eca8af5ddfec69136860d55d6dbc50de551154d84b560e",
+    "spec_sha256": "ab7292b1219ad85a53db3cbd3ef090d179551850d197cb8512e81cdadb3dd2e4",
+    "tail": "D=40 gives 8 active lanes in the second 32-wide tile.",
+    "why": "Two batches, three time rows of 40 each. Each batch reads and writes its own 40-cell state."
+  },
+  "C2/fused_recurrent_retention": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "initial_state"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "19c2873b76513f18a0274c866ab97eac1e5922dabcd77dccc1be560f8928a060",
+    "spec_sha256": "4747a5cecceb0ddfe8a89577298e5f15663b89d9b3bffadc00e8e1b5ff071880",
+    "tail": "V=40 gives 8 active lanes in the last 32-wide tile.",
+    "why": "Two heads of three steps, 12 query and 120 value cells each. One K tile and two V tiles partition 4x40 states."
+  },
+  "C2/fused_rotary_embedding": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "BLOCK_TABLES",
+      "context_lengths"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "q"
+    ],
+    "source_sha256": "a6fdefbcc25a125d6e64dd365cc42a17202e9070919a83e0e5c0b38e8fe9d9b7",
+    "spec_sha256": "f96e7d6ccc70cacafd9a1740de7676d4a0b9d7fa83126aae67e2745ab6b42bc0",
+    "tail": "Three pairs in four lanes and six dimensions in eight.",
+    "why": "Heads 0 and 2 own KV. Fixed lengths and tables give distinct slots (1,0),(0,1),(0,0),(1,1) for each KV head in 48-cell caches. q is in-place payload."
+  },
+  "C2/fused_rwkv6_kernel": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "db9fcb7aedb25d590c871270d458e28e21619474179e76a91c4f134534537cb4",
+    "spec_sha256": "7b7ac5be7c576beeb9d197f042fdfd66ab017129c4f24337f4781e3fed2507c4",
+    "tail": "K=5 in 8 and V=40 in 32-wide blocks.",
+    "why": "Two heads, 3 steps, per-head K/V strides 15/120, one K block and two V blocks. State mask limits writes to 5x40 per head."
+  },
+  "C2/rbe_triton_transform": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5c7ee50fac288cf6ea68d8d913c5ff655d455456add850defe7f095f156b920b",
+    "spec_sha256": "887d2a4e188ea7a07a71698752b8cdcb851bd15c80c4cd0b1e54e7d0a3d5907b",
+    "tail": "M=3 leaves one row, odd K=131 leaves an unpaired real lane.",
+    "why": "Two batches of 393 cells each. Real and imaginary masks separately bound 3 rows and 131 columns. Include get_freq_multi_tokens."
+  },
+  "C2/rope_backward_transform": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "k_ptr",
+      "q_ptr"
+    ],
+    "source_sha256": "218aaa8fe63fea0f64da83228ad5998ca5b854f23c3ffb366236b06912158786",
+    "spec_sha256": "28cf1db15fe4b43f987c83c7726984db506b5bfe831b5f4e9401dd84833e4050",
+    "tail": "3 Q heads padded to 4 and three half-width lanes padded to 4.",
+    "why": "Six 18-element Q and 12-element K rows updated in place. Cosine strides 1/4 and sine strides 3/1 reach 10 and 8 of 12 cells."
+  },
+  "C2/rope_embedding": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "Q"
+    ],
+    "source_sha256": "5b98ba5555fb780b8b1b6aa966f43bc509869ffc2666e613867d07d5f569b6ad",
+    "spec_sha256": "3ab60a9e01d06eb0d703c979cb61f7646729a0e46d6f3e49858b72957f66729c",
+    "tail": "5 heads grouped in fours, 3 active pair lanes of 4.",
+    "why": "Four disjoint 30-element Q rows, groups of 4 and 1 heads, two 3-element trigonometric rows. Q is in-place payload."
+  },
+  "C2/rope_transform": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "k_ptr",
+      "q_ptr"
+    ],
+    "source_sha256": "d3197b6d7e86dd8914359481b29f0565f9387ed104c13b91000690831ee17f67",
+    "spec_sha256": "666802e134c0c716697e05d545373200aa367ac0afcc5ac4c5528c7edbd184d6",
+    "tail": "3 Q heads padded to 4 and three half-width lanes padded to 4.",
+    "why": "Six rows of 18 Q and 12 K cells updated in place. PID modulo 3 selects the 3-entry cosine and sine rows."
+  },
+  "C2/rotary_emb": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "K",
+      "Q"
+    ],
+    "source_sha256": "ed19013ef442775104c2cc94d5bdaafbc5f48a22d90ce7ef4f86f80cdd5b0352",
+    "spec_sha256": "69c9471c837a8f2ff1ee0af1b1b57dcb78dec703c308c70579c1eb8776a3afab",
+    "tail": "17 rows in 16-wide tiles and 5 Q heads grouped in fours.",
+    "why": "Sequence and head masks cap Q/K at 17 rows of 5/2 heads. Pair masks keep 6 dimensions within coefficient strides 7 and 8."
+  },
+  "C2/rotary_emb_nopad": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "k",
+      "q"
+    ],
+    "source_sha256": "8707b16919d4d0041fe5580b6a3a6b659e345348a32bcfaf31da6ebae76491cc",
+    "spec_sha256": "ca131b0770de6e238ad739f6375bfdd0b3f975cd642e2e0db85c4be4b3f292d6",
+    "tail": "6 tokens in 4-wide tiles and 3 pairs in 4 lanes.",
+    "why": "Mask caps 6 token rows of 4 Q and 2 K heads. Only even Q heads write K. Three pairs fit each 6-value head."
+  },
+  "C2/rotary_transform": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "CU_SEQLENS"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "ddfdeb074351da3b54198647c4cdffd9953cec44abbb6db9ed82b291afd04ee5",
+    "spec_sha256": "4de6d83d6c1ae5e36fa686e62f8d33b54d82891e67d9f426ecfb8d6b500f810e",
+    "tail": "Sequence lengths 5 and 9 leave tails for 8-row tiles.",
+    "why": "Packed offsets [0,5,14] partition 14 rows of two 6-element heads. Scalar shift 2 is nonnegative, table mask caps reads at row 9."
+  },
+  "C2/rotary_transform_ops": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "CU_SEQLENS",
+      "SEQLEN_OFFSETS"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5965477cfba612ecc3d1c466a45a48975f021908c1a9b355237b97d08b46a9d8",
+    "spec_sha256": "a83d1ee4497e6e93146d172616d35e75b5727a83123f2ef2db1b8c30efcd4f14",
+    "tail": "Lengths 3 and 7 leave tails for 4-row tiles.",
+    "why": "Packed offsets [0,3,10] partition 10 rows. Shifts [1,3] stay nonnegative, table mask caps reads at row 8 and paired swaps stay in 6 dimensions."
+  },
+  "C2/schedules/chunk_gated_attention_h": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_gla_fwd_intra": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "9929d9030a8242b4b7184f33d40787b6116572f545991c9d82fcda08ae51e085",
+    "spec_sha256": "eb35a5d9b12b7025932281143b589dd93b23e02d59136dc48d3b60c40906cdf0",
+    "tail": "T=4 divides into two rows per tile and K=BK=4.",
+    "why": "Two 2-row chunks per head, one 4-column key block. Two loop stores fill disjoint columns of each 2x2 A block."
+  },
+  "C2/schedules/chunk_gla_fwd_merge": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "9929d9030a8242b4b7184f33d40787b6116572f545991c9d82fcda08ae51e085",
+    "spec_sha256": "bbc765c220e857dac16920f7fc9e77fec3e686a81d256bf161049457c83872f4",
+    "tail": "T=4 and BC=BT=2 cover exact blocks.",
+    "why": "NK=2 planes of 16 partial entries feed a 16-cell output. Two disjoint 2x2 stores per head."
+  },
+  "C2/schedules/chunk_gla_fwd_output": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_gla_fwd_split": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "9929d9030a8242b4b7184f33d40787b6116572f545991c9d82fcda08ae51e085",
+    "spec_sha256": "882804ac5c7565fba8d0061247e3ba5154a48eafc43da78d353c27f15f0616af",
+    "tail": "T=K=4 and all tile dimensions equal 2.",
+    "why": "Two disjoint 2-column key partitions produce two planes of 16 partial entries. Each head has two 2x2 tiles."
+  },
+  "C2/schedules/chunk_linear_attn_bwd_dh": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_linear_attn_bwd_dqkv": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_linear_attn_fwd_o": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_retention_bwd_dh": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_retention_bwd_dqkv": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_retention_fwd_o": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_retention_ops_bwd_dh": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_retention_ops_bwd_dqkv": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/chunk_retention_ops_fwd_o": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "No valid launch at the pinned sizes.",
+    "why": "The scheduled dot uses contraction axes from BT=BK=BV=2, below 16."
+  },
+  "C2/schedules/diag_ssm_triton_backward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "s_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5b23d612a9420c8c93c3140445e7887e4a72695ee054938102980ee0159c32b0",
+    "spec_sha256": "7c1036ed9e3a164f6b4765937ce9796e174ed4730c6732aef09bed26aba792cf",
+    "tail": "200 mod 128 is 72.",
+    "why": "Two 128-lane programs mask to 200 positions. Lambda index modulo 50. Two time planes have 400 elements total."
+  },
+  "C2/schedules/diag_ssm_triton_backward_complex": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "s_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5b23d612a9420c8c93c3140445e7887e4a72695ee054938102980ee0159c32b0",
+    "spec_sha256": "b13e98a8202ef74b8497fa7cadd07dd8607cce09107408e4bd29779bd322ebbe",
+    "tail": "200 complex positions leave 72 active lanes in the second block.",
+    "why": "The mask limits complex positions to 200, paired real and imaginary offsets to 0..799 across two steps and lambda offsets to 0..99."
+  },
+  "C2/schedules/diag_ssm_triton_forward_complex": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "s_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "5b23d612a9420c8c93c3140445e7887e4a72695ee054938102980ee0159c32b0",
+    "spec_sha256": "125f78e863275480976534674be3e85e8fd5f52dd49859ce45bf009954acab9f",
+    "tail": "200 complex positions leave 72 active lanes in the second block.",
+    "why": "The mask limits complex positions to 200, paired real and imaginary offsets to 0..799 across two steps and lambda offsets to 0..99."
+  },
+  "C2/schedules/fast_rope_embedding_backward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "Q"
+    ],
+    "source_sha256": "be39c3d45c075147a88a27d235ef60da911c23fdcdd0b53263662972d8109ae3",
+    "spec_sha256": "731cdfb938f1671c5177daa0fd7e830a648be80d97b1aa1f0ee1b823be9f6c7e",
+    "tail": "5 heads grouped in fours, 3 active pair lanes of 4.",
+    "why": "Four disjoint 30-element Q rows, groups of 4 and 1 heads, two 3-element trigonometric rows. Q is in-place payload."
+  },
+  "C2/schedules/fused_recurrent_delta_backward": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "b1e8ec134acdaa9aeb87ec03af1af6489dfce6c9d1178180853ec69351a9a917",
+    "spec_sha256": "63fd965ed3028af8047253c5c123c5c01f452d7ef0bf4bc9c03a4902ba3595c0",
+    "tail": "K=V=BK=BV=2 and time is scalar.",
+    "why": "Single 2x2 state tile per head. Both reverse and forward passes stay within three 2-value steps, including beta and its gradient."
+  },
+  "C2/schedules/fused_recurrent_hgrn_backward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "h0"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "aea9f70c0dbe3faae8eca8af5ddfec69136860d55d6dbc50de551154d84b560e",
+    "spec_sha256": "0b74ab243c875469e217df7ba2e7fb770e8bf187a7b5f12b2d93e005133c1cbe",
+    "tail": "D=40 leaves 8 of 32 lanes.",
+    "why": "Two batches of three 40-cell rows. At step zero the previous state is h0, otherwise it is the preceding output row."
+  },
+  "C2/schedules/fused_recurrent_retention_backward": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "initial_state"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "19c2873b76513f18a0274c866ab97eac1e5922dabcd77dccc1be560f8928a060",
+    "spec_sha256": "ab3dbf416ca5db1df77879e2815b7b6d1480ede7f353b29f6c1543f804b16089",
+    "tail": "DK=DV=BK=BV=2 and time is scalar.",
+    "why": "Two heads with one 2x2 state each. Forward and reverse gradients each span three steps of two values per head."
+  },
+  "C2/schedules/rope_backward_transform_forward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "k_ptr",
+      "q_ptr"
+    ],
+    "source_sha256": "218aaa8fe63fea0f64da83228ad5998ca5b854f23c3ffb366236b06912158786",
+    "spec_sha256": "d0c03607365fc1a18c14856a0e99bb2913944d8798ac6f4ce335adb9dcc44270",
+    "tail": "3 Q heads padded to 4 and three half-width lanes padded to 4.",
+    "why": "Six 18-element Q and 12-element K rows updated in place. Cosine strides 1/4 and sine strides 3/1 reach 10 and 8 of 12 cells."
+  },
+  "C2/schedules/rope_embedding_backward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "Q"
+    ],
+    "source_sha256": "5b98ba5555fb780b8b1b6aa966f43bc509869ffc2666e613867d07d5f569b6ad",
+    "spec_sha256": "0b4b073be970558de2f32d0ae6ec07d35c159115f790fa9c89cb899ab74d2a2a",
+    "tail": "5 heads grouped in fours, 3 active pair lanes of 4.",
+    "why": "Four disjoint 30-element Q rows, groups of 4 and 1 heads, two 3-element trigonometric rows. Q is in-place payload."
+  },
+  "C2/schedules/rope_transform_backward": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "payload": [
+      "k_ptr",
+      "q_ptr"
+    ],
+    "source_sha256": "d3197b6d7e86dd8914359481b29f0565f9387ed104c13b91000690831ee17f67",
+    "spec_sha256": "943ebcedb1aa72736994c2f61c23a550d8b5d05e9e4cd52097f3ca2ae5ba344e",
+    "tail": "3 Q heads padded to 4 and three half-width lanes padded to 4.",
+    "why": "Six rows of 18 Q and 12 K cells updated in place. PID modulo 3 selects the 3-entry cosine and sine rows."
+  },
+  "C2/schedules/rotary_emb_nopad_cached": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [
+      "BLOCK_TABLES",
+      "context_lengths"
+    ],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "payload": [
+      "q"
+    ],
+    "source_sha256": "8707b16919d4d0041fe5580b6a3a6b659e345348a32bcfaf31da6ebae76491cc",
+    "spec_sha256": "5e0685cf344708c1a63b361984d8fe26c19afa3e040a03a35d6ff235a08e7948",
+    "tail": "Four tokens and two pairs per head are exact.",
+    "why": "Only head zero writes KV. Table and lengths yield distinct slots (1,0),(1,1),(0,1),(0,0) of four 4-element rows. q is in-place payload."
+  },
+  "C2/schedules/spinning_lock_reduction_reducers_first": {
+    "bound": false,
+    "boundary": true,
+    "fixed": [
+      "C",
+      "P",
+      "locks"
+    ],
+    "gpu_cases": [],
+    "tail": "N=11 has a column tail, but the overlapping event schedule cannot be enforced.",
+    "why": "The reference overlaps the launches and budgets reducer steps before producers. A serial two-phase launch cannot realize it. Ready locks over nonzero partials in the special fixture violate the host guard."
+  },
+  "C2/schedules/spinning_lock_reduction_round_robin": {
+    "bound": false,
+    "boundary": true,
+    "fixed": [
+      "C",
+      "P",
+      "locks"
+    ],
+    "gpu_cases": [],
+    "tail": "N=11 has a column tail, but the overlapping event schedule cannot be enforced.",
+    "why": "The reference overlaps the launches one controller event per PID in cyclic order. Ordinary launches cannot enforce this interleaving. Ready locks over nonzero partials in the special fixture violate the host guard."
+  },
+  "C2/spinning_lock_reduction": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "C",
+      "P",
+      "locks"
+    ],
+    "gpu_cases": [
+      "boundary"
+    ],
+    "source_sha256": "19bbf8a71f8df910aa0d6447db3bf2ecf721bdd95f361843652859d954e6a797",
+    "spec_sha256": "c2057a75c6337ce19852b1b07189836af9f0007a4af096508c311fa3094a3a20",
+    "tail": "N=11 masks the last column of six 2-column blocks. Only one fixed boundary input is available.",
+    "why": "Two same-stream launches, PHASE 1 then 2. Producers 1,2,4,5 publish their 4-word tiles within P[24] and signal their own locks. Reducers 0 and 3 poll only these slots. Keep all three initial buffers fixed."
+  },
+  "C2/streamk_matmul": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "C",
+      "partials"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "f6a894d24808a9d44d6ef600defc4dcdab5d04325e9ae8e61b3088c5cf14e924",
+    "spec_sha256": "b33aa189bc853d8d8c308e3b7badaefa3de480abf6e7db6bb4a7a3b3002fa616",
+    "tail": "10x9 output in 4x4 tiles and K=40 in three 16-wide steps.",
+    "why": "Run first_wave, reduce_streamk, full_tiles with grids 4,5,4 and FP32 accumulation. Masked A/B/C addresses are below 400/360/90. Only PIDs 0,1 publish nonterminal chunks in partials[0:32] of 64. Dot K=16. Hardware dot precision differs from the binary64 reference."
+  },
+  "examples/AdamUpdateGridLaunch": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [
+      "exp_avg_ptr",
+      "p_ptr"
+    ],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7eb01b44b8ffd2374e1da2d6fa567c88c8224cd1cc8c5cd6bd50e01d114f761a",
+    "spec_sha256": "04e89ae00f36f691b1d645346d550d0ca1229286fbc480132d28f3d113db2de8",
+    "tail": "Five live elements in two four-lane tiles.",
+    "why": "Bind the inner JIT at block 4 with chunk size 5. Preserve parameter and momentum inputs for both masked stores."
+  },
+  "examples/FlatVectorAdd": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "7ad3b73c43f69c96dd488cb878016b702e5d1fd0684b83ac4a3e34fb393c8f22",
+    "spec_sha256": "eabf3549c0a19a2258013b537e2839d2a419ab9f04358d3c3b3eb590d19a3c9a",
+    "tail": "Five live elements in two four-lane tiles.",
+    "why": "Mask both reads and the store to offsets below 5."
+  },
+  "examples/FloatDTypeAdd": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "9864986a2fb41d5a0d2b8552f67202e1b8c71cc66d969caf08df3c9cc88d55cc",
+    "spec_sha256": "225bde3bbe1e756680b3bada38ad72c834ad19f8454affd5a3a14e05c408b920",
+    "tail": "Three complete two-lane tiles.",
+    "why": "Offsets 0–5 index all three FP32 vectors."
+  },
+  "examples/FloatDTypeSoftmax": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "240a4b52bed7c83ef867e13f834bf6a9b44d5ebf9b2e256a752c487daa35877e",
+    "spec_sha256": "0a784a6523ce0617da44265a63f15700b9481af4c4cb6686415208c91e5feae3",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Read and write eight FP32 elements, reducing in FP64."
+  },
+  "examples/FusedLayerNorm": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "f1ac489a38d4d0f10a9d1388b87be02cc1d0b5d0d2cdd39796e573a197d8ebcd",
+    "spec_sha256": "91f377ca637632b8c433ee875745f98160ca7e23c76988ca1a4ab373eb74153c",
+    "tail": "Both width-four rows are complete. Padding is outside the active width.",
+    "why": "Stride 5 addresses 0–3 and 5–8. Check both BF16 padding words before packing eight outputs."
+  },
+  "examples/FusedSiLU": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "767205c4e25d249415c499be7b4db740a84cf1e9d4cda1b37df8f03cf5373405",
+    "spec_sha256": "39da2972b442059040b6dea788535dba16f3e2bb6030fa496fa2e34b13a19254",
+    "tail": "Two complete two-lane tiles.",
+    "why": "Four aligned FP64 input triples and four BF16 outputs."
+  },
+  "examples/FusedSiLUActivation": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "767205c4e25d249415c499be7b4db740a84cf1e9d4cda1b37df8f03cf5373405",
+    "spec_sha256": "01546d06581b9644a5cd54966a3a45450ad7131ae95bdee63013ceb83aa74f28",
+    "tail": "Two complete two-lane tiles.",
+    "why": "Each FP64 read and write has index below 4."
+  },
+  "examples/FusedSiLUGate": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "767205c4e25d249415c499be7b4db740a84cf1e9d4cda1b37df8f03cf5373405",
+    "spec_sha256": "fcf878c594f24587a49815e52617d34f333cf827dd3d811fe0d24a86b6bf63ad",
+    "tail": "Two complete two-lane tiles.",
+    "why": "Four FP64 pairs feed four FP64 products."
+  },
+  "examples/FusedSiLUResidual": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "767205c4e25d249415c499be7b4db740a84cf1e9d4cda1b37df8f03cf5373405",
+    "spec_sha256": "5bc33b41fd8c755e777b176e35e7eb09e612ae42e9d0f77b9906f0a68557ec27",
+    "tail": "Two complete two-lane tiles.",
+    "why": "Four FP64 pairs feed four BF16 stores."
+  },
+  "examples/FusedSiLUUnfused": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "767205c4e25d249415c499be7b4db740a84cf1e9d4cda1b37df8f03cf5373405",
+    "spec_sha256": "899c58e8908393d2ca8d544a9eac12dce51834d5721b3f16a5cf8498a663e27c",
+    "tail": "Two complete two-lane tiles.",
+    "why": "Run gate, activation and residual on one stream, retaining both four-element FP64 intermediates."
+  },
+  "examples/FusedSwiglu": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "bb381b21f410a386cf64585366775874f93fad003dca9e5ba7dac0a7e0baeea1",
+    "spec_sha256": "a9ec1006e64f58d72a0856ce34bff6efddaef6c8891246a4ddfa718a84250ffd",
+    "tail": "Five live elements in two four-lane tiles.",
+    "why": "Guard all reads and BF16 writes with column below 5."
+  },
+  "examples/FusedSwigluUnfused": {
+    "bound": true,
+    "boundary": true,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "boundary",
+      "special"
+    ],
+    "source_sha256": "bb381b21f410a386cf64585366775874f93fad003dca9e5ba7dac0a7e0baeea1",
+    "spec_sha256": "e9191783044553297c16ab592b27e65d6ed8abd47531c93de189868e4a15da42",
+    "tail": "Five live elements in two four-lane tiles.",
+    "why": "Run silu_step then mul_step on one stream with five masked BF16 scratch words."
+  },
+  "examples/HyperConnectionsDepth": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "Exact matrix extents, no partial tiles.",
+    "why": "FP32 matrixKernel uses tl.dot with K=4, below the pinned CUDA minimum K=16."
+  },
+  "examples/HyperConnectionsDepthDispatch": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "Exact matrix extents, no partial tiles.",
+    "why": "FP32 matrixKernel uses tl.dot with K=4, below the pinned CUDA minimum K=16."
+  },
+  "examples/HyperConnectionsDepthDispatchScalar": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "b43f164c1148f53a17671f73749dfce955ebe488d9898447b2a9bbf15aff29ef",
+    "spec_sha256": "a676a29d6d78c4871353f03ee19eac407ad527ad529ec03723888bfd86b23c9e",
+    "tail": "One complete scalar per PID.",
+    "why": "Consume S=T=D=1 and zero iterations at dispatch. Two PIDs index one element each with shared scalar weights and FP32 tau."
+  },
+  "examples/HyperConnectionsDepthScalar": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "b43f164c1148f53a17671f73749dfce955ebe488d9898447b2a9bbf15aff29ef",
+    "spec_sha256": "37b6dbc3c38aa17bb50c195d8c4b7cf152dd51d297ac5a39d47adc08a0e980d9",
+    "tail": "One complete scalar per PID.",
+    "why": "Two PIDs each read two elements at the PID index and reuse one weight. Pass FP32 tau."
+  },
+  "examples/HyperConnectionsWidth": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "Exact matrix extents, no partial tiles.",
+    "why": "FP32 matrixKernel uses tl.dot with K=2, below the pinned CUDA minimum K=16."
+  },
+  "examples/HyperConnectionsWidthDispatch": {
+    "bound": false,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [],
+    "tail": "Exact matrix extents, no partial tiles.",
+    "why": "FP32 matrixKernel uses tl.dot with K=2, below the pinned CUDA minimum K=16."
+  },
+  "examples/HyperConnectionsWidthDispatchScalar": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "51ec95cf68da349cd5866c6a1874f6cd435858c99a491ef2d39773b2013eed69",
+    "spec_sha256": "8bfece030105e24f00de62d9a70ec95f224067625f79abe81f4882144d4769e6",
+    "tail": "One complete scalar per PID.",
+    "why": "Consume S=T=D=1 and zero iterations at dispatch. Two PIDs index one element each with shared scalar weights and FP32 tau."
+  },
+  "examples/LogExp": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "02876bca6a5a02076b82bf516e623fb40a9187fa7b9a5621c0622fa233ebfdcc",
+    "spec_sha256": "282ecb84eddf18e9415ef7646ae5e3b3099ebc61b8c7675589fa0a8219988dac",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Eight FP32 input and output elements with CUDA libdevice exp and log."
+  },
+  "examples/LogExpOptimized": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "02876bca6a5a02076b82bf516e623fb40a9187fa7b9a5621c0622fa233ebfdcc",
+    "spec_sha256": "43102565ad7496dd82a96c1232394eb4bd7261f65173556a084288d70f20861b",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Eight FP32 input and output elements with CUDA libdevice exp and log."
+  },
+  "examples/OnlineSoftmax": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "dc40b50e23c94cb33a07fd4f9a6c8142ba9f2ad02d6446d9fffaca1d5e2f4bf2",
+    "spec_sha256": "aaf10348d6ac4f58f43b84162e8943c8e5817b110a0861af8f4db180cdc4dac9",
+    "tail": "Each row is one full two-lane tile.",
+    "why": "Three rows of width 2 with two reads per element and six output stores."
+  },
+  "examples/RowWiseMax": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "104f0c446d89470a9a0433e639a31b34063bf30f62e68c455e5e26ea410fdbbb",
+    "spec_sha256": "ca0c1fb530eafde682d71f54c8a9bb1313b39801bc26e235277021d0c63c91fd",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Two rows at stride 4 yield two FP32 output scalars."
+  },
+  "examples/RowWiseSum": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "a847d56fafcd803927dedc7cccd6d4e3da12b75c60acb76cd67d3dace4e8a30e",
+    "spec_sha256": "0ef593eca06aecbdb90fa766972811847d5dbfcdc2e7816d07218a5095a18349",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Two rows at stride 4 yield two FP32 output scalars."
+  },
+  "examples/SoftmaxReciprocal": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "2bfedc7cb5adfa8439e0966448be53f4e6fa0dd3266db71b475431dc4781d64f",
+    "spec_sha256": "3144433f2b7801757be9e020d505bd324f016241410d6e6eaca4b3567cbce400",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Eight row-local FP32 reads and eight BF16 stores."
+  },
+  "examples/SoftmaxReciprocalOriginal": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "2bfedc7cb5adfa8439e0966448be53f4e6fa0dd3266db71b475431dc4781d64f",
+    "spec_sha256": "f5c367db32027c90763913eadc5ea497f15f28410e52d42a0cadd5187c922172",
+    "tail": "Two complete four-lane tiles.",
+    "why": "Eight row-local FP32 reads and eight BF16 stores."
+  },
+  "examples/SoftmaxStable": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "5e6d4376bd80d5d861aac5d3829e193246b296d4d7c36331a646fd11a16c56c6",
+    "spec_sha256": "788cfdce058aadc9f11256abe41240896f41667e00e426acb1c3f222370285cd",
+    "tail": "Three complete four-lane tiles.",
+    "why": "Three rows with four FP32 reads and four BF16 stores each."
+  },
+  "examples/StableLogSumExp": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "81398cb404781c43e9eac779c340757780a8fba429fc1cd01dc1f83b4977d6e7",
+    "spec_sha256": "9cf8e9d57e43cdd70dce76f0ffb08066c68fc8909f72033511cf4a710e8e5e97",
+    "tail": "Five complete four-lane rows.",
+    "why": "Five rows of four FP32 inputs map to five scalar BF16 outputs."
+  },
+  "examples/VectorAdd": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "a8ab6295786151ca2fdd296d81fe92a86f1a2fcfb282f68c8055d0ee10650701",
+    "spec_sha256": "603647e94a510277d19857a8dc6980f80f813257b65a9c32300c670ce206ef94",
+    "tail": "Two complete two-lane tiles.",
+    "why": "Four elements allocated for each of the three FP32 vectors."
+  },
+  "examples/Welford": {
+    "bound": true,
+    "boundary": false,
+    "fixed": [],
+    "gpu_cases": [
+      "normal",
+      "normal2",
+      "special"
+    ],
+    "source_sha256": "5b021702042d4df0bf7213b5dabec155956f757dc489268d057273fbc9f51601",
+    "spec_sha256": "719c36feb7c49fd89f5dccb034b0df1702a52b3900aa5ec702804c533a8cb616",
+    "tail": "Four active inputs fill the tile. The fifth element is padding.",
+    "why": "One PID reads offsets 0–3 of stride 5, writing two scalar BF16 statistics."
+  }
+}
