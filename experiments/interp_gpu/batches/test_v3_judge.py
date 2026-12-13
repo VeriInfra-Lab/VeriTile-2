@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 import sys
 import tempfile
@@ -75,6 +76,30 @@ def bindings(calls, rank):
 
 
 class T08(unittest.TestCase):
+    def test_request_expansion(self):
+        tests = [test for test in batch('dist')['tests'] if test['id'].startswith('V3.8/')]
+        self.assertEqual(len(tests), 3)
+        for test in tests:
+            batches.check_rs_layout(test)
+            for field in ('inputs', 'outputs'):
+                for index, port in enumerate(test[field]):
+                    with self.subTest(case=test['id'], port=port['name']):
+                        bad = deepcopy(test)
+                        bad[field][index]['shape'][-1] -= 1
+                        with self.assertRaisesRegex(ValueError, 'tile expansion'):
+                            batches.check_rs_layout(bad)
+            for key in ('physical_M', 'physical_N', 'BLOCK_M', 'BLOCK_N', 'K'):
+                bad = deepcopy(test)
+                bad['launch'][key] -= 1
+                with self.assertRaisesRegex(ValueError, 'launch geometry'):
+                    batches.check_rs_layout(bad)
+
+        # A manifest and a request that agree on a wrong shape must still fail.
+        plan = json.loads(batches.MANIFEST.read_text())
+        plan['pairs'][2]['cases'][1]['outputs'][0]['shape'] = [128, 256]
+        with self.assertRaisesRegex(ValueError, 'V3.8/boundary invalid V3.8 outputs'):
+            list(batches.requests(plan))
+
     def test_transport(self):
         modules = bindings([], 0)
         modules['triton_dist'].jit = lambda fn: fn
@@ -108,11 +133,14 @@ class T08(unittest.TestCase):
                 modules = bindings(calls, rank)
                 with patch.dict(os.environ, LOCAL_WORLD_SIZE='4', LOCAL_RANK=str(rank)), patch.dict(sys.modules, modules):
                     inputs = {t['name']: Tile(tuple(t['shape']), origin=(t['name'],)) for t in test['inputs']}
-                    outputs = {s: Tile((128, 512), origin=(s,)) for s in judge.SIDES}
+                    outputs = {t['name']: Tile(tuple(t['shape']), origin=(t['name'],)) for t in test['outputs']}
                     with self.assertRaises(ValueError):
                         entry(rank, 4, inputs, outputs, dict(launch, NUM_SMS=7))
                     entry(rank, 4, inputs, outputs, launch)
                 utils = modules['triton_dist.utils']
+                self.assertEqual([c.args for c in utils.nvshmem_create_tensor.call_args_list],
+                                 [((512, 512), 'bf16'), ((512, 512), 'bf16'), ((4,), 'int64'), ((4,), 'int64')] * 2)
+                self.assertEqual([c.args for c in modules['torch'].zeros.call_args_list], [((4,),)] * 2)
                 self.assertEqual(utils.nvshmem_free_tensor_sync.call_count, 8)
                 self.assertEqual(utils.nvshmem_barrier_all_on_stream.call_count, 4)
                 utils.finalize_distributed.assert_called_once_with()
@@ -122,7 +150,10 @@ class T08(unittest.TestCase):
                     self.assertEqual(grid(dict(BLOCK_SIZE_M=128, BLOCK_SIZE_N=256)), (8,))
                     self.assertEqual(args[0].origin, ('A', rank, 128))
                     self.assertEqual(args[1].origin, ('B', rank, 'transpose', 256))
+                    self.assertEqual([a.shape for a in args[:3]],
+                                     [(512, launch['K']), (512, launch['K']), (512, 512)])
                     self.assertEqual(args[3:6], (512, 512, launch['K']))
+                    self.assertEqual(args[6].shape, (4,))
                     self.assertEqual(kw, dict(NUM_SMS=8, num_stages=3, num_warps=8))
                     order = [(rank + 1 + k) % 4 for k in range(4)]
 
@@ -143,6 +174,7 @@ class T08(unittest.TestCase):
                             self.assertEqual(name, 'add_continuous_kernel')
                             self.assertEqual([a.origin for a in args[:3]],
                                              [('gemm', s), ('buf', s), (side,) if step == 3 else ('buf', s)])
+                            self.assertTrue(all(a.shape == (128, 512) for a in args[:3]))
                             self.assertEqual(args[3], 128 * 512)
                         if step < 3:
                             name, grid, args, _ = calls.pop(0)
@@ -220,6 +252,10 @@ class Judge(unittest.TestCase):
                 self.assertEqual(judge.main([]), 0)
                 self.assertEqual(out.getvalue().count('waiting for hardware'), 3)
                 self.assertNotIn('| agree |', out.getvalue())
+                self.assertIn('| Case | Request ID |', out.getvalue())
+                self.assertIn('| V3.1/normal | `v3-agree-001`, `v3-timing-001` |', out.getvalue())
+                self.assertIn('| V3.1/rows129 | `v3-agree-001` |', out.getvalue())
+                self.assertIn('| V3.8/boundary | `v3-dist-001` |', out.getvalue())
                 self.assertEqual(judge.main(args + refs), 0)
                 self.assertEqual(out.getvalue().count('| agree |'), 9)
                 self.assertIn('2×', out.getvalue())
@@ -262,6 +298,22 @@ class Judge(unittest.TestCase):
                 write(target / 'meta.json', meta)
                 with self.assertRaisesRegex(ValueError, 'input hashes'):
                     judge.build({'agree': root / 'agree'}, request_commit=COMMIT)
+
+    def test_identical_sentinel_only_outputs_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundles(root)
+            test = batch('agree')['tests'][0]
+            spec = test['outputs'][0]
+            target = root / 'agree' / test['id']
+            meta = json.loads((target / 'meta.json').read_text())
+            empty = tensorfile.filled(spec['dtype'], spec['shape'], spec['sentinel'])
+            for file in meta['outputs']:
+                meta['outputs'][file] = write(target / file, empty)
+            write(target / 'meta.json', meta)
+            table, passed = judge.build({'agree': root / 'agree'}, request_commit=COMMIT)
+            self.assertFalse(passed)
+            self.assertIn('finding — footprint (repeat 0 original)', table)
 
     def test_last_rank_last_repeat(self):
         with tempfile.TemporaryDirectory() as tmp:
