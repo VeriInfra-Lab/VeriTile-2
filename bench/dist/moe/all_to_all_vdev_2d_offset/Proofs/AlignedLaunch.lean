@@ -26,7 +26,8 @@ noncomputable def launch (E : Nat) (sh : Shuffle) (cells : CellWrites) : Launch 
     | .thread c 0 t => if c = cta ∧ t < 1024 then some (start E) else none
     | _ => none
   symm _ := Bool.true
-  reach := .ownRank
+  -- Match the flat D2 ScanWitnesses launch. Both prefixes are local to rank zero.
+  reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
   roster ctr := if ctr = .phase cta 0 then some ((List.range 1024).map lane) else none
