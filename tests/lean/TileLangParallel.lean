@@ -1,5 +1,6 @@
 import VeriTile.TileLang
 import VeriTile.TileLang.Parallel
+import VeriTile.TileLang.ParallelGrouped
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
@@ -113,5 +114,101 @@ theorem shared_order_matters :
 
 #axiomsClean shared_fails
 #axiomsClean shared_order_matters
+
+/-! Grouped thread segments (#1553): each of the two threads runs its assigned
+iterations of the quoted `elementwise` loop sequentially as one `groupSegment`. -/
+
+private def t0Agent : Agent := .thread cta 0 0
+private def t1Agent : Agent := .thread cta 0 1
+private def t0Group : Agent × List (List Nat) := (t0Agent, [[0], [2]])
+private def t1Group : Agent × List (List Nat) := (t1Agent, [[1], [3]])
+private def t0Seg : Segment := groupSegment t0Agent copy [[0], [2]]
+private def t1Seg : Segment := groupSegment t1Agent copy [[1], [3]]
+
+/-- Unsigned (#1553). Thread 0 running iterations `[[0], [2]]` as one grouped
+segment has sound footprints. -/
+theorem elementwise_t0Seg_footprintSound : t0Seg.FootprintSound :=
+  groupSegment_footprintSound (fun _ _ => rfl) fun σ =>
+    cellwise_obligation (idx := [[0], [2]]) (fun _ => t0Agent)
+      (fun is : List Nat => cell "A" (is.headD 0)) (fun is : List Nat => cell "B" (is.headD 0))
+      (fun _ => id) σ (by decide)
+      (fun _ _ => ⟨cta, rfl⟩) (fun _ _ => ViewName.visible_global _ _ _ _) (by decide)
+
+/-- Unsigned (#1553). Thread 1 running iterations `[[1], [3]]` as one grouped
+segment has sound footprints. -/
+theorem elementwise_t1Seg_footprintSound : t1Seg.FootprintSound :=
+  groupSegment_footprintSound (fun _ _ => rfl) fun σ =>
+    cellwise_obligation (idx := [[1], [3]]) (fun _ => t1Agent)
+      (fun is : List Nat => cell "A" (is.headD 0)) (fun is : List Nat => cell "B" (is.headD 0))
+      (fun _ => id) σ (by decide)
+      (fun _ _ => ⟨cta, rfl⟩) (fun _ _ => ViewName.visible_global _ _ _ _) (by decide)
+
+/-- Unsigned (#1553). The two grouped thread segments themselves satisfy
+`Parallel.Obligation`. -/
+theorem elementwise_grouped_obligation (σ : DistState) :
+    Obligation (fun g => groupSegment g.1 copy g.2) [t0Group, t1Group] σ :=
+  grouped_obligation (idx := [[0], [1], [2], [3]]) copy (thread 2) σ (by decide)
+    (fun _ _ _ _ => rfl) (by decide) (by decide)
+    (fun τ => cellwise_obligation (idx := [[0], [1], [2], [3]]) (thread 2)
+      (fun is : List Nat => cell "A" (is.headD 0)) (fun is : List Nat => cell "B" (is.headD 0))
+      (fun _ => id) τ (by decide)
+      (fun _ _ => ⟨cta, rfl⟩) (fun _ _ => ViewName.visible_global _ _ _ _) (by decide))
+    (fun _ _ _ _ _ => Or.inr ⟨fun _ _ => cellMap_keepsLocal _ _ _ _,
+      fun _ _ => cellMap_keepsLocal _ _ _ _⟩)
+
+/-- Unsigned (#1553). Running thread 0's grouped segment then thread 1's grouped
+segment equals the sequential CTA meaning of the quoted `elementwise` loop. -/
+theorem elementwise_grouped_t0_t1 (σ : DistState) :
+    runAll [t0Seg, t1Seg] σ = runAll ([[0], [1], [2], [3]].map (copy (.cta cta))) σ := by
+  obtain ⟨idx, hidx, h⟩ := ParallelObligation.grouped_parallel_eq_sequential elementwise copy
+    (thread 2) (.cta cta) (elementwise_holds 2 σ)
+  rw [elementwise_iterations, Option.some.injEq] at hidx
+  subst hidx
+  exact h (fun _ _ => rfl) [t0Group, t1Group] (by decide) (by decide) [t0Group, t1Group] (by decide)
+
+/-- Unsigned (#1553). Running thread 1's grouped segment then thread 0's grouped
+segment equals the sequential CTA meaning of the quoted `elementwise` loop. -/
+theorem elementwise_grouped_t1_t0 (σ : DistState) :
+    runAll [t1Seg, t0Seg] σ = runAll ([[0], [1], [2], [3]].map (copy (.cta cta))) σ := by
+  obtain ⟨idx, hidx, h⟩ := ParallelObligation.grouped_parallel_eq_sequential elementwise copy
+    (thread 2) (.cta cta) (elementwise_holds 2 σ)
+  rw [elementwise_iterations, Option.some.injEq] at hidx
+  subst hidx
+  exact h (fun _ _ => rfl) [t0Group, t1Group] (by decide) (by decide) [t1Group, t0Group] (by decide)
+
+/-- Unsigned (#1553). Running `[t0Seg, t1Seg]` reaches the element-wise copy:
+`B[i]` holds the old `A[i]` for every `i : Fin 4`. -/
+theorem elementwise_grouped_t0_t1_copies (σ : DistState) (i : Fin 4) :
+    (runAll [t0Seg, t1Seg] σ).map (·.cell (cell "B" i)) = some (σ.cell (cell "A" i)) := by
+  rw [elementwise_grouped_t0_t1, ← elementwise_reversed]
+  exact elementwise_copies σ i
+
+/-- Unsigned (#1553). Running `[t1Seg, t0Seg]` reaches the element-wise copy:
+`B[i]` holds the old `A[i]` for every `i : Fin 4`. -/
+theorem elementwise_grouped_t1_t0_copies (σ : DistState) (i : Fin 4) :
+    (runAll [t1Seg, t0Seg] σ).map (·.cell (cell "B" i)) = some (σ.cell (cell "A" i)) := by
+  rw [elementwise_grouped_t1_t0, ← elementwise_reversed]
+  exact elementwise_copies σ i
+
+#axiomsClean elementwise_t0Seg_footprintSound
+#axiomsClean elementwise_t1Seg_footprintSound
+#axiomsClean elementwise_grouped_obligation
+#axiomsClean elementwise_grouped_t0_t1
+#axiomsClean elementwise_grouped_t1_t0
+#axiomsClean elementwise_grouped_t0_t1_copies
+#axiomsClean elementwise_grouped_t1_t0_copies
+#axiomsClean VeriTile.TileLang.Parallel.groupSegment_run
+#axiomsClean VeriTile.TileLang.Parallel.runAll_append
+#axiomsClean VeriTile.TileLang.Parallel.runAll_groupSegments
+#axiomsClean VeriTile.TileLang.Parallel.groupSegment_keepsLocal
+#axiomsClean VeriTile.TileLang.Parallel.groupSegment_footprintSound
+#axiomsClean VeriTile.TileLang.Parallel.grouped_obligation
+#axiomsClean VeriTile.TileLang.Parallel.runAll_grouped_threads
+#axiomsClean VeriTile.TileLang.ParallelObligation.grouped_parallel_eq_sequential
+#print_trust_assumptions VeriTile.TileLang.Parallel.groupSegment_footprintSound
+#print_trust_assumptions VeriTile.TileLang.Parallel.runAll_grouped_threads
+#print_trust_assumptions VeriTile.TileLang.ParallelObligation.grouped_parallel_eq_sequential
+#print_trust_assumptions elementwise_grouped_t0_t1
+#print_trust_assumptions elementwise_grouped_t1_t0
 
 end TileLangParallelTests
