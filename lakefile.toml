@@ -589,6 +589,7 @@ globs = [
   "tests.lean.dist.D2RepeatedK11",
   "tests.lean.dist.D2V2FiniteLoopAdapter",
   "tests.lean.dist.D2Headline",
+  "tests.lean.dist.D2K11Refutation",
   "tests.lean.dist.D2ScanLanes",
   "tests.lean.dist.D3K11FlagReuse",
   "tests.lean.dist.D3K11FlagReuseOwnRank",
@@ -863,6 +864,7 @@ globs = [
   "tests.lean.dist.Tutorial05QuotedLaunch",
   "tests.lean.dist.Tutorial05SourceOrderedRanks",
   "tests.lean.dist.Tutorial05CappedGrid",
+  "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
 ]
 
