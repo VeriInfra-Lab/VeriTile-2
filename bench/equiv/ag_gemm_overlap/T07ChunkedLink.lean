@@ -36,9 +36,12 @@ For any host-accepted T07 `GlobalShape`, destination rank `dst : Fin g.w`, K17 c
      `allGatherGemm` output on CTA `pid`'s owned cells.
    - `t07K17PidLayout_agrees_with_t07Launch` proves every complete run of the eager and delayed
      `t07K17PidLayout` launches agrees with every complete run of `g.t07Launch canonicalWriter`
-     on every remote-shard output cell owned by `pid` (and hence across all `pid`, on every
-     remote-shard cell of `C[dst]`).
+     on every remote-shard output cell owned by `pid` (together with
+     `t07K17PidLayout_outputs_partition_remote`, per-`pid` agreement covers every remote-shard
+     cell of `C[dst]`, as a consequence rather than a combined multi-CTA theorem).
 3. **Remaining scope boundary (honest modelling limit):**
+   - Each per-`pid` layout is its own `MultiLayout` (producers plus one K17 CTA); no launch runs
+     all active K17 CTAs concurrently and no theorem combines `Safe`/`DistEquiv` across `pid`s.
    - `MultiLayout.launch` runs `ChunkedMulti`'s generic eager/delayed consumer and single-hop
      publisher programs (borrowing `symm`, `reach`, `gridRank`, `roster`, `cells` from
      `g.t07Launch`) rather than `g.t07Launch`'s two-hop `relayWait` → `relayPut` stream handoff
