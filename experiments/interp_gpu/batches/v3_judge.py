@@ -181,8 +181,8 @@ def build(paths, references=None, request_commit=None):
                 verdict = judge(path, test, meta, cases[key], references)
                 results[mode, key] = verdict
                 passed &= verdict in ('agree', 'pair match only')
-    table = ['| Case | Lean theorem | GPU agreement | Original / candidate median (s) | Ratio |',
-             '| --- | --- | --- | --- | --- |']
+    table = ['| Case | Request ID | Lean theorem | GPU agreement | Original / candidate median (s) | Ratio |',
+             '| --- | --- | --- | --- | --- | --- |']
     for pair in plan['pairs']:
         mode = 'dist' if pair['ranks'] > 1 else 'agree'
         empty = 'waiting for hardware' if pair['ranks'] == 4 else 'not run'
@@ -192,13 +192,17 @@ def build(paths, references=None, request_commit=None):
             state = results.get((mode, key), empty)
             measured = results.get(('timing', key), 'not run')
             ratio = 'not run'
+            ids = [batches.IDS[mode]]
+            if case['timed']:
+                ids.append(batches.IDS['timing'])
+            request_ids = ', '.join(f'`{name}`' for name in ids)
             if mode == 'agree' and case['timed'] and times:
                 measured = ' / '.join(f'{x:.9g}' for x in times)
                 ratio = 'withheld'
                 if complete:
                     require(environments['agree'] == environments['timing'], 'agreement and timing environments differ')
                     ratio = f'{times[0] / times[1]:.5g}×'
-            table.append(f"| {key} | `{pair['theorem']}` | {state} | {measured} | {ratio} |")
+            table.append(f"| {key} | {request_ids} | `{pair['theorem']}` | {state} | {measured} | {ratio} |")
     scope = 'GPU pairs and supplied references' if references else 'GPU pairs only. No interpreter comparison.'
     return '\n'.join([scope, '', *table, '', *notes]), passed
 

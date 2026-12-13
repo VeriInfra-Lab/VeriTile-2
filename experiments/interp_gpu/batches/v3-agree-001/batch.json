@@ -56,7 +56,7 @@
       }
     },
     {
-      "id": "V3.1/normal2",
+      "id": "V3.1/rows129",
       "frontend": "triton",
       "launch": {
         "num_warps": 4,

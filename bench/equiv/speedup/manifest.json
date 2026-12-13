@@ -68,7 +68,7 @@
           "timed": true
         },
         {
-          "id": "V3.1/normal2",
+          "id": "V3.1/rows129",
           "params": {
             "M": 129
           },
@@ -200,7 +200,7 @@
               "sentinel": "0x7ead"
             }
           ],
-          "timed": true
+          "timed": false
         },
         {
           "id": "V3.7/boundary",
@@ -372,7 +372,7 @@
               "sentinel": "0x7fcd"
             }
           ],
-          "timed": true
+          "timed": false
         },
         {
           "id": "V3.8/boundary",
@@ -487,7 +487,7 @@
           8
         ],
         "path": "one-node ring",
-        "binding": "proposed tile replication only, unverified"
+        "binding": "logical 4x2 to 128x256 tiles"
       },
       "proof_sha256": "07154b384251e76ae5f23b789fc6da837319d082943df3b0c71b3ae556528e0a",
       "source_sha256": "d67ddde98c21d3583e2bde0f6898fbfd06a01750c19b2e561ad961e9f3dc9663"

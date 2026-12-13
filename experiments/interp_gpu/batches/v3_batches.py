@@ -15,6 +15,29 @@ SOFTMAX = str(HERE.relative_to(ROOT) / IDS['agree'] / 'softmax.py')
 DISTRIBUTED = str(HERE.relative_to(ROOT) / IDS['dist'])
 
 
+def check_rs_layout(test):
+    """Validate the physical expansion independently of the manifest's dimensions."""
+    name = test['id']
+    k = {'V3.8/normal': 64, 'V3.8/boundary': 72, 'V3.8/special': 64}.get(name)
+    launch = test['launch']
+    if (not k or test['ranks'] != 4 or launch['K'] != k
+            or (launch['logical_rows_per_rank'], launch['logical_columns']) != (1, 2)
+            or (launch['BLOCK_M'], launch['BLOCK_N'], launch['BLOCK_K']) != (128, 256, 64)
+            or (launch['physical_M'], launch['physical_N']) != (4 * 128, 2 * 256)
+            or launch['grid'] != [8] or launch['NUM_SMS'] != 8):
+        raise ValueError(f'{name} invalid V3.8 launch geometry')
+    # Per rank, A is expanded from 4 rows, B from 2 columns after transpose.
+    # Both sides return one 128-row shard, spanning both 256-column tiles.
+    for field, expected in (
+            ('inputs', {'A': [4, 4, k], 'B': [4, k, 2]}),
+            ('outputs', {'original': [128, 512], 'candidate': [128, 512]})):
+        ports = test[field]
+        if (len(ports) != len(expected)
+                or any(p['dtype'] != 'bf16' for p in ports)
+                or {p['name']: p['shape'] for p in ports} != expected):
+            raise ValueError(f'{name} invalid V3.8 {field} for tile expansion')
+
+
 def requests(plan):
     if plan["requests"] != IDS:
         raise ValueError("request ids differ from the V3 manifest")
@@ -50,6 +73,8 @@ def requests(plan):
                     t['pair'] = {side: f'{SOFTMAX}::{side}' for side in ('original', 'candidate')}
                     if mode == 'timing':
                         t.update(warmup=plan['timing']['warmup'], repeats=plan['timing']['repeats'])
+                if pair is rs:
+                    check_rs_layout(t)
                 tests.append(t)
         yield dict(protocol=1, batch_id=batch, mode=mode, supersedes=None,
                    requires=dict(sm=req['sm'], gpus=max(p['ranks'] for p in pairs),
@@ -62,6 +87,8 @@ def check(directory, expected):
     if actual != expected:
         raise ValueError(f"{expected['batch_id']} differs from the shared V3 plan")
     for test in actual['tests']:
+        if test['id'].startswith('V3.8/'):
+            check_rs_layout(test)
         with tempfile.TemporaryDirectory() as tmp:
             hashes = run.write_inputs(test, Path(tmp))
             if not hashes or not all(v['match'] for v in hashes.values()):

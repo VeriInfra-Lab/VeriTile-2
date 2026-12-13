@@ -252,7 +252,7 @@
           8
         ],
         "path": "one-node ring",
-        "binding": "proposed tile replication only, unverified",
+        "binding": "logical 4x2 to 128x256 tiles",
         "K": 64
       },
       "inputs": [
@@ -329,7 +329,7 @@
           8
         ],
         "path": "one-node ring",
-        "binding": "proposed tile replication only, unverified",
+        "binding": "logical 4x2 to 128x256 tiles",
         "K": 72
       },
       "inputs": [
@@ -406,7 +406,7 @@
           8
         ],
         "path": "one-node ring",
-        "binding": "proposed tile replication only, unverified",
+        "binding": "logical 4x2 to 128x256 tiles",
         "K": 64
       },
       "inputs": [

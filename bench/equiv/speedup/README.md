@@ -1,35 +1,35 @@
 # V3 paired runs
 
 **Not run.** [One manifest](manifest.json) fixes the inputs and
-proposed launches for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
+launch configurations for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
 and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). No measurements
 or GPU verdicts exist here. Three protocol-v1 requests share this plan.
 Its `base` pins the reviewed sources. Only the coordinator can announce a
-runnable batch at a merged revision.
+runnable batch at a merged revision, after allocation.
 
 ## What to run
 
 Each pair has three agreement cases. Time the normal V3.1 case with the **same input hashes**. Distributed inputs carry the rank as the first dimension.
-Each rank takes its slice and writes its own full declared output. Reset the
-outputs to their sentinels, all communication state and all scratch buffers
-before each side of every iteration. Keep allocation, initialization and
-input copies outside measurement.
+Each rank uses its slice and writes its full declared output. The runner
+prepares fresh inputs and sentinel-filled outputs. The distributed launchers
+reinitialize communication state between sides. V3.1 allocates scratch during
+the first warm-up and overwrites every scratch element before reading it.
 
 | Pair | Original and candidate | Input coverage and binding limits |
 | --- | --- | --- |
-| [V3.1](../softmax_fusion/REPORT.md) | Four launches for row max, shifted exp, sum and divide, then a separate run of the single fused kernel | Both sides must round exp to FP16 and widen it to FP32. Preallocate FP32 max/sum vectors and an FP16 exp matrix. One CTA processes a whole row. A partial row would overrun the unmasked [loads](../softmax_fusion/Kernels.lean). The 129-row case uses another normal seed, following the [full batch convention](../../../experiments/interp_gpu/batches/seq-full-001/matrix.py). It does **not** cover a partial tile or meet a literal third-class requirement. |
-| [V3.7](../ag_gemm_overlap/REPORT.md) | Sequential all-peer waits before GEMM versus per-tile waits on the repaired two-rank T07 path | One node. Start with the local A slice in its own slot, local ready 1, remote ready 0. B is stored as N by K. The 129-row case crosses a shard boundary, as in `Examples.straddleShape`. The [host](../../dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py#L394-L475) derives its SM count from hardware and the example requires a multinode context. A single-node harness must bind the requested two-CTA budget explicitly and omit the empty inter-node grid. |
-| [V3.8](../gemm_rs_overlap/REPORT.md) | Wait for all four local segments before ring stage 0 versus the overlapped four-rank T08 ring | The theorem uses four logical rows and two columns. The [physical producer](../../dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-fixed.py#L292-L351) requires block-aligned rows per rank. Proposed mapping for review below. No two-rank, mesh or path-only result substitutes for it. |
+| [V3.1](../softmax_fusion/REPORT.md) | Four launches for row max, shifted exp, sum and divide, then a separate run of the single fused kernel | Both sides must round exp to FP16 and widen it to FP32. The original uses FP32 max/sum vectors and an FP16 exp matrix. One CTA processes a whole row. Partial tiles are out of scope for V3.1 because its [loads](../softmax_fusion/Kernels.lean) are unmasked. The approved third case, `rows129`, uses a second normal input with 129 full rows. |
+| [V3.7](../ag_gemm_overlap/REPORT.md) | Sequential all-peer waits before GEMM versus per-tile waits on the repaired two-rank T07 path | One node. Start with the local A slice in its own slot, local ready 1, remote ready 0. B is stored as N by K. The 129-row case crosses a shard boundary, as in `Examples.straddleShape`. The [host](../../dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py#L394-L475) derives its SM count from hardware and the example requires a multinode context. The [single-node harness](../../../experiments/interp_gpu/batches/v3-dist-001/t07.py) selects two CTAs and omits the empty inter-node grid. |
+| [V3.8](../gemm_rs_overlap/REPORT.md) | Wait for all four local segments before ring stage 0 versus the overlapped four-rank T08 ring | The theorem uses four logical rows and two columns. The [physical producer](../../dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-fixed.py#L292-L351) requires block-aligned rows per rank. The [harness](../../../experiments/interp_gpu/batches/v3-dist-001/t08.py) uses the single-node, four-rank ring. |
 
-For V3.8, proposed physical input on rank r is
+The [fixture decision](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260) specifies the V3.8 physical inputs on rank r as
 `A_gpu[i,k] = A[r,i//128,k]`, `B_gpu[j,k] = B[r,k,j//256]` in contiguous
 row-major storage. This makes two producer tiles per segment. The K=72
-case leaves eight valid elements in the last K tile. Compare **every** element
-of the 128 by 512 local output against the corresponding logical column
-`j//256` on that rank. The [Lean theorem](../gemm_rs_overlap/Equiv.lean#L1556)
-works on logical cells. This expansion, the producer arithmetic, the exact ring
-path and the sequential and overlapping launch bindings still need validation.
-Do not label the mapping as proved.
+case leaves eight valid elements in the last K tile. The judge checks
+replication within each 128 by 256 rectangle of the local 128 by 512 output.
+Checking against the interpreter additionally requires reference tensors. The [Lean theorem](../gemm_rs_overlap/Equiv.lean#L1556)
+works on logical cells. Its scope excludes physical replication, GPU
+arithmetic and launch behavior. If hardware shows a different mapping, report
+the discrepancy on #258 and preserve this fixture.
 
 ## Request and measurement conditions
 
@@ -39,15 +39,18 @@ Each request uses the existing reader. The GPU operator needs the merged revisio
 
 | Request | Cases | Agreement | Paired timing |
 | --- | --- | --- | --- |
-| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1, three cases | not run | — |
+| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1 `normal`, `rows129`, `special` | not run | — |
 | [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | not run |
-| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks and V3.8 at four ranks, three cases each | not run, V3.8 waiting for hardware | not run |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks, `normal`, `boundary`, `special` | not run | not run |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.8 at four ranks, `normal`, `boundary`, `special` | waiting for hardware | not run |
 
 The distributed launcher emits two outputs per rank. The V3.7 sequential
 baseline waits for all peers first and retains the per-tile checks in the
-shared consumer. This measures a specific binding of the data path.
-Protocol-v1 distributed wall time includes process startup and cannot
-establish paired kernel speedups. Reserve four GPUs for this request.
+shared consumer. These redundant checks differ from the pure GEMM phase
+in the sequential Lean model.
+Protocol-v1 distributed wall time includes process startup. V3.7 and
+V3.8 paired timing would require a protocol change and is excluded.
+The distributed request requires a new allocation of four GPUs.
 Neither the allocation for `t08-path-001` nor the naive/stable softmax
 timing smoke run transfers to this experiment.
 
@@ -63,12 +66,15 @@ agreement.
 ## CPU preflight
 
 From the repository root, check the rendered requests, pinned sources
-and generated tensor hashes with the actual protocol readers. These
-commands do not launch kernels.
+and generated tensor hashes with the existing protocol readers. The V3.8
+checks cover both input layouts, both output shapes and the physical tile
+geometry for each case. Host tests use simulated device calls. The last
+command prints the unrun table without reading any GPU results.
 
 ```sh
 PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_batches.py
 PYTHONPATH=scripts python3 -B -m unittest discover -s experiments/interp_gpu/batches -p 'test_v3*.py'
+python3 -B experiments/interp_gpu/batches/v3_judge.py
 ```
 
 The generator writes the three request files only with `--write`.
