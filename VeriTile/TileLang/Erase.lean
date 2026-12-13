@@ -1,9 +1,10 @@
 import VeriTile.TileLang.DSL.TileOps
 
-/-! A5.8 (#102), first part: the pieces of scheduling-annotation erasure that do not depend
-on the four questions still open with the owner (what `T.Pipelined` with only `num_stages`
-means, the obligation on hand-written `order`/`stage` lists, the meaning of `T.Persistent`,
-and `T.use_swizzle`).
+/-! A5.8 (#102): scheduling-annotation erasure. The owner answered its four questions on
+2026-12-12: `T.Pipelined` with only `num_stages` is read as the serial loop
+(`LoopForm.erasePipelining`); hand-written `order`/`stage` lists carry the obligation of
+`pipelineSteps_eq_serial` (still refused by admission); `T.Persistent` is #1552 and
+`T.use_swizzle` is #1551.
 
 * `runSteps_eq_of_perm`: two orderings of the same steps give the same result when every
   pair of steps that the two orderings run in opposite order commutes.
@@ -111,8 +112,9 @@ theorem pipelineSteps_identity (n k : Nat) :
     simp [pipelineKey, keyLe, List.getD_eq_getElem?_getD, hj, hj', hab]
 
 /-- The pipelined loop gives the serial loop's result when every pair of steps that it runs
-in the opposite order to the serial loop commutes. Which `order`/`stage` lists must meet this
-is the open obligation question. -/
+in the opposite order to the serial loop commutes. This is the obligation that hand-written
+`order`/`stage` lists carry (#102 Q2 (a)); with one buffer per name the standard
+`order = [0, 1]`, `stage = [0, 1]` schedule fails it (`tests/lean/TileLangErase.lean`). -/
 theorem pipelineSteps_eq_serial (run : Nat × Nat → σ → σ) (n k : Nat) (order stage : List Nat)
     (h : ∀ x y, [x, y].Sublist (pipelineSteps n k order stage) → [y, x].Sublist (serialSteps n k) →
       Commutes run x y) (s : σ) :
