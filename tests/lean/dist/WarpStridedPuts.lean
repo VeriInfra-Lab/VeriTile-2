@@ -283,7 +283,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R1: the start `t` instead of `w`.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the start to be the warp index tid(0) // 32, not the thread index -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -342,7 +342,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R2: the start `w + 1`.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the start to be a name bound by tid(0) // 32 -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -401,7 +401,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R3: the step `16`.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, a constexpr parameter -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the step to be the name num_warps, not a literal or expression -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -460,7 +460,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R4: another constexpr as the step.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, a constexpr parameter -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, not another name -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -519,7 +519,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R5: a bound that reads memory.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a launch-determined bound -/
+/-- error: TritonDist: warp-strided puts (reading 4) require a bound that reads no memory -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -578,7 +578,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R6: a bound that reads `t`.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a launch-determined bound -/
+/-- error: TritonDist: warp-strided puts (reading 4) require a bound that reads no thread index, warp index or lane alias -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -637,7 +637,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R7: a binding in the body.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no binding in the body -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -697,7 +697,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R8: a load in the body.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no load in the body -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -757,7 +757,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R9: a `putmem_signal_nbi_block` in the body.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
+/-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only, not libshmem_device.putmem_signal_nbi_block -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -816,7 +816,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R10: a `signal_op` in the body.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
+/-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only, not libshmem_device.signal_op -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1053,7 +1053,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R14: the loop under a data-dependent condition.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require launch-determined control outside SIMT regions -/
+/-- error: TritonDist: warp-strided puts (reading 4) require launch-determined control around the loop -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1172,7 +1172,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R16: a `quiet` after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no quiet, fence or membar before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no libshmem_device.quiet before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1232,7 +1232,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R17: a store through the source parameter after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no store through the source pointer root in_splits_offsets before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1409,9 +1409,9 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     __syncthreads()
   }
 
--- R20: a source `per_node_offsets + v` with `per_node_offsets` rebound to `trans_in_splits_offsets + nsplits`, and a store through `trans_in_splits_offsets` after the loop.
+-- R20: a source `per_node_offsets + v` with `per_node_offsets` rebound to `trans_in_splits_offsets + nsplits` (and `rank_major_in_splits = in_splits`, so that only the rebinding reaches that root), and a store through `trans_in_splits_offsets` after the loop.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no store through the source pointer root trans_in_splits_offsets before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1432,7 +1432,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    rank_major_in_splits = in_splits
     lanes(out)
     __syncthreads()
     splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
@@ -1471,7 +1471,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R21: `w` rebound before the loop.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the start w not rebound since its binding w = tid(0) // 32 -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1531,7 +1531,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R22: `t` rebound before the loop.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the thread index t not rebound since the binding w = t // 32 -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1591,7 +1591,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R23: a write to `num_warps`.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, a constexpr parameter -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps to be a constexpr parameter that the kernel does not write -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1651,7 +1651,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R24: a `fence` after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no quiet, fence or membar before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no libshmem_device.fence before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1711,7 +1711,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R25: a `membar` after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no quiet, fence or membar before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no membar before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1771,7 +1771,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R26: thread 0's `quiet` as the first `quiet` after the loop.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require the first quiet after them to be immediately followed by __syncthreads -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the first quiet after them to be a CTA quiet, not a quiet of some threads -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1831,7 +1831,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R27: a `tl.atomic_xor` through a source pointer root after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no atomic through the source pointer root trans_in_splits_offsets before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1891,7 +1891,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R28: a procedure call through a source pointer root after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no procedure call naming the source pointer root trans_in_splits_offsets before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
@@ -1952,7 +1952,7 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R29: the loop inside a SIMT region.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require launch-determined control outside SIMT regions -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the loop outside SIMT regions -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
       grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=

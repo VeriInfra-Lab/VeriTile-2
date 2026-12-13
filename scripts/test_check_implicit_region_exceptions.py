@@ -1,4 +1,5 @@
 """Unit tests for scripts/check_implicit_region_exceptions.py (#1273, #1339)."""
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -487,6 +488,18 @@ class WarpStridedCoverageTests(unittest.TestCase):
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "unreviewed"):
                 mod.check_warp_strided(root, self._tree(root, guarded=31))
+
+
+class WarpStridedMessageTests(unittest.TestCase):
+    """Owner list 19: each reading-4 reverse control R1-R30 is refused with its own message."""
+
+    def test_reverse_controls_have_distinct_messages(self):
+        text = (mod.ROOT / mod.WARP_TESTS).read_text()
+        found = re.findall(r"^-- R(\d+): .*\nset_option tritonDist\.warpStridedPuts true in\n"
+                           r"/-- error: TritonDist: warp-strided puts \(reading 4\) require (.+) -/\n#guard_msgs in$",
+                           text, re.M)
+        self.assertEqual([int(n) for n, _ in found], list(range(1, 31)))
+        self.assertEqual(len({m for _, m in found}), 30, [m for _, m in found])
 
 
 if __name__ == "__main__":

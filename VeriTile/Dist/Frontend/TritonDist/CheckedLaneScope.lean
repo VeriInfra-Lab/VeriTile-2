@@ -159,6 +159,9 @@ private structure Flow where
   constexprs : List Name := []
   /-- `(w, t)`: `w` is bound by `t // 32` with `t` bound by `tid(0)`, neither written since. -/
   warpIndices : List (Name × Name) := []
+  /-- Reading 4: warp indices dropped by a rebinding, with which name was rebound
+  (`w` or `t`), for the refusal message only. -/
+  warpLost : List (Name × String) := []
   /-- Pointer roots under the binding in force: `(name, pointer parameter)` (a may-relation). -/
   roots : List (Name × Name) := []
   /-- Names whose binding in force is a pointer alias of reading 4. -/
@@ -193,6 +196,7 @@ private def Flow.join (a b : Flow) : Flow :=
     assumed := a.assumed.filter b.assumed.contains
     warpReading := a.warpReading, constexprs := a.constexprs
     warpIndices := a.warpIndices.filter b.warpIndices.contains
+    warpLost := (a.warpLost ++ b.warpLost).eraseDups
     roots := (a.roots ++ b.roots).eraseDups, ptrAliases := a.ptrAliases.filter b.ptrAliases.contains
     entry := a.entry && b.entry, needQuiet := a.needQuiet || b.needQuiet
     widths := a.widths.filter b.widths.contains
@@ -305,6 +309,8 @@ private def forget (s : Flow) (raw : Syntax) : Flow :=
   let changed := allWrites raw ++ ((regionSyntax? raw).map (fun (i,n,_) => [i.getId.eraseMacroScopes,n.getId.eraseMacroScopes])).getD []
   {s with
     warpIndices := s.warpIndices.filter fun (w, t) => !changed.contains w && !changed.contains t
+    warpLost := s.warpLost ++ s.warpIndices.filterMap fun (w, t) =>
+      if changed.contains w then some (w, "w") else if changed.contains t then some (w, "t") else none
     ptrAliases := s.ptrAliases.filter (!changed.contains ·)
     widths := s.widths.filter (!changed.contains ·)
     roots := taint s.roots raw
@@ -340,7 +346,9 @@ private def rebind (s next : Flow) (id : Name) (rhs : Operand) : Flow :=
   { next with
     roots := s.roots.filter (·.1 != id) ++ (rootsIn s.roots rhs).map (id, ·)
     ptrAliases := if (aliasRoots? s rhs).isSome then id :: s.ptrAliases.erase id else s.ptrAliases.erase id
-    warpIndices := s.warpIndices.filter (fun (w, t) => w != id && t != id) ++ warp }
+    warpIndices := s.warpIndices.filter (fun (w, t) => w != id && t != id) ++ warp
+    warpLost := next.warpLost ++ s.warpIndices.filterMap fun (w, t) =>
+      if w == id then some (w, "w") else if t == id then some (w, "t") else none }
 
 /-- Reading 4: `id = tl.constexpr(p.dtype.element_ty.primitive_bitwidth) // k` with `p` a
 pointer parameter under its own binding and `k` launch-determined (D3 `splits_elem_size`):
@@ -355,8 +363,19 @@ private def widthBinding? (s : Flow) (raw : Syntax) : Option Name := do
   guard (s.ptrAliases.contains p && s.roots.filter (·.1 == p) == [(p, p)] && knownScalar s.launch k)
   return id.getId.eraseMacroScopes
 
-private def windowWrite : String :=
-  "no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier"
+/-- The kind of a window write, for the refusal message. -/
+private def writeKind (h : String) : String :=
+  if h.startsWith "tl.atomic_" || h.startsWith "atomic_" then "atomic"
+  else if h.startsWith "libshmem_device." || h == "dl.notify" then "NVSHMEM call"
+  else if h == "barrier_all_intra_node_atomic_cas_block" then "procedure call"
+  else "store"
+
+/-- Why a body statement is not a `putmem_signal_nbi_warp` call, for the refusal message. -/
+private def bodyReason (st : Syntax) : String :=
+  match (⟨st⟩ : Statement) with
+  | `(tritonStmt| $_:ident = $rhs:tritonExpr) =>
+    if (nodesOf rhs.raw).any (head · == "ld") then "no load in the body" else "no binding in the body"
+  | _ => s!"a body of putmem_signal_nbi_warp calls only, not {((nodesOf st).map head).find? (· != "") |>.getD "this statement"}"
 
 private def warpMsg (what : String) : MessageData :=
   m!"TritonDist: warp-strided puts (reading 4) require {what}"
@@ -365,20 +384,24 @@ private def warpMsg (what : String) : MessageData :=
 private def exitCheck (s : Flow) (raw : Syntax) (rest : List Syntax) : CheckM Flow := do
   let ns := nodesOf raw
   if let some sources := s.window then
-    if ns.any fun n => ["libshmem_device.quiet", "libshmem_device.fence", "membar"].contains (head n) then
-      throwErrorAt raw (warpMsg "no quiet, fence or membar before the next barrier")
+    if let some n := ns.find? fun n => ["libshmem_device.quiet", "libshmem_device.fence", "membar"].contains (head n) then
+      throwErrorAt raw (warpMsg m!"no {head n} before the next barrier")
     let roots := taint s.roots raw
     -- A procedure call (an explicit region) is refused when any name in it has a source root.
-    if (explicitRegion raw && (rootsIn roots raw).any sources.contains) ||
-        ns.any fun n => writeHead (head n) && (rootsIn roots n).any sources.contains then
-      throwErrorAt raw (warpMsg windowWrite)
+    if explicitRegion raw then
+      if let some r := (rootsIn roots raw).find? sources.contains then
+        throwErrorAt raw (warpMsg m!"no procedure call naming the source pointer root {r} before the next barrier")
+    for n in ns do
+      if writeHead (head n) then
+        if let some r := (rootsIn roots n).find? sources.contains then
+          throwErrorAt raw (warpMsg m!"no {writeKind (head n)} through the source pointer root {r} before the next barrier")
   if s.needQuiet then
     if isCtaQuiet raw then
       unless rest.head?.any isCtaBarrier do
         throwErrorAt raw (warpMsg "the first quiet after them to be immediately followed by __syncthreads")
       return {s with needQuiet := Bool.false}
     if ns.any (head · == "libshmem_device.quiet") then
-      throwErrorAt raw (warpMsg "the first quiet after them to be immediately followed by __syncthreads")
+      throwErrorAt raw (warpMsg "the first quiet after them to be a CTA quiet, not a quiet of some threads")
     if ns.any fun n => (head n).startsWith "libshmem_device.barrier" || (head n).startsWith "libshmem_device.sync" then
       throwErrorAt raw (warpMsg "a quiet before an NVSHMEM barrier")
   return s
@@ -401,16 +424,30 @@ the calls as `putmem_signal_nbi_block`, and the roots of their source arguments.
 private def warpCalls (s : Flow) (raw : Syntax) (v : Name) (header : Array Operand) (body : Array Syntax) :
     CheckM (Operand × Array Statement × List Name) := do
   let #[start, n, step] := header | throwErrorAt raw (warpMsg "the header range(w, n, num_warps)")
-  let startOk := match start with
-    | `(tritonExpr| $w:ident) => s.warpIndices.any fun (w', t) =>
-        w' == w.getId.eraseMacroScopes && s.threadIndices.contains t
-    | _ => Bool.false
-  unless startOk do throwErrorAt raw (warpMsg "the start w bound by tid(0) // 32")
-  let stepOk := match step with
-    | `(tritonExpr| $c:ident) => c.getId.eraseMacroScopes == `num_warps && s.constexprs.contains `num_warps
-    | _ => Bool.false
-  unless stepOk do throwErrorAt raw (warpMsg "the step num_warps, a constexpr parameter")
-  unless knownScalar s.launch n do throwErrorAt raw (warpMsg "a launch-determined bound")
+  match start with
+  | `(tritonExpr| $w:ident) =>
+    let w := w.getId.eraseMacroScopes
+    unless s.warpIndices.any fun (w', t) => w' == w && s.threadIndices.contains t do
+      if s.threadIndices.contains w then
+        throwErrorAt raw (warpMsg "the start to be the warp index tid(0) // 32, not the thread index")
+      match (s.warpLost.reverse.find? (·.1 == w)).map (·.2) with
+      | some "w" => throwErrorAt raw (warpMsg "the start w not rebound since its binding w = tid(0) // 32")
+      | some _ => throwErrorAt raw (warpMsg "the thread index t not rebound since the binding w = t // 32")
+      | none => throwErrorAt raw (warpMsg "the start w bound by tid(0) // 32")
+  | _ => throwErrorAt raw (warpMsg "the start to be a name bound by tid(0) // 32")
+  match step with
+  | `(tritonExpr| $c:ident) =>
+    unless c.getId.eraseMacroScopes == `num_warps do
+      throwErrorAt raw (warpMsg "the step num_warps, not another name")
+    unless s.constexprs.contains `num_warps do
+      throwErrorAt raw (warpMsg "the step num_warps to be a constexpr parameter that the kernel does not write")
+  | _ => throwErrorAt raw (warpMsg "the step to be the name num_warps, not a literal or expression")
+  unless knownScalar s.launch n do
+    unless pureScalar n do throwErrorAt raw (warpMsg "a bound that reads no memory")
+    if (names n.raw).any fun x => s.threadIndices.contains x || s.laneAliases.contains x ||
+        s.warpIndices.any (·.1 == x) then
+      throwErrorAt raw (warpMsg "a bound that reads no thread index, warp index or lane alias")
+    throwErrorAt raw (warpMsg "a launch-determined bound")
   if body.isEmpty then throwErrorAt raw (warpMsg "a body of putmem_signal_nbi_warp calls only")
   let v := v.eraseMacroScopes
   let argOk (e : Operand) := pureScalar e &&
@@ -419,7 +456,7 @@ private def warpCalls (s : Flow) (raw : Syntax) (v : Name) (header : Array Opera
   let mut sources := []
   for st in body do
     let some (d, src, #[b, w, value, op, pe]) := warpPut? st
-      | throwErrorAt st (warpMsg "a body of putmem_signal_nbi_warp calls only")
+      | throwErrorAt st (warpMsg (bodyReason st))
     unless (match op with
         | `(tritonExpr| $o:ident) => o.getId.eraseMacroScopes == `libshmem_device.NVSHMEM_SIGNAL_ADD
         | _ => Bool.false) do
@@ -457,7 +494,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     if explicitRegion raw then
       if s.pending then throwErrorAt raw missingExit
       if s.warpReading && hasWarpPut raw then
-        throwErrorAt raw (warpMsg "launch-determined control outside SIMT regions")
+        throwErrorAt raw (warpMsg "the loop outside SIMT regions")
       let s ← exitCheck s raw rest
       let s := {s with entry := Bool.false}
       if let some actuals := k11Args? raw then
@@ -641,7 +678,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit
     if s.warpReading && hasWarpPut raw then
-      throwErrorAt raw (warpMsg "launch-determined control outside SIMT regions")
+      throwErrorAt raw (warpMsg "launch-determined control around the loop")
     let s ← exitCheck s raw rest
     -- Reading 4 entry: a cooperative grid barrier sets it, a `membar` keeps it.
     let entry := match gridArgs? raw with
