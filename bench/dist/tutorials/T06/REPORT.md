@@ -365,3 +365,154 @@ Replacing proxy zero's wait-all with an early finish fails `proxy_wait`.
 `#print_trust_assumptions` reports `none` for `native_source`,
 `Bank.run`, `decode`, `valid`, `before`, `project`, `lift`, `fired`,
 `host_s7`, `flat`, `tiled`, `proxy_wait` and `proxy_mutation`.
+
+## Ordered host paths and a counterexample to unrestricted S7 (#1612, unsigned)
+
+The [orders proof](Proofs/HostShardOrders.lean) keeps the #1536 local
+prefix. `Shape.all_submissions` covers all 24 K12 rank permutations,
+followed by the own-slice copy and arbitrary continuations. Each continuation
+can finish. On completion all the sends and final proxy and reader waits
+fire, and all coordinates have the S7 result under the same finite and
+exact-prefix hypotheses. There is no `WordOutput` hypothesis.
+
+The unrestricted claim for the **old** `Shape.launch` is false.
+[Shape.stale_output](Proofs/HostShardStale.lean) runs the outbound
+reduction before either scatter, then performs both native K11 rounds,
+all four K12 submissions, the local copy and the whole final grid.
+This consumes old zero scatter data. The adjacent reduction and scatter
+are also a signed `DataRace` on every nonempty shard
+(`Shape.unguarded_not_drf`). These are model counterexamples.
+They do not describe the pinned host stream order.
+
+[Stream.launch](Proofs/HostShardStream.lean) gives each rank a distinct
+scatter and reduction program above the final grid's dynamic proxy PID.
+It retains one local reduction segment per rank and round and combines
+the last reduction with its own-slice copy. Private zeroed stream markers
+encode the following edges in the [pinned host](https://github.com/ByteDance-Seed/Triton-distributed/blob/7908e4ea9010bb2238f9f05b28c904fd4b71c60a/tutorials/06-inter-node-reduce-scatter.py#L326-L406).
+
+- T06:333–338 → 344 releases each scatter to all 128 K11 lanes. The
+  next scatter waits for the previous local K11 round.
+- T06:346 → 349 waits for the same 128 returns on the reduction stream.
+  The first reduction releases K12 at 366–374. That submission and the
+  second 346 join precede the last reduction and 359–363 copy.
+- T06:376 → 398 orders the local copy before the world proxy.
+  T06:398 → 405–406 retains the WholeGrid handoff to every reader.
+
+`Stream.trace_of_path` checks the per-program event prefix on every run.
+On completed runs the scatter, K11, reduction, K12 and world-proxy event
+order and each reader acquire are checked in the actual history.
+`Stream.waiting_pair` runs two distinct senders before their producers,
+with no pending transfer and both blocked on their K12 marker.
+
+[Stream.sound](Proofs/HostShardStreamSound.lean) proves unconditional
+`SoundLaunch` for every shard geometry and either dispatch path. It checks
+the read and write footprints of the actual per-rank segments, instruction
+ownership and the actor rosters on every prefix from any initial memory.
+The 128 K11 lanes of each CTA and the four world proxies use distinct
+rosters. A K13 reader above PID 16 is also exercised by the client.
+
+[Producer](Proofs/HostShardMarkers.lean) identifies every writer of each
+private stream marker. These words start at zero, and every write to them
+extends the corresponding release sequence. [Stream.handoff](Proofs/HostShardHandoff.lean)
+checks the cross-program edge in every prefix. For each actual local
+marker acquire at its specified threshold, each required producer has
+an earlier release with signed HB to the acquire for every payload cell.
+For the K11 joins, the count in the memory word equals the number of
+logged releases. No lane can publish twice, so a wait at 128 covers all
+128 distinct participants. This uses release sequences under the signed
+reads-from rule. It adds no counting rule.
+
+[Stream.payload_hb](Proofs/HostShardDelivery.lean) connects a peer K12
+delivery to a finished K13/K14 reader, even if other CTAs are still running.
+The theorem checks a plain store and a plain load of the same destination
+word in the actual logged footprints. The proxy wait needs a real completion
+on that sender's counter. The proof picks the last matching bump, then uses
+the signed shmem edge, program order at the proxy, the private reader
+marker, and program order at the reader. The scope is the destination PE's
+global memory. The reader footprint includes its entire input allocation.
+This is an ordering theorem, without a claim that every word contributes
+to that CTA's output. `Stream.no_pending_fault` excludes all four pending
+transfer fault cases on every prefix.
+
+[Stream.scatter_inv](Proofs/HostShardScatter.lean) tracks the exact scatter
+inputs and each rank's writes as soon as the corresponding segment runs.
+[Stream.recv_from and second_round](Proofs/HostShardFlags.lean) follow the
+physical K11 flag across both rounds. Each receive has a release from the
+specified sender. The first receive only needs some such release after the
+first scatter. The second must use the second release, because the first
+receive resets the flag and each send site runs at most once.
+
+[Stream.cross_rank](Proofs/HostShardLocal.lean) gives signed HB from each
+peer's scatter publication to the actual reduction join. The reduction
+only needs the two senders on its node. `Stream.outgoing` and
+`Stream.copied_local` prove the BF16 words computed by the two segments,
+including the own-slice copy, with arbitrary input words. `Stream.resident`
+proves that each K12 source word and each own-slice word stays correct
+from its producing segment onward, including after packet deliveries.
+These statements concern the source and local partial sums, before the
+final reduction over nodes.
+
+The new launch inherits WholeGrid's `.ownRank` reach. K11 system-scope
+atomics coordinate the local scatter. Each delivered K12 payload is read
+at its destination PE. No claim relies on a third PE reading delivered
+data via CUDA atomics. The mathematical checks report no trust assumptions.
+Source interpretation still relies on the existing B3(b)
+`same_rank_current_stream_order` and `same_rank_stream_join_order`
+clauses, K11's native atomic and wait model, blocking K12 and the §5.9
+world barrier. The markers encode those edges directly. These results
+do not establish source admission. The repaired constructor, no GEMM
+overlap and uncapped reduction settings from #1536 still apply.
+
+The [client](../../../../tests/lean/dist/Tutorial06HostStream.lean) uses
+K14 at 2 × 3 and K13 at 257 × 65. With contributions 1, 2, 3 and 4
+and reverse K12 order, it checks the old launch's completed observations
+10 and 7 at rank 3, as well as the new launch's early two-sender prefix.
+On the ordered launch the client also schedules lane 127 before its
+scatter producer. Its wait actually fires after the producer publishes,
+with HB from history index 2 to index 3. Changing the K12 threshold from
+1 to 0 breaks the first-cut check. Lowering the K11 return threshold
+from 128 to 127 breaks the all-participants result.
+The client checks the last scatter word in that four-step run and both
+partial sums after rank 3 finishes its reduction. Switching the scatter
+round or the K12 source rank breaks these checks.
+Run `lake build tests.lean.dist.Tutorial06HostStream`.
+
+[Stream.all_completed_s7](Proofs/HostShardEnd.lean) proves the S7 result
+at every rank and output coordinate on **every completed run** of the
+ordered launch. The only numeric hypotheses are finite inputs and exact
+local and inter-node BF16 prefixes. The proof uses no `WordOutput` premise.
+`Stream.snapshot` follows the blocking K12 payload in each outstanding
+packet. `Stream.delivered` tracks those words at the peer's offsets.
+`Stream.slices` combines the delivery and the local copy at the actual
+reader acquire. `Stream.read_succeeds` checks the final grid computation,
+including idle K14 CTAs. `Stream.output_written` proves that later steps
+preserve the result once its owning CTA finishes.
+
+[Stream.ordered](Proofs/HostShardOrdered.lean) combines
+`CanCompleteFromEveryPrefix` with `ImplementsAll` for the original
+`Shape.Output`. It uses the stream-ordered launch and its zeroed markers.
+[Stream.ordered_drf](Proofs/HostShardDRF.lean) orders conflicting
+accesses on every reachable prefix. [Ready cursors](Proofs/HostShardReady.lean)
+can take a step. [Stream.no_fault](Proofs/HostShardSafety.lean) checks
+the waiting cursors and pending transfers as well. Safety and progress
+do not require the numeric hypotheses.
+
+[Stream.flag_balance](Proofs/HostShardBalance.lean) counts the publications
+and resets of each reused K11 word. Their difference is its current value,
+either zero or one. [Stream.can_complete](Proofs/HostShardProgress.lean)
+first reaches a stopped configuration by decreasing the remaining script
+work and then outstanding transfers. It discharges every possible wait
+through both K11 rounds, both reductions, the K12 deliveries, the world
+rendezvous and the final readers. This proves existence of a completing
+continuation. It makes no fairness or time guarantee.
+
+[Stream.all_fired and native_fired](Proofs/HostShardFired.lean) locate
+the reader and world waits, K12 sends and K11 waits in actual completed
+histories. For both shapes the client extends the early lane-127 prefix
+to a completion with both K11 phase waits for all 128 lanes of rank 3
+and observes 10 at rank 3. Substituting the stale value 7 fails.
+[Stream.stale_done_race](Proofs/HostShardStaleDone.lean) changes only
+rank 0's first join marker from 0 to 128. On any nonempty shard, the
+real join fires before scatter and the reduction read races the scatter
+write. Initializing it to 127 instead blocks that witness.
+No signed result or ledger classification changes.
