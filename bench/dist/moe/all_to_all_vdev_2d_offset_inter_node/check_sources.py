@@ -390,21 +390,23 @@ HOST = {"H1", "H2"}
 CAST = "(tl.cast(nsplits, tl.int32) - 1)"
 NON_REPAIRS = [
     # N1 (#1534 refusal 3, coordinator decision 3c): the front end lowers
-    # program-index arithmetic in Nat and refuses `p + nsplits - 1` (L281-286).
+    # program-index arithmetic in Nat and refuses `p + nsplits - 1`
+    # (pin L267-271; fixed source L281-286 before N2).
     # `nsplits` is already int32 in Triton, so the explicit cast changes no
     # value; it selects the existing signed-cast lowering, under which
     # `nsplits = 0` reads `p - 1` as in Triton instead of `p + 0`.
-    ("N1", "L281-286", [
+    ("N1", "L267-271", [
         ("ld(in_offsets + nsplits - 1, ", f"ld(in_offsets + {CAST}, "),
         ("in_splits + nsplits - 1, ", f"in_splits + {CAST}, "),
         ("ld(out_source_offset + nsplits - 1, ", f"ld(out_source_offset + {CAST}, "),
         ("out_splits + nsplits - 1, ", f"out_splits + {CAST}, ")]),
     # N2 (#1534 refusal 2, coordinator decision 2b): the store conversion of
     # VeriTile/Triton/ refuses rebinding a pointer alias under runtime control
-    # (L164), and that directory changes only by upstream port. `rank_in_row`
-    # is constexpr and the alias is read only after the transpose, so choosing
-    # the table once at L141 reads the same pointer on every launch.
-    ("N2", "L141, L164", [
+    # (pin L155; fixed source L164 before N2), and that directory changes only
+    # by upstream port. `rank_in_row` is constexpr and the alias is read only
+    # after the transpose, so choosing the table once at pin L137 (fixed
+    # source L141) reads the same pointer on every launch.
+    ("N2", "L137, L155", [
         ("    rank_major_in_splits = in_splits\n",
          "    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits\n"),
         ("            )\n            rank_major_in_splits = trans_in_splits\n", "            )\n")]),
@@ -415,8 +417,8 @@ FIXED_CHANGES = ("patched against the pinned source; #185 repair route M6 (i) an
                  "reader with put, quiet and signal, the reader waits on its own words and reads its own memory, "
                  "host buffers grown for the descriptors and forward slots, the L272 CAS barrier and its flag clear deleted "
                  "(owner 2026-12-11, #1451 Q-a (b)) (C1-C15, H1-H2 in check_sources.py); "
-                 "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L281-286, "
-                 "rank_major_in_splits chosen once at L141 (L164 dropped)")
+                 "non-repair changes N1-N2 for the front end (#1534): an explicit int32 cast of nsplits at L267-271, "
+                 "rank_major_in_splits chosen once at L137 (L155 dropped)")
 FIXED_FIXTURE_CHANGES = ("transcribed to Lean; complete repaired device body (C1-C15 and non-repairs N1-N2 in check_sources.py); "
                          "the two pinned callees bound as checked procedures")
 
@@ -742,8 +744,8 @@ def main():
           f"no L272 CAS barrier and no plain store to a signal word (C15).")
     print(f"Non-repair changes: {len(NON_REPAIRS)} listed, not defect fixes: "
           + "; ".join(f"{name} ({where})" for name, where, _ in NON_REPAIRS)
-          + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L141 "
-            "instead of the L164 runtime-arm rebinding) for the front end (#1534); program unchanged.")
+          + " (N1: explicit int32 cast of nsplits in `p + nsplits - 1`; N2: constexpr table choice at L137 "
+            "instead of the L155 runtime-arm rebinding) for the front end (#1534); program unchanged.")
     print(f"Repair controls: {controls} rejected (each repair reverted, mutations M1-M6 and M6b, "
           f"M5/M6 also as whole files, 2 early metadata reads, an unlisted edit, a quotation without C7, N1 and N2 reverted).")
     print("Repaired Lean probe: the same profiler-flag refusal at Profiler.create (L105 in both quotations); "
