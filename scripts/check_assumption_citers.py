@@ -41,7 +41,7 @@ SIGNED = {"### A17 `t08_reset_before_peer_write`":
               "36062209601678021a70ec9a0b31988acd39d173f73c44de21075e55ec4de3c4",
           "### A19 `tilelang_barrier_phase_reading`":
               "92158a2cc9afe7b7adb475e5ca63e0c5f9d0ecc3b4efda055d786536d8c9fb3a",
-          # D4 (#187): pinned at the text put to the owner for signature (owner condition, 2026-12-13).
+          # D4 (#187): signed by the owner on 2026-12-13 (owner list 13); pinned by owner condition (list 12).
           "### A21 `d4_ring_signal_fence_cumulative`":
               "053835662885ac36fadf3d93c85be2ff414e6c7abdb11269945c6099a2bcf119",
           "### A22 `d4_ring_signal_wait_acquire`":
