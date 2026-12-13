@@ -35,7 +35,31 @@ unconsumed separating CTA barrier before an ordinary explicit region, and
 data-dependent branch work before a checked call unless a separator
 discharges that work. These are source acceptance limitations, not
 additional assumptions in the signed clause.
+
+Reading 4 (warp-strided puts; decision #1476, D3 decision page §5 item 2;
+draft clause sha256 63b39dbf…, not yet signed) is applied only in a declaration
+that sets `tritonDist.warpStridedPuts`, which
+`scripts/check_implicit_region_exceptions.py` allows only on the repaired D3
+quotation and on the reading's tests (Coverage). Where it is enabled, a
+statement `for v in range(w, n, num_warps):` whose body is only
+`putmem_signal_nbi_warp` calls is checked syntactically (`warpCalls`: `w`
+bound by `tid(0) // 32`; the constexpr parameter `num_warps`; a
+launch-determined bound; `NVSHMEM_SIGNAL_ADD`; the target PE `v`; arguments
+from launch scalars, pointer aliases and `v`), together with its entry (the
+last CTA operation is a `__syncthreads` or a cooperative grid barrier) and
+exit (`exitCheck`: no `quiet`, `fence`, `membar`, or write through a source
+pointer's root up to the next barrier; a `quiet` before any NVSHMEM barrier,
+and the first `quiet` immediately followed by `__syncthreads`). Pointer roots
+follow the binding in force (`Flow.roots`). The statement is emitted as the CTA
+loop `for v in range(n):` of `putmem_signal_nbi_block` calls with the same
+arguments. That each `v` is served once rests on the cover condition (the
+launch check in the D3 `check_sources.py`, and `WarpStride.cover`).
 -/
+register_option tritonDist.warpStridedPuts : Bool := {
+  defValue := Bool.false
+  descr := "reading 4: read warp-strided putmem_signal_nbi_warp loops as CTA block puts (allowlisted declarations only)"
+}
+
 namespace VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 open Lean Elab Term VeriTile.Triton.DSL
 open scoped VeriTile.Dist.Frontend.TritonDist
@@ -127,6 +151,24 @@ private structure Flow where
   /-- Trip guards `(x) > 0` of the launch premises whose guard encloses this
   point. Only these prune a zero-trip loop continuation. -/
   assumed : List Syntax := []
+  /-- Reading 4 is enabled for this declaration. Constant along the walk. -/
+  warpReading : Bool := Bool.false
+  /-- Constexpr parameters that the body never writes. Constant along the walk. -/
+  constexprs : List Name := []
+  /-- `(w, t)`: `w` is bound by `t // 32` with `t` bound by `tid(0)`, neither written since. -/
+  warpIndices : List (Name × Name) := []
+  /-- Pointer roots under the binding in force: `(name, pointer parameter)` (a may-relation). -/
+  roots : List (Name × Name) := []
+  /-- Names whose binding in force is a pointer alias of reading 4. -/
+  ptrAliases : List Name := []
+  /-- The last CTA operation other than a scalar binding, a `membar` and a
+  launch-determined branch test is a CTA `__syncthreads` or a cooperative
+  `barrier_on_this_grid` (reading 4 entry). -/
+  entry : Bool := Bool.false
+  /-- Reading 4 exit window up to the next barrier: the source roots of its calls. -/
+  window : Option (List Name) := none
+  /-- Reading 4: no CTA `quiet` since the loop yet. -/
+  needQuiet : Bool := Bool.false
 
 private abbrev CheckM := StateT Nat TermElabM
 
@@ -143,7 +185,15 @@ private def Flow.join (a b : Flow) : Flow :=
     laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups
     threadIndices := a.threadIndices.filter b.threadIndices.contains
     facts := a.facts.filter b.facts.contains, premises := a.premises
-    assumed := a.assumed.filter b.assumed.contains }
+    assumed := a.assumed.filter b.assumed.contains
+    warpReading := a.warpReading, constexprs := a.constexprs
+    warpIndices := a.warpIndices.filter b.warpIndices.contains
+    roots := (a.roots ++ b.roots).eraseDups, ptrAliases := a.ptrAliases.filter b.ptrAliases.contains
+    entry := a.entry && b.entry, needQuiet := a.needQuiet || b.needQuiet
+    window := match a.window, b.window with
+      | some x, some y => some (x ++ y).eraseDups
+      | some x, none | none, some x => some x
+      | none, none => none }
 
 private def Flow.same (a b : Flow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
@@ -152,7 +202,8 @@ private def Flow.same (a b : Flow) : Bool :=
     a.facts.all b.facts.contains && b.facts.all a.facts.contains &&
     a.assumed.all b.assumed.contains && b.assumed.all a.assumed.contains &&
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
-    eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
+    eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases &&
+    a.window.isSome == b.window.isSome && a.needQuiet == b.needQuiet
 
 /-- The condition that a `range` loop runs at least once, when it is a
 single comparison: `range(n)` and `range(0, n)` give `n > 0`, `range(a, b)`
@@ -193,14 +244,173 @@ already require implicit return. -/
 private partial def hasReturn (raw : Syntax) : Bool :=
   (raw.isAtom && raw.getAtomVal == "return") || raw.getArgs.any hasReturn
 
+/-! Reading 4 helpers. -/
+
+/-- The leading atom of a call node (`st`, `libshmem_device.quiet`, `tl.store(`, …). -/
+private def head (n : Syntax) : String :=
+  if n.getNumArgs > 0 && n[0].isAtom then n[0].getAtomVal.trimAscii.toString else ""
+
+private partial def nodesOf (raw : Syntax) : List Syntax :=
+  raw :: raw.getArgs.toList.flatMap nodesOf
+
+private def hasWarpPut (raw : Syntax) : Bool :=
+  (nodesOf raw).any (head · == "libshmem_device.putmem_signal_nbi_warp")
+
+private def isCtaQuiet (raw : Syntax) : Bool :=
+  raw.isOfKind ``pendingShmemStmt && head raw[0] == "libshmem_device.quiet"
+
+private def isMembar (raw : Syntax) : Bool :=
+  raw.isOfKind ``pendingExtraStmt && head raw[0] == "membar"
+
+/-- Calls that store, update atomically or call NVSHMEM through their operands. -/
+private def writeHead (h : String) : Bool :=
+  ["st", "atomic_add", "atomic_cas", "tl.store(", "tl.atomic_add(", "tl.atomic_xchg(",
+    "tl.atomic_cas(", "tl.atomic_max(", "tl.atomic_min(", "dl.notify",
+    "barrier_all_intra_node_atomic_cas_block"].contains h || h.startsWith "libshmem_device."
+
+private def rootsIn (roots : List (Name × Name)) (raw : Syntax) : List Name :=
+  ((names raw).flatMap fun n => roots.filterMap fun (m, r) => if m == n then some r else none).eraseDups
+
+/-- Bindings anywhere in `raw`, as `(name, expression)`; a loop index is bound to its header. -/
+private partial def nestedBindings (raw : Syntax) : List (Name × Syntax) :=
+  let here := match (⟨raw⟩ : Statement) with
+    | `(tritonStmt| $id:ident = $rhs:tritonExpr)
+    | `(tritonStmt| $id:ident : tl.constexpr = $rhs:tritonExpr) => [(id.getId.eraseMacroScopes, rhs.raw)]
+    | _ => match rangeLoop? raw with
+      | some (i, _, header, _) => [(i.eraseMacroScopes, mkNullNode (header.map (·.raw)))]
+      | none => []
+  here ++ raw.getArgs.toList.flatMap nestedBindings
+
+/-- The roots after `raw` may have run (a may-union): each name written in `raw`
+gains the roots of its binding expressions, closed under the bindings in `raw`;
+a name written otherwise gains the roots of all of `raw`. -/
+private def taint (roots : List (Name × Name)) (raw : Syntax) : List (Name × Name) := Id.run do
+  let binds := nestedBindings raw
+  let other := (allWrites raw).filter fun n => !binds.any (·.1 == n)
+  let binds := binds ++ other.map (·, raw)
+  let mut roots := roots
+  for _ in [0:binds.length + 1] do
+    let next := (roots ++ binds.flatMap fun (n, e) => (rootsIn roots e).map (n, ·)).eraseDups
+    if next.length == roots.length then break
+    roots := next
+  return roots
+
 private def forget (s : Flow) (raw : Syntax) : Flow :=
   let changed := allWrites raw ++ ((regionSyntax? raw).map (fun (i,n,_) => [i.getId.eraseMacroScopes,n.getId.eraseMacroScopes])).getD []
   {s with
+    warpIndices := s.warpIndices.filter fun (w, t) => !changed.contains w && !changed.contains t
+    ptrAliases := s.ptrAliases.filter (!changed.contains ·)
+    roots := taint s.roots raw
     launch := s.launch.filter (!changed.contains ·)
     scalars := s.scalars.filter (!changed.contains ·)
     laneAliases := s.laneAliases.filter (!changed.contains ·)
     threadIndices := s.threadIndices.filter (!changed.contains ·)
     facts := s.facts.filter fun f => !(names f.1).any changed.contains}
+
+/-- Reading 4 pointer alias: a pointer alias name, such a name plus a
+launch-determined scalar, or `(x if c else y)` between such with a constexpr `c`.
+Returns the roots. -/
+private partial def aliasRoots? (s : Flow) (e : Operand) : Option (List Name) :=
+  match e with
+  | `(tritonExpr| ($x:tritonExpr if $c:tritonExpr else $y:tritonExpr)) => do
+    guard (knownScalar s.constexprs c)
+    return ((← aliasRoots? s x) ++ (← aliasRoots? s y)).eraseDups
+  | `(tritonExpr| ($a:tritonExpr)) => aliasRoots? s a
+  | `(tritonExpr| $x:ident) =>
+    if s.ptrAliases.contains x.getId.eraseMacroScopes then some (rootsIn s.roots x) else none
+  | `(tritonExpr| $a:tritonExpr + $b:tritonExpr) => do
+    guard (knownScalar s.launch b)
+    aliasRoots? s a
+  | _ => none
+
+/-- A top-level binding `id = rhs` replaces the roots, alias status and warp index of `id`. -/
+private def rebind (s next : Flow) (id : Name) (rhs : Operand) : Flow :=
+  let warp := match rhs with
+    | `(tritonExpr| $t:ident // 32) =>
+      let t := t.getId.eraseMacroScopes
+      if s.threadIndices.contains t then [(id, t)] else []
+    | _ => []
+  { next with
+    roots := s.roots.filter (·.1 != id) ++ (rootsIn s.roots rhs).map (id, ·)
+    ptrAliases := if (aliasRoots? s rhs).isSome then id :: s.ptrAliases.erase id else s.ptrAliases.erase id
+    warpIndices := s.warpIndices.filter (fun (w, t) => w != id && t != id) ++ warp }
+
+private def warpMsg (what : String) : MessageData :=
+  m!"TritonDist: warp-strided puts (reading 4) require {what}"
+
+/-- Reading 4 exit condition, for one statement that the walk does not split. -/
+private def exitCheck (s : Flow) (raw : Syntax) (rest : List Syntax) : CheckM Flow := do
+  let ns := nodesOf raw
+  if let some sources := s.window then
+    if ns.any fun n => ["libshmem_device.quiet", "libshmem_device.fence", "membar"].contains (head n) then
+      throwErrorAt raw (warpMsg "no quiet, fence or membar before the next barrier")
+    let roots := taint s.roots raw
+    if ns.any fun n => writeHead (head n) && (rootsIn roots n).any sources.contains then
+      throwErrorAt raw (warpMsg "no store, atomic or NVSHMEM call through a source pointer before the next barrier")
+  if s.needQuiet then
+    if isCtaQuiet raw then
+      unless rest.head?.any isCtaBarrier do
+        throwErrorAt raw (warpMsg "the first quiet after them to be immediately followed by __syncthreads")
+      return {s with needQuiet := Bool.false}
+    if ns.any (head · == "libshmem_device.quiet") then
+      throwErrorAt raw (warpMsg "the first quiet after them to be immediately followed by __syncthreads")
+    if ns.any fun n => (head n).startsWith "libshmem_device.barrier" || (head n).startsWith "libshmem_device.sync" then
+      throwErrorAt raw (warpMsg "a quiet before an NVSHMEM barrier")
+  return s
+
+private def warpPut? (raw : Syntax) :
+    Option (TSyntax `shmemPtr × TSyntax `shmemPtr × Array Operand) := do
+  guard (raw.isOfKind ``pendingShmemStmt)
+  let `(shmemCallStmt| libshmem_device.putmem_signal_nbi_warp($d:shmemPtr, $src:shmemPtr,
+      $b:tritonExpr, $w:tritonExpr, $v:tritonExpr, $op:tritonExpr, $pe:tritonExpr)) :=
+    (⟨raw[0]⟩ : TSyntax `shmemCallStmt) | none
+  return (d, src, #[b, w, v, op, pe])
+
+private def ptrExpr? (p : TSyntax `shmemPtr) : Option Operand :=
+  match p with
+  | `(shmemPtr| $e:tritonExpr) => some e
+  | _ => none
+
+/-- Reading 4 shape check of `for v in range(header): body`. Returns the bound,
+the calls as `putmem_signal_nbi_block`, and the roots of their source arguments. -/
+private def warpCalls (s : Flow) (raw : Syntax) (v : Name) (header : Array Operand) (body : Array Syntax) :
+    CheckM (Operand × Array Statement × List Name) := do
+  let #[start, n, step] := header | throwErrorAt raw (warpMsg "the header range(w, n, num_warps)")
+  let startOk := match start with
+    | `(tritonExpr| $w:ident) => s.warpIndices.any fun (w', t) =>
+        w' == w.getId.eraseMacroScopes && s.threadIndices.contains t
+    | _ => Bool.false
+  unless startOk do throwErrorAt raw (warpMsg "the start w bound by tid(0) // 32")
+  let stepOk := match step with
+    | `(tritonExpr| $c:ident) => c.getId.eraseMacroScopes == `num_warps && s.constexprs.contains `num_warps
+    | _ => Bool.false
+  unless stepOk do throwErrorAt raw (warpMsg "the step num_warps, a constexpr parameter")
+  unless knownScalar s.launch n do throwErrorAt raw (warpMsg "a launch-determined bound")
+  if body.isEmpty then throwErrorAt raw (warpMsg "a body of putmem_signal_nbi_warp calls only")
+  let v := v.eraseMacroScopes
+  let argOk (e : Operand) := pureScalar e &&
+    (names e.raw).all fun x => x == v || s.launch.contains x || s.ptrAliases.contains x
+  let mut calls := #[]
+  let mut sources := []
+  for st in body do
+    let some (d, src, #[b, w, value, op, pe]) := warpPut? st
+      | throwErrorAt st (warpMsg "a body of putmem_signal_nbi_warp calls only")
+    unless (match op with
+        | `(tritonExpr| $o:ident) => o.getId.eraseMacroScopes == `libshmem_device.NVSHMEM_SIGNAL_ADD
+        | _ => Bool.false) do
+      throwErrorAt st (warpMsg "the signal operation NVSHMEM_SIGNAL_ADD")
+    unless (match pe with
+        | `(tritonExpr| $p:ident) => p.getId.eraseMacroScopes == v
+        | _ => Bool.false) do
+      throwErrorAt st (warpMsg "the loop index as the target PE")
+    let some dst := ptrExpr? d | throwErrorAt st (warpMsg "plain pointer arguments")
+    let some source := ptrExpr? src | throwErrorAt st (warpMsg "plain pointer arguments")
+    unless #[dst, source, b, w, value].all argOk do
+      throwErrorAt st (warpMsg "arguments built from launch-determined scalars, pointer aliases and the loop index")
+    sources := sources ++ rootsIn s.roots source
+    calls := calls.push (← `(tritonStmt|
+      libshmem_device.putmem_signal_nbi_block($d, $src, $b, $w, $value, $op, $pe)))
+  return (n, calls, sources.eraseDups)
 
 /-- Check the actual inlined caller with its lexical continuation. Splitting
 at a launch-determined branch carries the continuation into each arm:
@@ -221,6 +431,10 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
   | raw :: rest =>
     if explicitRegion raw then
       if s.pending then throwErrorAt raw missingExit
+      if s.warpReading && hasWarpPut raw then
+        throwErrorAt raw (warpMsg "launch-determined control outside SIMT regions")
+      let s ← exitCheck s raw rest
+      let s := {s with entry := Bool.false}
       if let some actuals := k11Args? raw then
         unless actuals.all (knownScalar s.scalars) do
           throwErrorAt raw "TritonDist: checked region requires effect-free explicit-region actuals"
@@ -241,6 +455,7 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         -- CTA path dirty, nor does it clear an earlier CTA-owned access.
         return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with visited := Bool.true, quiet := Bool.false } rest k)
     if isCtaBarrier raw then
+      let s := {s with window := none, entry := Bool.true}
       if s.pending then
         -- The source barrier is consumed by precisely this call; no
         -- separator is left for a second call.
@@ -258,10 +473,13 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           throwErrorAt raw "TritonDist: checked region grid exit requires cooperative A9"
         -- A9 is retained. The region exit handoff is before the A9 event,
         -- not a claim about the implementation of the grid helper.
-        return #[⟨raw⟩] ++ (← walk ids {s with pending := Bool.false, dirty := Bool.true, quiet := Bool.false} rest k)
+        let next := {s with
+          pending := Bool.false, dirty := Bool.true, quiet := Bool.false, window := none, entry := Bool.true }
+        return #[⟨raw⟩] ++ (← walk ids next rest k)
     if let some cond := branchCondition? raw then
       let alternatives := arms raw
-      let relevant := s.pending || s.separator.isSome || hasScope raw || rest.any hasScope
+      let relevant := s.pending || s.separator.isSome || hasScope raw || rest.any hasScope ||
+        (s.warpReading && hasWarpPut raw)
       if relevant && knownScalar s.launch cond then
         let arm (yes : Bool) := (if yes then alternatives[0]! else alternatives[1]?.getD #[]).toList ++ rest
         -- A repeated test of a decided condition whose names are unchanged
@@ -280,10 +498,10 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       unless knownScalar s.launch rhs do
         throwErrorAt raw "TritonDist: checked region constexpr requires launch-determined value"
       let id := id.getId.eraseMacroScopes
-      let next := {s with
+      let next := rebind s {s with
         launch := id :: s.launch.erase id
         scalars := id :: s.scalars.erase id
-        facts := s.facts.filter fun f => !(names f.1).contains id }
+        facts := s.facts.filter fun f => !(names f.1).contains id } id rhs
       return #[⟨raw⟩] ++ (← walk ids next rest k)
     if let `(tritonStmt| $id:ident = $rhs:tritonExpr) := (⟨raw⟩ : Statement) then
       if knownScalar s.scalars rhs then
@@ -291,11 +509,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         let dependsOnLane := (names rhs.raw).any s.laneAliases.contains
         if s.pending && dependsOnLane then
           throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
-        let next := {s with
+        let next := rebind s {s with
           launch := if knownScalar s.launch rhs then id :: s.launch.erase id else s.launch.erase id
           scalars := id :: s.scalars.erase id
           laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id
-          facts := s.facts.filter fun f => !(names f.1).contains id }
+          facts := s.facts.filter fun f => !(names f.1).contains id } id rhs
         -- Launch premise (`launch_positive`, D3 `nnodes ≥ 1`, owner 2026-12-12):
         -- the kernel runs on only under `id > 0`, from the first statement after
         -- the assignments that follow this binding; a launch that breaks the
@@ -325,6 +543,23 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         scalars := id.eraseMacroScopes :: s.scalars.erase id.eraseMacroScopes
         laneAliases := id.eraseMacroScopes :: s.laneAliases.erase id.eraseMacroScopes
         threadIndices := id.eraseMacroScopes :: s.threadIndices.erase id.eraseMacroScopes } rest k)
+    -- Reading 4: a warp-strided loop of warp-scope puts, emitted as a CTA loop of block puts.
+    if s.warpReading then
+      if let some (v, _, header, loopBody) := rangeLoop? raw then
+        if hasWarpPut raw || header.any (fun e => (names e.raw).any s.laneAliases.contains) then
+          if s.pending then
+            throwErrorAt raw (warpMsg "a position outside a lane-source call and its closing barrier")
+          let s ← exitCheck s raw rest
+          let (n, calls, sources) ← warpCalls s raw v header loopBody
+          unless s.entry do
+            throwErrorAt raw (warpMsg "a CTA __syncthreads or cooperative grid barrier as the last CTA operation before the loop")
+          let (before, next) ← flush s
+          let index : Ident := ⟨raw[1]⟩
+          let loop ← `(tritonStmt| for $index:ident in range($n:tritonExpr) { $calls* })
+          let next := { (forget next raw) with
+            dirty := Bool.true, quiet := Bool.false, entry := Bool.false, needQuiet := Bool.true
+            window := some ((next.window.getD []) ++ sources).eraseDups }
+          return before.push loop ++ (← walk ids next rest k)
     -- Any other loop containing a checked scope or a closing barrier is not
     -- treated as a scalar statement: zero trips, repeated consumption and
     -- loop-carried control would otherwise escape the path check.
@@ -342,7 +577,9 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         let enter (t : Flow) : Flow := { t with
           launch := i :: t.launch.erase i, scalars := i :: t.scalars.erase i
           laneAliases := t.laneAliases.erase i, threadIndices := t.threadIndices.erase i
-          facts := t.facts.filter fun f => !(names f.1).contains i }
+          facts := t.facts.filter fun f => !(names f.1).contains i
+          -- Reading 4: roots that any iteration's bindings can give (the passes do not compare roots).
+          roots := taint t.roots raw }
         let leave (t : Flow) : Flow := let t := forget t raw
           { t with launch := t.launch.erase i, scalars := t.scalars.erase i }
         let ends ← IO.mkRef ([] : List Flow)
@@ -376,6 +613,15 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
     if hasScope raw && (gridArgs? raw).isNone then
       throwErrorAt raw "TritonDist: checked region requires a supported launch-determined source path"
     if s.pending then throwErrorAt raw missingExit
+    if s.warpReading && hasWarpPut raw then
+      throwErrorAt raw (warpMsg "launch-determined control outside SIMT regions")
+    let s ← exitCheck s raw rest
+    -- Reading 4 entry: a cooperative grid barrier sets it, a `membar` keeps it.
+    let entry := match gridArgs? raw with
+      | some (ptr, flag) => knownScalar s.scalars ptr &&
+        (match flag with | `(tritonExpr| true) => Bool.true | _ => Bool.false)
+      | none => isMembar raw && s.entry
+    let s := if (gridArgs? raw).isSome then {s with window := none} else s
     let (before, next) ← flush s
     -- #1476 Q1 (b), L293 reading (signed 2026-12-12): `if idx == 0: W` with `idx`
     -- bound by `tid(0)`, W only waiting and reading no lane alias
@@ -387,14 +633,15 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         if isCtaBarrier barrier && !hasScope raw then
           let _ := idx
           return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with
-            dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := Bool.true } rest' k)
-    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true, quiet := Bool.false } rest k)
+            dirty := Bool.false, separator := some barrier, closer := Bool.true, quiet := Bool.true
+            window := none, entry := Bool.true } rest' k)
+    return before.push ⟨raw⟩ ++ (← walk ids { (forget next raw) with dirty := Bool.true, quiet := Bool.false, entry } rest k)
 
 /-- The fresh region IDs are supplied solely by the checked lexical
 procedure expansion, never inferred from names in the user's input.
 The whole-lane root form is deliberately not part of this pass. -/
-def prepare (ids constants abi : List Name) (body : Array Statement) (premises : List Name := []) :
-    TermElabM (Array Statement) := do
+def prepare (ids constants abi : List Name) (body : Array Statement) (premises : List Name := [])
+    (pointers : List Name := []) : TermElabM (Array Statement) := do
   unless !ids.isEmpty do return body
   if let some stmt := body.find? (fun stmt => hasReturn stmt.raw) then
     throwErrorAt stmt "TritonDist: checked region does not support early return"
@@ -409,7 +656,13 @@ def prepare (ids constants abi : List Name) (body : Array Statement) (premises :
   let finish (s : Flow) : CheckM (Array Statement) := do
     if s.pending then throwError missingExit
     return (← flush s).1
-  let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants, premises } (body.toList.map (·.raw)) finish).run 8192
+  let written := body.toList.flatMap (allWrites ·.raw)
+  let warpReading := tritonDist.warpStridedPuts.get (← getOptions)
+  let init : Flow := {
+    launch := constants, scalars := abi ++ constants, premises, warpReading
+    constexprs := constants.filter (!written.contains ·)
+    roots := pointers.map fun p => (p, p), ptrAliases := pointers }
+  let (result, _) ← (walk ids init (body.toList.map (·.raw)) finish).run 8192
   return result
 
 end VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope

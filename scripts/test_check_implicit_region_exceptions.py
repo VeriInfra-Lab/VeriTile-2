@@ -442,5 +442,52 @@ class D5NonPersistentCounterCutTests(unittest.TestCase):
         )
 
 
+class WarpStridedCoverageTests(unittest.TestCase):
+    """Reading 4 Coverage gate (`check_warp_strided`)."""
+
+    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 21) -> list[str]:
+        opt = mod.WARP_OPTION
+        client = f"set_option {opt} true in\n/-- error: x -/\n#guard_msgs in\nexample : Nat := 0\n"
+        mapping = {
+            mod.D3_FIXED: (f"namespace VeriTile.Bench.MoeAllToAllInterNode\nset_option {opt} true in\n"
+                           "def all_to_all_v_2d_inter_node_kernel : Nat := 0\nend VeriTile.Bench.MoeAllToAllInterNode\n"),
+            mod.WARP_TESTS: ("namespace VeriTile.Tests.WarpStridedPuts\n"
+                             f"set_option {opt} true in\ndef d3Exchange : Nat := 0\n"
+                             f"set_option {opt} true in\ndef d3ExchangeRelayStore : Nat := 0\n"
+                             + client * guarded + "end VeriTile.Tests.WarpStridedPuts\n"),
+        }
+        for name in mod.WARP_FILES - set(mapping):
+            mapping[name] = f"-- names {opt}\n"
+        mapping.update(extra or {})
+        return _write_tree(root, mapping)
+
+    def test_accepts_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod.check_warp_strided(root, self._tree(root))
+
+    def test_rejects_option_in_another_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root, {"tests/lean/dist/Other.lean": f"set_option {mod.WARP_OPTION} true in\ndef k : Nat := 0\n"})
+            with self.assertRaisesRegex(ValueError, "named outside the allowlist"):
+                mod.check_warp_strided(root, files)
+
+    def test_rejects_file_level_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = self._tree(root)
+            path = root / mod.WARP_TESTS
+            path.write_text(f"set_option {mod.WARP_OPTION} true\n" + path.read_text())
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                mod.check_warp_strided(root, files)
+
+    def test_rejects_unreviewed_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "unreviewed"):
+                mod.check_warp_strided(root, self._tree(root, guarded=22))
+
+
 if __name__ == "__main__":
     unittest.main()

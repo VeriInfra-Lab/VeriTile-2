@@ -55,6 +55,26 @@ AR_NONPERSISTENT = "nonPersistentPublish"
 AR_NONPERSISTENT_ALLOWED = {AR_PUBLISH, MOE_RETURN, AR_PRODUCER}
 E5_KERNEL = "moe_gather_rs_grouped_gemm_persistent_kernel"
 E5_ALLOWED = {MOE, PRODUCER}
+# Reading 4 (warp-strided puts; D3 decision page §5 item 2; draft clause 63b39dbf…),
+# Coverage: `tritonDist.warpStridedPuts` is set only on the repaired D3 quotation and on
+# the reading's tests (target shapes and reverse controls), each `set_option … true in`
+# one declaration or one rejection client.
+WARP_OPTION = "tritonDist.warpStridedPuts"
+D3_FIXED = "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/SourceCasesFixed.lean.in"
+WARP_TESTS = "tests/lean/dist/WarpStridedPuts.lean"
+WARP_EXPECTED = Counter({
+    (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
+    (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3Exchange"): 1,
+    (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3ExchangeRelayStore"): 1,
+    (WARP_TESTS, "guarded rejection"): 21,
+})
+# Every tracked file that names the option: its registration, the two Lean files that
+# set it, this checker and the D3 source check (which pins the quotation's option line).
+WARP_FILES = {
+    "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean", D3_FIXED, WARP_TESTS,
+    "scripts/check_implicit_region_exceptions.py",
+    "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py",
+}
 
 
 def check(root=ROOT):
@@ -88,6 +108,36 @@ def check(root=ROOT):
     check_d5_nonpersistent_countercut_only(root, lean_files)
     check_e5_countercut_only(root, lean_files)
     check_python_generated_optouts(root)
+    check_warp_strided(root, subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root).decode().split("\0"))
+
+
+def check_warp_strided(root, files):
+    """Reading 4 Coverage: the option is named only in WARP_FILES and set only as WARP_EXPECTED lists."""
+    option = WARP_OPTION.encode()
+    named = {name for name in files if name and (root / name).is_file() and option in (root / name).read_bytes()}
+    if named != WARP_FILES:
+        raise ValueError(f"{WARP_OPTION} named outside the allowlist {sorted(named - WARP_FILES)}, "
+                         f"missing {sorted(WARP_FILES - named)}")
+    found = Counter()
+    for name in sorted(n for n in named if n.endswith((".lean", ".lean.in"))):
+        code = lean_code_mask((root / name).read_text())
+        for match in re.finditer(r"\bset_option\s+" + re.escape(WARP_OPTION) + r"\b", code):
+            after = code[match.end():]
+            decl = re.match(r"\s+true\s+in\s+def\s+([\w.]+)\b", after)
+            if decl and name in (D3_FIXED, WARP_TESTS):
+                key = ".".join((*_lean_namespace_at(code, match.start()), decl[1]))
+            elif name == WARP_TESTS and re.match(r"\s+true\s+in\s+#guard_msgs\s+in\s+example\b", after):
+                key = "guarded rejection"
+            else:
+                line = code.count("\n", 0, match.start()) + 1
+                raise ValueError(f"{name}:{line}: unexpected {WARP_OPTION} setting")
+            found[name, key] += 1
+    if found != WARP_EXPECTED:
+        raise ValueError(f"unreviewed {WARP_OPTION} uses {dict(found - WARP_EXPECTED)}, "
+                         f"missing {dict(WARP_EXPECTED - found)}")
+    print(f"{WARP_OPTION} (reading 4) is set only on the repaired D3 quotation and its "
+          f"{sum(WARP_EXPECTED.values()) - 1} test declarations.")
 
 
 def _seeing_module(root, files, target_module):
