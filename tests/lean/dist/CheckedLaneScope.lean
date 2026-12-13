@@ -1417,6 +1417,33 @@ def r3GridExit (p q r g buf : RegionName) : Body :=
     barrier_on_this_grid(buf, launch_cooperative_grid)
   }
 
+-- D3's C11 position: an earlier `if pid == 0:` (D3 L195), left before the next one, whose
+-- continuation is as long as the opening barrier's (L302). The opening barrier does not
+-- end an arm, so it is consumed.
+set_option linter.unusedVariables false in
+set_option tritonDist.a13Reading3 true in
+def r3GridExitAfterIf (p q r g buf : RegionName) : Body :=
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature gridSig in triton {
+    t = tid(0)
+    n = dl.num_ranks()
+    pid = tl.program_id(0)
+    lanes(p)
+    __syncthreads()
+    if pid == 0:
+      x = pid + 1
+    if pid == 0:
+      tl.store(q, 1)
+      libshmem_device.quiet()
+      __syncthreads()
+      if t == 0:
+        for i in range(n):
+          libshmem_device.signal_op(g + i, 1, libshmem_device.NVSHMEM_SIGNAL_SET, i)
+    libshmem_device.quiet()
+    barrier_on_this_grid(buf, launch_cooperative_grid)
+  }
+
 -- The target shape in a declaration that does not enable the reading.
 /-- error: TritonDist: A13 reading 3 is not enabled in this declaration (tritonDist.a13Reading3) -/
 #guard_msgs in

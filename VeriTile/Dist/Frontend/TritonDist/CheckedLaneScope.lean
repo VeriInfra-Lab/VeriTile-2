@@ -374,7 +374,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
   | raw :: rest =>
     let adj := s.prevBarrier
     let old := s.oldRules
-    let s := {s with prevBarrier := none, oldRules := Bool.false}
+    -- Reading 3: an arm whose continuation is longer than `rest` has been left (an
+    -- enclosing arm's continuation is never longer). Without this, a sibling `if` exited
+    -- earlier whose continuation length equals `rest.length` (D3 L195 against L302) would
+    -- mark this statement as an arm end.
+    let s := {s with prevBarrier := none, oldRules := Bool.false, armEnds := s.armEnds.filter (· ≤ rest.length)}
     if !old then if let some body := r3Candidate s raw then
       if !s.reading3 then
         if r3Shape rest then

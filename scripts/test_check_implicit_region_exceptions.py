@@ -450,7 +450,7 @@ class Reading3CoverageTest(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         on = f"set_option {mod.R3_OPTION} true in\n"
         tests = ("namespace VeriTile.Tests.CheckedLaneScope\n"
-                 + "".join(f"{on}def {n} := ()\n" for n in ("r3EntryB", "r3EntryA", "r3GridExit"))
+                 + "".join(f"{on}def {n} := ()\n" for n in ("r3EntryB", "r3EntryA", "r3GridExit", "r3GridExitAfterIf"))
                  + f"{on}/-- error: x -/\n#guard_msgs in\nexample := ()\n" * 14
                  + extra_test + f"-- {mod.R3_MARKER}\nend VeriTile.Tests.CheckedLaneScope\n")
         texts = {mod.R3_TESTS: tests,
@@ -458,6 +458,7 @@ class Reading3CoverageTest(unittest.TestCase):
                                 f"{on}def all_to_all_v_2d_inter_node_kernel := ()\n"
                                 "end VeriTile.Bench.MoeAllToAllInterNode\n"),
                  "scripts/check_implicit_region_exceptions.py": f"{mod.R3_OPTION} {mod.R3_MARKER}\n",
+                 "bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py": f"{mod.R3_OPTION}\n",
                  "VeriTile/Dist/Frontend/TritonDist/Segments.lean": f"{mod.R3_OPTION} {mod.R3_MARKER}\n",
                  "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean": f"{mod.R3_OPTION}\n"}
         for name, text in texts.items():
