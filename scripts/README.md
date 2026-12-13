@@ -345,7 +345,11 @@ readers (`lake env lean`, or Python that runs it) that build nothing, runs
 after the last `lake build`, when every `.olean` is final, and before the
 compiled audit. Each class-B job gets `LEAN_NUM_THREADS` (else the CPUs the
 gate may use) divided by the job count. Builds and the source-writing probes
-stay serial. `scripts/check_tree_clean.sh` runs after class A, after
+stay serial. Consecutive serial `lake build` commands run as one Lake call of at
+most `VERITILE_GATE_BUILD_BATCH` targets (default 16; 1 runs each command
+alone); any other command ends such a call. If the call fails, or its log fails
+the per-log `check_test_sorry.py` scan, each of its commands reruns alone, so
+the gate still prints one exit line per command and names the failing one. `scripts/check_tree_clean.sh` runs after class A, after
 `test_fork_targets.py` and after class B, and fails the gate when
 `git status --porcelain` is not empty, so run the gate in a clean checkout of the commit under review.
 A new check joins class A or B only if it builds nothing and writes no file

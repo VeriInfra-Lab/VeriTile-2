@@ -5,7 +5,7 @@ read-only pools (#1456).
 FailingStepReport runs scripts/local_gate.sh --no-lean with every python3 command stubbed:
 check_docs.py prints the failing log and exits 1, check_ledger_summary.py prints the passing log and
 exits 0. ReadOnlyPools runs the full gate with python3, lake, uv and bash stubbed and checks where and
-how the class-A and class-B pools run; TreeCheck runs scripts/check_tree_clean.sh in a scratch repository.
+how the class-A and class-B pools run, and how consecutive serial builds join into one Lake call; TreeCheck runs scripts/check_tree_clean.sh in a scratch repository.
 """
 import os
 from pathlib import Path
@@ -75,9 +75,11 @@ def run_events(trace):
 
 
 class ReadOnlyPools(unittest.TestCase):
-    def gate(self, args=(), jobs=None, fail=(), kill=(), pause='0.1'):
+    def gate(self, args=(), jobs=None, fail=(), kill=(), pause='0.1', batch='1', fail_targets=(), sorry_targets=()):
         """Run the gate on stubs; every command but a build sleeps `pause` s so that pooled jobs overlap.
-        Commands in `fail` exit 7; those in `kill` SIGKILL their job shell before it records an exit code."""
+        Commands in `fail` exit 7; those in `kill` SIGKILL their job shell before it records an exit code.
+        A build naming a target in `fail_targets` exits 7; one naming a target in `sorry_targets` logs a
+        line that the stubbed per-log sorry scan rejects. `batch` is VERITILE_GATE_BUILD_BATCH."""
         temp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, temp, True)
         stubs, trace = Path(temp, 'bin'), Path(temp, 'trace')
@@ -86,15 +88,19 @@ class ReadOnlyPools(unittest.TestCase):
             script = ['#!/bin/sh', 'case "$*" in',
                       # The interpreter probe, the module helper and the gate's per-log sorry scan are not commands.
                       '  -c*) exit 0 ;;', '  *registered_lean_modules.py*) echo tests.lean.StubProbe; exit 0 ;;',
-                      '  "scripts/check_test_sorry.py --test-file "*|"scripts/check_test_sorry.py /"*) exit 0 ;;', 'esac',
+                      '  "scripts/check_test_sorry.py --test-file "*) exit 0 ;;',
+                      '  "scripts/check_test_sorry.py /"*) ! grep -q SORRY-PROBE "$2"; exit ;;', 'esac',
                       f'echo "start ${{LEAN_NUM_THREADS:--}} {name} $*" >>"{trace}"']
             script += [f'[ "{name} $*" != "{command}" ] || {{ kill -KILL $PPID; sleep 10; }}' for command in kill]
             script += [f'[ "$1" = build ] || sleep {pause}', f'echo "end - {name} $*" >>"{trace}"']
+            script += [f'[ "$1" != build ] || case " $* " in *" {target} "*) echo SORRY-PROBE ;; esac' for target in sorry_targets]
+            script += [f'[ "$1" != build ] || case " $* " in *" {target} "*) exit 7 ;; esac' for target in fail_targets]
             script += [f'[ "{name} $*" != "{command}" ] || exit 7' for command in fail]
             (stubs / name).write_text('\n'.join(script) + '\n')
             (stubs / name).chmod(0o755)
         env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp, LEAN_NUM_THREADS='12')
         env.pop('VERITILE_GATE_JOBS', None)
+        env['VERITILE_GATE_BUILD_BATCH'] = batch
         if jobs:
             env['VERITILE_GATE_JOBS'] = jobs
         gate = [shutil.which('bash'), str(ROOT / 'scripts/local_gate.sh')]
@@ -169,6 +175,41 @@ class ReadOnlyPools(unittest.TestCase):
                     for command in commands]
         self.assertEqual(reported, expected)
         self.assertEqual(len([line for line in reported if not line.startswith('exit 0 ')]), 4)
+
+    def test_serial_builds_join_into_lake_calls_of_at_most_16_targets(self):
+        failing, sorry = 'tests.lean.InterpSymbolic', 'NanoGPTGELU'
+        result, commands, reported, events = self.gate(jobs='1', pause='0', batch='16', fail_targets=[failing],
+                                                       sorry_targets=[sorry])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        # One report line per listed command; only the two probed builds fail, each named alone.
+        culprits = {f'lake build {failing}': 7, f'lake build {sorry}': 1}
+        self.assertEqual(reported, [f'exit {culprits.get(command, 0)}  {command}' for command in commands])
+        targets = lambda command: command.split()[2:]
+        # Walk the traced calls along the list: a call is either the next command or a join of the next builds.
+        i, joins = 0, []
+        for call in [command for kind, _, command in events if kind == 'start']:
+            if call == commands[i]:
+                i += 1
+                continue
+            j = i
+            self.assertTrue(commands[i].startswith('lake build '), call)
+            while targets(call) != [t for command in commands[i:j + 1] for t in targets(command)]:
+                j += 1
+                self.assertTrue(commands[j].startswith('lake build '), call)  # no other command inside a call
+            joins.append((i, j, call))
+            # A failed call reruns each of its commands alone, so the walk stays at its first command.
+            if not any(target in targets(call) for target in (failing, sorry)):
+                i = j + 1
+        self.assertEqual(i, len(commands))
+        self.assertGreater(len(joins), 10)
+        for start, end, call in joins:
+            self.assertLessEqual(len(targets(call)), 16)
+            # Each join is greedy: it ends before a non-build command or before the target cap.
+            after = commands[end + 1]
+            self.assertTrue(not after.startswith('lake build ') or len(targets(call)) + len(targets(after)) > 16,
+                            call)
+        for target in (failing, sorry):
+            self.assertEqual(len([call for _, _, call in joins if target in targets(call)]), 1, target)
 
     def test_list_places_each_class(self):
         commands = subprocess.run(['bash', str(ROOT / 'scripts/local_gate.sh'), '--list'], cwd=ROOT,
