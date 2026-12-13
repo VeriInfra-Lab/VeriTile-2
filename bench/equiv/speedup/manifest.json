@@ -1,6 +1,7 @@
 {
   "id": "v3-pairs-001",
-  "state": "blocked",
+  "state": "not run",
+  "requests": {"agree": "v3-agree-001", "timing": "v3-timing-001", "dist": "v3-dist-001"},
   "base": "b888ac17a965772550292d47e9f50cc31cd1afb8",
   "tickets": [
     258,

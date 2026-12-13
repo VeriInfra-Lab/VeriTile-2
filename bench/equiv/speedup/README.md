@@ -1,22 +1,21 @@
 # V3 paired runs
 
-**Blocked before submission.** [One manifest](manifest.json) fixes the inputs and
+**Not run.** [One manifest](manifest.json) fixes the inputs and
 proposed launches for [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258)
 and [#260](https://github.com/VeriInfra-Lab/VeriTile-2/issues/260). No measurements
-or GPU verdicts exist here. The manifest records the plan. A runnable `batch.json` requires the decisions below.
+or GPU verdicts exist here. Three protocol-v1 requests share this plan.
 Its `base` pins the reviewed sources. Only the coordinator can announce a
 runnable batch at a merged revision.
 
 ## What to run
 
-Each pair has three agreement cases. Time the normal case with the **same
-input hashes**. Distributed inputs carry the rank as the first dimension.
+Each pair has three agreement cases. Time the normal V3.1 case with the **same input hashes**. Distributed inputs carry the rank as the first dimension.
 Each rank takes its slice and writes its own full declared output. Reset the
 outputs to their sentinels, all communication state and all scratch buffers
 before each side of every iteration. Keep allocation, initialization and
 input copies outside measurement.
 
-| Pair | Original and candidate | Input coverage and binding still required |
+| Pair | Original and candidate | Input coverage and binding limits |
 | --- | --- | --- |
 | [V3.1](../softmax_fusion/REPORT.md) | Four launches for row max, shifted exp, sum and divide, then a separate run of the single fused kernel | Both sides must round exp to FP16 and widen it to FP32. Preallocate FP32 max/sum vectors and an FP16 exp matrix. One CTA processes a whole row. A partial row would overrun the unmasked [loads](../softmax_fusion/Kernels.lean). The 129-row case uses another normal seed, following the [full batch convention](../../../experiments/interp_gpu/batches/seq-full-001/matrix.py). It does **not** cover a partial tile or meet a literal third-class requirement. |
 | [V3.7](../ag_gemm_overlap/REPORT.md) | Sequential all-peer waits before GEMM versus per-tile waits on the repaired two-rank T07 path | One node. Start with the local A slice in its own slot, local ready 1, remote ready 0. B is stored as N by K. The 129-row case crosses a shard boundary, as in `Examples.straddleShape`. The [host](../../dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py#L394-L475) derives its SM count from hardware and the example requires a multinode context. A single-node harness must bind the requested two-CTA budget explicitly and omit the empty inter-node grid. |
@@ -34,28 +33,26 @@ Do not label the mapping as proved.
 
 ## Request and measurement conditions
 
-The [exchange protocol](../../../documents/GpuExchangeProtocol.md) (§§2, 5–7, 9)
-requires one mode and environment per batch. Its paired modes use one GPU.
-`agree` rejects warm-up. `timing` returns no output tensor. The distributed
-[rank runner](../../../scripts/gpurun/dist.py#L340) invokes a single `entry`,
-and repeat wall time includes process startup. The two distributed pairs
-therefore need a paired rank harness, a synchronized timing method and a
-development-side judge. A four-GPU allocation needs separate approval.
-The exception for `t08-path-001` covers only that batch. The
-[timing smoke test](../../../experiments/interp_gpu/batches/timing-smoke-001/batch.json)
-uses naive versus stable softmax and cannot serve as V3.1.
+The coordinator chose separate [protocol-v1](../../../documents/GpuExchangeProtocol.md)
+requests for the three modes on [#258](https://github.com/VeriInfra-Lab/VeriTile-2/issues/258).
+Each request uses the existing reader. The GPU operator needs the merged revision.
 
-Keep one request plan. Before announcement, the coordinator must resolve
-whether to extend the runner or authorize separate mode/environment batches,
-reserve the batch and harness paths and settle V3.8's mapping and allocation.
-All three pairs need executable bindings and interpreter references.
-For distributed timing, the proposed sample is the slowest rank's elapsed
-time for that iteration, after a shared start and synchronized device
-completion on each rank. Retain each raw rank duration. This requires a
-protocol decision.
+| Request | Cases | Agreement | Paired timing |
+| --- | --- | --- | --- |
+| [v3-agree-001](../../../experiments/interp_gpu/batches/v3-agree-001/batch.json) | V3.1, three cases | not run | — |
+| [v3-timing-001](../../../experiments/interp_gpu/batches/v3-timing-001/batch.json) | V3.1, normal | — | not run |
+| [v3-dist-001](../../../experiments/interp_gpu/batches/v3-dist-001/batch.json) | V3.7 at two ranks and V3.8 at four ranks, three cases each | not run, V3.8 waiting for hardware | not run |
+
+The distributed launcher emits two outputs per rank. The V3.7 sequential
+baseline waits for all peers first and retains the per-tile checks in the
+shared consumer. This measures a specific binding of the data path.
+Protocol-v1 distributed wall time includes process startup and cannot
+establish paired kernel speedups. Reserve four GPUs for this request.
+Neither the allocation for `t08-path-001` nor the naive/stable softmax
+timing smoke run transfers to this experiment.
 
 Use the same operator-selected H800 device or rank mapping for both sides.
-Follow the timing smoke schedule of 10 warm-ups then 51 measured repetitions,
+For V3.1 follow the timing smoke schedule of 10 warm-ups then 51 measured repetitions,
 original first each time. Preserve the raw bundle unchanged, including
 `env.json` with GPU models, driver, CUDA, Python, PyTorch, frontend and NVSHMEM
 versions where applicable. Reject missing samples and mismatched inputs.
@@ -65,51 +62,15 @@ agreement.
 
 ## CPU preflight
 
-From the repository root, replay the input hashes with the actual request
-writer and exercise the version-1 loader on the incompatible combinations.
-These probes never launch kernels.
+From the repository root, check the rendered requests, pinned sources
+and generated tensor hashes with the actual protocol readers. These
+commands do not launch kernels.
 
 ```sh
-PYTHONPATH=scripts python3 - <<'PY'
-import hashlib, json, tempfile
-from pathlib import Path
-from gpurun import run
-from interp import tensorfile
-
-plan = json.loads(Path('bench/equiv/speedup/manifest.json').read_text())
-assert [p['id'] for p in plan['pairs']] == ['V3.1', 'V3.7', 'V3.8']
-for pair in plan['pairs']:
-    for key in ('proof', 'source'):
-        assert hashlib.sha256(Path(pair[key]).read_bytes()).hexdigest() == pair[key + '_sha256']
-    namespace, name = pair['theorem'].rsplit('.', 1)
-    text = Path(pair['proof']).read_text()
-    assert 'namespace ' + namespace in text and 'theorem ' + name + ' ' in text
-    assert len(pair['cases']) == 3 and sum(c['timed'] for c in pair['cases']) == 1
-    for case in pair['cases']:
-        with tempfile.TemporaryDirectory() as tmp:
-            result = run.write_inputs(case, Path(tmp))
-            assert result and all(item['match'] for item in result.values())
-            for port in case['inputs']:
-                t = tensorfile.read(Path(tmp, 'in', port['name'] + '.tensor'))
-                assert t.sha256() == port['sha256']
-        print(case['id'], len(result), 'inputs verified')
-
-base = run.load_batch('experiments/interp_gpu/batches/timing-smoke-001')
-probe = base['tests'][0]
-multi = dict(probe, ranks=2, launcher='triton-dist')
-single = {k: v for k, v in dict(multi, repeats=1).items() if k != 'warmup'}
-for mode, test, reason in [('agree+timing', probe, 'not supported'),
-                           ('agree', probe, 'without warm-up'),
-                           ('agree', single, 'one operator-selected GPU'),
-                           ('timing', multi, 'one operator-selected GPU')]:
-    with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, 'batch.json').write_text(json.dumps(dict(base, mode=mode, tests=[test])))
-        try:
-            run.load_batch(tmp)
-        except ValueError as error:
-            assert reason in str(error), error
-            print(mode, error)
-        else:
-            raise AssertionError('recheck the protocol decision')
-PY
+PYTHONPATH=scripts python3 -B experiments/interp_gpu/batches/v3_batches.py
+PYTHONPATH=scripts python3 -B -m unittest discover -s experiments/interp_gpu/batches -p 'test_v3*.py'
 ```
+
+The generator writes the three request files only with `--write`.
+Run the checks again after regeneration and review the diff before
+announcing a batch. The GPU return is always a separate artifact.
