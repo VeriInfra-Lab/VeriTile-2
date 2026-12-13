@@ -6,6 +6,7 @@ import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
 import VeriTile.Dist.Frontend.TritonDist.DL
 import VeriTile.Dist.Frontend.TritonDist.DistProcedures
+import VeriTile.Dist.Frontend.TritonDist.GridStep
 import VeriTile.Dist.Frontend.TritonDist.LaneSource
 import VeriTile.Dist.Frontend.TritonDist.LanguageExtra
 import VeriTile.Dist.Frontend.TritonDist.RawKeywordConstants
