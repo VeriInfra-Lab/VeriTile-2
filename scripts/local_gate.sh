@@ -293,6 +293,7 @@ else
              "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleFrontend"
+             "lake build tests.lean.tilelang.NoncoherentCheck"
              "lake build tests.lean.GridAtomicVacuity"
              "lake build tests.lean.dist.CountMonotoneVacuous"
              "lake build tests.lean.dist.NonWordObservation"

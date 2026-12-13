@@ -1,6 +1,7 @@
 import VeriTile.TileLang.DSL.Ast
 import VeriTile.TileLang.DSL.Exports
 import VeriTile.TileLang.DSL.Transfer
+import VeriTile.TileLang.DSL.NoncoherentCheck
 
 /-! Executable admission of a manually constructed or quoted source Program. It checks
 the source subset only; type/shape specialization and target-specific contracts
@@ -193,11 +194,19 @@ TileLang, and the TileScale pin's signatures differ (`finalize_reducer(reducer, 
 private def tileScaleOp (n : Name) (args : List Argument) : Bool :=
   match n with
   | `T.clear | `T.use_swizzle | `T.annotate_layout => fits args 1
-  | `T.copy | `T.fill => fits args 2
+  | `T.copy => fits args 2 || fits args 2 [`dst_pe] || fits args 2 [`src_pe]
+  | `T.fill => fits args 2
   | `T.atomic_add => fits args 2 || fits args 2 [`dst_pe]
   | `T.reduce_sum => fits args 3 || fits args 2 [`dim]
   | `T.reduce_max => fits args 2 [`dim, `clear]
   | `T.gemm => [[], [`policy], [`transpose_A], [`transpose_B], [`transpose_B, `policy]].any (fun keys => fits args 3 keys)
+  -- #1593 (TileScale 71e7145): distributed communication, peer copy, multimem store and wait calls.
+  | `T.ld => (TileSignature.mk [`src, `value, `scope, `sem, `na, `nc, `src_pe] 2 7).binds args
+  | `T.st => (TileSignature.mk [`dst, `value, `scope, `sem, `na, `dst_pe] 2 6).binds args
+  | `T.wait_eq | `T.wait_ne | `T.wait_ge | `T.wait_le | `T.wait_gt | `T.wait_lt =>
+      (TileSignature.mk [`value, `expected, `peer, `scope, `semantics] 2 5).binds args
+  | `T.put_block | `T.put_warp => (TileSignature.mk [`src, `dst, `size, `dst_pe] 3 4).binds args
+  | `T.multimem_st => (TileSignature.mk [`src, `dst] 2 2).binds args
   | _ => false
 
 private inductive Context where | expression | statement | iterator | prelude
@@ -244,6 +253,10 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
     | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `T.erf | `math.ceil => fits args 1
     | `T.if_then_else => fits args 3
+    -- #1593 (TileScale 71e7145): rank/thread queries and address_of in expression position.
+    | `T.get_rank | `T.get_num_ranks => mode == .tileScale && fits args 0
+    | `T.get_thread_binding => mode == .tileScale && (fits args 0 || fits args 1)
+    | `T.address_of => mode == .tileScale && fits args 1
     | _ => helpers.any fun h => h.asValue && n == h.name && fits args h.arity
 
 /-- Unsigned decimal literal: an integer part followed by a fraction, an exponent,
@@ -311,48 +324,6 @@ private def staticOK (m : Mode) : Statement → Bool
 termination_by s => sizeOf s
 decreasing_by all_goals decreasing_tactic
 
-private def statementOK (m : Mode) (hs : Helpers) (insideKernel : Bool) : Statement → Bool
-  | .assign p x => placeOK m hs p && valueOK m .expression hs x
-  | .update p op x => [.add, .sub, .div, .mul].contains op && placeOK m hs p &&
-      (match p with | .unpack _ => false | _ => true) && valueOK m .expression hs x
-  | .invoke n args => callAllowed m .statement hs n args && args.all (argOK m .expression hs)
-  | .ret x => !insideKernel && valueOK m .expression hs x
-  | .annotate n s d => sourceIdentifier n && valueOK m .expression hs s && valueOK m .expression hs d
-  | .branch c a b => valueOK m .expression hs c &&
-      a.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x) &&
-      b.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x)
-  | .loop bs iter args body => !body.isEmpty && bs.all sourceIdentifier && bs.Nodup &&
-      callAllowed m .iterator [] iter args && bs.length == loopBinders iter args &&
-      args.all (argOK m .expression hs) && body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
-  | .kernel .. => false
-  | .role n body => !body.isEmpty && valueOK m .expression hs n &&
-      body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
-  | .whileLoop c body => m == .tileScale && valueOK m .expression hs c &&
-      !body.isEmpty && body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
-  | .breakLoop | .continueLoop => m == .tileScale
-  | .assertStatic .. => false
-termination_by s => sizeOf s
-decreasing_by all_goals decreasing_tactic
-
-private def ParamName : Parameter → Name
-  | .required n | .optional n _ | .tensor n .. => n
-
-private def parametersOK (m : Mode) (ps : List Parameter) : Bool :=
-  (ps.map ParamName).Nodup && ps.all (fun p => sourceIdentifier (ParamName p)) &&
-  (ps.dropWhile (fun | .optional .. => false | _ => true)).all (fun | .optional .. => true | _ => false) &&
-  ps.all fun
-    | .required _ => true
-    | .optional _ x => valueOK m .prelude [] x
-    | .tensor _ s d => valueOK m .prelude [] s && valueOK m .prelude [] d
-
-private def optionsOK (opts : List JitOption) : Bool :=
-  (opts.map fun | .outputs _ => true | .flag .. => false).Nodup &&
-  opts.all fun
-    | .outputs xs => !xs.isEmpty
-    | .flag (.literal key) _ => key == "tl.disable_warp_specialized"
-    | .flag (.symbol key) _ => [`tilelang.PassConfigKey.TL_ENABLE_FAST_MATH,
-        `tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED].contains key
-
 mutual
 /-- A literal string anywhere in an operand. Upstream `alloc_var` reads a string
 operand after the dtype as a memory scope, not as an initializer. -/
@@ -400,6 +371,49 @@ private def topAllocationOK (m : Mode) (hs : Helpers) : Statement → Bool
     | `T.alloc_reducer => m == .tileLang && (reducerKeywords? args).isSome
     | _ => false
   | _ => false
+
+private def statementOK (m : Mode) (hs : Helpers) (insideKernel : Bool) : Statement → Bool
+  | .assign p x => (m == .tileScale && insideKernel && topAllocationOK m hs (.assign p x)) ||
+      (placeOK m hs p && valueOK m .expression hs x)
+  | .update p op x => [.add, .sub, .div, .mul].contains op && placeOK m hs p &&
+      (match p with | .unpack _ => false | _ => true) && valueOK m .expression hs x
+  | .invoke n args => callAllowed m .statement hs n args && args.all (argOK m .expression hs)
+  | .ret x => !insideKernel && valueOK m .expression hs x
+  | .annotate n s d => sourceIdentifier n && valueOK m .expression hs s && valueOK m .expression hs d
+  | .branch c a b => valueOK m .expression hs c &&
+      a.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x) &&
+      b.attach.all (fun ⟨x, _⟩ => statementOK m hs insideKernel x)
+  | .loop bs iter args body => !body.isEmpty && bs.all sourceIdentifier && bs.Nodup &&
+      callAllowed m .iterator [] iter args && bs.length == loopBinders iter args &&
+      args.all (argOK m .expression hs) && body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
+  | .kernel .. => false
+  | .role n body => !body.isEmpty && valueOK m .expression hs n &&
+      body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
+  | .whileLoop c body => m == .tileScale && valueOK m .expression hs c &&
+      !body.isEmpty && body.attach.all fun ⟨x, _⟩ => statementOK m hs insideKernel x
+  | .breakLoop | .continueLoop => m == .tileScale
+  | .assertStatic .. => false
+termination_by s => sizeOf s
+decreasing_by all_goals decreasing_tactic
+
+private def ParamName : Parameter → Name
+  | .required n | .optional n _ | .tensor n .. => n
+
+private def parametersOK (m : Mode) (ps : List Parameter) : Bool :=
+  (ps.map ParamName).Nodup && ps.all (fun p => sourceIdentifier (ParamName p)) &&
+  (ps.dropWhile (fun | .optional .. => false | _ => true)).all (fun | .optional .. => true | _ => false) &&
+  ps.all fun
+    | .required _ => true
+    | .optional _ x => valueOK m .prelude [] x
+    | .tensor _ s d => valueOK m .prelude [] s && valueOK m .prelude [] d
+
+private def optionsOK (opts : List JitOption) : Bool :=
+  (opts.map fun | .outputs _ => true | .flag .. => false).Nodup &&
+  opts.all fun
+    | .outputs xs => !xs.isEmpty
+    | .flag (.literal key) _ => key == "tl.disable_warp_specialized"
+    | .flag (.symbol key) _ => [`tilelang.PassConfigKey.TL_ENABLE_FAST_MATH,
+        `tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED].contains key
 
 private def launchOK (m : Mode) (hs : Helpers) : Statement → Bool
   | .kernel args bs body => !body.isEmpty && bs.length ≥ 1 && bs.length ≤ 3 &&
@@ -478,7 +492,8 @@ private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run 
 selected mode, option, outer shape, helper scope/arity, call signatures and all nested
 operands. It does not assert that every admitted construct has executable semantics. -/
 def Program.accepted (p : Program) : Bool := Id.run do
-  unless p.tmaSourcesAccepted && (p.layouts.map (·.name)).Nodup && p.layouts.all LayoutHelper.valid &&
+  unless p.tmaSourcesAccepted && p.noncoherentLoadsAccepted &&
+      (p.layouts.map (·.name)).Nodup && p.layouts.all LayoutHelper.valid &&
       optionsOK (p.jit.getD []) do return false
   let mut hs : Helpers := p.layouts.map fun h => ⟨h.name, 1, true, false⟩
   match p.definition with
@@ -500,5 +515,13 @@ def Program.accepted (p : Program) : Bool := Id.run do
       hs := ⟨mac.name, mac.params.length, returns, true⟩ :: hs
     let [launch] := primFunc.body.dropWhile (staticOK p.mode) | return false
     return launchOK p.mode hs launch
+
+/-- Unsigned (#1593). Every admitted `Program` satisfies the E-TS5 noncoherent-load check. -/
+theorem accepted_implies_noncoherentLoadsAccepted (p : Program)
+    (h : p.accepted = true) : p.noncoherentLoadsAccepted = true := by
+  cases hnc : p.noncoherentLoadsAccepted
+  · unfold Program.accepted at h
+    simp [hnc] at h
+  · rfl
 
 end VeriTile.TileLang

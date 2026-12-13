@@ -9,6 +9,7 @@ This target contains no `sorry` and imports nothing from `VeriTile/Staging/`.
 -/
 
 import VeriTile.TileLang.DSL.Syntax
+import VeriTile.TileLang.DSL.NoncoherentCheck
 import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Alloc
