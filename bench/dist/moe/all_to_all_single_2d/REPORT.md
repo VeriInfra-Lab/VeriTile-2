@@ -89,6 +89,17 @@ The public contract [Contract.lean](Contract.lean) (zero `open private`), its pr
   17 and 43. Source-level two-call reuse still needs a decision on ordering a local read before
   a peer's next write. No signed theorem, reach, or trust text changes.
 
+The [narrow-grid replay](../../../../tests/lean/dist/D1Narrow.lean) has two ranks
+and one sender CTA per rank. It starts with cleared private markers and
+the separate input staging pass. In the 60-step run, each sender issues
+two puts and the second is delivered first. The proxy cannot pass its
+threshold after just one delivery. The completed run uses the aggregate
+copy and satisfies both S7 layouts. At the 36-step cut, `compiled_at_cut`
+also feeds the slotted result to the actual compiled copy CTAs in either
+serial order. The tagged client distinguishes twelve inputs from stale
+77 and checks the final offsets. This is one schedule, without a
+race-freedom or all-prefix progress proof.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -103,7 +114,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py
