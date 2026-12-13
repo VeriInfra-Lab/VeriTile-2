@@ -71,6 +71,69 @@ theorem bounds :
 
 #axiomsClean bounds
 
+/-! A full 32-warp batch in which **both** allocation bounds hold. Each
+16-element row sums to 16, so aligning to 32 adds 16 at every broadcast.
+This checks all 512 arithmetic offsets, without asserting a machine run. -/
+section Full
+open VeriTile.Dist.Frontend.TritonExt.WarpPremise
+
+abbrev batchRoute : Route := ⟨16, 32, Bool.true⟩
+def ones (_ _ : Nat) := 1
+abbrev batch := initial 16 (batchRoute.outSplits ones 0)
+
+def broadcast : WarpPremiseOracle where
+  laneId := fun _ t _ => t % 32
+  shuffle := fun kind site _ step =>
+    match kind with
+    | .index => if site = 114 then 32 * ((step - 5 : Nat) : Int) + 16 else 0
+    | _ => 0
+
+private theorem onesPrefix (r : Nat) :
+    Route.exclScan (total 16 (batchRoute.outSplits ones 0)) r = 16 * r := by
+  induction r with
+  | zero => rfl
+  | succ r ih =>
+    rw [Route.exclScan, ih, Nat.mul_succ]
+    rfl
+
+private theorem value (k : Nat) (hk : k ≤ 32) (l : Fin 32) :
+    rows 32 broadcast 114 5 batch k l =
+      16 * ((l.val + 1 : Nat) : Int) + 16 * (min k (l.val + 1) : Nat) := by
+  induction k with
+  | zero =>
+    simp only [rows, batch, initial, onesPrefix, Nat.cast_mul]
+    omega
+  | succ k ih =>
+    rw [rows, dif_pos (by omega : k < 32)]
+    simp only [shift, majorAlignShflStep, if_true]
+    rw [ih (by omega)]
+    simp only [broadcast, if_true, alignRowEnd, Nat.cast_ofNat]
+    split <;> omega
+
+theorem full_valid : Valid 32 broadcast 114 5 batch 32 := by
+  refine { count := le_rfl, range := ?_, index := ?_ }
+  · intro k hk l
+    rw [value k hk.le]
+    unfold VeriTile.Bench.AllToAllVdev2DOffset.ScanI32.FitsI32
+    omega
+  · intro k hk _ l
+    rw [value k hk.le]
+    simp only [broadcast, if_true]
+    omega
+
+theorem full_offsets :
+    outputFits 32 16 ∧ partialFits 32 16 ∧
+    ∀ j < 512, offset (rows 32 broadcast 114 5 batch 32) 16 (batchRoute.outSplits ones 0) j =
+      (batchRoute.localOffSpec 32 ones 0 j : Int) := by
+  rw [outputFits_iff 32 16 (by decide), partialFits_iff]
+  exact ⟨by decide, by decide, fun j h =>
+    offset_eq_localOffSpec (A := 32) batchRoute ones 0 (by decide) (by decide) full_valid j h⟩
+
+#axiomsClean full_valid
+#axiomsClean full_offsets
+#print_trust_assumptions full_offsets
+end Full
+
 section Launch
 open VeriTile.Dist
 open VeriTile.Bench.AllToAllVdev2DOffset
