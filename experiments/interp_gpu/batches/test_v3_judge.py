@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from gpurun import run, timing
 from interp import tensorfile
 from test_v3_batches import batch, runtime
