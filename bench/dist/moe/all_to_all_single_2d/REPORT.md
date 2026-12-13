@@ -100,6 +100,23 @@ serial order. The tagged client distinguishes twelve inputs from stale
 77 and checks the final offsets. This is one schedule, without a
 race-freedom or all-prefix progress proof.
 
+### Two-call obstruction at own-rank reach
+
+In the [reuse client](../../../../tests/lean/dist/D1ReuseCut.lean),
+`exit_needs_system` shows that an HB path out of a reader's rank
+for its global cell would require a CUDA system-scope acquire in the
+history. Its presence alone would not suffice. `reuse_gap` completes
+the signed two-rank first launch in 78 steps. An extended launch has
+that same history prefix and eight more steps through the first peer
+delivery of the next call. Both first-call host barriers remain admitted.
+Rank 0 reads receive slot 4 at history position 48. The peer delivery at
+85 changes 11 to 77. There is no such acquire, no HB from 48 to 85 and
+a checked DataRace despite chronological order. This is a counterexample
+to deriving that edge from the existing handoffs. It does not run the
+whole second call or establish hardware behavior. The existing §5.9
+stream-join dependency remains visible in the trust report. No new
+assumption or automatic repair is introduced.
+
 ## Reproduction and scope
 
 From the repository root run:
@@ -114,7 +131,7 @@ lake build bench.dist.moe.all_to_all_single_2d.Kernels \
   bench.dist.moe.all_to_all_single_2d.Proofs.TwoCallReuse \
   bench.dist.moe.all_to_all_single_2d.Proofs.Negatives \
   bench.dist.moe.all_to_all_single_2d.Contract \
-  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow
+  tests.lean.dist.D1AllToAllSingle2D tests.lean.dist.D1Grid tests.lean.dist.D1CopyGrid tests.lean.dist.D1Narrow tests.lean.dist.D1ReuseCut
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_counting_edges.py
 python3 -B scripts/check_ledger_summary.py
