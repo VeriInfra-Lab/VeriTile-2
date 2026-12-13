@@ -6,7 +6,7 @@ import tests.lean.dist.ScopeCheckTutorial01
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! E.2 (#265). The seven operators in the E.1 draft are proposals. Separate
+/-! E.2 (#265). The eight operators in the E.1 draft are proposals. Separate
 output and scope failures from source restrictions and admission failures. -/
 namespace VeriTile.Tests.DistEvalMutants
 open VeriTile.Dist VeriTile.Dist.Explore VeriTile.Dist.Eval VeriTile.Dist.Eval.Queue
