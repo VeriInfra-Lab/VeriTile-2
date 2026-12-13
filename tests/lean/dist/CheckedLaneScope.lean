@@ -1343,7 +1343,7 @@ source `__syncthreads()`. Other readings still see the region's CTA work. -/
 
 /-- Test only: elaborate as the procedure adapter does after the checked walk
 (the internal option is not registered, so a source cannot set it). -/
-elab "after_checked_scope% " t:term : term <= expected =>
+elab "after_checked_scope%" t:term : term <= expected =>
   Lean.withOptions (·.setBool `tritonDist.checkedExitMarker Bool.true) (Lean.Elab.Term.elabTerm t expected)
 
 -- Accepted: the marker as the walk emits it, then a thread-0 implicit region
