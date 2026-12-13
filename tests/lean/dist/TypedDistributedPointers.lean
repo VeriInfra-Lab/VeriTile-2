@@ -178,6 +178,97 @@ run_cmd do
   let binding ← `(tritonStmt| later : tl.constexpr = 4)
   let _ ← liftMacroM <| RawPython.prepareConstants [] [call, binding]
 
+-- #1534 §5 item 4 (D3 L126-L135): in a body without a peer address, a plain
+-- alias of a pointer parameter is that pointer, also after the parameter's
+-- own name is rebound (D3 L131, L133).
+private def plainAbi : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32), ("other", .i32)]
+
+private def plainAlias (src dst other : RegionName) : Body := with_triton_signature plainAbi in triton {
+  r = dl.rank()
+  pid = tl.program_id(0)
+  x = src
+  y = other
+  other = dst + 1
+  tl.store(other + pid, tl.load(x + pid) + tl.load(y + pid))
+}
+
+/-- The alias elaborates as its zero element-offset spelling. -/
+theorem plainAliasZero (src dst other : RegionName) : plainAlias src dst other =
+    (with_triton_signature plainAbi in triton {
+      r = dl.rank()
+      pid = tl.program_id(0)
+      x = src + 0
+      y = other + 0
+      other = dst + 1
+      tl.store(other + pid, tl.load(x + pid) + tl.load(y + pid))
+    } : Body) := rfl
+
+-- An alias of a scalar stays a scalar.
+/-- error: tl.load pointer: dtype mismatch -/
+#guard_msgs in
+example (src dst other : RegionName) : Body := with_triton_signature plainAbi in triton {
+  r = dl.rank()
+  pid = tl.program_id(0)
+  c = pid
+  tl.store(dst + pid, tl.load(c + pid))
+}
+
+-- A pointer parameter's name rebound to a value is no longer that pointer:
+-- `x = g` after `g = tl.load(f + pid)` elaborates as without the alias
+-- adapter, whose rewrite the parenthesized spelling never matches.
+private def shadowAbi : CallSignature where
+  pointers := [("f", .i32), ("g", .i32)]
+
+theorem shadowedAlias (f g : RegionName) :
+    (with_triton_signature shadowAbi in triton {
+      r = dl.rank()
+      pid = tl.program_id(0)
+      g = tl.load(f + pid)
+      x = g
+      tl.store(f + pid, x)
+    } : Body) =
+    (with_triton_signature shadowAbi in triton {
+      r = dl.rank()
+      pid = tl.program_id(0)
+      g = tl.load(f + pid)
+      x = (g)
+      tl.store(f + pid, x)
+    } : Body) := rfl
+
+#axiomsClean plainAliasZero
+#axiomsClean shadowedAlias
+-- #1534 refusal 3 (D3 L281-L286, non-repair N1): `alias + n - 1` over a
+-- product with the rank count is refused, since a Nat lowering would stop at
+-- `alias + 0` where Triton reads `alias - 1`. The int32 cast of `n` wraps only
+-- the operand: the `- 1` is unbounded Int and the offset is clamped to Nat, so
+-- this matches Triton only for 1 <= n < 2^31 (at `n = 0` it reads `a + 0`).
+private def countAbi : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32)]
+  constexpr := ["E"]
+
+private def countCast (src dst : RegionName) (E : Nat) : Body := with_triton_signature countAbi in triton {
+  n = dl.num_ranks() * E
+  a = src + n
+  tl.store(dst, tl.load(a + (tl.cast(n, tl.int32) - 1)))
+}
+
+/-- error: TritonDist: compound program-index subtraction requires an explicit signed cast -/
+#guard_msgs in
+example (src dst : RegionName) (E : Nat) : Body := with_triton_signature countAbi in triton {
+  n = dl.num_ranks() * E
+  a = src + n
+  tl.store(dst, tl.load(a + n - 1))
+}
+
+/-- error: TritonDist: signed program-index type is undetermined after arithmetic or rebinding -/
+#guard_msgs in
+example (src dst : RegionName) (E : Nat) : Body := with_triton_signature countAbi in triton {
+  n = dl.num_ranks() * E
+  a = src + n
+  tl.store(dst, tl.load(a + (n - 1)))
+}
+
 #axiomsClean aliasReadback
 #axiomsClean peerOffsetReadback
 #axiomsClean tokenAndPeer

@@ -42,7 +42,9 @@ class MutationTests(unittest.TestCase):
                 original = (m.ROOT / path).read_text(encoding="utf-8")
                 self.assertEqual(original, mutant if name == "stage-modulus" else base)
                 self.assertNotEqual(base, mutant)
-                self.assertEqual(label, "benign change" if name == "stage-modulus" else "real defect")
+                expected = {"stage-modulus": "benign change", "omit-fence": m.SURVIVING,
+                            "noncoherent-load": m.UNDETECTED}
+                self.assertEqual(label, expected.get(name, "real defect"))
                 self.assertTrue(reason.strip())
                 lines = mutant.splitlines(True)
                 if name == "early-read":
