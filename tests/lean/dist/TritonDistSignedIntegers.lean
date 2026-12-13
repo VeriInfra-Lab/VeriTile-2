@@ -2,6 +2,7 @@
 -- Licence: MIT
 -- Changes: transcribed to Lean, extracting the signed sentinel and tile cursor with a four-program stride; T01 kernel copied with its guarded subtraction written as signed int32
 import VeriTile.Dist.Frontend.TritonDist.Segments
+import VeriTile.Dist.Frontend.TritonDist.GridStep
 import VeriTile.Triton.DSL.CallSignature
 import VeriTile.Interp.Reflect
 import VeriTile.Interp.Exec
@@ -971,5 +972,162 @@ example (WORLD_SIZE : Nat) : Body := triton {
   }
   r = dl.rank()
 }
+
+/-! ## #1534: Guarded grid step (D3 L220, repaired DeepEP dispatch)
+
+`for idx in range(pid - 1, splits_per_node, num_pid - 1)` runs only in the `pid != 0` arm.
+The step is Triton's int32 `num_pid - 1`. The front end emits `if num_pid > 1:` around this
+loop only and reads the step as uint32; `GridStep.guard_of_branch` derives the guard from the
+branch condition and `pid < num_pid`, so no launch is excluded and no premise is added. -/
+
+private def gridSource : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  c = 0
+  if pid == 0 { c = 100 } else {
+    for node in range(2) {
+      for idx in range(pid - 1, 8, num_pid - 1) {
+        c = c + 1
+        last = idx
+      }
+    }
+  }
+  r = dl.rank()
+}
+
+private def gridExpected : ComputeKernel := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  c = 0
+  if pid == 0 { c = 100 } else {
+    for node in range(2) {
+      if num_pid > 1 {
+        for idx in range(tl.cast(tl.cast(pid, tl.int32) - $((1 : Int)), tl.int32), 8,
+            tl.cast(tl.cast(tl.cast(num_pid, tl.int32) - $((1 : Int)), tl.int32), tl.uint32)) {
+          c = c + 1
+          last = idx
+        }
+      }
+    }
+  }
+}
+
+/-- The actual first code segment of the distributed quotation. -/
+theorem grid_step_compiled : (gridSource.nodes.head?.bind fun
+    | .code ss => some ss
+    | _ => none) = some gridExpected.toAlgKernel.body := rfl
+
+/-- The generated guard and step are the ones `GridStep.guarded_eq` and `GridStep.step_eq` describe. -/
+theorem grid_step_terms :
+    (match gridSource.nodes with
+     | .code [_, _, _, .ifThenElse _ _ [.forRangeDyn _ _ _ _ [.ifThen g [.forRangeInt _ _ _ st _]]]] :: _ =>
+       some (g, st)
+     | _ => none) = some (GridStep.guard "num_pid", GridStep.step "num_pid") := rfl
+
+#print axioms grid_step_compiled
+#print axioms grid_step_terms
+reflect_kernel gridExpected
+
+private def gridRun (pid num : Nat) : Option (Float × Option Int) := do
+  let initial : State Float := {
+    init := fun _ _ => .mk .int 0
+    pids := fun ax => if ax = 0 then pid else 0
+    numPids := fun ax => if ax = 0 then num else 1
+    undef := fun d _ _ => VeriTile.Triton.FP.Structural.defaultValue d }
+  let final ← interp Binary64.algebra gridExpected.mirror initial
+  return ((← final.getReg .real [] "c") (), (final.getReg .int [] "last").map (· ()))
+
+-- Three CTAs: CTA 1 pushes 0, 2, 4, 6 and CTA 2 pushes 1, 3, 5, 7, on each of the two nodes.
+#guard gridRun 1 3 == some (8, some 6)
+#guard gridRun 2 3 == some (8, some 7)
+-- Two CTAs: CTA 1 pushes every index.
+#guard gridRun 1 2 == some (16, some 7)
+-- One CTA: only `pid == 0` runs, so no index is pushed (the D3 1-CTA finding).
+#guard gridRun 0 1 == some (100, none)
+
+-- Reverse control 1: a signed step outside a `pid != 0` arm keeps the base refusal.
+/-- error: nat expression: dtype mismatch -/
+#guard_msgs in
+example : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  for idx in range(pid, 8, num_pid - 1) { t = idx }
+  r = dl.rank()
+}
+
+-- Reverse control 2: the first arm of `if pid == 0` does not give `pid != 0`.
+/-- error: nat expression: dtype mismatch -/
+#guard_msgs in
+example : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  if pid == 0 {
+    for idx in range(pid, 8, num_pid - 1) { t = idx }
+  } else { t = 0 }
+  r = dl.rank()
+}
+
+-- Reverse control 3: a step that `pid != 0` does not make positive (`num_pid - 2`).
+/-- error: nat expression: dtype mismatch -/
+#guard_msgs in
+example : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  if pid == 0 { t = 0 } else {
+    for idx in range(pid, 8, num_pid - 2) { t = idx }
+  }
+  r = dl.rank()
+}
+
+-- Reverse control 4: `pid != 1` does not give `num_pid > 1`.
+/-- error: nat expression: dtype mismatch -/
+#guard_msgs in
+example : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  if pid == 1 { t = 0 } else {
+    for idx in range(pid, 8, num_pid - 1) { t = idx }
+  }
+  r = dl.rank()
+}
+
+-- Reverse control 5: a program id of another axis.
+/-- error: nat expression: dtype mismatch -/
+#guard_msgs in
+example : Body := triton {
+  pid = tl.program_id(1)
+  num_pid = tl.num_programs(0)
+  if pid == 0 { t = 0 } else {
+    for idx in range(pid, 8, num_pid - 1) { t = idx }
+  }
+  r = dl.rank()
+}
+
+-- Reverse control 6: `num_pid` rebound in the arm is no longer the grid size.
+/-- error: TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands -/
+#guard_msgs in
+example (m : Nat) : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  if pid == 0 { t = 0 } else {
+    num_pid = m
+    for idx in range(pid, 8, num_pid - 1) { t = idx }
+  }
+  r = dl.rank()
+}
+
+-- The first arm of `if pid != 0` is accepted with the same guard.
+example : Body := triton {
+  pid = tl.program_id(0)
+  num_pid = tl.num_programs(0)
+  if pid != 0 {
+    for idx in range(pid - 1, 8, num_pid - 1) { t = idx }
+  }
+  r = dl.rank()
+}
+
+#print axioms GridStep.guard_of_branch
+#print axioms GridStep.guarded_eq
+#print axioms GridStep.step_eq
 
 end VeriTile.Tests.TritonDistSignedIntegers
