@@ -1,0 +1,60 @@
+{
+  "protocol": 1,
+  "batch_id": "v3-timing-001",
+  "mode": "timing",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "triton"
+  },
+  "timeout_s": 600,
+  "tests": [
+    {
+      "id": "V3.1/normal",
+      "frontend": "triton",
+      "launch": {
+        "num_warps": 4,
+        "B": 256,
+        "exp_roundtrip": "fp16",
+        "grid": [
+          256
+        ],
+        "M": 256
+      },
+      "inputs": [
+        {
+          "name": "xReg",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            256
+          ],
+          "gen": {
+            "seed": 3110,
+            "class": "normal"
+          },
+          "sha256": "b785196414c9184501930b66223a6fd17f7312e3d13025c24e2148c0c26dba73"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "yReg",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "repeats": 51,
+      "pair": {
+        "original": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::original",
+        "candidate": "experiments/interp_gpu/batches/v3-agree-001/softmax.py::candidate"
+      },
+      "warmup": 10
+    }
+  ]
+}
