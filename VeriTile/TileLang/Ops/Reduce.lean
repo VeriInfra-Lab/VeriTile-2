@@ -369,15 +369,37 @@ private def boolOperand (default : Bool) : Option Value → Except String Bool
   | some (.boolean b) => .ok b
   | some _ => .error "expected a boolean literal"
 
-/-- A fill value: an integer literal, possibly negated, in the buffer's dtype. -/
+/-- Maximum finite integer magnitude accepted by TVM `0215a96c` `FloatImm` (`src/ir/expr.cc:100-145`,
+`src/support/limits.h:28-46`) for each floating dtype.
+Note: TVM `0215a96c` `src/support/limits.h:32` writes `kMaxBFloat16 = 3.895313892515354759047080037148786688e38`
+(missing a `3` relative to IEEE bfloat16 max finite `(2^8 - 1) * 2^120 ≈ 3.38953e38`); on integer
+literals `tvm_ffi` already bounds inputs to `[-2^63, 2^63)`, where both agree identically. -/
+private def floatFillMax : FloatDType → Int
+  | .fp16 => 65504
+  | .bf16 => 338953138925153547590470800371487866880
+  | .fp32 | .real => 340282346638528859811704183484516925440
+  | .f8e4 => 448
+  | .f8e5 => 57344
+
+/-- A fill value: an integer literal, possibly negated, in the buffer's dtype and range.
+At pinned TileLang `35850c06` + TVM `0215a96c`, `tvm_ffi` rejects any Python `int` outside
+`[-2^63, 2^63)` (`OverflowError` before `Fill` runs), `IntImm` rejects int32 literals outside
+`[-2^31, 2^31)`, and `FloatImm` rejects float literals whose magnitude exceeds the dtype's
+finite maximum (`src/ir/expr.cc:70-145`, `src/support/limits.h:28-46`). -/
 private def fillValue (dst : Expr.Region) (v : Option Value) : Except String MemCell := do
   let i : Int ← match v with
     | some (.integer n) => pure (n : Int)
     | some (.neg (.integer n)) => pure (-(n : Int))
     -- shortcut: decimal and computed fill values do not resolve yet; add them with a client that needs them
     | _ => throw "fill value must be an integer literal"
+  unless -9223372036854775808 ≤ i && i < 9223372036854775808 do
+    throw "fill value outside the int64 range"
   match floatDType? dst.dtype, dst.dtype with
-  | some f, _ => return floatCell f (some (i : ℝ))
+  | some f, _ =>
+    let bound := floatFillMax f
+    unless -bound ≤ i && i ≤ bound do
+      throw "fill value outside the float dtype range"
+    return floatCell f (some (i : ℝ))
   | none, .int =>
     -- the pinned `Fill` casts the literal to int32 and the constant fold raises out of range (#99)
     unless dst.int64 || (-2147483648 ≤ i && i < 2147483648) do
