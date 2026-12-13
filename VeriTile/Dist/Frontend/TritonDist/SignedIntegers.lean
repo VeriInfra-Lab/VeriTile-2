@@ -241,6 +241,25 @@ private partial def syntaxType (ty : Expr) : MetaM Bool := do
   if ty.isAppOf ``List || ty.isAppOf ``Option then return ← syntaxType ty.getAppArgs[0]!
   return Bool.false
 
+/-- The scalar `(a + k) - 1` with a literal `k ≥ 1`: the natural numerator of the core
+`tl.cdiv(a, k)` expansion (`expandCdiv`), as in the pinned transpose helper (#1534, D3).
+It never truncates (`CdivNumerator.eval_numerator`). Every other shape keeps the refusal. -/
+private def cdivNumerator (term : Expr) : MetaM Bool := do
+  let args := term.getAppArgs
+  unless args.size == 8 do return Bool.false
+  unless (← whnf args[5]!).isConstOf ``VeriTile.Triton.Broadcast.nil do return Bool.false
+  let sum ← whnf args[6]!
+  let one ← whnf args[7]!
+  unless sum.isAppOfArity ``VeriTile.Triton.Op.add 8 && one.isAppOfArity ``VeriTile.Triton.Op.constNat 1 do
+    return Bool.false
+  let sumArgs := sum.getAppArgs
+  unless (← whnf sumArgs[5]!).isConstOf ``VeriTile.Triton.Broadcast.nil do return Bool.false
+  let k ← whnf sumArgs[7]!
+  unless k.isAppOfArity ``VeriTile.Triton.Op.constNat 1 do return Bool.false
+  let some k ← getNatValue? (← whnf k.appArg!) | return Bool.false
+  let some one ← getNatValue? (← whnf one.appArg!) | return Bool.false
+  return 1 ≤ k && one == 1
+
 /-- Inspect the projected algorithm statements, including masks, offsets and
 control bodies, after inference has chosen the actual subtraction dtype. -/
 partial def rejectNaturalSub (e : Expr) : TermElabM Unit := do
@@ -248,7 +267,9 @@ partial def rejectNaturalSub (e : Expr) : TermElabM Unit := do
   let term ← whnf e
   if term.isAppOf ``VeriTile.Triton.Op.sub &&
       (← whnf term.getAppArgs[0]!).isConstOf ``VeriTile.Triton.TileDType.nat then
-    throwError "TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands"
+    -- Inspected only for a natural subtraction (`←` in a condition runs unconditionally).
+    unless ← cdivNumerator term do
+      throwError "TritonDist: natural-number subtraction in distributed code can truncate negative results; use explicit signed operands"
   for arg in term.getAppArgs do rejectNaturalSub arg
 
 private def negative (dst : Ident) (magnitude : Nat) : TermElabM Syntax := do
