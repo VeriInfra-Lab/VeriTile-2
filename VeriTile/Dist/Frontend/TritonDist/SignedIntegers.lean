@@ -457,7 +457,7 @@ private partial def lower (facts : Facts) (s : Syntax) : TermElabM (Syntax × Fa
   next := forgetGrid next (allWrites s)
   -- #1534 (D3 L220): `for i in range(a, b, n - 1)` with `n = tl.num_programs(k)` where a program
   -- id of axis `k` is nonzero. The signed step is read as uint32 under a generated `n > 1`, which
-  -- `gridStep_guard` derives from the branch condition and `pid < num_programs`. A signed step
+  -- `GridStep.guard_of_branch` derives from the branch condition and `pid < num_programs`. A signed step
   -- elsewhere keeps the base refusal (`nat expression: dtype mismatch`).
   if let `(tritonStmt| for $_:ident in range($_:tritonExpr, $_:tritonExpr, $step:tritonExpr) { $_:tritonStmt* }) := s then
     if let some n := gridStep? inner step then
