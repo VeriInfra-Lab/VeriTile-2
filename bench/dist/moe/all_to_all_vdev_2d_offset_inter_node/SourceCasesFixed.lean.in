@@ -30,6 +30,9 @@ def transposeBinding : Binding where
   source := transposeSource
   signature := transposeSignature
 
+-- A13 reading 3 (#1476, C8 and C11; presented, not signed); Coverage allowlist in
+-- scripts/check_implicit_region_exceptions.py.
+set_option tritonDist.a13Reading3 true in
 def all_to_all_v_2d_inter_node_kernel
     (payloadType : SourceDType)
     (profiler_buf in_splits_offsets trans_in_splits_offsets recv_splits_offsets out_splits_offsets

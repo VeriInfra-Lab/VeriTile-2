@@ -442,5 +442,43 @@ class D5NonPersistentCounterCutTests(unittest.TestCase):
         )
 
 
+
+class Reading3CoverageTest(unittest.TestCase):
+    """A13 reading 3: the option is set only on the allowlisted declarations."""
+
+    def _root(self, extra_test=""):
+        root = Path(tempfile.mkdtemp())
+        on = f"set_option {mod.R3_OPTION} true in\n"
+        tests = ("namespace VeriTile.Tests.CheckedLaneScope\n"
+                 + "".join(f"{on}def {n} := ()\n" for n in ("r3EntryB", "r3EntryA", "r3GridExit"))
+                 + f"{on}/-- error: x -/\n#guard_msgs in\nexample := ()\n" * 14
+                 + extra_test + f"-- {mod.R3_MARKER}\nend VeriTile.Tests.CheckedLaneScope\n")
+        texts = {mod.R3_TESTS: tests,
+                 mod.D3_FIXED: ("namespace VeriTile.Bench.MoeAllToAllInterNode\n"
+                                f"{on}def all_to_all_v_2d_inter_node_kernel := ()\n"
+                                "end VeriTile.Bench.MoeAllToAllInterNode\n"),
+                 "scripts/check_implicit_region_exceptions.py": f"{mod.R3_OPTION} {mod.R3_MARKER}\n",
+                 "VeriTile/Dist/Frontend/TritonDist/Segments.lean": f"{mod.R3_OPTION} {mod.R3_MARKER}\n",
+                 "VeriTile/Dist/Frontend/TritonDist/CheckedLaneScope.lean": f"{mod.R3_OPTION}\n"}
+        for name, text in texts.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        return root, list(texts)
+
+    def test_allowlist_passes(self):
+        mod.check_reading3(*self._root())
+
+    def test_unlisted_declaration_refused(self):
+        root, files = self._root(f"set_option {mod.R3_OPTION} true in\ndef other := ()\n")
+        with self.assertRaises(ValueError):
+            mod.check_reading3(root, files)
+
+    def test_option_named_elsewhere_refused(self):
+        root, files = self._root()
+        (root / "Other.lean").write_text(mod.R3_OPTION)
+        with self.assertRaises(ValueError):
+            mod.check_reading3(root, files + ["Other.lean"])
+
+
 if __name__ == "__main__":
     unittest.main()
