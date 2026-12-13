@@ -238,6 +238,44 @@ The [public client](../../../../tests/lean/dist/Tutorial06FallbackBarrier.lean) 
 
 `k15CursorLaunch_barrier_hb`, `k15TwoRound_barrier_hb` and `k15TwoRoundLaunch_sound` are signed (owner, 2026-12-10, K-T06 follow-up, [#1208](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1208)/[#1259](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1259); witnesses `k15_oneRound_completes_concrete`, `k15_twoRound_completes_concrete`, `k15_twoRound_sound`). The two barrier statements speak only about complete runs, and the documented `2n`-word precondition appears in them only as four zeroed flag cells per rank (`FlagsInitZero`); the model does not check allocation extent. The host `n`-word allocation finding (item 3 above) and the public client stay gate-checked.
 
+## All final CTAs at one BF16 word per shard (#1536, stage 1, unsigned)
+
+The [source checker](check_sources.py) records the calls made by the pinned
+final dispatch and its two wrappers at source shape `(2, 1)` and destination
+shape `(1, 1)`, for both node offsets. K13 launches one 256×64 tile and K14
+launches sixteen CTAs. The checker substitutes a launch recorder for the GPU
+and rejects a doubled TMA grid and a one-CTA fallback.
+
+[FullHost.Expanded.launch](Proofs/FullHostMasked.lean) retains the four active
+PID-0 paths of `FullHost.launch false` and adds PIDs 1–15 on each rank, with
+scheduler tags 19–33 to avoid the K11 threads and control agents. Every new
+CTA acquires its rank's stream marker before running the same quoted K14
+program at its source PID. The loop has zero iterations, so we use an empty
+read footprint. `flat_idle` and `masked_run` prove unchanged memory for every
+input, and `masked_writes` proves the empty write set. K13 continues to use
+`FullHost.launch true`.
+
+[FullHostGrid](Proofs/FullHostGrid.lean) proves `full_judgment` and `full_s7`
+for the extended final K14 launch. The two local K14 reductions still execute
+only PID 0 of their respective 15- and 16-CTA grids. All prefixes are race-free and fault-free and
+can complete. Every completion writes the four BF16 results and resets all
+eight reused flags. Exact S7 requires finite decoding and exact local and
+node prefixes. Projection drops only the new CTA choices, reindexes transfer
+tickets and preserves happens-before. Lifting a completion then draining
+the remaining readers gives a completion from each prefix. `all_fired`
+locates each added acquire and its subsequent segment in every completed
+history. These results retain the fixed two-node, two-ranks-per-node model
+and its synthetic stream markers. Arbitrary shards from host start remain
+stage 2.
+
+The [client](../../../../tests/lean/dist/Tutorial06FullHostGrid.lean)
+checks all nonzero PIDs, a completion with physical output ten on each
+rank, and a control where replacing PID 15 by PID 0 exposes a write.
+`#axiomsClean` passes and `#print_trust_assumptions` reports `none` for
+`full_sound`, `full_drf`, `full_no_fault`, `full_deadlock_free`,
+`full_completes`, `full_judgment`, `full_s7`, `all_fired` and all three
+client theorems.
+
 ## Single-scheduler full-host proof and full-transcription negative counterexamples (#160)
 
 To discharge the two stronger obligations moved from `#721` into `#160`, [FullHost.lean](Proofs/FullHost.lean), [FullHostInv.lean](Proofs/FullHostInv.lean), [FullHostStep.lean](Proofs/FullHostStep.lean), and [FullHostDRF.lean](Proofs/FullHostDRF.lean) place the entire four-PE, one-word-per-shard T06 execution into one `Launch Nat` (`FullHost.launch tma w`) over arbitrary scheduler interleavings:
