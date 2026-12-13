@@ -7,7 +7,7 @@ import VeriTile.TileLang.DSL.Accepted
 of its pinned signature (`tileSignature?`). The operands stay source values. A parameter the
 source leaves out is `none`: its pinned default is part of the contract, whose meaning the A5
 tickets supply. `T.annotate_layout` and `T.use_swizzle` elaborate the same way and are marked
-erasable; the theorem that erasing them preserves meaning is A5.8's (#102).
+erasable. Erasing `T.annotate_layout` as a skip is A5.8's (#102); what `T.use_swizzle` means is #1551.
 `T.alloc_reducer` is an allocation, not a call here: `Program.allocations` reads it (#1323). -/
 namespace VeriTile.TileLang
 open Lean
@@ -19,7 +19,8 @@ structure TileOpCall where
   operands : List (Name × Option Value)
   deriving Repr, BEq, Inhabited
 
-/-- `T.annotate_layout` and `T.use_swizzle` only guide layout and scheduling. -/
+/-- The calls marked for erasure: `T.annotate_layout` (A5.8, #102) and `T.use_swizzle`, whose
+meaning is #1551 (it rasterizes the block grid, so it is not known to be a skip). -/
 def TileOpCall.erasable (c : TileOpCall) : Bool :=
   [`T.annotate_layout, `T.use_swizzle].contains c.contract
 
