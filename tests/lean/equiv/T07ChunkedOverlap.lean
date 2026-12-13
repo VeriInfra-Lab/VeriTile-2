@@ -9,13 +9,16 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
    (`VeriTile.Staging.Equiv.EquivLibSpec`, signed in #244/#1565) into the generalized
    multi-producer / `.shmem`-wait `ChunkedMulti.MultiLayout` (`VeriTile.Equiv.ChunkedMulti`),
    with literal `Launch Nat` equality and concrete witness on `Chunked.Example.layout`.
-2. Direct link from Tutorial 07 (`bench.equiv.ag_gemm_overlap.T07ChunkedLink`) to
-   `ChunkedMulti.MultiLayout.overlap` on the 4-rank (`2 × 2` multi-node, 3 concurrent remote
-   producers) nonzero FP16 fixture for both `.eq` and `.ge` `.shmem` waits, both `.global` and
-   `.ownRank` reach, exact agreement with full `t07Launch` and signed S7.1 `allGatherGemm`
-   (`C[0][128, 0] = 66`), and negative controls (dropped `.shmem` wait → `DataRace` + stale
-   `3575 ≠ 66` + `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed `.atomic .sys`/`.shmem`
-   family → `¬ Valid`). -/
+2. Interface-level link from Tutorial 07's geometry, addresses, initial state, and S7.1
+   output definitions (`bench.equiv.ag_gemm_overlap.T07ChunkedLink`) to
+   `ChunkedMulti.MultiLayout.overlap` on the 4-rank (`2 × 2` multi-node, 3 concurrent
+   modelled remote producers and a single receiver CTA) nonzero FP16 fixture for both `.eq`
+   and `.ge` `.shmem` waits, both `.global` and `.ownRank` reach, output agreement with full
+   `t07Launch` and signed S7.1 `allGatherGemm` (`C[0][128, 0] = 66`) on the remote-shard
+   output slice (not K17/K18/relay control flow, multi-CTA tile splitting, or host launch),
+   and negative controls (dropped `.shmem` wait → `DataRace` + stale `3575 ≠ 66` +
+   `¬ DistEquiv`; `waitVal = 0`, flag aliasing, and mixed `.atomic .sys`/`.shmem` family →
+   `¬ Valid`). -/
 
 namespace VeriTile.Tests.Equiv.T07ChunkedOverlap
 open VeriTile VeriTile.Triton VeriTile.Dist VeriTile.Equiv
