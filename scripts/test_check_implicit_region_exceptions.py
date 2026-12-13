@@ -451,7 +451,7 @@ class Reading3CoverageTest(unittest.TestCase):
         on = f"set_option {mod.R3_OPTION} true in\n"
         tests = ("namespace VeriTile.Tests.CheckedLaneScope\n"
                  + "".join(f"{on}def {n} := ()\n" for n in ("r3EntryB", "r3EntryA", "r3GridExit", "r3GridExitAfterIf"))
-                 + f"{on}/-- error: x -/\n#guard_msgs in\nexample := ()\n" * 14
+                 + f"{on}/-- error: x -/\n#guard_msgs in\nexample := ()\n" * 15
                  + extra_test + f"-- {mod.R3_MARKER}\nend VeriTile.Tests.CheckedLaneScope\n")
         texts = {mod.R3_TESTS: tests,
                  mod.D3_FIXED: ("namespace VeriTile.Bench.MoeAllToAllInterNode\n"
