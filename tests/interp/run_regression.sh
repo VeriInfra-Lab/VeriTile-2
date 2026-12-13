@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 lake build veritile-run
+python3 -B tests/interp/test_seq_full.py
 runner=.lake/build/bin/veritile-run
 fixtures=tests/interp/fixtures
 work=$(mktemp -d)
