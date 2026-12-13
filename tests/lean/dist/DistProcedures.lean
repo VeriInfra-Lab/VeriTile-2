@@ -104,6 +104,48 @@ example (p : RegionName) (enabled : Bool) : Body :=
     fill_lanes(p, w if r == 0 else r, enabled=enabled)
   }
 
+-- #1534 §5 item 3 (D3 L156, L256, the shared transpose): inlining keeps the
+-- keyword names `mask=` and `other=` of `tl.load`/`tl.store`; only the
+-- callee's locals are renamed, here also one named `mask`.
+private def copySig : CallSignature where
+  pointers := [("src", .i32), ("dst", .i32)]
+  scalars := [("n", .integer)]
+
+private def maskedCopy : SourceProcedure := with_dist_source in
+  with_triton_params (src,dst,n) constexpr_args [] in triton {
+    offs = tl.arange(0, 4)
+    mask = offs < n
+    val = tl.load(src + offs, mask=mask, other=0)
+    tl.store(dst + offs, val, mask=mask)
+  }
+
+private def copyBinding : Binding := { source := maskedCopy, signature := copySig }
+private def tables : CallSignature := {pointers := [("x", .i32), ("y", .i32)]}
+
+private def maskedCopyCall (x y : RegionName) : Body :=
+  with_dist_procedures [masked_copy := copyBinding] in
+  with_triton_signature tables in triton {
+    w = dl.num_ranks()
+    masked_copy(x, y, w)
+  }
+
+-- A keyword value is still source: an unbound name there is refused.
+private def unboundMask : SourceProcedure := with_dist_source in
+  with_triton_params (src,dst,n) constexpr_args [] in triton {
+    offs = tl.arange(0, 4)
+    val = tl.load(src + offs, mask=stray, other=0)
+    tl.store(dst + offs, val)
+  }
+
+/-- error: distributed source references an unbound name: stray -/
+#guard_msgs in
+example (x y : RegionName) : Body :=
+  with_dist_procedures [masked_copy := { source := unboundMask, signature := copySig }] in
+  with_triton_signature tables in triton {
+    w = dl.num_ranks()
+    masked_copy(x, y, w)
+  }
+
 private def cta : Cta := ⟨0, [0]⟩
 private def args (lane : Nat) : LaunchArgs where
   agent := .thread cta 0 lane

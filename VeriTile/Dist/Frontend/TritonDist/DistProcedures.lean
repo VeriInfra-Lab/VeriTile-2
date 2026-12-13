@@ -77,8 +77,16 @@ private def parseSource (raw : String) : TermElabM (Array Statement) := do
 private def simple (name : Name) : Bool :=
   name.isStr && name.getPrefix.isAnonymous && !(["tl","triton","True","False","None"].contains name.toString)
 
+/-- A keyword argument's name (`mask=` of `tl.load`, `axis=`) is neither a
+binding nor a use: only its value is source text. -/
+private def keywordValue? (raw : Syntax) : Option Syntax :=
+  match raw with
+  | `(statementJitArgument| $_:ident = $v:tritonExpr) | `(tritonKwarg| $_:ident = $v:tritonExpr)
+  | `(tritonMemKwarg| $_:ident = $v:tritonExpr) | `(tritonReduceKwarg| $_:ident = $v:tritonExpr) => some v.raw
+  | _ => none
+
 private partial def writes (raw : Syntax) : List Name :=
-  if let `(statementJitArgument| $_:ident = $v:tritonExpr) := raw then writes v.raw else
+  if let some v := keywordValue? raw then writes v else
   if raw.isOfKind choiceKind then writes raw[0]! else
   let loop := if raw.getNumArgs > 1 && raw[0].isAtom && raw[1].isIdent &&
     ["for","tl.for"].contains raw[0].getAtomVal.trimAscii.toString then [raw[1].getId] else []
@@ -201,8 +209,8 @@ private def actuals (proc : Loaded) (args : Array Argument) :
   return out
 
 private partial def substitute (mapping : List (Name × Operand)) (raw : Syntax) : Syntax :=
-  if let `(statementJitArgument| $_:ident = $v:tritonExpr) := raw then
-    raw.setArg 2 (substitute mapping v.raw)
+  if let some v := keywordValue? raw then
+    raw.setArg 2 (substitute mapping v)
   else if let `(tritonExpr| $id:ident) := raw then
     (mapping.lookup id.getId.eraseMacroScopes).map (·.raw) |>.getD raw
   else if raw.isIdent then
@@ -263,8 +271,8 @@ private def name? (value : Operand) : Option Name :=
   | _ => none
 
 private partial def checkClosure (bound calls : List Name) (raw : Syntax) : TermElabM Unit := do
-  if let `(statementJitArgument| $_:ident = $v:tritonExpr) := raw then
-    return ← checkClosure bound calls v.raw
+  if let some v := keywordValue? raw then
+    return ← checkClosure bound calls v
   if raw.isOfKind choiceKind then return ← checkClosure bound calls raw[0]!
   -- Only a syntactic call head can name a bound procedure or the imported
   -- warp helper; its name is never a free scalar in the caller's namespace.
