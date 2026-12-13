@@ -22,7 +22,7 @@ CLAUSES = [
      "faa817200b242b02975f9e2a8e9a94efe61f2c743288081758ec3ae4d9d5d05d"),
     ("A13 reading 3 for lane-source paths (presented, not signed)",
      "**A13 reading 3 for lane-source paths (decision #1476, D3 refusals 1 and 4).**",
-     "0dc581a4b07076da42f1e97fd82e5b465edbd18d92264680ee8a2d8d7806c3da"),
+     "f00f87fd3ff31d1ac6f3b50457ebb32a10704e05e2a81514f6d716b1fb80ac6b"),
 ]
 
 
