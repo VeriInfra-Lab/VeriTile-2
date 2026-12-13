@@ -1,6 +1,7 @@
 import VeriTile.TileLang.Erase
 
-/-! Meaning of `T.use_swizzle` in a grid-level TileLang semantics (#1551, #102 Q4 (b)).
+/-! Unsigned (#1551, #102 Q4 (b)): meaning of `T.use_swizzle` in a grid-level TileLang semantics.
+All statements in this module are unsigned and await owner signature.
 
 Pinned TileLang sources at `tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`:
 * `tilelang/language/annotations.py:31-43`:
@@ -126,7 +127,7 @@ def ceilDiv (a b : Nat) : Nat :=
   (a + b - 1) / b
 
 /-- Exact transcription of `tl::rasterization2DRow<panelWidth>()`
-(`src/tl_templates/cuda/threadblock_swizzle.h:9-24`). -/
+(`src/tl_templates/cuda/threadblock_swizzle.h:11-27`). -/
 def rasterization2DRow (panelWidth : Nat) (g : GridDim) (b : BlockIdx) : BlockIdx :=
   let blockIdx := b.bx + b.by_ * g.gx
   let gridSize := g.gx * g.gy
@@ -144,7 +145,7 @@ def rasterization2DRow (panelWidth : Nat) (g : GridDim) (b : BlockIdx) : BlockId
   ⟨colIdx, rowIdx, b.bz⟩
 
 /-- Exact transcription of `tl::rasterization2DColumn<panelWidth>()`
-(`src/tl_templates/cuda/threadblock_swizzle.h:26-45`). -/
+(`src/tl_templates/cuda/threadblock_swizzle.h:29-45`). -/
 def rasterization2DColumn (panelWidth : Nat) (g : GridDim) (b : BlockIdx) : BlockIdx :=
   let blockIdx := b.bx + b.by_ * g.gx
   let gridSize := g.gx * g.gy
