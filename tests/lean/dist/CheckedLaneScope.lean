@@ -1333,4 +1333,92 @@ example (p q r g buf : RegionName) : Body :=
       tl.store(r, 2)
   }
 
+/-! A13 reading 3 (#1476, D3 repairs C8 and C11; owner list 18 items 1a, 1d, 1f).
+The reading is not implemented: these pin today's refusals. When it is, the target
+shape is accepted and each reverse control is re-pinned with the message of the
+check that refuses it. -/
+
+private def ctaFillSource : SourceProcedure := with_dist_source in
+  with_triton_params (w) constexpr_args [] in triton {
+    tl.store(w, 0)
+  }
+
+private def ctaFillBinding : Binding := {
+  source := ctaFillSource, signature := {pointers := [("w", .i64)]}, lane := Bool.false }
+
+-- Target shape of entry (b) with the one-`quiet` window (repaired D3 C8): the zeroing
+-- branch, then a `quiet` and a CTA barrier, then CTA work and a lane-source call.
+-- Refused today: the barrier after the `quiet` is an ordinary CTA barrier on a region path.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    n = dl.num_ranks()
+    pid = tl.program_id(0)
+    if pid == 0:
+      if t == 0:
+        for i in range(1 + n):
+          libshmem_device.signal_op(g + i, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+      libshmem_device.quiet()
+      __syncthreads()
+      tl.store(q, 1)
+      __syncthreads()
+      lanes(p)
+      __syncthreads()
+  }
+
+-- Reverse control R20: a CTA procedure call passed `g + 1`, derived from the
+-- signalled parameter, between the branch and its `quiet`.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding, cta_fill := ctaFillBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    cta_fill(g + 1)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Reverse control (item 1d): a data-dependent branch between the branch and its `quiet`.
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    v = ld(r)
+    if v > 0:
+      tl.store(q, 1)
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
+-- Reverse control (item 1d): an ordinary store by thread 0 between the `quiet` and the barrier.
+/-- error: TritonDist: implicit region requires a separating __syncthreads after CTA work -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    t = tid(0)
+    if t == 0:
+      libshmem_device.signal_op(g, 0, libshmem_device.NVSHMEM_SIGNAL_SET, 0)
+    libshmem_device.quiet()
+    if t == 0:
+      st(q, 1)
+    __syncthreads()
+    lanes(p)
+    __syncthreads()
+  }
+
 end VeriTile.Tests.CheckedLaneScope
