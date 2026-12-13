@@ -59,6 +59,13 @@ ALLOWLIST = {
         "generic T05 marker-edge lemma used by the K11 BarrierSpec proof; outside §5.9",
     ("bench/dist/tutorials/T05/Proofs/PhysicalHB.lean", "VeriTile.Bench.T05.Aligned.Physical.countingEdge",
      "unclassified"): "transport of an existing edge to the sync-mapped history; keeps its counter, makes no new edge",
+    # Coordinator decision on #1536 (2026-12-12), review on #1539.
+    (T06 + "Proofs/FullHostPadding.lean", "VeriTile.Bench.T06.FullHost.Expanded.Pad.count", "unclassified"):
+        "#1536 FullHost padding: transport of an existing edge through a strictly monotone history embedding; "
+        "same counter, events, comparison and reach; inserted occurrences are empty segments or rank-local "
+        "acquires (Passive.onlyAddsTo)",
+    (T06 + "Proofs/FullHostPadding.lean", "VeriTile.Bench.T06.FullHost.Expanded.Pad.direct", "unclassified"):
+        "#1536 FullHost padding: DirectHB disjunct-wise transport; the CountingEdge disjunct is Pad.count",
     # owner decision on #1377 (2026-12-10): all four allowed; the two generic transports are private
     (T04 + "Proofs/WholeCorrect.lean", "VeriTile.Bench.T04.WholeCorrect.counting_transfer", "unclassified"):
         "#1373, K6 whole/projection only: transport of an existing projection edge to the HistMatch-matched whole "
