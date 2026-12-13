@@ -22,6 +22,16 @@ def IndexStepI32 (o : WarpPremiseOracle) (site step : Nat) (src : Fin 32)
     (v : WarpVec Int) : Prop :=
   (∀ l, FitsI32 (v l)) → ∀ l : Fin 32, o.shuffle .index site l.val step = v src
 
+/-- Signed A16 indexed shuffle restricted to warp zero. Extend the vector
+periodically outside that warp, where this hypothesis makes no demands. -/
+theorem index_of_cuda {o : WarpPremiseOracle} {site step : Nat} {src : Fin 32}
+    {v : WarpVec Int}
+    (h : CudaShflSyncOracleStep 1 site step src
+      (fun t => v ⟨t % 32, Nat.mod_lt _ (by decide)⟩) o) :
+    IndexStepI32 o site step src v := by
+  intro _ l
+  simpa [Nat.mod_eq_of_lt src.isLt] using h 0 (by decide) l.val l.isLt
+
 /-- One row per tile. The second scan supplies the inclusive prefixes before padding. -/
 def total (width : Nat) (x : Nat → Nat) (r : Nat) : Nat :=
   Route.exclScan (fun c => x (r * width + c)) width
@@ -170,6 +180,29 @@ theorem partialFits_iff (height width : Nat) :
   · intro h k hk
     exact hk.trans_le h
 
+/-- Unsigned original-path arithmetic domain. At 32 rows and 16–32
+columns there is one full batch of row tiles. Both host allocations fit.
+The row prefixes and the local exclusive sums are still mathematical
+inputs. This does not assert a completed GPU or S4 execution. -/
+theorem one_batch (p : Route) (input : Nat → Nat → Nat) (d : Nat)
+    {A site first : Nat} {o : WarpPremiseOracle} (ha : 1 < A)
+    (hw : 16 ≤ p.M ∧ p.M ≤ 32)
+    (valid : Valid A o site first (initial p.M (p.outSplits input d)) 32) :
+    outputFits 32 p.M ∧ partialFits 32 p.M ∧
+    ∀ j < 32 * p.M, offset (rows A o site first (initial p.M (p.outSplits input d)) 32)
+      p.M (p.outSplits input d) j = (p.localOffSpec A input d j : Int) := by
+  rw [outputFits_iff _ _ (by omega), partialFits_iff]
+  have ht : tiles p.M = 1 := by unfold tiles; omega
+  simp only [tasks, ht, Nat.mul_one]
+  refine ⟨by decide, ?_, fun j hj =>
+    offset_eq_localOffSpec p input d ha (by omega) valid j hj⟩
+  unfold tiles
+  omega
+
+#axiomsClean index_of_cuda
+#print_trust_assumptions index_of_cuda
+#axiomsClean one_batch
+#print_trust_assumptions one_batch
 #axiomsClean outputFits_iff
 #axiomsClean partialFits_iff
 

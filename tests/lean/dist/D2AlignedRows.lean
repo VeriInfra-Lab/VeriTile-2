@@ -125,9 +125,7 @@ theorem full_offsets :
     outputFits 32 16 ∧ partialFits 32 16 ∧
     ∀ j < 512, offset (rows 32 broadcast 114 5 batch 32) 16 (batchRoute.outSplits ones 0) j =
       (batchRoute.localOffSpec 32 ones 0 j : Int) := by
-  rw [outputFits_iff 32 16 (by decide), partialFits_iff]
-  exact ⟨by decide, by decide, fun j h =>
-    offset_eq_localOffSpec (A := 32) batchRoute ones 0 (by decide) (by decide) full_valid j h⟩
+  exact one_batch batchRoute ones 0 (by decide : 1 < 32) (by decide) full_valid
 
 #axiomsClean full_valid
 #axiomsClean full_offsets
