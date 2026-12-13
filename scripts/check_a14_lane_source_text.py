@@ -3,9 +3,10 @@
 
 The owner signed the lane-source call clause of #1097 comment 7438974766 by its
 SHA-256 on 2026-12-06 (#183), and the A13 readings for lane-source paths
-(#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). Each hashed
-block runs from its bold heading through "remains refused (A13)." and ends with
-one LF.
+(#1476 Q1 (b), scope (B)) on 2026-12-12 (#1476 comment 7652026768). A13 reading 3
+(#1476, D3) is pinned to the hash of the text presented for signature; it is not
+signed yet. Each hashed block runs from its bold heading through "remains
+refused (A13)." and ends with one LF.
 """
 import hashlib
 from pathlib import Path
@@ -19,6 +20,9 @@ CLAUSES = [
     ("A13 readings for lane-source paths",
      "**A13 readings for lane-source paths (decision #1476 Q1 (b)).**",
      "faa817200b242b02975f9e2a8e9a94efe61f2c743288081758ec3ae4d9d5d05d"),
+    ("A13 reading 3 for lane-source paths (presented, not signed)",
+     "**A13 reading 3 for lane-source paths (decision #1476, D3 refusals 1 and 4).**",
+     "0dc581a4b07076da42f1e97fd82e5b465edbd18d92264680ee8a2d8d7806c3da"),
 ]
 
 

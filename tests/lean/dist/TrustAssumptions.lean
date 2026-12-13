@@ -129,6 +129,11 @@ info: Trust assumptions used by usingA13:
 #guard_msgs in
 #print_trust_assumptions usingA13
 
+-- A13 reading 3 (#1476, owner list 18 item 1b): D3 is an affected kernel of A14.
+example : TrustAssumptions.simt_region_handoff.affectedKernels =
+    ["D1 cp_from_recv_buf", "K3", "K4", "D2 all_to_all_v_2d_kernel",
+      "D3 all_to_all_v_2d_inter_node_kernel"] := rfl
+
 theorem usingA14 (h : Assumption.simt_region_handoff) : Assumption.simt_region_handoff := h
 
 /--
