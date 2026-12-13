@@ -794,6 +794,153 @@ example (p q r g buf : RegionName) : Body :=
     __syncthreads()
   }
 
+/-! ### Launch premise (`launch_positive`, D3 `nnodes ≥ 1`, owner 2026-12-12)
+
+The D3 shape at L153–L164: CTA work, a barrier, a loop of calls with their
+closing barriers, a quiet barrier and more CTA work before a later call. With
+zero trips the first barrier is an ordinary barrier on a region path (A13).
+The premise `n > 0` guards the rest of the kernel, from the first statement
+after the binding that is not an assignment, and removes that path. -/
+
+private def premised (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+    __syncthreads()
+    tl.store(q, 2)
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- A launch that breaks the premise (one program, `n = 1 // 2 = 0`) stops after the binding. -/
+theorem premiseFalseStops :
+    events (premised "p" "q" "r" "g" "buf") 0 1 none = some [] ∧
+    events (premised "p" "q" "r" "g" "buf") 0 1 (some 1) = some [] := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseFalseStops
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- A launch that keeps the premise (two programs, `n = 1`) runs the guarded
+kernel: one loop round, then the later call, in both roles. -/
+theorem premiseTrueRuns :
+    events (premised "p" "q" "r" "g" "buf") 0 2 none = some (twoCtaHandoffs (localCta 0)) ∧
+    events (premised "p" "q" "r" "g" "buf") 0 2 (some 1) =
+      some (loopLane (localCta 0) 1 1 ++
+        [threadEntry perCta (localCta 0) 2, .access .store ⟨.global 0,"r",1⟩ (.atomic .gpu .relaxed),
+         threadExit perCta (localCta 0)]) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseTrueRuns
+
+-- D3 L131: a pointer parameter rebound right after the premise binding. The
+-- assignments stay before the guard; inside a runtime `if` the store lowering
+-- would refuse the rebinding.
+private def premiseRebind (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    q = r + n
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- With one program (`n = 0`) the rebinding runs and the kernel stops before the store. -/
+theorem premiseRebindStops :
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 1 none = some [] := by
+  rfl'
+#axiomsClean premiseRebindStops
+
+set_option maxRecDepth 24000 in
+set_option maxHeartbeats 10000000 in
+/-- With two programs (`n = 1`) the guarded loop runs once in both roles. -/
+theorem premiseRebindRuns :
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 2 none =
+      some [ctaEntry perCta (localCta 0), ctaExit perCta (localCta 0) 1 2] ∧
+    events (premiseRebind "p" "q" "r" "g" "buf") 0 2 (some 1) = some (loopLane (localCta 0) 1 1) := by
+  exact ⟨by rfl', by rfl'⟩
+#axiomsClean premiseRebindRuns
+
+-- Reverse control: without the premise the zero-trip path is checked and refused (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    tl.store(q, 1)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+    __syncthreads()
+    tl.store(q, 2)
+    __syncthreads()
+    lanes(r)
+    __syncthreads()
+  }
+
+-- Reverse control: an enclosing launch-determined test `(n) > 0` is not a
+-- premise and prunes no zero-trip continuation (#1476, tier A), so the same
+-- shape under it is refused (A13).
+/-- error: TritonDist: CTA-level __syncthreads requires a whole-CTA agent -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    if (n) > 0:
+      tl.store(q, 1)
+      __syncthreads()
+      for i in range(n):
+        lanes(p)
+        __syncthreads()
+      __syncthreads()
+      tl.store(q, 2)
+      __syncthreads()
+      lanes(r)
+      __syncthreads()
+  }
+
+-- Reverse control: a premise on a value read from memory.
+/-- error: TritonDist: launch premise requires a launch-determined binding -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.load(q)
+    __syncthreads()
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
+-- Reverse control: a premise name with a second write.
+/-- error: TritonDist: launch premise n requires a single top-level binding -/
+#guard_msgs in
+example (p q r g buf : RegionName) : Body :=
+  with_checked_dist_procedures [lanes := laneBinding] launch_positive [n] in
+  with_triton_signature sig in triton {
+    n = tl.num_programs(0) // 2
+    if tl.program_id(0) == 0:
+      n = 0
+    for i in range(n):
+      lanes(p)
+      __syncthreads()
+  }
+
 /-! ### Offset-sum actuals (#1476 Q3 (a), decided by the coordinator as tier A)
 
 A pointer actual `ptr + integer-expression` is bound to a fresh alias just

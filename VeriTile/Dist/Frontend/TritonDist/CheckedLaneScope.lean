@@ -20,10 +20,14 @@ iteration is the second one. The continuation is checked after zero trips
 and after one or more; when the two differ, the loop is guarded by its
 trip condition (`n > 0` or `a < b`), and refused for a stepped range.
 Other loops containing a scope/barrier are rejected. Two A13 readings of
-#1476 Q1 (b), decided by the owner on 2026-12-11 with the clause text not yet
-signed, are checked here syntactically: a barrier with no event and no memory
+#1476 Q1 (b), signed by the owner on 2026-12-12 with scope (B), are checked
+here syntactically: a barrier with no event and no memory
 access since the previous barrier on its path does no work, and a thread-0
-branch immediately followed by `__syncthreads()` is closed by that barrier. The existing lane-body uniform-loop check
+branch immediately followed by `__syncthreads()` is closed by that barrier.
+A launch premise `launch_positive [x]` (D3 `nnodes ≥ 1`, accepted by the owner
+on 2026-12-12) guards the kernel by `x > 0` from the first statement after the
+single top-level binding of `x` that is not an assignment, and prunes the
+zero-trip continuation of `range(x)` loops. The existing lane-body uniform-loop check
 still applies inside the helper. CTA early returns are refused, and the A9
 flag must specialize to the literal true. The adapter also conservatively
 refuses lane-derived scalar bindings between the call and closer, an
@@ -117,6 +121,12 @@ private structure Flow where
   /-- Launch-determined branch conditions decided on this path, with the arm
   taken. A fact is dropped when one of its names is written. -/
   facts : List (Syntax × Bool) := []
+  /-- Launch premises of the adapter (`launch_positive`): names whose single
+  top-level binding is assumed positive. Constant along the walk. -/
+  premises : List Name := []
+  /-- Trip guards `(x) > 0` of the launch premises whose guard encloses this
+  point. Only these prune a zero-trip loop continuation. -/
+  assumed : List Syntax := []
 
 private abbrev CheckM := StateT Nat TermElabM
 
@@ -132,13 +142,15 @@ private def Flow.join (a b : Flow) : Flow :=
     launch := a.launch.filter b.launch.contains, scalars := a.scalars.filter b.scalars.contains
     laneAliases := (a.laneAliases ++ b.laneAliases).eraseDups
     threadIndices := a.threadIndices.filter b.threadIndices.contains
-    facts := a.facts.filter b.facts.contains }
+    facts := a.facts.filter b.facts.contains, premises := a.premises
+    assumed := a.assumed.filter b.assumed.contains }
 
 private def Flow.same (a b : Flow) : Bool :=
   let eq (x y : List Name) := x.all y.contains && y.all x.contains
   a.dirty == b.dirty && a.visited == b.visited && a.ordinary == b.ordinary && a.quiet == b.quiet &&
     eq a.threadIndices b.threadIndices &&
     a.facts.all b.facts.contains && b.facts.all a.facts.contains &&
+    a.assumed.all b.assumed.contains && b.assumed.all a.assumed.contains &&
     !a.pending && !b.pending && a.separator.isNone && b.separator.isNone &&
     eq a.launch b.launch && eq a.scalars b.scalars && eq a.laneAliases b.laneAliases
 
@@ -150,6 +162,11 @@ private def tripGuard? (zeroStart : Bool) (header : Array Operand) : CheckM (Opt
   | [n] => return some (← `(tritonExpr| ($n:tritonExpr) > 0))
   | [a, b] => if zeroStart then return none else return some (← `(tritonExpr| ($a:tritonExpr) < ($b:tritonExpr)))
   | _ => return none
+
+private def assignment (raw : Syntax) : Bool :=
+  match (⟨raw⟩ : Statement) with
+  | `(tritonStmt| $_:ident = $_:tritonExpr) => Bool.true
+  | _ => Bool.false
 
 private def missingExit : String :=
   "TritonDist: implicit region requires a closing __syncthreads before CTA work"
@@ -279,7 +296,29 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           scalars := id :: s.scalars.erase id
           laneAliases := if dependsOnLane then id :: s.laneAliases.erase id else s.laneAliases.erase id
           facts := s.facts.filter fun f => !(names f.1).contains id }
+        -- Launch premise (`launch_positive`, D3 `nnodes ≥ 1`, owner 2026-12-12):
+        -- the kernel runs on only under `id > 0`, from the first statement after
+        -- the assignments that follow this binding; a launch that breaks the
+        -- premise runs that prefix of the source and stops. The assignments stay
+        -- outside the guard because a pointer parameter rebound under a runtime
+        -- `if` is refused (D3 L131). The fact prunes zero-trip continuations of
+        -- `range(id)` loops (`tripGuard?` builds the same test).
+        if s.premises.contains id then
+          unless knownScalar s.launch rhs && !dependsOnLane do
+            throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"
+          let ident := mkIdent id
+          let bound : Operand ← `(tritonExpr| $ident:ident)
+          let some guard ← tripGuard? Bool.false #[bound]
+            | throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"
+          let pre := rest.takeWhile assignment
+          let guarded (t : Flow) : CheckM (Array Statement) := do
+            let inner : Flow := { t with facts := (guard.raw, Bool.true) :: t.facts, assumed := guard.raw :: t.assumed }
+            let taken ← walk ids inner (rest.drop pre.length) k
+            return #[← `(tritonStmt| if $guard:tritonExpr { $taken* })]
+          return #[⟨raw⟩] ++ (← walk ids next pre guarded)
         return #[⟨raw⟩] ++ (← walk ids next rest k)
+      if s.premises.contains id.getId.eraseMacroScopes then
+        throwErrorAt raw "TritonDist: launch premise requires a launch-determined binding"
     if let some id := threadIndexBinding ⟨raw⟩ then
       if s.pending then throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
       return #[⟨raw⟩] ++ (← walk ids { (forget s raw) with
@@ -323,6 +362,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
           throwErrorAt raw "TritonDist: checked loop body requires a loop-invariant source path"
         let loop : Statement := ⟨replaceArms raw #[first.map (·.raw)]⟩
         let some_ ← walk ids (leave e1) rest k
+        -- A trip condition assumed by a launch premise leaves no zero-trip
+        -- continuation. A fact from an enclosing test does not prune: that
+        -- would widen acceptance beyond the owner's premise (#1476, tier A).
+        if let some guard ← tripGuard? zeroStart header then
+          if s.assumed.contains guard.raw then return #[loop] ++ some_
         let none_ ← walk ids (leave s) rest k
         if some_.map (·.raw) == none_.map (·.raw) then return #[loop] ++ some_
         let some guard ← tripGuard? zeroStart header
@@ -349,15 +393,23 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
 /-- The fresh region IDs are supplied solely by the checked lexical
 procedure expansion, never inferred from names in the user's input.
 The whole-lane root form is deliberately not part of this pass. -/
-def prepare (ids constants abi : List Name) (body : Array Statement) :
+def prepare (ids constants abi : List Name) (body : Array Statement) (premises : List Name := []) :
     TermElabM (Array Statement) := do
   unless !ids.isEmpty do return body
   if let some stmt := body.find? (fun stmt => hasReturn stmt.raw) then
     throwErrorAt stmt "TritonDist: checked region does not support early return"
+  -- Each premise names exactly one write in the body: a top-level scalar binding.
+  for p in premises do
+    let top := body.filter fun stmt => match stmt with
+      | `(tritonStmt| $id:ident = $_:tritonExpr) => id.getId.eraseMacroScopes == p
+      | _ => Bool.false
+    let all := (body.toList.flatMap (allWrites ·.raw)).filter (· == p)
+    unless top.size == 1 && all.length == 1 do
+      throwError "TritonDist: launch premise {p} requires a single top-level binding"
   let finish (s : Flow) : CheckM (Array Statement) := do
     if s.pending then throwError missingExit
     return (← flush s).1
-  let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants } (body.toList.map (·.raw)) finish).run 8192
+  let (result, _) ← (walk ids { launch := constants, scalars := abi ++ constants, premises } (body.toList.map (·.raw)) finish).run 8192
   return result
 
 end VeriTile.Dist.Frontend.TritonDist.CheckedLaneScope
