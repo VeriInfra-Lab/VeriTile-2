@@ -1,7 +1,7 @@
 import bench.dist.tutorials.T06.Proofs.HostShardFiring
 
 /-! Unsigned #1536 stage 2. S7 for a single host-started launch, with
-an ordered local prefix and arbitrary interleavings after its last copy. -/
+a chosen local prefix and arbitrary interleavings after its last copy. -/
 namespace VeriTile.Bench.T06.HostShard.Shape
 open VeriTile.Dist VeriTile.Triton VeriTile.Tests.E2ReadsFromDetermined VeriTile.Bench.T05.BF16
 open VeriTile.Tests.T05Pilot (Coordinate senders)
@@ -46,8 +46,11 @@ def Result (g : Shape) (x : GlobalWords g.rows g.cols) (ambient : DistState)
 /-- Both scatter sweeps and both native K11 rounds run before the first
 local reduction and four K12 submissions. Following the second reduction
 and local copy, every continuation can complete, and every completed
-continuation fires all reader and world waits and yields S7. This schedule
-theorem makes no assertion about other orderings of the local prefix. -/
+continuation fires all reader and world waits and yields S7. The launch
+encodes no host stream order. All four sweeps and the K12 senders start
+ready. A sender can snapshot before the first reduction, and the second
+reduction can run first. S7 excludes these reachable runs. An all-runs
+claim would first require stream-order synchronization in the launch. -/
 theorem host_s7 (g : Shape) (x : GlobalWords g.rows g.cols) (ambient : DistState)
     (value : GlobalValues g.rows g.cols)
     (finite : ∀ q r u, (x q r u).toRat? = some (value q r u))

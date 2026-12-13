@@ -346,9 +346,14 @@ inputs to this theorem.
   Each scatter copies all ranks' data. Each local reduction evaluates the
   owner tile's K13 or K14 quotation on the reindexed two-sender slice
   at each coordinate. The model aggregates each such sweep into a
-  single segment and fixes their order through the second local copy.
-  This leaves other prefix orders, local tile interleavings, the default
-  cap of 15, and full-launch DRF and fault freedom outside this result.
+  single segment. The theorem fixes their order through the second local copy.
+  The launch encodes no host stream order. All four sweeps and the K12
+  senders start ready. A sender can snapshot before the first reduction,
+  or the second reduction and own-slice copy can run first. These are
+  reachable runs of this launch outside the S7 theorem. Covering every
+  completed run would first require stream-order synchronization in
+  the launch. The result also excludes local tile interleavings, the
+  default cap of 15, and full-launch DRF and fault freedom.
   The signed suffix judgments retain their original scope.
 
 [The public client](../../../../tests/lean/dist/Tutorial06HostShard.lean)
