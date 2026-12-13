@@ -66,7 +66,7 @@ WARP_EXPECTED = Counter({
     (D3_FIXED, "VeriTile.Bench.MoeAllToAllInterNode.all_to_all_v_2d_inter_node_kernel"): 1,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3Exchange"): 1,
     (WARP_TESTS, "VeriTile.Tests.WarpStridedPuts.d3ExchangeRelayStore"): 1,
-    (WARP_TESTS, "guarded rejection"): 21,
+    (WARP_TESTS, "guarded rejection"): 30,
 })
 # Every tracked file that names the option: its registration, the two Lean files that
 # set it, this checker and the D3 source check (which pins the quotation's option line).

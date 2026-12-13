@@ -270,9 +270,9 @@ private def isMembar (raw : Syntax) : Bool :=
 
 /-- Calls that store, update atomically or call NVSHMEM through their operands. -/
 private def writeHead (h : String) : Bool :=
-  ["st", "atomic_add", "atomic_cas", "tl.store(", "tl.atomic_add(", "tl.atomic_xchg(",
-    "tl.atomic_cas(", "tl.atomic_max(", "tl.atomic_min(", "dl.notify",
-    "barrier_all_intra_node_atomic_cas_block"].contains h || h.startsWith "libshmem_device."
+  ["st", "atomic_add", "atomic_cas", "tl.store(", "dl.notify",
+    "barrier_all_intra_node_atomic_cas_block"].contains h ||
+    h.startsWith "tl.atomic_" || h.startsWith "libshmem_device."
 
 private def rootsIn (roots : List (Name × Name)) (raw : Syntax) : List Name :=
   ((names raw).flatMap fun n => roots.filterMap fun (m, r) => if m == n then some r else none).eraseDups
@@ -355,6 +355,9 @@ private def widthBinding? (s : Flow) (raw : Syntax) : Option Name := do
   guard (s.ptrAliases.contains p && s.roots.filter (·.1 == p) == [(p, p)] && knownScalar s.launch k)
   return id.getId.eraseMacroScopes
 
+private def windowWrite : String :=
+  "no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier"
+
 private def warpMsg (what : String) : MessageData :=
   m!"TritonDist: warp-strided puts (reading 4) require {what}"
 
@@ -365,8 +368,10 @@ private def exitCheck (s : Flow) (raw : Syntax) (rest : List Syntax) : CheckM Fl
     if ns.any fun n => ["libshmem_device.quiet", "libshmem_device.fence", "membar"].contains (head n) then
       throwErrorAt raw (warpMsg "no quiet, fence or membar before the next barrier")
     let roots := taint s.roots raw
-    if ns.any fun n => writeHead (head n) && (rootsIn roots n).any sources.contains then
-      throwErrorAt raw (warpMsg "no store, atomic or NVSHMEM call through a source pointer before the next barrier")
+    -- A procedure call (an explicit region) is refused when any name in it has a source root.
+    if (explicitRegion raw && (rootsIn roots raw).any sources.contains) ||
+        ns.any fun n => writeHead (head n) && (rootsIn roots n).any sources.contains then
+      throwErrorAt raw (warpMsg windowWrite)
   if s.needQuiet then
     if isCtaQuiet raw then
       unless rest.head?.any isCtaBarrier do
@@ -511,6 +516,8 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
         let branch ← `(tritonStmt| if $cond:tritonExpr { $yes* } else { $no* })
         return #[branch]
       if s.pending || s.separator.isSome || hasScope raw then
+        -- Reading 4's exit condition is reported first (e.g. thread 0's `quiet`).
+        let _ ← exitCheck s raw rest
         if (names cond.raw).any s.laneAliases.contains then
           throwErrorAt raw "TritonDist: unsupported region control or lane-dependent CTA statement"
         throwErrorAt raw "TritonDist: region requires launch-determined control"
@@ -641,7 +648,11 @@ private partial def walk (ids : List Name) (s : Flow) (body : List Syntax)
       | some (ptr, flag) => knownScalar s.scalars ptr &&
         (match flag with | `(tritonExpr| true) => Bool.true | _ => Bool.false)
       | none => isMembar raw && s.entry
-    let s := if (gridArgs? raw).isSome then {s with window := none} else s
+    -- Only a cooperative grid barrier closes the reading 4 window.
+    let coop := match gridArgs? raw with
+      | some (_, flag) => match flag with | `(tritonExpr| true) => Bool.true | _ => Bool.false
+      | none => Bool.false
+    let s := if coop then {s with window := none} else s
     let (before, next) ← flush s
     -- #1476 Q1 (b), L293 reading (signed 2026-12-12): `if idx == 0: W` with `idx`
     -- bound by `tid(0)`, W only waiting and reading no lane alias

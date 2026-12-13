@@ -33,14 +33,17 @@ private def d3Sig : CallSignature := {
   pointers := [("in_splits_offsets", .i32), ("trans_in_splits_offsets", .i32),
     ("recv_splits_offsets", .i32), ("per_node_offsets", .i32), ("signal_pad", .i64),
     ("grid_barrier_signal", .i64), ("out", .i32)]
-  constexpr := ["num_expert_per_rank", "num_warps"] }
+  constexpr := ["num_expert_per_rank", "num_warps", "rank_in_row", "launch_cooperative_grid"] }
 
--- Positive control: the D3 exchange loop (fixed source L194–L213), between a
+-- Positive control: the D3 exchange loop (fixed source L194–L213), with the D3 forms of
+-- L141 (`rank_in_row` ternary), `splits_elem_size` and the grid barrier flag, between a
 -- cooperative grid barrier and a barrier, with the first `quiet` after it
 -- followed by `__syncthreads()`.
 set_option tritonDist.warpStridedPuts true in
 def d3Exchange (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -50,17 +53,18 @@ def d3Exchange (in_splits_offsets trans_in_splits_offsets recv_splits_offsets pe
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
     splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -93,7 +97,9 @@ def d3Exchange (in_splits_offsets trans_in_splits_offsets recv_splits_offsets pe
 
 -- The same kernel written with the CTA loop of block puts that reading 4 reads.
 def d3ExchangeBlock (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -103,17 +109,18 @@ def d3ExchangeBlock (in_splits_offsets trans_in_splits_offsets recv_splits_offse
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
     splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(world_size):
@@ -145,8 +152,8 @@ def d3ExchangeBlock (in_splits_offsets trans_in_splits_offsets recv_splits_offse
   }
 
 -- Reading 4 emits exactly the CTA loop `for v in range(n)` of block puts.
-theorem d3Exchange_eq (a b c d e f g : RegionName) (n w : Nat) :
-    d3Exchange a b c d e f g n w = d3ExchangeBlock a b c d e f g n w := rfl
+theorem d3Exchange_eq (a b c d e f g : RegionName) (n w : Nat) (r : Bool) :
+    d3Exchange a b c d e f g n w r = d3ExchangeBlock a b c d e f g n w r := rfl
 #axiomsClean d3Exchange_eq
 
 -- Each `v < n` is bound by exactly one of the `K` warp loops (tool check (iii)).
@@ -156,7 +163,9 @@ theorem d3Exchange_eq (a b c d e f g : RegionName) (n w : Nat) :
 -- before its rebinding, is not a store through a source pointer (binding in force).
 set_option tritonDist.warpStridedPuts true in
 def d3ExchangeRelayStore (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -165,18 +174,19 @@ def d3ExchangeRelayStore (in_splits_offsets trans_in_splits_offsets recv_splits_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -208,11 +218,18 @@ def d3ExchangeRelayStore (in_splits_offsets trans_in_splits_offsets recv_splits_
     __syncthreads()
   }
 
--- Coverage: the target shape in a declaration that does not enable the reading.
-/-- error: TritonDist: region requires launch-determined control -/
+-- Coverage: the target shape in a declaration that does not enable the reading
+-- (refused on both `rank_in_row` routes).
+/--
+error: TritonDist: region requires launch-determined control
+---
+error: TritonDist: region requires launch-determined control
+-/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -221,18 +238,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -268,7 +286,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -277,18 +297,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(thread_idx, world_size, num_warps):
@@ -324,7 +345,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -333,18 +356,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id + 1, world_size, num_warps):
@@ -380,7 +404,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, a constexpr parameter -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -389,18 +415,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, 16):
@@ -436,7 +463,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, a constexpr parameter -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -445,18 +474,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_expert_per_rank):
@@ -492,7 +522,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a launch-determined bound -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -501,18 +533,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, ld(recv_splits), num_warps):
@@ -548,7 +581,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a launch-determined bound -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -557,18 +592,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, thread_idx, num_warps):
@@ -604,7 +640,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -613,18 +651,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -661,7 +700,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -670,18 +711,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -718,7 +760,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -727,18 +771,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -774,7 +819,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a body of putmem_signal_nbi_warp calls only -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -783,18 +830,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -831,7 +879,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the signal operation NVSHMEM_SIGNAL_ADD -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -840,18 +890,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -887,7 +938,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the loop index as the target PE -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -896,18 +949,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -943,7 +997,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require arguments built from launch-determined scalars, pointer aliases and the loop index -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -952,18 +1008,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -999,7 +1056,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require launch-determined control outside SIMT regions -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1008,18 +1067,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if ld(recv_splits) == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -1055,7 +1115,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a CTA __syncthreads or cooperative grid barrier as the last CTA operation before the loop -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1064,18 +1126,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     tl.store(out, 1)
     if pid == 0:
@@ -1112,7 +1175,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require no quiet, fence or membar before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1121,18 +1186,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -1166,10 +1232,12 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R17: a store through the source parameter after the loop before the next barrier.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic or NVSHMEM call through a source pointer before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1178,18 +1246,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -1226,7 +1295,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require a quiet before an NVSHMEM barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1235,18 +1306,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -1282,7 +1354,9 @@ set_option tritonDist.warpStridedPuts true in
 /-- error: TritonDist: warp-strided puts (reading 4) require the first quiet after them to be immediately followed by __syncthreads -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1291,18 +1365,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -1336,10 +1411,12 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
 
 -- R20: a source `per_node_offsets + v` with `per_node_offsets` rebound to `trans_in_splits_offsets + nsplits`, and a store through `trans_in_splits_offsets` after the loop.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic or NVSHMEM call through a source pointer before the next barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1348,18 +1425,19 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
     lanes(out)
     __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     if pid == 0:
         for tgt_rank in range(warp_id, world_size, num_warps):
@@ -1391,12 +1469,14 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     __syncthreads()
   }
 
--- R21: the loop between a lane-source call and its closing barrier.
+-- R21: `w` rebound before the loop.
 set_option tritonDist.warpStridedPuts true in
-/-- error: TritonDist: warp-strided puts (reading 4) require a position outside a lane-source call and its closing barrier -/
+/-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
 #guard_msgs in
 example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
-      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) : Body :=
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
   with_checked_dist_procedures [lanes := laneBinding] in
   with_triton_signature d3Sig in triton {
     thread_idx = tid(0)
@@ -1405,18 +1485,560 @@ example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_
     rank = dl.rank()
     world_size = dl.num_ranks()
     nsplits = world_size * num_expert_per_rank
-    splits_elem_size = 4
     in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
     relay_splits = per_node_offsets
     per_node_offsets = trans_in_splits_offsets + nsplits
     recv_splits = recv_splits_offsets
     recv_offsets = recv_splits_offsets + nsplits
     exchange_meta_signal = signal_pad
-    rank_major_in_splits = in_splits
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    warp_id = 0
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    __syncthreads()
     lanes(out)
     __syncthreads()
     libshmem_device.quiet()
-    barrier_on_this_grid(grid_barrier_signal, true)
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R22: `t` rebound before the loop.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require the start w bound by tid(0) // 32 -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    thread_idx = 0
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R23: a write to `num_warps`.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require the step num_warps, a constexpr parameter -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    num_warps = 16
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R24: a `fence` after the loop before the next barrier.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require no quiet, fence or membar before the next barrier -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    libshmem_device.fence()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R25: a `membar` after the loop before the next barrier.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require no quiet, fence or membar before the next barrier -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    membar(scope="gl")
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R26: thread 0's `quiet` as the first `quiet` after the loop.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require the first quiet after them to be immediately followed by __syncthreads -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    if thread_idx == 0:
+        libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R27: a `tl.atomic_xor` through a source pointer root after the loop before the next barrier.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    tl.atomic_xor(trans_in_splits_offsets, 1)
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R28: a procedure call through a source pointer root after the loop before the next barrier.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require no store, atomic, NVSHMEM or procedure call through a source pointer before the next barrier -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        for tgt_rank in range(warp_id, world_size, num_warps):
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_splits + rank * num_expert_per_rank,
+                rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+            libshmem_device.putmem_signal_nbi_warp(
+                recv_offsets + rank * num_expert_per_rank,
+                per_node_offsets + tgt_rank * num_expert_per_rank,
+                num_expert_per_rank * splits_elem_size,
+                exchange_meta_signal,
+                1,
+                libshmem_device.NVSHMEM_SIGNAL_ADD,
+                tgt_rank,
+            )
+    lanes(trans_in_splits)
+    __syncthreads()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R29: the loop inside a SIMT region.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require launch-determined control outside SIMT regions -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
+    membar(scope="gl")
+    if pid == 0:
+        with dl.simt_exec_region() as (simt_tid, threads_per_block):
+            for tgt_rank in range(warp_id, world_size, num_warps):
+                libshmem_device.putmem_signal_nbi_warp(
+                    recv_splits + rank * num_expert_per_rank,
+                    rank_major_in_splits + tgt_rank * num_expert_per_rank,
+                    num_expert_per_rank * splits_elem_size,
+                    exchange_meta_signal,
+                    1,
+                    libshmem_device.NVSHMEM_SIGNAL_ADD,
+                    tgt_rank,
+                )
+                libshmem_device.putmem_signal_nbi_warp(
+                    recv_offsets + rank * num_expert_per_rank,
+                    per_node_offsets + tgt_rank * num_expert_per_rank,
+                    num_expert_per_rank * splits_elem_size,
+                    exchange_meta_signal,
+                    1,
+                    libshmem_device.NVSHMEM_SIGNAL_ADD,
+                    tgt_rank,
+                )
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+    libshmem_device.quiet()
+    __syncthreads()
+    lanes(out)
+    __syncthreads()
+  }
+
+-- R30: the loop between a lane-source call and its closing barrier.
+set_option tritonDist.warpStridedPuts true in
+/-- error: TritonDist: warp-strided puts (reading 4) require a position outside a lane-source call and its closing barrier -/
+#guard_msgs in
+example (in_splits_offsets trans_in_splits_offsets recv_splits_offsets per_node_offsets signal_pad
+      grid_barrier_signal out : RegionName) (num_expert_per_rank num_warps : Nat) (rank_in_row : Bool) : Body :=
+  -- A9: the launch is cooperative (the D3 probe fixes the same flag).
+  let launch_cooperative_grid : Bool := Bool.true
+  with_checked_dist_procedures [lanes := laneBinding] in
+  with_triton_signature d3Sig in triton {
+    thread_idx = tid(0)
+    warp_id = thread_idx // 32
+    pid = tl.program_id(0)
+    rank = dl.rank()
+    world_size = dl.num_ranks()
+    nsplits = world_size * num_expert_per_rank
+    in_splits = in_splits_offsets
+    trans_in_splits = trans_in_splits_offsets
+    relay_splits = per_node_offsets
+    per_node_offsets = trans_in_splits_offsets + nsplits
+    recv_splits = recv_splits_offsets
+    recv_offsets = recv_splits_offsets + nsplits
+    exchange_meta_signal = signal_pad
+    rank_major_in_splits = in_splits if rank_in_row else trans_in_splits
+    lanes(out)
+    __syncthreads()
+    splits_elem_size = tl.constexpr(in_splits_offsets.dtype.element_ty.primitive_bitwidth) // 8
+    libshmem_device.quiet()
+    barrier_on_this_grid(grid_barrier_signal, launch_cooperative_grid)
     membar(scope="gl")
     __syncthreads()
     lanes(out)

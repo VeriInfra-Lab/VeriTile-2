@@ -127,6 +127,11 @@ opaque tilelang_barrier_phase_reading : Prop
 the gathered buffer for the consumer launched next on the same stream (PrimitiveSources.md §7 A20). -/
 opaque d6_fixed_allgather_gathered : Prop
 
+/-- Reading 4 (warp-strided puts, #1608; not signed), second assumption: a warp's earlier
+warp-scope calls complete only once every thread of that warp has called `quiet`.
+NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
+opaque warp_quiet_completes_warp_calls : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -304,6 +309,13 @@ def d6_fixed_allgather_gathered : TrustAssumption :=
      "427-433: all_gather_into_tensor(..., async_op=False) before the consumer launch on the same stream.")
     ["D6 kernel_consumer_m_parallel_scatter_group_gemm"]
 
+def warp_quiet_completes_warp_calls : TrustAssumption :=
+  semantic `warp_quiet_completes_warp_calls Assumption.warp_quiet_completes_warp_calls
+    ("Reading 4 for lane-source paths (warp-strided puts, #1608; not signed), second " ++
+     "assumption: a warp's earlier warp-scope calls complete only once every thread of that " ++
+     "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.")
+    ["D3 all_to_all_v_2d_inter_node_kernel"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -330,7 +342,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.t08_reset_before_peer_write, ``t08_reset_before_peer_write),
       (``Assumption.t08_read_before_peer_write, ``t08_read_before_peer_write),
       (``Assumption.tilelang_barrier_phase_reading, ``tilelang_barrier_phase_reading),
-      (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered)]
+      (``Assumption.d6_fixed_allgather_gathered, ``d6_fixed_allgather_gathered),
+      (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name

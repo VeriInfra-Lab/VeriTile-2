@@ -484,6 +484,7 @@ def reading4_controls(fixed):
     body = split_header(fixed)[1]
     cases = [
         (body.replace("        num_warps=32,\n", "        num_warps=16,\n", 1), "num_warps=32 once"),
+        (body.replace("        num_warps=32,\n", "", 1), "num_warps=32 once"),
         (body.replace("    num_warps: tl.constexpr = 32,\n", "    n_warps: tl.constexpr = 32,\n", 1),
          "constexpr parameter num_warps"),
         (body.replace("        num_warps=32,\n", "        num_warps=32,\n        warp_specialize=True,\n", 1),

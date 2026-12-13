@@ -445,7 +445,7 @@ class D5NonPersistentCounterCutTests(unittest.TestCase):
 class WarpStridedCoverageTests(unittest.TestCase):
     """Reading 4 Coverage gate (`check_warp_strided`)."""
 
-    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 21) -> list[str]:
+    def _tree(self, root: Path, extra: dict[str, str] | None = None, guarded: int = 30) -> list[str]:
         opt = mod.WARP_OPTION
         client = f"set_option {opt} true in\n/-- error: x -/\n#guard_msgs in\nexample : Nat := 0\n"
         mapping = {
@@ -486,7 +486,7 @@ class WarpStridedCoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "unreviewed"):
-                mod.check_warp_strided(root, self._tree(root, guarded=22))
+                mod.check_warp_strided(root, self._tree(root, guarded=31))
 
 
 if __name__ == "__main__":
