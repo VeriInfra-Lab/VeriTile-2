@@ -77,6 +77,12 @@ ALLOWLIST = {
         "used only for the drop-quiet race",
     (T04 + "Proofs/WholeDrop.lean", "VeriTile.Bench.T04.WholeDrop.direct_transfer_bwd", "delivery"):
         "#1373, K6 whole/projection only: CountingEdge disjunct of a whole DirectHB passed to counting_transfer_bwd",
+    # #1534 D3 source-exact exchange_meta_signal counter (ADD 1 x 8 -> EQ 8 on signal_pad[0]);
+    # pending §5.9 Q4 (b) owner/coordinator review on PR #1562.
+    ("bench/dist/moe/all_to_all_vdev_2d_offset_inter_node/Proofs/SourceExactHB.lean",
+     "VeriTile.Bench.MoeAllToAllInterNode.SourceExactHB.hb_meta_counting", "marker"):
+        "#1534 D3 source-exact launch: single exchange_meta_signal word (signal_pad[0]) incremented by 8 "
+        "release ADD 1 metadata puts and waited EQ 8 on the destination rank (pending §5.9 Q4 (b) review)",
 }
 
 DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*"
