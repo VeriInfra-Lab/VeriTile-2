@@ -3,8 +3,10 @@ import VeriTile.Dist.Frontend.RegionHandoff
 
 /-! # D2 (#1507): per-thread SIMT-region model (Milestone 1)
 
-Lifts the "threads collapsed" modeling assumption of `Collapsed.lean` (option (a′)) to a genuine
-per-thread model (option (b), one agent per thread `t < T` with `2 ≤ T`).
+Replaces the "threads collapsed" modeling assumption of `Collapsed.lean` (option (a′)) for the
+SIMT exchange and both K11 calls with a genuine per-thread model (option (b), one agent per
+thread `t < T` with `2 ≤ T`); the scan (`cta0Last := Collapsed.scanSeg`) stays collapsed as one
+CTA-agent segment.
 
 - **Thread agents.** On each rank `r : Fin 2`, the `T` thread agents of CTA 0 are
   `thr r t := .thread ⟨r.val, [0]⟩ 0 t` for `t < T`. Since `ctaOf (thr r t) = none`, they live in
@@ -33,6 +35,54 @@ per-thread model (option (b), one agent per thread `t < T` with `2 ≤ T`).
 - `perThread_sound`, `perThread_structural`: `Meta.Sound` and `Meta.Structural` for every `T ≥ 2`
   and `P : Params`.
 - `perThread_writesIn`: every component write lands in `MetaCell`. -/
+
+/-! ## Source quotations
+
+The lines this per-thread model transcribes, byte-checked by `check_sources.py` together with its
+component definitions (`pubE_thr` through `perThreadComp`, sections 2–3). K11 is the pinned helper
+`common_ops.py:145–168` at the commit of D2 (`bench/dist/tutorials/T05/common_ops_k11.py`);
+`local_rank = rank` at both of D2's calls, so `local_rank_offset = 0` and thread `t < 2` publishes
+into `flags[rank]` of rank `t` and consumes `flags[t]` of rank `rank`.
+
+k11 common_ops.py:158-168
+```python
+    with dl.simt_exec_region() as (thread_idx, block_size):
+        local_rank_offset = rank - local_rank
+        if thread_idx < local_world_size:  # thread_idx => local_rank
+            remote_ptr = dl.symm_at(symm_flag_ptr + local_rank, thread_idx + local_rank_offset)
+            while atomic_cas(remote_ptr, 0, 1, "sys", "release") != 0:
+                pass
+
+        if thread_idx < local_world_size:  # thread_idx => local_rank
+            while (atomic_cas(symm_flag_ptr + thread_idx, 1, 0, "sys", "acquire") != 1):
+                pass
+        __syncthreads()
+```
+pinned D2:179-199
+```python
+    with dl.simt_exec_region() as (thread_idx, threads_per_block):
+        for idx in range(thread_idx, nsplits, threads_per_block):
+            if rank_in_row:
+                peer_off = idx // num_expert_per_rank
+                peer = (rank + peer_off) % world_size
+                e = idx % num_expert_per_rank
+                dst_offset = e * world_size + rank
+                ld_idx = peer * num_expert_per_rank + e
+            else:
+                peer = idx % world_size
+                e = idx // world_size
+                dst_offset = rank * num_expert_per_rank + e
+                ld_idx = idx
+            split_val = ld(in_splits + ld_idx)
+            offset_val = ld(in_offset + ld_idx)
+            remote_out_splits = dl.symm_at(out_splits, peer)
+            remote_source_offset = dl.symm_at(source_offset, peer)
+            st(remote_out_splits + dst_offset, split_val)
+            st(remote_source_offset + dst_offset, offset_val)
+
+    barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)
+```
+-/
 
 namespace VeriTile.Bench.AllToAllVdev2DOffset.PerThreadModel
 open VeriTile.Dist VeriTile.Triton VeriTile.Dist.Frontend.RegionHandoff

@@ -802,6 +802,89 @@ def collapsed_rejection_controls(source, helper, collapsed):
     return len(cases)
 
 
+
+# #1507: Proofs/PerThreadModel.lean quotes K11 and D2:179-199; its 15 component definitions are
+# tied as whole definitions.
+PERTHREAD_QUOTES = [('k11', 158, 168), ('pinned', 179, 199)]
+PERTHREAD_TIES = [
+    'def pubE_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.wait (.word (flag t r)) .eq 0 (.atomic .sys .relaxed))',
+    'def pubS_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.bump ⟨.word (flag t r), .set, 1, .atomic .sys .release⟩)',
+    'def conE_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.wait (.word (flag r t)) .eq 1 (.atomic .sys .acquire))',
+    'def conS_thr (r t : Fin 2) : Emission :=\n  emitE (thr r t.val) (.bump ⟨.word (flag r t), .set, 0, .atomic .sys .relaxed⟩)',
+    'def ctaBarBump (r : Fin 2) (t : Nat) : Emission :=\n  emitE (thr r t) (.bump ⟨ctaBar r, .add, 1, .atomic .cta .release⟩)',
+    'def ctaBarWait (T : Nat) (r : Fin 2) (t : Nat) (n : Nat) : Emission :=\n  emitE (thr r t) (.wait (ctaBar r) .ge (n * T) (.atomic .cta .acquire))',
+    'def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n  (List.finRange T).map (fun t => thr r t.val)',
+    'def exWThread (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : Set Addr :=\n  {q | ∃ idx < P.nsplits, idx % T = t ∧\n    (q = outSplitsCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx) ∨\n     q = srcOffCell (P.route.exPeer r.val idx) (P.route.exDst r.val idx))}',
+    'noncomputable def exchThreadSeg (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : Segment :=\n  copySegThread (cta0Cta r) t (exWThread T P r t) (exSrc P r)',
+    'def perThreadCta0 (T : Nat) (r : Fin 2) : List Step :=\n  [ev (cta r 0) (ctaEntry perCta (cta0Cta r)),\n   ev (cta r 0) (ctaExit perCta (cta0Cta r) 1 T),\n   ev (cta r 0) (ctaEntry perCta (cta0Cta r)),\n   ev (cta r 0) (ctaExit perCta (cta0Cta r) 2 T),\n   ev (cta r 0) (ctaEntry perCta (cta0Cta r)),\n   ev (cta r 0) (ctaExit perCta (cta0Cta r) 3 T)]',
+    'def threadK11 (T : Nat) (r : Fin 2) (t : Nat) (entRound barRound : Nat) : List Step :=\n  [ev (thr r t) (threadEntry perCta (cta0Cta r) entRound)] ++\n  (if ht : t < 2 then\n    [⟨idleSeg (thr r t), pubE_thr r ⟨t, ht⟩, [pubS_thr r ⟨t, ht⟩]⟩,\n     ⟨idleSeg (thr r t), conE_thr r ⟨t, ht⟩, [conS_thr r ⟨t, ht⟩]⟩]\n   else []) ++\n  [ev (thr r t) (ctaBarBump r t).event,\n   ev (thr r t) (ctaBarWait T r t barRound).event,\n   ev (thr r t) (threadExit perCta (cta0Cta r))]',
+    'noncomputable def threadExch (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : List Step :=\n  [ev (thr r t) (threadEntry perCta (cta0Cta r) 2),\n   ⟨exchThreadSeg T P r t, emitE (thr r t) (threadExit perCta (cta0Cta r)), []⟩]',
+    'noncomputable def threadSteps (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : List Step :=\n  threadK11 T r t 1 1 ++ threadExch T P r t ++ threadK11 T r t 3 2',
+    'noncomputable def threadPlan (T : Nat) (P : Params) (r : Fin 2) (t : Nat) : Plan where\n  steps := threadSteps T P r t\n  last := idleSeg (thr r t)',
+    'noncomputable def perThreadComp (T : Nat) (_hT : 2 ≤ T) (P : Params) : Meta where\n  cta0 r := perThreadCta0 T r\n  cta0Last r := scanSeg P r\n  lanes a := match thrOf T a with\n    | some (r, t) => some (threadPlan T P r t.val)\n    | none => none\n  roster c := if c = ctaBar 0 then some (ctaRoster T 0)\n    else if c = ctaBar 1 then some (ctaRoster T 1) else none',
+]
+
+
+def verify_per_thread(source, helper, per_thread):
+    """Byte-check the quotations in Proofs/PerThreadModel.lean and its 15 component definitions."""
+    require(sha256(helper.encode()).hexdigest() == K11_HELPER_SHA, 'K11 helper no longer matches pinned common_ops.py:145-168')
+    for kind, first, last in PERTHREAD_QUOTES:
+        if kind == 'k11':
+            lines, offset, label = helper.split('\n'), K11_FIRST - 1, 'common_ops.py'
+        else:
+            lines, offset, label = source.split('\n'), 0, 'D2'
+        block = '\n'.join(lines[first - offset - 1:last - offset])
+        require(f'{kind} {label}:{first}-{last}\n```python\n{block}\n```' in per_thread,
+                f'PerThreadModel.lean: quotation {kind} {label}:{first}-{last} differs from the source bytes')
+    lines = per_thread.split('\n')
+    for snippet in PERTHREAD_TIES:
+        head = snippet.split('\n')[0]
+        name = head.split(' def ', 1)[-1].split(' ')[0] if head.startswith('noncomputable ') else head.split(' ')[1]
+        heads = [line for line in lines if re.match(rf'^(noncomputable )?def {name} ', line)]
+        require(len(heads) == 1, f'PerThreadModel.lean: definition {name} must start exactly one line')
+        require(('\n' + snippet + '\n') in per_thread,
+                f'PerThreadModel.lean: definition {name} differs from its transcription')
+
+
+def per_thread_rejection_controls(source, helper, per_thread):
+    """Each single-edit mutation of a quoted line, of K11, or of a tied per-thread definition is rejected."""
+    cases = [
+        # K11 second call deleted (D2:199)
+        (source.replace('\n    barrier_all_intra_node_atomic_cas_block(rank, rank, world_size, symm_signal_ptr)\n',
+                        '\n\n', 1), helper, per_thread),
+        # K11 helper release weakened
+        (source, helper.replace('0, 1, "sys", "release"', '0, 1, "sys", "relaxed"', 1), per_thread),
+        # (a) Consumption before publication in threadK11
+        (source, helper, per_thread.replace(
+            '    [⟨idleSeg (thr r t), pubE_thr r ⟨t, ht⟩, [pubS_thr r ⟨t, ht⟩]⟩,\n'
+            '     ⟨idleSeg (thr r t), conE_thr r ⟨t, ht⟩, [conS_thr r ⟨t, ht⟩]⟩]',
+            '    [⟨idleSeg (thr r t), conE_thr r ⟨t, ht⟩, [conS_thr r ⟨t, ht⟩]⟩,\n'
+            '     ⟨idleSeg (thr r t), pubE_thr r ⟨t, ht⟩, [pubS_thr r ⟨t, ht⟩]⟩]', 1)),
+        # (b) Stride idx % T = t altered in exWThread
+        (source, helper, per_thread.replace('∃ idx < P.nsplits, idx % T = t ∧', '∃ idx < P.nsplits, idx % T = 0 ∧', 1)),
+        # (c) Barrier threshold n * T altered in ctaBarWait
+        (source, helper, per_thread.replace('.wait (ctaBar r) .ge (n * T) (.atomic .cta .acquire)',
+                                            '.wait (ctaBar r) .ge (n * 1) (.atomic .cta .acquire)', 1)),
+        # (d) Round-2 ctaExit dropped in perThreadCta0
+        (source, helper, per_thread.replace('   ev (cta r 0) (ctaExit perCta (cta0Cta r) 2 T),\n', '', 1)),
+        # Release weakened in pubS_thr
+        (source, helper, per_thread.replace('.set, 1, .atomic .sys .release', '.set, 1, .atomic .sys .relaxed', 1)),
+        # Commented-out copy hides altered body
+        (source, helper, per_thread.replace(
+            'def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n  (List.finRange T).map (fun t => thr r t.val)\n',
+            '-- def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n'
+            'def ctaRoster (T : Nat) (r : Fin 2) : List Agent :=\n  []\n', 1)),
+    ]
+    for src, hlp, pt in cases:
+        require((src, hlp, pt) != (source, helper, per_thread), 'PerThread control no longer applies')
+        try:
+            verify_per_thread(src, hlp, pt)
+        except ValueError:
+            continue
+        raise AssertionError('PerThread control unexpectedly accepted')
+    return len(cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elaboration', action='store_true', help='also replay accepted full-body adapters and remaining exact refusals')
@@ -830,12 +913,16 @@ def main():
     collapsed = (HERE / 'Proofs' / 'Collapsed.lean').read_text()
     verify_collapsed(source, helper, collapsed)
     collapsed_controls = collapsed_rejection_controls(source, helper, collapsed)
+    per_thread = (HERE / 'Proofs' / 'PerThreadModel.lean').read_text()
+    verify_per_thread(source, helper, per_thread)
+    per_thread_controls = per_thread_rejection_controls(source, helper, per_thread)
     if args.elaboration:
         verify_elaboration(module, fixture)
     print('D2: pinned bytes, 4/4 complete original bodies, cw repaired root and historical bm refusal body, type profiles, exact launch ABIs (both V1 routes), 21 rejection controls.')
     print('D2 V2 finite loop adapter (#1139): exact D2:426 binary-search and D2:436 cursor while-loop source tie and 11 mutation controls passed.')
     print(f'D2 offset layout (#184): 6 quoted line ranges byte-identical, {len(OFFSET_TIES)} transcribed definitions matched as whole definitions, {offset_controls} mutation controls rejected.')
     print(f'D2 collapsed component (#184 step 2b): {len(COLLAPSED_QUOTES)} quoted line ranges (K11 and D2) byte-identical, {len(COLLAPSED_TIES)} transcribed definitions matched as whole definitions, {collapsed_controls} mutation controls rejected.')
+    print(f'D2 per-thread component (#1507): {len(PERTHREAD_QUOTES)} quoted line ranges (K11 and D2) byte-identical, {len(PERTHREAD_TIES)} transcribed definitions matched as whole definitions, {per_thread_controls} mutation controls rejected.')
     print('D2 typed ABI, root bindings and historical BF16 source-tail correspondence passed; 17 positive and four exact refusal probes are checked with --elaboration.')
 
 
